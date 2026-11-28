@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Cloud, Container, FolderOpen, Globe, Loader2, Rocket, Server, Sparkles, X, Zap } from 'lucide-react'
 import { api } from '../api'
+import { useEscape } from '../hooks/useEscape'
 import { defaultDockerConfig, DockerConfigFields } from './DockerConfigFields'
 import { EnvVarsEditor } from './EnvVarsEditor'
 import { FolderPickerModal } from './FolderPickerModal'
@@ -62,6 +63,8 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
   const [enableHealth, setEnableHealth] = useState(true)
   const [envVars, setEnvVars] = useState<EnvVar[]>([])
   const [submitting, setSubmitting] = useState(false)
+
+  useEscape(open && !pickerOpen && !submitting, onClose)
 
   useEffect(() => {
     if (!open) return
@@ -197,6 +200,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
           body: JSON.stringify({
             domain: cleanDomain,
             host_id: selectedHostIds[0],
+            use_jump_ip: true,
             proxied: cfProxied,
             comment: `Dashbord QuickDeploy (${proj.name})`,
           }),

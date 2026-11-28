@@ -12,7 +12,8 @@ import {
   Server,
   Trash2,
 } from 'lucide-react'
-import { api } from '../api'
+import { api, isPrivateIP } from '../api'
+import type { ConfirmState } from '../components/ConfirmModal'
 import type {
   CloudflareConfig,
   CloudflareDNSRecord,
@@ -25,10 +26,11 @@ interface Props {
   hosts: Host[]
   cfConfig: CloudflareConfig | null
   onConfigUpdated: () => void
+  onRequestConfirm: (state: ConfirmState) => void
   onNotify: (msg: string, isError?: boolean) => void
 }
 
-export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onNotify }: Props) {
+export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConfirm, onNotify }: Props) {
   // Credential & default config form
   const [apiToken, setApiToken] = useState('')
   const [defaultZoneId, setDefaultZoneId] = useState('')
@@ -168,17 +170,24 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onNotify }: P
     }
   }
 
-  const clearToken = async () => {
-    if (!confirm('确定清除已保存的 Cloudflare API Token 吗？')) return
-    await api('/api/cloudflare/config', {
-      method: 'PUT',
-      body: JSON.stringify({ clear_token: true }),
+  const clearToken = () => {
+    onRequestConfirm({
+      title: '清除 Cloudflare API Token',
+      description: '确定清除本地已加密保存的 Cloudflare API Token 吗？清除后将无法自动同步域名 DNS 记录。',
+      confirmLabel: '确认清除',
+      danger: true,
+      onConfirm: async () => {
+        await api('/api/cloudflare/config', {
+          method: 'PUT',
+          body: JSON.stringify({ clear_token: true }),
+        })
+        setApiToken('')
+        setZones([])
+        setRecords([])
+        onConfigUpdated()
+        onNotify('已清除 Cloudflare Token')
+      },
     })
-    setApiToken('')
-    setZones([])
-    setRecords([])
-    onConfigUpdated()
-    onNotify('已清除 Cloudflare Token')
   }
 
   const upsertRecord = async (e: React.FormEvent) => {
@@ -238,17 +247,24 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onNotify }: P
     }
   }
 
-  const deleteRecord = async (rec: CloudflareDNSRecord) => {
-    if (!confirm(`确定删除 DNS 记录 ${rec.name} (${rec.type} → ${rec.content}) 吗？`)) return
-    try {
-      await api(`/api/cloudflare/zones/${activeZoneId || rec.zone_id}/records/${rec.id}`, {
-        method: 'DELETE',
-      })
-      onNotify(`已删除 ${rec.name}`)
-      loadRecords(activeZoneId || rec.zone_id)
-    } catch (err: any) {
-      onNotify(err.message, true)
-    }
+  const deleteRecord = (rec: CloudflareDNSRecord) => {
+    onRequestConfirm({
+      title: `删除 DNS 记录 · ${rec.name}`,
+      description: `确定从 Cloudflare 删除记录 ${rec.name} (${rec.type} → ${rec.content}) 吗？`,
+      confirmLabel: '确认删除',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await api(`/api/cloudflare/zones/${activeZoneId || rec.zone_id}/records/${rec.id}`, {
+            method: 'DELETE',
+          })
+          onNotify(`已删除 ${rec.name}`)
+          loadRecords(activeZoneId || rec.zone_id)
+        } catch (err: any) {
+          onNotify(err.message, true)
+        }
+      },
+    })
   }
 
   const activeZone = zones.find((z) => z.id === activeZoneId)
@@ -434,7 +450,17 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onNotify }: P
                     const hid = e.target.value
                     setRecHostId(hid)
                     const h = hosts.find((x) => x.id === hid)
-                    if (h) setRecContent(h.host)
+                    if (h) {
+                      if (isPrivateIP(h.host) && h.jump_host_id) {
+                        const jump = hosts.find((x) => x.id === h.jump_host_id)
+                        if (jump && !isPrivateIP(jump.host)) {
+                          setRecContent(jump.host)
+                          onNotify(`检测到 ${h.name} 为内网 IP，已自动填入其跳板机 ${jump.name} 的公网 IP (${jump.host})`)
+                          return
+                        }
+                      }
+                      setRecContent(h.host)
+                    }
                   }}
                   className="ui-select"
                 >

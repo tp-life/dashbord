@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  ExternalLink,
   Globe,
   Loader2,
   Play,
@@ -10,12 +11,13 @@ import {
   Rocket,
   RotateCw,
   ScrollText,
+  Search,
   Server,
   Terminal,
   Wrench,
   Zap,
 } from 'lucide-react'
-import { api } from '../api'
+import { api, getCaddyLiveUrl } from '../api'
 import type { Deployment, Host, OverviewData } from '../types'
 
 interface Props {
@@ -44,6 +46,8 @@ export function OverviewPage({
   const [inspecting, setInspecting] = useState(false)
   const [recovering, setRecovering] = useState(false)
   const [busyDepId, setBusyDepId] = useState<string | null>(null)
+  const [search, setSearch] = useState('')
+  const [onlyAbnormal, setOnlyAbnormal] = useState(false)
 
   const inspectAll = async () => {
     setInspecting(true)
@@ -103,6 +107,34 @@ export function OverviewPage({
   for (const d of deployments) {
     depsByHost.set(d.host_id, [...(depsByHost.get(d.host_id) || []), d])
   }
+
+  const filteredHosts = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return hosts.filter((h) => {
+      const hDeps = depsByHost.get(h.id) || []
+      if (onlyAbnormal) {
+        const hasIssue =
+          h.status === 'offline' ||
+          h.rebooted_recently ||
+          hDeps.some((d) => d.runtime_status === 'stopped' || d.runtime_status === 'failed')
+        if (!hasIssue) return false
+      }
+      if (!q) return true
+      if (
+        h.name.toLowerCase().includes(q) ||
+        h.host.toLowerCase().includes(q) ||
+        h.group_name.toLowerCase().includes(q)
+      ) {
+        return true
+      }
+      return hDeps.some(
+        (d) =>
+          (d.project_name || '').toLowerCase().includes(q) ||
+          (d.instance_name || '').toLowerCase().includes(q) ||
+          (d.caddy_config?.listen_addr || '').toLowerCase().includes(q),
+      )
+    })
+  }, [hosts, deployments, search, onlyAbnormal])
 
   const needAttention = (data?.rebooted_hosts || 0) > 0 || (data?.stopped_deps || 0) > 0
 
@@ -183,6 +215,33 @@ export function OverviewPage({
         </div>
       )}
 
+      {/* Fleet Search & Abnormal Filter */}
+      {hosts.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="relative min-w-[240px] flex-1 max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索机器名称、IP、分组、服务或域名..."
+              className="ui-input pl-9"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => setOnlyAbnormal((v) => !v)}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition ${
+              onlyAbnormal
+                ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <AlertTriangle className="h-3.5 w-3.5" />
+            仅看异常 / 离线 / 重启机器
+          </button>
+        </div>
+      )}
+
       {/* Fleet Host Cards */}
       {hosts.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-12 text-center">
@@ -190,9 +249,13 @@ export function OverviewPage({
           <p className="mt-3 text-sm font-medium text-slate-300">还没有添加任何目标机器</p>
           <p className="mt-1 text-xs text-slate-500">请先前往左侧「机器管理」添加一台 Ubuntu / Debian 服务器并测试 SSH + sudo 连接。</p>
         </div>
+      ) : filteredHosts.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center text-xs text-slate-500">
+          没有匹配当前筛选条件的机器或服务
+        </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          {hosts.map((h) => {
+          {filteredHosts.map((h) => {
             const hostDeps = depsByHost.get(h.id) || []
             const stoppedOnHost = hostDeps.filter((d) => d.runtime_status === 'stopped' || d.runtime_status === 'failed').length
             const isOnline = h.status === 'online'
@@ -308,6 +371,21 @@ export function OverviewPage({
                             {d.current_release && (
                               <span className="shrink-0 font-mono text-[10px] text-slate-500">{d.current_release}</span>
                             )}
+                            {(() => {
+                              const liveUrl = getCaddyLiveUrl(d)
+                              return liveUrl ? (
+                                <a
+                                  href={liveUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300 hover:bg-cyan-500/25"
+                                  title={`新标签页打开 ${liveUrl}`}
+                                >
+                                  {d.caddy_config?.listen_addr}
+                                  <ExternalLink className="h-2.5 w-2.5" />
+                                </a>
+                              ) : null
+                            })()}
                           </div>
                           {d.last_status_msg && (
                             <div className="mt-0.5 truncate text-[11px] text-slate-500" title={d.last_status_msg}>

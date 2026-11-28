@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { KeyRound, Loader2, RefreshCw, Save, X } from 'lucide-react'
 import { api, wsUrl } from '../api'
+import { useEscape } from '../hooks/useEscape'
 import { EnvVarsEditor } from './EnvVarsEditor'
 import type { Deployment, EnvVar, Project } from '../types'
 
@@ -15,6 +16,8 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
   const [envVars, setEnvVars] = useState<EnvVar[]>([])
   const [saving, setSaving] = useState(false)
   const [syncing, setSyncing] = useState(false)
+
+  useEscape(Boolean(target) && !saving && !syncing, onClose)
 
   useEffect(() => {
     if (!target) return

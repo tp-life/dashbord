@@ -1,23 +1,35 @@
 import { useEffect, useRef, useState } from 'react'
-import { Archive, CheckCircle2, FolderOpen, History, Loader2, Pin, Play, Rocket, RotateCcw, Settings2, X, XCircle } from 'lucide-react'
+import {
+  Archive,
+  CheckCircle2,
+  FolderOpen,
+  History,
+  Loader2,
+  Minimize2,
+  Pin,
+  Play,
+  Rocket,
+  RotateCcw,
+  Settings2,
+  Square,
+  X,
+  XCircle,
+} from 'lucide-react'
 import { api, formatBytes, formatTime, wsUrl } from '../api'
+import { useEscape } from '../hooks/useEscape'
 import { FolderPickerModal } from './FolderPickerModal'
-import type { Artifact, Deployment } from '../types'
+import type { Artifact, DeployLogEntry, Deployment, DeployTask } from '../types'
 
 interface Props {
   deployment: Deployment | null
+  deployTasks: DeployTask[]
   autoStart?: boolean
+  onTasksChange: () => void
   onClose: () => void
   onFinished: () => void
 }
 
-interface LogLine {
-  timestamp: string
-  stage: string
-  message: string
-}
-
-export function DeployModal({ deployment, autoStart = false, onClose, onFinished }: Props) {
+export function DeployModal({ deployment, deployTasks, autoStart = false, onTasksChange, onClose, onFinished }: Props) {
   const [tab, setTab] = useState<'build' | 'artifact' | 'config' | 'rollback'>('build')
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
   const [selectedArtifactId, setSelectedArtifactId] = useState('')
@@ -27,17 +39,18 @@ export function DeployModal({ deployment, autoStart = false, onClose, onFinished
   const [skipBuild, setSkipBuild] = useState(false)
   const [overridePath, setOverridePath] = useState('')
   const [pickerOpen, setPickerOpen] = useState(false)
+
+  const [activeTaskId, setActiveTaskId] = useState('')
   const [running, setRunning] = useState(false)
-  const [resultState, setResultState] = useState<'idle' | 'success' | 'error'>('idle')
-  const [logs, setLogs] = useState<LogLine[]>([])
+  const [resultState, setResultState] = useState<'idle' | 'success' | 'error' | 'cancelled'>('idle')
+  const [logs, setLogs] = useState<DeployLogEntry[]>([])
   const wsRef = useRef<WebSocket | null>(null)
   const endRef = useRef<HTMLDivElement | null>(null)
 
+  useEscape(Boolean(deployment) && !pickerOpen, onClose)
+
   useEffect(() => {
     if (!deployment) return
-    setLogs([])
-    setResultState('idle')
-    setRunning(false)
     setSkipBuild(false)
     setOverridePath('')
     setTab(deployment.process_mode === 'legacy' ? 'config' : 'build')
@@ -48,11 +61,72 @@ export function DeployModal({ deployment, autoStart = false, onClose, onFinished
       })
       .catch(() => setArtifacts([]))
 
-    if (autoStart && deployment.process_mode !== 'legacy') {
-      startTask({ mode: 'deploy', build_now: true, action: 'deploy' })
+    const existing = deployTasks.find(
+      (t) => t.status === 'running' && (t.deployment_id === deployment.id || t.deployment_ids?.includes(deployment.id)),
+    )
+    if (existing) {
+      setActiveTaskId(existing.id)
+      setRunning(true)
+      setResultState('idle')
+    } else {
+      setActiveTaskId('')
+      setLogs([])
+      setResultState('idle')
+      setRunning(false)
+      if (autoStart && deployment.process_mode !== 'legacy') {
+        startTask({ mode: 'deploy', build_now: true, action: 'deploy' })
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deployment, autoStart])
+  }, [deployment?.id, autoStart])
+
+  useEffect(() => {
+    wsRef.current?.close()
+    wsRef.current = null
+    if (!activeTaskId) return
+
+    let cancelled = false
+    const ws = new WebSocket(wsUrl(`/api/deploy-tasks/${activeTaskId}/ws`))
+    wsRef.current = ws
+
+    ws.onmessage = (ev) => {
+      if (cancelled) return
+      try {
+        const msg = JSON.parse(ev.data)
+        if (msg.type === 'snapshot' && msg.task) {
+          setLogs(msg.task.logs || [])
+          setRunning(msg.task.status === 'running')
+          if (msg.task.status === 'success') setResultState('success')
+          else if (msg.task.status === 'error') setResultState('error')
+          else if (msg.task.status === 'cancelled') setResultState('cancelled')
+        } else if (msg.type === 'log' && msg.entry) {
+          setLogs((prev) => [...prev, msg.entry])
+        } else if (msg.type === 'done') {
+          if (msg.message) {
+            setLogs((prev) => [...prev, { timestamp: new Date().toTimeString().slice(0, 8), stage: 'done', message: msg.message }])
+          }
+          setRunning(false)
+          setResultState('success')
+          onTasksChange()
+          onFinished()
+        } else if (msg.type === 'error' || msg.type === 'cancelled') {
+          if (msg.message) {
+            setLogs((prev) => [...prev, { timestamp: new Date().toTimeString().slice(0, 8), stage: 'error', message: msg.message }])
+          }
+          setRunning(false)
+          setResultState(msg.type === 'cancelled' ? 'cancelled' : 'error')
+          onTasksChange()
+          onFinished()
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return () => {
+      cancelled = true
+      ws.close()
+    }
+  }, [activeTaskId, onFinished, onTasksChange])
 
   useEffect(() => {
     if (!deployment || tab !== 'rollback') return
@@ -67,67 +141,77 @@ export function DeployModal({ deployment, autoStart = false, onClose, onFinished
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [logs])
 
-  useEffect(() => {
-    return () => {
-      wsRef.current?.close()
-    }
-  }, [])
-
   if (!deployment) return null
 
-  const startTask = (payload: Record<string, any>) => {
+  const startTask = async (payload: Record<string, any>) => {
     setLogs([])
     setRunning(true)
     setResultState('idle')
-    const ws = new WebSocket(wsUrl(`/api/deployments/${deployment.id}/ws/deploy`))
-    wsRef.current = ws
-    ws.onopen = () => ws.send(JSON.stringify(payload))
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data)
-        if (msg.type === 'log') {
-          setLogs((prev) => [...prev, { timestamp: msg.timestamp, stage: msg.stage, message: msg.message }])
-        } else if (msg.type === 'done') {
-          setLogs((prev) => [...prev, { timestamp: new Date().toLocaleTimeString('zh-CN', { hour12: false }), stage: 'done', message: msg.message }])
-          setRunning(false)
-          setResultState('success')
-          onFinished()
-        } else if (msg.type === 'error') {
-          setLogs((prev) => [...prev, { timestamp: new Date().toLocaleTimeString('zh-CN', { hour12: false }), stage: 'error', message: msg.message }])
-          setRunning(false)
-          setResultState('error')
-          onFinished()
-        }
-      } catch {
-        // ignore
-      }
-    }
-    ws.onerror = () => {
+    try {
+      const created = await api<DeployTask>('/api/deploy-tasks', {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'single',
+          deployment_id: deployment.id,
+          ...payload,
+        }),
+      })
+      onTasksChange()
+      setActiveTaskId(created.id)
+    } catch (e: any) {
+      setLogs([{ timestamp: new Date().toTimeString().slice(0, 8), stage: 'error', message: e.message }])
       setRunning(false)
       setResultState('error')
     }
   }
 
+  const cancelRunning = async () => {
+    if (!activeTaskId) return
+    await api(`/api/deploy-tasks/${activeTaskId}/cancel`, { method: 'POST' }).catch(() => {})
+    onTasksChange()
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
       <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <Rocket className="h-4 w-4 text-indigo-400" />
-            <span className="font-semibold text-slate-100">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-5 py-3.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Rocket className="h-4 w-4 shrink-0 text-indigo-400" />
+            <span className="truncate font-semibold text-slate-100">
               部署控制台 · {deployment.project_name} → {deployment.host_name}
+              {deployment.instance_name ? ` (${deployment.instance_name})` : ''}
             </span>
-            <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-xs text-slate-400">
+            <span className="hidden shrink-0 rounded bg-slate-800 px-2 py-0.5 font-mono text-xs text-slate-400 sm:inline-block">
               {deployment.remote_dir}
             </span>
           </div>
-          <button
-            disabled={running}
-            onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-40"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {running && (
+              <>
+                <button
+                  type="button"
+                  onClick={cancelRunning}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 text-xs font-medium text-rose-300 hover:bg-rose-500/25"
+                >
+                  <Square className="h-3 w-3" /> 中止发布
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25"
+                  title="关闭弹窗并在后台继续执行，不会中断"
+                >
+                  <Minimize2 className="h-3 w-3" /> 后台继续运行
+                </button>
+              </>
+            )}
+            <button
+              onClick={onClose}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Mode Tabs */}
@@ -169,20 +253,18 @@ export function DeployModal({ deployment, autoStart = false, onClose, onFinished
                   <input
                     type="checkbox"
                     checked={skipBuild || Boolean(overridePath.trim())}
-                    disabled={Boolean(overridePath.trim())}
+                    disabled={Boolean(overridePath.trim()) || running}
                     onChange={(e) => setSkipBuild(e.target.checked)}
                     className="accent-indigo-500"
                   />
                   跳过本地构建命令（直接传输本地现成文件/文件夹，无需手动压缩）
                 </label>
-                <span className="text-[11px] text-slate-500">工具内部自动压缩加速传输并在远端自动解压</span>
+                <span className="text-[11px] text-slate-500">支持后台脱离执行，关闭窗口或切页均不中断</span>
               </div>
 
               <div className="flex flex-wrap items-end gap-2.5">
                 <div className="min-w-[240px] flex-1">
-                  <label className="ui-label">
-                    临时指定本机文件或文件夹（可选，留空按模板配置）
-                  </label>
+                  <label className="ui-label">临时指定本机文件或文件夹（可选，留空按模板配置）</label>
                   <div className="flex gap-1.5">
                     <input
                       value={overridePath}
@@ -233,7 +315,7 @@ export function DeployModal({ deployment, autoStart = false, onClose, onFinished
             <div className="space-y-3">
               {artifacts.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-slate-700 p-4 text-center text-xs text-slate-400">
-                  当前服务的本地产物库暂无归档包。请先使用「本地构建并部署」，或在「服务与产物库」中上传/构建产物。
+                  当前服务的本地产物库暂无归档包。请先使用「本地目录部署」，或在「服务与产物库」中上传/构建产物。
                 </div>
               ) : (
                 <>
@@ -277,7 +359,7 @@ export function DeployModal({ deployment, autoStart = false, onClose, onFinished
                     <button
                       disabled={running || !selectedArtifactId}
                       onClick={() => startTask({ mode: 'deploy', build_now: false, artifact_id: selectedArtifactId, action: 'deploy' })}
-                      className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                      className="inline-flex h-9 items-center gap-2 rounded-lg bg-indigo-600 px-4 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
                     >
                       {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Archive className="h-4 w-4" />}
                       直接分发此版本到目标机
@@ -291,12 +373,12 @@ export function DeployModal({ deployment, autoStart = false, onClose, onFinished
           {tab === 'config' && (
             <div className="flex items-center justify-between gap-4">
               <p className="text-xs text-slate-400">
-                不重新构建也不重新上传代码，仅将本实例的独立环境变量（<code className="text-slate-300">shared/.env</code>）、单机配置文件、systemd 单元及 Caddy 配置同步生效并重启服务。
+                不重新构建也不重新上传代码，仅将本实例的环境变量（<code className="text-slate-300">shared/.env</code>）、单机配置文件、systemd / Docker 及 Caddy 配置同步生效并重启服务。
               </p>
               <button
                 disabled={running}
                 onClick={() => startTask({ mode: 'deploy', action: 'config_sync' })}
-                className="shrink-0 flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                className="inline-flex h-9 shrink-0 items-center gap-2 rounded-lg bg-emerald-600 px-4 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
               >
                 {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Settings2 className="h-4 w-4" />}
                 同步配置并生效
@@ -347,15 +429,17 @@ export function DeployModal({ deployment, autoStart = false, onClose, onFinished
         {/* Live Output Console */}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#070a12]">
           <div className="flex shrink-0 items-center justify-between border-b border-slate-800/80 px-4 py-2 text-xs">
-            <span className="font-medium text-slate-400">实时执行输出</span>
+            <span className="font-medium text-slate-400">
+              实时执行输出 {running ? '· 后台运行中（关闭窗口不中断）' : ''}
+            </span>
             {resultState === 'success' && (
               <span className="flex items-center gap-1 text-emerald-400">
                 <CheckCircle2 className="h-3.5 w-3.5" /> 执行成功
               </span>
             )}
-            {resultState === 'error' && (
+            {(resultState === 'error' || resultState === 'cancelled') && (
               <span className="flex items-center gap-1 text-rose-400">
-                <XCircle className="h-3.5 w-3.5" /> 执行失败
+                <XCircle className="h-3.5 w-3.5" /> {resultState === 'cancelled' ? '已中止' : '执行失败'}
               </span>
             )}
           </div>

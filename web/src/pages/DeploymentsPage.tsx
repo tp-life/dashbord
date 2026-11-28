@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react'
 import {
   Container,
+  CopyPlus,
   Edit2,
+  ExternalLink,
   FileCode2,
   Globe,
   History,
@@ -15,14 +17,17 @@ import {
   Rocket,
   RotateCw,
   ScrollText,
+  Search,
   Square,
   Trash2,
   X,
   Zap,
 } from 'lucide-react'
-import { api, formatTime } from '../api'
+import { api, formatTime, getCaddyFileKey, getCaddyLiveUrl } from '../api'
+import type { ConfirmState } from '../components/ConfirmModal'
 import { defaultDockerConfig, DockerConfigFields } from '../components/DockerConfigFields'
 import { EnvVarsEditor } from '../components/EnvVarsEditor'
+import { useEscape } from '../hooks/useEscape'
 import { StatusBadge } from './OverviewPage'
 import type { Deployment, Host, Project, Release } from '../types'
 
@@ -36,6 +41,7 @@ interface Props {
   onOpenEnv: (d: Deployment, p?: Project) => void
   onOpenLogs: (d: Deployment) => void
   onOpenCaddy: (d: Deployment) => void
+  onRequestConfirm: (state: ConfirmState) => void
   onNotify: (msg: string, isError?: boolean) => void
 }
 
@@ -49,9 +55,13 @@ export function DeploymentsPage({
   onOpenEnv,
   onOpenLogs,
   onOpenCaddy,
+  onRequestConfirm,
   onNotify,
 }: Props) {
   const [viewMode, setViewMode] = useState<'grouped' | 'flat'>('grouped')
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'abnormal' | 'unreleased'>('all')
+
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Deployment | null>(null)
   const [createMode, setCreateMode] = useState<'single' | 'batch'>('single')
@@ -64,15 +74,36 @@ export function DeploymentsPage({
   const [historyDep, setHistoryDep] = useState<Deployment | null>(null)
   const [releases, setReleases] = useState<Release[]>([])
 
+  useEscape(modalOpen && !saving, () => setModalOpen(false))
+  useEscape(Boolean(historyDep), () => setHistoryDep(null))
+
   const projectById = useMemo(() => {
     const m = new Map<string, Project>()
     for (const p of projects) m.set(p.id, p)
     return m
   }, [projects])
 
+  const filteredDeployments = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return deployments.filter((d) => {
+      if (statusFilter === 'running' && d.runtime_status !== 'running') return false
+      if (statusFilter === 'abnormal' && d.runtime_status !== 'stopped' && d.runtime_status !== 'failed') return false
+      if (statusFilter === 'unreleased' && d.current_release) return false
+      if (!q) return true
+      return (
+        (d.project_name || '').toLowerCase().includes(q) ||
+        (d.host_name || '').toLowerCase().includes(q) ||
+        (d.host_address || '').toLowerCase().includes(q) ||
+        (d.instance_name || '').toLowerCase().includes(q) ||
+        d.service_name.toLowerCase().includes(q) ||
+        (d.caddy_config?.listen_addr || '').toLowerCase().includes(q)
+      )
+    })
+  }, [deployments, search, statusFilter])
+
   const groupedByProject = useMemo(() => {
     const map = new Map<string, { project?: Project; projectName: string; items: Deployment[] }>()
-    for (const d of deployments) {
+    for (const d of filteredDeployments) {
       const existing = map.get(d.project_id)
       if (existing) {
         existing.items.push(d)
@@ -85,7 +116,7 @@ export function DeploymentsPage({
       }
     }
     return Array.from(map.values())
-  }, [deployments, projectById])
+  }, [filteredDeployments, projectById])
 
   const defaultModeForProject = (p?: Project): Deployment['process_mode'] => {
     if (!p) return 'systemd'
@@ -126,6 +157,31 @@ export function DeploymentsPage({
       caddy_enabled: p?.service_type === 'frontend',
     })
     setModalOpen(true)
+  }
+
+  const openClone = (src: Deployment) => {
+    const p = projectById.get(src.project_id)
+    const baseDir = p?.default_remote_dir || `/opt/dashbord/apps/${src.project_slug || 'app'}`
+    const nextInst = src.instance_name ? `${src.instance_name}-copy` : 'node-2'
+    setEditing(null)
+    setCreateMode('single')
+    setForm({
+      ...src,
+      id: undefined,
+      instance_name: nextInst,
+      remote_dir: `${baseDir}-${nextInst}`,
+      service_name: `dashbord-${src.project_slug || 'app'}-${nextInst}`,
+      docker_config: {
+        ...defaultDockerConfig(),
+        ...(src.docker_config || {}),
+        container_name: '',
+      },
+      env_vars: (src.env_vars || []).map((kv) => ({ ...kv })),
+      config_files: (src.config_files || []).map((cf) => ({ ...cf })),
+      caddy_enabled: false,
+    })
+    setModalOpen(true)
+    onNotify('已克隆实例配置，请确认目标机器、实例标识或监听端口后保存')
   }
 
   const openEdit = (d: Deployment) => {
@@ -217,12 +273,65 @@ export function DeploymentsPage({
     setReleases(list)
   }
 
-  const remove = async (d: Deployment) => {
+  const remove = (d: Deployment) => {
     const instSuffix = d.instance_name ? ` (${d.instance_name})` : ''
-    if (!confirm(`确定解除 ${d.project_name}${instSuffix} @ ${d.host_name} 的部署关联吗？（不会删除远端文件）`)) return
-    await api(`/api/deployments/${d.id}`, { method: 'DELETE' })
-    onNotify('已移除部署实例')
-    onRefresh()
+    const options = []
+    if (d.process_mode !== 'static') {
+      options.push({
+        id: 'cleanup_service',
+        label:
+          d.process_mode === 'docker'
+            ? `同时停止并移除远端 Docker 容器 / Compose (${d.service_name})`
+            : `同时停止并卸载远端 systemd 服务 (${d.service_name})`,
+        defaultChecked: Boolean(d.current_release || d.runtime_status === 'running'),
+      })
+    }
+    if (d.caddy_enabled) {
+      options.push({
+        id: 'cleanup_caddy',
+        label: `同时移除远端 Caddy 站点配置 (/etc/caddy/conf.d/${getCaddyFileKey(d)}.caddy)`,
+        defaultChecked: true,
+      })
+    }
+    options.push({
+      id: 'cleanup_files',
+      label: `彻底删除远端部署目录 (${d.remote_dir})`,
+      hint: '危险操作：默认不勾选，勾选后将清理该实例远端代码与 shared 配置',
+      defaultChecked: false,
+      danger: true,
+    })
+
+    onRequestConfirm({
+      title: `解绑并清理部署实例 · ${d.project_name}${instSuffix}`,
+      description: `即将从机器「${d.host_name} (${d.host_address})」移除此实例。你可以按需勾选是否同步清理远端资源：`,
+      options,
+      confirmLabel: '确认移除',
+      danger: true,
+      onConfirm: async (checked) => {
+        const qs = new URLSearchParams()
+        if (checked.cleanup_service) qs.set('cleanup_service', '1')
+        if (checked.cleanup_caddy) qs.set('cleanup_caddy', '1')
+        if (checked.cleanup_files) qs.set('cleanup_files', '1')
+        try {
+          await api(`/api/deployments/${d.id}?${qs.toString()}`, { method: 'DELETE' })
+          onNotify('已移除部署实例' + (qs.toString() ? '并完成远端清理' : ''))
+          onRefresh()
+        } catch (err: any) {
+          onNotify(err.message, true)
+          onRequestConfirm({
+            title: '远端清理未成功，是否仅强制移除本地记录？',
+            description: `原因：${err.message}。若目标机器已下线或不可达，可强制仅删除本地数据库记录。`,
+            confirmLabel: '强制删除本地记录',
+            danger: true,
+            onConfirm: async () => {
+              await api(`/api/deployments/${d.id}?force=1`, { method: 'DELETE' })
+              onNotify('已强制移除本地部署记录')
+              onRefresh()
+            },
+          })
+        }
+      },
+    })
   }
 
   const selectedProjectForForm = form.project_id ? projectById.get(form.project_id) : undefined
@@ -231,6 +340,7 @@ export function DeploymentsPage({
     const proj = projectById.get(d.project_id)
     const defaultEnvCount = proj?.default_env_vars?.length || 0
     const instanceEnvCount = d.env_vars?.length || 0
+    const liveUrl = getCaddyLiveUrl(d)
     return (
       <div key={d.id} className="ui-card overflow-hidden">
         {/* Top row: identity + primary actions */}
@@ -264,11 +374,23 @@ export function DeploymentsPage({
               {d.auto_start && d.process_mode === 'systemd' && (
                 <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">开机自启</span>
               )}
-              {d.caddy_enabled && (
-                <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
-                  Caddy: {d.caddy_config?.listen_addr || '已启用'}
-                </span>
-              )}
+              {d.caddy_enabled &&
+                (liveUrl ? (
+                  <a
+                    href={liveUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300 transition hover:bg-cyan-500/25"
+                    title={`点击在新标签页访问 ${liveUrl}`}
+                  >
+                    Caddy: {d.caddy_config?.listen_addr || '已启用'}
+                    <ExternalLink className="h-2.5 w-2.5" />
+                  </a>
+                ) : (
+                  <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
+                    Caddy: {d.caddy_config?.listen_addr || '已启用'}
+                  </span>
+                ))}
             </div>
           </div>
 
@@ -277,7 +399,7 @@ export function DeploymentsPage({
               <button
                 onClick={() => onOpenDeploy(d, true)}
                 className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white shadow-sm hover:bg-indigo-500"
-                title="点一下直接开跑构建与增量部署"
+                title="点一下直接开跑构建与增量部署（支持后台脱离运行）"
               >
                 <Zap className="h-3.5 w-3.5" /> 一键发版
               </button>
@@ -359,6 +481,13 @@ export function DeploymentsPage({
               </>
             )}
             <button
+              onClick={() => openClone(d)}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/80 text-slate-400 hover:bg-slate-700 hover:text-indigo-300"
+              title="克隆此实例配置（快速复制到其他机器或新实例端口）"
+            >
+              <CopyPlus className="h-3.5 w-3.5" />
+            </button>
+            <button
               onClick={() => openHistory(d)}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/80 text-slate-400 hover:bg-slate-700 hover:text-white"
               title="历史发布记录"
@@ -375,7 +504,7 @@ export function DeploymentsPage({
             <button
               onClick={() => remove(d)}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/80 text-slate-500 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400"
-              title="解除绑定"
+              title="解绑并可选卸载远端资源"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
@@ -391,7 +520,7 @@ export function DeploymentsPage({
         <div className="min-w-0 flex-1">
           <h1 className="text-xl font-semibold tracking-tight text-slate-100">部署实例矩阵</h1>
           <p className="mt-1 text-xs text-slate-400">
-            支持一服务多机/多实例批量滚动发版、服务/实例双层环境变量继承与 Docker 容器/Compose 部署
+            支持一服务多机/多实例批量滚动发版、实例一键克隆、双层环境变量加密与 Docker 容器/Compose 部署
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -432,14 +561,51 @@ export function DeploymentsPage({
         </div>
       </div>
 
+      {deployments.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="relative min-w-[240px] flex-1 max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索服务名、机器、实例标识或 Caddy 域名..."
+              className="ui-input pl-9"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            {[
+              { id: 'all', label: `全部 (${deployments.length})` },
+              { id: 'running', label: '运行中' },
+              { id: 'abnormal', label: '已停止 / 异常' },
+              { id: 'unreleased', label: '尚未发布' },
+            ].map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setStatusFilter(s.id as any)}
+                className={`rounded-lg px-2.5 py-1.5 font-medium transition ${
+                  statusFilter === s.id ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {deployments.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-12 text-center text-sm text-slate-400">
           {projects.length === 0 || hosts.length === 0
             ? '请先至少添加 1 台机器和 1 个服务模板，再来这里绑定部署实例。'
             : '还没有绑定任何部署实例，点击右上角「绑定服务到机器」或「批量部署多实例」将服务分发到目标服务器。'}
         </div>
+      ) : filteredDeployments.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center text-xs text-slate-500">
+          无匹配当前筛选条件的部署实例
+        </div>
       ) : viewMode === 'flat' ? (
-        <div className="grid grid-cols-1 gap-3.5">{deployments.map((d) => renderDeploymentCard(d, false))}</div>
+        <div className="grid grid-cols-1 gap-3.5">{filteredDeployments.map((d) => renderDeploymentCard(d, false))}</div>
       ) : (
         <div className="space-y-5">
           {groupedByProject.map((grp) => {
@@ -510,7 +676,21 @@ export function DeploymentsPage({
             </div>
 
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 text-xs">
-              {!editing && (
+              {editing ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/25 bg-indigo-500/10 px-3.5 py-2.5 text-indigo-200">
+                  <div>
+                    正在编辑：<span className="font-semibold">{editing.project_name}</span> →{' '}
+                    <span className="font-semibold">{editing.host_name}</span> ({editing.host_address})
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openClone(editing)}
+                    className="inline-flex items-center gap-1 rounded-md bg-indigo-600/30 px-2 py-1 text-[11px] font-medium text-indigo-100 hover:bg-indigo-600/50"
+                  >
+                    <CopyPlus className="h-3 w-3" /> 克隆为新实例
+                  </button>
+                </div>
+              ) : (
                 <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-slate-200">部署模式</span>
@@ -789,10 +969,10 @@ export function DeploymentsPage({
                 </div>
               </div>
 
-              {/* Isolated Per-instance Env Vars with inherited service defaults */}
+              {/* Isolated Per-instance Env Vars */}
               <EnvVarsEditor
-                title="实例专属环境变量（写入 shared/.env，同名 Key 覆盖服务模板默认值）"
-                subtitle="支持表格编辑与直接粘贴 .env 文本，自动注入 systemd EnvironmentFile 与 Docker --env-file"
+                title="实例专属环境变量（AES-256-GCM 加密落盘，写入 shared/.env，同名覆盖服务默认值）"
+                subtitle="支持表格编辑与粘贴 .env 文本，自动注入 systemd EnvironmentFile 与 Docker --env-file"
                 value={form.env_vars || []}
                 onChange={(next) => setForm({ ...form, env_vars: next })}
                 inherited={selectedProjectForForm?.default_env_vars}
@@ -803,7 +983,7 @@ export function DeploymentsPage({
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-1.5 font-medium text-slate-200">
                     <FileCode2 className="h-3.5 w-3.5 text-indigo-400" />
-                    单机独立配置文件（写入 shared/&lt;路径&gt; 并自动软链进版本目录）
+                    单机独立配置文件（加密落盘，写入 shared/&lt;路径&gt; 并自动软链进版本目录）
                   </span>
                   <button
                     type="button"

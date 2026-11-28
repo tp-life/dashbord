@@ -1,25 +1,28 @@
 import { useEffect, useRef, useState } from 'react'
-import { CheckCircle2, Layers, Loader2, Rocket, X, XCircle } from 'lucide-react'
+import { CheckCircle2, Layers, Loader2, Minimize2, Rocket, Square, X, XCircle } from 'lucide-react'
 import { api, wsUrl } from '../api'
-import type { Artifact, Deployment, Project } from '../types'
+import { useEscape } from '../hooks/useEscape'
+import type { Artifact, DeployInstanceState, DeployLogEntry, Deployment, DeployTask, Project } from '../types'
 
 interface Props {
   project: Project | null
   instances: Deployment[]
+  deployTasks: DeployTask[]
   autoStart?: boolean
+  onTasksChange: () => void
   onClose: () => void
   onFinished: () => void
 }
 
-interface BatchLog {
-  timestamp: string
-  deployment_id: string
-  instance: string
-  stage: string
-  message: string
-}
-
-export function BatchDeployModal({ project, instances, autoStart = false, onClose, onFinished }: Props) {
+export function BatchDeployModal({
+  project,
+  instances,
+  deployTasks,
+  autoStart = false,
+  onTasksChange,
+  onClose,
+  onFinished,
+}: Props) {
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [strategy, setStrategy] = useState<'rolling' | 'parallel'>('rolling')
   const [stopOnError, setStopOnError] = useState(true)
@@ -27,23 +30,23 @@ export function BatchDeployModal({ project, instances, autoStart = false, onClos
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
   const [artifactId, setArtifactId] = useState('')
   const [notes, setNotes] = useState('')
+
+  const [activeTaskId, setActiveTaskId] = useState('')
   const [running, setRunning] = useState(false)
-  const [statusMap, setStatusMap] = useState<Record<string, { status: string; message?: string }>>({})
-  const [logs, setLogs] = useState<BatchLog[]>([])
+  const [statusMap, setStatusMap] = useState<Record<string, DeployInstanceState>>({})
+  const [logs, setLogs] = useState<DeployLogEntry[]>([])
   const [filterDepId, setFilterDepId] = useState<string>('all')
   const [summary, setSummary] = useState<{ text: string; hasFail: boolean } | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
   const endRef = useRef<HTMLDivElement | null>(null)
 
+  useEscape(Boolean(project), onClose)
+
   useEffect(() => {
     if (!project) return
     const ids = instances.map((d) => d.id)
     setSelectedIds(ids)
-    setStatusMap({})
-    setLogs([])
-    setSummary(null)
     setFilterDepId('all')
-    setRunning(false)
     setMode(project.service_type === 'legacy' ? 'config_sync' : 'build')
     api<Artifact[]>(`/api/projects/${project.id}/artifacts`)
       .then((list) => {
@@ -52,21 +55,70 @@ export function BatchDeployModal({ project, instances, autoStart = false, onClos
       })
       .catch(() => setArtifacts([]))
 
-    if (autoStart && ids.length > 0) {
-      startBatch(ids, 'rolling', true, 'build', '')
+    const existing = deployTasks.find((t) => t.status === 'running' && t.kind === 'batch' && t.project_id === project.id)
+    if (existing) {
+      setActiveTaskId(existing.id)
+      setRunning(true)
+      setSummary(null)
+    } else {
+      setActiveTaskId('')
+      setStatusMap({})
+      setLogs([])
+      setSummary(null)
+      setRunning(false)
+      if (autoStart && ids.length > 0) {
+        startBatch(ids, 'rolling', true, 'build', '')
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, autoStart])
+  }, [project?.id, autoStart])
+
+  useEffect(() => {
+    wsRef.current?.close()
+    wsRef.current = null
+    if (!activeTaskId) return
+
+    let cancelled = false
+    const ws = new WebSocket(wsUrl(`/api/deploy-tasks/${activeTaskId}/ws`))
+    wsRef.current = ws
+
+    ws.onmessage = (ev) => {
+      if (cancelled) return
+      try {
+        const msg = JSON.parse(ev.data)
+        if (msg.type === 'snapshot' && msg.task) {
+          setLogs(msg.task.logs || [])
+          setStatusMap(msg.task.instance_status || {})
+          setRunning(msg.task.status === 'running')
+          if (msg.task.status !== 'running' && msg.task.summary) {
+            setSummary({ text: msg.task.summary, hasFail: msg.task.status !== 'success' })
+          }
+        } else if (msg.type === 'log' && msg.entry) {
+          setLogs((prev) => [...prev, msg.entry])
+        } else if (msg.type === 'instance_status' && msg.deployment_id && msg.state) {
+          setStatusMap((prev) => ({ ...prev, [msg.deployment_id]: msg.state }))
+        } else if (msg.type === 'done' || msg.type === 'error' || msg.type === 'cancelled') {
+          setRunning(false)
+          setSummary({
+            text: msg.message || (msg.type === 'cancelled' ? '批量发布已中止' : '批量发布完成'),
+            hasFail: msg.type !== 'done',
+          })
+          onTasksChange()
+          onFinished()
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return () => {
+      cancelled = true
+      ws.close()
+    }
+  }, [activeTaskId, onFinished, onTasksChange])
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [logs])
-
-  useEffect(() => {
-    return () => {
-      wsRef.current?.close()
-    }
-  }, [])
 
   if (!project) return null
 
@@ -74,7 +126,7 @@ export function BatchDeployModal({ project, instances, autoStart = false, onClos
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }
 
-  const startBatch = (
+  const startBatch = async (
     ids = selectedIds,
     strat = strategy,
     stopErr = stopOnError,
@@ -85,15 +137,12 @@ export function BatchDeployModal({ project, instances, autoStart = false, onClos
     setRunning(true)
     setLogs([])
     setSummary(null)
-    const initMap: Record<string, { status: string; message?: string }> = {}
-    for (const id of ids) initMap[id] = { status: 'queued', message: '排队中' }
-    setStatusMap(initMap)
-
-    const ws = new WebSocket(wsUrl(`/api/projects/${project.id}/ws/deploy-batch`))
-    wsRef.current = ws
-    ws.onopen = () => {
-      ws.send(
-        JSON.stringify({
+    try {
+      const created = await api<DeployTask>('/api/deploy-tasks', {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'batch',
+          project_id: project.id,
           deployment_ids: ids,
           strategy: strat,
           stop_on_error: stopErr,
@@ -103,44 +152,19 @@ export function BatchDeployModal({ project, instances, autoStart = false, onClos
           artifact_id: runMode === 'artifact' ? chosenArtId : '',
           notes: notes.trim(),
         }),
-      )
-    }
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data)
-        if (msg.type === 'log') {
-          setLogs((prev) => [
-            ...prev,
-            {
-              timestamp: msg.timestamp,
-              deployment_id: msg.deployment_id || '',
-              instance: msg.instance || '',
-              stage: msg.stage || 'info',
-              message: msg.message || '',
-            },
-          ])
-        } else if (msg.type === 'instance_status') {
-          setStatusMap((prev) => ({
-            ...prev,
-            [msg.deployment_id]: { status: msg.status, message: msg.message },
-          }))
-        } else if (msg.type === 'done') {
-          setRunning(false)
-          setSummary({ text: msg.message || '批量发布完成', hasFail: (msg.fail_count || 0) > 0 })
-          onFinished()
-        } else if (msg.type === 'error') {
-          setRunning(false)
-          setSummary({ text: msg.message || '批量发布失败', hasFail: true })
-          onFinished()
-        }
-      } catch {
-        // ignore
-      }
-    }
-    ws.onerror = () => {
+      })
+      onTasksChange()
+      setActiveTaskId(created.id)
+    } catch (e: any) {
       setRunning(false)
-      setSummary({ text: 'WebSocket 连接中断', hasFail: true })
+      setSummary({ text: e.message, hasFail: true })
     }
+  }
+
+  const cancelBatch = async () => {
+    if (!activeTaskId) return
+    await api(`/api/deploy-tasks/${activeTaskId}/cancel`, { method: 'POST' }).catch(() => {})
+    onTasksChange()
   }
 
   const visibleLogs = filterDepId === 'all' ? logs : logs.filter((l) => !l.deployment_id || l.deployment_id === filterDepId)
@@ -148,28 +172,44 @@ export function BatchDeployModal({ project, instances, autoStart = false, onClos
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
       <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
-        <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <Layers className="h-4 w-4 shrink-0 text-indigo-400" />
             <span className="truncate font-semibold text-slate-100">
               多实例批量发布 · {project.name}（共 {instances.length} 台实例）
             </span>
           </div>
-          <button
-            disabled={running}
-            onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-40"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {running && (
+              <>
+                <button
+                  type="button"
+                  onClick={cancelBatch}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 text-xs font-medium text-rose-300 hover:bg-rose-500/25"
+                >
+                  <Square className="h-3 w-3" /> 中止发布
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25"
+                  title="关闭弹窗并在后台继续执行，不会中断"
+                >
+                  <Minimize2 className="h-3 w-3" /> 后台继续运行
+                </button>
+              </>
+            )}
+            <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Configuration Bar */}
         <div className="shrink-0 space-y-3 border-b border-slate-800 bg-slate-950/60 px-5 py-4 text-xs">
-          {/* Target Instance Pills */}
           <div>
             <div className="mb-1.5 flex items-center justify-between">
-              <span className="font-medium text-slate-300">选择发布实例（同一架构仅构建一次并复用产物）</span>
+              <span className="font-medium text-slate-300">选择发布实例（同一架构仅构建一次并复用产物 · 支持后台脱离运行）</span>
               <div className="flex gap-2 text-[11px]">
                 <button
                   type="button"
@@ -314,7 +354,7 @@ export function BatchDeployModal({ project, instances, autoStart = false, onClos
           </div>
         </div>
 
-        {/* Live Log Console with per-instance filter */}
+        {/* Live Log Console */}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#070a12]">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-2 text-xs">
             <div className="flex flex-wrap items-center gap-1.5">

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Folder, File, ArrowUp, FolderOpen, X, Check } from 'lucide-react'
 import { api } from '../api'
+import { useEscape } from '../hooks/useEscape'
 import type { FSEntry } from '../types'
 
 interface Props {
@@ -19,6 +20,8 @@ export function FolderPickerModal({ open, initialPath, allowFile = false, title 
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [manualPath, setManualPath] = useState('')
+
+  useEscape(open, onClose)
 
   const loadDir = async (dirPath: string) => {
     setLoading(true)

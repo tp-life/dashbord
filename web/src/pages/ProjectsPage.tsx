@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Archive,
   ChevronDown,
@@ -10,21 +10,26 @@ import {
   Loader2,
   Pin,
   Plus,
+  Search,
   Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react'
 import { api, formatBytes, formatTime, wsUrl } from '../api'
+import type { ConfirmState } from '../components/ConfirmModal'
 import { defaultDockerConfig, DockerConfigFields } from '../components/DockerConfigFields'
 import { EnvVarsEditor } from '../components/EnvVarsEditor'
 import { FolderPickerModal } from '../components/FolderPickerModal'
-import type { Artifact, ArtifactMapping, DockerConfig, Project } from '../types'
+import { useEscape } from '../hooks/useEscape'
+import type { Artifact, ArtifactMapping, Deployment, DockerConfig, Project } from '../types'
 
 interface Props {
   projects: Project[]
+  deployments: Deployment[]
   onRefresh: () => void
   onOpenEnv: (p: Project) => void
+  onRequestConfirm: (state: ConfirmState) => void
   onNotify: (msg: string, isError?: boolean) => void
 }
 
@@ -84,25 +89,41 @@ const emptyProject = (): Partial<Project> => ({
   default_docker_config: defaultDockerConfig(),
 })
 
-export function ProjectsPage({ projects, onRefresh, onOpenEnv, onNotify }: Props) {
+export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRequestConfirm, onNotify }: Props) {
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Project | null>(null)
   const [form, setForm] = useState<Partial<Project>>(emptyProject())
   const [ignoresText, setIgnoresText] = useState('.git, node_modules, .venv, __pycache__, .DS_Store')
   const [saving, setSaving] = useState(false)
+  const [search, setSearch] = useState('')
+  const [typeFilter, setTypeFilter] = useState<string>('all')
 
-  // Folder picker state
   const [pickerTarget, setPickerTarget] = useState<
     { kind: 'local_dir' } | { kind: 'mapping'; index: number } | { kind: 'import_artifact'; projectId: string } | null
   >(null)
 
-  // Expanded Artifact Hub per project
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [artifactsMap, setArtifactsMap] = useState<Record<string, Artifact[]>>({})
   const [buildingProjId, setBuildingProjId] = useState<string | null>(null)
   const [buildLogProjId, setBuildLogProjId] = useState<string | null>(null)
   const [buildLogFailed, setBuildLogFailed] = useState(false)
   const [buildLogs, setBuildLogs] = useState<string[]>([])
+
+  useEscape(modalOpen && pickerTarget === null && !saving, () => setModalOpen(false))
+
+  const filteredProjects = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return projects.filter((p) => {
+      if (typeFilter !== 'all' && p.service_type !== typeFilter) return false
+      if (!q) return true
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.slug.toLowerCase().includes(q) ||
+        p.local_dir.toLowerCase().includes(q) ||
+        p.default_remote_dir.toLowerCase().includes(q)
+      )
+    })
+  }, [projects, search, typeFilter])
 
   const loadArtifacts = async (projectId: string) => {
     try {
@@ -177,15 +198,24 @@ export function ProjectsPage({ projects, onRefresh, onOpenEnv, onNotify }: Props
     }
   }
 
-  const remove = async (p: Project) => {
-    if (!confirm(`确定删除服务「${p.name}」吗？`)) return
-    try {
-      await api(`/api/projects/${p.id}`, { method: 'DELETE' })
-      onNotify('已删除服务')
-      onRefresh()
-    } catch (e: any) {
-      onNotify(e.message, true)
-    }
+  const remove = (p: Project) => {
+    const bound = deployments.filter((d) => d.project_id === p.id)
+    onRequestConfirm({
+      title: `删除服务模板 · ${p.name}`,
+      description: `确定删除服务模板「${p.name} (${p.slug})」吗？`,
+      impactItems: bound.map((d) => `级联移除部署绑定：${d.host_name}${d.instance_name ? ` (${d.instance_name})` : ''}`),
+      confirmLabel: '确认删除服务',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await api(`/api/projects/${p.id}`, { method: 'DELETE' })
+          onNotify('已删除服务')
+          onRefresh()
+        } catch (e: any) {
+          onNotify(e.message, true)
+        }
+      },
+    })
   }
 
   const buildArchiveOnly = (p: Project, arch: string, skipBuild = false) => {
@@ -293,9 +323,17 @@ export function ProjectsPage({ projects, onRefresh, onOpenEnv, onNotify }: Props
     loadArtifacts(a.project_id)
   }
 
-  const deleteArtifact = async (a: Artifact) => {
-    await api(`/api/artifacts/${a.id}`, { method: 'DELETE' })
-    loadArtifacts(a.project_id)
+  const deleteArtifact = (a: Artifact) => {
+    onRequestConfirm({
+      title: `删除归档包 · ${a.version}`,
+      description: `确定从本地产物仓库删除版本 ${a.version} (${formatBytes(a.size_bytes)}) 吗？`,
+      confirmLabel: '删除产物',
+      danger: true,
+      onConfirm: async () => {
+        await api(`/api/artifacts/${a.id}`, { method: 'DELETE' })
+        loadArtifacts(a.project_id)
+      },
+    })
   }
 
   const mappings = form.artifact_mappings || []
@@ -306,7 +344,7 @@ export function ProjectsPage({ projects, onRefresh, onOpenEnv, onNotify }: Props
         <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight text-slate-100">服务模板与本地产物仓库</h1>
           <p className="mt-1 text-xs text-slate-400">
-            每个服务原地绑定自己所在的本机任意文件夹，支持跨文件夹拼装产物，并自动在 <code className="text-slate-300">~/.dashbord/artifacts/</code> 归档稳定版供随时分发新机器
+            每个服务原地绑定本机文件夹，支持默认环境变量加密存储、Docker 配置模板，并在 <code className="text-slate-300">~/.dashbord/artifacts/</code> 归档稳定版
           </p>
         </div>
         <button
@@ -317,13 +355,52 @@ export function ProjectsPage({ projects, onRefresh, onOpenEnv, onNotify }: Props
         </button>
       </div>
 
+      {projects.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="relative min-w-[240px] flex-1 max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索服务名称、Slug 或本机目录路径..."
+              className="ui-input pl-9"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            {[
+              { id: 'all', label: '全部类型' },
+              { id: 'binary', label: '二进制' },
+              { id: 'docker', label: 'Docker' },
+              { id: 'frontend', label: '前端静态' },
+              { id: 'script', label: 'Python/Node' },
+              { id: 'legacy', label: '存量纳管' },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTypeFilter(t.id)}
+                className={`rounded-lg px-2.5 py-1.5 font-medium transition ${
+                  typeFilter === t.id ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {projects.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-12 text-center text-sm text-slate-400">
           暂无服务模板。点击右上角「新建服务模板」，选择你的本机项目文件夹即可开始。
         </div>
+      ) : filteredProjects.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center text-xs text-slate-500">
+          无匹配的服务模板
+        </div>
       ) : (
         <div className="space-y-3">
-          {projects.map((p) => {
+          {filteredProjects.map((p) => {
             const expanded = expandedId === p.id
             const arts = artifactsMap[p.id] || []
             return (
@@ -513,16 +590,16 @@ export function ProjectsPage({ projects, onRefresh, onOpenEnv, onNotify }: Props
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
           <form onSubmit={save} className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
               <span className="font-semibold text-slate-100">{editing ? '编辑服务模板' : '新建服务模板'}</span>
               <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-white">
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 text-xs">
               <div>
-                <label className="mb-1.5 block text-slate-400">服务类型预设（点击自动填入推荐构建与映射模板）</label>
+                <label className="ui-label">服务类型预设（点击自动填入推荐构建与映射模板）</label>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                   {[
                     { id: 'binary', label: 'Go/Rust 二进制' },
@@ -535,7 +612,7 @@ export function ProjectsPage({ projects, onRefresh, onOpenEnv, onNotify }: Props
                       type="button"
                       key={t.id}
                       onClick={() => applyPreset(t.id as any)}
-                      className={`rounded-lg border px-3 py-2 font-medium transition ${
+                      className={`h-9 rounded-lg border px-3 font-medium transition ${
                         form.service_type === t.id
                           ? 'border-indigo-500 bg-indigo-500/15 text-indigo-300'
                           : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-slate-200'
@@ -547,24 +624,24 @@ export function ProjectsPage({ projects, onRefresh, onOpenEnv, onNotify }: Props
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-slate-400">服务名称 *</label>
+                  <label className="ui-label">服务名称 *</label>
                   <input
                     required
                     value={form.name || ''}
                     onChange={(e) => setForm({ ...form, name: e.target.value })}
                     placeholder="如：订单后端 API / 管理后台前端"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                    className="ui-input"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-slate-400">英文标识 Slug（用于目录名、systemd 与 Caddy 文件名）</label>
+                  <label className="ui-label">英文标识 Slug（用于目录名、systemd 与 Caddy 文件名）</label>
                   <input
                     value={form.slug || ''}
                     onChange={(e) => setForm({ ...form, slug: e.target.value })}
                     placeholder="留空自动生成，如 order-api"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+                    className="ui-input font-mono"
                   />
                 </div>
               </div>
@@ -572,18 +649,18 @@ export function ProjectsPage({ projects, onRefresh, onOpenEnv, onNotify }: Props
               {form.service_type !== 'legacy' && (
                 <>
                   <div>
-                    <label className="mb-1 block text-slate-400">本机项目所在目录（任意路径，无需移动项目）</label>
+                    <label className="ui-label">本机项目所在目录（任意路径，无需移动项目；Docker 镜像模式可留空）</label>
                     <div className="flex gap-2">
                       <input
                         value={form.local_dir || ''}
                         onChange={(e) => setForm({ ...form, local_dir: e.target.value })}
                         placeholder="/Users/tp/work/my-project"
-                        className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+                        className="ui-input flex-1 font-mono"
                       />
                       <button
                         type="button"
                         onClick={() => setPickerTarget({ kind: 'local_dir' })}
-                        className="flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-2 text-indigo-300 hover:bg-indigo-500/25"
+                        className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 text-indigo-300 hover:bg-indigo-500/25"
                       >
                         <FolderOpen className="h-3.5 w-3.5" /> 选目录
                       </button>
@@ -591,7 +668,7 @@ export function ProjectsPage({ projects, onRefresh, onOpenEnv, onNotify }: Props
                         type="button"
                         disabled={!form.local_dir}
                         onClick={() => form.local_dir && autoDetectLocalDir(form.local_dir)}
-                        className="flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40"
+                        className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40"
                         title="扫描该目录自动填充构建命令、映射清单与启动命令"
                       >
                         <Sparkles className="h-3.5 w-3.5" /> 智能填充
@@ -599,17 +676,19 @@ export function ProjectsPage({ projects, onRefresh, onOpenEnv, onNotify }: Props
                     </div>
                   </div>
 
-                  <div>
-                    <label className="mb-1 block text-slate-400">
-                      本地构建命令（可选，自动注入 <code className="text-indigo-300">${'{TARGET_OS}'}</code> 和 <code className="text-indigo-300">${'{TARGET_ARCH}'}</code>）
-                    </label>
-                    <input
-                      value={form.build_command || ''}
-                      onChange={(e) => setForm({ ...form, build_command: e.target.value })}
-                      placeholder="例如：CGO_ENABLED=0 GOOS=${TARGET_OS} GOARCH=${TARGET_ARCH} go build -o dist/server ."
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
-                    />
-                  </div>
+                  {form.service_type !== 'docker' && (
+                    <div>
+                      <label className="ui-label">
+                        本地构建命令（可选，自动注入 <code className="text-indigo-300">${'{TARGET_OS}'}</code> 和 <code className="text-indigo-300">${'{TARGET_ARCH}'}</code>）
+                      </label>
+                      <input
+                        value={form.build_command || ''}
+                        onChange={(e) => setForm({ ...form, build_command: e.target.value })}
+                        placeholder="例如：CGO_ENABLED=0 GOOS=${TARGET_OS} GOARCH=${TARGET_ARCH} go build -o dist/server ."
+                        className="ui-input font-mono"
+                      />
+                    </div>
+                  )}
 
                   {/* Multi-folder Artifact Mapping */}
                   <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
@@ -626,14 +705,14 @@ export function ProjectsPage({ projects, onRefresh, onOpenEnv, onNotify }: Props
                             artifact_mappings: [...mappings, { source: '', target: '.', executable: false }],
                           })
                         }
-                        className="flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 text-[11px] text-slate-200 hover:bg-slate-700"
                       >
                         <Plus className="h-3 w-3" /> 添加路径映射
                       </button>
                     </div>
                     {mappings.map((m: ArtifactMapping, idx: number) => (
                       <div key={idx} className="flex flex-wrap items-center gap-2">
-                        <div className="flex flex-1 min-w-[200px] gap-1">
+                        <div className="flex min-w-[200px] flex-1 gap-1">
                           <input
                             value={m.source}
                             onChange={(e) => {
@@ -642,12 +721,12 @@ export function ProjectsPage({ projects, onRefresh, onOpenEnv, onNotify }: Props
                               setForm({ ...form, artifact_mappings: next })
                             }}
                             placeholder="本机源路径（如 dist 或 /other/path）"
-                            className="flex-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-slate-100"
+                            className="ui-input flex-1 font-mono"
                           />
                           <button
                             type="button"
                             onClick={() => setPickerTarget({ kind: 'mapping', index: idx })}
-                            className="rounded border border-slate-700 bg-slate-800 px-2 text-slate-300 hover:text-indigo-300"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-300 hover:text-indigo-300"
                             title="浏览选择路径"
                           >
                             <FolderOpen className="h-3.5 w-3.5" />
@@ -662,7 +741,7 @@ export function ProjectsPage({ projects, onRefresh, onOpenEnv, onNotify }: Props
                             setForm({ ...form, artifact_mappings: next })
                           }}
                           placeholder="远端相对路径（如 server 或 .）"
-                          className="w-36 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-slate-100"
+                          className="ui-input w-40 font-mono"
                         />
                         <label className="flex items-center gap-1 text-[11px] text-slate-400">
                           <input
@@ -689,17 +768,17 @@ export function ProjectsPage({ projects, onRefresh, onOpenEnv, onNotify }: Props
                   </div>
 
                   <div>
-                    <label className="mb-1 block text-slate-400">目录打包忽略规则（逗号分隔）</label>
+                    <label className="ui-label">目录打包忽略规则（逗号分隔）</label>
                     <input
                       value={ignoresText}
                       onChange={(e) => setIgnoresText(e.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+                      className="ui-input font-mono"
                     />
                   </div>
                 </>
               )}
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 items-end">
+              <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
                 <div>
                   <label className="ui-label">默认远端部署目录</label>
                   <input
@@ -751,21 +830,21 @@ export function ProjectsPage({ projects, onRefresh, onOpenEnv, onNotify }: Props
               )}
 
               <EnvVarsEditor
-                title="服务默认环境变量（所有实例默认继承，支持单机实例单独覆盖）"
+                title="服务默认环境变量（加密落盘，所有实例默认继承并支持单机覆盖）"
                 subtitle="部署时自动与实例专属变量合并并写入远端 shared/.env（systemd 与 Docker 均可直接读取）"
                 value={form.default_env_vars || []}
                 onChange={(next) => setForm({ ...form, default_env_vars: next })}
               />
             </div>
 
-            <div className="flex justify-end gap-2 border-t border-slate-800 bg-slate-950/60 px-5 py-3">
-              <button type="button" onClick={() => setModalOpen(false)} className="rounded-lg px-3.5 py-2 text-xs text-slate-400 hover:bg-slate-800">
+            <div className="flex shrink-0 justify-end gap-2 border-t border-slate-800 bg-slate-950/60 px-5 py-3">
+              <button type="button" onClick={() => setModalOpen(false)} className="inline-flex h-9 items-center rounded-lg px-3.5 text-xs text-slate-400 hover:bg-slate-800">
                 取消
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
               >
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 保存服务模板

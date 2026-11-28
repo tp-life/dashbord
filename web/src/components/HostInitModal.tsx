@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { CheckCircle2, Loader2, Minimize2, Play, Square, Wrench, X, XCircle } from 'lucide-react'
 import { api, wsUrl } from '../api'
+import { useEscape } from '../hooks/useEscape'
 import type { Host, InitLogEntry, InitScript, InitTask } from '../types'
 
 interface Props {
@@ -21,6 +22,8 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
   const [logs, setLogs] = useState<InitLogEntry[]>([])
   const endRef = useRef<HTMLDivElement | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
+
+  useEscape(Boolean(host), onClose)
 
   useEffect(() => {
     if (!host) return

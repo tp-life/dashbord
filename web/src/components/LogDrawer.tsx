@@ -1,7 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import { Copy, Pause, Play, ScrollText, Search, Trash2, X } from 'lucide-react'
 import { wsUrl } from '../api'
+import { useEscape } from '../hooks/useEscape'
 import type { Deployment } from '../types'
+
+function formatLogSourceHint(d: Deployment): string {
+  if (d.legacy_log_path?.trim()) return `tail -n 200 -F ${d.legacy_log_path.trim()}`
+  if (d.process_mode === 'docker') {
+    const cname = d.docker_config?.container_name?.trim() || d.service_name || `dashbord-${d.project_slug}`
+    return d.docker_config?.deploy_mode === 'compose'
+      ? `docker compose -p ${cname} logs -f --tail 200`
+      : `docker logs -f --tail 200 ${cname}`
+  }
+  if (d.process_mode === 'static' && d.caddy_enabled) return 'journalctl -u caddy -n 200 -f'
+  return `journalctl -u ${d.service_name || 'app'} -n 200 -f`
+}
 
 interface Props {
   deployment: Deployment | null
@@ -15,6 +28,8 @@ export function LogDrawer({ deployment, onClose }: Props) {
   const [status, setStatus] = useState<'connecting' | 'streaming' | 'closed'>('connecting')
   const bottomRef = useRef<HTMLDivElement | null>(null)
   const pausedRef = useRef(false)
+
+  useEscape(Boolean(deployment), onClose)
 
   useEffect(() => {
     pausedRef.current = paused
@@ -63,9 +78,10 @@ export function LogDrawer({ deployment, onClose }: Props) {
             <div>
               <div className="font-medium text-slate-100">
                 实时日志 · {deployment.project_name} @ {deployment.host_name}
+                {deployment.instance_name ? ` (${deployment.instance_name})` : ''}
               </div>
               <div className="font-mono text-xs text-slate-400">
-                {deployment.legacy_log_path || `journalctl -u ${deployment.service_name || 'caddy'}`}
+                {formatLogSourceHint(deployment)}
               </div>
             </div>
           </div>

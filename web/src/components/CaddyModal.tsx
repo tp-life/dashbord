@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { CheckCircle2, Cloud, Code2, Globe, Loader2, Lock, Plus, Sparkles, Trash2, X } from 'lucide-react'
-import { api } from '../api'
+import { api, getCaddyFileKey, isPrivateIP } from '../api'
+import { useEscape } from '../hooks/useEscape'
 import type { CaddyConfig, CloudflareConfig, CloudflareUpsertResult, Deployment } from '../types'
 
 interface Props {
@@ -39,15 +40,19 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
   const [resultMsg, setResultMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [syncCF, setSyncCF] = useState(false)
   const [cfProxied, setCFProxied] = useState(false)
+  const [useJumpIP, setUseJumpIP] = useState(true)
   const [syncingDNSOnly, setSyncingDNSOnly] = useState(false)
+
+  useEscape(Boolean(deployment) && !applying, onClose)
 
   useEffect(() => {
     if (!deployment) return
-    setEnabled(deployment.caddy_enabled || true)
+    setEnabled(Boolean(deployment.caddy_enabled))
     setCfg(defaultCaddy(deployment))
     setResultMsg(null)
-    setSyncCF(Boolean(cfConfig?.configured))
+    setSyncCF(Boolean(cfConfig?.configured) && !isPrivateIP(deployment.host_address))
     setCFProxied(Boolean(cfConfig?.default_proxied))
+    setUseJumpIP(true)
   }, [deployment, cfConfig?.configured, cfConfig?.default_proxied])
 
   useEffect(() => {
@@ -114,6 +119,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
       body: JSON.stringify({
         domain: cleanDomain,
         host_id: deployment.host_id,
+        use_jump_ip: useJumpIP,
         proxied: cfProxied,
         comment: `Dashbord Caddy (${deployment.project_name} @ ${deployment.host_name})`,
       }),
@@ -171,9 +177,10 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
             <Globe className="h-4 w-4 shrink-0 text-cyan-400" />
             <span className="truncate font-semibold text-slate-100">
               Caddy 站点编排 · {deployment.project_name} @ {deployment.host_name}
+              {deployment.instance_name ? ` (${deployment.instance_name})` : ''}
             </span>
             <span className="hidden shrink-0 rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-400 sm:inline-block">
-              /etc/caddy/conf.d/{deployment.project_slug}.caddy
+              /etc/caddy/conf.d/{getCaddyFileKey(deployment)}.caddy
             </span>
           </div>
           <button onClick={onClose} className="shrink-0 rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
@@ -336,16 +343,27 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                           />
                           生效 Caddy 前自动创建/更新此域名 A 记录
                         </label>
-                        <label className="flex cursor-pointer items-center gap-1.5">
-                          <input
-                            type="checkbox"
-                            checked={cfProxied}
-                            onChange={(e) => setCFProxied(e.target.checked)}
-                            className="accent-amber-500"
-                          />
-                          开启小黄云代理 (Proxied)
-                        </label>
-                      </div>
+                         <label className="flex cursor-pointer items-center gap-1.5">
+                           <input
+                             type="checkbox"
+                             checked={cfProxied}
+                             onChange={(e) => setCFProxied(e.target.checked)}
+                             className="accent-amber-500"
+                           />
+                           开启小黄云代理 (Proxied)
+                         </label>
+                         {isPrivateIP(deployment.host_address) && (
+                           <label className="flex cursor-pointer items-center gap-1.5 text-amber-300">
+                             <input
+                               type="checkbox"
+                               checked={useJumpIP}
+                               onChange={(e) => setUseJumpIP(e.target.checked)}
+                               className="accent-amber-500"
+                             />
+                             目标机为内网 IP，改用跳板机公网 IP 解析
+                           </label>
+                         )}
+                       </div>
                     ) : (
                       <div className="text-[11px] text-slate-400">
                         配置 Cloudflare API Token 后，可在这里一键自动把域名解析到目标机器 IP，无需切去 Cloudflare 后台手动建记录。
@@ -518,12 +536,12 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                     </label>
                   </div>
                   <div>
-                    <label className="mb-1 block text-slate-400">最大请求体限制 (request_body max_size)</label>
+                    <label className="ui-label">最大请求体限制 (request_body max_size)</label>
                     <input
                       value={cfg.max_body_size || ''}
                       onChange={(e) => setCfg({ ...cfg, max_body_size: e.target.value })}
                       placeholder="留空不限制，如 50MB / 200MB"
-                      className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-slate-100"
+                      className="ui-input font-mono"
                     />
                   </div>
                 </div>
@@ -532,21 +550,21 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                 <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/50 p-3">
                   <div className="flex items-center gap-1.5 font-medium text-slate-200">
                     <Lock className="h-3.5 w-3.5 text-amber-400" />
-                    网关 Basic Auth 密码保护（可选，填明文自动转 bcrypt 哈希）
+                    网关 Basic Auth 密码保护（可选，填明文自动转 bcrypt 哈希并加密落盘）
                   </div>
                   <div className="grid grid-cols-2 gap-2.5">
                     <input
                       value={cfg.basic_auth_user || ''}
                       onChange={(e) => setCfg({ ...cfg, basic_auth_user: e.target.value })}
                       placeholder="用户名（如 admin，留空关闭）"
-                      className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-slate-100"
+                      className="ui-input font-mono"
                     />
                     <input
                       type="password"
                       value={cfg.basic_auth_pass || ''}
                       onChange={(e) => setCfg({ ...cfg, basic_auth_pass: e.target.value })}
                       placeholder="访问密码或 $2a$ 哈希"
-                      className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-slate-100"
+                      className="ui-input font-mono"
                     />
                   </div>
                 </div>

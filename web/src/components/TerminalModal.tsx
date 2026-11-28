@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { ShieldAlert, Terminal, X } from 'lucide-react'
+import { RefreshCw, ShieldAlert, Terminal, X } from 'lucide-react'
 import { wsUrl } from '../api'
 import type { Host } from '../types'
 
@@ -13,10 +13,12 @@ interface Props {
 export function TerminalModal({ host, onClose }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
-  const [connected, setConnected] = useState(false)
+  const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected'>('connecting')
+  const [reconnectSeq, setReconnectSeq] = useState(0)
 
   useEffect(() => {
     if (!host || !containerRef.current) return
+    setStatus('connecting')
 
     const term = new XTerm({
       cursorBlink: true,
@@ -33,13 +35,25 @@ export function TerminalModal({ host, onClose }: Props) {
     term.loadAddon(fitAddon)
     term.open(containerRef.current)
     fitAddon.fit()
+    term.focus()
 
     const ws = new WebSocket(wsUrl(`/api/hosts/${host.id}/ws/ssh`))
     wsRef.current = ws
 
+    const syncSize = () => {
+      try {
+        fitAddon.fit()
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     ws.onopen = () => {
-      setConnected(true)
-      ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
+      setStatus('connected')
+      syncSize()
     }
     ws.onmessage = (ev) => {
       try {
@@ -52,8 +66,8 @@ export function TerminalModal({ host, onClose }: Props) {
       }
     }
     ws.onclose = () => {
-      setConnected(false)
-      term.writeln('\r\n\x1b[33m[连接已断开]\x1b[0m')
+      setStatus('disconnected')
+      term.writeln('\r\n\x1b[33m[连接已断开，点击右上角「重新连接」即可恢复会话]\x1b[0m')
     }
 
     const disp = term.onData((data) => {
@@ -62,21 +76,18 @@ export function TerminalModal({ host, onClose }: Props) {
       }
     })
 
-    const onResize = () => {
-      fitAddon.fit()
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
-      }
-    }
-    window.addEventListener('resize', onResize)
+    const ro = new ResizeObserver(() => syncSize())
+    ro.observe(containerRef.current)
+    window.addEventListener('resize', syncSize)
 
     return () => {
-      window.removeEventListener('resize', onResize)
+      ro.disconnect()
+      window.removeEventListener('resize', syncSize)
       disp.dispose()
       ws.close()
       term.dispose()
     }
-  }, [host])
+  }, [host, reconnectSeq])
 
   if (!host) return null
 
@@ -94,53 +105,77 @@ export function TerminalModal({ host, onClose }: Props) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="flex h-[84vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-[#090d16] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/90 px-4 py-2.5">
-          <div className="flex items-center gap-3">
-            <Terminal className="h-4 w-4 text-emerald-400" />
-            <span className="font-medium text-slate-100">{host.name}</span>
-            <span className="font-mono text-xs text-slate-400">
+      <div className="flex h-[85vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-[#090d16] shadow-2xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Terminal className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span className="truncate font-medium text-slate-100">{host.name}</span>
+            <span className="hidden font-mono text-xs text-slate-400 sm:inline">
               {host.username}@{host.host}:{host.port}
+              {host.jump_host_name ? ` (跳板: ${host.jump_host_name})` : ''}
             </span>
             <span
-              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                connected ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-700 text-slate-400'
+              className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                status === 'connected'
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : status === 'connecting'
+                  ? 'bg-amber-500/15 text-amber-300'
+                  : 'bg-rose-500/15 text-rose-300'
               }`}
             >
-              {connected ? '已连接' : '连接中...'}
+              {status === 'connected' ? '已连接' : status === 'connecting' ? '连接中...' : '已断开'}
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {status === 'disconnected' && (
+              <button
+                onClick={() => setReconnectSeq((s) => s + 1)}
+                className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 text-xs font-medium text-white hover:bg-indigo-500"
+              >
+                <RefreshCw className="h-3 w-3" /> 重新连接
+              </button>
+            )}
             {host.username !== 'root' && (
               <button
+                disabled={status !== 'connected'}
                 onClick={elevateRoot}
-                className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1 text-xs font-medium text-amber-300 transition hover:bg-amber-500/25"
-                title="自动注入已加密保存的 sudo 密码并切换为 root 交互终端"
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 text-xs font-medium text-amber-300 transition hover:bg-amber-500/25 disabled:opacity-40"
+                title="无回显注入已加密保存的 sudo 密码并切换为 root 交互终端"
               >
                 <ShieldAlert className="h-3.5 w-3.5" />
-                一键 sudo -i 切 Root
+                sudo -i 切 Root
               </button>
             )}
             <button
-              onClick={() => sendInput('df -h && free -h\n')}
-              className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-700"
+              disabled={status !== 'connected'}
+              onClick={() => sendInput('ss -tlnp\n')}
+              className="inline-flex h-7 items-center rounded-lg border border-slate-700 bg-slate-800 px-2 text-[11px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
             >
-              磁盘/内存
+              端口占用
             </button>
             <button
-              onClick={() => sendInput('systemctl --failed\n')}
-              className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-700"
+              disabled={status !== 'connected'}
+              onClick={() => sendInput('docker ps -a 2>/dev/null || systemctl --failed\n')}
+              className="inline-flex h-7 items-center rounded-lg border border-slate-700 bg-slate-800 px-2 text-[11px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
             >
-              异常服务
+              容器/异常服务
+            </button>
+            <button
+              disabled={status !== 'connected'}
+              onClick={() => sendInput('df -h && free -h\n')}
+              className="inline-flex h-7 items-center rounded-lg border border-slate-700 bg-slate-800 px-2 text-[11px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
+            >
+              磁盘/内存
             </button>
             <button onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
-        <div ref={containerRef} className="flex-1 overflow-hidden p-2" />
+        <div ref={containerRef} className="min-h-0 flex-1 overflow-hidden p-2" />
       </div>
     </div>
   )
 }
+export default TerminalModal

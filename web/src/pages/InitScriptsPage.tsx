@@ -13,6 +13,8 @@ import {
   XCircle,
 } from 'lucide-react'
 import { api, formatTime, wsUrl } from '../api'
+import type { ConfirmState } from '../components/ConfirmModal'
+import { useEscape } from '../hooks/useEscape'
 import type { Host, InitLogEntry, InitScript, InitTask } from '../types'
 
 interface Props {
@@ -20,10 +22,11 @@ interface Props {
   tasks: InitTask[]
   onTasksChange: () => void
   onHostsUpdated: () => void
+  onRequestConfirm: (state: ConfirmState) => void
   onNotify: (msg: string, isError?: boolean) => void
 }
 
-export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, onNotify }: Props) {
+export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, onRequestConfirm, onNotify }: Props) {
   const [scripts, setScripts] = useState<InitScript[]>([])
   const [selectedHostIds, setSelectedHostIds] = useState<string[]>([])
   const [selectedScriptIds, setSelectedScriptIds] = useState<string[]>([])
@@ -42,6 +45,8 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [script, setScript] = useState('')
+
+  useEscape(modalOpen, () => setModalOpen(false))
 
   const loadScripts = useCallback(() => {
     api<InitScript[]>('/api/init-scripts').then(setScripts).catch(() => {})
@@ -161,15 +166,22 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
     }
   }
 
-  const cancelTask = async (task: InitTask) => {
-    if (!confirm(`确定手动中止「${task.host_name}」正在运行的初始化任务吗？`)) return
-    try {
-      await api(`/api/init-tasks/${task.id}/cancel`, { method: 'POST' })
-      onNotify(`已发送中止指令给 ${task.host_name}`)
-      onTasksChange()
-    } catch (err: any) {
-      onNotify(err.message, true)
-    }
+  const cancelTask = (task: InitTask) => {
+    onRequestConfirm({
+      title: `中止初始化任务 · ${task.host_name}`,
+      description: `确定手动中止「${task.host_name}」正在后台运行的初始化脚本吗？`,
+      confirmLabel: '立即中止',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await api(`/api/init-tasks/${task.id}/cancel`, { method: 'POST' })
+          onNotify(`已发送中止指令给 ${task.host_name}`)
+          onTasksChange()
+        } catch (err: any) {
+          onNotify(err.message, true)
+        }
+      },
+    })
   }
 
   const clearFinished = async () => {
@@ -220,11 +232,18 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
     }
   }
 
-  const remove = async (sc: InitScript) => {
-    if (!confirm(`确定删除脚本「${sc.name}」吗？`)) return
-    await api(`/api/init-scripts/${sc.id}`, { method: 'DELETE' })
-    onNotify('已删除脚本')
-    loadScripts()
+  const remove = (sc: InitScript) => {
+    onRequestConfirm({
+      title: `删除脚本 · ${sc.name}`,
+      description: `确定删除自定义初始化脚本「${sc.name}」吗？`,
+      confirmLabel: '确认删除',
+      danger: true,
+      onConfirm: async () => {
+        await api(`/api/init-scripts/${sc.id}`, { method: 'DELETE' })
+        onNotify('已删除脚本')
+        loadScripts()
+      },
+    })
   }
 
   const activeTask = tasks.find((t) => t.id === activeTaskId) || activeTaskMeta
@@ -475,30 +494,30 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
             </div>
             <div className="space-y-3.5 p-5 text-xs">
               <div>
-                <label className="mb-1 block text-slate-400">脚本名称 *</label>
+                <label className="ui-label">脚本名称 *</label>
                 <input
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                  className="ui-input"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-slate-400">说明</label>
+                <label className="ui-label">说明</label>
                 <input
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                  className="ui-input"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-slate-400">Bash 脚本内容（将以 sudo 权限执行）*</label>
+                <label className="ui-label">Bash 脚本内容（将以 sudo 权限执行）*</label>
                 <textarea
                   required
                   rows={12}
                   value={script}
                   onChange={(e) => setScript(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-[#070a12] p-3 font-mono text-xs text-emerald-200"
+                  className="ui-textarea font-mono text-xs text-emerald-200"
                 />
               </div>
             </div>
