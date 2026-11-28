@@ -1,0 +1,146 @@
+@import "tailwindcss";
+@import "@xterm/xterm/css/xterm.css";
+
+:root {
+  color-scheme: dark;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+}
+
+@layer components {
+  /* Unified 36px dark form controls so input / select / button align pixel-perfectly on the same row */
+  .ui-input,
+  .ui-select {
+    height: 2.25rem; /* 36px */
+    width: 100%;
+    border-radius: 0.5rem;
+    border: 1px solid rgb(51 65 85 / 0.85);
+    background-color: rgb(2 6 23 / 0.9);
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
+    font-size: 0.75rem;
+    line-height: 1.25rem;
+    color: rgb(241 245 249);
+    transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+  }
+
+  .ui-input::placeholder {
+    color: rgb(100 116 139);
+  }
+
+  .ui-input:focus,
+  .ui-select:focus {
+    outline: none;
+    border-color: rgb(99 102 241);
+    box-shadow: 0 0 0 2px rgb(99 102 241 / 0.2);
+  }
+
+  .ui-select {
+    appearance: none;
+    padding-right: 2rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.625rem center;
+    background-size: 0.875rem;
+  }
+
+  .ui-select option {
+    background-color: rgb(15 23 42);
+    color: rgb(241 245 249);
+  }
+
+  .ui-input-sm,
+  .ui-select-sm {
+    height: 2rem; /* 32px */
+    padding-left: 0.625rem;
+    padding-right: 0.625rem;
+  }
+
+  .ui-select-sm {
+    padding-right: 1.75rem;
+    background-position: right 0.5rem center;
+  }
+
+  .ui-textarea {
+    width: 100%;
+    border-radius: 0.5rem;
+    border: 1px solid rgb(51 65 85 / 0.85);
+    background-color: rgb(2 6 23 / 0.9);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.75rem;
+    line-height: 1.5;
+    color: rgb(241 245 249);
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .ui-textarea::placeholder {
+    color: rgb(100 116 139);
+  }
+
+  .ui-textarea:focus {
+    outline: none;
+    border-color: rgb(99 102 241);
+    box-shadow: 0 0 0 2px rgb(99 102 241 / 0.2);
+  }
+
+  .ui-card {
+    border-radius: 0.75rem;
+    border: 1px solid rgb(30 41 59 / 0.95);
+    background-color: rgb(15 23 42 / 0.78);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.25), inset 0 1px 0 rgb(255 255 255 / 0.03);
+  }
+
+  .ui-label {
+    display: block;
+    margin-bottom: 0.375rem;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1rem;
+    color: rgb(148 163 184);
+  }
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}

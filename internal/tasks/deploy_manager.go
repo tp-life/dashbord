@@ -1,0 +1,608 @@
+package tasks
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"dashbord/internal/deployer"
+	"dashbord/internal/store"
+
+	"github.com/google/uuid"
+)
+
+const (
+	maxDeployLogsPerTask   = 4000
+	maxRetainedDeployTasks = 40
+)
+
+type DeployLogEntry struct {
+	Timestamp    string `json:"timestamp"`
+	DeploymentID string `json:"deployment_id,omitempty"`
+	Instance     string `json:"instance,omitempty"`
+	Stage        string `json:"stage"`
+	Message      string `json:"message"`
+}
+
+type DeployInstanceState struct {
+	Status  string `json:"status"` // queued | running | success | failed
+	Message string `json:"message,omitempty"`
+}
+
+type DeployTaskSnapshot struct {
+	ID             string                         `json:"id"`
+	Kind           string                         `json:"kind"` // single | batch
+	ProjectID      string                         `json:"project_id"`
+	ProjectName    string                         `json:"project_name"`
+	DeploymentID   string                         `json:"deployment_id,omitempty"`
+	DeploymentIDs  []string                       `json:"deployment_ids,omitempty"`
+	Title          string                         `json:"title"`
+	Action         string                         `json:"action"` // deploy | rollback | config_sync
+	Status         string                         `json:"status"` // running | success | error | cancelled
+	Summary        string                         `json:"summary,omitempty"`
+	Error          string                         `json:"error,omitempty"`
+	InstanceStatus map[string]DeployInstanceState `json:"instance_status,omitempty"`
+	LogCount       int                            `json:"log_count"`
+	Logs           []DeployLogEntry               `json:"logs,omitempty"`
+	StartedAt      time.Time                      `json:"started_at"`
+	FinishedAt     *time.Time                     `json:"finished_at,omitempty"`
+}
+
+type DeployTaskEvent struct {
+	Type         string               `json:"type"` // snapshot | log | instance_status | done | error | cancelled
+	Task         *DeployTaskSnapshot  `json:"task,omitempty"`
+	Entry        *DeployLogEntry      `json:"entry,omitempty"`
+	DeploymentID string               `json:"deployment_id,omitempty"`
+	State        *DeployInstanceState `json:"state,omitempty"`
+	Message      string               `json:"message,omitempty"`
+}
+
+type DeployTaskRequest struct {
+	Kind          string   `json:"kind"` // single | batch
+	DeploymentID  string   `json:"deployment_id"`
+	ProjectID     string   `json:"project_id"`
+	DeploymentIDs []string `json:"deployment_ids"`
+	Mode          string   `json:"mode"`     // deploy | rollback
+	Action        string   `json:"action"`   // deploy | config_sync
+	Strategy      string   `json:"strategy"` // rolling | parallel
+	StopOnError   bool     `json:"stop_on_error"`
+	ArtifactID    string   `json:"artifact_id"`
+	BuildNow      bool     `json:"build_now"`
+	SkipBuild     bool     `json:"skip_build"`
+	OverridePath  string   `json:"override_path"`
+	TargetVersion string   `json:"target_version"`
+	Notes         string   `json:"notes"`
+}
+
+type deployTask struct {
+	mu             sync.Mutex
+	id             string
+	kind           string
+	projectID      string
+	projectName    string
+	deploymentID   string
+	deploymentIDs  []string
+	title          string
+	action         string
+	status         string
+	summary        string
+	errMsg         string
+	instanceStatus map[string]DeployInstanceState
+	logs           []DeployLogEntry
+	startedAt      time.Time
+	finishedAt     *time.Time
+	cancel         context.CancelFunc
+	subs           map[chan DeployTaskEvent]struct{}
+}
+
+func (t *deployTask) snapshotLocked(includeLogs bool) DeployTaskSnapshot {
+	instCopy := make(map[string]DeployInstanceState, len(t.instanceStatus))
+	for k, v := range t.instanceStatus {
+		instCopy[k] = v
+	}
+	snap := DeployTaskSnapshot{
+		ID:             t.id,
+		Kind:           t.kind,
+		ProjectID:      t.projectID,
+		ProjectName:    t.projectName,
+		DeploymentID:   t.deploymentID,
+		DeploymentIDs:  append([]string(nil), t.deploymentIDs...),
+		Title:          t.title,
+		Action:         t.action,
+		Status:         t.status,
+		Summary:        t.summary,
+		Error:          t.errMsg,
+		InstanceStatus: instCopy,
+		LogCount:       len(t.logs),
+		StartedAt:      t.startedAt,
+	}
+	if t.finishedAt != nil {
+		ft := *t.finishedAt
+		snap.FinishedAt = &ft
+	}
+	if includeLogs {
+		snap.Logs = append([]DeployLogEntry(nil), t.logs...)
+	}
+	return snap
+}
+
+func (t *deployTask) emitLog(depID, instance, stage, msg string) {
+	entry := DeployLogEntry{
+		Timestamp:    time.Now().Format("15:04:05"),
+		DeploymentID: depID,
+		Instance:     instance,
+		Stage:        stage,
+		Message:      msg,
+	}
+	t.mu.Lock()
+	if len(t.logs) >= maxDeployLogsPerTask {
+		t.logs = append(t.logs[200:], entry)
+	} else {
+		t.logs = append(t.logs, entry)
+	}
+	t.broadcastLocked(DeployTaskEvent{Type: "log", Entry: &entry})
+	t.mu.Unlock()
+}
+
+func (t *deployTask) setInstanceState(depID, status, msg string) {
+	st := DeployInstanceState{Status: status, Message: msg}
+	t.mu.Lock()
+	t.instanceStatus[depID] = st
+	t.broadcastLocked(DeployTaskEvent{
+		Type:         "instance_status",
+		DeploymentID: depID,
+		State:        &st,
+	})
+	t.mu.Unlock()
+}
+
+func (t *deployTask) finish(status, summary, errMsg string) {
+	now := time.Now().UTC()
+	t.mu.Lock()
+	t.status = status
+	t.summary = summary
+	t.errMsg = errMsg
+	t.finishedAt = &now
+	evType := "done"
+	if status == "error" {
+		evType = "error"
+	} else if status == "cancelled" {
+		evType = "cancelled"
+	}
+	snap := t.snapshotLocked(false)
+	t.broadcastLocked(DeployTaskEvent{
+		Type:    evType,
+		Task:    &snap,
+		Message: summary,
+	})
+	t.mu.Unlock()
+}
+
+func (t *deployTask) broadcastLocked(ev DeployTaskEvent) {
+	for ch := range t.subs {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
+// DeployManager runs single and multi-instance deployments in detached background goroutines
+// so closing modals, switching tabs, or refreshing the browser never interrupts builds/transfers.
+type DeployManager struct {
+	store    *store.Store
+	deployer *deployer.Engine
+
+	mu    sync.RWMutex
+	tasks map[string]*deployTask
+}
+
+func NewDeployManager(st *store.Store, eng *deployer.Engine) *DeployManager {
+	return &DeployManager{
+		store:    st,
+		deployer: eng,
+		tasks:    make(map[string]*deployTask),
+	}
+}
+
+func (m *DeployManager) Start(req DeployTaskRequest) (*DeployTaskSnapshot, error) {
+	if req.Kind == "batch" || len(req.DeploymentIDs) > 0 {
+		return m.startBatch(req)
+	}
+	return m.startSingle(req)
+}
+
+func (m *DeployManager) startSingle(req DeployTaskRequest) (*DeployTaskSnapshot, error) {
+	if req.DeploymentID == "" {
+		return nil, errors.New("缺少部署实例 ID")
+	}
+	dep, err := m.store.GetDeployment(req.DeploymentID)
+	if err != nil {
+		return nil, err
+	}
+	action := req.Action
+	if req.Mode == "rollback" {
+		action = "rollback"
+	} else if action == "" {
+		action = "deploy"
+	}
+
+	title := fmt.Sprintf("%s → %s", dep.ProjectName, dep.HostName)
+	if dep.InstanceName != "" {
+		title += " (" + dep.InstanceName + ")"
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	task := &deployTask{
+		id:             uuid.NewString(),
+		kind:           "single",
+		projectID:      dep.ProjectID,
+		projectName:    dep.ProjectName,
+		deploymentID:   dep.ID,
+		deploymentIDs:  []string{dep.ID},
+		title:          title,
+		action:         action,
+		status:         "running",
+		instanceStatus: map[string]DeployInstanceState{dep.ID: {Status: "running"}},
+		startedAt:      time.Now().UTC(),
+		cancel:         cancel,
+		subs:           make(map[chan DeployTaskEvent]struct{}),
+	}
+
+	m.mu.Lock()
+	m.tasks[task.id] = task
+	m.pruneLocked()
+	m.mu.Unlock()
+
+	snap := task.snapshotLocked(true)
+
+	go func() {
+		defer cancel()
+		onLog := func(stage, msg string) {
+			task.emitLog(dep.ID, "", stage, msg)
+		}
+		var runErr error
+		if req.Mode == "rollback" {
+			_, runErr = m.deployer.Rollback(ctx, dep.ID, req.TargetVersion, onLog)
+		} else {
+			_, runErr = m.deployer.Deploy(ctx, dep.ID, deployer.DeployOptions{
+				ArtifactID:   req.ArtifactID,
+				BuildNow:     req.BuildNow,
+				SkipBuild:    req.SkipBuild,
+				OverridePath: req.OverridePath,
+				Notes:        req.Notes,
+				Action:       req.Action,
+			}, onLog)
+		}
+		if runErr != nil {
+			if errors.Is(runErr, context.Canceled) || ctx.Err() == context.Canceled {
+				task.setInstanceState(dep.ID, "failed", "已中止")
+				task.emitLog(dep.ID, "", "error", "任务已被手动中止")
+				task.finish("cancelled", "部署已手动中止", "用户手动中止")
+				return
+			}
+			task.setInstanceState(dep.ID, "failed", runErr.Error())
+			task.finish("error", runErr.Error(), runErr.Error())
+			return
+		}
+		task.setInstanceState(dep.ID, "success", "已完成")
+		doneMsg := "部署成功"
+		if req.Mode == "rollback" {
+			doneMsg = "回滚完成"
+		}
+		task.finish("success", doneMsg, "")
+	}()
+
+	return &snap, nil
+}
+
+func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, error) {
+	if req.ProjectID == "" || len(req.DeploymentIDs) == 0 {
+		return nil, errors.New("请选择服务与至少一个部署实例")
+	}
+	proj, err := m.store.GetProject(req.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+
+	type targetItem struct {
+		dep   *store.Deployment
+		host  *store.Host
+		label string
+		arch  string
+	}
+	targets := make([]targetItem, 0, len(req.DeploymentIDs))
+	initState := make(map[string]DeployInstanceState, len(req.DeploymentIDs))
+	validIDs := make([]string, 0, len(req.DeploymentIDs))
+
+	for _, did := range req.DeploymentIDs {
+		dep, err := m.store.GetDeployment(did)
+		if err != nil || dep.ProjectID != proj.ID {
+			continue
+		}
+		host, err := m.store.GetHost(dep.HostID)
+		if err != nil {
+			continue
+		}
+		lbl := host.Name
+		if dep.InstanceName != "" {
+			lbl += " / " + dep.InstanceName
+		}
+		arch := host.Arch
+		if arch == "" {
+			arch = "amd64"
+		}
+		if proj.ServiceType == "frontend" || proj.ServiceType == "script" || proj.ServiceType == "docker" {
+			arch = "any"
+		}
+		targets = append(targets, targetItem{dep: dep, host: host, label: lbl, arch: arch})
+		initState[dep.ID] = DeployInstanceState{Status: "queued", Message: "排队中"}
+		validIDs = append(validIDs, dep.ID)
+	}
+	if len(targets) == 0 {
+		return nil, errors.New("未找到有效的目标部署实例")
+	}
+
+	action := req.Action
+	if action == "" {
+		action = "deploy"
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	task := &deployTask{
+		id:             uuid.NewString(),
+		kind:           "batch",
+		projectID:      proj.ID,
+		projectName:    proj.Name,
+		deploymentIDs:  validIDs,
+		title:          fmt.Sprintf("%s (批量 %d 实例)", proj.Name, len(targets)),
+		action:         action,
+		status:         "running",
+		instanceStatus: initState,
+		startedAt:      time.Now().UTC(),
+		cancel:         cancel,
+		subs:           make(map[chan DeployTaskEvent]struct{}),
+	}
+
+	m.mu.Lock()
+	m.tasks[task.id] = task
+	m.pruneLocked()
+	m.mu.Unlock()
+
+	snap := task.snapshotLocked(true)
+
+	go func() {
+		defer cancel()
+		artifactByArch := make(map[string]string)
+		if action != "config_sync" {
+			if req.ArtifactID != "" && !req.BuildNow {
+				for _, t := range targets {
+					artifactByArch[t.arch] = req.ArtifactID
+				}
+			} else {
+				needArch := make(map[string]bool)
+				for _, t := range targets {
+					isDockerImageOnly := t.dep.ProcessMode == "docker" && (t.dep.DockerConfig.DeployMode == "image" || (t.dep.DockerConfig.DeployMode == "" && strings.TrimSpace(t.dep.DockerConfig.Image) != "" && strings.TrimSpace(proj.LocalDir) == ""))
+					if t.dep.ProcessMode != "legacy" && !isDockerImageOnly {
+						needArch[t.arch] = true
+					}
+				}
+				for arch := range needArch {
+					task.emitLog("", "全局构建", "build", fmt.Sprintf("正在为架构 %s 统一构建并打包产物（同架构实例自动共享）...", arch))
+					art, err := m.deployer.BuildAndArchiveWithOptions(ctx, proj, deployer.BuildOptions{
+						TargetArch: arch,
+						Notes:      req.Notes,
+						SkipBuild:  req.SkipBuild,
+					}, func(stage, msg string) {
+						task.emitLog("", "全局构建", stage, msg)
+					})
+					if err != nil {
+						if errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled {
+							task.finish("cancelled", "批量发布已在构建阶段手动中止", "用户手动中止")
+							return
+						}
+						task.emitLog("", "全局构建", "error", "统一构建失败: "+err.Error())
+						task.finish("error", "统一构建失败: "+err.Error(), err.Error())
+						return
+					}
+					artifactByArch[arch] = art.ID
+				}
+			}
+		}
+
+		var okCount, failCount int
+		var countMu sync.Mutex
+
+		runOne := func(t targetItem) error {
+			task.setInstanceState(t.dep.ID, "running", "正在发布...")
+			task.emitLog(t.dep.ID, t.label, "deploy", fmt.Sprintf("开始发布实例 %s (%s)", t.label, t.dep.RemoteDir))
+			_, err := m.deployer.Deploy(ctx, t.dep.ID, deployer.DeployOptions{
+				ArtifactID: artifactByArch[t.arch],
+				BuildNow:   false,
+				Action:     action,
+				Notes:      req.Notes,
+			}, func(stage, msg string) {
+				task.emitLog(t.dep.ID, t.label, stage, msg)
+			})
+			countMu.Lock()
+			if err != nil {
+				failCount++
+			} else {
+				okCount++
+			}
+			countMu.Unlock()
+			if err != nil {
+				task.setInstanceState(t.dep.ID, "failed", err.Error())
+				return err
+			}
+			task.setInstanceState(t.dep.ID, "success", "发布成功")
+			return nil
+		}
+
+		if req.Strategy == "parallel" {
+			var wg sync.WaitGroup
+			sem := make(chan struct{}, 4)
+			for _, t := range targets {
+				t := t
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					if ctx.Err() != nil {
+						task.setInstanceState(t.dep.ID, "failed", "已取消")
+						return
+					}
+					_ = runOne(t)
+				}()
+			}
+			wg.Wait()
+		} else {
+			for _, t := range targets {
+				if ctx.Err() != nil {
+					task.setInstanceState(t.dep.ID, "failed", "已取消")
+					continue
+				}
+				if err := runOne(t); err != nil && req.StopOnError && ctx.Err() == nil {
+					task.emitLog("", "批量发布", "error", "已开启「遇错即停」，停止后续节点发布")
+					break
+				}
+			}
+		}
+
+		if ctx.Err() == context.Canceled {
+			task.finish("cancelled", fmt.Sprintf("批量发布已中止（已完成 %d/%d）", okCount, len(targets)), "用户手动中止")
+			return
+		}
+		summary := fmt.Sprintf("批量发布完成：成功 %d 台，失败 %d 台（共 %d 台）", okCount, failCount, len(targets))
+		if failCount > 0 {
+			task.finish("error", summary, summary)
+		} else {
+			task.finish("success", summary, "")
+		}
+	}()
+
+	return &snap, nil
+}
+
+func (m *DeployManager) List(includeLogs bool) []DeployTaskSnapshot {
+	m.mu.RLock()
+	list := make([]*deployTask, 0, len(m.tasks))
+	for _, t := range m.tasks {
+		list = append(list, t)
+	}
+	m.mu.RUnlock()
+
+	out := make([]DeployTaskSnapshot, 0, len(list))
+	for _, t := range list {
+		t.mu.Lock()
+		out = append(out, t.snapshotLocked(includeLogs))
+		t.mu.Unlock()
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].StartedAt.After(out[j].StartedAt)
+	})
+	return out
+}
+
+func (m *DeployManager) Get(id string, includeLogs bool) (*DeployTaskSnapshot, error) {
+	m.mu.RLock()
+	t, ok := m.tasks[id]
+	m.mu.RUnlock()
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	t.mu.Lock()
+	snap := t.snapshotLocked(includeLogs)
+	t.mu.Unlock()
+	return &snap, nil
+}
+
+func (m *DeployManager) Cancel(id string) (*DeployTaskSnapshot, error) {
+	m.mu.RLock()
+	t, ok := m.tasks[id]
+	m.mu.RUnlock()
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	t.mu.Lock()
+	cancel := t.cancel
+	running := t.status == "running"
+	snap := t.snapshotLocked(false)
+	t.mu.Unlock()
+	if running && cancel != nil {
+		cancel()
+	}
+	return &snap, nil
+}
+
+func (m *DeployManager) ClearFinished() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	removed := 0
+	for id, t := range m.tasks {
+		t.mu.Lock()
+		running := t.status == "running"
+		t.mu.Unlock()
+		if !running {
+			delete(m.tasks, id)
+			removed++
+		}
+	}
+	return removed
+}
+
+func (m *DeployManager) Subscribe(id string) (*DeployTaskSnapshot, <-chan DeployTaskEvent, func(), error) {
+	m.mu.RLock()
+	t, ok := m.tasks[id]
+	m.mu.RUnlock()
+	if !ok {
+		return nil, nil, nil, store.ErrNotFound
+	}
+
+	ch := make(chan DeployTaskEvent, 256)
+	t.mu.Lock()
+	snap := t.snapshotLocked(true)
+	if t.status == "running" {
+		t.subs[ch] = struct{}{}
+	}
+	t.mu.Unlock()
+
+	unsub := func() {
+		t.mu.Lock()
+		delete(t.subs, ch)
+		t.mu.Unlock()
+	}
+	return &snap, ch, unsub, nil
+}
+
+func (m *DeployManager) pruneLocked() {
+	if len(m.tasks) <= maxRetainedDeployTasks {
+		return
+	}
+	type pair struct {
+		id        string
+		startedAt time.Time
+	}
+	var finished []pair
+	for id, t := range m.tasks {
+		t.mu.Lock()
+		if t.status != "running" {
+			finished = append(finished, pair{id: id, startedAt: t.startedAt})
+		}
+		t.mu.Unlock()
+	}
+	sort.Slice(finished, func(i, j int) bool {
+		return finished[i].startedAt.Before(finished[j].startedAt)
+	})
+	for _, p := range finished {
+		if len(m.tasks) <= maxRetainedDeployTasks {
+			break
+		}
+		delete(m.tasks, p.id)
+	}
+}

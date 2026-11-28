@@ -1,0 +1,439 @@
+package tasks
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"dashbord/internal/monitor"
+	"dashbord/internal/sshkit"
+	"dashbord/internal/store"
+
+	"github.com/google/uuid"
+)
+
+const (
+	maxLogsPerTask   = 4000
+	maxRetainedTasks = 40
+)
+
+type InitLogEntry struct {
+	Timestamp string `json:"timestamp"`
+	Message   string `json:"message"`
+}
+
+type InitTaskSnapshot struct {
+	ID          string         `json:"id"`
+	HostID      string         `json:"host_id"`
+	HostName    string         `json:"host_name"`
+	HostAddr    string         `json:"host_addr"`
+	ScriptIDs   []string       `json:"script_ids"`
+	ScriptNames []string       `json:"script_names"`
+	Status      string         `json:"status"` // running | success | error | cancelled
+	Error       string         `json:"error,omitempty"`
+	LogCount    int            `json:"log_count"`
+	Logs        []InitLogEntry `json:"logs,omitempty"`
+	StartedAt   time.Time      `json:"started_at"`
+	FinishedAt  *time.Time     `json:"finished_at,omitempty"`
+}
+
+type InitTaskEvent struct {
+	Type    string            `json:"type"` // snapshot | log | done | error | cancelled
+	Task    *InitTaskSnapshot `json:"task,omitempty"`
+	Entry   *InitLogEntry     `json:"entry,omitempty"`
+	Message string            `json:"message,omitempty"`
+}
+
+// InitRunner executes initialization scripts for a single host.
+// Can be overridden in unit tests.
+type InitRunner func(ctx context.Context, host *store.Host, scripts []store.InitScript, customScript string, emit func(msg string)) error
+
+type initTask struct {
+	mu          sync.Mutex
+	id          string
+	hostID      string
+	hostName    string
+	hostAddr    string
+	scriptIDs   []string
+	scriptNames []string
+	status      string
+	errMsg      string
+	logs        []InitLogEntry
+	startedAt   time.Time
+	finishedAt  *time.Time
+	cancel      context.CancelFunc
+	subs        map[chan InitTaskEvent]struct{}
+}
+
+func (t *initTask) snapshotLocked(includeLogs bool) InitTaskSnapshot {
+	snap := InitTaskSnapshot{
+		ID:          t.id,
+		HostID:      t.hostID,
+		HostName:    t.hostName,
+		HostAddr:    t.hostAddr,
+		ScriptIDs:   append([]string(nil), t.scriptIDs...),
+		ScriptNames: append([]string(nil), t.scriptNames...),
+		Status:      t.status,
+		Error:       t.errMsg,
+		LogCount:    len(t.logs),
+		StartedAt:   t.startedAt,
+	}
+	if t.finishedAt != nil {
+		ft := *t.finishedAt
+		snap.FinishedAt = &ft
+	}
+	if includeLogs {
+		snap.Logs = append([]InitLogEntry(nil), t.logs...)
+	}
+	return snap
+}
+
+func (t *initTask) appendLog(msg string) {
+	entry := InitLogEntry{
+		Timestamp: time.Now().Format("15:04:05"),
+		Message:   msg,
+	}
+	t.mu.Lock()
+	if len(t.logs) >= maxLogsPerTask {
+		// Drop oldest 200 lines to bound memory
+		t.logs = append(t.logs[200:], entry)
+	} else {
+		t.logs = append(t.logs, entry)
+	}
+	t.broadcastLocked(InitTaskEvent{
+		Type:  "log",
+		Entry: &entry,
+	})
+	t.mu.Unlock()
+}
+
+func (t *initTask) finish(status, errMsg, notice string) {
+	now := time.Now().UTC()
+	t.mu.Lock()
+	t.status = status
+	t.errMsg = errMsg
+	t.finishedAt = &now
+	if notice != "" {
+		entry := InitLogEntry{
+			Timestamp: time.Now().Format("15:04:05"),
+			Message:   notice,
+		}
+		t.logs = append(t.logs, entry)
+	}
+	snap := t.snapshotLocked(false)
+	evType := "done"
+	if status == "error" {
+		evType = "error"
+	} else if status == "cancelled" {
+		evType = "cancelled"
+	}
+	t.broadcastLocked(InitTaskEvent{
+		Type:    evType,
+		Task:    &snap,
+		Message: notice,
+	})
+	t.mu.Unlock()
+}
+
+func (t *initTask) broadcastLocked(ev InitTaskEvent) {
+	for ch := range t.subs {
+		select {
+		case ch <- ev:
+		default:
+			// Slow subscriber; drop incremental frame (full logs remain queryable via REST)
+		}
+	}
+}
+
+// InitManager runs host initialization tasks in detached background goroutines
+// so browser tab switches or WebSocket disconnects never interrupt remote execution.
+type InitManager struct {
+	store  *store.Store
+	runner InitRunner
+
+	mu    sync.RWMutex
+	tasks map[string]*initTask
+}
+
+func NewInitManager(st *store.Store) *InitManager {
+	m := &InitManager{
+		store: st,
+		tasks: make(map[string]*initTask),
+	}
+	m.runner = m.defaultRunner
+	return m
+}
+
+// SetRunner overrides the script runner (intended for tests).
+func (m *InitManager) SetRunner(r InitRunner) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runner = r
+}
+
+// Start creates and launches detached background initialization tasks for one or more hosts.
+func (m *InitManager) Start(hostIDs, scriptIDs []string, customScript string) ([]InitTaskSnapshot, error) {
+	if len(hostIDs) == 0 {
+		return nil, errors.New("请至少选择一台目标机器")
+	}
+	customTrim := strings.TrimSpace(customScript)
+	if len(scriptIDs) == 0 && customTrim == "" {
+		return nil, errors.New("请至少选择一个初始化脚本或填写自定义脚本")
+	}
+
+	var scripts []store.InitScript
+	var scriptNames []string
+	for _, sid := range scriptIDs {
+		sc, err := m.store.GetInitScript(sid)
+		if err != nil {
+			continue
+		}
+		scripts = append(scripts, *sc)
+		scriptNames = append(scriptNames, sc.Name)
+	}
+	if len(scripts) == 0 && customTrim == "" {
+		return nil, errors.New("所选初始化脚本不存在")
+	}
+	if customTrim != "" {
+		scriptNames = append(scriptNames, "自定义脚本")
+	}
+
+	var hosts []*store.Host
+	seenHost := map[string]bool{}
+	for _, hid := range hostIDs {
+		if seenHost[hid] {
+			continue
+		}
+		seenHost[hid] = true
+		h, err := m.store.GetHost(hid)
+		if err != nil {
+			return nil, fmt.Errorf("未找到目标机器 %s: %w", hid, err)
+		}
+		hosts = append(hosts, h)
+	}
+
+	out := make([]InitTaskSnapshot, 0, len(hosts))
+	for _, host := range hosts {
+		ctx, cancel := context.WithCancel(context.Background())
+		t := &initTask{
+			id:          uuid.NewString(),
+			hostID:      host.ID,
+			hostName:    host.Name,
+			hostAddr:    host.Host,
+			scriptIDs:   append([]string(nil), scriptIDs...),
+			scriptNames: append([]string(nil), scriptNames...),
+			status:      "running",
+			startedAt:   time.Now().UTC(),
+			cancel:      cancel,
+			subs:        make(map[chan InitTaskEvent]struct{}),
+		}
+		t.logs = []InitLogEntry{
+			{
+				Timestamp: time.Now().Format("15:04:05"),
+				Message:   fmt.Sprintf("已创建后台初始化任务，目标机器 %s (%s)，共 %d 项（切换页面不会中断执行）", host.Name, host.Host, len(scriptNames)),
+			},
+		}
+
+		m.mu.Lock()
+		m.tasks[t.id] = t
+		m.pruneFinishedLocked()
+		runner := m.runner
+		m.mu.Unlock()
+
+		out = append(out, t.snapshotLocked(true))
+
+		hCopy := host
+		scCopy := append([]store.InitScript(nil), scripts...)
+		go func(task *initTask) {
+			defer cancel()
+			err := runner(ctx, hCopy, scCopy, customTrim, task.appendLog)
+			if err != nil {
+				if errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled {
+					task.finish("cancelled", "用户已手动中止任务", "[已中止] 任务已被手动取消")
+					return
+				}
+				task.finish("error", err.Error(), "[ERROR] "+err.Error())
+				return
+			}
+			task.finish("success", "", ">>> 全部初始化项执行完成")
+		}(t)
+	}
+
+	return out, nil
+}
+
+func (m *InitManager) defaultRunner(ctx context.Context, host *store.Host, scripts []store.InitScript, customScript string, emit func(msg string)) error {
+	emit(fmt.Sprintf("正在连接目标机器 %s (%s@%s)...", host.Name, host.Username, host.Host))
+	client, err := sshkit.DialContext(ctx, host, 15*time.Second)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	for _, sc := range scripts {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		emit("========================================")
+		emit("开始执行初始化项: " + sc.Name)
+		emit("========================================")
+		if _, err := client.RunSudoStream(ctx, sc.Script, emit); err != nil {
+			return fmt.Errorf("执行 [%s] 失败: %w", sc.Name, err)
+		}
+	}
+
+	if customScript != "" {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		emit("========================================")
+		emit("开始执行自定义初始化脚本")
+		emit("========================================")
+		if _, err := client.RunSudoStream(ctx, customScript, emit); err != nil {
+			return fmt.Errorf("执行自定义脚本失败: %w", err)
+		}
+	}
+
+	emit("初始化完成，正在重新探测目标机器组件状态...")
+	_, _ = monitor.ProbeHost(ctx, m.store, host.ID)
+	return nil
+}
+
+func (m *InitManager) List(includeLogs bool) []InitTaskSnapshot {
+	m.mu.RLock()
+	list := make([]*initTask, 0, len(m.tasks))
+	for _, t := range m.tasks {
+		list = append(list, t)
+	}
+	m.mu.RUnlock()
+
+	out := make([]InitTaskSnapshot, 0, len(list))
+	for _, t := range list {
+		t.mu.Lock()
+		out = append(out, t.snapshotLocked(includeLogs))
+		t.mu.Unlock()
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].StartedAt.After(out[j].StartedAt)
+	})
+	return out
+}
+
+func (m *InitManager) Get(id string, includeLogs bool) (*InitTaskSnapshot, error) {
+	m.mu.RLock()
+	t, ok := m.tasks[id]
+	m.mu.RUnlock()
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	t.mu.Lock()
+	snap := t.snapshotLocked(includeLogs)
+	t.mu.Unlock()
+	return &snap, nil
+}
+
+func (m *InitManager) Cancel(id string) (*InitTaskSnapshot, error) {
+	m.mu.RLock()
+	t, ok := m.tasks[id]
+	m.mu.RUnlock()
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	t.mu.Lock()
+	cancel := t.cancel
+	status := t.status
+	snap := t.snapshotLocked(false)
+	t.mu.Unlock()
+	if status == "running" && cancel != nil {
+		cancel()
+	}
+	return &snap, nil
+}
+
+func (m *InitManager) Delete(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.tasks[id]
+	if !ok {
+		return store.ErrNotFound
+	}
+	t.mu.Lock()
+	running := t.status == "running"
+	t.mu.Unlock()
+	if running {
+		return errors.New("运行中的任务无法直接删除，请先中止")
+	}
+	delete(m.tasks, id)
+	return nil
+}
+
+func (m *InitManager) ClearFinished() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	removed := 0
+	for id, t := range m.tasks {
+		t.mu.Lock()
+		running := t.status == "running"
+		t.mu.Unlock()
+		if !running {
+			delete(m.tasks, id)
+			removed++
+		}
+	}
+	return removed
+}
+
+func (m *InitManager) Subscribe(id string) (*InitTaskSnapshot, <-chan InitTaskEvent, func(), error) {
+	m.mu.RLock()
+	t, ok := m.tasks[id]
+	m.mu.RUnlock()
+	if !ok {
+		return nil, nil, nil, store.ErrNotFound
+	}
+
+	ch := make(chan InitTaskEvent, 256)
+	t.mu.Lock()
+	snap := t.snapshotLocked(true)
+	if t.status == "running" {
+		t.subs[ch] = struct{}{}
+	}
+	t.mu.Unlock()
+
+	unsub := func() {
+		t.mu.Lock()
+		delete(t.subs, ch)
+		t.mu.Unlock()
+	}
+	return &snap, ch, unsub, nil
+}
+
+func (m *InitManager) pruneFinishedLocked() {
+	if len(m.tasks) <= maxRetainedTasks {
+		return
+	}
+	type pair struct {
+		id        string
+		startedAt time.Time
+	}
+	var finished []pair
+	for id, t := range m.tasks {
+		t.mu.Lock()
+		if t.status != "running" {
+			finished = append(finished, pair{id: id, startedAt: t.startedAt})
+		}
+		t.mu.Unlock()
+	}
+	sort.Slice(finished, func(i, j int) bool {
+		return finished[i].startedAt.Before(finished[j].startedAt)
+	})
+	for _, p := range finished {
+		if len(m.tasks) <= maxRetainedTasks {
+			break
+		}
+		delete(m.tasks, p.id)
+	}
+}

@@ -1,0 +1,400 @@
+import { useEffect, useRef, useState } from 'react'
+import { Archive, CheckCircle2, FolderOpen, History, Loader2, Pin, Play, Rocket, RotateCcw, Settings2, X, XCircle } from 'lucide-react'
+import { api, formatBytes, formatTime, wsUrl } from '../api'
+import { FolderPickerModal } from './FolderPickerModal'
+import type { Artifact, Deployment } from '../types'
+
+interface Props {
+  deployment: Deployment | null
+  autoStart?: boolean
+  onClose: () => void
+  onFinished: () => void
+}
+
+interface LogLine {
+  timestamp: string
+  stage: string
+  message: string
+}
+
+export function DeployModal({ deployment, autoStart = false, onClose, onFinished }: Props) {
+  const [tab, setTab] = useState<'build' | 'artifact' | 'config' | 'rollback'>('build')
+  const [artifacts, setArtifacts] = useState<Artifact[]>([])
+  const [selectedArtifactId, setSelectedArtifactId] = useState('')
+  const [remoteVersions, setRemoteVersions] = useState<string[]>([])
+  const [loadingRemote, setLoadingRemote] = useState(false)
+  const [notes, setNotes] = useState('')
+  const [skipBuild, setSkipBuild] = useState(false)
+  const [overridePath, setOverridePath] = useState('')
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [running, setRunning] = useState(false)
+  const [resultState, setResultState] = useState<'idle' | 'success' | 'error'>('idle')
+  const [logs, setLogs] = useState<LogLine[]>([])
+  const wsRef = useRef<WebSocket | null>(null)
+  const endRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!deployment) return
+    setLogs([])
+    setResultState('idle')
+    setRunning(false)
+    setSkipBuild(false)
+    setOverridePath('')
+    setTab(deployment.process_mode === 'legacy' ? 'config' : 'build')
+    api<Artifact[]>(`/api/projects/${deployment.project_id}/artifacts`)
+      .then((list) => {
+        setArtifacts(list)
+        if (list.length > 0) setSelectedArtifactId(list[0].id)
+      })
+      .catch(() => setArtifacts([]))
+
+    if (autoStart && deployment.process_mode !== 'legacy') {
+      startTask({ mode: 'deploy', build_now: true, action: 'deploy' })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deployment, autoStart])
+
+  useEffect(() => {
+    if (!deployment || tab !== 'rollback') return
+    setLoadingRemote(true)
+    api<{ versions: string[] }>(`/api/deployments/${deployment.id}/remote-releases`)
+      .then((res) => setRemoteVersions(res.versions || []))
+      .catch(() => setRemoteVersions([]))
+      .finally(() => setLoadingRemote(false))
+  }, [deployment, tab])
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [logs])
+
+  useEffect(() => {
+    return () => {
+      wsRef.current?.close()
+    }
+  }, [])
+
+  if (!deployment) return null
+
+  const startTask = (payload: Record<string, any>) => {
+    setLogs([])
+    setRunning(true)
+    setResultState('idle')
+    const ws = new WebSocket(wsUrl(`/api/deployments/${deployment.id}/ws/deploy`))
+    wsRef.current = ws
+    ws.onopen = () => ws.send(JSON.stringify(payload))
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data)
+        if (msg.type === 'log') {
+          setLogs((prev) => [...prev, { timestamp: msg.timestamp, stage: msg.stage, message: msg.message }])
+        } else if (msg.type === 'done') {
+          setLogs((prev) => [...prev, { timestamp: new Date().toLocaleTimeString('zh-CN', { hour12: false }), stage: 'done', message: msg.message }])
+          setRunning(false)
+          setResultState('success')
+          onFinished()
+        } else if (msg.type === 'error') {
+          setLogs((prev) => [...prev, { timestamp: new Date().toLocaleTimeString('zh-CN', { hour12: false }), stage: 'error', message: msg.message }])
+          setRunning(false)
+          setResultState('error')
+          onFinished()
+        }
+      } catch {
+        // ignore
+      }
+    }
+    ws.onerror = () => {
+      setRunning(false)
+      setResultState('error')
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+      <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <Rocket className="h-4 w-4 text-indigo-400" />
+            <span className="font-semibold text-slate-100">
+              部署控制台 · {deployment.project_name} → {deployment.host_name}
+            </span>
+            <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-xs text-slate-400">
+              {deployment.remote_dir}
+            </span>
+          </div>
+          <button
+            disabled={running}
+            onClick={onClose}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-40"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Mode Tabs */}
+        <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-800 bg-slate-950/60 px-5 pt-2.5">
+          {[
+            { id: 'build', label: '本地目录部署（免压缩）', icon: Play, hidden: deployment.process_mode === 'legacy' },
+            { id: 'artifact', label: `从本地产物库部署 (${artifacts.length})`, icon: Archive, hidden: deployment.process_mode === 'legacy' },
+            { id: 'config', label: '仅同步配置 / Caddy / 重启', icon: Settings2, hidden: false },
+            { id: 'rollback', label: '秒级回滚', icon: History, hidden: deployment.process_mode === 'legacy' },
+          ]
+            .filter((t) => !t.hidden)
+            .map((t) => {
+              const Icon = t.icon
+              const active = tab === t.id
+              return (
+                <button
+                  key={t.id}
+                  disabled={running}
+                  onClick={() => setTab(t.id as any)}
+                  className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-2 text-xs font-medium transition ${
+                    active
+                      ? 'border-indigo-500 text-indigo-300'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {t.label}
+                </button>
+              )
+            })}
+        </div>
+
+        {/* Action Panel */}
+        <div className="shrink-0 border-b border-slate-800 bg-slate-900/70 px-5 py-4">
+          {tab === 'build' && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <label className="flex cursor-pointer items-center gap-2 text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={skipBuild || Boolean(overridePath.trim())}
+                    disabled={Boolean(overridePath.trim())}
+                    onChange={(e) => setSkipBuild(e.target.checked)}
+                    className="accent-indigo-500"
+                  />
+                  跳过本地构建命令（直接传输本地现成文件/文件夹，无需手动压缩）
+                </label>
+                <span className="text-[11px] text-slate-500">工具内部自动压缩加速传输并在远端自动解压</span>
+              </div>
+
+              <div className="flex flex-wrap items-end gap-2.5">
+                <div className="min-w-[240px] flex-1">
+                  <label className="ui-label">
+                    临时指定本机文件或文件夹（可选，留空按模板配置）
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      value={overridePath}
+                      onChange={(e) => setOverridePath(e.target.value)}
+                      placeholder="留空默认使用服务模板目录，或点右侧选择..."
+                      className="ui-input flex-1 font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setPickerOpen(true)}
+                      className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800 px-3 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5 text-indigo-400" /> 选目录/文件
+                    </button>
+                  </div>
+                </div>
+                <div className="w-44">
+                  <label className="ui-label">发布备注</label>
+                  <input
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="如：热修复 / 首次交付"
+                    className="ui-input"
+                  />
+                </div>
+                <button
+                  disabled={running}
+                  onClick={() =>
+                    startTask({
+                      mode: 'deploy',
+                      build_now: true,
+                      skip_build: skipBuild || Boolean(overridePath.trim()),
+                      override_path: overridePath.trim(),
+                      notes,
+                      action: 'deploy',
+                    })
+                  }
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-600 px-4 text-xs font-medium text-white shadow hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
+                  {skipBuild || overridePath.trim() ? '直接同步并部署' : '构建并增量部署'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'artifact' && (
+            <div className="space-y-3">
+              {artifacts.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-700 p-4 text-center text-xs text-slate-400">
+                  当前服务的本地产物库暂无归档包。请先使用「本地构建并部署」，或在「服务与产物库」中上传/构建产物。
+                </div>
+              ) : (
+                <>
+                  <div className="max-h-36 space-y-1.5 overflow-y-auto pr-1">
+                    {artifacts.map((a) => (
+                      <label
+                        key={a.id}
+                        className={`flex cursor-pointer items-center justify-between rounded-lg border px-3 py-2 text-xs transition ${
+                          selectedArtifactId === a.id
+                            ? 'border-indigo-500 bg-indigo-500/10'
+                            : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <input
+                            type="radio"
+                            checked={selectedArtifactId === a.id}
+                            onChange={() => setSelectedArtifactId(a.id)}
+                            className="accent-indigo-500"
+                          />
+                          <div>
+                            <div className="flex items-center gap-2 font-mono font-medium text-slate-200">
+                              <span>{a.version}</span>
+                              {a.pinned && (
+                                <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
+                                  <Pin className="h-2.5 w-2.5" /> 稳定版
+                                </span>
+                              )}
+                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{a.arch}</span>
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              {a.notes || a.git_commit || '无备注'} · {formatTime(a.created_at)}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="font-mono text-slate-400">{formatBytes(a.size_bytes)}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      disabled={running || !selectedArtifactId}
+                      onClick={() => startTask({ mode: 'deploy', build_now: false, artifact_id: selectedArtifactId, action: 'deploy' })}
+                      className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                    >
+                      {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Archive className="h-4 w-4" />}
+                      直接分发此版本到目标机
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {tab === 'config' && (
+            <div className="flex items-center justify-between gap-4">
+              <p className="text-xs text-slate-400">
+                不重新构建也不重新上传代码，仅将本实例的独立环境变量（<code className="text-slate-300">shared/.env</code>）、单机配置文件、systemd 单元及 Caddy 配置同步生效并重启服务。
+              </p>
+              <button
+                disabled={running}
+                onClick={() => startTask({ mode: 'deploy', action: 'config_sync' })}
+                className="shrink-0 flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Settings2 className="h-4 w-4" />}
+                同步配置并生效
+              </button>
+            </div>
+          )}
+
+          {tab === 'rollback' && (
+            <div className="space-y-2">
+              {loadingRemote ? (
+                <div className="py-4 text-center text-xs text-slate-400">正在读取远端 releases 历史版本...</div>
+              ) : remoteVersions.length === 0 ? (
+                <div className="py-4 text-center text-xs text-slate-500">远端暂无可回滚的历史版本目录</div>
+              ) : (
+                <div className="max-h-36 space-y-1.5 overflow-y-auto">
+                  {remoteVersions.map((ver) => {
+                    const isCurrent = ver === deployment.current_release
+                    return (
+                      <div
+                        key={ver}
+                        className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2 font-mono">
+                          <span className="text-slate-200">{ver}</span>
+                          {isCurrent && (
+                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                              当前版本
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          disabled={running || isCurrent}
+                          onClick={() => startTask({ mode: 'rollback', target_version: ver })}
+                          className="flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-xs text-amber-300 hover:bg-amber-500/25 disabled:opacity-40"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          秒级回滚到此版
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Live Output Console */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#070a12]">
+          <div className="flex shrink-0 items-center justify-between border-b border-slate-800/80 px-4 py-2 text-xs">
+            <span className="font-medium text-slate-400">实时执行输出</span>
+            {resultState === 'success' && (
+              <span className="flex items-center gap-1 text-emerald-400">
+                <CheckCircle2 className="h-3.5 w-3.5" /> 执行成功
+              </span>
+            )}
+            {resultState === 'error' && (
+              <span className="flex items-center gap-1 text-rose-400">
+                <XCircle className="h-3.5 w-3.5" /> 执行失败
+              </span>
+            )}
+          </div>
+          <div className="min-h-[220px] flex-1 overflow-y-auto p-4 font-mono text-xs leading-relaxed">
+            {logs.length === 0 ? (
+              <div className="py-10 text-center text-slate-600">点击上方按钮开始执行，日志将在此处实时流式输出...</div>
+            ) : (
+              logs.map((l, idx) => (
+                <div key={idx} className="mb-1 flex gap-2 whitespace-pre-wrap break-all">
+                  <span className="shrink-0 text-slate-600">{l.timestamp}</span>
+                  <span
+                    className={`shrink-0 rounded px-1.5 text-[10px] uppercase ${
+                      l.stage === 'error'
+                        ? 'bg-rose-500/20 text-rose-300'
+                        : l.stage === 'done'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-indigo-500/15 text-indigo-300'
+                    }`}
+                  >
+                    {l.stage}
+                  </span>
+                  <span className={l.stage === 'error' ? 'text-rose-300' : l.stage === 'done' ? 'text-emerald-300' : 'text-slate-200'}>
+                    {l.message}
+                  </span>
+                </div>
+              ))
+            )}
+            <div ref={endRef} />
+          </div>
+        </div>
+      </div>
+
+      <FolderPickerModal
+        open={pickerOpen}
+        allowFile
+        title="选择要直接部署的本机文件夹或文件（无需手动压缩）"
+        onClose={() => setPickerOpen(false)}
+        onSelect={(chosen) => setOverridePath(chosen)}
+      />
+    </div>
+  )
+}

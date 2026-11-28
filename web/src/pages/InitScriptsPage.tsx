@@ -1,0 +1,518 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  CheckCircle2,
+  Edit2,
+  Loader2,
+  Play,
+  Plus,
+  Server,
+  Square,
+  TerminalSquare,
+  Trash2,
+  X,
+  XCircle,
+} from 'lucide-react'
+import { api, formatTime, wsUrl } from '../api'
+import type { Host, InitLogEntry, InitScript, InitTask } from '../types'
+
+interface Props {
+  hosts: Host[]
+  tasks: InitTask[]
+  onTasksChange: () => void
+  onHostsUpdated: () => void
+  onNotify: (msg: string, isError?: boolean) => void
+}
+
+export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, onNotify }: Props) {
+  const [scripts, setScripts] = useState<InitScript[]>([])
+  const [selectedHostIds, setSelectedHostIds] = useState<string[]>([])
+  const [selectedScriptIds, setSelectedScriptIds] = useState<string[]>([])
+  const [starting, setStarting] = useState(false)
+
+  // Active background task viewer (switching pages NEVER cancels backend tasks)
+  const [activeTaskId, setActiveTaskId] = useState<string>('')
+  const [activeLogs, setActiveLogs] = useState<InitLogEntry[]>([])
+  const [activeTaskMeta, setActiveTaskMeta] = useState<InitTask | null>(null)
+  const wsRef = useRef<WebSocket | null>(null)
+  const logEndRef = useRef<HTMLDivElement | null>(null)
+
+  // Script editor modal
+  const [modalOpen, setModalOpen] = useState(false)
+  const [editing, setEditing] = useState<InitScript | null>(null)
+  const [name, setName] = useState('')
+  const [description, setDescription] = useState('')
+  const [script, setScript] = useState('')
+
+  const loadScripts = useCallback(() => {
+    api<InitScript[]>('/api/init-scripts').then(setScripts).catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    loadScripts()
+    onTasksChange()
+  }, [loadScripts, onTasksChange])
+
+  useEffect(() => {
+    if (hosts.length > 0 && selectedHostIds.length === 0) {
+      setSelectedHostIds([hosts[0].id])
+    }
+  }, [hosts, selectedHostIds.length])
+
+  // Auto-select the first running task or newest task when tasks update
+  useEffect(() => {
+    if (tasks.length === 0) {
+      setActiveTaskId('')
+      setActiveLogs([])
+      setActiveTaskMeta(null)
+      return
+    }
+    if (!activeTaskId || !tasks.some((t) => t.id === activeTaskId)) {
+      const firstRunning = tasks.find((t) => t.status === 'running')
+      setActiveTaskId((firstRunning || tasks[0]).id)
+    }
+  }, [tasks, activeTaskId])
+
+  // Subscribe to the active task's WebSocket stream (replays full history + live lines)
+  // Closing WS on unmount only unsubscribes — backend keeps running!
+  useEffect(() => {
+    wsRef.current?.close()
+    wsRef.current = null
+    if (!activeTaskId) return
+
+    let cancelled = false
+    const ws = new WebSocket(wsUrl(`/api/init-tasks/${activeTaskId}/ws`))
+    wsRef.current = ws
+
+    ws.onmessage = (ev) => {
+      if (cancelled) return
+      try {
+        const msg = JSON.parse(ev.data)
+        if (msg.type === 'snapshot' && msg.task) {
+          setActiveTaskMeta(msg.task)
+          setActiveLogs(msg.task.logs || [])
+        } else if (msg.type === 'log' && msg.entry) {
+          setActiveLogs((prev) => [...prev, msg.entry])
+        } else if (msg.type === 'done' || msg.type === 'error' || msg.type === 'cancelled') {
+          if (msg.task) {
+            setActiveTaskMeta(msg.task)
+          }
+          if (msg.message) {
+            setActiveLogs((prev) => [
+              ...prev,
+              { timestamp: new Date().toTimeString().slice(0, 8), message: msg.message },
+            ])
+          }
+          onTasksChange()
+          if (msg.type === 'done') {
+            onHostsUpdated()
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    return () => {
+      cancelled = true
+      ws.close()
+    }
+  }, [activeTaskId, onTasksChange, onHostsUpdated])
+
+  useEffect(() => {
+    logEndRef.current?.scrollIntoView({ behavior: 'auto' })
+  }, [activeLogs, activeTaskId])
+
+  const toggleHost = (id: string) => {
+    setSelectedHostIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+
+  const toggleScript = (id: string) => {
+    setSelectedScriptIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+
+  const runOnSelectedHosts = async (scriptIdsToRun: string[]) => {
+    if (selectedHostIds.length === 0) {
+      onNotify('请先在上方选择至少一台目标机器', true)
+      return
+    }
+    if (scriptIdsToRun.length === 0) {
+      onNotify('请先勾选要执行的初始化脚本', true)
+      return
+    }
+    setStarting(true)
+    try {
+      const created = await api<InitTask[]>('/api/init-tasks', {
+        method: 'POST',
+        body: JSON.stringify({
+          host_ids: selectedHostIds,
+          script_ids: scriptIdsToRun,
+          custom_script: '',
+        }),
+      })
+      onNotify(`已在后台启动 ${created.length} 台机器的初始化任务（可放心切换其他页面）`)
+      onTasksChange()
+      if (created.length > 0) {
+        setActiveTaskId(created[0].id)
+      }
+    } catch (err: any) {
+      onNotify(err.message, true)
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  const cancelTask = async (task: InitTask) => {
+    if (!confirm(`确定手动中止「${task.host_name}」正在运行的初始化任务吗？`)) return
+    try {
+      await api(`/api/init-tasks/${task.id}/cancel`, { method: 'POST' })
+      onNotify(`已发送中止指令给 ${task.host_name}`)
+      onTasksChange()
+    } catch (err: any) {
+      onNotify(err.message, true)
+    }
+  }
+
+  const clearFinished = async () => {
+    try {
+      await api('/api/init-tasks/clear', { method: 'POST' })
+      onTasksChange()
+    } catch (err: any) {
+      onNotify(err.message, true)
+    }
+  }
+
+  const openCreate = () => {
+    setEditing(null)
+    setName('')
+    setDescription('')
+    setScript('set -e\n# 在目标 Ubuntu/Debian 机器以 sudo root 权限执行\n')
+    setModalOpen(true)
+  }
+
+  const openEdit = (sc: InitScript) => {
+    setEditing(sc)
+    setName(sc.name)
+    setDescription(sc.description)
+    setScript(sc.script)
+    setModalOpen(true)
+  }
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault()
+    try {
+      if (editing) {
+        await api(`/api/init-scripts/${editing.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({ name, description, script }),
+        })
+        onNotify('初始化脚本已更新')
+      } else {
+        await api('/api/init-scripts', {
+          method: 'POST',
+          body: JSON.stringify({ name, description, script }),
+        })
+        onNotify('已添加自定义初始化脚本')
+      }
+      setModalOpen(false)
+      loadScripts()
+    } catch (err: any) {
+      onNotify(err.message, true)
+    }
+  }
+
+  const remove = async (sc: InitScript) => {
+    if (!confirm(`确定删除脚本「${sc.name}」吗？`)) return
+    await api(`/api/init-scripts/${sc.id}`, { method: 'DELETE' })
+    onNotify('已删除脚本')
+    loadScripts()
+  }
+
+  const activeTask = tasks.find((t) => t.id === activeTaskId) || activeTaskMeta
+  const runningCount = tasks.filter((t) => t.status === 'running').length
+  const hasFinished = tasks.some((t) => t.status !== 'running')
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold text-slate-100">Ubuntu / Debian 新机初始化脚本库</h1>
+          <p className="mt-1 text-xs text-slate-400">
+            脚本在后端独立后台持续执行：<span className="text-emerald-300">切换其他页面或刷新浏览器均不会中断执行</span>
+            ，随时切回来查看完整实时日志
+          </p>
+        </div>
+        <button
+          onClick={openCreate}
+          className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-100 hover:bg-slate-700"
+        >
+          <Plus className="h-4 w-4" /> 新增自定义脚本
+        </button>
+      </div>
+
+      {/* Direct Host Selector & Batch Execute Bar */}
+      <div className="rounded-xl border border-indigo-500/30 bg-slate-900/90 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-medium text-slate-200">
+            <Server className="h-4 w-4 text-indigo-400" />
+            <span>选择要执行脚本的目标机器（支持多选并发、后台运行）：</span>
+          </div>
+          <button
+            disabled={starting || selectedHostIds.length === 0 || selectedScriptIds.length === 0}
+            onClick={() => runOnSelectedHosts(selectedScriptIds)}
+            className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow hover:bg-indigo-500 disabled:opacity-40"
+          >
+            {starting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+            后台批量执行已勾脚本 ({selectedScriptIds.length} 脚本 × {selectedHostIds.length} 机器)
+          </button>
+        </div>
+
+        {hosts.length === 0 ? (
+          <div className="text-xs text-slate-500">暂无机器，请先前往「机器管理」添加目标服务器</div>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {hosts.map((h) => {
+              const checked = selectedHostIds.includes(h.id)
+              const hostRunning = tasks.some((t) => t.host_id === h.id && t.status === 'running')
+              return (
+                <button
+                  type="button"
+                  key={h.id}
+                  onClick={() => toggleHost(h.id)}
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition ${
+                    checked
+                      ? 'border-indigo-500 bg-indigo-500/20 text-indigo-200'
+                      : 'border-slate-700 bg-slate-950/70 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                  }`}
+                >
+                  {hostRunning ? (
+                    <Loader2 className="h-3 w-3 animate-spin text-indigo-400" />
+                  ) : (
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        h.status === 'online' ? 'bg-emerald-400' : h.status === 'offline' ? 'bg-rose-500' : 'bg-slate-500'
+                      }`}
+                    />
+                  )}
+                  <span className="font-medium">{h.name}</span>
+                  <span className="font-mono text-[11px] opacity-70">{h.host}</span>
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Persistent Background Task Console */}
+      {tasks.length > 0 && (
+        <div className="overflow-hidden rounded-xl border border-slate-700 bg-[#070a12] shadow-lg">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-semibold text-slate-400">
+                后台任务队列 {runningCount > 0 ? `(${runningCount} 运行中)` : ''}
+              </span>
+              {tasks.map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => setActiveTaskId(t.id)}
+                  className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                    activeTaskId === t.id
+                      ? 'bg-indigo-600/25 text-indigo-200 ring-1 ring-indigo-500/40'
+                      : 'text-slate-400 hover:bg-slate-800'
+                  }`}
+                >
+                  {t.status === 'running' && <Loader2 className="h-3 w-3 animate-spin text-indigo-400" />}
+                  {t.status === 'success' && <CheckCircle2 className="h-3 w-3 text-emerald-400" />}
+                  {(t.status === 'error' || t.status === 'cancelled') && <XCircle className="h-3 w-3 text-rose-400" />}
+                  <span>{t.host_name}</span>
+                  <span className="font-mono text-[10px] opacity-60">
+                    {new Date(t.started_at).toTimeString().slice(0, 5)}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              {activeTask && activeTask.status === 'running' && (
+                <button
+                  onClick={() => cancelTask(activeTask)}
+                  className="flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-500/25"
+                >
+                  <Square className="h-3 w-3" /> 中止此任务
+                </button>
+              )}
+              {hasFinished && (
+                <button
+                  onClick={clearFinished}
+                  className="rounded px-2 py-1 text-[11px] text-slate-400 hover:bg-slate-800 hover:text-white"
+                >
+                  清理已结束
+                </button>
+              )}
+            </div>
+          </div>
+
+          {activeTask && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/70 bg-slate-950/60 px-4 py-1.5 text-[11px] text-slate-400">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-slate-300">
+                  {activeTask.host_name} ({activeTask.host_addr})
+                </span>
+                <span>·</span>
+                <span>脚本：{activeTask.script_names?.join(' / ')}</span>
+              </div>
+              <div className="flex items-center gap-3">
+                <span>开始：{formatTime(activeTask.started_at)}</span>
+                {activeTask.status === 'running' && (
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                    后台运行中 · 切页不中断
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="max-h-72 overflow-y-auto p-3.5 font-mono text-[11px] leading-relaxed text-slate-200">
+            {activeLogs.map((entry, i) => (
+              <div
+                key={i}
+                className={`whitespace-pre-wrap break-all py-0.5 ${
+                  entry.message.startsWith('[ERROR]') || entry.message.startsWith('[已中止]')
+                    ? 'text-rose-300'
+                    : entry.message.startsWith('>>>')
+                    ? 'text-emerald-300'
+                    : ''
+                }`}
+              >
+                <span className="mr-2 text-slate-500">[{entry.timestamp}]</span>
+                {entry.message}
+              </div>
+            ))}
+            <div ref={logEndRef} />
+          </div>
+        </div>
+      )}
+
+      {/* Scripts Grid (uniform card heights & aligned headers) */}
+      <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-2">
+        {scripts.map((sc) => {
+          const checked = selectedScriptIds.includes(sc.id)
+          return (
+            <div
+              key={sc.id}
+              className={`ui-card flex flex-col overflow-hidden transition ${
+                checked ? 'border-indigo-500/60 ring-1 ring-indigo-500/20' : ''
+              }`}
+            >
+              <div className="flex flex-1 items-start justify-between gap-3 border-b border-slate-800/80 p-4">
+                <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleScript(sc.id)}
+                    className="mt-1 shrink-0 accent-indigo-500"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <TerminalSquare className="h-4 w-4 shrink-0 text-amber-400" />
+                      <span className="truncate font-medium text-slate-100" title={sc.name}>
+                        {sc.name}
+                      </span>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${
+                          sc.category === 'builtin' ? 'bg-indigo-500/15 text-indigo-300' : 'bg-emerald-500/15 text-emerald-300'
+                        }`}
+                      >
+                        {sc.category === 'builtin' ? '内置模板' : '自定义'}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 line-clamp-2 min-h-[2.25rem] text-xs leading-relaxed text-slate-400" title={sc.description}>
+                      {sc.description}
+                    </p>
+                  </div>
+                </label>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    disabled={starting || selectedHostIds.length === 0}
+                    onClick={() => runOnSelectedHosts([sc.id])}
+                    className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40"
+                    title="直接在上方所选机器后台执行此脚本"
+                  >
+                    <Play className="h-3 w-3" /> 执行
+                  </button>
+                  <button
+                    onClick={() => openEdit(sc)}
+                    title="编辑脚本"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/70 text-slate-400 hover:bg-slate-700 hover:text-white"
+                  >
+                    <Edit2 className="h-3.5 w-3.5" />
+                  </button>
+                  {sc.category === 'custom' && (
+                    <button
+                      onClick={() => remove(sc)}
+                      title="删除脚本"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/70 text-slate-400 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+              <pre className="h-44 shrink-0 overflow-auto bg-[#070a12] p-3.5 font-mono text-[11px] leading-relaxed text-slate-300">
+                {sc.script}
+              </pre>
+            </div>
+          )
+        })}
+      </div>
+
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <form onSubmit={save} className="w-full max-w-2xl overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+              <span className="font-semibold text-slate-100">{editing ? '编辑初始化脚本' : '新增自定义初始化脚本'}</span>
+              <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-white">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3.5 p-5 text-xs">
+              <div>
+                <label className="mb-1 block text-slate-400">脚本名称 *</label>
+                <input
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-slate-400">说明</label>
+                <input
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-slate-400">Bash 脚本内容（将以 sudo 权限执行）*</label>
+                <textarea
+                  required
+                  rows={12}
+                  value={script}
+                  onChange={(e) => setScript(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-[#070a12] p-3 font-mono text-xs text-emerald-200"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-slate-800 bg-slate-950/60 px-5 py-3">
+              <button type="button" onClick={() => setModalOpen(false)} className="rounded-lg px-3.5 py-2 text-xs text-slate-400 hover:bg-slate-800">
+                取消
+              </button>
+              <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500">
+                保存脚本
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  )
+}

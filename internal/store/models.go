@@ -1,0 +1,359 @@
+package store
+
+import "time"
+
+type InstalledTools struct {
+	Caddy  bool `json:"caddy"`
+	Docker bool `json:"docker"`
+	Node   bool `json:"node"`
+	Python bool `json:"python"`
+	UV     bool `json:"uv"`
+	Rsync  bool `json:"rsync"`
+	Nginx  bool `json:"nginx"`
+}
+
+type Host struct {
+	ID                string         `json:"id"`
+	Name              string         `json:"name"`
+	GroupName         string         `json:"group_name"`
+	Host              string         `json:"host"`
+	Port              int            `json:"port"`
+	Username          string         `json:"username"`
+	AuthType          string         `json:"auth_type"` // password | key_file | key_content
+	KeyPath           string         `json:"key_path"`
+	UseSSHPassForSudo bool           `json:"use_ssh_pass_for_sudo"`
+	JumpHostID        string         `json:"jump_host_id"`
+	JumpHostName      string         `json:"jump_host_name,omitempty"`
+	HostKeyFP         string         `json:"host_key_fp"`
+	HasPassword       bool           `json:"has_password"`
+	HasKeyContent     bool           `json:"has_key_content"`
+	HasSudoPassword   bool           `json:"has_sudo_password"`
+	OSInfo            string         `json:"os_info"`
+	Arch              string         `json:"arch"` // amd64 | arm64
+	LastBootTime      string         `json:"last_boot_time"`
+	PreviousBootTime  string         `json:"previous_boot_time"`
+	RebootedRecently  bool           `json:"rebooted_recently"`
+	UptimeText        string         `json:"uptime_text"`
+	CPUUsage          float64        `json:"cpu_usage"`
+	MemUsage          float64        `json:"mem_usage"`
+	DiskUsage         float64        `json:"disk_usage"`
+	InstalledTools    InstalledTools `json:"installed_tools"`
+	Status            string         `json:"status"` // online | offline | unknown
+	LastError         string         `json:"last_error"`
+	LastCheckedAt     *time.Time     `json:"last_checked_at"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
+
+	// Decrypted secrets & resolved SSH bastion hops (never serialized to JSON)
+	Password      string                  `json:"-"`
+	KeyContent    string                  `json:"-"`
+	SudoPassword  string                  `json:"-"`
+	JumpChain     []*Host                 `json:"-"`
+	SaveHostKeyFP func(fp string) error   `json:"-"`
+}
+
+// EffectiveSudoPassword returns the sudo password to use for privilege elevation.
+func (h *Host) EffectiveSudoPassword() string {
+	if h.SudoPassword != "" {
+		return h.SudoPassword
+	}
+	if h.UseSSHPassForSudo && h.AuthType == "password" {
+		return h.Password
+	}
+	return ""
+}
+
+type HostInput struct {
+	Name              string `json:"name"`
+	GroupName         string `json:"group_name"`
+	Host              string `json:"host"`
+	Port              int    `json:"port"`
+	Username          string `json:"username"`
+	AuthType          string `json:"auth_type"`
+	Password          string `json:"password"`
+	KeyPath           string `json:"key_path"`
+	KeyContent        string `json:"key_content"`
+	SudoPassword      string `json:"sudo_password"`
+	UseSSHPassForSudo bool   `json:"use_ssh_pass_for_sudo"`
+	JumpHostID        string `json:"jump_host_id"`
+}
+
+type DockerConfig struct {
+	DeployMode    string   `json:"deploy_mode"`    // image | dockerfile | compose
+	Image         string   `json:"image"`          // Registry image (image mode) or custom tag
+	Dockerfile    string   `json:"dockerfile"`     // Relative path to Dockerfile (default: "Dockerfile")
+	ComposeFile   string   `json:"compose_file"`   // Relative path to compose file (default: "docker-compose.yml")
+	ContainerName string   `json:"container_name"` // Defaults to ServiceName
+	Ports         []string `json:"ports"`          // e.g. ["127.0.0.1:8080:8080"]
+	Volumes       []string `json:"volumes"`        // e.g. ["./data:/app/data"]
+	Network       string   `json:"network"`        // e.g. "", "host", "bridge", or custom network
+	RestartPolicy string   `json:"restart_policy"` // unless-stopped | always | on-failure | no
+	Command       string   `json:"command"`        // Optional container command override
+	ExtraArgs     string   `json:"extra_args"`     // Optional extra docker run flags
+	PullAlways    bool     `json:"pull_always"`    // Pull latest base/image before start
+	BuildArgs     []EnvVar `json:"build_args"`     // Optional --build-arg KEY=VAL
+}
+
+type ArtifactMapping struct {
+	Source     string `json:"source"`     // Relative to project local_dir OR absolute cross-folder path
+	Target     string `json:"target"`     // Relative destination inside remote release dir (e.g. "server", ".", "public")
+	Executable bool   `json:"executable"` // chmod +x on file
+}
+
+type Project struct {
+	ID                  string            `json:"id"`
+	Name                string            `json:"name"`
+	Slug                string            `json:"slug"`
+	ServiceType         string            `json:"service_type"` // binary | frontend | script | docker | legacy
+	Description         string            `json:"description"`
+	LocalDir            string            `json:"local_dir"`
+	BuildCommand        string            `json:"build_command"`
+	ArtifactMappings    []ArtifactMapping `json:"artifact_mappings"`
+	IgnorePatterns      []string          `json:"ignore_patterns"`
+	DefaultRemoteDir    string            `json:"default_remote_dir"`
+	DefaultExecStart    string            `json:"default_exec_start"`
+	PostExtractCmd      string            `json:"post_extract_cmd"`
+	KeepReleases        int               `json:"keep_releases"`
+	DefaultEnvVars      []EnvVar          `json:"default_env_vars"`
+	DefaultDockerConfig DockerConfig      `json:"default_docker_config"`
+	CreatedAt           time.Time         `json:"created_at"`
+	UpdatedAt           time.Time         `json:"updated_at"`
+}
+
+type Artifact struct {
+	ID         string            `json:"id"`
+	ProjectID  string            `json:"project_id"`
+	Version    string            `json:"version"`
+	Arch       string            `json:"arch"`
+	SourceType string            `json:"source_type"` // build | upload
+	FilePath   string            `json:"file_path"`
+	SizeBytes  int64             `json:"size_bytes"`
+	SHA256     string            `json:"sha256"`
+	Manifest   map[string]string `json:"manifest"`
+	GitCommit  string            `json:"git_commit"`
+	Notes      string            `json:"notes"`
+	Pinned     bool              `json:"pinned"`
+	CreatedAt  time.Time         `json:"created_at"`
+}
+
+type EnvVar struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+type ConfigFile struct {
+	Path    string `json:"path"`    // Relative to remote current dir (stored in shared/<path>)
+	Content string `json:"content"`
+}
+
+type CaddyUpstream struct {
+	Path        string `json:"path"`         // e.g. "/api/*"
+	Target      string `json:"target"`       // e.g. "127.0.0.1:8080"
+	StripPrefix bool   `json:"strip_prefix"` // use handle_path instead of handle
+	WebSocket   bool   `json:"websocket"`    // flush_interval -1 + forward headers
+}
+
+type CaddyHeader struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+type CaddyConfig struct {
+	Mode            string          `json:"mode"`         // domain | domain_http | domain_custom_https | port | internal_tls
+	ListenAddr      string          `json:"listen_addr"`  // e.g. "coin.tping.life", "coin.tping.life:8443", ":8090"
+	EnableGzip      *bool           `json:"enable_gzip"`  // defaults to true when nil
+	ServeStatic     bool            `json:"serve_static"` // Serve static files from current/
+	StaticSub       string          `json:"static_sub"`   // Optional subfolder inside current/
+	SPAFallback     bool            `json:"spa_fallback"` // try_files {path} /index.html
+	BrowseFiles     bool            `json:"browse_files"` // file_server browse
+	Upstreams       []CaddyUpstream `json:"upstreams"`
+	MaxBodySize     string          `json:"max_body_size"`   // e.g. "50MB", "100MB"
+	EnableCORS      bool            `json:"enable_cors"`     // add standard CORS response headers
+	EnableAccessLog bool            `json:"enable_access_log"` // write /var/log/caddy/<slug>.access.log
+	BasicAuthUser   string          `json:"basic_auth_user"` // optional HTTP Basic Auth username
+	BasicAuthPass   string          `json:"basic_auth_pass"` // plaintext or $2a$ bcrypt hash
+	CustomHeaders   []CaddyHeader   `json:"custom_headers"`
+	ExtraDirectives string          `json:"extra_directives"` // extra Caddyfile lines appended inside site block
+	UseRaw          bool            `json:"use_raw"`
+	RawSnippet      string          `json:"raw_snippet"`
+}
+
+type Deployment struct {
+	ID                 string       `json:"id"`
+	ProjectID          string       `json:"project_id"`
+	HostID             string       `json:"host_id"`
+	InstanceName       string       `json:"instance_name"`
+	ProjectName        string       `json:"project_name,omitempty"`
+	ProjectSlug        string       `json:"project_slug,omitempty"`
+	ProjectServiceType string       `json:"project_service_type,omitempty"`
+	HostName           string       `json:"host_name,omitempty"`
+	HostAddress        string       `json:"host_address,omitempty"`
+	HostStatus         string       `json:"host_status,omitempty"`
+	HostRebooted       bool         `json:"host_rebooted,omitempty"`
+	RemoteDir          string       `json:"remote_dir"`
+	ProcessMode        string       `json:"process_mode"` // systemd | static | docker | legacy
+	ServiceName        string       `json:"service_name"`
+	ExecStart          string       `json:"exec_start"`
+	RunUser            string       `json:"run_user"`
+	AutoStart          bool         `json:"auto_start"`
+	EnvVars            []EnvVar     `json:"env_vars"`
+	ConfigFiles        []ConfigFile `json:"config_files"`
+	DockerConfig       DockerConfig `json:"docker_config"`
+	LegacyCheckCmd     string       `json:"legacy_check_cmd"`
+	LegacyStartCmd     string       `json:"legacy_start_cmd"`
+	LegacyStopCmd      string       `json:"legacy_stop_cmd"`
+	LegacyLogPath      string       `json:"legacy_log_path"`
+	HealthCheckType    string       `json:"health_check_type"` // none | tcp | http
+	HealthCheckTarget  string       `json:"health_check_target"`
+	HealthCheckTimeout int          `json:"health_check_timeout"`
+	CaddyEnabled       bool         `json:"caddy_enabled"`
+	CaddyConfig        CaddyConfig  `json:"caddy_config"`
+	CurrentRelease     string       `json:"current_release"`
+	RuntimeStatus      string       `json:"runtime_status"` // running | stopped | failed | unknown
+	LastStatusMsg      string       `json:"last_status_msg"`
+	LastDeployedAt     *time.Time   `json:"last_deployed_at"`
+	CreatedAt          time.Time    `json:"created_at"`
+	UpdatedAt          time.Time    `json:"updated_at"`
+}
+
+// CaddyKey returns the unique filename slug for /etc/caddy/conf.d/<key>.caddy.
+// Keeps backward compatibility (<project_slug>) when InstanceName is empty.
+func (d *Deployment) CaddyKey() string {
+	base := d.ProjectSlug
+	if base == "" {
+		base = d.ServiceName
+	}
+	if base == "" {
+		base = "app"
+	}
+	inst := sanitizeIdentifier(d.InstanceName)
+	if inst == "" {
+		return base
+	}
+	return base + "-" + inst
+}
+
+// EffectiveContainerName returns the Docker container/compose project name for this deployment.
+func (d *Deployment) EffectiveContainerName() string {
+	if c := sanitizeIdentifier(d.DockerConfig.ContainerName); c != "" {
+		return c
+	}
+	if s := sanitizeIdentifier(d.ServiceName); s != "" {
+		return s
+	}
+	return "dashbord-" + d.CaddyKey()
+}
+
+// MergeEnvVars merges service-level defaults with per-instance overrides (instance wins on duplicate key).
+func MergeEnvVars(defaults, overrides []EnvVar) []EnvVar {
+	out := make([]EnvVar, 0, len(defaults)+len(overrides))
+	idxByKey := make(map[string]int, len(defaults)+len(overrides))
+	add := func(list []EnvVar) {
+		for _, kv := range list {
+			k := trimSpace(kv.Key)
+			if k == "" {
+				continue
+			}
+			if idx, ok := idxByKey[k]; ok {
+				out[idx].Value = kv.Value
+			} else {
+				idxByKey[k] = len(out)
+				out = append(out, EnvVar{Key: k, Value: kv.Value})
+			}
+		}
+	}
+	add(defaults)
+	add(overrides)
+	return out
+}
+
+func trimSpace(s string) string {
+	start := 0
+	for start < len(s) && (s[start] == ' ' || s[start] == '\t' || s[start] == '\n' || s[start] == '\r') {
+		start++
+	}
+	end := len(s)
+	for end > start && (s[end-1] == ' ' || s[end-1] == '\t' || s[end-1] == '\n' || s[end-1] == '\r') {
+		end--
+	}
+	return s[start:end]
+}
+
+func sanitizeIdentifier(s string) string {
+	s = trimSpace(s)
+	if s == "" {
+		return ""
+	}
+	buf := make([]byte, 0, len(s))
+	lastDash := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c = c + ('a' - 'A')
+		}
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' {
+			buf = append(buf, c)
+			lastDash = false
+		} else if !lastDash && len(buf) > 0 {
+			buf = append(buf, '-')
+			lastDash = true
+		}
+	}
+	for len(buf) > 0 && buf[len(buf)-1] == '-' {
+		buf = buf[:len(buf)-1]
+	}
+	return string(buf)
+}
+
+type Release struct {
+	ID           string     `json:"id"`
+	DeploymentID string     `json:"deployment_id"`
+	ArtifactID   string     `json:"artifact_id"`
+	Version      string     `json:"version"`
+	Action       string     `json:"action"` // deploy | rollback | config_sync
+	Status       string     `json:"status"` // running | success | failed
+	LogOutput    string     `json:"log_output"`
+	StartedAt    time.Time  `json:"started_at"`
+	FinishedAt   *time.Time `json:"finished_at"`
+}
+
+type InitScript struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Category    string    `json:"category"` // builtin | custom
+	Script      string    `json:"script"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type CloudflareConfig struct {
+	Configured      bool   `json:"configured"`
+	TokenMasked     string `json:"token_masked"`
+	DefaultZoneID   string `json:"default_zone_id"`
+	DefaultZoneName string `json:"default_zone_name"`
+	DefaultProxied  bool   `json:"default_proxied"`
+
+	// Decrypted secret (never serialized to JSON)
+	APIToken string `json:"-"`
+}
+
+type CloudflareConfigInput struct {
+	APIToken        string `json:"api_token"`
+	ClearToken      bool   `json:"clear_token"`
+	DefaultZoneID   string `json:"default_zone_id"`
+	DefaultZoneName string `json:"default_zone_name"`
+	DefaultProxied  bool   `json:"default_proxied"`
+}
+
+type PanelSettings struct {
+	PasswordEnabled    bool `json:"password_enabled"`
+	EnvTokenEnabled    bool `json:"env_token_enabled"`
+	AutoInspectMinutes int  `json:"auto_inspect_minutes"` // 0 = disabled
+}
+
+type PanelSettingsInput struct {
+	NewPassword        string `json:"new_password"`
+	ClearPassword      bool   `json:"clear_password"`
+	AutoInspectMinutes *int   `json:"auto_inspect_minutes"`
+}
