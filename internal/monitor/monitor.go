@@ -26,6 +26,17 @@ func ProbeHost(ctx context.Context, st *store.Store, hostID string) (*ProbeResul
 	if err != nil {
 		return nil, err
 	}
+	res, client, err := probeAndKeepClient(ctx, st, host)
+	if client != nil {
+		_ = client.Close()
+	}
+	return res, err
+}
+
+// probeAndKeepClient probes host and, when SSH succeeded, returns the still-open client so callers
+// (InspectAll) can reuse the connection for deployment checks instead of dialing a second time.
+// The caller must Close the returned client when it is non-nil.
+func probeAndKeepClient(ctx context.Context, st *store.Store, host *store.Host) (*ProbeResult, *sshkit.Client, error) {
 	client, err := sshkit.DialContext(ctx, host, 10*time.Second)
 	if err != nil {
 		updated, _ := st.UpdateHostProbe(host.ID, host.OSInfo, host.Arch, host.LastBootTime, host.UptimeText,
@@ -37,10 +48,17 @@ func ProbeHost(ctx context.Context, st *store.Store, hostID string) (*ProbeResul
 			Host:  updated,
 			SSHOK: false,
 			Error: err.Error(),
-		}, nil
+		}, nil, nil
 	}
-	defer client.Close()
+	res, err := probeWithClient(st, host, client)
+	if err != nil {
+		_ = client.Close()
+		return nil, nil, err
+	}
+	return res, client, nil
+}
 
+func probeWithClient(st *store.Store, host *store.Host, client *sshkit.Client) (*ProbeResult, error) {
 	probeScript := `
 OS_INFO=$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME" || uname -sr)
 ARCH=$(uname -m)
@@ -366,23 +384,25 @@ func InspectAll(ctx context.Context, st *store.Store) (*InspectSummary, error) {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			res, err := ProbeHost(ctx, st, h.ID)
-			if err != nil || !res.SSHOK {
+			host, err := st.GetHost(h.ID)
+			if err != nil {
+				return
+			}
+			res, client, err := probeAndKeepClient(ctx, st, host)
+			if client != nil {
+				defer client.Close()
+			}
+			if err != nil || res == nil || !res.SSHOK || client == nil {
 				for _, d := range depsByHost[h.ID] {
 					_ = st.UpdateDeploymentRuntime(d.ID, "", "unknown", "主机离线", false)
 				}
 				return
 			}
 			hostDeps := depsByHost[h.ID]
-			if len(hostDeps) == 0 {
-				return
-			}
-			client, err := sshkit.DialContext(ctx, res.Host, 10*time.Second)
-			if err != nil {
-				return
-			}
-			defer client.Close()
 			for i := range hostDeps {
+				if ctx.Err() != nil {
+					return
+				}
 				_, _ = CheckDeploymentWithClient(st, client, &hostDeps[i])
 			}
 		}()
@@ -414,6 +434,7 @@ func RecoverStoppedServices(ctx context.Context, st *store.Store, hostID string)
 	results := make([]RecoveryItem, 0)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	sem := make(chan struct{}, 6) // bound concurrent SSH sessions when many services are down
 
 	for _, d := range deps {
 		if d.RuntimeStatus == "running" {
@@ -426,6 +447,8 @@ func RecoverStoppedServices(ctx context.Context, st *store.Store, hostID string)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
 			updated, _, err := ControlDeployment(ctx, st, d.ID, "start")
 			item := RecoveryItem{
 				DeploymentID: d.ID,

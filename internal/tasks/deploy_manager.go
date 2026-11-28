@@ -29,7 +29,7 @@ type DeployLogEntry struct {
 }
 
 type DeployInstanceState struct {
-	Status  string `json:"status"` // queued | running | success | failed
+	Status  string `json:"status"` // queued | running | success | failed | skipped
 	Message string `json:"message,omitempty"`
 }
 
@@ -179,7 +179,25 @@ func (t *deployTask) finish(status, summary, errMsg string) {
 		Task:    &snap,
 		Message: summary,
 	})
+	// Close every subscriber channel so listeners always observe task completion,
+	// even when the terminal event above was dropped because a buffer was full.
+	for ch := range t.subs {
+		close(ch)
+	}
+	t.subs = make(map[chan DeployTaskEvent]struct{})
 	t.mu.Unlock()
+}
+
+// TerminalEventType maps a finished task status to the WebSocket event type.
+func TerminalEventType(status string) string {
+	switch status {
+	case "error":
+		return "error"
+	case "cancelled":
+		return "cancelled"
+	default:
+		return "done"
+	}
 }
 
 func (t *deployTask) broadcastLocked(ev DeployTaskEvent) {
@@ -443,7 +461,11 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 			return nil
 		}
 
+		const skippedMsg = "已跳过（前序实例失败，遇错即停）"
+		var skipCount int
 		if req.Strategy == "parallel" {
+			// With stop_on_error, the first failure stops instances that have not started yet.
+			var stopped bool
 			var wg sync.WaitGroup
 			sem := make(chan struct{}, 4)
 			for _, t := range targets {
@@ -457,18 +479,39 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 						task.setInstanceState(t.dep.ID, "failed", "已取消")
 						return
 					}
-					_ = runOne(t)
+					countMu.Lock()
+					skip := stopped
+					if skip {
+						skipCount++
+					}
+					countMu.Unlock()
+					if skip {
+						task.setInstanceState(t.dep.ID, "skipped", skippedMsg)
+						return
+					}
+					if err := runOne(t); err != nil && req.StopOnError && ctx.Err() == nil {
+						countMu.Lock()
+						if !stopped {
+							stopped = true
+							task.emitLog("", "批量发布", "error", "已开启「遇错即停」，未开始的节点将不再发布")
+						}
+						countMu.Unlock()
+					}
 				}()
 			}
 			wg.Wait()
 		} else {
-			for _, t := range targets {
+			for i, t := range targets {
 				if ctx.Err() != nil {
 					task.setInstanceState(t.dep.ID, "failed", "已取消")
 					continue
 				}
 				if err := runOne(t); err != nil && req.StopOnError && ctx.Err() == nil {
 					task.emitLog("", "批量发布", "error", "已开启「遇错即停」，停止后续节点发布")
+					for _, rest := range targets[i+1:] {
+						task.setInstanceState(rest.dep.ID, "skipped", skippedMsg)
+						skipCount++
+					}
 					break
 				}
 			}
@@ -479,6 +522,9 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 			return
 		}
 		summary := fmt.Sprintf("批量发布完成：成功 %d 台，失败 %d 台（共 %d 台）", okCount, failCount, len(targets))
+		if skipCount > 0 {
+			summary += fmt.Sprintf("，跳过 %d 台", skipCount)
+		}
 		if failCount > 0 {
 			task.finish("error", summary, summary)
 		} else {

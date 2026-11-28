@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { CheckCircle2, Layers, Loader2, Minimize2, Rocket, Square, X, XCircle } from 'lucide-react'
+import { CheckCircle2, Layers, Loader2, Minimize2, MinusCircle, Rocket, Square, X, XCircle } from 'lucide-react'
 import { api, wsUrl } from '../api'
 import { useEscape } from '../hooks/useEscape'
 import type { Artifact, DeployInstanceState, DeployLogEntry, Deployment, DeployTask, Project } from '../types'
@@ -244,6 +244,8 @@ export function BatchDeployModal({
                         ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
                         : st === 'failed'
                         ? 'border-rose-500/50 bg-rose-500/15 text-rose-200'
+                        : st === 'skipped'
+                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
                         : st === 'running'
                         ? 'border-indigo-500 bg-indigo-500/20 text-indigo-100'
                         : checked
@@ -257,6 +259,8 @@ export function BatchDeployModal({
                       <CheckCircle2 className="h-3 w-3 text-emerald-400" />
                     ) : st === 'failed' ? (
                       <XCircle className="h-3 w-3 text-rose-400" />
+                    ) : st === 'skipped' ? (
+                      <MinusCircle className="h-3 w-3 text-amber-400" />
                     ) : (
                       <input type="checkbox" readOnly checked={checked} className="pointer-events-none accent-indigo-500" />
                     )}

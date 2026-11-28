@@ -4,11 +4,15 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"dashbord/internal/store"
 )
@@ -60,8 +64,48 @@ func isLoopbackHost(h string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func originGuardMiddleware(next http.Handler) http.Handler {
+// isAllowedHost blocks DNS-rebinding attacks: a malicious domain re-resolved to 127.0.0.1 would
+// otherwise pass the same-origin check because its Origin and Host headers match each other.
+// IP literals and localhost cannot be rebound, so they are always allowed; any other hostname
+// must be listed explicitly via DASHBORD_ALLOWED_HOSTS (comma separated).
+func (s *Server) isAllowedHost(hostport string) bool {
+	h := hostport
+	if hh, _, err := net.SplitHostPort(hostport); err == nil {
+		h = hh
+	}
+	h = strings.TrimSuffix(strings.Trim(h, "[]"), ".")
+	if h == "" {
+		return false
+	}
+	if strings.EqualFold(h, "localhost") || net.ParseIP(h) != nil {
+		return true
+	}
+	for _, allowed := range s.AllowedHosts {
+		if strings.EqualFold(strings.TrimSpace(allowed), h) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseAllowedHosts(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (s *Server) originGuardMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.isAllowedHost(r.Host) {
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error": "已拦截非法 Host 请求头 (可通过 DASHBORD_ALLOWED_HOSTS 放行自定义域名)",
+			})
+			return
+		}
 		if !checkSameOrigin(r) {
 			writeJSON(w, http.StatusForbidden, map[string]string{
 				"error": "已拦截跨站请求 (Origin 校验未通过)",
@@ -94,7 +138,12 @@ func (s *Server) isAuthRequired() bool {
 		return true
 	}
 	st, err := s.Store.GetPanelSettings(false)
-	return err == nil && st.PasswordEnabled
+	if err != nil {
+		// Fail closed: an unreadable/undecryptable settings row must never silently disable auth.
+		log.Printf("读取面板访问设置失败，按需要鉴权处理: %v", err)
+		return true
+	}
+	return st.PasswordEnabled
 }
 
 func (s *Server) isRequestAuthenticated(r *http.Request) bool {
@@ -169,6 +218,11 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("请输入访问口令"))
 		return
 	}
+	clientKey := clientIP(r)
+	if wait := s.loginLimiter.blockedFor(clientKey); wait > 0 {
+		writeErr(w, http.StatusTooManyRequests, fmt.Errorf("登录失败次数过多，请 %d 秒后再试", int(wait.Seconds())+1))
+		return
+	}
 	envTok := s.envAccessToken()
 	matched := false
 	if envTok != "" && subtle.ConstantTimeCompare([]byte(cand), []byte(envTok)) == 1 {
@@ -178,9 +232,11 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		matched = true
 	}
 	if !matched {
+		s.loginLimiter.fail(clientKey)
 		writeErr(w, http.StatusUnauthorized, errors.New("访问口令不正确"))
 		return
 	}
+	s.loginLimiter.reset(clientKey)
 
 	sess := s.Store.PanelSessionToken(envTok)
 	http.SetCookie(w, &http.Cookie{
@@ -195,6 +251,14 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	// Rotate the session secret so the old cookie is invalid server-side, not just deleted in this browser.
+	// Only an authenticated caller may rotate, otherwise anyone could log every browser out.
+	if s.isAuthRequired() && s.isRequestAuthenticated(r) {
+		if err := s.Store.RotatePanelSession(); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",
@@ -242,4 +306,63 @@ func (s *Server) handleSavePanelSettings(w http.ResponseWriter, r *http.Request)
 		})
 	}
 	writeJSON(w, http.StatusOK, ps)
+}
+
+func clientIP(r *http.Request) string {
+	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return h
+	}
+	return r.RemoteAddr
+}
+
+// loginLimiter throttles password guessing: after loginMaxFailures failures from one client
+// address, further attempts are rejected until loginLockout has passed.
+const (
+	loginMaxFailures = 5
+	loginLockout     = time.Minute
+)
+
+type loginAttempt struct {
+	failures    int
+	lockedUntil time.Time
+}
+
+type loginLimiter struct {
+	mu       sync.Mutex
+	attempts map[string]*loginAttempt
+}
+
+func (l *loginLimiter) blockedFor(key string) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if a := l.attempts[key]; a != nil {
+		if d := time.Until(a.lockedUntil); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+func (l *loginLimiter) fail(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.attempts == nil {
+		l.attempts = make(map[string]*loginAttempt)
+	}
+	a := l.attempts[key]
+	if a == nil {
+		a = &loginAttempt{}
+		l.attempts[key] = a
+	}
+	a.failures++
+	if a.failures >= loginMaxFailures {
+		a.failures = 0
+		a.lockedUntil = time.Now().Add(loginLockout)
+	}
+}
+
+func (l *loginLimiter) reset(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.attempts, key)
 }

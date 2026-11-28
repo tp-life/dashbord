@@ -37,3 +37,5 @@ make build
 - 数据库与主密钥：`~/.dashbord/dashbord.db`、`~/.dashbord/master.key`（SSH/Sudo 密码使用 AES-256-GCM 加密存储）
 - 本地版本化产物库：`~/.dashbord/artifacts/<project_id>/`
 - 环境变量自定义：`DASHBORD_ADDR`（默认 `127.0.0.1:9527`）、`DASHBORD_DATA_DIR`（默认 `~/.dashbord`）
+- `DASHBORD_ALLOWED_HOSTS`：逗号分隔的额外域名白名单。为防御 DNS rebinding，面板只接受 Host 为 IP 地址或 `localhost` 的请求；若通过自定义域名（如反向代理）访问面板，需要把该域名加入此变量
+- 本地构建命令使用 `$SHELL`（zsh/bash/sh 兼容时），否则依次回退到 zsh、bash、sh，macOS 与 Linux 均可用

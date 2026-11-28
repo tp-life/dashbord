@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -32,6 +33,7 @@ func TestAPIWorkflowAndSecretRedaction(t *testing.T) {
 
 	doReq := func(method, target, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		req.Host = "127.0.0.1:9527"
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")
 		}
@@ -40,9 +42,13 @@ func TestAPIWorkflowAndSecretRedaction(t *testing.T) {
 		return rec
 	}
 
-	// 1. Embedded SPA HTML served
+	// 1. Embedded SPA HTML served (or a clear hint when the frontend has not been built yet)
 	rec := doReq(http.MethodGet, "/", "")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Dashbord") {
+	switch {
+	case rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "Dashbord"):
+	case rec.Code == http.StatusNotFound && strings.Contains(rec.Body.String(), "Frontend not built"):
+		t.Log("frontend not built; skipping embedded SPA assertion")
+	default:
 		t.Fatalf("GET /: status=%d body=%q", rec.Code, rec.Body.String())
 	}
 
@@ -195,10 +201,120 @@ func TestAPIWorkflowAndSecretRedaction(t *testing.T) {
 		t.Fatalf("POST /api/auth/login failed: %d %s", loginRec.Code, loginRec.Body.String())
 	}
 	authedReq := httptest.NewRequest(http.MethodGet, "/api/hosts", nil)
+	authedReq.Host = "127.0.0.1:9527"
 	authedReq.AddCookie(loginRec.Result().Cookies()[0])
 	authedRec := httptest.NewRecorder()
 	router.ServeHTTP(authedRec, authedReq)
 	if authedRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 with session cookie, got %d", authedRec.Code)
+	}
+
+	// 12. Logout invalidates the session server-side (old cookie is rejected afterwards)
+	sessCookie := loginRec.Result().Cookies()[0]
+	logoutReq := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	logoutReq.Host = "127.0.0.1:9527"
+	logoutReq.AddCookie(sessCookie)
+	router.ServeHTTP(httptest.NewRecorder(), logoutReq)
+	replayReq := httptest.NewRequest(http.MethodGet, "/api/hosts", nil)
+	replayReq.Host = "127.0.0.1:9527"
+	replayReq.AddCookie(sessCookie)
+	replayRec := httptest.NewRecorder()
+	router.ServeHTTP(replayRec, replayReq)
+	if replayRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for cookie after logout, got %d", replayRec.Code)
+	}
+
+	// 13. Repeated wrong passwords are throttled
+	var lastCode int
+	for i := 0; i < 6; i++ {
+		lastCode = doReq(http.MethodPost, "/api/auth/login", `{"password":"wrong"}`).Code
+	}
+	if lastCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after repeated failed logins, got %d", lastCode)
+	}
+}
+
+func TestHostHeaderGuardBlocksDNSRebinding(t *testing.T) {
+	dir := t.TempDir()
+	cipher, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "dashbord.db"), cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv := api.NewServer(st, &deployer.Engine{Store: st, ArtifactsDir: filepath.Join(dir, "artifacts")})
+	srv.AllowedHosts = []string{"dash.internal"}
+	router := srv.Router()
+
+	cases := []struct {
+		host, origin string
+		want         int
+	}{
+		{"evil.example:9527", "http://evil.example:9527", http.StatusForbidden}, // rebinding: Origin == Host
+		{"evil.example:9527", "", http.StatusForbidden},
+		{"127.0.0.1:9527", "", http.StatusOK},
+		{"localhost:9527", "http://localhost:9527", http.StatusOK},
+		{"[::1]:9527", "", http.StatusOK},
+		{"192.168.1.10:9527", "http://192.168.1.10:9527", http.StatusOK},
+		{"dash.internal:9527", "http://dash.internal:9527", http.StatusOK},
+	}
+	for _, c := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+		req.Host = c.host
+		if c.origin != "" {
+			req.Header.Set("Origin", c.origin)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != c.want {
+			t.Errorf("Host=%s Origin=%s: got %d, want %d", c.host, c.origin, rec.Code, c.want)
+		}
+	}
+}
+
+func TestUploadArtifactFileBeforeFields(t *testing.T) {
+	dir := t.TempDir()
+	cipher, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "dashbord.db"), cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	router := api.NewServer(st, &deployer.Engine{Store: st, ArtifactsDir: filepath.Join(dir, "artifacts")}).Router()
+
+	proj, err := st.CreateProject(store.Project{Name: "Uploader", ServiceType: "binary"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The web UI appends the file part BEFORE arch/notes; the streaming parser must handle that order.
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, _ := mw.CreateFormFile("file", "server-bin")
+	_, _ = fw.Write([]byte("#!/bin/sh\necho hi\n"))
+	_ = mw.WriteField("arch", "arm64")
+	_ = mw.WriteField("notes", "uploaded in test")
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/projects/"+proj.ID+"/artifacts/upload", &body)
+	req.Host = "127.0.0.1:9527"
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body.String())
+	}
+	var art store.Artifact
+	if err := json.Unmarshal(rec.Body.Bytes(), &art); err != nil {
+		t.Fatal(err)
+	}
+	if art.Arch != "arm64" || art.Notes != "uploaded in test" || art.SizeBytes == 0 {
+		t.Fatalf("fields sent after the file were lost: %+v", art)
 	}
 }

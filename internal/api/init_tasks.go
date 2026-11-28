@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"dashbord/internal/tasks"
+
 	"github.com/go-chi/chi/v5"
 )
 
@@ -108,7 +110,16 @@ func (s *Server) handleWSInitTask(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-r.Context().Done():
 			return
-		case ev := <-ch:
+		case ev, ok := <-ch:
+			if !ok {
+				// Task finished; some frames may have been dropped for a slow client, so resync
+				// with a full snapshot and always deliver a terminal event.
+				if final, err := s.InitTasks.Get(id, true); err == nil {
+					_ = out.SendJSON(map[string]any{"type": "snapshot", "task": final})
+					_ = out.SendJSON(map[string]any{"type": tasks.TerminalEventType(final.Status), "task": final, "message": final.Error})
+				}
+				return
+			}
 			if err := out.SendJSON(ev); err != nil {
 				return
 			}

@@ -136,6 +136,12 @@ func (t *initTask) finish(status, errMsg, notice string) {
 		Task:    &snap,
 		Message: notice,
 	})
+	// Close every subscriber channel so listeners always observe task completion,
+	// even when the terminal event above was dropped because a buffer was full.
+	for ch := range t.subs {
+		close(ch)
+	}
+	t.subs = make(map[chan InitTaskEvent]struct{})
 	t.mu.Unlock()
 }
 

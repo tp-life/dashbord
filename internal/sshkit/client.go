@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -258,8 +259,39 @@ func (c *Client) RunSudo(script string) (string, error) {
 	return c.RunSudoStream(context.Background(), script, nil)
 }
 
+// stageRemoteScript writes script into a fresh 0600 temp file owned by the login user and returns its path.
+// The script travels over the session's stdin, so it is never subject to the kernel's per-argument
+// length limit (MAX_ARG_STRLEN = 128 KiB) and never shows up in `ps` output on the remote host.
+func (c *Client) stageRemoteScript(script string) (string, error) {
+	sess, err := c.client.NewSession()
+	if err != nil {
+		return "", err
+	}
+	defer sess.Close()
+	// The script deletes itself as its first action (bash keeps reading the already-open file),
+	// so the file is gone as soon as it starts even if the session is killed mid-run.
+	sess.Stdin = strings.NewReader("rm -f -- \"$0\"\n" + script)
+	var stdout, stderr bytes.Buffer
+	sess.Stdout = &stdout
+	sess.Stderr = &stderr
+	cmd := `umask 077 && f=$(mktemp "${TMPDIR:-/tmp}/dashbord-XXXXXXXXXX") && cat > "$f" && printf '%s' "$f"`
+	if err := sess.Run(cmd); err != nil {
+		return "", fmt.Errorf("上传远端脚本失败: %w (%s)", err, strings.TrimSpace(stderr.String()))
+	}
+	remotePath := strings.TrimSpace(stdout.String())
+	if remotePath == "" {
+		return "", fmt.Errorf("上传远端脚本失败: 未返回临时文件路径")
+	}
+	return remotePath, nil
+}
+
 // RunSudoStream runs a bash script under sudo and streams stdout/stderr lines in real time.
 func (c *Client) RunSudoStream(ctx context.Context, script string, onLine func(line string)) (string, error) {
+	scriptPath, err := c.stageRemoteScript(script)
+	if err != nil {
+		return "", err
+	}
+
 	sess, err := c.client.NewSession()
 	if err != nil {
 		return "", err
@@ -269,23 +301,23 @@ func (c *Client) RunSudoStream(ctx context.Context, script string, onLine func(l
 	isRoot := c.host.Username == "root"
 	sudoPass := c.host.EffectiveSudoPassword()
 
+	qPath := ShellQuote(scriptPath)
 	var fullCmd string
 	var stdinBuf bytes.Buffer
-	if isRoot {
-		fullCmd = "bash -s"
-		stdinBuf.WriteString(script)
-	} else {
-		// Read sudo password from stdin first line via sudo -S -p '', then run bash with escaped command.
-		// Using base64 avoids every shell quoting/escaping edge case!
-		b64 := encodeBase64(script)
-		if sudoPass != "" {
-			stdinBuf.WriteString(sudoPass)
-			stdinBuf.WriteByte('\n')
-			fullCmd = fmt.Sprintf("sudo -S -p '' bash -c 'eval \"$(echo %s | base64 -d)\"'", b64)
-		} else {
-			fullCmd = fmt.Sprintf("sudo -n bash -c 'eval \"$(echo %s | base64 -d)\"'", b64)
-		}
+	switch {
+	case isRoot:
+		fullCmd = fmt.Sprintf("bash %s </dev/null", qPath)
+	case sudoPass != "":
+		// sudo -S reads the password from the first stdin line. The script itself gets /dev/null as stdin,
+		// so the password can never leak into it when sudo skips the prompt (cached credentials / NOPASSWD).
+		stdinBuf.WriteString(sudoPass)
+		stdinBuf.WriteByte('\n')
+		fullCmd = fmt.Sprintf(`sudo -S -p '' bash -c 'exec bash "$1" </dev/null' _ %s`, qPath)
+	default:
+		fullCmd = fmt.Sprintf("sudo -n bash %s </dev/null", qPath)
 	}
+	// Remove the staged file if sudo/bash never got to run it (the script normally deletes itself).
+	fullCmd = fmt.Sprintf("%s; rc=$?; rm -f %s; exit $rc", fullCmd, qPath)
 
 	sess.Stdin = &stdinBuf
 	stdout, err := sess.StdoutPipe()
@@ -396,8 +428,12 @@ func (c *Client) RunStream(ctx context.Context, cmd string, onLine func(line str
 }
 
 // UploadFile transfers a local file over SFTP to a user-writable remote staging path with live progress callbacks.
-func (c *Client) UploadFile(localPath, remotePath string, onProgress func(sent, total int64)) error {
-	sftpClient, err := sftp.NewClient(c.client)
+// It uses the SFTP client's pipelined writes (ReadFrom) for throughput and aborts when ctx is cancelled.
+func (c *Client) UploadFile(ctx context.Context, localPath, remotePath string, onProgress func(sent, total int64)) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sftpClient, err := sftp.NewClient(c.client, sftp.UseConcurrentWrites(true))
 	if err != nil {
 		return fmt.Errorf("打开 SFTP 失败: %w", err)
 	}
@@ -426,32 +462,45 @@ func (c *Client) UploadFile(localPath, remotePath string, onProgress func(sent, 
 	}
 	defer dst.Close()
 
-	buf := make([]byte, 64*1024)
-	var sent int64
-	lastReport := time.Now()
-	for {
-		n, readErr := src.Read(buf)
-		if n > 0 {
-			if _, writeErr := dst.Write(buf[:n]); writeErr != nil {
-				return writeErr
-			}
-			sent += int64(n)
-			if onProgress != nil && (time.Since(lastReport) >= 150*time.Millisecond || sent == total) {
-				onProgress(sent, total)
-				lastReport = time.Now()
-			}
+	// Closing the SFTP client unblocks an in-flight transfer when the caller cancels.
+	stop := context.AfterFunc(ctx, func() { _ = sftpClient.Close() })
+	defer stop()
+
+	pr := &progressReader{r: src, total: total, onProgress: onProgress}
+	if _, err := dst.ReadFrom(pr); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return readErr
-		}
+		return err
+	}
+	if err := dst.Close(); err != nil && ctx.Err() == nil {
+		return fmt.Errorf("写入远端文件 %s 失败: %w", remotePath, err)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	if onProgress != nil {
 		onProgress(total, total)
 	}
 	return nil
+}
+
+type progressReader struct {
+	r          io.Reader
+	sent       int64
+	total      int64
+	lastReport time.Time
+	onProgress func(sent, total int64)
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	p.sent += int64(n)
+	if p.onProgress != nil && n > 0 && time.Since(p.lastReport) >= 150*time.Millisecond {
+		p.lastReport = time.Now()
+		p.onProgress(p.sent, p.total)
+	}
+	return n, err
 }
 
 // WriteRemoteFileSudo safely writes text content to any privileged path via base64 + sudo.
@@ -540,7 +589,7 @@ func (p *PTYSession) Resize(cols, rows int) error {
 }
 
 // ElevateRoot triggers `sudo -i` inside the interactive PTY using the stored sudo password
-// without echoing the base64 password onto the terminal screen.
+// without echoing it onto the terminal screen.
 func (p *PTYSession) ElevateRoot() error {
 	if p.client.host.Username == "root" {
 		return nil
@@ -550,15 +599,13 @@ func (p *PTYSession) ElevateRoot() error {
 		_, err := p.Stdin.Write([]byte(" sudo -i\n"))
 		return err
 	}
-	// Step 1: Disable terminal echo first (contains zero secrets).
-	if _, err := p.Stdin.Write([]byte(" stty -echo\n")); err != nil {
+	// The password is read by the shell builtin `read -s` (no echo) and piped through the builtin printf,
+	// so it never appears on screen, in shell history or in the remote process list.
+	if _, err := p.Stdin.Write([]byte(" read -rs __dbp; printf '%s\\n' \"$__dbp\" | sudo -S -p '' -v; unset __dbp; sudo -i\n")); err != nil {
 		return err
 	}
-	time.Sleep(120 * time.Millisecond)
-	// Step 2: While echo is off, validate sudo credential from stdin, restore echo, and enter interactive root shell.
-	b64Pass := encodeBase64(pass)
-	cmd := fmt.Sprintf(" echo %s | base64 -d | sudo -S -p '' -v && stty echo && sudo -i || stty echo\n", b64Pass)
-	_, err := p.Stdin.Write([]byte(cmd))
+	time.Sleep(150 * time.Millisecond)
+	_, err := p.Stdin.Write([]byte(pass + "\n"))
 	return err
 }
 
@@ -571,32 +618,5 @@ func ShellQuote(s string) string {
 }
 
 func encodeBase64(s string) string {
-	const table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-	src := []byte(s)
-	var out strings.Builder
-	out.Grow(((len(src) + 2) / 3) * 4)
-	for i := 0; i < len(src); i += 3 {
-		var b0, b1, b2 byte
-		b0 = src[i]
-		rem := len(src) - i
-		if rem > 1 {
-			b1 = src[i+1]
-		}
-		if rem > 2 {
-			b2 = src[i+2]
-		}
-		out.WriteByte(table[b0>>2])
-		out.WriteByte(table[((b0&0x03)<<4)|(b1>>4)])
-		if rem > 1 {
-			out.WriteByte(table[((b1&0x0f)<<2)|(b2>>6)])
-		} else {
-			out.WriteByte('=')
-		}
-		if rem > 2 {
-			out.WriteByte(table[b2&0x3f])
-		} else {
-			out.WriteByte('=')
-		}
-	}
-	return out.String()
+	return base64.StdEncoding.EncodeToString([]byte(s))
 }

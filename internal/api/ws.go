@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"dashbord/internal/deployer"
 	"dashbord/internal/monitor"
@@ -274,7 +275,11 @@ func (s *Server) handleWSDeployBatch(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 
+	var skipCount int
 	if req.Strategy == "parallel" {
+		// With stop_on_error, the first failure stops instances that have not started yet.
+		var stopped bool
+		var stopMu sync.Mutex
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, 4)
 		for _, t := range targets {
@@ -288,30 +293,47 @@ func (s *Server) handleWSDeployBatch(w http.ResponseWriter, r *http.Request) {
 					emitStatus(t.dep.ID, "failed", "已取消")
 					return
 				}
-				_ = runOne(t)
+				stopMu.Lock()
+				skip := stopped
+				if skip {
+					skipCount++
+				}
+				stopMu.Unlock()
+				if skip {
+					emitStatus(t.dep.ID, "skipped", "已跳过（前序实例失败，失败即停止）")
+					return
+				}
+				if err := runOne(t); err != nil && req.StopOnError {
+					stopMu.Lock()
+					stopped = true
+					stopMu.Unlock()
+				}
 			}()
 		}
 		wg.Wait()
 	} else {
 		// Rolling (sequential)
-		for _, t := range targets {
+		for i, t := range targets {
 			if ctx.Err() != nil {
 				emitStatus(t.dep.ID, "failed", "已取消")
 				continue
 			}
 			if err := runOne(t); err != nil && req.StopOnError {
 				emit("", "批量发布", "error", "滚动发布策略已开启「失败即停止」，中止后续节点发布")
+				for _, rest := range targets[i+1:] {
+					emitStatus(rest.dep.ID, "skipped", "已跳过（前序实例失败，失败即停止）")
+					skipCount++
+				}
 				break
 			}
 		}
 	}
 
 	summary := fmt.Sprintf("批量发布完成：成功 %d 台，失败 %d 台（共 %d 台）", okCount, failCount, len(targets))
-	if failCount > 0 {
-		_ = out.SendJSON(map[string]any{"type": "done", "message": summary, "ok_count": okCount, "fail_count": failCount})
-	} else {
-		_ = out.SendJSON(map[string]any{"type": "done", "message": summary, "ok_count": okCount, "fail_count": failCount})
+	if skipCount > 0 {
+		summary += fmt.Sprintf("，跳过 %d 台", skipCount)
 	}
+	_ = out.SendJSON(map[string]any{"type": "done", "message": summary, "ok_count": okCount, "fail_count": failCount, "skip_count": skipCount})
 }
 
 // handleWSBuildArtifact builds & archives a project into ~/.dashbord/artifacts without deploying immediately.
@@ -336,7 +358,19 @@ func (s *Server) handleWSBuildArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = conn.ReadJSON(&req)
 
-	art, err := s.Deployer.BuildAndArchiveWithOptions(r.Context(), proj, deployer.BuildOptions{
+	// Abort the local build when the browser disconnects instead of letting it run on unattended.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	go func() {
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				cancel()
+				return
+			}
+		}
+	}()
+
+	art, err := s.Deployer.BuildAndArchiveWithOptions(ctx, proj, deployer.BuildOptions{
 		TargetArch: req.Arch,
 		Notes:      req.Notes,
 		SkipBuild:  req.SkipBuild,
@@ -529,23 +563,46 @@ func (s *Server) handleWebSSH(w http.ResponseWriter, r *http.Request) {
 	}
 	defer pty.Close()
 
-	// Stream PTY stdout/stderr -> browser
+	// Stream PTY stdout/stderr -> browser. Reads can split a multi-byte UTF-8 character; the incomplete
+	// tail is carried into the next frame so CJK output is never turned into U+FFFD by JSON encoding.
+	var pumps sync.WaitGroup
 	pump := func(rd io.Reader) {
+		defer pumps.Done()
 		buf := make([]byte, 8192)
+		var carry []byte
 		for {
 			n, err := rd.Read(buf)
 			if n > 0 {
-				if sendErr := out.SendJSON(map[string]any{"type": "data", "data": string(buf[:n])}); sendErr != nil {
-					return
+				chunk := append(carry, buf[:n]...)
+				valid, rest := splitIncompleteUTF8(chunk)
+				carry = append([]byte(nil), rest...)
+				if len(valid) > 0 {
+					if sendErr := out.SendJSON(map[string]any{"type": "data", "data": string(valid)}); sendErr != nil {
+						return
+					}
 				}
 			}
 			if err != nil {
+				if len(carry) > 0 {
+					_ = out.SendJSON(map[string]any{"type": "data", "data": string(carry)})
+				}
 				return
 			}
 		}
 	}
+	pumps.Add(2)
 	go pump(pty.Stdout)
 	go pump(pty.Stderr)
+
+	// When the remote shell exits (e.g. the user typed `exit`), flush output and close the WebSocket so
+	// the browser notices instead of hanging in a "connected" state.
+	go func() {
+		_ = pty.Session.Wait()
+		pumps.Wait()
+		_ = out.SendJSON(map[string]any{"type": "data", "data": "\r\n\x1b[33m[远端会话已结束]\x1b[0m\r\n"})
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "session ended"), time.Now().Add(time.Second))
+		_ = conn.Close()
+	}()
 
 	// Read browser -> PTY input / resize / elevate_root
 	for {
@@ -571,4 +628,18 @@ func (s *Server) handleWebSSH(w http.ResponseWriter, r *http.Request) {
 			_ = pty.ElevateRoot()
 		}
 	}
+}
+
+// splitIncompleteUTF8 splits b into a prefix that does not end inside a multi-byte UTF-8 sequence and the
+// incomplete trailing bytes (at most 3) that should be prepended to the next read.
+func splitIncompleteUTF8(b []byte) ([]byte, []byte) {
+	for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax+1; i-- {
+		if utf8.RuneStart(b[i]) {
+			if !utf8.FullRune(b[i:]) {
+				return b[:i], b[i:]
+			}
+			break
+		}
+	}
+	return b, nil
 }

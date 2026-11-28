@@ -297,7 +297,7 @@ export interface DeployLogEntry {
 }
 
 export interface DeployInstanceState {
-  status: 'queued' | 'running' | 'success' | 'failed' | string
+  status: 'queued' | 'running' | 'success' | 'failed' | 'skipped' | string
   message?: string
 }
 

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"dashbord/internal/crypto"
@@ -25,6 +26,11 @@ var ErrNotFound = errors.New("not found")
 type Store struct {
 	db     *sql.DB
 	cipher *crypto.Cipher
+
+	// panelMu guards panelCache, the decrypted panel settings row. It is read on every API request
+	// for auth, so caching it avoids a SQLite query plus AES decryption each time.
+	panelMu    sync.Mutex
+	panelCache *panelStoredPayload
 }
 
 func Open(dbPath string, cipher *crypto.Cipher) (*Store, error) {
@@ -1246,6 +1252,9 @@ func (s *Store) CreateDeployment(d Deployment) (*Deployment, error) {
 		return nil, err
 	}
 	dockerJSON, _ := json.Marshal(d.DockerConfig)
+	if err := HashBasicAuthPass(&d.CaddyConfig); err != nil {
+		return nil, err
+	}
 	caddyEnc, err := s.marshalEncryptedJSON(d.CaddyConfig)
 	if err != nil {
 		return nil, err
@@ -1294,6 +1303,9 @@ func (s *Store) UpdateDeployment(id string, d Deployment) (*Deployment, error) {
 		return nil, err
 	}
 	dockerJSON, _ := json.Marshal(d.DockerConfig)
+	if err := HashBasicAuthPass(&d.CaddyConfig); err != nil {
+		return nil, err
+	}
 	caddyEnc, err := s.marshalEncryptedJSON(d.CaddyConfig)
 	if err != nil {
 		return nil, err
@@ -1694,6 +1706,20 @@ type panelStoredPayload struct {
 }
 
 func (s *Store) getPanelPayload() (panelStoredPayload, error) {
+	s.panelMu.Lock()
+	defer s.panelMu.Unlock()
+	if s.panelCache != nil {
+		return *s.panelCache, nil
+	}
+	p, err := s.loadPanelPayload()
+	if err != nil {
+		return panelStoredPayload{}, err
+	}
+	s.panelCache = &p
+	return p, nil
+}
+
+func (s *Store) loadPanelPayload() (panelStoredPayload, error) {
 	var enc string
 	err := s.db.QueryRow(`SELECT value_enc FROM app_settings WHERE key='panel'`).Scan(&enc)
 	if err != nil {
@@ -1708,9 +1734,57 @@ func (s *Store) getPanelPayload() (panelStoredPayload, error) {
 	}
 	var p panelStoredPayload
 	if plain != "" {
-		_ = json.Unmarshal([]byte(plain), &p)
+		if err := json.Unmarshal([]byte(plain), &p); err != nil {
+			return panelStoredPayload{}, fmt.Errorf("解析面板设置失败: %w", err)
+		}
 	}
 	return p, nil
+}
+
+func (s *Store) savePanelPayload(p panelStoredPayload) error {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	enc, err := s.cipher.Encrypt(string(raw))
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	_, err = s.db.Exec(`
+		INSERT INTO app_settings (key, value_enc, updated_at)
+		VALUES ('panel', ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value_enc=excluded.value_enc, updated_at=excluded.updated_at
+	`, enc, now)
+	if err != nil {
+		return err
+	}
+	s.panelMu.Lock()
+	s.panelCache = &p
+	s.panelMu.Unlock()
+	return nil
+}
+
+func randomHex(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// RotatePanelSession replaces the session secret, invalidating every issued session cookie.
+func (s *Store) RotatePanelSession() error {
+	p, err := s.getPanelPayload()
+	if err != nil {
+		return err
+	}
+	secret, err := randomHex(24)
+	if err != nil {
+		return err
+	}
+	p.SessionSecret = secret
+	return s.savePanelPayload(p)
 }
 
 func (s *Store) GetPanelSettings(envTokenEnabled bool) (*PanelSettings, error) {
@@ -1738,10 +1812,12 @@ func (s *Store) SavePanelSettings(in PanelSettingsInput, envTokenEnabled bool) (
 		if err != nil {
 			return nil, err
 		}
-		randBytes := make([]byte, 24)
-		_, _ = rand.Read(randBytes)
+		secret, err := randomHex(24)
+		if err != nil {
+			return nil, err
+		}
 		p.PasswordHash = string(hash)
-		p.SessionSecret = hex.EncodeToString(randBytes)
+		p.SessionSecret = secret
 	}
 	if in.AutoInspectMinutes != nil {
 		mins := *in.AutoInspectMinutes
@@ -1754,21 +1830,7 @@ func (s *Store) SavePanelSettings(in PanelSettingsInput, envTokenEnabled bool) (
 		p.AutoInspectMinutes = mins
 	}
 
-	raw, err := json.Marshal(p)
-	if err != nil {
-		return nil, err
-	}
-	enc, err := s.cipher.Encrypt(string(raw))
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now().UTC()
-	_, err = s.db.Exec(`
-		INSERT INTO app_settings (key, value_enc, updated_at)
-		VALUES ('panel', ?, ?)
-		ON CONFLICT(key) DO UPDATE SET value_enc=excluded.value_enc, updated_at=excluded.updated_at
-	`, enc, now)
-	if err != nil {
+	if err := s.savePanelPayload(p); err != nil {
 		return nil, err
 	}
 	return s.GetPanelSettings(envTokenEnabled)
@@ -1806,6 +1868,27 @@ func (s *Store) VerifySessionOrBearer(candidate, envToken string) bool {
 }
 
 // ---------- Helpers ----------
+
+// HashBasicAuthPass converts a plaintext Caddy basic-auth password to bcrypt once, at save time.
+// Hashing during rendering produced a new salt each time, so every deploy rewrote the Caddyfile and
+// reloaded Caddy, and the plaintext password was kept in the database and returned to the UI.
+func HashBasicAuthPass(cfg *CaddyConfig) error {
+	pass := strings.TrimSpace(cfg.BasicAuthPass)
+	if pass == "" || isBcryptHash(pass) {
+		cfg.BasicAuthPass = pass
+		return nil
+	}
+	hashed, err := bcrypt.GenerateFromPassword([]byte(pass), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	cfg.BasicAuthPass = string(hashed)
+	return nil
+}
+
+func isBcryptHash(s string) bool {
+	return strings.HasPrefix(s, "$2a$") || strings.HasPrefix(s, "$2b$") || strings.HasPrefix(s, "$2y$")
+}
 
 func boolToInt(b bool) int {
 	if b {

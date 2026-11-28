@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"sync"
@@ -30,16 +31,21 @@ type Server struct {
 	CFBaseURL   string // optional override for tests
 	AccessToken string // optional override for tests
 
+	// AllowedHosts lists extra hostnames (besides IP literals and localhost) accepted in the Host header.
+	AllowedHosts []string
+
 	inspectMu     sync.Mutex
 	inspectCancel context.CancelFunc
+	loginLimiter  loginLimiter
 }
 
 func NewServer(st *store.Store, dep *deployer.Engine) *Server {
 	s := &Server{
-		Store:       st,
-		Deployer:    dep,
-		InitTasks:   tasks.NewInitManager(st),
-		DeployTasks: tasks.NewDeployManager(st, dep),
+		Store:        st,
+		Deployer:     dep,
+		InitTasks:    tasks.NewInitManager(st),
+		DeployTasks:  tasks.NewDeployManager(st, dep),
+		AllowedHosts: parseAllowedHosts(os.Getenv("DASHBORD_ALLOWED_HOSTS")),
 	}
 	if ps, err := st.GetPanelSettings(false); err == nil && ps.AutoInspectMinutes > 0 {
 		s.reloadAutoInspect(ps.AutoInspectMinutes)
@@ -79,7 +85,7 @@ func (s *Server) reloadAutoInspect(minutes int) {
 func (s *Server) Router() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
-	r.Use(originGuardMiddleware)
+	r.Use(s.originGuardMiddleware)
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(s.apiAuthMiddleware)
@@ -418,26 +424,84 @@ func (s *Server) handleUploadArtifact(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
-	if err := r.ParseMultipartForm(512 << 20); err != nil { // up to 512MB
+	// Stream the multipart body to a temp file instead of buffering up to 512MB in memory, and cap the
+	// total request size. Parts may arrive in any order, so the file is spooled until all fields are read.
+	r.Body = http.MaxBytesReader(w, r.Body, maxArtifactUploadBytes)
+	mr, err := r.MultipartReader()
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	file, header, err := r.FormFile("file")
-	if err != nil {
+	var arch, notes, filename string
+	var spool *os.File
+	defer func() {
+		if spool != nil {
+			_ = spool.Close()
+			_ = os.Remove(spool.Name())
+		}
+	}()
+	uploadErr := func(err error) {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeErr(w, http.StatusRequestEntityTooLarge, fmt.Errorf("上传文件超过 %d MB 上限", maxArtifactUploadBytes>>20))
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err)
+	}
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			uploadErr(err)
+			return
+		}
+		switch part.FormName() {
+		case "arch", "notes":
+			val, err := io.ReadAll(io.LimitReader(part, 64<<10))
+			if err != nil {
+				uploadErr(err)
+				return
+			}
+			if part.FormName() == "arch" {
+				arch = string(val)
+			} else {
+				notes = string(val)
+			}
+		case "file":
+			if part.FileName() == "" || spool != nil {
+				continue
+			}
+			filename = part.FileName()
+			if spool, err = os.CreateTemp("", "dashbord-upload-spool-*"); err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			if _, err := io.Copy(spool, part); err != nil {
+				uploadErr(err)
+				return
+			}
+		}
+	}
+	if spool == nil {
 		writeErr(w, http.StatusBadRequest, errors.New("请选择要上传的产物文件"))
 		return
 	}
-	defer file.Close()
-
-	arch := r.FormValue("arch")
-	notes := r.FormValue("notes")
-	art, err := s.Deployer.SaveUploadedArtifact(proj, header.Filename, file, arch, notes)
+	if _, err := spool.Seek(0, io.SeekStart); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	art, err := s.Deployer.SaveUploadedArtifact(proj, filename, spool, arch, notes)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, art)
 }
+
+// maxArtifactUploadBytes caps a single artifact upload request.
+const maxArtifactUploadBytes = 2 << 30 // 2 GiB
 
 func (s *Server) handleImportLocalArtifact(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
@@ -549,17 +613,25 @@ func (s *Server) handleCreateDeploymentsBatch(w http.ResponseWriter, r *http.Req
 	}
 
 	created := make([]store.Deployment, 0)
+	// All-or-nothing: if any instance fails validation or creation, remove the ones already created.
+	rollbackCreated := func() {
+		for _, d := range created {
+			_ = s.Store.DeleteDeployment(d.ID)
+		}
+	}
 	if len(req.Instances) > 0 {
 		for _, item := range req.Instances {
 			if item.ProjectID == "" {
 				item.ProjectID = req.ProjectID
 			}
 			if item.ProjectID == "" || item.HostID == "" {
+				rollbackCreated()
 				writeErr(w, http.StatusBadRequest, errors.New("每个实例都必须指定服务和目标机器"))
 				return
 			}
 			d, err := s.Store.CreateDeployment(item)
 			if err != nil {
+				rollbackCreated()
 				writeErr(w, http.StatusBadRequest, err)
 				return
 			}
@@ -616,6 +688,7 @@ func (s *Server) handleCreateDeploymentsBatch(w http.ResponseWriter, r *http.Req
 			}
 			d, err := s.Store.CreateDeployment(item)
 			if err != nil {
+				rollbackCreated()
 				writeErr(w, http.StatusBadRequest, err)
 				return
 			}
@@ -778,9 +851,9 @@ func (s *Server) handleCaddyApply(w http.ResponseWriter, r *http.Request) {
 	}
 	dep.CaddyEnabled = body.CaddyEnabled
 	dep.CaddyConfig = body.CaddyConfig
-	dep, err = s.Store.UpdateDeployment(id, *dep)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+	// Hash once up front so the snippet applied remotely is byte-identical to what gets saved.
+	if err := store.HashBasicAuthPass(&dep.CaddyConfig); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 
@@ -796,6 +869,8 @@ func (s *Server) handleCaddyApply(w http.ResponseWriter, r *http.Request) {
 	}
 	defer client.Close()
 
+	// Change the remote host first and persist only on success, so the stored config never claims
+	// a Caddy state that was not actually applied.
 	var logs []string
 	if !dep.CaddyEnabled {
 		if err := caddy.Remove(client, dep.CaddyKey()); err != nil {
@@ -808,6 +883,11 @@ func (s *Server) handleCaddyApply(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+	}
+	dep, err = s.Store.UpdateDeployment(id, *dep)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, fmt.Errorf("Caddy 已在远端生效，但保存配置失败: %w", err))
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deployment": dep,

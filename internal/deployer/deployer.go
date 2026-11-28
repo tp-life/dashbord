@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -33,6 +34,57 @@ import (
 type Engine struct {
 	Store        *store.Store
 	ArtifactsDir string
+
+	busyMu sync.Mutex
+	busy   map[string]bool // deployment IDs with a deploy/rollback in progress
+}
+
+// ErrDeploymentBusy is returned when another deploy or rollback is already running for the same instance.
+var ErrDeploymentBusy = errors.New("该部署实例正在执行另一个发布/回滚任务，请等待其完成后再试")
+
+// lockDeployment guarantees at most one deploy/rollback per instance at a time, so concurrent runs
+// never race on the same `current` symlink, systemd unit or container.
+func (e *Engine) lockDeployment(id string) (func(), error) {
+	e.busyMu.Lock()
+	defer e.busyMu.Unlock()
+	if e.busy == nil {
+		e.busy = make(map[string]bool)
+	}
+	if e.busy[id] {
+		return nil, ErrDeploymentBusy
+	}
+	e.busy[id] = true
+	return func() {
+		e.busyMu.Lock()
+		delete(e.busy, id)
+		e.busyMu.Unlock()
+	}, nil
+}
+
+// uniqueReleaseName derives the remote release directory name from the artifact version plus a random
+// suffix, so redeploying the same artifact (or two builds in the same second) never reuses a directory
+// that `current` may still point at.
+func uniqueReleaseName(artifactVersion string) string {
+	return artifactVersion + "-" + uuid.NewString()[:6]
+}
+
+// localShell picks the shell used for local build commands: $SHELL when it is zsh/bash/sh-compatible,
+// otherwise the first of zsh, bash, sh found on this machine (fish etc. cannot run POSIX snippets).
+func localShell() string {
+	if sh := os.Getenv("SHELL"); sh != "" {
+		switch filepath.Base(sh) {
+		case "zsh", "bash", "sh", "dash", "ksh":
+			if _, err := os.Stat(sh); err == nil {
+				return sh
+			}
+		}
+	}
+	for _, name := range []string{"zsh", "bash", "sh"} {
+		if p, err := exec.LookPath(name); err == nil {
+			return p
+		}
+	}
+	return "/bin/sh"
 }
 
 type LogEvent struct {
@@ -98,13 +150,26 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *store.
 		logf("build", "开始在本地目录 %s 执行构建 (TARGET_OS=linux, TARGET_ARCH=%s)...", workDir, targetArch)
 		logf("build", "$ %s", project.BuildCommand)
 
-		// Load user's zsh environment (~/.zprofile + ~/.zshrc) and common macOS toolchain paths so pnpm/nvm/go/cargo/uv work reliably.
-		wrappedCmd := fmt.Sprintf(`[ -f "$HOME/.zprofile" ] && source "$HOME/.zprofile" 2>/dev/null || true
+		// Load the user's shell profile and common toolchain paths (macOS + Linux) so pnpm/nvm/go/cargo/uv work reliably.
+		shell := localShell()
+		var profile string
+		switch filepath.Base(shell) {
+		case "zsh":
+			profile = `[ -f "$HOME/.zprofile" ] && source "$HOME/.zprofile" 2>/dev/null || true
 [ -f "$HOME/.zshrc" ] && source "$HOME/.zshrc" 2>/dev/null || true
-export PATH="$HOME/Library/pnpm:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/go/bin:$HOME/.cargo/bin:$PATH"
-%s`, project.BuildCommand)
+`
+		case "bash":
+			profile = `[ -f "$HOME/.bash_profile" ] && source "$HOME/.bash_profile" 2>/dev/null || true
+[ -f "$HOME/.bashrc" ] && source "$HOME/.bashrc" 2>/dev/null || true
+`
+		default:
+			profile = `[ -f "$HOME/.profile" ] && . "$HOME/.profile" 2>/dev/null || true
+`
+		}
+		wrappedCmd := profile + `export PATH="$HOME/Library/pnpm:$HOME/.local/share/pnpm:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/go/bin:$HOME/.cargo/bin:$PATH"
+` + project.BuildCommand
 
-		cmd := exec.CommandContext(ctx, "/bin/zsh", "-c", wrappedCmd)
+		cmd := exec.CommandContext(ctx, shell, "-c", wrappedCmd)
 		if workDir != "" {
 			cmd.Dir = workDir
 		}
@@ -324,6 +389,11 @@ func (e *Engine) SaveUploadedArtifact(project *store.Project, filename string, r
 // Deploy executes the full atomic deployment pipeline (build or select artifact -> incremental delta transfer ->
 // sudo release activation -> config isolation -> systemd/legacy/Caddy -> health check -> prune old releases).
 func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOptions, onLog func(stage, msg string)) (*store.Release, error) {
+	unlock, err := e.lockDeployment(deploymentID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	dep, err := e.Store.GetDeployment(deploymentID)
 	if err != nil {
 		return nil, err
@@ -383,7 +453,7 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 			if err != nil {
 				return finishFail(fmt.Errorf("找不到指定的本地产物包: %w", err))
 			}
-			relVersion = artifact.Version
+			relVersion = uniqueReleaseName(artifact.Version)
 			emit("artifact", "选用本地产物库版本: %s (%s)", artifact.Version, formatBytes(artifact.SizeBytes))
 		} else {
 			targetArch := host.Arch
@@ -401,7 +471,7 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 			if err != nil {
 				return finishFail(err)
 			}
-			relVersion = artifact.Version
+			relVersion = uniqueReleaseName(artifact.Version)
 			rel.ArtifactID = artifact.ID
 		}
 	} else if isDockerImageOnly {
@@ -430,7 +500,7 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 
 	// Step 3: Incremental transfer + release extraction
 	if artifact != nil {
-		if err := e.transferAndExtract(client, dep, proj, artifact, relVersion, emit); err != nil {
+		if err := e.transferAndExtract(ctx, client, dep, proj, artifact, relVersion, emit); err != nil {
 			return finishFail(err)
 		}
 	} else {
@@ -457,6 +527,7 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	}
 
 	// Step 6: Atomic current symlink switch + ownership
+	prevRelease := "" // release `current` pointed to before this deploy (target for auto-rollback)
 	if artifact != nil {
 		releaseDir := path.Join(dep.RemoteDir, "releases", relVersion)
 		currentLink := path.Join(dep.RemoteDir, "current")
@@ -465,14 +536,17 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 			runUser = host.Username
 		}
 		emit("switch", "原子切换版本软链 current -> releases/%s...", relVersion)
-		switchScript := fmt.Sprintf("set -e\nchown -R %s:%s %s 2>/dev/null || chown -R %s %s\nln -sfn %s %s\n",
+		switchScript := fmt.Sprintf("set -e\nprev=$(readlink %s 2>/dev/null || true)\nchown -R %s:%s %s 2>/dev/null || chown -R %s %s\nln -sfn %s %s\necho \"__DASHBORD_PREV__=$prev\"\n",
+			sshkit.ShellQuote(currentLink),
 			sshkit.ShellQuote(runUser), sshkit.ShellQuote(runUser), sshkit.ShellQuote(dep.RemoteDir),
 			sshkit.ShellQuote(runUser), sshkit.ShellQuote(dep.RemoteDir),
 			sshkit.ShellQuote(releaseDir), sshkit.ShellQuote(currentLink),
 		)
-		if out, err := client.RunSudo(switchScript); err != nil {
+		out, err := client.RunSudo(switchScript)
+		if err != nil {
 			return finishFail(fmt.Errorf("切换版本软链失败: %w (%s)", err, strings.TrimSpace(out)))
 		}
+		prevRelease = parsePrevRelease(out, path.Join(dep.RemoteDir, "releases"), relVersion)
 	}
 
 	// Step 7: Process activation (systemd / docker / legacy / static)
@@ -506,6 +580,14 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 				emit("health", "--- 最近容器启动日志 ---\n%s", strings.TrimSpace(dOut))
 			}
 		}
+		if prevRelease != "" {
+			if rbErr := e.autoRollback(ctx, client, dep, prevRelease, emit); rbErr != nil {
+				emit("rollback", "自动回滚到 %s 失败: %v", prevRelease, rbErr)
+			} else {
+				_ = e.Store.UpdateDeploymentRuntime(dep.ID, prevRelease, "running", fmt.Sprintf("新版本 %s 健康检查未通过，已自动回滚至 %s", relVersion, prevRelease), false)
+				return finishFail(fmt.Errorf("健康检查未通过，已自动回滚至 %s: %w", prevRelease, err))
+			}
+		}
 		_ = e.Store.UpdateDeploymentRuntime(dep.ID, relVersion, "failed", "健康检查未通过: "+err.Error(), true)
 		return finishFail(err)
 	}
@@ -528,8 +610,62 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	return rel, nil
 }
 
+// parsePrevRelease extracts the previous release name from the switch script output. It returns ""
+// when there was no previous release, it lived outside <remote_dir>/releases, or it equals the new one.
+func parsePrevRelease(out, releasesDir, newRelease string) string {
+	for _, line := range strings.Split(out, "\n") {
+		v, ok := strings.CutPrefix(strings.TrimSpace(line), "__DASHBORD_PREV__=")
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if v == "" || path.Dir(path.Clean(v)) != path.Clean(releasesDir) {
+			return ""
+		}
+		name := path.Base(v)
+		if name == newRelease {
+			return ""
+		}
+		return name
+	}
+	return ""
+}
+
+// autoRollback points `current` back at prevRelease and restarts the process after a failed health check.
+func (e *Engine) autoRollback(ctx context.Context, client *sshkit.Client, dep *store.Deployment, prevRelease string, emit func(stage, format string, args ...any)) error {
+	emit("rollback", "新版本健康检查未通过，正在自动回滚到上一个版本 %s...", prevRelease)
+	targetDir := path.Join(dep.RemoteDir, "releases", prevRelease)
+	currentLink := path.Join(dep.RemoteDir, "current")
+	script := fmt.Sprintf("set -e\n[ -d %s ]\nln -sfn %s %s\n", sshkit.ShellQuote(targetDir), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink))
+	if out, err := client.RunSudo(script); err != nil {
+		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(out))
+	}
+	if err := e.activateProcess(ctx, client, dep, prevRelease, false, emit); err != nil {
+		return err
+	}
+	if dep.CaddyEnabled {
+		if err := caddy.Apply(client, dep, func(msg string) { emit("caddy", "%s", msg) }); err != nil {
+			return err
+		}
+	}
+	if err := e.runHealthCheck(client, dep, emit); err != nil {
+		return fmt.Errorf("回滚后的版本健康检查也未通过: %w", err)
+	}
+	emit("rollback", "已自动回滚到 %s，服务恢复运行", prevRelease)
+	return nil
+}
+
 // Rollback switches current symlink to a previous release directory on the remote host in ~1 second.
 func (e *Engine) Rollback(ctx context.Context, deploymentID, targetVersion string, onLog func(stage, msg string)) (*store.Release, error) {
+	targetVersion = strings.TrimSpace(targetVersion)
+	if targetVersion == "" || targetVersion == "." || targetVersion == ".." || strings.ContainsAny(targetVersion, "/\\") {
+		return nil, fmt.Errorf("无效的回滚目标版本: %q", targetVersion)
+	}
+	unlock, err := e.lockDeployment(deploymentID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	dep, err := e.Store.GetDeployment(deploymentID)
 	if err != nil {
 		return nil, err
@@ -628,6 +764,7 @@ func (e *Engine) ListRemoteReleases(ctx context.Context, deploymentID string) ([
 }
 
 func (e *Engine) transferAndExtract(
+	ctx context.Context,
 	client *sshkit.Client,
 	dep *store.Deployment,
 	proj *store.Project,
@@ -676,7 +813,7 @@ func (e *Engine) transferAndExtract(
 	}()
 
 	lastPct := -1
-	err := client.UploadFile(uploadLocalPath, remotePkg, func(sent, total int64) {
+	err := client.UploadFile(ctx, uploadLocalPath, remotePkg, func(sent, total int64) {
 		if total <= 0 {
 			return
 		}
@@ -693,15 +830,34 @@ func (e *Engine) transferAndExtract(
 	releaseDir := path.Join(dep.RemoteDir, "releases", version)
 	currentDir := path.Join(dep.RemoteDir, "current")
 
-	var reuseLines strings.Builder
+	// Reused (unchanged) files are hard-linked from the current release in one bulk `cp -al`, driven by a
+	// NUL-separated list file. Emitting one shell line per file made the script grow with the project size.
+	reuseScript := ""
 	if len(reused) > 0 {
-		for _, p := range reused {
-			src := path.Join(currentDir, p)
-			dst := path.Join(releaseDir, p)
-			reuseLines.WriteString(fmt.Sprintf("mkdir -p %s && ln %s %s 2>/dev/null || cp -a %s %s\n",
-				sshkit.ShellQuote(path.Dir(dst)), sshkit.ShellQuote(src), sshkit.ShellQuote(dst),
-				sshkit.ShellQuote(src), sshkit.ShellQuote(dst)))
+		listFile, err := os.CreateTemp("", "dashbord-reuse-*.list")
+		if err != nil {
+			return err
 		}
+		listPath := listFile.Name()
+		defer os.Remove(listPath)
+		for _, p := range reused {
+			_, _ = listFile.WriteString(p)
+			_, _ = listFile.Write([]byte{0})
+		}
+		if err := listFile.Close(); err != nil {
+			return err
+		}
+		remoteList := path.Join(stageDir, "reuse.list")
+		if err := client.UploadFile(ctx, listPath, remoteList, nil); err != nil {
+			return fmt.Errorf("上传复用文件清单失败: %w", err)
+		}
+		qCur, qRel, qList := sshkit.ShellQuote(currentDir), sshkit.ShellQuote(releaseDir), sshkit.ShellQuote(remoteList)
+		// Hard links first; if that fails (e.g. cross-device), start the fresh release dir over with plain copies.
+		reuseScript = fmt.Sprintf(`if ! (cd %s && xargs -0 -r cp -al --parents -t %s < %s) 2>/dev/null; then
+  rm -rf %s && mkdir -p %s
+  (cd %s && xargs -0 -r cp -a --parents -t %s < %s)
+fi
+`, qCur, qRel, qList, qRel, qRel, qCur, qRel, qList)
 	}
 
 	emit("extract", "使用 sudo 提权解压到 %s...", releaseDir)
@@ -711,7 +867,7 @@ mkdir -p %s/shared %s/releases %s
 tar -xzf %s -C %s
 rm -rf %s
 `, sshkit.ShellQuote(dep.RemoteDir), sshkit.ShellQuote(dep.RemoteDir), sshkit.ShellQuote(releaseDir),
-		reuseLines.String(), sshkit.ShellQuote(remotePkg), sshkit.ShellQuote(releaseDir), sshkit.ShellQuote(stageDir))
+		reuseScript, sshkit.ShellQuote(remotePkg), sshkit.ShellQuote(releaseDir), sshkit.ShellQuote(stageDir))
 
 	if out, err := client.RunSudo(extractScript); err != nil {
 		return fmt.Errorf("远端解压失败: %w (%s)", err, strings.TrimSpace(out))

@@ -563,7 +563,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                       type="password"
                       value={cfg.basic_auth_pass || ''}
                       onChange={(e) => setCfg({ ...cfg, basic_auth_pass: e.target.value })}
-                      placeholder="访问密码或 $2a$ 哈希"
+                      placeholder="访问密码（保存后以 bcrypt 哈希存储，输入新值即替换）"
                       className="ui-input font-mono"
                     />
                   </div>
