@@ -1,13 +1,18 @@
 import type { ModuleId } from './context'
+import { CONNECTOR_IDS } from '../modules/registry'
 
-const MODULES: ModuleId[] = ['deploy', 'local']
+const BUILTIN_MODULES: ModuleId[] = ['deploy', 'local']
 const LEGACY_DEPLOY_TABS = ['overview', 'hosts', 'projects', 'deployments', 'init', 'cloudflare']
+
+export function isKnownModule(id: string): boolean {
+  return BUILTIN_MODULES.includes(id) || CONNECTOR_IDS.includes(id)
+}
 
 /** Parses "#local/services" -> {module:'local', tab:'services'}; legacy "#hosts" maps to the deploy module. */
 export function readHash(): { module: ModuleId | null; tab: string } {
   const raw = window.location.hash.replace(/^#\/?/, '')
   const [first, second = ''] = raw.split('/')
-  if (MODULES.includes(first as ModuleId)) return { module: first as ModuleId, tab: second }
+  if (isKnownModule(first)) return { module: first, tab: second }
   if (LEGACY_DEPLOY_TABS.includes(first)) return { module: 'deploy', tab: first }
   return { module: null, tab: '' }
 }

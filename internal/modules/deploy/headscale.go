@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"dashbord/internal/cloudflare"
+	"dashbord/internal/events"
 	"dashbord/internal/headscale"
 	"dashbord/internal/monitor"
 	"dashbord/internal/sshkit"
@@ -101,6 +102,11 @@ func (s *Server) handleInstallHeadscale(w http.ResponseWriter, r *http.Request) 
 			return fmt.Errorf("安装 Headscale 失败: %w", err)
 		}
 		_, _ = monitor.ProbeHost(ctx, s.Store, h.ID)
+		ev := events.HeadscaleInstalled{HostID: h.ID, HostName: h.Name, Domain: opts.Domain, ServerURL: opts.ServerURL()}
+		if opts.MagicDNS {
+			ev.MagicDNSSuffix = opts.BaseDomain
+		}
+		s.Events.Publish(events.Event{Type: events.TypeHeadscaleInstalled, Source: "deploy", Summary: "Headscale 安装完成: " + opts.ServerURL(), Data: ev})
 		return nil
 	}
 

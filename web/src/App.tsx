@@ -5,8 +5,10 @@ import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
 import { PanelSettingsModal } from './components/PanelSettingsModal'
 import { DeployModule } from './modules/deploy/DeployModule'
 import { LocalModule } from './modules/local/LocalModule'
-import { ShellContext, type CommandItem, type CommandSearch, type ModuleId, type ShellApi } from './shell/context'
-import { readHash } from './shell/hash'
+import { ConnectorsModal } from './components/ConnectorsModal'
+import { CONNECTOR_MODULES } from './modules/registry'
+import { ShellContext, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type ShellApi } from './shell/context'
+import { isKnownModule, readHash } from './shell/hash'
 import type { AuthStatus } from './types'
 
 const CommandPalette = lazy(() => import('./shell/CommandPalette').then((m) => ({ default: m.CommandPalette })))
@@ -22,7 +24,7 @@ function initialModule(): ModuleId {
   if (h.module) return h.module
   try {
     const saved = localStorage.getItem('dashbord_module')
-    if (saved === 'deploy' || saved === 'local') return saved
+    if (saved && isKnownModule(saved)) return saved
   } catch {
     // ignore
   }
@@ -67,6 +69,25 @@ export default function App() {
   const [loggingIn, setLoggingIn] = useState(false)
   const [loginErr, setLoginErr] = useState('')
   const [panelSettingsOpen, setPanelSettingsOpen] = useState(false)
+  const [connectorsOpen, setConnectorsOpen] = useState<{ focus?: string } | null>(null)
+
+  // Module manifests: which connector modules exist and are enabled (polled for health dots).
+  const [connectors, setConnectors] = useState<ModuleManifest[]>([])
+  const [manifestsLoaded, setManifestsLoaded] = useState(false)
+  const refreshModules = useCallback(async () => {
+    try {
+      const res = await api<{ manifests?: ModuleManifest[] }>('/api/modules')
+      setConnectors((res.manifests || []).filter((m) => m.kind === 'connector'))
+      setManifestsLoaded(true)
+    } catch {
+      // keep the previous list (e.g. session expired; the lock screen takes over)
+    }
+  }, [])
+  // Connector modules mount on first visit and then stay mounted, like the builtin modules.
+  const [visited, setVisited] = useState<Record<string, boolean>>({})
+  useEffect(() => {
+    if (CONNECTOR_MODULES[module]) setVisited((v) => (v[module] ? v : { ...v, [module]: true }))
+  }, [module])
 
   const refreshAuth = useCallback(async () => {
     try {
@@ -83,6 +104,20 @@ export default function App() {
   useEffect(() => {
     refreshAuth()
   }, [refreshAuth])
+
+  const unlocked = authChecked && !(authStatus?.auth_required && !authStatus.authenticated)
+  useEffect(() => {
+    if (!unlocked) return
+    refreshModules()
+    const t = setInterval(refreshModules, 30000)
+    return () => clearInterval(t)
+  }, [unlocked, refreshModules])
+
+  // A connector module that is not enabled (or unknown) falls back to the deploy module.
+  useEffect(() => {
+    if (!manifestsLoaded || module === 'deploy' || module === 'local') return
+    if (!connectors.some((c) => c.id === module && c.enabled)) setModuleState('deploy')
+  }, [manifestsLoaded, connectors, module])
 
   // Follow manual hash edits / links such as "#local/services" or legacy "#hosts".
   useEffect(() => {
@@ -149,8 +184,13 @@ export default function App() {
       toggleSidebar,
       registerCommands,
       registerSearch,
+      connectors,
+      refreshModules: () => {
+        refreshModules()
+      },
+      openConnectors: (id?: string) => setConnectorsOpen({ focus: id }),
     }),
-    [module, setModule, notify, authStatus, refreshAuth, sidebarCollapsed, toggleSidebar, registerCommands, registerSearch],
+    [module, setModule, notify, authStatus, refreshAuth, sidebarCollapsed, toggleSidebar, registerCommands, registerSearch, connectors, refreshModules],
   )
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -220,6 +260,25 @@ export default function App() {
       {/* Both modules stay mounted so state survives switching and ⌘K can search across them. */}
       <DeployModule active={module === 'deploy'} />
       <LocalModule active={module === 'local'} />
+      {connectors
+        .filter((c) => c.enabled && visited[c.id] && CONNECTOR_MODULES[c.id])
+        .map((c) => {
+          const Comp = CONNECTOR_MODULES[c.id].component
+          return (
+            <Suspense
+              key={c.id}
+              fallback={
+                module === c.id ? (
+                  <div className="flex h-screen w-screen items-center justify-center bg-slate-950 text-slate-500">
+                    <Loader2 className="h-5 w-5 animate-spin" />
+                  </div>
+                ) : null
+              }
+            >
+              <Comp active={module === c.id} />
+            </Suspense>
+          )
+        })}
 
       {toasts.length > 0 && (
         <div className="fixed bottom-5 right-5 z-[80] flex max-w-md flex-col gap-2">
@@ -271,6 +330,15 @@ export default function App() {
         onUpdated={refreshAuth}
         onNotify={notify}
       />
+
+      {connectorsOpen && (
+        <ConnectorsModal
+          focus={connectorsOpen.focus}
+          onClose={() => setConnectorsOpen(null)}
+          onChanged={refreshModules}
+          onNotify={notify}
+        />
+      )}
 
       <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
     </ShellContext.Provider>

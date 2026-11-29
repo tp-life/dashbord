@@ -13,6 +13,7 @@ import (
 
 	"dashbord/internal/caddy"
 	"dashbord/internal/deployer"
+	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 	"dashbord/internal/monitor"
 	"dashbord/internal/sshkit"
@@ -28,6 +29,9 @@ type Server struct {
 	InitTasks   *tasks.InitManager
 	DeployTasks *tasks.DeployManager
 	CFBaseURL   string // optional override for tests
+
+	// Events links this module to integrations (e.g. Headscale installed → proxyd); nil disables it.
+	Events *events.Bus
 
 	inspectMu     sync.Mutex
 	inspectCancel context.CancelFunc
@@ -109,6 +113,8 @@ func (s *Server) Mount(r chi.Router) {
 		r.Get("/hosts/{id}/ws/init", s.handleWSInitHost)
 		r.Post("/hosts/{id}/headscale", s.handleInstallHeadscale)
 		r.Post("/headscale/preview", s.handlePreviewHeadscale)
+		r.Post("/hosts/{id}/proxy-node", s.handleInstallProxyNode)
+		r.Post("/proxy-node/preview", s.handlePreviewProxyNode)
 
 		// Projects & Local Artifact Hub
 		r.Get("/projects", s.handleListProjects)

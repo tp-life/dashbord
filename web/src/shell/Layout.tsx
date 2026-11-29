@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react'
-import { ChevronDown, HardDrive, Loader2, PanelLeftClose, PanelLeftOpen, Rocket, Search, ShieldCheck } from 'lucide-react'
+import { ChevronDown, HardDrive, Loader2, PanelLeftClose, PanelLeftOpen, Plug, Rocket, Search, ShieldCheck } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useShell, type ModuleId } from './context'
+import { CONNECTOR_MODULES, FALLBACK_CONNECTOR } from '../modules/registry'
 
 export interface NavItem<T extends string = string> {
   id: T
@@ -14,16 +15,44 @@ export interface NavItem<T extends string = string> {
   dot?: boolean
 }
 
-const MODULE_META: Record<ModuleId, { label: string; sub: string; icon: any; color: string }> = {
-  deploy: { label: '远程部署', sub: '无 Agent 部署运维', icon: Rocket, color: 'bg-indigo-600 shadow-indigo-600/30' },
-  local: { label: '本机服务', sub: '本机服务与进程管理', icon: HardDrive, color: 'bg-teal-600 shadow-teal-600/30' },
+interface SwitcherMeta {
+  id: ModuleId
+  label: string
+  sub: string
+  icon: any
+  color: string
+  state?: string
+}
+
+const BUILTIN_META: SwitcherMeta[] = [
+  { id: 'deploy', label: '远程部署', sub: '无 Agent 部署运维', icon: Rocket, color: 'bg-indigo-600 shadow-indigo-600/30' },
+  { id: 'local', label: '本机服务', sub: '本机服务与进程管理', icon: HardDrive, color: 'bg-teal-600 shadow-teal-600/30' },
+]
+
+const STATE_DOT: Record<string, string> = {
+  ok: 'bg-emerald-400',
+  error: 'bg-rose-500',
+  unknown: 'bg-amber-400',
+}
+
+/** Builtin modules plus enabled connector modules, in switcher order. */
+export function useSwitcherModules(): SwitcherMeta[] {
+  const { connectors } = useShell()
+  const extra = connectors
+    .filter((c) => c.enabled)
+    .map((c) => {
+      const def = CONNECTOR_MODULES[c.id] || FALLBACK_CONNECTOR
+      return { id: c.id, label: c.title, sub: def.sub, icon: def.icon, color: def.color, state: c.state }
+    })
+  return [...BUILTIN_META, ...extra]
 }
 
 function ModuleSwitcher() {
-  const { module, setModule, sidebarCollapsed } = useShell()
+  const { module, setModule, sidebarCollapsed, openConnectors } = useShell()
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement | null>(null)
-  const meta = MODULE_META[module]
+  const list = useSwitcherModules()
+  const meta = list.find((m) => m.id === module) || BUILTIN_META[0]
   const Icon = meta.icon
 
   useEffect(() => {
@@ -57,32 +86,49 @@ function ModuleSwitcher() {
         )}
       </button>
       {open && (
-        <div className="absolute left-0 top-full z-50 mt-1.5 w-56 overflow-hidden rounded-xl border border-slate-700 bg-slate-900 p-1 shadow-2xl">
-          {(Object.keys(MODULE_META) as ModuleId[]).map((id) => {
-            const m = MODULE_META[id]
+        <div className="absolute left-0 top-full z-50 mt-1.5 w-60 overflow-hidden rounded-xl border border-slate-700 bg-slate-900 p-1 shadow-2xl">
+          {list.map((m) => {
             const MIcon = m.icon
             return (
               <button
-                key={id}
+                key={m.id}
                 type="button"
                 onClick={() => {
-                  setModule(id)
+                  setModule(m.id)
                   setOpen(false)
                 }}
                 className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition ${
-                  id === module ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-800/70'
+                  m.id === module ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-800/70'
                 }`}
               >
                 <div className={`flex h-7 w-7 items-center justify-center rounded-md ${m.color}`}>
                   <MIcon className="h-3.5 w-3.5 text-white" />
                 </div>
-                <div>
-                  <div className="font-semibold">{m.label}</div>
-                  <div className="text-[10px] text-slate-500">{m.sub}</div>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-semibold">{m.label}</div>
+                  <div className="truncate text-[10px] text-slate-500">{m.sub}</div>
                 </div>
+                {m.state && <span className={`h-2 w-2 shrink-0 rounded-full ${STATE_DOT[m.state] || 'bg-slate-500'}`} title={m.state} />}
               </button>
             )
           })}
+          <div className="my-1 border-t border-slate-800" />
+          <button
+            type="button"
+            onClick={() => {
+              openConnectors()
+              setOpen(false)
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-slate-400 transition hover:bg-slate-800/70 hover:text-slate-200"
+          >
+            <div className="flex h-7 w-7 items-center justify-center rounded-md border border-dashed border-slate-600">
+              <Plug className="h-3.5 w-3.5" />
+            </div>
+            <div>
+              <div className="font-semibold">外部工具…</div>
+              <div className="text-[10px] text-slate-500">接入 proxyd、Tailscale 等</div>
+            </div>
+          </button>
         </div>
       )}
     </div>
