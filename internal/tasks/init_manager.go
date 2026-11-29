@@ -222,54 +222,91 @@ func (m *InitManager) Start(hostIDs, scriptIDs []string, customScript string) ([
 		hosts = append(hosts, h)
 	}
 
-	out := make([]InitTaskSnapshot, 0, len(hosts))
-	for _, host := range hosts {
-		ctx, cancel := context.WithCancel(context.Background())
-		t := &initTask{
-			id:          uuid.NewString(),
-			hostID:      host.ID,
-			hostName:    host.Name,
-			hostAddr:    host.Host,
-			scriptIDs:   append([]string(nil), scriptIDs...),
-			scriptNames: append([]string(nil), scriptNames...),
-			status:      "running",
-			startedAt:   time.Now().UTC(),
-			cancel:      cancel,
-			subs:        make(map[chan InitTaskEvent]struct{}),
-		}
-		t.logs = []InitLogEntry{
-			{
-				Timestamp: time.Now().Format("15:04:05"),
-				Message:   fmt.Sprintf("已创建后台初始化任务，目标机器 %s (%s)，共 %d 项（切换页面不会中断执行）", host.Name, host.Host, len(scriptNames)),
-			},
-		}
-
-		m.mu.Lock()
-		m.tasks[t.id] = t
-		m.pruneFinishedLocked()
-		runner := m.runner
-		m.mu.Unlock()
-
-		out = append(out, t.snapshotLocked(true))
-
-		hCopy := host
-		scCopy := append([]store.InitScript(nil), scripts...)
-		go func(task *initTask) {
-			defer cancel()
-			err := runner(ctx, hCopy, scCopy, customTrim, task.appendLog)
-			if err != nil {
-				if errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled {
-					task.finish("cancelled", "用户已手动中止任务", "[已中止] 任务已被手动取消")
-					return
-				}
-				task.finish("error", err.Error(), "[ERROR] "+err.Error())
-				return
-			}
-			task.finish("success", "", ">>> 全部初始化项执行完成")
-		}(t)
+	m.mu.RLock()
+	runner := m.runner
+	m.mu.RUnlock()
+	scCopy := append([]store.InitScript(nil), scripts...)
+	job := func(ctx context.Context, host *store.Host, emit func(string)) error {
+		return runner(ctx, host, scCopy, customTrim, emit)
 	}
 
+	out := make([]InitTaskSnapshot, 0, len(hosts))
+	for _, host := range hosts {
+		out = append(out, m.launch(host, scriptIDs, scriptNames, job, ">>> 全部初始化项执行完成"))
+	}
 	return out, nil
+}
+
+// InitJob is an arbitrary unit of remote work run as a background init task.
+type InitJob func(ctx context.Context, host *store.Host, emit func(msg string)) error
+
+// StartJob launches a single detached background task on one host that runs job instead of
+// stored init scripts. It shares listing, log streaming and cancellation with regular init tasks.
+func (m *InitManager) StartJob(hostID, name string, job InitJob) (*InitTaskSnapshot, error) {
+	if job == nil {
+		return nil, errors.New("任务内容为空")
+	}
+	host, err := m.store.GetHost(hostID)
+	if err != nil {
+		return nil, fmt.Errorf("未找到目标机器 %s: %w", hostID, err)
+	}
+	m.mu.RLock()
+	for _, t := range m.tasks {
+		t.mu.Lock()
+		busy := t.hostID == host.ID && t.status == "running"
+		t.mu.Unlock()
+		if busy {
+			m.mu.RUnlock()
+			return nil, errors.New("该机器已有运行中的初始化任务，请等待完成或先中止")
+		}
+	}
+	m.mu.RUnlock()
+	snap := m.launch(host, nil, []string{name}, job, ">>> "+name+" 执行完成")
+	return &snap, nil
+}
+
+func (m *InitManager) launch(host *store.Host, scriptIDs, names []string, job InitJob, successNotice string) InitTaskSnapshot {
+	ctx, cancel := context.WithCancel(context.Background())
+	t := &initTask{
+		id:          uuid.NewString(),
+		hostID:      host.ID,
+		hostName:    host.Name,
+		hostAddr:    host.Host,
+		scriptIDs:   append([]string{}, scriptIDs...),
+		scriptNames: append([]string(nil), names...),
+		status:      "running",
+		startedAt:   time.Now().UTC(),
+		cancel:      cancel,
+		subs:        make(map[chan InitTaskEvent]struct{}),
+	}
+	t.logs = []InitLogEntry{
+		{
+			Timestamp: time.Now().Format("15:04:05"),
+			Message:   fmt.Sprintf("已创建后台任务，目标机器 %s (%s)，共 %d 项（切换页面不会中断执行）", host.Name, host.Host, len(names)),
+		},
+	}
+
+	m.mu.Lock()
+	m.tasks[t.id] = t
+	m.pruneFinishedLocked()
+	m.mu.Unlock()
+
+	snap := t.snapshotLocked(true)
+
+	go func(task *initTask) {
+		defer cancel()
+		err := job(ctx, host, task.appendLog)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled {
+				task.finish("cancelled", "用户已手动中止任务", "[已中止] 任务已被手动取消")
+				return
+			}
+			task.finish("error", err.Error(), "[ERROR] "+err.Error())
+			return
+		}
+		task.finish("success", "", successNotice)
+	}(t)
+	return snap
 }
 
 func (m *InitManager) defaultRunner(ctx context.Context, host *store.Host, scripts []store.InitScript, customScript string, emit func(msg string)) error {

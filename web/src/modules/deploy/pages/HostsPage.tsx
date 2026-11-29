@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Edit2, Fingerprint, GitBranch, Loader2, Plus, Radio, Search, ShieldCheck, Terminal, Trash2, Wrench, X } from 'lucide-react'
+import { Edit2, Fingerprint, GitBranch, Loader2, Network, Plus, Radio, Search, ShieldCheck, Terminal, Trash2, Wrench, X } from 'lucide-react'
 import { api } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import { useEscape } from '../../../hooks/useEscape'
@@ -11,6 +11,7 @@ interface Props {
   onRefresh: () => void
   onOpenTerminal: (h: Host) => void
   onOpenInit: (h: Host) => void
+  onOpenHeadscale: (h: Host) => void
   onRequestConfirm: (state: ConfirmState) => void
   onNotify: (msg: string, isError?: boolean) => void
 }
@@ -30,7 +31,7 @@ const emptyHost: HostInput = {
   jump_host_id: '',
 }
 
-export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpenInit, onRequestConfirm, onNotify }: Props) {
+export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpenInit, onOpenHeadscale, onRequestConfirm, onNotify }: Props) {
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Host | null>(null)
   const [form, setForm] = useState<HostInput>(emptyHost)
@@ -340,6 +341,13 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                             className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
                           >
                             <Wrench className="h-3 w-3" /> 新机初始化
+                          </button>
+                          <button
+                            onClick={() => onOpenHeadscale(h)}
+                            title="一键安装 / 重新配置 Headscale"
+                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 text-[11px] font-medium text-sky-300 hover:bg-sky-500/20"
+                          >
+                            <Network className="h-3 w-3" /> Headscale
                           </button>
                           <button
                             onClick={() => onOpenTerminal(h)}

@@ -22,6 +22,7 @@ import type { CloudflareConfig, Deployment, DeployTask, Host, InitTask, Overview
 import { BatchDeployModal } from './components/BatchDeployModal'
 import { DeployModal } from './components/DeployModal'
 import { EnvQuickModal } from './components/EnvQuickModal'
+import { HeadscaleModal } from './components/HeadscaleModal'
 import { HostInitModal } from './components/HostInitModal'
 import { LogDrawer } from './components/LogDrawer'
 import { QuickDeployModal } from './components/QuickDeployModal'
@@ -85,6 +86,7 @@ export function DeployModule({ active }: { active: boolean }) {
   const [quickDeployOpen, setQuickDeployOpen] = useState(false)
   const [terminalHost, setTerminalHost] = useState<Host | null>(null)
   const [initHost, setInitHost] = useState<Host | null>(null)
+  const [headscaleHost, setHeadscaleHost] = useState<Host | null>(null)
   const [deployTarget, setDeployTarget] = useState<{ dep: Deployment; autoStart: boolean } | null>(null)
   const [batchDeployTarget, setBatchDeployTarget] = useState<{ project: Project; instances: Deployment[]; autoStart?: boolean } | null>(null)
   const [envTarget, setEnvTarget] = useState<
@@ -351,6 +353,7 @@ export function DeployModule({ active }: { active: boolean }) {
             onRefresh={refreshAll}
             onOpenTerminal={setTerminalHost}
             onOpenInit={setInitHost}
+            onOpenHeadscale={setHeadscaleHost}
             onRequestConfirm={confirm}
             onNotify={notify}
           />
@@ -426,6 +429,14 @@ export function DeployModule({ active }: { active: boolean }) {
       )}
 
       <HostInitModal host={initHost} tasks={initTasks} onTasksChange={refreshInitTasks} onClose={() => setInitHost(null)} onDone={refreshAll} />
+      <HeadscaleModal
+        host={headscaleHost}
+        tasks={initTasks}
+        cfConfig={cfConfig}
+        onTasksChange={refreshInitTasks}
+        onClose={() => setHeadscaleHost(null)}
+        onDone={refreshAll}
+      />
 
       <DeployModal
         deployment={deployTarget?.dep || null}

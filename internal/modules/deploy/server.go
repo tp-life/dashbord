@@ -107,6 +107,8 @@ func (s *Server) Mount(r chi.Router) {
 		r.Post("/hosts/{id}/reset-host-key", s.handleResetHostKey)
 		r.Get("/hosts/{id}/ws/ssh", s.handleWebSSH)
 		r.Get("/hosts/{id}/ws/init", s.handleWSInitHost)
+		r.Post("/hosts/{id}/headscale", s.handleInstallHeadscale)
+		r.Post("/headscale/preview", s.handlePreviewHeadscale)
 
 		// Projects & Local Artifact Hub
 		r.Get("/projects", s.handleListProjects)

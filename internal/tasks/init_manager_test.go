@@ -128,3 +128,35 @@ func TestInitManagerExplicitCancel(t *testing.T) {
 	}
 	t.Fatal("expected task status to become cancelled")
 }
+
+func TestInitManagerStartJobRejectsBusyHostAndFinishes(t *testing.T) {
+	st, host := openTestStore(t)
+	mgr := tasks.NewInitManager(st)
+
+	release := make(chan struct{})
+	snap, err := mgr.StartJob(host.ID, "Headscale 安装", func(ctx context.Context, h *store.Host, emit func(string)) error {
+		emit("installing " + h.Name)
+		<-release
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StartJob failed: %v", err)
+	}
+	if len(snap.ScriptNames) != 1 || snap.ScriptNames[0] != "Headscale 安装" {
+		t.Fatalf("unexpected names: %v", snap.ScriptNames)
+	}
+	if _, err := mgr.StartJob(host.ID, "again", func(context.Context, *store.Host, func(string)) error { return nil }); err == nil {
+		t.Fatal("expected busy-host error for a second concurrent job")
+	}
+	close(release)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		got, _ := mgr.Get(snap.ID, true)
+		if got != nil && got.Status == "success" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("job did not finish with success")
+}

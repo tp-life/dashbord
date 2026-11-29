@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
-import { CheckCircle2, Loader2, Minimize2, Play, Square, Wrench, X, XCircle } from 'lucide-react'
-import { api, wsUrl } from '../../../api'
+import { useEffect, useState } from 'react'
+import { Loader2, Minimize2, Play, Square, Wrench, X } from 'lucide-react'
+import { api } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
-import type { Host, InitLogEntry, InitScript, InitTask } from '../../../types'
+import type { Host, InitScript, InitTask } from '../../../types'
+import { InitLogPane, useInitTaskStream } from './InitTaskStream'
 
 interface Props {
   host: Host | null
@@ -17,11 +18,8 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
   const [selected, setSelected] = useState<string[]>([])
   const [customScript, setCustomScript] = useState('')
   const [activeTaskId, setActiveTaskId] = useState<string>('')
-  const [running, setRunning] = useState(false)
-  const [state, setState] = useState<'idle' | 'success' | 'error' | 'cancelled'>('idle')
-  const [logs, setLogs] = useState<InitLogEntry[]>([])
-  const endRef = useRef<HTMLDivElement | null>(null)
-  const wsRef = useRef<WebSocket | null>(null)
+  const stream = useInitTaskStream(activeTaskId, { onDone, onTasksChange })
+  const { logs, running, state } = stream
 
   useEscape(Boolean(host), onClose)
 
@@ -34,69 +32,9 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
 
     // Re-attach if this host already has a running background task
     const existing = tasks.find((t) => t.host_id === host.id && t.status === 'running')
-    if (existing) {
-      setActiveTaskId(existing.id)
-      setRunning(true)
-      setState('idle')
-    } else {
-      setActiveTaskId('')
-      setLogs([])
-      setState('idle')
-      setRunning(false)
-    }
+    setActiveTaskId(existing?.id || '')
+    stream.reset(Boolean(existing))
   }, [host?.id])
-
-  useEffect(() => {
-    wsRef.current?.close()
-    wsRef.current = null
-    if (!activeTaskId) return
-
-    let cancelled = false
-    const ws = new WebSocket(wsUrl(`/api/init-tasks/${activeTaskId}/ws`))
-    wsRef.current = ws
-
-    ws.onmessage = (ev) => {
-      if (cancelled) return
-      try {
-        const msg = JSON.parse(ev.data)
-        if (msg.type === 'snapshot' && msg.task) {
-          setLogs(msg.task.logs || [])
-          setRunning(msg.task.status === 'running')
-          if (msg.task.status === 'success') setState('success')
-          else if (msg.task.status === 'error') setState('error')
-          else if (msg.task.status === 'cancelled') setState('cancelled')
-        } else if (msg.type === 'log' && msg.entry) {
-          setLogs((prev) => [...prev, msg.entry])
-        } else if (msg.type === 'done') {
-          if (msg.message) {
-            setLogs((prev) => [...prev, { timestamp: new Date().toTimeString().slice(0, 8), message: msg.message }])
-          }
-          setRunning(false)
-          setState('success')
-          onTasksChange()
-          onDone()
-        } else if (msg.type === 'error' || msg.type === 'cancelled') {
-          if (msg.message) {
-            setLogs((prev) => [...prev, { timestamp: new Date().toTimeString().slice(0, 8), message: msg.message }])
-          }
-          setRunning(false)
-          setState(msg.type === 'cancelled' ? 'cancelled' : 'error')
-          onTasksChange()
-        }
-      } catch {
-        // ignore
-      }
-    }
-
-    return () => {
-      cancelled = true
-      ws.close()
-    }
-  }, [activeTaskId, onDone, onTasksChange])
-
-  useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'auto' })
-  }, [logs])
 
   if (!host) return null
 
@@ -106,9 +44,7 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
 
   const runInit = async () => {
     if (selected.length === 0 && !customScript.trim()) return
-    setLogs([])
-    setRunning(true)
-    setState('idle')
+    stream.begin()
     try {
       const created = await api<InitTask[]>('/api/init-tasks', {
         method: 'POST',
@@ -123,9 +59,7 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
         setActiveTaskId(created[0].id)
       }
     } catch (e: any) {
-      setLogs([{ timestamp: new Date().toTimeString().slice(0, 8), message: '[ERROR] ' + e.message }])
-      setRunning(false)
-      setState('error')
+      stream.fail(e.message)
     }
   }
 
@@ -223,39 +157,8 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
             </div>
           </div>
 
-          <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#070a12] lg:col-span-7">
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-3.5 py-2 text-xs">
-              <span className="text-slate-400">实时安装输出</span>
-              {running && <span className="text-[11px] text-emerald-300">后台运行中 · 可安全关闭弹窗</span>}
-              {state === 'success' && (
-                <span className="flex items-center gap-1 text-emerald-400">
-                  <CheckCircle2 className="h-3.5 w-3.5" /> 初始化完成
-                </span>
-              )}
-              {(state === 'error' || state === 'cancelled') && (
-                <span className="flex items-center gap-1 text-rose-400">
-                  <XCircle className="h-3.5 w-3.5" /> {state === 'cancelled' ? '已中止' : '执行出错'}
-                </span>
-              )}
-            </div>
-            <div className="flex-1 overflow-y-auto p-3.5 font-mono text-xs leading-relaxed text-slate-200">
-              {logs.length === 0 ? (
-                <div className="py-12 text-center text-slate-600">勾选左侧组件后点击「开始执行初始化」...</div>
-              ) : (
-                logs.map((l, i) => (
-                  <div
-                    key={i}
-                    className={`whitespace-pre-wrap break-all py-0.5 ${
-                      l.message.startsWith('[ERROR]') || l.message.startsWith('[已中止]') ? 'text-rose-300' : ''
-                    }`}
-                  >
-                    <span className="mr-2 text-slate-500">[{l.timestamp}]</span>
-                    {l.message}
-                  </div>
-                ))
-              )}
-              <div ref={endRef} />
-            </div>
+          <div className="flex min-h-0 flex-col lg:col-span-7">
+            <InitLogPane logs={logs} running={running} state={state} empty="勾选左侧组件后点击「开始执行初始化」..." />
           </div>
         </div>
       </div>
