@@ -189,7 +189,7 @@ type Peer struct {
 	DNSName        string    `json:"dns_name"`
 	OS             string    `json:"os"`
 	IPs            []string  `json:"ips"`
-	Routes         []string  `json:"routes,omitempty"`
+	Routes         []string  `json:"routes"`
 	Online         bool      `json:"online"`
 	Active         bool      `json:"active"`
 	Direct         bool      `json:"direct"`
@@ -268,8 +268,12 @@ func toPeer(p *rawPeer) Peer {
 	if routes == nil {
 		routes = []string{}
 	}
+	ips := p.TailscaleIPs
+	if ips == nil {
+		ips = []string{}
+	}
 	return Peer{
-		ID: p.ID, HostName: p.HostName, DNSName: strings.TrimSuffix(p.DNSName, "."), OS: p.OS, IPs: p.TailscaleIPs,
+		ID: p.ID, HostName: p.HostName, DNSName: strings.TrimSuffix(p.DNSName, "."), OS: p.OS, IPs: ips,
 		Routes: routes, Online: p.Online, Active: p.Active, Direct: p.CurAddr != "", Relay: p.Relay,
 		ExitNode: p.ExitNode, ExitNodeOption: p.ExitNodeOption, RxBytes: p.RxBytes, TxBytes: p.TxBytes, LastSeen: p.LastSeen,
 	}
@@ -355,6 +359,9 @@ func (t *Integration) collect(ctx context.Context) (*Status, error) {
 		Where: c.exec.Where(), Remote: c.remote, Version: raw.Version, BackendState: raw.BackendState,
 		AuthURL: raw.AuthURL, IPs: raw.TailscaleIPs, MagicDNSSuffix: raw.MagicDNSSuffix, Health: raw.Health,
 		Peers: []Peer{}, LoginServers: splitList(cfg.Get(t.Spec(), "login_servers")),
+	}
+	if out.IPs == nil {
+		out.IPs = []string{}
 	}
 	if out.LoginServers == nil {
 		out.LoginServers = []string{}

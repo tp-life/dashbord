@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"dashbord/internal/cmdkit"
 	"dashbord/internal/connector"
 	"dashbord/internal/httpx"
 
@@ -37,6 +38,10 @@ type Meta struct {
 type Integration struct {
 	// ConsoleAddr is the listen address of the single-sign-on console proxy ("" disables it).
 	ConsoleAddr string
+	// Local runs commands on this machine (sudo-capable); used by the installer.
+	Local cmdkit.Runner
+	// ReleaseAPI overrides the GitHub "latest release" endpoint (tests).
+	ReleaseAPI string
 
 	mu     sync.RWMutex
 	client *connector.HTTPClient
@@ -217,6 +222,7 @@ func (p *Integration) Mount(r chi.Router) {
 	r.Post("/test", p.forward("/api/test", nil))
 	r.Post("/groups/{name}/select", p.handleSelect)
 	r.Get("/console", p.handleConsole)
+	p.mountRelays(r)
 }
 
 func writeErr(w http.ResponseWriter, err error) {

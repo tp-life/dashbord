@@ -13,6 +13,8 @@ export interface NavItem<T extends string = string> {
   alert?: boolean
   pulse?: boolean
   dot?: boolean
+  /** Optional group heading; shown above the first item of each section. */
+  section?: string
 }
 
 interface SwitcherMeta {
@@ -139,12 +141,19 @@ export function SidebarNav<T extends string>({ items, active, onSelect }: { item
   const { sidebarCollapsed } = useShell()
   return (
     <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2.5">
-      {items.map((item) => {
+      {items.map((item, i) => {
         const Icon = item.icon
         const isActive = active === item.id
+        const heading = item.section && item.section !== items[i - 1]?.section
         return (
+          <div key={item.id}>
+            {heading &&
+              (sidebarCollapsed ? (
+                <div className="mx-2 my-2 border-t border-slate-800" />
+              ) : (
+                <div className="px-3 pb-1 pt-3 text-[10px] font-semibold tracking-wider text-slate-600">{item.section}</div>
+              ))}
           <button
-            key={item.id}
             onClick={() => onSelect(item.id)}
             title={sidebarCollapsed ? item.label : undefined}
             className={`flex h-9 w-full items-center ${
@@ -177,6 +186,7 @@ export function SidebarNav<T extends string>({ items, active, onSelect }: { item
                 <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" title="已配置" />
               ) : null)}
           </button>
+          </div>
         )
       })}
     </nav>

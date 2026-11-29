@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CheckCircle2, History, Loader2, Plug, RefreshCw, X, XCircle } from 'lucide-react'
 import { api, formatTime } from '../api'
+import { InstallPanel } from './InstallPanel'
 
 export interface ConnectorField {
   key: string
@@ -39,6 +40,8 @@ export interface ConnectorView {
     docs?: string
   }
   enabled: boolean
+  /** dashbord can install (or adopt an existing install of) the tool on this machine. */
+  installable?: boolean
   settings: Record<string, string>
   secrets_set: string[]
   status: ConnectorStatus
@@ -163,6 +166,10 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
                   setList((prev) => prev?.map((x) => (x.spec.id === v.spec.id ? v : x)) || null)
                   onChanged()
                 }}
+                onReload={() => {
+                  load()
+                  onChanged()
+                }}
                 onNotify={onNotify}
               />
             ) : null}
@@ -177,11 +184,13 @@ function ConnectorForm({
   view,
   hosts,
   onSaved,
+  onReload,
   onNotify,
 }: {
   view: ConnectorView
   hosts: { id: string; name: string; host: string }[]
   onSaved: (v: ConnectorView) => void
+  onReload: () => void
   onNotify: (msg: string, isError?: boolean) => void
 }) {
   const { spec } = view
@@ -247,6 +256,10 @@ function ConnectorForm({
           <span className="font-medium text-slate-200">启用</span>
         </label>
       </div>
+
+      {view.installable && !(view.enabled && view.status.state === 'ok') && (
+        <InstallPanel id={spec.id} title={spec.title} autoStart={enabled && !view.enabled} onInstalled={onReload} onNotify={onNotify} />
+      )}
 
       {spec.docs && <div className="rounded-lg border border-sky-500/20 bg-sky-500/5 p-3 text-[11px] leading-relaxed text-sky-200/90">{spec.docs}</div>}
 
