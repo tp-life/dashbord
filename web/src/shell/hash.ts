@@ -1,0 +1,25 @@
+import type { ModuleId } from './context'
+
+const MODULES: ModuleId[] = ['deploy', 'local']
+const LEGACY_DEPLOY_TABS = ['overview', 'hosts', 'projects', 'deployments', 'init', 'cloudflare']
+
+/** Parses "#local/services" -> {module:'local', tab:'services'}; legacy "#hosts" maps to the deploy module. */
+export function readHash(): { module: ModuleId | null; tab: string } {
+  const raw = window.location.hash.replace(/^#\/?/, '')
+  const [first, second = ''] = raw.split('/')
+  if (MODULES.includes(first as ModuleId)) return { module: first as ModuleId, tab: second }
+  if (LEGACY_DEPLOY_TABS.includes(first)) return { module: 'deploy', tab: first }
+  return { module: null, tab: '' }
+}
+
+export function writeHash(module: ModuleId, tab: string) {
+  const next = `#${module}/${tab}`
+  if (window.location.hash !== next) window.history.replaceState(null, '', next)
+}
+
+/** Tab state for a module, persisted in the URL hash. */
+export function initialTab<T extends string>(module: ModuleId, valid: readonly T[], fallback: T): T {
+  const h = readHash()
+  if (h.module === module && valid.includes(h.tab as T)) return h.tab as T
+  return fallback
+}

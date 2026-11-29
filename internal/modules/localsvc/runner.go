@@ -1,0 +1,166 @@
+package localsvc
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Cmd is an external command invocation. Arguments are always passed as an argv array — never through a shell.
+type Cmd struct {
+	Name  string
+	Args  []string
+	Stdin string
+	Sudo  bool // run with root privileges (sudo) unless dashbord already runs as root
+}
+
+func (c Cmd) String() string {
+	s := c.Name
+	if len(c.Args) > 0 {
+		s += " " + strings.Join(c.Args, " ")
+	}
+	if c.Sudo {
+		s = "sudo " + s
+	}
+	return s
+}
+
+// Runner executes external commands. Tests substitute a fake implementation that replays fixtures.
+type Runner interface {
+	// Run executes the command and returns stdout. A non-zero exit returns an error carrying stderr.
+	Run(ctx context.Context, c Cmd) ([]byte, error)
+	// Stream starts the command and returns merged stdout+stderr; closing the reader kills the process.
+	Stream(ctx context.Context, c Cmd) (io.ReadCloser, error)
+	// LookPath reports whether a binary is available.
+	LookPath(name string) bool
+}
+
+// ErrSudoRequired is returned when a privileged command could not obtain root.
+var ErrSudoRequired = errors.New("该操作需要 root 权限：请在「本机服务 · 设置」中保存本机 sudo 密码，或为当前用户配置免密 sudo")
+
+// ErrUnsupported is returned for actions a provider cannot perform.
+var ErrUnsupported = errors.New("该类型的服务不支持此操作")
+
+type execRunner struct {
+	sudoPassword func() string
+
+	lookMu sync.Mutex
+	look   map[string]bool
+}
+
+func newExecRunner(sudoPassword func() string) *execRunner {
+	return &execRunner{sudoPassword: sudoPassword, look: map[string]bool{}}
+}
+
+func (r *execRunner) LookPath(name string) bool {
+	r.lookMu.Lock()
+	defer r.lookMu.Unlock()
+	if v, ok := r.look[name]; ok {
+		return v
+	}
+	_, err := exec.LookPath(name)
+	r.look[name] = err == nil
+	return err == nil
+}
+
+// build returns the concrete argv and stdin, wrapping in sudo when needed.
+func (r *execRunner) build(c Cmd) (string, []string, string) {
+	if !c.Sudo || os.Geteuid() == 0 {
+		return c.Name, c.Args, c.Stdin
+	}
+	pw := ""
+	if r.sudoPassword != nil {
+		pw = r.sudoPassword()
+	}
+	if pw == "" {
+		return "sudo", append([]string{"-n", "--", c.Name}, c.Args...), c.Stdin
+	}
+	// -S reads the password from the first stdin line; the remaining stdin goes to the command.
+	return "sudo", append([]string{"-S", "-p", "", "--", c.Name}, c.Args...), pw + "\n" + c.Stdin
+}
+
+func isSudoFailure(stderr string) bool {
+	s := strings.ToLower(stderr)
+	return strings.Contains(s, "a password is required") ||
+		strings.Contains(s, "incorrect password") ||
+		strings.Contains(s, "sorry, try again") ||
+		strings.Contains(s, "no tty present") ||
+		strings.Contains(s, "a terminal is required")
+}
+
+func (r *execRunner) Run(ctx context.Context, c Cmd) ([]byte, error) {
+	name, args, stdin := r.build(c)
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "SYSTEMD_COLORS=0", "SYSTEMD_PAGER=", "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_ENV_HINTS=1")
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if c.Sudo && isSudoFailure(msg) {
+			return stdout.Bytes(), ErrSudoRequired
+		}
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if len(msg) > 2000 {
+			msg = msg[:2000] + "…"
+		}
+		if msg != "" {
+			return stdout.Bytes(), fmt.Errorf("%s: %w: %s", c.Name, err, msg)
+		}
+		return stdout.Bytes(), fmt.Errorf("%s: %w", c.Name, err)
+	}
+	return stdout.Bytes(), nil
+}
+
+type streamReader struct {
+	io.Reader
+	cmd    *exec.Cmd
+	cancel context.CancelFunc
+	pw     *io.PipeWriter
+}
+
+func (s *streamReader) Close() error {
+	s.cancel()
+	_ = s.pw.Close()
+	return nil
+}
+
+func (r *execRunner) Stream(ctx context.Context, c Cmd) (io.ReadCloser, error) {
+	name, args, stdin := r.build(c)
+	ctx, cancel := context.WithCancel(ctx)
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "SYSTEMD_COLORS=0", "SYSTEMD_PAGER=")
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return nil, err
+	}
+	go func() {
+		err := cmd.Wait()
+		_ = pw.CloseWithError(err)
+	}()
+	return &streamReader{Reader: pr, cmd: cmd, cancel: cancel, pw: pw}, nil
+}

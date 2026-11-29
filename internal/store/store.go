@@ -219,6 +219,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateEncryptSensitiveColumns(); err != nil {
 		return err
 	}
+	if err := s.migrateLocalServices(); err != nil {
+		return err
+	}
 	return nil
 }
 

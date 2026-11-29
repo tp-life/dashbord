@@ -1,0 +1,89 @@
+// Package core is the panel shell: Host/Origin guard, panel authentication, panel settings,
+// the embedded web UI, and the mounting point for feature modules.
+package core
+
+import (
+	"log"
+	"net/http"
+	"os"
+
+	"dashbord/internal/httpx"
+	"dashbord/internal/module"
+	"dashbord/internal/store"
+	"dashbord/internal/webui"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+)
+
+type Server struct {
+	Store       *store.Store
+	Modules     []module.Module
+	AccessToken string // optional override for tests
+
+	// AllowedHosts lists extra hostnames (besides IP literals and localhost) accepted in the Host header.
+	AllowedHosts []string
+
+	loginLimiter loginLimiter
+}
+
+func New(st *store.Store, modules ...module.Module) *Server {
+	return &Server{
+		Store:        st,
+		Modules:      modules,
+		AllowedHosts: parseAllowedHosts(os.Getenv("DASHBORD_ALLOWED_HOSTS")),
+	}
+}
+
+func (s *Server) Router() http.Handler {
+	r := chi.NewRouter()
+	r.Use(middleware.Recoverer)
+	r.Use(s.originGuardMiddleware)
+
+	r.Route("/api", func(r chi.Router) {
+		r.Use(s.apiAuthMiddleware)
+
+		r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
+			httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+		})
+		r.Get("/modules", s.handleListModules)
+
+		// Auth & Panel Settings
+		r.Get("/auth/status", s.handleAuthStatus)
+		r.Post("/auth/login", s.handleAuthLogin)
+		r.Post("/auth/logout", s.handleAuthLogout)
+		r.Put("/settings/panel", s.handleSavePanelSettings)
+
+		for _, m := range s.Modules {
+			m.Mount(r)
+		}
+	})
+
+	r.Handle("/*", webui.Handler())
+	return r
+}
+
+func (s *Server) handleListModules(w http.ResponseWriter, r *http.Request) {
+	ids := make([]string, 0, len(s.Modules))
+	for _, m := range s.Modules {
+		ids = append(ids, m.ID())
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"modules": ids})
+}
+
+func (s *Server) notifyPanelSettings(ps *store.PanelSettings) {
+	for _, m := range s.Modules {
+		if l, ok := m.(module.PanelSettingsListener); ok {
+			l.OnPanelSettings(ps)
+		}
+	}
+}
+
+// Close shuts down every module's background work.
+func (s *Server) Close() {
+	for _, m := range s.Modules {
+		if err := m.Close(); err != nil {
+			log.Printf("关闭模块 %s 失败: %v", m.ID(), err)
+		}
+	}
+}

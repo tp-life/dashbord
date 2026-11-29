@@ -1,0 +1,320 @@
+package localsvc
+
+import (
+	"context"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"dashbord/internal/store"
+)
+
+const (
+	historyWindow  = time.Hour
+	idleAfter      = 2 * time.Minute
+	idleSampleRate = 30 * time.Second
+)
+
+// Module is the "本机服务" (local services) feature module.
+type Module struct {
+	st        *store.Store
+	r         Runner
+	col       *collector
+	sup       *supervisor
+	cfg       *configManager
+	providers map[string]Provider
+	order     []string
+
+	mu       sync.RWMutex
+	snaps    map[string]*Snapshot
+	hist     map[string][]MetricPoint
+	hostInfo HostInfo
+
+	sniff  sniffCache
+	aboutC aboutCache
+
+	discMu    sync.Mutex
+	discCache map[string]discEntry
+
+	lastAccess atomic.Int64
+	wake       chan struct{}
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+}
+
+type discEntry struct {
+	at   time.Time
+	resp discoverResponse
+}
+
+// New creates the module. dataDir holds pidfiles and process logs (e.g. ~/.dashbord/local).
+func New(st *store.Store, dataDir string) (*Module, error) {
+	return newModule(st, dataDir, nil)
+}
+
+func newModule(st *store.Store, dataDir string, r Runner) (*Module, error) {
+	if r == nil {
+		r = newExecRunner(st.LocalSudoPassword)
+	}
+	m := &Module{
+		st:        st,
+		r:         r,
+		col:       newCollector(),
+		cfg:       &configManager{r: r},
+		snaps:     map[string]*Snapshot{},
+		hist:      map[string][]MetricPoint{},
+		discCache: map[string]discEntry{},
+		wake:      make(chan struct{}, 1),
+	}
+	sup, err := newSupervisor(filepath.Clean(dataDir), r, st.GetLocalService)
+	if err != nil {
+		return nil, err
+	}
+	m.sup = sup
+	for _, p := range []Provider{
+		newSystemdProvider(r),
+		newLaunchdProvider(r),
+		newBrewProvider(r),
+		newDockerProvider(r),
+		&processProvider{sup: sup},
+		&attachProvider{r: r, col: m.col, sup: sup},
+	} {
+		m.register(p)
+	}
+	return m, nil
+}
+
+func (m *Module) register(p Provider) {
+	if m.providers == nil {
+		m.providers = map[string]Provider{}
+	}
+	if _, ok := m.providers[p.Kind()]; !ok {
+		m.order = append(m.order, p.Kind())
+	}
+	m.providers[p.Kind()] = p
+}
+
+// Start adopts leftover processes, autostarts configured ones and launches the background sampler.
+func (m *Module) Start() {
+	m.ctx, m.cancel = context.WithCancel(context.Background())
+	if list, err := m.st.ListLocalServices(); err == nil {
+		m.sup.Adopt(list)
+	} else {
+		log.Printf("[local] 读取本机服务失败: %v", err)
+	}
+	m.wg.Add(1)
+	go m.samplerLoop()
+}
+
+func (m *Module) ID() string { return "local" }
+
+func (m *Module) Close() error {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	m.wg.Wait()
+	m.sup.Shutdown()
+	return nil
+}
+
+func (m *Module) provider(kind string) (Provider, bool) {
+	p, ok := m.providers[kind]
+	return p, ok
+}
+
+// touch records UI activity; coming back from idle wakes the sampler at once instead of waiting
+// out the slow idle interval.
+func (m *Module) touch() {
+	prev := m.lastAccess.Swap(time.Now().UnixMilli())
+	if time.Since(time.UnixMilli(prev)) > idleAfter {
+		m.kick()
+	}
+}
+
+func (m *Module) kick() {
+	select {
+	case m.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Module) interval() time.Duration {
+	if time.Since(time.UnixMilli(m.lastAccess.Load())) > idleAfter {
+		return idleSampleRate
+	}
+	sec := store.DefaultLocalSampleSeconds
+	if ls, err := m.st.GetLocalSettings(); err == nil && ls.SampleSeconds > 0 {
+		sec = ls.SampleSeconds
+	}
+	return time.Duration(sec) * time.Second
+}
+
+func (m *Module) samplerLoop() {
+	defer m.wg.Done()
+	m.sampleAll(m.ctx)
+	for {
+		timer := time.NewTimer(m.interval())
+		select {
+		case <-m.ctx.Done():
+			timer.Stop()
+			return
+		case <-m.wake:
+			timer.Stop()
+		case <-timer.C:
+		}
+		m.sampleAll(m.ctx)
+	}
+}
+
+func (m *Module) sampleAll(ctx context.Context) {
+	list, err := m.st.ListLocalServices()
+	if err != nil {
+		return
+	}
+	table := m.col.table(ctx)
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	for i := range list {
+		svc := list[i]
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			m.sampleOne(ctx, &svc, table)
+		}()
+	}
+	wg.Wait()
+
+	live := map[string]bool{}
+	for _, s := range list {
+		live[s.ID] = true
+	}
+	hi := m.col.hostInfo(ctx)
+	m.mu.Lock()
+	for id := range m.snaps {
+		if !live[id] {
+			delete(m.snaps, id)
+			delete(m.hist, id)
+		}
+	}
+	m.hostInfo = hi
+	m.mu.Unlock()
+	m.col.prune(5 * time.Minute)
+}
+
+// sampleOne refreshes status + usage of one service and records a history point.
+func (m *Module) sampleOne(ctx context.Context, svc *store.LocalService, table *procTable) *Snapshot {
+	if table == nil {
+		table = m.col.table(ctx)
+	}
+	snap := &Snapshot{LocalService: *svc, CheckedAt: time.Now(), Usage: Usage{Ports: []int{}}}
+	p, ok := m.provider(svc.Kind)
+	switch {
+	case !ok:
+		snap.Status = Status{State: StateUnknown, Error: "未知的服务类型"}
+	case !p.Available():
+		snap.Status = Status{State: StateUnknown, Error: "当前系统不支持该类型（" + svc.Kind + "）"}
+	default:
+		sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		st, err := p.Status(sctx, svc)
+		cancel()
+		if err != nil {
+			snap.Status = Status{State: StateUnknown, Error: err.Error()}
+		} else {
+			snap.Status = *st
+		}
+	}
+	if len(snap.Status.PIDs) > 0 {
+		pids := table.expand(snap.Status.PIDs)
+		snap.Usage = m.col.usage(ctx, pids)
+	}
+	m.mu.Lock()
+	m.snaps[svc.ID] = snap
+	h := append(m.hist[svc.ID], MetricPoint{T: snap.CheckedAt.UnixMilli(), CPU: snap.Usage.CPU, RSS: snap.Usage.RSS})
+	cutoff := time.Now().Add(-historyWindow).UnixMilli()
+	i := 0
+	for i < len(h) && h[i].T < cutoff {
+		i++
+	}
+	m.hist[svc.ID] = h[i:]
+	m.mu.Unlock()
+	return snap
+}
+
+func (m *Module) snapshots(ctx context.Context) ([]Snapshot, error) {
+	list, err := m.st.ListLocalServices()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Snapshot, 0, len(list))
+	var missing []int
+	m.mu.RLock()
+	for i, svc := range list {
+		if s, ok := m.snaps[svc.ID]; ok {
+			cp := *s
+			cp.LocalService = svc // reflect edits immediately
+			out = append(out, cp)
+		} else {
+			out = append(out, Snapshot{})
+			missing = append(missing, i)
+		}
+	}
+	m.mu.RUnlock()
+	if len(missing) > 0 {
+		table := m.col.table(ctx)
+		for _, i := range missing {
+			out[i] = *m.sampleOne(ctx, &list[i], table)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].GroupName != out[j].GroupName {
+			return out[i].GroupName < out[j].GroupName
+		}
+		if out[i].SortOrder != out[j].SortOrder {
+			return out[i].SortOrder < out[j].SortOrder
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
+}
+
+func (m *Module) history(id string) []MetricPoint {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	h := m.hist[id]
+	out := make([]MetricPoint, len(h))
+	copy(out, h)
+	return out
+}
+
+func (m *Module) host(ctx context.Context) HostInfo {
+	m.mu.RLock()
+	hi := m.hostInfo
+	m.mu.RUnlock()
+	if hi.SampledAt.IsZero() {
+		hi = m.col.hostInfo(ctx)
+	}
+	return hi
+}
+
+func (m *Module) sudoInfo(ctx context.Context) map[string]any {
+	root := os.Geteuid() == 0
+	passwordless := false
+	if !root && m.r.LookPath("sudo") {
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_, err := m.r.Run(cctx, Cmd{Name: "sudo", Args: []string{"-n", "true"}})
+		cancel()
+		passwordless = err == nil
+	}
+	stored := false
+	if ls, err := m.st.GetLocalSettings(); err == nil {
+		stored = ls.HasSudoPassword
+	}
+	return map[string]any{"root": root, "passwordless": passwordless, "stored_password": stored}
+}

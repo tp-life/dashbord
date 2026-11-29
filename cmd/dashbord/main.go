@@ -1,14 +1,22 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
 	"time"
 
-	"dashbord/internal/api"
 	"dashbord/internal/config"
+	"dashbord/internal/core"
 	"dashbord/internal/crypto"
 	"dashbord/internal/deployer"
+	"dashbord/internal/modules/deploy"
+	"dashbord/internal/modules/localsvc"
 	"dashbord/internal/store"
 )
 
@@ -33,7 +41,17 @@ func main() {
 		Store:        st,
 		ArtifactsDir: cfg.ArtifactsDir,
 	}
-	srv := api.NewServer(st, depEngine)
+	localMod, err := localsvc.New(st, filepath.Join(cfg.DataDir, "local"))
+	if err != nil {
+		log.Fatalf("init local services module: %v", err)
+	}
+	localMod.Start()
+
+	srv := core.New(st,
+		deploy.NewServer(st, depEngine),
+		localMod,
+	)
+	defer srv.Close()
 
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -41,8 +59,17 @@ func main() {
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(shutdownCtx)
+	}()
+
 	log.Printf("Dashbord 已启动 -> http://%s (数据目录: %s)", cfg.ListenAddr, cfg.DataDir)
-	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
 	}
 }

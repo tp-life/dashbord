@@ -1,0 +1,117 @@
+package store_test
+
+import (
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"dashbord/internal/crypto"
+	"dashbord/internal/store"
+)
+
+func openTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	dir := t.TempDir()
+	cipher, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "test.db"), cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+func TestLocalServiceCRUD(t *testing.T) {
+	st := openTestStore(t)
+
+	svc, err := st.CreateLocalService(store.LocalService{Kind: "systemd", Ref: "nginx.service", Scope: "system",
+		ConfigPaths: []string{"/etc/nginx/nginx.conf", "/etc/nginx/nginx.conf", " "}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.Name != "nginx.service" || svc.GroupName != "默认分组" || len(svc.ConfigPaths) != 1 {
+		t.Fatalf("unexpected defaults: %+v", svc)
+	}
+	if _, err := st.CreateLocalService(store.LocalService{Kind: "systemd", Ref: "nginx.service", Scope: "system"}); !errors.Is(err, store.ErrDuplicateLocalService) {
+		t.Fatalf("expected duplicate error, got %v", err)
+	}
+	// same unit in user scope is a different object
+	if _, err := st.CreateLocalService(store.LocalService{Kind: "systemd", Ref: "nginx.service", Scope: "user"}); err != nil {
+		t.Fatal(err)
+	}
+
+	proc, err := st.CreateLocalService(store.LocalService{Kind: "process", Name: "web",
+		Spec:    store.LocalServiceSpec{Command: "python3", Args: []string{"-m", "http.server"}, Restart: "on-failure"},
+		EnvVars: []store.EnvVar{{Key: "TOKEN", Value: "s3cret"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetLocalService(proc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.EnvVars) != 1 || got.EnvVars[0].Value != "s3cret" || got.Spec.Args[1] != "http.server" {
+		t.Fatalf("roundtrip lost data: %+v", got)
+	}
+
+	// kind/ref immutable on update
+	upd, err := st.UpdateLocalService(svc.ID, store.LocalService{Name: "Nginx", Kind: "docker", Ref: "evil"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upd.Name != "Nginx" || upd.Kind != "systemd" || upd.Ref != "nginx.service" {
+		t.Fatalf("update changed identity: %+v", upd)
+	}
+
+	list, _ := st.ListLocalServices()
+	if len(list) != 3 {
+		t.Fatalf("want 3 services, got %d", len(list))
+	}
+	if err := st.DeleteLocalService(svc.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetLocalService(svc.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected not found, got %v", err)
+	}
+}
+
+func TestLocalServiceValidation(t *testing.T) {
+	st := openTestStore(t)
+	bad := []store.LocalService{
+		{Kind: "nope", Ref: "x"},
+		{Kind: "systemd", Ref: "--now"},
+		{Kind: "systemd", Ref: "a b"},
+		{Kind: "process"},
+		{Kind: "attach"},
+		{Kind: "attach", Spec: store.LocalServiceSpec{Match: store.LocalMatchRule{CmdlineRegex: "("}}},
+		{Kind: "docker", Ref: "web", ConfigPaths: []string{"relative/path"}},
+	}
+	for i, b := range bad {
+		if _, err := st.CreateLocalService(b); err == nil {
+			t.Errorf("case %d: expected validation error for %+v", i, b)
+		}
+	}
+}
+
+func TestLocalSettings(t *testing.T) {
+	st := openTestStore(t)
+	ls, err := st.GetLocalSettings()
+	if err != nil || ls.HasSudoPassword || ls.SampleSeconds != store.DefaultLocalSampleSeconds {
+		t.Fatalf("defaults: %+v %v", ls, err)
+	}
+	n := 1
+	ls, err = st.SaveLocalSettings(store.LocalSettingsInput{SudoPassword: "pw", SampleSeconds: &n})
+	if err != nil || !ls.HasSudoPassword || ls.SampleSeconds != 2 {
+		t.Fatalf("save: %+v %v", ls, err)
+	}
+	if st.LocalSudoPassword() != "pw" {
+		t.Fatal("sudo password not persisted")
+	}
+	ls, _ = st.SaveLocalSettings(store.LocalSettingsInput{ClearSudoPassword: true})
+	if ls.HasSudoPassword || st.LocalSudoPassword() != "" {
+		t.Fatal("clear failed")
+	}
+}
