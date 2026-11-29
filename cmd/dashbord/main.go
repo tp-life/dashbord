@@ -58,9 +58,11 @@ func main() {
 
 	// External tools (plan B): separate processes integrated through their API or CLI.
 	bus := events.New()
+	localRunner := cmdkit.NewExecRunner(st.LocalSudoPassword)
 	proxydInteg := proxyd.New()
+	proxydInteg.Local = localRunner
 	proxydInteg.ConsoleAddr = consoleAddr(cfg.ListenAddr)
-	tailscaleInteg := tailscale.New(st, cmdkit.NewExecRunner(st.LocalSudoPassword))
+	tailscaleInteg := tailscale.New(st, localRunner)
 	connectors := connector.NewManager(st, bus, proxydInteg, tailscaleInteg)
 	integSet := integrations.Set{Manager: connectors, Proxyd: proxydInteg, Tailscale: tailscaleInteg}
 	integrations.Link(bus, integSet)

@@ -179,3 +179,30 @@ func (c *HTTPClient) Stream(ctx context.Context, path string) (*http.Response, e
 	}
 	return resp, nil
 }
+
+// DoRaw sends a request with a raw body and extra headers and returns the response unread, for
+// non-JSON payloads (YAML import/export, plain text). Non-2xx responses are turned into
+// *HTTPError. The caller must close the body. Timeout defaults to the client's timeout.
+func (c *HTTPClient) DoRaw(ctx context.Context, method, path string, body io.Reader, header http.Header) (*http.Response, error) {
+	req, err := c.newRequest(ctx, method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Del("Accept")
+	for k, vs := range header {
+		req.Header.Del(k)
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, c.translateErr(err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		return nil, &HTTPError{Status: resp.StatusCode, Body: strings.TrimSpace(string(data))}
+	}
+	return resp, nil
+}

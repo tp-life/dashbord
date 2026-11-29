@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"dashbord/internal/crypto"
 	"dashbord/internal/events"
@@ -99,5 +100,59 @@ func TestManagerGuardsDisabledAndHidesSecrets(t *testing.T) {
 	man := m.Manifests()
 	if len(man) != 1 || !man[0].Enabled || man[0].Kind != "connector" {
 		t.Fatalf("manifests = %+v", man)
+	}
+}
+
+// installableInteg adds Installer to fakeInteg.
+type installableInteg struct{ fakeInteg }
+
+func (f *installableInteg) Detect(context.Context) InstallInfo {
+	return InstallInfo{Supported: true, Action: "install"}
+}
+func (f *installableInteg) Install(_ context.Context, logf func(string, ...any)) (InstallResult, error) {
+	logf("step %d", 1)
+	return InstallResult{Settings: map[string]string{"url": "http://installed"}, Secrets: map[string]string{"password": "good"}}, nil
+}
+
+func TestManagerInstallEnablesIntegration(t *testing.T) {
+	dir := t.TempDir()
+	cipher, _ := crypto.LoadOrCreate(filepath.Join(dir, "k"))
+	st, err := store.Open(filepath.Join(dir, "db"), cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	m := NewManager(st, events.New(), &installableInteg{})
+	m.Start()
+	defer m.Close()
+	h := chi.NewRouter()
+	m.Mount(h)
+
+	var list struct {
+		Connectors []connectorView `json:"connectors"`
+	}
+	_ = json.Unmarshal(do(h, "GET", "/connectors", "").Body.Bytes(), &list)
+	if !list.Connectors[0].Installable {
+		t.Fatal("installable flag missing")
+	}
+	if w := do(h, "POST", "/connectors/fake/install", ""); w.Code != http.StatusAccepted {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+	var out struct {
+		Job struct {
+			Done  bool     `json:"done"`
+			Error string   `json:"error"`
+			Logs  []string `json:"logs"`
+		} `json:"job"`
+	}
+	for i := 0; i < 200 && !out.Job.Done; i++ {
+		time.Sleep(10 * time.Millisecond)
+		_ = json.Unmarshal(do(h, "GET", "/connectors/fake/install?detect=0", "").Body.Bytes(), &out)
+	}
+	if !out.Job.Done || out.Job.Error != "" || out.Job.Logs[0] != "step 1" {
+		t.Fatalf("job = %+v", out.Job)
+	}
+	if !m.Enabled("fake") || m.Status("fake").State != StateOK {
+		t.Fatalf("integration should be enabled and ok: %+v", m.Status("fake"))
 	}
 }

@@ -34,6 +34,9 @@ type Manager struct {
 	enabled map[string]bool
 	status  map[string]Status
 
+	jobMu sync.Mutex
+	jobs  map[string]*installJob
+
 	stop chan struct{}
 	wg   sync.WaitGroup
 }
@@ -43,6 +46,7 @@ func NewManager(st *store.Store, bus *events.Bus, integrations ...Integration) *
 	m := &Manager{
 		st: st, bus: bus, byID: map[string]Integration{},
 		enabled: map[string]bool{}, status: map[string]Status{}, stop: make(chan struct{}),
+		jobs: map[string]*installJob{},
 	}
 	for _, in := range integrations {
 		if _, dup := m.byID[in.ID()]; dup {
@@ -196,6 +200,8 @@ func (m *Manager) Mount(r chi.Router) {
 	r.Put("/connectors/{id}", m.handleSave)
 	r.Post("/connectors/{id}/test", m.handleTest)
 	r.Post("/connectors/{id}/check", m.handleCheck)
+	r.Get("/connectors/{id}/install", m.handleInstallStatus)
+	r.Post("/connectors/{id}/install", m.handleInstall)
 	r.Get("/events/log", m.handleEventLog)
 
 	for _, in := range m.integ {
@@ -222,8 +228,10 @@ type connectorView struct {
 	Enabled    bool              `json:"enabled"`
 	Settings   map[string]string `json:"settings"`
 	SecretsSet []string          `json:"secrets_set"`
-	Status     Status            `json:"status"`
-	UpdatedAt  time.Time         `json:"updated_at"`
+	// Installable is true when dashbord can install (or adopt) the tool on this machine.
+	Installable bool      `json:"installable"`
+	Status      Status    `json:"status"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 func (m *Manager) view(in Integration) (connectorView, error) {
@@ -238,7 +246,8 @@ func (m *Manager) view(in Integration) (connectorView, error) {
 		}
 	}
 	sort.Strings(set)
-	return connectorView{Spec: in.Spec(), Enabled: c.Enabled, Settings: c.Settings, SecretsSet: set, Status: m.Status(in.ID()), UpdatedAt: c.UpdatedAt}, nil
+	_, installable := in.(Installer)
+	return connectorView{Spec: in.Spec(), Enabled: c.Enabled, Settings: c.Settings, SecretsSet: set, Installable: installable, Status: m.Status(in.ID()), UpdatedAt: c.UpdatedAt}, nil
 }
 
 func (m *Manager) handleList(w http.ResponseWriter, r *http.Request) {
