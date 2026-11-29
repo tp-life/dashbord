@@ -23,6 +23,7 @@ import { BatchDeployModal } from './components/BatchDeployModal'
 import { DeployModal } from './components/DeployModal'
 import { EnvQuickModal } from './components/EnvQuickModal'
 import { HeadscaleModal } from './components/HeadscaleModal'
+import { ProxyNodeModal } from './components/ProxyNodeModal'
 import { HostInitModal } from './components/HostInitModal'
 import { LogDrawer } from './components/LogDrawer'
 import { QuickDeployModal } from './components/QuickDeployModal'
@@ -87,6 +88,7 @@ export function DeployModule({ active }: { active: boolean }) {
   const [terminalHost, setTerminalHost] = useState<Host | null>(null)
   const [initHost, setInitHost] = useState<Host | null>(null)
   const [headscaleHost, setHeadscaleHost] = useState<Host | null>(null)
+  const [proxyNodeHost, setProxyNodeHost] = useState<Host | null>(null)
   const [deployTarget, setDeployTarget] = useState<{ dep: Deployment; autoStart: boolean } | null>(null)
   const [batchDeployTarget, setBatchDeployTarget] = useState<{ project: Project; instances: Deployment[]; autoStart?: boolean } | null>(null)
   const [envTarget, setEnvTarget] = useState<
@@ -354,6 +356,7 @@ export function DeployModule({ active }: { active: boolean }) {
             onOpenTerminal={setTerminalHost}
             onOpenInit={setInitHost}
             onOpenHeadscale={setHeadscaleHost}
+            onOpenProxyNode={setProxyNodeHost}
             onRequestConfirm={confirm}
             onNotify={notify}
           />
@@ -435,6 +438,13 @@ export function DeployModule({ active }: { active: boolean }) {
         cfConfig={cfConfig}
         onTasksChange={refreshInitTasks}
         onClose={() => setHeadscaleHost(null)}
+        onDone={refreshAll}
+      />
+      <ProxyNodeModal
+        host={proxyNodeHost}
+        tasks={initTasks}
+        onTasksChange={refreshInitTasks}
+        onClose={() => setProxyNodeHost(null)}
         onDone={refreshAll}
       />
 

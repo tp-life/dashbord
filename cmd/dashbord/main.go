@@ -4,19 +4,28 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
+	"dashbord/internal/cmdkit"
 	"dashbord/internal/config"
+	"dashbord/internal/connector"
 	"dashbord/internal/core"
 	"dashbord/internal/crypto"
 	"dashbord/internal/deployer"
+	"dashbord/internal/events"
+	"dashbord/internal/integrations"
+	"dashbord/internal/integrations/proxyd"
+	"dashbord/internal/integrations/tailscale"
 	"dashbord/internal/modules/deploy"
 	"dashbord/internal/modules/localsvc"
+	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 )
 
@@ -47,9 +56,24 @@ func main() {
 	}
 	localMod.Start()
 
+	// External tools (plan B): separate processes integrated through their API or CLI.
+	bus := events.New()
+	proxydInteg := proxyd.New()
+	proxydInteg.ConsoleAddr = consoleAddr(cfg.ListenAddr)
+	tailscaleInteg := tailscale.New(st, cmdkit.NewExecRunner(st.LocalSudoPassword))
+	connectors := connector.NewManager(st, bus, proxydInteg, tailscaleInteg)
+	integSet := integrations.Set{Manager: connectors, Proxyd: proxydInteg, Tailscale: tailscaleInteg}
+	integrations.Link(bus, integSet)
+	sshkit.SetProxyResolver(integSet.ProxyResolver)
+	connectors.Start()
+
+	deployMod := deploy.NewServer(st, depEngine)
+	deployMod.Events = bus
+
 	srv := core.New(st,
-		deploy.NewServer(st, depEngine),
+		deployMod,
 		localMod,
+		connectors,
 	)
 	defer srv.Close()
 
@@ -61,6 +85,31 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Single-sign-on proxy for the full proxyd console on a sibling port (see proxyd.ConsoleProxy).
+	if addr := proxydInteg.ConsoleAddr; addr != "" {
+		_, panelPort, _ := net.SplitHostPort(cfg.ListenAddr)
+		console := &http.Server{
+			Addr: addr,
+			Handler: srv.GuardSibling(func(r *http.Request) string {
+				h := r.Host
+				if hh, _, err := net.SplitHostPort(r.Host); err == nil {
+					h = hh
+				}
+				return "http://" + net.JoinHostPort(h, panelPort) + "/"
+			}, &proxyd.ConsoleProxy{Integration: proxydInteg, Enabled: func() bool { return connectors.Enabled(proxyd.ID) }}),
+			ReadHeaderTimeout: 15 * time.Second,
+		}
+		go func() {
+			if err := console.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("proxyd 控制台单点登录代理未启动 (%s): %v", addr, err)
+			}
+		}()
+		go func() {
+			<-ctx.Done()
+			_ = console.Close()
+		}()
+	}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -72,4 +121,20 @@ func main() {
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
 	}
+}
+
+// consoleAddr returns the proxyd console proxy listen address: DASHBORD_PROXYD_CONSOLE_ADDR, "off"
+// to disable, or by default the panel's listen host with port 9528.
+func consoleAddr(panelListen string) string {
+	if v := strings.TrimSpace(os.Getenv("DASHBORD_PROXYD_CONSOLE_ADDR")); v != "" {
+		if strings.EqualFold(v, "off") {
+			return ""
+		}
+		return v
+	}
+	host, _, err := net.SplitHostPort(panelListen)
+	if err != nil {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, "9528")
 }

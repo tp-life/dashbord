@@ -1,0 +1,441 @@
+// Package tailscale manages a Tailscale client through its CLI — the reference "CLI integration":
+// no API is required, every action is a fixed argv run by connector.Executor, either on this
+// machine or on a managed host over SSH.
+//
+// Reads never need root. Writes need either the operator preference (set once with sudo, after
+// which the dashbord user may change prefs) or sudo on every call, chosen in the settings.
+package tailscale
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"os/user"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"dashbord/internal/cmdkit"
+	"dashbord/internal/connector"
+	"dashbord/internal/store"
+)
+
+// ID is the integration identifier and route prefix (/api/x/tailscale).
+const ID = "tailscale"
+
+const (
+	privOperator = "operator"
+	privSudo     = "sudo"
+)
+
+// Integration implements connector.Integration.
+type Integration struct {
+	st    *store.Store
+	local cmdkit.Runner
+
+	mu  sync.RWMutex
+	cfg connector.Config
+}
+
+// New returns the integration; local runs commands on this machine (with the saved sudo password).
+func New(st *store.Store, local cmdkit.Runner) *Integration {
+	return &Integration{st: st, local: local}
+}
+
+func (t *Integration) ID() string { return ID }
+
+func (t *Integration) Spec() connector.Spec {
+	return connector.Spec{
+		ID:          ID,
+		Title:       "Tailscale",
+		Description: "通过命令行管理 Tailscale 客户端：节点、出口节点、子网路由与登录",
+		Kind:        connector.KindCLI,
+		Fields: []connector.Field{
+			{Key: "target", Label: "执行位置", Type: connector.FieldTarget, Default: connector.TargetLocal, Help: "本机，或部署模块中的某台机器（经 SSH 执行）"},
+			{Key: "binary", Label: "命令路径", Type: connector.FieldText, Default: "tailscale", Placeholder: "tailscale"},
+			{Key: "privilege", Label: "写操作权限", Type: connector.FieldSelect, Default: privOperator, Options: []connector.Option{
+				{Value: privOperator, Label: "operator（推荐：一次授权，之后免 sudo）"},
+				{Value: privSudo, Label: "每次通过 sudo 执行"},
+			}},
+			{Key: "login_servers", Label: "常用控制服务器", Type: connector.FieldText, Placeholder: "https://hs.example.com，多个用逗号分隔", Help: "部署模块安装 Headscale 后会自动加入"},
+		},
+		Services: []connector.ServiceRef{{Kind: "systemd", Scope: "system", Ref: "tailscaled.service", Name: "tailscaled"}},
+	}
+}
+
+func (t *Integration) Configure(cfg connector.Config) {
+	t.mu.Lock()
+	t.cfg = cfg
+	t.mu.Unlock()
+}
+
+func (t *Integration) config() connector.Config {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.cfg
+}
+
+func (t *Integration) Close() error { return nil }
+
+// cli is one resolved invocation context.
+type cli struct {
+	exec   connector.Executor
+	bin    string
+	sudo   bool // writes use sudo
+	remote bool
+}
+
+var binRe = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
+
+func (t *Integration) cliFor(cfg connector.Config) (*cli, error) {
+	spec := t.Spec()
+	target := cfg.Get(spec, "target")
+	ex, err := connector.ResolveExecutor(target, t.st, t.local)
+	if err != nil {
+		return nil, err
+	}
+	bin := cfg.Get(spec, "binary")
+	if !binRe.MatchString(bin) {
+		return nil, fmt.Errorf("命令路径不合法: %s", bin)
+	}
+	_, remote := ex.(connector.SSHExecutor)
+	return &cli{exec: ex, bin: bin, sudo: cfg.Get(spec, "privilege") == privSudo, remote: remote}, nil
+}
+
+func (c *cli) read(ctx context.Context, args ...string) ([]byte, error) {
+	return c.exec.Run(ctx, cmdkit.Cmd{Name: c.bin, Args: args})
+}
+
+// write runs a preference-changing command and turns "access denied" into an actionable hint.
+func (c *cli) write(ctx context.Context, args ...string) ([]byte, error) {
+	out, err := c.exec.Run(ctx, cmdkit.Cmd{Name: c.bin, Args: args, Sudo: c.sudo})
+	if err != nil && isAccessDenied(err.Error()) {
+		return out, errors.New("tailscaled 拒绝了该操作：当前用户不是 operator。请在 Tailscale 页面点击「授权当前用户为 operator」，或在设置中改为通过 sudo 执行")
+	}
+	return out, err
+}
+
+func isAccessDenied(s string) bool {
+	s = strings.ToLower(s)
+	return strings.Contains(s, "access denied") || strings.Contains(s, "use 'sudo tailscale")
+}
+
+// Check verifies the binary works and the daemon answers.
+func (t *Integration) Check(ctx context.Context, cfg connector.Config) connector.Status {
+	c, err := t.cliFor(cfg)
+	if err != nil {
+		return connector.Status{State: connector.StateError, Message: err.Error()}
+	}
+	out, err := c.read(ctx, "version")
+	if err != nil {
+		return connector.Status{State: connector.StateError, Message: "无法执行 tailscale（" + c.exec.Where() + "）：" + err.Error()}
+	}
+	version := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
+	st, err := c.status(ctx)
+	if err != nil {
+		return connector.Status{State: connector.StateError, Version: version, Message: "tailscaled 未响应：" + err.Error()}
+	}
+	msg := c.exec.Where() + " · " + st.BackendState
+	return connector.Status{State: connector.StateOK, Version: version, Message: msg}
+}
+
+// ---------- status model ----------
+
+// rawStatus is the subset of `tailscale status --json` we use.
+type rawStatus struct {
+	Version        string
+	BackendState   string
+	AuthURL        string
+	TailscaleIPs   []string
+	MagicDNSSuffix string
+	Health         []string
+	CurrentTailnet *struct {
+		Name            string
+		MagicDNSSuffix  string
+		MagicDNSEnabled bool
+	}
+	Self *rawPeer
+	Peer map[string]*rawPeer
+}
+
+type rawPeer struct {
+	ID             string
+	HostName       string
+	DNSName        string
+	OS             string
+	TailscaleIPs   []string
+	AllowedIPs     []string
+	PrimaryRoutes  []string
+	Relay          string
+	CurAddr        string
+	RxBytes        int64
+	TxBytes        int64
+	LastSeen       time.Time
+	Online         bool
+	Active         bool
+	ExitNode       bool
+	ExitNodeOption bool
+}
+
+// Peer is a node as shown in the UI.
+type Peer struct {
+	ID             string    `json:"id"`
+	HostName       string    `json:"host_name"`
+	DNSName        string    `json:"dns_name"`
+	OS             string    `json:"os"`
+	IPs            []string  `json:"ips"`
+	Routes         []string  `json:"routes,omitempty"`
+	Online         bool      `json:"online"`
+	Active         bool      `json:"active"`
+	Direct         bool      `json:"direct"`
+	Relay          string    `json:"relay,omitempty"`
+	ExitNode       bool      `json:"exit_node"`
+	ExitNodeOption bool      `json:"exit_node_option"`
+	RxBytes        int64     `json:"rx_bytes"`
+	TxBytes        int64     `json:"tx_bytes"`
+	LastSeen       time.Time `json:"last_seen"`
+}
+
+// Prefs is the subset of `tailscale debug prefs` shown and edited in the UI.
+type Prefs struct {
+	ControlURL             string   `json:"control_url"`
+	OperatorUser           string   `json:"operator_user"`
+	WantRunning            bool     `json:"want_running"`
+	RouteAll               bool     `json:"accept_routes"`
+	CorpDNS                bool     `json:"accept_dns"`
+	ExitNodeID             string   `json:"exit_node_id"`
+	ExitNodeIP             string   `json:"exit_node_ip"`
+	ExitNodeAllowLANAccess bool     `json:"exit_node_allow_lan_access"`
+	AdvertiseRoutes        []string `json:"advertise_routes"`
+	AdvertiseExitNode      bool     `json:"advertise_exit_node"`
+	ShieldsUp              bool     `json:"shields_up"`
+	Hostname               string   `json:"hostname"`
+	RunSSH                 bool     `json:"ssh"`
+}
+
+// Status is GET /api/x/tailscale/status.
+type Status struct {
+	Where          string   `json:"where"`
+	Remote         bool     `json:"remote"`
+	Version        string   `json:"version"`
+	BackendState   string   `json:"backend_state"`
+	AuthURL        string   `json:"auth_url,omitempty"`
+	IPs            []string `json:"ips"`
+	Tailnet        string   `json:"tailnet,omitempty"`
+	MagicDNSSuffix string   `json:"magic_dns_suffix,omitempty"`
+	Health         []string `json:"health,omitempty"`
+	Self           *Peer    `json:"self,omitempty"`
+	Peers          []Peer   `json:"peers"`
+	Prefs          *Prefs   `json:"prefs,omitempty"`
+	PrefsError     string   `json:"prefs_error,omitempty"`
+	// IsOperator is true when writes work without sudo for the dashbord user (local only).
+	IsOperator   bool     `json:"is_operator"`
+	CurrentUser  string   `json:"current_user,omitempty"`
+	LoginServers []string `json:"login_servers"`
+}
+
+func (c *cli) status(ctx context.Context) (*rawStatus, error) {
+	out, err := c.read(ctx, "status", "--json")
+	if err != nil && len(out) == 0 {
+		return nil, err
+	}
+	var st rawStatus
+	if jerr := json.Unmarshal(jsonPart(out), &st); jerr != nil {
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("解析 tailscale status 失败: %w", jerr)
+	}
+	return &st, nil
+}
+
+// jsonPart strips log/warning lines that some subcommands print before the JSON document.
+func jsonPart(b []byte) []byte {
+	s := string(b)
+	if i := strings.IndexAny(s, "{["); i > 0 {
+		return []byte(s[i:])
+	}
+	return b
+}
+
+func toPeer(p *rawPeer) Peer {
+	routes := p.PrimaryRoutes
+	if routes == nil {
+		routes = []string{}
+	}
+	return Peer{
+		ID: p.ID, HostName: p.HostName, DNSName: strings.TrimSuffix(p.DNSName, "."), OS: p.OS, IPs: p.TailscaleIPs,
+		Routes: routes, Online: p.Online, Active: p.Active, Direct: p.CurAddr != "", Relay: p.Relay,
+		ExitNode: p.ExitNode, ExitNodeOption: p.ExitNodeOption, RxBytes: p.RxBytes, TxBytes: p.TxBytes, LastSeen: p.LastSeen,
+	}
+}
+
+func (c *cli) prefs(ctx context.Context) (*Prefs, error) {
+	out, err := c.read(ctx, "debug", "prefs")
+	if err != nil {
+		return nil, err
+	}
+	var p struct {
+		ControlURL             string
+		OperatorUser           string
+		WantRunning            bool
+		RouteAll               bool
+		CorpDNS                bool
+		ExitNodeID             string
+		ExitNodeIP             string
+		ExitNodeAllowLANAccess bool
+		AdvertiseRoutes        []string
+		ShieldsUp              bool
+		Hostname               string
+		RunSSH                 bool
+	}
+	if err := json.Unmarshal(jsonPart(out), &p); err != nil {
+		return nil, fmt.Errorf("解析 tailscale prefs 失败: %w", err)
+	}
+	pr := &Prefs{
+		ControlURL: p.ControlURL, OperatorUser: p.OperatorUser, WantRunning: p.WantRunning, RouteAll: p.RouteAll,
+		CorpDNS: p.CorpDNS, ExitNodeID: p.ExitNodeID, ExitNodeIP: p.ExitNodeIP, ExitNodeAllowLANAccess: p.ExitNodeAllowLANAccess,
+		ShieldsUp: p.ShieldsUp, Hostname: p.Hostname, RunSSH: p.RunSSH, AdvertiseRoutes: []string{},
+	}
+	// Exit-node advertisement is expressed as the default routes inside AdvertiseRoutes.
+	for _, r := range p.AdvertiseRoutes {
+		if r == "0.0.0.0/0" || r == "::/0" {
+			pr.AdvertiseExitNode = true
+			continue
+		}
+		pr.AdvertiseRoutes = append(pr.AdvertiseRoutes, r)
+	}
+	return pr, nil
+}
+
+// sortPeers orders online peers first, then by host name.
+func sortPeers(ps []Peer) {
+	sort.Slice(ps, func(i, j int) bool {
+		if ps[i].Online != ps[j].Online {
+			return ps[i].Online
+		}
+		return strings.ToLower(ps[i].HostName) < strings.ToLower(ps[j].HostName)
+	})
+}
+
+func currentUser() string {
+	if u, err := user.Current(); err == nil {
+		return u.Username
+	}
+	return os.Getenv("USER")
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == '，' || r == '\n' || r == ' ' }) {
+		if f = strings.TrimSpace(f); f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// collect builds the full UI status.
+func (t *Integration) collect(ctx context.Context) (*Status, error) {
+	cfg := t.config()
+	c, err := t.cliFor(cfg)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := c.status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := &Status{
+		Where: c.exec.Where(), Remote: c.remote, Version: raw.Version, BackendState: raw.BackendState,
+		AuthURL: raw.AuthURL, IPs: raw.TailscaleIPs, MagicDNSSuffix: raw.MagicDNSSuffix, Health: raw.Health,
+		Peers: []Peer{}, LoginServers: splitList(cfg.Get(t.Spec(), "login_servers")),
+	}
+	if out.LoginServers == nil {
+		out.LoginServers = []string{}
+	}
+	if raw.CurrentTailnet != nil {
+		out.Tailnet = raw.CurrentTailnet.Name
+	}
+	if raw.Self != nil {
+		p := toPeer(raw.Self)
+		out.Self = &p
+	}
+	for _, p := range raw.Peer {
+		out.Peers = append(out.Peers, toPeer(p))
+	}
+	sortPeers(out.Peers)
+	if pr, err := c.prefs(ctx); err == nil {
+		out.Prefs = pr
+		if !c.remote {
+			out.CurrentUser = currentUser()
+			out.IsOperator = pr.OperatorUser != "" && pr.OperatorUser == out.CurrentUser
+		}
+	} else {
+		out.PrefsError = err.Error()
+	}
+	if os.Geteuid() == 0 && !c.remote {
+		out.IsOperator = true
+	}
+	return out, nil
+}
+
+// ---------- argument validation ----------
+
+var (
+	hostnameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+	peerRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$`)
+	authKeyRe  = regexp.MustCompile(`^[A-Za-z0-9_:-]{8,256}$`)
+	userRe     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,31}$`)
+)
+
+func validLoginServer(s string) (string, error) {
+	if s == "" {
+		return "", nil
+	}
+	n, err := connector.NormalizeBaseURL(s)
+	if err != nil {
+		return "", errors.New("控制服务器地址不正确")
+	}
+	if !strings.HasPrefix(n, "https://") && !strings.HasPrefix(n, "http://") {
+		return "", errors.New("控制服务器地址必须是 http(s)")
+	}
+	return n, nil
+}
+
+func validRoutes(in []string) ([]string, error) {
+	out := make([]string, 0, len(in))
+	for _, r := range in {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(r)
+		if err != nil {
+			return nil, fmt.Errorf("子网格式不正确: %s", r)
+		}
+		if p.Bits() == 0 {
+			return nil, errors.New("宣告默认路由请使用「作为出口节点」选项")
+		}
+		out = append(out, p.Masked().String())
+	}
+	return out, nil
+}
+
+func validPeer(s string) error {
+	if s == "" {
+		return nil
+	}
+	if _, err := netip.ParseAddr(s); err == nil {
+		return nil
+	}
+	if !peerRe.MatchString(s) {
+		return fmt.Errorf("节点名不合法: %s", s)
+	}
+	return nil
+}

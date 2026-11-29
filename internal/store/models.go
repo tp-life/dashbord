@@ -24,6 +24,7 @@ type Host struct {
 	UseSSHPassForSudo bool           `json:"use_ssh_pass_for_sudo"`
 	JumpHostID        string         `json:"jump_host_id"`
 	JumpHostName      string         `json:"jump_host_name,omitempty"`
+	ViaProxy          bool           `json:"via_proxy"` // first SSH hop goes through proxyd's SOCKS5 port
 	HostKeyFP         string         `json:"host_key_fp"`
 	HasPassword       bool           `json:"has_password"`
 	HasKeyContent     bool           `json:"has_key_content"`
@@ -76,6 +77,7 @@ type HostInput struct {
 	SudoPassword      string `json:"sudo_password"`
 	UseSSHPassForSudo bool   `json:"use_ssh_pass_for_sudo"`
 	JumpHostID        string `json:"jump_host_id"`
+	ViaProxy          bool   `json:"via_proxy"`
 }
 
 type DockerConfig struct {

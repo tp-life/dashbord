@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Edit2, Fingerprint, GitBranch, Loader2, Network, Plus, Radio, Search, ShieldCheck, Terminal, Trash2, Wrench, X } from 'lucide-react'
+import { Edit2, Fingerprint, GitBranch, Globe2, Loader2, Network, Plus, Radio, Search, ShieldCheck, Terminal, Trash2, Wrench, X } from 'lucide-react'
 import { api } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import { useEscape } from '../../../hooks/useEscape'
@@ -12,6 +12,7 @@ interface Props {
   onOpenTerminal: (h: Host) => void
   onOpenInit: (h: Host) => void
   onOpenHeadscale: (h: Host) => void
+  onOpenProxyNode: (h: Host) => void
   onRequestConfirm: (state: ConfirmState) => void
   onNotify: (msg: string, isError?: boolean) => void
 }
@@ -29,9 +30,10 @@ const emptyHost: HostInput = {
   sudo_password: '',
   use_ssh_pass_for_sudo: true,
   jump_host_id: '',
+  via_proxy: false,
 }
 
-export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpenInit, onOpenHeadscale, onRequestConfirm, onNotify }: Props) {
+export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpenInit, onOpenHeadscale, onOpenProxyNode, onRequestConfirm, onNotify }: Props) {
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Host | null>(null)
   const [form, setForm] = useState<HostInput>(emptyHost)
@@ -89,6 +91,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
       sudo_password: '',
       use_ssh_pass_for_sudo: h.use_ssh_pass_for_sudo,
       jump_host_id: h.jump_host_id || '',
+      via_proxy: !!h.via_proxy,
     })
     setModalOpen(true)
   }
@@ -268,6 +271,12 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                               跳板: {h.jump_host_name || '已配置'}
                             </span>
                           )}
+                          {h.via_proxy && (
+                            <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-sky-300 ring-1 ring-inset ring-sky-500/25" title="SSH 经 proxyd SOCKS5 代理连接">
+                              <Globe2 className="h-2.5 w-2.5" />
+                              经代理
+                            </span>
+                          )}
                           {h.host_key_fp && (
                             <span
                               className="inline-flex items-center gap-0.5 rounded bg-slate-800 px-1.5 py-0.5 font-sans text-[10px] text-emerald-300/90"
@@ -348,6 +357,13 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                             className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 text-[11px] font-medium text-sky-300 hover:bg-sky-500/20"
                           >
                             <Network className="h-3 w-3" /> Headscale
+                          </button>
+                          <button
+                            onClick={() => onOpenProxyNode(h)}
+                            title="一键自建 VLESS-Reality 代理节点"
+                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 text-[11px] font-medium text-cyan-300 hover:bg-cyan-500/20"
+                          >
+                            <Globe2 className="h-3 w-3" /> 自建节点
                           </button>
                           <button
                             onClick={() => onOpenTerminal(h)}
@@ -468,6 +484,20 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                 <div className="text-[10px] text-slate-400">
                   选择已添加的公网机作为跳板机后，测连、发版、日志、Caddy 与 Web 终端均自动经 SSH 隧道转发（支持多级级联跳板）
                 </div>
+                <label className="flex items-start gap-2 border-t border-violet-500/15 pt-2 text-[11px] text-slate-300">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 accent-violet-500"
+                    checked={!!form.via_proxy}
+                    onChange={(e) => setForm({ ...form, via_proxy: e.target.checked })}
+                  />
+                  <span>
+                    经 proxyd 代理连接（SOCKS5）
+                    <span className="block text-[10px] text-slate-500">
+                      SSH 的第一跳（有跳板机时为跳板机）经本机 proxyd 的混合代理端口出网，需在「外部工具」中启用 proxyd
+                    </span>
+                  </span>
+                </label>
               </div>
 
               <div>
