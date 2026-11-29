@@ -50,7 +50,7 @@ const DEFAULTS: HeadscaleForm = {
   key_expiry: '24h',
   open_firewall: true,
   overwrite: false,
-  cloudflare_dns: false,
+  cloudflare_dns: true,
   dns_target: '',
 }
 
@@ -170,7 +170,8 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
     onTasksChange()
   }
 
-  const hostIsPrivate = isPrivateIP(host.host)
+  const hostIsPublic =
+    /^(\d{1,3}\.){3}\d{1,3}$/.test(host.host.trim()) && !isPrivateIP(host.host) && !/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host.host.trim())
   const serverUrl = form.tls_mode === 'none' ? `http://${form.domain || '域名'}:${form.listen_port}` : `https://${form.domain || '域名'}`
   const disabled = running
 
@@ -214,6 +215,42 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
                 客户端接入地址：<span className="font-mono text-slate-300">{serverUrl}</span>
               </div>
             </div>
+
+            {cfConfig?.configured ? (
+              <div className="rounded-lg border border-orange-500/25 bg-orange-500/5 p-2.5">
+                <label className="flex items-center gap-2 text-slate-200">
+                  <input
+                    type="checkbox"
+                    className="accent-orange-500"
+                    checked={form.cloudflare_dns}
+                    onChange={(e) => set('cloudflare_dns', e.target.checked)}
+                  />
+                  自动写入 Cloudflare DNS 解析（仅 DNS，不开代理）
+                </label>
+                {form.cloudflare_dns ? (
+                  <div className="mt-2">
+                    <label className="mb-1 block text-slate-400">解析目标 IP（可选，留空自动获取）</label>
+                    <input
+                      className="ui-input"
+                      placeholder={hostIsPublic ? `${host.host}（机器地址）` : '自动探测目标机器公网 IP'}
+                      value={form.dns_target}
+                      onChange={(e) => set('dns_target', e.target.value)}
+                    />
+                    <div className="mt-1 text-[11px] text-slate-500">
+                      {hostIsPublic
+                        ? '默认解析到机器地址；仅当入口 IP 与机器地址不同时才需要填写。'
+                        : '机器地址不是公网 IP，安装时会通过 SSH 在目标机器上探测其公网出口 IP；若入口与出口不同（如端口转发）请手动填写。'}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-1 text-[11px] text-slate-500">未勾选：请自行将域名解析到这台机器，否则证书无法签发。</div>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-lg border border-slate-800 bg-slate-950/40 px-2.5 py-2 text-[11px] text-slate-500">
+                未配置 Cloudflare，需自行将域名解析到这台机器；在「Cloudflare DNS」页配置 Token 后可自动写入解析。
+              </div>
+            )}
 
             <div>
               <label className="mb-1 block text-slate-400">HTTPS / 暴露方式</label>
@@ -302,31 +339,6 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
                 <input className="ui-input" placeholder="24h" value={form.key_expiry} onChange={(e) => set('key_expiry', e.target.value)} />
               </div>
             </div>
-
-            {cfConfig?.configured && (
-              <div className="rounded-lg border border-orange-500/25 bg-orange-500/5 p-2.5">
-                <label className="flex items-center gap-2 text-slate-200">
-                  <input
-                    type="checkbox"
-                    className="accent-orange-500"
-                    checked={form.cloudflare_dns}
-                    onChange={(e) => set('cloudflare_dns', e.target.checked)}
-                  />
-                  自动写入 Cloudflare DNS 解析（仅 DNS，不开代理）
-                </label>
-                {form.cloudflare_dns && (
-                  <div className="mt-2">
-                    <label className="mb-1 block text-slate-400">解析目标 IP{hostIsPrivate ? '（机器为内网地址，必填）' : '（留空使用机器地址）'}</label>
-                    <input
-                      className="ui-input"
-                      placeholder={hostIsPrivate ? '公网入口 IP' : host.host}
-                      value={form.dns_target}
-                      onChange={(e) => set('dns_target', e.target.value)}
-                    />
-                  </div>
-                )}
-              </div>
-            )}
 
             <button
               type="button"

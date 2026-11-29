@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -45,11 +46,10 @@ func (s *Server) handleInstallHeadscale(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	dnsTarget := ""
+	override := strings.TrimSpace(body.DNSTarget)
 	if body.CloudflareDNS {
-		dnsTarget, err = resolveDNSTarget(host, body.DNSTarget)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
+		if override != "" && !isPublicIP(override) {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("解析目标需为公网 IP 地址: %s", override))
 			return
 		}
 		if _, err := s.newCFClient(""); err != nil {
@@ -59,36 +59,25 @@ func (s *Server) handleInstallHeadscale(w http.ResponseWriter, r *http.Request) 
 	}
 
 	job := func(ctx context.Context, h *store.Host, emit func(string)) error {
-		if dnsTarget != "" {
-			emit(fmt.Sprintf("[Cloudflare] 写入 DNS 记录 %s -> %s（仅 DNS，不走 CF 代理，Headscale 不支持 CF 代理）", opts.Domain, dnsTarget))
-			cf, err := s.newCFClient("")
-			if err != nil {
-				return err
-			}
-			cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			res, err := cf.UpsertDNSRecord(cctx, cloudflare.UpsertRecordRequest{
-				Domain:  opts.Domain,
-				Content: dnsTarget,
-				Proxied: false,
-				Comment: "Managed by Dashbord (headscale)",
-			})
-			cancel()
-			if err != nil {
-				return fmt.Errorf("写入 Cloudflare DNS 失败: %w", err)
-			}
-			action := "更新"
-			if res.Action == "created" {
-				action = "创建"
-			}
-			emit(fmt.Sprintf("[Cloudflare] DNS 记录已%s（Zone: %s）", action, res.Zone.Name))
-		}
-
 		emit(fmt.Sprintf("正在连接目标机器 %s (%s@%s)...", h.Name, h.Username, h.Host))
 		client, err := sshkit.DialContext(ctx, h, 15*time.Second)
 		if err != nil {
 			return err
 		}
 		defer client.Close()
+
+		if body.CloudflareDNS {
+			target, how, err := pickDNSTarget(h, override, func() (string, error) { return detectPublicIP(client) })
+			if err != nil {
+				return err
+			}
+			emit(fmt.Sprintf("[Cloudflare] 解析目标 IP: %s（%s）", target, how))
+			if err := s.upsertHeadscaleDNS(ctx, opts.Domain, target, emit); err != nil {
+				return err
+			}
+		} else {
+			emit(fmt.Sprintf("[DNS] 未启用 Cloudflare 自动解析，请确认 %s 已解析到这台机器，否则 HTTPS 证书无法签发", opts.Domain))
+		}
 
 		if opts.TLSMode == headscale.TLSCaddy {
 			if out, _ := client.Run("command -v caddy >/dev/null 2>&1 && echo yes || echo no"); strings.TrimSpace(out) != "yes" {
@@ -146,23 +135,75 @@ func (s *Server) handlePreviewHeadscale(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, out)
 }
 
-// resolveDNSTarget picks the public IP a DNS record should point to for host.
-func resolveDNSTarget(host *store.Host, override string) (string, error) {
-	if t := strings.TrimSpace(override); t != "" {
-		if cloudflare.DetectRecordType(t) == "CNAME" {
-			return "", errors.New("DNS 解析目标需为 IP 地址")
-		}
-		return t, nil
+func (s *Server) upsertHeadscaleDNS(ctx context.Context, domain, target string, emit func(string)) error {
+	emit(fmt.Sprintf("[Cloudflare] 写入 DNS 记录 %s -> %s（仅 DNS，不走 CF 代理，Headscale 不支持 CF 代理）", domain, target))
+	cf, err := s.newCFClient("")
+	if err != nil {
+		return err
 	}
-	ip := strings.TrimSpace(host.Host)
-	if cloudflare.DetectRecordType(ip) == "CNAME" {
-		return "", fmt.Errorf("机器地址 %s 不是 IP，无法自动写入 A 记录，请手动填写解析目标 IP", ip)
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	res, err := cf.UpsertDNSRecord(cctx, cloudflare.UpsertRecordRequest{
+		Domain:  domain,
+		Content: target,
+		Proxied: false,
+		Comment: "Managed by Dashbord (headscale)",
+	})
+	if err != nil {
+		return fmt.Errorf("写入 Cloudflare DNS 失败: %w", err)
 	}
-	if isPrivateOrLoopbackIP(ip) {
-		if len(host.JumpChain) > 0 && !isPrivateOrLoopbackIP(host.JumpChain[0].Host) {
-			return "", fmt.Errorf("机器地址 %s 为内网 IP，请手动填写公网入口 IP（例如跳板机 %s）", ip, host.JumpChain[0].Host)
+	action := "更新"
+	if res.Action == "created" {
+		action = "创建"
+	}
+	emit(fmt.Sprintf("[Cloudflare] DNS 记录已%s（Zone: %s, 类型 %s）", action, res.Zone.Name, res.Record.Type))
+	return nil
+}
+
+// cgnat is 100.64.0.0/10 (shared address space, also Tailscale's range): never publicly routable.
+var cgnat = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+
+func isPublicIP(s string) bool {
+	ip := net.ParseIP(strings.TrimSpace(s))
+	return ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() && !cgnat.Contains(ip)
+}
+
+// pickDNSTarget chooses the IP the DNS record points to: the explicit override, else the host
+// address when it already is a public IP, else the target machine's public egress IP as detected
+// over SSH (covers hosts reached via private IP, bastion or a hostname).
+func pickDNSTarget(host *store.Host, override string, detect func() (string, error)) (ip, how string, err error) {
+	if o := strings.TrimSpace(override); o != "" {
+		return o, "手动指定", nil
+	}
+	if addr := strings.TrimSpace(host.Host); isPublicIP(addr) {
+		return addr, "机器地址", nil
+	}
+	detected, err := detect()
+	if err != nil {
+		return "", "", fmt.Errorf("机器地址 %s 不是公网 IP，自动探测目标机器公网 IP 失败: %w；可在「解析目标 IP」中手动填写", host.Host, err)
+	}
+	return detected, "自动探测的目标机器公网出口 IP", nil
+}
+
+// detectPublicIPScript asks a few public echo services for the machine's egress IP, IPv4 first.
+const detectPublicIPScript = `get() { if command -v curl >/dev/null 2>&1; then curl -fsS --max-time 8 "$@" 2>/dev/null; elif command -v wget >/dev/null 2>&1; then shift; wget -qO- -T 8 "$@" 2>/dev/null; fi; }
+ip="$(get -4 https://1.1.1.1/cdn-cgi/trace | sed -n 's/^ip=//p')"
+[ -n "$ip" ] || ip="$(get -4 https://api.ipify.org)"
+[ -n "$ip" ] || ip="$(get -4 https://ifconfig.me)"
+[ -n "$ip" ] || ip="$(get -6 https://[2606:4700:4700::1111]/cdn-cgi/trace | sed -n 's/^ip=//p')"
+printf '%s' "$ip"`
+
+func detectPublicIP(client *sshkit.Client) (string, error) {
+	out, err := client.Run(detectPublicIPScript)
+	ip := strings.TrimSpace(out)
+	if err != nil && ip == "" {
+		return "", fmt.Errorf("探测命令执行失败: %w", err)
+	}
+	if !isPublicIP(ip) {
+		if ip == "" {
+			return "", errors.New("目标机器无法访问外网 IP 查询服务（1.1.1.1 / ipify / ifconfig.me）")
 		}
-		return "", fmt.Errorf("机器地址 %s 为内网 IP，请手动填写公网入口 IP", ip)
+		return "", fmt.Errorf("探测结果不是有效公网 IP: %q", ip)
 	}
 	return ip, nil
 }
