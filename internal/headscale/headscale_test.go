@@ -32,11 +32,31 @@ func TestNormalizeDefaultsAndValidation(t *testing.T) {
 		{Domain: "hs.example.com", TLSMode: "none", EmbeddedDERP: true},
 		{Domain: "hs.example.com", ACMEEmail: `a"b@x.com`},
 		{Domain: "hs.example.com", KeyExpiry: "1d"},
+		{Domain: "hs.example.com", Version: "0.30.0"},
+		{Domain: "hs.example.com", Version: "0.22.3"},
+		{Domain: "hs.example.com", Version: "1.0.0"},
 	}
 	for i, b := range bad {
 		if err := b.Normalize(); err == nil {
 			t.Errorf("case %d: expected error for %+v", i, b)
 		}
+	}
+}
+
+func TestConfigAvoidsRemovedKeys(t *testing.T) {
+	o := Options{Domain: "hs.example.com", Version: "v0.29.8"}
+	if err := o.Normalize(); err != nil || o.Version != "0.29.8" {
+		t.Fatalf("0.29.8 should be accepted: %v %s", err, o.Version)
+	}
+	cfg := o.RenderConfig()
+	// Keys removed in 0.29 that make headscale refuse to start.
+	for _, bad := range []string{"randomize_client_port", "ephemeral_node_inactivity_timeout"} {
+		if strings.Contains(cfg, bad) {
+			t.Errorf("config must not contain removed key %q", bad)
+		}
+	}
+	if !strings.Contains(cfg, "node:\n  ephemeral:\n    inactivity_timeout: 30m") {
+		t.Errorf("missing node.ephemeral.inactivity_timeout")
 	}
 }
 

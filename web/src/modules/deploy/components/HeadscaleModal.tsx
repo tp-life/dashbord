@@ -302,7 +302,7 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
               )}
               <div>
                 <label className="mb-1 block text-slate-400">版本</label>
-                <input className="ui-input" placeholder="latest / 0.26.1" value={form.version} onChange={(e) => set('version', e.target.value)} />
+                <input className="ui-input" placeholder="latest（0.29.x）/ 0.29.8" value={form.version} onChange={(e) => set('version', e.target.value)} />
               </div>
             </div>
 

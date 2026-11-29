@@ -23,8 +23,16 @@ const (
 	TLSNone = "none"
 )
 
-// FallbackVersion is installed when "latest" cannot be resolved from GitHub on the target.
-const FallbackVersion = "0.26.1"
+// The generated config targets the 0.23–0.29 config schema. Headscale 0.30 renames/removes many
+// keys (tls_*, acme_*, grpc_*) and rejects unknown keys at startup, so "latest" resolves to the
+// newest release of SupportedSeries rather than the newest release overall.
+const (
+	SupportedSeries = "0.29"
+	minMinor        = 23
+	maxMinor        = 29
+	// FallbackVersion is installed when the newest SupportedSeries release cannot be resolved on the target.
+	FallbackVersion = "0.29.8"
+)
 
 // Options are the user-tunable install parameters.
 type Options struct {
@@ -32,7 +40,7 @@ type Options struct {
 	TLSMode      string   `json:"tls_mode"`      // caddy | builtin | none
 	ListenPort   int      `json:"listen_port"`   // backend port (caddy/none modes), default 8080
 	ACMEEmail    string   `json:"acme_email"`    // builtin mode only, optional
-	Version      string   `json:"version"`       // "latest" or e.g. 0.26.1
+	Version      string   `json:"version"`       // "latest" (newest 0.29.x) or e.g. 0.29.8
 	MagicDNS     bool     `json:"magic_dns"`     // enable MagicDNS
 	BaseDomain   string   `json:"base_domain"`   // MagicDNS suffix, must differ from Domain
 	Nameservers  []string `json:"nameservers"`   // global DNS for clients
@@ -99,9 +107,15 @@ func (o *Options) Normalize() error {
 		o.Version = "latest"
 	} else {
 		if !versionRe.MatchString(o.Version) {
-			return fmt.Errorf("版本号格式不正确: %s（例如 0.26.1 或 latest）", o.Version)
+			return fmt.Errorf("版本号格式不正确: %s（例如 %s 或 latest）", o.Version, FallbackVersion)
 		}
 		o.Version = strings.TrimPrefix(o.Version, "v")
+		parts := strings.SplitN(o.Version, ".", 3)
+		major, _ := strconv.Atoi(parts[0])
+		minor, _ := strconv.Atoi(parts[1])
+		if major != 0 || minor < minMinor || minor > maxMinor {
+			return fmt.Errorf("暂只支持 Headscale 0.%d.x – 0.%d.x（0.30 起配置格式不兼容），当前: %s", minMinor, maxMinor, o.Version)
+		}
 	}
 
 	o.BaseDomain = strings.ToLower(strings.Trim(strings.TrimSpace(o.BaseDomain), "."))
@@ -220,7 +234,9 @@ func (o *Options) RenderConfig() string {
 	w("  update_frequency: 24h")
 	w("")
 	w("disable_check_updates: true")
-	w("ephemeral_node_inactivity_timeout: 30m")
+	w("node:")
+	w("  ephemeral:")
+	w("    inactivity_timeout: 30m")
 	w("")
 	w("database:")
 	w("  type: sqlite")
@@ -267,7 +283,6 @@ func (o *Options) RenderConfig() string {
 	w("")
 	w("logtail:")
 	w("  enabled: false")
-	w("randomize_client_port: false")
 	return b.String()
 }
 
@@ -318,10 +333,11 @@ func (o *Options) RenderInstallScript() string {
 	// Resolve and install the package.
 	w(fmt.Sprintf(`WANT=%s`, q(o.Version)))
 	w(fmt.Sprintf(`FALLBACK=%s`, q(FallbackVersion)))
+	w(fmt.Sprintf(`SERIES=%s`, q(SupportedSeries)))
 	w(`if [ "$WANT" = "latest" ]; then`)
-	w(`  log "查询 GitHub 最新正式版本..."`)
-	w(`  WANT="$(curl -fsSL --max-time 20 https://api.github.com/repos/juanfont/headscale/releases/latest 2>/dev/null | grep -m1 '"tag_name"' | sed -E 's/.*"v?([^"]+)".*/\1/' || true)"`)
-	w(`  if ! echo "$WANT" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+'; then log "无法获取最新版本，回退到 $FALLBACK"; WANT="$FALLBACK"; fi`)
+	w(`  log "查询 GitHub 上 ${SERIES}.x 系列最新正式版本..."`)
+	w(`  WANT="$(curl -fsSL --max-time 20 'https://api.github.com/repos/juanfont/headscale/releases?per_page=100' 2>/dev/null | grep -o '"tag_name": *"v[0-9][^"]*"' | sed -E 's/.*"v([^"]+)"/\1/' | grep -E "^${SERIES//./\\.}\.[0-9]+$" | sort -V | tail -n1 || true)"`)
+	w(`  if [ -z "$WANT" ]; then log "无法获取版本列表，使用默认版本 $FALLBACK"; WANT="$FALLBACK"; else log "将安装 $WANT（配置模板兼容 0.23–0.29，暂不自动升级到 0.30+）"; fi`)
 	w(`fi`)
 	w(`CUR="$(dpkg-query -W -f='${Version}' headscale 2>/dev/null || true)"`)
 	w(`if [ "$CUR" = "$WANT" ]; then`)
@@ -345,7 +361,7 @@ func (o *Options) RenderInstallScript() string {
 	w(`chmod 0644 "$CFG"`)
 	w(`if id headscale >/dev/null 2>&1; then chown -R headscale:headscale /var/lib/headscale; fi`)
 	w(`log "配置已写入 $CFG"`)
-	w(`if ! headscale configtest; then [ -f "$CFG.bak-last" ] && mv -f "$CFG.bak-last" "$CFG"; echo "headscale 配置校验失败，已还原旧配置" >&2; exit 1; fi`)
+	w(`if ! headscale configtest; then if [ -f "$CFG.bak-last" ]; then mv -f "$CFG.bak-last" "$CFG"; echo "headscale 配置校验失败，已还原上一次的配置" >&2; else echo "headscale 配置校验失败，配置保留在 $CFG 供排查" >&2; fi; exit 1; fi`)
 	w(``)
 
 	if o.TLSMode == TLSBuiltin {
@@ -407,6 +423,7 @@ func (o *Options) RenderInstallScript() string {
 n=sys.argv[1]
 for u in json.load(sys.stdin) or []:
     if u.get("name")==n: print(u.get("id","")); break' "$HS_USER" 2>/dev/null || true)"`)
+		w(`if [ -z "$UID_" ]; then UID_="$(headscale users list 2>/dev/null | awk -F'|' -v n="$HS_USER" '{id=$1; nm=$2; gsub(/[[:space:]]/,"",id); gsub(/[[:space:]]/,"",nm); if (nm==n && id ~ /^[0-9]+$/) {print id; exit}}' || true)"; fi`)
 		w(fmt.Sprintf(`EXP=%s`, q(o.KeyExpiry)))
 		w(`KEY=""`)
 		w(`if [ -n "$UID_" ]; then KEY="$(headscale preauthkeys create --user "$UID_" --reusable --expiration "$EXP" 2>/dev/null | tail -n1 || true)"; fi`)
