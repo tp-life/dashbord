@@ -17,6 +17,7 @@ import type { ConfirmState } from '../../../components/ConfirmModal'
 import { useEscape } from '../../../hooks/useEscape'
 import type { Host, InitLogEntry, InitScript, InitTask } from '../../../types'
 import { Card, PageHeader, Pill, Tag } from '../../../ui/kit'
+import { platformsLabel, SCRIPT_PLATFORM_OPTIONS, splitPlatforms } from '../platform'
 
 interface Props {
   hosts: Host[]
@@ -46,6 +47,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [script, setScript] = useState('')
+  const [platforms, setPlatforms] = useState<string[]>([])
 
   useEscape(modalOpen, () => setModalOpen(false))
 
@@ -198,7 +200,8 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
     setEditing(null)
     setName('')
     setDescription('')
-    setScript('set -e\n# 在目标 Ubuntu/Debian 机器以 sudo root 权限执行\n')
+    setScript('set -e\n# 在目标机器以 sudo root 权限执行（macOS 上调用 brew 需切回登录用户: sudo -u "$SUDO_USER" brew ...）\n')
+    setPlatforms([])
     setModalOpen(true)
   }
 
@@ -207,6 +210,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
     setName(sc.name)
     setDescription(sc.description)
     setScript(sc.script)
+    setPlatforms(splitPlatforms(sc.platforms || ''))
     setModalOpen(true)
   }
 
@@ -216,13 +220,13 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
       if (editing) {
         await api(`/api/init-scripts/${editing.id}`, {
           method: 'PUT',
-          body: JSON.stringify({ name, description, script }),
+          body: JSON.stringify({ name, description, script, platforms: platforms.join(',') }),
         })
         onNotify('初始化脚本已更新')
       } else {
         await api('/api/init-scripts', {
           method: 'POST',
-          body: JSON.stringify({ name, description, script }),
+          body: JSON.stringify({ name, description, script, platforms: platforms.join(',') }),
         })
         onNotify('已添加自定义初始化脚本')
       }
@@ -255,7 +259,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
     <div className="space-y-6">
       <PageHeader
         title="新机初始化脚本"
-        description="面向 Ubuntu / Debian 的初始化脚本库。脚本在后台执行，切换页面或刷新浏览器都不会中断，随时回来查看完整日志。"
+        description="面向 Linux 与 macOS 的初始化脚本库，每个脚本标注适用系统，执行前会校验与目标机器是否匹配。脚本在后台执行，切换页面或刷新浏览器都不会中断，随时回来查看完整日志。"
         actions={
           <button onClick={openCreate} className="ui-btn ui-btn-lg">
             <Plus className="h-4 w-4" /> 新增脚本
@@ -427,6 +431,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
                         {sc.name}
                       </span>
                       <Tag>{sc.category === 'builtin' ? '内置模板' : '自定义'}</Tag>
+                      <Tag>{platformsLabel(sc.platforms || '')}</Tag>
                     </div>
                     <p className="mt-1.5 line-clamp-2 min-h-[2.5rem] text-[13px] leading-relaxed text-muted" title={sc.description}>
                       {sc.description}
@@ -496,6 +501,23 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
                   onChange={(e) => setDescription(e.target.value)}
                   className="ui-input"
                 />
+              </div>
+              <div>
+                <label className="ui-label">适用系统（都不勾选 = 通用，任何机器都可执行）</label>
+                <div className="flex flex-wrap gap-3 pt-1">
+                  {SCRIPT_PLATFORM_OPTIONS.map((opt) => (
+                    <label key={opt.value} className="flex cursor-pointer items-center gap-1.5 text-body">
+                      <input
+                        type="checkbox"
+                        checked={platforms.includes(opt.value)}
+                        onChange={() =>
+                          setPlatforms((prev) => (prev.includes(opt.value) ? prev.filter((p) => p !== opt.value) : [...prev, opt.value]))
+                        }
+                      />
+                      {opt.label}
+                    </label>
+                  ))}
+                </div>
               </div>
               <div>
                 <label className="ui-label">Bash 脚本内容（将以 sudo 权限执行）*</label>

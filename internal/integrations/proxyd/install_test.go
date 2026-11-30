@@ -60,6 +60,8 @@ type fakeRunner struct {
 	unit    string
 	cfgPath string
 	config  string
+	plist   string // JSON returned by `plutil -convert json` (macOS); "" = no LaunchDaemon
+	running bool   // `launchctl print` reports state = running
 }
 
 func (f *fakeRunner) Run(_ context.Context, c cmdkit.Cmd) ([]byte, error) {
@@ -73,6 +75,19 @@ func (f *fakeRunner) Run(_ context.Context, c cmdkit.Cmd) ([]byte, error) {
 	switch {
 	case c.Name == "systemctl" && len(c.Args) > 0 && c.Args[0] == "show":
 		return []byte(f.unit), nil
+	case c.Name == "plutil":
+		if f.plist == "" {
+			return nil, fmt.Errorf("exit status 1")
+		}
+		return []byte(f.plist), nil
+	case c.Name == "launchctl" && len(c.Args) > 0 && c.Args[0] == "print":
+		if f.plist == "" {
+			return nil, fmt.Errorf("exit status 113")
+		}
+		if f.running {
+			return []byte("state = running\n"), nil
+		}
+		return []byte("state = not running\n"), nil
 	case strings.HasSuffix(c.Name, "proxyd") && len(c.Args) == 1 && c.Args[0] == "version":
 		return []byte("proxyd v9.9.9 — test"), nil
 	case c.Name == "test":
@@ -95,12 +110,16 @@ func (f *fakeRunner) Run(_ context.Context, c cmdkit.Cmd) ([]byte, error) {
 func (f *fakeRunner) Stream(context.Context, cmdkit.Cmd) (io.ReadCloser, error) { return nil, nil }
 func (f *fakeRunner) LookPath(string) bool                                      { return true }
 
-func fakeRelease(t *testing.T, apiSrv *httptest.Server, corrupt bool) *httptest.Server {
+func fakeRelease(t *testing.T, apiSrv *httptest.Server, corrupt bool, goos ...string) *httptest.Server {
+	target := "linux"
+	if len(goos) > 0 {
+		target = goos[0]
+	}
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
 	body := []byte("#!/bin/true\n")
-	_ = tw.WriteHeader(&tar.Header{Name: "proxyd_9.9.9_linux_" + runtime.GOARCH + "/proxyd", Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg})
+	_ = tw.WriteHeader(&tar.Header{Name: "proxyd_9.9.9_" + target + "_" + runtime.GOARCH + "/proxyd", Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg})
 	_, _ = tw.Write(body)
 	_ = tw.Close()
 	_ = gz.Close()
@@ -110,7 +129,7 @@ func fakeRelease(t *testing.T, apiSrv *httptest.Server, corrupt bool) *httptest.
 	if corrupt {
 		hexsum = strings.Repeat("0", 64)
 	}
-	name := "proxyd_9.9.9_linux_" + runtime.GOARCH + ".tar.gz"
+	name := "proxyd_9.9.9_" + target + "_" + runtime.GOARCH + ".tar.gz"
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -145,7 +164,7 @@ func TestInstallDownloadsRegistersAndReadsExistingConfig(t *testing.T) {
 	fr := &fakeRunner{files: map[string]string{}, unit: "LoadState=not-found\nActiveState=inactive\n", cfgPath: defaultConfigPath,
 		config: "api-listen: " + listen + "\napi-secret: secret\n"}
 	p := New()
-	p.Local, p.ReleaseAPI = fr, rel.URL+"/latest"
+	p.Local, p.ReleaseAPI, p.GOOS = fr, rel.URL+"/latest", "linux"
 	var logs []string
 	res, err := p.Install(context.Background(), func(format string, a ...any) { logs = append(logs, fmt.Sprintf(format, a...)) })
 	if err != nil {
@@ -212,6 +231,70 @@ func TestInstallAdoptsExistingService(t *testing.T) {
 	}
 	all := strings.Join(fr.cmds, "\n")
 	if !strings.Contains(all, "sudo systemctl start proxyd.service") || !strings.Contains(all, "sudo cat /etc/px.yaml") || len(fr.files) != 0 {
+		t.Fatalf("adopt must only start and read:\n%s\nfiles=%v", all, fr.files)
+	}
+}
+
+func TestInstallOnMacRegistersLaunchDaemon(t *testing.T) {
+	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+		t.Skip("amd64/arm64 only")
+	}
+	f := &fakeProxyd{meta: true}
+	api := httptest.NewServer(f.handler())
+	defer api.Close()
+	rel := fakeRelease(t, api, false, "darwin")
+	old := lookupBinary
+	lookupBinary = func() string { return "" }
+	defer func() { lookupBinary = old }()
+
+	fr := &fakeRunner{files: map[string]string{}, cfgPath: darwinConfigPath,
+		config: "api-listen: " + strings.TrimPrefix(api.URL, "http://") + "\napi-secret: secret\n"}
+	p := New()
+	p.Local, p.ReleaseAPI, p.GOOS = fr, rel.URL+"/latest", "darwin"
+	if info := p.Detect(context.Background()); !info.Supported || info.Action != "install" {
+		t.Fatalf("detect = %+v", info)
+	}
+	var logs []string
+	if _, err := p.Install(context.Background(), func(format string, a ...any) { logs = append(logs, fmt.Sprintf(format, a...)) }); err != nil {
+		t.Fatalf("install: %v\n%s", err, strings.Join(logs, "\n"))
+	}
+	pl := fr.files[plistPath]
+	for _, want := range []string{"<string>" + installBinPath + "</string><string>serve</string><string>-c</string><string>" + darwinConfigPath + "</string>", "<string>" + launchdLabel + "</string>"} {
+		if !strings.Contains(pl, want) {
+			t.Fatalf("plist missing %q:\n%s", want, pl)
+		}
+	}
+	all := strings.Join(fr.cmds, "\n")
+	for _, want := range []string{"sudo launchctl bootstrap system " + plistPath, "sudo launchctl kickstart -k system/" + launchdLabel, "sudo cat " + darwinConfigPath} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("missing %q in\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, "systemctl") || strings.Contains(all, "install -D") {
+		t.Fatalf("linux-only commands used on macOS:\n%s", all)
+	}
+	if refs := p.Spec().Services; len(refs) != 1 || refs[0].Kind != "launchd" || refs[0].Ref != launchdLabel {
+		t.Fatalf("service refs = %+v", refs)
+	}
+}
+
+func TestInstallOnMacAdoptsExistingDaemon(t *testing.T) {
+	f := &fakeProxyd{meta: true}
+	api := httptest.NewServer(f.handler())
+	defer api.Close()
+	fr := &fakeRunner{files: map[string]string{}, cfgPath: "/etc/px.yaml",
+		plist:  `{"Label":"com.dashbord.proxyd","ProgramArguments":["/opt/homebrew/bin/proxyd","serve","-c","/etc/px.yaml"]}`,
+		config: "api-listen: " + strings.TrimPrefix(api.URL, "http://") + "\napi-secret: secret\n"}
+	p := New()
+	p.Local, p.GOOS = fr, "darwin"
+	if info := p.Detect(context.Background()); info.Action != "adopt" || info.Running {
+		t.Fatalf("detect = %+v", info)
+	}
+	if _, err := p.Install(context.Background(), func(string, ...any) {}); err != nil {
+		t.Fatalf("adopt: %v", err)
+	}
+	all := strings.Join(fr.cmds, "\n")
+	if !strings.Contains(all, "sudo launchctl kickstart system/"+launchdLabel) || !strings.Contains(all, "sudo cat /etc/px.yaml") || len(fr.files) != 0 {
 		t.Fatalf("adopt must only start and read:\n%s\nfiles=%v", all, fr.files)
 	}
 }

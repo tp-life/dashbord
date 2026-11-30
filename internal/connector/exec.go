@@ -76,6 +76,11 @@ func (e SSHExecutor) Run(ctx context.Context, c cmdkit.Cmd) ([]byte, error) {
 		parts = append(parts, sshkit.ShellQuote(a))
 	}
 	line := strings.Join(parts, " ")
+	if host.IsDarwin() && !c.Sudo {
+		// Non-interactive SSH on macOS only has the system PATH; add Homebrew and the Tailscale app's
+		// bundled CLI (APFS is case-insensitive, so `tailscale` resolves to .../MacOS/Tailscale).
+		line = `export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:/Applications/Tailscale.app/Contents/MacOS"; ` + line
+	}
 
 	type result struct {
 		out string

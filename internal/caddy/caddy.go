@@ -7,6 +7,7 @@ import (
 
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
+	"dashbord/internal/svcmgr"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -231,20 +232,10 @@ fi
 	}
 
 	logf("[Caddy] 校验通过，正在平滑重载 Caddy...")
-	reloadScript := `set -e
-systemctl enable caddy >/dev/null 2>&1 || true
-if systemctl is-active --quiet caddy; then
-  systemctl reload caddy
-else
-  systemctl start caddy
-fi
-`
+	reloadScript := svcmgr.CaddyReloadScript(client.Host())
 	if out, err := client.RunSudo(reloadScript); err != nil {
 		logf("[Caddy] 重载失败，正在自动回滚旧配置并抓取详细报错日志...")
-		diagOut, _ := client.RunSudo(`echo "=== Caddy 最近错误日志 ==="
-journalctl -u caddy -n 12 --no-pager | grep -iE 'error|bind|fail|listen|tls|denied' | tail -n 6 || journalctl -u caddy -n 8 --no-pager
-echo "=== 80 / 443 端口当前占用 ==="
-ss -tlnp 2>/dev/null | grep -E ':80 |:443 ' || echo "(80/443 未被占用)"`)
+		diagOut, _ := client.RunSudo(svcmgr.CaddyDiagScript(client.Host()))
 		restoreBackup()
 
 		hint := ""
@@ -271,12 +262,7 @@ func ReadCurrent(client *sshkit.Client, slug string) (string, error) {
 // Remove deletes the site snippet and reloads Caddy.
 func Remove(client *sshkit.Client, slug string) error {
 	confPath := fmt.Sprintf("/etc/caddy/conf.d/%s.caddy", slug)
-	script := fmt.Sprintf(`set -e
-rm -f %s
-if systemctl is-active --quiet caddy; then
-  systemctl reload caddy
-fi
-`, sshkit.ShellQuote(confPath))
+	script := fmt.Sprintf("set -e\nrm -f %s\n", sshkit.ShellQuote(confPath)) + svcmgr.CaddyReloadIfRunningScript(client.Host())
 	out, err := client.RunSudo(script)
 	if err != nil {
 		return fmt.Errorf("移除 Caddy 配置失败: %w (%s)", err, strings.TrimSpace(out))

@@ -58,6 +58,10 @@ func (s *Server) handleInstallProxyNode(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusNotFound, errors.New("未找到目标机器"))
 		return
 	}
+	if host.IsDarwin() {
+		writeErr(w, http.StatusBadRequest, errors.New("代理节点 (Xray) 一键安装仅支持 Linux（systemd）机器，暂不支持 macOS"))
+		return
+	}
 	creds, err := proxynode.NewCredentials()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)

@@ -46,6 +46,10 @@ func (s *Server) handleInstallHeadscale(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusNotFound, errors.New("未找到目标机器"))
 		return
 	}
+	if host.IsDarwin() {
+		writeErr(w, http.StatusBadRequest, errors.New("Headscale 一键安装仅支持 Linux（systemd）机器，暂不支持 macOS"))
+		return
+	}
 
 	override := strings.TrimSpace(body.DNSTarget)
 	if body.CloudflareDNS {

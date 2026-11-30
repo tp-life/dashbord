@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS hosts (
 	jump_host_id TEXT NOT NULL DEFAULT '',
 	host_key_fp TEXT NOT NULL DEFAULT '',
 	os_info TEXT NOT NULL DEFAULT '',
+	os_family TEXT NOT NULL DEFAULT '',
 	arch TEXT NOT NULL DEFAULT 'amd64',
 	last_boot_time TEXT NOT NULL DEFAULT '',
 	previous_boot_time TEXT NOT NULL DEFAULT '',
@@ -177,6 +178,7 @@ CREATE TABLE IF NOT EXISTS init_scripts (
 	description TEXT NOT NULL DEFAULT '',
 	category TEXT NOT NULL DEFAULT 'custom',
 	script TEXT NOT NULL,
+	platforms TEXT NOT NULL DEFAULT '',
 	created_at DATETIME NOT NULL,
 	updated_at DATETIME NOT NULL
 );
@@ -201,6 +203,8 @@ CREATE TABLE IF NOT EXISTS app_settings (
 		{"hosts", "jump_host_id", "TEXT NOT NULL DEFAULT ''"},
 		{"hosts", "host_key_fp", "TEXT NOT NULL DEFAULT ''"},
 		{"hosts", "via_proxy", "INTEGER NOT NULL DEFAULT 0"},
+		{"hosts", "os_family", "TEXT NOT NULL DEFAULT ''"},
+		{"init_scripts", "platforms", "TEXT NOT NULL DEFAULT ''"},
 		{"projects", "default_env_vars_json", "TEXT NOT NULL DEFAULT '[]'"},
 		{"projects", "default_docker_config_json", "TEXT NOT NULL DEFAULT '{}'"},
 		{"deployments", "instance_name", "TEXT NOT NULL DEFAULT ''"},
@@ -428,8 +432,9 @@ func (s *Store) seedBuiltinInitScripts() error {
 	builtins := []InitScript{
 		{
 			ID:          "builtin-base-tools",
+			Platforms:   OSDebian,
 			Name:        "基础运维工具与时区初始化",
-			Description: "安装 curl、git、tar、zstd、rsync、jq、ca-certificates，并将系统时区设为 Asia/Shanghai",
+			Description: "Ubuntu / Debian：安装 curl、git、tar、zstd、rsync、jq、ca-certificates，并将系统时区设为 Asia/Shanghai",
 			Category:    "builtin",
 			Script: `set -e
 export DEBIAN_FRONTEND=noninteractive
@@ -441,6 +446,7 @@ echo ">>> 基础工具与时区初始化完成"
 		},
 		{
 			ID:          "builtin-caddy",
+			Platforms:   OSDebian,
 			Name:        "安装 Caddy 并启用 conf.d 模块化目录",
 			Description: "在 Ubuntu/Debian 安装官方 Caddy，设为开机自启，并配置 /etc/caddy/conf.d/*.caddy 模块化引入",
 			Category:    "builtin",
@@ -466,8 +472,9 @@ echo ">>> Caddy 安装并启用模块化 conf.d 完成"
 		},
 		{
 			ID:          "builtin-nodejs",
+			Platforms:   OSDebian,
 			Name:        "安装 Node.js 22 LTS + pnpm",
-			Description: "通过 NodeSource 安装 Node.js 22.x LTS，并全局启用 pnpm",
+			Description: "Ubuntu / Debian：通过 NodeSource 安装 Node.js 22.x LTS，并全局启用 pnpm",
 			Category:    "builtin",
 			Script: `set -e
 export DEBIAN_FRONTEND=noninteractive
@@ -483,8 +490,9 @@ echo ">>> Node.js 22 LTS + pnpm 安装完成"
 		},
 		{
 			ID:          "builtin-python-uv",
+			Platforms:   OSDebian,
 			Name:        "安装 Python3 + venv + uv",
-			Description: "安装 python3、python3-venv、python3-pip 以及极速包管理器 uv（/usr/local/bin/uv）",
+			Description: "Ubuntu / Debian：安装 python3、python3-venv、python3-pip 以及极速包管理器 uv（/usr/local/bin/uv）",
 			Category:    "builtin",
 			Script: `set -e
 export DEBIAN_FRONTEND=noninteractive
@@ -500,8 +508,9 @@ echo ">>> Python3 + uv 安装完成"
 		},
 		{
 			ID:          "builtin-docker",
+			Platforms:   OSDebian,
 			Name:        "安装 Docker Engine + Compose（含国内镜像源）",
-			Description: "安装 Docker 与 docker compose 插件，设为开机自启，并配置常用镜像加速",
+			Description: "Ubuntu / Debian：安装 Docker 与 docker compose 插件，设为开机自启，并配置日志轮转",
 			Category:    "builtin",
 			Script: `set -e
 export DEBIAN_FRONTEND=noninteractive
@@ -531,12 +540,19 @@ echo ">>> Docker 安装并启用完成"
 		},
 	}
 
+	builtins = append(builtins, darwinBuiltinInitScripts()...)
+
 	for _, sc := range builtins {
 		_, err := s.db.Exec(`
-			INSERT OR IGNORE INTO init_scripts (id, name, description, category, script, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-		`, sc.ID, sc.Name, sc.Description, sc.Category, sc.Script, now, now)
+			INSERT OR IGNORE INTO init_scripts (id, name, description, category, script, platforms, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`, sc.ID, sc.Name, sc.Description, sc.Category, sc.Script, sc.Platforms, now, now)
 		if err != nil {
+			return err
+		}
+		// Builtins seeded before multi-OS support have no platform tag; tag them without touching user edits.
+		if _, err := s.db.Exec(`UPDATE init_scripts SET platforms=? WHERE id=? AND category='builtin' AND platforms=''`,
+			sc.Platforms, sc.ID); err != nil {
 			return err
 		}
 	}
@@ -721,6 +737,12 @@ func (s *Store) UpdateHostProbe(id string, osInfo, arch, bootTime, uptimeText st
 	return s.GetHost(id)
 }
 
+// SetHostOSFamily records the OS family detected by the last successful probe (see Host.OSFamily).
+func (s *Store) SetHostOSFamily(id, family string) error {
+	_, err := s.db.Exec(`UPDATE hosts SET os_family=? WHERE id=?`, strings.TrimSpace(family), id)
+	return err
+}
+
 func (s *Store) AckHostReboot(id string) error {
 	_, err := s.db.Exec(`UPDATE hosts SET rebooted_recently=0, previous_boot_time=last_boot_time, updated_at=? WHERE id=?`, time.Now().UTC(), id)
 	return err
@@ -773,7 +795,7 @@ const hostSelectSQL = `
 	SELECT h.id, h.name, h.group_name, h.host, h.port, h.username, h.auth_type,
 		h.password_enc, h.key_path, h.key_content_enc, h.sudo_password_enc, h.use_ssh_pass_for_sudo,
 		h.jump_host_id, COALESCE(j.name, ''), h.host_key_fp, h.via_proxy,
-		h.os_info, h.arch, h.last_boot_time, h.previous_boot_time, h.rebooted_recently, h.uptime_text,
+		h.os_info, h.os_family, h.arch, h.last_boot_time, h.previous_boot_time, h.rebooted_recently, h.uptime_text,
 		h.cpu_usage, h.mem_usage, h.disk_usage, h.installed_tools_json, h.status, h.last_error,
 		h.last_checked_at, h.created_at, h.updated_at
 	FROM hosts h
@@ -878,7 +900,7 @@ func (s *Store) scanHost(sc scanner) (*Host, error) {
 		&h.ID, &h.Name, &h.GroupName, &h.Host, &h.Port, &h.Username, &h.AuthType,
 		&passEnc, &h.KeyPath, &keyEnc, &sudoEnc, &useSSHPass,
 		&h.JumpHostID, &h.JumpHostName, &h.HostKeyFP, &viaProxy,
-		&h.OSInfo, &h.Arch, &h.LastBootTime, &h.PreviousBootTime, &rebooted, &h.UptimeText,
+		&h.OSInfo, &h.OSFamily, &h.Arch, &h.LastBootTime, &h.PreviousBootTime, &rebooted, &h.UptimeText,
 		&h.CPUUsage, &h.MemUsage, &h.DiskUsage, &toolsJSON, &h.Status, &h.LastError,
 		&lastChecked, &h.CreatedAt, &h.UpdatedAt,
 	)
@@ -1554,7 +1576,7 @@ func (s *Store) ListReleases(deploymentID string, limit int) ([]Release, error) 
 
 func (s *Store) ListInitScripts() ([]InitScript, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, description, category, script, created_at, updated_at
+		SELECT id, name, description, category, script, platforms, created_at, updated_at
 		FROM init_scripts ORDER BY category ASC, created_at ASC
 	`)
 	if err != nil {
@@ -1565,7 +1587,7 @@ func (s *Store) ListInitScripts() ([]InitScript, error) {
 	out := make([]InitScript, 0)
 	for rows.Next() {
 		var sc InitScript
-		if err := rows.Scan(&sc.ID, &sc.Name, &sc.Description, &sc.Category, &sc.Script, &sc.CreatedAt, &sc.UpdatedAt); err != nil {
+		if err := rows.Scan(&sc.ID, &sc.Name, &sc.Description, &sc.Category, &sc.Script, &sc.Platforms, &sc.CreatedAt, &sc.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, sc)
@@ -1576,9 +1598,9 @@ func (s *Store) ListInitScripts() ([]InitScript, error) {
 func (s *Store) GetInitScript(id string) (*InitScript, error) {
 	var sc InitScript
 	err := s.db.QueryRow(`
-		SELECT id, name, description, category, script, created_at, updated_at
+		SELECT id, name, description, category, script, platforms, created_at, updated_at
 		FROM init_scripts WHERE id=?
-	`, id).Scan(&sc.ID, &sc.Name, &sc.Description, &sc.Category, &sc.Script, &sc.CreatedAt, &sc.UpdatedAt)
+	`, id).Scan(&sc.ID, &sc.Name, &sc.Description, &sc.Category, &sc.Script, &sc.Platforms, &sc.CreatedAt, &sc.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -1594,17 +1616,17 @@ func (s *Store) SaveInitScript(sc InitScript) (*InitScript, error) {
 		sc.ID = uuid.NewString()
 		sc.Category = "custom"
 		_, err := s.db.Exec(`
-			INSERT INTO init_scripts (id, name, description, category, script, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-		`, sc.ID, strings.TrimSpace(sc.Name), sc.Description, sc.Category, sc.Script, now, now)
+			INSERT INTO init_scripts (id, name, description, category, script, platforms, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`, sc.ID, strings.TrimSpace(sc.Name), sc.Description, sc.Category, sc.Script, NormalizePlatforms(sc.Platforms), now, now)
 		if err != nil {
 			return nil, err
 		}
 		return s.GetInitScript(sc.ID)
 	}
 	_, err := s.db.Exec(`
-		UPDATE init_scripts SET name=?, description=?, script=?, updated_at=? WHERE id=?
-	`, strings.TrimSpace(sc.Name), sc.Description, sc.Script, now, sc.ID)
+		UPDATE init_scripts SET name=?, description=?, script=?, platforms=?, updated_at=? WHERE id=?
+	`, strings.TrimSpace(sc.Name), sc.Description, sc.Script, NormalizePlatforms(sc.Platforms), now, sc.ID)
 	if err != nil {
 		return nil, err
 	}

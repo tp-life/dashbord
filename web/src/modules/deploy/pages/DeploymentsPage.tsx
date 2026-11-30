@@ -283,7 +283,7 @@ export function DeploymentsPage({
         label:
           d.process_mode === 'docker'
             ? `同时停止并移除远端 Docker 容器 / Compose (${d.service_name})`
-            : `同时停止并卸载远端 systemd 服务 (${d.service_name})`,
+            : `同时停止并卸载远端系统服务 systemd / launchd (${d.service_name})`,
         defaultChecked: Boolean(d.current_release || d.runtime_status === 'running'),
       })
     }
@@ -731,7 +731,7 @@ export function DeploymentsPage({
                     onChange={(e) => setForm({ ...form, process_mode: e.target.value as any })}
                     className="ui-select"
                   >
-                    <option value="systemd">systemd 自动托管（开机自启）</option>
+                    <option value="systemd">系统服务托管（Linux: systemd / macOS: launchd，开机自启）</option>
                     <option value="docker">Docker 容器 / Compose</option>
                     <option value="static">前端纯静态（配合 Caddy）</option>
                     <option value="legacy">纳管存量服务（自定义命令）</option>
@@ -750,7 +750,7 @@ export function DeploymentsPage({
               {form.process_mode === 'systemd' && (
                 <div className="grid grid-cols-12 items-end gap-3 rounded-lg border border-hairline-soft bg-surface p-3.5">
                   <div className="col-span-4">
-                    <label className="ui-label">systemd 服务名</label>
+                    <label className="ui-label">服务名（systemd 单元 / launchd com.dashbord.&lt;名称&gt;）</label>
                     <input
                       value={form.service_name || ''}
                       onChange={(e) => setForm({ ...form, service_name: e.target.value })}

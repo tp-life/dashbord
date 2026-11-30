@@ -457,7 +457,11 @@ export function DeployModule({ active }: { active: boolean }) {
 
       <EnvQuickModal target={envTarget} onClose={() => setEnvTarget(null)} onSaved={refreshAll} onNotify={notify} />
 
-      <LogDrawer deployment={logTarget} onClose={() => setLogTarget(null)} />
+      <LogDrawer
+        deployment={logTarget}
+        mac={hosts?.find((h) => h.id === logTarget?.host_id)?.os_family === 'darwin'}
+        onClose={() => setLogTarget(null)}
+      />
 
       {caddyTarget && (
         <Suspense fallback={null}>

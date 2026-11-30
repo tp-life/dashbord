@@ -16,6 +16,7 @@ import (
 	"dashbord/internal/monitor"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
+	"dashbord/internal/svcmgr"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -185,10 +186,7 @@ func (s *Server) handleWSDeployBatch(w http.ResponseWriter, r *http.Request) {
 		if dep.InstanceName != "" {
 			lbl += " / " + dep.InstanceName
 		}
-		arch := host.Arch
-		if arch == "" {
-			arch = "amd64"
-		}
+		arch := host.TargetPlatform() // linux: "amd64"; macOS: "darwin/arm64" — never share a build across OSes
 		if proj.ServiceType == "frontend" || proj.ServiceType == "script" || proj.ServiceType == "docker" {
 			arch = "any"
 		}
@@ -455,11 +453,12 @@ func (s *Server) handleWSLogs(w http.ResponseWriter, r *http.Request) {
 			_ = out.SendJSON(map[string]any{"type": "info", "message": "正在实时追踪 Docker 容器日志: " + cname})
 		}
 	} else if dep.ProcessMode == "static" && dep.CaddyEnabled {
-		cmd = "journalctl -u caddy -n 200 -f --no-pager"
-		_ = out.SendJSON(map[string]any{"type": "info", "message": "正在实时追踪 Caddy 日志 (journalctl -u caddy)"})
+		var src string
+		cmd, src = svcmgr.CaddyLogsCmd(host)
+		_ = out.SendJSON(map[string]any{"type": "info", "message": "正在实时追踪 Caddy 日志 (" + src + ")"})
 	} else {
-		cmd = fmt.Sprintf("journalctl -u %s -n 200 -f --no-pager", sshkit.ShellQuote(dep.ServiceName))
-		_ = out.SendJSON(map[string]any{"type": "info", "message": "正在实时追踪 systemd 日志: " + dep.ServiceName})
+		cmd = svcmgr.LogsCmd(host, dep.ServiceName, 200, true)
+		_ = out.SendJSON(map[string]any{"type": "info", "message": "正在实时追踪 " + svcmgr.Kind(host) + " 日志: " + dep.ServiceName})
 	}
 
 	_, err = client.RunSudoStream(ctx, cmd, func(line string) {
@@ -470,7 +469,8 @@ func (s *Server) handleWSLogs(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleWSInitHost executes selected Ubuntu/Debian initialization playbooks with live log streaming.
+// handleWSInitHost executes the selected initialization playbooks with live log streaming. Scripts tagged for
+// another OS family (e.g. apt scripts on a Mac) are refused before anything runs.
 func (s *Server) handleWSInitHost(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "id")
 	host, err := s.Store.GetHost(hostID)
@@ -517,12 +517,20 @@ func (s *Server) handleWSInitHost(w http.ResponseWriter, r *http.Request) {
 	}
 	defer client.Close()
 
+	scripts := make([]*store.InitScript, 0, len(req.ScriptIDs))
 	for _, sid := range req.ScriptIDs {
 		sc, err := s.Store.GetInitScript(sid)
 		if err != nil {
 			emit("跳过不存在的脚本: " + sid)
 			continue
 		}
+		if !store.PlatformMatches(sc.Platforms, host.OSFamily) {
+			_ = out.SendJSON(map[string]any{"type": "error", "message": fmt.Sprintf("脚本 [%s] 适用于 %s，与目标机器系统 (%s) 不匹配，已取消执行", sc.Name, sc.Platforms, hostOSLabel(host))})
+			return
+		}
+		scripts = append(scripts, sc)
+	}
+	for _, sc := range scripts {
 		emit("========================================")
 		emit("开始执行初始化项: " + sc.Name)
 		emit("========================================")
@@ -549,6 +557,16 @@ func (s *Server) handleWSInitHost(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleWebSSH bridges xterm.js over WebSocket directly to an SSH PTY with 1-click root sudo elevation.
+func hostOSLabel(h *store.Host) string {
+	if h.OSInfo != "" {
+		return h.OSInfo
+	}
+	if h.OSFamily != "" {
+		return h.OSFamily
+	}
+	return "未探测"
+}
+
 func (s *Server) handleWebSSH(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "id")
 	host, err := s.Store.GetHost(hostID)

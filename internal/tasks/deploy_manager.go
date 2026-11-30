@@ -393,10 +393,7 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 		if dep.InstanceName != "" {
 			lbl += " / " + dep.InstanceName
 		}
-		arch := host.Arch
-		if arch == "" {
-			arch = "amd64"
-		}
+		arch := host.TargetPlatform() // linux: "amd64"; macOS: "darwin/arm64" — never share a build across OSes
 		if proj.ServiceType == "frontend" || proj.ServiceType == "script" || proj.ServiceType == "docker" {
 			arch = "any"
 		}

@@ -256,6 +256,19 @@ func (c *Client) Run(cmd string) (string, error) {
 	return string(out), err
 }
 
+// RunPOSIXScript feeds a POSIX sh script over stdin to `sh -s`, so it runs the same whatever the login
+// shell is (bash, dash, zsh on macOS, fish...). It returns combined output.
+func (c *Client) RunPOSIXScript(script string) (string, error) {
+	sess, err := c.client.NewSession()
+	if err != nil {
+		return "", err
+	}
+	defer sess.Close()
+	sess.Stdin = strings.NewReader(script)
+	out, err := sess.CombinedOutput("sh -s")
+	return string(out), err
+}
+
 // RunSudo executes a bash script with sudo privilege escalation using stored sudo password via stdin.
 // If the login user is already root, runs directly without sudo.
 func (c *Client) RunSudo(script string) (string, error) {
@@ -273,7 +286,7 @@ func (c *Client) stageRemoteScript(script string) (string, error) {
 	defer sess.Close()
 	// The script deletes itself as its first action (bash keeps reading the already-open file),
 	// so the file is gone as soon as it starts even if the session is killed mid-run.
-	sess.Stdin = strings.NewReader("rm -f -- \"$0\"\n" + script)
+	sess.Stdin = strings.NewReader("rm -f -- \"$0\"\n" + scriptPrelude + script)
 	var stdout, stderr bytes.Buffer
 	sess.Stdout = &stdout
 	sess.Stderr = &stderr
@@ -287,6 +300,19 @@ func (c *Client) stageRemoteScript(script string) (string, error) {
 	}
 	return remotePath, nil
 }
+
+// scriptPrelude is prepended to every staged script. It is a no-op on a typical Linux server and makes macOS
+// targets usable: non-interactive SSH on a Mac only has /usr/bin:/bin:/usr/sbin:/sbin on PATH, so Homebrew
+// tools (caddy, docker, node, uv) would be invisible, and colima / OrbStack / Docker Desktop expose their Docker
+// socket inside the login user's home rather than at /var/run/docker.sock.
+const scriptPrelude = `export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/opt/homebrew/sbin:/opt/homebrew/bin:/Applications/Tailscale.app/Contents/MacOS"
+if [ -z "${DOCKER_HOST:-}" ] && [ ! -S /var/run/docker.sock ] && [ -n "${SUDO_USER:-$USER}" ] && [ -d /Users ]; then
+  for __s in "/Users/${SUDO_USER:-$USER}/.colima/default/docker.sock" "/Users/${SUDO_USER:-$USER}/.orbstack/run/docker.sock" "/Users/${SUDO_USER:-$USER}/.docker/run/docker.sock"; do
+    if [ -S "$__s" ]; then export DOCKER_HOST="unix://$__s"; break; fi
+  done
+  unset __s
+fi
+`
 
 // RunSudoStream runs a bash script under sudo and streams stdout/stderr lines in real time.
 func (c *Client) RunSudoStream(ctx context.Context, script string, onLine func(line string)) (string, error) {
@@ -514,7 +540,7 @@ func (c *Client) WriteRemoteFileSudo(remotePath, content string, mode string) er
 	b64 := encodeBase64(content)
 	dir := filepath.ToSlash(filepath.Dir(remotePath))
 	script := fmt.Sprintf(
-		"set -e\nmkdir -p %s\necho %s | base64 -d > %s\nchmod %s %s\n",
+		"set -e\nmkdir -p %s\nprintf '%%s' %s | { base64 -d 2>/dev/null || base64 -D; } > %s\nchmod %s %s\n",
 		ShellQuote(dir), ShellQuote(b64), ShellQuote(remotePath), ShellQuote(mode), ShellQuote(remotePath),
 	)
 	out, err := c.RunSudo(script)
