@@ -40,6 +40,25 @@ const THEME = {
   brightWhite: '#374151',
 }
 
+/**
+ * Toolbar shortcuts typed into the interactive shell, per OS. They run in the account's login shell
+ * (bash, zsh or fish), so they stick to syntax all three accept.
+ */
+function quickCommands(host: Host): { label: string; cmd: string }[] {
+  if (host.os_family === 'darwin') {
+    return [
+      { label: '端口占用', cmd: 'sudo lsof -nP -iTCP -sTCP:LISTEN' },
+      { label: '容器/异常服务', cmd: `docker ps -a 2>/dev/null; launchctl list | awk 'NR==1 || ($2 != "0" && $2 != "-")'` },
+      { label: '磁盘/内存', cmd: 'df -h / /System/Volumes/Data; memory_pressure | tail -n 1; vm_stat | head -n 6' },
+    ]
+  }
+  return [
+    { label: '端口占用', cmd: 'ss -tlnp' },
+    { label: '容器/异常服务', cmd: 'docker ps -a 2>/dev/null || systemctl --failed' },
+    { label: '磁盘/内存', cmd: 'df -h && free -h' },
+  ]
+}
+
 const shQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
 /**
@@ -252,15 +271,11 @@ function TerminalWindow({
                 sudo -i 切 Root
               </button>
             )}
-            <button disabled={status !== 'connected'} onClick={() => sendInput('ss -tlnp\n')} className="ui-btn h-7 px-2.5 text-[12px] disabled:opacity-40">
-              端口占用
-            </button>
-            <button disabled={status !== 'connected'} onClick={() => sendInput('docker ps -a 2>/dev/null || systemctl --failed\n')} className="ui-btn h-7 px-2.5 text-[12px] disabled:opacity-40">
-              容器/异常服务
-            </button>
-            <button disabled={status !== 'connected'} onClick={() => sendInput('df -h && free -h\n')} className="ui-btn h-7 px-2.5 text-[12px] disabled:opacity-40">
-              磁盘/内存
-            </button>
+            {quickCommands(host).map((q) => (
+              <button key={q.label} disabled={status !== 'connected'} onClick={() => sendInput(q.cmd + '\n')} title={q.cmd} className="ui-btn h-7 px-2.5 text-[12px] disabled:opacity-40">
+                {q.label}
+              </button>
+            ))}
             <button onClick={onMinimize} title="最小化到右下角，保持连接（Ctrl/⌘+Shift+M）" aria-label="最小化" className="rounded-lg p-1.5 text-muted hover:bg-surface-strong hover:text-ink">
               <Minus className="h-4 w-4" />
             </button>
