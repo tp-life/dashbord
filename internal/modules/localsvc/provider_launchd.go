@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -105,6 +106,10 @@ func (p *launchdProvider) Discover(ctx context.Context, q string) ([]Candidate, 
 				if pid > 0 {
 					c.State, c.PID = StateRunning, pid
 				}
+			} else if d.scope == "system" {
+				if st := systemJobStatus(ctx, p.r, label, c.ConfigPaths[0]); st != nil {
+					c.State, c.PID, c.Enabled = st.State, st.MainPID, st.Enabled
+				}
 			}
 			out = append(out, c)
 		}
@@ -151,6 +156,11 @@ func (p *launchdProvider) print(ctx context.Context, svc *store.LocalService) (m
 }
 
 func (p *launchdProvider) Status(ctx context.Context, svc *store.LocalService) (*Status, error) {
+	if svc.Scope == "system" {
+		if st := systemJobStatus(ctx, p.r, svc.Ref, p.plistPath(ctx, svc)); st != nil {
+			return st, nil
+		}
+	}
 	m, err := p.print(ctx, svc)
 	if err != nil {
 		// Not bootstrapped into the domain: the job exists on disk but is unloaded.
@@ -240,14 +250,18 @@ type plistInfo struct {
 }
 
 func (p *launchdProvider) readPlist(ctx context.Context, path string) plistInfo {
+	return readPlistInfo(ctx, p.r, path)
+}
+
+func readPlistInfo(ctx context.Context, r Runner, path string) plistInfo {
 	var info plistInfo
-	if b, err := p.r.Run(ctx, Cmd{Name: "plutil", Args: []string{"-convert", "json", "-o", "-", "--", path}}); err == nil {
+	if b, err := r.Run(ctx, Cmd{Name: "plutil", Args: []string{"-convert", "json", "-o", "-", "--", path}}); err == nil {
 		_ = json.Unmarshal(b, &info)
 		return info
 	}
 	// plists containing <date>/<data> cannot be converted to JSON; extract the keys we need one by one.
 	get := func(key string) string {
-		b, err := p.r.Run(ctx, Cmd{Name: "plutil", Args: []string{"-extract", key, "raw", "-o", "-", "--", path}})
+		b, err := r.Run(ctx, Cmd{Name: "plutil", Args: []string{"-extract", key, "raw", "-o", "-", "--", path}})
 		if err != nil {
 			return ""
 		}
@@ -255,7 +269,71 @@ func (p *launchdProvider) readPlist(ctx context.Context, path string) plistInfo 
 	}
 	info.StandardOutPath = get("StandardOutPath")
 	info.StandardErrorPath = get("StandardErrorPath")
+	info.Program = get("Program")
+	if a := get("ProgramArguments.0"); a != "" {
+		info.ProgramArguments = []string{a}
+	}
 	return info
+}
+
+// program is the executable the job runs.
+func (i plistInfo) program() string {
+	if i.Program != "" {
+		return i.Program
+	}
+	if len(i.ProgramArguments) > 0 {
+		return i.ProgramArguments[0]
+	}
+	return ""
+}
+
+// programPID finds a running process whose command line starts with program. ps / pgrep see every
+// user's processes, so this works for root daemons without sudo.
+func programPID(ctx context.Context, r Runner, program string) int {
+	if program == "" {
+		return 0
+	}
+	out, err := r.Run(ctx, Cmd{Name: "pgrep", Args: []string{"-f", "^" + regexp.QuoteMeta(program) + "( |$)"}})
+	if err != nil {
+		return 0
+	}
+	for _, f := range strings.Fields(string(out)) {
+		if pid, err := strconv.Atoi(f); err == nil && pid > 0 {
+			return pid
+		}
+	}
+	return 0
+}
+
+// systemJobStatus reads a job in launchd's system domain. A normal user's `launchctl list` only
+// shows its own (gui) domain, so system daemons need `launchctl print system/<label>`; when even
+// that is refused, the job's program is looked up in the process table.
+func systemJobStatus(ctx context.Context, r Runner, label, plist string) *Status {
+	if b, err := r.Run(ctx, Cmd{Name: "launchctl", Args: []string{"print", "system/" + label}}); err == nil {
+		m := parseLaunchctlPrint(b)
+		st := &Status{SubState: m["state"], Enabled: "loaded", Detail: m["program"]}
+		if pid, _ := strconv.Atoi(m["pid"]); pid > 0 {
+			st.MainPID, st.PIDs = pid, []int{pid}
+		}
+		switch {
+		case m["state"] == "running" || st.MainPID > 0:
+			st.State = StateRunning
+		default:
+			st.State = StateStopped
+			if code, ok := leadingInt(m["last exit code"]); ok && code != 0 {
+				st.State, st.ExitCode = StateFailed, &code
+			}
+		}
+		return st
+	}
+	if plist == "" {
+		return nil
+	}
+	prog := readPlistInfo(ctx, r, plist).program()
+	if pid := programPID(ctx, r, prog); pid > 0 {
+		return &Status{State: StateRunning, MainPID: pid, PIDs: []int{pid}, Detail: prog}
+	}
+	return &Status{State: StateStopped, Enabled: "unloaded", Detail: prog}
 }
 
 func (p *launchdProvider) Logs(ctx context.Context, svc *store.LocalService, follow bool, n int) (io.ReadCloser, error) {
