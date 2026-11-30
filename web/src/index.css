@@ -2,19 +2,20 @@
 @import "@xterm/xterm/css/xterm.css";
 
 /*
- * Design tokens — see DESIGN.md (workbench spec: light, flat, monochrome; colour is for state).
+ * Design tokens — see DESIGN.md (workbench spec: light, neutral, one blue accent for action and
+ * selection; green / amber / red only for state).
  *
  * The codebase was originally written against a dark slate theme, so instead of
  * touching every className we remap Tailwind's palettes here:
- *   - `slate` is inverted: 950 = canvas (white) … 100 = ink (#111).
- *   - `indigo` (old brand colour) becomes the monochrome primary: solid 600 = #111,
- *     light text shades map to ink.
+ *   - `slate` is inverted: 950 = canvas (white) … 100 = ink.
+ *   - `indigo` (old brand colour) becomes the blue accent: solid 600 = primary,
+ *     light "text on dark" shades map to primary-ink.
  *   - Semantic accents keep their 500/600 hues (tints, dots, solid chips) but their
  *     100–400 "text on dark" shades are shifted to 600–800 for contrast on white.
  */
 @theme {
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Roboto, sans-serif;
-  --font-display: "Cal Sans", "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-display: var(--font-sans);
   --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   /* Slightly larger UI type than Tailwind defaults: dense ops screens are read for hours. */
@@ -25,97 +26,118 @@
   --text-base: 1rem;
   --text-lg: 1.125rem; /* 18px — title-md */
   --text-lg--line-height: 1.4;
-  --text-xl: 1.375rem; /* 22px — title-lg */
-  --text-xl--line-height: 1.3;
-  --text-2xl: 1.75rem; /* 28px — display-sm */
-  --text-2xl--line-height: 1.2;
+  --text-xl: 1.25rem; /* 20px — title-lg */
+  --text-xl--line-height: 1.35;
+  --text-2xl: 1.5rem; /* 24px — page title */
+  --text-2xl--line-height: 1.25;
 
-  --radius-sm: 0.375rem; /* 6px */
-  --radius-md: 0.5rem; /* 8px  — buttons, inputs */
-  --radius-lg: 0.5rem; /* 8px  — buttons/inputs in legacy markup used rounded-lg */
-  --radius-xl: 0.75rem; /* 12px — content cards */
-  --radius-2xl: 1rem; /* 16px — large containers */
+  /* Tight radii: tool UI, not marketing cards. */
+  --radius-sm: 0.25rem; /* 4px  — chips, kbd */
+  --radius-md: 0.375rem; /* 6px  — buttons, inputs, nav rows */
+  --radius-lg: 0.375rem; /* 6px  — legacy markup used rounded-lg for controls */
+  --radius-xl: 0.5rem; /* 8px  — cards, panels */
+  --radius-2xl: 0.625rem; /* 10px — dialogs */
 
-  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.05);
-  --shadow: 0 1px 2px rgb(0 0 0 / 0.05);
-  --shadow-md: 0 4px 12px rgb(0 0 0 / 0.08);
-  --shadow-lg: 0 4px 12px rgb(0 0 0 / 0.08), 0 1px 2px rgb(0 0 0 / 0.04);
-  --shadow-xl: 0 12px 32px rgb(0 0 0 / 0.1), 0 1px 3px rgb(0 0 0 / 0.05);
-  --shadow-2xl: 0 20px 48px rgb(0 0 0 / 0.12), 0 2px 6px rgb(0 0 0 / 0.05);
+  /* Crisp layered shadows: a 1px ring for the edge plus a short soft drop. */
+  --shadow-xs: 0 1px 1px rgb(15 17 21 / 0.04);
+  --shadow-sm: 0 1px 2px rgb(15 17 21 / 0.06);
+  --shadow: 0 1px 2px rgb(15 17 21 / 0.06);
+  --shadow-md: 0 2px 4px -1px rgb(15 17 21 / 0.06), 0 4px 10px -2px rgb(15 17 21 / 0.06);
+  --shadow-lg: 0 0 0 1px rgb(15 17 21 / 0.05), 0 4px 8px -2px rgb(15 17 21 / 0.08), 0 12px 24px -6px rgb(15 17 21 / 0.08);
+  --shadow-xl: 0 0 0 1px rgb(15 17 21 / 0.05), 0 8px 16px -4px rgb(15 17 21 / 0.1), 0 24px 48px -12px rgb(15 17 21 / 0.14);
+  --shadow-2xl: 0 0 0 1px rgb(15 17 21 / 0.05), 0 12px 24px -6px rgb(15 17 21 / 0.12), 0 32px 64px -16px rgb(15 17 21 / 0.2);
 
   /*
-   * Semantic tokens (workbench shell and new code use these; legacy markup keeps the remapped
-   * palettes below until it is migrated file by file).
+   * Motion tokens (DESIGN.md §8). Entering decelerates, leaving accelerates and is ~35% shorter.
+   * Nothing overshoots: this is informational UI.
+   */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.5, 0, 0.75, 0);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --duration-fast: 120ms; /* hover, press, colour */
+  --duration-base: 180ms; /* popovers, menus, tooltips */
+  --duration-slow: 260ms; /* dialogs, page content */
+  --duration-slower: 340ms; /* drawers, panel resize */
+
+  /*
+   * Semantic tokens (shell and new code use these; legacy markup keeps the remapped palettes
+   * below until it is migrated file by file).
    */
   --color-canvas: #ffffff;
-  --color-surface: #f8f9fa;
-  --color-surface-strong: #f0f1f3;
-  --color-ink: #111111;
-  --color-body: #374151;
-  --color-muted: #6b7280;
-  --color-muted-soft: #9ca3af;
-  --color-hairline: #e5e7eb;
-  --color-hairline-soft: #f3f4f6;
-  --color-primary: #111111;
+  --color-surface: #f7f8fa;
+  --color-surface-sunken: #f0f2f5;
+  --color-surface-strong: #e9ecf0;
+  --color-ink: #0f1115;
+  --color-body: #3b4149;
+  --color-muted: #69707a;
+  --color-muted-soft: #9aa1aa;
+  --color-hairline: #e3e6ea;
+  --color-hairline-soft: #eef0f3;
+  --color-hairline-strong: #cfd4da;
+  --color-primary: #1f5fd6;
+  --color-primary-hover: #1a52bb;
+  --color-primary-soft: #edf3fd;
+  --color-primary-ink: #1849a6;
   --color-on-primary: #ffffff;
-  --color-tone-ok: #059669;
-  --color-tone-ok-soft: #ecfdf5;
-  --color-tone-warn: #d97706;
-  --color-tone-warn-soft: #fffbeb;
-  --color-tone-error: #e11d48;
-  --color-tone-error-soft: #fff1f2;
-  --color-tone-info: #0284c7;
-  --color-tone-info-soft: #f0f9ff;
-  --color-tone-muted: #9ca3af;
+  --color-scrim: rgb(15 17 21 / 0.36);
+  --color-tone-ok: #12805c;
+  --color-tone-ok-soft: #ecf8f3;
+  --color-tone-warn: #b86e00;
+  --color-tone-warn-soft: #fdf6e8;
+  --color-tone-error: #d02c3b;
+  --color-tone-error-soft: #fdf0f1;
+  --color-tone-info: #1f5fd6;
+  --color-tone-info-soft: #edf3fd;
+  --color-tone-muted: #a3aab3;
 
   /* Neutral ramp, inverted (light UI). */
-  --color-slate-50: #0a0a0a;
-  --color-slate-100: #111111; /* ink */
-  --color-slate-200: #1f2937;
-  --color-slate-300: #374151; /* body */
-  --color-slate-400: #4b5563;
-  --color-slate-500: #6b7280; /* muted */
-  --color-slate-600: #9ca3af; /* muted-soft */
-  --color-slate-700: #e5e7eb; /* hairline */
-  --color-slate-800: #f0f1f3; /* hover / chip fill / soft divider */
-  --color-slate-900: #f8f9fa; /* surface-soft */
+  --color-slate-50: #08090b;
+  --color-slate-100: #0f1115; /* ink */
+  --color-slate-200: #1d2128;
+  --color-slate-300: #3b4149; /* body */
+  --color-slate-400: #525962;
+  --color-slate-500: #69707a; /* muted */
+  --color-slate-600: #9aa1aa; /* muted-soft */
+  --color-slate-700: #e3e6ea; /* hairline */
+  --color-slate-800: #e9ecf0; /* hover / chip fill / soft divider */
+  --color-slate-900: #f7f8fa; /* surface-soft */
   --color-slate-950: #ffffff; /* canvas */
 
-  /* Primary (monochrome). */
-  --color-indigo-50: #111111;
-  --color-indigo-100: #111111;
-  --color-indigo-200: #111111;
-  --color-indigo-300: #111111;
-  --color-indigo-400: #374151;
-  --color-indigo-500: #242424; /* primary-active / tints */
-  --color-indigo-600: #111111; /* primary */
-  --color-indigo-700: #000000;
-  --color-indigo-800: #e5e7eb;
-  --color-indigo-900: #f3f4f6;
-  --color-indigo-950: #f8f9fa;
+  /* Old brand colour → the blue accent (primary). */
+  --color-indigo-50: #1849a6;
+  --color-indigo-100: #1849a6;
+  --color-indigo-200: #1849a6;
+  --color-indigo-300: #1849a6;
+  --color-indigo-400: #1f5fd6;
+  --color-indigo-500: #1a52bb; /* primary-active / tints */
+  --color-indigo-600: #1f5fd6; /* primary */
+  --color-indigo-700: #1849a6;
+  --color-indigo-800: #d6e3fa;
+  --color-indigo-900: #edf3fd;
+  --color-indigo-950: #f5f8fe;
 
   --color-emerald-100: #064e3b;
   --color-emerald-200: #065f46;
-  --color-emerald-300: #047857;
-  --color-emerald-400: #059669;
-  --color-emerald-950: #ecfdf5;
+  --color-emerald-300: #0f6b4d;
+  --color-emerald-400: #12805c;
+  --color-emerald-950: #ecf8f3;
 
   --color-amber-100: #78350f;
   --color-amber-200: #92400e;
-  --color-amber-300: #b45309;
-  --color-amber-400: #d97706;
-  --color-amber-950: #fffbeb;
+  --color-amber-300: #9a5c00;
+  --color-amber-400: #b86e00;
+  --color-amber-950: #fdf6e8;
 
   --color-rose-100: #881337;
   --color-rose-200: #9f1239;
-  --color-rose-300: #be123c;
-  --color-rose-400: #e11d48;
-  --color-rose-950: #fff1f2;
+  --color-rose-300: #b42432;
+  --color-rose-400: #d02c3b;
+  --color-rose-950: #fdf0f1;
 
   --color-sky-100: #0c4a6e;
   --color-sky-200: #075985;
   --color-sky-300: #0369a1;
-  --color-sky-400: #0284c7;
+  --color-sky-400: #1f5fd6;
 
   --color-cyan-100: #164e63;
   --color-cyan-200: #155e75;
@@ -151,31 +173,32 @@
   body {
     font-family: var(--font-sans);
     font-size: 14px;
-    color: #111111;
-    background: #ffffff;
+    color: var(--color-ink);
+    background: var(--color-canvas);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    font-feature-settings: "cv11", "ss01";
+    font-feature-settings: "cv11", "ss01", "tnum" 0;
+    text-rendering: optimizeLegibility;
   }
 
   h1,
   h2 {
-    font-family: var(--font-display);
     font-weight: 600;
-    letter-spacing: -0.02em;
-    color: #111111;
+    letter-spacing: -0.015em;
+    color: var(--color-ink);
   }
 
   h3,
   h4 {
     font-weight: 600;
-    color: #111111;
+    color: var(--color-ink);
   }
 
   code,
   pre,
   .font-mono {
     font-family: var(--font-mono);
+    font-feature-settings: "calt" 0;
   }
 
   button {
@@ -186,9 +209,19 @@
     cursor: not-allowed;
   }
 
+  /* Every control eases its colours; nothing changes state in 0ms. */
+  button,
+  a,
+  [role="button"],
+  summary {
+    transition-property: color, background-color, border-color, box-shadow, opacity, transform;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-standard);
+  }
+
   /* Keyboard users always see where they are; mouse clicks stay clean. */
   :focus-visible {
-    outline: 2px solid #111111;
+    outline: 2px solid var(--color-primary);
     outline-offset: 2px;
   }
   input:focus-visible,
@@ -198,7 +231,12 @@
   }
 
   ::selection {
-    background: rgb(17 17 17 / 0.12);
+    background: rgb(31 95 214 / 0.18);
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: var(--color-primary);
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -206,98 +244,390 @@
     *::before,
     *::after {
       animation-duration: 0.01ms !important;
+      animation-delay: 0ms !important;
       transition-duration: 0.01ms !important;
+      transition-delay: 0ms !important;
     }
   }
 }
 
+/* ---------------------------------------------------------------- motion */
+
+@keyframes ui-fade-in {
+  from { opacity: 0; }
+}
+@keyframes ui-fade-out {
+  to { opacity: 0; }
+}
+/* Dialog: rises 8px and settles from 98.5% — enough to read as "arriving", not bouncing. */
+@keyframes ui-dialog-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+}
+@keyframes ui-dialog-out {
+  to { opacity: 0; transform: translateY(4px) scale(0.99); }
+}
+/* Drawer: slides the full width from the right edge. */
+@keyframes ui-drawer-in {
+  from { transform: translateX(100%); }
+}
+@keyframes ui-drawer-out {
+  to { transform: translateX(100%); }
+}
+/* Popover / menu: grows from its anchor (set transform-origin on the element). */
+@keyframes ui-pop-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.97); }
+}
+@keyframes ui-pop-out {
+  to { opacity: 0; transform: translateY(-2px) scale(0.98); }
+}
+@keyframes ui-toast-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+}
+@keyframes ui-toast-out {
+  to { opacity: 0; transform: translateX(16px); }
+}
+/* Page / panel content entering after navigation. */
+@keyframes ui-enter {
+  from { opacity: 0; transform: translateY(6px); }
+}
+@keyframes ui-enter-x {
+  from { opacity: 0; transform: translateX(-6px); }
+}
+@keyframes ui-shimmer {
+  from { background-position: 150% 0; }
+  to { background-position: -50% 0; }
+}
+@keyframes ui-pulse-ring {
+  0% { box-shadow: 0 0 0 0 currentColor; opacity: 0.55; }
+  70%, 100% { box-shadow: 0 0 0 5px currentColor; opacity: 0; }
+}
+
 @layer components {
-  /* 36px form controls so input / select / button align on the same row. */
+  /* ---- overlays (presence: data-state="open" | "closed", see shell/motion.ts) ---- */
+  .ui-overlay {
+    background-color: var(--color-scrim) !important;
+    backdrop-filter: none !important;
+    animation: ui-fade-in var(--duration-base) var(--ease-out) both;
+  }
+  .ui-overlay[data-state="closed"] {
+    animation: ui-fade-out var(--duration-fast) var(--ease-in) both;
+    pointer-events: none;
+  }
+  /* Dialog panel = the overlay's first element child. */
+  .ui-overlay:not(.ui-overlay-drawer) > :first-child {
+    animation: ui-dialog-in var(--duration-slow) var(--ease-out) both;
+  }
+  .ui-overlay:not(.ui-overlay-drawer)[data-state="closed"] > :first-child {
+    animation: ui-dialog-out var(--duration-fast) var(--ease-in) both;
+  }
+  .ui-overlay-drawer > :last-child {
+    animation: ui-drawer-in var(--duration-slower) var(--ease-out) both;
+  }
+  .ui-overlay-drawer[data-state="closed"] > :last-child {
+    animation: ui-drawer-out var(--duration-base) var(--ease-in) both;
+  }
+  /* Legacy dialogs used the remapped slate-900 (light grey); dialogs sit on white. */
+  .ui-overlay > .bg-slate-900,
+  .ui-overlay > div > .bg-slate-900:only-child {
+    background-color: var(--color-canvas);
+    border-color: var(--color-hairline);
+  }
+
+  .ui-pop {
+    transform-origin: top right;
+    animation: ui-pop-in var(--duration-base) var(--ease-out) both;
+  }
+  .ui-pop[data-state="closed"] {
+    animation: ui-pop-out var(--duration-fast) var(--ease-in) both;
+    pointer-events: none;
+  }
+
+  .ui-enter {
+    animation: ui-enter var(--duration-slow) var(--ease-out) both;
+  }
+  .ui-enter-x {
+    animation: ui-enter-x var(--duration-base) var(--ease-out) both;
+  }
+  /* Staggered list entrance: set --i on each child (capped by the caller). */
+  .ui-stagger > * {
+    animation: ui-enter var(--duration-slow) var(--ease-out) both;
+    animation-delay: calc(var(--i, 0) * 35ms);
+  }
+
+  .ui-skeleton {
+    border-radius: 4px;
+    background: linear-gradient(90deg, var(--color-surface-sunken) 0%, var(--color-surface-strong) 50%, var(--color-surface-sunken) 100%);
+    background-size: 200% 100%;
+    animation: ui-shimmer 1.4s linear infinite;
+  }
+
+  /* Live status dot with a soft expanding ring (running / connected). */
+  .ui-live-dot {
+    position: relative;
+  }
+  .ui-live-dot::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 9999px;
+    color: inherit;
+    animation: ui-pulse-ring 2s var(--ease-out) infinite;
+  }
+
+  /* Tooltip from data-tip, shown after a short hover delay (keyboard focus shows it at once). */
+  .ui-tip {
+    position: relative;
+  }
+  .ui-tip::after {
+    content: attr(data-tip);
+    position: absolute;
+    left: calc(100% + 10px);
+    top: 50%;
+    z-index: 90;
+    padding: 4px 8px;
+    border-radius: 4px;
+    background: var(--color-ink);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.4;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transform: translate(-4px, -50%);
+    transition: opacity var(--duration-fast) var(--ease-in), transform var(--duration-fast) var(--ease-in);
+  }
+  .ui-tip:hover::after,
+  .ui-tip:focus-visible::after {
+    opacity: 1;
+    transform: translate(0, -50%);
+    transition: opacity var(--duration-base) var(--ease-out) 350ms, transform var(--duration-base) var(--ease-out) 350ms;
+  }
+  .ui-tip:focus-visible::after {
+    transition-delay: 0ms;
+  }
+
+  /* ---- buttons ---- */
+  .ui-btn {
+    display: inline-flex;
+    height: 2rem; /* 32px */
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    white-space: nowrap;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-hairline);
+    background: var(--color-canvas);
+    padding: 0 0.75rem;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--color-body);
+    box-shadow: var(--shadow-xs);
+  }
+  .ui-btn:hover:not(:disabled) {
+    border-color: var(--color-hairline-strong);
+    background: var(--color-surface);
+    color: var(--color-ink);
+  }
+  .ui-btn:active:not(:disabled) {
+    background: var(--color-surface-strong);
+  }
+  .ui-btn:disabled {
+    opacity: 0.55;
+  }
+  .ui-btn-primary {
+    border-color: transparent;
+    background: var(--color-primary);
+    color: var(--color-on-primary);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12), 0 1px 2px rgb(15 17 21 / 0.12);
+  }
+  .ui-btn-primary:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--color-primary-hover);
+    color: var(--color-on-primary);
+  }
+  .ui-btn-primary:active:not(:disabled) {
+    background: var(--color-primary-ink);
+  }
+  .ui-btn-danger {
+    border-color: transparent;
+    background: var(--color-tone-error);
+    color: #fff;
+  }
+  .ui-btn-danger:hover:not(:disabled) {
+    border-color: transparent;
+    background: #b82533;
+    color: #fff;
+  }
+  .ui-btn-ghost {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+  }
+  .ui-btn-ghost:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--color-surface-strong);
+  }
+  .ui-btn-lg {
+    height: 2.25rem;
+    padding: 0 0.875rem;
+  }
+  .ui-icon-btn {
+    display: inline-flex;
+    height: 2rem;
+    width: 2rem;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-md);
+    color: var(--color-muted);
+  }
+  .ui-icon-btn:hover:not(:disabled) {
+    background: var(--color-surface-strong);
+    color: var(--color-ink);
+  }
+  .ui-icon-btn[aria-expanded="true"] {
+    background: var(--color-surface-strong);
+    color: var(--color-ink);
+  }
+
+  .ui-kbd {
+    display: inline-flex;
+    min-width: 1.25rem;
+    height: 1.25rem;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--color-hairline);
+    border-bottom-width: 2px;
+    background: var(--color-canvas);
+    padding: 0 0.3rem;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--color-muted);
+  }
+
+  /* ---- form controls: 36px so input / select / button align on the same row ---- */
   .ui-input,
   .ui-select {
-    height: 2.25rem; /* 36px */
+    height: 2.25rem;
     width: 100%;
-    border-radius: 0.5rem;
-    border: 1px solid #e5e7eb;
-    background-color: #ffffff;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-hairline);
+    background-color: var(--color-canvas);
     padding-left: 0.75rem;
     padding-right: 0.75rem;
     font-size: 0.875rem;
     line-height: 1.25rem;
-    color: #111111;
-    transition: border-color 150ms ease, box-shadow 150ms ease;
+    color: var(--color-ink);
+    box-shadow: var(--shadow-xs);
+    transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard);
   }
 
   .ui-input:hover,
   .ui-select:hover,
   .ui-textarea:hover {
-    border-color: #d1d5db;
+    border-color: var(--color-hairline-strong);
   }
 
   .ui-input::placeholder,
   .ui-textarea::placeholder {
-    color: #9ca3af;
+    color: var(--color-muted-soft);
   }
 
   .ui-input:focus,
   .ui-select:focus,
   .ui-textarea:focus {
     outline: none;
-    border-color: #111111;
-    box-shadow: 0 0 0 3px rgb(17 17 17 / 0.08);
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 3px rgb(31 95 214 / 0.14);
   }
 
   .ui-input:disabled,
   .ui-select:disabled,
   .ui-textarea:disabled {
-    background-color: #f8f9fa;
-    color: #6b7280;
+    background-color: var(--color-surface);
+    color: var(--color-muted);
   }
 
   .ui-select {
     appearance: none;
     padding-right: 2rem;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2369707a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 0.625rem center;
     background-size: 0.875rem;
   }
 
   .ui-select option {
-    background-color: #ffffff;
-    color: #111111;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
   }
 
   .ui-input-sm,
   .ui-select-sm {
-    height: 2rem; /* 32px */
+    height: 2rem;
     padding-left: 0.625rem;
     padding-right: 0.625rem;
     font-size: 0.8125rem;
   }
 
+  .ui-input-sm {
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-hairline);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard);
+  }
+  .ui-input-sm:focus,
+  .ui-select-sm:focus {
+    outline: none;
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 3px rgb(31 95 214 / 0.14);
+  }
+  .ui-input-sm::placeholder {
+    color: var(--color-muted-soft);
+  }
+
   .ui-select-sm {
+    appearance: none;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-hairline);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
     padding-right: 1.75rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2369707a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
     background-position: right 0.5rem center;
+    background-size: 0.875rem;
   }
 
   .ui-textarea {
     width: 100%;
-    border-radius: 0.5rem;
-    border: 1px solid #e5e7eb;
-    background-color: #ffffff;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-hairline);
+    background-color: var(--color-canvas);
     padding: 0.5rem 0.75rem;
     font-size: 0.875rem;
     line-height: 1.5;
-    color: #111111;
-    transition: border-color 150ms ease, box-shadow 150ms ease;
+    color: var(--color-ink);
+    transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard);
   }
 
-  /* Flat content card: white surface, hairline border, no shadow. */
+  /* Flat content card: white surface, hairline border, a hint of depth. */
   .ui-card {
-    border-radius: 0.75rem;
-    border: 1px solid #e5e7eb;
-    background-color: #ffffff;
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--color-hairline);
+    background-color: var(--color-canvas);
+    box-shadow: var(--shadow-xs);
+  }
+
+  /* Clickable card: the border darkens and it lifts by a shadow (no translate). */
+  .ui-card-link {
+    transition: border-color var(--duration-base) var(--ease-standard), box-shadow var(--duration-base) var(--ease-standard);
+  }
+  .ui-card-link:hover {
+    border-color: var(--color-hairline-strong);
+    box-shadow: var(--shadow-md);
   }
 
   .ui-label {
@@ -306,34 +636,57 @@
     font-size: 0.8125rem;
     font-weight: 500;
     line-height: 1.4;
-    color: #374151;
+    color: var(--color-body);
+  }
+
+  /* Section eyebrow: small caps-like label above groups. */
+  .ui-eyebrow {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--color-muted-soft);
   }
 
   /* Log / code output panes. */
   .ui-code {
-    background-color: #f8f9fa;
-    color: #1f2937;
+    background-color: var(--color-surface);
+    color: var(--color-slate-200);
   }
 }
 
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgb(17 17 17 / 0.14);
+  background: rgb(15 17 21 / 0.12);
   border-radius: 9999px;
-  border: 2px solid transparent;
+  border: 3px solid transparent;
   background-clip: padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgb(17 17 17 / 0.28);
-  border: 2px solid transparent;
+  background: rgb(15 17 21 / 0.26);
+  border: 3px solid transparent;
   background-clip: padding-box;
 }
 ::-webkit-scrollbar-corner {
   background: transparent;
+}
+
+.ui-toast {
+  animation: ui-toast-in var(--duration-slow) var(--ease-out) both;
+}
+.ui-toast[data-state="closed"] {
+  animation: ui-toast-out 160ms var(--ease-in) both;
+}
+
+@keyframes ui-badge-pop {
+  from { transform: scale(0.6); opacity: 0; }
+}
+.ui-badge-pop {
+  animation: ui-badge-pop var(--duration-base) var(--ease-out) both;
 }

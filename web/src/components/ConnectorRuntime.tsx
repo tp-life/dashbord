@@ -147,7 +147,7 @@ export function attachChangeConfirm(opts: {
     options: running.map((s) => ({
       id: s.ref,
       label: `同时停止 ${s.ref}`,
-      hint: info?.stop_risk ? `⚠ ${info.stop_risk}` : undefined,
+      hint: info?.stop_risk ? `注意：${info.stop_risk}` : undefined,
       danger: true,
       defaultChecked: false,
     })),

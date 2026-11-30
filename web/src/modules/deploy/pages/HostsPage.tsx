@@ -347,27 +347,27 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                           </button>
                           <button
                             onClick={() => onOpenInit(h)}
-                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 text-[12px] font-medium text-amber-300 hover:bg-amber-500/20"
+                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-[12px] font-medium border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
                           >
                             <Wrench className="h-3 w-3" /> 新机初始化
                           </button>
                           <button
                             onClick={() => onOpenHeadscale(h)}
                             title="一键安装 / 重新配置 Headscale"
-                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 text-[12px] font-medium text-sky-300 hover:bg-sky-500/20"
+                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-[12px] font-medium border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
                           >
                             <Network className="h-3 w-3" /> Headscale
                           </button>
                           <button
                             onClick={() => onOpenProxyNode(h)}
                             title="一键自建 VLESS-Reality 代理节点"
-                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 text-[12px] font-medium text-cyan-300 hover:bg-cyan-500/20"
+                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-[12px] font-medium border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
                           >
                             <Globe2 className="h-3 w-3" /> 自建节点
                           </button>
                           <button
                             onClick={() => onOpenTerminal(h)}
-                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-[12px] font-medium text-emerald-300 hover:bg-emerald-500/20"
+                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-[12px] font-medium border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
                           >
                             <Terminal className="h-3 w-3" /> 终端
                           </button>
@@ -398,7 +398,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
 
       {/* Host Form Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
+        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
           <form onSubmit={save} className="w-full max-w-xl overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
               <span className="font-semibold text-slate-100">{editing ? '编辑机器配置' : '添加目标机器'}</span>

@@ -436,7 +436,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                   <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       onClick={() => onOpenEnv(p)}
-                      className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
+                      className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
                     >
                       <KeyRound className="h-3.5 w-3.5" /> 环境变量
                       {(p.default_env_vars?.length || 0) > 0 && (
@@ -484,7 +484,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                             <button
                               disabled={buildingProjId === p.id}
                               onClick={() => buildArchiveOnly(p, 'any', true)}
-                              className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                              className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium disabled:opacity-50 border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
                               title="不运行构建命令，直接把本机目录按映射规则收集入库"
                             >
                               跳过构建直接收集目录
@@ -588,7 +588,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
 
       {/* Create/Edit Service Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
+        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
           <form onSubmit={save} className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
             <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
               <span className="font-semibold text-slate-100">{editing ? '编辑服务模板' : '新建服务模板'}</span>
@@ -668,7 +668,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                         type="button"
                         disabled={!form.local_dir}
                         onClick={() => form.local_dir && autoDetectLocalDir(form.local_dir)}
-                        className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40"
+                        className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-3 disabled:opacity-40 border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
                         title="扫描该目录自动填充构建命令、映射清单与启动命令"
                       >
                         <Sparkles className="h-3.5 w-3.5" /> 智能填充

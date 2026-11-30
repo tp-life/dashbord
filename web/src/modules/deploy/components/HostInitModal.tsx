@@ -70,7 +70,7 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
+    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-2.5">

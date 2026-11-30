@@ -121,7 +121,7 @@ export function TerminalModal({ host, onClose }: Props) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
+    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="flex h-[85vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-slate-950 shadow-2xl">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -157,7 +157,7 @@ export function TerminalModal({ host, onClose }: Props) {
               <button
                 disabled={status !== 'connected'}
                 onClick={elevateRoot}
-                className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 text-xs font-medium text-amber-300 transition hover:bg-amber-500/25 disabled:opacity-40"
+                className="inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition disabled:opacity-40 border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
                 title="无回显注入已加密保存的 sudo 密码并切换为 root 交互终端"
               >
                 <ShieldAlert className="h-3.5 w-3.5" />

@@ -6,6 +6,7 @@ import { useShell } from '../shell/context'
 import { HOME_MODULE, useSwitcherModules } from '../shell/Layout'
 import { openLink, useLive, useLiveEvent, type ActivityItem } from '../shell/live'
 import { ActivityRow, useModuleLabel } from './shared'
+import { usePresence } from '../shell/motion'
 
 const PAGE = 30
 const ALL_READ = Number.MAX_SAFE_INTEGER
@@ -35,6 +36,7 @@ export function NotificationCenter() {
   const reqId = useRef(0)
   const close = useCallback(() => setCenterOpen(false), [setCenterOpen])
   useEscape(centerOpen, close)
+  const presence = usePresence(centerOpen, 180)
 
   const load = useCallback(
     async (before = 0) => {
@@ -94,30 +96,30 @@ export function NotificationCenter() {
       },
     })
 
-  if (!centerOpen) return null
-  const chip = (active: boolean) =>
-    `rounded-full border px-2.5 py-1 text-[12px] transition ${active ? 'border-ink bg-ink text-canvas' : 'border-hairline text-body hover:border-muted-soft'}`
+  if (!presence.mounted) return null
+  const seg = (active: boolean) =>
+    `h-6 rounded-[5px] px-2.5 text-[12px] font-medium ${active ? 'bg-canvas text-ink shadow-sm' : 'text-muted hover:text-ink'}`
 
   return (
-    <div className="fixed inset-0 z-[60] flex justify-end">
-      <div className="absolute inset-0 bg-black/20" onClick={close} />
+    <div data-state={presence.state} className="ui-overlay ui-overlay-drawer fixed inset-0 z-[60] flex justify-end">
+      <div className="absolute inset-0" onClick={close} />
       <aside role="dialog" aria-label="通知中心" className="relative flex h-full w-full max-w-[440px] flex-col border-l border-hairline bg-canvas shadow-2xl">
-        <div className="flex h-14 shrink-0 items-center justify-between border-b border-hairline px-5">
-          <span className="text-[15px] font-semibold text-ink">通知中心</span>
-          <div className="flex items-center gap-1">
-            <button type="button" onClick={() => markRead({ upto: ALL_READ })} title="全部标为已读" className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12px] text-body hover:bg-surface-strong">
+        <div className="flex h-12 shrink-0 items-center justify-between border-b border-hairline pl-5 pr-3">
+          <span className="text-[14px] font-semibold text-ink">通知中心</span>
+          <div className="flex items-center gap-0.5">
+            <button type="button" onClick={() => markRead({ upto: ALL_READ })} title="全部标为已读" className="ui-btn ui-btn-ghost h-8 px-2 text-[12px]">
               <CheckCheck className="h-4 w-4" /> 全部已读
             </button>
-            <button type="button" onClick={clearAll} title="清空全部通知" className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-surface-strong hover:text-tone-error">
+            <button type="button" onClick={clearAll} title="清空全部通知" aria-label="清空全部通知" className="ui-icon-btn hover:!text-tone-error">
               <Trash2 className="h-4 w-4" />
             </button>
-            <button type="button" onClick={close} title="关闭 (Esc)" className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-surface-strong hover:text-ink">
+            <button type="button" onClick={close} title="关闭 (Esc)" aria-label="关闭" className="ui-icon-btn">
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline px-5 py-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline px-5 py-2.5">
           <select value={module} onChange={(e) => setModuleFilter(e.target.value)} className="ui-select-sm w-auto" aria-label="按模块筛选">
             <option value="">全部模块</option>
             {[HOME_MODULE, ...modules].filter((m) => m.id !== 'home').map((m) => (
@@ -126,15 +128,17 @@ export function NotificationCenter() {
               </option>
             ))}
           </select>
-          <button type="button" className={chip(severity === '')} onClick={() => setSeverity('')}>
-            全部
-          </button>
-          <button type="button" className={chip(severity === 'error')} onClick={() => setSeverity('error')}>
-            错误
-          </button>
-          <button type="button" className={chip(severity === 'warn')} onClick={() => setSeverity('warn')}>
-            警告
-          </button>
+          <div role="group" aria-label="按级别筛选" className="flex rounded-md bg-surface-sunken p-0.5">
+            <button type="button" aria-pressed={severity === ''} className={seg(severity === '')} onClick={() => setSeverity('')}>
+              全部
+            </button>
+            <button type="button" aria-pressed={severity === 'error'} className={seg(severity === 'error')} onClick={() => setSeverity('error')}>
+              错误
+            </button>
+            <button type="button" aria-pressed={severity === 'warn'} className={seg(severity === 'warn')} onClick={() => setSeverity('warn')}>
+              警告
+            </button>
+          </div>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
@@ -159,12 +163,12 @@ export function NotificationCenter() {
             </div>
           )}
           {!loading && next > 0 && (
-            <button type="button" onClick={() => load(next)} className="mx-auto my-2 block rounded-lg px-3 py-1.5 text-[12px] text-body hover:bg-surface-strong">
+            <button type="button" onClick={() => load(next)} className="ui-btn ui-btn-ghost mx-auto my-2 flex h-7 text-[12px]">
               加载更早的通知
             </button>
           )}
         </div>
-        <div className="shrink-0 border-t border-hairline px-5 py-2 text-[11px] text-muted-soft">通知保存在本机数据库中，保留 30 天（最多 5000 条）</div>
+        <div className="shrink-0 border-t border-hairline bg-surface px-5 py-2 text-[11px] text-muted">通知保存在本机数据库中，保留 30 天（最多 5000 条）</div>
       </aside>
     </div>
   )

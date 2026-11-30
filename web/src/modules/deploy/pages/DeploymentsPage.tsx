@@ -412,7 +412,7 @@ export function DeploymentsPage({
             </button>
             <button
               onClick={() => onOpenEnv(d, proj)}
-              className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
+              className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
               title="查看并编辑环境变量，支持一键保存并同步重启"
             >
               <KeyRound className="h-3.5 w-3.5" /> 环境变量
@@ -424,7 +424,7 @@ export function DeploymentsPage({
             </button>
             <button
               onClick={() => onOpenCaddy(d)}
-              className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 text-xs font-medium text-cyan-300 hover:bg-cyan-500/20"
+              className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
             >
               <Globe className="h-3.5 w-3.5" /> Caddy
             </button>
@@ -664,7 +664,7 @@ export function DeploymentsPage({
 
       {/* Deployment Config Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
+        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
           <form onSubmit={save} className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
             <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
               <span className="font-semibold text-slate-100">
@@ -1051,7 +1051,7 @@ export function DeploymentsPage({
 
       {/* Release Audit History Modal */}
       {historyDep && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
+        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="flex max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
             <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
               <span className="font-semibold text-slate-100">

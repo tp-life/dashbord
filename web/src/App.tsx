@@ -1,5 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, CheckCircle2, Loader2, Lock, X } from 'lucide-react'
+import { AppShell } from './shell/Layout'
+import { usePresence } from './shell/motion'
 import { api } from './api'
 import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
 import { PanelSettingsModal } from './components/PanelSettingsModal'
@@ -20,7 +22,11 @@ interface ToastItem {
   id: number
   msg: string
   isError?: boolean
+  leaving?: boolean
 }
+
+const TOAST_MS = 4500
+const TOAST_EXIT_MS = 160
 
 function initialModule(): ModuleId {
   const h = readHash()
@@ -144,15 +150,23 @@ export default function App() {
   // Toasts & confirm
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const toastSeqRef = useRef(1)
-  const notify = useCallback((msg: string, isError = false) => {
-    const id = toastSeqRef.current++
-    setToasts((prev) => [...prev.slice(-3), { id, msg, isError }])
-    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 4500)
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.map((t) => (t.id === id ? { ...t, leaving: true } : t)))
+    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), TOAST_EXIT_MS)
   }, [])
+  const notify = useCallback(
+    (msg: string, isError = false) => {
+      const id = toastSeqRef.current++
+      setToasts((prev) => [...prev.filter((t) => !t.leaving).slice(-3), { id, msg, isError }])
+      setTimeout(() => dismissToast(id), isError ? TOAST_MS + 2000 : TOAST_MS)
+    },
+    [dismissToast],
+  )
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
 
   // ⌘K palette registry
   const [cmdOpen, setCmdOpen] = useState(false)
+  const cmdPresence = usePresence(cmdOpen, 140)
   const [commandMap, setCommandMap] = useState<Partial<Record<ModuleId, CommandItem[]>>>({})
   const [searchMap, setSearchMap] = useState<Partial<Record<ModuleId, CommandSearch>>>({})
   const registerCommands = useCallback((m: ModuleId, items: CommandItem[]) => {
@@ -222,7 +236,7 @@ export default function App() {
 
   if (!authChecked) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-slate-950 text-slate-500">
+      <div className="flex h-screen w-screen items-center justify-center bg-canvas text-muted">
         <Loader2 className="h-5 w-5 animate-spin" />
       </div>
     )
@@ -231,36 +245,37 @@ export default function App() {
   // Lock screen when authentication is required and the session is unauthenticated
   if (authStatus?.auth_required && !authStatus.authenticated) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-slate-950 p-4 text-slate-100">
-        <form onSubmit={handleLogin} className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 shadow-md">
-              <Lock className="h-5 w-5 text-white" />
-            </div>
+      <div className="flex h-screen w-screen items-center justify-center bg-surface-sunken p-4">
+        <form onSubmit={handleLogin} className="ui-enter w-full max-w-[360px] rounded-xl border border-hairline bg-canvas p-7 shadow-xl">
+          <div className="mb-6 flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-md bg-ink font-mono text-[13px] font-bold text-white">D</div>
             <div>
-              <div className="text-base font-semibold text-slate-100">解锁 Dashbord 运维面板</div>
-              <div className="text-xs text-slate-400">请输入面板访问口令以继续操作</div>
+              <div className="text-[15px] font-semibold text-ink">Dashbord 已锁定</div>
+              <div className="text-[12px] text-muted">输入面板访问口令以继续</div>
             </div>
           </div>
-          <div>
+          <label className="ui-label" htmlFor="login-pwd">
+            访问口令
+          </label>
+          <div className="relative">
+            <Lock className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft" />
             <input
+              id="login-pwd"
               autoFocus
               required
               type="password"
               value={loginPwd}
               onChange={(e) => setLoginPwd(e.target.value)}
-              placeholder="访问口令..."
-              className="ui-input"
+              aria-invalid={Boolean(loginErr)}
+              className="ui-input pl-8"
             />
-            {loginErr && <div className="mt-1.5 text-xs text-rose-400">{loginErr}</div>}
           </div>
-          <button
-            type="submit"
-            disabled={loggingIn || !loginPwd.trim()}
-            className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-          >
+          <div className="mt-1.5 min-h-[18px] text-[12px] text-tone-error" role="alert">
+            {loginErr}
+          </div>
+          <button type="submit" disabled={loggingIn || !loginPwd.trim()} className="ui-btn ui-btn-primary ui-btn-lg mt-3 w-full">
             {loggingIn && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            验证并进入面板
+            解锁
           </button>
         </form>
       </div>
@@ -273,6 +288,7 @@ export default function App() {
         <ManifestSync onChange={refreshModules} />
         <ErrorToasts />
         <NotificationCenter />
+        <AppShell>
         <HomeModule active={module === 'home'} />
         {/* Builtin modules stay mounted so state survives switching and ⌘K can search across them. */}
         <DeployModule active={module === 'deploy'} />
@@ -282,41 +298,28 @@ export default function App() {
           .map((c) => {
             const Comp = CONNECTOR_MODULES[c.id].component
             return (
-              <Suspense
-                key={c.id}
-                fallback={
-                  module === c.id ? (
-                    <div className="flex h-screen w-screen items-center justify-center bg-slate-950 text-slate-500">
-                      <Loader2 className="h-5 w-5 animate-spin" />
-                    </div>
-                  ) : null
-                }
-              >
+              <Suspense key={c.id} fallback={null}>
                 <Comp active={module === c.id} />
               </Suspense>
             )
           })}
+        </AppShell>
 
         {toasts.length > 0 && (
-          <div className="fixed bottom-5 right-5 z-[80] flex max-w-md flex-col gap-2">
+          <div className="pointer-events-none fixed bottom-5 right-5 z-[80] flex w-[380px] max-w-[calc(100vw-2.5rem)] flex-col items-end gap-2" role="status" aria-live="polite">
             {toasts.map((t) => (
               <div
                 key={t.id}
-                className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-xs font-medium shadow-2xl backdrop-blur-md ${
-                  t.isError ? 'border-rose-500/40 bg-rose-950/95 text-rose-200' : 'border-emerald-500/40 bg-slate-900/95 text-emerald-200'
-                }`}
+                data-state={t.leaving ? 'closed' : 'open'}
+                className="ui-toast pointer-events-auto flex w-full items-start gap-2.5 rounded-lg border border-hairline bg-canvas py-3 pl-3.5 pr-2.5 text-[13px] text-ink shadow-xl"
               >
                 {t.isError ? (
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <AlertCircle className="mt-px h-4 w-4 shrink-0 text-tone-error" />
                 ) : (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                  <CheckCircle2 className="mt-px h-4 w-4 shrink-0 text-tone-ok" />
                 )}
-                <span className="flex-1 leading-relaxed">{t.msg}</span>
-                <button
-                  type="button"
-                  onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
-                  className="shrink-0 rounded p-0.5 opacity-60 hover:opacity-100"
-                >
+                <span className="min-w-0 flex-1 break-words leading-[1.45]">{t.msg}</span>
+                <button type="button" onClick={() => dismissToast(t.id)} aria-label="关闭提示" className="-my-0.5 shrink-0 rounded p-0.5 text-muted-soft hover:bg-surface-strong hover:text-ink">
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
@@ -324,7 +327,7 @@ export default function App() {
           </div>
         )}
 
-        {cmdOpen && (
+        {cmdPresence.mounted && (
           <Suspense fallback={null}>
             <CommandPalette
               open={cmdOpen}

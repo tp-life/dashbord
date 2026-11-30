@@ -155,12 +155,10 @@ export function TailscaleModule({ active }: { active: boolean }) {
                   })
                 : run('up', '/up')
             }
-            className={`flex h-9 w-full items-center justify-center gap-2 rounded-lg text-xs font-semibold shadow-sm disabled:opacity-60 ${
-              running ? 'border border-hairline bg-canvas text-ink hover:bg-surface-strong' : 'bg-primary text-on-primary hover:opacity-90'
-            }`}
+            className={`ui-btn w-full ${running ? '' : 'ui-btn-primary'}`}
           >
-            {busy === 'up' || busy === 'down' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />}
-            {running ? '断开' : '连接'}
+            {busy === 'up' || busy === 'down' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Power className="h-3.5 w-3.5" />}
+            {running ? '断开 Tailscale' : '连接 Tailscale'}
           </button>
         )
       }

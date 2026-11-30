@@ -398,7 +398,7 @@ export function OverviewPage({
                             <button
                               disabled={busyDepId === d.id}
                               onClick={() => controlDep(d, 'start')}
-                              className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 text-[12px] font-medium text-emerald-300 hover:bg-emerald-500/25"
+                              className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[12px] font-medium border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
                             >
                               <Play className="h-3 w-3" /> 拉起
                             </button>

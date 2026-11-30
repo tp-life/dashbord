@@ -41,7 +41,7 @@ export function LocalServiceDrawer({ service, initialTab, actions, onClose, cove
   const running = s.status.state === 'running' || s.status.state === 'starting'
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/60 backdrop-blur-xs" onClick={onClose}>
+    <div className="ui-overlay ui-overlay-drawer fixed inset-0 z-50 flex justify-end" onClick={onClose}>
       <div onClick={(e) => e.stopPropagation()} className="flex h-full w-full max-w-4xl flex-col border-l border-slate-800 bg-slate-950 shadow-2xl">
         <div className="border-b border-slate-800 bg-slate-900 px-5 pt-3.5">
           <div className="flex items-start justify-between gap-3">

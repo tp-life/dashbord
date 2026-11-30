@@ -303,10 +303,10 @@ export function DeployModule({ active }: { active: boolean }) {
           <button
             onClick={() => setQuickDeployOpen(true)}
             title="一键快速部署新服务"
-            className="flex h-9 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-indigo-600 px-2.5 text-xs font-semibold text-white shadow-md transition hover:bg-indigo-500"
+            className="ui-btn ui-btn-primary w-full"
           >
             <Zap className="h-3.5 w-3.5 shrink-0" />
-            {!shell.sidebarCollapsed && <span>一键快速部署新服务</span>}
+            <span>一键快速部署新服务</span>
           </button>
         }
         nav={<SidebarNav items={navItems} active={tab} onSelect={setTab} />}
@@ -315,7 +315,7 @@ export function DeployModule({ active }: { active: boolean }) {
             label="无 Agent · 直连 / 跳板隧道"
             extra={
               shell.authStatus?.auto_inspect_minutes ? (
-                <span className="shrink-0 rounded bg-cyan-500/15 px-1 font-mono text-[10px] text-cyan-300">
+                <span className="shrink-0 rounded-sm bg-surface-sunken px-1.5 font-mono text-[11px] text-muted">
                   {shell.authStatus.auto_inspect_minutes}m巡检
                 </span>
               ) : null

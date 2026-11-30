@@ -283,7 +283,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
   if (!open) return null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
+    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
       <form
         onSubmit={handleSubmit}
         className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-indigo-500/40 bg-slate-900 shadow-2xl"

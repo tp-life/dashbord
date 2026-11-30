@@ -3,14 +3,16 @@ import { Bell, ListChecks, Loader2 } from 'lucide-react'
 import { useEscape } from '../hooks/useEscape'
 import { openTask, useLive } from '../shell/live'
 import { TaskRow, useModuleLabel } from './shared'
+import { usePresence } from '../shell/motion'
 
-const iconBtn = 'relative inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted transition hover:bg-surface-strong hover:text-ink'
+const iconBtn = 'ui-icon-btn relative'
 
 /** Top bar button + popover listing running and recently finished background tasks. */
 export function TaskTray() {
   const { tasks } = useLive()
   const label = useModuleLabel()
   const [open, setOpen] = useState(false)
+  const { mounted, state } = usePresence(open, 120)
   const ref = useRef<HTMLDivElement | null>(null)
   const close = useCallback(() => setOpen(false), [])
   useEscape(open, close)
@@ -35,15 +37,15 @@ export function TaskTray() {
       >
         {running.length ? <Loader2 className="h-4 w-4 animate-spin" /> : <ListChecks className="h-4 w-4" />}
         {running.length > 0 && (
-          <span className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-tone-info px-1 text-center font-mono text-[10px] leading-4 text-white">
+          <span className="absolute right-0.5 top-0.5 min-w-4 rounded-full bg-tone-info px-1 text-center font-mono text-[10px] font-semibold leading-4 text-white ring-2 ring-canvas">
             {running.length}
           </span>
         )}
       </button>
-      {open && (
-        <div className="absolute right-0 top-full z-50 mt-2 w-[380px] overflow-hidden rounded-xl border border-hairline bg-canvas shadow-xl">
-          <div className="flex items-center justify-between border-b border-hairline px-4 py-3">
-            <span className="text-sm font-semibold text-ink">后台任务</span>
+      {mounted && (
+        <div data-state={state} className="ui-pop absolute right-0 top-full z-50 mt-2 w-[380px] overflow-hidden rounded-lg border border-hairline bg-canvas shadow-xl">
+          <div className="flex items-center justify-between border-b border-hairline px-4 py-2.5">
+            <span className="text-[13px] font-semibold text-ink">后台任务</span>
             <span className="text-[12px] text-muted">{running.length ? `${running.length} 个运行中` : '没有运行中的任务'}</span>
           </div>
           <div className="max-h-[60vh] overflow-y-auto p-1.5">
@@ -63,7 +65,7 @@ export function TaskTray() {
               ))
             )}
           </div>
-          <div className="border-t border-hairline px-4 py-2 text-[11px] text-muted-soft">已结束的任务保留 10 分钟，结果同时记录在通知中心</div>
+          <div className="border-t border-hairline bg-surface px-4 py-2 text-[11px] text-muted">已结束的任务保留 10 分钟，结果同时记录在通知中心</div>
         </div>
       )}
     </div>
@@ -74,10 +76,10 @@ export function TaskTray() {
 export function NotificationBell() {
   const { unread, setCenterOpen } = useLive()
   return (
-    <button type="button" onClick={() => setCenterOpen(true)} title={unread ? `${unread} 条未读通知` : '通知中心'} className={iconBtn}>
+    <button type="button" onClick={() => setCenterOpen(true)} title={unread ? `${unread} 条未读通知` : '通知中心'} aria-label="通知中心" className={iconBtn}>
       <Bell className="h-4 w-4" />
       {unread > 0 && (
-        <span className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-tone-error px-1 text-center font-mono text-[10px] leading-4 text-white">
+        <span key={unread} className="ui-badge-pop absolute right-0.5 top-0.5 min-w-4 rounded-full bg-tone-error px-1 text-center font-mono text-[10px] font-semibold leading-4 text-white ring-2 ring-canvas">
           {unread > 99 ? '99+' : unread}
         </span>
       )}

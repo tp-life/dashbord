@@ -179,7 +179,7 @@ export function AddLocalServiceModal({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm"
+      className="ui-overlay fixed inset-0 z-[60] flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div

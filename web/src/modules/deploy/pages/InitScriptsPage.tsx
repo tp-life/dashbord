@@ -452,7 +452,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
                   <button
                     disabled={starting || selectedHostIds.length === 0}
                     onClick={() => runOnSelectedHosts([sc.id])}
-                    className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2.5 text-[12px] font-medium text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40"
+                    className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border px-2.5 text-[12px] font-medium disabled:opacity-40 border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
                     title="直接在上方所选机器后台执行此脚本"
                   >
                     <Play className="h-3 w-3" /> 执行
@@ -484,7 +484,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
       </div>
 
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
+        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
           <form onSubmit={save} className="w-full max-w-2xl overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
               <span className="font-semibold text-slate-100">{editing ? '编辑初始化脚本' : '新增自定义初始化脚本'}</span>

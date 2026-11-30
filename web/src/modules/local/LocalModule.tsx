@@ -214,10 +214,10 @@ export function LocalModule({ active }: { active: boolean }) {
           <button
             onClick={() => setAddState({ prefill: null, edit: null })}
             title="纳管本机服务 / 进程"
-            className="flex h-9 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-indigo-600 px-2.5 text-xs font-semibold text-white shadow-md transition hover:bg-indigo-500"
+            className="ui-btn ui-btn-primary w-full"
           >
             <Plus className="h-3.5 w-3.5 shrink-0" />
-            {!shell.sidebarCollapsed && <span>纳管本机服务</span>}
+            <span>纳管本机服务</span>
           </button>
         }
         nav={<SidebarNav items={navItems} active={tab} onSelect={setTab} />}
