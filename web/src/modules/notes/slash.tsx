@@ -1,7 +1,28 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react'
 import { Extension, type Editor, type Range } from '@tiptap/core'
 import Suggestion from '@tiptap/suggestion'
-import { CheckSquare, Code2, FilePlus2, Heading1, Heading2, Heading3, ImageIcon, Link2, List, ListOrdered, Minus, Pilcrow, Quote, Table2, type LucideIcon } from 'lucide-react'
+import { PluginKey } from '@tiptap/pm/state'
+import { insertCalendar } from './rich'
+import {
+  CalendarClock,
+  CalendarDays,
+  CalendarRange,
+  CheckSquare,
+  Code2,
+  FilePlus2,
+  Heading1,
+  Heading2,
+  Heading3,
+  ImageIcon,
+  Link2,
+  List,
+  ListOrdered,
+  Minus,
+  Pilcrow,
+  Quote,
+  Table2,
+  type LucideIcon,
+} from 'lucide-react'
 
 /*
  * Notion-style "/" menu: typing "/" opens a block picker at the caret; typing filters it
@@ -27,6 +48,8 @@ export function slashItems(extra: {
   newSubPage?: (editor: Editor, range: Range) => void
   insertImage?: (editor: Editor, range: Range) => void
   insertImageLink?: (editor: Editor, range: Range) => void
+  insertDate?: (editor: Editor, range: Range) => void
+  insertEvent?: (editor: Editor, range: Range) => void
 }): SlashItem[] {
   const chain = (e: Editor, r: Range) => e.chain().focus().deleteRange(r)
   const items: SlashItem[] = [
@@ -137,6 +160,50 @@ export function slashItems(extra: {
       keywords: 'image img link url tp lj 图片 链接',
       run: extra.insertImageLink,
     })
+  if (extra.insertDate)
+    items.push({
+      id: 'date',
+      title: '日期',
+      hint: '插入日期标签，也可直接输入 @明天',
+      icon: CalendarDays,
+      keywords: 'date day rq 日期 今天 明天',
+      run: extra.insertDate,
+    })
+  if (extra.insertEvent)
+    items.push({
+      id: 'event',
+      title: '日程',
+      hint: '新建或插入日程，带提醒',
+      icon: CalendarClock,
+      keywords: 'event schedule reminder rc tx 日程 提醒 会议',
+      run: extra.insertEvent,
+    })
+  items.push(
+    {
+      id: 'cal-week',
+      title: '日历 · 本周',
+      hint: '实时显示本周日程',
+      icon: CalendarRange,
+      keywords: 'calendar week rl bz 日历 本周 周视图',
+      run: (e, r) => insertCalendar(e, 'week', r),
+    },
+    {
+      id: 'cal-month',
+      title: '日历 · 本月',
+      hint: '月历格子',
+      icon: CalendarDays,
+      keywords: 'calendar month rl by 日历 本月 月视图 月历',
+      run: (e, r) => insertCalendar(e, 'month', r),
+    },
+    {
+      id: 'cal-upcoming',
+      title: '日历 · 未来 7 天',
+      hint: '只列有安排的日子',
+      icon: CalendarClock,
+      keywords: 'calendar agenda upcoming rl wl 日历 未来 议程',
+      run: (e, r) => insertCalendar(e, 'upcoming', r),
+    },
+  )
   if (extra.newSubPage)
     items.push({
       id: 'page',
@@ -156,7 +223,12 @@ export function filterSlash(items: SlashItem[], query: string): SlashItem[] {
 }
 
 export const SlashCommand = Extension.create<{
-  items: () => SlashItem[]
+  /** Trigger character and plugin key (one extension instance per trigger). */
+  char: string
+  key: string
+  /** Characters allowed before the trigger (null: any). */
+  prefixes: string[] | null
+  items: (query: string) => SlashItem[]
   onState: (s: SlashState | null) => void
   /** Called with keys pressed while the menu is open (a function, not a ref: options are deep-merged copies). */
   onKey: (e: KeyboardEvent) => boolean
@@ -165,18 +237,20 @@ export const SlashCommand = Extension.create<{
   // Above the list / paragraph keymaps so Enter picks a menu item instead of splitting the block.
   priority: 1000,
   addOptions() {
-    return { items: () => [], onState: () => {}, onKey: () => false }
+    return { char: '/', key: 'slashCommand', prefixes: [' '], items: () => [], onState: () => {}, onKey: () => false }
   },
   addProseMirrorPlugins() {
     const opts = this.options
     return [
       Suggestion<SlashItem, SlashItem>({
         editor: this.editor,
-        char: '/',
+        char: opts.char,
+        pluginKey: new PluginKey(opts.key),
+        allowedPrefixes: opts.prefixes,
         allowSpaces: false,
         // Do not open inside code blocks, where "/" is just a path separator.
         allow: ({ state, range }) => !state.doc.resolve(range.from).parent.type.spec.code,
-        items: ({ query }) => filterSlash(opts.items(), query),
+        items: ({ query }) => opts.items(query),
         command: ({ editor, range, props }) => props.run(editor, range),
         render: () => ({
           onStart: (p) =>
@@ -206,7 +280,7 @@ export const SlashCommand = Extension.create<{
 })
 
 /** The floating list rendered for a SlashState. */
-export function SlashMenu({ state, keyHandler }: { state: SlashState; keyHandler: MutableRefObject<((e: KeyboardEvent) => boolean) | null> }) {
+export function SlashMenu({ state, keyHandler, heading = '插入块' }: { state: SlashState; keyHandler: MutableRefObject<((e: KeyboardEvent) => boolean) | null>; heading?: string }) {
   const [index, setIndex] = useState(0)
   const listRef = useRef<HTMLDivElement | null>(null)
   const { items, command, rect } = state
@@ -243,12 +317,12 @@ export function SlashMenu({ state, keyHandler }: { state: SlashState; keyHandler
     <div
       ref={listRef}
       role="listbox"
-      aria-label="插入块"
+      aria-label={heading}
       className="ui-pop fixed z-[70] max-h-[300px] w-[260px] overflow-y-auto rounded-lg border border-hairline bg-canvas p-1 shadow-xl"
       style={style}
       onMouseDown={(e) => e.preventDefault()}
     >
-      <div className="px-2 pb-1 pt-1.5 text-[11px] text-muted-soft">插入块</div>
+      <div className="px-2 pb-1 pt-1.5 text-[11px] text-muted-soft">{heading}</div>
       {items.map((it, i) => {
         const Icon = it.icon
         return (

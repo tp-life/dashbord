@@ -497,6 +497,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           <Suspense fallback={<div className="ui-skeleton h-32" />}>
             <BlockEditor
               docKey={`${id}:${epoch}`}
+              noteId={note.id}
               markdown={content}
               autoFocus={!content && !!title}
               onChange={(md) => {

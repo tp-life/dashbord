@@ -218,6 +218,21 @@ func (m *Module) Occurrences(from, to time.Time) ([]Occurrence, error) {
 	return out, nil
 }
 
+// NextOccurrence returns the current or next occurrence of an event (within two years),
+// or its first one when it is entirely in the past.
+func (m *Module) NextOccurrence(id string) (Occurrence, bool) {
+	e, err := m.st.GetScheduleEvent(id)
+	if err != nil {
+		return Occurrence{}, false
+	}
+	dur := e.EndAt.Sub(e.StartAt)
+	from := m.startOfDay(m.now())
+	if s := Overlapping(e, from, from.AddDate(2, 0, 0), m.Loc); len(s) > 0 {
+		return Occurrence{ScheduleEvent: *e, Start: s[0], End: s[0].Add(dur)}, true
+	}
+	return Occurrence{ScheduleEvent: *e, Start: e.StartAt, End: e.EndAt}, true
+}
+
 func (m *Module) startOfDay(t time.Time) time.Time {
 	t = t.In(m.Loc)
 	y, mo, d := t.Date()

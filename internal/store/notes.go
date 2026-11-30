@@ -115,6 +115,7 @@ var (
 	mdNoiseRe  = regexp.MustCompile("(?m)^\\s{0,3}(#{1,6}\\s+|>\\s?|[-*+]\\s+(\\[[ xX]\\]\\s+)?|\\d+[.)]\\s+|```.*$|\\|)")
 	mdInlineRe = regexp.MustCompile("[*_`~]+|!?\\[([^\\]]*)\\]\\([^)]*\\)")
 	spaceRe    = regexp.MustCompile(`\s+`)
+	htmlTagRe  = regexp.MustCompile(`</?[a-zA-Z][^>]*>`)
 )
 
 // NoteExcerpt returns a short plain-text preview of Markdown content.
@@ -122,7 +123,8 @@ func NoteExcerpt(md string) string {
 	if len(md) > 4000 {
 		md = md[:4000]
 	}
-	t := mdNoiseRe.ReplaceAllString(md, "")
+	t := htmlTagRe.ReplaceAllString(md, "")
+	t = mdNoiseRe.ReplaceAllString(t, "")
 	t = mdInlineRe.ReplaceAllStringFunc(t, func(m string) string {
 		if sub := mdInlineRe.FindStringSubmatch(m); len(sub) > 1 && sub[1] != "" {
 			return sub[1]

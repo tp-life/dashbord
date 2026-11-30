@@ -87,6 +87,7 @@ func main() {
 	scheduleMod.Start()
 	notesMod := notes.New(st, filepath.Join(cfg.DataDir, "notes-assets"))
 	notesMod.Events = bus
+	notesMod.Calendar = noteCalendar{scheduleMod}
 
 	work := workspace.New(st, connectors, deployMod, localMod, scheduleMod, notesMod)
 	hub := activity.New(st, bus)
@@ -168,3 +169,25 @@ func consoleAddr(panelListen string) string {
 	}
 	return net.JoinHostPort(host, "9528")
 }
+
+// noteCalendar lets notes render calendar blocks and event chips from the schedule.
+type noteCalendar struct{ m *schedule.Module }
+
+func (c noteCalendar) Range(from, to time.Time) ([]notes.CalendarItem, error) {
+	occ, err := c.m.Occurrences(from, to)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]notes.CalendarItem, len(occ))
+	for i, o := range occ {
+		out[i] = notes.CalendarItem{Title: o.Title, Start: o.Start, End: o.End, AllDay: o.AllDay}
+	}
+	return out, nil
+}
+
+func (c noteCalendar) Event(id string) (notes.CalendarItem, bool) {
+	o, ok := c.m.NextOccurrence(id)
+	return notes.CalendarItem{Title: o.Title, Start: o.Start, End: o.End, AllDay: o.AllDay}, ok
+}
+
+func (c noteCalendar) Location() *time.Location { return c.m.Loc }

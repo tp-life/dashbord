@@ -35,7 +35,9 @@ type Module struct {
 	// assetsDir holds images uploaded with the local image store.
 	assetsDir string
 	Events    *events.Bus
-	unlock    *unlockSessions
+	// Calendar lets rendered notes show schedule data (set in main; may be nil).
+	Calendar CalendarSource
+	unlock   *unlockSessions
 	// dial is replaceable in tests.
 	dial func(ctx context.Context, h *store.Host) (remoteWriter, error)
 }
@@ -567,7 +569,7 @@ func (m *Module) pageOptions() PageOptions {
 	if err != nil {
 		ns = store.DefaultNotesSettings()
 	}
-	return PageOptions{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Wide: ns.Width == "wide"}
+	return PageOptions{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Wide: ns.Width == "wide", Calendar: m.Calendar}
 }
 
 func (m *Module) hostName(id string) string {

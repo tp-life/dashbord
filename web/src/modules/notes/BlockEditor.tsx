@@ -15,8 +15,12 @@ import { uploadImage } from './api'
 import { CodeBlockView } from './CodeBlockView'
 import { lowlight } from './highlight'
 import type { Range } from '@tiptap/core'
-import { Bold, Check, Code, Heading1, Heading2, Italic, Link2, Loader2, Strikethrough, Trash2, X } from 'lucide-react'
-import { SlashCommand, SlashMenu, slashItems, type SlashState } from './slash'
+import { Bold, CalendarDays, Check, Code, Heading1, Heading2, Italic, Link2, Loader2, Strikethrough, Trash2, Underline, X } from 'lucide-react'
+import { filterSlash, SlashCommand, SlashMenu, slashItems, type SlashItem, type SlashState } from './slash'
+import { BgColor, caretRect, CalendarBlock, DateChip, DatePickerPanel, dateText, EventChip, EventPickerPanel, insertDate, insertEventChip, quickDates, TextColor } from './rich'
+import { ColorButton, EditorToolbar } from './Toolbar'
+import { fmtDay } from '../schedule/dates'
+import { parseQuick } from '../schedule/quickParse'
 
 /*
  * Notion-like block editor over Markdown: the note is loaded from and saved as Markdown, so the
@@ -52,6 +56,8 @@ export interface BlockEditorProps {
   onChange: (md: string) => void
   onNewSubPage?: () => Promise<{ id: string; title: string } | null>
   autoFocus?: boolean
+  /** Current note (events created from the editor are linked to it). */
+  noteId?: string
 }
 
 function MenuBtn({ on, label, onClick, children }: { on?: boolean; label: string; onClick: () => void; children: React.ReactNode }) {
@@ -70,13 +76,14 @@ function MenuBtn({ on, label, onClick, children }: { on?: boolean; label: string
   )
 }
 
-function FormatBar({ editor }: { editor: Editor }) {
+function FormatBar({ editor, linking, setLinking }: { editor: Editor; linking: string | null; setLinking: (v: string | null) => void }) {
   const st = useEditorState({
     editor,
     selector: ({ editor: e }) => ({
       bold: e.isActive('bold'),
       italic: e.isActive('italic'),
       strike: e.isActive('strike'),
+      underline: e.isActive('underline'),
       code: e.isActive('code'),
       link: e.isActive('link'),
       h1: e.isActive('heading', { level: 1 }),
@@ -84,7 +91,6 @@ function FormatBar({ editor }: { editor: Editor }) {
       href: (e.getAttributes('link').href as string) || '',
     }),
   })
-  const [linking, setLinking] = useState<string | null>(null)
   const applyLink = () => {
     const url = (linking || '').trim()
     if (!url) editor.chain().focus().extendMarkRange('link').unsetLink().run()
@@ -102,7 +108,9 @@ function FormatBar({ editor }: { editor: Editor }) {
   return (
     <BubbleMenu
       editor={editor}
-      shouldShow={({ editor: e, state }) => !state.selection.empty && !e.isActive('codeBlock') && !e.isActive('image')}
+      shouldShow={({ editor: e, state }) =>
+        (linking !== null || !state.selection.empty) && !e.isActive('codeBlock') && !e.isActive('image') && !e.isActive('calendarBlock') && !e.isActive('dateChip') && !e.isActive('eventChip')
+      }
       className="flex items-center gap-0.5 rounded-lg border border-hairline bg-canvas p-1 shadow-lg"
     >
       {linking !== null ? (
@@ -147,6 +155,9 @@ function FormatBar({ editor }: { editor: Editor }) {
           <MenuBtn on={st.italic} label="斜体 (Ctrl+I)" onClick={() => editor.chain().focus().toggleItalic().run()}>
             <Italic className="h-3.5 w-3.5" />
           </MenuBtn>
+          <MenuBtn on={st.underline} label="下划线 (Ctrl+U)" onClick={() => editor.chain().focus().toggleUnderline().run()}>
+            <Underline className="h-3.5 w-3.5" />
+          </MenuBtn>
           <MenuBtn on={st.strike} label="删除线" onClick={() => editor.chain().focus().toggleStrike().run()}>
             <Strikethrough className="h-3.5 w-3.5" />
           </MenuBtn>
@@ -156,6 +167,8 @@ function FormatBar({ editor }: { editor: Editor }) {
           <MenuBtn on={st.link} label="链接" onClick={() => setLinking(st.href)}>
             <Link2 className="h-3.5 w-3.5" />
           </MenuBtn>
+          <span className="mx-0.5 h-4 w-px bg-hairline" />
+          <ColorButton editor={editor} />
         </>
       )}
     </BubbleMenu>
@@ -189,8 +202,36 @@ export function pickImages(): Promise<File[]> {
   })
 }
 
-export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, autoFocus }: BlockEditorProps) {
+/** Items of the "@" date menu for what has been typed after "@". */
+function dateMenuItems(query: string, pick: (e: Editor, r: Range) => void): SlashItem[] {
+  const q = query.trim().toLowerCase()
+  const items: SlashItem[] = []
+  const seen = new Set<string>()
+  const add = (title: string, d: Date) => {
+    const k = d.toDateString()
+    if (seen.has(k)) return
+    seen.add(k)
+    items.push({ id: 'd' + k, title, hint: dateText(d), icon: CalendarDays, keywords: '', run: (e, r) => insertDate(e, d, r) })
+  }
+  if (q) {
+    const p = parseQuick(q)
+    if (p && p.matched.length && !p.title) add(fmtDay(p.start), p.start)
+  }
+  for (const d of quickDates()) if (!q || d.label.includes(q) || d.keys.includes(q)) add(d.label, d.date)
+  if (!q || '选择日期 xzrq date pick'.includes(q)) items.push({ id: 'pick', title: '选择日期…', hint: '打开日历', icon: CalendarDays, keywords: '', run: pick })
+  return items
+}
+
+type Picker = { kind: 'date' | 'event'; rect: DOMRect }
+
+export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, autoFocus, noteId = '' }: BlockEditorProps) {
   const { notify } = useShell()
+  const [picker, setPicker] = useState<Picker | null>(null)
+  const [linking, setLinking] = useState<string | null>(null)
+  const [dateMenu, setDateMenu] = useState<SlashState | null>(null)
+  const dateKeyHandler = useRef<((e: KeyboardEvent) => boolean) | null>(null)
+  const noteIdRef = useRef(noteId)
+  noteIdRef.current = noteId
   const [uploading, setUploading] = useState(0)
   /** Uploads files and inserts them at pos (or the selection). */
   const insertImages = useRef<(view: EditorView, files: File[], pos?: number) => void>(() => {})
@@ -224,7 +265,6 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         StarterKit.configure({
           codeBlock: false,
           heading: { levels: [1, 2, 3, 4] },
-          underline: false, // Markdown has no underline
           link: {
             openOnClick: false,
             autolink: true,
@@ -239,50 +279,78 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         TableHeader,
         TableCell,
         Image,
+        TextColor,
+        BgColor,
+        DateChip.configure({ noteId: () => noteIdRef.current }),
+        EventChip,
+        CalendarBlock.configure({ noteId: () => noteIdRef.current }),
         Placeholder.configure({
           placeholder: ({ node }) => (node.type.name === 'heading' ? '标题' : '输入 / 插入内容，或直接开始写…'),
         }),
         Markdown,
+        SlashCommand.extend({ name: 'dateMenu' }).configure({
+          char: '@',
+          key: 'dateMenu',
+          prefixes: null,
+          onState: setDateMenu,
+          onKey: (e: KeyboardEvent) => dateKeyHandler.current?.(e) ?? false,
+          items: (q: string) =>
+            dateMenuItems(q, (e, r) => {
+              e.chain().focus().deleteRange(r).run()
+              setPicker({ kind: 'date', rect: caretRect(e) })
+            }),
+        }),
         SlashCommand.configure({
           onState: setSlash,
           onKey: (e: KeyboardEvent) => keyHandler.current?.(e) ?? false,
-          items: () =>
-            slashItems({
-              insertImage: (e: Editor, r: Range) => {
-                e.chain().focus().deleteRange(r).run()
-                pickImages().then((files) => files.length && insertImages.current(e.view, files))
-              },
-              insertImageLink: (e: Editor, r: Range) => {
-                const url = window.prompt('图片地址（https://…）')
-                e.chain().focus().deleteRange(r).run()
-                if (url && /^https?:/.test(url.trim())) e.chain().focus().setImage({ src: url.trim() }).run()
-              },
-              newSubPage: subPageRef.current
-                ? async (e: Editor, r: Range) => {
-                    e.chain().focus().deleteRange(r).run()
-                    const page = await subPageRef.current?.()
-                    if (page)
-                      e.chain()
-                        .focus()
-                        .insertContent({
-                          type: 'paragraph',
-                          content: [
-                            {
-                              type: 'text',
-                              text: '📄 ' + page.title,
-                              marks: [
-                                {
-                                  type: 'link',
-                                  attrs: { href: `#notes/${page.id}` },
-                                },
-                              ],
-                            },
-                          ],
-                        })
-                        .run()
-                  }
-                : undefined,
-            }),
+          items: (q: string) =>
+            filterSlash(
+              slashItems({
+                insertDate: (e: Editor, r: Range) => {
+                  e.chain().focus().deleteRange(r).run()
+                  setPicker({ kind: 'date', rect: caretRect(e) })
+                },
+                insertEvent: (e: Editor, r: Range) => {
+                  e.chain().focus().deleteRange(r).run()
+                  setPicker({ kind: 'event', rect: caretRect(e) })
+                },
+                insertImage: (e: Editor, r: Range) => {
+                  e.chain().focus().deleteRange(r).run()
+                  pickImages().then((files) => files.length && insertImages.current(e.view, files))
+                },
+                insertImageLink: (e: Editor, r: Range) => {
+                  const url = window.prompt('图片地址（https://…）')
+                  e.chain().focus().deleteRange(r).run()
+                  if (url && /^https?:/.test(url.trim())) e.chain().focus().setImage({ src: url.trim() }).run()
+                },
+                newSubPage: subPageRef.current
+                  ? async (e: Editor, r: Range) => {
+                      e.chain().focus().deleteRange(r).run()
+                      const page = await subPageRef.current?.()
+                      if (page)
+                        e.chain()
+                          .focus()
+                          .insertContent({
+                            type: 'paragraph',
+                            content: [
+                              {
+                                type: 'text',
+                                text: '📄 ' + page.title,
+                                marks: [
+                                  {
+                                    type: 'link',
+                                    attrs: { href: `#notes/${page.id}` },
+                                  },
+                                ],
+                              },
+                            ],
+                          })
+                          .run()
+                    }
+                  : undefined,
+              }),
+              q,
+            ),
         }),
       ],
       content: markdown,
@@ -324,14 +392,56 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
     [docKey],
   )
 
-  useEffect(() => () => setSlash(null), [docKey])
+  useEffect(
+    () => () => {
+      setSlash(null)
+      setDateMenu(null)
+      setPicker(null)
+    },
+    [docKey],
+  )
 
   if (!editor) return null
   return (
     <div className="note-editor">
+      <EditorToolbar
+        editor={editor}
+        actions={{
+          insertImage: () => pickImages().then((files) => files.length && insertImages.current(editor.view, files)),
+          insertDate: (rect) => setPicker({ kind: 'date', rect }),
+          insertEvent: (rect) => setPicker({ kind: 'event', rect }),
+          setLink: () => {
+            if (editor.state.selection.empty && !editor.isActive('link')) return notify('先选中要加链接的文字')
+            if (editor.isActive('link')) editor.chain().focus().extendMarkRange('link').run()
+            setLinking((editor.getAttributes('link').href as string) || '')
+          },
+        }}
+      />
       <EditorContent editor={editor} />
-      <FormatBar editor={editor} />
+      <FormatBar editor={editor} linking={linking} setLinking={setLinking} />
       {slash && <SlashMenu state={slash} keyHandler={keyHandler} />}
+      {dateMenu && <SlashMenu state={dateMenu} keyHandler={dateKeyHandler} heading="插入日期" />}
+      {picker?.kind === 'date' && (
+        <DatePickerPanel
+          rect={picker.rect}
+          onClose={() => setPicker(null)}
+          onPick={(d) => {
+            setPicker(null)
+            insertDate(editor, d)
+          }}
+        />
+      )}
+      {picker?.kind === 'event' && (
+        <EventPickerPanel
+          rect={picker.rect}
+          noteId={noteId}
+          onClose={() => setPicker(null)}
+          onDone={(ev) => {
+            setPicker(null)
+            insertEventChip(editor, ev)
+          }}
+        />
+      )}
       {uploading > 0 && (
         <div
           className="fixed bottom-5 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-full border border-hairline bg-canvas px-3.5 py-1.5 text-[12px] text-body shadow-lg"

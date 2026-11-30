@@ -58,8 +58,8 @@ var (
 )
 
 // renderer returns a goldmark instance highlighting code with the chroma style for codeTheme.
-// Raw HTML in notes is not passed through (goldmark's default), so a published page can never
-// carry scripts written into a note.
+// Raw HTML in notes is dropped except for the few rich-text tags in rich.go, so a published page
+// can never carry scripts written into a note.
 func renderer(codeTheme string) goldmark.Markdown {
 	style, ok := codeThemes[codeTheme]
 	if !ok {
@@ -71,7 +71,7 @@ func renderer(codeTheme string) goldmark.Markdown {
 		return m
 	}
 	m := goldmark.New(
-		goldmark.WithExtensions(extension.GFM, extension.Footnote,
+		goldmark.WithExtensions(extension.GFM, extension.Footnote, richExtension(),
 			highlighting.NewHighlighting(highlighting.WithStyle(style), highlighting.WithFormatOptions(chromahtml.WithClasses(false), chromahtml.TabWidth(4)))),
 		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
 	)
@@ -79,13 +79,14 @@ func renderer(codeTheme string) goldmark.Markdown {
 	return m
 }
 
-// RenderBody converts Markdown to an HTML fragment.
-func RenderBody(content, codeTheme string) (string, error) {
+// RenderBody converts Markdown to an HTML fragment, filling calendar blocks and event chips
+// from opt.Calendar.
+func RenderBody(content string, opt PageOptions) (string, error) {
 	var buf bytes.Buffer
-	if err := renderer(codeTheme).Convert([]byte(content), &buf); err != nil {
+	if err := renderer(opt.CodeTheme).Convert([]byte(content), &buf); err != nil {
 		return "", err
 	}
-	return buf.String(), nil
+	return fillSchedule(buf.String(), opt.Calendar, time.Now()), nil
 }
 
 var pageTmpl = template.Must(template.New("page").Parse(`<!doctype html>
@@ -127,6 +128,29 @@ input[type=checkbox] { margin-right:.5em; }
 .unlock button:disabled { opacity:.6; cursor:default; }
 #unlock-msg { margin:12px 0 0; min-height:1.5em; color:var(--muted); font-size:14px; }
 #unlock-msg.err { color:#d1242f; }
+span[data-color=gray] { color:#787774; } span[data-color=brown] { color:#9f6b53; } span[data-color=orange] { color:#d9730d; } span[data-color=yellow] { color:#cb912f; } span[data-color=green] { color:#448361; } span[data-color=blue] { color:#337ea9; } span[data-color=purple] { color:#9065b0; } span[data-color=pink] { color:#c14c8a; } span[data-color=red] { color:#d44c47; }
+mark { color:inherit; padding:0 .1em; border-radius:3px; background:rgba(233,168,0,.22); }
+mark[data-color=gray] { background:rgba(120,119,116,.16); } mark[data-color=brown] { background:rgba(159,107,83,.18); } mark[data-color=orange] { background:rgba(217,115,13,.18); } mark[data-color=yellow] { background:rgba(233,168,0,.22); } mark[data-color=green] { background:rgba(68,131,97,.18); } mark[data-color=blue] { background:rgba(51,126,169,.18); } mark[data-color=purple] { background:rgba(144,101,176,.18); } mark[data-color=pink] { background:rgba(193,76,138,.18); } mark[data-color=red] { background:rgba(212,76,71,.18); }
+time, span[data-event] { display:inline-block; padding:0 .4em; border-radius:4px; background:var(--soft); border:1px solid var(--line); font-size:.9em; line-height:1.5; white-space:nowrap; }
+.note-cal { margin:1em 0; padding:12px 14px; border:1px solid var(--line); border-radius:10px; }
+.note-cal-title { font-weight:600; margin-bottom:8px; }
+.note-cal ul { list-style:none; margin:0; padding:0; }
+.note-cal li { font-size:14px; line-height:1.5; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.note-cal li .t { color:var(--muted); font-variant-numeric:tabular-nums; }
+.note-cal li.more { color:var(--muted); font-size:12px; }
+.note-cal-empty { margin:0; color:var(--muted); font-size:14px; }
+.note-cal-day { display:flex; gap:12px; padding:6px 0; border-top:1px solid var(--line); }
+.note-cal-day:first-of-type { border-top:0; }
+.note-cal-day .h { flex:0 0 7.5em; color:var(--muted); font-size:14px; }
+.note-cal-day.today .h { color:var(--link); font-weight:600; }
+.note-cal-day ul, .note-cal-day p { flex:1; min-width:0; }
+table.note-cal-month { display:table; width:100%; table-layout:fixed; margin:0; }
+.note-cal-month th { font-weight:500; color:var(--muted); font-size:13px; padding:4px; background:none; }
+.note-cal-month td { vertical-align:top; height:5.2em; padding:4px 6px; }
+.note-cal-month td.out { color:var(--muted); opacity:.55; }
+.note-cal-month td .d { font-size:13px; }
+.note-cal-month td.today .d { display:inline-block; min-width:1.6em; text-align:center; border-radius:99px; background:var(--link); color:#fff; }
+.note-cal-month li { font-size:12px; }
 </style>
 </head>
 <body>
@@ -149,6 +173,8 @@ input[type=checkbox] { margin-right:.5em; }
 type PageOptions struct {
 	Theme, CodeTheme string
 	Wide             bool
+	// Calendar fills calendar blocks and event chips (nil: placeholders only).
+	Calendar CalendarSource
 }
 
 //go:embed unlock.js
@@ -168,7 +194,7 @@ func pageCheck(key []byte) string {
 
 // RenderPage returns a standalone HTML document for a note.
 func RenderPage(title, icon, content string, updated time.Time, opt PageOptions) ([]byte, error) {
-	body, err := RenderBody(content, opt.CodeTheme)
+	body, err := RenderBody(content, opt)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +204,7 @@ func RenderPage(title, icon, content string, updated time.Time, opt PageOptions)
 // RenderSealedPage returns a page whose body is encrypted with the note key (derived from the
 // note password with salt / iter) and decrypted in the reader's browser after asking for it.
 func RenderSealedPage(title, icon, content string, updated time.Time, opt PageOptions, key, salt []byte, iter int) ([]byte, error) {
-	body, err := RenderBody(content, opt.CodeTheme)
+	body, err := RenderBody(content, opt)
 	if err != nil {
 		return nil, err
 	}
