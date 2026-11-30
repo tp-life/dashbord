@@ -72,6 +72,7 @@ func main() {
 	integrations.Link(bus, integSet)
 	sshkit.SetProxyResolver(integSet.ProxyResolver)
 	connectors.SetRuntimeProbe(integrations.RuntimeProbe(localMod))
+	connectors.SetServiceController(integrations.ServiceController(localMod))
 	connectors.Start()
 
 	deployMod := deploy.NewServer(st, depEngine)

@@ -34,6 +34,7 @@ type Manager struct {
 	enabled map[string]bool
 	status  map[string]Status
 	probe   RuntimeProbe
+	control ServiceController
 
 	jobMu sync.Mutex
 	jobs  map[string]*installJob
@@ -213,6 +214,8 @@ func (m *Manager) Mount(r chi.Router) {
 	r.Post("/connectors/{id}/check", m.handleCheck)
 	r.Get("/connectors/{id}/install", m.handleInstallStatus)
 	r.Post("/connectors/{id}/install", m.handleInstall)
+	r.Get("/connectors/states", m.handleStates)
+	r.Post("/connectors/{id}/service", m.handleService)
 	r.Get("/events/log", m.handleEventLog)
 
 	for _, in := range m.integ {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"dashbord/internal/crypto"
@@ -104,5 +105,38 @@ func TestPublishStateChange(t *testing.T) {
 	}
 	if got[1].Severity != events.SeverityOK || got[1].Summary != "nginx 已启动" {
 		t.Fatalf("running event = %+v", got[1])
+	}
+}
+
+func TestControlRef(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("systemd provider is linux-only")
+	}
+	f := newFakeRunner()
+	f.paths["systemctl"] = true
+	f.on("systemctl --no-ask-password stop proxyd.service", "")
+	f.on("systemctl show proxyd.service -p "+systemdShowProps+" --timestamp=unix --no-pager",
+		"Id=proxyd.service\nLoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0\n")
+	m, _ := newSummaryModule(t, f)
+
+	rs, err := m.ControlRef(context.Background(), "systemd", "system", "proxyd.service", "stop")
+	if err != nil || rs.State != StateStopped || rs.Managed {
+		t.Fatalf("stop: %+v %v", rs, err)
+	}
+	var stop Cmd
+	for _, c := range f.calls {
+		if len(c.Args) > 1 && c.Args[1] == "stop" {
+			stop = c
+		}
+	}
+	if !stop.Sudo {
+		t.Fatalf("system unit control must use sudo: %+v", stop)
+	}
+
+	if _, err := m.ControlRef(context.Background(), "systemd", "system", "proxyd.service", "disable"); err == nil {
+		t.Fatal("disable must be rejected")
+	}
+	if _, err := m.ControlRef(context.Background(), "process", "", "x", "start"); err == nil || !strings.Contains(err.Error(), "本机服务列表") {
+		t.Fatalf("unmanaged process: %v", err)
 	}
 }

@@ -30,3 +30,14 @@ func runtimeState(s string) string {
 	}
 	return connector.RuntimeUnknown
 }
+
+// ServiceController adapts the local services module into the connector manager's controller.
+func ServiceController(local *localsvc.Module) connector.ServiceController {
+	return func(ctx context.Context, ref connector.ServiceRef, action string) (connector.ServiceRuntime, error) {
+		rs, err := local.ControlRef(ctx, ref.Kind, ref.Scope, ref.Ref, action)
+		if err != nil {
+			return connector.ServiceRuntime{ServiceRef: ref, State: connector.RuntimeUnknown}, err
+		}
+		return connector.ServiceRuntime{ServiceRef: ref, State: runtimeState(rs.State), Managed: rs.Managed, ServiceID: rs.ServiceID, Message: rs.Message}, nil
+	}
+}

@@ -201,3 +201,50 @@ func (m *Module) publishStateChange(svc *store.LocalService, from string, to Sta
 		Data: events.ServiceState{ID: svc.ID, Name: svc.Name, From: from, To: to.State, Message: to.Error},
 	})
 }
+
+// unitKinds are service kinds the OS knows by name, so they can be controlled without being managed.
+var unitKinds = map[string]bool{"systemd": true, "launchd": true, "brew": true, "docker": true}
+
+// refActions are the actions ControlRef accepts (no enable/disable: autostart stays the user's call).
+var refActions = map[string]bool{"start": true, "stop": true, "restart": true}
+
+// ControlRef starts, stops or restarts a service addressed by kind/scope/ref, whether or not it
+// is in the local services list. Callers must restrict ref to services they are allowed to
+// control (the connector manager only passes services an integration declares). Privileged
+// operations use the same sudo mechanism as managed services and fail with ErrSudoRequired.
+func (m *Module) ControlRef(ctx context.Context, kind, scope, ref, action string) (RefStatus, error) {
+	if !refActions[action] {
+		return RefStatus{}, fmt.Errorf("不支持的操作: %s", action)
+	}
+	svc := &store.LocalService{Kind: kind, Scope: scope, Ref: ref, Name: ref}
+	managed := false
+	if list, err := m.st.ListLocalServices(); err == nil {
+		for i := range list {
+			if list[i].Kind == kind && list[i].Ref == ref && normScope(list[i].Scope) == normScope(scope) {
+				svc, managed = &list[i], true
+				break
+			}
+		}
+	}
+	if !managed && !unitKinds[kind] {
+		// Panel-run processes and attached PIDs only exist as managed services.
+		return RefStatus{}, fmt.Errorf("%s 类型的服务需要先加入本机服务列表", kind)
+	}
+	p, ok := m.provider(kind)
+	if !ok || !p.Available() {
+		return RefStatus{}, fmt.Errorf("本机不支持 %s 类型的服务", kind)
+	}
+	if err := p.Control(ctx, svc, action); err != nil {
+		return RefStatus{}, err
+	}
+	// Give the service a moment to transition before reporting the new state.
+	select {
+	case <-time.After(400 * time.Millisecond):
+	case <-ctx.Done():
+	}
+	if managed {
+		m.sampleOne(ctx, svc, nil) // refresh the snapshot (and publish the state change)
+		m.kick()
+	}
+	return m.StatusOfRef(ctx, kind, scope, ref), nil
+}
