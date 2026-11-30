@@ -1,0 +1,87 @@
+import { AlertTriangle, Ban, CheckCircle2, CircleAlert, Info, Loader2, XCircle } from 'lucide-react'
+import { HOME_MODULE, useSwitcherModules } from '../shell/Layout'
+import type { ActivityItem, LiveTask } from '../shell/live'
+
+/** "刚刚 / 3 分钟前 / 2 小时前 / 11-28 14:03" */
+export function fmtAgo(iso?: string): string {
+  if (!iso) return ''
+  const t = new Date(iso).getTime()
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000))
+  if (s < 45) return '刚刚'
+  if (s < 3600) return `${Math.round(s / 60)} 分钟前`
+  if (s < 86400) return `${Math.round(s / 3600)} 小时前`
+  const d = new Date(t)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+/** Display name of a module ID (falls back to the ID). */
+export function useModuleLabel(): (id: string) => string {
+  const metas = useSwitcherModules()
+  return (id: string) => (id === 'home' ? HOME_MODULE.label : metas.find((m) => m.id === id)?.label || id)
+}
+
+const TASK_KIND: Record<string, string> = { deploy: '部署', init: '初始化', build: '构建', install: '安装' }
+
+export function TaskStatusIcon({ status }: { status: LiveTask['status'] }) {
+  switch (status) {
+    case 'running':
+      return <Loader2 className="h-4 w-4 shrink-0 animate-spin text-tone-info" />
+    case 'success':
+      return <CheckCircle2 className="h-4 w-4 shrink-0 text-tone-ok" />
+    case 'cancelled':
+      return <Ban className="h-4 w-4 shrink-0 text-tone-warn" />
+    default:
+      return <XCircle className="h-4 w-4 shrink-0 text-tone-error" />
+  }
+}
+
+export function TaskRow({ t, label, onOpen }: { t: LiveTask; label: (id: string) => string; onOpen: () => void }) {
+  const detail = t.status === 'running' ? t.stage || t.message : t.message
+  return (
+    <button type="button" onClick={onOpen} className="flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left transition hover:bg-surface">
+      <span className="mt-0.5">
+        <TaskStatusIcon status={t.status} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[13px] font-medium text-ink">{t.title}</span>
+        <span className="block truncate text-[12px] text-muted">
+          {label(t.module)} · {TASK_KIND[t.kind] || t.kind}
+          {detail ? ` · ${detail}` : ''}
+        </span>
+      </span>
+      <span className="shrink-0 text-[11px] text-muted-soft">{fmtAgo(t.finished_at || t.started_at)}</span>
+    </button>
+  )
+}
+
+export function SeverityIcon({ severity }: { severity: ActivityItem['severity'] }) {
+  switch (severity) {
+    case 'ok':
+      return <CheckCircle2 className="h-4 w-4 shrink-0 text-tone-ok" />
+    case 'warn':
+      return <AlertTriangle className="h-4 w-4 shrink-0 text-tone-warn" />
+    case 'error':
+      return <CircleAlert className="h-4 w-4 shrink-0 text-tone-error" />
+    default:
+      return <Info className="h-4 w-4 shrink-0 text-tone-info" />
+  }
+}
+
+export function ActivityRow({ a, label, onOpen }: { a: ActivityItem; label: (id: string) => string; onOpen: () => void }) {
+  return (
+    <button type="button" onClick={onOpen} className="flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left transition hover:bg-surface">
+      <span className="mt-0.5">
+        <SeverityIcon severity={a.severity} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className={`block text-[13px] text-ink ${a.read ? '' : 'font-semibold'}`}>{a.title}</span>
+        {a.detail && <span className="mt-0.5 line-clamp-2 block break-all text-[12px] text-muted">{a.detail}</span>}
+        <span className="mt-0.5 block text-[11px] text-muted-soft">
+          {label(a.module)} · {fmtAgo(a.at)}
+        </span>
+      </span>
+      {!a.read && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-tone-info" title="未读" />}
+    </button>
+  )
+}

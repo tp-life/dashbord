@@ -1,0 +1,65 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// WorkbenchLayout is the order and visibility of the workbench home cards (module IDs).
+// Order may contain modules that are currently not shown (e.g. disabled connectors) so they
+// return to their previous position when enabled again.
+type WorkbenchLayout struct {
+	Order  []string `json:"order"`
+	Hidden []string `json:"hidden"`
+}
+
+const workbenchLayoutKey = "workbench_layout"
+
+// GetWorkbenchLayout returns the saved layout (empty when never saved).
+func (s *Store) GetWorkbenchLayout() (WorkbenchLayout, error) {
+	var enc string
+	err := s.db.QueryRow(`SELECT value_enc FROM app_settings WHERE key=?`, workbenchLayoutKey).Scan(&enc)
+	if errors.Is(err, sql.ErrNoRows) {
+		return WorkbenchLayout{Order: []string{}, Hidden: []string{}}, nil
+	}
+	if err != nil {
+		return WorkbenchLayout{}, err
+	}
+	plain, err := s.cipher.Decrypt(enc)
+	if err != nil {
+		return WorkbenchLayout{}, err
+	}
+	var l WorkbenchLayout
+	if plain != "" {
+		if err := json.Unmarshal([]byte(plain), &l); err != nil {
+			return WorkbenchLayout{}, fmt.Errorf("解析工作台布局失败: %w", err)
+		}
+	}
+	if l.Order == nil {
+		l.Order = []string{}
+	}
+	if l.Hidden == nil {
+		l.Hidden = []string{}
+	}
+	return l, nil
+}
+
+// SaveWorkbenchLayout stores the layout as given (callers normalise it first).
+func (s *Store) SaveWorkbenchLayout(l WorkbenchLayout) error {
+	raw, err := json.Marshal(l)
+	if err != nil {
+		return err
+	}
+	enc, err := s.cipher.Encrypt(string(raw))
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`
+		INSERT INTO app_settings (key, value_enc, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value_enc=excluded.value_enc, updated_at=excluded.updated_at
+	`, workbenchLayoutKey, enc, time.Now().UTC())
+	return err
+}

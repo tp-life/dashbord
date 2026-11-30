@@ -22,3 +22,47 @@ type Module interface {
 type PanelSettingsListener interface {
 	OnPanelSettings(ps *store.PanelSettings)
 }
+
+// Module kinds reported in the manifest.
+const (
+	KindBuiltin   = "builtin"   // first-party feature area (deploy, local)
+	KindConnector = "connector" // integration with an external tool (proxyd, tailscale, ...)
+	KindSystem    = "system"    // infrastructure with routes but no UI module of its own
+)
+
+// Manifest describes a module to the web shell so it can register modules dynamically.
+type Manifest struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	Kind        string `json:"kind"`
+	// Enabled is false for connectors the user has not turned on; the shell hides them.
+	Enabled bool `json:"enabled"`
+	// State is the connector health: ok | error | unknown | disabled (builtin modules: ok).
+	State   string `json:"state,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// Describer is optionally implemented by modules to provide a richer manifest.
+// Modules that do not implement it are reported as enabled builtin modules titled by their ID.
+type Describer interface {
+	Manifest() Manifest
+}
+
+// Describe returns m's manifest, falling back to a builtin default.
+func Describe(m Module) Manifest {
+	if d, ok := m.(Describer); ok {
+		man := d.Manifest()
+		if man.ID == "" {
+			man.ID = m.ID()
+		}
+		return man
+	}
+	return Manifest{ID: m.ID(), Title: m.ID(), Kind: KindBuiltin, Enabled: true, State: "ok"}
+}
+
+// ManifestProvider is implemented by modules that host several UI modules (the connector manager
+// reports one manifest per integration in addition to its own).
+type ManifestProvider interface {
+	Manifests() []Manifest
+}

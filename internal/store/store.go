@@ -200,6 +200,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	}{
 		{"hosts", "jump_host_id", "TEXT NOT NULL DEFAULT ''"},
 		{"hosts", "host_key_fp", "TEXT NOT NULL DEFAULT ''"},
+		{"hosts", "via_proxy", "INTEGER NOT NULL DEFAULT 0"},
 		{"projects", "default_env_vars_json", "TEXT NOT NULL DEFAULT '[]'"},
 		{"projects", "default_docker_config_json", "TEXT NOT NULL DEFAULT '{}'"},
 		{"deployments", "instance_name", "TEXT NOT NULL DEFAULT ''"},
@@ -219,7 +220,13 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateEncryptSensitiveColumns(); err != nil {
 		return err
 	}
+	if err := s.migrateConnectors(); err != nil {
+		return err
+	}
 	if err := s.migrateLocalServices(); err != nil {
+		return err
+	}
+	if err := s.migrateActivity(); err != nil {
 		return err
 	}
 	return nil
@@ -606,12 +613,12 @@ func (s *Store) CreateHost(in HostInput) (*Host, error) {
 		INSERT INTO hosts (
 			id, name, group_name, host, port, username, auth_type,
 			password_enc, key_path, key_content_enc, sudo_password_enc, use_ssh_pass_for_sudo,
-			jump_host_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			jump_host_id, via_proxy, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, id, strings.TrimSpace(in.Name), strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Host),
 		in.Port, strings.TrimSpace(in.Username), in.AuthType,
 		passEnc, strings.TrimSpace(in.KeyPath), keyEnc, sudoEnc, boolToInt(in.UseSSHPassForSudo),
-		jumpHostID, now, now)
+		jumpHostID, boolToInt(in.ViaProxy), now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -670,12 +677,12 @@ func (s *Store) UpdateHost(id string, in HostInput) (*Host, error) {
 		UPDATE hosts SET
 			name=?, group_name=?, host=?, port=?, username=?, auth_type=?,
 			password_enc=?, key_path=?, key_content_enc=?, sudo_password_enc=?, use_ssh_pass_for_sudo=?,
-			jump_host_id=?, host_key_fp=?, updated_at=?
+			jump_host_id=?, via_proxy=?, host_key_fp=?, updated_at=?
 		WHERE id=?
 	`, strings.TrimSpace(in.Name), strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Host),
 		in.Port, strings.TrimSpace(in.Username), in.AuthType,
 		passEnc, strings.TrimSpace(in.KeyPath), keyEnc, sudoEnc, boolToInt(in.UseSSHPassForSudo),
-		jumpHostID, hostKeyFP, now, id)
+		jumpHostID, boolToInt(in.ViaProxy), hostKeyFP, now, id)
 	if err != nil {
 		return nil, err
 	}
@@ -765,7 +772,7 @@ func (s *Store) DeleteHost(id string) error {
 const hostSelectSQL = `
 	SELECT h.id, h.name, h.group_name, h.host, h.port, h.username, h.auth_type,
 		h.password_enc, h.key_path, h.key_content_enc, h.sudo_password_enc, h.use_ssh_pass_for_sudo,
-		h.jump_host_id, COALESCE(j.name, ''), h.host_key_fp,
+		h.jump_host_id, COALESCE(j.name, ''), h.host_key_fp, h.via_proxy,
 		h.os_info, h.arch, h.last_boot_time, h.previous_boot_time, h.rebooted_recently, h.uptime_text,
 		h.cpu_usage, h.mem_usage, h.disk_usage, h.installed_tools_json, h.status, h.last_error,
 		h.last_checked_at, h.created_at, h.updated_at
@@ -864,13 +871,13 @@ type scanner interface {
 func (s *Store) scanHost(sc scanner) (*Host, error) {
 	var h Host
 	var passEnc, keyEnc, sudoEnc, toolsJSON string
-	var useSSHPass, rebooted int
+	var useSSHPass, rebooted, viaProxy int
 	var lastChecked sql.NullTime
 
 	err := sc.Scan(
 		&h.ID, &h.Name, &h.GroupName, &h.Host, &h.Port, &h.Username, &h.AuthType,
 		&passEnc, &h.KeyPath, &keyEnc, &sudoEnc, &useSSHPass,
-		&h.JumpHostID, &h.JumpHostName, &h.HostKeyFP,
+		&h.JumpHostID, &h.JumpHostName, &h.HostKeyFP, &viaProxy,
 		&h.OSInfo, &h.Arch, &h.LastBootTime, &h.PreviousBootTime, &rebooted, &h.UptimeText,
 		&h.CPUUsage, &h.MemUsage, &h.DiskUsage, &toolsJSON, &h.Status, &h.LastError,
 		&lastChecked, &h.CreatedAt, &h.UpdatedAt,
@@ -888,6 +895,7 @@ func (s *Store) scanHost(sc scanner) (*Host, error) {
 	}
 
 	h.UseSSHPassForSudo = useSSHPass == 1
+	h.ViaProxy = viaProxy == 1
 	h.RebootedRecently = rebooted == 1
 	if lastChecked.Valid {
 		t := lastChecked.Time

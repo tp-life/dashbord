@@ -73,30 +73,30 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <form onSubmit={save} className="w-full max-w-lg overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-          <div className="flex items-center gap-2 font-semibold text-slate-100">
-            <ShieldCheck className="h-4 w-4 text-emerald-400" />
+    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+      <form onSubmit={save} className="w-full max-w-lg overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+        <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
+          <div className="flex items-center gap-2 font-semibold text-ink">
+            <ShieldCheck className="h-4 w-4 text-tone-ok" />
             <span>面板安全锁与后台自动巡检</span>
           </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+          <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="space-y-4 p-5 text-xs">
-          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-2.5">
+          <div className="rounded-lg border border-hairline-soft bg-surface p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 font-medium text-slate-200">
-                <Lock className="h-3.5 w-3.5 text-indigo-400" />
+              <div className="flex items-center gap-1.5 font-medium text-ink">
+                <Lock className="h-3.5 w-3.5 text-tone-info" />
                 面板访问口令保护
               </div>
               <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
                   authStatus?.auth_required
-                    ? 'bg-emerald-500/15 text-emerald-300'
-                    : 'bg-slate-800 text-slate-400'
+                    ? 'bg-tone-ok-soft text-tone-ok'
+                    : 'bg-surface-strong text-muted'
                 }`}
               >
                 {authStatus?.env_token_enabled
@@ -118,7 +118,7 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
                 className="ui-input"
               />
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted">
               <span>已默认开启严格同源校验（拦截一切第三方网页跨站请求与 WebSocket 劫持）</span>
               <div className="flex items-center gap-2">
                 {authStatus?.password_enabled && (
@@ -126,7 +126,7 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
                     type="button"
                     disabled={saving}
                     onClick={clearPassword}
-                    className="text-rose-400 hover:underline"
+                    className="text-tone-error hover:underline"
                   >
                     清除口令
                   </button>
@@ -135,7 +135,7 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
                   <button
                     type="button"
                     onClick={logout}
-                    className="inline-flex items-center gap-1 text-amber-300 hover:underline"
+                    className="inline-flex items-center gap-1 text-tone-warn hover:underline"
                   >
                     <LogOut className="h-3 w-3" /> 立即锁定面板
                   </button>
@@ -144,9 +144,9 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-2">
-            <div className="flex items-center gap-1.5 font-medium text-slate-200">
-              <Clock className="h-3.5 w-3.5 text-cyan-400" />
+          <div className="rounded-lg border border-hairline-soft bg-surface p-3.5 space-y-2">
+            <div className="flex items-center gap-1.5 font-medium text-ink">
+              <Clock className="h-3.5 w-3.5 text-tone-info" />
               后台定时自动巡检
             </div>
             <select
@@ -160,24 +160,24 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
               <option value={10}>每 10 分钟自动巡检全部机器与服务</option>
               <option value={30}>每 30 分钟自动巡检全部机器与服务</option>
             </select>
-            <div className="text-[11px] text-slate-500">
+            <div className="text-[12px] text-muted">
               开启后，Dashbord 会在后台静默检测机器重启、CPU/内存/磁盘与 systemd/Docker 服务存活状态。
             </div>
           </div>
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-slate-800 bg-slate-950/60 px-5 py-3">
+        <div className="flex justify-end gap-2 border-t border-hairline-soft bg-surface px-5 py-3">
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex h-9 items-center rounded-lg px-3.5 text-xs text-slate-400 hover:bg-slate-800"
+            className="inline-flex h-9 items-center rounded-lg px-3.5 text-xs text-muted hover:bg-surface-strong"
           >
             取消
           </button>
           <button
             type="submit"
             disabled={saving}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+            className="ui-btn ui-btn-primary"
           >
             {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             保存设置

@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import {
   Archive,
+  Box,
   ChevronDown,
   ChevronRight,
   Edit2,
@@ -23,6 +24,7 @@ import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import { FolderPickerModal } from '../components/FolderPickerModal'
 import { useEscape } from '../../../hooks/useEscape'
 import type { Artifact, ArtifactMapping, Deployment, DockerConfig, Project } from '../../../types'
+import { Card, EmptyState, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar } from '../../../ui/kit'
 
 interface Props {
   projects: Project[]
@@ -339,260 +341,233 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
   const mappings = form.artifact_mappings || []
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100">服务模板与本地产物仓库</h1>
-          <p className="mt-1 text-xs text-slate-400">
-            每个服务原地绑定本机文件夹，支持默认环境变量加密存储、Docker 配置模板，并在 <code className="text-slate-300">~/.dashbord/artifacts/</code> 归档稳定版
-          </p>
-        </div>
-        <button
-          onClick={openCreate}
-          className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-600 px-3.5 text-xs font-medium text-white shadow hover:bg-indigo-500"
-        >
-          <Plus className="h-4 w-4" /> 新建服务模板
-        </button>
-      </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="服务与产物库"
+        description={
+          <>
+            每个服务绑定一个本机目录，可保存加密的默认环境变量和 Docker 配置模板；稳定版产物归档在 <code className="font-mono text-body">~/.dashbord/artifacts/</code>。
+          </>
+        }
+        meta={projects.length > 0 && <span><span className="font-medium text-ink">{projects.length}</span> 个服务模板</span>}
+        actions={
+          <button onClick={openCreate} className="ui-btn ui-btn-primary ui-btn-lg">
+            <Plus className="h-4 w-4" /> 新建服务模板
+          </button>
+        }
+      />
 
       {projects.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative min-w-[240px] flex-1 max-w-md">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索服务名称、Slug 或本机目录路径..."
-              className="ui-input pl-9"
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            {[
-              { id: 'all', label: '全部类型' },
-              { id: 'binary', label: '二进制' },
-              { id: 'docker', label: 'Docker' },
-              { id: 'frontend', label: '前端静态' },
-              { id: 'script', label: 'Python/Node' },
-              { id: 'legacy', label: '存量纳管' },
-            ].map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTypeFilter(t.id)}
-                className={`rounded-lg px-2.5 py-1.5 font-medium transition ${
-                  typeFilter === t.id ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        <Toolbar>
+          <SearchField value={search} onChange={setSearch} placeholder="搜索服务名称、Slug 或本机目录" />
+          <Segmented
+            value={typeFilter}
+            onChange={setTypeFilter}
+            options={[
+              { value: 'all', label: '全部' },
+              { value: 'binary', label: '二进制' },
+              { value: 'docker', label: 'Docker' },
+              { value: 'frontend', label: '前端静态' },
+              { value: 'script', label: 'Python / Node' },
+              { value: 'legacy', label: '存量纳管' },
+            ]}
+          />
+        </Toolbar>
       )}
 
       {projects.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-12 text-center text-sm text-slate-400">
-          暂无服务模板。点击右上角「新建服务模板」，选择你的本机项目文件夹即可开始。
-        </div>
+        <EmptyState
+          icon={Box}
+          title="还没有服务模板"
+          description="每个服务绑定一个本机项目目录，保存构建命令、产物映射与默认环境变量，之后即可一键发版到任意机器。"
+          action={
+            <button type="button" onClick={openCreate} className="ui-btn ui-btn-primary">
+              <Plus className="h-4 w-4" /> 新建服务模板
+            </button>
+          }
+        />
       ) : filteredProjects.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center text-xs text-slate-500">
-          无匹配的服务模板
-        </div>
+        <EmptyState icon={Search} title="没有匹配的服务模板" description="换个关键词或类型试试。" />
       ) : (
-        <div className="space-y-3">
-          {filteredProjects.map((p) => {
-            const expanded = expandedId === p.id
-            const arts = artifactsMap[p.id] || []
-            return (
-              <div key={p.id} className="ui-card overflow-hidden">
-                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-                  <div className="flex min-w-0 flex-1 items-center gap-3">
-                    <button
-                      onClick={() => toggleExpand(p.id)}
-                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
-                    >
-                      {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                    </button>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate font-semibold text-slate-100">{p.name}</span>
-                        <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-400">{p.slug}</span>
-                        <ServiceTypeBadge type={p.service_type} />
-                      </div>
-                      <div className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-[11px] text-slate-400">
-                        {p.local_dir && <span className="break-all">本机目录: {p.local_dir}</span>}
-                        <span className="break-all">默认远端: {p.default_remote_dir}</span>
-                        <span className="shrink-0">映射规则: {p.artifact_mappings?.length || 0} 条</span>
-                        <span className="shrink-0 text-amber-300/90">默认变量: {p.default_env_vars?.length || 0} 项</span>
-                        {p.service_type === 'docker' && (
-                          <span className="shrink-0 text-sky-300">
-                            Docker: {p.default_docker_config?.deploy_mode || 'dockerfile'}
-                            {p.default_docker_config?.image ? ` (${p.default_docker_config.image})` : ''}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      onClick={() => onOpenEnv(p)}
-                      className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
-                    >
-                      <KeyRound className="h-3.5 w-3.5" /> 环境变量
-                      {(p.default_env_vars?.length || 0) > 0 && (
-                        <span className="rounded bg-amber-500/20 px-1 font-mono text-[10px]">{p.default_env_vars.length}</span>
-                      )}
-                    </button>
-                    <button
-                      onClick={() => toggleExpand(p.id)}
-                      className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-                    >
-                      <Archive className="h-3.5 w-3.5 text-indigo-400" /> 本地产物库
-                    </button>
-                    <button
-                      onClick={() => openEdit(p)}
-                      title="编辑模板"
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700/80 bg-slate-800/70 text-slate-400 hover:bg-slate-700 hover:text-white"
-                    >
-                      <Edit2 className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      onClick={() => remove(p)}
-                      title="删除模板"
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700/80 bg-slate-800/70 text-slate-400 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                {expanded && (
-                  <div className="space-y-3 border-t border-slate-800 bg-slate-950/60 p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-slate-300">本地版本化产物库（开发半成品期也可直接选历史稳定包推新机）</span>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {p.service_type !== 'legacy' && (
-                          <>
-                            <button
-                              disabled={buildingProjId === p.id}
-                              onClick={() => buildArchiveOnly(p, 'amd64', false)}
-                              className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 text-xs font-medium text-indigo-300 hover:bg-indigo-500/25 disabled:opacity-50"
-                            >
-                              {buildingProjId === p.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Hammer className="h-3.5 w-3.5" />}
-                              执行构建并入库
-                            </button>
-                            <button
-                              disabled={buildingProjId === p.id}
-                              onClick={() => buildArchiveOnly(p, 'any', true)}
-                              className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
-                              title="不运行构建命令，直接把本机目录按映射规则收集入库"
-                            >
-                              跳过构建直接收集目录
-                            </button>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setPickerTarget({ kind: 'import_artifact', projectId: p.id })}
-                          className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-                        >
-                          <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
-                          选本机目录/文件入库
-                        </button>
-                        <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-300 hover:bg-slate-700">
-                          <Upload className="h-3.5 w-3.5 text-slate-400" />
-                          上传单个文件
-                          <input
-                            type="file"
-                            className="hidden"
-                            onChange={(e) => {
-                              const f = e.target.files?.[0]
-                              if (f) uploadArtifact(p.id, f)
-                              e.target.value = ''
-                            }}
-                          />
-                        </label>
-                      </div>
-                    </div>
-
-                    {buildLogProjId === p.id && buildLogs.length > 0 && (
-                      <div className={`overflow-hidden rounded-lg border ${buildLogFailed ? 'border-rose-500/50' : 'border-slate-800'} bg-[#070a12]`}>
-                        <div className="flex items-center justify-between border-b border-slate-800 px-3 py-1.5 text-[11px]">
-                          <span className={buildLogFailed ? 'font-medium text-rose-400' : 'text-slate-400'}>
-                            {buildingProjId === p.id ? '正在执行...' : buildLogFailed ? '构建/打包失败（完整日志如下）' : '执行日志'}
-                          </span>
-                          {buildingProjId !== p.id && (
-                            <button
-                              type="button"
-                              onClick={() => setBuildLogProjId(null)}
-                              className="text-slate-500 hover:text-slate-200"
-                            >
-                              关闭日志
-                            </button>
-                          )}
-                        </div>
-                        <pre className="max-h-56 overflow-y-auto p-3 font-mono text-[11px] leading-relaxed text-slate-300 whitespace-pre-wrap">
-                          {buildLogs.join('\n')}
-                        </pre>
-                      </div>
-                    )}
-
-                    {arts.length === 0 ? (
-                      <div className="rounded-lg border border-dashed border-slate-800 py-6 text-center text-xs text-slate-500">
-                        暂无本地归档包
-                      </div>
-                    ) : (
-                      <div className="divide-y divide-slate-800/70 rounded-lg border border-slate-800 bg-slate-900/50">
-                        {arts.map((a) => (
-                          <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
-                            <div>
-                              <div className="flex items-center gap-2 font-mono">
-                                <span className="font-medium text-slate-200">{a.version}</span>
-                                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{a.arch}</span>
-                                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{a.source_type}</span>
-                                {a.pinned && (
-                                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">★ 稳定交付版</span>
-                                )}
-                              </div>
-                              <div className="mt-0.5 text-[11px] text-slate-500">
-                                {a.notes || a.git_commit || '无备注'} · {formatBytes(a.size_bytes)} · {formatTime(a.created_at)}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                onClick={() => togglePin(a)}
-                                className={`rounded border px-2 py-1 text-[11px] ${
-                                  a.pinned
-                                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-                                    : 'border-slate-700 bg-slate-800 text-slate-400 hover:text-amber-300'
-                                }`}
-                              >
-                                <Pin className="mr-1 inline h-3 w-3" />
-                                {a.pinned ? '取消星标' : '标为稳定版'}
-                              </button>
-                              <button onClick={() => deleteArtifact(a)} className="rounded p-1.5 text-slate-500 hover:text-rose-400">
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
+        <Card flush>
+          <div className="overflow-x-auto">
+            <table className="ui-table min-w-[920px]">
+              <thead>
+                <tr>
+                  <th className="w-10" />
+                  <th>服务</th>
+                  <th>本机目录</th>
+                  <th>默认远端</th>
+                  <th className="text-right">映射 / 变量</th>
+                  <th className="w-px text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredProjects.map((p) => {
+                  const expanded = expandedId === p.id
+                  const arts = artifactsMap[p.id] || []
+                  const envCount = p.default_env_vars?.length || 0
+                  return (
+                    <Fragment key={p.id}>
+                      <tr className={expanded ? 'bg-surface' : ''}>
+                        <td className="!pr-0">
+                          <button type="button" aria-label={expanded ? '收起产物库' : '展开产物库'} onClick={() => toggleExpand(p.id)} className="ui-icon-btn h-7 w-7">
+                            <ChevronRight className={`h-4 w-4 transition-transform duration-[var(--duration-base)] ${expanded ? 'rotate-90' : ''}`} />
+                          </button>
+                        </td>
+                        <td>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium text-ink">{p.name}</span>
+                            <Tag mono>{p.slug}</Tag>
+                            <ServiceTypeBadge type={p.service_type} />
                           </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )
-          })}
-        </div>
+                          {(p.description || p.service_type === 'docker') && (
+                            <div className="mt-0.5 truncate text-[12px] text-muted">
+                              {p.service_type === 'docker'
+                                ? `Docker · ${p.default_docker_config?.deploy_mode || 'dockerfile'}${p.default_docker_config?.image ? ` · ${p.default_docker_config.image}` : ''}`
+                                : p.description}
+                            </div>
+                          )}
+                        </td>
+                        <td className="max-w-[280px]">
+                          <span className="block truncate font-mono text-[12px] text-muted" title={p.local_dir}>
+                            {p.local_dir || '—'}
+                          </span>
+                        </td>
+                        <td>
+                          <span className="font-mono text-[12px] text-body">{p.default_remote_dir || '—'}</span>
+                        </td>
+                        <td className="whitespace-nowrap text-right font-mono text-[12px] tabular-nums text-muted">
+                          {p.artifact_mappings?.length || 0} / {envCount}
+                        </td>
+                        <td>
+                          <div className="flex items-center justify-end gap-1">
+                            <button type="button" onClick={() => onOpenEnv(p)} className="ui-btn h-8">
+                              <KeyRound className="h-3.5 w-3.5" /> 环境变量
+                              {envCount > 0 && <span className="font-mono text-[11px] text-muted">{envCount}</span>}
+                            </button>
+                            <button type="button" onClick={() => toggleExpand(p.id)} className="ui-btn h-8">
+                              <Archive className="h-3.5 w-3.5" /> 产物库
+                            </button>
+                            <RowMenu
+                              items={[
+                                { label: '编辑模板', icon: Edit2, onClick: () => openEdit(p) },
+                                { label: '删除模板', icon: Trash2, danger: true, separator: true, onClick: () => remove(p) },
+                              ]}
+                            />
+                          </div>
+                        </td>
+                      </tr>
+                      {expanded && (
+                        <tr className="hover:!bg-transparent">
+                          <td colSpan={6} className="!p-0">
+                            <div className="space-y-3 border-t border-hairline-soft bg-surface px-5 py-4">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <div className="text-[13px] font-semibold text-ink">本地版本化产物库</div>
+                                  <div className="mt-0.5 text-[12px] text-muted">开发期也可以直接选历史稳定包发到新机器。</div>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {p.service_type !== 'legacy' && (
+                                    <>
+                                      <button type="button" disabled={buildingProjId === p.id} onClick={() => buildArchiveOnly(p, 'amd64', false)} className="ui-btn ui-btn-primary h-8">
+                                        {buildingProjId === p.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Hammer className="h-3.5 w-3.5" />}
+                                        构建并入库
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={buildingProjId === p.id}
+                                        onClick={() => buildArchiveOnly(p, 'any', true)}
+                                        className="ui-btn h-8"
+                                        title="不运行构建命令，直接把本机目录按映射规则收集入库"
+                                      >
+                                        跳过构建直接收集
+                                      </button>
+                                    </>
+                                  )}
+                                  <button type="button" onClick={() => setPickerTarget({ kind: 'import_artifact', projectId: p.id })} className="ui-btn h-8">
+                                    <FolderOpen className="h-3.5 w-3.5" /> 选本机目录 / 文件
+                                  </button>
+                                  <label className="ui-btn h-8 cursor-pointer">
+                                    <Upload className="h-3.5 w-3.5" /> 上传文件
+                                    <input
+                                      type="file"
+                                      className="hidden"
+                                      onChange={(e) => {
+                                        const f = e.target.files?.[0]
+                                        if (f) uploadArtifact(p.id, f)
+                                        e.target.value = ''
+                                      }}
+                                    />
+                                  </label>
+                                </div>
+                              </div>
+
+                              {buildLogProjId === p.id && buildLogs.length > 0 && (
+                                <div className="ui-code overflow-hidden rounded-md border border-hairline">
+                                  <div className="flex items-center justify-between border-b border-hairline-soft px-3 py-1.5 text-[12px]">
+                                    <span className={buildLogFailed ? 'font-medium text-tone-error' : 'text-muted'}>
+                                      {buildingProjId === p.id ? '正在执行…' : buildLogFailed ? '构建 / 打包失败（完整日志如下）' : '执行日志'}
+                                    </span>
+                                    {buildingProjId !== p.id && (
+                                      <button type="button" onClick={() => setBuildLogProjId(null)} className="text-muted hover:text-ink">
+                                        关闭日志
+                                      </button>
+                                    )}
+                                  </div>
+                                  <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap p-3 font-mono text-[12px] leading-relaxed text-body">{buildLogs.join('\n')}</pre>
+                                </div>
+                              )}
+
+                              {arts.length === 0 ? (
+                                <div className="rounded-md border border-dashed border-hairline py-6 text-center text-[13px] text-muted">暂无本地归档包</div>
+                              ) : (
+                                <ul className="divide-y divide-hairline-soft overflow-hidden rounded-md border border-hairline bg-canvas">
+                                  {arts.map((a) => (
+                                    <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+                                      <div className="min-w-0">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span className="font-mono text-[13px] font-medium text-ink">{a.version}</span>
+                                          <Tag mono>{a.arch}</Tag>
+                                          <Tag>{a.source_type}</Tag>
+                                          {a.pinned && <Pill tone="warn">稳定交付版</Pill>}
+                                        </div>
+                                        <div className="mt-0.5 text-[12px] text-muted">
+                                          {a.notes || a.git_commit || '无备注'} · {formatBytes(a.size_bytes)} · {formatTime(a.created_at)}
+                                        </div>
+                                      </div>
+                                      <div className="flex items-center gap-1">
+                                        <button type="button" onClick={() => togglePin(a)} className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]">
+                                          <Pin className="h-3 w-3" /> {a.pinned ? '取消稳定版' : '标为稳定版'}
+                                        </button>
+                                        <button type="button" aria-label="删除产物" onClick={() => deleteArtifact(a)} className="ui-icon-btn h-7 w-7 hover:!text-tone-error">
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      </div>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Card>
       )}
 
       {/* Create/Edit Service Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <form onSubmit={save} className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
-              <span className="font-semibold text-slate-100">{editing ? '编辑服务模板' : '新建服务模板'}</span>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-white">
+        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+          <form onSubmit={save} className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+            <div className="flex shrink-0 items-center justify-between border-b border-hairline-soft px-5 py-3.5">
+              <span className="font-semibold text-ink">{editing ? '编辑服务模板' : '新建服务模板'}</span>
+              <button type="button" onClick={() => setModalOpen(false)} className="text-muted hover:text-ink">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -614,8 +589,8 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                       onClick={() => applyPreset(t.id as any)}
                       className={`h-9 rounded-lg border px-3 font-medium transition ${
                         form.service_type === t.id
-                          ? 'border-indigo-500 bg-indigo-500/15 text-indigo-300'
-                          : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-slate-200'
+                          ? 'border-hairline-strong bg-tone-info-soft text-tone-info'
+                          : 'border-hairline bg-surface text-muted hover:text-ink'
                       }`}
                     >
                       {t.label}
@@ -660,7 +635,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                       <button
                         type="button"
                         onClick={() => setPickerTarget({ kind: 'local_dir' })}
-                        className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 text-indigo-300 hover:bg-indigo-500/25"
+                        className="ui-btn ui-btn-lg shrink-0 whitespace-nowrap"
                       >
                         <FolderOpen className="h-3.5 w-3.5" /> 选目录
                       </button>
@@ -668,7 +643,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                         type="button"
                         disabled={!form.local_dir}
                         onClick={() => form.local_dir && autoDetectLocalDir(form.local_dir)}
-                        className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40"
+                        className="ui-btn ui-btn-lg shrink-0 whitespace-nowrap disabled:opacity-40"
                         title="扫描该目录自动填充构建命令、映射清单与启动命令"
                       >
                         <Sparkles className="h-3.5 w-3.5" /> 智能填充
@@ -679,7 +654,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                   {form.service_type !== 'docker' && (
                     <div>
                       <label className="ui-label">
-                        本地构建命令（可选，自动注入 <code className="text-indigo-300">${'{TARGET_OS}'}</code> 和 <code className="text-indigo-300">${'{TARGET_ARCH}'}</code>）
+                        本地构建命令（可选，自动注入 <code className="text-tone-info">${'{TARGET_OS}'}</code> 和 <code className="text-tone-info">${'{TARGET_ARCH}'}</code>）
                       </label>
                       <input
                         value={form.build_command || ''}
@@ -691,11 +666,11 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                   )}
 
                   {/* Multi-folder Artifact Mapping */}
-                  <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+                  <div className="space-y-2 rounded-lg border border-hairline-soft bg-surface p-3.5">
                     <div className="flex items-center justify-between">
                       <div>
-                        <div className="font-medium text-slate-200">要上传的文件提取与映射清单（支持跨文件夹绝对路径）</div>
-                        <div className="text-[11px] text-slate-500">源路径可写相对路径（如 dist/server）或本机任意其他文件夹的绝对路径</div>
+                        <div className="font-medium text-ink">要上传的文件提取与映射清单（支持跨文件夹绝对路径）</div>
+                        <div className="text-[12px] text-muted">源路径可写相对路径（如 dist/server）或本机任意其他文件夹的绝对路径</div>
                       </div>
                       <button
                         type="button"
@@ -705,7 +680,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                             artifact_mappings: [...mappings, { source: '', target: '.', executable: false }],
                           })
                         }
-                        className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 text-[11px] text-slate-200 hover:bg-slate-700"
+                        className="ui-btn h-7 px-2.5 text-[12px]"
                       >
                         <Plus className="h-3 w-3" /> 添加路径映射
                       </button>
@@ -726,13 +701,13 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                           <button
                             type="button"
                             onClick={() => setPickerTarget({ kind: 'mapping', index: idx })}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-300 hover:text-indigo-300"
+                            className="ui-icon-btn h-9 w-9"
                             title="浏览选择路径"
                           >
                             <FolderOpen className="h-3.5 w-3.5" />
                           </button>
                         </div>
-                        <span className="text-slate-500">→</span>
+                        <span className="text-muted">→</span>
                         <input
                           value={m.target}
                           onChange={(e) => {
@@ -743,7 +718,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                           placeholder="远端相对路径（如 server 或 .）"
                           className="ui-input w-40 font-mono"
                         />
-                        <label className="flex items-center gap-1 text-[11px] text-slate-400">
+                        <label className="flex items-center gap-1 text-[12px] text-muted">
                           <input
                             type="checkbox"
                             checked={m.executable}
@@ -752,14 +727,14 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                               next[idx] = { ...m, executable: e.target.checked }
                               setForm({ ...form, artifact_mappings: next })
                             }}
-                            className="accent-indigo-500"
+                            className=""
                           />
                           +x
                         </label>
                         <button
                           type="button"
                           onClick={() => setForm({ ...form, artifact_mappings: mappings.filter((_, i) => i !== idx) })}
-                          className="p-1 text-slate-500 hover:text-rose-400"
+                          className="p-1 text-muted hover:text-tone-error"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -837,14 +812,14 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
               />
             </div>
 
-            <div className="flex shrink-0 justify-end gap-2 border-t border-slate-800 bg-slate-950/60 px-5 py-3">
-              <button type="button" onClick={() => setModalOpen(false)} className="inline-flex h-9 items-center rounded-lg px-3.5 text-xs text-slate-400 hover:bg-slate-800">
+            <div className="flex shrink-0 justify-end gap-2 border-t border-hairline-soft bg-surface px-5 py-3">
+              <button type="button" onClick={() => setModalOpen(false)} className="inline-flex h-9 items-center rounded-lg px-3.5 text-xs text-muted hover:bg-surface-strong">
                 取消
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                className="ui-btn ui-btn-primary"
               >
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 保存服务模板
@@ -887,13 +862,6 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
 }
 
 function ServiceTypeBadge({ type }: { type: string }) {
-  const map: Record<string, { label: string; cls: string }> = {
-    binary: { label: '二进制服务', cls: 'bg-indigo-500/15 text-indigo-300' },
-    frontend: { label: '前端静态', cls: 'bg-cyan-500/15 text-cyan-300' },
-    script: { label: 'Python/Node', cls: 'bg-emerald-500/15 text-emerald-300' },
-    docker: { label: 'Docker 容器', cls: 'bg-sky-500/15 text-sky-300' },
-    legacy: { label: '存量纳管', cls: 'bg-amber-500/15 text-amber-300' },
-  }
-  const info = map[type] || { label: type, cls: 'bg-slate-800 text-slate-300' }
-  return <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${info.cls}`}>{info.label}</span>
+  const label: Record<string, string> = { binary: '二进制', frontend: '前端静态', script: 'Python / Node', docker: 'Docker', legacy: '存量纳管' }
+  return <Tag>{label[type] || type}</Tag>
 }

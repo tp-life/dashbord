@@ -42,12 +42,15 @@ func DialContext(ctx context.Context, host *store.Host, timeout time.Duration) (
 		}
 	}
 
+	// "Via proxy" is a property of the target host and applies to the first TCP hop only
+	// (the bastion when a jump chain exists); later hops tunnel through SSH as before.
+	viaProxy := host.ViaProxy
 	var prev *ssh.Client
 	for _, hop := range host.JumpChain {
 		if hop == nil {
 			continue
 		}
-		hopClient, err := dialHopSSH(ctx, hop, prev, timeout)
+		hopClient, err := dialHopSSH(ctx, hop, prev, timeout, viaProxy && prev == nil)
 		if err != nil {
 			closeOpened()
 			return nil, fmt.Errorf("跳板机 [%s] 连接失败: %w", hop.Name, err)
@@ -56,7 +59,7 @@ func DialContext(ctx context.Context, host *store.Host, timeout time.Duration) (
 		prev = hopClient
 	}
 
-	targetClient, err := dialHopSSH(ctx, host, prev, timeout)
+	targetClient, err := dialHopSSH(ctx, host, prev, timeout, viaProxy && prev == nil)
 	if err != nil {
 		closeOpened()
 		if len(host.JumpChain) > 0 {
@@ -79,7 +82,7 @@ var dialRawTCP = func(ctx context.Context, addr string, timeout time.Duration) (
 	return dialer.DialContext(ctx, "tcp", addr)
 }
 
-func dialHopSSH(ctx context.Context, host *store.Host, via *ssh.Client, timeout time.Duration) (*ssh.Client, error) {
+func dialHopSSH(ctx context.Context, host *store.Host, via *ssh.Client, timeout time.Duration, viaProxy bool) (*ssh.Client, error) {
 	authMethods, err := buildAuthMethods(host)
 	if err != nil {
 		return nil, err
@@ -100,7 +103,7 @@ func dialHopSSH(ctx context.Context, host *store.Host, via *ssh.Client, timeout 
 
 	var rawConn net.Conn
 	if via == nil {
-		rawConn, err = dialRawTCP(ctx, addr, timeout)
+		rawConn, err = dialFirstHop(ctx, addr, viaProxy, timeout)
 		if err != nil {
 			return nil, fmt.Errorf("SSH 连接 %s 失败: %w", addr, err)
 		}

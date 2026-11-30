@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"dashbord/internal/events"
 	"dashbord/internal/monitor"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
@@ -67,6 +68,39 @@ type initTask struct {
 	finishedAt  *time.Time
 	cancel      context.CancelFunc
 	subs        map[chan InitTaskEvent]struct{}
+	bus         *events.Bus
+	lastPub     time.Time
+}
+
+// progressEvery bounds how often a task's log output is reported to the task tray.
+const progressEvery = time.Second
+
+func (t *initTask) trayLocked() events.Task {
+	title := t.hostName
+	if len(t.scriptNames) > 0 {
+		title += " · " + strings.Join(t.scriptNames, "、")
+	}
+	info := events.Task{
+		ID: t.id, Kind: "init", Module: "deploy", Title: title, Status: t.status,
+		Link: &events.Link{Module: "deploy", Tab: "init", Ref: t.id}, StartedAt: t.startedAt, FinishedAt: t.finishedAt,
+	}
+	if t.status != "running" {
+		info.Message = t.errMsg
+	} else if n := len(t.logs); n > 0 {
+		info.Message = t.logs[n-1].Message
+	}
+	return info
+}
+
+// publish sends a task lifecycle event (call without holding t.mu).
+func (t *initTask) publish(started bool) {
+	if t.bus == nil {
+		return
+	}
+	t.mu.Lock()
+	info := t.trayLocked()
+	t.mu.Unlock()
+	t.bus.Publish(events.TaskEvent(info, started))
 }
 
 func (t *initTask) snapshotLocked(includeLogs bool) InitTaskSnapshot {
@@ -108,7 +142,15 @@ func (t *initTask) appendLog(msg string) {
 		Type:  "log",
 		Entry: &entry,
 	})
+	// Scripts can print thousands of lines: report at most one progress update per second.
+	report := t.bus != nil && time.Since(t.lastPub) >= progressEvery
+	if report {
+		t.lastPub = time.Now()
+	}
 	t.mu.Unlock()
+	if report {
+		t.publish(false)
+	}
 }
 
 func (t *initTask) finish(status, errMsg, notice string) {
@@ -143,6 +185,7 @@ func (t *initTask) finish(status, errMsg, notice string) {
 	}
 	t.subs = make(map[chan InitTaskEvent]struct{})
 	t.mu.Unlock()
+	t.publish(false)
 }
 
 func (t *initTask) broadcastLocked(ev InitTaskEvent) {
@@ -160,6 +203,8 @@ func (t *initTask) broadcastLocked(ev InitTaskEvent) {
 type InitManager struct {
 	store  *store.Store
 	runner InitRunner
+	// Events receives task lifecycle events for the task tray; nil disables them.
+	Events *events.Bus
 
 	mu    sync.RWMutex
 	tasks map[string]*initTask
@@ -286,10 +331,12 @@ func (m *InitManager) launch(host *store.Host, scriptIDs, names []string, job In
 		},
 	}
 
+	t.bus = m.Events
 	m.mu.Lock()
 	m.tasks[t.id] = t
 	m.pruneFinishedLocked()
 	m.mu.Unlock()
+	t.publish(true)
 
 	snap := t.snapshotLocked(true)
 

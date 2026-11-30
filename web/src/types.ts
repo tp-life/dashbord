@@ -19,6 +19,7 @@ export interface Host {
   key_path: string
   use_ssh_pass_for_sudo: boolean
   jump_host_id: string
+  via_proxy?: boolean
   jump_host_name?: string
   host_key_fp?: string
   has_password: boolean
@@ -54,6 +55,7 @@ export interface HostInput {
   sudo_password: string
   use_ssh_pass_for_sudo: boolean
   jump_host_id: string
+  via_proxy?: boolean
 }
 
 export interface DockerConfig {

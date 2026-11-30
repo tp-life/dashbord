@@ -63,12 +63,19 @@ func (s *Server) Router() http.Handler {
 	return r
 }
 
+// handleListModules returns every module's ID (kept for compatibility) and its manifest, which the
+// web shell uses to register connector modules dynamically.
 func (s *Server) handleListModules(w http.ResponseWriter, r *http.Request) {
 	ids := make([]string, 0, len(s.Modules))
+	manifests := make([]module.Manifest, 0, len(s.Modules))
 	for _, m := range s.Modules {
 		ids = append(ids, m.ID())
+		manifests = append(manifests, module.Describe(m))
+		if p, ok := m.(module.ManifestProvider); ok {
+			manifests = append(manifests, p.Manifests()...)
+		}
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"modules": ids})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"modules": ids, "manifests": manifests})
 }
 
 func (s *Server) notifyPanelSettings(ps *store.PanelSettings) {

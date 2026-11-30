@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Loader2, Search } from 'lucide-react'
+import { CornerDownLeft, Loader2, Search } from 'lucide-react'
 import { useEscape } from '../hooks/useEscape'
 import type { CommandItem, CommandSearch, ModuleId } from './context'
 
@@ -12,7 +12,7 @@ interface Props {
   onRun: (item: CommandItem) => void
 }
 
-const MODULE_TAG: Record<ModuleId, string> = { deploy: '远程', local: '本机' }
+const MODULE_TAG: Record<ModuleId, string> = { home: '工作台', deploy: '远程', local: '本机', proxyd: '代理', tailscale: 'Tailnet' }
 
 export function CommandPalette({ open, module, commands, searches, onClose, onRun }: Props) {
   const [query, setQuery] = useState('')
@@ -74,9 +74,8 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
     setActiveIdx(0)
   }, [query])
 
-  if (!open) return null
-
   const choose = (it: CommandItem) => {
+    if (!open) return
     onClose()
     onRun(it)
   }
@@ -94,67 +93,83 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
     }
   }
 
+  // Group consecutive items by category for section headings.
+  let lastCat = ''
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-[65] flex items-start justify-center bg-black/70 px-4 pt-[12vh] backdrop-blur-sm"
+      data-state={open ? 'open' : 'closed'}
+      className="ui-overlay fixed inset-0 z-[65] flex items-start justify-center px-4 pt-[14vh]"
     >
       <div
         onClick={(e) => e.stopPropagation()}
         onKeyDown={onKeyDown}
-        className="flex max-h-[68vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl"
+        role="dialog"
+        aria-label="快捷搜索与跳转"
+        className="flex max-h-[64vh] w-full max-w-[600px] flex-col overflow-hidden rounded-xl border border-hairline bg-canvas shadow-2xl"
       >
-        <div className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-3">
-          <Search className="h-4 w-4 shrink-0 text-indigo-400" />
+        <div className="flex h-12 items-center gap-3 border-b border-hairline px-4">
+          {searching ? <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted" /> : <Search className="h-4 w-4 shrink-0 text-muted" />}
           <input
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索终端、发版、日志、本机服务、已安装服务、页面跳转..."
-            className="flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
+            placeholder="搜索页面、服务、终端、日志、操作…"
+            role="combobox"
+            aria-expanded
+            aria-controls="cmd-list"
+            className="h-full flex-1 bg-transparent text-[14px] text-ink placeholder:text-muted-soft focus:outline-none"
           />
-          {searching && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-500" />}
-          <kbd className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-            ESC
-          </kbd>
+          <kbd className="ui-kbd">Esc</kbd>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-2">
+        <div id="cmd-list" role="listbox" className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
-            <div className="py-10 text-center text-xs text-slate-500">
-              {searching ? '正在搜索本机已安装的服务...' : '没有匹配的快捷指令'}
-            </div>
+            <div className="py-12 text-center text-[13px] text-muted">{searching ? '正在搜索本机已安装的服务…' : '没有匹配的结果'}</div>
           ) : (
             filtered.map((it, idx) => {
               const Icon = it.icon
               const active = idx === activeIdx
+              const heading = it.category !== lastCat
+              lastCat = it.category
               return (
-                <button
-                  key={it.id}
-                  type="button"
-                  onMouseEnter={() => setActiveIdx(idx)}
-                  onClick={() => choose(it)}
-                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition ${
-                    active ? 'bg-indigo-600/25 text-indigo-100' : 'text-slate-300 hover:bg-slate-800/70'
-                  }`}
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-indigo-300' : 'text-slate-400'}`} />
-                    <div className="min-w-0">
-                      <div className="truncate font-medium">{it.title}</div>
-                      {it.sub && <div className="truncate font-mono text-[10px] text-slate-500">{it.sub}</div>}
-                    </div>
-                  </div>
-                  <span className="flex shrink-0 items-center gap-1">
-                    {it.module !== module && (
-                      <span className="rounded bg-teal-500/15 px-1 py-0.5 text-[9px] text-teal-300">{MODULE_TAG[it.module]}</span>
-                    )}
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{it.category}</span>
-                  </span>
-                </button>
+                <div key={it.id}>
+                  {heading && <div className="ui-eyebrow px-2.5 pb-1 pt-2.5">{it.category}</div>}
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    ref={active ? (el) => el?.scrollIntoView({ block: 'nearest' }) : undefined}
+                    onMouseMove={() => idx !== activeIdx && setActiveIdx(idx)}
+                    onClick={() => choose(it)}
+                    className={`flex h-10 w-full items-center justify-between gap-3 rounded-md px-2.5 text-left text-[13px] transition-none ${
+                      active ? 'bg-surface-strong text-ink' : 'text-body'
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-primary' : 'text-muted'}`} />
+                      <span className="truncate font-medium">{it.title}</span>
+                      {it.sub && <span className="truncate font-mono text-[11px] text-muted-soft">{it.sub}</span>}
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      {it.module !== module && <span className="rounded-sm bg-surface-sunken px-1.5 py-px text-[11px] text-muted">{MODULE_TAG[it.module] || it.module}</span>}
+                      {active && <CornerDownLeft className="h-3.5 w-3.5 text-muted" />}
+                    </span>
+                  </button>
+                </div>
               )
             })
           )}
+        </div>
+        <div className="flex h-9 shrink-0 items-center gap-4 border-t border-hairline bg-surface px-4 text-[11px] text-muted">
+          <span className="flex items-center gap-1">
+            <kbd className="ui-kbd">↑</kbd>
+            <kbd className="ui-kbd">↓</kbd> 选择
+          </span>
+          <span className="flex items-center gap-1">
+            <kbd className="ui-kbd">↵</kbd> 打开
+          </span>
+          <span className="ml-auto">输入两个字以上会同时搜索本机已安装的服务</span>
         </div>
       </div>
     </div>

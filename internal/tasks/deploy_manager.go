@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"dashbord/internal/deployer"
+	"dashbord/internal/events"
 	"dashbord/internal/store"
 
 	"github.com/google/uuid"
@@ -97,6 +98,35 @@ type deployTask struct {
 	finishedAt     *time.Time
 	cancel         context.CancelFunc
 	subs           map[chan DeployTaskEvent]struct{}
+	bus            *events.Bus
+	lastStage      string
+}
+
+// trayLocked describes the task for the task tray (events.Task).
+func (t *deployTask) trayLocked() events.Task {
+	link := &events.Link{Module: "deploy", Tab: "deployments", Ref: t.deploymentID}
+	info := events.Task{
+		ID: t.id, Kind: "deploy", Module: "deploy", Title: t.title, Status: t.status, Stage: t.lastStage,
+		Link: link, StartedAt: t.startedAt, FinishedAt: t.finishedAt,
+	}
+	if t.status != "running" {
+		info.Message = t.summary
+		if t.errMsg != "" {
+			info.Message = t.errMsg
+		}
+	}
+	return info
+}
+
+// publish sends a task lifecycle event (call without holding t.mu).
+func (t *deployTask) publish(started bool) {
+	if t.bus == nil {
+		return
+	}
+	t.mu.Lock()
+	info := t.trayLocked()
+	t.mu.Unlock()
+	t.bus.Publish(events.TaskEvent(info, started))
 }
 
 func (t *deployTask) snapshotLocked(includeLogs bool) DeployTaskSnapshot {
@@ -145,7 +175,15 @@ func (t *deployTask) emitLog(depID, instance, stage, msg string) {
 		t.logs = append(t.logs, entry)
 	}
 	t.broadcastLocked(DeployTaskEvent{Type: "log", Entry: &entry})
+	stageChanged := stage != "" && stage != t.lastStage
+	if stageChanged {
+		t.lastStage = stage
+	}
 	t.mu.Unlock()
+	// Only stage transitions reach the task tray; log lines stay on the task's own WebSocket.
+	if stageChanged {
+		t.publish(false)
+	}
 }
 
 func (t *deployTask) setInstanceState(depID, status, msg string) {
@@ -186,6 +224,7 @@ func (t *deployTask) finish(status, summary, errMsg string) {
 	}
 	t.subs = make(map[chan DeployTaskEvent]struct{})
 	t.mu.Unlock()
+	t.publish(false)
 }
 
 // TerminalEventType maps a finished task status to the WebSocket event type.
@@ -214,6 +253,8 @@ func (t *deployTask) broadcastLocked(ev DeployTaskEvent) {
 type DeployManager struct {
 	store    *store.Store
 	deployer *deployer.Engine
+	// Events receives task lifecycle events for the task tray; nil disables them.
+	Events *events.Bus
 
 	mu    sync.RWMutex
 	tasks map[string]*deployTask
@@ -271,10 +312,12 @@ func (m *DeployManager) startSingle(req DeployTaskRequest) (*DeployTaskSnapshot,
 		subs:           make(map[chan DeployTaskEvent]struct{}),
 	}
 
+	task.bus = m.Events
 	m.mu.Lock()
 	m.tasks[task.id] = task
 	m.pruneLocked()
 	m.mu.Unlock()
+	task.publish(true)
 
 	snap := task.snapshotLocked(true)
 
@@ -386,10 +429,12 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 		subs:           make(map[chan DeployTaskEvent]struct{}),
 	}
 
+	task.bus = m.Events
 	m.mu.Lock()
 	m.tasks[task.id] = task
 	m.pruneLocked()
 	m.mu.Unlock()
+	task.publish(true)
 
 	snap := task.snapshotLocked(true)
 

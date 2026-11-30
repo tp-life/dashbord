@@ -1,7 +1,35 @@
-import type { ReactNode } from 'react'
-import { ChevronDown, HardDrive, Loader2, PanelLeftClose, PanelLeftOpen, Rocket, Search, ShieldCheck } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  Check,
+  ChevronDown,
+  HardDrive,
+  LayoutGrid,
+  Loader2,
+  Lock,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Rocket,
+  Search,
+  Settings,
+} from 'lucide-react'
+import { api } from '../api'
 import { useShell, type ModuleId } from './context'
+import { useLive, type Tone } from './live'
+import { ENTER_X, ENTER_Y, usePresence, useEnterOnChange, useSlidingIndicator } from './motion'
+import { CONNECTOR_MODULES, FALLBACK_CONNECTOR } from '../modules/registry'
+import { NotificationBell, TaskTray } from '../workbench/TaskTray'
+import { AttachRuntimeLabel } from '../components/ConnectorRuntime'
+import { useEscape } from '../hooks/useEscape'
+
+/*
+ * Workbench shell (DESIGN.md §4). Two tiers of navigation that never remount:
+ *   rail  — every module as an icon (which tool am I in?), status dots, global settings;
+ *   panel — the active module: its name and state, primary action, and its pages.
+ * Modules render <ShellLayout> while active; it portals their nav, footer and page content into the
+ * shell's slots, so switching modules only swaps the slot contents (with an entrance animation).
+ */
 
 export interface NavItem<T extends string = string> {
   id: T
@@ -12,20 +40,327 @@ export interface NavItem<T extends string = string> {
   alert?: boolean
   pulse?: boolean
   dot?: boolean
+  /** Optional group heading; shown above the first item of each section. */
+  section?: string
 }
 
-const MODULE_META: Record<ModuleId, { label: string; sub: string; icon: any; color: string }> = {
-  deploy: { label: '远程部署', sub: '无 Agent 部署运维', icon: Rocket, color: 'bg-indigo-600 shadow-indigo-600/30' },
-  local: { label: '本机服务', sub: '本机服务与进程管理', icon: HardDrive, color: 'bg-teal-600 shadow-teal-600/30' },
+export interface SwitcherMeta {
+  id: ModuleId
+  label: string
+  sub: string
+  icon: any
+  /** Connector health (ok | error | unknown). */
+  state?: string
 }
 
-function ModuleSwitcher() {
-  const { module, setModule, sidebarCollapsed } = useShell()
-  const [open, setOpen] = useState(false)
-  const ref = useRef<HTMLDivElement | null>(null)
-  const meta = MODULE_META[module]
+export const HOME_MODULE: SwitcherMeta = { id: 'home', label: '工作台', sub: '所有模块的状态总览', icon: LayoutGrid }
+
+const BUILTIN_META: SwitcherMeta[] = [
+  { id: 'deploy', label: '远程部署', sub: '无 Agent 部署与运维', icon: Rocket },
+  { id: 'local', label: '本机服务', sub: '本机服务与进程管理', icon: HardDrive },
+]
+
+/** Builtin modules plus enabled connector modules, in sidebar order (home excluded). */
+export function useSwitcherModules(): SwitcherMeta[] {
+  const { connectors } = useShell()
+  return useMemo(() => {
+    const extra = connectors
+      .filter((c) => c.enabled)
+      .map((c) => {
+        const def = CONNECTOR_MODULES[c.id] || FALLBACK_CONNECTOR
+        return { id: c.id, label: c.title, sub: def.sub, icon: def.icon, state: c.state }
+      })
+    return [...BUILTIN_META, ...extra]
+  }, [connectors])
+}
+
+// ---------------------------------------------------------------- slots
+
+interface Slots {
+  actions: HTMLElement | null
+  nav: HTMLElement | null
+  footer: HTMLElement | null
+  topbar: HTMLElement | null
+  main: HTMLElement | null
+}
+
+interface PageNav {
+  items: { id: string; label: string; icon: any }[]
+  active: string
+}
+
+interface ChromeApi {
+  slots: Slots
+  /** Published by <SidebarNav> so the top bar can show the page crumb and page menu. */
+  setPageNav: (nav: PageNav | null, select: ((id: string) => void) | null) => void
+}
+
+const ChromeContext = createContext<ChromeApi | null>(null)
+
+const STATE_LABEL: Partial<Record<Tone, string>> = { ok: '正常', warn: '需要关注', error: '异常', info: '进行中', unknown: '状态未知' }
+const TONE_DOT: Record<string, string> = {
+  ok: 'bg-tone-ok',
+  warn: 'bg-tone-warn',
+  error: 'bg-tone-error',
+  info: 'bg-tone-info',
+  unknown: 'bg-tone-muted',
+  muted: 'bg-tone-muted',
+}
+
+// ---------------------------------------------------------------- rail
+
+function RailButton({
+  meta,
+  active,
+  onClick,
+}: {
+  meta: SwitcherMeta
+  active: boolean
+  onClick: () => void
+}) {
+  const { summary } = useLive()
+  const sum = summary?.summaries.find((s) => s.module_id === meta.id)
+  const alerts = sum?.alerts.length || 0
+  const errorish = sum?.state === 'error' || meta.state === 'error'
   const Icon = meta.icon
+  const tip = alerts ? `${meta.label} · ${alerts} 项需要关注` : meta.label
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      data-active={active}
+      data-tip={tip}
+      aria-label={tip}
+      aria-current={active ? 'page' : undefined}
+      className={`ui-tip relative z-10 flex h-10 w-10 items-center justify-center rounded-md ${
+        active ? 'text-ink' : 'text-muted hover:bg-surface-strong hover:text-ink'
+      }`}
+    >
+      <Icon className="h-[18px] w-[18px]" strokeWidth={active ? 2.1 : 1.8} />
+      {alerts > 0 ? (
+        <span
+          className={`absolute -right-0.5 -top-0.5 min-w-4 rounded-full px-1 text-center font-mono text-[10px] font-semibold leading-4 text-white ring-2 ring-surface-sunken ${
+            errorish ? 'bg-tone-error' : 'bg-tone-warn'
+          }`}
+        >
+          {alerts > 9 ? '9+' : alerts}
+        </span>
+      ) : meta.state && meta.state !== 'ok' ? (
+        <span className={`absolute bottom-1.5 right-1.5 h-2 w-2 rounded-full ring-2 ring-surface-sunken ${TONE_DOT[meta.state] || 'bg-tone-muted'}`} />
+      ) : null}
+    </button>
+  )
+}
 
+function Rail() {
+  const { module, setModule, openConnectors, openPanelSettings, authStatus, refreshAuth, notify, sidebarCollapsed, toggleSidebar } = useShell()
+  const modules = useSwitcherModules()
+  const builtin = modules.filter((m) => !m.state)
+  const tools = modules.filter((m) => m.state)
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const indRef = useRef<HTMLDivElement | null>(null)
+  useSlidingIndicator(listRef, indRef, [module, modules.length])
+
+  const lock = async () => {
+    try {
+      await api('/api/auth/logout', { method: 'POST' })
+    } catch (e: any) {
+      notify(`锁定失败：${e.message}`, true)
+    }
+    refreshAuth()
+  }
+  const sep = <div className="mx-auto my-1.5 h-px w-6 bg-hairline" />
+  const utility = 'ui-tip ui-icon-btn h-10 w-10'
+
+  return (
+    <nav aria-label="模块" className="flex h-full w-14 shrink-0 flex-col items-center border-r border-hairline bg-surface-sunken py-2.5">
+      <div className="mb-2 flex h-9 w-9 items-center justify-center rounded-md bg-ink font-mono text-[13px] font-bold text-white" aria-hidden>
+        D
+      </div>
+      <div ref={listRef} className="relative flex flex-col items-center gap-1 pt-1">
+        {/* Sliding selection tile behind the active module icon. */}
+        <div
+          ref={indRef}
+          aria-hidden
+          className="pointer-events-none absolute left-0 top-0 w-10 rounded-md border border-hairline bg-canvas opacity-0 shadow-sm transition-[transform,height,opacity] duration-[var(--duration-slow)] ease-[var(--ease-out)] before:absolute before:-left-[9px] before:top-1/2 before:h-4 before:w-[3px] before:-translate-y-1/2 before:rounded-r-full before:bg-primary"
+        />
+        <RailButton meta={HOME_MODULE} active={module === 'home'} onClick={() => setModule('home')} />
+        {sep}
+        {builtin.map((m) => (
+          <RailButton key={m.id} meta={m} active={module === m.id} onClick={() => setModule(m.id)} />
+        ))}
+        {tools.length > 0 && sep}
+        {tools.map((m) => (
+          <RailButton key={m.id} meta={m} active={module === m.id} onClick={() => setModule(m.id)} />
+        ))}
+        <button
+          type="button"
+          onClick={() => openConnectors()}
+          data-tip="接入外部工具"
+          aria-label="接入外部工具"
+          className="ui-tip mt-1 flex h-10 w-10 items-center justify-center rounded-md border border-dashed border-hairline-strong text-muted hover:border-muted hover:bg-canvas hover:text-ink"
+        >
+          <Plus className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="mt-auto flex flex-col items-center gap-1">
+        <button type="button" onClick={openPanelSettings} data-tip="面板设置：访问口令与后台巡检" aria-label="面板设置" className={utility}>
+          <Settings className="h-[18px] w-[18px]" strokeWidth={1.8} />
+        </button>
+        {authStatus?.password_enabled && (
+          <button type="button" onClick={lock} data-tip="锁定面板" aria-label="锁定面板" className={utility}>
+            <Lock className="h-[18px] w-[18px]" strokeWidth={1.8} />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={toggleSidebar}
+          data-tip={sidebarCollapsed ? '展开导航面板' : '收起导航面板'}
+          aria-label={sidebarCollapsed ? '展开导航面板' : '收起导航面板'}
+          className={utility}
+        >
+          {sidebarCollapsed ? <PanelLeftOpen className="h-[18px] w-[18px]" strokeWidth={1.8} /> : <PanelLeftClose className="h-[18px] w-[18px]" strokeWidth={1.8} />}
+        </button>
+      </div>
+    </nav>
+  )
+}
+
+// ---------------------------------------------------------------- module panel
+
+function PanelHeader({ meta }: { meta: SwitcherMeta }) {
+  const { summary } = useLive()
+  const sum = summary?.summaries.find((s) => s.module_id === meta.id)
+  const conn = summary?.connectors.find((c) => c.id === meta.id)
+  const state = sum?.state
+  return (
+    <div className="px-4 pb-3 pt-4">
+      <div className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">{meta.label}</div>
+      <div className="mt-1 flex min-h-[18px] items-center gap-1.5 text-[12px] text-muted">
+        {conn ? (
+          <AttachRuntimeLabel state={conn} compact />
+        ) : state && STATE_LABEL[state] ? (
+          <>
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[state]}`} />
+            <span className="truncate">{sum?.headline || STATE_LABEL[state]}</span>
+          </>
+        ) : (
+          <span className="truncate">{meta.sub}</span>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function ModulePanel({ setSlot }: { setSlot: (k: keyof Slots) => (el: HTMLElement | null) => void }) {
+  const { module, sidebarCollapsed } = useShell()
+  const modules = useSwitcherModules()
+  const meta = [HOME_MODULE, ...modules].find((m) => m.id === module) || HOME_MODULE
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  useEnterOnChange(bodyRef, module, ENTER_X, 220)
+
+  return (
+    <aside
+      aria-label={`${meta.label} 导航`}
+      aria-hidden={sidebarCollapsed || undefined}
+      inert={sidebarCollapsed || undefined}
+      className={`h-full shrink-0 overflow-hidden border-r border-hairline bg-canvas transition-[width,border-color] duration-[var(--duration-slower)] ease-[var(--ease-out)] ${
+        sidebarCollapsed ? 'w-0 border-transparent' : 'w-[232px]'
+      }`}
+    >
+      <div
+        ref={bodyRef}
+        className={`flex h-full w-[232px] flex-col transition-opacity duration-[var(--duration-base)] ${sidebarCollapsed ? 'opacity-0' : 'opacity-100'}`}
+      >
+        <PanelHeader meta={meta} />
+        <div ref={setSlot('actions')} className="px-3 pb-3 empty:hidden" />
+        <div ref={setSlot('nav')} className="min-h-0 flex-1 overflow-y-auto px-2 pb-3" />
+        <div ref={setSlot('footer')} className="shrink-0 border-t border-hairline px-4 py-2.5 text-[12px] text-muted empty:hidden" />
+      </div>
+    </aside>
+  )
+}
+
+/** Page navigation of the active module (portaled into the module panel). */
+export function SidebarNav<T extends string>({ items, active, onSelect }: { items: NavItem<T>[]; active: T; onSelect: (id: T) => void }) {
+  const chrome = useContext(ChromeContext)
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const indRef = useRef<HTMLDivElement | null>(null)
+  useSlidingIndicator(listRef, indRef, [active, items.length])
+
+  // Publish the page list for the breadcrumb menu (only when it actually changes).
+  const sig = items.map((i) => i.id + ':' + i.label).join('|') + '#' + active
+  const selectRef = useRef(onSelect)
+  selectRef.current = onSelect
+  useEffect(() => {
+    chrome?.setPageNav(
+      { items: items.map(({ id, label, icon }) => ({ id, label, icon })), active },
+      (id) => selectRef.current(id as T),
+    )
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig])
+  useEffect(() => () => chrome?.setPageNav(null, null), [chrome])
+
+  return (
+    <div ref={listRef} className="relative">
+      <div
+        ref={indRef}
+        aria-hidden
+        className="pointer-events-none absolute left-0 right-0 top-0 rounded-md bg-surface-sunken opacity-0 transition-[transform,height,opacity] duration-[var(--duration-slow)] ease-[var(--ease-out)]"
+      />
+      {items.map((item, i) => {
+        const Icon = item.icon
+        const isActive = active === item.id
+        const heading = item.section && item.section !== items[i - 1]?.section
+        return (
+          <div key={item.id}>
+            {heading && <div className="ui-eyebrow px-2.5 pb-1.5 pt-4">{item.section}</div>}
+            <button
+              type="button"
+              onClick={() => onSelect(item.id)}
+              data-active={isActive}
+              aria-current={isActive ? 'page' : undefined}
+              className={`relative z-10 flex h-8 w-full items-center justify-between gap-2 rounded-md px-2.5 text-[13px] ${
+                isActive ? 'font-medium text-ink' : 'text-body hover:bg-surface hover:text-ink'
+              }`}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <Icon className={`h-4 w-4 shrink-0 ${isActive ? 'text-primary' : 'text-muted'}`} strokeWidth={isActive ? 2.1 : 1.8} />
+                <span className="truncate">{item.label}</span>
+              </span>
+              {item.pulse && item.badge ? (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-tone-info-soft px-1.5 font-mono text-[11px] leading-[18px] text-tone-info">
+                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                  {item.badge}
+                </span>
+              ) : item.badge !== undefined && item.badge > 0 ? (
+                <span
+                  className={`shrink-0 rounded-sm px-1.5 font-mono text-[11px] leading-[18px] tabular-nums ${
+                    item.alert ? 'bg-tone-error-soft font-semibold text-tone-error' : 'text-muted'
+                  }`}
+                >
+                  {item.badge}
+                </span>
+              ) : item.dot ? (
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-tone-ok" title="已配置" />
+              ) : null}
+            </button>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- top bar
+
+function PageMenu({ nav, onSelect }: { nav: PageNav; onSelect: (id: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const { mounted, state } = usePresence(open, 120)
+  const ref = useRef<HTMLDivElement | null>(null)
+  const close = useCallback(() => setOpen(false), [])
+  useEscape(open, close)
   useEffect(() => {
     if (!open) return
     const onDoc = (e: MouseEvent) => {
@@ -34,52 +369,43 @@ function ModuleSwitcher() {
     document.addEventListener('mousedown', onDoc)
     return () => document.removeEventListener('mousedown', onDoc)
   }, [open])
-
+  const current = nav.items.find((i) => i.id === nav.active)
   return (
-    <div ref={ref} className="relative min-w-0 flex-1">
+    <div ref={ref} className="relative min-w-0">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        title="切换模块"
-        className="flex w-full min-w-0 items-center gap-2.5 rounded-lg p-0.5 text-left transition hover:bg-slate-800/60"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        className="flex h-7 min-w-0 items-center gap-1 rounded-md px-1.5 font-medium text-ink hover:bg-surface-strong"
       >
-        <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg shadow-md ${meta.color}`}>
-          <Icon className="h-4 w-4 text-white" />
-        </div>
-        {!sidebarCollapsed && (
-          <>
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-sm font-bold tracking-tight text-white">{meta.label}</div>
-              <div className="truncate text-[10px] text-slate-400">Dashbord · {meta.sub}</div>
-            </div>
-            <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-slate-500 transition ${open ? 'rotate-180' : ''}`} />
-          </>
-        )}
+        <span className="truncate">{current?.label || '页面'}</span>
+        <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-muted transition-transform duration-[var(--duration-base)] ${open ? 'rotate-180' : ''}`} />
       </button>
-      {open && (
-        <div className="absolute left-0 top-full z-50 mt-1.5 w-56 overflow-hidden rounded-xl border border-slate-700 bg-slate-900 p-1 shadow-2xl">
-          {(Object.keys(MODULE_META) as ModuleId[]).map((id) => {
-            const m = MODULE_META[id]
-            const MIcon = m.icon
+      {mounted && (
+        <div
+          role="menu"
+          data-state={state}
+          className="ui-pop absolute left-0 top-full z-50 mt-1.5 w-56 origin-top-left rounded-lg border border-hairline bg-canvas p-1 shadow-lg"
+          style={{ transformOrigin: 'top left' }}
+        >
+          {nav.items.map((it) => {
+            const Icon = it.icon
+            const on = it.id === nav.active
             return (
               <button
-                key={id}
+                key={it.id}
                 type="button"
+                role="menuitem"
                 onClick={() => {
-                  setModule(id)
                   setOpen(false)
+                  onSelect(it.id)
                 }}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition ${
-                  id === module ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-800/70'
-                }`}
+                className={`flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] ${on ? 'bg-surface text-ink' : 'text-body hover:bg-surface hover:text-ink'}`}
               >
-                <div className={`flex h-7 w-7 items-center justify-center rounded-md ${m.color}`}>
-                  <MIcon className="h-3.5 w-3.5 text-white" />
-                </div>
-                <div>
-                  <div className="font-semibold">{m.label}</div>
-                  <div className="text-[10px] text-slate-500">{m.sub}</div>
-                </div>
+                <Icon className={`h-4 w-4 shrink-0 ${on ? 'text-primary' : 'text-muted'}`} />
+                <span className="flex-1 truncate">{it.label}</span>
+                {on && <Check className="h-3.5 w-3.5 text-primary" />}
               </button>
             )
           })}
@@ -89,132 +415,156 @@ function ModuleSwitcher() {
   )
 }
 
-export function SidebarNav<T extends string>({ items, active, onSelect }: { items: NavItem<T>[]; active: T; onSelect: (id: T) => void }) {
-  const { sidebarCollapsed } = useShell()
+function LiveIndicator() {
+  const { connected } = useLive()
   return (
-    <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2.5">
-      {items.map((item) => {
-        const Icon = item.icon
-        const isActive = active === item.id
-        return (
-          <button
-            key={item.id}
-            onClick={() => onSelect(item.id)}
-            title={sidebarCollapsed ? item.label : undefined}
-            className={`flex h-9 w-full items-center ${
-              sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-3'
-            } gap-2 rounded-lg text-xs font-medium transition ${
-              isActive
-                ? 'bg-indigo-600/20 text-indigo-300 ring-1 ring-inset ring-indigo-500/30'
-                : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
-            }`}
-          >
-            <span className="flex min-w-0 items-center gap-2.5">
-              <Icon className="h-4 w-4 shrink-0" />
-              {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
-            </span>
-            {!sidebarCollapsed &&
-              (item.pulse && item.badge ? (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-indigo-500/25 px-1.5 py-0.5 font-mono text-[10px] text-indigo-200">
-                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                  {item.badge}
-                </span>
-              ) : item.badge !== undefined && item.badge > 0 ? (
-                <span
-                  className={`shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
-                    item.alert ? 'bg-rose-500/25 text-rose-300' : 'bg-slate-800 text-slate-400'
-                  }`}
-                >
-                  {item.badge}
-                </span>
-              ) : item.dot ? (
-                <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" title="已配置" />
-              ) : null)}
-          </button>
-        )
-      })}
-    </nav>
+    <span
+      className={`hidden items-center gap-1.5 rounded-md px-2 text-[12px] lg:inline-flex ${connected ? 'text-muted' : 'text-tone-warn'}`}
+      title={connected ? '实时事件流已连接，状态变化会自动推送' : '实时连接已断开，正在重连（期间每 60 秒刷新一次）'}
+    >
+      <span className={`ui-live-dot h-1.5 w-1.5 rounded-full ${connected ? 'bg-tone-ok text-tone-ok' : 'bg-tone-warn text-tone-warn'}`} />
+      {connected ? '实时' : '重连中'}
+    </span>
+  )
+}
+
+function TopBar({ pageNav, onSelectPage, setTopbarSlot }: { pageNav: PageNav | null; onSelectPage: (id: string) => void; setTopbarSlot: (el: HTMLElement | null) => void }) {
+  const { module, setModule, openPalette } = useShell()
+  const all = [HOME_MODULE, ...useSwitcherModules()]
+  const meta = all.find((m) => m.id === module) || HOME_MODULE
+  const showPage = module !== 'home' && pageNav && pageNav.items.length > 0
+  return (
+    <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-canvas pl-4 pr-3 lg:pl-6">
+      <nav aria-label="位置" className="flex min-w-0 items-center gap-0.5 text-[13px]">
+        <button
+          type="button"
+          onClick={() => setModule(meta.id)}
+          className={`h-7 truncate rounded-md px-1.5 ${showPage ? 'text-muted hover:bg-surface-strong hover:text-ink' : 'font-medium text-ink'}`}
+        >
+          {meta.label}
+        </button>
+        {showPage && (
+          <>
+            <span className="select-none px-0.5 text-hairline-strong">/</span>
+            <PageMenu nav={pageNav!} onSelect={onSelectPage} />
+          </>
+        )}
+      </nav>
+      <div className="flex shrink-0 items-center gap-1">
+        <LiveIndicator />
+        <button
+          type="button"
+          onClick={openPalette}
+          title="快捷搜索与跳转 (⌘K)"
+          className="mr-1 flex h-8 w-64 items-center justify-between gap-2 rounded-md border border-hairline bg-surface px-2.5 text-[13px] text-muted hover:border-hairline-strong hover:bg-canvas hover:text-body max-lg:w-48 max-md:w-8 max-md:justify-center max-md:px-0"
+        >
+          <span className="flex items-center gap-2 truncate">
+            <Search className="h-3.5 w-3.5 shrink-0" />
+            <span className="max-md:hidden">搜索或跳转</span>
+          </span>
+          <span className="flex gap-0.5 max-md:hidden">
+            <kbd className="ui-kbd">⌘</kbd>
+            <kbd className="ui-kbd">K</kbd>
+          </span>
+        </button>
+        <span ref={setTopbarSlot} className="contents" />
+        <TaskTray />
+        <NotificationBell />
+      </div>
+    </header>
+  )
+}
+
+// ---------------------------------------------------------------- shell
+
+/** The persistent chrome. Rendered once by App; module elements go in `children`. */
+export function AppShell({ children }: { children: ReactNode }) {
+  const { module } = useShell()
+  const [slots, setSlots] = useState<Slots>({ actions: null, nav: null, footer: null, topbar: null, main: null })
+  const setters = useRef<Partial<Record<keyof Slots, (el: HTMLElement | null) => void>>>({})
+  const setSlot = useCallback((k: keyof Slots) => {
+    if (!setters.current[k]) {
+      setters.current[k] = (el) => setSlots((s) => (s[k] === el ? s : { ...s, [k]: el }))
+    }
+    return setters.current[k]!
+  }, [])
+
+  const [pageNav, setPageNavState] = useState<PageNav | null>(null)
+  const selectRef = useRef<((id: string) => void) | null>(null)
+  const setPageNav = useCallback((nav: PageNav | null, select: ((id: string) => void) | null) => {
+    selectRef.current = select
+    setPageNavState(nav)
+  }, [])
+  const chrome = useMemo<ChromeApi>(() => ({ slots, setPageNav }), [slots, setPageNav])
+
+  // Page content swaps in place: replay a short rise and start at the top.
+  const scrollRef = useRef<HTMLElement | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  const pageKey = `${module}/${module === 'home' ? '' : pageNav?.active || ''}`
+  useEnterOnChange(contentRef, pageKey, ENTER_Y, 260)
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0 })
+  }, [pageKey])
+
+  return (
+    <ChromeContext.Provider value={chrome}>
+      <div className="flex h-screen w-screen overflow-hidden bg-canvas text-ink">
+        <Rail />
+        <ModulePanel setSlot={setSlot} />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <TopBar pageNav={pageNav} onSelectPage={(id) => selectRef.current?.(id)} setTopbarSlot={setSlot('topbar')} />
+          <main ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto bg-page px-6 pb-14 pt-8 lg:px-10">
+            <div ref={contentRef} className="mx-auto w-full max-w-7xl">
+              <div ref={setSlot('main')} />
+            </div>
+          </main>
+        </div>
+      </div>
+      {children}
+    </ChromeContext.Provider>
   )
 }
 
 interface LayoutProps {
-  /** Primary call-to-action button(s) under the module header. */
+  /** Primary call-to-action of the module, shown under the panel header. */
   actions?: ReactNode
-  nav: ReactNode
-  /** Extra sidebar content above the footer (e.g. background task indicators). */
-  sidebarExtra?: ReactNode
+  /** The module's page navigation (<SidebarNav>) or any panel content. */
+  nav?: ReactNode
+  /** Small print at the bottom of the panel (host name, version). */
   footer?: ReactNode
+  /** Extra top bar controls (left of the task tray). */
+  topbarExtra?: ReactNode
   children: ReactNode
 }
 
-export function ShellLayout({ actions, nav, sidebarExtra, footer, children }: LayoutProps) {
-  const { sidebarCollapsed, toggleSidebar, openPalette } = useShell()
+/** Renders the active module into the shell's slots. */
+export function ShellLayout({ actions, nav, footer, topbarExtra, children }: LayoutProps) {
+  const chrome = useContext(ChromeContext)
+  if (!chrome) return null
+  const { slots } = chrome
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
-      <aside
-        className={`flex h-full shrink-0 flex-col border-r border-slate-800/80 bg-slate-900/70 transition-all duration-200 ${
-          sidebarCollapsed ? 'w-16' : 'w-60'
-        }`}
-      >
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/80 px-3.5 py-4">
-          <ModuleSwitcher />
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            title={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏（适合分屏小窗口）'}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-          >
-            {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
-          </button>
-        </div>
-
-        <div className="shrink-0 space-y-2 px-2.5 pt-3">
-          {actions}
-          <button
-            type="button"
-            onClick={openPalette}
-            title="全局快捷命令面板 (⌘K)"
-            className="flex h-8 w-full items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 text-[11px] text-slate-400 transition hover:border-slate-700 hover:text-slate-200"
-          >
-            <span className="flex items-center gap-2 truncate">
-              <Search className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-              {!sidebarCollapsed && <span>快捷搜索 / 跳转...</span>}
-            </span>
-            {!sidebarCollapsed && (
-              <kbd className="rounded border border-slate-800 bg-slate-900 px-1 font-mono text-[10px] text-slate-500">⌘K</kbd>
-            )}
-          </button>
-        </div>
-
-        {nav}
-        {sidebarExtra}
-        {footer && <div className="shrink-0 border-t border-slate-800/80 px-3 py-2.5 text-[11px] text-slate-500">{footer}</div>}
-      </aside>
-
-      <main className="min-w-0 flex-1 overflow-y-auto px-6 py-6 lg:px-8">
-        <div className="mx-auto w-full max-w-7xl pb-10">{children}</div>
-      </main>
-    </div>
+    <>
+      {slots.actions && actions ? createPortal(actions, slots.actions) : null}
+      {slots.nav && nav ? createPortal(nav, slots.nav) : null}
+      {slots.footer && footer ? createPortal(footer, slots.footer) : null}
+      {slots.topbar && topbarExtra ? createPortal(topbarExtra, slots.topbar) : null}
+      {slots.main ? createPortal(children, slots.main) : null}
+    </>
   )
 }
 
-/** Sidebar footer button opening the panel lock / auto-inspection settings. */
+/** Panel footer line; opens the panel lock / auto-inspection settings. */
 export function PanelSettingsFooter({ label, extra }: { label: string; extra?: ReactNode }) {
-  const { sidebarCollapsed, openPanelSettings, authStatus } = useShell()
+  const { openPanelSettings } = useShell()
   return (
     <button
       type="button"
       onClick={openPanelSettings}
       title="面板访问口令锁与后台定时巡检设置"
-      className={`flex w-full items-center ${
-        sidebarCollapsed ? 'justify-center' : 'justify-between'
-      } rounded-lg px-1.5 py-1 text-left transition hover:bg-slate-800/70 hover:text-slate-300`}
+      className="-mx-1.5 flex w-[calc(100%+0.75rem)] items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left hover:bg-surface-strong hover:text-body"
     >
-      <span className="flex min-w-0 items-center gap-1.5">
-        <ShieldCheck className={`h-3.5 w-3.5 shrink-0 ${authStatus?.auth_required ? 'text-emerald-400' : 'text-slate-400'}`} />
-        {!sidebarCollapsed && <span className="truncate">{label}</span>}
-      </span>
-      {!sidebarCollapsed && extra}
+      <span className="truncate">{label}</span>
+      {extra}
     </button>
   )
 }

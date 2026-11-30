@@ -18,11 +18,13 @@ import { api } from '../../api'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
+import { OPEN_TASK_EVENT, useLiveEvent, type LiveTask } from '../../shell/live'
 import type { CloudflareConfig, Deployment, DeployTask, Host, InitTask, OverviewData, Project } from '../../types'
 import { BatchDeployModal } from './components/BatchDeployModal'
 import { DeployModal } from './components/DeployModal'
 import { EnvQuickModal } from './components/EnvQuickModal'
 import { HeadscaleModal } from './components/HeadscaleModal'
+import { ProxyNodeModal } from './components/ProxyNodeModal'
 import { HostInitModal } from './components/HostInitModal'
 import { LogDrawer } from './components/LogDrawer'
 import { QuickDeployModal } from './components/QuickDeployModal'
@@ -87,6 +89,7 @@ export function DeployModule({ active }: { active: boolean }) {
   const [terminalHost, setTerminalHost] = useState<Host | null>(null)
   const [initHost, setInitHost] = useState<Host | null>(null)
   const [headscaleHost, setHeadscaleHost] = useState<Host | null>(null)
+  const [proxyNodeHost, setProxyNodeHost] = useState<Host | null>(null)
   const [deployTarget, setDeployTarget] = useState<{ dep: Deployment; autoStart: boolean } | null>(null)
   const [batchDeployTarget, setBatchDeployTarget] = useState<{ project: Project; instances: Deployment[]; autoStart?: boolean } | null>(null)
   const [envTarget, setEnvTarget] = useState<
@@ -180,6 +183,36 @@ export function DeployModule({ active }: { active: boolean }) {
     setDeployTarget({ dep, autoStart })
   }, [])
 
+  // The task tray / home page ask to reopen a task's own view (see openTask in shell/live).
+  const openTaskRef = useRef<(t: LiveTask) => void>(() => {})
+  openTaskRef.current = (t: LiveTask) => {
+    if (t.module !== 'deploy') return
+    if (t.kind === 'init') {
+      setTab('init')
+      return
+    }
+    if (t.kind === 'build') {
+      setTab('projects')
+      return
+    }
+    const task = deployTasks.find((x) => x.id === t.id)
+    if (task) reopenRunningDeployTask(task)
+    else refreshDeployTasks()
+  }
+  useEffect(() => {
+    const onOpen = (e: Event) => openTaskRef.current((e as CustomEvent<LiveTask>).detail)
+    window.addEventListener(OPEN_TASK_EVENT, onOpen)
+    return () => window.removeEventListener(OPEN_TASK_EVENT, onOpen)
+  }, [])
+  // Tasks started elsewhere (another tab, an integration) show up without waiting for a poll.
+  useLiveEvent((m) => {
+    if (!m.task || m.task.module !== 'deploy') return
+    if (m.type === 'task.started' || m.type === 'task.finished') {
+      if (m.task.kind === 'init') refreshInitTasks()
+      if (m.task.kind === 'deploy') refreshDeployTasks()
+    }
+  })
+
   const reopenRunningDeployTask = (task: DeployTask) => {
     const allDeps = overview?.deployments || []
     if (task.kind === 'batch') {
@@ -270,62 +303,19 @@ export function DeployModule({ active }: { active: boolean }) {
           <button
             onClick={() => setQuickDeployOpen(true)}
             title="一键快速部署新服务"
-            className="flex h-9 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-2.5 text-xs font-semibold text-white shadow-md shadow-indigo-600/20 transition hover:from-indigo-500 hover:to-violet-500"
+            className="ui-btn ui-btn-primary w-full"
           >
             <Zap className="h-3.5 w-3.5 shrink-0" />
-            {!shell.sidebarCollapsed && <span>一键快速部署新服务</span>}
+            <span>一键快速部署新服务</span>
           </button>
         }
         nav={<SidebarNav items={navItems} active={tab} onSelect={setTab} />}
-        sidebarExtra={
-          !shell.sidebarCollapsed && (runningDeployCount > 0 || runningInitCount > 0) ? (
-            <div className="shrink-0 space-y-2 px-2.5 pb-2.5">
-              {runningDeployCount > 0 && (
-                <button
-                  onClick={() => {
-                    const first = deployTasks.find((t) => t.status === 'running')
-                    if (first) reopenRunningDeployTask(first)
-                  }}
-                  className="flex w-full items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-left text-[11px] text-emerald-200 transition hover:bg-emerald-500/25"
-                >
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-400" />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-semibold">后台发布运行中 ({runningDeployCount})</div>
-                    <div className="truncate text-[10px] text-emerald-300/80">
-                      {deployTasks
-                        .filter((t) => t.status === 'running')
-                        .map((t) => t.title)
-                        .join(' · ')}
-                    </div>
-                  </div>
-                </button>
-              )}
-              {runningInitCount > 0 && (
-                <button
-                  onClick={() => setTab('init')}
-                  className="flex w-full items-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-500/15 px-3 py-2 text-left text-[11px] text-indigo-200 transition hover:bg-indigo-500/25"
-                >
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-400" />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-semibold">后台初始化运行中 ({runningInitCount})</div>
-                    <div className="truncate text-[10px] text-indigo-300/80">
-                      {initTasks
-                        .filter((t) => t.status === 'running')
-                        .map((t) => t.host_name)
-                        .join(' / ')}
-                    </div>
-                  </div>
-                </button>
-              )}
-            </div>
-          ) : null
-        }
         footer={
           <PanelSettingsFooter
             label="无 Agent · 直连 / 跳板隧道"
             extra={
               shell.authStatus?.auto_inspect_minutes ? (
-                <span className="shrink-0 rounded bg-cyan-500/15 px-1 font-mono text-[9px] text-cyan-300">
+                <span className="shrink-0 rounded-sm bg-surface-sunken px-1.5 font-mono text-[11px] text-muted">
                   {shell.authStatus.auto_inspect_minutes}m巡检
                 </span>
               ) : null
@@ -354,6 +344,7 @@ export function DeployModule({ active }: { active: boolean }) {
             onOpenTerminal={setTerminalHost}
             onOpenInit={setInitHost}
             onOpenHeadscale={setHeadscaleHost}
+            onOpenProxyNode={setProxyNodeHost}
             onRequestConfirm={confirm}
             onNotify={notify}
           />
@@ -394,7 +385,7 @@ export function DeployModule({ active }: { active: boolean }) {
           />
         )}
         {tab === 'cloudflare' && (
-          <Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">加载中...</div>}>
+          <Suspense fallback={<div className="py-12 text-center text-xs text-muted">加载中...</div>}>
             <CloudflarePage
               hosts={overview?.hosts || []}
               cfConfig={cfConfig}
@@ -435,6 +426,13 @@ export function DeployModule({ active }: { active: boolean }) {
         cfConfig={cfConfig}
         onTasksChange={refreshInitTasks}
         onClose={() => setHeadscaleHost(null)}
+        onDone={refreshAll}
+      />
+      <ProxyNodeModal
+        host={proxyNodeHost}
+        tasks={initTasks}
+        onTasksChange={refreshInitTasks}
+        onClose={() => setProxyNodeHost(null)}
         onDone={refreshAll}
       />
 

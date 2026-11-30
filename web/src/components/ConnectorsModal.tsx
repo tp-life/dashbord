@@ -1,0 +1,479 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { CheckCircle2, History, Loader2, Plug, RefreshCw, X, XCircle } from 'lucide-react'
+import { api, formatTime } from '../api'
+import { InstallPanel } from './InstallPanel'
+import { useEscape } from '../hooks/useEscape'
+import { useShell } from '../shell/context'
+import { useLiveEvent, type ConnectorState } from '../shell/live'
+import {
+  AttachRuntimeLabel,
+  attachChangeConfirm,
+  fetchRuntime,
+  runServiceActions,
+  ServicesPanel,
+  useConnectorStates,
+} from './ConnectorRuntime'
+
+export interface ConnectorField {
+  key: string
+  label: string
+  type: 'text' | 'url' | 'password' | 'select' | 'target'
+  default?: string
+  placeholder?: string
+  help?: string
+  required?: boolean
+  options?: { value: string; label: string }[]
+}
+
+export interface ConnectorServiceRef {
+  kind: string
+  scope: string
+  ref: string
+  name: string
+}
+
+export interface ConnectorStatus {
+  state: 'ok' | 'error' | 'unknown' | 'disabled'
+  message?: string
+  version?: string
+  capabilities?: string[]
+  checked_at?: string
+}
+
+export interface ConnectorView {
+  spec: {
+    id: string
+    title: string
+    description: string
+    kind: 'http' | 'cli' | 'file'
+    fields: ConnectorField[]
+    services?: ConnectorServiceRef[]
+    docs?: string
+  }
+  enabled: boolean
+  /** dashbord can install (or adopt an existing install of) the tool on this machine. */
+  installable?: boolean
+  settings: Record<string, string>
+  secrets_set: string[]
+  status: ConnectorStatus
+  updated_at: string
+}
+
+interface Delivery {
+  at: string
+  type: string
+  source: string
+  summary: string
+  subscriber: string
+  ok: boolean
+  message: string
+  duration: string
+}
+
+const KIND_LABEL: Record<string, string> = { http: 'HTTP API', cli: '命令行', file: '配置文件' }
+
+export function StatusPill({ status }: { status?: ConnectorStatus }) {
+  const s = status?.state || 'unknown'
+  const meta: Record<string, { label: string; cls: string }> = {
+    ok: { label: '已连接', cls: 'bg-tone-ok-soft text-tone-ok' },
+    error: { label: '连接失败', cls: 'bg-tone-error-soft text-tone-error' },
+    unknown: { label: '检测中', cls: 'bg-tone-warn-soft text-tone-warn' },
+    disabled: { label: '未启用', cls: 'bg-slate-800 text-slate-400' },
+  }
+  const m = meta[s] || meta.unknown
+  return <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${m.cls}`}>{m.label}</span>
+}
+
+interface Props {
+  focus?: string
+  onClose: () => void
+  onChanged: () => void
+  onNotify: (msg: string, isError?: boolean) => void
+}
+
+/** External tools: configure, test and enable integrations; view the cross-module event log. */
+export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) {
+  const [list, setList] = useState<ConnectorView[] | null>(null)
+  const [selected, setSelected] = useState<string>(focus || '')
+  const [view, setView] = useState<'config' | 'log'>('config')
+  const [hosts, setHosts] = useState<{ id: string; name: string; host: string }[]>([])
+  useEscape(true, onClose)
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api<{ connectors: ConnectorView[] }>('/api/connectors')
+      setList(res.connectors)
+      setSelected((cur) => cur || res.connectors[0]?.spec.id || '')
+    } catch (e: any) {
+      onNotify(`加载外部工具失败：${e.message}`, true)
+    }
+  }, [onNotify])
+
+  useEffect(() => {
+    load()
+    api<{ id: string; name: string; host: string }[]>('/api/hosts')
+      .then((h) => setHosts(Array.isArray(h) ? h : []))
+      .catch(() => {})
+  }, [load])
+
+  const current = list?.find((c) => c.spec.id === selected) || null
+  const [states, reloadStates] = useConnectorStates(list)
+  const stateOf = (id: string) => states?.find((s) => s.id === id)
+  // Runtime can change outside the dialog (a service stopped from 本机服务, a tool crashing).
+  useLiveEvent((m) => {
+    if (m.type === 'connector.service' || m.type === 'connector.status' || m.type === 'local.service.state' || m.type === 'summary.invalidate') reloadStates()
+  })
+
+  return (
+    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="flex h-[min(680px,90vh)] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+        <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
+          <div className="flex items-center gap-2 font-semibold text-ink">
+            <Plug className="h-4 w-4 text-tone-info" />
+            <span>外部工具</span>
+            <span className="text-[12px] font-normal text-muted">独立运行的本机工具，经 API 或命令行接入 Dashbord</span>
+          </div>
+          <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex min-h-0 flex-1">
+          <div className="w-56 shrink-0 space-y-1 overflow-y-auto border-r border-hairline-soft p-2.5">
+            {!list && <Loader2 className="m-3 h-4 w-4 animate-spin text-muted" />}
+            {list?.map((c) => (
+              <button
+                key={c.spec.id}
+                type="button"
+                onClick={() => {
+                  setSelected(c.spec.id)
+                  setView('config')
+                }}
+                className={`w-full rounded-lg px-3 py-2 text-left text-xs transition ${
+                  view === 'config' && c.spec.id === selected ? 'bg-surface-strong text-ink' : 'text-body hover:bg-surface-strong'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-semibold">{c.spec.title}</span>
+                  {!stateOf(c.spec.id) && <StatusPill status={c.enabled ? c.status : { state: 'disabled' }} />}
+                </div>
+                {stateOf(c.spec.id) && (
+                  <div className="mt-0.5">
+                    <AttachRuntimeLabel state={stateOf(c.spec.id)!} compact />
+                  </div>
+                )}
+                <div className="mt-0.5 text-[11px] text-muted">{KIND_LABEL[c.spec.kind] || c.spec.kind}</div>
+              </button>
+            ))}
+            <div className="my-2 border-t border-hairline-soft" />
+            <button
+              type="button"
+              onClick={() => setView('log')}
+              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition ${
+                view === 'log' ? 'bg-surface-strong text-ink' : 'text-muted hover:bg-surface-strong'
+              }`}
+            >
+              <History className="h-3.5 w-3.5" /> 联动记录
+            </button>
+          </div>
+
+          <div className="min-w-0 flex-1 overflow-y-auto p-5">
+            {view === 'log' ? (
+              <EventLog />
+            ) : current ? (
+              <ConnectorForm
+                key={current.spec.id + current.updated_at}
+                view={current}
+                state={stateOf(current.spec.id)}
+                reloadStates={reloadStates}
+                hosts={hosts}
+                onSaved={(v) => {
+                  setList((prev) => prev?.map((x) => (x.spec.id === v.spec.id ? v : x)) || null)
+                  onChanged()
+                }}
+                onReload={() => {
+                  load()
+                  onChanged()
+                }}
+                onNotify={onNotify}
+              />
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function ConnectorForm({
+  view,
+  state,
+  reloadStates,
+  hosts,
+  onSaved,
+  onReload,
+  onNotify,
+}: {
+  view: ConnectorView
+  state?: ConnectorState
+  reloadStates: () => void
+  hosts: { id: string; name: string; host: string }[]
+  onSaved: (v: ConnectorView) => void
+  onReload: () => void
+  onNotify: (msg: string, isError?: boolean) => void
+}) {
+  const { spec } = view
+  const [enabled, setEnabled] = useState(view.enabled)
+  const [values, setValues] = useState<Record<string, string>>(() => {
+    const out: Record<string, string> = {}
+    for (const f of spec.fields) if (f.type !== 'password') out[f.key] = view.settings[f.key] ?? ''
+    return out
+  })
+  const [secrets, setSecrets] = useState<Record<string, string>>({})
+  const [clear, setClear] = useState<string[]>([])
+  const [saving, setSaving] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [testResult, setTestResult] = useState<ConnectorStatus | null>(null)
+
+  const body = useMemo(
+    () => ({ enabled, settings: values, secrets, clear_secrets: clear }),
+    [enabled, values, secrets, clear],
+  )
+
+  const test = async () => {
+    setTesting(true)
+    setTestResult(null)
+    try {
+      setTestResult(await api<ConnectorStatus>(`/api/connectors/${spec.id}/test`, { method: 'POST', body: JSON.stringify(body) }))
+    } catch (e: any) {
+      setTestResult({ state: 'error', message: e.message })
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const { confirm } = useShell()
+
+  const persist = async (): Promise<boolean> => {
+    try {
+      const v = await api<ConnectorView>(`/api/connectors/${spec.id}`, { method: 'PUT', body: JSON.stringify(body) })
+      onSaved(v)
+      if (view.enabled && !enabled) onNotify(`已停用 ${spec.title} 接入`)
+      else onNotify(enabled ? `${spec.title} 已保存并启用` : `${spec.title} 已保存（未启用）`)
+      return true
+    } catch (e: any) {
+      onNotify(`保存失败：${e.message}`, true)
+      return false
+    }
+  }
+
+  const save = async () => {
+    setSaving(true)
+    try {
+      // Changing 接入 asks first: detaching never stops the tool unless explicitly ticked; attaching a
+      // tool whose service is stopped offers to start it.
+      if (view.enabled !== enabled && spec.services?.length) {
+        const info = await fetchRuntime(spec.id).catch(() => null)
+        const dialog = attachChangeConfirm({
+          title: spec.title,
+          enabling: enabled,
+          info,
+          onConfirm: async (actions) => {
+            // Start before attaching (so the first health check can pass); stop after detaching.
+            if (enabled) await runServiceActions(spec.id, actions, onNotify)
+            const ok = await persist()
+            if (ok && !enabled) await runServiceActions(spec.id, actions, onNotify)
+            reloadStates()
+          },
+        })
+        if (dialog) {
+          confirm(dialog)
+          return
+        }
+      }
+      await persist()
+      reloadStates()
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const st = view.enabled ? view.status : { state: 'disabled' as const }
+
+  return (
+    <div className="space-y-4 text-xs">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2 text-sm font-semibold text-ink">
+            {spec.title} {state ? <AttachRuntimeLabel state={state} /> : <StatusPill status={st} />}
+          </div>
+          <div className="mt-1 text-muted">{spec.description}</div>
+          {view.enabled && view.status.message && (
+            <div className={`mt-1 ${view.status.state === 'error' ? 'text-tone-error' : 'text-muted'}`}>{view.status.message}</div>
+          )}
+          {view.status.version && <div className="mt-1 text-muted">版本 {view.status.version}</div>}
+        </div>
+        <label className="flex shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-hairline px-3 py-2">
+          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} className="" />
+          <span className="font-medium text-ink">启用</span>
+        </label>
+      </div>
+
+      {view.installable && !(view.enabled && view.status.state === 'ok') && (
+        <InstallPanel id={spec.id} title={spec.title} autoStart={enabled && !view.enabled} onInstalled={onReload} onNotify={onNotify} />
+      )}
+
+      <ServicesPanel
+        id={spec.id}
+        title={spec.title}
+        runtime={state?.runtime}
+        confirm={confirm}
+        notify={onNotify}
+        onChanged={reloadStates}
+      />
+
+      {spec.docs && <div className="rounded-lg border border-hairline bg-tone-info-soft p-3 text-[12px] leading-relaxed text-tone-info">{spec.docs}</div>}
+
+      <div className="space-y-3">
+        {spec.fields.map((f) => (
+          <div key={f.key}>
+            <label className="ui-label">
+              {f.label}
+              {f.required && <span className="text-tone-error"> *</span>}
+            </label>
+            {f.type === 'password' ? (
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  className="ui-input"
+                  value={secrets[f.key] || ''}
+                  placeholder={view.secrets_set.includes(f.key) && !clear.includes(f.key) ? '已保存（留空保持不变）' : f.placeholder || ''}
+                  onChange={(e) => {
+                    setSecrets((s) => ({ ...s, [f.key]: e.target.value }))
+                    setClear((c) => c.filter((k) => k !== f.key))
+                  }}
+                />
+                {view.secrets_set.includes(f.key) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClear((c) => (c.includes(f.key) ? c : [...c, f.key]))
+                      setSecrets((s) => ({ ...s, [f.key]: '' }))
+                    }}
+                    className="shrink-0 rounded-lg px-2 text-[12px] text-tone-error hover:bg-tone-error-soft"
+                  >
+                    {clear.includes(f.key) ? '将清除' : '清除'}
+                  </button>
+                )}
+              </div>
+            ) : f.type === 'select' ? (
+              <select className="ui-select" value={values[f.key] || f.default || ''} onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}>
+                {f.options?.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            ) : f.type === 'target' ? (
+              <select className="ui-select" value={values[f.key] || 'local'} onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}>
+                <option value="local">本机（运行 Dashbord 的机器）</option>
+                {hosts.map((h) => (
+                  <option key={h.id} value={`host:${h.id}`}>
+                    {h.name}（{h.host}，经 SSH）
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                className="ui-input"
+                value={values[f.key] || ''}
+                placeholder={f.placeholder || f.default || ''}
+                onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}
+              />
+            )}
+            {f.help && <div className="mt-1 text-[12px] text-muted">{f.help}</div>}
+          </div>
+        ))}
+      </div>
+
+      {testResult && (
+        <div
+          className={`flex items-start gap-2 rounded-lg border p-3 ${
+            testResult.state === 'ok' ? 'border-hairline bg-tone-ok-soft text-tone-ok' : 'border-hairline bg-tone-error-soft text-tone-error'
+          }`}
+        >
+          {testResult.state === 'ok' ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /> : <XCircle className="mt-0.5 h-4 w-4 shrink-0" />}
+          <div>
+            <div className="font-medium">{testResult.state === 'ok' ? '连接成功' : '连接失败'}</div>
+            {testResult.version && <div className="text-[12px] opacity-80">版本 {testResult.version}</div>}
+            {testResult.message && <div className="text-[12px] opacity-80">{testResult.message}</div>}
+          </div>
+        </div>
+      )}
+
+      <div className="flex justify-end gap-2 border-t border-hairline-soft pt-4">
+        <button
+          type="button"
+          onClick={test}
+          disabled={testing}
+          className="ui-btn ui-btn-lg disabled:opacity-50"
+        >
+          {testing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+          测试连接
+        </button>
+        <button
+          type="button"
+          onClick={save}
+          disabled={saving}
+          className="ui-btn ui-btn-primary"
+        >
+          {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+          保存
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function EventLog() {
+  const [items, setItems] = useState<Delivery[] | null>(null)
+  const load = useCallback(() => {
+    api<{ deliveries: Delivery[] }>('/api/events/log')
+      .then((r) => setItems(r.deliveries || []))
+      .catch(() => setItems([]))
+  }, [])
+  useEffect(() => {
+    load()
+  }, [load])
+  return (
+    <div className="space-y-3 text-xs">
+      <div className="flex items-center justify-between">
+        <div>
+          <div className="text-sm font-semibold text-ink">联动记录</div>
+          <div className="mt-0.5 text-muted">模块之间的自动联动（例如安装 Headscale 后写入 proxyd），最近 200 条，重启后清空</div>
+        </div>
+        <button type="button" onClick={load} className="rounded-lg p-1.5 text-muted hover:bg-surface-strong hover:text-ink" title="刷新">
+          <RefreshCw className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      {!items && <Loader2 className="h-4 w-4 animate-spin text-muted" />}
+      {items?.length === 0 && <div className="rounded-lg border border-dashed border-hairline-soft p-6 text-center text-muted">暂无联动记录</div>}
+      {items?.map((d, i) => (
+        <div key={i} className="rounded-lg border border-hairline-soft bg-surface p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              {d.ok ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-tone-ok" /> : <XCircle className="h-3.5 w-3.5 shrink-0 text-tone-error" />}
+              <span className="truncate font-medium text-ink">{d.subscriber}</span>
+            </div>
+            <span className="shrink-0 text-[11px] text-muted">
+              {formatTime(d.at)} · {d.duration}
+            </span>
+          </div>
+          <div className="mt-1 text-muted">{d.summary}</div>
+          <div className={`mt-0.5 ${d.ok ? 'text-muted' : 'text-tone-error'}`}>{d.message}</div>
+        </div>
+      ))}
+    </div>
+  )
+}

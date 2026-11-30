@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
-  CheckCircle2,
   ExternalLink,
   Globe,
   Loader2,
@@ -19,6 +18,7 @@ import {
 } from 'lucide-react'
 import { api, getCaddyLiveUrl } from '../../../api'
 import type { Deployment, Host, OverviewData } from '../../../types'
+import { EmptyState, MeterStat, Notice, Page, PageHeader, Pill, RowMenu, SearchField, Segmented, StatGrid, StatTile, StatusDot, Tag, Toolbar } from '../../../ui/kit'
 
 interface Props {
   data: OverviewData | null
@@ -35,7 +35,6 @@ interface Props {
 export function OverviewPage({
   data,
   onRefresh,
-  onOpenQuickDeploy,
   onOpenTerminal,
   onOpenInit,
   onOpenDeploy,
@@ -138,376 +137,260 @@ export function OverviewPage({
 
   const needAttention = (data?.rebooted_hosts || 0) > 0 || (data?.stopped_deps || 0) > 0
 
+  const stopped = data?.stopped_deps || 0
+  const rebooted = data?.rebooted_hosts || 0
+  const abnormalCount = hosts.filter(
+    (h) =>
+      h.status === 'offline' ||
+      h.rebooted_recently ||
+      (depsByHost.get(h.id) || []).some((d) => d.runtime_status === 'stopped' || d.runtime_status === 'failed'),
+  ).length
+
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100">巡检与重启恢复大盘</h1>
-          <p className="mt-1 text-xs text-slate-400">
-            实时掌握所有目标机器状态、重启告警与托管服务存活情况，异常时一键拉起恢复
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={onOpenQuickDeploy}
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-600 px-3.5 text-xs font-medium text-white shadow hover:bg-indigo-500"
-          >
-            <Zap className="h-3.5 w-3.5" /> 一键快速部署新服务
-          </button>
-          <button
-            disabled={inspecting}
-            onClick={inspectAll}
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800 px-3.5 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:opacity-50"
-          >
-            {inspecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-            全量巡检机器与服务
-          </button>
-          {(data?.stopped_deps || 0) > 0 && (
-            <button
-              disabled={recovering}
-              onClick={() => recoverAll()}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-500 px-3.5 text-xs font-semibold text-slate-950 shadow hover:bg-amber-400 disabled:opacity-50"
-            >
-              {recovering ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5" />}
-              一键恢复异常服务 ({data?.stopped_deps})
+    <Page>
+      <PageHeader
+        title="巡检与恢复"
+        description="所有目标机器的在线状态、重启告警与托管服务存活情况；发现异常可一键拉起。"
+        actions={
+          <>
+            <button disabled={inspecting} onClick={inspectAll} className="ui-btn ui-btn-lg">
+              {inspecting ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+              全量巡检
             </button>
-          )}
-        </div>
-      </div>
+            {stopped > 0 && (
+              <button disabled={recovering} onClick={() => recoverAll()} className="ui-btn ui-btn-primary ui-btn-lg">
+                {recovering ? <Loader2 className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />}
+                恢复异常服务 · {stopped}
+              </button>
+            )}
+          </>
+        }
+      />
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-        <StatCard label="受管机器" value={`${data?.online_hosts ?? 0} / ${data?.hosts_count ?? 0}`} sub="在线 / 总计" accent="text-indigo-400" />
-        <StatCard label="运行中服务" value={String(data?.running_deps ?? 0)} sub={`共 ${deployments.length} 个部署实例`} accent="text-emerald-400" />
-        <StatCard
-          label="已停止 / 异常服务"
-          value={String(data?.stopped_deps ?? 0)}
-          sub={(data?.stopped_deps || 0) > 0 ? '可点击一键拉起恢复' : '全部健康运行'}
-          accent={(data?.stopped_deps || 0) > 0 ? 'text-rose-400' : 'text-slate-200'}
+      <StatGrid>
+        <StatTile
+          label="在线机器"
+          icon={Server}
+          value={data?.online_hosts ?? 0}
+          unit={`/ ${data?.hosts_count ?? 0}`}
+          hint={(data?.hosts_count ?? 0) === 0 ? '尚未添加机器' : (data?.online_hosts ?? 0) === (data?.hosts_count ?? 0) ? '全部在线' : `${(data?.hosts_count ?? 0) - (data?.online_hosts ?? 0)} 台离线或未检测`}
+          meter={data?.hosts_count ? ((data.online_hosts || 0) / data.hosts_count) * 100 : 0}
         />
-        <StatCard
-          label="近期重启机器"
-          value={String(data?.rebooted_hosts ?? 0)}
-          sub={(data?.rebooted_hosts || 0) > 0 ? '系统启动时间发生变化' : '未检测到异常重启'}
-          accent={(data?.rebooted_hosts || 0) > 0 ? 'text-amber-400' : 'text-slate-200'}
+        <StatTile label="运行中服务" icon={Activity} value={data?.running_deps ?? 0} unit={`/ ${deployments.length}`} hint={`共 ${deployments.length} 个部署实例`} />
+        <StatTile
+          label="停止或异常"
+          icon={AlertTriangle}
+          value={stopped}
+          tone={stopped > 0 ? 'error' : 'neutral'}
+          hint={stopped > 0 ? '可一键拉起恢复' : '全部健康运行'}
         />
-      </div>
+        <StatTile
+          label="近期重启"
+          icon={RotateCw}
+          value={rebooted}
+          tone={rebooted > 0 ? 'warn' : 'neutral'}
+          hint={rebooted > 0 ? '系统启动时间发生变化' : '未检测到异常重启'}
+        />
+      </StatGrid>
 
-      {/* Attention Banner */}
       {needAttention && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
-            <span className="leading-relaxed">
-              {(data?.rebooted_hosts || 0) > 0 && `检测到 ${data?.rebooted_hosts} 台远程机器发生过重启；`}
-              {(data?.stopped_deps || 0) > 0 && `当前有 ${data?.stopped_deps} 个服务处于停止或异常状态。`}
-              建议点击右侧按钮立即拉起并核对状态。
-            </span>
-          </div>
-          <button
-            disabled={recovering}
-            onClick={() => recoverAll()}
-            className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-lg bg-amber-500 px-3 text-xs font-semibold text-slate-950 hover:bg-amber-400"
-          >
-            立即恢复全部
-          </button>
-        </div>
+        <Notice
+          tone="warn"
+          icon={AlertTriangle}
+          action={
+            <button disabled={recovering} onClick={() => recoverAll()} className="ui-btn">
+              {recovering && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              立即恢复全部
+            </button>
+          }
+        >
+          {rebooted > 0 && `${rebooted} 台机器近期发生过重启；`}
+          {stopped > 0 && `${stopped} 个服务处于停止或异常状态。`}
+          建议立即拉起并核对状态。
+        </Notice>
       )}
 
-      {/* Fleet Search & Abnormal Filter */}
-      {hosts.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative min-w-[240px] flex-1 max-w-md">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索机器名称、IP、分组、服务或域名..."
-              className="ui-input pl-9"
-            />
-          </div>
-          <button
-            type="button"
-            onClick={() => setOnlyAbnormal((v) => !v)}
-            className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition ${
-              onlyAbnormal
-                ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
-                : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <AlertTriangle className="h-3.5 w-3.5" />
-            仅看异常 / 离线 / 重启机器
-          </button>
-        </div>
-      )}
-
-      {/* Fleet Host Cards */}
       {hosts.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-12 text-center">
-          <Server className="mx-auto h-8 w-8 text-slate-600" />
-          <p className="mt-3 text-sm font-medium text-slate-300">还没有添加任何目标机器</p>
-          <p className="mt-1 text-xs text-slate-500">请先前往左侧「机器管理」添加一台 Ubuntu / Debian 服务器并测试 SSH + sudo 连接。</p>
-        </div>
-      ) : filteredHosts.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center text-xs text-slate-500">
-          没有匹配当前筛选条件的机器或服务
-        </div>
+        <EmptyState
+          icon={Server}
+          title="还没有添加目标机器"
+          description="先在「机器管理」添加一台 Ubuntu / Debian 服务器，并测试 SSH 与 sudo 连接。"
+        />
       ) : (
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          {filteredHosts.map((h) => {
-            const hostDeps = depsByHost.get(h.id) || []
-            const stoppedOnHost = hostDeps.filter((d) => d.runtime_status === 'stopped' || d.runtime_status === 'failed').length
-            const isOnline = h.status === 'online'
-            return (
-              <div key={h.id} className="ui-card flex flex-col overflow-hidden">
-                <div className="border-b border-slate-800/80 p-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-                            isOnline ? 'bg-emerald-400' : h.status === 'offline' ? 'bg-rose-500' : 'bg-slate-500'
-                          }`}
-                        />
-                        <h3 className="truncate font-semibold text-slate-100">{h.name}</h3>
-                        <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-400">{h.group_name}</span>
-                        <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[11px] text-indigo-300">{h.arch || 'amd64'}</span>
-                        {h.jump_host_id && (
-                          <span className="shrink-0 rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-medium text-violet-300">
-                            经跳板: {h.jump_host_name || '已配置'}
-                          </span>
-                        )}
-                        {h.rebooted_recently && (
-                          <button
-                            onClick={() => ackReboot(h.id)}
-                            title="点击确认已处理重启提醒"
-                            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-amber-500/20 px-2 py-0.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/30"
-                          >
-                            <AlertTriangle className="h-3 w-3" /> 近期重启过 (消警)
-                          </button>
-                        )}
-                      </div>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-slate-400">
-                        <span>{h.username}@{h.host}:{h.port}</span>
-                        {h.os_info && <span className="text-slate-500">· {h.os_info}</span>}
-                        {h.uptime_text && <span className="text-slate-500">· {h.uptime_text}</span>}
-                      </div>
-                    </div>
+        <>
+          <Toolbar
+            end={
+              <Segmented
+                value={onlyAbnormal ? 'abnormal' : 'all'}
+                onChange={(v) => setOnlyAbnormal(v === 'abnormal')}
+                options={[
+                  { value: 'all', label: '全部', count: hosts.length },
+                  { value: 'abnormal', label: '需关注', count: abnormalCount },
+                ]}
+              />
+            }
+          >
+            <SearchField value={search} onChange={setSearch} placeholder="搜索机器、IP、分组、服务或域名" className="w-80" />
+          </Toolbar>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {stoppedOnHost > 0 && (
-                        <button
-                          onClick={() => recoverAll(h.id)}
-                          className="inline-flex h-8 items-center whitespace-nowrap rounded-lg bg-amber-500/20 px-2.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/30"
-                        >
-                          拉起({stoppedOnHost})
-                        </button>
-                      )}
-                      <button
-                        onClick={() => onOpenInit(h)}
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700/90 bg-slate-800/80 text-slate-300 hover:border-amber-500/40 hover:text-amber-300"
-                        title="新机环境初始化"
-                      >
-                        <Wrench className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        onClick={() => onOpenTerminal(h)}
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700/90 bg-slate-800/80 text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300"
-                        title="免密 Web SSH 终端"
-                      >
-                        <Terminal className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Resource bars + tool badges */}
-                  <div className="mt-3.5 grid grid-cols-3 gap-3 text-[11px]">
-                    <MetricBar label="CPU" value={h.cpu_usage} probed={isOnline} />
-                    <MetricBar label="内存" value={h.mem_usage} probed={isOnline} />
-                    <MetricBar label="磁盘 /" value={h.disk_usage} probed={isOnline} />
-                  </div>
-                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                    {(['caddy', 'node', 'python', 'uv', 'docker', 'rsync'] as const).map((k) => (
-                      <span
-                        key={k}
-                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] leading-4 ${
-                          h.installed_tools?.[k]
-                            ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-inset ring-emerald-500/20'
-                            : 'bg-slate-800/60 text-slate-600'
-                        }`}
-                      >
-                        {k}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Services on this host */}
-                <div className="flex-1 divide-y divide-slate-800/60 bg-slate-950/40">
-                  {hostDeps.length === 0 ? (
-                    <div className="px-4 py-4 text-xs text-slate-500">该机器暂未关联部署实例</div>
-                  ) : (
-                    hostDeps.map((d) => (
-                      <div key={d.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs">
+          {filteredHosts.length === 0 ? (
+            <EmptyState icon={Search} title="没有匹配的机器或服务" description="换个关键词，或切回「全部」。" />
+          ) : (
+            <div className="grid grid-cols-1 gap-4 2xl:grid-cols-2">
+              {filteredHosts.map((h) => {
+                const hostDeps = depsByHost.get(h.id) || []
+                const stoppedOnHost = hostDeps.filter((d) => d.runtime_status === 'stopped' || d.runtime_status === 'failed').length
+                const isOnline = h.status === 'online'
+                const tone = isOnline ? 'ok' : h.status === 'offline' ? 'error' : 'neutral'
+                return (
+                  <section key={h.id} className="ui-card flex flex-col overflow-hidden">
+                    <div className="p-5">
+                      <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <StatusBadge status={d.runtime_status} />
-                            <span className="truncate font-medium text-slate-200">{d.project_name}</span>
-                            {d.instance_name && (
-                              <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
-                                {d.instance_name}
-                              </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <StatusDot tone={tone} live={isOnline} />
+                            <h3 className="truncate text-[15px] font-semibold text-ink">{h.name}</h3>
+                            <Tag>{h.group_name}</Tag>
+                            <Tag mono>{h.arch || 'amd64'}</Tag>
+                            {h.jump_host_id && <Tag>经跳板 {h.jump_host_name || ''}</Tag>}
+                            {h.rebooted_recently && (
+                              <button onClick={() => ackReboot(h.id)} title="确认已处理重启提醒">
+                                <Pill tone="warn" dot>
+                                  近期重启 · 消警
+                                </Pill>
+                              </button>
                             )}
-                            <span
-                              className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                                d.process_mode === 'docker'
-                                  ? 'bg-sky-500/15 text-sky-300'
-                                  : 'bg-slate-800 text-slate-400'
-                              }`}
-                            >
-                              {d.process_mode}
-                            </span>
-                            {d.current_release && (
-                              <span className="shrink-0 font-mono text-[10px] text-slate-500">{d.current_release}</span>
-                            )}
-                            {(() => {
-                              const liveUrl = getCaddyLiveUrl(d)
-                              return liveUrl ? (
-                                <a
-                                  href={liveUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300 hover:bg-cyan-500/25"
-                                  title={`新标签页打开 ${liveUrl}`}
-                                >
-                                  {d.caddy_config?.listen_addr}
-                                  <ExternalLink className="h-2.5 w-2.5" />
-                                </a>
-                              ) : null
-                            })()}
                           </div>
-                          {d.last_status_msg && (
-                            <div className="mt-0.5 truncate text-[11px] text-slate-500" title={d.last_status_msg}>
-                              {d.last_status_msg}
-                            </div>
-                          )}
+                          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 font-mono text-[12px] text-muted">
+                            <span>
+                              {h.username}@{h.host}:{h.port}
+                            </span>
+                            {h.os_info && <span className="font-sans text-muted-soft">· {h.os_info}</span>}
+                            {h.uptime_text && <span className="font-sans text-muted-soft">· {h.uptime_text}</span>}
+                          </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
-                          {d.runtime_status !== 'running' && d.process_mode !== 'static' && (
-                            <button
-                              disabled={busyDepId === d.id}
-                              onClick={() => controlDep(d, 'start')}
-                              className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25"
-                            >
-                              <Play className="h-3 w-3" /> 拉起
+                          {stoppedOnHost > 0 && (
+                            <button onClick={() => recoverAll(h.id)} className="ui-btn h-7 px-2.5 text-[12px]">
+                              <Play className="h-3 w-3" /> 拉起 {stoppedOnHost}
                             </button>
                           )}
-                          {d.process_mode !== 'static' && (
-                            <button
-                              disabled={busyDepId === d.id}
-                              onClick={() => controlDep(d, 'restart')}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-slate-800 text-slate-300 hover:text-white"
-                              title="重启服务"
-                            >
-                              <RotateCw className={`h-3 w-3 ${busyDepId === d.id ? 'animate-spin' : ''}`} />
-                            </button>
-                          )}
-                          {d.process_mode !== 'legacy' && (
-                            <button
-                              onClick={() => onOpenDeploy(d, true)}
-                              className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md bg-indigo-600 px-2.5 text-[11px] font-medium text-white hover:bg-indigo-500"
-                              title="不经二次确认，直接构建并增量发版"
-                            >
-                              <Zap className="h-3 w-3" /> 一键发版
-                            </button>
-                          )}
-                          <button
-                            onClick={() => onOpenDeploy(d, false)}
-                            className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2 text-[11px] font-medium text-indigo-300 hover:bg-indigo-500/25"
-                            title="打开部署控制台（选历史产物 / 同步配置 / 秒级回滚）"
-                          >
-                            <Rocket className="h-3 w-3" /> 控制台
+                          <button onClick={() => onOpenTerminal(h)} className="ui-icon-btn" title="Web 终端" aria-label="Web 终端">
+                            <Terminal className="h-4 w-4" />
                           </button>
-                          <button
-                            onClick={() => onOpenCaddy(d)}
-                            className={`inline-flex h-7 w-7 items-center justify-center rounded-md border ${
-                              d.caddy_enabled
-                                ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
-                                : 'border-slate-700 bg-slate-800 text-slate-400 hover:text-cyan-300'
-                            }`}
-                            title="Caddy 配置"
-                          >
-                            <Globe className="h-3 w-3" />
-                          </button>
-                          <button
-                            onClick={() => onOpenLogs(d)}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-slate-800 text-slate-300 hover:text-white"
-                            title="实时日志"
-                          >
-                            <ScrollText className="h-3 w-3" />
-                          </button>
+                          <RowMenu items={[{ label: '新机环境初始化', icon: Wrench, onClick: () => onOpenInit(h) }]} />
                         </div>
                       </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            )
-          })}
-        </div>
+
+                      <div className="mt-5 grid grid-cols-3 gap-5">
+                        <MeterStat label="CPU" value={h.cpu_usage} probed={isOnline} />
+                        <MeterStat label="内存" value={h.mem_usage} probed={isOnline} />
+                        <MeterStat label="磁盘 /" value={h.disk_usage} probed={isOnline} />
+                      </div>
+                      <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]">
+                        <span className="text-muted-soft">已装工具</span>
+                        {(['caddy', 'node', 'python', 'uv', 'docker', 'rsync'] as const).map((k) => (
+                          <span key={k} className={`inline-flex items-center gap-1 font-mono ${h.installed_tools?.[k] ? 'text-body' : 'text-muted-soft'}`}>
+                            {h.installed_tools?.[k] && <span className="h-1 w-1 rounded-full bg-tone-ok" />}
+                            {k}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex-1 border-t border-hairline-soft">
+                      <div className="flex items-center justify-between bg-surface px-5 py-2 text-[12px] text-muted">
+                        <span>部署实例</span>
+                        <span className="font-mono tabular-nums">{hostDeps.length}</span>
+                      </div>
+                      {hostDeps.length === 0 ? (
+                        <div className="px-5 py-4 text-[13px] text-muted-soft">暂未关联部署实例</div>
+                      ) : (
+                        <ul className="divide-y divide-hairline-soft">
+                          {hostDeps.map((d) => {
+                            const liveUrl = getCaddyLiveUrl(d)
+                            return (
+                              <li key={d.id} className="group flex items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-surface/70">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <StatusBadge status={d.runtime_status} />
+                                    <span className="truncate text-[13px] font-medium text-ink">{d.project_name}</span>
+                                    {d.instance_name && <Tag mono>{d.instance_name}</Tag>}
+                                    <Tag mono>{d.process_mode}</Tag>
+                                    {d.current_release && <span className="font-mono text-[11px] text-muted-soft">{d.current_release}</span>}
+                                    {liveUrl && (
+                                      <a
+                                        href={liveUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="inline-flex items-center gap-0.5 font-mono text-[11px] text-primary hover:underline"
+                                        title={`新标签页打开 ${liveUrl}`}
+                                      >
+                                        {d.caddy_config?.listen_addr}
+                                        <ExternalLink className="h-2.5 w-2.5" />
+                                      </a>
+                                    )}
+                                  </div>
+                                  {d.last_status_msg && (
+                                    <div className="mt-1 truncate text-[12px] text-muted" title={d.last_status_msg}>
+                                      {d.last_status_msg}
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {d.runtime_status !== 'running' && d.process_mode !== 'static' && (
+                                    <button disabled={busyDepId === d.id} onClick={() => controlDep(d, 'start')} className="ui-btn h-7 px-2.5 text-[12px]">
+                                      <Play className="h-3 w-3" /> 拉起
+                                    </button>
+                                  )}
+                                  {d.process_mode !== 'legacy' && (
+                                    <button
+                                      onClick={() => onOpenDeploy(d, true)}
+                                      className="ui-btn h-7 px-2.5 text-[12px]"
+                                      title="不经二次确认，直接构建并增量发版"
+                                    >
+                                      <Zap className="h-3 w-3" /> 发版
+                                    </button>
+                                  )}
+                                  <button onClick={() => onOpenLogs(d)} className="ui-icon-btn h-7 w-7" title="实时日志" aria-label="实时日志">
+                                    <ScrollText className="h-3.5 w-3.5" />
+                                  </button>
+                                  <RowMenu
+                                    size="sm"
+                                    items={[
+                                      { label: '部署控制台', icon: Rocket, onClick: () => onOpenDeploy(d, false) },
+                                      { label: d.caddy_enabled ? 'Caddy 配置（已启用）' : 'Caddy 配置', icon: Globe, onClick: () => onOpenCaddy(d) },
+                                      {
+                                        label: '重启服务',
+                                        icon: RotateCw,
+                                        hidden: d.process_mode === 'static',
+                                        disabled: busyDepId === d.id,
+                                        onClick: () => controlDep(d, 'restart'),
+                                        separator: true,
+                                      },
+                                    ]}
+                                  />
+                                </div>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  </section>
+                )
+              })}
+            </div>
+          )}
+        </>
       )}
-    </div>
-  )
-}
-
-function StatCard({ label, value, sub, accent }: { label: string; value: string; sub: string; accent: string }) {
-  return (
-    <div className="ui-card flex flex-col justify-between p-4">
-      <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
-        <span className="truncate font-medium">{label}</span>
-        <Activity className="h-3.5 w-3.5 shrink-0 text-slate-600" />
-      </div>
-      <div className={`mt-2.5 text-2xl font-bold leading-none tabular-nums ${accent}`}>{value}</div>
-      <div className="mt-2 truncate text-[11px] text-slate-500">{sub}</div>
-    </div>
-  )
-}
-
-function MetricBar({ label, value, probed }: { label: string; value: number; probed: boolean }) {
-  const pct = probed ? Math.min(100, Math.max(0, Math.round(value || 0))) : 0
-  const barColor = pct >= 85 ? 'bg-rose-500' : pct >= 65 ? 'bg-amber-400' : 'bg-indigo-500'
-  return (
-    <div>
-      <div className="mb-1 flex items-center justify-between text-slate-400">
-        <span>{label}</span>
-        <span className="font-mono tabular-nums text-slate-300">{probed ? `${pct}%` : '—'}</span>
-      </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-slate-800">
-        <div className={`h-full rounded-full transition-all ${barColor}`} style={{ width: `${pct}%` }} />
-      </div>
-    </div>
+    </Page>
   )
 }
 
 export function StatusBadge({ status }: { status: string }) {
-  if (status === 'running') {
-    return (
-      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
-        <CheckCircle2 className="h-2.5 w-2.5" /> 运行中
-      </span>
-    )
-  }
-  if (status === 'stopped' || status === 'failed') {
-    return (
-      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-medium text-rose-300">
-        <AlertTriangle className="h-2.5 w-2.5" /> {status === 'failed' ? '异常' : '已停止'}
-      </span>
-    )
-  }
-  return (
-    <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-slate-800 px-2 py-0.5 text-[10px] text-slate-400">
-      未检测
-    </span>
-  )
+  if (status === 'running') return <Pill tone="ok" dot>运行中</Pill>
+  if (status === 'stopped') return <Pill tone="error" dot>已停止</Pill>
+  if (status === 'failed') return <Pill tone="error" dot>异常</Pill>
+  return <Pill dot>未检测</Pill>
 }

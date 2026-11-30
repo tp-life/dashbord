@@ -2,7 +2,19 @@ import { createContext, useContext, useEffect, useRef } from 'react'
 import type { ConfirmState } from '../components/ConfirmModal'
 import type { AuthStatus } from '../types'
 
-export type ModuleId = 'deploy' | 'local'
+/** Builtin modules are 'home' | 'deploy' | 'local'; connector modules use their integration ID (e.g. 'proxyd'). */
+export type ModuleId = string
+
+/** A module as reported by GET /api/modules (manifests). */
+export interface ModuleManifest {
+  id: string
+  title: string
+  description?: string
+  kind: 'builtin' | 'connector' | 'system'
+  enabled: boolean
+  state?: 'ok' | 'error' | 'unknown' | 'disabled'
+  message?: string
+}
 
 export interface CommandItem {
   id: string
@@ -33,6 +45,12 @@ export interface ShellApi {
   registerCommands: (module: ModuleId, items: CommandItem[]) => void
   /** Register an async search source (queried when the palette input has ≥ 2 chars). */
   registerSearch: (module: ModuleId, fn: CommandSearch | null) => void
+  /** Connector modules from the backend manifest (all, including disabled ones). */
+  connectors: ModuleManifest[]
+  /** Re-fetch module manifests (after enabling/disabling an integration). */
+  refreshModules: () => void
+  /** Open the external tools (connectors) settings dialog, optionally focused on one integration. */
+  openConnectors: (id?: string) => void
 }
 
 export const ShellContext = createContext<ShellApi | null>(null)

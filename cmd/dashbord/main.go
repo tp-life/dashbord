@@ -4,20 +4,31 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
+	"dashbord/internal/activity"
+	"dashbord/internal/cmdkit"
 	"dashbord/internal/config"
+	"dashbord/internal/connector"
 	"dashbord/internal/core"
 	"dashbord/internal/crypto"
 	"dashbord/internal/deployer"
+	"dashbord/internal/events"
+	"dashbord/internal/integrations"
+	"dashbord/internal/integrations/proxyd"
+	"dashbord/internal/integrations/tailscale"
 	"dashbord/internal/modules/deploy"
 	"dashbord/internal/modules/localsvc"
+	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
+	"dashbord/internal/workspace"
 )
 
 func main() {
@@ -45,11 +56,39 @@ func main() {
 	if err != nil {
 		log.Fatalf("init local services module: %v", err)
 	}
+	// The event bus links modules (integrations, activity feed); create it before anything publishes.
+	bus := events.New()
+	localMod.Events = bus
 	localMod.Start()
 
+	// External tools (plan B): separate processes integrated through their API or CLI.
+	localRunner := cmdkit.NewExecRunner(st.LocalSudoPassword)
+	proxydInteg := proxyd.New()
+	proxydInteg.Local = localRunner
+	proxydInteg.ConsoleAddr = consoleAddr(cfg.ListenAddr)
+	tailscaleInteg := tailscale.New(st, localRunner)
+	connectors := connector.NewManager(st, bus, proxydInteg, tailscaleInteg)
+	integSet := integrations.Set{Manager: connectors, Proxyd: proxydInteg, Tailscale: tailscaleInteg}
+	integrations.Link(bus, integSet)
+	sshkit.SetProxyResolver(integSet.ProxyResolver)
+	connectors.SetRuntimeProbe(integrations.RuntimeProbe(localMod))
+	connectors.SetServiceController(integrations.ServiceController(localMod))
+	connectors.Start()
+
+	deployMod := deploy.NewServer(st, depEngine)
+	deployMod.SetEvents(bus)
+
+	work := workspace.New(st, connectors, deployMod, localMod)
+	hub := activity.New(st, bus)
+	hub.OnChange = work.Invalidate
+	hub.Start()
+
 	srv := core.New(st,
-		deploy.NewServer(st, depEngine),
+		deployMod,
 		localMod,
+		connectors,
+		work,
+		hub,
 	)
 	defer srv.Close()
 
@@ -58,9 +97,36 @@ func main() {
 		Handler:           srv.Router(),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
+	// End event streams first so a graceful shutdown does not wait for long-lived SSE requests.
+	httpServer.RegisterOnShutdown(func() { _ = hub.Close() })
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Single-sign-on proxy for the full proxyd console on a sibling port (see proxyd.ConsoleProxy).
+	if addr := proxydInteg.ConsoleAddr; addr != "" {
+		_, panelPort, _ := net.SplitHostPort(cfg.ListenAddr)
+		console := &http.Server{
+			Addr: addr,
+			Handler: srv.GuardSibling(func(r *http.Request) string {
+				h := r.Host
+				if hh, _, err := net.SplitHostPort(r.Host); err == nil {
+					h = hh
+				}
+				return "http://" + net.JoinHostPort(h, panelPort) + "/"
+			}, &proxyd.ConsoleProxy{Integration: proxydInteg, Enabled: func() bool { return connectors.Enabled(proxyd.ID) }}),
+			ReadHeaderTimeout: 15 * time.Second,
+		}
+		go func() {
+			if err := console.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("proxyd 控制台单点登录代理未启动 (%s): %v", addr, err)
+			}
+		}()
+		go func() {
+			<-ctx.Done()
+			_ = console.Close()
+		}()
+	}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -72,4 +138,20 @@ func main() {
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
 	}
+}
+
+// consoleAddr returns the proxyd console proxy listen address: DASHBORD_PROXYD_CONSOLE_ADDR, "off"
+// to disable, or by default the panel's listen host with port 9528.
+func consoleAddr(panelListen string) string {
+	if v := strings.TrimSpace(os.Getenv("DASHBORD_PROXYD_CONSOLE_ADDR")); v != "" {
+		if strings.EqualFold(v, "off") {
+			return ""
+		}
+		return v
+	}
+	host, _, err := net.SplitHostPort(panelListen)
+	if err != nil {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, "9528")
 }

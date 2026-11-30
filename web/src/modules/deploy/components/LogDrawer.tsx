@@ -70,85 +70,85 @@ export function LogDrawer({ deployment, onClose }: Props) {
     : lines
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
-      <div className="flex h-full w-full max-w-4xl flex-col border-l border-slate-800 bg-slate-950 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-5 py-3.5">
+    <div className="ui-overlay ui-overlay-drawer fixed inset-0 z-50 flex justify-end">
+      <div className="flex h-full w-full max-w-4xl flex-col border-l border-hairline-soft bg-surface shadow-2xl">
+        <div className="flex items-center justify-between border-b border-hairline-soft bg-canvas px-5 py-3.5">
           <div className="flex items-center gap-3">
-            <ScrollText className="h-4 w-4 text-indigo-400" />
+            <ScrollText className="h-4 w-4 text-tone-info" />
             <div>
-              <div className="font-medium text-slate-100">
+              <div className="font-medium text-ink">
                 实时日志 · {deployment.project_name} @ {deployment.host_name}
                 {deployment.instance_name ? ` (${deployment.instance_name})` : ''}
               </div>
-              <div className="font-mono text-xs text-slate-400">
+              <div className="font-mono text-xs text-muted">
                 {formatLogSourceHint(deployment)}
               </div>
             </div>
           </div>
           <div className="flex items-center gap-2">
             <span
-              className={`rounded-full px-2 py-0.5 text-[11px] ${
+              className={`rounded-full px-2 py-0.5 text-[12px] ${
                 status === 'streaming'
-                  ? 'bg-emerald-500/15 text-emerald-300'
+                  ? 'bg-tone-ok-soft text-tone-ok'
                   : status === 'connecting'
-                  ? 'bg-amber-500/15 text-amber-300'
-                  : 'bg-slate-800 text-slate-400'
+                  ? 'bg-tone-warn-soft text-tone-warn'
+                  : 'bg-surface-strong text-muted'
               }`}
             >
               {status === 'streaming' ? '实时流式追踪中' : status === 'connecting' ? '连接中...' : '已断开'}
             </span>
-            <button onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white">
+            <button onClick={onClose} className="rounded-lg p-1.5 text-muted hover:bg-surface-strong hover:text-ink">
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 border-b border-slate-800 bg-slate-900/50 px-4 py-2">
+        <div className="flex items-center gap-2 border-b border-hairline-soft bg-canvas px-4 py-2">
           <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted" />
             <input
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               placeholder="关键字过滤日志（如 error / panic / 500）..."
-              className="w-full rounded-lg border border-slate-700/80 bg-slate-950 py-1.5 pl-8 pr-3 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+              className="w-full rounded-lg border border-hairline bg-surface py-1.5 pl-8 pr-3 text-xs text-ink focus:border-hairline-strong focus:outline-none"
             />
           </div>
           <button
             onClick={() => setPaused((p) => !p)}
-            className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+            className="flex items-center gap-1 rounded-lg border border-hairline bg-surface-strong px-2.5 py-1.5 text-xs text-ink hover:bg-surface-strong"
           >
             {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
             {paused ? '继续滚动' : '暂停滚动'}
           </button>
           <button
             onClick={() => navigator.clipboard.writeText(visible.join('\n'))}
-            className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+            className="flex items-center gap-1 rounded-lg border border-hairline bg-surface-strong px-2.5 py-1.5 text-xs text-ink hover:bg-surface-strong"
           >
             <Copy className="h-3.5 w-3.5" />
             复制
           </button>
           <button
             onClick={() => setLines([])}
-            className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-700"
+            className="flex items-center gap-1 rounded-lg border border-hairline bg-surface-strong px-2.5 py-1.5 text-xs text-body hover:bg-surface-strong"
           >
             <Trash2 className="h-3.5 w-3.5" />
             清屏
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto bg-[#070a12] p-4 font-mono text-xs leading-relaxed text-slate-200">
+        <div className="flex-1 overflow-y-auto ui-code p-4 font-mono text-xs leading-relaxed text-ink">
           {visible.length === 0 ? (
-            <div className="py-12 text-center text-slate-500">等待日志输出...</div>
+            <div className="py-12 text-center text-muted">等待日志输出...</div>
           ) : (
             visible.map((line, i) => (
               <div
                 key={i}
                 className={`whitespace-pre-wrap break-all py-0.5 ${
                   /error|fatal|panic|fail|exception/i.test(line)
-                    ? 'text-rose-300'
+                    ? 'text-tone-error'
                     : /warn/i.test(line)
-                    ? 'text-amber-300'
-                    : 'text-slate-300'
+                    ? 'text-tone-warn'
+                    : 'text-body'
                 }`}
               >
                 {line}

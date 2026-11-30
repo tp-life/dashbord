@@ -172,16 +172,16 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 shadow-2xl">
-        <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-5 py-3.5">
+    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+        <div className="flex items-center justify-between gap-2 border-b border-hairline-soft px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
-            <Rocket className="h-4 w-4 shrink-0 text-indigo-400" />
-            <span className="truncate font-semibold text-slate-100">
+            <Rocket className="h-4 w-4 shrink-0 text-tone-info" />
+            <span className="truncate font-semibold text-ink">
               部署控制台 · {deployment.project_name} → {deployment.host_name}
               {deployment.instance_name ? ` (${deployment.instance_name})` : ''}
             </span>
-            <span className="hidden shrink-0 rounded bg-slate-800 px-2 py-0.5 font-mono text-xs text-slate-400 sm:inline-block">
+            <span className="hidden shrink-0 rounded bg-surface-strong px-2 py-0.5 font-mono text-xs text-muted sm:inline-block">
               {deployment.remote_dir}
             </span>
           </div>
@@ -191,14 +191,14 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
                 <button
                   type="button"
                   onClick={cancelRunning}
-                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 text-xs font-medium text-rose-300 hover:bg-rose-500/25"
+                  className="ui-btn h-7 px-2.5 text-[12px] !text-tone-error"
                 >
                   <Square className="h-3 w-3" /> 中止发布
                 </button>
                 <button
                   type="button"
                   onClick={onClose}
-                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25"
+                  className="ui-btn h-7 px-2.5 text-[12px]"
                   title="关闭弹窗并在后台继续执行，不会中断"
                 >
                   <Minimize2 className="h-3 w-3" /> 后台继续运行
@@ -207,7 +207,7 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
             )}
             <button
               onClick={onClose}
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+              className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink"
             >
               <X className="h-4 w-4" />
             </button>
@@ -215,7 +215,7 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
         </div>
 
         {/* Mode Tabs */}
-        <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-800 bg-slate-950/60 px-5 pt-2.5">
+        <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-hairline-soft bg-surface px-5 pt-2.5">
           {[
             { id: 'build', label: '本地目录部署（免压缩）', icon: Play, hidden: deployment.process_mode === 'legacy' },
             { id: 'artifact', label: `从本地产物库部署 (${artifacts.length})`, icon: Archive, hidden: deployment.process_mode === 'legacy' },
@@ -233,8 +233,8 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
                   onClick={() => setTab(t.id as any)}
                   className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-2 text-xs font-medium transition ${
                     active
-                      ? 'border-indigo-500 text-indigo-300'
-                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                      ? 'border-hairline-strong text-tone-info'
+                      : 'border-transparent text-muted hover:text-ink'
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" />
@@ -245,21 +245,21 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
         </div>
 
         {/* Action Panel */}
-        <div className="shrink-0 border-b border-slate-800 bg-slate-900/70 px-5 py-4">
+        <div className="shrink-0 border-b border-hairline-soft bg-canvas px-5 py-4">
           {tab === 'build' && (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <label className="flex cursor-pointer items-center gap-2 text-slate-200">
+                <label className="flex cursor-pointer items-center gap-2 text-ink">
                   <input
                     type="checkbox"
                     checked={skipBuild || Boolean(overridePath.trim())}
                     disabled={Boolean(overridePath.trim()) || running}
                     onChange={(e) => setSkipBuild(e.target.checked)}
-                    className="accent-indigo-500"
+                    className=""
                   />
                   跳过本地构建命令（直接传输本地现成文件/文件夹，无需手动压缩）
                 </label>
-                <span className="text-[11px] text-slate-500">支持后台脱离执行，关闭窗口或切页均不中断</span>
+                <span className="text-[12px] text-muted">支持后台脱离执行，关闭窗口或切页均不中断</span>
               </div>
 
               <div className="flex flex-wrap items-end gap-2.5">
@@ -275,9 +275,9 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
                     <button
                       type="button"
                       onClick={() => setPickerOpen(true)}
-                      className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800 px-3 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                      className="ui-btn ui-btn-lg shrink-0 whitespace-nowrap"
                     >
-                      <FolderOpen className="h-3.5 w-3.5 text-indigo-400" /> 选目录/文件
+                      <FolderOpen className="h-3.5 w-3.5 text-tone-info" /> 选目录/文件
                     </button>
                   </div>
                 </div>
@@ -302,7 +302,7 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
                       action: 'deploy',
                     })
                   }
-                  className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-600 px-4 text-xs font-medium text-white shadow hover:bg-indigo-500 disabled:opacity-50"
+                  className="ui-btn ui-btn-primary"
                 >
                   {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
                   {skipBuild || overridePath.trim() ? '直接同步并部署' : '构建并增量部署'}
@@ -314,7 +314,7 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
           {tab === 'artifact' && (
             <div className="space-y-3">
               {artifacts.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-slate-700 p-4 text-center text-xs text-slate-400">
+                <div className="rounded-lg border border-dashed border-hairline p-4 text-center text-xs text-muted">
                   当前服务的本地产物库暂无归档包。请先使用「本地目录部署」，或在「服务与产物库」中上传/构建产物。
                 </div>
               ) : (
@@ -325,8 +325,8 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
                         key={a.id}
                         className={`flex cursor-pointer items-center justify-between rounded-lg border px-3 py-2 text-xs transition ${
                           selectedArtifactId === a.id
-                            ? 'border-indigo-500 bg-indigo-500/10'
-                            : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+                            ? 'border-hairline-strong bg-tone-info-soft'
+                            : 'border-hairline-soft bg-surface hover:border-hairline'
                         }`}
                       >
                         <div className="flex items-center gap-2.5">
@@ -334,24 +334,24 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
                             type="radio"
                             checked={selectedArtifactId === a.id}
                             onChange={() => setSelectedArtifactId(a.id)}
-                            className="accent-indigo-500"
+                            className=""
                           />
                           <div>
-                            <div className="flex items-center gap-2 font-mono font-medium text-slate-200">
+                            <div className="flex items-center gap-2 font-mono font-medium text-ink">
                               <span>{a.version}</span>
                               {a.pinned && (
-                                <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
+                                <span className="inline-flex items-center gap-0.5 rounded bg-tone-warn-soft px-1.5 py-0.5 text-[11px] text-tone-warn">
                                   <Pin className="h-2.5 w-2.5" /> 稳定版
                                 </span>
                               )}
-                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{a.arch}</span>
+                              <span className="rounded bg-surface-strong px-1.5 py-0.5 text-[11px] text-muted">{a.arch}</span>
                             </div>
-                            <div className="text-[11px] text-slate-400">
+                            <div className="text-[12px] text-muted">
                               {a.notes || a.git_commit || '无备注'} · {formatTime(a.created_at)}
                             </div>
                           </div>
                         </div>
-                        <span className="font-mono text-slate-400">{formatBytes(a.size_bytes)}</span>
+                        <span className="font-mono text-muted">{formatBytes(a.size_bytes)}</span>
                       </label>
                     ))}
                   </div>
@@ -359,7 +359,7 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
                     <button
                       disabled={running || !selectedArtifactId}
                       onClick={() => startTask({ mode: 'deploy', build_now: false, artifact_id: selectedArtifactId, action: 'deploy' })}
-                      className="inline-flex h-9 items-center gap-2 rounded-lg bg-indigo-600 px-4 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                      className="ui-btn ui-btn-primary"
                     >
                       {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Archive className="h-4 w-4" />}
                       直接分发此版本到目标机
@@ -372,13 +372,13 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
 
           {tab === 'config' && (
             <div className="flex items-center justify-between gap-4">
-              <p className="text-xs text-slate-400">
-                不重新构建也不重新上传代码，仅将本实例的环境变量（<code className="text-slate-300">shared/.env</code>）、单机配置文件、systemd / Docker 及 Caddy 配置同步生效并重启服务。
+              <p className="text-xs text-muted">
+                不重新构建也不重新上传代码，仅将本实例的环境变量（<code className="text-body">shared/.env</code>）、单机配置文件、systemd / Docker 及 Caddy 配置同步生效并重启服务。
               </p>
               <button
                 disabled={running}
                 onClick={() => startTask({ mode: 'deploy', action: 'config_sync' })}
-                className="inline-flex h-9 shrink-0 items-center gap-2 rounded-lg bg-emerald-600 px-4 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                className="ui-btn ui-btn-primary"
               >
                 {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Settings2 className="h-4 w-4" />}
                 同步配置并生效
@@ -389,9 +389,9 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
           {tab === 'rollback' && (
             <div className="space-y-2">
               {loadingRemote ? (
-                <div className="py-4 text-center text-xs text-slate-400">正在读取远端 releases 历史版本...</div>
+                <div className="py-4 text-center text-xs text-muted">正在读取远端 releases 历史版本...</div>
               ) : remoteVersions.length === 0 ? (
-                <div className="py-4 text-center text-xs text-slate-500">远端暂无可回滚的历史版本目录</div>
+                <div className="py-4 text-center text-xs text-muted">远端暂无可回滚的历史版本目录</div>
               ) : (
                 <div className="max-h-36 space-y-1.5 overflow-y-auto">
                   {remoteVersions.map((ver) => {
@@ -399,12 +399,12 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
                     return (
                       <div
                         key={ver}
-                        className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs"
+                        className="flex items-center justify-between rounded-lg border border-hairline-soft bg-surface px-3 py-2 text-xs"
                       >
                         <div className="flex items-center gap-2 font-mono">
-                          <span className="text-slate-200">{ver}</span>
+                          <span className="text-ink">{ver}</span>
                           {isCurrent && (
-                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                            <span className="rounded bg-tone-ok-soft px-1.5 py-0.5 text-[11px] text-tone-ok">
                               当前版本
                             </span>
                           )}
@@ -412,7 +412,7 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
                         <button
                           disabled={running || isCurrent}
                           onClick={() => startTask({ mode: 'rollback', target_version: ver })}
-                          className="flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-xs text-amber-300 hover:bg-amber-500/25 disabled:opacity-40"
+                          className="flex items-center gap-1 rounded-md border border-hairline bg-tone-warn-soft px-2.5 py-1 text-xs text-tone-warn hover:opacity-90/25 disabled:opacity-40"
                         >
                           <RotateCcw className="h-3 w-3" />
                           秒级回滚到此版
@@ -427,41 +427,41 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
         </div>
 
         {/* Live Output Console */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#070a12]">
-          <div className="flex shrink-0 items-center justify-between border-b border-slate-800/80 px-4 py-2 text-xs">
-            <span className="font-medium text-slate-400">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden ui-code">
+          <div className="flex shrink-0 items-center justify-between border-b border-hairline-soft px-4 py-2 text-xs">
+            <span className="font-medium text-muted">
               实时执行输出 {running ? '· 后台运行中（关闭窗口不中断）' : ''}
             </span>
             {resultState === 'success' && (
-              <span className="flex items-center gap-1 text-emerald-400">
+              <span className="flex items-center gap-1 text-tone-ok">
                 <CheckCircle2 className="h-3.5 w-3.5" /> 执行成功
               </span>
             )}
             {(resultState === 'error' || resultState === 'cancelled') && (
-              <span className="flex items-center gap-1 text-rose-400">
+              <span className="flex items-center gap-1 text-tone-error">
                 <XCircle className="h-3.5 w-3.5" /> {resultState === 'cancelled' ? '已中止' : '执行失败'}
               </span>
             )}
           </div>
           <div className="min-h-[220px] flex-1 overflow-y-auto p-4 font-mono text-xs leading-relaxed">
             {logs.length === 0 ? (
-              <div className="py-10 text-center text-slate-600">点击上方按钮开始执行，日志将在此处实时流式输出...</div>
+              <div className="py-10 text-center text-muted-soft">点击上方按钮开始执行，日志将在此处实时流式输出...</div>
             ) : (
               logs.map((l, idx) => (
                 <div key={idx} className="mb-1 flex gap-2 whitespace-pre-wrap break-all">
-                  <span className="shrink-0 text-slate-600">{l.timestamp}</span>
+                  <span className="shrink-0 text-muted-soft">{l.timestamp}</span>
                   <span
-                    className={`shrink-0 rounded px-1.5 text-[10px] uppercase ${
+                    className={`shrink-0 rounded px-1.5 text-[11px] uppercase ${
                       l.stage === 'error'
-                        ? 'bg-rose-500/20 text-rose-300'
+                        ? 'bg-tone-error-soft text-tone-error'
                         : l.stage === 'done'
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-indigo-500/15 text-indigo-300'
+                        ? 'bg-tone-ok-soft text-tone-ok'
+                        : 'bg-tone-info-soft text-tone-info'
                     }`}
                   >
                     {l.stage}
                   </span>
-                  <span className={l.stage === 'error' ? 'text-rose-300' : l.stage === 'done' ? 'text-emerald-300' : 'text-slate-200'}>
+                  <span className={l.stage === 'error' ? 'text-tone-error' : l.stage === 'done' ? 'text-tone-ok' : 'text-slate-200'}>
                     {l.message}
                   </span>
                 </div>

@@ -176,12 +176,12 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
   const disabled = running
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+        <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <div className="flex items-center gap-2.5">
-            <Network className="h-4 w-4 text-sky-400" />
-            <span className="font-semibold text-slate-100">
+            <Network className="h-4 w-4 text-tone-info" />
+            <span className="font-semibold text-ink">
               一键安装 Headscale · {host.name} ({host.host})
             </span>
           </div>
@@ -189,13 +189,13 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
             {running && (
               <button
                 onClick={onClose}
-                className="flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25"
+                className="flex items-center gap-1 rounded-lg border border-hairline bg-tone-info-soft px-2.5 py-1 text-xs font-medium text-tone-info hover:bg-primary-hover/25"
                 title="关闭弹窗并在后台继续执行，不会中断"
               >
                 <Minimize2 className="h-3.5 w-3.5" /> 转到后台继续执行
               </button>
             )}
-            <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+            <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -204,24 +204,24 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden p-5 lg:grid-cols-12">
           <fieldset disabled={disabled} className="flex min-h-0 flex-col gap-3 overflow-y-auto pr-1 text-xs lg:col-span-5">
             <div>
-              <label className="mb-1 block text-slate-400">服务域名 *</label>
+              <label className="mb-1 block text-muted">服务域名 *</label>
               <input
                 className="ui-input"
                 placeholder="hs.example.com"
                 value={form.domain}
                 onChange={(e) => set('domain', e.target.value)}
               />
-              <div className="mt-1 text-[11px] text-slate-500">
-                客户端接入地址：<span className="font-mono text-slate-300">{serverUrl}</span>
+              <div className="mt-1 text-[12px] text-muted">
+                客户端接入地址：<span className="font-mono text-body">{serverUrl}</span>
               </div>
             </div>
 
             {cfConfig?.configured ? (
-              <div className="rounded-lg border border-orange-500/25 bg-orange-500/5 p-2.5">
-                <label className="flex items-center gap-2 text-slate-200">
+              <div className="rounded-lg border border-hairline bg-tone-warn-soft p-2.5">
+                <label className="flex items-center gap-2 text-ink">
                   <input
                     type="checkbox"
-                    className="accent-orange-500"
+                    className=""
                     checked={form.cloudflare_dns}
                     onChange={(e) => set('cloudflare_dns', e.target.checked)}
                   />
@@ -229,49 +229,49 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
                 </label>
                 {form.cloudflare_dns ? (
                   <div className="mt-2">
-                    <label className="mb-1 block text-slate-400">解析目标 IP（可选，留空自动获取）</label>
+                    <label className="mb-1 block text-muted">解析目标 IP（可选，留空自动获取）</label>
                     <input
                       className="ui-input"
                       placeholder={hostIsPublic ? `${host.host}（机器地址）` : '自动探测目标机器公网 IP'}
                       value={form.dns_target}
                       onChange={(e) => set('dns_target', e.target.value)}
                     />
-                    <div className="mt-1 text-[11px] text-slate-500">
+                    <div className="mt-1 text-[12px] text-muted">
                       {hostIsPublic
                         ? '默认解析到机器地址；仅当入口 IP 与机器地址不同时才需要填写。'
                         : '机器地址不是公网 IP，安装时会通过 SSH 在目标机器上探测其公网出口 IP；若入口与出口不同（如端口转发）请手动填写。'}
                     </div>
                   </div>
                 ) : (
-                  <div className="mt-1 text-[11px] text-slate-500">未勾选：请自行将域名解析到这台机器，否则证书无法签发。</div>
+                  <div className="mt-1 text-[12px] text-muted">未勾选：请自行将域名解析到这台机器，否则证书无法签发。</div>
                 )}
               </div>
             ) : (
-              <div className="rounded-lg border border-slate-800 bg-slate-950/40 px-2.5 py-2 text-[11px] text-slate-500">
+              <div className="rounded-lg border border-hairline-soft bg-surface px-2.5 py-2 text-[12px] text-muted">
                 未配置 Cloudflare，需自行将域名解析到这台机器；在「Cloudflare DNS」页配置 Token 后可自动写入解析。
               </div>
             )}
 
             <div>
-              <label className="mb-1 block text-slate-400">HTTPS / 暴露方式</label>
+              <label className="mb-1 block text-muted">HTTPS / 暴露方式</label>
               <div className="space-y-1.5">
                 {TLS_MODES.map((m) => (
                   <label
                     key={m.id}
                     className={`flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 transition ${
-                      form.tls_mode === m.id ? 'border-sky-500 bg-sky-500/10' : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+                      form.tls_mode === m.id ? 'border-hairline-strong bg-tone-info-soft' : 'border-hairline-soft bg-surface hover:border-hairline'
                     }`}
                   >
                     <input
                       type="radio"
                       name="hs-tls"
-                      className="mt-0.5 accent-sky-500"
+                      className="mt-0.5"
                       checked={form.tls_mode === m.id}
                       onChange={() => set('tls_mode', m.id)}
                     />
                     <div>
-                      <div className="font-medium text-slate-100">{m.label}</div>
-                      <div className="mt-0.5 text-[11px] text-slate-400">{m.desc}</div>
+                      <div className="font-medium text-ink">{m.label}</div>
+                      <div className="mt-0.5 text-[12px] text-muted">{m.desc}</div>
                     </div>
                   </label>
                 ))}
@@ -281,7 +281,7 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
             <div className="grid grid-cols-2 gap-2.5">
               {form.tls_mode !== 'builtin' ? (
                 <div>
-                  <label className="mb-1 block text-slate-400">{form.tls_mode === 'caddy' ? '本机监听端口' : '公网监听端口'}</label>
+                  <label className="mb-1 block text-muted">{form.tls_mode === 'caddy' ? '本机监听端口' : '公网监听端口'}</label>
                   <input
                     type="number"
                     className="ui-input"
@@ -291,7 +291,7 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
                 </div>
               ) : (
                 <div>
-                  <label className="mb-1 block text-slate-400">ACME 邮箱（可选）</label>
+                  <label className="mb-1 block text-muted">ACME 邮箱（可选）</label>
                   <input
                     className="ui-input"
                     placeholder="ops@example.com"
@@ -301,19 +301,19 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
                 </div>
               )}
               <div>
-                <label className="mb-1 block text-slate-400">版本</label>
+                <label className="mb-1 block text-muted">版本</label>
                 <input className="ui-input" placeholder="latest（0.29.x）/ 0.29.8" value={form.version} onChange={(e) => set('version', e.target.value)} />
               </div>
             </div>
 
-            <div className="rounded-lg border border-slate-800 bg-slate-950/40 p-2.5">
-              <label className="flex items-center gap-2 text-slate-200">
-                <input type="checkbox" className="accent-sky-500" checked={form.magic_dns} onChange={(e) => set('magic_dns', e.target.checked)} />
+            <div className="rounded-lg border border-hairline-soft bg-surface p-2.5">
+              <label className="flex items-center gap-2 text-ink">
+                <input type="checkbox" className="" checked={form.magic_dns} onChange={(e) => set('magic_dns', e.target.checked)} />
                 启用 MagicDNS
               </label>
               <div className="mt-2 grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="mb-1 block text-slate-400">MagicDNS 基础域名</label>
+                  <label className="mb-1 block text-muted">MagicDNS 基础域名</label>
                   <input
                     className="ui-input"
                     placeholder={suggestBaseDomain(form.domain)}
@@ -322,20 +322,20 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-slate-400">下发 DNS 服务器</label>
+                  <label className="mb-1 block text-muted">下发 DNS 服务器</label>
                   <input className="ui-input" value={form.nameservers} onChange={(e) => set('nameservers', e.target.value)} />
                 </div>
               </div>
-              <div className="mt-1 text-[11px] text-slate-500">基础域名不能等于服务域名或其上级域名（Headscale 限制）。</div>
+              <div className="mt-1 text-[12px] text-muted">基础域名不能等于服务域名或其上级域名（Headscale 限制）。</div>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="mb-1 block text-slate-400">初始用户（留空则不创建）</label>
+                <label className="mb-1 block text-muted">初始用户（留空则不创建）</label>
                 <input className="ui-input" placeholder="admin" value={form.initial_user} onChange={(e) => set('initial_user', e.target.value)} />
               </div>
               <div>
-                <label className="mb-1 block text-slate-400">预授权密钥有效期</label>
+                <label className="mb-1 block text-muted">预授权密钥有效期</label>
                 <input className="ui-input" placeholder="24h" value={form.key_expiry} onChange={(e) => set('key_expiry', e.target.value)} />
               </div>
             </div>
@@ -343,51 +343,51 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
             <button
               type="button"
               onClick={() => setAdvanced((v) => !v)}
-              className="flex items-center gap-1 self-start text-[11px] text-slate-400 hover:text-slate-200"
+              className="flex items-center gap-1 self-start text-[12px] text-muted hover:text-ink"
             >
               {advanced ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />} 高级选项
             </button>
             {advanced && (
-              <div className="space-y-2.5 rounded-lg border border-slate-800 bg-slate-950/40 p-2.5">
+              <div className="space-y-2.5 rounded-lg border border-hairline-soft bg-surface p-2.5">
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
-                    <label className="mb-1 block text-slate-400">IPv4 地址池</label>
+                    <label className="mb-1 block text-muted">IPv4 地址池</label>
                     <input className="ui-input" value={form.ipv4_prefix} onChange={(e) => set('ipv4_prefix', e.target.value)} />
                   </div>
                   <div>
-                    <label className="mb-1 block text-slate-400">IPv6 地址池（留空禁用）</label>
+                    <label className="mb-1 block text-muted">IPv6 地址池（留空禁用）</label>
                     <input className="ui-input" value={form.ipv6_prefix} onChange={(e) => set('ipv6_prefix', e.target.value)} />
                   </div>
                 </div>
-                <label className={`flex items-center gap-2 ${form.tls_mode === 'none' ? 'text-slate-600' : 'text-slate-200'}`}>
+                <label className={`flex items-center gap-2 ${form.tls_mode === 'none' ? 'text-muted-soft' : 'text-ink'}`}>
                   <input
                     type="checkbox"
-                    className="accent-sky-500"
+                    className=""
                     disabled={form.tls_mode === 'none'}
                     checked={form.embedded_derp && form.tls_mode !== 'none'}
                     onChange={(e) => set('embedded_derp', e.target.checked)}
                   />
                   启用内置 DERP 中继（额外占用 3478/udp，需 HTTPS）
                 </label>
-                <label className="flex items-center gap-2 text-slate-200">
-                  <input type="checkbox" className="accent-sky-500" checked={form.open_firewall} onChange={(e) => set('open_firewall', e.target.checked)} />
+                <label className="flex items-center gap-2 text-ink">
+                  <input type="checkbox" className="" checked={form.open_firewall} onChange={(e) => set('open_firewall', e.target.checked)} />
                   ufw 启用时自动放行所需端口
                 </label>
-                <label className="flex items-center gap-2 text-slate-200">
-                  <input type="checkbox" className="accent-rose-500" checked={form.overwrite} onChange={(e) => set('overwrite', e.target.checked)} />
+                <label className="flex items-center gap-2 text-ink">
+                  <input type="checkbox" className="" checked={form.overwrite} onChange={(e) => set('overwrite', e.target.checked)} />
                   覆盖已有的非面板管理 config.yaml（先自动备份）
                 </label>
               </div>
             )}
 
-            {formErr && <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-rose-300">{formErr}</div>}
+            {formErr && <div className="rounded-lg border border-hairline bg-tone-error-soft px-2.5 py-2 text-tone-error">{formErr}</div>}
 
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={loadPreview}
                 disabled={previewing || !form.domain.trim()}
-                className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2.5 text-xs text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                className="flex items-center gap-1.5 rounded-lg border border-hairline bg-surface-strong px-3 py-2.5 text-xs text-ink hover:bg-surface-strong disabled:opacity-50"
                 title="预览将要写入的配置与执行的脚本"
               >
                 {previewing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eye className="h-3.5 w-3.5" />} 预览
@@ -396,7 +396,7 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
                 type="button"
                 onClick={start}
                 disabled={!form.domain.trim()}
-                className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                className="ui-btn ui-btn-primary"
               >
                 {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                 {running ? '后台安装中...' : '开始安装'}
@@ -406,24 +406,24 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
 
           <div className="flex min-h-[320px] flex-col gap-2 lg:col-span-7">
             {preview ? (
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#070a12]">
-                <div className="flex shrink-0 items-center gap-1 border-b border-slate-800 px-2 py-1.5 text-xs">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-hairline-soft ui-code">
+                <div className="flex shrink-0 items-center gap-1 border-b border-hairline-soft px-2 py-1.5 text-xs">
                   {(['config', 'caddy', 'script'] as const)
                     .filter((t) => t !== 'caddy' || preview.caddy)
                     .map((t) => (
                       <button
                         key={t}
                         onClick={() => setPreviewTab(t)}
-                        className={`rounded px-2 py-1 ${previewTab === t ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'}`}
+                        className={`rounded px-2 py-1 ${previewTab === t ? 'bg-surface-strong text-ink' : 'text-muted hover:text-ink'}`}
                       >
                         {t === 'config' ? 'config.yaml' : t === 'caddy' ? 'headscale.caddy' : '安装脚本'}
                       </button>
                     ))}
-                  <button onClick={() => setPreview(null)} className="ml-auto rounded p-1 text-slate-500 hover:text-white" title="关闭预览">
+                  <button onClick={() => setPreview(null)} className="ml-auto rounded p-1 text-muted hover:text-ink" title="关闭预览">
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                <pre className="flex-1 overflow-auto p-3.5 font-mono text-[11px] leading-relaxed text-slate-300">
+                <pre className="flex-1 overflow-auto p-3.5 font-mono text-[12px] leading-relaxed text-body">
                   {previewTab === 'config' ? preview.config : previewTab === 'caddy' ? preview.caddy : preview.script}
                 </pre>
               </div>
@@ -435,14 +435,14 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
                   state={state}
                   successText="Headscale 安装完成"
                   empty="填写域名后点击「开始安装」；安装在后台执行，关闭弹窗不会中断"
-                  highlight={(m) => (m.includes('预授权密钥') || m.includes('tailscale up') || m.includes('控制服务器地址') ? 'text-emerald-300' : '')}
+                  highlight={(m) => (m.includes('预授权密钥') || m.includes('tailscale up') || m.includes('控制服务器地址') ? 'text-tone-ok' : '')}
                 />
               </div>
             )}
             {running && (
               <button
                 onClick={cancel}
-                className="flex items-center justify-center gap-1 self-end rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/25 lg:flex"
+                className="flex items-center justify-center gap-1 self-end rounded-lg border border-hairline bg-tone-error-soft px-3 py-1.5 text-xs text-tone-error hover:opacity-90/25 lg:flex"
               >
                 <Square className="h-3.5 w-3.5" /> 中止安装
               </button>

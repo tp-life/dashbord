@@ -11,12 +11,14 @@ import (
 	"time"
 
 	"dashbord/internal/deployer"
+	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 	"dashbord/internal/monitor"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
@@ -360,11 +362,27 @@ func (s *Server) handleWSBuildArtifact(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	// The build is bound to this WebSocket, but still shows up in the task tray.
+	task := events.Task{
+		ID: uuid.NewString(), Kind: "build", Module: "deploy", Title: "构建 " + proj.Name, Status: "running",
+		Link: &events.Link{Module: "deploy", Tab: "projects", Ref: proj.ID}, StartedAt: time.Now().UTC(),
+	}
+	s.Events.Publish(events.TaskEvent(task, true))
+	finish := func(status, msg string) {
+		now := time.Now().UTC()
+		task.Status, task.Message, task.FinishedAt = status, msg, &now
+		s.Events.Publish(events.TaskEvent(task, false))
+	}
+
 	art, err := s.Deployer.BuildAndArchiveWithOptions(ctx, proj, deployer.BuildOptions{
 		TargetArch: req.Arch,
 		Notes:      req.Notes,
 		SkipBuild:  req.SkipBuild,
 	}, func(stage, msg string) {
+		if stage != "" && stage != task.Stage {
+			task.Stage = stage
+			s.Events.Publish(events.TaskEvent(task, false))
+		}
 		_ = out.SendJSON(map[string]any{
 			"type":      "log",
 			"timestamp": time.Now().Format("15:04:05"),
@@ -373,9 +391,15 @@ func (s *Server) handleWSBuildArtifact(w http.ResponseWriter, r *http.Request) {
 		})
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			finish("cancelled", "浏览器断开，构建已中止")
+		} else {
+			finish("error", err.Error())
+		}
 		_ = out.SendJSON(map[string]any{"type": "error", "message": err.Error()})
 		return
 	}
+	finish("success", "产物 "+art.Version)
 	_ = out.SendJSON(map[string]any{"type": "done", "artifact": art})
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"log"
 	"net"
 	"net/http"
@@ -320,4 +321,28 @@ func (l *loginLimiter) reset(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.attempts, key)
+}
+
+// GuardSibling protects a sibling listener (e.g. the proxyd console proxy on another local port)
+// with the panel's own rules: allowed Host header, same-origin browser requests, and a valid panel
+// session. Cookies are not port-scoped, so the panel session cookie set on the main port is sent
+// to the sibling port of the same host as well.
+func (s *Server) GuardSibling(loginURL func(r *http.Request) string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.isAllowedHost(r.Host) {
+			http.Error(w, "已拦截非法 Host 请求头", http.StatusForbidden)
+			return
+		}
+		if !httpx.CheckSameOrigin(r) {
+			http.Error(w, "已拦截跨站请求", http.StatusForbidden)
+			return
+		}
+		if !s.isRequestAuthenticated(r) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>需要登录</title><body style="font-family:sans-serif;background:#0f172a;color:#e2e8f0;padding:3rem">请先<a style="color:#818cf8" href="%s">登录 Dashbord 面板</a>，然后重新打开此页面。</body>`, html.EscapeString(loginURL(r)))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
