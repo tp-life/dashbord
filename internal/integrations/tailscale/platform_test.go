@@ -49,3 +49,20 @@ func TestMacBinaryAndDaemonDetection(t *testing.T) {
 		t.Fatalf("linux binary = %q", got)
 	}
 }
+
+type onPath struct{ noPath }
+
+func (onPath) LookPath(string) bool { return true }
+
+// A Homebrew/PATH CLI cannot reach the GUI app's IPNExtension; the app's own CLI must be used.
+func TestMacAppExtensionBeatsPathCLI(t *testing.T) {
+	files := map[string]bool{"/Applications/Tailscale.app/Contents/MacOS/Tailscale": true}
+	ts := &Integration{local: onPath{}, GOOS: "darwin", statFile: func(p string) bool { return files[p] }}
+	if got := ts.resolveLocalBinary("tailscale"); !isMacAppCLI(got) {
+		t.Fatalf("app extension daemon: got %q", got)
+	}
+	files["/var/run/tailscaled.socket"] = true
+	if got := ts.resolveLocalBinary("tailscale"); got != "tailscale" {
+		t.Fatalf("open-source tailscaled running: PATH CLI should be kept, got %q", got)
+	}
+}

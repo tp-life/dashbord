@@ -13,7 +13,7 @@ import (
 var macCLICandidates = []string{
 	"/opt/homebrew/bin/tailscale",
 	"/usr/local/bin/tailscale",
-	"/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+	macAppCLI,
 }
 
 // LaunchDaemons that run the open-source tailscaled on macOS: `tailscaled install-system-daemon`
@@ -49,11 +49,22 @@ func (t *Integration) daemonRefs() []connector.ServiceRef {
 	return nil
 }
 
+const (
+	macAppCLI       = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+	macDaemonSocket = "/var/run/tailscaled.socket"
+)
+
 // resolveLocalBinary keeps an explicit path or a command found on PATH; on macOS a bare "tailscale"
 // that is not on PATH (common when dashbord runs from launchd) falls back to the known locations.
+// When the GUI app (IPNExtension) is the daemon — no open-source tailscaled socket or LaunchDaemon —
+// only the app's bundled CLI can reach it, so it wins over a Homebrew/PATH CLI that would dial
+// /var/run/tailscaled.socket and fail.
 func (t *Integration) resolveLocalBinary(bin string) string {
 	if strings.Contains(bin, "/") || t.goos() != "darwin" {
 		return bin
+	}
+	if bin == "tailscale" && t.macAppOwnsDaemon() {
+		return macAppCLI
 	}
 	if t.local != nil && t.local.LookPath(bin) {
 		return bin
@@ -67,6 +78,11 @@ func (t *Integration) resolveLocalBinary(bin string) string {
 		}
 	}
 	return bin
+}
+
+// macAppOwnsDaemon: the Tailscale app is installed and no open-source tailscaled is set up.
+func (t *Integration) macAppOwnsDaemon() bool {
+	return t.exists(macAppCLI) && !t.exists(macDaemonSocket) && len(t.daemonRefs()) == 0
 }
 
 func isMacAppCLI(bin string) bool {
