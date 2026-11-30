@@ -61,10 +61,13 @@ func TestRelayAllowlistAndParams(t *testing.T) {
 	if w := do("GET", "/logs?tail=50&secret=1", ""); w.Code != 200 {
 		t.Fatalf("logs: %d", w.Code)
 	}
-	for _, u := range []string{"/remote/keyfile/export", "/remote/terminal", "/remote/tempkey"} {
+	for _, u := range []string{"/remote/session/pipe", "/proxy/openvpn/preview", "/config/raw"} {
 		if w := do("GET", u, ""); w.Code != 404 && w.Code != 405 {
 			t.Fatalf("unlisted route %s must not be relayed: %d", u, w.Code)
 		}
+	}
+	if w := do("POST", "/desktop/services/ssh", `{"exposed":true}`); w.Code != 400 {
+		t.Fatalf("unknown desktop protocol must be rejected: %d", w.Code)
 	}
 	if w := do("POST", "/modules/evil", `{"enabled":true}`); w.Code != 400 {
 		t.Fatalf("unknown module must be rejected: %d", w.Code)
@@ -80,5 +83,46 @@ func TestRelayAllowlistAndParams(t *testing.T) {
 	}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("upstream calls = %v", got)
+	}
+}
+
+// File transfers stream both ways: the multipart body reaches proxyd unchanged (content type and
+// boundary included, beyond the 2 MiB raw cap) and the download is copied back with its headers.
+func TestRelayStreamsFileTransfers(t *testing.T) {
+	big := strings.Repeat("x", 3<<20)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/remote/files/upload":
+			b, _ := io.ReadAll(r.Body)
+			if !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data; boundary=") || len(b) != len(big) {
+				w.WriteHeader(http.StatusTeapot)
+				return
+			}
+			_, _ = w.Write([]byte(`{"written":1}`))
+		case "/api/remote/files/download":
+			w.Header().Set("Content-Disposition", `attachment; filename="a.bin"`)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write([]byte(big))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer up.Close()
+	p := New()
+	p.Configure(connector.Config{Enabled: true, Settings: map[string]string{"url": up.URL}})
+	r := chi.NewRouter()
+	p.Mount(r)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/remote/files/upload", strings.NewReader(big))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=abc")
+	r.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("upload: %d %s", w.Code, w.Body.String()[:min(200, w.Body.Len())])
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("POST", "/remote/files/download", strings.NewReader(`{"remote":"a","path":"/a.bin"}`)))
+	if w.Code != 200 || w.Body.Len() != len(big) || w.Header().Get("Content-Disposition") == "" {
+		t.Fatalf("download: %d len=%d", w.Code, w.Body.Len())
 	}
 }

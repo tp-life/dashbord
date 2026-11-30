@@ -222,6 +222,7 @@ func (p *Integration) Mount(r chi.Router) {
 	r.Post("/test", p.forward("/api/test", nil))
 	r.Post("/groups/{name}/select", p.handleSelect)
 	r.Get("/console", p.handleConsole)
+	r.Get("/remote/terminal", p.handleTerminal)
 	p.mountRelays(r)
 }
 

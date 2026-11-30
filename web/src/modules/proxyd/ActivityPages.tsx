@@ -58,11 +58,11 @@ export function ConnectionsTab({ active }: { active: boolean }) {
     .sort((a, b) => (b.start || '').localeCompare(a.start || ''))
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold text-slate-100">连接</h1>
-          <div className="text-xs text-slate-500">
+          <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.01em] text-ink">连接</h1>
+          <div className="mt-2 text-[12px] text-muted">
             {data ? `${data.connections?.length || 0} 个活动连接 · 累计 ↑${formatBytes(data.uploadTotal || 0)} ↓${formatBytes(data.downloadTotal || 0)}` : '加载中…'}
             {data?.memory ? ` · 内存 ${formatBytes(data.memory)}` : ''}
           </div>
@@ -85,7 +85,7 @@ export function ConnectionsTab({ active }: { active: boolean }) {
           </button>
         </div>
       </div>
-      {err && <div className="rounded-xl border border-rose-500/30 bg-rose-500/5 p-3 text-xs text-rose-200">{err}</div>}
+      {err && <div className="rounded-lg border border-hairline border-l-[3px] border-l-tone-error bg-canvas shadow-xs p-3 text-xs text-body">{err}</div>}
       <div className="ui-card overflow-x-auto">
         <table className="w-full text-xs">
           <thead className="bg-slate-950/60 text-[12px] text-slate-500">
@@ -176,9 +176,9 @@ export function LogsTab({ active }: { active: boolean }) {
   const cls = (l?: string) => (l === 'error' ? 'text-rose-300' : l === 'warning' || l === 'warn' ? 'text-amber-300' : 'text-slate-300')
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-lg font-semibold text-slate-100">日志</h1>
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.01em] text-ink">日志</h1>
         <div className="flex items-center gap-2">
           <ListFilter className="h-3.5 w-3.5 text-slate-500" />
           <select className="ui-select-sm" value={level} onChange={(e) => setLevel(e.target.value)}>
@@ -191,7 +191,7 @@ export function LogsTab({ active }: { active: boolean }) {
           <input className="ui-input-sm w-56" value={q} onChange={(e) => setQ(e.target.value)} placeholder="过滤关键字" />
         </div>
       </div>
-      {err && <div className="rounded-xl border border-rose-500/30 bg-rose-500/5 p-3 text-xs text-rose-200">{err}</div>}
+      {err && <div className="rounded-lg border border-hairline border-l-[3px] border-l-tone-error bg-canvas shadow-xs p-3 text-xs text-body">{err}</div>}
       <div className="ui-card max-h-[70vh] overflow-auto ui-code p-3 font-mono text-[12px] leading-relaxed">
         {entries === null && <Loader2 className="h-4 w-4 animate-spin text-slate-500" />}
         {shown.map((e, i) => (

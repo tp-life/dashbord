@@ -23,6 +23,7 @@ import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import { FolderPickerModal } from '../components/FolderPickerModal'
 import { useEscape } from '../../../hooks/useEscape'
 import type { Artifact, ArtifactMapping, Deployment, DockerConfig, Project } from '../../../types'
+import { PageHeader, SearchField, Segmented, Toolbar } from '../../../ui/kit'
 
 interface Props {
   projects: Project[]
@@ -339,63 +340,46 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
   const mappings = form.artifact_mappings || []
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100">服务模板与本地产物仓库</h1>
-          <p className="mt-1 text-xs text-slate-400">
-            每个服务原地绑定本机文件夹，支持默认环境变量加密存储、Docker 配置模板，并在 <code className="text-slate-300">~/.dashbord/artifacts/</code> 归档稳定版
-          </p>
-        </div>
-        <button
-          onClick={openCreate}
-          className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-600 px-3.5 text-xs font-medium text-white shadow hover:bg-indigo-500"
-        >
-          <Plus className="h-4 w-4" /> 新建服务模板
-        </button>
-      </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="服务与产物库"
+        description={
+          <>
+            每个服务绑定一个本机目录，可保存加密的默认环境变量和 Docker 配置模板；稳定版产物归档在 <code className="font-mono text-body">~/.dashbord/artifacts/</code>。
+          </>
+        }
+        meta={projects.length > 0 && <span><span className="font-medium text-ink">{projects.length}</span> 个服务模板</span>}
+        actions={
+          <button onClick={openCreate} className="ui-btn ui-btn-primary ui-btn-lg">
+            <Plus className="h-4 w-4" /> 新建服务模板
+          </button>
+        }
+      />
 
       {projects.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative min-w-[240px] flex-1 max-w-md">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索服务名称、Slug 或本机目录路径..."
-              className="ui-input pl-9"
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            {[
-              { id: 'all', label: '全部类型' },
-              { id: 'binary', label: '二进制' },
-              { id: 'docker', label: 'Docker' },
-              { id: 'frontend', label: '前端静态' },
-              { id: 'script', label: 'Python/Node' },
-              { id: 'legacy', label: '存量纳管' },
-            ].map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTypeFilter(t.id)}
-                className={`rounded-lg px-2.5 py-1.5 font-medium transition ${
-                  typeFilter === t.id ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        <Toolbar>
+          <SearchField value={search} onChange={setSearch} placeholder="搜索服务名称、Slug 或本机目录" />
+          <Segmented
+            value={typeFilter}
+            onChange={setTypeFilter}
+            options={[
+              { value: 'all', label: '全部' },
+              { value: 'binary', label: '二进制' },
+              { value: 'docker', label: 'Docker' },
+              { value: 'frontend', label: '前端静态' },
+              { value: 'script', label: 'Python / Node' },
+              { value: 'legacy', label: '存量纳管' },
+            ]}
+          />
+        </Toolbar>
       )}
 
       {projects.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-12 text-center text-sm text-slate-400">
+        <div className="ui-card px-6 py-14 text-center text-[13px] text-muted">
           暂无服务模板。点击右上角「新建服务模板」，选择你的本机项目文件夹即可开始。
         </div>
       ) : filteredProjects.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center text-xs text-slate-500">
+        <div className="ui-card px-6 py-12 text-center text-[13px] text-muted">
           无匹配的服务模板
         </div>
       ) : (

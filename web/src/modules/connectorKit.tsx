@@ -33,15 +33,15 @@ export function ConnectorStateBanner({ id }: { id: string }) {
   const c = connectors.find((x) => x.id === id)
   if (!c || c.state === 'ok') return null
   return (
-    <div className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3.5 text-xs text-amber-200">
-      <div className="flex items-start gap-2">
-        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+    <div className="mb-6 flex items-start justify-between gap-3 rounded-lg border border-hairline border-l-[3px] border-l-tone-warn bg-canvas shadow-xs p-4 text-[13px] text-body">
+      <div className="flex items-start gap-2.5">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-tone-warn" />
         <div>
-          <div className="font-medium">{c.state === 'error' ? `${c.title} 未连接` : `正在检测 ${c.title} 连接…`}</div>
-          {c.message && <div className="mt-0.5 opacity-80">{c.message}</div>}
+          <div className="font-medium text-ink">{c.state === 'error' ? `${c.title} 未连接` : `正在检测 ${c.title} 连接…`}</div>
+          {c.message && <div className="mt-1 break-all font-mono text-[12px] text-muted">{c.message}</div>}
         </div>
       </div>
-      <button type="button" onClick={() => openConnectors(id)} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-500/30 px-2.5 py-1 hover:bg-amber-500/10">
+      <button type="button" onClick={() => openConnectors(id)} className="ui-btn shrink-0">
         <Settings2 className="h-3.5 w-3.5" /> 去配置
       </button>
     </div>

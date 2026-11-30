@@ -46,31 +46,34 @@ export function OverviewPage({ ov, busy, act, services, onRefresh, active, onNav
     })
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between">
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold text-slate-100">proxyd 代理</h1>
-          <div className="text-xs text-slate-500">
-            主端口 {ov.listen || '127.0.0.1'}:{ov.mixed_port} · 已运行 {uptime(sys?.uptime_seconds)}
+          <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.01em] text-ink">proxyd 代理</h1>
+          <div className="mt-2 flex flex-wrap gap-x-3 text-[12px] text-muted">
+            <span>
+              主端口 <span className="font-mono text-ink">{ov.listen || '127.0.0.1'}:{ov.mixed_port}</span>
+            </span>
+            <span>已运行 {uptime(sys?.uptime_seconds)}</span>
           </div>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             disabled={busy === 'restart'}
             onClick={restart}
-            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-50"
+            className="ui-btn ui-btn-lg"
           >
             {busy === 'restart' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />} 重启
           </button>
-          <button type="button" onClick={onRefresh} className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-slate-100" title="刷新">
-            <RefreshCw className="h-4 w-4" />
+          <button type="button" onClick={onRefresh} className="ui-btn ui-btn-lg">
+            <RefreshCw className="h-4 w-4" /> 刷新
           </button>
         </div>
       </div>
 
       {sys?.pending_restart && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-amber-200">
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-hairline border-l-[3px] border-l-tone-warn bg-canvas shadow-xs p-3 text-xs text-body">
           <span className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4" /> 有配置改动需要重启 proxyd 后生效（如配置导入、历史版本恢复）
           </span>

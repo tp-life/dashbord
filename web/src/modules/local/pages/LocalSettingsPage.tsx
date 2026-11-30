@@ -4,6 +4,7 @@ import { api } from '../../../api'
 import { useShell } from '../../../shell/context'
 import { btnPrimary, btnSecondary, KIND_META } from '../shared'
 import type { LocalCapabilities, LocalSettings } from '../types'
+import { PageHeader } from '../../../ui/kit'
 
 export function LocalSettingsPage({ caps, onChanged }: { caps: LocalCapabilities | null; onChanged: () => void }) {
   const { notify } = useShell()
@@ -39,10 +40,7 @@ export function LocalSettingsPage({ caps, onChanged }: { caps: LocalCapabilities
   const sudo = caps?.sudo
   return (
     <div className="max-w-3xl space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-slate-100">本机服务设置</h1>
-        <p className="mt-1 text-xs text-slate-400">提权方式、资源采样频率，以及当前系统支持的服务类型</p>
-      </div>
+      <PageHeader title="设置" description="提权方式、资源采样频率，以及当前系统支持的服务类型。" />
 
       <section className="ui-card space-y-4 p-5">
         <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">

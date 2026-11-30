@@ -6,7 +6,8 @@ import { useRegisterCommands, type CommandItem } from '../../shell/context'
 import { ConnectorStateBanner, useConnectorSpec, useModuleTab } from '../connectorKit'
 import { ConnectionsTab, LogsTab } from './ActivityPages'
 import { DiagnosticsPage } from './DiagnosticsPage'
-import { EmbedPage } from './EmbedPage'
+import { DesktopPage } from './remote/DesktopPage'
+import { RemoteAccessPage } from './remote/RemoteAccessPage'
 import { GroupsPage } from './GroupsPage'
 import { NodesPage } from './NodesPage'
 import { MODES, OverviewPage } from './OverviewPage'
@@ -19,7 +20,7 @@ import { BASE, ErrorBox, normalizeOverview, useAct, type Overview } from './shar
 type Tab = 'overview' | 'nodes' | 'subs' | 'ports' | 'groups' | 'rules' | 'conns' | 'settings' | 'logs' | 'diagnostics' | 'remote' | 'desktop'
 const TABS: readonly Tab[] = ['overview', 'nodes', 'subs', 'ports', 'groups', 'rules', 'conns', 'settings', 'logs', 'diagnostics', 'remote', 'desktop']
 
-/** proxyd connector module: every proxy feature natively, remote access / desktop embedded from proxyd. */
+/** proxyd connector module: every proxy feature natively, remote access and desktop as native pages over the relay. */
 export function ProxydModule({ active }: { active: boolean }) {
   const [tab, setTab] = useModuleTab<Tab>('proxyd', TABS, 'overview', active)
   const [ov, setOv] = useState<Overview | null>(null)
@@ -96,8 +97,8 @@ export function ProxydModule({ active }: { active: boolean }) {
       {tab === 'conns' && <ConnectionsTab active={active} />}
       {tab === 'logs' && <LogsTab active={active} />}
       {tab === 'diagnostics' && <DiagnosticsPage active={active} />}
-      {tab === 'remote' && <EmbedPage hash="remote/devices" title="远程访问" />}
-      {tab === 'desktop' && <EmbedPage hash="desktop" title="远程桌面" />}
+      {tab === 'remote' && <RemoteAccessPage active={active} />}
+      {tab === 'desktop' && <DesktopPage active={active} />}
     </ShellLayout>
   )
 }

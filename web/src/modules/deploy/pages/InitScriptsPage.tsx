@@ -16,6 +16,7 @@ import { api, formatTime, wsUrl } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import { useEscape } from '../../../hooks/useEscape'
 import type { Host, InitLogEntry, InitScript, InitTask } from '../../../types'
+import { PageHeader } from '../../../ui/kit'
 
 interface Props {
   hosts: Host[]
@@ -251,25 +252,19 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
   const hasFinished = tasks.some((t) => t.status !== 'running')
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-100">Ubuntu / Debian 新机初始化脚本库</h1>
-          <p className="mt-1 text-xs text-slate-400">
-            脚本在后端独立后台持续执行：<span className="text-emerald-300">切换其他页面或刷新浏览器均不会中断执行</span>
-            ，随时切回来查看完整实时日志
-          </p>
-        </div>
-        <button
-          onClick={openCreate}
-          className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-100 hover:bg-slate-700"
-        >
-          <Plus className="h-4 w-4" /> 新增自定义脚本
-        </button>
-      </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="新机初始化脚本"
+        description="面向 Ubuntu / Debian 的初始化脚本库。脚本在后台执行，切换页面或刷新浏览器都不会中断，随时回来查看完整日志。"
+        actions={
+          <button onClick={openCreate} className="ui-btn ui-btn-lg">
+            <Plus className="h-4 w-4" /> 新增脚本
+          </button>
+        }
+      />
 
       {/* Direct Host Selector & Batch Execute Bar */}
-      <div className="rounded-xl border border-indigo-500/30 bg-slate-900/90 p-4 space-y-3">
+      <div className="ui-card space-y-3 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs font-medium text-slate-200">
             <Server className="h-4 w-4 text-indigo-400" />

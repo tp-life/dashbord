@@ -26,7 +26,8 @@ const (
 	pName   = "name"   // free text, path-escaped
 	pIndex  = "index"  // non-negative integer
 	pID     = "id"     // opaque id: [A-Za-z0-9_.-]
-	pModule = "module" // proxyd module id
+	pModule   = "module"   // proxyd module id
+	pProtocol = "protocol" // remote desktop protocol
 )
 
 // relay is one allowlisted dashbord route → proxyd endpoint mapping. Only these routes are
@@ -40,6 +41,7 @@ type relay struct {
 	query    []string          // query keys passed through
 	long     bool              // proxyd runs the operation synchronously (up to minutes)
 	raw      bool
+	stream   bool // body and response are streamed unbuffered with no size cap or timeout (file transfer)
 }
 
 func params(kv ...string) map[string]string {
@@ -55,6 +57,7 @@ const (
 	pst = http.MethodPost
 	put = http.MethodPut
 	del = http.MethodDelete
+	pch = http.MethodPatch
 )
 
 var (
@@ -126,7 +129,53 @@ var relays = []relay{
 	{method: pst, path: "/modules/{module}", upstream: "/api/modules/{module}", params: params("module", pModule), long: true},
 	{method: pst, path: "/modules/{module}/retry", upstream: "/api/modules/{module}/retry", params: params("module", pModule), long: true},
 	{method: pst, path: "/diagnostics", upstream: "/api/diagnostics", long: true},
+	// remote access (tailcat tunnel, SSH, forwards, files)
+	{method: get, path: "/remote", upstream: "/api/remote"},
+	{method: pst, path: "/remote", upstream: "/api/remote", long: true},
+	{method: get, path: "/remote/token", upstream: "/api/remote/token"},
+	{method: get, path: "/remote/relay", upstream: "/api/remote/relay"},
+	{method: pst, path: "/remote/relay", upstream: "/api/remote/relay", long: true},
+	{method: pst, path: "/remote/hybrid", upstream: "/api/remote/hybrid", long: true},
+	{method: pst, path: "/remote/serve", upstream: "/api/remote/serve"},
+	{method: pst, path: "/remote/serve-targets", upstream: "/api/remote/serve-targets"},
+	{method: pst, path: "/remote/allow", upstream: "/api/remote/allow"},
+	{method: pst, path: "/remote/clients/disconnect", upstream: "/api/remote/clients/disconnect"},
+	{method: pst, path: "/remote/ping", upstream: "/api/remote/ping", long: true},
+	{method: get, path: "/remote/audit", upstream: "/api/remote/audit", query: []string{"tail"}},
+	{method: pst, path: "/remote/keyfile", upstream: "/api/remote/keyfile", long: true},
+	{method: get, path: "/remote/keyfile/export", upstream: "/api/remote/keyfile/export", raw: true},
+	{method: pst, path: "/remote/keyfile/import", upstream: "/api/remote/keyfile/import", raw: true, long: true},
+	{method: pst, path: "/remote/builtin-ssh", upstream: "/api/remote/builtin-ssh"},
+	{method: pst, path: "/remote/shell-user", upstream: "/api/remote/shell-user"},
+	{method: pst, path: "/remote/web-terminal", upstream: "/api/remote/web-terminal"},
+	{method: get, path: "/remote/tempkey", upstream: "/api/remote/tempkey"},
+	{method: pst, path: "/remote/tempkey/reset", upstream: "/api/remote/tempkey/reset"},
 	{method: get, path: "/remote/remotes", upstream: "/api/remote/remotes"},
+	{method: pst, path: "/remote/remotes", upstream: "/api/remote/remotes"},
+	{method: del, path: "/remote/remotes/{name}", upstream: "/api/remote/remotes/{name}", params: byName},
+	{method: get, path: "/remote/remotes/{name}/token", upstream: "/api/remote/remotes/{name}/token", params: byName},
+	{method: pst, path: "/remote/files/list", upstream: "/api/remote/files/list", long: true},
+	{method: pst, path: "/remote/files/download", upstream: "/api/remote/files/download", stream: true},
+	{method: pst, path: "/remote/files/upload", upstream: "/api/remote/files/upload", stream: true},
+	{method: pst, path: "/remote/forwards", upstream: "/api/remote/forwards"},
+	{method: put, path: "/remote/forwards/{name}", upstream: "/api/remote/forwards/{name}", params: byName},
+	{method: del, path: "/remote/forwards/{name}", upstream: "/api/remote/forwards/{name}", params: byName},
+	{method: get, path: "/remote/ssh-keys", upstream: "/api/remote/ssh-keys"},
+	{method: pst, path: "/remote/ssh-keys", upstream: "/api/remote/ssh-keys"},
+	{method: pch, path: "/remote/ssh-keys", upstream: "/api/remote/ssh-keys"},
+	{method: del, path: "/remote/ssh-keys", upstream: "/api/remote/ssh-keys"},
+	{method: pst, path: "/remote/ssh-auth", upstream: "/api/remote/ssh-auth"},
+	{method: pst, path: "/remote/ssh-keys/disconnect", upstream: "/api/remote/ssh-keys/disconnect"},
+	// remote desktop (RDP / VNC over the tunnel)
+	{method: get, path: "/desktop", upstream: "/api/desktop"},
+	{method: pst, path: "/desktop/services/{protocol}", upstream: "/api/desktop/services/{protocol}", params: params("protocol", pProtocol), long: true},
+	{method: pst, path: "/desktop/connections", upstream: "/api/desktop/connections"},
+	{method: put, path: "/desktop/connections/{name}", upstream: "/api/desktop/connections/{name}", params: byName},
+	{method: del, path: "/desktop/connections/{name}", upstream: "/api/desktop/connections/{name}", params: byName},
+	{method: pst, path: "/desktop/sessions", upstream: "/api/desktop/sessions", long: true},
+	{method: pst, path: "/desktop/sessions/adhoc", upstream: "/api/desktop/sessions/adhoc", long: true},
+	{method: del, path: "/desktop/sessions/{id}", upstream: "/api/desktop/sessions/{id}", params: byID},
+	{method: get, path: "/desktop/sessions/{id}/rdp", upstream: "/api/desktop/sessions/{id}/rdp", params: byID, raw: true},
 	// configuration backup / history
 	{method: get, path: "/config/export", upstream: "/api/config/export", query: []string{"mask_tokens"}, raw: true},
 	{method: pst, path: "/config/import/preview", upstream: "/api/config/import/preview", raw: true},
@@ -165,6 +214,11 @@ func validParam(kind, v string) (string, error) {
 	case pModule:
 		if v != "proxy" && v != "remote" {
 			return "", errors.New("未知模块")
+		}
+		return v, nil
+	case pProtocol:
+		if v != "rdp" && v != "vnc" {
+			return "", errors.New("未知桌面协议")
 		}
 		return v, nil
 	default:
@@ -212,6 +266,10 @@ func (p *Integration) relayHandler(rl relay) http.HandlerFunc {
 			cc := *c
 			cc.Timeout = longOp
 			c = &cc
+		}
+		if rl.stream {
+			p.serveStream(w, r, c, rl, path)
+			return
 		}
 		if rl.raw {
 			p.serveRaw(w, r, c, rl, path)
@@ -278,4 +336,36 @@ func (p *Integration) serveRaw(w http.ResponseWriter, r *http.Request, c *connec
 	}
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, io.LimitReader(resp.Body, 32<<20))
+}
+
+// streamResponseHeaders are passed back from streamed relays (file downloads).
+var streamResponseHeaders = []string{"Content-Type", "Content-Disposition", "Content-Length", "Cache-Control"}
+
+// serveStream relays a file transfer: the request body (a JSON request or a multipart upload of
+// up to proxyd's 8 GiB limit) is piped through unbuffered, and the response is copied without a
+// size cap. There is no overall timeout; the browser cancelling the request cancels the upstream.
+func (p *Integration) serveStream(w http.ResponseWriter, r *http.Request, c *connector.HTTPClient, rl relay, path string) {
+	cc := *c
+	cc.Client = &http.Client{}
+	hdr := http.Header{}
+	if ct := r.Header.Get("Content-Type"); ct != "" {
+		hdr.Set("Content-Type", ct)
+	}
+	var body io.Reader = r.Body
+	if r.ContentLength == 0 {
+		body = nil
+	}
+	resp, err := cc.DoRaw(r.Context(), rl.method, path, body, hdr)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer resp.Body.Close()
+	for _, k := range streamResponseHeaders {
+		if v := resp.Header.Get(k); v != "" {
+			w.Header().Set(k, v)
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }

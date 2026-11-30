@@ -21,6 +21,7 @@ import type {
   CloudflareZone,
   Host,
 } from '../../../types'
+import { PageHeader, Pill } from '../../../ui/kit'
 
 interface Props {
   hosts: Host[]
@@ -281,24 +282,18 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
   })
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="flex items-center gap-2 text-xl font-semibold text-slate-100">
-            <Cloud className="h-5 w-5 text-amber-400" />
-            Cloudflare 域名 DNS 解析集成
-          </h1>
-          <p className="mt-1 text-xs text-slate-400">
-            配置 Cloudflare API Token 后，既可在此直接管理全部域名解析，也可在「一键快速部署」和「Caddy 编排」中自动创建/更新 DNS A 记录
-          </p>
-        </div>
-        {cfConfig?.configured && (
-          <span className="flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            已配置 Token ({cfConfig.token_masked})
-          </span>
-        )}
-      </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="Cloudflare DNS"
+        description="配置 API Token 后，可以在这里管理域名解析；「快速部署」和「Caddy 编排」也会自动创建或更新 A 记录。"
+        actions={
+          cfConfig?.configured && (
+            <Pill tone="ok" dot>
+              Token 已配置 · <span className="font-mono">{cfConfig.token_masked}</span>
+            </Pill>
+          )
+        }
+      />
 
       {/* API Token & Default Settings */}
       <form

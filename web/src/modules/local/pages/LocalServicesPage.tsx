@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
-import { Loader2, Play, Plus, Search, Square } from 'lucide-react'
+import { HardDrive, Loader2, Play, Plus, Search, Square } from 'lucide-react'
+import { Card, EmptyState, Page, PageHeader, SearchField, Segmented, Toolbar } from '../../../ui/kit'
 import { formatBytes } from '../../../api'
 import type { LocalActions } from '../LocalModule'
-import { btnPrimary, btnSecondary, formatCPU, formatDuration, isAbnormal, KIND_META, KindTag, StateBadge } from '../shared'
+import { formatCPU, formatDuration, isAbnormal, KIND_META, KindTag, StateBadge } from '../shared'
 import type { LocalKind, LocalSnapshot } from '../types'
 import { ServiceRowActions } from './ServiceRowActions'
 
@@ -54,111 +55,140 @@ export function LocalServicesPage({ services, loaded, actions }: { services: Loc
     setSelected(new Set())
   }
 
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100">本机服务列表</h1>
-          <p className="mt-1 text-xs text-slate-400">只显示手动纳管的服务；点击一行查看进程、日志、配置与资源曲线</p>
-        </div>
-        <button onClick={() => actions.openAdd()} className={btnPrimary}>
-          <Plus className="h-3.5 w-3.5" /> 纳管本机服务
-        </button>
-      </div>
+  const countOf = (f: StateFilter) =>
+    services.filter((s) => {
+      const st = s.status.state
+      if (f === 'running') return st === 'running'
+      if (f === 'stopped') return st !== 'running' && !isAbnormal(st)
+      if (f === 'abnormal') return isAbnormal(st)
+      return true
+    }).length
 
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative w-64">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="按名称 / 标识 / 端口过滤…" className="ui-input pl-8" />
-        </div>
-        <select value={stateF} onChange={(e) => setStateF(e.target.value as StateFilter)} className="ui-select w-32">
-          <option value="all">全部状态</option>
-          <option value="running">运行中</option>
-          <option value="stopped">已停止</option>
-          <option value="abnormal">异常</option>
-        </select>
-        <select value={kindF} onChange={(e) => setKindF(e.target.value as LocalKind | 'all')} className="ui-select w-32">
-          <option value="all">全部类型</option>
-          {kinds.map((k) => (
-            <option key={k} value={k}>
-              {KIND_META[k]?.label || k}
-            </option>
-          ))}
-        </select>
-        {selected.size > 0 && (
-          <div className="ml-auto flex items-center gap-2">
-            <span className="text-xs text-slate-400">已选 {selected.size} 项</span>
-            <button disabled={batchBusy} onClick={() => batch('start')} className={btnSecondary}>
-              {batchBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />} 批量启动
-            </button>
-            <button disabled={batchBusy} onClick={() => batch('stop')} className={btnSecondary}>
-              <Square className="h-3.5 w-3.5" /> 批量停止
-            </button>
-          </div>
+  return (
+    <Page>
+      <PageHeader
+        title="服务列表"
+        description="只显示手动纳管的服务。点击一行查看进程、日志、配置与资源曲线。"
+      />
+
+      <Toolbar
+        end={
+          selected.size > 0 ? (
+            <>
+              <span className="text-[13px] text-muted">已选 {selected.size} 项</span>
+              <button disabled={batchBusy} onClick={() => batch('start')} className="ui-btn">
+                {batchBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />} 批量启动
+              </button>
+              <button disabled={batchBusy} onClick={() => batch('stop')} className="ui-btn">
+                <Square className="h-3.5 w-3.5" /> 批量停止
+              </button>
+            </>
+          ) : undefined
+        }
+      >
+        <SearchField value={q} onChange={setQ} placeholder="按名称 / 标识 / 端口过滤" />
+        <Segmented
+          value={stateF}
+          onChange={setStateF}
+          options={[
+            { value: 'all', label: '全部', count: countOf('all') },
+            { value: 'running', label: '运行中', count: countOf('running') },
+            { value: 'stopped', label: '已停止', count: countOf('stopped') },
+            { value: 'abnormal', label: '异常', count: countOf('abnormal') },
+          ]}
+        />
+        {kinds.length > 1 && (
+          <select value={kindF} onChange={(e) => setKindF(e.target.value as LocalKind | 'all')} className="ui-select h-9 w-32">
+            <option value="all">全部类型</option>
+            {kinds.map((k) => (
+              <option key={k} value={k}>
+                {KIND_META[k]?.label || k}
+              </option>
+            ))}
+          </select>
         )}
-      </div>
+      </Toolbar>
 
       {!loaded ? (
-        <div className="py-16 text-center text-xs text-slate-500">
-          <Loader2 className="mx-auto mb-2 h-4 w-4 animate-spin" /> 加载中…
+        <div className="ui-card space-y-3 p-5">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="ui-skeleton h-9 rounded-md" />
+          ))}
         </div>
       ) : filtered.length === 0 ? (
-        <div className="ui-card py-14 text-center text-xs text-slate-500">
-          {services.length === 0 ? '还没有纳管任何本机服务' : '没有符合筛选条件的服务'}
-        </div>
+        <EmptyState
+          icon={services.length === 0 ? HardDrive : Search}
+          title={services.length === 0 ? '还没有纳管任何本机服务' : '没有符合筛选条件的服务'}
+          action={
+            services.length === 0 ? (
+              <button onClick={() => actions.openAdd()} className="ui-btn ui-btn-primary">
+                <Plus className="h-4 w-4" /> 纳管本机服务
+              </button>
+            ) : undefined
+          }
+        />
       ) : (
         groups.map(([group, list]) => (
-          <div key={group} className="ui-card overflow-hidden">
-            <div className="border-b border-slate-800/80 bg-slate-900/60 px-4 py-2 text-[12px] font-semibold text-slate-400">
-              {group} <span className="font-normal text-slate-600">· {list.length}</span>
-            </div>
+          <Card
+            key={group}
+            flush
+            title={
+              <span>
+                {group} <span className="ml-1 font-mono text-[12px] font-normal text-muted">{list.length}</span>
+              </span>
+            }
+          >
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[900px] table-fixed text-left text-xs">
-                <thead className="text-[11px] uppercase tracking-wide text-slate-500">
+              <table className="ui-table min-w-[900px] table-fixed">
+                <thead>
                   <tr>
-                    <th className="w-11 px-4 py-2" />
-                    <th className="px-2 py-2 font-medium">名称</th>
-                    <th className="w-32 px-2 py-2 font-medium">状态</th>
-                    <th className="w-24 px-2 py-2 font-medium">PID</th>
-                    <th className="w-20 px-2 py-2 text-right font-medium">CPU</th>
-                    <th className="w-24 px-2 py-2 text-right font-medium">内存</th>
-                    <th className="w-32 px-4 py-2 font-medium">端口</th>
-                    <th className="w-28 px-2 py-2 font-medium">运行时长</th>
-                    <th className="w-40 px-4 py-2 text-right font-medium">操作</th>
+                    <th className="w-12" />
+                    <th>名称</th>
+                    <th className="w-32">状态</th>
+                    <th className="w-24">PID</th>
+                    <th className="w-20 text-right">CPU</th>
+                    <th className="w-24 text-right">内存</th>
+                    <th className="w-32">端口</th>
+                    <th className="w-28">运行时长</th>
+                    <th className="w-32 text-right">操作</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/70">
+                <tbody>
                   {list.map((s) => {
                     const running = s.status.state === 'running'
                     return (
-                      <tr key={s.id} onClick={() => actions.openDrawer(s)} className="cursor-pointer transition hover:bg-slate-800/40">
-                        <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
-                          <input type="checkbox" checked={selected.has(s.id)} onChange={() => toggle(s.id)} className="accent-teal-500" />
+                      <tr key={s.id} onClick={() => actions.openDrawer(s)} className="cursor-pointer">
+                        <td onClick={(e) => e.stopPropagation()}>
+                          <input type="checkbox" aria-label={`选择 ${s.name}`} checked={selected.has(s.id)} onChange={() => toggle(s.id)} />
                         </td>
-                        <td className="px-2 py-2.5">
+                        <td>
                           <div className="flex min-w-0 items-center gap-2">
-                            <span className="truncate font-medium text-slate-100">{s.name}</span>
+                            <span className="truncate font-medium text-ink">{s.name}</span>
                             <KindTag kind={s.kind} scope={s.scope} />
                           </div>
-                          <div className="truncate font-mono text-[11px] text-slate-500">
+                          <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
                             {s.ref || s.spec.command || (s.spec.match ? JSON.stringify(s.spec.match) : '')}
                           </div>
                         </td>
-                        <td className="px-2 py-2.5">
+                        <td>
                           <StateBadge state={s.status.state} />
-                          {s.status.error && <div className="mt-0.5 max-w-[180px] truncate text-[11px] text-rose-300" title={s.status.error}>{s.status.error}</div>}
+                          {s.status.error && (
+                            <div className="mt-0.5 max-w-[180px] truncate text-[11px] text-tone-error" title={s.status.error}>
+                              {s.status.error}
+                            </div>
+                          )}
                         </td>
-                        <td className="px-2 py-2.5 font-mono text-slate-300">
+                        <td className="font-mono text-body">
                           {s.status.main_pid || '—'}
-                          {s.usage.procs > 1 && <span className="text-slate-500"> +{s.usage.procs - 1}</span>}
+                          {s.usage.procs > 1 && <span className="text-muted"> +{s.usage.procs - 1}</span>}
                         </td>
-                        <td className="px-2 py-2.5 text-right font-mono tabular-nums text-slate-200">{running ? formatCPU(s.usage.cpu) : '—'}</td>
-                        <td className="px-2 py-2.5 text-right font-mono tabular-nums text-slate-200">{s.usage.rss ? formatBytes(s.usage.rss) : '—'}</td>
-                        <td className="truncate px-4 py-2.5 font-mono text-[12px] text-slate-300">
+                        <td className="text-right font-mono tabular-nums text-ink">{running ? formatCPU(s.usage.cpu) : '—'}</td>
+                        <td className="text-right font-mono tabular-nums text-ink">{s.usage.rss ? formatBytes(s.usage.rss) : '—'}</td>
+                        <td className="truncate font-mono text-[12px] text-body">
                           {s.usage.ports.length ? s.usage.ports.slice(0, 4).map((p) => `:${p}`).join(' ') : '—'}
                         </td>
-                        <td className="px-2 py-2.5 text-slate-400">{running ? formatDuration(s.status.since) : '—'}</td>
-                        <td className="px-4 py-2.5">
+                        <td className="text-muted">{running ? formatDuration(s.status.since) : '—'}</td>
+                        <td>
                           <div className="flex justify-end">
                             <ServiceRowActions svc={s} actions={actions} />
                           </div>
@@ -169,9 +199,9 @@ export function LocalServicesPage({ services, loaded, actions }: { services: Loc
                 </tbody>
               </table>
             </div>
-          </div>
+          </Card>
         ))
       )}
-    </div>
+    </Page>
   )
 }

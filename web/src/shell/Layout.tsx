@@ -265,7 +265,7 @@ function ModulePanel({ setSlot }: { setSlot: (k: keyof Slots) => (el: HTMLElemen
       aria-label={`${meta.label} 导航`}
       aria-hidden={sidebarCollapsed || undefined}
       inert={sidebarCollapsed || undefined}
-      className={`h-full shrink-0 overflow-hidden border-r border-hairline bg-surface transition-[width,border-color] duration-[var(--duration-slower)] ease-[var(--ease-out)] ${
+      className={`h-full shrink-0 overflow-hidden border-r border-hairline bg-canvas transition-[width,border-color] duration-[var(--duration-slower)] ease-[var(--ease-out)] ${
         sidebarCollapsed ? 'w-0 border-transparent' : 'w-[232px]'
       }`}
     >
@@ -307,7 +307,7 @@ export function SidebarNav<T extends string>({ items, active, onSelect }: { item
       <div
         ref={indRef}
         aria-hidden
-        className="pointer-events-none absolute left-0 right-0 top-0 rounded-md border border-hairline bg-canvas opacity-0 shadow-xs transition-[transform,height,opacity] duration-[var(--duration-slow)] ease-[var(--ease-out)]"
+        className="pointer-events-none absolute left-0 right-0 top-0 rounded-md bg-surface-sunken opacity-0 transition-[transform,height,opacity] duration-[var(--duration-slow)] ease-[var(--ease-out)]"
       />
       {items.map((item, i) => {
         const Icon = item.icon
@@ -322,7 +322,7 @@ export function SidebarNav<T extends string>({ items, active, onSelect }: { item
               data-active={isActive}
               aria-current={isActive ? 'page' : undefined}
               className={`relative z-10 flex h-8 w-full items-center justify-between gap-2 rounded-md px-2.5 text-[13px] ${
-                isActive ? 'font-medium text-ink' : 'text-body hover:bg-surface-strong/70 hover:text-ink'
+                isActive ? 'font-medium text-ink' : 'text-body hover:bg-surface hover:text-ink'
               }`}
             >
               <span className="flex min-w-0 items-center gap-2.5">
@@ -513,7 +513,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <ModulePanel setSlot={setSlot} />
         <div className="flex min-w-0 flex-1 flex-col">
           <TopBar pageNav={pageNav} onSelectPage={(id) => selectRef.current?.(id)} setTopbarSlot={setSlot('topbar')} />
-          <main ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto bg-canvas px-6 pb-12 pt-7 lg:px-10">
+          <main ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto bg-page px-6 pb-14 pt-8 lg:px-10">
             <div ref={contentRef} className="mx-auto w-full max-w-7xl">
               <div ref={setSlot('main')} />
             </div>

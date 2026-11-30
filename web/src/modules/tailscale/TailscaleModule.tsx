@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Activity, Globe2, KeyRound, LayoutDashboard, Link2, Loader2, LogIn, LogOut, Network, Power, RefreshCw, Route, ShieldCheck, Users } from 'lucide-react'
+import { Activity, AlertTriangle, AtSign, Globe, Globe2, KeyRound, LayoutDashboard, Link2, Loader2, LogIn, LogOut, Network, Power, RefreshCw, Route, ShieldCheck, Users } from 'lucide-react'
 import { api, formatBytes, formatTime } from '../../api'
+import { Card, EmptyState, Notice, Page, PageHeader, Pill, StatGrid, StatTile, StatusDot, Tag } from '../../ui/kit'
 import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
 import { ConnectorStateBanner, ServiceLinkCard, useConnectorSpec, useModuleTab } from '../connectorKit'
@@ -64,17 +65,18 @@ type Tab = 'overview' | 'peers' | 'login'
 const TABS: readonly Tab[] = ['overview', 'peers', 'login']
 
 const STATE_LABEL: Record<string, { label: string; cls: string }> = {
-  Running: { label: '已连接', cls: 'bg-emerald-500/15 text-emerald-300' },
-  Stopped: { label: '已断开', cls: 'bg-slate-800 text-slate-300' },
-  NeedsLogin: { label: '需要登录', cls: 'bg-amber-500/15 text-amber-300' },
-  NeedsMachineAuth: { label: '等待管理员批准', cls: 'bg-amber-500/15 text-amber-300' },
-  Starting: { label: '连接中', cls: 'bg-sky-500/15 text-sky-300' },
-  NoState: { label: '未初始化', cls: 'bg-slate-800 text-slate-400' },
+  Running: { label: '已连接', cls: 'bg-tone-ok-soft text-tone-ok' },
+  Stopped: { label: '已断开', cls: 'bg-surface-sunken text-muted' },
+  NeedsLogin: { label: '需要登录', cls: 'bg-tone-warn-soft text-tone-warn' },
+  NeedsMachineAuth: { label: '等待管理员批准', cls: 'bg-tone-warn-soft text-tone-warn' },
+  Starting: { label: '连接中', cls: 'bg-tone-info-soft text-tone-info' },
+  NoState: { label: '未初始化', cls: 'bg-surface-sunken text-muted' },
 }
 
 /** Tailscale connector module (CLI-based). */
 export function TailscaleModule({ active }: { active: boolean }) {
-  const { notify, confirm } = useShell()
+  const { notify, confirm, connectors } = useShell()
+  const bannerShown = connectors.find((c) => c.id === 'tailscale')?.state !== 'ok'
   const [tab, setTab] = useModuleTab<Tab>('tailscale', TABS, 'overview', active)
   const [st, setSt] = useState<Status | null>(null)
   const [err, setErr] = useState('')
@@ -165,8 +167,19 @@ export function TailscaleModule({ active }: { active: boolean }) {
       footer={<span>{st ? `${st.where} · tailscale ${st.version}` : 'Tailscale'}</span>}
     >
       <ConnectorStateBanner id="tailscale" />
-      {err && !st && <div className="rounded-xl border border-rose-500/30 bg-rose-500/5 p-4 text-xs text-rose-200">{err}</div>}
-      {!st && !err && <Loader2 className="h-5 w-5 animate-spin text-slate-500" />}
+      {err && !st && (
+        <EmptyState
+          icon={Network}
+          title="无法读取 Tailscale 状态"
+          description={bannerShown ? '确认 tailscaled 正在运行后重试；错误详情见上方提示。' : <span className="break-all font-mono text-[12px]">{err}</span>}
+          action={
+            <button type="button" onClick={refresh} className="ui-btn">
+              <RefreshCw className="h-3.5 w-3.5" /> 重试
+            </button>
+          }
+        />
+      )}
+      {!st && !err && <Loader2 className="h-5 w-5 animate-spin text-muted" />}
       {st && <OperatorBanner st={st} busy={busy} run={run} />}
       {st && tab === 'overview' && <OverviewTab st={st} busy={busy} run={run} services={services} onRefresh={refresh} />}
       {st && tab === 'peers' && <PeersTab st={st} busy={busy} run={run} />}
@@ -239,40 +252,52 @@ function OverviewTab({ st, busy, run, services, onRefresh }: { st: Status; busy:
   const set = (key: string, body: any) => run('set-' + key, '/set', body)
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="flex items-center gap-2 text-lg font-semibold text-slate-100">
+    <Page>
+      <PageHeader
+        title={
+          <span className="flex items-center gap-2.5">
             Tailscale <span className={`rounded-full px-2 py-0.5 text-[12px] font-medium ${state.cls}`}>{state.label}</span>
-          </h1>
-          <div className="text-xs text-slate-500">
-            {st.where}
-            {st.tailnet && ` · ${st.tailnet}`}
-            {p?.control_url && ` · ${p.control_url}`}
-          </div>
-        </div>
-        <button type="button" onClick={onRefresh} className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-slate-100" title="刷新">
-          <RefreshCw className="h-4 w-4" />
-        </button>
-      </div>
+          </span>
+        }
+        meta={
+          <>
+            <span>{st.where}</span>
+            {st.tailnet && <span className="font-medium text-ink">{st.tailnet}</span>}
+            {p?.control_url && <span className="font-mono">{p.control_url}</span>}
+          </>
+        }
+        actions={
+          <button type="button" onClick={onRefresh} className="ui-btn ui-btn-lg">
+            <RefreshCw className="h-4 w-4" /> 刷新
+          </button>
+        }
+      />
 
       {st.health && st.health.length > 0 && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-amber-200">
+        <Notice tone="warn" icon={AlertTriangle}>
           {st.health.map((h, i) => (
-            <div key={i}>• {h}</div>
+            <div key={i}>{h}</div>
           ))}
-        </div>
+        </Notice>
       )}
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="本机地址" value={st.ips[0] || '—'} sub={st.ips[1]} />
-        <Stat label="MagicDNS" value={st.self?.dns_name || '—'} />
-        <Stat label="在线节点" value={`${st.peers.filter((x) => x.online).length} / ${st.peers.length}`} />
-        <Stat label="出口节点" value={exitPeer ? exitPeer.host_name : '未使用'} />
-      </div>
+      <StatGrid>
+        <StatTile label="本机地址" icon={Network} value={<span className="font-mono text-[22px]">{st.ips[0] || '—'}</span>} hint={st.ips[1] ? <span className="font-mono">{st.ips[1]}</span> : 'Tailnet IPv4'} />
+        <StatTile
+          label="在线节点"
+          icon={Users}
+          value={st.peers.filter((x) => x.online).length}
+          unit={`/ ${st.peers.length}`}
+          hint={`${st.peers.filter((x) => x.online && x.active && x.direct).length} 个直连`}
+          meter={st.peers.length ? (st.peers.filter((x) => x.online).length / st.peers.length) * 100 : 0}
+        />
+        <StatTile label="出口节点" icon={Globe} value={<span className="text-[22px]">{exitPeer ? exitPeer.host_name : '未使用'}</span>} hint={exitPeer ? '所有流量经此节点出网' : `${st.peers.filter((x) => x.exit_node_option).length} 个节点可作出口`} />
+        <StatTile label="MagicDNS" icon={AtSign} value={<span className="block truncate font-mono text-[15px] leading-[30px]">{st.self?.dns_name || '—'}</span>} hint={p?.accept_dns ? '已使用 Tailnet DNS' : '未使用 Tailnet DNS'} />
+      </StatGrid>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="ui-card divide-y divide-slate-800 px-4 py-1">
+        <Card title="连接设置" description="修改后立即生效" flush>
+          <div className="divide-y divide-hairline-soft px-5">
           {p ? (
             <>
               <div className="flex items-center justify-between gap-3 py-2.5">
@@ -311,7 +336,7 @@ function OverviewTab({ st, busy, run, services, onRefresh }: { st: Status; busy:
                     type="button"
                     disabled={busy === 'set-adv'}
                     onClick={() => set('adv', { advertise_routes: routes.split(/[,，\s]+/).filter(Boolean) })}
-                    className="shrink-0 rounded-lg border border-slate-700 px-3 text-[12px] text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                    className="ui-btn h-[30px] shrink-0"
                   >
                     保存
                   </button>
@@ -321,15 +346,15 @@ function OverviewTab({ st, busy, run, services, onRefresh }: { st: Status; busy:
           ) : (
             <div className="py-4 text-xs text-slate-500">无法读取设置：{st.prefs_error}</div>
           )}
-        </div>
+          </div>
+        </Card>
 
         <div className="space-y-4">
           {!st.remote && <ServiceLinkCard services={services} />}
-          <div className="ui-card space-y-2 p-4 text-xs">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 font-semibold text-slate-200">
-                <Activity className="h-3.5 w-3.5 text-violet-400" /> 网络诊断
-              </div>
+          <Card
+            title="网络诊断"
+            description="检测 UDP、NAT 类型与各 DERP 中继延迟"
+            actions={
               <button
                 type="button"
                 disabled={netBusy}
@@ -343,79 +368,87 @@ function OverviewTab({ st, busy, run, services, onRefresh }: { st: Status; busy:
                     setNetBusy(false)
                   }
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[12px] text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                className="ui-btn"
               >
-                {netBusy && <Loader2 className="h-3 w-3 animate-spin" />} netcheck
+                {netBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Activity className="h-3.5 w-3.5" />} 运行 netcheck
               </button>
-            </div>
-            {net?.error && <div className="text-rose-300">{net.error}</div>}
+            }
+          >
+            {!net && <div className="text-[13px] text-muted">尚未运行。</div>}
+            {net?.error && <div className="text-[13px] text-tone-error">{net.error}</div>}
             {net && !net.error && (
-              <div className="space-y-1 text-[12px]">
-                <div className="text-slate-400">
-                  UDP {net.UDP ? '✓' : '✗'} · IPv4 {net.IPv4 ? '✓' : '✗'} · IPv6 {net.IPv6 ? '✓' : '✗'} · 最近 DERP：{net.PreferredDERP ?? '—'}
-                  {net.MappingVariesByDestIP && ' · 对称 NAT（直连困难）'}
-                </div>
+              <div className="space-y-4">
                 <div className="flex flex-wrap gap-1.5">
-                  {Object.entries(net.RegionLatency || {})
-                    .sort((a: any, b: any) => a[1] - b[1])
-                    .slice(0, 8)
-                    .map(([r, ns]: any) => (
-                      <span key={r} className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-slate-300">
-                        {r}: {Math.round(ns / 1e6)}ms
-                      </span>
-                    ))}
+                  {[
+                    ['UDP', net.UDP],
+                    ['IPv4', net.IPv4],
+                    ['IPv6', net.IPv6],
+                  ].map(([k, v]) => (
+                    <Pill key={k as string} tone={v ? 'ok' : 'neutral'} dot>
+                      {k as string}
+                    </Pill>
+                  ))}
+                  <Pill tone="info">最近 DERP {net.PreferredDERP ?? '—'}</Pill>
+                  {net.MappingVariesByDestIP && <Pill tone="warn">对称 NAT，直连困难</Pill>}
+                </div>
+                <div className="space-y-2">
+                  {(() => {
+                    const rows = Object.entries(net.RegionLatency || {})
+                      .sort((a: any, b: any) => a[1] - b[1])
+                      .slice(0, 6) as [string, number][]
+                    const worst = Math.max(1, ...rows.map(([, ns]) => ns))
+                    return rows.map(([r, ns]) => (
+                      <div key={r} className="grid grid-cols-[64px_1fr_56px] items-center gap-3 text-[12px]">
+                        <span className="font-mono text-body">{r}</span>
+                        <div className="h-1.5 overflow-hidden rounded-full bg-surface-sunken">
+                          <div className="h-full rounded-full bg-primary/70" style={{ width: `${Math.max(4, (ns / worst) * 100)}%` }} />
+                        </div>
+                        <span className="text-right font-mono tabular-nums text-muted">{Math.round(ns / 1e6)}ms</span>
+                      </div>
+                    ))
+                  })()}
                 </div>
               </div>
             )}
-          </div>
+          </Card>
         </div>
       </div>
-    </div>
-  )
-}
-
-function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
-  return (
-    <div className="ui-card p-3.5">
-      <div className="text-[12px] text-slate-500">{label}</div>
-      <div className="mt-1 truncate font-mono text-sm font-semibold text-slate-100">{value}</div>
-      {sub && <div className="truncate font-mono text-[11px] text-slate-500">{sub}</div>}
-    </div>
+    </Page>
   )
 }
 
 function PeersTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
   const [pingOut, setPingOut] = useState<{ peer: string; text: string } | null>(null)
   return (
-    <div className="space-y-4">
-      <h1 className="text-lg font-semibold text-slate-100">节点</h1>
+    <Page>
+      <PageHeader title="节点" description="Tailnet 中的设备，在线状态、连接方式与流量。" meta={<><span><span className="font-medium text-ink">{st.peers.filter((x) => x.online).length}</span> 在线</span><span>共 {st.peers.length} 个</span></>} />
       {pingOut && (
         <pre className="max-h-40 overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-[12px] text-slate-300">
           {pingOut.peer}:{'\n'}
           {pingOut.text}
         </pre>
       )}
-      <div className="ui-card overflow-hidden">
-        <table className="w-full text-xs">
-          <thead className="bg-slate-950/60 text-[12px] text-slate-500">
+      <div className="ui-card overflow-x-auto">
+        <table className="ui-table min-w-[760px]">
+          <thead>
             <tr>
-              <th className="px-4 py-2 text-left font-medium">节点</th>
-              <th className="px-4 py-2 text-left font-medium">地址</th>
-              <th className="px-4 py-2 text-left font-medium">连接</th>
-              <th className="px-4 py-2 text-right font-medium">流量</th>
-              <th className="px-4 py-2 text-right font-medium" />
+              <th>节点</th>
+              <th>地址</th>
+              <th>连接</th>
+              <th className="text-right">流量</th>
+              <th className="w-px" />
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-800">
+          <tbody>
             {st.peers.map((p) => (
-              <tr key={p.id} className="hover:bg-slate-800/30">
-                <td className="px-4 py-2">
+              <tr key={p.id}>
+                <td>
                   <div className="flex items-center gap-2">
-                    <span className={`h-2 w-2 shrink-0 rounded-full ${p.online ? 'bg-emerald-400' : 'bg-slate-600'}`} />
-                    <span className="font-medium text-slate-200">{p.host_name}</span>
+                    <StatusDot tone={p.online ? 'ok' : 'neutral'} />
+                    <span className="font-medium text-ink">{p.host_name}</span>
                     <span className="text-[11px] text-slate-500">{p.os}</span>
-                    {p.exit_node && <span className="rounded bg-violet-500/20 px-1 text-[11px] text-violet-300">出口</span>}
-                    {p.exit_node_option && !p.exit_node && <span className="rounded bg-slate-800 px-1 text-[11px] text-slate-400">可作出口</span>}
+                    {p.exit_node && <Pill tone="info">当前出口</Pill>}
+                    {p.exit_node_option && !p.exit_node && <Tag>可作出口</Tag>}
                   </div>
                   <div className="ml-4 truncate text-[11px] text-slate-500">{p.dns_name}</div>
                   {p.routes.length > 0 && (
@@ -424,14 +457,14 @@ function PeersTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
                     </div>
                   )}
                 </td>
-                <td className="px-4 py-2 font-mono text-[12px] text-slate-400">{p.ips[0]}</td>
-                <td className="px-4 py-2 text-[12px] text-slate-400">
+                <td className="font-mono text-[12px] text-body">{p.ips[0]}</td>
+                <td className="text-[12px] text-muted">
                   {!p.online ? `最后在线 ${formatTime(p.last_seen)}` : p.active ? (p.direct ? '直连' : `中继 ${p.relay || ''}`) : '空闲'}
                 </td>
-                <td className="px-4 py-2 text-right font-mono text-[12px] text-slate-500">
+                <td className="whitespace-nowrap text-right font-mono text-[12px] text-muted">
                   ↑{formatBytes(p.tx_bytes)} ↓{formatBytes(p.rx_bytes)}
                 </td>
-                <td className="px-4 py-2 text-right">
+                <td>
                   <div className="flex justify-end gap-1">
                     <button
                       type="button"
@@ -440,7 +473,7 @@ function PeersTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
                         const out = await run('ping-' + p.id, '/ping', { peer: p.ips[0] || p.host_name })
                         if (out !== null) setPingOut({ peer: p.host_name, text: out })
                       }}
-                      className="rounded px-2 py-1 text-[12px] text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40"
+                      className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]"
                     >
                       {busy === 'ping-' + p.id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Ping'}
                     </button>
@@ -449,7 +482,7 @@ function PeersTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
                         type="button"
                         disabled={busy === 'set-exit'}
                         onClick={() => run('set-exit', '/set', { exit_node: p.exit_node ? '' : p.ips[0] })}
-                        className="rounded px-2 py-1 text-[12px] text-violet-300 hover:bg-violet-500/10"
+                        className="ui-btn h-7 whitespace-nowrap px-2 text-[12px]"
                       >
                         {p.exit_node ? '停用出口' : '设为出口'}
                       </button>
@@ -468,7 +501,7 @@ function PeersTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
           </tbody>
         </table>
       </div>
-    </div>
+    </Page>
   )
 }
 
@@ -495,11 +528,11 @@ function LoginTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
   }, [loadAccounts, st.tailnet])
 
   return (
-    <div className="space-y-5">
-      <h1 className="text-lg font-semibold text-slate-100">账号与登录</h1>
+    <Page>
+      <PageHeader title="账号与登录" description="登录到 Tailscale 或自建 Headscale 控制服务器，并在已保存的账号间切换。" />
 
       {st.auth_url && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 text-xs text-amber-200">
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-hairline border-l-[3px] border-l-tone-warn bg-canvas shadow-xs p-4 text-xs text-body">
           <div>
             <div className="font-medium">等待在浏览器中完成登录授权</div>
             <div className="mt-0.5 break-all font-mono text-[12px] opacity-80">{st.auth_url}</div>
@@ -616,6 +649,6 @@ function LoginTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
           </div>
         </div>
       </div>
-    </div>
+    </Page>
   )
 }

@@ -30,6 +30,7 @@ import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import { useEscape } from '../../../hooks/useEscape'
 import { StatusBadge } from './OverviewPage'
 import type { Deployment, Host, Project, Release } from '../../../types'
+import { PageHeader, SearchField, Segmented, Toolbar } from '../../../ui/kit'
 
 interface Props {
   deployments: Deployment[]
@@ -515,93 +516,69 @@ export function DeploymentsPage({
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100">部署实例矩阵</h1>
-          <p className="mt-1 text-xs text-slate-400">
-            支持一服务多机/多实例批量滚动发版、实例一键克隆、双层环境变量加密与 Docker 容器/Compose 部署
-          </p>
-        </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <div className="inline-flex h-9 items-center rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setViewMode('grouped')}
-              className={`inline-flex h-full items-center gap-1.5 rounded-md px-2.5 font-medium transition ${
-                viewMode === 'grouped' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <LayoutGrid className="h-3.5 w-3.5" /> 按服务分组
+    <div className="space-y-6">
+      <PageHeader
+        title="部署实例"
+        description="一个服务可部署到多台机器、多个实例，支持批量滚动发版、实例克隆、两层加密环境变量与 Docker / Compose。"
+        meta={
+          deployments.length > 0 && (
+            <>
+              <span>
+                <span className="font-medium text-ink">{deployments.length}</span> 个实例
+              </span>
+              <span>
+                <span className="font-medium text-tone-ok">{deployments.filter((d) => d.runtime_status === 'running').length}</span> 运行中
+              </span>
+            </>
+          )
+        }
+        actions={
+          <>
+            <button disabled={projects.length === 0 || hosts.length === 0} onClick={() => openCreate(undefined, 'batch')} className="ui-btn ui-btn-lg">
+              <Layers className="h-4 w-4" /> 批量部署
             </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('flat')}
-              className={`inline-flex h-full items-center gap-1.5 rounded-md px-2.5 font-medium transition ${
-                viewMode === 'flat' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <List className="h-3.5 w-3.5" /> 平铺列表
+            <button disabled={projects.length === 0 || hosts.length === 0} onClick={() => openCreate(undefined, 'single')} className="ui-btn ui-btn-primary ui-btn-lg">
+              <Plus className="h-4 w-4" /> 绑定服务到机器
             </button>
-          </div>
-          <button
-            disabled={projects.length === 0 || hosts.length === 0}
-            onClick={() => openCreate(undefined, 'batch')}
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 text-xs font-medium text-indigo-300 hover:bg-indigo-500/25 disabled:opacity-40"
-          >
-            <Layers className="h-3.5 w-3.5" /> 批量部署多实例
-          </button>
-          <button
-            disabled={projects.length === 0 || hosts.length === 0}
-            onClick={() => openCreate(undefined, 'single')}
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-600 px-3.5 text-xs font-medium text-white shadow hover:bg-indigo-500 disabled:opacity-40"
-          >
-            <Plus className="h-4 w-4" /> 绑定服务到机器
-          </button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {deployments.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative min-w-[240px] flex-1 max-w-md">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索服务名、机器、实例标识或 Caddy 域名..."
-              className="ui-input pl-9"
+        <Toolbar
+          end={
+            <Segmented
+              value={viewMode}
+              onChange={(v) => setViewMode(v as any)}
+              options={[
+                { value: 'grouped', label: '按服务分组' },
+                { value: 'flat', label: '平铺列表' },
+              ]}
             />
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            {[
-              { id: 'all', label: `全部 (${deployments.length})` },
-              { id: 'running', label: '运行中' },
-              { id: 'abnormal', label: '已停止 / 异常' },
-              { id: 'unreleased', label: '尚未发布' },
-            ].map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => setStatusFilter(s.id as any)}
-                className={`rounded-lg px-2.5 py-1.5 font-medium transition ${
-                  statusFilter === s.id ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-        </div>
+          }
+        >
+          <SearchField value={search} onChange={setSearch} placeholder="搜索服务、机器、实例或域名" />
+          <Segmented
+            value={statusFilter as string}
+            onChange={(v) => setStatusFilter(v as any)}
+            options={[
+              { value: 'all', label: '全部', count: deployments.length },
+              { value: 'running', label: '运行中' },
+              { value: 'abnormal', label: '停止 / 异常' },
+              { value: 'unreleased', label: '未发布' },
+            ]}
+          />
+        </Toolbar>
       )}
 
       {deployments.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-12 text-center text-sm text-slate-400">
+        <div className="ui-card px-6 py-14 text-center text-[13px] text-muted">
           {projects.length === 0 || hosts.length === 0
             ? '请先至少添加 1 台机器和 1 个服务模板，再来这里绑定部署实例。'
             : '还没有绑定任何部署实例，点击右上角「绑定服务到机器」或「批量部署多实例」将服务分发到目标服务器。'}
         </div>
       ) : filteredDeployments.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center text-xs text-slate-500">
+        <div className="ui-card px-6 py-12 text-center text-[13px] text-muted">
           无匹配当前筛选条件的部署实例
         </div>
       ) : viewMode === 'flat' ? (
@@ -892,7 +869,7 @@ export function DeploymentsPage({
               )}
 
               {form.process_mode === 'legacy' && (
-                <div className="space-y-2.5 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3.5">
+                <div className="space-y-2.5 rounded-lg border border-hairline border-l-[3px] border-l-tone-warn bg-canvas shadow-xs p-3.5">
                   <div className="font-medium text-amber-300">存量老服务纳管命令（巡检大盘与一键拉起将调用这些命令）</div>
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>

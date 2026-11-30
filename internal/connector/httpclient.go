@@ -80,17 +80,23 @@ func (c *HTTPClient) newRequest(ctx context.Context, method, path string, body i
 	if err != nil {
 		return nil, err
 	}
+	c.Authorize(req)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	return req, nil
+}
+
+// Authorize sets the integration's credentials on req (bearer token or basic auth), for callers
+// that build their own requests such as WebSocket proxies.
+func (c *HTTPClient) Authorize(req *http.Request) {
 	switch {
 	case c.Token != "":
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	case c.Username != "" || c.Password != "":
 		req.SetBasicAuth(c.Username, c.Password)
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("Accept", "application/json")
-	return req, nil
 }
 
 // translateErr turns transport errors into actionable Chinese messages.

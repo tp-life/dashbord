@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Edit2, Fingerprint, GitBranch, Globe2, Loader2, Network, Plus, Radio, Search, ShieldCheck, Terminal, Trash2, Wrench, X } from 'lucide-react'
+import { Edit2, Fingerprint, GitBranch, Globe2, Loader2, Network, Plus, Radio, Server, ShieldCheck, Terminal, Trash2, Wrench, X } from 'lucide-react'
 import { api } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import { useEscape } from '../../../hooks/useEscape'
 import type { Deployment, Host, HostInput } from '../../../types'
+import { EmptyState, Page, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar } from '../../../ui/kit'
 
 interface Props {
   hosts: Host[]
@@ -173,228 +174,183 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
     })
   }
 
+  const onlineCount = hosts.filter((h) => h.status === 'online').length
+  const depCount = (id: string) => deployments.filter((d) => d.host_id === id).length
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100">机器管理</h1>
-          <p className="mt-1 text-xs text-slate-400">
-            凭据经 AES-256-GCM 加密存储，支持 SSH 公钥指纹 TOFU 防篡改保护、多级跳板机隧道转发与免密 Web 终端
-          </p>
-        </div>
-        <button
-          onClick={openCreate}
-          className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-600 px-3.5 text-xs font-medium text-white shadow hover:bg-indigo-500"
-        >
-          <Plus className="h-4 w-4" /> 添加目标机器
-        </button>
-      </div>
+    <Page>
+      <PageHeader
+        title="机器管理"
+        description="凭据以 AES-256-GCM 加密保存；SSH 公钥指纹首次信任后锁定，支持多级跳板机与免密 Web 终端。"
+        meta={
+          hosts.length > 0 && (
+            <>
+              <span>
+                <span className="font-medium text-ink">{hosts.length}</span> 台机器
+              </span>
+              <span>
+                <span className="font-medium text-tone-ok">{onlineCount}</span> 在线
+              </span>
+              {groups.length > 0 && <span>{groups.length} 个分组</span>}
+            </>
+          )
+        }
+        actions={
+          <button onClick={openCreate} className="ui-btn ui-btn-primary ui-btn-lg">
+            <Plus className="h-4 w-4" /> 添加机器
+          </button>
+        }
+      />
 
-      {hosts.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative min-w-[240px] flex-1 max-w-md">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索机器别名、IP、用户名或跳板机..."
-              className="ui-input pl-9"
-            />
-          </div>
-          {groups.length > 1 && (
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setGroupFilter('all')}
-                className={`rounded-lg px-2.5 py-1.5 font-medium transition ${
-                  groupFilter === 'all' ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                全部分组 ({hosts.length})
-              </button>
-              {groups.map((g) => (
-                <button
-                  key={g}
-                  type="button"
-                  onClick={() => setGroupFilter(g)}
-                  className={`rounded-lg px-2.5 py-1.5 font-medium transition ${
-                    groupFilter === g ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {g}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+      {hosts.length === 0 ? (
+        <EmptyState
+          icon={Server}
+          title="还没有目标机器"
+          description="添加一台 Ubuntu / Debian 服务器，保存后会自动测试 SSH 与 sudo 连接。"
+          action={
+            <button onClick={openCreate} className="ui-btn ui-btn-primary">
+              <Plus className="h-4 w-4" /> 添加机器
+            </button>
+          }
+        />
+      ) : (
+        <>
+          <Toolbar
+            end={
+              groups.length > 1 && (
+                <Segmented
+                  value={groupFilter}
+                  onChange={setGroupFilter}
+                  options={[{ value: 'all', label: '全部', count: hosts.length }, ...groups.map((g) => ({ value: g, label: g, count: hosts.filter((h) => h.group_name === g).length }))]}
+                />
+              )
+            }
+          >
+            <SearchField value={search} onChange={setSearch} placeholder="搜索别名、IP、用户名或跳板机" className="w-80" />
+          </Toolbar>
 
-      <div className="ui-card overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[820px] text-left text-xs">
-            <thead className="border-b border-slate-800 bg-slate-950/60 text-[12px] text-slate-400">
-              <tr>
-                <th className="whitespace-nowrap px-4 py-3 font-medium">名称 / 分组</th>
-                <th className="whitespace-nowrap px-4 py-3 font-medium">SSH 连接与跳板</th>
-                <th className="whitespace-nowrap px-4 py-3 font-medium">系统与架构</th>
-                <th className="whitespace-nowrap px-4 py-3 font-medium">状态</th>
-                <th className="whitespace-nowrap px-4 py-3 text-right font-medium">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/70">
-              {filteredHosts.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-4 py-12 text-center text-slate-500">
-                    {hosts.length === 0 ? '暂无机器，点击右上角「添加目标机器」开始配置' : '无匹配的机器'}
-                  </td>
-                </tr>
-              ) : (
-                filteredHosts.map((h) => {
-                  const hasFpErr = (h.last_error || '').includes('指纹')
-                  return (
-                    <tr key={h.id} className="align-middle hover:bg-slate-800/30">
-                      <td className="px-4 py-3">
-                        <div className="font-medium text-slate-100">{h.name}</div>
-                        <div className="mt-0.5 text-[12px] text-slate-500">{h.group_name}</div>
-                      </td>
-                      <td className="px-4 py-3 font-mono text-slate-300">
-                        <div className="flex flex-wrap items-center gap-1.5 whitespace-nowrap">
-                          <span>
-                            {h.username}@{h.host}:{h.port}
-                          </span>
-                          {h.jump_host_id && (
-                            <span
-                              className="inline-flex items-center gap-1 rounded bg-violet-500/15 px-1.5 py-0.5 font-sans text-[11px] font-medium text-violet-300 ring-1 ring-inset ring-violet-500/25"
-                              title={`通过跳板机 ${h.jump_host_name || h.jump_host_id} 隧道连接`}
-                            >
-                              <GitBranch className="h-2.5 w-2.5" />
-                              跳板: {h.jump_host_name || '已配置'}
-                            </span>
-                          )}
-                          {h.via_proxy && (
-                            <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 font-sans text-[11px] font-medium text-sky-300 ring-1 ring-inset ring-sky-500/25" title="SSH 经 proxyd SOCKS5 代理连接">
-                              <Globe2 className="h-2.5 w-2.5" />
-                              经代理
-                            </span>
-                          )}
-                          {h.host_key_fp && (
-                            <span
-                              className="inline-flex items-center gap-0.5 rounded bg-slate-800 px-1.5 py-0.5 font-sans text-[11px] text-emerald-300/90"
-                              title={`已锁定 SSH 公钥指纹: ${h.host_key_fp}`}
-                            >
-                              <Fingerprint className="h-2.5 w-2.5" /> TOFU
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 max-w-[280px] truncate text-[11px] text-slate-500" title={h.key_path}>
-                          认证: {h.auth_type === 'password' ? '密码' : h.auth_type === 'key_file' ? h.key_path : '粘贴私钥'}
-                          {h.username !== 'root' && (
-                            <span className="ml-2 text-amber-400/90">
-                              · sudo: {h.has_sudo_password ? '独立密码' : h.use_ssh_pass_for_sudo ? '复用SSH密码' : '免密sudo'}
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-slate-300">
-                        <div className="whitespace-nowrap">{h.os_info || '未探测'}</div>
-                        <div className="mt-0.5 whitespace-nowrap font-mono text-[12px] text-slate-500">
-                          {h.arch || '—'} {h.uptime_text ? `· ${h.uptime_text}` : ''}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
-                            h.status === 'online'
-                              ? 'bg-emerald-500/15 text-emerald-300'
-                              : h.status === 'offline'
-                              ? 'bg-rose-500/15 text-rose-300'
-                              : 'bg-slate-800 text-slate-400'
-                          }`}
-                        >
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${
-                              h.status === 'online' ? 'bg-emerald-400' : h.status === 'offline' ? 'bg-rose-400' : 'bg-slate-500'
-                            }`}
-                          />
-                          {h.status === 'online' ? '在线' : h.status === 'offline' ? '离线' : '待检测'}
-                        </span>
-                        {h.last_error && (
-                          <div className="mt-1 flex items-center gap-1.5">
-                            <span className="max-w-[180px] truncate text-[11px] text-rose-400" title={h.last_error}>
-                              {h.last_error}
-                            </span>
-                            {hasFpErr && (
-                              <button
-                                type="button"
-                                onClick={() => resetHostKey(h)}
-                                className="shrink-0 rounded bg-rose-500/20 px-1.5 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/35"
-                              >
-                                重置指纹
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            disabled={probingId === h.id}
-                            onClick={() => probe(h)}
-                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-[12px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
-                          >
-                            {probingId === h.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Radio className="h-3 w-3 text-indigo-400" />}
-                            测连+Sudo
-                          </button>
-                          <button
-                            onClick={() => onOpenInit(h)}
-                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-[12px] font-medium border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
-                          >
-                            <Wrench className="h-3 w-3" /> 新机初始化
-                          </button>
-                          <button
-                            onClick={() => onOpenHeadscale(h)}
-                            title="一键安装 / 重新配置 Headscale"
-                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-[12px] font-medium border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
-                          >
-                            <Network className="h-3 w-3" /> Headscale
-                          </button>
-                          <button
-                            onClick={() => onOpenProxyNode(h)}
-                            title="一键自建 VLESS-Reality 代理节点"
-                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-[12px] font-medium border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
-                          >
-                            <Globe2 className="h-3 w-3" /> 自建节点
-                          </button>
-                          <button
-                            onClick={() => onOpenTerminal(h)}
-                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-[12px] font-medium border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
-                          >
-                            <Terminal className="h-3 w-3" /> 终端
-                          </button>
-                          <button
-                            onClick={() => openEdit(h)}
-                            title="编辑机器"
-                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-700/80 bg-slate-800/70 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
-                          >
-                            <Edit2 className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            onClick={() => remove(h)}
-                            title="删除机器"
-                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-700/80 bg-slate-800/70 text-slate-400 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
+          <div className="ui-card overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="ui-table min-w-[880px]">
+                <thead>
+                  <tr>
+                    <th>机器</th>
+                    <th>连接</th>
+                    <th>系统</th>
+                    <th>状态</th>
+                    <th className="w-px text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredHosts.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-12 text-center text-muted">
+                        没有匹配的机器
                       </td>
                     </tr>
-                  )
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                  ) : (
+                    filteredHosts.map((h) => {
+                      const hasFpErr = (h.last_error || '').includes('指纹')
+                      const tone = h.status === 'online' ? 'ok' : h.status === 'offline' ? 'error' : 'neutral'
+                      const n = depCount(h.id)
+                      return (
+                        <tr key={h.id}>
+                          <td>
+                            <div className="flex items-center gap-3">
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-hairline bg-surface text-muted">
+                                <Server className="h-4 w-4" strokeWidth={1.8} />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="truncate font-medium text-ink">{h.name}</div>
+                                <div className="mt-0.5 text-[12px] text-muted">
+                                  {h.group_name}
+                                  {n > 0 && <span className="text-muted-soft"> · {n} 个实例</span>}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          <td>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-[12.5px] text-ink">
+                                {h.username}@{h.host}:{h.port}
+                              </span>
+                              {h.jump_host_id && (
+                                <Tag title={`通过跳板机 ${h.jump_host_name || h.jump_host_id} 隧道连接`}>
+                                  <GitBranch className="h-3 w-3" /> {h.jump_host_name || '跳板'}
+                                </Tag>
+                              )}
+                              {h.via_proxy && (
+                                <Tag title="SSH 经 proxyd SOCKS5 代理连接">
+                                  <Globe2 className="h-3 w-3" /> 经代理
+                                </Tag>
+                              )}
+                              {h.host_key_fp && (
+                                <Tag title={`已锁定 SSH 公钥指纹: ${h.host_key_fp}`}>
+                                  <Fingerprint className="h-3 w-3" /> 指纹已锁定
+                                </Tag>
+                              )}
+                            </div>
+                            <div className="mt-1 max-w-[320px] truncate text-[12px] text-muted" title={h.key_path}>
+                              {h.auth_type === 'password' ? '密码登录' : h.auth_type === 'key_file' ? h.key_path : '私钥文本'}
+                              {h.username !== 'root' && (
+                                <span className="text-muted-soft"> · sudo {h.has_sudo_password ? '独立密码' : h.use_ssh_pass_for_sudo ? '复用 SSH 密码' : '免密'}</span>
+                              )}
+                            </div>
+                          </td>
+                          <td>
+                            <div className="whitespace-nowrap text-ink">{h.os_info || <span className="text-muted">未探测</span>}</div>
+                            <div className="mt-0.5 whitespace-nowrap font-mono text-[12px] text-muted">
+                              {h.arch || '—'}
+                              {h.uptime_text ? ` · ${h.uptime_text}` : ''}
+                            </div>
+                          </td>
+                          <td>
+                            <Pill tone={tone} dot>
+                              {h.status === 'online' ? '在线' : h.status === 'offline' ? '离线' : '待检测'}
+                            </Pill>
+                            {h.last_error && (
+                              <div className="mt-1 flex items-center gap-1.5">
+                                <span className="max-w-[200px] truncate text-[12px] text-tone-error" title={h.last_error}>
+                                  {h.last_error}
+                                </span>
+                                {hasFpErr && (
+                                  <button type="button" onClick={() => resetHostKey(h)} className="shrink-0 text-[12px] font-medium text-primary hover:underline">
+                                    重置指纹
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td>
+                            <div className="flex items-center justify-end gap-1">
+                              <button disabled={probingId === h.id} onClick={() => probe(h)} className="ui-btn h-8">
+                                {probingId === h.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radio className="h-3.5 w-3.5" />}
+                                测试连接
+                              </button>
+                              <button onClick={() => onOpenTerminal(h)} className="ui-icon-btn" title="Web 终端" aria-label="Web 终端">
+                                <Terminal className="h-4 w-4" />
+                              </button>
+                              <RowMenu
+                                items={[
+                                  { label: '新机初始化', icon: Wrench, onClick: () => onOpenInit(h) },
+                                  { label: '安装 Headscale', icon: Network, onClick: () => onOpenHeadscale(h) },
+                                  { label: '自建代理节点', icon: Globe2, onClick: () => onOpenProxyNode(h) },
+                                  { label: '编辑机器', icon: Edit2, onClick: () => openEdit(h), separator: true },
+                                  { label: '删除机器', icon: Trash2, danger: true, onClick: () => remove(h) },
+                                ]}
+                              />
+                            </div>
+                          </td>
+                        </tr>
+                      )
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
 
       {/* Host Form Modal */}
       {modalOpen && (
@@ -581,7 +537,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
 
               {/* Sudo elevation config */}
               {form.username !== 'root' && (
-                <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3.5 space-y-2.5">
+                <div className="rounded-lg border border-hairline border-l-[3px] border-l-tone-warn bg-canvas shadow-xs p-3.5 space-y-2.5">
                   <div className="flex items-center gap-1.5 font-medium text-amber-300">
                     <ShieldCheck className="h-4 w-4" /> 非 root 账号 Sudo 自动提权配置
                   </div>
@@ -647,6 +603,6 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
           </form>
         </div>
       )}
-    </div>
+    </Page>
   )
 }
