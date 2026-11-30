@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { KeyRound, Loader2, RefreshCw, Save, X } from 'lucide-react'
 import { api, wsUrl } from '../../../api'
-import { useEscape } from '../../../hooks/useEscape'
+import { useFormGuard } from '../../../hooks/useFormGuard'
 import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import type { Deployment, EnvVar, Project } from '../../../types'
 
@@ -17,7 +17,7 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
   const [saving, setSaving] = useState(false)
   const [syncing, setSyncing] = useState(false)
 
-  useEscape(Boolean(target) && !saving && !syncing, onClose)
+  const form = useFormGuard(Boolean(target), onClose, Boolean(target) && !saving && !syncing)
 
   useEffect(() => {
     if (!target) return
@@ -104,7 +104,7 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
         }`
 
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" {...form.formProps}>
       <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex shrink-0 items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2">

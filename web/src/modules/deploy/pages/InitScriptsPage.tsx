@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import { api, formatTime, wsUrl } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
-import { useEscape } from '../../../hooks/useEscape'
+import { useFormGuard } from '../../../hooks/useFormGuard'
 import type { Host, InitLogEntry, InitScript, InitTask } from '../../../types'
 import { Card, PageHeader, Pill, Segmented, Tag } from '../../../ui/kit'
 import { OS_FAMILY_LABEL, platformsLabel, SCRIPT_PLATFORM_OPTIONS, scriptGroup, scriptMatchesHost, SCRIPT_GROUPS, splitPlatforms, type ScriptGroup } from '../platform'
@@ -51,7 +51,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
   const [script, setScript] = useState('')
   const [platforms, setPlatforms] = useState<string[]>([])
 
-  useEscape(modalOpen, () => setModalOpen(false))
+  const scriptForm = useFormGuard(modalOpen, () => setModalOpen(false))
 
   const loadScripts = useCallback(() => {
     api<InitScript[]>('/api/init-scripts').then(setScripts).catch(() => {})
@@ -578,7 +578,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
       </div>
 
       {modalOpen && (
-        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" {...scriptForm.formProps}>
           <form onSubmit={save} className="w-full max-w-2xl overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
             <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
               <span className="font-semibold text-ink">{editing ? '编辑初始化脚本' : '新增自定义初始化脚本'}</span>

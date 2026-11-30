@@ -52,7 +52,7 @@ func TestSystemdUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	unit := string(b)
-	for _, want := range []string{`ExecStart="/usr/local/bin/dashbord"`, `Environment="DASHBORD_ADDR=0.0.0.0:9527"`, `Environment="PATH=/usr/bin:/bin"`, "WantedBy=default.target"} {
+	for _, want := range []string{`ExecStart="/usr/local/bin/dashbord"`, `Environment="DASHBORD_ADDR=0.0.0.0:9527"`, `Environment="PATH=/usr/bin:/bin"`, "WantedBy=default.target", "KillMode=process"} {
 		if !strings.Contains(unit, want) {
 			t.Fatalf("unit missing %q:\n%s", want, unit)
 		}
@@ -92,6 +92,30 @@ func TestLaunchd(t *testing.T) {
 	_, _ = m.Disable(ctx)
 	if st := m.Status(ctx); st.Enabled {
 		t.Fatal("still enabled")
+	}
+}
+
+func TestLaunchdTakesOverLegacyAgent(t *testing.T) {
+	m, _, home := newTest(t, "darwin")
+	ctx := context.Background()
+	legacy := filepath.Join(home, "Library/LaunchAgents/com.local.dashbord.plist")
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte("<plist/>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st := m.Status(ctx); !st.Enabled || st.Message == "" {
+		t.Fatalf("legacy agent should count as enabled: %+v", st)
+	}
+	if _, err := m.Enable(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatal("legacy agent not removed: two panels would start at login")
+	}
+	if _, err := os.Stat(filepath.Join(home, "Library/LaunchAgents/com.dashbord.panel.plist")); err != nil {
+		t.Fatal(err)
 	}
 }
 

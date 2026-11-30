@@ -92,6 +92,12 @@ func (r *execRunner) build(c Cmd) (string, []string, string) {
 		return "sudo", append([]string{"-n", "--", c.Name}, c.Args...), c.Stdin
 	}
 	// -S reads the password from the first stdin line; the remaining stdin goes to the command.
+	if c.Stdin == "" {
+		// sudo skips the prompt when no password is needed (NOPASSWD, cached credentials) and then
+		// leaves the password line on stdin for the command. Commands without input of their own
+		// (e.g. a downloaded install script) therefore get /dev/null, as remote sudo does in sshkit.
+		return "sudo", append([]string{"-S", "-p", "", "--", "/bin/sh", "-c", `exec "$0" "$@" </dev/null`, c.Name}, c.Args...), pw + "\n"
+	}
 	return "sudo", append([]string{"-S", "-p", "", "--", c.Name}, c.Args...), pw + "\n" + c.Stdin
 }
 

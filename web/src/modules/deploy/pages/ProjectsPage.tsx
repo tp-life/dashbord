@@ -22,7 +22,7 @@ import type { ConfirmState } from '../../../components/ConfirmModal'
 import { defaultDockerConfig, DockerConfigFields } from '../components/DockerConfigFields'
 import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import { FolderPickerModal } from '../components/FolderPickerModal'
-import { useEscape } from '../../../hooks/useEscape'
+import { useFormGuard } from '../../../hooks/useFormGuard'
 import type { Artifact, ArtifactMapping, Deployment, DockerConfig, Project } from '../../../types'
 import { Card, EmptyState, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar } from '../../../ui/kit'
 
@@ -122,7 +122,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
   const [buildLogFailed, setBuildLogFailed] = useState(false)
   const [buildLogs, setBuildLogs] = useState<string[]>([])
 
-  useEscape(modalOpen && pickerTarget === null && !saving, () => setModalOpen(false))
+  const projectForm = useFormGuard(modalOpen, () => setModalOpen(false), modalOpen && pickerTarget === null && !saving)
 
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -619,7 +619,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
 
       {/* Create/Edit Service Modal */}
       {modalOpen && (
-        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" {...projectForm.formProps}>
           <form onSubmit={save} className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
             <div className="flex shrink-0 items-center justify-between border-b border-hairline-soft px-5 py-3.5">
               <span className="font-semibold text-ink">{editing ? '编辑服务模板' : '新建服务模板'}</span>

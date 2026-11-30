@@ -24,6 +24,9 @@ export function ConnectionsTab({ active }: { active: boolean }) {
   const [err, setErr] = useState('')
   const [q, setQ] = useState('')
   const [paused, setPaused] = useState(false)
+  // The list re-sorts on every refresh; hold it still while the pointer is over it so rows don't
+  // shift under a click on 「关闭连接」.
+  const [hovering, setHovering] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -34,17 +37,18 @@ export function ConnectionsTab({ active }: { active: boolean }) {
     }
   }, [])
   useEffect(() => {
-    if (!active || paused) return
+    if (!active || paused || hovering) return
     load()
     const t = setInterval(load, 2000)
     return () => clearInterval(t)
-  }, [active, paused, load])
+  }, [active, paused, hovering, load])
 
   const close = async (id?: string) => {
     try {
       await api(`${BASE}/connections${id ? '/' + encodeURIComponent(id) : ''}`, { method: 'DELETE' })
       notify(id ? '连接已关闭' : '已关闭全部连接')
-      load()
+      if (id) setData((d) => (d ? { ...d, connections: (d.connections || []).filter((c) => c.id !== id) } : d))
+      else load()
     } catch (e: any) {
       notify(e.message, true)
     }
@@ -74,7 +78,7 @@ export function ConnectionsTab({ active }: { active: boolean }) {
         end={
           <>
             <button type="button" onClick={() => setPaused((v) => !v)} className="ui-btn">
-              {paused ? '继续刷新' : '暂停刷新'}
+              {paused ? '继续刷新' : hovering ? '列表悬停中，已暂停' : '暂停刷新'}
             </button>
             <button
               type="button"
@@ -90,7 +94,7 @@ export function ConnectionsTab({ active }: { active: boolean }) {
         <SearchField value={q} onChange={setQ} placeholder="域名 / IP / 进程 / 规则 / 出口" />
       </Toolbar>
       {err && <ErrorBox msg={err} />}
-      <div className="ui-card overflow-x-auto">
+      <div className="ui-card overflow-x-auto" onMouseEnter={() => setHovering(true)} onMouseLeave={() => setHovering(false)}>
         <table className="ui-table">
           <thead>
             <tr>

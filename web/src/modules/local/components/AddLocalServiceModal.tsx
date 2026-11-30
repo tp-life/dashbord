@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { api, formatBytes } from "../../../api";
 import { EnvVarsEditor } from "../../../components/EnvVarsEditor";
-import { useEscape } from "../../../hooks/useEscape";
+import { useFormGuard } from "../../../hooks/useFormGuard";
 import type { EnvVar } from "../../../types";
 import { localApi } from "../api";
 import { CandidateAbout } from "./ServiceAboutPanel";
@@ -113,7 +113,7 @@ export function AddLocalServiceModal({
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
 
-  useEscape(open, onClose);
+  const guard = useFormGuard(open, onClose);
 
   useEffect(() => {
     if (!open) return;
@@ -180,10 +180,11 @@ export function AddLocalServiceModal({
   return (
     <div
       className="ui-overlay fixed inset-0 z-[60] flex items-center justify-center p-4"
-      onClick={onClose}
+      // mousedown, not click: a text selection dragged out of the dialog ends with a click on the backdrop.
+      onMouseDown={(e) => e.target === e.currentTarget && guard.requestClose()}
+      {...guard.formProps}
     >
       <div
-        onClick={(e) => e.stopPropagation()}
         className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl"
       >
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">

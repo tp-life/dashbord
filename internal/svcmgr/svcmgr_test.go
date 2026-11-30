@@ -1,6 +1,10 @@
 package svcmgr
 
-import "testing"
+import (
+	"os/exec"
+	"strings"
+	"testing"
+)
 
 func TestParseLaunchdStatus(t *testing.T) {
 	cases := []struct {
@@ -17,5 +21,59 @@ func TestParseLaunchdStatus(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: status = %q (%s), want %q", c.name, got, msg, c.want)
 		}
+	}
+}
+
+func TestEnvFileLoaderMatchesSystemd(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not available")
+	}
+	env := "# comment\n; also comment\n\n  PLAIN = value with spaces  \nDQ=\"a b\"\nSQ='c \"d\"'\nESC=\"say \\\"hi\\\" \\\\o/\"\nCRLF=x\r\nEMPTY=\nEQ=a=b\nbad-key=1\n1BAD=1\nNOEQ\nLAST=no-newline"
+	script := envFileLoader + `__dashbord_load_env
+for k in PLAIN DQ SQ ESC CRLF EMPTY EQ LAST; do printf '%s=[%s]\n' "$k" "${!k}"; done
+env | grep -c '^bad-key=\|^1BAD=\|^NOEQ' || true
+`
+	cmd := exec.Command(bash, "-c", script)
+	cmd.Stdin = strings.NewReader(env)
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	want := `PLAIN=[value with spaces]
+DQ=[a b]
+SQ=[c "d"]
+ESC=[say "hi" \o/]
+CRLF=[x]
+EMPTY=[]
+EQ=[a=b]
+LAST=[no-newline]
+0
+`
+	if string(out) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+func TestLaunchdControlScriptsParse(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not available")
+	}
+	for _, action := range []string{"start", "stop", "restart", "enable", "disable"} {
+		script := launchdControlScript("api", action)
+		if script == "" {
+			t.Fatalf("%s: empty script", action)
+		}
+		if out, err := exec.Command(bash, "-n", "-c", script).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v %s\n%s", action, err, out, script)
+		}
+	}
+	if s := launchdControlScript("api", "restart"); !strings.Contains(s, "bootout") || !strings.Contains(s, "bootstrap system") {
+		t.Fatalf("restart must reload the plist:\n%s", s)
+	}
+	if s := launchdControlScript("api", "disable"); strings.Contains(s, "kickstart") {
+		t.Fatalf("disable must not start the service:\n%s", s)
 	}
 }

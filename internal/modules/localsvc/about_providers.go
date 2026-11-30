@@ -102,7 +102,11 @@ func systemdResultZh(r string) string {
 func (p *systemdProvider) RecentIssues(ctx context.Context, svc *store.LocalService, n int) ([]LogIssue, string) {
 	args := scopeArgs(svc.Scope, "-u", svc.Ref, "-p", "warning", "-n", itoa(n), "--no-pager", "-q",
 		"-o", "json", "--output-fields=PRIORITY,MESSAGE")
-	b, err := p.r.Run(ctx, Cmd{Name: "journalctl", Args: args})
+	sudo, err := p.journalSudo(ctx, svc)
+	if err != nil {
+		return []LogIssue{}, ""
+	}
+	b, err := p.r.Run(ctx, Cmd{Name: "journalctl", Args: args, Sudo: sudo})
 	if err != nil && len(b) == 0 {
 		return []LogIssue{}, ""
 	}

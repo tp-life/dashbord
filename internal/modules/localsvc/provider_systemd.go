@@ -3,8 +3,10 @@ package localsvc
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -20,10 +22,51 @@ import (
 type systemdProvider struct {
 	r          Runner
 	cgroupRoot string // /sys/fs/cgroup (overridable in tests)
+	// journalReadable reports whether this user may read the system journal (overridable in tests).
+	journalReadable func() bool
 }
 
 func newSystemdProvider(r Runner) *systemdProvider {
-	return &systemdProvider{r: r, cgroupRoot: "/sys/fs/cgroup"}
+	return &systemdProvider{r: r, cgroupRoot: "/sys/fs/cgroup", journalReadable: systemJournalReadable}
+}
+
+// systemJournalReadable: root, or a member of a group journald grants read access to (systemd-journal
+// everywhere; adm on Debian / Ubuntu, wheel on Arch / Fedora via ACLs). Anyone else running
+// journalctl sees only their own user's entries, i.e. nothing for a system unit.
+func systemJournalReadable() bool {
+	if os.Geteuid() == 0 {
+		return true
+	}
+	gids, err := os.Getgroups()
+	if err != nil {
+		return true // unknown: let journalctl try
+	}
+	for _, gid := range gids {
+		if g, err := user.LookupGroupId(strconv.Itoa(gid)); err == nil {
+			switch g.Name {
+			case "systemd-journal", "adm", "wheel":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// errJournalDenied explains empty system-unit logs for users outside the journal groups.
+var errJournalDenied = errors.New("当前用户无权读取系统日志：请在「本机服务 · 设置」中保存 sudo 密码，或将当前用户加入 systemd-journal 组后重新登录")
+
+// journalSudo decides how to run journalctl for svc: directly when the journal is readable (or for
+// --user units), otherwise through sudo when sudo works without prompting.
+func (p *systemdProvider) journalSudo(ctx context.Context, svc *store.LocalService) (bool, error) {
+	if svc.Scope == "user" || p.journalReadable == nil || p.journalReadable() {
+		return false, nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err := p.r.Run(cctx, Cmd{Name: "true", Sudo: true}); err != nil {
+		return false, errJournalDenied
+	}
+	return true, nil
 }
 
 func (p *systemdProvider) Kind() string { return store.LocalKindSystemd }
@@ -224,6 +267,9 @@ func (p *systemdProvider) Status(ctx context.Context, svc *store.LocalService) (
 	if len(st.PIDs) == 0 && st.MainPID > 0 {
 		st.PIDs = []int{st.MainPID}
 	}
+	if st.State == StateStopped || st.State == StateFailed {
+		markDetached(ctx, st, p.LaunchSpec(ctx, svc), "systemd")
+	}
 	return st, nil
 }
 
@@ -245,12 +291,33 @@ func (p *systemdProvider) Control(ctx context.Context, svc *store.LocalService, 
 	if !validActions[action] {
 		return ErrUnsupported
 	}
+	if p.unitDown(ctx, svc) && (action == "start" || action == "restart" || action == "stop") {
+		// A copy running outside systemd keeps the unit's own instance from staying up: end it.
+		ended, err := endDetached(ctx, p.r, p.LaunchSpec(ctx, svc), svc.Scope != "user")
+		if err != nil {
+			return err
+		}
+		if ended && action == "restart" {
+			action = "start"
+		}
+	}
 	_, err := p.r.Run(ctx, Cmd{
 		Name: "systemctl",
 		Args: scopeArgs(svc.Scope, append(controlFlags(), action, svc.Ref)...),
 		Sudo: svc.Scope != "user",
 	})
 	return err
+}
+
+// unitDown reports whether the unit itself is not running (so a process with its ExecStart command
+// line is a detached copy, not systemd's).
+func (p *systemdProvider) unitDown(ctx context.Context, svc *store.LocalService) bool {
+	m, err := p.show(ctx, svc)
+	if err != nil {
+		return false
+	}
+	st := mapSystemdState(m["ActiveState"], m["LoadState"])
+	return st == StateStopped || st == StateFailed
 }
 
 func controlFlags() []string { return []string{"--no-ask-password"} }
@@ -260,7 +327,11 @@ func (p *systemdProvider) Logs(ctx context.Context, svc *store.LocalService, fol
 	if follow {
 		args = append(args, "-f")
 	}
-	return p.r.Stream(ctx, Cmd{Name: "journalctl", Args: args})
+	sudo, err := p.journalSudo(ctx, svc)
+	if err != nil {
+		return nil, err
+	}
+	return p.r.Stream(ctx, Cmd{Name: "journalctl", Args: args, Sudo: sudo})
 }
 
 func (p *systemdProvider) ConfigFiles(ctx context.Context, svc *store.LocalService) ([]string, error) {

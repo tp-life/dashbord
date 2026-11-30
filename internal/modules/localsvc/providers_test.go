@@ -6,9 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"dashbord/internal/store"
 )
@@ -195,58 +197,131 @@ func TestLaunchdParsing(t *testing.T) {
 	}
 }
 
-// Restarting a system job whose command runs detached from launchd ends that process first and
-// then starts launchd's own instance.
-func TestLaunchdRestartHandsDetachedProcessBack(t *testing.T) {
-	ctx := context.Background()
-	f := newFakeRunner()
-	p := newLaunchdProvider(f)
-	pp := filepath.Join(t.TempDir(), "com.proxyd.plist")
-	if err := os.WriteFile(pp, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	svc := &store.LocalService{Ref: "com.proxyd", Scope: "system", ConfigPaths: []string{pp}}
+// fakeProcs replaces the process table; kill(pid) removes a process, as SIGTERM would.
+type fakeProcs struct {
+	mu    sync.Mutex
+	procs map[int][]string
+}
 
-	f.on("launchctl print system/com.proxyd", "system/com.proxyd = {\n\tstate = not running\n\tlast exit code = 0\n}\n")
-	f.on("plutil -convert json -o - -- "+pp, `{"ProgramArguments":["/bin/proxyd","serve","-c","/c.yaml"]}`)
-	pg := `pgrep -f ^/bin/proxyd serve -c /c\.yaml$`
-	f.on(pg, "52410\n")
-	f.on("kill 52410", "")
-	f.on("launchctl kickstart system/com.proxyd", "")
-	go func() {
-		// The process exits after SIGTERM.
-		for {
-			f.mu.Lock()
-			killed := false
-			for _, c := range f.calls {
-				if key(c) == "kill 52410" {
-					killed = true
-				}
-			}
-			if killed {
-				delete(f.outputs, pg)
-				f.errs[pg] = errors.New("exit status 1")
-				f.mu.Unlock()
-				return
-			}
-			f.mu.Unlock()
-			time.Sleep(10 * time.Millisecond)
+func stubProcs(t *testing.T, procs map[int][]string) *fakeProcs {
+	fp := &fakeProcs{procs: procs}
+	old := processArgvs
+	processArgvs = func(context.Context) map[int][]string {
+		fp.mu.Lock()
+		defer fp.mu.Unlock()
+		out := map[int][]string{}
+		for k, v := range fp.procs {
+			out[k] = v
 		}
-	}()
-	if err := p.Control(ctx, svc, "restart"); err != nil {
-		t.Fatal(err)
+		return out
 	}
+	t.Cleanup(func() { processArgvs = old })
+	return fp
+}
+
+func (fp *fakeProcs) exit(pid int) {
+	fp.mu.Lock()
+	delete(fp.procs, pid)
+	fp.mu.Unlock()
+}
+
+// killingRunner makes `kill <pid>` end the fake process.
+type killingRunner struct {
+	*fakeRunner
+	procs *fakeProcs
+}
+
+func (k killingRunner) Run(ctx context.Context, c Cmd) ([]byte, error) {
+	if c.Name == "kill" && len(c.Args) == 1 {
+		if pid, err := strconv.Atoi(c.Args[0]); err == nil {
+			k.procs.exit(pid)
+		}
+	}
+	return k.fakeRunner.Run(ctx, c)
+}
+
+func controlSeq(t *testing.T, f *fakeRunner, names ...string) string {
 	var seq []string
 	for _, c := range f.calls {
-		if c.Name == "kill" || (c.Name == "launchctl" && c.Args[0] != "print") {
+		if slices.Contains(names, c.Name) && !(len(c.Args) > 0 && (c.Args[0] == "print" || c.Args[0] == "show")) {
 			seq = append(seq, key(c))
 			if !c.Sudo {
 				t.Fatalf("%s must use sudo", key(c))
 			}
 		}
 	}
-	if strings.Join(seq, ";") != "kill 52410;launchctl kickstart system/com.proxyd" {
-		t.Fatalf("calls: %v", seq)
+	return strings.Join(seq, ";")
+}
+
+// A launchd system job whose command runs detached from launchd (launchd's own instance exited
+// because the detached one holds the instance lock) shows as running, and restarting it ends the
+// detached process before launchd starts its own instance.
+func TestLaunchdDetachedProcess(t *testing.T) {
+	ctx := context.Background()
+	argv := []string{"/Users/tp/bin/proxyd", "serve", "-c", "/Users/tp/.config/proxyd/config.yaml"}
+	procs := stubProcs(t, map[int][]string{52410: argv, 99: {"/Users/tp/bin/proxyd", "status"}})
+	f := newFakeRunner()
+	p := newLaunchdProvider(killingRunner{f, procs})
+	pp := filepath.Join(t.TempDir(), "com.proxyd.plist")
+	if err := os.WriteFile(pp, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc := &store.LocalService{Ref: "com.proxyd", Scope: "system", ConfigPaths: []string{pp}}
+	f.on("launchctl print system/com.proxyd", "system/com.proxyd = {\n\tstate = not running\n\tlast exit code = 3\n}\n")
+	f.on("plutil -convert json -o - "+pp, `{"ProgramArguments":["/Users/tp/bin/proxyd","serve","-c","/Users/tp/.config/proxyd/config.yaml"]}`)
+
+	st, err := p.Status(ctx, svc)
+	if err != nil || st.State != StateRunning || st.MainPID != 52410 || st.ExitCode != nil || st.Error == "" {
+		t.Fatalf("detached status: %+v %v", st, err)
+	}
+
+	f.on("kill 52410", "")
+	f.on("launchctl kickstart system/com.proxyd", "")
+	if err := p.Control(ctx, svc, "restart"); err != nil {
+		t.Fatal(err)
+	}
+	if got := controlSeq(t, f, "kill", "launchctl"); got != "kill 52410;launchctl kickstart system/com.proxyd" {
+		t.Fatalf("calls: %s", got)
+	}
+}
+
+// The same on Linux: proxyd.service is inactive because a hand-started copy holds the lock.
+func TestSystemdDetachedProcess(t *testing.T) {
+	ctx := context.Background()
+	argv := []string{"/home/tp/Work/proxyd/bin/proxyd", "serve", "-c", "/root/.config/proxyd/config.yaml"}
+	procs := stubProcs(t, map[int][]string{447514: argv})
+	f := newFakeRunner()
+	p := newSystemdProvider(killingRunner{f, procs})
+	svc := &store.LocalService{Kind: "systemd", Ref: "proxyd.service", Scope: "system"}
+	show := "systemctl show proxyd.service -p " + systemdShowProps + " --timestamp=unix --no-pager"
+	f.on(show, "Id=proxyd.service\nLoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0\nExecMainStatus=0\n")
+	f.on("systemctl show proxyd.service -p ExecStart,WorkingDirectory,EnvironmentFiles,Environment --no-pager",
+		"ExecStart={ path=/home/tp/Work/proxyd/bin/proxyd ; argv[]=/home/tp/Work/proxyd/bin/proxyd serve -c /root/.config/proxyd/config.yaml ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n")
+
+	st, err := p.Status(ctx, svc)
+	if err != nil || st.State != StateRunning || st.MainPID != 447514 || st.Error == "" {
+		t.Fatalf("detached status: %+v %v", st, err)
+	}
+
+	f.on("kill 447514", "")
+	f.on("systemctl --no-ask-password start proxyd.service", "")
+	if err := p.Control(ctx, svc, "restart"); err != nil {
+		t.Fatal(err)
+	}
+	if got := controlSeq(t, f, "kill", "systemctl"); got != "kill 447514;systemctl --no-ask-password start proxyd.service" {
+		t.Fatalf("calls: %s", got)
+	}
+
+	// When systemd runs the unit itself, its process (same command line) is never killed.
+	f2 := newFakeRunner()
+	p2 := newSystemdProvider(killingRunner{f2, stubProcs(t, map[int][]string{447514: argv})})
+	f2.on(show, "Id=proxyd.service\nLoadState=loaded\nActiveState=active\nSubState=running\nMainPID=447514\n")
+	f2.on("systemctl --no-ask-password restart proxyd.service", "")
+	if err := p2.Control(ctx, svc, "restart"); err != nil {
+		t.Fatal(err)
+	}
+	if got := controlSeq(t, f2, "kill", "systemctl"); got != "systemctl --no-ask-password restart proxyd.service" {
+		t.Fatalf("supervised restart calls: %s", got)
 	}
 }
 
@@ -313,6 +388,7 @@ func newTestBrew(f *fakeRunner, files map[string]bool) *brewProvider {
 	p := newBrewProvider(f)
 	p.fileExists = func(s string) bool { return files[s] }
 	p.brewBin = func() string { return "/opt/homebrew/bin/brew" }
+	p.goos = "darwin"
 	return p
 }
 
@@ -391,22 +467,64 @@ func TestSystemJobStatus(t *testing.T) {
 		t.Fatalf("print: %+v", st)
 	}
 
-	// launchd's job exited, but the same command runs detached from it (PPID 1, not supervised).
-	f = newFakeRunner()
-	pp := "/Library/LaunchDaemons/com.proxyd.plist"
-	f.on("launchctl print system/com.proxyd", "system/com.proxyd = {\n\tstate = not running\n\tlast exit code = 3\n}\n")
-	f.on("plutil -convert json -o - -- "+pp, `{"ProgramArguments":["/Users/tp/bin/proxyd","serve","-c","/Users/tp/.config/proxyd/config.yaml"]}`)
-	f.on(`pgrep -f ^/Users/tp/bin/proxyd serve -c /Users/tp/\.config/proxyd/config\.yaml$`, "52410\n")
-	if st := systemJobStatus(ctx, f, "com.proxyd", pp); st == nil || st.State != StateRunning || st.MainPID != 52410 || st.Error == "" {
-		t.Fatalf("detached instance: %+v", st)
-	}
-
 	f = newFakeRunner()
 	plist := "/Library/LaunchDaemons/homebrew.mxcl.tailscale.plist"
 	f.fail("launchctl print system/homebrew.mxcl.tailscale", errors.New("not privileged"))
-	f.on("plutil -convert json -o - -- "+plist, `{"ProgramArguments":["/opt/homebrew/opt/tailscale/bin/tailscaled"]}`)
+	f.on("plutil -convert json -o - "+plist, `{"ProgramArguments":["/opt/homebrew/opt/tailscale/bin/tailscaled"]}`)
 	f.on(`pgrep -f ^/opt/homebrew/opt/tailscale/bin/tailscaled( |$)`, "4321\n")
 	if st := systemJobStatus(ctx, f, "homebrew.mxcl.tailscale", plist); st == nil || st.State != StateRunning || st.MainPID != 4321 {
 		t.Fatalf("pgrep fallback: %+v", st)
+	}
+}
+
+func TestSystemdLogsUseSudoWhenJournalUnreadable(t *testing.T) {
+	f := newFakeRunner()
+	p := &systemdProvider{r: f, journalReadable: func() bool { return false }}
+	svc := &store.LocalService{Kind: store.LocalKindSystemd, Scope: "system", Ref: "nginx.service"}
+	logs := "journalctl -u nginx.service -n 50 --no-pager -o short-iso"
+
+	f.fail("true", ErrSudoRequired)
+	if _, err := p.Logs(context.Background(), svc, false, 50); err != errJournalDenied {
+		t.Fatalf("want errJournalDenied, got %v", err)
+	}
+
+	delete(f.errs, "true")
+	f.on("true", "")
+	f.on(logs, "line\n")
+	if _, err := p.Logs(context.Background(), svc, false, 50); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.lastCall(); key(c) != logs || !c.Sudo {
+		t.Fatalf("journalctl should run with sudo: %+v", c)
+	}
+
+	// --user units never need sudo.
+	user := &store.LocalService{Kind: store.LocalKindSystemd, Scope: "user", Ref: "app.service"}
+	f.on("journalctl --user -u app.service -n 50 --no-pager -o short-iso", "")
+	if _, err := p.Logs(context.Background(), user, false, 50); err != nil {
+		t.Fatal(err)
+	}
+	if f.lastCall().Sudo {
+		t.Fatal("user unit logs must not use sudo")
+	}
+}
+
+// Linuxbrew: `sudo brew services start` registers a system unit the user's brew cannot see.
+func TestBrewLinuxRootServiceStatus(t *testing.T) {
+	f := newFakeRunner()
+	f.fail("brew services info redis --json", errors.New("not found"))
+	f.on("systemctl show homebrew.redis.service -p LoadState,ActiveState,SubState,MainPID,UnitFileState --no-pager",
+		"LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=4321\nUnitFileState=enabled\n")
+	p := newTestBrew(f, map[string]bool{"/usr/lib/systemd/system/homebrew.redis.service": true})
+	p.goos = "linux"
+	st, err := p.Status(context.Background(), &store.LocalService{Kind: store.LocalKindBrew, Ref: "redis"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.State != StateRunning || st.MainPID != 4321 {
+		t.Fatalf("status %+v", st)
+	}
+	if !p.asRoot(context.Background(), &store.LocalService{Ref: "redis"}) {
+		t.Fatal("a system unit means the service is controlled with sudo")
 	}
 }

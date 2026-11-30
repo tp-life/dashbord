@@ -36,6 +36,10 @@ import (
 const (
 	unitName     = "dashbord.service"
 	launchdLabel = "com.dashbord.panel"
+	// legacyLaunchdLabel is what older `make install-launchd` registered. Two agents for the same
+	// binary would start two panels at login; the second cannot bind the port, exits non-zero and
+	// launchd respawns it forever. Enabling here takes over (removes) the legacy agent.
+	legacyLaunchdLabel = "com.local.dashbord"
 )
 
 // Manager implements module.Module (routes under /api/settings/autostart).
@@ -152,6 +156,10 @@ func (m *Manager) path() string {
 	return ""
 }
 
+func (m *Manager) legacyPlist() string {
+	return filepath.Join(m.home(), "Library/LaunchAgents", legacyLaunchdLabel+".plist")
+}
+
 // env is what the service inherits: every DASHBORD_* variable plus PATH, sorted.
 func (m *Manager) env() [][2]string {
 	var out [][2]string
@@ -192,6 +200,10 @@ func (m *Manager) Status(ctx context.Context) Status {
 	case "launchd":
 		_, err := os.Stat(st.Path)
 		st.Enabled = err == nil
+		if _, err := os.Stat(m.legacyPlist()); err == nil {
+			st.Enabled = true
+			st.Message = "已通过 make install-launchd 注册（" + legacyLaunchdLabel + "）；在这里重新开启会改用 " + launchdLabel + " 并移除旧的注册"
+		}
 	default:
 		if !m.runner.LookPath("systemctl") {
 			return Status{Mode: mode, Message: "未找到 systemctl，开机启动需要 systemd"}
@@ -229,6 +241,11 @@ func (m *Manager) Enable(ctx context.Context) (string, error) {
 	switch st.Mode {
 	case "launchd":
 		if err := os.WriteFile(st.Path, []byte(m.renderPlist(st.Exec)), 0o600); err != nil {
+			return "", err
+		}
+		// Only the file is removed: a legacy job that is running now (maybe this very panel) keeps
+		// running until logout, and only the new agent loads at the next login.
+		if err := os.Remove(m.legacyPlist()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}
 		return "已注册 LaunchAgent，下次登录本机账户时 dashbord 会自动启动（无人值守的 Mac 请开启自动登录）", nil
@@ -269,6 +286,11 @@ func (m *Manager) Disable(ctx context.Context) (string, error) {
 	if err := os.Remove(st.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
+	if st.Mode == "launchd" {
+		if err := os.Remove(m.legacyPlist()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
 	if st.Mode != "launchd" {
 		_, _ = m.systemctl(ctx, "daemon-reload")
 	}
@@ -296,7 +318,10 @@ func (m *Manager) renderUnit(exe string) string {
 		// HOME decides the default data dir; keep it stable when started by the system manager.
 		fmt.Fprintf(&b, "Environment=%s\n", systemdQuote("HOME="+m.home()))
 	}
-	b.WriteString("Restart=on-failure\nRestartSec=5\n\n[Install]\n")
+	b.WriteString("Restart=on-failure\nRestartSec=5\n")
+	// Processes the panel supervises (local services of kind "process") live in this unit's cgroup.
+	// Only stop the panel itself so they keep running and are re-adopted from their pidfiles.
+	b.WriteString("KillMode=process\n\n[Install]\n")
 	if m.mode() == "systemd-system" {
 		b.WriteString("WantedBy=multi-user.target\n")
 	} else {
