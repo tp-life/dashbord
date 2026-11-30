@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -208,11 +209,22 @@ func buildAuthMethods(host *store.Host) ([]ssh.AuthMethod, error) {
 	return methods, nil
 }
 
+// parsePrivateKey uses the passphrase only when the key is actually encrypted, so a passphrase saved
+// by mistake for an unencrypted key does not break the login.
 func parsePrivateKey(pemBytes []byte, passphrase string) (ssh.Signer, error) {
-	if passphrase != "" {
-		return ssh.ParsePrivateKeyWithPassphrase(pemBytes, []byte(passphrase))
+	signer, err := ssh.ParsePrivateKey(pemBytes)
+	var missing *ssh.PassphraseMissingError
+	if err == nil || !errors.As(err, &missing) {
+		return signer, err
 	}
-	return ssh.ParsePrivateKey(pemBytes)
+	if passphrase == "" {
+		return nil, errors.New("私钥已加密，请在机器设置中填写私钥口令")
+	}
+	signer, err = ssh.ParsePrivateKeyWithPassphrase(pemBytes, []byte(passphrase))
+	if err != nil && strings.Contains(err.Error(), "decryption password incorrect") {
+		return nil, errors.New("私钥口令不正确")
+	}
+	return signer, err
 }
 
 func expandHome(p string) string {

@@ -66,16 +66,19 @@ func (h *Host) EffectiveSudoPassword() string {
 }
 
 type HostInput struct {
-	Name              string `json:"name"`
-	GroupName         string `json:"group_name"`
-	Host              string `json:"host"`
-	Port              int    `json:"port"`
-	Username          string `json:"username"`
-	AuthType          string `json:"auth_type"`
-	Password          string `json:"password"`
-	KeyPath           string `json:"key_path"`
-	KeyContent        string `json:"key_content"`
-	SudoPassword      string `json:"sudo_password"`
+	Name         string `json:"name"`
+	GroupName    string `json:"group_name"`
+	Host         string `json:"host"`
+	Port         int    `json:"port"`
+	Username     string `json:"username"`
+	AuthType     string `json:"auth_type"`
+	Password     string `json:"password"`
+	KeyPath      string `json:"key_path"`
+	KeyContent   string `json:"key_content"`
+	SudoPassword string `json:"sudo_password"`
+	// ClearPassword / ClearSudoPassword remove a saved secret (an empty field keeps it).
+	ClearPassword     bool   `json:"clear_password,omitempty"`
+	ClearSudoPassword bool   `json:"clear_sudo_password,omitempty"`
 	UseSSHPassForSudo bool   `json:"use_ssh_pass_for_sudo"`
 	JumpHostID        string `json:"jump_host_id"`
 	ViaProxy          bool   `json:"via_proxy"`
