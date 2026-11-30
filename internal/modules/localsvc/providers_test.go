@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"dashbord/internal/store"
 )
@@ -191,6 +192,61 @@ func TestLaunchdParsing(t *testing.T) {
 	}
 	if !f.lastCall().Sudo {
 		t.Fatal("system domain control must use sudo")
+	}
+}
+
+// Restarting a system job whose command runs detached from launchd ends that process first and
+// then starts launchd's own instance.
+func TestLaunchdRestartHandsDetachedProcessBack(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeRunner()
+	p := newLaunchdProvider(f)
+	pp := filepath.Join(t.TempDir(), "com.proxyd.plist")
+	if err := os.WriteFile(pp, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc := &store.LocalService{Ref: "com.proxyd", Scope: "system", ConfigPaths: []string{pp}}
+
+	f.on("launchctl print system/com.proxyd", "system/com.proxyd = {\n\tstate = not running\n\tlast exit code = 0\n}\n")
+	f.on("plutil -convert json -o - -- "+pp, `{"ProgramArguments":["/bin/proxyd","serve","-c","/c.yaml"]}`)
+	pg := `pgrep -f ^/bin/proxyd serve -c /c\.yaml$`
+	f.on(pg, "52410\n")
+	f.on("kill 52410", "")
+	f.on("launchctl kickstart system/com.proxyd", "")
+	go func() {
+		// The process exits after SIGTERM.
+		for {
+			f.mu.Lock()
+			killed := false
+			for _, c := range f.calls {
+				if key(c) == "kill 52410" {
+					killed = true
+				}
+			}
+			if killed {
+				delete(f.outputs, pg)
+				f.errs[pg] = errors.New("exit status 1")
+				f.mu.Unlock()
+				return
+			}
+			f.mu.Unlock()
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	if err := p.Control(ctx, svc, "restart"); err != nil {
+		t.Fatal(err)
+	}
+	var seq []string
+	for _, c := range f.calls {
+		if c.Name == "kill" || (c.Name == "launchctl" && c.Args[0] != "print") {
+			seq = append(seq, key(c))
+			if !c.Sudo {
+				t.Fatalf("%s must use sudo", key(c))
+			}
+		}
+	}
+	if strings.Join(seq, ";") != "kill 52410;launchctl kickstart system/com.proxyd" {
+		t.Fatalf("calls: %v", seq)
 	}
 }
 

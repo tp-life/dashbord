@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"dashbord/internal/store"
 )
@@ -215,6 +216,17 @@ func (p *launchdProvider) Control(ctx context.Context, svc *store.LocalService, 
 		_, err := p.r.Run(ctx, Cmd{Name: "launchctl", Args: args, Sudo: sudo})
 		return err
 	}
+	if svc.Scope == "system" && (action == "start" || action == "restart" || action == "stop") {
+		// A copy of the job's command running outside launchd holds the tool's ports / instance
+		// lock, so launchd's own instance would just exit again: end it first.
+		ended, err := p.endDetached(ctx, svc)
+		if err != nil {
+			return err
+		}
+		if ended && action == "restart" {
+			action = "start" // launchd's job was not running, so there is nothing to restart
+		}
+	}
 	switch action {
 	case "start":
 		if _, err := p.print(ctx, svc); err != nil {
@@ -239,6 +251,48 @@ func (p *launchdProvider) Control(ctx context.Context, svc *store.LocalService, 
 	}
 	return ErrUnsupported
 }
+
+// detachedPID is a process running the job's exact command line while launchd's job itself is
+// not running (0 when there is none, or launchd runs the job).
+func (p *launchdProvider) detachedPID(ctx context.Context, svc *store.LocalService) int {
+	if m, err := p.print(ctx, svc); err == nil {
+		if pid, _ := strconv.Atoi(m["pid"]); pid > 0 || m["state"] == "running" {
+			return 0
+		}
+	}
+	plist := p.plistPath(ctx, svc)
+	if plist == "" {
+		return 0
+	}
+	return argvPID(ctx, p.r, p.readPlist(ctx, plist))
+}
+
+// endDetached terminates a detached copy of a system job (SIGTERM, so it cleans up) and waits for
+// it to exit, so launchd can start its own instance.
+func (p *launchdProvider) endDetached(ctx context.Context, svc *store.LocalService) (bool, error) {
+	pid := p.detachedPID(ctx, svc)
+	if pid == 0 {
+		return false, nil
+	}
+	if _, err := p.r.Run(ctx, Cmd{Name: "kill", Args: []string{strconv.Itoa(pid)}, Sudo: true}); err != nil {
+		return false, fmt.Errorf("结束未受 launchd 托管的进程 %d 失败: %w", pid, err)
+	}
+	deadline := time.Now().Add(detachedExitTimeout)
+	for p.detachedPID(ctx, svc) == pid {
+		if time.Now().After(deadline) {
+			return true, fmt.Errorf("等待未受 launchd 托管的进程 %d 退出超时", pid)
+		}
+		select {
+		case <-ctx.Done():
+			return true, ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	return true, nil
+}
+
+// detachedExitTimeout bounds the wait for a detached process to exit after SIGTERM.
+var detachedExitTimeout = 10 * time.Second
 
 type plistInfo struct {
 	Label                string            `json:"Label"`

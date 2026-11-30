@@ -90,3 +90,37 @@ func TestStopRiskTimeoutIsEmpty(t *testing.T) {
 		t.Fatalf("unknown id: %q", got)
 	}
 }
+
+// A tool that answers its health check is running, even when its declared service is not the
+// process serving it (started outside launchd/systemd).
+func TestRuntimeTrustsFreshHealthCheck(t *testing.T) {
+	dir := t.TempDir()
+	cipher, _ := crypto.LoadOrCreate(filepath.Join(dir, "k"))
+	st, err := store.Open(filepath.Join(dir, "db"), cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	in := &svcInteg{}
+	m := NewManager(st, events.New(), in)
+	m.SetRuntimeProbe(func(ctx context.Context, ref ServiceRef) ServiceRuntime {
+		return ServiceRuntime{ServiceRef: ref, State: RuntimeFailed}
+	})
+	id := in.ID()
+	if rt := m.Runtime(context.Background(), id); rt.State != RuntimeFailed {
+		t.Fatalf("disabled tool: %s", rt.State)
+	}
+	m.mu.Lock()
+	m.enabled[id] = true
+	m.status[id] = Status{State: StateOK, CheckedAt: time.Now()}
+	m.mu.Unlock()
+	if rt := m.Runtime(context.Background(), id); rt.State != RuntimeRunning || rt.Services[0].Message == "" {
+		t.Fatalf("healthy tool: %+v", rt)
+	}
+	m.mu.Lock()
+	m.status[id] = Status{State: StateOK, CheckedAt: time.Now().Add(-10 * time.Minute)}
+	m.mu.Unlock()
+	if rt := m.Runtime(context.Background(), id); rt.State != RuntimeFailed {
+		t.Fatalf("stale health: %s", rt.State)
+	}
+}
