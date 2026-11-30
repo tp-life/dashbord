@@ -11,6 +11,7 @@ import { ShellContext, type CommandItem, type CommandSearch, type ModuleId, type
 import { isKnownModule, readHash } from './shell/hash'
 import { LiveProvider, useLiveEvent } from './shell/live'
 import { HomeModule } from './workbench/HomeModule'
+import { ErrorToasts, NotificationCenter } from './workbench/NotificationCenter'
 import type { AuthStatus } from './types'
 
 const CommandPalette = lazy(() => import('./shell/CommandPalette').then((m) => ({ default: m.CommandPalette })))
@@ -270,6 +271,8 @@ export default function App() {
     <ShellContext.Provider value={shell}>
       <LiveProvider onAuthLost={refreshAuth}>
         <ManifestSync onChange={refreshModules} />
+        <ErrorToasts />
+        <NotificationCenter />
         <HomeModule active={module === 'home'} />
         {/* Builtin modules stay mounted so state survives switching and ⌘K can search across them. */}
         <DeployModule active={module === 'deploy'} />

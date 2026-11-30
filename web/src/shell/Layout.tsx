@@ -16,6 +16,7 @@ import { api } from '../api'
 import { useShell, type ModuleId } from './context'
 import { useLive, type Tone } from './live'
 import { CONNECTOR_MODULES, FALLBACK_CONNECTOR } from '../modules/registry'
+import { NotificationBell, TaskTray } from '../workbench/TaskTray'
 
 /*
  * Workbench shell chrome: a flat sidebar listing every module (the active one expanded with its
@@ -222,6 +223,8 @@ function TopBar({ crumb, extra }: { crumb: string; extra?: ReactNode }) {
           <kbd className="rounded border border-hairline bg-canvas px-1.5 font-mono text-[11px] max-md:hidden">⌘K</kbd>
         </button>
         {extra}
+        <TaskTray />
+        <NotificationBell />
         <button type="button" onClick={openPanelSettings} title="面板设置：访问口令与后台巡检" className={iconBtn}>
           <Settings className="h-4 w-4" />
         </button>

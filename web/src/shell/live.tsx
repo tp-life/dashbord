@@ -109,13 +109,19 @@ type Listener = (m: LiveMessage) => void
 interface LiveApi {
   /** Latest workspace summary (null until the first load). */
   summary: WorkspaceSummary | null
+  /** Debounced re-fetch (for bursts of events). */
   refreshSummary: () => void
+  /** Immediate re-fetch (after the user changed something, e.g. the layout). */
+  reloadSummary: () => Promise<void>
   /** Running and recently finished background tasks, newest first. */
   tasks: LiveTask[]
   unread: number
   connected: boolean
   /** Subscribe to every stream message; returns the unsubscribe function. */
   subscribe: (fn: Listener) => () => void
+  /** Notification center drawer (shared so any page can open it). */
+  centerOpen: boolean
+  setCenterOpen: (open: boolean) => void
 }
 
 const LiveContext = createContext<LiveApi | null>(null)
@@ -161,6 +167,7 @@ export function LiveProvider({ children, onAuthLost }: { children: ReactNode; on
   const [tasks, setTasks] = useState<LiveTask[]>([])
   const [unread, setUnread] = useState(0)
   const [connected, setConnected] = useState(false)
+  const [centerOpen, setCenterOpen] = useState(false)
   const listeners = useRef(new Set<Listener>())
   const authLost = useRef(onAuthLost)
   authLost.current = onAuthLost
@@ -286,13 +293,30 @@ export function LiveProvider({ children, onAuthLost }: { children: ReactNode; on
   }, [])
 
   const value = useMemo<LiveApi>(
-    () => ({ summary, refreshSummary, tasks, unread, connected, subscribe }),
-    [summary, refreshSummary, tasks, unread, connected, subscribe],
+    () => ({ summary, refreshSummary, reloadSummary: loadSummary, tasks, unread, connected, subscribe, centerOpen, setCenterOpen }),
+    [summary, refreshSummary, loadSummary, tasks, unread, connected, subscribe, centerOpen],
   )
   return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>
 }
 
-/** Navigates to a UI link (#module/tab); the module reads the tab from the hash when it activates. */
+/** Hash of a UI link (#module/tab); the module reads the tab from the hash when it activates. */
 export function linkHref(l: UiLink): string {
   return `#${l.module}${l.tab ? '/' + l.tab : ''}`
+}
+
+/** Navigates to a UI link (the shell and modules follow hash changes). */
+export function openLink(l?: UiLink) {
+  if (!l) return
+  const href = linkHref(l)
+  if (window.location.hash !== href) window.location.hash = href
+}
+
+/** Event a module listens to in order to reopen the view of one of its tasks (e.g. a log modal). */
+export const OPEN_TASK_EVENT = 'dashbord:open-task'
+
+/** Navigates to a task's module and asks it to reopen the task's own view. */
+export function openTask(t: LiveTask) {
+  openLink(t.link || { module: t.module })
+  // Let the target module become active (and read the hash) before it handles the request.
+  window.setTimeout(() => window.dispatchEvent(new CustomEvent<LiveTask>(OPEN_TASK_EVENT, { detail: t })), 80)
 }
