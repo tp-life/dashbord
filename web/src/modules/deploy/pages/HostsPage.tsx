@@ -30,6 +30,8 @@ const emptyHost: HostInput = {
   key_path: '~/.ssh/id_ed25519',
   key_content: '',
   sudo_password: '',
+  clear_password: false,
+  clear_sudo_password: false,
   use_ssh_pass_for_sudo: true,
   jump_host_id: '',
   via_proxy: false,
@@ -91,6 +93,8 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
       key_path: h.key_path || sshKeys[0] || '~/.ssh/id_ed25519',
       key_content: '',
       sudo_password: '',
+      clear_password: false,
+      clear_sudo_password: false,
       use_ssh_pass_for_sudo: h.use_ssh_pass_for_sudo,
       jump_host_id: h.jump_host_id || '',
       via_proxy: !!h.via_proxy,
@@ -488,7 +492,10 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
               {form.auth_type === 'password' && (
                 <div>
                   <label className="ui-label">
-                    SSH 密码 {editing?.has_password && <span className="text-tone-ok">(已加密保存，留空则不修改)</span>}
+                    SSH 密码{' '}
+                    {editing?.has_password && (
+                      <SavedSecret cleared={!!form.clear_password} onToggle={(v) => setForm({ ...form, clear_password: v, password: v ? '' : form.password })} />
+                    )}
                   </label>
                   <input
                     type="password"
@@ -516,10 +523,17 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                     </datalist>
                   </div>
                   <div>
-                    <label className="ui-label">私钥口令 Passphrase（无则留空）</label>
+                    <label className="ui-label">
+                      私钥口令 Passphrase（无则留空）{' '}
+                      {editing?.has_password && (
+                        <SavedSecret cleared={!!form.clear_password} onToggle={(v) => setForm({ ...form, clear_password: v, password: v ? '' : form.password })} />
+                      )}
+                    </label>
                     <input
                       type="password"
                       value={form.password}
+                      disabled={form.clear_password}
+                      placeholder={form.clear_password ? '保存后将清除已保存的口令' : ''}
                       onChange={(e) => setForm({ ...form, password: e.target.value })}
                       className="ui-input"
                     />
@@ -561,11 +575,17 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                     <div>
                       <label className="ui-label">
                         独立 Sudo 密码（若已配 NOPASSWD 可留空）
-                        {editing?.has_sudo_password && <span className="ml-1 text-tone-ok">(已保存)</span>}
+                        {editing?.has_sudo_password && (
+                          <span className="ml-1">
+                            <SavedSecret cleared={!!form.clear_sudo_password} onToggle={(v) => setForm({ ...form, clear_sudo_password: v, sudo_password: v ? '' : form.sudo_password })} />
+                          </span>
+                        )}
                       </label>
                       <input
                         type="password"
                         value={form.sudo_password}
+                        disabled={form.clear_sudo_password}
+                        placeholder={form.clear_sudo_password ? '保存后将清除已保存的 sudo 密码' : ''}
                         onChange={(e) => setForm({ ...form, sudo_password: e.target.value })}
                         className="ui-input"
                       />
@@ -609,5 +629,24 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
         </div>
       )}
     </Page>
+  )
+}
+
+/** "Saved (blank keeps it) · 清除" next to a secret field; toggles clearing it on save. */
+function SavedSecret({ cleared, onToggle }: { cleared: boolean; onToggle: (clear: boolean) => void }) {
+  return cleared ? (
+    <span className="font-normal text-tone-warn">
+      保存后清除 ·{' '}
+      <button type="button" onClick={() => onToggle(false)} className="underline hover:text-ink">
+        撤销
+      </button>
+    </span>
+  ) : (
+    <span className="font-normal text-tone-ok">
+      (已加密保存，留空则不修改) ·{' '}
+      <button type="button" onClick={() => onToggle(true)} className="text-tone-error underline hover:opacity-80">
+        清除
+      </button>
+    </span>
   )
 }

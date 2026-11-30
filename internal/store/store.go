@@ -661,6 +661,8 @@ func (s *Store) UpdateHost(id string, in HostInput) (*Host, error) {
 	password := existing.Password
 	if in.Password != "" {
 		password = in.Password
+	} else if in.ClearPassword {
+		password = ""
 	}
 	keyContent := existing.KeyContent
 	if in.KeyContent != "" {
@@ -669,6 +671,8 @@ func (s *Store) UpdateHost(id string, in HostInput) (*Host, error) {
 	sudoPassword := existing.SudoPassword
 	if in.SudoPassword != "" {
 		sudoPassword = in.SudoPassword
+	} else if in.ClearSudoPassword {
+		sudoPassword = ""
 	}
 
 	passEnc, err := s.cipher.Encrypt(password)

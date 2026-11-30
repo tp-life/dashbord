@@ -235,7 +235,7 @@ func TestDialContextThroughJumpHostChain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run over jump host failed: %v", err)
 	}
-	if !strings.Contains(out, "target-ok:uname -m") {
+	if !strings.Contains(out, "target-ok:"+POSIX("uname -m")) {
 		t.Fatalf("unexpected command output: %q", out)
 	}
 

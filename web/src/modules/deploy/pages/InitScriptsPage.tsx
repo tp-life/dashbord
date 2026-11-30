@@ -17,7 +17,7 @@ import type { ConfirmState } from '../../../components/ConfirmModal'
 import { useEscape } from '../../../hooks/useEscape'
 import type { Host, InitLogEntry, InitScript, InitTask } from '../../../types'
 import { Card, PageHeader, Pill, Segmented, Tag } from '../../../ui/kit'
-import { platformsLabel, SCRIPT_PLATFORM_OPTIONS, scriptGroup, SCRIPT_GROUPS, splitPlatforms, type ScriptGroup } from '../platform'
+import { OS_FAMILY_LABEL, platformsLabel, SCRIPT_PLATFORM_OPTIONS, scriptGroup, scriptMatchesHost, SCRIPT_GROUPS, splitPlatforms, type ScriptGroup } from '../platform'
 
 interface Props {
   hosts: Host[]
@@ -131,6 +131,14 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
     logEndRef.current?.scrollIntoView({ behavior: 'auto' })
   }, [activeLogs, activeTaskId])
 
+  // Hosts and scripts must agree on the OS: a script can only be ticked when it fits every selected
+  // host, and a host only when every ticked script fits it ("通用" scripts fit all).
+  const selectedHosts = hosts.filter((h) => selectedHostIds.includes(h.id))
+  const selectedScripts = scripts.filter((sc) => selectedScriptIds.includes(sc.id))
+  const hostOS = (h: Host) => OS_FAMILY_LABEL[h.os_family || ''] || '未探测系统'
+  const scriptMisfit = (sc: InitScript) => selectedHosts.filter((h) => !scriptMatchesHost(sc.platforms || '', h.os_family))
+  const hostMisfit = (h: Host) => selectedScripts.filter((sc) => !scriptMatchesHost(sc.platforms || '', h.os_family))
+
   const toggleHost = (id: string) => {
     setSelectedHostIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }
@@ -146,6 +154,11 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
     }
     if (scriptIdsToRun.length === 0) {
       onNotify('请先勾选要执行的初始化脚本', true)
+      return
+    }
+    const bad = scripts.filter((sc) => scriptIdsToRun.includes(sc.id) && scriptMisfit(sc).length > 0)
+    if (bad.length > 0) {
+      onNotify(`「${bad[0].name}」不适用于所选机器 ${scriptMisfit(bad[0]).map((h) => `${h.name}（${hostOS(h)}）`).join('、')}`, true)
       return
     }
     setStarting(true)
@@ -258,20 +271,25 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
 
   const renderScriptCard = (sc: InitScript) => {
     const checked = selectedScriptIds.includes(sc.id)
+    const misfit = scriptMisfit(sc)
+    const blocked = misfit.length > 0
+    const blockedTip = blocked ? `不适用于已选机器：${misfit.map((h) => `${h.name}（${hostOS(h)}）`).join('、')}` : undefined
     return (
       <div
         key={sc.id}
+        title={blockedTip}
         className={`ui-card flex flex-col overflow-hidden transition ${
           checked ? '!border-primary ring-1 ring-primary/30' : ''
-        }`}
+        } ${blocked && !checked ? 'opacity-50' : ''}`}
       >
         <div className="flex flex-1 items-start justify-between gap-3 border-b border-hairline-soft p-4">
-          <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
+          <label className={`flex min-w-0 flex-1 items-start gap-2.5 ${blocked && !checked ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
             <input
               type="checkbox"
               checked={checked}
+              disabled={blocked && !checked}
               onChange={() => toggleScript(sc.id)}
-              className="mt-1 shrink-0"
+              className="mt-1 shrink-0 disabled:cursor-not-allowed"
             />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
@@ -289,10 +307,10 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
           </label>
           <div className="flex shrink-0 items-center gap-1">
             <button
-              disabled={starting || selectedHostIds.length === 0}
+              disabled={starting || selectedHostIds.length === 0 || blocked}
               onClick={() => runOnSelectedHosts([sc.id])}
               className="ui-btn h-8"
-              title="直接在上方所选机器后台执行此脚本"
+              title={blockedTip || '直接在上方所选机器后台执行此脚本'}
             >
               <Play className="h-3 w-3" /> 执行
             </button>
@@ -338,7 +356,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
       {/* Direct Host Selector & Batch Execute Bar */}
       <Card
         title="目标机器"
-        description="可多选；脚本在每台机器上并发、后台运行。"
+        description="可多选；脚本在每台机器上并发、后台运行。只能勾选与所选机器系统一致的脚本（通用脚本不限），系统不符的机器或脚本会置灰。"
         actions={
           <button
             disabled={starting || selectedHostIds.length === 0 || selectedScriptIds.length === 0}
@@ -358,13 +376,17 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
             {hosts.map((h) => {
               const checked = selectedHostIds.includes(h.id)
               const hostRunning = tasks.some((t) => t.host_id === h.id && t.status === 'running')
+              const misfit = hostMisfit(h)
+              const blocked = misfit.length > 0 && !checked
               return (
                 <button
                   type="button"
                   key={h.id}
                   onClick={() => toggleHost(h.id)}
+                  disabled={blocked}
                   aria-pressed={checked}
-                  className={`flex h-9 items-center gap-2 rounded-md border px-3 text-[13px] transition-colors ${
+                  title={blocked ? `已勾选的脚本不适用于 ${hostOS(h)}：${misfit.map((sc) => sc.name).join('、')}` : undefined}
+                  className={`flex h-9 items-center gap-2 rounded-md border px-3 text-[13px] transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                     checked ? 'border-primary bg-primary-soft text-primary-ink' : 'border-hairline bg-canvas text-body hover:border-hairline-strong'
                   }`}
                 >
@@ -379,6 +401,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
                   )}
                   <span className="font-medium">{h.name}</span>
                   <span className="font-mono text-[12px] text-muted">{h.host}</span>
+                  <span className="rounded bg-surface-strong px-1.5 text-[11px] text-muted">{hostOS(h)}</span>
                 </button>
               )
             })}

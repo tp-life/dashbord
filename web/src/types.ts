@@ -55,6 +55,9 @@ export interface HostInput {
   key_path: string
   key_content: string
   sudo_password: string
+  /** Remove the saved SSH password / key passphrase (an empty field keeps it). */
+  clear_password?: boolean
+  clear_sudo_password?: boolean
   use_ssh_pass_for_sudo: boolean
   jump_host_id: string
   via_proxy?: boolean
