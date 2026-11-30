@@ -155,8 +155,8 @@ export function TailscaleModule({ active }: { active: boolean }) {
                   })
                 : run('up', '/up')
             }
-            className={`flex h-9 w-full items-center justify-center gap-2 rounded-lg text-xs font-semibold text-white shadow-md disabled:opacity-60 ${
-              running ? 'bg-slate-700 hover:bg-slate-600' : 'bg-violet-600 hover:bg-violet-500'
+            className={`flex h-9 w-full items-center justify-center gap-2 rounded-lg text-xs font-semibold shadow-sm disabled:opacity-60 ${
+              running ? 'border border-hairline bg-canvas text-ink hover:bg-surface-strong' : 'bg-primary text-on-primary hover:opacity-90'
             }`}
           >
             {busy === 'up' || busy === 'down' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />}

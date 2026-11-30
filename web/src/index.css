@@ -43,6 +43,31 @@
   --shadow-xl: 0 12px 32px rgb(0 0 0 / 0.1), 0 1px 3px rgb(0 0 0 / 0.05);
   --shadow-2xl: 0 20px 48px rgb(0 0 0 / 0.12), 0 2px 6px rgb(0 0 0 / 0.05);
 
+  /*
+   * Semantic tokens (workbench shell and new code use these; legacy markup keeps the remapped
+   * palettes below until it is migrated file by file).
+   */
+  --color-canvas: #ffffff;
+  --color-surface: #f8f9fa;
+  --color-surface-strong: #f0f1f3;
+  --color-ink: #111111;
+  --color-body: #374151;
+  --color-muted: #6b7280;
+  --color-muted-soft: #9ca3af;
+  --color-hairline: #e5e7eb;
+  --color-hairline-soft: #f3f4f6;
+  --color-primary: #111111;
+  --color-on-primary: #ffffff;
+  --color-tone-ok: #059669;
+  --color-tone-ok-soft: #ecfdf5;
+  --color-tone-warn: #d97706;
+  --color-tone-warn-soft: #fffbeb;
+  --color-tone-error: #e11d48;
+  --color-tone-error-soft: #fff1f2;
+  --color-tone-info: #0284c7;
+  --color-tone-info-soft: #f0f9ff;
+  --color-tone-muted: #9ca3af;
+
   /* Neutral ramp, inverted (light UI). */
   --color-slate-50: #0a0a0a;
   --color-slate-100: #111111; /* ink */

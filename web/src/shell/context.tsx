@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useRef } from 'react'
 import type { ConfirmState } from '../components/ConfirmModal'
 import type { AuthStatus } from '../types'
 
-/** Builtin modules are 'deploy' | 'local'; connector modules use their integration ID (e.g. 'proxyd'). */
+/** Builtin modules are 'home' | 'deploy' | 'local'; connector modules use their integration ID (e.g. 'proxyd'). */
 export type ModuleId = string
 
 /** A module as reported by GET /api/modules (manifests). */

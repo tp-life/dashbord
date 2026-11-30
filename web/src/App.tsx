@@ -9,6 +9,8 @@ import { ConnectorsModal } from './components/ConnectorsModal'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { ShellContext, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type ShellApi } from './shell/context'
 import { isKnownModule, readHash } from './shell/hash'
+import { LiveProvider, useLiveEvent } from './shell/live'
+import { HomeModule } from './workbench/HomeModule'
 import type { AuthStatus } from './types'
 
 const CommandPalette = lazy(() => import('./shell/CommandPalette').then((m) => ({ default: m.CommandPalette })))
@@ -28,7 +30,15 @@ function initialModule(): ModuleId {
   } catch {
     // ignore
   }
-  return 'deploy'
+  return 'home'
+}
+
+/** Re-fetches module manifests when a connector's state changes (pushed over the live stream). */
+function ManifestSync({ onChange }: { onChange: () => void }) {
+  useLiveEvent((m) => {
+    if (m.type === 'connector.status' || m.type === 'connector.service' || m.type === 'reset') onChange()
+  })
+  return null
 }
 
 /** Panel shell: authentication, module switching, toasts, confirmations, ⌘K palette. */
@@ -109,14 +119,15 @@ export default function App() {
   useEffect(() => {
     if (!unlocked) return
     refreshModules()
-    const t = setInterval(refreshModules, 30000)
+    // Connector changes arrive over the live stream (ManifestSync); this is only a fallback.
+    const t = setInterval(refreshModules, 120000)
     return () => clearInterval(t)
   }, [unlocked, refreshModules])
 
-  // A connector module that is not enabled (or unknown) falls back to the deploy module.
+  // A connector module that is not enabled (or unknown) falls back to the workbench home.
   useEffect(() => {
-    if (!manifestsLoaded || module === 'deploy' || module === 'local') return
-    if (!connectors.some((c) => c.id === module && c.enabled)) setModuleState('deploy')
+    if (!manifestsLoaded || module === 'home' || module === 'deploy' || module === 'local') return
+    if (!connectors.some((c) => c.id === module && c.enabled)) setModuleState('home')
   }, [manifestsLoaded, connectors, module])
 
   // Follow manual hash edits / links such as "#local/services" or legacy "#hosts".
@@ -257,90 +268,94 @@ export default function App() {
 
   return (
     <ShellContext.Provider value={shell}>
-      {/* Both modules stay mounted so state survives switching and ⌘K can search across them. */}
-      <DeployModule active={module === 'deploy'} />
-      <LocalModule active={module === 'local'} />
-      {connectors
-        .filter((c) => c.enabled && visited[c.id] && CONNECTOR_MODULES[c.id])
-        .map((c) => {
-          const Comp = CONNECTOR_MODULES[c.id].component
-          return (
-            <Suspense
-              key={c.id}
-              fallback={
-                module === c.id ? (
-                  <div className="flex h-screen w-screen items-center justify-center bg-slate-950 text-slate-500">
-                    <Loader2 className="h-5 w-5 animate-spin" />
-                  </div>
-                ) : null
-              }
-            >
-              <Comp active={module === c.id} />
-            </Suspense>
-          )
-        })}
-
-      {toasts.length > 0 && (
-        <div className="fixed bottom-5 right-5 z-[80] flex max-w-md flex-col gap-2">
-          {toasts.map((t) => (
-            <div
-              key={t.id}
-              className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-xs font-medium shadow-2xl backdrop-blur-md ${
-                t.isError ? 'border-rose-500/40 bg-rose-950/95 text-rose-200' : 'border-emerald-500/40 bg-slate-900/95 text-emerald-200'
-              }`}
-            >
-              {t.isError ? (
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-              ) : (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-              )}
-              <span className="flex-1 leading-relaxed">{t.msg}</span>
-              <button
-                type="button"
-                onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
-                className="shrink-0 rounded p-0.5 opacity-60 hover:opacity-100"
+      <LiveProvider onAuthLost={refreshAuth}>
+        <ManifestSync onChange={refreshModules} />
+        <HomeModule active={module === 'home'} />
+        {/* Builtin modules stay mounted so state survives switching and ⌘K can search across them. */}
+        <DeployModule active={module === 'deploy'} />
+        <LocalModule active={module === 'local'} />
+        {connectors
+          .filter((c) => c.enabled && visited[c.id] && CONNECTOR_MODULES[c.id])
+          .map((c) => {
+            const Comp = CONNECTOR_MODULES[c.id].component
+            return (
+              <Suspense
+                key={c.id}
+                fallback={
+                  module === c.id ? (
+                    <div className="flex h-screen w-screen items-center justify-center bg-slate-950 text-slate-500">
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                    </div>
+                  ) : null
+                }
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
+                <Comp active={module === c.id} />
+              </Suspense>
+            )
+          })}
 
-      {cmdOpen && (
-        <Suspense fallback={null}>
-          <CommandPalette
-            open={cmdOpen}
-            module={module}
-            commands={commands}
-            searches={searches}
-            onClose={() => setCmdOpen(false)}
-            onRun={(it) => {
-              if (it.module !== module) setModule(it.module)
-              it.run()
-            }}
-          />
-        </Suspense>
-      )}
+        {toasts.length > 0 && (
+          <div className="fixed bottom-5 right-5 z-[80] flex max-w-md flex-col gap-2">
+            {toasts.map((t) => (
+              <div
+                key={t.id}
+                className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-xs font-medium shadow-2xl backdrop-blur-md ${
+                  t.isError ? 'border-rose-500/40 bg-rose-950/95 text-rose-200' : 'border-emerald-500/40 bg-slate-900/95 text-emerald-200'
+                }`}
+              >
+                {t.isError ? (
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                ) : (
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                )}
+                <span className="flex-1 leading-relaxed">{t.msg}</span>
+                <button
+                  type="button"
+                  onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
+                  className="shrink-0 rounded p-0.5 opacity-60 hover:opacity-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
 
-      <PanelSettingsModal
-        open={panelSettingsOpen}
-        authStatus={authStatus}
-        onClose={() => setPanelSettingsOpen(false)}
-        onUpdated={refreshAuth}
-        onNotify={notify}
-      />
+        {cmdOpen && (
+          <Suspense fallback={null}>
+            <CommandPalette
+              open={cmdOpen}
+              module={module}
+              commands={commands}
+              searches={searches}
+              onClose={() => setCmdOpen(false)}
+              onRun={(it) => {
+                if (it.module !== module) setModule(it.module)
+                it.run()
+              }}
+            />
+          </Suspense>
+        )}
 
-      {connectorsOpen && (
-        <ConnectorsModal
-          focus={connectorsOpen.focus}
-          onClose={() => setConnectorsOpen(null)}
-          onChanged={refreshModules}
+        <PanelSettingsModal
+          open={panelSettingsOpen}
+          authStatus={authStatus}
+          onClose={() => setPanelSettingsOpen(false)}
+          onUpdated={refreshAuth}
           onNotify={notify}
         />
-      )}
 
-      <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
+        {connectorsOpen && (
+          <ConnectorsModal
+            focus={connectorsOpen.focus}
+            onClose={() => setConnectorsOpen(null)}
+            onChanged={refreshModules}
+            onNotify={notify}
+          />
+        )}
+
+        <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
+      </LiveProvider>
     </ShellContext.Provider>
   )
 }
