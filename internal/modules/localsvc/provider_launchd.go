@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"dashbord/internal/store"
 )
@@ -214,6 +216,17 @@ func (p *launchdProvider) Control(ctx context.Context, svc *store.LocalService, 
 		_, err := p.r.Run(ctx, Cmd{Name: "launchctl", Args: args, Sudo: sudo})
 		return err
 	}
+	if svc.Scope == "system" && (action == "start" || action == "restart" || action == "stop") {
+		// A copy of the job's command running outside launchd holds the tool's ports / instance
+		// lock, so launchd's own instance would just exit again: end it first.
+		ended, err := p.endDetached(ctx, svc)
+		if err != nil {
+			return err
+		}
+		if ended && action == "restart" {
+			action = "start" // launchd's job was not running, so there is nothing to restart
+		}
+	}
 	switch action {
 	case "start":
 		if _, err := p.print(ctx, svc); err != nil {
@@ -238,6 +251,48 @@ func (p *launchdProvider) Control(ctx context.Context, svc *store.LocalService, 
 	}
 	return ErrUnsupported
 }
+
+// detachedPID is a process running the job's exact command line while launchd's job itself is
+// not running (0 when there is none, or launchd runs the job).
+func (p *launchdProvider) detachedPID(ctx context.Context, svc *store.LocalService) int {
+	if m, err := p.print(ctx, svc); err == nil {
+		if pid, _ := strconv.Atoi(m["pid"]); pid > 0 || m["state"] == "running" {
+			return 0
+		}
+	}
+	plist := p.plistPath(ctx, svc)
+	if plist == "" {
+		return 0
+	}
+	return argvPID(ctx, p.r, p.readPlist(ctx, plist))
+}
+
+// endDetached terminates a detached copy of a system job (SIGTERM, so it cleans up) and waits for
+// it to exit, so launchd can start its own instance.
+func (p *launchdProvider) endDetached(ctx context.Context, svc *store.LocalService) (bool, error) {
+	pid := p.detachedPID(ctx, svc)
+	if pid == 0 {
+		return false, nil
+	}
+	if _, err := p.r.Run(ctx, Cmd{Name: "kill", Args: []string{strconv.Itoa(pid)}, Sudo: true}); err != nil {
+		return false, fmt.Errorf("结束未受 launchd 托管的进程 %d 失败: %w", pid, err)
+	}
+	deadline := time.Now().Add(detachedExitTimeout)
+	for p.detachedPID(ctx, svc) == pid {
+		if time.Now().After(deadline) {
+			return true, fmt.Errorf("等待未受 launchd 托管的进程 %d 退出超时", pid)
+		}
+		select {
+		case <-ctx.Done():
+			return true, ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	return true, nil
+}
+
+// detachedExitTimeout bounds the wait for a detached process to exit after SIGTERM.
+var detachedExitTimeout = 10 * time.Second
 
 type plistInfo struct {
 	Label                string            `json:"Label"`
@@ -305,6 +360,32 @@ func programPID(ctx context.Context, r Runner, program string) int {
 	return 0
 }
 
+// argvPID finds a running process with exactly the job's command line (program and arguments), so
+// an unrelated invocation of the same binary (a CLI subcommand) is not mistaken for the service.
+func argvPID(ctx context.Context, r Runner, info plistInfo) int {
+	argv := info.ProgramArguments
+	if len(argv) == 0 && info.Program != "" {
+		argv = []string{info.Program}
+	}
+	if len(argv) == 0 {
+		return 0
+	}
+	parts := make([]string, len(argv))
+	for i, a := range argv {
+		parts[i] = regexp.QuoteMeta(a)
+	}
+	out, err := r.Run(ctx, Cmd{Name: "pgrep", Args: []string{"-f", "^" + strings.Join(parts, " ") + "$"}})
+	if err != nil {
+		return 0
+	}
+	for _, f := range strings.Fields(string(out)) {
+		if pid, err := strconv.Atoi(f); err == nil && pid > 0 {
+			return pid
+		}
+	}
+	return 0
+}
+
 // systemJobStatus reads a job in launchd's system domain. A normal user's `launchctl list` only
 // shows its own (gui) domain, so system daemons need `launchctl print system/<label>`; when even
 // that is refused, the job's program is looked up in the process table.
@@ -318,10 +399,19 @@ func systemJobStatus(ctx context.Context, r Runner, label, plist string) *Status
 		switch {
 		case m["state"] == "running" || st.MainPID > 0:
 			st.State = StateRunning
+			return st
 		default:
 			st.State = StateStopped
 			if code, ok := leadingInt(m["last exit code"]); ok && code != 0 {
 				st.State, st.ExitCode = StateFailed, &code
+			}
+		}
+		// The job is not running, but the same command may have been started outside launchd
+		// (e.g. a restart that detached from it); launchd then reports it stopped while it serves.
+		if plist != "" {
+			if pid := argvPID(ctx, r, readPlistInfo(ctx, r, plist)); pid > 0 {
+				return &Status{State: StateRunning, MainPID: pid, PIDs: []int{pid}, Enabled: st.Enabled, Detail: st.Detail,
+					Error: fmt.Sprintf("进程运行中（PID %d），但不受 launchd 托管：停止/重启服务对它无效，需先结束该进程再由 launchd 启动", pid)}
 			}
 		}
 		return st

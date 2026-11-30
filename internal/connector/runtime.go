@@ -93,8 +93,20 @@ func (m *Manager) Runtime(ctx context.Context, id string) Runtime {
 		}(i, ref)
 	}
 	wg.Wait()
+	if len(out) == 1 && out[0].State != RuntimeRunning && m.Enabled(id) {
+		// The tool answered its health check just now, so its process is up even though the
+		// service manager says otherwise (e.g. it was started outside launchd/systemd and the
+		// registered job exited to make way for it). Report what the tool itself shows.
+		if h := m.Status(id); h.State == StateOK && time.Since(h.CheckedAt) < healthFreshness {
+			out[0].State = RuntimeRunning
+			out[0].Message = "接口正常响应，但进程不在该系统服务的托管下（例如手动启动）；可点「重启」交回系统服务托管"
+		}
+	}
 	return Runtime{State: combineRuntime(out), Services: out}
 }
+
+// healthFreshness is how recent a successful health check must be to vouch for a running tool.
+const healthFreshness = 2 * time.Minute
 
 // combineRuntime folds service states: the tool counts as running only when every service runs.
 func combineRuntime(svcs []ServiceRuntime) string {
