@@ -1,0 +1,202 @@
+import type { Repeat } from './api'
+
+/*
+ * Quick-add parser for Chinese natural language, e.g.
+ *   明天 15:00 周会 / 周五下午3点半 发版 1小时 / 每周一 10点 例会 提前10分钟 / 12月24日 全天 圣诞
+ * Recognised phrases are cut out of the text; what is left becomes the title.
+ */
+
+export interface QuickEvent {
+  title: string
+  start: Date
+  end: Date
+  allDay: boolean
+  repeat: Repeat
+  remind: number
+  /** Phrases that were recognised (for the preview). */
+  matched: string[]
+}
+
+const CN_DIGIT: Record<string, number> = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 }
+
+/** "3" / "十二" / "二十三" / "两" → number (NaN when not a number). */
+export function cnNum(s: string): number {
+  if (/^\d+(\.\d+)?$/.test(s)) return parseFloat(s)
+  if (s === '半') return 0.5
+  if (s === '十') return 10
+  let m = /^([一二两三四五六七八九])?十([一二三四五六七八九])?$/.exec(s)
+  if (m) return (m[1] ? CN_DIGIT[m[1]] : 1) * 10 + (m[2] ? CN_DIGIT[m[2]] : 0)
+  m = /^[零〇一二两三四五六七八九]$/.exec(s)
+  if (m) return CN_DIGIT[s]
+  return NaN
+}
+
+const NUM = '(\\d{1,2}|[一二两三四五六七八九十]{1,3})'
+const PERIOD = '(凌晨|早上|早晨|清晨|上午|中午|午后|下午|傍晚|晚上|夜里|夜间|今晚|明早|明晚)'
+const WD = '([一二三四五六日天1-7])'
+const WD_INDEX: Record<string, number> = { 日: 0, 天: 0, '7': 0, 一: 1, '1': 1, 二: 2, '2': 2, 三: 3, '3': 3, 四: 4, '4': 4, 五: 5, '5': 5, 六: 6, '6': 6 }
+const PERIOD_DEFAULT_HOUR: Record<string, number> = { 凌晨: 5, 早上: 8, 早晨: 8, 清晨: 7, 明早: 8, 上午: 9, 中午: 12, 午后: 14, 下午: 15, 傍晚: 18, 晚上: 20, 今晚: 20, 明晚: 20, 夜里: 22, 夜间: 22 }
+
+function applyPeriod(h: number, period: string | undefined): number {
+  if (!period) return h >= 1 && h <= 6 ? h + 12 : h // "3点开会" means the afternoon
+  if (['下午', '午后', '傍晚', '晚上', '今晚', '明晚', '夜里', '夜间'].includes(period)) return h < 12 ? h + 12 : h
+  if (period === '中午') return h <= 3 ? h + 12 : h
+  if (period === '凌晨' && h === 12) return 0
+  return h
+}
+
+interface ClockTime {
+  h: number
+  m: number
+  period?: string
+}
+
+const TIME_RE = `${PERIOD}?\\s*${NUM}(?:\\s*[:：]\\s*(\\d{2})|\\s*点\\s*(?:(半)|(一刻)|(三刻)|(\\d{1,2})\\s*分?)?|\\s*时)`
+
+function readTime(m: RegExpExecArray, at: number, period?: string): ClockTime | null {
+  const p = m[at] || period
+  const h = cnNum(m[at + 1])
+  if (isNaN(h) || h > 24) return null
+  let min = 0
+  if (m[at + 2]) min = +m[at + 2]
+  else if (m[at + 3]) min = 30
+  else if (m[at + 4]) min = 15
+  else if (m[at + 5]) min = 45
+  else if (m[at + 6]) min = +m[at + 6]
+  if (min > 59) return null
+  return { h: applyPeriod(h, p), m: min, period: p }
+}
+
+function nextWeekday(from: Date, wd: number): Date {
+  const d = new Date(from.getFullYear(), from.getMonth(), from.getDate())
+  d.setDate(d.getDate() + ((wd - d.getDay() + 7) % 7))
+  return d
+}
+
+export function parseQuick(input: string, now: Date = new Date()): QuickEvent | null {
+  let text = ` ${input.trim()} `
+  const matched: string[] = []
+  const take = (re: RegExp): RegExpExecArray | null => {
+    const m = re.exec(text)
+    if (m) {
+      matched.push(m[0].trim())
+      text = text.slice(0, m.index) + ' ' + text.slice(m.index + m[0].length)
+    }
+    return m
+  }
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+
+  // ---- reminder
+  let remind: number | null = null
+  let m = take(/提前\s*(\d+|半|[一二两三四五六七八九十]{1,3})\s*个?\s*(分钟|分|小时|钟头|天)\s*(提醒|通知)?/)
+  if (m) {
+    const n = cnNum(m[1])
+    remind = Math.round(m[2] === '天' ? n * 1440 : m[2] === '小时' || m[2] === '钟头' ? n * 60 : n)
+  } else if (take(/不(要|用)?(提醒|通知)/)) remind = -1
+  else if (take(/(到点|准时|按时)(提醒|通知)/)) remind = 0
+
+  // ---- repeat
+  let repeat: Repeat = 'none'
+  let repeatWeekday: number | null = null
+  let repeatMonthDay: number | null = null
+  if (take(/每个?工作日|工作日每天/)) repeat = 'weekdays'
+  else if ((m = take(new RegExp(`每个?(?:周|星期|礼拜)${WD}?`)))) {
+    repeat = 'weekly'
+    if (m[1]) repeatWeekday = WD_INDEX[m[1]]
+  } else if (take(/每(天|日|晚|早)/)) repeat = 'daily'
+  else if ((m = take(/每个?月\s*(\d{1,2}|[一二三四五六七八九十]{1,3})?\s*[号日]?/))) {
+    repeat = 'monthly'
+    if (m[1]) repeatMonthDay = cnNum(m[1])
+  } else if (take(/每年/)) repeat = 'yearly'
+
+  // ---- duration (before times so "1小时" is not read as a clock time)
+  let duration: number | null = null
+  if (take(/半\s*个?\s*(小时|钟头)/)) duration = 30
+  else if ((m = take(/(\d+(?:\.\d+)?|[一二两三四五六七八九十]{1,3})\s*个?\s*(?:小时|钟头|h\b)(?:\s*(\d+)\s*分钟?)?/i))) {
+    duration = Math.round(cnNum(m[1]) * 60 + (m[2] ? +m[2] : 0))
+  } else if ((m = take(/(\d+)\s*(?:分钟|min\b)/i))) duration = +m[1]
+
+  const allDayWord = !!take(/全天|整天|一整天/)
+
+  // ---- date
+  let date: Date | null = null
+  let period: string | undefined
+  if ((m = take(/(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*[日号]?/))) date = new Date(+m[1], +m[2] - 1, +m[3])
+  else if ((m = take(new RegExp(`${NUM}\\s*月\\s*${NUM}\\s*[日号]?`)))) {
+    date = new Date(now.getFullYear(), cnNum(m[1]) - 1, cnNum(m[2]))
+    if (date < today) date.setFullYear(date.getFullYear() + 1)
+  } else if ((m = take(/(?<![\d:：.])(\d{1,2})\/(\d{1,2})(?![\d/])/))) {
+    date = new Date(now.getFullYear(), +m[1] - 1, +m[2])
+    if (date < today) date.setFullYear(date.getFullYear() + 1)
+  } else if ((m = take(/大后天|后天|明天|明日|今天|今日|今晚|明早|明晚/))) {
+    const off: Record<string, number> = { 今天: 0, 今日: 0, 今晚: 0, 明天: 1, 明日: 1, 明早: 1, 明晚: 1, 后天: 2, 大后天: 3 }
+    date = new Date(today)
+    date.setDate(date.getDate() + off[m[0]])
+    if (['今晚', '明早', '明晚'].includes(m[0])) period = m[0]
+  } else if ((m = take(new RegExp(`(下下|下个?|这个?|本)?\\s*(?:周|星期|礼拜)${WD}`)))) {
+    const wd = WD_INDEX[m[2]]
+    const monday = new Date(today)
+    monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7))
+    const idx = (wd + 6) % 7 // Monday = 0
+    if (!m[1]) date = nextWeekday(today, wd)
+    else {
+      const weeks = m[1].startsWith('下下') ? 2 : m[1].startsWith('下') ? 1 : 0
+      date = new Date(monday)
+      date.setDate(monday.getDate() + weeks * 7 + idx)
+    }
+  } else if ((m = take(/(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*天\s*(?:之|以)?后/))) {
+    date = new Date(today)
+    date.setDate(date.getDate() + cnNum(m[1]))
+  } else if ((m = take(/(?<![\d月])(\d{1,2})\s*[号日](?!\s*[点:：])/))) {
+    date = new Date(now.getFullYear(), now.getMonth(), +m[1])
+    if (date < today) date.setMonth(date.getMonth() + 1)
+  }
+
+  // ---- time (range first)
+  let startT: ClockTime | null = null
+  let endT: ClockTime | null = null
+  if ((m = take(new RegExp(`${TIME_RE}\\s*(?:-|~|～|—|到|至)\\s*${TIME_RE}`)))) {
+    startT = readTime(m, 1, period)
+    endT = readTime(m, 8, startT?.period ?? period)
+    if (startT && endT && endT.h * 60 + endT.m <= startT.h * 60 + startT.m && endT.h < 12) endT.h += 12
+  } else if ((m = take(new RegExp(TIME_RE)))) {
+    startT = readTime(m, 1, period)
+  }
+  const periodOnly = !startT && (m = take(new RegExp(PERIOD)))
+  if (periodOnly && m) period = m[1]
+  if (!startT && period) startT = { h: PERIOD_DEFAULT_HOUR[period] ?? 9, m: 0, period }
+
+  // ---- repeat anchors
+  if (!date && repeatWeekday !== null) date = nextWeekday(today, repeatWeekday)
+  if (!date && repeatMonthDay !== null) {
+    date = new Date(now.getFullYear(), now.getMonth(), repeatMonthDay)
+    if (date < today) date.setMonth(date.getMonth() + 1)
+  }
+
+  const title = text.replace(/\s+/g, ' ').replace(/^[\s,，。.、:：;；\-—]+|[\s,，。.、:：;；\-—]+$/g, '').trim()
+  if (!title) return null
+
+  const explicitDate = !!date
+  const allDay = allDayWord || !startT
+  let start = new Date(date ?? today)
+  if (!allDay && startT) {
+    start.setHours(startT.h, startT.m, 0, 0)
+    // A bare time that has already passed today means tomorrow (for weekly anchors, next week).
+    if (!explicitDate && start <= now) start.setDate(start.getDate() + 1)
+    else if (explicitDate && repeatWeekday !== null && start <= now) start.setDate(start.getDate() + 7)
+  }
+  let end: Date
+  if (allDay) {
+    start = new Date(start.getFullYear(), start.getMonth(), start.getDate())
+    end = new Date(start)
+    end.setDate(end.getDate() + 1)
+  } else if (endT) {
+    end = new Date(start)
+    end.setHours(endT.h, endT.m, 0, 0)
+    if (end <= start) end.setDate(end.getDate() + 1)
+  } else {
+    end = new Date(start.getTime() + (duration ?? 60) * 60000)
+  }
+  if (remind === null) remind = allDay ? -1 : 10
+  return { title, start, end, allDay, repeat, remind, matched }
+}

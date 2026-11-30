@@ -1,7 +1,7 @@
 import type { ModuleId } from './context'
 import { CONNECTOR_IDS } from '../modules/registry'
 
-const BUILTIN_MODULES: ModuleId[] = ['home', 'deploy', 'local']
+const BUILTIN_MODULES: ModuleId[] = ['home', 'deploy', 'local', 'schedule', 'notes']
 const LEGACY_DEPLOY_TABS = ['overview', 'hosts', 'projects', 'deployments', 'init', 'cloudflare']
 
 export function isKnownModule(id: string): boolean {

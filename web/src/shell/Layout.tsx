@@ -14,6 +14,8 @@ import {
   Rocket,
   Search,
   Settings,
+  CalendarDays,
+  NotebookPen,
 } from 'lucide-react'
 import { api } from '../api'
 import { useShell, type ModuleId } from './context'
@@ -59,6 +61,8 @@ export const HOME_MODULE: SwitcherMeta = { id: 'home', label: '工作台', sub: 
 const BUILTIN_META: SwitcherMeta[] = [
   { id: 'deploy', label: '远程部署', sub: '无 Agent 部署与运维', icon: Rocket },
   { id: 'local', label: '本机服务', sub: '本机服务与进程管理', icon: HardDrive },
+  { id: 'schedule', label: '日程', sub: '日程安排与到点提醒', icon: CalendarDays },
+  { id: 'notes', label: '笔记', sub: 'Markdown 笔记本', icon: NotebookPen },
 ]
 
 /** Builtin modules plus enabled connector modules, in sidebar order (home excluded). */

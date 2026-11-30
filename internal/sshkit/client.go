@@ -696,3 +696,59 @@ func ShellQuote(s string) string {
 func encodeBase64(s string) string {
 	return base64.StdEncoding.EncodeToString([]byte(s))
 }
+
+// WriteFile writes data to remotePath over SFTP as the login user, creating parent directories.
+// A leading "~/" is relative to the login user's home directory. The content goes to a temporary
+// file first and is renamed into place, so readers never see a half-written file.
+func (c *Client) WriteFile(ctx context.Context, remotePath string, data []byte, mode os.FileMode) (string, error) {
+	sc, err := sftp.NewClient(c.client)
+	if err != nil {
+		return "", fmt.Errorf("打开 SFTP 失败: %w", err)
+	}
+	defer sc.Close()
+	stop := context.AfterFunc(ctx, func() { _ = sc.Close() })
+	defer stop()
+
+	p := strings.TrimSpace(remotePath)
+	if p == "~" || p == "" {
+		return "", errors.New("远端路径需要包含文件名")
+	}
+	if strings.HasPrefix(p, "~/") {
+		home, err := sc.Getwd()
+		if err != nil {
+			return "", fmt.Errorf("获取远端家目录失败: %w", err)
+		}
+		p = strings.TrimSuffix(home, "/") + "/" + strings.TrimPrefix(p, "~/")
+	}
+	dir := filepath.ToSlash(filepath.Dir(p))
+	if err := sc.MkdirAll(dir); err != nil {
+		return p, fmt.Errorf("创建远端目录 %s 失败: %w", dir, err)
+	}
+	tmp := p + ".dashbord-tmp"
+	f, err := sc.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		return p, fmt.Errorf("创建远端文件 %s 失败: %w", p, err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = sc.Remove(tmp)
+		return p, fmt.Errorf("写入远端文件 %s 失败: %w", p, err)
+	}
+	if err := f.Close(); err != nil {
+		_ = sc.Remove(tmp)
+		return p, fmt.Errorf("写入远端文件 %s 失败: %w", p, err)
+	}
+	_ = sc.Chmod(tmp, mode)
+	if err := sc.PosixRename(tmp, p); err != nil {
+		// Servers without the posix-rename extension refuse to overwrite with a plain rename.
+		_ = sc.Remove(p)
+		if err := sc.Rename(tmp, p); err != nil {
+			_ = sc.Remove(tmp)
+			return p, fmt.Errorf("替换远端文件 %s 失败: %w", p, err)
+		}
+	}
+	if ctx.Err() != nil {
+		return p, ctx.Err()
+	}
+	return p, nil
+}

@@ -170,7 +170,7 @@ func (h *Hub) prune() {
 // persisted reports whether ev belongs in the activity feed (vs. live-only).
 func persisted(ev events.Event) bool {
 	switch ev.Type {
-	case events.TypeTaskStarted, events.TypeTaskProgress, events.TypeConnectorDetail:
+	case events.TypeTaskStarted, events.TypeTaskProgress, events.TypeConnectorDetail, events.TypeScheduleChanged, events.TypeNotesChanged:
 		return false
 	case events.TypeConnectorStatus:
 		cs, _ := ev.Data.(events.ConnectorStatus)

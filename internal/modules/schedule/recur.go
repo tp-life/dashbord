@@ -1,0 +1,107 @@
+package schedule
+
+import (
+	"time"
+
+	"dashbord/internal/store"
+)
+
+// maxSteps bounds the expansion of one event so a bad rule can never spin.
+const maxSteps = 20000
+
+// nth returns the start of the n-th candidate occurrence (wall clock preserved across DST) and
+// whether it exists: monthly/yearly rules skip months without that day (e.g. the 31st, Feb 29).
+func nth(e *store.ScheduleEvent, s0 time.Time, n int) (time.Time, bool) {
+	switch e.Repeat {
+	case store.RepeatDaily, store.RepeatWeekdays:
+		t := s0.AddDate(0, 0, n)
+		if e.Repeat == store.RepeatWeekdays && (t.Weekday() == time.Saturday || t.Weekday() == time.Sunday) {
+			return t, false
+		}
+		return t, true
+	case store.RepeatWeekly:
+		return s0.AddDate(0, 0, 7*n), true
+	case store.RepeatMonthly, store.RepeatYearly:
+		y, m := s0.Year(), int(s0.Month())
+		if e.Repeat == store.RepeatMonthly {
+			m += n
+		} else {
+			y += n
+		}
+		t := time.Date(y, time.Month(m), s0.Day(), s0.Hour(), s0.Minute(), s0.Second(), 0, s0.Location())
+		return t, t.Day() == s0.Day()
+	default:
+		return s0, n == 0
+	}
+}
+
+// firstStep is a step index at or before the first occurrence that can start at or after from,
+// so daily/weekly rules do not walk years of history.
+func firstStep(e *store.ScheduleEvent, s0, from time.Time) int {
+	if !from.After(s0) {
+		return 0
+	}
+	days := int(from.Sub(s0).Hours()/24) - 2 // DST slack
+	switch e.Repeat {
+	case store.RepeatDaily, store.RepeatWeekdays:
+		return max(days, 0)
+	case store.RepeatWeekly:
+		return max(days/7, 0)
+	case store.RepeatMonthly:
+		return max(days/31-1, 0)
+	case store.RepeatYearly:
+		return max(days/366-1, 0)
+	}
+	return 0
+}
+
+// Starts returns the starts of e's occurrences with from <= start < to, in loc.
+func Starts(e *store.ScheduleEvent, from, to time.Time, loc *time.Location) []time.Time {
+	s0 := e.StartAt.In(loc)
+	var out []time.Time
+	for n, steps := firstStep(e, s0, from), 0; steps < maxSteps; n, steps = n+1, steps+1 {
+		t, ok := nth(e, s0, n)
+		if !t.Before(to) || (e.RepeatUntil != nil && t.After(*e.RepeatUntil)) {
+			break
+		}
+		if ok && !t.Before(from) {
+			out = append(out, t)
+		}
+		if e.Repeat == store.RepeatNone || e.Repeat == "" {
+			break
+		}
+	}
+	return out
+}
+
+// Overlapping returns the starts of occurrences that overlap [from, to). Zero-length events
+// count when they start inside the window.
+func Overlapping(e *store.ScheduleEvent, from, to time.Time, loc *time.Location) []time.Time {
+	dur := e.EndAt.Sub(e.StartAt)
+	var out []time.Time
+	for _, s := range Starts(e, from.Add(-dur), to, loc) {
+		end := s.Add(dur)
+		if end.After(from) || (dur == 0 && !s.Before(from)) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// DueReminder returns the latest occurrence whose reminder time falls in (since, now] and that
+// has not been reminded yet.
+func DueReminder(e *store.ScheduleEvent, since, now time.Time, loc *time.Location) (time.Time, bool) {
+	if e.RemindMinutes < 0 {
+		return time.Time{}, false
+	}
+	lead := time.Duration(e.RemindMinutes) * time.Minute
+	starts := Starts(e, since.Add(lead).Add(time.Nanosecond), now.Add(lead).Add(time.Nanosecond), loc)
+	for i := len(starts) - 1; i >= 0; i-- {
+		s := starts[i]
+		if e.RemindedAt == nil || s.After(*e.RemindedAt) {
+			return s, true
+		}
+		break
+	}
+	return time.Time{}, false
+}

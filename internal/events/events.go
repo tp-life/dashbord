@@ -30,6 +30,13 @@ const (
 	TypeTaskFinished = "task.finished"
 	// TypeServiceState is published when a managed local service changes state; see ServiceState.
 	TypeServiceState = "local.service.state"
+
+	// Schedule & notebook. *.changed are live-only (other tabs and the workbench refresh);
+	// reminders and publish results go to the activity feed.
+	TypeScheduleReminder = "schedule.reminder"
+	TypeScheduleChanged  = "schedule.changed"
+	TypeNotesChanged     = "notes.changed"
+	TypeNotePublished    = "notes.published"
 )
 
 // Severities of an event as shown in the activity feed.

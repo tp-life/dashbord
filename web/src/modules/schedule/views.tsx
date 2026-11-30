@@ -1,0 +1,356 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Bell, CalendarDays, FileText, MapPin, Repeat2 } from 'lucide-react'
+import { EmptyState } from '../../ui/kit'
+import { openNote } from '../notes/api'
+import { REPEAT_LABEL, type Occurrence } from './api'
+import { addDays, fmtDay, fmtTime, sameDay, startOfDay, startOfMonth, startOfWeek, WEEKDAY } from './dates'
+
+export interface ViewProps {
+  anchor: Date
+  items: Occurrence[]
+  onOpen: (o: Occurrence) => void
+  onCreateAt: (start: Date, allDay: boolean) => void
+}
+
+const occStart = (o: Occurrence) => new Date(o.start)
+const occEnd = (o: Occurrence) => new Date(o.end)
+
+/** Occurrences touching the local day d. */
+function onDay(items: Occurrence[], d: Date): Occurrence[] {
+  const s = startOfDay(d).getTime()
+  const e = addDays(startOfDay(d), 1).getTime()
+  return items.filter((o) => {
+    const a = occStart(o).getTime()
+    const b = occEnd(o).getTime()
+    return a < e && (b > s || (b === a && a >= s))
+  })
+}
+
+function EventChip({ o, onOpen, compact }: { o: Occurrence; onOpen: () => void; compact?: boolean }) {
+  const past = occEnd(o) < new Date()
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation()
+        onOpen()
+      }}
+      title={`${o.title}${o.all_day ? '' : ' · ' + fmtTime(occStart(o))}${o.location ? ' · ' + o.location : ''}`}
+      className={`flex w-full min-w-0 items-center gap-1.5 rounded-sm px-1.5 text-left text-[12px] leading-5 ${
+        o.all_day ? 'bg-primary-soft text-primary-ink hover:bg-primary-soft/70' : 'text-body hover:bg-surface-strong'
+      } ${past ? 'opacity-55' : ''}`}
+    >
+      {!o.all_day && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />}
+      {!o.all_day && !compact && <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted">{fmtTime(occStart(o))}</span>}
+      <span className="truncate">{o.title}</span>
+    </button>
+  )
+}
+
+// ---------------------------------------------------------------- month
+
+export function MonthView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
+  const first = startOfWeek(startOfMonth(anchor))
+  const days = Array.from({ length: 42 }, (_, i) => addDays(first, i))
+  const today = new Date()
+  return (
+    <div className="ui-card overflow-hidden">
+      <div className="grid grid-cols-7 border-b border-hairline bg-surface text-center text-[12px] text-muted">
+        {[1, 2, 3, 4, 5, 6, 0].map((d) => (
+          <div key={d} className="py-2">
+            周{WEEKDAY[d]}
+          </div>
+        ))}
+      </div>
+      <div className="grid grid-cols-7">
+        {days.map((d, i) => {
+          const list = onDay(items, d)
+          const inMonth = d.getMonth() === anchor.getMonth()
+          const isToday = sameDay(d, today)
+          return (
+            <div
+              key={i}
+              role="button"
+              tabIndex={-1}
+              onClick={() => onCreateAt(d, true)}
+              className={`group min-h-[112px] cursor-pointer border-hairline-soft p-1 ${i % 7 ? 'border-l' : ''} ${i >= 7 ? 'border-t' : ''} ${inMonth ? '' : 'bg-surface/60'} hover:bg-surface`}
+            >
+              <div className="mb-0.5 flex items-center justify-between px-1">
+                <span
+                  className={`inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1 font-mono text-[12px] tabular-nums ${
+                    isToday ? 'bg-primary font-semibold text-on-primary' : inMonth ? 'text-ink' : 'text-muted-soft'
+                  }`}
+                >
+                  {d.getDate()}
+                </span>
+                <span className="text-[11px] text-muted-soft opacity-0 group-hover:opacity-100">＋</span>
+              </div>
+              <div className="space-y-px">
+                {list.slice(0, 3).map((o) => (
+                  <EventChip key={o.id + o.start} o={o} onOpen={() => onOpen(o)} />
+                ))}
+                {list.length > 3 && <div className="px-1.5 text-[11px] text-muted">还有 {list.length - 3} 项</div>}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- week
+
+const HOUR_PX = 44
+
+interface Placed {
+  o: Occurrence
+  top: number
+  height: number
+  col: number
+  cols: number
+}
+
+/** Lays out the timed occurrences of one day in side-by-side columns where they overlap. */
+function layoutDay(list: Occurrence[], day: Date): Placed[] {
+  const s = startOfDay(day).getTime()
+  const e = addDays(startOfDay(day), 1).getTime()
+  const rows = list
+    .map((o) => {
+      const a = Math.max(occStart(o).getTime(), s)
+      const b = Math.min(Math.max(occEnd(o).getTime(), occStart(o).getTime() + 20 * 60000), e)
+      return { o, a, b }
+    })
+    .sort((x, y) => x.a - y.a || y.b - x.b)
+  const out: Placed[] = []
+  let cluster: { a: number; b: number; col: number; o: Occurrence }[] = []
+  let clusterEnd = 0
+  const flush = () => {
+    const cols = Math.max(1, ...cluster.map((c) => c.col + 1))
+    for (const c of cluster) {
+      out.push({ o: c.o, top: ((c.a - s) / 3600000) * HOUR_PX, height: Math.max(((c.b - c.a) / 3600000) * HOUR_PX, 18), col: c.col, cols })
+    }
+    cluster = []
+  }
+  for (const r of rows) {
+    if (cluster.length && r.a >= clusterEnd) flush()
+    const used = new Set(cluster.filter((c) => c.b > r.a).map((c) => c.col))
+    let col = 0
+    while (used.has(col)) col++
+    cluster.push({ ...r, col })
+    clusterEnd = Math.max(clusterEnd, r.b)
+  }
+  if (cluster.length) flush()
+  return out
+}
+
+export function WeekView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
+  const first = startOfWeek(anchor)
+  const days = Array.from({ length: 7 }, (_, i) => addDays(first, i))
+  const scroller = useRef<HTMLDivElement | null>(null)
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 60000)
+    return () => clearInterval(t)
+  }, [])
+  useLayoutEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = 7.5 * HOUR_PX
+  }, [])
+  const allDay = useMemo(() => days.map((d) => onDay(items, d).filter((o) => o.all_day)), [items, first.getTime()])
+  const timed = useMemo(() => days.map((d) => layoutDay(onDay(items, d).filter((o) => !o.all_day), d)), [items, first.getTime()])
+  const hasAllDay = allDay.some((l) => l.length > 0)
+
+  return (
+    <div className="ui-card overflow-hidden">
+      <div className="grid grid-cols-[52px_repeat(7,minmax(0,1fr))] border-b border-hairline bg-surface">
+        <div />
+        {days.map((d, i) => {
+          const isToday = sameDay(d, now)
+          return (
+            <div key={i} className="border-l border-hairline-soft px-2 py-2 text-center">
+              <div className="text-[11px] text-muted">周{WEEKDAY[d.getDay()]}</div>
+              <div className={`mx-auto mt-0.5 inline-flex h-7 min-w-7 items-center justify-center rounded-full px-1 font-mono text-[14px] tabular-nums ${isToday ? 'bg-primary font-semibold text-on-primary' : 'text-ink'}`}>{d.getDate()}</div>
+            </div>
+          )
+        })}
+      </div>
+      {hasAllDay && (
+        <div className="grid grid-cols-[52px_repeat(7,minmax(0,1fr))] border-b border-hairline">
+          <div className="px-1.5 py-1.5 text-right text-[11px] text-muted">全天</div>
+          {allDay.map((list, i) => (
+            <div key={i} className="space-y-px border-l border-hairline-soft p-1" onClick={() => onCreateAt(days[i], true)}>
+              {list.map((o) => (
+                <EventChip key={o.id + o.start} o={o} onOpen={() => onOpen(o)} compact />
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+      <div ref={scroller} className="max-h-[calc(100vh-260px)] min-h-[420px] overflow-y-auto">
+        <div className="relative grid grid-cols-[52px_repeat(7,minmax(0,1fr))]" style={{ height: 24 * HOUR_PX }}>
+          <div className="relative">
+            {Array.from({ length: 24 }, (_, h) => (
+              <div key={h} className="absolute right-1.5 -translate-y-1/2 font-mono text-[11px] tabular-nums text-muted-soft" style={{ top: h * HOUR_PX }}>
+                {h ? `${String(h).padStart(2, '0')}:00` : ''}
+              </div>
+            ))}
+          </div>
+          {days.map((d, i) => (
+            <div
+              key={i}
+              className="relative border-l border-hairline-soft"
+              onClick={(e) => {
+                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+                const mins = Math.floor(((e.clientY - rect.top) / HOUR_PX) * 2) * 30
+                const at = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, mins)
+                onCreateAt(at, false)
+              }}
+            >
+              {Array.from({ length: 24 }, (_, h) => (
+                <div key={h} className="absolute inset-x-0 border-t border-hairline-soft" style={{ top: h * HOUR_PX }} />
+              ))}
+              {sameDay(d, now) && (
+                <div className="pointer-events-none absolute inset-x-0 z-20 border-t-2 border-primary" style={{ top: ((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR_PX }}>
+                  <span className="absolute -left-1 -top-[5px] h-2 w-2 rounded-full bg-primary" />
+                </div>
+              )}
+              {timed[i].map((p) => {
+                const past = occEnd(p.o) < now
+                return (
+                  <button
+                    key={p.o.id + p.o.start}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onOpen(p.o)
+                    }}
+                    className={`absolute z-10 overflow-hidden rounded-[5px] border-l-[3px] border-primary bg-primary-soft px-1.5 py-0.5 text-left text-[12px] leading-[1.35] text-primary-ink shadow-xs hover:brightness-[0.97] ${past ? 'opacity-60' : ''}`}
+                    style={{ top: p.top + 1, height: p.height - 2, left: `calc(${(p.col / p.cols) * 100}% + 2px)`, width: `calc(${100 / p.cols}% - 4px)` }}
+                    title={`${p.o.title} · ${fmtTime(occStart(p.o))}–${fmtTime(occEnd(p.o))}`}
+                  >
+                    <div className="truncate font-medium">{p.o.title}</div>
+                    {p.height > 34 && (
+                      <div className="truncate font-mono text-[11px] tabular-nums opacity-80">
+                        {fmtTime(occStart(p.o))}–{fmtTime(occEnd(p.o))}
+                      </div>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- agenda
+
+export function OccurrenceRow({ o, onOpen, showDay }: { o: Occurrence; onOpen: () => void; showDay?: boolean }) {
+  const s = occStart(o)
+  const e = occEnd(o)
+  const now = new Date()
+  const running = s <= now && e > now
+  const past = e <= now
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={(ev) => ev.key === 'Enter' && onOpen()}
+      className={`group flex w-full cursor-pointer items-start gap-3 rounded-md px-3 py-2 text-left hover:bg-surface ${past ? 'opacity-60' : ''}`}
+    >
+      <div className="w-[88px] shrink-0 pt-px font-mono text-[12px] tabular-nums text-muted">
+        {showDay && <div className="font-sans text-[11px] text-muted-soft">{fmtDay(s)}</div>}
+        {o.all_day ? <span className="font-sans">全天</span> : `${fmtTime(s)}–${fmtTime(e)}`}
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${running ? 'ui-live-dot bg-tone-info' : 'bg-primary'}`} />
+          <span className="truncate text-[13px] font-medium text-ink">{o.title}</span>
+          {running && <span className="shrink-0 rounded-sm bg-tone-info-soft px-1.5 text-[11px] text-tone-info">进行中</span>}
+        </div>
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 pl-3.5 text-[12px] text-muted">
+          {o.repeat !== 'none' && (
+            <span className="inline-flex items-center gap-1">
+              <Repeat2 className="h-3 w-3" />
+              {REPEAT_LABEL[o.repeat]}
+            </span>
+          )}
+          {o.remind_minutes >= 0 && (
+            <span className="inline-flex items-center gap-1">
+              <Bell className="h-3 w-3" />
+              {o.remind_minutes === 0 ? '到点' : o.remind_minutes % 1440 === 0 ? `${o.remind_minutes / 1440} 天前` : o.remind_minutes % 60 === 0 ? `${o.remind_minutes / 60} 小时前` : `${o.remind_minutes} 分钟前`}
+            </span>
+          )}
+          {o.location && (
+            <span className="inline-flex min-w-0 items-center gap-1">
+              <MapPin className="h-3 w-3 shrink-0" />
+              <span className="truncate">{o.location}</span>
+            </span>
+          )}
+        </div>
+      </div>
+      {o.note_id && (
+        <button
+          type="button"
+          onClick={(ev) => {
+            ev.stopPropagation()
+            openNote(o.note_id)
+          }}
+          className="ui-btn h-7 shrink-0 px-2 text-[12px]"
+          title="打开关联笔记"
+        >
+          <FileText className="h-3.5 w-3.5" /> 笔记
+        </button>
+      )}
+    </div>
+  )
+}
+
+export function AgendaView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
+  const groups = useMemo(() => {
+    const map = new Map<string, { day: Date; list: Occurrence[] }>()
+    const from = startOfDay(anchor)
+    for (const o of items) {
+      const d = startOfDay(new Date(Math.max(occStart(o).getTime(), from.getTime())))
+      const k = d.toDateString()
+      if (!map.has(k)) map.set(k, { day: d, list: [] })
+      map.get(k)!.list.push(o)
+    }
+    return [...map.values()].sort((a, b) => a.day.getTime() - b.day.getTime())
+  }, [items, anchor])
+  if (groups.length === 0) {
+    return (
+      <EmptyState
+        icon={CalendarDays}
+        title="接下来 30 天没有日程"
+        description="在上方输入「明天 15:00 周会」即可快速添加，或者切换到月视图点选日期。"
+        action={
+          <button type="button" className="ui-btn ui-btn-primary" onClick={() => onCreateAt(new Date(), false)}>
+            新建日程
+          </button>
+        }
+      />
+    )
+  }
+  return (
+    <div className="space-y-4">
+      {groups.map((g) => (
+        <section key={g.day.toDateString()} className="ui-card overflow-hidden">
+          <div className="flex items-baseline gap-2 border-b border-hairline-soft px-4 py-2.5">
+            <h3 className="text-[13px]">{fmtDay(g.day)}</h3>
+            {fmtDay(g.day).length <= 2 && <span className="text-[12px] text-muted">{`${g.day.getMonth() + 1}月${g.day.getDate()}日 周${WEEKDAY[g.day.getDay()]}`}</span>}
+            <span className="ml-auto font-mono text-[12px] text-muted-soft">{g.list.length}</span>
+          </div>
+          <div className="p-1">
+            {g.list.map((o) => (
+              <OccurrenceRow key={o.id + o.start} o={o} onOpen={() => onOpen(o)} />
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  )
+}

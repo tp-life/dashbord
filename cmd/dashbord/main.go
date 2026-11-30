@@ -27,6 +27,8 @@ import (
 	"dashbord/internal/integrations/tailscale"
 	"dashbord/internal/modules/deploy"
 	"dashbord/internal/modules/localsvc"
+	"dashbord/internal/modules/notes"
+	"dashbord/internal/modules/schedule"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 	"dashbord/internal/workspace"
@@ -80,7 +82,13 @@ func main() {
 	deployMod.SetEvents(bus)
 	deployMod.TailnetKey = tailscaleInteg.CreatePreauthKey
 
-	work := workspace.New(st, connectors, deployMod, localMod)
+	scheduleMod := schedule.New(st)
+	scheduleMod.Events = bus
+	scheduleMod.Start()
+	notesMod := notes.New(st, filepath.Join(cfg.DataDir, "notes-assets"))
+	notesMod.Events = bus
+
+	work := workspace.New(st, connectors, deployMod, localMod, scheduleMod, notesMod)
 	hub := activity.New(st, bus)
 	hub.OnChange = work.Invalidate
 	hub.Start()
@@ -88,6 +96,8 @@ func main() {
 	srv := core.New(st,
 		deployMod,
 		localMod,
+		scheduleMod,
+		notesMod,
 		connectors,
 		work,
 		hub,

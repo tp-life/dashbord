@@ -739,3 +739,142 @@
 .ui-badge-pop {
   animation: ui-badge-pop var(--duration-base) var(--ease-out) both;
 }
+
+/*
+ * Note typography — shared by the block editor (.ProseMirror) and the Markdown preview so a page
+ * looks the same in every mode. Themes set the variables on .note-sheet[data-theme].
+ */
+.note-sheet {
+  --np-font: var(--font-sans);
+  --np-fg: #0f1115;
+  --np-muted: #69707a;
+  --np-bg: #ffffff;
+  --np-soft: #f7f8fa;
+  --np-line: #e3e6ea;
+  --np-link: #1f5fd6;
+  --np-icode: #b4262f;
+  --np-icode-bg: #f0f2f5;
+  background: var(--np-bg);
+  color: var(--np-fg);
+  border-color: var(--np-line);
+}
+.note-sheet[data-theme="github"] { --np-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, "PingFang SC", sans-serif; --np-fg: #1f2328; --np-muted: #59636e; --np-soft: #f6f8fa; --np-line: #d1d9e0; --np-link: #0969da; --np-icode: #1f2328; --np-icode-bg: rgb(129 139 152 / 0.15); }
+.note-sheet[data-theme="notion"] { --np-font: ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; --np-fg: #37352f; --np-muted: #787774; --np-soft: #f7f6f3; --np-line: #e9e9e7; --np-link: #37352f; --np-icode: #eb5757; --np-icode-bg: rgb(135 131 120 / 0.15); }
+.note-sheet[data-theme="serif"] { --np-font: "Noto Serif SC", "Source Han Serif SC", "Songti SC", STSong, Georgia, serif; --np-fg: #222222; --np-muted: #6b6b6b; --np-soft: #f5f5f2; --np-line: #e2e2dc; --np-link: #8a3b12; --np-icode: #8a3b12; --np-icode-bg: #f3efe7; }
+.note-sheet[data-theme="paper"] { --np-fg: #3a3226; --np-muted: #857a68; --np-bg: #fbf7ef; --np-soft: #f3ecdd; --np-line: #e5dcc8; --np-link: #9a5b13; --np-icode: #9a4313; --np-icode-bg: #efe6d3; }
+.note-sheet[data-theme="dark"] { --np-fg: #dcdde0; --np-muted: #8b8f97; --np-bg: #1e1f22; --np-soft: #2b2d31; --np-line: #3a3d43; --np-link: #6ea8fe; --np-icode: #ff9b8f; --np-icode-bg: #2f3136; color-scheme: dark; }
+.note-sheet[data-theme="notion"] .note-prose a { text-decoration-color: rgb(55 53 47 / 0.4); }
+.note-sheet .note-title { color: var(--np-fg); font-family: var(--np-font); }
+.note-sheet .note-title::placeholder { color: var(--np-muted); opacity: 0.6; }
+.note-sheet .note-source { background: var(--np-bg); color: var(--np-fg); border-color: var(--np-line); }
+.note-sheet .note-preview-card { background: var(--np-bg); border: 1px solid var(--np-line); border-radius: 8px; }
+
+.note-prose {
+  color: var(--np-fg, var(--color-ink));
+  font-family: var(--np-font, var(--font-sans));
+  font-size: 15px;
+  line-height: 1.75;
+  word-wrap: break-word;
+}
+.note-sheet[data-theme="serif"] .note-prose { font-size: 16px; line-height: 1.85; }
+.note-prose > * + * { margin-top: 0.6em; }
+.note-prose h1, .note-prose h2, .note-prose h3, .note-prose h4 {
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  margin-top: 1.4em;
+}
+.note-prose h1 { font-size: 1.75em; }
+.note-prose h2 { font-size: 1.4em; }
+.note-sheet[data-theme="github"] .note-prose h1, .note-sheet[data-theme="github"] .note-prose h2 { padding-bottom: 0.3em; border-bottom: 1px solid var(--np-line); }
+.note-prose h3 { font-size: 1.18em; }
+.note-prose h4 { font-size: 1em; }
+.note-prose > :first-child { margin-top: 0; }
+.note-prose a { color: var(--np-link, var(--color-primary)); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); }
+.note-prose strong { font-weight: 600; }
+.note-prose ul { list-style: disc; padding-left: 1.5em; }
+.note-prose ol { list-style: decimal; padding-left: 1.5em; }
+.note-prose li > p { margin: 0; }
+.note-prose li + li { margin-top: 0.2em; }
+.note-prose blockquote { border-left: 3px solid var(--np-line, var(--color-hairline-strong)); padding-left: 1em; color: var(--np-muted, var(--color-body)); }
+.note-prose hr { border: 0; border-top: 1px solid var(--np-line, var(--color-hairline)); margin: 1.6em 0; }
+.note-prose :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background: var(--np-icode-bg, var(--color-surface-sunken));
+  border-radius: 4px;
+  padding: 0.12em 0.35em;
+  color: var(--np-icode, #b4262f);
+}
+/* Code blocks: the highlight.js theme paints code.hljs (background and colours). */
+.note-prose pre {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  overflow: visible;
+}
+.note-prose pre code,
+.note-prose pre code.hljs {
+  display: block;
+  overflow-x: auto;
+  padding: 14px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--np-line, var(--color-hairline));
+  font-size: inherit;
+  white-space: pre;
+}
+.note-prose pre code:not(.hljs) { background: var(--np-soft, var(--color-surface)); color: var(--np-fg, var(--color-ink)); }
+.note-code { margin-top: 0.6em; }
+.note-prose img { max-width: 100%; border-radius: 6px; }
+.note-prose table { border-collapse: collapse; width: 100%; table-layout: fixed; overflow: hidden; }
+.note-prose th, .note-prose td { border: 1px solid var(--np-line, var(--color-hairline)); padding: 6px 10px; vertical-align: top; text-align: left; position: relative; }
+.note-prose th { background: var(--np-soft, var(--color-surface)); font-weight: 600; }
+.note-prose td > p, .note-prose th > p { margin: 0; }
+.note-prose ul[data-type="taskList"], .note-prose ul.contains-task-list { list-style: none; padding-left: 0.2em; }
+.note-prose ul[data-type="taskList"] li { display: flex; align-items: flex-start; gap: 0.5em; }
+.note-prose ul[data-type="taskList"] li > label { flex-shrink: 0; margin-top: 0.32em; user-select: none; }
+.note-prose ul[data-type="taskList"] li > div { flex: 1; min-width: 0; }
+.note-prose ul[data-type="taskList"] li[data-checked="true"] > div { color: var(--np-muted, var(--color-muted)); text-decoration: line-through; }
+.note-prose li.task-list-item,
+.note-prose li:has(> input[type="checkbox"]),
+.note-prose li:has(> p > input[type="checkbox"]:first-child) { list-style: none; margin-left: -1.3em; }
+.note-prose input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--np-link, var(--color-primary)); cursor: pointer; vertical-align: -2px; margin-right: 0.4em; }
+.note-prose ul[data-type="taskList"] input[type="checkbox"] { margin-right: 0; }
+
+/* Block editor specifics */
+.note-editor .ProseMirror { outline: none; min-height: 50vh; padding-bottom: 30vh; }
+.note-editor .ProseMirror p.is-empty::before,
+.note-editor .ProseMirror h1.is-empty::before,
+.note-editor .ProseMirror h2.is-empty::before,
+.note-editor .ProseMirror h3.is-empty::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: var(--np-muted, var(--color-muted-soft));
+  opacity: 0.7;
+}
+.note-editor .ProseMirror .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgb(31 95 214 / 0.08);
+  pointer-events: none;
+}
+.note-editor .ProseMirror .column-resize-handle {
+  position: absolute;
+  right: -2px;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--color-primary);
+  pointer-events: none;
+}
+.note-editor .ProseMirror.resize-cursor { cursor: col-resize; }
+.note-editor .ProseMirror .tableWrapper { overflow-x: auto; }
+.note-editor .ProseMirror img.ProseMirror-selectednode { outline: 2px solid var(--color-primary); }
+.note-editor .ProseMirror-gapcursor:after { border-top-color: var(--color-ink); }
