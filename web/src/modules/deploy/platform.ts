@@ -41,3 +41,22 @@ export function scriptMatchesHost(platforms: string, family: string | undefined)
   const f = family || ''
   return list.some((p) => (f !== '' && p === f) || (p === 'linux' && f !== 'darwin') || (f === '' && p === 'debian'))
 }
+
+export type ScriptGroup = 'linux' | 'darwin' | 'any'
+
+/** Sections of the init-script library, in display order. */
+export const SCRIPT_GROUPS: { id: ScriptGroup; label: string; hint: string }[] = [
+  { id: 'linux', label: 'Linux', hint: 'Debian / Ubuntu、RHEL 系等' },
+  { id: 'darwin', label: 'macOS', hint: '通过 Homebrew 与 launchd' },
+  { id: 'any', label: '通用', hint: '不限系统，或同时适用 Linux 与 macOS' },
+]
+
+/** Which section a script belongs to, from its platform tags. */
+export function scriptGroup(platforms: string): ScriptGroup {
+  const list = splitPlatforms(platforms)
+  if (list.length === 0) return 'any'
+  const mac = list.includes('darwin')
+  const linux = list.some((p) => p !== 'darwin')
+  if (mac && linux) return 'any'
+  return mac ? 'darwin' : 'linux'
+}

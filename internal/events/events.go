@@ -96,6 +96,7 @@ type HeadscaleInstalled struct {
 	Domain         string `json:"domain"`
 	ServerURL      string `json:"server_url"`
 	MagicDNSSuffix string `json:"magic_dns_suffix,omitempty"`
+	User           string `json:"user,omitempty"` // initial user created by the install, if any
 }
 
 // NodeDeployed is published after a self-hosted proxy node was installed on a host.

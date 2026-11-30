@@ -106,7 +106,7 @@ func (s *Server) handleInstallHeadscale(w http.ResponseWriter, r *http.Request) 
 			return fmt.Errorf("安装 Headscale 失败: %w", err)
 		}
 		_, _ = monitor.ProbeHost(ctx, s.Store, h.ID)
-		ev := events.HeadscaleInstalled{HostID: h.ID, HostName: h.Name, Domain: opts.Domain, ServerURL: opts.ServerURL()}
+		ev := events.HeadscaleInstalled{HostID: h.ID, HostName: h.Name, Domain: opts.Domain, ServerURL: opts.ServerURL(), User: opts.InitialUser}
 		if opts.MagicDNS {
 			ev.MagicDNSSuffix = opts.BaseDomain
 		}

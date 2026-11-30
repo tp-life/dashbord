@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import {
   Archive,
   Box,
@@ -33,6 +33,10 @@ interface Props {
   onOpenEnv: (p: Project) => void
   onRequestConfirm: (state: ConfirmState) => void
   onNotify: (msg: string, isError?: boolean) => void
+  /** Service to scroll to, expand and highlight (from a jump on another page); seq re-triggers. */
+  focusId?: string
+  focusSeq?: number
+  onOpenDeployment: (d: Deployment) => void
 }
 
 const PRESETS: Record<string, Partial<Project>> = {
@@ -91,7 +95,13 @@ const emptyProject = (): Partial<Project> => ({
   default_docker_config: defaultDockerConfig(),
 })
 
-export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRequestConfirm, onNotify }: Props) {
+export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRequestConfirm, onNotify, focusId, focusSeq, onOpenDeployment }: Props) {
+  const [highlight, setHighlight] = useState<string | null>(null)
+  const depsByProject = useMemo(() => {
+    const m = new Map<string, Deployment[]>()
+    for (const d of deployments) m.set(d.project_id, [...(m.get(d.project_id) || []), d])
+    return m
+  }, [deployments])
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Project | null>(null)
   const [form, setForm] = useState<Partial<Project>>(emptyProject())
@@ -136,6 +146,23 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
       onNotify(e.message, true)
     }
   }
+
+  // Jumped here from 部署实例矩阵: clear filters, open the artifact library and scroll to the service.
+  useEffect(() => {
+    if (!focusId) return
+    setSearch('')
+    setTypeFilter('all')
+    setExpandedId(focusId)
+    loadArtifacts(focusId)
+    setHighlight(focusId)
+    const raf = requestAnimationFrame(() => document.getElementById(`proj-${focusId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
+    const t = setTimeout(() => setHighlight(null), 2500)
+    return () => {
+      cancelAnimationFrame(raf)
+      clearTimeout(t)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusId, focusSeq])
 
   const toggleExpand = (id: string) => {
     if (expandedId === id) {
@@ -410,7 +437,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                   const envCount = p.default_env_vars?.length || 0
                   return (
                     <Fragment key={p.id}>
-                      <tr className={expanded ? 'bg-surface' : ''}>
+                      <tr id={`proj-${p.id}`} className={`transition-colors ${highlight === p.id ? '!bg-tone-info-soft' : expanded ? 'bg-surface' : ''}`}>
                         <td className="!pr-0">
                           <button type="button" aria-label={expanded ? '收起产物库' : '展开产物库'} onClick={() => toggleExpand(p.id)} className="ui-icon-btn h-7 w-7">
                             <ChevronRight className={`h-4 w-4 transition-transform duration-[var(--duration-base)] ${expanded ? 'rotate-90' : ''}`} />
@@ -422,6 +449,23 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                             <Tag mono>{p.slug}</Tag>
                             <ServiceTypeBadge type={p.service_type} />
                           </div>
+                          {(depsByProject.get(p.id) || []).length > 0 && (
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              {(depsByProject.get(p.id) || []).map((d) => (
+                                <button
+                                  key={d.id}
+                                  type="button"
+                                  onClick={() => onOpenDeployment(d)}
+                                  title={`前往部署实例：${d.host_name}${d.instance_name ? ` · ${d.instance_name}` : ''}（${d.remote_dir}）`}
+                                  className="inline-flex items-center gap-1 rounded border border-hairline-soft bg-surface px-1.5 py-0.5 text-[11px] text-body hover:border-hairline hover:text-primary"
+                                >
+                                  <span className={`h-1.5 w-1.5 rounded-full ${d.runtime_status === 'running' ? 'bg-tone-ok' : d.runtime_status === 'stopped' || d.runtime_status === 'failed' ? 'bg-tone-error' : 'bg-muted-soft'}`} />
+                                  {d.host_name}
+                                  {d.instance_name && <span className="font-mono text-muted">{d.instance_name}</span>}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                           {(p.description || p.service_type === 'docker') && (
                             <div className="mt-0.5 truncate text-[12px] text-muted">
                               {p.service_type === 'docker'

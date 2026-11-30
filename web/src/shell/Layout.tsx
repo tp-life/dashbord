@@ -205,7 +205,7 @@ function Rail() {
       </div>
 
       <div className="mt-auto flex flex-col items-center gap-1">
-        <button type="button" onClick={openPanelSettings} data-tip="面板设置：访问口令与后台巡检" aria-label="面板设置" className={utility}>
+        <button type="button" onClick={openPanelSettings} data-tip="面板设置：访问口令、后台巡检与开机启动" aria-label="面板设置" className={utility}>
           <Settings className="h-[18px] w-[18px]" strokeWidth={1.8} />
         </button>
         {authStatus?.password_enabled && (
@@ -560,7 +560,7 @@ export function PanelSettingsFooter({ label, extra }: { label: string; extra?: R
     <button
       type="button"
       onClick={openPanelSettings}
-      title="面板访问口令锁与后台定时巡检设置"
+      title="面板访问口令、后台巡检与开机启动设置"
       className="-mx-1.5 flex w-[calc(100%+0.75rem)] items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left hover:bg-surface-strong hover:text-body"
     >
       <span className="truncate">{label}</span>

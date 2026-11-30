@@ -252,3 +252,54 @@ func TestAttachDiscoverRunningOverview(t *testing.T) {
 		t.Fatalf("query by name: %+v", got)
 	}
 }
+
+func newTestBrew(f *fakeRunner, files map[string]bool) *brewProvider {
+	p := newBrewProvider(f)
+	p.fileExists = func(s string) bool { return files[s] }
+	p.brewBin = func() string { return "/opt/homebrew/bin/brew" }
+	return p
+}
+
+// Formulas whose service declares require_root (tailscale) must be started with sudo.
+func TestBrewRequireRootUsesSudo(t *testing.T) {
+	f := newFakeRunner()
+	f.on("brew services info tailscale --json", `[{"name":"tailscale","status":"none","user":null}]`)
+	f.on("brew info --json=v2 --formula tailscale", `{"formulae":[{"name":"tailscale","service":{"run":["tailscaled"],"require_root":true}}]}`)
+	f.on("/opt/homebrew/bin/brew services start tailscale", "")
+	p := newTestBrew(f, map[string]bool{})
+	if err := p.Control(context.Background(), &store.LocalService{Ref: "tailscale"}, "start"); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.lastCall(); !c.Sudo || key(c) != "/opt/homebrew/bin/brew services start tailscale" {
+		t.Fatalf("last call %+v", c)
+	}
+}
+
+// When brew itself reports the root requirement, the half-registered agent is dropped and the
+// start retried with sudo.
+func TestBrewRootErrorRetriesWithSudo(t *testing.T) {
+	f := newFakeRunner()
+	f.on("brew services info tailscale --json", `[{"name":"tailscale","status":"none","user":null}]`)
+	f.fail("brew info --json=v2 --formula tailscale", errors.New("offline"))
+	f.fail("brew services start tailscale", errors.New("brew: exit status 1: Warning: `tailscale` must be run as root to start at system startup!"))
+	f.on("brew services stop tailscale", "")
+	f.on("/opt/homebrew/bin/brew services start tailscale", "")
+	p := newTestBrew(f, map[string]bool{})
+	if err := p.Control(context.Background(), &store.LocalService{Ref: "tailscale"}, "start"); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.lastCall(); !c.Sudo {
+		t.Fatalf("retry must use sudo: %+v", c)
+	}
+}
+
+func TestBrewRootServiceStatusFromLaunchd(t *testing.T) {
+	f := newFakeRunner()
+	f.on("brew services info tailscale --json", `[{"name":"tailscale","status":"none","user":null}]`)
+	f.on("launchctl print system/homebrew.mxcl.tailscale", "system/homebrew.mxcl.tailscale = {\n\tstate = running\n\tprogram = /opt/homebrew/opt/tailscale/bin/tailscaled\n\tpid = 321\n}\n")
+	p := newTestBrew(f, map[string]bool{systemPlist("tailscale"): true})
+	st, err := p.Status(context.Background(), &store.LocalService{Ref: "tailscale"})
+	if err != nil || st.State != StateRunning || st.MainPID != 321 {
+		t.Fatalf("status %+v %v", st, err)
+	}
+}

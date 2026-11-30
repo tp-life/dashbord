@@ -16,8 +16,8 @@ import { api, formatTime, wsUrl } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import { useEscape } from '../../../hooks/useEscape'
 import type { Host, InitLogEntry, InitScript, InitTask } from '../../../types'
-import { Card, PageHeader, Pill, Tag } from '../../../ui/kit'
-import { platformsLabel, SCRIPT_PLATFORM_OPTIONS, splitPlatforms } from '../platform'
+import { Card, PageHeader, Pill, Segmented, Tag } from '../../../ui/kit'
+import { platformsLabel, SCRIPT_PLATFORM_OPTIONS, scriptGroup, SCRIPT_GROUPS, splitPlatforms, type ScriptGroup } from '../platform'
 
 interface Props {
   hosts: Host[]
@@ -31,6 +31,7 @@ interface Props {
 export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, onRequestConfirm, onNotify }: Props) {
   const [scripts, setScripts] = useState<InitScript[]>([])
   const [selectedHostIds, setSelectedHostIds] = useState<string[]>([])
+  const [groupFilter, setGroupFilter] = useState<'all' | ScriptGroup>('all')
   const [selectedScriptIds, setSelectedScriptIds] = useState<string[]>([])
   const [starting, setStarting] = useState(false)
 
@@ -255,6 +256,73 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
   const runningCount = tasks.filter((t) => t.status === 'running').length
   const hasFinished = tasks.some((t) => t.status !== 'running')
 
+  const renderScriptCard = (sc: InitScript) => {
+    const checked = selectedScriptIds.includes(sc.id)
+    return (
+      <div
+        key={sc.id}
+        className={`ui-card flex flex-col overflow-hidden transition ${
+          checked ? '!border-primary ring-1 ring-primary/30' : ''
+        }`}
+      >
+        <div className="flex flex-1 items-start justify-between gap-3 border-b border-hairline-soft p-4">
+          <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={() => toggleScript(sc.id)}
+              className="mt-1 shrink-0"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <TerminalSquare className="h-4 w-4 shrink-0 text-muted" />
+                <span className="truncate font-medium text-ink" title={sc.name}>
+                  {sc.name}
+                </span>
+                <Tag>{sc.category === 'builtin' ? '内置模板' : '自定义'}</Tag>
+                <Tag>{platformsLabel(sc.platforms || '')}</Tag>
+              </div>
+              <p className="mt-1.5 line-clamp-2 min-h-[2.5rem] text-[13px] leading-relaxed text-muted" title={sc.description}>
+                {sc.description}
+              </p>
+            </div>
+          </label>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              disabled={starting || selectedHostIds.length === 0}
+              onClick={() => runOnSelectedHosts([sc.id])}
+              className="ui-btn h-8"
+              title="直接在上方所选机器后台执行此脚本"
+            >
+              <Play className="h-3 w-3" /> 执行
+            </button>
+            <button
+              onClick={() => openEdit(sc)}
+              title="编辑脚本"
+              aria-label="编辑脚本"
+              className="ui-icon-btn"
+            >
+              <Edit2 className="h-3.5 w-3.5" />
+            </button>
+            {sc.category === 'custom' && (
+              <button
+                onClick={() => remove(sc)}
+                title="删除脚本"
+                aria-label="删除脚本"
+                className="ui-icon-btn hover:!text-tone-error"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+        <pre className="h-44 shrink-0 overflow-auto bg-surface p-4 font-mono text-[12px] leading-relaxed text-body">
+          {sc.script}
+        </pre>
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -405,72 +473,28 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
         </div>
       )}
 
-      {/* Scripts Grid (uniform card heights & aligned headers) */}
-      <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-2">
-        {scripts.map((sc) => {
-          const checked = selectedScriptIds.includes(sc.id)
+      {/* Scripts grouped by target system */}
+      <div className="space-y-6">
+        <Segmented<'all' | ScriptGroup>
+          value={groupFilter}
+          onChange={setGroupFilter}
+          options={[
+            { value: 'all', label: '全部', count: scripts.length },
+            ...SCRIPT_GROUPS.map((g) => ({ value: g.id, label: g.label, count: scripts.filter((sc) => scriptGroup(sc.platforms || '') === g.id).length })),
+          ]}
+        />
+        {SCRIPT_GROUPS.filter((g) => groupFilter === 'all' || groupFilter === g.id).map((g) => {
+          const list = scripts.filter((sc) => scriptGroup(sc.platforms || '') === g.id)
+          if (list.length === 0) return null
           return (
-            <div
-              key={sc.id}
-              className={`ui-card flex flex-col overflow-hidden transition ${
-                checked ? '!border-primary ring-1 ring-primary/30' : ''
-              }`}
-            >
-              <div className="flex flex-1 items-start justify-between gap-3 border-b border-hairline-soft p-4">
-                <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => toggleScript(sc.id)}
-                    className="mt-1 shrink-0"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <TerminalSquare className="h-4 w-4 shrink-0 text-muted" />
-                      <span className="truncate font-medium text-ink" title={sc.name}>
-                        {sc.name}
-                      </span>
-                      <Tag>{sc.category === 'builtin' ? '内置模板' : '自定义'}</Tag>
-                      <Tag>{platformsLabel(sc.platforms || '')}</Tag>
-                    </div>
-                    <p className="mt-1.5 line-clamp-2 min-h-[2.5rem] text-[13px] leading-relaxed text-muted" title={sc.description}>
-                      {sc.description}
-                    </p>
-                  </div>
-                </label>
-                <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    disabled={starting || selectedHostIds.length === 0}
-                    onClick={() => runOnSelectedHosts([sc.id])}
-                    className="ui-btn h-8"
-                    title="直接在上方所选机器后台执行此脚本"
-                  >
-                    <Play className="h-3 w-3" /> 执行
-                  </button>
-                  <button
-                    onClick={() => openEdit(sc)}
-                    title="编辑脚本"
-                    aria-label="编辑脚本"
-                    className="ui-icon-btn"
-                  >
-                    <Edit2 className="h-3.5 w-3.5" />
-                  </button>
-                  {sc.category === 'custom' && (
-                    <button
-                      onClick={() => remove(sc)}
-                      title="删除脚本"
-                      aria-label="删除脚本"
-                      className="ui-icon-btn hover:!text-tone-error"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
+            <section key={g.id} className="space-y-3">
+              <div className="flex items-baseline gap-2">
+                <h3 className="text-[13px] font-semibold text-ink">{g.label}</h3>
+                <span className="font-mono text-[11px] text-muted">{list.length}</span>
+                <span className="text-[12px] text-muted">{g.hint}</span>
               </div>
-              <pre className="h-44 shrink-0 overflow-auto bg-surface p-4 font-mono text-[12px] leading-relaxed text-body">
-                {sc.script}
-              </pre>
-            </div>
+              <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-2">{list.map(renderScriptCard)}</div>
+            </section>
           )
         })}
       </div>

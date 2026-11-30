@@ -376,7 +376,8 @@ function ConnectorForm({
                 ))}
               </select>
             ) : f.type === 'target' ? (
-              <select className="ui-select" value={values[f.key] || 'local'} onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}>
+              <select className="ui-select" value={values[f.key] || f.default || ''} onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}>
+                {!f.default && <option value="">未设置</option>}
                 <option value="local">本机（运行 Dashbord 的机器）</option>
                 {hosts.map((h) => (
                   <option key={h.id} value={`host:${h.id}`}>

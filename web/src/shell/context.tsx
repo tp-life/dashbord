@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef } from 'react'
 import type { ConfirmState } from '../components/ConfirmModal'
-import type { AuthStatus } from '../types'
+import type { AuthStatus, Host } from '../types'
 
 /** Builtin modules are 'home' | 'deploy' | 'local'; connector modules use their integration ID (e.g. 'proxyd'). */
 export type ModuleId = string
@@ -51,6 +51,8 @@ export interface ShellApi {
   refreshModules: () => void
   /** Open the external tools (connectors) settings dialog, optionally focused on one integration. */
   openConnectors: (id?: string) => void
+  /** Open (or wake) an SSH terminal to a host; sessions survive module/tab switches and minimize to the corner. */
+  openTerminal: (host: Host, opts?: { cwd?: string; label?: string }) => void
 }
 
 export const ShellContext = createContext<ShellApi | null>(null)

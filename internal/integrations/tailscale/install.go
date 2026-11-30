@@ -242,6 +242,14 @@ func (t *Integration) ensureOperator(ctx context.Context, c *cli, logf func(stri
 }
 
 func (t *Integration) installMac(ctx context.Context, haveCLI bool, logf func(string, ...any)) error {
+	// A tailscaled LaunchDaemon already exists (sudo brew services / an earlier install): restart it
+	// rather than registering a second daemon that would fight over the socket.
+	if refs := t.daemonRefs(); len(refs) > 0 {
+		logf("[服务] 重启已有的系统守护 %s", refs[0].Ref)
+		// Load it first in case it was booted out (fails harmlessly when already loaded).
+		_, _ = t.local.Run(ctx, cmdkit.Cmd{Name: "launchctl", Args: []string{"bootstrap", "system", "/Library/LaunchDaemons/" + refs[0].Ref + ".plist"}, Sudo: true})
+		return t.stream(ctx, cmdkit.Cmd{Name: "launchctl", Args: []string{"kickstart", "-k", "system/" + refs[0].Ref}, Sudo: true}, logf)
+	}
 	brew := t.brewPath()
 	if !haveCLI || !t.exists(path.Join(path.Dir(brew), "tailscaled")) {
 		logf("[安装] brew install tailscale")

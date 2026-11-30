@@ -143,3 +143,67 @@ func TestCheck(t *testing.T) {
 		t.Fatalf("check should fail: %+v", st)
 	}
 }
+
+func TestHeadscaleRegisterCommand(t *testing.T) {
+	cases := map[string]string{
+		"https://hs.example.com/register/AbCdEf123456":         "AbCdEf123456",
+		"https://hs.example.com:8443/register/nodekey:abc123/": "nodekey:abc123",
+		"https://login.tailscale.com/a/abcdef123":              "",
+		"https://hs.example.com/register/bad key":              "",
+		"": "",
+	}
+	for in, want := range cases {
+		if got := headscaleRegisterKey(in); got != want {
+			t.Errorf("%q: got %q want %q", in, got, want)
+		}
+	}
+	if got := registerCommand("K123456", "alice"); got != "headscale nodes register --key K123456 --user alice" {
+		t.Fatal(got)
+	}
+	if got := registerCommand("K123456", "a b"); !strings.HasSuffix(got, "--user <用户名>") {
+		t.Fatal(got)
+	}
+}
+
+type hsExec struct {
+	users string
+	calls []string
+	regOK func(user string) bool
+}
+
+func (e *hsExec) Where() string { return "hs" }
+func (e *hsExec) Run(_ context.Context, c cmdkit.Cmd) ([]byte, error) {
+	line := strings.Join(c.Args, " ")
+	e.calls = append(e.calls, line)
+	switch {
+	case strings.HasPrefix(line, "users list"):
+		return []byte(e.users), nil
+	case strings.HasPrefix(line, "users create"):
+		e.users = `[{"id":"7","name":"bob"}]`
+		return nil, nil
+	case strings.HasPrefix(line, "nodes register"):
+		if e.regOK(c.Args[len(c.Args)-1]) {
+			return []byte("Node registered"), nil
+		}
+		return nil, errors.New("invalid user")
+	}
+	return nil, nil
+}
+
+func TestApproveNode(t *testing.T) {
+	ctx := context.Background()
+	// --user takes the numeric ID on this version: falls back after the name fails.
+	e := &hsExec{users: "2025-01-01 WRN something\n" + `[{"id":3,"name":"alice"}]`, regOK: func(u string) bool { return u == "3" }}
+	if _, err := approveNode(ctx, e, "KEY123", "alice", false); err != nil {
+		t.Fatalf("approve: %v %v", err, e.calls)
+	}
+	// Missing user without create → errUserMissing; with create → created then registered.
+	e = &hsExec{users: `[]`, regOK: func(u string) bool { return u == "bob" }}
+	if _, err := approveNode(ctx, e, "KEY123", "bob", false); !errors.Is(err, errUserMissing) {
+		t.Fatalf("want missing, got %v", err)
+	}
+	msg, err := approveNode(ctx, e, "KEY123", "bob", true)
+	if err != nil || !strings.Contains(msg, "创建") {
+		t.Fatalf("create: %q %v %v", msg, err, e.calls)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/user"
 	"regexp"
@@ -68,6 +69,8 @@ func (t *Integration) Spec() connector.Spec {
 				{Value: privOperator, Label: "operator（推荐：一次授权，之后免 sudo）"},
 				{Value: privSudo, Label: "每次通过 sudo 执行"},
 			}},
+			{Key: "headscale_host", Label: "Headscale 所在机器", Type: connector.FieldTarget, Help: "用于在登录页一键批准设备（经 SSH 执行 headscale nodes register）；部署模块安装 Headscale 后自动填写"},
+			{Key: "headscale_user", Label: "Headscale 用户", Placeholder: "例如 default", Type: connector.FieldText, Help: "登录 Headscale 时用于生成 headscale nodes register 命令"},
 			{Key: "login_servers", Label: "常用控制服务器", Type: connector.FieldText, Placeholder: "https://hs.example.com，多个用逗号分隔", Help: "部署模块安装 Headscale 后会自动加入"},
 		},
 		Services: t.daemonRefs(),
@@ -170,10 +173,15 @@ type rawStatus struct {
 	}
 	Self *rawPeer
 	Peer map[string]*rawPeer
+	User map[string]struct {
+		LoginName   string
+		DisplayName string
+	}
 }
 
 type rawPeer struct {
 	ID             string
+	UserID         json.Number
 	HostName       string
 	DNSName        string
 	OS             string
@@ -246,6 +254,14 @@ type Status struct {
 	IsOperator   bool     `json:"is_operator"`
 	CurrentUser  string   `json:"current_user,omitempty"`
 	LoginServers []string `json:"login_servers"`
+	// HeadscaleUser is the saved Headscale user for node registration; RegisterCommand is the
+	// `headscale nodes register` line for a pending Headscale login (derived from AuthURL).
+	// LoginName is the tailnet account this device is logged in as (the Headscale user name there).
+	LoginName       string `json:"login_name,omitempty"`
+	HeadscaleUser   string `json:"headscale_user,omitempty"`
+	HeadscaleHost   string `json:"headscale_host,omitempty"`
+	RegisterKey     string `json:"register_key,omitempty"`
+	RegisterCommand string `json:"register_command,omitempty"`
 }
 
 func (c *cli) status(ctx context.Context) (*rawStatus, error) {
@@ -375,6 +391,21 @@ func (t *Integration) collect(ctx context.Context) (*Status, error) {
 	if out.LoginServers == nil {
 		out.LoginServers = []string{}
 	}
+	if raw.Self != nil && raw.Self.UserID != "" {
+		if u, ok := raw.User[raw.Self.UserID.String()]; ok {
+			out.LoginName = u.LoginName
+		}
+	}
+	out.HeadscaleUser = strings.TrimSpace(cfg.Get(t.Spec(), "headscale_user"))
+	out.HeadscaleHost = strings.TrimSpace(cfg.Settings["headscale_host"])
+	if key := headscaleRegisterKey(raw.AuthURL); key != "" {
+		user := out.HeadscaleUser
+		if user == "" {
+			user = out.LoginName
+		}
+		out.RegisterKey = key
+		out.RegisterCommand = registerCommand(key, user)
+	}
 	if raw.CurrentTailnet != nil {
 		out.Tailnet = raw.CurrentTailnet.Name
 	}
@@ -406,6 +437,32 @@ func (t *Integration) collect(ctx context.Context) (*Status, error) {
 	return out, nil
 }
 
+// ---------- Headscale registration ----------
+
+var registerKeyRe = regexp.MustCompile(`^[A-Za-z0-9:_-]{6,200}$`)
+
+// headscaleRegisterKey extracts the node key from a Headscale interactive-login URL
+// (https://hs.example.com/register/<key>). Tailscale's own login URLs return "".
+func headscaleRegisterKey(authURL string) string {
+	u, err := url.Parse(strings.TrimSpace(authURL))
+	if err != nil || u.Host == "" || strings.HasSuffix(strings.ToLower(u.Hostname()), "tailscale.com") {
+		return ""
+	}
+	key, ok := strings.CutPrefix(strings.TrimRight(u.Path, "/"), "/register/")
+	if !ok || !registerKeyRe.MatchString(key) {
+		return ""
+	}
+	return key
+}
+
+// registerCommand is what an admin runs on the Headscale server to approve the pending login.
+func registerCommand(key, user string) string {
+	if user == "" || !headscaleUserRe.MatchString(user) {
+		user = "<用户名>"
+	}
+	return "headscale nodes register --key " + key + " --user " + user
+}
+
 // ---------- argument validation ----------
 
 var (
@@ -413,6 +470,8 @@ var (
 	peerRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$`)
 	authKeyRe  = regexp.MustCompile(`^[A-Za-z0-9_:-]{8,256}$`)
 	userRe     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,31}$`)
+	// headscaleUserRe accepts Headscale user names (and e-mail style names from OIDC).
+	headscaleUserRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@+-]{0,62}$`)
 )
 
 func validLoginServer(s string) (string, error) {

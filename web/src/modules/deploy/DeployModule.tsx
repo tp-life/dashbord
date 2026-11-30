@@ -35,7 +35,6 @@ import { OverviewPage } from './pages/OverviewPage'
 import { ProjectsPage } from './pages/ProjectsPage'
 
 // Code-split heavy optional chunks (xterm terminal, Caddy editor, Cloudflare page)
-const TerminalModal = lazy(() => import('./components/TerminalModal'))
 const CaddyModal = lazy(() => import('./components/CaddyModal').then((m) => ({ default: m.CaddyModal })))
 const CloudflarePage = lazy(() => import('./pages/CloudflarePage').then((m) => ({ default: m.CloudflarePage })))
 
@@ -45,7 +44,7 @@ const VALID_TABS: readonly DeployTab[] = ['overview', 'hosts', 'projects', 'depl
 /** "Remote deploy" module: everything dashbord did before modules existed. */
 export function DeployModule({ active }: { active: boolean }) {
   const shell = useShell()
-  const { notify, confirm, setModule, refreshAuth } = shell
+  const { notify, confirm, setModule, refreshAuth, openTerminal } = shell
 
   const [tab, setTabState] = useState<DeployTab>(() => initialTab('deploy', VALID_TABS, 'overview'))
   const setTab = useCallback(
@@ -86,7 +85,8 @@ export function DeployModule({ active }: { active: boolean }) {
 
   // Modules / drawers
   const [quickDeployOpen, setQuickDeployOpen] = useState(false)
-  const [terminalHost, setTerminalHost] = useState<Host | null>(null)
+  // Cross-page jump target: the page scrolls to / highlights the item (seq re-triggers the same id).
+  const [focus, setFocus] = useState<{ tab: DeployTab; id: string; seq: number } | null>(null)
   const [initHost, setInitHost] = useState<Host | null>(null)
   const [headscaleHost, setHeadscaleHost] = useState<Host | null>(null)
   const [proxyNodeHost, setProxyNodeHost] = useState<Host | null>(null)
@@ -233,6 +233,26 @@ export function DeployModule({ active }: { active: boolean }) {
     notify('全量巡检已完成')
   }, [notify, refreshAll])
 
+  const jumpTo = useCallback(
+    (t: DeployTab, id: string) => {
+      setTab(t)
+      setFocus((f) => ({ tab: t, id, seq: (f?.seq || 0) + 1 }))
+    },
+    [setTab],
+  )
+  // SSH into a deployment's host, starting in its remote directory.
+  const openDeployTerminal = useCallback(
+    (d: Deployment) => {
+      const h = overview?.hosts?.find((x) => x.id === d.host_id)
+      if (!h) {
+        notify('未找到该实例所在的机器', true)
+        return
+      }
+      openTerminal(h, { cwd: d.remote_dir || undefined, label: `${d.project_name || ''}${d.instance_name ? ` · ${d.instance_name}` : ''}` })
+    },
+    [notify, openTerminal, overview?.hosts],
+  )
+
   // ---------- ⌘K commands ----------
   const hosts = overview?.hosts
   const deployments = overview?.deployments
@@ -260,12 +280,13 @@ export function DeployModule({ active }: { active: boolean }) {
         title: `打开终端 · ${h.name}`,
         sub: `${h.username}@${h.host}:${h.port}${h.jump_host_name ? ` (跳板: ${h.jump_host_name})` : ''}`,
         icon: Terminal,
-        run: () => setTerminalHost(h),
+        run: () => openTerminal(h),
       })
     }
     for (const d of deployments || []) {
       const instLabel = `${d.project_name} @ ${d.host_name}${d.instance_name ? ` (${d.instance_name})` : ''}`
       all.push(
+        { id: `dep-ssh-${d.id}`, module: 'deploy', category: 'Web SSH 终端', title: `SSH 到实例目录 · ${instLabel}`, sub: d.remote_dir, icon: Terminal, run: () => openDeployTerminal(d) },
         { id: `dep-run-${d.id}`, module: 'deploy', category: '实例发版', title: `一键发版 · ${instLabel}`, sub: `${d.process_mode} · ${d.remote_dir}`, icon: Zap, run: () => openDeploy(d, true) },
         { id: `dep-log-${d.id}`, module: 'deploy', category: '实例日志', title: `查看实时日志 · ${instLabel}`, sub: d.service_name, icon: ScrollText, run: () => setLogTarget(d) },
         { id: `dep-env-${d.id}`, module: 'deploy', category: '环境变量', title: `编辑环境变量 · ${instLabel}`, sub: '支持一键保存并同步重启', icon: KeyRound, run: () => setEnvTarget({ kind: 'deployment', deployment: d, project: projMap.get(d.project_id) }) },
@@ -273,7 +294,7 @@ export function DeployModule({ active }: { active: boolean }) {
       )
     }
     return all
-  }, [deployments, hosts, inspectAll, openDeploy, projects, setModule, setTab])
+  }, [deployments, hosts, inspectAll, openDeploy, openDeployTerminal, openTerminal, projects, setModule, setTab])
   useRegisterCommands('deploy', commands)
 
   if (!active) {
@@ -328,7 +349,7 @@ export function DeployModule({ active }: { active: boolean }) {
             data={overview}
             onRefresh={refreshAll}
             onOpenQuickDeploy={() => setQuickDeployOpen(true)}
-            onOpenTerminal={setTerminalHost}
+            onOpenTerminal={(h) => openTerminal(h)}
             onOpenInit={setInitHost}
             onOpenDeploy={openDeploy}
             onOpenLogs={setLogTarget}
@@ -341,7 +362,7 @@ export function DeployModule({ active }: { active: boolean }) {
             hosts={overview?.hosts || []}
             deployments={overview?.deployments || []}
             onRefresh={refreshAll}
-            onOpenTerminal={setTerminalHost}
+            onOpenTerminal={(h) => openTerminal(h)}
             onOpenInit={setInitHost}
             onOpenHeadscale={setHeadscaleHost}
             onOpenProxyNode={setProxyNodeHost}
@@ -353,6 +374,9 @@ export function DeployModule({ active }: { active: boolean }) {
           <ProjectsPage
             projects={projects}
             deployments={overview?.deployments || []}
+            focusId={focus?.tab === 'projects' ? focus.id : undefined}
+            focusSeq={focus?.seq}
+            onOpenDeployment={(d) => jumpTo('deployments', d.id)}
             onRefresh={refreshAll}
             onOpenEnv={(p) => setEnvTarget({ kind: 'project', project: p })}
             onRequestConfirm={confirm}
@@ -367,6 +391,10 @@ export function DeployModule({ active }: { active: boolean }) {
             onRefresh={refreshAll}
             onOpenDeploy={openDeploy}
             onOpenBatchDeploy={(project, instances) => setBatchDeployTarget({ project, instances })}
+            focusId={focus?.tab === 'deployments' ? focus.id : undefined}
+            focusSeq={focus?.seq}
+            onOpenProject={(projectId) => jumpTo('projects', projectId)}
+            onOpenTerminal={openDeployTerminal}
             onOpenEnv={(dep, project) => setEnvTarget({ kind: 'deployment', deployment: dep, project })}
             onOpenLogs={setLogTarget}
             onOpenCaddy={setCaddyTarget}
@@ -413,11 +441,6 @@ export function DeployModule({ active }: { active: boolean }) {
         onNotify={notify}
       />
 
-      {terminalHost && (
-        <Suspense fallback={null}>
-          <TerminalModal host={terminalHost} onClose={() => setTerminalHost(null)} />
-        </Suspense>
-      )}
 
       <HostInitModal host={initHost} tasks={initTasks} onTasksChange={refreshInitTasks} onClose={() => setInitHost(null)} onDone={refreshAll} />
       <HeadscaleModal

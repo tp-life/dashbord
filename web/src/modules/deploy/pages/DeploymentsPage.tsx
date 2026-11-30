@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Container,
   CopyPlus,
@@ -19,6 +19,7 @@ import {
   ScrollText,
   Search,
   Square,
+  SquareTerminal,
   Trash2,
   X,
   Zap,
@@ -44,6 +45,11 @@ interface Props {
   onOpenCaddy: (d: Deployment) => void
   onRequestConfirm: (state: ConfirmState) => void
   onNotify: (msg: string, isError?: boolean) => void
+  /** Instance to scroll to and highlight (from a jump on another page); seq re-triggers. */
+  focusId?: string
+  focusSeq?: number
+  onOpenProject: (projectId: string) => void
+  onOpenTerminal: (d: Deployment) => void
 }
 
 export function DeploymentsPage({
@@ -58,7 +64,12 @@ export function DeploymentsPage({
   onOpenCaddy,
   onRequestConfirm,
   onNotify,
+  focusId,
+  focusSeq,
+  onOpenProject,
+  onOpenTerminal,
 }: Props) {
+  const [highlight, setHighlight] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<'grouped' | 'flat'>('grouped')
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'abnormal' | 'unreleased'>('all')
@@ -77,6 +88,26 @@ export function DeploymentsPage({
 
   useEscape(modalOpen && !saving, () => setModalOpen(false))
   useEscape(Boolean(historyDep), () => setHistoryDep(null))
+
+  // Jumped here from 服务与产物库: clear filters so the instance is listed, then scroll to it.
+  useEffect(() => {
+    if (!focusId) return
+    setSearch('')
+    setStatusFilter('all')
+    setHighlight(focusId)
+    const raf = requestAnimationFrame(() => document.getElementById(`dep-${focusId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
+    const t = setTimeout(() => setHighlight(null), 2500)
+    return () => {
+      cancelAnimationFrame(raf)
+      clearTimeout(t)
+    }
+  }, [focusId, focusSeq])
+
+  const projectLink = (projectId: string, children: React.ReactNode, className = 'font-medium text-ink') => (
+    <button type="button" onClick={() => onOpenProject(projectId)} title="在服务与产物库中查看" className={`${className} text-left hover:text-primary hover:underline`}>
+      {children}
+    </button>
+  )
 
   const projectById = useMemo(() => {
     const m = new Map<string, Project>()
@@ -345,18 +376,22 @@ export function DeploymentsPage({
     const busy = busyId === d.id
     const mode = d.process_mode === 'docker' ? `docker · ${d.docker_config?.deploy_mode || 'dockerfile'}` : d.process_mode
     return (
-      <tr key={d.id}>
+      <tr key={d.id} id={`dep-${d.id}`} className={highlight === d.id ? '!bg-tone-info-soft transition-colors' : 'transition-colors'}>
         <td className="w-28">
           <StatusBadge status={d.runtime_status} />
         </td>
         <td>
-          {showProject && <div className="font-medium text-ink">{d.project_name}</div>}
+          {showProject && <div>{projectLink(d.project_id, d.project_name)}</div>}
           <div className="flex flex-wrap items-center gap-1.5">
             <span className={showProject ? 'text-body' : 'font-medium text-ink'}>{d.host_name}</span>
             <span className="font-mono text-[12px] text-muted">{d.host_address}</span>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-1">
-            {d.instance_name && <Tag mono>{d.instance_name}</Tag>}
+            {d.instance_name && (
+              <button type="button" onClick={() => onOpenProject(d.project_id)} title="在服务与产物库中查看此服务">
+                <Tag mono>{d.instance_name}</Tag>
+              </button>
+            )}
             <Tag mono>
               {d.process_mode === 'docker' && <Container className="h-2.5 w-2.5" />}
               {mode}
@@ -394,6 +429,9 @@ export function DeploymentsPage({
             )}
             <button type="button" onClick={() => onOpenDeploy(d, false)} className="ui-btn h-8">
               <Rocket className="h-3.5 w-3.5" /> 产物 / 回滚
+            </button>
+            <button type="button" aria-label="SSH" title={`SSH 到 ${d.host_name}，进入 ${d.remote_dir}`} onClick={() => onOpenTerminal(d)} className="ui-icon-btn">
+              <SquareTerminal className="h-4 w-4" />
             </button>
             <button type="button" aria-label="日志" title="日志" onClick={() => onOpenLogs(d)} className="ui-icon-btn">
               <ScrollText className="h-4 w-4" />
@@ -526,7 +564,7 @@ export function DeploymentsPage({
                 flush
                 title={
                   <span className="flex flex-wrap items-center gap-2">
-                    {grp.projectName}
+                    {grp.project ? projectLink(grp.project.id, grp.projectName, 'text-ink') : grp.projectName}
                     {grp.project?.slug && <Tag mono>{grp.project.slug}</Tag>}
                     <Pill tone={runningCount === grp.items.length ? 'ok' : 'warn'} dot>
                       {runningCount}/{grp.items.length} 运行中

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -20,9 +22,75 @@ type brewProvider struct {
 
 	prefixOnce sync.Once
 	prefix     string
+
+	rootMu   sync.Mutex
+	rootReqs map[string]bool // formula -> its service declares require_root
+	// fileExists / brewBin are replaceable in tests.
+	fileExists func(string) bool
+	brewBin    func() string
 }
 
-func newBrewProvider(r Runner) *brewProvider { return &brewProvider{r: r} }
+func newBrewProvider(r Runner) *brewProvider {
+	return &brewProvider{r: r, rootReqs: map[string]bool{}, fileExists: fileExists, brewBin: brewBin}
+}
+
+// brewBin is the absolute brew path when known, so `sudo brew …` works whatever sudo's PATH is.
+func brewBin() string {
+	if p, err := exec.LookPath("brew"); err == nil {
+		return p
+	}
+	return "brew"
+}
+
+// systemPlist is where `sudo brew services start` registers a root LaunchDaemon.
+func systemPlist(name string) string {
+	return "/Library/LaunchDaemons/homebrew.mxcl." + name + ".plist"
+}
+
+// requireRoot reports whether the formula's service block declares `require_root true` (e.g.
+// tailscale, dnsmasq): those must be started with sudo as a system LaunchDaemon, since a per-user
+// LaunchAgent fails to bootstrap.
+func (p *brewProvider) requireRoot(ctx context.Context, name string) bool {
+	p.rootMu.Lock()
+	v, ok := p.rootReqs[name]
+	p.rootMu.Unlock()
+	if ok {
+		return v
+	}
+	b, err := p.r.Run(ctx, Cmd{Name: "brew", Args: []string{"info", "--json=v2", "--formula", name}})
+	if err != nil {
+		return false // unknown (e.g. a cask or a transient error): don't cache
+	}
+	var info struct {
+		Formulae []struct {
+			Service *struct {
+				RequireRoot bool `json:"require_root"`
+			} `json:"service"`
+		} `json:"formulae"`
+	}
+	if json.Unmarshal(b, &info) == nil && len(info.Formulae) > 0 && info.Formulae[0].Service != nil {
+		v = info.Formulae[0].Service.RequireRoot
+	}
+	p.rootMu.Lock()
+	p.rootReqs[name] = v
+	p.rootMu.Unlock()
+	return v
+}
+
+// asRoot decides whether `brew services` must run with sudo for this service.
+func (p *brewProvider) asRoot(ctx context.Context, svc *store.LocalService) bool {
+	if info, err := p.info(ctx, svc); err == nil && info.User == "root" {
+		return true
+	}
+	if p.fileExists(systemPlist(svc.Ref)) {
+		return true
+	}
+	return p.requireRoot(ctx, svc.Ref)
+}
+
+func isBrewRootError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "must be run as root")
+}
 
 func (p *brewProvider) Kind() string    { return store.LocalKindBrew }
 func (p *brewProvider) Available() bool { return p.r.LookPath("brew") }
@@ -99,7 +167,15 @@ func (p *brewProvider) info(ctx context.Context, svc *store.LocalService) (*brew
 func (p *brewProvider) Status(ctx context.Context, svc *store.LocalService) (*Status, error) {
 	info, err := p.info(ctx, svc)
 	if err != nil {
+		if st := p.systemStatus(ctx, svc.Ref); st != nil {
+			return st, nil
+		}
 		return nil, err
+	}
+	if info.PID <= 0 && mapBrewState(*info) != StateRunning {
+		if st := p.systemStatus(ctx, svc.Ref); st != nil {
+			return st, nil
+		}
 	}
 	st := &Status{State: mapBrewState(*info), SubState: info.Status, Detail: info.Command}
 	if info.Loaded {
@@ -126,8 +202,54 @@ func (p *brewProvider) Control(ctx context.Context, svc *store.LocalService, act
 	default:
 		return ErrUnsupported
 	}
-	_, err := p.r.Run(ctx, Cmd{Name: "brew", Args: []string{"services", action, svc.Ref}})
+	root := p.asRoot(ctx, svc)
+	err := p.services(ctx, root, action, svc.Ref)
+	if !root && isBrewRootError(err) && action != "stop" {
+		// The failed attempt leaves a half-registered LaunchAgent behind: drop it, then retry as a
+		// system LaunchDaemon.
+		_ = p.services(ctx, false, "stop", svc.Ref)
+		p.rootMu.Lock()
+		p.rootReqs[svc.Ref] = true
+		p.rootMu.Unlock()
+		err = p.services(ctx, true, action, svc.Ref)
+	}
 	return err
+}
+
+func (p *brewProvider) services(ctx context.Context, root bool, action, name string) error {
+	c := Cmd{Name: "brew", Args: []string{"services", action, name}}
+	if root {
+		c.Name, c.Sudo = p.brewBin(), true
+	}
+	_, err := p.r.Run(ctx, c)
+	return err
+}
+
+// systemStatus reads a root-owned brew service straight from launchd, which `brew services info`
+// run as a normal user cannot see. Printing the system domain does not need root.
+func (p *brewProvider) systemStatus(ctx context.Context, name string) *Status {
+	if !p.fileExists(systemPlist(name)) {
+		return nil
+	}
+	b, err := p.r.Run(ctx, Cmd{Name: "launchctl", Args: []string{"print", "system/homebrew.mxcl." + name}})
+	if err != nil {
+		return &Status{State: StateStopped, Enabled: "unloaded", Detail: "root · " + systemPlist(name)}
+	}
+	m := parseLaunchctlPrint(b)
+	st := &Status{SubState: m["state"], Enabled: "loaded", Detail: "root · " + m["program"]}
+	if pid, _ := strconv.Atoi(m["pid"]); pid > 0 {
+		st.MainPID, st.PIDs = pid, []int{pid}
+	}
+	switch {
+	case m["state"] == "running" || st.MainPID > 0:
+		st.State = StateRunning
+	default:
+		st.State = StateStopped
+		if code, ok := leadingInt(m["last exit code"]); ok && code != 0 {
+			st.State, st.ExitCode = StateFailed, &code
+		}
+	}
+	return st
 }
 
 func (p *brewProvider) brewPrefix(ctx context.Context) string {

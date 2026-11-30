@@ -4,6 +4,7 @@ import { api, formatBytes, formatTime } from '../../api'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, StatGrid, StatTile, StatusDot, Tag } from '../../ui/kit'
 import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
+import { Snippet } from '../proxyd/remote/ui'
 import { ConnectorStateBanner, ServiceLinkCard, useConnectorSpec, useModuleTab } from '../connectorKit'
 
 const BASE = '/api/x/tailscale'
@@ -59,6 +60,11 @@ interface Status {
   is_operator: boolean
   current_user?: string
   login_servers: string[]
+  login_name?: string
+  headscale_user?: string
+  headscale_host?: string
+  register_key?: string
+  register_command?: string
 }
 
 type Tab = 'overview' | 'peers' | 'login'
@@ -263,6 +269,8 @@ function OverviewTab({ st, busy, run, services, onRefresh }: { st: Status; busy:
           <>
             <span>{st.where}</span>
             {st.tailnet && <span className="font-medium text-ink">{st.tailnet}</span>}
+            {st.login_name && <span>用户 <span className="font-mono text-ink">{st.login_name}</span></span>}
+            {st.current_user && !st.remote && <span>本机用户 <span className="font-mono text-ink">{st.current_user}</span></span>}
             {p?.control_url && <span className="font-mono">{p.control_url}</span>}
           </>
         }
@@ -505,6 +513,121 @@ function PeersTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
   )
 }
 
+/** Pending interactive login: the link, and for Headscale the register command to run on the server. */
+function PendingLogin({ st }: { st: Status }) {
+  const { notify, confirm } = useShell()
+  const [hosts, setHosts] = useState<{ id: string; name: string; host: string }[]>([])
+  const [target, setTarget] = useState(st.headscale_host || '')
+  useEffect(() => setTarget(st.headscale_host || ''), [st.headscale_host])
+  const [approving, setApproving] = useState(false)
+  useEffect(() => {
+    if (!st.register_key) return
+    api<{ id: string; name: string; host: string }[]>('/api/hosts')
+      .then((h) => setHosts(h || []))
+      .catch(() => setHosts([]))
+  }, [st.register_key])
+  const saved = st.headscale_user || ''
+  const [user, setUser] = useState(saved || st.login_name || '')
+  useEffect(() => setUser(saved || st.login_name || ''), [saved, st.login_name])
+  const [saving, setSaving] = useState(false)
+  const valid = /^[A-Za-z0-9][A-Za-z0-9._@+-]{0,62}$/.test(user)
+  const command = st.register_key ? `headscale nodes register --key ${st.register_key} --user ${valid ? user : '<用户名>'}` : ''
+
+  const save = async () => {
+    if (user === saved || (user && !valid)) return
+    setSaving(true)
+    try {
+      await api(`${BASE}/headscale-user`, { method: 'POST', body: JSON.stringify({ user }) })
+      notify(user ? `已保存 Headscale 用户 ${user}` : '已清除 Headscale 用户')
+    } catch (e: any) {
+      notify(e.message, true)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const approve = async (createUser = false) => {
+    setApproving(true)
+    try {
+      const r = await api<{ ok: boolean; need_create?: boolean; message?: string }>(`${BASE}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ target, user, create_user: createUser }),
+      })
+      if (r.need_create) {
+        confirm({
+          title: '创建 Headscale 用户',
+          description: `${r.message}。是否在该服务器上创建用户 ${user} 并批准此设备？`,
+          confirmLabel: '创建并批准',
+          onConfirm: () => {
+            approve(true)
+          },
+        })
+        return
+      }
+      notify(r.message || '已批准')
+    } catch (e: any) {
+      notify(e.message, true)
+    } finally {
+      setApproving(false)
+    }
+  }
+
+  return (
+    <div className="space-y-3 rounded-lg border border-hairline border-l-[3px] border-l-tone-warn bg-canvas p-4 text-xs text-body shadow-xs">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="font-medium">{command ? '等待 Headscale 管理员批准登录' : '等待在浏览器中完成登录授权'}</div>
+          <div className="mt-0.5 break-all font-mono text-[12px] opacity-80">{st.auth_url}</div>
+        </div>
+        <a href={st.auth_url} target="_blank" rel="noopener noreferrer" className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-tone-warn px-3 py-1.5 font-medium text-black hover:bg-tone-warn">
+          <Link2 className="h-3.5 w-3.5" /> 打开登录链接
+        </a>
+      </div>
+      {command && (
+        <div className="space-y-2 border-t border-hairline-soft pt-3">
+          <div className="flex flex-wrap items-end gap-2">
+            <div>
+              <label className="ui-label">Headscale 用户</label>
+              <input
+                className="ui-input w-56 font-mono"
+                value={user}
+                placeholder="例如 default"
+                onChange={(e) => setUser(e.target.value.trim())}
+                onBlur={save}
+                onKeyDown={(e) => e.key === 'Enter' && save()}
+              />
+            </div>
+            {saving && <Loader2 className="mb-2 h-3.5 w-3.5 animate-spin text-muted" />}
+            {user && !valid && <span className="mb-2 text-[12px] text-tone-error">用户名只能包含字母、数字以及 . _ @ + -</span>}
+          </div>
+          <div className="flex flex-wrap items-end gap-2">
+            <div>
+              <label className="ui-label">Headscale 所在机器</label>
+              <select className="ui-select w-72" value={target} onChange={(e) => setTarget(e.target.value)}>
+                <option value="">请选择…</option>
+                <option value="local">本机（运行 Dashbord 的机器）</option>
+                {hosts.map((h) => (
+                  <option key={h.id} value={`host:${h.id}`}>
+                    {h.name}（{h.host}）
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button type="button" disabled={!target || !valid || approving} onClick={() => approve()} className="ui-btn ui-btn-primary">
+              {approving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+              {approving ? '批准中…' : '直接批准'}
+            </button>
+          </div>
+          <Snippet label="或在 Headscale 服务器上手动执行（批准后此页自动刷新为已连接）" text={command} copyMsg="已复制注册命令" />
+          <div className="text-[12px] text-muted">
+            不确定用户名可先执行 <code className="font-mono">headscale users list</code>；用户不存在时用 <code className="font-mono">headscale users create &lt;用户名&gt;</code> 创建
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function LoginTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
   const { confirm } = useShell()
   const [server, setServer] = useState(st.prefs?.control_url && !st.prefs.control_url.includes('controlplane.tailscale.com') ? st.prefs.control_url : '')
@@ -529,19 +652,19 @@ function LoginTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
 
   return (
     <Page>
-      <PageHeader title="账号与登录" description="登录到 Tailscale 或自建 Headscale 控制服务器，并在已保存的账号间切换。" />
+      <PageHeader
+        title="账号与登录"
+        description="登录到 Tailscale 或自建 Headscale 控制服务器，并在已保存的账号间切换。"
+        meta={
+          <>
+            {st.login_name && <span>当前账号 <span className="font-mono text-ink">{st.login_name}</span></span>}
+            {st.current_user && !st.remote && <span>本机用户 <span className="font-mono text-ink">{st.current_user}</span></span>}
+            {st.headscale_user && <span>Headscale 用户 <span className="font-mono text-ink">{st.headscale_user}</span></span>}
+          </>
+        }
+      />
 
-      {st.auth_url && (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-hairline border-l-[3px] border-l-tone-warn bg-canvas shadow-xs p-4 text-xs text-body">
-          <div>
-            <div className="font-medium">等待在浏览器中完成登录授权</div>
-            <div className="mt-0.5 break-all font-mono text-[12px] opacity-80">{st.auth_url}</div>
-          </div>
-          <a href={st.auth_url} target="_blank" rel="noopener noreferrer" className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-tone-warn px-3 py-1.5 font-medium text-black hover:bg-tone-warn">
-            <Link2 className="h-3.5 w-3.5" /> 打开登录链接
-          </a>
-        </div>
-      )}
+      {st.auth_url && <PendingLogin st={st} />}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <form

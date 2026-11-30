@@ -14,8 +14,10 @@ import { isKnownModule, readHash } from './shell/hash'
 import { LiveProvider, useLiveEvent } from './shell/live'
 import { HomeModule } from './workbench/HomeModule'
 import { ErrorToasts, NotificationCenter } from './workbench/NotificationCenter'
-import type { AuthStatus } from './types'
+import type { AuthStatus, Host } from './types'
+import type { TermSession } from './components/TerminalDock'
 
+const TerminalDock = lazy(() => import('./components/TerminalDock'))
 const CommandPalette = lazy(() => import('./shell/CommandPalette').then((m) => ({ default: m.CommandPalette })))
 
 interface ToastItem {
@@ -194,6 +196,19 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  const [terms, setTerms] = useState<TermSession[]>([])
+  const [activeTerm, setActiveTerm] = useState<string | null>(null)
+  const openTerminal = useCallback((host: Host, opts?: { cwd?: string; label?: string }) => {
+    const key = `${host.id}|${opts?.cwd || ''}`
+    setTerms((list) => (list.some((t) => t.key === key) ? list : [...list, { key, host, cwd: opts?.cwd, label: opts?.label }]))
+    setActiveTerm(key)
+  }, [])
+  const closeTerminal = useCallback((key: string) => {
+    setTerms((list) => list.filter((t) => t.key !== key))
+    setActiveTerm((k) => (k === key ? null : k))
+  }, [])
+  const minimizeTerminal = useCallback(() => setActiveTerm(null), [])
+
   const shell = useMemo<ShellApi>(
     () => ({
       module,
@@ -215,8 +230,9 @@ export default function App() {
         refreshModules()
       },
       openConnectors: (id?: string) => setConnectorsOpen({ focus: id }),
+      openTerminal,
     }),
-    [module, setModule, notify, authStatus, refreshAuth, sidebarCollapsed, toggleSidebar, registerCommands, registerSearch, connectors, refreshModules],
+    [module, setModule, notify, authStatus, refreshAuth, sidebarCollapsed, toggleSidebar, registerCommands, registerSearch, connectors, refreshModules, openTerminal],
   )
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -306,7 +322,7 @@ export default function App() {
         </AppShell>
 
         {toasts.length > 0 && (
-          <div className="pointer-events-none fixed bottom-5 right-5 z-[80] flex w-[380px] max-w-[calc(100vw-2.5rem)] flex-col items-end gap-2" role="status" aria-live="polite">
+          <div className={`pointer-events-none fixed right-5 z-[80] ${terms.length > (activeTerm ? 1 : 0) ? 'bottom-16' : 'bottom-5'} flex w-[380px] max-w-[calc(100vw-2.5rem)] flex-col items-end gap-2`} role="status" aria-live="polite">
             {toasts.map((t) => (
               <div
                 key={t.id}
@@ -358,6 +374,12 @@ export default function App() {
             onChanged={refreshModules}
             onNotify={notify}
           />
+        )}
+
+        {terms.length > 0 && (
+          <Suspense fallback={null}>
+            <TerminalDock sessions={terms} activeKey={activeTerm} onActivate={setActiveTerm} onMinimize={minimizeTerminal} onClose={closeTerminal} />
+          </Suspense>
         )}
 
         <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />

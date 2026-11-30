@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"dashbord/internal/activity"
+	"dashbord/internal/autostart"
 	"dashbord/internal/cmdkit"
 	"dashbord/internal/config"
 	"dashbord/internal/connector"
@@ -89,6 +90,7 @@ func main() {
 		connectors,
 		work,
 		hub,
+		autostart.New(localRunner, cfg.DataDir),
 	)
 	defer srv.Close()
 

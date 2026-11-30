@@ -49,6 +49,26 @@ func Link(bus *events.Bus, s Set) {
 		return "已将 " + hs.ServerURL + " 加入 Tailscale 常用控制服务器", nil
 	})
 
+	bus.Subscribe(events.TypeHeadscaleInstalled, "Tailscale · Headscale 机器与用户", func(ctx context.Context, ev events.Event) (string, error) {
+		hs := ev.Data.(events.HeadscaleInstalled)
+		if hs.HostID != "" {
+			if _, err := s.Tailscale.SetHeadscaleHost(connector.HostTarget(hs.HostID)); err != nil {
+				return "", err
+			}
+		}
+		if hs.User == "" {
+			return "已记录 Headscale 所在机器（安装时未创建用户）", nil
+		}
+		changed, err := s.Tailscale.SetHeadscaleUser(hs.User)
+		if err != nil {
+			return "", err
+		}
+		if !changed {
+			return "已设置过 Headscale 用户，保持不变", nil
+		}
+		return "已将 Tailscale 的 Headscale 用户设为 " + hs.User, nil
+	})
+
 	bus.Subscribe(events.TypeNodeDeployed, "proxyd · 手动节点", func(ctx context.Context, ev events.Event) (string, error) {
 		n := ev.Data.(events.NodeDeployed)
 		if !s.Manager.Enabled(proxyd.ID) {

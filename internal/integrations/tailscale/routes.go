@@ -37,6 +37,81 @@ func (t *Integration) Mount(r chi.Router) {
 	r.Post("/switch", t.action(switchAccount))
 	r.Post("/ping", t.action(ping))
 	r.Post("/operator", t.handleOperator)
+	r.Post("/headscale-user", t.handleHeadscaleUser)
+	r.Post("/approve", t.handleApprove)
+}
+
+// handleHeadscaleUser saves the Headscale user used in the register command.
+func (t *Integration) handleHeadscaleUser(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		User string `json:"user"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil {
+		fail(w, http.StatusBadRequest, errors.New("请求格式错误"))
+		return
+	}
+	in.User = strings.TrimSpace(in.User)
+	if in.User != "" && !headscaleUserRe.MatchString(in.User) {
+		fail(w, http.StatusBadRequest, errors.New("用户名只能包含字母、数字以及 . _ @ + -"))
+		return
+	}
+	if err := t.saveSetting("headscale_user", in.User); err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已保存 Headscale 用户"})
+}
+
+// SetHeadscaleHost remembers where Headscale runs (after a dashbord install) unless already set.
+func (t *Integration) SetHeadscaleHost(target string) (bool, error) {
+	cur, err := t.st.GetConnector(ID)
+	if err != nil {
+		return false, err
+	}
+	if strings.TrimSpace(cur.Settings["headscale_host"]) != "" {
+		return false, nil
+	}
+	return true, t.saveSetting("headscale_host", target)
+}
+
+// SetHeadscaleUser remembers the Headscale user unless one is already saved (e.g. after a Headscale
+// install created its initial user). It returns whether the setting changed.
+func (t *Integration) SetHeadscaleUser(user string) (bool, error) {
+	user = strings.TrimSpace(user)
+	if user == "" || !headscaleUserRe.MatchString(user) {
+		return false, nil
+	}
+	cur, err := t.st.GetConnector(ID)
+	if err != nil {
+		return false, err
+	}
+	if strings.TrimSpace(cur.Settings["headscale_user"]) != "" {
+		return false, nil
+	}
+	return true, t.saveSetting("headscale_user", user)
+}
+
+// saveSetting writes one setting into the saved connector config and the live copy.
+func (t *Integration) saveSetting(key, value string) error {
+	cur, err := t.st.GetConnector(ID)
+	if err != nil {
+		return err
+	}
+	settings := map[string]string{}
+	for k, v := range cur.Settings {
+		settings[k] = v
+	}
+	settings[key] = value
+	saved, err := t.st.SaveConnector(ID, store.ConnectorInput{Enabled: cur.Enabled, Settings: settings})
+	if err != nil {
+		return err
+	}
+	t.mu.Lock()
+	t.cfg.Settings = saved.Settings
+	t.cfg.Secrets = saved.Secrets
+	t.cfg.Enabled = saved.Enabled
+	t.mu.Unlock()
+	return nil
 }
 
 func fail(w http.ResponseWriter, code int, err error) {
@@ -361,19 +436,8 @@ func (t *Integration) AddLoginServer(server string) (bool, error) {
 		}
 	}
 	list = append(list, n)
-	settings := map[string]string{}
-	for k, v := range cur.Settings {
-		settings[k] = v
-	}
-	settings["login_servers"] = strings.Join(list, ",")
-	saved, err := t.st.SaveConnector(ID, store.ConnectorInput{Enabled: cur.Enabled, Settings: settings})
-	if err != nil {
+	if err := t.saveSetting("login_servers", strings.Join(list, ",")); err != nil {
 		return false, err
 	}
-	t.mu.Lock()
-	t.cfg.Settings = saved.Settings
-	t.cfg.Secrets = saved.Secrets
-	t.cfg.Enabled = saved.Enabled
-	t.mu.Unlock()
 	return true, nil
 }

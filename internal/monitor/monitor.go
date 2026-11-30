@@ -83,9 +83,9 @@ func probeWithClient(st *store.Store, host *store.Host, client *sshkit.Client) (
 	sudoNotice := ""
 	if host.Username != "root" {
 		sOut, sErr := client.RunSudo("id -u")
-		if sErr != nil || !strings.Contains(sOut, "0") {
+		if sErr != nil || lastLine(sOut) != "0" {
 			sudoOK = false
-			sudoNotice = "SSH 登录成功，但 sudo 提权校验失败，请检查 sudo 密码或当前用户的 sudoers 权限"
+			sudoNotice = sudoFailureNotice(host, kv["OS_FAMILY"], sOut, sErr)
 		}
 	}
 
@@ -498,4 +498,51 @@ func parseTools(csv string) store.InstalledTools {
 		Rsync:  at(5),
 		Nginx:  at(6),
 	}
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
+}
+
+// sudoFailureNotice explains why `sudo id -u` failed, from sudo's own output, so the fix is obvious
+// (the most common case on macOS: key-based login with no sudo password saved, while macOS sudo
+// always asks for one).
+func sudoFailureNotice(host *store.Host, osFamily, out string, err error) string {
+	raw := strings.TrimSpace(out)
+	if raw == "" && err != nil {
+		raw = err.Error()
+	}
+	low := strings.ToLower(raw)
+	hasPass := host.EffectiveSudoPassword() != ""
+	mac := normalizeFamily(osFamily) == "darwin" || host.IsDarwin()
+	const prefix = "SSH 登录成功，但 sudo 提权失败："
+	switch {
+	case strings.Contains(low, "not in the sudoers") || strings.Contains(low, "is not allowed to run sudo") || strings.Contains(low, "may not run sudo"):
+		if mac {
+			return prefix + "用户 " + host.Username + " 无 sudo 权限。macOS 上需要是「管理员」账户（系统设置 › 用户与群组）"
+		}
+		return prefix + "用户 " + host.Username + " 不在 sudoers 中，请将其加入 sudo / wheel 组"
+	case strings.Contains(low, "incorrect password") || strings.Contains(low, "sorry, try again") || strings.Contains(low, "authentication failure"):
+		return prefix + "保存的 sudo 密码不正确，请在机器设置中更新 sudo 密码（macOS 上即该账户的登录密码）"
+	case !hasPass && (strings.Contains(low, "password is required") || strings.Contains(low, "terminal is required") || strings.Contains(low, "no tty present") || strings.Contains(low, "askpass")):
+		if mac {
+			return prefix + "该机器未保存 sudo 密码，而 macOS 的 sudo 默认需要密码（密钥登录时也一样）。请在机器设置中填写 sudo 密码（该 Mac 账户的登录密码），或为该用户配置 NOPASSWD"
+		}
+		return prefix + "该机器未保存 sudo 密码，而目标机 sudo 需要密码。请在机器设置中填写 sudo 密码，或为该用户配置 NOPASSWD"
+	case strings.Contains(low, "上传远端脚本失败"):
+		return prefix + "无法在远端临时目录写入脚本：" + clip(raw, 200)
+	}
+	if !hasPass {
+		return prefix + "该机器未保存 sudo 密码，请在机器设置中填写后重试（sudo 输出：" + clip(raw, 200) + "）"
+	}
+	return prefix + clip(raw, 300)
+}
+
+func clip(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
 }
