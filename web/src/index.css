@@ -2,7 +2,7 @@
 @import "@xterm/xterm/css/xterm.css";
 
 /*
- * Design tokens — see DESIGN.md (Cal.com-style light, flat, monochrome).
+ * Design tokens — see DESIGN.md (workbench spec: light, flat, monochrome; colour is for state).
  *
  * The codebase was originally written against a dark slate theme, so instead of
  * touching every className we remap Tailwind's palettes here:
