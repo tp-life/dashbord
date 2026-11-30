@@ -30,6 +30,12 @@ interface ToastItem {
 const TOAST_MS = 4500
 const TOAST_EXIT_MS = 160
 
+/** How long a toast stays: errors longer, and long messages get time to be read (capped at 20s). */
+function toastDuration(msg: string, isError: boolean): number {
+  const base = isError ? 8000 : TOAST_MS
+  return Math.min(20000, Math.max(base, msg.length * 60))
+}
+
 function initialModule(): ModuleId {
   const h = readHash()
   if (h.module) return h.module
@@ -152,17 +158,51 @@ export default function App() {
   // Toasts & confirm
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const toastSeqRef = useRef(1)
+  // Auto-dismiss timers; hovering the toast stack pauses them so a long error can be read to the end.
+  const toastTimers = useRef(new Map<number, { timer?: ReturnType<typeof setTimeout>; due: number; left: number }>())
+  const toastsPaused = useRef(false)
   const dismissToast = useCallback((id: number) => {
+    const t = toastTimers.current.get(id)
+    if (t?.timer) clearTimeout(t.timer)
+    toastTimers.current.delete(id)
     setToasts((prev) => prev.map((t) => (t.id === id ? { ...t, leaving: true } : t)))
     setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), TOAST_EXIT_MS)
   }, [])
+  const armToast = useCallback(
+    (id: number, ms: number) => {
+      const entry = { due: Date.now() + ms, left: ms, timer: undefined as ReturnType<typeof setTimeout> | undefined }
+      if (!toastsPaused.current) entry.timer = setTimeout(() => dismissToast(id), ms)
+      toastTimers.current.set(id, entry)
+    },
+    [dismissToast],
+  )
+  const pauseToasts = useCallback(() => {
+    toastsPaused.current = true
+    for (const t of toastTimers.current.values()) {
+      if (t.timer) clearTimeout(t.timer)
+      t.timer = undefined
+      t.left = Math.max(0, t.due - Date.now())
+    }
+  }, [])
+  const resumeToasts = useCallback(() => {
+    toastsPaused.current = false
+    for (const [id, t] of toastTimers.current) {
+      const ms = Math.max(t.left, 1500) // leave a moment after the pointer moves away
+      t.due = Date.now() + ms
+      t.timer = setTimeout(() => dismissToast(id), ms)
+    }
+  }, [dismissToast])
+  useEffect(() => {
+    // The stack unmounts when its last toast is closed under the pointer, without a mouseleave.
+    if (toasts.length === 0) toastsPaused.current = false
+  }, [toasts.length])
   const notify = useCallback(
     (msg: string, isError = false) => {
       const id = toastSeqRef.current++
       setToasts((prev) => [...prev.filter((t) => !t.leaving).slice(-3), { id, msg, isError }])
-      setTimeout(() => dismissToast(id), isError ? TOAST_MS + 2000 : TOAST_MS)
+      armToast(id, toastDuration(msg, isError))
     },
-    [dismissToast],
+    [armToast],
   )
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
 
@@ -188,6 +228,8 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        // In a web terminal Ctrl+K belongs to the shell (kill to end of line); ⌘K on macOS does not clash.
+        if (!e.metaKey && (e.target as Element | null)?.closest?.('.xterm')) return
         e.preventDefault()
         setCmdOpen((v) => !v)
       }
@@ -322,7 +364,7 @@ export default function App() {
         </AppShell>
 
         {toasts.length > 0 && (
-          <div className={`pointer-events-none fixed right-5 z-[80] ${terms.length > (activeTerm ? 1 : 0) ? 'bottom-16' : 'bottom-5'} flex w-[380px] max-w-[calc(100vw-2.5rem)] flex-col items-end gap-2`} role="status" aria-live="polite">
+          <div className={`pointer-events-none fixed right-5 z-[80] ${terms.length > (activeTerm ? 1 : 0) ? 'bottom-16' : 'bottom-5'} flex w-[380px] max-w-[calc(100vw-2.5rem)] flex-col items-end gap-2`} role="status" aria-live="polite" onMouseEnter={pauseToasts} onMouseLeave={resumeToasts}>
             {toasts.map((t) => (
               <div
                 key={t.id}

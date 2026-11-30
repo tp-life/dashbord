@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { CheckCircle2, Cloud, Code2, Globe, Loader2, Lock, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import { api, getCaddyFileKey, isPrivateIP } from '../../../api'
-import { useEscape } from '../../../hooks/useEscape'
+import { useFormGuard } from '../../../hooks/useFormGuard'
 import type { CaddyConfig, CloudflareConfig, CloudflareUpsertResult, Deployment } from '../../../types'
 
 interface Props {
@@ -43,7 +43,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
   const [useJumpIP, setUseJumpIP] = useState(true)
   const [syncingDNSOnly, setSyncingDNSOnly] = useState(false)
 
-  useEscape(Boolean(deployment) && !applying, onClose)
+  const form = useFormGuard(Boolean(deployment), onClose, Boolean(deployment) && !applying)
 
   useEffect(() => {
     if (!deployment) return
@@ -170,7 +170,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
   const headers = cfg.custom_headers || []
 
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" {...form.formProps}>
       <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">

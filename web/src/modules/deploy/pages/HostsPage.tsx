@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Edit2, Fingerprint, GitBranch, Globe2, Loader2, Network, Plus, Radio, Server, ShieldCheck, Terminal, Trash2, Wrench, X } from 'lucide-react'
 import { api } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
-import { useEscape } from '../../../hooks/useEscape'
+import { useFormGuard } from '../../../hooks/useFormGuard'
 import type { Deployment, Host, HostInput } from '../../../types'
 import { EmptyState, Page, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar } from '../../../ui/kit'
 import { isDarwin } from '../platform'
@@ -47,7 +47,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
   const [search, setSearch] = useState('')
   const [groupFilter, setGroupFilter] = useState('all')
 
-  useEscape(modalOpen && !saving, () => setModalOpen(false))
+  const hostForm = useFormGuard(modalOpen, () => setModalOpen(false), modalOpen && !saving)
 
   useEffect(() => {
     api<string[]>('/api/fs/ssh-keys').then(setSshKeys).catch(() => {})
@@ -363,7 +363,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
 
       {/* Host Form Modal */}
       {modalOpen && (
-        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" {...hostForm.formProps}>
           <form onSubmit={save} className="w-full max-w-xl overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
             <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
               <span className="font-semibold text-ink">{editing ? '编辑机器配置' : '添加目标机器'}</span>

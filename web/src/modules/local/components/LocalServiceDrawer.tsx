@@ -3,6 +3,7 @@ import { Activity, FileCog, Info, ListTree, Loader2, Pause, Play, RefreshCw, Rot
 import { api, formatBytes, formatTime, wsUrl } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import { useShell } from '../../../shell/context'
+import { modKey } from '../../../shell/platform'
 import type { LocalActions } from '../LocalModule'
 import { ServiceAboutPanel } from './ServiceAboutPanel'
 import { btnIcon, btnPrimary, btnSecondary, formatCPU, formatDuration, KindTag, Sparkline, StateBadge } from '../shared'
@@ -28,12 +29,33 @@ interface Props {
 }
 
 export function LocalServiceDrawer({ service, initialTab, actions, onClose, covered }: Props) {
+  const { confirm } = useShell()
   const [tab, setTab] = useState<DrawerTab>(initialTab)
   const id = service?.id
   useEffect(() => {
     if (id) setTab(initialTab)
   }, [id, initialTab])
-  useEscape(Boolean(service) && !covered, onClose)
+  // Path of the config file with unsaved edits (set by ConfigTab), so leaving the editor asks first.
+  const unsavedRef = useRef<string | null>(null)
+  const setUnsaved = useCallback((path: string | null) => {
+    unsavedRef.current = path
+  }, [])
+  const leaveEditor = (then: () => void) => {
+    const path = unsavedRef.current
+    if (!path) return then()
+    confirm({
+      title: '放弃未保存的修改？',
+      description: path,
+      confirmLabel: '放弃修改',
+      danger: true,
+      onConfirm: () => {
+        unsavedRef.current = null
+        then()
+      },
+    })
+  }
+  const requestClose = () => leaveEditor(onClose)
+  useEscape(Boolean(service) && !covered, requestClose)
   if (!service) return null
 
   const s = service
@@ -41,8 +63,12 @@ export function LocalServiceDrawer({ service, initialTab, actions, onClose, cove
   const running = s.status.state === 'running' || s.status.state === 'starting'
 
   return (
-    <div className="ui-overlay ui-overlay-drawer fixed inset-0 z-50 flex justify-end" onClick={onClose}>
-      <div onClick={(e) => e.stopPropagation()} className="flex h-full w-full max-w-4xl flex-col border-l border-hairline-soft bg-surface shadow-2xl">
+    <div
+      className="ui-overlay ui-overlay-drawer fixed inset-0 z-50 flex justify-end"
+      // mousedown, not click: a text selection dragged out of the drawer ends with a click on the backdrop.
+      onMouseDown={(e) => e.target === e.currentTarget && requestClose()}
+    >
+      <div className="flex h-full w-full max-w-4xl flex-col border-l border-hairline-soft bg-surface shadow-2xl">
         <div className="border-b border-hairline-soft bg-canvas px-5 pt-3.5">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
@@ -67,7 +93,7 @@ export function LocalServiceDrawer({ service, initialTab, actions, onClose, cove
               <button disabled={Boolean(busy)} onClick={() => actions.control(s, 'restart')} className={btnSecondary}>
                 {busy === 'restart' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCw className="h-3.5 w-3.5" />} 重启
               </button>
-              <button onClick={onClose} className={btnIcon}>
+              <button onClick={requestClose} aria-label="关闭" className={btnIcon}>
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -78,7 +104,7 @@ export function LocalServiceDrawer({ service, initialTab, actions, onClose, cove
               return (
                 <button
                   key={t.id}
-                  onClick={() => setTab(t.id)}
+                  onClick={() => t.id !== tab && leaveEditor(() => setTab(t.id))}
                   className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition ${
                     tab === t.id ? 'border-hairline-strong text-tone-ok' : 'border-transparent text-muted hover:text-ink'
                   }`}
@@ -94,7 +120,7 @@ export function LocalServiceDrawer({ service, initialTab, actions, onClose, cove
           {tab === 'overview' && <OverviewTab s={s} actions={actions} onOpenLogs={() => setTab('logs')} />}
           {tab === 'processes' && <ProcessesTab s={s} />}
           {tab === 'logs' && <LogsTab s={s} />}
-          {tab === 'config' && <ConfigTab s={s} />}
+          {tab === 'config' && <ConfigTab s={s} onUnsaved={setUnsaved} />}
           {tab === 'metrics' && <MetricsTab s={s} />}
         </div>
       </div>
@@ -388,7 +414,7 @@ function LogsTab({ s }: { s: LocalSnapshot }) {
   )
 }
 
-function ConfigTab({ s }: { s: LocalSnapshot }) {
+function ConfigTab({ s, onUnsaved }: { s: LocalSnapshot; onUnsaved: (path: string | null) => void }) {
   const { notify, confirm } = useShell()
   const [files, setFiles] = useState<LocalConfigFile[] | null>(null)
   const [current, setCurrent] = useState<LocalConfigFile | null>(null)
@@ -397,6 +423,8 @@ function ConfigTab({ s }: { s: LocalSnapshot }) {
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
   const dirty = current !== null && content !== (current.content ?? '')
+  useEffect(() => onUnsaved(dirty && current ? current.path : null), [dirty, current, onUnsaved])
+  useEffect(() => () => onUnsaved(null), [onUnsaved])
 
   const [sniffing, setSniffing] = useState(false)
   const loadList = useCallback(async () => {
@@ -546,7 +574,7 @@ function ConfigTab({ s }: { s: LocalSnapshot }) {
               className="min-h-0 flex-1 resize-none bg-surface p-4 font-mono text-[12px] leading-relaxed text-ink focus:outline-none"
             />
             <div className="border-t border-hairline-soft px-4 py-1.5 text-[11px] text-muted">
-              保存前会在同目录生成 .dashbord.bak.&lt;时间&gt; 备份（保留最近 5 份）；文件在打开后被他人修改时会拒绝覆盖。⌘S 保存。
+              保存前会在同目录生成 .dashbord.bak.&lt;时间&gt; 备份（保留最近 5 份）；文件在打开后被他人修改时会拒绝覆盖。{modKey}+S 保存。
             </div>
           </>
         )}

@@ -4,6 +4,16 @@ import { api } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import type { FSEntry } from '../../../types'
 
+// The native chooser opens on the machine running dashbord: offer it only when that is a Mac and the
+// panel is viewed on that same machine (otherwise it errors, or pops up on a screen nobody is watching).
+const viewedLocally = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(window.location.hostname)
+let serverIsMac: Promise<boolean> | null = null
+function nativePickerAvailable(): Promise<boolean> {
+  if (!viewedLocally) return Promise.resolve(false)
+  serverIsMac ??= api<{ os: string }>('/api/local/capabilities').then((c) => c.os === 'darwin', () => false)
+  return serverIsMac
+}
+
 interface Props {
   open: boolean
   initialPath?: string
@@ -46,6 +56,11 @@ export function FolderPickerModal({ open, initialPath, allowFile = false, title 
     }
   }, [open, initialPath])
 
+  const [nativePicker, setNativePicker] = useState(false)
+  useEffect(() => {
+    if (open) nativePickerAvailable().then(setNativePicker)
+  }, [open])
+
   const openNativeFinder = async () => {
     try {
       const res = await api<{ cancelled: boolean; path: string }>('/api/fs/pick-dir', { method: 'POST' })
@@ -69,7 +84,7 @@ export function FolderPickerModal({ open, initialPath, allowFile = false, title 
             <span>{title}</span>
           </div>
           <div className="flex items-center gap-2">
-            {!allowFile && (
+            {!allowFile && nativePicker && (
               <button
                 type="button"
                 onClick={openNativeFinder}

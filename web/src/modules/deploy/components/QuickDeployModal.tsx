@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Cloud, Container, FolderOpen, Globe, Loader2, Rocket, Server, Sparkles, X, Zap } from 'lucide-react'
 import { api } from '../../../api'
-import { useEscape } from '../../../hooks/useEscape'
+import { useFormGuard } from '../../../hooks/useFormGuard'
 import { defaultDockerConfig, DockerConfigFields } from './DockerConfigFields'
 import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import { FolderPickerModal } from './FolderPickerModal'
@@ -64,7 +64,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
   const [envVars, setEnvVars] = useState<EnvVar[]>([])
   const [submitting, setSubmitting] = useState(false)
 
-  useEscape(open && !pickerOpen && !submitting, onClose)
+  const form = useFormGuard(open, onClose, open && !pickerOpen && !submitting)
 
   useEffect(() => {
     if (!open) return
@@ -283,7 +283,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
   if (!open) return null
 
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" {...form.formProps}>
       <form
         onSubmit={handleSubmit}
         className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl"

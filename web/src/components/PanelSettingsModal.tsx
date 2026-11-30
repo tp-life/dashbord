@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Clock, Loader2, Lock, LogOut, Power, ShieldCheck, X } from 'lucide-react'
 import { api } from '../api'
-import { useEscape } from '../hooks/useEscape'
+import { useFormGuard } from '../hooks/useFormGuard'
 import type { AuthStatus } from '../types'
 
 interface Props {
@@ -109,7 +109,7 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
     setAutoMinutes(authStatus?.auto_inspect_minutes ?? 0)
   }, [open, authStatus])
 
-  useEscape(open && !saving, onClose)
+  const form = useFormGuard(open, onClose, open && !saving)
 
   if (!open) return null
 
@@ -159,7 +159,7 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
   }
 
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" {...form.formProps}>
       <form onSubmit={save} className="w-full max-w-lg overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <div className="flex items-center gap-2 font-semibold text-ink">

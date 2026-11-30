@@ -3,7 +3,6 @@ import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { RefreshCw, SquareTerminal, X } from 'lucide-react'
 import { wsUrl } from '../../../api'
-import { useEscape } from '../../../hooks/useEscape'
 import { Pill } from '../../../ui/kit'
 import { BASE } from '../shared'
 
@@ -43,7 +42,7 @@ export function TerminalDialog({ title, command, onClose }: { title: string; com
   const [status, setStatus] = useState<Status>('connecting')
   const [error, setError] = useState('')
   const [seq, setSeq] = useState(0)
-  useEscape(true, onClose)
+  // No Esc-to-close: Esc belongs to the shell (vim, readline); the × button closes the terminal.
 
   useEffect(() => {
     if (!box.current) return

@@ -4,6 +4,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Minus, RefreshCw, ShieldAlert, Terminal, X } from 'lucide-react'
 import { wsUrl } from '../api'
 import type { Host } from '../types'
+import { modKey } from '../shell/platform'
 
 export interface TermSession {
   key: string
@@ -219,7 +220,7 @@ function TerminalWindow({
     if (!visible) return
     const onKey = (e: KeyboardEvent) => {
       // Esc belongs to the shell running in the terminal; minimizing is a button.
-      if (e.key === 'm' && (e.metaKey || e.ctrlKey) && e.shiftKey) {
+      if (e.key.toLowerCase() === 'm' && (e.metaKey || e.ctrlKey) && e.shiftKey) {
         e.preventDefault()
         onMinimize()
       }
@@ -276,7 +277,7 @@ function TerminalWindow({
                 {q.label}
               </button>
             ))}
-            <button onClick={onMinimize} title="最小化到右下角，保持连接（Ctrl/⌘+Shift+M）" aria-label="最小化" className="rounded-lg p-1.5 text-muted hover:bg-surface-strong hover:text-ink">
+            <button onClick={onMinimize} title={`最小化到右下角，保持连接（${modKey}+Shift+M）`} aria-label="最小化" className="rounded-lg p-1.5 text-muted hover:bg-surface-strong hover:text-ink">
               <Minus className="h-4 w-4" />
             </button>
             <button onClick={onClose} title="断开并关闭" aria-label="关闭" className="rounded-lg p-1.5 text-muted hover:bg-surface-strong hover:text-ink">

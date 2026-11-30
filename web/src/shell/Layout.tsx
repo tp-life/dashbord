@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { modKey } from './platform'
 import {
   Check,
   ChevronDown,
@@ -455,7 +456,7 @@ function TopBar({ pageNav, onSelectPage, setTopbarSlot }: { pageNav: PageNav | n
         <button
           type="button"
           onClick={openPalette}
-          title="快捷搜索与跳转 (⌘K)"
+          title={`快捷搜索与跳转 (${modKey}+K)`}
           className="mr-1 flex h-8 w-64 items-center justify-between gap-2 rounded-md border border-hairline bg-surface px-2.5 text-[13px] text-muted hover:border-hairline-strong hover:bg-canvas hover:text-body max-lg:w-48 max-md:w-8 max-md:justify-center max-md:px-0"
         >
           <span className="flex items-center gap-2 truncate">
@@ -463,7 +464,7 @@ function TopBar({ pageNav, onSelectPage, setTopbarSlot }: { pageNav: PageNav | n
             <span className="max-md:hidden">搜索或跳转</span>
           </span>
           <span className="flex gap-0.5 max-md:hidden">
-            <kbd className="ui-kbd">⌘</kbd>
+            <kbd className="ui-kbd">{modKey}</kbd>
             <kbd className="ui-kbd">K</kbd>
           </span>
         </button>

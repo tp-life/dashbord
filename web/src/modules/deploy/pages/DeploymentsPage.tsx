@@ -29,6 +29,7 @@ import type { ConfirmState } from '../../../components/ConfirmModal'
 import { defaultDockerConfig, DockerConfigFields } from '../components/DockerConfigFields'
 import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import { useEscape } from '../../../hooks/useEscape'
+import { useFormGuard } from '../../../hooks/useFormGuard'
 import { StatusBadge } from './OverviewPage'
 import type { Deployment, Host, Project, Release } from '../../../types'
 import { Card, EmptyState, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar } from '../../../ui/kit'
@@ -86,7 +87,7 @@ export function DeploymentsPage({
   const [historyDep, setHistoryDep] = useState<Deployment | null>(null)
   const [releases, setReleases] = useState<Release[]>([])
 
-  useEscape(modalOpen && !saving, () => setModalOpen(false))
+  const depForm = useFormGuard(modalOpen, () => setModalOpen(false), modalOpen && !saving)
   useEscape(Boolean(historyDep), () => setHistoryDep(null))
 
   // Jumped here from 服务与产物库: clear filters so the instance is listed, then scroll to it.
@@ -596,7 +597,7 @@ export function DeploymentsPage({
 
       {/* Deployment Config Modal */}
       {modalOpen && (
-        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" {...depForm.formProps}>
           <form onSubmit={save} className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
             <div className="flex shrink-0 items-center justify-between border-b border-hairline-soft px-5 py-3.5">
               <span className="font-semibold text-ink">
