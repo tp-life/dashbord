@@ -324,3 +324,23 @@ func TestBrewRootStartRemovesStaleUserAgent(t *testing.T) {
 		t.Fatalf("calls %+v", f.calls)
 	}
 }
+
+// A normal user's `launchctl list` never shows system daemons; their state comes from
+// `launchctl print system/<label>`, or from the process table when print is refused.
+func TestSystemJobStatus(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeRunner()
+	f.on("launchctl print system/com.dashbord.proxyd", "system/com.dashbord.proxyd = {\n\tstate = running\n\tpid = 88\n}\n")
+	if st := systemJobStatus(ctx, f, "com.dashbord.proxyd", "/Library/LaunchDaemons/com.dashbord.proxyd.plist"); st == nil || st.State != StateRunning || st.MainPID != 88 {
+		t.Fatalf("print: %+v", st)
+	}
+
+	f = newFakeRunner()
+	plist := "/Library/LaunchDaemons/homebrew.mxcl.tailscale.plist"
+	f.fail("launchctl print system/homebrew.mxcl.tailscale", errors.New("not privileged"))
+	f.on("plutil -convert json -o - -- "+plist, `{"ProgramArguments":["/opt/homebrew/opt/tailscale/bin/tailscaled"]}`)
+	f.on(`pgrep -f ^/opt/homebrew/opt/tailscale/bin/tailscaled( |$)`, "4321\n")
+	if st := systemJobStatus(ctx, f, "homebrew.mxcl.tailscale", plist); st == nil || st.State != StateRunning || st.MainPID != 4321 {
+		t.Fatalf("pgrep fallback: %+v", st)
+	}
+}

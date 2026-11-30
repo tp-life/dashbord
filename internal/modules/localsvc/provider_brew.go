@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -146,6 +145,12 @@ func (p *brewProvider) Discover(ctx context.Context, q string) ([]Candidate, err
 			continue
 		}
 		c := Candidate{Kind: store.LocalKindBrew, Ref: s.Name, Name: s.Name, Description: "brew services · " + s.Status, State: mapBrewState(s)}
+		if c.State != StateRunning {
+			// Started with sudo: the root LaunchDaemon is invisible to a user's `brew services list`.
+			if st := p.systemStatus(ctx, s.Name); st != nil && st.State == StateRunning {
+				c.State, c.PID, c.Description = st.State, st.MainPID, "brew services · root · 运行中"
+			}
+		}
 		if s.File != "" {
 			c.ConfigPaths = []string{s.File}
 		}
@@ -239,26 +244,13 @@ func (p *brewProvider) services(ctx context.Context, root bool, action, name str
 // systemStatus reads a root-owned brew service straight from launchd, which `brew services info`
 // run as a normal user cannot see. Printing the system domain does not need root.
 func (p *brewProvider) systemStatus(ctx context.Context, name string) *Status {
-	if !p.fileExists(systemPlist(name)) {
+	plist := systemPlist(name)
+	if !p.fileExists(plist) {
 		return nil
 	}
-	b, err := p.r.Run(ctx, Cmd{Name: "launchctl", Args: []string{"print", "system/homebrew.mxcl." + name}})
-	if err != nil {
-		return &Status{State: StateStopped, Enabled: "unloaded", Detail: "root · " + systemPlist(name)}
-	}
-	m := parseLaunchctlPrint(b)
-	st := &Status{SubState: m["state"], Enabled: "loaded", Detail: "root · " + m["program"]}
-	if pid, _ := strconv.Atoi(m["pid"]); pid > 0 {
-		st.MainPID, st.PIDs = pid, []int{pid}
-	}
-	switch {
-	case m["state"] == "running" || st.MainPID > 0:
-		st.State = StateRunning
-	default:
-		st.State = StateStopped
-		if code, ok := leadingInt(m["last exit code"]); ok && code != 0 {
-			st.State, st.ExitCode = StateFailed, &code
-		}
+	st := systemJobStatus(ctx, p.r, "homebrew.mxcl."+name, plist)
+	if st != nil {
+		st.Detail = "root · " + st.Detail
 	}
 	return st
 }
