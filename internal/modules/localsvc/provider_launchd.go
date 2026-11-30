@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -305,6 +306,32 @@ func programPID(ctx context.Context, r Runner, program string) int {
 	return 0
 }
 
+// argvPID finds a running process with exactly the job's command line (program and arguments), so
+// an unrelated invocation of the same binary (a CLI subcommand) is not mistaken for the service.
+func argvPID(ctx context.Context, r Runner, info plistInfo) int {
+	argv := info.ProgramArguments
+	if len(argv) == 0 && info.Program != "" {
+		argv = []string{info.Program}
+	}
+	if len(argv) == 0 {
+		return 0
+	}
+	parts := make([]string, len(argv))
+	for i, a := range argv {
+		parts[i] = regexp.QuoteMeta(a)
+	}
+	out, err := r.Run(ctx, Cmd{Name: "pgrep", Args: []string{"-f", "^" + strings.Join(parts, " ") + "$"}})
+	if err != nil {
+		return 0
+	}
+	for _, f := range strings.Fields(string(out)) {
+		if pid, err := strconv.Atoi(f); err == nil && pid > 0 {
+			return pid
+		}
+	}
+	return 0
+}
+
 // systemJobStatus reads a job in launchd's system domain. A normal user's `launchctl list` only
 // shows its own (gui) domain, so system daemons need `launchctl print system/<label>`; when even
 // that is refused, the job's program is looked up in the process table.
@@ -318,10 +345,19 @@ func systemJobStatus(ctx context.Context, r Runner, label, plist string) *Status
 		switch {
 		case m["state"] == "running" || st.MainPID > 0:
 			st.State = StateRunning
+			return st
 		default:
 			st.State = StateStopped
 			if code, ok := leadingInt(m["last exit code"]); ok && code != 0 {
 				st.State, st.ExitCode = StateFailed, &code
+			}
+		}
+		// The job is not running, but the same command may have been started outside launchd
+		// (e.g. a restart that detached from it); launchd then reports it stopped while it serves.
+		if plist != "" {
+			if pid := argvPID(ctx, r, readPlistInfo(ctx, r, plist)); pid > 0 {
+				return &Status{State: StateRunning, MainPID: pid, PIDs: []int{pid}, Enabled: st.Enabled, Detail: st.Detail,
+					Error: fmt.Sprintf("进程运行中（PID %d），但不受 launchd 托管：停止/重启服务对它无效，需先结束该进程再由 launchd 启动", pid)}
 			}
 		}
 		return st

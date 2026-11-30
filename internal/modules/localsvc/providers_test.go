@@ -335,6 +335,16 @@ func TestSystemJobStatus(t *testing.T) {
 		t.Fatalf("print: %+v", st)
 	}
 
+	// launchd's job exited, but the same command runs detached from it (PPID 1, not supervised).
+	f = newFakeRunner()
+	pp := "/Library/LaunchDaemons/com.proxyd.plist"
+	f.on("launchctl print system/com.proxyd", "system/com.proxyd = {\n\tstate = not running\n\tlast exit code = 3\n}\n")
+	f.on("plutil -convert json -o - -- "+pp, `{"ProgramArguments":["/Users/tp/bin/proxyd","serve","-c","/Users/tp/.config/proxyd/config.yaml"]}`)
+	f.on(`pgrep -f ^/Users/tp/bin/proxyd serve -c /Users/tp/\.config/proxyd/config\.yaml$`, "52410\n")
+	if st := systemJobStatus(ctx, f, "com.proxyd", pp); st == nil || st.State != StateRunning || st.MainPID != 52410 || st.Error == "" {
+		t.Fatalf("detached instance: %+v", st)
+	}
+
 	f = newFakeRunner()
 	plist := "/Library/LaunchDaemons/homebrew.mxcl.tailscale.plist"
 	f.fail("launchctl print system/homebrew.mxcl.tailscale", errors.New("not privileged"))
