@@ -37,6 +37,9 @@ const (
 type Integration struct {
 	st    *store.Store
 	local cmdkit.Runner
+	// GOOS / statFile override OS detection and file probing (tests).
+	GOOS     string
+	statFile func(string) bool
 
 	mu  sync.RWMutex
 	cfg connector.Config
@@ -57,14 +60,14 @@ func (t *Integration) Spec() connector.Spec {
 		Kind:        connector.KindCLI,
 		Fields: []connector.Field{
 			{Key: "target", Label: "执行位置", Type: connector.FieldTarget, Default: connector.TargetLocal, Help: "本机，或部署模块中的某台机器（经 SSH 执行）"},
-			{Key: "binary", Label: "命令路径", Type: connector.FieldText, Default: "tailscale", Placeholder: "tailscale"},
+			{Key: "binary", Label: "命令路径", Type: connector.FieldText, Default: "tailscale", Placeholder: "tailscale", Help: "本机为 macOS 时会自动查找 Tailscale.app 内置命令与 Homebrew 安装的 tailscale"},
 			{Key: "privilege", Label: "写操作权限", Type: connector.FieldSelect, Default: privOperator, Options: []connector.Option{
 				{Value: privOperator, Label: "operator（推荐：一次授权，之后免 sudo）"},
 				{Value: privSudo, Label: "每次通过 sudo 执行"},
 			}},
 			{Key: "login_servers", Label: "常用控制服务器", Type: connector.FieldText, Placeholder: "https://hs.example.com，多个用逗号分隔", Help: "部署模块安装 Headscale 后会自动加入"},
 		},
-		Services: []connector.ServiceRef{{Kind: "systemd", Scope: "system", Ref: "tailscaled.service", Name: "tailscaled"}},
+		Services: t.daemonRefs(),
 	}
 }
 
@@ -104,6 +107,9 @@ func (t *Integration) cliFor(cfg connector.Config) (*cli, error) {
 		return nil, fmt.Errorf("命令路径不合法: %s", bin)
 	}
 	_, remote := ex.(connector.SSHExecutor)
+	if !remote {
+		bin = t.resolveLocalBinary(bin)
+	}
 	return &cli{exec: ex, bin: bin, sudo: cfg.Get(spec, "privilege") == privSudo, remote: remote}, nil
 }
 
@@ -387,6 +393,11 @@ func (t *Integration) collect(ctx context.Context) (*Status, error) {
 		out.PrefsError = err.Error()
 	}
 	if os.Geteuid() == 0 && !c.remote {
+		out.IsOperator = true
+	}
+	// The macOS app (App Store / standalone) authorises the logged-in user itself; operator is a
+	// tailscaled (open-source daemon) concept and does not apply there.
+	if !c.remote && isMacAppCLI(c.bin) {
 		out.IsOperator = true
 	}
 	return out, nil

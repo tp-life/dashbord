@@ -42,6 +42,8 @@ type Integration struct {
 	Local cmdkit.Runner
 	// ReleaseAPI overrides the GitHub "latest release" endpoint (tests).
 	ReleaseAPI string
+	// GOOS overrides the operating system the installer and service refs target (tests).
+	GOOS string
 
 	mu     sync.RWMutex
 	client *connector.HTTPClient
@@ -65,8 +67,8 @@ func (p *Integration) Spec() connector.Spec {
 			{Key: "password", Label: "api-secret", Type: connector.FieldPassword, Help: "proxyd 配置中的 api-secret（未设置可留空）"},
 			{Key: "web_url", Label: "控制台地址", Type: connector.FieldURL, Placeholder: "留空则与 API 地址相同", Help: "「打开完整控制台」使用的地址"},
 		},
-		Services: []connector.ServiceRef{{Kind: "systemd", Scope: "system", Ref: "proxyd.service", Name: "proxyd"}},
-		Docs:     "api-secret 位于 /root/.config/proxyd/config.yaml，可执行 sudo grep api-secret /root/.config/proxyd/config.yaml 查看。",
+		Services: serviceRefs(p.goos()),
+		Docs:     "api-secret 位于 " + p.configPath() + "，可执行 sudo grep api-secret " + p.configPath() + " 查看。",
 	}
 }
 

@@ -4,7 +4,7 @@ import { wsUrl } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import type { Deployment } from '../../../types'
 
-function formatLogSourceHint(d: Deployment): string {
+function formatLogSourceHint(d: Deployment, mac: boolean): string {
   if (d.legacy_log_path?.trim()) return `tail -n 200 -F ${d.legacy_log_path.trim()}`
   if (d.process_mode === 'docker') {
     const cname = d.docker_config?.container_name?.trim() || d.service_name || `dashbord-${d.project_slug}`
@@ -12,16 +12,20 @@ function formatLogSourceHint(d: Deployment): string {
       ? `docker compose -p ${cname} logs -f --tail 200`
       : `docker logs -f --tail 200 ${cname}`
   }
-  if (d.process_mode === 'static' && d.caddy_enabled) return 'journalctl -u caddy -n 200 -f'
-  return `journalctl -u ${d.service_name || 'app'} -n 200 -f`
+  if (d.process_mode === 'static' && d.caddy_enabled) return mac ? 'tail -n 200 -F /var/log/caddy/caddy.log' : 'journalctl -u caddy -n 200 -f'
+  return mac
+    ? `tail -n 200 -F /var/log/dashbord/${d.service_name || 'app'}.log`
+    : `journalctl -u ${d.service_name || 'app'} -n 200 -f`
 }
 
 interface Props {
   deployment: Deployment | null
+  /** target host runs macOS (logs come from launchd log files instead of journald) */
+  mac?: boolean
   onClose: () => void
 }
 
-export function LogDrawer({ deployment, onClose }: Props) {
+export function LogDrawer({ deployment, mac = false, onClose }: Props) {
   const [lines, setLines] = useState<string[]>([])
   const [filter, setFilter] = useState('')
   const [paused, setPaused] = useState(false)
@@ -81,7 +85,7 @@ export function LogDrawer({ deployment, onClose }: Props) {
                 {deployment.instance_name ? ` (${deployment.instance_name})` : ''}
               </div>
               <div className="font-mono text-xs text-muted">
-                {formatLogSourceHint(deployment)}
+                {formatLogSourceHint(deployment, mac)}
               </div>
             </div>
           </div>

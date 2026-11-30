@@ -1,8 +1,9 @@
 package proxyd
 
-// One-click install / adopt of proxyd on this machine (Linux, systemd, root service).
+// One-click install / adopt of proxyd on this machine as a root service: a systemd unit on Linux,
+// a LaunchDaemon (com.dashbord.proxyd) on macOS. See service.go for the two backends.
 //
-//   - Adopt: a proxyd.service already exists → read api-listen / api-secret from the config file
+//   - Adopt: the proxyd service already exists → read api-listen / api-secret from the config file
 //     named in its ExecStart (via sudo), start it if stopped, and save the connection settings.
 //   - Install: download the latest GitHub release for this architecture, verify SHA256SUMS,
 //     install /usr/local/bin/proxyd, write a minimal config with a random api-secret (an existing
@@ -38,6 +39,7 @@ import (
 
 const (
 	defaultConfigPath = "/root/.config/proxyd/config.yaml"
+	darwinConfigPath  = "/var/root/.config/proxyd/config.yaml" // root's home on macOS
 	installBinPath    = "/usr/local/bin/proxyd"
 	unitName          = "proxyd.service"
 	unitPath          = "/etc/systemd/system/proxyd.service"
@@ -90,6 +92,11 @@ func parseExecStart(v string) (bin, cfg string) {
 	for n := range fields {
 		fields[n] = strings.Trim(fields[n], `"'`)
 	}
+	return parseArgv(fields)
+}
+
+// parseArgv extracts the binary and the -c/--config argument from an argv list.
+func parseArgv(fields []string) (bin, cfg string) {
 	if len(fields) == 0 {
 		return "", ""
 	}
@@ -196,14 +203,6 @@ func (p *Integration) runner() (cmdkit.Runner, error) {
 	return p.Local, nil
 }
 
-func (p *Integration) unitState(ctx context.Context, r cmdkit.Runner) unitState {
-	out, err := r.Run(ctx, cmdkit.Cmd{Name: "systemctl", Args: []string{"show", unitName, "-p", "LoadState", "-p", "ActiveState", "-p", "ExecStart", "--no-pager"}})
-	if err != nil {
-		return unitState{}
-	}
-	return parseUnitShow(string(out))
-}
-
 func binaryVersion(ctx context.Context, r cmdkit.Runner, bin string) string {
 	if bin == "" {
 		return ""
@@ -234,22 +233,20 @@ func findBinary() string {
 
 // Detect implements connector.Installer.
 func (p *Integration) Detect(ctx context.Context) connector.InstallInfo {
-	if runtime.GOOS != "linux" {
-		return connector.InstallInfo{Message: "自动安装目前仅支持 Linux（systemd）"}
-	}
 	r, err := p.runner()
 	if err != nil {
 		return connector.InstallInfo{Message: err.Error()}
 	}
-	if !r.LookPath("systemctl") {
-		return connector.InstallInfo{Message: "未找到 systemctl，自动安装需要 systemd"}
+	sb, err := p.backend(r)
+	if err != nil {
+		return connector.InstallInfo{Message: err.Error()}
 	}
-	u := p.unitState(ctx, r)
+	u := sb.state(ctx, r)
 	info := connector.InstallInfo{Supported: true, Action: "install", Running: u.Active}
 	bin := u.Binary
 	if u.Loaded {
 		info.Installed, info.Action = true, "adopt"
-		info.Message = "检测到已安装的 proxyd 服务（" + unitName + "），将读取其配置并接入"
+		info.Message = "检测到已安装的 proxyd 服务（" + sb.name() + "），将读取其配置并接入"
 	} else if bin = lookupBinary(); bin != "" {
 		info.Installed = true
 		info.Message = "检测到 proxyd 程序（" + bin + "），将为它生成配置并注册系统服务"
@@ -282,7 +279,11 @@ func (p *Integration) writeRootFile(ctx context.Context, r cmdkit.Runner, dir, d
 		return err
 	}
 	defer os.Remove(tmp)
-	return p.sudo(ctx, r, "install", "-D", "-m", mode, tmp, dest)
+	// `install -D` is GNU-only; create the parent directory first so this also works on macOS.
+	if err := p.sudo(ctx, r, "mkdir", "-p", path.Dir(dest)); err != nil {
+		return err
+	}
+	return p.sudo(ctx, r, "install", "-m", mode, tmp, dest)
 }
 
 func randomSecret() (string, error) {
@@ -296,10 +297,11 @@ func randomSecret() (string, error) {
 // Install implements connector.Installer.
 func (p *Integration) Install(ctx context.Context, logf func(string, ...any)) (connector.InstallResult, error) {
 	var res connector.InstallResult
-	if runtime.GOOS != "linux" {
-		return res, errors.New("自动安装目前仅支持 Linux（systemd）")
-	}
 	r, err := p.runner()
+	if err != nil {
+		return res, err
+	}
+	sb, err := p.backend(r)
 	if err != nil {
 		return res, err
 	}
@@ -313,16 +315,16 @@ func (p *Integration) Install(ctx context.Context, logf func(string, ...any)) (c
 	}
 	defer os.RemoveAll(dir)
 
-	u := p.unitState(ctx, r)
-	cfgPath := defaultConfigPath
+	u := sb.state(ctx, r)
+	cfgPath := p.configPath()
 	if u.Loaded {
-		logf("[接入] 已存在 %s（%s）", unitName, u.Binary)
+		logf("[接入] 已存在 %s（%s）", sb.name(), u.Binary)
 		if u.ConfigPath != "" {
 			cfgPath = u.ConfigPath
 		}
 		if !u.Active {
 			logf("[服务] 服务未运行，正在启动…")
-			if err := p.sudo(ctx, r, "systemctl", "start", unitName); err != nil {
+			if err := sb.start(ctx, p, r); err != nil {
 				return res, err
 			}
 		}
@@ -355,15 +357,7 @@ func (p *Integration) Install(ctx context.Context, logf func(string, ...any)) (c
 				return res, err
 			}
 		}
-		logf("[服务] 注册 %s", unitPath)
-		if err := p.writeRootFile(ctx, r, dir, unitPath, "0644", renderUnit(bin, cfgPath)); err != nil {
-			return res, err
-		}
-		if err := p.sudo(ctx, r, "systemctl", "daemon-reload"); err != nil {
-			return res, err
-		}
-		logf("[服务] 设置开机自启并启动…")
-		if err := p.sudo(ctx, r, "systemctl", "enable", "--now", unitName); err != nil {
+		if err := sb.register(ctx, p, r, dir, bin, cfgPath, logf); err != nil {
 			return res, err
 		}
 	}
@@ -389,7 +383,7 @@ func (p *Integration) Install(ctx context.Context, logf func(string, ...any)) (c
 			break
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
-			return res, fmt.Errorf("proxyd 已启动但 API 未就绪：%v（可查看 journalctl -u proxyd）", err)
+			return res, fmt.Errorf("proxyd 已启动但 API 未就绪：%v（%s）", err, sb.logHint())
 		}
 		time.Sleep(2 * time.Second)
 	}
@@ -437,9 +431,9 @@ func httpGet(ctx context.Context, url string) (*http.Response, error) {
 // downloadRelease fetches and verifies the latest release archive, extracts the binary and
 // installs it to installBinPath. It returns the installed path.
 func (p *Integration) downloadRelease(ctx context.Context, r cmdkit.Runner, dir string, logf func(string, ...any)) (string, error) {
-	arch := runtime.GOARCH
+	goos, arch := p.goos(), runtime.GOARCH
 	if arch != "amd64" && arch != "arm64" {
-		return "", fmt.Errorf("Release 未提供 linux/%s 的安装包", arch)
+		return "", fmt.Errorf("Release 未提供 %s/%s 的安装包", goos, arch)
 	}
 	logf("[下载] 查询最新版本…")
 	resp, err := httpGet(ctx, p.releaseAPI())
@@ -453,7 +447,7 @@ func (p *Integration) downloadRelease(ctx context.Context, r cmdkit.Runner, dir 
 		return "", fmt.Errorf("解析 Release 信息失败：%w", err)
 	}
 	version := strings.TrimPrefix(rel.TagName, "v")
-	want := fmt.Sprintf("proxyd_%s_linux_%s.tar.gz", version, arch)
+	want := fmt.Sprintf("proxyd_%s_%s_%s.tar.gz", version, goos, arch)
 	var archiveURL, sumsURL string
 	for _, a := range rel.Assets {
 		switch a.Name {
@@ -487,6 +481,9 @@ func (p *Integration) downloadRelease(ctx context.Context, r cmdkit.Runner, dir 
 	}
 	if v := binaryVersion(ctx, r, bin); v != "" {
 		logf("[程序] 解压完成：proxyd %s", v)
+	}
+	if err := p.sudo(ctx, r, "mkdir", "-p", path.Dir(installBinPath)); err != nil {
+		return "", err
 	}
 	if err := p.sudo(ctx, r, "install", "-m", "0755", bin, installBinPath); err != nil {
 		return "", err

@@ -305,7 +305,7 @@ func (c *Client) stageRemoteScript(script string) (string, error) {
 // targets usable: non-interactive SSH on a Mac only has /usr/bin:/bin:/usr/sbin:/sbin on PATH, so Homebrew
 // tools (caddy, docker, node, uv) would be invisible, and colima / OrbStack / Docker Desktop expose their Docker
 // socket inside the login user's home rather than at /var/run/docker.sock.
-const scriptPrelude = `export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/opt/homebrew/sbin:/opt/homebrew/bin"
+const scriptPrelude = `export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/opt/homebrew/sbin:/opt/homebrew/bin:/Applications/Tailscale.app/Contents/MacOS"
 if [ -z "${DOCKER_HOST:-}" ] && [ ! -S /var/run/docker.sock ] && [ -n "${SUDO_USER:-$USER}" ] && [ -d /Users ]; then
   for __s in "/Users/${SUDO_USER:-$USER}/.colima/default/docker.sock" "/Users/${SUDO_USER:-$USER}/.orbstack/run/docker.sock" "/Users/${SUDO_USER:-$USER}/.docker/run/docker.sock"; do
     if [ -S "$__s" ]; then export DOCKER_HOST="unix://$__s"; break; fi
