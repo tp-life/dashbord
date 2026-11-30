@@ -258,14 +258,14 @@ func TestInstallOnMacRegistersLaunchDaemon(t *testing.T) {
 	if _, err := p.Install(context.Background(), func(format string, a ...any) { logs = append(logs, fmt.Sprintf(format, a...)) }); err != nil {
 		t.Fatalf("install: %v\n%s", err, strings.Join(logs, "\n"))
 	}
-	pl := fr.files[plistPath]
+	pl := fr.files[plistFor(launchdLabel)]
 	for _, want := range []string{"<string>" + installBinPath + "</string><string>serve</string><string>-c</string><string>" + darwinConfigPath + "</string>", "<string>" + launchdLabel + "</string>"} {
 		if !strings.Contains(pl, want) {
 			t.Fatalf("plist missing %q:\n%s", want, pl)
 		}
 	}
 	all := strings.Join(fr.cmds, "\n")
-	for _, want := range []string{"sudo launchctl bootstrap system " + plistPath, "sudo launchctl kickstart -k system/" + launchdLabel, "sudo cat " + darwinConfigPath} {
+	for _, want := range []string{"sudo launchctl bootstrap system " + plistFor(launchdLabel), "sudo launchctl kickstart -k system/" + launchdLabel, "sudo cat " + darwinConfigPath} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("missing %q in\n%s", want, all)
 		}
@@ -296,5 +296,28 @@ func TestInstallOnMacAdoptsExistingDaemon(t *testing.T) {
 	all := strings.Join(fr.cmds, "\n")
 	if !strings.Contains(all, "sudo launchctl kickstart system/"+launchdLabel) || !strings.Contains(all, "sudo cat /etc/px.yaml") || len(fr.files) != 0 {
 		t.Fatalf("adopt must only start and read:\n%s\nfiles=%v", all, fr.files)
+	}
+}
+
+func TestMacPrefersProxydLabelAndFallsBackToLegacy(t *testing.T) {
+	old := plistExists
+	defer func() { plistExists = old }()
+
+	on := map[string]bool{}
+	plistExists = func(p string) bool { return on[p] }
+	p := New()
+	p.GOOS = "darwin"
+	ref := func() string { return p.Spec().Services[0].Ref }
+
+	if got := ref(); got != launchdLabel {
+		t.Fatalf("no plist: ref = %s, want %s", got, launchdLabel)
+	}
+	on[plistFor(legacyLaunchdLabel)] = true
+	if got := ref(); got != legacyLaunchdLabel {
+		t.Fatalf("legacy only: ref = %s, want %s", got, legacyLaunchdLabel)
+	}
+	on[plistFor(launchdLabel)] = true
+	if got := ref(); got != launchdLabel {
+		t.Fatalf("both: ref = %s, want %s", got, launchdLabel)
 	}
 }

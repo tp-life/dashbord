@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"os"
 	"runtime"
 	"strings"
 
@@ -14,11 +15,30 @@ import (
 )
 
 // macOS LaunchDaemon that runs proxyd as root (the counterpart of proxyd.service on Linux).
+// launchdLabel is the label proxyd's own `proxyd autostart` registers, so a daemon set up either
+// way is the same job; legacyLaunchdLabel is what older dashbord versions installed.
 const (
-	launchdLabel = "com.dashbord.proxyd"
-	plistPath    = "/Library/LaunchDaemons/" + launchdLabel + ".plist"
-	darwinLog    = "/var/log/proxyd.log"
+	launchdLabel       = "com.proxyd"
+	legacyLaunchdLabel = "com.dashbord.proxyd"
+	darwinLog          = "/var/log/proxyd.log"
 )
+
+func plistFor(label string) string { return "/Library/LaunchDaemons/" + label + ".plist" }
+
+// plistExists reports whether a LaunchDaemon plist is on disk (replaceable in tests).
+var plistExists = func(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}
+
+// darwinLabel is the label of the LaunchDaemon running proxyd: the legacy dashbord job when only
+// that one exists, otherwise proxyd's own label (also used for fresh installs).
+func darwinLabel() string {
+	if !plistExists(plistFor(launchdLabel)) && plistExists(plistFor(legacyLaunchdLabel)) {
+		return legacyLaunchdLabel
+	}
+	return launchdLabel
+}
 
 // goos is the operating system the installer targets (overridable in tests).
 func (p *Integration) goos() string {
@@ -39,7 +59,7 @@ func (p *Integration) configPath() string {
 // serviceRefs are the services running proxyd on this OS, for the connector runtime view.
 func serviceRefs(goos string) []connector.ServiceRef {
 	if goos == "darwin" {
-		return []connector.ServiceRef{{Kind: "launchd", Scope: "system", Ref: launchdLabel, Name: "proxyd"}}
+		return []connector.ServiceRef{{Kind: "launchd", Scope: "system", Ref: darwinLabel(), Name: "proxyd"}}
 	}
 	return []connector.ServiceRef{{Kind: "systemd", Scope: "system", Ref: unitName, Name: "proxyd"}}
 }
@@ -65,7 +85,7 @@ func (p *Integration) backend(r cmdkit.Runner) (svcBackend, error) {
 		if !r.LookPath("launchctl") {
 			return nil, errors.New("未找到 launchctl")
 		}
-		return launchdBackend{}, nil
+		return launchdBackend{label: darwinLabel()}, nil
 	}
 	return nil, fmt.Errorf("自动安装目前仅支持 Linux（systemd）与 macOS（launchd），当前系统为 %s", p.goos())
 }
@@ -103,15 +123,18 @@ func (systemdBackend) register(ctx context.Context, p *Integration, r cmdkit.Run
 
 // ---------- launchd ----------
 
-type launchdBackend struct{}
+type launchdBackend struct{ label string }
 
-func (launchdBackend) name() string    { return launchdLabel }
+func (b launchdBackend) plist() string  { return plistFor(b.label) }
+func (b launchdBackend) target() string { return "system/" + b.label }
+
+func (b launchdBackend) name() string  { return b.label }
 func (launchdBackend) logHint() string { return "可查看 " + darwinLog }
 
-func (launchdBackend) state(ctx context.Context, r cmdkit.Runner) unitState {
+func (b launchdBackend) state(ctx context.Context, r cmdkit.Runner) unitState {
 	var u unitState
 	// LaunchDaemon plists are world-readable, so no sudo is needed to inspect them.
-	out, err := r.Run(ctx, cmdkit.Cmd{Name: "plutil", Args: []string{"-convert", "json", "-o", "-", plistPath}})
+	out, err := r.Run(ctx, cmdkit.Cmd{Name: "plutil", Args: []string{"-convert", "json", "-o", "-", b.plist()}})
 	if err != nil {
 		return u
 	}
@@ -123,48 +146,48 @@ func (launchdBackend) state(ctx context.Context, r cmdkit.Runner) unitState {
 	}
 	u.Loaded = true
 	u.Binary, u.ConfigPath = parseArgv(pl.ProgramArguments)
-	if pr, err := r.Run(ctx, cmdkit.Cmd{Name: "launchctl", Args: []string{"print", "system/" + launchdLabel}}); err == nil {
+	if pr, err := r.Run(ctx, cmdkit.Cmd{Name: "launchctl", Args: []string{"print", b.target()}}); err == nil {
 		u.Active = strings.Contains(string(pr), "state = running")
 	}
 	return u
 }
 
-func (launchdBackend) start(ctx context.Context, p *Integration, r cmdkit.Runner) error {
-	if _, err := r.Run(ctx, cmdkit.Cmd{Name: "launchctl", Args: []string{"print", "system/" + launchdLabel}}); err != nil {
-		if err := p.sudo(ctx, r, "launchctl", "bootstrap", "system", plistPath); err != nil {
+func (b launchdBackend) start(ctx context.Context, p *Integration, r cmdkit.Runner) error {
+	if _, err := r.Run(ctx, cmdkit.Cmd{Name: "launchctl", Args: []string{"print", b.target()}}); err != nil {
+		if err := p.sudo(ctx, r, "launchctl", "bootstrap", "system", b.plist()); err != nil {
 			return err
 		}
 	}
-	return p.sudo(ctx, r, "launchctl", "kickstart", "system/"+launchdLabel)
+	return p.sudo(ctx, r, "launchctl", "kickstart", b.target())
 }
 
 func (b launchdBackend) register(ctx context.Context, p *Integration, r cmdkit.Runner, dir, bin, cfg string, logf func(string, ...any)) error {
-	logf("[服务] 注册 %s", plistPath)
-	if err := p.writeRootFile(ctx, r, dir, plistPath, "0644", renderPlist(bin, cfg)); err != nil {
+	logf("[服务] 注册 %s", b.plist())
+	if err := p.writeRootFile(ctx, r, dir, b.plist(), "0644", renderPlist(b.label, bin, cfg)); err != nil {
 		return err
 	}
-	if err := p.sudo(ctx, r, "chown", "root:wheel", plistPath); err != nil {
+	if err := p.sudo(ctx, r, "chown", "root:wheel", b.plist()); err != nil {
 		return err
 	}
 	logf("[服务] 设置开机自启并启动…")
 	// Reload a stale definition if one was loaded before; a missing job is not an error here.
-	_ = p.sudo(ctx, r, "launchctl", "bootout", "system/"+launchdLabel)
-	if err := p.sudo(ctx, r, "launchctl", "enable", "system/"+launchdLabel); err != nil {
+	_ = p.sudo(ctx, r, "launchctl", "bootout", b.target())
+	if err := p.sudo(ctx, r, "launchctl", "enable", b.target()); err != nil {
 		return err
 	}
-	if err := p.sudo(ctx, r, "launchctl", "bootstrap", "system", plistPath); err != nil {
+	if err := p.sudo(ctx, r, "launchctl", "bootstrap", "system", b.plist()); err != nil {
 		return err
 	}
-	return p.sudo(ctx, r, "launchctl", "kickstart", "-k", "system/"+launchdLabel)
+	return p.sudo(ctx, r, "launchctl", "kickstart", "-k", b.target())
 }
 
-func renderPlist(bin, cfg string) string {
+func renderPlist(label, bin, cfg string) string {
 	x := html.EscapeString
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>` + launchdLabel + `</string>
+  <key>Label</key><string>` + x(label) + `</string>
   <key>ProgramArguments</key>
   <array><string>` + x(bin) + `</string><string>serve</string><string>-c</string><string>` + x(cfg) + `</string></array>
   <key>EnvironmentVariables</key><dict><key>HOME</key><string>/var/root</string></dict>
