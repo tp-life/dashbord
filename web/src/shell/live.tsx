@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api } from '../api'
+import type { HostInput } from '../types'
 
 /*
  * The workbench's live layer: one EventSource (/api/events/stream) for the whole shell, plus the
@@ -309,6 +310,19 @@ export function openLink(l?: UiLink) {
   if (!l) return
   const href = linkHref(l)
   if (window.location.hash !== href) window.location.hash = href
+}
+
+/** Request to the deploy module's hosts page from another module (e.g. Tailscale nodes). */
+export type DeployHostRequest =
+  | { kind: 'create'; input: Partial<HostInput> }
+  | { kind: 'show'; query: string }
+
+export const DEPLOY_HOST_EVENT = 'dashbord:deploy-host'
+
+/** Switches to 部署 · 机器 and either opens the add-host form prefilled or filters to a host. */
+export function openDeployHost(req: DeployHostRequest) {
+  openLink({ module: 'deploy', tab: 'hosts' })
+  window.setTimeout(() => window.dispatchEvent(new CustomEvent<DeployHostRequest>(DEPLOY_HOST_EVENT, { detail: req })), 80)
 }
 
 /** Event a module listens to in order to reopen the view of one of its tasks (e.g. a log modal). */

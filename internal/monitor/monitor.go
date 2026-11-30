@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -98,6 +99,11 @@ func probeWithClient(st *store.Store, host *store.Host, client *sshkit.Client) (
 		cpu, mem, disk, tools, "online", sudoNotice)
 	if err != nil {
 		return nil, err
+	}
+	if ips := ParseIPs(kv["TS_IPS"]); strings.Join(ips, " ") != strings.Join(updated.TailscaleIPs, " ") {
+		if err := st.SetHostTailscaleIPs(host.ID, ips); err == nil {
+			updated.TailscaleIPs = ips
+		}
 	}
 
 	return &ProbeResult{
@@ -490,14 +496,26 @@ func parseTools(csv string) store.InstalledTools {
 		return i < len(p) && strings.TrimSpace(p[i]) == "1"
 	}
 	return store.InstalledTools{
-		Caddy:  at(0),
-		Docker: at(1),
-		Node:   at(2),
-		Python: at(3),
-		UV:     at(4),
-		Rsync:  at(5),
-		Nginx:  at(6),
+		Caddy:     at(0),
+		Docker:    at(1),
+		Node:      at(2),
+		Python:    at(3),
+		UV:        at(4),
+		Rsync:     at(5),
+		Nginx:     at(6),
+		Tailscale: at(7),
 	}
+}
+
+// ParseIPs keeps the valid IP addresses from whitespace-separated command output.
+func ParseIPs(s string) []string {
+	ips := []string{}
+	for _, f := range strings.Fields(s) {
+		if ip := net.ParseIP(f); ip != nil {
+			ips = append(ips, ip.String())
+		}
+	}
+	return ips
 }
 
 func lastLine(s string) string {

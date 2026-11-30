@@ -39,6 +39,10 @@ else
   DISK=$(df -P / 2>/dev/null | awk 'NR==2{ gsub(/%/,"",$5); print $5 }')
 fi
 has_cmd() { command -v "$1" >/dev/null 2>&1 && echo 1 || echo 0; }
+TS_BIN=$(command -v tailscale 2>/dev/null)
+if [ -z "$TS_BIN" ] && [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then TS_BIN=/Applications/Tailscale.app/Contents/MacOS/Tailscale; fi
+TS_HAS=0; TS_IPS=""
+if [ -n "$TS_BIN" ]; then TS_HAS=1; TS_IPS=$("$TS_BIN" ip 2>/dev/null | tr '\n' ' '); fi
 echo "OS_INFO=$OS_INFO"
 echo "OS_FAMILY=$OS_FAMILY"
 echo "ARCH=$ARCH"
@@ -47,5 +51,6 @@ echo "UPTIME_TXT=$UPTIME_TXT"
 echo "CPU=${CPU:-0}"
 echo "MEM=${MEM:-0}"
 echo "DISK=${DISK:-0}"
-echo "TOOLS=$(has_cmd caddy),$(has_cmd docker),$(has_cmd node),$(has_cmd python3),$(has_cmd uv),$(has_cmd rsync),$(has_cmd nginx)"
+echo "TOOLS=$(has_cmd caddy),$(has_cmd docker),$(has_cmd node),$(has_cmd python3),$(has_cmd uv),$(has_cmd rsync),$(has_cmd nginx),$TS_HAS"
+echo "TS_IPS=$TS_IPS"
 `

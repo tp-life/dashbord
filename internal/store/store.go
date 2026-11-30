@@ -204,6 +204,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 		{"hosts", "host_key_fp", "TEXT NOT NULL DEFAULT ''"},
 		{"hosts", "via_proxy", "INTEGER NOT NULL DEFAULT 0"},
 		{"hosts", "os_family", "TEXT NOT NULL DEFAULT ''"},
+		{"hosts", "tailscale_ips", "TEXT NOT NULL DEFAULT ''"},
 		{"init_scripts", "platforms", "TEXT NOT NULL DEFAULT ''"},
 		{"projects", "default_env_vars_json", "TEXT NOT NULL DEFAULT '[]'"},
 		{"projects", "default_docker_config_json", "TEXT NOT NULL DEFAULT '{}'"},
@@ -747,6 +748,19 @@ func (s *Store) SetHostOSFamily(id, family string) error {
 	return err
 }
 
+// SetHostTailscaleIPs records the host's own Tailscale addresses (from a probe or a tailnet join);
+// they link the host to its Tailscale node even when it is managed through another address.
+func (s *Store) SetHostTailscaleIPs(id string, ips []string) error {
+	_, err := s.db.Exec(`UPDATE hosts SET tailscale_ips=? WHERE id=?`, strings.Join(ips, " "), id)
+	return err
+}
+
+// SetHostAddress changes only the SSH address of a host (e.g. switching it to its Tailscale IP).
+func (s *Store) SetHostAddress(id, addr string) error {
+	_, err := s.db.Exec(`UPDATE hosts SET host=?, updated_at=? WHERE id=?`, strings.TrimSpace(addr), time.Now().UTC(), id)
+	return err
+}
+
 func (s *Store) AckHostReboot(id string) error {
 	_, err := s.db.Exec(`UPDATE hosts SET rebooted_recently=0, previous_boot_time=last_boot_time, updated_at=? WHERE id=?`, time.Now().UTC(), id)
 	return err
@@ -800,7 +814,7 @@ const hostSelectSQL = `
 		h.password_enc, h.key_path, h.key_content_enc, h.sudo_password_enc, h.use_ssh_pass_for_sudo,
 		h.jump_host_id, COALESCE(j.name, ''), h.host_key_fp, h.via_proxy,
 		h.os_info, h.os_family, h.arch, h.last_boot_time, h.previous_boot_time, h.rebooted_recently, h.uptime_text,
-		h.cpu_usage, h.mem_usage, h.disk_usage, h.installed_tools_json, h.status, h.last_error,
+		h.cpu_usage, h.mem_usage, h.disk_usage, h.installed_tools_json, h.tailscale_ips, h.status, h.last_error,
 		h.last_checked_at, h.created_at, h.updated_at
 	FROM hosts h
 	LEFT JOIN hosts j ON j.id = h.jump_host_id
@@ -899,13 +913,14 @@ func (s *Store) scanHost(sc scanner) (*Host, error) {
 	var passEnc, keyEnc, sudoEnc, toolsJSON string
 	var useSSHPass, rebooted, viaProxy int
 	var lastChecked sql.NullTime
+	var tsIPs string
 
 	err := sc.Scan(
 		&h.ID, &h.Name, &h.GroupName, &h.Host, &h.Port, &h.Username, &h.AuthType,
 		&passEnc, &h.KeyPath, &keyEnc, &sudoEnc, &useSSHPass,
 		&h.JumpHostID, &h.JumpHostName, &h.HostKeyFP, &viaProxy,
 		&h.OSInfo, &h.OSFamily, &h.Arch, &h.LastBootTime, &h.PreviousBootTime, &rebooted, &h.UptimeText,
-		&h.CPUUsage, &h.MemUsage, &h.DiskUsage, &toolsJSON, &h.Status, &h.LastError,
+		&h.CPUUsage, &h.MemUsage, &h.DiskUsage, &toolsJSON, &tsIPs, &h.Status, &h.LastError,
 		&lastChecked, &h.CreatedAt, &h.UpdatedAt,
 	)
 	if err != nil {
@@ -928,6 +943,7 @@ func (s *Store) scanHost(sc scanner) (*Host, error) {
 		h.LastCheckedAt = &t
 	}
 	_ = json.Unmarshal([]byte(toolsJSON), &h.InstalledTools)
+	h.TailscaleIPs = strings.Fields(tsIPs)
 
 	if passEnc != "" {
 		h.HasPassword = true

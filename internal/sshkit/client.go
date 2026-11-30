@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"dashbord/internal/store"
@@ -106,12 +107,12 @@ func dialHopSSH(ctx context.Context, host *store.Host, via *ssh.Client, timeout 
 	if via == nil {
 		rawConn, err = dialFirstHop(ctx, addr, viaProxy, timeout)
 		if err != nil {
-			return nil, fmt.Errorf("SSH 连接 %s 失败: %w", addr, err)
+			return nil, fmt.Errorf("SSH 连接 %s 失败: %w%s", addr, err, refusedHint(err))
 		}
 	} else {
 		rawConn, err = dialViaJump(ctx, via, addr, timeout)
 		if err != nil {
-			return nil, fmt.Errorf("SSH 隧道连接 %s 失败: %w", addr, err)
+			return nil, fmt.Errorf("SSH 隧道连接 %s 失败: %w%s", addr, err, refusedHint(err))
 		}
 	}
 
@@ -130,6 +131,15 @@ func dialHopSSH(ctx context.Context, host *store.Host, via *ssh.Client, timeout 
 // buildHostKeyCallback implements Trust-On-First-Use (TOFU) SSH host key verification.
 // On first connection (HostKeyFP == ""), it records the SHA256 fingerprint via SaveHostKeyFP if available.
 // On subsequent connections, any fingerprint mismatch aborts the handshake with a clear security warning.
+// refusedHint explains "connection refused": the machine answered, but nothing listens on the SSH
+// port — most often macOS with 远程登录 off, or sshd not installed/started.
+func refusedHint(err error) string {
+	if errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(strings.ToLower(err.Error()), "connection refused") {
+		return "（网络已通，但目标机器的 SSH 端口没有服务在监听：macOS 请在 系统设置 → 通用 → 共享 中开启「远程登录」；Linux 请确认 sshd 已安装并启动，端口填写正确）"
+	}
+	return ""
+}
+
 func buildHostKeyCallback(host *store.Host) ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		fp := ssh.FingerprintSHA256(key)

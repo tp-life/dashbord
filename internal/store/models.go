@@ -10,6 +10,8 @@ type InstalledTools struct {
 	UV     bool `json:"uv"`
 	Rsync  bool `json:"rsync"`
 	Nginx  bool `json:"nginx"`
+	// Tailscale is true when the tailscale CLI is installed.
+	Tailscale bool `json:"tailscale"`
 }
 
 type Host struct {
@@ -40,7 +42,8 @@ type Host struct {
 	MemUsage          float64        `json:"mem_usage"`
 	DiskUsage         float64        `json:"disk_usage"`
 	InstalledTools    InstalledTools `json:"installed_tools"`
-	Status            string         `json:"status"` // online | offline | unknown
+	TailscaleIPs      []string       `json:"tailscale_ips"` // the host's own tailnet addresses, from the last probe
+	Status            string         `json:"status"`        // online | offline | unknown
 	LastError         string         `json:"last_error"`
 	LastCheckedAt     *time.Time     `json:"last_checked_at"`
 	CreatedAt         time.Time      `json:"created_at"`

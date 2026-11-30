@@ -20,6 +20,11 @@ func (t *Integration) Mount(r chi.Router) {
 	r.Get("/status", t.handleStatus)
 	r.Get("/netcheck", t.handleNetcheck)
 	r.Get("/accounts", t.handleAccounts)
+	r.Get("/join-info", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		httpx.WriteJSON(w, http.StatusOK, t.JoinInfo(ctx))
+	})
 	r.Post("/up", t.action(func(ctx context.Context, c *cli, _ json.RawMessage) (string, error) {
 		_, err := c.write(ctx, "up", "--timeout=20s")
 		return "已连接", err

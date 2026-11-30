@@ -235,6 +235,9 @@ type Peer struct {
 	RxBytes        int64     `json:"rx_bytes"`
 	TxBytes        int64     `json:"tx_bytes"`
 	LastSeen       time.Time `json:"last_seen"`
+	// DeployHostID / DeployHostName name the managed host (deploy module) this node is, if any.
+	DeployHostID   string `json:"deploy_host_id,omitempty"`
+	DeployHostName string `json:"deploy_host_name,omitempty"`
 }
 
 // Prefs is the subset of `tailscale debug prefs` shown and edited in the UI.
@@ -256,8 +259,10 @@ type Prefs struct {
 
 // Status is GET /api/x/tailscale/status.
 type Status struct {
-	Where          string   `json:"where"`
-	Remote         bool     `json:"remote"`
+	Where  string `json:"where"`
+	Remote bool   `json:"remote"`
+	// TargetHostID is the managed host tailscale runs on when Remote (nodes are reached through it).
+	TargetHostID   string   `json:"target_host_id,omitempty"`
 	Version        string   `json:"version"`
 	BackendState   string   `json:"backend_state"`
 	AuthURL        string   `json:"auth_url,omitempty"`
@@ -439,6 +444,14 @@ func (t *Integration) collect(ctx context.Context) (*Status, error) {
 		out.Peers = append(out.Peers, toPeer(p))
 	}
 	sortPeers(out.Peers)
+	if t.st != nil {
+		if hosts, err := t.st.ListHosts(); err == nil {
+			linkHosts(hosts, out.Self, out.Peers)
+		}
+	}
+	if id, ok := strings.CutPrefix(cfg.Get(t.Spec(), "target"), "host:"); ok && c.remote {
+		out.TargetHostID = id
+	}
 	if pr, err := c.prefs(ctx); err == nil {
 		out.Prefs = pr
 		if !c.remote {

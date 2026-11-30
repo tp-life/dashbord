@@ -18,13 +18,14 @@ import { api } from '../../api'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
-import { OPEN_TASK_EVENT, useLiveEvent, type LiveTask } from '../../shell/live'
+import { DEPLOY_HOST_EVENT, OPEN_TASK_EVENT, useLiveEvent, type DeployHostRequest, type LiveTask } from '../../shell/live'
 import type { CloudflareConfig, Deployment, DeployTask, Host, InitTask, OverviewData, Project } from '../../types'
 import { BatchDeployModal } from './components/BatchDeployModal'
 import { DeployModal } from './components/DeployModal'
 import { EnvQuickModal } from './components/EnvQuickModal'
 import { HeadscaleModal } from './components/HeadscaleModal'
 import { ProxyNodeModal } from './components/ProxyNodeModal'
+import { TailnetJoinModal } from './components/TailnetJoinModal'
 import { HostInitModal } from './components/HostInitModal'
 import { LogDrawer } from './components/LogDrawer'
 import { QuickDeployModal } from './components/QuickDeployModal'
@@ -90,6 +91,17 @@ export function DeployModule({ active }: { active: boolean }) {
   const [initHost, setInitHost] = useState<Host | null>(null)
   const [headscaleHost, setHeadscaleHost] = useState<Host | null>(null)
   const [proxyNodeHost, setProxyNodeHost] = useState<Host | null>(null)
+  const [tailnetHost, setTailnetHost] = useState<Host | null>(null)
+  const [hostRequest, setHostRequest] = useState<(DeployHostRequest & { seq: number }) | null>(null)
+  useEffect(() => {
+    const on = (e: Event) => {
+      const req = (e as CustomEvent<DeployHostRequest>).detail
+      setTabState('hosts')
+      setHostRequest((r) => ({ ...req, seq: (r?.seq || 0) + 1 }))
+    }
+    window.addEventListener(DEPLOY_HOST_EVENT, on)
+    return () => window.removeEventListener(DEPLOY_HOST_EVENT, on)
+  }, [])
   const [deployTarget, setDeployTarget] = useState<{ dep: Deployment; autoStart: boolean } | null>(null)
   const [batchDeployTarget, setBatchDeployTarget] = useState<{ project: Project; instances: Deployment[]; autoStart?: boolean } | null>(null)
   const [envTarget, setEnvTarget] = useState<
@@ -366,6 +378,8 @@ export function DeployModule({ active }: { active: boolean }) {
             onOpenInit={setInitHost}
             onOpenHeadscale={setHeadscaleHost}
             onOpenProxyNode={setProxyNodeHost}
+            onOpenTailnet={setTailnetHost}
+            request={hostRequest}
             onRequestConfirm={confirm}
             onNotify={notify}
           />
@@ -456,6 +470,13 @@ export function DeployModule({ active }: { active: boolean }) {
         tasks={initTasks}
         onTasksChange={refreshInitTasks}
         onClose={() => setProxyNodeHost(null)}
+        onDone={refreshAll}
+      />
+      <TailnetJoinModal
+        host={tailnetHost}
+        tasks={initTasks}
+        onTasksChange={refreshInitTasks}
+        onClose={() => setTailnetHost(null)}
         onDone={refreshAll}
       />
 

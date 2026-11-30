@@ -60,3 +60,16 @@ export function scriptGroup(platforms: string): ScriptGroup {
   if (mac && linux) return 'any'
   return mac ? 'darwin' : 'linux'
 }
+
+/** The host's SSH address is a Tailscale address (100.64.0.0/10, fd7a:115c:a1e0::/48, *.ts.net). */
+export function isTailnetAddress(addr: string): boolean {
+  const a = addr.trim().toLowerCase().replace(/\.$/, '')
+  const m = /^100\.(\d+)\.\d+\.\d+$/.exec(a)
+  if (m && Number(m[1]) >= 64 && Number(m[1]) <= 127) return true
+  return a.startsWith('fd7a:115c:a1e0:') || a.endsWith('.ts.net')
+}
+
+/** Already on the tailnet: added through its Tailscale address, or the probe found Tailscale IPs. */
+export function inTailnet(h: Host): boolean {
+  return (h.tailscale_ips || []).length > 0 || isTailnetAddress(h.host)
+}

@@ -78,6 +78,7 @@ func main() {
 
 	deployMod := deploy.NewServer(st, depEngine)
 	deployMod.SetEvents(bus)
+	deployMod.TailnetKey = tailscaleInteg.CreatePreauthKey
 
 	work := workspace.New(st, connectors, deployMod, localMod)
 	hub := activity.New(st, bus)
