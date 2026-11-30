@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import DOMPurify from 'dompurify'
-import { ArrowLeft, BookOpen, Circle, CircleDot, ExternalLink, FileDown, Loader2, Star } from 'lucide-react'
+import { ArrowLeft, BookOpen, Circle, CircleDot, ExternalLink, FileDown, Languages, Loader2, RotateCcw, Square, Star } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { EmptyState } from '../../ui/kit'
 import { formatTime } from '../../api'
+import { renderMarkdown } from '../notes/markdown'
+import { streamSSE } from '../ai/api'
 import { articleTitle, rssApi, type ArticleDetail, type ReadingVersion, type RSSSettings, type VersionResult } from './api'
 
 const EMBED_SRC = /^https:\/\/(www\.youtube(-nocookie)?\.com\/embed\/|player\.bilibili\.com\/|player\.vimeo\.com\/video\/)/
@@ -62,6 +64,7 @@ export function Reader({
   aside,
   versions,
   onBodyReady,
+  onOpenAISettings,
 }: {
   id: string
   settings: RSSSettings
@@ -75,6 +78,7 @@ export function Reader({
   /** Reading versions offered besides the original (AI translation is added by the caller). */
   versions?: (a: ArticleDetail) => ReadingVersion[]
   onBodyReady?: (el: HTMLElement, a: ArticleDetail) => void
+  onOpenAISettings?: () => void
 }) {
   const { notify } = useShell()
   const [a, setA] = useState<ArticleDetail | null>(null)
@@ -83,7 +87,31 @@ export function Reader({
   const [ver, setVer] = useState<VersionResult | null>(null)
   const [verBusy, setVerBusy] = useState(false)
   const [fetching, setFetching] = useState(false)
+  const [gen, setGen] = useState<{ text: string; busy: boolean; error?: string } | null>(null)
+  const genAbort = useRef<AbortController | null>(null)
   const scroller = useRef<HTMLDivElement | null>(null)
+  useEffect(() => () => genAbort.current?.abort(), [])
+
+  /** Streams an AI translation of the whole article; the server caches it. */
+  const translate = async (force = false) => {
+    if (!a) return
+    genAbort.current?.abort()
+    const ctl = new AbortController()
+    genAbort.current = ctl
+    let acc = ''
+    setGen({ text: '', busy: true })
+    try {
+      const r = await streamSSE(`/api/rss/articles/${a.id}/generate/translation${force ? '?force=1' : ''}`, undefined, (d) => {
+        acc += d
+        setGen({ text: acc, busy: true })
+      }, ctl.signal)
+      setGen(null)
+      setVer({ version: 'translation', title: a.title_zh || a.title, body: renderMarkdown(acc), source: 'ai', model: r.model })
+    } catch (e: any) {
+      if (e.name === 'AbortError') setGen(null)
+      else setGen({ text: acc, busy: false, error: e.message })
+    }
+  }
 
   useEffect(() => {
     let alive = true
@@ -117,6 +145,8 @@ export function Reader({
   }, [id])
 
   const pick = async (d: ArticleDetail, v: ReadingVersion, quiet = false) => {
+    genAbort.current?.abort()
+    setGen(null)
     setVersion(v)
     if (v === 'original') {
       setVer(null)
@@ -125,7 +155,8 @@ export function Reader({
     setVerBusy(true)
     try {
       const r = await rssApi.version(d.id, v)
-      if (r.missing) {
+      if (r.missing && v === 'translation' && !quiet) setVer(r)
+      else if (r.missing) {
         if (!quiet) notify(`这篇文章还没有${VERSION_LABEL[v]}`, true)
         setVersion('original')
         setVer(null)
@@ -190,7 +221,7 @@ export function Reader({
       </div>
     )
 
-  const offered: ReadingVersion[] = ['original', ...(versions ? versions(a) : a.feed_kind === 'qiaomu' ? (['translation', 'rewrite'] as ReadingVersion[]) : [])]
+  const offered: ReadingVersion[] = ['original', ...(versions ? versions(a) : a.feed_kind === 'qiaomu' ? (['translation', 'rewrite'] as ReadingVersion[]) : (['translation'] as ReadingVersion[]))]
   const title = ver?.title || (version === 'original' ? a.title : articleTitle(a))
   const body = ver?.body ?? a.body
   const width = settings.width === 'wide' ? 'max-w-[920px]' : 'max-w-[720px]'
@@ -251,11 +282,52 @@ export function Reader({
               {a.published_at && <span>· {formatTime(a.published_at)}</span>}
               {version === 'original' && a.full_text && <span className="rounded bg-surface-strong px-1.5 text-[11px] text-muted">已提取全文</span>}
               {ver?.source === 'qiaomu' && <span className="rounded bg-surface-strong px-1.5 text-[11px] text-muted">乔木{VERSION_LABEL[version]}</span>}
-              {ver?.source === 'ai' && <span className="rounded bg-surface-strong px-1.5 text-[11px] text-muted">AI {VERSION_LABEL[version]}{ver.model ? ` · ${ver.model}` : ''}</span>}
+              {ver?.source === 'ai' && (
+                <span className="inline-flex items-center gap-1 rounded bg-surface-strong px-1.5 text-[11px] text-muted">
+                  AI {VERSION_LABEL[version]}
+                  {ver.model ? ` · ${ver.model}` : ''}
+                  {version === 'translation' && (
+                    <button type="button" title="重新翻译" aria-label="重新翻译" className="hover:text-ink" onClick={() => translate(true)}>
+                      <RotateCcw className="h-3 w-3" />
+                    </button>
+                  )}
+                </span>
+              )}
             </div>
             {a.audio && <audio controls preload="none" src={a.audio} className="mt-4 w-full" />}
             <div className="mt-6" style={{ fontSize: '1em' }}>
-              {verBusy && version !== 'original' ? (
+              {gen ? (
+                <div>
+                  {gen.text ? <div className="note-prose rss-prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(gen.text) }} /> : null}
+                  {gen.busy && (
+                    <div className="mt-4 flex items-center gap-2 text-[12px]" style={{ color: 'var(--np-muted)' }}>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" /> AI 正在翻译…
+                      <button type="button" className="inline-flex items-center gap-1 underline" onClick={() => genAbort.current?.abort()}>
+                        <Square className="h-3 w-3" /> 停止
+                      </button>
+                    </div>
+                  )}
+                  {gen.error && (
+                    <div className="mt-4 rounded-md bg-tone-error-soft px-3 py-2 text-[12px] text-tone-error">
+                      翻译失败：{gen.error}
+                      {onOpenAISettings && (
+                        <button type="button" className="ml-2 underline" onClick={onOpenAISettings}>
+                          AI 设置
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : ver?.missing ? (
+                <div className="rounded-md border border-dashed border-hairline px-4 py-10 text-center">
+                  <p className="text-[13px]" style={{ color: 'var(--np-muted)' }}>
+                    这篇文章还没有译文。
+                  </p>
+                  <button type="button" className="ui-btn ui-btn-primary mt-3" onClick={() => translate()}>
+                    <Languages className="h-3.5 w-3.5" /> 用 AI 翻译全文
+                  </button>
+                </div>
+              ) : verBusy && version !== 'original' ? (
                 <div className="space-y-3" aria-busy="true">
                   <div className="ui-skeleton h-4 w-full" />
                   <div className="ui-skeleton h-4 w-full" />

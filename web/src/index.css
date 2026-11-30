@@ -959,3 +959,6 @@
 .rss-prose table { display: block; max-width: 100%; overflow-x: auto; }
 .rss-prose .rss-embed { width: 100%; aspect-ratio: 16 / 9; height: auto; border: 0; border-radius: 6px; }
 .rss-prose iframe:not(.rss-embed) { display: none; }
+.rss-ai-answer { font-size: 13px; line-height: 1.7; }
+.rss-ai-answer > * + * { margin-top: 0.5em; }
+.rss-ai-answer h1, .rss-ai-answer h2, .rss-ai-answer h3 { font-size: 1.05em; }

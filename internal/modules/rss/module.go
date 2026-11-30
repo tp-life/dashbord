@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"dashbord/internal/ai"
 	"dashbord/internal/events"
 	"dashbord/internal/module"
 	"dashbord/internal/store"
@@ -31,6 +32,8 @@ const (
 type Module struct {
 	st     *store.Store
 	Events *events.Bus
+	// AI generates translations, summaries and companion answers (nil disables them).
+	AI     *ai.Service
 	client *http.Client
 	qiaomu *qiaomuClient
 

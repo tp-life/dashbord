@@ -5,6 +5,7 @@ import { useShell } from '../../shell/context'
 import { settingsApi, type ImageStore, type NotesSettings } from './api'
 import { CODE_THEMES, NOTE_THEMES, useCodeTheme } from './theme'
 import { highlightCode } from './highlight'
+import { AISettingsForm } from '../ai/AISettingsForm'
 
 /** Provider presets: how the S3-compatible endpoint is formed and which options apply. */
 interface Preset {
@@ -123,7 +124,7 @@ function ThemeCard({ id, label, hint, swatch, active, onPick }: (typeof NOTE_THE
 /** Notebook appearance (page theme, code theme, width) and image hosting. */
 export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSettings; onClose: () => void; onSaved: (s: NotesSettings) => void }) {
   const { notify } = useShell()
-  const [tab, setTab] = useState<'look' | 'images'>('look')
+  const [tab, setTab] = useState<'look' | 'images' | 'ai'>('look')
   const [s, setS] = useState<NotesSettings>(initial)
   const [account, setAccount] = useState(() => /^([a-z0-9]+)\.r2\.cloudflarestorage\.com$/.exec(initial.image_store.endpoint.replace(/^https?:\/\//, ''))?.[1] || '')
   const [busy, setBusy] = useState(false)
@@ -205,6 +206,7 @@ export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSe
           [
             ['look', '外观'],
             ['images', '图片存储'],
+            ['ai', 'AI 模型'],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -276,6 +278,8 @@ export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSe
             </div>
           </div>
         </div>
+      ) : tab === 'ai' ? (
+        <AISettingsForm />
       ) : (
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-2">

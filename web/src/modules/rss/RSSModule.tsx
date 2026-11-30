@@ -1,21 +1,36 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Newspaper, Plus, RefreshCw, Rss, Settings2 } from 'lucide-react'
+import { Languages, Lightbulb, MessageSquareQuote, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles } from 'lucide-react'
 import { ShellLayout } from '../../shell/Layout'
 import { useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { ArticleList, type ListState } from './ArticleList'
 import { FeedPanel } from './FeedPanel'
 import { Reader, ReaderEmpty } from './Reader'
+import { AISettingsForm } from '../ai/AISettingsForm'
+import { CompanionPanel, SELECTION_PROMPTS, useSelectionToolbar, type SelectionAction } from './Companion'
 import { FeedDialog, FolderDialog, RSSSettingsDialog, SubscribeDialog } from './dialogs'
 import { articleTitle, DEFAULT_RSS_SETTINGS, feedTitle, openArticle, parseSelection, rssApi, selectionKey, type Article, type ArticleDetail, type Feed, type ReadingVersion, type RSSSettings, type Selection, type VersionResult } from './api'
 
 /** Hooks other features (AI, notes) plug into the reader with. */
 export interface ReaderPlugins {
+  /** Extra actions in the selection toolbar (e.g. quote into a note). */
+  selectionActions?: (text: string, articleId: string) => SelectionAction[]
   toolbar?: (a: ArticleDetail, v: VersionResult | null) => ReactNode
   aside?: ReactNode
   versions?: (a: ArticleDetail) => ReadingVersion[]
   onBodyReady?: (el: HTMLElement, a: ArticleDetail) => void
   settingsExtra?: ReactNode
+}
+
+function useMediaQuery(q: string) {
+  const [match, setMatch] = useState(() => window.matchMedia(q).matches)
+  useEffect(() => {
+    const mq = window.matchMedia(q)
+    const on = () => setMatch(mq.matches)
+    mq.addEventListener('change', on)
+    return () => mq.removeEventListener('change', on)
+  }, [q])
+  return match
 }
 
 function readRoute(): { sel: Selection; id: string } {
@@ -49,7 +64,33 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   const [refreshing, setRefreshing] = useState(false)
   const [settings, setSettings] = useState<RSSSettings>(DEFAULT_RSS_SETTINGS)
   const [dialog, setDialog] = useState<{ kind: 'subscribe' } | { kind: 'feed'; feed: Feed } | { kind: 'folder'; folder: string } | { kind: 'settings' } | null>(null)
+  const [companion, setCompanion] = useState(() => localStorage.getItem('dashbord_rss_companion') === '1')
+  const [ask, setAsk] = useState<{ quote: string; prompt?: string; seq: number } | null>(null)
+  useEffect(() => {
+    try {
+      localStorage.setItem('dashbord_rss_companion', companion ? '1' : '0')
+    } catch {
+      // ignore
+    }
+  }, [companion])
+  const askAI = useCallback((quote: string, prompt?: string) => {
+    setCompanion(true)
+    setAsk({ quote, prompt, seq: Date.now() })
+  }, [])
+  const selectionActions = useCallback(
+    (_text: string): SelectionAction[] => [
+      { label: '翻译', icon: Languages, run: (t) => askAI(t, SELECTION_PROMPTS.translate) },
+      { label: '解释', icon: Lightbulb, run: (t) => askAI(t, SELECTION_PROMPTS.explain) },
+      { label: '问 AI', icon: MessageSquareQuote, run: (t) => askAI(t) },
+      ...(plugins?.selectionActions?.(_text, activeIdRef.current) || []),
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [askAI, plugins],
+  )
+  const { attach, toolbar } = useSelectionToolbar(selectionActions)
+  const activeIdRef = useRef('')
   const totalRef = useRef(-1)
+  const wide = useMediaQuery('(min-width: 1536px)')
   const listSeq = useRef(0)
 
   // ------------------------------------------------------------ data
@@ -266,6 +307,9 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
         case '/':
           document.getElementById('rss-search')?.focus()
           break
+        case 'a':
+          setCompanion((v) => !v)
+          break
         default:
           return
       }
@@ -301,6 +345,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
     }))
   })
 
+  activeIdRef.current = activeId
   if (!active) return null
   const unreadTotal = (feeds || []).reduce((s, f) => s + f.unread, 0)
   return (
@@ -352,16 +397,42 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
               settings={settings}
               onBack={() => setActiveId('')}
               onState={markLocal}
-              toolbarExtra={plugins?.toolbar}
-              aside={plugins?.aside}
+              toolbarExtra={(a, v) => (
+                <>
+                  {plugins?.toolbar?.(a, v)}
+                  <button type="button" className={`ui-icon-btn ${companion ? 'text-primary' : ''}`} onClick={() => setCompanion((x) => !x)} title="AI 伴读 (a)" aria-label="AI 伴读" aria-pressed={companion}>
+                    <Sparkles className="h-4 w-4" />
+                  </button>
+                </>
+              )}
+              aside={
+                <>
+                  {plugins?.aside}
+                  {companion && wide && (
+                    <div className="h-full">
+                      <CompanionPanel articleId={activeId} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => setDialog({ kind: 'settings' })} />
+                    </div>
+                  )}
+                </>
+              }
               versions={plugins?.versions}
-              onBodyReady={plugins?.onBodyReady}
+              onBodyReady={(el, a) => {
+                attach(el)
+                plugins?.onBodyReady?.(el, a)
+              }}
+              onOpenAISettings={() => setDialog({ kind: 'settings' })}
             />
           ) : (
             <ReaderEmpty />
           )}
         </div>
       </div>
+      {toolbar}
+      {companion && activeId && !wide && (
+        <div className="fixed inset-y-0 right-0 z-40 shadow-2xl">
+          <CompanionPanel articleId={activeId} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => setDialog({ kind: 'settings' })} />
+        </div>
+      )}
       {dialog?.kind === 'subscribe' && (
         <SubscribeDialog
           folders={folders}
@@ -400,6 +471,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
       )}
       {dialog?.kind === 'settings' && (
         <RSSSettingsDialog initial={settings} onClose={() => setDialog(null)} onSaved={setSettings}>
+          <AISettingsForm />
           {plugins?.settingsExtra}
         </RSSSettingsDialog>
       )}

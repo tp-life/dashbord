@@ -36,6 +36,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/rss/opml", m.handleImportOPML)
 	r.Get("/rss/settings", m.handleGetSettings)
 	r.Put("/rss/settings", m.handleSaveSettings)
+	m.mountAI(r)
 }
 
 func decode(w http.ResponseWriter, r *http.Request, dest any) error {

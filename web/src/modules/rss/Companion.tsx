@@ -1,0 +1,297 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { ArrowUp, Copy, Loader2, MessageSquareQuote, Sparkles, Square, Trash2, X } from 'lucide-react'
+import { useShell } from '../../shell/context'
+import { renderMarkdown } from '../notes/markdown'
+import { streamSSE, type AIMessage } from '../ai/api'
+
+interface Turn extends AIMessage {
+  /** The passage the question was about (shown above the question). */
+  quote?: string
+  error?: string
+  pending?: boolean
+}
+
+const QUICK = [
+  { label: '概括要点', prompt: '用几条要点概括这篇文章。' },
+  { label: '核心观点', prompt: '这篇文章的核心观点和主要论据是什么？' },
+  { label: '解释难点', prompt: '文章里有哪些概念或背景知识普通读者可能不懂？逐个简要解释。' },
+  { label: '有何争议', prompt: '这篇文章有哪些值得商榷或有争议的地方？' },
+  { label: '对我有什么用', prompt: '读完这篇文章，有哪些可以实际行动或借鉴的地方？' },
+]
+
+const SELECTION_TASKS = {
+  translate: '把选中的这段话翻译成简体中文（已经是中文就翻译成英文），只输出译文。',
+  explain: '解释选中的这段话：它在说什么、为什么这么说，结合文章上下文。',
+} as const
+
+function Bubble({ t }: { t: Turn }) {
+  const { notify } = useShell()
+  if (t.role === 'user')
+    return (
+      <div className="ml-6 space-y-1.5">
+        {t.quote && <div className="line-clamp-4 border-l-2 border-hairline-strong pl-2 text-[12px] leading-relaxed text-muted">{t.quote}</div>}
+        <div className="rounded-lg bg-primary-soft px-3 py-2 text-[13px] leading-relaxed text-ink">{t.content}</div>
+      </div>
+    )
+  return (
+    <div className="group space-y-1">
+      {t.content ? (
+        <div className="note-prose rss-ai-answer text-[13px]" dangerouslySetInnerHTML={{ __html: renderMarkdown(t.content) }} />
+      ) : t.pending ? (
+        <div className="flex items-center gap-2 text-[12px] text-muted">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" /> 思考中…
+        </div>
+      ) : null}
+      {t.error && <div className="rounded-md bg-tone-error-soft px-2.5 py-1.5 text-[12px] text-tone-error">{t.error}</div>}
+      {t.content && !t.pending && (
+        <button
+          type="button"
+          className="invisible inline-flex items-center gap-1 rounded px-1 text-[11px] text-muted-soft hover:text-ink group-hover:visible"
+          onClick={() => navigator.clipboard.writeText(t.content).then(() => notify('已复制'))}
+        >
+          <Copy className="h-3 w-3" /> 复制
+        </button>
+      )}
+    </div>
+  )
+}
+
+/** Right-hand AI companion for the open article. */
+export function CompanionPanel({
+  articleId,
+  pending,
+  onConsumed,
+  onClose,
+  onOpenSettings,
+}: {
+  articleId: string
+  /** A request from the selection toolbar: ask about a passage. */
+  pending: { quote: string; prompt?: string; seq: number } | null
+  onConsumed: () => void
+  onClose: () => void
+  onOpenSettings: () => void
+}) {
+  const [turns, setTurns] = useState<Turn[]>([])
+  const [input, setInput] = useState('')
+  const [quote, setQuote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [needsSetup, setNeedsSetup] = useState(false)
+  const abort = useRef<AbortController | null>(null)
+  const list = useRef<HTMLDivElement | null>(null)
+  const inputRef = useRef<HTMLTextAreaElement | null>(null)
+
+  // A new article starts a new conversation.
+  useEffect(() => {
+    abort.current?.abort()
+    setTurns([])
+    setQuote('')
+    setBusy(false)
+  }, [articleId])
+
+  useLayoutEffect(() => {
+    list.current?.scrollTo({ top: list.current.scrollHeight })
+  }, [turns])
+
+  const send = useCallback(
+    async (text: string, q = quote) => {
+      text = text.trim()
+      if (!text || busy) return
+      const history: Turn[] = [...turns.filter((t) => !t.error), { role: 'user', content: text, quote: q || undefined }]
+      setTurns([...history, { role: 'assistant', content: '', pending: true }])
+      setInput('')
+      setQuote('')
+      setBusy(true)
+      const ctl = new AbortController()
+      abort.current = ctl
+      let acc = ''
+      try {
+        await streamSSE(
+          `/api/rss/articles/${articleId}/chat`,
+          { messages: history.map(({ role, content }) => ({ role, content })), selection: q },
+          (d) => {
+            acc += d
+            setTurns((ts) => [...ts.slice(0, -1), { role: 'assistant', content: acc, pending: true }])
+          },
+          ctl.signal,
+        )
+        setTurns((ts) => [...ts.slice(0, -1), { role: 'assistant', content: acc }])
+      } catch (e: any) {
+        if (e.name === 'AbortError') setTurns((ts) => [...ts.slice(0, -1), { role: 'assistant', content: acc || '', error: acc ? undefined : '已停止' }])
+        else {
+          if (e.status === 412) setNeedsSetup(true)
+          setTurns((ts) => [...ts.slice(0, -1), { role: 'assistant', content: acc, error: e.message }])
+        }
+      } finally {
+        setBusy(false)
+        abort.current = null
+      }
+    },
+    [articleId, busy, quote, turns],
+  )
+
+  // Selection toolbar requests.
+  useEffect(() => {
+    if (!pending) return
+    onConsumed()
+    if (pending.prompt) void send(pending.prompt, pending.quote)
+    else {
+      setQuote(pending.quote)
+      requestAnimationFrame(() => inputRef.current?.focus())
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pending?.seq])
+
+  return (
+    <aside aria-label="AI 伴读" className="flex h-full w-[380px] shrink-0 flex-col border-l border-hairline bg-canvas">
+      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-hairline px-3">
+        <Sparkles className="h-4 w-4 text-primary" />
+        <span className="text-[13px] font-medium text-ink">AI 伴读</span>
+        <div className="ml-auto flex items-center">
+          {turns.length > 0 && (
+            <button type="button" className="ui-icon-btn" title="清空对话" aria-label="清空对话" onClick={() => (abort.current?.abort(), setTurns([]))}>
+              <Trash2 className="h-4 w-4" />
+            </button>
+          )}
+          <button type="button" className="ui-icon-btn" title="关闭 (a)" aria-label="关闭伴读" onClick={onClose}>
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+      <div ref={list} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
+        {turns.length === 0 && (
+          <div className="space-y-3 text-[12px] leading-relaxed text-muted">
+            <p>问问关于这篇文章的任何事。在正文里选中一段文字，可以只针对那一段翻译、解释或提问。</p>
+            {needsSetup && (
+              <p className="rounded-md bg-tone-warn-soft px-3 py-2 text-tone-warn">
+                还没有配置 AI 模型。
+                <button type="button" className="ml-1 underline" onClick={onOpenSettings}>
+                  去设置
+                </button>
+              </p>
+            )}
+          </div>
+        )}
+        {turns.map((t, i) => (
+          <Bubble key={i} t={t} />
+        ))}
+      </div>
+      <div className="shrink-0 border-t border-hairline p-3">
+        <div className="mb-2 flex flex-wrap gap-1.5">
+          {QUICK.map((q) => (
+            <button key={q.label} type="button" disabled={busy} onClick={() => send(q.prompt)} className="shrink-0 rounded-full border border-hairline px-2.5 py-0.5 text-[12px] text-muted hover:border-hairline-strong hover:text-ink disabled:opacity-50">
+              {q.label}
+            </button>
+          ))}
+        </div>
+        {quote && (
+          <div className="mb-2 flex items-start gap-2 rounded-md bg-surface px-2.5 py-1.5">
+            <MessageSquareQuote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted" />
+            <span className="line-clamp-3 flex-1 text-[12px] leading-relaxed text-body">{quote}</span>
+            <button type="button" aria-label="移除引用" onClick={() => setQuote('')} className="text-muted-soft hover:text-ink">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+        <div className="relative">
+          <textarea
+            ref={inputRef}
+            rows={2}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                void send(input)
+              }
+            }}
+            placeholder={quote ? '针对选中的段落提问…' : '提问，Enter 发送，Shift+Enter 换行'}
+            className="ui-textarea min-h-[64px] resize-none pr-10 text-[13px]"
+          />
+          {busy ? (
+            <button type="button" aria-label="停止" title="停止" onClick={() => abort.current?.abort()} className="absolute bottom-2 right-2 flex h-7 w-7 items-center justify-center rounded-md bg-ink text-canvas">
+              <Square className="h-3 w-3 fill-current" />
+            </button>
+          ) : (
+            <button type="button" aria-label="发送" disabled={!input.trim()} onClick={() => send(input)} className="absolute bottom-2 right-2 flex h-7 w-7 items-center justify-center rounded-md bg-primary text-on-primary disabled:opacity-40">
+              <ArrowUp className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+      </div>
+    </aside>
+  )
+}
+
+export interface SelectionAction {
+  label: string
+  icon: any
+  run: (text: string) => void
+}
+
+/** Floating toolbar above a text selection inside an article body. */
+export function useSelectionToolbar(actions: (text: string) => SelectionAction[]) {
+  const [sel, setSel] = useState<{ text: string; x: number; y: number } | null>(null)
+  const bound = useRef<HTMLElement | null>(null)
+
+  const attach = useCallback((el: HTMLElement) => {
+    if (bound.current === el) return
+    bound.current = el
+    el.addEventListener('mouseup', () => {
+      setTimeout(() => {
+        const s = window.getSelection()
+        const text = s?.toString().trim() || ''
+        if (!s || !text || s.rangeCount === 0 || !el.contains(s.anchorNode)) return setSel(null)
+        const r = s.getRangeAt(0).getBoundingClientRect()
+        setSel({ text: text.slice(0, 8000), x: r.left + r.width / 2, y: r.top })
+      }, 0)
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!sel) return
+    const hide = (e: Event) => {
+      if ((e.target as HTMLElement)?.closest?.('[data-sel-toolbar]')) return
+      setSel(null)
+    }
+    document.addEventListener('mousedown', hide)
+    document.addEventListener('scroll', hide, true)
+    window.addEventListener('keydown', hide)
+    return () => {
+      document.removeEventListener('mousedown', hide)
+      document.removeEventListener('scroll', hide, true)
+      window.removeEventListener('keydown', hide)
+    }
+  }, [sel])
+
+  const toolbar =
+    sel &&
+    createPortal(
+      <div
+        data-sel-toolbar
+        role="toolbar"
+        aria-label="选中文字操作"
+        className="ui-pop fixed z-50 flex -translate-x-1/2 -translate-y-full items-center gap-0.5 rounded-lg border border-hairline bg-canvas p-1 shadow-lg"
+        style={{ left: Math.max(120, Math.min(window.innerWidth - 120, sel.x)), top: Math.max(8, sel.y - 8) }}
+      >
+        {actions(sel.text).map((a) => (
+          <button
+            key={a.label}
+            type="button"
+            onClick={() => {
+              a.run(sel.text)
+              setSel(null)
+              window.getSelection()?.removeAllRanges()
+            }}
+            className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-body hover:bg-surface-strong hover:text-ink"
+          >
+            <a.icon className="h-3.5 w-3.5" /> {a.label}
+          </button>
+        ))}
+      </div>,
+      document.body,
+    )
+  return { attach, toolbar }
+}
+
+export const SELECTION_PROMPTS = SELECTION_TASKS

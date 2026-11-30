@@ -2,6 +2,7 @@ package rss
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,8 +10,11 @@ import (
 	"strings"
 	"testing"
 
+	"dashbord/internal/ai"
 	"dashbord/internal/crypto"
 	"dashbord/internal/store"
+
+	"github.com/go-chi/chi/v5"
 )
 
 func openStore(t *testing.T) *store.Store {
@@ -167,5 +171,54 @@ func TestCatalogAndHelpers(t *testing.T) {
 	}
 	if backoff(3, 30*60e9) != 4*60*60e9 || backoff(10, 30*60e9) != maxBackoff {
 		t.Fatal("backoff")
+	}
+}
+
+func TestChatAndGenerate(t *testing.T) {
+	st := openStore(t)
+	feedSrv := testServer(t)
+	var lastBody string
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		lastBody = string(raw)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"## 译文\\n\\n内容\"}}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer llm.Close()
+	if _, err := st.SaveAISettings(store.AISettings{Provider: "openai", BaseURL: llm.URL, Model: "m", APIKey: "k"}, false); err != nil {
+		t.Fatal(err)
+	}
+	m := New(st)
+	m.AI = ai.New(st)
+	if _, err := m.Subscribe(context.Background(), subscribeReq{URL: feedSrv.URL + "/feed.xml"}); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := st.ListRSSArticles(store.RSSFilter{Query: "图片"})
+	id := list[0].ID
+	r := chi.NewRouter()
+	m.Mount(r)
+
+	req := httptest.NewRequest("POST", "/rss/articles/"+id+"/chat", strings.NewReader(`{"messages":[{"role":"user","content":"解释一下"}],"selection":"正文片段"}`))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `"delta"`) || !strings.Contains(rec.Body.String(), `"done":true`) {
+		t.Fatalf("chat stream: %s", rec.Body.String())
+	}
+	if !strings.Contains(lastBody, `\u003carticle\u003e`) || !strings.Contains(lastBody, "正文片段") || !strings.Contains(lastBody, `全文 \u0026 图片`) {
+		t.Fatalf("prompt: %s", lastBody)
+	}
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest("POST", "/rss/articles/"+id+"/generate/translation", nil))
+	if !strings.Contains(rec.Body.String(), `"done":true`) {
+		t.Fatalf("generate: %s", rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest("GET", "/rss/articles/"+id+"/versions/translation", nil))
+	if !strings.Contains(rec.Body.String(), `"source":"ai"`) || !strings.Contains(rec.Body.String(), "\\u003ch2\\u003e译文") {
+		t.Fatalf("cached version: %s", rec.Body.String())
+	}
+	if md := htmlToMarkdown(`<h2>标题</h2><p>一段 <strong>加粗</strong> <a href="https://x.example/">链接</a></p><ul><li>甲</li></ul>`); md != "## 标题\n\n一段 **加粗** [链接](https://x.example/)\n\n- 甲" {
+		t.Fatalf("markdown: %q", md)
 	}
 }

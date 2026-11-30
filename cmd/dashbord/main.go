@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"dashbord/internal/activity"
+	"dashbord/internal/ai"
 	"dashbord/internal/autostart"
 	"dashbord/internal/cmdkit"
 	"dashbord/internal/config"
@@ -90,8 +91,10 @@ func main() {
 	notesMod.Events = bus
 	notesMod.Calendar = noteCalendar{scheduleMod}
 
+	aiSvc := ai.New(st)
 	rssMod := rss.New(st)
 	rssMod.Events = bus
+	rssMod.AI = aiSvc
 	rssMod.Start()
 
 	work := workspace.New(st, connectors, deployMod, localMod, scheduleMod, notesMod, rssMod)
@@ -105,6 +108,7 @@ func main() {
 		scheduleMod,
 		notesMod,
 		rssMod,
+		aiSvc,
 		connectors,
 		work,
 		hub,
