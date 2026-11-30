@@ -92,6 +92,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/notes/{id}/unlock", m.handleUnlock)
 	r.Post("/notes/{id}/relock", m.handleRelock)
 	r.Post("/notes/{id}/touch", m.handleTouch)
+	r.Post("/notes/{id}/append", m.handleAppend)
 	r.Post("/notes/{id}/password", m.handleChangePassword)
 }
 

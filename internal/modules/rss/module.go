@@ -33,7 +33,9 @@ type Module struct {
 	st     *store.Store
 	Events *events.Bus
 	// AI generates translations, summaries and companion answers (nil disables them).
-	AI     *ai.Service
+	AI *ai.Service
+	// Notes receives articles saved as notes (nil disables it).
+	Notes  NoteSink
 	client *http.Client
 	qiaomu *qiaomuClient
 

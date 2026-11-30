@@ -37,6 +37,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Get("/rss/settings", m.handleGetSettings)
 	r.Put("/rss/settings", m.handleSaveSettings)
 	m.mountAI(r)
+	m.mountNotes(r)
 }
 
 func decode(w http.ResponseWriter, r *http.Request, dest any) error {
@@ -403,22 +404,28 @@ func (m *Module) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleVersion returns a reading version: original, translation or rewrite.
-func (m *Module) handleVersion(w http.ResponseWriter, r *http.Request) {
-	id, version := chi.URLParam(r, "id"), chi.URLParam(r, "version")
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	v, err := m.Article(ctx, id)
-	if err != nil {
-		writeStoreErr(w, err)
-		return
-	}
-	out := map[string]any{"version": version, "title": v.Title, "source": "feed"}
+// versionView is one reading version of an article.
+type versionView struct {
+	Version string `json:"version"`
+	Title   string `json:"title"`
+	Body    string `json:"body,omitempty"`
+	Source  string `json:"source"` // feed | qiaomu | ai
+	Model   string `json:"model,omitempty"`
+	Missing bool   `json:"missing,omitempty"`
+}
+
+var errUnknownVersion = errors.New("未知的阅读版本")
+
+// version returns the original, translated or rewritten body of an article.
+func (m *Module) version(ctx context.Context, v *ArticleView, version string) (versionView, error) {
+	out := versionView{Version: version, Title: v.Title, Source: "feed"}
 	switch version {
 	case "original":
-		out["body"] = v.Body
+		out.Body = v.Body
 	case "translation", "rewrite":
 		if v.FeedKind == store.FeedKindQiaomu {
 			var title, body string
+			var err error
 			if version == "rewrite" {
 				title, body, err = m.qiaomu.Rewrite(ctx, v.GUID)
 			} else {
@@ -427,30 +434,47 @@ func (m *Module) handleVersion(w http.ResponseWriter, r *http.Request) {
 			}
 			if err == nil {
 				if title != "" {
-					out["title"] = title
+					out.Title = title
 				}
-				out["body"], out["source"] = body, "qiaomu"
-				break
+				out.Body, out.Source = body, "qiaomu"
+				return out, nil
 			}
 			if !errors.Is(err, errNoVersion) {
-				httpx.WriteErr(w, http.StatusBadGateway, err)
-				return
+				return out, err
 			}
 		}
 		// AI-generated versions are cached per article.
-		if c, cerr := m.st.GetRSSAI(id, version); cerr == nil {
-			out["body"], out["source"], out["model"] = markdownToHTML(c.Content), "ai", c.Model
+		if c, err := m.st.GetRSSAI(v.ID, version); err == nil {
+			out.Body, out.Source, out.Model = markdownToHTML(c.Content), "ai", c.Model
 			if version == "translation" && v.TitleZh != "" {
-				out["title"] = v.TitleZh
+				out.Title = v.TitleZh
 			}
-			break
+			return out, nil
 		}
-		out["missing"] = true
+		out.Missing = true
 	default:
-		httpx.WriteErr(w, http.StatusBadRequest, errors.New("未知的阅读版本"))
+		return out, errUnknownVersion
+	}
+	return out, nil
+}
+
+func (m *Module) handleVersion(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	v, err := m.Article(ctx, chi.URLParam(r, "id"))
+	if err != nil {
+		writeStoreErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, out)
+	out, err := m.version(ctx, v, chi.URLParam(r, "version"))
+	switch {
+	case errors.Is(err, errUnknownVersion):
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+	case err != nil:
+		httpx.WriteErr(w, http.StatusBadGateway, err)
+	default:
+		httpx.WriteJSON(w, http.StatusOK, out)
+	}
 }
 
 // ---------------------------------------------------------------- discovery & OPML

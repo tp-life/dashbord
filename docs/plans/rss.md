@@ -1,6 +1,6 @@
 # RSS 阅读器（阅读）
 
-> 状态：草案 · 2026-11-30 · 参考 [joeseesun/qiaomu-rss-dsh](https://github.com/joeseesun/qiaomu-rss-dsh)（只参考功能与内容来源，代码自行用 Go / React 实现，不拷贝其 GPL 代码）
+> 状态：已完成（4 步均已提交）· 2026-11-30 · 参考 [joeseesun/qiaomu-rss-dsh](https://github.com/joeseesun/qiaomu-rss-dsh)（只参考功能与内容来源，代码自行用 Go / React 实现，不拷贝其 GPL 代码）
 
 ## 1. 目标
 
@@ -63,10 +63,12 @@ rss_article_ai(article_id, kind /* translation|summary */, content, model, creat
 |---|---|
 | `GET·PUT /api/ai/settings` | `{provider: anthropic\|openai, base_url, model, api_key}`；Key 加密存储、不回传（只回 `has_key`） |
 | `POST /api/ai/test` | 发一条短消息测试连通 |
-| `POST /api/ai/chat` | SSE 流式：`{messages, context?: {article_id, selection?}, task?}`；后端把文章正文（截断到约 60k 字符）放进 system |
+| `POST /api/rss/articles/{id}/chat` | SSE 流式伴读：`{messages, selection?}`；文章转 Markdown 放进 system（上限 20 万字） |
+| `POST /api/rss/articles/{id}/generate/{translation\|summary}` | SSE 流式生成全文译文 / 摘要，完成后存 `rss_article_ai`（`?force=1` 重新生成） |
 
-- 预设任务：`translate`（翻译成中文）、`explain`、`summarize`；选段时只处理选段，整篇作为参考。
-- 全文译文 `POST /api/rss/articles/{id}/translate`：流式输出，完成后存 `rss_article_ai`。
+- 选段的「翻译 / 解释」由前端作为预设问题发到 chat，整篇作为参考。
+- Claude 走官方 Go SDK（Beta Messages 流式），官方地址下默认开启服务端 fallback（拒答时由备用模型接手）；自定义中转地址不开。
+- 设置里还有「思考力度」（low / medium / high）。
 - 对话不落库（关闭面板即清空），后续需要再加历史。
 - 默认模型：Anthropic `claude-opus-5-5`；OpenAI 兼容接口由用户填 base_url 与模型名（可接 DeepSeek、通义等）。
 
@@ -93,7 +95,7 @@ rss_article_ai(article_id, kind /* translation|summary */, content, model, creat
 ### 笔记联动
 
 - **引用到笔记**：选段浮条 → 弹出笔记选择（搜索 + 「新建笔记」），追加为 `> 引用` + `— [标题](链接)`。后端新增 `POST /api/notes/{id}/append {markdown}`（加密笔记需已解锁）。
-- **存为笔记**：调用 `to-note`，成功后可跳转。
+- **存为笔记**：`POST /api/rss/articles/{id}/to-note {version, parent_id?}`，按当前阅读版本转 Markdown（没有该版本时退回原文）。另有 `GET /api/rss/articles/{id}/markdown`。
 - **编辑器 `/引用文章`**：弹出文章搜索框，选择插入方式：引用卡片（标题链接 + 摘要）/ 全文。
 - **编辑器 `/AI 摘要`**：选文章 → 流式生成摘要插入（未配置 AI 时提示去设置）。
 
@@ -110,4 +112,5 @@ rss_article_ai(article_id, kind /* translation|summary */, content, model, creat
 
 ## 6. 待定
 
-- 播客推荐清单（73 个）来自 GPL-3.0 的 qiaomu-ai-rss 仓库，暂不打包；需要的话可以手工整理一份常用播客。
+- 播客推荐清单（73 个）已按用户决定打包进发现目录（来源仓库为 GPL-3.0，只用了订阅地址数据）。
+- 后续可做：伴读对话落库、AI 回答一键存笔记、伴读面板可拖宽。

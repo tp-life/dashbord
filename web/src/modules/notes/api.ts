@@ -112,6 +112,8 @@ export const notesApi = {
   create: (n: Partial<Note>) => api<Note>('/api/notes', { method: 'POST', body: JSON.stringify(n) }),
   update: (id: string, p: NotePatch) => api<Note>(`/api/notes/${id}`, { method: 'PUT', headers: unlockHeaders(id), body: JSON.stringify(p) }),
   remove: (id: string) => api<{ deleted: number }>(`/api/notes/${id}`, { method: 'DELETE' }),
+  /** Adds Markdown to the end of a note (locked notes need this tab's unlock session). */
+  append: (id: string, markdown: string) => api<Note>(`/api/notes/${id}/append`, { method: 'POST', headers: unlockHeaders(id), body: JSON.stringify({ markdown }) }),
   targets: (id: string) => api<{ targets: PublishTarget[] }>(`/api/notes/${id}/targets`).then((r) => r.targets),
   addTarget: (id: string, t: { host_id: string; remote_path: string; format: PublishFormat }) =>
     api<PublishTarget>(`/api/notes/${id}/targets`, {

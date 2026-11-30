@@ -19,6 +19,7 @@ import { Bold, CalendarDays, Check, Code, Heading1, Heading2, Italic, Link2, Loa
 import { filterSlash, SlashCommand, SlashMenu, slashItems, type SlashItem, type SlashState } from './slash'
 import { BgColor, caretRect, CalendarBlock, DateChip, DatePickerPanel, dateText, EventChip, EventPickerPanel, insertDate, insertEventChip, quickDates, TextColor } from './rich'
 import { ColorButton, EditorToolbar } from './Toolbar'
+import { ArticlePickerPanel, type ArticleRefMode } from './articleRef'
 import { fmtDay } from '../schedule/dates'
 import { parseQuick } from '../schedule/quickParse'
 
@@ -222,7 +223,7 @@ function dateMenuItems(query: string, pick: (e: Editor, r: Range) => void): Slas
   return items
 }
 
-type Picker = { kind: 'date' | 'event'; rect: DOMRect }
+type Picker = { kind: 'date' | 'event'; rect: DOMRect } | { kind: 'article'; rect: DOMRect; mode: ArticleRefMode }
 
 export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, autoFocus, noteId = '' }: BlockEditorProps) {
   const { notify } = useShell()
@@ -313,6 +314,10 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
                 insertEvent: (e: Editor, r: Range) => {
                   e.chain().focus().deleteRange(r).run()
                   setPicker({ kind: 'event', rect: caretRect(e) })
+                },
+                insertArticle: (e: Editor, r: Range, mode: ArticleRefMode) => {
+                  e.chain().focus().deleteRange(r).run()
+                  setPicker({ kind: 'article', rect: caretRect(e), mode })
                 },
                 insertImage: (e: Editor, r: Range) => {
                   e.chain().focus().deleteRange(r).run()
@@ -442,6 +447,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
           }}
         />
       )}
+      {picker?.kind === 'article' && editor && <ArticlePickerPanel rect={picker.rect} editor={editor} mode={picker.mode} onClose={() => setPicker(null)} />}
       {uploading > 0 && (
         <div
           className="fixed bottom-5 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-full border border-hairline bg-canvas px-3.5 py-1.5 text-[12px] text-body shadow-lg"

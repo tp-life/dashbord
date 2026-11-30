@@ -222,3 +222,47 @@ func TestChatAndGenerate(t *testing.T) {
 		t.Fatalf("markdown: %q", md)
 	}
 }
+
+type fakeNotes struct{ parent, title, md string }
+
+func (f *fakeNotes) CreateFromMarkdown(parent, title, md string) (*store.Note, error) {
+	f.parent, f.title, f.md = parent, title, md
+	return &store.Note{ID: "n1", ParentID: parent, Title: title, Content: md}, nil
+}
+
+func TestToNote(t *testing.T) {
+	st := openStore(t)
+	feedSrv := testServer(t)
+	m := New(st)
+	sink := &fakeNotes{}
+	m.Notes = sink
+	if _, err := m.Subscribe(context.Background(), subscribeReq{URL: feedSrv.URL + "/feed.xml"}); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := st.ListRSSArticles(store.RSSFilter{Query: "图片"})
+	id := list[0].ID
+	r := chi.NewRouter()
+	m.Mount(r)
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest("POST", "/rss/articles/"+id+"/to-note", strings.NewReader(`{"parent_id":"p1"}`)))
+	if rec.Code != 200 || sink.parent != "p1" || sink.title != "全文 & 图片" {
+		t.Fatalf("to-note: %d %s %+v", rec.Code, rec.Body.String(), sink)
+	}
+	if !strings.HasPrefix(sink.md, "> 来源：[示例博客]("+feedSrv.URL+"/post/2)") || !strings.Contains(sink.md, "![]("+feedSrv.URL+"/img/a.png)") {
+		t.Fatalf("markdown: %q", sink.md)
+	}
+
+	// A missing translation falls back to the original.
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest("GET", "/rss/articles/"+id+"/markdown?version=translation", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"version":"original"`) {
+		t.Fatalf("markdown fallback: %d %s", rec.Code, rec.Body.String())
+	}
+	_ = st.SaveRSSAI(id, "translation", "## 中文译文", "m")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest("GET", "/rss/articles/"+id+"/markdown?version=translation", nil))
+	if !strings.Contains(rec.Body.String(), `"version":"translation"`) || !strings.Contains(rec.Body.String(), "## 中文译文") {
+		t.Fatalf("markdown translation: %s", rec.Body.String())
+	}
+}

@@ -22,6 +22,8 @@ import {
   Quote,
   Table2,
   type LucideIcon,
+  Newspaper,
+  Sparkles,
 } from 'lucide-react'
 
 /*
@@ -50,6 +52,8 @@ export function slashItems(extra: {
   insertImageLink?: (editor: Editor, range: Range) => void
   insertDate?: (editor: Editor, range: Range) => void
   insertEvent?: (editor: Editor, range: Range) => void
+  /** Reader integration: quote an article / insert an AI summary of one. */
+  insertArticle?: (editor: Editor, range: Range, mode: 'quote' | 'summary') => void
 }): SlashItem[] {
   const chain = (e: Editor, r: Range) => e.chain().focus().deleteRange(r)
   const items: SlashItem[] = [
@@ -204,6 +208,27 @@ export function slashItems(extra: {
       run: (e, r) => insertCalendar(e, 'upcoming', r),
     },
   )
+  if (extra.insertArticle) {
+    const insertArticle = extra.insertArticle
+    items.push(
+      {
+        id: 'article',
+        title: '引用文章',
+        hint: '从阅读里选一篇文章，插入引用卡片或全文',
+        icon: Newspaper,
+        keywords: 'article rss quote yy wz 引用 文章 阅读 订阅',
+        run: (e, r) => insertArticle(e, r, 'quote'),
+      },
+      {
+        id: 'ai-summary',
+        title: 'AI 摘要',
+        hint: '为阅读里的一篇文章生成摘要并插入',
+        icon: Sparkles,
+        keywords: 'ai summary zy 摘要 总结 文章',
+        run: (e, r) => insertArticle(e, r, 'summary'),
+      },
+    )
+  }
   if (extra.newSubPage)
     items.push({
       id: 'page',

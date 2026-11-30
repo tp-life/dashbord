@@ -146,6 +146,10 @@ export const rssApi = {
     api<{ articles: Article[]; next: string }>(`/api/rss/articles?${listParams(lq, before)}&limit=${limit}`),
   search: (q: string, limit = 20) => api<{ articles: Article[] }>(`/api/rss/articles?q=${encodeURIComponent(q)}&limit=${limit}`).then((r) => r.articles),
   article: (id: string) => api<ArticleDetail>(`/api/rss/articles/${id}`),
+  /** The article (a reading version, falling back to the original) as Markdown for notes. */
+  markdown: (id: string, version: ReadingVersion = 'original') => api<ArticleMarkdown>(`/api/rss/articles/${id}/markdown?version=${version}`),
+  toNote: (id: string, version: ReadingVersion = 'original', parentId = '') =>
+    api<{ id: string; title: string }>(`/api/rss/articles/${id}/to-note`, { method: 'POST', body: JSON.stringify({ version, parent_id: parentId }) }),
   setState: (id: string, s: { read?: boolean; starred?: boolean }) => api(`/api/rss/articles/${id}`, { method: 'PUT', body: JSON.stringify(s) }),
   fullText: (id: string) => api<{ body: string }>(`/api/rss/articles/${id}/fulltext`, { method: 'POST' }),
   version: (id: string, v: ReadingVersion) => api<VersionResult>(`/api/rss/articles/${id}/versions/${v}`),
@@ -170,6 +174,28 @@ export const articleTitle = (a: Pick<Article, 'title' | 'title_zh'>) => a.title_
 export const feedTitle = (f: Feed) => f.title || f.url
 
 /** Opens an article in the reader (from other modules and the home widget). */
+export interface ArticleMarkdown {
+  id: string
+  title: string
+  url: string
+  feed_title: string
+  version: ReadingVersion
+  markdown: string
+}
+
+const mdEscape = (s: string) => s.replace(/([[\]])/g, '\\$1')
+
+/** A Markdown blockquote of a passage with a source line, for notes. */
+export function quoteMarkdown(text: string, a: { title: string; url: string; feed_title?: string }): string {
+  const body = text
+    .trim()
+    .split(/\n+/)
+    .map((l) => '> ' + l.trim())
+    .join('\n>\n')
+  const src = a.url ? `[${mdEscape(a.title)}](${a.url})` : a.title
+  return `${body}\n>\n> —— ${src}${a.feed_title ? ' · ' + a.feed_title : ''}`
+}
+
 export function openArticle(id: string, selection = 'all') {
   window.location.hash = `#rss/${selection}/${id}`
 }

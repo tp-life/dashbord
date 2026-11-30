@@ -95,6 +95,7 @@ func main() {
 	rssMod := rss.New(st)
 	rssMod.Events = bus
 	rssMod.AI = aiSvc
+	rssMod.Notes = notesMod
 	rssMod.Start()
 
 	work := workspace.New(st, connectors, deployMod, localMod, scheduleMod, notesMod, rssMod)

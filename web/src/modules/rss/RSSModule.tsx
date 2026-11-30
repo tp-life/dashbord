@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Languages, Lightbulb, MessageSquareQuote, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles } from 'lucide-react'
+import { Languages, Lightbulb, Loader2, MessageSquareQuote, NotebookPen, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles } from 'lucide-react'
 import { ShellLayout } from '../../shell/Layout'
 import { useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
@@ -7,9 +7,10 @@ import { ArticleList, type ListState } from './ArticleList'
 import { FeedPanel } from './FeedPanel'
 import { Reader, ReaderEmpty } from './Reader'
 import { AISettingsForm } from '../ai/AISettingsForm'
+import { QuoteToNoteDialog } from './NoteTarget'
 import { CompanionPanel, SELECTION_PROMPTS, useSelectionToolbar, type SelectionAction } from './Companion'
 import { FeedDialog, FolderDialog, RSSSettingsDialog, SubscribeDialog } from './dialogs'
-import { articleTitle, DEFAULT_RSS_SETTINGS, feedTitle, openArticle, parseSelection, rssApi, selectionKey, type Article, type ArticleDetail, type Feed, type ReadingVersion, type RSSSettings, type Selection, type VersionResult } from './api'
+import { articleTitle, DEFAULT_RSS_SETTINGS, feedTitle, openArticle, parseSelection, quoteMarkdown, rssApi, selectionKey, type Article, type ArticleDetail, type Feed, type ReadingVersion, type RSSSettings, type Selection, type VersionResult } from './api'
 
 /** Hooks other features (AI, notes) plug into the reader with. */
 export interface ReaderPlugins {
@@ -63,7 +64,11 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   const [hasNew, setHasNew] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [settings, setSettings] = useState<RSSSettings>(DEFAULT_RSS_SETTINGS)
-  const [dialog, setDialog] = useState<{ kind: 'subscribe' } | { kind: 'feed'; feed: Feed } | { kind: 'folder'; folder: string } | { kind: 'settings' } | null>(null)
+  const [dialog, setDialog] = useState<
+    { kind: 'subscribe' } | { kind: 'feed'; feed: Feed } | { kind: 'folder'; folder: string } | { kind: 'settings' } | { kind: 'quote'; markdown: string; title: string } | null
+  >(null)
+  const articleRef = useRef<ArticleDetail | null>(null)
+  const [savingNote, setSavingNote] = useState(false)
   const [companion, setCompanion] = useState(() => localStorage.getItem('dashbord_rss_companion') === '1')
   const [ask, setAsk] = useState<{ quote: string; prompt?: string; seq: number } | null>(null)
   useEffect(() => {
@@ -82,6 +87,15 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
       { label: '翻译', icon: Languages, run: (t) => askAI(t, SELECTION_PROMPTS.translate) },
       { label: '解释', icon: Lightbulb, run: (t) => askAI(t, SELECTION_PROMPTS.explain) },
       { label: '问 AI', icon: MessageSquareQuote, run: (t) => askAI(t) },
+      {
+        label: '引用到笔记',
+        icon: NotebookPen,
+        run: (t) => {
+          const a = articleRef.current
+          if (!a) return
+          setDialog({ kind: 'quote', markdown: quoteMarkdown(t, { title: articleTitle(a), url: a.url, feed_title: a.feed_title }), title: articleTitle(a) })
+        },
+      },
       ...(plugins?.selectionActions?.(_text, activeIdRef.current) || []),
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -400,6 +414,26 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
               toolbarExtra={(a, v) => (
                 <>
                   {plugins?.toolbar?.(a, v)}
+                  <button
+                    type="button"
+                    className="ui-icon-btn"
+                    disabled={savingNote}
+                    title="存为笔记（当前阅读版本，转成 Markdown）"
+                    aria-label="存为笔记"
+                    onClick={async () => {
+                      setSavingNote(true)
+                      try {
+                        const n = await rssApi.toNote(a.id, v && !v.missing ? v.version : 'original')
+                        notify(`已存为笔记「${n.title}」`)
+                      } catch (e: any) {
+                        notify('存为笔记失败：' + e.message, true)
+                      } finally {
+                        setSavingNote(false)
+                      }
+                    }}
+                  >
+                    {savingNote ? <Loader2 className="h-4 w-4 animate-spin" /> : <NotebookPen className="h-4 w-4" />}
+                  </button>
                   <button type="button" className={`ui-icon-btn ${companion ? 'text-primary' : ''}`} onClick={() => setCompanion((x) => !x)} title="AI 伴读 (a)" aria-label="AI 伴读" aria-pressed={companion}>
                     <Sparkles className="h-4 w-4" />
                   </button>
@@ -417,6 +451,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
               }
               versions={plugins?.versions}
               onBodyReady={(el, a) => {
+                articleRef.current = a
                 attach(el)
                 plugins?.onBodyReady?.(el, a)
               }}
@@ -469,6 +504,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
           }}
         />
       )}
+      {dialog?.kind === 'quote' && <QuoteToNoteDialog markdown={dialog.markdown} newTitle={dialog.title} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'settings' && (
         <RSSSettingsDialog initial={settings} onClose={() => setDialog(null)} onSaved={setSettings}>
           <AISettingsForm />
