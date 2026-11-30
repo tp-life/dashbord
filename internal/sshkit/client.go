@@ -264,7 +264,7 @@ func (c *Client) Run(cmd string) (string, error) {
 		return "", err
 	}
 	defer sess.Close()
-	out, err := sess.CombinedOutput(cmd)
+	out, err := sess.CombinedOutput(POSIX(cmd))
 	return string(out), err
 }
 
@@ -303,7 +303,7 @@ func (c *Client) stageRemoteScript(script string) (string, error) {
 	sess.Stdout = &stdout
 	sess.Stderr = &stderr
 	cmd := `umask 077 && f=$(mktemp "${TMPDIR:-/tmp}/dashbord-XXXXXXXXXX") && cat > "$f" && printf '%s' "$f"`
-	if err := sess.Run(cmd); err != nil {
+	if err := sess.Run(POSIX(cmd)); err != nil {
 		return "", fmt.Errorf("上传远端脚本失败: %w (%s)", err, strings.TrimSpace(stderr.String()))
 	}
 	remotePath := strings.TrimSpace(stdout.String())
@@ -370,7 +370,7 @@ func (c *Client) RunSudoStream(ctx context.Context, script string, onLine func(l
 		return "", err
 	}
 
-	if err := sess.Start(fullCmd); err != nil {
+	if err := sess.Start(POSIX(fullCmd)); err != nil {
 		return "", err
 	}
 
@@ -434,7 +434,7 @@ func (c *Client) RunStream(ctx context.Context, cmd string, onLine func(line str
 		return err
 	}
 
-	if err := sess.Start(cmd); err != nil {
+	if err := sess.Start(POSIX(cmd)); err != nil {
 		return err
 	}
 
@@ -652,6 +652,31 @@ func (p *PTYSession) ElevateRoot() error {
 
 func (p *PTYSession) Close() error {
 	return p.Session.Close()
+}
+
+// POSIX wraps a POSIX sh command line so it runs the same whatever the account's login shell is.
+// SSH always hands the command to the login shell, and fish / csh reject sh syntax such as
+// `f=$(...)` or `rc=$?`; `sh -c '<cmd>'` parses identically in sh, bash, zsh and fish.
+func POSIX(cmd string) string { return "sh -c " + anyShellQuote(cmd) }
+
+// anyShellQuote single-quotes s for both POSIX shells and fish. Inside single quotes fish still
+// treats a backslash before ' or another backslash as an escape, so both characters are emitted
+// outside the quotes, as "'" and "\\", which every one of these shells reads the same way.
+func anyShellQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('\'')
+	for _, r := range s {
+		switch r {
+		case '\'':
+			b.WriteString(`'"'"'`)
+		case '\\':
+			b.WriteString(`'"\\"'`)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('\'')
+	return b.String()
 }
 
 func ShellQuote(s string) string {
