@@ -37,6 +37,8 @@ const (
 	TypeScheduleChanged  = "schedule.changed"
 	TypeNotesChanged     = "notes.changed"
 	TypeNotePublished    = "notes.published"
+	// TypeRSSChanged is live-only: feeds were refreshed or articles changed state.
+	TypeRSSChanged = "rss.changed"
 )
 
 // Severities of an event as shown in the activity feed.

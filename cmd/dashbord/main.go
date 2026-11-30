@@ -28,6 +28,7 @@ import (
 	"dashbord/internal/modules/deploy"
 	"dashbord/internal/modules/localsvc"
 	"dashbord/internal/modules/notes"
+	"dashbord/internal/modules/rss"
 	"dashbord/internal/modules/schedule"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
@@ -89,7 +90,11 @@ func main() {
 	notesMod.Events = bus
 	notesMod.Calendar = noteCalendar{scheduleMod}
 
-	work := workspace.New(st, connectors, deployMod, localMod, scheduleMod, notesMod)
+	rssMod := rss.New(st)
+	rssMod.Events = bus
+	rssMod.Start()
+
+	work := workspace.New(st, connectors, deployMod, localMod, scheduleMod, notesMod, rssMod)
 	hub := activity.New(st, bus)
 	hub.OnChange = work.Invalidate
 	hub.Start()
@@ -99,6 +104,7 @@ func main() {
 		localMod,
 		scheduleMod,
 		notesMod,
+		rssMod,
 		connectors,
 		work,
 		hub,

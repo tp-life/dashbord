@@ -1,0 +1,171 @@
+package rss
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"dashbord/internal/crypto"
+	"dashbord/internal/store"
+)
+
+func openStore(t *testing.T) *store.Store {
+	t.Helper()
+	dir := t.TempDir()
+	cipher, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "test.db"), cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+const rss2 = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel><title>示例博客</title><link>%BASE%/</link>
+<item><title>短摘要</title><link>%BASE%/post/1</link><guid>p1</guid><pubDate>Mon, 30 Nov 2026 08:00:00 +0000</pubDate>
+<description>只有一句话。</description><dc:creator>作者甲</dc:creator></item>
+<item><title><![CDATA[全文 &amp; 图片]]></title><link>/post/2</link><pubDate>Sun, 29 Nov 2026 08:00:00 +0000</pubDate>
+<content:encoded><![CDATA[<p onclick="x()">正文<script>alert(1)</script><img data-src="/img/a.png" src="data:image/gif;base64,R0lGOD"></p><a href="/rel">相对</a>]]></content:encoded>
+<enclosure url="%BASE%/a.mp3" type="audio/mpeg" length="1"/></item>
+</channel></rss>`
+
+const page = `<!doctype html><html><head><title>文章</title>
+<link rel="alternate" type="application/rss+xml" href="/feed.xml"></head>
+<body><nav>导航 菜单</nav><article><h1>第一篇</h1>` +
+	`<p>这是一段足够长的正文，用来让正文提取认为这里是文章主体。这是一段足够长的正文，用来让正文提取认为这里是文章主体。这是一段足够长的正文，用来让正文提取认为这里是文章主体。</p>` +
+	`<p>第二段同样很长，包含更多的文字内容，保证可读性算法能选中这个节点作为正文。第二段同样很长，包含更多的文字内容，保证可读性算法能选中这个节点作为正文。</p>` +
+	`<p>第三段继续补充内容，第三段继续补充内容，第三段继续补充内容，第三段继续补充内容，第三段继续补充内容。</p></article><footer>版权</footer></body></html>`
+
+func testServer(t *testing.T) *httptest.Server {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/feed.xml":
+			if r.Header.Get("If-None-Match") == `"v1"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"v1"`)
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = w.Write([]byte(strings.ReplaceAll(rss2, "%BASE%", srv.URL)))
+		case "/", "/post/1":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(page))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestSubscribeFetchAndFullText(t *testing.T) {
+	st := openStore(t)
+	srv := testServer(t)
+	m := New(st)
+	ctx := context.Background()
+
+	// A web page resolves to its advertised feed.
+	feed, err := m.Subscribe(ctx, subscribeReq{URL: srv.URL + "/", Folder: "技术"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if feed.URL != srv.URL+"/feed.xml" || feed.Title != "示例博客" {
+		t.Fatalf("feed: %+v", feed)
+	}
+	if _, err := m.Subscribe(ctx, subscribeReq{URL: srv.URL + "/feed.xml"}); err != store.ErrFeedExists {
+		t.Fatalf("duplicate: %v", err)
+	}
+	list, _ := st.ListRSSArticles(store.RSSFilter{})
+	if len(list) != 2 {
+		t.Fatalf("articles: %d", len(list))
+	}
+	var short, full store.RSSArticle
+	for _, a := range list {
+		if a.GUID == "p1" {
+			short = a
+		} else {
+			full = a
+		}
+	}
+	if short.Author != "作者甲" || full.Title != "全文 & 图片" || full.URL != srv.URL+"/post/2" || full.GUID != full.URL {
+		t.Fatalf("normalize: %+v / %+v", short, full)
+	}
+	v, err := m.Article(ctx, full.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(v.Body, "script") || strings.Contains(v.Body, "onclick") || !strings.Contains(v.Body, `src="`+srv.URL+`/img/a.png"`) || !strings.Contains(v.Body, srv.URL+"/rel") {
+		t.Fatalf("sanitize: %s", v.Body)
+	}
+	if v.Audio != srv.URL+"/a.mp3" {
+		t.Fatalf("audio %q", v.Audio)
+	}
+	// The short entry is completed from its web page and cached.
+	v, err = m.Article(ctx, short.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.FullText || !strings.Contains(v.Body, "第二段") || strings.Contains(v.Body, "导航") {
+		t.Fatalf("full text: %v %s", v.FullError, v.Body)
+	}
+
+	// Conditional fetch: 304 is success without changes.
+	f, _ := st.GetRSSFeed(feed.ID)
+	f.ETag = `"v1"`
+	if n, err := m.fetchFeed(ctx, f); err != nil || n != 0 {
+		t.Fatalf("304: %v %d", err, n)
+	}
+}
+
+func TestOPMLRoundTrip(t *testing.T) {
+	in := `<?xml version="1.0"?><opml version="1.0"><head><title>x</title></head><body>
+<outline text="技术"><outline text="A" type="rss" xmlUrl="https://a.example/feed"/></outline>
+<outline text="B" title="B 博客" xmlUrl="https://b.example/rss" htmlUrl="https://b.example"/>
+</body></opml>`
+	feeds, err := parseOPML([]byte(in))
+	if err != nil || len(feeds) != 2 || feeds[0].Folder != "技术" || feeds[1].Title != "B 博客" {
+		t.Fatalf("%v %+v", err, feeds)
+	}
+	out, err := buildOPML([]store.RSSFeed{
+		{Kind: store.FeedKindRSS, URL: "https://a.example/feed", Title: "A", Folder: "技术"},
+		{Kind: store.FeedKindQiaomu, URL: "xnews", Title: "X"},
+		{Kind: store.FeedKindRSS, URL: "https://b.example/rss", Title: "B"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := parseOPML(out)
+	if err != nil || len(back) != 2 || back[0].Folder != "技术" || back[1].URL != "https://b.example/rss" {
+		t.Fatalf("%v %+v\n%s", err, back, out)
+	}
+}
+
+func TestCatalogAndHelpers(t *testing.T) {
+	items, total, tags := searchCatalog("darknet", "播客", 5)
+	if total != 1 || items[0].Kind != "podcast" || len(tags) == 0 {
+		t.Fatalf("podcasts: %d %+v", total, items)
+	}
+	if items, _, _ := searchCatalog("阮一峰", "", 5); len(items) == 0 {
+		t.Fatal("search by name")
+	}
+	if got := sanitizeHTML("第一段\n\n<第二段>", nil); got != "<p>第一段</p><p>&lt;第二段&gt;</p>" {
+		t.Fatalf("plain text: %s", got)
+	}
+	base, _ := url.Parse("https://x.example/a/")
+	if got := sanitizeHTML(`<iframe src="https://evil.example/"></iframe><iframe src="https://player.bilibili.com/player.html?bvid=1"></iframe><img src="a.png" srcset="b.png 2x">`, base); strings.Contains(got, "evil") || !strings.Contains(got, "bilibili") || !strings.Contains(got, "https://x.example/a/b.png 2x") {
+		t.Fatalf("embeds: %s", got)
+	}
+	if backoff(3, 30*60e9) != 4*60*60e9 || backoff(10, 30*60e9) != maxBackoff {
+		t.Fatal("backoff")
+	}
+}
