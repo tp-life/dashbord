@@ -1,0 +1,129 @@
+package deploy
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"dashbord/internal/module"
+)
+
+const maxListedAlerts = 5
+
+// Summary implements module.Summarizer from stored state only (no SSH): host status and
+// deployment runtime status are refreshed by inspections, so this is cheap.
+func (s *Server) Summary(ctx context.Context) (module.Summary, error) {
+	hosts, err := s.Store.ListHosts()
+	if err != nil {
+		return module.Summary{}, err
+	}
+	deps, err := s.Store.ListDeployments("", "")
+	if err != nil {
+		return module.Summary{}, err
+	}
+
+	var alerts []module.Alert
+	add := func(a module.Alert) bool {
+		if len(alerts) >= maxListedAlerts {
+			return false
+		}
+		alerts = append(alerts, a)
+		return true
+	}
+
+	online, offline, moreHosts := 0, 0, 0
+	for _, h := range hosts {
+		switch h.Status {
+		case "online":
+			online++
+		case "offline":
+			offline++
+			if !add(module.Alert{
+				ID: "deploy.host." + h.ID + ".offline", Severity: module.ToneWarn, Title: "机器 " + h.Name + " 离线",
+				Detail: h.LastError, Link: &module.Link{Module: "deploy", Tab: "hosts", Ref: h.ID},
+			}) {
+				moreHosts++
+			}
+		}
+	}
+
+	running, stopped, moreDeps := 0, 0, 0
+	for _, d := range deps {
+		switch d.RuntimeStatus {
+		case "running":
+			running++
+		case "stopped", "failed":
+			stopped++
+			name := d.ProjectName
+			if d.InstanceName != "" {
+				name += " (" + d.InstanceName + ")"
+			}
+			what := "已停止"
+			sev := module.ToneWarn
+			if d.RuntimeStatus == "failed" {
+				what, sev = "运行失败", module.ToneError
+			}
+			if !add(module.Alert{
+				ID: "deploy.dep." + d.ID + "." + d.RuntimeStatus, Severity: sev, Title: name + " " + what,
+				Detail: "位于 " + d.HostName, Link: &module.Link{Module: "deploy", Tab: "deployments", Ref: d.ID},
+			}) {
+				moreDeps++
+			}
+		}
+	}
+	if moreHosts+moreDeps > 0 {
+		alerts = append(alerts, module.Alert{
+			ID: "deploy.more", Severity: module.ToneWarn, Title: fmt.Sprintf("另有 %d 项异常", moreHosts+moreDeps),
+			Link: &module.Link{Module: "deploy", Tab: "overview"},
+		})
+	}
+
+	tasks := 0
+	if s.InitTasks != nil {
+		for _, t := range s.InitTasks.List(false) {
+			if t.Status == "running" {
+				tasks++
+			}
+		}
+	}
+	if s.DeployTasks != nil {
+		for _, t := range s.DeployTasks.List(false) {
+			if t.Status == "running" {
+				tasks++
+			}
+		}
+	}
+
+	parts := []string{fmt.Sprintf("%d 台机器", len(hosts)), fmt.Sprintf("%d 个实例", len(deps))}
+	if stopped > 0 {
+		parts = append(parts, fmt.Sprintf("%d 个异常", stopped))
+	}
+	if alerts == nil {
+		alerts = []module.Alert{}
+	}
+	return module.Summary{
+		ModuleID: s.ID(),
+		State:    module.StateFromAlerts(alerts),
+		Headline: strings.Join(parts, " · "),
+		Metrics: []module.Metric{
+			{Key: "hosts", Label: "机器在线", Value: fmt.Sprintf("%d/%d", online, len(hosts)), Tone: toneIf(offline > 0, module.ToneWarn)},
+			{Key: "deployments", Label: "实例运行", Value: fmt.Sprintf("%d/%d", running, len(deps)), Tone: toneIf(stopped > 0, module.ToneWarn)},
+			{Key: "tasks", Label: "进行中任务", Value: fmt.Sprintf("%d", tasks), Tone: toneIf(tasks > 0, module.ToneInfo)},
+		},
+		Alerts:    alerts,
+		UpdatedAt: time.Now(),
+	}, nil
+}
+
+func toneIf(cond bool, t module.Tone) module.Tone {
+	if cond {
+		return t
+	}
+	return ""
+}
+
+// Manifest implements module.Describer.
+func (s *Server) Manifest() module.Manifest {
+	return module.Manifest{ID: s.ID(), Title: "远程部署", Description: "无 Agent 部署运维", Kind: module.KindBuiltin, Enabled: true, State: "ok"}
+}

@@ -1,0 +1,32 @@
+package integrations
+
+import (
+	"context"
+
+	"dashbord/internal/connector"
+	"dashbord/internal/modules/localsvc"
+)
+
+// RuntimeProbe adapts the local services module into the connector manager's runtime probe:
+// integrations declare the services that run them, and their state is read through localsvc
+// whether or not the user added them to the local services list.
+func RuntimeProbe(local *localsvc.Module) connector.RuntimeProbe {
+	return func(ctx context.Context, ref connector.ServiceRef) connector.ServiceRuntime {
+		rs := local.StatusOfRef(ctx, ref.Kind, ref.Scope, ref.Ref)
+		return connector.ServiceRuntime{ServiceRef: ref, State: runtimeState(rs.State), Managed: rs.Managed, ServiceID: rs.ServiceID, Message: rs.Message}
+	}
+}
+
+func runtimeState(s string) string {
+	switch s {
+	case localsvc.StateRunning, localsvc.StateStarting:
+		return connector.RuntimeRunning
+	case localsvc.StateStopped, localsvc.StateStopping:
+		return connector.RuntimeStopped
+	case localsvc.StateFailed:
+		return connector.RuntimeFailed
+	case localsvc.StateNotFound:
+		return connector.RuntimeNotInstalled
+	}
+	return connector.RuntimeUnknown
+}

@@ -1,0 +1,248 @@
+package workspace
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"dashbord/internal/connector"
+	"dashbord/internal/crypto"
+	"dashbord/internal/events"
+	"dashbord/internal/module"
+	"dashbord/internal/store"
+
+	"github.com/go-chi/chi/v5"
+)
+
+// ---------- fakes ----------
+
+type fakeMod struct {
+	id    string
+	sum   func(ctx context.Context) (module.Summary, error)
+	calls atomic.Int32
+}
+
+func (f *fakeMod) ID() string       { return f.id }
+func (f *fakeMod) Mount(chi.Router) {}
+func (f *fakeMod) Close() error     { return nil }
+func (f *fakeMod) Manifest() module.Manifest {
+	return module.Manifest{ID: f.id, Title: "T-" + f.id, Kind: module.KindBuiltin, Enabled: true}
+}
+func (f *fakeMod) Summary(ctx context.Context) (module.Summary, error) {
+	f.calls.Add(1)
+	return f.sum(ctx)
+}
+
+// plainMod has no Summarizer.
+type plainMod struct{ id string }
+
+func (p plainMod) ID() string       { return p.id }
+func (p plainMod) Mount(chi.Router) {}
+func (p plainMod) Close() error     { return nil }
+
+type fakeInteg struct {
+	id     string
+	calls  atomic.Int32
+	health connector.Status
+}
+
+func (f *fakeInteg) ID() string { return f.id }
+func (f *fakeInteg) Spec() connector.Spec {
+	return connector.Spec{ID: f.id, Title: "Tool " + f.id, Kind: connector.KindHTTP,
+		Services: []connector.ServiceRef{{Kind: "systemd", Scope: "system", Ref: f.id + ".service", Name: f.id}}}
+}
+func (f *fakeInteg) Configure(connector.Config) {}
+func (f *fakeInteg) Check(context.Context, connector.Config) connector.Status {
+	return f.health
+}
+func (f *fakeInteg) Mount(chi.Router) {}
+func (f *fakeInteg) Close() error     { return nil }
+func (f *fakeInteg) Summary(context.Context) (module.Summary, error) {
+	f.calls.Add(1)
+	return module.Summary{State: module.ToneOK, Headline: "fine", Metrics: []module.Metric{{Key: "a"}, {Key: "b"}, {Key: "c"}, {Key: "d"}, {Key: "e"}}}, nil
+}
+
+func openStore(t *testing.T) *store.Store {
+	t.Helper()
+	dir := t.TempDir()
+	cipher, err := crypto.LoadOrCreate(filepath.Join(dir, "k"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "db"), cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+// newManager enables the integrations listed in enabled and waits for their first health check.
+func newManager(t *testing.T, st *store.Store, enabled []string, integs ...connector.Integration) *connector.Manager {
+	t.Helper()
+	for _, id := range enabled {
+		if _, err := st.SaveConnector(id, store.ConnectorInput{Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := connector.NewManager(st, events.New(), integs...)
+	m.SetRuntimeProbe(func(ctx context.Context, ref connector.ServiceRef) connector.ServiceRuntime {
+		return connector.ServiceRuntime{State: connector.RuntimeRunning}
+	})
+	m.Start()
+	t.Cleanup(func() { _ = m.Close() })
+	deadline := time.Now().Add(2 * time.Second)
+	for _, id := range enabled {
+		for m.Status(id).State == connector.StateUnknown && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	return m
+}
+
+func okSummary(headline string) func(context.Context) (module.Summary, error) {
+	return func(context.Context) (module.Summary, error) {
+		return module.Summary{State: module.ToneOK, Headline: headline}, nil
+	}
+}
+
+// ---------- tests ----------
+
+func TestSummaryAggregatesAndDegrades(t *testing.T) {
+	st := openStore(t)
+	on := &fakeInteg{id: "on", health: connector.Status{State: connector.StateOK}}
+	off := &fakeInteg{id: "off", health: connector.Status{State: connector.StateOK}}
+	broken := &fakeInteg{id: "broken", health: connector.Status{State: connector.StateError, Message: "refused"}}
+	conns := newManager(t, st, []string{"on", "broken"}, on, off, broken)
+
+	fast := &fakeMod{id: "deploy", sum: okSummary("3 台机器")}
+	slow := &fakeMod{id: "local", sum: func(ctx context.Context) (module.Summary, error) {
+		time.Sleep(10 * time.Second) // ignores ctx on purpose
+		return module.Summary{}, nil
+	}}
+	panics := &fakeMod{id: "boom", sum: func(context.Context) (module.Summary, error) { panic("kaboom") }}
+	w := New(st, conns, fast, slow, panics, plainMod{id: "plain"})
+
+	start := time.Now()
+	resp, err := w.Summary(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > summaryTimeout+time.Second {
+		t.Fatalf("aggregate took %v, slow module was not bounded", d)
+	}
+
+	got := map[string]module.Summary{}
+	var order []string
+	for _, s := range resp.Summaries {
+		got[s.ModuleID] = s
+		order = append(order, s.ModuleID)
+	}
+	if strings.Join(order, ",") != "deploy,local,boom,plain,on,broken" {
+		t.Fatalf("order = %v", order)
+	}
+	if got["deploy"].Headline != "3 台机器" || got["deploy"].Title != "T-deploy" || got["deploy"].Kind != module.KindBuiltin {
+		t.Fatalf("deploy = %+v", got["deploy"])
+	}
+	if got["local"].State != module.ToneUnknown || !strings.Contains(got["local"].Error, "超时") {
+		t.Fatalf("slow module = %+v", got["local"])
+	}
+	if got["boom"].State != module.ToneUnknown || !strings.Contains(got["boom"].Error, "kaboom") {
+		t.Fatalf("panicking module = %+v", got["boom"])
+	}
+	if got["plain"].State != module.ToneMuted || got["plain"].Metrics == nil || got["plain"].Alerts == nil {
+		t.Fatalf("plain module = %+v", got["plain"])
+	}
+	if s := got["on"]; s.Headline != "fine" || s.Kind != module.KindConnector || len(s.Metrics) != module.MaxMetrics {
+		t.Fatalf("enabled connector = %+v", s)
+	}
+	if s := got["broken"]; s.State != module.ToneError || len(s.Alerts) != 1 {
+		t.Fatalf("unhealthy connector = %+v", s)
+	}
+	if broken.calls.Load() != 0 {
+		t.Fatal("unhealthy connector's Summary must not be called")
+	}
+	if _, ok := got["off"]; ok || off.calls.Load() != 0 {
+		t.Fatal("disabled connector must not be summarized")
+	}
+
+	// Every integration (also disabled) is listed with its runtime state.
+	if len(resp.Connectors) != 3 {
+		t.Fatalf("connectors = %+v", resp.Connectors)
+	}
+	for _, c := range resp.Connectors {
+		if c.Runtime.State != connector.RuntimeRunning || len(c.Runtime.Services) != 1 {
+			t.Fatalf("connector %s runtime = %+v", c.ID, c.Runtime)
+		}
+		if c.ID == "off" && (c.Enabled || c.Health.State != connector.StateDisabled) {
+			t.Fatalf("off = %+v", c)
+		}
+	}
+}
+
+func TestSummaryCache(t *testing.T) {
+	st := openStore(t)
+	m := &fakeMod{id: "deploy", sum: okSummary("x")}
+	w := New(st, nil, m)
+	for i := 0; i < 3; i++ {
+		if _, err := w.Summary(context.Background(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := m.calls.Load(); n != 1 {
+		t.Fatalf("cached: %d calls", n)
+	}
+	if _, err := w.Summary(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if n := m.calls.Load(); n != 2 {
+		t.Fatalf("fresh: %d calls", n)
+	}
+}
+
+func TestLayoutAPI(t *testing.T) {
+	st := openStore(t)
+	px := &fakeInteg{id: "proxyd", health: connector.Status{State: connector.StateOK}}
+	conns := newManager(t, st, nil, px)
+	w := New(st, conns, &fakeMod{id: "deploy", sum: okSummary("")}, &fakeMod{id: "local", sum: okSummary("")})
+	r := chi.NewRouter()
+	w.Mount(r)
+
+	do := func(method, body string) (int, Layout) {
+		req := httptest.NewRequest(method, "/workspace/layout", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		var l Layout
+		_ = json.Unmarshal(rec.Body.Bytes(), &l)
+		return rec.Code, l
+	}
+
+	if code, l := do(http.MethodGet, ""); code != 200 || strings.Join(l.Order, ",") != "deploy,local" {
+		t.Fatalf("initial: %d %+v", code, l)
+	}
+	if code, l := do(http.MethodPut, `{"order":["local","deploy"],"hidden":["deploy"]}`); code != 200 || strings.Join(l.Order, ",") != "local,deploy" || strings.Join(l.Hidden, ",") != "deploy" {
+		t.Fatalf("save: %d %+v", code, l)
+	}
+	if code, _ := do(http.MethodPut, `not json`); code != http.StatusBadRequest {
+		t.Fatalf("bad body: %d", code)
+	}
+
+	// Persisted in SQLite and reflected in the summary order.
+	saved, err := st.GetWorkbenchLayout()
+	if err != nil || strings.Join(saved.Order, ",") != "local,deploy" {
+		t.Fatalf("stored: %+v %v", saved, err)
+	}
+	resp, err := w.Summary(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Summaries[0].ModuleID != "local" || strings.Join(resp.Layout.Hidden, ",") != "deploy" {
+		t.Fatalf("summary layout: %+v", resp.Layout)
+	}
+}

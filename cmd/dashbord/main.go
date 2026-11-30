@@ -27,6 +27,7 @@ import (
 	"dashbord/internal/modules/localsvc"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
+	"dashbord/internal/workspace"
 )
 
 func main() {
@@ -67,6 +68,7 @@ func main() {
 	integSet := integrations.Set{Manager: connectors, Proxyd: proxydInteg, Tailscale: tailscaleInteg}
 	integrations.Link(bus, integSet)
 	sshkit.SetProxyResolver(integSet.ProxyResolver)
+	connectors.SetRuntimeProbe(integrations.RuntimeProbe(localMod))
 	connectors.Start()
 
 	deployMod := deploy.NewServer(st, depEngine)
@@ -76,6 +78,7 @@ func main() {
 		deployMod,
 		localMod,
 		connectors,
+		workspace.New(st, connectors, deployMod, localMod),
 	)
 	defer srv.Close()
 

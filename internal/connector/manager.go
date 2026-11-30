@@ -33,6 +33,7 @@ type Manager struct {
 	mu      sync.RWMutex
 	enabled map[string]bool
 	status  map[string]Status
+	probe   RuntimeProbe
 
 	jobMu sync.Mutex
 	jobs  map[string]*installJob
