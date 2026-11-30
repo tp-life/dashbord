@@ -86,7 +86,7 @@ export function ProxydModule({ active }: { active: boolean }) {
     <ShellLayout nav={<SidebarNav items={nav} active={tab} onSelect={setTab} />} footer={ov?.version_check?.current ? <span>proxyd {ov.version_check.current}</span> : <span>proxyd</span>}>
       <ConnectorStateBanner id="proxyd" />
       {needsOv && err && !ov && <ErrorBox msg={err} />}
-      {needsOv && !ov && !err && <Loader2 className="h-5 w-5 animate-spin text-slate-500" />}
+      {needsOv && !ov && !err && <Loader2 className="h-5 w-5 animate-spin text-muted" />}
       {ov && tab === 'overview' && <OverviewPage ov={ov} busy={busy} act={act} services={services} onRefresh={refresh} active={active} onNavigate={(t) => setTab(t as Tab)} />}
       {ov && tab === 'nodes' && <NodesPage ov={ov} act={act} busy={busy} active={active} />}
       {ov && tab === 'subs' && <SubscriptionsPage ov={ov} act={act} busy={busy} />}

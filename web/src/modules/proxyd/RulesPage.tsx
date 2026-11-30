@@ -68,15 +68,15 @@ function CustomRules({ ov, act, busy }: { ov: Overview; act: ActFn; busy: string
           type="button"
           disabled={!payload.trim() || busy === 'rule-add'}
           onClick={add}
-          className="inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-3 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+          className="ui-btn ui-btn-primary"
         >
           {busy === 'rule-add' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />} 添加
         </button>
       </div>
-      <div className="ui-card divide-y divide-slate-800">
+      <div className="ui-card divide-y divide-hairline-soft">
         {rules.map((r, i) => (
           <div key={i + r} className="flex items-center gap-2 px-4 py-1.5">
-            <span className="w-6 shrink-0 text-right font-mono text-[11px] text-slate-600">{i + 1}</span>
+            <span className="w-6 shrink-0 text-right font-mono text-[11px] text-muted-soft">{i + 1}</span>
             {editing?.i === i ? (
               <>
                 <input className="ui-input-sm flex-1 font-mono" autoFocus value={editing.text} onChange={(e) => setEditing({ i, text: e.target.value })} />
@@ -91,7 +91,7 @@ function CustomRules({ ov, act, busy }: { ov: Overview; act: ActFn; busy: string
               </>
             ) : (
               <>
-                <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-slate-200">{r}</span>
+                <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">{r}</span>
                 <Btn icon={ArrowUp} disabled={i === 0 || busy === 'rule-mv'} onClick={() => move(i, i - 1)} title="上移" />
                 <Btn icon={ArrowDown} disabled={i === rules.length - 1 || busy === 'rule-mv'} onClick={() => move(i, i + 1)} title="下移" />
                 <Btn icon={Pencil} onClick={() => setEditing({ i, text: r })} />
@@ -162,7 +162,7 @@ function RuleSources({ act, busy, active }: { act: ActFn; busy: string; active: 
       <Card title="广告拦截" icon={Ban} sub={ab.data ? (ab.data.effective ? '正在生效' : ab.data.enable ? '已开启（主端口处于非规则模式时不生效）' : '未开启') : undefined}>
         <div className="space-y-2 px-4 py-3 text-xs">
           <div className="flex items-center justify-between gap-3">
-            <span className="text-slate-300">拦截广告与追踪域名（排在自定义规则与规则源之后，可用自定义规则加白）</span>
+            <span className="text-body">拦截广告与追踪域名（排在自定义规则与规则源之后，可用自定义规则加白）</span>
             {ab.data && <Toggle checked={ab.data.enable} busy={busy === 'adblock'} onChange={(v) => setAdblock(v)} />}
           </div>
           <div className="flex items-center gap-2">
@@ -176,17 +176,17 @@ function RuleSources({ act, busy, active }: { act: ActFn; busy: string; active: 
       </Card>
 
       <Card title="远程规则源" icon={FileText} sub="跟随订阅刷新拉取；支持 mihomo 规则文本（每行 类型,内容,策略）与 gfwlist（base64），排在自定义规则之后">
-        <div className="divide-y divide-slate-800">
+        <div className="divide-y divide-hairline-soft">
           {(urls.data || []).map((u) => (
             <div key={u.name} className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="font-medium text-slate-200">{u.name}</span>
-                  <span className="text-[12px] text-slate-500">{u.count} 条</span>
-                  {u.error && <span className="text-[12px] text-rose-300">{u.error}</span>}
-                  {u.warn && <span className="text-[12px] text-amber-300">{u.warn}</span>}
+                  <span className="font-medium text-ink">{u.name}</span>
+                  <span className="text-[12px] text-muted">{u.count} 条</span>
+                  {u.error && <span className="text-[12px] text-tone-error">{u.error}</span>}
+                  {u.warn && <span className="text-[12px] text-tone-warn">{u.warn}</span>}
                 </div>
-                <div className="truncate font-mono text-[11px] text-slate-500">{u.url}</div>
+                <div className="truncate font-mono text-[11px] text-muted">{u.url}</div>
               </div>
               <div className="flex items-center gap-0.5">
                 <Btn icon={Eye} onClick={() => view(u.name)} />
@@ -217,7 +217,7 @@ function RuleSources({ act, busy, active }: { act: ActFn; busy: string; active: 
               type="button"
               disabled={!form.name.trim() || !form.url.trim() || busy === 'ru-add'}
               onClick={addURL}
-              className="inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-3 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+              className="ui-btn ui-btn-primary"
             >
               <Plus className="h-3.5 w-3.5" /> 添加
             </button>
@@ -229,9 +229,9 @@ function RuleSources({ act, busy, active }: { act: ActFn; busy: string; active: 
       {content && (
         <Modal title={`规则源内容 · ${content.name}`} onClose={() => setContent(null)} wide>
           {content.text === null ? (
-            <Loader2 className="h-4 w-4 animate-spin text-slate-500" />
+            <Loader2 className="h-4 w-4 animate-spin text-muted" />
           ) : (
-            <pre className="max-h-[60vh] overflow-auto rounded-lg ui-code p-3 font-mono text-[12px] text-slate-300">{content.text}</pre>
+            <pre className="max-h-[60vh] overflow-auto rounded-lg ui-code p-3 font-mono text-[12px] text-body">{content.text}</pre>
           )}
         </Modal>
       )}
@@ -271,7 +271,7 @@ function EffectiveRules({ active }: { active: boolean }) {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2 text-xs">
-        <ListFilter className="h-3.5 w-3.5 text-slate-500" />
+        <ListFilter className="h-3.5 w-3.5 text-muted" />
         <select
           className="ui-select-sm"
           value={source}
@@ -288,25 +288,25 @@ function EffectiveRules({ active }: { active: boolean }) {
           ))}
         </select>
         <div className="relative">
-          <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-slate-500" />
+          <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-muted" />
           <input className="ui-input-sm w-64 pl-7" value={q} onChange={(e) => setQ(e.target.value)} placeholder="按规则文本过滤，例如 google" />
         </div>
-        {data && <span className="text-slate-500">匹配 {data.matched} / 共 {data.total} 条</span>}
+        {data && <span className="text-muted">匹配 {data.matched} / 共 {data.total} 条</span>}
       </div>
       <ErrorBox msg={err} />
-      {data && !data.available && <div className="text-xs text-slate-500">代理未运行，暂无生效规则</div>}
-      <div className="ui-card divide-y divide-slate-800/70">
+      {data && !data.available && <div className="text-xs text-muted">代理未运行，暂无生效规则</div>}
+      <div className="ui-card divide-y divide-hairline-soft">
         {(data?.rules || []).map((r) => (
           <div key={r.position} className="flex items-center gap-3 px-4 py-1">
-            <span className="w-10 shrink-0 text-right font-mono text-[11px] text-slate-600">{r.position + 1}</span>
-            <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-slate-200">{r.line}</span>
-            <span className="shrink-0 text-[11px] text-slate-500">{r.source_label}</span>
+            <span className="w-10 shrink-0 text-right font-mono text-[11px] text-muted-soft">{r.position + 1}</span>
+            <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">{r.line}</span>
+            <span className="shrink-0 text-[11px] text-muted">{r.source_label}</span>
           </div>
         ))}
         {data && (data.rules || []).length === 0 && <Empty>没有匹配的规则</Empty>}
       </div>
       {data && data.matched > PAGE && (
-        <div className="flex items-center justify-end gap-2 text-xs text-slate-400">
+        <div className="flex items-center justify-end gap-2 text-xs text-muted">
           <Btn disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>
             上一页
           </Btn>

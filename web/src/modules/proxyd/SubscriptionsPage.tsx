@@ -5,9 +5,9 @@ import { useShell } from '../../shell/context'
 import { Btn, Card, Check as CheckBox, Empty, Field, Modal, ModalActions, OutlineBtn, PageTitle, Segmented, type ActFn, type Overview, type SubEntry } from './shared'
 
 const SUB_STATE: Record<SubEntry['state'], { label: string; cls: string }> = {
-  healthy: { label: '正常', cls: 'bg-emerald-500/15 text-emerald-300' },
-  degraded: { label: '部分可用', cls: 'bg-amber-500/15 text-amber-300' },
-  error: { label: '全部不可用', cls: 'bg-rose-500/15 text-rose-300' },
+  healthy: { label: '正常', cls: 'bg-tone-ok-soft text-tone-ok' },
+  degraded: { label: '部分可用', cls: 'bg-tone-warn-soft text-tone-warn' },
+  error: { label: '全部不可用', cls: 'bg-tone-error-soft text-tone-error' },
   empty: { label: '未同步', cls: 'bg-slate-800 text-slate-400' },
   disabled: { label: '已停用', cls: 'bg-slate-800 text-slate-500' },
 }
@@ -91,13 +91,13 @@ export function SubscriptionsPage({ ov, act, busy }: { ov: Overview; act: ActFn;
         <button
           type="button"
           onClick={() => setEditor({ name: '', url: '', type: 'auto', enabled: true, port_mapping: true, import_rules: false })}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-500"
+          className="ui-btn ui-btn-primary"
         >
           <Plus className="h-3.5 w-3.5" /> 添加订阅
         </button>
       </PageTitle>
 
-      <div className="ui-card divide-y divide-slate-800">
+      <div className="ui-card divide-y divide-hairline-soft">
         {subs.map((s) => {
           const st = SUB_STATE[s.state] || SUB_STATE.empty
           const q = quota(s.userinfo)
@@ -106,21 +106,21 @@ export function SubscriptionsPage({ ov, act, busy }: { ov: Overview; act: ActFn;
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate text-sm font-medium text-slate-100">{s.name}</span>
+                    <span className="truncate text-sm font-medium text-ink">{s.name}</span>
                     <span className={`rounded-full px-2 py-0.5 text-[11px] ${st.cls}`}>{st.label}</span>
                     {s.total > 0 && (
-                      <span className="font-mono text-[12px] text-slate-400">
+                      <span className="font-mono text-[12px] text-muted">
                         {s.alive}/{s.total} 可用
                       </span>
                     )}
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-400">{SUB_TYPES.find((t) => t.id === (s.type || 'auto'))?.label || s.type}</span>
-                    {!s.port_mapping && <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-500">不映射端口</span>}
-                    {s.import_rules && <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] text-violet-300">导入规则与分组</span>}
+                    <span className="rounded bg-surface-strong px-1.5 py-0.5 text-[11px] text-muted">{SUB_TYPES.find((t) => t.id === (s.type || 'auto'))?.label || s.type}</span>
+                    {!s.port_mapping && <span className="rounded bg-surface-strong px-1.5 py-0.5 text-[11px] text-muted">不映射端口</span>}
+                    {s.import_rules && <span className="rounded bg-tone-info-soft px-1.5 py-0.5 text-[11px] text-tone-info">导入规则与分组</span>}
                   </div>
-                  <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500" title={s.url}>
+                  <div className="mt-0.5 truncate font-mono text-[11px] text-muted" title={s.url}>
                     {s.url}
                   </div>
-                  {q && <div className="mt-0.5 text-[12px] text-slate-400">{q}</div>}
+                  {q && <div className="mt-0.5 text-[12px] text-muted">{q}</div>}
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-0.5">
                   <Btn icon={RefreshCw} busy={busy === 'sub-r-' + s.name} disabled={!s.enabled} onClick={() => act('sub-r-' + s.name, 'POST', `/subscriptions/${enc(s.name)}/refresh`, {}, `${s.name} 同步完成`)}>
@@ -162,12 +162,12 @@ export function SubscriptionsPage({ ov, act, busy }: { ov: Overview; act: ActFn;
                 </div>
               </div>
               {s.import && s.import.enabled && (
-                <div className={`mt-2 rounded-md border px-2.5 py-1.5 text-[12px] ${s.import.error ? 'border-rose-500/30 bg-rose-500/5 text-rose-200' : 'border-slate-800 bg-slate-950/40 text-slate-400'}`}>
+                <div className={`mt-2 rounded-md border px-2.5 py-1.5 text-[12px] ${s.import.error ? 'border-hairline bg-tone-error-soft text-tone-error' : 'border-hairline-soft bg-surface text-muted'}`}>
                   {s.import.error
                     ? `规则导入失败：${s.import.error}`
                     : `已导入 ${s.import.groups} 个分组、${s.import.rules} 条规则、${s.import.providers} 个规则集${s.import.skipped_rules ? `，跳过 ${s.import.skipped_rules} 条` : ''}`}
                   {s.import.skip_notes?.slice(0, 3).map((n, i) => (
-                    <div key={i} className="text-slate-500">
+                    <div key={i} className="text-muted">
                       · {n}
                     </div>
                   ))}
@@ -182,7 +182,7 @@ export function SubscriptionsPage({ ov, act, busy }: { ov: Overview; act: ActFn;
       {subs.some((s) => s.import_rules) && (
         <Card title="订阅策略组兜底" sub="订阅自带的策略组没有可用成员时如何处理">
           <div className="flex items-center justify-between gap-3 px-4 py-3 text-xs">
-            <div className="text-[12px] text-slate-500">
+            <div className="text-[12px] text-muted">
               自动：仅无可用成员的组改走默认出口；全部走默认出口：所有订阅组默认走 PROXY；不改写：完全按订阅作者的配置
             </div>
             <Segmented value={ov.group_fallback || 'auto'} options={FALLBACKS} busy={busy === 'fallback'} onChange={(m) => act('fallback', 'POST', '/subscription-group-fallback', { mode: m }, '兜底策略已更新')} />
@@ -232,7 +232,7 @@ function DraftModal({ draft, act, busy, onClose }: { draft: Draft; act: ActFn; b
   const enc = encodeURIComponent
   const changes = d.changes || []
   const label = { added: '新增', removed: '移除', updated: '变化' } as const
-  const cls = { added: 'text-emerald-300', removed: 'text-rose-300', updated: 'text-amber-300' } as const
+  const cls = { added: 'text-tone-ok', removed: 'text-tone-error', updated: 'text-tone-warn' } as const
   const apply = async () => {
     if (await act('draft-apply', 'POST', `/subscriptions/${enc(draft.name)}/draft/${enc(draft.id)}/apply`, {}, `${draft.name} 已更新`)) onClose()
   }
@@ -242,21 +242,21 @@ function DraftModal({ draft, act, busy, onClose }: { draft: Draft; act: ActFn; b
   }
   return (
     <Modal title={`预览更新 · ${draft.name}`} onClose={onClose} wide>
-      {draft.warning && <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5 text-amber-200">{draft.warning}</div>}
+      {draft.warning && <div className="rounded-lg border border-hairline bg-tone-warn-soft p-2.5 text-tone-warn">{draft.warning}</div>}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Num label="节点数" v={`${d.before_total} → ${d.after_total}`} />
         <Num label="可用" v={`${d.before_alive} → ${d.after_alive}`} warn={d.after_alive < d.before_alive} />
         <Num label="新增 / 移除" v={`+${d.added} / -${d.removed}`} />
         <Num label="变化 / 不变" v={`${d.updated} / ${d.unchanged}`} />
       </div>
-      <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-800">
+      <div className="max-h-72 overflow-y-auto rounded-lg border border-hairline-soft">
         {changes.map((c, i) => (
-          <div key={i} className="flex items-center justify-between gap-3 border-b border-slate-800/60 px-3 py-1.5 last:border-0">
-            <span className="min-w-0 truncate text-slate-200">
+          <div key={i} className="flex items-center justify-between gap-3 border-b border-hairline-soft px-3 py-1.5 last:border-0">
+            <span className="min-w-0 truncate text-ink">
               <span className={`mr-2 ${cls[c.status]}`}>{label[c.status]}</span>
               {c.name}
             </span>
-            <span className="shrink-0 font-mono text-[11px] text-slate-500">
+            <span className="shrink-0 font-mono text-[11px] text-muted">
               {c.before_alive !== undefined && (c.before_alive ? `${c.before_delay || 0}ms` : '不可用')}
               {c.before_alive !== undefined && c.after_alive !== undefined && ' → '}
               {c.after_alive !== undefined && (c.after_alive ? `${c.after_delay || 0}ms` : '不可用')}
@@ -265,12 +265,12 @@ function DraftModal({ draft, act, busy, onClose }: { draft: Draft; act: ActFn; b
         ))}
         {changes.length === 0 && <Empty>节点没有变化</Empty>}
       </div>
-      <div className="text-[12px] text-slate-500">预览于 {formatTime(draft.created_at)}，{formatTime(draft.expires_at)} 前有效</div>
+      <div className="text-[12px] text-muted">预览于 {formatTime(draft.created_at)}，{formatTime(draft.expires_at)} 前有效</div>
       <div className="flex justify-end gap-2 pt-1">
-        <button type="button" disabled={busy === 'draft-discard'} onClick={discard} className="h-9 rounded-lg px-3 text-slate-400 hover:bg-slate-800">
+        <button type="button" disabled={busy === 'draft-discard'} onClick={discard} className="h-9 rounded-lg px-3 text-muted hover:bg-surface-strong">
           放弃
         </button>
-        <button type="button" disabled={busy === 'draft-apply'} onClick={apply} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 font-medium text-white hover:bg-indigo-500 disabled:opacity-50">
+        <button type="button" disabled={busy === 'draft-apply'} onClick={apply} className="ui-btn ui-btn-primary">
           应用更新
         </button>
       </div>
@@ -280,9 +280,9 @@ function DraftModal({ draft, act, busy, onClose }: { draft: Draft; act: ActFn; b
 
 function Num({ label, v, warn }: { label: string; v: string; warn?: boolean }) {
   return (
-    <div className="rounded-lg border border-slate-800 bg-slate-950/40 p-2.5">
-      <div className="text-[11px] text-slate-500">{label}</div>
-      <div className={`mt-0.5 font-mono text-sm ${warn ? 'text-amber-300' : 'text-slate-100'}`}>{v}</div>
+    <div className="rounded-lg border border-hairline-soft bg-surface p-2.5">
+      <div className="text-[11px] text-muted">{label}</div>
+      <div className={`mt-0.5 font-mono text-sm ${warn ? 'text-tone-warn' : 'text-ink'}`}>{v}</div>
     </div>
   )
 }

@@ -42,17 +42,17 @@ export function LocalServiceDrawer({ service, initialTab, actions, onClose, cove
 
   return (
     <div className="ui-overlay ui-overlay-drawer fixed inset-0 z-50 flex justify-end" onClick={onClose}>
-      <div onClick={(e) => e.stopPropagation()} className="flex h-full w-full max-w-4xl flex-col border-l border-slate-800 bg-slate-950 shadow-2xl">
-        <div className="border-b border-slate-800 bg-slate-900 px-5 pt-3.5">
+      <div onClick={(e) => e.stopPropagation()} className="flex h-full w-full max-w-4xl flex-col border-l border-hairline-soft bg-surface shadow-2xl">
+        <div className="border-b border-hairline-soft bg-canvas px-5 pt-3.5">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate font-semibold text-slate-100">{s.name}</h2>
+                <h2 className="truncate font-semibold text-ink">{s.name}</h2>
                 <KindTag kind={s.kind} scope={s.scope} />
                 <StateBadge state={s.status.state} />
-                {s.status.sub_state && <span className="text-[12px] text-slate-500">{s.status.sub_state}</span>}
+                {s.status.sub_state && <span className="text-[12px] text-muted">{s.status.sub_state}</span>}
               </div>
-              <div className="mt-1 truncate font-mono text-[12px] text-slate-500">{s.ref || s.spec.command}</div>
+              <div className="mt-1 truncate font-mono text-[12px] text-muted">{s.ref || s.spec.command}</div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               {running ? (
@@ -80,7 +80,7 @@ export function LocalServiceDrawer({ service, initialTab, actions, onClose, cove
                   key={t.id}
                   onClick={() => setTab(t.id)}
                   className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition ${
-                    tab === t.id ? 'border-teal-400 text-teal-200' : 'border-transparent text-slate-400 hover:text-slate-200'
+                    tab === t.id ? 'border-hairline-strong text-tone-ok' : 'border-transparent text-muted hover:text-ink'
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" /> {t.label}
@@ -105,8 +105,8 @@ export function LocalServiceDrawer({ service, initialTab, actions, onClose, cove
 function Row({ k, v, mono }: { k: string; v: React.ReactNode; mono?: boolean }) {
   return (
     <div className="grid grid-cols-[120px_1fr] gap-3 py-1.5 text-xs">
-      <div className="text-slate-500">{k}</div>
-      <div className={`min-w-0 break-all text-slate-200 ${mono ? 'font-mono text-[12px]' : ''}`}>{v || '—'}</div>
+      <div className="text-muted">{k}</div>
+      <div className={`min-w-0 break-all text-ink ${mono ? 'font-mono text-[12px]' : ''}`}>{v || '—'}</div>
     </div>
   )
 }
@@ -129,8 +129,8 @@ function OverviewTab({ s, actions, onOpenLogs }: { s: LocalSnapshot; actions: Lo
         <Stat label="运行时长" value={st.state === 'running' ? formatDuration(st.since) : '—'} />
       </div>
       <ServiceAboutPanel s={s} onOpenLogs={onOpenLogs} />
-      <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">纳管信息</div>
-      <div className="ui-card divide-y divide-slate-800/60 px-4 py-2">
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-muted">纳管信息</div>
+      <div className="ui-card divide-y divide-hairline-soft px-4 py-2">
         <Row k="主进程 PID" v={st.main_pid} mono />
         <Row k="监听端口" v={s.usage.ports.length ? s.usage.ports.map((p) => `:${p}`).join('  ') : ''} mono />
         <Row k="开机自启" v={st.enabled} />
@@ -167,12 +167,12 @@ function OverviewTab({ s, actions, onOpenLogs }: { s: LocalSnapshot; actions: Lo
             查看 inspect
           </button>
         )}
-        <button onClick={() => actions.remove(s)} className={`${btnSecondary} text-rose-300`}>
+        <button onClick={() => actions.remove(s)} className={`${btnSecondary} text-tone-error`}>
           <Trash2 className="h-3.5 w-3.5" /> 移除纳管
         </button>
       </div>
       {showInspect && (
-        <pre className="max-h-96 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] text-slate-300">
+        <pre className="max-h-96 overflow-auto rounded-lg border border-hairline-soft bg-surface p-3 font-mono text-[11px] text-body">
           {inspect ? JSON.stringify(inspect, null, 2) : '加载中…'}
         </pre>
       )}
@@ -183,9 +183,9 @@ function OverviewTab({ s, actions, onOpenLogs }: { s: LocalSnapshot; actions: Lo
 function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <div className="ui-card p-3">
-      <div className="text-[12px] text-slate-500">{label}</div>
-      <div className="mt-1 font-mono text-base font-semibold tabular-nums text-slate-100">{value}</div>
-      {sub && <div className="font-mono text-[11px] text-slate-500">{sub}</div>}
+      <div className="text-[12px] text-muted">{label}</div>
+      <div className="mt-1 font-mono text-base font-semibold tabular-nums text-ink">{value}</div>
+      {sub && <div className="font-mono text-[11px] text-muted">{sub}</div>}
     </div>
   )
 }
@@ -244,60 +244,60 @@ function ProcessesTab({ s }: { s: LocalSnapshot }) {
 
   return (
     <div className="p-5">
-      {err && <div className="mb-3 text-xs text-rose-300">{err}</div>}
+      {err && <div className="mb-3 text-xs text-tone-error">{err}</div>}
       {procs && procs.length === 0 ? (
-        <div className="py-14 text-center text-xs text-slate-500">服务当前没有运行中的进程</div>
+        <div className="py-14 text-center text-xs text-muted">服务当前没有运行中的进程</div>
       ) : (
         <div className="ui-card overflow-x-auto">
-          <table className="w-full min-w-[760px] text-left text-xs">
-            <thead className="text-[11px] uppercase tracking-wide text-slate-500">
+          <table className="ui-table min-w-[760px]">
+            <thead>
               <tr>
-                <th className="px-3 py-2 font-medium">PID</th>
-                <th className="px-2 py-2 font-medium">进程</th>
-                <th className="px-2 py-2 font-medium">用户</th>
-                <th className="px-2 py-2 text-right font-medium">CPU</th>
-                <th className="px-2 py-2 text-right font-medium">内存</th>
-                <th className="px-2 py-2 text-right font-medium">线程/FD</th>
-                <th className="px-2 py-2 font-medium">端口</th>
-                <th className="px-3 py-2 text-right font-medium">信号</th>
+                <th>PID</th>
+                <th>进程</th>
+                <th>用户</th>
+                <th className="text-right">CPU</th>
+                <th className="text-right">内存</th>
+                <th className="text-right">线程/FD</th>
+                <th>端口</th>
+                <th className="text-right">信号</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/70">
+            <tbody>
               {!procs ? (
                 <tr>
-                  <td colSpan={8} className="py-10 text-center text-slate-500">
+                  <td colSpan={8} className="py-10 text-center text-muted">
                     <Loader2 className="mx-auto h-4 w-4 animate-spin" />
                   </td>
                 </tr>
               ) : (
                 rows.map(({ p, depth }) => (
-                  <tr key={p.pid} className="hover:bg-slate-800/30">
-                    <td className="px-3 py-2 font-mono text-slate-300">{p.pid}</td>
-                    <td className="max-w-[300px] px-2 py-2">
+                  <tr key={p.pid}>
+                    <td className="font-mono text-body">{p.pid}</td>
+                    <td className="max-w-[300px]">
                       <div className="flex items-center" style={{ paddingLeft: depth * 14 }}>
-                        {depth > 0 && <span className="mr-1 text-slate-600">└</span>}
-                        <span className="font-medium text-slate-100">{p.name}</span>
-                        <span className="ml-1.5 text-[11px] text-slate-500">{p.status}</span>
+                        {depth > 0 && <span className="mr-1 text-muted-soft">└</span>}
+                        <span className="font-medium text-ink">{p.name}</span>
+                        <span className="ml-1.5 text-[11px] text-muted">{p.status}</span>
                       </div>
-                      <div className="truncate font-mono text-[11px] text-slate-500" style={{ paddingLeft: depth * 14 }} title={p.cmdline}>
+                      <div className="truncate font-mono text-[11px] text-muted" style={{ paddingLeft: depth * 14 }} title={p.cmdline}>
                         {p.cmdline}
                       </div>
                     </td>
-                    <td className="px-2 py-2 text-slate-400">{p.user}</td>
-                    <td className="px-2 py-2 text-right font-mono tabular-nums">{formatCPU(p.cpu)}</td>
-                    <td className="px-2 py-2 text-right font-mono tabular-nums">{formatBytes(p.rss)}</td>
-                    <td className="px-2 py-2 text-right font-mono tabular-nums text-slate-400">
+                    <td className="text-muted">{p.user}</td>
+                    <td className="text-right font-mono tabular-nums">{formatCPU(p.cpu)}</td>
+                    <td className="text-right font-mono tabular-nums">{formatBytes(p.rss)}</td>
+                    <td className="text-right font-mono tabular-nums text-muted">
                       {p.threads}/{p.fds || '—'}
                     </td>
-                    <td className="px-2 py-2 font-mono text-[12px] text-slate-300">{p.ports.length ? p.ports.map((x) => `:${x}`).join(' ') : '—'}</td>
-                    <td className="px-3 py-2">
+                    <td className="font-mono text-[12px] text-body">{p.ports.length ? p.ports.map((x) => `:${x}`).join(' ') : '—'}</td>
+                    <td>
                       <div className="flex justify-end gap-1">
                         {(['HUP', 'TERM', 'KILL'] as const).map((sig) => (
                           <button
                             key={sig}
                             onClick={() => signal(p, sig)}
                             className={`rounded px-1.5 py-0.5 font-mono text-[11px] ${
-                              sig === 'KILL' ? 'bg-rose-500/15 text-rose-300 hover:bg-rose-500/25' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                              sig === 'KILL' ? 'bg-tone-error-soft text-tone-error hover:opacity-90/25' : 'bg-surface-strong text-body hover:bg-surface-strong'
                             }`}
                           >
                             {sig}
@@ -355,12 +355,12 @@ function LogsTab({ s }: { s: LocalSnapshot }) {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-2 border-b border-slate-800 px-5 py-2.5">
+      <div className="flex items-center gap-2 border-b border-hairline-soft px-5 py-2.5">
         <div className="relative flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
           <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="过滤日志…" className="ui-input-sm w-full pl-8" />
         </div>
-        <span className={`text-[11px] ${status === 'streaming' ? 'text-emerald-400' : 'text-slate-500'}`}>
+        <span className={`text-[11px] ${status === 'streaming' ? 'text-tone-ok' : 'text-muted'}`}>
           {status === 'streaming' ? '● 实时' : status === 'connecting' ? '连接中…' : '已断开'}
         </span>
         <button onClick={() => setPaused((p) => !p)} title={paused ? '继续滚动' : '暂停滚动'} className={btnIcon}>
@@ -377,7 +377,7 @@ function LogsTab({ s }: { s: LocalSnapshot }) {
         {visible.map((l, i) => (
           <div
             key={i}
-            className={`whitespace-pre-wrap break-all ${l.t === 'error' ? 'text-rose-300' : l.t === 'info' ? 'text-teal-300' : 'text-slate-300'}`}
+            className={`whitespace-pre-wrap break-all ${l.t === 'error' ? 'text-tone-error' : l.t === 'info' ? 'text-tone-ok' : 'text-body'}`}
           >
             {l.text}
           </div>
@@ -464,24 +464,24 @@ function ConfigTab({ s }: { s: LocalSnapshot }) {
 
   return (
     <div className="flex h-full min-h-0">
-      <div className="w-64 shrink-0 overflow-y-auto border-r border-slate-800 p-3">
+      <div className="w-64 shrink-0 overflow-y-auto border-r border-hairline-soft p-3">
         <div className="mb-2 flex items-center justify-between">
-          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">配置文件</span>
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">配置文件</span>
           <button
             type="button"
             onClick={loadList}
             disabled={sniffing}
             title="重新从运行中的进程嗅探配置文件"
-            className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-50"
+            className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted hover:bg-surface-strong hover:text-ink disabled:opacity-50"
           >
             <RefreshCw className={`h-3 w-3 ${sniffing ? 'animate-spin' : ''}`} />
             重新嗅探
           </button>
         </div>
         {!files ? (
-          <Loader2 className="mx-auto mt-6 h-4 w-4 animate-spin text-slate-500" />
+          <Loader2 className="mx-auto mt-6 h-4 w-4 animate-spin text-muted" />
         ) : files.length === 0 ? (
-          <div className="text-[12px] leading-relaxed text-slate-500">
+          <div className="text-[12px] leading-relaxed text-muted">
             没有嗅探到配置文件：已检查启动参数、打开的文件、环境变量和常见默认路径。可以在「编辑纳管信息」中手动登记配置文件路径。
           </div>
         ) : (
@@ -490,39 +490,39 @@ function ConfigTab({ s }: { s: LocalSnapshot }) {
               key={f.path}
               onClick={() => choose(f.path)}
               className={`mb-1 block w-full rounded-lg px-2.5 py-2 text-left transition ${
-                current?.path === f.path ? 'bg-teal-500/15 ring-1 ring-inset ring-teal-500/30' : 'hover:bg-slate-800/60'
+                current?.path === f.path ? 'bg-tone-ok-soft ring-1 ring-inset ring-hairline' : 'hover:bg-surface-strong'
               }`}
             >
-              <div className="truncate font-mono text-[12px] text-slate-200" title={f.path}>
+              <div className="truncate font-mono text-[12px] text-ink" title={f.path}>
                 {f.path.split('/').pop()}
               </div>
-              <div className="truncate font-mono text-[10px] text-slate-500">{f.path}</div>
+              <div className="truncate font-mono text-[10px] text-muted">{f.path}</div>
               {f.reason && (
-                <div className="truncate text-[10px] text-slate-400" title={f.reason}>
+                <div className="truncate text-[10px] text-muted" title={f.reason}>
                   {f.reason}
                 </div>
               )}
               <div className="mt-0.5 flex flex-wrap gap-1 text-[10px]">
                 {f.in_use && (
-                  <span className="rounded bg-emerald-500/15 px-1 text-emerald-300">{s.status.state === 'running' ? '正在使用' : '启动时使用'}</span>
+                  <span className="rounded bg-tone-ok-soft px-1 text-tone-ok">{s.status.state === 'running' ? '正在使用' : '启动时使用'}</span>
                 )}
-                <span className="rounded bg-slate-800 px-1 text-slate-400">{configSourceLabel(f)}</span>
-                {!f.exists && !f.need_sudo && <span className="rounded bg-amber-500/15 px-1 text-amber-300">新文件</span>}
-                {f.need_sudo && <span className="rounded bg-violet-500/15 px-1 text-violet-300">需 sudo</span>}
+                <span className="rounded bg-surface-strong px-1 text-muted">{configSourceLabel(f)}</span>
+                {!f.exists && !f.need_sudo && <span className="rounded bg-tone-warn-soft px-1 text-tone-warn">新文件</span>}
+                {f.need_sudo && <span className="rounded bg-tone-info-soft px-1 text-tone-info">需 sudo</span>}
               </div>
             </button>
           ))
         )}
       </div>
       <div className="flex min-w-0 flex-1 flex-col">
-        {err && <div className="border-b border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs text-rose-200">{err}</div>}
+        {err && <div className="border-b border-hairline bg-tone-error-soft px-4 py-2 text-xs text-tone-error">{err}</div>}
         {!current ? (
-          <div className="flex flex-1 items-center justify-center text-xs text-slate-500">{loading ? <Loader2 className="h-4 w-4 animate-spin" /> : '选择左侧的配置文件进行查看或编辑'}</div>
+          <div className="flex flex-1 items-center justify-center text-xs text-muted">{loading ? <Loader2 className="h-4 w-4 animate-spin" /> : '选择左侧的配置文件进行查看或编辑'}</div>
         ) : (
           <>
-            <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-4 py-2">
-              <div className="min-w-0 truncate font-mono text-[12px] text-slate-300">
-                {current.path} {dirty && <span className="text-amber-300">· 未保存</span>}
+            <div className="flex items-center justify-between gap-2 border-b border-hairline-soft px-4 py-2">
+              <div className="min-w-0 truncate font-mono text-[12px] text-body">
+                {current.path} {dirty && <span className="text-tone-warn">· 未保存</span>}
               </div>
               <div className="flex shrink-0 gap-1.5">
                 <button disabled={!dirty} onClick={() => setContent(current.content ?? '')} className={btnSecondary}>
@@ -543,9 +543,9 @@ function ConfigTab({ s }: { s: LocalSnapshot }) {
                 }
               }}
               spellCheck={false}
-              className="min-h-0 flex-1 resize-none bg-slate-950 p-4 font-mono text-[12px] leading-relaxed text-slate-200 focus:outline-none"
+              className="min-h-0 flex-1 resize-none bg-surface p-4 font-mono text-[12px] leading-relaxed text-ink focus:outline-none"
             />
-            <div className="border-t border-slate-800 px-4 py-1.5 text-[11px] text-slate-500">
+            <div className="border-t border-hairline-soft px-4 py-1.5 text-[11px] text-muted">
               保存前会在同目录生成 .dashbord.bak.&lt;时间&gt; 备份（保留最近 5 份）；文件在打开后被他人修改时会拒绝覆盖。⌘S 保存。
             </div>
           </>
@@ -575,13 +575,13 @@ function MetricsTab({ s }: { s: LocalSnapshot }) {
 
   return (
     <div className="space-y-4 p-5">
-      <div className="text-[12px] text-slate-500">
+      <div className="text-[12px] text-muted">
         最近 {span || '<1'} 分钟 · {points.length} 个采样点（面板内存中保留 1 小时，重启后清空）
       </div>
       <div className="ui-card p-4">
         <div className="flex items-baseline justify-between text-xs">
-          <span className="text-slate-400">CPU</span>
-          <span className="font-mono text-slate-300">
+          <span className="text-muted">CPU</span>
+          <span className="font-mono text-body">
             当前 {formatCPU(cpu[cpu.length - 1] ?? 0)} · 均值 {formatCPU(avg(cpu))} · 峰值 {formatCPU(peak(cpu))}
           </span>
         </div>
@@ -589,8 +589,8 @@ function MetricsTab({ s }: { s: LocalSnapshot }) {
       </div>
       <div className="ui-card p-4">
         <div className="flex items-baseline justify-between text-xs">
-          <span className="text-slate-400">内存 (RSS)</span>
-          <span className="font-mono text-slate-300">
+          <span className="text-muted">内存 (RSS)</span>
+          <span className="font-mono text-body">
             当前 {formatBytes(rss[rss.length - 1] ?? 0)} · 峰值 {formatBytes(peak(rss))}
           </span>
         </div>

@@ -74,16 +74,16 @@ export function DiagnosticsPage({ active }: { active: boolean }) {
             </select>
           </Field>
           <div className="flex gap-2">
-            <button type="button" onClick={run} disabled={busy} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 font-medium text-white hover:bg-indigo-500 disabled:opacity-60">
+            <button type="button" onClick={run} disabled={busy} className="ui-btn ui-btn-primary">
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Stethoscope className="h-4 w-4" />} {busy ? '正在逐项检查…' : '开始诊断'}
             </button>
             {busy && (
-              <button type="button" onClick={() => ctrl.current?.abort()} className="h-9 rounded-lg border border-slate-700 px-3 text-slate-300 hover:bg-slate-800">
+              <button type="button" onClick={() => ctrl.current?.abort()} className="h-9 rounded-lg border border-hairline px-3 text-body hover:bg-surface-strong">
                 取消
               </button>
             )}
             {report && (
-              <button type="button" onClick={save} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-700 px-3 text-slate-300 hover:bg-slate-800">
+              <button type="button" onClick={save} className="ui-btn ui-btn-lg">
                 <Download className="h-4 w-4" /> 导出脱敏报告
               </button>
             )}
@@ -92,22 +92,22 @@ export function DiagnosticsPage({ active }: { active: boolean }) {
       </Card>
       <ErrorBox msg={err} />
       {report && (
-        <div className="ui-card divide-y divide-slate-800">
+        <div className="ui-card divide-y divide-hairline-soft">
           {report.steps.map((s) => (
             <div key={s.id} className="flex items-start gap-3 px-4 py-2.5 text-xs">
               {s.status === 'passed' ? (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-tone-ok" />
               ) : s.status === 'failed' ? (
-                <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-tone-error" />
               ) : (
-                <MinusCircle className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
+                <MinusCircle className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
               )}
               <div className="min-w-0 flex-1">
                 <div className="flex justify-between gap-2">
-                  <span className="font-medium text-slate-200">{LABELS[s.id] || s.id}</span>
-                  <span className="font-mono text-[11px] text-slate-500">{s.duration_ms} ms</span>
+                  <span className="font-medium text-ink">{LABELS[s.id] || s.id}</span>
+                  <span className="font-mono text-[11px] text-muted">{s.duration_ms} ms</span>
                 </div>
-                <div className="break-words text-[12px] text-slate-400">{s.detail}</div>
+                <div className="break-words text-[12px] text-muted">{s.detail}</div>
               </div>
             </div>
           ))}

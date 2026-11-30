@@ -92,7 +92,7 @@ export function Sparkline({
   fill?: string
 }) {
   if (values.length < 2) {
-    return <div className={`${className} flex items-center text-[11px] text-slate-600`}>采样中…</div>
+    return <div className={`${className} flex items-center text-[11px] text-muted-soft`}>采样中…</div>
   }
   const w = 100
   const h = 30
@@ -109,17 +109,17 @@ export function Sparkline({
 
 export function Meter({ pct, label, sub }: { pct: number; label: string; sub?: string }) {
   const p = Math.max(0, Math.min(100, pct || 0))
-  const color = p >= 90 ? 'bg-rose-500' : p >= 70 ? 'bg-amber-400' : 'bg-teal-400'
+  const color = p >= 90 ? 'bg-tone-error' : p >= 70 ? 'bg-tone-warn' : 'bg-tone-ok'
   return (
     <div className="ui-card p-4">
       <div className="flex items-baseline justify-between">
-        <span className="text-xs text-slate-400">{label}</span>
-        <span className="font-mono text-lg font-semibold tabular-nums text-slate-100">{p.toFixed(0)}%</span>
+        <span className="text-xs text-muted">{label}</span>
+        <span className="font-mono text-lg font-semibold tabular-nums text-ink">{p.toFixed(0)}%</span>
       </div>
-      <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-slate-800">
+      <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-surface-strong">
         <div className={`h-full rounded-full ${color} transition-all`} style={{ width: `${p}%` }} />
       </div>
-      {sub && <div className="mt-2 truncate font-mono text-[11px] text-slate-500">{sub}</div>}
+      {sub && <div className="mt-2 truncate font-mono text-[11px] text-muted">{sub}</div>}
     </div>
   )
 }

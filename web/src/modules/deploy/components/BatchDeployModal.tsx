@@ -171,11 +171,11 @@ export function BatchDeployModal({
 
   return (
     <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 px-5 py-3.5">
+      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline-soft px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
-            <Layers className="h-4 w-4 shrink-0 text-indigo-400" />
-            <span className="truncate font-semibold text-slate-100">
+            <Layers className="h-4 w-4 shrink-0 text-tone-info" />
+            <span className="truncate font-semibold text-ink">
               多实例批量发布 · {project.name}（共 {instances.length} 台实例）
             </span>
           </div>
@@ -185,37 +185,37 @@ export function BatchDeployModal({
                 <button
                   type="button"
                   onClick={cancelBatch}
-                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 text-xs font-medium text-rose-300 hover:bg-rose-500/25"
+                  className="ui-btn h-7 px-2.5 text-[12px] !text-tone-error"
                 >
                   <Square className="h-3 w-3" /> 中止发布
                 </button>
                 <button
                   type="button"
                   onClick={onClose}
-                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25"
+                  className="ui-btn h-7 px-2.5 text-[12px]"
                   title="关闭弹窗并在后台继续执行，不会中断"
                 >
                   <Minimize2 className="h-3 w-3" /> 后台继续运行
                 </button>
               </>
             )}
-            <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
+            <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
         {/* Configuration Bar */}
-        <div className="shrink-0 space-y-3 border-b border-slate-800 bg-slate-950/60 px-5 py-4 text-xs">
+        <div className="shrink-0 space-y-3 border-b border-hairline-soft bg-surface px-5 py-4 text-xs">
           <div>
             <div className="mb-1.5 flex items-center justify-between">
-              <span className="font-medium text-slate-300">选择发布实例（同一架构仅构建一次并复用产物 · 支持后台脱离运行）</span>
+              <span className="font-medium text-body">选择发布实例（同一架构仅构建一次并复用产物 · 支持后台脱离运行）</span>
               <div className="flex gap-2 text-[12px]">
                 <button
                   type="button"
                   disabled={running}
                   onClick={() => setSelectedIds(instances.map((d) => d.id))}
-                  className="text-indigo-400 hover:underline disabled:opacity-40"
+                  className="text-tone-info hover:underline disabled:opacity-40"
                 >
                   全选
                 </button>
@@ -223,7 +223,7 @@ export function BatchDeployModal({
                   type="button"
                   disabled={running}
                   onClick={() => setSelectedIds([])}
-                  className="text-slate-400 hover:underline disabled:opacity-40"
+                  className="text-muted hover:underline disabled:opacity-40"
                 >
                   清空
                 </button>
@@ -241,32 +241,32 @@ export function BatchDeployModal({
                     onClick={() => toggleSelect(d.id)}
                     className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left transition ${
                       st === 'success'
-                        ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+                        ? 'border-hairline bg-tone-ok-soft text-tone-ok'
                         : st === 'failed'
-                        ? 'border-rose-500/50 bg-rose-500/15 text-rose-200'
+                        ? 'border-hairline bg-tone-error-soft text-tone-error'
                         : st === 'skipped'
-                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                        ? 'border-hairline bg-tone-warn-soft text-tone-warn'
                         : st === 'running'
-                        ? 'border-indigo-500 bg-indigo-500/20 text-indigo-100'
+                        ? 'border-hairline-strong bg-tone-info-soft text-tone-info'
                         : checked
-                        ? 'border-indigo-500/70 bg-indigo-500/15 text-indigo-200'
-                        : 'border-slate-700 bg-slate-900 text-slate-400'
+                        ? 'border-hairline-strong/70 bg-tone-info-soft text-tone-info'
+                        : 'border-hairline bg-canvas text-muted'
                     }`}
                   >
                     {st === 'running' ? (
-                      <Loader2 className="h-3 w-3 animate-spin text-indigo-300" />
+                      <Loader2 className="h-3 w-3 animate-spin text-tone-info" />
                     ) : st === 'success' ? (
-                      <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+                      <CheckCircle2 className="h-3 w-3 text-tone-ok" />
                     ) : st === 'failed' ? (
-                      <XCircle className="h-3 w-3 text-rose-400" />
+                      <XCircle className="h-3 w-3 text-tone-error" />
                     ) : st === 'skipped' ? (
-                      <MinusCircle className="h-3 w-3 text-amber-400" />
+                      <MinusCircle className="h-3 w-3 text-tone-warn" />
                     ) : (
-                      <input type="checkbox" readOnly checked={checked} className="pointer-events-none accent-indigo-500" />
+                      <input type="checkbox" readOnly checked={checked} className="pointer-events-none" />
                     )}
                     <span className="font-medium">{d.host_name}</span>
                     {d.instance_name && (
-                      <span className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">
+                      <span className="rounded bg-surface-strong px-1.5 py-0.5 font-mono text-[11px] text-tone-warn">
                         {d.instance_name}
                       </span>
                     )}
@@ -334,13 +334,13 @@ export function BatchDeployModal({
             )}
             <div className="flex items-center justify-end gap-2 sm:col-span-3">
               {strategy === 'rolling' && (
-                <label className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[12px] text-slate-300">
+                <label className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[12px] text-body">
                   <input
                     type="checkbox"
                     disabled={running}
                     checked={stopOnError}
                     onChange={(e) => setStopOnError(e.target.checked)}
-                    className="accent-indigo-500"
+                    className=""
                   />
                   遇错即停
                 </label>
@@ -349,7 +349,7 @@ export function BatchDeployModal({
                 type="button"
                 disabled={running || selectedIds.length === 0}
                 onClick={() => startBatch()}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white shadow hover:bg-indigo-500 disabled:opacity-40"
+                className="ui-btn ui-btn-primary"
               >
                 {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
                 开始批量发布 ({selectedIds.length})
@@ -360,13 +360,13 @@ export function BatchDeployModal({
 
         {/* Live Log Console */}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden ui-code">
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-2 text-xs">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline-soft px-4 py-2 text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setFilterDepId('all')}
                 className={`rounded px-2 py-0.5 text-[12px] ${
-                  filterDepId === 'all' ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                  filterDepId === 'all' ? 'bg-primary text-white' : 'bg-surface-strong text-muted hover:text-ink'
                 }`}
               >
                 全部日志
@@ -379,7 +379,7 @@ export function BatchDeployModal({
                     type="button"
                     onClick={() => setFilterDepId(d.id)}
                     className={`rounded px-2 py-0.5 text-[12px] ${
-                      filterDepId === d.id ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                      filterDepId === d.id ? 'bg-primary text-white' : 'bg-surface-strong text-muted hover:text-ink'
                     }`}
                   >
                     {d.host_name}
@@ -388,31 +388,31 @@ export function BatchDeployModal({
                 ))}
             </div>
             {summary && (
-              <span className={`font-medium ${summary.hasFail ? 'text-rose-400' : 'text-emerald-400'}`}>{summary.text}</span>
+              <span className={`font-medium ${summary.hasFail ? 'text-tone-error' : 'text-tone-ok'}`}>{summary.text}</span>
             )}
           </div>
           <div className="min-h-[240px] flex-1 overflow-y-auto p-4 font-mono text-xs leading-relaxed">
             {visibleLogs.length === 0 ? (
-              <div className="py-10 text-center text-slate-600">点击「开始批量发布」，将按策略依次/并行推送到所选实例...</div>
+              <div className="py-10 text-center text-muted-soft">点击「开始批量发布」，将按策略依次/并行推送到所选实例...</div>
             ) : (
               visibleLogs.map((l, idx) => (
                 <div key={idx} className="mb-1 flex gap-2 whitespace-pre-wrap break-all">
-                  <span className="shrink-0 text-slate-600">{l.timestamp}</span>
+                  <span className="shrink-0 text-muted-soft">{l.timestamp}</span>
                   {l.instance && (
-                    <span className="shrink-0 rounded bg-slate-800 px-1.5 text-[11px] text-amber-300">{l.instance}</span>
+                    <span className="shrink-0 rounded bg-surface-strong px-1.5 text-[11px] text-tone-warn">{l.instance}</span>
                   )}
                   <span
                     className={`shrink-0 rounded px-1.5 text-[11px] uppercase ${
                       l.stage === 'error'
-                        ? 'bg-rose-500/20 text-rose-300'
+                        ? 'bg-tone-error-soft text-tone-error'
                         : l.stage === 'done'
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-indigo-500/15 text-indigo-300'
+                        ? 'bg-tone-ok-soft text-tone-ok'
+                        : 'bg-tone-info-soft text-tone-info'
                     }`}
                   >
                     {l.stage}
                   </span>
-                  <span className={l.stage === 'error' ? 'text-rose-300' : l.stage === 'done' ? 'text-emerald-300' : 'text-slate-200'}>
+                  <span className={l.stage === 'error' ? 'text-tone-error' : l.stage === 'done' ? 'text-tone-ok' : 'text-slate-200'}>
                     {l.message}
                   </span>
                 </div>

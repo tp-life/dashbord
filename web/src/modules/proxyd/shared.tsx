@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Loader2, X } from 'lucide-react'
+import { AlertTriangle, Inbox, Loader2, type LucideIcon } from 'lucide-react'
 import { api } from '../../api'
-import { useEscape } from '../../hooks/useEscape'
 import { useShell } from '../../shell/context'
-import { PageHeader } from '../../ui/kit'
+import { Dialog, Switch } from '../../ui/forms'
+import { Card as KitCard, Notice, PageHeader, Segmented as KitSegmented, StatTile } from '../../ui/kit'
 
 export const BASE = '/api/x/proxyd'
 
@@ -208,23 +208,11 @@ export function PageTitle({ title, sub, children }: { title: string; sub?: strin
   )
 }
 
-export function Card({ title, icon: Icon, sub, actions, children, className = '' }: { title?: string; icon?: any; sub?: string; actions?: React.ReactNode; children: React.ReactNode; className?: string }) {
+export function Card({ title, sub, actions, children, className = '' }: { title?: string; icon?: any; sub?: string; actions?: React.ReactNode; children: React.ReactNode; className?: string }) {
   return (
-    <div className={`ui-card ${className}`}>
-      {title && (
-        <div className="flex items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3.5">
-          <div>
-            <div className="flex items-center gap-2 text-sm font-semibold text-ink">
-              {Icon && <Icon className="h-4 w-4 text-muted" strokeWidth={1.8} />}
-              {title}
-            </div>
-            {sub && <div className="mt-0.5 text-[12px] text-slate-500">{sub}</div>}
-          </div>
-          {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
-        </div>
-      )}
+    <KitCard title={title} description={sub} actions={actions} flush className={className}>
       {children}
-    </div>
+    </KitCard>
   )
 }
 
@@ -247,13 +235,14 @@ export function Btn({
   disabled?: boolean
   title?: string
 }) {
+  const iconOnly = !children
   const cls = primary
-    ? 'h-8 bg-indigo-600 px-3 font-medium text-white hover:bg-indigo-500'
-    : danger
-      ? 'h-7 px-2 text-rose-300 hover:bg-rose-500/10'
-      : 'h-7 px-2 text-slate-300 hover:bg-slate-800'
+    ? 'ui-btn ui-btn-primary'
+    : iconOnly
+      ? `ui-icon-btn h-7 w-7 ${danger ? 'hover:!text-tone-error' : ''}`
+      : `ui-btn ui-btn-ghost h-7 px-2 text-[12px] ${danger ? '!text-tone-error hover:!bg-tone-error-soft' : ''}`
   return (
-    <button type="button" title={title} disabled={busy || disabled} onClick={onClick} className={`inline-flex shrink-0 items-center gap-1 rounded-md text-[12px] disabled:opacity-50 ${cls}`}>
+    <button type="button" title={title} aria-label={iconOnly ? title : undefined} disabled={busy || disabled} onClick={onClick} className={`${cls} shrink-0 disabled:opacity-50`}>
       {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : Icon ? <Icon className="h-3.5 w-3.5" /> : null}
       {children}
     </button>
@@ -262,12 +251,7 @@ export function Btn({
 
 export function OutlineBtn({ busy, icon: Icon, children, onClick, disabled }: { busy?: boolean; icon?: any; children: React.ReactNode; onClick: () => void; disabled?: boolean }) {
   return (
-    <button
-      type="button"
-      disabled={busy || disabled}
-      onClick={onClick}
-      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-700 px-3 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50"
-    >
+    <button type="button" disabled={busy || disabled} onClick={onClick} className="ui-btn">
       {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : Icon ? <Icon className="h-3.5 w-3.5" /> : null}
       {children}
     </button>
@@ -276,105 +260,75 @@ export function OutlineBtn({ busy, icon: Icon, children, onClick, disabled }: { 
 
 export function Segmented({ value, options, busy, onChange }: { value: string; options: { id: string; label: string }[]; busy: boolean; onChange: (id: string) => void }) {
   return (
-    <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950/60 p-0.5">
-      {options.map((o) => (
-        <button
-          key={o.id}
-          type="button"
-          disabled={busy}
-          onClick={() => o.id !== value && onChange(o.id)}
-          className={`rounded-md px-3 py-1 text-[12px] font-medium transition disabled:opacity-60 ${o.id === value ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'}`}
-        >
-          {o.label}
-        </button>
-      ))}
+    <div className={busy ? 'pointer-events-none opacity-60' : ''}>
+      <KitSegmented value={value} options={options.map((o) => ({ value: o.id, label: o.label }))} onChange={(v) => v !== value && onChange(v)} />
     </div>
   )
 }
 
 export function Toggle({ checked, busy, disabled, onChange }: { checked: boolean; busy?: boolean; disabled?: boolean; onChange: (v: boolean) => void }) {
-  return (
-    <button
-      type="button"
-      disabled={busy || disabled}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition disabled:opacity-50 ${checked ? 'bg-indigo-600' : 'bg-[#d1d5db]'}`}
-    >
-      {busy ? (
-        <Loader2 className="absolute left-1/2 h-3 w-3 -translate-x-1/2 animate-spin text-white" />
-      ) : (
-        <span className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition ${checked ? 'translate-x-4' : 'translate-x-0.5'}`} />
-      )}
-    </button>
-  )
+  return <Switch label="开关" checked={checked} busy={busy} disabled={disabled} onChange={onChange} />
 }
 
-export function Row({ icon: Icon, title, sub, children }: { icon?: any; title: string; sub?: React.ReactNode; children?: React.ReactNode }) {
+export function Row({ title, sub, children }: { icon?: any; title: string; sub?: React.ReactNode; children?: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-3 px-4 py-2.5">
-      <div className="flex min-w-0 items-start gap-2.5">
-        {Icon && <Icon className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />}
-        <div className="min-w-0">
-          <div className="text-xs font-medium text-slate-200">{title}</div>
-          {sub && <div className="text-[12px] text-slate-500">{sub}</div>}
-        </div>
+    <div className="flex items-center justify-between gap-6 px-5 py-3.5">
+      <div className="min-w-0">
+        <div className="text-[13px] font-medium text-ink">{title}</div>
+        {sub && <div className="mt-0.5 text-[12px] leading-relaxed text-muted">{sub}</div>}
       </div>
-      {children}
+      {children && <div className="flex shrink-0 items-center gap-2">{children}</div>}
     </div>
   )
 }
 
-export function Stat({ label, value, alert, sub }: { label: string; value: string; alert?: boolean; sub?: string }) {
-  return (
-    <div className="ui-card p-3.5">
-      <div className="text-[12px] text-slate-500">{label}</div>
-      <div className={`mt-1 truncate text-sm font-semibold ${alert ? 'text-amber-300' : 'text-slate-100'}`}>{value}</div>
-      {sub && <div className="mt-0.5 truncate text-[11px] text-slate-500">{sub}</div>}
-    </div>
-  )
+export function Stat({ label, value, alert, sub, icon, onClick }: { label: string; value: string; alert?: boolean; sub?: string; icon?: LucideIcon; onClick?: () => void }) {
+  return <StatTile label={label} icon={icon} value={<span className="text-[22px]">{value}</span>} tone={alert ? 'warn' : 'neutral'} hint={sub} onClick={onClick} />
 }
 
 export function KV({ k, v }: { k: string; v: string[] }) {
   return (
-    <div className="flex gap-2">
-      <span className="w-24 shrink-0 text-slate-500">{k}</span>
-      <span className="min-w-0 break-all font-mono text-[12px] text-slate-300">{v.length ? v.join('、') : '—'}</span>
+    <div className="flex gap-3 text-[13px]">
+      <span className="w-24 shrink-0 text-muted">{k}</span>
+      <span className="min-w-0 break-all font-mono text-[12px] text-body">{v.length ? v.join('、') : '—'}</span>
     </div>
   )
 }
 
 export function ErrorBox({ msg }: { msg: string }) {
   if (!msg) return null
-  return <div className="rounded-lg border border-hairline border-l-[3px] border-l-tone-error bg-canvas shadow-xs p-3 text-xs text-body">{msg}</div>
+  return (
+    <Notice tone="error" icon={AlertTriangle}>
+      {msg}
+    </Notice>
+  )
 }
 
-export function Empty({ children }: { children: React.ReactNode }) {
-  return <div className="px-4 py-8 text-center text-xs text-slate-500">{children}</div>
+export function Empty({ children, icon: Icon = Inbox }: { children: React.ReactNode; icon?: LucideIcon }) {
+  return (
+    <div className="flex flex-col items-center justify-center gap-3 px-5 py-12 text-center">
+      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-surface-sunken text-muted">
+        <Icon className="h-5 w-5" strokeWidth={1.8} />
+      </div>
+      <div className="max-w-md text-[13px] leading-relaxed text-muted">{children}</div>
+    </div>
+  )
 }
 
 export function delayCls(n: { alive: boolean; delay: number }) {
-  return !n.alive ? 'text-rose-400' : n.delay < 300 ? 'text-emerald-300' : n.delay < 800 ? 'text-amber-300' : 'text-orange-400'
+  return !n.alive ? 'text-tone-error' : n.delay < 300 ? 'text-tone-ok' : 'text-tone-warn'
 }
 
 export function Delay({ n }: { n: { alive: boolean; delay: number; testing?: boolean } }) {
-  return <span className={`font-mono ${n.testing ? 'text-slate-500' : delayCls(n)}`}>{n.testing ? '测速中' : n.alive ? `${n.delay} ms` : '超时'}</span>
+  return <span className={`font-mono text-[12px] tabular-nums ${n.testing ? 'text-muted' : delayCls(n)}`}>{n.testing ? '测速中' : n.alive ? `${n.delay} ms` : '超时'}</span>
 }
 
-/** Minimal modal used by the proxyd pages. */
+/** Form dialog used by the proxyd pages (kit dialog; actions are rendered inside the body). */
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
-  useEscape(true, onClose)
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className={`flex max-h-[90vh] w-full flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl ${wide ? 'max-w-3xl' : 'max-w-lg'}`}>
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3">
-          <span className="text-sm font-semibold text-slate-100">{title}</span>
-          <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5 text-xs">{children}</div>
-      </div>
-    </div>
+    <Dialog title={title} onClose={onClose} wide={wide}>
+      <div className="space-y-4 text-[13px]">{children}</div>
+    </Dialog>
   )
 }
 
@@ -383,15 +337,15 @@ export function Field({ label, hint, children }: { label: string; hint?: React.R
     <div>
       <label className="ui-label">{label}</label>
       {children}
-      {hint && <div className="mt-1 text-[12px] text-slate-500">{hint}</div>}
+      {hint && <div className="mt-1.5 text-[12px] leading-relaxed text-muted">{hint}</div>}
     </div>
   )
 }
 
 export function Check({ checked, onChange, children }: { checked: boolean; onChange: (v: boolean) => void; children: React.ReactNode }) {
   return (
-    <label className="flex items-center gap-2 text-slate-300">
-      <input type="checkbox" className="accent-sky-500" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    <label className="flex items-center gap-2 text-[13px] text-body">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
       {children}
     </label>
   )
@@ -399,16 +353,11 @@ export function Check({ checked, onChange, children }: { checked: boolean; onCha
 
 export function ModalActions({ busy, onCancel, onOk, okLabel = '保存', disabled, danger }: { busy?: boolean; onCancel: () => void; onOk: () => void; okLabel?: string; disabled?: boolean; danger?: boolean }) {
   return (
-    <div className="flex justify-end gap-2 pt-2">
-      <button type="button" onClick={onCancel} className="h-9 rounded-lg px-3 text-slate-400 hover:bg-slate-800">
+    <div className="-mx-6 -mb-4 mt-2 flex justify-end gap-2 border-t border-hairline-soft bg-surface px-6 py-3">
+      <button type="button" onClick={onCancel} className="ui-btn ui-btn-ghost">
         取消
       </button>
-      <button
-        type="button"
-        disabled={busy || disabled}
-        onClick={onOk}
-        className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-4 font-medium text-white disabled:opacity-50 ${danger ? 'bg-rose-600 hover:bg-rose-500' : 'bg-sky-600 hover:bg-sky-500'}`}
-      >
+      <button type="button" disabled={busy || disabled} onClick={onOk} className={`ui-btn ${danger ? 'ui-btn-danger' : 'ui-btn-primary'}`}>
         {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} {okLabel}
       </button>
     </div>

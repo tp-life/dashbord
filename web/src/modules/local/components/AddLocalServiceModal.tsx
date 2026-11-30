@@ -184,20 +184,20 @@ export function AddLocalServiceModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl"
+        className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl"
       >
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-          <div className="font-semibold text-slate-100">{title}</div>
+        <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
+          <div className="font-semibold text-ink">{title}</div>
           <button
             onClick={onClose}
-            className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+            className="rounded p-1 text-muted hover:bg-surface-strong hover:text-ink"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {!edit && (
-          <div className="flex gap-1 border-b border-slate-800 px-5 pt-2">
+          <div className="flex gap-1 border-b border-hairline-soft px-5 pt-2">
             <ModeTab
               active={mode === "discover"}
               onClick={() => switchMode("discover")}
@@ -241,8 +241,8 @@ export function AddLocalServiceModal({
         </div>
 
         {form && (
-          <div className="flex items-center justify-between gap-3 border-t border-slate-800 px-5 py-3">
-            <div className="min-w-0 truncate text-xs text-rose-300">{err}</div>
+          <div className="flex items-center justify-between gap-3 border-t border-hairline-soft px-5 py-3">
+            <div className="min-w-0 truncate text-xs text-tone-error">{err}</div>
             <div className="flex shrink-0 gap-2">
               <button onClick={onClose} className={btnSecondary}>
                 取消
@@ -350,7 +350,7 @@ function DiscoverPicker({
     <div className="space-y-3">
       <div className="flex gap-2">
         <div className="relative flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
           <input
             autoFocus
             value={q}
@@ -381,7 +381,7 @@ function DiscoverPicker({
             label={KIND_META[k]?.label || k}
           />
         ))}
-        <span className="mx-0.5 w-px self-stretch bg-slate-800" />
+        <span className="mx-0.5 w-px self-stretch bg-surface-strong" />
         <Chip
           active={running}
           onClick={() => setKind(running ? "" : "attach")}
@@ -390,13 +390,13 @@ function DiscoverPicker({
         />
       </div>
       {running && (
-        <div className="text-[12px] text-slate-500">
+        <div className="text-[12px] text-muted">
           监听端口的进程排在前面，其余按内存占用排序；同名进程合并显示。选中后按进程名绑定，可在下一步改为按端口或命令行匹配。
         </div>
       )}
       {res &&
         Object.keys(res.errors).filter((k) => k !== "attach").length > 0 && (
-          <div className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-200">
+          <div className="space-y-1 rounded-lg border border-hairline bg-tone-warn-soft px-3 py-2 text-[12px] text-tone-warn">
             {Object.entries(res.errors)
               .filter(([k]) => k !== "attach")
               .map(([k, v]) => (
@@ -409,9 +409,9 @@ function DiscoverPicker({
               ))}
           </div>
         )}
-      <div className="divide-y divide-slate-800/70 overflow-hidden rounded-xl border border-slate-800">
+      <div className="divide-y divide-hairline-soft overflow-hidden rounded-lg border border-hairline-soft">
         {list.length === 0 ? (
-          <div className="py-10 text-center text-xs text-slate-500">
+          <div className="py-10 text-center text-xs text-muted">
             {loading
               ? running
                 ? "正在读取运行中的进程…"
@@ -441,32 +441,32 @@ function DiscoverPicker({
                   <div
                     onClick={toggle}
                     title="点击查看服务简介"
-                    className="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-slate-800/40"
+                    className="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-surface-strong"
                   >
                     <div className="flex min-w-0 items-start gap-1.5">
                       <ExpandIcon open={isOpen} />
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="truncate text-xs font-medium text-slate-100">
+                          <span className="truncate text-xs font-medium text-ink">
                             {c.name}
                           </span>
                           <KindTag kind={c.kind} scope={c.scope} />
                           {c.state && <StateBadge state={c.state} />}
                           {c.enabled && (
-                            <span className="text-[11px] text-slate-500">
+                            <span className="text-[11px] text-muted">
                               {c.enabled}
                             </span>
                           )}
                         </div>
                         {c.description && (
-                          <div className="mt-0.5 truncate text-[12px] text-slate-500">
+                          <div className="mt-0.5 truncate text-[12px] text-muted">
                             {c.description}
                           </div>
                         )}
                       </div>
                     </div>
                     {c.managed_id ? (
-                      <span className="shrink-0 text-[12px] text-slate-500">
+                      <span className="shrink-0 text-[12px] text-muted">
                         已纳管
                       </span>
                     ) : (
@@ -495,7 +495,7 @@ function DiscoverPicker({
 function ExpandIcon({ open }: { open: boolean }) {
   return (
     <ChevronRight
-      className={`mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform ${open ? "rotate-90" : ""}`}
+      className={`mt-0.5 h-3.5 w-3.5 shrink-0 text-muted transition-transform ${open ? "rotate-90" : ""}`}
     />
   );
 }
@@ -515,44 +515,44 @@ function RunningProcRow({
     <div
       onClick={onToggle}
       title="点击查看进程简介"
-      className="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-slate-800/40"
+      className="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-surface-strong"
     >
       <div className="flex min-w-0 items-start gap-1.5">
         <ExpandIcon open={open} />
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="truncate text-xs font-medium text-slate-100">
+            <span className="truncate text-xs font-medium text-ink">
               {c.name}
             </span>
-            <span className="font-mono text-[11px] text-slate-500">
+            <span className="font-mono text-[11px] text-muted">
               pid {c.pid}
               {c.procs && c.procs > 1 ? ` · ${c.procs} 个进程` : ""}
             </span>
             {(c.ports || []).slice(0, 4).map((p) => (
               <span
                 key={p}
-                className="rounded bg-sky-500/15 px-1 font-mono text-[11px] text-sky-300"
+                className="rounded bg-tone-info-soft px-1 font-mono text-[11px] text-tone-info"
               >
                 :{p}
               </span>
             ))}
             {(c.ports?.length || 0) > 4 && (
-              <span className="text-[11px] text-slate-500">
+              <span className="text-[11px] text-muted">
                 +{(c.ports?.length || 0) - 4}
               </span>
             )}
             {!!c.rss && (
-              <span className="font-mono text-[11px] text-slate-400">
+              <span className="font-mono text-[11px] text-muted">
                 {formatBytes(c.rss)}
               </span>
             )}
             {c.user && (
-              <span className="text-[11px] text-slate-500">{c.user}</span>
+              <span className="text-[11px] text-muted">{c.user}</span>
             )}
           </div>
           {c.description && (
             <div
-              className="mt-0.5 truncate font-mono text-[11px] text-slate-500"
+              className="mt-0.5 truncate font-mono text-[11px] text-muted"
               title={c.description}
             >
               {c.description}
@@ -615,7 +615,7 @@ function Field({
       <span className="ui-label">{label}</span>
       {children}
       {hint && (
-        <span className="block text-[11px] leading-relaxed text-slate-500">
+        <span className="block text-[11px] leading-relaxed text-muted">
           {hint}
         </span>
       )}
@@ -650,20 +650,20 @@ function ServiceForm({
       {onBack && (
         <button
           onClick={onBack}
-          className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200"
+          className="inline-flex items-center gap-1 text-xs text-muted hover:text-ink"
         >
           <ArrowLeft className="h-3.5 w-3.5" /> 返回搜索结果
         </button>
       )}
 
       {isSystem && (
-        <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2.5">
+        <div className="flex items-center gap-2 rounded-lg border border-hairline-soft bg-surface px-3 py-2.5">
           <KindTag kind={form.kind} scope={form.scope} />
-          <span className="truncate font-mono text-xs text-slate-200">
+          <span className="truncate font-mono text-xs text-ink">
             {form.ref}
           </span>
           {editing && (
-            <span className="ml-auto text-[11px] text-slate-500">
+            <span className="ml-auto text-[11px] text-muted">
               类型与标识不可修改
             </span>
           )}
@@ -698,7 +698,7 @@ function ServiceForm({
       )}
 
       {(form.kind === "process" || form.kind === "attach") && (
-        <div className="space-y-3 rounded-xl border border-slate-800 p-3.5">
+        <div className="space-y-3 rounded-lg border border-hairline-soft p-3.5">
           <Field
             label={form.kind === "process" ? "启动命令" : "启动命令（可选）"}
             hint="通过 /bin/sh -c 执行，支持管道、&& 与 $VAR；进程在独立进程组中运行，面板重启后会自动重新接管。"
@@ -737,12 +737,12 @@ function ServiceForm({
             </Field>
             {form.kind === "process" && (
               <Field label="面板启动时">
-                <label className="flex h-9 items-center gap-2 text-xs text-slate-300">
+                <label className="flex h-9 items-center gap-2 text-xs text-body">
                   <input
                     type="checkbox"
                     checked={Boolean(form.spec.autostart)}
                     onChange={(e) => setSpec({ autostart: e.target.checked })}
-                    className="accent-teal-500"
+                    className=""
                   />
                   自动拉起
                 </label>
@@ -814,13 +814,13 @@ function AttachMatchFields({
   const num = (v: string) => (v.trim() ? Number(v) || 0 : undefined);
 
   return (
-    <div className="space-y-3 rounded-xl border border-slate-800 p-3.5">
+    <div className="space-y-3 rounded-lg border border-hairline-soft p-3.5">
       <Field
         label="查找运行中的进程"
         hint="输入进程名、命令行片段或端口号，选择后自动填入匹配条件"
       >
         <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
@@ -828,17 +828,17 @@ function AttachMatchFields({
             className="ui-input pl-8"
           />
           {loading && (
-            <Loader2 className="absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-slate-500" />
+            <Loader2 className="absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-muted" />
           )}
         </div>
       </Field>
       {res && res.candidates.length > 0 && (
-        <div className="max-h-72 divide-y divide-slate-800/70 overflow-y-auto rounded-lg border border-slate-800">
+        <div className="max-h-72 divide-y divide-hairline-soft overflow-y-auto rounded-lg border border-hairline-soft">
           {res.candidates.map((c, i) => {
             const k = `${c.pid}-${i}`;
             return (
               <div key={k}>
-                <div className="flex items-center hover:bg-slate-800/50">
+                <div className="flex items-center hover:bg-surface-strong">
                   <button
                     type="button"
                     onClick={() => {
@@ -854,17 +854,17 @@ function AttachMatchFields({
                     className="flex min-w-0 flex-1 items-center justify-between gap-3 py-2 pl-3 text-left"
                   >
                     <div className="min-w-0">
-                      <div className="text-xs font-medium text-slate-100">
+                      <div className="text-xs font-medium text-ink">
                         {c.name}{" "}
-                        <span className="font-mono text-[11px] text-slate-500">
+                        <span className="font-mono text-[11px] text-muted">
                           pid {c.pid}
                         </span>
                       </div>
-                      <div className="truncate font-mono text-[11px] text-slate-500">
+                      <div className="truncate font-mono text-[11px] text-muted">
                         {c.description}
                       </div>
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] text-teal-300">
+                    <span className="shrink-0 font-mono text-[11px] text-tone-ok">
                       {c.match?.port
                         ? `port=${c.match.port}`
                         : `name=${c.match?.name}`}
@@ -918,7 +918,7 @@ function AttachMatchFields({
           />
         </Field>
       </div>
-      <div className="text-[11px] text-slate-500">
+      <div className="text-[11px] text-muted">
         所有填写的条件需同时满足。PID 重启后会变化，长期使用建议按进程名 / 端口
         / 命令行匹配。
       </div>

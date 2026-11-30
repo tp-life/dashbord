@@ -21,7 +21,7 @@ import type {
   CloudflareZone,
   Host,
 } from '../../../types'
-import { PageHeader, Pill } from '../../../ui/kit'
+import { PageHeader, Pill, Tag } from '../../../ui/kit'
 
 interface Props {
   hosts: Host[]
@@ -298,19 +298,18 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
       {/* API Token & Default Settings */}
       <form
         onSubmit={saveConfig}
-        className="ui-card space-y-3.5 p-4 text-xs"
+        className="ui-card overflow-hidden"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 font-medium text-slate-200">
-            <KeyRound className="h-4 w-4 shrink-0 text-amber-400" />
-            <span>Cloudflare API 凭证（本地 AES-256-GCM 加密存储，绝不明文落盘）</span>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3.5">
+          <div>
+            <h2 className="text-sm font-semibold text-ink">API 凭证</h2>
+            <p className="mt-0.5 text-[12px] text-muted">Token 以 AES-256-GCM 加密保存在本地，不会明文落盘。</p>
           </div>
-          <span className="text-[12px] text-slate-400">
-            权限仅需{' '}
-            <code className="rounded bg-slate-800 px-1 py-0.5 text-amber-300">Zone:Zone:Read</code> 与{' '}
-            <code className="rounded bg-slate-800 px-1 py-0.5 text-amber-300">Zone:DNS:Edit</code>
+          <span className="flex items-center gap-1.5 text-[12px] text-muted">
+            所需权限 <Tag mono>Zone:Zone:Read</Tag> <Tag mono>Zone:DNS:Edit</Tag>
           </span>
         </div>
+        <div className="space-y-4 p-5">
 
         <div className="grid grid-cols-1 items-end gap-3 lg:grid-cols-12">
           <div className="lg:col-span-5">
@@ -347,12 +346,12 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
           </div>
 
           <div className="lg:col-span-4">
-            <label className="flex h-9 w-full cursor-pointer items-center gap-2 rounded-lg border border-slate-700/80 bg-slate-950/70 px-3 text-slate-200">
+            <label className="ui-btn ui-btn-lg w-full cursor-pointer">
               <input
                 type="checkbox"
                 checked={defaultProxied}
                 onChange={(e) => setDefaultProxied(e.target.checked)}
-                className="shrink-0 accent-amber-500"
+                className="shrink-0"
               />
               <span className="truncate">默认开启 Cloudflare 小黄云 (Proxied)</span>
             </label>
@@ -360,7 +359,7 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <div className="text-[12px] text-slate-500">
+          <div className="text-[12px] text-muted">
             提示：开启小黄云可隐藏源站 IP 并提供 CDN/HTTPS；如需直连或 8443 端口可关闭小黄云（灰云仅 DNS）。
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -368,7 +367,7 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
               <button
                 type="button"
                 onClick={clearToken}
-                className="inline-flex h-8 items-center whitespace-nowrap rounded-lg border border-rose-500/30 px-3 text-xs text-rose-300 hover:bg-rose-500/15"
+                className="ui-btn !text-tone-error whitespace-nowrap"
               >
                 清除 Token
               </button>
@@ -377,7 +376,7 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
               type="button"
               disabled={testingCfg || (!apiToken && !cfConfig?.configured)}
               onClick={testToken}
-              className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800 px-3 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+              className="ui-btn whitespace-nowrap disabled:opacity-40"
             >
               {testingCfg ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
               测试连接并拉取域名
@@ -385,12 +384,13 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
             <button
               type="submit"
               disabled={savingCfg}
-              className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-600 px-4 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-40"
+              className="ui-btn ui-btn-primary"
             >
               {savingCfg && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               保存配置
             </button>
           </div>
+        </div>
         </div>
       </form>
 
@@ -399,15 +399,15 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
         <>
           <form
             onSubmit={upsertRecord}
-            className="rounded-xl border border-indigo-500/30 bg-slate-900/90 p-4 space-y-3 text-xs"
+            className="ui-card space-y-4 p-5"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-semibold text-slate-200">
-                <Plus className="h-4 w-4 shrink-0 text-indigo-400" />
+              <div className="flex items-center gap-2 font-semibold text-ink">
+                
                 <span>快速新增 / 更新 DNS 解析记录（可一键关联平台已托管机器 IP）</span>
               </div>
               {activeZone && (
-                <span className="font-mono text-[12px] text-amber-300">当前根域名：{activeZone.name}</span>
+                <span className="font-mono text-[12px] text-tone-warn">当前根域名：{activeZone.name}</span>
               )}
             </div>
 
@@ -486,7 +486,7 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
                 <button
                   type="submit"
                   disabled={upserting}
-                  className="inline-flex h-9 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
+                  className="ui-btn ui-btn-primary w-full"
                 >
                   {upserting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Globe className="h-3.5 w-3.5" />}
                   创建 / 更新
@@ -495,12 +495,12 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
             </div>
 
             {(recType === 'A' || recType === 'AAAA' || recType === 'CNAME') && (
-              <label className="inline-flex cursor-pointer items-center gap-2 text-slate-300">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-body">
                 <input
                   type="checkbox"
                   checked={recProxied}
                   onChange={(e) => setRecProxied(e.target.checked)}
-                  className="accent-amber-500"
+                  className=""
                 />
                 <span>开启小黄云代理 (Cloudflare Proxy)</span>
               </label>
@@ -508,24 +508,22 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
           </form>
 
           {/* Zones Tabs & DNS Records Table */}
-          <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/75">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
+          <div className="ui-card overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline-soft px-4 py-3">
               <div className="flex flex-wrap items-center gap-2">
                 {loadingZones ? (
-                  <span className="flex items-center gap-1.5 text-xs text-slate-400">
+                  <span className="flex items-center gap-1.5 text-xs text-muted">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" /> 加载域名中...
                   </span>
                 ) : zones.length === 0 ? (
-                  <span className="text-xs text-slate-500">当前 Token 下没有可用的 Zone</span>
+                  <span className="text-xs text-muted">当前 Token 下没有可用的 Zone</span>
                 ) : (
                   zones.map((z) => (
                     <button
                       key={z.id}
                       onClick={() => setActiveZoneId(z.id)}
-                      className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                        activeZoneId === z.id
-                          ? 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-500/40'
-                          : 'bg-slate-950/60 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                      className={`h-8 rounded-md px-3 text-[13px] transition-colors ${
+                        activeZoneId === z.id ? 'bg-surface-strong font-medium text-ink' : 'text-muted hover:bg-surface hover:text-ink'
                       }`}
                     >
                       {z.name}
@@ -536,18 +534,18 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
 
               <div className="flex items-center gap-2">
                 <div className="relative">
-                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted" />
                   <input
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     placeholder="过滤域名 / IP / 类型..."
-                    className="rounded-lg border border-slate-700 bg-slate-950 py-1.5 pl-8 pr-3 text-xs text-slate-200"
+                    className="ui-input-sm w-56 pl-8"
                   />
                 </div>
                 <button
                   onClick={() => activeZoneId && loadRecords(activeZoneId)}
                   disabled={loadingRecords || !activeZoneId}
-                  className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                  className="ui-btn"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${loadingRecords ? 'animate-spin' : ''}`} /> 刷新
                 </button>
@@ -555,27 +553,27 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[760px] text-left text-xs">
-                <thead className="border-b border-slate-800 bg-slate-950/60 text-[12px] text-slate-400">
+              <table className="ui-table min-w-[760px]">
+                <thead>
                   <tr>
-                    <th className="whitespace-nowrap px-4 py-2.5 font-medium">类型</th>
-                    <th className="whitespace-nowrap px-4 py-2.5 font-medium">域名 (Name)</th>
-                    <th className="whitespace-nowrap px-4 py-2.5 font-medium">目标值 (Content)</th>
-                    <th className="whitespace-nowrap px-4 py-2.5 font-medium">代理状态 (点按切换)</th>
-                    <th className="whitespace-nowrap px-4 py-2.5 text-right font-medium">操作</th>
+                    <th className="whitespace-nowrap">类型</th>
+                    <th className="whitespace-nowrap">域名 (Name)</th>
+                    <th className="whitespace-nowrap">目标值 (Content)</th>
+                    <th className="whitespace-nowrap">代理状态 (点按切换)</th>
+                    <th className="whitespace-nowrap text-right">操作</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/70">
+                <tbody>
                   {loadingRecords ? (
                     <tr>
-                      <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
-                        <Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin text-amber-400" />
+                      <td colSpan={5} className="px-4 py-10 text-center text-muted">
+                        <Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin text-muted" />
                         正在拉取 Cloudflare DNS 记录...
                       </td>
                     </tr>
                   ) : filteredRecords.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
+                      <td colSpan={5} className="px-4 py-10 text-center text-muted">
                         暂无匹配的 DNS 记录
                       </td>
                     </tr>
@@ -583,36 +581,36 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
                     filteredRecords.map((rec) => {
                       const matchedHost = hostByIP.get(rec.content.trim())
                       return (
-                        <tr key={rec.id} className="align-middle hover:bg-slate-800/35">
-                          <td className="px-4 py-2.5">
-                            <span className="inline-block rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[12px] font-semibold text-indigo-300">
+                        <tr key={rec.id}>
+                          <td>
+                            <span className="inline-block rounded border border-hairline px-1.5 font-mono text-[11px] font-medium leading-[18px] text-body">
                               {rec.type}
                             </span>
                           </td>
-                          <td className="max-w-[260px] truncate px-4 py-2.5 font-mono text-slate-100" title={rec.name}>
+                          <td className="max-w-[260px] truncate font-mono text-ink" title={rec.name}>
                             {rec.name}
                           </td>
-                          <td className="px-4 py-2.5">
+                          <td>
                             <div className="flex items-center gap-2">
-                              <span className="max-w-[240px] truncate font-mono text-slate-300" title={rec.content}>
+                              <span className="max-w-[240px] truncate font-mono text-body" title={rec.content}>
                                 {rec.content}
                               </span>
                               {matchedHost && (
-                                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-300">
+                                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-tone-ok-soft px-2 py-0.5 text-[11px] text-tone-ok">
                                   <Server className="h-2.5 w-2.5" /> {matchedHost.name}
                                 </span>
                               )}
                             </div>
                           </td>
-                          <td className="px-4 py-2.5">
+                          <td>
                             {rec.proxiable ? (
                               <button
                                 disabled={togglingId === rec.id}
                                 onClick={() => toggleProxied(rec)}
                                 className={`inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium transition ${
                                   rec.proxied
-                                    ? 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
-                                    : 'bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-slate-200'
+                                    ? 'bg-tone-warn-soft text-tone-warn hover:opacity-90/30'
+                                    : 'bg-surface-strong text-muted hover:bg-surface-strong hover:text-ink'
                                 }`}
                               >
                                 {togglingId === rec.id ? (
@@ -625,13 +623,13 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
                                 {rec.proxied ? '小黄云代理' : '仅 DNS (直连)'}
                               </button>
                             ) : (
-                              <span className="text-slate-500">—</span>
+                              <span className="text-muted">—</span>
                             )}
                           </td>
-                          <td className="px-4 py-2.5 text-right">
+                          <td className="text-right">
                             <button
                               onClick={() => deleteRecord(rec)}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/70 text-slate-400 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400"
+                              className="ui-icon-btn h-7 w-7 hover:!text-tone-error"
                               title="删除记录"
                             >
                               <Trash2 className="h-3.5 w-3.5" />

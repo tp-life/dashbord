@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { Activity, AlertTriangle, ArrowDown, ArrowUp, ArrowUpCircle, Ban, Globe2, Loader2, Network, Power, RefreshCw, Settings2, Shield, Waypoints } from 'lucide-react'
+import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpCircle, Globe2, Loader2, Network, Power, RefreshCw, Shield, Waypoints } from 'lucide-react'
 import { formatBytes } from '../../api'
 import { useShell } from '../../shell/context'
+import { Card as KitCard, Notice, Page, PageHeader, StatGrid } from '../../ui/kit'
 import { ServiceLinkCard } from '../connectorKit'
 import { BASE, KV, Row, Segmented, Stat, Toggle, useProxydGet, type ActFn, type Overview } from './shared'
 
@@ -46,117 +47,138 @@ export function OverviewPage({ ov, busy, act, services, onRefresh, active, onNav
     })
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.01em] text-ink">proxyd 代理</h1>
-          <div className="mt-2 flex flex-wrap gap-x-3 text-[12px] text-muted">
+    <Page>
+      <PageHeader
+        title="proxyd 代理"
+        meta={
+          <>
             <span>
-              主端口 <span className="font-mono text-ink">{ov.listen || '127.0.0.1'}:{ov.mixed_port}</span>
+              主端口 <span className="font-mono text-body">{ov.listen || '127.0.0.1'}:{ov.mixed_port}</span>
             </span>
             <span>已运行 {uptime(sys?.uptime_seconds)}</span>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={busy === 'restart'}
-            onClick={restart}
-            className="ui-btn ui-btn-lg"
-          >
-            {busy === 'restart' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />} 重启
-          </button>
-          <button type="button" onClick={onRefresh} className="ui-btn ui-btn-lg">
-            <RefreshCw className="h-4 w-4" /> 刷新
-          </button>
-        </div>
-      </div>
+            {vc?.current && <span>版本 {vc.current}</span>}
+          </>
+        }
+        actions={
+          <>
+            <button type="button" disabled={busy === 'restart'} onClick={restart} className="ui-btn ui-btn-lg">
+              {busy === 'restart' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />} 重启
+            </button>
+            <button type="button" onClick={onRefresh} className="ui-btn ui-btn-lg">
+              <RefreshCw className="h-4 w-4" /> 刷新
+            </button>
+          </>
+        }
+      />
 
       {sys?.pending_restart && (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-hairline border-l-[3px] border-l-tone-warn bg-canvas shadow-xs p-3 text-xs text-body">
-          <span className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4" /> 有配置改动需要重启 proxyd 后生效（如配置导入、历史版本恢复）
-          </span>
-          <button type="button" onClick={restart} className="rounded-lg border border-amber-500/30 px-2.5 py-1 hover:bg-amber-500/10">
-            立即重启
-          </button>
-        </div>
+        <Notice
+          tone="warn"
+          icon={AlertTriangle}
+          action={
+            <button type="button" onClick={restart} className="ui-btn">
+              立即重启
+            </button>
+          }
+        >
+          有配置改动需要重启 proxyd 后生效（如配置导入、历史版本恢复）。
+        </Notice>
       )}
       {hasUpdate && (
-        <div className="flex items-center gap-2 rounded-xl border border-sky-500/30 bg-sky-500/5 p-3 text-xs text-sky-200">
-          <ArrowUpCircle className="h-4 w-4" /> proxyd 有新版本 {vc?.latest}（当前 {vc?.current}）
-          {vc?.url && (
-            <a href={vc.url} target="_blank" rel="noreferrer" className="ml-1 underline">
-              查看发布说明
-            </a>
-          )}
-        </div>
+        <Notice
+          tone="info"
+          icon={ArrowUpCircle}
+          action={
+            vc?.url && (
+              <a href={vc.url} target="_blank" rel="noreferrer" className="ui-btn">
+                查看发布说明
+              </a>
+            )
+          }
+        >
+          proxyd 有新版本 {vc?.latest}（当前 {vc?.current}）。
+        </Notice>
       )}
-
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="代理模式" value={MODES.find((m) => m.id === ov.mode)?.label || ov.mode} />
-        <Stat label="默认出口" value={proxy?.selected || '自动'} />
-        <Stat label="可用节点" value={`${alive} / ${ov.nodes.length}`} alert={ov.nodes.length > 0 && alive === 0} sub={`${ov.subscriptions.length} 个订阅 · ${ov.manual_nodes.length} 个手动节点`} />
-        <Stat label="TUN" value={ov.tun.active ? '运行中' : ov.tun.enabled ? '已开启（未生效）' : '关闭'} alert={ov.tun.enabled && !ov.tun.active} />
-      </div>
-
       {ov.nodes.length === 0 && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-sky-500/30 bg-sky-500/5 p-3.5 text-xs text-sky-100">
-          <span>还没有可用节点：添加机场订阅、粘贴分享链接，或在「远程部署」中一键自建节点。</span>
-          <button type="button" onClick={() => onNavigate('subs')} className="shrink-0 rounded-lg bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500">
-            添加订阅
-          </button>
-        </div>
+        <Notice
+          tone="info"
+          icon={Network}
+          action={
+            <button type="button" onClick={() => onNavigate('subs')} className="ui-btn ui-btn-primary">
+              添加订阅
+            </button>
+          }
+        >
+          还没有可用节点：添加机场订阅、粘贴分享链接，或在「远程部署」中一键自建节点。
+        </Notice>
       )}
+
+      <StatGrid>
+        <Stat label="代理模式" icon={Waypoints} value={MODES.find((m) => m.id === ov.mode)?.label || ov.mode} sub="主端口的分流方式" />
+        <Stat label="默认出口" icon={Globe2} value={proxy?.selected || '自动'} sub="PROXY 分组" onClick={() => onNavigate('groups')} />
+        <Stat
+          label="可用节点"
+          icon={Network}
+          value={`${alive} / ${ov.nodes.length}`}
+          alert={ov.nodes.length > 0 && alive === 0}
+          sub={`${ov.subscriptions.length} 个订阅 · ${ov.manual_nodes.length} 个手动节点`}
+          onClick={() => onNavigate('nodes')}
+        />
+        <Stat label="TUN" icon={Shield} value={ov.tun.active ? '运行中' : ov.tun.enabled ? '未生效' : '关闭'} alert={ov.tun.enabled && !ov.tun.active} sub={ov.tun.active ? '接管本机全部流量' : '透明代理'} />
+      </StatGrid>
 
       <TrafficCard />
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="ui-card divide-y divide-slate-800 py-1">
-          <Row icon={Waypoints} title="代理模式" sub="主端口的分流方式">
-            <Segmented value={ov.mode} options={MODES} busy={busy === 'mode'} onChange={(m) => post('mode', '/mode', { mode: m }, '代理模式已切换')} />
-          </Row>
-          <Row icon={Shield} title="TUN 透明代理" sub={!ov.tun.allowed ? ov.tun.permission || '当前权限不允许开启 TUN' : '接管本机全部流量'}>
-            <Toggle checked={ov.tun.enabled} busy={busy === 'tun'} disabled={!ov.tun.allowed && !ov.tun.enabled} onChange={(v) => post('tun', '/tun', { enabled: v }, v ? 'TUN 已开启' : 'TUN 已关闭')} />
-          </Row>
-          <Row icon={Globe2} title="系统代理" sub="将系统代理指向主端口">
-            <Toggle checked={ov.system_proxy} busy={busy === 'sp'} onChange={(v) => post('sp', '/system-proxy', { enabled: v }, v ? '系统代理已开启' : '系统代理已关闭')} />
-          </Row>
-          <Row icon={Settings2} title="DNS 预设" sub={ov.dns_custom ? '配置文件中手写了 dns 段，预设暂不生效' : undefined}>
-            <Segmented value={ov.dns_preset || 'off'} options={DNS_PRESETS} busy={busy === 'dns'} onChange={(p) => post('dns', '/dns-preset', { preset: p }, 'DNS 预设已更新')} />
-          </Row>
-          {ov.adblock_enabled !== undefined && (
-            <Row icon={Ban} title="广告拦截" sub="规则模式下拦截广告与追踪域名">
-              <Toggle checked={ov.adblock_enabled} busy={busy === 'adblock'} onChange={(v) => act('adblock', 'PUT', '/adblock', { enable: v }, v ? '广告拦截已开启' : '广告拦截已关闭')} />
+        <KitCard flush title="代理控制" description="主端口的分流方式与系统接入">
+          <div className="divide-y divide-hairline-soft">
+            <Row title="代理模式" sub="规则 / 全局 / 直连">
+              <Segmented value={ov.mode} options={MODES} busy={busy === 'mode'} onChange={(m) => post('mode', '/mode', { mode: m }, '代理模式已切换')} />
             </Row>
-          )}
-        </div>
+            <Row title="TUN 透明代理" sub={!ov.tun.allowed ? ov.tun.permission || '当前权限不允许开启 TUN' : '接管本机全部流量'}>
+              <Toggle checked={ov.tun.enabled} busy={busy === 'tun'} disabled={!ov.tun.allowed && !ov.tun.enabled} onChange={(v) => post('tun', '/tun', { enabled: v }, v ? 'TUN 已开启' : 'TUN 已关闭')} />
+            </Row>
+            <Row title="系统代理" sub="将系统代理指向主端口">
+              <Toggle checked={ov.system_proxy} busy={busy === 'sp'} onChange={(v) => post('sp', '/system-proxy', { enabled: v }, v ? '系统代理已开启' : '系统代理已关闭')} />
+            </Row>
+            <Row title="DNS 预设" sub={ov.dns_custom ? '配置文件中手写了 dns 段，预设暂不生效' : '解析策略'}>
+              <Segmented value={ov.dns_preset || 'off'} options={DNS_PRESETS} busy={busy === 'dns'} onChange={(p) => post('dns', '/dns-preset', { preset: p }, 'DNS 预设已更新')} />
+            </Row>
+            {ov.adblock_enabled !== undefined && (
+              <Row title="广告拦截" sub="规则模式下拦截广告与追踪域名">
+                <Toggle checked={ov.adblock_enabled} busy={busy === 'adblock'} onChange={(v) => act('adblock', 'PUT', '/adblock', { enable: v }, v ? '广告拦截已开启' : '广告拦截已关闭')} />
+              </Row>
+            )}
+          </div>
+        </KitCard>
 
         <div className="space-y-4">
           <ServiceLinkCard services={services} />
           {ts && (
-            <div className="ui-card space-y-2 p-4 text-xs">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 font-semibold text-slate-200">
-                  <Network className="h-3.5 w-3.5 text-violet-400" /> Tailscale 兼容
-                </div>
+            <KitCard
+              title="Tailscale 兼容"
+              description="让 Tailscale / Headscale 控制面与 DERP 流量直连"
+              actions={
                 <Toggle
                   checked={ts.enabled}
                   busy={busy === 'tscompat'}
                   onChange={(v) => post('tscompat', '/tailscale-compat', { enabled: v, detect_enabled: ts.detect_enabled, control_hosts: ts.control_hosts || [] }, v ? 'Tailscale 兼容已开启' : 'Tailscale 兼容已关闭')}
                 />
+              }
+            >
+              <div className="space-y-2.5">
+                <KV
+                  k="控制服务器"
+                  v={[...(ts.control_hosts || []), ...(ts.detected_control_hosts || []).filter((h) => !(ts.control_hosts || []).includes(h)).map((h) => h + '（探测）')]}
+                />
+                <KV k="MagicDNS 后缀" v={ts.detected_magicdns_suffixes || []} />
+                <div className="pt-1 text-[12px] text-muted">在「设置」中可编辑控制服务器；「远程部署」安装 Headscale 后会自动加入。</div>
               </div>
-              <KV
-                k="控制服务器"
-                v={[...(ts.control_hosts || []), ...(ts.detected_control_hosts || []).filter((h) => !(ts.control_hosts || []).includes(h)).map((h) => h + '（探测）')]}
-              />
-              <KV k="MagicDNS 后缀" v={ts.detected_magicdns_suffixes || []} />
-              <div className="text-[12px] text-slate-500">在「设置」中可编辑控制服务器；「远程部署」安装 Headscale 后会自动加入</div>
-            </div>
+            </KitCard>
           )}
         </div>
       </div>
-    </div>
+    </Page>
   )
 }
 
@@ -215,33 +237,28 @@ function TrafficCard() {
   const pts = (key: 'up' | 'down') => hist.map((h, i) => `${(i / 59) * 100},${30 - (h[key] / max) * 28}`).join(' ')
 
   return (
-    <div className="ui-card p-4">
-      <div className="flex items-center justify-between text-xs">
-        <div className="flex items-center gap-1.5 font-semibold text-slate-200">
-          <Activity className="h-3.5 w-3.5 text-sky-400" /> 实时流量
-        </div>
-        <div className="flex items-center gap-4 font-mono text-[12px]">
-          <span className="flex items-center gap-1 text-emerald-300">
-            <ArrowUp className="h-3 w-3" /> {formatBytes(cur?.up || 0)}/s
+    <KitCard
+      title="实时流量"
+      description={cur?.downTotal !== undefined ? `累计 ↑${formatBytes(cur.upTotal || 0)} ↓${formatBytes(cur.downTotal || 0)}` : '经主端口与映射端口的全部代理流量'}
+      actions={
+        <div className="flex items-center gap-4 font-mono text-[12px] tabular-nums">
+          <span className="flex items-center gap-1.5 text-body">
+            <span className="h-2 w-2 rounded-full bg-tone-ok" /> <ArrowUp className="h-3 w-3 text-muted" /> {formatBytes(cur?.up || 0)}/s
           </span>
-          <span className="flex items-center gap-1 text-sky-300">
-            <ArrowDown className="h-3 w-3" /> {formatBytes(cur?.down || 0)}/s
+          <span className="flex items-center gap-1.5 text-body">
+            <span className="h-2 w-2 rounded-full bg-primary" /> <ArrowDown className="h-3 w-3 text-muted" /> {formatBytes(cur?.down || 0)}/s
           </span>
-          {cur?.downTotal !== undefined && (
-            <span className="text-slate-500">
-              累计 ↑{formatBytes(cur.upTotal || 0)} ↓{formatBytes(cur.downTotal || 0)}
-            </span>
-          )}
         </div>
-      </div>
+      }
+    >
       {err ? (
-        <div className="mt-3 text-[12px] text-slate-500">流量数据暂不可用，正在重连…</div>
+        <div className="text-[13px] text-muted">流量数据暂不可用，正在重连…</div>
       ) : (
-        <svg viewBox="0 0 100 30" preserveAspectRatio="none" className="mt-3 h-16 w-full">
-          <polyline points={pts('down')} fill="none" stroke="rgb(56 189 248)" strokeWidth="0.6" vectorEffect="non-scaling-stroke" />
-          <polyline points={pts('up')} fill="none" stroke="rgb(52 211 153)" strokeWidth="0.6" vectorEffect="non-scaling-stroke" />
+        <svg viewBox="0 0 100 30" preserveAspectRatio="none" className="h-20 w-full">
+          <polyline points={pts('down')} fill="none" stroke="var(--color-primary)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+          <polyline points={pts('up')} fill="none" stroke="var(--color-tone-ok)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
         </svg>
       )}
-    </div>
+    </KitCard>
   )
 }

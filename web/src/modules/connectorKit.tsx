@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, Loader2, Play, Plus, RotateCw, Server, Settings2, Square } from 'lucide-react'
+import { AlertTriangle, Loader2, Play, Plus, RotateCw, Settings2, Square } from 'lucide-react'
 import { api } from '../api'
 import { useShell } from '../shell/context'
 import { readHash, writeHash } from '../shell/hash'
 import { ACTION_LABEL, localApi } from './local/api'
 import { StateBadge } from './local/shared'
+import { Card } from '../ui/kit'
 import type { LocalAction, LocalOverview, LocalSnapshot } from './local/types'
 import type { ConnectorServiceRef } from '../components/ConnectorsModal'
 
@@ -103,58 +104,52 @@ export function ServiceLinkCard({ services }: { services: ConnectorServiceRef[] 
   }
 
   return (
-    <div className="ui-card space-y-2 p-4 text-xs">
-      <div className="flex items-center gap-1.5 font-semibold text-slate-200">
-        <Server className="h-3.5 w-3.5 text-teal-400" /> 运行服务
-      </div>
-      {services.map((ref) => {
-        const svc = find(ref)
-        return (
-          <div key={ref.kind + ref.ref} className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-2">
-            <div className="min-w-0">
-              <div className="truncate font-medium text-slate-200">{ref.name}</div>
-              <div className="truncate font-mono text-[11px] text-slate-500">
-                {ref.kind} · {ref.ref}
+    <Card flush title="运行服务" description="proxyd 进程对应的系统服务">
+      <ul className="divide-y divide-hairline-soft">
+        {services.map((ref) => {
+          const svc = find(ref)
+          return (
+            <li key={ref.kind + ref.ref} className="flex items-center justify-between gap-3 px-5 py-3.5">
+              <div className="min-w-0">
+                <div className="truncate text-[13px] font-medium text-ink">{ref.name}</div>
+                <div className="truncate font-mono text-[11px] text-muted">
+                  {ref.kind} · {ref.ref}
+                </div>
               </div>
-            </div>
-            {all === null ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-500" />
-            ) : svc ? (
-              <div className="flex shrink-0 items-center gap-1.5">
-                <StateBadge state={svc.status.state} />
-                {svc.status.state === 'running' ? (
-                  <>
-                    <IconBtn title="重启" busy={busy === svc.id + 'restart'} onClick={() => control(svc, 'restart')} icon={RotateCw} />
-                    <IconBtn title="停止" busy={busy === svc.id + 'stop'} onClick={() => control(svc, 'stop')} icon={Square} />
-                  </>
-                ) : (
-                  <IconBtn title="启动" busy={busy === svc.id + 'start'} onClick={() => control(svc, 'start')} icon={Play} />
-                )}
-                <button type="button" onClick={() => setModule('local')} className="rounded px-1.5 py-1 text-[11px] text-slate-400 hover:bg-slate-800 hover:text-slate-200">
-                  详情
+              {all === null ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-muted" />
+              ) : svc ? (
+                <div className="flex shrink-0 items-center gap-1">
+                  <StateBadge state={svc.status.state} />
+                  {svc.status.state === 'running' ? (
+                    <>
+                      <IconBtn title="重启" busy={busy === svc.id + 'restart'} onClick={() => control(svc, 'restart')} icon={RotateCw} />
+                      <IconBtn title="停止" busy={busy === svc.id + 'stop'} onClick={() => control(svc, 'stop')} icon={Square} />
+                    </>
+                  ) : (
+                    <IconBtn title="启动" busy={busy === svc.id + 'start'} onClick={() => control(svc, 'start')} icon={Play} />
+                  )}
+                  <button type="button" onClick={() => setModule('local')} className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]">
+                    详情
+                  </button>
+                </div>
+              ) : (
+                <button type="button" disabled={busy === 'add' + ref.ref} onClick={() => adopt(ref)} className="ui-btn h-8 shrink-0">
+                  {busy === 'add' + ref.ref ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                  纳管到本机服务
                 </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={busy === 'add' + ref.ref}
-                onClick={() => adopt(ref)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 px-2 py-1 text-[12px] text-slate-300 hover:bg-slate-800 disabled:opacity-50"
-              >
-                {busy === 'add' + ref.ref ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
-                纳管到本机服务
-              </button>
-            )}
-          </div>
-        )
-      })}
-    </div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    </Card>
   )
 }
 
 function IconBtn({ title, busy, onClick, icon: Icon }: { title: string; busy: boolean; onClick: () => void; icon: any }) {
   return (
-    <button type="button" title={title} disabled={busy} onClick={onClick} className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-50">
+    <button type="button" title={title} aria-label={title} disabled={busy} onClick={onClick} className="ui-icon-btn h-7 w-7 disabled:opacity-50">
       {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Icon className="h-3.5 w-3.5" />}
     </button>
   )

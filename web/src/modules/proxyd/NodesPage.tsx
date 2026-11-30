@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
-import { Copy, ExternalLink, Gauge, Link2, Network, Plus, Search, Shield, Trash2, Unplug } from 'lucide-react'
+import { Copy, ExternalLink, Gauge, Link2, Network, Plus, Shield, Trash2, Unplug } from 'lucide-react'
 import { useShell } from '../../shell/context'
+import { SearchField, Segmented as KitSegmented, Toolbar } from '../../ui/kit'
 import { Btn, Card, Check, Delay, srcLabel, Empty, Field, Modal, ModalActions, OutlineBtn, PageTitle, Segmented, useProxydGet, type ActFn, type ManualNode, type NodeEntry, type Overview } from './shared'
 
 type Sort = 'default' | 'delay' | 'name'
@@ -15,9 +16,9 @@ interface Enrollment {
 }
 
 const ENROLL_STATE: Record<string, { label: string; cls: string }> = {
-  connected: { label: '已加入 Tailnet', cls: 'text-emerald-300' },
-  waiting_approval: { label: '等待管理员批准', cls: 'text-amber-300' },
-  error: { label: '注册失败', cls: 'text-rose-300' },
+  connected: { label: '已加入 Tailnet', cls: 'text-tone-ok' },
+  waiting_approval: { label: '等待管理员批准', cls: 'text-tone-warn' },
+  error: { label: '注册失败', cls: 'text-tone-error' },
 }
 
 export function NodesPage({ ov, act, busy, active }: { ov: Overview; act: ActFn; busy: string; active: boolean }) {
@@ -65,12 +66,21 @@ export function NodesPage({ ov, act, busy, active }: { ov: Overview; act: ActFn;
         </OutlineBtn>
       </PageTitle>
 
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-slate-500" />
-          <input className="ui-input-sm w-56 pl-7" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索节点名称" />
-        </div>
-        <select className="ui-select-sm" value={source} onChange={(e) => setSource(e.target.value)}>
+      <Toolbar
+        end={
+          <KitSegmented
+            value={sort}
+            onChange={setSort}
+            options={[
+              { value: 'default', label: '默认' },
+              { value: 'delay', label: '按延迟' },
+              { value: 'name', label: '按名称' },
+            ]}
+          />
+        }
+      >
+        <SearchField value={q} onChange={setQ} placeholder="搜索节点名称" className="w-64" />
+        <select className="ui-select h-9 w-40" value={source} onChange={(e) => setSource(e.target.value)}>
           <option value="">全部来源</option>
           {sources.map((s) => (
             <option key={s || '__manual'} value={s || '__manual'}>
@@ -81,47 +91,35 @@ export function NodesPage({ ov, act, busy, active }: { ov: Overview; act: ActFn;
         <Check checked={onlyAlive} onChange={setOnlyAlive}>
           仅可用
         </Check>
-        <div className="ml-auto">
-          <Segmented
-            value={sort}
-            busy={false}
-            onChange={(v) => setSort(v as Sort)}
-            options={[
-              { id: 'default', label: '默认' },
-              { id: 'delay', label: '按延迟' },
-              { id: 'name', label: '按名称' },
-            ]}
-          />
-        </div>
-      </div>
+      </Toolbar>
 
       <div className="ui-card overflow-x-auto">
-        <table className="w-full text-xs">
-          <thead className="bg-slate-950/60 text-[12px] text-slate-500">
+        <table className="ui-table">
+          <thead>
             <tr>
-              <th className="px-4 py-2 text-left font-medium">节点</th>
-              <th className="px-4 py-2 text-left font-medium">协议</th>
-              <th className="px-4 py-2 text-left font-medium">来源</th>
-              <th className="px-4 py-2 text-right font-medium">端口</th>
-              <th className="px-4 py-2 text-right font-medium">延迟</th>
+              <th>节点</th>
+              <th>协议</th>
+              <th>来源</th>
+              <th className="text-right">端口</th>
+              <th className="text-right">延迟</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-800">
+          <tbody>
             {nodes.map((n: NodeEntry) => (
-              <tr key={n.key || n.name} className="hover:bg-slate-800/30">
-                <td className="max-w-xs px-4 py-2 text-slate-200">
+              <tr key={n.key || n.name}>
+                <td className="max-w-xs text-ink">
                   <div className="truncate" title={n.name}>
                     {n.name}
                   </div>
-                  {!n.alive && n.fail_reason && <div className="truncate text-[11px] text-rose-300/70">{n.fail_reason}</div>}
+                  {!n.alive && n.fail_reason && <div className="truncate text-[11px] text-tone-error">{n.fail_reason}</div>}
                 </td>
-                <td className="px-4 py-2 font-mono text-[12px] text-slate-400">
+                <td className="font-mono text-[12px] text-muted">
                   {n.type}
-                  {n.tunnel && <span className="ml-1 rounded bg-violet-500/15 px-1 text-[11px] text-violet-300">隧道</span>}
+                  {n.tunnel && <span className="ml-1 rounded bg-tone-info-soft px-1 text-[11px] text-tone-info">隧道</span>}
                 </td>
-                <td className="px-4 py-2 text-slate-500">{srcLabel(n.subscription)}</td>
-                <td className="px-4 py-2 text-right font-mono text-[12px] text-slate-400">{n.port || '—'}</td>
-                <td className="px-4 py-2 text-right">
+                <td className="text-muted">{srcLabel(n.subscription)}</td>
+                <td className="text-right font-mono text-[12px] text-muted">{n.port || '—'}</td>
+                <td className="text-right">
                   <Delay n={n} />
                 </td>
               </tr>
@@ -155,25 +153,25 @@ export function NodesPage({ ov, act, busy, active }: { ov: Overview; act: ActFn;
           </>
         }
       >
-        <div className="divide-y divide-slate-800">
+        <div className="divide-y divide-hairline-soft">
           {ov.manual_nodes.map((n) => {
             const en = enrollments?.find((e) => e.name === n.name)
-            const est = en ? ENROLL_STATE[en.state] || { label: '正在发起注册', cls: 'text-sky-300' } : null
+            const est = en ? ENROLL_STATE[en.state] || { label: '正在发起注册', cls: 'text-tone-info' } : null
             return (
               <div key={n.index} className="px-4 py-2.5">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2 truncate text-xs font-medium text-slate-200">
+                    <div className="flex items-center gap-2 truncate text-xs font-medium text-ink">
                       {n.name || '（未能解析名称）'}
-                      {n.type && <span className="rounded bg-violet-500/15 px-1.5 text-[11px] text-violet-300">{n.type}</span>}
+                      {n.type && <span className="rounded bg-tone-info-soft px-1.5 text-[11px] text-tone-info">{n.type}</span>}
                       {est && <span className={`text-[11px] ${est.cls}`}>{est.label}</span>}
                     </div>
-                    <div className="truncate font-mono text-[11px] text-slate-500">{n.url || (n.proxy ? JSON.stringify(n.proxy) : '')}</div>
+                    <div className="truncate font-mono text-[11px] text-muted">{n.url || (n.proxy ? JSON.stringify(n.proxy) : '')}</div>
                   </div>
                   <Btn icon={n.type === 'tailscale' || n.type === 'openvpn' ? Unplug : Trash2} danger busy={busy === 'node-d-' + n.index} onClick={() => removeManual(n)} />
                 </div>
                 {en && en.state !== 'connected' && (en.registration_url || en.message) && (
-                  <div className="mt-1.5 rounded-md border border-amber-500/20 bg-amber-500/5 p-2 text-[12px] text-amber-100">
+                  <div className="mt-1.5 rounded-md border border-hairline bg-tone-warn-soft p-2 text-[12px] text-tone-warn">
                     {en.message && <div>{en.message}</div>}
                     {en.registration_url && (
                       <div className="mt-1 flex items-center gap-2">
@@ -185,7 +183,7 @@ export function NodesPage({ ov, act, busy, active }: { ov: Overview; act: ActFn;
                             notify('注册链接已复制')
                           }}
                         />
-                        <a href={en.registration_url} target="_blank" rel="noreferrer" className="rounded p-1 text-amber-200 hover:bg-amber-500/10">
+                        <a href={en.registration_url} target="_blank" rel="noreferrer" className="rounded p-1 text-tone-warn hover:bg-tone-warn-soft">
                           <ExternalLink className="h-3.5 w-3.5" />
                         </a>
                       </div>
@@ -208,7 +206,7 @@ export function NodesPage({ ov, act, busy, active }: { ov: Overview; act: ActFn;
               type="button"
               disabled={!link.url.trim() || busy === 'node-add'}
               onClick={addLink}
-              className="inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-3 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+              className="ui-btn ui-btn-primary"
             >
               <Plus className="h-3.5 w-3.5" /> 添加
             </button>
@@ -307,7 +305,7 @@ function TailscaleSetupModal({ act, busy, groups, onClose }: { act: ActFn; busy:
   }
   return (
     <Modal title="Tailscale / Headscale 接入" onClose={onClose} wide>
-      <div className="rounded-lg border border-violet-500/20 bg-violet-500/5 p-2.5 text-[12px] text-violet-100/90">
+      <div className="rounded-lg border border-hairline bg-tone-info-soft p-2.5 text-[12px] text-tone-info">
         proxyd 以内嵌 tsnet 节点加入 Tailnet（无需本机安装 Tailscale 客户端），并把它作为一个出站节点使用。审批模式会给出注册链接，在控制台批准后自动生效。
       </div>
       <div className="grid grid-cols-2 gap-3">
@@ -338,8 +336,8 @@ function TailscaleSetupModal({ act, busy, groups, onClose }: { act: ActFn; busy:
         </Field>
       )}
       <AccessFields v={v} set={set} />
-      <details className="rounded-lg border border-slate-800 p-3">
-        <summary className="cursor-pointer text-slate-300">高级选项</summary>
+      <details className="rounded-lg border border-hairline-soft p-3">
+        <summary className="cursor-pointer text-body">高级选项</summary>
         <div className="mt-3 space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <Field label="出口节点（可选）">
@@ -379,7 +377,7 @@ function TailscaleSetupModal({ act, busy, groups, onClose }: { act: ActFn; busy:
           </div>
         </div>
       </details>
-      {err && <div className="text-rose-400">{err}</div>}
+      {err && <div className="text-tone-error">{err}</div>}
       <ModalActions busy={busy === 'ts-setup'} onCancel={onClose} onOk={submit} okLabel="创建接入" />
     </Modal>
   )
@@ -431,7 +429,7 @@ function OpenVPNSetupModal({ act, busy, onClose }: { act: ActFn; busy: string; o
         <input
           type="file"
           accept=".ovpn,.conf,text/plain"
-          className="mt-1.5 text-[12px] text-slate-400"
+          className="mt-1.5 text-[12px] text-muted"
           onChange={async (e) => {
             const f = e.target.files?.[0]
             if (f) load(await f.text())
@@ -439,11 +437,11 @@ function OpenVPNSetupModal({ act, busy, onClose }: { act: ActFn; busy: string; o
         />
       </Field>
       {preview && (
-        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-2.5 text-[12px] text-slate-300">
+        <div className="rounded-lg border border-hairline-soft bg-surface p-2.5 text-[12px] text-body">
           服务器 <span className="font-mono">{preview.server}:{preview.port}</span> · {preview.proto} · {preview.has_ca ? '含 CA' : '缺少 CA'}
           {preview.has_client_certificate && ' · 含客户端证书'}
           {preview.warnings?.map((w, i) => (
-            <div key={i} className="text-amber-300">
+            <div key={i} className="text-tone-warn">
               · {w}
             </div>
           ))}
@@ -468,7 +466,7 @@ function OpenVPNSetupModal({ act, busy, onClose }: { act: ActFn; busy: string; o
       <Check checked={v.udp} onChange={(x) => set({ udp: x })}>
         允许 UDP
       </Check>
-      {err && <div className="text-rose-400">{err}</div>}
+      {err && <div className="text-tone-error">{err}</div>}
       <ModalActions busy={busy === 'ovpn-setup' || busy === 'ovpn-preview'} onCancel={onClose} onOk={submit} okLabel="创建接入" />
     </Modal>
   )
@@ -508,7 +506,7 @@ function TunnelJSONModal({ act, busy, onClose }: { act: ActFn; busy: string; onC
       <Field label="mihomo 出站参数（JSON）" hint="name 与 type 由上方字段填写；其余字段按 mihomo 文档填写">
         <textarea className="ui-input h-40 font-mono text-[12px]" value={json} onChange={(e) => setJson(e.target.value)} />
       </Field>
-      {err && <div className="text-rose-400">{err}</div>}
+      {err && <div className="text-tone-error">{err}</div>}
       <ModalActions busy={busy === 'tunnel-add'} onCancel={onClose} onOk={submit} okLabel="添加" />
     </Modal>
   )

@@ -30,7 +30,7 @@ import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import { useEscape } from '../../../hooks/useEscape'
 import { StatusBadge } from './OverviewPage'
 import type { Deployment, Host, Project, Release } from '../../../types'
-import { PageHeader, SearchField, Segmented, Toolbar } from '../../../ui/kit'
+import { Card, EmptyState, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar } from '../../../ui/kit'
 
 interface Props {
   deployments: Deployment[]
@@ -337,183 +337,105 @@ export function DeploymentsPage({
 
   const selectedProjectForForm = form.project_id ? projectById.get(form.project_id) : undefined
 
-  const renderDeploymentCard = (d: Deployment, compactHeader = false) => {
+  const renderDeploymentRow = (d: Deployment, showProject: boolean) => {
     const proj = projectById.get(d.project_id)
     const defaultEnvCount = proj?.default_env_vars?.length || 0
     const instanceEnvCount = d.env_vars?.length || 0
     const liveUrl = getCaddyLiveUrl(d)
+    const busy = busyId === d.id
+    const mode = d.process_mode === 'docker' ? `docker · ${d.docker_config?.deploy_mode || 'dockerfile'}` : d.process_mode
     return (
-      <div key={d.id} className="ui-card overflow-hidden">
-        {/* Top row: identity + primary actions */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusBadge status={d.runtime_status} />
-              {!compactHeader && (
-                <>
-                  <span className="font-semibold text-slate-100">{d.project_name}</span>
-                  <span className="text-slate-600">→</span>
-                </>
-              )}
-              <span className="font-medium text-indigo-300">{d.host_name}</span>
-              <span className="font-mono text-xs text-slate-500">({d.host_address})</span>
-              {d.instance_name && (
-                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] font-medium text-amber-300 ring-1 ring-inset ring-amber-500/25">
-                  实例: {d.instance_name}
-                </span>
-              )}
-              <span
-                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] ${
-                  d.process_mode === 'docker' ? 'bg-sky-500/15 text-sky-300' : 'bg-slate-800 text-slate-300'
-                }`}
-              >
-                {d.process_mode === 'docker' && <Container className="h-2.5 w-2.5" />}
-                {d.process_mode === 'docker'
-                  ? `docker:${d.docker_config?.deploy_mode || 'dockerfile'}`
-                  : d.process_mode}
-              </span>
-              {d.auto_start && d.process_mode === 'systemd' && (
-                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300">开机自启</span>
-              )}
-              {d.caddy_enabled &&
-                (liveUrl ? (
-                  <a
-                    href={liveUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[11px] text-cyan-300 transition hover:bg-cyan-500/25"
-                    title={`点击在新标签页访问 ${liveUrl}`}
-                  >
-                    Caddy: {d.caddy_config?.listen_addr || '已启用'}
-                    <ExternalLink className="h-2.5 w-2.5" />
-                  </a>
-                ) : (
-                  <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[11px] text-cyan-300">
-                    Caddy: {d.caddy_config?.listen_addr || '已启用'}
-                  </span>
-                ))}
-            </div>
+      <tr key={d.id}>
+        <td className="w-28">
+          <StatusBadge status={d.runtime_status} />
+        </td>
+        <td>
+          {showProject && <div className="font-medium text-ink">{d.project_name}</div>}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className={showProject ? 'text-body' : 'font-medium text-ink'}>{d.host_name}</span>
+            <span className="font-mono text-[12px] text-muted">{d.host_address}</span>
           </div>
-
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <div className="mt-1 flex flex-wrap items-center gap-1">
+            {d.instance_name && <Tag mono>{d.instance_name}</Tag>}
+            <Tag mono>
+              {d.process_mode === 'docker' && <Container className="h-2.5 w-2.5" />}
+              {mode}
+            </Tag>
+            {d.auto_start && d.process_mode === 'systemd' && <Tag>开机自启</Tag>}
+            {d.caddy_enabled &&
+              (liveUrl ? (
+                <a href={liveUrl} target="_blank" rel="noreferrer" title={`在新标签页访问 ${liveUrl}`} className="inline-flex items-center gap-1 font-mono text-[11px] text-primary hover:underline">
+                  {d.caddy_config?.listen_addr || 'Caddy'} <ExternalLink className="h-2.5 w-2.5" />
+                </a>
+              ) : (
+                <Tag mono>Caddy {d.caddy_config?.listen_addr || ''}</Tag>
+              ))}
+          </div>
+        </td>
+        <td>
+          <div className="font-mono text-[12px] text-body">{d.current_release || <span className="font-sans text-muted">未发布</span>}</div>
+          {d.last_deployed_at && <div className="mt-0.5 text-[11px] text-muted-soft">{formatTime(d.last_deployed_at)}</div>}
+        </td>
+        <td className="max-w-[240px]">
+          <div className="truncate font-mono text-[12px] text-body" title={d.remote_dir}>
+            {d.remote_dir}
+          </div>
+          <div className="truncate font-mono text-[11px] text-muted">{d.service_name}</div>
+        </td>
+        <td className="whitespace-nowrap text-right font-mono text-[12px] tabular-nums text-muted" title={`实例变量 ${instanceEnvCount}，默认变量 ${defaultEnvCount}，配置文件 ${d.config_files?.length || 0}`}>
+          {instanceEnvCount + defaultEnvCount} / {d.config_files?.length || 0}
+        </td>
+        <td>
+          <div className="flex items-center justify-end gap-1">
             {d.process_mode !== 'legacy' && (
-              <button
-                onClick={() => onOpenDeploy(d, true)}
-                className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white shadow-sm hover:bg-indigo-500"
-                title="点一下直接开跑构建与增量部署（支持后台脱离运行）"
-              >
-                <Zap className="h-3.5 w-3.5" /> 一键发版
+              <button type="button" onClick={() => onOpenDeploy(d, true)} className="ui-btn ui-btn-primary h-8" title="直接开始构建与增量部署（可后台运行）">
+                <Zap className="h-3.5 w-3.5" /> 发版
               </button>
             )}
-            <button
-              onClick={() => onOpenDeploy(d, false)}
-              className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 text-xs font-medium text-indigo-300 hover:bg-indigo-500/25"
-            >
+            <button type="button" onClick={() => onOpenDeploy(d, false)} className="ui-btn h-8">
               <Rocket className="h-3.5 w-3.5" /> 产物 / 回滚
             </button>
-            <button
-              onClick={() => onOpenEnv(d, proj)}
-              className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
-              title="查看并编辑环境变量，支持一键保存并同步重启"
-            >
-              <KeyRound className="h-3.5 w-3.5" /> 环境变量
-              {defaultEnvCount + instanceEnvCount > 0 && (
-                <span className="rounded bg-amber-500/20 px-1 font-mono text-[11px]">
-                  {defaultEnvCount + instanceEnvCount}
-                </span>
-              )}
+            <button type="button" aria-label="日志" title="日志" onClick={() => onOpenLogs(d)} className="ui-icon-btn">
+              <ScrollText className="h-4 w-4" />
             </button>
-            <button
-              onClick={() => onOpenCaddy(d)}
-              className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
-            >
-              <Globe className="h-3.5 w-3.5" /> Caddy
-            </button>
-            <button
-              onClick={() => onOpenLogs(d)}
-              className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-            >
-              <ScrollText className="h-3.5 w-3.5" /> 日志
-            </button>
+            <RowMenu
+              items={[
+                { label: `环境变量${defaultEnvCount + instanceEnvCount ? `（${defaultEnvCount + instanceEnvCount}）` : ''}`, icon: KeyRound, onClick: () => onOpenEnv(d, proj) },
+                { label: 'Caddy 反代', icon: Globe, onClick: () => onOpenCaddy(d) },
+                { label: '启动', icon: Play, hidden: d.process_mode === 'static', disabled: busy, separator: true, onClick: () => control(d, 'start') },
+                { label: '重启', icon: RotateCw, hidden: d.process_mode === 'static', disabled: busy, onClick: () => control(d, 'restart') },
+                { label: '停止', icon: Square, hidden: d.process_mode === 'static', disabled: busy, onClick: () => control(d, 'stop') },
+                { label: '克隆实例', icon: CopyPlus, separator: true, onClick: () => openClone(d) },
+                { label: '发布历史', icon: History, onClick: () => openHistory(d) },
+                { label: '编辑配置', icon: Edit2, onClick: () => openEdit(d) },
+                { label: '解绑实例', icon: Trash2, danger: true, separator: true, onClick: () => remove(d) },
+              ]}
+            />
           </div>
-        </div>
-
-        {/* Bottom bar: structured metadata + secondary process/config controls */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/70 bg-slate-950/45 px-4 py-2">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[12px] text-slate-400">
-            <span className="break-all">目录: {d.remote_dir}</span>
-            <span>服务名: {d.service_name}</span>
-            <span>版本: {d.current_release || '未发布'}</span>
-            <span>
-              变量: {instanceEnvCount}
-              {defaultEnvCount > 0 ? ` (+${defaultEnvCount}默认)` : ''} · 配置: {d.config_files?.length || 0}
-            </span>
-            {d.last_deployed_at && <span>上次部署: {formatTime(d.last_deployed_at)}</span>}
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1">
-            {d.process_mode !== 'static' && (
-              <>
-                <button
-                  disabled={busyId === d.id}
-                  onClick={() => control(d, 'start')}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/80 text-emerald-400 hover:bg-slate-700"
-                  title="启动"
-                >
-                  <Play className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  disabled={busyId === d.id}
-                  onClick={() => control(d, 'restart')}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
-                  title="重启"
-                >
-                  <RotateCw className={`h-3.5 w-3.5 ${busyId === d.id ? 'animate-spin' : ''}`} />
-                </button>
-                <button
-                  disabled={busyId === d.id}
-                  onClick={() => control(d, 'stop')}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/80 text-rose-400 hover:bg-slate-700"
-                  title="停止"
-                >
-                  <Square className="h-3.5 w-3.5" />
-                </button>
-                <span className="mx-1 h-4 w-px bg-slate-800" />
-              </>
-            )}
-            <button
-              onClick={() => openClone(d)}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/80 text-slate-400 hover:bg-slate-700 hover:text-indigo-300"
-              title="克隆此实例配置（快速复制到其他机器或新实例端口）"
-            >
-              <CopyPlus className="h-3.5 w-3.5" />
-            </button>
-            <button
-              onClick={() => openHistory(d)}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/80 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
-              title="历史发布记录"
-            >
-              <History className="h-3.5 w-3.5" />
-            </button>
-            <button
-              onClick={() => openEdit(d)}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/80 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
-              title="编辑单机配置 / Docker / 环境变量"
-            >
-              <Edit2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              onClick={() => remove(d)}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/80 text-slate-500 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400"
-              title="解绑并可选卸载远端资源"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-      </div>
+        </td>
+      </tr>
     )
   }
+
+  const renderTable = (items: Deployment[], showProject: boolean) => (
+    <div className="overflow-x-auto">
+      <table className="ui-table min-w-[1000px]">
+        <thead>
+          <tr>
+            <th>状态</th>
+            <th>{showProject ? '服务 / 机器' : '机器'}</th>
+            <th>版本</th>
+            <th>目录 / 服务名</th>
+            <th className="text-right" title="环境变量 / 配置文件">
+              变量 / 配置
+            </th>
+            <th className="w-px text-right">操作</th>
+          </tr>
+        </thead>
+        <tbody>{items.map((d) => renderDeploymentRow(d, showProject))}</tbody>
+      </table>
+    </div>
+  )
 
   return (
     <div className="space-y-6">
@@ -572,68 +494,63 @@ export function DeploymentsPage({
       )}
 
       {deployments.length === 0 ? (
-        <div className="ui-card px-6 py-14 text-center text-[13px] text-muted">
-          {projects.length === 0 || hosts.length === 0
-            ? '请先至少添加 1 台机器和 1 个服务模板，再来这里绑定部署实例。'
-            : '还没有绑定任何部署实例，点击右上角「绑定服务到机器」或「批量部署多实例」将服务分发到目标服务器。'}
-        </div>
+        <EmptyState
+          icon={Layers}
+          title="还没有部署实例"
+          description={
+            projects.length === 0 || hosts.length === 0
+              ? '请先至少添加 1 台机器和 1 个服务模板，再来这里绑定部署实例。'
+              : '把服务模板绑定到目标机器即可发版；也可以批量部署多台机器、多个实例。'
+          }
+          action={
+            projects.length > 0 &&
+            hosts.length > 0 && (
+              <button type="button" onClick={() => openCreate(undefined, 'single')} className="ui-btn ui-btn-primary">
+                <Plus className="h-4 w-4" /> 绑定服务到机器
+              </button>
+            )
+          }
+        />
       ) : filteredDeployments.length === 0 ? (
-        <div className="ui-card px-6 py-12 text-center text-[13px] text-muted">
-          无匹配当前筛选条件的部署实例
-        </div>
+        <EmptyState icon={Search} title="没有匹配的部署实例" description="调整搜索词或状态筛选。" />
       ) : viewMode === 'flat' ? (
-        <div className="grid grid-cols-1 gap-3.5">{filteredDeployments.map((d) => renderDeploymentCard(d, false))}</div>
+        <Card flush>{renderTable(filteredDeployments, true)}</Card>
       ) : (
         <div className="space-y-5">
           {groupedByProject.map((grp) => {
             const runningCount = grp.items.filter((x) => x.runtime_status === 'running').length
             const uniqueHosts = new Set(grp.items.map((x) => x.host_id)).size
             return (
-              <div key={grp.project?.id || grp.projectName} className="rounded-2xl border border-slate-800 bg-slate-900/45 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <span className="text-base font-semibold text-slate-100">{grp.projectName}</span>
-                    {grp.project?.slug && (
-                      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[12px] text-slate-400">
-                        {grp.project.slug}
-                      </span>
-                    )}
-                    <span className="rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-[12px] font-medium text-indigo-300">
-                      {grp.items.length} 个实例 · {uniqueHosts} 台机器
-                    </span>
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
-                        runningCount === grp.items.length
-                          ? 'bg-emerald-500/15 text-emerald-300'
-                          : 'bg-amber-500/15 text-amber-300'
-                      }`}
-                    >
+              <Card
+                key={grp.project?.id || grp.projectName}
+                flush
+                title={
+                  <span className="flex flex-wrap items-center gap-2">
+                    {grp.projectName}
+                    {grp.project?.slug && <Tag mono>{grp.project.slug}</Tag>}
+                    <Pill tone={runningCount === grp.items.length ? 'ok' : 'warn'} dot>
                       {runningCount}/{grp.items.length} 运行中
-                    </span>
-                  </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    </Pill>
+                  </span>
+                }
+                description={`${grp.items.length} 个实例 · ${uniqueHosts} 台机器`}
+                actions={
+                  <>
                     {grp.project && (
-                      <button
-                        type="button"
-                        onClick={() => openCreate(grp.project!.id, 'batch')}
-                        className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-                      >
-                        <Plus className="h-3.5 w-3.5 text-indigo-400" /> 扩容 / 新增实例
+                      <button type="button" onClick={() => openCreate(grp.project!.id, 'batch')} className="ui-btn">
+                        <Plus className="h-3.5 w-3.5" /> 扩容 / 新增实例
                       </button>
                     )}
                     {grp.project && grp.items.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenBatchDeploy(grp.project!, grp.items)}
-                        className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white shadow hover:bg-indigo-500"
-                      >
-                        <Layers className="h-3.5 w-3.5" /> 批量发版 ({grp.items.length} 实例)
+                      <button type="button" onClick={() => onOpenBatchDeploy(grp.project!, grp.items)} className="ui-btn ui-btn-primary">
+                        <Layers className="h-3.5 w-3.5" /> 批量发版
                       </button>
                     )}
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 gap-3">{grp.items.map((d) => renderDeploymentCard(d, true))}</div>
-              </div>
+                  </>
+                }
+              >
+                {renderTable(grp.items, false)}
+              </Card>
             )
           })}
         </div>
@@ -642,19 +559,19 @@ export function DeploymentsPage({
       {/* Deployment Config Modal */}
       {modalOpen && (
         <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
-          <form onSubmit={save} className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
-              <span className="font-semibold text-slate-100">
+          <form onSubmit={save} className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+            <div className="flex shrink-0 items-center justify-between border-b border-hairline-soft px-5 py-3.5">
+              <span className="font-semibold text-ink">
                 {editing ? '编辑部署实例配置' : createMode === 'batch' ? '批量创建多机 / 多实例部署' : '绑定服务到目标机器'}
               </span>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-100">
+              <button type="button" onClick={() => setModalOpen(false)} className="text-muted hover:text-ink">
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 text-xs">
               {editing ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/25 bg-indigo-500/10 px-3.5 py-2.5 text-indigo-200">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-tone-info-soft px-3.5 py-2.5 text-tone-info">
                   <div>
                     正在编辑：<span className="font-semibold">{editing.project_name}</span> →{' '}
                     <span className="font-semibold">{editing.host_name}</span> ({editing.host_address})
@@ -662,21 +579,21 @@ export function DeploymentsPage({
                   <button
                     type="button"
                     onClick={() => openClone(editing)}
-                    className="inline-flex items-center gap-1 rounded-md bg-indigo-600/30 px-2 py-1 text-[12px] font-medium text-indigo-100 hover:bg-indigo-600/50"
+                    className="inline-flex items-center gap-1 rounded-md bg-primary/30 px-2 py-1 text-[12px] font-medium text-tone-info hover:bg-primary/50"
                   >
                     <CopyPlus className="h-3 w-3" /> 克隆为新实例
                   </button>
                 </div>
               ) : (
-                <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+                <div className="space-y-3 rounded-lg border border-hairline-soft bg-surface p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-medium text-slate-200">部署模式</span>
-                    <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-[12px]">
+                    <span className="font-medium text-ink">部署模式</span>
+                    <div className="inline-flex rounded-lg border border-hairline bg-canvas p-0.5 text-[12px]">
                       <button
                         type="button"
                         onClick={() => setCreateMode('single')}
                         className={`rounded-md px-2.5 py-1 font-medium ${
-                          createMode === 'single' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                          createMode === 'single' ? 'bg-primary text-white' : 'text-muted hover:text-ink'
                         }`}
                       >
                         单实例绑定
@@ -685,7 +602,7 @@ export function DeploymentsPage({
                         type="button"
                         onClick={() => setCreateMode('batch')}
                         className={`rounded-md px-2.5 py-1 font-medium ${
-                          createMode === 'batch' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                          createMode === 'batch' ? 'bg-primary text-white' : 'text-muted hover:text-ink'
                         }`}
                       >
                         多机 / 多实例批量创建
@@ -766,13 +683,13 @@ export function DeploymentsPage({
                               onClick={() => toggleBatchHost(h.id)}
                               className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 transition ${
                                 active
-                                  ? 'border-indigo-500 bg-indigo-500/20 text-indigo-200'
-                                  : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
+                                  ? 'border-hairline-strong bg-tone-info-soft text-tone-info'
+                                  : 'border-hairline bg-canvas text-muted hover:text-ink'
                               }`}
                             >
                               <span
                                 className={`h-2 w-2 rounded-full ${
-                                  h.status === 'online' ? 'bg-emerald-400' : 'bg-slate-500'
+                                  h.status === 'online' ? 'bg-tone-ok' : 'bg-slate-500'
                                 }`}
                               />
                               <span className="font-medium">{h.name}</span>
@@ -831,7 +748,7 @@ export function DeploymentsPage({
               </div>
 
               {form.process_mode === 'systemd' && (
-                <div className="grid grid-cols-12 items-end gap-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+                <div className="grid grid-cols-12 items-end gap-3 rounded-lg border border-hairline-soft bg-surface p-3.5">
                   <div className="col-span-4">
                     <label className="ui-label">systemd 服务名</label>
                     <input
@@ -849,12 +766,12 @@ export function DeploymentsPage({
                       className="ui-input font-mono"
                     />
                   </div>
-                  <label className="col-span-3 flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 text-slate-200">
+                  <label className="ui-btn ui-btn-lg col-span-3 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={form.auto_start ?? true}
                       onChange={(e) => setForm({ ...form, auto_start: e.target.checked })}
-                      className="accent-emerald-500"
+                      className=""
                     />
                     <span className="whitespace-nowrap">开机自启</span>
                   </label>
@@ -870,7 +787,7 @@ export function DeploymentsPage({
 
               {form.process_mode === 'legacy' && (
                 <div className="space-y-2.5 rounded-lg border border-hairline border-l-[3px] border-l-tone-warn bg-canvas shadow-xs p-3.5">
-                  <div className="font-medium text-amber-300">存量老服务纳管命令（巡检大盘与一键拉起将调用这些命令）</div>
+                  <div className="font-medium text-tone-warn">存量老服务纳管命令（巡检大盘与一键拉起将调用这些命令）</div>
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
                       <label className="ui-label">存活检测命令（退出码 0 视为运行中）</label>
@@ -913,7 +830,7 @@ export function DeploymentsPage({
               )}
 
               {/* Health Check */}
-              <div className="grid grid-cols-12 items-end gap-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+              <div className="grid grid-cols-12 items-end gap-3 rounded-lg border border-hairline-soft bg-surface p-3.5">
                 <div className="col-span-3">
                   <label className="ui-label">部署后健康检查</label>
                   <select
@@ -956,10 +873,10 @@ export function DeploymentsPage({
               />
 
               {/* Isolated Per-host Config Files */}
-              <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+              <div className="space-y-2.5 rounded-lg border border-hairline-soft bg-surface p-3.5">
                 <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 font-medium text-slate-200">
-                    <FileCode2 className="h-3.5 w-3.5 text-indigo-400" />
+                  <span className="flex items-center gap-1.5 font-medium text-ink">
+                    <FileCode2 className="h-3.5 w-3.5 text-tone-info" />
                     单机独立配置文件（加密落盘，写入 shared/&lt;路径&gt; 并自动软链进版本目录）
                   </span>
                   <button
@@ -967,13 +884,13 @@ export function DeploymentsPage({
                     onClick={() =>
                       setForm({ ...form, config_files: [...(form.config_files || []), { path: 'config.yaml', content: '' }] })
                     }
-                    className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 text-[12px] text-slate-200 hover:bg-slate-700"
+                    className="ui-btn h-7 px-2.5 text-[12px]"
                   >
                     <Plus className="h-3 w-3" /> 添加配置文件
                   </button>
                 </div>
                 {(form.config_files || []).map((cf, i) => (
-                  <div key={i} className="space-y-1.5 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
+                  <div key={i} className="space-y-1.5 rounded-lg border border-hairline-soft bg-canvas p-2.5">
                     <div className="flex items-center gap-2">
                       <input
                         value={cf.path}
@@ -988,7 +905,7 @@ export function DeploymentsPage({
                       <button
                         type="button"
                         onClick={() => setForm({ ...form, config_files: (form.config_files || []).filter((_, idx) => idx !== i) })}
-                        className="p-1 text-slate-500 hover:text-rose-400"
+                        className="p-1 text-muted hover:text-tone-error"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -1009,14 +926,14 @@ export function DeploymentsPage({
               </div>
             </div>
 
-            <div className="flex shrink-0 justify-end gap-2 border-t border-slate-800 bg-slate-950/60 px-5 py-3">
-              <button type="button" onClick={() => setModalOpen(false)} className="inline-flex h-9 items-center rounded-lg px-3.5 text-xs text-slate-400 hover:bg-slate-800">
+            <div className="flex shrink-0 justify-end gap-2 border-t border-hairline-soft bg-surface px-5 py-3">
+              <button type="button" onClick={() => setModalOpen(false)} className="inline-flex h-9 items-center rounded-lg px-3.5 text-xs text-muted hover:bg-surface-strong">
                 取消
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                className="ui-btn ui-btn-primary"
               >
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {editing ? '保存配置' : createMode === 'batch' ? `批量创建 (${batchHostIds.length * replicasPerHost} 实例)` : '创建部署实例'}
@@ -1029,41 +946,41 @@ export function DeploymentsPage({
       {/* Release Audit History Modal */}
       {historyDep && (
         <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="flex max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
-              <span className="font-semibold text-slate-100">
+          <div className="flex max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+            <div className="flex shrink-0 items-center justify-between border-b border-hairline-soft px-5 py-3.5">
+              <span className="font-semibold text-ink">
                 发版历史记录 · {historyDep.project_name} @ {historyDep.host_name}
                 {historyDep.instance_name ? ` (${historyDep.instance_name})` : ''}
               </span>
-              <button onClick={() => setHistoryDep(null)} className="text-slate-400 hover:text-slate-100">
+              <button onClick={() => setHistoryDep(null)} className="text-muted hover:text-ink">
                 <X className="h-4 w-4" />
               </button>
             </div>
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
               {releases.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-500">暂无发布记录</div>
+                <div className="py-8 text-center text-xs text-muted">暂无发布记录</div>
               ) : (
                 releases.map((r) => (
-                  <details key={r.id} className="rounded-lg border border-slate-800 bg-slate-950/70">
+                  <details key={r.id} className="rounded-lg border border-hairline-soft bg-surface">
                     <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-xs">
                       <div className="flex items-center gap-2 font-mono">
                         <span
                           className={`rounded px-1.5 py-0.5 text-[11px] ${
                             r.status === 'success'
-                              ? 'bg-emerald-500/20 text-emerald-300'
+                              ? 'bg-tone-ok-soft text-tone-ok'
                               : r.status === 'failed'
-                              ? 'bg-rose-500/20 text-rose-300'
-                              : 'bg-amber-500/20 text-amber-300'
+                              ? 'bg-tone-error-soft text-tone-error'
+                              : 'bg-tone-warn-soft text-tone-warn'
                           }`}
                         >
                           {r.status}
                         </span>
-                        <span className="text-slate-200">{r.version}</span>
-                        <span className="text-slate-500">({r.action})</span>
+                        <span className="text-ink">{r.version}</span>
+                        <span className="text-muted">({r.action})</span>
                       </div>
-                      <span className="text-slate-500">{formatTime(r.started_at)}</span>
+                      <span className="text-muted">{formatTime(r.started_at)}</span>
                     </summary>
-                    <pre className="max-h-60 overflow-auto border-t border-slate-800 ui-code p-3 font-mono text-[12px] text-slate-300">
+                    <pre className="max-h-60 overflow-auto border-t border-hairline-soft ui-code p-3 font-mono text-[12px] text-body">
                       {r.log_output || '(无日志)'}
                     </pre>
                   </details>

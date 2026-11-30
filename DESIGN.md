@@ -111,6 +111,8 @@ Dashbord 是一个**工作台**：用户长时间开着它，用来查看多台�
 
 行内操作：最多露出一个文字按钮和一两个图标按钮，其余收进 `RowMenu`（「更多」菜单，挂在 body 上，不会被表格裁切）。状态用 `Pill`（浅底 + 圆点），元数据用 `Tag`（白底细边框），不再按类型给标签上色。
 
+表单与弹窗：`ui/forms.tsx` 提供 `Switch`（开关）、`SettingRow`（左侧标题说明 + 右侧控件）、`Field`（标签 + 控件 + 提示）和 `Dialog`（标题、说明、可滚动正文、灰底页脚）。新弹窗一律用 `Dialog`；按钮只用 `ui-btn` / `ui-btn-primary` / `ui-btn-danger` / `ui-icon-btn`，不再手写边框与底色。列表页统一「Card + `ui-table`」，空状态用 `EmptyState`，不要只放一行灰字。
+
 间距：区块之间 24px，卡片之间 16px，卡片内边距 20px。圆角：控件 6px，卡片 8px，弹窗 10px。
 
 ## 5. 组件

@@ -105,13 +105,13 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
 
   return (
     <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
-        <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
+      <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+        <div className="flex shrink-0 items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2">
-            <KeyRound className="h-4 w-4 shrink-0 text-amber-400" />
-            <span className="truncate font-semibold text-slate-100">{heading}</span>
+            <KeyRound className="h-4 w-4 shrink-0 text-tone-warn" />
+            <span className="truncate font-semibold text-ink">{heading}</span>
           </div>
-          <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-100">
+          <button type="button" onClick={onClose} className="text-muted hover:text-ink">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -130,12 +130,12 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
           />
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-800 bg-slate-950/60 px-5 py-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-hairline-soft bg-surface px-5 py-3">
           <button
             type="button"
             disabled={saving || syncing}
             onClick={onClose}
-            className="inline-flex h-9 items-center rounded-lg px-3.5 text-xs text-slate-400 hover:bg-slate-800"
+            className="inline-flex h-9 items-center rounded-lg px-3.5 text-xs text-muted hover:bg-surface-strong"
           >
             取消
           </button>
@@ -143,7 +143,7 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
             type="button"
             disabled={saving || syncing}
             onClick={saveOnly}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3.5 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+            className="ui-btn ui-btn-lg disabled:opacity-50"
           >
             {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
             仅保存
@@ -153,7 +153,7 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
               type="button"
               disabled={saving || syncing}
               onClick={saveAndSync}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-medium text-white shadow hover:bg-indigo-500 disabled:opacity-50"
+              className="ui-btn ui-btn-primary"
             >
               {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
               保存并同步重启生效

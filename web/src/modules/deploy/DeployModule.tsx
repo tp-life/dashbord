@@ -385,7 +385,7 @@ export function DeployModule({ active }: { active: boolean }) {
           />
         )}
         {tab === 'cloudflare' && (
-          <Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">加载中...</div>}>
+          <Suspense fallback={<div className="py-12 text-center text-xs text-muted">加载中...</div>}>
             <CloudflarePage
               hosts={overview?.hosts || []}
               cfConfig={cfConfig}

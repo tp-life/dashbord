@@ -113,11 +113,11 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
 
   return (
     <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+        <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <div className="flex items-center gap-2.5">
-            <Globe2 className="h-4 w-4 text-cyan-400" />
-            <span className="font-semibold text-slate-100">
+            <Globe2 className="h-4 w-4 text-tone-info" />
+            <span className="font-semibold text-ink">
               一键自建节点 · VLESS-Reality · {host.name} ({host.host})
             </span>
           </div>
@@ -125,13 +125,13 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
             {running && (
               <button
                 onClick={onClose}
-                className="flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25"
+                className="flex items-center gap-1 rounded-lg border border-hairline bg-tone-info-soft px-2.5 py-1 text-xs font-medium text-tone-info hover:bg-primary-hover/25"
                 title="关闭弹窗并在后台继续执行，不会中断"
               >
                 <Minimize2 className="h-3.5 w-3.5" /> 转到后台继续执行
               </button>
             )}
-            <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
+            <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -139,7 +139,7 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
 
         <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto p-5 lg:grid-cols-12">
           <fieldset disabled={running} className="space-y-3.5 text-xs lg:col-span-5">
-            <div className="rounded-lg border border-cyan-500/20 bg-cyan-500/5 p-3 text-[12px] leading-relaxed text-cyan-100/90">
+            <div className="rounded-lg border border-hairline bg-tone-info-soft p-3 text-[12px] leading-relaxed text-tone-info">
               在目标机器上安装 Xray-core（官方脚本），配置 VLESS + Reality + XTLS Vision：无需域名和证书，客户端流量伪装成访问伪装域名的 TLS 连接。UUID 与密钥在 Dashbord 本地生成。
             </div>
             <div className="grid grid-cols-3 gap-3">
@@ -152,7 +152,7 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
                 <input className="ui-input font-mono" type="number" value={form.port} onChange={(e) => set('port', Number(e.target.value))} />
               </div>
             </div>
-            <div className="text-[12px] text-slate-500">443 已被 Caddy 等占用时安装会中止，可改用 8443 等端口</div>
+            <div className="text-[12px] text-muted">443 已被 Caddy 等占用时安装会中止，可改用 8443 等端口</div>
             <div className="grid grid-cols-3 gap-3">
               <div className="col-span-2">
                 <label className="ui-label">伪装域名（SNI）</label>
@@ -171,17 +171,17 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
               <label className="ui-label">客户端连接地址（可选）</label>
               <input className="ui-input font-mono" value={form.address} onChange={(e) => set('address', e.target.value)} placeholder="留空自动使用机器公网 IP" />
             </div>
-            <label className="flex items-center gap-2 text-slate-300">
-              <input type="checkbox" className="accent-cyan-500" checked={form.open_firewall} onChange={(e) => set('open_firewall', e.target.checked)} /> 自动放行防火墙端口（ufw / firewalld）
+            <label className="flex items-center gap-2 text-body">
+              <input type="checkbox" className="" checked={form.open_firewall} onChange={(e) => set('open_firewall', e.target.checked)} /> 自动放行防火墙端口（ufw / firewalld）
             </label>
-            <label className="flex items-center gap-2 text-slate-300">
-              <input type="checkbox" className="accent-cyan-500" checked={form.overwrite} onChange={(e) => set('overwrite', e.target.checked)} /> 覆盖已有的非 Dashbord 生成的 Xray 配置
+            <label className="flex items-center gap-2 text-body">
+              <input type="checkbox" className="" checked={form.overwrite} onChange={(e) => set('overwrite', e.target.checked)} /> 覆盖已有的非 Dashbord 生成的 Xray 配置
             </label>
-            <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
-              <label className="flex items-center gap-2 text-slate-300">
+            <div className="rounded-lg border border-hairline-soft bg-surface p-3">
+              <label className="flex items-center gap-2 text-body">
                 <input
                   type="checkbox"
-                  className="accent-cyan-500"
+                  className=""
                   disabled={!proxydOn}
                   checked={proxydOn && form.add_to_proxyd}
                   onChange={(e) => set('add_to_proxyd', e.target.checked)}
@@ -189,29 +189,29 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
                 安装完成后自动加入 proxyd 手动节点
               </label>
               {!proxydOn && (
-                <div className="mt-1 text-[12px] text-slate-500">
+                <div className="mt-1 text-[12px] text-muted">
                   proxyd 未启用，
-                  <button type="button" className="text-sky-300 hover:underline" onClick={() => openConnectors('proxyd')}>
+                  <button type="button" className="text-tone-info hover:underline" onClick={() => openConnectors('proxyd')}>
                     去外部工具中配置
                   </button>
                   ；也可以复制日志中的分享链接手动导入
                 </div>
               )}
             </div>
-            {formErr && <div className="text-rose-400">{formErr}</div>}
+            {formErr && <div className="text-tone-error">{formErr}</div>}
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
                 onClick={loadPreview}
                 disabled={previewing}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-700 px-3.5 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                className="ui-btn ui-btn-lg disabled:opacity-50"
               >
                 {previewing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eye className="h-3.5 w-3.5" />} 预览
               </button>
               <button
                 type="button"
                 onClick={start}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                className="ui-btn ui-btn-primary"
               >
                 {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                 {running ? '后台安装中...' : '开始安装'}
@@ -221,18 +221,18 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
 
           <div className="flex min-h-[320px] flex-col gap-2 lg:col-span-7">
             {preview ? (
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 ui-code">
-                <div className="flex shrink-0 items-center gap-1 border-b border-slate-800 px-2 py-1.5 text-xs">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-hairline-soft ui-code">
+                <div className="flex shrink-0 items-center gap-1 border-b border-hairline-soft px-2 py-1.5 text-xs">
                   {(['config', 'script'] as const).map((t) => (
-                    <button key={t} onClick={() => setPreviewTab(t)} className={`rounded px-2 py-1 ${previewTab === t ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>
+                    <button key={t} onClick={() => setPreviewTab(t)} className={`rounded px-2 py-1 ${previewTab === t ? 'bg-surface-strong text-ink' : 'text-muted hover:text-ink'}`}>
                       {t === 'config' ? 'config.json' : '安装脚本'}
                     </button>
                   ))}
-                  <button onClick={() => setPreview(null)} className="ml-auto rounded p-1 text-slate-500 hover:text-slate-100" title="关闭预览">
+                  <button onClick={() => setPreview(null)} className="ml-auto rounded p-1 text-muted hover:text-ink" title="关闭预览">
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                <pre className="flex-1 overflow-auto p-3.5 font-mono text-[12px] leading-relaxed text-slate-300">{previewTab === 'config' ? preview.config : preview.script}</pre>
+                <pre className="flex-1 overflow-auto p-3.5 font-mono text-[12px] leading-relaxed text-body">{previewTab === 'config' ? preview.config : preview.script}</pre>
               </div>
             ) : (
               <div className="flex min-h-0 flex-1 flex-col">
@@ -242,14 +242,14 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
                   state={state}
                   successText="节点安装完成"
                   empty="点击「开始安装」；安装在后台执行，关闭弹窗不会中断"
-                  highlight={(m) => (m.startsWith('vless://') || m.includes('分享链接') || m.includes('[proxyd]') ? 'text-emerald-300 break-all' : '')}
+                  highlight={(m) => (m.startsWith('vless://') || m.includes('分享链接') || m.includes('[proxyd]') ? 'text-tone-ok break-all' : '')}
                 />
               </div>
             )}
             {running && (
               <button
                 onClick={cancel}
-                className="flex items-center justify-center gap-1 self-end rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/25 lg:flex"
+                className="flex items-center justify-center gap-1 self-end rounded-lg border border-hairline bg-tone-error-soft px-3 py-1.5 text-xs text-tone-error hover:opacity-90/25 lg:flex"
               >
                 <Square className="h-3.5 w-3.5" /> 中止安装
               </button>

@@ -20,7 +20,7 @@ export function PortsPage({ ov, act, busy }: { ov: Overview; act: ActFn; busy: s
       <PageTitle title="代理入口" sub={`所有入口都是 HTTP + SOCKS5 混合端口，监听 ${ov.listen || '127.0.0.1'}`} />
 
       <Card>
-        <div className="divide-y divide-slate-800">
+        <div className="divide-y divide-hairline-soft">
           <Row icon={Network} title="主端口" sub="按代理模式（规则 / 全局 / 直连）分流">
             <PortInput value={mainPort} onChange={setMainPort} busy={busy === 'main-port'} dirty={mainPort !== String(ov.mixed_port)} onSave={() => act('main-port', 'POST', '/main-port', { port: Number(mainPort) }, '主端口已更新')} />
           </Row>
@@ -53,27 +53,27 @@ export function PortsPage({ ov, act, busy }: { ov: Overview; act: ActFn; busy: s
 
       <Card title="节点端口" sub={ov.port_mapping_enabled ? `共 ${ov.port_assignments.length} 个分配，${ov.ports.length} 个正在监听` : '端口映射已关闭，以下为保留的分配快照'}>
         <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead className="bg-slate-950/60 text-[12px] text-slate-500">
+          <table className="ui-table">
+            <thead>
               <tr>
-                <th className="px-4 py-2 text-left font-medium">端口</th>
-                <th className="px-4 py-2 text-left font-medium">节点</th>
-                <th className="px-4 py-2 text-left font-medium">来源</th>
-                <th className="px-4 py-2 text-right font-medium">延迟</th>
+                <th>端口</th>
+                <th>节点</th>
+                <th>来源</th>
+                <th className="text-right">延迟</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800">
+            <tbody>
               {ov.port_assignments.map((p) => (
-                <tr key={p.port} className="hover:bg-slate-800/30">
-                  <td className="px-4 py-1.5 font-mono">
-                    <span className={listening.has(p.port) ? 'text-sky-300' : 'text-slate-500'}>{p.port}</span>
-                    {!listening.has(p.port) && <span className="ml-1.5 text-[11px] text-slate-600">未监听</span>}
+                <tr key={p.port}>
+                  <td className="font-mono">
+                    <span className={listening.has(p.port) ? 'text-tone-info' : 'text-slate-500'}>{p.port}</span>
+                    {!listening.has(p.port) && <span className="ml-1.5 text-[11px] text-muted-soft">未监听</span>}
                   </td>
-                  <td className="max-w-xs truncate px-4 py-1.5 text-slate-200" title={`curl -x http://${host}:${p.port} https://api.ipify.org`}>
+                  <td className="max-w-xs truncate text-ink" title={`curl -x http://${host}:${p.port} https://api.ipify.org`}>
                     {p.node}
                   </td>
-                  <td className="px-4 py-1.5 text-slate-500">{srcLabel(p.subscription)}</td>
-                  <td className="px-4 py-1.5 text-right">
+                  <td className="text-muted">{srcLabel(p.subscription)}</td>
+                  <td className="text-right">
                     <Delay n={p} />
                   </td>
                 </tr>

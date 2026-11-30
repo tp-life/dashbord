@@ -47,7 +47,7 @@ export function SettingsPage({ ov, act, busy, active }: { ov: Overview; act: Act
       <TailscaleCompatCard ov={ov} act={act} busy={busy} />
 
       <Card title="系统" icon={Settings2}>
-        <div className="divide-y divide-slate-800">
+        <div className="divide-y divide-hairline-soft">
           <Row title="版本检查" sub={versionCheckMessage(sys.data?.version_check || ov.version_check)}>
             <Toggle
               checked={Boolean((sys.data?.version_check || ov.version_check)?.enabled)}
@@ -76,17 +76,17 @@ export function SettingsPage({ ov, act, busy, active }: { ov: Overview; act: Act
       </Card>
 
       <Card title="功能模块" icon={Boxes} sub="禁用模块会保留配置，管理接口持续可用">
-        <div className="divide-y divide-slate-800">
+        <div className="divide-y divide-hairline-soft">
           {(mods.data || []).map((m) => (
             <div key={m.id} className="flex items-center justify-between gap-3 px-4 py-3 text-xs">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="font-medium text-slate-200">{m.name}</span>
-                  <span className={`text-[12px] ${m.phase === 'failed' || m.phase === 'degraded' ? 'text-rose-300' : m.phase === 'running' ? 'text-emerald-300' : 'text-slate-500'}`}>{PHASE[m.phase || ''] || m.phase || ''}</span>
+                  <span className="font-medium text-ink">{m.name}</span>
+                  <span className={`text-[12px] ${m.phase === 'failed' || m.phase === 'degraded' ? 'text-tone-error' : m.phase === 'running' ? 'text-tone-ok' : 'text-muted'}`}>{PHASE[m.phase || ''] || m.phase || ''}</span>
                 </div>
-                <div className="text-[12px] text-slate-500">{MODULE_DESC[m.id] || ''}</div>
-                {m.error && <div className="text-[12px] text-rose-300">{m.error}</div>}
-                {m.next_retry_at && <div className="text-[12px] text-slate-500">下次重试：{formatTime(m.next_retry_at)}</div>}
+                <div className="text-[12px] text-muted">{MODULE_DESC[m.id] || ''}</div>
+                {m.error && <div className="text-[12px] text-tone-error">{m.error}</div>}
+                {m.next_retry_at && <div className="text-[12px] text-muted">下次重试：{formatTime(m.next_retry_at)}</div>}
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
                 {m.enabled && (m.phase === 'failed' || m.phase === 'retrying' || m.phase === 'degraded') && (
@@ -136,7 +136,7 @@ function TailscaleCompatCard({ ov, act, busy }: { ov: Overview; act: ActFn; busy
     act('tscompat', 'POST', '/tailscale-compat', { enabled: ts.enabled, detect_enabled: ts.detect_enabled, control_hosts: ts.control_hosts || [], ...patch }, msg)
   return (
     <Card title="Tailscale 兼容" icon={Network} sub="让 Tailscale / Headscale 的控制面与 DERP 流量直连，避免被代理或 TUN 劫持">
-      <div className="divide-y divide-slate-800">
+      <div className="divide-y divide-hairline-soft">
         <Row title="启用">
           <Toggle checked={ts.enabled} busy={busy === 'tscompat'} onChange={(v) => save({ enabled: v }, v ? '已开启' : '已关闭')} />
         </Row>
@@ -144,7 +144,7 @@ function TailscaleCompatCard({ ov, act, busy }: { ov: Overview; act: ActFn; busy
           <Toggle checked={ts.detect_enabled} busy={busy === 'tscompat'} onChange={(v) => save({ detect_enabled: v }, v ? '已开启自动探测' : '已关闭自动探测')} />
         </Row>
         <div className="space-y-2 px-4 py-3 text-xs">
-          <div className="text-slate-300">手动控制服务器（每行一个域名）</div>
+          <div className="text-body">手动控制服务器（每行一个域名）</div>
           <textarea className="ui-input h-20 font-mono text-[12px]" value={hosts} onChange={(e) => setHosts(e.target.value)} placeholder="hs.example.com" />
           <div className="flex justify-end">
             <Btn primary busy={busy === 'tscompat'} disabled={list.join(',') === (ts.control_hosts || []).join(',')} onClick={() => save({ control_hosts: list }, '控制服务器已更新')}>
@@ -231,7 +231,7 @@ function BackupCard() {
           <Btn icon={Upload} busy={busy === 'preview'} onClick={() => fileRef.current?.click()}>
             导入配置…
           </Btn>
-          <span className="text-[12px] text-slate-500">先预检并展示影响范围，确认后写入；需重启 proxyd 生效</span>
+          <span className="text-[12px] text-muted">先预检并展示影响范围，确认后写入；需重启 proxyd 生效</span>
           <input ref={fileRef} type="file" accept=".yaml,.yml,text/yaml" className="hidden" onChange={(e) => e.target.files?.[0] && pick(e.target.files[0])} />
         </div>
       </div>
@@ -240,22 +240,22 @@ function BackupCard() {
           {p.counts && (
             <div className="grid grid-cols-2 gap-2">
               {Object.entries(p.counts).map(([k, c]) => (
-                <div key={k} className="rounded-lg border border-slate-800 px-2.5 py-1.5">
-                  <span className="text-slate-500">{k}</span>{' '}
-                  <span className={`font-mono ${c.before !== c.after ? 'text-amber-300' : 'text-slate-300'}`}>
+                <div key={k} className="rounded-lg border border-hairline-soft px-2.5 py-1.5">
+                  <span className="text-muted">{k}</span>{' '}
+                  <span className={`font-mono ${c.before !== c.after ? 'text-tone-warn' : 'text-body'}`}>
                     {c.before} → {c.after}
                   </span>
                 </div>
               ))}
             </div>
           )}
-          {p.changed_fields && p.changed_fields.length > 0 && <div className="text-slate-300">变更字段：{p.changed_fields.join('、')}</div>}
+          {p.changed_fields && p.changed_fields.length > 0 && <div className="text-body">变更字段：{p.changed_fields.join('、')}</div>}
           {p.warnings?.map((w, i) => (
-            <div key={i} className="text-amber-300">
+            <div key={i} className="text-tone-warn">
               · {w}
             </div>
           ))}
-          <div className="text-[12px] text-slate-500">导入后当前配置会自动存入配置历史，可随时恢复。{p.restart_required && '需要重启 proxyd 生效。'}</div>
+          <div className="text-[12px] text-muted">导入后当前配置会自动存入配置历史，可随时恢复。{p.restart_required && '需要重启 proxyd 生效。'}</div>
           <ModalActions busy={busy === 'import'} onCancel={() => setPending(null)} onOk={doImport} okLabel="确认导入" />
         </Modal>
       )}
@@ -308,14 +308,14 @@ function HistoryCard({ active }: { active: boolean }) {
   }
   return (
     <Card title="配置历史" icon={History} sub={data?.pending_restart ? '有已恢复/导入的配置等待重启生效' : '每次修改配置前自动保存的版本'}>
-      <div className="max-h-96 divide-y divide-slate-800 overflow-y-auto">
+      <div className="max-h-96 divide-y divide-hairline-soft overflow-y-auto">
         {(data?.versions || []).map((v) => (
           <div key={v.id} className="flex items-center justify-between gap-3 px-4 py-2 text-xs">
             <div className="min-w-0">
-              <div className="text-slate-200">
-                {formatTime(v.created_at)} <span className="ml-1 text-slate-500">{v.reason}</span>
+              <div className="text-ink">
+                {formatTime(v.created_at)} <span className="ml-1 text-muted">{v.reason}</span>
               </div>
-              {v.sections && v.sections.length > 0 && <div className="truncate text-[12px] text-slate-500">涉及：{v.sections.join('、')}</div>}
+              {v.sections && v.sections.length > 0 && <div className="truncate text-[12px] text-muted">涉及：{v.sections.join('、')}</div>}
             </div>
             <div className="flex shrink-0 items-center gap-0.5">
               <Btn icon={Download} onClick={() => downloadRaw(`/config/history/${enc(v.id)}/export`, 'proxyd-history.yaml').catch((e) => notify(e.message, true))} title="导出（已打码）" />
@@ -330,11 +330,11 @@ function HistoryCard({ active }: { active: boolean }) {
       <ErrorBox msg={err} />
       {preview && (
         <Modal title="恢复配置版本" onClose={() => setPreview(null)}>
-          <div className="text-slate-300">
+          <div className="text-body">
             恢复到 {formatTime(preview.v.created_at)} 的版本（{preview.v.reason}）。
           </div>
-          <div className="text-slate-400">将改变：{(preview.sections || []).join('、') || '无差异'}</div>
-          <div className="text-[12px] text-slate-500">当前配置会先存入历史；{preview.restart_required ? '恢复后需要重启 proxyd 生效。' : ''}</div>
+          <div className="text-muted">将改变：{(preview.sections || []).join('、') || '无差异'}</div>
+          <div className="text-[12px] text-muted">当前配置会先存入历史；{preview.restart_required ? '恢复后需要重启 proxyd 生效。' : ''}</div>
           <ModalActions busy={busy === 'restore'} onCancel={() => setPreview(null)} onOk={restore} okLabel="确认恢复" danger />
         </Modal>
       )}

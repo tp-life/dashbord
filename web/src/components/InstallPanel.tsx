@@ -106,56 +106,56 @@ export function InstallPanel({
 
   if (!info) {
     return (
-      <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/50 p-3 text-slate-400">
+      <div className="flex items-center gap-2 rounded-lg border border-hairline-soft bg-surface p-3 text-muted">
         <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在检测本机 {title}…
       </div>
     )
   }
   if (!info.supported) {
-    return <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 text-slate-400">{info.message || '当前系统不支持自动安装'}</div>
+    return <div className="rounded-lg border border-hairline-soft bg-surface p-3 text-muted">{info.message || '当前系统不支持自动安装'}</div>
   }
 
   const adopt = info.action === 'adopt'
   const busy = starting || job?.running
   return (
-    <div className="space-y-2.5 rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3.5">
+    <div className="space-y-2.5 rounded-lg border border-hairline bg-tone-ok-soft p-3.5">
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-2">
-          {adopt ? <PlugZap className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" /> : <Download className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" />}
+          {adopt ? <PlugZap className="mt-0.5 h-4 w-4 shrink-0 text-tone-ok" /> : <Download className="mt-0.5 h-4 w-4 shrink-0 text-tone-ok" />}
           <div>
-            <div className="font-medium text-emerald-100">
+            <div className="font-medium text-tone-ok">
               {adopt ? `接入本机已安装的 ${title}` : `一键安装 ${title}`}
-              {info.version && <span className="ml-2 font-mono text-[11px] text-emerald-300/70">{info.version}</span>}
+              {info.version && <span className="ml-2 font-mono text-[11px] text-tone-ok">{info.version}</span>}
               {info.installed && (
-                <span className={`ml-2 rounded-full px-1.5 py-0.5 text-[11px] ${info.running ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>
+                <span className={`ml-2 rounded-full px-1.5 py-0.5 text-[11px] ${info.running ? 'bg-tone-ok-soft text-tone-ok' : 'bg-surface-strong text-muted'}`}>
                   {info.running ? '运行中' : '未运行'}
                 </span>
               )}
             </div>
-            <div className="mt-0.5 text-[12px] text-emerald-100/70">{info.message}</div>
-            <div className="mt-0.5 text-[12px] text-emerald-100/50">需要 root 的步骤使用「本机服务 · 设置」中保存的 sudo 密码；完成后自动填写下方连接配置并启用</div>
+            <div className="mt-0.5 text-[12px] text-tone-ok">{info.message}</div>
+            <div className="mt-0.5 text-[12px] text-tone-ok">需要 root 的步骤使用「本机服务 · 设置」中保存的 sudo 密码；完成后自动填写下方连接配置并启用</div>
           </div>
         </div>
         <button
           type="button"
           disabled={busy}
           onClick={start}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500 disabled:opacity-60"
+          className="ui-btn ui-btn-primary"
         >
           {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
           {busy ? '执行中…' : job?.error ? '重试' : adopt ? '检测并接入' : '开始安装'}
         </button>
       </div>
       {job && (
-        <div ref={logRef} className="max-h-48 overflow-y-auto rounded-md border border-slate-800 ui-code p-2.5 font-mono text-[12px] leading-relaxed">
+        <div ref={logRef} className="max-h-48 overflow-y-auto rounded-md border border-hairline-soft ui-code p-2.5 font-mono text-[12px] leading-relaxed">
           {job.logs.map((l, i) => (
-            <div key={i} className={l.startsWith('[失败]') ? 'text-rose-300' : l.startsWith('[完成]') ? 'text-emerald-300' : 'text-slate-300'}>
+            <div key={i} className={l.startsWith('[失败]') ? 'text-tone-error' : l.startsWith('[完成]') ? 'text-tone-ok' : 'text-slate-300'}>
               {l}
             </div>
           ))}
-          {job.running && <Loader2 className="mt-1 h-3 w-3 animate-spin text-slate-500" />}
+          {job.running && <Loader2 className="mt-1 h-3 w-3 animate-spin text-muted" />}
           {job.done && (
-            <div className={`mt-1 flex items-center gap-1 ${job.error ? 'text-rose-300' : 'text-emerald-300'}`}>
+            <div className={`mt-1 flex items-center gap-1 ${job.error ? 'text-tone-error' : 'text-tone-ok'}`}>
               {job.error ? <XCircle className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
               {job.error || job.message || '完成'}
             </div>

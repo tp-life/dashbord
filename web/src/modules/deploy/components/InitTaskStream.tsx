@@ -98,33 +98,33 @@ export function InitLogPane({
   }, [logs])
 
   return (
-    <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-800 ui-code">
-      <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-3.5 py-2 text-xs">
-        <span className="text-slate-400">{title}</span>
-        {running && <span className="text-[12px] text-emerald-300">后台运行中 · 可安全关闭弹窗</span>}
+    <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-hairline-soft ui-code">
+      <div className="flex shrink-0 items-center justify-between border-b border-hairline-soft px-3.5 py-2 text-xs">
+        <span className="text-muted">{title}</span>
+        {running && <span className="text-[12px] text-tone-ok">后台运行中 · 可安全关闭弹窗</span>}
         {state === 'success' && (
-          <span className="flex items-center gap-1 text-emerald-400">
+          <span className="flex items-center gap-1 text-tone-ok">
             <CheckCircle2 className="h-3.5 w-3.5" /> {successText}
           </span>
         )}
         {(state === 'error' || state === 'cancelled') && (
-          <span className="flex items-center gap-1 text-rose-400">
+          <span className="flex items-center gap-1 text-tone-error">
             <XCircle className="h-3.5 w-3.5" /> {state === 'cancelled' ? '已中止' : '执行出错'}
           </span>
         )}
       </div>
-      <div className="flex-1 overflow-y-auto p-3.5 font-mono text-xs leading-relaxed text-slate-200">
+      <div className="flex-1 overflow-y-auto p-3.5 font-mono text-xs leading-relaxed text-ink">
         {logs.length === 0 ? (
-          <div className="py-12 text-center text-slate-600">{empty}</div>
+          <div className="py-12 text-center text-muted-soft">{empty}</div>
         ) : (
           logs.map((l, i) => (
             <div
               key={i}
               className={`whitespace-pre-wrap break-all py-0.5 ${
-                l.message.startsWith('[ERROR]') || l.message.startsWith('[已中止]') ? 'text-rose-300' : highlight?.(l.message) || ''
+                l.message.startsWith('[ERROR]') || l.message.startsWith('[已中止]') ? 'text-tone-error' : highlight?.(l.message) || ''
               }`}
             >
-              <span className="mr-2 text-slate-500">[{l.timestamp}]</span>
+              <span className="mr-2 text-muted">[{l.timestamp}]</span>
               {l.message}
             </div>
           ))

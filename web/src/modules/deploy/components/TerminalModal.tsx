@@ -122,22 +122,22 @@ export function TerminalModal({ host, onClose }: Props) {
 
   return (
     <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="flex h-[85vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-slate-950 shadow-2xl">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-4 py-2.5">
+      <div className="flex h-[85vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-surface shadow-2xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft bg-canvas px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
-            <Terminal className="h-4 w-4 shrink-0 text-emerald-400" />
-            <span className="truncate font-medium text-slate-100">{host.name}</span>
-            <span className="hidden font-mono text-xs text-slate-400 sm:inline">
+            <Terminal className="h-4 w-4 shrink-0 text-tone-ok" />
+            <span className="truncate font-medium text-ink">{host.name}</span>
+            <span className="hidden font-mono text-xs text-muted sm:inline">
               {host.username}@{host.host}:{host.port}
               {host.jump_host_name ? ` (跳板: ${host.jump_host_name})` : ''}
             </span>
             <span
               className={`shrink-0 rounded-full px-2 py-0.5 text-[12px] font-medium ${
                 status === 'connected'
-                  ? 'bg-emerald-500/15 text-emerald-300'
+                  ? 'bg-tone-ok-soft text-tone-ok'
                   : status === 'connecting'
-                  ? 'bg-amber-500/15 text-amber-300'
-                  : 'bg-rose-500/15 text-rose-300'
+                  ? 'bg-tone-warn-soft text-tone-warn'
+                  : 'bg-tone-error-soft text-tone-error'
               }`}
             >
               {status === 'connected' ? '已连接' : status === 'connecting' ? '连接中...' : '已断开'}
@@ -148,7 +148,7 @@ export function TerminalModal({ host, onClose }: Props) {
             {status === 'disconnected' && (
               <button
                 onClick={() => setReconnectSeq((s) => s + 1)}
-                className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 text-xs font-medium text-white hover:bg-indigo-500"
+                className="ui-btn ui-btn-primary"
               >
                 <RefreshCw className="h-3 w-3" /> 重新连接
               </button>
@@ -157,7 +157,7 @@ export function TerminalModal({ host, onClose }: Props) {
               <button
                 disabled={status !== 'connected'}
                 onClick={elevateRoot}
-                className="inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition disabled:opacity-40 border-hairline bg-canvas text-body shadow-xs hover:border-hairline-strong hover:bg-surface hover:text-ink"
+                className="ui-btn h-7 px-2.5 text-[12px] disabled:opacity-40"
                 title="无回显注入已加密保存的 sudo 密码并切换为 root 交互终端"
               >
                 <ShieldAlert className="h-3.5 w-3.5" />
@@ -167,25 +167,25 @@ export function TerminalModal({ host, onClose }: Props) {
             <button
               disabled={status !== 'connected'}
               onClick={() => sendInput('ss -tlnp\n')}
-              className="inline-flex h-7 items-center rounded-lg border border-slate-700 bg-slate-800 px-2 text-[12px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
+              className="ui-btn h-7 px-2.5 text-[12px] disabled:opacity-40"
             >
               端口占用
             </button>
             <button
               disabled={status !== 'connected'}
               onClick={() => sendInput('docker ps -a 2>/dev/null || systemctl --failed\n')}
-              className="inline-flex h-7 items-center rounded-lg border border-slate-700 bg-slate-800 px-2 text-[12px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
+              className="ui-btn h-7 px-2.5 text-[12px] disabled:opacity-40"
             >
               容器/异常服务
             </button>
             <button
               disabled={status !== 'connected'}
               onClick={() => sendInput('df -h && free -h\n')}
-              className="inline-flex h-7 items-center rounded-lg border border-slate-700 bg-slate-800 px-2 text-[12px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
+              className="ui-btn h-7 px-2.5 text-[12px] disabled:opacity-40"
             >
               磁盘/内存
             </button>
-            <button onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
+            <button onClick={onClose} className="rounded-lg p-1.5 text-muted hover:bg-surface-strong hover:text-ink">
               <X className="h-4 w-4" />
             </button>
           </div>

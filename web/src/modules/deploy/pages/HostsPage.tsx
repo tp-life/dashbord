@@ -257,7 +257,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                         <tr key={h.id}>
                           <td>
                             <div className="flex items-center gap-3">
-                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-hairline bg-surface text-muted">
+                              <div className="ui-icon-btn h-9 w-9 shrink-0">
                                 <Server className="h-4 w-4" strokeWidth={1.8} />
                               </div>
                               <div className="min-w-0">
@@ -355,10 +355,10 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
       {/* Host Form Modal */}
       {modalOpen && (
         <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
-          <form onSubmit={save} className="w-full max-w-xl overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-              <span className="font-semibold text-slate-100">{editing ? '编辑机器配置' : '添加目标机器'}</span>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-100">
+          <form onSubmit={save} className="w-full max-w-xl overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+            <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
+              <span className="font-semibold text-ink">{editing ? '编辑机器配置' : '添加目标机器'}</span>
+              <button type="button" onClick={() => setModalOpen(false)} className="text-muted hover:text-ink">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -418,8 +418,8 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
               </div>
 
               {/* Jump Host / Bastion Selector */}
-              <div className="rounded-xl border border-violet-500/25 bg-violet-500/5 p-3.5 space-y-1.5">
-                <div className="flex items-center gap-1.5 font-medium text-violet-300">
+              <div className="rounded-lg border border-hairline bg-tone-info-soft p-3.5 space-y-1.5">
+                <div className="flex items-center gap-1.5 font-medium text-tone-info">
                   <GitBranch className="h-3.5 w-3.5" /> 跳板机 / 堡垒机 (SSH ProxyJump，可选)
                 </div>
                 <select
@@ -437,19 +437,19 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                       </option>
                     ))}
                 </select>
-                <div className="text-[11px] text-slate-400">
+                <div className="text-[11px] text-muted">
                   选择已添加的公网机作为跳板机后，测连、发版、日志、Caddy 与 Web 终端均自动经 SSH 隧道转发（支持多级级联跳板）
                 </div>
-                <label className="flex items-start gap-2 border-t border-violet-500/15 pt-2 text-[12px] text-slate-300">
+                <label className="flex items-start gap-2 border-t border-hairline pt-2 text-[12px] text-body">
                   <input
                     type="checkbox"
-                    className="mt-0.5 accent-violet-500"
+                    className="mt-0.5"
                     checked={!!form.via_proxy}
                     onChange={(e) => setForm({ ...form, via_proxy: e.target.checked })}
                   />
                   <span>
                     经 proxyd 代理连接（SOCKS5）
-                    <span className="block text-[11px] text-slate-500">
+                    <span className="block text-[11px] text-muted">
                       SSH 的第一跳（有跳板机时为跳板机）经本机 proxyd 的混合代理端口出网，需在「外部工具」中启用 proxyd
                     </span>
                   </span>
@@ -470,8 +470,8 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                       onClick={() => setForm({ ...form, auth_type: opt.id as any })}
                       className={`h-9 rounded-lg border px-3 font-medium transition ${
                         form.auth_type === opt.id
-                          ? 'border-indigo-500 bg-indigo-500/15 text-indigo-300'
-                          : 'border-slate-700 bg-slate-950 text-slate-400'
+                          ? 'border-hairline-strong bg-tone-info-soft text-tone-info'
+                          : 'border-hairline bg-surface text-muted'
                       }`}
                     >
                       {opt.label}
@@ -483,7 +483,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
               {form.auth_type === 'password' && (
                 <div>
                   <label className="ui-label">
-                    SSH 密码 {editing?.has_password && <span className="text-emerald-400">(已加密保存，留空则不修改)</span>}
+                    SSH 密码 {editing?.has_password && <span className="text-tone-ok">(已加密保存，留空则不修改)</span>}
                   </label>
                   <input
                     type="password"
@@ -538,16 +538,16 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
               {/* Sudo elevation config */}
               {form.username !== 'root' && (
                 <div className="rounded-lg border border-hairline border-l-[3px] border-l-tone-warn bg-canvas shadow-xs p-3.5 space-y-2.5">
-                  <div className="flex items-center gap-1.5 font-medium text-amber-300">
+                  <div className="flex items-center gap-1.5 font-medium text-tone-warn">
                     <ShieldCheck className="h-4 w-4" /> 非 root 账号 Sudo 自动提权配置
                   </div>
                   {form.auth_type === 'password' && (
-                    <label className="flex items-center gap-2 text-slate-300">
+                    <label className="flex items-center gap-2 text-body">
                       <input
                         type="checkbox"
                         checked={form.use_ssh_pass_for_sudo}
                         onChange={(e) => setForm({ ...form, use_ssh_pass_for_sudo: e.target.checked })}
-                        className="accent-amber-500"
+                        className=""
                       />
                       Sudo 提权时直接复用上面的 SSH 登录密码
                     </label>
@@ -556,7 +556,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                     <div>
                       <label className="ui-label">
                         独立 Sudo 密码（若已配 NOPASSWD 可留空）
-                        {editing?.has_sudo_password && <span className="ml-1 text-emerald-400">(已保存)</span>}
+                        {editing?.has_sudo_password && <span className="ml-1 text-tone-ok">(已保存)</span>}
                       </label>
                       <input
                         type="password"
@@ -570,7 +570,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
               )}
 
               {editing?.host_key_fp && (
-                <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-[12px] text-slate-400">
+                <div className="flex items-center justify-between rounded-lg border border-hairline-soft bg-surface px-3 py-2 text-[12px] text-muted">
                   <span className="truncate font-mono" title={editing.host_key_fp}>
                     已绑定公钥指纹: {editing.host_key_fp}
                   </span>
@@ -580,21 +580,21 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                       setModalOpen(false)
                       resetHostKey(editing)
                     }}
-                    className="ml-2 shrink-0 text-amber-300 hover:underline"
+                    className="ml-2 shrink-0 text-tone-warn hover:underline"
                   >
                     重置指纹
                   </button>
                 </div>
               )}
             </div>
-            <div className="flex justify-end gap-2 border-t border-slate-800 bg-slate-950/60 px-5 py-3">
-              <button type="button" onClick={() => setModalOpen(false)} className="inline-flex h-9 items-center rounded-lg px-3.5 text-xs text-slate-400 hover:bg-slate-800">
+            <div className="flex justify-end gap-2 border-t border-hairline-soft bg-surface px-5 py-3">
+              <button type="button" onClick={() => setModalOpen(false)} className="inline-flex h-9 items-center rounded-lg px-3.5 text-xs text-muted hover:bg-surface-strong">
                 取消
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                className="ui-btn ui-btn-primary"
               >
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {editing ? '保存修改' : '保存并测试连接'}

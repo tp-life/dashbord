@@ -75,9 +75,9 @@ const KIND_LABEL: Record<string, string> = { http: 'HTTP API', cli: '命令行',
 export function StatusPill({ status }: { status?: ConnectorStatus }) {
   const s = status?.state || 'unknown'
   const meta: Record<string, { label: string; cls: string }> = {
-    ok: { label: '已连接', cls: 'bg-emerald-500/15 text-emerald-300' },
-    error: { label: '连接失败', cls: 'bg-rose-500/15 text-rose-300' },
-    unknown: { label: '检测中', cls: 'bg-amber-500/15 text-amber-300' },
+    ok: { label: '已连接', cls: 'bg-tone-ok-soft text-tone-ok' },
+    error: { label: '连接失败', cls: 'bg-tone-error-soft text-tone-error' },
+    unknown: { label: '检测中', cls: 'bg-tone-warn-soft text-tone-warn' },
     disabled: { label: '未启用', cls: 'bg-slate-800 text-slate-400' },
   }
   const m = meta[s] || meta.unknown
@@ -126,21 +126,21 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
 
   return (
     <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="flex h-[min(680px,90vh)] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-          <div className="flex items-center gap-2 font-semibold text-slate-100">
-            <Plug className="h-4 w-4 text-sky-400" />
+      <div className="flex h-[min(680px,90vh)] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+        <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
+          <div className="flex items-center gap-2 font-semibold text-ink">
+            <Plug className="h-4 w-4 text-tone-info" />
             <span>外部工具</span>
-            <span className="text-[12px] font-normal text-slate-500">独立运行的本机工具，经 API 或命令行接入 Dashbord</span>
+            <span className="text-[12px] font-normal text-muted">独立运行的本机工具，经 API 或命令行接入 Dashbord</span>
           </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
+          <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="flex min-h-0 flex-1">
-          <div className="w-56 shrink-0 space-y-1 overflow-y-auto border-r border-slate-800 p-2.5">
-            {!list && <Loader2 className="m-3 h-4 w-4 animate-spin text-slate-500" />}
+          <div className="w-56 shrink-0 space-y-1 overflow-y-auto border-r border-hairline-soft p-2.5">
+            {!list && <Loader2 className="m-3 h-4 w-4 animate-spin text-muted" />}
             {list?.map((c) => (
               <button
                 key={c.spec.id}
@@ -150,7 +150,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
                   setView('config')
                 }}
                 className={`w-full rounded-lg px-3 py-2 text-left text-xs transition ${
-                  view === 'config' && c.spec.id === selected ? 'bg-slate-800 text-slate-100' : 'text-slate-300 hover:bg-slate-800/60'
+                  view === 'config' && c.spec.id === selected ? 'bg-surface-strong text-ink' : 'text-body hover:bg-surface-strong'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -162,15 +162,15 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
                     <AttachRuntimeLabel state={stateOf(c.spec.id)!} compact />
                   </div>
                 )}
-                <div className="mt-0.5 text-[11px] text-slate-500">{KIND_LABEL[c.spec.kind] || c.spec.kind}</div>
+                <div className="mt-0.5 text-[11px] text-muted">{KIND_LABEL[c.spec.kind] || c.spec.kind}</div>
               </button>
             ))}
-            <div className="my-2 border-t border-slate-800" />
+            <div className="my-2 border-t border-hairline-soft" />
             <button
               type="button"
               onClick={() => setView('log')}
               className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition ${
-                view === 'log' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:bg-slate-800/60'
+                view === 'log' ? 'bg-surface-strong text-ink' : 'text-muted hover:bg-surface-strong'
               }`}
             >
               <History className="h-3.5 w-3.5" /> 联动记录
@@ -304,18 +304,18 @@ function ConnectorForm({
     <div className="space-y-4 text-xs">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+          <div className="flex items-center gap-2 text-sm font-semibold text-ink">
             {spec.title} {state ? <AttachRuntimeLabel state={state} /> : <StatusPill status={st} />}
           </div>
-          <div className="mt-1 text-slate-400">{spec.description}</div>
+          <div className="mt-1 text-muted">{spec.description}</div>
           {view.enabled && view.status.message && (
-            <div className={`mt-1 ${view.status.state === 'error' ? 'text-rose-300' : 'text-slate-500'}`}>{view.status.message}</div>
+            <div className={`mt-1 ${view.status.state === 'error' ? 'text-tone-error' : 'text-muted'}`}>{view.status.message}</div>
           )}
-          {view.status.version && <div className="mt-1 text-slate-500">版本 {view.status.version}</div>}
+          {view.status.version && <div className="mt-1 text-muted">版本 {view.status.version}</div>}
         </div>
-        <label className="flex shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-slate-700 px-3 py-2">
-          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} className="accent-indigo-500" />
-          <span className="font-medium text-slate-200">启用</span>
+        <label className="flex shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-hairline px-3 py-2">
+          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} className="" />
+          <span className="font-medium text-ink">启用</span>
         </label>
       </div>
 
@@ -332,14 +332,14 @@ function ConnectorForm({
         onChanged={reloadStates}
       />
 
-      {spec.docs && <div className="rounded-lg border border-sky-500/20 bg-sky-500/5 p-3 text-[12px] leading-relaxed text-sky-200/90">{spec.docs}</div>}
+      {spec.docs && <div className="rounded-lg border border-hairline bg-tone-info-soft p-3 text-[12px] leading-relaxed text-tone-info">{spec.docs}</div>}
 
       <div className="space-y-3">
         {spec.fields.map((f) => (
           <div key={f.key}>
             <label className="ui-label">
               {f.label}
-              {f.required && <span className="text-rose-400"> *</span>}
+              {f.required && <span className="text-tone-error"> *</span>}
             </label>
             {f.type === 'password' ? (
               <div className="flex gap-2">
@@ -361,7 +361,7 @@ function ConnectorForm({
                       setClear((c) => (c.includes(f.key) ? c : [...c, f.key]))
                       setSecrets((s) => ({ ...s, [f.key]: '' }))
                     }}
-                    className="shrink-0 rounded-lg px-2 text-[12px] text-rose-300 hover:bg-rose-500/10"
+                    className="shrink-0 rounded-lg px-2 text-[12px] text-tone-error hover:bg-tone-error-soft"
                   >
                     {clear.includes(f.key) ? '将清除' : '清除'}
                   </button>
@@ -392,7 +392,7 @@ function ConnectorForm({
                 onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}
               />
             )}
-            {f.help && <div className="mt-1 text-[12px] text-slate-500">{f.help}</div>}
+            {f.help && <div className="mt-1 text-[12px] text-muted">{f.help}</div>}
           </div>
         ))}
       </div>
@@ -400,7 +400,7 @@ function ConnectorForm({
       {testResult && (
         <div
           className={`flex items-start gap-2 rounded-lg border p-3 ${
-            testResult.state === 'ok' ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-200' : 'border-rose-500/30 bg-rose-500/5 text-rose-200'
+            testResult.state === 'ok' ? 'border-hairline bg-tone-ok-soft text-tone-ok' : 'border-hairline bg-tone-error-soft text-tone-error'
           }`}
         >
           {testResult.state === 'ok' ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /> : <XCircle className="mt-0.5 h-4 w-4 shrink-0" />}
@@ -412,12 +412,12 @@ function ConnectorForm({
         </div>
       )}
 
-      <div className="flex justify-end gap-2 border-t border-slate-800 pt-4">
+      <div className="flex justify-end gap-2 border-t border-hairline-soft pt-4">
         <button
           type="button"
           onClick={test}
           disabled={testing}
-          className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-700 px-3.5 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+          className="ui-btn ui-btn-lg disabled:opacity-50"
         >
           {testing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
           测试连接
@@ -426,7 +426,7 @@ function ConnectorForm({
           type="button"
           onClick={save}
           disabled={saving}
-          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+          className="ui-btn ui-btn-primary"
         >
           {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
           保存
@@ -450,28 +450,28 @@ function EventLog() {
     <div className="space-y-3 text-xs">
       <div className="flex items-center justify-between">
         <div>
-          <div className="text-sm font-semibold text-slate-100">联动记录</div>
-          <div className="mt-0.5 text-slate-500">模块之间的自动联动（例如安装 Headscale 后写入 proxyd），最近 200 条，重启后清空</div>
+          <div className="text-sm font-semibold text-ink">联动记录</div>
+          <div className="mt-0.5 text-muted">模块之间的自动联动（例如安装 Headscale 后写入 proxyd），最近 200 条，重启后清空</div>
         </div>
-        <button type="button" onClick={load} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100" title="刷新">
+        <button type="button" onClick={load} className="rounded-lg p-1.5 text-muted hover:bg-surface-strong hover:text-ink" title="刷新">
           <RefreshCw className="h-3.5 w-3.5" />
         </button>
       </div>
-      {!items && <Loader2 className="h-4 w-4 animate-spin text-slate-500" />}
-      {items?.length === 0 && <div className="rounded-lg border border-dashed border-slate-800 p-6 text-center text-slate-500">暂无联动记录</div>}
+      {!items && <Loader2 className="h-4 w-4 animate-spin text-muted" />}
+      {items?.length === 0 && <div className="rounded-lg border border-dashed border-hairline-soft p-6 text-center text-muted">暂无联动记录</div>}
       {items?.map((d, i) => (
-        <div key={i} className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
+        <div key={i} className="rounded-lg border border-hairline-soft bg-surface p-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
-              {d.ok ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" /> : <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />}
-              <span className="truncate font-medium text-slate-200">{d.subscriber}</span>
+              {d.ok ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-tone-ok" /> : <XCircle className="h-3.5 w-3.5 shrink-0 text-tone-error" />}
+              <span className="truncate font-medium text-ink">{d.subscriber}</span>
             </div>
-            <span className="shrink-0 text-[11px] text-slate-500">
+            <span className="shrink-0 text-[11px] text-muted">
               {formatTime(d.at)} · {d.duration}
             </span>
           </div>
-          <div className="mt-1 text-slate-400">{d.summary}</div>
-          <div className={`mt-0.5 ${d.ok ? 'text-slate-500' : 'text-rose-300'}`}>{d.message}</div>
+          <div className="mt-1 text-muted">{d.summary}</div>
+          <div className={`mt-0.5 ${d.ok ? 'text-muted' : 'text-tone-error'}`}>{d.message}</div>
         </div>
       ))}
     </div>

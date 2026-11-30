@@ -66,18 +66,18 @@ export function EnvVarsEditor({ title, subtitle, value, onChange, inherited }: P
   }
 
   return (
-    <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+    <div className="space-y-2.5 rounded-lg border border-hairline-soft bg-surface p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="font-medium text-slate-200">{title}</div>
-          {subtitle && <div className="mt-0.5 text-[12px] text-slate-500">{subtitle}</div>}
+          <div className="font-medium text-ink">{title}</div>
+          {subtitle && <div className="mt-0.5 text-[12px] text-muted">{subtitle}</div>}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {!textMode && (
             <button
               type="button"
               onClick={() => setRevealAll((v) => !v)}
-              className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-slate-700 bg-slate-800 px-2 text-[12px] text-slate-300 hover:bg-slate-700"
+              className="ui-btn h-7 px-2.5 text-[12px] whitespace-nowrap"
               title="显示或隐藏敏感变量值"
             >
               {revealAll ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
@@ -87,16 +87,16 @@ export function EnvVarsEditor({ title, subtitle, value, onChange, inherited }: P
           <button
             type="button"
             onClick={toggleMode}
-            className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-slate-700 bg-slate-800 px-2 text-[12px] text-slate-200 hover:bg-slate-700"
+            className="ui-btn h-7 px-2.5 text-[12px] whitespace-nowrap"
           >
-            {textMode ? <Table2 className="h-3 w-3 text-indigo-400" /> : <Code2 className="h-3 w-3 text-indigo-400" />}
+            {textMode ? <Table2 className="h-3 w-3 text-tone-info" /> : <Code2 className="h-3 w-3 text-tone-info" />}
             {textMode ? '表格编辑' : '粘贴 .env 文本'}
           </button>
           {!textMode && (
             <button
               type="button"
               onClick={() => onChange([...list, { key: '', value: '' }])}
-              className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2 text-[12px] font-medium text-indigo-300 hover:bg-indigo-500/25"
+              className="ui-btn h-7 px-2.5 text-[12px] whitespace-nowrap"
             >
               <Plus className="h-3 w-3" /> 添加变量
             </button>
@@ -106,8 +106,8 @@ export function EnvVarsEditor({ title, subtitle, value, onChange, inherited }: P
 
       {/* Show inherited service-level defaults when editing a specific instance */}
       {inherited && inherited.length > 0 && (
-        <div className="rounded-lg border border-indigo-500/20 bg-indigo-500/5 px-3 py-2">
-          <div className="mb-1.5 text-[12px] font-medium text-indigo-300">
+        <div className="rounded-lg border border-hairline bg-tone-info-soft px-3 py-2">
+          <div className="mb-1.5 text-[12px] font-medium text-tone-info">
             继承自服务模板的默认变量（{inherited.length} 项，本实例未覆盖时自动生效）
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -119,18 +119,18 @@ export function EnvVarsEditor({ title, subtitle, value, onChange, inherited }: P
                   key={`${kv.key}-${idx}`}
                   className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[11px] ${
                     overridden
-                      ? 'border-slate-700/70 bg-slate-900/60 text-slate-500 line-through'
-                      : 'border-slate-700 bg-slate-900 text-slate-300'
+                      ? 'border-hairline bg-canvas text-muted line-through'
+                      : 'border-hairline bg-canvas text-body'
                   }`}
                 >
-                  <span className="text-indigo-300">{kv.key}</span>
+                  <span className="text-tone-info">{kv.key}</span>
                   <span>=</span>
                   <span className="max-w-[140px] truncate">{masked}</span>
                   {!overridden && !textMode && (
                     <button
                       type="button"
                       onClick={() => overrideInherited(kv)}
-                      className="ml-0.5 rounded bg-slate-800 px-1 py-0.5 font-sans text-[11px] text-amber-300 hover:bg-slate-700"
+                      className="ml-0.5 rounded bg-surface-strong px-1 py-0.5 font-sans text-[11px] text-tone-warn hover:bg-surface-strong"
                     >
                       覆盖
                     </button>
@@ -151,10 +151,10 @@ export function EnvVarsEditor({ title, subtitle, value, onChange, inherited }: P
             placeholder={'PORT=8080\nAPP_ENV=production\nDATABASE_URL=postgres://user:pass@127.0.0.1:5432/db'}
             className="ui-textarea font-mono text-[12px]"
           />
-          <div className="text-[11px] text-slate-500">支持直接粘贴 .env 内容，自动忽略 # 注释行与 export 前缀</div>
+          <div className="text-[11px] text-muted">支持直接粘贴 .env 内容，自动忽略 # 注释行与 export 前缀</div>
         </div>
       ) : list.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-slate-800 py-3 text-center text-[12px] text-slate-500">
+        <div className="rounded-lg border border-dashed border-hairline-soft py-3 text-center text-[12px] text-muted">
           暂无自定义变量，点击右上角「添加变量」或「粘贴 .env 文本」快速录入
         </div>
       ) : (
@@ -173,7 +173,7 @@ export function EnvVarsEditor({ title, subtitle, value, onChange, inherited }: P
                   placeholder="KEY (如 PORT / REDIS_URL)"
                   className="ui-input w-1/3 font-mono"
                 />
-                <span className="text-slate-500">=</span>
+                <span className="text-muted">=</span>
                 <input
                   type={isSecret ? 'password' : 'text'}
                   value={kv.value}
@@ -188,7 +188,7 @@ export function EnvVarsEditor({ title, subtitle, value, onChange, inherited }: P
                 <button
                   type="button"
                   onClick={() => onChange(list.filter((_, idx) => idx !== i))}
-                  className="inline-flex h-9 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-rose-500/10 hover:text-rose-400"
+                  className="inline-flex h-9 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-tone-error-soft hover:text-tone-error"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
