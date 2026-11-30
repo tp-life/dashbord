@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { EXIT_MS } from '../../../shell/motion'
 import {
   CheckCircle2,
   Edit2,
@@ -131,13 +132,49 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
     logEndRef.current?.scrollIntoView({ behavior: 'auto' })
   }, [activeLogs, activeTaskId])
 
-  // Hosts and scripts must agree on the OS: a script can only be ticked when it fits every selected
-  // host, and a host only when every ticked script fits it ("通用" scripts fit all).
+  // Selected hosts must share one OS (Linux or macOS); the script list below then shows only the
+  // scripts that fit every selected host ("通用" scripts fit all).
   const selectedHosts = hosts.filter((h) => selectedHostIds.includes(h.id))
-  const selectedScripts = scripts.filter((sc) => selectedScriptIds.includes(sc.id))
   const hostOS = (h: Host) => OS_FAMILY_LABEL[h.os_family || ''] || '未探测系统'
+  const osGroup = (h: Host) => (h.os_family === 'darwin' ? 'darwin' : 'linux')
+  const selectedGroup = selectedHosts.length > 0 ? osGroup(selectedHosts[0]) : null
   const scriptMisfit = (sc: InitScript) => selectedHosts.filter((h) => !scriptMatchesHost(sc.platforms || '', h.os_family))
-  const hostMisfit = (h: Host) => selectedScripts.filter((sc) => !scriptMatchesHost(sc.platforms || '', h.os_family))
+
+  // The families the list is filtered by. It switches after a short fade-out of the old list, then
+  // the new list enters (staggered), so changing the machine selection reads as one transition.
+  const familiesKey = Array.from(new Set(selectedHosts.map((h) => h.os_family || '?'))).sort().join(',')
+  const [shownKey, setShownKey] = useState(familiesKey)
+  const [leaving, setLeaving] = useState(false)
+  useEffect(() => {
+    if (familiesKey === shownKey) return
+    setLeaving(true)
+    const t = window.setTimeout(() => {
+      setShownKey(familiesKey)
+      setLeaving(false)
+    }, EXIT_MS.fast)
+    return () => window.clearTimeout(t)
+  }, [familiesKey, shownKey])
+  const shownFamilies = shownKey ? shownKey.split(',').map((f) => (f === '?' ? '' : f)) : []
+  const fitsShown = (sc: InitScript) => shownFamilies.every((f) => scriptMatchesHost(sc.platforms || '', f))
+  const visibleScripts = scripts.filter(fitsShown)
+  const hiddenCount = scripts.length - visibleScripts.length
+
+  // Drop ticked scripts that no longer fit the selected hosts.
+  useEffect(() => {
+    setSelectedScriptIds((prev) => {
+      const next = prev.filter((id) => {
+        const sc = scripts.find((x) => x.id === id)
+        return !sc || selectedHosts.every((h) => scriptMatchesHost(sc.platforms || '', h.os_family))
+      })
+      return next.length === prev.length ? prev : next
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [familiesKey, scripts])
+
+  useEffect(() => {
+    if (groupFilter !== 'all' && !visibleScripts.some((sc) => scriptGroup(sc.platforms || '') === groupFilter)) setGroupFilter('all')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownKey, groupFilter, scripts])
 
   const toggleHost = (id: string) => {
     setSelectedHostIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
@@ -278,7 +315,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
       <div
         key={sc.id}
         title={blockedTip}
-        className={`ui-card flex flex-col overflow-hidden transition ${
+        className={`ui-card flex w-full flex-col overflow-hidden transition ${
           checked ? '!border-primary ring-1 ring-primary/30' : ''
         } ${blocked && !checked ? 'opacity-50' : ''}`}
       >
@@ -356,7 +393,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
       {/* Direct Host Selector & Batch Execute Bar */}
       <Card
         title="目标机器"
-        description="可多选；脚本在每台机器上并发、后台运行。只能勾选与所选机器系统一致的脚本（通用脚本不限），系统不符的机器或脚本会置灰。"
+        description="可多选同一系统的机器（Linux 与 macOS 不能混选）；下方只显示适用于所选机器的脚本。脚本在每台机器上并发、后台运行。"
         actions={
           <button
             disabled={starting || selectedHostIds.length === 0 || selectedScriptIds.length === 0}
@@ -376,8 +413,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
             {hosts.map((h) => {
               const checked = selectedHostIds.includes(h.id)
               const hostRunning = tasks.some((t) => t.host_id === h.id && t.status === 'running')
-              const misfit = hostMisfit(h)
-              const blocked = misfit.length > 0 && !checked
+              const blocked = !checked && selectedGroup !== null && osGroup(h) !== selectedGroup
               return (
                 <button
                   type="button"
@@ -385,8 +421,8 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
                   onClick={() => toggleHost(h.id)}
                   disabled={blocked}
                   aria-pressed={checked}
-                  title={blocked ? `已勾选的脚本不适用于 ${hostOS(h)}：${misfit.map((sc) => sc.name).join('、')}` : undefined}
-                  className={`flex h-9 items-center gap-2 rounded-md border px-3 text-[13px] transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  title={blocked ? `已选择 ${selectedGroup === 'darwin' ? 'macOS' : 'Linux'} 机器，不能同时选择 ${hostOS(h)} 机器` : undefined}
+                  className={`flex h-9 items-center gap-2 rounded-md border px-3 text-[13px] transition-[color,background-color,border-color,opacity] duration-[var(--duration-base)] ease-[var(--ease-standard)] disabled:cursor-not-allowed disabled:opacity-40 ${
                     checked ? 'border-primary bg-primary-soft text-primary-ink' : 'border-hairline bg-canvas text-body hover:border-hairline-strong'
                   }`}
                 >
@@ -496,30 +532,51 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
         </div>
       )}
 
-      {/* Scripts grouped by target system */}
+      {/* Scripts that fit the selected machines, grouped by target system */}
       <div className="space-y-6">
-        <Segmented<'all' | ScriptGroup>
-          value={groupFilter}
-          onChange={setGroupFilter}
-          options={[
-            { value: 'all', label: '全部', count: scripts.length },
-            ...SCRIPT_GROUPS.map((g) => ({ value: g.id, label: g.label, count: scripts.filter((sc) => scriptGroup(sc.platforms || '') === g.id).length })),
-          ]}
-        />
-        {SCRIPT_GROUPS.filter((g) => groupFilter === 'all' || groupFilter === g.id).map((g) => {
-          const list = scripts.filter((sc) => scriptGroup(sc.platforms || '') === g.id)
-          if (list.length === 0) return null
-          return (
-            <section key={g.id} className="space-y-3">
-              <div className="flex items-baseline gap-2">
-                <h3 className="text-[13px] font-semibold text-ink">{g.label}</h3>
-                <span className="font-mono text-[11px] text-muted">{list.length}</span>
-                <span className="text-[12px] text-muted">{g.hint}</span>
-              </div>
-              <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-2">{list.map(renderScriptCard)}</div>
-            </section>
-          )
-        })}
+        <div className="flex flex-wrap items-center gap-3">
+          <Segmented<'all' | ScriptGroup>
+            value={groupFilter}
+            onChange={setGroupFilter}
+            options={[
+              { value: 'all', label: '全部', count: visibleScripts.length },
+              ...SCRIPT_GROUPS.filter((g) => visibleScripts.some((sc) => scriptGroup(sc.platforms || '') === g.id)).map((g) => ({
+                value: g.id,
+                label: g.label,
+                count: visibleScripts.filter((sc) => scriptGroup(sc.platforms || '') === g.id).length,
+              })),
+            ]}
+          />
+          {selectedHosts.length > 0 && (
+            <span key={familiesKey} className="ui-enter-x text-[12px] text-muted">
+              适用于所选 {Array.from(new Set(selectedHosts.map(hostOS))).join(' / ')} 机器
+              {hiddenCount > 0 && <span className="text-muted-soft"> · 已隐藏 {hiddenCount} 个其他系统的脚本</span>}
+            </span>
+          )}
+        </div>
+        <div key={shownKey} className={`space-y-6 ${leaving ? 'ui-leave' : ''}`}>
+          {SCRIPT_GROUPS.filter((g) => groupFilter === 'all' || groupFilter === g.id).map((g, gi) => {
+            const list = visibleScripts.filter((sc) => scriptGroup(sc.platforms || '') === g.id)
+            if (list.length === 0) return null
+            return (
+              <section key={g.id} className="space-y-3">
+                <div className="ui-enter-x flex items-baseline gap-2" style={{ animationDelay: `${gi * 40}ms` }}>
+                  <h3 className="text-[13px] font-semibold text-ink">{g.label}</h3>
+                  <span className="font-mono text-[11px] text-muted">{list.length}</span>
+                  <span className="text-[12px] text-muted">{g.hint}</span>
+                </div>
+                <div className="ui-stagger grid grid-cols-1 items-stretch gap-4 lg:grid-cols-2">
+                  {list.map((sc, i) => (
+                    <div key={sc.id} className="flex" style={{ ['--i' as any]: Math.min(i, 8) }}>
+                      {renderScriptCard(sc)}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )
+          })}
+          {visibleScripts.length === 0 && <div className="ui-enter py-10 text-center text-[13px] text-muted">没有适用于所选机器系统的脚本</div>}
+        </div>
       </div>
 
       {modalOpen && (
