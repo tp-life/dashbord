@@ -65,6 +65,9 @@ func (m *Module) handleFeeds(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"feeds": feeds})
 }
 
+// QiaomuFolder is the default folder of curated Qiaomu channels.
+const QiaomuFolder = "乔木精选"
+
 type subscribeReq struct {
 	Kind     string `json:"kind"`
 	URL      string `json:"url"`
@@ -85,6 +88,9 @@ func (m *Module) Subscribe(ctx context.Context, in subscribeReq) (*store.RSSFeed
 			return nil, err
 		}
 		f.URL, f.SiteURL = src.ID, src.SiteURL
+		if f.Folder == "" {
+			f.Folder = QiaomuFolder
+		}
 		if f.Title == "" {
 			f.Title = src.Name
 		}

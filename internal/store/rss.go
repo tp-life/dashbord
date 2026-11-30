@@ -107,13 +107,15 @@ type RSSSettings struct {
 	// FontSize and Width are reading appearance preferences.
 	FontSize int    `json:"font_size"`
 	Width    string `json:"width"` // normal | wide
+	// Theme is a note typography theme (default, github, notion, serif, paper, dark).
+	Theme string `json:"theme"`
 }
 
 const rssSettingsKey = "rss"
 
 // DefaultRSSSettings is used until the user saves settings.
 func DefaultRSSSettings() RSSSettings {
-	return RSSSettings{RefreshMinutes: 30, RetentionDays: 30, QiaomuOrigin: "https://rss.qiaomu.ai", FontSize: 16, Width: "normal"}
+	return RSSSettings{RefreshMinutes: 30, RetentionDays: 30, QiaomuOrigin: "https://rss.qiaomu.ai", FontSize: 16, Width: "normal", Theme: "default"}
 }
 
 const (
@@ -244,6 +246,11 @@ func (r RSSSettings) normalized() RSSSettings {
 	}
 	if r.Width != "wide" {
 		r.Width = "normal"
+	}
+	switch r.Theme {
+	case "default", "github", "notion", "serif", "paper", "dark":
+	default:
+		r.Theme = d.Theme
 	}
 	return r
 }

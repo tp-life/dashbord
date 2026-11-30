@@ -16,6 +16,7 @@ import {
   Settings,
   CalendarDays,
   NotebookPen,
+  Rss,
 } from 'lucide-react'
 import { api } from '../api'
 import { useShell, type ModuleId } from './context'
@@ -63,6 +64,7 @@ const BUILTIN_META: SwitcherMeta[] = [
   { id: 'local', label: '本机服务', sub: '本机服务与进程管理', icon: HardDrive },
   { id: 'schedule', label: '日程', sub: '日程安排与到点提醒', icon: CalendarDays },
   { id: 'notes', label: '笔记', sub: 'Markdown 笔记本', icon: NotebookPen },
+  { id: 'rss', label: '阅读', sub: 'RSS 订阅与乔木精选', icon: Rss },
 ]
 
 /** Builtin modules plus enabled connector modules, in sidebar order (home excluded). */
@@ -98,6 +100,8 @@ interface ChromeApi {
   slots: Slots
   /** Published by <SidebarNav> so the top bar can show the page crumb and page menu. */
   setPageNav: (nav: PageNav | null, select: ((id: string) => void) | null) => void
+  /** Full-bleed main area (no padding / max width / page scroll): the page lays out its own panes. */
+  setBleed: (v: boolean) => void
 }
 
 const ChromeContext = createContext<ChromeApi | null>(null)
@@ -500,7 +504,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     selectRef.current = select
     setPageNavState(nav)
   }, [])
-  const chrome = useMemo<ChromeApi>(() => ({ slots, setPageNav }), [slots, setPageNav])
+  const [bleed, setBleed] = useState(false)
+  const chrome = useMemo<ChromeApi>(() => ({ slots, setPageNav, setBleed }), [slots, setPageNav])
 
   // Page content swaps in place: replay a short rise and start at the top.
   const scrollRef = useRef<HTMLElement | null>(null)
@@ -518,9 +523,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         <ModulePanel setSlot={setSlot} />
         <div className="flex min-w-0 flex-1 flex-col">
           <TopBar pageNav={pageNav} onSelectPage={(id) => selectRef.current?.(id)} setTopbarSlot={setSlot('topbar')} />
-          <main ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto bg-page px-6 pb-14 pt-8 lg:px-10">
-            <div ref={contentRef} className="mx-auto w-full max-w-7xl">
-              <div ref={setSlot('main')} />
+          <main ref={scrollRef} className={`min-h-0 flex-1 bg-page ${bleed ? 'overflow-hidden' : 'overflow-y-auto px-6 pb-14 pt-8 lg:px-10'}`}>
+            <div ref={contentRef} className={bleed ? 'h-full w-full' : 'mx-auto w-full max-w-7xl'}>
+              <div ref={setSlot('main')} className={bleed ? 'h-full' : undefined} />
             </div>
           </main>
         </div>
@@ -539,12 +544,20 @@ interface LayoutProps {
   footer?: ReactNode
   /** Extra top bar controls (left of the task tray). */
   topbarExtra?: ReactNode
+  /** Full-bleed main area for pages with their own panes (reader). */
+  bleed?: boolean
   children: ReactNode
 }
 
 /** Renders the active module into the shell's slots. */
-export function ShellLayout({ actions, nav, footer, topbarExtra, children }: LayoutProps) {
+export function ShellLayout({ actions, nav, footer, topbarExtra, bleed, children }: LayoutProps) {
   const chrome = useContext(ChromeContext)
+  const setBleed = chrome?.setBleed
+  useEffect(() => {
+    if (!bleed || !setBleed) return
+    setBleed(true)
+    return () => setBleed(false)
+  }, [bleed, setBleed])
   if (!chrome) return null
   const { slots } = chrome
   return (

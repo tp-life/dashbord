@@ -9,6 +9,7 @@ import { DeployModule } from './modules/deploy/DeployModule'
 import { LocalModule } from './modules/local/LocalModule'
 import { ScheduleModule, ScheduleReminders } from './modules/schedule/ScheduleModule'
 import { NotesModule } from './modules/notes/NotesModule'
+import { RSSModule } from './modules/rss/RSSModule'
 import { ConnectorsModal } from './components/ConnectorsModal'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { ShellContext, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type ShellApi } from './shell/context'
@@ -143,7 +144,7 @@ export default function App() {
 
   // A connector module that is not enabled (or unknown) falls back to the workbench home.
   useEffect(() => {
-    if (!manifestsLoaded || ['home', 'deploy', 'local', 'schedule', 'notes'].includes(module)) return
+    if (!manifestsLoaded || ['home', 'deploy', 'local', 'schedule', 'notes', 'rss'].includes(module)) return
     if (!connectors.some((c) => c.id === module && c.enabled)) setModuleState('home')
   }, [manifestsLoaded, connectors, module])
 
@@ -356,6 +357,7 @@ export default function App() {
         <LocalModule active={module === 'local'} />
         <ScheduleModule active={module === 'schedule'} />
         <NotesModule active={module === 'notes'} />
+        <RSSModule active={module === 'rss'} />
         {connectors
           .filter((c) => c.enabled && visited[c.id] && CONNECTOR_MODULES[c.id])
           .map((c) => {

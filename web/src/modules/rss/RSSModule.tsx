@@ -1,0 +1,408 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Newspaper, Plus, RefreshCw, Rss, Settings2 } from 'lucide-react'
+import { ShellLayout } from '../../shell/Layout'
+import { useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from '../../shell/context'
+import { useLiveEvent } from '../../shell/live'
+import { ArticleList, type ListState } from './ArticleList'
+import { FeedPanel } from './FeedPanel'
+import { Reader, ReaderEmpty } from './Reader'
+import { FeedDialog, FolderDialog, RSSSettingsDialog, SubscribeDialog } from './dialogs'
+import { articleTitle, DEFAULT_RSS_SETTINGS, feedTitle, openArticle, parseSelection, rssApi, selectionKey, type Article, type ArticleDetail, type Feed, type ReadingVersion, type RSSSettings, type Selection, type VersionResult } from './api'
+
+/** Hooks other features (AI, notes) plug into the reader with. */
+export interface ReaderPlugins {
+  toolbar?: (a: ArticleDetail, v: VersionResult | null) => ReactNode
+  aside?: ReactNode
+  versions?: (a: ArticleDetail) => ReadingVersion[]
+  onBodyReady?: (el: HTMLElement, a: ArticleDetail) => void
+  settingsExtra?: ReactNode
+}
+
+function readRoute(): { sel: Selection; id: string } {
+  const raw = window.location.hash.replace(/^#\/?/, '')
+  const [mod, sel = '', id = ''] = raw.split('/')
+  if (mod !== 'rss') return { sel: { kind: 'unread' }, id: '' }
+  return { sel: parseSelection(sel), id }
+}
+
+function writeRoute(sel: Selection, id: string) {
+  const next = `#rss/${selectionKey(sel)}${id ? '/' + id : ''}`
+  if (window.location.hash !== next) window.history.replaceState(null, '', next)
+}
+
+const isTyping = (e: KeyboardEvent) => {
+  const t = e.target as HTMLElement | null
+  return !!t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))
+}
+
+/** "阅读" module: feeds | article list | reader. */
+export function RSSModule({ active, plugins }: { active: boolean; plugins?: ReaderPlugins }) {
+  const { notify, confirm } = useShell()
+  const [feeds, setFeeds] = useState<Feed[] | null>(null)
+  const [sel, setSel] = useState<Selection>(() => readRoute().sel)
+  const [activeId, setActiveId] = useState(() => readRoute().id)
+  const [unreadOnly, setUnreadOnly] = useState(() => localStorage.getItem('dashbord_rss_unread_only') !== '0')
+  const [q, setQ] = useState('')
+  const [query, setQuery] = useState('')
+  const [list, setList] = useState<ListState>({ items: null, next: '', loading: false })
+  const [hasNew, setHasNew] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
+  const [settings, setSettings] = useState<RSSSettings>(DEFAULT_RSS_SETTINGS)
+  const [dialog, setDialog] = useState<{ kind: 'subscribe' } | { kind: 'feed'; feed: Feed } | { kind: 'folder'; folder: string } | { kind: 'settings' } | null>(null)
+  const totalRef = useRef(-1)
+  const listSeq = useRef(0)
+
+  // ------------------------------------------------------------ data
+
+  const loadFeeds = useCallback(async (markNew = false) => {
+    try {
+      const f = await rssApi.feeds()
+      const total = f.reduce((s, x) => s + x.total, 0)
+      if (markNew && totalRef.current >= 0 && total > totalRef.current) setHasNew(true)
+      totalRef.current = total
+      setFeeds(f)
+    } catch {
+      setFeeds((p) => p ?? [])
+    }
+  }, [])
+
+  const lq = useMemo(() => ({ selection: sel, unreadOnly, q: query }), [sel, unreadOnly, query])
+  const loadList = useCallback(async () => {
+    const seq = ++listSeq.current
+    setList((l) => ({ ...l, loading: true, error: undefined }))
+    try {
+      const r = await rssApi.articles(lq)
+      if (seq !== listSeq.current) return
+      setList({ items: r.articles, next: r.next, loading: false })
+      setHasNew(false)
+    } catch (e: any) {
+      if (seq !== listSeq.current) return
+      setList((l) => ({ items: l.items ?? [], next: '', loading: false, error: e.message }))
+    }
+  }, [lq])
+
+  const loadMore = useCallback(async () => {
+    if (list.loading || !list.next) return
+    const seq = listSeq.current
+    setList((l) => ({ ...l, loading: true }))
+    try {
+      const r = await rssApi.articles(lq, list.next)
+      if (seq !== listSeq.current) return
+      setList((l) => ({ items: [...(l.items || []), ...r.articles.filter((a) => !l.items?.some((x) => x.id === a.id))], next: r.next, loading: false }))
+    } catch (e: any) {
+      setList((l) => ({ ...l, loading: false, error: e.message }))
+    }
+  }, [list.loading, list.next, lq])
+
+  useEffect(() => {
+    if (!active) return
+    loadFeeds()
+    rssApi.settings().then(setSettings, () => {})
+  }, [active, loadFeeds])
+  useEffect(() => {
+    if (!active) return
+    setList((l) => ({ ...l, items: null }))
+    loadList()
+  }, [active, loadList])
+  useEffect(() => {
+    const t = setTimeout(() => setQuery(q), 250)
+    return () => clearTimeout(t)
+  }, [q])
+  useEffect(() => {
+    try {
+      localStorage.setItem('dashbord_rss_unread_only', unreadOnly ? '1' : '0')
+    } catch {
+      // ignore
+    }
+  }, [unreadOnly])
+
+  const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useLiveEvent((m) => {
+    if (m.type !== 'rss.changed' && m.type !== 'reset') return
+    if (reloadTimer.current) clearTimeout(reloadTimer.current)
+    reloadTimer.current = setTimeout(() => loadFeeds(true), 400)
+  })
+
+  // ------------------------------------------------------------ routing
+
+  useEffect(() => {
+    const onHash = () => {
+      const r = readRoute()
+      if (!window.location.hash.startsWith('#rss')) return
+      setSel((s) => (selectionKey(s) === selectionKey(r.sel) ? s : r.sel))
+      setActiveId(r.id)
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+  useEffect(() => {
+    if (active) writeRoute(sel, activeId)
+  }, [active, sel, activeId])
+
+  // ------------------------------------------------------------ actions
+
+  const itemsRef = useRef<Article[] | null>(null)
+  itemsRef.current = list.items
+  const markLocal = useCallback((id: string, s: { read?: boolean; starred?: boolean }) => {
+    const cur = itemsRef.current?.find((a) => a.id === id)
+    setList((l) => ({ ...l, items: l.items?.map((a) => (a.id === id ? { ...a, ...s } : a)) ?? null }))
+    if (cur && s.read !== undefined && cur.read !== s.read) {
+      setFeeds((fs) => fs?.map((f) => (f.id === cur.feed_id ? { ...f, unread: Math.max(0, f.unread + (s.read ? -1 : 1)) } : f)) ?? null)
+    }
+  }, [])
+
+  const open = useCallback(
+    (a: Article) => {
+      setActiveId(a.id)
+      if (!a.read) {
+        markLocal(a.id, { read: true })
+        rssApi.setState(a.id, { read: true }).catch(() => markLocal(a.id, { read: false }))
+      }
+    },
+    [markLocal],
+  )
+
+  const select = (s: Selection) => {
+    setSel(s)
+    setActiveId('')
+    setQ('')
+    setQuery('')
+  }
+
+  const refresh = useCallback(async () => {
+    setRefreshing(true)
+    try {
+      const feedId = sel.kind === 'feed' ? sel.id : undefined
+      const r = await rssApi.refresh(feedId)
+      notify(r.failed ? `已刷新，新文章 ${r.added} 篇；${r.failed} 个订阅抓取失败` : `已刷新，新文章 ${r.added} 篇`, r.failed > 0)
+      await loadFeeds()
+      await loadList()
+    } catch (e: any) {
+      notify('刷新失败：' + e.message, true)
+    } finally {
+      setRefreshing(false)
+    }
+  }, [sel, notify, loadFeeds, loadList])
+
+  const listTitle = useMemo(() => {
+    switch (sel.kind) {
+      case 'all':
+        return '全部文章'
+      case 'unread':
+        return '未读'
+      case 'starred':
+        return '收藏'
+      case 'folder':
+        return sel.folder
+      case 'feed': {
+        const f = feeds?.find((x) => x.id === sel.id)
+        return f ? feedTitle(f) : '订阅'
+      }
+    }
+  }, [sel, feeds])
+
+  const markAll = () => {
+    const newest = list.items?.[0]?.sort_at
+    confirm({
+      title: `把「${listTitle}」全部标为已读？`,
+      description: '只影响当前列表范围内、目前已经抓取到的文章。',
+      confirmLabel: '全部标为已读',
+      onConfirm: async () => {
+        try {
+          const r = await rssApi.markRead(sel, newest)
+          notify(`已将 ${r.marked} 篇标为已读`)
+          setList((l) => ({ ...l, items: l.items?.map((a) => ({ ...a, read: true })) ?? null }))
+          loadFeeds()
+        } catch (e: any) {
+          notify('操作失败：' + e.message, true)
+        }
+      },
+    })
+  }
+
+  const step = useCallback(
+    (d: 1 | -1) => {
+      const items = list.items || []
+      if (!items.length) return
+      const i = items.findIndex((a) => a.id === activeId)
+      const next = items[i < 0 ? 0 : Math.min(items.length - 1, Math.max(0, i + d))]
+      if (next) open(next)
+      if (i >= items.length - 5) loadMore()
+    },
+    [list.items, activeId, open, loadMore],
+  )
+
+  // Keyboard shortcuts (only while the reader is visible and nothing is being typed).
+  useEffect(() => {
+    if (!active) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e) || dialog || document.querySelector('[role="dialog"]')) return
+      const cur = list.items?.find((a) => a.id === activeId)
+      switch (e.key) {
+        case 'j':
+          step(1)
+          break
+        case 'k':
+          step(-1)
+          break
+        case 's':
+          if (cur) {
+            markLocal(cur.id, { starred: !cur.starred })
+            rssApi.setState(cur.id, { starred: !cur.starred }).catch(() => {})
+          }
+          break
+        case 'm':
+          if (cur) {
+            markLocal(cur.id, { read: !cur.read })
+            rssApi.setState(cur.id, { read: !cur.read }).catch(() => {})
+          }
+          break
+        case 'o':
+          if (cur?.url) window.open(cur.url, '_blank', 'noopener,noreferrer')
+          break
+        case 'r':
+          refresh()
+          break
+        case '/':
+          document.getElementById('rss-search')?.focus()
+          break
+        default:
+          return
+      }
+      e.preventDefault()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [active, list.items, activeId, dialog, step, markLocal, refresh])
+
+  const folders = useMemo(() => [...new Set((feeds || []).map((f) => f.folder).filter(Boolean))].sort(), [feeds])
+
+  // ------------------------------------------------------------ shell integration
+
+  const commands = useMemo<CommandItem[]>(
+    () => [
+      { id: 'rss.subscribe', category: '阅读', title: '添加订阅', icon: Plus, module: 'rss', run: () => setDialog({ kind: 'subscribe' }) },
+      { id: 'rss.refresh', category: '阅读', title: '刷新所有订阅', icon: RefreshCw, module: 'rss', run: () => void refresh() },
+      { id: 'rss.settings', category: '阅读', title: '阅读设置', icon: Settings2, module: 'rss', run: () => setDialog({ kind: 'settings' }) },
+    ],
+    [refresh],
+  )
+  useRegisterCommands('rss', commands)
+  useRegisterSearch('rss', async (query) => {
+    const list = await rssApi.search(query, 8)
+    return list.map((a) => ({
+      id: 'rss.' + a.id,
+      category: '阅读',
+      title: articleTitle(a),
+      sub: a.feed_title,
+      icon: Newspaper,
+      module: 'rss',
+      run: () => openArticle(a.id, 'all'),
+    }))
+  })
+
+  if (!active) return null
+  const unreadTotal = (feeds || []).reduce((s, f) => s + f.unread, 0)
+  return (
+    <ShellLayout
+      bleed
+      actions={
+        <button type="button" className="ui-btn ui-btn-primary w-full" onClick={() => setDialog({ kind: 'subscribe' })}>
+          <Plus className="h-3.5 w-3.5" /> 添加订阅
+        </button>
+      }
+      nav={<FeedPanel feeds={feeds} selection={sel} onSelect={select} onEditFeed={(feed) => setDialog({ kind: 'feed', feed })} onEditFolder={(folder) => setDialog({ kind: 'folder', folder })} />}
+      footer={
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5">
+            <Rss className="h-3.5 w-3.5" />
+            {feeds ? `${feeds.length} 个订阅 · ${unreadTotal} 未读` : '加载中…'}
+          </span>
+          <button type="button" onClick={() => setDialog({ kind: 'settings' })} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-surface-strong hover:text-ink" title="阅读设置">
+            <Settings2 className="h-3.5 w-3.5" /> 设置
+          </button>
+        </div>
+      }
+    >
+      <div className="flex h-full">
+        <div className={`h-full w-full shrink-0 xl:block xl:w-[360px] ${activeId ? 'hidden' : 'block'}`}>
+          <ArticleList
+            title={listTitle}
+            state={list}
+            activeId={activeId}
+            unreadOnly={unreadOnly}
+            showUnreadToggle={sel.kind !== 'unread' && sel.kind !== 'starred'}
+            q={q}
+            hasNew={hasNew}
+            refreshing={refreshing}
+            onQ={setQ}
+            onUnreadOnly={setUnreadOnly}
+            onOpen={open}
+            onMore={loadMore}
+            onMarkAll={markAll}
+            onRefresh={refresh}
+            onShowNew={loadList}
+          />
+        </div>
+        <div className={`h-full min-w-0 flex-1 bg-canvas ${activeId ? 'block' : 'hidden xl:block'}`}>
+          {activeId ? (
+            <Reader
+              key={activeId}
+              id={activeId}
+              settings={settings}
+              onBack={() => setActiveId('')}
+              onState={markLocal}
+              toolbarExtra={plugins?.toolbar}
+              aside={plugins?.aside}
+              versions={plugins?.versions}
+              onBodyReady={plugins?.onBodyReady}
+            />
+          ) : (
+            <ReaderEmpty />
+          )}
+        </div>
+      </div>
+      {dialog?.kind === 'subscribe' && (
+        <SubscribeDialog
+          folders={folders}
+          onClose={() => setDialog(null)}
+          onAdded={() => {
+            loadFeeds()
+            loadList()
+          }}
+        />
+      )}
+      {dialog?.kind === 'feed' && (
+        <FeedDialog
+          feed={dialog.feed}
+          folders={folders}
+          onClose={() => setDialog(null)}
+          onChanged={() => {
+            loadFeeds()
+            loadList()
+          }}
+          onRemoved={() => {
+            if (sel.kind === 'feed' && sel.id === dialog.feed.id) select({ kind: 'unread' })
+            loadFeeds()
+            loadList()
+          }}
+        />
+      )}
+      {dialog?.kind === 'folder' && (
+        <FolderDialog
+          folder={dialog.folder}
+          onClose={() => setDialog(null)}
+          onChanged={(to) => {
+            if (sel.kind === 'folder' && sel.folder === dialog.folder) select(to ? { kind: 'folder', folder: to } : { kind: 'all' })
+            loadFeeds()
+          }}
+        />
+      )}
+      {dialog?.kind === 'settings' && (
+        <RSSSettingsDialog initial={settings} onClose={() => setDialog(null)} onSaved={setSettings}>
+          {plugins?.settingsExtra}
+        </RSSSettingsDialog>
+      )}
+    </ShellLayout>
+  )
+}

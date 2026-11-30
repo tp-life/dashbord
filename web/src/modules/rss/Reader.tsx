@@ -1,0 +1,296 @@
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import DOMPurify from 'dompurify'
+import { ArrowLeft, BookOpen, Circle, CircleDot, ExternalLink, FileDown, Loader2, Star } from 'lucide-react'
+import { useShell } from '../../shell/context'
+import { EmptyState } from '../../ui/kit'
+import { formatTime } from '../../api'
+import { articleTitle, rssApi, type ArticleDetail, type ReadingVersion, type RSSSettings, type VersionResult } from './api'
+
+const EMBED_SRC = /^https:\/\/(www\.youtube(-nocookie)?\.com\/embed\/|player\.bilibili\.com\/|player\.vimeo\.com\/video\/)/
+
+/** Sanitizes article HTML and adapts it for reading: no referrer on images (hotlink protection),
+ * lazy images, links open in a new tab, only known video embeds. */
+export function articleFragment(html: string): DocumentFragment {
+  const frag = DOMPurify.sanitize(html, {
+    ADD_TAGS: ['iframe'],
+    ADD_ATTR: ['allowfullscreen', 'frameborder', 'target'],
+    RETURN_DOM_FRAGMENT: true,
+  }) as unknown as DocumentFragment
+  frag.querySelectorAll('img').forEach((img) => {
+    img.setAttribute('referrerpolicy', 'no-referrer')
+    img.setAttribute('loading', 'lazy')
+    img.removeAttribute('width')
+    img.removeAttribute('height')
+  })
+  frag.querySelectorAll('a[href]').forEach((a) => {
+    if (!a.getAttribute('href')!.startsWith('#')) {
+      a.setAttribute('target', '_blank')
+      a.setAttribute('rel', 'noopener noreferrer')
+    }
+  })
+  frag.querySelectorAll('iframe').forEach((f) => {
+    if (!EMBED_SRC.test(f.getAttribute('src') || '')) f.remove()
+    else {
+      f.setAttribute('referrerpolicy', 'no-referrer')
+      f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation')
+      f.className = 'rss-embed'
+    }
+  })
+  return frag
+}
+
+function ArticleBody({ html, onReady }: { html: string; onReady?: (el: HTMLElement) => void }) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    if (!ref.current) return
+    ref.current.replaceChildren(articleFragment(html))
+    onReady?.(ref.current)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [html])
+  return <div ref={ref} className="note-prose rss-prose" />
+}
+
+const VERSION_LABEL: Record<ReadingVersion, string> = { original: '原文', translation: '译文', rewrite: '改写' }
+
+/** Right column: the open article. */
+export function Reader({
+  id,
+  settings,
+  onBack,
+  onState,
+  toolbarExtra,
+  aside,
+  versions,
+  onBodyReady,
+}: {
+  id: string
+  settings: RSSSettings
+  onBack: () => void
+  /** The article's read / starred state changed here. */
+  onState: (id: string, s: { read?: boolean; starred?: boolean }) => void
+  /** Extra toolbar buttons (AI, save to note). */
+  toolbarExtra?: (a: ArticleDetail, version: VersionResult | null) => ReactNode
+  /** A side panel next to the article (AI companion). */
+  aside?: ReactNode
+  /** Reading versions offered besides the original (AI translation is added by the caller). */
+  versions?: (a: ArticleDetail) => ReadingVersion[]
+  onBodyReady?: (el: HTMLElement, a: ArticleDetail) => void
+}) {
+  const { notify } = useShell()
+  const [a, setA] = useState<ArticleDetail | null>(null)
+  const [err, setErr] = useState('')
+  const [version, setVersion] = useState<ReadingVersion>('original')
+  const [ver, setVer] = useState<VersionResult | null>(null)
+  const [verBusy, setVerBusy] = useState(false)
+  const [fetching, setFetching] = useState(false)
+  const scroller = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    setA(null)
+    setErr('')
+    setVer(null)
+    setVersion('original')
+    rssApi.article(id).then(
+      (d) => {
+        if (!alive) return
+        if (d.feed_kind === 'qiaomu') {
+          setVersion('rewrite')
+          setVerBusy(true)
+        }
+        setA(d)
+        scroller.current?.scrollTo({ top: 0 })
+        // Opened through a link (home widget, search): count it as read too.
+        if (!d.read) {
+          setA({ ...d, read: true })
+          rssApi.setState(d.id, { read: true }).then(() => onState(d.id, { read: true }), () => {})
+        }
+        // Qiaomu articles open in the rewrite when one exists.
+        if (d.feed_kind === 'qiaomu') pick(d, 'rewrite', true)
+      },
+      (e) => alive && setErr(e.message),
+    )
+    return () => {
+      alive = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id])
+
+  const pick = async (d: ArticleDetail, v: ReadingVersion, quiet = false) => {
+    setVersion(v)
+    if (v === 'original') {
+      setVer(null)
+      return
+    }
+    setVerBusy(true)
+    try {
+      const r = await rssApi.version(d.id, v)
+      if (r.missing) {
+        if (!quiet) notify(`这篇文章还没有${VERSION_LABEL[v]}`, true)
+        setVersion('original')
+        setVer(null)
+      } else setVer(r)
+    } catch (e: any) {
+      if (!quiet) notify(`读取${VERSION_LABEL[v]}失败：` + e.message, true)
+      setVersion('original')
+      setVer(null)
+    } finally {
+      setVerBusy(false)
+    }
+  }
+
+  const toggleStar = async () => {
+    if (!a) return
+    const starred = !a.starred
+    setA({ ...a, starred })
+    try {
+      await rssApi.setState(a.id, { starred })
+      onState(a.id, { starred })
+    } catch (e: any) {
+      setA({ ...a })
+      notify('操作失败：' + e.message, true)
+    }
+  }
+  const toggleRead = async () => {
+    if (!a) return
+    const read = !a.read
+    setA({ ...a, read })
+    try {
+      await rssApi.setState(a.id, { read })
+      onState(a.id, { read })
+    } catch (e: any) {
+      notify('操作失败：' + e.message, true)
+    }
+  }
+  const refetch = async () => {
+    if (!a) return
+    setFetching(true)
+    try {
+      const r = await rssApi.fullText(a.id)
+      setA({ ...a, body: r.body, full_text: true, full_error: '' })
+      setVersion('original')
+      setVer(null)
+      notify('已从原网页提取全文')
+    } catch (e: any) {
+      notify('提取全文失败：' + e.message, true)
+    } finally {
+      setFetching(false)
+    }
+  }
+
+  if (err) return <div className="flex h-full items-center justify-center p-8 text-[13px] text-tone-error">{err}</div>
+  if (!a)
+    return (
+      <div className="mx-auto w-full max-w-[720px] space-y-3 p-10" aria-busy="true">
+        <div className="ui-skeleton h-7 w-3/4" />
+        <div className="ui-skeleton h-4 w-1/3" />
+        <div className="ui-skeleton mt-6 h-4 w-full" />
+        <div className="ui-skeleton h-4 w-full" />
+        <div className="ui-skeleton h-4 w-2/3" />
+      </div>
+    )
+
+  const offered: ReadingVersion[] = ['original', ...(versions ? versions(a) : a.feed_kind === 'qiaomu' ? (['translation', 'rewrite'] as ReadingVersion[]) : [])]
+  const title = ver?.title || (version === 'original' ? a.title : articleTitle(a))
+  const body = ver?.body ?? a.body
+  const width = settings.width === 'wide' ? 'max-w-[920px]' : 'max-w-[720px]'
+
+  return (
+    <div className="flex h-full min-w-0">
+      <article className="note-sheet flex h-full min-w-0 flex-1 flex-col" data-theme={settings.theme}>
+        <div className="flex h-11 shrink-0 items-center gap-1 border-b border-[color:var(--np-line)] px-3">
+          <button type="button" className="ui-icon-btn xl:hidden" aria-label="返回列表" onClick={onBack}>
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+          {offered.length > 1 && (
+            <div className="inline-flex h-7 items-center rounded-md border border-hairline bg-surface-sunken p-0.5 text-[12px]" role="tablist" aria-label="阅读版本">
+              {offered.map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  role="tab"
+                  aria-selected={version === v}
+                  onClick={() => pick(a, v)}
+                  className={`h-full rounded-[5px] px-2.5 ${version === v ? 'bg-canvas font-medium text-ink shadow-sm' : 'text-muted hover:text-ink'}`}
+                >
+                  {VERSION_LABEL[v]}
+                </button>
+              ))}
+            </div>
+          )}
+          {verBusy && <Loader2 className="ml-1 h-3.5 w-3.5 animate-spin text-muted" />}
+          <div className="ml-auto flex items-center gap-0.5">
+            {toolbarExtra?.(a, ver)}
+            <button type="button" className="ui-icon-btn" onClick={toggleStar} title={a.starred ? '取消收藏 (s)' : '收藏 (s)'} aria-label={a.starred ? '取消收藏' : '收藏'} aria-pressed={a.starred}>
+              <Star className={`h-4 w-4 ${a.starred ? 'fill-current text-tone-warn' : ''}`} />
+            </button>
+            <button type="button" className="ui-icon-btn" onClick={toggleRead} title={a.read ? '标为未读 (m)' : '标为已读 (m)'} aria-label={a.read ? '标为未读' : '标为已读'}>
+              {a.read ? <Circle className="h-4 w-4" /> : <CircleDot className="h-4 w-4 text-primary" />}
+            </button>
+            {a.url && (
+              <button type="button" className="ui-icon-btn" onClick={refetch} disabled={fetching} title="从原网页重新提取全文" aria-label="提取全文">
+                {fetching ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
+              </button>
+            )}
+            {a.url && (
+              <a className="ui-icon-btn" href={a.url} target="_blank" rel="noopener noreferrer" title="打开原文 (o)" aria-label="打开原文">
+                <ExternalLink className="h-4 w-4" />
+              </a>
+            )}
+          </div>
+        </div>
+        <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" data-rss-scroll>
+          <div className={`mx-auto w-full ${width} px-8 pb-24 pt-8`} style={{ fontSize: settings.font_size }}>
+            <h1 className="text-[1.6em] font-semibold leading-snug" style={{ fontFamily: 'var(--np-font)', color: 'var(--np-fg)' }}>
+              {title}
+            </h1>
+            {version === 'original' && a.title_zh && a.title_zh !== a.title && <div className="mt-1 text-[0.95em]" style={{ color: 'var(--np-muted)' }}>{a.title_zh}</div>}
+            <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]" style={{ color: 'var(--np-muted)' }}>
+              <span className="font-medium">{a.feed_title}</span>
+              {a.author && <span>· {a.author}</span>}
+              {a.published_at && <span>· {formatTime(a.published_at)}</span>}
+              {version === 'original' && a.full_text && <span className="rounded bg-surface-strong px-1.5 text-[11px] text-muted">已提取全文</span>}
+              {ver?.source === 'qiaomu' && <span className="rounded bg-surface-strong px-1.5 text-[11px] text-muted">乔木{VERSION_LABEL[version]}</span>}
+              {ver?.source === 'ai' && <span className="rounded bg-surface-strong px-1.5 text-[11px] text-muted">AI {VERSION_LABEL[version]}{ver.model ? ` · ${ver.model}` : ''}</span>}
+            </div>
+            {a.audio && <audio controls preload="none" src={a.audio} className="mt-4 w-full" />}
+            <div className="mt-6" style={{ fontSize: '1em' }}>
+              {verBusy && version !== 'original' ? (
+                <div className="space-y-3" aria-busy="true">
+                  <div className="ui-skeleton h-4 w-full" />
+                  <div className="ui-skeleton h-4 w-full" />
+                  <div className="ui-skeleton h-4 w-2/3" />
+                </div>
+              ) : body ? (
+                <ArticleBody html={body} onReady={(el) => onBodyReady?.(el, a)} />
+              ) : (
+                <div className="rounded-md border border-dashed border-hairline px-4 py-8 text-center text-[13px] text-muted">
+                  订阅源没有提供正文{a.full_error ? `，提取全文也失败了（${a.full_error}）` : ''}。
+                  {a.url && (
+                    <a href={a.url} target="_blank" rel="noopener noreferrer" className="ml-1 text-primary hover:underline">
+                      打开原文
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
+            {version === 'original' && a.full_error && body && (
+              <p className="mt-8 text-[12px]" style={{ color: 'var(--np-muted)' }}>
+                提取全文失败：{a.full_error}，显示的是订阅源提供的内容。
+              </p>
+            )}
+          </div>
+        </div>
+      </article>
+      {aside}
+    </div>
+  )
+}
+
+export function ReaderEmpty() {
+  return (
+    <div className="flex h-full items-center justify-center bg-canvas">
+      <EmptyState icon={BookOpen} title="选择一篇文章" description="j / k 切换上下篇，s 收藏，o 打开原文，r 刷新。" />
+    </div>
+  )
+}

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { ArrowUpRight, CalendarDays, FileText, NotebookPen, Pin } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { ArrowUpRight, CalendarDays, FileText, NotebookPen, Pin, Rss } from 'lucide-react'
 import { useLiveEvent } from '../shell/live'
 import { scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from '../modules/schedule/api'
 import { EventDialog } from '../modules/schedule/EventDialog'
@@ -8,9 +8,10 @@ import { OccurrenceRow } from '../modules/schedule/views'
 import { notesApi, noteTitle, type Note } from '../modules/notes/api'
 import { QuickNote } from '../modules/notes/QuickNote'
 import { fmtAgo } from './shared'
+import { articleTitle, rssApi, type Article } from '../modules/rss/api'
 
 /** Modules shown as dedicated widgets on the home page instead of summary cards. */
-export const WIDGET_MODULES = new Set(['schedule', 'notes'])
+export const WIDGET_MODULES = new Set(['schedule', 'notes', 'rss'])
 
 function Widget({ title, icon: Icon, href, meta, children }: { title: string; icon: any; href: string; meta?: ReactNode; children: ReactNode }) {
   return (
@@ -117,6 +118,61 @@ export function NotesWidget({ active }: { active: boolean }) {
               <span className="shrink-0 pt-0.5 text-[11px] text-muted-soft">{fmtAgo(n.updated_at)}</span>
             </a>
           ))
+        )}
+      </div>
+    </Widget>
+  )
+}
+
+/** Latest unread articles. */
+export function RSSWidget({ active }: { active: boolean }) {
+  const [items, setItems] = useState<Article[] | null>(null)
+  const [unread, setUnread] = useState(0)
+  const load = useCallback(() => {
+    rssApi
+      .articles({ selection: { kind: 'unread' }, unreadOnly: true, q: '' }, undefined, 8)
+      .then((r) => setItems(r.articles), () => setItems((p) => p ?? []))
+    rssApi.feeds().then((f) => setUnread(f.reduce((s, x) => s + x.unread, 0)), () => {})
+  }, [])
+  useEffect(() => {
+    if (active) load()
+  }, [active, load])
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useLiveEvent((m) => {
+    if (m.type !== 'rss.changed' && m.type !== 'reset') return
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = setTimeout(load, 800)
+  })
+
+  return (
+    <Widget title="阅读" icon={Rss} href="#rss/unread" meta={items && <span className="font-mono text-[12px] font-normal text-muted">未读 {unread}</span>}>
+      <div className="max-h-[300px] overflow-y-auto p-1">
+        {items === null ? (
+          <div className="space-y-2 p-3" aria-busy="true">
+            <div className="ui-skeleton h-4 w-3/4" />
+            <div className="ui-skeleton h-4 w-1/2" />
+          </div>
+        ) : items.length === 0 ? (
+          <div className="px-3 py-7 text-center text-[12px] text-muted">
+            没有未读文章 ·{' '}
+            <a href="#rss/all" className="text-primary hover:underline">
+              去订阅
+            </a>
+          </div>
+        ) : (
+          <div className="grid lg:grid-cols-2">
+            {items.map((a) => (
+              <a key={a.id} href={`#rss/unread/${a.id}`} className="group flex min-w-0 items-start gap-3 rounded-md px-3 py-2 hover:bg-surface">
+                <span className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-primary" aria-hidden />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] font-medium text-ink group-hover:text-primary">{articleTitle(a)}</span>
+                  <span className="block truncate text-[12px] text-muted">
+                    {a.feed_title} · {fmtAgo(a.published_at || a.sort_at)}
+                  </span>
+                </span>
+              </a>
+            ))}
+          </div>
         )}
       </div>
     </Widget>

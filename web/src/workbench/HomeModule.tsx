@@ -7,7 +7,7 @@ import { useShell } from '../shell/context'
 import { openLink, openTask, useLive, useLiveEvent, type ActivityItem, type Alert, type ModuleSummary, type Tone } from '../shell/live'
 import { ActivityRow, fmtAgo, TaskRow, useModuleLabel } from './shared'
 import { RUNTIME_LABEL } from '../components/ConnectorRuntime'
-import { AgendaWidget, NotesWidget, WIDGET_MODULES } from './HomeWidgets'
+import { AgendaWidget, NotesWidget, RSSWidget, WIDGET_MODULES } from './HomeWidgets'
 
 export const TONE_DOT: Record<Tone, string> = {
   ok: 'bg-tone-ok',
@@ -536,6 +536,9 @@ export function HomeModule({ active }: { active: boolean }) {
             <div className="grid items-start gap-4 lg:grid-cols-2">
               <AgendaWidget active={active} />
               <NotesWidget active={active} />
+              <div className="lg:col-span-2">
+                <RSSWidget active={active} />
+              </div>
             </div>
             <div className="ui-stagger grid gap-3 md:grid-cols-2">
               {visible.map((s, i) => (

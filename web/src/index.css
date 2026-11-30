@@ -949,3 +949,13 @@
   content: "📅 日历视图（在块编辑模式中实时显示）"; display: block; padding: 10px 14px;
   border: 1px dashed var(--np-line, var(--color-hairline)); border-radius: 10px; color: var(--np-muted, var(--color-muted)); font-size: 13px;
 }
+
+/* RSS reader: article bodies come from arbitrary sites, so keep media inside the column. */
+.rss-prose { font-size: 1em; }
+.rss-prose img, .rss-prose video { max-width: 100%; height: auto; border-radius: 6px; }
+.rss-prose figure { margin: 1.2em 0; }
+.rss-prose figcaption { margin-top: 0.4em; font-size: 0.85em; color: var(--np-muted); text-align: center; }
+.rss-prose pre { overflow-x: auto; }
+.rss-prose table { display: block; max-width: 100%; overflow-x: auto; }
+.rss-prose .rss-embed { width: 100%; aspect-ratio: 16 / 9; height: auto; border: 0; border-radius: 6px; }
+.rss-prose iframe:not(.rss-embed) { display: none; }
