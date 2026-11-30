@@ -2,6 +2,10 @@ package notes
 
 import (
 	"bytes"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/base64"
+	"encoding/hex"
 	"html/template"
 	"sync"
 	"time"
@@ -115,12 +119,27 @@ img { max-width:100%; border-radius:6px; }
 hr { border:0; border-top:1px solid var(--line); margin:2em 0; }
 ul > li:has(> input[type=checkbox]) { list-style:none; margin-left:-1.4em; }
 input[type=checkbox] { margin-right:.5em; }
+.unlock { margin:48px 0; padding:28px; border:1px solid var(--line); border-radius:12px; background:var(--soft); text-align:center; }
+.unlock p { margin:0 0 14px; }
+.unlock div { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; }
+.unlock input { font:inherit; padding:8px 12px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--fg); min-width:220px; }
+.unlock button { font:inherit; padding:8px 18px; border:0; border-radius:8px; background:var(--link); color:#fff; cursor:pointer; }
+.unlock button:disabled { opacity:.6; cursor:default; }
+#unlock-msg { margin:12px 0 0; min-height:1.5em; color:var(--muted); font-size:14px; }
+#unlock-msg.err { color:#d1242f; }
 </style>
 </head>
 <body>
 <main>
 <header><h1>{{if .Icon}}{{.Icon}} {{end}}{{.Title}}</h1><p>更新于 {{.Updated}}</p></header>
-{{.Body}}
+{{if .Sealed}}<form id="unlock" class="unlock" autocomplete="off">
+<p>🔒 这篇笔记已加密，请输入密码查看。</p>
+<div><input type="password" aria-label="密码" placeholder="密码" autocomplete="current-password"><button type="submit">解锁</button></div>
+<p id="unlock-msg"></p>
+</form>
+<article id="sealed" hidden data-salt="{{.Sealed.Salt}}" data-iter="{{.Sealed.Iter}}" data-nonce="{{.Sealed.Nonce}}" data-data="{{.Sealed.Data}}" data-check="{{.Sealed.Check}}"></article>
+<script>{{.Script}}</script>
+{{else}}{{.Body}}{{end}}
 </main>
 </body>
 </html>
@@ -132,12 +151,48 @@ type PageOptions struct {
 	Wide             bool
 }
 
+//go:embed unlock.js
+var unlockJS string
+
+// sealedPage carries the encrypted body of a password-protected page (all base64 / hex).
+type sealedPage struct {
+	Salt, Nonce, Data, Check string
+	Iter                     int
+}
+
+// pageCheck is the password check value used by the page's non-WebCrypto fallback.
+func pageCheck(key []byte) string {
+	sum := sha256.Sum256(append([]byte("dashbord-note-check:"), key...))
+	return hex.EncodeToString(sum[:])[:32]
+}
+
 // RenderPage returns a standalone HTML document for a note.
 func RenderPage(title, icon, content string, updated time.Time, opt PageOptions) ([]byte, error) {
 	body, err := RenderBody(content, opt.CodeTheme)
 	if err != nil {
 		return nil, err
 	}
+	return renderDoc(title, icon, updated, opt, body, nil)
+}
+
+// RenderSealedPage returns a page whose body is encrypted with the note key (derived from the
+// note password with salt / iter) and decrypted in the reader's browser after asking for it.
+func RenderSealedPage(title, icon, content string, updated time.Time, opt PageOptions, key, salt []byte, iter int) ([]byte, error) {
+	body, err := RenderBody(content, opt.CodeTheme)
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := seal(key, []byte(body), nil)
+	if err != nil {
+		return nil, err
+	}
+	enc := base64.StdEncoding.EncodeToString
+	return renderDoc(title, icon, updated, opt, "", &sealedPage{
+		Salt: enc(salt), Iter: iter, Nonce: enc(sealed[:12]), Data: enc(sealed[12:]), Check: pageCheck(key),
+	})
+}
+
+func renderDoc(title, icon string, updated time.Time, opt PageOptions, body string, sp *sealedPage) ([]byte, error) {
 	if title == "" {
 		title = "无标题"
 	}
@@ -146,7 +201,7 @@ func RenderPage(title, icon, content string, updated time.Time, opt PageOptions)
 		opt.Theme, th = "default", pageThemes["default"]
 	}
 	var buf bytes.Buffer
-	err = pageTmpl.Execute(&buf, map[string]any{
+	err := pageTmpl.Execute(&buf, map[string]any{
 		"Title":     title,
 		"Icon":      icon,
 		"Updated":   updated.Local().Format("2006-01-02 15:04"),
@@ -155,6 +210,8 @@ func RenderPage(title, icon, content string, updated time.Time, opt PageOptions)
 		"Font":      template.CSS(th.Font),
 		"Wide":      opt.Wide,
 		"Body":      template.HTML(body), // goldmark output with raw HTML disabled
+		"Sealed":    sp,
+		"Script":    template.JS(unlockJS),
 	})
 	return buf.Bytes(), err
 }

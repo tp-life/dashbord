@@ -9,6 +9,10 @@ export interface Note {
   content: string
   pinned: boolean
   sort_order: number
+  /** Password-protected: content is sealed and only returned after unlocking. */
+  locked: boolean
+  /** The content in this response was decrypted for this tab's unlock session. */
+  unlocked?: boolean
   excerpt?: string
   created_at: string
   updated_at: string
@@ -44,11 +48,69 @@ export interface PublishResult {
   error?: string
 }
 
+// ---------------------------------------------------------------- unlock sessions
+
+/** Unlock tokens live in sessionStorage: per browser tab, gone when the tab closes. */
+const TOKEN_KEY = (id: string) => `dashbord_note_unlock:${id}`
+
+export function unlockToken(id: string): string {
+  try {
+    return sessionStorage.getItem(TOKEN_KEY(id)) || ''
+  } catch {
+    return ''
+  }
+}
+
+export function setUnlockToken(id: string, token: string) {
+  try {
+    if (token) sessionStorage.setItem(TOKEN_KEY(id), token)
+    else sessionStorage.removeItem(TOKEN_KEY(id))
+  } catch {
+    // private mode: the note simply asks again
+  }
+}
+
+/** Headers carrying this tab's unlock session for a note (empty when there is none). */
+export function unlockHeaders(id: string): Record<string, string> {
+  const t = unlockToken(id)
+  return t ? { 'X-Note-Unlock': t } : {}
+}
+
+/** True when an API error means the note must be unlocked (again). */
+export const isLockedError = (e: unknown) => (e as { status?: number })?.status === 423
+
+interface Unlocked {
+  token: string
+  note: Note
+}
+
+const post = <T,>(id: string, path: string, body?: unknown) =>
+  api<T>(`/api/notes/${id}/${path}`, { method: 'POST', headers: unlockHeaders(id), body: body === undefined ? undefined : JSON.stringify(body) })
+
+const keep = (id: string) => (r: Unlocked) => {
+  setUnlockToken(id, r.token)
+  return r.note
+}
+
+export const lockApi = {
+  /** Sets a password; the note stays unlocked in this tab. */
+  lock: (id: string, password: string) => post<Unlocked>(id, 'lock', { password }).then(keep(id)),
+  unlock: (id: string, password: string) => post<Unlocked>(id, 'unlock', { password }).then(keep(id)),
+  change: (id: string, password: string, newPassword: string) => post<Unlocked>(id, 'password', { password, new_password: newPassword }).then(keep(id)),
+  remove: (id: string, password: string) =>
+    post<Note>(id, 'lock/remove', { password }).then((n) => {
+      setUnlockToken(id, '')
+      return n
+    }),
+  relock: (id: string) => post(id, 'relock').finally(() => setUnlockToken(id, '')),
+  touch: (id: string) => post(id, 'touch'),
+}
+
 export const notesApi = {
   list: (q = '') => api<{ notes: Note[] }>(`/api/notes${q ? `?q=${encodeURIComponent(q)}` : ''}`).then((r) => r.notes),
-  get: (id: string) => api<Note>(`/api/notes/${id}`),
+  get: (id: string) => api<Note>(`/api/notes/${id}`, { headers: unlockHeaders(id) }),
   create: (n: Partial<Note>) => api<Note>('/api/notes', { method: 'POST', body: JSON.stringify(n) }),
-  update: (id: string, p: NotePatch) => api<Note>(`/api/notes/${id}`, { method: 'PUT', body: JSON.stringify(p) }),
+  update: (id: string, p: NotePatch) => api<Note>(`/api/notes/${id}`, { method: 'PUT', headers: unlockHeaders(id), body: JSON.stringify(p) }),
   remove: (id: string) => api<{ deleted: number }>(`/api/notes/${id}`, { method: 'DELETE' }),
   targets: (id: string) => api<{ targets: PublishTarget[] }>(`/api/notes/${id}/targets`).then((r) => r.targets),
   addTarget: (id: string, t: { host_id: string; remote_path: string; format: PublishFormat }) =>
@@ -60,8 +122,21 @@ export const notesApi = {
   publish: (id: string, targetIds?: string[]) =>
     api<{ results: PublishResult[] }>(`/api/notes/${id}/publish`, {
       method: 'POST',
+      headers: unlockHeaders(id),
       body: JSON.stringify({ target_ids: targetIds || [] }),
     }).then((r) => r.results),
+  /** Opens the rendered page in a new tab (fetched with the unlock session for locked notes). */
+  openRendered: async (id: string) => {
+    const win = window.open('', '_blank')
+    const res = await fetch(`/api/notes/${id}/render`, { headers: unlockHeaders(id) })
+    if (!res.ok) {
+      win?.close()
+      throw new Error(res.status === 423 ? '笔记已锁定，请先解锁' : `HTTP ${res.status}`)
+    }
+    const url = URL.createObjectURL(new Blob([await res.text()], { type: 'text/html' }))
+    if (win) win.location.href = url
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  },
 }
 
 export function noteTitle(n: Pick<Note, 'title'> | null | undefined): string {

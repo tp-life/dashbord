@@ -1,10 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronRight, Columns2, Copy, Download, Eye, FilePlus2, FileText, FolderInput, Palette, PenLine, Pin, PinOff, Send, SmilePlus, Trash2 } from 'lucide-react'
+import { ChevronRight, Columns2, Copy, Download, Eye, FilePlus2, FileText, FolderInput, KeyRound, Lock, LockOpen, Palette, PenLine, Pin, PinOff, Send, SmilePlus, Trash2 } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { RowMenu } from '../../ui/kit'
 import { fmtAgo } from '../../workbench/shared'
-import { notesApi, noteTitle, openNote, uploadImage, type Note, type NotePatch } from './api'
+import { isLockedError, lockApi, notesApi, noteTitle, openNote, unlockHeaders, uploadImage, type Note, type NotePatch } from './api'
+import { LockDialog, LockScreen, useIdleLock, type LockDialogMode } from './LockViews'
 import { useCodeTheme, useNoteSettings } from './theme'
 import { renderMarkdown } from './markdown'
 import { PublishDialog } from './PublishDialog'
@@ -133,6 +134,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const [save, setSave] = useState<SaveState>('saved')
   const [publishing, setPublishing] = useState(false)
   const [iconOpen, setIconOpen] = useState(false)
+  const [lockDialog, setLockDialog] = useState<LockDialogMode | null>(null)
   const pending = useRef<NotePatch>({})
   /** The page `pending` belongs to (survives switching pages until it is sent). */
   const pendingFor = useRef(id)
@@ -171,6 +173,13 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         onSaved(n)
       } catch (e: any) {
         pending.current = { ...patch, ...pending.current }
+        if (isLockedError(e) && idRef.current === noteId) {
+          // The unlock session ended: keep the edits and send them after unlocking again.
+          setSave('pending')
+          setNote((cur) => (cur ? { ...cur, unlocked: false } : cur))
+          notify('笔记已重新锁定，解锁后会继续保存未保存的修改', true)
+          return
+        }
         setSave('error')
         notify('笔记保存失败：' + e.message, true)
       }
@@ -190,6 +199,34 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
     },
     [flush],
   )
+
+  /** A locked note was unlocked: show it, keeping edits that could not be saved meanwhile. */
+  const applyUnlocked = useCallback(
+    (n: Note) => {
+      const pend = pendingFor.current === n.id ? pending.current : {}
+      setNote({ ...n, unlocked: true })
+      lastSaved.current = n.updated_at
+      if (pend.content === undefined) {
+        setContent(n.content)
+        setEpoch((e) => e + 1)
+      }
+      if (pend.title === undefined) setTitle(n.title)
+      if (Object.keys(pend).length) void flush()
+    },
+    [flush],
+  )
+
+  /** Locks the page now (idle timeout or the lock button): pending edits are saved first. */
+  const lockNow = useCallback(async () => {
+    const noteId = idRef.current
+    await flush()
+    await lockApi.relock(noteId).catch(() => {})
+    if (idRef.current !== noteId || Object.keys(pending.current).length) return
+    setNote((cur) => (cur ? { ...cur, unlocked: false, content: '' } : cur))
+    setContent('')
+    setEpoch((e) => e + 1)
+  }, [flush])
+  useIdleLock(!!note?.locked && !!note?.unlocked, id, () => void lockNow())
 
   // Load the page; save what is pending for the previous one first.
   useEffect(() => {
@@ -230,7 +267,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
       void fetch(`/api/notes/${pendingFor.current}`, {
         method: 'PUT',
         keepalive: true,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...unlockHeaders(pendingFor.current) },
         body: JSON.stringify(pending.current),
       })
       e.preventDefault()
@@ -276,6 +313,10 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         <div className="ui-skeleton h-4 w-4/5" />
       </div>
     )
+  }
+
+  if (note.locked && !note.unlocked) {
+    return <LockScreen note={note} onUnlocked={applyUnlocked} />
   }
 
   const setIcon = (icon: string) => {
@@ -339,6 +380,11 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         >
           {note.pinned ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />}
         </button>
+        {note.locked && (
+          <button type="button" className="ui-btn" title="已加密 · 立即锁定（空闲 15 分钟也会自动锁定）" onClick={() => void lockNow()}>
+            <Lock className="h-3.5 w-3.5 text-primary" /> 锁定
+          </button>
+        )}
         <button type="button" className="ui-btn" onClick={() => setPublishing(true)}>
           <Send className="h-3.5 w-3.5" /> 发布
         </button>
@@ -375,6 +421,12 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
                 setTimeout(() => URL.revokeObjectURL(url), 1000)
               },
             },
+            ...(note.locked
+              ? [
+                  { label: '修改密码', icon: KeyRound, separator: true, onClick: () => setLockDialog('change') },
+                  { label: '移除密码', icon: LockOpen, onClick: () => setLockDialog('remove') },
+                ]
+              : [{ label: '设置密码（加密）', icon: Lock, separator: true, onClick: () => void flush().then(() => setLockDialog('set')) }]),
             {
               label: '主题与图床设置',
               icon: Palette,
@@ -522,6 +574,17 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         )}
       </div>
 
+      {lockDialog && (
+        <LockDialog
+          note={{ ...note, title }}
+          mode={lockDialog}
+          onClose={() => setLockDialog(null)}
+          onDone={(n) => {
+            setNote((cur) => (cur ? { ...cur, locked: n.locked, unlocked: n.locked, updated_at: n.updated_at } : cur))
+            onSaved(n)
+          }}
+        />
+      )}
       {publishing && (
         <PublishDialog
           note={{ ...note, title }}

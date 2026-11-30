@@ -4,6 +4,7 @@ package notes
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ type Module struct {
 	// assetsDir holds images uploaded with the local image store.
 	assetsDir string
 	Events    *events.Bus
+	unlock    *unlockSessions
 	// dial is replaceable in tests.
 	dial func(ctx context.Context, h *store.Host) (remoteWriter, error)
 }
@@ -51,7 +53,7 @@ func (w sshWriter) WriteFile(ctx context.Context, p string, data []byte, mode ui
 func (w sshWriter) Close() error { return w.c.Close() }
 
 func New(st *store.Store, assetsDir string) *Module {
-	return &Module{st: st, assetsDir: assetsDir, dial: func(ctx context.Context, h *store.Host) (remoteWriter, error) {
+	return &Module{st: st, assetsDir: assetsDir, unlock: newUnlockSessions(), dial: func(ctx context.Context, h *store.Host) (remoteWriter, error) {
 		c, err := sshkit.DialContext(ctx, h, 15*time.Second)
 		if err != nil {
 			return nil, err
@@ -83,6 +85,12 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/notes/{id}/targets", m.handleAddTarget)
 	r.Delete("/notes/{id}/targets/{tid}", m.handleDeleteTarget)
 	r.Post("/notes/{id}/publish", m.handlePublish)
+	r.Post("/notes/{id}/lock", m.handleLock)
+	r.Post("/notes/{id}/lock/remove", m.handleRemoveLock)
+	r.Post("/notes/{id}/unlock", m.handleUnlock)
+	r.Post("/notes/{id}/relock", m.handleRelock)
+	r.Post("/notes/{id}/touch", m.handleTouch)
+	r.Post("/notes/{id}/password", m.handleChangePassword)
 }
 
 // Summary implements module.Summarizer.
@@ -157,11 +165,17 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"notes": list})
 }
 
+// handleGet returns a note; a locked note carries its content only for a live unlock session.
 func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
 	n, err := m.st.GetNote(chi.URLParam(r, "id"))
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
+	}
+	if n.Locked {
+		if content, _, err := m.noteContent(r, n); err == nil {
+			n.Content, n.Unlocked = content, true
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, n)
 }
@@ -187,10 +201,35 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	n, err := m.st.UpdateNote(chi.URLParam(r, "id"), p)
+	id := chi.URLParam(r, "id")
+	var plain *string
+	if p.Content != nil {
+		cur, err := m.st.GetNote(id)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		if cur.Locked {
+			// Content of a locked note is sealed with the unlock session's key before storing.
+			_, key, err := m.noteContent(r, cur)
+			if err != nil {
+				writeLockErr(w, err)
+				return
+			}
+			if p.Sealed, err = seal(key, []byte(*p.Content), noteAAD(id)); err != nil {
+				httpx.WriteErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			plain, p.Content = p.Content, nil
+		}
+	}
+	n, err := m.st.UpdateNote(id, p)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
+	}
+	if plain != nil {
+		n.Content, n.Unlocked = *plain, true
 	}
 	m.changed(n.ID)
 	httpx.WriteJSON(w, http.StatusOK, n)
@@ -213,7 +252,12 @@ func (m *Module) handleRender(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	page, err := RenderPage(n.Title, n.Icon, n.Content, n.UpdatedAt, m.pageOptions())
+	content, _, err := m.noteContent(r, n)
+	if err != nil {
+		writeLockErr(w, err)
+		return
+	}
+	page, err := RenderPage(n.Title, n.Icon, content, n.UpdatedAt, m.pageOptions())
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
@@ -331,7 +375,18 @@ func (m *Module) handlePublish(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	results, err := m.Publish(r.Context(), chi.URLParam(r, "id"), in.TargetIDs)
+	n, err := m.st.GetNote(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	content, key, err := m.noteContent(r, n)
+	if err != nil {
+		writeLockErr(w, err)
+		return
+	}
+	n.Content = content
+	results, err := m.publish(r.Context(), n, key, in.TargetIDs)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
@@ -339,12 +394,24 @@ func (m *Module) handlePublish(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": results})
 }
 
-// Publish writes the note to the given targets (all of them when ids is empty), concurrently.
+// Publish writes an unlocked note to the given targets (all of them when ids is empty).
 func (m *Module) Publish(ctx context.Context, noteID string, ids []string) ([]PublishResult, error) {
 	n, err := m.st.GetNote(noteID)
 	if err != nil {
 		return nil, err
 	}
+	if n.Locked {
+		return nil, errLocked
+	}
+	return m.publish(ctx, n, nil, ids)
+}
+
+const errSealedMarkdown = "加密笔记只能发布为网页（HTML），以免明文落到远程机器"
+
+// publish writes n (Content already decrypted) to its targets concurrently. key is set for a
+// locked note: its HTML pages are sealed and its .md targets refused.
+func (m *Module) publish(ctx context.Context, n *store.Note, key []byte, ids []string) ([]PublishResult, error) {
+	noteID := n.ID
 	all, err := m.st.ListNoteTargets(noteID)
 	if err != nil {
 		return nil, err
@@ -364,6 +431,7 @@ func (m *Module) Publish(ctx context.Context, noteID string, ids []string) ([]Pu
 	}
 
 	// Images kept on the panel travel with the note into assets/ next to the published file.
+	// A locked note embeds them in its sealed page instead, so they stay encrypted too.
 	content := n.Content
 	assets := map[string][]byte{}
 	for _, name := range localAssets(content) {
@@ -373,19 +441,35 @@ func (m *Module) Publish(ctx context.Context, noteID string, ids []string) ([]Pu
 		}
 		assets[name] = b
 	}
-	if len(assets) > 0 {
+	if key != nil {
+		for name, b := range assets {
+			uri := "data:" + extType[strings.TrimPrefix(path.Ext(name), ".")] + ";base64," + base64.StdEncoding.EncodeToString(b)
+			content = strings.ReplaceAll(content, localAssetPrefix+name, uri)
+		}
+		assets = nil
+	} else if len(assets) > 0 {
 		content = strings.ReplaceAll(content, localAssetPrefix, "assets/")
 	}
 	opt := m.pageOptions()
 
 	var html []byte
 	for _, t := range targets {
-		if t.Format == "html" {
-			if html, err = RenderPage(n.Title, n.Icon, content, n.UpdatedAt, opt); err != nil {
-				return nil, fmt.Errorf("渲染 HTML 失败: %w", err)
-			}
-			break
+		if t.Format != "html" {
+			continue
 		}
+		if key != nil {
+			l, lerr := m.st.GetNoteLock(noteID)
+			if lerr != nil || l == nil {
+				return nil, errLocked
+			}
+			html, err = RenderSealedPage(n.Title, n.Icon, content, n.UpdatedAt, opt, key, l.Salt, l.Iter)
+		} else {
+			html, err = RenderPage(n.Title, n.Icon, content, n.UpdatedAt, opt)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("渲染 HTML 失败: %w", err)
+		}
+		break
 	}
 
 	// Publishing must finish even if the browser goes away mid-way.
@@ -404,7 +488,13 @@ func (m *Module) Publish(ctx context.Context, noteID string, ids []string) ([]Pu
 				data = append(data, '\n')
 			}
 			res := PublishResult{TargetID: t.ID, Path: ResolvePath(t.RemotePath, n.Title, t.Format)}
-			err := m.publishOne(pctx, t.HostID, &res, data, assets)
+			var err error
+			if key != nil && t.Format != "html" {
+				res.HostName = m.hostName(t.HostID)
+				err = errors.New(errSealedMarkdown)
+			} else {
+				err = m.publishOne(pctx, t.HostID, &res, data, assets)
+			}
 			if err != nil {
 				res.Error = err.Error()
 			} else {
@@ -478,4 +568,11 @@ func (m *Module) pageOptions() PageOptions {
 		ns = store.DefaultNotesSettings()
 	}
 	return PageOptions{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Wide: ns.Width == "wide"}
+}
+
+func (m *Module) hostName(id string) string {
+	if h, err := m.st.GetHost(id); err == nil {
+		return h.Name
+	}
+	return "（已删除的机器）"
 }

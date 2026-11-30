@@ -16,7 +16,9 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
   if (!res.ok) {
-    throw new Error(data?.error || `HTTP ${res.status}`)
+    const err = new Error(data?.error || `HTTP ${res.status}`) as Error & { status?: number }
+    err.status = res.status
+    throw err
   }
   return data as T
 }

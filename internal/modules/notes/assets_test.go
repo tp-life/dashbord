@@ -71,7 +71,9 @@ func TestLocalUploadServeAndPublishAssets(t *testing.T) {
 	host, _ := st.CreateHost(store.HostInput{Name: "h", Host: "10.0.0.1", Port: 22, Username: "u", AuthType: "password", Password: "p"})
 	files := map[string]string{}
 	mu := &sync.Mutex{}
-	m.dial = func(ctx context.Context, h *store.Host) (remoteWriter, error) { return fakeWriter{mu: mu, files: files}, nil }
+	m.dial = func(ctx context.Context, h *store.Host) (remoteWriter, error) {
+		return fakeWriter{mu: mu, files: files}, nil
+	}
 	n, _ := st.CreateNote(store.Note{Title: "图", Content: "![a](" + out["url"] + ")\n\n```go\nfunc main() {}\n```\n"})
 	st.AddNoteTarget(store.NotePublishTarget{NoteID: n.ID, HostID: host.ID, RemotePath: "~/site/", Format: "html"})
 	st.AddNoteTarget(store.NotePublishTarget{NoteID: n.ID, HostID: host.ID, RemotePath: "/srv/n/x.md", Format: "md"})

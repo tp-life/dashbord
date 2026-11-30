@@ -112,7 +112,7 @@ export function NotesWidget({ active }: { active: boolean }) {
                   <span className="truncate text-[13px] font-medium text-ink group-hover:text-primary">{noteTitle(n)}</span>
                   {n.pinned && <Pin className="h-3 w-3 shrink-0 text-muted-soft" />}
                 </span>
-                {n.excerpt && <span className="block truncate text-[12px] text-muted">{n.excerpt}</span>}
+                {n.locked ? <span className="block truncate text-[12px] text-muted">🔒 已加密</span> : n.excerpt && <span className="block truncate text-[12px] text-muted">{n.excerpt}</span>}
               </span>
               <span className="shrink-0 pt-0.5 text-[11px] text-muted-soft">{fmtAgo(n.updated_at)}</span>
             </a>

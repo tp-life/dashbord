@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronRight, FilePlus2, FileText, Loader2, NotebookPen, Palette, Pin, Plus, Search, X } from 'lucide-react'
+import { ChevronRight, FilePlus2, FileText, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, X } from 'lucide-react'
 import { readHash, writeHash } from '../../shell/hash'
 import { ShellLayout } from '../../shell/Layout'
 import { useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from '../../shell/context'
@@ -86,6 +86,7 @@ function TreeRow({
         <a href={`#notes/${n.id}`} className="flex min-w-0 flex-1 items-center gap-1.5" aria-current={active ? 'page' : undefined}>
           <NoteIcon n={n} />
           <span className="truncate">{noteTitle(n)}</span>
+          {n.locked && <Lock className="h-3 w-3 shrink-0 text-muted-soft" aria-label="已加密" />}
         </a>
         <button
           type="button"
@@ -149,6 +150,7 @@ function NotesPanel({ notes, activeId, onCreate }: { notes: Note[] | null; activ
     >
       <NoteIcon n={n} />
       <span className="truncate">{noteTitle(n)}</span>
+      {n.locked && <Lock className="h-3 w-3 shrink-0 text-muted-soft" aria-label="已加密" />}
     </a>
   )
 
@@ -204,9 +206,10 @@ export function NoteCard({ n }: { n: Note }) {
       <div className="flex items-center gap-2">
         <NoteIcon n={n} />
         <span className="truncate text-[14px] font-semibold text-ink group-hover:text-primary">{noteTitle(n)}</span>
+        {n.locked && <Lock className="h-3.5 w-3.5 shrink-0 text-muted" aria-label="已加密" />}
         {n.pinned && <Pin className="ml-auto h-3.5 w-3.5 shrink-0 text-muted-soft" />}
       </div>
-      <p className="mt-1.5 line-clamp-2 flex-1 text-[12px] leading-relaxed text-muted">{n.excerpt || '（空白页面）'}</p>
+      <p className="mt-1.5 line-clamp-2 flex-1 text-[12px] leading-relaxed text-muted">{n.locked ? '🔒 已加密' : n.excerpt || '（空白页面）'}</p>
       <div className="mt-2 text-[11px] text-muted-soft">{fmtAgo(n.updated_at)}编辑</div>
     </a>
   )
@@ -442,6 +445,7 @@ export function NotesModule({ active }: { active: boolean }) {
                   title: n.title,
                   icon: n.icon,
                   pinned: n.pinned,
+                  locked: n.locked,
                   parent_id: n.parent_id,
                   updated_at: n.updated_at,
                 }
@@ -479,7 +483,7 @@ export function NotesModule({ active }: { active: boolean }) {
       id: 'note.' + n.id,
       category: '笔记',
       title: noteTitle(n),
-      sub: n.excerpt,
+      sub: n.locked ? '🔒 已加密' : n.excerpt,
       icon: FileText,
       module: 'notes',
       run: () => openNote(n.id),

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, ExternalLink, Loader2, Plus, Send, Trash2, XCircle } from 'lucide-react'
+import { CheckCircle2, ExternalLink, Loader2, Lock, Plus, Send, Trash2, XCircle } from 'lucide-react'
 import { api } from '../../api'
 import { Dialog, Field } from '../../ui/forms'
 import { useShell } from '../../shell/context'
@@ -25,7 +25,7 @@ export function PublishDialog({ note, onClose, beforePublish }: { note: Note; on
     host_id: string
     remote_path: string
     format: PublishFormat
-  }>({ host_id: '', remote_path: '~/notes/', format: 'md' })
+  }>({ host_id: '', remote_path: '~/notes/', format: note.locked ? 'html' : 'md' })
   const [formErr, setFormErr] = useState('')
 
   const loadTargets = async () => {
@@ -34,7 +34,7 @@ export function PublishDialog({ note, onClose, beforePublish }: { note: Note; on
       setTargets(list)
       setSelected((s) => {
         const next: Record<string, boolean> = {}
-        for (const t of list) next[t.id] = s[t.id] ?? true
+        for (const t of list) next[t.id] = s[t.id] ?? !(note.locked && t.format === 'md')
         return next
       })
       if (list.length === 0) setAdding(true)
@@ -108,9 +108,9 @@ export function PublishDialog({ note, onClose, beforePublish }: { note: Note; on
       wide
       footer={
         <>
-          <a href={`/api/notes/${note.id}/render`} target="_blank" rel="noopener" className="ui-btn mr-auto">
+          <button type="button" className="ui-btn mr-auto" onClick={() => notesApi.openRendered(note.id).catch((e) => notify('预览失败：' + e.message, true))}>
             <ExternalLink className="h-3.5 w-3.5" /> 预览网页版
-          </a>
+          </button>
           <button type="button" onClick={onClose} className="ui-btn">
             关闭
           </button>
@@ -121,6 +121,12 @@ export function PublishDialog({ note, onClose, beforePublish }: { note: Note; on
         </>
       }
     >
+      {note.locked && (
+        <div className="mb-3 flex items-start gap-2 rounded-md bg-surface px-3 py-2 text-[12px] leading-relaxed text-body">
+          <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
+          <span>这篇笔记已加密：网页版会发布成加密页面，打开时需输入同一密码，图片也一起加密嵌入；不会发布 Markdown 明文。标题在页面上仍可见。</span>
+        </div>
+      )}
       {targets === null ? (
         <div className="space-y-2" aria-busy="true">
           <div className="ui-skeleton h-10" />
@@ -207,8 +213,9 @@ export function PublishDialog({ note, onClose, beforePublish }: { note: Note; on
                     className="ui-select"
                   >
                     {(Object.keys(FORMAT_LABEL) as PublishFormat[]).map((f) => (
-                      <option key={f} value={f}>
+                      <option key={f} value={f} disabled={note.locked && f === 'md'}>
                         {FORMAT_LABEL[f]}
+                        {note.locked && f === 'md' ? '（加密笔记不可用）' : ''}
                       </option>
                     ))}
                   </select>

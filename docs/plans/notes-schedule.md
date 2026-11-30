@@ -63,3 +63,13 @@ schedule_events(id, title, description, start_at, end_at, all_day, location,
   - 图床模式：`internal/objstore` 自带 SigV4 签名（与 AWS 文档示例逐字一致），只用 PUT / DELETE，支持腾讯云 COS、阿里云 OSS、七牛 Kodo、Cloudflare R2、AWS S3、MinIO 及其他 S3 兼容服务；预设负责拼 Endpoint 与 path-style。SecretKey 加密存在 `app_settings`（key `notes`），接口只返回 `has_secret`，表单留空表示不改。「测试上传」会上传探测图片、从访问域名读回并删除。
 - **主题**：页面主题 default / github / notion(简约) / serif(书卷) / paper(纸张) / dark(夜间)，代码主题 8 种，宽度 标准 / 加宽。编辑器、预览、发布的 HTML 使用同一套配色（前端 `.note-sheet[data-theme]` CSS 变量，后端 `pageThemes`）。
 - 设置入口：笔记侧栏底部「设置」、页面 ⋯ 菜单「主题与图床设置」、⌘K 命令。
+
+## 第三期：单篇笔记密码（2026-11-30）
+
+用户选择：真加密（忘记密码无法找回）、HTML 发布为加密网页且禁止发布 .md、空闲 15 分钟后重新锁定。
+
+- **存储**：正文用 AES-256-GCM 加密，密钥由该笔记的密码经 PBKDF2-SHA256（60 万轮、随机盐）派生，AAD 绑定笔记 ID。`content` 列清空，密文存 `lock_data`；不经过面板主密钥，数据库与密钥文件一起泄漏也只能看到标题。SQLite 开启 `secure_delete`，加密后做一次 WAL checkpoint，旧明文不留在空闲页或 WAL 里。
+- **解锁会话**：`POST /notes/{id}/unlock` 返回令牌（浏览器 sessionStorage，按标签页隔离），请求头 `X-Note-Unlock` 携带；服务端内存保存派生密钥，空闲 15 分钟失效，前端同样在 15 分钟无键鼠操作时锁定，活跃时每分钟 `touch` 续期。修改或移除密码会结束该笔记的所有会话。连续输错 5 次起按 30 秒递增暂停尝试。
+- **接口**：`lock`、`unlock`、`password`（修改）、`lock/remove`、`relock`、`touch`。未解锁时 GET 不返回正文，写正文 / 渲染 / 发布返回 423；标题、图标、置顶、移动不需要密码。
+- **发布**：.md 目标直接报错不写入；HTML 发布为加密页面，正文（含面板本地图片，转成 data URI）用同一密钥加密，读者输入密码后在浏览器解密：有 WebCrypto 时用它，纯 HTTP 页面没有 `crypto.subtle`，改用内置的 PBKDF2-SHA256 + AES-CTR 实现（单独的校验值判断密码），已用 Node 与浏览器验证与 Go 输出一致。
+- **未加密的部分**：标题 / 图标 / 层级；编辑器里上传的图片文件本身；加密前已发布到远程的明文文件。
