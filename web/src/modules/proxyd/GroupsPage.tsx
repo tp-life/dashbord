@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
-import { Layers, Pencil, Plus, Trash2, Waypoints } from 'lucide-react'
+import { Check as CheckIcon, ChevronDown, Layers, Pencil, Plus, Search, Trash2, Waypoints } from 'lucide-react'
 import { useShell } from '../../shell/context'
-import { Btn, Card, Empty, srcLabel, Field, Modal, ModalActions, PageTitle, Row, type ActFn, type GroupEntry, type Overview } from './shared'
+import { Btn, Card, Delay, Empty, srcLabel, Field, Modal, ModalActions, PageTitle, Row, type ActFn, type GroupEntry, type NodeEntry, type Overview } from './shared'
 
 const GROUP_TYPES = [
   { id: 'url-test', label: '自动测速（url-test）' },
@@ -25,6 +25,7 @@ interface GroupForm {
 export function GroupsPage({ ov, act, busy }: { ov: Overview; act: ActFn; busy: string }) {
   const { confirm } = useShell()
   const [form, setForm] = useState<GroupForm | null>(null)
+  const [picking, setPicking] = useState(false)
   const alive = useMemo(() => ov.nodes.filter((n) => n.alive).map((n) => n.name), [ov.nodes])
   const proxy = ov.groups.find((g) => g.builtin)
   const custom = ov.groups.filter((g) => !g.builtin)
@@ -68,26 +69,10 @@ export function GroupsPage({ ov, act, busy }: { ov: Overview; act: ActFn; busy: 
       {proxy && (
         <Card>
           <Row icon={Waypoints} title="默认出口（PROXY）" sub={proxy.selected === 'AUTO' ? '由 AUTO 测速组选择延迟最低的可用节点' : proxy.selected === 'DIRECT' ? '不经过节点直接访问' : '固定使用所选节点或分组'}>
-            <select className="ui-select-sm max-w-xs" disabled={busy === 'sel-PROXY'} value={proxy.selected || ''} onChange={(e) => select(proxy, e.target.value)}>
-              {!proxy.selected && <option value="">（未选择）</option>}
-              <option value="AUTO">{SPECIAL.AUTO}</option>
-              <option value="DIRECT">{SPECIAL.DIRECT}</option>
-              {custom.length > 0 && (
-                <optgroup label="分组">
-                  {custom.map((g) => (
-                    <option key={g.name}>{g.name}</option>
-                  ))}
-                </optgroup>
-              )}
-              <optgroup label="节点">
-                {ov.nodes.map((n) => (
-                  <option key={n.name} value={n.name}>
-                    {n.name}
-                    {n.alive ? '' : '（不可用）'}
-                  </option>
-                ))}
-              </optgroup>
-            </select>
+            <button type="button" className="ui-btn max-w-xs" disabled={busy === 'sel-PROXY'} onClick={() => setPicking(true)}>
+              <span className="truncate">{proxy.selected ? SPECIAL[proxy.selected] || proxy.selected : '（未选择）'}</span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" />
+            </button>
           </Row>
         </Card>
       )}
@@ -194,6 +179,19 @@ export function GroupsPage({ ov, act, busy }: { ov: Overview; act: ActFn; busy: 
         </Card>
       )}
 
+      {picking && proxy && (
+        <ExitPicker
+          current={proxy.selected || ''}
+          groups={custom}
+          nodes={ov.nodes}
+          onClose={() => setPicking(false)}
+          onPick={(v) => {
+            setPicking(false)
+            if (v !== proxy.selected) select(proxy, v)
+          }}
+        />
+      )}
+
       {form && (
         <Modal title={form.original ? `编辑分组 · ${form.original}` : '新建分组'} onClose={() => setForm(null)} wide>
           <div className="grid grid-cols-3 gap-3">
@@ -274,5 +272,94 @@ function NodePicker({ all, value, onChange }: { all: { name: string; alive: bool
         {shown.length === 0 && <Empty>没有节点</Empty>}
       </div>
     </div>
+  )
+}
+
+/** Default-exit chooser: special targets, custom groups and every node laid out in a three-column grid. */
+function ExitPicker({ current, groups, nodes, onPick, onClose }: { current: string; groups: GroupEntry[]; nodes: NodeEntry[]; onPick: (v: string) => void; onClose: () => void }) {
+  const [q, setQ] = useState('')
+  const [src, setSrc] = useState('')
+  const [aliveOnly, setAliveOnly] = useState(false)
+  const sources = useMemo(() => Array.from(new Set(nodes.map((n) => n.subscription || 'manual'))), [nodes])
+  const kw = q.trim().toLowerCase()
+  const hit = (name: string) => !kw || name.toLowerCase().includes(kw)
+  const shownGroups = groups.filter((g) => hit(g.name))
+  const shownNodes = nodes.filter((n) => hit(n.name) && (!src || (n.subscription || 'manual') === src) && (!aliveOnly || n.alive))
+  const aliveCount = nodes.filter((n) => n.alive).length
+
+  return (
+    <Modal title="选择默认出口" onClose={onClose} wide="xl">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+          <input autoFocus className="ui-input pl-8" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索节点或分组" />
+        </div>
+        {sources.length > 1 && (
+          <select className="ui-select-sm w-auto" value={src} onChange={(e) => setSrc(e.target.value)}>
+            <option value="">全部来源</option>
+            {sources.map((s) => (
+              <option key={s} value={s}>
+                {srcLabel(s)}
+              </option>
+            ))}
+          </select>
+        )}
+        <label className="flex items-center gap-1.5 text-[12px] text-muted">
+          <input type="checkbox" checked={aliveOnly} onChange={(e) => setAliveOnly(e.target.checked)} /> 仅显示可用
+        </label>
+      </div>
+
+      {!kw && (
+        <PickSection title="内置">
+          {(['AUTO', 'DIRECT'] as const).map((k) => (
+            <PickCell key={k} active={current === k} onClick={() => onPick(k)} title={SPECIAL[k]} sub={k === 'AUTO' ? '延迟最低的可用节点' : '不经过节点'} />
+          ))}
+        </PickSection>
+      )}
+
+      {shownGroups.length > 0 && (
+        <PickSection title="分组">
+          {shownGroups.map((g) => (
+            <PickCell key={g.name} active={current === g.name} onClick={() => onPick(g.name)} title={g.name} sub={`${g.type || 'url-test'} · :${g.port}`} />
+          ))}
+        </PickSection>
+      )}
+
+      <PickSection title={`节点（${aliveCount}/${nodes.length} 可用）`}>
+        {shownNodes.map((n) => (
+          <PickCell key={n.name} active={current === n.name} dim={!n.alive} onClick={() => onPick(n.name)} title={n.name} sub={srcLabel(n.subscription)} right={<Delay n={n} />} />
+        ))}
+      </PickSection>
+      {shownNodes.length === 0 && <Empty>没有匹配的节点</Empty>}
+    </Modal>
+  )
+}
+
+function PickSection({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <div className="mb-1.5 text-[12px] font-medium text-muted">{title}</div>
+      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 md:grid-cols-3">{children}</div>
+    </div>
+  )
+}
+
+function PickCell({ title, sub, right, active, dim, onClick }: { title: string; sub?: string; right?: React.ReactNode; active: boolean; dim?: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={title}
+      className={`flex min-w-0 items-center gap-2 rounded-lg border px-3 py-2 text-left transition-colors ${
+        active ? 'border-tone-info bg-tone-info-soft' : 'border-hairline-soft hover:bg-surface-strong'
+      }`}
+    >
+      <div className="min-w-0 flex-1">
+        <div className={`truncate text-[13px] ${dim ? 'text-muted' : 'text-ink'}`}>{title}</div>
+        {sub && <div className="truncate text-[11px] text-muted-soft">{sub}</div>}
+      </div>
+      {right}
+      {active && <CheckIcon className="h-3.5 w-3.5 shrink-0 text-tone-info" />}
+    </button>
   )
 }

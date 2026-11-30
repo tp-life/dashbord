@@ -324,7 +324,7 @@ export function Delay({ n }: { n: { alive: boolean; delay: number; testing?: boo
 }
 
 /** Form dialog used by the proxyd pages (kit dialog; actions are rendered inside the body). */
-export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
+export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean | 'xl' }) {
   return (
     <Dialog title={title} onClose={onClose} wide={wide}>
       <div className="space-y-4 text-[13px]">{children}</div>

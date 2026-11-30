@@ -77,12 +77,13 @@ export function Dialog({
   onClose: () => void
   children: ReactNode
   footer?: ReactNode
-  wide?: boolean
+  /** true: medium width; 'xl': extra wide (multi-column pickers). */
+  wide?: boolean | 'xl'
 }) {
   useEscape(true, onClose)
   return (
     <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label={title} className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-[10px] bg-canvas shadow-2xl ${wide ? 'max-w-2xl' : 'max-w-lg'}`}>
+      <div role="dialog" aria-modal="true" aria-label={title} className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-[10px] bg-canvas shadow-2xl ${wide === 'xl' ? 'max-w-4xl' : wide ? 'max-w-2xl' : 'max-w-lg'}`}>
         <div className="flex items-start justify-between gap-4 px-6 pb-2 pt-5">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-ink">{title}</h2>
