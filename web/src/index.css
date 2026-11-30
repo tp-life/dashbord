@@ -349,6 +349,11 @@
   .ui-enter-x {
     animation: ui-enter-x var(--duration-base) var(--ease-out) both;
   }
+  /* Content about to be replaced (e.g. a filtered list switching): quick fade before the swap. */
+  .ui-leave {
+    animation: ui-fade-out var(--duration-fast) var(--ease-in) both;
+    pointer-events: none;
+  }
   /* Staggered list entrance: set --i on each child (capped by the caller). */
   .ui-stagger > * {
     animation: ui-enter var(--duration-slow) var(--ease-out) both;
