@@ -22,6 +22,10 @@ type Set struct {
 
 // Link subscribes the cross-module reactions.
 func Link(bus *events.Bus, s Set) {
+	s.Tailscale.OnChange = func() {
+		bus.Publish(events.Event{Type: events.TypeConnectorDetail, Source: tailscale.ID, Summary: "Tailscale 状态已变化"})
+	}
+
 	bus.Subscribe(events.TypeHeadscaleInstalled, "proxyd · Tailscale 兼容", func(ctx context.Context, ev events.Event) (string, error) {
 		hs := ev.Data.(events.HeadscaleInstalled)
 		if !s.Manager.Enabled(proxyd.ID) {

@@ -47,6 +47,23 @@ type Integration struct {
 
 	mu  sync.RWMutex
 	cfg connector.Config
+
+	// OnChange is called when the observed BackendState changes (login, logout, expiry), so the
+	// workbench to-dos follow without a page reload. Set before use.
+	OnChange  func()
+	stateMu   sync.Mutex
+	lastState string
+}
+
+// observe records the BackendState seen by any status read and reports a change.
+func (t *Integration) observe(state string) {
+	t.stateMu.Lock()
+	prev := t.lastState
+	t.lastState = state
+	t.stateMu.Unlock()
+	if prev != "" && prev != state && t.OnChange != nil {
+		t.OnChange()
+	}
 }
 
 // New returns the integration; local runs commands on this machine (with the saved sudo password).
@@ -97,6 +114,8 @@ type cli struct {
 	bin    string
 	sudo   bool // writes use sudo
 	remote bool
+	// observe sees the BackendState of every status read.
+	observe func(string)
 }
 
 var binRe = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
@@ -116,7 +135,7 @@ func (t *Integration) cliFor(cfg connector.Config) (*cli, error) {
 	if !remote {
 		bin = t.resolveLocalBinary(bin)
 	}
-	return &cli{exec: ex, bin: bin, sudo: cfg.Get(spec, "privilege") == privSudo, remote: remote}, nil
+	return &cli{exec: ex, bin: bin, sudo: cfg.Get(spec, "privilege") == privSudo, remote: remote, observe: t.observe}, nil
 }
 
 func (c *cli) read(ctx context.Context, args ...string) ([]byte, error) {
@@ -275,6 +294,9 @@ func (c *cli) status(ctx context.Context) (*rawStatus, error) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("解析 tailscale status 失败: %w", jerr)
+	}
+	if c.observe != nil {
+		c.observe(st.BackendState)
 	}
 	return &st, nil
 }

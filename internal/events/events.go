@@ -19,6 +19,10 @@ const (
 	TypeHeadscaleInstalled = "headscale.installed"
 	TypeNodeDeployed       = "node.deployed"
 	TypeConnectorStatus    = "connector.status"
+	// TypeConnectorDetail is published when an integration's state changes in a way its health
+	// state does not show (e.g. Tailscale NeedsLogin → Running). Live-only: it refreshes the
+	// workbench summary and to-dos but is not written to the activity feed. Source is the ID.
+	TypeConnectorDetail = "connector.detail"
 
 	// Background task lifecycle (deploy, init, build, install); see Task.
 	TypeTaskStarted  = "task.started"
