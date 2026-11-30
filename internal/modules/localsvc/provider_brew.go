@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -27,10 +29,11 @@ type brewProvider struct {
 	// fileExists / brewBin are replaceable in tests.
 	fileExists func(string) bool
 	brewBin    func() string
+	goos       string
 }
 
 func newBrewProvider(r Runner) *brewProvider {
-	return &brewProvider{r: r, rootReqs: map[string]bool{}, fileExists: fileExists, brewBin: brewBin}
+	return &brewProvider{r: r, rootReqs: map[string]bool{}, fileExists: fileExists, brewBin: brewBin, goos: runtime.GOOS}
 }
 
 // brewBin is the absolute brew path when known, so `sudo brew …` works whatever sudo's PATH is.
@@ -50,6 +53,26 @@ func userPlist(name string) string {
 // systemPlist is where `sudo brew services start` registers a root LaunchDaemon.
 func systemPlist(name string) string {
 	return "/Library/LaunchDaemons/homebrew.mxcl." + name + ".plist"
+}
+
+// systemUnitName is the systemd unit `sudo brew services start` registers on Linux.
+func systemUnitName(name string) string { return "homebrew." + name + ".service" }
+
+// systemDefinition is the root service definition `sudo brew services start` left on disk: a
+// LaunchDaemon on macOS, a system-wide systemd unit on Linux. "" when there is none.
+func (p *brewProvider) systemDefinition(name string) string {
+	var candidates []string
+	if p.goos == "darwin" {
+		candidates = []string{systemPlist(name)}
+	} else {
+		candidates = []string{"/usr/lib/systemd/system/" + systemUnitName(name), "/etc/systemd/system/" + systemUnitName(name)}
+	}
+	for _, c := range candidates {
+		if p.fileExists(c) {
+			return c
+		}
+	}
+	return ""
 }
 
 // requireRoot reports whether the formula's service block declares `require_root true` (e.g.
@@ -87,7 +110,7 @@ func (p *brewProvider) asRoot(ctx context.Context, svc *store.LocalService) bool
 	if info, err := p.info(ctx, svc); err == nil && info.User == "root" {
 		return true
 	}
-	if p.fileExists(systemPlist(svc.Ref)) {
+	if p.systemDefinition(svc.Ref) != "" {
 		return true
 	}
 	return p.requireRoot(ctx, svc.Ref)
@@ -244,11 +267,25 @@ func (p *brewProvider) services(ctx context.Context, root bool, action, name str
 // systemStatus reads a root-owned brew service straight from launchd, which `brew services info`
 // run as a normal user cannot see. Printing the system domain does not need root.
 func (p *brewProvider) systemStatus(ctx context.Context, name string) *Status {
-	plist := systemPlist(name)
-	if !p.fileExists(plist) {
+	def := p.systemDefinition(name)
+	if def == "" {
 		return nil
 	}
-	st := systemJobStatus(ctx, p.r, "homebrew.mxcl."+name, plist)
+	var st *Status
+	if p.goos == "darwin" {
+		st = systemJobStatus(ctx, p.r, "homebrew.mxcl."+name, def)
+	} else {
+		// Started with sudo on Linux: a system unit, invisible to the user's `brew services list`.
+		b, err := p.r.Run(ctx, Cmd{Name: "systemctl", Args: []string{"show", systemUnitName(name), "-p", "LoadState,ActiveState,SubState,MainPID,UnitFileState", "--no-pager"}})
+		if err != nil {
+			return nil
+		}
+		m := parseKeyValues(b)
+		st = &Status{State: mapSystemdState(m["ActiveState"], m["LoadState"]), SubState: m["SubState"], Enabled: m["UnitFileState"], Detail: systemUnitName(name)}
+		if pid, _ := strconv.Atoi(m["MainPID"]); pid > 0 {
+			st.MainPID, st.PIDs = pid, []int{pid}
+		}
+	}
 	if st != nil {
 		st.Detail = "root · " + st.Detail
 	}

@@ -388,6 +388,7 @@ func newTestBrew(f *fakeRunner, files map[string]bool) *brewProvider {
 	p := newBrewProvider(f)
 	p.fileExists = func(s string) bool { return files[s] }
 	p.brewBin = func() string { return "/opt/homebrew/bin/brew" }
+	p.goos = "darwin"
 	return p
 }
 
@@ -473,5 +474,57 @@ func TestSystemJobStatus(t *testing.T) {
 	f.on(`pgrep -f ^/opt/homebrew/opt/tailscale/bin/tailscaled( |$)`, "4321\n")
 	if st := systemJobStatus(ctx, f, "homebrew.mxcl.tailscale", plist); st == nil || st.State != StateRunning || st.MainPID != 4321 {
 		t.Fatalf("pgrep fallback: %+v", st)
+	}
+}
+
+func TestSystemdLogsUseSudoWhenJournalUnreadable(t *testing.T) {
+	f := newFakeRunner()
+	p := &systemdProvider{r: f, journalReadable: func() bool { return false }}
+	svc := &store.LocalService{Kind: store.LocalKindSystemd, Scope: "system", Ref: "nginx.service"}
+	logs := "journalctl -u nginx.service -n 50 --no-pager -o short-iso"
+
+	f.fail("true", ErrSudoRequired)
+	if _, err := p.Logs(context.Background(), svc, false, 50); err != errJournalDenied {
+		t.Fatalf("want errJournalDenied, got %v", err)
+	}
+
+	delete(f.errs, "true")
+	f.on("true", "")
+	f.on(logs, "line\n")
+	if _, err := p.Logs(context.Background(), svc, false, 50); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.lastCall(); key(c) != logs || !c.Sudo {
+		t.Fatalf("journalctl should run with sudo: %+v", c)
+	}
+
+	// --user units never need sudo.
+	user := &store.LocalService{Kind: store.LocalKindSystemd, Scope: "user", Ref: "app.service"}
+	f.on("journalctl --user -u app.service -n 50 --no-pager -o short-iso", "")
+	if _, err := p.Logs(context.Background(), user, false, 50); err != nil {
+		t.Fatal(err)
+	}
+	if f.lastCall().Sudo {
+		t.Fatal("user unit logs must not use sudo")
+	}
+}
+
+// Linuxbrew: `sudo brew services start` registers a system unit the user's brew cannot see.
+func TestBrewLinuxRootServiceStatus(t *testing.T) {
+	f := newFakeRunner()
+	f.fail("brew services info redis --json", errors.New("not found"))
+	f.on("systemctl show homebrew.redis.service -p LoadState,ActiveState,SubState,MainPID,UnitFileState --no-pager",
+		"LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=4321\nUnitFileState=enabled\n")
+	p := newTestBrew(f, map[string]bool{"/usr/lib/systemd/system/homebrew.redis.service": true})
+	p.goos = "linux"
+	st, err := p.Status(context.Background(), &store.LocalService{Kind: store.LocalKindBrew, Ref: "redis"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.State != StateRunning || st.MainPID != 4321 {
+		t.Fatalf("status %+v", st)
+	}
+	if !p.asRoot(context.Background(), &store.LocalService{Ref: "redis"}) {
+		t.Fatal("a system unit means the service is controlled with sudo")
 	}
 }

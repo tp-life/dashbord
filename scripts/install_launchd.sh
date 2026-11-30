@@ -3,7 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BIN_PATH="$ROOT_DIR/bin/dashbord"
-PLIST_PATH="$HOME/Library/LaunchAgents/com.local.dashbord.plist"
+# Same label as the panel's own 开机启动 setting, so the two never register two agents.
+PLIST_PATH="$HOME/Library/LaunchAgents/com.dashbord.panel.plist"
+LEGACY_PLIST="$HOME/Library/LaunchAgents/com.local.dashbord.plist"
 
 if [ ! -x "$BIN_PATH" ]; then
   echo "未找到可执行文件 $BIN_PATH，请先运行 make build"
@@ -18,7 +20,7 @@ cat > "$PLIST_PATH" <<EOF
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.local.dashbord</string>
+  <string>com.dashbord.panel</string>
   <key>ProgramArguments</key>
   <array>
     <string>${BIN_PATH}</string>
@@ -40,6 +42,10 @@ cat > "$PLIST_PATH" <<EOF
 </plist>
 EOF
 
+if [ -f "$LEGACY_PLIST" ]; then
+  launchctl unload "$LEGACY_PLIST" 2>/dev/null || true
+  rm -f "$LEGACY_PLIST"
+fi
 launchctl unload "$PLIST_PATH" 2>/dev/null || true
 launchctl load -w "$PLIST_PATH"
 echo "Dashbord 已注册为 macOS 后台自启服务 -> http://127.0.0.1:9527"

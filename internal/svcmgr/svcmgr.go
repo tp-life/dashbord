@@ -37,6 +37,32 @@ func launchdWrapperPath(dep *store.Deployment) string {
 	return path.Join(dep.RemoteDir, "shared", ".dashbord-launchd.sh")
 }
 
+// envFileLoader defines a bash (3.2+, as shipped with macOS) function that exports KEY=VALUE lines
+// read from stdin the way systemd's EnvironmentFile= does, so one shared/.env means the same on Linux
+// and macOS: blank lines and lines starting with # or ; are skipped, whitespace around the key and
+// value is trimmed, and a value wrapped in "..." or '...' loses its quotes ("..." also unescapes
+// \" and \\). Nothing is evaluated by the shell.
+const envFileLoader = `__dashbord_load_env() {
+  local __l __k __v
+  while IFS= read -r __l || [ -n "$__l" ]; do
+    __l=${__l%$'\r'}
+    __l=${__l#"${__l%%[![:space:]]*}"}
+    case "$__l" in ''|'#'*|';'*) continue ;; *=*) ;; *) continue ;; esac
+    __k=${__l%%=*}
+    __k=${__k%"${__k##*[![:space:]]}"}
+    case "$__k" in ''|[0-9]*|*[!A-Za-z0-9_]*) continue ;; esac
+    __v=${__l#*=}
+    __v=${__v#"${__v%%[![:space:]]*}"}
+    __v=${__v%"${__v##*[![:space:]]}"}
+    case "$__v" in
+      \"*\") __v=${__v:1:${#__v}-2}; __v=${__v//\\\"/\"}; __v=${__v//\\\\/\\} ;;
+      \'*\') __v=${__v:1:${#__v}-2} ;;
+    esac
+    export "$__k=$__v"
+  done
+}
+`
+
 func runUserOf(client *sshkit.Client, dep *store.Deployment) string {
 	if u := strings.TrimSpace(dep.RunUser); u != "" {
 		return u
@@ -121,21 +147,15 @@ func installLaunchd(client *sshkit.Client, dep *store.Deployment, execStart stri
 	if !strings.HasPrefix(execStart, "/") {
 		execLine = "exec /bin/bash -lc " + sshkit.ShellQuote(execStart)
 	}
-	// launchd has no EnvironmentFile: the wrapper loads shared/.env line by line (KEY=VALUE, no shell
-	// evaluation, same as systemd) before exec'ing the real command.
+	// launchd has no EnvironmentFile: the wrapper loads shared/.env (no shell evaluation, parsed like
+	// systemd's EnvironmentFile) before exec'ing the real command.
 	wrapperBody := fmt.Sprintf(`#!/bin/bash
 # Managed by Dashbord: launchd entrypoint for %s
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
 cd %s || exit 1
-if [ -r %s ]; then
-  while IFS= read -r __l || [ -n "$__l" ]; do
-    case "$__l" in ''|'#'*) continue ;; esac
-    case "$__l" in *=*) export "${__l%%%%=*}=${__l#*=}" ;; esac
-  done < %s
-fi
-unset __l
-%s
-`, dep.ServiceName, sshkit.ShellQuote(workDir), sshkit.ShellQuote(envPath), sshkit.ShellQuote(envPath), execLine)
+`, dep.ServiceName, sshkit.ShellQuote(workDir)) +
+		envFileLoader + "if [ -r " + sshkit.ShellQuote(envPath) + " ]; then __dashbord_load_env < " + sshkit.ShellQuote(envPath) + "; fi\n" +
+		"unset -f __dashbord_load_env\n" + execLine + "\n"
 
 	x := html.EscapeString
 	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
@@ -270,23 +290,7 @@ func Control(client *sshkit.Client, dep *store.Deployment, action string) (strin
 	}
 	var cmd string
 	if client.Host().IsDarwin() {
-		label := sshkit.ShellQuote("system/" + LaunchdLabel(dep.ServiceName))
-		plistPath := sshkit.ShellQuote(launchdPlistPath(dep.ServiceName))
-		ensureLoaded := fmt.Sprintf("[ -f %s ] || { echo '服务尚未部署 (缺少 LaunchDaemon)' >&2; exit 1; }\nlaunchctl print %s >/dev/null 2>&1 || launchctl bootstrap system %s\n", plistPath, label, plistPath)
-		switch action {
-		case "start":
-			cmd = "set -e\n" + ensureLoaded + "launchctl kickstart " + label
-		case "restart":
-			cmd = "set -e\n" + ensureLoaded + "launchctl kickstart -k " + label
-		case "stop":
-			// Unloading is the only way to keep a KeepAlive job down; the plist stays, so it returns at boot
-			// when auto-start is on, just like `systemctl stop` on an enabled unit.
-			cmd = "launchctl bootout " + label + " 2>/dev/null || true"
-		case "enable":
-			cmd = fmt.Sprintf("set -e\n/usr/libexec/PlistBuddy -c 'Set :RunAtLoad true' -c 'Delete :KeepAlive' -c 'Add :KeepAlive bool true' %s", plistPath)
-		case "disable":
-			cmd = fmt.Sprintf("set -e\n/usr/libexec/PlistBuddy -c 'Set :RunAtLoad false' -c 'Delete :KeepAlive' -c 'Add :KeepAlive dict' -c 'Add :KeepAlive:SuccessfulExit bool false' %s", plistPath)
-		}
+		cmd = launchdControlScript(dep.ServiceName, action)
 	} else {
 		cmd = fmt.Sprintf("systemctl %s %s", action, sshkit.ShellQuote(dep.ServiceName))
 	}
@@ -295,6 +299,43 @@ func Control(client *sshkit.Client, dep *store.Deployment, action string) (strin
 		return out, fmt.Errorf("执行 %s 失败: %w (%s)", action, err, strings.TrimSpace(out))
 	}
 	return out, nil
+}
+
+// launchdControlScript is the root shell script performing action on a deployment's LaunchDaemon.
+func launchdControlScript(serviceName, action string) string {
+	var cmd string
+	label := sshkit.ShellQuote("system/" + LaunchdLabel(serviceName))
+	plistPath := sshkit.ShellQuote(launchdPlistPath(serviceName))
+	// launchd keeps the plist it loaded: edits (KeepAlive / RunAtLoad) only apply after bootout +
+	// bootstrap. "Stopped" jobs are unloaded here (stop = bootout), and a loaded job that is not
+	// running is dropped before starting so it comes back with the current plist.
+	missing := fmt.Sprintf("[ -f %s ] || { echo '服务尚未部署 (缺少 LaunchDaemon)' >&2; exit 1; }\n", plistPath)
+	running := "launchctl print " + label + " 2>/dev/null | grep -q 'state = running'"
+	dropIdle := fmt.Sprintf("if launchctl print %s >/dev/null 2>&1 && ! %s; then launchctl bootout %s 2>/dev/null || true; fi\n", label, running, label)
+	// Right after a bootout launchd may still be tearing the job down ("Bootstrap failed: 5"): retry briefly.
+	bootstrap := fmt.Sprintf("{ for __i in 1 2 3 4 5; do launchctl bootstrap system %s 2>/dev/null && break; sleep 1; done; launchctl print %s >/dev/null 2>&1 || launchctl bootstrap system %s; }", plistPath, label, plistPath)
+	ensureLoaded := fmt.Sprintf("launchctl print %s >/dev/null 2>&1 || %s\n", label, bootstrap)
+	switch action {
+	case "start":
+		cmd = "set -e\n" + missing + dropIdle + ensureLoaded + "launchctl kickstart " + label
+	case "restart":
+		// Reload the definition too, so a changed auto-start setting takes effect now.
+		cmd = "set -e\n" + missing + "launchctl bootout " + label + " 2>/dev/null || true\n" +
+			bootstrap + "\nlaunchctl kickstart " + label
+	case "stop":
+		// Unloading is the only way to keep a KeepAlive job down; the plist stays, so it returns at boot
+		// when auto-start is on, just like `systemctl stop` on an enabled unit.
+		cmd = "launchctl bootout " + label + " 2>/dev/null || true"
+	case "enable", "disable":
+		edit := "-c 'Set :RunAtLoad true' -c 'Delete :KeepAlive' -c 'Add :KeepAlive bool true'"
+		if action == "disable" {
+			edit = "-c 'Set :RunAtLoad false' -c 'Delete :KeepAlive' -c 'Add :KeepAlive dict' -c 'Add :KeepAlive:SuccessfulExit bool false'"
+		}
+		// Like systemctl enable/disable this never starts or stops the service. A running instance
+		// keeps its old keep-alive behaviour until the next restart, which reloads the plist.
+		cmd = fmt.Sprintf("set -e\n%s/usr/libexec/PlistBuddy %s %s\n%sif %s; then echo '运行中的实例在下次重启后按新设置守护'; fi", missing, edit, plistPath, dropIdle, running)
+	}
+	return cmd
 }
 
 // Remove stops the service and deletes its unit / LaunchDaemon.
