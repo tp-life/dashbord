@@ -5,7 +5,7 @@ import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tip
 import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, ExternalLink, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useLiveEvent } from '../../shell/live'
 import { REPEAT_LABEL, scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from '../schedule/api'
-import { addDays, fmtDay, fmtTime, sameDay, startOfDay, startOfMonth, startOfWeek, toDateInput, WEEKDAY } from '../schedule/dates'
+import { addDays, fmtDay, fmtTime, sameDay, startOfDay, startOfMonth, startOfWeek, toDateInput, WEEKDAY, isPastDay, PAST_DAY_MSG } from '../schedule/dates'
 import { EventDialog } from '../schedule/EventDialog'
 import { parseQuick } from '../schedule/quickParse'
 import { quickToInput, whenLabel } from '../schedule/QuickAdd'
@@ -309,28 +309,30 @@ function DateChipView({ node, updateAttributes, deleteNode, selected, editor, ex
           }}
           extra={
             <div className="flex flex-col">
-              <button
-                type="button"
-                className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-surface-strong"
-                onClick={() => {
-                  setOpen(null)
-                  const s = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 9)
-                  setDialog({
-                    title: '',
-                    description: '',
-                    start_at: s.toISOString(),
-                    end_at: new Date(s.getTime() + 3600_000).toISOString(),
-                    all_day: false,
-                    location: '',
-                    remind_minutes: 10,
-                    repeat: 'none',
-                    repeat_until: null,
-                    note_id: noteId,
-                  })
-                }}
-              >
-                <CalendarPlus className="h-3.5 w-3.5 text-muted" /> 在这天添加日程…
-              </button>
+              {!isPastDay(d) && (
+                <button
+                  type="button"
+                  className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-surface-strong"
+                  onClick={() => {
+                    setOpen(null)
+                    const s = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 9)
+                    setDialog({
+                      title: '',
+                      description: '',
+                      start_at: s.toISOString(),
+                      end_at: new Date(s.getTime() + 3600_000).toISOString(),
+                      all_day: false,
+                      location: '',
+                      remind_minutes: 10,
+                      repeat: 'none',
+                      repeat_until: null,
+                      note_id: noteId,
+                    })
+                  }}
+                >
+                  <CalendarPlus className="h-3.5 w-3.5 text-muted" /> 在这天添加日程…
+                </button>
+              )}
               <button
                 type="button"
                 className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-tone-error hover:bg-surface-strong"
@@ -589,6 +591,7 @@ export function EventPickerPanel({ rect, noteId, onDone, onClose }: { rect: DOMR
       if (parsed && !parsed.title) setErr('还缺少标题，例如「明天 15:00 评审会」')
       return
     }
+    if (isPastDay(parsed.start)) return setErr(PAST_DAY_MSG)
     setBusy(true)
     setErr('')
     try {
@@ -615,8 +618,9 @@ export function EventPickerPanel({ rect, noteId, onDone, onClose }: { rect: DOMR
           <span className="min-w-0 flex-1 truncate">
             <b className="font-medium text-ink">{parsed.title || '（无标题）'}</b> · {whenLabel(parsed.start, parsed.end, parsed.allDay)}
             {parsed.repeat !== 'none' && ` · ${REPEAT_LABEL[parsed.repeat]}`}
+            {isPastDay(parsed.start) && <span className="text-tone-error"> · 不能添加过去的日期</span>}
           </span>
-          <button type="button" className="ui-btn ui-btn-primary h-6 px-2 text-[12px]" disabled={busy || !parsed.title} onClick={create}>
+          <button type="button" className="ui-btn ui-btn-primary h-6 px-2 text-[12px]" disabled={busy || !parsed.title || isPastDay(parsed.start)} onClick={create}>
             {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : '创建'}
           </button>
         </div>
@@ -694,6 +698,7 @@ function CalendarBlockView({ node, updateAttributes, deleteNode, selected, edito
   const byDay = useMemo(() => occByDay(items || [], from, to), [items, from, to])
   const today = new Date()
   const newAt = (d: Date) => {
+    if (isPastDay(d)) return
     const s = new Date(d.getFullYear(), d.getMonth(), d.getDate(), sameDay(d, today) ? Math.min(23, today.getHours() + 1) : 9)
     setDialog({
       initial: {
@@ -754,7 +759,7 @@ function CalendarBlockView({ node, updateAttributes, deleteNode, selected, edito
                   type="button"
                   aria-label="在这天新建日程"
                   onClick={() => newAt(d)}
-                  className="hidden h-4 w-4 items-center justify-center rounded text-[var(--np-muted,var(--color-muted))] hover:bg-[var(--np-soft,var(--color-surface))] group-hover/day:flex"
+                  className={`hidden h-4 w-4 items-center justify-center rounded text-[var(--np-muted,var(--color-muted))] hover:bg-[var(--np-soft,var(--color-surface))] ${isPastDay(d) ? '' : 'group-hover/day:flex'}`}
                 >
                   <Plus className="h-3 w-3" />
                 </button>
@@ -787,7 +792,7 @@ function CalendarBlockView({ node, updateAttributes, deleteNode, selected, edito
                   type="button"
                   aria-label="在这天新建日程"
                   onClick={() => newAt(d)}
-                  className="invisible mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--np-muted,var(--color-muted))] hover:bg-[var(--np-soft,var(--color-surface))] group-hover/day:visible"
+                  className={`invisible mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--np-muted,var(--color-muted))] hover:bg-[var(--np-soft,var(--color-surface))] ${isPastDay(d) ? '' : 'group-hover/day:visible'}`}
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </button>
@@ -836,7 +841,13 @@ function CalendarBlockView({ node, updateAttributes, deleteNode, selected, edito
                 ))}
               </span>
             )}
-            <button type="button" aria-label="新建日程" title="新建日程" className="ui-icon-btn h-7 w-7" onClick={() => newAt(view === 'upcoming' || offset === 0 ? today : anchor)}>
+            <button
+              type="button"
+              aria-label="新建日程"
+              title="新建日程"
+              className="ui-icon-btn h-7 w-7"
+              onClick={() => newAt(view === 'upcoming' || offset === 0 || isPastDay(anchor) ? today : anchor)}
+            >
               <Plus className="h-3.5 w-3.5" />
             </button>
             {editor.isEditable && (

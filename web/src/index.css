@@ -881,7 +881,8 @@
 
 /* ---- notes: formatting toolbar, colours, dates and calendar blocks ---- */
 .note-toolbar {
-  position: sticky; top: 52px; z-index: 15;
+  /* just below the sticky page bar (48px tall, stuck at the scroll area top; -32px for its pt-8) */
+  position: sticky; top: 16px; z-index: 15;
   display: flex; align-items: center; gap: 1px; flex-wrap: wrap;
   margin: 0 0 18px; padding: 3px 4px;
   background: var(--color-canvas); color: var(--color-body);

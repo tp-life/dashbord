@@ -24,6 +24,13 @@ export function startOfMonth(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), 1)
 }
 
+/** Whether d falls on a day before today (events cannot be added there). */
+export function isPastDay(d: Date, now = new Date()): boolean {
+  return startOfDay(d) < startOfDay(now)
+}
+
+export const PAST_DAY_MSG = '不能添加过去日期的日程，开始日期最早为今天'
+
 export function sameDay(a: Date, b: Date): boolean {
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
 }

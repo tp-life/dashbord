@@ -4,7 +4,7 @@ import { Dialog, Field, Switch } from '../../ui/forms'
 import { useShell } from '../../shell/context'
 import { notesApi, noteTitle, openNote, type Note } from '../notes/api'
 import { askNotificationPermission, NO_REMINDER, REPEAT_LABEL, scheduleApi, type EventInput, type Repeat, type ScheduleEvent } from './api'
-import { addDays, fromInputs, toDateInput, toTimeInput } from './dates'
+import { addDays, fromInputs, toDateInput, toTimeInput, isPastDay, PAST_DAY_MSG, sameDay } from './dates'
 
 const REMIND_TIMED = [NO_REMINDER, 0, 5, 10, 15, 30, 60, 120, 1440]
 const REMIND_ALLDAY = [NO_REMINDER, 0, 1440, 2880, 10080]
@@ -52,13 +52,15 @@ function toForm(e: EventInput): Form {
   }
 }
 
-function fromForm(f: Form): EventInput | string {
+/** `orig` is the stored start of an edited event: a past event may stay on its own day. */
+function fromForm(f: Form, orig?: Date): EventInput | string {
   if (!f.title.trim()) return '请填写标题'
   let start = fromInputs(f.startDate, f.allDay ? undefined : f.startTime)
   let end = fromInputs(f.endDate || f.startDate, f.allDay ? undefined : f.endTime || f.startTime)
   if (!start || !end) return '请填写有效的日期和时间'
   if (f.allDay) end = addDays(end, 1)
   if (end < start) return '结束时间不能早于开始时间'
+  if (isPastDay(start) && !(orig && sameDay(orig, start))) return PAST_DAY_MSG
   let until: Date | null = null
   if (f.repeat !== 'none' && f.until) {
     until = fromInputs(f.until)
@@ -95,7 +97,7 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
   }, [])
 
   const save = async () => {
-    const input = fromForm(form)
+    const input = fromForm(form, event ? new Date(event.start_at) : undefined)
     if (typeof input === 'string') {
       setErr(input)
       return
@@ -200,6 +202,7 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
               <input
                 type="date"
                 value={form.startDate}
+                min={event && isPastDay(new Date(event.start_at)) ? undefined : toDateInput(new Date())}
                 onChange={(e) => {
                   const v = e.target.value
                   setForm((f) => ({ ...f, startDate: v, endDate: !f.endDate || f.endDate < v ? v : f.endDate }))
@@ -259,10 +262,14 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
               ))}
             </select>
             {linked ? (
-              <button type="button" className="ui-btn ui-btn-lg shrink-0" onClick={() => {
+              <button
+                type="button"
+                className="ui-btn ui-btn-lg shrink-0"
+                onClick={() => {
                   onClose()
                   openNote(linked.id)
-                }}>
+                }}
+              >
                 <ExternalLink className="h-3.5 w-3.5" /> 打开
               </button>
             ) : (

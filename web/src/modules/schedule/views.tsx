@@ -3,7 +3,7 @@ import { Bell, CalendarDays, FileText, MapPin, Repeat2 } from 'lucide-react'
 import { EmptyState } from '../../ui/kit'
 import { openNote } from '../notes/api'
 import { REPEAT_LABEL, type Occurrence } from './api'
-import { addDays, fmtDay, fmtTime, sameDay, startOfDay, startOfMonth, startOfWeek, WEEKDAY } from './dates'
+import { addDays, fmtDay, fmtTime, sameDay, startOfDay, startOfMonth, startOfWeek, WEEKDAY, isPastDay } from './dates'
 
 export interface ViewProps {
   anchor: Date
@@ -83,7 +83,7 @@ export function MonthView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
                 >
                   {d.getDate()}
                 </span>
-                <span className="text-[11px] text-muted-soft opacity-0 group-hover:opacity-100">＋</span>
+                {!isPastDay(d) && <span className="text-[11px] text-muted-soft opacity-0 group-hover:opacity-100">＋</span>}
               </div>
               <div className="space-y-px">
                 {list.slice(0, 3).map((o) => (
@@ -157,7 +157,16 @@ export function WeekView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
     if (scroller.current) scroller.current.scrollTop = 7.5 * HOUR_PX
   }, [])
   const allDay = useMemo(() => days.map((d) => onDay(items, d).filter((o) => o.all_day)), [items, first.getTime()])
-  const timed = useMemo(() => days.map((d) => layoutDay(onDay(items, d).filter((o) => !o.all_day), d)), [items, first.getTime()])
+  const timed = useMemo(
+    () =>
+      days.map((d) =>
+        layoutDay(
+          onDay(items, d).filter((o) => !o.all_day),
+          d,
+        ),
+      ),
+    [items, first.getTime()],
+  )
   const hasAllDay = allDay.some((l) => l.length > 0)
 
   return (
@@ -169,7 +178,11 @@ export function WeekView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
           return (
             <div key={i} className="border-l border-hairline-soft px-2 py-2 text-center">
               <div className="text-[11px] text-muted">周{WEEKDAY[d.getDay()]}</div>
-              <div className={`mx-auto mt-0.5 inline-flex h-7 min-w-7 items-center justify-center rounded-full px-1 font-mono text-[14px] tabular-nums ${isToday ? 'bg-primary font-semibold text-on-primary' : 'text-ink'}`}>{d.getDate()}</div>
+              <div
+                className={`mx-auto mt-0.5 inline-flex h-7 min-w-7 items-center justify-center rounded-full px-1 font-mono text-[14px] tabular-nums ${isToday ? 'bg-primary font-semibold text-on-primary' : 'text-ink'}`}
+              >
+                {d.getDate()}
+              </div>
             </div>
           )
         })}
@@ -281,7 +294,13 @@ export function OccurrenceRow({ o, onOpen, showDay }: { o: Occurrence; onOpen: (
           {o.remind_minutes >= 0 && (
             <span className="inline-flex items-center gap-1">
               <Bell className="h-3 w-3" />
-              {o.remind_minutes === 0 ? '到点' : o.remind_minutes % 1440 === 0 ? `${o.remind_minutes / 1440} 天前` : o.remind_minutes % 60 === 0 ? `${o.remind_minutes / 60} 小时前` : `${o.remind_minutes} 分钟前`}
+              {o.remind_minutes === 0
+                ? '到点'
+                : o.remind_minutes % 1440 === 0
+                  ? `${o.remind_minutes / 1440} 天前`
+                  : o.remind_minutes % 60 === 0
+                    ? `${o.remind_minutes / 60} 小时前`
+                    : `${o.remind_minutes} 分钟前`}
             </span>
           )}
           {o.location && (

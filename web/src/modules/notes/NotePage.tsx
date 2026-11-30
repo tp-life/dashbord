@@ -329,8 +329,8 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
 
   return (
     <div className="pb-10">
-      {/* page toolbar */}
-      <div className="sticky top-0 z-20 -mx-2 mb-4 flex items-center gap-2 bg-page/90 px-2 py-2 backdrop-blur-[2px]">
+      {/* page toolbar: -top-8 cancels the scroll area's pt-8 so it sticks flush to the top */}
+      <div className="sticky -top-8 z-20 -mx-2 mb-4 flex items-center gap-2 bg-page px-2 py-2">
         <nav className="flex min-w-0 flex-1 items-center gap-1 text-[12px] text-muted" aria-label="页面路径">
           <a href="#notes/" className="shrink-0 hover:text-ink">
             笔记

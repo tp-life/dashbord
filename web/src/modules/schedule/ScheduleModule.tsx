@@ -5,7 +5,7 @@ import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../.
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from './api'
-import { addDays, addMinutes, fmtTime, startOfDay, startOfMonth, startOfWeek } from './dates'
+import { addDays, addMinutes, fmtTime, startOfDay, startOfMonth, startOfWeek, isPastDay, PAST_DAY_MSG } from './dates'
 import { EventDialog } from './EventDialog'
 import { nextHalfHour, QuickAdd, whenLabel } from './QuickAdd'
 import { AgendaView, MonthView, WeekView, type ViewProps } from './views'
@@ -97,10 +97,7 @@ export function ScheduleModule({ active }: { active: boolean }) {
   })
 
   const openNew = useCallback((initial?: EventInput) => setDialog({ initial: initial || blankInput(nextHalfHour()) }), [])
-  const commands = useMemo<CommandItem[]>(
-    () => [{ id: 'schedule.new', category: '日程', title: '新建日程', icon: Plus, module: 'schedule', run: () => openNew() }],
-    [openNew],
-  )
+  const commands = useMemo<CommandItem[]>(() => [{ id: 'schedule.new', category: '日程', title: '新建日程', icon: Plus, module: 'schedule', run: () => openNew() }], [openNew])
   useRegisterCommands('schedule', commands)
 
   if (!active) return null
@@ -111,15 +108,16 @@ export function ScheduleModule({ active }: { active: boolean }) {
     else setAnchor((a) => addDays(a, 30 * dir))
   }
   const title =
-    tab === 'month'
-      ? `${anchor.getFullYear()}年${anchor.getMonth() + 1}月`
-      : `${from.getMonth() + 1}月${from.getDate()}日 – ${addDays(to, -1).getMonth() + 1}月${addDays(to, -1).getDate()}日`
+    tab === 'month' ? `${anchor.getFullYear()}年${anchor.getMonth() + 1}月` : `${from.getMonth() + 1}月${from.getDate()}日 – ${addDays(to, -1).getMonth() + 1}月${addDays(to, -1).getDate()}日`
 
   const viewProps: ViewProps = {
     anchor,
     items: items || [],
     onOpen: (o) => setDialog({ event: o }),
-    onCreateAt: (start, dayOnly) => openNew(blankInput(dayOnly ? new Date(start.getFullYear(), start.getMonth(), start.getDate(), 9) : start)),
+    onCreateAt: (start, dayOnly) => {
+      if (isPastDay(start)) return notify(PAST_DAY_MSG, true)
+      openNew(blankInput(dayOnly ? new Date(start.getFullYear(), start.getMonth(), start.getDate(), 9) : start))
+    },
   }
 
   return (

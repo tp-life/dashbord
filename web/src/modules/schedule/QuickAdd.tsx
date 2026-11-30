@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { CalendarPlus, CornerDownLeft, Loader2, Repeat2, SlidersHorizontal } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { askNotificationPermission, REPEAT_LABEL, reminderLabel, scheduleApi, type EventInput } from './api'
-import { fmtDay, fmtTime, sameDay } from './dates'
+import { fmtDay, fmtTime, isPastDay, PAST_DAY_MSG, sameDay } from './dates'
 import { parseQuick, type QuickEvent } from './quickParse'
 
 export function quickToInput(q: QuickEvent): EventInput {
@@ -39,9 +39,11 @@ export function QuickAdd({ onCreated, onDetail, autoFocus, placeholder }: { onCr
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const parsed = useMemo(() => (text.trim() ? parseQuick(text) : null), [text])
+  const past = !!parsed && isPastDay(parsed.start)
 
   const submit = async () => {
     if (!parsed || busy) return
+    if (past) return notify(PAST_DAY_MSG, true)
     setBusy(true)
     try {
       if (parsed.remind >= 0) askNotificationPermission()
@@ -74,9 +76,7 @@ export function QuickAdd({ onCreated, onDetail, autoFocus, placeholder }: { onCr
           aria-label="快速添加日程"
           className="ui-input pl-8 pr-9"
         />
-        <span className="pointer-events-none absolute right-2.5 text-muted-soft">
-          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CornerDownLeft className="h-3.5 w-3.5" />}
-        </span>
+        <span className="pointer-events-none absolute right-2.5 text-muted-soft">{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CornerDownLeft className="h-3.5 w-3.5" />}</span>
         {onDetail && (
           <button
             type="button"
@@ -97,7 +97,8 @@ export function QuickAdd({ onCreated, onDetail, autoFocus, placeholder }: { onCr
         {parsed ? (
           <>
             <span className="font-medium text-ink">{parsed.title}</span>
-            <span>{whenLabel(parsed.start, parsed.end, parsed.allDay)}</span>
+            <span className={past ? 'text-tone-error' : ''}>{whenLabel(parsed.start, parsed.end, parsed.allDay)}</span>
+            {past && <span className="text-tone-error">· 不能添加过去的日期</span>}
             {parsed.repeat !== 'none' && (
               <span className="inline-flex items-center gap-1">
                 <Repeat2 className="h-3 w-3" />

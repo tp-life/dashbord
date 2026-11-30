@@ -350,6 +350,14 @@ func decodeEvent(w http.ResponseWriter, r *http.Request) (store.ScheduleEvent, e
 	return e, nil
 }
 
+// errPastDay rejects events that start on a day before today (day precision: earlier today is fine).
+var errPastDay = errors.New("不能添加过去日期的日程，开始日期最早为今天")
+
+// pastDay reports whether t falls on a day before today.
+func (m *Module) pastDay(t time.Time) bool {
+	return t.In(m.Loc).Before(m.startOfDay(m.now()))
+}
+
 func (m *Module) changed(summary string) {
 	m.Events.Publish(events.Event{Type: events.TypeScheduleChanged, Source: m.ID(), Summary: summary})
 }
@@ -358,6 +366,10 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 	in, err := decodeEvent(w, r)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if !in.StartAt.IsZero() && m.pastDay(in.StartAt) {
+		httpx.WriteErr(w, http.StatusBadRequest, errPastDay)
 		return
 	}
 	e, err := m.st.CreateScheduleEvent(in)
@@ -374,6 +386,18 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
+	}
+	// Past events stay editable, but cannot be moved to (another) past day.
+	if !in.StartAt.IsZero() && m.pastDay(in.StartAt) {
+		old, err := m.st.GetScheduleEvent(chi.URLParam(r, "id"))
+		if err != nil {
+			httpx.WriteErr(w, http.StatusNotFound, err)
+			return
+		}
+		if !m.startOfDay(old.StartAt).Equal(m.startOfDay(in.StartAt)) {
+			httpx.WriteErr(w, http.StatusBadRequest, errPastDay)
+			return
+		}
 	}
 	e, err := m.st.UpdateScheduleEvent(chi.URLParam(r, "id"), in)
 	if err != nil {
