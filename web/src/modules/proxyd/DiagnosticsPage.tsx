@@ -74,7 +74,7 @@ export function DiagnosticsPage({ active }: { active: boolean }) {
             </select>
           </Field>
           <div className="flex gap-2">
-            <button type="button" onClick={run} disabled={busy} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-sky-600 px-4 font-medium text-white hover:bg-sky-500 disabled:opacity-60">
+            <button type="button" onClick={run} disabled={busy} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 font-medium text-white hover:bg-indigo-500 disabled:opacity-60">
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Stethoscope className="h-4 w-4" />} {busy ? '正在逐项检查…' : '开始诊断'}
             </button>
             {busy && (
@@ -105,9 +105,9 @@ export function DiagnosticsPage({ active }: { active: boolean }) {
               <div className="min-w-0 flex-1">
                 <div className="flex justify-between gap-2">
                   <span className="font-medium text-slate-200">{LABELS[s.id] || s.id}</span>
-                  <span className="font-mono text-[10px] text-slate-500">{s.duration_ms} ms</span>
+                  <span className="font-mono text-[11px] text-slate-500">{s.duration_ms} ms</span>
                 </div>
-                <div className="break-words text-[11px] text-slate-400">{s.detail}</div>
+                <div className="break-words text-[12px] text-slate-400">{s.detail}</div>
               </div>
             </div>
           ))}

@@ -167,7 +167,7 @@ export function OverviewPage({
             <button
               disabled={recovering}
               onClick={() => recoverAll()}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-500 px-3.5 text-xs font-semibold text-slate-950 shadow hover:bg-amber-400 disabled:opacity-50"
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-500 px-3.5 text-xs font-semibold text-black shadow hover:bg-amber-400 disabled:opacity-50"
             >
               {recovering ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5" />}
               一键恢复异常服务 ({data?.stopped_deps})
@@ -208,7 +208,7 @@ export function OverviewPage({
           <button
             disabled={recovering}
             onClick={() => recoverAll()}
-            className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-lg bg-amber-500 px-3 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+            className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-lg bg-amber-500 px-3 text-xs font-semibold text-black hover:bg-amber-400"
           >
             立即恢复全部
           </button>
@@ -271,10 +271,10 @@ export function OverviewPage({
                           }`}
                         />
                         <h3 className="truncate font-semibold text-slate-100">{h.name}</h3>
-                        <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-400">{h.group_name}</span>
-                        <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[11px] text-indigo-300">{h.arch || 'amd64'}</span>
+                        <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[12px] text-slate-400">{h.group_name}</span>
+                        <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[12px] text-indigo-300">{h.arch || 'amd64'}</span>
                         {h.jump_host_id && (
-                          <span className="shrink-0 rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-medium text-violet-300">
+                          <span className="shrink-0 rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] font-medium text-violet-300">
                             经跳板: {h.jump_host_name || '已配置'}
                           </span>
                         )}
@@ -282,13 +282,13 @@ export function OverviewPage({
                           <button
                             onClick={() => ackReboot(h.id)}
                             title="点击确认已处理重启提醒"
-                            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-amber-500/20 px-2 py-0.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/30"
+                            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-amber-500/20 px-2 py-0.5 text-[12px] font-medium text-amber-300 hover:bg-amber-500/30"
                           >
                             <AlertTriangle className="h-3 w-3" /> 近期重启过 (消警)
                           </button>
                         )}
                       </div>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-slate-400">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[12px] text-slate-400">
                         <span>{h.username}@{h.host}:{h.port}</span>
                         {h.os_info && <span className="text-slate-500">· {h.os_info}</span>}
                         {h.uptime_text && <span className="text-slate-500">· {h.uptime_text}</span>}
@@ -299,7 +299,7 @@ export function OverviewPage({
                       {stoppedOnHost > 0 && (
                         <button
                           onClick={() => recoverAll(h.id)}
-                          className="inline-flex h-8 items-center whitespace-nowrap rounded-lg bg-amber-500/20 px-2.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/30"
+                          className="inline-flex h-8 items-center whitespace-nowrap rounded-lg bg-amber-500/20 px-2.5 text-[12px] font-medium text-amber-300 hover:bg-amber-500/30"
                         >
                           拉起({stoppedOnHost})
                         </button>
@@ -322,7 +322,7 @@ export function OverviewPage({
                   </div>
 
                   {/* Resource bars + tool badges */}
-                  <div className="mt-3.5 grid grid-cols-3 gap-3 text-[11px]">
+                  <div className="mt-3.5 grid grid-cols-3 gap-3 text-[12px]">
                     <MetricBar label="CPU" value={h.cpu_usage} probed={isOnline} />
                     <MetricBar label="内存" value={h.mem_usage} probed={isOnline} />
                     <MetricBar label="磁盘 /" value={h.disk_usage} probed={isOnline} />
@@ -331,7 +331,7 @@ export function OverviewPage({
                     {(['caddy', 'node', 'python', 'uv', 'docker', 'rsync'] as const).map((k) => (
                       <span
                         key={k}
-                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] leading-4 ${
+                        className={`rounded px-1.5 py-0.5 font-mono text-[11px] leading-4 ${
                           h.installed_tools?.[k]
                             ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-inset ring-emerald-500/20'
                             : 'bg-slate-800/60 text-slate-600'
@@ -355,12 +355,12 @@ export function OverviewPage({
                             <StatusBadge status={d.runtime_status} />
                             <span className="truncate font-medium text-slate-200">{d.project_name}</span>
                             {d.instance_name && (
-                              <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                              <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">
                                 {d.instance_name}
                               </span>
                             )}
                             <span
-                              className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                              className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] ${
                                 d.process_mode === 'docker'
                                   ? 'bg-sky-500/15 text-sky-300'
                                   : 'bg-slate-800 text-slate-400'
@@ -369,7 +369,7 @@ export function OverviewPage({
                               {d.process_mode}
                             </span>
                             {d.current_release && (
-                              <span className="shrink-0 font-mono text-[10px] text-slate-500">{d.current_release}</span>
+                              <span className="shrink-0 font-mono text-[11px] text-slate-500">{d.current_release}</span>
                             )}
                             {(() => {
                               const liveUrl = getCaddyLiveUrl(d)
@@ -378,7 +378,7 @@ export function OverviewPage({
                                   href={liveUrl}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300 hover:bg-cyan-500/25"
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[11px] text-cyan-300 hover:bg-cyan-500/25"
                                   title={`新标签页打开 ${liveUrl}`}
                                 >
                                   {d.caddy_config?.listen_addr}
@@ -388,7 +388,7 @@ export function OverviewPage({
                             })()}
                           </div>
                           {d.last_status_msg && (
-                            <div className="mt-0.5 truncate text-[11px] text-slate-500" title={d.last_status_msg}>
+                            <div className="mt-0.5 truncate text-[12px] text-slate-500" title={d.last_status_msg}>
                               {d.last_status_msg}
                             </div>
                           )}
@@ -398,7 +398,7 @@ export function OverviewPage({
                             <button
                               disabled={busyDepId === d.id}
                               onClick={() => controlDep(d, 'start')}
-                              className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25"
+                              className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 text-[12px] font-medium text-emerald-300 hover:bg-emerald-500/25"
                             >
                               <Play className="h-3 w-3" /> 拉起
                             </button>
@@ -407,7 +407,7 @@ export function OverviewPage({
                             <button
                               disabled={busyDepId === d.id}
                               onClick={() => controlDep(d, 'restart')}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-slate-800 text-slate-300 hover:text-white"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-slate-800 text-slate-300 hover:text-slate-100"
                               title="重启服务"
                             >
                               <RotateCw className={`h-3 w-3 ${busyDepId === d.id ? 'animate-spin' : ''}`} />
@@ -416,7 +416,7 @@ export function OverviewPage({
                           {d.process_mode !== 'legacy' && (
                             <button
                               onClick={() => onOpenDeploy(d, true)}
-                              className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md bg-indigo-600 px-2.5 text-[11px] font-medium text-white hover:bg-indigo-500"
+                              className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md bg-indigo-600 px-2.5 text-[12px] font-medium text-white hover:bg-indigo-500"
                               title="不经二次确认，直接构建并增量发版"
                             >
                               <Zap className="h-3 w-3" /> 一键发版
@@ -424,7 +424,7 @@ export function OverviewPage({
                           )}
                           <button
                             onClick={() => onOpenDeploy(d, false)}
-                            className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2 text-[11px] font-medium text-indigo-300 hover:bg-indigo-500/25"
+                            className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2 text-[12px] font-medium text-indigo-300 hover:bg-indigo-500/25"
                             title="打开部署控制台（选历史产物 / 同步配置 / 秒级回滚）"
                           >
                             <Rocket className="h-3 w-3" /> 控制台
@@ -442,7 +442,7 @@ export function OverviewPage({
                           </button>
                           <button
                             onClick={() => onOpenLogs(d)}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-slate-800 text-slate-300 hover:text-white"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-slate-800 text-slate-300 hover:text-slate-100"
                             title="实时日志"
                           >
                             <ScrollText className="h-3 w-3" />
@@ -468,8 +468,8 @@ function StatCard({ label, value, sub, accent }: { label: string; value: string;
         <span className="truncate font-medium">{label}</span>
         <Activity className="h-3.5 w-3.5 shrink-0 text-slate-600" />
       </div>
-      <div className={`mt-2.5 text-2xl font-bold leading-none tabular-nums ${accent}`}>{value}</div>
-      <div className="mt-2 truncate text-[11px] text-slate-500">{sub}</div>
+      <div className={`mt-2.5 text-2xl font-semibold leading-none tabular-nums ${accent}`}>{value}</div>
+      <div className="mt-2 truncate text-[12px] text-slate-500">{sub}</div>
     </div>
   )
 }
@@ -493,20 +493,20 @@ function MetricBar({ label, value, probed }: { label: string; value: number; pro
 export function StatusBadge({ status }: { status: string }) {
   if (status === 'running') {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
         <CheckCircle2 className="h-2.5 w-2.5" /> 运行中
       </span>
     )
   }
   if (status === 'stopped' || status === 'failed') {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-medium text-rose-300">
+      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-300">
         <AlertTriangle className="h-2.5 w-2.5" /> {status === 'failed' ? '异常' : '已停止'}
       </span>
     )
   }
   return (
-    <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-slate-800 px-2 py-0.5 text-[10px] text-slate-400">
+    <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-400">
       未检测
     </span>
   )

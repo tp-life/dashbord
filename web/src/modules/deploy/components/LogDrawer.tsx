@@ -70,7 +70,7 @@ export function LogDrawer({ deployment, onClose }: Props) {
     : lines
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
+    <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/60 backdrop-blur-xs">
       <div className="flex h-full w-full max-w-4xl flex-col border-l border-slate-800 bg-slate-950 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-5 py-3.5">
           <div className="flex items-center gap-3">
@@ -87,7 +87,7 @@ export function LogDrawer({ deployment, onClose }: Props) {
           </div>
           <div className="flex items-center gap-2">
             <span
-              className={`rounded-full px-2 py-0.5 text-[11px] ${
+              className={`rounded-full px-2 py-0.5 text-[12px] ${
                 status === 'streaming'
                   ? 'bg-emerald-500/15 text-emerald-300'
                   : status === 'connecting'
@@ -97,7 +97,7 @@ export function LogDrawer({ deployment, onClose }: Props) {
             >
               {status === 'streaming' ? '实时流式追踪中' : status === 'connecting' ? '连接中...' : '已断开'}
             </span>
-            <button onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white">
+            <button onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -136,7 +136,7 @@ export function LogDrawer({ deployment, onClose }: Props) {
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto bg-[#070a12] p-4 font-mono text-xs leading-relaxed text-slate-200">
+        <div className="flex-1 overflow-y-auto ui-code p-4 font-mono text-xs leading-relaxed text-slate-200">
           {visible.length === 0 ? (
             <div className="py-12 text-center text-slate-500">等待日志输出...</div>
           ) : (

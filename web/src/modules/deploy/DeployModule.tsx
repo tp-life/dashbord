@@ -272,7 +272,7 @@ export function DeployModule({ active }: { active: boolean }) {
           <button
             onClick={() => setQuickDeployOpen(true)}
             title="一键快速部署新服务"
-            className="flex h-9 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-2.5 text-xs font-semibold text-white shadow-md shadow-indigo-600/20 transition hover:from-indigo-500 hover:to-violet-500"
+            className="flex h-9 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-indigo-600 px-2.5 text-xs font-semibold text-white shadow-md transition hover:bg-indigo-500"
           >
             <Zap className="h-3.5 w-3.5 shrink-0" />
             {!shell.sidebarCollapsed && <span>一键快速部署新服务</span>}
@@ -288,12 +288,12 @@ export function DeployModule({ active }: { active: boolean }) {
                     const first = deployTasks.find((t) => t.status === 'running')
                     if (first) reopenRunningDeployTask(first)
                   }}
-                  className="flex w-full items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-left text-[11px] text-emerald-200 transition hover:bg-emerald-500/25"
+                  className="flex w-full items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-left text-[12px] text-emerald-200 transition hover:bg-emerald-500/25"
                 >
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-400" />
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold">后台发布运行中 ({runningDeployCount})</div>
-                    <div className="truncate text-[10px] text-emerald-300/80">
+                    <div className="truncate text-[11px] text-emerald-300/80">
                       {deployTasks
                         .filter((t) => t.status === 'running')
                         .map((t) => t.title)
@@ -305,12 +305,12 @@ export function DeployModule({ active }: { active: boolean }) {
               {runningInitCount > 0 && (
                 <button
                   onClick={() => setTab('init')}
-                  className="flex w-full items-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-500/15 px-3 py-2 text-left text-[11px] text-indigo-200 transition hover:bg-indigo-500/25"
+                  className="flex w-full items-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-500/15 px-3 py-2 text-left text-[12px] text-indigo-200 transition hover:bg-indigo-500/25"
                 >
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-400" />
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold">后台初始化运行中 ({runningInitCount})</div>
-                    <div className="truncate text-[10px] text-indigo-300/80">
+                    <div className="truncate text-[11px] text-indigo-300/80">
                       {initTasks
                         .filter((t) => t.status === 'running')
                         .map((t) => t.host_name)
@@ -327,7 +327,7 @@ export function DeployModule({ active }: { active: boolean }) {
             label="无 Agent · 直连 / 跳板隧道"
             extra={
               shell.authStatus?.auto_inspect_minutes ? (
-                <span className="shrink-0 rounded bg-cyan-500/15 px-1 font-mono text-[9px] text-cyan-300">
+                <span className="shrink-0 rounded bg-cyan-500/15 px-1 font-mono text-[10px] text-cyan-300">
                   {shell.authStatus.auto_inspect_minutes}m巡检
                 </span>
               ) : null

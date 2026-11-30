@@ -1,8 +1,118 @@
 @import "tailwindcss";
 @import "@xterm/xterm/css/xterm.css";
 
+/*
+ * Design tokens — see DESIGN.md (Cal.com-style light, flat, monochrome).
+ *
+ * The codebase was originally written against a dark slate theme, so instead of
+ * touching every className we remap Tailwind's palettes here:
+ *   - `slate` is inverted: 950 = canvas (white) … 100 = ink (#111).
+ *   - `indigo` (old brand colour) becomes the monochrome primary: solid 600 = #111,
+ *     light text shades map to ink.
+ *   - Semantic accents keep their 500/600 hues (tints, dots, solid chips) but their
+ *     100–400 "text on dark" shades are shifted to 600–800 for contrast on white.
+ */
+@theme {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Roboto, sans-serif;
+  --font-display: "Cal Sans", "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Slightly larger UI type than Tailwind defaults: dense ops screens are read for hours. */
+  --text-xs: 0.8125rem; /* 13px — caption */
+  --text-xs--line-height: 1.4;
+  --text-sm: 0.875rem; /* 14px — body-sm / button / nav-link */
+  --text-sm--line-height: 1.5;
+  --text-base: 1rem;
+  --text-lg: 1.125rem; /* 18px — title-md */
+  --text-lg--line-height: 1.4;
+  --text-xl: 1.375rem; /* 22px — title-lg */
+  --text-xl--line-height: 1.3;
+  --text-2xl: 1.75rem; /* 28px — display-sm */
+  --text-2xl--line-height: 1.2;
+
+  --radius-sm: 0.375rem; /* 6px */
+  --radius-md: 0.5rem; /* 8px  — buttons, inputs */
+  --radius-lg: 0.5rem; /* 8px  — buttons/inputs in legacy markup used rounded-lg */
+  --radius-xl: 0.75rem; /* 12px — content cards */
+  --radius-2xl: 1rem; /* 16px — large containers */
+
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.05);
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+  --shadow-md: 0 4px 12px rgb(0 0 0 / 0.08);
+  --shadow-lg: 0 4px 12px rgb(0 0 0 / 0.08), 0 1px 2px rgb(0 0 0 / 0.04);
+  --shadow-xl: 0 12px 32px rgb(0 0 0 / 0.1), 0 1px 3px rgb(0 0 0 / 0.05);
+  --shadow-2xl: 0 20px 48px rgb(0 0 0 / 0.12), 0 2px 6px rgb(0 0 0 / 0.05);
+
+  /* Neutral ramp, inverted (light UI). */
+  --color-slate-50: #0a0a0a;
+  --color-slate-100: #111111; /* ink */
+  --color-slate-200: #1f2937;
+  --color-slate-300: #374151; /* body */
+  --color-slate-400: #4b5563;
+  --color-slate-500: #6b7280; /* muted */
+  --color-slate-600: #9ca3af; /* muted-soft */
+  --color-slate-700: #e5e7eb; /* hairline */
+  --color-slate-800: #f0f1f3; /* hover / chip fill / soft divider */
+  --color-slate-900: #f8f9fa; /* surface-soft */
+  --color-slate-950: #ffffff; /* canvas */
+
+  /* Primary (monochrome). */
+  --color-indigo-50: #111111;
+  --color-indigo-100: #111111;
+  --color-indigo-200: #111111;
+  --color-indigo-300: #111111;
+  --color-indigo-400: #374151;
+  --color-indigo-500: #242424; /* primary-active / tints */
+  --color-indigo-600: #111111; /* primary */
+  --color-indigo-700: #000000;
+  --color-indigo-800: #e5e7eb;
+  --color-indigo-900: #f3f4f6;
+  --color-indigo-950: #f8f9fa;
+
+  --color-emerald-100: #064e3b;
+  --color-emerald-200: #065f46;
+  --color-emerald-300: #047857;
+  --color-emerald-400: #059669;
+  --color-emerald-950: #ecfdf5;
+
+  --color-amber-100: #78350f;
+  --color-amber-200: #92400e;
+  --color-amber-300: #b45309;
+  --color-amber-400: #d97706;
+  --color-amber-950: #fffbeb;
+
+  --color-rose-100: #881337;
+  --color-rose-200: #9f1239;
+  --color-rose-300: #be123c;
+  --color-rose-400: #e11d48;
+  --color-rose-950: #fff1f2;
+
+  --color-sky-100: #0c4a6e;
+  --color-sky-200: #075985;
+  --color-sky-300: #0369a1;
+  --color-sky-400: #0284c7;
+
+  --color-cyan-100: #164e63;
+  --color-cyan-200: #155e75;
+  --color-cyan-300: #0e7490;
+  --color-cyan-400: #0891b2;
+
+  --color-teal-100: #134e4a;
+  --color-teal-200: #115e59;
+  --color-teal-300: #0f766e;
+  --color-teal-400: #0d9488;
+
+  --color-violet-100: #4c1d95;
+  --color-violet-200: #5b21b6;
+  --color-violet-300: #6d28d9;
+  --color-violet-400: #7c3aed;
+
+  --color-pink-300: #be185d;
+  --color-orange-400: #ea580c;
+}
+
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 }
 
 @layer base {
@@ -14,15 +124,33 @@
   }
 
   body {
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-family: var(--font-sans);
+    font-size: 14px;
+    color: #111111;
+    background: #ffffff;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: "cv11", "ss01";
+  }
+
+  h1,
+  h2 {
+    font-family: var(--font-display);
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: #111111;
+  }
+
+  h3,
+  h4 {
+    font-weight: 600;
+    color: #111111;
   }
 
   code,
   pre,
   .font-mono {
-    font-family: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-family: var(--font-mono);
   }
 
   button {
@@ -32,48 +160,87 @@
   button:disabled {
     cursor: not-allowed;
   }
+
+  /* Keyboard users always see where they are; mouse clicks stay clean. */
+  :focus-visible {
+    outline: 2px solid #111111;
+    outline-offset: 2px;
+  }
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: none;
+  }
+
+  ::selection {
+    background: rgb(17 17 17 / 0.12);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
 }
 
 @layer components {
-  /* Unified 36px dark form controls so input / select / button align pixel-perfectly on the same row */
+  /* 36px form controls so input / select / button align on the same row. */
   .ui-input,
   .ui-select {
     height: 2.25rem; /* 36px */
     width: 100%;
     border-radius: 0.5rem;
-    border: 1px solid rgb(51 65 85 / 0.85);
-    background-color: rgb(2 6 23 / 0.9);
+    border: 1px solid #e5e7eb;
+    background-color: #ffffff;
     padding-left: 0.75rem;
     padding-right: 0.75rem;
-    font-size: 0.75rem;
+    font-size: 0.875rem;
     line-height: 1.25rem;
-    color: rgb(241 245 249);
-    transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+    color: #111111;
+    transition: border-color 150ms ease, box-shadow 150ms ease;
   }
 
-  .ui-input::placeholder {
-    color: rgb(100 116 139);
+  .ui-input:hover,
+  .ui-select:hover,
+  .ui-textarea:hover {
+    border-color: #d1d5db;
+  }
+
+  .ui-input::placeholder,
+  .ui-textarea::placeholder {
+    color: #9ca3af;
   }
 
   .ui-input:focus,
-  .ui-select:focus {
+  .ui-select:focus,
+  .ui-textarea:focus {
     outline: none;
-    border-color: rgb(99 102 241);
-    box-shadow: 0 0 0 2px rgb(99 102 241 / 0.2);
+    border-color: #111111;
+    box-shadow: 0 0 0 3px rgb(17 17 17 / 0.08);
+  }
+
+  .ui-input:disabled,
+  .ui-select:disabled,
+  .ui-textarea:disabled {
+    background-color: #f8f9fa;
+    color: #6b7280;
   }
 
   .ui-select {
     appearance: none;
     padding-right: 2rem;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 0.625rem center;
     background-size: 0.875rem;
   }
 
   .ui-select option {
-    background-color: rgb(15 23 42);
-    color: rgb(241 245 249);
+    background-color: #ffffff;
+    color: #111111;
   }
 
   .ui-input-sm,
@@ -81,6 +248,7 @@
     height: 2rem; /* 32px */
     padding-left: 0.625rem;
     padding-right: 0.625rem;
+    font-size: 0.8125rem;
   }
 
   .ui-select-sm {
@@ -91,55 +259,55 @@
   .ui-textarea {
     width: 100%;
     border-radius: 0.5rem;
-    border: 1px solid rgb(51 65 85 / 0.85);
-    background-color: rgb(2 6 23 / 0.9);
+    border: 1px solid #e5e7eb;
+    background-color: #ffffff;
     padding: 0.5rem 0.75rem;
-    font-size: 0.75rem;
+    font-size: 0.875rem;
     line-height: 1.5;
-    color: rgb(241 245 249);
+    color: #111111;
     transition: border-color 150ms ease, box-shadow 150ms ease;
   }
 
-  .ui-textarea::placeholder {
-    color: rgb(100 116 139);
-  }
-
-  .ui-textarea:focus {
-    outline: none;
-    border-color: rgb(99 102 241);
-    box-shadow: 0 0 0 2px rgb(99 102 241 / 0.2);
-  }
-
+  /* Flat content card: white surface, hairline border, no shadow. */
   .ui-card {
     border-radius: 0.75rem;
-    border: 1px solid rgb(30 41 59 / 0.95);
-    background-color: rgb(15 23 42 / 0.78);
-    box-shadow: 0 1px 2px rgb(0 0 0 / 0.25), inset 0 1px 0 rgb(255 255 255 / 0.03);
+    border: 1px solid #e5e7eb;
+    background-color: #ffffff;
   }
 
   .ui-label {
     display: block;
     margin-bottom: 0.375rem;
-    font-size: 11px;
+    font-size: 0.8125rem;
     font-weight: 500;
-    line-height: 1rem;
-    color: rgb(148 163 184);
+    line-height: 1.4;
+    color: #374151;
+  }
+
+  /* Log / code output panes. */
+  .ui-code {
+    background-color: #f8f9fa;
+    color: #1f2937;
   }
 }
 
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.25);
+  background: rgb(17 17 17 / 0.14);
   border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.45);
+  background: rgb(17 17 17 / 0.28);
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 ::-webkit-scrollbar-corner {
   background: transparent;

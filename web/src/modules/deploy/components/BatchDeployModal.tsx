@@ -170,7 +170,7 @@ export function BatchDeployModal({
   const visibleLogs = filterDepId === 'all' ? logs : logs.filter((l) => !l.deployment_id || l.deployment_id === filterDepId)
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
       <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -199,7 +199,7 @@ export function BatchDeployModal({
                 </button>
               </>
             )}
-            <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+            <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -210,7 +210,7 @@ export function BatchDeployModal({
           <div>
             <div className="mb-1.5 flex items-center justify-between">
               <span className="font-medium text-slate-300">选择发布实例（同一架构仅构建一次并复用产物 · 支持后台脱离运行）</span>
-              <div className="flex gap-2 text-[11px]">
+              <div className="flex gap-2 text-[12px]">
                 <button
                   type="button"
                   disabled={running}
@@ -266,11 +266,11 @@ export function BatchDeployModal({
                     )}
                     <span className="font-medium">{d.host_name}</span>
                     {d.instance_name && (
-                      <span className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                      <span className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">
                         {d.instance_name}
                       </span>
                     )}
-                    <span className="font-mono text-[10px] opacity-70">{d.process_mode}</span>
+                    <span className="font-mono text-[11px] opacity-70">{d.process_mode}</span>
                   </button>
                 )
               })}
@@ -334,7 +334,7 @@ export function BatchDeployModal({
             )}
             <div className="flex items-center justify-end gap-2 sm:col-span-3">
               {strategy === 'rolling' && (
-                <label className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[11px] text-slate-300">
+                <label className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[12px] text-slate-300">
                   <input
                     type="checkbox"
                     disabled={running}
@@ -359,13 +359,13 @@ export function BatchDeployModal({
         </div>
 
         {/* Live Log Console */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#070a12]">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden ui-code">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-2 text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setFilterDepId('all')}
-                className={`rounded px-2 py-0.5 text-[11px] ${
+                className={`rounded px-2 py-0.5 text-[12px] ${
                   filterDepId === 'all' ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -378,7 +378,7 @@ export function BatchDeployModal({
                     key={d.id}
                     type="button"
                     onClick={() => setFilterDepId(d.id)}
-                    className={`rounded px-2 py-0.5 text-[11px] ${
+                    className={`rounded px-2 py-0.5 text-[12px] ${
                       filterDepId === d.id ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-400 hover:text-slate-200'
                     }`}
                   >
@@ -399,10 +399,10 @@ export function BatchDeployModal({
                 <div key={idx} className="mb-1 flex gap-2 whitespace-pre-wrap break-all">
                   <span className="shrink-0 text-slate-600">{l.timestamp}</span>
                   {l.instance && (
-                    <span className="shrink-0 rounded bg-slate-800 px-1.5 text-[10px] text-amber-300">{l.instance}</span>
+                    <span className="shrink-0 rounded bg-slate-800 px-1.5 text-[11px] text-amber-300">{l.instance}</span>
                   )}
                   <span
-                    className={`shrink-0 rounded px-1.5 text-[10px] uppercase ${
+                    className={`shrink-0 rounded px-1.5 text-[11px] uppercase ${
                       l.stage === 'error'
                         ? 'bg-rose-500/20 text-rose-300'
                         : l.stage === 'done'

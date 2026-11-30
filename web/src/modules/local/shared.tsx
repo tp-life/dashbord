@@ -14,7 +14,7 @@ export function KindTag({ kind, scope }: { kind: LocalKind; scope?: string }) {
   const meta = KIND_META[kind] || { label: kind, icon: Box, color: 'text-slate-300 bg-slate-800' }
   const Icon = meta.icon
   return (
-    <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium ${meta.color}`}>
+    <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-medium ${meta.color}`}>
       <Icon className="h-3 w-3" />
       {meta.label}
       {scope === 'user' && <span className="opacity-70">· user</span>}
@@ -41,7 +41,7 @@ export function StateBadge({ state }: { state?: LocalState | string }) {
   const m = STATE_META[state || 'unknown'] || STATE_META.unknown
   const Icon = state === 'running' ? CheckCircle2 : state === 'starting' || state === 'stopping' ? Loader2 : state === 'failed' || state === 'not-found' ? AlertTriangle : null
   return (
-    <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium ${m.cls}`}>
+    <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${m.cls}`}>
       {Icon && <Icon className={`h-2.5 w-2.5 ${state === 'starting' || state === 'stopping' ? 'animate-spin' : ''}`} />}
       {m.label}
     </span>
@@ -92,7 +92,7 @@ export function Sparkline({
   fill?: string
 }) {
   if (values.length < 2) {
-    return <div className={`${className} flex items-center text-[10px] text-slate-600`}>采样中…</div>
+    return <div className={`${className} flex items-center text-[11px] text-slate-600`}>采样中…</div>
   }
   const w = 100
   const h = 30
@@ -119,7 +119,7 @@ export function Meter({ pct, label, sub }: { pct: number; label: string; sub?: s
       <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-slate-800">
         <div className={`h-full rounded-full ${color} transition-all`} style={{ width: `${p}%` }} />
       </div>
-      {sub && <div className="mt-2 truncate font-mono text-[10px] text-slate-500">{sub}</div>}
+      {sub && <div className="mt-2 truncate font-mono text-[11px] text-slate-500">{sub}</div>}
     </div>
   )
 }
@@ -127,6 +127,6 @@ export function Meter({ pct, label, sub }: { pct: number; label: string; sub?: s
 export const btnSecondary =
   'inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800 px-3 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:opacity-50'
 export const btnPrimary =
-  'inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-teal-600 px-3 text-xs font-semibold text-white shadow hover:bg-teal-500 disabled:opacity-50'
+  'inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white shadow hover:bg-indigo-500 disabled:opacity-50'
 export const btnIcon =
   'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-40'

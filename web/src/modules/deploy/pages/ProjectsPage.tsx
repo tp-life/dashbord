@@ -409,17 +409,17 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                   <div className="flex min-w-0 flex-1 items-center gap-3">
                     <button
                       onClick={() => toggleExpand(p.id)}
-                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
+                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100"
                     >
                       {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                     </button>
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate font-semibold text-slate-100">{p.name}</span>
-                        <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-400">{p.slug}</span>
+                        <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[12px] text-slate-400">{p.slug}</span>
                         <ServiceTypeBadge type={p.service_type} />
                       </div>
-                      <div className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-[11px] text-slate-400">
+                      <div className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-[12px] text-slate-400">
                         {p.local_dir && <span className="break-all">本机目录: {p.local_dir}</span>}
                         <span className="break-all">默认远端: {p.default_remote_dir}</span>
                         <span className="shrink-0">映射规则: {p.artifact_mappings?.length || 0} 条</span>
@@ -440,7 +440,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                     >
                       <KeyRound className="h-3.5 w-3.5" /> 环境变量
                       {(p.default_env_vars?.length || 0) > 0 && (
-                        <span className="rounded bg-amber-500/20 px-1 font-mono text-[10px]">{p.default_env_vars.length}</span>
+                        <span className="rounded bg-amber-500/20 px-1 font-mono text-[11px]">{p.default_env_vars.length}</span>
                       )}
                     </button>
                     <button
@@ -452,7 +452,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                     <button
                       onClick={() => openEdit(p)}
                       title="编辑模板"
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700/80 bg-slate-800/70 text-slate-400 hover:bg-slate-700 hover:text-white"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700/80 bg-slate-800/70 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
                     >
                       <Edit2 className="h-3.5 w-3.5" />
                     </button>
@@ -516,8 +516,8 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                     </div>
 
                     {buildLogProjId === p.id && buildLogs.length > 0 && (
-                      <div className={`overflow-hidden rounded-lg border ${buildLogFailed ? 'border-rose-500/50' : 'border-slate-800'} bg-[#070a12]`}>
-                        <div className="flex items-center justify-between border-b border-slate-800 px-3 py-1.5 text-[11px]">
+                      <div className={`overflow-hidden rounded-lg border ${buildLogFailed ? 'border-rose-500/50' : 'border-slate-800'} ui-code`}>
+                        <div className="flex items-center justify-between border-b border-slate-800 px-3 py-1.5 text-[12px]">
                           <span className={buildLogFailed ? 'font-medium text-rose-400' : 'text-slate-400'}>
                             {buildingProjId === p.id ? '正在执行...' : buildLogFailed ? '构建/打包失败（完整日志如下）' : '执行日志'}
                           </span>
@@ -531,7 +531,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                             </button>
                           )}
                         </div>
-                        <pre className="max-h-56 overflow-y-auto p-3 font-mono text-[11px] leading-relaxed text-slate-300 whitespace-pre-wrap">
+                        <pre className="max-h-56 overflow-y-auto p-3 font-mono text-[12px] leading-relaxed text-slate-300 whitespace-pre-wrap">
                           {buildLogs.join('\n')}
                         </pre>
                       </div>
@@ -548,20 +548,20 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                             <div>
                               <div className="flex items-center gap-2 font-mono">
                                 <span className="font-medium text-slate-200">{a.version}</span>
-                                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{a.arch}</span>
-                                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{a.source_type}</span>
+                                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-400">{a.arch}</span>
+                                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-400">{a.source_type}</span>
                                 {a.pinned && (
-                                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">★ 稳定交付版</span>
+                                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] text-amber-300">★ 稳定交付版</span>
                                 )}
                               </div>
-                              <div className="mt-0.5 text-[11px] text-slate-500">
+                              <div className="mt-0.5 text-[12px] text-slate-500">
                                 {a.notes || a.git_commit || '无备注'} · {formatBytes(a.size_bytes)} · {formatTime(a.created_at)}
                               </div>
                             </div>
                             <div className="flex items-center gap-1.5">
                               <button
                                 onClick={() => togglePin(a)}
-                                className={`rounded border px-2 py-1 text-[11px] ${
+                                className={`rounded border px-2 py-1 text-[12px] ${
                                   a.pinned
                                     ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
                                     : 'border-slate-700 bg-slate-800 text-slate-400 hover:text-amber-300'
@@ -588,11 +588,11 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
 
       {/* Create/Edit Service Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
           <form onSubmit={save} className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
             <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
               <span className="font-semibold text-slate-100">{editing ? '编辑服务模板' : '新建服务模板'}</span>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-white">
+              <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-100">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -695,7 +695,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                     <div className="flex items-center justify-between">
                       <div>
                         <div className="font-medium text-slate-200">要上传的文件提取与映射清单（支持跨文件夹绝对路径）</div>
-                        <div className="text-[11px] text-slate-500">源路径可写相对路径（如 dist/server）或本机任意其他文件夹的绝对路径</div>
+                        <div className="text-[12px] text-slate-500">源路径可写相对路径（如 dist/server）或本机任意其他文件夹的绝对路径</div>
                       </div>
                       <button
                         type="button"
@@ -705,7 +705,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                             artifact_mappings: [...mappings, { source: '', target: '.', executable: false }],
                           })
                         }
-                        className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 text-[11px] text-slate-200 hover:bg-slate-700"
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 text-[12px] text-slate-200 hover:bg-slate-700"
                       >
                         <Plus className="h-3 w-3" /> 添加路径映射
                       </button>
@@ -743,7 +743,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                           placeholder="远端相对路径（如 server 或 .）"
                           className="ui-input w-40 font-mono"
                         />
-                        <label className="flex items-center gap-1 text-[11px] text-slate-400">
+                        <label className="flex items-center gap-1 text-[12px] text-slate-400">
                           <input
                             type="checkbox"
                             checked={m.executable}
@@ -895,5 +895,5 @@ function ServiceTypeBadge({ type }: { type: string }) {
     legacy: { label: '存量纳管', cls: 'bg-amber-500/15 text-amber-300' },
   }
   const info = map[type] || { label: type, cls: 'bg-slate-800 text-slate-300' }
-  return <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${info.cls}`}>{info.label}</span>
+  return <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${info.cls}`}>{info.label}</span>
 }

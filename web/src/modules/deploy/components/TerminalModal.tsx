@@ -25,10 +25,27 @@ export function TerminalModal({ host, onClose }: Props) {
       fontSize: 13,
       fontFamily: '"SF Mono", "JetBrains Mono", Menlo, monospace',
       theme: {
-        background: '#090d16',
-        foreground: '#e2e8f0',
-        cursor: '#818cf8',
-        selectionBackground: '#4f46e544',
+        background: '#ffffff',
+        foreground: '#1f2937',
+        cursor: '#111111',
+        cursorAccent: '#ffffff',
+        selectionBackground: '#11111122',
+        black: '#111111',
+        red: '#dc2626',
+        green: '#059669',
+        yellow: '#b45309',
+        blue: '#2563eb',
+        magenta: '#7c3aed',
+        cyan: '#0e7490',
+        white: '#6b7280',
+        brightBlack: '#6b7280',
+        brightRed: '#ef4444',
+        brightGreen: '#10b981',
+        brightYellow: '#d97706',
+        brightBlue: '#3b82f6',
+        brightMagenta: '#8b5cf6',
+        brightCyan: '#0891b2',
+        brightWhite: '#374151',
       },
     })
     const fitAddon = new FitAddon()
@@ -104,8 +121,8 @@ export function TerminalModal({ host, onClose }: Props) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="flex h-[85vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-[#090d16] shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
+      <div className="flex h-[85vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-slate-950 shadow-2xl">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <Terminal className="h-4 w-4 shrink-0 text-emerald-400" />
@@ -115,7 +132,7 @@ export function TerminalModal({ host, onClose }: Props) {
               {host.jump_host_name ? ` (跳板: ${host.jump_host_name})` : ''}
             </span>
             <span
-              className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+              className={`shrink-0 rounded-full px-2 py-0.5 text-[12px] font-medium ${
                 status === 'connected'
                   ? 'bg-emerald-500/15 text-emerald-300'
                   : status === 'connecting'
@@ -150,21 +167,21 @@ export function TerminalModal({ host, onClose }: Props) {
             <button
               disabled={status !== 'connected'}
               onClick={() => sendInput('ss -tlnp\n')}
-              className="inline-flex h-7 items-center rounded-lg border border-slate-700 bg-slate-800 px-2 text-[11px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
+              className="inline-flex h-7 items-center rounded-lg border border-slate-700 bg-slate-800 px-2 text-[12px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
             >
               端口占用
             </button>
             <button
               disabled={status !== 'connected'}
               onClick={() => sendInput('docker ps -a 2>/dev/null || systemctl --failed\n')}
-              className="inline-flex h-7 items-center rounded-lg border border-slate-700 bg-slate-800 px-2 text-[11px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
+              className="inline-flex h-7 items-center rounded-lg border border-slate-700 bg-slate-800 px-2 text-[12px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
             >
               容器/异常服务
             </button>
             <button
               disabled={status !== 'connected'}
               onClick={() => sendInput('df -h && free -h\n')}
-              className="inline-flex h-7 items-center rounded-lg border border-slate-700 bg-slate-800 px-2 text-[11px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
+              className="inline-flex h-7 items-center rounded-lg border border-slate-700 bg-slate-800 px-2 text-[12px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
             >
               磁盘/内存
             </button>

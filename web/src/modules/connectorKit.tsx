@@ -113,7 +113,7 @@ export function ServiceLinkCard({ services }: { services: ConnectorServiceRef[] 
           <div key={ref.kind + ref.ref} className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-2">
             <div className="min-w-0">
               <div className="truncate font-medium text-slate-200">{ref.name}</div>
-              <div className="truncate font-mono text-[10px] text-slate-500">
+              <div className="truncate font-mono text-[11px] text-slate-500">
                 {ref.kind} · {ref.ref}
               </div>
             </div>
@@ -130,7 +130,7 @@ export function ServiceLinkCard({ services }: { services: ConnectorServiceRef[] 
                 ) : (
                   <IconBtn title="启动" busy={busy === svc.id + 'start'} onClick={() => control(svc, 'start')} icon={Play} />
                 )}
-                <button type="button" onClick={() => setModule('local')} className="rounded px-1.5 py-1 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-slate-200">
+                <button type="button" onClick={() => setModule('local')} className="rounded px-1.5 py-1 text-[11px] text-slate-400 hover:bg-slate-800 hover:text-slate-200">
                   详情
                 </button>
               </div>
@@ -139,7 +139,7 @@ export function ServiceLinkCard({ services }: { services: ConnectorServiceRef[] 
                 type="button"
                 disabled={busy === 'add' + ref.ref}
                 onClick={() => adopt(ref)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 px-2 py-1 text-[12px] text-slate-300 hover:bg-slate-800 disabled:opacity-50"
               >
                 {busy === 'add' + ref.ref ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
                 纳管到本机服务

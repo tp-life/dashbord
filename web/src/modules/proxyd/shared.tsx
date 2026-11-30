@@ -205,7 +205,7 @@ export function PageTitle({ title, sub, children }: { title: string; sub?: strin
   return (
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
-        <h1 className="text-lg font-bold text-white">{title}</h1>
+        <h1 className="text-lg font-semibold text-slate-100">{title}</h1>
         {sub && <div className="mt-0.5 text-xs text-slate-500">{sub}</div>}
       </div>
       {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
@@ -223,7 +223,7 @@ export function Card({ title, icon: Icon, sub, actions, children, className = ''
               {Icon && <Icon className="h-3.5 w-3.5 text-sky-400" />}
               {title}
             </div>
-            {sub && <div className="mt-0.5 text-[11px] text-slate-500">{sub}</div>}
+            {sub && <div className="mt-0.5 text-[12px] text-slate-500">{sub}</div>}
           </div>
           {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
         </div>
@@ -253,12 +253,12 @@ export function Btn({
   title?: string
 }) {
   const cls = primary
-    ? 'h-8 bg-sky-600 px-3 font-medium text-white hover:bg-sky-500'
+    ? 'h-8 bg-indigo-600 px-3 font-medium text-white hover:bg-indigo-500'
     : danger
       ? 'h-7 px-2 text-rose-300 hover:bg-rose-500/10'
       : 'h-7 px-2 text-slate-300 hover:bg-slate-800'
   return (
-    <button type="button" title={title} disabled={busy || disabled} onClick={onClick} className={`inline-flex shrink-0 items-center gap-1 rounded-md text-[11px] disabled:opacity-50 ${cls}`}>
+    <button type="button" title={title} disabled={busy || disabled} onClick={onClick} className={`inline-flex shrink-0 items-center gap-1 rounded-md text-[12px] disabled:opacity-50 ${cls}`}>
       {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : Icon ? <Icon className="h-3.5 w-3.5" /> : null}
       {children}
     </button>
@@ -288,7 +288,7 @@ export function Segmented({ value, options, busy, onChange }: { value: string; o
           type="button"
           disabled={busy}
           onClick={() => o.id !== value && onChange(o.id)}
-          className={`rounded-md px-3 py-1 text-[11px] font-medium transition disabled:opacity-60 ${o.id === value ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'}`}
+          className={`rounded-md px-3 py-1 text-[12px] font-medium transition disabled:opacity-60 ${o.id === value ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'}`}
         >
           {o.label}
         </button>
@@ -303,12 +303,12 @@ export function Toggle({ checked, busy, disabled, onChange }: { checked: boolean
       type="button"
       disabled={busy || disabled}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition disabled:opacity-50 ${checked ? 'bg-sky-600' : 'bg-slate-700'}`}
+      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition disabled:opacity-50 ${checked ? 'bg-indigo-600' : 'bg-[#d1d5db]'}`}
     >
       {busy ? (
         <Loader2 className="absolute left-1/2 h-3 w-3 -translate-x-1/2 animate-spin text-white" />
       ) : (
-        <span className={`inline-block h-4 w-4 rounded-full bg-white transition ${checked ? 'translate-x-4' : 'translate-x-0.5'}`} />
+        <span className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition ${checked ? 'translate-x-4' : 'translate-x-0.5'}`} />
       )}
     </button>
   )
@@ -321,7 +321,7 @@ export function Row({ icon: Icon, title, sub, children }: { icon?: any; title: s
         {Icon && <Icon className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />}
         <div className="min-w-0">
           <div className="text-xs font-medium text-slate-200">{title}</div>
-          {sub && <div className="text-[11px] text-slate-500">{sub}</div>}
+          {sub && <div className="text-[12px] text-slate-500">{sub}</div>}
         </div>
       </div>
       {children}
@@ -332,9 +332,9 @@ export function Row({ icon: Icon, title, sub, children }: { icon?: any; title: s
 export function Stat({ label, value, alert, sub }: { label: string; value: string; alert?: boolean; sub?: string }) {
   return (
     <div className="ui-card p-3.5">
-      <div className="text-[11px] text-slate-500">{label}</div>
+      <div className="text-[12px] text-slate-500">{label}</div>
       <div className={`mt-1 truncate text-sm font-semibold ${alert ? 'text-amber-300' : 'text-slate-100'}`}>{value}</div>
-      {sub && <div className="mt-0.5 truncate text-[10px] text-slate-500">{sub}</div>}
+      {sub && <div className="mt-0.5 truncate text-[11px] text-slate-500">{sub}</div>}
     </div>
   )
 }
@@ -343,7 +343,7 @@ export function KV({ k, v }: { k: string; v: string[] }) {
   return (
     <div className="flex gap-2">
       <span className="w-24 shrink-0 text-slate-500">{k}</span>
-      <span className="min-w-0 break-all font-mono text-[11px] text-slate-300">{v.length ? v.join('、') : '—'}</span>
+      <span className="min-w-0 break-all font-mono text-[12px] text-slate-300">{v.length ? v.join('、') : '—'}</span>
     </div>
   )
 }
@@ -369,11 +369,11 @@ export function Delay({ n }: { n: { alive: boolean; delay: number; testing?: boo
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
   useEscape(true, onClose)
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
       <div className={`flex max-h-[90vh] w-full flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl ${wide ? 'max-w-3xl' : 'max-w-lg'}`}>
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3">
           <span className="text-sm font-semibold text-slate-100">{title}</span>
-          <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+          <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -388,7 +388,7 @@ export function Field({ label, hint, children }: { label: string; hint?: React.R
     <div>
       <label className="ui-label">{label}</label>
       {children}
-      {hint && <div className="mt-1 text-[11px] text-slate-500">{hint}</div>}
+      {hint && <div className="mt-1 text-[12px] text-slate-500">{hint}</div>}
     </div>
   )
 }

@@ -41,7 +41,7 @@ export function LocalServiceDrawer({ service, initialTab, actions, onClose, cove
   const running = s.status.state === 'running' || s.status.state === 'starting'
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/60 backdrop-blur-xs" onClick={onClose}>
       <div onClick={(e) => e.stopPropagation()} className="flex h-full w-full max-w-4xl flex-col border-l border-slate-800 bg-slate-950 shadow-2xl">
         <div className="border-b border-slate-800 bg-slate-900 px-5 pt-3.5">
           <div className="flex items-start justify-between gap-3">
@@ -50,9 +50,9 @@ export function LocalServiceDrawer({ service, initialTab, actions, onClose, cove
                 <h2 className="truncate font-semibold text-slate-100">{s.name}</h2>
                 <KindTag kind={s.kind} scope={s.scope} />
                 <StateBadge state={s.status.state} />
-                {s.status.sub_state && <span className="text-[11px] text-slate-500">{s.status.sub_state}</span>}
+                {s.status.sub_state && <span className="text-[12px] text-slate-500">{s.status.sub_state}</span>}
               </div>
-              <div className="mt-1 truncate font-mono text-[11px] text-slate-500">{s.ref || s.spec.command}</div>
+              <div className="mt-1 truncate font-mono text-[12px] text-slate-500">{s.ref || s.spec.command}</div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               {running ? (
@@ -106,7 +106,7 @@ function Row({ k, v, mono }: { k: string; v: React.ReactNode; mono?: boolean }) 
   return (
     <div className="grid grid-cols-[120px_1fr] gap-3 py-1.5 text-xs">
       <div className="text-slate-500">{k}</div>
-      <div className={`min-w-0 break-all text-slate-200 ${mono ? 'font-mono text-[11px]' : ''}`}>{v || '—'}</div>
+      <div className={`min-w-0 break-all text-slate-200 ${mono ? 'font-mono text-[12px]' : ''}`}>{v || '—'}</div>
     </div>
   )
 }
@@ -129,7 +129,7 @@ function OverviewTab({ s, actions, onOpenLogs }: { s: LocalSnapshot; actions: Lo
         <Stat label="运行时长" value={st.state === 'running' ? formatDuration(st.since) : '—'} />
       </div>
       <ServiceAboutPanel s={s} onOpenLogs={onOpenLogs} />
-      <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">纳管信息</div>
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">纳管信息</div>
       <div className="ui-card divide-y divide-slate-800/60 px-4 py-2">
         <Row k="主进程 PID" v={st.main_pid} mono />
         <Row k="监听端口" v={s.usage.ports.length ? s.usage.ports.map((p) => `:${p}`).join('  ') : ''} mono />
@@ -172,7 +172,7 @@ function OverviewTab({ s, actions, onOpenLogs }: { s: LocalSnapshot; actions: Lo
         </button>
       </div>
       {showInspect && (
-        <pre className="max-h-96 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-[10px] text-slate-300">
+        <pre className="max-h-96 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] text-slate-300">
           {inspect ? JSON.stringify(inspect, null, 2) : '加载中…'}
         </pre>
       )}
@@ -183,9 +183,9 @@ function OverviewTab({ s, actions, onOpenLogs }: { s: LocalSnapshot; actions: Lo
 function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <div className="ui-card p-3">
-      <div className="text-[11px] text-slate-500">{label}</div>
+      <div className="text-[12px] text-slate-500">{label}</div>
       <div className="mt-1 font-mono text-base font-semibold tabular-nums text-slate-100">{value}</div>
-      {sub && <div className="font-mono text-[10px] text-slate-500">{sub}</div>}
+      {sub && <div className="font-mono text-[11px] text-slate-500">{sub}</div>}
     </div>
   )
 }
@@ -250,7 +250,7 @@ function ProcessesTab({ s }: { s: LocalSnapshot }) {
       ) : (
         <div className="ui-card overflow-x-auto">
           <table className="w-full min-w-[760px] text-left text-xs">
-            <thead className="text-[10px] uppercase tracking-wide text-slate-500">
+            <thead className="text-[11px] uppercase tracking-wide text-slate-500">
               <tr>
                 <th className="px-3 py-2 font-medium">PID</th>
                 <th className="px-2 py-2 font-medium">进程</th>
@@ -277,9 +277,9 @@ function ProcessesTab({ s }: { s: LocalSnapshot }) {
                       <div className="flex items-center" style={{ paddingLeft: depth * 14 }}>
                         {depth > 0 && <span className="mr-1 text-slate-600">└</span>}
                         <span className="font-medium text-slate-100">{p.name}</span>
-                        <span className="ml-1.5 text-[10px] text-slate-500">{p.status}</span>
+                        <span className="ml-1.5 text-[11px] text-slate-500">{p.status}</span>
                       </div>
-                      <div className="truncate font-mono text-[10px] text-slate-500" style={{ paddingLeft: depth * 14 }} title={p.cmdline}>
+                      <div className="truncate font-mono text-[11px] text-slate-500" style={{ paddingLeft: depth * 14 }} title={p.cmdline}>
                         {p.cmdline}
                       </div>
                     </td>
@@ -289,14 +289,14 @@ function ProcessesTab({ s }: { s: LocalSnapshot }) {
                     <td className="px-2 py-2 text-right font-mono tabular-nums text-slate-400">
                       {p.threads}/{p.fds || '—'}
                     </td>
-                    <td className="px-2 py-2 font-mono text-[11px] text-slate-300">{p.ports.length ? p.ports.map((x) => `:${x}`).join(' ') : '—'}</td>
+                    <td className="px-2 py-2 font-mono text-[12px] text-slate-300">{p.ports.length ? p.ports.map((x) => `:${x}`).join(' ') : '—'}</td>
                     <td className="px-3 py-2">
                       <div className="flex justify-end gap-1">
                         {(['HUP', 'TERM', 'KILL'] as const).map((sig) => (
                           <button
                             key={sig}
                             onClick={() => signal(p, sig)}
-                            className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                            className={`rounded px-1.5 py-0.5 font-mono text-[11px] ${
                               sig === 'KILL' ? 'bg-rose-500/15 text-rose-300 hover:bg-rose-500/25' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
                             }`}
                           >
@@ -360,7 +360,7 @@ function LogsTab({ s }: { s: LocalSnapshot }) {
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
           <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="过滤日志…" className="ui-input-sm w-full pl-8" />
         </div>
-        <span className={`text-[10px] ${status === 'streaming' ? 'text-emerald-400' : 'text-slate-500'}`}>
+        <span className={`text-[11px] ${status === 'streaming' ? 'text-emerald-400' : 'text-slate-500'}`}>
           {status === 'streaming' ? '● 实时' : status === 'connecting' ? '连接中…' : '已断开'}
         </span>
         <button onClick={() => setPaused((p) => !p)} title={paused ? '继续滚动' : '暂停滚动'} className={btnIcon}>
@@ -373,7 +373,7 @@ function LogsTab({ s }: { s: LocalSnapshot }) {
           <Trash2 className="h-3.5 w-3.5" />
         </button>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto bg-black/40 px-5 py-3 font-mono text-[11px] leading-relaxed">
+      <div className="min-h-0 flex-1 overflow-y-auto ui-code px-5 py-3 font-mono text-[12px] leading-relaxed">
         {visible.map((l, i) => (
           <div
             key={i}
@@ -466,13 +466,13 @@ function ConfigTab({ s }: { s: LocalSnapshot }) {
     <div className="flex h-full min-h-0">
       <div className="w-64 shrink-0 overflow-y-auto border-r border-slate-800 p-3">
         <div className="mb-2 flex items-center justify-between">
-          <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">配置文件</span>
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">配置文件</span>
           <button
             type="button"
             onClick={loadList}
             disabled={sniffing}
             title="重新从运行中的进程嗅探配置文件"
-            className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-50"
+            className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-50"
           >
             <RefreshCw className={`h-3 w-3 ${sniffing ? 'animate-spin' : ''}`} />
             重新嗅探
@@ -481,7 +481,7 @@ function ConfigTab({ s }: { s: LocalSnapshot }) {
         {!files ? (
           <Loader2 className="mx-auto mt-6 h-4 w-4 animate-spin text-slate-500" />
         ) : files.length === 0 ? (
-          <div className="text-[11px] leading-relaxed text-slate-500">
+          <div className="text-[12px] leading-relaxed text-slate-500">
             没有嗅探到配置文件：已检查启动参数、打开的文件、环境变量和常见默认路径。可以在「编辑纳管信息」中手动登记配置文件路径。
           </div>
         ) : (
@@ -493,16 +493,16 @@ function ConfigTab({ s }: { s: LocalSnapshot }) {
                 current?.path === f.path ? 'bg-teal-500/15 ring-1 ring-inset ring-teal-500/30' : 'hover:bg-slate-800/60'
               }`}
             >
-              <div className="truncate font-mono text-[11px] text-slate-200" title={f.path}>
+              <div className="truncate font-mono text-[12px] text-slate-200" title={f.path}>
                 {f.path.split('/').pop()}
               </div>
-              <div className="truncate font-mono text-[9px] text-slate-500">{f.path}</div>
+              <div className="truncate font-mono text-[10px] text-slate-500">{f.path}</div>
               {f.reason && (
-                <div className="truncate text-[9px] text-slate-400" title={f.reason}>
+                <div className="truncate text-[10px] text-slate-400" title={f.reason}>
                   {f.reason}
                 </div>
               )}
-              <div className="mt-0.5 flex flex-wrap gap-1 text-[9px]">
+              <div className="mt-0.5 flex flex-wrap gap-1 text-[10px]">
                 {f.in_use && (
                   <span className="rounded bg-emerald-500/15 px-1 text-emerald-300">{s.status.state === 'running' ? '正在使用' : '启动时使用'}</span>
                 )}
@@ -521,7 +521,7 @@ function ConfigTab({ s }: { s: LocalSnapshot }) {
         ) : (
           <>
             <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-4 py-2">
-              <div className="min-w-0 truncate font-mono text-[11px] text-slate-300">
+              <div className="min-w-0 truncate font-mono text-[12px] text-slate-300">
                 {current.path} {dirty && <span className="text-amber-300">· 未保存</span>}
               </div>
               <div className="flex shrink-0 gap-1.5">
@@ -545,7 +545,7 @@ function ConfigTab({ s }: { s: LocalSnapshot }) {
               spellCheck={false}
               className="min-h-0 flex-1 resize-none bg-slate-950 p-4 font-mono text-[12px] leading-relaxed text-slate-200 focus:outline-none"
             />
-            <div className="border-t border-slate-800 px-4 py-1.5 text-[10px] text-slate-500">
+            <div className="border-t border-slate-800 px-4 py-1.5 text-[11px] text-slate-500">
               保存前会在同目录生成 .dashbord.bak.&lt;时间&gt; 备份（保留最近 5 份）；文件在打开后被他人修改时会拒绝覆盖。⌘S 保存。
             </div>
           </>
@@ -575,7 +575,7 @@ function MetricsTab({ s }: { s: LocalSnapshot }) {
 
   return (
     <div className="space-y-4 p-5">
-      <div className="text-[11px] text-slate-500">
+      <div className="text-[12px] text-slate-500">
         最近 {span || '<1'} 分钟 · {points.length} 个采样点（面板内存中保留 1 小时，重启后清空）
       </div>
       <div className="ui-card p-4">

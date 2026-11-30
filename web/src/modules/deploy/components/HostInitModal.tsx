@@ -70,7 +70,7 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
       <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -89,7 +89,7 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
                 <Minimize2 className="h-3.5 w-3.5" /> 转到后台继续执行
               </button>
             )}
-            <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+            <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -119,7 +119,7 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
                   />
                   <div>
                     <div className="text-xs font-medium text-slate-100">{sc.name}</div>
-                    <div className="mt-0.5 text-[11px] text-slate-400">{sc.description}</div>
+                    <div className="mt-0.5 text-[12px] text-slate-400">{sc.description}</div>
                   </div>
                 </label>
               ))}

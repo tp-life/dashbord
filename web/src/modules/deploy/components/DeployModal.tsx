@@ -172,7 +172,7 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
       <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 shadow-2xl">
         <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -207,7 +207,7 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
             )}
             <button
               onClick={onClose}
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
             >
               <X className="h-4 w-4" />
             </button>
@@ -259,7 +259,7 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
                   />
                   跳过本地构建命令（直接传输本地现成文件/文件夹，无需手动压缩）
                 </label>
-                <span className="text-[11px] text-slate-500">支持后台脱离执行，关闭窗口或切页均不中断</span>
+                <span className="text-[12px] text-slate-500">支持后台脱离执行，关闭窗口或切页均不中断</span>
               </div>
 
               <div className="flex flex-wrap items-end gap-2.5">
@@ -340,13 +340,13 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
                             <div className="flex items-center gap-2 font-mono font-medium text-slate-200">
                               <span>{a.version}</span>
                               {a.pinned && (
-                                <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
+                                <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] text-amber-300">
                                   <Pin className="h-2.5 w-2.5" /> 稳定版
                                 </span>
                               )}
-                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{a.arch}</span>
+                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-400">{a.arch}</span>
                             </div>
-                            <div className="text-[11px] text-slate-400">
+                            <div className="text-[12px] text-slate-400">
                               {a.notes || a.git_commit || '无备注'} · {formatTime(a.created_at)}
                             </div>
                           </div>
@@ -378,7 +378,7 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
               <button
                 disabled={running}
                 onClick={() => startTask({ mode: 'deploy', action: 'config_sync' })}
-                className="inline-flex h-9 shrink-0 items-center gap-2 rounded-lg bg-emerald-600 px-4 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                className="inline-flex h-9 shrink-0 items-center gap-2 rounded-lg bg-indigo-600 px-4 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
               >
                 {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Settings2 className="h-4 w-4" />}
                 同步配置并生效
@@ -404,7 +404,7 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
                         <div className="flex items-center gap-2 font-mono">
                           <span className="text-slate-200">{ver}</span>
                           {isCurrent && (
-                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[11px] text-emerald-300">
                               当前版本
                             </span>
                           )}
@@ -427,7 +427,7 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
         </div>
 
         {/* Live Output Console */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#070a12]">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden ui-code">
           <div className="flex shrink-0 items-center justify-between border-b border-slate-800/80 px-4 py-2 text-xs">
             <span className="font-medium text-slate-400">
               实时执行输出 {running ? '· 后台运行中（关闭窗口不中断）' : ''}
@@ -451,7 +451,7 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
                 <div key={idx} className="mb-1 flex gap-2 whitespace-pre-wrap break-all">
                   <span className="shrink-0 text-slate-600">{l.timestamp}</span>
                   <span
-                    className={`shrink-0 rounded px-1.5 text-[10px] uppercase ${
+                    className={`shrink-0 rounded px-1.5 text-[11px] uppercase ${
                       l.stage === 'error'
                         ? 'bg-rose-500/20 text-rose-300'
                         : l.stage === 'done'

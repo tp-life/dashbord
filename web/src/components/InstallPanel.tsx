@@ -125,29 +125,29 @@ export function InstallPanel({
           <div>
             <div className="font-medium text-emerald-100">
               {adopt ? `接入本机已安装的 ${title}` : `一键安装 ${title}`}
-              {info.version && <span className="ml-2 font-mono text-[10px] text-emerald-300/70">{info.version}</span>}
+              {info.version && <span className="ml-2 font-mono text-[11px] text-emerald-300/70">{info.version}</span>}
               {info.installed && (
-                <span className={`ml-2 rounded-full px-1.5 py-0.5 text-[10px] ${info.running ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>
+                <span className={`ml-2 rounded-full px-1.5 py-0.5 text-[11px] ${info.running ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>
                   {info.running ? '运行中' : '未运行'}
                 </span>
               )}
             </div>
-            <div className="mt-0.5 text-[11px] text-emerald-100/70">{info.message}</div>
-            <div className="mt-0.5 text-[11px] text-emerald-100/50">需要 root 的步骤使用「本机服务 · 设置」中保存的 sudo 密码；完成后自动填写下方连接配置并启用</div>
+            <div className="mt-0.5 text-[12px] text-emerald-100/70">{info.message}</div>
+            <div className="mt-0.5 text-[12px] text-emerald-100/50">需要 root 的步骤使用「本机服务 · 设置」中保存的 sudo 密码；完成后自动填写下方连接配置并启用</div>
           </div>
         </div>
         <button
           type="button"
           disabled={busy}
           onClick={start}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-60"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500 disabled:opacity-60"
         >
           {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
           {busy ? '执行中…' : job?.error ? '重试' : adopt ? '检测并接入' : '开始安装'}
         </button>
       </div>
       {job && (
-        <div ref={logRef} className="max-h-48 overflow-y-auto rounded-md border border-slate-800 bg-[#070a12] p-2.5 font-mono text-[11px] leading-relaxed">
+        <div ref={logRef} className="max-h-48 overflow-y-auto rounded-md border border-slate-800 ui-code p-2.5 font-mono text-[12px] leading-relaxed">
           {job.logs.map((l, i) => (
             <div key={i} className={l.startsWith('[失败]') ? 'text-rose-300' : l.startsWith('[完成]') ? 'text-emerald-300' : 'text-slate-300'}>
               {l}

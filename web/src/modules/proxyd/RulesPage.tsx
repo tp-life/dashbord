@@ -68,7 +68,7 @@ function CustomRules({ ov, act, busy }: { ov: Overview; act: ActFn; busy: string
           type="button"
           disabled={!payload.trim() || busy === 'rule-add'}
           onClick={add}
-          className="inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-sky-600 px-3 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+          className="inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-3 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
         >
           {busy === 'rule-add' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />} 添加
         </button>
@@ -76,7 +76,7 @@ function CustomRules({ ov, act, busy }: { ov: Overview; act: ActFn; busy: string
       <div className="ui-card divide-y divide-slate-800">
         {rules.map((r, i) => (
           <div key={i + r} className="flex items-center gap-2 px-4 py-1.5">
-            <span className="w-6 shrink-0 text-right font-mono text-[10px] text-slate-600">{i + 1}</span>
+            <span className="w-6 shrink-0 text-right font-mono text-[11px] text-slate-600">{i + 1}</span>
             {editing?.i === i ? (
               <>
                 <input className="ui-input-sm flex-1 font-mono" autoFocus value={editing.text} onChange={(e) => setEditing({ i, text: e.target.value })} />
@@ -91,7 +91,7 @@ function CustomRules({ ov, act, busy }: { ov: Overview; act: ActFn; busy: string
               </>
             ) : (
               <>
-                <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-slate-200">{r}</span>
+                <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-slate-200">{r}</span>
                 <Btn icon={ArrowUp} disabled={i === 0 || busy === 'rule-mv'} onClick={() => move(i, i - 1)} title="上移" />
                 <Btn icon={ArrowDown} disabled={i === rules.length - 1 || busy === 'rule-mv'} onClick={() => move(i, i + 1)} title="下移" />
                 <Btn icon={Pencil} onClick={() => setEditing({ i, text: r })} />
@@ -182,11 +182,11 @@ function RuleSources({ act, busy, active }: { act: ActFn; busy: string; active: 
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="font-medium text-slate-200">{u.name}</span>
-                  <span className="text-[11px] text-slate-500">{u.count} 条</span>
-                  {u.error && <span className="text-[11px] text-rose-300">{u.error}</span>}
-                  {u.warn && <span className="text-[11px] text-amber-300">{u.warn}</span>}
+                  <span className="text-[12px] text-slate-500">{u.count} 条</span>
+                  {u.error && <span className="text-[12px] text-rose-300">{u.error}</span>}
+                  {u.warn && <span className="text-[12px] text-amber-300">{u.warn}</span>}
                 </div>
-                <div className="truncate font-mono text-[10px] text-slate-500">{u.url}</div>
+                <div className="truncate font-mono text-[11px] text-slate-500">{u.url}</div>
               </div>
               <div className="flex items-center gap-0.5">
                 <Btn icon={Eye} onClick={() => view(u.name)} />
@@ -217,7 +217,7 @@ function RuleSources({ act, busy, active }: { act: ActFn; busy: string; active: 
               type="button"
               disabled={!form.name.trim() || !form.url.trim() || busy === 'ru-add'}
               onClick={addURL}
-              className="inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-sky-600 px-3 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+              className="inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-3 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
             >
               <Plus className="h-3.5 w-3.5" /> 添加
             </button>
@@ -231,7 +231,7 @@ function RuleSources({ act, busy, active }: { act: ActFn; busy: string; active: 
           {content.text === null ? (
             <Loader2 className="h-4 w-4 animate-spin text-slate-500" />
           ) : (
-            <pre className="max-h-[60vh] overflow-auto rounded-lg bg-[#070a12] p-3 font-mono text-[11px] text-slate-300">{content.text}</pre>
+            <pre className="max-h-[60vh] overflow-auto rounded-lg ui-code p-3 font-mono text-[12px] text-slate-300">{content.text}</pre>
           )}
         </Modal>
       )}
@@ -298,9 +298,9 @@ function EffectiveRules({ active }: { active: boolean }) {
       <div className="ui-card divide-y divide-slate-800/70">
         {(data?.rules || []).map((r) => (
           <div key={r.position} className="flex items-center gap-3 px-4 py-1">
-            <span className="w-10 shrink-0 text-right font-mono text-[10px] text-slate-600">{r.position + 1}</span>
-            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-slate-200">{r.line}</span>
-            <span className="shrink-0 text-[10px] text-slate-500">{r.source_label}</span>
+            <span className="w-10 shrink-0 text-right font-mono text-[11px] text-slate-600">{r.position + 1}</span>
+            <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-slate-200">{r.line}</span>
+            <span className="shrink-0 text-[11px] text-slate-500">{r.source_label}</span>
           </div>
         ))}
         {data && (data.rules || []).length === 0 && <Empty>没有匹配的规则</Empty>}

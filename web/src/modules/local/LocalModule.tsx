@@ -214,7 +214,7 @@ export function LocalModule({ active }: { active: boolean }) {
           <button
             onClick={() => setAddState({ prefill: null, edit: null })}
             title="纳管本机服务 / 进程"
-            className="flex h-9 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 px-2.5 text-xs font-semibold text-white shadow-md shadow-teal-600/20 transition hover:from-teal-500 hover:to-emerald-500"
+            className="flex h-9 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-indigo-600 px-2.5 text-xs font-semibold text-white shadow-md transition hover:bg-indigo-500"
           >
             <Plus className="h-3.5 w-3.5 shrink-0" />
             {!shell.sidebarCollapsed && <span>纳管本机服务</span>}

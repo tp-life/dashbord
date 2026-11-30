@@ -283,24 +283,24 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
   if (!open) return null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
       <form
         onSubmit={handleSubmit}
         className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-indigo-500/40 bg-slate-900 shadow-2xl"
       >
-        <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-gradient-to-r from-indigo-950/60 to-slate-900 px-5 py-4">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-slate-950 px-5 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600">
               <Zap className="h-4 w-4 text-white" />
             </div>
             <div>
               <div className="font-semibold text-slate-100">一键快速部署新服务</div>
-              <div className="text-[11px] text-slate-400">
+              <div className="text-[12px] text-slate-400">
                 支持原生二进制 / 前端 / Python / Docker 容器与多机多实例一键批量部署
               </div>
             </div>
           </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+          <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -322,7 +322,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                     setServiceType('docker')
                     setDockerConfig((prev) => ({ ...defaultDockerConfig(), ...prev, deploy_mode: 'image' }))
                   }}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[12px] font-medium transition ${
                     isDockerImageMode
                       ? 'border-sky-500 bg-sky-500/20 text-sky-200'
                       : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-sky-300'
@@ -366,7 +366,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                   <button
                     type="button"
                     onClick={switchToDetectedDocker}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/20 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/30"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/20 px-2.5 py-1 text-[12px] font-medium text-sky-200 hover:bg-sky-500/30"
                   >
                     <Container className="h-3 w-3" />
                     检测到 {detected.has_compose_file || 'Dockerfile'}，切换 Docker 部署
@@ -383,7 +383,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                 <Server className="h-3.5 w-3.5 text-indigo-400" />
                 <span>② 选择部署目标机器（可多选，支持多实例）</span>
               </div>
-              <div className="flex items-center gap-2 text-[11px] text-slate-300">
+              <div className="flex items-center gap-2 text-[12px] text-slate-300">
                 <span>每台机器实例数:</span>
                 <input
                   type="number"
@@ -423,11 +423,11 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                         }`}
                       />
                       <span className="font-medium">{h.name}</span>
-                      <span className="font-mono text-[11px] opacity-70">
+                      <span className="font-mono text-[12px] opacity-70">
                         {h.host} · {h.arch || 'amd64'}
                       </span>
                       {h.jump_host_name && (
-                        <span className="rounded bg-violet-500/20 px-1 py-0.5 text-[10px] text-violet-300">
+                        <span className="rounded bg-violet-500/20 px-1 py-0.5 text-[11px] text-violet-300">
                           跳板
                         </span>
                       )}
@@ -483,8 +483,8 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
               <>
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="text-[11px] font-medium text-slate-400">本地构建命令</label>
-                    <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-300">
+                    <label className="text-[12px] font-medium text-slate-400">本地构建命令</label>
+                    <label className="flex cursor-pointer items-center gap-1.5 text-[12px] text-slate-300">
                       <input
                         type="checkbox"
                         checked={skipBuild}
@@ -517,9 +517,9 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                       />
                     </div>
                     <div className="col-span-4">
-                      <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium leading-4 text-slate-400">
+                      <div className="mb-1.5 flex items-center justify-between text-[12px] font-medium leading-4 text-slate-400">
                         <span>监听端口</span>
-                        <label className="flex cursor-pointer items-center gap-1 text-[10px] font-normal text-slate-300">
+                        <label className="flex cursor-pointer items-center gap-1 text-[11px] font-normal text-slate-300">
                           <input
                             type="checkbox"
                             checked={enableHealth}
@@ -591,7 +591,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                   </div>
                   {(caddyMode === 'domain' || caddyMode === 'domain_http' || caddyMode === 'domain_custom_https') &&
                     cfConfig?.configured && (
-                      <div className="flex flex-wrap items-center gap-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                      <div className="flex flex-wrap items-center gap-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-200">
                         <label className="flex cursor-pointer items-center gap-1.5 font-medium">
                           <input
                             type="checkbox"
@@ -622,7 +622,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
         </div>
 
         <div className="flex shrink-0 items-center justify-between border-t border-slate-800 bg-slate-950/70 px-5 py-3.5">
-          <span className="text-[11px] text-slate-500">
+          <span className="text-[12px] text-slate-500">
             {totalInstances > 1
               ? `提交后将创建 ${totalInstances} 个部署实例，并自动进入批量发布控制台`
               : '提交后会自动保存模板与部署配置，并立刻启动实时部署'}

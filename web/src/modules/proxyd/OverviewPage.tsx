@@ -49,7 +49,7 @@ export function OverviewPage({ ov, busy, act, services, onRefresh, active, onNav
     <div className="space-y-5">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-bold text-white">proxyd 代理</h1>
+          <h1 className="text-lg font-semibold text-slate-100">proxyd 代理</h1>
           <div className="text-xs text-slate-500">
             主端口 {ov.listen || '127.0.0.1'}:{ov.mixed_port} · 已运行 {uptime(sys?.uptime_seconds)}
           </div>
@@ -59,11 +59,11 @@ export function OverviewPage({ ov, busy, act, services, onRefresh, active, onNav
             type="button"
             disabled={busy === 'restart'}
             onClick={restart}
-            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-50"
           >
             {busy === 'restart' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />} 重启
           </button>
-          <button type="button" onClick={onRefresh} className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white" title="刷新">
+          <button type="button" onClick={onRefresh} className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-slate-100" title="刷新">
             <RefreshCw className="h-4 w-4" />
           </button>
         </div>
@@ -100,7 +100,7 @@ export function OverviewPage({ ov, busy, act, services, onRefresh, active, onNav
       {ov.nodes.length === 0 && (
         <div className="flex items-center justify-between gap-3 rounded-xl border border-sky-500/30 bg-sky-500/5 p-3.5 text-xs text-sky-100">
           <span>还没有可用节点：添加机场订阅、粘贴分享链接，或在「远程部署」中一键自建节点。</span>
-          <button type="button" onClick={() => onNavigate('subs')} className="shrink-0 rounded-lg bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500">
+          <button type="button" onClick={() => onNavigate('subs')} className="shrink-0 rounded-lg bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500">
             添加订阅
           </button>
         </div>
@@ -148,7 +148,7 @@ export function OverviewPage({ ov, busy, act, services, onRefresh, active, onNav
                 v={[...(ts.control_hosts || []), ...(ts.detected_control_hosts || []).filter((h) => !(ts.control_hosts || []).includes(h)).map((h) => h + '（探测）')]}
               />
               <KV k="MagicDNS 后缀" v={ts.detected_magicdns_suffixes || []} />
-              <div className="text-[11px] text-slate-500">在「设置」中可编辑控制服务器；「远程部署」安装 Headscale 后会自动加入</div>
+              <div className="text-[12px] text-slate-500">在「设置」中可编辑控制服务器；「远程部署」安装 Headscale 后会自动加入</div>
             </div>
           )}
         </div>
@@ -217,7 +217,7 @@ function TrafficCard() {
         <div className="flex items-center gap-1.5 font-semibold text-slate-200">
           <Activity className="h-3.5 w-3.5 text-sky-400" /> 实时流量
         </div>
-        <div className="flex items-center gap-4 font-mono text-[11px]">
+        <div className="flex items-center gap-4 font-mono text-[12px]">
           <span className="flex items-center gap-1 text-emerald-300">
             <ArrowUp className="h-3 w-3" /> {formatBytes(cur?.up || 0)}/s
           </span>
@@ -232,7 +232,7 @@ function TrafficCard() {
         </div>
       </div>
       {err ? (
-        <div className="mt-3 text-[11px] text-slate-500">流量数据暂不可用，正在重连…</div>
+        <div className="mt-3 text-[12px] text-slate-500">流量数据暂不可用，正在重连…</div>
       ) : (
         <svg viewBox="0 0 100 30" preserveAspectRatio="none" className="mt-3 h-16 w-full">
           <polyline points={pts('down')} fill="none" stroke="rgb(56 189 248)" strokeWidth="0.6" vectorEffect="non-scaling-stroke" />

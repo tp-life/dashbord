@@ -82,11 +82,11 @@ export function SettingsPage({ ov, act, busy, active }: { ov: Overview; act: Act
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="font-medium text-slate-200">{m.name}</span>
-                  <span className={`text-[11px] ${m.phase === 'failed' || m.phase === 'degraded' ? 'text-rose-300' : m.phase === 'running' ? 'text-emerald-300' : 'text-slate-500'}`}>{PHASE[m.phase || ''] || m.phase || ''}</span>
+                  <span className={`text-[12px] ${m.phase === 'failed' || m.phase === 'degraded' ? 'text-rose-300' : m.phase === 'running' ? 'text-emerald-300' : 'text-slate-500'}`}>{PHASE[m.phase || ''] || m.phase || ''}</span>
                 </div>
-                <div className="text-[11px] text-slate-500">{MODULE_DESC[m.id] || ''}</div>
-                {m.error && <div className="text-[11px] text-rose-300">{m.error}</div>}
-                {m.next_retry_at && <div className="text-[11px] text-slate-500">下次重试：{formatTime(m.next_retry_at)}</div>}
+                <div className="text-[12px] text-slate-500">{MODULE_DESC[m.id] || ''}</div>
+                {m.error && <div className="text-[12px] text-rose-300">{m.error}</div>}
+                {m.next_retry_at && <div className="text-[12px] text-slate-500">下次重试：{formatTime(m.next_retry_at)}</div>}
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
                 {m.enabled && (m.phase === 'failed' || m.phase === 'retrying' || m.phase === 'degraded') && (
@@ -145,7 +145,7 @@ function TailscaleCompatCard({ ov, act, busy }: { ov: Overview; act: ActFn; busy
         </Row>
         <div className="space-y-2 px-4 py-3 text-xs">
           <div className="text-slate-300">手动控制服务器（每行一个域名）</div>
-          <textarea className="ui-input h-20 font-mono text-[11px]" value={hosts} onChange={(e) => setHosts(e.target.value)} placeholder="hs.example.com" />
+          <textarea className="ui-input h-20 font-mono text-[12px]" value={hosts} onChange={(e) => setHosts(e.target.value)} placeholder="hs.example.com" />
           <div className="flex justify-end">
             <Btn primary busy={busy === 'tscompat'} disabled={list.join(',') === (ts.control_hosts || []).join(',')} onClick={() => save({ control_hosts: list }, '控制服务器已更新')}>
               保存
@@ -231,7 +231,7 @@ function BackupCard() {
           <Btn icon={Upload} busy={busy === 'preview'} onClick={() => fileRef.current?.click()}>
             导入配置…
           </Btn>
-          <span className="text-[11px] text-slate-500">先预检并展示影响范围，确认后写入；需重启 proxyd 生效</span>
+          <span className="text-[12px] text-slate-500">先预检并展示影响范围，确认后写入；需重启 proxyd 生效</span>
           <input ref={fileRef} type="file" accept=".yaml,.yml,text/yaml" className="hidden" onChange={(e) => e.target.files?.[0] && pick(e.target.files[0])} />
         </div>
       </div>
@@ -255,7 +255,7 @@ function BackupCard() {
               · {w}
             </div>
           ))}
-          <div className="text-[11px] text-slate-500">导入后当前配置会自动存入配置历史，可随时恢复。{p.restart_required && '需要重启 proxyd 生效。'}</div>
+          <div className="text-[12px] text-slate-500">导入后当前配置会自动存入配置历史，可随时恢复。{p.restart_required && '需要重启 proxyd 生效。'}</div>
           <ModalActions busy={busy === 'import'} onCancel={() => setPending(null)} onOk={doImport} okLabel="确认导入" />
         </Modal>
       )}
@@ -315,7 +315,7 @@ function HistoryCard({ active }: { active: boolean }) {
               <div className="text-slate-200">
                 {formatTime(v.created_at)} <span className="ml-1 text-slate-500">{v.reason}</span>
               </div>
-              {v.sections && v.sections.length > 0 && <div className="truncate text-[11px] text-slate-500">涉及：{v.sections.join('、')}</div>}
+              {v.sections && v.sections.length > 0 && <div className="truncate text-[12px] text-slate-500">涉及：{v.sections.join('、')}</div>}
             </div>
             <div className="flex shrink-0 items-center gap-0.5">
               <Btn icon={Download} onClick={() => downloadRaw(`/config/history/${enc(v.id)}/export`, 'proxyd-history.yaml').catch((e) => notify(e.message, true))} title="导出（已打码）" />
@@ -334,7 +334,7 @@ function HistoryCard({ active }: { active: boolean }) {
             恢复到 {formatTime(preview.v.created_at)} 的版本（{preview.v.reason}）。
           </div>
           <div className="text-slate-400">将改变：{(preview.sections || []).join('、') || '无差异'}</div>
-          <div className="text-[11px] text-slate-500">当前配置会先存入历史；{preview.restart_required ? '恢复后需要重启 proxyd 生效。' : ''}</div>
+          <div className="text-[12px] text-slate-500">当前配置会先存入历史；{preview.restart_required ? '恢复后需要重启 proxyd 生效。' : ''}</div>
           <ModalActions busy={busy === 'restore'} onCancel={() => setPreview(null)} onOk={restore} okLabel="确认恢复" danger />
         </Modal>
       )}

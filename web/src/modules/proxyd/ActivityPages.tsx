@@ -61,7 +61,7 @@ export function ConnectionsTab({ active }: { active: boolean }) {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold text-white">连接</h1>
+          <h1 className="text-lg font-semibold text-slate-100">连接</h1>
           <div className="text-xs text-slate-500">
             {data ? `${data.connections?.length || 0} 个活动连接 · 累计 ↑${formatBytes(data.uploadTotal || 0)} ↓${formatBytes(data.downloadTotal || 0)}` : '加载中…'}
             {data?.memory ? ` · 内存 ${formatBytes(data.memory)}` : ''}
@@ -88,7 +88,7 @@ export function ConnectionsTab({ active }: { active: boolean }) {
       {err && <div className="rounded-xl border border-rose-500/30 bg-rose-500/5 p-3 text-xs text-rose-200">{err}</div>}
       <div className="ui-card overflow-x-auto">
         <table className="w-full text-xs">
-          <thead className="bg-slate-950/60 text-[11px] text-slate-500">
+          <thead className="bg-slate-950/60 text-[12px] text-slate-500">
             <tr>
               <th className="px-3 py-2 text-left font-medium">目标</th>
               <th className="px-3 py-2 text-left font-medium">进程</th>
@@ -105,7 +105,7 @@ export function ConnectionsTab({ active }: { active: boolean }) {
               const host = m.host || m.sniffHost || m.destinationIP
               return (
                 <tr key={c.id} className="hover:bg-slate-800/30">
-                  <td className="max-w-[260px] truncate px-3 py-1.5 font-mono text-[11px] text-slate-200" title={`${host}:${m.destinationPort}`}>
+                  <td className="max-w-[260px] truncate px-3 py-1.5 font-mono text-[12px] text-slate-200" title={`${host}:${m.destinationPort}`}>
                     {host}:{m.destinationPort} <span className="text-slate-600">{m.network}</span>
                   </td>
                   <td className="max-w-[120px] truncate px-3 py-1.5 text-slate-400">{m.process || '—'}</td>
@@ -114,10 +114,10 @@ export function ConnectionsTab({ active }: { active: boolean }) {
                     {c.rulePayload ? `(${c.rulePayload})` : ''}
                   </td>
                   <td className="max-w-[200px] truncate px-3 py-1.5 text-sky-300">{(c.chains || []).slice().reverse().join(' → ')}</td>
-                  <td className="whitespace-nowrap px-3 py-1.5 text-right font-mono text-[11px] text-slate-400">
+                  <td className="whitespace-nowrap px-3 py-1.5 text-right font-mono text-[12px] text-slate-400">
                     {formatBytes(c.upload)} / {formatBytes(c.download)}
                   </td>
-                  <td className="whitespace-nowrap px-3 py-1.5 text-right text-[11px] text-slate-500">{c.start ? new Date(c.start).toLocaleTimeString('zh-CN', { hour12: false }) : ''}</td>
+                  <td className="whitespace-nowrap px-3 py-1.5 text-right text-[12px] text-slate-500">{c.start ? new Date(c.start).toLocaleTimeString('zh-CN', { hour12: false }) : ''}</td>
                   <td className="px-1">
                     <button type="button" title="关闭连接" onClick={() => close(c.id)} className="rounded p-1 text-slate-500 hover:bg-rose-500/10 hover:text-rose-300">
                       <X className="h-3.5 w-3.5" />
@@ -135,7 +135,7 @@ export function ConnectionsTab({ active }: { active: boolean }) {
             )}
           </tbody>
         </table>
-        {conns.length > 300 && <div className="px-4 py-2 text-[11px] text-slate-500">仅显示最近 300 条，可用搜索缩小范围</div>}
+        {conns.length > 300 && <div className="px-4 py-2 text-[12px] text-slate-500">仅显示最近 300 条，可用搜索缩小范围</div>}
       </div>
     </div>
   )
@@ -178,7 +178,7 @@ export function LogsTab({ active }: { active: boolean }) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-lg font-bold text-white">日志</h1>
+        <h1 className="text-lg font-semibold text-slate-100">日志</h1>
         <div className="flex items-center gap-2">
           <ListFilter className="h-3.5 w-3.5 text-slate-500" />
           <select className="ui-select-sm" value={level} onChange={(e) => setLevel(e.target.value)}>
@@ -192,7 +192,7 @@ export function LogsTab({ active }: { active: boolean }) {
         </div>
       </div>
       {err && <div className="rounded-xl border border-rose-500/30 bg-rose-500/5 p-3 text-xs text-rose-200">{err}</div>}
-      <div className="ui-card max-h-[70vh] overflow-auto bg-[#070a12] p-3 font-mono text-[11px] leading-relaxed">
+      <div className="ui-card max-h-[70vh] overflow-auto ui-code p-3 font-mono text-[12px] leading-relaxed">
         {entries === null && <Loader2 className="h-4 w-4 animate-spin text-slate-500" />}
         {shown.map((e, i) => (
           <div key={i} className="flex gap-3">

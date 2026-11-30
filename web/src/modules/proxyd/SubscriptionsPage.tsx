@@ -91,7 +91,7 @@ export function SubscriptionsPage({ ov, act, busy }: { ov: Overview; act: ActFn;
         <button
           type="button"
           onClick={() => setEditor({ name: '', url: '', type: 'auto', enabled: true, port_mapping: true, import_rules: false })}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-sky-600 px-3 text-xs font-medium text-white hover:bg-sky-500"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-500"
         >
           <Plus className="h-3.5 w-3.5" /> 添加订阅
         </button>
@@ -107,20 +107,20 @@ export function SubscriptionsPage({ ov, act, busy }: { ov: Overview; act: ActFn;
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="truncate text-sm font-medium text-slate-100">{s.name}</span>
-                    <span className={`rounded-full px-2 py-0.5 text-[10px] ${st.cls}`}>{st.label}</span>
+                    <span className={`rounded-full px-2 py-0.5 text-[11px] ${st.cls}`}>{st.label}</span>
                     {s.total > 0 && (
-                      <span className="font-mono text-[11px] text-slate-400">
+                      <span className="font-mono text-[12px] text-slate-400">
                         {s.alive}/{s.total} 可用
                       </span>
                     )}
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{SUB_TYPES.find((t) => t.id === (s.type || 'auto'))?.label || s.type}</span>
-                    {!s.port_mapping && <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-500">不映射端口</span>}
-                    {s.import_rules && <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-300">导入规则与分组</span>}
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-400">{SUB_TYPES.find((t) => t.id === (s.type || 'auto'))?.label || s.type}</span>
+                    {!s.port_mapping && <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-500">不映射端口</span>}
+                    {s.import_rules && <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] text-violet-300">导入规则与分组</span>}
                   </div>
-                  <div className="mt-0.5 truncate font-mono text-[10px] text-slate-500" title={s.url}>
+                  <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500" title={s.url}>
                     {s.url}
                   </div>
-                  {q && <div className="mt-0.5 text-[11px] text-slate-400">{q}</div>}
+                  {q && <div className="mt-0.5 text-[12px] text-slate-400">{q}</div>}
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-0.5">
                   <Btn icon={RefreshCw} busy={busy === 'sub-r-' + s.name} disabled={!s.enabled} onClick={() => act('sub-r-' + s.name, 'POST', `/subscriptions/${enc(s.name)}/refresh`, {}, `${s.name} 同步完成`)}>
@@ -162,7 +162,7 @@ export function SubscriptionsPage({ ov, act, busy }: { ov: Overview; act: ActFn;
                 </div>
               </div>
               {s.import && s.import.enabled && (
-                <div className={`mt-2 rounded-md border px-2.5 py-1.5 text-[11px] ${s.import.error ? 'border-rose-500/30 bg-rose-500/5 text-rose-200' : 'border-slate-800 bg-slate-950/40 text-slate-400'}`}>
+                <div className={`mt-2 rounded-md border px-2.5 py-1.5 text-[12px] ${s.import.error ? 'border-rose-500/30 bg-rose-500/5 text-rose-200' : 'border-slate-800 bg-slate-950/40 text-slate-400'}`}>
                   {s.import.error
                     ? `规则导入失败：${s.import.error}`
                     : `已导入 ${s.import.groups} 个分组、${s.import.rules} 条规则、${s.import.providers} 个规则集${s.import.skipped_rules ? `，跳过 ${s.import.skipped_rules} 条` : ''}`}
@@ -182,7 +182,7 @@ export function SubscriptionsPage({ ov, act, busy }: { ov: Overview; act: ActFn;
       {subs.some((s) => s.import_rules) && (
         <Card title="订阅策略组兜底" sub="订阅自带的策略组没有可用成员时如何处理">
           <div className="flex items-center justify-between gap-3 px-4 py-3 text-xs">
-            <div className="text-[11px] text-slate-500">
+            <div className="text-[12px] text-slate-500">
               自动：仅无可用成员的组改走默认出口；全部走默认出口：所有订阅组默认走 PROXY；不改写：完全按订阅作者的配置
             </div>
             <Segmented value={ov.group_fallback || 'auto'} options={FALLBACKS} busy={busy === 'fallback'} onChange={(m) => act('fallback', 'POST', '/subscription-group-fallback', { mode: m }, '兜底策略已更新')} />
@@ -256,7 +256,7 @@ function DraftModal({ draft, act, busy, onClose }: { draft: Draft; act: ActFn; b
               <span className={`mr-2 ${cls[c.status]}`}>{label[c.status]}</span>
               {c.name}
             </span>
-            <span className="shrink-0 font-mono text-[10px] text-slate-500">
+            <span className="shrink-0 font-mono text-[11px] text-slate-500">
               {c.before_alive !== undefined && (c.before_alive ? `${c.before_delay || 0}ms` : '不可用')}
               {c.before_alive !== undefined && c.after_alive !== undefined && ' → '}
               {c.after_alive !== undefined && (c.after_alive ? `${c.after_delay || 0}ms` : '不可用')}
@@ -265,12 +265,12 @@ function DraftModal({ draft, act, busy, onClose }: { draft: Draft; act: ActFn; b
         ))}
         {changes.length === 0 && <Empty>节点没有变化</Empty>}
       </div>
-      <div className="text-[11px] text-slate-500">预览于 {formatTime(draft.created_at)}，{formatTime(draft.expires_at)} 前有效</div>
+      <div className="text-[12px] text-slate-500">预览于 {formatTime(draft.created_at)}，{formatTime(draft.expires_at)} 前有效</div>
       <div className="flex justify-end gap-2 pt-1">
         <button type="button" disabled={busy === 'draft-discard'} onClick={discard} className="h-9 rounded-lg px-3 text-slate-400 hover:bg-slate-800">
           放弃
         </button>
-        <button type="button" disabled={busy === 'draft-apply'} onClick={apply} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-sky-600 px-4 font-medium text-white hover:bg-sky-500 disabled:opacity-50">
+        <button type="button" disabled={busy === 'draft-apply'} onClick={apply} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 font-medium text-white hover:bg-indigo-500 disabled:opacity-50">
           应用更新
         </button>
       </div>
@@ -281,7 +281,7 @@ function DraftModal({ draft, act, busy, onClose }: { draft: Draft; act: ActFn; b
 function Num({ label, v, warn }: { label: string; v: string; warn?: boolean }) {
   return (
     <div className="rounded-lg border border-slate-800 bg-slate-950/40 p-2.5">
-      <div className="text-[10px] text-slate-500">{label}</div>
+      <div className="text-[11px] text-slate-500">{label}</div>
       <div className={`mt-0.5 font-mono text-sm ${warn ? 'text-amber-300' : 'text-slate-100'}`}>{v}</div>
     </div>
   )

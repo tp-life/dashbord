@@ -232,7 +232,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
       <div className="ui-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[820px] text-left text-xs">
-            <thead className="border-b border-slate-800 bg-slate-950/60 text-[11px] text-slate-400">
+            <thead className="border-b border-slate-800 bg-slate-950/60 text-[12px] text-slate-400">
               <tr>
                 <th className="whitespace-nowrap px-4 py-3 font-medium">名称 / 分组</th>
                 <th className="whitespace-nowrap px-4 py-3 font-medium">SSH 连接与跳板</th>
@@ -255,7 +255,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                     <tr key={h.id} className="align-middle hover:bg-slate-800/30">
                       <td className="px-4 py-3">
                         <div className="font-medium text-slate-100">{h.name}</div>
-                        <div className="mt-0.5 text-[11px] text-slate-500">{h.group_name}</div>
+                        <div className="mt-0.5 text-[12px] text-slate-500">{h.group_name}</div>
                       </td>
                       <td className="px-4 py-3 font-mono text-slate-300">
                         <div className="flex flex-wrap items-center gap-1.5 whitespace-nowrap">
@@ -264,7 +264,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                           </span>
                           {h.jump_host_id && (
                             <span
-                              className="inline-flex items-center gap-1 rounded bg-violet-500/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-violet-300 ring-1 ring-inset ring-violet-500/25"
+                              className="inline-flex items-center gap-1 rounded bg-violet-500/15 px-1.5 py-0.5 font-sans text-[11px] font-medium text-violet-300 ring-1 ring-inset ring-violet-500/25"
                               title={`通过跳板机 ${h.jump_host_name || h.jump_host_id} 隧道连接`}
                             >
                               <GitBranch className="h-2.5 w-2.5" />
@@ -272,21 +272,21 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                             </span>
                           )}
                           {h.via_proxy && (
-                            <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-sky-300 ring-1 ring-inset ring-sky-500/25" title="SSH 经 proxyd SOCKS5 代理连接">
+                            <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 font-sans text-[11px] font-medium text-sky-300 ring-1 ring-inset ring-sky-500/25" title="SSH 经 proxyd SOCKS5 代理连接">
                               <Globe2 className="h-2.5 w-2.5" />
                               经代理
                             </span>
                           )}
                           {h.host_key_fp && (
                             <span
-                              className="inline-flex items-center gap-0.5 rounded bg-slate-800 px-1.5 py-0.5 font-sans text-[10px] text-emerald-300/90"
+                              className="inline-flex items-center gap-0.5 rounded bg-slate-800 px-1.5 py-0.5 font-sans text-[11px] text-emerald-300/90"
                               title={`已锁定 SSH 公钥指纹: ${h.host_key_fp}`}
                             >
                               <Fingerprint className="h-2.5 w-2.5" /> TOFU
                             </span>
                           )}
                         </div>
-                        <div className="mt-0.5 max-w-[280px] truncate text-[10px] text-slate-500" title={h.key_path}>
+                        <div className="mt-0.5 max-w-[280px] truncate text-[11px] text-slate-500" title={h.key_path}>
                           认证: {h.auth_type === 'password' ? '密码' : h.auth_type === 'key_file' ? h.key_path : '粘贴私钥'}
                           {h.username !== 'root' && (
                             <span className="ml-2 text-amber-400/90">
@@ -297,13 +297,13 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                       </td>
                       <td className="px-4 py-3 text-slate-300">
                         <div className="whitespace-nowrap">{h.os_info || '未探测'}</div>
-                        <div className="mt-0.5 whitespace-nowrap font-mono text-[11px] text-slate-500">
+                        <div className="mt-0.5 whitespace-nowrap font-mono text-[12px] text-slate-500">
                           {h.arch || '—'} {h.uptime_text ? `· ${h.uptime_text}` : ''}
                         </div>
                       </td>
                       <td className="px-4 py-3">
                         <span
-                          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
                             h.status === 'online'
                               ? 'bg-emerald-500/15 text-emerald-300'
                               : h.status === 'offline'
@@ -320,14 +320,14 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                         </span>
                         {h.last_error && (
                           <div className="mt-1 flex items-center gap-1.5">
-                            <span className="max-w-[180px] truncate text-[10px] text-rose-400" title={h.last_error}>
+                            <span className="max-w-[180px] truncate text-[11px] text-rose-400" title={h.last_error}>
                               {h.last_error}
                             </span>
                             {hasFpErr && (
                               <button
                                 type="button"
                                 onClick={() => resetHostKey(h)}
-                                className="shrink-0 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-medium text-rose-200 hover:bg-rose-500/35"
+                                className="shrink-0 rounded bg-rose-500/20 px-1.5 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/35"
                               >
                                 重置指纹
                               </button>
@@ -340,41 +340,41 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                           <button
                             disabled={probingId === h.id}
                             onClick={() => probe(h)}
-                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-[12px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
                           >
                             {probingId === h.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Radio className="h-3 w-3 text-indigo-400" />}
                             测连+Sudo
                           </button>
                           <button
                             onClick={() => onOpenInit(h)}
-                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
+                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 text-[12px] font-medium text-amber-300 hover:bg-amber-500/20"
                           >
                             <Wrench className="h-3 w-3" /> 新机初始化
                           </button>
                           <button
                             onClick={() => onOpenHeadscale(h)}
                             title="一键安装 / 重新配置 Headscale"
-                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 text-[11px] font-medium text-sky-300 hover:bg-sky-500/20"
+                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 text-[12px] font-medium text-sky-300 hover:bg-sky-500/20"
                           >
                             <Network className="h-3 w-3" /> Headscale
                           </button>
                           <button
                             onClick={() => onOpenProxyNode(h)}
                             title="一键自建 VLESS-Reality 代理节点"
-                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 text-[11px] font-medium text-cyan-300 hover:bg-cyan-500/20"
+                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 text-[12px] font-medium text-cyan-300 hover:bg-cyan-500/20"
                           >
                             <Globe2 className="h-3 w-3" /> 自建节点
                           </button>
                           <button
                             onClick={() => onOpenTerminal(h)}
-                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20"
+                            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-[12px] font-medium text-emerald-300 hover:bg-emerald-500/20"
                           >
                             <Terminal className="h-3 w-3" /> 终端
                           </button>
                           <button
                             onClick={() => openEdit(h)}
                             title="编辑机器"
-                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-700/80 bg-slate-800/70 text-slate-400 hover:bg-slate-700 hover:text-white"
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-700/80 bg-slate-800/70 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
                           >
                             <Edit2 className="h-3.5 w-3.5" />
                           </button>
@@ -398,11 +398,11 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
 
       {/* Host Form Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
           <form onSubmit={save} className="w-full max-w-xl overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
               <span className="font-semibold text-slate-100">{editing ? '编辑机器配置' : '添加目标机器'}</span>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-white">
+              <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-100">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -481,10 +481,10 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                       </option>
                     ))}
                 </select>
-                <div className="text-[10px] text-slate-400">
+                <div className="text-[11px] text-slate-400">
                   选择已添加的公网机作为跳板机后，测连、发版、日志、Caddy 与 Web 终端均自动经 SSH 隧道转发（支持多级级联跳板）
                 </div>
-                <label className="flex items-start gap-2 border-t border-violet-500/15 pt-2 text-[11px] text-slate-300">
+                <label className="flex items-start gap-2 border-t border-violet-500/15 pt-2 text-[12px] text-slate-300">
                   <input
                     type="checkbox"
                     className="mt-0.5 accent-violet-500"
@@ -493,7 +493,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                   />
                   <span>
                     经 proxyd 代理连接（SOCKS5）
-                    <span className="block text-[10px] text-slate-500">
+                    <span className="block text-[11px] text-slate-500">
                       SSH 的第一跳（有跳板机时为跳板机）经本机 proxyd 的混合代理端口出网，需在「外部工具」中启用 proxyd
                     </span>
                   </span>
@@ -574,7 +574,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                     value={form.key_content}
                     onChange={(e) => setForm({ ...form, key_content: e.target.value })}
                     placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                    className="ui-textarea font-mono text-[11px]"
+                    className="ui-textarea font-mono text-[12px]"
                   />
                 </div>
               )}
@@ -614,7 +614,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
               )}
 
               {editing?.host_key_fp && (
-                <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-[11px] text-slate-400">
+                <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-[12px] text-slate-400">
                   <span className="truncate font-mono" title={editing.host_key_fp}>
                     已绑定公钥指纹: {editing.host_key_fp}
                   </span>

@@ -156,7 +156,7 @@ export function TailscaleModule({ active }: { active: boolean }) {
                 : run('up', '/up')
             }
             className={`flex h-9 w-full items-center justify-center gap-2 rounded-lg text-xs font-semibold text-white shadow-md disabled:opacity-60 ${
-              running ? 'bg-slate-700 hover:bg-slate-600' : 'bg-violet-600 shadow-violet-600/20 hover:bg-violet-500'
+              running ? 'bg-slate-700 hover:bg-slate-600' : 'bg-violet-600 hover:bg-violet-500'
             }`}
           >
             {busy === 'up' || busy === 'down' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />}
@@ -196,7 +196,7 @@ function OperatorBanner({ st, busy, run }: { st: Status; busy: string; run: RunF
         type="button"
         disabled={busy === 'op'}
         onClick={() => run('op', '/operator')}
-        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 font-medium text-white hover:bg-violet-500 disabled:opacity-50"
+        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
       >
         {busy === 'op' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
         授权当前用户为 operator
@@ -211,9 +211,9 @@ function Toggle({ checked, busy, onChange }: { checked: boolean; busy?: boolean;
       type="button"
       disabled={busy}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition disabled:opacity-50 ${checked ? 'bg-violet-600' : 'bg-slate-700'}`}
+      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition disabled:opacity-50 ${checked ? 'bg-indigo-600' : 'bg-[#d1d5db]'}`}
     >
-      <span className={`inline-block h-4 w-4 rounded-full bg-white transition ${checked ? 'translate-x-4' : 'translate-x-0.5'}`} />
+      <span className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition ${checked ? 'translate-x-4' : 'translate-x-0.5'}`} />
     </button>
   )
 }
@@ -223,7 +223,7 @@ function PrefRow({ title, sub, checked, busy, onChange }: { title: string; sub?:
     <div className="flex items-center justify-between gap-3 py-2.5">
       <div>
         <div className="text-xs font-medium text-slate-200">{title}</div>
-        {sub && <div className="text-[11px] text-slate-500">{sub}</div>}
+        {sub && <div className="text-[12px] text-slate-500">{sub}</div>}
       </div>
       <Toggle checked={checked} busy={busy} onChange={onChange} />
     </div>
@@ -244,8 +244,8 @@ function OverviewTab({ st, busy, run, services, onRefresh }: { st: Status; busy:
     <div className="space-y-5">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="flex items-center gap-2 text-lg font-bold text-white">
-            Tailscale <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${state.cls}`}>{state.label}</span>
+          <h1 className="flex items-center gap-2 text-lg font-semibold text-slate-100">
+            Tailscale <span className={`rounded-full px-2 py-0.5 text-[12px] font-medium ${state.cls}`}>{state.label}</span>
           </h1>
           <div className="text-xs text-slate-500">
             {st.where}
@@ -253,7 +253,7 @@ function OverviewTab({ st, busy, run, services, onRefresh }: { st: Status; busy:
             {p?.control_url && ` · ${p.control_url}`}
           </div>
         </div>
-        <button type="button" onClick={onRefresh} className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white" title="刷新">
+        <button type="button" onClick={onRefresh} className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-slate-100" title="刷新">
           <RefreshCw className="h-4 w-4" />
         </button>
       </div>
@@ -280,7 +280,7 @@ function OverviewTab({ st, busy, run, services, onRefresh }: { st: Status; busy:
               <div className="flex items-center justify-between gap-3 py-2.5">
                 <div>
                   <div className="text-xs font-medium text-slate-200">出口节点</div>
-                  <div className="text-[11px] text-slate-500">所有流量经所选节点出网</div>
+                  <div className="text-[12px] text-slate-500">所有流量经所选节点出网</div>
                 </div>
                 <select
                   className="ui-select-sm max-w-[12rem]"
@@ -313,7 +313,7 @@ function OverviewTab({ st, busy, run, services, onRefresh }: { st: Status; busy:
                     type="button"
                     disabled={busy === 'set-adv'}
                     onClick={() => set('adv', { advertise_routes: routes.split(/[,，\s]+/).filter(Boolean) })}
-                    className="shrink-0 rounded-lg border border-slate-700 px-3 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                    className="shrink-0 rounded-lg border border-slate-700 px-3 text-[12px] text-slate-300 hover:bg-slate-800 disabled:opacity-50"
                   >
                     保存
                   </button>
@@ -345,14 +345,14 @@ function OverviewTab({ st, busy, run, services, onRefresh }: { st: Status; busy:
                     setNetBusy(false)
                   }
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[12px] text-slate-300 hover:bg-slate-800 disabled:opacity-50"
               >
                 {netBusy && <Loader2 className="h-3 w-3 animate-spin" />} netcheck
               </button>
             </div>
             {net?.error && <div className="text-rose-300">{net.error}</div>}
             {net && !net.error && (
-              <div className="space-y-1 text-[11px]">
+              <div className="space-y-1 text-[12px]">
                 <div className="text-slate-400">
                   UDP {net.UDP ? '✓' : '✗'} · IPv4 {net.IPv4 ? '✓' : '✗'} · IPv6 {net.IPv6 ? '✓' : '✗'} · 最近 DERP：{net.PreferredDERP ?? '—'}
                   {net.MappingVariesByDestIP && ' · 对称 NAT（直连困难）'}
@@ -379,9 +379,9 @@ function OverviewTab({ st, busy, run, services, onRefresh }: { st: Status; busy:
 function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <div className="ui-card p-3.5">
-      <div className="text-[11px] text-slate-500">{label}</div>
+      <div className="text-[12px] text-slate-500">{label}</div>
       <div className="mt-1 truncate font-mono text-sm font-semibold text-slate-100">{value}</div>
-      {sub && <div className="truncate font-mono text-[10px] text-slate-500">{sub}</div>}
+      {sub && <div className="truncate font-mono text-[11px] text-slate-500">{sub}</div>}
     </div>
   )
 }
@@ -390,16 +390,16 @@ function PeersTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
   const [pingOut, setPingOut] = useState<{ peer: string; text: string } | null>(null)
   return (
     <div className="space-y-4">
-      <h1 className="text-lg font-bold text-white">节点</h1>
+      <h1 className="text-lg font-semibold text-slate-100">节点</h1>
       {pingOut && (
-        <pre className="max-h-40 overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] text-slate-300">
+        <pre className="max-h-40 overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-[12px] text-slate-300">
           {pingOut.peer}:{'\n'}
           {pingOut.text}
         </pre>
       )}
       <div className="ui-card overflow-hidden">
         <table className="w-full text-xs">
-          <thead className="bg-slate-950/60 text-[11px] text-slate-500">
+          <thead className="bg-slate-950/60 text-[12px] text-slate-500">
             <tr>
               <th className="px-4 py-2 text-left font-medium">节点</th>
               <th className="px-4 py-2 text-left font-medium">地址</th>
@@ -415,22 +415,22 @@ function PeersTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
                   <div className="flex items-center gap-2">
                     <span className={`h-2 w-2 shrink-0 rounded-full ${p.online ? 'bg-emerald-400' : 'bg-slate-600'}`} />
                     <span className="font-medium text-slate-200">{p.host_name}</span>
-                    <span className="text-[10px] text-slate-500">{p.os}</span>
-                    {p.exit_node && <span className="rounded bg-violet-500/20 px-1 text-[10px] text-violet-300">出口</span>}
-                    {p.exit_node_option && !p.exit_node && <span className="rounded bg-slate-800 px-1 text-[10px] text-slate-400">可作出口</span>}
+                    <span className="text-[11px] text-slate-500">{p.os}</span>
+                    {p.exit_node && <span className="rounded bg-violet-500/20 px-1 text-[11px] text-violet-300">出口</span>}
+                    {p.exit_node_option && !p.exit_node && <span className="rounded bg-slate-800 px-1 text-[11px] text-slate-400">可作出口</span>}
                   </div>
-                  <div className="ml-4 truncate text-[10px] text-slate-500">{p.dns_name}</div>
+                  <div className="ml-4 truncate text-[11px] text-slate-500">{p.dns_name}</div>
                   {p.routes.length > 0 && (
-                    <div className="ml-4 flex items-center gap-1 text-[10px] text-slate-500">
+                    <div className="ml-4 flex items-center gap-1 text-[11px] text-slate-500">
                       <Route className="h-3 w-3" /> {p.routes.join(', ')}
                     </div>
                   )}
                 </td>
-                <td className="px-4 py-2 font-mono text-[11px] text-slate-400">{p.ips[0]}</td>
-                <td className="px-4 py-2 text-[11px] text-slate-400">
+                <td className="px-4 py-2 font-mono text-[12px] text-slate-400">{p.ips[0]}</td>
+                <td className="px-4 py-2 text-[12px] text-slate-400">
                   {!p.online ? `最后在线 ${formatTime(p.last_seen)}` : p.active ? (p.direct ? '直连' : `中继 ${p.relay || ''}`) : '空闲'}
                 </td>
-                <td className="px-4 py-2 text-right font-mono text-[11px] text-slate-500">
+                <td className="px-4 py-2 text-right font-mono text-[12px] text-slate-500">
                   ↑{formatBytes(p.tx_bytes)} ↓{formatBytes(p.rx_bytes)}
                 </td>
                 <td className="px-4 py-2 text-right">
@@ -442,7 +442,7 @@ function PeersTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
                         const out = await run('ping-' + p.id, '/ping', { peer: p.ips[0] || p.host_name })
                         if (out !== null) setPingOut({ peer: p.host_name, text: out })
                       }}
-                      className="rounded px-2 py-1 text-[11px] text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40"
+                      className="rounded px-2 py-1 text-[12px] text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40"
                     >
                       {busy === 'ping-' + p.id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Ping'}
                     </button>
@@ -451,7 +451,7 @@ function PeersTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
                         type="button"
                         disabled={busy === 'set-exit'}
                         onClick={() => run('set-exit', '/set', { exit_node: p.exit_node ? '' : p.ips[0] })}
-                        className="rounded px-2 py-1 text-[11px] text-violet-300 hover:bg-violet-500/10"
+                        className="rounded px-2 py-1 text-[12px] text-violet-300 hover:bg-violet-500/10"
                       >
                         {p.exit_node ? '停用出口' : '设为出口'}
                       </button>
@@ -498,15 +498,15 @@ function LoginTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
 
   return (
     <div className="space-y-5">
-      <h1 className="text-lg font-bold text-white">账号与登录</h1>
+      <h1 className="text-lg font-semibold text-slate-100">账号与登录</h1>
 
       {st.auth_url && (
         <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 text-xs text-amber-200">
           <div>
             <div className="font-medium">等待在浏览器中完成登录授权</div>
-            <div className="mt-0.5 break-all font-mono text-[11px] opacity-80">{st.auth_url}</div>
+            <div className="mt-0.5 break-all font-mono text-[12px] opacity-80">{st.auth_url}</div>
           </div>
-          <a href={st.auth_url} target="_blank" rel="noopener noreferrer" className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 font-medium text-slate-950 hover:bg-amber-400">
+          <a href={st.auth_url} target="_blank" rel="noopener noreferrer" className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 font-medium text-black hover:bg-amber-400">
             <Link2 className="h-3.5 w-3.5" /> 打开登录链接
           </a>
         </div>
@@ -535,7 +535,7 @@ function LoginTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
             {st.login_servers.length > 0 && (
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {st.login_servers.map((s) => (
-                  <button key={s} type="button" onClick={() => setServer(s)} className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 hover:bg-slate-700">
+                  <button key={s} type="button" onClick={() => setServer(s)} className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-300 hover:bg-slate-700">
                     {s}
                   </button>
                 ))}
@@ -545,7 +545,7 @@ function LoginTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
           <div>
             <label className="ui-label">预授权密钥（可选）</label>
             <input className="ui-input font-mono" type="password" autoComplete="off" value={authKey} placeholder="留空则生成浏览器登录链接" onChange={(e) => setAuthKey(e.target.value)} />
-            <div className="mt-1 text-[11px] text-slate-500">本机执行时密钥经临时文件传递，不会出现在进程列表中</div>
+            <div className="mt-1 text-[12px] text-slate-500">本机执行时密钥经临时文件传递，不会出现在进程列表中</div>
           </div>
           <div>
             <label className="ui-label">主机名（可选）</label>
@@ -555,7 +555,7 @@ function LoginTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
             <input type="checkbox" className="accent-violet-500" checked={acceptRoutes} onChange={(e) => setAcceptRoutes(e.target.checked)} /> 接收子网路由
           </label>
           <div className="flex justify-end">
-            <button type="submit" disabled={busy === 'login'} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-violet-600 px-4 font-medium text-white hover:bg-violet-500 disabled:opacity-50">
+            <button type="submit" disabled={busy === 'login'} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 font-medium text-white hover:bg-indigo-500 disabled:opacity-50">
               {busy === 'login' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {authKey ? '使用密钥登录' : '获取登录链接'}
             </button>
@@ -571,7 +571,7 @@ function LoginTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
               <RefreshCw className="h-3.5 w-3.5" />
             </button>
           </div>
-          {accErr && <div className="text-[11px] text-slate-500">{accErr}</div>}
+          {accErr && <div className="text-[12px] text-slate-500">{accErr}</div>}
           {accounts?.map((a) => {
             const id = String(a.ID ?? a.id ?? '')
             const name = a.Name || a.Nickname || a.Tailnet || id
@@ -580,12 +580,12 @@ function LoginTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
               <div key={id} className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-2">
                 <div className="min-w-0">
                   <div className="truncate font-medium text-slate-200">{name}</div>
-                  <div className="truncate text-[10px] text-slate-500">{a.Account || a.Tailnet || ''}</div>
+                  <div className="truncate text-[11px] text-slate-500">{a.Account || a.Tailnet || ''}</div>
                 </div>
                 {selected ? (
-                  <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-300">当前</span>
+                  <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-300">当前</span>
                 ) : (
-                  <button type="button" disabled={busy === 'switch'} onClick={() => run('switch', '/switch', { id })} className="rounded px-2 py-1 text-[11px] text-violet-300 hover:bg-violet-500/10">
+                  <button type="button" disabled={busy === 'switch'} onClick={() => run('switch', '/switch', { id })} className="rounded px-2 py-1 text-[12px] text-violet-300 hover:bg-violet-500/10">
                     切换
                   </button>
                 )}
@@ -607,12 +607,12 @@ function LoginTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
                   },
                 })
               }
-              className="inline-flex items-center gap-1 text-[11px] text-rose-300 hover:underline"
+              className="inline-flex items-center gap-1 text-[12px] text-rose-300 hover:underline"
             >
               <LogOut className="h-3 w-3" /> 登出当前账号
             </button>
           )}
-          <div className="flex items-start gap-1.5 border-t border-slate-800 pt-3 text-[11px] text-slate-500">
+          <div className="flex items-start gap-1.5 border-t border-slate-800 pt-3 text-[12px] text-slate-500">
             <Network className="mt-0.5 h-3 w-3 shrink-0" />
             在「远程部署」中一键安装 Headscale 后，服务器地址会自动加入上面的常用控制服务器
           </div>

@@ -52,7 +52,7 @@ export function DockerConfigFields({ value, onChange, compact = false }: Props) 
               key={opt.id}
               type="button"
               onClick={() => update({ deploy_mode: opt.id as DockerConfig['deploy_mode'] })}
-              className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
+              className={`rounded-md border px-2.5 py-1 text-[12px] font-medium transition ${
                 mode === opt.id
                   ? 'border-sky-500 bg-sky-500/20 text-sky-200'
                   : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
@@ -148,7 +148,7 @@ export function DockerConfigFields({ value, onChange, compact = false }: Props) 
                 value={(dc.ports || []).join('\n')}
                 onChange={(e) => update({ ports: linesToList(e.target.value) })}
                 placeholder={'127.0.0.1:8080:8080\n127.0.0.1:9090:9090'}
-                className="ui-textarea font-mono text-[11px]"
+                className="ui-textarea font-mono text-[12px]"
               />
             </div>
             <div>
@@ -158,7 +158,7 @@ export function DockerConfigFields({ value, onChange, compact = false }: Props) 
                 value={(dc.volumes || []).join('\n')}
                 onChange={(e) => update({ volumes: linesToList(e.target.value) })}
                 placeholder={'./data:/app/data\n/etc/localtime:/etc/localtime:ro'}
-                className="ui-textarea font-mono text-[11px]"
+                className="ui-textarea font-mono text-[12px]"
               />
             </div>
           </div>
@@ -222,7 +222,7 @@ export function DockerConfigFields({ value, onChange, compact = false }: Props) 
         </>
       )}
 
-      <div className="text-[11px] text-sky-300/80">
+      <div className="text-[12px] text-sky-300/80">
         提示：服务默认环境变量与本实例环境变量会自动合并写入 <code className="text-sky-200">shared/.env</code>，并通过{' '}
         <code className="text-sky-200">{mode === 'compose' ? '.env' : '--env-file'}</code> 注入容器。
       </div>

@@ -35,7 +35,7 @@ export function LocalOverviewPage({ data, actions }: { data: LocalOverview | nul
         <div className="ui-card p-4">
           <div className="text-xs text-slate-400">已纳管服务</div>
           <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-slate-100">{counts?.total ?? 0}</div>
-          <div className="mt-2 flex gap-3 text-[11px]">
+          <div className="mt-2 flex gap-3 text-[12px]">
             <span className="text-emerald-300">运行 {counts?.running ?? 0}</span>
             <span className="text-slate-400">停止 {counts?.stopped ?? 0}</span>
             <span className={counts?.abnormal ? 'text-rose-300' : 'text-slate-500'}>异常 {counts?.abnormal ?? 0}</span>
@@ -76,7 +76,7 @@ export function LocalOverviewPage({ data, actions }: { data: LocalOverview | nul
                 </div>
                 <ServiceRowActions svc={s} actions={actions} />
               </div>
-              <div className="mt-3 grid grid-cols-3 gap-2 font-mono text-[11px]">
+              <div className="mt-3 grid grid-cols-3 gap-2 font-mono text-[12px]">
                 <div>
                   <div className="text-slate-500">CPU</div>
                   <div className="text-slate-200">{s.status.state === 'running' ? formatCPU(s.usage.cpu) : '—'}</div>
@@ -93,9 +93,9 @@ export function LocalOverviewPage({ data, actions }: { data: LocalOverview | nul
               {(s.usage.ports.length > 0 || s.status.error) && (
                 <div className="mt-2.5 flex flex-wrap gap-1">
                   {s.usage.ports.slice(0, 6).map((p) => (
-                    <span key={p} className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">:{p}</span>
+                    <span key={p} className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">:{p}</span>
                   ))}
-                  {s.status.error && <span className="truncate text-[10px] text-rose-300">{s.status.error}</span>}
+                  {s.status.error && <span className="truncate text-[11px] text-rose-300">{s.status.error}</span>}
                 </div>
               )}
             </div>

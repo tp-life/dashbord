@@ -170,7 +170,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
   const headers = cfg.custom_headers || []
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
       <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 shadow-2xl">
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-800 px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -179,11 +179,11 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
               Caddy 站点编排 · {deployment.project_name} @ {deployment.host_name}
               {deployment.instance_name ? ` (${deployment.instance_name})` : ''}
             </span>
-            <span className="hidden shrink-0 rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-400 sm:inline-block">
+            <span className="hidden shrink-0 rounded bg-slate-800 px-2 py-0.5 font-mono text-[12px] text-slate-400 sm:inline-block">
               /etc/caddy/conf.d/{getCaddyFileKey(deployment)}.caddy
             </span>
           </div>
-          <button onClick={onClose} className="shrink-0 rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+          <button onClick={onClose} className="shrink-0 rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -194,7 +194,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
             <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3.5 py-2.5">
               <div>
                 <div className="text-sm font-medium text-slate-200">启用 Caddy 托管该站点</div>
-                <div className="text-[11px] text-slate-400">校验或重载失败时均自动回滚旧配置并回显详细原因</div>
+                <div className="text-[12px] text-slate-400">校验或重载失败时均自动回滚旧配置并回显详细原因</div>
               </div>
               <input
                 type="checkbox"
@@ -207,27 +207,27 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
             {/* Quick presets + Raw toggle */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="flex items-center gap-1 text-[11px] text-slate-400">
+                <span className="flex items-center gap-1 text-[12px] text-slate-400">
                   <Sparkles className="h-3 w-3 text-cyan-400" /> 场景预设：
                 </span>
                 <button
                   type="button"
                   onClick={() => applyPreset('backend')}
-                  className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:border-cyan-500/50"
+                  className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[12px] text-slate-200 hover:border-cyan-500/50"
                 >
                   纯后端反代+WS
                 </button>
                 <button
                   type="button"
                   onClick={() => applyPreset('spa')}
-                  className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:border-cyan-500/50"
+                  className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[12px] text-slate-200 hover:border-cyan-500/50"
                 >
                   前端SPA+API
                 </button>
                 <button
                   type="button"
                   onClick={() => applyPreset('bypass443_https')}
-                  className="rounded border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-300 hover:bg-amber-500/20"
+                  className="rounded border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[12px] text-amber-300 hover:bg-amber-500/20"
                   title="443 被 xray/nginx 占用时，使用域名+8443端口并自动申请 HTTPS 证书"
                 >
                   避开443 (域名:8443)
@@ -235,7 +235,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                 <button
                   type="button"
                   onClick={() => applyPreset('bypass443_http')}
-                  className="rounded border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-300 hover:bg-amber-500/20"
+                  className="rounded border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[12px] text-amber-300 hover:bg-amber-500/20"
                   title="仅走 80 端口 HTTP"
                 >
                   避开443 (域名HTTP)
@@ -302,7 +302,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                         <Cloud className="h-3.5 w-3.5 text-amber-400" />
                         <span>Cloudflare DNS 自动解析</span>
                         {deployment.host_address && (
-                          <span className="font-mono text-[11px] text-amber-300/80">
+                          <span className="font-mono text-[12px] text-amber-300/80">
                             → 目标机 {deployment.host_address}
                           </span>
                         )}
@@ -312,7 +312,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                           type="button"
                           disabled={syncingDNSOnly || !cleanDomain}
                           onClick={handleSyncDNSOnly}
-                          className="flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-40"
+                          className="flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[12px] font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-40"
                         >
                           {syncingDNSOnly ? <Loader2 className="h-3 w-3 animate-spin" /> : <Cloud className="h-3 w-3" />}
                           立即同步 DNS
@@ -325,7 +325,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                               onClose()
                               onOpenCloudflare()
                             }}
-                            className="text-[11px] text-amber-300 underline hover:text-amber-200"
+                            className="text-[12px] text-amber-300 underline hover:text-amber-200"
                           >
                             去配置 Cloudflare Token →
                           </button>
@@ -333,7 +333,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                       )}
                     </div>
                     {cfConfig?.configured ? (
-                      <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-300">
+                      <div className="flex flex-wrap items-center gap-4 text-[12px] text-slate-300">
                         <label className="flex cursor-pointer items-center gap-1.5">
                           <input
                             type="checkbox"
@@ -365,7 +365,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                          )}
                        </div>
                     ) : (
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-[12px] text-slate-400">
                         配置 Cloudflare API Token 后，可在这里一键自动把域名解析到目标机器 IP，无需切去 Cloudflare 后台手动建记录。
                       </div>
                     )}
@@ -387,13 +387,13 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                           ],
                         })
                       }
-                      className="flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+                      className="flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[12px] text-slate-200 hover:bg-slate-700"
                     >
                       <Plus className="h-3 w-3" /> 添加反代
                     </button>
                   </div>
                   {cfg.upstreams.length === 0 ? (
-                    <div className="text-[11px] text-slate-500">未添加反代规则（纯后端服务请点右上角添加 `/` → `127.0.0.1:端口`）</div>
+                    <div className="text-[12px] text-slate-500">未添加反代规则（纯后端服务请点右上角添加 `/` → `127.0.0.1:端口`）</div>
                   ) : (
                     cfg.upstreams.map((up, idx) => (
                       <div key={idx} className="space-y-2 rounded-lg border border-slate-800 bg-slate-900/80 p-2.5">
@@ -427,7 +427,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
-                        <div className="flex flex-wrap gap-4 text-[11px] text-slate-400">
+                        <div className="flex flex-wrap gap-4 text-[12px] text-slate-400">
                           <label className="flex items-center gap-1.5">
                             <input
                               type="checkbox"
@@ -576,7 +576,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                     <button
                       type="button"
                       onClick={() => setCfg({ ...cfg, custom_headers: [...headers, { key: '', value: '' }] })}
-                      className="flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200"
+                      className="flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[12px] text-slate-200"
                     >
                       <Plus className="h-3 w-3" /> 添加 Header
                     </button>
@@ -622,7 +622,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                     value={cfg.extra_directives || ''}
                     onChange={(e) => setCfg({ ...cfg, extra_directives: e.target.value })}
                     placeholder="例如：respond /health 200"
-                    className="w-full rounded-lg border border-slate-700 bg-[#070a12] p-2.5 font-mono text-[11px] text-slate-200"
+                    className="w-full rounded-lg border border-slate-700 ui-code p-2.5 font-mono text-[12px] text-slate-200"
                   />
                 </div>
               </div>
@@ -633,14 +633,14 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                   rows={18}
                   value={cfg.raw_snippet}
                   onChange={(e) => setCfg({ ...cfg, raw_snippet: e.target.value })}
-                  className="w-full rounded-lg border border-slate-700 bg-[#070a12] p-3 font-mono text-xs text-cyan-200 focus:border-cyan-500 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-700 ui-code p-3 font-mono text-xs text-cyan-200 focus:border-cyan-500 focus:outline-none"
                 />
               </div>
             )}
           </div>
 
           {/* Right: Live Caddyfile Preview */}
-          <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#070a12] lg:col-span-5">
+          <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-800 ui-code lg:col-span-5">
             <div className="shrink-0 border-b border-slate-800 px-3.5 py-2 text-xs font-medium text-slate-400">
               实时生成的 Caddyfile 预览
             </div>
@@ -665,7 +665,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
           <button
             disabled={applying}
             onClick={applyCaddy}
-            className="flex items-center gap-2 rounded-lg bg-cyan-600 px-4 py-2 text-xs font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
+            className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
           >
             {applying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
             校验并安全生效 (caddy validate &amp; reload)
