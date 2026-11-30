@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestBusDeliversIsolatesFailuresAndLogs(t *testing.T) {
@@ -43,4 +44,43 @@ func TestBusDeliversIsolatesFailuresAndLogs(t *testing.T) {
 	}
 	var nilBus *Bus
 	nilBus.Publish(Event{Type: TypeHeadscaleInstalled}) // must not panic
+}
+
+func TestTapAndOnDelivery(t *testing.T) {
+	b := New()
+	var tapped []string
+	b.Tap(func(ev Event) { tapped = append(tapped, ev.Type) }) // synchronous, in order
+	got := make(chan Delivery, 1)
+	b.OnDelivery(func(d Delivery) { got <- d })
+	b.Subscribe("b", "sub", func(ctx context.Context, ev Event) (string, error) { return "done", nil })
+
+	b.Publish(Event{Type: "a"})
+	b.Publish(Event{Type: "b", Source: "src"})
+	if len(tapped) != 2 || tapped[0] != "a" || tapped[1] != "b" {
+		t.Fatalf("tapped = %v", tapped)
+	}
+	select {
+	case d := <-got:
+		if d.Subscriber != "sub" || !d.OK || d.Message != "done" || d.Source != "src" {
+			t.Fatalf("delivery = %+v", d)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no delivery callback")
+	}
+}
+
+func TestTaskEventSeverity(t *testing.T) {
+	cases := map[string]string{"success": SeverityOK, "cancelled": SeverityWarn, "error": SeverityError}
+	for status, sev := range cases {
+		ev := TaskEvent(Task{ID: "x", Title: "T", Status: status, Message: "m"}, false)
+		if ev.Type != TypeTaskFinished || ev.Severity != sev || ev.Detail != "m" {
+			t.Errorf("%s: %+v", status, ev)
+		}
+	}
+	if ev := TaskEvent(Task{Status: "running"}, true); ev.Type != TypeTaskStarted {
+		t.Errorf("started: %+v", ev)
+	}
+	if ev := TaskEvent(Task{Status: "running"}, false); ev.Type != TypeTaskProgress {
+		t.Errorf("progress: %+v", ev)
+	}
 }

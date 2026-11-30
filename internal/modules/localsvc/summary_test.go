@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"dashbord/internal/crypto"
+	"dashbord/internal/events"
 	"dashbord/internal/store"
 )
 
@@ -81,5 +82,27 @@ func TestStatusOfRefUnknownKind(t *testing.T) {
 	m, _ := newSummaryModule(t, newFakeRunner())
 	if rs := m.StatusOfRef(context.Background(), "nope", "", "x"); rs.State != StateUnknown {
 		t.Fatalf("got %+v", rs)
+	}
+}
+
+func TestPublishStateChange(t *testing.T) {
+	m, _ := newSummaryModule(t, newFakeRunner())
+	bus := events.New()
+	var got []events.Event
+	bus.Tap(func(ev events.Event) { got = append(got, ev) })
+	m.Events = bus
+	svc := &store.LocalService{ID: "s1", Name: "nginx"}
+
+	m.publishStateChange(svc, StateStarting, Status{State: StateRunning}) // same class: no event
+	m.publishStateChange(svc, StateRunning, Status{State: StateFailed, Error: "exit 1"})
+	m.publishStateChange(svc, StateFailed, Status{State: StateRunning})
+	if len(got) != 2 {
+		t.Fatalf("events = %+v", got)
+	}
+	if got[0].Severity != events.SeverityError || got[0].Summary != "nginx 运行失败" || got[0].Detail != "exit 1" || got[0].Link.Ref != "s1" {
+		t.Fatalf("failed event = %+v", got[0])
+	}
+	if got[1].Severity != events.SeverityOK || got[1].Summary != "nginx 已启动" {
+		t.Fatalf("running event = %+v", got[1])
 	}
 }

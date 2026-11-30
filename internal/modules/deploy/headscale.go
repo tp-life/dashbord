@@ -106,7 +106,10 @@ func (s *Server) handleInstallHeadscale(w http.ResponseWriter, r *http.Request) 
 		if opts.MagicDNS {
 			ev.MagicDNSSuffix = opts.BaseDomain
 		}
-		s.Events.Publish(events.Event{Type: events.TypeHeadscaleInstalled, Source: "deploy", Summary: "Headscale 安装完成: " + opts.ServerURL(), Data: ev})
+		s.Events.Publish(events.Event{
+			Type: events.TypeHeadscaleInstalled, Source: "deploy", Summary: "Headscale 安装完成: " + opts.ServerURL(),
+			Severity: events.SeverityOK, Detail: "位于 " + h.Name, Link: &events.Link{Module: "deploy", Tab: "hosts", Ref: h.ID}, Data: ev,
+		})
 		return nil
 	}
 

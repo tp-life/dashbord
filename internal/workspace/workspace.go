@@ -62,8 +62,8 @@ func (w *Module) Mount(r chi.Router) {
 	r.Put("/workspace/layout", w.handleSaveLayout)
 }
 
-// invalidate drops the cached summary (after layout changes; later also on events).
-func (w *Module) invalidate() {
+// Invalidate drops the cached summary (after layout changes and on activity events).
+func (w *Module) Invalidate() {
 	w.mu.Lock()
 	w.cache = nil
 	w.mu.Unlock()
@@ -232,6 +232,6 @@ func (w *Module) handleSaveLayout(rw http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(rw, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	w.invalidate()
+	w.Invalidate()
 	httpx.WriteJSON(rw, http.StatusOK, Arrange(merged, visible))
 }

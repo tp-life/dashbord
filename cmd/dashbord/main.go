@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"dashbord/internal/activity"
 	"dashbord/internal/cmdkit"
 	"dashbord/internal/config"
 	"dashbord/internal/connector"
@@ -55,10 +56,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("init local services module: %v", err)
 	}
+	// The event bus links modules (integrations, activity feed); create it before anything publishes.
+	bus := events.New()
+	localMod.Events = bus
 	localMod.Start()
 
 	// External tools (plan B): separate processes integrated through their API or CLI.
-	bus := events.New()
 	localRunner := cmdkit.NewExecRunner(st.LocalSudoPassword)
 	proxydInteg := proxyd.New()
 	proxydInteg.Local = localRunner
@@ -72,13 +75,19 @@ func main() {
 	connectors.Start()
 
 	deployMod := deploy.NewServer(st, depEngine)
-	deployMod.Events = bus
+	deployMod.SetEvents(bus)
+
+	work := workspace.New(st, connectors, deployMod, localMod)
+	hub := activity.New(st, bus)
+	hub.OnChange = work.Invalidate
+	hub.Start()
 
 	srv := core.New(st,
 		deployMod,
 		localMod,
 		connectors,
-		workspace.New(st, connectors, deployMod, localMod),
+		work,
+		hub,
 	)
 	defer srv.Close()
 
@@ -87,6 +96,8 @@ func main() {
 		Handler:           srv.Router(),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
+	// End event streams first so a graceful shutdown does not wait for long-lived SSE requests.
+	httpServer.RegisterOnShutdown(func() { _ = hub.Close() })
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

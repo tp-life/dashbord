@@ -40,6 +40,13 @@ type Server struct {
 // ID implements module.Module.
 func (s *Server) ID() string { return "deploy" }
 
+// SetEvents links the module and its task managers to the event bus (integrations, task tray).
+func (s *Server) SetEvents(bus *events.Bus) {
+	s.Events = bus
+	s.InitTasks.Events = bus
+	s.DeployTasks.Events = bus
+}
+
 // Close implements module.Module: stops the periodic auto-inspection loop.
 func (s *Server) Close() error {
 	s.reloadAutoInspect(0)

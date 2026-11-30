@@ -97,6 +97,7 @@ func (s *Server) handleInstallProxyNode(w http.ResponseWriter, r *http.Request) 
 		if addToProxyd {
 			s.Events.Publish(events.Event{
 				Type: events.TypeNodeDeployed, Source: "deploy", Summary: "节点部署完成: " + opts.Name,
+				Severity: events.SeverityOK, Detail: "位于 " + h.Name, Link: &events.Link{Module: "deploy", Tab: "hosts", Ref: h.ID},
 				Data: events.NodeDeployed{HostID: h.ID, HostName: h.Name, Name: opts.Name, Protocol: "vless-reality", ShareLink: link},
 			})
 			emit("[proxyd] 已提交加入 proxyd 手动节点，结果见「外部工具 · 联动记录」")

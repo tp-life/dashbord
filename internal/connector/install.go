@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 	"dashbord/internal/store"
 )
@@ -70,6 +71,25 @@ func (j *installJob) snapshot() map[string]any {
 	}
 }
 
+// installTask describes the job for the task tray.
+func installTask(in Integration, j *installJob) events.Task {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	t := events.Task{
+		ID: fmt.Sprintf("install.%s.%d", in.ID(), j.Started.UnixNano()), Kind: "install", Module: in.ID(),
+		Title: "安装 " + in.Spec().Title, Status: "running", Link: &events.Link{Module: in.ID()}, StartedAt: j.Started,
+	}
+	if j.Done {
+		fin := j.Finished
+		t.FinishedAt = &fin
+		t.Status, t.Message = "success", j.Message
+		if j.Error != "" {
+			t.Status, t.Message = "error", j.Error
+		}
+	}
+	return t
+}
+
 // installTimeout bounds a whole install (download included).
 const installTimeout = 15 * time.Minute
 
@@ -128,10 +148,12 @@ func (m *Manager) handleInstall(w http.ResponseWriter, r *http.Request) {
 	m.jobs[in.ID()] = job
 	m.jobMu.Unlock()
 
+	m.bus.Publish(events.TaskEvent(installTask(in, job), true))
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
 		m.runInstall(in, ins, job)
+		m.bus.Publish(events.TaskEvent(installTask(in, job), false))
 	}()
 	httpx.WriteJSON(w, http.StatusAccepted, job.snapshot())
 }

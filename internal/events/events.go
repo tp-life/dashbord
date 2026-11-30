@@ -19,7 +19,75 @@ const (
 	TypeHeadscaleInstalled = "headscale.installed"
 	TypeNodeDeployed       = "node.deployed"
 	TypeConnectorStatus    = "connector.status"
+
+	// Background task lifecycle (deploy, init, build, install); see Task.
+	TypeTaskStarted  = "task.started"
+	TypeTaskProgress = "task.progress"
+	TypeTaskFinished = "task.finished"
+	// TypeServiceState is published when a managed local service changes state; see ServiceState.
+	TypeServiceState = "local.service.state"
 )
+
+// Severities of an event as shown in the activity feed.
+const (
+	SeverityInfo  = "info"
+	SeverityOK    = "ok"
+	SeverityWarn  = "warn"
+	SeverityError = "error"
+)
+
+// Link points at a place in the web UI (#module/tab, optional entity reference).
+type Link struct {
+	Module string `json:"module"`
+	Tab    string `json:"tab,omitempty"`
+	Ref    string `json:"ref,omitempty"`
+}
+
+// Task describes a background task for the task tray. It never carries logs or credentials.
+type Task struct {
+	ID         string     `json:"id"`
+	Kind       string     `json:"kind"`   // deploy | init | build | install
+	Module     string     `json:"module"` // module that owns the task
+	Title      string     `json:"title"`
+	Status     string     `json:"status"` // running | success | error | cancelled
+	Stage      string     `json:"stage,omitempty"`
+	Message    string     `json:"message,omitempty"`
+	Link       *Link      `json:"link,omitempty"`
+	StartedAt  time.Time  `json:"started_at"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// ServiceState is published by the local services module on a state change.
+type ServiceState struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Message string `json:"message,omitempty"`
+}
+
+// TaskEvent builds the event for a task lifecycle step (type derived from status and started).
+func TaskEvent(t Task, started bool) Event {
+	ev := Event{Source: t.Module, Data: t, Link: t.Link}
+	switch {
+	case started:
+		ev.Type, ev.Severity, ev.Summary = TypeTaskStarted, SeverityInfo, t.Title+" 已开始"
+	case t.Status == "running":
+		ev.Type, ev.Severity, ev.Summary = TypeTaskProgress, SeverityInfo, t.Title
+	default:
+		ev.Type = TypeTaskFinished
+		switch t.Status {
+		case "success":
+			ev.Severity, ev.Summary = SeverityOK, t.Title+" 已完成"
+		case "cancelled":
+			ev.Severity, ev.Summary = SeverityWarn, t.Title+" 已中止"
+		default:
+			ev.Severity, ev.Summary = SeverityError, t.Title+" 失败"
+		}
+		ev.Detail = t.Message
+	}
+	return ev
+}
 
 // HeadscaleInstalled is published by the deploy module after a successful Headscale install.
 type HeadscaleInstalled struct {
@@ -43,16 +111,21 @@ type NodeDeployed struct {
 type ConnectorStatus struct {
 	ID      string `json:"id"`
 	State   string `json:"state"`
+	Prev    string `json:"prev,omitempty"`
 	Message string `json:"message,omitempty"`
 }
 
-// Event is one published occurrence.
+// Event is one published occurrence. Summary/Detail are user-facing text and must never contain
+// credentials; Data is the typed payload for subscribers and is never serialized generically.
 type Event struct {
-	Type    string    `json:"type"`
-	Source  string    `json:"source"`
-	Summary string    `json:"summary"`
-	Data    any       `json:"-"`
-	At      time.Time `json:"at"`
+	Type     string    `json:"type"`
+	Source   string    `json:"source"`
+	Summary  string    `json:"summary"`
+	Detail   string    `json:"detail,omitempty"`
+	Severity string    `json:"severity,omitempty"`
+	Link     *Link     `json:"link,omitempty"`
+	Data     any       `json:"-"`
+	At       time.Time `json:"at"`
 }
 
 // Handler reacts to an event. The returned message (or error) is recorded in the delivery log.
@@ -82,10 +155,28 @@ const (
 
 // Bus is safe for concurrent use. The zero value is not usable; call New.
 type Bus struct {
-	mu   sync.RWMutex
-	subs map[string][]subscription
-	log  []Delivery
-	wg   sync.WaitGroup
+	mu         sync.RWMutex
+	subs       map[string][]subscription
+	taps       []func(Event)
+	deliveryFn []func(Delivery)
+	log        []Delivery
+	wg         sync.WaitGroup
+}
+
+// Tap registers fn to observe every published event, synchronously and in publish order.
+// fn must not block (hand off to a buffered channel); it is how the activity feed sees events.
+func (b *Bus) Tap(fn func(Event)) {
+	b.mu.Lock()
+	b.taps = append(b.taps, fn)
+	b.mu.Unlock()
+}
+
+// OnDelivery registers fn to observe every recorded subscriber delivery (link results).
+// It is called from the delivering goroutine and must not block.
+func (b *Bus) OnDelivery(fn func(Delivery)) {
+	b.mu.Lock()
+	b.deliveryFn = append(b.deliveryFn, fn)
+	b.mu.Unlock()
 }
 
 // New returns an empty bus.
@@ -108,7 +199,11 @@ func (b *Bus) Publish(ev Event) {
 	}
 	b.mu.RLock()
 	subs := append([]subscription(nil), b.subs[ev.Type]...)
+	taps := append([]func(Event){}, b.taps...)
 	b.mu.RUnlock()
+	for _, tap := range taps {
+		tap(ev)
+	}
 	for _, s := range subs {
 		b.wg.Add(1)
 		go b.deliver(ev, s)
@@ -142,7 +237,11 @@ func (b *Bus) deliver(ev Event, s subscription) {
 	if len(b.log) > maxLog {
 		b.log = append([]Delivery(nil), b.log[len(b.log)-maxLog:]...)
 	}
+	fns := append([]func(Delivery){}, b.deliveryFn...)
 	b.mu.Unlock()
+	for _, fn := range fns {
+		fn(d)
+	}
 }
 
 // Log returns recorded deliveries, newest first.

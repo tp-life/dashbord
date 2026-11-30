@@ -226,6 +226,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateLocalServices(); err != nil {
 		return err
 	}
+	if err := s.migrateActivity(); err != nil {
+		return err
+	}
 	return nil
 }
 

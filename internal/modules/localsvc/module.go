@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"dashbord/internal/events"
 	"dashbord/internal/store"
 )
 
@@ -39,6 +40,9 @@ type Module struct {
 
 	discMu    sync.Mutex
 	discCache map[string]discEntry
+
+	// Events receives service state changes (activity feed); nil disables them.
+	Events *events.Bus
 
 	lastAccess atomic.Int64
 	wake       chan struct{}
@@ -235,6 +239,7 @@ func (m *Module) sampleOne(ctx context.Context, svc *store.LocalService, table *
 		snap.Usage = m.col.usage(ctx, pids)
 	}
 	m.mu.Lock()
+	prev := m.snaps[svc.ID]
 	m.snaps[svc.ID] = snap
 	h := append(m.hist[svc.ID], MetricPoint{T: snap.CheckedAt.UnixMilli(), CPU: snap.Usage.CPU, RSS: snap.Usage.RSS})
 	cutoff := time.Now().Add(-historyWindow).UnixMilli()
@@ -244,6 +249,9 @@ func (m *Module) sampleOne(ctx context.Context, svc *store.LocalService, table *
 	}
 	m.hist[svc.ID] = h[i:]
 	m.mu.Unlock()
+	if prev != nil {
+		m.publishStateChange(svc, prev.Status.State, snap.Status)
+	}
 	return snap
 }
 

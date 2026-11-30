@@ -132,11 +132,21 @@ func (m *Manager) check(in Integration) Status {
 	m.status[in.ID()] = st
 	m.mu.Unlock()
 	if prev.State != st.State {
-		m.bus.Publish(events.Event{
-			Type: events.TypeConnectorStatus, Source: in.ID(),
-			Summary: in.Spec().Title + " → " + st.State,
-			Data:    events.ConnectorStatus{ID: in.ID(), State: st.State, Message: st.Message},
-		})
+		title := in.Spec().Title
+		ev := events.Event{
+			Type: events.TypeConnectorStatus, Source: in.ID(), Detail: st.Message,
+			Link: &events.Link{Module: in.ID()},
+			Data: events.ConnectorStatus{ID: in.ID(), State: st.State, Prev: prev.State, Message: st.Message},
+		}
+		switch st.State {
+		case StateOK:
+			ev.Severity, ev.Summary = events.SeverityOK, title+" 已连接"
+		case StateError:
+			ev.Severity, ev.Summary = events.SeverityError, title+" 连接失败"
+		default:
+			ev.Severity, ev.Summary = events.SeverityInfo, title+" 状态未知"
+		}
+		m.bus.Publish(ev)
 	}
 	return st
 }

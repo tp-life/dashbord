@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"dashbord/internal/events"
 	"dashbord/internal/module"
 	"dashbord/internal/store"
 )
@@ -163,4 +164,40 @@ func pctTone(p float64) module.Tone {
 // Manifest implements module.Describer.
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{ID: m.ID(), Title: "本机服务", Description: "本机服务与进程管理", Kind: module.KindBuiltin, Enabled: true, State: "ok"}
+}
+
+// stateClass folds transitional states so starting → running does not produce two events.
+func stateClass(s string) string {
+	switch s {
+	case StateStarting:
+		return StateRunning
+	case StateStopping:
+		return StateStopped
+	}
+	return s
+}
+
+var stateChangeText = map[string]struct{ sev, text string }{
+	StateRunning:  {events.SeverityOK, "已启动"},
+	StateStopped:  {events.SeverityWarn, "已停止"},
+	StateFailed:   {events.SeverityError, "运行失败"},
+	StateNotFound: {events.SeverityWarn, "找不到服务"},
+	StateUnknown:  {events.SeverityWarn, "状态未知"},
+}
+
+// publishStateChange reports a managed service changing state between two samples.
+func (m *Module) publishStateChange(svc *store.LocalService, from string, to Status) {
+	if m.Events == nil || stateClass(from) == stateClass(to.State) {
+		return
+	}
+	txt, ok := stateChangeText[stateClass(to.State)]
+	if !ok {
+		txt = stateChangeText[StateUnknown]
+	}
+	m.Events.Publish(events.Event{
+		Type: events.TypeServiceState, Source: m.ID(), Severity: txt.sev,
+		Summary: svc.Name + " " + txt.text, Detail: to.Error,
+		Link: &events.Link{Module: m.ID(), Tab: "services", Ref: svc.ID},
+		Data: events.ServiceState{ID: svc.ID, Name: svc.Name, From: from, To: to.State, Message: to.Error},
+	})
 }
