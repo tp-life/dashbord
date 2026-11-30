@@ -10,6 +10,7 @@ import (
 
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
+	"dashbord/internal/svcmgr"
 )
 
 type ProbeResult struct {
@@ -59,25 +60,8 @@ func probeAndKeepClient(ctx context.Context, st *store.Store, host *store.Host) 
 }
 
 func probeWithClient(st *store.Store, host *store.Host, client *sshkit.Client) (*ProbeResult, error) {
-	probeScript := `
-OS_INFO=$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME" || uname -sr)
-ARCH=$(uname -m)
-BOOT_TIME=$(uptime -s 2>/dev/null || who -b 2>/dev/null | awk '{print $3" "$4}' || echo "")
-UPTIME_TXT=$(uptime -p 2>/dev/null || uptime | awk -F'up ' '{print $2}' | awk -F',' '{print $1}')
-CPU=$(top -bn1 2>/dev/null | awk -F'id,' '/Cpu\(s\)/{ split($1,a,","); gsub(/[^0-9.]/,"",a[length(a)]); printf "%.1f", 100 - a[length(a)] }' || echo "0")
-MEM=$(free 2>/dev/null | awk '/Mem:/{ if($2>0) printf "%.1f", ($3/$2)*100; else print "0" }' || echo "0")
-DISK=$(df -P / 2>/dev/null | awk 'NR==2{ gsub(/%/,"",$5); print $5 }' || echo "0")
-has_cmd() { command -v "$1" >/dev/null 2>&1 && echo 1 || echo 0; }
-echo "OS_INFO=$OS_INFO"
-echo "ARCH=$ARCH"
-echo "BOOT_TIME=$BOOT_TIME"
-echo "UPTIME_TXT=$UPTIME_TXT"
-echo "CPU=$CPU"
-echo "MEM=$MEM"
-echo "DISK=$DISK"
-echo "TOOLS=$(has_cmd caddy),$(has_cmd docker),$(has_cmd node),$(has_cmd python3),$(has_cmd uv),$(has_cmd rsync),$(has_cmd nginx)"
-`
-	out, runErr := client.Run(probeScript)
+	probeScript := hostProbeScript
+	out, runErr := client.RunPOSIXScript(probeScript)
 	if runErr != nil {
 		updated, _ := st.UpdateHostProbe(host.ID, host.OSInfo, host.Arch, host.LastBootTime, host.UptimeText,
 			host.CPUUsage, host.MemUsage, host.DiskUsage, host.InstalledTools, "offline", runErr.Error())
@@ -105,6 +89,11 @@ echo "TOOLS=$(has_cmd caddy),$(has_cmd docker),$(has_cmd node),$(has_cmd python3
 		}
 	}
 
+	if fam := normalizeFamily(kv["OS_FAMILY"]); fam != "" && fam != host.OSFamily {
+		if err := st.SetHostOSFamily(host.ID, fam); err != nil {
+			return nil, err
+		}
+	}
 	updated, err := st.UpdateHostProbe(host.ID, kv["OS_INFO"], arch, kv["BOOT_TIME"], kv["UPTIME_TXT"],
 		cpu, mem, disk, tools, "online", sudoNotice)
 	if err != nil {
@@ -143,27 +132,7 @@ func CheckDeploymentWithClient(st *store.Store, client *sshkit.Client, dep *stor
 	var status, msg string
 	switch dep.ProcessMode {
 	case "systemd":
-		out, err := client.Run(fmt.Sprintf("systemctl is-active %s 2>/dev/null; echo \"|$(systemctl is-enabled %s 2>/dev/null)\"",
-			sshkit.ShellQuote(dep.ServiceName), sshkit.ShellQuote(dep.ServiceName)))
-		parts := strings.Split(strings.TrimSpace(out), "|")
-		active := strings.TrimSpace(parts[0])
-		enabled := ""
-		if len(parts) > 1 {
-			enabled = strings.TrimSpace(parts[1])
-		}
-		if err == nil && active == "active" {
-			status = "running"
-			msg = fmt.Sprintf("systemd active (自启: %s)", enabled)
-		} else if active == "failed" {
-			status = "failed"
-			msg = fmt.Sprintf("systemd failed (自启: %s)", enabled)
-		} else {
-			status = "stopped"
-			if active == "" {
-				active = "未安装或未运行"
-			}
-			msg = fmt.Sprintf("systemd %s (自启: %s)", active, enabled)
-		}
+		status, msg = svcmgr.Status(client, dep)
 	case "docker":
 		cname := dep.EffectiveContainerName()
 		if dep.DockerConfig.DeployMode == "compose" {
@@ -225,7 +194,7 @@ func CheckDeploymentWithClient(st *store.Store, client *sshkit.Client, dep *stor
 			status = "running"
 			msg = "静态版本生效中 (" + strings.TrimSpace(out) + ")"
 			if dep.CaddyEnabled {
-				cOut, _ := client.Run("systemctl is-active caddy 2>/dev/null")
+				cOut, _ := client.Run(svcmgr.CaddyActiveCmd(client.Host()))
 				if strings.TrimSpace(cOut) != "active" {
 					status = "failed"
 					msg = "静态目录就绪，但 Caddy 未运行 (" + strings.TrimSpace(cOut) + ")"
@@ -277,16 +246,9 @@ func ControlDeployment(ctx context.Context, st *store.Store, deploymentID, actio
 	var out string
 	switch dep.ProcessMode {
 	case "systemd":
-		var cmd string
-		switch action {
-		case "start", "stop", "restart", "enable", "disable":
-			cmd = fmt.Sprintf("systemctl %s %s", action, sshkit.ShellQuote(dep.ServiceName))
-		default:
-			return nil, "", fmt.Errorf("不支持的操作: %s", action)
-		}
-		out, err = client.RunSudo(cmd)
+		out, err = svcmgr.Control(client, dep, action)
 		if err != nil {
-			return nil, out, fmt.Errorf("执行 %s 失败: %w (%s)", cmd, err, strings.TrimSpace(out))
+			return nil, out, err
 		}
 	case "docker":
 		cname := dep.EffectiveContainerName()
@@ -341,7 +303,7 @@ func ControlDeployment(ctx context.Context, st *store.Store, deploymentID, actio
 		}
 	case "static":
 		if dep.CaddyEnabled && (action == "restart" || action == "start") {
-			out, err = client.RunSudo("systemctl reload caddy || systemctl restart caddy")
+			out, err = client.RunSudo(svcmgr.CaddyReloadScript(client.Host()))
 			if err != nil {
 				return nil, out, err
 			}
@@ -486,6 +448,15 @@ func parseKV(out string) map[string]string {
 		}
 	}
 	return m
+}
+
+func normalizeFamily(raw string) string {
+	switch f := strings.ToLower(strings.TrimSpace(raw)); f {
+	case store.OSDebian, store.OSRHEL, store.OSArch, store.OSSUSE, store.OSAlpine, store.OSLinux, store.OSDarwin:
+		return f
+	default:
+		return ""
+	}
 }
 
 func normalizeArch(raw string) string {

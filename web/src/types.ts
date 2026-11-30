@@ -26,6 +26,8 @@ export interface Host {
   has_key_content: boolean
   has_sudo_password: boolean
   os_info: string
+  /** debian | rhel | arch | suse | alpine | linux | darwin; '' until first successful probe */
+  os_family?: string
   arch: string
   last_boot_time: string
   previous_boot_time: string
@@ -214,6 +216,8 @@ export interface InitScript {
   description: string
   category: 'builtin' | 'custom'
   script: string
+  /** comma list of OS families the script targets; '' = any */
+  platforms?: string
   created_at: string
   updated_at: string
 }

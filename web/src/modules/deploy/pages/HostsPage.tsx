@@ -5,6 +5,7 @@ import type { ConfirmState } from '../../../components/ConfirmModal'
 import { useEscape } from '../../../hooks/useEscape'
 import type { Deployment, Host, HostInput } from '../../../types'
 import { EmptyState, Page, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar } from '../../../ui/kit'
+import { isDarwin } from '../platform'
 
 interface Props {
   hosts: Host[]
@@ -206,7 +207,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
         <EmptyState
           icon={Server}
           title="还没有目标机器"
-          description="添加一台 Ubuntu / Debian 服务器，保存后会自动测试 SSH 与 sudo 连接。"
+          description="添加一台 Linux 服务器或 Mac，保存后会自动测试 SSH 与 sudo 连接并识别系统类型。"
           action={
             <button onClick={openCreate} className="ui-btn ui-btn-primary">
               <Plus className="h-4 w-4" /> 添加机器
@@ -333,8 +334,12 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                               <RowMenu
                                 items={[
                                   { label: '新机初始化', icon: Wrench, onClick: () => onOpenInit(h) },
-                                  { label: '安装 Headscale', icon: Network, onClick: () => onOpenHeadscale(h) },
-                                  { label: '自建代理节点', icon: Globe2, onClick: () => onOpenProxyNode(h) },
+                                  ...(isDarwin(h)
+                                    ? []
+                                    : [
+                                        { label: '安装 Headscale', icon: Network, onClick: () => onOpenHeadscale(h) },
+                                        { label: '自建代理节点', icon: Globe2, onClick: () => onOpenProxyNode(h) },
+                                      ]),
                                   { label: '编辑机器', icon: Edit2, onClick: () => openEdit(h), separator: true },
                                   { label: '删除机器', icon: Trash2, danger: true, onClick: () => remove(h) },
                                 ]}
@@ -411,7 +416,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                     required
                     value={form.username}
                     onChange={(e) => setForm({ ...form, username: e.target.value })}
-                    placeholder="ubuntu"
+                    placeholder="ubuntu / root / Mac 登录账号"
                     className="ui-input font-mono"
                   />
                 </div>

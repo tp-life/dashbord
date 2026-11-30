@@ -30,7 +30,8 @@ type Host struct {
 	HasKeyContent     bool           `json:"has_key_content"`
 	HasSudoPassword   bool           `json:"has_sudo_password"`
 	OSInfo            string         `json:"os_info"`
-	Arch              string         `json:"arch"` // amd64 | arm64
+	OSFamily          string         `json:"os_family"` // debian | rhel | arch | suse | alpine | linux | darwin ("" = not probed yet)
+	Arch              string         `json:"arch"`      // amd64 | arm64
 	LastBootTime      string         `json:"last_boot_time"`
 	PreviousBootTime  string         `json:"previous_boot_time"`
 	RebootedRecently  bool           `json:"rebooted_recently"`
@@ -46,11 +47,11 @@ type Host struct {
 	UpdatedAt         time.Time      `json:"updated_at"`
 
 	// Decrypted secrets & resolved SSH bastion hops (never serialized to JSON)
-	Password      string                  `json:"-"`
-	KeyContent    string                  `json:"-"`
-	SudoPassword  string                  `json:"-"`
-	JumpChain     []*Host                 `json:"-"`
-	SaveHostKeyFP func(fp string) error   `json:"-"`
+	Password      string                `json:"-"`
+	KeyContent    string                `json:"-"`
+	SudoPassword  string                `json:"-"`
+	JumpChain     []*Host               `json:"-"`
+	SaveHostKeyFP func(fp string) error `json:"-"`
 }
 
 // EffectiveSudoPassword returns the sudo password to use for privilege elevation.
@@ -144,7 +145,7 @@ type EnvVar struct {
 }
 
 type ConfigFile struct {
-	Path    string `json:"path"`    // Relative to remote current dir (stored in shared/<path>)
+	Path    string `json:"path"` // Relative to remote current dir (stored in shared/<path>)
 	Content string `json:"content"`
 }
 
@@ -169,11 +170,11 @@ type CaddyConfig struct {
 	SPAFallback     bool            `json:"spa_fallback"` // try_files {path} /index.html
 	BrowseFiles     bool            `json:"browse_files"` // file_server browse
 	Upstreams       []CaddyUpstream `json:"upstreams"`
-	MaxBodySize     string          `json:"max_body_size"`   // e.g. "50MB", "100MB"
-	EnableCORS      bool            `json:"enable_cors"`     // add standard CORS response headers
+	MaxBodySize     string          `json:"max_body_size"`     // e.g. "50MB", "100MB"
+	EnableCORS      bool            `json:"enable_cors"`       // add standard CORS response headers
 	EnableAccessLog bool            `json:"enable_access_log"` // write /var/log/caddy/<slug>.access.log
-	BasicAuthUser   string          `json:"basic_auth_user"` // optional HTTP Basic Auth username
-	BasicAuthPass   string          `json:"basic_auth_pass"` // plaintext or $2a$ bcrypt hash
+	BasicAuthUser   string          `json:"basic_auth_user"`   // optional HTTP Basic Auth username
+	BasicAuthPass   string          `json:"basic_auth_pass"`   // plaintext or $2a$ bcrypt hash
 	CustomHeaders   []CaddyHeader   `json:"custom_headers"`
 	ExtraDirectives string          `json:"extra_directives"` // extra Caddyfile lines appended inside site block
 	UseRaw          bool            `json:"use_raw"`
@@ -325,6 +326,7 @@ type InitScript struct {
 	Description string    `json:"description"`
 	Category    string    `json:"category"` // builtin | custom
 	Script      string    `json:"script"`
+	Platforms   string    `json:"platforms"` // comma list of OS families (linux | debian | rhel | darwin ...); "" = any
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }

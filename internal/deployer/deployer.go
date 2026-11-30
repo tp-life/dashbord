@@ -27,6 +27,7 @@ import (
 	"dashbord/internal/monitor"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
+	"dashbord/internal/svcmgr"
 
 	"github.com/google/uuid"
 )
@@ -104,7 +105,7 @@ type DeployOptions struct {
 }
 
 type BuildOptions struct {
-	TargetArch   string
+	TargetArch   string // platform key: "amd64" / "arm64" (Linux) or "darwin/arm64"; see store.SplitPlatform
 	Notes        string
 	SkipBuild    bool
 	OverridePath string
@@ -127,10 +128,7 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *store.
 		}
 	}
 
-	targetArch := opts.TargetArch
-	if targetArch == "" {
-		targetArch = "amd64"
-	}
+	targetOS, targetArch := store.SplitPlatform(opts.TargetArch)
 
 	overridePath := expandHome(strings.TrimSpace(opts.OverridePath))
 	workDir := expandHome(strings.TrimSpace(project.LocalDir))
@@ -147,7 +145,7 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *store.
 
 	// Step 1: Run local build command if configured and not skipped
 	if !opts.SkipBuild && overridePath == "" && strings.TrimSpace(project.BuildCommand) != "" {
-		logf("build", "开始在本地目录 %s 执行构建 (TARGET_OS=linux, TARGET_ARCH=%s)...", workDir, targetArch)
+		logf("build", "开始在本地目录 %s 执行构建 (TARGET_OS=%s, TARGET_ARCH=%s)...", workDir, targetOS, targetArch)
 		logf("build", "$ %s", project.BuildCommand)
 
 		// Load the user's shell profile and common toolchain paths (macOS + Linux) so pnpm/nvm/go/cargo/uv work reliably.
@@ -174,7 +172,7 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *store.
 			cmd.Dir = workDir
 		}
 		cmd.Env = append(os.Environ(),
-			"TARGET_OS=linux",
+			"TARGET_OS="+targetOS,
 			"TARGET_ARCH="+targetArch,
 		)
 
@@ -273,7 +271,7 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *store.
 	archiveHash, _ := fileSHA256(archivePath)
 	gitCommit := detectGitCommit(workDir)
 
-	arch := targetArch
+	arch := store.JoinPlatform(targetOS, targetArch)
 	if project.ServiceType == "frontend" || project.ServiceType == "script" || project.ServiceType == "docker" {
 		arch = "any"
 	}
@@ -456,12 +454,8 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 			relVersion = uniqueReleaseName(artifact.Version)
 			emit("artifact", "选用本地产物库版本: %s (%s)", artifact.Version, formatBytes(artifact.SizeBytes))
 		} else {
-			targetArch := host.Arch
-			if targetArch == "" {
-				targetArch = "amd64"
-			}
 			artifact, err = e.BuildAndArchiveWithOptions(ctx, proj, BuildOptions{
-				TargetArch:   targetArch,
+				TargetArch:   host.TargetPlatform(),
 				Notes:        opts.Notes,
 				SkipBuild:    opts.SkipBuild,
 				OverridePath: opts.OverridePath,
@@ -565,7 +559,7 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	if err := e.runHealthCheck(client, dep, emit); err != nil {
 		// Fetch tail of logs to help diagnose startup crash immediately
 		if dep.ProcessMode == "systemd" {
-			if jOut, _ := client.RunSudo(fmt.Sprintf("journalctl -u %s -n 25 --no-pager", sshkit.ShellQuote(dep.ServiceName))); strings.TrimSpace(jOut) != "" {
+			if jOut, _ := client.RunSudo(svcmgr.LogsCmd(host, dep.ServiceName, 25, false)); strings.TrimSpace(jOut) != "" {
 				emit("health", "--- 最近服务启动日志 ---\n%s", strings.TrimSpace(jOut))
 			}
 		} else if dep.ProcessMode == "docker" {
@@ -852,12 +846,13 @@ func (e *Engine) transferAndExtract(
 			return fmt.Errorf("上传复用文件清单失败: %w", err)
 		}
 		qCur, qRel, qList := sshkit.ShellQuote(currentDir), sshkit.ShellQuote(releaseDir), sshkit.ShellQuote(remoteList)
-		// Hard links first; if that fails (e.g. cross-device), start the fresh release dir over with plain copies.
+		// Hard links first (GNU cp); if that fails (cross-device, or BSD/macOS cp without --parents),
+		// start the fresh release dir over and copy through tar, which both GNU tar and bsdtar support.
 		reuseScript = fmt.Sprintf(`if ! (cd %s && xargs -0 -r cp -al --parents -t %s < %s) 2>/dev/null; then
   rm -rf %s && mkdir -p %s
-  (cd %s && xargs -0 -r cp -a --parents -t %s < %s)
+  (cd %s && tar -cf - --null -T %s) | (cd %s && tar -xpf -)
 fi
-`, qCur, qRel, qList, qRel, qRel, qCur, qRel, qList)
+`, qCur, qRel, qList, qRel, qRel, qCur, qList, qRel)
 	}
 
 	emit("extract", "使用 sudo 提权解压到 %s...", releaseDir)
@@ -977,53 +972,9 @@ func BuildDockerRunCmd(dep *store.Deployment, imageRef string) string {
 func (e *Engine) activateProcess(ctx context.Context, client *sshkit.Client, dep *store.Deployment, relVersion string, configSyncOnly bool, emit func(stage, format string, args ...any)) error {
 	switch dep.ProcessMode {
 	case "systemd":
-		execStart := strings.TrimSpace(dep.ExecStart)
-		if execStart == "" {
-			return fmt.Errorf("systemd 模式必须填写启动命令 (exec_start)")
-		}
-		workDir := path.Join(dep.RemoteDir, "current")
-		// systemd requires an absolute path for ExecStart; wrap relative commands cleanly via /bin/bash -lc
-		if !strings.HasPrefix(execStart, "/") {
-			execStart = fmt.Sprintf("/bin/bash -lc %s", strconvQuoteForSystemd(execStart))
-		}
-		runUser := dep.RunUser
-		if runUser == "" {
-			runUser = client.Host().Username
-		}
-		unit := fmt.Sprintf(`[Unit]
-Description=%s (Managed by Dashbord)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=%s
-WorkingDirectory=%s
-EnvironmentFile=-%s/shared/.env
-ExecStart=%s
-Restart=always
-RestartSec=3
-LimitNOFILE=65535
-
-[Install]
-WantedBy=multi-user.target
-`, dep.ProjectName, runUser, workDir, dep.RemoteDir, execStart)
-
-		unitPath := fmt.Sprintf("/etc/systemd/system/%s.service", dep.ServiceName)
-		emit("systemd", "生成并更新 systemd 服务单元 %s (开机自启=%v)...", unitPath, dep.AutoStart)
-		if err := client.WriteRemoteFileSudo(unitPath, unit, "0644"); err != nil {
-			return err
-		}
-		enableCmd := "systemctl disable " + sshkit.ShellQuote(dep.ServiceName) + " >/dev/null 2>&1 || true"
-		if dep.AutoStart {
-			enableCmd = "systemctl enable " + sshkit.ShellQuote(dep.ServiceName)
-		}
-		script := fmt.Sprintf("set -e\nsystemctl daemon-reload\n%s\nsystemctl restart %s\n",
-			enableCmd, sshkit.ShellQuote(dep.ServiceName))
-		if out, err := client.RunSudo(script); err != nil {
-			return fmt.Errorf("启动 systemd 服务失败: %w (%s)", err, strings.TrimSpace(out))
-		}
-		emit("systemd", "服务 %s 已重启并注册 systemd 守护", dep.ServiceName)
+		return svcmgr.Install(client, dep, func(format string, args ...any) {
+			emit(svcmgr.Kind(client.Host()), format, args...)
+		})
 	case "docker":
 		return e.activateDocker(ctx, client, dep, relVersion, configSyncOnly, emit)
 	case "legacy":
@@ -1285,17 +1236,10 @@ func (e *Engine) CleanupRemoteResources(ctx context.Context, dep *store.Deployme
 		switch dep.ProcessMode {
 		case "systemd":
 			if dep.ServiceName != "" {
-				unitPath := fmt.Sprintf("/etc/systemd/system/%s.service", dep.ServiceName)
-				script := fmt.Sprintf(`set -e
-systemctl stop %s 2>/dev/null || true
-systemctl disable %s 2>/dev/null || true
-rm -f %s
-systemctl daemon-reload
-`, sshkit.ShellQuote(dep.ServiceName), sshkit.ShellQuote(dep.ServiceName), sshkit.ShellQuote(unitPath))
-				if out, err := client.RunSudo(script); err != nil {
-					return logs, fmt.Errorf("清理 systemd 服务失败: %w (%s)", err, strings.TrimSpace(out))
+				if err := svcmgr.Remove(client, dep); err != nil {
+					return logs, err
 				}
-				logs = append(logs, "已停止并卸载 systemd 服务: "+dep.ServiceName)
+				logs = append(logs, "已停止并卸载 "+svcmgr.Kind(host)+" 服务: "+dep.ServiceName)
 			}
 		case "docker":
 			cname := dep.EffectiveContainerName()
@@ -1679,12 +1623,6 @@ func expandHome(p string) string {
 		}
 	}
 	return p
-}
-
-func strconvQuoteForSystemd(s string) string {
-	escaped := strings.ReplaceAll(s, `\`, `\\`)
-	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
-	return `"` + escaped + `"`
 }
 
 func formatBytes(b int64) string {

@@ -264,6 +264,11 @@ func (m *InitManager) Start(hostIDs, scriptIDs []string, customScript string) ([
 		if err != nil {
 			return nil, fmt.Errorf("未找到目标机器 %s: %w", hid, err)
 		}
+		for _, sc := range scripts {
+			if !store.PlatformMatches(sc.Platforms, h.OSFamily) {
+				return nil, fmt.Errorf("脚本「%s」适用于 %s，与机器 %s 的系统（%s）不匹配", sc.Name, sc.Platforms, h.Name, hostOSLabel(h))
+			}
+		}
 		hosts = append(hosts, h)
 	}
 
@@ -525,5 +530,16 @@ func (m *InitManager) pruneFinishedLocked() {
 			break
 		}
 		delete(m.tasks, p.id)
+	}
+}
+
+func hostOSLabel(h *store.Host) string {
+	switch {
+	case h.OSInfo != "":
+		return h.OSInfo
+	case h.OSFamily != "":
+		return h.OSFamily
+	default:
+		return "未探测，请先测试连接"
 	}
 }

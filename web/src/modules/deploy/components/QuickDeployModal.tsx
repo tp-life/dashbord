@@ -507,7 +507,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                 {serviceType !== 'frontend' && (
                   <div className="grid grid-cols-12 items-end gap-3">
                     <div className="col-span-8">
-                      <label className="ui-label">远端启动命令（自动注册 systemd 开机自启）</label>
+                      <label className="ui-label">远端启动命令（自动注册 systemd / launchd 开机自启）</label>
                       <input
                         required
                         value={execStart}

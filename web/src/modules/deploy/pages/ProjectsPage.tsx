@@ -107,6 +107,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [artifactsMap, setArtifactsMap] = useState<Record<string, Artifact[]>>({})
   const [buildingProjId, setBuildingProjId] = useState<string | null>(null)
+  const [buildPlatform, setBuildPlatform] = useState('amd64')
   const [buildLogProjId, setBuildLogProjId] = useState<string | null>(null)
   const [buildLogFailed, setBuildLogFailed] = useState(false)
   const [buildLogs, setBuildLogs] = useState<string[]>([])
@@ -470,7 +471,18 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   {p.service_type !== 'legacy' && (
                                     <>
-                                      <button type="button" disabled={buildingProjId === p.id} onClick={() => buildArchiveOnly(p, 'amd64', false)} className="ui-btn ui-btn-primary h-8">
+                                      <select
+                                        value={buildPlatform}
+                                        onChange={(e) => setBuildPlatform(e.target.value)}
+                                        className="ui-input h-8 w-auto py-0 text-[12px]"
+                                        title="构建目标平台（注入 TARGET_OS / TARGET_ARCH）"
+                                      >
+                                        <option value="amd64">Linux amd64</option>
+                                        <option value="arm64">Linux arm64</option>
+                                        <option value="darwin/arm64">macOS arm64 (Apple 芯片)</option>
+                                        <option value="darwin/amd64">macOS amd64 (Intel)</option>
+                                      </select>
+                                      <button type="button" disabled={buildingProjId === p.id} onClick={() => buildArchiveOnly(p, buildPlatform, false)} className="ui-btn ui-btn-primary h-8">
                                         {buildingProjId === p.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Hammer className="h-3.5 w-3.5" />}
                                         构建并入库
                                       </button>
@@ -764,7 +776,7 @@ export function ProjectsPage({ projects, deployments, onRefresh, onOpenEnv, onRe
                   />
                 </div>
                 <div>
-                  <label className="ui-label">默认启动命令（systemd ExecStart）</label>
+                  <label className="ui-label">默认启动命令（systemd ExecStart / launchd 入口）</label>
                   <input
                     value={form.default_exec_start || ''}
                     onChange={(e) => setForm({ ...form, default_exec_start: e.target.value })}

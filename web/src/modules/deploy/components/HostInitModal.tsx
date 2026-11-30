@@ -4,6 +4,7 @@ import { api } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import type { Host, InitScript, InitTask } from '../../../types'
 import { InitLogPane, useInitTaskStream } from './InitTaskStream'
+import { isDarwin, OS_FAMILY_LABEL, platformsLabel, scriptMatchesHost } from '../platform'
 
 interface Props {
   host: Host | null
@@ -26,8 +27,11 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
   useEffect(() => {
     if (!host) return
     api<InitScript[]>('/api/init-scripts').then((list) => {
-      setScripts(list)
-      setSelected(['builtin-base-tools'])
+      // Only offer scripts written for this host's system (apt scripts never show up for a Mac).
+      const usable = list.filter((sc) => scriptMatchesHost(sc.platforms || '', host.os_family))
+      setScripts(usable)
+      const defaults = isDarwin(host) ? ['builtin-darwin-homebrew', 'builtin-darwin-base-tools'] : ['builtin-base-tools']
+      setSelected(defaults.filter((id) => usable.some((sc) => sc.id === id)))
     })
 
     // Re-attach if this host already has a running background task
@@ -37,6 +41,8 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
   }, [host?.id])
 
   if (!host) return null
+
+  const osTitle = host.os_family ? OS_FAMILY_LABEL[host.os_family] || host.os_family : '未识别系统'
 
   const toggle = (id: string) => {
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
@@ -76,7 +82,7 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
           <div className="flex items-center gap-2.5">
             <Wrench className="h-4 w-4 text-tone-warn" />
             <span className="font-semibold text-ink">
-              Ubuntu / Debian 新机一键环境初始化 · {host.name} ({host.host})
+              {osTitle} 新机一键环境初始化 · {host.name} ({host.host})
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -100,6 +106,14 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
             <div className="text-xs font-medium text-muted">
               勾选要安装的组件（后台独立运行，关闭弹窗或切页均不中断）：
             </div>
+            {!host.os_family && (
+              <div className="rounded-lg border border-hairline bg-tone-warn-soft p-2.5 text-[12px] text-tone-warn">
+                尚未识别这台机器的系统，仅列出 Debian / Ubuntu 与通用脚本。先在机器列表点「测试连接」即可显示对应系统（如 macOS）的脚本。
+              </div>
+            )}
+            {scripts.length === 0 && (
+              <div className="text-[12px] text-muted">没有适用于该系统的初始化脚本，可在「初始化脚本」页面新增。</div>
+            )}
             <div className="space-y-2">
               {scripts.map((sc) => (
                 <label
@@ -118,7 +132,10 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
                     className="mt-0.5"
                   />
                   <div>
-                    <div className="text-xs font-medium text-ink">{sc.name}</div>
+                    <div className="text-xs font-medium text-ink">
+                      {sc.name}
+                      <span className="ml-1.5 font-normal text-muted-soft">· {platformsLabel(sc.platforms || '')}</span>
+                    </div>
                     <div className="mt-0.5 text-[12px] text-muted">{sc.description}</div>
                   </div>
                 </label>
@@ -132,7 +149,7 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
                 disabled={running}
                 value={customScript}
                 onChange={(e) => setCustomScript(e.target.value)}
-                placeholder="# 例如：ufw allow 80,443/tcp"
+                placeholder={isDarwin(host) ? '# 例如：pmset -a sleep 0  （禁止休眠）' : '# 例如：ufw allow 80,443/tcp'}
                 className="w-full rounded-lg border border-hairline bg-surface p-2.5 font-mono text-xs text-ink focus:border-hairline-strong focus:outline-none"
               />
             </div>
