@@ -224,6 +224,9 @@ func (p *systemdProvider) Status(ctx context.Context, svc *store.LocalService) (
 	if len(st.PIDs) == 0 && st.MainPID > 0 {
 		st.PIDs = []int{st.MainPID}
 	}
+	if st.State == StateStopped || st.State == StateFailed {
+		markDetached(ctx, st, p.LaunchSpec(ctx, svc), "systemd")
+	}
 	return st, nil
 }
 
@@ -245,12 +248,33 @@ func (p *systemdProvider) Control(ctx context.Context, svc *store.LocalService, 
 	if !validActions[action] {
 		return ErrUnsupported
 	}
+	if p.unitDown(ctx, svc) && (action == "start" || action == "restart" || action == "stop") {
+		// A copy running outside systemd keeps the unit's own instance from staying up: end it.
+		ended, err := endDetached(ctx, p.r, p.LaunchSpec(ctx, svc), svc.Scope != "user")
+		if err != nil {
+			return err
+		}
+		if ended && action == "restart" {
+			action = "start"
+		}
+	}
 	_, err := p.r.Run(ctx, Cmd{
 		Name: "systemctl",
 		Args: scopeArgs(svc.Scope, append(controlFlags(), action, svc.Ref)...),
 		Sudo: svc.Scope != "user",
 	})
 	return err
+}
+
+// unitDown reports whether the unit itself is not running (so a process with its ExecStart command
+// line is a detached copy, not systemd's).
+func (p *systemdProvider) unitDown(ctx context.Context, svc *store.LocalService) bool {
+	m, err := p.show(ctx, svc)
+	if err != nil {
+		return false
+	}
+	st := mapSystemdState(m["ActiveState"], m["LoadState"])
+	return st == StateStopped || st == StateFailed
 }
 
 func controlFlags() []string { return []string{"--no-ask-password"} }
