@@ -42,6 +42,12 @@ func brewBin() string {
 	return "brew"
 }
 
+// userPlist is where a plain `brew services start` registers a per-user LaunchAgent.
+func userPlist(name string) string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "Library/LaunchAgents", "homebrew.mxcl."+name+".plist")
+}
+
 // systemPlist is where `sudo brew services start` registers a root LaunchDaemon.
 func systemPlist(name string) string {
 	return "/Library/LaunchDaemons/homebrew.mxcl." + name + ".plist"
@@ -203,6 +209,11 @@ func (p *brewProvider) Control(ctx context.Context, svc *store.LocalService, act
 		return ErrUnsupported
 	}
 	root := p.asRoot(ctx, svc)
+	if root && action != "stop" && p.fileExists(userPlist(svc.Ref)) {
+		// A per-user LaunchAgent for a root-only formula keeps relaunching and failing
+		// ("tailscaled requires root") next to the real system daemon: remove it first.
+		_ = p.services(ctx, false, "stop", svc.Ref)
+	}
 	err := p.services(ctx, root, action, svc.Ref)
 	if !root && isBrewRootError(err) && action != "stop" {
 		// The failed attempt leaves a half-registered LaunchAgent behind: drop it, then retry as a

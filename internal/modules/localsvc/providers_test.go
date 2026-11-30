@@ -303,3 +303,24 @@ func TestBrewRootServiceStatusFromLaunchd(t *testing.T) {
 		t.Fatalf("status %+v %v", st, err)
 	}
 }
+
+func TestBrewRootStartRemovesStaleUserAgent(t *testing.T) {
+	f := newFakeRunner()
+	f.on("brew services info tailscale --json", `[{"name":"tailscale","status":"error","user":"tp"}]`)
+	f.on("brew info --json=v2 --formula tailscale", `{"formulae":[{"service":{"require_root":true}}]}`)
+	f.on("brew services stop tailscale", "")
+	f.on("/opt/homebrew/bin/brew services start tailscale", "")
+	p := newTestBrew(f, map[string]bool{userPlist("tailscale"): true})
+	if err := p.Control(context.Background(), &store.LocalService{Ref: "tailscale"}, "start"); err != nil {
+		t.Fatal(err)
+	}
+	var stopped bool
+	for _, c := range f.calls {
+		if key(c) == "brew services stop tailscale" && !c.Sudo {
+			stopped = true
+		}
+	}
+	if !stopped || !f.lastCall().Sudo {
+		t.Fatalf("calls %+v", f.calls)
+	}
+}
