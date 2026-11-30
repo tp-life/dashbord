@@ -62,12 +62,6 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
     onTasksChange()
   }, [loadScripts, onTasksChange])
 
-  useEffect(() => {
-    if (hosts.length > 0 && selectedHostIds.length === 0) {
-      setSelectedHostIds([hosts[0].id])
-    }
-  }, [hosts, selectedHostIds.length])
-
   // Auto-select the first running task or newest task when tasks update
   useEffect(() => {
     if (tasks.length === 0) {
@@ -146,7 +140,11 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
   const [shownKey, setShownKey] = useState(familiesKey)
   const [leaving, setLeaving] = useState(false)
   useEffect(() => {
-    if (familiesKey === shownKey) return
+    if (familiesKey === shownKey) {
+      // Switched back before the fade-out finished: cancel it, or the list stays invisible.
+      setLeaving(false)
+      return
+    }
     setLeaving(true)
     const t = window.setTimeout(() => {
       setShownKey(familiesKey)
