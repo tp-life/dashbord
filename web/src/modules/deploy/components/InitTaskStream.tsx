@@ -98,10 +98,10 @@ export function InitLogPane({
   }, [logs])
 
   return (
-    <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#070a12]">
+    <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-800 ui-code">
       <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-3.5 py-2 text-xs">
         <span className="text-slate-400">{title}</span>
-        {running && <span className="text-[11px] text-emerald-300">后台运行中 · 可安全关闭弹窗</span>}
+        {running && <span className="text-[12px] text-emerald-300">后台运行中 · 可安全关闭弹窗</span>}
         {state === 'success' && (
           <span className="flex items-center gap-1 text-emerald-400">
             <CheckCircle2 className="h-3.5 w-3.5" /> {successText}

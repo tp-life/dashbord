@@ -37,7 +37,7 @@ export function EmbedPage({ hash, title }: { hash: string; title: string }) {
           type="button"
           disabled={busy === 'remote-on'}
           onClick={() => act('remote-on', 'POST', '/modules/remote', { enabled: true }, '远程访问模块已启用')}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
         >
           {busy === 'remote-on' && <Loader2 className="h-3.5 w-3.5 animate-spin" />} 启用远程访问
         </button>

@@ -179,7 +179,7 @@ export function AddLocalServiceModal({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
@@ -390,13 +390,13 @@ function DiscoverPicker({
         />
       </div>
       {running && (
-        <div className="text-[11px] text-slate-500">
+        <div className="text-[12px] text-slate-500">
           监听端口的进程排在前面，其余按内存占用排序；同名进程合并显示。选中后按进程名绑定，可在下一步改为按端口或命令行匹配。
         </div>
       )}
       {res &&
         Object.keys(res.errors).filter((k) => k !== "attach").length > 0 && (
-          <div className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+          <div className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-200">
             {Object.entries(res.errors)
               .filter(([k]) => k !== "attach")
               .map(([k, v]) => (
@@ -453,20 +453,20 @@ function DiscoverPicker({
                           <KindTag kind={c.kind} scope={c.scope} />
                           {c.state && <StateBadge state={c.state} />}
                           {c.enabled && (
-                            <span className="text-[10px] text-slate-500">
+                            <span className="text-[11px] text-slate-500">
                               {c.enabled}
                             </span>
                           )}
                         </div>
                         {c.description && (
-                          <div className="mt-0.5 truncate text-[11px] text-slate-500">
+                          <div className="mt-0.5 truncate text-[12px] text-slate-500">
                             {c.description}
                           </div>
                         )}
                       </div>
                     </div>
                     {c.managed_id ? (
-                      <span className="shrink-0 text-[11px] text-slate-500">
+                      <span className="shrink-0 text-[12px] text-slate-500">
                         已纳管
                       </span>
                     ) : (
@@ -524,35 +524,35 @@ function RunningProcRow({
             <span className="truncate text-xs font-medium text-slate-100">
               {c.name}
             </span>
-            <span className="font-mono text-[10px] text-slate-500">
+            <span className="font-mono text-[11px] text-slate-500">
               pid {c.pid}
               {c.procs && c.procs > 1 ? ` · ${c.procs} 个进程` : ""}
             </span>
             {(c.ports || []).slice(0, 4).map((p) => (
               <span
                 key={p}
-                className="rounded bg-sky-500/15 px-1 font-mono text-[10px] text-sky-300"
+                className="rounded bg-sky-500/15 px-1 font-mono text-[11px] text-sky-300"
               >
                 :{p}
               </span>
             ))}
             {(c.ports?.length || 0) > 4 && (
-              <span className="text-[10px] text-slate-500">
+              <span className="text-[11px] text-slate-500">
                 +{(c.ports?.length || 0) - 4}
               </span>
             )}
             {!!c.rss && (
-              <span className="font-mono text-[10px] text-slate-400">
+              <span className="font-mono text-[11px] text-slate-400">
                 {formatBytes(c.rss)}
               </span>
             )}
             {c.user && (
-              <span className="text-[10px] text-slate-500">{c.user}</span>
+              <span className="text-[11px] text-slate-500">{c.user}</span>
             )}
           </div>
           {c.description && (
             <div
-              className="mt-0.5 truncate font-mono text-[10px] text-slate-500"
+              className="mt-0.5 truncate font-mono text-[11px] text-slate-500"
               title={c.description}
             >
               {c.description}
@@ -589,7 +589,7 @@ function Chip({
     <button
       type="button"
       onClick={onClick}
-      className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition ${
+      className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] transition ${
         active
           ? "bg-teal-500/20 text-teal-200 ring-1 ring-inset ring-teal-500/40"
           : "bg-slate-800 text-slate-400 hover:text-slate-200"
@@ -615,7 +615,7 @@ function Field({
       <span className="ui-label">{label}</span>
       {children}
       {hint && (
-        <span className="block text-[10px] leading-relaxed text-slate-500">
+        <span className="block text-[11px] leading-relaxed text-slate-500">
           {hint}
         </span>
       )}
@@ -663,7 +663,7 @@ function ServiceForm({
             {form.ref}
           </span>
           {editing && (
-            <span className="ml-auto text-[10px] text-slate-500">
+            <span className="ml-auto text-[11px] text-slate-500">
               类型与标识不可修改
             </span>
           )}
@@ -856,15 +856,15 @@ function AttachMatchFields({
                     <div className="min-w-0">
                       <div className="text-xs font-medium text-slate-100">
                         {c.name}{" "}
-                        <span className="font-mono text-[10px] text-slate-500">
+                        <span className="font-mono text-[11px] text-slate-500">
                           pid {c.pid}
                         </span>
                       </div>
-                      <div className="truncate font-mono text-[10px] text-slate-500">
+                      <div className="truncate font-mono text-[11px] text-slate-500">
                         {c.description}
                       </div>
                     </div>
-                    <span className="shrink-0 font-mono text-[10px] text-teal-300">
+                    <span className="shrink-0 font-mono text-[11px] text-teal-300">
                       {c.match?.port
                         ? `port=${c.match.port}`
                         : `name=${c.match?.name}`}
@@ -874,7 +874,7 @@ function AttachMatchFields({
                     type="button"
                     title="查看进程简介"
                     onClick={() => setInfoKey(infoKey === k ? "" : k)}
-                    className={`mx-2 flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] ${infoKey === k ? "bg-teal-500/15 text-teal-200" : "text-slate-500 hover:bg-slate-800 hover:text-slate-200"}`}
+                    className={`mx-2 flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] ${infoKey === k ? "bg-teal-500/15 text-teal-200" : "text-slate-500 hover:bg-slate-800 hover:text-slate-200"}`}
                   >
                     <Info className="h-3 w-3" />
                     简介
@@ -918,7 +918,7 @@ function AttachMatchFields({
           />
         </Field>
       </div>
-      <div className="text-[10px] text-slate-500">
+      <div className="text-[11px] text-slate-500">
         所有填写的条件需同时满足。PID 重启后会变化，长期使用建议按进程名 / 端口
         / 命令行匹配。
       </div>

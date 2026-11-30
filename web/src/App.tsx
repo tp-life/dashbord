@@ -222,11 +222,11 @@ export default function App() {
       <div className="flex h-screen w-screen items-center justify-center bg-slate-950 p-4 text-slate-100">
         <form onSubmit={handleLogin} className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 shadow-md shadow-indigo-600/30">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 shadow-md">
               <Lock className="h-5 w-5 text-white" />
             </div>
             <div>
-              <div className="text-base font-bold text-white">解锁 Dashbord 运维面板</div>
+              <div className="text-base font-semibold text-slate-100">解锁 Dashbord 运维面板</div>
               <div className="text-xs text-slate-400">请输入面板访问口令以继续操作</div>
             </div>
           </div>

@@ -97,7 +97,7 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-[65] flex items-start justify-center bg-black/70 px-4 pt-[12vh] backdrop-blur-sm"
+      className="fixed inset-0 z-[65] flex items-start justify-center bg-slate-900/70 px-4 pt-[12vh] backdrop-blur-sm"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -114,7 +114,7 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
             className="flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
           />
           {searching && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-500" />}
-          <kbd className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+          <kbd className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-400">
             ESC
           </kbd>
         </div>
@@ -142,14 +142,14 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
                     <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-indigo-300' : 'text-slate-400'}`} />
                     <div className="min-w-0">
                       <div className="truncate font-medium">{it.title}</div>
-                      {it.sub && <div className="truncate font-mono text-[10px] text-slate-500">{it.sub}</div>}
+                      {it.sub && <div className="truncate font-mono text-[11px] text-slate-500">{it.sub}</div>}
                     </div>
                   </div>
                   <span className="flex shrink-0 items-center gap-1">
                     {it.module !== module && (
-                      <span className="rounded bg-teal-500/15 px-1 py-0.5 text-[9px] text-teal-300">{MODULE_TAG[it.module]}</span>
+                      <span className="rounded bg-teal-500/15 px-1 py-0.5 text-[10px] text-teal-300">{MODULE_TAG[it.module]}</span>
                     )}
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{it.category}</span>
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-400">{it.category}</span>
                   </span>
                 </button>
               )

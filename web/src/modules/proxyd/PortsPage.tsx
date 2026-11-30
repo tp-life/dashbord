@@ -54,7 +54,7 @@ export function PortsPage({ ov, act, busy }: { ov: Overview; act: ActFn; busy: s
       <Card title="节点端口" sub={ov.port_mapping_enabled ? `共 ${ov.port_assignments.length} 个分配，${ov.ports.length} 个正在监听` : '端口映射已关闭，以下为保留的分配快照'}>
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
-            <thead className="bg-slate-950/60 text-[11px] text-slate-500">
+            <thead className="bg-slate-950/60 text-[12px] text-slate-500">
               <tr>
                 <th className="px-4 py-2 text-left font-medium">端口</th>
                 <th className="px-4 py-2 text-left font-medium">节点</th>
@@ -67,7 +67,7 @@ export function PortsPage({ ov, act, busy }: { ov: Overview; act: ActFn; busy: s
                 <tr key={p.port} className="hover:bg-slate-800/30">
                   <td className="px-4 py-1.5 font-mono">
                     <span className={listening.has(p.port) ? 'text-sky-300' : 'text-slate-500'}>{p.port}</span>
-                    {!listening.has(p.port) && <span className="ml-1.5 text-[10px] text-slate-600">未监听</span>}
+                    {!listening.has(p.port) && <span className="ml-1.5 text-[11px] text-slate-600">未监听</span>}
                   </td>
                   <td className="max-w-xs truncate px-4 py-1.5 text-slate-200" title={`curl -x http://${host}:${p.port} https://api.ipify.org`}>
                     {p.node}

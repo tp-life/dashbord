@@ -310,7 +310,7 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
             <KeyRound className="h-4 w-4 shrink-0 text-amber-400" />
             <span>Cloudflare API 凭证（本地 AES-256-GCM 加密存储，绝不明文落盘）</span>
           </div>
-          <span className="text-[11px] text-slate-400">
+          <span className="text-[12px] text-slate-400">
             权限仅需{' '}
             <code className="rounded bg-slate-800 px-1 py-0.5 text-amber-300">Zone:Zone:Read</code> 与{' '}
             <code className="rounded bg-slate-800 px-1 py-0.5 text-amber-300">Zone:DNS:Edit</code>
@@ -365,7 +365,7 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <div className="text-[11px] text-slate-500">
+          <div className="text-[12px] text-slate-500">
             提示：开启小黄云可隐藏源站 IP 并提供 CDN/HTTPS；如需直连或 8443 端口可关闭小黄云（灰云仅 DNS）。
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -412,7 +412,7 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
                 <span>快速新增 / 更新 DNS 解析记录（可一键关联平台已托管机器 IP）</span>
               </div>
               {activeZone && (
-                <span className="font-mono text-[11px] text-amber-300">当前根域名：{activeZone.name}</span>
+                <span className="font-mono text-[12px] text-amber-300">当前根域名：{activeZone.name}</span>
               )}
             </div>
 
@@ -561,7 +561,7 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
 
             <div className="overflow-x-auto">
               <table className="w-full min-w-[760px] text-left text-xs">
-                <thead className="border-b border-slate-800 bg-slate-950/60 text-[11px] text-slate-400">
+                <thead className="border-b border-slate-800 bg-slate-950/60 text-[12px] text-slate-400">
                   <tr>
                     <th className="whitespace-nowrap px-4 py-2.5 font-medium">类型</th>
                     <th className="whitespace-nowrap px-4 py-2.5 font-medium">域名 (Name)</th>
@@ -590,7 +590,7 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
                       return (
                         <tr key={rec.id} className="align-middle hover:bg-slate-800/35">
                           <td className="px-4 py-2.5">
-                            <span className="inline-block rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-indigo-300">
+                            <span className="inline-block rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[12px] font-semibold text-indigo-300">
                               {rec.type}
                             </span>
                           </td>
@@ -603,7 +603,7 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
                                 {rec.content}
                               </span>
                               {matchedHost && (
-                                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-300">
+                                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-300">
                                   <Server className="h-2.5 w-2.5" /> {matchedHost.name}
                                 </span>
                               )}
@@ -614,7 +614,7 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
                               <button
                                 disabled={togglingId === rec.id}
                                 onClick={() => toggleProxied(rec)}
-                                className={`inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[11px] font-medium transition ${
+                                className={`inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium transition ${
                                   rec.proxied
                                     ? 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
                                     : 'bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-slate-200'

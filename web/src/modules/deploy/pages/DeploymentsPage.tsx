@@ -357,12 +357,12 @@ export function DeploymentsPage({
               <span className="font-medium text-indigo-300">{d.host_name}</span>
               <span className="font-mono text-xs text-slate-500">({d.host_address})</span>
               {d.instance_name && (
-                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-300 ring-1 ring-inset ring-amber-500/25">
+                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] font-medium text-amber-300 ring-1 ring-inset ring-amber-500/25">
                   实例: {d.instance_name}
                 </span>
               )}
               <span
-                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] ${
                   d.process_mode === 'docker' ? 'bg-sky-500/15 text-sky-300' : 'bg-slate-800 text-slate-300'
                 }`}
               >
@@ -372,7 +372,7 @@ export function DeploymentsPage({
                   : d.process_mode}
               </span>
               {d.auto_start && d.process_mode === 'systemd' && (
-                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">开机自启</span>
+                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300">开机自启</span>
               )}
               {d.caddy_enabled &&
                 (liveUrl ? (
@@ -380,14 +380,14 @@ export function DeploymentsPage({
                     href={liveUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300 transition hover:bg-cyan-500/25"
+                    className="inline-flex items-center gap-1 rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[11px] text-cyan-300 transition hover:bg-cyan-500/25"
                     title={`点击在新标签页访问 ${liveUrl}`}
                   >
                     Caddy: {d.caddy_config?.listen_addr || '已启用'}
                     <ExternalLink className="h-2.5 w-2.5" />
                   </a>
                 ) : (
-                  <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
+                  <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[11px] text-cyan-300">
                     Caddy: {d.caddy_config?.listen_addr || '已启用'}
                   </span>
                 ))}
@@ -417,7 +417,7 @@ export function DeploymentsPage({
             >
               <KeyRound className="h-3.5 w-3.5" /> 环境变量
               {defaultEnvCount + instanceEnvCount > 0 && (
-                <span className="rounded bg-amber-500/20 px-1 font-mono text-[10px]">
+                <span className="rounded bg-amber-500/20 px-1 font-mono text-[11px]">
                   {defaultEnvCount + instanceEnvCount}
                 </span>
               )}
@@ -439,7 +439,7 @@ export function DeploymentsPage({
 
         {/* Bottom bar: structured metadata + secondary process/config controls */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/70 bg-slate-950/45 px-4 py-2">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-slate-400">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[12px] text-slate-400">
             <span className="break-all">目录: {d.remote_dir}</span>
             <span>服务名: {d.service_name}</span>
             <span>版本: {d.current_release || '未发布'}</span>
@@ -489,14 +489,14 @@ export function DeploymentsPage({
             </button>
             <button
               onClick={() => openHistory(d)}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/80 text-slate-400 hover:bg-slate-700 hover:text-white"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/80 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
               title="历史发布记录"
             >
               <History className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={() => openEdit(d)}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/80 text-slate-400 hover:bg-slate-700 hover:text-white"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/80 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
               title="编辑单机配置 / Docker / 环境变量"
             >
               <Edit2 className="h-3.5 w-3.5" />
@@ -617,15 +617,15 @@ export function DeploymentsPage({
                   <div className="flex flex-wrap items-center gap-2.5">
                     <span className="text-base font-semibold text-slate-100">{grp.projectName}</span>
                     {grp.project?.slug && (
-                      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-400">
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[12px] text-slate-400">
                         {grp.project.slug}
                       </span>
                     )}
-                    <span className="rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-medium text-indigo-300">
+                    <span className="rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-[12px] font-medium text-indigo-300">
                       {grp.items.length} 个实例 · {uniqueHosts} 台机器
                     </span>
                     <span
-                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                      className={`rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
                         runningCount === grp.items.length
                           ? 'bg-emerald-500/15 text-emerald-300'
                           : 'bg-amber-500/15 text-amber-300'
@@ -648,7 +648,7 @@ export function DeploymentsPage({
                       <button
                         type="button"
                         onClick={() => onOpenBatchDeploy(grp.project!, grp.items)}
-                        className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-3 text-xs font-semibold text-white shadow hover:from-indigo-500 hover:to-violet-500"
+                        className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white shadow hover:bg-indigo-500"
                       >
                         <Layers className="h-3.5 w-3.5" /> 批量发版 ({grp.items.length} 实例)
                       </button>
@@ -664,13 +664,13 @@ export function DeploymentsPage({
 
       {/* Deployment Config Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
           <form onSubmit={save} className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
             <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
               <span className="font-semibold text-slate-100">
                 {editing ? '编辑部署实例配置' : createMode === 'batch' ? '批量创建多机 / 多实例部署' : '绑定服务到目标机器'}
               </span>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-white">
+              <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-100">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -685,7 +685,7 @@ export function DeploymentsPage({
                   <button
                     type="button"
                     onClick={() => openClone(editing)}
-                    className="inline-flex items-center gap-1 rounded-md bg-indigo-600/30 px-2 py-1 text-[11px] font-medium text-indigo-100 hover:bg-indigo-600/50"
+                    className="inline-flex items-center gap-1 rounded-md bg-indigo-600/30 px-2 py-1 text-[12px] font-medium text-indigo-100 hover:bg-indigo-600/50"
                   >
                     <CopyPlus className="h-3 w-3" /> 克隆为新实例
                   </button>
@@ -694,7 +694,7 @@ export function DeploymentsPage({
                 <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-slate-200">部署模式</span>
-                    <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-[11px]">
+                    <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-[12px]">
                       <button
                         type="button"
                         onClick={() => setCreateMode('single')}
@@ -799,7 +799,7 @@ export function DeploymentsPage({
                                 }`}
                               />
                               <span className="font-medium">{h.name}</span>
-                              <span className="font-mono text-[10px] opacity-70">{h.host}</span>
+                              <span className="font-mono text-[11px] opacity-70">{h.host}</span>
                             </button>
                           )
                         })}
@@ -990,7 +990,7 @@ export function DeploymentsPage({
                     onClick={() =>
                       setForm({ ...form, config_files: [...(form.config_files || []), { path: 'config.yaml', content: '' }] })
                     }
-                    className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 text-[11px] text-slate-200 hover:bg-slate-700"
+                    className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 text-[12px] text-slate-200 hover:bg-slate-700"
                   >
                     <Plus className="h-3 w-3" /> 添加配置文件
                   </button>
@@ -1025,7 +1025,7 @@ export function DeploymentsPage({
                         setForm({ ...form, config_files: next })
                       }}
                       placeholder="输入该机器专属的配置内容..."
-                      className="ui-textarea font-mono text-[11px]"
+                      className="ui-textarea font-mono text-[12px]"
                     />
                   </div>
                 ))}
@@ -1051,14 +1051,14 @@ export function DeploymentsPage({
 
       {/* Release Audit History Modal */}
       {historyDep && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
           <div className="flex max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
             <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
               <span className="font-semibold text-slate-100">
                 发版历史记录 · {historyDep.project_name} @ {historyDep.host_name}
                 {historyDep.instance_name ? ` (${historyDep.instance_name})` : ''}
               </span>
-              <button onClick={() => setHistoryDep(null)} className="text-slate-400 hover:text-white">
+              <button onClick={() => setHistoryDep(null)} className="text-slate-400 hover:text-slate-100">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -1071,7 +1071,7 @@ export function DeploymentsPage({
                     <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 text-xs">
                       <div className="flex items-center gap-2 font-mono">
                         <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] ${
+                          className={`rounded px-1.5 py-0.5 text-[11px] ${
                             r.status === 'success'
                               ? 'bg-emerald-500/20 text-emerald-300'
                               : r.status === 'failed'
@@ -1086,7 +1086,7 @@ export function DeploymentsPage({
                       </div>
                       <span className="text-slate-500">{formatTime(r.started_at)}</span>
                     </summary>
-                    <pre className="max-h-60 overflow-auto border-t border-slate-800 bg-[#070a12] p-3 font-mono text-[11px] text-slate-300">
+                    <pre className="max-h-60 overflow-auto border-t border-slate-800 ui-code p-3 font-mono text-[12px] text-slate-300">
                       {r.log_output || '(无日志)'}
                     </pre>
                   </details>

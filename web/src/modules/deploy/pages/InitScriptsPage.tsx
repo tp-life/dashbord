@@ -313,7 +313,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
                     />
                   )}
                   <span className="font-medium">{h.name}</span>
-                  <span className="font-mono text-[11px] opacity-70">{h.host}</span>
+                  <span className="font-mono text-[12px] opacity-70">{h.host}</span>
                 </button>
               )
             })}
@@ -323,10 +323,10 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
 
       {/* Persistent Background Task Console */}
       {tasks.length > 0 && (
-        <div className="overflow-hidden rounded-xl border border-slate-700 bg-[#070a12] shadow-lg">
+        <div className="overflow-hidden rounded-xl border border-slate-700 ui-code shadow-lg">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-4 py-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] font-semibold text-slate-400">
+              <span className="text-[12px] font-semibold text-slate-400">
                 后台任务队列 {runningCount > 0 ? `(${runningCount} 运行中)` : ''}
               </span>
               {tasks.map((t) => (
@@ -343,7 +343,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
                   {t.status === 'success' && <CheckCircle2 className="h-3 w-3 text-emerald-400" />}
                   {(t.status === 'error' || t.status === 'cancelled') && <XCircle className="h-3 w-3 text-rose-400" />}
                   <span>{t.host_name}</span>
-                  <span className="font-mono text-[10px] opacity-60">
+                  <span className="font-mono text-[11px] opacity-60">
                     {new Date(t.started_at).toTimeString().slice(0, 5)}
                   </span>
                 </button>
@@ -353,7 +353,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
               {activeTask && activeTask.status === 'running' && (
                 <button
                   onClick={() => cancelTask(activeTask)}
-                  className="flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-500/25"
+                  className="flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[12px] text-rose-300 hover:bg-rose-500/25"
                 >
                   <Square className="h-3 w-3" /> 中止此任务
                 </button>
@@ -361,7 +361,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
               {hasFinished && (
                 <button
                   onClick={clearFinished}
-                  className="rounded px-2 py-1 text-[11px] text-slate-400 hover:bg-slate-800 hover:text-white"
+                  className="rounded px-2 py-1 text-[12px] text-slate-400 hover:bg-slate-800 hover:text-slate-100"
                 >
                   清理已结束
                 </button>
@@ -370,7 +370,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
           </div>
 
           {activeTask && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/70 bg-slate-950/60 px-4 py-1.5 text-[11px] text-slate-400">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/70 bg-slate-950/60 px-4 py-1.5 text-[12px] text-slate-400">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-mono text-slate-300">
                   {activeTask.host_name} ({activeTask.host_addr})
@@ -381,7 +381,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
               <div className="flex items-center gap-3">
                 <span>开始：{formatTime(activeTask.started_at)}</span>
                 {activeTask.status === 'running' && (
-                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300">
                     后台运行中 · 切页不中断
                   </span>
                 )}
@@ -389,7 +389,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
             </div>
           )}
 
-          <div className="max-h-72 overflow-y-auto p-3.5 font-mono text-[11px] leading-relaxed text-slate-200">
+          <div className="max-h-72 overflow-y-auto p-3.5 font-mono text-[12px] leading-relaxed text-slate-200">
             {activeLogs.map((entry, i) => (
               <div
                 key={i}
@@ -436,7 +436,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
                         {sc.name}
                       </span>
                       <span
-                        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] ${
                           sc.category === 'builtin' ? 'bg-indigo-500/15 text-indigo-300' : 'bg-emerald-500/15 text-emerald-300'
                         }`}
                       >
@@ -452,7 +452,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
                   <button
                     disabled={starting || selectedHostIds.length === 0}
                     onClick={() => runOnSelectedHosts([sc.id])}
-                    className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40"
+                    className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2.5 text-[12px] font-medium text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40"
                     title="直接在上方所选机器后台执行此脚本"
                   >
                     <Play className="h-3 w-3" /> 执行
@@ -460,7 +460,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
                   <button
                     onClick={() => openEdit(sc)}
                     title="编辑脚本"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/70 text-slate-400 hover:bg-slate-700 hover:text-white"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/70 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
                   >
                     <Edit2 className="h-3.5 w-3.5" />
                   </button>
@@ -475,7 +475,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
                   )}
                 </div>
               </div>
-              <pre className="h-44 shrink-0 overflow-auto bg-[#070a12] p-3.5 font-mono text-[11px] leading-relaxed text-slate-300">
+              <pre className="h-44 shrink-0 overflow-auto ui-code p-3.5 font-mono text-[12px] leading-relaxed text-slate-300">
                 {sc.script}
               </pre>
             </div>
@@ -484,11 +484,11 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
       </div>
 
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
           <form onSubmit={save} className="w-full max-w-2xl overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
               <span className="font-semibold text-slate-100">{editing ? '编辑初始化脚本' : '新增自定义初始化脚本'}</span>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-white">
+              <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-100">
                 <X className="h-4 w-4" />
               </button>
             </div>

@@ -112,7 +112,7 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
       <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -131,7 +131,7 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
                 <Minimize2 className="h-3.5 w-3.5" /> 转到后台继续执行
               </button>
             )}
-            <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+            <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -139,7 +139,7 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
 
         <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto p-5 lg:grid-cols-12">
           <fieldset disabled={running} className="space-y-3.5 text-xs lg:col-span-5">
-            <div className="rounded-lg border border-cyan-500/20 bg-cyan-500/5 p-3 text-[11px] leading-relaxed text-cyan-100/90">
+            <div className="rounded-lg border border-cyan-500/20 bg-cyan-500/5 p-3 text-[12px] leading-relaxed text-cyan-100/90">
               在目标机器上安装 Xray-core（官方脚本），配置 VLESS + Reality + XTLS Vision：无需域名和证书，客户端流量伪装成访问伪装域名的 TLS 连接。UUID 与密钥在 Dashbord 本地生成。
             </div>
             <div className="grid grid-cols-3 gap-3">
@@ -152,7 +152,7 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
                 <input className="ui-input font-mono" type="number" value={form.port} onChange={(e) => set('port', Number(e.target.value))} />
               </div>
             </div>
-            <div className="text-[11px] text-slate-500">443 已被 Caddy 等占用时安装会中止，可改用 8443 等端口</div>
+            <div className="text-[12px] text-slate-500">443 已被 Caddy 等占用时安装会中止，可改用 8443 等端口</div>
             <div className="grid grid-cols-3 gap-3">
               <div className="col-span-2">
                 <label className="ui-label">伪装域名（SNI）</label>
@@ -189,7 +189,7 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
                 安装完成后自动加入 proxyd 手动节点
               </label>
               {!proxydOn && (
-                <div className="mt-1 text-[11px] text-slate-500">
+                <div className="mt-1 text-[12px] text-slate-500">
                   proxyd 未启用，
                   <button type="button" className="text-sky-300 hover:underline" onClick={() => openConnectors('proxyd')}>
                     去外部工具中配置
@@ -211,7 +211,7 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
               <button
                 type="button"
                 onClick={start}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-cyan-600 px-4 font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
               >
                 {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                 {running ? '后台安装中...' : '开始安装'}
@@ -221,18 +221,18 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
 
           <div className="flex min-h-[320px] flex-col gap-2 lg:col-span-7">
             {preview ? (
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#070a12]">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 ui-code">
                 <div className="flex shrink-0 items-center gap-1 border-b border-slate-800 px-2 py-1.5 text-xs">
                   {(['config', 'script'] as const).map((t) => (
-                    <button key={t} onClick={() => setPreviewTab(t)} className={`rounded px-2 py-1 ${previewTab === t ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'}`}>
+                    <button key={t} onClick={() => setPreviewTab(t)} className={`rounded px-2 py-1 ${previewTab === t ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>
                       {t === 'config' ? 'config.json' : '安装脚本'}
                     </button>
                   ))}
-                  <button onClick={() => setPreview(null)} className="ml-auto rounded p-1 text-slate-500 hover:text-white" title="关闭预览">
+                  <button onClick={() => setPreview(null)} className="ml-auto rounded p-1 text-slate-500 hover:text-slate-100" title="关闭预览">
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                <pre className="flex-1 overflow-auto p-3.5 font-mono text-[11px] leading-relaxed text-slate-300">{previewTab === 'config' ? preview.config : preview.script}</pre>
+                <pre className="flex-1 overflow-auto p-3.5 font-mono text-[12px] leading-relaxed text-slate-300">{previewTab === 'config' ? preview.config : preview.script}</pre>
               </div>
             ) : (
               <div className="flex min-h-0 flex-1 flex-col">

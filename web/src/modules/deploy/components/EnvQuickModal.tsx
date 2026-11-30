@@ -104,14 +104,14 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
         }`
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
       <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
         <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2">
             <KeyRound className="h-4 w-4 shrink-0 text-amber-400" />
             <span className="truncate font-semibold text-slate-100">{heading}</span>
           </div>
-          <button type="button" onClick={onClose} className="text-slate-400 hover:text-white">
+          <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-100">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -153,7 +153,7 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
               type="button"
               disabled={saving || syncing}
               onClick={saveAndSync}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-xs font-medium text-white shadow hover:bg-emerald-500 disabled:opacity-50"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-medium text-white shadow hover:bg-indigo-500 disabled:opacity-50"
             >
               {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
               保存并同步重启生效

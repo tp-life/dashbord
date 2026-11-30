@@ -109,12 +109,12 @@ export function LocalServicesPage({ services, loaded, actions }: { services: Loc
       ) : (
         groups.map(([group, list]) => (
           <div key={group} className="ui-card overflow-hidden">
-            <div className="border-b border-slate-800/80 bg-slate-900/60 px-4 py-2 text-[11px] font-semibold text-slate-400">
+            <div className="border-b border-slate-800/80 bg-slate-900/60 px-4 py-2 text-[12px] font-semibold text-slate-400">
               {group} <span className="font-normal text-slate-600">· {list.length}</span>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[900px] table-fixed text-left text-xs">
-                <thead className="text-[10px] uppercase tracking-wide text-slate-500">
+                <thead className="text-[11px] uppercase tracking-wide text-slate-500">
                   <tr>
                     <th className="w-11 px-4 py-2" />
                     <th className="px-2 py-2 font-medium">名称</th>
@@ -140,13 +140,13 @@ export function LocalServicesPage({ services, loaded, actions }: { services: Loc
                             <span className="truncate font-medium text-slate-100">{s.name}</span>
                             <KindTag kind={s.kind} scope={s.scope} />
                           </div>
-                          <div className="truncate font-mono text-[10px] text-slate-500">
+                          <div className="truncate font-mono text-[11px] text-slate-500">
                             {s.ref || s.spec.command || (s.spec.match ? JSON.stringify(s.spec.match) : '')}
                           </div>
                         </td>
                         <td className="px-2 py-2.5">
                           <StateBadge state={s.status.state} />
-                          {s.status.error && <div className="mt-0.5 max-w-[180px] truncate text-[10px] text-rose-300" title={s.status.error}>{s.status.error}</div>}
+                          {s.status.error && <div className="mt-0.5 max-w-[180px] truncate text-[11px] text-rose-300" title={s.status.error}>{s.status.error}</div>}
                         </td>
                         <td className="px-2 py-2.5 font-mono text-slate-300">
                           {s.status.main_pid || '—'}
@@ -154,7 +154,7 @@ export function LocalServicesPage({ services, loaded, actions }: { services: Loc
                         </td>
                         <td className="px-2 py-2.5 text-right font-mono tabular-nums text-slate-200">{running ? formatCPU(s.usage.cpu) : '—'}</td>
                         <td className="px-2 py-2.5 text-right font-mono tabular-nums text-slate-200">{s.usage.rss ? formatBytes(s.usage.rss) : '—'}</td>
-                        <td className="truncate px-4 py-2.5 font-mono text-[11px] text-slate-300">
+                        <td className="truncate px-4 py-2.5 font-mono text-[12px] text-slate-300">
                           {s.usage.ports.length ? s.usage.ports.slice(0, 4).map((p) => `:${p}`).join(' ') : '—'}
                         </td>
                         <td className="px-2 py-2.5 text-slate-400">{running ? formatDuration(s.status.since) : '—'}</td>

@@ -59,7 +59,7 @@ export function GroupsPage({ ov, act, busy }: { ov: Overview; act: ActFn; busy: 
         <button
           type="button"
           onClick={() => setForm({ name: '', port: nextPort(), type: 'url-test', source: 'nodes', subscription: '', nodes: [] })}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-sky-600 px-3 text-xs font-medium text-white hover:bg-sky-500"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-500"
         >
           <Plus className="h-3.5 w-3.5" /> 新建分组
         </button>
@@ -103,14 +103,14 @@ export function GroupsPage({ ov, act, busy }: { ov: Overview; act: ActFn; busy: 
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="font-medium text-slate-100">{g.name}</span>
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{g.type || 'url-test'}</span>
-                    <span className="font-mono text-[11px] text-sky-300">:{g.port}</span>
-                    <span className="text-[11px] text-slate-500">
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-400">{g.type || 'url-test'}</span>
+                    <span className="font-mono text-[12px] text-sky-300">:{g.port}</span>
+                    <span className="text-[12px] text-slate-500">
                       {g.subscription ? `跟随订阅「${g.subscription}」` : `${g.nodes?.length || 0} 个节点`} · {aliveMembers.length} 个可用
                     </span>
-                    {stale.length > 0 && <span className="text-[11px] text-amber-300">{stale.length} 个成员已失效</span>}
+                    {stale.length > 0 && <span className="text-[12px] text-amber-300">{stale.length} 个成员已失效</span>}
                   </div>
-                  {g.type !== 'select' && g.selected && <div className="mt-0.5 text-[11px] text-slate-500">当前：{g.selected}</div>}
+                  {g.type !== 'select' && g.selected && <div className="mt-0.5 text-[12px] text-slate-500">当前：{g.selected}</div>}
                 </div>
                 <div className="flex items-center gap-1">
                   {g.type === 'select' && (
@@ -169,10 +169,10 @@ export function GroupsPage({ ov, act, busy }: { ov: Overview; act: ActFn; busy: 
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="font-medium text-slate-200">{g.authored_name || g.name}</span>
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{g.type}</span>
-                    {g.fallback_applied && <span className="text-[10px] text-amber-300">已兜底到默认出口</span>}
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-400">{g.type}</span>
+                    {g.fallback_applied && <span className="text-[11px] text-amber-300">已兜底到默认出口</span>}
                   </div>
-                  <div className="text-[11px] text-slate-500">
+                  <div className="text-[12px] text-slate-500">
                     {g.subscription} · {g.members} 个成员（{g.proxy_members} 个代理节点）
                   </div>
                 </div>
@@ -186,7 +186,7 @@ export function GroupsPage({ ov, act, busy }: { ov: Overview; act: ActFn; busy: 
                     ))}
                   </select>
                 ) : (
-                  <span className="text-[11px] text-slate-500">{g.selected || '自动'}</span>
+                  <span className="text-[12px] text-slate-500">{g.selected || '自动'}</span>
                 )}
               </div>
             ))}
@@ -255,11 +255,11 @@ function NodePicker({ all, value, onChange }: { all: { name: string; alive: bool
     <div className="rounded-lg border border-slate-800">
       <div className="flex items-center gap-2 border-b border-slate-800 p-2">
         <input className="ui-input-sm flex-1" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索节点" />
-        <span className="text-[11px] text-slate-500">已选 {value.length}</span>
-        <button type="button" className="text-[11px] text-sky-300 hover:underline" onClick={() => onChange(Array.from(new Set([...value, ...shown.map((n) => n.name)])))}>
+        <span className="text-[12px] text-slate-500">已选 {value.length}</span>
+        <button type="button" className="text-[12px] text-sky-300 hover:underline" onClick={() => onChange(Array.from(new Set([...value, ...shown.map((n) => n.name)])))}>
           全选当前
         </button>
-        <button type="button" className="text-[11px] text-slate-400 hover:underline" onClick={() => onChange([])}>
+        <button type="button" className="text-[12px] text-slate-400 hover:underline" onClick={() => onChange([])}>
           清空
         </button>
       </div>
@@ -268,7 +268,7 @@ function NodePicker({ all, value, onChange }: { all: { name: string; alive: bool
           <label key={n.name} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 hover:bg-slate-800/50">
             <input type="checkbox" className="accent-sky-500" checked={value.includes(n.name)} onChange={() => toggle(n.name)} />
             <span className={`truncate ${n.alive ? 'text-slate-200' : 'text-slate-500'}`}>{n.name}</span>
-            <span className="ml-auto shrink-0 text-[10px] text-slate-600">{srcLabel(n.sub)}</span>
+            <span className="ml-auto shrink-0 text-[11px] text-slate-600">{srcLabel(n.sub)}</span>
           </label>
         ))}
         {shown.length === 0 && <Empty>没有节点</Empty>}

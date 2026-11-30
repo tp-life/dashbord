@@ -97,7 +97,7 @@ export function NodesPage({ ov, act, busy, active }: { ov: Overview; act: ActFn;
 
       <div className="ui-card overflow-x-auto">
         <table className="w-full text-xs">
-          <thead className="bg-slate-950/60 text-[11px] text-slate-500">
+          <thead className="bg-slate-950/60 text-[12px] text-slate-500">
             <tr>
               <th className="px-4 py-2 text-left font-medium">节点</th>
               <th className="px-4 py-2 text-left font-medium">协议</th>
@@ -113,14 +113,14 @@ export function NodesPage({ ov, act, busy, active }: { ov: Overview; act: ActFn;
                   <div className="truncate" title={n.name}>
                     {n.name}
                   </div>
-                  {!n.alive && n.fail_reason && <div className="truncate text-[10px] text-rose-300/70">{n.fail_reason}</div>}
+                  {!n.alive && n.fail_reason && <div className="truncate text-[11px] text-rose-300/70">{n.fail_reason}</div>}
                 </td>
-                <td className="px-4 py-2 font-mono text-[11px] text-slate-400">
+                <td className="px-4 py-2 font-mono text-[12px] text-slate-400">
                   {n.type}
-                  {n.tunnel && <span className="ml-1 rounded bg-violet-500/15 px-1 text-[10px] text-violet-300">隧道</span>}
+                  {n.tunnel && <span className="ml-1 rounded bg-violet-500/15 px-1 text-[11px] text-violet-300">隧道</span>}
                 </td>
                 <td className="px-4 py-2 text-slate-500">{srcLabel(n.subscription)}</td>
-                <td className="px-4 py-2 text-right font-mono text-[11px] text-slate-400">{n.port || '—'}</td>
+                <td className="px-4 py-2 text-right font-mono text-[12px] text-slate-400">{n.port || '—'}</td>
                 <td className="px-4 py-2 text-right">
                   <Delay n={n} />
                 </td>
@@ -165,19 +165,19 @@ export function NodesPage({ ov, act, busy, active }: { ov: Overview; act: ActFn;
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 truncate text-xs font-medium text-slate-200">
                       {n.name || '（未能解析名称）'}
-                      {n.type && <span className="rounded bg-violet-500/15 px-1.5 text-[10px] text-violet-300">{n.type}</span>}
-                      {est && <span className={`text-[10px] ${est.cls}`}>{est.label}</span>}
+                      {n.type && <span className="rounded bg-violet-500/15 px-1.5 text-[11px] text-violet-300">{n.type}</span>}
+                      {est && <span className={`text-[11px] ${est.cls}`}>{est.label}</span>}
                     </div>
-                    <div className="truncate font-mono text-[10px] text-slate-500">{n.url || (n.proxy ? JSON.stringify(n.proxy) : '')}</div>
+                    <div className="truncate font-mono text-[11px] text-slate-500">{n.url || (n.proxy ? JSON.stringify(n.proxy) : '')}</div>
                   </div>
                   <Btn icon={n.type === 'tailscale' || n.type === 'openvpn' ? Unplug : Trash2} danger busy={busy === 'node-d-' + n.index} onClick={() => removeManual(n)} />
                 </div>
                 {en && en.state !== 'connected' && (en.registration_url || en.message) && (
-                  <div className="mt-1.5 rounded-md border border-amber-500/20 bg-amber-500/5 p-2 text-[11px] text-amber-100">
+                  <div className="mt-1.5 rounded-md border border-amber-500/20 bg-amber-500/5 p-2 text-[12px] text-amber-100">
                     {en.message && <div>{en.message}</div>}
                     {en.registration_url && (
                       <div className="mt-1 flex items-center gap-2">
-                        <code className="min-w-0 flex-1 truncate font-mono text-[10px]">{en.registration_url}</code>
+                        <code className="min-w-0 flex-1 truncate font-mono text-[11px]">{en.registration_url}</code>
                         <Btn
                           icon={Copy}
                           onClick={() => {
@@ -208,7 +208,7 @@ export function NodesPage({ ov, act, busy, active }: { ov: Overview; act: ActFn;
               type="button"
               disabled={!link.url.trim() || busy === 'node-add'}
               onClick={addLink}
-              className="inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-sky-600 px-3 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+              className="inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-3 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
             >
               <Plus className="h-3.5 w-3.5" /> 添加
             </button>
@@ -307,7 +307,7 @@ function TailscaleSetupModal({ act, busy, groups, onClose }: { act: ActFn; busy:
   }
   return (
     <Modal title="Tailscale / Headscale 接入" onClose={onClose} wide>
-      <div className="rounded-lg border border-violet-500/20 bg-violet-500/5 p-2.5 text-[11px] text-violet-100/90">
+      <div className="rounded-lg border border-violet-500/20 bg-violet-500/5 p-2.5 text-[12px] text-violet-100/90">
         proxyd 以内嵌 tsnet 节点加入 Tailnet（无需本机安装 Tailscale 客户端），并把它作为一个出站节点使用。审批模式会给出注册链接，在控制台批准后自动生效。
       </div>
       <div className="grid grid-cols-2 gap-3">
@@ -427,11 +427,11 @@ function OpenVPNSetupModal({ act, busy, onClose }: { act: ActFn; busy: string; o
         <input className="ui-input" value={v.name} onChange={(e) => set({ name: e.target.value })} placeholder="office-vpn" />
       </Field>
       <Field label=".ovpn 配置" hint="粘贴内容或选择文件；证书需内嵌在配置中">
-        <textarea className="ui-input h-32 font-mono text-[11px]" value={v.profile} onChange={(e) => set({ profile: e.target.value })} onBlur={(e) => load(e.target.value)} />
+        <textarea className="ui-input h-32 font-mono text-[12px]" value={v.profile} onChange={(e) => set({ profile: e.target.value })} onBlur={(e) => load(e.target.value)} />
         <input
           type="file"
           accept=".ovpn,.conf,text/plain"
-          className="mt-1.5 text-[11px] text-slate-400"
+          className="mt-1.5 text-[12px] text-slate-400"
           onChange={async (e) => {
             const f = e.target.files?.[0]
             if (f) load(await f.text())
@@ -439,7 +439,7 @@ function OpenVPNSetupModal({ act, busy, onClose }: { act: ActFn; busy: string; o
         />
       </Field>
       {preview && (
-        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-2.5 text-[11px] text-slate-300">
+        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-2.5 text-[12px] text-slate-300">
           服务器 <span className="font-mono">{preview.server}:{preview.port}</span> · {preview.proto} · {preview.has_ca ? '含 CA' : '缺少 CA'}
           {preview.has_client_certificate && ' · 含客户端证书'}
           {preview.warnings?.map((w, i) => (
@@ -506,7 +506,7 @@ function TunnelJSONModal({ act, busy, onClose }: { act: ActFn; busy: string; onC
         </Field>
       </div>
       <Field label="mihomo 出站参数（JSON）" hint="name 与 type 由上方字段填写；其余字段按 mihomo 文档填写">
-        <textarea className="ui-input h-40 font-mono text-[11px]" value={json} onChange={(e) => setJson(e.target.value)} />
+        <textarea className="ui-input h-40 font-mono text-[12px]" value={json} onChange={(e) => setJson(e.target.value)} />
       </Field>
       {err && <div className="text-rose-400">{err}</div>}
       <ModalActions busy={busy === 'tunnel-add'} onCancel={onClose} onOk={submit} okLabel="添加" />

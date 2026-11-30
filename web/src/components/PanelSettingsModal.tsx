@@ -73,14 +73,14 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
       <form onSubmit={save} className="w-full max-w-lg overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-2 font-semibold text-slate-100">
             <ShieldCheck className="h-4 w-4 text-emerald-400" />
             <span>面板安全锁与后台自动巡检</span>
           </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+          <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -93,7 +93,7 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
                 面板访问口令保护
               </div>
               <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
                   authStatus?.auth_required
                     ? 'bg-emerald-500/15 text-emerald-300'
                     : 'bg-slate-800 text-slate-400'
@@ -118,7 +118,7 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
                 className="ui-input"
               />
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-slate-500">
               <span>已默认开启严格同源校验（拦截一切第三方网页跨站请求与 WebSocket 劫持）</span>
               <div className="flex items-center gap-2">
                 {authStatus?.password_enabled && (
@@ -160,7 +160,7 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
               <option value={10}>每 10 分钟自动巡检全部机器与服务</option>
               <option value={30}>每 30 分钟自动巡检全部机器与服务</option>
             </select>
-            <div className="text-[11px] text-slate-500">
+            <div className="text-[12px] text-slate-500">
               开启后，Dashbord 会在后台静默检测机器重启、CPU/内存/磁盘与 systemd/Docker 服务存活状态。
             </div>
           </div>

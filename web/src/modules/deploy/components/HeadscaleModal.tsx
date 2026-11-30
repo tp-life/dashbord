@@ -176,7 +176,7 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
   const disabled = running
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
       <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -195,7 +195,7 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
                 <Minimize2 className="h-3.5 w-3.5" /> 转到后台继续执行
               </button>
             )}
-            <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+            <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -211,7 +211,7 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
                 value={form.domain}
                 onChange={(e) => set('domain', e.target.value)}
               />
-              <div className="mt-1 text-[11px] text-slate-500">
+              <div className="mt-1 text-[12px] text-slate-500">
                 客户端接入地址：<span className="font-mono text-slate-300">{serverUrl}</span>
               </div>
             </div>
@@ -236,18 +236,18 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
                       value={form.dns_target}
                       onChange={(e) => set('dns_target', e.target.value)}
                     />
-                    <div className="mt-1 text-[11px] text-slate-500">
+                    <div className="mt-1 text-[12px] text-slate-500">
                       {hostIsPublic
                         ? '默认解析到机器地址；仅当入口 IP 与机器地址不同时才需要填写。'
                         : '机器地址不是公网 IP，安装时会通过 SSH 在目标机器上探测其公网出口 IP；若入口与出口不同（如端口转发）请手动填写。'}
                     </div>
                   </div>
                 ) : (
-                  <div className="mt-1 text-[11px] text-slate-500">未勾选：请自行将域名解析到这台机器，否则证书无法签发。</div>
+                  <div className="mt-1 text-[12px] text-slate-500">未勾选：请自行将域名解析到这台机器，否则证书无法签发。</div>
                 )}
               </div>
             ) : (
-              <div className="rounded-lg border border-slate-800 bg-slate-950/40 px-2.5 py-2 text-[11px] text-slate-500">
+              <div className="rounded-lg border border-slate-800 bg-slate-950/40 px-2.5 py-2 text-[12px] text-slate-500">
                 未配置 Cloudflare，需自行将域名解析到这台机器；在「Cloudflare DNS」页配置 Token 后可自动写入解析。
               </div>
             )}
@@ -271,7 +271,7 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
                     />
                     <div>
                       <div className="font-medium text-slate-100">{m.label}</div>
-                      <div className="mt-0.5 text-[11px] text-slate-400">{m.desc}</div>
+                      <div className="mt-0.5 text-[12px] text-slate-400">{m.desc}</div>
                     </div>
                   </label>
                 ))}
@@ -326,7 +326,7 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
                   <input className="ui-input" value={form.nameservers} onChange={(e) => set('nameservers', e.target.value)} />
                 </div>
               </div>
-              <div className="mt-1 text-[11px] text-slate-500">基础域名不能等于服务域名或其上级域名（Headscale 限制）。</div>
+              <div className="mt-1 text-[12px] text-slate-500">基础域名不能等于服务域名或其上级域名（Headscale 限制）。</div>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
@@ -343,7 +343,7 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
             <button
               type="button"
               onClick={() => setAdvanced((v) => !v)}
-              className="flex items-center gap-1 self-start text-[11px] text-slate-400 hover:text-slate-200"
+              className="flex items-center gap-1 self-start text-[12px] text-slate-400 hover:text-slate-200"
             >
               {advanced ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />} 高级选项
             </button>
@@ -396,7 +396,7 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
                 type="button"
                 onClick={start}
                 disabled={!form.domain.trim()}
-                className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
               >
                 {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                 {running ? '后台安装中...' : '开始安装'}
@@ -406,7 +406,7 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
 
           <div className="flex min-h-[320px] flex-col gap-2 lg:col-span-7">
             {preview ? (
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#070a12]">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 ui-code">
                 <div className="flex shrink-0 items-center gap-1 border-b border-slate-800 px-2 py-1.5 text-xs">
                   {(['config', 'caddy', 'script'] as const)
                     .filter((t) => t !== 'caddy' || preview.caddy)
@@ -414,16 +414,16 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
                       <button
                         key={t}
                         onClick={() => setPreviewTab(t)}
-                        className={`rounded px-2 py-1 ${previewTab === t ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'}`}
+                        className={`rounded px-2 py-1 ${previewTab === t ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}
                       >
                         {t === 'config' ? 'config.yaml' : t === 'caddy' ? 'headscale.caddy' : '安装脚本'}
                       </button>
                     ))}
-                  <button onClick={() => setPreview(null)} className="ml-auto rounded p-1 text-slate-500 hover:text-white" title="关闭预览">
+                  <button onClick={() => setPreview(null)} className="ml-auto rounded p-1 text-slate-500 hover:text-slate-100" title="关闭预览">
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                <pre className="flex-1 overflow-auto p-3.5 font-mono text-[11px] leading-relaxed text-slate-300">
+                <pre className="flex-1 overflow-auto p-3.5 font-mono text-[12px] leading-relaxed text-slate-300">
                   {previewTab === 'config' ? preview.config : previewTab === 'caddy' ? preview.caddy : preview.script}
                 </pre>
               </div>

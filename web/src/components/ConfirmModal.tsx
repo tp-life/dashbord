@@ -54,7 +54,7 @@ export function ConfirmModal({ state, onClose }: Props) {
   }
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
       <div className="w-full max-w-md overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-2 font-semibold text-slate-100">
@@ -65,7 +65,7 @@ export function ConfirmModal({ state, onClose }: Props) {
             type="button"
             disabled={busy}
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
           >
             <X className="h-4 w-4" />
           </button>
@@ -75,7 +75,7 @@ export function ConfirmModal({ state, onClose }: Props) {
           <p className="leading-relaxed text-slate-300">{state.description}</p>
 
           {state.impactItems && state.impactItems.length > 0 && (
-            <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 p-3 text-[11px] text-amber-200">
+            <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 p-3 text-[12px] text-amber-200">
               <div className="mb-1 font-medium">受影响关联项：</div>
               <ul className="list-inside list-disc space-y-0.5 font-mono text-amber-200/90">
                 {state.impactItems.map((it, idx) => (
@@ -100,7 +100,7 @@ export function ConfirmModal({ state, onClose }: Props) {
                   />
                   <div>
                     <div className={`font-medium ${opt.danger ? 'text-rose-300' : 'text-slate-200'}`}>{opt.label}</div>
-                    {opt.hint && <div className="mt-0.5 text-[11px] text-slate-500">{opt.hint}</div>}
+                    {opt.hint && <div className="mt-0.5 text-[12px] text-slate-500">{opt.hint}</div>}
                   </div>
                 </label>
               ))}

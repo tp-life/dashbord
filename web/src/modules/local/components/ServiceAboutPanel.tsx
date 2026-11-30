@@ -74,8 +74,8 @@ export function ServiceAboutPanel({ s, onOpenLogs }: { s: LocalSnapshot; onOpenL
       {/* Situation */}
       <div className="ui-card px-4 py-3.5">
         <div className="mb-2 flex items-center justify-between">
-          <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">运行状况</div>
-          <div className="text-[10px] text-slate-600">检查于 {formatTime(about.checked_at)}</div>
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">运行状况</div>
+          <div className="text-[11px] text-slate-600">检查于 {formatTime(about.checked_at)}</div>
         </div>
         <div className="space-y-1.5">
           {about.health.length === 0 ? (
@@ -97,21 +97,21 @@ export function ServiceAboutPanel({ s, onOpenLogs }: { s: LocalSnapshot; onOpenL
         {about.issues_source && (
           <div className="mt-3 border-t border-slate-800/60 pt-3">
             <div className="mb-1.5 flex items-center justify-between">
-              <div className="text-[11px] text-slate-400">
+              <div className="text-[12px] text-slate-400">
                 最近的警告与错误 <span className="text-slate-600">· {about.issues_source}</span>
               </div>
-              <button type="button" onClick={onOpenLogs} className="flex items-center gap-1 text-[11px] text-teal-300 hover:text-teal-200">
+              <button type="button" onClick={onOpenLogs} className="flex items-center gap-1 text-[12px] text-teal-300 hover:text-teal-200">
                 <ScrollText className="h-3 w-3" /> 查看完整日志
               </button>
             </div>
             {about.issues.length === 0 ? (
-              <div className="flex items-center gap-1.5 text-[11px] text-emerald-300/80">
+              <div className="flex items-center gap-1.5 text-[12px] text-emerald-300/80">
                 <CheckCircle2 className="h-3 w-3" /> 近期日志中没有发现警告或错误
               </div>
             ) : (
               <div className="max-h-56 space-y-1 overflow-y-auto rounded-lg bg-slate-950/60 p-2">
                 {[...about.issues].reverse().map((is, i) => (
-                  <div key={i} className="flex gap-2 font-mono text-[10px] leading-relaxed">
+                  <div key={i} className="flex gap-2 font-mono text-[11px] leading-relaxed">
                     <span className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${is.level === 'error' ? 'bg-rose-400' : 'bg-amber-400'}`} />
                     {is.time && <span className="shrink-0 text-slate-500">{is.time}</span>}
                     <span className={`min-w-0 break-all ${is.level === 'error' ? 'text-rose-200/90' : 'text-amber-200/90'}`}>{is.text}</span>
@@ -135,7 +135,7 @@ function AboutIntro({ about, action, compact }: { about: ServiceAbout; action?: 
     <div className="space-y-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          {!compact && <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">服务简介</div>}
+          {!compact && <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">服务简介</div>}
           <div className={`${compact ? 'text-xs' : 'mt-1 text-sm'} leading-relaxed text-slate-100`}>
             {about.summary || <span className="text-slate-500">没有找到该服务的介绍信息</span>}
           </div>
@@ -153,16 +153,16 @@ function AboutIntro({ about, action, compact }: { about: ServiceAbout; action?: 
         </div>
       )}
       {(links.length > 0 || about.package || about.project?.readme) && (
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+        <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
           {about.package && (
-            <span className="flex items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+            <span className="flex items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">
               <Package className="h-3 w-3" />
               {about.package.manager} · {about.package.name}
               {about.package.version && <span className="text-slate-500">{about.package.version}</span>}
             </span>
           )}
           {about.project?.readme && (
-            <span className="flex items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300" title={about.project.readme}>
+            <span className="flex items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-300" title={about.project.readme}>
               <BookOpen className="h-3 w-3" />
               {about.project.readme.split('/').slice(-2).join('/')}
             </span>
@@ -181,7 +181,7 @@ function AboutIntro({ about, action, compact }: { about: ServiceAbout; action?: 
                 {linkLabel(l, l === about.homepage)}
               </a>
             ) : (
-              <span key={l} className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400" title="终端中执行 man 查看">
+              <span key={l} className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-400" title="终端中执行 man 查看">
                 {l.replace(/^man:/, 'man ')}
               </span>
             ),
@@ -191,9 +191,9 @@ function AboutIntro({ about, action, compact }: { about: ServiceAbout; action?: 
       {about.facts?.length > 0 && (
         <div className="grid grid-cols-1 gap-x-6 border-t border-slate-800/60 pt-2 sm:grid-cols-2">
           {about.facts.map((f) => (
-            <div key={f.label + f.value} className="grid grid-cols-[84px_1fr] gap-2 py-1 text-[11px]">
+            <div key={f.label + f.value} className="grid grid-cols-[84px_1fr] gap-2 py-1 text-[12px]">
               <div className="text-slate-500">{f.label}</div>
-              <div className={`min-w-0 break-all text-slate-300 ${f.mono ? 'font-mono text-[10px]' : ''}`} title={f.value}>
+              <div className={`min-w-0 break-all text-slate-300 ${f.mono ? 'font-mono text-[11px]' : ''}`} title={f.value}>
                 {f.value}
               </div>
             </div>
@@ -232,9 +232,9 @@ export function CandidateAbout({ c }: { c: LocalCandidate }) {
       {about ? (
         <AboutIntro about={about} compact />
       ) : err ? (
-        <div className="text-[11px] text-rose-300">{err}</div>
+        <div className="text-[12px] text-rose-300">{err}</div>
       ) : (
-        <div className="flex items-center gap-2 text-[11px] text-slate-500">
+        <div className="flex items-center gap-2 text-[12px] text-slate-500">
           <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在识别服务信息…
         </div>
       )}

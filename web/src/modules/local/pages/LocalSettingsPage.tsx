@@ -52,7 +52,7 @@ export function LocalSettingsPage({ caps, onChanged }: { caps: LocalCapabilities
           启停 system 级 systemd 单元或 LaunchDaemon、编辑 root 拥有的配置文件时需要 root 权限。可以为当前用户配置免密 sudo，
           或在此保存本机 sudo 密码（使用面板主密钥 AES-256-GCM 加密存储）。
         </p>
-        <div className="flex flex-wrap gap-2 text-[11px]">
+        <div className="flex flex-wrap gap-2 text-[12px]">
           <Flag ok={Boolean(sudo?.root)} label="面板以 root 运行" />
           <Flag ok={Boolean(sudo?.passwordless)} label="免密 sudo 可用" />
           <Flag ok={Boolean(settings?.has_sudo_password)} label="已保存 sudo 密码" />
