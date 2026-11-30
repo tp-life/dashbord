@@ -87,3 +87,17 @@ func (t *Integration) Summary(ctx context.Context) (module.Summary, error) {
 		UpdatedAt: time.Now(),
 	}, nil
 }
+
+// StopRisk implements connector.StopRisker: stopping tailscaled while connected drops every
+// connection that goes through the tailnet (possibly including the one used to reach this panel).
+func (t *Integration) StopRisk(ctx context.Context) string {
+	c, err := t.cliFor(t.config())
+	if err != nil {
+		return ""
+	}
+	raw, err := c.status(ctx)
+	if err != nil || raw.BackendState != "Running" {
+		return ""
+	}
+	return "本机将断开 tailnet，经 Tailscale 的连接（包括可能正在访问面板的连接）会中断"
+}

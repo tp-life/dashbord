@@ -216,6 +216,7 @@ func (m *Manager) Mount(r chi.Router) {
 	r.Post("/connectors/{id}/install", m.handleInstall)
 	r.Get("/connectors/states", m.handleStates)
 	r.Post("/connectors/{id}/service", m.handleService)
+	r.Get("/connectors/{id}/runtime", m.handleRuntime)
 	r.Get("/events/log", m.handleEventLog)
 
 	for _, in := range m.integ {

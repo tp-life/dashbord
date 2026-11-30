@@ -2,6 +2,16 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CheckCircle2, History, Loader2, Plug, RefreshCw, X, XCircle } from 'lucide-react'
 import { api, formatTime } from '../api'
 import { InstallPanel } from './InstallPanel'
+import { useShell } from '../shell/context'
+import { useLiveEvent, type ConnectorState } from '../shell/live'
+import {
+  AttachRuntimeLabel,
+  attachChangeConfirm,
+  fetchRuntime,
+  runServiceActions,
+  ServicesPanel,
+  useConnectorStates,
+} from './ConnectorRuntime'
 
 export interface ConnectorField {
   key: string
@@ -105,6 +115,12 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
   }, [load])
 
   const current = list?.find((c) => c.spec.id === selected) || null
+  const [states, reloadStates] = useConnectorStates(list)
+  const stateOf = (id: string) => states?.find((s) => s.id === id)
+  // Runtime can change outside the dialog (a service stopped from 本机服务, a tool crashing).
+  useLiveEvent((m) => {
+    if (m.type === 'connector.service' || m.type === 'connector.status' || m.type === 'local.service.state' || m.type === 'summary.invalidate') reloadStates()
+  })
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm">
@@ -137,8 +153,13 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate font-semibold">{c.spec.title}</span>
-                  <StatusPill status={c.enabled ? c.status : { state: 'disabled' }} />
+                  {!stateOf(c.spec.id) && <StatusPill status={c.enabled ? c.status : { state: 'disabled' }} />}
                 </div>
+                {stateOf(c.spec.id) && (
+                  <div className="mt-0.5">
+                    <AttachRuntimeLabel state={stateOf(c.spec.id)!} compact />
+                  </div>
+                )}
                 <div className="mt-0.5 text-[11px] text-slate-500">{KIND_LABEL[c.spec.kind] || c.spec.kind}</div>
               </button>
             ))}
@@ -161,6 +182,8 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
               <ConnectorForm
                 key={current.spec.id + current.updated_at}
                 view={current}
+                state={stateOf(current.spec.id)}
+                reloadStates={reloadStates}
                 hosts={hosts}
                 onSaved={(v) => {
                   setList((prev) => prev?.map((x) => (x.spec.id === v.spec.id ? v : x)) || null)
@@ -182,12 +205,16 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
 
 function ConnectorForm({
   view,
+  state,
+  reloadStates,
   hosts,
   onSaved,
   onReload,
   onNotify,
 }: {
   view: ConnectorView
+  state?: ConnectorState
+  reloadStates: () => void
   hosts: { id: string; name: string; host: string }[]
   onSaved: (v: ConnectorView) => void
   onReload: () => void
@@ -223,14 +250,47 @@ function ConnectorForm({
     }
   }
 
-  const save = async () => {
-    setSaving(true)
+  const { confirm } = useShell()
+
+  const persist = async (): Promise<boolean> => {
     try {
       const v = await api<ConnectorView>(`/api/connectors/${spec.id}`, { method: 'PUT', body: JSON.stringify(body) })
       onSaved(v)
-      onNotify(enabled ? `${spec.title} 已保存并启用` : `${spec.title} 已保存（未启用）`)
+      if (view.enabled && !enabled) onNotify(`已停用 ${spec.title} 接入`)
+      else onNotify(enabled ? `${spec.title} 已保存并启用` : `${spec.title} 已保存（未启用）`)
+      return true
     } catch (e: any) {
       onNotify(`保存失败：${e.message}`, true)
+      return false
+    }
+  }
+
+  const save = async () => {
+    setSaving(true)
+    try {
+      // Changing 接入 asks first: detaching never stops the tool unless explicitly ticked; attaching a
+      // tool whose service is stopped offers to start it.
+      if (view.enabled !== enabled && spec.services?.length) {
+        const info = await fetchRuntime(spec.id).catch(() => null)
+        const dialog = attachChangeConfirm({
+          title: spec.title,
+          enabling: enabled,
+          info,
+          onConfirm: async (actions) => {
+            // Start before attaching (so the first health check can pass); stop after detaching.
+            if (enabled) await runServiceActions(spec.id, actions, onNotify)
+            const ok = await persist()
+            if (ok && !enabled) await runServiceActions(spec.id, actions, onNotify)
+            reloadStates()
+          },
+        })
+        if (dialog) {
+          confirm(dialog)
+          return
+        }
+      }
+      await persist()
+      reloadStates()
     } finally {
       setSaving(false)
     }
@@ -243,7 +303,7 @@ function ConnectorForm({
       <div className="flex items-start justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-            {spec.title} <StatusPill status={st} />
+            {spec.title} {state ? <AttachRuntimeLabel state={state} /> : <StatusPill status={st} />}
           </div>
           <div className="mt-1 text-slate-400">{spec.description}</div>
           {view.enabled && view.status.message && (
@@ -260,6 +320,15 @@ function ConnectorForm({
       {view.installable && !(view.enabled && view.status.state === 'ok') && (
         <InstallPanel id={spec.id} title={spec.title} autoStart={enabled && !view.enabled} onInstalled={onReload} onNotify={onNotify} />
       )}
+
+      <ServicesPanel
+        id={spec.id}
+        title={spec.title}
+        runtime={state?.runtime}
+        confirm={confirm}
+        notify={onNotify}
+        onChanged={reloadStates}
+      />
 
       {spec.docs && <div className="rounded-lg border border-sky-500/20 bg-sky-500/5 p-3 text-[12px] leading-relaxed text-sky-200/90">{spec.docs}</div>}
 

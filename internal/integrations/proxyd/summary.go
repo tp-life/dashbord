@@ -120,3 +120,27 @@ func (p *Integration) Summary(ctx context.Context) (module.Summary, error) {
 		UpdatedAt: time.Now(),
 	}, nil
 }
+
+// StopRisk implements connector.StopRisker: stopping proxyd while it owns the system proxy or a TUN
+// device can cut this machine's network.
+func (p *Integration) StopRisk(ctx context.Context) string {
+	c, err := p.Client()
+	if err != nil {
+		return ""
+	}
+	var ov overviewSummary
+	if err := c.Get(ctx, "/api/overview", &ov); err != nil {
+		return ""
+	}
+	var parts []string
+	if ov.TUN.Active || ov.TUN.Enabled {
+		parts = append(parts, "TUN")
+	}
+	if ov.SystemProxy {
+		parts = append(parts, "系统代理")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "proxyd 开启了 " + strings.Join(parts, " / ") + "，停止后本机网络可能中断"
+}

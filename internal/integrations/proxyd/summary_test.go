@@ -39,3 +39,30 @@ func TestSummary(t *testing.T) {
 		t.Fatalf("metrics = %+v", s.Metrics)
 	}
 }
+
+func TestStopRisk(t *testing.T) {
+	body := ""
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if body == "" {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	defer up.Close()
+	p := New()
+	p.Configure(connector.Config{Enabled: true, Settings: map[string]string{"url": up.URL}})
+
+	cases := []struct{ body, want string }{
+		{`{"system_proxy":false,"tun":{"enabled":false,"active":false}}`, ""},
+		{`{"system_proxy":true,"tun":{"enabled":false,"active":false}}`, "proxyd 开启了 系统代理，停止后本机网络可能中断"},
+		{`{"system_proxy":true,"tun":{"enabled":true,"active":true}}`, "proxyd 开启了 TUN / 系统代理，停止后本机网络可能中断"},
+		{"", ""}, // proxyd unreachable: no warning rather than a guess
+	}
+	for _, c := range cases {
+		body = c.body
+		if got := p.StopRisk(context.Background()); got != c.want {
+			t.Fatalf("body %s: got %q want %q", c.body, got, c.want)
+		}
+	}
+}

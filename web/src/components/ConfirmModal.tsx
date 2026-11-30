@@ -14,6 +14,8 @@ export interface ConfirmState {
   title: string
   description: string
   impactItems?: string[]
+  /** Heading of impactItems (default 受影响关联项). */
+  impactTitle?: string
   options?: ConfirmOption[]
   confirmLabel?: string
   danger?: boolean
@@ -76,7 +78,7 @@ export function ConfirmModal({ state, onClose }: Props) {
 
           {state.impactItems && state.impactItems.length > 0 && (
             <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 p-3 text-[12px] text-amber-200">
-              <div className="mb-1 font-medium">受影响关联项：</div>
+              <div className="mb-1 font-medium">{state.impactTitle || '受影响关联项'}：</div>
               <ul className="list-inside list-disc space-y-0.5 font-mono text-amber-200/90">
                 {state.impactItems.map((it, idx) => (
                   <li key={idx} className="truncate">

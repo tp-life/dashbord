@@ -5,6 +5,7 @@ import { ShellLayout, useSwitcherModules } from '../shell/Layout'
 import { useShell } from '../shell/context'
 import { openLink, openTask, useLive, useLiveEvent, type ActivityItem, type Alert, type ModuleSummary, type Tone } from '../shell/live'
 import { ActivityRow, TaskRow, useModuleLabel } from './shared'
+import { RUNTIME_LABEL } from '../components/ConnectorRuntime'
 
 export const TONE_DOT: Record<Tone, string> = {
   ok: 'bg-tone-ok',
@@ -34,6 +35,9 @@ const STATE_LABEL: Record<Tone, string> = {
 // ---------- module card ----------
 
 function CardBody({ s, icon: Icon }: { s: ModuleSummary; icon?: any }) {
+  const { summary } = useLive()
+  // External tools show both dimensions: the card state is 接入 (health + summary), this is 运行.
+  const runtime = s.kind === 'connector' ? summary?.connectors.find((c) => c.id === s.module_id)?.runtime.state : undefined
   return (
     <>
       <div className="flex items-start justify-between gap-3">
@@ -48,12 +52,19 @@ function CardBody({ s, icon: Icon }: { s: ModuleSummary; icon?: any }) {
             {s.headline && <div className="truncate text-[13px] text-muted">{s.headline}</div>}
           </div>
         </div>
-        {STATE_LABEL[s.state] && (
-          <span className={`inline-flex shrink-0 items-center gap-1.5 text-[12px] ${TONE_TEXT[s.state] || 'text-muted'}`}>
-            <span className={`h-2 w-2 rounded-full ${TONE_DOT[s.state]}`} />
-            {STATE_LABEL[s.state]}
-          </span>
-        )}
+        <div className="flex shrink-0 flex-col items-end gap-1">
+          {STATE_LABEL[s.state] && (
+            <span className={`inline-flex items-center gap-1.5 text-[12px] ${TONE_TEXT[s.state] || 'text-muted'}`}>
+              <span className={`h-2 w-2 rounded-full ${TONE_DOT[s.state]}`} />
+              {STATE_LABEL[s.state]}
+            </span>
+          )}
+          {runtime && runtime !== 'unknown' && (
+            <span className={`text-[11px] ${runtime === 'running' ? 'text-muted' : runtime === 'failed' ? 'text-tone-error' : 'text-tone-warn'}`}>
+              服务{RUNTIME_LABEL[runtime]}
+            </span>
+          )}
+        </div>
       </div>
       {s.error && (
         <div className="mt-3 truncate text-[12px] text-tone-error" title={s.error}>

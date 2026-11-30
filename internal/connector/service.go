@@ -108,6 +108,59 @@ func (m *Manager) handleService(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"service": res, "runtime": m.Runtime(r.Context(), in.ID())})
 }
 
+// StopRisker is optionally implemented by integrations whose service, when stopped, can disrupt
+// the machine (for example cut its network). StopRisk returns "" when no risk is known; it is only
+// called while one of the declared services is running, right before the user confirms a stop.
+type StopRisker interface {
+	StopRisk(ctx context.Context) string
+}
+
+const stopRiskTimeout = 3 * time.Second
+
+// StopRisk returns the integration's stop warning ("" when unknown or none). Errors and slow tools
+// yield "": the warning is advisory and must never block the dialog.
+func (m *Manager) StopRisk(ctx context.Context, id string) string {
+	sr, ok := m.byID[id].(StopRisker)
+	if !ok {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, stopRiskTimeout)
+	defer cancel()
+	ch := make(chan string, 1)
+	go func() {
+		defer func() {
+			if recover() != nil {
+				ch <- ""
+			}
+		}()
+		ch <- sr.StopRisk(ctx)
+	}()
+	select {
+	case s := <-ch:
+		if ctx.Err() != nil {
+			return "" // answered only because the deadline passed
+		}
+		return s
+	case <-ctx.Done():
+		return ""
+	}
+}
+
+// handleRuntime reports one integration's runtime state, plus its stop warning while running
+// (used by the disable / enable confirmation).
+func (m *Manager) handleRuntime(w http.ResponseWriter, r *http.Request) {
+	in := m.integration(w, r)
+	if in == nil {
+		return
+	}
+	rt := m.Runtime(r.Context(), in.ID())
+	risk := ""
+	if rt.State == RuntimeRunning {
+		risk = m.StopRisk(r.Context(), in.ID())
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runtime": rt, "stop_risk": risk})
+}
+
 // handleStates lists every integration with attach and runtime state (for the settings dialog).
 func (m *Manager) handleStates(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"states": m.States(r.Context())})
