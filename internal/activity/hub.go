@@ -136,10 +136,25 @@ func (h *Hub) loop() {
 		case ev := <-h.inbox:
 			h.handleEvent(ev)
 		case d := <-h.deliveries:
+			// A delivery's event is queued (synchronously, at publish) before the delivery itself,
+			// but select picks randomly among ready channels: record pending events first so the
+			// feed never shows a link result ahead of the event that caused it.
+			h.drainEvents()
 			h.handleDelivery(d)
 		case <-t.C:
 			h.prune()
 			h.pruneTasks()
+		}
+	}
+}
+
+func (h *Hub) drainEvents() {
+	for {
+		select {
+		case ev := <-h.inbox:
+			h.handleEvent(ev)
+		default:
+			return
 		}
 	}
 }
