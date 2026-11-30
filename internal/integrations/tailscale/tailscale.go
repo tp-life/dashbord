@@ -40,6 +40,9 @@ type Integration struct {
 	// GOOS / statFile override OS detection and file probing (tests).
 	GOOS     string
 	statFile func(string) bool
+	euid     func() int
+	// InstallScript overrides the Linux install script URL (tests).
+	InstallScript string
 
 	mu  sync.RWMutex
 	cfg connector.Config
