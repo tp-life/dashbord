@@ -1,6 +1,6 @@
 # 菜单重组：项目与远程部署
 
-> 状态：第一期已实现（外壳合并）· 2026-12-01
+> 状态：第一、二期已实现（外壳合并、项目与服务合一）· 2026-12-01
 
 ## 1. 现状
 
@@ -108,7 +108,7 @@
    - 项目模块的侧栏加入「运行」「机器」分组，直接渲染现有的部署页面。
    - DeployModule 继续挂载（保留它的状态、弹窗、命令），但不再占导航栏一项。
    - 旧地址和事件链接重定向。
-2. **项目与服务合一**：
+2. **项目与服务合一**（已实现）：
    - 「全部项目」包含部署服务（含没有仓库的），去掉「服务与产物库」页。
    - 项目详情加「部署」标签，复用服务编辑表单和实例列表组件。
 3. **概览与机器视角**：
@@ -121,6 +121,16 @@
 - 地址：`#projects/<tab>`，部署页 tab 为 `deployments` · `services`（原 projects）· `overview` · `hosts` · `init` · `cloudflare`；`#deploy/...` 与旧的 `#hosts` 等自动改写。`setModule('deploy')` 映射到 `projects`。
 - 侧栏：全部项目 · 最近项目（最近打开的 5 个，不足用其它项目补齐，当前项目总是显示）· 运行 · 机器。顶部「导入仓库」「快速部署」。
 - 后端 deploy 模块不变（Summary / 告警 / 活动仍以 `deploy` 为来源），工作台用 `MERGED_META` 显示名称和图标，部署卡片打开巡检页。
+
+### 第二期实现说明
+
+- 「服务与产物库」页删除（`deploy/pages/ProjectsPage.tsx`），拆出两个组件：
+  - `ServiceEditorModal`（`deploy/components/ServiceEditor.tsx`）：create 新建没有仓库的服务；edit 编辑部署配置；enable 给代码项目配置部署，按目录自动识别后保存，并把 kind 改为 deploy。
+  - `ArtifactLibrary`：构建入库、本机目录 / 文件入库、上传、固定、删除。
+- 项目详情新增「部署」标签（`ProjectDeployPanel`）：部署配置摘要（环境变量、编辑配置），这个项目的实例（`DeploymentsPage` 的 `projectId` 嵌入模式），产物库。弹窗仍由 `useDeployController` 统一渲染（`renderProjectDeploy`）。
+- 没有本地目录的服务只显示「部署」「计划」两个标签，默认打开「部署」，不读 git、不显示 Fetch / Pull / Push / 发布。
+- 全部项目：列出所有项目（含没有仓库的服务，显示服务类型和描述），每行显示实例运行数（`instanceStats`），顶部加「新建服务」。
+- 跳转：`openDeployProject`、实例里的服务名、构建任务、旧链接 `{module:'deploy', tab:'projects'}`、`#deploy/projects` 都打开项目详情的「部署」标签（focus ref `deploy` / `deploy:<实例 id>`）；`#projects/services` 显示全部项目并筛选「已配部署」。新的构建任务链接为 `{module:'projects', tab:<项目 id>, ref:'deploy'}`。
 
 ## 6. 待定（已按建议默认处理）
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { FolderGit2, FolderPlus, GitBranch, LayoutList, Loader2, RefreshCw, Zap } from 'lucide-react'
+import { FolderGit2, FolderPlus, GitBranch, LayoutList, Loader2, Plus, RefreshCw, Zap } from 'lucide-react'
 import { deployTabKey, readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
@@ -9,6 +9,7 @@ import { EmptyState, Page, PageHeader, Pill, SearchField, Segmented, Tag, Toolba
 import { isDirty, projectsApi, relTime, type HubProject } from './api'
 import { ImportDialog } from './ImportDialog'
 import { useDeployController, type DeployTab } from '../deploy/DeployModule'
+import { ServiceEditorModal, ServiceTypeBadge } from '../deploy/components/ServiceEditor'
 import { ProjectDetail } from './ProjectDetail'
 
 const ALL = 'all'
@@ -16,7 +17,6 @@ const ALL = 'all'
 /** URL tabs of the deploy pages hosted by this module → deploy page ids. */
 const DEPLOY_KEYS: Record<string, DeployTab> = {
   deployments: 'deployments',
-  services: 'projects',
   overview: 'overview',
   hosts: 'hosts',
   init: 'init',
@@ -56,7 +56,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
     setFocus(null)
     setSelState(id)
     writeHash('projects', id)
-    if (id !== ALL && !DEPLOY_KEYS[id]) {
+    if (id !== ALL && id !== 'services' && !DEPLOY_KEYS[id]) {
       setRecent((cur) => {
         const next = [id, ...cur.filter((x) => x !== id)].slice(0, 20)
         try {
@@ -76,7 +76,16 @@ export function ProjectsModule({ active }: { active: boolean }) {
       },
       [setModule, select],
     ),
+    useCallback(
+      (id: string, ref: string) => {
+        setModule('projects')
+        select(id)
+        setFocus((f) => ({ projectId: id, ref, seq: (f?.seq || 0) + 1 }))
+      },
+      [setModule, select],
+    ),
   )
+  const [creating, setCreating] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -103,8 +112,8 @@ export function ProjectsModule({ active }: { active: boolean }) {
   useEffect(() => {
     const on = () => {
       const h = readHash()
-      if (h.module !== 'projects' || !h.tab) return
-      setSelState(h.tab)
+      if (h.module !== 'projects') return
+      setSelState(h.tab || ALL)
       // Old "#deploy/<tab>" links: show the canonical address.
       if (!window.location.hash.startsWith('#projects')) writeHash('projects', h.tab)
     }
@@ -254,11 +263,33 @@ export function ProjectsModule({ active }: { active: boolean }) {
             onChanged={upsert}
             onRemoved={(id) => {
               setList((l) => (l || []).filter((p) => p.id !== id))
+              deploy.refresh()
               select(ALL)
             }}
+            renderDeploy={(f) =>
+              deploy.renderProjectDeploy(
+                current,
+                () => {
+                  load()
+                  deploy.refresh()
+                },
+                f?.ref,
+                f?.seq,
+              )
+            }
           />
         ) : (
-          <AllProjects list={list} onOpen={select} onImport={() => setImporting(true)} onRefresh={refreshAll} refreshing={refreshing} />
+          <AllProjects
+            key={sel}
+            list={list}
+            stats={deploy.instanceStats}
+            initialFilter={sel === 'services' ? 'deploy' : 'all'}
+            onOpen={select}
+            onImport={() => setImporting(true)}
+            onCreateService={() => setCreating(true)}
+            onRefresh={refreshAll}
+            refreshing={refreshing}
+          />
         )}
         {importing && (
           <ImportDialog
@@ -272,27 +303,47 @@ export function ProjectsModule({ active }: { active: boolean }) {
         )}
       </ShellLayout>
       {deploy.overlays}
+      {creating && (
+        <ServiceEditorModal
+          mode="create"
+          onClose={() => setCreating(false)}
+          onSaved={(p) => {
+            setCreating(false)
+            deploy.refresh()
+            load().then(() => select(p.id))
+          }}
+          onNotify={notify}
+        />
+      )}
     </>
   )
 }
 
 type Filter = 'all' | 'dirty' | 'ahead' | 'deploy' | 'archived'
 
+type InstanceStats = Map<string, { total: number; running: number; bad: number }>
+
 function AllProjects({
   list,
+  stats,
+  initialFilter,
   onOpen,
   onImport,
+  onCreateService,
   onRefresh,
   refreshing,
 }: {
   list: HubProject[]
+  stats: InstanceStats
+  initialFilter: Filter
   onOpen: (id: string) => void
   onImport: () => void
+  onCreateService: () => void
   onRefresh: () => void
   refreshing: boolean
 }) {
   const [q, setQ] = useState('')
-  const [filter, setFilter] = useState<Filter>('all')
+  const [filter, setFilter] = useState<Filter>(initialFilter)
   const live = list.filter((p) => !p.archived)
   const count = (f: Filter) => (f === 'archived' ? list.filter((p) => p.archived).length : live.filter((p) => match(p, f)).length)
   const shown = (filter === 'archived' ? list.filter((p) => p.archived) : live.filter((p) => match(p, filter))).filter((p) => {
@@ -305,11 +356,16 @@ function AllProjects({
       <EmptyState
         icon={FolderGit2}
         title="还没有项目"
-        description="扫描本机目录，把 Git 仓库纳入管理：查看状态与提交历史、同步远端，并可直接配置部署。"
+        description="扫描本机目录，把 Git 仓库纳入管理：查看状态与提交历史、同步远端，并可直接配置部署。没有本地仓库的服务（Docker 镜像、已有服务）可以直接新建。"
         action={
-          <button type="button" className="ui-btn ui-btn-primary" onClick={onImport}>
-            <FolderPlus className="h-3.5 w-3.5" /> 导入本地项目
-          </button>
+          <div className="flex gap-2">
+            <button type="button" className="ui-btn ui-btn-primary" onClick={onImport}>
+              <FolderPlus className="h-3.5 w-3.5" /> 导入本地项目
+            </button>
+            <button type="button" className="ui-btn" onClick={onCreateService}>
+              <Plus className="h-3.5 w-3.5" /> 新建服务
+            </button>
+          </div>
         }
       />
     )
@@ -318,11 +374,16 @@ function AllProjects({
     <Page>
       <PageHeader
         title="项目"
-        description="代码仓库的状态一览；已配部署的项目在「部署实例」里运行。"
+        description="代码仓库与部署服务一览；部署配置、实例与产物在项目详情的「部署」标签里。"
         actions={
-          <button type="button" className="ui-btn" onClick={onRefresh} disabled={refreshing}>
-            {refreshing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />} 刷新状态
-          </button>
+          <>
+            <button type="button" className="ui-btn" onClick={onCreateService} title="没有本地仓库的服务：Docker 镜像、纳管已有服务等">
+              <Plus className="h-3.5 w-3.5" /> 新建服务
+            </button>
+            <button type="button" className="ui-btn" onClick={onRefresh} disabled={refreshing}>
+              {refreshing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />} 刷新状态
+            </button>
+          </>
         }
       />
       <Toolbar end={<SearchField value={q} onChange={setQ} placeholder="搜索名称、路径或仓库" />}>
@@ -341,7 +402,7 @@ function AllProjects({
       <div className="ui-card overflow-hidden">
         {shown.length === 0 && <div className="p-6 text-center text-[13px] text-muted">没有符合条件的项目</div>}
         {shown.map((p) => (
-          <ProjectRow key={p.id} p={p} onOpen={() => onOpen(p.id)} />
+          <ProjectRow key={p.id} p={p} stats={stats.get(p.id)} onOpen={() => onOpen(p.id)} />
         ))}
       </div>
     </Page>
@@ -362,8 +423,9 @@ function match(p: HubProject, f: Filter): boolean {
   }
 }
 
-function ProjectRow({ p, onOpen }: { p: HubProject; onOpen: () => void }) {
+function ProjectRow({ p, stats, onOpen }: { p: HubProject; stats?: { total: number; running: number; bad: number }; onOpen: () => void }) {
   const g = p.git
+  const repoless = !p.local_dir
   const dirty = g ? g.changed + g.untracked + (g.conflicted || 0) : 0
   return (
     <button
@@ -375,13 +437,15 @@ function ProjectRow({ p, onOpen }: { p: HubProject; onOpen: () => void }) {
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">
           <span className="truncate text-[14px] font-medium text-ink">{p.name}</span>
-          {p.kind === 'deploy' && <Tag>部署</Tag>}
+          {p.kind === 'deploy' && (repoless ? <ServiceTypeBadge type={p.service_type} /> : <Tag>部署</Tag>)}
           {p.tags.map((t) => (
             <Tag key={t}>{t}</Tag>
           ))}
         </span>
         <span className="mt-0.5 block truncate text-[12px] text-muted">
-          {g?.error ? (
+          {repoless ? (
+            p.description || '没有本地仓库的服务'
+          ) : g?.error ? (
             <span className="text-tone-error">{g.error}</span>
           ) : g?.head_msg ? (
             `${g.head_msg} · ${g.head_author} · ${relTime(g.head_at)}`
@@ -391,6 +455,11 @@ function ProjectRow({ p, onOpen }: { p: HubProject; onOpen: () => void }) {
         </span>
       </span>
       <span className="flex shrink-0 items-center gap-1.5">
+        {stats && stats.total > 0 && (
+          <Pill tone={stats.bad > 0 ? 'error' : stats.running === stats.total ? 'ok' : 'neutral'} dot title={`${stats.total} 个部署实例，${stats.running} 个运行中`}>
+            {stats.running}/{stats.total} 运行
+          </Pill>
+        )}
         {g?.branch && (
           <span className="inline-flex items-center gap-1 font-mono text-[12px] text-muted">
             <GitBranch className="h-3.5 w-3.5" />

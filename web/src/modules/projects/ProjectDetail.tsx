@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -19,7 +19,6 @@ import {
 import { api } from '../../api'
 import type { Deployment } from '../../types'
 import { useShell } from '../../shell/context'
-import { openDeployProject } from '../../shell/live'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, Tag } from '../../ui/kit'
 import { HostLink } from '../tailscale/frp/FrpPages'
 import { DiffList, FileHeader, PatchBody } from './DiffView'
@@ -48,7 +47,7 @@ import {
   type CommitCI,
 } from './api'
 
-export type DetailTab = 'overview' | 'plan' | 'commits' | 'changes' | 'branches' | 'scripts' | 'ci'
+export type DetailTab = 'overview' | 'plan' | 'commits' | 'changes' | 'branches' | 'scripts' | 'ci' | 'deploy'
 
 const TABS: { value: DetailTab; label: string }[] = [
   { value: 'overview', label: '概览' },
@@ -58,7 +57,10 @@ const TABS: { value: DetailTab; label: string }[] = [
   { value: 'branches', label: '分支' },
   { value: 'scripts', label: '命令' },
   { value: 'ci', label: 'CI' },
+  { value: 'deploy', label: '部署' },
 ]
+// A service without a local repository (Docker image, adopted service): only deploy and plan.
+const REPOLESS_TABS: DetailTab[] = ['deploy', 'plan']
 
 const OP_LABEL: Record<RemoteOp, string> = { fetch: 'Fetch', pull: 'Pull', push: 'Push' }
 
@@ -67,14 +69,19 @@ export function ProjectDetail({
   focus,
   onChanged,
   onRemoved,
+  renderDeploy,
 }: {
   project: HubProject
   focus?: PlanFocus | null
   onChanged: (p: HubProject) => void
   onRemoved: (id: string) => void
+  /** The 部署 tab (rendered by the deploy controller, which owns its dialogs). */
+  renderDeploy: (focus?: PlanFocus | null) => ReactNode
 }) {
   const { notify, confirm } = useShell()
-  const [tab, setTab] = useState<DetailTab>('overview')
+  const repoless = !project.local_dir
+  const homeTab: DetailTab = repoless ? 'deploy' : 'overview'
+  const [tab, setTab] = useState<DetailTab>(homeTab)
   const [status, setStatus] = useState<GitStatus | null>(null)
   const [statusErr, setStatusErr] = useState('')
   const [running, setRunning] = useState<RemoteOp | null>(null)
@@ -82,6 +89,7 @@ export function ProjectDetail({
   const [seq, setSeq] = useState(0) // bumps after remote ops so tabs reload
 
   const loadStatus = useCallback(async () => {
+    if (!project.local_dir) return
     try {
       const st = await projectsApi.status(project.id)
       setStatus(st)
@@ -90,19 +98,20 @@ export function ProjectDetail({
       setStatus(null)
       setStatusErr(e.message)
     }
-  }, [project.id])
+  }, [project.id, project.local_dir])
 
   useEffect(() => {
     setStatus(null)
     setStatusErr('')
     setOpOutput(null)
-    setTab('overview')
+    setTab(project.local_dir ? 'overview' : 'deploy')
     loadStatus()
   }, [project.id, loadStatus])
   // A task / milestone reference (calendar, reminder) opens the plan.
   useEffect(() => {
     if (!focus) return
-    if (focus.ref.startsWith('run:')) setTab('ci')
+    if (focus.ref === 'deploy' || focus.ref.startsWith('deploy:')) setTab('deploy')
+    else if (focus.ref.startsWith('run:')) setTab('ci')
     else if (focus.ref.startsWith('script:')) setTab('scripts')
     else if (focus.ref === 'release') setTab('branches')
     else setTab('plan')
@@ -175,7 +184,7 @@ export function ProjectDetail({
         description={project.description || undefined}
         meta={
           <>
-            <span className="font-mono">{project.local_dir}</span>
+            {repoless ? <span>没有本地仓库</span> : <span className="font-mono">{project.local_dir}</span>}
             {g?.branch && (
               <span className="inline-flex items-center gap-1">
                 <GitBranch className="h-3.5 w-3.5" />
@@ -191,8 +200,8 @@ export function ProjectDetail({
         }
         actions={
           <>
-            <OpenButton project={project} />
-            {(['fetch', 'pull', 'push'] as RemoteOp[]).map((op) => {
+            {!repoless && <OpenButton project={project} />}
+            {!repoless && (['fetch', 'pull', 'push'] as RemoteOp[]).map((op) => {
               const Icon = op === 'fetch' ? RefreshCw : op === 'pull' ? Download : Upload
               return (
                 <button key={op} type="button" className="ui-btn" disabled={!!running || !g?.is_repo} onClick={() => runOp(op)} title={opHint(op)}>
@@ -203,15 +212,16 @@ export function ProjectDetail({
                 </button>
               )
             })}
-            <button type="button" className="ui-btn" disabled={!g?.is_repo || !!running} onClick={() => setReleasing(true)} title="打标签、生成更新日志、推送并可创建 GitHub Release">
+            {!repoless && <button type="button" className="ui-btn" disabled={!g?.is_repo || !!running} onClick={() => setReleasing(true)} title="打标签、生成更新日志、推送并可创建 GitHub Release">
               <TagIcon className="h-3.5 w-3.5" />
               发布
-            </button>
+            </button>}
             <RowMenu
               items={[
                 {
                   label: '复制本地路径',
                   icon: Copy,
+                  hidden: repoless,
                   onClick: () => navigator.clipboard.writeText(project.local_dir).then(() => notify('已复制路径')),
                 },
                 {
@@ -223,6 +233,7 @@ export function ProjectDetail({
                 {
                   label: '重新读取仓库信息',
                   icon: RefreshCw,
+                  hidden: repoless,
                   onClick: () =>
                     projectsApi.refresh(project.id).then(
                       (p) => {
@@ -249,7 +260,10 @@ export function ProjectDetail({
       {statusErr && <Notice tone="error">无法读取仓库：{statusErr}</Notice>}
 
       <Segmented
-        options={TABS.map((t) => ({ ...t, count: t.value === 'changes' && dirtyCount > 0 ? dirtyCount : undefined }))}
+        options={(repoless ? TABS.filter((t) => REPOLESS_TABS.includes(t.value)).sort((a, b) => REPOLESS_TABS.indexOf(a.value) - REPOLESS_TABS.indexOf(b.value)) : TABS).map((t) => ({
+          ...t,
+          count: t.value === 'changes' && dirtyCount > 0 ? dirtyCount : undefined,
+        }))}
         value={tab}
         onChange={setTab}
       />
@@ -271,6 +285,7 @@ export function ProjectDetail({
       {tab === 'ci' && <CITab project={project} onChanged={onChanged} focusRun={focusRun} />}
       {tab === 'changes' && <ChangesTab projectId={project.id} status={status} onReload={loadStatus} />}
       {tab === 'branches' && <BranchesTab projectId={project.id} seq={seq} />}
+      {tab === 'deploy' && renderDeploy(focus && focus.ref.startsWith('deploy') ? focus : null)}
     </Page>
   )
 }
@@ -292,16 +307,6 @@ function Overview({ project, status, onChanged, onOpen }: { project: HubProject;
     if (project.kind === 'deploy') api<Deployment[]>(`/api/deployments?project_id=${encodeURIComponent(project.id)}`).then(setDeps, () => setDeps([]))
     else setDeps(null)
   }, [project.id, project.kind])
-
-  const enableDeploy = async () => {
-    try {
-      const p = await projectsApi.meta(project.id, { kind: 'deploy' })
-      onChanged(p)
-      openDeployProject({ projectId: p.id })
-    } catch (e: any) {
-      notify(e.message, true)
-    }
-  }
 
   return (
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
@@ -374,17 +379,17 @@ function Overview({ project, status, onChanged, onOpen }: { project: HubProject;
           title="部署"
           actions={
             project.kind === 'deploy' ? (
-              <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={() => openDeployProject({ projectId: project.id })}>
-                在服务与产物库中打开
+              <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={() => onOpen('deploy')}>
+                管理部署
               </button>
             ) : undefined
           }
         >
           {project.kind !== 'deploy' ? (
             <div className="space-y-3 text-[13px] text-muted">
-              <p>这个项目还没有部署配置。启用后会出现在「服务与产物库」中，可以构建并部署到机器。</p>
-              <button type="button" className="ui-btn" onClick={enableDeploy}>
-                <Rocket className="h-3.5 w-3.5" /> 启用部署
+              <p>这个项目还没有部署配置。配置后可以在本机构建产物，并部署到一台或多台机器。</p>
+              <button type="button" className="ui-btn" onClick={() => onOpen('deploy')}>
+                <Rocket className="h-3.5 w-3.5" /> 配置部署
               </button>
             </div>
           ) : deps === null ? (
@@ -401,8 +406,8 @@ function Overview({ project, status, onChanged, onOpen }: { project: HubProject;
                   <button
                     type="button"
                     className="ml-auto truncate font-mono text-[11.5px] text-muted hover:text-ink"
-                    title="在部署实例中查看"
-                    onClick={() => openDeployProject({ projectId: project.id, tab: 'deployments', deploymentId: d.id })}
+                    title="在「部署」标签中查看"
+                    onClick={() => onOpen('deploy')}
                   >
                     {d.current_release || '未部署'}
                   </button>

@@ -3,7 +3,7 @@ import { Box, Cloud, Globe, KeyRound, Layers, LayoutDashboard, Loader2, RefreshC
 import { api } from '../../api'
 import type { NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
-import { DEPLOY_HOST_EVENT, DEPLOY_PROJECT_EVENT, OPEN_TASK_EVENT, useLiveEvent, type DeployHostRequest, type LiveTask, type UiLink } from '../../shell/live'
+import { DEPLOY_HOST_EVENT, DEPLOY_PROJECT_EVENT, OPEN_REF_EVENT, OPEN_TASK_EVENT, useLiveEvent, type DeployHostRequest, type LiveTask, type UiLink } from '../../shell/live'
 import type { CloudflareConfig, Deployment, DeployTask, Host, InitTask, OverviewData, Project } from '../../types'
 import { BatchDeployModal } from './components/BatchDeployModal'
 import { DeployModal } from './components/DeployModal'
@@ -19,14 +19,13 @@ import { DeploymentsPage } from './pages/DeploymentsPage'
 import { HostsPage } from './pages/HostsPage'
 import { InitScriptsPage } from './pages/InitScriptsPage'
 import { OverviewPage } from './pages/OverviewPage'
-import { ProjectsPage } from './pages/ProjectsPage'
+import { ProjectDeployPanel, type ProjectBasics } from './components/ProjectDeployPanel'
 
 // Code-split heavy optional chunks (xterm terminal, Caddy editor, Cloudflare page)
 const CaddyModal = lazy(() => import('./components/CaddyModal').then((m) => ({ default: m.CaddyModal })))
 const CloudflarePage = lazy(() => import('./pages/CloudflarePage').then((m) => ({ default: m.CloudflarePage })))
 
-export type DeployTab = 'overview' | 'hosts' | 'projects' | 'deployments' | 'init' | 'cloudflare'
-const VALID_TABS: readonly DeployTab[] = ['overview', 'hosts', 'projects', 'deployments', 'init', 'cloudflare']
+export type DeployTab = 'overview' | 'hosts' | 'deployments' | 'init' | 'cloudflare'
 
 export interface DeployController {
   /** Sidebar entries of the deploy pages (sections 运行 / 机器). */
@@ -38,6 +37,12 @@ export interface DeployController {
   /** Extra info for the sidebar footer. */
   footerExtra: ReactNode
   openQuickDeploy: () => void
+  /** Content of a project's 部署 tab (configuration, instances, artifacts). */
+  renderProjectDeploy: (p: ProjectBasics, onProjectChanged: () => void, focusRef?: string, focusSeq?: number) => ReactNode
+  /** Instance counts per project: total and running / stopped-or-failed. */
+  instanceStats: Map<string, { total: number; running: number; bad: number }>
+  /** Reloads deploy data (after a project changed elsewhere). */
+  refresh: () => void
 }
 
 /**
@@ -45,12 +50,19 @@ export interface DeployController {
  * module owns the sidebar and the URL; this hook keeps the deploy state, live updates and ⌘K
  * commands, and navigates through navigate(tab).
  */
-export function useDeployController(navigate: (tab: DeployTab) => void): DeployController {
+export function useDeployController(
+  navigate: (tab: DeployTab) => void,
+  /** Opens a project's detail; ref "deploy" or "deploy:<deploymentId>" selects its 部署 tab. */
+  openProject: (projectId: string, ref: string) => void,
+): DeployController {
   const shell = useShell()
   const { notify, confirm, refreshAuth, openTerminal } = shell
   const navRef = useRef(navigate)
   navRef.current = navigate
   const setTab = useCallback((t: DeployTab) => navRef.current(t), [])
+  const openProjRef = useRef(openProject)
+  openProjRef.current = openProject
+  const showProject = useCallback((id: string, deploymentId?: string) => openProjRef.current(id, deploymentId ? `deploy:${deploymentId}` : 'deploy'), [])
 
   // Core data
   const [overview, setOverview] = useState<OverviewData | null>(null)
@@ -200,10 +212,8 @@ export function useDeployController(navigate: (tab: DeployTab) => void): DeployC
       setTab('init')
       return
     }
-    if (t.kind === 'build') {
-      setTab('projects')
-      return
-    }
+    // Build tasks: the link itself opens the project's 部署 tab (OPEN_REF_EVENT).
+    if (t.kind === 'build') return
     const task = deployTasks.find((x) => x.id === t.id)
     if (task) reopenRunningDeployTask(task)
     else refreshDeployTasks()
@@ -263,8 +273,7 @@ export function useDeployController(navigate: (tab: DeployTab) => void): DeployC
         }>
       ).detail
       refreshAll()
-      if (req.tab === 'deployments' && req.deploymentId) jumpTo('deployments', req.deploymentId)
-      else jumpTo('projects', req.projectId)
+      showProject(req.projectId, req.tab === 'deployments' ? req.deploymentId : undefined)
     }
     window.addEventListener(DEPLOY_PROJECT_EVENT, on)
     return () => window.removeEventListener(DEPLOY_PROJECT_EVENT, on)
@@ -325,14 +334,6 @@ export function useDeployController(navigate: (tab: DeployTab) => void): DeployC
         title: '前往：机器',
         icon: Server,
         run: go('hosts'),
-      },
-      {
-        id: 'nav-projects',
-        module: 'projects',
-        category: '页面跳转',
-        title: '前往：服务与产物库',
-        icon: LayoutDashboard,
-        run: go('projects'),
       },
       {
         id: 'nav-deployments',
@@ -446,13 +447,6 @@ export function useDeployController(navigate: (tab: DeployTab) => void): DeployC
       badge: overview?.hosts_count || 0,
     },
     {
-      id: 'projects',
-      label: '服务与产物库',
-      icon: Box,
-      section: '运行',
-      badge: projects.length,
-    },
-    {
       id: 'deployments',
       label: '部署实例',
       section: '运行',
@@ -477,12 +471,60 @@ export function useDeployController(navigate: (tab: DeployTab) => void): DeployC
     },
   ]
   // 运行: instances, services, inspection · 机器: machines, init scripts, DNS.
-  const ORDER: DeployTab[] = ['deployments', 'projects', 'overview', 'hosts', 'init', 'cloudflare']
+  const ORDER: DeployTab[] = ['deployments', 'overview', 'hosts', 'init', 'cloudflare']
   navItems.sort((x, y) => ORDER.indexOf(x.id) - ORDER.indexOf(y.id))
 
   const footerExtra = shell.authStatus?.auto_inspect_minutes ? (
     <span className="shrink-0 rounded-sm bg-surface-sunken px-1.5 font-mono text-[11px] text-muted">{shell.authStatus.auto_inspect_minutes}m巡检</span>
   ) : null
+
+  // Entity references in links (notifications, activity, workbench alerts) with module "deploy".
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ module: string; tab?: string; ref: string }>).detail
+      if (d.module !== 'deploy' || !d.ref) return
+      if (d.tab === 'deployments') jumpTo('deployments', d.ref)
+      else if (d.tab === 'hosts') setHostRequest((r) => ({ kind: 'show', query: '', hostId: d.ref, seq: (r?.seq || 0) + 1 }))
+      else if (d.tab === 'projects') showProject(d.ref)
+    }
+    window.addEventListener(OPEN_REF_EVENT, on)
+    return () => window.removeEventListener(OPEN_REF_EVENT, on)
+  }, [jumpTo, showProject])
+
+  const instanceStats = useMemo(() => {
+    const m = new Map<string, { total: number; running: number; bad: number }>()
+    for (const d of overview?.deployments || []) {
+      const s = m.get(d.project_id) || { total: 0, running: 0, bad: 0 }
+      s.total++
+      if (d.runtime_status === 'running') s.running++
+      else if (d.runtime_status === 'stopped' || d.runtime_status === 'failed') s.bad++
+      m.set(d.project_id, s)
+    }
+    return m
+  }, [overview?.deployments])
+
+  const renderProjectDeploy = (p: ProjectBasics, onProjectChanged: () => void, focusRef?: string, focusSeq?: number) => (
+    <ProjectDeployPanel
+      project={p}
+      deployProject={projects.find((x) => x.id === p.id)}
+      projects={projects}
+      deployments={overview?.deployments || []}
+      hosts={overview?.hosts || []}
+      onRefresh={refreshAll}
+      onProjectChanged={onProjectChanged}
+      onOpenDeploy={openDeploy}
+      onOpenBatchDeploy={(project, instances) => setBatchDeployTarget({ project, instances })}
+      onOpenProjectEnv={(project) => setEnvTarget({ kind: 'project', project })}
+      onOpenEnv={(dep, project) => setEnvTarget({ kind: 'deployment', deployment: dep, project })}
+      onOpenLogs={setLogTarget}
+      onOpenCaddy={setCaddyTarget}
+      onOpenTerminal={openDeployTerminal}
+      onRequestConfirm={confirm}
+      onNotify={notify}
+      focusDeploymentId={focusRef?.startsWith('deploy:') ? focusRef.slice(7) : undefined}
+      focusSeq={focusSeq}
+    />
+  )
 
   const page = (tab: DeployTab) => (
     <>
@@ -515,19 +557,6 @@ export function useDeployController(navigate: (tab: DeployTab) => void): DeployC
           onNotify={notify}
         />
       )}
-      {tab === 'projects' && (
-        <ProjectsPage
-          projects={projects}
-          deployments={overview?.deployments || []}
-          focusId={focus?.tab === 'projects' ? focus.id : undefined}
-          focusSeq={focus?.seq}
-          onOpenDeployment={(d) => jumpTo('deployments', d.id)}
-          onRefresh={refreshAll}
-          onOpenEnv={(p) => setEnvTarget({ kind: 'project', project: p })}
-          onRequestConfirm={confirm}
-          onNotify={notify}
-        />
-      )}
       {tab === 'deployments' && (
         <DeploymentsPage
           deployments={overview?.deployments || []}
@@ -538,7 +567,7 @@ export function useDeployController(navigate: (tab: DeployTab) => void): DeployC
           onOpenBatchDeploy={(project, instances) => setBatchDeployTarget({ project, instances })}
           focusId={focus?.tab === 'deployments' ? focus.id : undefined}
           focusSeq={focus?.seq}
-          onOpenProject={(projectId) => jumpTo('projects', projectId)}
+          onOpenProject={(projectId) => showProject(projectId)}
           onOpenTerminal={openDeployTerminal}
           onOpenEnv={(dep, project) => setEnvTarget({ kind: 'deployment', deployment: dep, project })}
           onOpenLogs={setLogTarget}
@@ -654,5 +683,8 @@ export function useDeployController(navigate: (tab: DeployTab) => void): DeployC
     overlays,
     footerExtra,
     openQuickDeploy: () => setQuickDeployOpen(true),
+    renderProjectDeploy,
+    instanceStats,
+    refresh: refreshAll,
   }
 }

@@ -51,10 +51,12 @@ interface Props {
   focusSeq?: number
   onOpenProject: (projectId: string) => void
   onOpenTerminal: (d: Deployment) => void
+  /** Only this project's instances (embedded in the project's 部署 tab). */
+  projectId?: string
 }
 
 export function DeploymentsPage({
-  deployments,
+  deployments: allDeployments,
   projects,
   hosts,
   onRefresh,
@@ -69,7 +71,10 @@ export function DeploymentsPage({
   focusSeq,
   onOpenProject,
   onOpenTerminal,
+  projectId,
 }: Props) {
+  const scoped = Boolean(projectId)
+  const deployments = useMemo(() => (projectId ? allDeployments.filter((d) => d.project_id === projectId) : allDeployments), [allDeployments, projectId])
   const [highlight, setHighlight] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<'grouped' | 'flat'>('grouped')
   const [search, setSearch] = useState('')
@@ -90,7 +95,7 @@ export function DeploymentsPage({
   const depForm = useFormGuard(modalOpen, () => setModalOpen(false), modalOpen && !saving)
   useEscape(Boolean(historyDep), () => setHistoryDep(null))
 
-  // Jumped here from 服务与产物库: clear filters so the instance is listed, then scroll to it.
+  // Jumped here from another page: clear filters so the instance is listed, then scroll to it.
   useEffect(() => {
     if (!focusId) return
     setSearch('')
@@ -105,7 +110,7 @@ export function DeploymentsPage({
   }, [focusId, focusSeq])
 
   const projectLink = (projectId: string, children: React.ReactNode, className = 'font-medium text-ink') => (
-    <button type="button" onClick={() => onOpenProject(projectId)} title="在服务与产物库中查看" className={`${className} text-left hover:text-primary hover:underline`}>
+    <button type="button" onClick={() => onOpenProject(projectId)} title="打开项目的部署页" className={`${className} text-left hover:text-primary hover:underline`}>
       {children}
     </button>
   )
@@ -389,7 +394,7 @@ export function DeploymentsPage({
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-1">
             {d.instance_name && (
-              <button type="button" onClick={() => onOpenProject(d.project_id)} title="在服务与产物库中查看此服务">
+              <button type="button" onClick={() => onOpenProject(d.project_id)} title="打开项目的部署页">
                 <Tag mono>{d.instance_name}</Tag>
               </button>
             )}
@@ -478,34 +483,55 @@ export function DeploymentsPage({
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="部署实例"
-        description="一个服务可部署到多台机器、多个实例，支持批量滚动发版、实例克隆、两层加密环境变量与 Docker / Compose。"
-        meta={
-          deployments.length > 0 && (
-            <>
-              <span>
-                <span className="font-medium text-ink">{deployments.length}</span> 个实例
-              </span>
-              <span>
-                <span className="font-medium text-tone-ok">{deployments.filter((d) => d.runtime_status === 'running').length}</span> 运行中
-              </span>
-            </>
-          )
-        }
-        actions={
-          <>
-            <button disabled={projects.length === 0 || hosts.length === 0} onClick={() => openCreate(undefined, 'batch')} className="ui-btn ui-btn-lg">
+      {scoped ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-[15px] font-semibold text-ink">部署实例</h3>
+            <p className="mt-0.5 text-[12px] text-muted">
+              {deployments.length > 0
+                ? `${deployments.length} 个实例，${deployments.filter((d) => d.runtime_status === 'running').length} 个运行中`
+                : '把这个项目绑定到机器即可发版，可一次部署多台机器、多个实例。'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button disabled={projects.length === 0 || hosts.length === 0} onClick={() => openCreate(projectId, 'batch')} className="ui-btn h-8">
               <Layers className="h-4 w-4" /> 批量部署
             </button>
-            <button disabled={projects.length === 0 || hosts.length === 0} onClick={() => openCreate(undefined, 'single')} className="ui-btn ui-btn-primary ui-btn-lg">
-              <Plus className="h-4 w-4" /> 绑定服务到机器
+            <button disabled={projects.length === 0 || hosts.length === 0} onClick={() => openCreate(projectId, 'single')} className="ui-btn ui-btn-primary h-8">
+              <Plus className="h-4 w-4" /> 部署到机器
             </button>
-          </>
-        }
-      />
+          </div>
+        </div>
+      ) : (
+      <PageHeader
+          title="部署实例"
+          description="一个服务可部署到多台机器、多个实例，支持批量滚动发版、实例克隆、两层加密环境变量与 Docker / Compose。"
+          meta={
+            deployments.length > 0 && (
+              <>
+                <span>
+                  <span className="font-medium text-ink">{deployments.length}</span> 个实例
+                </span>
+                <span>
+                  <span className="font-medium text-tone-ok">{deployments.filter((d) => d.runtime_status === 'running').length}</span> 运行中
+                </span>
+              </>
+            )
+          }
+          actions={
+            <>
+              <button disabled={projects.length === 0 || hosts.length === 0} onClick={() => openCreate(projectId, 'batch')} className="ui-btn ui-btn-lg">
+                <Layers className="h-4 w-4" /> 批量部署
+              </button>
+              <button disabled={projects.length === 0 || hosts.length === 0} onClick={() => openCreate(projectId, 'single')} className="ui-btn ui-btn-primary ui-btn-lg">
+                <Plus className="h-4 w-4" /> 绑定服务到机器
+              </button>
+            </>
+          }
+        />
+      )}
 
-      {deployments.length > 0 && (
+      {deployments.length > 0 && !scoped && (
         <Toolbar
           end={
             <Segmented
@@ -537,23 +563,25 @@ export function DeploymentsPage({
           icon={Layers}
           title="还没有部署实例"
           description={
-            projects.length === 0 || hosts.length === 0
-              ? '请先至少添加 1 台机器和 1 个服务模板，再来这里绑定部署实例。'
-              : '把服务模板绑定到目标机器即可发版；也可以批量部署多台机器、多个实例。'
+            hosts.length === 0
+              ? '请先在「机器」中添加至少 1 台机器，再来这里绑定部署实例。'
+              : projects.length === 0
+              ? '请先在项目中配置部署（项目详情 → 部署），再来这里绑定部署实例。'
+              : '把项目绑定到目标机器即可发版；也可以批量部署多台机器、多个实例。'
           }
           action={
             projects.length > 0 &&
             hosts.length > 0 && (
-              <button type="button" onClick={() => openCreate(undefined, 'single')} className="ui-btn ui-btn-primary">
-                <Plus className="h-4 w-4" /> 绑定服务到机器
+              <button type="button" onClick={() => openCreate(projectId, 'single')} className="ui-btn ui-btn-primary">
+                <Plus className="h-4 w-4" /> {scoped ? '部署到机器' : '绑定服务到机器'}
               </button>
             )
           }
         />
       ) : filteredDeployments.length === 0 ? (
         <EmptyState icon={Search} title="没有匹配的部署实例" description="调整搜索词或状态筛选。" />
-      ) : viewMode === 'flat' ? (
-        <Card flush>{renderTable(filteredDeployments, true)}</Card>
+      ) : viewMode === 'flat' || scoped ? (
+        <Card flush>{renderTable(filteredDeployments, !scoped)}</Card>
       ) : (
         <div className="space-y-5">
           {groupedByProject.map((grp) => {
