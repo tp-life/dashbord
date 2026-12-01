@@ -6,10 +6,23 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/favicon.ico" sizes="48x48" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <meta name="theme-color" content="#0f1115" />
+    <meta name="theme-color" content="#f4f6fa" />
     <title>Dashbord — 本地可视化部署与运维面板</title>
+    <script>
+      ;(function () {
+        try {
+          var pref = localStorage.getItem('dashbord_theme') || 'system'
+          var dark = pref === 'dark' || (pref !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+          var theme = dark ? 'dark' : 'light'
+          document.documentElement.dataset.theme = theme
+          document.documentElement.style.colorScheme = theme
+          var m = document.querySelector('meta[name="theme-color"]')
+          if (m) m.content = dark ? '#0d1017' : '#f4f6fa'
+        } catch (e) {}
+      })()
+    </script>
   </head>
-  <body class="bg-slate-950 text-slate-100 antialiased selection:bg-indigo-500/30">
+  <body class="bg-canvas text-ink antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

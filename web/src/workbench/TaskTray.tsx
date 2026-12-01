@@ -43,7 +43,7 @@ export function TaskTray() {
         )}
       </button>
       {mounted && (
-        <div data-state={state} className="ui-pop absolute right-0 top-full z-50 mt-2 w-[380px] overflow-hidden rounded-lg border border-hairline bg-canvas shadow-xl">
+        <div data-state={state} className="ui-pop ui-glass-menu absolute right-0 top-full z-50 mt-2 w-[380px] overflow-hidden rounded-xl border shadow-xl">
           <div className="flex items-center justify-between border-b border-hairline px-4 py-2.5">
             <span className="text-[13px] font-semibold text-ink">后台任务</span>
             <span className="text-[12px] text-muted">{running.length ? `${running.length} 个运行中` : '没有运行中的任务'}</span>
@@ -65,7 +65,7 @@ export function TaskTray() {
               ))
             )}
           </div>
-          <div className="border-t border-hairline bg-surface px-4 py-2 text-[11px] text-muted">已结束的任务保留 10 分钟，结果同时记录在通知中心</div>
+          <div className="border-t border-hairline bg-surface/80 px-4 py-2 text-[11px] text-muted">已结束的任务保留 10 分钟，结果同时记录在通知中心</div>
         </div>
       )}
     </div>

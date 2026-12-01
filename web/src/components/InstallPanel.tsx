@@ -149,7 +149,7 @@ export function InstallPanel({
       {job && (
         <div ref={logRef} className="max-h-48 overflow-y-auto rounded-md border border-hairline-soft ui-code p-2.5 font-mono text-[12px] leading-relaxed">
           {job.logs.map((l, i) => (
-            <div key={i} className={l.startsWith('[失败]') ? 'text-tone-error' : l.startsWith('[完成]') ? 'text-tone-ok' : 'text-slate-300'}>
+            <div key={i} className={l.startsWith('[失败]') ? 'text-tone-error' : l.startsWith('[完成]') ? 'text-tone-ok' : 'text-body'}>
               {l}
             </div>
           ))}

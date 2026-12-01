@@ -71,7 +71,7 @@ export function ConfirmModal({ state: live, onClose }: Props) {
 
   return (
     <div data-state={phase} className="ui-overlay fixed inset-0 z-[70] flex items-center justify-center p-4" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" className="w-full max-w-[440px] overflow-hidden rounded-xl border border-hairline bg-canvas shadow-2xl">
+      <div role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" className="w-full max-w-[440px] overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl">
         <div className="flex items-start gap-3 px-5 pb-1 pt-5">
           <span className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${danger ? 'bg-tone-error-soft text-tone-error' : 'bg-primary-soft text-primary'}`}>
             {danger ? <AlertTriangle className="h-4 w-4" /> : <Info className="h-4 w-4" />}

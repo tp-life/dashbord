@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { Loader2, X } from 'lucide-react'
 import { useFormGuard } from '../hooks/useFormGuard'
+import { usePresence } from '../shell/motion'
 
 export function Switch({
   checked,
@@ -23,7 +24,7 @@ export function Switch({
       aria-label={label}
       disabled={busy || disabled}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-[var(--duration-base)] disabled:opacity-50 ${
+      className={`group relative inline-flex h-[22px] w-10 shrink-0 items-center rounded-full shadow-[inset_0_1px_2px_rgb(15_23_42/0.14)] transition-[background-color,box-shadow,transform] duration-[var(--duration-base)] active:scale-[0.95] disabled:opacity-50 ${
         checked ? 'bg-primary' : 'bg-hairline-strong'
       }`}
     >
@@ -31,8 +32,8 @@ export function Switch({
         <Loader2 className="absolute left-1/2 h-3 w-3 -translate-x-1/2 animate-spin text-white" />
       ) : (
         <span
-          className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-[var(--duration-base)] ease-[var(--ease-out)] ${
-            checked ? 'translate-x-[18px]' : 'translate-x-0.5'
+          className={`inline-block h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-[transform,width] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] group-active:w-[20px] ${
+            checked ? 'translate-x-[20px] group-active:translate-x-[18px]' : 'translate-x-0.5'
           }`}
         />
       )}
@@ -63,8 +64,9 @@ export function Field({ label, hint, children, className = '' }: { label: string
   )
 }
 
-/** Form dialog in the page-kit style. */
+/** Form dialog in the page-kit style. Supports optional `open` prop for exit presence animation. */
 export function Dialog({
+  open = true,
   title,
   description,
   onClose,
@@ -72,6 +74,7 @@ export function Dialog({
   footer,
   wide,
 }: {
+  open?: boolean
   title: string
   description?: ReactNode
   onClose: () => void
@@ -80,10 +83,22 @@ export function Dialog({
   /** true: medium width; 'xl': extra wide (multi-column pickers). */
   wide?: boolean | 'xl'
 }) {
-  const form = useFormGuard(true, onClose)
+  const { mounted, state } = usePresence(open, 140)
+  const form = useFormGuard(open, onClose)
+  if (!mounted) return null
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" onMouseDown={(e) => e.target === e.currentTarget && form.requestClose()} {...form.formProps}>
-      <div role="dialog" aria-modal="true" aria-label={title} className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-[10px] bg-canvas shadow-2xl ${wide === 'xl' ? 'max-w-4xl' : wide ? 'max-w-2xl' : 'max-w-lg'}`}>
+    <div
+      data-state={state}
+      className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4"
+      onMouseDown={(e) => e.target === e.currentTarget && form.requestClose()}
+      {...form.formProps}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl ${wide === 'xl' ? 'max-w-4xl' : wide ? 'max-w-2xl' : 'max-w-lg'}`}
+      >
         <div className="flex items-start justify-between gap-4 px-6 pb-2 pt-5">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-ink">{title}</h2>

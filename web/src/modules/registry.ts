@@ -35,6 +35,6 @@ export const CONNECTOR_IDS = Object.keys(CONNECTOR_MODULES)
 
 export const FALLBACK_CONNECTOR: Omit<ConnectorModuleDef, 'component'> = {
   icon: Puzzle,
-  color: 'bg-slate-600 shadow-slate-600/30',
+  color: 'bg-muted shadow-sm',
   sub: '外部工具',
 }

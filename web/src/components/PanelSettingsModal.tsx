@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react'
-import { Clock, Loader2, Lock, LogOut, Power, ShieldCheck, X } from 'lucide-react'
+import { Clock, Loader2, Lock, LogOut, Palette, Power, ShieldCheck, X } from 'lucide-react'
 import { api } from '../api'
 import { useFormGuard } from '../hooks/useFormGuard'
+import { useShell } from '../shell/context'
+import { usePresence } from '../shell/motion'
+import type { ThemePreference } from '../shell/theme'
+import { Segmented } from '../ui/kit'
 import type { AuthStatus } from '../types'
 
 interface Props {
@@ -99,9 +103,11 @@ function AutostartSection({ open, onNotify }: { open: boolean; onNotify: (msg: s
 }
 
 export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNotify }: Props) {
+  const { theme, setTheme } = useShell()
   const [newPassword, setNewPassword] = useState('')
   const [autoMinutes, setAutoMinutes] = useState(0)
   const [saving, setSaving] = useState(false)
+  const presence = usePresence(open, 140)
 
   useEffect(() => {
     if (!open) return
@@ -111,7 +117,7 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
 
   const form = useFormGuard(open, onClose, open && !saving)
 
-  if (!open) return null
+  if (!presence.mounted) return null
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -159,20 +165,44 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
   }
 
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" {...form.formProps}>
-      <form onSubmit={save} className="w-full max-w-lg overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+    <div
+      data-state={presence.state}
+      className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4"
+      onMouseDown={(e) => e.target === e.currentTarget && form.requestClose()}
+      {...form.formProps}
+    >
+      <form onSubmit={save} className="w-full max-w-lg overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl">
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <div className="flex items-center gap-2 font-semibold text-ink">
             <ShieldCheck className="h-4 w-4 text-tone-ok" />
             <span>面板设置</span>
           </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
+          <button type="button" onClick={onClose} aria-label="关闭" className="ui-icon-btn h-7 w-7">
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="space-y-4 p-5 text-xs">
-          <div className="rounded-lg border border-hairline-soft bg-surface p-3.5 space-y-2.5">
+        <div className="max-h-[75vh] space-y-4 overflow-y-auto p-5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline-soft bg-surface p-3.5">
+            <div>
+              <div className="flex items-center gap-1.5 font-medium text-ink">
+                <Palette className="h-3.5 w-3.5 text-primary" />
+                外观主题
+              </div>
+              <div className="mt-0.5 text-[12px] text-muted">支持跟随系统自动切换或手动指定</div>
+            </div>
+            <Segmented<ThemePreference>
+              value={theme}
+              onChange={setTheme}
+              options={[
+                { value: 'system', label: '跟随系统' },
+                { value: 'light', label: '浅色' },
+                { value: 'dark', label: '深色' },
+              ]}
+            />
+          </div>
+
+          <div className="space-y-2.5 rounded-xl border border-hairline-soft bg-surface p-3.5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5 font-medium text-ink">
                 <Lock className="h-3.5 w-3.5 text-tone-info" />
@@ -255,18 +285,10 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
         </div>
 
         <div className="flex justify-end gap-2 border-t border-hairline-soft bg-surface px-5 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex h-9 items-center rounded-lg px-3.5 text-xs text-muted hover:bg-surface-strong"
-          >
+          <button type="button" onClick={onClose} className="ui-btn ui-btn-ghost">
             取消
           </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className="ui-btn ui-btn-primary"
-          >
+          <button type="submit" disabled={saving} className="ui-btn ui-btn-primary">
             {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             保存设置
           </button>

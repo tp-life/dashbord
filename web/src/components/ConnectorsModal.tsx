@@ -78,7 +78,7 @@ export function StatusPill({ status }: { status?: ConnectorStatus }) {
     ok: { label: '已连接', cls: 'bg-tone-ok-soft text-tone-ok' },
     error: { label: '连接失败', cls: 'bg-tone-error-soft text-tone-error' },
     unknown: { label: '检测中', cls: 'bg-tone-warn-soft text-tone-warn' },
-    disabled: { label: '未启用', cls: 'bg-slate-800 text-slate-400' },
+    disabled: { label: '未启用', cls: 'bg-surface-strong text-muted' },
   }
   const m = meta[s] || meta.unknown
   return <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${m.cls}`}>{m.label}</span>

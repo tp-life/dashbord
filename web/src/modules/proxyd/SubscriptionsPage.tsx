@@ -8,8 +8,8 @@ const SUB_STATE: Record<SubEntry['state'], { label: string; cls: string }> = {
   healthy: { label: '正常', cls: 'bg-tone-ok-soft text-tone-ok' },
   degraded: { label: '部分可用', cls: 'bg-tone-warn-soft text-tone-warn' },
   error: { label: '全部不可用', cls: 'bg-tone-error-soft text-tone-error' },
-  empty: { label: '未同步', cls: 'bg-slate-800 text-slate-400' },
-  disabled: { label: '已停用', cls: 'bg-slate-800 text-slate-500' },
+  empty: { label: '未同步', cls: 'bg-surface-strong text-muted' },
+  disabled: { label: '已停用', cls: 'bg-surface-strong text-muted' },
 }
 
 const SUB_TYPES = [

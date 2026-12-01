@@ -284,7 +284,7 @@ function ModeTab({
       className={`flex items-center gap-1.5 rounded-t-lg border-b-2 px-3 py-2 text-xs font-medium transition ${
         active
           ? "border-teal-400 text-teal-200"
-          : "border-transparent text-slate-400 hover:text-slate-200"
+          : "border-transparent text-muted hover:text-ink"
       }`}
     >
       <Icon className="h-3.5 w-3.5" /> {label}
@@ -432,7 +432,7 @@ function DiscoverPicker({
             const isOpen = openKey === k;
             const toggle = () => setOpenKey(isOpen ? "" : k);
             return (
-              <div key={k} className={isOpen ? "bg-slate-800/20" : ""}>
+              <div key={k} className={isOpen ? "bg-surface-strong/40" : ""}>
                 {c.kind === "attach" ? (
                   <RunningProcRow
                     c={c}
@@ -595,7 +595,7 @@ function Chip({
       className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] transition ${
         active
           ? "bg-teal-500/20 text-teal-200 ring-1 ring-inset ring-teal-500/40"
-          : "bg-slate-800 text-slate-400 hover:text-slate-200"
+          : "bg-surface-strong text-muted hover:text-ink"
       }`}
     >
       {Icon && <Icon className="h-3 w-3" />}
@@ -890,7 +890,7 @@ function AttachMatchFields({
                     type="button"
                     title="查看进程简介"
                     onClick={() => setInfoKey(infoKey === k ? "" : k)}
-                    className={`mx-2 flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] ${infoKey === k ? "bg-teal-500/15 text-teal-200" : "text-slate-500 hover:bg-slate-800 hover:text-slate-200"}`}
+                    className={`mx-2 flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] ${infoKey === k ? "bg-teal-500/15 text-teal-200" : "text-muted hover:bg-surface-strong hover:text-ink"}`}
                   >
                     <Info className="h-3 w-3" />
                     简介

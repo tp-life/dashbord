@@ -8,18 +8,18 @@ import type { HubProject } from './api'
  * blocks. State colours come from the tone tokens (brightened by the module's `.ui-vivid` scope).
  */
 
-/** Identity palette: soft fill + strong glyph. Hues avoid looking like a state on their own. */
+/** Identity palette: balanced hues whose soft translucent backgrounds adapt naturally to both light and dark modes. */
 const PALETTE: { bg: string; fg: string }[] = [
-  { bg: '#e0ecff', fg: '#2563eb' },
-  { bg: '#ede9fe', fg: '#7c3aed' },
-  { bg: '#fce7f3', fg: '#db2777' },
-  { bg: '#ffedd5', fg: '#ea580c' },
-  { bg: '#ccfbf1', fg: '#0d9488' },
-  { bg: '#cffafe', fg: '#0891b2' },
-  { bg: '#e0e7ff', fg: '#4f46e5' },
-  { bg: '#ecfccb', fg: '#4d7c0f' },
-  { bg: '#fae8ff', fg: '#c026d3' },
-  { bg: '#e2e8f0', fg: '#475569' },
+  { bg: 'rgb(59 108 246 / 0.14)', fg: '#3b6cf6' },
+  { bg: 'rgb(124 58 237 / 0.14)', fg: '#8b5cf6' },
+  { bg: 'rgb(219 39 119 / 0.14)', fg: '#ec4899' },
+  { bg: 'rgb(234 88 12 / 0.14)', fg: '#f97316' },
+  { bg: 'rgb(13 148 136 / 0.14)', fg: '#14b8a6' },
+  { bg: 'rgb(8 145 178 / 0.14)', fg: '#06b6d4' },
+  { bg: 'rgb(79 70 229 / 0.14)', fg: '#6366f1' },
+  { bg: 'rgb(101 163 13 / 0.15)', fg: '#65a30d' },
+  { bg: 'rgb(192 38 211 / 0.14)', fg: '#d946ef' },
+  { bg: 'rgb(100 116 139 / 0.16)', fg: '#64748b' },
 ]
 
 function hash(s: string): number {
@@ -97,11 +97,11 @@ export function StatusBlock({
     <Tag
       type={onClick ? 'button' : undefined}
       onClick={onClick}
-      className={`flex min-w-0 items-center gap-3 rounded-lg border bg-canvas px-4 py-3 text-left shadow-xs ${s.box} ${
-        onClick ? 'cursor-pointer transition-[box-shadow,transform] duration-[var(--duration-base)] hover:shadow-md' : ''
+      className={`ui-card group flex min-w-0 items-center gap-3 px-4 py-3 text-left ${s.box} ${
+        onClick ? 'ui-card-link cursor-pointer' : ''
       }`}
     >
-      <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md ${s.icon}`}>
+      <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-transform duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] group-hover:scale-105 ${s.icon}`}>
         <Icon className="h-4 w-4" strokeWidth={2} />
       </span>
       <span className="min-w-0 flex-1">

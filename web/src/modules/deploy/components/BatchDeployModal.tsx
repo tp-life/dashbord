@@ -412,7 +412,7 @@ export function BatchDeployModal({
                   >
                     {l.stage}
                   </span>
-                  <span className={l.stage === 'error' ? 'text-tone-error' : l.stage === 'done' ? 'text-tone-ok' : 'text-slate-200'}>
+                  <span className={l.stage === 'error' ? 'text-tone-error' : l.stage === 'done' ? 'text-tone-ok' : 'text-ink'}>
                     {l.message}
                   </span>
                 </div>

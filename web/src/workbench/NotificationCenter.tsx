@@ -7,6 +7,7 @@ import { HOME_MODULE, useSwitcherModules } from '../shell/Layout'
 import { openLink, useLive, useLiveEvent, type ActivityItem } from '../shell/live'
 import { ActivityRow, useModuleLabel } from './shared'
 import { usePresence } from '../shell/motion'
+import { Segmented } from '../ui/kit'
 
 const PAGE = 30
 const ALL_READ = Number.MAX_SAFE_INTEGER
@@ -97,13 +98,11 @@ export function NotificationCenter() {
     })
 
   if (!presence.mounted) return null
-  const seg = (active: boolean) =>
-    `h-6 rounded-[5px] px-2.5 text-[12px] font-medium ${active ? 'bg-canvas text-ink shadow-sm' : 'text-muted hover:text-ink'}`
 
   return (
     <div data-state={presence.state} className="ui-overlay ui-overlay-drawer fixed inset-0 z-[60] flex justify-end">
       <div className="absolute inset-0" onClick={close} />
-      <aside role="dialog" aria-label="通知中心" className="relative flex h-full w-full max-w-[440px] flex-col border-l border-hairline bg-canvas shadow-2xl">
+      <aside role="dialog" aria-label="通知中心" className="ui-glass-menu relative flex h-full w-full max-w-[440px] flex-col border-l shadow-2xl">
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-hairline pl-5 pr-3">
           <span className="text-[14px] font-semibold text-ink">通知中心</span>
           <div className="flex items-center gap-0.5">
@@ -128,17 +127,15 @@ export function NotificationCenter() {
               </option>
             ))}
           </select>
-          <div role="group" aria-label="按级别筛选" className="flex rounded-md bg-surface-sunken p-0.5">
-            <button type="button" aria-pressed={severity === ''} className={seg(severity === '')} onClick={() => setSeverity('')}>
-              全部
-            </button>
-            <button type="button" aria-pressed={severity === 'error'} className={seg(severity === 'error')} onClick={() => setSeverity('error')}>
-              错误
-            </button>
-            <button type="button" aria-pressed={severity === 'warn'} className={seg(severity === 'warn')} onClick={() => setSeverity('warn')}>
-              警告
-            </button>
-          </div>
+          <Segmented<SeverityFilter>
+            value={severity}
+            onChange={setSeverity}
+            options={[
+              { value: '', label: '全部' },
+              { value: 'error', label: '错误' },
+              { value: 'warn', label: '警告' },
+            ]}
+          />
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto p-2">

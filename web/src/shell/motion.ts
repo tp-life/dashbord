@@ -1,11 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
 /*
- * Motion helpers (DESIGN.md §8). CSS keyframes live in index.css; these hooks only decide when an
- * element is mounted and which data-state it carries, so exit animations can play before unmount.
+ * Motion helpers (DESIGN.md §8 — 轻快微弹: crisp spring arrival, fast clean exit).
+ * CSS keyframes live in index.css; these hooks drive mount presence, sliding indicators,
+ * in-place content transitions and FLIP reordering.
  */
 
-export const EXIT_MS = { fast: 120, base: 180 } as const
+export const EXIT_MS = { fast: 130, base: 190 } as const
+export const SPRING_EASE = 'cubic-bezier(0.22, 1.24, 0.36, 1)'
+export const SPRING_SNAPPY_EASE = 'cubic-bezier(0.34, 1.42, 0.64, 1)'
 
 const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 
@@ -41,8 +44,8 @@ export function useLatest<T>(value: T | null | undefined): T | null {
 }
 
 /**
- * Positions an indicator element over the active item inside a container (sidebar nav, rail).
- * The first placement is instant; later moves animate via the indicator's CSS transition.
+ * Positions an indicator element over the active item inside a container (sidebar nav, rail, command list).
+ * The first placement is instant; later moves glide with the indicator's spring transition.
  * Items mark themselves with data-active="true".
  */
 export function useSlidingIndicator(container: RefObject<HTMLElement | null>, indicator: RefObject<HTMLElement | null>, deps: unknown[]) {
@@ -63,7 +66,6 @@ export function useSlidingIndicator(container: RefObject<HTMLElement | null>, in
       const y = r.top - cr.top + c.scrollTop
       if (!placed.current) {
         ind.style.transition = 'none'
-        // Force the instant placement before re-enabling the transition.
         ind.style.transform = `translateY(${y}px)`
         ind.style.height = `${r.height}px`
         void ind.offsetHeight
@@ -83,8 +85,8 @@ export function useSlidingIndicator(container: RefObject<HTMLElement | null>, in
   }, deps)
 }
 
-/** Replays an entrance animation on `el` whenever `key` changes (content swapped in place). */
-export function useEnterOnChange(el: RefObject<HTMLElement | null>, key: string, keyframes: Keyframe[], duration = 260) {
+/** Replays a crisp spring entrance animation on `el` whenever `key` changes (content swapped in place). */
+export function useEnterOnChange(el: RefObject<HTMLElement | null>, key: string, keyframes: Keyframe[], duration = 290) {
   const first = useRef(true)
   useLayoutEffect(() => {
     if (first.current) {
@@ -93,18 +95,18 @@ export function useEnterOnChange(el: RefObject<HTMLElement | null>, key: string,
     }
     const node = el.current
     if (!node || reducedMotion() || !node.animate) return
-    const a = node.animate(keyframes, { duration, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' })
+    const a = node.animate(keyframes, { duration, easing: SPRING_EASE })
     return () => a.cancel()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
 }
 
 export const ENTER_Y: Keyframe[] = [
-  { opacity: 0, transform: 'translateY(6px)' },
+  { opacity: 0, transform: 'translateY(8px)' },
   { opacity: 1, transform: 'none' },
 ]
 export const ENTER_X: Keyframe[] = [
-  { opacity: 0, transform: 'translateX(-6px)' },
+  { opacity: 0, transform: 'translateX(-8px)' },
   { opacity: 1, transform: 'none' },
 ]
 
@@ -117,7 +119,6 @@ export function useFlip(container: RefObject<HTMLElement | null>, key: string) {
   useLayoutEffect(() => {
     const c = container.current
     if (!c) return
-    // Positions relative to the container, so scrolling between changes does not count as movement.
     const cr = c.getBoundingClientRect()
     const els = Array.from(c.querySelectorAll<HTMLElement>('[data-flip-id]'))
     const next = new Map<string, DOMRect>()
@@ -132,8 +133,8 @@ export function useFlip(container: RefObject<HTMLElement | null>, key: string) {
       const dy = prev.top - r.top
       if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue
       el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], {
-        duration: 280,
-        easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+        duration: 320,
+        easing: SPRING_EASE,
       })
     }
     rects.current = next

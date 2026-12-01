@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -588,7 +589,9 @@ func (s *Server) handleWebSSH(w http.ResponseWriter, r *http.Request) {
 	}
 	defer client.Close()
 
-	pty, err := client.OpenPTY(120, 32)
+	cols, _ := strconv.Atoi(r.URL.Query().Get("cols"))
+	rows, _ := strconv.Atoi(r.URL.Query().Get("rows"))
+	pty, err := client.OpenPTY(cols, rows)
 	if err != nil {
 		_ = out.SendJSON(map[string]any{"type": "data", "data": "\r\n\x1b[31m打开终端 PTY 失败: " + err.Error() + "\x1b[0m\r\n"})
 		return

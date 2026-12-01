@@ -32,9 +32,27 @@ function onDay(items: Occurrence[], d: Date): Occurrence[] {
  * `soft` fills chips / blocks, `ink` is text on it, `solid` marks dots, edges and icons.
  */
 export const KIND_COLOR = {
-  event: { soft: 'bg-[#e3edff]', ink: 'text-[#1d4ed8]', solid: 'bg-[#3b82f6]', edge: 'border-[#3b82f6]', icon: 'text-[#3b82f6]' },
-  task: { soft: 'bg-[#efe9ff]', ink: 'text-[#6d28d9]', solid: 'bg-[#8b5cf6]', edge: 'border-[#8b5cf6]', icon: 'text-[#8b5cf6]' },
-  milestone: { soft: 'bg-[#ffeedd]', ink: 'text-[#c2410c]', solid: 'bg-[#f97316]', edge: 'border-[#f97316]', icon: 'text-[#f97316]' },
+  event: {
+    soft: 'bg-[var(--cal-event-soft)]',
+    ink: 'text-[var(--cal-event-ink)]',
+    solid: 'bg-[var(--cal-event-solid)]',
+    edge: 'border-[var(--cal-event-solid)]',
+    icon: 'text-[var(--cal-event-solid)]',
+  },
+  task: {
+    soft: 'bg-[var(--cal-task-soft)]',
+    ink: 'text-[var(--cal-task-ink)]',
+    solid: 'bg-[var(--cal-task-solid)]',
+    edge: 'border-[var(--cal-task-solid)]',
+    icon: 'text-[var(--cal-task-solid)]',
+  },
+  milestone: {
+    soft: 'bg-[var(--cal-milestone-soft)]',
+    ink: 'text-[var(--cal-milestone-ink)]',
+    solid: 'bg-[var(--cal-milestone-solid)]',
+    edge: 'border-[var(--cal-milestone-solid)]',
+    icon: 'text-[var(--cal-milestone-solid)]',
+  },
 }
 export const KIND_LABEL = { event: '日程', task: '任务', milestone: '里程碑' }
 export function kindOf(o: Pick<Occurrence, 'source'>): keyof typeof KIND_COLOR {
@@ -91,7 +109,7 @@ export function MonthView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
     <div className="ui-card overflow-hidden">
       <div className="grid grid-cols-7 border-b border-hairline bg-surface text-center text-[12px] text-muted">
         {[1, 2, 3, 4, 5, 6, 0].map((d) => (
-          <div key={d} className={`py-2 ${d === 0 || d === 6 ? 'text-[#7c3aed]' : ''}`}>
+          <div key={d} className={`py-2 ${d === 0 || d === 6 ? 'text-[var(--cal-weekend-text)]' : ''}`}>
             周{WEEKDAY[d]}
           </div>
         ))}
@@ -108,7 +126,7 @@ export function MonthView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
               tabIndex={-1}
               onClick={() => onCreateAt(d, true)}
               className={`group min-h-[112px] cursor-pointer border-hairline-soft p-1 ${i % 7 ? 'border-l' : ''} ${i >= 7 ? 'border-t' : ''} ${
-                isToday ? 'bg-primary-soft/60 shadow-[inset_0_2px_0_var(--color-primary)]' : !inMonth ? 'bg-surface/60' : i % 7 >= 5 ? 'bg-[#fbfaff]' : ''
+                isToday ? 'bg-primary-soft/60 shadow-[inset_0_2px_0_var(--color-primary)]' : !inMonth ? 'bg-surface/60' : i % 7 >= 5 ? 'bg-[var(--cal-weekend-bg)]' : ''
               } hover:bg-surface`}
             >
               <div className="mb-0.5 flex items-center justify-between px-1">
@@ -213,7 +231,7 @@ export function WeekView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
           const isToday = sameDay(d, now)
           return (
             <div key={i} className={`border-l border-hairline-soft px-2 py-2 text-center ${isToday ? 'bg-primary-soft/70' : ''}`}>
-              <div className={`text-[11px] ${isToday ? 'font-medium text-primary-ink' : d.getDay() % 6 === 0 ? 'text-[#7c3aed]' : 'text-muted'}`}>周{WEEKDAY[d.getDay()]}</div>
+              <div className={`text-[11px] ${isToday ? 'font-medium text-primary-ink' : d.getDay() % 6 === 0 ? 'text-[var(--cal-weekend-text)]' : 'text-muted'}`}>周{WEEKDAY[d.getDay()]}</div>
               <div
                 className={`mx-auto mt-0.5 inline-flex h-7 min-w-7 items-center justify-center rounded-full px-1 font-mono text-[14px] tabular-nums ${isToday ? 'bg-primary font-semibold text-on-primary' : 'text-ink'}`}
               >
