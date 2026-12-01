@@ -577,36 +577,53 @@ func gitRefs(ctx context.Context, dir string) ([]Ref, error) {
 // RepoInfo is what import / refresh learn about a repository.
 type RepoInfo struct {
 	Root          string `json:"root"`
-	Remote        string `json:"remote"`
-	GithubRepo    string `json:"github_repo"`
+	Remote        string `json:"remote"`      // URL of the chosen remote (after insteadOf rewrites)
+	RemoteName    string `json:"remote_name"` // e.g. origin
+	GithubRepo    string `json:"github_repo"` // owner/name when the remote is on GitHub
 	DefaultBranch string `json:"default_branch"`
 }
 
+// gitRepoInfo reads the repository root, its remote and default branch from git config.
+// The remote is the one the current branch tracks, then origin, then any other; a GitHub remote
+// is preferred, so a fork with "upstream" elsewhere still finds its own GitHub repository.
 func gitRepoInfo(ctx context.Context, dir string) (*RepoInfo, error) {
 	out, err := runGit(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return nil, err
 	}
 	info := &RepoInfo{Root: strings.TrimSpace(string(out))}
+	var order []string
+	if u, err := runGit(ctx, dir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"); err == nil {
+		if r, _, ok := strings.Cut(strings.TrimSpace(string(u)), "/"); ok {
+			order = append(order, r)
+		}
+	}
+	order = append(order, "origin")
 	if out, err := runGit(ctx, dir, "remote"); err == nil {
-		remotes := strings.Fields(string(out))
-		name := ""
-		for _, r := range remotes {
-			if r == "origin" {
-				name = r
-			}
+		order = append(order, strings.Fields(string(out))...)
+	}
+	seen := map[string]bool{}
+	for _, name := range order {
+		if seen[name] {
+			continue
 		}
-		if name == "" && len(remotes) > 0 {
-			name = remotes[0]
+		seen[name] = true
+		u, err := runGit(ctx, dir, "remote", "get-url", name) // applies url.<base>.insteadOf
+		if err != nil {
+			continue
 		}
-		if name != "" {
-			if u, err := runGit(ctx, dir, "remote", "get-url", name); err == nil {
-				info.Remote = strings.TrimSpace(string(u))
-				info.GithubRepo = githubRepoFromURL(info.Remote)
-			}
-			if h, err := runGit(ctx, dir, "symbolic-ref", "--short", "refs/remotes/"+name+"/HEAD"); err == nil {
-				info.DefaultBranch = strings.TrimPrefix(strings.TrimSpace(string(h)), name+"/")
-			}
+		url := strings.TrimSpace(string(u))
+		gh := resolveGitHubRepo(ctx, url)
+		if info.RemoteName == "" || (info.GithubRepo == "" && gh != "") {
+			info.Remote, info.RemoteName, info.GithubRepo = url, name, gh
+		}
+		if gh != "" {
+			break
+		}
+	}
+	if info.RemoteName != "" {
+		if h, err := runGit(ctx, dir, "symbolic-ref", "--short", "refs/remotes/"+info.RemoteName+"/HEAD"); err == nil {
+			info.DefaultBranch = strings.TrimPrefix(strings.TrimSpace(string(h)), info.RemoteName+"/")
 		}
 	}
 	if info.DefaultBranch == "" {
@@ -617,21 +634,82 @@ func gitRepoInfo(ctx context.Context, dir string) (*RepoInfo, error) {
 	return info, nil
 }
 
-// githubRepoFromURL extracts owner/name from GitHub remote URLs (https, ssh, scp-like).
-func githubRepoFromURL(u string) string {
+// splitRemoteURL returns host and path of https / ssh / scp-like (user@host:path) remote URLs.
+func splitRemoteURL(u string) (host, path string, ssh bool) {
 	u = strings.TrimSpace(u)
-	for _, p := range []string{"https://github.com/", "http://github.com/", "ssh://git@github.com/", "git@github.com:", "git://github.com/"} {
-		if strings.HasPrefix(u, p) {
-			rest := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(u, p), "/"), ".git")
-			// Drop credentials in https://user@github.com/ style already handled by prefix mismatch.
-			parts := strings.Split(rest, "/")
-			if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
-				return parts[0] + "/" + parts[1]
-			}
+	if i := strings.Index(u, "://"); i > 0 {
+		scheme, rest := u[:i], u[i+3:]
+		hostport, p, _ := strings.Cut(rest, "/")
+		if at := strings.LastIndex(hostport, "@"); at >= 0 {
+			hostport = hostport[at+1:]
+		}
+		host = hostport
+		if h, _, ok := strings.Cut(hostport, ":"); ok {
+			host = h
+		}
+		return strings.ToLower(host), p, scheme == "ssh" || scheme == "git+ssh"
+	}
+	// scp-like: [user@]host:path (no slash before the colon)
+	if c := strings.Index(u, ":"); c > 0 && !strings.Contains(u[:c], "/") {
+		hostpart := u[:c]
+		if at := strings.LastIndex(hostpart, "@"); at >= 0 {
+			hostpart = hostpart[at+1:]
+		}
+		return strings.ToLower(hostpart), u[c+1:], true
+	}
+	return "", "", false
+}
+
+func ownerRepo(path string) string {
+	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
+	parts := strings.Split(path, "/")
+	if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+		return parts[0] + "/" + parts[1]
+	}
+	return ""
+}
+
+// githubRepoFromURL extracts owner/name from a github.com remote URL.
+func githubRepoFromURL(u string) string {
+	host, path, _ := splitRemoteURL(u)
+	if host != "github.com" && host != "www.github.com" && host != "ssh.github.com" {
+		return ""
+	}
+	return ownerRepo(path)
+}
+
+// sshHostname resolves an ssh config alias (Host github-work → HostName github.com) without
+// connecting; replaceable in tests.
+var sshHostname = func(ctx context.Context, alias string) string {
+	if _, err := lookPath("ssh"); err != nil || strings.HasPrefix(alias, "-") {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "ssh", "-G", alias).Output()
+	if err != nil {
+		return ""
+	}
+	for _, ln := range strings.Split(string(out), "\n") {
+		if v, ok := strings.CutPrefix(ln, "hostname "); ok {
+			return strings.ToLower(strings.TrimSpace(v))
 		}
 	}
-	if i := strings.Index(u, "@github.com/"); i > 0 && strings.HasPrefix(u, "https://") {
-		return githubRepoFromURL("https://github.com/" + u[i+len("@github.com/"):])
+	return ""
+}
+
+// resolveGitHubRepo is githubRepoFromURL plus ssh host aliases.
+func resolveGitHubRepo(ctx context.Context, u string) string {
+	if r := githubRepoFromURL(u); r != "" {
+		return r
+	}
+	host, path, ssh := splitRemoteURL(u)
+	if !ssh || host == "" {
+		return ""
+	}
+	switch sshHostname(ctx, host) {
+	case "github.com", "ssh.github.com":
+		return ownerRepo(path)
 	}
 	return ""
 }

@@ -43,6 +43,9 @@ type Module struct {
 	// Loc is the time zone all-day tasks and milestones are laid out in.
 	Loc *time.Location
 
+	gh *githubClient
+	ci ciCache
+
 	opMu sync.Mutex
 	busy map[string]string // project id -> running remote op
 
@@ -51,7 +54,7 @@ type Module struct {
 }
 
 func New(st *store.Store) *Module {
-	return &Module{st: st, busy: map[string]string{}, Loc: time.Local}
+	return &Module{st: st, busy: map[string]string{}, Loc: time.Local, gh: newGitHubClient(newGitHubAuth(st)), ci: ciCache{by: map[string]*ciState{}}}
 }
 
 func (m *Module) ID() string { return "projects" }
@@ -74,13 +77,24 @@ func (m *Module) Mount(r chi.Router) {
 	r.Get("/projects-hub/{id}/git/refs", m.handleRefs)
 	r.Post("/projects-hub/{id}/git/{op}", m.handleRemoteOp)
 	m.mountPlan(r)
+	m.mountCI(r)
 }
 
 // Start runs the background status refresher until Close.
 func (m *Module) Start() {
 	m.stop, m.done = make(chan struct{}), make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
 	go func() {
-		defer close(m.done)
+		wg.Wait()
+		close(m.done)
+	}()
+	go func() {
+		defer wg.Done()
+		m.ciLoop()
+	}()
+	go func() {
+		defer wg.Done()
 		select {
 		case <-m.stop:
 			return
@@ -125,6 +139,7 @@ func (m *Module) Refresh(ctx context.Context, p *store.Project) *store.GitSnapsh
 			snap.Error = err.Error()
 		} else {
 			snap = st.GitSnapshot
+			m.syncRemote(ctx, p, dir)
 		}
 	}
 	snap.CheckedAt = time.Now().UTC()
@@ -176,6 +191,33 @@ func (m *Module) RefreshAll(ctx context.Context) {
 		}()
 	}
 	wg.Wait()
+}
+
+// syncRemote updates the stored remote / GitHub repository from git config. A GitHub repository
+// entered by hand is kept while no remote points at GitHub.
+func (m *Module) syncRemote(ctx context.Context, p *store.Project, dir string) *RepoInfo {
+	info, err := gitRepoInfo(ctx, dir)
+	if err != nil {
+		return nil
+	}
+	meta := store.ProjectMeta{}
+	changed := false
+	if info.Remote != p.RepoRemote {
+		meta.RepoRemote, changed = &info.Remote, true
+	}
+	if info.GithubRepo != "" && info.GithubRepo != p.GithubRepo {
+		meta.GithubRepo, changed = &info.GithubRepo, true
+	}
+	if p.DefaultBranch == "" && info.DefaultBranch != "" {
+		meta.DefaultBranch, changed = &info.DefaultBranch, true
+	}
+	if changed {
+		if np, err := m.st.UpdateProjectMeta(p.ID, meta); err == nil {
+			np.Git = p.Git
+			*p = *np
+		}
+	}
+	return info
 }
 
 // ---------------------------------------------------------------- summary
@@ -239,7 +281,12 @@ func (m *Module) Summary(ctx context.Context) (module.Summary, error) {
 			Link:  &module.Link{Module: "projects", Tab: a.projectID},
 		})
 	}
+	ciAlerts, ciFailing := m.ciAlerts(list)
+	alerts = append(alerts, ciAlerts...)
 	headline := fmt.Sprintf("%d 个项目", total)
+	if ciFailing > 0 {
+		headline += fmt.Sprintf(" · %d 个 CI 失败", ciFailing)
+	}
 	if overdue > 0 {
 		headline += fmt.Sprintf(" · %d 个任务过期", overdue)
 	}
@@ -461,20 +508,7 @@ func (m *Module) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Pick up a remote added since import.
-	if info, err := gitRepoInfo(r.Context(), dir); err == nil && (info.Remote != p.RepoRemote || (p.GithubRepo == "" && info.GithubRepo != "")) {
-		meta := store.ProjectMeta{RepoRemote: &info.Remote}
-		if info.GithubRepo != "" {
-			meta.GithubRepo = &info.GithubRepo
-		}
-		if p.DefaultBranch == "" {
-			meta.DefaultBranch = &info.DefaultBranch
-		}
-		if np, err := m.st.UpdateProjectMeta(p.ID, meta); err == nil {
-			np.Git = p.Git
-			p = np
-		}
-	}
+	m.syncRemote(r.Context(), p, dir)
 	m.Refresh(r.Context(), p)
 	writeJSON(w, http.StatusOK, p)
 }

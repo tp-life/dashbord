@@ -24,6 +24,7 @@ import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, T
 import { HostLink } from '../tailscale/frp/FrpPages'
 import { DiffList, FileHeader, PatchBody } from './DiffView'
 import { GRAPH_COLORS, layoutGraph } from './graph'
+import { CITab, StateIcon } from './CITab'
 import { dueLabel, PlanTab, type PlanFocus } from './PlanTab'
 import { openOccurrence, scheduleApi, type Occurrence } from '../schedule/api'
 import { SourceIcon } from '../schedule/views'
@@ -41,9 +42,11 @@ import {
   type GitStatus,
   type HubProject,
   type RemoteOp,
+  ciApi,
+  type CommitCI,
 } from './api'
 
-export type DetailTab = 'overview' | 'plan' | 'commits' | 'changes' | 'branches'
+export type DetailTab = 'overview' | 'plan' | 'commits' | 'changes' | 'branches' | 'ci'
 
 const TABS: { value: DetailTab; label: string }[] = [
   { value: 'overview', label: '概览' },
@@ -51,6 +54,7 @@ const TABS: { value: DetailTab; label: string }[] = [
   { value: 'commits', label: '提交' },
   { value: 'changes', label: '改动' },
   { value: 'branches', label: '分支' },
+  { value: 'ci', label: 'CI' },
 ]
 
 const OP_LABEL: Record<RemoteOp, string> = { fetch: 'Fetch', pull: 'Pull', push: 'Push' }
@@ -94,8 +98,9 @@ export function ProjectDetail({
   }, [project.id, loadStatus])
   // A task / milestone reference (calendar, reminder) opens the plan.
   useEffect(() => {
-    if (focus) setTab('plan')
+    if (focus) setTab(focus.ref.startsWith('run:') ? 'ci' : 'plan')
   }, [focus])
+  const focusRun = focus?.ref.startsWith('run:') ? Number(focus.ref.slice(4)) : null
 
   // Re-read when the window regains focus: the user probably committed in their editor.
   useEffect(() => {
@@ -235,8 +240,9 @@ export function ProjectDetail({
       />
 
       {tab === 'overview' && <Overview project={project} status={status} onChanged={onChanged} onOpen={(t) => setTab(t)} />}
-      {tab === 'plan' && <PlanTab projectId={project.id} focus={focus} />}
-      {tab === 'commits' && <CommitsTab projectId={project.id} seq={seq} />}
+      {tab === 'plan' && <PlanTab projectId={project.id} focus={focus?.ref.startsWith('run:') ? null : focus} />}
+      {tab === 'commits' && <CommitsTab projectId={project.id} githubRepo={project.github_repo} seq={seq} />}
+      {tab === 'ci' && <CITab project={project} onChanged={onChanged} focusRun={focusRun} />}
       {tab === 'changes' && <ChangesTab projectId={project.id} status={status} onReload={loadStatus} />}
       {tab === 'branches' && <BranchesTab projectId={project.id} seq={seq} />}
     </Page>
@@ -440,7 +446,11 @@ const PAGE = 100
 const ROW_H = 34
 const LANE_W = 12
 
-function CommitsTab({ projectId, seq }: { projectId: string; seq: number }) {
+function CommitsTab({ projectId, githubRepo, seq }: { projectId: string; githubRepo: string; seq: number }) {
+  const [ci, setCi] = useState<Record<string, CommitCI>>({})
+  useEffect(() => {
+    if (githubRepo) ciApi.commits(projectId).then(setCi, () => setCi({}))
+  }, [projectId, githubRepo, seq])
   const [all, setAll] = useState(false)
   const [commits, setCommits] = useState<Commit[]>([])
   const [more, setMore] = useState(true)
@@ -498,6 +508,20 @@ function CommitsTab({ projectId, seq }: { projectId: string; seq: number }) {
                   ))}
                   {c.subject}
                 </span>
+                {ci[c.sha] ? (
+                  <span
+                    role="link"
+                    title={`GitHub Actions：${ci[c.sha].runs} 次运行，点击在 GitHub 打开`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      window.open(ci[c.sha].url, '_blank', 'noopener')
+                    }}
+                  >
+                    <StateIcon state={ci[c.sha].state} className="h-3.5 w-3.5" />
+                  </span>
+                ) : (
+                  <span className="w-3.5 shrink-0" />
+                )}
                 <span className="hidden w-24 shrink-0 truncate text-[12px] text-muted sm:block">{c.author}</span>
                 <span className="w-20 shrink-0 text-right text-[12px] text-muted">{relTime(c.at)}</span>
               </button>

@@ -239,3 +239,161 @@ export function isOverdue(t: Task, now = new Date()): boolean {
   if (t.all_day) due.setDate(due.getDate() + 1)
   return due <= now
 }
+
+// ---------------------------------------------------------------- CI (GitHub Actions)
+
+export interface GitHubStatus {
+  source: 'gh' | 'token' | ''
+  user?: string
+  error?: string
+  gh_installed: boolean
+  has_token: boolean
+  prefer_token: boolean
+}
+
+export interface Workflow {
+  id: number
+  name: string
+  path: string
+  state: string
+  html_url: string
+  local_file: boolean
+  dispatchable: boolean
+}
+
+export interface DispatchInput {
+  name: string
+  description?: string
+  required?: boolean
+  default?: string
+  type: 'string' | 'boolean' | 'choice' | 'number' | 'environment'
+  options?: string[]
+}
+
+export interface LocalWorkflow {
+  path: string
+  file: string
+  name: string
+  triggers: string[]
+  branches?: string[]
+  schedules?: string[]
+  jobs: string[]
+  dispatchable: boolean
+  inputs?: DispatchInput[]
+  error?: string
+}
+
+export interface LocalCI {
+  repo: { root: string; remote: string; remote_name: string; github_repo: string; default_branch: string }
+  manual: boolean
+  workflows: LocalWorkflow[]
+}
+
+export interface WorkflowRun {
+  id: number
+  name: string
+  display_title: string
+  workflow_id: number
+  head_branch: string
+  head_sha: string
+  event: string
+  status: string
+  conclusion: string | null
+  run_number: number
+  run_attempt: number
+  html_url: string
+  created_at: string
+  updated_at: string
+  run_started_at: string
+  actor: { login: string }
+}
+
+export interface JobStep {
+  name: string
+  status: string
+  conclusion: string | null
+  number: number
+  started_at?: string | null
+  completed_at?: string | null
+}
+
+export interface Job {
+  id: number
+  name: string
+  status: string
+  conclusion: string | null
+  started_at?: string | null
+  completed_at?: string | null
+  html_url: string
+  steps: JobStep[]
+}
+
+export interface CommitCI {
+  state: 'running' | 'success' | 'failure' | 'cancelled'
+  url: string
+  runs: number
+}
+
+export interface WorkflowTemplate {
+  id: string
+  name: string
+  description: string
+  file: string
+  content: string
+  exists: boolean
+  existing?: string
+}
+
+export const ciApi = {
+  status: () => api<GitHubStatus>('/api/projects-hub/github/status'),
+  saveSettings: (s: { token?: string; clear_token?: boolean; prefer_token: boolean }) =>
+    api<GitHubStatus>('/api/projects-hub/github/settings', { method: 'PUT', body: JSON.stringify(s) }),
+  local: (id: string) => api<LocalCI>(`${base(id)}/ci/local`),
+  workflowFile: (id: string, file: string) => api<{ file: string; path: string; content: string }>(`${base(id)}/ci/local/${encodeURIComponent(file)}`),
+  saveWorkflowFile: (id: string, file: string, content: string) =>
+    api<{ ok: boolean; workflow: LocalWorkflow }>(`${base(id)}/ci/local/${encodeURIComponent(file)}`, { method: 'PUT', body: JSON.stringify({ content }) }),
+  workflows: (id: string) => api<{ workflows: Workflow[]; unpushed: LocalWorkflow[] }>(`${base(id)}/ci/workflows`),
+  runs: (id: string, opts: { branch?: string; workflow?: number; page?: number } = {}) => {
+    const q = new URLSearchParams()
+    if (opts.branch) q.set('branch', opts.branch)
+    if (opts.workflow) q.set('workflow', String(opts.workflow))
+    if (opts.page && opts.page > 1) q.set('page', String(opts.page))
+    return api<{ runs: WorkflowRun[]; total: number }>(`${base(id)}/ci/runs?${q}`)
+  },
+  commits: (id: string) => api<Record<string, CommitCI>>(`${base(id)}/ci/commits`),
+  jobs: (id: string, runId: number) => api<Job[]>(`${base(id)}/ci/runs/${runId}/jobs`),
+  log: (id: string, jobId: number) => api<{ log: string; truncated: boolean }>(`${base(id)}/ci/jobs/${jobId}/log`),
+  action: (id: string, runId: number, action: 'rerun' | 'rerun-failed' | 'cancel') => api(`${base(id)}/ci/runs/${runId}/${action}`, { method: 'POST' }),
+  dispatch: (id: string, workflow: string, ref: string, inputs: Record<string, string>) =>
+    api(`${base(id)}/ci/dispatch`, { method: 'POST', body: JSON.stringify({ workflow, ref, inputs }) }),
+  templates: (id: string) => api<{ templates: WorkflowTemplate[]; local: LocalWorkflow[] }>(`${base(id)}/ci/templates`),
+  writeTemplate: (id: string, tid: string, content: string, file: string, overwrite: boolean) =>
+    api<{ ok: boolean; file: string }>(`${base(id)}/ci/templates/${tid}`, { method: 'POST', body: JSON.stringify({ content, file, overwrite }) }),
+}
+
+/** Display state of a run: running | success | failure | cancelled | skipped. */
+export function runState(r: { status: string; conclusion: string | null }): 'running' | 'success' | 'failure' | 'cancelled' | 'skipped' {
+  if (r.status !== 'completed') return 'running'
+  switch (r.conclusion) {
+    case 'success':
+      return 'success'
+    case 'cancelled':
+      return 'cancelled'
+    case 'skipped':
+    case 'neutral':
+      return 'skipped'
+    default:
+      return 'failure'
+  }
+}
+
+export function fmtDuration(fromIso?: string | null, toIso?: string | null): string {
+  if (!fromIso) return ''
+  const a = new Date(fromIso).getTime()
+  const b = toIso ? new Date(toIso).getTime() : Date.now()
+  if (!a || !b || b < a) return ''
+  const s = Math.round((b - a) / 1000)
+  if (s < 60) return `${s}s`
+  if (s < 3600) return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`
+  return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`
+}

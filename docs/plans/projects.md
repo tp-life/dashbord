@@ -1,6 +1,6 @@
 # 项目管理
 
-> 状态：第一、二期已实现 · 2026-12-01
+> 状态：三期均已实现 · 2026-12-01
 
 ## 1. 目标
 
@@ -89,9 +89,53 @@ schedule_events.project_id → projects ON DELETE SET NULL
 - 项目详情新增「计划」：一行快速添加（复用日程的中文日期解析，只有写了「提前…」才设置提醒）、里程碑卡片（进度条、过期标红）与筛选、三列看板（拖动排序 / 改状态，乐观更新）、任务与里程碑对话框（关联提交列表）。
 - 工作台：项目摘要增加过期任务数与按项目的过期告警；「今日日程」自动包含项目条目。
 
-## 4. 第三期：GitHub Actions（待做）
+## 4. 第三期：GitHub Actions（已实现）
 
-- 认证：`gh auth token` → 回退 PAT（`app_settings` key `github`，只返回 `has_token`）。
-- workflow 列表、运行记录、作业日志、重跑 / 取消、workflow_dispatch；提交列表显示 CI 状态。
-- 按 service_type 生成 workflow 模板写入本地仓库（不覆盖、不提交）。
-- 运行结束发事件进通知中心，失败进工作台告警。
+### 凭据
+
+- 默认用 `gh auth token`（缓存 5 分钟，401 时丢弃缓存），不落库；gh 未登录时用设置里的 PAT。可勾选「即使 gh 已登录也使用这个 Token」。
+- PAT 加密存 `app_settings` key `github`；保存前先调用 `GET /user` 验证，验证失败不覆盖旧 Token。接口只返回 `has_token`。
+- 没有凭据时 CI 接口返回 428，界面提示 `gh auth login` 或填写 Token；后台不轮询。
+
+### 本地优先
+
+- **远端**：每次刷新和打开 CI 时从 git 配置实时读取：当前分支跟踪的远端 → origin → 其它远端，优先选 GitHub 的那个；`git remote get-url` 已应用 `url.*.insteadOf`，SSH 别名（`Host github-work` → `HostName github.com`）用 `ssh -G` 解析，不发起连接。只有 git 远端都不是 GitHub 时才需要手动填 owner/name。
+- **Workflow**：直接解析 `.github/workflows/*.yml`：名称、触发条件、push 分支、cron、作业、`workflow_dispatch` 的 inputs（手动运行表单按 string / choice / boolean 生成）、YAML 错误。不需要 GitHub 登录。GitHub API 只补充“是否已推送 / 是否在 GitHub 停用”，手动运行按文件名调用 dispatch。
+- **添加 CI 脚本**：任何本地项目都能添加，模板为 Go / 前端 / Docker（按项目文件识别）+ 通用模板；文件名可改，写入前校验 YAML（必须有 on 和 jobs），已存在需确认覆盖，不提交。
+
+### 接口（`/api/projects-hub/…`）
+
+| 接口 | 说明 |
+|---|---|
+| `GET github/status` · `PUT github/settings` | 凭据来源、用户名；保存 / 清除 Token |
+| `GET {id}/ci/local` | git 远端 + 本地 workflow 解析结果（无需凭据） |
+| `GET·PUT {id}/ci/local/{file}` | 查看 / 编辑本地 workflow 文件（保存前校验 YAML，不提交） |
+| `GET {id}/ci/workflows` | GitHub 上的 workflow + 本地文件对照（是否含 `workflow_dispatch`、本地新增未推送的文件） |
+| `GET {id}/ci/runs?branch=&workflow=&page=` | 运行记录；不带筛选的第一页同时刷新后台缓存 |
+| `GET {id}/ci/commits` | 按提交汇总的 CI 状态（提交列表上的图标） |
+| `GET {id}/ci/runs/{rid}/jobs` · `GET {id}/ci/jobs/{jid}/log` | 作业与步骤；日志（跟随签名 URL 重定向，只保留最后 2 MB） |
+| `POST {id}/ci/runs/{rid}/rerun·rerun-failed·cancel` | 重跑 / 只重跑失败作业 / 取消 |
+| `POST {id}/ci/dispatch` `{workflow, ref, inputs}` | 手动触发 workflow_dispatch |
+| `GET {id}/ci/templates` · `POST {id}/ci/templates/{tid}` | 模板列表与写入（已存在需 overwrite；可提交编辑后的内容；不提交 git） |
+
+### 后台监视
+
+- 每 20 秒一轮：有运行中的 run 的项目每轮都查，其余每 5 分钟查一次（每次 30 条）。缓存只在内存里，重启后第一次查询只建立基线。
+- 之前在运行、现在结束的 run 发 `projects.ci` 事件（通过 / 失败 / 已取消），进通知中心和活动记录，链接 `#projects/<id>` + `run:<id>` 直接展开该运行。
+- 工作台：默认分支上每个 workflow 最近一次完成的运行失败时告警，标题显示失败数。
+
+### 模板
+
+- **Go**：`go vet` / `go test`；`v*` 标签时为 linux / darwin × amd64 / arm64 构建（`./cmd/<第一个>` 或根包），用 `gh release create` 发布。
+- **前端**：在 package.json 所在目录（根、web、frontend、ui、client、app）按锁文件选择 npm / pnpm / yarn / bun，构建并上传 dist。pnpm 版本取 `packageManager` 字段，没有时用 10。
+- **Docker**：buildx 构建 amd64 + arm64，推送到 `ghcr.io/<owner>/<repo>`，用 GHA 缓存。
+
+### 前端
+
+- 项目详情新增「CI」：账号状态与设置、运行记录（全部 / 当前分支，运行中每 15 秒刷新）、展开看作业与步骤、日志弹窗（只看 error 行）、重跑 / 取消、workflow 列表与手动运行、模板生成（可预览编辑）。
+- 没有识别出 GitHub 仓库时可手动填写 owner/name。
+- 「提交」列表每行显示该提交的 CI 状态，点击在 GitHub 打开。
+
+### 以后可以做
+
+- 部署时直接使用 CI 产物（Release 资产或 Actions artifact）作为构建产物，`source_type='github'`。
