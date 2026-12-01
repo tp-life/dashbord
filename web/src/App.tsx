@@ -1,8 +1,9 @@
 import { Logo } from './ui/Logo'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, CheckCircle2, Loader2, Lock, X } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Loader2, Lock, Monitor, Moon, Sun, X } from 'lucide-react'
 import { AppShell } from './shell/Layout'
 import { usePresence } from './shell/motion'
+import { useThemeController } from './shell/theme'
 import { api } from './api'
 import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
 import { PanelSettingsModal } from './components/PanelSettingsModal'
@@ -28,6 +29,7 @@ interface ToastItem {
   msg: string
   isError?: boolean
   leaving?: boolean
+  duration: number
 }
 
 const TOAST_MS = 4500
@@ -71,6 +73,8 @@ export default function App() {
       // ignore
     }
   }, [])
+
+  const { theme, resolvedTheme, setTheme, cycleTheme } = useThemeController()
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
@@ -203,8 +207,9 @@ export default function App() {
   const notify = useCallback(
     (msg: string, isError = false) => {
       const id = toastSeqRef.current++
-      setToasts((prev) => [...prev.filter((t) => !t.leaving).slice(-3), { id, msg, isError }])
-      armToast(id, toastDuration(msg, isError))
+      const duration = toastDuration(msg, isError)
+      setToasts((prev) => [...prev.filter((t) => !t.leaving).slice(-3), { id, msg, isError, duration }])
+      armToast(id, duration)
     },
     [armToast],
   )
@@ -226,7 +231,15 @@ export default function App() {
       return next
     })
   }, [])
-  const commands = useMemo(() => Object.values(commandMap).flat() as CommandItem[], [commandMap])
+  const themeCommands = useMemo<CommandItem[]>(
+    () => [
+      { id: 'theme-system', category: '外观主题', title: '外观：跟随系统', sub: theme === 'system' ? '当前' : '自动切换浅色/深色', icon: Monitor, module, run: () => setTheme('system') },
+      { id: 'theme-light', category: '外观主题', title: '外观：浅色模式', sub: theme === 'light' ? '当前' : '清透冷白', icon: Sun, module, run: () => setTheme('light') },
+      { id: 'theme-dark', category: '外观主题', title: '外观：深色模式', sub: theme === 'dark' ? '当前' : '深石墨灰', icon: Moon, module, run: () => setTheme('dark') },
+    ],
+    [theme, setTheme, module],
+  )
+  const commands = useMemo(() => [...(Object.values(commandMap).flat() as CommandItem[]), ...themeCommands], [commandMap, themeCommands])
   const searches = useMemo(() => Object.values(searchMap) as CommandSearch[], [searchMap])
 
   useEffect(() => {
@@ -269,6 +282,10 @@ export default function App() {
       },
       sidebarCollapsed,
       toggleSidebar,
+      theme,
+      resolvedTheme,
+      setTheme,
+      cycleTheme,
       registerCommands,
       registerSearch,
       connectors,
@@ -278,7 +295,7 @@ export default function App() {
       openConnectors: (id?: string) => setConnectorsOpen({ focus: id }),
       openTerminal,
     }),
-    [module, setModule, notify, authStatus, refreshAuth, sidebarCollapsed, toggleSidebar, registerCommands, registerSearch, connectors, refreshModules, openTerminal],
+    [module, setModule, notify, authStatus, refreshAuth, sidebarCollapsed, toggleSidebar, theme, resolvedTheme, setTheme, cycleTheme, registerCommands, registerSearch, connectors, refreshModules, openTerminal],
   )
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -307,12 +324,12 @@ export default function App() {
   // Lock screen when authentication is required and the session is unauthenticated
   if (authStatus?.auth_required && !authStatus.authenticated) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-surface-sunken p-4">
-        <form onSubmit={handleLogin} className="ui-enter w-full max-w-[360px] rounded-xl border border-hairline bg-canvas p-7 shadow-xl">
-          <div className="mb-6 flex items-center gap-3">
-            <Logo size={36} className="shrink-0" />
+      <div className="ui-page-canvas flex h-screen w-screen items-center justify-center p-4">
+        <form onSubmit={handleLogin} className="ui-enter ui-glass-menu w-full max-w-[376px] rounded-2xl border border-hairline p-7 shadow-2xl">
+          <div className="mb-6 flex items-center gap-3.5">
+            <Logo size={40} className="shrink-0 shadow-sm" />
             <div>
-              <div className="text-[15px] font-semibold text-ink">Dashbord 已锁定</div>
+              <div className="text-[16px] font-semibold tracking-[-0.015em] text-ink">Dashbord 已锁定</div>
               <div className="text-[12px] text-muted">输入面板访问口令以继续</div>
             </div>
           </div>
@@ -371,22 +388,31 @@ export default function App() {
         </AppShell>
 
         {toasts.length > 0 && (
-          <div className={`pointer-events-none fixed right-5 z-[80] ${terms.length > (activeTerm ? 1 : 0) ? 'bottom-16' : 'bottom-5'} flex w-[380px] max-w-[calc(100vw-2.5rem)] flex-col items-end gap-2`} role="status" aria-live="polite" onMouseEnter={pauseToasts} onMouseLeave={resumeToasts}>
+          <div
+            className={`ui-toast-stack pointer-events-none fixed right-5 z-[80] ${terms.length > (activeTerm ? 1 : 0) ? 'bottom-16' : 'bottom-5'} flex w-[388px] max-w-[calc(100vw-2.5rem)] flex-col items-end gap-2.5`}
+            role="status"
+            aria-live="polite"
+            onMouseEnter={pauseToasts}
+            onMouseLeave={resumeToasts}
+          >
             {toasts.map((t) => (
               <div
                 key={t.id}
                 data-state={t.leaving ? 'closed' : 'open'}
-                className="ui-toast pointer-events-auto flex w-full items-start gap-2.5 rounded-lg border border-hairline bg-canvas py-3 pl-3.5 pr-2.5 text-[13px] text-ink shadow-xl"
+                style={{ ['--toast-ms' as any]: `${t.duration}ms` }}
+                className="ui-toast ui-glass-menu pointer-events-auto relative flex w-full items-start gap-2.5 overflow-hidden rounded-xl border border-hairline py-3 pl-3.5 pr-2.5 text-[13px] text-ink shadow-xl"
               >
-                {t.isError ? (
-                  <AlertCircle className="mt-px h-4 w-4 shrink-0 text-tone-error" />
-                ) : (
-                  <CheckCircle2 className="mt-px h-4 w-4 shrink-0 text-tone-ok" />
-                )}
+                <span className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${t.isError ? 'bg-tone-error-soft text-tone-error' : 'bg-tone-ok-soft text-tone-ok'}`}>
+                  {t.isError ? <AlertCircle className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                </span>
                 <span className="min-w-0 flex-1 break-words leading-[1.45]">{t.msg}</span>
-                <button type="button" onClick={() => dismissToast(t.id)} aria-label="关闭提示" className="-my-0.5 shrink-0 rounded p-0.5 text-muted-soft hover:bg-surface-strong hover:text-ink">
+                <button type="button" onClick={() => dismissToast(t.id)} aria-label="关闭提示" className="ui-icon-btn -my-1 h-6 w-6 shrink-0">
                   <X className="h-3.5 w-3.5" />
                 </button>
+                <span
+                  aria-hidden
+                  className={`ui-toast-bar pointer-events-none absolute inset-x-0 bottom-0 h-[2px] opacity-65 ${t.isError ? 'bg-tone-error-bright' : 'bg-tone-ok-bright'}`}
+                />
               </div>
             ))}
           </div>

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Bell, CalendarDays, CheckSquare, FileText, Flag, MapPin, Repeat2 } from 'lucide-react'
 import { EmptyState } from '../../ui/kit'
+import { projectColor } from '../projects/visual'
 import { openNote } from '../notes/api'
 import { REPEAT_LABEL, type Occurrence } from './api'
 import { addDays, fmtDay, fmtTime, sameDay, startOfDay, startOfMonth, startOfWeek, WEEKDAY, isPastDay } from './dates'
@@ -26,15 +27,58 @@ function onDay(items: Occurrence[], d: Date): Occurrence[] {
   })
 }
 
+/**
+ * Highlight colour by kind: plain events blue, project tasks violet, milestones orange.
+ * `soft` fills chips / blocks, `ink` is text on it, `solid` marks dots, edges and icons.
+ */
+export const KIND_COLOR = {
+  event: {
+    soft: 'bg-[var(--cal-event-soft)]',
+    ink: 'text-[var(--cal-event-ink)]',
+    solid: 'bg-[var(--cal-event-solid)]',
+    edge: 'border-[var(--cal-event-solid)]',
+    icon: 'text-[var(--cal-event-solid)]',
+  },
+  task: {
+    soft: 'bg-[var(--cal-task-soft)]',
+    ink: 'text-[var(--cal-task-ink)]',
+    solid: 'bg-[var(--cal-task-solid)]',
+    edge: 'border-[var(--cal-task-solid)]',
+    icon: 'text-[var(--cal-task-solid)]',
+  },
+  milestone: {
+    soft: 'bg-[var(--cal-milestone-soft)]',
+    ink: 'text-[var(--cal-milestone-ink)]',
+    solid: 'bg-[var(--cal-milestone-solid)]',
+    edge: 'border-[var(--cal-milestone-solid)]',
+    icon: 'text-[var(--cal-milestone-solid)]',
+  },
+}
+export const KIND_LABEL = { event: '日程', task: '任务', milestone: '里程碑' }
+export function kindOf(o: Pick<Occurrence, 'source'>): keyof typeof KIND_COLOR {
+  return o.source || 'event'
+}
+
 /** Task / milestone marker for project items on the calendar. */
 export function SourceIcon({ o }: { o: Occurrence }) {
-  if (o.source === 'task') return <CheckSquare className="h-3 w-3 shrink-0 opacity-70" aria-label="任务" />
-  if (o.source === 'milestone') return <Flag className="h-3 w-3 shrink-0 opacity-70" aria-label="里程碑" />
+  if (o.source === 'task') return <CheckSquare className={`h-3 w-3 shrink-0 ${KIND_COLOR.task.icon}`} aria-label="任务" />
+  if (o.source === 'milestone') return <Flag className={`h-3 w-3 shrink-0 ${KIND_COLOR.milestone.icon}`} aria-label="里程碑" />
   return null
+}
+
+/** Project name chip in the project's identity colour. */
+export function ProjectChip({ id, name }: { id?: string; name: string }) {
+  const c = projectColor(id || name)
+  return (
+    <span className="shrink-0 rounded-sm px-1.5 text-[11px] font-medium" style={{ background: c.bg, color: c.fg }}>
+      {name}
+    </span>
+  )
 }
 
 function EventChip({ o, onOpen, compact }: { o: Occurrence; onOpen: () => void; compact?: boolean }) {
   const past = occEnd(o) < new Date()
+  const k = KIND_COLOR[kindOf(o)]
   return (
     <button
       type="button"
@@ -44,10 +88,10 @@ function EventChip({ o, onOpen, compact }: { o: Occurrence; onOpen: () => void; 
       }}
       title={`${o.title}${o.all_day ? '' : ' · ' + fmtTime(occStart(o))}${o.location ? ' · ' + o.location : ''}`}
       className={`flex w-full min-w-0 items-center gap-1.5 rounded-sm px-1.5 text-left text-[12px] leading-5 ${
-        o.all_day ? 'bg-primary-soft text-primary-ink hover:bg-primary-soft/70' : 'text-body hover:bg-surface-strong'
+        o.all_day ? `${k.soft} ${k.ink} font-medium hover:brightness-[0.97]` : 'text-body hover:bg-surface-strong'
       } ${past ? 'opacity-55' : ''}`}
     >
-      {!o.all_day && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />}
+      {!o.all_day && <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${k.solid}`} />}
       {!o.all_day && !compact && <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted">{fmtTime(occStart(o))}</span>}
       <SourceIcon o={o} />
       <span className={`truncate ${o.done ? 'line-through opacity-70' : ''}`}>{o.title}</span>
@@ -65,7 +109,7 @@ export function MonthView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
     <div className="ui-card overflow-hidden">
       <div className="grid grid-cols-7 border-b border-hairline bg-surface text-center text-[12px] text-muted">
         {[1, 2, 3, 4, 5, 6, 0].map((d) => (
-          <div key={d} className="py-2">
+          <div key={d} className={`py-2 ${d === 0 || d === 6 ? 'text-[var(--cal-weekend-text)]' : ''}`}>
             周{WEEKDAY[d]}
           </div>
         ))}
@@ -81,7 +125,9 @@ export function MonthView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
               role="button"
               tabIndex={-1}
               onClick={() => onCreateAt(d, true)}
-              className={`group min-h-[112px] cursor-pointer border-hairline-soft p-1 ${i % 7 ? 'border-l' : ''} ${i >= 7 ? 'border-t' : ''} ${inMonth ? '' : 'bg-surface/60'} hover:bg-surface`}
+              className={`group min-h-[112px] cursor-pointer border-hairline-soft p-1 ${i % 7 ? 'border-l' : ''} ${i >= 7 ? 'border-t' : ''} ${
+                isToday ? 'bg-primary-soft/60 shadow-[inset_0_2px_0_var(--color-primary)]' : !inMonth ? 'bg-surface/60' : i % 7 >= 5 ? 'bg-[var(--cal-weekend-bg)]' : ''
+              } hover:bg-surface`}
             >
               <div className="mb-0.5 flex items-center justify-between px-1">
                 <span
@@ -184,8 +230,8 @@ export function WeekView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
         {days.map((d, i) => {
           const isToday = sameDay(d, now)
           return (
-            <div key={i} className="border-l border-hairline-soft px-2 py-2 text-center">
-              <div className="text-[11px] text-muted">周{WEEKDAY[d.getDay()]}</div>
+            <div key={i} className={`border-l border-hairline-soft px-2 py-2 text-center ${isToday ? 'bg-primary-soft/70' : ''}`}>
+              <div className={`text-[11px] ${isToday ? 'font-medium text-primary-ink' : d.getDay() % 6 === 0 ? 'text-[var(--cal-weekend-text)]' : 'text-muted'}`}>周{WEEKDAY[d.getDay()]}</div>
               <div
                 className={`mx-auto mt-0.5 inline-flex h-7 min-w-7 items-center justify-center rounded-full px-1 font-mono text-[14px] tabular-nums ${isToday ? 'bg-primary font-semibold text-on-primary' : 'text-ink'}`}
               >
@@ -219,7 +265,7 @@ export function WeekView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
           {days.map((d, i) => (
             <div
               key={i}
-              className="relative border-l border-hairline-soft"
+              className={`relative border-l border-hairline-soft ${sameDay(d, now) ? 'bg-primary-soft/30' : ''}`}
               onClick={(e) => {
                 const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
                 const mins = Math.floor(((e.clientY - rect.top) / HOUR_PX) * 2) * 30
@@ -237,6 +283,7 @@ export function WeekView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
               )}
               {timed[i].map((p) => {
                 const past = occEnd(p.o) < now
+                const k = KIND_COLOR[kindOf(p.o)]
                 return (
                   <button
                     key={p.o.id + p.o.start}
@@ -245,7 +292,7 @@ export function WeekView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
                       e.stopPropagation()
                       onOpen(p.o)
                     }}
-                    className={`absolute z-10 overflow-hidden rounded-[5px] border-l-[3px] border-primary bg-primary-soft px-1.5 py-0.5 text-left text-[12px] leading-[1.35] text-primary-ink shadow-xs hover:brightness-[0.97] ${past ? 'opacity-60' : ''}`}
+                    className={`absolute z-10 overflow-hidden rounded-[5px] border-l-[3px] ${k.edge} ${k.soft} px-1.5 py-0.5 text-left text-[12px] leading-[1.35] ${k.ink} shadow-xs hover:brightness-[0.97] ${past ? 'opacity-60' : ''}`}
                     style={{ top: p.top + 1, height: p.height - 2, left: `calc(${(p.col / p.cols) * 100}% + 2px)`, width: `calc(${100 / p.cols}% - 4px)` }}
                     title={`${p.o.title} · ${fmtTime(occStart(p.o))}–${fmtTime(occEnd(p.o))}`}
                   >
@@ -274,6 +321,7 @@ export function OccurrenceRow({ o, onOpen, showDay }: { o: Occurrence; onOpen: (
   const now = new Date()
   const running = s <= now && e > now
   const past = e <= now
+  const k = KIND_COLOR[kindOf(o)]
   return (
     <div
       role="button"
@@ -288,11 +336,12 @@ export function OccurrenceRow({ o, onOpen, showDay }: { o: Occurrence; onOpen: (
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
-          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${running ? 'ui-live-dot bg-tone-info' : 'bg-primary'}`} />
+          <span className={`h-2 w-2 shrink-0 rounded-full ${running ? 'ui-live-dot bg-tone-ok-bright' : k.solid}`} />
           <SourceIcon o={o} />
           <span className={`truncate text-[13px] font-medium text-ink ${o.done ? 'line-through opacity-60' : ''}`}>{o.title}</span>
-          {o.project_name && <span className="shrink-0 rounded-sm bg-surface-sunken px-1.5 text-[11px] text-muted">{o.project_name}</span>}
-          {running && <span className="shrink-0 rounded-sm bg-tone-info-soft px-1.5 text-[11px] text-tone-info">进行中</span>}
+          {o.source && <span className={`shrink-0 rounded-sm px-1.5 text-[11px] font-medium ${k.soft} ${k.ink}`}>{KIND_LABEL[o.source]}</span>}
+          {o.project_name && <ProjectChip id={o.project_id} name={o.project_name} />}
+          {running && <span className="shrink-0 rounded-sm bg-tone-ok-soft px-1.5 text-[11px] font-medium text-tone-ok">进行中</span>}
         </div>
         <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 pl-3.5 text-[12px] text-muted">
           {o.repeat !== 'none' && (
@@ -367,9 +416,9 @@ export function AgendaView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
   return (
     <div className="space-y-4">
       {groups.map((g) => (
-        <section key={g.day.toDateString()} className="ui-card overflow-hidden">
-          <div className="flex items-baseline gap-2 border-b border-hairline-soft px-4 py-2.5">
-            <h3 className="text-[13px]">{fmtDay(g.day)}</h3>
+        <section key={g.day.toDateString()} className={`ui-card overflow-hidden ${sameDay(g.day, new Date()) ? 'border-t-2 border-t-primary' : ''}`}>
+          <div className={`flex items-baseline gap-2 border-b border-hairline-soft px-4 py-2.5 ${sameDay(g.day, new Date()) ? 'bg-primary-soft/60' : ''}`}>
+            <h3 className={`text-[13px] ${sameDay(g.day, new Date()) ? 'text-primary-ink' : ''}`}>{fmtDay(g.day)}</h3>
             {fmtDay(g.day).length <= 2 && <span className="text-[12px] text-muted">{`${g.day.getMonth() + 1}月${g.day.getDate()}日 周${WEEKDAY[g.day.getDay()]}`}</span>}
             <span className="ml-auto font-mono text-[12px] text-muted-soft">{g.list.length}</span>
           </div>

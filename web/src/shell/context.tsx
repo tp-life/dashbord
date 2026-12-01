@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef } from 'react'
 import type { ConfirmState } from '../components/ConfirmModal'
 import type { AuthStatus, Host } from '../types'
+import type { ResolvedTheme, ThemePreference } from './theme'
 
 /** Builtin modules are 'home' | 'deploy' | 'local'; connector modules use their integration ID (e.g. 'proxyd'). */
 export type ModuleId = string
@@ -41,6 +42,11 @@ export interface ShellApi {
   refreshAuth: () => void
   sidebarCollapsed: boolean
   toggleSidebar: () => void
+  /** Theme preference (system / light / dark) and currently active resolved theme. */
+  theme: ThemePreference
+  resolvedTheme: ResolvedTheme
+  setTheme: (next: ThemePreference) => void
+  cycleTheme: () => void
   /** Replace the static command list contributed by a module. */
   registerCommands: (module: ModuleId, items: CommandItem[]) => void
   /** Register an async search source (queried when the palette input has ≥ 2 chars). */

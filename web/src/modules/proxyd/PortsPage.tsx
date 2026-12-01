@@ -66,7 +66,7 @@ export function PortsPage({ ov, act, busy }: { ov: Overview; act: ActFn; busy: s
               {ov.port_assignments.map((p) => (
                 <tr key={p.port}>
                   <td className="font-mono">
-                    <span className={listening.has(p.port) ? 'text-tone-info' : 'text-slate-500'}>{p.port}</span>
+                    <span className={listening.has(p.port) ? 'text-tone-info' : 'text-muted'}>{p.port}</span>
                     {!listening.has(p.port) && <span className="ml-1.5 text-[11px] text-muted-soft">未监听</span>}
                   </td>
                   <td className="max-w-xs truncate text-ink" title={`curl -x http://${host}:${p.port} https://api.ipify.org`}>

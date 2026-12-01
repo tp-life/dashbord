@@ -419,7 +419,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                     >
                       <span
                         className={`h-2 w-2 rounded-full ${
-                          h.status === 'online' ? 'bg-tone-ok' : 'bg-slate-500'
+                          h.status === 'online' ? 'bg-tone-ok' : 'bg-tone-muted'
                         }`}
                       />
                       <span className="font-medium">{h.name}</span>

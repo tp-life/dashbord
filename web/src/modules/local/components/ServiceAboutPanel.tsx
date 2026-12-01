@@ -5,7 +5,7 @@ import type { HealthItem, LocalCandidate, LocalSnapshot, ServiceAbout } from '..
 
 const HEALTH_META: Record<HealthItem['level'], { icon: any; cls: string }> = {
   ok: { icon: CheckCircle2, cls: 'text-tone-ok' },
-  info: { icon: Info, cls: 'text-slate-300' },
+  info: { icon: Info, cls: 'text-body' },
   warn: { icon: AlertTriangle, cls: 'text-tone-warn' },
   error: { icon: XCircle, cls: 'text-tone-error' },
 }

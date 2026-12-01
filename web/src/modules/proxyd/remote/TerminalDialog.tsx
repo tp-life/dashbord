@@ -1,33 +1,60 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { RefreshCw, SquareTerminal, X } from 'lucide-react'
 import { wsUrl } from '../../../api'
+import { useShell } from '../../../shell/context'
 import { Pill } from '../../../ui/kit'
+import { fitTerminal } from '../../../ui/fitTerminal'
 import { BASE } from '../shared'
 
-const THEME = {
+const LIGHT_THEME = {
   background: '#ffffff',
-  foreground: '#1d2128',
-  cursor: '#0f1115',
+  foreground: '#0f172a',
+  cursor: '#3b6cf6',
   cursorAccent: '#ffffff',
-  selectionBackground: '#1f5fd62e',
-  black: '#0f1115',
-  red: '#d02c3b',
-  green: '#12805c',
-  yellow: '#b86e00',
-  blue: '#1f5fd6',
+  selectionBackground: '#3b6cf62e',
+  black: '#0f172a',
+  red: '#cf1f3d',
+  green: '#057a55',
+  yellow: '#b45309',
+  blue: '#2563eb',
   magenta: '#7c3aed',
   cyan: '#0e7490',
-  white: '#69707a',
-  brightBlack: '#69707a',
-  brightRed: '#e5484d',
-  brightGreen: '#1a9b70',
-  brightYellow: '#d68a00',
-  brightBlue: '#3b7bf0',
+  white: '#64748b',
+  brightBlack: '#64748b',
+  brightRed: '#f43f5e',
+  brightGreen: '#10b981',
+  brightYellow: '#f59e0b',
+  brightBlue: '#3b6cf6',
   brightMagenta: '#8b5cf6',
-  brightCyan: '#0891b2',
-  brightWhite: '#3b4149',
+  brightCyan: '#06b6d4',
+  brightWhite: '#334155',
+}
+
+const DARK_THEME = {
+  background: '#11151e',
+  foreground: '#e2e8f0',
+  cursor: '#5e89ff',
+  cursorAccent: '#11151e',
+  selectionBackground: '#5e89ff38',
+  black: '#0f172a',
+  red: '#fb7185',
+  green: '#34d399',
+  yellow: '#fbbf24',
+  blue: '#60a5fa',
+  magenta: '#c084fc',
+  cyan: '#22d3ee',
+  white: '#cbd5e1',
+  brightBlack: '#64748b',
+  brightRed: '#fda4af',
+  brightGreen: '#6ee7b7',
+  brightYellow: '#fde68a',
+  brightBlue: '#93c5fd',
+  brightMagenta: '#d8b4fe',
+  brightCyan: '#67e8f9',
+  brightWhite: '#f8fafc',
 }
 
 type Status = 'connecting' | 'connected' | 'closed'
@@ -38,36 +65,66 @@ type Status = 'connecting' | 'connected' | 'closed'
  * `command`, when given, is typed once the shell is up (e.g. `proxyd ssh nas`).
  */
 export function TerminalDialog({ title, command, onClose }: { title: string; command?: string; onClose: () => void }) {
+  const { resolvedTheme } = useShell()
   const box = useRef<HTMLDivElement | null>(null)
+  const termRef = useRef<XTerm | null>(null)
+  const fitFnRef = useRef<(() => void) | null>(null)
   const [status, setStatus] = useState<Status>('connecting')
   const [error, setError] = useState('')
   const [seq, setSeq] = useState(0)
   // No Esc-to-close: Esc belongs to the shell (vim, readline); the × button closes the terminal.
 
+  const termTheme = resolvedTheme === 'dark' ? DARK_THEME : LIGHT_THEME
+
+  useEffect(() => {
+    if (termRef.current) termRef.current.options.theme = termTheme
+  }, [termTheme])
+
   useEffect(() => {
     if (!box.current) return
     setStatus('connecting')
     setError('')
-    const term = new XTerm({ cursorBlink: true, fontSize: 13, lineHeight: 1.2, fontFamily: '"JetBrains Mono", "SF Mono", Menlo, monospace', theme: THEME })
+    const term = new XTerm({
+      cursorBlink: true,
+      fontSize: 13,
+      lineHeight: 1.2,
+      fontFamily: '"JetBrains Mono", "SF Mono", Menlo, monospace',
+      theme: termTheme,
+    })
+    termRef.current = term
     const fit = new FitAddon()
     term.loadAddon(fit)
     term.open(box.current)
-    fit.fit()
+    fitTerminal(term, fit, box.current)
     term.focus()
 
     const ws = new WebSocket(wsUrl(`${BASE}/remote/terminal?cols=${term.cols}&rows=${term.rows}`))
     ws.binaryType = 'arraybuffer'
     const enc = new TextEncoder()
     let sentCommand = false
+    let rafId = 0
 
     const resize = () => {
+      const el = box.current
+      if (!el || el.clientWidth === 0 || el.clientHeight === 0) return
       try {
-        fit.fit()
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
+        const res = fitTerminal(term, fit, el)
+        if (res && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'resize', cols: res.cols, rows: res.rows }))
+        }
       } catch {
         // layout not ready
       }
     }
+    const scheduleFit = () => {
+      cancelAnimationFrame(rafId)
+      rafId = requestAnimationFrame(resize)
+    }
+    fitFnRef.current = scheduleFit
+    scheduleFit()
+    const settleTimer = window.setTimeout(scheduleFit, 360)
+    document.fonts?.ready?.then(scheduleFit).catch(() => {})
+
     ws.onopen = () => {
       setStatus('connected')
       resize()
@@ -97,20 +154,33 @@ export function TerminalDialog({ title, command, onClose }: { title: string; com
       term.writeln('\r\n\x1b[90m[会话已结束]\x1b[0m')
     }
     const sub = term.onData((d) => ws.readyState === WebSocket.OPEN && ws.send(enc.encode(d)))
-    const ro = new ResizeObserver(resize)
+    const ro = new ResizeObserver(scheduleFit)
     ro.observe(box.current)
+    window.addEventListener('resize', scheduleFit)
     return () => {
+      cancelAnimationFrame(rafId)
+      window.clearTimeout(settleTimer)
       ro.disconnect()
+      window.removeEventListener('resize', scheduleFit)
       sub.dispose()
       ws.close()
       term.dispose()
+      termRef.current = null
+      fitFnRef.current = null
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seq, command])
 
-  return (
+  return createPortal(
     <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div role="dialog" aria-modal="true" aria-label={title} className="flex h-[82vh] w-full max-w-5xl flex-col overflow-hidden rounded-[10px] bg-canvas shadow-2xl">
-        <div className="flex items-center justify-between gap-3 border-b border-hairline px-4 py-2.5">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onAnimationEnd={() => fitFnRef.current?.()}
+        className="flex h-[82dvh] max-h-[calc(100dvh-2rem)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl"
+      >
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-hairline bg-surface/70 px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <SquareTerminal className="h-4 w-4 shrink-0 text-muted" />
             <span className="truncate text-sm font-semibold text-ink">{title}</span>
@@ -125,14 +195,18 @@ export function TerminalDialog({ title, command, onClose }: { title: string; com
                 <RefreshCw className="h-3 w-3" /> 重新连接
               </button>
             )}
-            <button type="button" aria-label="关闭终端" onClick={onClose} className="ui-icon-btn">
+            <button type="button" aria-label="关闭终端" onClick={onClose} className="ui-icon-btn h-7 w-7 hover:!text-tone-error">
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
-        {error && <div className="border-b border-hairline-soft bg-tone-error-soft px-4 py-2 text-[12px] text-tone-error">{error}</div>}
-        <div ref={box} className="min-h-0 flex-1 overflow-hidden px-3 py-2" />
+        {error && <div className="shrink-0 border-b border-hairline-soft bg-tone-error-soft px-4 py-2 text-[12px] text-tone-error">{error}</div>}
+        {/* Out-of-flow inset box so FitAddon & DOM verification measure exact available height. */}
+        <div className="relative min-h-0 flex-1 overflow-hidden" style={{ backgroundColor: termTheme.background }}>
+          <div ref={box} className="absolute inset-x-3 bottom-3.5 top-2.5 overflow-hidden" />
+        </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

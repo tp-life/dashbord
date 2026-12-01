@@ -13,6 +13,7 @@ import { LOCAL_KEYS, useLocalController, type LocalTab } from '../local/LocalMod
 import { ServiceEditorModal, ServiceTypeBadge } from '../deploy/components/ServiceEditor'
 import { ProjectDetail, TABS as DETAIL_TABS, type DetailTab } from './ProjectDetail'
 import { useModuleLabel } from '../../workbench/shared'
+import { ProjectAvatar, projectTone, TONE_STRIPE } from './visual'
 
 const ALL = 'all'
 
@@ -339,6 +340,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
         nav={<SidebarNav items={nav} active={navActive} onSelect={pick} />}
         footer={<PanelSettingsFooter label="仓库每 5 分钟检查 · 无 Agent 部署" extra={deploy.footerExtra} />}
       >
+        <div className="ui-vivid">
         {back && (
           <button type="button" onClick={goBack} className="mb-4 inline-flex items-center gap-1 text-[13px] text-muted hover:text-ink">
             <ArrowLeft className="h-3.5 w-3.5" /> 返回 {backLabel}
@@ -409,6 +411,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
             }}
           />
         )}
+        </div>
       </ShellLayout>
       {deploy.overlays}
       {local.overlays}
@@ -536,13 +539,14 @@ function ProjectRow({ p, stats, onOpen }: { p: HubProject; stats?: { total: numb
   const g = p.git
   const repoless = !p.local_dir
   const dirty = g ? g.changed + g.untracked + (g.conflicted || 0) : 0
+  const tone = projectTone(p, stats)
   return (
     <button
       type="button"
       onClick={onOpen}
-      className="flex w-full items-center gap-4 border-b border-hairline-soft px-5 py-3 text-left last:border-b-0 hover:bg-surface"
+      className={`relative flex w-full items-center gap-4 border-b border-hairline-soft px-5 py-3 text-left last:border-b-0 hover:bg-surface before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-r-full ${TONE_STRIPE[tone]}`}
     >
-      <FolderGit2 className="h-5 w-5 shrink-0 text-muted-soft" />
+      <ProjectAvatar project={p} size={34} dim={p.archived} />
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">
           <span className="truncate text-[14px] font-medium text-ink">{p.name}</span>
@@ -570,12 +574,17 @@ function ProjectRow({ p, stats, onOpen }: { p: HubProject; stats?: { total: numb
           </Pill>
         )}
         {g?.branch && (
-          <span className="inline-flex items-center gap-1 font-mono text-[12px] text-muted">
-            <GitBranch className="h-3.5 w-3.5" />
+          <span className="inline-flex items-center gap-1 rounded-full border border-hairline bg-surface px-2 font-mono text-[12px] leading-[20px] text-body">
+            <GitBranch className="h-3 w-3 text-tone-info-bright" />
             {g.branch}
           </span>
         )}
-        {dirty > 0 && <Pill tone="warn">{dirty} 改动</Pill>}
+        {(g?.conflicted || 0) > 0 && (
+          <Pill tone="error" dot>
+            {g!.conflicted} 冲突
+          </Pill>
+        )}
+        {dirty > 0 && <Pill tone="warn" dot>{dirty} 改动</Pill>}
         {g && g.ahead > 0 && <Pill tone="warn">↑{g.ahead}</Pill>}
         {g && g.behind > 0 && <Pill tone="info">↓{g.behind}</Pill>}
         {g?.is_repo && dirty === 0 && g.ahead === 0 && g.behind === 0 && (

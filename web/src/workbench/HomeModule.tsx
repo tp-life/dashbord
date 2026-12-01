@@ -35,17 +35,26 @@ const STATE_LABEL: Record<Tone, string> = {
 }
 
 const STATE_CHIP: Partial<Record<Tone, string>> = {
-  ok: 'bg-tone-ok-soft text-tone-ok',
-  warn: 'bg-tone-warn-soft text-tone-warn',
-  error: 'bg-tone-error-soft text-tone-error',
-  info: 'bg-tone-info-soft text-tone-info',
-  unknown: 'bg-surface-sunken text-muted',
+  ok: 'bg-tone-ok-soft text-tone-ok ring-1 ring-inset ring-tone-ok-line/80',
+  warn: 'bg-tone-warn-soft text-tone-warn ring-1 ring-inset ring-tone-warn-line/80',
+  error: 'bg-tone-error-soft text-tone-error ring-1 ring-inset ring-tone-error-line/80',
+  info: 'bg-tone-info-soft text-tone-info ring-1 ring-inset ring-tone-info-line/80',
+  unknown: 'bg-surface-sunken text-muted ring-1 ring-inset ring-hairline',
+}
+
+/** Subtle per-module identity tint for workbench card icons (works in both light & dark). */
+const MODULE_ICON_TINT: Record<string, string> = {
+  projects: 'bg-primary-soft text-primary border-tone-info-line/70',
+  deploy: 'bg-violet-500/10 text-violet-400 border-violet-500/20',
+  local: 'bg-tone-ok-soft text-tone-ok border-tone-ok-line/70',
+  proxyd: 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20',
+  tailscale: 'bg-sky-500/10 text-sky-400 border-sky-500/20',
 }
 
 export function StateChip({ tone }: { tone: Tone }) {
   if (!STATE_LABEL[tone]) return null
   return (
-    <span className={`inline-flex h-5 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-[11px] font-medium ${STATE_CHIP[tone] || 'bg-surface-sunken text-muted'}`}>
+    <span className={`inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full px-2 text-[11px] font-medium ${STATE_CHIP[tone] || 'bg-surface-sunken text-muted'}`}>
       <span className={`h-1.5 w-1.5 rounded-full ${TONE_DOT[tone]}`} />
       {STATE_LABEL[tone]}
     </span>
@@ -58,17 +67,20 @@ function CardBody({ s, icon: Icon, editing }: { s: ModuleSummary; icon?: any; ed
   const { summary } = useLive()
   // External tools show both dimensions: the card state is 接入 (health + summary), this is 运行.
   const runtime = s.kind === 'connector' ? summary?.connectors.find((c) => c.id === s.module_id)?.runtime.state : undefined
+  const tint = MODULE_ICON_TINT[s.module_id] || 'border-hairline bg-surface text-body'
   return (
     <>
       <div className="flex items-start gap-3 px-4 pt-4">
         {Icon && (
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-hairline bg-surface text-body">
-            <Icon className="h-4 w-4" strokeWidth={1.8} />
+          <div
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-transform duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] group-hover:scale-[1.06] ${tint}`}
+          >
+            <Icon className="h-[18px] w-[18px]" strokeWidth={1.85} />
           </div>
         )}
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-[14px] font-semibold text-ink group-hover:text-primary">{s.title}</span>
+            <span className="truncate text-[14px] font-semibold text-ink transition-colors duration-[var(--duration-fast)] group-hover:text-primary">{s.title}</span>
             {!editing && <StateChip tone={s.state} />}
           </div>
           <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-muted">
@@ -82,11 +94,11 @@ function CardBody({ s, icon: Icon, editing }: { s: ModuleSummary; icon?: any; ed
         </div>
       </div>
       {s.error && (
-        <div className="mx-4 mt-3 truncate rounded-sm bg-tone-error-soft px-2 py-1 text-[12px] text-tone-error" title={s.error}>
+        <div className="mx-4 mt-3 truncate rounded-md bg-tone-error-soft px-2.5 py-1 text-[12px] text-tone-error" title={s.error}>
           {s.error}
         </div>
       )}
-      <dl className="mt-auto grid grid-cols-4 border-t border-hairline-soft pt-px">
+      <dl className="mt-auto grid grid-cols-4 border-t border-hairline-soft bg-surface/40 pt-px">
         {s.metrics.slice(0, 4).map((m, i) => (
           <div key={m.key} className={`min-w-0 px-4 py-3 ${i > 0 ? 'border-l border-hairline-soft' : ''}`}>
             <dt className="truncate text-[11px] text-muted">{m.label}</dt>
@@ -102,12 +114,12 @@ function CardBody({ s, icon: Icon, editing }: { s: ModuleSummary; icon?: any; ed
   )
 }
 
-const CARD = 'flex min-h-[150px] flex-col overflow-hidden rounded-lg border bg-canvas text-left'
+const CARD = 'ui-card flex min-h-[154px] flex-col overflow-hidden text-left'
 
 /** A module card that opens the module. */
 export function ModuleCard({ s, icon, onOpen, style }: { s: ModuleSummary; icon?: any; onOpen: () => void; style?: React.CSSProperties }) {
   return (
-    <button type="button" onClick={onOpen} style={style} className={`${CARD} ui-card-link group border-hairline shadow-xs`}>
+    <button type="button" onClick={onOpen} style={style} className={`${CARD} ui-card-link group`}>
       <CardBody s={s} icon={icon} />
     </button>
   )
@@ -125,8 +137,8 @@ export function AlertsBar({ summaries, label }: { summaries: ModuleSummary[]; la
 
   if (alerts.length === 0) {
     return (
-      <div className="flex items-center gap-2.5 rounded-lg border border-hairline bg-canvas px-4 py-3 text-[13px] text-body shadow-xs">
-        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-tone-ok-soft">
+      <div className="ui-card flex items-center gap-2.5 px-4 py-3 text-[13px] text-body">
+        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-tone-ok-soft ring-1 ring-inset ring-tone-ok-line">
           <CircleCheck className="h-3.5 w-3.5 text-tone-ok" />
         </span>
         一切正常，没有需要处理的告警
@@ -134,45 +146,52 @@ export function AlertsBar({ summaries, label }: { summaries: ModuleSummary[]; la
     )
   }
   const errors = alerts.filter((a) => a.severity === 'error').length
-  const shown = expanded ? alerts : alerts.slice(0, 4)
+  const head = alerts.slice(0, 4)
+  const rest = alerts.slice(4)
+  const renderRow = (a: Alert & { module: string }) => (
+    <li key={a.module + a.id}>
+      <button
+        type="button"
+        disabled={!a.link}
+        onClick={() => openLink(a.link)}
+        className="ui-row-hover group flex h-10 w-full items-center gap-3 px-4 text-left"
+      >
+        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[a.severity] || 'bg-tone-muted'}`} />
+        <span className="min-w-0 flex-1 truncate">
+          <span className="text-[13px] font-medium text-ink">{a.title}</span>
+          {a.detail && <span className="ml-2 text-[12px] text-muted">{a.detail}</span>}
+        </span>
+        <span className="shrink-0 rounded-sm bg-surface-sunken px-1.5 py-px text-[11px] text-muted">{label(a.module)}</span>
+        {a.link && <ChevronRight className="h-4 w-4 shrink-0 text-muted-soft transition-transform duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] group-hover:translate-x-0.5 group-hover:text-primary" />}
+      </button>
+    </li>
+  )
   return (
-    <section aria-label="告警" className="overflow-hidden rounded-lg border border-hairline bg-canvas shadow-xs">
-      <div className="flex h-10 items-center justify-between border-b border-hairline px-4">
+    <section aria-label="告警" className="ui-card overflow-hidden">
+      <div className="flex h-10 items-center justify-between border-b border-hairline-soft bg-surface/50 px-4">
         <span className="flex items-center gap-2 text-[13px] font-semibold text-ink">
-          <span className={`h-2 w-2 rounded-full ${errors ? 'bg-tone-error' : 'bg-tone-warn'}`} />
+          <span className={`h-2 w-2 rounded-full ${errors ? 'bg-tone-error-bright' : 'bg-tone-warn-bright'}`} />
           需要关注
           <span className="font-mono text-[12px] font-normal text-muted">
             {alerts.length}
             {errors ? ` · ${errors} 项异常` : ''}
           </span>
         </span>
-        {alerts.length > 4 && (
-          <button type="button" onClick={() => setExpanded((v) => !v)} className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-muted hover:bg-surface hover:text-ink">
+        {rest.length > 0 && (
+          <button type="button" onClick={() => setExpanded((v) => !v)} className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-muted hover:bg-surface-strong/70 hover:text-ink">
             {expanded ? '收起' : `全部 ${alerts.length} 项`}
-            <ChevronDown className={`h-3.5 w-3.5 transition-transform duration-[var(--duration-base)] ${expanded ? 'rotate-180' : ''}`} />
+            <ChevronDown className={`h-3.5 w-3.5 transition-transform duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] ${expanded ? 'rotate-180' : ''}`} />
           </button>
         )}
       </div>
-      <ul className="divide-y divide-hairline-soft">
-        {shown.map((a, i) => (
-          <li key={a.module + a.id} className={i >= 4 ? 'ui-enter' : ''}>
-            <button
-              type="button"
-              disabled={!a.link}
-              onClick={() => openLink(a.link)}
-              className="group flex h-10 w-full items-center gap-3 px-4 text-left enabled:hover:bg-surface"
-            >
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[a.severity] || 'bg-tone-muted'}`} />
-              <span className="min-w-0 flex-1 truncate">
-                <span className="text-[13px] font-medium text-ink">{a.title}</span>
-                {a.detail && <span className="ml-2 text-[12px] text-muted">{a.detail}</span>}
-              </span>
-              <span className="shrink-0 rounded-sm bg-surface-sunken px-1.5 py-px text-[11px] text-muted">{label(a.module)}</span>
-              {a.link && <ChevronRight className="h-4 w-4 shrink-0 text-muted-soft transition-transform duration-[var(--duration-fast)] group-hover:translate-x-0.5 group-hover:text-ink" />}
-            </button>
-          </li>
-        ))}
-      </ul>
+      <ul className="divide-y divide-hairline-soft">{head.map(renderRow)}</ul>
+      {rest.length > 0 && (
+        <div className="ui-collapse" data-open={expanded}>
+          <div>
+            <ul className="divide-y divide-hairline-soft border-t border-hairline-soft">{rest.map(renderRow)}</ul>
+          </div>
+        </div>
+      )}
     </section>
   )
 }
@@ -314,15 +333,15 @@ function EditableGrid({
 
 function Panel({ title, count, action, children }: { title: string; count?: number; action?: ReactNode; children: ReactNode }) {
   return (
-    <section className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-xs">
-      <div className="flex h-10 shrink-0 items-center justify-between border-b border-hairline px-4">
+    <section className="ui-card flex min-h-0 flex-col overflow-hidden">
+      <div className="flex h-10 shrink-0 items-center justify-between border-b border-hairline-soft bg-surface/50 px-4">
         <h3 className="flex items-center gap-2 text-[13px]">
           {title}
           {count !== undefined && count > 0 && <span className="font-mono text-[12px] font-normal text-muted">{count}</span>}
         </h3>
         {action}
       </div>
-      <div className="p-1">{children}</div>
+      <div className="p-1.5">{children}</div>
     </section>
   )
 }

@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { Minus, RefreshCw, ShieldAlert, Terminal, X } from 'lucide-react'
 import { wsUrl } from '../api'
 import type { Host } from '../types'
 import { modKey } from '../shell/platform'
+import { useShell } from '../shell/context'
+import { fitTerminal } from '../ui/fitTerminal'
 
 export interface TermSession {
   key: string
@@ -17,28 +20,52 @@ export interface TermSession {
 
 type ConnState = 'connecting' | 'connected' | 'disconnected'
 
-const THEME = {
+const LIGHT_THEME = {
   background: '#ffffff',
-  foreground: '#1f2937',
-  cursor: '#111111',
+  foreground: '#0f172a',
+  cursor: '#3b6cf6',
   cursorAccent: '#ffffff',
-  selectionBackground: '#11111122',
-  black: '#111111',
-  red: '#dc2626',
-  green: '#059669',
+  selectionBackground: '#3b6cf628',
+  black: '#0f172a',
+  red: '#cf1f3d',
+  green: '#057a55',
   yellow: '#b45309',
   blue: '#2563eb',
   magenta: '#7c3aed',
   cyan: '#0e7490',
-  white: '#6b7280',
-  brightBlack: '#6b7280',
-  brightRed: '#ef4444',
+  white: '#64748b',
+  brightBlack: '#64748b',
+  brightRed: '#f43f5e',
   brightGreen: '#10b981',
-  brightYellow: '#d97706',
-  brightBlue: '#3b82f6',
+  brightYellow: '#f59e0b',
+  brightBlue: '#3b6cf6',
   brightMagenta: '#8b5cf6',
-  brightCyan: '#0891b2',
-  brightWhite: '#374151',
+  brightCyan: '#06b6d4',
+  brightWhite: '#334155',
+}
+
+const DARK_THEME = {
+  background: '#11151e',
+  foreground: '#e2e8f0',
+  cursor: '#5e89ff',
+  cursorAccent: '#11151e',
+  selectionBackground: '#5e89ff38',
+  black: '#0f172a',
+  red: '#fb7185',
+  green: '#34d399',
+  yellow: '#fbbf24',
+  blue: '#60a5fa',
+  magenta: '#c084fc',
+  cyan: '#22d3ee',
+  white: '#cbd5e1',
+  brightBlack: '#64748b',
+  brightRed: '#fda4af',
+  brightGreen: '#6ee7b7',
+  brightYellow: '#fde68a',
+  brightBlue: '#93c5fd',
+  brightMagenta: '#d8b4fe',
+  brightCyan: '#67e8f9',
+  brightWhite: '#f8fafc',
 }
 
 /**
@@ -132,6 +159,7 @@ function TerminalWindow({
   onMinimize: () => void
   onClose: () => void
 }) {
+  const { resolvedTheme } = useShell()
   const { host, cwd } = session
   const containerRef = useRef<HTMLDivElement | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
@@ -142,33 +170,59 @@ function TerminalWindow({
   const onStateRef = useRef(onState)
   onStateRef.current = onState
 
+  const termTheme = resolvedTheme === 'dark' ? DARK_THEME : LIGHT_THEME
+
   useEffect(() => onStateRef.current(status), [status])
+
+  useEffect(() => {
+    if (termRef.current) termRef.current.options.theme = termTheme
+  }, [termTheme])
 
   useEffect(() => {
     if (!containerRef.current) return
     setStatus('connecting')
 
-    const term = new XTerm({ cursorBlink: true, fontSize: 13, fontFamily: '"SF Mono", "JetBrains Mono", Menlo, monospace', theme: THEME })
+    const term = new XTerm({
+      cursorBlink: true,
+      fontSize: 13,
+      lineHeight: 1.2,
+      fontFamily: '"JetBrains Mono", "SF Mono", Menlo, monospace',
+      theme: termTheme,
+    })
     const fitAddon = new FitAddon()
     term.loadAddon(fitAddon)
     term.open(containerRef.current)
     termRef.current = term
 
-    const ws = new WebSocket(wsUrl(`/api/hosts/${host.id}/ws/ssh`))
+    // Fit synchronously before opening WebSocket so the initial PTY size matches the viewport.
+    fitTerminal(term, fitAddon, containerRef.current)
+
+    const ws = new WebSocket(wsUrl(`/api/hosts/${host.id}/ws/ssh?cols=${term.cols}&rows=${term.rows}`))
     wsRef.current = ws
 
+    let rafId = 0
     const syncSize = () => {
       // Hidden (minimized) windows have no size; fit again when shown.
-      if (!containerRef.current || containerRef.current.clientWidth === 0) return
+      const el = containerRef.current
+      if (!el || el.clientWidth === 0 || el.clientHeight === 0) return
       try {
-        fitAddon.fit()
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
+        const res = fitTerminal(term, fitAddon, el)
+        if (res && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'resize', cols: res.cols, rows: res.rows }))
+        }
       } catch {
         // ignore
       }
     }
-    fitRef.current = syncSize
-    syncSize()
+    const scheduleFit = () => {
+      cancelAnimationFrame(rafId)
+      rafId = requestAnimationFrame(syncSize)
+    }
+    fitRef.current = scheduleFit
+    scheduleFit()
+    // Re-fit after dialog entrance animation and webfont loading settle so bottom rows never clip.
+    const settleTimer = window.setTimeout(scheduleFit, 360)
+    document.fonts?.ready?.then(scheduleFit).catch(() => {})
 
     ws.onopen = () => {
       setStatus('connected')
@@ -192,19 +246,22 @@ function TerminalWindow({
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', data }))
     })
 
-    const ro = new ResizeObserver(() => syncSize())
+    const ro = new ResizeObserver(scheduleFit)
     ro.observe(containerRef.current)
-    window.addEventListener('resize', syncSize)
+    window.addEventListener('resize', scheduleFit)
 
     return () => {
+      cancelAnimationFrame(rafId)
+      window.clearTimeout(settleTimer)
       ro.disconnect()
-      window.removeEventListener('resize', syncSize)
+      window.removeEventListener('resize', scheduleFit)
       disp.dispose()
       ws.close()
       term.dispose()
       termRef.current = null
       fitRef.current = null
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [host.id, cwd, reconnectSeq])
 
   useEffect(() => {
@@ -213,7 +270,11 @@ function TerminalWindow({
       fitRef.current?.()
       termRef.current?.focus()
     })
-    return () => cancelAnimationFrame(id)
+    const settle = window.setTimeout(() => fitRef.current?.(), 340)
+    return () => {
+      cancelAnimationFrame(id)
+      window.clearTimeout(settle)
+    }
   }, [visible])
 
   useEffect(() => {
@@ -234,10 +295,13 @@ function TerminalWindow({
   }
   const sendInput = (data: string) => send({ type: 'input', data })
 
-  return (
+  return createPortal(
     <div className={visible ? 'ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4' : 'hidden'} onMouseDown={(e) => e.target === e.currentTarget && onMinimize()}>
-      <div className="flex h-[85vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-surface shadow-2xl">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft bg-canvas px-4 py-2.5">
+      <div
+        onAnimationEnd={() => fitRef.current?.()}
+        className="flex h-[85dvh] max-h-[calc(100dvh-2rem)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl"
+      >
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline-soft bg-surface/70 px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <Terminal className="h-4 w-4 shrink-0 text-tone-ok" />
             <span className="truncate font-medium text-ink">{host.name}</span>
@@ -277,16 +341,20 @@ function TerminalWindow({
                 {q.label}
               </button>
             ))}
-            <button onClick={onMinimize} title={`最小化到右下角，保持连接（${modKey}+Shift+M）`} aria-label="最小化" className="rounded-lg p-1.5 text-muted hover:bg-surface-strong hover:text-ink">
+            <button onClick={onMinimize} title={`最小化到右下角，保持连接（${modKey}+Shift+M）`} aria-label="最小化" className="ui-icon-btn h-7 w-7">
               <Minus className="h-4 w-4" />
             </button>
-            <button onClick={onClose} title="断开并关闭" aria-label="关闭" className="rounded-lg p-1.5 text-muted hover:bg-surface-strong hover:text-ink">
+            <button onClick={onClose} title="断开并关闭" aria-label="关闭" className="ui-icon-btn h-7 w-7 hover:!text-tone-error">
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
-        <div ref={containerRef} className="min-h-0 flex-1 overflow-hidden p-2" />
+        {/* Out-of-flow inset box so FitAddon & DOM verification measure exact available height. */}
+        <div className="relative min-h-0 flex-1 overflow-hidden" style={{ backgroundColor: termTheme.background }}>
+          <div ref={containerRef} className="absolute inset-x-3 bottom-3.5 top-2.5 overflow-hidden" />
+        </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

@@ -19,25 +19,25 @@ const TONE_TEXT: Record<Tone, string> = {
   neutral: 'text-body',
 }
 const TONE_PILL: Record<Tone, string> = {
-  ok: 'bg-tone-ok-soft text-tone-ok',
-  warn: 'bg-tone-warn-soft text-tone-warn',
-  error: 'bg-tone-error-soft text-tone-error',
-  info: 'bg-tone-info-soft text-tone-info',
-  neutral: 'bg-surface-sunken text-muted',
+  ok: 'bg-tone-ok-soft text-tone-ok ring-1 ring-inset ring-tone-ok-line/80',
+  warn: 'bg-tone-warn-soft text-tone-warn ring-1 ring-inset ring-tone-warn-line/80',
+  error: 'bg-tone-error-soft text-tone-error ring-1 ring-inset ring-tone-error-line/80',
+  info: 'bg-tone-info-soft text-tone-info ring-1 ring-inset ring-tone-info-line/80',
+  neutral: 'bg-surface-sunken text-muted ring-1 ring-inset ring-hairline',
 }
 const TONE_DOT: Record<Tone, string> = {
-  ok: 'bg-tone-ok',
-  warn: 'bg-tone-warn',
-  error: 'bg-tone-error',
-  info: 'bg-tone-info',
+  ok: 'bg-tone-ok-bright',
+  warn: 'bg-tone-warn-bright',
+  error: 'bg-tone-error-bright',
+  info: 'bg-tone-info-bright',
   neutral: 'bg-tone-muted',
 }
 const TONE_STROKE: Record<Tone, string> = {
-  ok: '#12805c',
-  warn: '#b86e00',
-  error: '#d02c3b',
-  info: '#1f5fd6',
-  neutral: '#69707a',
+  ok: 'var(--color-tone-ok-bright)',
+  warn: 'var(--color-tone-warn-bright)',
+  error: 'var(--color-tone-error-bright)',
+  info: 'var(--color-primary)',
+  neutral: 'var(--color-muted)',
 }
 
 export function PageHeader({ title, description, actions, meta }: { title: ReactNode; description?: ReactNode; actions?: ReactNode; meta?: ReactNode }) {
@@ -92,11 +92,15 @@ export function StatTile({
     <Tag
       type={onClick ? 'button' : undefined}
       onClick={onClick}
-      className={`ui-card relative flex min-w-0 flex-col overflow-hidden p-5 text-left ${onClick ? 'ui-card-link cursor-pointer' : ''}`}
+      className={`ui-card group relative flex min-w-0 flex-col overflow-hidden p-5 text-left ${onClick ? 'ui-card-link cursor-pointer' : ''}`}
     >
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-[13px] font-medium text-muted">{label}</span>
-        {Icon && <Icon className="h-4 w-4 shrink-0 text-muted-soft" strokeWidth={1.8} />}
+        {Icon && (
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-hairline-soft bg-surface text-muted transition-[color,background-color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] group-hover:scale-105 group-hover:text-primary">
+            <Icon className="h-3.5 w-3.5" strokeWidth={1.9} />
+          </span>
+        )}
       </div>
       <div className="mt-3 flex items-baseline gap-1">
         <span className={`ui-figure ${tone === 'neutral' ? '' : TONE_TEXT[tone]}`}>{value}</span>
@@ -178,12 +182,28 @@ export function useSamples(value: number | undefined, stamp: unknown, size = 40)
   return buf
 }
 
+const CARD_EDGE: Record<Tone, string> = {
+  ok: 'border-t-tone-ok-bright',
+  warn: 'border-t-tone-warn-bright',
+  error: 'border-t-tone-error-bright',
+  info: 'border-t-tone-info-bright',
+  neutral: '',
+}
+const CARD_HEAD: Record<Tone, string> = {
+  ok: 'border-tone-ok-line bg-tone-ok-soft/50',
+  warn: 'border-tone-warn-line bg-tone-warn-soft/50',
+  error: 'border-tone-error-line bg-tone-error-soft/50',
+  info: 'border-tone-info-line bg-tone-info-soft/50',
+  neutral: 'border-hairline-soft',
+}
+
 export function Card({
   title,
   description,
   actions,
   children,
   flush,
+  accent,
   className = '',
 }: {
   title?: ReactNode
@@ -191,14 +211,23 @@ export function Card({
   actions?: ReactNode
   children: ReactNode
   flush?: boolean
+  /** State of what the card shows: a coloured top edge, tinted header and a dot before the title. */
+  accent?: Tone
   className?: string
 }) {
+  const a: Tone = accent ?? 'neutral'
+  const tinted = a !== 'neutral'
   return (
-    <section className={`ui-card overflow-hidden ${className}`}>
+    <section className={`ui-card overflow-hidden ${tinted ? `border-t-2 ${CARD_EDGE[a]}` : ''} ${className}`}>
       {(title || actions) && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3.5">
+        <div className={`flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3.5 ${tinted ? CARD_HEAD[a] : 'border-hairline-soft'}`}>
           <div className="min-w-0">
-            {title && <h2 className="truncate text-sm font-semibold text-ink">{title}</h2>}
+            {title && (
+              <h2 className="flex items-center gap-2 truncate text-sm font-semibold text-ink">
+                {tinted && <span className={`h-2 w-2 shrink-0 rounded-full ${TONE_DOT[a]}`} />}
+                {title}
+              </h2>
+            )}
             {description && <p className="mt-0.5 text-[12px] text-muted">{description}</p>}
           </div>
           {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
@@ -256,11 +285,12 @@ export function Segmented<T extends string>({
     }
   }, [value, options.length, options.map((o) => o.count).join()])
   return (
-    <div ref={wrap} role="tablist" className="relative inline-flex h-9 items-center rounded-md border border-hairline bg-surface-sunken p-0.5">
+    <div ref={wrap} role="tablist" className="relative inline-flex h-9 items-center rounded-lg border border-hairline bg-surface-sunken p-0.5 shadow-[inset_0_1px_2px_rgb(15_23_42/0.05)]">
       <div
         ref={ind}
         aria-hidden
-        className="absolute bottom-0.5 left-0 top-0.5 rounded-[5px] bg-canvas opacity-0 shadow-sm transition-[transform,width] duration-[var(--duration-slow)] ease-[var(--ease-out)]"
+        style={{ boxShadow: 'var(--shadow-indicator)' }}
+        className="absolute bottom-0.5 left-0 top-0.5 rounded-[6px] border border-hairline-soft bg-canvas opacity-0 transition-[transform,width] duration-[var(--duration-slow)] ease-[var(--ease-spring)]"
       />
       {options.map((o) => {
         const on = o.value === value
@@ -272,7 +302,7 @@ export function Segmented<T extends string>({
             aria-selected={on}
             data-active={on}
             onClick={() => onChange(o.value)}
-            className={`relative z-10 inline-flex h-full items-center gap-1.5 whitespace-nowrap rounded-[5px] px-3 text-[13px] ${on ? 'font-medium text-ink' : 'text-muted hover:text-ink'}`}
+            className={`relative z-10 inline-flex h-full items-center gap-1.5 whitespace-nowrap rounded-[6px] px-3 text-[13px] active:scale-[0.97] ${on ? 'font-medium text-ink' : 'text-muted hover:text-ink'}`}
           >
             {o.label}
             {o.count !== undefined && <span className={`font-mono text-[11px] tabular-nums ${on ? 'text-muted' : 'text-muted-soft'}`}>{o.count}</span>}
@@ -309,7 +339,7 @@ export function EmptyState({ icon: Icon, title, description, action }: { icon?: 
   return (
     <div className="ui-card flex flex-col items-center px-6 py-14 text-center">
       {Icon && (
-        <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-hairline bg-surface text-muted">
+        <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-hairline bg-surface text-muted shadow-sm">
           <Icon className="h-5 w-5" strokeWidth={1.8} />
         </div>
       )}
@@ -323,10 +353,10 @@ export function EmptyState({ icon: Icon, title, description, action }: { icon?: 
 /** Inline notice band (attention, info) placed above content. */
 export function Notice({ tone = 'warn', icon: Icon, children, action }: { tone?: Tone; icon?: LucideIcon; children: ReactNode; action?: ReactNode }) {
   const bar: Record<Tone, string> = {
-    ok: 'before:bg-tone-ok',
-    warn: 'before:bg-tone-warn',
-    error: 'before:bg-tone-error',
-    info: 'before:bg-tone-info',
+    ok: 'before:bg-tone-ok-bright',
+    warn: 'before:bg-tone-warn-bright',
+    error: 'before:bg-tone-error-bright',
+    info: 'before:bg-tone-info-bright',
     neutral: 'before:bg-hairline-strong',
   }
   return (
@@ -416,7 +446,7 @@ export function RowMenu({ items, label = '更多操作', size = 'md' }: { items:
             data-state={state}
             onClick={(e) => e.stopPropagation()}
             style={{ top: pos.top, left: pos.left, transformOrigin: pos.up ? 'bottom right' : 'top right', translate: pos.up ? '0 -100%' : undefined }}
-            className="ui-pop fixed z-[70] w-[200px] rounded-lg border border-hairline bg-canvas p-1 shadow-lg"
+            className="ui-pop ui-glass-menu fixed z-[70] w-[204px] rounded-xl border p-1.5 shadow-xl"
           >
             {visible.map((it, i) => {
               const Icon = it.icon
@@ -431,8 +461,8 @@ export function RowMenu({ items, label = '更多操作', size = 'md' }: { items:
                       setOpen(false)
                       it.onClick()
                     }}
-                    className={`flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] disabled:pointer-events-none disabled:opacity-40 ${
-                      it.danger ? 'text-tone-error hover:bg-tone-error-soft' : 'text-body hover:bg-surface hover:text-ink'
+                    className={`flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] active:scale-[0.98] disabled:pointer-events-none disabled:opacity-40 ${
+                      it.danger ? 'text-tone-error hover:bg-tone-error-soft' : 'text-body hover:bg-surface-strong/75 hover:text-ink'
                     }`}
                   >
                     {Icon ? <Icon className="h-4 w-4 shrink-0 opacity-80" strokeWidth={1.8} /> : <span className="w-4" />}

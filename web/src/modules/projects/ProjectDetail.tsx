@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
   Archive,
+  FileDiff as FileDiffIcon,
+  MonitorPlay,
   ArchiveRestore,
   Copy,
   Download,
@@ -19,7 +22,7 @@ import {
 import { api } from '../../api'
 import type { Deployment } from '../../types'
 import { useShell } from '../../shell/context'
-import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, Tag } from '../../ui/kit'
+import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, Tag, type Tone } from '../../ui/kit'
 import { HostLink } from '../tailscale/frp/FrpPages'
 import { DiffList, FileHeader, PatchBody } from './DiffView'
 import { GRAPH_COLORS, layoutGraph } from './graph'
@@ -27,6 +30,7 @@ import { CITab, StateIcon } from './CITab'
 import { ScriptsTab } from './ScriptsTab'
 import { LocalRunCard, type ProjectLocal } from './LocalRunCard'
 import { OpenButton, ReleaseDialog } from './ProjectTools'
+import { ProjectAvatar, StatusBlock } from './visual'
 import { dueLabel, PlanTab, type PlanFocus } from './PlanTab'
 import { openOccurrence, scheduleApi, type Occurrence } from '../schedule/api'
 import { SourceIcon } from '../schedule/views'
@@ -184,7 +188,8 @@ export function ProjectDetail({
     <Page>
       <PageHeader
         title={
-          <span className="flex items-center gap-2">
+          <span className="flex items-center gap-3">
+            <ProjectAvatar project={project} size={36} dim={project.archived} />
             {project.name}
             {project.kind === 'deploy' && <Pill tone="info">部署</Pill>}
             {project.archived && <Pill>已归档</Pill>}
@@ -203,8 +208,8 @@ export function ProjectDetail({
             )}
             {g && g.ahead > 0 && <Pill tone="warn">↑{g.ahead} 待推送</Pill>}
             {g && g.behind > 0 && <Pill tone="info">↓{g.behind} 落后</Pill>}
-            {dirtyCount > 0 && <Pill tone="warn">{dirtyCount} 个改动</Pill>}
-            {g && !isDirty(g) && g.is_repo && g.ahead === 0 && g.behind === 0 && <Pill tone="ok">干净</Pill>}
+            {dirtyCount > 0 && <Pill tone="warn" dot>{dirtyCount} 个改动</Pill>}
+            {g && !isDirty(g) && g.is_repo && g.ahead === 0 && g.behind === 0 && <Pill tone="ok" dot>干净</Pill>}
           </>
         }
         actions={
@@ -329,7 +334,57 @@ function Overview({
     else setDeps(null)
   }, [project.id, project.kind])
 
+  const g = status || project.git
+  const conflicted = g?.conflicted || 0
+  const dirty = g ? g.changed + g.untracked : 0
+  const svcs = local?.services || []
+  const svcRunning = svcs.filter((x) => x.status.state === 'running').length
+  const svcBad = svcs.filter((x) => x.status.state === 'failed' || x.status.state === 'not-found').length
+  const depRunning = deps?.filter((d) => d.runtime_status === 'running').length || 0
+  const depBad = deps?.filter((d) => d.runtime_status === 'failed' || d.runtime_status === 'stopped').length || 0
+  const workTone: Tone = !g?.is_repo ? 'neutral' : g.error || conflicted > 0 ? 'error' : dirty > 0 ? 'warn' : 'ok'
+  const syncTone: Tone = !g?.is_repo || !g.upstream ? 'neutral' : g.ahead > 0 ? 'warn' : g.behind > 0 ? 'info' : 'ok'
+  const localTone: Tone = svcBad > 0 ? 'error' : svcs.length > 0 && svcRunning === svcs.length ? 'ok' : svcRunning > 0 ? 'info' : 'neutral'
+  const deployTone: Tone = project.kind !== 'deploy' || !deps?.length ? 'neutral' : depBad > 0 ? 'error' : depRunning === deps.length ? 'ok' : 'warn'
+
   return (
+    <div className="space-y-5">
+    <div className={`grid gap-4 sm:grid-cols-2 ${local ? 'xl:grid-cols-4' : 'xl:grid-cols-3'}`}>
+      <StatusBlock
+        tone={workTone}
+        icon={FileDiffIcon}
+        label="工作区"
+        value={!g?.is_repo ? '不是 Git 仓库' : g.error ? '读取失败' : conflicted > 0 ? `${conflicted} 个冲突` : dirty > 0 ? `${dirty} 个改动` : '干净'}
+        hint={g?.error ? g.error : dirty > 0 ? `${g!.changed} 已修改 · ${g!.untracked} 未跟踪` : g?.head_at ? `最近提交 ${relTime(g.head_at)}` : undefined}
+        onClick={g?.is_repo ? () => onOpen('changes') : undefined}
+      />
+      <StatusBlock
+        tone={syncTone}
+        icon={ArrowUpDown}
+        label="与远端同步"
+        value={!g?.is_repo ? '—' : !g.upstream ? '没有上游分支' : g.ahead || g.behind ? [g.ahead ? `↑${g.ahead} 待推送` : '', g.behind ? `↓${g.behind} 落后` : ''].filter(Boolean).join(' · ') : '已同步'}
+        hint={g?.upstream ? <span className="font-mono">{g.branch} → {g.upstream}</span> : undefined}
+        onClick={g?.is_repo ? () => onOpen('branches') : undefined}
+      />
+      {local && (
+        <StatusBlock
+          tone={localTone}
+          icon={MonitorPlay}
+          label="本机运行"
+          value={!local.loaded ? '…' : svcs.length === 0 ? '未托管' : svcBad > 0 ? `${svcBad} 个异常` : `${svcRunning}/${svcs.length} 运行中`}
+          hint={svcs.length ? svcs.map((x) => x.name).join(' · ') : '可作为本机服务常驻运行'}
+          onClick={svcs.length === 0 ? () => local.openRun() : undefined}
+        />
+      )}
+      <StatusBlock
+        tone={deployTone}
+        icon={Rocket}
+        label="部署"
+        value={project.kind !== 'deploy' ? '未配置' : deps === null ? '…' : deps.length === 0 ? '没有实例' : depBad > 0 ? `${depBad} 个实例异常` : `${depRunning}/${deps.length} 运行中`}
+        hint={project.kind === 'deploy' && deps?.length ? `${new Set(deps.map((d) => d.host_name)).size} 台机器` : project.kind !== 'deploy' ? '构建产物并发布到机器' : undefined}
+        onClick={() => onOpen('deploy')}
+      />
+    </div>
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
       <Card
         title="最近提交"
@@ -360,7 +415,7 @@ function Overview({
       <div className="space-y-5">
         <UpcomingCard projectId={project.id} onPlan={() => onOpen('plan')} />
         {local && <LocalRunCard local={local} />}
-        <Card title="仓库">
+        <Card title="仓库" accent={workTone}>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[13px]">
             <dt className="text-muted">远端</dt>
             <dd className="truncate font-mono text-[12px]" title={project.repo_remote}>
@@ -399,6 +454,7 @@ function Overview({
 
         <Card
           title="部署"
+          accent={deployTone}
           actions={
             project.kind === 'deploy' ? (
               <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={() => onOpen('deploy')}>
@@ -422,7 +478,7 @@ function Overview({
             <div className="space-y-2">
               {deps.map((d) => (
                 <div key={d.id} className="flex items-center gap-2 text-[13px]">
-                  <span className={`h-2 w-2 shrink-0 rounded-full ${d.runtime_status === 'running' ? 'bg-tone-ok' : d.runtime_status === 'stopped' || d.runtime_status === 'failed' ? 'bg-tone-error' : 'bg-tone-muted'}`} />
+                  <span className={`h-2 w-2 shrink-0 rounded-full ${d.runtime_status === 'running' ? 'bg-tone-ok-bright' : d.runtime_status === 'stopped' || d.runtime_status === 'failed' ? 'bg-tone-error-bright' : 'bg-tone-muted'}`} />
                   <HostLink hostId={d.host_id} name={d.host_name} />
                   {d.instance_name && <Tag>{d.instance_name}</Tag>}
                   <button
@@ -439,6 +495,7 @@ function Overview({
           )}
         </Card>
       </div>
+    </div>
     </div>
   )
 }

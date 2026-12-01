@@ -2,16 +2,9 @@
 @import "@xterm/xterm/css/xterm.css";
 
 /*
- * Design tokens — see DESIGN.md (workbench spec: light, neutral, one blue accent for action and
- * selection; green / amber / red only for state).
- *
- * The codebase was originally written against a dark slate theme, so instead of
- * touching every className we remap Tailwind's palettes here:
- *   - `slate` is inverted: 950 = canvas (white) … 100 = ink.
- *   - `indigo` (old brand colour) becomes the blue accent: solid 600 = primary,
- *     light "text on dark" shades map to primary-ink.
- *   - Semantic accents keep their 500/600 hues (tints, dots, solid chips) but their
- *     100–400 "text on dark" shades are shifted to 600–800 for contrast on white.
+ * Design tokens — see DESIGN.md
+ * Style: Crisp Cool-White Light & Deep Graphite Dark (Linear / Vercel / macOS inspired)
+ * Motion: Crisp & lightly springy (轻快微弹) — snappy spring arrival, tactile press, clean fast exit.
  */
 @theme {
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Roboto, sans-serif;
@@ -31,114 +24,121 @@
   --text-2xl: 1.5rem; /* 24px — page title */
   --text-2xl--line-height: 1.25;
 
-  /* Tight radii: tool UI, not marketing cards. */
-  --radius-sm: 0.25rem; /* 4px  — chips, kbd */
-  --radius-md: 0.375rem; /* 6px  — buttons, inputs, nav rows */
-  --radius-lg: 0.375rem; /* 6px  — legacy markup used rounded-lg for controls */
-  --radius-xl: 0.5rem; /* 8px  — cards, panels */
-  --radius-2xl: 0.625rem; /* 10px — dialogs */
+  /* Refined, slightly softer radii for a modern workbench silhouette. */
+  --radius-sm: 0.3125rem; /* 5px  — chips, kbd */
+  --radius-md: 0.5rem; /* 8px  — buttons, inputs, nav rows */
+  --radius-lg: 0.625rem; /* 10px — sub-panels, menus */
+  --radius-xl: 0.75rem; /* 12px — cards, widgets */
+  --radius-2xl: 0.875rem; /* 14px — dialogs, command palette */
 
-  /* Crisp layered shadows: a 1px ring for the edge plus a short soft drop. */
-  --shadow-xs: 0 1px 1px rgb(15 17 21 / 0.04);
-  --shadow-sm: 0 1px 2px rgb(15 17 21 / 0.06);
-  --shadow: 0 1px 2px rgb(15 17 21 / 0.06);
-  --shadow-md: 0 2px 4px -1px rgb(15 17 21 / 0.06), 0 4px 10px -2px rgb(15 17 21 / 0.06);
-  --shadow-lg: 0 0 0 1px rgb(15 17 21 / 0.05), 0 4px 8px -2px rgb(15 17 21 / 0.08), 0 12px 24px -6px rgb(15 17 21 / 0.08);
-  --shadow-xl: 0 0 0 1px rgb(15 17 21 / 0.05), 0 8px 16px -4px rgb(15 17 21 / 0.1), 0 24px 48px -12px rgb(15 17 21 / 0.14);
-  --shadow-2xl: 0 0 0 1px rgb(15 17 21 / 0.05), 0 12px 24px -6px rgb(15 17 21 / 0.12), 0 32px 64px -16px rgb(15 17 21 / 0.2);
+  /* Multi-layered cool-slate shadows (overridden in dark mode for luminous depth). */
+  --shadow-xs: 0 1px 2px rgb(15 23 42 / 0.04), 0 0 0 1px rgb(15 23 42 / 0.015);
+  --shadow-sm: 0 1px 2px rgb(15 23 42 / 0.05), 0 2px 6px -1px rgb(15 23 42 / 0.04);
+  --shadow: 0 1px 3px rgb(15 23 42 / 0.05), 0 4px 10px -3px rgb(15 23 42 / 0.05);
+  --shadow-md: 0 3px 6px -2px rgb(15 23 42 / 0.06), 0 10px 22px -6px rgb(15 23 42 / 0.08);
+  --shadow-lg: 0 0 0 1px rgb(15 23 42 / 0.04), 0 8px 18px -4px rgb(15 23 42 / 0.08), 0 20px 36px -10px rgb(15 23 42 / 0.1);
+  --shadow-xl: 0 0 0 1px rgb(15 23 42 / 0.05), 0 12px 26px -6px rgb(15 23 42 / 0.11), 0 28px 52px -12px rgb(15 23 42 / 0.13);
+  --shadow-2xl: 0 0 0 1px rgb(15 23 42 / 0.06), 0 20px 42px -10px rgb(15 23 42 / 0.15), 0 40px 80px -16px rgb(15 23 42 / 0.18);
 
   /*
-   * Motion tokens (DESIGN.md §8). Entering decelerates, leaving accelerates and is ~35% shorter.
-   * Nothing overshoots: this is informational UI.
+   * Motion tokens (轻快微弹):
+   *   --ease-spring        subtle crisp overshoot for dialogs, cards, sliding indicators
+   *   --ease-spring-snappy quick lively pop for switches, badges, popovers, button release
+   *   --ease-out           clean deceleration for drawers and sidebar resize
+   *   --ease-in            fast crisp exit
    */
+  --ease-spring: cubic-bezier(0.22, 1.24, 0.36, 1);
+  --ease-spring-snappy: cubic-bezier(0.34, 1.42, 0.64, 1);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-in: cubic-bezier(0.5, 0, 0.75, 0);
-  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
-  --duration-fast: 120ms; /* hover, press, colour */
-  --duration-base: 180ms; /* popovers, menus, tooltips */
-  --duration-slow: 260ms; /* dialogs, page content */
-  --duration-slower: 340ms; /* drawers, panel resize */
+  --ease-in: cubic-bezier(0.55, 0, 0.8, 0.2);
+  --ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --duration-fast: 130ms; /* hover, press, colour */
+  --duration-base: 210ms; /* popovers, menus, tooltips, switches */
+  --duration-slow: 300ms; /* dialogs, page content, sliding indicators */
+  --duration-slower: 360ms; /* drawers, panel resize */
 
   /*
-   * Semantic tokens (shell and new code use these; legacy markup keeps the remapped palettes
-   * below until it is migrated file by file).
+   * Light theme semantic tokens — cool-white clarity with layered blue-slate surfaces.
    */
   --color-canvas: #ffffff;
-  --color-page: #f3f4f6; /* content canvas behind cards */
-  --color-surface: #f7f8fa;
-  --color-surface-sunken: #f0f2f5;
-  --color-surface-strong: #e9ecf0;
-  --color-ink: #0f1115;
-  --color-body: #3b4149;
-  --color-muted: #69707a;
-  --color-muted-soft: #9aa1aa;
-  --color-hairline: #e3e6ea;
-  --color-hairline-soft: #eef0f3;
-  --color-hairline-strong: #cfd4da;
-  --color-primary: #1f5fd6;
-  --color-primary-hover: #1a52bb;
-  --color-primary-soft: #edf3fd;
-  --color-primary-ink: #1849a6;
+  --color-page: #f3f6fb;
+  --color-surface: #f8fafd;
+  --color-surface-sunken: #edf1f7;
+  --color-surface-strong: #e3e9f3;
+  --color-ink: #0f172a;
+  --color-body: #334155;
+  --color-muted: #64748b;
+  --color-muted-soft: #94a3b8;
+  --color-hairline: #e2e8f2;
+  --color-hairline-soft: #edf1f7;
+  --color-hairline-strong: #cbd5e4;
+
+  /* Modern crisp cobalt-indigo primary accent */
+  --color-primary: #3b6cf6;
+  --color-primary-hover: #2958e8;
+  --color-primary-soft: #ecf2ff;
+  --color-primary-ink: #224cc8;
   --color-on-primary: #ffffff;
-  --color-scrim: rgb(15 17 21 / 0.36);
-  --color-tone-ok: #12805c;
-  --color-tone-ok-soft: #ecf8f3;
-  --color-tone-warn: #b86e00;
-  --color-tone-warn-soft: #fdf6e8;
-  --color-tone-error: #d02c3b;
-  --color-tone-error-soft: #fdf0f1;
-  --color-tone-info: #1f5fd6;
-  --color-tone-info-soft: #edf3fd;
-  --color-tone-muted: #a3aab3;
+  --color-scrim: rgb(15 23 42 / 0.28);
 
-  /* Neutral ramp, inverted (light UI). */
-  --color-slate-50: #08090b;
-  --color-slate-100: #0f1115; /* ink */
-  --color-slate-200: #1d2128;
-  --color-slate-300: #3b4149; /* body */
-  --color-slate-400: #525962;
-  --color-slate-500: #69707a; /* muted */
-  --color-slate-600: #9aa1aa; /* muted-soft */
-  --color-slate-700: #e3e6ea; /* hairline */
-  --color-slate-800: #e9ecf0; /* hover / chip fill / soft divider */
-  --color-slate-900: #f7f8fa; /* surface-soft */
-  --color-slate-950: #ffffff; /* canvas */
+  /* Unified crisp semantic status tones */
+  --color-tone-ok: #057a55;
+  --color-tone-ok-soft: #e6f9f1;
+  --color-tone-ok-bright: #10b981;
+  --color-tone-ok-line: #a7ebd0;
 
-  /* Old brand colour → the blue accent (primary). */
-  --color-indigo-50: #1849a6;
-  --color-indigo-100: #1849a6;
-  --color-indigo-200: #1849a6;
-  --color-indigo-300: #1849a6;
-  --color-indigo-400: #1f5fd6;
-  --color-indigo-500: #1a52bb; /* primary-active / tints */
-  --color-indigo-600: #1f5fd6; /* primary */
-  --color-indigo-700: #1849a6;
-  --color-indigo-800: #d6e3fa;
-  --color-indigo-900: #edf3fd;
-  --color-indigo-950: #f5f8fe;
+  --color-tone-warn: #b45309;
+  --color-tone-warn-soft: #fff5df;
+  --color-tone-warn-bright: #f59e0b;
+  --color-tone-warn-line: #fcd888;
+
+  --color-tone-error: #cf1f3d;
+  --color-tone-error-soft: #ffecee;
+  --color-tone-error-bright: #f43f5e;
+  --color-tone-error-line: #fec5ce;
+
+  --color-tone-info: #224cc8;
+  --color-tone-info-soft: #eaf1ff;
+  --color-tone-info-bright: #3b6cf6;
+  --color-tone-info-line: #bdd2fe;
+
+  --color-tone-muted: #94a3b8;
+
+  /* Legacy palette safety remaps (light defaults) */
+  --color-slate-50: #080c14;
+  --color-slate-100: #0f172a;
+  --color-slate-200: #1e293b;
+  --color-slate-300: #334155;
+  --color-slate-400: #475569;
+  --color-slate-500: #64748b;
+  --color-slate-600: #94a3b8;
+  --color-slate-700: #e2e8f2;
+  --color-slate-800: #e3e9f3;
+  --color-slate-900: #f8fafd;
+  --color-slate-950: #ffffff;
 
   --color-emerald-100: #064e3b;
   --color-emerald-200: #065f46;
-  --color-emerald-300: #0f6b4d;
-  --color-emerald-400: #12805c;
-  --color-emerald-950: #ecf8f3;
+  --color-emerald-300: #047857;
+  --color-emerald-400: #059669;
+  --color-emerald-950: #e6f9f1;
 
   --color-amber-100: #78350f;
   --color-amber-200: #92400e;
-  --color-amber-300: #9a5c00;
-  --color-amber-400: #b86e00;
-  --color-amber-950: #fdf6e8;
+  --color-amber-300: #b45309;
+  --color-amber-400: #d97706;
+  --color-amber-950: #fff5df;
 
   --color-rose-100: #881337;
   --color-rose-200: #9f1239;
-  --color-rose-300: #b42432;
-  --color-rose-400: #d02c3b;
-  --color-rose-950: #fdf0f1;
+  --color-rose-300: #be123c;
+  --color-rose-400: #e11d48;
+  --color-rose-950: #ffecee;
 
   --color-sky-100: #0c4a6e;
   --color-sky-200: #075985;
   --color-sky-300: #0369a1;
-  --color-sky-400: #1f5fd6;
+  --color-sky-400: #2563eb;
 
   --color-cyan-100: #164e63;
   --color-cyan-200: #155e75;
@@ -159,8 +159,199 @@
   --color-orange-400: #ea580c;
 }
 
+/* Extended surface, elevation, glass and calendar tokens */
 :root {
   color-scheme: light;
+  --surface-glass: rgb(255 255 255 / 0.82);
+  --surface-glass-strong: rgb(255 255 255 / 0.92);
+  --surface-tint-hover: rgb(241 245 252 / 0.85);
+  --border-glass: rgb(15 23 42 / 0.08);
+  --page-ambient: radial-gradient(900px 420px at 8% -6%, rgb(59 108 246 / 0.055), transparent 70%),
+    radial-gradient(720px 360px at 92% 0%, rgb(16 185 129 / 0.04), transparent 72%);
+  --rail-bg: linear-gradient(180deg, #eff3f9 0%, #e9eef6 100%);
+  --shadow-card: 0 1px 2px rgb(15 23 42 / 0.04), 0 4px 14px -4px rgb(15 23 42 / 0.05), inset 0 1px 0 rgb(255 255 255 / 0.9);
+  --shadow-card-hover: 0 4px 10px -2px rgb(15 23 42 / 0.06), 0 14px 28px -10px rgb(15 23 42 / 0.11), 0 0 0 1px rgb(59 108 246 / 0.16);
+  --shadow-indicator: 0 1px 3px rgb(15 23 42 / 0.08), 0 2px 6px -1px rgb(15 23 42 / 0.05), inset 0 1px 0 rgb(255 255 255 / 0.9);
+  --shadow-primary: inset 0 1px 0 rgb(255 255 255 / 0.28), 0 1px 2px rgb(30 64 175 / 0.24), 0 4px 12px -2px rgb(59 108 246 / 0.32);
+  --shadow-primary-hover: inset 0 1px 0 rgb(255 255 255 / 0.34), 0 2px 5px rgb(30 64 175 / 0.28), 0 8px 20px -4px rgb(59 108 246 / 0.44);
+  --shadow-danger: inset 0 1px 0 rgb(255 255 255 / 0.2), 0 1px 2px rgb(159 18 57 / 0.22), 0 4px 12px -2px rgb(207 31 61 / 0.26);
+  --btn-primary-bg: linear-gradient(180deg, #4b7af9 0%, #3362f0 100%);
+  --btn-primary-bg-hover: linear-gradient(180deg, #3f6ff5 0%, #2654e4 100%);
+  --btn-danger-bg: linear-gradient(180deg, #e12d4b 0%, #c61a37 100%);
+  --btn-danger-bg-hover: linear-gradient(180deg, #d02240 0%, #b11530 100%);
+  --focus-ring: 0 0 0 3px rgb(59 108 246 / 0.18);
+  --selection-bg: rgb(59 108 246 / 0.18);
+  --scrollbar-thumb: rgb(15 23 42 / 0.13);
+  --scrollbar-thumb-hover: rgb(15 23 42 / 0.28);
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+
+  /* Schedule / Calendar tokens */
+  --cal-event-soft: #e6efff;
+  --cal-event-ink: #1d4ed8;
+  --cal-event-solid: #3b6cf6;
+  --cal-task-soft: #f0eaff;
+  --cal-task-ink: #6d28d9;
+  --cal-task-solid: #8b5cf6;
+  --cal-milestone-soft: #ffeedc;
+  --cal-milestone-ink: #c2410c;
+  --cal-milestone-solid: #f97316;
+  --cal-weekend-bg: #f8f7ff;
+  --cal-weekend-text: #7c3aed;
+}
+
+/* Deep Graphite Dark Theme — crisp luminous borders, layered obsidian depth */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --color-canvas: #151923;
+  --color-page: #0c0f16;
+  --color-surface: #11151e;
+  --color-surface-sunken: #090c12;
+  --color-surface-strong: #1e2433;
+  --color-ink: #f1f5f9;
+  --color-body: #cbd5e1;
+  --color-muted: #8b96ab;
+  --color-muted-soft: #636e85;
+  --color-hairline: #232a3a;
+  --color-hairline-soft: #1a202e;
+  --color-hairline-strong: #323b50;
+
+  --color-primary: #5e89ff;
+  --color-primary-hover: #7399ff;
+  --color-primary-soft: rgb(94 137 255 / 0.16);
+  --color-primary-ink: #93b4ff;
+  --color-on-primary: #ffffff;
+  --color-scrim: rgb(2 5 12 / 0.62);
+
+  --color-tone-ok: #34d399;
+  --color-tone-ok-soft: rgb(16 185 129 / 0.14);
+  --color-tone-ok-bright: #10b981;
+  --color-tone-ok-line: rgb(16 185 129 / 0.32);
+
+  --color-tone-warn: #fbbf24;
+  --color-tone-warn-soft: rgb(245 158 11 / 0.15);
+  --color-tone-warn-bright: #f59e0b;
+  --color-tone-warn-line: rgb(245 158 11 / 0.34);
+
+  --color-tone-error: #fb7185;
+  --color-tone-error-soft: rgb(244 63 94 / 0.16);
+  --color-tone-error-bright: #f43f5e;
+  --color-tone-error-line: rgb(244 63 94 / 0.34);
+
+  --color-tone-info: #85abff;
+  --color-tone-info-soft: rgb(94 137 255 / 0.16);
+  --color-tone-info-bright: #5e89ff;
+  --color-tone-info-line: rgb(94 137 255 / 0.34);
+
+  --color-tone-muted: #636e85;
+
+  /* Dark shadows: deep ambient bloom + subtle top-edge specular rim */
+  --shadow-xs: 0 1px 2px rgb(0 0 0 / 0.32), inset 0 1px 0 rgb(255 255 255 / 0.04);
+  --shadow-sm: 0 2px 6px -1px rgb(0 0 0 / 0.38), inset 0 1px 0 rgb(255 255 255 / 0.05);
+  --shadow: 0 2px 8px -2px rgb(0 0 0 / 0.42), inset 0 1px 0 rgb(255 255 255 / 0.05);
+  --shadow-md: 0 6px 16px -4px rgb(0 0 0 / 0.48), 0 12px 26px -8px rgb(0 0 0 / 0.45), inset 0 1px 0 rgb(255 255 255 / 0.06);
+  --shadow-lg: 0 0 0 1px rgb(255 255 255 / 0.06), 0 12px 26px -6px rgb(0 0 0 / 0.56), 0 24px 48px -12px rgb(0 0 0 / 0.52), inset 0 1px 0 rgb(255 255 255 / 0.07);
+  --shadow-xl: 0 0 0 1px rgb(255 255 255 / 0.07), 0 16px 34px -8px rgb(0 0 0 / 0.62), 0 32px 64px -14px rgb(0 0 0 / 0.58), inset 0 1px 0 rgb(255 255 255 / 0.08);
+  --shadow-2xl: 0 0 0 1px rgb(255 255 255 / 0.08), 0 24px 48px -12px rgb(0 0 0 / 0.7), 0 44px 88px -16px rgb(0 0 0 / 0.68), inset 0 1px 0 rgb(255 255 255 / 0.09);
+
+  --surface-glass: rgb(21 25 35 / 0.82);
+  --surface-glass-strong: rgb(23 28 40 / 0.94);
+  --surface-tint-hover: rgb(30 36 51 / 0.72);
+  --border-glass: rgb(255 255 255 / 0.09);
+  --page-ambient: radial-gradient(920px 440px at 10% -8%, rgb(94 137 255 / 0.09), transparent 70%),
+    radial-gradient(760px 380px at 90% 0%, rgb(16 185 129 / 0.055), transparent 72%);
+  --rail-bg: linear-gradient(180deg, #0b0e15 0%, #080b11 100%);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.34), 0 6px 18px -6px rgb(0 0 0 / 0.44), inset 0 1px 0 rgb(255 255 255 / 0.055);
+  --shadow-card-hover: 0 6px 14px -4px rgb(0 0 0 / 0.5), 0 18px 36px -10px rgb(0 0 0 / 0.6), inset 0 1px 0 rgb(255 255 255 / 0.09), 0 0 0 1px rgb(94 137 255 / 0.28);
+  --shadow-indicator: 0 2px 8px rgb(0 0 0 / 0.42), inset 0 1px 0 rgb(255 255 255 / 0.08);
+  --shadow-primary: inset 0 1px 0 rgb(255 255 255 / 0.24), 0 1px 3px rgb(0 0 0 / 0.4), 0 4px 16px -2px rgb(94 137 255 / 0.36);
+  --shadow-primary-hover: inset 0 1px 0 rgb(255 255 255 / 0.32), 0 2px 6px rgb(0 0 0 / 0.46), 0 8px 24px -4px rgb(94 137 255 / 0.5);
+  --shadow-danger: inset 0 1px 0 rgb(255 255 255 / 0.18), 0 1px 3px rgb(0 0 0 / 0.4), 0 4px 14px -2px rgb(244 63 94 / 0.34);
+  --btn-primary-bg: linear-gradient(180deg, #6892ff 0%, #4b77f4 100%);
+  --btn-primary-bg-hover: linear-gradient(180deg, #779eff 0%, #5883f9 100%);
+  --btn-danger-bg: linear-gradient(180deg, #f03d5c 0%, #d42343 100%);
+  --btn-danger-bg-hover: linear-gradient(180deg, #f6506d 0%, #e02c4d 100%);
+  --focus-ring: 0 0 0 3px rgb(94 137 255 / 0.26);
+  --selection-bg: rgb(94 137 255 / 0.28);
+  --scrollbar-thumb: rgb(226 232 240 / 0.14);
+  --scrollbar-thumb-hover: rgb(226 232 240 / 0.28);
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238b96ab' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+
+  /* Dark palette safety remaps */
+  --color-slate-50: #f8fafc;
+  --color-slate-100: #f1f5f9;
+  --color-slate-200: #e2e8f0;
+  --color-slate-300: #cbd5e1;
+  --color-slate-400: #94a3b8;
+  --color-slate-500: #8b96ab;
+  --color-slate-600: #636e85;
+  --color-slate-700: #232a3a;
+  --color-slate-800: #1e2433;
+  --color-slate-900: #11151e;
+  --color-slate-950: #0c0f16;
+
+  --color-emerald-100: #d1fae5;
+  --color-emerald-200: #a7f3d0;
+  --color-emerald-300: #6ee7b7;
+  --color-emerald-400: #34d399;
+  --color-emerald-950: rgb(16 185 129 / 0.14);
+
+  --color-amber-100: #fef3c7;
+  --color-amber-200: #fde68a;
+  --color-amber-300: #fcd34d;
+  --color-amber-400: #fbbf24;
+  --color-amber-950: rgb(245 158 11 / 0.15);
+
+  --color-rose-100: #ffe4e6;
+  --color-rose-200: #fecdd3;
+  --color-rose-300: #fda4af;
+  --color-rose-400: #fb7185;
+  --color-rose-950: rgb(244 63 94 / 0.16);
+
+  --color-sky-100: #e0f2fe;
+  --color-sky-200: #bae6fd;
+  --color-sky-300: #7dd3fc;
+  --color-sky-400: #38bdf8;
+
+  --color-cyan-100: #cffafe;
+  --color-cyan-200: #a5f3fc;
+  --color-cyan-300: #67e8f9;
+  --color-cyan-400: #22d3ee;
+
+  --color-teal-100: #ccfbf1;
+  --color-teal-200: #99f6e4;
+  --color-teal-300: #5eead4;
+  --color-teal-400: #2dd4bf;
+
+  --color-violet-100: #ede9fe;
+  --color-violet-200: #ddd6fe;
+  --color-violet-300: #c4b5fd;
+  --color-violet-400: #a78bfa;
+
+  --color-pink-300: #f472b6;
+  --color-orange-400: #fb923c;
+
+  /* Dark Schedule / Calendar tokens */
+  --cal-event-soft: rgb(94 137 255 / 0.18);
+  --cal-event-ink: #93b4ff;
+  --cal-event-solid: #5e89ff;
+  --cal-task-soft: rgb(167 139 250 / 0.18);
+  --cal-task-ink: #c4b5fd;
+  --cal-task-solid: #a78bfa;
+  --cal-milestone-soft: rgb(251 146 60 / 0.18);
+  --cal-milestone-ink: #fdba74;
+  --cal-milestone-solid: #fb923c;
+  --cal-weekend-bg: rgb(139 92 246 / 0.055);
+  --cal-weekend-text: #a78bfa;
+}
+
+/* Smooth crossfade when the user manually switches theme (removed after 260ms). */
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition-property: background-color, border-color, color, fill, stroke, box-shadow !important;
+  transition-duration: 220ms !important;
+  transition-timing-function: var(--ease-standard) !important;
 }
 
 @layer base {
@@ -185,7 +376,7 @@
   h1,
   h2 {
     font-weight: 600;
-    letter-spacing: -0.015em;
+    letter-spacing: -0.018em;
     color: var(--color-ink);
   }
 
@@ -210,7 +401,7 @@
     cursor: not-allowed;
   }
 
-  /* Every control eases its colours; nothing changes state in 0ms. */
+  /* Every control eases smoothly with a subtle spring release on transform. */
   button,
   a,
   [role="button"],
@@ -220,7 +411,6 @@
     transition-timing-function: var(--ease-standard);
   }
 
-  /* Keyboard users always see where they are; mouse clicks stay clean. */
   :focus-visible {
     outline: 2px solid var(--color-primary);
     outline-offset: 2px;
@@ -232,7 +422,7 @@
   }
 
   ::selection {
-    background: rgb(31 95 214 / 0.18);
+    background: var(--selection-bg);
   }
 
   input[type="checkbox"],
@@ -252,7 +442,7 @@
   }
 }
 
-/* ---------------------------------------------------------------- motion */
+/* ---------------------------------------------------------------- motion (轻快微弹) */
 
 @keyframes ui-fade-in {
   from { opacity: 0; }
@@ -260,63 +450,94 @@
 @keyframes ui-fade-out {
   to { opacity: 0; }
 }
-/* Dialog: rises 8px and settles from 98.5% — enough to read as "arriving", not bouncing. */
+/* Dialog: rises 10px from 95.5% with crisp spring settle. */
 @keyframes ui-dialog-in {
-  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  from { opacity: 0; transform: translateY(10px) scale(0.955); }
 }
 @keyframes ui-dialog-out {
-  to { opacity: 0; transform: translateY(4px) scale(0.99); }
+  to { opacity: 0; transform: translateY(6px) scale(0.975); }
 }
-/* Drawer: slides the full width from the right edge. */
+/* Drawer: slides smoothly from the right edge. */
 @keyframes ui-drawer-in {
-  from { transform: translateX(100%); }
+  from { transform: translateX(100%); opacity: 0.92; }
 }
 @keyframes ui-drawer-out {
-  to { transform: translateX(100%); }
+  to { transform: translateX(100%); opacity: 0.92; }
 }
-/* Popover / menu: grows from its anchor (set transform-origin on the element). */
+/* Popover / menu: springs cleanly from its anchor. */
 @keyframes ui-pop-in {
-  from { opacity: 0; transform: translateY(-4px) scale(0.97); }
+  from { opacity: 0; transform: translateY(-6px) scale(0.94); }
 }
 @keyframes ui-pop-out {
-  to { opacity: 0; transform: translateY(-2px) scale(0.98); }
+  to { opacity: 0; transform: translateY(-3px) scale(0.96); }
 }
 @keyframes ui-toast-in {
-  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  from { opacity: 0; transform: translateY(12px) scale(0.94); }
 }
 @keyframes ui-toast-out {
-  to { opacity: 0; transform: translateX(16px); }
+  to { opacity: 0; transform: translateX(20px) scale(0.96); }
+}
+@keyframes ui-toast-progress {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
 }
 /* Page / panel content entering after navigation. */
 @keyframes ui-enter {
-  from { opacity: 0; transform: translateY(6px); }
+  from { opacity: 0; transform: translateY(8px); }
 }
 @keyframes ui-enter-x {
-  from { opacity: 0; transform: translateX(-6px); }
+  from { opacity: 0; transform: translateX(-8px); }
 }
 @keyframes ui-shimmer {
   from { background-position: 150% 0; }
   to { background-position: -50% 0; }
 }
 @keyframes ui-pulse-ring {
-  0% { box-shadow: 0 0 0 0 currentColor; opacity: 0.55; }
-  70%, 100% { box-shadow: 0 0 0 5px currentColor; opacity: 0; }
+  0% { box-shadow: 0 0 0 0 currentColor; opacity: 0.6; }
+  75%, 100% { box-shadow: 0 0 0 6px currentColor; opacity: 0; }
+}
+@keyframes ui-badge-pop {
+  from { transform: scale(0.5); opacity: 0; }
 }
 
 @layer components {
+  /* ---- ambient shell surfaces ---- */
+  .ui-page-canvas {
+    background-color: var(--color-page);
+    background-image: var(--page-ambient);
+    background-attachment: local;
+  }
+
+  .ui-rail {
+    background: var(--rail-bg);
+  }
+
+  .ui-glass {
+    background-color: var(--surface-glass);
+    backdrop-filter: blur(14px) saturate(1.5);
+    -webkit-backdrop-filter: blur(14px) saturate(1.5);
+  }
+
+  .ui-glass-menu {
+    background-color: var(--surface-glass-strong);
+    backdrop-filter: blur(18px) saturate(1.6);
+    -webkit-backdrop-filter: blur(18px) saturate(1.6);
+    border-color: var(--border-glass);
+  }
+
   /* ---- overlays (presence: data-state="open" | "closed", see shell/motion.ts) ---- */
   .ui-overlay {
     background-color: var(--color-scrim) !important;
-    backdrop-filter: none !important;
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
     animation: ui-fade-in var(--duration-base) var(--ease-out) both;
   }
   .ui-overlay[data-state="closed"] {
     animation: ui-fade-out var(--duration-fast) var(--ease-in) both;
     pointer-events: none;
   }
-  /* Dialog panel = the overlay's first element child. */
   .ui-overlay:not(.ui-overlay-drawer) > :first-child {
-    animation: ui-dialog-in var(--duration-slow) var(--ease-out) both;
+    animation: ui-dialog-in var(--duration-slow) var(--ease-spring) both;
   }
   .ui-overlay:not(.ui-overlay-drawer)[data-state="closed"] > :first-child {
     animation: ui-dialog-out var(--duration-fast) var(--ease-in) both;
@@ -327,7 +548,6 @@
   .ui-overlay-drawer[data-state="closed"] > :last-child {
     animation: ui-drawer-out var(--duration-base) var(--ease-in) both;
   }
-  /* Legacy dialogs used the remapped slate-900 (light grey); dialogs sit on white. */
   .ui-overlay > .bg-slate-900,
   .ui-overlay > div > .bg-slate-900:only-child {
     background-color: var(--color-canvas);
@@ -336,7 +556,7 @@
 
   .ui-pop {
     transform-origin: top right;
-    animation: ui-pop-in var(--duration-base) var(--ease-out) both;
+    animation: ui-pop-in var(--duration-base) var(--ease-spring-snappy) both;
   }
   .ui-pop[data-state="closed"] {
     animation: ui-pop-out var(--duration-fast) var(--ease-in) both;
@@ -344,27 +564,41 @@
   }
 
   .ui-enter {
-    animation: ui-enter var(--duration-slow) var(--ease-out) both;
+    animation: ui-enter var(--duration-slow) var(--ease-spring) both;
   }
   .ui-enter-x {
-    animation: ui-enter-x var(--duration-base) var(--ease-out) both;
+    animation: ui-enter-x var(--duration-base) var(--ease-spring) both;
   }
-  /* Content about to be replaced (e.g. a filtered list switching): quick fade before the swap. */
   .ui-leave {
     animation: ui-fade-out var(--duration-fast) var(--ease-in) both;
     pointer-events: none;
   }
   /* Staggered list entrance: set --i on each child (capped by the caller). */
   .ui-stagger > * {
-    animation: ui-enter var(--duration-slow) var(--ease-out) both;
-    animation-delay: calc(var(--i, 0) * 35ms);
+    animation: ui-enter var(--duration-slow) var(--ease-spring) both;
+    animation-delay: calc(var(--i, 0) * 38ms);
+  }
+
+  /* Smooth vertical collapse/expand container using CSS grid rows. */
+  .ui-collapse {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition: grid-template-rows var(--duration-slow) var(--ease-out), opacity var(--duration-base) var(--ease-standard);
+  }
+  .ui-collapse[data-open="true"] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+  .ui-collapse > * {
+    overflow: hidden;
   }
 
   .ui-skeleton {
-    border-radius: 4px;
+    border-radius: 6px;
     background: linear-gradient(90deg, var(--color-surface-sunken) 0%, var(--color-surface-strong) 50%, var(--color-surface-sunken) 100%);
     background-size: 200% 100%;
-    animation: ui-shimmer 1.4s linear infinite;
+    animation: ui-shimmer 1.35s ease-in-out infinite;
   }
 
   /* Live status dot with a soft expanding ring (running / connected). */
@@ -377,10 +611,10 @@
     inset: 0;
     border-radius: 9999px;
     color: inherit;
-    animation: ui-pulse-ring 2s var(--ease-out) infinite;
+    animation: ui-pulse-ring 2.2s var(--ease-out) infinite;
   }
 
-  /* Tooltip from data-tip, shown after a short hover delay (keyboard focus shows it at once). */
+  /* Tooltip from data-tip, springs cleanly after a short hover delay. */
   .ui-tip {
     position: relative;
   }
@@ -390,30 +624,31 @@
     left: calc(100% + 10px);
     top: 50%;
     z-index: 90;
-    padding: 4px 8px;
-    border-radius: 4px;
+    padding: 5px 9px;
+    border-radius: 6px;
     background: var(--color-ink);
-    color: #fff;
+    color: var(--color-canvas);
+    box-shadow: var(--shadow-md);
     font-size: 12px;
     font-weight: 500;
-    line-height: 1.4;
+    line-height: 1.35;
     white-space: nowrap;
     pointer-events: none;
     opacity: 0;
-    transform: translate(-4px, -50%);
+    transform: translate(-6px, -50%) scale(0.95);
     transition: opacity var(--duration-fast) var(--ease-in), transform var(--duration-fast) var(--ease-in);
   }
   .ui-tip:hover::after,
   .ui-tip:focus-visible::after {
     opacity: 1;
-    transform: translate(0, -50%);
-    transition: opacity var(--duration-base) var(--ease-out) 350ms, transform var(--duration-base) var(--ease-out) 350ms;
+    transform: translate(0, -50%) scale(1);
+    transition: opacity var(--duration-base) var(--ease-out) 280ms, transform var(--duration-base) var(--ease-spring-snappy) 280ms;
   }
   .ui-tip:focus-visible::after {
     transition-delay: 0ms;
   }
 
-  /* ---- buttons ---- */
+  /* ---- buttons (with crisp tactile press & spring release) ---- */
   .ui-btn {
     display: inline-flex;
     height: 2rem; /* 32px */
@@ -429,41 +664,57 @@
     font-weight: 500;
     color: var(--color-body);
     box-shadow: var(--shadow-xs);
+    transition: color var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard),
+      border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard),
+      transform var(--duration-base) var(--ease-spring-snappy), opacity var(--duration-fast) var(--ease-standard);
   }
   .ui-btn:hover:not(:disabled) {
     border-color: var(--color-hairline-strong);
     background: var(--color-surface);
     color: var(--color-ink);
+    box-shadow: var(--shadow-sm);
   }
   .ui-btn:active:not(:disabled) {
     background: var(--color-surface-strong);
+    transform: scale(0.965);
+    box-shadow: none;
+    transition-duration: 70ms;
   }
   .ui-btn:disabled {
-    opacity: 0.55;
+    opacity: 0.5;
   }
   .ui-btn-primary {
     border-color: transparent;
-    background: var(--color-primary);
+    background: var(--btn-primary-bg);
     color: var(--color-on-primary);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12), 0 1px 2px rgb(15 17 21 / 0.12);
+    box-shadow: var(--shadow-primary);
   }
   .ui-btn-primary:hover:not(:disabled) {
     border-color: transparent;
-    background: var(--color-primary-hover);
+    background: var(--btn-primary-bg-hover);
     color: var(--color-on-primary);
+    box-shadow: var(--shadow-primary-hover);
+    transform: translateY(-0.5px);
   }
   .ui-btn-primary:active:not(:disabled) {
-    background: var(--color-primary-ink);
+    background: var(--color-primary-hover);
+    transform: translateY(0) scale(0.965);
+    box-shadow: var(--shadow-xs);
   }
   .ui-btn-danger {
     border-color: transparent;
-    background: var(--color-tone-error);
+    background: var(--btn-danger-bg);
     color: #fff;
+    box-shadow: var(--shadow-danger);
   }
   .ui-btn-danger:hover:not(:disabled) {
     border-color: transparent;
-    background: #b82533;
+    background: var(--btn-danger-bg-hover);
     color: #fff;
+    transform: translateY(-0.5px);
+  }
+  .ui-btn-danger:active:not(:disabled) {
+    transform: translateY(0) scale(0.965);
   }
   .ui-btn-ghost {
     border-color: transparent;
@@ -473,10 +724,11 @@
   .ui-btn-ghost:hover:not(:disabled) {
     border-color: transparent;
     background: var(--color-surface-strong);
+    box-shadow: none;
   }
   .ui-btn-lg {
     height: 2.25rem;
-    padding: 0 0.875rem;
+    padding: 0 0.9375rem;
   }
   .ui-icon-btn {
     display: inline-flex;
@@ -486,10 +738,16 @@
     justify-content: center;
     border-radius: var(--radius-md);
     color: var(--color-muted);
+    transition: color var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard),
+      transform var(--duration-base) var(--ease-spring-snappy);
   }
   .ui-icon-btn:hover:not(:disabled) {
     background: var(--color-surface-strong);
     color: var(--color-ink);
+  }
+  .ui-icon-btn:active:not(:disabled) {
+    transform: scale(0.91);
+    transition-duration: 70ms;
   }
   .ui-icon-btn[aria-expanded="true"] {
     background: var(--color-surface-strong);
@@ -510,6 +768,7 @@
     font-family: var(--font-mono);
     font-size: 11px;
     color: var(--color-muted);
+    box-shadow: var(--shadow-xs);
   }
 
   /* ---- form controls: 36px so input / select / button align on the same row ---- */
@@ -526,7 +785,7 @@
     line-height: 1.25rem;
     color: var(--color-ink);
     box-shadow: var(--shadow-xs);
-    transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard);
+    transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard);
   }
 
   .ui-input:hover,
@@ -545,7 +804,7 @@
   .ui-textarea:focus {
     outline: none;
     border-color: var(--color-primary);
-    box-shadow: 0 0 0 3px rgb(31 95 214 / 0.14);
+    box-shadow: var(--focus-ring);
   }
 
   .ui-input:disabled,
@@ -558,7 +817,7 @@
   .ui-select {
     appearance: none;
     padding-right: 2rem;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2369707a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-image: var(--select-arrow);
     background-repeat: no-repeat;
     background-position: right 0.625rem center;
     background-size: 0.875rem;
@@ -582,13 +841,14 @@
     border: 1px solid var(--color-hairline);
     background-color: var(--color-canvas);
     color: var(--color-ink);
+    box-shadow: var(--shadow-xs);
     transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard);
   }
   .ui-input-sm:focus,
   .ui-select-sm:focus {
     outline: none;
     border-color: var(--color-primary);
-    box-shadow: 0 0 0 3px rgb(31 95 214 / 0.14);
+    box-shadow: var(--focus-ring);
   }
   .ui-input-sm::placeholder {
     color: var(--color-muted-soft);
@@ -601,7 +861,8 @@
     background-color: var(--color-canvas);
     color: var(--color-ink);
     padding-right: 1.75rem;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2369707a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    box-shadow: var(--shadow-xs);
+    background-image: var(--select-arrow);
     background-repeat: no-repeat;
     background-position: right 0.5rem center;
     background-size: 0.875rem;
@@ -616,27 +877,35 @@
     font-size: 0.875rem;
     line-height: 1.5;
     color: var(--color-ink);
+    box-shadow: var(--shadow-xs);
     transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard);
   }
 
-  /* Flat content card: white surface, hairline border, a hint of depth. */
+  /* Elevated content card: layered soft shadow + crisp hairline + top inner highlight. */
   .ui-card {
     border-radius: var(--radius-xl);
     border: 1px solid var(--color-hairline);
     background-color: var(--color-canvas);
-    box-shadow: var(--shadow-xs);
+    box-shadow: var(--shadow-card);
   }
 
-  /* Clickable card: the border darkens and it lifts by a shadow (no translate). */
+  /* Clickable card: smooth spring lift on hover + subtle tactile press. */
   .ui-card-link {
-    transition: border-color var(--duration-base) var(--ease-standard), box-shadow var(--duration-base) var(--ease-standard);
+    transition: border-color var(--duration-base) var(--ease-standard), box-shadow var(--duration-base) var(--ease-out),
+      transform var(--duration-slow) var(--ease-spring);
   }
   .ui-card-link:hover {
     border-color: var(--color-hairline-strong);
-    box-shadow: var(--shadow-md);
+    box-shadow: var(--shadow-card-hover);
+    transform: translateY(-2px);
+  }
+  .ui-card-link:active {
+    transform: translateY(0) scale(0.988);
+    box-shadow: var(--shadow-sm);
+    transition-duration: 80ms;
   }
 
-  /* Data table: quiet header band, hairline rows, hover tint. */
+  /* Data table: quiet header band, hairline rows, smooth hover tint. */
   .ui-table {
     width: 100%;
     text-align: left;
@@ -666,7 +935,7 @@
     transition: background-color var(--duration-fast) var(--ease-standard);
   }
   .ui-table tbody tr:hover {
-    background-color: rgb(247 248 250 / 0.7);
+    background-color: var(--surface-tint-hover);
   }
 
   /* Numeric display used by stat tiles. */
@@ -674,7 +943,7 @@
     font-size: 28px;
     line-height: 1.1;
     font-weight: 600;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.025em;
     font-variant-numeric: tabular-nums;
     color: var(--color-ink);
   }
@@ -692,7 +961,7 @@
   .ui-eyebrow {
     font-size: 11px;
     font-weight: 600;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.05em;
     text-transform: uppercase;
     color: var(--color-muted-soft);
   }
@@ -700,7 +969,19 @@
   /* Log / code output panes. */
   .ui-code {
     background-color: var(--color-surface);
-    color: var(--color-slate-200);
+    color: var(--color-body);
+  }
+
+  /* Interactive list rows with subtle slide & tint feedback */
+  .ui-row-hover {
+    transition: background-color var(--duration-fast) var(--ease-standard), transform var(--duration-base) var(--ease-spring-snappy);
+  }
+  .ui-row-hover:hover {
+    background-color: var(--surface-tint-hover);
+  }
+  .ui-row-hover:active {
+    transform: scale(0.992);
+    transition-duration: 70ms;
   }
 }
 
@@ -712,13 +993,13 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgb(15 17 21 / 0.12);
+  background: var(--scrollbar-thumb);
   border-radius: 9999px;
   border: 3px solid transparent;
   background-clip: padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgb(15 17 21 / 0.26);
+  background: var(--scrollbar-thumb-hover);
   border: 3px solid transparent;
   background-clip: padding-box;
 }
@@ -726,48 +1007,58 @@
   background: transparent;
 }
 
+/* xterm.js: avoid permanent empty scrollbar track while keeping column alignment stable */
+.xterm .xterm-viewport {
+  overflow-y: auto !important;
+  scrollbar-gutter: stable;
+}
+
 .ui-toast {
-  animation: ui-toast-in var(--duration-slow) var(--ease-out) both;
+  animation: ui-toast-in var(--duration-slow) var(--ease-spring) both;
 }
 .ui-toast[data-state="closed"] {
   animation: ui-toast-out 160ms var(--ease-in) both;
 }
-
-@keyframes ui-badge-pop {
-  from { transform: scale(0.6); opacity: 0; }
+.ui-toast-bar {
+  transform-origin: left center;
+  animation: ui-toast-progress var(--toast-ms, 4500ms) linear forwards;
 }
+.ui-toast-stack:hover .ui-toast-bar {
+  animation-play-state: paused;
+}
+
 .ui-badge-pop {
-  animation: ui-badge-pop var(--duration-base) var(--ease-out) both;
+  animation: ui-badge-pop var(--duration-base) var(--ease-spring-snappy) both;
 }
 
 /*
  * Note typography — shared by the block editor (.ProseMirror) and the Markdown preview so a page
- * looks the same in every mode. Themes set the variables on .note-sheet[data-theme].
+ * looks the same in every mode. Default theme follows the active app light/dark theme.
  */
 .note-sheet {
   --np-font: var(--font-sans);
-  --np-fg: #0f1115;
-  --np-muted: #69707a;
-  --np-bg: #ffffff;
-  --np-soft: #f7f8fa;
-  --np-line: #e3e6ea;
-  --np-link: #1f5fd6;
-  --np-icode: #b4262f;
-  --np-icode-bg: #f0f2f5;
+  --np-fg: var(--color-ink);
+  --np-muted: var(--color-muted);
+  --np-bg: var(--color-canvas);
+  --np-soft: var(--color-surface);
+  --np-line: var(--color-hairline);
+  --np-link: var(--color-primary);
+  --np-icode: var(--color-tone-error);
+  --np-icode-bg: var(--color-surface-sunken);
   background: var(--np-bg);
   color: var(--np-fg);
   border-color: var(--np-line);
 }
-.note-sheet[data-theme="github"] { --np-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, "PingFang SC", sans-serif; --np-fg: #1f2328; --np-muted: #59636e; --np-soft: #f6f8fa; --np-line: #d1d9e0; --np-link: #0969da; --np-icode: #1f2328; --np-icode-bg: rgb(129 139 152 / 0.15); }
-.note-sheet[data-theme="notion"] { --np-font: ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; --np-fg: #37352f; --np-muted: #787774; --np-soft: #f7f6f3; --np-line: #e9e9e7; --np-link: #37352f; --np-icode: #eb5757; --np-icode-bg: rgb(135 131 120 / 0.15); }
-.note-sheet[data-theme="serif"] { --np-font: "Noto Serif SC", "Source Han Serif SC", "Songti SC", STSong, Georgia, serif; --np-fg: #222222; --np-muted: #6b6b6b; --np-soft: #f5f5f2; --np-line: #e2e2dc; --np-link: #8a3b12; --np-icode: #8a3b12; --np-icode-bg: #f3efe7; }
-.note-sheet[data-theme="paper"] { --np-fg: #3a3226; --np-muted: #857a68; --np-bg: #fbf7ef; --np-soft: #f3ecdd; --np-line: #e5dcc8; --np-link: #9a5b13; --np-icode: #9a4313; --np-icode-bg: #efe6d3; }
-.note-sheet[data-theme="dark"] { --np-fg: #dcdde0; --np-muted: #8b8f97; --np-bg: #1e1f22; --np-soft: #2b2d31; --np-line: #3a3d43; --np-link: #6ea8fe; --np-icode: #ff9b8f; --np-icode-bg: #2f3136; color-scheme: dark; }
+.note-sheet[data-theme="github"] { --np-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, "PingFang SC", sans-serif; --np-fg: #1f2328; --np-muted: #59636e; --np-bg: #ffffff; --np-soft: #f6f8fa; --np-line: #d1d9e0; --np-link: #0969da; --np-icode: #1f2328; --np-icode-bg: rgb(129 139 152 / 0.15); color-scheme: light; }
+.note-sheet[data-theme="notion"] { --np-font: ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; --np-fg: #37352f; --np-muted: #787774; --np-bg: #ffffff; --np-soft: #f7f6f3; --np-line: #e9e9e7; --np-link: #37352f; --np-icode: #eb5757; --np-icode-bg: rgb(135 131 120 / 0.15); color-scheme: light; }
+.note-sheet[data-theme="serif"] { --np-font: "Noto Serif SC", "Source Han Serif SC", "Songti SC", STSong, Georgia, serif; --np-fg: #222222; --np-muted: #6b6b6b; --np-bg: #ffffff; --np-soft: #f5f5f2; --np-line: #e2e2dc; --np-link: #8a3b12; --np-icode: #8a3b12; --np-icode-bg: #f3efe7; color-scheme: light; }
+.note-sheet[data-theme="paper"] { --np-fg: #3a3226; --np-muted: #857a68; --np-bg: #fbf7ef; --np-soft: #f3ecdd; --np-line: #e5dcc8; --np-link: #9a5b13; --np-icode: #9a4313; --np-icode-bg: #efe6d3; color-scheme: light; }
+.note-sheet[data-theme="dark"] { --np-fg: #e2e8f0; --np-muted: #8b96ab; --np-bg: #151923; --np-soft: #1d2332; --np-line: #283044; --np-link: #7ea6ff; --np-icode: #ff9b8f; --np-icode-bg: #232a3a; color-scheme: dark; }
 .note-sheet[data-theme="notion"] .note-prose a { text-decoration-color: rgb(55 53 47 / 0.4); }
 .note-sheet .note-title { color: var(--np-fg); font-family: var(--np-font); }
 .note-sheet .note-title::placeholder { color: var(--np-muted); opacity: 0.6; }
 .note-sheet .note-source { background: var(--np-bg); color: var(--np-fg); border-color: var(--np-line); }
-.note-sheet .note-preview-card { background: var(--np-bg); border: 1px solid var(--np-line); border-radius: 8px; }
+.note-sheet .note-preview-card { background: var(--np-bg); border: 1px solid var(--np-line); border-radius: 10px; box-shadow: var(--shadow-card); }
 
 .note-prose {
   color: var(--np-fg, var(--color-ink));
@@ -804,9 +1095,8 @@
   background: var(--np-icode-bg, var(--color-surface-sunken));
   border-radius: 4px;
   padding: 0.12em 0.35em;
-  color: var(--np-icode, #b4262f);
+  color: var(--np-icode, var(--color-tone-error));
 }
-/* Code blocks: the highlight.js theme paints code.hljs (background and colours). */
 .note-prose pre {
   font-family: var(--font-mono);
   font-size: 13px;
@@ -822,14 +1112,14 @@
   display: block;
   overflow-x: auto;
   padding: 14px 16px;
-  border-radius: 8px;
+  border-radius: 10px;
   border: 1px solid var(--np-line, var(--color-hairline));
   font-size: inherit;
   white-space: pre;
 }
 .note-prose pre code:not(.hljs) { background: var(--np-soft, var(--color-surface)); color: var(--np-fg, var(--color-ink)); }
 .note-code { margin-top: 0.6em; }
-.note-prose img { max-width: 100%; border-radius: 6px; }
+.note-prose img { max-width: 100%; border-radius: 8px; }
 .note-prose table { border-collapse: collapse; width: 100%; table-layout: fixed; overflow: hidden; }
 .note-prose th, .note-prose td { border: 1px solid var(--np-line, var(--color-hairline)); padding: 6px 10px; vertical-align: top; text-align: left; position: relative; }
 .note-prose th { background: var(--np-soft, var(--color-surface)); font-weight: 600; }
@@ -862,7 +1152,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  background: rgb(31 95 214 / 0.08);
+  background: rgb(59 108 246 / 0.1);
   pointer-events: none;
 }
 .note-editor .ProseMirror .column-resize-handle {
@@ -881,16 +1171,18 @@
 
 /* ---- notes: formatting toolbar, colours, dates and calendar blocks ---- */
 .note-toolbar {
-  /* just below the sticky page bar (48px tall, stuck at the scroll area top; -32px for its pt-8) */
   position: sticky; top: 16px; z-index: 15;
   display: flex; align-items: center; gap: 1px; flex-wrap: wrap;
   margin: 0 0 18px; padding: 3px 4px;
-  background: var(--color-canvas); color: var(--color-body);
-  border: 1px solid var(--color-hairline); border-radius: 8px;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+  background: var(--surface-glass-strong); color: var(--color-body);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--color-hairline); border-radius: 10px;
+  box-shadow: var(--shadow-sm);
   font-family: var(--font-sans);
 }
 .note-sheet { --nc-gray: #787774; --nc-brown: #9f6b53; --nc-orange: #d9730d; --nc-yellow: #b8860b; --nc-green: #448361; --nc-blue: #337ea9; --nc-purple: #9065b0; --nc-pink: #c14c8a; --nc-red: #d44c47; }
+:root[data-theme="dark"] .note-sheet:not([data-theme="github"]):not([data-theme="notion"]):not([data-theme="serif"]):not([data-theme="paper"]),
 .note-sheet[data-theme="dark"] { --nc-gray: #9b9b9b; --nc-brown: #ba856f; --nc-orange: #e6843a; --nc-yellow: #dfab01; --nc-green: #52a37a; --nc-blue: #5a9fd4; --nc-purple: #a782c3; --nc-pink: #d15796; --nc-red: #e5605b; }
 .note-prose span[data-color="gray"], .note-swatch[data-color="gray"] { color: var(--nc-gray, #787774); }
 .note-prose span[data-color="brown"], .note-swatch[data-color="brown"] { color: var(--nc-brown, #9f6b53); }
@@ -912,7 +1204,6 @@
 .note-prose mark[data-color="purple"], .note-swatch-bg[data-color="purple"] { background: rgb(144 101 176 / 0.18); }
 .note-prose mark[data-color="pink"], .note-swatch-bg[data-color="pink"] { background: rgb(193 76 138 / 0.18); }
 .note-prose mark[data-color="red"], .note-swatch-bg[data-color="red"] { background: rgb(212 76 71 / 0.18); }
-/* a background mark keeps the surrounding text colour */
 .note-prose mark[data-color] { color: inherit; }
 .note-prose u { text-underline-offset: 3px; }
 
@@ -931,7 +1222,6 @@
 .note-date[data-tone="today"] { color: var(--np-link, var(--color-primary)); border-color: color-mix(in srgb, var(--np-link, var(--color-primary)) 45%, transparent); font-weight: 500; }
 .note-date[data-tone="soon"] { color: var(--nc-orange, #d9730d); }
 .note-date[data-tone="past"] { color: var(--np-muted, var(--color-muted)); }
-/* an overdue date inside an unfinished to-do turns red */
 .note-prose li[data-checked="false"] .note-date[data-tone="past"] { color: var(--nc-red, #d44c47); border-color: color-mix(in srgb, var(--nc-red, #d44c47) 40%, transparent); }
 .note-event { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .note-event[data-gone="true"] { text-decoration: line-through; color: var(--np-muted, var(--color-muted)); }
@@ -944,7 +1234,6 @@
   font-family: var(--np-font, var(--font-sans));
 }
 .note-cal-block.is-selected, .note-cal-block.ProseMirror-selectednode { outline: 2px solid var(--color-primary); outline-offset: 1px; }
-/* Markdown preview (source mode) has no live data */
 .note-prose div[data-calendar]:empty::before {
   content: "📅 日历视图（在块编辑模式中实时显示）"; display: block; padding: 10px 14px;
   border: 1px dashed var(--np-line, var(--color-hairline)); border-radius: 10px; color: var(--np-muted, var(--color-muted)); font-size: 13px;
@@ -952,13 +1241,30 @@
 
 /* RSS reader: article bodies come from arbitrary sites, so keep media inside the column. */
 .rss-prose { font-size: 1em; }
-.rss-prose img, .rss-prose video { max-width: 100%; height: auto; border-radius: 6px; }
+.rss-prose img, .rss-prose video { max-width: 100%; height: auto; border-radius: 8px; }
 .rss-prose figure { margin: 1.2em 0; }
 .rss-prose figcaption { margin-top: 0.4em; font-size: 0.85em; color: var(--np-muted); text-align: center; }
 .rss-prose pre { overflow-x: auto; }
 .rss-prose table { display: block; max-width: 100%; overflow-x: auto; }
-.rss-prose .rss-embed { width: 100%; aspect-ratio: 16 / 9; height: auto; border: 0; border-radius: 6px; }
+.rss-prose .rss-embed { width: 100%; aspect-ratio: 16 / 9; height: auto; border: 0; border-radius: 8px; }
 .rss-prose iframe:not(.rss-embed) { display: none; }
 .rss-ai-answer { font-size: 13px; line-height: 1.7; }
 .rss-ai-answer > * + * { margin-top: 0.5em; }
 .rss-ai-answer h1, .rss-ai-answer h2, .rss-ai-answer h3 { font-size: 1.05em; }
+
+/*
+ * Vivid scope (项目 module): retains subtle extra vibrancy in light mode while staying harmonious
+ * with the unified global tone tokens in both light and dark themes.
+ */
+.ui-vivid {
+  --color-tone-ok-soft: #dcfbe9;
+  --color-tone-warn-soft: #fff2d1;
+  --color-tone-error-soft: #ffe5e9;
+  --color-tone-info-soft: #e0ecff;
+}
+:root[data-theme="dark"] .ui-vivid {
+  --color-tone-ok-soft: rgb(16 185 129 / 0.16);
+  --color-tone-warn-soft: rgb(245 158 11 / 0.17);
+  --color-tone-error-soft: rgb(244 63 94 / 0.18);
+  --color-tone-info-soft: rgb(94 137 255 / 0.18);
+}

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Hammer, Loader2, MonitorPlay, Play } from 'lucide-react'
 import { formatBytes } from '../../api'
 import { Switch } from '../../ui/forms'
-import { Card } from '../../ui/kit'
+import { Card, type Tone } from '../../ui/kit'
 import type { LocalActions } from '../local/LocalModule'
 import type { RunScript } from '../local/components/ProjectRunModal'
 import { ServiceRowActions } from '../local/pages/ServiceRowActions'
@@ -26,8 +26,12 @@ export function LocalRunCard({ local }: { local: ProjectLocal }) {
     await actions.setAutostart(s, !s.spec.autostart)
     setToggling('')
   }
+  const running = services.filter((s) => s.status.state === 'running').length
+  const bad = services.some((s) => s.status.state === 'failed' || s.status.state === 'not-found')
+  const accent: Tone = bad ? 'error' : services.length > 0 && running === services.length ? 'ok' : running > 0 ? 'info' : 'neutral'
   return (
     <Card
+      accent={accent}
       title="本机运行"
       description="在这台机器上托管运行，加入「本机服务」"
       actions={

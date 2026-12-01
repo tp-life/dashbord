@@ -23,9 +23,13 @@ import {
   ArrowDown,
   ArrowUpToLine,
   RotateCcw,
+  Sun,
+  Moon,
+  Monitor,
 } from 'lucide-react'
 import { api } from '../api'
 import { useShell, type ModuleId } from './context'
+import type { ThemePreference } from './theme'
 import { useLive, type Tone } from './live'
 import { ENTER_X, ENTER_Y, usePresence, useEnterOnChange, useSlidingIndicator } from './motion'
 import { CONNECTOR_MODULES, FALLBACK_CONNECTOR } from '../modules/registry'
@@ -164,16 +168,16 @@ function RailButton({
       aria-label={tip}
       aria-current={active ? 'page' : undefined}
       {...rest}
-      className={`ui-tip relative z-10 flex h-10 w-10 items-center justify-center rounded-md ${
-        active ? 'text-ink' : 'text-muted hover:bg-surface-strong hover:text-ink'
+      className={`ui-tip relative z-10 flex h-10 w-10 items-center justify-center rounded-lg transition-[color,background-color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] active:scale-[0.92] ${
+        active ? 'text-primary' : 'text-muted hover:bg-surface-strong/80 hover:text-ink'
       } ${dragging ? 'opacity-40' : ''}`}
     >
       {drop && <span aria-hidden className={`pointer-events-none absolute inset-x-1 h-0.5 rounded-full bg-primary ${drop === 'before' ? '-top-[3px]' : '-bottom-[3px]'}`} />}
-      <Icon className="h-[18px] w-[18px]" strokeWidth={active ? 2.1 : 1.8} />
+      <Icon className="h-[18px] w-[18px]" strokeWidth={active ? 2.15 : 1.8} />
       {alerts > 0 ? (
         <span
-          className={`absolute -right-0.5 -top-0.5 min-w-4 rounded-full px-1 text-center font-mono text-[10px] font-semibold leading-4 text-white ring-2 ring-surface-sunken ${
-            errorish ? 'bg-tone-error' : 'bg-tone-warn'
+          className={`ui-badge-pop absolute -right-0.5 -top-0.5 min-w-4 rounded-full px-1 text-center font-mono text-[10px] font-semibold leading-4 text-white ring-2 ring-surface-sunken ${
+            errorish ? 'bg-tone-error-bright' : 'bg-tone-warn-bright'
           }`}
         >
           {alerts > 9 ? '9+' : alerts}
@@ -256,14 +260,15 @@ function Rail() {
   const utility = 'ui-tip ui-icon-btn h-10 w-10'
 
   return (
-    <nav aria-label="模块" className="flex h-full w-14 shrink-0 flex-col items-center border-r border-hairline bg-surface-sunken py-2.5">
-      <Logo size={36} className="mb-2 shrink-0" />
+    <nav aria-label="模块" className="ui-rail flex h-full w-14 shrink-0 flex-col items-center border-r border-hairline py-2.5">
+      <Logo size={36} className="mb-2 shrink-0 transition-transform duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:scale-[1.04]" />
       <div ref={listRef} className="relative flex flex-col items-center gap-1 pt-1">
         {/* Sliding selection tile behind the active module icon. */}
         <div
           ref={indRef}
           aria-hidden
-          className="pointer-events-none absolute left-0 top-0 w-10 rounded-md border border-hairline bg-canvas opacity-0 shadow-sm transition-[transform,height,opacity] duration-[var(--duration-slow)] ease-[var(--ease-out)] before:absolute before:-left-[9px] before:top-1/2 before:h-4 before:w-[3px] before:-translate-y-1/2 before:rounded-r-full before:bg-primary"
+          style={{ boxShadow: 'var(--shadow-indicator)' }}
+          className="pointer-events-none absolute left-0 top-0 w-10 rounded-lg border border-hairline bg-canvas opacity-0 transition-[transform,height,opacity] duration-[var(--duration-slow)] ease-[var(--ease-spring)] before:absolute before:-left-[9px] before:top-1/2 before:h-4 before:w-[3px] before:-translate-y-1/2 before:rounded-r-full before:bg-primary"
         />
         <RailButton meta={HOME_MODULE} active={module === 'home'} onClick={() => setModule('home')} />
         {sep}
@@ -275,7 +280,7 @@ function Rail() {
           onClick={() => openConnectors()}
           data-tip="接入外部工具"
           aria-label="接入外部工具"
-          className="ui-tip mt-1 flex h-10 w-10 items-center justify-center rounded-md border border-dashed border-hairline-strong text-muted hover:border-muted hover:bg-canvas hover:text-ink"
+          className="ui-tip mt-1 flex h-10 w-10 items-center justify-center rounded-lg border border-dashed border-hairline-strong text-muted transition-[color,background-color,border-color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:border-primary/60 hover:bg-canvas hover:text-primary active:scale-[0.92]"
         >
           <Plus className="h-4 w-4" />
         </button>
@@ -353,7 +358,7 @@ function RailMenu({
       role="menu"
       aria-label="调整侧边栏顺序"
       style={{ left: x, top: Math.min(y, window.innerHeight - 180) }}
-      className="ui-pop fixed z-[70] w-[168px] rounded-lg border border-hairline bg-canvas p-1 shadow-lg"
+      className="ui-pop ui-glass-menu fixed z-[70] w-[172px] rounded-xl border p-1.5 shadow-lg"
     >
       <div className="px-2.5 pb-1 pt-1.5 text-[11px] text-muted-soft">拖动图标也可以排序</div>
       {items.map((it) => (
@@ -417,13 +422,13 @@ function ModulePanel({ setSlot }: { setSlot: (k: keyof Slots) => (el: HTMLElemen
       aria-label={`${meta.label} 导航`}
       aria-hidden={sidebarCollapsed || undefined}
       inert={sidebarCollapsed || undefined}
-      className={`h-full shrink-0 overflow-hidden border-r border-hairline bg-canvas transition-[width,border-color] duration-[var(--duration-slower)] ease-[var(--ease-out)] ${
+      className={`h-full shrink-0 overflow-hidden border-r border-hairline bg-surface transition-[width,border-color] duration-[var(--duration-slower)] ease-[var(--ease-out)] ${
         sidebarCollapsed ? 'w-0 border-transparent' : 'w-[232px]'
       }`}
     >
       <div
         ref={bodyRef}
-        className={`flex h-full w-[232px] flex-col transition-opacity duration-[var(--duration-base)] ${sidebarCollapsed ? 'opacity-0' : 'opacity-100'}`}
+        className={`flex h-full w-[232px] flex-col transition-[opacity,transform] duration-[var(--duration-base)] ease-[var(--ease-out)] ${sidebarCollapsed ? 'pointer-events-none -translate-x-2 opacity-0' : 'translate-x-0 opacity-100'}`}
       >
         <PanelHeader meta={meta} />
         <div ref={setSlot('actions')} className="px-3 pb-3 empty:hidden" />
@@ -459,7 +464,8 @@ export function SidebarNav<T extends string>({ items, active, onSelect }: { item
       <div
         ref={indRef}
         aria-hidden
-        className="pointer-events-none absolute left-0 right-0 top-0 rounded-md bg-surface-sunken opacity-0 transition-[transform,height,opacity] duration-[var(--duration-slow)] ease-[var(--ease-out)]"
+        style={{ boxShadow: 'var(--shadow-indicator)' }}
+        className="pointer-events-none absolute left-0 right-0 top-0 rounded-md border border-hairline-soft bg-canvas opacity-0 transition-[transform,height,opacity] duration-[var(--duration-slow)] ease-[var(--ease-spring)]"
       />
       {items.map((item, i) => {
         const Icon = item.icon
@@ -473,8 +479,8 @@ export function SidebarNav<T extends string>({ items, active, onSelect }: { item
               onClick={() => onSelect(item.id)}
               data-active={isActive}
               aria-current={isActive ? 'page' : undefined}
-              className={`relative z-10 flex h-8 w-full items-center justify-between gap-2 rounded-md px-2.5 text-[13px] ${
-                isActive ? 'font-medium text-ink' : 'text-body hover:bg-surface hover:text-ink'
+              className={`relative z-10 flex h-8 w-full items-center justify-between gap-2 rounded-md px-2.5 text-[13px] transition-[color,background-color,transform] duration-[var(--duration-fast)] active:scale-[0.985] ${
+                isActive ? 'font-medium text-ink' : 'text-body hover:bg-surface-strong/65 hover:text-ink'
               }`}
             >
               <span className="flex min-w-0 items-center gap-2.5">
@@ -538,7 +544,7 @@ function PageMenu({ nav, onSelect }: { nav: PageNav; onSelect: (id: string) => v
         <div
           role="menu"
           data-state={state}
-          className="ui-pop absolute left-0 top-full z-50 mt-1.5 w-56 origin-top-left rounded-lg border border-hairline bg-canvas p-1 shadow-lg"
+          className="ui-pop ui-glass-menu absolute left-0 top-full z-50 mt-1.5 w-56 origin-top-left rounded-xl border p-1.5 shadow-lg"
           style={{ transformOrigin: 'top left' }}
         >
           {nav.items.map((it) => {
@@ -553,7 +559,7 @@ function PageMenu({ nav, onSelect }: { nav: PageNav; onSelect: (id: string) => v
                   setOpen(false)
                   onSelect(it.id)
                 }}
-                className={`flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] ${on ? 'bg-surface text-ink' : 'text-body hover:bg-surface hover:text-ink'}`}
+                className={`flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] active:scale-[0.98] ${on ? 'bg-primary-soft/80 font-medium text-ink' : 'text-body hover:bg-surface-strong/70 hover:text-ink'}`}
               >
                 <Icon className={`h-4 w-4 shrink-0 ${on ? 'text-primary' : 'text-muted'}`} />
                 <span className="flex-1 truncate">{it.label}</span>
@@ -567,14 +573,92 @@ function PageMenu({ nav, onSelect }: { nav: PageNav; onSelect: (id: string) => v
   )
 }
 
+const THEME_OPTIONS: { id: ThemePreference; label: string; hint: string; icon: typeof Sun }[] = [
+  { id: 'system', label: '跟随系统', hint: '自动同步浅色与深色', icon: Monitor },
+  { id: 'light', label: '浅色模式', hint: '清透冷白工作台', icon: Sun },
+  { id: 'dark', label: '深色模式', hint: '深石墨灰护眼界面', icon: Moon },
+]
+
+function ThemeMenu() {
+  const { theme, resolvedTheme, setTheme } = useShell()
+  const [open, setOpen] = useState(false)
+  const { mounted, state } = usePresence(open, 130)
+  const ref = useRef<HTMLDivElement | null>(null)
+  const close = useCallback(() => setOpen(false), [])
+  useEscape(open, close)
+  useEffect(() => {
+    if (!open) return
+    const onDoc = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', onDoc)
+    return () => document.removeEventListener('mousedown', onDoc)
+  }, [open])
+
+  const ActiveIcon = theme === 'system' ? Monitor : resolvedTheme === 'dark' ? Moon : Sun
+  const label = theme === 'system' ? `外观：跟随系统（当前${resolvedTheme === 'dark' ? '深色' : '浅色'}）` : theme === 'dark' ? '外观：深色模式' : '外观：浅色模式'
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-label={label}
+        title={label}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        className="ui-icon-btn"
+      >
+        <ActiveIcon key={theme + resolvedTheme} className="ui-badge-pop h-4 w-4" strokeWidth={1.85} />
+      </button>
+      {mounted && (
+        <div
+          role="menu"
+          aria-label="外观主题"
+          data-state={state}
+          className="ui-pop ui-glass-menu absolute right-0 top-full z-50 mt-2 w-48 rounded-xl border p-1.5 shadow-xl"
+        >
+          <div className="ui-eyebrow px-2.5 pb-1 pt-1">外观主题</div>
+          {THEME_OPTIONS.map((opt) => {
+            const Icon = opt.icon
+            const on = theme === opt.id
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={on}
+                onClick={() => {
+                  setTheme(opt.id)
+                  setOpen(false)
+                }}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-[color,background-color,transform] duration-[var(--duration-fast)] active:scale-[0.98] ${
+                  on ? 'bg-primary-soft/85 text-ink' : 'text-body hover:bg-surface-strong/70 hover:text-ink'
+                }`}
+              >
+                <Icon className={`h-4 w-4 shrink-0 ${on ? 'text-primary' : 'text-muted'}`} strokeWidth={1.9} />
+                <span className="min-w-0 flex-1">
+                  <span className={`block text-[13px] leading-snug ${on ? 'font-medium' : ''}`}>{opt.label}</span>
+                  <span className="block text-[11px] text-muted">{opt.hint}</span>
+                </span>
+                {on && <Check className="h-3.5 w-3.5 shrink-0 text-primary" />}
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function LiveIndicator() {
   const { connected } = useLive()
   return (
     <span
-      className={`hidden items-center gap-1.5 rounded-md px-2 text-[12px] lg:inline-flex ${connected ? 'text-muted' : 'text-tone-warn'}`}
+      className={`hidden items-center gap-1.5 rounded-full border border-hairline-soft bg-surface/80 px-2.5 py-0.5 text-[12px] lg:inline-flex ${connected ? 'text-muted' : 'border-tone-warn-line bg-tone-warn-soft text-tone-warn'}`}
       title={connected ? '实时事件流已连接，状态变化会自动推送' : '实时连接已断开，正在重连（期间每 60 秒刷新一次）'}
     >
-      <span className={`ui-live-dot h-1.5 w-1.5 rounded-full ${connected ? 'bg-tone-ok text-tone-ok' : 'bg-tone-warn text-tone-warn'}`} />
+      <span className={`ui-live-dot h-1.5 w-1.5 rounded-full ${connected ? 'bg-tone-ok-bright text-tone-ok-bright' : 'bg-tone-warn-bright text-tone-warn-bright'}`} />
       {connected ? '实时' : '重连中'}
     </span>
   )
@@ -586,12 +670,12 @@ function TopBar({ pageNav, onSelectPage, setTopbarSlot }: { pageNav: PageNav | n
   const meta = all.find((m) => m.id === module) || HOME_MODULE
   const showPage = module !== 'home' && pageNav && pageNav.items.length > 0
   return (
-    <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline bg-canvas pl-4 pr-3 lg:pl-6">
+    <header className="ui-glass relative z-20 flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline pl-4 pr-3 lg:pl-6">
       <nav aria-label="位置" className="flex min-w-0 items-center gap-0.5 text-[13px]">
         <button
           type="button"
           onClick={() => setModule(meta.id)}
-          className={`h-7 truncate rounded-md px-1.5 ${showPage ? 'text-muted hover:bg-surface-strong hover:text-ink' : 'font-medium text-ink'}`}
+          className={`h-7 truncate rounded-md px-2 active:scale-[0.97] ${showPage ? 'text-muted hover:bg-surface-strong/80 hover:text-ink' : 'font-semibold text-ink'}`}
         >
           {meta.label}
         </button>
@@ -602,13 +686,13 @@ function TopBar({ pageNav, onSelectPage, setTopbarSlot }: { pageNav: PageNav | n
           </>
         )}
       </nav>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 items-center gap-1.5">
         <LiveIndicator />
         <button
           type="button"
           onClick={openPalette}
           title={`快捷搜索与跳转 (${modKey}+K)`}
-          className="mr-1 flex h-8 w-64 items-center justify-between gap-2 rounded-md border border-hairline bg-surface px-2.5 text-[13px] text-muted hover:border-hairline-strong hover:bg-canvas hover:text-body max-lg:w-48 max-md:w-8 max-md:justify-center max-md:px-0"
+          className="mr-0.5 flex h-8 w-64 items-center justify-between gap-2 rounded-lg border border-hairline bg-surface/90 px-2.5 text-[13px] text-muted shadow-xs transition-[border-color,background-color,box-shadow,color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:border-hairline-strong hover:bg-canvas hover:text-body hover:shadow-sm active:scale-[0.985] max-lg:w-48 max-md:w-8 max-md:justify-center max-md:px-0"
         >
           <span className="flex items-center gap-2 truncate">
             <Search className="h-3.5 w-3.5 shrink-0" />
@@ -620,6 +704,7 @@ function TopBar({ pageNav, onSelectPage, setTopbarSlot }: { pageNav: PageNav | n
           </span>
         </button>
         <span ref={setTopbarSlot} className="contents" />
+        <ThemeMenu />
         <TaskTray />
         <NotificationBell />
       </div>
@@ -661,12 +746,12 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <ChromeContext.Provider value={chrome}>
-      <div className="flex h-screen w-screen overflow-hidden bg-canvas text-ink">
+      <div className="flex h-screen w-screen overflow-hidden bg-page text-ink">
         <Rail />
         <ModulePanel setSlot={setSlot} />
         <div className="flex min-w-0 flex-1 flex-col">
           <TopBar pageNav={pageNav} onSelectPage={(id) => selectRef.current?.(id)} setTopbarSlot={setSlot('topbar')} />
-          <main ref={scrollRef} className={`min-h-0 flex-1 bg-page ${bleed ? 'overflow-hidden' : 'overflow-y-auto px-6 pb-14 pt-8 lg:px-10'}`}>
+          <main ref={scrollRef} className={`ui-page-canvas min-h-0 flex-1 ${bleed ? 'overflow-hidden' : 'overflow-y-auto px-6 pb-14 pt-8 lg:px-10'}`}>
             <div ref={contentRef} className={bleed ? 'h-full w-full' : 'mx-auto w-full max-w-7xl'}>
               <div ref={setSlot('main')} className={bleed ? 'h-full' : undefined} />
             </div>

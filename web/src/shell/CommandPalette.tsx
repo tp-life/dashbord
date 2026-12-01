@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { CornerDownLeft, Loader2, Search } from 'lucide-react'
 import { useEscape } from '../hooks/useEscape'
 import type { CommandItem, CommandSearch, ModuleId } from './context'
+import { useSlidingIndicator } from './motion'
 
 interface Props {
   open: boolean
@@ -12,7 +13,17 @@ interface Props {
   onRun: (item: CommandItem) => void
 }
 
-const MODULE_TAG: Record<ModuleId, string> = { home: '工作台', projects: '项目', deploy: '部署', local: '本机', proxyd: '代理', tailscale: 'Tailnet' }
+const MODULE_TAG: Record<ModuleId, string> = {
+  home: '工作台',
+  projects: '项目',
+  schedule: '日程',
+  notes: '笔记',
+  rss: '阅读',
+  deploy: '部署',
+  local: '本机',
+  proxyd: '代理',
+  tailscale: 'Tailnet',
+}
 
 export function CommandPalette({ open, module, commands, searches, onClose, onRun }: Props) {
   const [query, setQuery] = useState('')
@@ -20,6 +31,8 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
   const [remote, setRemote] = useState<CommandItem[]>([])
   const [searching, setSearching] = useState(false)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const indRef = useRef<HTMLDivElement | null>(null)
 
   useEscape(open, onClose)
 
@@ -74,6 +87,8 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
     setActiveIdx(0)
   }, [query])
 
+  useSlidingIndicator(listRef, indRef, [activeIdx, filtered.length, open])
+
   const choose = (it: CommandItem) => {
     if (!open) return
     onClose()
@@ -106,10 +121,10 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
         onKeyDown={onKeyDown}
         role="dialog"
         aria-label="快捷搜索与跳转"
-        className="flex max-h-[64vh] w-full max-w-[600px] flex-col overflow-hidden rounded-xl border border-hairline bg-canvas shadow-2xl"
+        className="ui-glass-menu flex max-h-[64vh] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border shadow-2xl"
       >
         <div className="flex h-12 items-center gap-3 border-b border-hairline px-4">
-          {searching ? <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted" /> : <Search className="h-4 w-4 shrink-0 text-muted" />}
+          {searching ? <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" /> : <Search className="h-4 w-4 shrink-0 text-muted" />}
           <input
             ref={inputRef}
             value={query}
@@ -123,7 +138,12 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
           <kbd className="ui-kbd">Esc</kbd>
         </div>
 
-        <div id="cmd-list" role="listbox" className="min-h-0 flex-1 overflow-y-auto p-1.5">
+        <div id="cmd-list" ref={listRef} role="listbox" className="relative min-h-0 flex-1 overflow-y-auto p-1.5">
+          <div
+            ref={indRef}
+            aria-hidden
+            className="pointer-events-none absolute left-1.5 right-1.5 top-0 rounded-lg bg-primary-soft/80 opacity-0 transition-[transform,height,opacity] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)]"
+          />
           {filtered.length === 0 ? (
             <div className="py-12 text-center text-[13px] text-muted">{searching ? '正在搜索本机已安装的服务…' : '没有匹配的结果'}</div>
           ) : (
@@ -133,27 +153,28 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
               const heading = it.category !== lastCat
               lastCat = it.category
               return (
-                <div key={it.id}>
+                <div key={it.id} className="relative z-10">
                   {heading && <div className="ui-eyebrow px-2.5 pb-1 pt-2.5">{it.category}</div>}
                   <button
                     type="button"
                     role="option"
                     aria-selected={active}
+                    data-active={active}
                     ref={active ? (el) => el?.scrollIntoView({ block: 'nearest' }) : undefined}
                     onMouseMove={() => idx !== activeIdx && setActiveIdx(idx)}
                     onClick={() => choose(it)}
-                    className={`flex h-10 w-full items-center justify-between gap-3 rounded-md px-2.5 text-left text-[13px] transition-none ${
-                      active ? 'bg-surface-strong text-ink' : 'text-body'
+                    className={`flex h-10 w-full items-center justify-between gap-3 rounded-lg px-2.5 text-left text-[13px] transition-colors duration-[var(--duration-fast)] ${
+                      active ? 'text-ink' : 'text-body'
                     }`}
                   >
                     <span className="flex min-w-0 items-center gap-2.5">
-                      <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-primary' : 'text-muted'}`} />
+                      <Icon className={`h-4 w-4 shrink-0 transition-colors duration-[var(--duration-fast)] ${active ? 'text-primary' : 'text-muted'}`} />
                       <span className="truncate font-medium">{it.title}</span>
                       {it.sub && <span className="truncate font-mono text-[11px] text-muted-soft">{it.sub}</span>}
                     </span>
                     <span className="flex shrink-0 items-center gap-1.5">
                       {it.module !== module && <span className="rounded-sm bg-surface-sunken px-1.5 py-px text-[11px] text-muted">{MODULE_TAG[it.module] || it.module}</span>}
-                      {active && <CornerDownLeft className="h-3.5 w-3.5 text-muted" />}
+                      {active && <CornerDownLeft className="h-3.5 w-3.5 text-primary" />}
                     </span>
                   </button>
                 </div>
@@ -161,7 +182,7 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
             })
           )}
         </div>
-        <div className="flex h-9 shrink-0 items-center gap-4 border-t border-hairline bg-surface px-4 text-[11px] text-muted">
+        <div className="flex h-9 shrink-0 items-center gap-4 border-t border-hairline bg-surface/80 px-4 text-[11px] text-muted">
           <span className="flex items-center gap-1">
             <kbd className="ui-kbd">↑</kbd>
             <kbd className="ui-kbd">↓</kbd> 选择

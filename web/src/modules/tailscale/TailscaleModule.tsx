@@ -244,9 +244,11 @@ function Toggle({ checked, busy, onChange }: { checked: boolean; busy?: boolean;
       type="button"
       disabled={busy}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition disabled:opacity-50 ${checked ? 'bg-primary' : 'bg-[#d1d5db]'}`}
+      className={`group relative inline-flex h-[22px] w-10 shrink-0 items-center rounded-full transition-[background-color,transform] duration-[var(--duration-base)] active:scale-[0.95] disabled:opacity-50 ${checked ? 'bg-primary' : 'bg-hairline-strong'}`}
     >
-      <span className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition ${checked ? 'translate-x-4' : 'translate-x-0.5'}`} />
+      <span
+        className={`inline-block h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-[transform,width] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] group-active:w-[20px] ${checked ? 'translate-x-[20px] group-active:translate-x-[18px]' : 'translate-x-0.5'}`}
+      />
     </button>
   )
 }
@@ -265,7 +267,7 @@ function PrefRow({ title, sub, checked, busy, onChange }: { title: string; sub?:
 
 function OverviewTab({ st, busy, run, services, onRefresh }: { st: Status; busy: string; run: RunFn; services: any[]; onRefresh: () => void }) {
   const p = st.prefs
-  const state = STATE_LABEL[st.backend_state] || { label: st.backend_state, cls: 'bg-slate-800 text-slate-300' }
+  const state = STATE_LABEL[st.backend_state] || { label: st.backend_state, cls: 'bg-surface-strong text-body' }
   const exitPeer = st.peers.find((x) => x.exit_node)
   const [routes, setRoutes] = useState((p?.advertise_routes || []).join(', '))
   useEffect(() => setRoutes((p?.advertise_routes || []).join(', ')), [p?.advertise_routes?.join(',')])
@@ -635,7 +637,7 @@ function PendingLogin({ st }: { st: Status }) {
           <div className="font-medium">{command ? '等待 Headscale 管理员批准登录' : '等待在浏览器中完成登录授权'}</div>
           <div className="mt-0.5 break-all font-mono text-[12px] opacity-80">{st.auth_url}</div>
         </div>
-        <a href={st.auth_url} target="_blank" rel="noopener noreferrer" className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-tone-warn px-3 py-1.5 font-medium text-black hover:bg-tone-warn">
+        <a href={st.auth_url} target="_blank" rel="noopener noreferrer" className="ui-btn ui-btn-primary shrink-0">
           <Link2 className="h-3.5 w-3.5" /> 打开登录链接
         </a>
       </div>
