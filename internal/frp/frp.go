@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // FallbackVersion is installed when "latest" cannot be resolved. TOML configs need frp >= 0.52.
@@ -29,6 +30,11 @@ const (
 	TypeTCP  = "tcp"
 	TypeUDP  = "udp"
 	TypeHTTP = "http"
+	// P2P: the provider exposes nothing publicly; visitors (another frpc) open it with SecretKey.
+	TypeSTCP = "stcp" // relayed through frps
+	TypeXTCP = "xtcp" // direct (NAT hole punching), may fail behind strict NATs
+	// TypeVisitor is the accessing side of an stcp / xtcp tunnel (rendered as [[visitors]]).
+	TypeVisitor = "visitor"
 )
 
 var (
@@ -38,6 +44,21 @@ var (
 	versionRe  = regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)
 	tokenRe    = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]{8,128}$`)
 )
+
+// checkToken accepts any token frp itself accepts (existing servers may use anything): it only
+// has to be valid UTF-8 without control characters. Tokens are only ever written TOML-quoted
+// into config files (shipped base64 encoded), never into a shell command.
+func checkToken(t string) error {
+	if len(t) > 256 || !utf8.ValidString(t) {
+		return errors.New("Token 过长（最多 256 个字符）或包含无效字符")
+	}
+	for _, r := range t {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("Token 不能包含换行、制表符等控制字符")
+		}
+	}
+	return nil
+}
 
 // RandomSecret returns a hex secret of n random bytes.
 func RandomSecret(n int) string {
@@ -118,6 +139,9 @@ type ServerOptions struct {
 	LogMaxDays        int    `json:"log_max_days"`
 	// Custom is extra TOML appended to the generated config (validated by `frps verify`).
 	Custom string `json:"custom"`
+	// Inherited is the rest of a replaced frps's config (see CarryOverServerConfig), merged under
+	// the generated config. Set and stored by the server; request values are ignored.
+	Inherited string `json:"inherited,omitempty"`
 }
 
 var logLevels = map[string]bool{"trace": true, "debug": true, "info": true, "warn": true, "error": true}
@@ -210,7 +234,8 @@ func (o *ServerOptions) Normalize() error {
 	if o.BindPort == 0 {
 		o.BindPort = 7000
 	}
-	if o.VhostHTTPPort == 0 {
+	// The vhost port is only opened for HTTP subdomains (Caddy proxies to it).
+	if o.VhostHTTPPort == 0 && strings.TrimSpace(o.SubdomainHost) != "" {
 		o.VhostHTTPPort = 8080
 	}
 	if o.DashboardPort == 0 {
@@ -219,20 +244,25 @@ func (o *ServerOptions) Normalize() error {
 	for _, c := range []struct {
 		p    int
 		what string
-	}{{o.BindPort, "监听端口"}, {o.VhostHTTPPort, "HTTP 虚拟主机端口"}, {o.DashboardPort, "管理 API 端口"}} {
+	}{{o.BindPort, "监听端口"}, {o.DashboardPort, "管理 API 端口"}} {
 		if err := validPort(c.p, c.what); err != nil {
 			return err
 		}
 	}
-	if o.BindPort == o.VhostHTTPPort || o.BindPort == o.DashboardPort || o.VhostHTTPPort == o.DashboardPort {
+	if o.VhostHTTPPort != 0 {
+		if err := validPort(o.VhostHTTPPort, "HTTP 虚拟主机端口"); err != nil {
+			return err
+		}
+	}
+	if o.BindPort == o.VhostHTTPPort || o.BindPort == o.DashboardPort || (o.VhostHTTPPort != 0 && o.VhostHTTPPort == o.DashboardPort) {
 		return errors.New("监听端口、HTTP 虚拟主机端口、管理 API 端口不能相同")
 	}
 	o.Token = strings.TrimSpace(o.Token)
 	if o.Token == "" {
 		o.Token = RandomSecret(16)
 	}
-	if !tokenRe.MatchString(o.Token) {
-		return errors.New("Token 需为 8-128 位字母数字或 ._~+/=-")
+	if err := checkToken(o.Token); err != nil {
+		return err
 	}
 	o.SubdomainHost = strings.ToLower(strings.Trim(strings.TrimSpace(o.SubdomainHost), "."))
 	o.SubdomainHost = strings.TrimPrefix(o.SubdomainHost, "*.")
@@ -288,6 +318,11 @@ func (o *ServerOptions) Normalize() error {
 	if strings.Contains(o.Custom, managedMarker) {
 		return errors.New("自定义配置中不能包含 Dashbord 标记行")
 	}
+	if o.Inherited != "" {
+		if _, err := decodeTree("toml", o.Inherited); err != nil {
+			return fmt.Errorf("沿用的原配置无效: %w", err)
+		}
+	}
 	o.Version, err = NormalizeVersion(o.Version)
 	return err
 }
@@ -300,8 +335,10 @@ func (o *ServerOptions) RenderConfig() string {
 	w("bindPort = %d", o.BindPort)
 	w("auth.method = %s", q("token"))
 	w("auth.token = %s", q(o.Token))
-	if o.SubdomainHost != "" {
+	if o.VhostHTTPPort > 0 {
 		w("vhostHTTPPort = %d", o.VhostHTTPPort)
+	}
+	if o.SubdomainHost != "" {
 		w("subDomainHost = %s", q(o.SubdomainHost))
 	}
 	if rs, _ := ParsePortRanges(o.AllowPorts); len(rs) > 0 {
@@ -337,6 +374,13 @@ func (o *ServerOptions) RenderConfig() string {
 	if o.QUICBindPort > 0 {
 		w("quicBindPort = %d", o.QUICBindPort)
 	}
+	if o.Inherited != "" {
+		merged, err := mergeInherited(b.String(), o.Inherited, o.SubdomainHost != "")
+		if err == nil {
+			b.Reset()
+			b.WriteString(merged)
+		}
+	}
 	if o.Custom != "" {
 		w("")
 		w("# ---- 自定义配置 ----")
@@ -355,6 +399,46 @@ type Proxy struct {
 	LocalPort  int    `json:"local_port"`
 	RemotePort int    `json:"remote_port,omitempty"` // tcp / udp
 	Subdomain  string `json:"subdomain,omitempty"`   // http
+	SecretKey  string `json:"secret_key,omitempty"`  // stcp / xtcp
+}
+
+// Visitor opens another client's stcp / xtcp tunnel on a local port.
+type Visitor struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"` // stcp | xtcp (the target's type)
+	ServerUser string `json:"server_user"`
+	ServerName string `json:"server_name"`
+	SecretKey  string `json:"secret_key"`
+	BindAddr   string `json:"bind_addr"`
+	BindPort   int    `json:"bind_port"`
+	// FallbackTo names an stcp visitor used when an xtcp connection cannot be made.
+	FallbackTo string `json:"fallback_to,omitempty"`
+}
+
+var secretKeyRe = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]{8,128}$`)
+
+// NormalizeSecretKey validates a P2P secret key.
+func NormalizeSecretKey(k string) (string, error) {
+	k = strings.TrimSpace(k)
+	if !secretKeyRe.MatchString(k) {
+		return "", errors.New("访问密钥需为 8-128 位字母数字或 ._~+/=-")
+	}
+	return k, nil
+}
+
+// ValidName reports whether s is a valid tunnel / client name.
+func ValidName(s string) bool { return nameRe.MatchString(s) }
+
+// NormalizeVisitorBind validates the local listen address of a visitor.
+func NormalizeVisitorBind(addr string, port int) (string, error) {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		addr = "127.0.0.1"
+	}
+	if net.ParseIP(addr) == nil {
+		return "", fmt.Errorf("监听地址需为 IP，例如 127.0.0.1: %s", addr)
+	}
+	return addr, validPort(port, "本地监听端口")
 }
 
 // Normalize validates a proxy. subdomainHost is the server's subdomain root ("" = http unsupported);
@@ -384,6 +468,13 @@ func (p *Proxy) Normalize(subdomainHost string, allow PortRanges) error {
 		if !allow.Allows(p.RemotePort) {
 			return fmt.Errorf("远程端口 %d 不在服务端允许的范围 %s 内", p.RemotePort, allow)
 		}
+	case TypeSTCP, TypeXTCP:
+		p.RemotePort, p.Subdomain = 0, ""
+		k, err := NormalizeSecretKey(p.SecretKey)
+		if err != nil {
+			return err
+		}
+		p.SecretKey = k
 	case TypeHTTP:
 		p.RemotePort = 0
 		if subdomainHost == "" {
@@ -394,21 +485,22 @@ func (p *Proxy) Normalize(subdomainHost string, allow PortRanges) error {
 			return errors.New("子域名只能包含小写字母、数字和 -")
 		}
 	default:
-		return fmt.Errorf("不支持的隧道类型: %s（可选 tcp / udp / http）", p.Type)
+		return fmt.Errorf("不支持的隧道类型: %s（可选 tcp / udp / http / stcp / xtcp）", p.Type)
 	}
 	return nil
 }
 
 // ClientOptions describe one frpc instance.
 type ClientOptions struct {
-	ServerAddr string  `json:"server_addr"`
-	ServerPort int     `json:"server_port"`
-	Token      string  `json:"token"`
-	User       string  `json:"user"` // frp "user": prefixes proxy names on the server, keeps clients apart
-	AdminPort  int     `json:"admin_port"`
-	AdminUser  string  `json:"admin_user"`
-	AdminPass  string  `json:"admin_pass"`
-	Proxies    []Proxy `json:"proxies"`
+	ServerAddr string    `json:"server_addr"`
+	ServerPort int       `json:"server_port"`
+	Token      string    `json:"token"`
+	User       string    `json:"user"` // frp "user": prefixes proxy names on the server, keeps clients apart
+	AdminPort  int       `json:"admin_port"`
+	AdminUser  string    `json:"admin_user"`
+	AdminPass  string    `json:"admin_pass"`
+	Proxies    []Proxy   `json:"proxies"`
+	Visitors   []Visitor `json:"visitors,omitempty"`
 	// Extra is TOML kept verbatim from an imported config (visitors, plugins, transport...).
 	Extra string `json:"extra"`
 }
@@ -426,8 +518,8 @@ func (o *ClientOptions) Normalize() error {
 		return err
 	}
 	// Adopted servers may run without a token.
-	if len(o.Token) > 256 || strings.ContainsAny(o.Token, "\x00\r\n") {
-		return errors.New("Token 格式不正确")
+	if err := checkToken(o.Token); err != nil {
+		return err
 	}
 	if o.User = strings.TrimSpace(o.User); o.User != "" && !nameRe.MatchString(o.User) {
 		return errors.New("客户端标识只能包含字母数字、_-")
@@ -494,6 +586,24 @@ func (o *ClientOptions) RenderConfig() string {
 			w("remotePort = %d", p.RemotePort)
 		case TypeHTTP:
 			w("subdomain = %s", q(p.Subdomain))
+		case TypeSTCP, TypeXTCP:
+			w("secretKey = %s", q(p.SecretKey))
+			w(`allowUsers = ["*"]`) // visitors are other clients (other users); the key guards access
+		}
+	}
+	for _, v := range o.Visitors {
+		w("")
+		w("[[visitors]]")
+		w("name = %s", q(v.Name))
+		w("type = %s", q(v.Type))
+		w("serverUser = %s", q(v.ServerUser))
+		w("serverName = %s", q(v.ServerName))
+		w("secretKey = %s", q(v.SecretKey))
+		w("bindAddr = %s", q(v.BindAddr))
+		w("bindPort = %d", v.BindPort)
+		if v.FallbackTo != "" {
+			w("fallbackTo = %s", q(v.FallbackTo))
+			w("fallbackTimeoutMs = 1000")
 		}
 	}
 	return b.String()

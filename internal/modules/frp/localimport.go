@@ -322,7 +322,10 @@ type importPlan struct {
 	ServerID    string                 `json:"server_id"` // existing record it attaches to ("" = new external record)
 	ServerLabel string                 `json:"server_label"`
 	ServerKind  string                 `json:"server_kind"` // managed | adopted | external | new
-	Error       string                 `json:"error,omitempty"`
+	// The managed machine the server runs on (for a link to 部署 · 机器).
+	ServerHostID   string `json:"server_host_id,omitempty"`
+	ServerHostName string `json:"server_host_name,omitempty"`
+	Error          string `json:"error,omitempty"`
 
 	srv         *store.FrpServer
 	updateToken bool // the matched external record takes the config's token
@@ -345,8 +348,10 @@ func (m *Module) planImport(src importSource) (*importPlan, error) {
 		plan.srv, plan.ServerID = srv, srv.ID
 		plan.ServerLabel = fmt.Sprintf("%s（%s:%d）", orDash(srv.HostName), srv.Addr, srv.BindPort)
 		plan.ServerKind = map[bool]string{true: "managed", false: "adopted"}[srv.Managed]
+		plan.ServerHostID, plan.ServerHostName = srv.HostID, srv.HostName
 		if srv.External {
 			plan.ServerKind, plan.ServerLabel = "external", fmt.Sprintf("外部服务端 %s:%d", srv.Addr, srv.BindPort)
+			plan.ServerHostID, plan.ServerHostName = "", ""
 		}
 		if ic.AuthMethod == "token" && srv.Token != ic.Token {
 			if srv.External {

@@ -85,11 +85,20 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
     setModalOpen(true)
   }
 
+  const [highlight, setHighlight] = useState<string | null>(null)
   useEffect(() => {
     if (!request || request.kind === 'frp') return
     if (request.kind === 'show') {
       setGroupFilter('all')
-      setSearch(request.query)
+      if (!request.hostId) {
+        setSearch(request.query)
+        return
+      }
+      // Jump to one host: show the whole list, scroll to it and flash it.
+      const id = request.hostId
+      setSearch('')
+      setHighlight(id)
+      window.setTimeout(() => setHighlight((h) => (h === id ? null : h)), 3000)
       return
     }
     setEditing(null)
@@ -97,6 +106,14 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
     setModalOpen(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request?.seq])
+
+  // Scroll to the highlighted host once its row is rendered (the list may still be loading).
+  const highlightShown = Boolean(highlight && filteredHosts.some((h) => h.id === highlight))
+  useEffect(() => {
+    if (!highlight || !highlightShown) return
+    const raf = requestAnimationFrame(() => document.getElementById(`host-${highlight}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
+    return () => cancelAnimationFrame(raf)
+  }, [highlight, highlightShown])
 
   const openEdit = (h: Host) => {
     setEditing(h)
@@ -277,7 +294,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                       const tone = h.status === 'online' ? 'ok' : h.status === 'offline' ? 'error' : 'neutral'
                       const n = depCount(h.id)
                       return (
-                        <tr key={h.id}>
+                        <tr key={h.id} id={`host-${h.id}`} className={highlight === h.id ? '!bg-tone-info-soft transition-colors' : 'transition-colors'}>
                           <td>
                             <div className="flex items-center gap-3">
                               <div className="ui-icon-btn h-9 w-9 shrink-0">

@@ -53,6 +53,8 @@ type Detection struct {
 	Processes  []DetectedProcess   `json:"processes"`
 	Files      []DetectedFile      `json:"files"`
 	Binaries   map[string]string   `json:"binaries"` // path -> version
+	// Listening are the TCP ports in use on the host -> owning process ("" = unknown).
+	Listening map[int]string `json:"listening"`
 
 	// Derived.
 	Foreign    bool   `json:"foreign"`     // an instance not installed by Dashbord exists
@@ -95,6 +97,11 @@ for f in /etc/frp/"$B".* /etc/"$B".* /usr/local/etc/frp/"$B".* /opt/frp*/"$B".* 
     echo "__FILE__=$f|$m";;
   esac
 done
+if command -v ss >/dev/null 2>&1; then
+  ss -Htlnp 2>/dev/null | awk '{print $4"|"$NF}' | while IFS='|' read -r a u; do
+    echo "__LISTEN__=${a##*:}|$(echo "$u" | grep -o 'users:(("[^"]*"' | head -n1 | sed 's/users:(("//;s/"$//')"
+  done
+fi
 for b in $(command -v "$B" 2>/dev/null) /usr/local/bin/"$B" /usr/bin/"$B"; do
   [ -x "$b" ] && echo "__BIN__=$b|$("$b" --version 2>/dev/null | head -n1)"
 done
@@ -127,7 +134,7 @@ func ConfigArg(cmdline string) string {
 
 // ParseDetection turns the probe output into a Detection and works out the foreign instance.
 func ParseDetection(bin, out string) *Detection {
-	d := &Detection{Bin: bin, Binaries: map[string]string{}}
+	d := &Detection{Bin: bin, Binaries: map[string]string{}, Listening: map[int]string{}}
 	split := func(s string, n int) []string {
 		p := strings.SplitN(s, "|", n)
 		for len(p) < n {
@@ -162,6 +169,13 @@ func ParseDetection(bin, out string) *Detection {
 		case "__FILE__":
 			p := split(val, 2)
 			d.Files = append(d.Files, DetectedFile{Path: p[0], Managed: p[1] == "yes"})
+		case "__LISTEN__":
+			p := split(val, 2)
+			if port, err := strconv.Atoi(p[0]); err == nil && port > 0 {
+				if d.Listening[port] == "" {
+					d.Listening[port] = strings.TrimSpace(p[1])
+				}
+			}
 		case "__BIN__":
 			p := split(val, 2)
 			d.Binaries[p[0]] = strings.TrimSpace(p[1])

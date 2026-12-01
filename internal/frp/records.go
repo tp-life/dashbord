@@ -9,7 +9,26 @@ import (
 
 // ClientFromRecords builds the full frpc configuration of a stored client: connection details
 // from its server, and every enabled tunnel.
-func ClientFromRecords(srv *store.FrpServer, c *store.FrpClient, proxies []*store.FrpProxy) ClientOptions {
+// TargetLookup resolves the stcp / xtcp tunnel a visitor opens and the frp user (client name) of
+// the client that provides it; ok is false when it no longer exists or is disabled.
+type TargetLookup func(targetID string) (target *store.FrpProxy, ownerUser string, ok bool)
+
+// StoreLookup resolves visitor targets from the database.
+func StoreLookup(st *store.Store) TargetLookup {
+	return func(id string) (*store.FrpProxy, string, bool) {
+		t, err := st.GetFrpProxy(id)
+		if err != nil || !t.Enabled || (t.Type != TypeSTCP && t.Type != TypeXTCP) {
+			return nil, "", false
+		}
+		c, err := st.GetFrpClient(t.ClientID)
+		if err != nil {
+			return nil, "", false
+		}
+		return t, c.Name, true
+	}
+}
+
+func ClientFromRecords(srv *store.FrpServer, c *store.FrpClient, proxies []*store.FrpProxy, lookup TargetLookup) ClientOptions {
 	o := ClientOptions{
 		ServerAddr: srv.Addr,
 		ServerPort: srv.BindPort,
@@ -24,9 +43,21 @@ func ClientFromRecords(srv *store.FrpServer, c *store.FrpClient, proxies []*stor
 		if !p.Enabled {
 			continue
 		}
+		if p.Type == TypeVisitor {
+			if lookup == nil {
+				continue
+			}
+			t, owner, ok := lookup(p.TargetID)
+			if !ok {
+				continue
+			}
+			o.Visitors = append(o.Visitors, Visitor{Name: p.Name, Type: t.Type, ServerUser: owner, ServerName: t.Name,
+				SecretKey: t.SecretKey, BindAddr: p.LocalIP, BindPort: p.BindPort})
+			continue
+		}
 		o.Proxies = append(o.Proxies, Proxy{
 			Name: p.Name, Type: p.Type, LocalIP: p.LocalIP, LocalPort: p.LocalPort,
-			RemotePort: p.RemotePort, Subdomain: p.Subdomain,
+			RemotePort: p.RemotePort, Subdomain: p.Subdomain, SecretKey: p.SecretKey,
 		})
 	}
 	return o

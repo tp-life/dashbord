@@ -38,6 +38,7 @@ func (s *scriptWriter) header() {
 func (s *scriptWriter) installBinary(bin, version string) {
 	s.f(`WANT=%s`, q(version))
 	s.f(`FALLBACK=%s`, q(FallbackVersion))
+	s.w(`if [ -n "${DASHBORD_PKG:-}" ]; then WANT="$DASHBORD_PKG_VER"; fi`)
 	s.w(`if [ "$WANT" = "latest" ]; then`)
 	s.f(`  WANT="$(curl -fsSL --max-time 20 %s 2>/dev/null | grep -o '"tag_name": *"v[0-9][^"]*"' | sed -E 's/.*"v([^"]+)"/\1/' | head -n1 || true)"`, q(releaseAPI))
 	s.w(`  if [ -z "$WANT" ]; then log "无法查询最新版本，使用 $FALLBACK"; WANT="$FALLBACK"; fi`)
@@ -50,8 +51,19 @@ func (s *scriptWriter) installBinary(bin, version string) {
 	s.w(`  PKG="frp_${WANT}_linux_${ARCH}"`)
 	s.f(`  URL="%s/v${WANT}/${PKG}.tar.gz"`, releaseBaseURL)
 	s.w(`  TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT`)
-	s.w(`  log "下载 $URL"`)
-	s.w(`  curl -fL --retry 3 --max-time 300 -o "$TMP/frp.tgz" "$URL"`)
+	s.w(`  if [ -n "${DASHBORD_PKG:-}" ]; then`)
+	s.w(`    log "使用 Dashbord 上传的安装包 ${PKG}.tar.gz"`)
+	s.w(`    if command -v sha256sum >/dev/null 2>&1; then`)
+	s.w(`      GOT="$(sha256sum "$DASHBORD_PKG" | cut -d' ' -f1)"`)
+	s.w(`      if [ "$GOT" != "$DASHBORD_PKG_SHA" ]; then echo "上传的安装包校验失败（SHA-256 不一致），已停止" >&2; exit 1; fi`)
+	s.w(`    fi`)
+	s.w(`    cp "$DASHBORD_PKG" "$TMP/frp.tgz"`)
+	s.w(`  else`)
+	s.w(`    log "下载 $URL"`)
+	s.w(`    if ! curl -fL --retry 3 --connect-timeout 15 --max-time 300 -o "$TMP/frp.tgz" "$URL"; then`)
+	s.w(`      echo "目标机器无法下载 frp 安装包（可能无法访问 GitHub）；可在安装弹窗把「安装包来源」改为「本机下载后上传」" >&2; exit 1`)
+	s.w(`    fi`)
+	s.w(`  fi`)
 	s.w(`  tar -xzf "$TMP/frp.tgz" -C "$TMP"`)
 	s.f(`  install -m 0755 "$TMP/$PKG/%s" "$BIN"`, bin)
 	s.f(`  log "已安装 %s ${WANT}（原版本: ${CUR:-未安装}）"`, bin)
@@ -144,7 +156,7 @@ func (o *ServerOptions) RenderServerInstallScript() string {
 	s.header()
 	s.w(`port_owner() { ss -Htlnp "sport = :$1" 2>/dev/null | grep -o 'users:(("[^"]*"' | head -n1 | sed 's/users:(("//;s/"$//' || true; }`)
 	for _, p := range o.listenPorts() {
-		s.f(`OWNER="$(port_owner %d)"; if [ -n "$OWNER" ] && [ "$OWNER" != "frps" ]; then echo "端口 %d 已被 $OWNER 占用，请换一个" >&2; exit 1; fi`, p, p)
+		s.f(`OWNER="$(port_owner %d)"; if [ -n "$OWNER" ] && [ "$OWNER" != "frps" ]; then echo "%s %d 已被 $OWNER 占用，请在表单中换一个端口" >&2; exit 1; fi`, p.port, p.label, p.port)
 	}
 	s.preflight("frps", FrpsConfig, o.Overwrite)
 	s.installBinary("frps", o.Version)
@@ -174,7 +186,7 @@ func (o *ServerOptions) RenderServerApplyScript() string {
 	s.f(`if [ -f "$CFG" ] && ! grep -q '^%s' "$CFG"; then echo "$CFG 不是 Dashbord 生成的，已停止" >&2; exit 1; fi`, managedMarker)
 	s.w(`port_owner() { ss -Htlnp "sport = :$1" 2>/dev/null | grep -o 'users:(("[^"]*"' | head -n1 | sed 's/users:(("//;s/"$//' || true; }`)
 	for _, p := range o.listenPorts() {
-		s.f(`OWNER="$(port_owner %d)"; if [ -n "$OWNER" ] && [ "$OWNER" != "frps" ]; then echo "端口 %d 已被 $OWNER 占用，请换一个" >&2; exit 1; fi`, p, p)
+		s.f(`OWNER="$(port_owner %d)"; if [ -n "$OWNER" ] && [ "$OWNER" != "frps" ]; then echo "%s %d 已被 $OWNER 占用，请在表单中换一个端口" >&2; exit 1; fi`, p.port, p.label, p.port)
 	}
 	s.f(`printf '%%s' %s | base64 -d > "$CFG.new"`, q(b64(o.RenderConfig())))
 	s.w(`chmod 0600 "$CFG.new"`)
@@ -195,10 +207,16 @@ func (o *ServerOptions) RenderServerApplyScript() string {
 	return s.b.String()
 }
 
-func (o *ServerOptions) listenPorts() []int {
-	ports := []int{o.BindPort, o.DashboardPort}
-	if o.SubdomainHost != "" {
-		ports = append(ports, o.VhostHTTPPort)
+type labeledPort struct {
+	port  int
+	label string
+}
+
+// listenPorts are the TCP ports frps will listen on (the vhost port only with HTTP subdomains).
+func (o *ServerOptions) listenPorts() []labeledPort {
+	ports := []labeledPort{{o.BindPort, "监听端口（bindPort）"}, {o.DashboardPort, "管理 API 端口"}}
+	if o.VhostHTTPPort > 0 {
+		ports = append(ports, labeledPort{o.VhostHTTPPort, "HTTP 虚拟主机端口（vhostHTTPPort）"})
 	}
 	return ports
 }

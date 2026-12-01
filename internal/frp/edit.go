@@ -187,8 +187,8 @@ func (o *ServerOptions) NormalizeAdopted() error {
 		seen[c.p] = c.what
 	}
 	o.Token = strings.TrimSpace(o.Token)
-	if len(o.Token) > 256 || strings.ContainsAny(o.Token, "\x00\r\n") {
-		return errors.New("Token 格式不正确")
+	if err := checkToken(o.Token); err != nil {
+		return err
 	}
 	o.SubdomainHost = strings.TrimPrefix(strings.ToLower(strings.Trim(strings.TrimSpace(o.SubdomainHost), ".")), "*.")
 	if o.SubdomainHost != "" && !hostnameRe.MatchString(o.SubdomainHost) {

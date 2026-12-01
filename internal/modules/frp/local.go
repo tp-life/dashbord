@@ -423,7 +423,7 @@ func (m *Module) installLocal(ctx context.Context, srv *store.FrpServer, rec *st
 			emit("提示：换了服务端，导入时保留的原有配置不再沿用")
 		}
 	}
-	opts := frpkit.ClientFromRecords(srv, rec, proxies)
+	opts := frpkit.ClientFromRecords(srv, rec, proxies, frpkit.StoreLookup(m.st))
 	if err := opts.Normalize(); err != nil {
 		return err
 	}

@@ -77,6 +77,11 @@ type ServerInfo struct {
 	CurConns        int            `json:"curConns"`
 	ClientCounts    int            `json:"clientCounts"`
 	ProxyTypeCount  map[string]int `json:"proxyTypeCount"`
+	// How visitors reach HTTP(S) tunnels.
+	BindPort       int    `json:"bindPort"`
+	VhostHTTPPort  int    `json:"vhostHTTPPort"`
+	VhostHTTPSPort int    `json:"vhostHTTPSPort"`
+	SubdomainHost  string `json:"subdomainHost"`
 }
 
 // ServerProxy is one proxy as frps reports it (name carries the client's user prefix).
@@ -89,6 +94,10 @@ type ServerProxy struct {
 	CurConns        int    `json:"curConns"`
 	LastStartTime   string `json:"lastStartTime"`
 	ClientVersion   string `json:"clientVersion"`
+	// Conf is read from frps and dropped before responding (it may hold plugin secrets).
+	Conf map[string]any `json:"conf,omitempty"`
+	// Access are the public addresses visitors use.
+	Access []string `json:"access,omitempty"`
 }
 
 // serverLive reads an frps's info and proxies through SSH.
@@ -109,7 +118,7 @@ func (m *Module) serverLive(ctx context.Context, srv *store.FrpServer) (*ServerI
 		return nil, nil, err
 	}
 	var all []ServerProxy
-	for _, t := range []string{frpkit.TypeTCP, frpkit.TypeUDP, frpkit.TypeHTTP} {
+	for _, t := range []string{frpkit.TypeTCP, frpkit.TypeUDP, frpkit.TypeHTTP, "https"} {
 		var res struct {
 			Proxies []ServerProxy `json:"proxies"`
 		}
@@ -117,7 +126,10 @@ func (m *Module) serverLive(ctx context.Context, srv *store.FrpServer) (*ServerI
 			continue
 		}
 		for i := range res.Proxies {
-			res.Proxies[i].Type = t
+			p := &res.Proxies[i]
+			p.Type = t
+			p.Access = proxyAccess(srv, &info, p)
+			p.Conf = nil
 		}
 		all = append(all, res.Proxies...)
 	}

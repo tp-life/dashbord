@@ -76,6 +76,17 @@ type FrpProxy struct {
 	Subdomain  string    `json:"subdomain"`
 	Enabled    bool      `json:"enabled"`
 	CreatedAt  time.Time `json:"created_at"`
+
+	// P2P (stcp / xtcp): the provider side shares SecretKey with its visitors.
+	SecretKey string `json:"secret_key,omitempty"`
+	// Visitor side (Type "visitor"): TargetID is the stcp / xtcp tunnel it opens, BindPort the
+	// local port on the visitor's machine (LocalIP is the bind address).
+	TargetID string `json:"target_id,omitempty"`
+	BindPort int    `json:"bind_port,omitempty"`
+}
+
+type frpProxySecrets struct {
+	SecretKey string `json:"secret_key"`
 }
 
 type frpServerSecrets struct {
@@ -152,6 +163,15 @@ CREATE INDEX IF NOT EXISTS idx_frp_proxies_client ON frp_proxies(client_id);
 		{"extra_toml", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := s.ensureColumn("frp_clients", c[0], c[1]); err != nil {
+			return err
+		}
+	}
+	for _, c := range [][2]string{
+		{"secrets_enc", "TEXT NOT NULL DEFAULT ''"},
+		{"target_id", "TEXT NOT NULL DEFAULT ''"},
+		{"bind_port", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err := s.ensureColumn("frp_proxies", c[0], c[1]); err != nil {
 			return err
 		}
 	}
@@ -353,13 +373,19 @@ func (s *Store) DeleteFrpClient(id string) error {
 
 // ---------- proxies ----------
 
-const frpProxyCols = `id, client_id, name, type, local_ip, local_port, remote_port, subdomain, enabled, created_at`
+const frpProxyCols = `id, client_id, name, type, local_ip, local_port, remote_port, subdomain, enabled, created_at, secrets_enc, target_id, bind_port`
 
-func scanFrpProxy(row interface{ Scan(...any) error }) (*FrpProxy, error) {
+func (s *Store) scanFrpProxy(row interface{ Scan(...any) error }) (*FrpProxy, error) {
 	var p FrpProxy
 	var en int
-	if err := row.Scan(&p.ID, &p.ClientID, &p.Name, &p.Type, &p.LocalIP, &p.LocalPort, &p.RemotePort, &p.Subdomain, &en, &p.CreatedAt); err != nil {
+	var enc string
+	if err := row.Scan(&p.ID, &p.ClientID, &p.Name, &p.Type, &p.LocalIP, &p.LocalPort, &p.RemotePort, &p.Subdomain, &en, &p.CreatedAt, &enc, &p.TargetID, &p.BindPort); err != nil {
 		return nil, err
+	}
+	if enc != "" {
+		var sec frpProxySecrets
+		s.unmarshalProtectedJSON(enc, &sec)
+		p.SecretKey = sec.SecretKey
 	}
 	p.Enabled = en == 1
 	return &p, nil
@@ -380,7 +406,7 @@ func (s *Store) ListFrpProxies(clientID string) ([]*FrpProxy, error) {
 	defer rows.Close()
 	out := []*FrpProxy{}
 	for rows.Next() {
-		p, err := scanFrpProxy(rows)
+		p, err := s.scanFrpProxy(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -391,7 +417,8 @@ func (s *Store) ListFrpProxies(clientID string) ([]*FrpProxy, error) {
 
 // ListFrpProxiesOfServer returns the tunnels of every client attached to a server.
 func (s *Store) ListFrpProxiesOfServer(serverID string) ([]*FrpProxy, error) {
-	rows, err := s.db.Query(`SELECT p.id, p.client_id, p.name, p.type, p.local_ip, p.local_port, p.remote_port, p.subdomain, p.enabled, p.created_at
+	rows, err := s.db.Query(`SELECT p.id, p.client_id, p.name, p.type, p.local_ip, p.local_port, p.remote_port, p.subdomain, p.enabled, p.created_at,
+	p.secrets_enc, p.target_id, p.bind_port
 FROM frp_proxies p JOIN frp_clients c ON c.id = p.client_id WHERE c.server_id = ? ORDER BY p.created_at`, serverID)
 	if err != nil {
 		return nil, err
@@ -399,7 +426,7 @@ FROM frp_proxies p JOIN frp_clients c ON c.id = p.client_id WHERE c.server_id = 
 	defer rows.Close()
 	out := []*FrpProxy{}
 	for rows.Next() {
-		p, err := scanFrpProxy(rows)
+		p, err := s.scanFrpProxy(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -410,7 +437,7 @@ FROM frp_proxies p JOIN frp_clients c ON c.id = p.client_id WHERE c.server_id = 
 
 // GetFrpProxy returns one tunnel.
 func (s *Store) GetFrpProxy(id string) (*FrpProxy, error) {
-	return scanFrpProxy(s.db.QueryRow(`SELECT `+frpProxyCols+` FROM frp_proxies WHERE id = ?`, id))
+	return s.scanFrpProxy(s.db.QueryRow(`SELECT `+frpProxyCols+` FROM frp_proxies WHERE id = ?`, id))
 }
 
 // SaveFrpProxy inserts (empty ID) or updates a tunnel.
@@ -423,10 +450,13 @@ func (s *Store) SaveFrpProxy(p *FrpProxy) error {
 	if p.ID == "" {
 		p.ID, p.CreatedAt = uuid.NewString(), time.Now()
 		return s.InsertFrpProxy(p)
-	} else {
-		_, err = s.db.Exec(`UPDATE frp_proxies SET name=?, type=?, local_ip=?, local_port=?, remote_port=?, subdomain=?, enabled=? WHERE id=?`,
-			p.Name, p.Type, p.LocalIP, p.LocalPort, p.RemotePort, p.Subdomain, en, p.ID)
 	}
+	enc, err := s.proxySecrets(p)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE frp_proxies SET name=?, type=?, local_ip=?, local_port=?, remote_port=?, subdomain=?, enabled=?, secrets_enc=?, target_id=?, bind_port=? WHERE id=?`,
+		p.Name, p.Type, p.LocalIP, p.LocalPort, p.RemotePort, p.Subdomain, en, enc, p.TargetID, p.BindPort, p.ID)
 	if isUniqueErr(err) {
 		return ErrFrpConflict
 	}
@@ -442,12 +472,41 @@ func (s *Store) InsertFrpProxy(p *FrpProxy) error {
 	if p.CreatedAt.IsZero() {
 		p.CreatedAt = time.Now()
 	}
-	_, err := s.db.Exec(`INSERT INTO frp_proxies (`+frpProxyCols+`) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-		p.ID, p.ClientID, p.Name, p.Type, p.LocalIP, p.LocalPort, p.RemotePort, p.Subdomain, en, p.CreatedAt)
+	enc, err := s.proxySecrets(p)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO frp_proxies (`+frpProxyCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.ClientID, p.Name, p.Type, p.LocalIP, p.LocalPort, p.RemotePort, p.Subdomain, en, p.CreatedAt, enc, p.TargetID, p.BindPort)
 	if isUniqueErr(err) {
 		return ErrFrpConflict
 	}
 	return err
+}
+
+func (s *Store) proxySecrets(p *FrpProxy) (string, error) {
+	if p.SecretKey == "" {
+		return "", nil
+	}
+	return s.marshalEncryptedJSON(frpProxySecrets{SecretKey: p.SecretKey})
+}
+
+// ListFrpVisitorsOf returns the visitor tunnels that open the P2P tunnel targetID.
+func (s *Store) ListFrpVisitorsOf(targetID string) ([]*FrpProxy, error) {
+	rows, err := s.db.Query(`SELECT `+frpProxyCols+` FROM frp_proxies WHERE target_id = ? ORDER BY created_at`, targetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*FrpProxy{}
+	for rows.Next() {
+		p, err := s.scanFrpProxy(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 // DeleteFrpProxy removes a tunnel.

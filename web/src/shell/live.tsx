@@ -315,9 +315,10 @@ export function openLink(l?: UiLink) {
 /** Request to the deploy module's hosts page from another module (e.g. Tailscale nodes). */
 export type DeployHostRequest =
   | { kind: 'create'; input: Partial<HostInput> }
-  | { kind: 'show'; query: string }
+  /** Filters the host list by query, or (hostId) scrolls to and highlights that host. */
+  | { kind: 'show'; query: string; hostId?: string }
   /** Opens the frps / frpc install dialog for a host (from 组网 · frp). */
-  | { kind: 'frp'; mode: 'frps' | 'frpc'; hostId: string }
+  | { kind: 'frp'; mode: 'frps' | 'frpc'; hostId: string; from?: UiLink }
 
 export const DEPLOY_HOST_EVENT = 'dashbord:deploy-host'
 

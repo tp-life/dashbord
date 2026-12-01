@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, Cable, CheckCircle2, Eye, Loader2, Minimize2, Play, Search, Square, X } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Cable, CheckCircle2, Eye, Loader2, Minimize2, Play, Search, Square, X } from 'lucide-react'
 import { api } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
+import { openLink, type UiLink } from '../../../shell/live'
 import type { CloudflareConfig, Host, InitTask } from '../../../types'
 import { InitLogPane, useInitTaskStream } from './InitTaskStream'
 
@@ -14,6 +15,9 @@ interface ServerOption {
   addr: string
   bind_port: number
   subdomain_host: string
+  vhost_http_port?: number
+  dashboard_port?: number
+  managed?: boolean
 }
 
 interface ClientRecord {
@@ -26,6 +30,8 @@ interface ClientRecord {
 interface ServerForm {
   address: string
   bind_port: string
+  vhost_http_port: string
+  dashboard_port: string
   token: string
   subdomain_host: string
   cloudflare_dns: boolean
@@ -47,6 +53,8 @@ interface ClientForm {
 const SERVER_DEFAULTS: ServerForm = {
   address: '',
   bind_port: '7000',
+  vhost_http_port: '8080',
+  dashboard_port: '7500',
   token: '',
   subdomain_host: '',
   cloudflare_dns: true,
@@ -78,12 +86,21 @@ export interface FrpDetection {
     warnings?: string[]
   }
   config_error?: string
+  /** TCP ports in use on the host -> owning process. */
+  listening?: Record<string, string>
   server_id?: string
   server_managed?: boolean
   error?: string
 }
 
 type Choice = 'adopt' | 'replace'
+type PkgSource = 'auto' | 'remote' | 'local'
+
+const PKG_SOURCE_HINT: Record<PkgSource, string> = {
+  auto: '目标机器先尝试从 GitHub 下载；访问不了时由 Dashbord 下载后经 SSH 上传。',
+  remote: '只在目标机器上从 GitHub 下载。',
+  local: '由 Dashbord 所在机器下载官方安装包（校验 SHA-256，会缓存），再经 SSH 上传到目标机器。',
+}
 
 const taskName =(mode: FrpInstallMode) => (mode === 'frps' ? 'frps 安装' : 'frpc 安装')
 
@@ -98,13 +115,15 @@ interface Props {
   target: { mode: FrpInstallMode; host: Host } | null
   tasks: InitTask[]
   cfConfig: CloudflareConfig | null
+  /** Where the user came from (组网 · frp): offered as a way back once done. */
+  returnTo?: UiLink
   onTasksChange: () => void
   onClose: () => void
   onDone: () => void
 }
 
 /** Installs frps (server) or frpc (client) on a managed Linux host as a background init task. */
-export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClose, onDone }: Props) {
+export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChange, onClose, onDone }: Props) {
   const host = target?.host || null
   const mode = target?.mode || 'frps'
   const [srvForm, setSrvForm] = useState<ServerForm>(SERVER_DEFAULTS)
@@ -119,7 +138,9 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
   const [detecting, setDetecting] = useState(false)
   const [choice, setChoice] = useState<Choice>('adopt')
   const [inheritToken, setInheritToken] = useState(true)
+  const [keepConfig, setKeepConfig] = useState(true)
   const [replaceCli, setReplaceCli] = useState(false)
+  const [pkgSource, setPkgSource] = useState<PkgSource>('auto')
   const [adoptForm, setAdoptForm] = useState({ addr: '', enable_api: true })
   const [adopting, setAdopting] = useState(false)
   const [adoptResult, setAdoptResult] = useState<{ warnings: string[] } | null>(null)
@@ -148,7 +169,14 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
         const client = o.clients.find((c) => c.host_id === host.id)
         setExisting({ server, client })
         if (server) {
-          setSrvForm((f) => ({ ...f, address: server.addr, bind_port: String(server.bind_port), subdomain_host: server.subdomain_host }))
+          setSrvForm((f) => ({
+            ...f,
+            address: server.addr,
+            bind_port: String(server.bind_port),
+            subdomain_host: server.subdomain_host,
+            ...(server.managed && server.vhost_http_port ? { vhost_http_port: String(server.vhost_http_port) } : {}),
+            ...(server.managed && server.dashboard_port ? { dashboard_port: String(server.dashboard_port) } : {}),
+          }))
         }
         const others = o.servers.filter((s) => s.host_id !== host.id)
         setCliForm({
@@ -174,6 +202,18 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
         setChoice(d.server_id && !d.server_managed ? 'replace' : 'adopt')
         setInheritToken(Boolean(d.settings?.has_token))
         setAdoptForm({ addr: '', enable_api: true })
+        // Default ports another program already uses: move them to the next free one.
+        if (mode === 'frps' && d.listening) {
+          setSrvForm((f) => {
+            const taken = (p: number, others: number[]) => others.includes(p) || Boolean(portUser(d, p))
+            const bind = Number(f.bind_port) || 7000
+            let vhost = Number(f.vhost_http_port) || 8080
+            while (taken(vhost, [bind]) && vhost < 65535) vhost++
+            let api = Number(f.dashboard_port) || 7500
+            while (taken(api, [bind, vhost]) && api < 65535) api++
+            return { ...f, vhost_http_port: String(vhost), dashboard_port: String(api) }
+          })
+        }
         // Replacing keeps the ports clients already use: prefill them from the detected config.
         const st = d.settings
         if (mode === 'frps' && d.foreign && st) {
@@ -181,7 +221,7 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
             ...f,
             bind_port: String(st.bind_port || 7000),
             allow_ports: st.allow_ports,
-            subdomain_host: st.subdomain_host || f.subdomain_host,
+            // The old subDomainHost / vhostHTTPPort are kept as they are unless Caddy is enabled here.
           }))
         }
       })
@@ -226,9 +266,13 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
   const serverPayload = () => ({
     ...srvForm,
     bind_port: Number(srvForm.bind_port) || 7000,
+    vhost_http_port: srvForm.subdomain_host.trim() ? Number(srvForm.vhost_http_port) || 8080 : 0,
+    dashboard_port: Number(srvForm.dashboard_port) || 7500,
     replace: replacing,
     inherit_token: replacing && inheritToken && !srvForm.token.trim(),
+    keep_config: replacing && keepConfig,
     overwrite: srvForm.overwrite || replacing,
+    package_source: pkgSource,
     cloudflare_dns: Boolean(cfConfig?.configured) && Boolean(srvForm.subdomain_host.trim()) && srvForm.cloudflare_dns,
   })
 
@@ -258,7 +302,7 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
     stream.begin()
     try {
       const body =
-        mode === 'frps' ? serverPayload() : { ...cliForm, admin_port: Number(cliForm.admin_port) || 7400, replace: replacing }
+        mode === 'frps' ? serverPayload() : { ...cliForm, admin_port: Number(cliForm.admin_port) || 7400, replace: replacing, package_source: pkgSource }
       const created = await api<InitTask>(`/api/hosts/${host.id}/${mode}`, { method: 'POST', body: JSON.stringify(body) })
       onTasksChange()
       setActiveTaskId(created.id)
@@ -275,6 +319,24 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
 
   const selectedServer = servers?.find((s) => s.id === cliForm.server_id)
 
+  // Ports the new frps needs that another program already listens on.
+  const useSub = Boolean(srvForm.subdomain_host.trim())
+  const portConflicts =
+    mode !== 'frps' || !showForm
+      ? {}
+      : (Object.fromEntries(
+          (
+            [
+              ['bind', Number(srvForm.bind_port) || 7000],
+              ['api', Number(srvForm.dashboard_port) || 7500],
+              ...(useSub ? [['vhost', Number(srvForm.vhost_http_port) || 8080]] : []),
+            ] as [string, number][]
+          )
+            .map(([k, p]) => [k, portUser(detect, p)])
+            .filter(([, u]) => u),
+        ) as Record<string, string>)
+  const webPortsBusy = useSub ? [80, 443].map((p) => [p, portUser(detect, p)] as const).filter(([, u]) => u && u !== 'caddy') : []
+
   return (
     <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
@@ -286,6 +348,18 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
             </span>
           </div>
           <div className="flex items-center gap-2">
+            {returnTo && (
+              <button
+                onClick={() => {
+                  onClose()
+                  openLink(returnTo)
+                }}
+                className="flex items-center gap-1 rounded-lg border border-hairline px-2.5 py-1 text-xs font-medium text-body hover:bg-surface-strong"
+                title={running ? '安装在后台继续执行，不会中断' : undefined}
+              >
+                <ArrowLeft className="h-3.5 w-3.5" /> 返回组网 · frp
+              </button>
+            )}
             {running && (
               <button
                 onClick={onClose}
@@ -316,6 +390,8 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
               }}
               inheritToken={inheritToken}
               setInheritToken={setInheritToken}
+              keepConfig={keepConfig}
+              setKeepConfig={setKeepConfig}
               replaceCli={replaceCli}
               setReplaceCli={setReplaceCli}
             />
@@ -360,6 +436,18 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
                   <button type="button" onClick={onClose} className="ui-btn">
                     {adoptResult ? '关闭' : '取消'}
                   </button>
+                  {adoptResult && returnTo && (
+                    <button
+                      type="button"
+                      className="ui-btn ui-btn-primary"
+                      onClick={() => {
+                        onClose()
+                        openLink(returnTo)
+                      }}
+                    >
+                      <ArrowLeft className="h-4 w-4" /> 返回组网 · frp
+                    </button>
+                  )}
                   {!adoptResult && (
                     <button type="button" onClick={adopt} className="ui-btn ui-btn-primary" disabled={!detect?.settings || adopting}>
                       {adopting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />} 接管
@@ -382,6 +470,14 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
                   <div>
                     <label className="ui-label">监听端口</label>
                     <input className="ui-input font-mono" value={srvForm.bind_port} onChange={(e) => setS('bind_port', e.target.value)} />
+                    <PortBusy owner={portConflicts.bind} />
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="ui-label">管理 API 端口（仅 127.0.0.1）</label>
+                    <input className="ui-input font-mono" value={srvForm.dashboard_port} onChange={(e) => setS('dashboard_port', e.target.value)} />
+                    <PortBusy owner={portConflicts.api} />
                   </div>
                 </div>
                 <div>
@@ -410,6 +506,21 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
                   <div className="text-[12px] text-muted">
                     填写后可创建 HTTP 隧道，以 https://&lt;名字&gt;.{srvForm.subdomain_host.trim() || 'frp.example.com'} 访问；由 Caddy 签发证书（未安装会先装 Caddy，需 80/443 可用）。
                   </div>
+                  {useSub && (
+                    <div className="grid grid-cols-3 gap-3">
+                      <div>
+                        <label className="ui-label">vhost 端口（Caddy 反代到这里）</label>
+                        <input className="ui-input font-mono" value={srvForm.vhost_http_port} onChange={(e) => setS('vhost_http_port', e.target.value)} />
+                        <PortBusy owner={portConflicts.vhost} />
+                      </div>
+                      <div className="col-span-2 self-end pb-1.5 text-[12px] text-muted">frps 内部使用的 HTTP 端口，只需本机可达，不必对外开放；与已有程序冲突时换一个即可。</div>
+                    </div>
+                  )}
+                  {webPortsBusy.length > 0 && (
+                    <div className="text-[12px] text-tone-warn">
+                      {webPortsBusy.map(([p, u]) => `${p} 端口已被 ${u} 占用`).join('，')}：Caddy 需要 80/443 来签发证书和提供 HTTPS。若这是你自己的 Nginx 等反代，请改用它转发到 vhost 端口，或不填子域名根域。
+                    </div>
+                  )}
                   {srvForm.subdomain_host.trim() &&
                     (cfConfig?.configured ? (
                       <>
@@ -435,6 +546,7 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
                     <label className="ui-label">frp 版本</label>
                     <input className="ui-input font-mono" value={srvForm.version} onChange={(e) => setS('version', e.target.value)} />
                   </div>
+                  <PkgSourceField value={pkgSource} onChange={setPkgSource} />
                 </div>
                 <label className="flex items-center gap-2 text-body">
                   <input type="checkbox" checked={srvForm.open_firewall} onChange={(e) => setS('open_firewall', e.target.checked)} /> ufw 启用时自动放行所需端口
@@ -485,6 +597,9 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
                     <input className="ui-input font-mono" value={cliForm.version} onChange={(e) => setC('version', e.target.value)} />
                   </div>
                 </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <PkgSourceField value={pkgSource} onChange={setPkgSource} />
+                </div>
                 {!foreign && (
                   <label className="flex items-center gap-2 text-body">
                     <input type="checkbox" checked={cliForm.overwrite} onChange={(e) => setC('overwrite', e.target.checked)} /> 覆盖已有的非 Dashbord 配置（先自动备份）
@@ -495,12 +610,30 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
             {showForm && formErr && <div className="whitespace-pre-wrap text-tone-error">{formErr}</div>}
             {showForm && (
               <div className="flex justify-end gap-2 pt-1">
+                {state === 'success' && returnTo && (
+                  <button
+                    type="button"
+                    className="ui-btn ui-btn-primary"
+                    onClick={() => {
+                      onClose()
+                      openLink(returnTo)
+                    }}
+                  >
+                    <ArrowLeft className="h-4 w-4" /> 完成，返回组网 · frp
+                  </button>
+                )}
                 {mode === 'frps' && (
                   <button type="button" onClick={loadPreview} className="ui-btn">
                     <Eye className="h-4 w-4" /> 预览配置
                   </button>
                 )}
-                <button type="button" onClick={start} className="ui-btn ui-btn-primary" disabled={detecting || (mode === 'frpc' && !servers?.length)}>
+                <button
+                  type="button"
+                  onClick={start}
+                  className="ui-btn ui-btn-primary"
+                  disabled={detecting || (mode === 'frpc' && !servers?.length) || Object.keys(portConflicts).length > 0}
+                  title={Object.keys(portConflicts).length > 0 ? '有端口已被其他程序占用，请先换一个' : undefined}
+                >
                   {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                   {running ? '后台执行中...' : replacing ? `替换为 Dashbord 管理的 ${mode}` : mode === 'frps' ? '安装 frps' : '安装 frpc'}
                 </button>
@@ -560,6 +693,8 @@ interface DetectPanelProps {
   setChoice: (c: Choice) => void
   inheritToken: boolean
   setInheritToken: (v: boolean) => void
+  keepConfig: boolean
+  setKeepConfig: (v: boolean) => void
   replaceCli: boolean
   setReplaceCli: (v: boolean) => void
 }
@@ -643,7 +778,7 @@ function DetectPanel(p: DetectPanelProps) {
                 <input type="radio" className="mt-0.5" checked={p.choice === 'replace'} onChange={() => p.setChoice('replace')} />
                 <span>
                   <b>替换</b>：停止并禁用原有 frps（服务文件与配置先备份，容器只停止不删除），安装由 Dashbord 管理的 frps。监听端口、端口范围已按原配置预填，
-                  但原配置中表单以外的设置（插件、额外端口等）不会带过来。
+                  默认沿用原配置中的其他设置（vhost 端口、子域名、自定义域名用的 HTTP/HTTPS 端口、插件等）。
                 </span>
               </label>
             </>
@@ -654,6 +789,15 @@ function DetectPanel(p: DetectPanelProps) {
               沿用原 Token（已连接的客户端无需修改）
             </label>
           )}
+          {p.choice === 'replace' && (
+            <label className="flex items-start gap-2 pl-5 text-body">
+              <input type="checkbox" className="mt-0.5" checked={p.keepConfig} onChange={(e) => p.setKeepConfig(e.target.checked)} />
+              <span>
+                沿用原配置中表单以外的设置（推荐，已有客户端的 HTTP/自定义域名隧道才能继续使用）。管理 API 会改为只监听 127.0.0.1，日志改为写入 systemd 日志；
+                配置预览中不含这部分，安装日志会列出沿用的设置。
+              </span>
+            </label>
+          )}
         </div>
       ) : (
         <label className="flex items-start gap-2 text-body">
@@ -661,6 +805,32 @@ function DetectPanel(p: DetectPanelProps) {
           <span>停止原有 frpc 并替换为 Dashbord 安装的 frpc（原服务文件与配置先备份）。原 frpc 上的隧道需要在「隧道」页重新创建。</span>
         </label>
       )}
+    </div>
+  )
+}
+
+/** The program (other than frps, which is being replaced or updated) listening on a port. */
+function portUser(d: FrpDetection | null, port: number): string {
+  const owner = d?.listening?.[String(port)]
+  if (owner === undefined || owner === 'frps') return ''
+  return owner || '未知程序'
+}
+
+function PortBusy({ owner }: { owner?: string }) {
+  if (!owner) return null
+  return <div className="mt-1 text-[12px] text-tone-error">已被 {owner} 占用，请换一个</div>
+}
+
+function PkgSourceField({ value, onChange }: { value: PkgSource; onChange: (v: PkgSource) => void }) {
+  return (
+    <div>
+      <label className="ui-label">安装包来源</label>
+      <select className="ui-input" value={value} onChange={(e) => onChange(e.target.value as PkgSource)}>
+        <option value="auto">自动（下载失败时改为上传）</option>
+        <option value="local">本机下载后上传</option>
+        <option value="remote">目标机器直接下载</option>
+      </select>
+      <div className="mt-1 text-[12px] text-muted">{PKG_SOURCE_HINT[value]}</div>
     </div>
   )
 }
