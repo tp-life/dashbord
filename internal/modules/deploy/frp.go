@@ -291,7 +291,10 @@ func (s *Server) handleInstallFrpc(w http.ResponseWriter, r *http.Request) {
 	rec := &store.FrpClient{HostID: hostID, ServerID: srv.ID, AdminPort: body.AdminPort}
 	var proxies []*store.FrpProxy
 	if old, err := s.Store.GetFrpClientByHost(hostID); err == nil {
-		rec.AdminUser, rec.AdminPass = old.AdminUser, old.AdminPass
+		rec.AdminUser, rec.AdminPass, rec.Options = old.AdminUser, old.AdminPass, old.Options
+		if old.ServerID == srv.ID {
+			rec.Extra = old.Extra
+		}
 		if rec.AdminPort == 0 {
 			rec.AdminPort = old.AdminPort
 		}

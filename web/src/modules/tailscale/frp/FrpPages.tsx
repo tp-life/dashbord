@@ -6,6 +6,7 @@ import { useShell } from '../../../shell/context'
 import { openDeployHost } from '../../../shell/live'
 import type { Host, InitTask } from '../../../types'
 import { ServerConfigViewer, ServerSettingsModal } from './ServerSettings'
+import { ClientSettingsModal } from './ClientSettings'
 import { ClientExtraEditor, LocalImportModal, type LocalDetection } from './LocalImport'
 import { ConnectGuide, ServerProxyList } from './ConnectGuide'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, StatGrid, StatTile, Tag, type Tone } from '../../../ui/kit'
@@ -329,6 +330,7 @@ function LoadingOrError({ data }: { data: FrpData }) {
 export function FrpServersTab({ data, active }: { data: FrpData; active: boolean }) {
   const { notify, confirm } = useShell()
   const [picker, setPicker] = useState(false)
+  const [addExternal, setAddExternal] = useState(false)
   const [editAddr, setEditAddr] = useState<FrpServer | null>(null)
   const [settings, setSettings] = useState<FrpServer | null>(null)
   const [viewConfig, setViewConfig] = useState<FrpServer | null>(null)
@@ -388,6 +390,9 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
             <button className="ui-btn" onClick={() => data.refreshLive(ov, 'servers')}>
               <RefreshCw className="h-3.5 w-3.5" /> 刷新
             </button>
+            <button className="ui-btn" onClick={() => setAddExternal(true)}>
+              <Globe className="h-3.5 w-3.5" /> 添加外部服务端
+            </button>
             <button className="ui-btn ui-btn-primary" onClick={() => setPicker(true)}>
               <Plus className="h-3.5 w-3.5" /> 安装 frps
             </button>
@@ -398,11 +403,16 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
         <EmptyState
           icon={Server}
           title="还没有 frp 服务端"
-          description="frp 和 Tailscale 互补：Tailscale 让你自己的设备互相访问（访问端也要装客户端），frp 把某个端口直接暴露到公网，适合给别人看 demo、接收 webhook、对外开放 NAS 等。先在一台有公网 IP 的机器上安装 frps。"
+          description="frp 和 Tailscale 互补：Tailscale 让你自己的设备互相访问（访问端也要装客户端），frp 把某个端口直接暴露到公网，适合给别人看 demo、接收 webhook、对外开放 NAS 等。可以在公网机器上安装 frps，或直接登记一台已有的外部 frps。"
           action={
-            <button className="ui-btn ui-btn-primary" onClick={() => setPicker(true)}>
-              <Plus className="h-3.5 w-3.5" /> 安装 frps
-            </button>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button className="ui-btn" onClick={() => setAddExternal(true)}>
+                <Globe className="h-3.5 w-3.5" /> 添加外部服务端
+              </button>
+              <button className="ui-btn ui-btn-primary" onClick={() => setPicker(true)}>
+                <Plus className="h-3.5 w-3.5" /> 安装 frps
+              </button>
+            </div>
           }
         />
       ) : (
@@ -532,10 +542,71 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
         </div>
       )}
       {picker && <HostPicker mode="frps" exclude={new Set(ov.servers.filter((s) => !s.external).map((s) => s.host_id))} onClose={() => setPicker(false)} />}
+      {addExternal && <ExternalServerModal onClose={() => setAddExternal(false)} onSaved={data.refresh} />}
       {editAddr && <AddrEditor server={editAddr} onClose={() => setEditAddr(null)} onSaved={data.refresh} />}
       {settings && <ServerSettingsModal server={settings} onClose={() => setSettings(null)} onSaved={data.refresh} />}
       {viewConfig && <ServerConfigViewer server={viewConfig} onClose={() => setViewConfig(null)} />}
     </Page>
+  )
+}
+
+function ExternalServerModal({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+  const { notify } = useShell()
+  const [addr, setAddr] = useState('')
+  const [port, setPort] = useState('7000')
+  const [token, setToken] = useState('')
+  const [sub, setSub] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const save = async () => {
+    setBusy(true)
+    setErr('')
+    try {
+      await api('/api/frp/servers/external', {
+        method: 'POST',
+        body: JSON.stringify({ addr: addr.trim(), bind_port: Number(port) || 7000, token: token.trim(), subdomain_host: sub.trim() }),
+      })
+      notify('已添加外部服务端')
+      onSaved()
+      onClose()
+    } catch (e: any) {
+      setErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal title="添加外部 frps 服务端" onClose={busy ? () => {} : onClose}>
+      <fieldset disabled={busy} className="space-y-3">
+        <p className="text-muted">登记一台不在本机 Dashbord「部署 · 机器」里的 frps（仅保存连接信息，用来安装与管理本机或远程 frpc）。</p>
+        <div className="grid grid-cols-3 gap-3">
+          <div className="col-span-2">
+            <label className="ui-label">服务端地址（IP 或域名）</label>
+            <input className="ui-input font-mono" value={addr} onChange={(e) => setAddr(e.target.value)} placeholder="frp.example.com 或 1.2.3.4" />
+          </div>
+          <div>
+            <label className="ui-label">监听端口</label>
+            <input className="ui-input font-mono" value={port} onChange={(e) => setPort(e.target.value)} />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="ui-label">Token（可选）</label>
+            <input className="ui-input font-mono" type="password" autoComplete="new-password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="服务端 auth.token" />
+          </div>
+          <div>
+            <label className="ui-label">HTTP 子域名根域（可选）</label>
+            <input className="ui-input font-mono" value={sub} onChange={(e) => setSub(e.target.value)} placeholder="服务端的 subDomainHost" />
+          </div>
+        </div>
+        {err && <Notice tone="error">{err}</Notice>}
+      </fieldset>
+      <div className="mt-4 flex justify-end">
+        <button className="ui-btn ui-btn-primary" disabled={busy || !addr.trim()} onClick={save}>
+          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />} 添加
+        </button>
+      </div>
+    </Modal>
   )
 }
 
@@ -615,6 +686,7 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
   const [picker, setPicker] = useState(false)
   const [localForm, setLocalForm] = useState(false)
   const [importing, setImporting] = useState(false)
+  const [settingsOf, setSettingsOf] = useState<FrpClient | null>(null)
   const [extraOf, setExtraOf] = useState<FrpClient | null>(null)
   const [config, setConfig] = useState<{ client: FrpClient; path: string; config: string } | null>(null)
   const [busy, setBusy] = useState('')
@@ -675,7 +747,7 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
             <button className="ui-btn" onClick={() => data.refreshLive(ov, 'clients')}>
               <RefreshCw className="h-3.5 w-3.5" /> 刷新
             </button>
-            <button className="ui-btn" disabled={ov.servers.length === 0} onClick={() => setPicker(true)}>
+            <button className="ui-btn" onClick={() => setPicker(true)}>
               <Server className="h-3.5 w-3.5" /> 远程机器安装
             </button>
             <button
@@ -688,7 +760,7 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
             </button>
             <button
               className="ui-btn ui-btn-primary"
-              disabled={ov.servers.length === 0 || Boolean(ov.local_unsupported)}
+              disabled={Boolean(ov.local_unsupported)}
               title={ov.local_unsupported || undefined}
               onClick={() => setLocalForm(true)}
             >
@@ -697,11 +769,34 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
           </>
         }
       />
-      {ov.servers.length === 0 && <Notice tone="info">请先在「服务端」页安装或接管一个 frps；如果本机已经在用 frpc，也可以直接「导入本机已有 frpc」。</Notice>}
+      {ov.servers.length === 0 && (
+        <Notice tone="info">
+          当前还没有登记 frps 服务端：可以直接点「本机安装 frpc」或「远程机器安装」在表单里填写外部服务端地址；也可以在「服务端」页安装 / 添加外部服务端，或「导入本机已有 frpc」。
+        </Notice>
+      )}
       {ov.clients.length === 0 ? (
-        ov.servers.length > 0 && (
-          <EmptyState icon={Laptop} title="还没有客户端" description="在本机或远程机器上安装 frpc（或导入本机已有的 frpc）后，就可以在「隧道」页添加端口映射。" />
-        )
+        <EmptyState
+          icon={Laptop}
+          title="还没有客户端"
+          description="在本机或远程机器上直接安装 frpc（支持连接已登记或外部 frps），或导入本机已有的 frpc 后，就可以在「隧道」页添加端口映射。"
+          action={
+            <div className="flex flex-wrap justify-center gap-2">
+              {!ov.local_unsupported && (
+                <>
+                  <button className="ui-btn ui-btn-primary" onClick={() => setLocalForm(true)}>
+                    <Laptop className="h-3.5 w-3.5" /> 本机安装 frpc
+                  </button>
+                  <button className="ui-btn" onClick={() => setImporting(true)}>
+                    <FileInput className="h-3.5 w-3.5" /> 导入本机已有 frpc
+                  </button>
+                </>
+              )}
+              <button className="ui-btn" onClick={() => setPicker(true)}>
+                <Server className="h-3.5 w-3.5" /> 远程机器安装
+              </button>
+            </div>
+          }
+        />
       ) : (
         <div className="ui-card overflow-x-auto">
           <table className="ui-table min-w-[760px]">
@@ -786,14 +881,15 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
                         )}
                         <RowMenu
                           items={[
-                            { label: '重启', icon: RotateCw, onClick: () => control(c, 'restart') },
+                            { label: '配置', icon: Settings2, onClick: () => setSettingsOf(c) },
+                            { label: '查看 frpc.toml', icon: FileCode2, onClick: () => showConfig(c) },
                             {
                               label: '重新推送配置',
                               icon: Upload,
                               onClick: () => act(c, 'apply', () => api(`/api/frp/clients/${c.id}/apply`, { method: 'POST' })),
                             },
-                            { label: '查看 frpc.toml', icon: FileCode2, onClick: () => showConfig(c) },
-                            { label: '附加配置（原样保留）', icon: SquarePen, onClick: () => setExtraOf(c) },
+                            { label: '重启', icon: RotateCw, onClick: () => control(c, 'restart') },
+                            { label: '附加配置（TOML）', icon: SquarePen, onClick: () => setExtraOf(c) },
                             ...(c.local
                               ? []
                               : [{ label: '重新安装', icon: RotateCw, onClick: () => openDeployHost({ kind: 'frp', mode: 'frpc', hostId: c.host_id, from: FRP_CLIENTS }) }]),
@@ -812,12 +908,13 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
       {picker && <HostPicker mode="frpc" exclude={new Set(ov.clients.map((c) => c.host_id))} onClose={() => setPicker(false)} />}
       {localForm && <LocalInstall servers={ov.servers} current={ov.clients.find((c) => c.local)} onClose={() => setLocalForm(false)} onDone={data.refresh} />}
       {importing && <LocalImportModal onClose={() => setImporting(false)} onDone={data.refresh} />}
+      {settingsOf && <ClientSettingsModal client={settingsOf} servers={ov.servers} onClose={() => setSettingsOf(null)} onSaved={data.refresh} />}
       {extraOf && <ClientExtraEditor client={extraOf} label={<ClientName c={extraOf} />} onClose={() => setExtraOf(null)} onSaved={data.refresh} />}
       {config && (
         <Modal title={<>frpc 配置 · <ClientName c={config.client} /></>} onClose={() => setConfig(null)} wide>
           <div className="mb-2 font-mono text-muted">{config.path}</div>
           <pre className="overflow-auto rounded-lg border border-hairline-soft bg-surface p-3 font-mono text-[12px] leading-relaxed text-body">{config.config}</pre>
-          <p className="mt-2 text-muted">该文件由 Dashbord 生成，隧道请在「隧道」页修改，其余原样保留的部分在客户端菜单「附加配置」中修改；Token 与密码已隐藏。</p>
+          <p className="mt-2 text-muted">该文件由 Dashbord 生成，可在客户端菜单「配置」中以表单修改参数，隧道请在「隧道」页修改；Token 与密码已隐藏。</p>
         </Modal>
       )}
     </Page>
@@ -826,7 +923,12 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
 
 function LocalInstall({ servers, current, onClose, onDone }: { servers: FrpServer[]; current?: FrpClient; onClose: () => void; onDone: () => void }) {
   const { notify } = useShell()
+  const [serverMode, setServerMode] = useState<'existing' | 'external'>(servers.length > 0 ? 'existing' : 'external')
   const [serverId, setServerId] = useState(current?.server_id || servers[0]?.id || '')
+  const [extAddr, setExtAddr] = useState('')
+  const [extPort, setExtPort] = useState('7000')
+  const [extToken, setExtToken] = useState('')
+  const [extSub, setExtSub] = useState('')
   const [name, setName] = useState(current ? current.name : 'local')
   const [adminPort, setAdminPort] = useState(String(current?.admin_port || 7400))
   const [version, setVersion] = useState('latest')
@@ -841,15 +943,26 @@ function LocalInstall({ servers, current, onClose, onDone }: { servers: FrpServe
       .catch(() => setBinaries([]))
   }, [])
   const known = (binaries || []).some((b) => b.path === bin)
-  const selectedServer = servers.find((s) => s.id === serverId)
+  const selectedServer = serverMode === 'existing' ? servers.find((s) => s.id === serverId) : undefined
+  const canInstall = serverMode === 'existing' ? Boolean(serverId) : Boolean(extAddr.trim())
   const install = async () => {
     setBusy(true)
     setErr('')
     setLog([bin ? '正在安装...' : '正在安装，下载 frp 可能需要一点时间...'])
     try {
+      const payload =
+        serverMode === 'existing'
+          ? { server_id: serverId, name, admin_port: Number(adminPort) || 7400, version, bin_path: bin.trim() }
+          : {
+              external_server: { addr: extAddr.trim(), bind_port: Number(extPort) || 7000, token: extToken.trim(), subdomain_host: extSub.trim() },
+              name,
+              admin_port: Number(adminPort) || 7400,
+              version,
+              bin_path: bin.trim(),
+            }
       const r = await api<{ log: string[] }>('/api/frp/clients/local', {
         method: 'POST',
-        body: JSON.stringify({ server_id: serverId, name, admin_port: Number(adminPort) || 7400, version, bin_path: bin.trim() }),
+        body: JSON.stringify(payload),
       })
       setLog(r.log)
       notify('本机 frpc 已安装')
@@ -867,22 +980,69 @@ function LocalInstall({ servers, current, onClose, onDone }: { servers: FrpServe
         <p className="text-muted">
           以用户服务运行（Linux: systemd --user，macOS: LaunchAgent），不需要 root。{current && '已有隧道会保留。'}
         </p>
-        <div>
-          <label className="ui-label">连接到服务端</label>
-          <select className="ui-input" value={serverId} onChange={(e) => setServerId(e.target.value)}>
-            {servers.map((s) => (
-              <option key={s.id} value={s.id}>
-                {serverLabel(s)} · {s.addr}:{s.bind_port}
-              </option>
-            ))}
-          </select>
-          {selectedServer && selectedServer.has_token === false && (
-            <div className="mt-2">
-              <Notice tone="warn">
-                {selectedServer.secret_unreadable
-                  ? '该服务端的密钥无法解密（可能来自其他机器的数据），安装后的 frpc 不会写入 Token，可能无法连上服务端。建议先在「服务端」页补充 Token 或重新接管。'
-                  : '该服务端记录没有 Token，安装后的 frpc 不会写入 auth.token；若服务端开启了 Token 认证将无法连接，请先在「服务端」页补充 Token。'}
-              </Notice>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <label className="ui-label mb-0">连接到服务端</label>
+            {servers.length > 0 && (
+              <Segmented
+                value={serverMode}
+                onChange={setServerMode}
+                options={[
+                  { value: 'existing', label: '已有服务端' },
+                  { value: 'external', label: '填写外部服务端' },
+                ]}
+              />
+            )}
+          </div>
+          {serverMode === 'existing' ? (
+            <>
+              <select className="ui-input" value={serverId} onChange={(e) => setServerId(e.target.value)}>
+                {servers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {serverLabel(s)} · {s.addr}:{s.bind_port}
+                  </option>
+                ))}
+              </select>
+              {selectedServer && selectedServer.has_token === false && (
+                <div className="mt-2">
+                  <Notice tone="warn">
+                    {selectedServer.secret_unreadable
+                      ? '该服务端的密钥无法解密（可能来自其他机器的数据），安装后的 frpc 不会写入 Token，可能无法连上服务端。建议先在「服务端」页补充 Token 或重新接管。'
+                      : '该服务端记录没有 Token，安装后的 frpc 不会写入 auth.token；若服务端开启了 Token 认证将无法连接，请先在「服务端」页补充 Token。'}
+                  </Notice>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="space-y-2.5 rounded-lg border border-hairline-soft bg-surface p-3">
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="col-span-2">
+                  <label className="ui-label">服务端地址（IP 或域名）</label>
+                  <input className="ui-input font-mono" value={extAddr} onChange={(e) => setExtAddr(e.target.value)} placeholder="frp.example.com 或 1.2.3.4" />
+                </div>
+                <div>
+                  <label className="ui-label">端口</label>
+                  <input className="ui-input font-mono" value={extPort} onChange={(e) => setExtPort(e.target.value)} />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="ui-label">Token（可选）</label>
+                  <input
+                    className="ui-input font-mono"
+                    type="password"
+                    autoComplete="new-password"
+                    value={extToken}
+                    onChange={(e) => setExtToken(e.target.value)}
+                    placeholder="服务端 auth.token"
+                  />
+                </div>
+                <div>
+                  <label className="ui-label">HTTP 子域名根域（可选）</label>
+                  <input className="ui-input font-mono" value={extSub} onChange={(e) => setExtSub(e.target.value)} placeholder="如 frp.example.com" />
+                </div>
+              </div>
+              <div className="text-[12px] text-muted">安装成功后会自动登记为外部服务端，之后可在「服务端」页修改连接信息，在客户端菜单「配置」中以表单调整高级参数。</div>
             </div>
           )}
         </div>
@@ -929,7 +1089,7 @@ function LocalInstall({ servers, current, onClose, onDone }: { servers: FrpServe
             完成
           </button>
         ) : (
-          <button className="ui-btn ui-btn-primary" disabled={busy || !serverId} onClick={install}>
+          <button className="ui-btn ui-btn-primary" disabled={busy || !canInstall} onClick={install}>
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Laptop className="h-3.5 w-3.5" />} 安装
           </button>
         )}

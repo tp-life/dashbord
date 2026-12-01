@@ -314,3 +314,54 @@ func TestImportManagedConfigRoundTrip(t *testing.T) {
 		t.Fatalf("round trip changed the config:\nwant %v\ngot  %v", want, got)
 	}
 }
+
+func TestClientOptionsFormSettingsRenderAndValidate(t *testing.T) {
+	tlsOff := false
+	muxOn := true
+	exitTrue := true
+	o := ClientOptions{
+		ServerAddr: "frp.example.com", ServerPort: 7000, Token: "tok-12345678", User: "mac",
+		AdminPort: 7400, AdminUser: "admin", AdminPass: "adm-12345678",
+		Protocol: "kcp", TLSEnable: &tlsOff, TCPMux: &muxOn, PoolCount: 4,
+		HeartbeatInterval: 30, HeartbeatTimeout: 90, LogLevel: "debug", LogMaxDays: 7, LoginFailExit: &exitTrue,
+	}
+	if err := o.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := o.RenderConfig()
+	for _, want := range []string{
+		`loginFailExit = true`,
+		`log.level = "debug"`,
+		`log.maxDays = 7`,
+		`transport.protocol = "kcp"`,
+		`transport.tls.enable = false`,
+		`transport.tcpMux = true`,
+		`transport.poolCount = 4`,
+		`transport.heartbeatInterval = 30`,
+		`transport.heartbeatTimeout = 90`,
+	} {
+		if !strings.Contains(cfg, want) {
+			t.Errorf("frpc.toml missing %q:\n%s", want, cfg)
+		}
+	}
+	if _, err := decodeTree("toml", cfg); err != nil {
+		t.Fatalf("rendered frpc.toml invalid TOML: %v\n%s", err, cfg)
+	}
+	// SavedJSON round-trip.
+	saved := ParseClientSavedSettings(o.SavedJSON())
+	if saved.Protocol != "kcp" || saved.PoolCount != 4 || saved.TLSEnable == nil || *saved.TLSEnable || saved.LoginFailExit == nil || !*saved.LoginFailExit {
+		t.Fatalf("saved settings round-trip: %+v", saved)
+	}
+	// Duplicate transport table in extra must be rejected when form sets transport fields.
+	if err := ValidateClientExtraForOptions(`transport.protocol = "quic"`, &o); err == nil {
+		t.Fatal("duplicate transport in extra should be rejected")
+	}
+	// Heartbeat timeout must exceed interval.
+	bad := o
+	bad.HeartbeatTimeout = 20
+	if err := bad.Normalize(); err == nil {
+		t.Fatal("heartbeatTimeout <= heartbeatInterval should fail")
+	}
+	// Restart script must be valid bash.
+	bashSyntax(t, o.RenderClientRestartScript())
+}

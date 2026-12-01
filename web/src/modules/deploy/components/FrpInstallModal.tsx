@@ -128,6 +128,8 @@ export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChan
   const mode = target?.mode || 'frps'
   const [srvForm, setSrvForm] = useState<ServerForm>(SERVER_DEFAULTS)
   const [cliForm, setCliForm] = useState<ClientForm>({ server_id: '', name: '', admin_port: '7400', version: 'latest', overwrite: false })
+  const [cliServerMode, setCliServerMode] = useState<'existing' | 'external'>('existing')
+  const [extSrv, setExtSrv] = useState({ addr: '', bind_port: '7000', token: '', subdomain_host: '' })
   const [servers, setServers] = useState<ServerOption[] | null>(null)
   const [existing, setExisting] = useState<{ server?: ServerOption; client?: ClientRecord }>({})
   const [preview, setPreview] = useState<{ config: string; script: string } | null>(null)
@@ -165,6 +167,8 @@ export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChan
     api<{ servers: ServerOption[]; clients: ClientRecord[] }>('/api/frp/overview')
       .then((o) => {
         setServers(o.servers)
+        setCliServerMode(o.servers.length > 0 ? 'existing' : 'external')
+        setExtSrv({ addr: '', bind_port: '7000', token: '', subdomain_host: '' })
         const server = o.servers.find((s) => s.host_id === host.id)
         const client = o.clients.find((c) => c.host_id === host.id)
         setExisting({ server, client })
@@ -294,8 +298,12 @@ export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChan
 
   const start = async () => {
     setFormErr('')
-    if (mode === 'frpc' && !cliForm.server_id) {
+    if (mode === 'frpc' && cliServerMode === 'existing' && !cliForm.server_id) {
       setFormErr('请先选择一个 frps 服务端')
+      return
+    }
+    if (mode === 'frpc' && cliServerMode === 'external' && !extSrv.addr.trim()) {
+      setFormErr('请填写外部服务端地址')
       return
     }
     if (mode === 'frpc' && foreign && !replaceCli) {
@@ -304,8 +312,26 @@ export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChan
     }
     stream.begin()
     try {
+      let targetServerId = cliForm.server_id
+      if (mode === 'frpc' && cliServerMode === 'external') {
+        const res = await api<{ server: ServerOption }>('/api/frp/servers/external', {
+          method: 'POST',
+          body: JSON.stringify({
+            addr: extSrv.addr.trim(),
+            bind_port: Number(extSrv.bind_port) || 7000,
+            token: extSrv.token.trim(),
+            subdomain_host: extSrv.subdomain_host.trim(),
+          }),
+        })
+        targetServerId = res.server.id
+        setServers((prev) => [...(prev || []), res.server])
+        setCliForm((f) => ({ ...f, server_id: targetServerId }))
+        setCliServerMode('existing')
+      }
       const body =
-        mode === 'frps' ? serverPayload() : { ...cliForm, admin_port: Number(cliForm.admin_port) || 7400, replace: replacing, package_source: pkgSource }
+        mode === 'frps'
+          ? serverPayload()
+          : { ...cliForm, server_id: targetServerId, admin_port: Number(cliForm.admin_port) || 7400, replace: replacing, package_source: pkgSource }
       const created = await api<InitTask>(`/api/hosts/${host.id}/${mode}`, { method: 'POST', body: JSON.stringify(body) })
       onTasksChange()
       setActiveTaskId(created.id)
@@ -566,25 +592,83 @@ export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChan
                   在这台机器上安装 frp 客户端（systemd 服务 frpc），连接到已安装的 frps。隧道在「组网 · frp · 隧道」中统一管理，保存后自动下发并热加载。
                   {existing.client && <div className="mt-1.5 text-body">该机器已有 frpc；重装会保留已有隧道。</div>}
                 </div>
-                {servers && servers.length === 0 ? (
-                  <div className="rounded-lg border border-hairline-soft bg-surface p-3 text-[12px] text-tone-warn">
-                    还没有 frps 服务端：请先在一台有公网 IP 的机器上执行「安装 frps」。
-                  </div>
-                ) : (
-                  <div>
-                    <label className="ui-label">连接到服务端</label>
-                    <select className="ui-input" value={cliForm.server_id} onChange={(e) => setC('server_id', e.target.value)}>
-                      {(servers || []).map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.host_name || s.addr} · {s.addr}:{s.bind_port}
-                        </option>
-                      ))}
-                    </select>
-                    {selectedServer?.host_id === host.id && (
-                      <div className="mt-1 text-[12px] text-muted">客户端与服务端在同一台机器上也可以，例如把仅监听本地的服务暴露出去。</div>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="ui-label mb-0">连接到服务端</label>
+                    {servers && servers.length > 0 && (
+                      <div className="inline-flex rounded-lg border border-hairline-soft bg-surface p-0.5 text-[11px]">
+                        {(['existing', 'external'] as const).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setCliServerMode(m)}
+                            className={`rounded px-2 py-0.5 ${cliServerMode === m ? 'bg-surface-strong font-medium text-ink' : 'text-muted hover:text-ink'}`}
+                          >
+                            {m === 'existing' ? '已有服务端' : '填写外部服务端'}
+                          </button>
+                        ))}
+                      </div>
                     )}
                   </div>
-                )}
+                  {cliServerMode === 'existing' && servers && servers.length > 0 ? (
+                    <>
+                      <select className="ui-input" value={cliForm.server_id} onChange={(e) => setC('server_id', e.target.value)}>
+                        {servers.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.host_name || s.addr} · {s.addr}:{s.bind_port}
+                          </option>
+                        ))}
+                      </select>
+                      {selectedServer?.host_id === host.id && (
+                        <div className="mt-1 text-[12px] text-muted">客户端与服务端在同一台机器上也可以，例如把仅监听本地的服务暴露出去。</div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="space-y-2 rounded-lg border border-hairline-soft bg-surface p-3">
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="col-span-2">
+                          <label className="ui-label">服务端地址（IP 或域名）</label>
+                          <input
+                            className="ui-input font-mono"
+                            value={extSrv.addr}
+                            onChange={(e) => setExtSrv((x) => ({ ...x, addr: e.target.value }))}
+                            placeholder="frp.example.com 或 1.2.3.4"
+                          />
+                        </div>
+                        <div>
+                          <label className="ui-label">端口</label>
+                          <input
+                            className="ui-input font-mono"
+                            value={extSrv.bind_port}
+                            onChange={(e) => setExtSrv((x) => ({ ...x, bind_port: e.target.value }))}
+                          />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="ui-label">Token（可选）</label>
+                          <input
+                            className="ui-input font-mono"
+                            type="password"
+                            autoComplete="new-password"
+                            value={extSrv.token}
+                            onChange={(e) => setExtSrv((x) => ({ ...x, token: e.target.value }))}
+                            placeholder="服务端 auth.token"
+                          />
+                        </div>
+                        <div>
+                          <label className="ui-label">HTTP 子域名根域（可选）</label>
+                          <input
+                            className="ui-input font-mono"
+                            value={extSrv.subdomain_host}
+                            onChange={(e) => setExtSrv((x) => ({ ...x, subdomain_host: e.target.value }))}
+                            placeholder="如 frp.example.com"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="ui-label">客户端标识</label>
@@ -634,7 +718,11 @@ export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChan
                   type="button"
                   onClick={start}
                   className="ui-btn ui-btn-primary"
-                  disabled={detecting || (mode === 'frpc' && !servers?.length) || Object.keys(portConflicts).length > 0}
+                  disabled={
+                    detecting ||
+                    (mode === 'frpc' && (cliServerMode === 'existing' ? !servers?.length : !extSrv.addr.trim())) ||
+                    Object.keys(portConflicts).length > 0
+                  }
                   title={Object.keys(portConflicts).length > 0 ? '有端口已被其他程序占用，请先换一个' : undefined}
                 >
                   {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}

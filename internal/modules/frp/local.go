@@ -272,6 +272,53 @@ func (m *Module) applyLocalClient(ctx context.Context, c *store.FrpClient, opts 
 	return "frpc 配置已热加载", nil
 }
 
+// restartLocalClient writes and verifies frpc.toml, then restarts the local frpc service (when
+// running) and waits for the new admin API, rolling back the previous config on failure.
+func (m *Module) restartLocalClient(ctx context.Context, c *store.FrpClient, opts *frpkit.ClientOptions) (string, error) {
+	cfg := m.configPath()
+	next := cfg + ".new"
+	if err := writeFileAtomic(next, []byte(opts.RenderConfig()), 0o600); err != nil {
+		return "", err
+	}
+	if err := m.verifyConfig(ctx, m.clientBin(c), next); err != nil {
+		os.Remove(next)
+		return "", err
+	}
+	prev, prevErr := os.ReadFile(cfg)
+	if err := os.Rename(next, cfg); err != nil {
+		return "", err
+	}
+	kind, scope, ref := m.localRef()
+	if st := m.local.StatusOfRef(ctx, kind, scope, ref); localState(st.State) != stateRunning {
+		return "frpc 未在运行，配置已保存，启动后生效", nil
+	}
+	restore := func() {
+		if prevErr == nil {
+			_ = writeFileAtomic(cfg, prev, 0o600)
+			_, _ = m.local.ControlRef(context.Background(), kind, scope, ref, "restart")
+		}
+	}
+	if _, err := m.local.ControlRef(ctx, kind, scope, ref, "restart"); err != nil {
+		restore()
+		return "", fmt.Errorf("frpc 重启失败，已还原上一份配置: %w", err)
+	}
+	probe := *c
+	probe.AdminPort, probe.AdminUser, probe.AdminPass = opts.AdminPort, opts.AdminUser, opts.AdminPass
+	for i := 0; i < 15; i++ {
+		if m.localAPI(ctx, &probe, "/api/status", nil) == nil {
+			return "frpc 配置已应用并重启", nil
+		}
+		select {
+		case <-ctx.Done():
+			restore()
+			return "", ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	restore()
+	return "", errors.New("frpc 重启后管理 API 15 秒内未就绪，已还原上一份配置")
+}
+
 // localClientStatus reports the local frpc process state and its proxies.
 func (m *Module) localClientStatus(ctx context.Context, c *store.FrpClient) (string, []ClientProxyStatus, error) {
 	kind, scope, ref := m.localRef()
@@ -405,7 +452,7 @@ func (m *Module) ensureLocalServiceListed() {
 }
 
 // installLocal installs the local frpc connected to srv and records it.
-func (m *Module) installLocal(ctx context.Context, srv *store.FrpServer, rec *store.FrpClient, version string, emit func(string)) error {
+func (m *Module) installLocal(ctx context.Context, srv *store.FrpServer, rec *store.FrpClient, version string, updateExtSrv bool, emit func(string)) error {
 	if err := m.localSupported(); err != nil {
 		return err
 	}
@@ -413,6 +460,9 @@ func (m *Module) installLocal(ctx context.Context, srv *store.FrpServer, rec *st
 	if old, err := m.st.GetFrpClientByHost(""); err == nil {
 		if rec.AdminPass == "" {
 			rec.AdminUser, rec.AdminPass = old.AdminUser, old.AdminPass
+		}
+		if rec.Options == "" {
+			rec.Options = old.Options
 		}
 		if proxies, err = m.st.ListFrpProxies(old.ID); err != nil {
 			return err
@@ -431,6 +481,18 @@ func (m *Module) installLocal(ctx context.Context, srv *store.FrpServer, rec *st
 	if err := m.deployLocal(ctx, rec, &opts, version, emit); err != nil {
 		return err
 	}
+	if srv.ID == "" {
+		srv.HostID = store.NewExternalFrpHostID()
+		if err := m.st.UpsertFrpServer(srv); err != nil {
+			return fmt.Errorf("frpc 已运行，但保存外部服务端记录失败: %w", err)
+		}
+		emit(fmt.Sprintf("已登记外部服务端 %s:%d", srv.Addr, srv.BindPort))
+	} else if updateExtSrv {
+		if err := m.st.UpsertFrpServer(srv); err != nil {
+			emit("更新外部服务端记录失败: " + err.Error())
+		}
+	}
+	rec.ServerID = srv.ID
 	if err := m.st.UpsertFrpClient(rec); err != nil {
 		return err
 	}

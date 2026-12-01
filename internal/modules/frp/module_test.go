@@ -530,3 +530,119 @@ func TestFrpServerSecretUnreadable(t *testing.T) {
 		t.Fatalf("expected unreadable secret flag: %+v", got)
 	}
 }
+
+func TestCreateExternalServer(t *testing.T) {
+	st := openStore(t)
+	m := New(st, &fakeRunner{}, &fakeLocal{}, t.TempDir())
+	r := chi.NewRouter()
+	m.Mount(r)
+
+	req := httptest.NewRequest(http.MethodPost, "/frp/servers/external", bytes.NewBufferString(`{"addr":"frp.example.com","bind_port":7000,"token":"ext-token-123","subdomain_host":"*.sub.example.com"}`))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Server store.FrpServer `json:"server"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.Server.External || !out.Server.HasToken || out.Server.Addr != "frp.example.com" || out.Server.SubdomainHost != "sub.example.com" {
+		t.Fatalf("unexpected external server: %+v", out.Server)
+	}
+	// Duplicate addr:port should return 409 Conflict.
+	req2 := httptest.NewRequest(http.MethodPost, "/frp/servers/external", bytes.NewBufferString(`{"addr":"frp.example.com","bind_port":7000,"token":"other"}`))
+	rec2 := httptest.NewRecorder()
+	r.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusConflict {
+		t.Fatalf("duplicate status %d, want 409: %s", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestClientSettingsFormGetPreviewAndSave(t *testing.T) {
+	st := openStore(t)
+	srv, c := seed(t, st)
+	m := New(st, &fakeRunner{}, &fakeLocal{state: localsvc.StateStopped}, t.TempDir())
+	r := chi.NewRouter()
+	m.Mount(r)
+
+	// GET settings.
+	getReq := httptest.NewRequest(http.MethodGet, "/frp/clients/"+c.ID+"/settings", nil)
+	getRec := httptest.NewRecorder()
+	r.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("get status %d: %s", getRec.Code, getRec.Body.String())
+	}
+
+	payload := `{
+		"server_id": "` + srv.ID + `",
+		"name": "macbook",
+		"admin_port": 7405,
+		"admin_user": "ops",
+		"protocol": "quic",
+		"tls_enable": false,
+		"tcp_mux": true,
+		"pool_count": 3,
+		"heartbeat_interval": 20,
+		"heartbeat_timeout": 60,
+		"log_level": "debug",
+		"log_max_days": 5,
+		"login_fail_exit": false,
+		"extra": ""
+	}`
+
+	// Preview must mask secrets and produce valid TOML with form fields.
+	prevReq := httptest.NewRequest(http.MethodPost, "/frp/clients/"+c.ID+"/settings/preview", bytes.NewBufferString(payload))
+	prevRec := httptest.NewRecorder()
+	r.ServeHTTP(prevRec, prevReq)
+	if prevRec.Code != http.StatusOK {
+		t.Fatalf("preview status %d: %s", prevRec.Code, prevRec.Body.String())
+	}
+	var prevOut struct {
+		Config string `json:"config"`
+	}
+	if err := json.Unmarshal(prevRec.Body.Bytes(), &prevOut); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`user = "macbook"`, `webServer.port = 7405`, `transport.protocol = "quic"`, `transport.tls.enable = false`, `log.level = "debug"`, `auth.token = "********"`} {
+		if !strings.Contains(prevOut.Config, want) {
+			t.Errorf("preview missing %q:\n%s", want, prevOut.Config)
+		}
+	}
+	if strings.Contains(prevOut.Config, "tok-12345678") || strings.Contains(prevOut.Config, "adm-12345678") {
+		t.Fatalf("preview leaked secrets:\n%s", prevOut.Config)
+	}
+
+	// Save writes frpc.toml to disk and persists options_json.
+	putReq := httptest.NewRequest(http.MethodPut, "/frp/clients/"+c.ID+"/settings", bytes.NewBufferString(payload))
+	putRec := httptest.NewRecorder()
+	r.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("save status %d: %s", putRec.Code, putRec.Body.String())
+	}
+	disk, err := os.ReadFile(m.configPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(disk), `transport.protocol = "quic"`) || !strings.Contains(string(disk), `auth.token = "tok-12345678"`) {
+		t.Fatalf("written frpc.toml unexpected:\n%s", disk)
+	}
+	updated, err := st.GetFrpClient(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Name != "macbook" || updated.AdminPort != 7405 || updated.AdminUser != "ops" || !strings.Contains(updated.Options, `"quic"`) {
+		t.Fatalf("client record not updated: %+v", updated)
+	}
+
+	// Conflicting transport in extra must be rejected.
+	badPayload := strings.Replace(payload, `"extra": ""`, `"extra": "transport.protocol = \"kcp\""`, 1)
+	badReq := httptest.NewRequest(http.MethodPut, "/frp/clients/"+c.ID+"/settings", bytes.NewBufferString(badPayload))
+	badRec := httptest.NewRecorder()
+	r.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on duplicate transport, got %d: %s", badRec.Code, badRec.Body.String())
+	}
+}

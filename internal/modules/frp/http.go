@@ -38,6 +38,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/frp/probe", m.handleProbe)
 	m.mountServers(r)
 	m.mountLocalImport(r)
+	m.mountClientSettings(r)
 }
 
 type serverView struct {
@@ -177,34 +178,8 @@ func (m *Module) handleClientConfig(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	masked := *opts
-	if masked.Token != "" {
-		masked.Token = "********"
-	}
-	if masked.AdminPass != "" {
-		masked.AdminPass = "********"
-	}
-	if len(opts.Proxies) > 0 {
-		masked.Proxies = append([]frpkit.Proxy(nil), opts.Proxies...)
-		for i := range masked.Proxies {
-			if masked.Proxies[i].SecretKey != "" {
-				masked.Proxies[i].SecretKey = "********"
-			}
-		}
-	}
-	if len(opts.Visitors) > 0 {
-		masked.Visitors = append([]frpkit.Visitor(nil), opts.Visitors...)
-		for i := range masked.Visitors {
-			if masked.Visitors[i].SecretKey != "" {
-				masked.Visitors[i].SecretKey = "********"
-			}
-		}
-	}
-	cfg := maskSecrets(masked.RenderConfig(), opts.Token, opts.AdminPass)
-	p := frpkit.FrpcConfig
-	if c.IsLocal() {
-		p = m.configPath()
-	}
+	cfg := renderMaskedClientConfig(opts)
+	p := m.clientConfigPath(c)
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"config": cfg, "path": p})
 }
 
@@ -262,10 +237,13 @@ func (m *Module) handleClientControl(w http.ResponseWriter, r *http.Request) {
 }
 
 type localInstallRequest struct {
-	ServerID  string `json:"server_id"`
-	Name      string `json:"name"`
-	AdminPort int    `json:"admin_port"`
-	Version   string `json:"version"`
+	ServerID string `json:"server_id"`
+	// ExternalServer lets a fresh machine install local frpc directly against an external frps
+	// without setting up a remote host first.
+	ExternalServer *externalServerRequest `json:"external_server,omitempty"`
+	Name           string                 `json:"name"`
+	AdminPort      int                    `json:"admin_port"`
+	Version        string                 `json:"version"`
 	// BinPath runs an frpc already installed on this machine instead of downloading one.
 	BinPath string `json:"bin_path"`
 }
@@ -277,9 +255,46 @@ func (m *Module) handleInstallLocal(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	srv, err := m.st.GetFrpServer(body.ServerID)
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, errors.New("请选择一个已安装的 frps 服务端"))
+	var srv *store.FrpServer
+	var updateExtSrv bool
+	if strings.TrimSpace(body.ServerID) != "" {
+		var err error
+		srv, err = m.st.GetFrpServer(body.ServerID)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, errors.New("请选择一个已有的 frps 服务端，或切换到手动填写外部服务端"))
+			return
+		}
+	} else if body.ExternalServer != nil {
+		parsed, err := parseExternalServer(body.ExternalServer)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if existing, err := m.st.FindFrpServerByAddr(parsed.Addr, parsed.BindPort); err == nil {
+			if existing.External {
+				srv = existing
+				if parsed.Token != "" && parsed.Token != existing.Token {
+					srv.Token = parsed.Token
+					updateExtSrv = true
+				}
+				if parsed.SubdomainHost != "" && parsed.SubdomainHost != existing.SubdomainHost {
+					srv.SubdomainHost = parsed.SubdomainHost
+					updateExtSrv = true
+				}
+			} else if parsed.Token != "" && existing.Token != "" && parsed.Token != existing.Token {
+				httpx.WriteErr(w, http.StatusConflict, errors.New("该地址已存在服务端记录，但填写的 Token 与记录不一致；请直接选择该服务端或在服务端页确认 Token"))
+				return
+			} else {
+				srv = existing
+			}
+		} else if errors.Is(err, sql.ErrNoRows) {
+			srv = parsed
+		} else {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+	} else {
+		httpx.WriteErr(w, http.StatusBadRequest, errors.New("请选择一个服务端，或填写外部服务端地址"))
 		return
 	}
 	version, err := frpkit.NormalizeVersion(body.Version)
@@ -307,7 +322,7 @@ func (m *Module) handleInstallLocal(w http.ResponseWriter, r *http.Request) {
 	emit := func(s string) { mu.Lock(); logs = append(logs, s); mu.Unlock() }
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
-	if err := m.installLocal(ctx, srv, rec, version, emit); err != nil {
+	if err := m.installLocal(ctx, srv, rec, version, updateExtSrv, emit); err != nil {
 		httpx.WriteJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "log": logs})
 		return
 	}
@@ -432,7 +447,7 @@ func (m *Module) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 			if c.ServerID != srv.ID {
 				continue
 			}
-			if _, err := m.applyClient(ctx, c); err != nil {
+			if _, err := m.restartClient(ctx, c); err != nil {
 				failed = append(failed, clientLabel(c)+": "+err.Error())
 			}
 		}

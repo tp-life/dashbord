@@ -703,7 +703,8 @@ func (m *Module) handleClientExtra(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	extra := strings.TrimSpace(strings.ReplaceAll(body.Extra, "\r\n", "\n"))
-	if err := frpkit.ValidateClientExtra(extra, srv.Token != ""); err != nil {
+	opts := frpkit.ClientFromRecords(srv, c, nil, nil)
+	if err := frpkit.ValidateClientExtraForOptions(extra, &opts); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}

@@ -218,6 +218,20 @@ func (m *Module) applyRemoteClient(ctx context.Context, c *store.FrpClient, opts
 	return lastLine(out), nil
 }
 
+// restartRemoteClient pushes a remote client's config and restarts frpc with rollback.
+func (m *Module) restartRemoteClient(ctx context.Context, c *store.FrpClient, opts *frpkit.ClientOptions) (string, error) {
+	client, err := m.dialHost(ctx, c.HostID)
+	if err != nil {
+		return "", err
+	}
+	defer client.Close()
+	out, err := client.RunSudoStream(ctx, opts.RenderClientRestartScript(), nil)
+	if err != nil {
+		return "", fmt.Errorf("%s", strings.TrimSpace(lastLines(out, err)))
+	}
+	return lastLine(out), nil
+}
+
 // controlRemoteClient runs systemctl start|stop|restart frpc on the host.
 func (m *Module) controlRemoteClient(ctx context.Context, c *store.FrpClient, action string) error {
 	client, err := m.dialHost(ctx, c.HostID)
