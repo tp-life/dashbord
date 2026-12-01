@@ -26,6 +26,7 @@ import { EnvQuickModal } from './components/EnvQuickModal'
 import { HeadscaleModal } from './components/HeadscaleModal'
 import { ProxyNodeModal } from './components/ProxyNodeModal'
 import { TailnetJoinModal } from './components/TailnetJoinModal'
+import { FrpInstallModal, type FrpInstallMode } from './components/FrpInstallModal'
 import { HostInitModal } from './components/HostInitModal'
 import { LogDrawer } from './components/LogDrawer'
 import { QuickDeployModal } from './components/QuickDeployModal'
@@ -92,11 +93,16 @@ export function DeployModule({ active }: { active: boolean }) {
   const [headscaleHost, setHeadscaleHost] = useState<Host | null>(null)
   const [proxyNodeHost, setProxyNodeHost] = useState<Host | null>(null)
   const [tailnetHost, setTailnetHost] = useState<Host | null>(null)
+  const [frpTarget, setFrpTarget] = useState<{ mode: FrpInstallMode; hostId: string } | null>(null)
   const [hostRequest, setHostRequest] = useState<(DeployHostRequest & { seq: number }) | null>(null)
   useEffect(() => {
     const on = (e: Event) => {
       const req = (e as CustomEvent<DeployHostRequest>).detail
       setTabState('hosts')
+      if (req.kind === 'frp') {
+        setFrpTarget({ mode: req.mode, hostId: req.hostId })
+        return
+      }
       setHostRequest((r) => ({ ...req, seq: (r?.seq || 0) + 1 }))
     }
     window.addEventListener(DEPLOY_HOST_EVENT, on)
@@ -379,6 +385,7 @@ export function DeployModule({ active }: { active: boolean }) {
             onOpenHeadscale={setHeadscaleHost}
             onOpenProxyNode={setProxyNodeHost}
             onOpenTailnet={setTailnetHost}
+            onOpenFrp={(h, mode) => setFrpTarget({ mode, hostId: h.id })}
             request={hostRequest}
             onRequestConfirm={confirm}
             onNotify={notify}
@@ -470,6 +477,17 @@ export function DeployModule({ active }: { active: boolean }) {
         tasks={initTasks}
         onTasksChange={refreshInitTasks}
         onClose={() => setProxyNodeHost(null)}
+        onDone={refreshAll}
+      />
+      <FrpInstallModal
+        target={(() => {
+          const h = frpTarget && overview?.hosts.find((x) => x.id === frpTarget.hostId)
+          return h && frpTarget ? { mode: frpTarget.mode, host: h } : null
+        })()}
+        tasks={initTasks}
+        cfConfig={cfConfig}
+        onTasksChange={refreshInitTasks}
+        onClose={() => setFrpTarget(null)}
         onDone={refreshAll}
       />
       <TailnetJoinModal

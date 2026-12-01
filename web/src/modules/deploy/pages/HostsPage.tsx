@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Edit2, Fingerprint, GitBranch, Globe2, Loader2, Network, Plus, Radio, Server, ShieldCheck, Terminal, Trash2, Wrench, X } from 'lucide-react'
+import { Cable, Edit2, Fingerprint, GitBranch, Globe2, Loader2, Network, Plus, Radio, Server, ShieldCheck, Terminal, Trash2, Wrench, X } from 'lucide-react'
 import { api } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import { useFormGuard } from '../../../hooks/useFormGuard'
@@ -17,6 +17,7 @@ interface Props {
   onOpenHeadscale: (h: Host) => void
   onOpenProxyNode: (h: Host) => void
   onOpenTailnet: (h: Host) => void
+  onOpenFrp: (h: Host, mode: 'frps' | 'frpc') => void
   /** A request from another module (Tailscale nodes): open the add form prefilled, or filter to a host. */
   request?: (DeployHostRequest & { seq: number }) | null
   onRequestConfirm: (state: ConfirmState) => void
@@ -41,7 +42,7 @@ const emptyHost: HostInput = {
   via_proxy: false,
 }
 
-export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpenInit, onOpenHeadscale, onOpenProxyNode, onOpenTailnet, request, onRequestConfirm, onNotify }: Props) {
+export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpenInit, onOpenHeadscale, onOpenProxyNode, onOpenTailnet, onOpenFrp, request, onRequestConfirm, onNotify }: Props) {
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Host | null>(null)
   const [form, setForm] = useState<HostInput>(emptyHost)
@@ -85,7 +86,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
   }
 
   useEffect(() => {
-    if (!request) return
+    if (!request || request.kind === 'frp') return
     if (request.kind === 'show') {
       setGroupFilter('all')
       setSearch(request.query)
@@ -366,6 +367,8 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                                     : [
                                         { label: '安装 Headscale', icon: Network, onClick: () => onOpenHeadscale(h) },
                                         { label: '自建代理节点', icon: Globe2, onClick: () => onOpenProxyNode(h) },
+                                        { label: '安装 frps（内网穿透服务端）', icon: Cable, onClick: () => onOpenFrp(h, 'frps') },
+                                        { label: '安装 frpc（内网穿透客户端）', icon: Cable, onClick: () => onOpenFrp(h, 'frpc') },
                                       ]),
                                   { label: '编辑机器', icon: Edit2, onClick: () => openEdit(h), separator: true },
                                   { label: '删除机器', icon: Trash2, danger: true, onClick: () => remove(h) },

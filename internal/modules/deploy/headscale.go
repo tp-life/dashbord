@@ -150,6 +150,11 @@ func (s *Server) handlePreviewHeadscale(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) upsertHeadscaleDNS(ctx context.Context, domain, target string, emit func(string)) error {
 	emit(fmt.Sprintf("[Cloudflare] 写入 DNS 记录 %s -> %s（仅 DNS，不走 CF 代理，Headscale 不支持 CF 代理）", domain, target))
+	return s.upsertDNSOnly(ctx, domain, target, "Managed by Dashbord (headscale)", emit)
+}
+
+// upsertDNSOnly creates or updates a DNS-only (not CF-proxied) record domain -> target.
+func (s *Server) upsertDNSOnly(ctx context.Context, domain, target, comment string, emit func(string)) error {
 	cf, err := s.newCFClient("")
 	if err != nil {
 		return err
@@ -160,7 +165,7 @@ func (s *Server) upsertHeadscaleDNS(ctx context.Context, domain, target string, 
 		Domain:  domain,
 		Content: target,
 		Proxied: false,
-		Comment: "Managed by Dashbord (headscale)",
+		Comment: comment,
 	})
 	if err != nil {
 		return fmt.Errorf("写入 Cloudflare DNS 失败: %w", err)

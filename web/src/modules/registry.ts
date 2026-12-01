@@ -11,6 +11,8 @@ export interface ConnectorModuleDef {
   icon: any
   color: string
   sub: string
+  /** Sidebar label overriding the connector title (e.g. 组网 for Tailscale + frp). */
+  label?: string
 }
 
 export const CONNECTOR_MODULES: Record<string, ConnectorModuleDef> = {
@@ -24,7 +26,8 @@ export const CONNECTOR_MODULES: Record<string, ConnectorModuleDef> = {
     component: lazy(() => import('./tailscale/TailscaleModule').then((m) => ({ default: m.TailscaleModule }))),
     icon: Network,
     color: 'bg-violet-600 shadow-violet-600/30',
-    sub: 'Tailnet 节点管理',
+    label: '组网',
+    sub: 'Tailscale · frp 内网穿透',
   },
 }
 

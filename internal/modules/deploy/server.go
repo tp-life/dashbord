@@ -126,6 +126,9 @@ func (s *Server) Mount(r chi.Router) {
 		r.Post("/hosts/{id}/proxy-node", s.handleInstallProxyNode)
 		r.Post("/hosts/{id}/tailnet-join", s.handleTailnetJoin)
 		r.Post("/proxy-node/preview", s.handlePreviewProxyNode)
+		r.Post("/hosts/{id}/frps", s.handleInstallFrps)
+		r.Post("/hosts/{id}/frpc", s.handleInstallFrpc)
+		r.Post("/frps/preview", s.handlePreviewFrps)
 
 		// Projects & Local Artifact Hub
 		r.Get("/projects", s.handleListProjects)

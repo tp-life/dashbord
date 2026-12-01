@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Activity, AlertTriangle, Server, Terminal, AtSign, Globe, Globe2, KeyRound, LayoutDashboard, Link2, Loader2, LogIn, LogOut, Network, Power, RefreshCw, Route, ShieldCheck, Users } from 'lucide-react'
+import { Activity, AlertTriangle, Cable, Laptop, Server, Terminal, AtSign, Globe, Globe2, KeyRound, LayoutDashboard, Link2, Loader2, LogIn, LogOut, Network, Power, RefreshCw, Route, ShieldCheck, Users } from 'lucide-react'
 import { api, formatBytes, formatTime } from '../../api'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, StatGrid, StatTile, StatusDot, Tag } from '../../ui/kit'
 import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
@@ -8,6 +8,7 @@ import { Snippet } from '../proxyd/remote/ui'
 import { openDeployHost } from '../../shell/live'
 import type { Host } from '../../types'
 import { ConnectorStateBanner, ServiceLinkCard, useConnectorSpec, useModuleTab } from '../connectorKit'
+import { FrpClientsTab, FrpServersTab, FrpTunnelsTab, useFrp } from './frp/FrpPages'
 
 const BASE = '/api/x/tailscale'
 
@@ -72,8 +73,9 @@ interface Status {
   register_command?: string
 }
 
-type Tab = 'overview' | 'peers' | 'login'
-const TABS: readonly Tab[] = ['overview', 'peers', 'login']
+type Tab = 'overview' | 'peers' | 'login' | 'frp-servers' | 'frp-clients' | 'frp-tunnels'
+const TABS: readonly Tab[] = ['overview', 'peers', 'login', 'frp-servers', 'frp-clients', 'frp-tunnels']
+const isFrpTab = (t: Tab) => t.startsWith('frp-')
 
 const STATE_LABEL: Record<string, { label: string; cls: string }> = {
   Running: { label: '已连接', cls: 'bg-tone-ok-soft text-tone-ok' },
@@ -93,6 +95,7 @@ export function TailscaleModule({ active }: { active: boolean }) {
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState('')
   const { services } = useConnectorSpec('tailscale')
+  const frp = useFrp(active)
 
   const refresh = useCallback(async () => {
     try {
@@ -104,11 +107,11 @@ export function TailscaleModule({ active }: { active: boolean }) {
   }, [])
 
   useEffect(() => {
-    if (!active) return
+    if (!active || isFrpTab(tab)) return
     refresh()
     const t = setInterval(refresh, st?.backend_state === 'NeedsLogin' || st?.backend_state === 'Starting' ? 2500 : 8000)
     return () => clearInterval(t)
-  }, [active, refresh, st?.backend_state])
+  }, [active, refresh, st?.backend_state, tab])
 
   const run = useCallback(
     async (key: string, path: string, body?: any): Promise<string | null> => {
@@ -141,16 +144,21 @@ export function TailscaleModule({ active }: { active: boolean }) {
   if (!active) return null
 
   const nav: NavItem<Tab>[] = [
-    { id: 'overview', label: '概览', icon: LayoutDashboard },
-    { id: 'peers', label: '节点', icon: Users, badge: st?.peers.filter((p) => p.online).length },
-    { id: 'login', label: '账号与登录', icon: KeyRound, alert: st?.backend_state === 'NeedsLogin', badge: st?.backend_state === 'NeedsLogin' ? 1 : undefined },
+    { id: 'overview', label: '概览', icon: LayoutDashboard, section: 'Tailscale' },
+    { id: 'peers', label: '节点', icon: Users, badge: st?.peers.filter((p) => p.online).length, section: 'Tailscale' },
+    { id: 'login', label: '账号与登录', icon: KeyRound, alert: st?.backend_state === 'NeedsLogin', badge: st?.backend_state === 'NeedsLogin' ? 1 : undefined, section: 'Tailscale' },
+    { id: 'frp-servers', label: '服务端', icon: Server, badge: frp.ov?.servers.length || undefined, section: 'frp 内网穿透' },
+    { id: 'frp-clients', label: '客户端', icon: Laptop, badge: frp.ov?.clients.length || undefined, section: 'frp 内网穿透' },
+    { id: 'frp-tunnels', label: '隧道', icon: Cable, badge: frp.ov?.proxies.filter((p) => p.enabled).length || undefined, section: 'frp 内网穿透' },
   ]
+  const tsTab = !isFrpTab(tab)
   const running = st?.backend_state === 'Running'
 
   return (
     <ShellLayout
       nav={<SidebarNav items={nav} active={tab} onSelect={setTab} />}
       actions={
+        tsTab &&
         st && (
           <button
             type="button"
@@ -175,10 +183,13 @@ export function TailscaleModule({ active }: { active: boolean }) {
           </button>
         )
       }
-      footer={<span>{st ? `${st.where} · tailscale ${st.version}` : 'Tailscale'}</span>}
+      footer={<span>{tsTab ? (st ? `${st.where} · tailscale ${st.version}` : 'Tailscale') : 'frp 内网穿透'}</span>}
     >
-      <ConnectorStateBanner id="tailscale" />
-      {err && !st && (
+      {tab === 'frp-servers' && <FrpServersTab data={frp} active={active} />}
+      {tab === 'frp-clients' && <FrpClientsTab data={frp} active={active} />}
+      {tab === 'frp-tunnels' && <FrpTunnelsTab data={frp} active={active} />}
+      {tsTab && <ConnectorStateBanner id="tailscale" />}
+      {tsTab && err && !st && (
         <EmptyState
           icon={Network}
           title="无法读取 Tailscale 状态"
@@ -190,8 +201,8 @@ export function TailscaleModule({ active }: { active: boolean }) {
           }
         />
       )}
-      {!st && !err && <Loader2 className="h-5 w-5 animate-spin text-muted" />}
-      {st && <OperatorBanner st={st} busy={busy} run={run} />}
+      {tsTab && !st && !err && <Loader2 className="h-5 w-5 animate-spin text-muted" />}
+      {tsTab && st && <OperatorBanner st={st} busy={busy} run={run} />}
       {st && tab === 'overview' && <OverviewTab st={st} busy={busy} run={run} services={services} onRefresh={refresh} />}
       {st && tab === 'peers' && <PeersTab st={st} busy={busy} run={run} />}
       {st && tab === 'login' && <LoginTab st={st} busy={busy} run={run} />}

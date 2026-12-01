@@ -1,0 +1,380 @@
+// Package frp renders frps / frpc TOML configuration and the one-shot install scripts used to
+// set them up on managed Linux (systemd) hosts. Everything that reaches a rendered file or shell
+// script is validated against strict patterns first.
+package frp
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// FallbackVersion is installed when "latest" cannot be resolved. TOML configs need frp >= 0.52.
+const (
+	FallbackVersion = "0.61.1"
+	minMinor        = 52
+)
+
+// Proxy types. stcp/xtcp (visitor side needs frpc too) are deliberately not offered: they
+// overlap with Tailscale. HTTPS is served by Caddy in front of the frps vhost HTTP port.
+const (
+	TypeTCP  = "tcp"
+	TypeUDP  = "udp"
+	TypeHTTP = "http"
+)
+
+var (
+	hostnameRe = regexp.MustCompile(`^(?i)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	labelRe    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	nameRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
+	versionRe  = regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)
+	tokenRe    = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]{8,128}$`)
+)
+
+// RandomSecret returns a hex secret of n random bytes.
+func RandomSecret(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func q(s string) string { return strconv.Quote(s) }
+
+func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+func validPort(p int, what string) error {
+	if p < 1 || p > 65535 {
+		return fmt.Errorf("%s需在 1-65535 之间", what)
+	}
+	return nil
+}
+
+// NormalizeVersion accepts "", "latest" or x.y.z (>= 0.52.0).
+func NormalizeVersion(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	if v == "" || strings.EqualFold(v, "latest") {
+		return "latest", nil
+	}
+	if !versionRe.MatchString(v) {
+		return "", fmt.Errorf("版本号格式不正确: %s（例如 %s 或 latest）", v, FallbackVersion)
+	}
+	v = strings.TrimPrefix(v, "v")
+	parts := strings.SplitN(v, ".", 3)
+	major, _ := strconv.Atoi(parts[0])
+	minor, _ := strconv.Atoi(parts[1])
+	if major == 0 && minor < minMinor {
+		return "", fmt.Errorf("需要 frp 0.%d.0 及以上版本（TOML 配置格式），当前: %s", minMinor, v)
+	}
+	return v, nil
+}
+
+// NormalizeHost validates a domain name or IP address.
+func NormalizeHost(h string) (string, error) {
+	h = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+	if h == "" {
+		return "", errors.New("地址不能为空")
+	}
+	if net.ParseIP(h) != nil {
+		return h, nil
+	}
+	if !hostnameRe.MatchString(h) || len(h) > 253 {
+		return "", fmt.Errorf("地址需为 IP 或域名: %s", h)
+	}
+	return h, nil
+}
+
+// ---------- frps ----------
+
+// ServerOptions are the frps install parameters.
+type ServerOptions struct {
+	BindPort int    `json:"bind_port"` // frpc connects here, default 7000
+	Token    string `json:"token"`     // generated when empty
+	// SubdomainHost enables HTTP tunnels as <sub>.<SubdomainHost>, served over HTTPS by Caddy.
+	SubdomainHost string `json:"subdomain_host"`
+	VhostHTTPPort int    `json:"vhost_http_port"` // frps vhost HTTP port behind Caddy, default 8080
+	AllowPorts    string `json:"allow_ports"`     // remote port range for tcp/udp, e.g. "6000-7000"
+	DashboardPort int    `json:"dashboard_port"`  // frps web API, bound to 127.0.0.1, default 7500
+	DashboardUser string `json:"dashboard_user"`
+	DashboardPass string `json:"dashboard_pass"`
+	Version       string `json:"version"`
+	OpenFirewall  bool   `json:"open_firewall"`
+	Overwrite     bool   `json:"overwrite"`
+}
+
+// PortRange is an inclusive remote port range.
+type PortRange struct{ Start, End int }
+
+// ParsePortRange parses "6000-7000" or "6000"; "" means unrestricted.
+func ParsePortRange(s string) (*PortRange, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, nil
+	}
+	a, b, found := strings.Cut(s, "-")
+	start, err1 := strconv.Atoi(strings.TrimSpace(a))
+	end := start
+	var err2 error
+	if found {
+		end, err2 = strconv.Atoi(strings.TrimSpace(b))
+	}
+	if err1 != nil || err2 != nil || start < 1 || end > 65535 || start > end {
+		return nil, fmt.Errorf("端口范围格式不正确: %s（例如 6000-7000）", s)
+	}
+	return &PortRange{start, end}, nil
+}
+
+// Normalize fills defaults and validates.
+func (o *ServerOptions) Normalize() error {
+	if o.BindPort == 0 {
+		o.BindPort = 7000
+	}
+	if o.VhostHTTPPort == 0 {
+		o.VhostHTTPPort = 8080
+	}
+	if o.DashboardPort == 0 {
+		o.DashboardPort = 7500
+	}
+	for _, c := range []struct {
+		p    int
+		what string
+	}{{o.BindPort, "监听端口"}, {o.VhostHTTPPort, "HTTP 虚拟主机端口"}, {o.DashboardPort, "管理 API 端口"}} {
+		if err := validPort(c.p, c.what); err != nil {
+			return err
+		}
+	}
+	if o.BindPort == o.VhostHTTPPort || o.BindPort == o.DashboardPort || o.VhostHTTPPort == o.DashboardPort {
+		return errors.New("监听端口、HTTP 虚拟主机端口、管理 API 端口不能相同")
+	}
+	o.Token = strings.TrimSpace(o.Token)
+	if o.Token == "" {
+		o.Token = RandomSecret(16)
+	}
+	if !tokenRe.MatchString(o.Token) {
+		return errors.New("Token 需为 8-128 位字母数字或 ._~+/=-")
+	}
+	o.SubdomainHost = strings.ToLower(strings.Trim(strings.TrimSpace(o.SubdomainHost), "."))
+	o.SubdomainHost = strings.TrimPrefix(o.SubdomainHost, "*.")
+	if o.SubdomainHost != "" && !hostnameRe.MatchString(o.SubdomainHost) {
+		return fmt.Errorf("子域名根域格式不正确: %s", o.SubdomainHost)
+	}
+	r, err := ParsePortRange(o.AllowPorts)
+	if err != nil {
+		return err
+	}
+	if r != nil {
+		o.AllowPorts = fmt.Sprintf("%d-%d", r.Start, r.End)
+	}
+	if o.DashboardUser = strings.TrimSpace(o.DashboardUser); o.DashboardUser == "" {
+		o.DashboardUser = "admin"
+	}
+	if !nameRe.MatchString(o.DashboardUser) {
+		return errors.New("管理 API 用户名只能包含字母数字、_-")
+	}
+	if o.DashboardPass = strings.TrimSpace(o.DashboardPass); o.DashboardPass == "" {
+		o.DashboardPass = RandomSecret(12)
+	}
+	if !tokenRe.MatchString(o.DashboardPass) {
+		return errors.New("管理 API 密码需为 8-128 位字母数字或 ._~+/=-")
+	}
+	o.Version, err = NormalizeVersion(o.Version)
+	return err
+}
+
+// RenderConfig renders /etc/frp/frps.toml.
+func (o *ServerOptions) RenderConfig() string {
+	var b strings.Builder
+	w := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
+	w("# Managed by Dashbord - generated frps configuration")
+	w("bindPort = %d", o.BindPort)
+	w("auth.method = %s", q("token"))
+	w("auth.token = %s", q(o.Token))
+	if o.SubdomainHost != "" {
+		w("vhostHTTPPort = %d", o.VhostHTTPPort)
+		w("subDomainHost = %s", q(o.SubdomainHost))
+	}
+	if r, _ := ParsePortRange(o.AllowPorts); r != nil {
+		w("allowPorts = [{ start = %d, end = %d }]", r.Start, r.End)
+	}
+	w("")
+	w("webServer.addr = %s", q("127.0.0.1"))
+	w("webServer.port = %d", o.DashboardPort)
+	w("webServer.user = %s", q(o.DashboardUser))
+	w("webServer.password = %s", q(o.DashboardPass))
+	w("")
+	w("log.to = %s", q("console"))
+	w("log.level = %s", q("info"))
+	return b.String()
+}
+
+// ---------- frpc ----------
+
+// Proxy is one tunnel rendered into frpc.toml.
+type Proxy struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	LocalIP    string `json:"local_ip"`
+	LocalPort  int    `json:"local_port"`
+	RemotePort int    `json:"remote_port,omitempty"` // tcp / udp
+	Subdomain  string `json:"subdomain,omitempty"`   // http
+}
+
+// Normalize validates a proxy. subdomainHost is the server's subdomain root ("" = http unsupported);
+// allow is the server's remote port range (nil = unrestricted).
+func (p *Proxy) Normalize(subdomainHost string, allow *PortRange) error {
+	p.Name = strings.TrimSpace(p.Name)
+	if !nameRe.MatchString(p.Name) {
+		return errors.New("隧道名称只能包含字母数字、_-，且不超过 63 个字符")
+	}
+	p.Type = strings.ToLower(strings.TrimSpace(p.Type))
+	p.LocalIP = strings.TrimSpace(p.LocalIP)
+	if p.LocalIP == "" {
+		p.LocalIP = "127.0.0.1"
+	}
+	if _, err := NormalizeHost(p.LocalIP); err != nil {
+		return fmt.Errorf("本地地址需为 IP 或域名: %s", p.LocalIP)
+	}
+	if err := validPort(p.LocalPort, "本地端口"); err != nil {
+		return err
+	}
+	switch p.Type {
+	case TypeTCP, TypeUDP:
+		p.Subdomain = ""
+		if err := validPort(p.RemotePort, "远程端口"); err != nil {
+			return err
+		}
+		if allow != nil && (p.RemotePort < allow.Start || p.RemotePort > allow.End) {
+			return fmt.Errorf("远程端口 %d 不在服务端允许的范围 %d-%d 内", p.RemotePort, allow.Start, allow.End)
+		}
+	case TypeHTTP:
+		p.RemotePort = 0
+		if subdomainHost == "" {
+			return errors.New("该服务端未配置子域名根域，不能创建 HTTP 隧道；请重新安装 frps 并填写子域名根域")
+		}
+		p.Subdomain = strings.ToLower(strings.TrimSpace(p.Subdomain))
+		if !labelRe.MatchString(p.Subdomain) {
+			return errors.New("子域名只能包含小写字母、数字和 -")
+		}
+	default:
+		return fmt.Errorf("不支持的隧道类型: %s（可选 tcp / udp / http）", p.Type)
+	}
+	return nil
+}
+
+// ClientOptions describe one frpc instance.
+type ClientOptions struct {
+	ServerAddr string  `json:"server_addr"`
+	ServerPort int     `json:"server_port"`
+	Token      string  `json:"token"`
+	User       string  `json:"user"` // frp "user": prefixes proxy names on the server, keeps clients apart
+	AdminPort  int     `json:"admin_port"`
+	AdminUser  string  `json:"admin_user"`
+	AdminPass  string  `json:"admin_pass"`
+	Proxies    []Proxy `json:"proxies"`
+}
+
+// Normalize fills defaults and validates the connection part (proxies are validated on save).
+func (o *ClientOptions) Normalize() error {
+	var err error
+	if o.ServerAddr, err = NormalizeHost(o.ServerAddr); err != nil {
+		return fmt.Errorf("服务端地址: %w", err)
+	}
+	if o.ServerPort == 0 {
+		o.ServerPort = 7000
+	}
+	if err := validPort(o.ServerPort, "服务端端口"); err != nil {
+		return err
+	}
+	if !tokenRe.MatchString(o.Token) {
+		return errors.New("Token 格式不正确")
+	}
+	if o.User = strings.TrimSpace(o.User); o.User != "" && !nameRe.MatchString(o.User) {
+		return errors.New("客户端标识只能包含字母数字、_-")
+	}
+	if o.AdminPort == 0 {
+		o.AdminPort = 7400
+	}
+	if err := validPort(o.AdminPort, "管理端口"); err != nil {
+		return err
+	}
+	if o.AdminUser = strings.TrimSpace(o.AdminUser); o.AdminUser == "" {
+		o.AdminUser = "admin"
+	}
+	if !nameRe.MatchString(o.AdminUser) {
+		return errors.New("管理用户名只能包含字母数字、_-")
+	}
+	if o.AdminPass == "" {
+		o.AdminPass = RandomSecret(12)
+	}
+	if !tokenRe.MatchString(o.AdminPass) {
+		return errors.New("管理密码格式不正确")
+	}
+	return nil
+}
+
+// RenderConfig renders frpc.toml with every proxy.
+func (o *ClientOptions) RenderConfig() string {
+	var b strings.Builder
+	w := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
+	w("# Managed by Dashbord - generated frpc configuration; edit tunnels in Dashbord")
+	w("serverAddr = %s", q(o.ServerAddr))
+	w("serverPort = %d", o.ServerPort)
+	w("auth.method = %s", q("token"))
+	w("auth.token = %s", q(o.Token))
+	if o.User != "" {
+		w("user = %s", q(o.User))
+	}
+	w("loginFailExit = false")
+	w("")
+	w("webServer.addr = %s", q("127.0.0.1"))
+	w("webServer.port = %d", o.AdminPort)
+	w("webServer.user = %s", q(o.AdminUser))
+	w("webServer.password = %s", q(o.AdminPass))
+	w("")
+	w("log.to = %s", q("console"))
+	w("log.level = %s", q("info"))
+	for _, p := range o.Proxies {
+		w("")
+		w("[[proxies]]")
+		w("name = %s", q(p.Name))
+		w("type = %s", q(p.Type))
+		w("localIP = %s", q(p.LocalIP))
+		w("localPort = %d", p.LocalPort)
+		switch p.Type {
+		case TypeTCP, TypeUDP:
+			w("remotePort = %d", p.RemotePort)
+		case TypeHTTP:
+			w("subdomain = %s", q(p.Subdomain))
+		}
+	}
+	return b.String()
+}
+
+// ServerProxyName is the name frps knows a proxy by (frpc prefixes it with its user).
+func ServerProxyName(user, name string) string {
+	if user == "" {
+		return name
+	}
+	return user + "." + name
+}
+
+// RenderCaddySite renders the Caddy site file that terminates HTTPS for every HTTP tunnel
+// subdomain of a server and forwards to the frps vhost port with the original Host header.
+func RenderCaddySite(subdomainHost string, subdomains []string, vhostPort int) string {
+	var b strings.Builder
+	b.WriteString("# Managed by Dashbord for frps HTTP tunnels\n")
+	if len(subdomains) == 0 {
+		return b.String()
+	}
+	names := make([]string, 0, len(subdomains))
+	for _, s := range subdomains {
+		names = append(names, s+"."+subdomainHost)
+	}
+	fmt.Fprintf(&b, "%s {\n\treverse_proxy 127.0.0.1:%d\n}\n", strings.Join(names, ", "), vhostPort)
+	return b.String()
+}

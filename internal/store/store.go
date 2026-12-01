@@ -243,6 +243,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateRSS(); err != nil {
 		return err
 	}
+	if err := s.migrateFrp(); err != nil {
+		return err
+	}
 	return nil
 }
 
