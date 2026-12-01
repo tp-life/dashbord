@@ -25,6 +25,8 @@ import { HostLink } from '../tailscale/frp/FrpPages'
 import { DiffList, FileHeader, PatchBody } from './DiffView'
 import { GRAPH_COLORS, layoutGraph } from './graph'
 import { CITab, StateIcon } from './CITab'
+import { ScriptsTab } from './ScriptsTab'
+import { OpenButton, ReleaseDialog } from './ProjectTools'
 import { dueLabel, PlanTab, type PlanFocus } from './PlanTab'
 import { openOccurrence, scheduleApi, type Occurrence } from '../schedule/api'
 import { SourceIcon } from '../schedule/views'
@@ -46,7 +48,7 @@ import {
   type CommitCI,
 } from './api'
 
-export type DetailTab = 'overview' | 'plan' | 'commits' | 'changes' | 'branches' | 'ci'
+export type DetailTab = 'overview' | 'plan' | 'commits' | 'changes' | 'branches' | 'scripts' | 'ci'
 
 const TABS: { value: DetailTab; label: string }[] = [
   { value: 'overview', label: '概览' },
@@ -54,6 +56,7 @@ const TABS: { value: DetailTab; label: string }[] = [
   { value: 'commits', label: '提交' },
   { value: 'changes', label: '改动' },
   { value: 'branches', label: '分支' },
+  { value: 'scripts', label: '命令' },
   { value: 'ci', label: 'CI' },
 ]
 
@@ -98,9 +101,16 @@ export function ProjectDetail({
   }, [project.id, loadStatus])
   // A task / milestone reference (calendar, reminder) opens the plan.
   useEffect(() => {
-    if (focus) setTab(focus.ref.startsWith('run:') ? 'ci' : 'plan')
+    if (!focus) return
+    if (focus.ref.startsWith('run:')) setTab('ci')
+    else if (focus.ref.startsWith('script:')) setTab('scripts')
+    else if (focus.ref === 'release') setTab('branches')
+    else setTab('plan')
   }, [focus])
   const focusRun = focus?.ref.startsWith('run:') ? Number(focus.ref.slice(4)) : null
+  const focusScript = focus?.ref.startsWith('script:') ? focus.ref.slice(7) : null
+  const planFocus = focus && /^(task|milestone):/.test(focus.ref) ? focus : null
+  const [releasing, setReleasing] = useState(false)
 
   // Re-read when the window regains focus: the user probably committed in their editor.
   useEffect(() => {
@@ -181,6 +191,7 @@ export function ProjectDetail({
         }
         actions={
           <>
+            <OpenButton project={project} />
             {(['fetch', 'pull', 'push'] as RemoteOp[]).map((op) => {
               const Icon = op === 'fetch' ? RefreshCw : op === 'pull' ? Download : Upload
               return (
@@ -192,6 +203,10 @@ export function ProjectDetail({
                 </button>
               )
             })}
+            <button type="button" className="ui-btn" disabled={!g?.is_repo || !!running} onClick={() => setReleasing(true)} title="打标签、生成更新日志、推送并可创建 GitHub Release">
+              <TagIcon className="h-3.5 w-3.5" />
+              发布
+            </button>
             <RowMenu
               items={[
                 {
@@ -240,8 +255,19 @@ export function ProjectDetail({
       />
 
       {tab === 'overview' && <Overview project={project} status={status} onChanged={onChanged} onOpen={(t) => setTab(t)} />}
-      {tab === 'plan' && <PlanTab projectId={project.id} focus={focus?.ref.startsWith('run:') ? null : focus} />}
+      {tab === 'plan' && <PlanTab projectId={project.id} focus={planFocus} />}
       {tab === 'commits' && <CommitsTab projectId={project.id} githubRepo={project.github_repo} seq={seq} />}
+      {tab === 'scripts' && <ScriptsTab project={project} focusRun={focusScript} />}
+      {releasing && (
+        <ReleaseDialog
+          project={project}
+          onClose={() => setReleasing(false)}
+          onDone={() => {
+            setSeq((n) => n + 1)
+            loadStatus()
+          }}
+        />
+      )}
       {tab === 'ci' && <CITab project={project} onChanged={onChanged} focusRun={focusRun} />}
       {tab === 'changes' && <ChangesTab projectId={project.id} status={status} onReload={loadStatus} />}
       {tab === 'branches' && <BranchesTab projectId={project.id} seq={seq} />}

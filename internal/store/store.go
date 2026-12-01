@@ -218,6 +218,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 		{"projects", "note_id", "TEXT NOT NULL DEFAULT ''"},
 		{"projects", "archived", "INTEGER NOT NULL DEFAULT 0"},
 		{"projects", "git_cache_json", "TEXT NOT NULL DEFAULT '{}'"},
+		{"projects", "scripts_json", "TEXT NOT NULL DEFAULT '[]'"},
 	}
 	for _, a := range alterStmts {
 		if err := s.ensureColumn(a.table, a.column, a.def); err != nil {

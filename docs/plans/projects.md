@@ -139,3 +139,20 @@ schedule_events.project_id → projects ON DELETE SET NULL
 ### 以后可以做
 
 - 部署时直接使用 CI 产物（Release 资产或 Actions artifact）作为构建产物，`source_type='github'`。
+
+## 5. 第四期：命令、打开方式、发布（已实现）
+
+### 命令（项目详情「命令」）
+- 自动识别：Makefile 目标、justfile 配方、package.json scripts（根目录及 web / frontend / ui / client / app，按锁文件选包管理器，跳过 pre / post 钩子）、go build / test / vet、cargo build / test / run；另有每个项目的自定义命令（`projects.scripts_json`）。
+- 只能运行服务端识别出或用户保存过的命令。用 `bash -lc` 在独立进程组里执行（加载登录 shell 的 PATH，`NO_COLOR=1`），停止时整组 SIGTERM，5 秒后 SIGKILL。同一命令不能同时运行两次。
+- 输出每次运行保留最后 1 MB；每个项目在内存里保留最近 10 次完成的运行，重启清空。开始 / 结束进任务托盘，链接 `script:<runId>`。
+- 名称像 dev / serve / watch / start 的标为「常驻」。
+
+### 打开方式
+- 识别本机的编辑器（VS Code、Cursor、Zed、Sublime、JetBrains、Neovim / Helix 在终端里打开）、终端（xdg-terminal-exec、ghostty、alacritty、kitty、foot、wezterm、gnome-terminal、konsole）和文件管理器（xdg-open / Finder）。
+- 程序在 Dashbord 所在机器上启动（独立 session），没有图形会话时不显示。1 秒内退出报错的会提示原因。最近用过的编辑器作为默认按钮。
+
+### 发布
+- 读取上一个标签之后的提交，按 Conventional Commits 和中文前缀（新增 / 修复）分组生成更新说明并推荐版本（不兼容 → 主版本，0.x 时升次版本；新功能 → 次版本；其它 → 修订）。
+- 提示：未提交的改动、未推送的提交、不在默认分支。
+- 在 HEAD 上创建 annotated tag，可选推送这个标签（不推分支、不强制），可选通过 API 创建 GitHub Release（有 tag 触发的 workflow 时默认不勾选，避免重复创建）。部分步骤失败时返回已完成的步骤。

@@ -30,6 +30,7 @@ type LocalWorkflow struct {
 	Name         string          `json:"name"`
 	Triggers     []string        `json:"triggers"`
 	Branches     []string        `json:"branches,omitempty"` // push branch filters
+	Tags         []string        `json:"tags,omitempty"`     // push tag filters (release workflows)
 	Schedules    []string        `json:"schedules,omitempty"`
 	Jobs         []string        `json:"jobs"`
 	Dispatchable bool            `json:"dispatchable"`
@@ -100,9 +101,10 @@ func parseWorkflow(file string, raw []byte) LocalWorkflow {
 			case "push":
 				var f struct {
 					Branches []string `yaml:"branches"`
+					Tags     []string `yaml:"tags"`
 				}
 				_ = val.Decode(&f)
-				lw.Branches = f.Branches
+				lw.Branches, lw.Tags = f.Branches, f.Tags
 			case "schedule":
 				var cron []struct {
 					Cron string `yaml:"cron"`

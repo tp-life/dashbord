@@ -43,8 +43,9 @@ type Module struct {
 	// Loc is the time zone all-day tasks and milestones are laid out in.
 	Loc *time.Location
 
-	gh *githubClient
-	ci ciCache
+	gh   *githubClient
+	ci   ciCache
+	runs scriptRuns
 
 	opMu sync.Mutex
 	busy map[string]string // project id -> running remote op
@@ -54,7 +55,7 @@ type Module struct {
 }
 
 func New(st *store.Store) *Module {
-	return &Module{st: st, busy: map[string]string{}, Loc: time.Local, gh: newGitHubClient(newGitHubAuth(st)), ci: ciCache{by: map[string]*ciState{}}}
+	return &Module{st: st, busy: map[string]string{}, Loc: time.Local, gh: newGitHubClient(newGitHubAuth(st)), ci: ciCache{by: map[string]*ciState{}}, runs: scriptRuns{byID: map[string]*ScriptRun{}, list: map[string][]*ScriptRun{}}}
 }
 
 func (m *Module) ID() string { return "projects" }
@@ -78,6 +79,9 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/projects-hub/{id}/git/{op}", m.handleRemoteOp)
 	m.mountPlan(r)
 	m.mountCI(r)
+	m.mountScripts(r)
+	m.mountOpeners(r)
+	m.mountRelease(r)
 }
 
 // Start runs the background status refresher until Close.
@@ -115,6 +119,7 @@ func (m *Module) Start() {
 }
 
 func (m *Module) Close() error {
+	m.stopAllScripts()
 	if m.stop != nil {
 		close(m.stop)
 		<-m.done

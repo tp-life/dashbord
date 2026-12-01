@@ -394,3 +394,19 @@ func (c *githubClient) dispatch(ctx context.Context, repo, workflow, ref string,
 	}
 	return c.do(ctx, http.MethodPost, fmt.Sprintf("%s/actions/workflows/%s/dispatches", p, url.PathEscape(workflow)), body, nil)
 }
+
+// createRelease creates a GitHub Release for an existing (pushed) tag and returns its page URL.
+func (c *githubClient) createRelease(ctx context.Context, repo, tag, body string, draft, prerelease bool) (string, error) {
+	p, err := ghRepoPath(repo)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		HTMLURL string `json:"html_url"`
+	}
+	in := map[string]any{"tag_name": tag, "name": tag, "body": body, "draft": draft, "prerelease": prerelease}
+	if err := c.do(ctx, http.MethodPost, p+"/releases", in, &out); err != nil {
+		return "", err
+	}
+	return out.HTMLURL, nil
+}

@@ -397,3 +397,80 @@ export function fmtDuration(fromIso?: string | null, toIso?: string | null): str
   if (s < 3600) return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`
   return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`
 }
+
+// ---------------------------------------------------------------- scripts, open with, release
+
+export interface Script {
+  id: string
+  source: 'make' | 'npm' | 'pnpm' | 'yarn' | 'bun' | 'just' | 'go' | 'cargo' | 'custom'
+  name: string
+  dir: string
+  command: string
+  long: boolean
+}
+
+export interface CustomScript {
+  name: string
+  command: string
+}
+
+export interface ScriptRun {
+  id: string
+  project_id: string
+  script_id: string
+  name: string
+  command: string
+  dir: string
+  status: 'running' | 'success' | 'error' | 'cancelled'
+  exit_code: number
+  started_at: string
+  finished_at?: string
+}
+
+export const scriptsApi = {
+  list: (id: string) => api<{ scripts: Script[]; custom: CustomScript[]; runs: ScriptRun[] }>(`${base(id)}/scripts`),
+  saveCustom: (id: string, list: CustomScript[]) => api<CustomScript[]>(`${base(id)}/scripts/custom`, { method: 'PUT', body: JSON.stringify(list) }),
+  run: (id: string, scriptId: string) => api<ScriptRun>(`${base(id)}/scripts/run`, { method: 'POST', body: JSON.stringify({ script_id: scriptId }) }),
+  output: (runId: string, since: number) =>
+    api<{ run: ScriptRun; output: string; next: number; truncated: boolean }>(`/api/projects-hub/script-runs/${runId}?since=${since}`),
+  stop: (runId: string) => api(`/api/projects-hub/script-runs/${runId}/stop`, { method: 'POST' }),
+}
+
+export interface Opener {
+  id: string
+  name: string
+  kind: 'editor' | 'terminal' | 'files'
+}
+
+export const openApi = {
+  openers: () => api<{ openers: Opener[]; display: boolean }>('/api/projects-hub/openers'),
+  open: (id: string, opener: string, path?: string) => api(`${base(id)}/open`, { method: 'POST', body: JSON.stringify({ opener, path }) }),
+}
+
+export interface ReleasePlan {
+  last_tag: string
+  commits: number
+  groups: { key: string; title: string; commits: Commit[] }[]
+  level: 'major' | 'minor' | 'patch'
+  suggestions: Record<'patch' | 'minor' | 'major', string>
+  suggested: string
+  changelog: string
+  tags: { name: string; sha: string; at: string; subject: string }[]
+  branch: string
+  default_branch: string
+  dirty: boolean
+  unpushed: number
+  remote: string
+  tag_workflows: string[]
+  github: boolean
+}
+
+export const releaseApi = {
+  plan: (id: string) => api<ReleasePlan>(`${base(id)}/release`),
+  create: (id: string, body: { version: string; notes: string; push: boolean; github_release: boolean; draft: boolean; prerelease: boolean }) =>
+    api<{ ok?: boolean; error?: string; steps: string[]; tag: string; release_url?: string }>(`${base(id)}/release`, { method: 'POST', body: JSON.stringify(body) }),
+}
+
+// eslint-disable-next-line no-control-regex
+const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)/g
+export const stripAnsi = (s: string) => s.replace(ANSI, '').replace(/\r(?!\n)/g, '\n')
