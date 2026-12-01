@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, FileCog, Info, ListTree, Loader2, Pause, Play, RefreshCw, RotateCw, Save, ScrollText, Search, Square, Trash2, X } from 'lucide-react'
+import { Activity, FileCog, Hammer, Info, ListTree, Loader2, Pause, Play, RefreshCw, RotateCw, Save, ScrollText, Search, Square, Trash2, X } from 'lucide-react'
 import { api, formatBytes, formatTime, wsUrl } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import { useShell } from '../../../shell/context'
@@ -159,10 +159,21 @@ function OverviewTab({ s, actions, onOpenLogs }: { s: LocalSnapshot; actions: Lo
       <div className="ui-card divide-y divide-hairline-soft px-4 py-2">
         <Row k="主进程 PID" v={st.main_pid} mono />
         <Row k="监听端口" v={s.usage.ports.length ? s.usage.ports.map((p) => `:${p}`).join('  ') : ''} mono />
-        <Row k="开机自启" v={st.enabled} />
+        {s.kind === 'process' ? <Row k="开机启动" v={s.spec.autostart ? '随 Dashbord 启动' : '否'} /> : <Row k="开机自启" v={st.enabled} />}
+        {s.project_id && (
+          <Row
+            k="所属项目"
+            v={
+              <button type="button" className="text-tone-info hover:underline" onClick={() => actions.openProject(s.project_id!)}>
+                {actions.projectName(s.project_id) || '打开项目'}
+              </button>
+            }
+          />
+        )}
         {st.exit_code !== undefined && <Row k="上次退出码" v={String(st.exit_code)} mono />}
         {st.detail && <Row k="说明" v={st.detail} />}
         {s.ref && <Row k="服务标识" v={s.ref} mono />}
+        {s.spec.build && <Row k="构建命令" v={s.spec.build} mono />}
         {s.spec.command && <Row k="启动命令" v={s.spec.command} mono />}
         {s.spec.cwd && <Row k="工作目录" v={s.spec.cwd} mono />}
         {s.spec.restart && <Row k="重启策略" v={{ never: '不自动重启', 'on-failure': '异常退出时重启', always: '总是重启' }[s.spec.restart] || s.spec.restart} />}
@@ -187,6 +198,16 @@ function OverviewTab({ s, actions, onOpenLogs }: { s: LocalSnapshot; actions: Lo
               取消开机自启
             </button>
           </>
+        )}
+        {s.kind === 'process' && s.spec.build && (
+          <button onClick={() => actions.rebuild(s)} disabled={Boolean(actions.busy[s.id])} className={btnSecondary}>
+            {actions.busy[s.id] === 'rebuild' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Hammer className="h-3.5 w-3.5" />} 重新构建并重启
+          </button>
+        )}
+        {s.kind === 'process' && (
+          <button onClick={() => actions.setAutostart(s, !s.spec.autostart)} className={btnSecondary}>
+            {s.spec.autostart ? '取消开机启动' : '开机启动（随 Dashbord）'}
+          </button>
         )}
         {s.kind === 'docker' && (
           <button onClick={loadInspect} className={btnSecondary}>

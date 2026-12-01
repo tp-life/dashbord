@@ -66,8 +66,7 @@ export interface SwitcherMeta {
 export const HOME_MODULE: SwitcherMeta = { id: 'home', label: '工作台', sub: '所有模块的状态总览', icon: LayoutGrid }
 
 const BUILTIN_META: SwitcherMeta[] = [
-  { id: 'projects', label: '项目', sub: '代码仓库、部署实例与机器', icon: FolderGit2 },
-  { id: 'local', label: '本机服务', sub: '本机服务与进程管理', icon: HardDrive },
+  { id: 'projects', label: '项目', sub: '代码仓库、部署实例、机器与本机服务', icon: FolderGit2 },
   { id: 'schedule', label: '日程', sub: '日程安排与到点提醒', icon: CalendarDays },
   { id: 'notes', label: '笔记', sub: 'Markdown 笔记本', icon: NotebookPen },
   { id: 'rss', label: '阅读', sub: 'RSS 订阅与乔木精选', icon: Rss },
@@ -79,6 +78,7 @@ const BUILTIN_META: SwitcherMeta[] = [
  */
 export const MERGED_META: Record<string, SwitcherMeta> = {
   deploy: { id: 'deploy', label: '部署', sub: '部署实例、机器与巡检', icon: Rocket },
+  local: { id: 'local', label: '本机服务', sub: '本机服务与进程管理', icon: HardDrive },
 }
 
 /** Builtin modules plus enabled connector modules, in the user's sidebar order (home excluded). */

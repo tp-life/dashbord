@@ -1,4 +1,4 @@
-import { Loader2, Pencil, Play, Power, PowerOff, RotateCw, ScrollText, Square, Trash2 } from 'lucide-react'
+import { Hammer, Loader2, Pencil, Play, Power, PowerOff, RotateCw, ScrollText, Square, Trash2 } from 'lucide-react'
 import { RowMenu } from '../../../ui/kit'
 import type { LocalActions } from '../LocalModule'
 import { btnIcon } from '../shared'
@@ -28,8 +28,15 @@ export function ServiceRowActions({ svc, actions }: { svc: LocalSnapshot; action
         size="sm"
         items={[
           { label: '查看日志', icon: ScrollText, onClick: () => actions.openDrawer(svc, 'logs') },
+          { label: '重新构建并重启', icon: Hammer, hidden: svc.kind !== 'process' || !svc.spec.build, onClick: () => actions.rebuild(svc) },
           { label: '设为开机自启', icon: Power, hidden: !canEnable, onClick: () => actions.control(svc, 'enable') },
           { label: '取消开机自启', icon: PowerOff, hidden: !canEnable, onClick: () => actions.control(svc, 'disable') },
+          {
+            label: svc.spec.autostart ? '取消开机启动' : '开机启动（随 Dashbord）',
+            icon: svc.spec.autostart ? PowerOff : Power,
+            hidden: svc.kind !== 'process',
+            onClick: () => actions.setAutostart(svc, !svc.spec.autostart),
+          },
           { label: '编辑纳管信息', icon: Pencil, onClick: () => actions.openEdit(svc), separator: true },
           { label: '移除纳管', icon: Trash2, danger: true, onClick: () => actions.remove(svc) },
         ]}

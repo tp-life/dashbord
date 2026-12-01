@@ -17,6 +17,8 @@ export interface LocalServiceSpec {
   cwd?: string
   restart?: '' | 'never' | 'on-failure' | 'always'
   autostart?: boolean
+  /** Build before 重新构建并重启 (process), e.g. "make build". */
+  build?: string
   match?: LocalMatchRule
   log_path?: string
   engine?: string
@@ -33,6 +35,8 @@ export interface LocalService {
   env_vars: EnvVar[]
   config_paths: string[]
   notes: string
+  /** Project the service was started from (项目 › 本机运行). */
+  project_id?: string
   sort_order: number
   created_at: string
   updated_at: string

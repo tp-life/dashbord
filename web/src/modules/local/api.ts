@@ -7,6 +7,8 @@ export const localApi = {
   create: (svc: Partial<LocalService>) => api<LocalSnapshot>('/api/local/services', { method: 'POST', body: JSON.stringify(svc) }),
   update: (id: string, svc: Partial<LocalService>) =>
     api<LocalSnapshot>(`/api/local/services/${id}`, { method: 'PUT', body: JSON.stringify(svc) }),
+  /** Builds (spec.build), then restarts or starts the process; a failed build leaves it running. */
+  rebuild: (id: string) => api<LocalSnapshot>(`/api/local/services/${id}/rebuild`, { method: 'POST' }),
   remove: (id: string, stop: boolean) => api(`/api/local/services/${id}${stop ? '?stop=1' : ''}`, { method: 'DELETE' }),
 }
 

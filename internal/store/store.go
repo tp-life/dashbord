@@ -240,6 +240,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateLocalServices(); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("local_services", "project_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	if err := s.migrateActivity(); err != nil {
 		return err
 	}
@@ -1090,6 +1093,8 @@ func (s *Store) DeleteProject(id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	// Local services started from the project keep running and stay managed, just unlinked.
+	_, _ = s.db.Exec(`UPDATE local_services SET project_id='' WHERE project_id=?`, id)
 	return nil
 }
 

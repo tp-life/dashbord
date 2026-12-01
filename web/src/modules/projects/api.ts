@@ -409,6 +409,15 @@ export interface Script {
   long: boolean
 }
 
+/** A way to run the project as a local service: build, then start (项目 › 本机运行). */
+export interface RunTarget {
+  label: string
+  build: string
+  command: string
+  dir: string
+  note?: string
+}
+
 export interface CustomScript {
   name: string
   command: string
@@ -428,7 +437,7 @@ export interface ScriptRun {
 }
 
 export const scriptsApi = {
-  list: (id: string) => api<{ scripts: Script[]; custom: CustomScript[]; runs: ScriptRun[] }>(`${base(id)}/scripts`),
+  list: (id: string) => api<{ scripts: Script[]; custom: CustomScript[]; runs: ScriptRun[]; run_targets?: RunTarget[] }>(`${base(id)}/scripts`),
   saveCustom: (id: string, list: CustomScript[]) => api<CustomScript[]>(`${base(id)}/scripts/custom`, { method: 'PUT', body: JSON.stringify(list) }),
   run: (id: string, scriptId: string) => api<ScriptRun>(`${base(id)}/scripts/run`, { method: 'POST', body: JSON.stringify({ script_id: scriptId }) }),
   output: (runId: string, since: number) =>

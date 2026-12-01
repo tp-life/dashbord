@@ -44,6 +44,9 @@ type Module struct {
 	// Events receives service state changes (activity feed); nil disables them.
 	Events *events.Bus
 
+	// building holds the ids of services being rebuilt (one build at a time per service).
+	building sync.Map
+
 	lastAccess atomic.Int64
 	wake       chan struct{}
 	ctx        context.Context

@@ -115,3 +115,32 @@ func TestLocalSettings(t *testing.T) {
 		t.Fatal("clear failed")
 	}
 }
+
+func TestLocalServiceProjectLink(t *testing.T) {
+	st := openTestStore(t)
+	p, err := st.CreateProject(store.Project{Name: "web", Slug: "web", ServiceType: "binary"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := st.CreateLocalService(store.LocalService{
+		Name: "web · dev", Kind: store.LocalKindProcess, ProjectID: p.ID,
+		Spec: store.LocalServiceSpec{Command: "sleep 1", AutoStart: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.ProjectID != p.ID || !svc.Spec.AutoStart {
+		t.Fatalf("project link / autostart not stored: %+v", svc)
+	}
+	// Deleting the project keeps the service but unlinks it.
+	if err := st.DeleteProject(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetLocalService(svc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ProjectID != "" {
+		t.Fatalf("project_id = %q after deleting the project, want empty", got.ProjectID)
+	}
+}

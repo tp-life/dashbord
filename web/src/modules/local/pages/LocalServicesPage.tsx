@@ -165,6 +165,19 @@ export function LocalServicesPage({ services, loaded, actions }: { services: Loc
                           <div className="flex min-w-0 items-center gap-2">
                             <span className="truncate font-medium text-ink">{s.name}</span>
                             <KindTag kind={s.kind} scope={s.scope} />
+                            {s.project_id && (
+                              <button
+                                type="button"
+                                className="inline-flex shrink-0 items-center whitespace-nowrap rounded border border-hairline bg-canvas px-1.5 text-[11px] leading-[18px] text-tone-info hover:underline"
+                                title="打开项目"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  actions.openProject(s.project_id!)
+                                }}
+                              >
+                                项目 · {actions.projectName(s.project_id) || '…'}
+                              </button>
+                            )}
                           </div>
                           <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
                             {s.ref || s.spec.command || (s.spec.match ? JSON.stringify(s.spec.match) : '')}
