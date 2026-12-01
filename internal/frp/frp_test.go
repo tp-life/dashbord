@@ -1,6 +1,7 @@
 package frp
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -285,5 +286,31 @@ func TestCaddyApplyReloadsManualCaddy(t *testing.T) {
 	s := RenderCaddyApplyScript(RenderCaddySite("frp.example.com", []string{"web"}, 8082))
 	if !strings.Contains(s, "elif caddy reload --config /etc/caddy/Caddyfile") {
 		t.Fatal("manual caddy reload branch missing")
+	}
+}
+
+// A Dashbord-generated config imported by another Dashbord renders back to the same settings.
+func TestImportManagedConfigRoundTrip(t *testing.T) {
+	mux := false
+	src := ServerOptions{
+		BindPort: 7010, Token: "tok", SubdomainHost: "frp.example.com", VhostHTTPPort: 8082, AllowPorts: "6000-7000",
+		DashboardPort: 7500, DashboardUser: "admin", DashboardPass: "pw", LogLevel: "warn", LogMaxDays: 3,
+		MaxPortsPerClient: 5, TCPMux: &mux, Custom: "vhostHTTPSPort = 8443",
+	}
+	content := src.RenderConfig()
+	o, err := OptionsFromConfig("toml", content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	co, err := CarryOverServerConfig("toml", content, o.SubdomainHost != "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := *co.Options
+	form.Inherited = co.Inherited
+	want, _ := decodeTree("toml", content)
+	got, _ := decodeTree("toml", form.RenderConfig())
+	if fmt.Sprint(want) != fmt.Sprint(got) {
+		t.Fatalf("round trip changed the config:\nwant %v\ngot  %v", want, got)
 	}
 }

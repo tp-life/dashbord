@@ -232,9 +232,12 @@ export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChan
   if (!host || !target) return null
 
   const foreign = Boolean(detect?.foreign)
+  // An frps installed by Dashbord (possibly the Dashbord on another computer) can be taken over
+  // as it is, instead of reinstalling it with a newly generated config.
+  const importable = mode === 'frps' && !foreign && Boolean(detect?.managed)
   const replacing = foreign && (mode === 'frpc' ? replaceCli : choice === 'replace')
   // The install form is shown when nothing foreign exists or the user chose to replace it.
-  const showForm = mode === 'frpc' || !foreign || choice === 'replace'
+  const showForm = mode === 'frpc' || ((!foreign || choice === 'replace') && !(importable && choice === 'adopt'))
 
   const adopt = async () => {
     setAdopting(true)
@@ -395,7 +398,7 @@ export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChan
               replaceCli={replaceCli}
               setReplaceCli={setReplaceCli}
             />
-            {mode === 'frps' && foreign && choice === 'adopt' ? (
+            {mode === 'frps' && (foreign || importable) && choice === 'adopt' ? (
               <div className="space-y-3">
                 <div>
                   <label className="ui-label">客户端连接地址（可选）</label>
@@ -406,7 +409,7 @@ export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChan
                     placeholder={`留空 = ${host.host}`}
                   />
                 </div>
-                {detect?.settings && detect.settings.dashboard_port === 0 && (
+                {foreign && detect?.settings && detect.settings.dashboard_port === 0 && (
                   <label className="flex items-start gap-2 text-body">
                     <input
                       type="checkbox"
@@ -422,7 +425,7 @@ export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChan
                 {adoptResult && (
                   <div className="space-y-1 rounded-lg border border-hairline bg-tone-ok-soft p-3 text-[12px] text-tone-ok">
                     <div className="flex items-center gap-1.5 font-medium">
-                      <CheckCircle2 className="h-3.5 w-3.5" /> 已接管，可在「组网 · frp · 服务端」中查看
+                      <CheckCircle2 className="h-3.5 w-3.5" /> {importable ? '已按机器上的现有配置纳入管理' : '已接管'}，可在「组网 · frp · 服务端」中查看
                     </div>
                     {adoptResult.warnings.map((w) => (
                       <div key={w} className="text-tone-warn">
@@ -449,8 +452,8 @@ export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChan
                     </button>
                   )}
                   {!adoptResult && (
-                    <button type="button" onClick={adopt} className="ui-btn ui-btn-primary" disabled={!detect?.settings || adopting}>
-                      {adopting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />} 接管
+                    <button type="button" onClick={adopt} className="ui-btn ui-btn-primary" disabled={(!importable && !detect?.settings) || adopting}>
+                      {adopting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />} {importable ? '沿用现有配置' : '接管'}
                     </button>
                   )}
                 </div>
@@ -717,6 +720,30 @@ function DetectPanel(p: DetectPanelProps) {
         <button type="button" className="ui-btn" onClick={p.onRetry}>
           <Search className="h-3.5 w-3.5" /> 重试
         </button>
+      </div>
+    )
+  }
+  if (!detect.foreign && detect.managed && mode === 'frps') {
+    return (
+      <div className="space-y-1.5 rounded-lg border border-hairline-soft bg-surface p-3 text-[12px] leading-relaxed text-body">
+        <div className="flex items-center gap-1.5 font-medium text-ink">
+          <CheckCircle2 className="h-3.5 w-3.5 text-tone-ok" /> 这台机器上已有 Dashbord 安装的 frps
+          {detect.version ? `（v${detect.version}）` : ''}
+        </div>
+        <label className="flex items-start gap-2">
+          <input type="radio" className="mt-0.5" checked={p.choice === 'adopt'} onChange={() => p.setChoice('adopt')} />
+          <span>
+            <b>沿用现有配置</b>（推荐）：不重装、不重启，直接读取机器上的配置（端口、Token、子域名等）纳入管理。适合在另一台电脑上的 Dashbord
+            里管理同一个 frps，已连接的客户端不受影响。
+          </span>
+        </label>
+        <label className="flex items-start gap-2">
+          <input type="radio" className="mt-0.5" checked={p.choice === 'replace'} onChange={() => p.setChoice('replace')} />
+          <span>
+            <b>重新安装</b>：按下方表单重新生成配置并重启 frps。
+            {detect.server_id ? '' : '本机 Dashbord 没有它的记录，会生成新 Token，其他电脑上的 Dashbord 和已连接的客户端需要重新同步。'}
+          </span>
+        </label>
       </div>
     )
   }

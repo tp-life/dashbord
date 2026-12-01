@@ -13,6 +13,7 @@ import (
 
 	frpkit "dashbord/internal/frp"
 	"dashbord/internal/httpx"
+	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
@@ -128,11 +129,11 @@ func (m *Module) handleAdopt(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("未找到目标机器"))
 		return
 	}
-	if old, err := m.st.GetFrpServerByHost(host.ID); err == nil && old.Managed {
-		httpx.WriteErr(w, http.StatusConflict, errors.New("这台机器上的 frps 已由 Dashbord 安装和管理"))
-		return
-	}
+	old, _ := m.st.GetFrpServerByHost(host.ID)
 	addr := strings.TrimSpace(body.Addr)
+	if addr == "" && old != nil {
+		addr = old.Addr
+	}
 	if addr == "" {
 		addr = host.Host
 	}
@@ -154,6 +155,21 @@ func (m *Module) handleAdopt(w http.ResponseWriter, r *http.Request) {
 	res, err := frpkit.Detect(client, "frps")
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadGateway, err)
+		return
+	}
+	if !res.Foreign && res.Managed {
+		// Installed by Dashbord, possibly by the Dashbord on another computer: take over its
+		// record from the config on the host as it is, without reinstalling.
+		rec, err := m.importManagedServer(client, host.ID, addr, res)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadGateway, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"server": rec, "warnings": []string{}, "log": []string{}})
+		return
+	}
+	if old != nil && old.Managed {
+		httpx.WriteErr(w, http.StatusConflict, errors.New("这台机器上的 frps 已由 Dashbord 安装和管理"))
 		return
 	}
 	if !res.Foreign {
@@ -194,6 +210,38 @@ func (m *Module) handleAdopt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"server": rec, "warnings": warnings, "log": logs.get()})
+}
+
+// importManagedServer records a Dashbord-installed frps from its config on the host, keeping
+// the existing record (and the clients linked to it) when there is one.
+func (m *Module) importManagedServer(client *sshkit.Client, hostID, addr string, res *frpkit.DetectResult) (*store.FrpServer, error) {
+	content, err := readRemoteFile(client, frpkit.FrpsConfig)
+	if err != nil {
+		return nil, err
+	}
+	o, err := frpkit.OptionsFromConfig("toml", content)
+	if err != nil {
+		return nil, fmt.Errorf("无法解析 %s: %w", frpkit.FrpsConfig, err)
+	}
+	co, err := frpkit.CarryOverServerConfig("toml", content, o.SubdomainHost != "")
+	if err != nil {
+		return nil, fmt.Errorf("无法解析 %s: %w", frpkit.FrpsConfig, err)
+	}
+	form := *co.Options
+	form.Inherited, form.Version = co.Inherited, res.Version
+	if form.Version == "" {
+		form.Version = "latest"
+	}
+	rec := &store.FrpServer{
+		HostID: hostID, Addr: addr, BindPort: o.BindPort, SubdomainHost: o.SubdomainHost, VhostHTTPPort: o.VhostHTTPPort,
+		AllowPorts: o.AllowPorts, DashboardPort: o.DashboardPort, DashboardAddr: "127.0.0.1", DashboardUser: o.DashboardUser,
+		Version: res.Version, Managed: true, ConfigPath: frpkit.FrpsConfig, Service: "systemd:frps.service", Options: form.SavedJSON(),
+		Token: o.Token, DashboardPass: o.DashboardPass,
+	}
+	if err := m.st.UpsertFrpServer(rec); err != nil {
+		return nil, err
+	}
+	return rec, nil
 }
 
 func filterOut(list []string, prefix string) []string {

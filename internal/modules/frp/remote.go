@@ -115,7 +115,17 @@ func (m *Module) serverLive(ctx context.Context, srv *store.FrpServer) (*ServerI
 	defer client.Close()
 	var info ServerInfo
 	if err := remoteAPIAt(client, apiHost(srv.DashboardAddr), srv.DashboardPort, srv.DashboardUser, srv.DashboardPass, "/api/serverinfo", &info); err != nil {
-		return nil, nil, err
+		// The config may have been changed outside this Dashbord (by hand, or by Dashbord on
+		// another computer redeploying the same frps): follow the file on the host and retry.
+		if !m.resyncServer(ctx, client, srv) {
+			return nil, nil, err
+		}
+		if srv.DashboardPort == 0 {
+			return nil, nil, fmt.Errorf("该服务端的配置中已没有管理 API（webServer），无法读取在线状态")
+		}
+		if err := remoteAPIAt(client, apiHost(srv.DashboardAddr), srv.DashboardPort, srv.DashboardUser, srv.DashboardPass, "/api/serverinfo", &info); err != nil {
+			return nil, nil, err
+		}
 	}
 	var all []ServerProxy
 	for _, t := range []string{frpkit.TypeTCP, frpkit.TypeUDP, frpkit.TypeHTTP, "https"} {
@@ -282,4 +292,44 @@ func decodeB64Line(out string) (string, error) {
 		return "", fmt.Errorf("读取结果格式异常")
 	}
 	return string(data), nil
+}
+
+// resyncServer re-reads the frps config on the host and updates the record when it no longer
+// matches (true = something changed). When the token or bind port moved, the clients Dashbord
+// manages are rewritten in the background so they reconnect.
+func (m *Module) resyncServer(ctx context.Context, client *sshkit.Client, srv *store.FrpServer) bool {
+	p := configPathOf(srv)
+	content, err := readRemoteFile(client, p)
+	if err != nil {
+		return false
+	}
+	st, err := frpkit.ParseServerConfig(frpkit.ConfigFormat(p), content)
+	if err != nil || st.BindPort == 0 {
+		return false
+	}
+	if st.DashboardPort == srv.DashboardPort && st.DashboardAddr == srv.DashboardAddr && st.DashboardUser == srv.DashboardUser &&
+		st.DashboardPass == srv.DashboardPass && st.Token == srv.Token && st.BindPort == srv.BindPort &&
+		st.SubdomainHost == srv.SubdomainHost && st.VhostHTTPPort == srv.VhostHTTPPort && st.AllowPorts == srv.AllowPorts {
+		return false
+	}
+	old := *srv
+	srv.BindPort, srv.Token, srv.SubdomainHost, srv.VhostHTTPPort, srv.AllowPorts = st.BindPort, st.Token, st.SubdomainHost, st.VhostHTTPPort, st.AllowPorts
+	srv.DashboardPort, srv.DashboardAddr, srv.DashboardUser, srv.DashboardPass = st.DashboardPort, st.DashboardAddr, st.DashboardUser, st.DashboardPass
+	if err := m.st.UpsertFrpServer(srv); err != nil {
+		*srv = old
+		return false
+	}
+	if old.Token != srv.Token || old.BindPort != srv.BindPort {
+		go func(serverID string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			clients, _ := m.st.ListFrpClients()
+			for _, c := range clients {
+				if c.ServerID == serverID {
+					_, _ = m.applyClient(ctx, c)
+				}
+			}
+		}(srv.ID)
+	}
+	return true
 }
