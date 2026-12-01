@@ -180,7 +180,7 @@ func (s *Server) handleInstallFrps(w http.ResponseWriter, r *http.Request) {
 		}
 
 		emit("========================================")
-		script, cleanup, err := s.prepareFrpPackage(ctx, client, "frps", opts.Version, body.PackageSource, func(v string) string {
+		script, cleanup, err := s.prepareFrpPackage(ctx, client, "frps", opts.Version, body.PackageSource, "linux", func(v string) string {
 			opts.Version = v
 			return opts.RenderServerInstallScript()
 		}, emit)
@@ -268,10 +268,6 @@ func (s *Server) handleInstallFrpc(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errors.New("未找到目标机器"))
 		return
 	}
-	if host.IsDarwin() {
-		writeErr(w, http.StatusBadRequest, errors.New("远程 frpc 一键安装仅支持 Linux（systemd）机器"))
-		return
-	}
 	var body frpcInstallRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -332,12 +328,20 @@ func (s *Server) handleInstallFrpc(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		defer client.Close()
+		darwin := frp.IsDarwinHost(client)
+		if darwin {
+			emit("[frpc] 目标机器是 macOS，将以 LaunchDaemon（" + frp.LaunchdLabel("frpc") + "）运行")
+		}
 		if err := s.handleExistingFrp(client, "frpc", body.Replace, emit, nil); err != nil {
 			return err
 		}
 		emit("========================================")
-		script, cleanup, err := s.prepareFrpPackage(ctx, client, "frpc", version, pkgSource, func(v string) string {
-			return opts.RenderClientInstallScript(v, body.Overwrite || body.Replace)
+		goos := "linux"
+		if darwin {
+			goos = "darwin"
+		}
+		script, cleanup, err := s.prepareFrpPackage(ctx, client, "frpc", version, pkgSource, goos, func(v string) string {
+			return opts.RenderClientInstallScript(v, body.Overwrite || body.Replace, darwin)
 		}, emit)
 		if err != nil {
 			return err

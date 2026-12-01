@@ -110,9 +110,11 @@ func (m *Module) probe(ctx context.Context, hostID string, targets []probeTarget
 	defer client.Close()
 	var b strings.Builder
 	b.WriteString("command -v bash >/dev/null 2>&1 || { echo NOBASH; exit 0; }\n")
+	// macOS has no GNU timeout: its nc bounds the connect with -G instead.
+	fmt.Fprintf(&b, `chk() { if command -v timeout >/dev/null 2>&1; then timeout %[1]d bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null; elif command -v nc >/dev/null 2>&1; then nc -z -G %[1]d -w %[1]d "$1" "$2" >/dev/null 2>&1; else bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null; fi; }`+"\n",
+		int(probeTimeout/time.Second))
 	for i, t := range targets {
-		fmt.Fprintf(&b, "if timeout %d bash -c 'exec 3<>\"/dev/tcp/$0/$1\"' %s %d 2>/dev/null; then echo \"P%d OK\"; else echo \"P%d FAIL\"; fi\n",
-			int(probeTimeout/time.Second), shellQuote(dialAddr(t.IP)), t.Port, i, i)
+		fmt.Fprintf(&b, "if chk %s %d; then echo \"P%d OK\"; else echo \"P%d FAIL\"; fi\n", shellQuote(dialAddr(t.IP)), t.Port, i, i)
 	}
 	res, err := client.Run(b.String())
 	if err != nil && res == "" {
@@ -136,7 +138,7 @@ func (m *Module) probe(ctx context.Context, hostID string, targets []probeTarget
 		if f[1] == "OK" {
 			out[i] = probeResult{OK: true}
 		} else {
-			out[i] = probeResult{Error: "无法连接，没有程序在监听", Hint: probeHint(targets[i].Port, false)}
+			out[i] = probeResult{Error: "无法连接，没有程序在监听", Hint: probeHint(targets[i].Port, client.Host().IsDarwin())}
 		}
 	}
 	return out

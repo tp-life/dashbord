@@ -394,8 +394,8 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                                         { label: '安装 Headscale', icon: Network, onClick: () => onOpenHeadscale(h) },
                                         { label: '自建代理节点', icon: Globe2, onClick: () => onOpenProxyNode(h) },
                                         { label: '安装 frps（内网穿透服务端）', icon: Cable, onClick: () => onOpenFrp(h, 'frps') },
-                                        { label: '安装 frpc（内网穿透客户端）', icon: Cable, onClick: () => onOpenFrp(h, 'frpc') },
                                       ]),
+                                  { label: '安装 frpc（内网穿透客户端）', icon: Cable, onClick: () => onOpenFrp(h, 'frpc') },
                                   { label: '编辑机器', icon: Edit2, onClick: () => openEdit(h), separator: true },
                                   { label: '删除机器', icon: Trash2, danger: true, onClick: () => remove(h) },
                                 ]}

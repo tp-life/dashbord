@@ -5,6 +5,7 @@ import { useEscape } from '../../../hooks/useEscape'
 import { openLink, type UiLink } from '../../../shell/live'
 import type { CloudflareConfig, Host, InitTask } from '../../../types'
 import { InitLogPane, useInitTaskStream } from './InitTaskStream'
+import { isDarwin } from '../platform'
 
 export type FrpInstallMode = 'frps' | 'frpc'
 
@@ -122,7 +123,7 @@ interface Props {
   onDone: () => void
 }
 
-/** Installs frps (server) or frpc (client) on a managed Linux host as a background init task. */
+/** Installs frps (Linux) or frpc (Linux / macOS) on a managed host as a background init task. */
 export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChange, onClose, onDone }: Props) {
   const host = target?.host || null
   const mode = target?.mode || 'frps'
@@ -589,7 +590,7 @@ export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChan
             ) : (
               <>
                 <div className="rounded-lg border border-hairline bg-tone-info-soft p-3 text-[12px] leading-relaxed text-tone-info">
-                  在这台机器上安装 frp 客户端（systemd 服务 frpc），连接到已安装的 frps。隧道在「组网 · frp · 隧道」中统一管理，保存后自动下发并热加载。
+                  在这台机器上安装 frp 客户端（{isDarwin(host) ? 'macOS LaunchDaemon com.dashbord.frpc，日志 /var/log/dashbord/frpc.log' : 'systemd 服务 frpc'}），连接到已安装的 frps。隧道在「组网 · frp · 隧道」中统一管理，保存后自动下发并热加载。
                   {existing.client && <div className="mt-1.5 text-body">该机器已有 frpc；重装会保留已有隧道。</div>}
                 </div>
                 <div className="space-y-2">

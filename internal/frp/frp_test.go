@@ -142,11 +142,15 @@ func TestScriptsParse(t *testing.T) {
 		t.Fatal(err)
 	}
 	scripts := map[string]string{
-		"server":    srv.RenderServerInstallScript(),
-		"client":    cli.RenderClientInstallScript("latest", false),
-		"apply":     cli.RenderClientApplyScript(),
-		"caddy":     RenderCaddyApplyScript(RenderCaddySite("frp.example.com", []string{"x"}, 8080)),
-		"uninstall": RenderUninstallScript("frps"),
+		"server":        srv.RenderServerInstallScript(),
+		"client":        cli.RenderClientInstallScript("latest", false, false),
+		"apply":         cli.RenderClientApplyScript(false),
+		"client-mac":    cli.RenderClientInstallScript("latest", true, true),
+		"apply-mac":     cli.RenderClientApplyScript(true),
+		"uninstall-mac": RenderUninstallScript("frpc", true),
+		"detect":        DetectScript("frpc"),
+		"caddy":         RenderCaddyApplyScript(RenderCaddySite("frp.example.com", []string{"x"}, 8080)),
+		"uninstall":     RenderUninstallScript("frps", false),
 	}
 	dir := t.TempDir()
 	for name, sc := range scripts {
@@ -363,5 +367,52 @@ func TestClientOptionsFormSettingsRenderAndValidate(t *testing.T) {
 		t.Fatal("heartbeatTimeout <= heartbeatInterval should fail")
 	}
 	// Restart script must be valid bash.
-	bashSyntax(t, o.RenderClientRestartScript())
+	bashSyntax(t, o.RenderClientRestartScript(false))
+	bashSyntax(t, o.RenderClientRestartScript(true))
+}
+
+func TestDetectLaunchd(t *testing.T) {
+	out := "__PROC__=812|/opt/homebrew/opt/frpc/bin/frpc|/opt/homebrew/opt/frpc/bin/frpc -c /opt/homebrew/etc/frp/frpc.toml\n" +
+		"__UNIT__=launchd:gui/501/homebrew.mxcl.frpc|active||/Users/me/Library/LaunchAgents/homebrew.mxcl.frpc.plist|no|    /opt/homebrew/opt/frpc/bin/frpc     -c     /opt/homebrew/etc/frp/frpc.toml \n" +
+		"__FILE__=/opt/homebrew/etc/frp/frpc.toml|no\n"
+	d := ParseDetection("frpc", out)
+	if !d.Foreign || d.Service != "launchd:gui/501/homebrew.mxcl.frpc" || d.ConfigPath != "/opt/homebrew/etc/frp/frpc.toml" {
+		t.Fatalf("%+v", d)
+	}
+	stop := RenderStopScript(d)
+	if !strings.Contains(stop, "launchctl bootout 'gui/501/homebrew.mxcl.frpc'") || !strings.Contains(stop, "launchctl disable 'gui/501/homebrew.mxcl.frpc'") {
+		t.Fatal(stop)
+	}
+	if strings.Contains(stop, "systemctl disable --now") {
+		t.Fatal("launchd job stopped through systemctl")
+	}
+}
+
+func TestDarwinClientScripts(t *testing.T) {
+	cli := ClientOptions{ServerAddr: "1.2.3.4", Token: "t"}
+	if err := cli.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	sc := cli.RenderClientInstallScript("0.61.0", false, true)
+	for _, want := range []string{"frp_${WANT}_darwin_${ARCH}", "base64 --decode", LaunchdPlist("frpc"), "launchctl kickstart -k system/com.dashbord.frpc", "shasum -a 256"} {
+		if !strings.Contains(sc, want) {
+			t.Errorf("install script lacks %q", want)
+		}
+	}
+	if strings.Contains(sc, "systemctl") || strings.Contains(sc, "journalctl") {
+		t.Error("macOS install script uses systemd")
+	}
+	if s, _ := ClientControlScript("stop", true); !strings.Contains(s, "launchctl bootout system/com.dashbord.frpc") {
+		t.Error(s)
+	}
+}
+
+func TestINIInlineComment(t *testing.T) {
+	st, err := ParseServerConfig("ini", "[common]\nbind_port = 7010 # port\ntoken = 12345678  # 这个token之后在客户端会用到\ndashboard_pwd = \"a#b\" ; quoted\n dashboard_port = 7500\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Token != "12345678" || st.BindPort != 7010 || st.DashboardPass != "a#b" {
+		t.Fatalf("%+v", st)
+	}
 }

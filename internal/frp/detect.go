@@ -75,7 +75,12 @@ func DetectScript(bin string) string {
 B=__BIN_NAME__
 M="managed by Dashbord"
 for p in $(pgrep -x "$B" 2>/dev/null); do
-  echo "__PROC__=$p|$(readlink -f /proc/$p/exe 2>/dev/null)|$(tr '\0' ' ' </proc/$p/cmdline 2>/dev/null)"
+  if [ -r /proc/$p/cmdline ]; then
+    echo "__PROC__=$p|$(readlink -f /proc/$p/exe 2>/dev/null)|$(tr '\0' ' ' </proc/$p/cmdline 2>/dev/null)"
+  else
+    c="$(ps -o command= -p "$p" 2>/dev/null)"
+    echo "__PROC__=$p|${c%% *}|$c"
+  fi
 done
 if command -v systemctl >/dev/null 2>&1; then
   { systemctl list-units --all --type=service --no-legend --plain 2>/dev/null | awk '{print $1}'; systemctl list-unit-files --type=service --no-legend 2>/dev/null | awk '{print $1}'; } | grep -i "$B" | grep '\.service$' | sort -u | while read -r u; do
@@ -85,12 +90,25 @@ if command -v systemctl >/dev/null 2>&1; then
     echo "__UNIT__=$u|$(systemctl is-active "$u" 2>/dev/null)|$(systemctl is-enabled "$u" 2>/dev/null)|$f|$m|$x"
   done
 fi
+if [ "$(uname -s)" = Darwin ]; then
+  # launchd jobs (LaunchDaemons, and per-user LaunchAgents such as Homebrew's "brew services").
+  for f in /Library/LaunchDaemons/*.plist /Library/LaunchAgents/*.plist /Users/*/Library/LaunchAgents/*.plist; do
+    [ -f "$f" ] || continue
+    grep -qi "$B" "$f" 2>/dev/null || continue
+    l="$(/usr/libexec/PlistBuddy -c 'Print :Label' "$f" 2>/dev/null)"; [ -n "$l" ] || continue
+    case "$f" in /Library/LaunchDaemons/*) d=system;; /Library/LaunchAgents/*) d="gui/$(stat -f %u /dev/console)";; *) d="gui/$(stat -f %u "$f")";; esac
+    m=no; grep -qi "$M" "$f" 2>/dev/null && m=yes
+    x="$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments' "$f" 2>/dev/null | sed '1d;$d' | tr '\n' ' ')"
+    a=inactive; launchctl print "$d/$l" 2>/dev/null | grep -q 'state = running' && a=active
+    echo "__UNIT__=launchd:$d/$l|$a||$f|$m|$x"
+  done
+fi
 if command -v docker >/dev/null 2>&1; then
   docker ps -a --format '{{.Names}}|{{.Image}}|{{.State}}' 2>/dev/null | grep -i "$B" | while IFS='|' read -r n i s; do
     echo "__DOCKER__=$n|$i|$s|$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$n" 2>/dev/null)|$(docker inspect -f '{{range .Mounts}}{{.Source}}:{{.Destination}},{{end}}' "$n" 2>/dev/null)|$(docker inspect -f '{{join .Config.Cmd " "}}' "$n" 2>/dev/null)"
   done
 fi
-for f in /etc/frp/"$B".* /etc/"$B".* /usr/local/etc/frp/"$B".* /opt/frp*/"$B".* /usr/local/frp*/"$B".* /root/frp*/"$B".* /home/*/frp*/"$B".*; do
+for f in /etc/frp/"$B".* /etc/"$B".* /usr/local/etc/frp/"$B".* /usr/local/etc/"$B".* /opt/homebrew/etc/frp/"$B".* /opt/homebrew/etc/"$B".* /opt/frp*/"$B".* /usr/local/frp*/"$B".* /root/frp*/"$B".* /home/*/frp*/"$B".* /Users/*/frp*/"$B".*; do
   [ -f "$f" ] || continue
   case "$f" in *.toml|*.ini|*.yaml|*.yml|*.json)
     m=no; grep -q '^# Managed by Dashbord' "$f" 2>/dev/null && m=yes
@@ -101,8 +119,12 @@ if command -v ss >/dev/null 2>&1; then
   ss -Htlnp 2>/dev/null | awk '{print $4"|"$NF}' | while IFS='|' read -r a u; do
     echo "__LISTEN__=${a##*:}|$(echo "$u" | grep -o 'users:(("[^"]*"' | head -n1 | sed 's/users:(("//;s/"$//')"
   done
+elif command -v lsof >/dev/null 2>&1; then
+  lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {print $9"|"$1}' | while IFS='|' read -r a u; do
+    echo "__LISTEN__=${a##*:}|$u"
+  done
 fi
-for b in $(command -v "$B" 2>/dev/null) /usr/local/bin/"$B" /usr/bin/"$B"; do
+for b in $(command -v "$B" 2>/dev/null) /usr/local/bin/"$B" /usr/bin/"$B" /opt/homebrew/bin/"$B"; do
   [ -x "$b" ] && echo "__BIN__=$b|$("$b" --version 2>/dev/null | head -n1)"
 done
 exit 0
@@ -211,6 +233,14 @@ func hostPath(c DetectedContainer, inner string) string {
 	return best
 }
 
+// service is how Detection.Service names the unit: systemd:<unit> or launchd:<domain>/<label>.
+func (u DetectedUnit) service() string {
+	if strings.HasPrefix(u.Name, "launchd:") {
+		return u.Name
+	}
+	return "systemd:" + u.Name
+}
+
 func (d *Detection) derive() {
 	ourUnit := d.Bin + ".service"
 	var foreignUnits []DetectedUnit
@@ -244,7 +274,7 @@ func (d *Detection) derive() {
 	cfg := ""
 	for _, u := range foreignUnits {
 		if u.Active == "active" || u.Active == "activating" {
-			d.Service, d.Running, cfg = "systemd:"+u.Name, true, ConfigArg(u.ExecStart)
+			d.Service, d.Running, cfg = u.service(), true, ConfigArg(u.ExecStart)
 			break
 		}
 	}
@@ -261,7 +291,7 @@ func (d *Detection) derive() {
 		d.Service, d.Running, cfg = "process", true, foreignProcs[0].Config
 	}
 	if d.Service == "" && len(foreignUnits) > 0 {
-		d.Service, cfg = "systemd:"+foreignUnits[0].Name, ConfigArg(foreignUnits[0].ExecStart)
+		d.Service, cfg = foreignUnits[0].service(), ConfigArg(foreignUnits[0].ExecStart)
 	}
 	if d.Service == "" && len(d.Containers) > 0 {
 		d.Service = "docker:" + d.Containers[0].Name
@@ -301,6 +331,8 @@ func (d *Detection) derive() {
 		where := map[string]string{"process": "独立进程"}[d.Service]
 		if n, ok := strings.CutPrefix(d.Service, "systemd:"); ok {
 			where = "systemd 服务 " + n
+		} else if n, ok := strings.CutPrefix(d.Service, "launchd:"); ok {
+			where = "launchd 服务 " + n
 		} else if n, ok := strings.CutPrefix(d.Service, "docker:"); ok {
 			where = "Docker 容器 " + n
 		}
@@ -360,12 +392,17 @@ func RenderStopScript(d *Detection) string {
 		if u.Managed {
 			continue
 		}
+		if job, ok := strings.CutPrefix(u.Name, "launchd:"); ok {
+			// bootout stops it now; disable keeps launchd (and `brew services`) from loading it again.
+			s.f(`launchctl bootout %s >/dev/null 2>&1 || true; launchctl disable %s >/dev/null 2>&1 || true; log "已停止并禁用原有 launchd 服务 %s"`, ShellSingleQuote(job), ShellSingleQuote(job), job)
+			continue
+		}
 		s.f(`systemctl disable --now %s >/dev/null 2>&1 || true; log "已停止并禁用原有服务 %s"`, ShellSingleQuote(u.Name), u.Name)
 		if u.Name == d.Bin+".service" && strings.HasPrefix(u.Path, "/etc/systemd/system/") && safePathRe.MatchString(u.Path) {
 			s.f(`mv -f %s %s.bak-dashbord-$TS && log "原服务文件已备份为 %s.bak-dashbord-$TS"`, ShellSingleQuote(u.Path), ShellSingleQuote(u.Path), u.Path)
 		}
 	}
-	s.w(`systemctl daemon-reload >/dev/null 2>&1 || true`)
+	s.w(`command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload >/dev/null 2>&1 || true`)
 	for _, c := range d.Containers {
 		n := ShellSingleQuote(c.Name)
 		s.f(`docker update --restart=no %s >/dev/null 2>&1 || true; docker stop %s >/dev/null 2>&1 || true; log "已停止原有容器 %s（保留容器，未删除）"`, n, n, c.Name)

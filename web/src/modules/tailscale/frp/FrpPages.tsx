@@ -242,15 +242,15 @@ export function Modal({ title, onClose, children, wide }: { title: React.ReactNo
   )
 }
 
-/** Picks a managed Linux host, then opens the deploy module's frps / frpc install dialog. */
+/** Picks a managed host (Linux; macOS too for frpc), then opens the deploy module's frps / frpc install dialog. */
 function HostPicker({ mode, exclude, onClose }: { mode: 'frps' | 'frpc'; exclude: Set<string>; onClose: () => void }) {
   const [hosts, setHosts] = useState<Host[] | null>(null)
   const [err, setErr] = useState('')
   useEffect(() => {
     api<Host[]>('/api/hosts')
-      .then((hs) => setHosts(hs.filter((h) => h.os_family !== 'darwin')))
+      .then((hs) => setHosts(mode === 'frpc' ? hs : hs.filter((h) => h.os_family !== 'darwin')))
       .catch((e) => setErr(e.message))
-  }, [])
+  }, [mode])
   const pick = (h: Host) => {
     onClose()
     openDeployHost({ kind: 'frp', mode, hostId: h.id, from: { module: 'tailscale', tab: mode === 'frps' ? 'frp-servers' : 'frp-clients' } })
@@ -259,7 +259,7 @@ function HostPicker({ mode, exclude, onClose }: { mode: 'frps' | 'frpc'; exclude
     <Modal title={mode === 'frps' ? '选择安装 frps 的机器' : '选择安装 frpc 的机器'} onClose={onClose}>
       <p className="mb-3 text-muted">
         {mode === 'frps' ? '服务端需要公网 IP（或可从公网访问的端口）。' : '机器能通过 SSH 连上即可，无需公网 IP（例如家里 NAS、内网服务器）。'}
-        列表来自「部署 · 机器」，仅支持 Linux。
+        列表来自「部署 · 机器」，{mode === 'frps' ? '仅支持 Linux。' : '支持 Linux（systemd）与 macOS（launchd）。'}
       </p>
       {err && <div className="text-tone-error">{err}</div>}
       {!hosts && !err && <Loader2 className="h-4 w-4 animate-spin text-muted" />}
@@ -353,7 +353,7 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
   }
 
   const serviceLabel = (svc: string) =>
-    svc.startsWith('docker:') ? `容器 ${svc.slice(7)}` : svc.startsWith('systemd:') ? svc.slice(8) : svc === 'process' ? '独立进程' : svc
+    svc.startsWith('docker:') ? `容器 ${svc.slice(7)}` : svc.startsWith('systemd:') ? svc.slice(8) : svc.startsWith('launchd:') ? `launchd ${svc.slice(8)}` : svc === 'process' ? '独立进程' : svc
 
   const remove = (s: FrpServer) =>
     confirm({
@@ -1395,7 +1395,7 @@ function TunnelEditor({ initial, ov, onClose, onSaved }: { initial: Partial<FrpP
   const client = ov.clients.find((c) => c.id === f.client_id)
   const newMachine = !client && machine !== ''
   const srv = ov.servers.find((s) => s.id === (client ? client.server_id : serverId))
-  const freeHosts = hosts.filter((h) => h.os_family !== 'darwin' && !ov.clients.some((c) => c.host_id === h.id))
+  const freeHosts = hosts.filter((h) => !ov.clients.some((c) => c.host_id === h.id))
   const whereLabel = client ? clientLabel(client) : machine === 'local' ? '本机' : hosts.find((h) => `h:${h.id}` === machine)?.name || '这台机器'
   useEffect(() => {
     if (!isNew) return

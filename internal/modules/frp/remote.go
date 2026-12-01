@@ -171,7 +171,7 @@ func (m *Module) remoteClientStatus(ctx context.Context, c *store.FrpClient) (st
 		return stateUnknown, nil, err
 	}
 	defer client.Close()
-	active, _ := client.Run("systemctl is-active frpc 2>/dev/null || true")
+	active, _ := client.Run(frpkit.ClientStateCmd(frpkit.IsDarwinHost(client)))
 	state := svcState(strings.TrimSpace(active))
 	if state != stateRunning {
 		return state, nil, nil
@@ -211,7 +211,7 @@ func (m *Module) applyRemoteClient(ctx context.Context, c *store.FrpClient, opts
 		return "", err
 	}
 	defer client.Close()
-	out, err := client.RunSudoStream(ctx, opts.RenderClientApplyScript(), nil)
+	out, err := client.RunSudoStream(ctx, opts.RenderClientApplyScript(frpkit.IsDarwinHost(client)), nil)
 	if err != nil {
 		return "", fmt.Errorf("%s", strings.TrimSpace(lastLines(out, err)))
 	}
@@ -225,22 +225,26 @@ func (m *Module) restartRemoteClient(ctx context.Context, c *store.FrpClient, op
 		return "", err
 	}
 	defer client.Close()
-	out, err := client.RunSudoStream(ctx, opts.RenderClientRestartScript(), nil)
+	out, err := client.RunSudoStream(ctx, opts.RenderClientRestartScript(frpkit.IsDarwinHost(client)), nil)
 	if err != nil {
 		return "", fmt.Errorf("%s", strings.TrimSpace(lastLines(out, err)))
 	}
 	return lastLine(out), nil
 }
 
-// controlRemoteClient runs systemctl start|stop|restart frpc on the host.
+// controlRemoteClient starts / stops / restarts frpc on the host (systemd, or launchd on macOS).
 func (m *Module) controlRemoteClient(ctx context.Context, c *store.FrpClient, action string) error {
 	client, err := m.dialHost(ctx, c.HostID)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	if _, err := client.RunSudo("systemctl " + action + " frpc"); err != nil {
-		return fmt.Errorf("systemctl %s frpc 失败: %s", action, firstLine(err.Error()))
+	script, err := frpkit.ClientControlScript(action, frpkit.IsDarwinHost(client))
+	if err != nil {
+		return err
+	}
+	if out, err := client.RunSudo(script); err != nil {
+		return fmt.Errorf("%s frpc 失败: %s", action, firstLine(lastLines(out, err)))
 	}
 	return nil
 }
@@ -274,7 +278,7 @@ func (m *Module) uninstallRemote(ctx context.Context, hostID, bin string) error 
 		return err
 	}
 	defer client.Close()
-	if out, err := client.RunSudoStream(ctx, frpkit.RenderUninstallScript(bin), nil); err != nil {
+	if out, err := client.RunSudoStream(ctx, frpkit.RenderUninstallScript(bin, frpkit.IsDarwinHost(client)), nil); err != nil {
 		return fmt.Errorf("%s", strings.TrimSpace(lastLines(out, err)))
 	}
 	return nil
@@ -340,7 +344,7 @@ func (m *Module) resyncServer(ctx context.Context, client *sshkit.Client, srv *s
 			clients, _ := m.st.ListFrpClients()
 			for _, c := range clients {
 				if c.ServerID == serverID {
-					_, _ = m.applyClient(ctx, c)
+					_, _ = m.restartClient(ctx, c)
 				}
 			}
 		}(srv.ID)

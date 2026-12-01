@@ -304,7 +304,7 @@ func parseClientINI(content string) (*ImportedClient, error) {
 			continue
 		}
 		if k, v, ok := strings.Cut(line, "="); ok && cur != "" {
-			sections[cur][strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
+			sections[cur][strings.TrimSpace(k)] = iniValue(v)
 		}
 	}
 	common := sections["common"]

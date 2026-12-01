@@ -40,8 +40,9 @@ func frpFetcher() *frp.ReleaseFetcher {
 }
 
 // prepareFrpPackage decides where the frp archive comes from and returns the install script to
-// run (render receives the concrete version) plus a cleanup for anything uploaded.
-func (s *Server) prepareFrpPackage(ctx context.Context, client *sshkit.Client, bin, version, source string, render func(version string) string, emit func(string)) (string, func(), error) {
+// run (render receives the concrete version) plus a cleanup for anything uploaded. goos is the
+// release's system: linux or darwin.
+func (s *Server) prepareFrpPackage(ctx context.Context, client *sshkit.Client, bin, version, source, goos string, render func(version string) string, emit func(string)) (string, func(), error) {
 	noop := func() {}
 	if source == frpPkgRemote {
 		return render(version), noop, nil
@@ -72,7 +73,10 @@ func (s *Server) prepareFrpPackage(ctx context.Context, client *sshkit.Client, b
 	if cur == version {
 		return render(version), noop, nil // the script skips the download
 	}
-	name := fmt.Sprintf("frp_%s_linux_%s", version, arch)
+	if goos == "darwin" && arch != "amd64" && arch != "arm64" {
+		return "", noop, fmt.Errorf("frp 没有 macOS %s 版本", arch)
+	}
+	name := fmt.Sprintf("frp_%s_%s_%s", version, goos, arch)
 	if source == frpPkgAuto {
 		url := fmt.Sprintf("https://github.com/fatedier/frp/releases/download/v%s/%s.tar.gz", version, name)
 		probe := fmt.Sprintf(`curl -fsSL -r 0-0 --connect-timeout 10 --max-time 25 -o /dev/null %s && echo ok || echo fail`, sshkit.ShellQuote(url))
@@ -83,7 +87,7 @@ func (s *Server) prepareFrpPackage(ctx context.Context, client *sshkit.Client, b
 		emit("[安装包] 目标机器无法访问 GitHub（或缺少 curl），改为在 Dashbord 所在机器下载后上传")
 	}
 
-	pkg, err := fetcher.Fetch(ctx, version, "linux", arch, emit)
+	pkg, err := fetcher.Fetch(ctx, version, goos, arch, emit)
 	if err != nil {
 		return "", noop, err
 	}

@@ -89,6 +89,24 @@ func ParseServerConfig(format, content string) (*ServerSettings, error) {
 	return st, nil
 }
 
+// iniValue reads an INI value the way frp's INI library does: an unquoted value ends at an inline
+// comment (" #" or " ;"), and surrounding quotes are dropped.
+func iniValue(v string) string {
+	v = strings.TrimSpace(v)
+	if n := len(v); n >= 2 && (v[0] == '"' || v[0] == '\'') {
+		if end := strings.IndexByte(v[1:], v[0]); end >= 0 {
+			return v[1 : end+1]
+		}
+	}
+	for i := 1; i < len(v); i++ {
+		if (v[i] == '#' || v[i] == ';') && (v[i-1] == ' ' || v[i-1] == '\t') {
+			v = strings.TrimSpace(v[:i])
+			break
+		}
+	}
+	return strings.Trim(v, `"'`)
+}
+
 func parseServerINI(content string) *ServerSettings {
 	content = strings.TrimPrefix(content, "\uFEFF")
 	common := map[string]string{}
@@ -107,7 +125,7 @@ func parseServerINI(content string) *ServerSettings {
 			continue
 		}
 		if k, v, ok := strings.Cut(line, "="); ok {
-			common[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
+			common[strings.TrimSpace(k)] = iniValue(v)
 		}
 	}
 	atoi := func(k string) int { n, _ := strconv.Atoi(common[k]); return n }

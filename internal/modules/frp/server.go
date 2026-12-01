@@ -515,7 +515,7 @@ func (m *Module) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 			if c.ServerID != srv.ID {
 				continue
 			}
-			if _, err := m.applyClient(ctx, c); err != nil {
+			if _, err := m.restartClient(ctx, c); err != nil {
 				warnings = append(warnings, clientLabel(c)+" 更新失败: "+err.Error())
 			} else {
 				logs.emit("[frpc] 已更新客户端 " + clientLabel(c))

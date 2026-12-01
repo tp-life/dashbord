@@ -20,7 +20,19 @@ const (
 	releaseBaseURL = "https://github.com/fatedier/frp/releases/download"
 )
 
-type scriptWriter struct{ b strings.Builder }
+type scriptWriter struct {
+	b strings.Builder
+	// darwin renders for macOS (launchd, BSD userland) instead of Linux (systemd, GNU userland).
+	darwin bool
+}
+
+// b64d is the base64 decode command; --decode is understood by GNU, old Apple and new BSD base64.
+func (s *scriptWriter) b64d() string {
+	if s.darwin {
+		return "base64 --decode"
+	}
+	return "base64 -d"
+}
 
 func (s *scriptWriter) w(line string)                { s.b.WriteString(line); s.b.WriteString("\n") }
 func (s *scriptWriter) f(format string, args ...any) { s.w(fmt.Sprintf(format, args...)) }
@@ -48,15 +60,18 @@ func (s *scriptWriter) installBinary(bin, version string) {
 	s.w(`if [ "$CUR" = "$WANT" ]; then`)
 	s.f(`  log "已安装 %s $CUR，跳过下载"`, bin)
 	s.w(`else`)
-	s.w(`  PKG="frp_${WANT}_linux_${ARCH}"`)
+	goos := "linux"
+	if s.darwin {
+		goos = "darwin"
+	}
+	s.f(`  PKG="frp_${WANT}_%s_${ARCH}"`, goos)
 	s.f(`  URL="%s/v${WANT}/${PKG}.tar.gz"`, releaseBaseURL)
 	s.w(`  TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT`)
 	s.w(`  if [ -n "${DASHBORD_PKG:-}" ]; then`)
 	s.w(`    log "使用 Dashbord 上传的安装包 ${PKG}.tar.gz"`)
-	s.w(`    if command -v sha256sum >/dev/null 2>&1; then`)
-	s.w(`      GOT="$(sha256sum "$DASHBORD_PKG" | cut -d' ' -f1)"`)
-	s.w(`      if [ "$GOT" != "$DASHBORD_PKG_SHA" ]; then echo "上传的安装包校验失败（SHA-256 不一致），已停止" >&2; exit 1; fi`)
-	s.w(`    fi`)
+	s.w(`    GOT=""`)
+	s.w(`    if command -v sha256sum >/dev/null 2>&1; then GOT="$(sha256sum "$DASHBORD_PKG" | cut -d' ' -f1)"; elif command -v shasum >/dev/null 2>&1; then GOT="$(shasum -a 256 "$DASHBORD_PKG" | cut -d' ' -f1)"; fi`)
+	s.w(`    if [ -n "$GOT" ] && [ "$GOT" != "$DASHBORD_PKG_SHA" ]; then echo "上传的安装包校验失败（SHA-256 不一致），已停止" >&2; exit 1; fi`)
 	s.w(`    cp "$DASHBORD_PKG" "$TMP/frp.tgz"`)
 	s.w(`  else`)
 	s.w(`    log "下载 $URL"`)
@@ -65,7 +80,11 @@ func (s *scriptWriter) installBinary(bin, version string) {
 	s.w(`    fi`)
 	s.w(`  fi`)
 	s.w(`  tar -xzf "$TMP/frp.tgz" -C "$TMP"`)
+	s.f(`  mkdir -p %s`, binDir)
 	s.f(`  install -m 0755 "$TMP/$PKG/%s" "$BIN"`, bin)
+	if s.darwin {
+		s.w(`  xattr -c "$BIN" 2>/dev/null || true`)
+	}
 	s.f(`  log "已安装 %s ${WANT}（原版本: ${CUR:-未安装}）"`, bin)
 	s.w(`fi`)
 }
@@ -90,7 +109,7 @@ func (s *scriptWriter) preflight(bin, cfg string, overwrite bool) {
 func (s *scriptWriter) writeConfig(bin, path, content string) {
 	s.f(`mkdir -p %s && chmod 0755 %s`, ConfDir, ConfDir)
 	s.f(`CFG=%s`, path)
-	s.f(`printf '%%s' %s | base64 -d > "$CFG.new"`, q(b64(content)))
+	s.f(`printf '%%s' %s | %s > "$CFG.new"`, q(b64(content)), s.b64d())
 	s.w(`chmod 0600 "$CFG.new"`)
 	s.f(`if ! "$BIN" verify -c "$CFG.new"; then rm -f "$CFG.new"; echo "%s 配置校验失败" >&2; exit 1; fi`, bin)
 	s.w(`mv -f "$CFG.new" "$CFG"`)
@@ -118,7 +137,11 @@ func ShellSingleQuote(s string) string { return "'" + strings.ReplaceAll(s, "'",
 func (s *scriptWriter) waitAPI(name string, port int, user, pass, path string) {
 	s.f(`OK=0; for i in $(seq 1 20); do if %s --max-time 2 http://127.0.0.1:%d%s >/dev/null 2>&1; then OK=1; break; fi; sleep 1; done`,
 		CurlAuth(user, pass), port, path)
-	s.f(`if [ "$OK" != 1 ]; then echo "%s 未能在 20 秒内就绪，最近日志：" >&2; journalctl -u %s -n 30 --no-pager >&2 || true; exit 1; fi`, name, name)
+	logs := fmt.Sprintf("journalctl -u %s -n 30 --no-pager", name)
+	if s.darwin {
+		logs = "tail -n 30 " + darwinLogPath(name)
+	}
+	s.f(`if [ "$OK" != 1 ]; then echo "%s 未能在 20 秒内就绪，最近日志：" >&2; %s >&2 || true; exit 1; fi`, name, logs)
 	s.f(`log "%s 已就绪"`, name)
 }
 
@@ -257,14 +280,24 @@ func (o *ServerOptions) firewallPorts() []string {
 	return fw
 }
 
-// RenderClientInstallScript renders the sudo script that installs frpc on a remote host.
-func (o *ClientOptions) RenderClientInstallScript(version string, overwrite bool) string {
-	var s scriptWriter
-	s.header()
-	s.preflight("frpc", FrpcConfig, overwrite)
+// RenderClientInstallScript renders the sudo script that installs frpc on a remote host: a systemd
+// service on Linux, a LaunchDaemon on macOS (darwin).
+func (o *ClientOptions) RenderClientInstallScript(version string, overwrite, darwin bool) string {
+	s := scriptWriter{darwin: darwin}
+	if darwin {
+		s.darwinHeader()
+		s.darwinPreflight("frpc", FrpcConfig, overwrite)
+	} else {
+		s.header()
+		s.preflight("frpc", FrpcConfig, overwrite)
+	}
 	s.installBinary("frpc", version)
 	s.writeConfig("frpc", FrpcConfig, o.RenderConfig())
-	s.unit(frpcUnitName, "frpc", FrpcConfig)
+	if darwin {
+		s.launchdDaemon("frpc", FrpcConfig)
+	} else {
+		s.unit(frpcUnitName, "frpc", FrpcConfig)
+	}
 	s.waitAPI("frpc", o.AdminPort, o.AdminUser, o.AdminPass, "/api/status")
 	s.w(`echo "__FRP_VERSION__=$("$BIN" --version)"`)
 	return s.b.String()
@@ -272,19 +305,24 @@ func (o *ClientOptions) RenderClientInstallScript(version string, overwrite bool
 
 // RenderClientApplyScript renders the sudo script that replaces a remote frpc.toml and hot-reloads
 // it through the admin API, restoring the previous config when verification or reload fails.
-func (o *ClientOptions) RenderClientApplyScript() string {
-	var s scriptWriter
+func (o *ClientOptions) RenderClientApplyScript(darwin bool) string {
+	s := scriptWriter{darwin: darwin}
+	running, restart := `systemctl is-active --quiet frpc`, `systemctl restart frpc`
+	if darwin {
+		running = fmt.Sprintf(`launchctl print system/%s 2>/dev/null | grep -q 'state = running'`, LaunchdLabel("frpc"))
+		restart = "launchctl kickstart -k system/" + LaunchdLabel("frpc")
+	}
 	s.w(`set -euo pipefail`)
 	s.f(`BIN=%s/frpc; CFG=%s`, binDir, FrpcConfig)
-	s.f(`printf '%%s' %s | base64 -d > "$CFG.new"`, q(b64(o.RenderConfig())))
+	s.f(`printf '%%s' %s | %s > "$CFG.new"`, q(b64(o.RenderConfig())), s.b64d())
 	s.w(`chmod 0600 "$CFG.new"`)
 	s.w(`if ! "$BIN" verify -c "$CFG.new" >&2; then rm -f "$CFG.new"; echo "frpc 配置校验失败" >&2; exit 1; fi`)
 	s.w(`cp -a "$CFG" "$CFG.bak-last" 2>/dev/null || true`)
 	s.w(`mv -f "$CFG.new" "$CFG"`)
-	s.w(`if ! systemctl is-active --quiet frpc; then rm -f "$CFG.bak-last"; echo "frpc 未在运行，配置已保存，启动后生效"; exit 0; fi`)
+	s.w(`if ! ` + running + `; then rm -f "$CFG.bak-last"; echo "frpc 未在运行，配置已保存，启动后生效"; exit 0; fi`)
 	reload := fmt.Sprintf(`%s --max-time 10 http://127.0.0.1:%d/api/reload`, CurlAuth(o.AdminUser, o.AdminPass), o.AdminPort)
 	s.f(`if ! OUT="$(%s 2>&1)"; then`, reload)
-	s.w(`  if [ -f "$CFG.bak-last" ]; then mv -f "$CFG.bak-last" "$CFG"; ` + reload + ` >/dev/null 2>&1 || systemctl restart frpc || true; fi`)
+	s.w(`  if [ -f "$CFG.bak-last" ]; then mv -f "$CFG.bak-last" "$CFG"; ` + reload + ` >/dev/null 2>&1 || ` + restart + ` || true; fi`)
 	s.w(`  echo "frpc 热加载失败，已还原上一份配置: $OUT" >&2; exit 1`)
 	s.w(`fi`)
 	s.w(`rm -f "$CFG.bak-last"`)
@@ -294,21 +332,27 @@ func (o *ClientOptions) RenderClientApplyScript() string {
 
 // RenderClientRestartScript replaces a remote frpc.toml and restarts frpc (needed when server,
 // auth, user, webServer, transport or log settings change), restoring the old file on failure.
-func (o *ClientOptions) RenderClientRestartScript() string {
-	var s scriptWriter
+func (o *ClientOptions) RenderClientRestartScript(darwin bool) string {
+	s := scriptWriter{darwin: darwin}
+	running, restart, logs := `systemctl is-active --quiet frpc`, `systemctl restart frpc`, `journalctl -u frpc -n 20 --no-pager`
+	if darwin {
+		running = fmt.Sprintf(`launchctl print system/%s 2>/dev/null | grep -q 'state = running'`, LaunchdLabel("frpc"))
+		restart = "launchctl kickstart -k system/" + LaunchdLabel("frpc")
+		logs = "tail -n 20 " + darwinLogPath("frpc")
+	}
 	s.w(`set -euo pipefail`)
 	s.f(`BIN=%s/frpc; CFG=%s`, binDir, FrpcConfig)
-	s.f(`printf '%%s' %s | base64 -d > "$CFG.new"`, q(b64(o.RenderConfig())))
+	s.f(`printf '%%s' %s | %s > "$CFG.new"`, q(b64(o.RenderConfig())), s.b64d())
 	s.w(`chmod 0600 "$CFG.new"`)
 	s.w(`if ! "$BIN" verify -c "$CFG.new" >&2; then rm -f "$CFG.new"; echo "frpc 配置校验失败" >&2; exit 1; fi`)
 	s.w(`cp -a "$CFG" "$CFG.bak-last" 2>/dev/null || true`)
 	s.w(`mv -f "$CFG.new" "$CFG"`)
-	s.w(`if ! systemctl is-active --quiet frpc; then rm -f "$CFG.bak-last"; echo "frpc 未在运行，配置已保存，启动后生效"; exit 0; fi`)
-	s.w(`restore() { if [ -f "$CFG.bak-last" ]; then mv -f "$CFG.bak-last" "$CFG"; systemctl restart frpc || true; fi; }`)
-	s.w(`systemctl restart frpc || { restore; echo "frpc 重启失败，已还原上一份配置" >&2; exit 1; }`)
+	s.w(`if ! ` + running + `; then rm -f "$CFG.bak-last"; echo "frpc 未在运行，配置已保存，启动后生效"; exit 0; fi`)
+	s.w(`restore() { if [ -f "$CFG.bak-last" ]; then mv -f "$CFG.bak-last" "$CFG"; ` + restart + ` || true; fi; }`)
+	s.w(restart + ` || { restore; echo "frpc 重启失败，已还原上一份配置" >&2; exit 1; }`)
 	s.f(`OK=0; for i in $(seq 1 20); do if %s --max-time 2 http://127.0.0.1:%d/api/status >/dev/null 2>&1; then OK=1; break; fi; sleep 1; done`,
 		CurlAuth(o.AdminUser, o.AdminPass), o.AdminPort)
-	s.w(`if [ "$OK" != 1 ]; then journalctl -u frpc -n 20 --no-pager >&2 || true; restore; echo "frpc 20 秒内未就绪，已还原上一份配置" >&2; exit 1; fi`)
+	s.w(`if [ "$OK" != 1 ]; then ` + logs + ` >&2 || true; restore; echo "frpc 20 秒内未就绪，已还原上一份配置" >&2; exit 1; fi`)
 	s.w(`rm -f "$CFG.bak-last"`)
 	s.w(`echo "frpc 配置已应用并重启"`)
 	return s.b.String()
@@ -324,9 +368,13 @@ func RenderCaddyApplyScript(site string) string {
 }
 
 // RenderUninstallScript stops and removes a remote frps or frpc ("frps" | "frpc"); configs are kept as .removed.
-func RenderUninstallScript(bin string) string {
+// darwin selects the macOS (LaunchDaemon) layout, which only frpc supports.
+func RenderUninstallScript(bin string, darwin bool) string {
 	if bin != "frps" && bin != "frpc" {
 		return "exit 1\n"
+	}
+	if darwin {
+		return renderDarwinUninstallScript(bin)
 	}
 	cfg := FrpsConfig
 	if bin == "frpc" {
