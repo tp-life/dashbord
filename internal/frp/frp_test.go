@@ -59,7 +59,7 @@ func TestServerConfig(t *testing.T) {
 }
 
 func TestProxyNormalize(t *testing.T) {
-	allow := &PortRange{6000, 7000}
+	allow := PortRanges{{6000, 7000}}
 	ok := []Proxy{
 		{Name: "ssh", Type: "TCP", LocalPort: 22, RemotePort: 6022},
 		{Name: "dns", Type: "udp", LocalIP: "192.168.1.2", LocalPort: 53, RemotePort: 6053},

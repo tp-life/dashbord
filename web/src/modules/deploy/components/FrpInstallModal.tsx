@@ -174,6 +174,16 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
         setChoice(d.server_id && !d.server_managed ? 'replace' : 'adopt')
         setInheritToken(Boolean(d.settings?.has_token))
         setAdoptForm({ addr: '', enable_api: true })
+        // Replacing keeps the ports clients already use: prefill them from the detected config.
+        const st = d.settings
+        if (mode === 'frps' && d.foreign && st) {
+          setSrvForm((f) => ({
+            ...f,
+            bind_port: String(st.bind_port || 7000),
+            allow_ports: st.allow_ports,
+            subdomain_host: st.subdomain_host || f.subdomain_host,
+          }))
+        }
       })
       .catch((e) => setDetect({ error: e.message } as FrpDetection))
       .finally(() => setDetecting(false))
@@ -618,20 +628,22 @@ function DetectPanel(p: DetectPanelProps) {
         <div className="space-y-1.5">
           {adoptedHere ? (
             <div className="text-body">
-              这台机器的 frps 已被接管。继续安装会停止它，改由 Dashbord 安装和管理（原服务文件与配置先备份），之后可在「服务端 · 配置」中修改设置。
+              这台机器的 frps 已被接管，接管后也可以直接在「服务端 · 配置」中修改它的配置，通常不需要替换。继续安装会停止它，改由 Dashbord 安装和管理（原服务文件与配置先备份）。
             </div>
           ) : (
             <>
               <label className="flex items-start gap-2 text-body">
                 <input type="radio" className="mt-0.5" checked={p.choice === 'adopt'} onChange={() => p.setChoice('adopt')} />
                 <span>
-                  <b>接管</b>：保留原有服务和配置，只在 Dashbord 中登记，可以给它建隧道；它的配置仍由你自己维护。
+                  <b>接管</b>（推荐）：继续使用原有服务和配置文件，已连接的客户端不受影响；之后可在「服务端 · 配置」中用表单或直接编辑配置文件来修改，
+                  改动写回原文件，表单未涉及的设置原样保留。
                 </span>
               </label>
               <label className="flex items-start gap-2 text-body">
                 <input type="radio" className="mt-0.5" checked={p.choice === 'replace'} onChange={() => p.setChoice('replace')} />
                 <span>
-                  <b>替换</b>：停止并禁用原有 frps（服务文件与配置先备份，容器只停止不删除），安装由 Dashbord 管理的 frps。
+                  <b>替换</b>：停止并禁用原有 frps（服务文件与配置先备份，容器只停止不删除），安装由 Dashbord 管理的 frps。监听端口、端口范围已按原配置预填，
+                  但原配置中表单以外的设置（插件、额外端口等）不会带过来。
                 </span>
               </label>
             </>

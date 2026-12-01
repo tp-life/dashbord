@@ -147,9 +147,56 @@ func extractFile(r io.Reader, entry, dst string) error {
 	}
 }
 
+// clientBin is the frpc executable a local client runs: an existing install the user picked, or
+// Dashbord's own download.
+func (m *Module) clientBin(c *store.FrpClient) string {
+	if c != nil && c.BinPath != "" {
+		return c.BinPath
+	}
+	return m.binPath()
+}
+
+// checkExistingBin validates an frpc the user already installed and returns its version.
+func (m *Module) checkExistingBin(ctx context.Context, bin string) (string, error) {
+	if !filepath.IsAbs(bin) || !strings.HasPrefix(filepath.Base(bin), "frpc") {
+		return "", fmt.Errorf("frpc 路径需为绝对路径，且文件名以 frpc 开头: %s", bin)
+	}
+	if st, err := os.Stat(bin); err != nil || st.IsDir() || st.Mode()&0o111 == 0 {
+		return "", fmt.Errorf("找不到可执行的 %s", bin)
+	}
+	out, err := m.runner.Run(ctx, cmdkit.Cmd{Name: bin, Args: []string{"--version"}})
+	if err != nil {
+		return "", fmt.Errorf("无法运行 %s --version", bin)
+	}
+	v := strings.TrimPrefix(strings.TrimSpace(firstLine(string(out))), "v")
+	if _, err := frpkit.NormalizeVersion(v); err != nil {
+		return v, fmt.Errorf("%s 的版本为 %s：%w", bin, v, err)
+	}
+	return v, nil
+}
+
+// prepareLocalBinary makes sure the client's frpc exists and records its version.
+func (m *Module) prepareLocalBinary(ctx context.Context, rec *store.FrpClient, version string, emit func(string)) error {
+	if rec.BinPath != "" {
+		v, err := m.checkExistingBin(ctx, rec.BinPath)
+		if err != nil {
+			return err
+		}
+		rec.Version = v
+		emit("使用已安装的 frpc " + v + " → " + rec.BinPath)
+		return nil
+	}
+	version = m.resolveVersion(ctx, version, emit)
+	if err := m.installLocalBinary(ctx, version, emit); err != nil {
+		return err
+	}
+	rec.Version = version
+	return nil
+}
+
 // verifyConfig runs `frpc verify` on a config file.
-func (m *Module) verifyConfig(ctx context.Context, cfg string) error {
-	out, err := m.runner.Run(ctx, cmdkit.Cmd{Name: m.binPath(), Args: []string{"verify", "-c", cfg}})
+func (m *Module) verifyConfig(ctx context.Context, bin, cfg string) error {
+	out, err := m.runner.Run(ctx, cmdkit.Cmd{Name: bin, Args: []string{"verify", "-c", cfg}})
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
@@ -203,7 +250,7 @@ func (m *Module) applyLocalClient(ctx context.Context, c *store.FrpClient, opts 
 	if err := writeFileAtomic(next, []byte(opts.RenderConfig()), 0o600); err != nil {
 		return "", err
 	}
-	if err := m.verifyConfig(ctx, next); err != nil {
+	if err := m.verifyConfig(ctx, m.clientBin(c), next); err != nil {
 		os.Remove(next)
 		return "", err
 	}
@@ -270,7 +317,7 @@ func xmlEscape(s string) string {
 }
 
 // registerLocalService writes the user unit / LaunchAgent and (re)starts it.
-func (m *Module) registerLocalService(ctx context.Context, emit func(string)) error {
+func (m *Module) registerLocalService(ctx context.Context, bin string, emit func(string)) error {
 	run := func(name string, args ...string) error {
 		out, err := m.runner.Run(ctx, cmdkit.Cmd{Name: name, Args: args})
 		if err != nil {
@@ -296,7 +343,7 @@ func (m *Module) registerLocalService(ctx context.Context, emit func(string)) er
 	<key>StandardErrorPath</key><string>%s</string>
 </dict>
 </plist>
-`, localLabel, xmlEscape(m.binPath()), xmlEscape(m.configPath()), xmlEscape(m.logPath()), xmlEscape(m.logPath()))
+`, localLabel, xmlEscape(bin), xmlEscape(m.configPath()), xmlEscape(m.logPath()), xmlEscape(m.logPath()))
 		p := m.launchAgentPath()
 		if err := writeFileAtomic(p, []byte(plist), 0o644); err != nil {
 			return err
@@ -311,7 +358,7 @@ func (m *Module) registerLocalService(ctx context.Context, emit func(string)) er
 	}
 
 	unit := fmt.Sprintf("[Unit]\nDescription=frpc (managed by Dashbord)\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart=%q -c %q\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n",
-		m.binPath(), m.configPath())
+		bin, m.configPath())
 	if err := writeFileAtomic(m.userUnitPath(), []byte(unit), 0o644); err != nil {
 		return err
 	}
@@ -370,48 +417,19 @@ func (m *Module) installLocal(ctx context.Context, srv *store.FrpServer, rec *st
 		if proxies, err = m.st.ListFrpProxies(old.ID); err != nil {
 			return err
 		}
+		if old.ServerID == srv.ID {
+			rec.Extra = old.Extra
+		} else if old.Extra != "" {
+			emit("提示：换了服务端，导入时保留的原有配置不再沿用")
+		}
 	}
 	opts := frpkit.ClientFromRecords(srv, rec, proxies)
 	if err := opts.Normalize(); err != nil {
 		return err
 	}
 	rec.Name, rec.AdminPort, rec.AdminUser, rec.AdminPass = opts.User, opts.AdminPort, opts.AdminUser, opts.AdminPass
-
-	version = m.resolveVersion(ctx, version, emit)
-	if err := m.installLocalBinary(ctx, version, emit); err != nil {
+	if err := m.deployLocal(ctx, rec, &opts, version, emit); err != nil {
 		return err
-	}
-	cfg := m.configPath()
-	next := cfg + ".new"
-	if err := writeFileAtomic(next, []byte(opts.RenderConfig()), 0o600); err != nil {
-		return err
-	}
-	if err := m.verifyConfig(ctx, next); err != nil {
-		os.Remove(next)
-		return err
-	}
-	if err := os.Rename(next, cfg); err != nil {
-		return err
-	}
-	emit("配置已写入 " + cfg)
-	if err := m.registerLocalService(ctx, emit); err != nil {
-		return err
-	}
-	rec.Version = version
-	ready := false
-	for i := 0; i < 15 && !ready; i++ {
-		if m.localAPI(ctx, rec, "/api/status", nil) == nil {
-			ready = true
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(time.Second):
-		}
-	}
-	if !ready {
-		return errors.New("frpc 已启动但管理 API 15 秒内未就绪，请在「本机服务」中查看 frpc 日志")
 	}
 	if err := m.st.UpsertFrpClient(rec); err != nil {
 		return err
@@ -419,6 +437,42 @@ func (m *Module) installLocal(ctx context.Context, srv *store.FrpServer, rec *st
 	m.ensureLocalServiceListed()
 	emit(fmt.Sprintf("本机 frpc 已就绪，连接 %s:%d", srv.Addr, srv.BindPort))
 	return nil
+}
+
+// deployLocal installs (or picks) the binary, writes and verifies the config, (re)starts the
+// user service and waits for the admin API. rec is not saved.
+func (m *Module) deployLocal(ctx context.Context, rec *store.FrpClient, opts *frpkit.ClientOptions, version string, emit func(string)) error {
+	if err := m.prepareLocalBinary(ctx, rec, version, emit); err != nil {
+		return err
+	}
+	bin := m.clientBin(rec)
+	cfg := m.configPath()
+	next := cfg + ".new"
+	if err := writeFileAtomic(next, []byte(opts.RenderConfig()), 0o600); err != nil {
+		return err
+	}
+	if err := m.verifyConfig(ctx, bin, next); err != nil {
+		os.Remove(next)
+		return err
+	}
+	if err := os.Rename(next, cfg); err != nil {
+		return err
+	}
+	emit("配置已写入 " + cfg)
+	if err := m.registerLocalService(ctx, bin, emit); err != nil {
+		return err
+	}
+	for i := 0; i < 15; i++ {
+		if m.localAPI(ctx, rec, "/api/status", nil) == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	return errors.New("frpc 已启动但管理 API 15 秒内未就绪，请在「本机服务」中查看 frpc 日志")
 }
 
 // uninstallLocal stops and removes the local frpc service and binary (config kept as .removed).

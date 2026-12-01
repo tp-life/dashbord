@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -99,7 +100,7 @@ type ServerOptions struct {
 	// SubdomainHost enables HTTP tunnels as <sub>.<SubdomainHost>, served over HTTPS by Caddy.
 	SubdomainHost string `json:"subdomain_host"`
 	VhostHTTPPort int    `json:"vhost_http_port"` // frps vhost HTTP port behind Caddy, default 8080
-	AllowPorts    string `json:"allow_ports"`     // remote port range for tcp/udp, e.g. "6000-7000"
+	AllowPorts    string `json:"allow_ports"`     // remote ports for tcp/udp, e.g. "6000-7000,8000"
 	DashboardPort int    `json:"dashboard_port"`  // frps web API, bound to 127.0.0.1, default 7500
 	DashboardUser string `json:"dashboard_user"`
 	DashboardPass string `json:"dashboard_pass"`
@@ -127,6 +128,9 @@ var reservedCustomKeys = regexp.MustCompile(`(?m)^\s*(bindPort|auth\.|webServer\
 // PortRange is an inclusive remote port range.
 type PortRange struct{ Start, End int }
 
+// PortRanges is a list of allowed remote ports; empty means unrestricted.
+type PortRanges []PortRange
+
 // ParsePortRange parses "6000-7000" or "6000"; "" means unrestricted.
 func ParsePortRange(s string) (*PortRange, error) {
 	s = strings.TrimSpace(s)
@@ -144,6 +148,61 @@ func ParsePortRange(s string) (*PortRange, error) {
 		return nil, fmt.Errorf("端口范围格式不正确: %s（例如 6000-7000）", s)
 	}
 	return &PortRange{start, end}, nil
+}
+
+// ParsePortRanges parses a comma separated list such as "6000-7000,8000,9000-9100".
+func ParsePortRanges(s string) (PortRanges, error) {
+	var out PortRanges
+	for _, part := range strings.Split(s, ",") {
+		r, err := ParsePortRange(part)
+		if err != nil {
+			return nil, err
+		}
+		if r != nil {
+			out = append(out, *r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Start < out[j].Start })
+	return out, nil
+}
+
+// String formats the ranges the way ParsePortRanges reads them.
+func (rs PortRanges) String() string {
+	parts := make([]string, 0, len(rs))
+	for _, r := range rs {
+		if r.Start == r.End {
+			parts = append(parts, strconv.Itoa(r.Start))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d-%d", r.Start, r.End))
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+// Allows reports whether port is allowed (always true when unrestricted).
+func (rs PortRanges) Allows(port int) bool {
+	if len(rs) == 0 {
+		return true
+	}
+	for _, r := range rs {
+		if port >= r.Start && port <= r.End {
+			return true
+		}
+	}
+	return false
+}
+
+// toml renders the ranges as frp's allowPorts value.
+func (rs PortRanges) toml() string {
+	parts := make([]string, 0, len(rs))
+	for _, r := range rs {
+		if r.Start == r.End {
+			parts = append(parts, fmt.Sprintf("{ single = %d }", r.Start))
+		} else {
+			parts = append(parts, fmt.Sprintf("{ start = %d, end = %d }", r.Start, r.End))
+		}
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
 }
 
 // Normalize fills defaults and validates.
@@ -180,13 +239,11 @@ func (o *ServerOptions) Normalize() error {
 	if o.SubdomainHost != "" && !hostnameRe.MatchString(o.SubdomainHost) {
 		return fmt.Errorf("子域名根域格式不正确: %s", o.SubdomainHost)
 	}
-	r, err := ParsePortRange(o.AllowPorts)
+	ranges, err := ParsePortRanges(o.AllowPorts)
 	if err != nil {
 		return err
 	}
-	if r != nil {
-		o.AllowPorts = fmt.Sprintf("%d-%d", r.Start, r.End)
-	}
+	o.AllowPorts = ranges.String()
 	if o.DashboardUser = strings.TrimSpace(o.DashboardUser); o.DashboardUser == "" {
 		o.DashboardUser = "admin"
 	}
@@ -247,8 +304,8 @@ func (o *ServerOptions) RenderConfig() string {
 		w("vhostHTTPPort = %d", o.VhostHTTPPort)
 		w("subDomainHost = %s", q(o.SubdomainHost))
 	}
-	if r, _ := ParsePortRange(o.AllowPorts); r != nil {
-		w("allowPorts = [{ start = %d, end = %d }]", r.Start, r.End)
+	if rs, _ := ParsePortRanges(o.AllowPorts); len(rs) > 0 {
+		w("allowPorts = %s", rs.toml())
 	}
 	w("")
 	w("webServer.addr = %s", q("127.0.0.1"))
@@ -301,8 +358,8 @@ type Proxy struct {
 }
 
 // Normalize validates a proxy. subdomainHost is the server's subdomain root ("" = http unsupported);
-// allow is the server's remote port range (nil = unrestricted).
-func (p *Proxy) Normalize(subdomainHost string, allow *PortRange) error {
+// allow is the server's remote port ranges (empty = unrestricted).
+func (p *Proxy) Normalize(subdomainHost string, allow PortRanges) error {
 	p.Name = strings.TrimSpace(p.Name)
 	if !nameRe.MatchString(p.Name) {
 		return errors.New("隧道名称只能包含字母数字、_-，且不超过 63 个字符")
@@ -324,8 +381,8 @@ func (p *Proxy) Normalize(subdomainHost string, allow *PortRange) error {
 		if err := validPort(p.RemotePort, "远程端口"); err != nil {
 			return err
 		}
-		if allow != nil && (p.RemotePort < allow.Start || p.RemotePort > allow.End) {
-			return fmt.Errorf("远程端口 %d 不在服务端允许的范围 %d-%d 内", p.RemotePort, allow.Start, allow.End)
+		if !allow.Allows(p.RemotePort) {
+			return fmt.Errorf("远程端口 %d 不在服务端允许的范围 %s 内", p.RemotePort, allow)
 		}
 	case TypeHTTP:
 		p.RemotePort = 0
@@ -352,6 +409,8 @@ type ClientOptions struct {
 	AdminUser  string  `json:"admin_user"`
 	AdminPass  string  `json:"admin_pass"`
 	Proxies    []Proxy `json:"proxies"`
+	// Extra is TOML kept verbatim from an imported config (visitors, plugins, transport...).
+	Extra string `json:"extra"`
 }
 
 // Normalize fills defaults and validates the connection part (proxies are validated on save).
@@ -417,6 +476,12 @@ func (o *ClientOptions) RenderConfig() string {
 	w("")
 	w("log.to = %s", q("console"))
 	w("log.level = %s", q("info"))
+	if extra := strings.TrimSpace(o.Extra); extra != "" {
+		w("")
+		w("# ---- 原有配置（导入时保留，Dashbord 不解析） ----")
+		w("%s", extra)
+		w("# ---- 以下隧道由 Dashbord 管理 ----")
+	}
 	for _, p := range o.Proxies {
 		w("")
 		w("[[proxies]]")

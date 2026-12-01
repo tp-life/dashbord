@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Cable, ExternalLink, FileCode2, Gauge, Settings2, ShieldCheck, Laptop, Loader2, Pencil, Play, Plus, RefreshCw, RotateCw, Server, Square, Trash2, Upload, X } from 'lucide-react'
+import { Cable, ExternalLink, FileCode2, FileInput, Gauge, Globe, Settings2, ShieldCheck, Laptop, Loader2, Pencil, Play, Plus, RefreshCw, RotateCw, Server, Square, SquarePen, Trash2, Upload, X } from 'lucide-react'
 import { api, formatBytes } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import { useShell } from '../../../shell/context'
 import { openDeployHost } from '../../../shell/live'
 import type { Host } from '../../../types'
 import { ServerConfigViewer, ServerSettingsModal } from './ServerSettings'
+import { ClientExtraEditor, LocalImportModal, type LocalDetection } from './LocalImport'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, StatGrid, StatTile, Tag, type Tone } from '../../../ui/kit'
 
 // ---------- types ----------
@@ -23,6 +24,7 @@ export interface FrpServer {
   dashboard_addr: string
   version: string
   managed: boolean
+  external: boolean
   config_path: string
   service: string
   client_count: number
@@ -36,6 +38,8 @@ export interface FrpClient {
   name: string
   admin_port: number
   version: string
+  bin_path: string
+  extra: string
   local: boolean
   server_name: string
   server_addr: string
@@ -81,6 +85,9 @@ const CLIENT_STATE: Record<ClientLive['state'], { label: string; tone: Tone }> =
 }
 
 const clientLabel = (c: FrpClient) => (c.local ? '本机' : c.host_name || c.name)
+
+/** How a server is shown: the host it runs on, or its address for an external one. */
+export const serverLabel = (s: FrpServer) => (s.external ? `外部 ${s.addr}` : s.host_name || '（机器已删除）')
 
 /** The address visitors use for a tunnel. */
 export function publicAddr(p: FrpProxy, srv?: FrpServer): string {
@@ -148,7 +155,7 @@ function useLivePolling(data: FrpData, active: boolean, what: 'servers' | 'clien
 
 // ---------- shared bits ----------
 
-function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
+export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
   useEscape(true, onClose)
   return (
     <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -267,13 +274,15 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
 
   const remove = (s: FrpServer) =>
     confirm({
-      title: `删除服务端 ${s.host_name || s.addr}`,
+      title: `删除服务端 ${serverLabel(s)}`,
       description:
         s.client_count > 0
           ? `还有 ${s.client_count} 个客户端连接到它，请先删除这些客户端。`
           : s.managed
             ? '从 Dashbord 中移除该服务端记录。'
-            : '这是接管的服务端：只移除 Dashbord 中的记录，机器上的 frps 不受影响。',
+            : s.external
+              ? '只移除 Dashbord 中的外部服务端记录。'
+              : '这是接管的服务端：只移除 Dashbord 中的记录，机器上的 frps 不受影响。',
       options: s.managed ? [{ id: 'uninstall', label: '同时在机器上停止并卸载 frps', hint: '配置文件保留为 frps.toml.removed', danger: true }] : [],
       confirmLabel: '删除',
       danger: true,
@@ -325,8 +334,8 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
                 key={s.id}
                 title={
                   <span className="flex items-center gap-2">
-                    <Server className="h-4 w-4 text-muted" />
-                    {s.host_name || '（机器已删除）'}
+                    {s.external ? <Globe className="h-4 w-4 text-muted" /> : <Server className="h-4 w-4 text-muted" />}
+                    {s.external ? '外部服务端' : s.host_name || '（机器已删除）'}
                     <span className="font-mono text-[12px] font-normal text-muted">
                       {s.addr}:{s.bind_port}
                     </span>
@@ -334,10 +343,16 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
                 }
                 description={
                   <span className="flex flex-wrap gap-1.5">
-                    {!s.managed && (
-                      <Pill tone="warn" title={`配置 ${s.config_path || '未知'} 由你维护，Dashbord 不会改写`}>
-                        已接管 · {serviceLabel(s.service)}
+                    {s.external ? (
+                      <Pill tone="neutral" title="从本机 frpc 配置中导入，Dashbord 无法登录它所在的机器">
+                        外部 · 仅记录连接信息
                       </Pill>
+                    ) : (
+                      !s.managed && (
+                        <Pill tone="warn" title={`沿用原有配置 ${s.config_path || '未知'} 与原服务；可在「配置」中修改，未涉及的设置原样保留`}>
+                          已接管 · {serviceLabel(s.service)}
+                        </Pill>
+                      )
                     )}
                     {s.version && <Tag mono>v{s.version}</Tag>}
                     {s.subdomain_host ? <Tag mono>*.{s.subdomain_host}</Tag> : <Tag>未启用 HTTP 子域名</Tag>}
@@ -347,8 +362,14 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
                 }
                 actions={
                   <RowMenu
-                    items={[
-                      ...(s.managed ? [{ label: '配置', icon: Settings2, onClick: () => setSettings(s) }] : []),
+                    items={
+                      s.external
+                        ? [
+                            { label: '修改连接信息', icon: Pencil, onClick: () => setEditAddr(s) },
+                            { label: '删除记录', icon: Trash2, danger: true, separator: true, onClick: () => remove(s) },
+                          ]
+                        : [
+                      { label: '配置', icon: Settings2, onClick: () => setSettings(s) },
                       { label: '查看配置文件', icon: FileCode2, onClick: () => setViewConfig(s) },
                       { label: '修改客户端连接地址', icon: Pencil, onClick: () => setEditAddr(s) },
                       ...(!s.managed && !s.dashboard_port ? [{ label: '开启管理 API', icon: Gauge, onClick: () => enableAPI(s) }] : []),
@@ -356,11 +377,16 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
                         ? { label: '重新安装 / 升级', icon: RotateCw, onClick: () => openDeployHost({ kind: 'frp', mode: 'frps', hostId: s.host_id }) }
                         : { label: '转为 Dashbord 管理', icon: ShieldCheck, onClick: () => openDeployHost({ kind: 'frp', mode: 'frps', hostId: s.host_id }) },
                       { label: s.managed ? '删除' : '删除记录', icon: Trash2, danger: true, separator: true, onClick: () => remove(s) },
-                    ]}
+                          ]
+                    }
                   />
                 }
               >
-                {!s.dashboard_port ? (
+                {s.external ? (
+                  <Notice tone="info">
+                    外部服务端：Dashbord 只记录地址、端口和 Token，用来生成客户端配置；不显示在线状态。若它在你的某台机器上，可以在「部署」中添加这台机器，再在服务端页接管它。
+                  </Notice>
+                ) : !s.dashboard_port ? (
                   <Notice tone="info">
                     该 frps 未开启管理 API，无法显示在线客户端与流量；隧道照常可用。
                     <button className="ml-2 text-tone-info underline" disabled={enabling === s.id} onClick={() => enableAPI(s)}>
@@ -388,7 +414,7 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
           })}
         </div>
       )}
-      {picker && <HostPicker mode="frps" exclude={new Set(ov.servers.map((s) => s.host_id))} onClose={() => setPicker(false)} />}
+      {picker && <HostPicker mode="frps" exclude={new Set(ov.servers.filter((s) => !s.external).map((s) => s.host_id))} onClose={() => setPicker(false)} />}
       {editAddr && <AddrEditor server={editAddr} onClose={() => setEditAddr(null)} onSaved={data.refresh} />}
       {settings && <ServerSettingsModal server={settings} onClose={() => setSettings(null)} onSaved={data.refresh} />}
       {viewConfig && <ServerConfigViewer server={viewConfig} onClose={() => setViewConfig(null)} />}
@@ -399,11 +425,15 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
 function AddrEditor({ server, onClose, onSaved }: { server: FrpServer; onClose: () => void; onSaved: () => void }) {
   const { notify } = useShell()
   const [addr, setAddr] = useState(server.addr)
+  const [port, setPort] = useState(String(server.bind_port))
+  const [token, setToken] = useState('')
+  const [sub, setSub] = useState(server.subdomain_host)
   const [busy, setBusy] = useState(false)
   const save = async () => {
     setBusy(true)
     try {
-      const r = await api<{ warning?: string }>(`/api/frp/servers/${server.id}`, { method: 'PUT', body: JSON.stringify({ addr }) })
+      const body = server.external ? { addr, bind_port: Number(port) || 0, token, subdomain_host: sub } : { addr }
+      const r = await api<{ warning?: string }>(`/api/frp/servers/${server.id}`, { method: 'PUT', body: JSON.stringify(body) })
       notify(r.warning || '已保存，并已更新所有客户端配置', Boolean(r.warning))
       onSaved()
       onClose()
@@ -414,10 +444,36 @@ function AddrEditor({ server, onClose, onSaved }: { server: FrpServer; onClose: 
     }
   }
   return (
-    <Modal title="修改客户端连接地址" onClose={onClose}>
-      <label className="ui-label">地址（IP 或域名）</label>
-      <input className="ui-input font-mono" value={addr} onChange={(e) => setAddr(e.target.value)} />
-      <p className="mt-2 text-muted">保存后会向连接到该服务端的所有客户端重新下发配置。</p>
+    <Modal title={server.external ? '修改外部服务端连接信息' : '修改客户端连接地址'} onClose={onClose}>
+      <div className="space-y-3">
+        <div className="grid grid-cols-3 gap-3">
+          <div className={server.external ? 'col-span-2' : 'col-span-3'}>
+            <label className="ui-label">地址（IP 或域名）</label>
+            <input className="ui-input font-mono" value={addr} onChange={(e) => setAddr(e.target.value)} />
+          </div>
+          {server.external && (
+            <div>
+              <label className="ui-label">端口</label>
+              <input className="ui-input font-mono" value={port} onChange={(e) => setPort(e.target.value)} />
+            </div>
+          )}
+        </div>
+        {server.external && (
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="ui-label">Token</label>
+              <input className="ui-input font-mono" type="password" autoComplete="new-password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="留空不修改" />
+            </div>
+            <div>
+              <label className="ui-label">子域名根域（可选）</label>
+              <input className="ui-input font-mono" value={sub} onChange={(e) => setSub(e.target.value)} placeholder="服务端的 subDomainHost" />
+            </div>
+          </div>
+        )}
+      </div>
+      <p className="mt-2 text-muted">
+        {server.external ? '这里只修改 Dashbord 的记录（服务端本身不受影响），' : ''}保存后会向连接到该服务端的 Dashbord 客户端重新下发配置。
+      </p>
       <div className="mt-4 flex justify-end">
         <button className="ui-btn ui-btn-primary" disabled={busy} onClick={save}>
           {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} 保存
@@ -433,6 +489,8 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
   const { notify, confirm } = useShell()
   const [picker, setPicker] = useState(false)
   const [localForm, setLocalForm] = useState(false)
+  const [importing, setImporting] = useState(false)
+  const [extraOf, setExtraOf] = useState<FrpClient | null>(null)
   const [config, setConfig] = useState<{ title: string; path: string; config: string } | null>(null)
   const [busy, setBusy] = useState('')
   useLivePolling(data, active, 'clients')
@@ -496,6 +554,14 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
               <Server className="h-3.5 w-3.5" /> 远程机器安装
             </button>
             <button
+              className="ui-btn"
+              disabled={hasLocal || Boolean(ov.local_unsupported)}
+              title={ov.local_unsupported || (hasLocal ? '本机已有 Dashbord 管理的 frpc；如需改为导入，请先删除它' : '本机已经装了 frpc？导入它的配置，继续使用已安装的 frpc')}
+              onClick={() => setImporting(true)}
+            >
+              <FileInput className="h-3.5 w-3.5" /> 导入本机已有 frpc
+            </button>
+            <button
               className="ui-btn ui-btn-primary"
               disabled={ov.servers.length === 0 || Boolean(ov.local_unsupported)}
               title={ov.local_unsupported || undefined}
@@ -506,9 +572,11 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
           </>
         }
       />
-      {ov.servers.length === 0 && <Notice tone="info">请先在「服务端」页安装一个 frps。</Notice>}
+      {ov.servers.length === 0 && <Notice tone="info">请先在「服务端」页安装或接管一个 frps；如果本机已经在用 frpc，也可以直接「导入本机已有 frpc」。</Notice>}
       {ov.clients.length === 0 ? (
-        ov.servers.length > 0 && <EmptyState icon={Laptop} title="还没有客户端" description="在本机或远程机器上安装 frpc 后，就可以在「隧道」页添加端口映射。" />
+        ov.servers.length > 0 && (
+          <EmptyState icon={Laptop} title="还没有客户端" description="在本机或远程机器上安装 frpc（或导入本机已有的 frpc）后，就可以在「隧道」页添加端口映射。" />
+        )
       ) : (
         <div className="ui-card overflow-x-auto">
           <table className="ui-table min-w-[760px]">
@@ -534,8 +602,18 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
                       <div className="flex items-center gap-2">
                         {c.local ? <Laptop className="h-4 w-4 text-muted" /> : <Server className="h-4 w-4 text-muted" />}
                         <span className="font-medium text-ink">{clientLabel(c)}</span>
-                        <Tag mono>{c.name}</Tag>
+                        {c.name ? <Tag mono>{c.name}</Tag> : <Tag>无 user 前缀</Tag>}
                         {c.version && <Tag mono>v{c.version}</Tag>}
+                        {c.bin_path && (
+                          <span title={`使用已安装的 ${c.bin_path}`}>
+                            <Tag mono>{c.bin_path}</Tag>
+                          </span>
+                        )}
+                        {c.extra && (
+                          <span title="导入时保留的原有配置（visitor、插件、传输选项等），原样写入 frpc.toml">
+                            <Tag>含保留配置</Tag>
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="font-mono text-[12px] text-muted">
@@ -582,6 +660,7 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
                               onClick: () => act(c, 'apply', () => api(`/api/frp/clients/${c.id}/apply`, { method: 'POST' })),
                             },
                             { label: '查看 frpc.toml', icon: FileCode2, onClick: () => showConfig(c) },
+                            { label: '附加配置（原样保留）', icon: SquarePen, onClick: () => setExtraOf(c) },
                             ...(c.local
                               ? []
                               : [{ label: '重新安装', icon: RotateCw, onClick: () => openDeployHost({ kind: 'frp', mode: 'frpc', hostId: c.host_id }) }]),
@@ -599,11 +678,13 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
       )}
       {picker && <HostPicker mode="frpc" exclude={new Set(ov.clients.map((c) => c.host_id))} onClose={() => setPicker(false)} />}
       {localForm && <LocalInstall servers={ov.servers} current={ov.clients.find((c) => c.local)} onClose={() => setLocalForm(false)} onDone={data.refresh} />}
+      {importing && <LocalImportModal onClose={() => setImporting(false)} onDone={data.refresh} />}
+      {extraOf && <ClientExtraEditor client={extraOf} label={clientLabel(extraOf)} onClose={() => setExtraOf(null)} onSaved={data.refresh} />}
       {config && (
         <Modal title={config.title} onClose={() => setConfig(null)} wide>
           <div className="mb-2 font-mono text-muted">{config.path}</div>
           <pre className="overflow-auto rounded-lg border border-hairline-soft bg-surface p-3 font-mono text-[12px] leading-relaxed text-body">{config.config}</pre>
-          <p className="mt-2 text-muted">该文件由 Dashbord 生成，请在「隧道」页修改；Token 与密码已隐藏。</p>
+          <p className="mt-2 text-muted">该文件由 Dashbord 生成，隧道请在「隧道」页修改，其余原样保留的部分在客户端菜单「附加配置」中修改；Token 与密码已隐藏。</p>
         </Modal>
       )}
     </Page>
@@ -613,20 +694,28 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
 function LocalInstall({ servers, current, onClose, onDone }: { servers: FrpServer[]; current?: FrpClient; onClose: () => void; onDone: () => void }) {
   const { notify } = useShell()
   const [serverId, setServerId] = useState(current?.server_id || servers[0]?.id || '')
-  const [name, setName] = useState(current?.name || 'local')
+  const [name, setName] = useState(current ? current.name : 'local')
   const [adminPort, setAdminPort] = useState(String(current?.admin_port || 7400))
   const [version, setVersion] = useState('latest')
+  const [bin, setBin] = useState(current?.bin_path || '')
+  const [binaries, setBinaries] = useState<LocalDetection['binaries'] | null>(null)
   const [busy, setBusy] = useState(false)
   const [log, setLog] = useState<string[]>([])
   const [err, setErr] = useState('')
+  useEffect(() => {
+    api<LocalDetection>('/api/frp/local/detect')
+      .then((d) => setBinaries(d.binaries))
+      .catch(() => setBinaries([]))
+  }, [])
+  const known = (binaries || []).some((b) => b.path === bin)
   const install = async () => {
     setBusy(true)
     setErr('')
-    setLog(['正在安装，下载 frp 可能需要一点时间...'])
+    setLog([bin ? '正在安装...' : '正在安装，下载 frp 可能需要一点时间...'])
     try {
       const r = await api<{ log: string[] }>('/api/frp/clients/local', {
         method: 'POST',
-        body: JSON.stringify({ server_id: serverId, name, admin_port: Number(adminPort) || 7400, version }),
+        body: JSON.stringify({ server_id: serverId, name, admin_port: Number(adminPort) || 7400, version, bin_path: bin.trim() }),
       })
       setLog(r.log)
       notify('本机 frpc 已安装')
@@ -642,22 +731,40 @@ function LocalInstall({ servers, current, onClose, onDone }: { servers: FrpServe
     <Modal title={current ? '重装本机 frpc' : '本机安装 frpc'} onClose={busy ? () => {} : onClose}>
       <fieldset disabled={busy} className="space-y-3">
         <p className="text-muted">
-          下载 frpc 到 Dashbord 数据目录，以用户服务运行（Linux: systemd --user，macOS: LaunchAgent），不需要 root。{current && '已有隧道会保留。'}
+          以用户服务运行（Linux: systemd --user，macOS: LaunchAgent），不需要 root。{current && '已有隧道会保留。'}
         </p>
         <div>
           <label className="ui-label">连接到服务端</label>
           <select className="ui-input" value={serverId} onChange={(e) => setServerId(e.target.value)}>
             {servers.map((s) => (
               <option key={s.id} value={s.id}>
-                {s.host_name || s.addr} · {s.addr}:{s.bind_port}
+                {serverLabel(s)} · {s.addr}:{s.bind_port}
               </option>
             ))}
           </select>
         </div>
+        <div>
+          <label className="ui-label">frpc 程序</label>
+          <select className="ui-input" value={known || !bin ? bin : '__custom'} onChange={(e) => setBin(e.target.value === '__custom' ? bin || '/' : e.target.value)}>
+            <option value="">下载官方版本到 Dashbord 数据目录</option>
+            {(binaries || []).map((b) => (
+              <option key={b.path} value={b.path} disabled={!b.usable}>
+                使用已安装的 {b.path}
+                {b.version ? ` (v${b.version})` : ''}
+                {!b.usable ? ' — 版本过旧，需 ≥ 0.52' : ''}
+              </option>
+            ))}
+            <option value="__custom">其他路径...</option>
+          </select>
+          {binaries === null && <div className="mt-1 text-[12px] text-muted">正在查找已安装的 frpc...</div>}
+          {bin && !known && (
+            <input className="ui-input mt-2 font-mono" value={bin} onChange={(e) => setBin(e.target.value)} placeholder="/opt/homebrew/bin/frpc" />
+          )}
+        </div>
         <div className="grid grid-cols-3 gap-3">
           <div>
-            <label className="ui-label">客户端标识</label>
-            <input className="ui-input font-mono" value={name} onChange={(e) => setName(e.target.value)} />
+            <label className="ui-label">客户端标识（user）</label>
+            <input className="ui-input font-mono" value={name} onChange={(e) => setName(e.target.value)} placeholder="留空 = 不加前缀" />
           </div>
           <div>
             <label className="ui-label">本地管理端口</label>
@@ -665,7 +772,7 @@ function LocalInstall({ servers, current, onClose, onDone }: { servers: FrpServe
           </div>
           <div>
             <label className="ui-label">frp 版本</label>
-            <input className="ui-input font-mono" value={version} onChange={(e) => setVersion(e.target.value)} />
+            <input className="ui-input font-mono" value={bin ? '使用已安装的' : version} disabled={Boolean(bin)} onChange={(e) => setVersion(e.target.value)} />
           </div>
         </div>
       </fieldset>

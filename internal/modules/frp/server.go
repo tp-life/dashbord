@@ -26,6 +26,8 @@ func (m *Module) mountServers(r chi.Router) {
 	r.Post("/frp/servers/{id}/settings/preview", m.handlePreviewSettings)
 	r.Put("/frp/servers/{id}/settings", m.handleSaveSettings)
 	r.Get("/frp/servers/{id}/config", m.handleServerConfig)
+	r.Get("/frp/servers/{id}/config/edit", m.handleEditConfig)
+	r.Put("/frp/servers/{id}/config", m.handleSaveConfig)
 }
 
 // logSink collects progress lines for synchronous operations.
@@ -211,6 +213,10 @@ func (m *Module) handleEnableAPI(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("未找到该服务端"))
 		return
 	}
+	if srv.External {
+		httpx.WriteErr(w, http.StatusBadRequest, errExternal)
+		return
+	}
 	if srv.Managed || srv.DashboardPort != 0 {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("该服务端已开启管理 API"))
 		return
@@ -280,6 +286,21 @@ func (m *Module) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("未找到该服务端"))
 		return
 	}
+	if srv.External {
+		httpx.WriteErr(w, http.StatusBadRequest, errExternal)
+		return
+	}
+	if !srv.Managed {
+		ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+		defer cancel()
+		out, err := m.adoptedSettings(ctx, srv)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadGateway, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, out)
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"options": savedOptions(srv), "managed": srv.Managed, "has_token": srv.Token != "",
 		"caddy_available": m.EnsureCaddy != nil, "dns_available": m.UpsertWildcardDNS != nil,
@@ -293,11 +314,8 @@ type settingsRequest struct {
 }
 
 // settingsFrom builds and validates the new options of a managed server; blank secrets keep the
-// current ones.
+// current ones. (Adopted servers: see adoptedOptions.)
 func (m *Module) settingsFrom(srv *store.FrpServer, body *settingsRequest) (*frpkit.ServerOptions, error) {
-	if !srv.Managed {
-		return nil, errors.New("这是接管的服务端，它的配置由你自己维护；如需在 Dashbord 中修改配置，请选择「转为 Dashbord 管理」")
-	}
 	o := body.ServerOptions
 	if strings.TrimSpace(o.Token) == "" {
 		o.Token = srv.Token
@@ -309,30 +327,8 @@ func (m *Module) settingsFrom(srv *store.FrpServer, body *settingsRequest) (*frp
 	if err := o.Normalize(); err != nil {
 		return nil, err
 	}
-	proxies, err := m.st.ListFrpProxiesOfServer(srv.ID)
-	if err != nil {
+	if err := m.checkTunnelsFit(srv.ID, &o); err != nil {
 		return nil, err
-	}
-	allow, _ := frpkit.ParsePortRange(o.AllowPorts)
-	var outside, httpNames []string
-	for _, p := range proxies {
-		if !p.Enabled {
-			continue
-		}
-		if p.Type == frpkit.TypeHTTP {
-			httpNames = append(httpNames, p.Name)
-		} else if allow != nil && (p.RemotePort < allow.Start || p.RemotePort > allow.End) {
-			outside = append(outside, fmt.Sprintf("%s(%d)", p.Name, p.RemotePort))
-		}
-		if p.Type == frpkit.TypeTCP && (p.RemotePort == o.BindPort || p.RemotePort == o.DashboardPort) {
-			return nil, fmt.Errorf("端口 %d 已被隧道 %s 占用", p.RemotePort, p.Name)
-		}
-	}
-	if o.SubdomainHost == "" && len(httpNames) > 0 {
-		return nil, fmt.Errorf("还有 HTTP 隧道（%s）在使用子域名，不能清空子域名根域", strings.Join(httpNames, "、"))
-	}
-	if len(outside) > 0 {
-		return nil, fmt.Errorf("以下隧道的远程端口不在新的允许范围内：%s", strings.Join(outside, "、"))
 	}
 	return &o, nil
 }
@@ -348,12 +344,20 @@ func (m *Module) handlePreviewSettings(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if srv.External {
+		httpx.WriteErr(w, http.StatusBadRequest, errExternal)
+		return
+	}
+	if !srv.Managed {
+		m.previewAdopted(w, r, srv, &body)
+		return
+	}
 	o, err := m.settingsFrom(srv, &body)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]string{"config": maskSecrets(o.RenderConfig(), o.Token, o.DashboardPass)})
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"config": maskSecrets(o.RenderConfig(), o.Token, o.DashboardPass), "path": frpkit.FrpsConfig})
 }
 
 // handleSaveSettings pushes a new frps.toml, restarts frps (rolling back on failure), then updates
@@ -369,8 +373,16 @@ func (m *Module) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if srv.External {
+		httpx.WriteErr(w, http.StatusBadRequest, errExternal)
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !srv.Managed {
+		m.saveAdopted(w, r, srv, &body)
+		return
+	}
 	o, err := m.settingsFrom(srv, &body)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
@@ -468,6 +480,10 @@ func (m *Module) handleServerConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if srv.External {
+		httpx.WriteErr(w, http.StatusBadRequest, errExternal)
 		return
 	}
 	path := srv.ConfigPath

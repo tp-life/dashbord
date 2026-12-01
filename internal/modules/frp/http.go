@@ -34,6 +34,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Put("/frp/proxies/{id}", m.handleUpdateProxy)
 	r.Delete("/frp/proxies/{id}", m.handleDeleteProxy)
 	m.mountServers(r)
+	m.mountLocalImport(r)
 }
 
 type serverView struct {
@@ -239,6 +240,8 @@ type localInstallRequest struct {
 	Name      string `json:"name"`
 	AdminPort int    `json:"admin_port"`
 	Version   string `json:"version"`
+	// BinPath runs an frpc already installed on this machine instead of downloading one.
+	BinPath string `json:"bin_path"`
 }
 
 // handleInstallLocal installs the local frpc synchronously and returns the log.
@@ -258,16 +261,16 @@ func (m *Module) handleInstallLocal(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	rec := &store.FrpClient{ServerID: srv.ID, Name: strings.TrimSpace(body.Name), AdminPort: body.AdminPort}
+	rec := &store.FrpClient{ServerID: srv.ID, Name: strings.TrimSpace(body.Name), AdminPort: body.AdminPort, BinPath: strings.TrimSpace(body.BinPath)}
 	if old, err := m.st.GetFrpClientByHost(""); err == nil {
+		// An imported client may have no frp user at all: keep that.
 		if rec.Name == "" {
 			rec.Name = old.Name
 		}
 		if rec.AdminPort == 0 {
 			rec.AdminPort = old.AdminPort
 		}
-	}
-	if rec.Name == "" {
+	} else if rec.Name == "" {
 		rec.Name = "local"
 	}
 
@@ -334,6 +337,10 @@ func (m *Module) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Addr string `json:"addr"`
+		// External servers only: what clients need to connect.
+		BindPort      int     `json:"bind_port"`
+		Token         *string `json:"token"`
+		SubdomainHost *string `json:"subdomain_host"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
@@ -346,8 +353,42 @@ func (m *Module) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := m.st.UpdateFrpServerAddr(srv.ID, addr); err != nil {
+	changed := addr != srv.Addr
+	if srv.External {
+		next := *srv
+		next.Addr = addr
+		if body.BindPort != 0 {
+			if body.BindPort < 1 || body.BindPort > 65535 {
+				httpx.WriteErr(w, http.StatusBadRequest, errors.New("端口需在 1-65535 之间"))
+				return
+			}
+			next.BindPort = body.BindPort
+		}
+		if body.Token != nil && strings.TrimSpace(*body.Token) != "" {
+			next.Token = strings.TrimSpace(*body.Token)
+		}
+		if body.SubdomainHost != nil {
+			sub := strings.TrimPrefix(strings.ToLower(strings.Trim(strings.TrimSpace(*body.SubdomainHost), ".")), "*.")
+			if sub != "" {
+				if _, err := frpkit.NormalizeHost(sub); err != nil {
+					httpx.WriteErr(w, http.StatusBadRequest, fmt.Errorf("子域名根域: %w", err))
+					return
+				}
+			}
+			next.SubdomainHost = sub
+		}
+		changed = changed || next.BindPort != srv.BindPort || next.Token != srv.Token
+		if err := m.st.UpsertFrpServer(&next); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+	} else if err := m.st.UpdateFrpServerAddr(srv.ID, addr); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	out := map[string]any{"addr": addr}
+	if !changed {
+		httpx.WriteJSON(w, http.StatusOK, out)
 		return
 	}
 	// Clients dial the new address after their config is pushed again.
@@ -364,9 +405,8 @@ func (m *Module) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	out := map[string]any{"addr": addr}
 	if len(failed) > 0 {
-		out["warning"] = "地址已保存，但以下客户端更新配置失败，可稍后在客户端页「重新推送配置」：\n" + strings.Join(failed, "\n")
+		out["warning"] = "已保存，但以下客户端更新配置失败，可稍后在客户端页「重新推送配置」：\n" + strings.Join(failed, "\n")
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
@@ -426,7 +466,7 @@ type proxyRequest struct {
 // validateProxy normalises p against its server and checks it does not collide with another
 // tunnel on the same server (remote port per protocol, subdomain) or with the server's own ports.
 func (m *Module) validateProxy(p *store.FrpProxy, srv *store.FrpServer) error {
-	allow, _ := frpkit.ParsePortRange(srv.AllowPorts)
+	allow, _ := frpkit.ParsePortRanges(srv.AllowPorts)
 	kp := frpkit.Proxy{Name: p.Name, Type: p.Type, LocalIP: p.LocalIP, LocalPort: p.LocalPort, RemotePort: p.RemotePort, Subdomain: p.Subdomain}
 	if err := kp.Normalize(srv.SubdomainHost, allow); err != nil {
 		return err

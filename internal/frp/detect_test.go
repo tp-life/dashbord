@@ -90,7 +90,7 @@ password = "pw"
 	}
 	ini := "[common]\nbind_port = 7000\ntoken = t0k\ndashboard_port = 7500\ndashboard_user = a\ndashboard_pwd = b\nallow_ports = 2000-3000,3001\n[other]\ntoken=no\n"
 	st, _ = ParseServerConfig("ini", ini)
-	if st.Token != "t0k" || st.DashboardAddr != "0.0.0.0" || st.AllowPorts != "" || len(st.Warnings) == 0 {
+	if st.Token != "t0k" || st.DashboardAddr != "0.0.0.0" || st.AllowPorts != "2000-3000,3001" {
 		t.Fatalf("ini: %+v", st)
 	}
 	st, err = ParseServerConfig("yaml", "bindPort: 7000\nauth:\n  token: y\n")

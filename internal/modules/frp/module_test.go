@@ -231,3 +231,58 @@ func TestDeleteProxyRestoresOnFailure(t *testing.T) {
 		t.Fatalf("restored: %+v %v", got, err)
 	}
 }
+
+func TestPlanImport(t *testing.T) {
+	st := openStore(t)
+	srv, c := seed(t, st)
+	if err := st.SaveFrpProxy(&store.FrpProxy{ClientID: c.ID, Name: "taken", Type: "tcp", LocalIP: "127.0.0.1", LocalPort: 1, RemotePort: 6001, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	m := New(st, &fakeRunner{}, &fakeLocal{}, t.TempDir())
+	cfg := `serverAddr = "1.2.3.4"
+auth.token = "tok-12345678"
+[[proxies]]
+name = "ssh"
+type = "tcp"
+localPort = 22
+remotePort = 6022
+[[proxies]]
+name = "dup"
+type = "tcp"
+localPort = 23
+remotePort = 6001
+[[proxies]]
+name = "out"
+type = "tcp"
+localPort = 24
+remotePort = 9999
+`
+	plan, err := m.planImport(importSource{Content: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.ServerID != srv.ID || plan.Error != "" || len(plan.Client.Proxies) != 1 || plan.Client.Proxies[0].Name != "ssh" {
+		t.Fatalf("plan: %+v %+v", plan, plan.Client.Proxies)
+	}
+	if !strings.Contains(plan.Extra, `name = "dup"`) || !strings.Contains(plan.Extra, `name = "out"`) {
+		t.Fatalf("conflicting tunnels must be kept verbatim:\n%s", plan.Extra)
+	}
+
+	plan, _ = m.planImport(importSource{Content: strings.Replace(cfg, "tok-12345678", "other-token", 1)})
+	if plan.Error == "" {
+		t.Fatal("token mismatch not reported")
+	}
+
+	plan, err = m.planImport(importSource{Content: strings.Replace(cfg, "1.2.3.4", "9.9.9.9", 1)})
+	if err != nil || plan.ServerKind != "new" || len(plan.Client.Proxies) != 3 {
+		t.Fatalf("unknown server: %+v %v", plan, err)
+	}
+	ext := &store.FrpServer{HostID: store.NewExternalFrpHostID(), Addr: "9.9.9.9", BindPort: 7000}
+	if err := st.UpsertFrpServer(ext); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.FindFrpServerByAddr("9.9.9.9", 7000)
+	if err != nil || !got.External || got.ID != ext.ID {
+		t.Fatalf("external: %+v %v", got, err)
+	}
+}

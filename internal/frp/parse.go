@@ -22,7 +22,7 @@ type ServerSettings struct {
 	HasToken      bool   `json:"has_token"`
 	SubdomainHost string `json:"subdomain_host"`
 	VhostHTTPPort int    `json:"vhost_http_port"`
-	AllowPorts    string `json:"allow_ports"`    // single range "a-b" or "" (see Warnings)
+	AllowPorts    string `json:"allow_ports"`    // "6000-7000,8000" or "" (unrestricted)
 	DashboardAddr string `json:"dashboard_addr"` // "" when the web API is disabled
 	DashboardPort int    `json:"dashboard_port"`
 	DashboardUser string `json:"dashboard_user"`
@@ -84,21 +84,7 @@ func ParseServerConfig(format, content string) (*ServerSettings, error) {
 		st.DashboardUser = strAt(m, "webServer", "user")
 		st.DashboardPass = strAt(m, "webServer", "password")
 	}
-	var ranges []PortRange
-	if arr, ok := at(m, "allowPorts").([]any); ok {
-		for _, it := range arr {
-			r, _ := it.(map[string]any)
-			if r == nil {
-				continue
-			}
-			if single := toInt(r["single"]); single > 0 {
-				ranges = append(ranges, PortRange{single, single})
-			} else if a, b := toInt(r["start"]), toInt(r["end"]); a > 0 && b >= a {
-				ranges = append(ranges, PortRange{a, b})
-			}
-		}
-	}
-	st.setRanges(ranges)
+	st.setRanges(rangesAt(m))
 	st.finish()
 	return st, nil
 }
@@ -139,7 +125,7 @@ func parseServerINI(content string) *ServerSettings {
 		}
 		st.DashboardUser, st.DashboardPass = common["dashboard_user"], common["dashboard_pwd"]
 	}
-	var ranges []PortRange
+	var ranges PortRanges
 	for _, part := range strings.Split(common["allow_ports"], ",") {
 		if r, err := ParsePortRange(part); err == nil && r != nil {
 			ranges = append(ranges, *r)
@@ -150,15 +136,39 @@ func parseServerINI(content string) *ServerSettings {
 	return st
 }
 
-func (st *ServerSettings) setRanges(ranges []PortRange) {
-	switch len(ranges) {
-	case 0:
-	case 1:
-		st.AllowPorts = fmt.Sprintf("%d-%d", ranges[0].Start, ranges[0].End)
-	default:
-		sort.Slice(ranges, func(i, j int) bool { return ranges[i].Start < ranges[j].Start })
-		st.Warnings = append(st.Warnings, fmt.Sprintf("服务端配置了 %d 段允许端口，Dashbord 不在本地校验远程端口，超出范围时由 frps 拒绝", len(ranges)))
+func (st *ServerSettings) setRanges(ranges PortRanges) {
+	sort.Slice(ranges, func(i, j int) bool { return ranges[i].Start < ranges[j].Start })
+	st.AllowPorts = ranges.String()
+}
+
+// rangesAt reads allowPorts of a v1 config tree.
+func rangesAt(m map[string]any) PortRanges {
+	var ranges PortRanges
+	for _, r := range tableList(at(m, "allowPorts")) {
+		if single := toInt(r["single"]); single > 0 {
+			ranges = append(ranges, PortRange{single, single})
+		} else if a, b := toInt(r["start"]), toInt(r["end"]); a > 0 && b >= a {
+			ranges = append(ranges, PortRange{a, b})
+		}
 	}
+	return ranges
+}
+
+// tableList returns an array of tables whatever way the decoder represented it.
+func tableList(v any) []map[string]any {
+	switch arr := v.(type) {
+	case []map[string]any:
+		return arr
+	case []any:
+		out := make([]map[string]any, 0, len(arr))
+		for _, it := range arr {
+			if t, ok := it.(map[string]any); ok {
+				out = append(out, t)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 func (st *ServerSettings) finish() {

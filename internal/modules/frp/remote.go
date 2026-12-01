@@ -93,6 +93,9 @@ type ServerProxy struct {
 
 // serverLive reads an frps's info and proxies through SSH.
 func (m *Module) serverLive(ctx context.Context, srv *store.FrpServer) (*ServerInfo, []ServerProxy, error) {
+	if srv.External {
+		return nil, nil, fmt.Errorf("外部服务端：Dashbord 无法登录它所在的机器，不显示在线状态")
+	}
 	if srv.DashboardPort == 0 {
 		return nil, nil, fmt.Errorf("该服务端未开启管理 API（webServer），无法读取在线状态；可在服务端菜单中选择「开启管理 API」")
 	}

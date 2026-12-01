@@ -18,6 +18,7 @@ func ClientFromRecords(srv *store.FrpServer, c *store.FrpClient, proxies []*stor
 		AdminPort:  c.AdminPort,
 		AdminUser:  c.AdminUser,
 		AdminPass:  c.AdminPass,
+		Extra:      c.Extra,
 	}
 	for _, p := range proxies {
 		if !p.Enabled {

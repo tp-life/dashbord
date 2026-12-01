@@ -12,39 +12,51 @@ import (
 // FrpServer is an frps on a managed host: installed by Dashbord (Managed) or an existing one
 // that was adopted (its process and config stay under the user's control).
 type FrpServer struct {
-	ID            string    `json:"id"`
-	HostID        string    `json:"host_id"`
-	HostName      string    `json:"host_name,omitempty"` // filled by ListFrpServers
-	Addr          string    `json:"addr"`                // address frpc dials (public IP or domain)
-	BindPort      int       `json:"bind_port"`
-	SubdomainHost string    `json:"subdomain_host"`
-	VhostHTTPPort int       `json:"vhost_http_port"`
-	AllowPorts    string    `json:"allow_ports"`
-	DashboardPort int       `json:"dashboard_port"` // 0 = no web API (adopted servers only)
-	DashboardAddr string    `json:"dashboard_addr"` // address the API listens on, as seen from the host
-	DashboardUser string    `json:"dashboard_user"`
-	Version       string    `json:"version"`
-	Managed       bool      `json:"managed"`     // false = adopted: Dashbord never rewrites its config
-	ConfigPath    string    `json:"config_path"` // config file on the host
-	Service       string    `json:"service"`     // systemd:<unit> | docker:<container> | process
+	ID            string `json:"id"`
+	HostID        string `json:"host_id"`
+	HostName      string `json:"host_name,omitempty"` // filled by ListFrpServers
+	Addr          string `json:"addr"`                // address frpc dials (public IP or domain)
+	BindPort      int    `json:"bind_port"`
+	SubdomainHost string `json:"subdomain_host"`
+	VhostHTTPPort int    `json:"vhost_http_port"`
+	AllowPorts    string `json:"allow_ports"`
+	DashboardPort int    `json:"dashboard_port"` // 0 = no web API (adopted servers only)
+	DashboardAddr string `json:"dashboard_addr"` // address the API listens on, as seen from the host
+	DashboardUser string `json:"dashboard_user"`
+	Version       string `json:"version"`
+	Managed       bool   `json:"managed"`     // false = adopted: Dashbord never rewrites its config
+	ConfigPath    string `json:"config_path"` // config file on the host
+	Service       string `json:"service"`     // systemd:<unit> | docker:<container> | process
 	// Options holds the full install / settings form (JSON) of a managed server, for the settings dialog.
 	Options   string    `json:"-"`
 	CreatedAt time.Time `json:"created_at"`
 	// Decrypted secrets, never serialized.
 	Token         string `json:"-"`
 	DashboardPass string `json:"-"`
+	External      bool   `json:"external"` // derived: not on a managed host (known only from an imported frpc config)
 }
+
+// FrpExternalPrefix marks the host_id of a server that is not on a managed host.
+const FrpExternalPrefix = "external:"
+
+// NewExternalFrpHostID returns a unique host_id for an external server record.
+func NewExternalFrpHostID() string { return FrpExternalPrefix + uuid.NewString() }
 
 // FrpClient is an frpc managed by Dashbord, on a managed host or (HostID == "") on this machine.
 type FrpClient struct {
-	ID        string    `json:"id"`
-	ServerID  string    `json:"server_id"`
-	HostID    string    `json:"host_id"` // "" = local
-	HostName  string    `json:"host_name,omitempty"`
-	Name      string    `json:"name"` // frp "user", prefixes proxy names on the server
-	AdminPort int       `json:"admin_port"`
-	AdminUser string    `json:"admin_user"`
-	Version   string    `json:"version"`
+	ID        string `json:"id"`
+	ServerID  string `json:"server_id"`
+	HostID    string `json:"host_id"` // "" = local
+	HostName  string `json:"host_name,omitempty"`
+	Name      string `json:"name"` // frp "user", prefixes proxy names on the server
+	AdminPort int    `json:"admin_port"`
+	AdminUser string `json:"admin_user"`
+	Version   string `json:"version"`
+	// BinPath is an frpc already installed on this machine that Dashbord runs instead of
+	// downloading its own ("" = Dashbord's copy). Local clients only.
+	BinPath string `json:"bin_path"`
+	// Extra is TOML kept verbatim from an imported config, appended to the generated frpc.toml.
+	Extra     string    `json:"extra"`
 	CreatedAt time.Time `json:"created_at"`
 	AdminPass string    `json:"-"`
 }
@@ -135,6 +147,14 @@ CREATE INDEX IF NOT EXISTS idx_frp_proxies_client ON frp_proxies(client_id);
 			return err
 		}
 	}
+	for _, c := range [][2]string{
+		{"bin_path", "TEXT NOT NULL DEFAULT ''"},
+		{"extra_toml", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := s.ensureColumn("frp_clients", c[0], c[1]); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -156,6 +176,7 @@ func (s *Store) scanFrpServer(row interface{ Scan(...any) error }) (*FrpServer, 
 		return nil, err
 	}
 	v.Managed = managed == 1
+	v.External = strings.HasPrefix(v.HostID, FrpExternalPrefix)
 	var sec frpServerSecrets
 	s.unmarshalProtectedJSON(enc, &sec)
 	v.Token, v.DashboardPass = sec.Token, sec.DashboardPass
@@ -223,6 +244,12 @@ ON CONFLICT(id) DO UPDATE SET addr=excluded.addr, bind_port=excluded.bind_port, 
 	return err
 }
 
+// FindFrpServerByAddr returns the server clients reach at addr:port, or sql.ErrNoRows.
+func (s *Store) FindFrpServerByAddr(addr string, port int) (*FrpServer, error) {
+	return s.scanFrpServer(s.db.QueryRow(`SELECT `+frpServerCols+` FROM frp_servers s LEFT JOIN hosts h ON h.id = s.host_id
+WHERE lower(s.addr) = lower(?) AND s.bind_port = ? ORDER BY s.created_at LIMIT 1`, addr, port))
+}
+
 // UpdateFrpServerAddr changes the address clients dial.
 func (s *Store) UpdateFrpServerAddr(id, addr string) error {
 	_, err := s.db.Exec(`UPDATE frp_servers SET addr = ? WHERE id = ?`, addr, id)
@@ -237,12 +264,12 @@ func (s *Store) DeleteFrpServer(id string) error {
 
 // ---------- clients ----------
 
-const frpClientCols = `c.id, c.server_id, c.host_id, COALESCE(h.name, ''), c.name, c.admin_port, c.admin_user, c.version, c.secrets_enc, c.created_at`
+const frpClientCols = `c.id, c.server_id, c.host_id, COALESCE(h.name, ''), c.name, c.admin_port, c.admin_user, c.version, c.bin_path, c.extra_toml, c.secrets_enc, c.created_at`
 
 func (s *Store) scanFrpClient(row interface{ Scan(...any) error }) (*FrpClient, error) {
 	var v FrpClient
 	var enc string
-	if err := row.Scan(&v.ID, &v.ServerID, &v.HostID, &v.HostName, &v.Name, &v.AdminPort, &v.AdminUser, &v.Version, &enc, &v.CreatedAt); err != nil {
+	if err := row.Scan(&v.ID, &v.ServerID, &v.HostID, &v.HostName, &v.Name, &v.AdminPort, &v.AdminUser, &v.Version, &v.BinPath, &v.Extra, &enc, &v.CreatedAt); err != nil {
 		return nil, err
 	}
 	var sec frpClientSecrets
@@ -292,11 +319,12 @@ func (s *Store) UpsertFrpClient(v *FrpClient) error {
 	} else {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO frp_clients (id, server_id, host_id, name, admin_port, admin_user, version, secrets_enc, created_at)
-VALUES (?,?,?,?,?,?,?,?,?)
+	_, err = s.db.Exec(`INSERT INTO frp_clients (id, server_id, host_id, name, admin_port, admin_user, version, bin_path, extra_toml, secrets_enc, created_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET server_id=excluded.server_id, name=excluded.name, admin_port=excluded.admin_port,
-	admin_user=excluded.admin_user, version=excluded.version, secrets_enc=excluded.secrets_enc`,
-		v.ID, v.ServerID, v.HostID, v.Name, v.AdminPort, v.AdminUser, v.Version, enc, v.CreatedAt)
+	admin_user=excluded.admin_user, version=excluded.version, bin_path=excluded.bin_path, extra_toml=excluded.extra_toml,
+	secrets_enc=excluded.secrets_enc`,
+		v.ID, v.ServerID, v.HostID, v.Name, v.AdminPort, v.AdminUser, v.Version, v.BinPath, v.Extra, enc, v.CreatedAt)
 	return err
 }
 
