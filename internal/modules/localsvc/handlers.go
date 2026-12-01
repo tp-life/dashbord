@@ -41,6 +41,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Put("/services/{id}", m.handleUpdateService)
 		r.Delete("/services/{id}", m.handleDeleteService)
 		r.Post("/services/{id}/control", m.handleControl)
+		r.Post("/services/{id}/rebuild", m.handleRebuild)
 		r.Get("/services/{id}/processes", m.handleProcesses)
 		r.Post("/services/{id}/processes/{pid}/signal", m.handleSignal)
 		r.Get("/services/{id}/metrics", m.handleMetrics)

@@ -50,6 +50,9 @@ type LocalServiceSpec struct {
 	Cwd       string   `json:"cwd,omitempty"`
 	Restart   string   `json:"restart,omitempty"` // never | on-failure | always
 	AutoStart bool     `json:"autostart,omitempty"`
+	// Build runs before the command on 重新构建并重启 (process): e.g. "make build". Plain starts,
+	// crash restarts and start-with-dashbord run the existing build.
+	Build string `json:"build,omitempty"`
 	// attach
 	Match LocalMatchRule `json:"match,omitempty"`
 	// optional log file to tail (attach / launchd without StandardOutPath)
@@ -69,9 +72,11 @@ type LocalService struct {
 	EnvVars     []EnvVar         `json:"env_vars"`
 	ConfigPaths []string         `json:"config_paths"`
 	Notes       string           `json:"notes"`
-	SortOrder   int              `json:"sort_order"`
-	CreatedAt   time.Time        `json:"created_at"`
-	UpdatedAt   time.Time        `json:"updated_at"`
+	// ProjectID links a service run from a project (项目 › 本机运行); empty otherwise.
+	ProjectID string    `json:"project_id"`
+	SortOrder int       `json:"sort_order"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 var (
@@ -108,6 +113,7 @@ func normalizeLocalService(in *LocalService) error {
 	in.Ref = strings.TrimSpace(in.Ref)
 	in.Scope = strings.TrimSpace(in.Scope)
 	in.GroupName = strings.TrimSpace(in.GroupName)
+	in.ProjectID = strings.TrimSpace(in.ProjectID)
 	if !validLocalKinds[in.Kind] {
 		return fmt.Errorf("未知的服务类型: %q", in.Kind)
 	}
@@ -172,13 +178,13 @@ func normalizeLocalService(in *LocalService) error {
 	return nil
 }
 
-const localServiceCols = `id, name, group_name, kind, ref, scope, spec_json, env_enc, config_paths_json, notes, sort_order, created_at, updated_at`
+const localServiceCols = `id, name, group_name, kind, ref, scope, spec_json, env_enc, config_paths_json, notes, project_id, sort_order, created_at, updated_at`
 
 func (s *Store) scanLocalService(sc interface{ Scan(...any) error }) (*LocalService, error) {
 	var ls LocalService
 	var specJSON, envEnc, cfgJSON string
 	if err := sc.Scan(&ls.ID, &ls.Name, &ls.GroupName, &ls.Kind, &ls.Ref, &ls.Scope, &specJSON, &envEnc, &cfgJSON,
-		&ls.Notes, &ls.SortOrder, &ls.CreatedAt, &ls.UpdatedAt); err != nil {
+		&ls.Notes, &ls.ProjectID, &ls.SortOrder, &ls.CreatedAt, &ls.UpdatedAt); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(specJSON), &ls.Spec)
@@ -245,8 +251,8 @@ func (s *Store) CreateLocalService(in LocalService) (*LocalService, error) {
 	}
 	now := time.Now().UTC()
 	id := uuid.NewString()
-	_, err = s.db.Exec(`INSERT INTO local_services (`+localServiceCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		id, in.Name, in.GroupName, in.Kind, in.Ref, in.Scope, spec, env, cfg, in.Notes, in.SortOrder, now, now)
+	_, err = s.db.Exec(`INSERT INTO local_services (`+localServiceCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		id, in.Name, in.GroupName, in.Kind, in.Ref, in.Scope, spec, env, cfg, in.Notes, in.ProjectID, in.SortOrder, now, now)
 	if isUniqueViolation(err) {
 		return nil, ErrDuplicateLocalService
 	}
@@ -270,8 +276,8 @@ func (s *Store) UpdateLocalService(id string, in LocalService) (*LocalService, e
 	if err != nil {
 		return nil, err
 	}
-	_, err = s.db.Exec(`UPDATE local_services SET name=?, group_name=?, spec_json=?, env_enc=?, config_paths_json=?, notes=?, sort_order=?, updated_at=? WHERE id=?`,
-		in.Name, in.GroupName, spec, env, cfg, in.Notes, in.SortOrder, time.Now().UTC(), id)
+	_, err = s.db.Exec(`UPDATE local_services SET name=?, group_name=?, spec_json=?, env_enc=?, config_paths_json=?, notes=?, project_id=?, sort_order=?, updated_at=? WHERE id=?`,
+		in.Name, in.GroupName, spec, env, cfg, in.Notes, in.ProjectID, in.SortOrder, time.Now().UTC(), id)
 	if err != nil {
 		return nil, err
 	}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Loader2, Pencil, Play, Plus, RefreshCw, Square, Terminal, Trash2 } from 'lucide-react'
+import { Loader2, MonitorPlay, Pencil, Play, Plus, RefreshCw, Square, Terminal, Trash2 } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { Dialog } from '../../ui/forms'
@@ -22,7 +22,16 @@ const SOURCE_LABEL: Record<string, string> = {
 const runState = (s: ScriptRun['status']) => (s === 'error' ? 'failure' : s)
 
 /** Runs the project's Makefile / package.json / justfile / Go targets and custom commands. */
-export function ScriptsTab({ project, focusRun }: { project: HubProject; focusRun?: string | null }) {
+export function ScriptsTab({
+  project,
+  focusRun,
+  onRunLocal,
+}: {
+  project: HubProject
+  focusRun?: string | null
+  /** 作为本机服务运行 (supervised, in 本机服务). */
+  onRunLocal?: (script: { name: string; command: string; dir: string }) => void
+}) {
   const { notify } = useShell()
   const [scripts, setScripts] = useState<Script[] | null>(null)
   const [custom, setCustom] = useState<CustomScript[]>([])
@@ -138,6 +147,16 @@ export function ScriptsTab({ project, focusRun }: { project: HubProject; focusRu
                       </span>
                       <span className="block truncate pl-[22px] font-mono text-[11px] text-muted-soft">{s.command}</span>
                     </button>
+                    {onRunLocal && (
+                      <button
+                        type="button"
+                        className={`ui-btn ui-btn-ghost h-7 px-2 text-[12px] ${s.long ? '' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'}`}
+                        title="作为本机服务托管运行：可开机启动、异常退出自动重启，出现在「本机服务」"
+                        onClick={() => onRunLocal(s)}
+                      >
+                        <MonitorPlay className="h-3 w-3" /> 本机服务
+                      </button>
+                    )}
                     {running ? (
                       <button type="button" className="ui-btn h-7 px-2 text-[12px]" onClick={() => stop(last.id)}>
                         <Square className="h-3 w-3" /> 停止

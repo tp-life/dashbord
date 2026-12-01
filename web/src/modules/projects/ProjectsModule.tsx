@@ -115,9 +115,10 @@ export function ProjectsModule({ active }: { active: boolean }) {
       [setModule, select, remember],
     ),
   )
-  const local = useLocalController(
-    active && !!LOCAL_KEYS[sel],
-    useCallback(
+  const local = useLocalController({
+    // 本机 pages and project pages (本机运行 card) show local services.
+    visible: active && (!!LOCAL_KEYS[sel] || !!list?.some((p) => p.id === sel)),
+    navigate: useCallback(
       (t: LocalTab) => {
         // Switching between 本机's own tabs is not a jump.
         if (here.current.module !== 'projects' || entry.current.from) remember()
@@ -126,7 +127,16 @@ export function ProjectsModule({ active }: { active: boolean }) {
       },
       [setModule, select, remember],
     ),
-  )
+    projectName: useCallback((id: string) => list?.find((p) => p.id === id)?.name, [list]),
+    openProject: useCallback(
+      (id: string) => {
+        if (here.current.module !== 'projects' || here.current.sel !== id) remember()
+        setModule('projects')
+        select(id)
+      },
+      [setModule, select, remember],
+    ),
+  })
   const [creating, setCreating] = useState(false)
 
   const load = useCallback(async () => {
@@ -354,6 +364,16 @@ export function ProjectsModule({ active }: { active: boolean }) {
               deploy.refresh()
               select(ALL)
             }}
+            local={
+              current.local_dir
+                ? {
+                    services: local.services.filter((x) => x.project_id === current.id),
+                    loaded: local.loaded,
+                    actions: local.actions,
+                    openRun: (script) => local.openProjectRun(current, script),
+                  }
+                : undefined
+            }
             renderDeploy={(f) =>
               deploy.renderProjectDeploy(
                 current,

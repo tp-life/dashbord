@@ -25,6 +25,7 @@ import { DiffList, FileHeader, PatchBody } from './DiffView'
 import { GRAPH_COLORS, layoutGraph } from './graph'
 import { CITab, StateIcon } from './CITab'
 import { ScriptsTab } from './ScriptsTab'
+import { LocalRunCard, type ProjectLocal } from './LocalRunCard'
 import { OpenButton, ReleaseDialog } from './ProjectTools'
 import { dueLabel, PlanTab, type PlanFocus } from './PlanTab'
 import { openOccurrence, scheduleApi, type Occurrence } from '../schedule/api'
@@ -71,6 +72,7 @@ export function ProjectDetail({
   onRemoved,
   renderDeploy,
   onTab,
+  local,
 }: {
   project: HubProject
   focus?: PlanFocus | null
@@ -80,6 +82,8 @@ export function ProjectDetail({
   renderDeploy: (focus?: PlanFocus | null) => ReactNode
   /** Reports the open tab (so "back" can return to it). */
   onTab?: (t: DetailTab) => void
+  /** 本机运行 (projects with a local directory). */
+  local?: ProjectLocal
 }) {
   const { notify, confirm } = useShell()
   const repoless = !project.local_dir
@@ -273,10 +277,10 @@ export function ProjectDetail({
         onChange={setTab}
       />
 
-      {tab === 'overview' && <Overview project={project} status={status} onChanged={onChanged} onOpen={(t) => setTab(t)} />}
+      {tab === 'overview' && <Overview project={project} status={status} onChanged={onChanged} onOpen={(t) => setTab(t)} local={local} />}
       {tab === 'plan' && <PlanTab projectId={project.id} focus={planFocus} />}
       {tab === 'commits' && <CommitsTab projectId={project.id} githubRepo={project.github_repo} seq={seq} />}
-      {tab === 'scripts' && <ScriptsTab project={project} focusRun={focusScript} />}
+      {tab === 'scripts' && <ScriptsTab project={project} focusRun={focusScript} onRunLocal={local?.openRun} />}
       {releasing && (
         <ReleaseDialog
           project={project}
@@ -303,7 +307,19 @@ function opHint(op: RemoteOp): string {
 
 // ---------------------------------------------------------------- overview
 
-function Overview({ project, status, onChanged, onOpen }: { project: HubProject; status: GitStatus | null; onChanged: (p: HubProject) => void; onOpen: (t: DetailTab) => void }) {
+function Overview({
+  project,
+  status,
+  onChanged,
+  onOpen,
+  local,
+}: {
+  project: HubProject
+  status: GitStatus | null
+  onChanged: (p: HubProject) => void
+  onOpen: (t: DetailTab) => void
+  local?: ProjectLocal
+}) {
   const { notify } = useShell()
   const [recent, setRecent] = useState<Commit[] | null>(null)
   const [deps, setDeps] = useState<Deployment[] | null>(null)
@@ -343,6 +359,7 @@ function Overview({ project, status, onChanged, onOpen }: { project: HubProject;
 
       <div className="space-y-5">
         <UpcomingCard projectId={project.id} onPlan={() => onOpen('plan')} />
+        {local && <LocalRunCard local={local} />}
         <Card title="仓库">
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[13px]">
             <dt className="text-muted">远端</dt>

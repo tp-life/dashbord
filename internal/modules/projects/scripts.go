@@ -408,7 +408,7 @@ func (m *Module) handleScripts(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"scripts": scripts, "custom": custom, "runs": m.projectRuns(p.ID)})
+	writeJSON(w, http.StatusOK, map[string]any{"scripts": scripts, "custom": custom, "runs": m.projectRuns(p.ID), "run_targets": detectRunTargets(dir)})
 }
 
 func (m *Module) handleCustomScripts(w http.ResponseWriter, r *http.Request) {

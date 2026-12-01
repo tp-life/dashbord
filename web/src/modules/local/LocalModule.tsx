@@ -8,6 +8,7 @@ import { useRegisterCommands, useRegisterSearch, useShell, type CommandItem } fr
 import { ACTION_LABEL, localApi } from './api'
 import { AddLocalServiceModal } from './components/AddLocalServiceModal'
 import { LocalServiceDrawer, type DrawerTab } from './components/LocalServiceDrawer'
+import { ProjectRunModal, type RunProject, type RunScript } from './components/ProjectRunModal'
 import { LocalOverviewPage } from './pages/LocalOverviewPage'
 import { LocalServicesPage } from './pages/LocalServicesPage'
 import { LocalSettingsPage } from './pages/LocalSettingsPage'
@@ -21,12 +22,18 @@ export const LOCAL_KEYS: Record<string, LocalTab> = { local: 'overview', 'local-
 
 export interface LocalActions {
   control: (svc: LocalSnapshot, action: LocalAction) => Promise<void>
-  busy: Record<string, LocalAction | undefined>
+  busy: Record<string, LocalAction | 'rebuild' | undefined>
+  /** 重新构建并重启 (process with spec.build). */
+  rebuild: (svc: LocalSnapshot) => Promise<void>
   openDrawer: (svc: LocalSnapshot, tab?: DrawerTab) => void
   openAdd: (prefill?: LocalCandidate | null) => void
   openEdit: (svc: LocalSnapshot) => void
   remove: (svc: LocalSnapshot) => void
   refresh: () => Promise<void>
+  /** Process services: start together with dashbord (spec.autostart). */
+  setAutostart: (svc: LocalSnapshot, on: boolean) => Promise<void>
+  projectName: (id: string) => string | undefined
+  openProject: (id: string) => void
 }
 
 export interface LocalController {
@@ -36,6 +43,19 @@ export interface LocalController {
   overlays: ReactNode
   openAdd: () => void
   hostname?: string
+  services: LocalSnapshot[]
+  loaded: boolean
+  actions: LocalActions
+  /** 项目 › 本机运行: run a project command as a supervised process linked to the project. */
+  openProjectRun: (project: RunProject, script?: RunScript | null) => void
+}
+
+export interface LocalControllerOptions {
+  /** A page showing local services is open (本机 pages, a project): poll fast, keep the drawer. */
+  visible: boolean
+  navigate: (t: LocalTab) => void
+  projectName: (id: string) => string | undefined
+  openProject: (id: string) => void
 }
 
 /**
@@ -43,7 +63,7 @@ export interface LocalController {
  * as 机器 › 本机. Owns the data, polling, dialogs, drawer and ⌘K commands; `navigate` switches the
  * projects module to one of its pages.
  */
-export function useLocalController(visible: boolean, navigate: (t: LocalTab) => void): LocalController {
+export function useLocalController({ visible, navigate, projectName, openProject }: LocalControllerOptions): LocalController {
   const shell = useShell()
   const { notify, confirm } = shell
   const active = visible
@@ -51,9 +71,10 @@ export function useLocalController(visible: boolean, navigate: (t: LocalTab) => 
 
   const [data, setData] = useState<LocalOverview | null>(null)
   const [caps, setCaps] = useState<LocalCapabilities | null>(null)
-  const [busy, setBusy] = useState<Record<string, LocalAction | undefined>>({})
+  const [busy, setBusy] = useState<Record<string, LocalAction | 'rebuild' | undefined>>({})
   const [addState, setAddState] = useState<{ prefill: LocalCandidate | null; edit: LocalSnapshot | null } | null>(null)
   const [drawer, setDrawer] = useState<{ id: string; tab: DrawerTab } | null>(null)
+  const [projectRun, setProjectRun] = useState<{ project: RunProject; script: RunScript | null } | null>(null)
   // The drawer belongs to the 本机 pages: leaving them (another projects page / module) closes it.
   useEffect(() => {
     if (!visible) setDrawer(null)
@@ -150,17 +171,71 @@ export function useLocalController(visible: boolean, navigate: (t: LocalTab) => 
     [confirm, notify, refresh],
   )
 
+  const setAutostart = useCallback(
+    async (svc: LocalSnapshot, on: boolean) => {
+      try {
+        const snap = await localApi.update(svc.id, {
+          name: svc.name,
+          group_name: svc.group_name,
+          kind: svc.kind,
+          ref: svc.ref,
+          scope: svc.scope,
+          notes: svc.notes,
+          config_paths: svc.config_paths,
+          env_vars: svc.env_vars,
+          project_id: svc.project_id || '',
+          spec: { ...svc.spec, autostart: on },
+        })
+        upsertSnapshot({ ...snap, status: svc.status, usage: svc.usage })
+        notify(on ? `${svc.name}：Dashbord 启动时会自动拉起` : `${svc.name}：已取消开机启动`)
+      } catch (e: any) {
+        notify('保存失败：' + e.message, true)
+      }
+    },
+    [notify, upsertSnapshot],
+  )
+
+  const rebuild = useCallback(
+    async (svc: LocalSnapshot) => {
+      setBusy((b) => ({ ...b, [svc.id]: 'rebuild' }))
+      try {
+        const snap = await localApi.rebuild(svc.id)
+        upsertSnapshot(snap)
+        notify(`${svc.name}：已重新构建并${svc.status.state === 'running' ? '重启' : '启动'}`)
+      } catch (e: any) {
+        // The build output is in the service log.
+        notify(`${svc.name}：${e.message}`, true)
+        refresh()
+      } finally {
+        setBusy((b) => ({ ...b, [svc.id]: undefined }))
+      }
+    },
+    [notify, upsertSnapshot, refresh],
+  )
+
+  const nameRef = useRef(projectName)
+  nameRef.current = projectName
+  const openProjRef = useRef(openProject)
+  openProjRef.current = openProject
+
   const actions: LocalActions = useMemo(
     () => ({
       control,
       busy,
       remove,
       refresh,
+      setAutostart,
+      rebuild,
+      projectName: (id) => nameRef.current(id),
+      openProject: (id) => {
+        setDrawer(null)
+        openProjRef.current(id)
+      },
       openDrawer: (svc, t = 'overview') => setDrawer({ id: svc.id, tab: t }),
       openAdd: (prefill = null) => setAddState({ prefill, edit: null }),
       openEdit: (svc) => setAddState({ prefill: null, edit: svc }),
     }),
-    [busy, control, refresh, remove],
+    [busy, control, refresh, remove, setAutostart, rebuild],
   )
 
   // ---------- ⌘K ----------
@@ -252,6 +327,25 @@ export function useLocalController(visible: boolean, navigate: (t: LocalTab) => 
         }}
       />
 
+      {projectRun && (
+        <ProjectRunModal
+          project={projectRun.project}
+          script={projectRun.script}
+          onClose={() => setProjectRun(null)}
+          onSaved={(snap, start) => {
+            upsertSnapshot(snap)
+            setProjectRun(null)
+            if (!start) {
+              notify(`已添加到本机服务：${snap.name}`)
+              return
+            }
+            // Builds can take minutes: run in the background (spinner on the service, task tray).
+            if (snap.spec.build) rebuild(snap)
+            else control(snap, 'start')
+          }}
+        />
+      )}
+
       <LocalServiceDrawer
         service={drawerSvc}
         initialTab={drawer?.tab || 'overview'}
@@ -268,5 +362,9 @@ export function useLocalController(visible: boolean, navigate: (t: LocalTab) => 
     overlays,
     openAdd,
     hostname: data?.host?.hostname,
+    services: services || [],
+    loaded: Boolean(data),
+    actions,
+    openProjectRun: useCallback((project: RunProject, script?: RunScript | null) => setProjectRun({ project, script: script || null }), []),
   }
 }

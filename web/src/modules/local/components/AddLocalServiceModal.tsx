@@ -162,6 +162,8 @@ export function AddLocalServiceModal({
         .filter(Boolean),
       spec: form.spec,
       env_vars: form.env_vars.filter((kv) => kv.key.trim()),
+      // Keep the link to the project it was started from (项目 › 本机运行).
+      project_id: edit?.project_id || "",
     };
     try {
       const snap = edit
@@ -700,6 +702,19 @@ function ServiceForm({
 
       {(form.kind === "process" || form.kind === "attach") && (
         <div className="space-y-3 rounded-lg border border-hairline-soft p-3.5">
+          {form.kind === "process" && (
+            <Field
+              label="构建命令（可选）"
+              hint="「重新构建并重启」时先在工作目录执行；异常重启与开机启动直接运行已有产物。"
+            >
+              <input
+                value={form.spec.build || ""}
+                onChange={(e) => setSpec({ build: e.target.value })}
+                placeholder="例如：make build"
+                className="ui-input font-mono"
+              />
+            </Field>
+          )}
           <Field
             label={form.kind === "process" ? "启动命令" : "启动命令（可选）"}
             hint="通过 /bin/sh -c 执行，支持管道、&& 与 $VAR；进程在独立进程组中运行，面板重启后会自动重新接管。"
