@@ -60,6 +60,8 @@ func (w *Module) Mount(r chi.Router) {
 	r.Get("/workspace/summary", w.handleSummary)
 	r.Get("/workspace/layout", w.handleGetLayout)
 	r.Put("/workspace/layout", w.handleSaveLayout)
+	r.Get("/workspace/sidebar", w.handleGetSidebar)
+	r.Put("/workspace/sidebar", w.handleSaveSidebar)
 }
 
 // Invalidate drops the cached summary (after layout changes and on activity events).
@@ -234,4 +236,42 @@ func (w *Module) handleSaveLayout(rw http.ResponseWriter, r *http.Request) {
 	}
 	w.Invalidate()
 	httpx.WriteJSON(rw, http.StatusOK, Arrange(merged, visible))
+}
+
+// sidebarOrder is the module rail order (home excluded) of the modules currently shown.
+type sidebarOrder struct {
+	Order []string `json:"order"`
+}
+
+func (w *Module) handleGetSidebar(rw http.ResponseWriter, r *http.Request) {
+	saved, err := w.st.GetSidebarOrder()
+	if err != nil {
+		httpx.WriteJSON(rw, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	httpx.WriteJSON(rw, http.StatusOK, sidebarOrder{Order: Arrange(saved, w.visible()).Order})
+}
+
+// handleSaveSidebar stores a new rail order; an empty order restores the default.
+func (w *Module) handleSaveSidebar(rw http.ResponseWriter, r *http.Request) {
+	var edit sidebarOrder
+	if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 64<<10)).Decode(&edit); err != nil {
+		httpx.WriteJSON(rw, http.StatusBadRequest, map[string]any{"error": "排序格式不正确"})
+		return
+	}
+	saved, err := w.st.GetSidebarOrder()
+	if err != nil {
+		httpx.WriteJSON(rw, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	visible := w.visible()
+	merged := store.WorkbenchLayout{Order: []string{}, Hidden: []string{}}
+	if len(edit.Order) > 0 {
+		merged = Merge(saved, Layout{Order: edit.Order}, visible, w.known())
+	}
+	if err := w.st.SaveSidebarOrder(merged); err != nil {
+		httpx.WriteJSON(rw, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	httpx.WriteJSON(rw, http.StatusOK, sidebarOrder{Order: Arrange(merged, visible).Order})
 }
