@@ -8,6 +8,7 @@ import { PanelSettingsModal } from './components/PanelSettingsModal'
 import { DeployModule } from './modules/deploy/DeployModule'
 import { LocalModule } from './modules/local/LocalModule'
 import { ScheduleModule, ScheduleReminders } from './modules/schedule/ScheduleModule'
+import { ProjectsModule } from './modules/projects/ProjectsModule'
 import { NotesModule } from './modules/notes/NotesModule'
 import { RSSModule } from './modules/rss/RSSModule'
 import { ConnectorsModal } from './components/ConnectorsModal'
@@ -144,7 +145,7 @@ export default function App() {
 
   // A connector module that is not enabled (or unknown) falls back to the workbench home.
   useEffect(() => {
-    if (!manifestsLoaded || ['home', 'deploy', 'local', 'schedule', 'notes', 'rss'].includes(module)) return
+    if (!manifestsLoaded || ['home', 'projects', 'deploy', 'local', 'schedule', 'notes', 'rss'].includes(module)) return
     if (!connectors.some((c) => c.id === module && c.enabled)) setModuleState('home')
   }, [manifestsLoaded, connectors, module])
 
@@ -353,6 +354,7 @@ export default function App() {
         <AppShell>
         <HomeModule active={module === 'home'} />
         {/* Builtin modules stay mounted so state survives switching and ⌘K can search across them. */}
+        <ProjectsModule active={module === 'projects'} />
         <DeployModule active={module === 'deploy'} />
         <LocalModule active={module === 'local'} />
         <ScheduleModule active={module === 'schedule'} />

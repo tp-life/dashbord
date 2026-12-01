@@ -1,0 +1,593 @@
+// Package projects is the "项目" module: local repositories managed as projects (git status, log,
+// diffs, fetch / pull / push). A project is the same entity the remote-deploy module deploys; code-only
+// projects (kind=code) have no deploy configuration yet.
+package projects
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"dashbord/internal/events"
+	"dashbord/internal/httpx"
+	"dashbord/internal/module"
+	"dashbord/internal/store"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+)
+
+const (
+	refreshEvery = 5 * time.Minute
+	// staleDirty is how long uncommitted changes may sit before the workbench warns.
+	staleDirty = 72 * time.Hour
+	refreshPar = 4
+)
+
+// Detector infers build settings for a directory (the deploy module's detection).
+type Detector func(dir string) (serviceType, buildCommand string)
+
+// Module implements module.Module and module.Summarizer.
+type Module struct {
+	st     *store.Store
+	Events *events.Bus
+	Detect Detector
+
+	opMu sync.Mutex
+	busy map[string]string // project id -> running remote op
+
+	stop chan struct{}
+	done chan struct{}
+}
+
+func New(st *store.Store) *Module {
+	return &Module{st: st, busy: map[string]string{}}
+}
+
+func (m *Module) ID() string { return "projects" }
+
+func (m *Module) Manifest() module.Manifest {
+	return module.Manifest{ID: m.ID(), Title: "项目", Kind: module.KindBuiltin, Enabled: true, State: "ok"}
+}
+
+func (m *Module) Mount(r chi.Router) {
+	r.Get("/projects-hub", m.handleList)
+	r.Post("/projects-hub/scan", m.handleScan)
+	r.Post("/projects-hub/import", m.handleImport)
+	r.Post("/projects-hub/refresh", m.handleRefreshAll)
+	r.Put("/projects-hub/{id}/meta", m.handleMeta)
+	r.Post("/projects-hub/{id}/refresh", m.handleRefresh)
+	r.Get("/projects-hub/{id}/git/status", m.handleStatus)
+	r.Get("/projects-hub/{id}/git/log", m.handleLog)
+	r.Get("/projects-hub/{id}/git/commits/{sha}", m.handleCommit)
+	r.Get("/projects-hub/{id}/git/diff", m.handleWorkDiff)
+	r.Get("/projects-hub/{id}/git/refs", m.handleRefs)
+	r.Post("/projects-hub/{id}/git/{op}", m.handleRemoteOp)
+}
+
+// Start runs the background status refresher until Close.
+func (m *Module) Start() {
+	m.stop, m.done = make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(m.done)
+		select {
+		case <-m.stop:
+			return
+		case <-time.After(5 * time.Second):
+		}
+		m.RefreshAll(context.Background())
+		t := time.NewTicker(refreshEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-m.stop:
+				return
+			case <-t.C:
+				m.RefreshAll(context.Background())
+			}
+		}
+	}()
+}
+
+func (m *Module) Close() error {
+	if m.stop != nil {
+		close(m.stop)
+		<-m.done
+		m.stop = nil
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- refresh
+
+// Refresh reads the repository status of p and stores the snapshot.
+func (m *Module) Refresh(ctx context.Context, p *store.Project) *store.GitSnapshot {
+	dir := expandHome(p.LocalDir)
+	var snap store.GitSnapshot
+	switch {
+	case dir == "":
+		snap.Error = "未设置本地目录"
+	default:
+		if _, err := os.Stat(dir); err != nil {
+			snap.Error = "本地目录不存在：" + dir
+		} else if st, err := gitStatus(ctx, dir); err != nil {
+			snap.Error = err.Error()
+		} else {
+			snap = st.GitSnapshot
+		}
+	}
+	snap.CheckedAt = time.Now().UTC()
+	if snap.Dirty() {
+		snap.DirtySince = snap.CheckedAt
+		if p.Git != nil && p.Git.Dirty() && !p.Git.DirtySince.IsZero() {
+			snap.DirtySince = p.Git.DirtySince
+		}
+	}
+	_ = m.st.SetProjectGit(p.ID, &snap)
+	p.Git = &snap
+	return &snap
+}
+
+// RefreshAll refreshes every non-archived project that has a local directory.
+func (m *Module) RefreshAll(ctx context.Context) {
+	list, err := m.st.ListProjects()
+	if err != nil {
+		return
+	}
+	sem := make(chan struct{}, refreshPar)
+	var wg sync.WaitGroup
+	for i := range list {
+		p := &list[i]
+		if p.Archived || strings.TrimSpace(p.LocalDir) == "" {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			m.Refresh(ctx, p)
+		}()
+	}
+	wg.Wait()
+}
+
+// ---------------------------------------------------------------- summary
+
+// Summary implements module.Summarizer.
+func (m *Module) Summary(ctx context.Context) (module.Summary, error) {
+	list, err := m.st.ListProjects()
+	if err != nil {
+		return module.Summary{}, err
+	}
+	var total, dirty, ahead, behind int
+	alerts := []module.Alert{}
+	now := time.Now()
+	for _, p := range list {
+		if p.Archived {
+			continue
+		}
+		total++
+		g := p.Git
+		if g == nil {
+			continue
+		}
+		if g.Error != "" && p.Kind == store.ProjectKindCode {
+			alerts = append(alerts, module.Alert{
+				ID: "projects." + p.ID + ".error", Severity: module.ToneWarn,
+				Title: p.Name + " 仓库不可用", Detail: g.Error,
+				Link: &module.Link{Module: "projects", Tab: p.ID},
+			})
+			continue
+		}
+		if g.Dirty() {
+			dirty++
+			if !g.DirtySince.IsZero() && now.Sub(g.DirtySince) > staleDirty {
+				alerts = append(alerts, module.Alert{
+					ID: "projects." + p.ID + ".dirty", Severity: module.ToneWarn,
+					Title:  p.Name + " 有未提交的改动",
+					Detail: fmt.Sprintf("%d 个文件已改动超过 %d 天", g.Changed+g.Untracked+g.Conflicted, int(now.Sub(g.DirtySince).Hours()/24)),
+					Link:   &module.Link{Module: "projects", Tab: p.ID},
+				})
+			}
+		}
+		if g.Ahead > 0 {
+			ahead++
+		}
+		if g.Behind > 0 {
+			behind++
+		}
+	}
+	headline := fmt.Sprintf("%d 个项目", total)
+	if dirty > 0 {
+		headline += fmt.Sprintf(" · %d 个有未提交改动", dirty)
+	}
+	if ahead > 0 {
+		headline += fmt.Sprintf(" · %d 个待推送", ahead)
+	}
+	tone := func(n int) module.Tone {
+		if n > 0 {
+			return module.ToneWarn
+		}
+		return ""
+	}
+	return module.Summary{
+		State:    module.StateFromAlerts(alerts),
+		Headline: headline,
+		Metrics: []module.Metric{
+			{Key: "total", Label: "项目", Value: strconv.Itoa(total)},
+			{Key: "dirty", Label: "未提交", Value: strconv.Itoa(dirty), Tone: tone(dirty)},
+			{Key: "ahead", Label: "待推送", Value: strconv.Itoa(ahead), Tone: tone(ahead)},
+			{Key: "behind", Label: "落后远端", Value: strconv.Itoa(behind)},
+		},
+		Alerts: alerts,
+	}, nil
+}
+
+// ---------------------------------------------------------------- HTTP
+
+var (
+	writeJSON = httpx.WriteJSON
+	writeErr  = httpx.WriteErr
+)
+
+func (m *Module) project(w http.ResponseWriter, r *http.Request) (*store.Project, string, bool) {
+	p, err := m.st.GetProject(chi.URLParam(r, "id"))
+	if err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, store.ErrNotFound) {
+			code = http.StatusNotFound
+			err = errors.New("项目不存在")
+		}
+		writeErr(w, code, err)
+		return nil, "", false
+	}
+	dir := expandHome(p.LocalDir)
+	if dir == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("项目没有设置本地目录"))
+		return nil, "", false
+	}
+	return p, dir, true
+}
+
+func gitHTTPErr(w http.ResponseWriter, err error) {
+	code := http.StatusBadGateway
+	if errors.Is(err, errNotRepo) {
+		code = http.StatusBadRequest
+	}
+	writeErr(w, code, err)
+}
+
+func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
+	list, err := m.st.ListProjects()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	sort.SliceStable(list, func(i, j int) bool { return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name) })
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (m *Module) handleScan(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Root  string `json:"root"`
+		Depth int    `json:"depth"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	root := expandHome(in.Root)
+	if root == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("请选择要扫描的目录"))
+		return
+	}
+	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("目录不存在：%s", root))
+		return
+	}
+	cands, truncated := scanRepos(root, in.Depth)
+	list, _ := m.st.ListProjects()
+	for i := range cands {
+		for _, p := range list {
+			if sameDir(cands[i].Dir, expandHome(p.LocalDir)) {
+				cands[i].ProjectID = p.ID
+				break
+			}
+		}
+	}
+	if cands == nil {
+		cands = []Candidate{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"root": root, "candidates": cands, "truncated": truncated})
+}
+
+type importResult struct {
+	Dir     string         `json:"dir"`
+	Project *store.Project `json:"project,omitempty"`
+	Error   string         `json:"error,omitempty"`
+	Existed bool           `json:"existed,omitempty"`
+}
+
+func (m *Module) handleImport(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Dirs []string `json:"dirs"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if len(in.Dirs) == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("没有选择目录"))
+		return
+	}
+	existing, _ := m.st.ListProjects()
+	out := make([]importResult, 0, len(in.Dirs))
+	for _, raw := range in.Dirs {
+		res := m.importOne(r.Context(), expandHome(raw), existing)
+		if res.Project != nil && !res.Existed {
+			existing = append(existing, *res.Project)
+		}
+		out = append(out, res)
+	}
+	m.changed("导入了项目")
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (m *Module) importOne(ctx context.Context, dir string, existing []store.Project) importResult {
+	res := importResult{Dir: dir}
+	info, err := gitRepoInfo(ctx, dir)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	dir = info.Root
+	res.Dir = dir
+	for i := range existing {
+		if sameDir(dir, expandHome(existing[i].LocalDir)) {
+			res.Project, res.Existed = &existing[i], true
+			// Fill in repository metadata a deploy project did not have yet.
+			if existing[i].RepoRemote == "" && info.Remote != "" {
+				if p, err := m.st.UpdateProjectMeta(existing[i].ID, store.ProjectMeta{
+					RepoRemote: &info.Remote, GithubRepo: &info.GithubRepo, DefaultBranch: &info.DefaultBranch,
+				}); err == nil {
+					res.Project = p
+				}
+			}
+			m.Refresh(ctx, res.Project)
+			return res
+		}
+	}
+	name := baseName(dir)
+	slug, err := m.st.UniqueProjectSlug("", name)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	p := store.Project{Name: name, Slug: slug, LocalDir: dir, Kind: store.ProjectKindCode, ServiceType: "script"}
+	if m.Detect != nil {
+		p.ServiceType, p.BuildCommand = m.Detect(dir)
+	}
+	created, err := m.st.CreateProject(p)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	created, err = m.st.UpdateProjectMeta(created.ID, store.ProjectMeta{
+		RepoRemote: &info.Remote, GithubRepo: &info.GithubRepo, DefaultBranch: &info.DefaultBranch,
+	})
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	m.Refresh(ctx, created)
+	res.Project = created
+	return res
+}
+
+func baseName(dir string) string {
+	dir = strings.TrimRight(dir, "/\\")
+	if i := strings.LastIndexAny(dir, "/\\"); i >= 0 {
+		return dir[i+1:]
+	}
+	return dir
+}
+
+func (m *Module) handleMeta(w http.ResponseWriter, r *http.Request) {
+	var in store.ProjectMeta
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	p, err := m.st.UpdateProjectMeta(chi.URLParam(r, "id"), in)
+	if err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, store.ErrNotFound) {
+			code = http.StatusNotFound
+		}
+		writeErr(w, code, err)
+		return
+	}
+	m.changed("更新了项目 " + p.Name)
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (m *Module) handleRefresh(w http.ResponseWriter, r *http.Request) {
+	p, dir, ok := m.project(w, r)
+	if !ok {
+		return
+	}
+	// Pick up a remote added since import.
+	if info, err := gitRepoInfo(r.Context(), dir); err == nil && (info.Remote != p.RepoRemote || (p.GithubRepo == "" && info.GithubRepo != "")) {
+		meta := store.ProjectMeta{RepoRemote: &info.Remote}
+		if info.GithubRepo != "" {
+			meta.GithubRepo = &info.GithubRepo
+		}
+		if p.DefaultBranch == "" {
+			meta.DefaultBranch = &info.DefaultBranch
+		}
+		if np, err := m.st.UpdateProjectMeta(p.ID, meta); err == nil {
+			np.Git = p.Git
+			p = np
+		}
+	}
+	m.Refresh(r.Context(), p)
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (m *Module) handleRefreshAll(w http.ResponseWriter, r *http.Request) {
+	m.RefreshAll(r.Context())
+	m.handleList(w, r)
+}
+
+func (m *Module) handleStatus(w http.ResponseWriter, r *http.Request) {
+	p, dir, ok := m.project(w, r)
+	if !ok {
+		return
+	}
+	st, err := gitStatus(r.Context(), dir)
+	if err != nil {
+		m.Refresh(r.Context(), p)
+		gitHTTPErr(w, err)
+		return
+	}
+	// Keep the cached snapshot in step with what the user is looking at.
+	snap := st.GitSnapshot
+	if snap.Dirty() {
+		snap.DirtySince = snap.CheckedAt
+		if p.Git != nil && p.Git.Dirty() && !p.Git.DirtySince.IsZero() {
+			snap.DirtySince = p.Git.DirtySince
+		}
+	}
+	_ = m.st.SetProjectGit(p.ID, &snap)
+	st.GitSnapshot = snap
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (m *Module) handleLog(w http.ResponseWriter, r *http.Request) {
+	_, dir, ok := m.project(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	skip, _ := strconv.Atoi(q.Get("skip"))
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	ref := q.Get("ref")
+	if q.Get("all") == "1" {
+		ref = "--all"
+	}
+	commits, err := gitLog(r.Context(), dir, ref, skip, limit)
+	if err != nil {
+		gitHTTPErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, commits)
+}
+
+func (m *Module) handleCommit(w http.ResponseWriter, r *http.Request) {
+	_, dir, ok := m.project(w, r)
+	if !ok {
+		return
+	}
+	d, err := gitShow(r.Context(), dir, chi.URLParam(r, "sha"))
+	if err != nil {
+		gitHTTPErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+func (m *Module) handleWorkDiff(w http.ResponseWriter, r *http.Request) {
+	_, dir, ok := m.project(w, r)
+	if !ok {
+		return
+	}
+	d, err := gitWorkDiff(r.Context(), dir, r.URL.Query().Get("path"), r.URL.Query().Get("staged") == "1")
+	if err != nil {
+		gitHTTPErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+func (m *Module) handleRefs(w http.ResponseWriter, r *http.Request) {
+	_, dir, ok := m.project(w, r)
+	if !ok {
+		return
+	}
+	refs, err := gitRefs(r.Context(), dir)
+	if err != nil {
+		gitHTTPErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, refs)
+}
+
+var opLabel = map[string]string{"fetch": "拉取远端（fetch）", "pull": "更新（pull --ff-only）", "push": "推送（push）"}
+
+func (m *Module) handleRemoteOp(w http.ResponseWriter, r *http.Request) {
+	op := chi.URLParam(r, "op")
+	label, known := opLabel[op]
+	if !known {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("不支持的操作：%s", op))
+		return
+	}
+	p, dir, ok := m.project(w, r)
+	if !ok {
+		return
+	}
+	m.opMu.Lock()
+	if cur := m.busy[p.ID]; cur != "" {
+		m.opMu.Unlock()
+		writeErr(w, http.StatusConflict, fmt.Errorf("%s 正在执行 %s", p.Name, cur))
+		return
+	}
+	m.busy[p.ID] = op
+	m.opMu.Unlock()
+	defer func() {
+		m.opMu.Lock()
+		delete(m.busy, p.ID)
+		m.opMu.Unlock()
+	}()
+
+	task := events.Task{
+		ID: uuid.NewString(), Kind: "git", Module: "projects", Title: p.Name + " · " + label,
+		Status: "running", Link: &events.Link{Module: "projects", Tab: p.ID}, StartedAt: time.Now().UTC(),
+	}
+	m.publish(events.TaskEvent(task, true))
+	// Remote operations outlive a closed browser tab.
+	out, err := gitRemoteOp(context.WithoutCancel(r.Context()), dir, op)
+	fin := time.Now().UTC()
+	task.FinishedAt = &fin
+	if err != nil {
+		task.Status, task.Message = "error", err.Error()
+	} else {
+		task.Status, task.Message = "success", lastLines(out, 2)
+	}
+	m.publish(events.TaskEvent(task, false))
+	m.Refresh(context.Background(), p)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "output": out, "error": err.Error(), "project": p})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out, "project": p})
+}
+
+func (m *Module) publish(ev events.Event) {
+	if m.Events != nil {
+		m.Events.Publish(ev)
+	}
+}
+
+// changed tells open clients the project list changed (live-only, not an activity entry).
+func (m *Module) changed(summary string) {
+	m.publish(events.Event{Type: events.TypeProjectsChanged, Source: "projects", Summary: summary})
+}

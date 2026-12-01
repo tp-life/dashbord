@@ -328,6 +328,14 @@ export function openDeployHost(req: DeployHostRequest) {
   window.setTimeout(() => window.dispatchEvent(new CustomEvent<DeployHostRequest>(DEPLOY_HOST_EVENT, { detail: req })), 80)
 }
 
+export const DEPLOY_PROJECT_EVENT = 'dashbord:deploy-project'
+
+/** Opens 部署 · 项目 and focuses a project (or a deployment of it) from another module (e.g. 项目). */
+export function openDeployProject(req: { projectId: string; tab?: 'projects' | 'deployments'; deploymentId?: string }) {
+  openLink({ module: 'deploy', tab: req.tab || 'projects' })
+  window.setTimeout(() => window.dispatchEvent(new CustomEvent(DEPLOY_PROJECT_EVENT, { detail: req })), 80)
+}
+
 /** Event a module listens to in order to reopen the view of one of its tasks (e.g. a log modal). */
 export const OPEN_TASK_EVENT = 'dashbord:open-task'
 

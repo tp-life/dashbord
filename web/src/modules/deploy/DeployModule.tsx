@@ -18,7 +18,7 @@ import { api } from '../../api'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
-import { DEPLOY_HOST_EVENT, OPEN_TASK_EVENT, useLiveEvent, type DeployHostRequest, type LiveTask, type UiLink } from '../../shell/live'
+import { DEPLOY_HOST_EVENT, DEPLOY_PROJECT_EVENT, OPEN_TASK_EVENT, useLiveEvent, type DeployHostRequest, type LiveTask, type UiLink } from '../../shell/live'
 import type { CloudflareConfig, Deployment, DeployTask, Host, InitTask, OverviewData, Project } from '../../types'
 import { BatchDeployModal } from './components/BatchDeployModal'
 import { DeployModal } from './components/DeployModal'
@@ -258,6 +258,16 @@ export function DeployModule({ active }: { active: boolean }) {
     },
     [setTab],
   )
+  useEffect(() => {
+    const on = (e: Event) => {
+      const req = (e as CustomEvent<{ projectId: string; tab?: 'projects' | 'deployments'; deploymentId?: string }>).detail
+      refreshAll()
+      if (req.tab === 'deployments' && req.deploymentId) jumpTo('deployments', req.deploymentId)
+      else jumpTo('projects', req.projectId)
+    }
+    window.addEventListener(DEPLOY_PROJECT_EVENT, on)
+    return () => window.removeEventListener(DEPLOY_PROJECT_EVENT, on)
+  }, [jumpTo, refreshAll])
   // SSH into a deployment's host, starting in its remote directory.
   const openDeployTerminal = useCallback(
     (d: Deployment) => {

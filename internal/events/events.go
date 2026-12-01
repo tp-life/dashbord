@@ -38,7 +38,9 @@ const (
 	TypeNotesChanged     = "notes.changed"
 	TypeNotePublished    = "notes.published"
 	// TypeRSSChanged is live-only: feeds were refreshed or articles changed state.
-	TypeRSSChanged = "rss.changed"
+	// TypeProjectsChanged is a live-only notice that the 项目 list changed.
+	TypeProjectsChanged = "projects.changed"
+	TypeRSSChanged      = "rss.changed"
 )
 
 // Severities of an event as shown in the activity feed.

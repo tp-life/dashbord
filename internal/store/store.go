@@ -210,6 +210,14 @@ CREATE TABLE IF NOT EXISTS app_settings (
 		{"projects", "default_docker_config_json", "TEXT NOT NULL DEFAULT '{}'"},
 		{"deployments", "instance_name", "TEXT NOT NULL DEFAULT ''"},
 		{"deployments", "docker_config_json", "TEXT NOT NULL DEFAULT '{}'"},
+		{"projects", "kind", "TEXT NOT NULL DEFAULT 'deploy'"},
+		{"projects", "repo_remote", "TEXT NOT NULL DEFAULT ''"},
+		{"projects", "github_repo", "TEXT NOT NULL DEFAULT ''"},
+		{"projects", "default_branch", "TEXT NOT NULL DEFAULT ''"},
+		{"projects", "tags_json", "TEXT NOT NULL DEFAULT '[]'"},
+		{"projects", "note_id", "TEXT NOT NULL DEFAULT ''"},
+		{"projects", "archived", "INTEGER NOT NULL DEFAULT 0"},
+		{"projects", "git_cache_json", "TEXT NOT NULL DEFAULT '{}'"},
 	}
 	for _, a := range alterStmts {
 		if err := s.ensureColumn(a.table, a.column, a.def); err != nil {
@@ -997,6 +1005,9 @@ func (s *Store) CreateProject(p Project) (*Project, error) {
 		p.DefaultEnvVars = []EnvVar{}
 	}
 	normalizeDockerConfig(&p.DefaultDockerConfig)
+	if p.Kind != ProjectKindCode {
+		p.Kind = ProjectKindDeploy
+	}
 
 	mappingsJSON, _ := json.Marshal(p.ArtifactMappings)
 	ignoresJSON, _ := json.Marshal(p.IgnorePatterns)
@@ -1010,12 +1021,12 @@ func (s *Store) CreateProject(p Project) (*Project, error) {
 		INSERT INTO projects (
 			id, name, slug, service_type, description, local_dir, build_command,
 			artifact_mappings_json, ignore_patterns_json, default_remote_dir, default_exec_start,
-			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at, updated_at, kind
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, p.ID, strings.TrimSpace(p.Name), p.Slug, p.ServiceType, p.Description,
 		strings.TrimSpace(p.LocalDir), p.BuildCommand, string(mappingsJSON), string(ignoresJSON),
 		strings.TrimSpace(p.DefaultRemoteDir), p.DefaultExecStart, p.PostExtractCmd, p.KeepReleases,
-		envEnc, string(dockerJSON), now, now)
+		envEnc, string(dockerJSON), now, now, p.Kind)
 	if err != nil {
 		return nil, err
 	}
@@ -1080,9 +1091,7 @@ func (s *Store) DeleteProject(id string) error {
 
 func (s *Store) GetProject(id string) (*Project, error) {
 	row := s.db.QueryRow(`
-		SELECT id, name, slug, service_type, description, local_dir, build_command,
-			artifact_mappings_json, ignore_patterns_json, default_remote_dir, default_exec_start,
-			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at, updated_at
+		SELECT `+projectCols+`
 		FROM projects WHERE id=?
 	`, id)
 	return s.scanProject(row)
@@ -1090,9 +1099,7 @@ func (s *Store) GetProject(id string) (*Project, error) {
 
 func (s *Store) ListProjects() ([]Project, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, slug, service_type, description, local_dir, build_command,
-			artifact_mappings_json, ignore_patterns_json, default_remote_dir, default_exec_start,
-			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at, updated_at
+		SELECT ` + projectCols + `
 		FROM projects ORDER BY created_at DESC
 	`)
 	if err != nil {
@@ -1111,13 +1118,19 @@ func (s *Store) ListProjects() ([]Project, error) {
 	return out, rows.Err()
 }
 
+const projectCols = `id, name, slug, service_type, description, local_dir, build_command,
+			artifact_mappings_json, ignore_patterns_json, default_remote_dir, default_exec_start,
+			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at, updated_at,
+			kind, repo_remote, github_repo, default_branch, tags_json, note_id, archived, git_cache_json`
+
 func (s *Store) scanProject(sc scanner) (*Project, error) {
 	var p Project
-	var mappingsJSON, ignoresJSON, envJSON, dockerJSON string
+	var mappingsJSON, ignoresJSON, envJSON, dockerJSON, tagsJSON, gitJSON string
 	err := sc.Scan(
 		&p.ID, &p.Name, &p.Slug, &p.ServiceType, &p.Description, &p.LocalDir, &p.BuildCommand,
 		&mappingsJSON, &ignoresJSON, &p.DefaultRemoteDir, &p.DefaultExecStart,
 		&p.PostExtractCmd, &p.KeepReleases, &envJSON, &dockerJSON, &p.CreatedAt, &p.UpdatedAt,
+		&p.Kind, &p.RepoRemote, &p.GithubRepo, &p.DefaultBranch, &tagsJSON, &p.NoteID, &p.Archived, &gitJSON,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1129,6 +1142,16 @@ func (s *Store) scanProject(sc scanner) (*Project, error) {
 	_ = json.Unmarshal([]byte(ignoresJSON), &p.IgnorePatterns)
 	s.unmarshalProtectedJSON(envJSON, &p.DefaultEnvVars)
 	_ = json.Unmarshal([]byte(dockerJSON), &p.DefaultDockerConfig)
+	_ = json.Unmarshal([]byte(tagsJSON), &p.Tags)
+	if p.Tags == nil {
+		p.Tags = []string{}
+	}
+	if gitJSON != "" && gitJSON != "{}" {
+		var g GitSnapshot
+		if json.Unmarshal([]byte(gitJSON), &g) == nil {
+			p.Git = &g
+		}
+	}
 	if p.ArtifactMappings == nil {
 		p.ArtifactMappings = []ArtifactMapping{}
 	}

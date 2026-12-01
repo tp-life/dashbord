@@ -215,7 +215,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	projects, err := s.Store.ListProjects()
+	projects, err := s.Store.ListDeployProjects()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -360,7 +360,7 @@ func (s *Server) handleResetHostKey(w http.ResponseWriter, r *http.Request) {
 // ---------- Projects & Artifacts ----------
 
 func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
-	projects, err := s.Store.ListProjects()
+	projects, err := s.Store.ListDeployProjects()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return

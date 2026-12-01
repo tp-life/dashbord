@@ -30,6 +30,7 @@ import (
 	frpmod "dashbord/internal/modules/frp"
 	"dashbord/internal/modules/localsvc"
 	"dashbord/internal/modules/notes"
+	"dashbord/internal/modules/projects"
 	"dashbord/internal/modules/rss"
 	"dashbord/internal/modules/schedule"
 	"dashbord/internal/sshkit"
@@ -103,12 +104,21 @@ func main() {
 	frpMod.EnsureCaddy = deployMod.EnsureCaddy
 	frpMod.UpsertWildcardDNS = deployMod.UpsertWildcardDNS
 
-	work := workspace.New(st, connectors, deployMod, localMod, scheduleMod, notesMod, rssMod)
+	projectsMod := projects.New(st)
+	projectsMod.Events = bus
+	projectsMod.Detect = func(dir string) (string, string) {
+		d := deploy.DetectLocalProject(dir)
+		return d.ServiceType, d.BuildCommand
+	}
+	projectsMod.Start()
+
+	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod)
 	hub := activity.New(st, bus)
 	hub.OnChange = work.Invalidate
 	hub.Start()
 
 	srv := core.New(st,
+		projectsMod,
 		deployMod,
 		localMod,
 		scheduleMod,
