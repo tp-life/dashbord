@@ -144,7 +144,22 @@ func (s *scriptWriter) caddyApply(site string) {
 	s.w(`restore_site() { cp -f "$BAK" "$SITE"; }`)
 	s.w(`if ! caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then restore_site; caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >&2 || true; echo "Caddy 配置校验失败，已还原" >&2; exit 1; fi`)
 	s.w(`systemctl enable caddy >/dev/null 2>&1 || true`)
-	s.w(`if systemctl is-active --quiet caddy; then systemctl reload caddy; else systemctl start caddy; fi || { restore_site; journalctl -u caddy -n 15 --no-pager >&2 || true; echo "Caddy 重载失败，已还原" >&2; exit 1; }`)
+	// A Caddy started by hand (`caddy start` / `caddy run`) is not the systemd unit: starting the
+	// unit then fails on the busy admin port and 80/443. Reload whichever instance is running.
+	s.w(`CADDY_FAIL=""`)
+	s.w(`if systemctl is-active --quiet caddy; then`)
+	s.w(`  systemctl reload caddy || CADDY_FAIL=systemd`)
+	s.w(`elif caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then`)
+	s.w(`  log "Caddy 不是由 systemd 管理（手动 caddy start/run 启动），已通过 caddy reload 热加载"`)
+	s.w(`else`)
+	s.w(`  systemctl start caddy || CADDY_FAIL=systemd`)
+	s.w(`fi`)
+	s.w(`if [ -n "$CADDY_FAIL" ]; then`)
+	s.w(`  restore_site`)
+	s.w(`  journalctl -u caddy -n 15 --no-pager >&2 || true`)
+	s.w(`  if command -v ss >/dev/null 2>&1; then ss -ltnp 2>/dev/null | grep -E ':(80|443|2019) ' >&2 || true; fi`)
+	s.w(`  echo "Caddy 重载失败，已还原（若 80/443/2019 被其他程序占用，请先停止它或改用 systemctl 管理 Caddy）" >&2; exit 1`)
+	s.w(`fi`)
 	s.w(`rm -f "$BAK"`)
 	s.w(`log "Caddy 已更新，将自动申请 HTTPS 证书（需泛解析已生效且 80/443 可达）"`)
 }

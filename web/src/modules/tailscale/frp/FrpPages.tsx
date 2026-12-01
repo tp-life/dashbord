@@ -1139,6 +1139,14 @@ function suggestBindPort(ov: Overview, clientId: string, selfId?: string): numbe
   return 6000
 }
 
+/** A name for a tunnel left unnamed: the well-known service, else type + port. */
+function defaultTunnelName(mode: EditorMode, type: string, port: string, target?: string): string {
+  if (mode === 'visitor') return target ? `${target}-visit` : 'visitor'
+  const known: Record<string, string> = { '22': 'ssh', '3389': 'rdp', '5900': 'vnc', '80': 'web', '3000': 'web', '8080': 'web' }
+  const base = known[port] || (port ? `${type}-${port}` : type)
+  return mode === 'p2p' ? `${base}-p2p` : base
+}
+
 function TunnelEditor({ initial, ov, onClose, onSaved }: { initial: Partial<FrpProxy>; ov: Overview; onClose: () => void; onSaved: () => void }) {
   const { notify } = useShell()
   const isNew = !initial.id
@@ -1284,8 +1292,18 @@ function TunnelEditor({ initial, ov, onClose, onSaved }: { initial: Partial<FrpP
   }
 
   const save = async () => {
-    setBusy(true)
     setErr('')
+    // Checked before anything is installed: a bad name must not leave a half-done setup behind.
+    let name = f.name.trim()
+    if (!name) {
+      name = defaultTunnelName(mode, type, f.local_port, target?.name)
+      setF((x) => ({ ...x, name }))
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/.test(name)) {
+      setErr(`隧道名称「${name}」只能用英文字母、数字、_ 和 -，且以字母或数字开头（不能有中文、空格或点）`)
+      return
+    }
+    setBusy(true)
     let clientId = ''
     try {
       clientId = await ensureClient()
@@ -1298,7 +1316,7 @@ function TunnelEditor({ initial, ov, onClose, onSaved }: { initial: Partial<FrpP
     setStep('')
     const body = {
       client_id: clientId,
-      name: f.name,
+      name,
       type,
       enabled: f.enabled,
       local_ip: f.local_ip,
@@ -1402,7 +1420,8 @@ function TunnelEditor({ initial, ov, onClose, onSaved }: { initial: Partial<FrpP
           </div>
           <div>
             <label className="ui-label">名称</label>
-            <input className="ui-input font-mono" value={f.name} onChange={(e) => set('name', e.target.value)} placeholder="ssh / web / nas" />
+            <input className="ui-input font-mono" value={f.name} onChange={(e) => set('name', e.target.value)} placeholder={`留空自动命名：${defaultTunnelName(mode, type, f.local_port, target?.name)}`} />
+            <div className="mt-1 text-[12px] text-muted">英文字母、数字、_ 和 -，同一客户端内不能重复</div>
           </div>
         </div>
         {newMachine && (

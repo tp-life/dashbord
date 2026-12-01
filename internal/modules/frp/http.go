@@ -540,8 +540,8 @@ func (m *Module) validateProxy(p *store.FrpProxy, srv *store.FrpServer) error {
 // tunnel of another client on the same frps, and the local port must be free among its visitors.
 func (m *Module) validateVisitor(p *store.FrpProxy, srv *store.FrpServer) error {
 	p.Name = strings.TrimSpace(p.Name)
-	if !frpkit.ValidName(p.Name) {
-		return errors.New("名称只能包含字母数字、_-，且不超过 63 个字符")
+	if err := frpkit.CheckName(p.Name); err != nil {
+		return err
 	}
 	t, err := m.st.GetFrpProxy(p.TargetID)
 	if err != nil || (t.Type != frpkit.TypeSTCP && t.Type != frpkit.TypeXTCP) {

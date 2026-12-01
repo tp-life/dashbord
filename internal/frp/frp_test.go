@@ -267,3 +267,23 @@ func TestInheritedMergeFormWins(t *testing.T) {
 		t.Fatal("invalid inherited accepted")
 	}
 }
+
+func TestCheckName(t *testing.T) {
+	for _, ok := range []string{"ssh", "web-1", "a_b"} {
+		if err := CheckName(ok); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	for in, want := range map[string]string{"": "请填写", "我的": "不能有中文", "a b": "不能有中文", "-x": "开头"} {
+		if err := CheckName(in); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v", in, err)
+		}
+	}
+}
+
+func TestCaddyApplyReloadsManualCaddy(t *testing.T) {
+	s := RenderCaddyApplyScript(RenderCaddySite("frp.example.com", []string{"web"}, 8082))
+	if !strings.Contains(s, "elif caddy reload --config /etc/caddy/Caddyfile") {
+		t.Fatal("manual caddy reload branch missing")
+	}
+}

@@ -429,6 +429,19 @@ func NormalizeSecretKey(k string) (string, error) {
 // ValidName reports whether s is a valid tunnel / client name.
 func ValidName(s string) bool { return nameRe.MatchString(s) }
 
+// CheckName explains why a tunnel name is rejected (nil = valid).
+func CheckName(s string) error {
+	switch {
+	case s == "":
+		return errors.New("请填写隧道名称（如 ssh、web）")
+	case len(s) > 63:
+		return errors.New("隧道名称不能超过 63 个字符")
+	case !nameRe.MatchString(s):
+		return fmt.Errorf("隧道名称「%s」只能用英文字母、数字、_ 和 -，且以字母或数字开头（不能有中文、空格或点）", s)
+	}
+	return nil
+}
+
 // NormalizeVisitorBind validates the local listen address of a visitor.
 func NormalizeVisitorBind(addr string, port int) (string, error) {
 	addr = strings.TrimSpace(addr)
@@ -445,8 +458,8 @@ func NormalizeVisitorBind(addr string, port int) (string, error) {
 // allow is the server's remote port ranges (empty = unrestricted).
 func (p *Proxy) Normalize(subdomainHost string, allow PortRanges) error {
 	p.Name = strings.TrimSpace(p.Name)
-	if !nameRe.MatchString(p.Name) {
-		return errors.New("隧道名称只能包含字母数字、_-，且不超过 63 个字符")
+	if err := CheckName(p.Name); err != nil {
+		return err
 	}
 	p.Type = strings.ToLower(strings.TrimSpace(p.Type))
 	p.LocalIP = strings.TrimSpace(p.LocalIP)
