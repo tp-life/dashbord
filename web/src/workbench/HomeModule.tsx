@@ -1,5 +1,30 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowUpRight, Bell, ChevronDown, ChevronRight, CircleCheck, Eye, EyeOff, GripVertical, LayoutGrid, ListChecks, Loader2 } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpRight,
+  Bell,
+  CalendarDays,
+  ChevronDown,
+  ChevronRight,
+  CircleCheck,
+  Eye,
+  EyeOff,
+  Flame,
+  GripVertical,
+  LayoutGrid,
+  ListChecks,
+  Loader2,
+  NotebookPen,
+  PanelLeft,
+  PanelRight,
+  RotateCcw,
+  Rss,
+  ShieldAlert,
+  Sparkles,
+} from 'lucide-react'
 import { api } from '../api'
 import { HOME_MODULE, MERGED_META, ShellLayout, useSwitcherModules } from '../shell/Layout'
 import { useFlip } from '../shell/motion'
@@ -7,7 +32,7 @@ import { useShell } from '../shell/context'
 import { openLink, openTask, useLive, useLiveEvent, type ActivityItem, type Alert, type ModuleSummary, type Tone } from '../shell/live'
 import { ActivityRow, fmtAgo, TaskRow, useModuleLabel } from './shared'
 import { RUNTIME_LABEL } from '../components/ConnectorRuntime'
-import { AgendaWidget, NotesWidget, RSSWidget, WIDGET_MODULES } from './HomeWidgets'
+import { AgendaWidget, GitHubTrendingWidget, NotesWidget, RSSWidget, WIDGET_MODULES } from './HomeWidgets'
 
 export const TONE_DOT: Record<Tone, string> = {
   ok: 'bg-tone-ok',
@@ -98,9 +123,14 @@ function CardBody({ s, icon: Icon, editing }: { s: ModuleSummary; icon?: any; ed
           {s.error}
         </div>
       )}
-      <dl className="mt-auto grid grid-cols-4 border-t border-hairline-soft bg-surface/40 pt-px">
+      <dl className="mt-auto grid grid-cols-2 border-t border-hairline-soft bg-surface/40 pt-px @[340px]:grid-cols-4">
         {s.metrics.slice(0, 4).map((m, i) => (
-          <div key={m.key} className={`min-w-0 px-4 py-3 ${i > 0 ? 'border-l border-hairline-soft' : ''}`}>
+          <div
+            key={m.key}
+            className={`min-w-0 px-3 py-2.5 @[400px]:px-4 @[400px]:py-3 ${i % 2 === 1 ? 'border-l border-hairline-soft' : ''} ${
+              i >= 2 ? 'border-t border-hairline-soft @[340px]:border-l @[340px]:border-t-0' : ''
+            }`}
+          >
             <dt className="truncate text-[11px] text-muted">{m.label}</dt>
             <dd className={`mt-0.5 truncate font-mono text-[15px] font-semibold tabular-nums ${TONE_TEXT[m.tone as Tone] || 'text-ink'}`} title={m.value}>
               {m.value}
@@ -108,19 +138,31 @@ function CardBody({ s, icon: Icon, editing }: { s: ModuleSummary; icon?: any; ed
             </dd>
           </div>
         ))}
-        {s.metrics.length === 0 && <div className="col-span-4 px-4 py-3 text-[12px] text-muted-soft">暂无指标</div>}
+        {s.metrics.length === 0 && <div className="col-span-2 px-4 py-3 text-[12px] text-muted-soft @[340px]:col-span-4">暂无指标</div>}
       </dl>
     </>
   )
 }
 
-const CARD = 'ui-card flex min-h-[154px] flex-col overflow-hidden text-left'
+const CARD = 'ui-card @container flex h-full min-h-[154px] w-full flex-col overflow-hidden text-left'
 
 /** A module card that opens the module. */
-export function ModuleCard({ s, icon, onOpen, style }: { s: ModuleSummary; icon?: any; onOpen: () => void; style?: React.CSSProperties }) {
+export function ModuleCard({
+  s,
+  icon,
+  editing,
+  onOpen,
+  style,
+}: {
+  s: ModuleSummary
+  icon?: any
+  editing?: boolean
+  onOpen: () => void
+  style?: React.CSSProperties
+}) {
   return (
-    <button type="button" onClick={onOpen} style={style} className={`${CARD} ui-card-link group`}>
-      <CardBody s={s} icon={icon} />
+    <button type="button" onClick={onOpen} style={style} className={`${CARD} ${editing ? '' : 'ui-card-link'} group`}>
+      <CardBody s={s} icon={icon} editing={editing} />
     </button>
   )
 }
@@ -137,11 +179,11 @@ export function AlertsBar({ summaries, label }: { summaries: ModuleSummary[]; la
 
   if (alerts.length === 0) {
     return (
-      <div className="ui-card flex items-center gap-2.5 px-4 py-3 text-[13px] text-body">
-        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-tone-ok-soft ring-1 ring-inset ring-tone-ok-line">
+      <div className="ui-card flex h-full min-h-[46px] items-center gap-2.5 px-4 py-3 text-[13px] text-body">
+        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-tone-ok-soft ring-1 ring-inset ring-tone-ok-line">
           <CircleCheck className="h-3.5 w-3.5 text-tone-ok" />
         </span>
-        一切正常，没有需要处理的告警
+        <span className="truncate">一切正常，没有需要处理的告警</span>
       </div>
     )
   }
@@ -167,8 +209,8 @@ export function AlertsBar({ summaries, label }: { summaries: ModuleSummary[]; la
     </li>
   )
   return (
-    <section aria-label="告警" className="ui-card overflow-hidden">
-      <div className="flex h-10 items-center justify-between border-b border-hairline-soft bg-surface/50 px-4">
+    <section aria-label="告警" className="ui-card flex h-full flex-col overflow-hidden">
+      <div className="flex h-10 shrink-0 items-center justify-between border-b border-hairline-soft bg-surface/50 px-4">
         <span className="flex items-center gap-2 text-[13px] font-semibold text-ink">
           <span className={`h-2 w-2 rounded-full ${errors ? 'bg-tone-error-bright' : 'bg-tone-warn-bright'}`} />
           需要关注
@@ -196,152 +238,19 @@ export function AlertsBar({ summaries, label }: { summaries: ModuleSummary[]; la
   )
 }
 
-// ---------- layout editing ----------
-
-interface Draft {
-  order: string[]
-  hidden: string[]
-}
-
-/** Moves id to the position of target within order. */
-function moveTo(order: string[], id: string, target: string): string[] {
-  if (id === target) return order
-  const from = order.indexOf(id)
-  const rest = order.filter((x) => x !== id)
-  const at = rest.indexOf(target)
-  rest.splice(from < order.indexOf(target) ? at + 1 : at, 0, id)
-  return rest
-}
-
-function EditableGrid({
-  draft,
-  setDraft,
-  byId,
-  iconOf,
-}: {
-  draft: Draft
-  setDraft: (fn: (d: Draft) => Draft) => void
-  byId: Map<string, ModuleSummary>
-  iconOf: (id: string) => any
-}) {
-  const [dragId, setDragId] = useState<string | null>(null)
-  const [focusId, setFocusId] = useState<string | null>(null)
-  const refs = useRef(new Map<string, HTMLDivElement>())
-  const gridRef = useRef<HTMLDivElement | null>(null)
-  const visible = draft.order.filter((id) => !draft.hidden.includes(id) && byId.has(id))
-  const hidden = draft.order.filter((id) => draft.hidden.includes(id) && byId.has(id))
-
-  useFlip(gridRef, draft.order.join(',') + '|' + draft.hidden.join(','))
-
-  // Keep keyboard focus on the card that was just moved.
-  useLayoutEffect(() => {
-    if (focusId) refs.current.get(focusId)?.focus()
-  }, [draft.order, focusId])
-
-  const step = (id: string, dir: -1 | 1) => {
-    const i = visible.indexOf(id)
-    const target = visible[i + dir]
-    if (!target) return
-    setFocusId(id)
-    setDraft((d) => ({ ...d, order: moveTo(d.order, id, target) }))
-  }
-  const setHidden = (id: string, hide: boolean) =>
-    setDraft((d) => ({ ...d, hidden: hide ? [...d.hidden, id] : d.hidden.filter((x) => x !== id) }))
-
-  return (
-    <>
-      <div className="mb-3 flex items-center gap-2 rounded-md border border-dashed border-primary/40 bg-primary-soft px-3 py-2 text-[12px] text-primary-ink">
-        <GripVertical className="h-3.5 w-3.5" />
-        拖动卡片调整顺序，或选中卡片后用方向键移动；点击眼睛图标隐藏。
-      </div>
-      <div ref={gridRef} className="grid gap-3 md:grid-cols-2">
-        {visible.map((id, i) => (
-          <div
-            key={id}
-            data-flip-id={id}
-            ref={(el) => {
-              if (el) refs.current.set(id, el)
-              else refs.current.delete(id)
-            }}
-            tabIndex={0}
-            draggable
-            aria-label={`${byId.get(id)!.title}，第 ${i + 1} 个，共 ${visible.length} 个。方向键移动`}
-            onDragStart={(e) => {
-              setDragId(id)
-              e.dataTransfer.effectAllowed = 'move'
-              e.dataTransfer.setData('text/plain', id)
-            }}
-            onDragOver={(e) => {
-              e.preventDefault()
-              if (dragId && dragId !== id) setDraft((d) => ({ ...d, order: moveTo(d.order, dragId, id) }))
-            }}
-            onDragEnd={() => setDragId(null)}
-            onDrop={(e) => e.preventDefault()}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-                e.preventDefault()
-                step(id, -1)
-              } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-                e.preventDefault()
-                step(id, 1)
-              }
-            }}
-            className={`${CARD} relative cursor-grab border-hairline-strong shadow-sm select-none active:cursor-grabbing ${
-              dragId === id ? 'border-dashed border-primary opacity-50 shadow-none' : 'hover:border-muted-soft'
-            }`}
-          >
-            <div className="pointer-events-none flex flex-1 flex-col opacity-90">
-              <CardBody s={byId.get(id)!} icon={iconOf(id)} editing />
-            </div>
-            <div className="absolute right-2 top-2 flex items-center gap-0.5 rounded-md border border-hairline bg-canvas p-0.5 shadow-sm">
-              <GripVertical className="h-4 w-4 text-muted-soft" aria-hidden />
-              <button
-                type="button"
-                onClick={() => setHidden(id, true)}
-                title="隐藏此卡片"
-                aria-label="隐藏此卡片"
-                className="ui-icon-btn h-7 w-7"
-              >
-                <EyeOff className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-        ))}
-      </div>
-      {hidden.length > 0 && (
-        <div className="ui-enter mt-4 rounded-lg border border-hairline bg-surface p-4">
-          <div className="ui-eyebrow mb-2">已隐藏</div>
-          <div className="flex flex-wrap gap-2">
-            {hidden.map((id) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setHidden(id, false)}
-                className="ui-btn h-7 text-[12px]"
-              >
-                <Eye className="h-3.5 w-3.5" /> {byId.get(id)!.title}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-    </>
-  )
-}
-
 // ---------- panels ----------
 
 function Panel({ title, count, action, children }: { title: string; count?: number; action?: ReactNode; children: ReactNode }) {
   return (
-    <section className="ui-card flex min-h-0 flex-col overflow-hidden">
-      <div className="flex h-10 shrink-0 items-center justify-between border-b border-hairline-soft bg-surface/50 px-4">
+    <section className="ui-card flex h-full min-h-0 flex-col overflow-hidden">
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-hairline-soft bg-surface/50 px-4">
         <h3 className="flex items-center gap-2 text-[13px]">
           {title}
           {count !== undefined && count > 0 && <span className="font-mono text-[12px] font-normal text-muted">{count}</span>}
         </h3>
         {action}
       </div>
-      <div className="p-1.5">{children}</div>
+      <div className="flex-1 p-1.5">{children}</div>
     </section>
   )
 }
@@ -398,10 +307,84 @@ function RecentActivity({ label, active }: { label: (id: string) => string; acti
       ) : items.length === 0 ? (
         <div className="px-3 py-8 text-center text-[13px] text-muted">还没有活动记录</div>
       ) : (
-        items.map((a) => <ActivityRow key={a.seq} a={a} label={label} onOpen={() => (a.link ? openLink(a.link) : setCenterOpen(true))} />)
+        <div className="max-h-[340px] overflow-y-auto">
+          {items.map((a) => (
+            <ActivityRow key={a.seq} a={a} label={label} onOpen={() => (a.link ? openLink(a.link) : setCenterOpen(true))} />
+          ))}
+        </div>
       )}
     </Panel>
   )
+}
+
+// ---------- unified home layout & editing ----------
+
+export type ColumnSpan = 3 | 4 | 6 | 8 | 12
+
+const SPAN_OPTIONS: { value: ColumnSpan; label: string }[] = [
+  { value: 3, label: '1/4' },
+  { value: 4, label: '1/3' },
+  { value: 6, label: '1/2' },
+  { value: 8, label: '2/3' },
+  { value: 12, label: '整行' },
+]
+
+const SPAN_CLASS: Record<ColumnSpan, string> = {
+  3: 'col-span-1 @[520px]/main:col-span-3 @[740px]/main:col-span-3',
+  4: 'col-span-1 @[520px]/main:col-span-3 @[740px]/main:col-span-4',
+  6: 'col-span-1 @[520px]/main:col-span-3 @[740px]/main:col-span-6',
+  8: 'col-span-1 @[520px]/main:col-span-6 @[740px]/main:col-span-8',
+  12: 'col-span-1 @[520px]/main:col-span-6 @[740px]/main:col-span-12',
+}
+
+const DEFAULT_SIDE = ['tasks', 'activity']
+
+function normalizeSpan(n: number | undefined, fallback: ColumnSpan): ColumnSpan {
+  if (n === 3 || n === 4 || n === 6 || n === 8 || n === 12) return n
+  return fallback
+}
+
+interface HomeBlockDef {
+  id: string
+  title: string
+  icon?: any
+  defaultSpan: ColumnSpan
+  render: (editing: boolean, index: number) => ReactNode
+}
+
+interface Draft {
+  order: string[]
+  hidden: string[]
+  spans: Record<string, number>
+  side: string[]
+  resetted?: boolean
+}
+
+/** Places `id` immediately before (`after = false`) or after (`after = true`) `target` without oscillating on differently-sized items. */
+function placeRelative(order: string[], id: string, target: string, after: boolean): string[] {
+  if (id === target) return order
+  const curIdx = order.indexOf(id)
+  const tgtIdx = order.indexOf(target)
+  if (curIdx < 0 || tgtIdx < 0) return order
+  if (!after && curIdx === tgtIdx - 1) return order
+  if (after && curIdx === tgtIdx + 1) return order
+  const rest = order.filter((x) => x !== id)
+  const at = rest.indexOf(target)
+  rest.splice(after ? at + 1 : at, 0, id)
+  return rest
+}
+
+function moveStep(order: string[], zoneVisible: string[], id: string, dir: -1 | 1): string[] {
+  const i = zoneVisible.indexOf(id)
+  const target = zoneVisible[i + dir]
+  if (!target) return order
+  return placeRelative(order, id, target, dir > 0)
+}
+
+function buildDefaultOrder(summaries: ModuleSummary[]): string[] {
+  const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id)).map((s) => s.module_id)
+  const out = ['alerts', 'schedule', 'notes', 'github-trending', 'rss', ...cards, 'tasks', 'activity']
+  return Array.from(new Set(out))
 }
 
 // ---------- module panel (sidebar) ----------
@@ -447,7 +430,7 @@ function HomePanel() {
 
 // ---------- page ----------
 
-/** Workbench home page: alerts, module cards (sortable, hideable), tasks and recent activity. */
+/** Workbench home page: every widget, alert bar, panel and module card participates in free layout positioning across the 12-col main grid and right 1/4 vertical sidebar. */
 export function HomeModule({ active }: { active: boolean }) {
   const { setModule, notify } = useShell()
   const { summary, tasks, reloadSummary } = useLive()
@@ -455,26 +438,269 @@ export function HomeModule({ active }: { active: boolean }) {
   const label = useModuleLabel()
   const [draft, setDraftState] = useState<Draft | null>(null)
   const [saving, setSaving] = useState(false)
+  const [dragId, setDragId] = useState<string | null>(null)
+  const [dragZone, setDragZone] = useState<'main' | 'side' | null>(null)
+  const [focusId, setFocusId] = useState<string | null>(null)
+  const refs = useRef(new Map<string, HTMLDivElement>())
+  const layoutRef = useRef<HTMLDivElement | null>(null)
+
   const setDraft = useCallback((fn: (d: Draft) => Draft) => setDraftState((d) => (d ? fn(d) : d)), [])
 
-  if (!active) return null
-
-  const iconOf = (id: string) => metas.find((m) => m.id === id)?.icon || MERGED_META[id]?.icon
   const summaries = summary?.summaries || []
-  // Schedule and notes have their own widgets; the card grid holds the other modules.
-  const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id))
-  const byId = new Map(cards.map((s) => [s.module_id, s]))
-  const hiddenNow = (summary?.layout.hidden || []).filter((id) => !WIDGET_MODULES.has(id))
-  const visible = cards.filter((s) => !hiddenNow.includes(s.module_id))
   const alertCount = summaries.reduce((n, s) => n + s.alerts.length, 0)
   const running = tasks.filter((t) => t.status === 'running').length
 
-  const startEdit = () => setDraftState({ order: summary?.layout.order || summaries.map((s) => s.module_id), hidden: [...hiddenNow] })
+  const iconOf = useCallback(
+    (id: string) => metas.find((m) => m.id === id)?.icon || MERGED_META[id]?.icon,
+    [metas],
+  )
+
+  const blocks = useMemo(() => {
+    const map = new Map<string, HomeBlockDef>()
+    map.set('alerts', {
+      id: 'alerts',
+      title: '告警状态',
+      icon: ShieldAlert,
+      defaultSpan: 12,
+      render: () => <AlertsBar summaries={summaries} label={label} />,
+    })
+    if (summaries.some((s) => s.module_id === 'schedule')) {
+      map.set('schedule', {
+        id: 'schedule',
+        title: '日程',
+        icon: CalendarDays,
+        defaultSpan: 6,
+        render: () => <AgendaWidget active={active} />,
+      })
+    }
+    if (summaries.some((s) => s.module_id === 'notes')) {
+      map.set('notes', {
+        id: 'notes',
+        title: '笔记',
+        icon: NotebookPen,
+        defaultSpan: 6,
+        render: () => <NotesWidget active={active} />,
+      })
+    }
+    map.set('github-trending', {
+      id: 'github-trending',
+      title: 'GitHub Trending',
+      icon: Flame,
+      defaultSpan: 6,
+      render: () => <GitHubTrendingWidget active={active} />,
+    })
+    if (summaries.some((s) => s.module_id === 'rss')) {
+      map.set('rss', {
+        id: 'rss',
+        title: '阅读',
+        icon: Rss,
+        defaultSpan: 6,
+        render: () => <RSSWidget active={active} />,
+      })
+    }
+    for (const s of summaries) {
+      if (WIDGET_MODULES.has(s.module_id)) continue
+      const Icon = iconOf(s.module_id)
+      map.set(s.module_id, {
+        id: s.module_id,
+        title: s.title,
+        icon: Icon,
+        defaultSpan: 4,
+        render: (editing, i) => (
+          <ModuleCard
+            s={s}
+            icon={Icon}
+            editing={editing}
+            onOpen={() => (MERGED_META[s.module_id] ? openLink({ module: s.module_id }) : setModule(s.module_id))}
+            style={editing ? undefined : { ['--i' as any]: Math.min(i, 8) }}
+          />
+        ),
+      })
+    }
+    map.set('tasks', {
+      id: 'tasks',
+      title: '后台任务',
+      icon: ListChecks,
+      defaultSpan: 6,
+      render: () => (
+        <Panel title="后台任务" count={running}>
+          {tasks.length === 0 ? (
+            <div className="px-3 py-7 text-center text-[12px] text-muted">没有运行中或刚结束的任务</div>
+          ) : (
+            <div className="max-h-[300px] overflow-y-auto">
+              {tasks.slice(0, 6).map((t) => (
+                <TaskRow key={t.id} t={t} label={label} onOpen={() => openTask(t)} />
+              ))}
+            </div>
+          )}
+        </Panel>
+      ),
+    })
+    map.set('activity', {
+      id: 'activity',
+      title: '最近活动',
+      icon: Sparkles,
+      defaultSpan: 6,
+      render: () => <RecentActivity label={label} active={active} />,
+    })
+    return map
+  }, [summaries, label, active, iconOf, setModule, running, tasks])
+
+  const defaultOrder = useMemo(() => buildDefaultOrder(summaries), [summaries])
+
+  // Merge server layout order with any client-known blocks so nothing is accidentally omitted.
+  const effectiveOrder = useMemo(() => {
+    const base = draft ? draft.order : summary?.layout.order || []
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const id of base) {
+      if (blocks.has(id) && !seen.has(id)) {
+        seen.add(id)
+        out.push(id)
+      }
+    }
+    for (const id of defaultOrder) {
+      if (blocks.has(id) && !seen.has(id)) {
+        seen.add(id)
+        out.push(id)
+      }
+    }
+    for (const id of blocks.keys()) {
+      if (!seen.has(id)) {
+        seen.add(id)
+        out.push(id)
+      }
+    }
+    return out
+  }, [draft, summary?.layout.order, defaultOrder, blocks])
+
+  const effectiveHidden = useMemo(() => {
+    const raw = draft ? draft.hidden : summary?.layout.hidden || []
+    return raw.filter((id) => blocks.has(id))
+  }, [draft, summary?.layout.hidden, blocks])
+
+  const effectiveSide = useMemo(() => {
+    const raw = draft ? draft.side : summary?.layout.side || []
+    return raw.filter((id) => blocks.has(id))
+  }, [draft, summary?.layout.side, blocks])
+
+  const sideSet = useMemo(() => new Set(effectiveSide), [effectiveSide])
+  const effectiveSpans = draft ? draft.spans : summary?.layout.spans || {}
+
+  const visibleMainIds = useMemo(
+    () => effectiveOrder.filter((id) => !effectiveHidden.includes(id) && !sideSet.has(id) && blocks.has(id)),
+    [effectiveOrder, effectiveHidden, sideSet, blocks],
+  )
+  const visibleSideIds = useMemo(
+    () => effectiveOrder.filter((id) => !effectiveHidden.includes(id) && sideSet.has(id) && blocks.has(id)),
+    [effectiveOrder, effectiveHidden, sideSet, blocks],
+  )
+  const hiddenIds = useMemo(
+    () => effectiveOrder.filter((id) => effectiveHidden.includes(id) && blocks.has(id)),
+    [effectiveOrder, effectiveHidden, blocks],
+  )
+
+  const flipKey = draft
+    ? `m:${visibleMainIds.join(',')}|s:${visibleSideIds.join(',')}|w:${visibleMainIds.map((id) => effectiveSpans[id] || blocks.get(id)?.defaultSpan || 6).join(',')}`
+    : ''
+  useFlip(layoutRef, flipKey)
+
+  useLayoutEffect(() => {
+    if (draft && focusId) refs.current.get(focusId)?.focus()
+  }, [draft, visibleMainIds, visibleSideIds, focusId])
+
+  if (!active) return null
+
+  const editing = draft !== null
+  const showSide = editing || visibleSideIds.length > 0
+
+  const startEdit = () => {
+    setFocusId(null)
+    setDraftState({
+      order: [...effectiveOrder],
+      hidden: [...effectiveHidden],
+      spans: { ...(summary?.layout.spans || {}) },
+      side: [...effectiveSide],
+    })
+  }
+
+  const resetDefault = () => {
+    setFocusId(null)
+    setDraftState({
+      order: [...defaultOrder],
+      hidden: [],
+      spans: {},
+      side: DEFAULT_SIDE.filter((id) => blocks.has(id)),
+      resetted: true,
+    })
+  }
+
+  const setHidden = (id: string, hide: boolean) => {
+    setDraft((d) => ({
+      ...d,
+      resetted: false,
+      hidden: hide ? Array.from(new Set([...d.hidden, id])) : d.hidden.filter((x) => x !== id),
+    }))
+  }
+
+  const setSpan = (id: string, span: ColumnSpan) => {
+    const def = blocks.get(id)?.defaultSpan
+    setDraft((d) => {
+      const next = { ...d.spans }
+      if (span === def) delete next[id]
+      else next[id] = span
+      return { ...d, resetted: false, spans: next }
+    })
+  }
+
+  const setInSide = (id: string, inSide: boolean) => {
+    setFocusId(id)
+    setDraft((d) => {
+      const has = d.side.includes(id)
+      if (has === inSide) return d
+      const nextSide = inSide ? [...d.side, id] : d.side.filter((x) => x !== id)
+      return { ...d, resetted: false, side: nextSide }
+    })
+  }
+
+  const stepBlock = (id: string, zone: 'main' | 'side', dir: -1 | 1) => {
+    const list = zone === 'side' ? visibleSideIds : visibleMainIds
+    setFocusId(id)
+    setDraft((d) => {
+      const nextOrder = moveStep(d.order, list, id, dir)
+      return nextOrder === d.order ? d : { ...d, resetted: false, order: nextOrder }
+    })
+  }
+
+  const dropIntoZone = (zone: 'main' | 'side', targetId?: string, after?: boolean) => {
+    if (!dragId) return
+    setDraft((d) => {
+      const inSide = d.side.includes(dragId)
+      const wantSide = zone === 'side'
+      let nextSide = d.side
+      if (inSide !== wantSide) {
+        nextSide = wantSide ? [...d.side, dragId] : d.side.filter((x) => x !== dragId)
+      }
+      let nextOrder = d.order
+      if (targetId && targetId !== dragId) {
+        nextOrder = placeRelative(d.order, dragId, targetId, !!after)
+      } else if (inSide !== wantSide) {
+        // Cross-zone drop onto container empty space: place at end of order so it lands at bottom of target zone.
+        nextOrder = [...d.order.filter((x) => x !== dragId), dragId]
+      }
+      if (nextSide === d.side && nextOrder === d.order) return d
+      return { ...d, resetted: false, side: nextSide, order: nextOrder }
+    })
+  }
+
   const save = async () => {
     if (!draft) return
     setSaving(true)
     try {
-      await api('/api/workspace/layout', { method: 'PUT', body: JSON.stringify(draft) })
+      const payload = draft.resetted
+        ? { order: [] }
+        : { order: draft.order, hidden: draft.hidden, spans: draft.spans, side: draft.side }
+      await api('/api/workspace/layout', { method: 'PUT', body: JSON.stringify(payload) })
       await reloadSummary()
       setDraftState(null)
     } catch (e: any) {
@@ -482,6 +708,163 @@ export function HomeModule({ active }: { active: boolean }) {
     } finally {
       setSaving(false)
     }
+  }
+
+  const renderEditableBlock = (id: string, i: number, zone: 'main' | 'side') => {
+    const def = blocks.get(id)!
+    const list = zone === 'side' ? visibleSideIds : visibleMainIds
+    const span = normalizeSpan(effectiveSpans[id], def.defaultSpan)
+    const outerCls = zone === 'main' ? SPAN_CLASS[span] : ''
+
+    return (
+      <div
+        key={id}
+        data-flip-id={id}
+        ref={(el) => {
+          if (el) refs.current.set(id, el)
+          else refs.current.delete(id)
+        }}
+        tabIndex={0}
+        draggable
+        aria-label={`${def.title}，位于${zone === 'side' ? '右侧栏' : '主区域'}第 ${i + 1} 个，共 ${list.length} 个。方向键移动位置`}
+        onDragStart={(e) => {
+          setDragId(id)
+          e.dataTransfer.effectAllowed = 'move'
+          e.dataTransfer.setData('text/plain', id)
+        }}
+        onDragOver={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          setDragZone(zone)
+          if (!dragId || dragId === id) return
+          const r = e.currentTarget.getBoundingClientRect()
+          if (zone === 'side') {
+            const after = e.clientY > r.top + r.height / 2
+            dropIntoZone('side', id, after)
+          } else {
+            const dragEl = refs.current.get(dragId)
+            const dr = dragEl?.getBoundingClientRect()
+            const sameRow = dr ? Math.abs(dr.top - r.top) < Math.min(dr.height, r.height) * 0.5 : true
+            const after = sameRow ? e.clientX > r.left + r.width / 2 : e.clientY > r.top + r.height / 2
+            dropIntoZone('main', id, after)
+          }
+        }}
+        onDragEnd={() => {
+          setDragId(null)
+          setDragZone(null)
+        }}
+        onDrop={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          setDragId(null)
+          setDragZone(null)
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+            e.preventDefault()
+            stepBlock(id, zone, -1)
+          } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+            e.preventDefault()
+            stepBlock(id, zone, 1)
+          }
+        }}
+        className={`${outerCls} flex min-w-0 cursor-grab flex-col overflow-hidden rounded-[var(--radius-xl)] bg-canvas select-none ring-1 transition-[box-shadow,opacity] duration-[var(--duration-fast)] active:cursor-grabbing focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+          dragId === id ? 'opacity-45 ring-2 ring-dashed ring-primary' : 'ring-primary/30 shadow-xs hover:ring-primary/65'
+        }`}
+      >
+        {/* Dedicated top edit strip so narrow 1/4 or right-sidebar cards never overlap their title */}
+        <div
+          draggable={false}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="flex flex-wrap items-center justify-between gap-1.5 border-b border-primary/15 bg-primary-soft/55 px-2.5 py-1.5"
+        >
+          <span className="flex min-w-0 items-center gap-1 text-[11px] font-semibold text-primary-ink">
+            <GripVertical className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden />
+            <span className="truncate">{def.title}</span>
+          </span>
+
+          <div className="flex flex-wrap items-center gap-1">
+            {zone === 'main' && (
+              <div className="flex items-center rounded-md bg-canvas/85 p-0.5 ring-1 ring-hairline/70" role="group" aria-label={`${def.title} 宽度`}>
+                {SPAN_OPTIONS.map((opt) => {
+                  const activeSpan = span === opt.value
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setSpan(id, opt.value)}
+                      title={`占主区宽度：${opt.label}`}
+                      className={`rounded px-1.5 py-0.5 font-mono text-[11px] transition-colors duration-[var(--duration-fast)] active:scale-[0.96] ${
+                        activeSpan ? 'bg-primary font-semibold text-on-primary shadow-2xs' : 'text-muted hover:text-ink'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setInSide(id, zone === 'main')}
+              title={zone === 'main' ? '移至最右侧 1/4 竖向侧边栏' : '移回左侧主内容区'}
+              aria-label={zone === 'main' ? `将 ${def.title} 移至右侧栏` : `将 ${def.title} 移回主区`}
+              className="inline-flex h-6 items-center gap-1 rounded-md border border-hairline bg-canvas px-1.5 text-[11px] font-medium text-body hover:border-primary/40 hover:text-primary active:scale-[0.96]"
+            >
+              {zone === 'main' ? (
+                <>
+                  <PanelRight className="h-3 w-3" />
+                  <span className="hidden sm:inline">右侧</span>
+                </>
+              ) : (
+                <>
+                  <PanelLeft className="h-3 w-3" />
+                  <span>主区</span>
+                </>
+              )}
+            </button>
+
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                disabled={i === 0}
+                onClick={() => stepBlock(id, zone, -1)}
+                title={zone === 'side' ? '上移' : '向前移动'}
+                aria-label={`${zone === 'side' ? '上移' : '向前移动'} ${def.title}`}
+                className="ui-icon-btn h-6 w-6 bg-canvas/80 disabled:opacity-30"
+              >
+                {zone === 'side' ? <ArrowUp className="h-3.5 w-3.5" /> : <ArrowLeft className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                type="button"
+                disabled={i === list.length - 1}
+                onClick={() => stepBlock(id, zone, 1)}
+                title={zone === 'side' ? '下移' : '向后移动'}
+                aria-label={`${zone === 'side' ? '下移' : '向后移动'} ${def.title}`}
+                className="ui-icon-btn h-6 w-6 bg-canvas/80 disabled:opacity-30"
+              >
+                {zone === 'side' ? <ArrowDown className="h-3.5 w-3.5" /> : <ArrowRight className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setHidden(id, true)}
+                title={`隐藏 ${def.title}`}
+                aria-label={`隐藏 ${def.title}`}
+                className="ui-icon-btn h-6 w-6 bg-canvas/80 text-muted hover:text-tone-error"
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="pointer-events-none flex-1 opacity-95 [&>*]:rounded-none [&>*]:border-0 [&>*]:shadow-none">
+          {def.render(true, i)}
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -510,8 +893,11 @@ export function HomeModule({ active }: { active: boolean }) {
           </p>
         </div>
         {summary &&
-          (draft ? (
-            <div className="ui-enter flex items-center gap-2">
+          (editing ? (
+            <div className="ui-enter flex flex-wrap items-center gap-2">
+              <button type="button" onClick={resetDefault} className="ui-btn ui-btn-ghost text-muted hover:text-ink">
+                <RotateCcw className="h-3.5 w-3.5" /> 恢复默认
+              </button>
               <button type="button" onClick={() => setDraftState(null)} className="ui-btn">
                 取消
               </button>
@@ -528,7 +914,7 @@ export function HomeModule({ active }: { active: boolean }) {
       </div>
 
       {!summary ? (
-        <div className="grid gap-3 md:grid-cols-2" aria-busy="true">
+        <div className="grid gap-4 md:grid-cols-2" aria-busy="true">
           {Array.from({ length: 4 }, (_, i) => (
             <div key={i} className={`${CARD} border-hairline p-4`}>
               <div className="flex items-center gap-3">
@@ -546,46 +932,177 @@ export function HomeModule({ active }: { active: boolean }) {
             </div>
           ))}
         </div>
-      ) : draft ? (
-        <EditableGrid draft={draft} setDraft={setDraft} byId={byId} iconOf={iconOf} />
       ) : (
-        <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
-          <div className="min-w-0 space-y-4">
-            <AlertsBar summaries={summaries} label={label} />
-            <div className="grid items-start gap-4 lg:grid-cols-2">
-              <AgendaWidget active={active} />
-              <NotesWidget active={active} />
-              <div className="lg:col-span-2">
-                <RSSWidget active={active} />
-              </div>
+        <div className="@container/home space-y-4">
+          {editing && (
+            <div className="ui-enter flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-primary/40 bg-primary-soft px-3.5 py-2.5 text-[12px] text-primary-ink">
+              <span className="flex items-center gap-2">
+                <GripVertical className="h-3.5 w-3.5 shrink-0" />
+                拖动组件自由调整位置，主区支持 1/4 · 1/3 · 1/2 · 2/3 · 整行；可将任意组件拖入或一键移至最右侧 1/4 竖向侧边栏。
+              </span>
+              <span className="font-mono text-[11px] opacity-80">
+                主区 {visibleMainIds.length} · 右侧栏 {visibleSideIds.length}
+              </span>
             </div>
-            <div className="ui-stagger grid gap-3 md:grid-cols-2">
-              {visible.map((s, i) => (
-                <ModuleCard
-                  key={s.module_id}
-                  s={s}
-                  icon={iconOf(s.module_id)}
-                  onOpen={() => (MERGED_META[s.module_id] ? openLink({ module: s.module_id }) : setModule(s.module_id))}
-                  style={{ ['--i' as any]: Math.min(i, 8) }}
-                />
-              ))}
+          )}
+
+          <div
+            ref={layoutRef}
+            className={showSide ? 'grid items-start gap-5 @[960px]/home:grid-cols-[minmax(0,3fr)_minmax(272px,1fr)]' : ''}
+          >
+            {/* Main area (3/4 width when right rail has items, full width when right rail is empty) */}
+            <div
+              onDragOver={
+                editing
+                  ? (e) => {
+                      e.preventDefault()
+                      setDragZone('main')
+                      if (dragId && draft?.side.includes(dragId) && visibleMainIds.length === 0) {
+                        dropIntoZone('main')
+                      }
+                    }
+                  : undefined
+              }
+              onDrop={
+                editing
+                  ? (e) => {
+                      e.preventDefault()
+                      if (dragId && draft?.side.includes(dragId)) dropIntoZone('main')
+                      setDragId(null)
+                      setDragZone(null)
+                    }
+                  : undefined
+              }
+              className={`@container/main min-w-0 ${
+                editing
+                  ? `rounded-xl border border-dashed p-3 transition-colors duration-[var(--duration-fast)] ${
+                      dragZone === 'main' ? 'border-primary bg-primary-soft/20' : 'border-hairline-strong/80 bg-surface/35'
+                    }`
+                  : ''
+              }`}
+            >
+              {editing && (
+                <div className="mb-3 flex items-center justify-between px-0.5">
+                  <span className="ui-eyebrow flex items-center gap-1.5">
+                    <PanelLeft className="h-3.5 w-3.5 text-muted" />
+                    主内容区（12 列网格）
+                  </span>
+                  <span className="font-mono text-[11px] text-muted-soft">{visibleMainIds.length} 项</span>
+                </div>
+              )}
+
+              {visibleMainIds.length === 0 && editing ? (
+                <div className="flex min-h-[160px] items-center justify-center rounded-lg border border-dashed border-hairline-strong px-4 text-center text-[12px] text-muted">
+                  将任意组件拖入此处，或点击右侧栏组件上的「主区」移回
+                </div>
+              ) : (
+                <div
+                  className={`${editing ? '' : 'ui-stagger '}grid grid-cols-1 gap-4 @[520px]/main:grid-cols-6 @[740px]/main:grid-cols-12`}
+                >
+                  {visibleMainIds.map((id, i) => {
+                    if (editing) return renderEditableBlock(id, i, 'main')
+                    const def = blocks.get(id)!
+                    const span = normalizeSpan(effectiveSpans[id], def.defaultSpan)
+                    return (
+                      <div key={id} className={`${SPAN_CLASS[span]} min-w-0`} style={{ ['--i' as any]: Math.min(i, 8) }}>
+                        {def.render(false, i)}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
             </div>
-            {hiddenNow.length > 0 && (
-              <button type="button" onClick={startEdit} className="text-[12px] text-muted hover:text-ink">
-                {hiddenNow.length} 张卡片已隐藏，点击管理
-              </button>
+
+            {/* Right 1/4 vertical rail (hidden automatically in view mode when empty) */}
+            {showSide && (
+              <aside
+                aria-label="右侧边栏"
+                onDragOver={
+                  editing
+                    ? (e) => {
+                        e.preventDefault()
+                        setDragZone('side')
+                        if (dragId && !draft?.side.includes(dragId) && visibleSideIds.length === 0) {
+                          dropIntoZone('side')
+                        }
+                      }
+                    : undefined
+                }
+                onDrop={
+                  editing
+                    ? (e) => {
+                        e.preventDefault()
+                        if (dragId && !draft?.side.includes(dragId)) dropIntoZone('side')
+                        setDragId(null)
+                        setDragZone(null)
+                      }
+                    : undefined
+                }
+                className={`min-w-0 ${
+                  editing
+                    ? `rounded-xl border border-dashed p-3 transition-colors duration-[var(--duration-fast)] ${
+                        dragZone === 'side' ? 'border-primary bg-primary-soft/25' : 'border-hairline-strong/80 bg-surface/35'
+                      }`
+                    : ''
+                }`}
+              >
+                {editing && (
+                  <div className="mb-3 flex items-center justify-between px-0.5">
+                    <span className="ui-eyebrow flex items-center gap-1.5">
+                      <PanelRight className="h-3.5 w-3.5 text-primary" />
+                      右侧边栏（1/4 竖向）
+                    </span>
+                    <span className="font-mono text-[11px] text-muted-soft">{visibleSideIds.length} 项</span>
+                  </div>
+                )}
+
+                {visibleSideIds.length === 0 && editing ? (
+                  <div className="flex min-h-[200px] flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-hairline-strong px-4 py-6 text-center text-[12px] text-muted">
+                    <PanelRight className="h-5 w-5 text-muted-soft" />
+                    <span>拖入任意组件在此竖向展示</span>
+                    <span className="text-[11px] text-muted-soft">留空时左侧主区自动占满整屏</span>
+                  </div>
+                ) : (
+                  <div className={`${editing ? '' : 'ui-stagger '}flex flex-col gap-4`}>
+                    {visibleSideIds.map((id, i) => {
+                      if (editing) return renderEditableBlock(id, i, 'side')
+                      const def = blocks.get(id)!
+                      return (
+                        <div key={id} className="min-w-0" style={{ ['--i' as any]: Math.min(visibleMainIds.length + i, 8) }}>
+                          {def.render(false, visibleMainIds.length + i)}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </aside>
             )}
           </div>
-          <div className="space-y-4">
-            <Panel title="后台任务" count={running}>
-              {tasks.length === 0 ? (
-                <div className="px-3 py-7 text-center text-[12px] text-muted">没有运行中或刚结束的任务</div>
-              ) : (
-                tasks.slice(0, 6).map((t) => <TaskRow key={t.id} t={t} label={label} onOpen={() => openTask(t)} />)
-              )}
-            </Panel>
-            <RecentActivity label={label} active={active} />
-          </div>
+
+          {editing && hiddenIds.length > 0 && (
+            <div className="ui-enter rounded-xl border border-hairline bg-surface p-4">
+              <div className="ui-eyebrow mb-2.5">已隐藏组件（点击恢复显示）</div>
+              <div className="flex flex-wrap gap-2">
+                {hiddenIds.map((id) => {
+                  const def = blocks.get(id)!
+                  const Icon = def.icon
+                  return (
+                    <button key={id} type="button" onClick={() => setHidden(id, false)} className="ui-btn h-7 text-[12px]">
+                      <Eye className="h-3.5 w-3.5 text-primary" />
+                      {Icon && <Icon className="h-3.5 w-3.5 text-muted" />}
+                      {def.title}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {!editing && hiddenIds.length > 0 && (
+            <button type="button" onClick={startEdit} className="text-[12px] text-muted hover:text-ink">
+              {hiddenIds.length} 个组件已隐藏，点击管理布局
+            </button>
+          )}
         </div>
       )}
     </ShellLayout>

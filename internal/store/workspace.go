@@ -8,12 +8,14 @@ import (
 	"time"
 )
 
-// WorkbenchLayout is the order and visibility of the workbench home cards (module IDs).
-// Order may contain modules that are currently not shown (e.g. disabled connectors) so they
-// return to their previous position when enabled again.
+// WorkbenchLayout is the order, visibility, column spans and right-sidebar placement of the
+// workbench home blocks (widgets and module cards). Order may contain modules that are currently
+// not shown (e.g. disabled connectors) so they return to their previous position when enabled again.
 type WorkbenchLayout struct {
-	Order  []string `json:"order"`
-	Hidden []string `json:"hidden"`
+	Order  []string       `json:"order"`
+	Hidden []string       `json:"hidden"`
+	Spans  map[string]int `json:"spans,omitempty"`
+	Side   []string       `json:"side,omitempty"`
 }
 
 const workbenchLayoutKey = "workbench_layout"

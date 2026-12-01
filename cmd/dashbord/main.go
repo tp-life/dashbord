@@ -124,6 +124,21 @@ func main() {
 	scheduleMod.Start()
 
 	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod)
+	work.ProxyResolver = integSet.ProxyResolver
+	work.SetHomeOrder(
+		"alerts",
+		"schedule",
+		"notes",
+		"github-trending",
+		"rss",
+		"projects",
+		"deploy",
+		"local",
+		workspace.ConnectorsSlot,
+		"tasks",
+		"activity",
+	)
+	work.SetDefaultSide("tasks", "activity")
 	hub := activity.New(st, bus)
 	hub.OnChange = work.Invalidate
 	hub.Start()

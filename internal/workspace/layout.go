@@ -2,11 +2,20 @@ package workspace
 
 import "dashbord/internal/store"
 
-// Layout is the arrangement of the cards currently shown: Order lists every visible module in
-// display order, Hidden is the subset the user collapsed.
+// Layout is the arrangement of the blocks currently shown on the workbench home page: Order lists
+// every visible block in display order, Hidden is the subset the user collapsed, Spans holds
+// per-block column widths (3, 4, 6, 8 or 12 in the 12-column grid) when customised, and Side is
+// the subset of blocks stacked vertically in the right 1/4 sidebar rail.
 type Layout struct {
-	Order  []string `json:"order"`
-	Hidden []string `json:"hidden"`
+	Order  []string       `json:"order"`
+	Hidden []string       `json:"hidden"`
+	Spans  map[string]int `json:"spans,omitempty"`
+	Side   []string       `json:"side,omitempty"`
+}
+
+// ValidSpan reports whether n is an allowed column span in the 12-column home grid.
+func ValidSpan(n int) bool {
+	return n == 3 || n == 4 || n == 6 || n == 8 || n == 12
 }
 
 func set(ids []string) map[string]bool {
@@ -17,8 +26,8 @@ func set(ids []string) map[string]bool {
 	return m
 }
 
-// Arrange applies the saved layout to the visible modules (given in default order): saved
-// positions first, then modules the layout does not mention yet (e.g. newly enabled tools).
+// Arrange applies the saved layout to the visible blocks (given in default order): saved
+// positions first, then blocks the layout does not mention yet (e.g. newly enabled tools).
 // Saved IDs that are not visible are skipped.
 func Arrange(saved store.WorkbenchLayout, visible []string) Layout {
 	vis := set(visible)
@@ -42,13 +51,36 @@ func Arrange(saved store.WorkbenchLayout, visible []string) Layout {
 			out.Hidden = append(out.Hidden, id)
 		}
 	}
+	if len(saved.Spans) > 0 {
+		spans := map[string]int{}
+		for _, id := range out.Order {
+			if n := saved.Spans[id]; ValidSpan(n) {
+				spans[id] = n
+			}
+		}
+		if len(spans) > 0 {
+			out.Spans = spans
+		}
+	}
+	if len(saved.Side) > 0 {
+		sideSet := set(saved.Side)
+		var side []string
+		for _, id := range out.Order {
+			if sideSet[id] {
+				side = append(side, id)
+			}
+		}
+		if len(side) > 0 {
+			out.Side = side
+		}
+	}
 	return out
 }
 
-// Merge folds a layout edited in the UI (which only knows the visible modules) into the saved
-// one. Known-but-invisible modules (disabled tools) keep their place: each is re-inserted right
-// after the module that preceded it in the saved order, so it returns there when re-enabled.
-// IDs that are not known at all (removed modules) are dropped.
+// Merge folds a layout edited in the UI (which only knows the visible blocks) into the saved
+// one. Known-but-invisible blocks (disabled tools) keep their place, span and sidebar placement:
+// each is re-inserted right after the block that preceded it in the saved order, so it returns
+// there when re-enabled. IDs that are not known at all (removed modules) are dropped.
 func Merge(saved store.WorkbenchLayout, edit Layout, visible, known []string) store.WorkbenchLayout {
 	vis, kn := set(visible), set(known)
 
@@ -103,7 +135,37 @@ func Merge(saved store.WorkbenchLayout, edit Layout, visible, known []string) st
 			hidden = append(hidden, id)
 		}
 	}
-	return store.WorkbenchLayout{Order: order, Hidden: hidden}
+
+	var spans map[string]int
+	putSpan := func(id string, n int) {
+		if !ValidSpan(n) {
+			return
+		}
+		if spans == nil {
+			spans = map[string]int{}
+		}
+		spans[id] = n
+	}
+	for _, id := range order {
+		switch {
+		case vis[id]:
+			putSpan(id, edit.Spans[id])
+		case !vis[id]:
+			putSpan(id, saved.Spans[id])
+		}
+	}
+
+	var side []string
+	editSide := set(edit.Side)
+	for _, id := range order {
+		switch {
+		case vis[id] && editSide[id]:
+			side = append(side, id)
+		case !vis[id] && contains(saved.Side, id):
+			side = append(side, id)
+		}
+	}
+	return store.WorkbenchLayout{Order: order, Hidden: hidden, Spans: spans, Side: side}
 }
 
 func contains(list []string, id string) bool {

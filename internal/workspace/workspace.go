@@ -1,10 +1,11 @@
 // Package workspace serves the workbench home page: an aggregated summary of every module
-// (builtin modules and enabled external tools) and the user's card layout.
+// (builtin modules and enabled external tools), GitHub Trending feeds, and the user's home layout.
 package workspace
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -20,6 +21,9 @@ import (
 const (
 	summaryTimeout = 3 * time.Second
 	cacheTTL       = 5 * time.Second
+
+	// ConnectorsSlot marks where enabled external-tool cards sit in SetHomeOrder by default.
+	ConnectorsSlot = "@connectors"
 )
 
 // Response is GET /api/workspace/summary.
@@ -34,9 +38,17 @@ type Response struct {
 
 // Module is the workspace module (kind "system").
 type Module struct {
-	st       *store.Store
-	builtins []module.Module
-	conns    *connector.Manager
+	st          *store.Store
+	builtins    []module.Module
+	conns       *connector.Manager
+	homeOrder   []string
+	defaultSide []string
+
+	// Optional overrides for GitHub Trending fetching (proxy fallback and test injection).
+	TrendingURL    string
+	TrendingClient *http.Client
+	ProxyResolver  func(ctx context.Context) (string, error)
+	trending       trendingFetcher
 
 	mu       sync.Mutex // serialises computation so concurrent requests share one result
 	cache    *Response
@@ -47,6 +59,19 @@ type Module struct {
 // order; conns may be nil.
 func New(st *store.Store, conns *connector.Manager, builtins ...module.Module) *Module {
 	return &Module{st: st, conns: conns, builtins: builtins}
+}
+
+// SetHomeOrder defines the default order of blocks on the workbench home page, including
+// home-only widgets (such as "alerts", "github-trending", "tasks", "activity") alongside module IDs
+// and ConnectorsSlot.
+func (w *Module) SetHomeOrder(ids ...string) {
+	w.homeOrder = append([]string(nil), ids...)
+}
+
+// SetDefaultSide defines which blocks sit in the right 1/4 vertical rail by default when the user
+// has not saved a custom layout yet (or after resetting to default).
+func (w *Module) SetDefaultSide(ids ...string) {
+	w.defaultSide = append([]string(nil), ids...)
 }
 
 func (w *Module) ID() string   { return "workspace" }
@@ -62,6 +87,7 @@ func (w *Module) Mount(r chi.Router) {
 	r.Put("/workspace/layout", w.handleSaveLayout)
 	r.Get("/workspace/sidebar", w.handleGetSidebar)
 	r.Put("/workspace/sidebar", w.handleSaveSidebar)
+	r.Get("/workspace/github-trending", w.handleGitHubTrending)
 }
 
 // Invalidate drops the cached summary (after layout changes and on activity events).
@@ -118,17 +144,36 @@ func (w *Module) compute(ctx context.Context) (*Response, error) {
 
 	all := append(builtin, connSums...)
 	byID := make(map[string]module.Summary, len(all))
-	visible := make([]string, 0, len(all))
+	visMods := make([]string, 0, len(all))
 	for _, s := range all {
 		byID[s.ModuleID] = s
-		visible = append(visible, s.ModuleID)
+		visMods = append(visMods, s.ModuleID)
 	}
-	layout := Arrange(saved, visible)
-	ordered := make([]module.Summary, 0, len(layout.Order))
+	visHome := w.expandHome(visMods, extractConnectorIDs(connSums))
+	layout := Arrange(w.upgradeLegacySaved(saved, visHome), visHome)
+	ordered := make([]module.Summary, 0, len(all))
+	seenMod := make(map[string]bool, len(all))
 	for _, id := range layout.Order {
-		ordered = append(ordered, normalize(byID[id]))
+		if s, ok := byID[id]; ok && !seenMod[id] {
+			seenMod[id] = true
+			ordered = append(ordered, normalize(s))
+		}
+	}
+	for _, id := range visMods {
+		if !seenMod[id] {
+			seenMod[id] = true
+			ordered = append(ordered, normalize(byID[id]))
+		}
 	}
 	return &Response{Summaries: ordered, Layout: layout, Connectors: conns, GeneratedAt: time.Now()}, nil
+}
+
+func extractConnectorIDs(sums []module.Summary) []string {
+	out := make([]string, 0, len(sums))
+	for _, s := range sums {
+		out = append(out, s.ModuleID)
+	}
+	return out
 }
 
 func builtinSummary(ctx context.Context, m module.Module) module.Summary {
@@ -167,8 +212,8 @@ func normalize(s module.Summary) module.Summary {
 	return s
 }
 
-// known returns every module ID that can ever appear on the workbench.
-func (w *Module) known() []string {
+// knownModules returns every module ID that can ever appear in the module rail or summaries.
+func (w *Module) knownModules() []string {
 	ids := make([]string, 0, len(w.builtins)+4)
 	for _, m := range w.builtins {
 		ids = append(ids, m.ID())
@@ -181,8 +226,8 @@ func (w *Module) known() []string {
 	return ids
 }
 
-// visible returns the IDs currently shown: builtin modules then enabled integrations.
-func (w *Module) visible() []string {
+// visibleModules returns the module IDs currently shown: builtin modules then enabled integrations.
+func (w *Module) visibleModules() []string {
 	ids := make([]string, 0, len(w.builtins)+4)
 	for _, m := range w.builtins {
 		ids = append(ids, m.ID())
@@ -195,6 +240,134 @@ func (w *Module) visible() []string {
 		}
 	}
 	return ids
+}
+
+func (w *Module) connectorIDs(enabledOnly bool) []string {
+	if w.conns == nil {
+		return nil
+	}
+	var ids []string
+	for _, st := range w.conns.Manifests() {
+		if !enabledOnly || st.Enabled {
+			ids = append(ids, st.ID)
+		}
+	}
+	return ids
+}
+
+// expandHome produces the default home block list from homeOrder (or falls back to modIDs when
+// SetHomeOrder was not called).
+func (w *Module) expandHome(modIDs, connIDs []string) []string {
+	if len(w.homeOrder) == 0 {
+		return modIDs
+	}
+	modSet := set(modIDs)
+	allKnownMods := set(w.knownModules())
+	out := make([]string, 0, len(w.homeOrder)+len(connIDs))
+	seen := map[string]bool{}
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, id := range w.homeOrder {
+		if id == ConnectorsSlot {
+			for _, cid := range connIDs {
+				if modSet[cid] {
+					add(cid)
+				}
+			}
+			continue
+		}
+		if allKnownMods[id] {
+			if modSet[id] {
+				add(id)
+			}
+			continue
+		}
+		// Non-module home widget (e.g. alerts, github-trending, tasks, activity).
+		add(id)
+	}
+	for _, id := range modIDs {
+		add(id)
+	}
+	return out
+}
+
+func (w *Module) visibleHome() []string {
+	return w.expandHome(w.visibleModules(), w.connectorIDs(true))
+}
+
+func (w *Module) knownHome() []string {
+	return w.expandHome(w.knownModules(), w.connectorIDs(false))
+}
+
+// upgradeLegacySaved adapts an unsaved or pre-widget saved layout so default right-sidebar blocks
+// and newly introduced home blocks land in their natural slots rather than all being appended at
+// the bottom. Once saved by the unified layout editor, at least one home-only block is present in
+// saved.Order and saved is returned untouched (preserving even an intentionally empty right rail).
+func (w *Module) upgradeLegacySaved(saved store.WorkbenchLayout, defaultHome []string) store.WorkbenchLayout {
+	if len(saved.Order) == 0 {
+		if len(w.defaultSide) == 0 || len(saved.Side) > 0 {
+			return saved
+		}
+		out := saved
+		out.Side = append([]string(nil), w.defaultSide...)
+		return out
+	}
+	if len(w.homeOrder) == 0 {
+		return saved
+	}
+	knownMods := set(w.knownModules())
+	var homeOnly []string
+	for _, id := range w.homeOrder {
+		if id != ConnectorsSlot && !knownMods[id] {
+			homeOnly = append(homeOnly, id)
+		}
+	}
+	if len(homeOnly) == 0 {
+		return saved
+	}
+	for _, id := range saved.Order {
+		if contains(homeOnly, id) {
+			return saved
+		}
+	}
+	// Legacy layout: preserve the user's relative order of non-fixed module cards while keeping
+	// home widgets in their default positions.
+	fixedWidgets := map[string]bool{"schedule": true, "notes": true, "rss": true}
+	for _, id := range homeOnly {
+		fixedWidgets[id] = true
+	}
+	var userCards []string
+	for _, id := range saved.Order {
+		if !fixedWidgets[id] {
+			userCards = append(userCards, id)
+		}
+	}
+	cardIdx := 0
+	upgraded := make([]string, 0, len(defaultHome))
+	for _, id := range defaultHome {
+		if fixedWidgets[id] {
+			upgraded = append(upgraded, id)
+		} else if cardIdx < len(userCards) {
+			upgraded = append(upgraded, userCards[cardIdx])
+			cardIdx++
+		} else {
+			upgraded = append(upgraded, id)
+		}
+	}
+	for ; cardIdx < len(userCards); cardIdx++ {
+		if !contains(upgraded, userCards[cardIdx]) {
+			upgraded = append(upgraded, userCards[cardIdx])
+		}
+	}
+	side := saved.Side
+	if len(side) == 0 && len(w.defaultSide) > 0 {
+		side = append([]string(nil), w.defaultSide...)
+	}
+	return store.WorkbenchLayout{Order: upgraded, Hidden: saved.Hidden, Spans: saved.Spans, Side: side}
 }
 
 // ---------- HTTP ----------
@@ -214,9 +387,11 @@ func (w *Module) handleGetLayout(rw http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(rw, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	httpx.WriteJSON(rw, http.StatusOK, Arrange(saved, w.visible()))
+	vis := w.visibleHome()
+	httpx.WriteJSON(rw, http.StatusOK, Arrange(w.upgradeLegacySaved(saved, vis), vis))
 }
 
+// handleSaveLayout persists a new home layout; an empty order with no hidden/spans restores default.
 func (w *Module) handleSaveLayout(rw http.ResponseWriter, r *http.Request) {
 	var edit Layout
 	if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 64<<10)).Decode(&edit); err != nil {
@@ -228,14 +403,17 @@ func (w *Module) handleSaveLayout(rw http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(rw, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	visible := w.visible()
-	merged := Merge(saved, edit, visible, w.known())
+	visible := w.visibleHome()
+	merged := store.WorkbenchLayout{Order: []string{}, Hidden: []string{}}
+	if len(edit.Order) > 0 || len(edit.Hidden) > 0 || len(edit.Spans) > 0 || len(edit.Side) > 0 {
+		merged = Merge(w.upgradeLegacySaved(saved, visible), edit, visible, w.knownHome())
+	}
 	if err := w.st.SaveWorkbenchLayout(merged); err != nil {
 		httpx.WriteJSON(rw, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	w.Invalidate()
-	httpx.WriteJSON(rw, http.StatusOK, Arrange(merged, visible))
+	httpx.WriteJSON(rw, http.StatusOK, Arrange(w.upgradeLegacySaved(merged, visible), visible))
 }
 
 // sidebarOrder is the module rail order (home excluded) of the modules currently shown.
@@ -249,7 +427,7 @@ func (w *Module) handleGetSidebar(rw http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(rw, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	httpx.WriteJSON(rw, http.StatusOK, sidebarOrder{Order: Arrange(saved, w.visible()).Order})
+	httpx.WriteJSON(rw, http.StatusOK, sidebarOrder{Order: Arrange(saved, w.visibleModules()).Order})
 }
 
 // handleSaveSidebar stores a new rail order; an empty order restores the default.
@@ -264,14 +442,29 @@ func (w *Module) handleSaveSidebar(rw http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(rw, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	visible := w.visible()
+	visible := w.visibleModules()
 	merged := store.WorkbenchLayout{Order: []string{}, Hidden: []string{}}
 	if len(edit.Order) > 0 {
-		merged = Merge(saved, Layout{Order: edit.Order}, visible, w.known())
+		merged = Merge(saved, Layout{Order: edit.Order}, visible, w.knownModules())
 	}
 	if err := w.st.SaveSidebarOrder(merged); err != nil {
 		httpx.WriteJSON(rw, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	httpx.WriteJSON(rw, http.StatusOK, sidebarOrder{Order: Arrange(merged, visible).Order})
+}
+
+func (w *Module) handleGitHubTrending(rw http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	resp, err := w.Trending(r.Context(), q.Get("since"), q.Get("language"), q.Get("fresh") == "1")
+	if err != nil {
+		var bad errInvalidTrendingQuery
+		if errors.As(err, &bad) {
+			httpx.WriteJSON(rw, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		httpx.WriteJSON(rw, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	httpx.WriteJSON(rw, http.StatusOK, resp)
 }

@@ -79,3 +79,43 @@ func TestMergeEditOmitsVisibleModule(t *testing.T) {
 		t.Fatalf("got %v, want %v", got.Order, want)
 	}
 }
+
+func TestSpansArrangeAndMerge(t *testing.T) {
+	known := []string{"alerts", "github-trending", "projects", "proxyd"}
+	visible := []string{"alerts", "github-trending", "projects"}
+	saved := store.WorkbenchLayout{
+		Order: []string{"alerts", "github-trending", "projects", "proxyd"},
+		Spans: map[string]int{"alerts": 12, "proxyd": 8, "bogus": 6},
+	}
+
+	// Arrange exposes only visible spans.
+	arr := Arrange(saved, visible)
+	if !reflect.DeepEqual(arr.Spans, map[string]int{"alerts": 12}) {
+		t.Fatalf("arrange spans = %+v", arr.Spans)
+	}
+
+	// Merge updates visible spans, ignores invalid widths, and preserves disabled proxyd's span.
+	merged := Merge(saved, Layout{
+		Order: []string{"github-trending", "alerts", "projects"},
+		Spans: map[string]int{"github-trending": 12, "alerts": 3, "projects": 5},
+		Side:  []string{"github-trending"},
+	}, visible, known)
+	wantSpans := map[string]int{"github-trending": 12, "alerts": 3, "proxyd": 8}
+	if !reflect.DeepEqual(merged.Spans, wantSpans) {
+		t.Fatalf("merged spans = %+v, want %+v", merged.Spans, wantSpans)
+	}
+	if !reflect.DeepEqual(merged.Side, []string{"github-trending"}) {
+		t.Fatalf("merged side = %+v", merged.Side)
+	}
+
+	// Disabled tool placed in Side keeps its Side placement across edits while disabled.
+	// proxyd preceded by projects in savedSide -> order becomes [projects, proxyd, alerts].
+	savedSide := store.WorkbenchLayout{
+		Order: []string{"alerts", "projects", "proxyd"},
+		Side:  []string{"proxyd"},
+	}
+	mergedSide := Merge(savedSide, Layout{Order: []string{"projects", "alerts"}, Side: []string{"alerts"}}, []string{"alerts", "projects"}, known)
+	if !reflect.DeepEqual(mergedSide.Side, []string{"proxyd", "alerts"}) {
+		t.Fatalf("preserved disabled side = %+v", mergedSide.Side)
+	}
+}

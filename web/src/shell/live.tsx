@@ -64,9 +64,16 @@ export interface ConnectorState {
   runtime: { state: RuntimeState; services: ServiceRuntime[] }
 }
 
+export interface WorkspaceLayout {
+  order: string[]
+  hidden: string[]
+  spans?: Record<string, number>
+  side?: string[]
+}
+
 export interface WorkspaceSummary {
   summaries: ModuleSummary[]
-  layout: { order: string[]; hidden: string[] }
+  layout: WorkspaceLayout
   connectors: ConnectorState[]
   generated_at: string
 }
