@@ -310,7 +310,15 @@ export function openLink(l?: UiLink) {
   if (!l) return
   const href = linkHref(l)
   if (window.location.hash !== href) window.location.hash = href
+  // Entity references (e.g. a project task) go to the target module once it is active.
+  if (l.ref) {
+    const detail = { module: l.module, tab: l.tab, ref: l.ref }
+    window.setTimeout(() => window.dispatchEvent(new CustomEvent(OPEN_REF_EVENT, { detail })), 80)
+  }
 }
+
+/** Event carrying the entity reference of an opened link: detail {module, tab, ref}. */
+export const OPEN_REF_EVENT = 'dashbord:open-ref'
 
 /** Request to the deploy module's hosts page from another module (e.g. Tailscale nodes). */
 export type DeployHostRequest =
@@ -326,6 +334,14 @@ export const DEPLOY_HOST_EVENT = 'dashbord:deploy-host'
 export function openDeployHost(req: DeployHostRequest) {
   openLink({ module: 'deploy', tab: 'hosts' })
   window.setTimeout(() => window.dispatchEvent(new CustomEvent<DeployHostRequest>(DEPLOY_HOST_EVENT, { detail: req })), 80)
+}
+
+export const DEPLOY_PROJECT_EVENT = 'dashbord:deploy-project'
+
+/** Opens 部署 · 项目 and focuses a project (or a deployment of it) from another module (e.g. 项目). */
+export function openDeployProject(req: { projectId: string; tab?: 'projects' | 'deployments'; deploymentId?: string }) {
+  openLink({ module: 'deploy', tab: req.tab || 'projects' })
+  window.setTimeout(() => window.dispatchEvent(new CustomEvent(DEPLOY_PROJECT_EVENT, { detail: req })), 80)
 }
 
 /** Event a module listens to in order to reopen the view of one of its tasks (e.g. a log modal). */

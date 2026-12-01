@@ -363,7 +363,7 @@ func (s *Server) handleWSBuildArtifact(w http.ResponseWriter, r *http.Request) {
 	// The build is bound to this WebSocket, but still shows up in the task tray.
 	task := events.Task{
 		ID: uuid.NewString(), Kind: "build", Module: "deploy", Title: "构建 " + proj.Name, Status: "running",
-		Link: &events.Link{Module: "deploy", Tab: "projects", Ref: proj.ID}, StartedAt: time.Now().UTC(),
+		Link: &events.Link{Module: "projects", Tab: proj.ID, Ref: "deploy"}, StartedAt: time.Now().UTC(),
 	}
 	s.Events.Publish(events.TaskEvent(task, true))
 	finish := func(status, msg string) {

@@ -1,0 +1,536 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, FolderGit2, FolderPlus, GitBranch, LayoutList, Loader2, Plus, RefreshCw, Zap } from 'lucide-react'
+import { deployTabKey, readHash, writeHash } from '../../shell/hash'
+import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
+import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
+import { OPEN_REF_EVENT, useLiveEvent } from '../../shell/live'
+import type { PlanFocus } from './PlanTab'
+import { EmptyState, Page, PageHeader, Pill, SearchField, Segmented, Tag, Toolbar } from '../../ui/kit'
+import { isDirty, projectsApi, relTime, type HubProject } from './api'
+import { ImportDialog } from './ImportDialog'
+import { useDeployController, type DeployTab } from '../deploy/DeployModule'
+import { ServiceEditorModal, ServiceTypeBadge } from '../deploy/components/ServiceEditor'
+import { ProjectDetail, TABS as DETAIL_TABS, type DetailTab } from './ProjectDetail'
+import { useModuleLabel } from '../../workbench/shared'
+
+const ALL = 'all'
+
+/** URL tabs of the deploy pages hosted by this module → deploy page ids. */
+const DEPLOY_KEYS: Record<string, DeployTab> = {
+  deployments: 'deployments',
+  overview: 'overview',
+  hosts: 'hosts',
+  init: 'init',
+  cloudflare: 'cloudflare',
+}
+
+const RECENT_KEY = 'dashbord.projects.recent'
+const RECENT_MAX = 5
+
+function readRecent(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]')
+    return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * "项目" module: code projects (git state, history, plan, commands, CI) together with what was the
+ * 远程部署 module (instances, services, inspection, machines, init scripts, DNS) in one sidebar.
+ */
+export function ProjectsModule({ active }: { active: boolean }) {
+  const { notify, setModule, module: shellModule } = useShell()
+  const moduleLabel = useModuleLabel()
+  const [recent, setRecent] = useState<string[]>(readRecent)
+  const [list, setList] = useState<HubProject[] | null>(null)
+  const [sel, setSelState] = useState<string>(() => {
+    const h = readHash()
+    return h.module === 'projects' && h.tab ? h.tab : ALL
+  })
+  const [importing, setImporting] = useState(false)
+  // Task / milestone reference to open in the selected project's plan.
+  const [focus, setFocus] = useState<(PlanFocus & { projectId: string }) | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+
+  // "← 返回": where a jump (instance → machine, overview → project, link from another module) came from.
+  const [back, setBack] = useState<{ module?: string; sel?: string; tab?: DetailTab } | null>(null)
+  const detailTab = useRef<DetailTab | undefined>(undefined)
+  const here = useRef({ module: shellModule, sel })
+  here.current = { module: shellModule, sel }
+  const onDetailTab = useCallback((t: DetailTab) => {
+    detailTab.current = t
+  }, [])
+  const remember = useCallback(() => {
+    const h = here.current
+    if (h.module !== 'projects') setBack({ module: h.module })
+    else setBack({ sel: h.sel, tab: detailTab.current })
+  }, [])
+
+  const select = useCallback((id: string) => {
+    setFocus(null)
+    setSelState(id)
+    writeHash('projects', id)
+    if (id !== ALL && id !== 'services' && !DEPLOY_KEYS[id]) {
+      setRecent((cur) => {
+        const next = [id, ...cur.filter((x) => x !== id)].slice(0, 20)
+        try {
+          localStorage.setItem(RECENT_KEY, JSON.stringify(next))
+        } catch {
+          // ignore
+        }
+        return next
+      })
+    }
+  }, [])
+  const deploy = useDeployController(
+    useCallback(
+      (t: DeployTab) => {
+        if (here.current.module !== 'projects' || here.current.sel !== deployTabKey(t)) remember()
+        setModule('projects')
+        select(deployTabKey(t))
+      },
+      [setModule, select, remember],
+    ),
+    useCallback(
+      (id: string, ref: string) => {
+        remember()
+        setModule('projects')
+        select(id || ALL)
+        if (!id) return
+        setFocus((f) => ({ projectId: id, ref, seq: (f?.seq || 0) + 1 }))
+      },
+      [setModule, select, remember],
+    ),
+  )
+  const [creating, setCreating] = useState(false)
+
+  const load = useCallback(async () => {
+    try {
+      setList(await projectsApi.list())
+    } catch (e: any) {
+      notify(e.message, true)
+      setList((l) => l || [])
+    }
+  }, [notify])
+  useEffect(() => {
+    load()
+  }, [load])
+
+  // Follow hash navigation (workbench alerts link to #projects/<id>).
+  useEffect(() => {
+    if (!active) return
+    const h = readHash()
+    if (h.module === 'projects' && h.tab && h.tab !== sel) {
+      setSelState(h.tab)
+      writeHash('projects', h.tab)
+    } else writeHash('projects', sel)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active])
+  useEffect(() => {
+    const on = () => {
+      const h = readHash()
+      if (h.module !== 'projects') return
+      if (here.current.module !== 'projects' || here.current.sel !== (h.tab || ALL)) remember()
+      setSelState(h.tab || ALL)
+      // Old "#deploy/<tab>" links: show the canonical address.
+      if (!window.location.hash.startsWith('#projects')) writeHash('projects', h.tab)
+    }
+    window.addEventListener('hashchange', on)
+    return () => window.removeEventListener('hashchange', on)
+  }, [])
+
+  // Task / milestone references from the calendar, reminders and notifications.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ module: string; tab?: string; ref: string }>).detail
+      if (d.module !== 'projects' || !d.tab) return
+      if (here.current.sel !== d.tab) remember()
+      setSelState(d.tab)
+      setFocus((f) => ({
+        projectId: d.tab!,
+        ref: d.ref,
+        seq: (f?.seq || 0) + 1,
+      }))
+    }
+    window.addEventListener(OPEN_REF_EVENT, on)
+    return () => window.removeEventListener(OPEN_REF_EVENT, on)
+  }, [])
+
+  const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useLiveEvent((m) => {
+    const fromTask = m.type.startsWith('task.') && m.task?.module === 'projects'
+    if (m.type !== 'projects.changed' && m.type !== 'reset' && !fromTask) return
+    if (reloadTimer.current) clearTimeout(reloadTimer.current)
+    reloadTimer.current = setTimeout(load, 400)
+  })
+
+  const refreshAll = async () => {
+    setRefreshing(true)
+    try {
+      setList(await projectsApi.refreshAll())
+    } catch (e: any) {
+      notify(e.message, true)
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  const upsert = useCallback((p: HubProject) => {
+    setList((l) => {
+      if (!l) return [p]
+      const i = l.findIndex((x) => x.id === p.id)
+      if (i < 0) return [...l, p].sort((a, b) => a.name.localeCompare(b.name))
+      const n = l.slice()
+      n[i] = p
+      return n
+    })
+  }, [])
+
+  const visible = useMemo(() => (list || []).filter((p) => !p.archived), [list])
+  const nav = useMemo<NavItem[]>(() => {
+    // 概览 (deploy "overview": alerts of both modules, machines and instances) comes first.
+    const items: NavItem[] = deploy.navItems.filter((it) => it.id === 'overview').map((it) => ({ ...it, id: deployTabKey(it.id) }))
+    items.push({ id: ALL, label: '全部项目', icon: LayoutList })
+    // Recently opened projects, filled up to RECENT_MAX; the open one is always listed.
+    const byId = new Map(visible.map((p) => [p.id, p]))
+    const shown: HubProject[] = []
+    for (const id of recent) {
+      const p = byId.get(id)
+      if (p && shown.length < RECENT_MAX) shown.push(p)
+    }
+    for (const p of visible) if (shown.length < RECENT_MAX && !shown.includes(p)) shown.push(p)
+    const cur = byId.get(sel)
+    if (cur && !shown.includes(cur)) shown.push(cur)
+    for (const p of shown) {
+      const g = p.git
+      const dirty = g ? g.changed + g.untracked + (g.conflicted || 0) : 0
+      items.push({
+        id: p.id,
+        label: p.name,
+        icon: p.git?.is_repo ? GitBranch : FolderGit2,
+        section: '最近项目',
+        badge: g?.ahead || undefined,
+        alert: !!g?.error,
+        dot: dirty > 0,
+      })
+    }
+    // A selected archived project stays reachable in the nav.
+    const archived = (list || []).find((p) => p.id === sel && p.archived)
+    if (archived)
+      items.push({
+        id: archived.id,
+        label: archived.name,
+        icon: FolderGit2,
+        section: '已归档',
+      })
+    for (const it of deploy.navItems) if (it.id !== 'overview') items.push({ ...it, id: deployTabKey(it.id) })
+    return items
+  }, [visible, list, sel, recent, deploy.navItems])
+
+  const commands = useMemo<CommandItem[]>(
+    () => [
+      {
+        id: 'projects.import',
+        category: '项目',
+        title: '导入本地项目',
+        icon: FolderPlus,
+        module: 'projects',
+        run: () => setImporting(true),
+      },
+      ...visible.map((p) => ({
+        id: 'projects.open.' + p.id,
+        category: '项目',
+        title: `打开项目 ${p.name}`,
+        icon: GitBranch,
+        module: 'projects',
+        run: () => select(p.id),
+      })),
+    ],
+    [visible, select],
+  )
+  useRegisterCommands('projects', commands)
+
+  if (!active) return null
+  const current = list?.find((p) => p.id === sel)
+  // Plain navigation (sidebar, list) forgets the jump origin.
+  const pick = (id: string) => {
+    setBack(null)
+    select(id)
+  }
+  const goBack = () => {
+    if (!back) return
+    setBack(null)
+    if (back.module) {
+      setModule(back.module as any)
+      return
+    }
+    const to = back.sel || ALL
+    select(to)
+    if (back.tab && list?.some((p) => p.id === to)) setFocus((f) => ({ projectId: to, ref: 'tab:' + back.tab, seq: (f?.seq || 0) + 1 }))
+  }
+  const backLabel = !back
+    ? ''
+    : back.module
+    ? moduleLabel(back.module)
+    : !back.sel || back.sel === ALL
+    ? '全部项目'
+    : (() => {
+        const p = list?.find((x) => x.id === back.sel)
+        if (p) return back.tab && back.tab !== 'overview' ? `${p.name} · ${DETAIL_TABS.find((t) => t.value === back.tab)?.label || ''}` : p.name
+        return nav.find((n) => n.id === back.sel)?.label || '上一页'
+      })()
+  const deployTab = DEPLOY_KEYS[sel]
+
+  return (
+    <>
+      <ShellLayout
+        actions={
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" onClick={() => setImporting(true)} className="ui-btn ui-btn-primary" title="扫描本机目录，把 Git 仓库纳入管理">
+              <FolderPlus className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">导入仓库</span>
+            </button>
+            <button type="button" onClick={deploy.openQuickDeploy} className="ui-btn" title="自动识别目录 / Docker，绑定机器发布">
+              <Zap className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">快速部署</span>
+            </button>
+          </div>
+        }
+        nav={<SidebarNav items={nav} active={current || deployTab ? sel : ALL} onSelect={pick} />}
+        footer={<PanelSettingsFooter label="仓库每 5 分钟检查 · 无 Agent 部署" extra={deploy.footerExtra} />}
+      >
+        {back && (
+          <button type="button" onClick={goBack} className="mb-4 inline-flex items-center gap-1 text-[13px] text-muted hover:text-ink">
+            <ArrowLeft className="h-3.5 w-3.5" /> 返回 {backLabel}
+          </button>
+        )}
+        {deployTab ? (
+          deploy.page(deployTab)
+        ) : list === null ? (
+          <div className="flex items-center gap-2 text-[13px] text-muted">
+            <Loader2 className="h-4 w-4 animate-spin" /> 加载中…
+          </div>
+        ) : current ? (
+          <ProjectDetail
+            key={current.id}
+            project={current}
+            focus={focus?.projectId === current.id ? focus : null}
+            onTab={onDetailTab}
+            onChanged={upsert}
+            onRemoved={(id) => {
+              setList((l) => (l || []).filter((p) => p.id !== id))
+              deploy.refresh()
+              select(ALL)
+            }}
+            renderDeploy={(f) =>
+              deploy.renderProjectDeploy(
+                current,
+                () => {
+                  load()
+                  deploy.refresh()
+                },
+                f?.ref,
+                f?.seq,
+              )
+            }
+          />
+        ) : (
+          <AllProjects
+            key={sel}
+            list={list}
+            stats={deploy.instanceStats}
+            initialFilter={sel === 'services' ? 'deploy' : 'all'}
+            onOpen={pick}
+            onImport={() => setImporting(true)}
+            onCreateService={() => setCreating(true)}
+            onRefresh={refreshAll}
+            refreshing={refreshing}
+          />
+        )}
+        {importing && (
+          <ImportDialog
+            onClose={() => setImporting(false)}
+            onImported={(ps) => {
+              ps.forEach(upsert)
+              if (ps.length) notify(`已纳入 ${ps.length} 个项目`)
+              if (ps.length === 1) select(ps[0].id)
+            }}
+          />
+        )}
+      </ShellLayout>
+      {deploy.overlays}
+      {creating && (
+        <ServiceEditorModal
+          mode="create"
+          onClose={() => setCreating(false)}
+          onSaved={(p) => {
+            setCreating(false)
+            deploy.refresh()
+            load().then(() => select(p.id))
+          }}
+          onNotify={notify}
+        />
+      )}
+    </>
+  )
+}
+
+type Filter = 'all' | 'dirty' | 'ahead' | 'deploy' | 'archived'
+
+type InstanceStats = Map<string, { total: number; running: number; bad: number }>
+
+function AllProjects({
+  list,
+  stats,
+  initialFilter,
+  onOpen,
+  onImport,
+  onCreateService,
+  onRefresh,
+  refreshing,
+}: {
+  list: HubProject[]
+  stats: InstanceStats
+  initialFilter: Filter
+  onOpen: (id: string) => void
+  onImport: () => void
+  onCreateService: () => void
+  onRefresh: () => void
+  refreshing: boolean
+}) {
+  const [q, setQ] = useState('')
+  const [filter, setFilter] = useState<Filter>(initialFilter)
+  const live = list.filter((p) => !p.archived)
+  const count = (f: Filter) => (f === 'archived' ? list.filter((p) => p.archived).length : live.filter((p) => match(p, f)).length)
+  const shown = (filter === 'archived' ? list.filter((p) => p.archived) : live.filter((p) => match(p, filter))).filter((p) => {
+    const s = q.trim().toLowerCase()
+    return !s || p.name.toLowerCase().includes(s) || p.local_dir.toLowerCase().includes(s) || p.github_repo.toLowerCase().includes(s)
+  })
+
+  if (list.length === 0)
+    return (
+      <EmptyState
+        icon={FolderGit2}
+        title="还没有项目"
+        description="扫描本机目录，把 Git 仓库纳入管理：查看状态与提交历史、同步远端，并可直接配置部署。没有本地仓库的服务（Docker 镜像、已有服务）可以直接新建。"
+        action={
+          <div className="flex gap-2">
+            <button type="button" className="ui-btn ui-btn-primary" onClick={onImport}>
+              <FolderPlus className="h-3.5 w-3.5" /> 导入本地项目
+            </button>
+            <button type="button" className="ui-btn" onClick={onCreateService}>
+              <Plus className="h-3.5 w-3.5" /> 新建服务
+            </button>
+          </div>
+        }
+      />
+    )
+
+  return (
+    <Page>
+      <PageHeader
+        title="项目"
+        description="代码仓库与部署服务一览；部署配置、实例与产物在项目详情的「部署」标签里。"
+        actions={
+          <>
+            <button type="button" className="ui-btn" onClick={onCreateService} title="没有本地仓库的服务：Docker 镜像、纳管已有服务等">
+              <Plus className="h-3.5 w-3.5" /> 新建服务
+            </button>
+            <button type="button" className="ui-btn" onClick={onRefresh} disabled={refreshing}>
+              {refreshing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />} 刷新状态
+            </button>
+          </>
+        }
+      />
+      <Toolbar end={<SearchField value={q} onChange={setQ} placeholder="搜索名称、路径或仓库" />}>
+        <Segmented
+          value={filter}
+          onChange={setFilter}
+          options={[
+            { value: 'all', label: '全部', count: count('all') },
+            { value: 'dirty', label: '未提交', count: count('dirty') },
+            { value: 'ahead', label: '待推送', count: count('ahead') },
+            { value: 'deploy', label: '已配部署', count: count('deploy') },
+            { value: 'archived', label: '已归档', count: count('archived') },
+          ]}
+        />
+      </Toolbar>
+      <div className="ui-card overflow-hidden">
+        {shown.length === 0 && <div className="p-6 text-center text-[13px] text-muted">没有符合条件的项目</div>}
+        {shown.map((p) => (
+          <ProjectRow key={p.id} p={p} stats={stats.get(p.id)} onOpen={() => onOpen(p.id)} />
+        ))}
+      </div>
+    </Page>
+  )
+}
+
+function match(p: HubProject, f: Filter): boolean {
+  const g = p.git
+  switch (f) {
+    case 'dirty':
+      return isDirty(g)
+    case 'ahead':
+      return !!g && g.ahead > 0
+    case 'deploy':
+      return p.kind === 'deploy'
+    default:
+      return true
+  }
+}
+
+function ProjectRow({ p, stats, onOpen }: { p: HubProject; stats?: { total: number; running: number; bad: number }; onOpen: () => void }) {
+  const g = p.git
+  const repoless = !p.local_dir
+  const dirty = g ? g.changed + g.untracked + (g.conflicted || 0) : 0
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="flex w-full items-center gap-4 border-b border-hairline-soft px-5 py-3 text-left last:border-b-0 hover:bg-surface"
+    >
+      <FolderGit2 className="h-5 w-5 shrink-0 text-muted-soft" />
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-2">
+          <span className="truncate text-[14px] font-medium text-ink">{p.name}</span>
+          {p.kind === 'deploy' && (repoless ? <ServiceTypeBadge type={p.service_type} /> : <Tag>部署</Tag>)}
+          {p.tags.map((t) => (
+            <Tag key={t}>{t}</Tag>
+          ))}
+        </span>
+        <span className="mt-0.5 block truncate text-[12px] text-muted">
+          {repoless ? (
+            p.description || '没有本地仓库的服务'
+          ) : g?.error ? (
+            <span className="text-tone-error">{g.error}</span>
+          ) : g?.head_msg ? (
+            `${g.head_msg} · ${g.head_author} · ${relTime(g.head_at)}`
+          ) : (
+            p.local_dir
+          )}
+        </span>
+      </span>
+      <span className="flex shrink-0 items-center gap-1.5">
+        {stats && stats.total > 0 && (
+          <Pill tone={stats.bad > 0 ? 'error' : stats.running === stats.total ? 'ok' : 'neutral'} dot title={`${stats.total} 个部署实例，${stats.running} 个运行中`}>
+            {stats.running}/{stats.total} 运行
+          </Pill>
+        )}
+        {g?.branch && (
+          <span className="inline-flex items-center gap-1 font-mono text-[12px] text-muted">
+            <GitBranch className="h-3.5 w-3.5" />
+            {g.branch}
+          </span>
+        )}
+        {dirty > 0 && <Pill tone="warn">{dirty} 改动</Pill>}
+        {g && g.ahead > 0 && <Pill tone="warn">↑{g.ahead}</Pill>}
+        {g && g.behind > 0 && <Pill tone="info">↓{g.behind}</Pill>}
+        {g?.is_repo && dirty === 0 && g.ahead === 0 && g.behind === 0 && (
+          <Pill tone="ok" dot>
+            干净
+          </Pill>
+        )}
+      </span>
+    </button>
+  )
+}

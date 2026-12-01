@@ -1,5 +1,5 @@
 import { AlertTriangle, Ban, CheckCircle2, CircleAlert, Info, Loader2, XCircle } from 'lucide-react'
-import { HOME_MODULE, useSwitcherModules } from '../shell/Layout'
+import { HOME_MODULE, MERGED_META, useSwitcherModules } from '../shell/Layout'
 import type { ActivityItem, LiveTask } from '../shell/live'
 
 /** "刚刚 / 3 分钟前 / 2 小时前 / 11-28 14:03" */
@@ -18,7 +18,7 @@ export function fmtAgo(iso?: string): string {
 /** Display name of a module ID (falls back to the ID). */
 export function useModuleLabel(): (id: string) => string {
   const metas = useSwitcherModules()
-  return (id: string) => (id === 'home' ? HOME_MODULE.label : metas.find((m) => m.id === id)?.label || id)
+  return (id: string) => (id === 'home' ? HOME_MODULE.label : metas.find((m) => m.id === id)?.label || MERGED_META[id]?.label || id)
 }
 
 const TASK_KIND: Record<string, string> = { deploy: '部署', init: '初始化', build: '构建', install: '安装' }

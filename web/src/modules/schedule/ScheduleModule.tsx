@@ -4,7 +4,7 @@ import { initialTab, readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
-import { scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from './api'
+import { openOccurrence, scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from './api'
 import { addDays, addMinutes, fmtTime, startOfDay, startOfMonth, startOfWeek, isPastDay, PAST_DAY_MSG } from './dates'
 import { EventDialog } from './EventDialog'
 import { nextHalfHour, QuickAdd, whenLabel } from './QuickAdd'
@@ -44,6 +44,7 @@ function blankInput(start: Date, allDay = false): EventInput {
     repeat: 'none',
     repeat_until: null,
     note_id: '',
+    project_id: '',
   }
 }
 
@@ -113,7 +114,7 @@ export function ScheduleModule({ active }: { active: boolean }) {
   const viewProps: ViewProps = {
     anchor,
     items: items || [],
-    onOpen: (o) => setDialog({ event: o }),
+    onOpen: (o) => openOccurrence(o, (e) => setDialog({ event: e })),
     onCreateAt: (start, dayOnly) => {
       if (isPastDay(start)) return notify(PAST_DAY_MSG, true)
       openNew(blankInput(dayOnly ? new Date(start.getFullYear(), start.getMonth(), start.getDate(), 9) : start))
@@ -130,7 +131,7 @@ export function ScheduleModule({ active }: { active: boolean }) {
       nav={
         <>
           <SidebarNav items={NAV} active={tab} onSelect={setTab} />
-          <TodayMini onOpen={(o) => setDialog({ event: o })} />
+          <TodayMini onOpen={(o) => openOccurrence(o, (e) => setDialog({ event: e }))} />
         </>
       }
       footer={<PanelSettingsFooter label="到点提醒写入通知中心" />}

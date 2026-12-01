@@ -22,6 +22,8 @@ interface Props {
   request?: (DeployHostRequest & { seq: number }) | null
   onRequestConfirm: (state: ConfirmState) => void
   onNotify: (msg: string, isError?: boolean) => void
+  /** Shows the instances deployed on a machine (部署实例 filtered by machine). */
+  onOpenInstances?: (h: Host) => void
 }
 
 const emptyHost: HostInput = {
@@ -42,7 +44,7 @@ const emptyHost: HostInput = {
   via_proxy: false,
 }
 
-export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpenInit, onOpenHeadscale, onOpenProxyNode, onOpenTailnet, onOpenFrp, request, onRequestConfirm, onNotify }: Props) {
+export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpenInit, onOpenHeadscale, onOpenProxyNode, onOpenTailnet, onOpenFrp, request, onRequestConfirm, onNotify, onOpenInstances }: Props) {
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Host | null>(null)
   const [form, setForm] = useState<HostInput>(emptyHost)
@@ -220,7 +222,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
   return (
     <Page>
       <PageHeader
-        title="机器管理"
+        title="机器"
         description="凭据以 AES-256-GCM 加密保存；SSH 公钥指纹首次信任后锁定，支持多级跳板机与免密 Web 终端。"
         meta={
           hosts.length > 0 && (
@@ -304,7 +306,14 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                                 <div className="truncate font-medium text-ink">{h.name}</div>
                                 <div className="mt-0.5 text-[12px] text-muted">
                                   {h.group_name}
-                                  {n > 0 && <span className="text-muted-soft"> · {n} 个实例</span>}
+                                  {n > 0 && (
+                                    <>
+                                      <span className="text-muted-soft"> · </span>
+                                      <button type="button" className="text-muted-soft hover:text-primary hover:underline" onClick={() => onOpenInstances?.(h)} title="查看这台机器上的部署实例">
+                                        {n} 个实例
+                                      </button>
+                                    </>
+                                  )}
                                 </div>
                               </div>
                             </div>

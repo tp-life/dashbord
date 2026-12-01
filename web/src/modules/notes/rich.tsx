@@ -4,7 +4,7 @@ import { Mark, Node, type Editor } from '@tiptap/core'
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react'
 import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, ExternalLink, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useLiveEvent } from '../../shell/live'
-import { REPEAT_LABEL, scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from '../schedule/api'
+import { openOccurrence, REPEAT_LABEL, scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from '../schedule/api'
 import { addDays, fmtDay, fmtTime, sameDay, startOfDay, startOfMonth, startOfWeek, toDateInput, WEEKDAY, isPastDay, PAST_DAY_MSG } from '../schedule/dates'
 import { EventDialog } from '../schedule/EventDialog'
 import { parseQuick } from '../schedule/quickParse'
@@ -327,6 +327,7 @@ function DateChipView({ node, updateAttributes, deleteNode, selected, editor, ex
                       repeat: 'none',
                       repeat_until: null,
                       note_id: noteId,
+                      project_id: '',
                     })
                   }}
                 >
@@ -712,6 +713,7 @@ function CalendarBlockView({ node, updateAttributes, deleteNode, selected, edito
         repeat: 'none',
         repeat_until: null,
         note_id: noteId,
+        project_id: '',
       },
     })
   }
@@ -722,7 +724,7 @@ function CalendarBlockView({ node, updateAttributes, deleteNode, selected, edito
       title={`${o.title} · ${whenLabel(new Date(o.start), new Date(o.end), o.all_day)}`}
       onClick={(e) => {
         e.stopPropagation()
-        setDialog({ event: o })
+        openOccurrence(o, (ev) => setDialog({ event: ev }))
       }}
       className={`flex w-full min-w-0 items-baseline gap-1.5 rounded px-1 text-left hover:bg-[var(--np-soft,var(--color-surface))] ${compact ? 'text-[11.5px] leading-[1.6]' : 'py-0.5 text-[13.5px]'}`}
     >

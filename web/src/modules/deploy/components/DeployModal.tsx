@@ -315,7 +315,7 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
             <div className="space-y-3">
               {artifacts.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-hairline p-4 text-center text-xs text-muted">
-                  当前服务的本地产物库暂无归档包。请先使用「本地目录部署」，或在「服务与产物库」中上传/构建产物。
+                  当前服务的本地产物库暂无归档包。请先使用「本地目录部署」，或在项目的「部署」标签里构建、上传产物。
                 </div>
               ) : (
                 <>

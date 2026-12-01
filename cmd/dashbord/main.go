@@ -30,6 +30,7 @@ import (
 	frpmod "dashbord/internal/modules/frp"
 	"dashbord/internal/modules/localsvc"
 	"dashbord/internal/modules/notes"
+	"dashbord/internal/modules/projects"
 	"dashbord/internal/modules/rss"
 	"dashbord/internal/modules/schedule"
 	"dashbord/internal/sshkit"
@@ -87,7 +88,6 @@ func main() {
 
 	scheduleMod := schedule.New(st)
 	scheduleMod.Events = bus
-	scheduleMod.Start()
 	notesMod := notes.New(st, filepath.Join(cfg.DataDir, "notes-assets"))
 	notesMod.Events = bus
 	notesMod.Calendar = noteCalendar{scheduleMod}
@@ -103,12 +103,24 @@ func main() {
 	frpMod.EnsureCaddy = deployMod.EnsureCaddy
 	frpMod.UpsertWildcardDNS = deployMod.UpsertWildcardDNS
 
-	work := workspace.New(st, connectors, deployMod, localMod, scheduleMod, notesMod, rssMod)
+	projectsMod := projects.New(st)
+	projectsMod.Events = bus
+	projectsMod.Detect = func(dir string) (string, string) {
+		d := deploy.DetectLocalProject(dir)
+		return d.ServiceType, d.BuildCommand
+	}
+	projectsMod.Start()
+	// Project tasks and milestones appear on the calendar; set before the reminder loop starts.
+	scheduleMod.External = projectsMod.CalendarSource()
+	scheduleMod.Start()
+
+	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod)
 	hub := activity.New(st, bus)
 	hub.OnChange = work.Invalidate
 	hub.Start()
 
 	srv := core.New(st,
+		projectsMod,
 		deployMod,
 		localMod,
 		scheduleMod,

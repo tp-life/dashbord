@@ -103,7 +103,7 @@ export function PublishDialog({ note, onClose, beforePublish }: { note: Note; on
   return (
     <Dialog
       title={`发布「${noteTitle(note)}」`}
-      description="通过 SFTP 以登录用户身份写入「远程部署」中的机器；路径以 / 结尾时自动用笔记标题作文件名。"
+      description="通过 SFTP 以登录用户身份写入「项目 · 机器」中的机器；路径以 / 结尾时自动用笔记标题作文件名。"
       onClose={onClose}
       wide
       footer={
@@ -184,7 +184,7 @@ export function PublishDialog({ note, onClose, beforePublish }: { note: Note; on
       {adding ? (
         <div className="space-y-3 rounded-md border border-hairline bg-surface p-3">
           {hosts && hosts.length === 0 ? (
-            <div className="text-[13px] text-muted">还没有机器。请先在「远程部署 · 机器」中添加一台服务器。</div>
+            <div className="text-[13px] text-muted">还没有机器。请先在「项目 · 机器」中添加一台服务器。</div>
           ) : (
             <>
               <div className="grid grid-cols-[1fr_1.4fr_auto] gap-2">

@@ -127,6 +127,17 @@ type Project struct {
 	DefaultDockerConfig DockerConfig      `json:"default_docker_config"`
 	CreatedAt           time.Time         `json:"created_at"`
 	UpdatedAt           time.Time         `json:"updated_at"`
+
+	// Project-hub metadata (项目 module). The deploy module's full-replace UpdateProject leaves
+	// these alone; they are written through UpdateProjectMeta / SetProjectGit.
+	Kind          string       `json:"kind"` // deploy | code (code: managed as a repository only, no deploy config yet)
+	RepoRemote    string       `json:"repo_remote"`
+	GithubRepo    string       `json:"github_repo"` // owner/name
+	DefaultBranch string       `json:"default_branch"`
+	Tags          []string     `json:"tags"`
+	NoteID        string       `json:"note_id"`
+	Archived      bool         `json:"archived"`
+	Git           *GitSnapshot `json:"git,omitempty"`
 }
 
 type Artifact struct {

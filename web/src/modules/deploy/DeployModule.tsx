@@ -1,24 +1,9 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  Box,
-  Cloud,
-  Globe,
-  KeyRound,
-  Layers,
-  LayoutDashboard,
-  Loader2,
-  RefreshCw,
-  ScrollText,
-  Server,
-  Terminal,
-  Wrench,
-  Zap,
-} from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Box, Cloud, Globe, KeyRound, Layers, LayoutDashboard, Loader2, RefreshCw, ScrollText, Server, Terminal, Wrench, Zap } from 'lucide-react'
 import { api } from '../../api'
-import { initialTab, readHash, writeHash } from '../../shell/hash'
-import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
+import type { NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
-import { DEPLOY_HOST_EVENT, OPEN_TASK_EVENT, useLiveEvent, type DeployHostRequest, type LiveTask, type UiLink } from '../../shell/live'
+import { DEPLOY_HOST_EVENT, DEPLOY_PROJECT_EVENT, OPEN_REF_EVENT, OPEN_TASK_EVENT, useLiveEvent, type DeployHostRequest, type LiveTask, type UiLink } from '../../shell/live'
 import type { CloudflareConfig, Deployment, DeployTask, Host, InitTask, OverviewData, Project } from '../../types'
 import { BatchDeployModal } from './components/BatchDeployModal'
 import { DeployModal } from './components/DeployModal'
@@ -34,47 +19,50 @@ import { DeploymentsPage } from './pages/DeploymentsPage'
 import { HostsPage } from './pages/HostsPage'
 import { InitScriptsPage } from './pages/InitScriptsPage'
 import { OverviewPage } from './pages/OverviewPage'
-import { ProjectsPage } from './pages/ProjectsPage'
+import { ProjectDeployPanel, type ProjectBasics } from './components/ProjectDeployPanel'
 
 // Code-split heavy optional chunks (xterm terminal, Caddy editor, Cloudflare page)
 const CaddyModal = lazy(() => import('./components/CaddyModal').then((m) => ({ default: m.CaddyModal })))
 const CloudflarePage = lazy(() => import('./pages/CloudflarePage').then((m) => ({ default: m.CloudflarePage })))
 
-export type DeployTab = 'overview' | 'hosts' | 'projects' | 'deployments' | 'init' | 'cloudflare'
-const VALID_TABS: readonly DeployTab[] = ['overview', 'hosts', 'projects', 'deployments', 'init', 'cloudflare']
+export type DeployTab = 'overview' | 'hosts' | 'deployments' | 'init' | 'cloudflare'
 
-/** "Remote deploy" module: everything dashbord did before modules existed. */
-export function DeployModule({ active }: { active: boolean }) {
+export interface DeployController {
+  /** Sidebar entries of the deploy pages (sections 运行 / 机器). */
+  navItems: NavItem<DeployTab>[]
+  /** Renders one deploy page. */
+  page: (tab: DeployTab) => ReactNode
+  /** Dialogs and drawers (deploy console, logs, env, Caddy, installers). */
+  overlays: ReactNode
+  /** Extra info for the sidebar footer. */
+  footerExtra: ReactNode
+  openQuickDeploy: () => void
+  /** Content of a project's 部署 tab (configuration, instances, artifacts). */
+  renderProjectDeploy: (p: ProjectBasics, onProjectChanged: () => void, focusRef?: string, focusSeq?: number) => ReactNode
+  /** Instance counts per project: total and running / stopped-or-failed. */
+  instanceStats: Map<string, { total: number; running: number; bad: number }>
+  /** Reloads deploy data (after a project changed elsewhere). */
+  refresh: () => void
+}
+
+/**
+ * Remote deploy (machines, services, instances, inspection). Merged into the 项目 module: the
+ * module owns the sidebar and the URL; this hook keeps the deploy state, live updates and ⌘K
+ * commands, and navigates through navigate(tab).
+ */
+export function useDeployController(
+  navigate: (tab: DeployTab) => void,
+  /** Opens a project's detail; ref "deploy" or "deploy:<deploymentId>" selects its 部署 tab. */
+  openProject: (projectId: string, ref: string) => void,
+): DeployController {
   const shell = useShell()
-  const { notify, confirm, setModule, refreshAuth, openTerminal } = shell
-
-  const [tab, setTabState] = useState<DeployTab>(() => initialTab('deploy', VALID_TABS, 'overview'))
-  const setTab = useCallback(
-    (next: DeployTab) => {
-      setTabState(next)
-      writeHash('deploy', next)
-    },
-    [],
-  )
-  useEffect(() => {
-    if (!active) return
-    // Becoming active through a link / hash edit: follow the tab it names instead of overwriting it.
-    const h = readHash()
-    if (h.module === 'deploy' && h.tab !== tab && VALID_TABS.includes(h.tab as DeployTab)) {
-      setTabState(h.tab as DeployTab)
-      return
-    }
-    writeHash('deploy', tab)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, tab])
-  useEffect(() => {
-    const onHash = () => {
-      const h = readHash()
-      if (h.module === 'deploy' && VALID_TABS.includes(h.tab as DeployTab)) setTabState(h.tab as DeployTab)
-    }
-    window.addEventListener('hashchange', onHash)
-    return () => window.removeEventListener('hashchange', onHash)
-  }, [])
+  const { notify, confirm, refreshAuth, openTerminal } = shell
+  const navRef = useRef(navigate)
+  navRef.current = navigate
+  const setTab = useCallback((t: DeployTab) => navRef.current(t), [])
+  const openProjRef = useRef(openProject)
+  openProjRef.current = openProject
+  const showProject = useCallback((id: string, deploymentId?: string) => openProjRef.current(id, deploymentId ? `deploy:${deploymentId}` : 'deploy'), [])
 
   // Core data
   const [overview, setOverview] = useState<OverviewData | null>(null)
@@ -88,17 +76,41 @@ export function DeployModule({ active }: { active: boolean }) {
   // Modules / drawers
   const [quickDeployOpen, setQuickDeployOpen] = useState(false)
   // Cross-page jump target: the page scrolls to / highlights the item (seq re-triggers the same id).
-  const [focus, setFocus] = useState<{ tab: DeployTab; id: string; seq: number } | null>(null)
+  const [focus, setFocus] = useState<{
+    tab: DeployTab
+    id: string
+    seq: number
+  } | null>(null)
   const [initHost, setInitHost] = useState<Host | null>(null)
   const [headscaleHost, setHeadscaleHost] = useState<Host | null>(null)
   const [proxyNodeHost, setProxyNodeHost] = useState<Host | null>(null)
   const [tailnetHost, setTailnetHost] = useState<Host | null>(null)
-  const [frpTarget, setFrpTarget] = useState<{ mode: FrpInstallMode; hostId: string; from?: UiLink } | null>(null)
+  const [frpTarget, setFrpTarget] = useState<{
+    mode: FrpInstallMode
+    hostId: string
+    from?: UiLink
+  } | null>(null)
   const [hostRequest, setHostRequest] = useState<(DeployHostRequest & { seq: number }) | null>(null)
+  // 部署实例 filtered to one machine (from 机器 / 概览).
+  const [hostFilter, setHostFilter] = useState<{ hostId: string; seq: number } | null>(null)
+  const openHost = useCallback(
+    (hostId: string) => {
+      setTab('hosts')
+      setHostRequest((r) => ({ kind: 'show', query: '', hostId, seq: (r?.seq || 0) + 1 }))
+    },
+    [setTab],
+  )
+  const openHostInstances = useCallback(
+    (h: Host) => {
+      setTab('deployments')
+      setHostFilter((f) => ({ hostId: h.id, seq: (f?.seq || 0) + 1 }))
+    },
+    [setTab],
+  )
   useEffect(() => {
     const on = (e: Event) => {
       const req = (e as CustomEvent<DeployHostRequest>).detail
-      setTabState('hosts')
+      setTab('hosts')
       if (req.kind === 'frp') {
         setFrpTarget({ mode: req.mode, hostId: req.hostId, from: req.from })
         return
@@ -107,12 +119,19 @@ export function DeployModule({ active }: { active: boolean }) {
     }
     window.addEventListener(DEPLOY_HOST_EVENT, on)
     return () => window.removeEventListener(DEPLOY_HOST_EVENT, on)
-  }, [])
-  const [deployTarget, setDeployTarget] = useState<{ dep: Deployment; autoStart: boolean } | null>(null)
-  const [batchDeployTarget, setBatchDeployTarget] = useState<{ project: Project; instances: Deployment[]; autoStart?: boolean } | null>(null)
-  const [envTarget, setEnvTarget] = useState<
-    { kind: 'project'; project: Project } | { kind: 'deployment'; deployment: Deployment; project?: Project } | null
-  >(null)
+  }, [setTab])
+  const [deployTarget, setDeployTarget] = useState<{
+    dep: Deployment
+    autoStart: boolean
+  } | null>(null)
+  const [batchDeployTarget, setBatchDeployTarget] = useState<{
+    project: Project
+    instances: Deployment[]
+    autoStart?: boolean
+  } | null>(null)
+  const [envTarget, setEnvTarget] = useState<{ kind: 'project'; project: Project } | { kind: 'deployment'; deployment: Deployment; project?: Project } | null>(
+    null,
+  )
   const [logTarget, setLogTarget] = useState<Deployment | null>(null)
   const [caddyTarget, setCaddyTarget] = useState<Deployment | null>(null)
 
@@ -209,10 +228,8 @@ export function DeployModule({ active }: { active: boolean }) {
       setTab('init')
       return
     }
-    if (t.kind === 'build') {
-      setTab('projects')
-      return
-    }
+    // Build tasks: the link itself opens the project's 部署 tab (OPEN_REF_EVENT).
+    if (t.kind === 'build') return
     const task = deployTasks.find((x) => x.id === t.id)
     if (task) reopenRunningDeployTask(task)
     else refreshDeployTasks()
@@ -236,7 +253,11 @@ export function DeployModule({ active }: { active: boolean }) {
     if (task.kind === 'batch') {
       const proj = projects.find((p) => p.id === task.project_id)
       if (proj) {
-        setBatchDeployTarget({ project: proj, instances: allDeps.filter((d) => d.project_id === proj.id), autoStart: false })
+        setBatchDeployTarget({
+          project: proj,
+          instances: allDeps.filter((d) => d.project_id === proj.id),
+          autoStart: false,
+        })
       }
     } else if (task.deployment_id) {
       const dep = allDeps.find((d) => d.id === task.deployment_id)
@@ -258,6 +279,21 @@ export function DeployModule({ active }: { active: boolean }) {
     },
     [setTab],
   )
+  useEffect(() => {
+    const on = (e: Event) => {
+      const req = (
+        e as CustomEvent<{
+          projectId: string
+          tab?: 'projects' | 'deployments'
+          deploymentId?: string
+        }>
+      ).detail
+      refreshAll()
+      showProject(req.projectId, req.tab === 'deployments' ? req.deploymentId : undefined)
+    }
+    window.addEventListener(DEPLOY_PROJECT_EVENT, on)
+    return () => window.removeEventListener(DEPLOY_PROJECT_EVENT, on)
+  }, [jumpTo, refreshAll])
   // SSH into a deployment's host, starting in its remote directory.
   const openDeployTerminal = useCallback(
     (d: Deployment) => {
@@ -266,7 +302,10 @@ export function DeployModule({ active }: { active: boolean }) {
         notify('未找到该实例所在的机器', true)
         return
       }
-      openTerminal(h, { cwd: d.remote_dir || undefined, label: `${d.project_name || ''}${d.instance_name ? ` · ${d.instance_name}` : ''}` })
+      openTerminal(h, {
+        cwd: d.remote_dir || undefined,
+        label: `${d.project_name || ''}${d.instance_name ? ` · ${d.instance_name}` : ''}`,
+      })
     },
     [notify, openTerminal, overview?.hosts],
   )
@@ -276,19 +315,66 @@ export function DeployModule({ active }: { active: boolean }) {
   const deployments = overview?.deployments
   const commands = useMemo<CommandItem[]>(() => {
     const projMap = new Map(projects.map((p) => [p.id, p]))
-    const go = (t: DeployTab) => () => {
-      setModule('deploy')
-      setTab(t)
-    }
+    const go = (t: DeployTab) => () => setTab(t)
     const all: CommandItem[] = [
-      { id: 'act-quick-deploy', module: 'deploy', category: '快捷操作', title: '一键快速部署新服务', sub: '自动识别目录 / Docker 并绑定机器发布', icon: Zap, run: () => setQuickDeployOpen(true) },
-      { id: 'act-inspect', module: 'deploy', category: '快捷操作', title: '全量巡检全部机器与服务状态', sub: '立即探测 SSH、资源占用与容器/systemd 存活', icon: RefreshCw, run: inspectAll },
-      { id: 'nav-overview', module: 'deploy', category: '页面跳转', title: '前往：巡检与恢复大盘', icon: LayoutDashboard, run: go('overview') },
-      { id: 'nav-hosts', module: 'deploy', category: '页面跳转', title: '前往：机器管理', icon: Server, run: go('hosts') },
-      { id: 'nav-projects', module: 'deploy', category: '页面跳转', title: '前往：服务与产物库', icon: LayoutDashboard, run: go('projects') },
-      { id: 'nav-deployments', module: 'deploy', category: '页面跳转', title: '前往：部署实例矩阵', icon: LayoutDashboard, run: go('deployments') },
-      { id: 'nav-init', module: 'deploy', category: '页面跳转', title: '前往：新机初始化脚本', icon: LayoutDashboard, run: go('init') },
-      { id: 'nav-cf', module: 'deploy', category: '页面跳转', title: '前往：Cloudflare DNS', icon: Globe, run: go('cloudflare') },
+      {
+        id: 'act-quick-deploy',
+        module: 'projects',
+        category: '快捷操作',
+        title: '一键快速部署新服务',
+        sub: '自动识别目录 / Docker 并绑定机器发布',
+        icon: Zap,
+        run: () => setQuickDeployOpen(true),
+      },
+      {
+        id: 'act-inspect',
+        module: 'projects',
+        category: '快捷操作',
+        title: '全量巡检全部机器与服务状态',
+        sub: '立即探测 SSH、资源占用与容器/systemd 存活',
+        icon: RefreshCw,
+        run: inspectAll,
+      },
+      {
+        id: 'nav-overview',
+        module: 'projects',
+        category: '页面跳转',
+        title: '前往：项目概览（巡检与恢复）',
+        icon: LayoutDashboard,
+        run: go('overview'),
+      },
+      {
+        id: 'nav-hosts',
+        module: 'projects',
+        category: '页面跳转',
+        title: '前往：机器',
+        icon: Server,
+        run: go('hosts'),
+      },
+      {
+        id: 'nav-deployments',
+        module: 'projects',
+        category: '页面跳转',
+        title: '前往：部署实例',
+        icon: LayoutDashboard,
+        run: go('deployments'),
+      },
+      {
+        id: 'nav-init',
+        module: 'projects',
+        category: '页面跳转',
+        title: '前往：初始化脚本',
+        icon: LayoutDashboard,
+        run: go('init'),
+      },
+      {
+        id: 'nav-cf',
+        module: 'projects',
+        category: '页面跳转',
+        title: '前往：Cloudflare DNS',
+        icon: Globe,
+        run: go('cloudflare'),
+      },
     ]
     for (const h of hosts || []) {
       all.push({
@@ -304,148 +390,236 @@ export function DeployModule({ active }: { active: boolean }) {
     for (const d of deployments || []) {
       const instLabel = `${d.project_name} @ ${d.host_name}${d.instance_name ? ` (${d.instance_name})` : ''}`
       all.push(
-        { id: `dep-ssh-${d.id}`, module: 'deploy', category: 'Web SSH 终端', title: `SSH 到实例目录 · ${instLabel}`, sub: d.remote_dir, icon: Terminal, run: () => openDeployTerminal(d) },
-        { id: `dep-run-${d.id}`, module: 'deploy', category: '实例发版', title: `一键发版 · ${instLabel}`, sub: `${d.process_mode} · ${d.remote_dir}`, icon: Zap, run: () => openDeploy(d, true) },
-        { id: `dep-log-${d.id}`, module: 'deploy', category: '实例日志', title: `查看实时日志 · ${instLabel}`, sub: d.service_name, icon: ScrollText, run: () => setLogTarget(d) },
-        { id: `dep-env-${d.id}`, module: 'deploy', category: '环境变量', title: `编辑环境变量 · ${instLabel}`, sub: '支持一键保存并同步重启', icon: KeyRound, run: () => setEnvTarget({ kind: 'deployment', deployment: d, project: projMap.get(d.project_id) }) },
-        { id: `dep-caddy-${d.id}`, module: 'deploy', category: 'Caddy 站点', title: `Caddy 反代编排 · ${instLabel}`, sub: d.caddy_config?.listen_addr || '未启用', icon: Globe, run: () => setCaddyTarget(d) },
+        {
+          id: `dep-ssh-${d.id}`,
+          module: 'projects',
+          category: 'Web SSH 终端',
+          title: `SSH 到实例目录 · ${instLabel}`,
+          sub: d.remote_dir,
+          icon: Terminal,
+          run: () => openDeployTerminal(d),
+        },
+        {
+          id: `dep-run-${d.id}`,
+          module: 'projects',
+          category: '实例发版',
+          title: `一键发版 · ${instLabel}`,
+          sub: `${d.process_mode} · ${d.remote_dir}`,
+          icon: Zap,
+          run: () => openDeploy(d, true),
+        },
+        {
+          id: `dep-log-${d.id}`,
+          module: 'projects',
+          category: '实例日志',
+          title: `查看实时日志 · ${instLabel}`,
+          sub: d.service_name,
+          icon: ScrollText,
+          run: () => setLogTarget(d),
+        },
+        {
+          id: `dep-env-${d.id}`,
+          module: 'projects',
+          category: '环境变量',
+          title: `编辑环境变量 · ${instLabel}`,
+          sub: '支持一键保存并同步重启',
+          icon: KeyRound,
+          run: () =>
+            setEnvTarget({
+              kind: 'deployment',
+              deployment: d,
+              project: projMap.get(d.project_id),
+            }),
+        },
+        {
+          id: `dep-caddy-${d.id}`,
+          module: 'projects',
+          category: 'Caddy 站点',
+          title: `Caddy 反代编排 · ${instLabel}`,
+          sub: d.caddy_config?.listen_addr || '未启用',
+          icon: Globe,
+          run: () => setCaddyTarget(d),
+        },
       )
     }
     return all
-  }, [deployments, hosts, inspectAll, openDeploy, openDeployTerminal, openTerminal, projects, setModule, setTab])
+  }, [deployments, hosts, inspectAll, openDeploy, openDeployTerminal, openTerminal, projects, setTab])
   useRegisterCommands('deploy', commands)
 
-  if (!active) {
-    // Stay mounted (keeps state + palette commands), render nothing.
-    return null
-  }
-
   const navItems: NavItem<DeployTab>[] = [
-    { id: 'overview', label: '巡检与恢复大盘', icon: LayoutDashboard, badge: overview?.stopped_deps || 0, alert: true },
-    { id: 'hosts', label: '机器管理', icon: Server, badge: overview?.hosts_count || 0 },
-    { id: 'projects', label: '服务与产物库', icon: Box, badge: projects.length },
+    {
+      id: 'overview',
+      label: '概览',
+      icon: LayoutDashboard,
+      badge: overview?.stopped_deps || 0,
+      alert: true,
+    },
+    {
+      id: 'hosts',
+      label: '机器',
+      icon: Server,
+      section: '机器',
+      badge: overview?.hosts_count || 0,
+    },
     {
       id: 'deployments',
-      label: '部署实例矩阵',
+      label: '部署实例',
+      section: '运行',
       icon: Layers,
       badge: runningDeployCount > 0 ? runningDeployCount : overview?.deployments?.length || 0,
       pulse: runningDeployCount > 0,
     },
-    { id: 'init', label: '新机初始化脚本', icon: Wrench, badge: runningInitCount, pulse: runningInitCount > 0 },
-    { id: 'cloudflare', label: 'Cloudflare DNS', icon: Cloud, dot: Boolean(cfConfig?.configured) },
+    {
+      id: 'init',
+      label: '初始化脚本',
+      icon: Wrench,
+      section: '机器',
+      badge: runningInitCount,
+      pulse: runningInitCount > 0,
+    },
+    {
+      id: 'cloudflare',
+      label: 'Cloudflare DNS',
+      icon: Cloud,
+      section: '机器',
+      dot: Boolean(cfConfig?.configured),
+    },
   ]
+  // 运行: instances, services, inspection · 机器: machines, init scripts, DNS.
+  const ORDER: DeployTab[] = ['overview', 'deployments', 'hosts', 'init', 'cloudflare']
+  navItems.sort((x, y) => ORDER.indexOf(x.id) - ORDER.indexOf(y.id))
 
-  return (
+  const footerExtra = shell.authStatus?.auto_inspect_minutes ? (
+    <span className="shrink-0 rounded-sm bg-surface-sunken px-1.5 font-mono text-[11px] text-muted">{shell.authStatus.auto_inspect_minutes}m巡检</span>
+  ) : null
+
+  // Entity references in links (notifications, activity, workbench alerts) with module "deploy".
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ module: string; tab?: string; ref: string }>).detail
+      if (d.module !== 'deploy' || !d.ref) return
+      if (d.tab === 'deployments') jumpTo('deployments', d.ref)
+      else if (d.tab === 'hosts') openHost(d.ref)
+      else if (d.tab === 'projects') showProject(d.ref)
+    }
+    window.addEventListener(OPEN_REF_EVENT, on)
+    return () => window.removeEventListener(OPEN_REF_EVENT, on)
+  }, [jumpTo, showProject, openHost])
+
+  const instanceStats = useMemo(() => {
+    const m = new Map<string, { total: number; running: number; bad: number }>()
+    for (const d of overview?.deployments || []) {
+      const s = m.get(d.project_id) || { total: 0, running: 0, bad: 0 }
+      s.total++
+      if (d.runtime_status === 'running') s.running++
+      else if (d.runtime_status === 'stopped' || d.runtime_status === 'failed') s.bad++
+      m.set(d.project_id, s)
+    }
+    return m
+  }, [overview?.deployments])
+
+  const renderProjectDeploy = (p: ProjectBasics, onProjectChanged: () => void, focusRef?: string, focusSeq?: number) => (
+    <ProjectDeployPanel
+      project={p}
+      deployProject={projects.find((x) => x.id === p.id)}
+      projects={projects}
+      deployments={overview?.deployments || []}
+      hosts={overview?.hosts || []}
+      onRefresh={refreshAll}
+      onProjectChanged={onProjectChanged}
+      onOpenDeploy={openDeploy}
+      onOpenBatchDeploy={(project, instances) => setBatchDeployTarget({ project, instances })}
+      onOpenProjectEnv={(project) => setEnvTarget({ kind: 'project', project })}
+      onOpenEnv={(dep, project) => setEnvTarget({ kind: 'deployment', deployment: dep, project })}
+      onOpenLogs={setLogTarget}
+      onOpenCaddy={setCaddyTarget}
+      onOpenTerminal={openDeployTerminal}
+      onOpenHost={openHost}
+      onRequestConfirm={confirm}
+      onNotify={notify}
+      focusDeploymentId={focusRef?.startsWith('deploy:') ? focusRef.slice(7) : undefined}
+      focusSeq={focusSeq}
+    />
+  )
+
+  const page = (tab: DeployTab) => (
     <>
-      <ShellLayout
-        actions={
-          <button
-            onClick={() => setQuickDeployOpen(true)}
-            title="一键快速部署新服务"
-            className="ui-btn ui-btn-primary w-full"
-          >
-            <Zap className="h-3.5 w-3.5 shrink-0" />
-            <span>一键快速部署新服务</span>
-          </button>
-        }
-        nav={<SidebarNav items={navItems} active={tab} onSelect={setTab} />}
-        footer={
-          <PanelSettingsFooter
-            label="无 Agent · 直连 / 跳板隧道"
-            extra={
-              shell.authStatus?.auto_inspect_minutes ? (
-                <span className="shrink-0 rounded-sm bg-surface-sunken px-1.5 font-mono text-[11px] text-muted">
-                  {shell.authStatus.auto_inspect_minutes}m巡检
-                </span>
-              ) : null
-            }
-          />
-        }
-      >
-        {tab === 'overview' && (
-          <OverviewPage
-            data={overview}
-            onRefresh={refreshAll}
-            onOpenQuickDeploy={() => setQuickDeployOpen(true)}
-            onOpenTerminal={(h) => openTerminal(h)}
-            onOpenInit={setInitHost}
-            onOpenDeploy={openDeploy}
-            onOpenLogs={setLogTarget}
-            onOpenCaddy={setCaddyTarget}
-            onNotify={notify}
-          />
-        )}
-        {tab === 'hosts' && (
-          <HostsPage
-            hosts={overview?.hosts || []}
-            deployments={overview?.deployments || []}
-            onRefresh={refreshAll}
-            onOpenTerminal={(h) => openTerminal(h)}
-            onOpenInit={setInitHost}
-            onOpenHeadscale={setHeadscaleHost}
-            onOpenProxyNode={setProxyNodeHost}
-            onOpenTailnet={setTailnetHost}
-            onOpenFrp={(h, mode) => setFrpTarget({ mode, hostId: h.id })}
-            request={hostRequest}
-            onRequestConfirm={confirm}
-            onNotify={notify}
-          />
-        )}
-        {tab === 'projects' && (
-          <ProjectsPage
-            projects={projects}
-            deployments={overview?.deployments || []}
-            focusId={focus?.tab === 'projects' ? focus.id : undefined}
-            focusSeq={focus?.seq}
-            onOpenDeployment={(d) => jumpTo('deployments', d.id)}
-            onRefresh={refreshAll}
-            onOpenEnv={(p) => setEnvTarget({ kind: 'project', project: p })}
-            onRequestConfirm={confirm}
-            onNotify={notify}
-          />
-        )}
-        {tab === 'deployments' && (
-          <DeploymentsPage
-            deployments={overview?.deployments || []}
-            projects={projects}
-            hosts={overview?.hosts || []}
-            onRefresh={refreshAll}
-            onOpenDeploy={openDeploy}
-            onOpenBatchDeploy={(project, instances) => setBatchDeployTarget({ project, instances })}
-            focusId={focus?.tab === 'deployments' ? focus.id : undefined}
-            focusSeq={focus?.seq}
-            onOpenProject={(projectId) => jumpTo('projects', projectId)}
-            onOpenTerminal={openDeployTerminal}
-            onOpenEnv={(dep, project) => setEnvTarget({ kind: 'deployment', deployment: dep, project })}
-            onOpenLogs={setLogTarget}
-            onOpenCaddy={setCaddyTarget}
-            onRequestConfirm={confirm}
-            onNotify={notify}
-          />
-        )}
-        {tab === 'init' && (
-          <InitScriptsPage
-            hosts={overview?.hosts || []}
-            tasks={initTasks}
-            onTasksChange={refreshInitTasks}
-            onHostsUpdated={refreshAll}
-            onRequestConfirm={confirm}
-            onNotify={notify}
-          />
-        )}
-        {tab === 'cloudflare' && (
-          <Suspense fallback={<div className="py-12 text-center text-xs text-muted">加载中...</div>}>
-            <CloudflarePage
-              hosts={overview?.hosts || []}
-              cfConfig={cfConfig}
-              onConfigUpdated={refreshCloudflare}
-              onRequestConfirm={confirm}
-              onNotify={notify}
-            />
-          </Suspense>
-        )}
-      </ShellLayout>
+      {tab === 'overview' && (
+        <OverviewPage
+          data={overview}
+          onRefresh={refreshAll}
+          onOpenQuickDeploy={() => setQuickDeployOpen(true)}
+          onOpenTerminal={(h) => openTerminal(h)}
+          onOpenInit={setInitHost}
+          onOpenDeploy={openDeploy}
+          onOpenLogs={setLogTarget}
+          onOpenCaddy={setCaddyTarget}
+          onNotify={notify}
+          onOpenHost={openHost}
+          onOpenHostInstances={openHostInstances}
+          onOpenProject={(id) => showProject(id)}
+          onOpenProjects={() => openProjRef.current('', '')}
+          onOpenPage={setTab}
+        />
+      )}
+      {tab === 'hosts' && (
+        <HostsPage
+          hosts={overview?.hosts || []}
+          deployments={overview?.deployments || []}
+          onRefresh={refreshAll}
+          onOpenTerminal={(h) => openTerminal(h)}
+          onOpenInit={setInitHost}
+          onOpenHeadscale={setHeadscaleHost}
+          onOpenProxyNode={setProxyNodeHost}
+          onOpenTailnet={setTailnetHost}
+          onOpenFrp={(h, mode) => setFrpTarget({ mode, hostId: h.id })}
+          request={hostRequest}
+          onRequestConfirm={confirm}
+          onNotify={notify}
+          onOpenInstances={openHostInstances}
+        />
+      )}
+      {tab === 'deployments' && (
+        <DeploymentsPage
+          deployments={overview?.deployments || []}
+          projects={projects}
+          hosts={overview?.hosts || []}
+          onRefresh={refreshAll}
+          onOpenDeploy={openDeploy}
+          onOpenBatchDeploy={(project, instances) => setBatchDeployTarget({ project, instances })}
+          focusId={focus?.tab === 'deployments' ? focus.id : undefined}
+          focusSeq={focus?.seq}
+          onOpenProject={(projectId) => showProject(projectId)}
+          hostFilter={hostFilter}
+          onOpenHost={openHost}
+          onOpenTerminal={openDeployTerminal}
+          onOpenEnv={(dep, project) => setEnvTarget({ kind: 'deployment', deployment: dep, project })}
+          onOpenLogs={setLogTarget}
+          onOpenCaddy={setCaddyTarget}
+          onRequestConfirm={confirm}
+          onNotify={notify}
+        />
+      )}
+      {tab === 'init' && (
+        <InitScriptsPage
+          hosts={overview?.hosts || []}
+          tasks={initTasks}
+          onTasksChange={refreshInitTasks}
+          onHostsUpdated={refreshAll}
+          onRequestConfirm={confirm}
+          onNotify={notify}
+        />
+      )}
+      {tab === 'cloudflare' && (
+        <Suspense fallback={<div className="py-12 text-center text-xs text-muted">加载中...</div>}>
+          <CloudflarePage hosts={overview?.hosts || []} cfConfig={cfConfig} onConfigUpdated={refreshCloudflare} onRequestConfirm={confirm} onNotify={notify} />
+        </Suspense>
+      )}
+    </>
+  )
 
+  const overlays = (
+    <>
       <QuickDeployModal
         open={quickDeployOpen}
         hosts={overview?.hosts || []}
@@ -457,11 +631,14 @@ export function DeployModule({ active }: { active: boolean }) {
         }}
         onBatchDeployed={(proj, deps) => {
           refreshAll()
-          setBatchDeployTarget({ project: proj, instances: deps, autoStart: true })
+          setBatchDeployTarget({
+            project: proj,
+            instances: deps,
+            autoStart: true,
+          })
         }}
         onNotify={notify}
       />
-
 
       <HostInitModal host={initHost} tasks={initTasks} onTasksChange={refreshInitTasks} onClose={() => setInitHost(null)} onDone={refreshAll} />
       <HeadscaleModal
@@ -472,13 +649,7 @@ export function DeployModule({ active }: { active: boolean }) {
         onClose={() => setHeadscaleHost(null)}
         onDone={refreshAll}
       />
-      <ProxyNodeModal
-        host={proxyNodeHost}
-        tasks={initTasks}
-        onTasksChange={refreshInitTasks}
-        onClose={() => setProxyNodeHost(null)}
-        onDone={refreshAll}
-      />
+      <ProxyNodeModal host={proxyNodeHost} tasks={initTasks} onTasksChange={refreshInitTasks} onClose={() => setProxyNodeHost(null)} onDone={refreshAll} />
       <FrpInstallModal
         target={(() => {
           const h = frpTarget && overview?.hosts.find((x) => x.id === frpTarget.hostId)
@@ -491,13 +662,7 @@ export function DeployModule({ active }: { active: boolean }) {
         onClose={() => setFrpTarget(null)}
         onDone={refreshAll}
       />
-      <TailnetJoinModal
-        host={tailnetHost}
-        tasks={initTasks}
-        onTasksChange={refreshInitTasks}
-        onClose={() => setTailnetHost(null)}
-        onDone={refreshAll}
-      />
+      <TailnetJoinModal host={tailnetHost} tasks={initTasks} onTasksChange={refreshInitTasks} onClose={() => setTailnetHost(null)} onDone={refreshAll} />
 
       <DeployModal
         deployment={deployTarget?.dep || null}
@@ -520,11 +685,7 @@ export function DeployModule({ active }: { active: boolean }) {
 
       <EnvQuickModal target={envTarget} onClose={() => setEnvTarget(null)} onSaved={refreshAll} onNotify={notify} />
 
-      <LogDrawer
-        deployment={logTarget}
-        mac={hosts?.find((h) => h.id === logTarget?.host_id)?.os_family === 'darwin'}
-        onClose={() => setLogTarget(null)}
-      />
+      <LogDrawer deployment={logTarget} mac={hosts?.find((h) => h.id === logTarget?.host_id)?.os_family === 'darwin'} onClose={() => setLogTarget(null)} />
 
       {caddyTarget && (
         <Suspense fallback={null}>
@@ -539,4 +700,15 @@ export function DeployModule({ active }: { active: boolean }) {
       )}
     </>
   )
+
+  return {
+    navItems,
+    page,
+    overlays,
+    footerExtra,
+    openQuickDeploy: () => setQuickDeployOpen(true),
+    renderProjectDeploy,
+    instanceStats,
+    refresh: refreshAll,
+  }
 }

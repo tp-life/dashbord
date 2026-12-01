@@ -34,7 +34,9 @@ type Module struct {
 	st     *store.Store
 	Events *events.Bus
 	Loc    *time.Location
-	now    func() time.Time
+	// External contributes read-only items (project tasks / milestones); optional.
+	External ExternalSource
+	now      func() time.Time
 
 	mu        sync.Mutex // serialises reminder checks
 	lastCheck time.Time
@@ -46,6 +48,9 @@ type Module struct {
 func New(st *store.Store) *Module {
 	return &Module{st: st, Loc: time.Local, now: time.Now}
 }
+
+// SetClock replaces the clock (tests in other packages).
+func (m *Module) SetClock(now func() time.Time) { m.now = now }
 
 func (m *Module) ID() string { return "schedule" }
 
@@ -126,6 +131,7 @@ func (m *Module) CheckReminders() {
 			Link:     &events.Link{Module: m.ID(), Tab: "agenda", Ref: e.ID},
 		})
 	}
+	m.checkExternalReminders(since, now)
 	m.lastCheck = now
 }
 
@@ -193,6 +199,11 @@ type Occurrence struct {
 	store.ScheduleEvent
 	Start time.Time `json:"start"`
 	End   time.Time `json:"end"`
+	// Source is set for items of other modules (task | milestone); they are edited there.
+	Source      string `json:"source,omitempty"`
+	Ref         string `json:"ref,omitempty"`
+	ProjectName string `json:"project_name,omitempty"`
+	Done        bool   `json:"done,omitempty"`
 }
 
 // Occurrences expands every event overlapping [from, to), ordered by start.
@@ -205,10 +216,15 @@ func (m *Module) Occurrences(from, to time.Time) ([]Occurrence, error) {
 	for i := range list {
 		e := list[i]
 		dur := e.EndAt.Sub(e.StartAt)
+		pname := ""
+		if e.ProjectID != "" && m.External != nil {
+			pname = m.External.ProjectName(e.ProjectID)
+		}
 		for _, s := range Overlapping(&e, from, to, m.Loc) {
-			out = append(out, Occurrence{ScheduleEvent: e, Start: s, End: s.Add(dur)})
+			out = append(out, Occurrence{ScheduleEvent: e, Start: s, End: s.Add(dur), ProjectName: pname})
 		}
 	}
+	out = append(out, m.externalOccurrences(from, to)...)
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].AllDay != out[j].AllDay {
 			return out[i].AllDay
@@ -251,6 +267,9 @@ func (m *Module) Summary(ctx context.Context) (module.Summary, error) {
 	var next *Occurrence
 	for i := range week {
 		o := &week[i]
+		if o.Done {
+			continue
+		}
 		if o.Start.Before(today.AddDate(0, 0, 1)) {
 			todayN++
 		}
