@@ -26,10 +26,10 @@ const TONE_PILL: Record<Tone, string> = {
   neutral: 'bg-surface-sunken text-muted',
 }
 const TONE_DOT: Record<Tone, string> = {
-  ok: 'bg-tone-ok',
-  warn: 'bg-tone-warn',
-  error: 'bg-tone-error',
-  info: 'bg-tone-info',
+  ok: 'bg-tone-ok-bright',
+  warn: 'bg-tone-warn-bright',
+  error: 'bg-tone-error-bright',
+  info: 'bg-tone-info-bright',
   neutral: 'bg-tone-muted',
 }
 const TONE_STROKE: Record<Tone, string> = {
@@ -178,12 +178,28 @@ export function useSamples(value: number | undefined, stamp: unknown, size = 40)
   return buf
 }
 
+const CARD_EDGE: Record<Tone, string> = {
+  ok: 'border-t-tone-ok-bright',
+  warn: 'border-t-tone-warn-bright',
+  error: 'border-t-tone-error-bright',
+  info: 'border-t-tone-info-bright',
+  neutral: '',
+}
+const CARD_HEAD: Record<Tone, string> = {
+  ok: 'border-tone-ok-line bg-tone-ok-soft/50',
+  warn: 'border-tone-warn-line bg-tone-warn-soft/50',
+  error: 'border-tone-error-line bg-tone-error-soft/50',
+  info: 'border-tone-info-line bg-tone-info-soft/50',
+  neutral: 'border-hairline-soft',
+}
+
 export function Card({
   title,
   description,
   actions,
   children,
   flush,
+  accent,
   className = '',
 }: {
   title?: ReactNode
@@ -191,14 +207,23 @@ export function Card({
   actions?: ReactNode
   children: ReactNode
   flush?: boolean
+  /** State of what the card shows: a coloured top edge, tinted header and a dot before the title. */
+  accent?: Tone
   className?: string
 }) {
+  const a: Tone = accent ?? 'neutral'
+  const tinted = a !== 'neutral'
   return (
-    <section className={`ui-card overflow-hidden ${className}`}>
+    <section className={`ui-card overflow-hidden ${tinted ? `border-t-2 ${CARD_EDGE[a]}` : ''} ${className}`}>
       {(title || actions) && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3.5">
+        <div className={`flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3.5 ${tinted ? CARD_HEAD[a] : 'border-hairline-soft'}`}>
           <div className="min-w-0">
-            {title && <h2 className="truncate text-sm font-semibold text-ink">{title}</h2>}
+            {title && (
+              <h2 className="flex items-center gap-2 truncate text-sm font-semibold text-ink">
+                {tinted && <span className={`h-2 w-2 shrink-0 rounded-full ${TONE_DOT[a]}`} />}
+                {title}
+              </h2>
+            )}
             {description && <p className="mt-0.5 text-[12px] text-muted">{description}</p>}
           </div>
           {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
@@ -323,10 +348,10 @@ export function EmptyState({ icon: Icon, title, description, action }: { icon?: 
 /** Inline notice band (attention, info) placed above content. */
 export function Notice({ tone = 'warn', icon: Icon, children, action }: { tone?: Tone; icon?: LucideIcon; children: ReactNode; action?: ReactNode }) {
   const bar: Record<Tone, string> = {
-    ok: 'before:bg-tone-ok',
-    warn: 'before:bg-tone-warn',
-    error: 'before:bg-tone-error',
-    info: 'before:bg-tone-info',
+    ok: 'before:bg-tone-ok-bright',
+    warn: 'before:bg-tone-warn-bright',
+    error: 'before:bg-tone-error-bright',
+    info: 'before:bg-tone-info-bright',
     neutral: 'before:bg-hairline-strong',
   }
   return (

@@ -8,7 +8,7 @@ import { openOccurrence, scheduleApi, type EventInput, type Occurrence, type Sch
 import { addDays, addMinutes, fmtTime, startOfDay, startOfMonth, startOfWeek, isPastDay, PAST_DAY_MSG } from './dates'
 import { EventDialog } from './EventDialog'
 import { nextHalfHour, QuickAdd, whenLabel } from './QuickAdd'
-import { AgendaView, MonthView, WeekView, type ViewProps } from './views'
+import { AgendaView, KIND_COLOR, KIND_LABEL, kindOf, MonthView, WeekView, type ViewProps } from './views'
 
 export type ScheduleTab = 'agenda' | 'month' | 'week'
 const VALID_TABS: readonly ScheduleTab[] = ['agenda', 'month', 'week']
@@ -136,7 +136,7 @@ export function ScheduleModule({ active }: { active: boolean }) {
       }
       footer={<PanelSettingsFooter label="到点提醒写入通知中心" />}
     >
-      <div className="space-y-5">
+      <div className="ui-vivid space-y-5">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <h1 className="text-2xl">日程</h1>
@@ -157,6 +157,14 @@ export function ScheduleModule({ active }: { active: boolean }) {
         </div>
         <div className="ui-card p-4">
           <QuickAdd onCreated={load} onDetail={(input) => openNew(input)} />
+        </div>
+        <div className="-mt-2 flex items-center gap-4 px-1 text-[12px] text-muted">
+          {(Object.keys(KIND_COLOR) as (keyof typeof KIND_COLOR)[]).map((k) => (
+            <span key={k} className="inline-flex items-center gap-1.5">
+              <span className={`h-2 w-2 rounded-full ${KIND_COLOR[k].solid}`} />
+              {KIND_LABEL[k]}
+            </span>
+          ))}
         </div>
         {items === null ? (
           <div className="ui-card space-y-3 p-5" aria-busy="true">
@@ -195,6 +203,7 @@ function TodayMini({ onOpen }: { onOpen: (o: Occurrence) => void }) {
       ) : (
         list.map((o) => (
           <button key={o.id + o.start} type="button" onClick={() => onOpen(o)} className="flex w-full items-center gap-2 rounded-md px-2.5 py-1 text-left text-[12px] hover:bg-surface-strong/70">
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${KIND_COLOR[kindOf(o)].solid}`} />
             <span className="w-10 shrink-0 font-mono tabular-nums text-muted">{o.all_day ? '全天' : fmtTime(new Date(o.start))}</span>
             <span className="truncate text-body">{o.title}</span>
           </button>

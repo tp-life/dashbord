@@ -49,6 +49,16 @@ Dashbord 是一个**工作台**：用户长时间开着它，用来查看多台�
 - 状态标签（StateChip）：浅底 + 圆点 + 文字，高 20px，圆角 4px。
 - 计数角标：未读用 `tone-error`，运行中任务用 `tone-info`，告警数用 `tone-warn`。
 
+### 2.2.1 明亮状态色（项目模块）
+
+项目模块的内容区包在 `.ui-vivid` 里：它在作用域内把 tone token 换成更饱和的一组（浅底更明显、文字仍满足对比度），并提供：
+
+- `*-bright`（`bg-tone-ok-bright` 等）：圆点、色条、图标底等小面积实色；作用域外等于基础 tone。
+- `*-line`（`border-tone-ok-line` 等）：状态区块的浅色描边。
+- `Card` 的 `accent` 属性：顶边色条 + 浅色标题栏 + 标题前圆点，用来表达卡片内容的整体状态。
+- 状态区块 `StatusBlock`（`modules/projects/visual.tsx`）：白底 + 状态色描边 + 浅底图标徽标（不铺整块底色），用于概览顶部的工作区 / 同步 / 本机运行 / 部署。
+- 项目身份色 `ProjectAvatar`：按项目 id 散列取色的首字图标，只用于区分项目，不表达状态。
+
 ### 2.3 旧代码
 
 旧页面中还有约 1000 处 `slate-*`、`indigo-*` 等调色板类名。`index.css` 把它们**反转映射**到浅色方案（`slate-950` = 白底，`slate-100` = 正文黑，`indigo-600` = 强调蓝）。旧弹窗的面板（`bg-slate-900`）在 `ui-overlay` 内会被改成白底。规则：

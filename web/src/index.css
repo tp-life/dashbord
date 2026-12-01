@@ -90,6 +90,16 @@
   --color-tone-info: #1f5fd6;
   --color-tone-info-soft: #edf3fd;
   --color-tone-muted: #a3aab3;
+  /* Saturated variants for dots, stripes and icons (same as the base tone outside `.ui-vivid`). */
+  --color-tone-ok-bright: var(--color-tone-ok);
+  --color-tone-warn-bright: var(--color-tone-warn);
+  --color-tone-error-bright: var(--color-tone-error);
+  --color-tone-info-bright: var(--color-tone-info);
+  /* Tinted borders for state-coloured blocks. */
+  --color-tone-ok-line: #bfe6d6;
+  --color-tone-warn-line: #f3dcae;
+  --color-tone-error-line: #f5c6cb;
+  --color-tone-info-line: #c9daf8;
 
   /* Neutral ramp, inverted (light UI). */
   --color-slate-50: #08090b;
@@ -962,3 +972,26 @@
 .rss-ai-answer { font-size: 13px; line-height: 1.7; }
 .rss-ai-answer > * + * { margin-top: 0.5em; }
 .rss-ai-answer h1, .rss-ai-answer h2, .rss-ai-answer h3 { font-size: 1.05em; }
+
+/*
+ * Vivid scope (项目 module): brighter state colours — fuller tints, saturated dots and stripes —
+ * so project state reads at a glance. Text tones stay dark enough for AA on their tints.
+ */
+.ui-vivid {
+  --color-tone-ok: #047857;
+  --color-tone-ok-soft: #dcfaeb;
+  --color-tone-ok-bright: #10b981;
+  --color-tone-ok-line: #a7f0cc;
+  --color-tone-warn: #b45309;
+  --color-tone-warn-soft: #fff3d6;
+  --color-tone-warn-bright: #f59e0b;
+  --color-tone-warn-line: #fcd88a;
+  --color-tone-error: #be123c;
+  --color-tone-error-soft: #ffe8eb;
+  --color-tone-error-bright: #f43f5e;
+  --color-tone-error-line: #fecdd3;
+  --color-tone-info: #1d4ed8;
+  --color-tone-info-soft: #e0ecff;
+  --color-tone-info-bright: #3b82f6;
+  --color-tone-info-line: #bcd4fe;
+}

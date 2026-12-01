@@ -8,6 +8,14 @@ import { fmtTime } from '../schedule/dates'
 import { parseQuick } from '../schedule/quickParse'
 import { isOverdue, planApi, PRIORITY_LABEL, STATUS_LABEL, type Milestone, type Task, type TaskInput, type TaskStatus } from './api'
 import { MilestoneDialog, TaskDialog } from './PlanDialogs'
+import { projectColor } from './visual'
+
+/** Board column colours: 待办 blue, 进行中 amber, 完成 green. */
+const COLUMN_STYLE: Record<TaskStatus, { edge: string; dot: string; count: string }> = {
+  todo: { edge: 'border-t-tone-info-bright', dot: 'bg-tone-info-bright', count: 'bg-tone-info-soft text-tone-info' },
+  doing: { edge: 'border-t-tone-warn-bright', dot: 'bg-tone-warn-bright', count: 'bg-tone-warn-soft text-tone-warn' },
+  done: { edge: 'border-t-tone-ok-bright', dot: 'bg-tone-ok-bright', count: 'bg-tone-ok-soft text-tone-ok' },
+}
 
 const COLUMNS: TaskStatus[] = ['todo', 'doing', 'done']
 const ALL = '*'
@@ -186,13 +194,15 @@ function MilestoneStrip({
   onEdit: (m: Milestone) => void
   onAdd: () => void
 }) {
-  const chip = (id: string, label: string, count: number) => (
+  const chip = (id: string, label: string, count: number, color?: { bg: string; fg: string }) => (
     <button
       key={id}
       type="button"
       onClick={() => onFilter(id)}
-      className={`rounded-full border px-3 py-1 text-[12.5px] ${active === id ? 'border-ink bg-ink text-canvas' : 'border-hairline text-muted hover:text-ink'}`}
+      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px] ${active === id ? (color ? 'font-medium' : 'border-ink bg-ink text-canvas') : 'border-hairline text-muted hover:text-ink'}`}
+      style={active === id && color ? { background: color.bg, color: color.fg, borderColor: color.fg } : undefined}
     >
+      {color && <span className="h-2 w-2 rounded-full" style={{ background: color.fg }} />}
       {label} <span className="font-mono text-[11px] opacity-70">{count}</span>
     </button>
   )
@@ -205,18 +215,35 @@ function MilestoneStrip({
             const done = mine.filter((t) => t.status === 'done').length
             const pct = mine.length ? Math.round((done / mine.length) * 100) : 0
             const late = !m.done && m.due_at && new Date(m.due_at).getTime() + 86400000 <= Date.now()
+            const c = projectColor(m.id)
             return (
-              <button key={m.id} type="button" onClick={() => onEdit(m)} className="ui-card ui-card-link p-3.5 text-left">
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => onEdit(m)}
+                className={`ui-card ui-card-link border-t-[3px] p-3.5 text-left ${late ? '!border-tone-error-bright/70' : ''}`}
+                style={{ borderTopColor: m.done ? 'var(--color-tone-ok-bright)' : late ? 'var(--color-tone-error-bright)' : c.fg }}
+              >
                 <div className="flex items-center gap-2">
-                  <Flag className={`h-3.5 w-3.5 shrink-0 ${m.done ? 'text-tone-ok' : late ? 'text-tone-error' : 'text-muted'}`} />
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md" style={{ background: m.done ? 'var(--color-tone-ok-soft)' : late ? 'var(--color-tone-error-soft)' : c.bg }}>
+                    <Flag className="h-3.5 w-3.5" style={{ color: m.done ? 'var(--color-tone-ok-bright)' : late ? 'var(--color-tone-error-bright)' : c.fg }} />
+                  </span>
                   <span className={`truncate text-[13.5px] font-medium ${m.done ? 'text-muted line-through' : 'text-ink'}`}>{m.title}</span>
-                  <span className={`ml-auto shrink-0 text-[12px] ${late ? 'text-tone-error' : 'text-muted'}`}>{m.due_at ? dueLabel(m.due_at, true) : '未定日期'}</span>
+                  <span className={`ml-auto shrink-0 rounded-full px-2 text-[12px] leading-5 ${late ? 'bg-tone-error-soft font-medium text-tone-error' : m.done ? 'bg-tone-ok-soft text-tone-ok' : 'text-muted'}`}>
+                    {m.done ? '已完成' : m.due_at ? dueLabel(m.due_at, true) + (late ? ' · 逾期' : '') : '未定日期'}
+                  </span>
                 </div>
                 <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-surface-sunken">
-                  <div className={`h-full rounded-full ${m.done ? 'bg-tone-ok' : 'bg-tone-info'}`} style={{ width: `${m.done ? 100 : pct}%` }} />
+                  <div
+                    className="h-full rounded-full"
+                    style={{ width: `${m.done ? 100 : pct}%`, background: m.done || pct === 100 ? 'var(--color-tone-ok-bright)' : late ? 'var(--color-tone-error-bright)' : c.fg }}
+                  />
                 </div>
-                <div className="mt-1.5 text-[11.5px] text-muted">
+                <div className="mt-1.5 flex text-[11.5px] text-muted">
                   {done}/{mine.length} 个任务完成
+                  <span className="ml-auto font-mono font-medium" style={{ color: m.done || pct === 100 ? 'var(--color-tone-ok)' : c.fg }}>
+                    {m.done ? 100 : pct}%
+                  </span>
                 </div>
               </button>
             )
@@ -225,7 +252,7 @@ function MilestoneStrip({
       )}
       <div className="flex flex-wrap items-center gap-2">
         {chip(ALL, '全部', tasks.length)}
-        {milestones.map((m) => chip(m.id, m.title, tasks.filter((t) => t.milestone_id === m.id).length))}
+        {milestones.map((m) => chip(m.id, m.title, tasks.filter((t) => t.milestone_id === m.id).length, projectColor(m.id)))}
         {milestones.length > 0 && chip(NONE, '未分配', tasks.filter((t) => !t.milestone_id).length)}
         <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={onAdd}>
           <Flag className="h-3.5 w-3.5" /> 新建里程碑
@@ -297,7 +324,7 @@ function Board({
       {COLUMNS.map((col) => (
         <div
           key={col}
-          className={`flex min-h-[200px] flex-col rounded-lg border bg-surface p-2 ${over?.col === col ? 'border-tone-info' : 'border-hairline-soft'}`}
+          className={`flex min-h-[200px] flex-col rounded-lg border border-t-[3px] bg-surface p-2 ${COLUMN_STYLE[col].edge} ${over?.col === col ? 'border-x-tone-info-bright border-b-tone-info-bright' : 'border-x-hairline-soft border-b-hairline-soft'}`}
           onDragOver={(e) => {
             if (!dragId) return
             e.preventDefault()
@@ -312,8 +339,11 @@ function Board({
           }}
         >
           <div className="flex items-center justify-between px-1.5 pb-2 pt-1">
-            <span className="text-[12.5px] font-medium text-ink">{STATUS_LABEL[col]}</span>
-            <span className="font-mono text-[11px] text-muted">{columns[col].length}</span>
+            <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-ink">
+              <span className={`h-2 w-2 rounded-full ${COLUMN_STYLE[col].dot}`} />
+              {STATUS_LABEL[col]}
+            </span>
+            <span className={`rounded-full px-2 font-mono text-[11px] leading-[18px] ${COLUMN_STYLE[col].count}`}>{columns[col].length}</span>
           </div>
           <div className="flex-1 space-y-1.5">
             {columns[col].map((t, i) => (
@@ -329,7 +359,7 @@ function Board({
                 }}
               >
                 {over?.col === col && over.index === i && dragId !== t.id && <DropLine />}
-                <TaskCard t={t} msName={msName} dragging={dragId === t.id} onOpen={() => onOpen(t)} onDragStart={() => setDragId(t.id)} onDragEnd={() => (setDragId(null), setOver(null))} />
+                <TaskCard t={t} msName={msName} done={col === 'done'} dragging={dragId === t.id} onOpen={() => onOpen(t)} onDragStart={() => setDragId(t.id)} onDragEnd={() => (setDragId(null), setOver(null))} />
               </div>
             ))}
             {over?.col === col && over.index >= columns[col].length && <DropLine />}
@@ -345,11 +375,13 @@ function DropLine() {
   return <div className="mb-1.5 h-0.5 rounded-full bg-tone-info" />
 }
 
-const PRIORITY_CLS = ['', 'text-muted', 'text-tone-warn', 'text-tone-error']
+const PRIORITY_CLS = ['', 'bg-tone-info-soft text-tone-info', 'bg-tone-warn-soft text-tone-warn', 'bg-tone-error-soft text-tone-error']
+const PRIORITY_STRIPE = ['before:bg-transparent', 'before:bg-tone-info-bright', 'before:bg-tone-warn-bright', 'before:bg-tone-error-bright']
 
 function TaskCard({
   t,
   msName,
+  done,
   dragging,
   onOpen,
   onDragStart,
@@ -357,6 +389,7 @@ function TaskCard({
 }: {
   t: Task
   msName: (id: string) => string | undefined
+  done?: boolean
   dragging: boolean
   onOpen: () => void
   onDragStart: () => void
@@ -377,7 +410,9 @@ function TaskCard({
       onDragEnd={onDragEnd}
       onClick={onOpen}
       onKeyDown={(e) => e.key === 'Enter' && onOpen()}
-      className={`cursor-pointer rounded-md border border-hairline bg-canvas px-3 py-2 shadow-xs hover:border-hairline-strong ${dragging ? 'opacity-40' : ''}`}
+      className={`relative cursor-pointer overflow-hidden rounded-md border bg-canvas px-3 py-2 shadow-xs before:absolute before:inset-y-0 before:left-0 before:w-[3px] ${
+        done ? 'border-hairline-soft before:bg-tone-ok-bright' : overdue ? 'border-tone-error-line hover:border-tone-error-bright/60 ' + PRIORITY_STRIPE[t.priority] : 'border-hairline hover:border-hairline-strong ' + PRIORITY_STRIPE[t.priority]
+      } ${dragging ? 'opacity-40' : ''}`}
     >
       <div className="flex items-start gap-2">
         <span className="shrink-0 pt-px font-mono text-[11px] text-muted-soft">#{t.number}</span>
@@ -385,16 +420,16 @@ function TaskCard({
       </div>
       {(t.due_at || ms || t.priority > 0 || (t.commits?.length || 0) > 0) && (
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 pl-6 text-[11.5px] text-muted">
-          {t.priority > 0 && <span className={`font-medium ${PRIORITY_CLS[t.priority]}`}>{PRIORITY_LABEL[t.priority]}优先</span>}
+          {t.priority > 0 && <span className={`rounded-sm px-1.5 font-medium leading-[18px] ${PRIORITY_CLS[t.priority]}`}>{PRIORITY_LABEL[t.priority]}优先</span>}
           {t.due_at && (
-            <span className={`inline-flex items-center gap-1 ${overdue ? 'font-medium text-tone-error' : ''}`}>
+            <span className={`inline-flex items-center gap-1 ${overdue ? 'rounded-sm bg-tone-error-soft px-1.5 font-medium leading-[18px] text-tone-error' : ''}`}>
               <CalendarDays className="h-3 w-3" />
               {dueLabel(t.due_at, t.all_day)}
               {overdue && ' · 已过期'}
             </span>
           )}
           {ms && (
-            <span className="inline-flex min-w-0 items-center gap-1">
+            <span className="inline-flex min-w-0 items-center gap-1" style={{ color: projectColor(t.milestone_id!).fg }}>
               <Flag className="h-3 w-3 shrink-0" />
               <span className="truncate">{ms}</span>
             </span>

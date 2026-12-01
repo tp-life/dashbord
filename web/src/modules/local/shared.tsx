@@ -24,12 +24,12 @@ export function KindTag({ kind, scope }: { kind: LocalKind; scope?: string }) {
 }
 
 const STATE_META: Record<string, { label: string; cls: string; dot: string }> = {
-  running: { label: '运行中', cls: 'bg-tone-ok-soft text-tone-ok', dot: 'bg-tone-ok' },
+  running: { label: '运行中', cls: 'bg-tone-ok-soft text-tone-ok', dot: 'bg-tone-ok-bright' },
   stopped: { label: '已停止', cls: 'bg-surface-sunken text-muted', dot: 'bg-tone-muted' },
-  failed: { label: '异常退出', cls: 'bg-tone-error-soft text-tone-error', dot: 'bg-tone-error' },
-  starting: { label: '启动中', cls: 'bg-tone-warn-soft text-tone-warn', dot: 'bg-tone-warn' },
-  stopping: { label: '停止中', cls: 'bg-tone-warn-soft text-tone-warn', dot: 'bg-tone-warn' },
-  'not-found': { label: '不存在', cls: 'bg-tone-error-soft text-tone-error', dot: 'bg-tone-error' },
+  failed: { label: '异常退出', cls: 'bg-tone-error-soft text-tone-error', dot: 'bg-tone-error-bright' },
+  starting: { label: '启动中', cls: 'bg-tone-warn-soft text-tone-warn', dot: 'bg-tone-warn-bright' },
+  stopping: { label: '停止中', cls: 'bg-tone-warn-soft text-tone-warn', dot: 'bg-tone-warn-bright' },
+  'not-found': { label: '不存在', cls: 'bg-tone-error-soft text-tone-error', dot: 'bg-tone-error-bright' },
   unknown: { label: '未知', cls: 'bg-surface-sunken text-muted', dot: 'bg-tone-muted' },
 }
 
