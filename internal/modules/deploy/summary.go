@@ -125,5 +125,5 @@ func toneIf(cond bool, t module.Tone) module.Tone {
 
 // Manifest implements module.Describer.
 func (s *Server) Manifest() module.Manifest {
-	return module.Manifest{ID: s.ID(), Title: "远程部署", Description: "无 Agent 部署运维", Kind: module.KindBuiltin, Enabled: true, State: "ok"}
+	return module.Manifest{ID: s.ID(), Title: "部署", Description: "部署实例、机器与巡检（在「项目」模块中）", Kind: module.KindBuiltin, Enabled: true, State: "ok"}
 }

@@ -12,7 +12,7 @@ interface Props {
   onRun: (item: CommandItem) => void
 }
 
-const MODULE_TAG: Record<ModuleId, string> = { home: '工作台', deploy: '远程', local: '本机', proxyd: '代理', tailscale: 'Tailnet' }
+const MODULE_TAG: Record<ModuleId, string> = { home: '工作台', projects: '项目', deploy: '部署', local: '本机', proxyd: '代理', tailscale: 'Tailnet' }
 
 export function CommandPalette({ open, module, commands, searches, onClose, onRun }: Props) {
   const [query, setQuery] = useState('')

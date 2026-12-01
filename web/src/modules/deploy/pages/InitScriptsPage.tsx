@@ -379,7 +379,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
   return (
     <div className="space-y-6">
       <PageHeader
-        title="新机初始化脚本"
+        title="初始化脚本"
         description="面向 Linux 与 macOS 的初始化脚本库，每个脚本标注适用系统，执行前会校验与目标机器是否匹配。脚本在后台执行，切换页面或刷新浏览器都不会中断，随时回来查看完整日志。"
         actions={
           <button onClick={openCreate} className="ui-btn ui-btn-lg">
@@ -405,7 +405,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
       >
 
         {hosts.length === 0 ? (
-          <div className="text-[13px] text-muted">暂无机器，请先前往「机器管理」添加目标服务器。</div>
+          <div className="text-[13px] text-muted">暂无机器，请先在「项目 · 机器」中添加目标服务器。</div>
         ) : (
           <div className="flex flex-wrap gap-2">
             {hosts.map((h) => {

@@ -401,7 +401,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
               </div>
             </div>
             {hosts.length === 0 ? (
-              <div className="text-tone-error">尚未添加任何机器，请先前往「机器管理」添加目标服务器</div>
+              <div className="text-tone-error">尚未添加任何机器，请先在「项目 · 机器」中添加目标服务器</div>
             ) : (
               <div className="flex flex-wrap gap-2">
                 {hosts.map((h) => {

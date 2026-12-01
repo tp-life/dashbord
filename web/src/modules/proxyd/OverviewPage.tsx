@@ -109,7 +109,7 @@ export function OverviewPage({ ov, busy, act, services, onRefresh, active, onNav
             </button>
           }
         >
-          还没有可用节点：添加机场订阅、粘贴分享链接，或在「远程部署」中一键自建节点。
+          还没有可用节点：添加机场订阅、粘贴分享链接，或在「项目 · 机器」中一键自建节点。
         </Notice>
       )}
 
@@ -172,7 +172,7 @@ export function OverviewPage({ ov, busy, act, services, onRefresh, active, onNav
                   v={[...(ts.control_hosts || []), ...(ts.detected_control_hosts || []).filter((h) => !(ts.control_hosts || []).includes(h)).map((h) => h + '（探测）')]}
                 />
                 <KV k="MagicDNS 后缀" v={ts.detected_magicdns_suffixes || []} />
-                <div className="pt-1 text-[12px] text-muted">在「设置」中可编辑控制服务器；「远程部署」安装 Headscale 后会自动加入。</div>
+                <div className="pt-1 text-[12px] text-muted">在「设置」中可编辑控制服务器；「项目 · 机器」安装 Headscale 后会自动加入。</div>
               </div>
             </KitCard>
           )}

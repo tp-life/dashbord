@@ -7,7 +7,7 @@ package store
 const darwinUserHeader = `set -e
 U="${SUDO_USER:-}"
 if [ -z "$U" ] || [ "$U" = "root" ]; then
-  echo "Homebrew 不允许以 root 运行：请在「机器管理」中使用普通管理员账号（非 root）登录这台 Mac" >&2
+  echo "Homebrew 不允许以 root 运行：请在「项目 · 机器」中使用普通管理员账号（非 root）登录这台 Mac" >&2
   exit 1
 fi
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:$PATH"
@@ -73,7 +73,7 @@ func darwinBuiltinInitScripts() []InitScript {
 			Script: `set -e
 U="${SUDO_USER:-}"
 if [ -z "$U" ] || [ "$U" = "root" ]; then
-  echo "Homebrew 不允许以 root 运行：请在「机器管理」中使用普通管理员账号（非 root）登录这台 Mac" >&2
+  echo "Homebrew 不允许以 root 运行：请在「项目 · 机器」中使用普通管理员账号（非 root）登录这台 Mac" >&2
   exit 1
 fi
 if ! xcode-select -p >/dev/null 2>&1; then

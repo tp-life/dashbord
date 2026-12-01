@@ -220,7 +220,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
   return (
     <Page>
       <PageHeader
-        title="机器管理"
+        title="机器"
         description="凭据以 AES-256-GCM 加密保存；SSH 公钥指纹首次信任后锁定，支持多级跳板机与免密 Web 终端。"
         meta={
           hosts.length > 0 && (

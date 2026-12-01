@@ -152,7 +152,7 @@ func buildHostKeyCallback(host *store.Host) ssh.HostKeyCallback {
 			return nil
 		}
 		if fp != expected {
-			return fmt.Errorf("SSH 主机公钥指纹不匹配（可能重装过系统或存在中间人风险）！预期 %s，实际 %s；若确认安全请在「机器管理」点击「重置指纹」", expected, fp)
+			return fmt.Errorf("SSH 主机公钥指纹不匹配（可能重装过系统或存在中间人风险）！预期 %s，实际 %s；若确认安全请在「项目 · 机器」点击「重置指纹」", expected, fp)
 		}
 		return nil
 	}

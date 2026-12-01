@@ -214,7 +214,7 @@ export function OverviewPage({
         <EmptyState
           icon={Server}
           title="还没有添加目标机器"
-          description="先在「机器管理」添加一台 Linux 服务器或 Mac，并测试 SSH 与 sudo 连接。"
+          description="先在「项目 · 机器」添加一台 Linux 服务器或 Mac，并测试 SSH 与 sudo 连接。"
         />
       ) : (
         <>

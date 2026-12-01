@@ -144,7 +144,7 @@ export function ProjectDetail({
       title: `移除项目「${project.name}」？`,
       description:
         project.kind === 'deploy'
-          ? '这是一个部署项目：移除会同时删除它在「远程部署」中的部署记录与构建产物记录。本地目录和远程机器上的文件不会被删除。'
+          ? '这是一个部署项目：移除会同时删除它的部署实例记录与构建产物记录。本地目录和远程机器上的文件不会被删除。'
           : '只从面板中移除记录，本地目录和仓库不会被改动。',
       danger: true,
       confirmLabel: '移除',
@@ -375,14 +375,14 @@ function Overview({ project, status, onChanged, onOpen }: { project: HubProject;
           actions={
             project.kind === 'deploy' ? (
               <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={() => openDeployProject({ projectId: project.id })}>
-                在远程部署中打开
+                在服务与产物库中打开
               </button>
             ) : undefined
           }
         >
           {project.kind !== 'deploy' ? (
             <div className="space-y-3 text-[13px] text-muted">
-              <p>这个项目还没有部署配置。启用后会出现在「远程部署 · 项目」中，可以构建并部署到机器。</p>
+              <p>这个项目还没有部署配置。启用后会出现在「服务与产物库」中，可以构建并部署到机器。</p>
               <button type="button" className="ui-btn" onClick={enableDeploy}>
                 <Rocket className="h-3.5 w-3.5" /> 启用部署
               </button>
@@ -401,7 +401,7 @@ function Overview({ project, status, onChanged, onOpen }: { project: HubProject;
                   <button
                     type="button"
                     className="ml-auto truncate font-mono text-[11.5px] text-muted hover:text-ink"
-                    title="在远程部署中查看"
+                    title="在部署实例中查看"
                     onClick={() => openDeployProject({ projectId: project.id, tab: 'deployments', deploymentId: d.id })}
                   >
                     {d.current_release || '未部署'}

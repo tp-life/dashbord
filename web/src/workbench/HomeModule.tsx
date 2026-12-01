@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUpRight, Bell, ChevronDown, ChevronRight, CircleCheck, Eye, EyeOff, GripVertical, LayoutGrid, ListChecks, Loader2 } from 'lucide-react'
 import { api } from '../api'
-import { HOME_MODULE, ShellLayout, useSwitcherModules } from '../shell/Layout'
+import { HOME_MODULE, MERGED_META, ShellLayout, useSwitcherModules } from '../shell/Layout'
 import { useFlip } from '../shell/motion'
 import { useShell } from '../shell/context'
 import { openLink, openTask, useLive, useLiveEvent, type ActivityItem, type Alert, type ModuleSummary, type Tone } from '../shell/live'
@@ -440,7 +440,7 @@ export function HomeModule({ active }: { active: boolean }) {
 
   if (!active) return null
 
-  const iconOf = (id: string) => metas.find((m) => m.id === id)?.icon
+  const iconOf = (id: string) => metas.find((m) => m.id === id)?.icon || MERGED_META[id]?.icon
   const summaries = summary?.summaries || []
   // Schedule and notes have their own widgets; the card grid holds the other modules.
   const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id))
@@ -546,7 +546,7 @@ export function HomeModule({ active }: { active: boolean }) {
                   key={s.module_id}
                   s={s}
                   icon={iconOf(s.module_id)}
-                  onOpen={() => setModule(s.module_id)}
+                  onOpen={() => (MERGED_META[s.module_id] ? openLink({ module: s.module_id }) : setModule(s.module_id))}
                   style={{ ['--i' as any]: Math.min(i, 8) }}
                 />
               ))}

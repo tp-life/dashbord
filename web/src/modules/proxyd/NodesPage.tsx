@@ -138,7 +138,7 @@ export function NodesPage({ ov, act, busy, active }: { ov: Overview; act: ActFn;
       <Card
         title="手动节点"
         icon={Link2}
-        sub="分享链接、HTTP/SOCKS5 代理或 VPN 隧道；「远程部署」中一键自建的节点会自动加入"
+        sub="分享链接、HTTP/SOCKS5 代理或 VPN 隧道；「项目 · 机器」中一键自建的节点会自动加入"
         actions={
           <>
             <Btn icon={Network} onClick={() => setVpn('tailscale')}>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { FolderGit2, FolderPlus, GitBranch, LayoutList, Loader2, RefreshCw } from 'lucide-react'
-import { readHash, writeHash } from '../../shell/hash'
+import { FolderGit2, FolderPlus, GitBranch, LayoutList, Loader2, RefreshCw, Zap } from 'lucide-react'
+import { deployTabKey, readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
 import { OPEN_REF_EVENT, useLiveEvent } from '../../shell/live'
@@ -8,13 +8,40 @@ import type { PlanFocus } from './PlanTab'
 import { EmptyState, Page, PageHeader, Pill, SearchField, Segmented, Tag, Toolbar } from '../../ui/kit'
 import { isDirty, projectsApi, relTime, type HubProject } from './api'
 import { ImportDialog } from './ImportDialog'
+import { useDeployController, type DeployTab } from '../deploy/DeployModule'
 import { ProjectDetail } from './ProjectDetail'
 
 const ALL = 'all'
 
-/** "项目" module: local repositories as projects (git state, history, remote sync, deploy link). */
+/** URL tabs of the deploy pages hosted by this module → deploy page ids. */
+const DEPLOY_KEYS: Record<string, DeployTab> = {
+  deployments: 'deployments',
+  services: 'projects',
+  overview: 'overview',
+  hosts: 'hosts',
+  init: 'init',
+  cloudflare: 'cloudflare',
+}
+
+const RECENT_KEY = 'dashbord.projects.recent'
+const RECENT_MAX = 5
+
+function readRecent(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]')
+    return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * "项目" module: code projects (git state, history, plan, commands, CI) together with what was the
+ * 远程部署 module (instances, services, inspection, machines, init scripts, DNS) in one sidebar.
+ */
 export function ProjectsModule({ active }: { active: boolean }) {
-  const { notify } = useShell()
+  const { notify, setModule } = useShell()
+  const [recent, setRecent] = useState<string[]>(readRecent)
   const [list, setList] = useState<HubProject[] | null>(null)
   const [sel, setSelState] = useState<string>(() => {
     const h = readHash()
@@ -29,7 +56,27 @@ export function ProjectsModule({ active }: { active: boolean }) {
     setFocus(null)
     setSelState(id)
     writeHash('projects', id)
+    if (id !== ALL && !DEPLOY_KEYS[id]) {
+      setRecent((cur) => {
+        const next = [id, ...cur.filter((x) => x !== id)].slice(0, 20)
+        try {
+          localStorage.setItem(RECENT_KEY, JSON.stringify(next))
+        } catch {
+          // ignore
+        }
+        return next
+      })
+    }
   }, [])
+  const deploy = useDeployController(
+    useCallback(
+      (t: DeployTab) => {
+        setModule('projects')
+        select(deployTabKey(t))
+      },
+      [setModule, select],
+    ),
+  )
 
   const load = useCallback(async () => {
     try {
@@ -47,14 +94,19 @@ export function ProjectsModule({ active }: { active: boolean }) {
   useEffect(() => {
     if (!active) return
     const h = readHash()
-    if (h.module === 'projects' && h.tab && h.tab !== sel) setSelState(h.tab)
-    else writeHash('projects', sel)
+    if (h.module === 'projects' && h.tab && h.tab !== sel) {
+      setSelState(h.tab)
+      writeHash('projects', h.tab)
+    } else writeHash('projects', sel)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active])
   useEffect(() => {
     const on = () => {
       const h = readHash()
-      if (h.module === 'projects' && h.tab) setSelState(h.tab)
+      if (h.module !== 'projects' || !h.tab) return
+      setSelState(h.tab)
+      // Old "#deploy/<tab>" links: show the canonical address.
+      if (!window.location.hash.startsWith('#projects')) writeHash('projects', h.tab)
     }
     window.addEventListener('hashchange', on)
     return () => window.removeEventListener('hashchange', on)
@@ -66,7 +118,11 @@ export function ProjectsModule({ active }: { active: boolean }) {
       const d = (e as CustomEvent<{ module: string; tab?: string; ref: string }>).detail
       if (d.module !== 'projects' || !d.tab) return
       setSelState(d.tab)
-      setFocus((f) => ({ projectId: d.tab!, ref: d.ref, seq: (f?.seq || 0) + 1 }))
+      setFocus((f) => ({
+        projectId: d.tab!,
+        ref: d.ref,
+        seq: (f?.seq || 0) + 1,
+      }))
     }
     window.addEventListener(OPEN_REF_EVENT, on)
     return () => window.removeEventListener(OPEN_REF_EVENT, on)
@@ -105,29 +161,60 @@ export function ProjectsModule({ active }: { active: boolean }) {
   const visible = useMemo(() => (list || []).filter((p) => !p.archived), [list])
   const nav = useMemo<NavItem[]>(() => {
     const items: NavItem[] = [{ id: ALL, label: '全部项目', icon: LayoutList }]
-    for (const p of visible) {
+    // Recently opened projects, filled up to RECENT_MAX; the open one is always listed.
+    const byId = new Map(visible.map((p) => [p.id, p]))
+    const shown: HubProject[] = []
+    for (const id of recent) {
+      const p = byId.get(id)
+      if (p && shown.length < RECENT_MAX) shown.push(p)
+    }
+    for (const p of visible) if (shown.length < RECENT_MAX && !shown.includes(p)) shown.push(p)
+    const cur = byId.get(sel)
+    if (cur && !shown.includes(cur)) shown.push(cur)
+    for (const p of shown) {
       const g = p.git
       const dirty = g ? g.changed + g.untracked + (g.conflicted || 0) : 0
       items.push({
         id: p.id,
         label: p.name,
         icon: p.git?.is_repo ? GitBranch : FolderGit2,
-        section: '项目',
+        section: '最近项目',
         badge: g?.ahead || undefined,
         alert: !!g?.error,
         dot: dirty > 0,
       })
     }
     // A selected archived project stays reachable in the nav.
-    const cur = (list || []).find((p) => p.id === sel && p.archived)
-    if (cur) items.push({ id: cur.id, label: cur.name, icon: FolderGit2, section: '已归档' })
+    const archived = (list || []).find((p) => p.id === sel && p.archived)
+    if (archived)
+      items.push({
+        id: archived.id,
+        label: archived.name,
+        icon: FolderGit2,
+        section: '已归档',
+      })
+    for (const it of deploy.navItems) items.push({ ...it, id: deployTabKey(it.id) })
     return items
-  }, [visible, list, sel])
+  }, [visible, list, sel, recent, deploy.navItems])
 
   const commands = useMemo<CommandItem[]>(
     () => [
-      { id: 'projects.import', category: '项目', title: '导入本地项目', icon: FolderPlus, module: 'projects', run: () => setImporting(true) },
-      ...visible.map((p) => ({ id: 'projects.open.' + p.id, category: '项目', title: `打开项目 ${p.name}`, icon: GitBranch, module: 'projects', run: () => select(p.id) })),
+      {
+        id: 'projects.import',
+        category: '项目',
+        title: '导入本地项目',
+        icon: FolderPlus,
+        module: 'projects',
+        run: () => setImporting(true),
+      },
+      ...visible.map((p) => ({
+        id: 'projects.open.' + p.id,
+        category: '项目',
+        title: `打开项目 ${p.name}`,
+        icon: GitBranch,
+        module: 'projects',
+        run: () => select(p.id),
+      })),
     ],
     [visible, select],
   )
@@ -135,46 +222,57 @@ export function ProjectsModule({ active }: { active: boolean }) {
 
   if (!active) return null
   const current = list?.find((p) => p.id === sel)
+  const deployTab = DEPLOY_KEYS[sel]
 
   return (
-    <ShellLayout
-      actions={
-        <button type="button" onClick={() => setImporting(true)} className="ui-btn ui-btn-primary w-full">
-          <FolderPlus className="h-3.5 w-3.5" /> 导入本地项目
-        </button>
-      }
-      nav={<SidebarNav items={nav} active={current ? sel : ALL} onSelect={select} />}
-      footer={<PanelSettingsFooter label="每 5 分钟检查一次仓库状态" />}
-    >
-      {list === null ? (
-        <div className="flex items-center gap-2 text-[13px] text-muted">
-          <Loader2 className="h-4 w-4 animate-spin" /> 加载中…
-        </div>
-      ) : current ? (
-        <ProjectDetail
-          key={current.id}
-          project={current}
-          focus={focus?.projectId === current.id ? focus : null}
-          onChanged={upsert}
-          onRemoved={(id) => {
-            setList((l) => (l || []).filter((p) => p.id !== id))
-            select(ALL)
-          }}
-        />
-      ) : (
-        <AllProjects list={list} onOpen={select} onImport={() => setImporting(true)} onRefresh={refreshAll} refreshing={refreshing} />
-      )}
-      {importing && (
-        <ImportDialog
-          onClose={() => setImporting(false)}
-          onImported={(ps) => {
-            ps.forEach(upsert)
-            if (ps.length) notify(`已纳入 ${ps.length} 个项目`)
-            if (ps.length === 1) select(ps[0].id)
-          }}
-        />
-      )}
-    </ShellLayout>
+    <>
+      <ShellLayout
+        actions={
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" onClick={() => setImporting(true)} className="ui-btn ui-btn-primary" title="扫描本机目录，把 Git 仓库纳入管理">
+              <FolderPlus className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">导入仓库</span>
+            </button>
+            <button type="button" onClick={deploy.openQuickDeploy} className="ui-btn" title="自动识别目录 / Docker，绑定机器发布">
+              <Zap className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">快速部署</span>
+            </button>
+          </div>
+        }
+        nav={<SidebarNav items={nav} active={current || deployTab ? sel : ALL} onSelect={select} />}
+        footer={<PanelSettingsFooter label="仓库每 5 分钟检查 · 无 Agent 部署" extra={deploy.footerExtra} />}
+      >
+        {deployTab ? (
+          deploy.page(deployTab)
+        ) : list === null ? (
+          <div className="flex items-center gap-2 text-[13px] text-muted">
+            <Loader2 className="h-4 w-4 animate-spin" /> 加载中…
+          </div>
+        ) : current ? (
+          <ProjectDetail
+            key={current.id}
+            project={current}
+            focus={focus?.projectId === current.id ? focus : null}
+            onChanged={upsert}
+            onRemoved={(id) => {
+              setList((l) => (l || []).filter((p) => p.id !== id))
+              select(ALL)
+            }}
+          />
+        ) : (
+          <AllProjects list={list} onOpen={select} onImport={() => setImporting(true)} onRefresh={refreshAll} refreshing={refreshing} />
+        )}
+        {importing && (
+          <ImportDialog
+            onClose={() => setImporting(false)}
+            onImported={(ps) => {
+              ps.forEach(upsert)
+              if (ps.length) notify(`已纳入 ${ps.length} 个项目`)
+              if (ps.length === 1) select(ps[0].id)
+            }}
+          />
+        )}
+      </ShellLayout>
+      {deploy.overlays}
+    </>
   )
 }
 
@@ -207,7 +305,7 @@ function AllProjects({
       <EmptyState
         icon={FolderGit2}
         title="还没有项目"
-        description="扫描本机目录，把 Git 仓库纳入管理：查看状态与提交历史、同步远端，并可直接配置远程部署。"
+        description="扫描本机目录，把 Git 仓库纳入管理：查看状态与提交历史、同步远端，并可直接配置部署。"
         action={
           <button type="button" className="ui-btn ui-btn-primary" onClick={onImport}>
             <FolderPlus className="h-3.5 w-3.5" /> 导入本地项目
@@ -220,7 +318,7 @@ function AllProjects({
     <Page>
       <PageHeader
         title="项目"
-        description="本地仓库的状态一览。部署项目与「远程部署」共用同一份配置。"
+        description="代码仓库的状态一览；已配部署的项目在「部署实例」里运行。"
         actions={
           <button type="button" className="ui-btn" onClick={onRefresh} disabled={refreshing}>
             {refreshing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />} 刷新状态
@@ -268,7 +366,11 @@ function ProjectRow({ p, onOpen }: { p: HubProject; onOpen: () => void }) {
   const g = p.git
   const dirty = g ? g.changed + g.untracked + (g.conflicted || 0) : 0
   return (
-    <button type="button" onClick={onOpen} className="flex w-full items-center gap-4 border-b border-hairline-soft px-5 py-3 text-left last:border-b-0 hover:bg-surface">
+    <button
+      type="button"
+      onClick={onOpen}
+      className="flex w-full items-center gap-4 border-b border-hairline-soft px-5 py-3 text-left last:border-b-0 hover:bg-surface"
+    >
       <FolderGit2 className="h-5 w-5 shrink-0 text-muted-soft" />
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">
@@ -279,7 +381,13 @@ function ProjectRow({ p, onOpen }: { p: HubProject; onOpen: () => void }) {
           ))}
         </span>
         <span className="mt-0.5 block truncate text-[12px] text-muted">
-          {g?.error ? <span className="text-tone-error">{g.error}</span> : g?.head_msg ? `${g.head_msg} · ${g.head_author} · ${relTime(g.head_at)}` : p.local_dir}
+          {g?.error ? (
+            <span className="text-tone-error">{g.error}</span>
+          ) : g?.head_msg ? (
+            `${g.head_msg} · ${g.head_author} · ${relTime(g.head_at)}`
+          ) : (
+            p.local_dir
+          )}
         </span>
       </span>
       <span className="flex shrink-0 items-center gap-1.5">
@@ -292,7 +400,11 @@ function ProjectRow({ p, onOpen }: { p: HubProject; onOpen: () => void }) {
         {dirty > 0 && <Pill tone="warn">{dirty} 改动</Pill>}
         {g && g.ahead > 0 && <Pill tone="warn">↑{g.ahead}</Pill>}
         {g && g.behind > 0 && <Pill tone="info">↓{g.behind}</Pill>}
-        {g?.is_repo && dirty === 0 && g.ahead === 0 && g.behind === 0 && <Pill tone="ok" dot>干净</Pill>}
+        {g?.is_repo && dirty === 0 && g.ahead === 0 && g.behind === 0 && (
+          <Pill tone="ok" dot>
+            干净
+          </Pill>
+        )}
       </span>
     </button>
   )

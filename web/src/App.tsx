@@ -5,7 +5,6 @@ import { usePresence } from './shell/motion'
 import { api } from './api'
 import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
 import { PanelSettingsModal } from './components/PanelSettingsModal'
-import { DeployModule } from './modules/deploy/DeployModule'
 import { LocalModule } from './modules/local/LocalModule'
 import { ScheduleModule, ScheduleReminders } from './modules/schedule/ScheduleModule'
 import { ProjectsModule } from './modules/projects/ProjectsModule'
@@ -14,7 +13,7 @@ import { RSSModule } from './modules/rss/RSSModule'
 import { ConnectorsModal } from './components/ConnectorsModal'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { ShellContext, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type ShellApi } from './shell/context'
-import { isKnownModule, readHash } from './shell/hash'
+import { canonicalModule, isKnownModule, readHash } from './shell/hash'
 import { LiveProvider, useLiveEvent } from './shell/live'
 import { HomeModule } from './workbench/HomeModule'
 import { ErrorToasts, NotificationCenter } from './workbench/NotificationCenter'
@@ -45,7 +44,7 @@ function initialModule(): ModuleId {
   if (h.module) return h.module
   try {
     const saved = localStorage.getItem('dashbord_module')
-    if (saved && isKnownModule(saved)) return saved
+    if (saved && isKnownModule(canonicalModule(saved))) return canonicalModule(saved)
   } catch {
     // ignore
   }
@@ -63,7 +62,8 @@ function ManifestSync({ onChange }: { onChange: () => void }) {
 /** Panel shell: authentication, module switching, toasts, confirmations, ⌘K palette. */
 export default function App() {
   const [module, setModuleState] = useState<ModuleId>(initialModule)
-  const setModule = useCallback((m: ModuleId) => {
+  const setModule = useCallback((target: ModuleId) => {
+    const m = canonicalModule(target)
     setModuleState(m)
     try {
       localStorage.setItem('dashbord_module', m)
@@ -145,7 +145,7 @@ export default function App() {
 
   // A connector module that is not enabled (or unknown) falls back to the workbench home.
   useEffect(() => {
-    if (!manifestsLoaded || ['home', 'projects', 'deploy', 'local', 'schedule', 'notes', 'rss'].includes(module)) return
+    if (!manifestsLoaded || ['home', 'projects', 'local', 'schedule', 'notes', 'rss'].includes(module)) return
     if (!connectors.some((c) => c.id === module && c.enabled)) setModuleState('home')
   }, [manifestsLoaded, connectors, module])
 
@@ -355,7 +355,6 @@ export default function App() {
         <HomeModule active={module === 'home'} />
         {/* Builtin modules stay mounted so state survives switching and ⌘K can search across them. */}
         <ProjectsModule active={module === 'projects'} />
-        <DeployModule active={module === 'deploy'} />
         <LocalModule active={module === 'local'} />
         <ScheduleModule active={module === 'schedule'} />
         <NotesModule active={module === 'notes'} />

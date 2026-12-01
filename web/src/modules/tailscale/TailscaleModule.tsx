@@ -824,7 +824,7 @@ function LoginTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
           )}
           <div className="flex items-start gap-1.5 border-t border-hairline-soft pt-3 text-[12px] text-muted">
             <Network className="mt-0.5 h-3 w-3 shrink-0" />
-            在「远程部署」中一键安装 Headscale 后，服务器地址会自动加入上面的常用控制服务器
+            在「项目 · 机器」中一键安装 Headscale 后，服务器地址会自动加入上面的常用控制服务器
           </div>
         </div>
       </div>
