@@ -1,4 +1,4 @@
-.PHONY: dev dev-api dev-web web build release package checksums clean version install-launchd uninstall-launchd test test-race
+.PHONY: dev dev-api dev-web web build release package checksums clean version tag tag-patch tag-minor tag-major install-launchd uninstall-launchd test test-race
 
 # Version: from the current git tag (v1.2.3), else a describe string; override with `make release VERSION=v1.2.3`.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -49,6 +49,23 @@ checksums:
 
 version:
 	@echo $(VERSION)
+
+# Cut a release tag and push it; the push triggers the GitHub release workflow.
+#   make tag                 bump patch from the latest v* tag (first release: v0.1.0)
+#   make tag TAG=v1.2.3      explicit tag
+#   make tag BUMP=minor PRE=rc.1   -> v1.3.0-rc.1 (pre-release)
+#   YES=1 skips the prompt; ALLOW_ANY_BRANCH=1 allows tagging outside main.
+tag:
+	@./scripts/release_tag.sh
+
+tag-patch:
+	@BUMP=patch ./scripts/release_tag.sh
+
+tag-minor:
+	@BUMP=minor ./scripts/release_tag.sh
+
+tag-major:
+	@BUMP=major ./scripts/release_tag.sh
 
 clean:
 	rm -rf bin $(DIST) web/dist

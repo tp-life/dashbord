@@ -83,8 +83,12 @@ make release                    # 交叉编译 linux/darwin × amd64/arm64，产
 make release VERSION=v1.2.3     # 指定版本号（默认取 git describe）
 ```
 推送 `v*` 标签会触发 GitHub Actions（`.github/workflows/release.yml`）：运行测试、执行 `make release`，并创建 GitHub Release 上传各平台压缩包；带 `-` 的标签（如 `v1.2.0-rc.1`）发布为预发布版本。
+一键打标签并发布（需在 main 上、工作区干净且已与远端同步，确认后推送标签触发发版）：
 ```bash
-git tag v1.2.3 && git push origin v1.2.3
+make tag                    # 在最新 v* 标签上递增补丁号（首次为 v0.1.0）
+make tag-minor              # 或 tag-major
+make tag TAG=v1.2.3         # 指定标签
+make tag BUMP=minor PRE=rc.1  # 预发布 v1.3.0-rc.1
 ```
 
 ## 数据与产物存放路径
