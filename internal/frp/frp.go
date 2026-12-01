@@ -516,6 +516,63 @@ type ClientOptions struct {
 	Visitors   []Visitor `json:"visitors,omitempty"`
 	// Extra is TOML kept verbatim from an imported config (visitors, plugins, transport...).
 	Extra string `json:"extra"`
+
+	// Form settings (persisted in frp_clients.options_json).
+	Protocol          string `json:"protocol,omitempty"`           // "" | tcp | kcp | quic | websocket | wss
+	TLSEnable         *bool  `json:"tls_enable,omitempty"`         // nil = frp default
+	TCPMux            *bool  `json:"tcp_mux,omitempty"`            // nil = frp default
+	PoolCount         int    `json:"pool_count,omitempty"`         // 0 = frp default
+	HeartbeatInterval int    `json:"heartbeat_interval,omitempty"` // 0 = frp default (seconds)
+	HeartbeatTimeout  int    `json:"heartbeat_timeout,omitempty"`  // 0 = frp default (seconds)
+	LogLevel          string `json:"log_level,omitempty"`          // trace | debug | info | warn | error
+	LogMaxDays        int    `json:"log_max_days,omitempty"`       // 0 = frp default
+	LoginFailExit     *bool  `json:"login_fail_exit,omitempty"`    // nil = false
+}
+
+// ClientSettings is the subset of ClientOptions persisted in frp_clients.options_json.
+type ClientSettings struct {
+	Protocol          string `json:"protocol,omitempty"`
+	TLSEnable         *bool  `json:"tls_enable,omitempty"`
+	TCPMux            *bool  `json:"tcp_mux,omitempty"`
+	PoolCount         int    `json:"pool_count,omitempty"`
+	HeartbeatInterval int    `json:"heartbeat_interval,omitempty"`
+	HeartbeatTimeout  int    `json:"heartbeat_timeout,omitempty"`
+	LogLevel          string `json:"log_level,omitempty"`
+	LogMaxDays        int    `json:"log_max_days,omitempty"`
+	LoginFailExit     *bool  `json:"login_fail_exit,omitempty"`
+}
+
+var clientProtocols = map[string]bool{"": true, "tcp": true, "kcp": true, "quic": true, "websocket": true, "wss": true}
+
+// Settings returns the form settings portion of o.
+func (o ClientOptions) Settings() ClientSettings {
+	return ClientSettings{
+		Protocol: o.Protocol, TLSEnable: o.TLSEnable, TCPMux: o.TCPMux, PoolCount: o.PoolCount,
+		HeartbeatInterval: o.HeartbeatInterval, HeartbeatTimeout: o.HeartbeatTimeout,
+		LogLevel: o.LogLevel, LogMaxDays: o.LogMaxDays, LoginFailExit: o.LoginFailExit,
+	}
+}
+
+// ApplySettings copies form settings into o.
+func (o *ClientOptions) ApplySettings(s ClientSettings) {
+	o.Protocol, o.TLSEnable, o.TCPMux, o.PoolCount = s.Protocol, s.TLSEnable, s.TCPMux, s.PoolCount
+	o.HeartbeatInterval, o.HeartbeatTimeout = s.HeartbeatInterval, s.HeartbeatTimeout
+	o.LogLevel, o.LogMaxDays, o.LoginFailExit = s.LogLevel, s.LogMaxDays, s.LoginFailExit
+}
+
+// SavedJSON serialises the client form settings for storage in frp_clients.options_json.
+func (o ClientOptions) SavedJSON() string {
+	b, _ := json.Marshal(o.Settings())
+	return string(b)
+}
+
+// ParseClientSavedSettings decodes frp_clients.options_json into ClientSettings.
+func ParseClientSavedSettings(raw string) ClientSettings {
+	var s ClientSettings
+	if strings.TrimSpace(raw) != "" {
+		_ = json.Unmarshal([]byte(raw), &s)
+	}
+	return s
 }
 
 // Normalize fills defaults and validates the connection part (proxies are validated on save).
@@ -555,6 +612,31 @@ func (o *ClientOptions) Normalize() error {
 	if !tokenRe.MatchString(o.AdminPass) {
 		return errors.New("管理密码格式不正确")
 	}
+	o.Protocol = strings.ToLower(strings.TrimSpace(o.Protocol))
+	if !clientProtocols[o.Protocol] {
+		return errors.New("传输协议只能是 tcp / kcp / quic / websocket / wss")
+	}
+	if o.PoolCount < 0 || o.PoolCount > 100 {
+		return errors.New("连接池大小需在 0-100 之间")
+	}
+	if o.HeartbeatInterval < 0 || o.HeartbeatInterval > 3600 {
+		return errors.New("心跳间隔需在 0-3600 秒之间")
+	}
+	if o.HeartbeatTimeout < 0 || o.HeartbeatTimeout > 3600 {
+		return errors.New("心跳超时需在 0-3600 秒之间")
+	}
+	if o.HeartbeatInterval > 0 && o.HeartbeatTimeout > 0 && o.HeartbeatTimeout <= o.HeartbeatInterval {
+		return errors.New("心跳超时需大于心跳间隔")
+	}
+	if o.LogLevel = strings.ToLower(strings.TrimSpace(o.LogLevel)); o.LogLevel == "" {
+		o.LogLevel = "info"
+	}
+	if !logLevels[o.LogLevel] {
+		return errors.New("日志级别只能是 trace / debug / info / warn / error")
+	}
+	if o.LogMaxDays < 0 || o.LogMaxDays > 365 {
+		return errors.New("日志保留天数需在 0-365 之间")
+	}
 	return nil
 }
 
@@ -572,7 +654,11 @@ func (o *ClientOptions) RenderConfig() string {
 	if o.User != "" {
 		w("user = %s", q(o.User))
 	}
-	w("loginFailExit = false")
+	loginFailExit := false
+	if o.LoginFailExit != nil {
+		loginFailExit = *o.LoginFailExit
+	}
+	w("loginFailExit = %t", loginFailExit)
 	w("")
 	w("webServer.addr = %s", q("127.0.0.1"))
 	w("webServer.port = %d", o.AdminPort)
@@ -580,7 +666,35 @@ func (o *ClientOptions) RenderConfig() string {
 	w("webServer.password = %s", q(o.AdminPass))
 	w("")
 	w("log.to = %s", q("console"))
-	w("log.level = %s", q("info"))
+	level := o.LogLevel
+	if level == "" {
+		level = "info"
+	}
+	w("log.level = %s", q(level))
+	if o.LogMaxDays > 0 {
+		w("log.maxDays = %d", o.LogMaxDays)
+	}
+	if o.Protocol != "" || o.TLSEnable != nil || o.TCPMux != nil || o.PoolCount > 0 || o.HeartbeatInterval > 0 || o.HeartbeatTimeout > 0 {
+		w("")
+		if o.Protocol != "" {
+			w("transport.protocol = %s", q(o.Protocol))
+		}
+		if o.TLSEnable != nil {
+			w("transport.tls.enable = %t", *o.TLSEnable)
+		}
+		if o.TCPMux != nil {
+			w("transport.tcpMux = %t", *o.TCPMux)
+		}
+		if o.PoolCount > 0 {
+			w("transport.poolCount = %d", o.PoolCount)
+		}
+		if o.HeartbeatInterval > 0 {
+			w("transport.heartbeatInterval = %d", o.HeartbeatInterval)
+		}
+		if o.HeartbeatTimeout > 0 {
+			w("transport.heartbeatTimeout = %d", o.HeartbeatTimeout)
+		}
+	}
 	if extra := strings.TrimSpace(o.Extra); extra != "" {
 		w("")
 		w("# ---- 原有配置（导入时保留，Dashbord 不解析） ----")

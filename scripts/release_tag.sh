@@ -32,7 +32,7 @@ else
 fi
 
 existing="$(git tag --points-at HEAD --list 'v[0-9]*' | head -n1)"
-[ -z "$existing" ] || die "当前提交已经是 $existing，没有新提交可发布"
+[ -z "$existing" ] || die "当前提交已经是 ${existing}，没有新提交可发布"
 
 if [ -n "${TAG:-}" ]; then
   tag="$TAG"
@@ -58,7 +58,7 @@ fi
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && die "标签 $tag 已存在"
 
 prev="$(git describe --tags --abbrev=0 2>/dev/null || true)"
-echo "将在 $(git rev-parse --short HEAD)（$current）上创建 $tag 并推送到 $REMOTE${prev:+，上一个标签 $prev}"
+echo "将在 $(git rev-parse --short HEAD)（${current}）上创建 ${tag} 并推送到 ${REMOTE}${prev:+，上一个标签 ${prev}}"
 if [ -n "$prev" ]; then
   git --no-pager log --oneline "$prev..HEAD" | head -n 20
 fi
@@ -74,7 +74,7 @@ if ! git push "$REMOTE" "$tag"; then
   die "推送失败，已删除本地标签 $tag"
 fi
 
-echo "已推送 $tag，GitHub Actions 正在构建发布。"
+echo "已推送 ${tag}，GitHub Actions 正在构建发布。"
 url="$(git remote get-url "$REMOTE" 2>/dev/null || true)"
 if [[ "$url" == *github.com* ]]; then
   repo="$(sed -E 's#(git@|https://)github.com[:/]##; s#\.git$##' <<<"$url")"

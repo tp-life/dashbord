@@ -26,6 +26,8 @@ export interface FrpServer {
   version: string
   managed: boolean
   external: boolean
+  has_token?: boolean
+  secret_unreadable?: boolean
   config_path: string
   service: string
   client_count: number
@@ -434,6 +436,13 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
                       )
                     )}
                     {s.version && <Tag mono>v{s.version}</Tag>}
+                    {s.secret_unreadable ? (
+                      <Pill tone="warn" title="本地 master.key 无法解密该服务端的 Token / 管理密码（例如数据迁移自另一台机器）">
+                        密钥无法解密
+                      </Pill>
+                    ) : (
+                      s.has_token === false && <Tag>无 Token</Tag>
+                    )}
                     {s.subdomain_host ? <Tag mono>*.{s.subdomain_host}</Tag> : <Tag>未启用 HTTP 子域名</Tag>}
                     {s.allow_ports && <Tag mono>端口 {s.allow_ports}</Tag>}
                     <Tag>{s.client_count} 个客户端</Tag>
@@ -450,7 +459,7 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
                         : [
                       { label: '配置', icon: Settings2, onClick: () => setSettings(s) },
                       { label: '查看配置文件', icon: FileCode2, onClick: () => setViewConfig(s) },
-                      { label: '修改客户端连接地址', icon: Pencil, onClick: () => setEditAddr(s) },
+                      { label: !s.host_name ? '修改连接信息' : '修改客户端连接地址', icon: Pencil, onClick: () => setEditAddr(s) },
                       ...(!s.managed && !s.dashboard_port ? [{ label: '开启管理 API', icon: Gauge, onClick: () => enableAPI(s) }] : []),
                       s.managed
                         ? { label: '重新安装 / 升级', icon: RotateCw, onClick: () => openDeployHost({ kind: 'frp', mode: 'frps', hostId: s.host_id, from: FRP_SERVERS }) }
@@ -461,9 +470,30 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
                   />
                 }
               >
+                {s.secret_unreadable && (
+                  <div className="mb-3">
+                    <Notice tone="warn">
+                      无法解密该服务端的 Token 与管理密码（可能来自另一台机器的数据库），客户端将无法通过认证。
+                      {(s.external || !s.host_name) && (
+                        <button type="button" className="ml-2 text-tone-info underline" onClick={() => setEditAddr(s)}>
+                          重新填写 Token
+                        </button>
+                      )}
+                    </Notice>
+                  </div>
+                )}
                 {s.external ? (
-                  <Notice tone="info">
-                    外部服务端：Dashbord 只记录地址、端口和 Token，用来生成客户端配置；不显示在线状态。若它在你的某台机器上，可以在「部署」中添加这台机器，再在服务端页接管它。
+                  <Notice tone={s.has_token === false && !s.secret_unreadable ? 'warn' : 'info'}>
+                    {s.has_token === false && !s.secret_unreadable ? (
+                      <>
+                        外部服务端当前未记录 Token；若服务端开启了 Token 认证，客户端将无法连接。
+                        <button type="button" className="ml-2 text-tone-info underline" onClick={() => setEditAddr(s)}>
+                          补充 Token
+                        </button>
+                      </>
+                    ) : (
+                      '外部服务端：Dashbord 只记录地址、端口和 Token，用来生成客户端配置；不显示在线状态。若它在你的某台机器上，可以在「部署」中添加这台机器，再在服务端页接管它。'
+                    )}
                   </Notice>
                 ) : !s.dashboard_port ? (
                   <Notice tone="info">
@@ -511,6 +541,7 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
 
 function AddrEditor({ server, onClose, onSaved }: { server: FrpServer; onClose: () => void; onSaved: () => void }) {
   const { notify } = useShell()
+  const editConn = server.external || !server.host_name
   const [addr, setAddr] = useState(server.addr)
   const [port, setPort] = useState(String(server.bind_port))
   const [token, setToken] = useState('')
@@ -519,7 +550,7 @@ function AddrEditor({ server, onClose, onSaved }: { server: FrpServer; onClose: 
   const save = async () => {
     setBusy(true)
     try {
-      const body = server.external ? { addr, bind_port: Number(port) || 0, token, subdomain_host: sub } : { addr }
+      const body = editConn ? { addr, bind_port: Number(port) || 0, token, subdomain_host: sub } : { addr }
       const r = await api<{ warning?: string }>(`/api/frp/servers/${server.id}`, { method: 'PUT', body: JSON.stringify(body) })
       notify(r.warning || '已保存，并已更新所有客户端配置', Boolean(r.warning))
       onSaved()
@@ -531,25 +562,32 @@ function AddrEditor({ server, onClose, onSaved }: { server: FrpServer; onClose: 
     }
   }
   return (
-    <Modal title={server.external ? '修改外部服务端连接信息' : '修改客户端连接地址'} onClose={onClose}>
+    <Modal title={editConn ? '修改服务端连接信息' : '修改客户端连接地址'} onClose={onClose}>
       <div className="space-y-3">
         <div className="grid grid-cols-3 gap-3">
-          <div className={server.external ? 'col-span-2' : 'col-span-3'}>
+          <div className={editConn ? 'col-span-2' : 'col-span-3'}>
             <label className="ui-label">地址（IP 或域名）</label>
             <input className="ui-input font-mono" value={addr} onChange={(e) => setAddr(e.target.value)} />
           </div>
-          {server.external && (
+          {editConn && (
             <div>
               <label className="ui-label">端口</label>
               <input className="ui-input font-mono" value={port} onChange={(e) => setPort(e.target.value)} />
             </div>
           )}
         </div>
-        {server.external && (
+        {editConn && (
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="ui-label">Token</label>
-              <input className="ui-input font-mono" type="password" autoComplete="new-password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="留空不修改" />
+              <input
+                className="ui-input font-mono"
+                type="password"
+                autoComplete="new-password"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                placeholder={server.has_token ? '留空不修改' : '当前无 Token，若服务端需认证请填写'}
+              />
             </div>
             <div>
               <label className="ui-label">子域名根域（可选）</label>
@@ -559,7 +597,7 @@ function AddrEditor({ server, onClose, onSaved }: { server: FrpServer; onClose: 
         )}
       </div>
       <p className="mt-2 text-muted">
-        {server.external ? '这里只修改 Dashbord 的记录（服务端本身不受影响），' : ''}保存后会向连接到该服务端的 Dashbord 客户端重新下发配置。
+        {editConn ? '这里只修改 Dashbord 的记录（服务端本身不受影响），' : ''}保存后会向连接到该服务端的 Dashbord 客户端重新下发配置。
       </p>
       <div className="mt-4 flex justify-end">
         <button className="ui-btn ui-btn-primary" disabled={busy} onClick={save}>
@@ -803,6 +841,7 @@ function LocalInstall({ servers, current, onClose, onDone }: { servers: FrpServe
       .catch(() => setBinaries([]))
   }, [])
   const known = (binaries || []).some((b) => b.path === bin)
+  const selectedServer = servers.find((s) => s.id === serverId)
   const install = async () => {
     setBusy(true)
     setErr('')
@@ -837,6 +876,15 @@ function LocalInstall({ servers, current, onClose, onDone }: { servers: FrpServe
               </option>
             ))}
           </select>
+          {selectedServer && selectedServer.has_token === false && (
+            <div className="mt-2">
+              <Notice tone="warn">
+                {selectedServer.secret_unreadable
+                  ? '该服务端的密钥无法解密（可能来自其他机器的数据），安装后的 frpc 不会写入 Token，可能无法连上服务端。建议先在「服务端」页补充 Token 或重新接管。'
+                  : '该服务端记录没有 Token，安装后的 frpc 不会写入 auth.token；若服务端开启了 Token 认证将无法连接，请先在「服务端」页补充 Token。'}
+              </Notice>
+            </div>
+          )}
         </div>
         <div>
           <label className="ui-label">frpc 程序</label>

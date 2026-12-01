@@ -8,7 +8,7 @@ PLIST_PATH="$HOME/Library/LaunchAgents/com.dashbord.panel.plist"
 LEGACY_PLIST="$HOME/Library/LaunchAgents/com.local.dashbord.plist"
 
 if [ ! -x "$BIN_PATH" ]; then
-  echo "未找到可执行文件 $BIN_PATH，请先运行 make build"
+  echo "未找到可执行文件 ${BIN_PATH}，请先运行 make build"
   exit 1
 fi
 

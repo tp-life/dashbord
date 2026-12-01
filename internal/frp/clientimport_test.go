@@ -120,6 +120,16 @@ func TestParseClientConfigYAMLAndINI(t *testing.T) {
 	if _, err := ParseClientConfig("toml", `serverPort = 7000`, ""); err == nil {
 		t.Fatal("missing serverAddr accepted")
 	}
+
+	// Numeric token in YAML and UTF-8 BOM in INI must not drop the token.
+	icNum, err := ParseClientConfig("yaml", "serverAddr: 1.2.3.4\nauth:\n  token: 12345678\n", "")
+	if err != nil || icNum.Token != "12345678" || !icNum.HasToken {
+		t.Fatalf("yaml numeric token: %+v %v", icNum, err)
+	}
+	icBOM, err := ParseClientConfig("ini", "\uFEFF[common]\nserver_addr = 1.2.3.4\ntoken = bomtok\n", "")
+	if err != nil || icBOM.Token != "bomtok" {
+		t.Fatalf("ini BOM: %+v %v", icBOM, err)
+	}
 }
 
 func TestValidateClientExtra(t *testing.T) {

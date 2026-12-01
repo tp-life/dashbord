@@ -300,7 +300,7 @@ func decodeB64Line(out string) (string, error) {
 func (m *Module) resyncServer(ctx context.Context, client *sshkit.Client, srv *store.FrpServer) bool {
 	p := configPathOf(srv)
 	content, err := readRemoteFile(client, p)
-	if err != nil {
+	if err != nil || strings.TrimSpace(content) == "" {
 		return false
 	}
 	st, err := frpkit.ParseServerConfig(frpkit.ConfigFormat(p), content)

@@ -31,9 +31,11 @@ type FrpServer struct {
 	Options   string    `json:"-"`
 	CreatedAt time.Time `json:"created_at"`
 	// Decrypted secrets, never serialized.
-	Token         string `json:"-"`
-	DashboardPass string `json:"-"`
-	External      bool   `json:"external"` // derived: not on a managed host (known only from an imported frpc config)
+	Token            string `json:"-"`
+	DashboardPass    string `json:"-"`
+	HasToken         bool   `json:"has_token"`
+	SecretUnreadable bool   `json:"secret_unreadable,omitempty"`
+	External         bool   `json:"external"` // derived: not on a managed host (known only from an imported frpc config)
 }
 
 // FrpExternalPrefix marks the host_id of a server that is not on a managed host.
@@ -56,7 +58,9 @@ type FrpClient struct {
 	// downloading its own ("" = Dashbord's copy). Local clients only.
 	BinPath string `json:"bin_path"`
 	// Extra is TOML kept verbatim from an imported config, appended to the generated frpc.toml.
-	Extra     string    `json:"extra"`
+	Extra string `json:"extra"`
+	// Options holds the client form settings (JSON: transport, log, loginFailExit).
+	Options   string    `json:"-"`
 	CreatedAt time.Time `json:"created_at"`
 	AdminPass string    `json:"-"`
 }
@@ -161,6 +165,7 @@ CREATE INDEX IF NOT EXISTS idx_frp_proxies_client ON frp_proxies(client_id);
 	for _, c := range [][2]string{
 		{"bin_path", "TEXT NOT NULL DEFAULT ''"},
 		{"extra_toml", "TEXT NOT NULL DEFAULT ''"},
+		{"options_json", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := s.ensureColumn("frp_clients", c[0], c[1]); err != nil {
 			return err
@@ -198,8 +203,11 @@ func (s *Store) scanFrpServer(row interface{ Scan(...any) error }) (*FrpServer, 
 	v.Managed = managed == 1
 	v.External = strings.HasPrefix(v.HostID, FrpExternalPrefix)
 	var sec frpServerSecrets
-	s.unmarshalProtectedJSON(enc, &sec)
+	if !s.unmarshalProtectedJSONChecked(enc, &sec) {
+		v.SecretUnreadable = true
+	}
 	v.Token, v.DashboardPass = sec.Token, sec.DashboardPass
+	v.HasToken = v.Token != ""
 	return &v, nil
 }
 
@@ -284,12 +292,12 @@ func (s *Store) DeleteFrpServer(id string) error {
 
 // ---------- clients ----------
 
-const frpClientCols = `c.id, c.server_id, c.host_id, COALESCE(h.name, ''), c.name, c.admin_port, c.admin_user, c.version, c.bin_path, c.extra_toml, c.secrets_enc, c.created_at`
+const frpClientCols = `c.id, c.server_id, c.host_id, COALESCE(h.name, ''), c.name, c.admin_port, c.admin_user, c.version, c.bin_path, c.extra_toml, c.options_json, c.secrets_enc, c.created_at`
 
 func (s *Store) scanFrpClient(row interface{ Scan(...any) error }) (*FrpClient, error) {
 	var v FrpClient
 	var enc string
-	if err := row.Scan(&v.ID, &v.ServerID, &v.HostID, &v.HostName, &v.Name, &v.AdminPort, &v.AdminUser, &v.Version, &v.BinPath, &v.Extra, &enc, &v.CreatedAt); err != nil {
+	if err := row.Scan(&v.ID, &v.ServerID, &v.HostID, &v.HostName, &v.Name, &v.AdminPort, &v.AdminUser, &v.Version, &v.BinPath, &v.Extra, &v.Options, &enc, &v.CreatedAt); err != nil {
 		return nil, err
 	}
 	var sec frpClientSecrets
@@ -339,12 +347,12 @@ func (s *Store) UpsertFrpClient(v *FrpClient) error {
 	} else {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO frp_clients (id, server_id, host_id, name, admin_port, admin_user, version, bin_path, extra_toml, secrets_enc, created_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?)
+	_, err = s.db.Exec(`INSERT INTO frp_clients (id, server_id, host_id, name, admin_port, admin_user, version, bin_path, extra_toml, options_json, secrets_enc, created_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET server_id=excluded.server_id, name=excluded.name, admin_port=excluded.admin_port,
 	admin_user=excluded.admin_user, version=excluded.version, bin_path=excluded.bin_path, extra_toml=excluded.extra_toml,
-	secrets_enc=excluded.secrets_enc`,
-		v.ID, v.ServerID, v.HostID, v.Name, v.AdminPort, v.AdminUser, v.Version, v.BinPath, v.Extra, enc, v.CreatedAt)
+	options_json=excluded.options_json, secrets_enc=excluded.secrets_enc`,
+		v.ID, v.ServerID, v.HostID, v.Name, v.AdminPort, v.AdminUser, v.Version, v.BinPath, v.Extra, v.Options, enc, v.CreatedAt)
 	return err
 }
 

@@ -279,18 +279,22 @@ func (s *Store) marshalEncryptedJSON(v any) (string, error) {
 }
 
 func (s *Store) unmarshalProtectedJSON(stored string, dest any) {
+	_ = s.unmarshalProtectedJSONChecked(stored, dest)
+}
+
+func (s *Store) unmarshalProtectedJSONChecked(stored string, dest any) bool {
 	stored = strings.TrimSpace(stored)
 	if stored == "" {
-		return
+		return true
 	}
 	if strings.HasPrefix(stored, encPrefix) {
 		plain, err := s.cipher.Decrypt(strings.TrimPrefix(stored, encPrefix))
-		if err == nil && plain != "" {
-			_ = json.Unmarshal([]byte(plain), dest)
+		if err != nil || plain == "" {
+			return false
 		}
-		return
+		return json.Unmarshal([]byte(plain), dest) == nil
 	}
-	_ = json.Unmarshal([]byte(stored), dest)
+	return json.Unmarshal([]byte(stored), dest) == nil
 }
 
 func (s *Store) migrateEncryptSensitiveColumns() error {

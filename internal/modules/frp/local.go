@@ -435,6 +435,9 @@ func (m *Module) installLocal(ctx context.Context, srv *store.FrpServer, rec *st
 		return err
 	}
 	m.ensureLocalServiceListed()
+	if srv.Token == "" {
+		emit("提示：该服务端记录没有 Token，frpc 将以无 Token 方式连接；若服务端开启了 Token 认证，请在「服务端」页补充 Token 后重新推送配置")
+	}
 	emit(fmt.Sprintf("本机 frpc 已就绪，连接 %s:%d", srv.Addr, srv.BindPort))
 	return nil
 }

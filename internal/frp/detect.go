@@ -346,7 +346,7 @@ func ReadFileScript(p string) (string, error) {
 	if !safePathRe.MatchString(p) || strings.Contains(p, "/../") {
 		return "", fmt.Errorf("配置路径不受支持: %s", p)
 	}
-	return "set -e\nbase64 -w0 " + ShellSingleQuote(p) + " 2>/dev/null || base64 " + ShellSingleQuote(p) + " | tr -d '\\n'\n", nil
+	return "set -euo pipefail\ntest -f " + ShellSingleQuote(p) + "\nbase64 -w0 " + ShellSingleQuote(p) + " 2>/dev/null || base64 " + ShellSingleQuote(p) + " | tr -d '\\n'\n", nil
 }
 
 // RenderStopScript stops and disables every foreign instance found by d (used before replacing it).

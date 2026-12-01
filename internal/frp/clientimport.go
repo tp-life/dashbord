@@ -257,9 +257,34 @@ func ValidateClientExtra(extra string, tokenAuth bool) error {
 	return nil
 }
 
+// ValidateClientExtraForOptions checks extra TOML against both Dashbord-owned keys and any
+// transport settings already set via the client settings form (avoiding duplicate TOML tables/keys).
+func ValidateClientExtraForOptions(extra string, o *ClientOptions) error {
+	if err := ValidateClientExtra(extra, o.Token != ""); err != nil {
+		return err
+	}
+	extra = strings.TrimSpace(extra)
+	if extra == "" {
+		return nil
+	}
+	hasFormTransport := o.Protocol != "" || o.TLSEnable != nil || o.TCPMux != nil || o.PoolCount > 0 || o.HeartbeatInterval > 0 || o.HeartbeatTimeout > 0
+	if !hasFormTransport {
+		return nil
+	}
+	m := map[string]any{}
+	if _, err := toml.Decode(extra, &m); err != nil {
+		return fmt.Errorf("保留配置不是有效的 TOML: %w", err)
+	}
+	if _, ok := m["transport"]; ok {
+		return errors.New("附加配置中已包含 transport 设置；请在表单中修改传输参数并移除附加配置里的 transport，避免 TOML 重复定义")
+	}
+	return nil
+}
+
 // parseClientINI converts the common part of a legacy INI frpc config. Only plain tcp / udp /
 // http proxies can be converted; everything else is reported and skipped.
 func parseClientINI(content string) (*ImportedClient, error) {
+	content = strings.TrimPrefix(content, "\uFEFF")
 	ic := &ImportedClient{Format: "ini", isINI: true, raw: map[string]map[string]any{}, Proxies: []Proxy{}, Kept: []string{}, Warnings: []string{}}
 	sections := map[string]map[string]string{}
 	var order []string

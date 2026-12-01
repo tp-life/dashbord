@@ -90,6 +90,7 @@ func ParseServerConfig(format, content string) (*ServerSettings, error) {
 }
 
 func parseServerINI(content string) *ServerSettings {
+	content = strings.TrimPrefix(content, "\uFEFF")
 	common := map[string]string{}
 	section := ""
 	sc := bufio.NewScanner(strings.NewReader(content))
@@ -195,8 +196,20 @@ func at(m map[string]any, keys ...string) any {
 }
 
 func strAt(m map[string]any, keys ...string) string {
-	if s, ok := at(m, keys...).(string); ok {
-		return s
+	switch v := at(m, keys...).(type) {
+	case string:
+		return v
+	case int:
+		return strconv.Itoa(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case uint64:
+		return strconv.FormatUint(v, 10)
+	case float64:
+		if v == float64(int64(v)) {
+			return strconv.FormatInt(int64(v), 10)
+		}
+		return strconv.FormatFloat(v, 'f', -1, 64)
 	}
 	return ""
 }

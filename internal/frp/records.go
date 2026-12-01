@@ -39,6 +39,7 @@ func ClientFromRecords(srv *store.FrpServer, c *store.FrpClient, proxies []*stor
 		AdminPass:  c.AdminPass,
 		Extra:      c.Extra,
 	}
+	o.ApplySettings(ParseClientSavedSettings(c.Options))
 	for _, p := range proxies {
 		if !p.Enabled {
 			continue

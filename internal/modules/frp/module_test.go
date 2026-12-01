@@ -1,7 +1,9 @@
 package frp
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/BurntSushi/toml"
+	"github.com/go-chi/chi/v5"
 
 	"dashbord/internal/cmdkit"
 	"dashbord/internal/crypto"
@@ -388,5 +391,142 @@ func TestP2PTunnelAndVisitor(t *testing.T) {
 	_ = m.refreshVisitors(context.Background(), ssh.ID, true)
 	if left, _ := st.ListFrpVisitorsOf(ssh.ID); len(left) != 0 {
 		t.Fatal("visitor not removed with its target")
+	}
+}
+
+func TestHandleClientConfigMasksSafely(t *testing.T) {
+	st := openStore(t)
+	m := New(st, &fakeRunner{}, &fakeLocal{}, t.TempDir())
+	r := chi.NewRouter()
+	m.Mount(r)
+
+	fetchCfg := func(clientID string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/frp/clients/"+clientID+"/config", nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Config string `json:"config"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Config
+	}
+
+	// Case 1: server has empty Token (e.g. external / adopted without token / unreadable secret).
+	srvEmpty := &store.FrpServer{HostID: store.NewExternalFrpHostID(), Addr: "1.2.3.4", BindPort: 7000, Token: ""}
+	if err := st.UpsertFrpServer(srvEmpty); err != nil {
+		t.Fatal(err)
+	}
+	cliEmpty := &store.FrpClient{ServerID: srvEmpty.ID, Name: "local", AdminPort: 7400, AdminUser: "admin", AdminPass: "adm-12345678"}
+	if err := st.UpsertFrpClient(cliEmpty); err != nil {
+		t.Fatal(err)
+	}
+	cfg := fetchCfg(cliEmpty.ID)
+	if strings.Contains(cfg, "********#********") {
+		t.Fatalf("empty token garbled config:\n%s", cfg)
+	}
+	if strings.Contains(cfg, "adm-12345678") {
+		t.Fatalf("admin pass leaked:\n%s", cfg)
+	}
+	parsed := map[string]any{}
+	if _, err := toml.Decode(cfg, &parsed); err != nil {
+		t.Fatalf("masked config is not valid TOML: %v\n%s", err, cfg)
+	}
+	if !strings.Contains(cfg, `serverAddr = "1.2.3.4"`) || !strings.Contains(cfg, `webServer.password = "********"`) {
+		t.Fatalf("unexpected masked config:\n%s", cfg)
+	}
+
+	// Case 2: short token must not corrupt IP addresses or ports, and P2P secretKey must be masked.
+	srvShort := &store.FrpServer{HostID: store.NewExternalFrpHostID(), Addr: "123.1.2.3", BindPort: 7000, Token: "123"}
+	if err := st.UpsertFrpServer(srvShort); err != nil {
+		t.Fatal(err)
+	}
+	cliShort := &store.FrpClient{ServerID: srvShort.ID, HostID: "h2", Name: "node", AdminPort: 7400, AdminUser: "admin", AdminPass: "adm-87654321"}
+	if err := st.UpsertFrpClient(cliShort); err != nil {
+		t.Fatal(err)
+	}
+	p2p := &store.FrpProxy{ClientID: cliShort.ID, Name: "ssh-p2p", Type: "stcp", LocalIP: "127.0.0.1", LocalPort: 22, SecretKey: "p2p-secret-key", Enabled: true}
+	if err := st.SaveFrpProxy(p2p); err != nil {
+		t.Fatal(err)
+	}
+	cfg2 := fetchCfg(cliShort.ID)
+	if !strings.Contains(cfg2, `serverAddr = "123.1.2.3"`) || !strings.Contains(cfg2, `auth.token = "********"`) {
+		t.Fatalf("short token corrupted config:\n%s", cfg2)
+	}
+	if strings.Contains(cfg2, "p2p-secret-key") || strings.Contains(cfg2, "adm-87654321") {
+		t.Fatalf("secrets leaked:\n%s", cfg2)
+	}
+	parsed2 := map[string]any{}
+	if _, err := toml.Decode(cfg2, &parsed2); err != nil {
+		t.Fatalf("short-token masked config is not valid TOML: %v\n%s", err, cfg2)
+	}
+}
+
+func TestUpdateOrphanedServerToken(t *testing.T) {
+	st := openStore(t)
+	// A non-external server whose host record does not exist on this machine.
+	srv := &store.FrpServer{HostID: "missing-host-id", Addr: "1.2.3.4", BindPort: 7000, Token: ""}
+	if err := st.UpsertFrpServer(srv); err != nil {
+		t.Fatal(err)
+	}
+	m := New(st, &fakeRunner{}, &fakeLocal{state: localsvc.StateStopped}, t.TempDir())
+	r := chi.NewRouter()
+	m.Mount(r)
+
+	body := bytes.NewBufferString(`{"addr":"1.2.3.4","bind_port":7001,"token":"recovered-token-123"}`)
+	req := httptest.NewRequest(http.MethodPut, "/frp/servers/"+srv.ID, body)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	got, err := st.GetFrpServer(srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Token != "recovered-token-123" || got.BindPort != 7001 || !got.HasToken || got.SecretUnreadable {
+		t.Fatalf("orphaned server not updated: %+v", got)
+	}
+}
+
+func TestFrpServerSecretUnreadable(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "test.db")
+	c1, err := crypto.LoadOrCreate(filepath.Join(dir, "key1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st1, err := store.Open(dbPath, c1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &store.FrpServer{HostID: "h1", Addr: "1.2.3.4", BindPort: 7000, Token: "orig-secret-token"}
+	if err := st1.UpsertFrpServer(srv); err != nil {
+		t.Fatal(err)
+	}
+	st1.Close()
+
+	// Re-open the same DB with a different master key (simulating copying DB across machines).
+	c2, err := crypto.LoadOrCreate(filepath.Join(dir, "key2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st2, err := store.Open(dbPath, c2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+
+	got, err := st2.GetFrpServer(srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.HasToken || !got.SecretUnreadable || got.Token != "" {
+		t.Fatalf("expected unreadable secret flag: %+v", got)
 	}
 }

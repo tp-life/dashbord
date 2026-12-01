@@ -97,6 +97,14 @@ password = "pw"
 	if err != nil || st.Token != "y" || st.DashboardPort != 0 {
 		t.Fatalf("yaml: %+v %v", st, err)
 	}
+	st, err = ParseServerConfig("yaml", "bindPort: 7000\nauth:\n  token: 12345678\n")
+	if err != nil || st.Token != "12345678" || !st.HasToken {
+		t.Fatalf("yaml numeric token: %+v %v", st, err)
+	}
+	st, err = ParseServerConfig("ini", "\uFEFF[common]\nbind_port = 7000\ntoken = bomtok\n")
+	if err != nil || st.Token != "bomtok" {
+		t.Fatalf("ini BOM: %+v %v", st, err)
+	}
 	if _, err := ParseServerConfig("json", "{"); err == nil {
 		t.Fatal("bad json should fail")
 	}

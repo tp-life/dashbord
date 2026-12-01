@@ -177,10 +177,30 @@ func (m *Module) handleClientConfig(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	cfg := opts.RenderConfig()
-	for _, secret := range []string{opts.Token, opts.AdminPass} {
-		cfg = strings.ReplaceAll(cfg, secret, "********")
+	masked := *opts
+	if masked.Token != "" {
+		masked.Token = "********"
 	}
+	if masked.AdminPass != "" {
+		masked.AdminPass = "********"
+	}
+	if len(opts.Proxies) > 0 {
+		masked.Proxies = append([]frpkit.Proxy(nil), opts.Proxies...)
+		for i := range masked.Proxies {
+			if masked.Proxies[i].SecretKey != "" {
+				masked.Proxies[i].SecretKey = "********"
+			}
+		}
+	}
+	if len(opts.Visitors) > 0 {
+		masked.Visitors = append([]frpkit.Visitor(nil), opts.Visitors...)
+		for i := range masked.Visitors {
+			if masked.Visitors[i].SecretKey != "" {
+				masked.Visitors[i].SecretKey = "********"
+			}
+		}
+	}
+	cfg := maskSecrets(masked.RenderConfig(), opts.Token, opts.AdminPass)
 	p := frpkit.FrpcConfig
 	if c.IsLocal() {
 		p = m.configPath()
@@ -360,7 +380,13 @@ func (m *Module) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	changed := addr != srv.Addr
-	if srv.External {
+	hostMissing := !srv.External
+	if hostMissing {
+		if _, err := m.st.GetHost(srv.HostID); err == nil {
+			hostMissing = false
+		}
+	}
+	if srv.External || hostMissing {
 		next := *srv
 		next.Addr = addr
 		if body.BindPort != 0 {

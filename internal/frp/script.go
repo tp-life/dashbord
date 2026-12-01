@@ -292,6 +292,28 @@ func (o *ClientOptions) RenderClientApplyScript() string {
 	return s.b.String()
 }
 
+// RenderClientRestartScript replaces a remote frpc.toml and restarts frpc (needed when server,
+// auth, user, webServer, transport or log settings change), restoring the old file on failure.
+func (o *ClientOptions) RenderClientRestartScript() string {
+	var s scriptWriter
+	s.w(`set -euo pipefail`)
+	s.f(`BIN=%s/frpc; CFG=%s`, binDir, FrpcConfig)
+	s.f(`printf '%%s' %s | base64 -d > "$CFG.new"`, q(b64(o.RenderConfig())))
+	s.w(`chmod 0600 "$CFG.new"`)
+	s.w(`if ! "$BIN" verify -c "$CFG.new" >&2; then rm -f "$CFG.new"; echo "frpc 配置校验失败" >&2; exit 1; fi`)
+	s.w(`cp -a "$CFG" "$CFG.bak-last" 2>/dev/null || true`)
+	s.w(`mv -f "$CFG.new" "$CFG"`)
+	s.w(`if ! systemctl is-active --quiet frpc; then rm -f "$CFG.bak-last"; echo "frpc 未在运行，配置已保存，启动后生效"; exit 0; fi`)
+	s.w(`restore() { if [ -f "$CFG.bak-last" ]; then mv -f "$CFG.bak-last" "$CFG"; systemctl restart frpc || true; fi; }`)
+	s.w(`systemctl restart frpc || { restore; echo "frpc 重启失败，已还原上一份配置" >&2; exit 1; }`)
+	s.f(`OK=0; for i in $(seq 1 20); do if %s --max-time 2 http://127.0.0.1:%d/api/status >/dev/null 2>&1; then OK=1; break; fi; sleep 1; done`,
+		CurlAuth(o.AdminUser, o.AdminPass), o.AdminPort)
+	s.w(`if [ "$OK" != 1 ]; then journalctl -u frpc -n 20 --no-pager >&2 || true; restore; echo "frpc 20 秒内未就绪，已还原上一份配置" >&2; exit 1; fi`)
+	s.w(`rm -f "$CFG.bak-last"`)
+	s.w(`echo "frpc 配置已应用并重启"`)
+	return s.b.String()
+}
+
 // RenderCaddyApplyScript renders the sudo script that refreshes the frps host's HTTP tunnel site.
 func RenderCaddyApplyScript(site string) string {
 	var s scriptWriter
