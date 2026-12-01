@@ -156,3 +156,86 @@ export function relTime(iso?: string): string {
   const d = new Date(t)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
+
+// ---------------------------------------------------------------- plan
+
+export type TaskStatus = 'todo' | 'doing' | 'done'
+
+export interface Milestone {
+  id: string
+  project_id: string
+  title: string
+  description: string
+  due_at?: string | null
+  done: boolean
+  remind_minutes: number
+  sort_order: number
+  created_at: string
+  updated_at: string
+}
+
+export interface TaskCommit {
+  sha: string
+  subject: string
+  author: string
+  at: string
+  closes: boolean
+}
+
+export interface Task {
+  id: string
+  project_id: string
+  milestone_id: string
+  number: number
+  title: string
+  description: string
+  status: TaskStatus
+  priority: number
+  due_at?: string | null
+  all_day: boolean
+  remind_minutes: number
+  sort_order: number
+  closed_by_commit?: string
+  commits?: TaskCommit[]
+  created_at: string
+  updated_at: string
+  done_at?: string | null
+}
+
+export type TaskInput = Pick<Task, 'title' | 'description' | 'status' | 'priority' | 'milestone_id' | 'all_day' | 'remind_minutes'> & { due_at: string | null }
+export type MilestoneInput = Pick<Milestone, 'title' | 'description' | 'done' | 'remind_minutes'> & { due_at: string | null }
+
+export const STATUS_LABEL: Record<TaskStatus, string> = { todo: '待办', doing: '进行中', done: '完成' }
+export const PRIORITY_LABEL = ['无', '低', '中', '高']
+
+export const planApi = {
+  get: (id: string) => api<{ milestones: Milestone[]; tasks: Task[] }>(`${base(id)}/plan`),
+  createTask: (id: string, t: TaskInput) => api<Task>(`${base(id)}/tasks`, { method: 'POST', body: JSON.stringify(t) }),
+  updateTask: (tid: string, t: TaskInput) => api<Task>(`/api/projects-hub/tasks/${tid}`, { method: 'PUT', body: JSON.stringify(t) }),
+  deleteTask: (tid: string) => api(`/api/projects-hub/tasks/${tid}`, { method: 'DELETE' }),
+  moveTasks: (id: string, status: TaskStatus, ids: string[]) => api(`${base(id)}/tasks/move`, { method: 'POST', body: JSON.stringify({ status, ids }) }),
+  createMilestone: (id: string, m: MilestoneInput) => api<Milestone>(`${base(id)}/milestones`, { method: 'POST', body: JSON.stringify(m) }),
+  updateMilestone: (mid: string, m: MilestoneInput) => api<Milestone>(`/api/projects-hub/milestones/${mid}`, { method: 'PUT', body: JSON.stringify(m) }),
+  deleteMilestone: (mid: string) => api(`/api/projects-hub/milestones/${mid}`, { method: 'DELETE' }),
+}
+
+export function taskInput(t: Task): TaskInput {
+  return {
+    title: t.title,
+    description: t.description,
+    status: t.status,
+    priority: t.priority,
+    milestone_id: t.milestone_id,
+    all_day: t.all_day,
+    remind_minutes: t.remind_minutes,
+    due_at: t.due_at || null,
+  }
+}
+
+/** True when an open task is past due (all-day tasks: after their day). */
+export function isOverdue(t: Task, now = new Date()): boolean {
+  if (!t.due_at || t.status === 'done') return false
+  const due = new Date(t.due_at)
+  if (t.all_day) due.setDate(due.getDate() + 1)
+  return due <= now
+}

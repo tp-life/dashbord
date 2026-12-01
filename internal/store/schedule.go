@@ -40,6 +40,7 @@ type ScheduleEvent struct {
 	Repeat        string     `json:"repeat"`
 	RepeatUntil   *time.Time `json:"repeat_until,omitempty"`
 	NoteID        string     `json:"note_id"`
+	ProjectID     string     `json:"project_id"`
 	// RemindedAt is the start of the latest occurrence a reminder was sent for.
 	RemindedAt *time.Time `json:"-"`
 	CreatedAt  time.Time  `json:"created_at"`
@@ -66,15 +67,18 @@ CREATE TABLE IF NOT EXISTS schedule_events (
 );
 CREATE INDEX IF NOT EXISTS idx_schedule_start ON schedule_events(start_at);
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.ensureColumn("schedule_events", "project_id", "TEXT REFERENCES projects(id) ON DELETE SET NULL")
 }
 
-const eventCols = `id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, COALESCE(note_id, ''), reminded_at, created_at, updated_at`
+const eventCols = `id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, COALESCE(note_id, ''), reminded_at, created_at, updated_at, COALESCE(project_id, '')`
 
 func scanEvent(r rowScanner) (ScheduleEvent, error) {
 	var e ScheduleEvent
 	var until, reminded sql.NullTime
-	if err := r.Scan(&e.ID, &e.Title, &e.Description, &e.StartAt, &e.EndAt, &e.AllDay, &e.Location, &e.RemindMinutes, &e.Repeat, &until, &e.NoteID, &reminded, &e.CreatedAt, &e.UpdatedAt); err != nil {
+	if err := r.Scan(&e.ID, &e.Title, &e.Description, &e.StartAt, &e.EndAt, &e.AllDay, &e.Location, &e.RemindMinutes, &e.Repeat, &until, &e.NoteID, &reminded, &e.CreatedAt, &e.UpdatedAt, &e.ProjectID); err != nil {
 		return e, err
 	}
 	if until.Valid {
@@ -152,6 +156,11 @@ func (s *Store) validateEvent(e *ScheduleEvent) error {
 			return errors.New("关联的笔记不存在")
 		}
 	}
+	if e.ProjectID != "" {
+		if _, err := s.GetProject(e.ProjectID); err != nil {
+			return errors.New("关联的项目不存在")
+		}
+	}
 	e.StartAt, e.EndAt = e.StartAt.UTC(), e.EndAt.UTC()
 	if e.RepeatUntil != nil {
 		u := e.RepeatUntil.UTC()
@@ -176,9 +185,9 @@ func (s *Store) CreateScheduleEvent(e ScheduleEvent) (*ScheduleEvent, error) {
 	now := time.Now().UTC()
 	e.CreatedAt, e.UpdatedAt = now, now
 	e.RemindedAt = nil
-	_, err := s.db.Exec(`INSERT INTO schedule_events (id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, note_id, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.ID, e.Title, e.Description, e.StartAt, e.EndAt, e.AllDay, e.Location, e.RemindMinutes, e.Repeat, timeArg(e.RepeatUntil), nullID(e.NoteID), e.CreatedAt, e.UpdatedAt)
+	_, err := s.db.Exec(`INSERT INTO schedule_events (id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, note_id, project_id, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.ID, e.Title, e.Description, e.StartAt, e.EndAt, e.AllDay, e.Location, e.RemindMinutes, e.Repeat, timeArg(e.RepeatUntil), nullID(e.NoteID), nullID(e.ProjectID), e.CreatedAt, e.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -200,8 +209,8 @@ func (s *Store) UpdateScheduleEvent(id string, e ScheduleEvent) (*ScheduleEvent,
 	if !e.StartAt.Equal(old.StartAt) || e.RemindMinutes != old.RemindMinutes || e.Repeat != old.Repeat {
 		e.RemindedAt = nil
 	}
-	_, err = s.db.Exec(`UPDATE schedule_events SET title=?, description=?, start_at=?, end_at=?, all_day=?, location=?, remind_minutes=?, repeat=?, repeat_until=?, note_id=?, reminded_at=?, updated_at=? WHERE id=?`,
-		e.Title, e.Description, e.StartAt, e.EndAt, e.AllDay, e.Location, e.RemindMinutes, e.Repeat, timeArg(e.RepeatUntil), nullID(e.NoteID), timeArg(e.RemindedAt), e.UpdatedAt, id)
+	_, err = s.db.Exec(`UPDATE schedule_events SET title=?, description=?, start_at=?, end_at=?, all_day=?, location=?, remind_minutes=?, repeat=?, repeat_until=?, note_id=?, project_id=?, reminded_at=?, updated_at=? WHERE id=?`,
+		e.Title, e.Description, e.StartAt, e.EndAt, e.AllDay, e.Location, e.RemindMinutes, e.Repeat, timeArg(e.RepeatUntil), nullID(e.NoteID), nullID(e.ProjectID), timeArg(e.RemindedAt), e.UpdatedAt, id)
 	if err != nil {
 		return nil, err
 	}

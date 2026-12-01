@@ -1,4 +1,5 @@
 import { api } from '../../api'
+import { openLink } from '../../shell/live'
 
 export type Repeat = 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly'
 
@@ -26,6 +27,8 @@ export interface ScheduleEvent {
   repeat: Repeat
   repeat_until?: string | null
   note_id: string
+  /** Project the event belongs to ('' = none). */
+  project_id: string
   created_at: string
   updated_at: string
 }
@@ -36,6 +39,26 @@ export type EventInput = Omit<ScheduleEvent, 'id' | 'created_at' | 'updated_at'>
 export interface Occurrence extends ScheduleEvent {
   start: string
   end: string
+  /** Set for project tasks / milestones: read-only here, edited in 项目. */
+  source?: 'task' | 'milestone'
+  ref?: string
+  project_name?: string
+  done?: boolean
+}
+
+/** Project tasks and milestones open in the 项目 module instead of the event dialog. */
+export function isExternal(o: Occurrence): boolean {
+  return !!o.source
+}
+
+export function openExternal(o: Occurrence) {
+  openLink({ module: 'projects', tab: o.project_id, ref: `${o.source}:${o.ref}` })
+}
+
+/** Opens an occurrence: project items jump to 项目, plain events use the given dialog opener. */
+export function openOccurrence(o: Occurrence, openEvent: (o: Occurrence) => void) {
+  if (isExternal(o)) openExternal(o)
+  else openEvent(o)
 }
 
 export const scheduleApi = {

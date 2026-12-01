@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Bell, CalendarDays, FileText, MapPin, Repeat2 } from 'lucide-react'
+import { Bell, CalendarDays, CheckSquare, FileText, Flag, MapPin, Repeat2 } from 'lucide-react'
 import { EmptyState } from '../../ui/kit'
 import { openNote } from '../notes/api'
 import { REPEAT_LABEL, type Occurrence } from './api'
@@ -26,6 +26,13 @@ function onDay(items: Occurrence[], d: Date): Occurrence[] {
   })
 }
 
+/** Task / milestone marker for project items on the calendar. */
+export function SourceIcon({ o }: { o: Occurrence }) {
+  if (o.source === 'task') return <CheckSquare className="h-3 w-3 shrink-0 opacity-70" aria-label="任务" />
+  if (o.source === 'milestone') return <Flag className="h-3 w-3 shrink-0 opacity-70" aria-label="里程碑" />
+  return null
+}
+
 function EventChip({ o, onOpen, compact }: { o: Occurrence; onOpen: () => void; compact?: boolean }) {
   const past = occEnd(o) < new Date()
   return (
@@ -42,7 +49,8 @@ function EventChip({ o, onOpen, compact }: { o: Occurrence; onOpen: () => void; 
     >
       {!o.all_day && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />}
       {!o.all_day && !compact && <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted">{fmtTime(occStart(o))}</span>}
-      <span className="truncate">{o.title}</span>
+      <SourceIcon o={o} />
+      <span className={`truncate ${o.done ? 'line-through opacity-70' : ''}`}>{o.title}</span>
     </button>
   )
 }
@@ -241,7 +249,7 @@ export function WeekView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
                     style={{ top: p.top + 1, height: p.height - 2, left: `calc(${(p.col / p.cols) * 100}% + 2px)`, width: `calc(${100 / p.cols}% - 4px)` }}
                     title={`${p.o.title} · ${fmtTime(occStart(p.o))}–${fmtTime(occEnd(p.o))}`}
                   >
-                    <div className="truncate font-medium">{p.o.title}</div>
+                    <div className={`truncate font-medium ${p.o.done ? 'line-through opacity-70' : ''}`}>{p.o.title}</div>
                     {p.height > 34 && (
                       <div className="truncate font-mono text-[11px] tabular-nums opacity-80">
                         {fmtTime(occStart(p.o))}–{fmtTime(occEnd(p.o))}
@@ -281,7 +289,9 @@ export function OccurrenceRow({ o, onOpen, showDay }: { o: Occurrence; onOpen: (
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${running ? 'ui-live-dot bg-tone-info' : 'bg-primary'}`} />
-          <span className="truncate text-[13px] font-medium text-ink">{o.title}</span>
+          <SourceIcon o={o} />
+          <span className={`truncate text-[13px] font-medium text-ink ${o.done ? 'line-through opacity-60' : ''}`}>{o.title}</span>
+          {o.project_name && <span className="shrink-0 rounded-sm bg-surface-sunken px-1.5 text-[11px] text-muted">{o.project_name}</span>}
           {running && <span className="shrink-0 rounded-sm bg-tone-info-soft px-1.5 text-[11px] text-tone-info">进行中</span>}
         </div>
         <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 pl-3.5 text-[12px] text-muted">

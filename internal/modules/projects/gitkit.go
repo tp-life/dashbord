@@ -263,6 +263,21 @@ func gitLog(ctx context.Context, dir, ref string, skip, limit int) ([]Commit, er
 	return parseLog(out), nil
 }
 
+// gitLogRange lists commits reachable from to but not from, newest first.
+func gitLogRange(ctx context.Context, dir, from, to string, limit int) ([]Commit, error) {
+	if err := validSHA(from); err != nil {
+		return nil, err
+	}
+	if err := validSHA(to); err != nil {
+		return nil, err
+	}
+	out, err := runGit(ctx, dir, "log", "--format="+logFormat, "-n", strconv.Itoa(limit), to, "^"+from, "--")
+	if err != nil {
+		return nil, err
+	}
+	return parseLog(out), nil
+}
+
 func parseLog(out []byte) []Commit {
 	commits := []Commit{}
 	for _, rec := range strings.Split(string(out), "\x1e") {

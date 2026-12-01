@@ -3,7 +3,8 @@ import { FolderGit2, FolderPlus, GitBranch, LayoutList, Loader2, RefreshCw } fro
 import { readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
-import { useLiveEvent } from '../../shell/live'
+import { OPEN_REF_EVENT, useLiveEvent } from '../../shell/live'
+import type { PlanFocus } from './PlanTab'
 import { EmptyState, Page, PageHeader, Pill, SearchField, Segmented, Tag, Toolbar } from '../../ui/kit'
 import { isDirty, projectsApi, relTime, type HubProject } from './api'
 import { ImportDialog } from './ImportDialog'
@@ -20,9 +21,12 @@ export function ProjectsModule({ active }: { active: boolean }) {
     return h.module === 'projects' && h.tab ? h.tab : ALL
   })
   const [importing, setImporting] = useState(false)
+  // Task / milestone reference to open in the selected project's plan.
+  const [focus, setFocus] = useState<(PlanFocus & { projectId: string }) | null>(null)
   const [refreshing, setRefreshing] = useState(false)
 
   const select = useCallback((id: string) => {
+    setFocus(null)
     setSelState(id)
     writeHash('projects', id)
   }, [])
@@ -54,6 +58,18 @@ export function ProjectsModule({ active }: { active: boolean }) {
     }
     window.addEventListener('hashchange', on)
     return () => window.removeEventListener('hashchange', on)
+  }, [])
+
+  // Task / milestone references from the calendar, reminders and notifications.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ module: string; tab?: string; ref: string }>).detail
+      if (d.module !== 'projects' || !d.tab) return
+      setSelState(d.tab)
+      setFocus((f) => ({ projectId: d.tab!, ref: d.ref, seq: (f?.seq || 0) + 1 }))
+    }
+    window.addEventListener(OPEN_REF_EVENT, on)
+    return () => window.removeEventListener(OPEN_REF_EVENT, on)
   }, [])
 
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -138,6 +154,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
         <ProjectDetail
           key={current.id}
           project={current}
+          focus={focus?.projectId === current.id ? focus : null}
           onChanged={upsert}
           onRemoved={(id) => {
             setList((l) => (l || []).filter((p) => p.id !== id))

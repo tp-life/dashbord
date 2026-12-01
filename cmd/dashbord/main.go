@@ -88,7 +88,6 @@ func main() {
 
 	scheduleMod := schedule.New(st)
 	scheduleMod.Events = bus
-	scheduleMod.Start()
 	notesMod := notes.New(st, filepath.Join(cfg.DataDir, "notes-assets"))
 	notesMod.Events = bus
 	notesMod.Calendar = noteCalendar{scheduleMod}
@@ -111,6 +110,9 @@ func main() {
 		return d.ServiceType, d.BuildCommand
 	}
 	projectsMod.Start()
+	// Project tasks and milestones appear on the calendar; set before the reminder loop starts.
+	scheduleMod.External = projectsMod.CalendarSource()
+	scheduleMod.Start()
 
 	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod)
 	hub := activity.New(st, bus)

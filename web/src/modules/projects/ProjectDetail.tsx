@@ -24,6 +24,10 @@ import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, T
 import { HostLink } from '../tailscale/frp/FrpPages'
 import { DiffList, FileHeader, PatchBody } from './DiffView'
 import { GRAPH_COLORS, layoutGraph } from './graph'
+import { dueLabel, PlanTab, type PlanFocus } from './PlanTab'
+import { openOccurrence, scheduleApi, type Occurrence } from '../schedule/api'
+import { SourceIcon } from '../schedule/views'
+import { EventDialog } from '../schedule/EventDialog'
 import {
   isDirty,
   projectsApi,
@@ -39,10 +43,11 @@ import {
   type RemoteOp,
 } from './api'
 
-export type DetailTab = 'overview' | 'commits' | 'changes' | 'branches'
+export type DetailTab = 'overview' | 'plan' | 'commits' | 'changes' | 'branches'
 
 const TABS: { value: DetailTab; label: string }[] = [
   { value: 'overview', label: '概览' },
+  { value: 'plan', label: '计划' },
   { value: 'commits', label: '提交' },
   { value: 'changes', label: '改动' },
   { value: 'branches', label: '分支' },
@@ -50,7 +55,17 @@ const TABS: { value: DetailTab; label: string }[] = [
 
 const OP_LABEL: Record<RemoteOp, string> = { fetch: 'Fetch', pull: 'Pull', push: 'Push' }
 
-export function ProjectDetail({ project, onChanged, onRemoved }: { project: HubProject; onChanged: (p: HubProject) => void; onRemoved: (id: string) => void }) {
+export function ProjectDetail({
+  project,
+  focus,
+  onChanged,
+  onRemoved,
+}: {
+  project: HubProject
+  focus?: PlanFocus | null
+  onChanged: (p: HubProject) => void
+  onRemoved: (id: string) => void
+}) {
   const { notify, confirm } = useShell()
   const [tab, setTab] = useState<DetailTab>('overview')
   const [status, setStatus] = useState<GitStatus | null>(null)
@@ -77,6 +92,10 @@ export function ProjectDetail({ project, onChanged, onRemoved }: { project: HubP
     setTab('overview')
     loadStatus()
   }, [project.id, loadStatus])
+  // A task / milestone reference (calendar, reminder) opens the plan.
+  useEffect(() => {
+    if (focus) setTab('plan')
+  }, [focus])
 
   // Re-read when the window regains focus: the user probably committed in their editor.
   useEffect(() => {
@@ -216,6 +235,7 @@ export function ProjectDetail({ project, onChanged, onRemoved }: { project: HubP
       />
 
       {tab === 'overview' && <Overview project={project} status={status} onChanged={onChanged} onOpen={(t) => setTab(t)} />}
+      {tab === 'plan' && <PlanTab projectId={project.id} focus={focus} />}
       {tab === 'commits' && <CommitsTab projectId={project.id} seq={seq} />}
       {tab === 'changes' && <ChangesTab projectId={project.id} status={status} onReload={loadStatus} />}
       {tab === 'branches' && <BranchesTab projectId={project.id} seq={seq} />}
@@ -280,6 +300,7 @@ function Overview({ project, status, onChanged, onOpen }: { project: HubProject;
       </Card>
 
       <div className="space-y-5">
+        <UpcomingCard projectId={project.id} onPlan={() => onOpen('plan')} />
         <Card title="仓库">
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[13px]">
             <dt className="text-muted">远端</dt>
@@ -360,6 +381,56 @@ function Overview({ project, status, onChanged, onOpen }: { project: HubProject;
         </Card>
       </div>
     </div>
+  )
+}
+
+/** Next two weeks of this project's tasks, milestones and attached events. */
+function UpcomingCard({ projectId, onPlan }: { projectId: string; onPlan: () => void }) {
+  const [items, setItems] = useState<Occurrence[] | null>(null)
+  const [dialog, setDialog] = useState<Occurrence | null>(null)
+  const [seq, setSeq] = useState(0)
+  useEffect(() => {
+    const from = new Date()
+    from.setHours(0, 0, 0, 0)
+    const to = new Date(from)
+    to.setDate(to.getDate() + 14)
+    scheduleApi.occurrences(from, to).then(
+      (all) => setItems(all.filter((o) => o.project_id === projectId && !o.done)),
+      () => setItems([]),
+    )
+  }, [projectId, seq])
+  return (
+    <Card
+      title="近期安排"
+      description="未来 14 天的任务、里程碑和关联日程"
+      actions={
+        <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={onPlan}>
+          计划
+        </button>
+      }
+    >
+      {items === null ? (
+        <div className="text-[13px] text-muted">加载中…</div>
+      ) : items.length === 0 ? (
+        <div className="text-[13px] text-muted">没有安排</div>
+      ) : (
+        <div className="space-y-1.5">
+          {items.slice(0, 8).map((o) => (
+            <button
+              key={o.id + o.start}
+              type="button"
+              className="flex w-full items-center gap-2 text-left text-[13px] hover:text-ink"
+              onClick={() => openOccurrence(o, setDialog)}
+            >
+              <span className="w-24 shrink-0 text-[12px] text-muted">{dueLabel(o.start, o.all_day)}</span>
+              <SourceIcon o={o} />
+              <span className="min-w-0 flex-1 truncate text-body">{o.title}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {dialog && <EventDialog event={dialog} onClose={() => setDialog(null)} onSaved={() => setSeq((n) => n + 1)} />}
+    </Card>
   )
 }
 

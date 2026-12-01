@@ -245,6 +245,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateNotes(); err != nil {
 		return err
 	}
+	if err := s.migrateProjectPlan(); err != nil {
+		return err
+	}
 	if err := s.migrateSchedule(); err != nil {
 		return err
 	}

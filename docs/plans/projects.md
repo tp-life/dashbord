@@ -1,6 +1,6 @@
 # 项目管理
 
-> 状态：第一期已实现 · 2026-12-01
+> 状态：第一、二期已实现 · 2026-12-01
 
 ## 1. 目标
 
@@ -45,17 +45,49 @@
 - 「启用部署」把 kind 改为 deploy 并跳到「远程部署 · 项目」（`openDeployProject`）。
 - ⌘K：导入本地项目、打开项目。
 
-## 3. 第二期：任务 + 里程碑 + 日程（待做）
+## 3. 第二期：任务 + 里程碑 + 日程（已实现）
+
+### 数据
 
 ```sql
-project_milestones(id, project_id, title, description, due_at, status, created_at, updated_at)
-project_tasks(id, project_id, milestone_id, number, title, description, status /* todo|doing|done */,
-              priority, due_at, start_at, remind_minutes, sort_order, closed_by_commit, created_at, updated_at, done_at)
+project_milestones(id, project_id → projects ON DELETE CASCADE, title, description, due_at, done,
+                   remind_minutes, reminded_at, sort_order, created_at, updated_at)
+project_tasks(id, project_id → CASCADE, milestone_id → SET NULL, number /* 项目内自增，UNIQUE */, title, description,
+              status /* todo|doing|done */, priority /* 0-3 */, due_at, all_day, remind_minutes, reminded_at,
+              sort_order, closed_by_commit, created_at, updated_at, done_at)
+project_task_commits(task_id → CASCADE, sha, subject, author, at, closes, PRIMARY KEY(task_id, sha))
+schedule_events.project_id → projects ON DELETE SET NULL
 ```
 
-- 日程 `Occurrences()` 合并任务/里程碑作为只读发生（反向注入，类似 `noteCalendar`），提醒沿用日程模块；`schedule_events` 加 `project_id`。
-- 新提交里的 `#12` 关联任务，`fixes #12` 关闭任务。
-- 计划标签页：看板 + 里程碑进度 + 列表；快速添加复用 `schedule/quickParse.ts`。
+- 任务截止可以是某一天（all_day，存当天本地 0 点）或具体时间；里程碑只有日期。
+- 改截止时间或提醒会重新武装提醒；移到「完成」记 done_at，移出则清除。
+
+### 接口
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/projects-hub/{id}/plan` | 里程碑 + 任务（含关联提交） |
+| `POST /{id}/milestones` · `PUT·DELETE /api/projects-hub/milestones/{mid}` | 里程碑 |
+| `POST /{id}/tasks` · `PUT·DELETE /api/projects-hub/tasks/{tid}` | 任务 |
+| `POST /{id}/tasks/move` `{status, ids}` | 看板拖动：设置一列的状态与顺序 |
+
+### 与日程的结合
+
+- 日程模块新增 `ExternalSource`（`internal/modules/schedule/external.go`），由项目模块实现：有日期的任务 / 里程碑作为只读发生合并进 `occurrences`，带 `source`、`ref`、`project_name`、`done`。数据不复制到 `schedule_events`。
+- 提醒复用日程模块的 30 秒循环和 `DueReminder`，已完成的不提醒；提醒链接 `#projects/<项目>` + ref，点开直接打开任务。
+- 日程各视图里项目条目带任务 / 里程碑图标与项目名，完成的划线；点击跳到项目「计划」并打开该任务（`openLink` 带 ref 时广播 `dashbord:open-ref`）。
+- 普通日程可选「所属项目」，项目概览的「近期安排」列出未来 14 天的任务、里程碑和关联日程。
+
+### 与 Git 的结合
+
+- 每次读取仓库状态时，若 HEAD 变了，扫描 `旧 HEAD..新 HEAD`（最多 200 个，旧 HEAD 不存在时退回最近 20 个）。
+- `#12` 关联任务；`fix/fixes/close/closes/resolve(s)/修复/关闭/解决/完成 #12` 关联并把任务标记为完成，发一条活动。
+- 第一次读取只建立基线，早于任务创建时间的提交不会关联，避免旧历史里的 `#n` 误伤新任务。
+
+### 前端
+
+- 项目详情新增「计划」：一行快速添加（复用日程的中文日期解析，只有写了「提前…」才设置提醒）、里程碑卡片（进度条、过期标红）与筛选、三列看板（拖动排序 / 改状态，乐观更新）、任务与里程碑对话框（关联提交列表）。
+- 工作台：项目摘要增加过期任务数与按项目的过期告警；「今日日程」自动包含项目条目。
 
 ## 4. 第三期：GitHub Actions（待做）
 

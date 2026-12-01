@@ -310,7 +310,15 @@ export function openLink(l?: UiLink) {
   if (!l) return
   const href = linkHref(l)
   if (window.location.hash !== href) window.location.hash = href
+  // Entity references (e.g. a project task) go to the target module once it is active.
+  if (l.ref) {
+    const detail = { module: l.module, tab: l.tab, ref: l.ref }
+    window.setTimeout(() => window.dispatchEvent(new CustomEvent(OPEN_REF_EVENT, { detail })), 80)
+  }
 }
+
+/** Event carrying the entity reference of an opened link: detail {module, tab, ref}. */
+export const OPEN_REF_EVENT = 'dashbord:open-ref'
 
 /** Request to the deploy module's hosts page from another module (e.g. Tailscale nodes). */
 export type DeployHostRequest =

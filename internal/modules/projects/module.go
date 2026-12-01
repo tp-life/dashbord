@@ -40,6 +40,8 @@ type Module struct {
 	st     *store.Store
 	Events *events.Bus
 	Detect Detector
+	// Loc is the time zone all-day tasks and milestones are laid out in.
+	Loc *time.Location
 
 	opMu sync.Mutex
 	busy map[string]string // project id -> running remote op
@@ -49,7 +51,7 @@ type Module struct {
 }
 
 func New(st *store.Store) *Module {
-	return &Module{st: st, busy: map[string]string{}}
+	return &Module{st: st, busy: map[string]string{}, Loc: time.Local}
 }
 
 func (m *Module) ID() string { return "projects" }
@@ -71,6 +73,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Get("/projects-hub/{id}/git/diff", m.handleWorkDiff)
 	r.Get("/projects-hub/{id}/git/refs", m.handleRefs)
 	r.Post("/projects-hub/{id}/git/{op}", m.handleRemoteOp)
+	m.mountPlan(r)
 }
 
 // Start runs the background status refresher until Close.
@@ -125,15 +128,30 @@ func (m *Module) Refresh(ctx context.Context, p *store.Project) *store.GitSnapsh
 		}
 	}
 	snap.CheckedAt = time.Now().UTC()
+	m.store(ctx, p, &snap, dir)
+	return &snap
+}
+
+// store saves a new snapshot: keeps DirtySince across dirty snapshots and links commits that
+// arrived since the previous one to tasks.
+func (m *Module) store(ctx context.Context, p *store.Project, snap *store.GitSnapshot, dir string) {
+	prevHead := ""
+	if p.Git != nil {
+		prevHead = p.Git.HeadSHA
+	}
 	if snap.Dirty() {
 		snap.DirtySince = snap.CheckedAt
 		if p.Git != nil && p.Git.Dirty() && !p.Git.DirtySince.IsZero() {
 			snap.DirtySince = p.Git.DirtySince
 		}
 	}
-	_ = m.st.SetProjectGit(p.ID, &snap)
-	p.Git = &snap
-	return &snap
+	if snap.Error == "" {
+		m.linkCommits(ctx, p, prevHead, snap.HeadSHA, dir)
+	} else if prevHead != "" {
+		snap.HeadSHA = prevHead // keep the baseline while the repository is unreadable
+	}
+	_ = m.st.SetProjectGit(p.ID, snap)
+	p.Git = snap
 }
 
 // RefreshAll refreshes every non-archived project that has a local directory.
@@ -206,7 +224,25 @@ func (m *Module) Summary(ctx context.Context) (module.Summary, error) {
 			behind++
 		}
 	}
+	names := map[string]string{}
+	for _, p := range list {
+		if !p.Archived {
+			names[p.ID] = p.Name
+		}
+	}
+	overdue := 0
+	for _, a := range m.overdueAlerts(now, names) {
+		overdue += a.n
+		alerts = append(alerts, module.Alert{
+			ID: "projects." + a.projectID + ".overdue", Severity: module.ToneWarn,
+			Title: fmt.Sprintf("%s 有 %d 个任务已过期", names[a.projectID], a.n),
+			Link:  &module.Link{Module: "projects", Tab: a.projectID},
+		})
+	}
 	headline := fmt.Sprintf("%d 个项目", total)
+	if overdue > 0 {
+		headline += fmt.Sprintf(" · %d 个任务过期", overdue)
+	}
 	if dirty > 0 {
 		headline += fmt.Sprintf(" · %d 个有未提交改动", dirty)
 	}
@@ -461,13 +497,7 @@ func (m *Module) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	// Keep the cached snapshot in step with what the user is looking at.
 	snap := st.GitSnapshot
-	if snap.Dirty() {
-		snap.DirtySince = snap.CheckedAt
-		if p.Git != nil && p.Git.Dirty() && !p.Git.DirtySince.IsZero() {
-			snap.DirtySince = p.Git.DirtySince
-		}
-	}
-	_ = m.st.SetProjectGit(p.ID, &snap)
+	m.store(r.Context(), p, &snap, dir)
 	st.GitSnapshot = snap
 	writeJSON(w, http.StatusOK, st)
 }

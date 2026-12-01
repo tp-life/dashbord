@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUpRight, CalendarDays, FileText, NotebookPen, Pin, Rss } from 'lucide-react'
 import { useLiveEvent } from '../shell/live'
-import { scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from '../modules/schedule/api'
+import { openOccurrence, scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from '../modules/schedule/api'
 import { EventDialog } from '../modules/schedule/EventDialog'
 import { QuickAdd } from '../modules/schedule/QuickAdd'
 import { OccurrenceRow } from '../modules/schedule/views'
@@ -67,7 +67,7 @@ export function AgendaWidget({ active }: { active: boolean }) {
         ) : items.length === 0 ? (
           <div className="px-3 py-7 text-center text-[12px] text-muted">接下来 7 天没有日程</div>
         ) : (
-          items.slice(0, 8).map((o) => <OccurrenceRow key={o.id + o.start} o={o} showDay onOpen={() => setDialog({ event: o })} />)
+          items.slice(0, 8).map((o) => <OccurrenceRow key={o.id + o.start} o={o} showDay onOpen={() => openOccurrence(o, (e) => setDialog({ event: e }))} />)
         )}
       </div>
       {dialog && <EventDialog event={dialog.event} initial={dialog.initial} onClose={() => setDialog(null)} onSaved={load} />}

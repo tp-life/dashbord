@@ -17,6 +17,7 @@ export function quickToInput(q: QuickEvent): EventInput {
     repeat: q.repeat,
     repeat_until: null,
     note_id: '',
+    project_id: '',
   }
 }
 

@@ -1,3 +1,4 @@
+import { api } from '../../api'
 import { useEffect, useState } from 'react'
 import { ExternalLink, FilePlus2, Loader2, Trash2 } from 'lucide-react'
 import { Dialog, Field, Switch } from '../../ui/forms'
@@ -6,10 +7,10 @@ import { notesApi, noteTitle, openNote, type Note } from '../notes/api'
 import { askNotificationPermission, NO_REMINDER, REPEAT_LABEL, scheduleApi, type EventInput, type Repeat, type ScheduleEvent } from './api'
 import { addDays, fromInputs, toDateInput, toTimeInput, isPastDay, PAST_DAY_MSG, sameDay } from './dates'
 
-const REMIND_TIMED = [NO_REMINDER, 0, 5, 10, 15, 30, 60, 120, 1440]
-const REMIND_ALLDAY = [NO_REMINDER, 0, 1440, 2880, 10080]
+export const REMIND_TIMED = [NO_REMINDER, 0, 5, 10, 15, 30, 60, 120, 1440]
+export const REMIND_ALLDAY = [NO_REMINDER, 0, 1440, 2880, 10080]
 
-function remindOption(min: number, allDay: boolean): string {
+export function remindOption(min: number, allDay: boolean): string {
   if (min < 0) return '不提醒'
   if (min === 0) return allDay ? '当天 0 点' : '开始时'
   if (min % 1440 === 0) return `提前 ${min / 1440} 天`
@@ -30,6 +31,7 @@ interface Form {
   location: string
   description: string
   noteId: string
+  projectId: string
 }
 
 function toForm(e: EventInput): Form {
@@ -49,6 +51,7 @@ function toForm(e: EventInput): Form {
     location: e.location,
     description: e.description,
     noteId: e.note_id,
+    projectId: e.project_id || '',
   }
 }
 
@@ -80,6 +83,7 @@ function fromForm(f: Form, orig?: Date): EventInput | string {
     repeat: f.repeat,
     repeat_until: until ? until.toISOString() : null,
     note_id: f.noteId,
+    project_id: f.projectId,
   }
 }
 
@@ -92,8 +96,10 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
   const [err, setErr] = useState('')
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }))
 
+  const [projects, setProjects] = useState<{ id: string; name: string; archived: boolean }[] | null>(null)
   useEffect(() => {
     notesApi.list().then(setNotes, () => setNotes([]))
+    api<{ id: string; name: string; archived: boolean }[]>('/api/projects-hub').then(setProjects, () => setProjects([]))
   }, [])
 
   const save = async () => {
@@ -250,6 +256,20 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
         <Field label="说明（可选）">
           <textarea value={form.description} onChange={(e) => set('description', e.target.value)} rows={3} className="ui-textarea" />
         </Field>
+        {projects && projects.length > 0 && (
+          <Field label="所属项目（可选）" hint="评审会、发版窗口等；会显示在项目概览里">
+            <select value={form.projectId} onChange={(e) => set('projectId', e.target.value)} className="ui-select">
+              <option value="">不关联</option>
+              {projects
+                .filter((p) => !p.archived || p.id === form.projectId)
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+            </select>
+          </Field>
+        )}
         <Field label="关联笔记（可选）" hint="例如会议纪要；在日程上可以一键打开">
           <div className="flex gap-2">
             <select value={form.noteId} onChange={(e) => set('noteId', e.target.value)} className="ui-select" disabled={!notes}>

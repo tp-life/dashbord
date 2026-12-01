@@ -1,0 +1,88 @@
+package schedule
+
+import (
+	"time"
+
+	"dashbord/internal/events"
+	"dashbord/internal/store"
+)
+
+// ExternalItem is a dated item another module contributes to the calendar (e.g. project tasks and
+// milestones). It is read-only here: the owning module edits it and records its reminders.
+type ExternalItem struct {
+	// ScheduleEvent carries the timing and reminder settings; ID must be unique across sources
+	// (e.g. "task:<id>") and Repeat is always none.
+	store.ScheduleEvent
+	Source      string // task | milestone
+	Ref         string // the item's ID in its own module
+	ProjectName string
+	Done        bool
+	Link        *events.Link
+}
+
+// ExternalSource is implemented by modules that put items on the calendar.
+type ExternalSource interface {
+	// CalendarItems returns the items overlapping [from, to).
+	CalendarItems(from, to time.Time) ([]ExternalItem, error)
+	// SetItemReminded records that the item's reminder for the occurrence at occ was delivered.
+	SetItemReminded(it ExternalItem, occ time.Time) error
+	// ProjectName resolves the project a plain event is attached to ("" when unknown).
+	ProjectName(id string) string
+}
+
+// maxLead is the longest reminder lead time, so a reminder check must look this far ahead.
+const maxLead = 31 * 24 * time.Hour
+
+func (m *Module) externalOccurrences(from, to time.Time) []Occurrence {
+	if m.External == nil {
+		return nil
+	}
+	items, err := m.External.CalendarItems(from, to)
+	if err != nil {
+		return nil
+	}
+	out := make([]Occurrence, 0, len(items))
+	for _, it := range items {
+		out = append(out, Occurrence{
+			ScheduleEvent: it.ScheduleEvent, Start: it.StartAt, End: it.EndAt,
+			Source: it.Source, Ref: it.Ref, ProjectName: it.ProjectName, Done: it.Done,
+		})
+	}
+	return out
+}
+
+// checkExternalReminders delivers due reminders of external items (not done ones).
+func (m *Module) checkExternalReminders(since, now time.Time) {
+	if m.External == nil {
+		return
+	}
+	items, err := m.External.CalendarItems(since, now.Add(maxLead))
+	if err != nil {
+		return
+	}
+	for i := range items {
+		it := &items[i]
+		if it.Done {
+			continue
+		}
+		occ, ok := DueReminder(&it.ScheduleEvent, since, now, m.Loc)
+		if !ok {
+			continue
+		}
+		if err := m.External.SetItemReminded(*it, occ); err != nil {
+			continue
+		}
+		summary := "日程提醒：" + it.Title
+		if it.ProjectName != "" {
+			summary = it.ProjectName + " · " + it.Title
+		}
+		m.Events.Publish(events.Event{
+			Type:     events.TypeScheduleReminder,
+			Source:   m.ID(),
+			Severity: events.SeverityInfo,
+			Summary:  summary,
+			Detail:   m.describe(&it.ScheduleEvent, occ, now),
+			Link:     it.Link,
+		})
+	}
+}
