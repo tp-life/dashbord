@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Cable, ExternalLink, FileCode2, Laptop, Loader2, Pencil, Play, Plus, RefreshCw, RotateCw, Server, Square, Trash2, Upload, X } from 'lucide-react'
+import { Cable, ExternalLink, FileCode2, Gauge, Settings2, ShieldCheck, Laptop, Loader2, Pencil, Play, Plus, RefreshCw, RotateCw, Server, Square, Trash2, Upload, X } from 'lucide-react'
 import { api, formatBytes } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import { useShell } from '../../../shell/context'
 import { openDeployHost } from '../../../shell/live'
 import type { Host } from '../../../types'
+import { ServerConfigViewer, ServerSettingsModal } from './ServerSettings'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, StatGrid, StatTile, Tag, type Tone } from '../../../ui/kit'
 
 // ---------- types ----------
@@ -19,7 +20,11 @@ export interface FrpServer {
   vhost_http_port: number
   allow_ports: string
   dashboard_port: number
+  dashboard_addr: string
   version: string
+  managed: boolean
+  config_path: string
+  service: string
   client_count: number
 }
 
@@ -237,15 +242,39 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
   const { notify, confirm } = useShell()
   const [picker, setPicker] = useState(false)
   const [editAddr, setEditAddr] = useState<FrpServer | null>(null)
+  const [settings, setSettings] = useState<FrpServer | null>(null)
+  const [viewConfig, setViewConfig] = useState<FrpServer | null>(null)
+  const [enabling, setEnabling] = useState('')
   useLivePolling(data, active, 'servers')
   const { ov, serverLive } = data
   if (!ov) return <LoadingOrError data={data} />
 
+  const enableAPI = async (s: FrpServer) => {
+    setEnabling(s.id)
+    try {
+      await api(`/api/frp/servers/${s.id}/enable-api`, { method: 'POST' })
+      notify('已开启管理 API')
+      data.refresh()
+    } catch (e: any) {
+      notify(e.message, true)
+    } finally {
+      setEnabling('')
+    }
+  }
+
+  const serviceLabel = (svc: string) =>
+    svc.startsWith('docker:') ? `容器 ${svc.slice(7)}` : svc.startsWith('systemd:') ? svc.slice(8) : svc === 'process' ? '独立进程' : svc
+
   const remove = (s: FrpServer) =>
     confirm({
       title: `删除服务端 ${s.host_name || s.addr}`,
-      description: s.client_count > 0 ? `还有 ${s.client_count} 个客户端连接到它，请先删除这些客户端。` : '从 Dashbord 中移除该服务端记录。',
-      options: [{ id: 'uninstall', label: '同时在机器上停止并卸载 frps', hint: '配置文件保留为 frps.toml.removed', danger: true }],
+      description:
+        s.client_count > 0
+          ? `还有 ${s.client_count} 个客户端连接到它，请先删除这些客户端。`
+          : s.managed
+            ? '从 Dashbord 中移除该服务端记录。'
+            : '这是接管的服务端：只移除 Dashbord 中的记录，机器上的 frps 不受影响。',
+      options: s.managed ? [{ id: 'uninstall', label: '同时在机器上停止并卸载 frps', hint: '配置文件保留为 frps.toml.removed', danger: true }] : [],
       confirmLabel: '删除',
       danger: true,
       onConfirm: async (checked) => {
@@ -305,6 +334,11 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
                 }
                 description={
                   <span className="flex flex-wrap gap-1.5">
+                    {!s.managed && (
+                      <Pill tone="warn" title={`配置 ${s.config_path || '未知'} 由你维护，Dashbord 不会改写`}>
+                        已接管 · {serviceLabel(s.service)}
+                      </Pill>
+                    )}
                     {s.version && <Tag mono>v{s.version}</Tag>}
                     {s.subdomain_host ? <Tag mono>*.{s.subdomain_host}</Tag> : <Tag>未启用 HTTP 子域名</Tag>}
                     {s.allow_ports && <Tag mono>端口 {s.allow_ports}</Tag>}
@@ -314,14 +348,26 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
                 actions={
                   <RowMenu
                     items={[
+                      ...(s.managed ? [{ label: '配置', icon: Settings2, onClick: () => setSettings(s) }] : []),
+                      { label: '查看配置文件', icon: FileCode2, onClick: () => setViewConfig(s) },
                       { label: '修改客户端连接地址', icon: Pencil, onClick: () => setEditAddr(s) },
-                      { label: '重新安装 / 修改配置', icon: RotateCw, onClick: () => openDeployHost({ kind: 'frp', mode: 'frps', hostId: s.host_id }) },
-                      { label: '删除', icon: Trash2, danger: true, separator: true, onClick: () => remove(s) },
+                      ...(!s.managed && !s.dashboard_port ? [{ label: '开启管理 API', icon: Gauge, onClick: () => enableAPI(s) }] : []),
+                      s.managed
+                        ? { label: '重新安装 / 升级', icon: RotateCw, onClick: () => openDeployHost({ kind: 'frp', mode: 'frps', hostId: s.host_id }) }
+                        : { label: '转为 Dashbord 管理', icon: ShieldCheck, onClick: () => openDeployHost({ kind: 'frp', mode: 'frps', hostId: s.host_id }) },
+                      { label: s.managed ? '删除' : '删除记录', icon: Trash2, danger: true, separator: true, onClick: () => remove(s) },
                     ]}
                   />
                 }
               >
-                {live?.error ? (
+                {!s.dashboard_port ? (
+                  <Notice tone="info">
+                    该 frps 未开启管理 API，无法显示在线客户端与流量；隧道照常可用。
+                    <button className="ml-2 text-tone-info underline" disabled={enabling === s.id} onClick={() => enableAPI(s)}>
+                      {enabling === s.id ? '正在开启...' : '开启（仅 127.0.0.1）'}
+                    </button>
+                  </Notice>
+                ) : live?.error ? (
                   <Notice tone="error">{live.error}</Notice>
                 ) : !live ? (
                   <Loader2 className="h-4 w-4 animate-spin text-muted" />
@@ -344,6 +390,8 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
       )}
       {picker && <HostPicker mode="frps" exclude={new Set(ov.servers.map((s) => s.host_id))} onClose={() => setPicker(false)} />}
       {editAddr && <AddrEditor server={editAddr} onClose={() => setEditAddr(null)} onSaved={data.refresh} />}
+      {settings && <ServerSettingsModal server={settings} onClose={() => setSettings(null)} onSaved={data.refresh} />}
+      {viewConfig && <ServerConfigViewer server={viewConfig} onClose={() => setViewConfig(null)} />}
     </Page>
   )
 }

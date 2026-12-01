@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Cable, Eye, Loader2, Minimize2, Play, Square, X } from 'lucide-react'
+import { AlertTriangle, Cable, CheckCircle2, Eye, Loader2, Minimize2, Play, Search, Square, X } from 'lucide-react'
 import { api } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import type { CloudflareConfig, Host, InitTask } from '../../../types'
@@ -57,7 +57,35 @@ const SERVER_DEFAULTS: ServerForm = {
   overwrite: false,
 }
 
-const taskName = (mode: FrpInstallMode) => (mode === 'frps' ? 'frps 安装' : 'frpc 安装')
+export interface FrpDetection {
+  foreign: boolean
+  managed: boolean
+  running: boolean
+  service: string
+  config_path: string
+  version: string
+  summary: string
+  settings?: {
+    format: string
+    bind_port: number
+    auth_method: string
+    has_token: boolean
+    subdomain_host: string
+    vhost_http_port: number
+    allow_ports: string
+    dashboard_addr: string
+    dashboard_port: number
+    warnings?: string[]
+  }
+  config_error?: string
+  server_id?: string
+  server_managed?: boolean
+  error?: string
+}
+
+type Choice = 'adopt' | 'replace'
+
+const taskName =(mode: FrpInstallMode) => (mode === 'frps' ? 'frps 安装' : 'frpc 安装')
 
 export const frpClientName = (name: string) =>
   name
@@ -87,6 +115,14 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
   const [previewTab, setPreviewTab] = useState<'config' | 'script'>('config')
   const [formErr, setFormErr] = useState('')
   const [activeTaskId, setActiveTaskId] = useState('')
+  const [detect, setDetect] = useState<FrpDetection | null>(null)
+  const [detecting, setDetecting] = useState(false)
+  const [choice, setChoice] = useState<Choice>('adopt')
+  const [inheritToken, setInheritToken] = useState(true)
+  const [replaceCli, setReplaceCli] = useState(false)
+  const [adoptForm, setAdoptForm] = useState({ addr: '', enable_api: true })
+  const [adopting, setAdopting] = useState(false)
+  const [adoptResult, setAdoptResult] = useState<{ warnings: string[] } | null>(null)
   const stream = useInitTaskStream(activeTaskId, { onDone, onTasksChange })
   const { logs, running, state } = stream
 
@@ -102,6 +138,9 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
     setActiveTaskId(task?.id || '')
     stream.reset(Boolean(task))
     setServers(null)
+    setAdoptResult(null)
+    setReplaceCli(false)
+    runDetect()
     api<{ servers: ServerOption[]; clients: ClientRecord[] }>('/api/frp/overview')
       .then((o) => {
         setServers(o.servers)
@@ -124,7 +163,45 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [host?.id, mode])
 
+  function runDetect() {
+    if (!host) return
+    setDetect(null)
+    setDetecting(true)
+    api<FrpDetection>('/api/frp/detect', { method: 'POST', body: JSON.stringify({ host_id: host.id, bin: mode }) })
+      .then((d) => {
+        setDetect(d)
+        // An adopted record on this host: installing means converting it to Dashbord management.
+        setChoice(d.server_id && !d.server_managed ? 'replace' : 'adopt')
+        setInheritToken(Boolean(d.settings?.has_token))
+        setAdoptForm({ addr: '', enable_api: true })
+      })
+      .catch((e) => setDetect({ error: e.message } as FrpDetection))
+      .finally(() => setDetecting(false))
+  }
+
   if (!host || !target) return null
+
+  const foreign = Boolean(detect?.foreign)
+  const replacing = foreign && (mode === 'frpc' ? replaceCli : choice === 'replace')
+  // The install form is shown when nothing foreign exists or the user chose to replace it.
+  const showForm = mode === 'frpc' || !foreign || choice === 'replace'
+
+  const adopt = async () => {
+    setAdopting(true)
+    setFormErr('')
+    try {
+      const r = await api<{ warnings: string[] }>('/api/frp/servers/adopt', {
+        method: 'POST',
+        body: JSON.stringify({ host_id: host.id, addr: adoptForm.addr, enable_api: adoptForm.enable_api }),
+      })
+      setAdoptResult({ warnings: r.warnings || [] })
+      onDone()
+    } catch (e: any) {
+      setFormErr(e.message)
+    } finally {
+      setAdopting(false)
+    }
+  }
 
   const setS = <K extends keyof ServerForm>(k: K, v: ServerForm[K]) => {
     setSrvForm((f) => ({ ...f, [k]: v }))
@@ -139,6 +216,9 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
   const serverPayload = () => ({
     ...srvForm,
     bind_port: Number(srvForm.bind_port) || 7000,
+    replace: replacing,
+    inherit_token: replacing && inheritToken && !srvForm.token.trim(),
+    overwrite: srvForm.overwrite || replacing,
     cloudflare_dns: Boolean(cfConfig?.configured) && Boolean(srvForm.subdomain_host.trim()) && srvForm.cloudflare_dns,
   })
 
@@ -161,10 +241,14 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
       setFormErr('请先选择一个 frps 服务端')
       return
     }
+    if (mode === 'frpc' && foreign && !replaceCli) {
+      setFormErr('这台机器上已有非 Dashbord 安装的 frpc，请先勾选「停止原有 frpc 并替换」')
+      return
+    }
     stream.begin()
     try {
       const body =
-        mode === 'frps' ? serverPayload() : { ...cliForm, admin_port: Number(cliForm.admin_port) || 7400 }
+        mode === 'frps' ? serverPayload() : { ...cliForm, admin_port: Number(cliForm.admin_port) || 7400, replace: replacing }
       const created = await api<InitTask>(`/api/hosts/${host.id}/${mode}`, { method: 'POST', body: JSON.stringify(body) })
       onTasksChange()
       setActiveTaskId(created.id)
@@ -208,13 +292,77 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
         </div>
 
         <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto p-5 lg:grid-cols-12">
-          <fieldset disabled={running} className="space-y-3.5 text-xs lg:col-span-5">
-            {mode === 'frps' ? (
+          <fieldset disabled={running || adopting} className="space-y-3.5 text-xs lg:col-span-5">
+            <DetectPanel
+              mode={mode}
+              detect={detect}
+              detecting={detecting}
+              onRetry={runDetect}
+              choice={choice}
+              setChoice={(c) => {
+                setChoice(c)
+                setPreview(null)
+                setFormErr('')
+              }}
+              inheritToken={inheritToken}
+              setInheritToken={setInheritToken}
+              replaceCli={replaceCli}
+              setReplaceCli={setReplaceCli}
+            />
+            {mode === 'frps' && foreign && choice === 'adopt' ? (
+              <div className="space-y-3">
+                <div>
+                  <label className="ui-label">客户端连接地址（可选）</label>
+                  <input
+                    className="ui-input font-mono"
+                    value={adoptForm.addr}
+                    onChange={(e) => setAdoptForm((f) => ({ ...f, addr: e.target.value }))}
+                    placeholder={`留空 = ${host.host}`}
+                  />
+                </div>
+                {detect?.settings && detect.settings.dashboard_port === 0 && (
+                  <label className="flex items-start gap-2 text-body">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={adoptForm.enable_api}
+                      onChange={(e) => setAdoptForm((f) => ({ ...f, enable_api: e.target.checked }))}
+                    />
+                    <span>
+                      开启仅本机可访问的管理 API（127.0.0.1），用于显示在线客户端与流量。会在原配置中加入 webServer 设置并重启 frps（先备份，失败自动还原）。
+                    </span>
+                  </label>
+                )}
+                {adoptResult && (
+                  <div className="space-y-1 rounded-lg border border-hairline bg-tone-ok-soft p-3 text-[12px] text-tone-ok">
+                    <div className="flex items-center gap-1.5 font-medium">
+                      <CheckCircle2 className="h-3.5 w-3.5" /> 已接管，可在「组网 · frp · 服务端」中查看
+                    </div>
+                    {adoptResult.warnings.map((w) => (
+                      <div key={w} className="text-tone-warn">
+                        · {w}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {formErr && <div className="whitespace-pre-wrap text-tone-error">{formErr}</div>}
+                <div className="flex justify-end gap-2 pt-1">
+                  <button type="button" onClick={onClose} className="ui-btn">
+                    {adoptResult ? '关闭' : '取消'}
+                  </button>
+                  {!adoptResult && (
+                    <button type="button" onClick={adopt} className="ui-btn ui-btn-primary" disabled={!detect?.settings || adopting}>
+                      {adopting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />} 接管
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : !showForm ? null : mode === 'frps' ? (
               <>
                 <div className="rounded-lg border border-hairline bg-tone-info-soft p-3 text-[12px] leading-relaxed text-tone-info">
                   安装 frp 服务端（systemd 服务 frps），用来把本机或其他机器的端口暴露到公网，访问者无需安装任何客户端。管理 API 只监听
                   127.0.0.1，由 Dashbord 经 SSH 读取。
-                  {existing.server && <div className="mt-1.5 text-body">该机器已安装过 frps；重装会沿用原 Token，已连接的客户端不受影响。</div>}
+                  {existing.server && !foreign && <div className="mt-1.5 text-body">该机器已安装过 frps；重装会沿用原 Token，已连接的客户端不受影响。</div>}
                 </div>
                 <div className="grid grid-cols-3 gap-3">
                   <div className="col-span-2">
@@ -281,9 +429,11 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
                 <label className="flex items-center gap-2 text-body">
                   <input type="checkbox" checked={srvForm.open_firewall} onChange={(e) => setS('open_firewall', e.target.checked)} /> ufw 启用时自动放行所需端口
                 </label>
-                <label className="flex items-center gap-2 text-body">
-                  <input type="checkbox" checked={srvForm.overwrite} onChange={(e) => setS('overwrite', e.target.checked)} /> 覆盖已有的非 Dashbord 配置（先自动备份）
-                </label>
+                {!foreign && (
+                  <label className="flex items-center gap-2 text-body">
+                    <input type="checkbox" checked={srvForm.overwrite} onChange={(e) => setS('overwrite', e.target.checked)} /> 覆盖已有的非 Dashbord 配置（先自动备份）
+                  </label>
+                )}
               </>
             ) : (
               <>
@@ -325,23 +475,27 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
                     <input className="ui-input font-mono" value={cliForm.version} onChange={(e) => setC('version', e.target.value)} />
                   </div>
                 </div>
-                <label className="flex items-center gap-2 text-body">
-                  <input type="checkbox" checked={cliForm.overwrite} onChange={(e) => setC('overwrite', e.target.checked)} /> 覆盖已有的非 Dashbord 配置（先自动备份）
-                </label>
+                {!foreign && (
+                  <label className="flex items-center gap-2 text-body">
+                    <input type="checkbox" checked={cliForm.overwrite} onChange={(e) => setC('overwrite', e.target.checked)} /> 覆盖已有的非 Dashbord 配置（先自动备份）
+                  </label>
+                )}
               </>
             )}
-            {formErr && <div className="whitespace-pre-wrap text-tone-error">{formErr}</div>}
-            <div className="flex justify-end gap-2 pt-1">
-              {mode === 'frps' && (
-                <button type="button" onClick={loadPreview} className="ui-btn">
-                  <Eye className="h-4 w-4" /> 预览配置
+            {showForm && formErr && <div className="whitespace-pre-wrap text-tone-error">{formErr}</div>}
+            {showForm && (
+              <div className="flex justify-end gap-2 pt-1">
+                {mode === 'frps' && (
+                  <button type="button" onClick={loadPreview} className="ui-btn">
+                    <Eye className="h-4 w-4" /> 预览配置
+                  </button>
+                )}
+                <button type="button" onClick={start} className="ui-btn ui-btn-primary" disabled={detecting || (mode === 'frpc' && !servers?.length)}>
+                  {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+                  {running ? '后台执行中...' : replacing ? `替换为 Dashbord 管理的 ${mode}` : mode === 'frps' ? '安装 frps' : '安装 frpc'}
                 </button>
-              )}
-              <button type="button" onClick={start} className="ui-btn ui-btn-primary" disabled={mode === 'frpc' && !servers?.length}>
-                {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-                {running ? '后台执行中...' : mode === 'frps' ? '安装 frps' : '安装 frpc'}
-              </button>
-            </div>
+              </div>
+            )}
           </fieldset>
 
           <div className="flex min-h-[320px] flex-col gap-2 lg:col-span-7">
@@ -383,6 +537,118 @@ export function FrpInstallModal({ target, tasks, cfConfig, onTasksChange, onClos
           </div>
         </div>
       </div>
+    </div>
+  )
+}
+
+interface DetectPanelProps {
+  mode: FrpInstallMode
+  detect: FrpDetection | null
+  detecting: boolean
+  onRetry: () => void
+  choice: Choice
+  setChoice: (c: Choice) => void
+  inheritToken: boolean
+  setInheritToken: (v: boolean) => void
+  replaceCli: boolean
+  setReplaceCli: (v: boolean) => void
+}
+
+/** Shows an frps / frpc already on the host and lets the user adopt or replace it. */
+function DetectPanel(p: DetectPanelProps) {
+  const { mode, detect, detecting } = p
+  if (detecting) {
+    return (
+      <div className="flex items-center gap-2 rounded-lg border border-hairline-soft bg-surface p-3 text-muted">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在检测机器上已有的 {mode}...
+      </div>
+    )
+  }
+  if (!detect) return null
+  if (detect.error && !detect.foreign) {
+    return (
+      <div className="flex items-center justify-between gap-2 rounded-lg border border-hairline-soft bg-surface p-3 text-[12px] text-tone-warn">
+        <span>检测失败：{detect.error}（安装时还会再检测一次）</span>
+        <button type="button" className="ui-btn" onClick={p.onRetry}>
+          <Search className="h-3.5 w-3.5" /> 重试
+        </button>
+      </div>
+    )
+  }
+  if (!detect.foreign) {
+    return (
+      <div className="flex items-center gap-2 rounded-lg border border-hairline-soft bg-surface p-2.5 text-[12px] text-muted">
+        <CheckCircle2 className="h-3.5 w-3.5 text-tone-ok" />
+        {detect.managed ? `已有 Dashbord 安装的 ${mode}，将原地更新` : `未发现已有的 ${mode}`}
+      </div>
+    )
+  }
+  const st = detect.settings
+  const adoptedHere = Boolean(detect.server_id && !detect.server_managed)
+  return (
+    <div className="space-y-2.5 rounded-lg border border-hairline bg-tone-warn-soft p-3 text-[12px] leading-relaxed">
+      <div className="flex items-start gap-2 font-medium text-tone-warn">
+        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <span>{detect.summary}</span>
+      </div>
+      {mode === 'frps' && (
+        <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-body">
+          {st ? (
+            <>
+              <span>监听端口：{st.bind_port}</span>
+              <span>
+                认证：{st.auth_method}
+                {st.auth_method === 'token' ? (st.has_token ? '（有 Token）' : '（无 Token）') : ''}
+              </span>
+              <span>端口范围：{st.allow_ports || '不限 / 多段'}</span>
+              <span>子域名：{st.subdomain_host || '未设置'}</span>
+              <span className="col-span-2">管理 API：{st.dashboard_port ? `${st.dashboard_addr}:${st.dashboard_port}` : '未开启'}</span>
+              {st.warnings?.map((w) => (
+                <span key={w} className="col-span-2 text-tone-warn">
+                  · {w}
+                </span>
+              ))}
+            </>
+          ) : (
+            <span className="col-span-2 text-tone-error">{detect.config_error || '无法读取配置'}</span>
+          )}
+        </div>
+      )}
+      {mode === 'frps' ? (
+        <div className="space-y-1.5">
+          {adoptedHere ? (
+            <div className="text-body">
+              这台机器的 frps 已被接管。继续安装会停止它，改由 Dashbord 安装和管理（原服务文件与配置先备份），之后可在「服务端 · 配置」中修改设置。
+            </div>
+          ) : (
+            <>
+              <label className="flex items-start gap-2 text-body">
+                <input type="radio" className="mt-0.5" checked={p.choice === 'adopt'} onChange={() => p.setChoice('adopt')} />
+                <span>
+                  <b>接管</b>：保留原有服务和配置，只在 Dashbord 中登记，可以给它建隧道；它的配置仍由你自己维护。
+                </span>
+              </label>
+              <label className="flex items-start gap-2 text-body">
+                <input type="radio" className="mt-0.5" checked={p.choice === 'replace'} onChange={() => p.setChoice('replace')} />
+                <span>
+                  <b>替换</b>：停止并禁用原有 frps（服务文件与配置先备份，容器只停止不删除），安装由 Dashbord 管理的 frps。
+                </span>
+              </label>
+            </>
+          )}
+          {p.choice === 'replace' && st?.has_token && (
+            <label className="flex items-center gap-2 pl-5 text-body">
+              <input type="checkbox" checked={p.inheritToken} onChange={(e) => p.setInheritToken(e.target.checked)} />
+              沿用原 Token（已连接的客户端无需修改）
+            </label>
+          )}
+        </div>
+      ) : (
+        <label className="flex items-start gap-2 text-body">
+          <input type="checkbox" className="mt-0.5" checked={p.replaceCli} onChange={(e) => p.setReplaceCli(e.target.checked)} />
+          <span>停止原有 frpc 并替换为 Dashbord 安装的 frpc（原服务文件与配置先备份）。原 frpc 上的隧道需要在「隧道」页重新创建。</span>
+        </label>
+      )}
     </div>
   )
 }

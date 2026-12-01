@@ -100,6 +100,8 @@ func main() {
 	rssMod.Start()
 
 	frpMod := frpmod.New(st, localRunner, localMod, cfg.DataDir)
+	frpMod.EnsureCaddy = deployMod.EnsureCaddy
+	frpMod.UpsertWildcardDNS = deployMod.UpsertWildcardDNS
 
 	work := workspace.New(st, connectors, deployMod, localMod, scheduleMod, notesMod, rssMod)
 	hub := activity.New(st, bus)

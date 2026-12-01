@@ -25,6 +25,10 @@ type frpsInstallRequest struct {
 	// CloudflareDNS upserts a DNS-only wildcard record *.SubdomainHost -> host public IP.
 	CloudflareDNS bool   `json:"cloudflare_dns"`
 	DNSTarget     string `json:"dns_target"`
+	// Replace stops an existing (non-Dashbord) frps first; InheritToken reuses its token so
+	// clients already connected to it keep working.
+	Replace      bool `json:"replace"`
+	InheritToken bool `json:"inherit_token"`
 }
 
 func (s *Server) decodeFrpsRequest(r *http.Request, hostID string) (*frpsInstallRequest, error) {
@@ -68,8 +72,8 @@ func (s *Server) decodeFrpsRequest(r *http.Request, hostID string) (*frpsInstall
 	return &body, nil
 }
 
-// ensureCaddy installs Caddy with the built-in init script when it is missing.
-func (s *Server) ensureCaddy(ctx context.Context, client *sshkit.Client, emit func(string)) error {
+// EnsureCaddy installs Caddy with the built-in init script when it is missing.
+func (s *Server) EnsureCaddy(ctx context.Context, client *sshkit.Client, emit func(string)) error {
 	if out, _ := client.Run("command -v caddy >/dev/null 2>&1 && echo yes || echo no"); strings.TrimSpace(out) == "yes" {
 		return nil
 	}
@@ -114,6 +118,18 @@ func (s *Server) handleInstallFrps(w http.ResponseWriter, r *http.Request) {
 		defer client.Close()
 		detect := func() (string, error) { return detectPublicIP(client) }
 
+		if err := s.handleExistingFrp(client, "frps", body.Replace, emit, func(res *frp.DetectResult) {
+			if body.InheritToken && res.Settings != nil && res.Settings.Token != "" {
+				opts.Token = res.Settings.Token
+				emit("[frps] 沿用原服务端的 Token，已连接的客户端无需修改")
+			}
+		}); err != nil {
+			return err
+		}
+		if body.Replace {
+			opts.Overwrite = true
+		}
+
 		addr := body.Address
 		if addr == "" {
 			ip, how, err := pickDNSTarget(h, "", detect)
@@ -138,7 +154,7 @@ func (s *Server) handleInstallFrps(w http.ResponseWriter, r *http.Request) {
 			} else {
 				emit(fmt.Sprintf("[DNS] 未启用 Cloudflare 自动解析，请确认 %s 已解析到这台机器", wildcard))
 			}
-			if err := s.ensureCaddy(ctx, client, emit); err != nil {
+			if err := s.EnsureCaddy(ctx, client, emit); err != nil {
 				return err
 			}
 		}
@@ -153,7 +169,8 @@ func (s *Server) handleInstallFrps(w http.ResponseWriter, r *http.Request) {
 		rec := &store.FrpServer{
 			HostID: h.ID, Addr: addr, BindPort: opts.BindPort, SubdomainHost: opts.SubdomainHost,
 			VhostHTTPPort: opts.VhostHTTPPort, AllowPorts: opts.AllowPorts, DashboardPort: opts.DashboardPort,
-			DashboardUser: opts.DashboardUser, Version: frp.ParseVersionMarker(out),
+			DashboardAddr: "127.0.0.1", DashboardUser: opts.DashboardUser, Version: frp.ParseVersionMarker(out),
+			Managed: true, ConfigPath: frp.FrpsConfig, Service: "systemd:frps.service", Options: opts.SavedJSON(),
 			Token: opts.Token, DashboardPass: opts.DashboardPass,
 		}
 		if err := s.Store.UpsertFrpServer(rec); err != nil {
@@ -194,6 +211,8 @@ type frpcInstallRequest struct {
 	AdminPort int    `json:"admin_port"`
 	Version   string `json:"version"`
 	Overwrite bool   `json:"overwrite"`
+	// Replace stops an existing (non-Dashbord) frpc first.
+	Replace bool `json:"replace"`
 }
 
 var nonNameRe = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
@@ -267,7 +286,7 @@ func (s *Server) handleInstallFrpc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rec.Name, rec.AdminPort, rec.AdminUser, rec.AdminPass = opts.User, opts.AdminPort, opts.AdminUser, opts.AdminPass
-	script := opts.RenderClientInstallScript(version, body.Overwrite)
+	script := opts.RenderClientInstallScript(version, body.Overwrite || body.Replace)
 
 	job := func(ctx context.Context, h *store.Host, emit func(string)) error {
 		emit(fmt.Sprintf("正在连接目标机器 %s (%s@%s)...", h.Name, h.Username, h.Host))
@@ -276,6 +295,9 @@ func (s *Server) handleInstallFrpc(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		defer client.Close()
+		if err := s.handleExistingFrp(client, "frpc", body.Replace, emit, nil); err != nil {
+			return err
+		}
 		emit("========================================")
 		emit(fmt.Sprintf("开始安装 frpc · 连接 %s:%d · 客户端标识 %s", opts.ServerAddr, opts.ServerPort, opts.User))
 		emit("========================================")
@@ -297,4 +319,53 @@ func (s *Server) handleInstallFrpc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, snap)
+}
+
+// handleExistingFrp detects an frps / frpc not installed by Dashbord. Without replace the install
+// stops with a description of it; with replace, onFound runs (e.g. to inherit its token) and
+// the existing instance is stopped (unit files and configs are backed up, containers kept).
+func (s *Server) handleExistingFrp(client *sshkit.Client, bin string, replace bool, emit func(string), onFound func(*frp.DetectResult)) error {
+	emit(fmt.Sprintf("[%s] 检测机器上已有的 %s...", bin, bin))
+	res, err := frp.Detect(client, bin)
+	if err != nil {
+		return err
+	}
+	if !res.Foreign {
+		if res.Managed {
+			emit(fmt.Sprintf("[%s] 已有 Dashbord 安装的 %s，将原地更新", bin, bin))
+		} else {
+			emit(fmt.Sprintf("[%s] 未发现已有的 %s", bin, bin))
+		}
+		return nil
+	}
+	emit("[" + bin + "] " + res.Summary)
+	if !replace {
+		hint := "可在安装弹窗中选择「替换」"
+		if bin == "frps" {
+			hint = "可在安装弹窗中选择「接管」（保留原服务，纳入 Dashbord 管理）或「替换」"
+		}
+		return fmt.Errorf("机器上已有非 Dashbord 安装的 %s，为避免冲突已停止；%s", bin, hint)
+	}
+	if onFound != nil {
+		onFound(res)
+	}
+	emit(fmt.Sprintf("[%s] 停止原有的 %s（服务文件与配置会先备份）...", bin, bin))
+	if _, err := client.RunSudoStream(context.Background(), frp.RenderStopScript(res.Detection), emit); err != nil {
+		return fmt.Errorf("停止原有 %s 失败: %w", bin, err)
+	}
+	return nil
+}
+
+// UpsertWildcardDNS points a DNS-only record (e.g. *.frp.example.com) at the host's public IP
+// (or override) through the configured Cloudflare account.
+func (s *Server) UpsertWildcardDNS(ctx context.Context, h *store.Host, client *sshkit.Client, name, override string, emit func(string)) error {
+	if override != "" && !isPublicIP(override) {
+		return fmt.Errorf("解析目标需为公网 IP 地址: %s", override)
+	}
+	target, how, err := pickDNSTarget(h, override, func() (string, error) { return detectPublicIP(client) })
+	if err != nil {
+		return err
+	}
+	emit(fmt.Sprintf("[Cloudflare] 写入 %s -> %s（%s，仅 DNS）", name, target, how))
+	return s.upsertDNSOnly(ctx, name, target, "Managed by Dashbord (frp)", emit)
 }

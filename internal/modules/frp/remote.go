@@ -2,6 +2,7 @@ package frp
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -21,9 +22,25 @@ func (m *Module) dialHost(ctx context.Context, hostID string) (*sshkit.Client, e
 	return sshkit.DialContext(ctx, h, 15*time.Second)
 }
 
-// remoteAPI GETs a loopback frp admin API on the host through SSH and decodes the JSON reply.
+// apiHost is where the host itself reaches an API bound to addr.
+func apiHost(addr string) string {
+	switch addr {
+	case "", "0.0.0.0", "::", "[::]":
+		return "127.0.0.1"
+	}
+	if strings.Contains(addr, ":") {
+		return "[" + addr + "]"
+	}
+	return addr
+}
+
+// remoteAPI GETs an frp admin API on the host through SSH and decodes the JSON reply.
 func remoteAPI(client *sshkit.Client, port int, user, pass, path string, out any) error {
-	cmd := fmt.Sprintf("%s --max-time 5 http://127.0.0.1:%d%s\n", frpkit.CurlAuth(user, pass), port, path)
+	return remoteAPIAt(client, "127.0.0.1", port, user, pass, path, out)
+}
+
+func remoteAPIAt(client *sshkit.Client, host string, port int, user, pass, path string, out any) error {
+	cmd := fmt.Sprintf("%s --max-time 5 http://%s:%d%s\n", frpkit.CurlAuth(user, pass), host, port, path)
 	raw, err := client.RunPOSIXScript(cmd)
 	if err != nil {
 		msg := firstLine(raw)
@@ -76,13 +93,16 @@ type ServerProxy struct {
 
 // serverLive reads an frps's info and proxies through SSH.
 func (m *Module) serverLive(ctx context.Context, srv *store.FrpServer) (*ServerInfo, []ServerProxy, error) {
+	if srv.DashboardPort == 0 {
+		return nil, nil, fmt.Errorf("该服务端未开启管理 API（webServer），无法读取在线状态；可在服务端菜单中选择「开启管理 API」")
+	}
 	client, err := m.dialHost(ctx, srv.HostID)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer client.Close()
 	var info ServerInfo
-	if err := remoteAPI(client, srv.DashboardPort, srv.DashboardUser, srv.DashboardPass, "/api/serverinfo", &info); err != nil {
+	if err := remoteAPIAt(client, apiHost(srv.DashboardAddr), srv.DashboardPort, srv.DashboardUser, srv.DashboardPass, "/api/serverinfo", &info); err != nil {
 		return nil, nil, err
 	}
 	var all []ServerProxy
@@ -90,7 +110,7 @@ func (m *Module) serverLive(ctx context.Context, srv *store.FrpServer) (*ServerI
 		var res struct {
 			Proxies []ServerProxy `json:"proxies"`
 		}
-		if err := remoteAPI(client, srv.DashboardPort, srv.DashboardUser, srv.DashboardPass, "/api/proxy/"+t, &res); err != nil {
+		if err := remoteAPIAt(client, apiHost(srv.DashboardAddr), srv.DashboardPort, srv.DashboardUser, srv.DashboardPass, "/api/proxy/"+t, &res); err != nil {
 			continue
 		}
 		for i := range res.Proxies {
@@ -187,8 +207,9 @@ func (m *Module) controlRemoteClient(ctx context.Context, c *store.FrpClient, ac
 }
 
 // applyCaddy refreshes the frps host's Caddy site with the server's HTTP tunnel subdomains.
+// Adopted servers are left alone: their HTTPS front end is not Dashbord's.
 func (m *Module) applyCaddy(ctx context.Context, srv *store.FrpServer) error {
-	if srv.SubdomainHost == "" {
+	if srv.SubdomainHost == "" || !srv.Managed {
 		return nil
 	}
 	proxies, err := m.st.ListFrpProxiesOfServer(srv.ID)
@@ -236,4 +257,14 @@ func lastLines(out string, err error) string {
 		lines = lines[len(lines)-3:]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// decodeB64Line decodes the last non-empty line of a command's output as base64.
+func decodeB64Line(out string) (string, error) {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(lines[len(lines)-1]))
+	if err != nil {
+		return "", fmt.Errorf("读取结果格式异常")
+	}
+	return string(data), nil
 }

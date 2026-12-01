@@ -58,17 +58,26 @@ func (s *scriptWriter) installBinary(bin, version string) {
 	s.w(`fi`)
 }
 
-// writeConfig installs a managed config, refusing to clobber a foreign one unless overwrite.
-func (s *scriptWriter) writeConfig(bin, path, content string, overwrite bool) {
+// preflight refuses to touch a config file or systemd unit that Dashbord did not write, unless
+// overwrite is set, in which case both are backed up. It runs before anything is changed.
+func (s *scriptWriter) preflight(bin, cfg string, overwrite bool) {
+	s.w(`TS="$(date +%Y%m%d%H%M%S)"`)
+	s.f(`CFG=%s; UNIT=/etc/systemd/system/%s.service`, cfg, bin)
+	s.f(`FOREIGN_CFG=0; if [ -f "$CFG" ] && ! grep -q '^%s' "$CFG"; then FOREIGN_CFG=1; fi`, managedMarker)
+	s.w(`FOREIGN_UNIT=0; if [ -f "$UNIT" ] && ! grep -qi 'managed by Dashbord' "$UNIT"; then FOREIGN_UNIT=1; fi`)
+	if overwrite {
+		s.w(`if [ "$FOREIGN_CFG" = 1 ]; then cp -a "$CFG" "$CFG.bak-$TS"; log "已备份原有配置到 $CFG.bak-$TS"; fi`)
+		s.w(`if [ "$FOREIGN_UNIT" = 1 ]; then systemctl disable --now "$(basename "$UNIT")" >/dev/null 2>&1 || true; cp -a "$UNIT" "$UNIT.bak-dashbord-$TS"; log "已停止原有服务，服务文件备份为 $UNIT.bak-dashbord-$TS"; fi`)
+	} else {
+		s.w(`if [ "$FOREIGN_CFG" = 1 ]; then echo "检测到已存在非 Dashbord 管理的 $CFG，为避免覆盖已停止；如需替换请勾选「覆盖已有配置」（会先自动备份）" >&2; exit 1; fi`)
+		s.w(`if [ "$FOREIGN_UNIT" = 1 ]; then echo "检测到已存在非 Dashbord 管理的 $UNIT，为避免覆盖已停止；如需替换请选择「替换」或勾选「覆盖已有配置」（会先自动备份）" >&2; exit 1; fi`)
+	}
+}
+
+// writeConfig verifies and installs a config (preflight already dealt with a foreign one).
+func (s *scriptWriter) writeConfig(bin, path, content string) {
 	s.f(`mkdir -p %s && chmod 0755 %s`, ConfDir, ConfDir)
 	s.f(`CFG=%s`, path)
-	s.f(`if [ -f "$CFG" ] && ! grep -q '^%s' "$CFG"; then`, managedMarker)
-	if overwrite {
-		s.w(`  BAK="$CFG.bak-$(date +%Y%m%d%H%M%S)"; cp -a "$CFG" "$BAK"; log "已备份原有配置到 $BAK"`)
-	} else {
-		s.w(`  echo "检测到已存在非 Dashbord 管理的 $CFG，为避免覆盖已停止；如需替换请勾选「覆盖已有配置」（会先自动备份）" >&2; exit 1`)
-	}
-	s.w(`fi`)
 	s.f(`printf '%%s' %s | base64 -d > "$CFG.new"`, q(b64(content)))
 	s.w(`chmod 0600 "$CFG.new"`)
 	s.f(`if ! "$BIN" verify -c "$CFG.new"; then rm -f "$CFG.new"; echo "%s 配置校验失败" >&2; exit 1; fi`, bin)
@@ -134,15 +143,12 @@ func (o *ServerOptions) RenderServerInstallScript() string {
 	var s scriptWriter
 	s.header()
 	s.w(`port_owner() { ss -Htlnp "sport = :$1" 2>/dev/null | grep -o 'users:(("[^"]*"' | head -n1 | sed 's/users:(("//;s/"$//' || true; }`)
-	ports := []int{o.BindPort, o.DashboardPort}
-	if o.SubdomainHost != "" {
-		ports = append(ports, o.VhostHTTPPort)
-	}
-	for _, p := range ports {
+	for _, p := range o.listenPorts() {
 		s.f(`OWNER="$(port_owner %d)"; if [ -n "$OWNER" ] && [ "$OWNER" != "frps" ]; then echo "端口 %d 已被 $OWNER 占用，请换一个" >&2; exit 1; fi`, p, p)
 	}
+	s.preflight("frps", FrpsConfig, o.Overwrite)
 	s.installBinary("frps", o.Version)
-	s.writeConfig("frps", FrpsConfig, o.RenderConfig(), o.Overwrite)
+	s.writeConfig("frps", FrpsConfig, o.RenderConfig())
 	s.unit(frpsUnitName, "frps", FrpsConfig)
 	s.waitAPI("frps", o.DashboardPort, o.DashboardUser, o.DashboardPass, "/api/serverinfo")
 	if o.SubdomainHost != "" {
@@ -152,29 +158,79 @@ func (o *ServerOptions) RenderServerInstallScript() string {
 		s.w(`fi`)
 	}
 	if o.OpenFirewall {
-		fw := []string{strconv.Itoa(o.BindPort) + "/tcp"}
-		if r, _ := ParsePortRange(o.AllowPorts); r != nil {
-			rng := fmt.Sprintf("%d:%d", r.Start, r.End)
-			if r.Start == r.End {
-				rng = strconv.Itoa(r.Start)
-			}
-			fw = append(fw, rng+"/tcp", rng+"/udp")
-		}
-		if o.SubdomainHost != "" {
-			fw = append(fw, "80/tcp", "443/tcp")
-		}
-		s.firewall(fw)
+		s.firewall(o.firewallPorts())
 	}
 	s.w(`echo "__FRP_VERSION__=$("$BIN" --version)"`)
 	return s.b.String()
+}
+
+// RenderServerApplyScript replaces the managed frps.toml with o's config and restarts frps,
+// restoring the previous file (and restarting again) when verification or startup fails.
+func (o *ServerOptions) RenderServerApplyScript() string {
+	var s scriptWriter
+	s.w(`set -euo pipefail`)
+	s.w(`log() { echo "[frp] $*"; }`)
+	s.f(`BIN=%s/frps; CFG=%s`, binDir, FrpsConfig)
+	s.f(`if [ -f "$CFG" ] && ! grep -q '^%s' "$CFG"; then echo "$CFG 不是 Dashbord 生成的，已停止" >&2; exit 1; fi`, managedMarker)
+	s.w(`port_owner() { ss -Htlnp "sport = :$1" 2>/dev/null | grep -o 'users:(("[^"]*"' | head -n1 | sed 's/users:(("//;s/"$//' || true; }`)
+	for _, p := range o.listenPorts() {
+		s.f(`OWNER="$(port_owner %d)"; if [ -n "$OWNER" ] && [ "$OWNER" != "frps" ]; then echo "端口 %d 已被 $OWNER 占用，请换一个" >&2; exit 1; fi`, p, p)
+	}
+	s.f(`printf '%%s' %s | base64 -d > "$CFG.new"`, q(b64(o.RenderConfig())))
+	s.w(`chmod 0600 "$CFG.new"`)
+	s.w(`if ! "$BIN" verify -c "$CFG.new" >&2; then rm -f "$CFG.new"; echo "frps 配置校验失败，未做改动" >&2; exit 1; fi`)
+	s.w(`cp -a "$CFG" "$CFG.bak-last"`)
+	s.w(`mv -f "$CFG.new" "$CFG"`)
+	s.w(`log "配置已写入，重启 frps..."`)
+	s.w(`restore() { mv -f "$CFG.bak-last" "$CFG"; systemctl restart frps || true; }`)
+	s.w(`systemctl restart frps || { restore; echo "frps 重启失败，已还原上一份配置" >&2; exit 1; }`)
+	s.f(`OK=0; for i in $(seq 1 20); do if %s --max-time 2 http://127.0.0.1:%d/api/serverinfo >/dev/null 2>&1; then OK=1; break; fi; sleep 1; done`,
+		CurlAuth(o.DashboardUser, o.DashboardPass), o.DashboardPort)
+	s.w(`if [ "$OK" != 1 ]; then journalctl -u frps -n 20 --no-pager >&2 || true; restore; echo "frps 20 秒内未就绪，已还原上一份配置" >&2; exit 1; fi`)
+	s.w(`rm -f "$CFG.bak-last"`)
+	s.w(`log "frps 已按新配置运行"`)
+	if o.OpenFirewall {
+		s.firewall(o.firewallPorts())
+	}
+	return s.b.String()
+}
+
+func (o *ServerOptions) listenPorts() []int {
+	ports := []int{o.BindPort, o.DashboardPort}
+	if o.SubdomainHost != "" {
+		ports = append(ports, o.VhostHTTPPort)
+	}
+	return ports
+}
+
+func (o *ServerOptions) firewallPorts() []string {
+	fw := []string{strconv.Itoa(o.BindPort) + "/tcp"}
+	if o.KCPBindPort > 0 {
+		fw = append(fw, strconv.Itoa(o.KCPBindPort)+"/udp")
+	}
+	if o.QUICBindPort > 0 {
+		fw = append(fw, strconv.Itoa(o.QUICBindPort)+"/udp")
+	}
+	if r, _ := ParsePortRange(o.AllowPorts); r != nil {
+		rng := fmt.Sprintf("%d:%d", r.Start, r.End)
+		if r.Start == r.End {
+			rng = strconv.Itoa(r.Start)
+		}
+		fw = append(fw, rng+"/tcp", rng+"/udp")
+	}
+	if o.SubdomainHost != "" {
+		fw = append(fw, "80/tcp", "443/tcp")
+	}
+	return fw
 }
 
 // RenderClientInstallScript renders the sudo script that installs frpc on a remote host.
 func (o *ClientOptions) RenderClientInstallScript(version string, overwrite bool) string {
 	var s scriptWriter
 	s.header()
+	s.preflight("frpc", FrpcConfig, overwrite)
 	s.installBinary("frpc", version)
-	s.writeConfig("frpc", FrpcConfig, o.RenderConfig(), overwrite)
+	s.writeConfig("frpc", FrpcConfig, o.RenderConfig())
 	s.unit(frpcUnitName, "frpc", FrpcConfig)
 	s.waitAPI("frpc", o.AdminPort, o.AdminUser, o.AdminPass, "/api/status")
 	s.w(`echo "__FRP_VERSION__=$("$BIN" --version)"`)
@@ -193,7 +249,7 @@ func (o *ClientOptions) RenderClientApplyScript() string {
 	s.w(`cp -a "$CFG" "$CFG.bak-last" 2>/dev/null || true`)
 	s.w(`mv -f "$CFG.new" "$CFG"`)
 	s.w(`if ! systemctl is-active --quiet frpc; then rm -f "$CFG.bak-last"; echo "frpc 未在运行，配置已保存，启动后生效"; exit 0; fi`)
-	reload := fmt.Sprintf(`curl -fsS --max-time 10 -u %s http://127.0.0.1:%d/api/reload`, q(o.AdminUser+":"+o.AdminPass), o.AdminPort)
+	reload := fmt.Sprintf(`%s --max-time 10 http://127.0.0.1:%d/api/reload`, CurlAuth(o.AdminUser, o.AdminPass), o.AdminPort)
 	s.f(`if ! OUT="$(%s 2>&1)"; then`, reload)
 	s.w(`  if [ -f "$CFG.bak-last" ]; then mv -f "$CFG.bak-last" "$CFG"; ` + reload + ` >/dev/null 2>&1 || systemctl restart frpc || true; fi`)
 	s.w(`  echo "frpc 热加载失败，已还原上一份配置: $OUT" >&2; exit 1`)
@@ -223,9 +279,11 @@ func RenderUninstallScript(bin string) string {
 	}
 	var s scriptWriter
 	s.w(`set -u`)
+	s.f(`UNIT=/etc/systemd/system/%s.service`, bin)
+	s.f(`if [ -f "$UNIT" ] && ! grep -qi 'managed by Dashbord' "$UNIT"; then echo "$UNIT 不是 Dashbord 安装的，未做改动" >&2; exit 1; fi`)
 	s.f(`systemctl disable --now %s >/dev/null 2>&1 || true`, bin)
-	s.f(`rm -f /etc/systemd/system/%s.service && systemctl daemon-reload || true`, bin)
-	s.f(`[ -f %s ] && mv -f %s %s.removed || true`, cfg, cfg, cfg)
+	s.w(`rm -f "$UNIT" && systemctl daemon-reload || true`)
+	s.f(`[ -f %s ] && grep -q '^%s' %s && mv -f %s %s.removed || true`, cfg, managedMarker, cfg, cfg, cfg)
 	if bin == "frps" {
 		s.f(`if [ -f %s ]; then rm -f %s; command -v caddy >/dev/null 2>&1 && systemctl reload caddy >/dev/null 2>&1 || true; fi`, CaddySite, CaddySite)
 	}

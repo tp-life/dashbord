@@ -33,6 +33,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/frp/proxies", m.handleCreateProxy)
 	r.Put("/frp/proxies/{id}", m.handleUpdateProxy)
 	r.Delete("/frp/proxies/{id}", m.handleDeleteProxy)
+	m.mountServers(r)
 }
 
 type serverView struct {
@@ -391,6 +392,10 @@ func (m *Module) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("uninstall") == "1" {
+		if !srv.Managed {
+			httpx.WriteErr(w, http.StatusBadRequest, errors.New("接管的服务端不由 Dashbord 卸载，只能删除记录"))
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 		defer cancel()
 		if err := m.uninstallRemote(ctx, srv.HostID, "frps"); err != nil {

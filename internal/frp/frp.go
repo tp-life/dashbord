@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -105,7 +106,23 @@ type ServerOptions struct {
 	Version       string `json:"version"`
 	OpenFirewall  bool   `json:"open_firewall"`
 	Overwrite     bool   `json:"overwrite"`
+
+	// Advanced settings (the settings form).
+	MaxPortsPerClient int    `json:"max_ports_per_client"` // 0 = unlimited
+	TLSForce          bool   `json:"tls_force"`            // only accept TLS connections from frpc
+	TCPMux            *bool  `json:"tcp_mux"`              // nil = frp default (true)
+	KCPBindPort       int    `json:"kcp_bind_port"`        // UDP port for kcp transport, 0 = off
+	QUICBindPort      int    `json:"quic_bind_port"`       // UDP port for quic transport, 0 = off
+	LogLevel          string `json:"log_level"`            // trace | debug | info | warn | error
+	LogMaxDays        int    `json:"log_max_days"`
+	// Custom is extra TOML appended to the generated config (validated by `frps verify`).
+	Custom string `json:"custom"`
 }
+
+var logLevels = map[string]bool{"trace": true, "debug": true, "info": true, "warn": true, "error": true}
+
+// reservedCustomKeys must be edited through the form so Dashbord keeps working.
+var reservedCustomKeys = regexp.MustCompile(`(?m)^\s*(bindPort|auth\.|webServer\.|vhostHTTPPort|subDomainHost|allowPorts|\[\s*(auth|webServer)\s*\])`)
 
 // PortRange is an inclusive remote port range.
 type PortRange struct{ Start, End int }
@@ -182,6 +199,38 @@ func (o *ServerOptions) Normalize() error {
 	if !tokenRe.MatchString(o.DashboardPass) {
 		return errors.New("管理 API 密码需为 8-128 位字母数字或 ._~+/=-")
 	}
+	if o.MaxPortsPerClient < 0 {
+		return errors.New("每个客户端最大端口数不能为负数")
+	}
+	for _, c := range []struct {
+		p    int
+		what string
+	}{{o.KCPBindPort, "KCP 端口"}, {o.QUICBindPort, "QUIC 端口"}} {
+		if c.p != 0 {
+			if err := validPort(c.p, c.what); err != nil {
+				return err
+			}
+		}
+	}
+	if o.LogLevel = strings.ToLower(strings.TrimSpace(o.LogLevel)); o.LogLevel == "" {
+		o.LogLevel = "info"
+	}
+	if !logLevels[o.LogLevel] {
+		return fmt.Errorf("日志级别只能是 trace / debug / info / warn / error")
+	}
+	if o.LogMaxDays < 0 || o.LogMaxDays > 365 {
+		return errors.New("日志保留天数需在 0-365 之间")
+	}
+	o.Custom = strings.TrimSpace(strings.ReplaceAll(o.Custom, "\r\n", "\n"))
+	if len(o.Custom) > 8000 {
+		return errors.New("自定义配置过长（最多 8000 字符）")
+	}
+	if m := reservedCustomKeys.FindString(o.Custom); m != "" {
+		return fmt.Errorf("自定义配置中不能设置 %s，请使用上方表单（Dashbord 需要这些值与配置保持一致）", strings.TrimSpace(m))
+	}
+	if strings.Contains(o.Custom, managedMarker) {
+		return errors.New("自定义配置中不能包含 Dashbord 标记行")
+	}
 	o.Version, err = NormalizeVersion(o.Version)
 	return err
 }
@@ -208,7 +257,34 @@ func (o *ServerOptions) RenderConfig() string {
 	w("webServer.password = %s", q(o.DashboardPass))
 	w("")
 	w("log.to = %s", q("console"))
-	w("log.level = %s", q("info"))
+	level := o.LogLevel
+	if level == "" {
+		level = "info"
+	}
+	w("log.level = %s", q(level))
+	if o.LogMaxDays > 0 {
+		w("log.maxDays = %d", o.LogMaxDays)
+	}
+	if o.MaxPortsPerClient > 0 {
+		w("maxPortsPerClient = %d", o.MaxPortsPerClient)
+	}
+	if o.TLSForce {
+		w("transport.tls.force = true")
+	}
+	if o.TCPMux != nil {
+		w("transport.tcpMux = %t", *o.TCPMux)
+	}
+	if o.KCPBindPort > 0 {
+		w("kcpBindPort = %d", o.KCPBindPort)
+	}
+	if o.QUICBindPort > 0 {
+		w("quicBindPort = %d", o.QUICBindPort)
+	}
+	if o.Custom != "" {
+		w("")
+		w("# ---- 自定义配置 ----")
+		w("%s", o.Custom)
+	}
 	return b.String()
 }
 
@@ -290,7 +366,8 @@ func (o *ClientOptions) Normalize() error {
 	if err := validPort(o.ServerPort, "服务端端口"); err != nil {
 		return err
 	}
-	if !tokenRe.MatchString(o.Token) {
+	// Adopted servers may run without a token.
+	if len(o.Token) > 256 || strings.ContainsAny(o.Token, "\x00\r\n") {
 		return errors.New("Token 格式不正确")
 	}
 	if o.User = strings.TrimSpace(o.User); o.User != "" && !nameRe.MatchString(o.User) {
@@ -324,8 +401,10 @@ func (o *ClientOptions) RenderConfig() string {
 	w("# Managed by Dashbord - generated frpc configuration; edit tunnels in Dashbord")
 	w("serverAddr = %s", q(o.ServerAddr))
 	w("serverPort = %d", o.ServerPort)
-	w("auth.method = %s", q("token"))
-	w("auth.token = %s", q(o.Token))
+	if o.Token != "" {
+		w("auth.method = %s", q("token"))
+		w("auth.token = %s", q(o.Token))
+	}
 	if o.User != "" {
 		w("user = %s", q(o.User))
 	}
@@ -377,4 +456,12 @@ func RenderCaddySite(subdomainHost string, subdomains []string, vhostPort int) s
 	}
 	fmt.Fprintf(&b, "%s {\n\treverse_proxy 127.0.0.1:%d\n}\n", strings.Join(names, ", "), vhostPort)
 	return b.String()
+}
+
+// SavedJSON is the settings form as stored with the server record: secrets and one-shot
+// install flags are left out.
+func (o ServerOptions) SavedJSON() string {
+	o.Token, o.DashboardPass, o.Overwrite = "", "", false
+	b, _ := json.Marshal(o)
+	return string(b)
 }

@@ -16,6 +16,7 @@ import (
 	"dashbord/internal/cmdkit"
 	"dashbord/internal/module"
 	"dashbord/internal/modules/localsvc"
+	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 )
 
@@ -37,6 +38,11 @@ type Module struct {
 
 	// mu serialises config changes (tunnel edits render and push whole files).
 	mu sync.Mutex
+
+	// EnsureCaddy installs Caddy on a host when missing (deploy module); nil = Caddy must exist.
+	EnsureCaddy func(ctx context.Context, client *sshkit.Client, emit func(string)) error
+	// UpsertWildcardDNS writes a Cloudflare DNS-only record to the host (deploy module); nil = unavailable.
+	UpsertWildcardDNS func(ctx context.Context, h *store.Host, client *sshkit.Client, name, override string, emit func(string)) error
 }
 
 // New creates the module. dataDir holds the local frpc binary and config.

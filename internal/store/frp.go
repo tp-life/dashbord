@@ -9,7 +9,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// FrpServer is an frps installed by Dashbord on a managed host.
+// FrpServer is an frps on a managed host: installed by Dashbord (Managed) or an existing one
+// that was adopted (its process and config stay under the user's control).
 type FrpServer struct {
 	ID            string    `json:"id"`
 	HostID        string    `json:"host_id"`
@@ -19,10 +20,16 @@ type FrpServer struct {
 	SubdomainHost string    `json:"subdomain_host"`
 	VhostHTTPPort int       `json:"vhost_http_port"`
 	AllowPorts    string    `json:"allow_ports"`
-	DashboardPort int       `json:"dashboard_port"`
+	DashboardPort int       `json:"dashboard_port"` // 0 = no web API (adopted servers only)
+	DashboardAddr string    `json:"dashboard_addr"` // address the API listens on, as seen from the host
 	DashboardUser string    `json:"dashboard_user"`
 	Version       string    `json:"version"`
-	CreatedAt     time.Time `json:"created_at"`
+	Managed       bool      `json:"managed"`     // false = adopted: Dashbord never rewrites its config
+	ConfigPath    string    `json:"config_path"` // config file on the host
+	Service       string    `json:"service"`     // systemd:<unit> | docker:<container> | process
+	// Options holds the full install / settings form (JSON) of a managed server, for the settings dialog.
+	Options   string    `json:"-"`
+	CreatedAt time.Time `json:"created_at"`
 	// Decrypted secrets, never serialized.
 	Token         string `json:"-"`
 	DashboardPass string `json:"-"`
@@ -114,7 +121,21 @@ CREATE TABLE IF NOT EXISTS frp_proxies (
 );
 CREATE INDEX IF NOT EXISTS idx_frp_proxies_client ON frp_proxies(client_id);
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	for _, c := range [][2]string{
+		{"managed", "INTEGER NOT NULL DEFAULT 1"},
+		{"dashboard_addr", "TEXT NOT NULL DEFAULT '127.0.0.1'"},
+		{"config_path", "TEXT NOT NULL DEFAULT '/etc/frp/frps.toml'"},
+		{"service", "TEXT NOT NULL DEFAULT 'systemd:frps.service'"},
+		{"options_json", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := s.ensureColumn("frp_servers", c[0], c[1]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func isUniqueErr(err error) bool {
@@ -124,15 +145,17 @@ func isUniqueErr(err error) bool {
 // ---------- servers ----------
 
 const frpServerCols = `s.id, s.host_id, COALESCE(h.name, ''), s.addr, s.bind_port, s.subdomain_host, s.vhost_http_port, s.allow_ports,
-	s.dashboard_port, s.dashboard_user, s.version, s.secrets_enc, s.created_at`
+	s.dashboard_port, s.dashboard_addr, s.dashboard_user, s.version, s.managed, s.config_path, s.service, s.options_json, s.secrets_enc, s.created_at`
 
 func (s *Store) scanFrpServer(row interface{ Scan(...any) error }) (*FrpServer, error) {
 	var v FrpServer
 	var enc string
+	var managed int
 	if err := row.Scan(&v.ID, &v.HostID, &v.HostName, &v.Addr, &v.BindPort, &v.SubdomainHost, &v.VhostHTTPPort, &v.AllowPorts,
-		&v.DashboardPort, &v.DashboardUser, &v.Version, &enc, &v.CreatedAt); err != nil {
+		&v.DashboardPort, &v.DashboardAddr, &v.DashboardUser, &v.Version, &managed, &v.ConfigPath, &v.Service, &v.Options, &enc, &v.CreatedAt); err != nil {
 		return nil, err
 	}
+	v.Managed = managed == 1
 	var sec frpServerSecrets
 	s.unmarshalProtectedJSON(enc, &sec)
 	v.Token, v.DashboardPass = sec.Token, sec.DashboardPass
@@ -181,12 +204,22 @@ func (s *Store) UpsertFrpServer(v *FrpServer) error {
 	} else {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO frp_servers (id, host_id, addr, bind_port, subdomain_host, vhost_http_port, allow_ports, dashboard_port, dashboard_user, version, secrets_enc, created_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+	if v.DashboardAddr == "" {
+		v.DashboardAddr = "127.0.0.1"
+	}
+	managed := 0
+	if v.Managed {
+		managed = 1
+	}
+	_, err = s.db.Exec(`INSERT INTO frp_servers (id, host_id, addr, bind_port, subdomain_host, vhost_http_port, allow_ports, dashboard_port, dashboard_addr,
+	dashboard_user, version, managed, config_path, service, options_json, secrets_enc, created_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET addr=excluded.addr, bind_port=excluded.bind_port, subdomain_host=excluded.subdomain_host,
 	vhost_http_port=excluded.vhost_http_port, allow_ports=excluded.allow_ports, dashboard_port=excluded.dashboard_port,
-	dashboard_user=excluded.dashboard_user, version=excluded.version, secrets_enc=excluded.secrets_enc`,
-		v.ID, v.HostID, v.Addr, v.BindPort, v.SubdomainHost, v.VhostHTTPPort, v.AllowPorts, v.DashboardPort, v.DashboardUser, v.Version, enc, v.CreatedAt)
+	dashboard_addr=excluded.dashboard_addr, dashboard_user=excluded.dashboard_user, version=excluded.version, managed=excluded.managed,
+	config_path=excluded.config_path, service=excluded.service, options_json=excluded.options_json, secrets_enc=excluded.secrets_enc`,
+		v.ID, v.HostID, v.Addr, v.BindPort, v.SubdomainHost, v.VhostHTTPPort, v.AllowPorts, v.DashboardPort, v.DashboardAddr,
+		v.DashboardUser, v.Version, managed, v.ConfigPath, v.Service, v.Options, enc, v.CreatedAt)
 	return err
 }
 
