@@ -1,0 +1,73 @@
+import { useEffect, useSyncExternalStore } from 'react'
+import { api } from '../api'
+
+/**
+ * The user's module rail order (home excluded), saved server-side under app_settings
+ * "sidebar_order". null until loaded or when never customised (then the default order applies).
+ */
+let order: string[] | null = null
+let loading = false
+const listeners = new Set<() => void>()
+
+function emit() {
+  listeners.forEach((l) => l())
+}
+
+function subscribe(l: () => void) {
+  listeners.add(l)
+  return () => listeners.delete(l)
+}
+
+function load() {
+  if (order || loading) return
+  loading = true
+  api<{ order: string[] }>('/api/workspace/sidebar')
+    .then((r) => {
+      order = r.order
+      emit()
+    })
+    .catch(() => {
+      // Locked panel or offline: keep the default order and retry on the next mount.
+    })
+    .finally(() => {
+      loading = false
+    })
+}
+
+export function useSidebarOrder(): string[] | null {
+  useEffect(load, [])
+  return useSyncExternalStore(subscribe, () => order)
+}
+
+/** Sorts items by the saved order; items it does not mention keep their default place at the end. */
+export function applyOrder<T extends { id: string }>(items: T[], saved: string[] | null): T[] {
+  if (!saved?.length) return items
+  const rank = new Map(saved.map((id, i) => [id, i]))
+  return items
+    .map((it, i) => ({ it, r: rank.get(it.id) ?? saved.length + i }))
+    .sort((a, b) => a.r - b.r)
+    .map((x) => x.it)
+}
+
+/** Saves a new order (optimistically); an empty list restores the default. */
+export async function saveSidebarOrder(next: string[]): Promise<void> {
+  const prev = order
+  order = next.length ? next : null
+  emit()
+  try {
+    const r = await api<{ order: string[] }>('/api/workspace/sidebar', { method: 'PUT', body: JSON.stringify({ order: next }) })
+    order = next.length ? r.order : null
+    emit()
+  } catch (e) {
+    order = prev
+    emit()
+    throw e
+  }
+}
+
+/** Moves id to position `to` (an index into list after removal). */
+export function moveTo(list: string[], id: string, to: number): string[] {
+  const rest = list.filter((x) => x !== id)
+  const i = Math.max(0, Math.min(rest.length, to))
+  return [...rest.slice(0, i), id, ...rest.slice(i)]
+}

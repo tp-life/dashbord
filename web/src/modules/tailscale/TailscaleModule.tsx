@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Activity, AlertTriangle, AtSign, Globe, Globe2, KeyRound, LayoutDashboard, Link2, Loader2, LogIn, LogOut, Network, Power, RefreshCw, Route, ShieldCheck, Users } from 'lucide-react'
+import { Activity, AlertTriangle, Server, Terminal, AtSign, Globe, Globe2, KeyRound, LayoutDashboard, Link2, Loader2, LogIn, LogOut, Network, Power, RefreshCw, Route, ShieldCheck, Users } from 'lucide-react'
 import { api, formatBytes, formatTime } from '../../api'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, StatGrid, StatTile, StatusDot, Tag } from '../../ui/kit'
 import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
 import { Snippet } from '../proxyd/remote/ui'
+import { openDeployHost } from '../../shell/live'
+import type { Host } from '../../types'
 import { ConnectorStateBanner, ServiceLinkCard, useConnectorSpec, useModuleTab } from '../connectorKit'
 
 const BASE = '/api/x/tailscale'
@@ -25,6 +27,8 @@ interface Peer {
   rx_bytes: number
   tx_bytes: number
   last_seen: string
+  deploy_host_id?: string
+  deploy_host_name?: string
 }
 
 interface Prefs {
@@ -46,6 +50,7 @@ interface Prefs {
 interface Status {
   where: string
   remote: boolean
+  target_host_id?: string
   version: string
   backend_state: string
   auth_url?: string
@@ -426,7 +431,28 @@ function OverviewTab({ st, busy, run, services, onRefresh }: { st: Status; busy:
 }
 
 function PeersTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
+  const { openTerminal, notify } = useShell()
   const [pingOut, setPingOut] = useState<{ peer: string; text: string } | null>(null)
+  const terminal = async (id: string) => {
+    try {
+      const h = (await api<Host[]>('/api/hosts')).find((x) => x.id === id)
+      if (h) openTerminal(h)
+      else notify('找不到关联的机器', true)
+    } catch (e: any) {
+      notify(e.message, true)
+    }
+  }
+  const adopt = (p: Peer) =>
+    openDeployHost({
+      kind: 'create',
+      input: {
+        name: p.host_name,
+        host: p.ips.find((ip) => !ip.includes(':')) || p.ips[0] || p.dns_name.replace(/\.$/, ''),
+        username: /mac|darwin|ios/i.test(p.os) ? '' : 'root',
+        // Tailscale runs on a managed host, not necessarily on this machine: reach nodes through it.
+        jump_host_id: st.remote ? st.target_host_id || '' : '',
+      },
+    })
   return (
     <Page>
       <PageHeader title="节点" description="Tailnet 中的设备，在线状态、连接方式与流量。" meta={<><span><span className="font-medium text-ink">{st.peers.filter((x) => x.online).length}</span> 在线</span><span>共 {st.peers.length} 个</span></>} />
@@ -457,6 +483,11 @@ function PeersTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
                     <span className="text-[11px] text-muted">{p.os}</span>
                     {p.exit_node && <Pill tone="info">当前出口</Pill>}
                     {p.exit_node_option && !p.exit_node && <Tag>可作出口</Tag>}
+                    {p.deploy_host_id && (
+                      <Tag title="已在 部署 · 机器 中纳管">
+                        <Server className="h-3 w-3" /> {p.deploy_host_name}
+                      </Tag>
+                    )}
                   </div>
                   <div className="ml-4 truncate text-[11px] text-muted">{p.dns_name}</div>
                   {p.routes.length > 0 && (
@@ -474,6 +505,20 @@ function PeersTab({ st, busy, run }: { st: Status; busy: string; run: RunFn }) {
                 </td>
                 <td>
                   <div className="flex justify-end gap-1">
+                    {p.deploy_host_id ? (
+                      <>
+                        <button type="button" onClick={() => terminal(p.deploy_host_id!)} className="ui-icon-btn h-7 w-7" title="Web 终端" aria-label="Web 终端">
+                          <Terminal className="h-3.5 w-3.5" />
+                        </button>
+                        <button type="button" onClick={() => openDeployHost({ kind: 'show', query: p.deploy_host_name || '' })} className="ui-btn ui-btn-ghost h-7 whitespace-nowrap px-2 text-[12px]" title="在 部署 · 机器 中查看">
+                          机器
+                        </button>
+                      </>
+                    ) : (
+                      <button type="button" onClick={() => adopt(p)} className="ui-btn ui-btn-ghost h-7 whitespace-nowrap px-2 text-[12px]" title="添加到 部署 · 机器，之后可用 Web 终端、部署与初始化">
+                        纳管
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={!p.online || busy === 'ping-' + p.id}

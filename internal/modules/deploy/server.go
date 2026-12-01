@@ -32,6 +32,9 @@ type Server struct {
 
 	// Events links this module to integrations (e.g. Headscale installed → proxyd); nil disables it.
 	Events *events.Bus
+	// TailnetKey generates Headscale pre-auth keys for 加入 tailnet (set by main from the Tailscale
+	// integration); nil means keys must be typed in.
+	TailnetKey TailnetKeyFunc
 
 	inspectMu     sync.Mutex
 	inspectCancel context.CancelFunc
@@ -121,6 +124,7 @@ func (s *Server) Mount(r chi.Router) {
 		r.Post("/hosts/{id}/headscale", s.handleInstallHeadscale)
 		r.Post("/headscale/preview", s.handlePreviewHeadscale)
 		r.Post("/hosts/{id}/proxy-node", s.handleInstallProxyNode)
+		r.Post("/hosts/{id}/tailnet-join", s.handleTailnetJoin)
 		r.Post("/proxy-node/preview", s.handlePreviewProxyNode)
 
 		// Projects & Local Artifact Hub

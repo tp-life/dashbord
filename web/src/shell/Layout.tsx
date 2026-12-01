@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { modKey } from './platform'
 import {
@@ -14,6 +14,13 @@ import {
   Rocket,
   Search,
   Settings,
+  CalendarDays,
+  NotebookPen,
+  Rss,
+  ArrowUp,
+  ArrowDown,
+  ArrowUpToLine,
+  RotateCcw,
 } from 'lucide-react'
 import { api } from '../api'
 import { useShell, type ModuleId } from './context'
@@ -23,6 +30,7 @@ import { CONNECTOR_MODULES, FALLBACK_CONNECTOR } from '../modules/registry'
 import { NotificationBell, TaskTray } from '../workbench/TaskTray'
 import { AttachRuntimeLabel } from '../components/ConnectorRuntime'
 import { useEscape } from '../hooks/useEscape'
+import { applyOrder, moveTo, saveSidebarOrder, useSidebarOrder } from './sidebarOrder'
 
 /*
  * Workbench shell (DESIGN.md §4). Two tiers of navigation that never remount:
@@ -59,11 +67,15 @@ export const HOME_MODULE: SwitcherMeta = { id: 'home', label: '工作台', sub: 
 const BUILTIN_META: SwitcherMeta[] = [
   { id: 'deploy', label: '远程部署', sub: '无 Agent 部署与运维', icon: Rocket },
   { id: 'local', label: '本机服务', sub: '本机服务与进程管理', icon: HardDrive },
+  { id: 'schedule', label: '日程', sub: '日程安排与到点提醒', icon: CalendarDays },
+  { id: 'notes', label: '笔记', sub: 'Markdown 笔记本', icon: NotebookPen },
+  { id: 'rss', label: '阅读', sub: 'RSS 订阅与乔木精选', icon: Rss },
 ]
 
-/** Builtin modules plus enabled connector modules, in sidebar order (home excluded). */
+/** Builtin modules plus enabled connector modules, in the user's sidebar order (home excluded). */
 export function useSwitcherModules(): SwitcherMeta[] {
   const { connectors } = useShell()
+  const saved = useSidebarOrder()
   return useMemo(() => {
     const extra = connectors
       .filter((c) => c.enabled)
@@ -71,8 +83,8 @@ export function useSwitcherModules(): SwitcherMeta[] {
         const def = CONNECTOR_MODULES[c.id] || FALLBACK_CONNECTOR
         return { id: c.id, label: c.title, sub: def.sub, icon: def.icon, state: c.state }
       })
-    return [...BUILTIN_META, ...extra]
-  }, [connectors])
+    return applyOrder([...BUILTIN_META, ...extra], saved)
+  }, [connectors, saved])
 }
 
 // ---------------------------------------------------------------- slots
@@ -94,6 +106,8 @@ interface ChromeApi {
   slots: Slots
   /** Published by <SidebarNav> so the top bar can show the page crumb and page menu. */
   setPageNav: (nav: PageNav | null, select: ((id: string) => void) | null) => void
+  /** Full-bleed main area (no padding / max width / page scroll): the page lays out its own panes. */
+  setBleed: (v: boolean) => void
 }
 
 const ChromeContext = createContext<ChromeApi | null>(null)
@@ -114,11 +128,17 @@ function RailButton({
   meta,
   active,
   onClick,
+  drop,
+  dragging,
+  ...rest
 }: {
   meta: SwitcherMeta
   active: boolean
   onClick: () => void
-}) {
+  /** Where a dragged module would land relative to this one. */
+  drop?: 'before' | 'after' | null
+  dragging?: boolean
+} & Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onClick'>) {
   const { summary } = useLive()
   const sum = summary?.summaries.find((s) => s.module_id === meta.id)
   const alerts = sum?.alerts.length || 0
@@ -133,10 +153,12 @@ function RailButton({
       data-tip={tip}
       aria-label={tip}
       aria-current={active ? 'page' : undefined}
+      {...rest}
       className={`ui-tip relative z-10 flex h-10 w-10 items-center justify-center rounded-md ${
         active ? 'text-ink' : 'text-muted hover:bg-surface-strong hover:text-ink'
-      }`}
+      } ${dragging ? 'opacity-40' : ''}`}
     >
+      {drop && <span aria-hidden className={`pointer-events-none absolute inset-x-1 h-0.5 rounded-full bg-primary ${drop === 'before' ? '-top-[3px]' : '-bottom-[3px]'}`} />}
       <Icon className="h-[18px] w-[18px]" strokeWidth={active ? 2.1 : 1.8} />
       {alerts > 0 ? (
         <span
@@ -156,11 +178,61 @@ function RailButton({
 function Rail() {
   const { module, setModule, openConnectors, openPanelSettings, authStatus, refreshAuth, notify, sidebarCollapsed, toggleSidebar } = useShell()
   const modules = useSwitcherModules()
-  const builtin = modules.filter((m) => !m.state)
-  const tools = modules.filter((m) => m.state)
+  const ids = modules.map((m) => m.id)
   const listRef = useRef<HTMLDivElement | null>(null)
   const indRef = useRef<HTMLDivElement | null>(null)
-  useSlidingIndicator(listRef, indRef, [module, modules.length])
+  useSlidingIndicator(listRef, indRef, [module, ids.join(',')])
+
+  // Reordering: drag a module icon, Alt+↑/↓ on a focused one, or its right-click menu.
+  const [drag, setDrag] = useState<string | null>(null)
+  const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null)
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
+  const reorder = (next: string[]) => {
+    if (next.join(',') === ids.join(',')) return
+    saveSidebarOrder(next).catch((e) => notify(`保存排序失败：${e.message}`, true))
+  }
+  const move = (id: string, to: number) => reorder(moveTo(ids, id, to))
+  const dragProps = (m: SwitcherMeta) => ({
+    draggable: true,
+    dragging: drag === m.id,
+    drop: drag && drop?.id === m.id && drag !== m.id ? (drop.after ? ('after' as const) : ('before' as const)) : null,
+    onDragStart: (e: React.DragEvent) => {
+      e.dataTransfer.effectAllowed = 'move'
+      e.dataTransfer.setData('text/plain', m.id)
+      setDrag(m.id)
+    },
+    onDragOver: (e: React.DragEvent) => {
+      if (!drag) return
+      e.preventDefault()
+      const r = e.currentTarget.getBoundingClientRect()
+      const after = e.clientY > r.top + r.height / 2
+      if (drop?.id !== m.id || drop.after !== after) setDrop({ id: m.id, after })
+    },
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault()
+      if (drag && drop && drag !== drop.id) {
+        const rest = ids.filter((x) => x !== drag)
+        move(drag, rest.indexOf(drop.id) + (drop.after ? 1 : 0))
+      }
+      setDrag(null)
+      setDrop(null)
+    },
+    onDragEnd: () => {
+      setDrag(null)
+      setDrop(null)
+    },
+    onKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
+      e.preventDefault()
+      const el = e.currentTarget
+      move(m.id, ids.indexOf(m.id) + (e.key === 'ArrowUp' ? -1 : 1))
+      requestAnimationFrame(() => el.focus())
+    },
+    onContextMenu: (e: React.MouseEvent) => {
+      e.preventDefault()
+      setMenu({ id: m.id, x: e.clientX, y: e.clientY })
+    },
+  })
 
   const lock = async () => {
     try {
@@ -187,12 +259,8 @@ function Rail() {
         />
         <RailButton meta={HOME_MODULE} active={module === 'home'} onClick={() => setModule('home')} />
         {sep}
-        {builtin.map((m) => (
-          <RailButton key={m.id} meta={m} active={module === m.id} onClick={() => setModule(m.id)} />
-        ))}
-        {tools.length > 0 && sep}
-        {tools.map((m) => (
-          <RailButton key={m.id} meta={m} active={module === m.id} onClick={() => setModule(m.id)} />
+        {modules.map((m) => (
+          <RailButton key={m.id} meta={m} active={module === m.id} onClick={() => setModule(m.id)} {...dragProps(m)} />
         ))}
         <button
           type="button"
@@ -224,7 +292,82 @@ function Rail() {
           {sidebarCollapsed ? <PanelLeftOpen className="h-[18px] w-[18px]" strokeWidth={1.8} /> : <PanelLeftClose className="h-[18px] w-[18px]" strokeWidth={1.8} />}
         </button>
       </div>
+      {menu && (
+        <RailMenu
+          x={menu.x}
+          y={menu.y}
+          onClose={() => setMenu(null)}
+          items={[
+            { label: '移到最前', icon: ArrowUpToLine, disabled: ids[0] === menu.id, onClick: () => move(menu.id, 0) },
+            { label: '上移', icon: ArrowUp, disabled: ids[0] === menu.id, onClick: () => move(menu.id, ids.indexOf(menu.id) - 1) },
+            { label: '下移', icon: ArrowDown, disabled: ids[ids.length - 1] === menu.id, onClick: () => move(menu.id, ids.indexOf(menu.id) + 1) },
+            {
+              label: '恢复默认顺序',
+              icon: RotateCcw,
+              separator: true,
+              onClick: () => saveSidebarOrder([]).catch((e) => notify(`恢复失败：${e.message}`, true)),
+            },
+          ]}
+        />
+      )}
     </nav>
+  )
+}
+
+/** Right-click menu of a rail module (reordering). */
+function RailMenu({
+  x,
+  y,
+  items,
+  onClose,
+}: {
+  x: number
+  y: number
+  items: { label: string; icon: any; onClick: () => void; disabled?: boolean; separator?: boolean }[]
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useEscape(true, onClose)
+  useEffect(() => {
+    const close = (e: Event) => {
+      if (!ref.current?.contains(e.target as Node)) onClose()
+    }
+    document.addEventListener('mousedown', close)
+    window.addEventListener('blur', onClose)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      window.removeEventListener('blur', onClose)
+    }
+  }, [onClose])
+  return createPortal(
+    <div
+      ref={ref}
+      role="menu"
+      aria-label="调整侧边栏顺序"
+      style={{ left: x, top: Math.min(y, window.innerHeight - 180) }}
+      className="ui-pop fixed z-[70] w-[168px] rounded-lg border border-hairline bg-canvas p-1 shadow-lg"
+    >
+      <div className="px-2.5 pb-1 pt-1.5 text-[11px] text-muted-soft">拖动图标也可以排序</div>
+      {items.map((it) => (
+        <div key={it.label}>
+          {it.separator && <div className="my-1 h-px bg-hairline-soft" />}
+          <button
+            type="button"
+            role="menuitem"
+            disabled={it.disabled}
+            onClick={() => {
+              onClose()
+              it.onClick()
+            }}
+            className="flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] text-body hover:bg-surface hover:text-ink disabled:pointer-events-none disabled:opacity-40"
+          >
+            <it.icon className="h-4 w-4 shrink-0 opacity-80" strokeWidth={1.8} />
+            {it.label}
+          </button>
+        </div>
+      ))}
+    </div>,
+    document.body,
   )
 }
 
@@ -496,7 +639,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     selectRef.current = select
     setPageNavState(nav)
   }, [])
-  const chrome = useMemo<ChromeApi>(() => ({ slots, setPageNav }), [slots, setPageNav])
+  const [bleed, setBleed] = useState(false)
+  const chrome = useMemo<ChromeApi>(() => ({ slots, setPageNav, setBleed }), [slots, setPageNav])
 
   // Page content swaps in place: replay a short rise and start at the top.
   const scrollRef = useRef<HTMLElement | null>(null)
@@ -514,9 +658,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         <ModulePanel setSlot={setSlot} />
         <div className="flex min-w-0 flex-1 flex-col">
           <TopBar pageNav={pageNav} onSelectPage={(id) => selectRef.current?.(id)} setTopbarSlot={setSlot('topbar')} />
-          <main ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto bg-page px-6 pb-14 pt-8 lg:px-10">
-            <div ref={contentRef} className="mx-auto w-full max-w-7xl">
-              <div ref={setSlot('main')} />
+          <main ref={scrollRef} className={`min-h-0 flex-1 bg-page ${bleed ? 'overflow-hidden' : 'overflow-y-auto px-6 pb-14 pt-8 lg:px-10'}`}>
+            <div ref={contentRef} className={bleed ? 'h-full w-full' : 'mx-auto w-full max-w-7xl'}>
+              <div ref={setSlot('main')} className={bleed ? 'h-full' : undefined} />
             </div>
           </main>
         </div>
@@ -535,12 +679,20 @@ interface LayoutProps {
   footer?: ReactNode
   /** Extra top bar controls (left of the task tray). */
   topbarExtra?: ReactNode
+  /** Full-bleed main area for pages with their own panes (reader). */
+  bleed?: boolean
   children: ReactNode
 }
 
 /** Renders the active module into the shell's slots. */
-export function ShellLayout({ actions, nav, footer, topbarExtra, children }: LayoutProps) {
+export function ShellLayout({ actions, nav, footer, topbarExtra, bleed, children }: LayoutProps) {
   const chrome = useContext(ChromeContext)
+  const setBleed = chrome?.setBleed
+  useEffect(() => {
+    if (!bleed || !setBleed) return
+    setBleed(true)
+    return () => setBleed(false)
+  }, [bleed, setBleed])
   if (!chrome) return null
   const { slots } = chrome
   return (

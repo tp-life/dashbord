@@ -1,0 +1,533 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Check, Download, Loader2, Plus, RefreshCw, Sparkles, Trash2, Upload } from 'lucide-react'
+import { useShell } from '../../shell/context'
+import { Dialog, Field } from '../../ui/forms'
+import { formatTime } from '../../api'
+import { NOTE_THEMES } from '../notes/theme'
+import { feedTitle, rssApi, type CatalogItem, type Feed, type FullTextMode, type QiaomuSource, type RSSSettings } from './api'
+
+type Tab = 'url' | 'discover' | 'qiaomu' | 'opml'
+
+function FolderInput({ value, onChange, folders }: { value: string; onChange: (v: string) => void; folders: string[] }) {
+  return (
+    <>
+      <input className="ui-input" value={value} onChange={(e) => onChange(e.target.value)} list="rss-folders" placeholder="不分组" maxLength={60} />
+      <datalist id="rss-folders">
+        {folders.map((f) => (
+          <option key={f} value={f} />
+        ))}
+      </datalist>
+    </>
+  )
+}
+
+function SubscribeButton({ done, onClick }: { done: boolean; onClick: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false)
+  if (done)
+    return (
+      <span className="inline-flex h-7 shrink-0 items-center gap-1 px-2 text-[12px] text-tone-ok">
+        <Check className="h-3.5 w-3.5" /> 已订阅
+      </span>
+    )
+  return (
+    <button
+      type="button"
+      className="ui-btn h-7 shrink-0 px-2.5 text-[12px]"
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true)
+        try {
+          await onClick()
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+      订阅
+    </button>
+  )
+}
+
+/** Add subscriptions: by address, from the bundled catalogue, from the Qiaomu channels or OPML. */
+export function SubscribeDialog({ folders, onClose, onAdded }: { folders: string[]; onClose: () => void; onAdded: (f?: Feed) => void }) {
+  const { notify } = useShell()
+  const [tab, setTab] = useState<Tab>('url')
+  const [url, setUrl] = useState('')
+  const [folder, setFolder] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+
+  // catalogue
+  const [q, setQ] = useState('')
+  const [tag, setTag] = useState('')
+  const [cat, setCat] = useState<{ items: CatalogItem[]; total: number; tags: { tag: string; count: number }[] } | null>(null)
+  const [added, setAdded] = useState<Record<string, boolean>>({})
+  useEffect(() => {
+    if (tab !== 'discover') return
+    const t = setTimeout(() => rssApi.discover(q, tag).then(setCat, (e) => notify('读取目录失败：' + e.message, true)), 200)
+    return () => clearTimeout(t)
+  }, [tab, q, tag, notify])
+
+  // qiaomu
+  const [sources, setSources] = useState<QiaomuSource[] | null>(null)
+  const [srcErr, setSrcErr] = useState('')
+  const [srcQ, setSrcQ] = useState('')
+  const [srcCat, setSrcCat] = useState('')
+  useEffect(() => {
+    if (tab !== 'qiaomu' || sources) return
+    rssApi.qiaomuSources().then(setSources, (e) => setSrcErr(e.message))
+  }, [tab, sources])
+  const shownSources = useMemo(() => {
+    const k = srcQ.trim().toLowerCase()
+    return (sources || []).filter((s) => (!srcCat || s.category === srcCat) && (!k || (s.name + ' ' + s.description + ' ' + s.id).toLowerCase().includes(k)))
+  }, [sources, srcQ, srcCat])
+
+  // opml
+  const fileRef = useRef<HTMLInputElement | null>(null)
+  const [opmlResult, setOpmlResult] = useState('')
+
+  const addOne = async (body: Parameters<typeof rssApi.subscribe>[0], key: string) => {
+    try {
+      const f = await rssApi.subscribe(body)
+      setAdded((m) => ({ ...m, [key]: true }))
+      notify('已订阅：' + feedTitle(f))
+      onAdded(f)
+    } catch (e: any) {
+      if (e.status === 409) setAdded((m) => ({ ...m, [key]: true }))
+      notify('订阅失败：' + e.message, true)
+    }
+  }
+
+  const submitUrl = async () => {
+    setBusy(true)
+    setErr('')
+    try {
+      const f = await rssApi.subscribe({ url: url.trim(), folder })
+      notify('已订阅：' + feedTitle(f))
+      onAdded(f)
+      onClose()
+    } catch (e: any) {
+      setErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const importFile = async (file: File) => {
+    setBusy(true)
+    setOpmlResult('')
+    try {
+      const r = await rssApi.importOPML(await file.text())
+      setOpmlResult(`新增 ${r.added} 个订阅${r.skipped ? `，跳过已订阅的 ${r.skipped} 个` : ''}${r.errors?.length ? `；失败：${r.errors.join('；')}` : ''}。新订阅会在后台陆续抓取。`)
+      onAdded()
+    } catch (e: any) {
+      setOpmlResult('导入失败：' + e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const tabs: [Tab, string][] = [
+    ['url', '输入地址'],
+    ['discover', '发现'],
+    ['qiaomu', '乔木精选'],
+    ['opml', 'OPML'],
+  ]
+  const srcCats = [...new Set((sources || []).map((s) => s.category).filter(Boolean))]
+  const CAT_LABEL: Record<string, string> = { article: '文章', podcast: '播客', news: '新闻', community: '社区' }
+
+  return (
+    <Dialog
+      title="添加订阅"
+      wide
+      onClose={onClose}
+      footer={
+        tab === 'url' ? (
+          <>
+            <button type="button" className="ui-btn" onClick={onClose}>
+              取消
+            </button>
+            <button type="button" className="ui-btn ui-btn-primary" disabled={busy || !url.trim()} onClick={submitUrl}>
+              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              订阅
+            </button>
+          </>
+        ) : (
+          <button type="button" className="ui-btn" onClick={onClose}>
+            完成
+          </button>
+        )
+      }
+    >
+      <div className="-mt-2 flex gap-1 border-b border-hairline" role="tablist">
+        {tabs.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+            className={`-mb-px border-b-2 px-3 py-2 text-[13px] ${tab === id ? 'border-primary font-medium text-ink' : 'border-transparent text-muted hover:text-ink'}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'url' && (
+        <>
+          <Field label="订阅地址或网站地址" hint="填网站首页也可以，会自动找它声明的 RSS / Atom 地址。">
+            <input className="ui-input" autoFocus value={url} onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && url.trim() && submitUrl()} placeholder="https://www.ruanyifeng.com/blog/" />
+          </Field>
+          <Field label="分组">
+            <FolderInput value={folder} onChange={setFolder} folders={folders} />
+          </Field>
+          {err && <div className="rounded-md bg-tone-error-soft px-3 py-2 text-[12px] text-tone-error">{err}</div>}
+        </>
+      )}
+
+      {tab === 'discover' && (
+        <div className="space-y-3">
+          <input className="ui-input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索博客、播客名称或地址" />
+          <div className="flex flex-wrap gap-1.5">
+            {[{ tag: '', count: 0 }, ...(cat?.tags || []).slice(0, 24)].map((t) => (
+              <button
+                key={t.tag || 'all'}
+                type="button"
+                onClick={() => setTag(t.tag)}
+                className={`rounded-full border px-2.5 py-0.5 text-[12px] ${tag === t.tag ? 'border-primary bg-primary-soft text-primary-ink' : 'border-hairline text-muted hover:text-ink'}`}
+              >
+                {t.tag || '全部'}
+                {t.tag && <span className="ml-1 text-muted-soft">{t.count}</span>}
+              </button>
+            ))}
+          </div>
+          <div className="text-[12px] text-muted">
+            共 {cat?.total ?? '…'} 个{cat && cat.total > cat.items.length ? `，显示前 ${cat.items.length} 个` : ''}。博客清单来自 chinese-independent-blogs，播客来自乔木 AI RSS 目录。
+          </div>
+          <ul className="divide-y divide-hairline-soft rounded-md border border-hairline">
+            {(cat?.items || []).map((it) => (
+              <li key={it.url} className="flex items-center gap-3 px-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13px] font-medium text-ink">{it.name}</div>
+                  <div className="truncate text-[11px] text-muted-soft">
+                    {it.kind === 'podcast' ? '播客' : it.tags.join(' · ')} · {it.url}
+                  </div>
+                </div>
+                <SubscribeButton done={it.subscribed || !!added[it.url]} onClick={() => addOne({ url: it.url, title: it.name, folder: it.kind === 'podcast' ? '播客' : '' }, it.url)} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {tab === 'qiaomu' && (
+        <div className="space-y-3">
+          <p className="text-[12px] leading-relaxed text-muted">
+            乔木精选读取 <span className="font-mono">rss.qiaomu.ai</span> 的公开接口：海外优质博客、通讯与播客，很多文章带现成的中文改写或译文，阅读时可以切换。
+          </p>
+          <div className="flex gap-2">
+            <input className="ui-input" value={srcQ} onChange={(e) => setSrcQ(e.target.value)} placeholder="搜索频道" />
+            <select className="ui-select w-32" value={srcCat} onChange={(e) => setSrcCat(e.target.value)}>
+              <option value="">全部类型</option>
+              {srcCats.map((c) => (
+                <option key={c} value={c}>
+                  {CAT_LABEL[c] || c}
+                </option>
+              ))}
+            </select>
+          </div>
+          {srcErr ? (
+            <div className="rounded-md bg-tone-error-soft px-3 py-2 text-[12px] text-tone-error">读取乔木频道失败：{srcErr}</div>
+          ) : !sources ? (
+            <div className="flex justify-center py-8">
+              <Loader2 className="h-5 w-5 animate-spin text-muted" />
+            </div>
+          ) : (
+            <ul className="divide-y divide-hairline-soft rounded-md border border-hairline">
+              {shownSources.map((s) => (
+                <li key={s.id} className="flex items-center gap-3 px-3 py-2">
+                  <Sparkles className="h-4 w-4 shrink-0 text-tone-warn" strokeWidth={1.8} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13px] font-medium text-ink">{s.name}</div>
+                    {s.description && <div className="truncate text-[11px] text-muted-soft">{s.description}</div>}
+                  </div>
+                  <SubscribeButton done={s.subscribed || !!added['q:' + s.id]} onClick={() => addOne({ kind: 'qiaomu', url: s.id }, 'q:' + s.id)} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {tab === 'opml' && (
+        <div className="space-y-4">
+          <div className="rounded-md border border-hairline p-4">
+            <div className="text-[13px] font-medium text-ink">导入</div>
+            <p className="mt-1 text-[12px] text-muted">从 Feedly、Inoreader、NetNewsWire 等阅读器导出的 .opml 文件；文件里的分组会保留。</p>
+            <input ref={fileRef} type="file" accept=".opml,.xml,text/xml,application/xml" className="hidden" onChange={(e) => e.target.files?.[0] && importFile(e.target.files[0])} />
+            <button type="button" className="ui-btn mt-3" disabled={busy} onClick={() => fileRef.current?.click()}>
+              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+              选择 OPML 文件
+            </button>
+            {opmlResult && <p className="mt-2 text-[12px] text-body">{opmlResult}</p>}
+          </div>
+          <div className="rounded-md border border-hairline p-4">
+            <div className="text-[13px] font-medium text-ink">导出</div>
+            <p className="mt-1 text-[12px] text-muted">导出所有 RSS 订阅（乔木精选频道没有通用订阅地址，不包含在内）。</p>
+            <a className="ui-btn mt-3" href="/api/rss/opml" download>
+              <Download className="h-3.5 w-3.5" /> 下载 OPML
+            </a>
+          </div>
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
+const FULL_TEXT_OPTIONS: { value: FullTextMode; label: string; hint: string }[] = [
+  { value: 'auto', label: '自动', hint: '订阅源只给摘要时，打开文章会去原网页提取全文' },
+  { value: 'always', label: '总是提取', hint: '总是从原网页提取正文（订阅源的正文不完整时用）' },
+  { value: 'never', label: '不提取', hint: '只显示订阅源提供的内容' },
+]
+
+/** Feed settings: title, folder, full-text strategy; refresh and unsubscribe. */
+export function FeedDialog({ feed, folders, onClose, onChanged, onRemoved }: { feed: Feed; folders: string[]; onClose: () => void; onChanged: () => void; onRemoved: () => void }) {
+  const { notify, confirm } = useShell()
+  const [title, setTitle] = useState(feed.title)
+  const [folder, setFolder] = useState(feed.folder)
+  const [mode, setMode] = useState<FullTextMode>(feed.full_text)
+  const [busy, setBusy] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
+  const save = async () => {
+    setBusy(true)
+    try {
+      await rssApi.updateFeed(feed.id, { title, folder, full_text: mode })
+      notify('已保存')
+      onChanged()
+      onClose()
+    } catch (e: any) {
+      notify('保存失败：' + e.message, true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const refresh = async () => {
+    setRefreshing(true)
+    try {
+      const r = await rssApi.refresh(feed.id)
+      notify(r.failed ? '刷新失败，详见错误信息' : `已刷新，新文章 ${r.added} 篇`, r.failed > 0)
+      onChanged()
+    } finally {
+      setRefreshing(false)
+    }
+  }
+  const remove = () =>
+    confirm({
+      title: `取消订阅「${feedTitle(feed)}」？`,
+      description: `它的 ${feed.total} 篇文章会一起删除，包括收藏的文章。可以之后重新订阅，但阅读状态不会恢复。`,
+      confirmLabel: '取消订阅',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await rssApi.removeFeed(feed.id)
+          notify('已取消订阅')
+          onRemoved()
+          onClose()
+        } catch (e: any) {
+          notify('操作失败：' + e.message, true)
+        }
+      },
+    })
+
+  return (
+    <Dialog
+      title="订阅设置"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="ui-btn ui-btn-danger mr-auto" onClick={remove}>
+            <Trash2 className="h-3.5 w-3.5" /> 取消订阅
+          </button>
+          <button type="button" className="ui-btn" onClick={onClose}>
+            取消
+          </button>
+          <button type="button" className="ui-btn ui-btn-primary" onClick={save} disabled={busy}>
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            保存
+          </button>
+        </>
+      }
+    >
+      <Field label="名称">
+        <input className="ui-input" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={300} />
+      </Field>
+      <Field label="分组">
+        <FolderInput value={folder} onChange={setFolder} folders={folders} />
+      </Field>
+      <Field label="全文" hint={FULL_TEXT_OPTIONS.find((o) => o.value === mode)?.hint}>
+        <select className="ui-select" value={mode} onChange={(e) => setMode(e.target.value as FullTextMode)}>
+          {FULL_TEXT_OPTIONS.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <div className="space-y-1 rounded-md bg-surface px-3 py-2.5 text-[12px] text-muted">
+        <div className="break-all">
+          {feed.kind === 'qiaomu' ? '乔木频道：' : '地址：'}
+          <span className="font-mono text-body">{feed.url}</span>
+        </div>
+        {feed.site_url && (
+          <div className="break-all">
+            网站：
+            <a href={feed.site_url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+              {feed.site_url}
+            </a>
+          </div>
+        )}
+        <div className="flex items-center justify-between gap-2">
+          <span>
+            上次抓取：{feed.last_fetched_at ? formatTime(feed.last_fetched_at) : '尚未抓取'} · {feed.total} 篇，{feed.unread} 篇未读
+          </span>
+          <button type="button" className="inline-flex items-center gap-1 text-primary hover:underline" onClick={refresh} disabled={refreshing}>
+            <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} /> 立即刷新
+          </button>
+        </div>
+        {feed.last_error && <div className="text-tone-error">抓取失败（连续 {feed.error_count} 次）：{feed.last_error}</div>}
+      </div>
+    </Dialog>
+  )
+}
+
+/** Rename a folder or dissolve it (feeds move to the top level). */
+export function FolderDialog({ folder, onClose, onChanged }: { folder: string; onClose: () => void; onChanged: (to: string) => void }) {
+  const { notify } = useShell()
+  const [name, setName] = useState(folder)
+  const [busy, setBusy] = useState(false)
+  const run = async (to: string) => {
+    setBusy(true)
+    try {
+      await rssApi.renameFolder(folder, to)
+      notify(to ? '已重命名' : '已取消分组')
+      onChanged(to)
+      onClose()
+    } catch (e: any) {
+      notify('操作失败：' + e.message, true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog
+      title={`分组「${folder}」`}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="ui-btn mr-auto" disabled={busy} onClick={() => run('')}>
+            取消分组
+          </button>
+          <button type="button" className="ui-btn" onClick={onClose}>
+            取消
+          </button>
+          <button type="button" className="ui-btn ui-btn-primary" disabled={busy || !name.trim() || name.trim() === folder} onClick={() => run(name.trim())}>
+            重命名
+          </button>
+        </>
+      }
+    >
+      <Field label="分组名称" hint="取消分组时，里面的订阅移到顶层，不会被删除。">
+        <input className="ui-input" value={name} onChange={(e) => setName(e.target.value)} maxLength={60} autoFocus />
+      </Field>
+    </Dialog>
+  )
+}
+
+/** Reader settings: refresh interval, retention, appearance, Qiaomu service address. */
+export function RSSSettingsDialog({ initial, onClose, onSaved, children }: { initial: RSSSettings; onClose: () => void; onSaved: (s: RSSSettings) => void; children?: React.ReactNode }) {
+  const { notify } = useShell()
+  const [s, setS] = useState(initial)
+  const [busy, setBusy] = useState(false)
+  const set = <K extends keyof RSSSettings>(k: K, v: RSSSettings[K]) => setS((x) => ({ ...x, [k]: v }))
+  const save = async () => {
+    setBusy(true)
+    try {
+      const r = await rssApi.saveSettings(s)
+      onSaved(r)
+      notify('已保存')
+      onClose()
+    } catch (e: any) {
+      notify('保存失败：' + e.message, true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog
+      title="阅读设置"
+      wide
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="ui-btn" onClick={onClose}>
+            取消
+          </button>
+          <button type="button" className="ui-btn ui-btn-primary" onClick={save} disabled={busy}>
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            保存
+          </button>
+        </>
+      }
+    >
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="刷新间隔（分钟）" hint="后台按这个间隔抓取所有订阅，5 – 1440。">
+          <input type="number" className="ui-input" min={5} max={1440} value={s.refresh_minutes} onChange={(e) => set('refresh_minutes', Number(e.target.value))} />
+        </Field>
+        <Field label="已读文章保留（天）" hint="超过天数的已读文章会被清理，收藏的永久保留。">
+          <input type="number" className="ui-input" min={1} max={3650} value={s.retention_days} onChange={(e) => set('retention_days', Number(e.target.value))} />
+        </Field>
+        <Field label="正文字号">
+          <select className="ui-select" value={s.font_size} onChange={(e) => set('font_size', Number(e.target.value))}>
+            {[14, 15, 16, 17, 18, 20].map((n) => (
+              <option key={n} value={n}>
+                {n}px
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="版心宽度">
+          <select className="ui-select" value={s.width} onChange={(e) => set('width', e.target.value as RSSSettings['width'])}>
+            <option value="normal">标准</option>
+            <option value="wide">宽</option>
+          </select>
+        </Field>
+      </div>
+      <Field label="排版主题" hint="与笔记相同的几套排版。">
+        <div className="grid grid-cols-3 gap-2">
+          {NOTE_THEMES.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => set('theme', t.id)}
+              className={`flex items-center gap-2 rounded-md border px-2.5 py-2 text-left text-[12px] ${s.theme === t.id ? 'border-primary ring-2 ring-primary/20' : 'border-hairline hover:border-hairline-strong'}`}
+            >
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-hairline text-[11px] font-semibold" style={{ background: t.swatch[0], color: t.swatch[1] }}>
+                文
+              </span>
+              <span className="min-w-0">
+                <span className="block font-medium text-ink">{t.label}</span>
+                <span className="block truncate text-muted-soft">{t.hint}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </Field>
+      <Field label="乔木服务地址" hint="乔木精选、译文和改写从这里读取。">
+        <input className="ui-input font-mono" value={s.qiaomu_origin} onChange={(e) => set('qiaomu_origin', e.target.value)} />
+      </Field>
+      {children}
+    </Dialog>
+  )
+}

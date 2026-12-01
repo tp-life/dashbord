@@ -1,0 +1,243 @@
+package notes
+
+import (
+	"bytes"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/base64"
+	"encoding/hex"
+	"html/template"
+	"sync"
+	"time"
+
+	chromahtml "github.com/alecthomas/chroma/v2/formatters/html"
+	"github.com/yuin/goldmark"
+	highlighting "github.com/yuin/goldmark-highlighting/v2"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
+)
+
+// Code themes offered in the UI (highlight.js names) and the chroma style that matches each
+// for published pages.
+var codeThemes = map[string]string{
+	"github":           "github",
+	"github-dark":      "github-dark",
+	"atom-one-light":   "xcode",
+	"atom-one-dark":    "onedark",
+	"monokai":          "monokai",
+	"nord":             "nord",
+	"tokyo-night-dark": "tokyonight-night",
+	"vs":               "vs",
+}
+
+// pageTheme is the palette and type of a published page.
+type pageTheme struct {
+	Font, Fg, Muted, Bg, Soft, Line, Link, InlineCode string
+	// AutoDark keeps a dark variant for readers whose system is in dark mode.
+	AutoDark bool
+}
+
+const sansFont = `-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif`
+
+var pageThemes = map[string]pageTheme{
+	"default": {Font: sansFont, Fg: "#1f2328", Muted: "#656d76", Bg: "#ffffff", Soft: "#f6f8fa", Line: "#d0d7de", Link: "#1f5fd6", InlineCode: "#b4262f", AutoDark: true},
+	"github":  {Font: sansFont, Fg: "#1f2328", Muted: "#59636e", Bg: "#ffffff", Soft: "#f6f8fa", Line: "#d1d9e0", Link: "#0969da", InlineCode: "#1f2328"},
+	"notion":  {Font: `ui-sans-serif,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif`, Fg: "#37352f", Muted: "#787774", Bg: "#ffffff", Soft: "#f7f6f3", Line: "#e9e9e7", Link: "#37352f", InlineCode: "#eb5757"},
+	"serif":   {Font: `"Noto Serif SC","Source Han Serif SC","Songti SC",STSong,Georgia,serif`, Fg: "#222222", Muted: "#6b6b6b", Bg: "#ffffff", Soft: "#f5f5f2", Line: "#e2e2dc", Link: "#8a3b12", InlineCode: "#8a3b12"},
+	"paper":   {Font: sansFont, Fg: "#3a3226", Muted: "#857a68", Bg: "#fbf7ef", Soft: "#f3ecdd", Line: "#e5dcc8", Link: "#9a5b13", InlineCode: "#9a4313"},
+	"dark":    {Font: sansFont, Fg: "#dcdde0", Muted: "#8b8f97", Bg: "#1e1f22", Soft: "#2b2d31", Line: "#3a3d43", Link: "#6ea8fe", InlineCode: "#ff9b8f"},
+}
+
+// ValidTheme / ValidCodeTheme report whether a setting value is known.
+func ValidTheme(t string) bool     { _, ok := pageThemes[t]; return ok }
+func ValidCodeTheme(t string) bool { _, ok := codeThemes[t]; return ok }
+
+var (
+	mdMu    sync.Mutex
+	mdCache = map[string]goldmark.Markdown{}
+)
+
+// renderer returns a goldmark instance highlighting code with the chroma style for codeTheme.
+// Raw HTML in notes is dropped except for the few rich-text tags in rich.go, so a published page
+// can never carry scripts written into a note.
+func renderer(codeTheme string) goldmark.Markdown {
+	style, ok := codeThemes[codeTheme]
+	if !ok {
+		style = "github"
+	}
+	mdMu.Lock()
+	defer mdMu.Unlock()
+	if m, ok := mdCache[style]; ok {
+		return m
+	}
+	m := goldmark.New(
+		goldmark.WithExtensions(extension.GFM, extension.Footnote, richExtension(),
+			highlighting.NewHighlighting(highlighting.WithStyle(style), highlighting.WithFormatOptions(chromahtml.WithClasses(false), chromahtml.TabWidth(4)))),
+		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
+	)
+	mdCache[style] = m
+	return m
+}
+
+// RenderBody converts Markdown to an HTML fragment, filling calendar blocks and event chips
+// from opt.Calendar.
+func RenderBody(content string, opt PageOptions) (string, error) {
+	var buf bytes.Buffer
+	if err := renderer(opt.CodeTheme).Convert([]byte(content), &buf); err != nil {
+		return "", err
+	}
+	return fillSchedule(buf.String(), opt.Calendar, time.Now()), nil
+}
+
+var pageTmpl = template.Must(template.New("page").Parse(`<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="dashbord">
+<title>{{.Title}}</title>
+<style>
+:root { color-scheme: {{if .Theme.AutoDark}}light dark{{else if eq .ThemeName "dark"}}dark{{else}}light{{end}}; --fg:{{.Theme.Fg}}; --muted:{{.Theme.Muted}}; --bg:{{.Theme.Bg}}; --soft:{{.Theme.Soft}}; --line:{{.Theme.Line}}; --link:{{.Theme.Link}}; --icode:{{.Theme.InlineCode}}; }
+{{if .Theme.AutoDark}}@media (prefers-color-scheme: dark) { :root { --fg:#e6edf3; --muted:#8d96a0; --bg:#0d1117; --soft:#161b22; --line:#30363d; --link:#58a6ff; --icode:#ff9b8f; } }{{end}}
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.75 {{.Font}}; }
+main { max-width:{{if .Wide}}1040px{{else}}760px{{end}}; margin:0 auto; padding:56px 24px 96px; }
+header { margin-bottom:32px; }
+header h1 { font-size:2.1em; line-height:1.25; margin:0 0 8px; }
+header p { margin:0; color:var(--muted); font-size:13px; }
+h1,h2,h3,h4 { line-height:1.3; margin:1.8em 0 .6em; }
+h2 { font-size:1.5em; padding-bottom:.25em; border-bottom:1px solid var(--line); }
+h3 { font-size:1.25em; }
+a { color:var(--link); }
+code { font:0.88em/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; background:var(--soft); color:var(--icode); padding:.15em .35em; border-radius:4px; }
+pre { padding:14px 16px; border-radius:8px; overflow:auto; border:1px solid var(--line); background:var(--soft); }
+pre code { background:none; padding:0; color:inherit; font-size:13px; }
+blockquote { margin:1em 0; padding:0 1em; color:var(--muted); border-left:3px solid var(--line); }
+table { border-collapse:collapse; display:block; overflow:auto; margin:1em 0; }
+th,td { border:1px solid var(--line); padding:6px 12px; }
+th { background:var(--soft); }
+img { max-width:100%; border-radius:6px; }
+hr { border:0; border-top:1px solid var(--line); margin:2em 0; }
+ul > li:has(> input[type=checkbox]) { list-style:none; margin-left:-1.4em; }
+input[type=checkbox] { margin-right:.5em; }
+.unlock { margin:48px 0; padding:28px; border:1px solid var(--line); border-radius:12px; background:var(--soft); text-align:center; }
+.unlock p { margin:0 0 14px; }
+.unlock div { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; }
+.unlock input { font:inherit; padding:8px 12px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--fg); min-width:220px; }
+.unlock button { font:inherit; padding:8px 18px; border:0; border-radius:8px; background:var(--link); color:#fff; cursor:pointer; }
+.unlock button:disabled { opacity:.6; cursor:default; }
+#unlock-msg { margin:12px 0 0; min-height:1.5em; color:var(--muted); font-size:14px; }
+#unlock-msg.err { color:#d1242f; }
+span[data-color=gray] { color:#787774; } span[data-color=brown] { color:#9f6b53; } span[data-color=orange] { color:#d9730d; } span[data-color=yellow] { color:#cb912f; } span[data-color=green] { color:#448361; } span[data-color=blue] { color:#337ea9; } span[data-color=purple] { color:#9065b0; } span[data-color=pink] { color:#c14c8a; } span[data-color=red] { color:#d44c47; }
+mark { color:inherit; padding:0 .1em; border-radius:3px; background:rgba(233,168,0,.22); }
+mark[data-color=gray] { background:rgba(120,119,116,.16); } mark[data-color=brown] { background:rgba(159,107,83,.18); } mark[data-color=orange] { background:rgba(217,115,13,.18); } mark[data-color=yellow] { background:rgba(233,168,0,.22); } mark[data-color=green] { background:rgba(68,131,97,.18); } mark[data-color=blue] { background:rgba(51,126,169,.18); } mark[data-color=purple] { background:rgba(144,101,176,.18); } mark[data-color=pink] { background:rgba(193,76,138,.18); } mark[data-color=red] { background:rgba(212,76,71,.18); }
+time, span[data-event] { display:inline-block; padding:0 .4em; border-radius:4px; background:var(--soft); border:1px solid var(--line); font-size:.9em; line-height:1.5; white-space:nowrap; }
+.note-cal { margin:1em 0; padding:12px 14px; border:1px solid var(--line); border-radius:10px; }
+.note-cal-title { font-weight:600; margin-bottom:8px; }
+.note-cal ul { list-style:none; margin:0; padding:0; }
+.note-cal li { font-size:14px; line-height:1.5; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.note-cal li .t { color:var(--muted); font-variant-numeric:tabular-nums; }
+.note-cal li.more { color:var(--muted); font-size:12px; }
+.note-cal-empty { margin:0; color:var(--muted); font-size:14px; }
+.note-cal-day { display:flex; gap:12px; padding:6px 0; border-top:1px solid var(--line); }
+.note-cal-day:first-of-type { border-top:0; }
+.note-cal-day .h { flex:0 0 7.5em; color:var(--muted); font-size:14px; }
+.note-cal-day.today .h { color:var(--link); font-weight:600; }
+.note-cal-day ul, .note-cal-day p { flex:1; min-width:0; }
+table.note-cal-month { display:table; width:100%; table-layout:fixed; margin:0; }
+.note-cal-month th { font-weight:500; color:var(--muted); font-size:13px; padding:4px; background:none; }
+.note-cal-month td { vertical-align:top; height:5.2em; padding:4px 6px; }
+.note-cal-month td.out { color:var(--muted); opacity:.55; }
+.note-cal-month td .d { font-size:13px; }
+.note-cal-month td.today .d { display:inline-block; min-width:1.6em; text-align:center; border-radius:99px; background:var(--link); color:#fff; }
+.note-cal-month li { font-size:12px; }
+</style>
+</head>
+<body>
+<main>
+<header><h1>{{if .Icon}}{{.Icon}} {{end}}{{.Title}}</h1><p>更新于 {{.Updated}}</p></header>
+{{if .Sealed}}<form id="unlock" class="unlock" autocomplete="off">
+<p>🔒 这篇笔记已加密，请输入密码查看。</p>
+<div><input type="password" aria-label="密码" placeholder="密码" autocomplete="current-password"><button type="submit">解锁</button></div>
+<p id="unlock-msg"></p>
+</form>
+<article id="sealed" hidden data-salt="{{.Sealed.Salt}}" data-iter="{{.Sealed.Iter}}" data-nonce="{{.Sealed.Nonce}}" data-data="{{.Sealed.Data}}" data-check="{{.Sealed.Check}}"></article>
+<script>{{.Script}}</script>
+{{else}}{{.Body}}{{end}}
+</main>
+</body>
+</html>
+`))
+
+// PageOptions are the notebook appearance settings applied to a published page.
+type PageOptions struct {
+	Theme, CodeTheme string
+	Wide             bool
+	// Calendar fills calendar blocks and event chips (nil: placeholders only).
+	Calendar CalendarSource
+}
+
+//go:embed unlock.js
+var unlockJS string
+
+// sealedPage carries the encrypted body of a password-protected page (all base64 / hex).
+type sealedPage struct {
+	Salt, Nonce, Data, Check string
+	Iter                     int
+}
+
+// pageCheck is the password check value used by the page's non-WebCrypto fallback.
+func pageCheck(key []byte) string {
+	sum := sha256.Sum256(append([]byte("dashbord-note-check:"), key...))
+	return hex.EncodeToString(sum[:])[:32]
+}
+
+// RenderPage returns a standalone HTML document for a note.
+func RenderPage(title, icon, content string, updated time.Time, opt PageOptions) ([]byte, error) {
+	body, err := RenderBody(content, opt)
+	if err != nil {
+		return nil, err
+	}
+	return renderDoc(title, icon, updated, opt, body, nil)
+}
+
+// RenderSealedPage returns a page whose body is encrypted with the note key (derived from the
+// note password with salt / iter) and decrypted in the reader's browser after asking for it.
+func RenderSealedPage(title, icon, content string, updated time.Time, opt PageOptions, key, salt []byte, iter int) ([]byte, error) {
+	body, err := RenderBody(content, opt)
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := seal(key, []byte(body), nil)
+	if err != nil {
+		return nil, err
+	}
+	enc := base64.StdEncoding.EncodeToString
+	return renderDoc(title, icon, updated, opt, "", &sealedPage{
+		Salt: enc(salt), Iter: iter, Nonce: enc(sealed[:12]), Data: enc(sealed[12:]), Check: pageCheck(key),
+	})
+}
+
+func renderDoc(title, icon string, updated time.Time, opt PageOptions, body string, sp *sealedPage) ([]byte, error) {
+	if title == "" {
+		title = "无标题"
+	}
+	th, ok := pageThemes[opt.Theme]
+	if !ok {
+		opt.Theme, th = "default", pageThemes["default"]
+	}
+	var buf bytes.Buffer
+	err := pageTmpl.Execute(&buf, map[string]any{
+		"Title":     title,
+		"Icon":      icon,
+		"Updated":   updated.Local().Format("2006-01-02 15:04"),
+		"Theme":     th,
+		"ThemeName": opt.Theme,
+		"Font":      template.CSS(th.Font),
+		"Wide":      opt.Wide,
+		"Body":      template.HTML(body), // goldmark output with raw HTML disabled
+		"Sealed":    sp,
+		"Script":    template.JS(unlockJS),
+	})
+	return buf.Bytes(), err
+}

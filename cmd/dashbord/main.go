@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"dashbord/internal/activity"
+	"dashbord/internal/ai"
 	"dashbord/internal/autostart"
 	"dashbord/internal/cmdkit"
 	"dashbord/internal/config"
@@ -27,6 +28,9 @@ import (
 	"dashbord/internal/integrations/tailscale"
 	"dashbord/internal/modules/deploy"
 	"dashbord/internal/modules/localsvc"
+	"dashbord/internal/modules/notes"
+	"dashbord/internal/modules/rss"
+	"dashbord/internal/modules/schedule"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 	"dashbord/internal/workspace"
@@ -78,8 +82,23 @@ func main() {
 
 	deployMod := deploy.NewServer(st, depEngine)
 	deployMod.SetEvents(bus)
+	deployMod.TailnetKey = tailscaleInteg.CreatePreauthKey
 
-	work := workspace.New(st, connectors, deployMod, localMod)
+	scheduleMod := schedule.New(st)
+	scheduleMod.Events = bus
+	scheduleMod.Start()
+	notesMod := notes.New(st, filepath.Join(cfg.DataDir, "notes-assets"))
+	notesMod.Events = bus
+	notesMod.Calendar = noteCalendar{scheduleMod}
+
+	aiSvc := ai.New(st)
+	rssMod := rss.New(st)
+	rssMod.Events = bus
+	rssMod.AI = aiSvc
+	rssMod.Notes = notesMod
+	rssMod.Start()
+
+	work := workspace.New(st, connectors, deployMod, localMod, scheduleMod, notesMod, rssMod)
 	hub := activity.New(st, bus)
 	hub.OnChange = work.Invalidate
 	hub.Start()
@@ -87,6 +106,10 @@ func main() {
 	srv := core.New(st,
 		deployMod,
 		localMod,
+		scheduleMod,
+		notesMod,
+		rssMod,
+		aiSvc,
 		connectors,
 		work,
 		hub,
@@ -157,3 +180,25 @@ func consoleAddr(panelListen string) string {
 	}
 	return net.JoinHostPort(host, "9528")
 }
+
+// noteCalendar lets notes render calendar blocks and event chips from the schedule.
+type noteCalendar struct{ m *schedule.Module }
+
+func (c noteCalendar) Range(from, to time.Time) ([]notes.CalendarItem, error) {
+	occ, err := c.m.Occurrences(from, to)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]notes.CalendarItem, len(occ))
+	for i, o := range occ {
+		out[i] = notes.CalendarItem{Title: o.Title, Start: o.Start, End: o.End, AllDay: o.AllDay}
+	}
+	return out, nil
+}
+
+func (c noteCalendar) Event(id string) (notes.CalendarItem, bool) {
+	o, ok := c.m.NextOccurrence(id)
+	return notes.CalendarItem{Title: o.Title, Start: o.Start, End: o.End, AllDay: o.AllDay}, ok
+}
+
+func (c noteCalendar) Location() *time.Location { return c.m.Loc }

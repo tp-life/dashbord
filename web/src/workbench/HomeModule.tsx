@@ -7,6 +7,7 @@ import { useShell } from '../shell/context'
 import { openLink, openTask, useLive, useLiveEvent, type ActivityItem, type Alert, type ModuleSummary, type Tone } from '../shell/live'
 import { ActivityRow, fmtAgo, TaskRow, useModuleLabel } from './shared'
 import { RUNTIME_LABEL } from '../components/ConnectorRuntime'
+import { AgendaWidget, NotesWidget, RSSWidget, WIDGET_MODULES } from './HomeWidgets'
 
 export const TONE_DOT: Record<Tone, string> = {
   ok: 'bg-tone-ok',
@@ -441,9 +442,11 @@ export function HomeModule({ active }: { active: boolean }) {
 
   const iconOf = (id: string) => metas.find((m) => m.id === id)?.icon
   const summaries = summary?.summaries || []
-  const byId = new Map(summaries.map((s) => [s.module_id, s]))
-  const hiddenNow = summary?.layout.hidden || []
-  const visible = summaries.filter((s) => !hiddenNow.includes(s.module_id))
+  // Schedule and notes have their own widgets; the card grid holds the other modules.
+  const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id))
+  const byId = new Map(cards.map((s) => [s.module_id, s]))
+  const hiddenNow = (summary?.layout.hidden || []).filter((id) => !WIDGET_MODULES.has(id))
+  const visible = cards.filter((s) => !hiddenNow.includes(s.module_id))
   const alertCount = summaries.reduce((n, s) => n + s.alerts.length, 0)
   const running = tasks.filter((t) => t.status === 'running').length
 
@@ -530,6 +533,13 @@ export function HomeModule({ active }: { active: boolean }) {
         <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
           <div className="min-w-0 space-y-4">
             <AlertsBar summaries={summaries} label={label} />
+            <div className="grid items-start gap-4 lg:grid-cols-2">
+              <AgendaWidget active={active} />
+              <NotesWidget active={active} />
+              <div className="lg:col-span-2">
+                <RSSWidget active={active} />
+              </div>
+            </div>
             <div className="ui-stagger grid gap-3 md:grid-cols-2">
               {visible.map((s, i) => (
                 <ModuleCard

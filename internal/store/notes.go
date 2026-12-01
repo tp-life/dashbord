@@ -1,0 +1,528 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Note is one page of the notebook. Content is Markdown; pages nest through ParentID.
+type Note struct {
+	ID        string `json:"id"`
+	ParentID  string `json:"parent_id"`
+	Title     string `json:"title"`
+	Icon      string `json:"icon"`
+	Content   string `json:"content"`
+	Pinned    bool   `json:"pinned"`
+	SortOrder int    `json:"sort_order"`
+	// Locked notes keep their content sealed with a key derived from the note's own password
+	// (see NoteLock); Content is then empty unless the caller unlocked it.
+	Locked bool `json:"locked"`
+	// Unlocked is set in responses whose Content of a locked note was decrypted for the caller.
+	Unlocked bool `json:"unlocked,omitempty"`
+	// Excerpt is a plain-text preview of Content, filled by ListNotes (which omits Content).
+	Excerpt   string    `json:"excerpt,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// NotePublishTarget is a remembered destination for publishing a note to a deploy host.
+type NotePublishTarget struct {
+	ID              string     `json:"id"`
+	NoteID          string     `json:"note_id"`
+	HostID          string     `json:"host_id"`
+	RemotePath      string     `json:"remote_path"`
+	Format          string     `json:"format"` // md | html
+	LastPublishedAt *time.Time `json:"last_published_at,omitempty"`
+	LastError       string     `json:"last_error,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+}
+
+// NotePatch updates the non-nil fields of a note.
+type NotePatch struct {
+	Title    *string `json:"title"`
+	Icon     *string `json:"icon"`
+	Content  *string `json:"content"`
+	Pinned   *bool   `json:"pinned"`
+	ParentID *string `json:"parent_id"`
+	// Sealed replaces the encrypted content of a locked note (set by the server, never decoded).
+	Sealed []byte `json:"-"`
+}
+
+// NoteLock is the password protection of a note: Sealed is the AES-GCM ciphertext of the
+// Markdown under a key derived from the password with PBKDF2-SHA256(Salt, Iter). The panel keeps
+// no other copy, so a forgotten password cannot be recovered.
+type NoteLock struct {
+	Salt   []byte
+	Iter   int
+	Sealed []byte
+}
+
+// ErrNoteLocked is returned when plain content is written to a password-protected note.
+var ErrNoteLocked = errors.New("这篇笔记已加密，请先输入密码解锁")
+
+const (
+	maxNoteTitle   = 300
+	maxNoteContent = 4 << 20 // 4 MiB of Markdown is far beyond any hand-written page
+	excerptRunes   = 140
+)
+
+func (s *Store) migrateNotes() error {
+	_, err := s.db.Exec(`
+CREATE TABLE IF NOT EXISTS notes (
+	id TEXT PRIMARY KEY,
+	parent_id TEXT REFERENCES notes(id) ON DELETE CASCADE,
+	title TEXT NOT NULL DEFAULT '',
+	icon TEXT NOT NULL DEFAULT '',
+	content TEXT NOT NULL DEFAULT '',
+	pinned INTEGER NOT NULL DEFAULT 0,
+	sort_order INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notes_parent ON notes(parent_id);
+CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated_at);
+
+CREATE TABLE IF NOT EXISTS note_publish_targets (
+	id TEXT PRIMARY KEY,
+	note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+	host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	remote_path TEXT NOT NULL,
+	format TEXT NOT NULL DEFAULT 'md',
+	last_published_at DATETIME,
+	last_error TEXT NOT NULL DEFAULT '',
+	created_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_note_targets_note ON note_publish_targets(note_id);
+`)
+	if err != nil {
+		return err
+	}
+	for _, c := range [][2]string{{"lock_iter", "INTEGER NOT NULL DEFAULT 0"}, {"lock_salt", "BLOB"}, {"lock_data", "BLOB"}} {
+		if err := s.ensureColumn("notes", c[0], c[1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var (
+	mdNoiseRe  = regexp.MustCompile("(?m)^\\s{0,3}(#{1,6}\\s+|>\\s?|[-*+]\\s+(\\[[ xX]\\]\\s+)?|\\d+[.)]\\s+|```.*$|\\|)")
+	mdInlineRe = regexp.MustCompile("[*_`~]+|!?\\[([^\\]]*)\\]\\([^)]*\\)")
+	spaceRe    = regexp.MustCompile(`\s+`)
+	htmlTagRe  = regexp.MustCompile(`</?[a-zA-Z][^>]*>`)
+)
+
+// NoteExcerpt returns a short plain-text preview of Markdown content.
+func NoteExcerpt(md string) string {
+	if len(md) > 4000 {
+		md = md[:4000]
+	}
+	t := htmlTagRe.ReplaceAllString(md, "")
+	t = mdNoiseRe.ReplaceAllString(t, "")
+	t = mdInlineRe.ReplaceAllStringFunc(t, func(m string) string {
+		if sub := mdInlineRe.FindStringSubmatch(m); len(sub) > 1 && sub[1] != "" {
+			return sub[1]
+		}
+		return ""
+	})
+	t = strings.TrimSpace(spaceRe.ReplaceAllString(t, " "))
+	return truncateRunes(t, excerptRunes)
+}
+
+const noteCols = `id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, lock_iter > 0, created_at, updated_at`
+
+func scanNote(r rowScanner) (Note, error) {
+	var n Note
+	err := r.Scan(&n.ID, &n.ParentID, &n.Title, &n.Icon, &n.Content, &n.Pinned, &n.SortOrder, &n.Locked, &n.CreatedAt, &n.UpdatedAt)
+	return n, err
+}
+
+// GetNoteLock returns the sealed content of a locked note (nil when the note has no password).
+func (s *Store) GetNoteLock(id string) (*NoteLock, error) {
+	var l NoteLock
+	err := s.db.QueryRow(`SELECT lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x'') FROM notes WHERE id=?`, id).Scan(&l.Iter, &l.Salt, &l.Sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil || l.Iter == 0 {
+		return nil, err
+	}
+	return &l, nil
+}
+
+// SetNoteLock protects a note (or changes its password): the plain content is erased and the
+// sealed copy stored. Secure delete plus a WAL checkpoint keep the old plaintext from lingering
+// in free pages or the write-ahead log.
+func (s *Store) SetNoteLock(id string, l NoteLock) error {
+	if l.Iter <= 0 || len(l.Salt) == 0 || len(l.Sealed) == 0 {
+		return errors.New("invalid note lock")
+	}
+	res, err := s.db.Exec(`UPDATE notes SET content='', lock_iter=?, lock_salt=?, lock_data=?, updated_at=? WHERE id=?`, l.Iter, l.Salt, l.Sealed, time.Now().UTC(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	return nil
+}
+
+// ClearNoteLock removes the password and stores content in plain text again.
+func (s *Store) ClearNoteLock(id, content string) error {
+	if len(content) > maxNoteContent {
+		return errors.New("笔记内容过大（上限 4 MB）")
+	}
+	res, err := s.db.Exec(`UPDATE notes SET content=?, lock_iter=0, lock_salt=NULL, lock_data=NULL, updated_at=? WHERE id=?`, content, time.Now().UTC(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func nullID(id string) any {
+	if id == "" {
+		return nil
+	}
+	return id
+}
+
+func likeArg(q string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(q) + "%"
+}
+
+// ListNotes returns every note (or those whose title/content contains q) without Content but
+// with an Excerpt, most recently updated first.
+func (s *Store) ListNotes(q string) ([]Note, error) {
+	query := `SELECT ` + noteCols + ` FROM notes`
+	var args []any
+	if q = strings.TrimSpace(q); q != "" {
+		query += ` WHERE title LIKE ? ESCAPE '\' OR content LIKE ? ESCAPE '\'`
+		args = append(args, likeArg(q), likeArg(q))
+	}
+	query += ` ORDER BY updated_at DESC`
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Note{}
+	for rows.Next() {
+		n, err := scanNote(rows)
+		if err != nil {
+			return nil, err
+		}
+		n.Excerpt = NoteExcerpt(n.Content)
+		n.Content = ""
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// GetNote returns one note with its content.
+func (s *Store) GetNote(id string) (*Note, error) {
+	n, err := scanNote(s.db.QueryRow(`SELECT `+noteCols+` FROM notes WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &n, nil
+}
+
+func validateNote(n *Note) error {
+	n.Title = strings.TrimSpace(n.Title)
+	if len([]rune(n.Title)) > maxNoteTitle {
+		return fmt.Errorf("标题不能超过 %d 个字符", maxNoteTitle)
+	}
+	if len(n.Content) > maxNoteContent {
+		return errors.New("笔记内容过大（上限 4 MB）")
+	}
+	if len([]rune(n.Icon)) > 8 {
+		return errors.New("图标只能是一个表情符号")
+	}
+	return nil
+}
+
+// checkParent verifies that parentID exists and is not id itself or one of its descendants.
+func (s *Store) checkParent(id, parentID string) error {
+	if parentID == "" {
+		return nil
+	}
+	cur := parentID
+	for depth := 0; cur != ""; depth++ {
+		if cur == id {
+			return errors.New("不能把页面移动到它自己或它的子页面下")
+		}
+		if depth > 64 {
+			return errors.New("页面层级过深")
+		}
+		var next sql.NullString
+		err := s.db.QueryRow(`SELECT parent_id FROM notes WHERE id=?`, cur).Scan(&next)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("上级页面不存在")
+		}
+		if err != nil {
+			return err
+		}
+		cur = next.String
+	}
+	return nil
+}
+
+// CreateNote inserts n and returns it with ID and timestamps set.
+func (s *Store) CreateNote(n Note) (*Note, error) {
+	if err := validateNote(&n); err != nil {
+		return nil, err
+	}
+	n.ID = uuid.NewString()
+	n.Locked = false // a password is set afterwards with SetNoteLock
+	if err := s.checkParent(n.ID, n.ParentID); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	n.CreatedAt, n.UpdatedAt = now, now
+	_, err := s.db.Exec(`INSERT INTO notes (id, parent_id, title, icon, content, pinned, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		n.ID, nullID(n.ParentID), n.Title, n.Icon, n.Content, n.Pinned, n.SortOrder, n.CreatedAt, n.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &n, nil
+}
+
+// UpdateNote applies p to the note and returns the result.
+func (s *Store) UpdateNote(id string, p NotePatch) (*Note, error) {
+	n, err := s.GetNote(id)
+	if err != nil {
+		return nil, err
+	}
+	if p.Title != nil {
+		n.Title = *p.Title
+	}
+	if p.Icon != nil {
+		n.Icon = strings.TrimSpace(*p.Icon)
+	}
+	if p.Content != nil {
+		if n.Locked {
+			return nil, ErrNoteLocked
+		}
+		n.Content = *p.Content
+	}
+	if p.Sealed != nil {
+		if !n.Locked {
+			return nil, errors.New("笔记没有设置密码")
+		}
+		if len(p.Sealed) > maxNoteContent+64 {
+			return nil, errors.New("笔记内容过大（上限 4 MB）")
+		}
+	}
+	if p.Pinned != nil {
+		n.Pinned = *p.Pinned
+	}
+	if p.ParentID != nil && *p.ParentID != n.ParentID {
+		if err := s.checkParent(id, *p.ParentID); err != nil {
+			return nil, err
+		}
+		n.ParentID = *p.ParentID
+	}
+	if err := validateNote(n); err != nil {
+		return nil, err
+	}
+	n.UpdatedAt = time.Now().UTC()
+	if p.Sealed != nil {
+		_, err = s.db.Exec(`UPDATE notes SET parent_id=?, title=?, icon=?, pinned=?, lock_data=?, updated_at=? WHERE id=?`,
+			nullID(n.ParentID), n.Title, n.Icon, n.Pinned, p.Sealed, n.UpdatedAt, id)
+	} else {
+		_, err = s.db.Exec(`UPDATE notes SET parent_id=?, title=?, icon=?, content=?, pinned=?, updated_at=? WHERE id=?`,
+			nullID(n.ParentID), n.Title, n.Icon, n.Content, n.Pinned, n.UpdatedAt, id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return n, nil
+}
+
+// DeleteNote removes the note, its sub-pages and their publish targets (remote files are left
+// alone). Schedule events linked to a removed page lose the link. Returns how many pages went.
+func (s *Store) DeleteNote(id string) (int, error) {
+	ids, err := s.noteSubtree(id)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, nid := range ids {
+		if _, err := tx.Exec(`UPDATE schedule_events SET note_id=NULL WHERE note_id=?`, nid); err != nil {
+			return 0, err
+		}
+	}
+	res, err := tx.Exec(`DELETE FROM notes WHERE id=?`, id) // children cascade
+	if err != nil {
+		return 0, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return 0, ErrNotFound
+	}
+	return len(ids), tx.Commit()
+}
+
+// noteSubtree returns id and all its descendants.
+func (s *Store) noteSubtree(id string) ([]string, error) {
+	rows, err := s.db.Query(`
+WITH RECURSIVE sub(id) AS (SELECT id FROM notes WHERE id=? UNION ALL SELECT n.id FROM notes n JOIN sub ON n.parent_id = sub.id)
+SELECT id FROM sub`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	if len(out) == 0 {
+		return nil, ErrNotFound
+	}
+	return out, rows.Err()
+}
+
+// ---------------------------------------------------------------- publish targets
+
+const targetCols = `id, note_id, host_id, remote_path, format, last_published_at, last_error, created_at`
+
+func scanTarget(r rowScanner) (NotePublishTarget, error) {
+	var t NotePublishTarget
+	var at sql.NullTime
+	if err := r.Scan(&t.ID, &t.NoteID, &t.HostID, &t.RemotePath, &t.Format, &at, &t.LastError, &t.CreatedAt); err != nil {
+		return t, err
+	}
+	if at.Valid {
+		v := at.Time
+		t.LastPublishedAt = &v
+	}
+	return t, nil
+}
+
+// ListNoteTargets returns the publish targets of a note, oldest first.
+func (s *Store) ListNoteTargets(noteID string) ([]NotePublishTarget, error) {
+	rows, err := s.db.Query(`SELECT `+targetCols+` FROM note_publish_targets WHERE note_id=? ORDER BY created_at`, noteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []NotePublishTarget{}
+	for rows.Next() {
+		t, err := scanTarget(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// AddNoteTarget stores a publish target. The same host+path+format is not added twice.
+func (s *Store) AddNoteTarget(t NotePublishTarget) (*NotePublishTarget, error) {
+	t.RemotePath = strings.TrimSpace(t.RemotePath)
+	if t.RemotePath == "" || strings.ContainsAny(t.RemotePath, "\x00\n\r") {
+		return nil, errors.New("请填写有效的远端路径")
+	}
+	if t.Format != "md" && t.Format != "html" {
+		return nil, errors.New("发布格式只能是 md 或 html")
+	}
+	if _, err := s.GetHost(t.HostID); err != nil {
+		return nil, fmt.Errorf("机器不存在: %w", err)
+	}
+	var existing string
+	err := s.db.QueryRow(`SELECT id FROM note_publish_targets WHERE note_id=? AND host_id=? AND remote_path=? AND format=?`,
+		t.NoteID, t.HostID, t.RemotePath, t.Format).Scan(&existing)
+	if err == nil {
+		return s.getNoteTarget(existing)
+	}
+	t.ID = uuid.NewString()
+	t.CreatedAt = time.Now().UTC()
+	if _, err := s.db.Exec(`INSERT INTO note_publish_targets (id, note_id, host_id, remote_path, format, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		t.ID, t.NoteID, t.HostID, t.RemotePath, t.Format, t.CreatedAt); err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+func (s *Store) getNoteTarget(id string) (*NotePublishTarget, error) {
+	t, err := scanTarget(s.db.QueryRow(`SELECT `+targetCols+` FROM note_publish_targets WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// DeleteNoteTarget removes a target of the given note.
+func (s *Store) DeleteNoteTarget(noteID, id string) error {
+	res, err := s.db.Exec(`DELETE FROM note_publish_targets WHERE id=? AND note_id=?`, id, noteID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RecordNotePublish stores the outcome of publishing to a target.
+func (s *Store) RecordNotePublish(id string, at time.Time, publishErr error) error {
+	if publishErr != nil {
+		_, err := s.db.Exec(`UPDATE note_publish_targets SET last_error=? WHERE id=?`, truncateRunes(publishErr.Error(), 500), id)
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE note_publish_targets SET last_published_at=?, last_error='' WHERE id=?`, at.UTC(), id)
+	return err
+}
+
+// NoteTargetFailure is a publish target whose last attempt failed.
+type NoteTargetFailure struct {
+	TargetID  string
+	NoteID    string
+	NoteTitle string
+	HostName  string
+	Error     string
+}
+
+// FailedNoteTargets lists targets whose most recent publish failed.
+func (s *Store) FailedNoteTargets() ([]NoteTargetFailure, error) {
+	rows, err := s.db.Query(`SELECT t.id, t.note_id, n.title, COALESCE(h.name, ''), t.last_error
+FROM note_publish_targets t JOIN notes n ON n.id = t.note_id LEFT JOIN hosts h ON h.id = t.host_id
+WHERE t.last_error != '' ORDER BY n.updated_at DESC LIMIT 20`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []NoteTargetFailure
+	for rows.Next() {
+		var f NoteTargetFailure
+		if err := rows.Scan(&f.TargetID, &f.NoteID, &f.NoteTitle, &f.HostName, &f.Error); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}

@@ -6,6 +6,7 @@ export interface InstalledTools {
   uv: boolean
   rsync: boolean
   nginx: boolean
+  tailscale?: boolean
 }
 
 export interface Host {
@@ -37,6 +38,8 @@ export interface Host {
   mem_usage: number
   disk_usage: number
   installed_tools: InstalledTools
+  /** The host's own Tailscale addresses, from the last probe or tailnet join. */
+  tailscale_ips?: string[]
   status: 'online' | 'offline' | 'unknown'
   last_error: string
   last_checked_at?: string

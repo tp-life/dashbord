@@ -18,10 +18,26 @@ type WorkbenchLayout struct {
 
 const workbenchLayoutKey = "workbench_layout"
 
+// sidebarOrderKey holds the module rail order (same shape; Hidden is unused).
+const sidebarOrderKey = "sidebar_order"
+
 // GetWorkbenchLayout returns the saved layout (empty when never saved).
-func (s *Store) GetWorkbenchLayout() (WorkbenchLayout, error) {
+func (s *Store) GetWorkbenchLayout() (WorkbenchLayout, error) { return s.getLayout(workbenchLayoutKey) }
+
+// SaveWorkbenchLayout stores the layout as given (callers normalise it first).
+func (s *Store) SaveWorkbenchLayout(l WorkbenchLayout) error {
+	return s.saveLayout(workbenchLayoutKey, l)
+}
+
+// GetSidebarOrder returns the saved module rail order (empty when never saved).
+func (s *Store) GetSidebarOrder() (WorkbenchLayout, error) { return s.getLayout(sidebarOrderKey) }
+
+// SaveSidebarOrder stores the module rail order as given (callers normalise it first).
+func (s *Store) SaveSidebarOrder(l WorkbenchLayout) error { return s.saveLayout(sidebarOrderKey, l) }
+
+func (s *Store) getLayout(key string) (WorkbenchLayout, error) {
 	var enc string
-	err := s.db.QueryRow(`SELECT value_enc FROM app_settings WHERE key=?`, workbenchLayoutKey).Scan(&enc)
+	err := s.db.QueryRow(`SELECT value_enc FROM app_settings WHERE key=?`, key).Scan(&enc)
 	if errors.Is(err, sql.ErrNoRows) {
 		return WorkbenchLayout{Order: []string{}, Hidden: []string{}}, nil
 	}
@@ -35,7 +51,7 @@ func (s *Store) GetWorkbenchLayout() (WorkbenchLayout, error) {
 	var l WorkbenchLayout
 	if plain != "" {
 		if err := json.Unmarshal([]byte(plain), &l); err != nil {
-			return WorkbenchLayout{}, fmt.Errorf("解析工作台布局失败: %w", err)
+			return WorkbenchLayout{}, fmt.Errorf("解析布局失败: %w", err)
 		}
 	}
 	if l.Order == nil {
@@ -47,8 +63,7 @@ func (s *Store) GetWorkbenchLayout() (WorkbenchLayout, error) {
 	return l, nil
 }
 
-// SaveWorkbenchLayout stores the layout as given (callers normalise it first).
-func (s *Store) SaveWorkbenchLayout(l WorkbenchLayout) error {
+func (s *Store) saveLayout(key string, l WorkbenchLayout) error {
 	raw, err := json.Marshal(l)
 	if err != nil {
 		return err
@@ -60,6 +75,6 @@ func (s *Store) SaveWorkbenchLayout(l WorkbenchLayout) error {
 	_, err = s.db.Exec(`
 		INSERT INTO app_settings (key, value_enc, updated_at) VALUES (?, ?, ?)
 		ON CONFLICT(key) DO UPDATE SET value_enc=excluded.value_enc, updated_at=excluded.updated_at
-	`, workbenchLayoutKey, enc, time.Now().UTC())
+	`, key, enc, time.Now().UTC())
 	return err
 }

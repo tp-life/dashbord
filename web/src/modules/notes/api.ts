@@ -1,0 +1,217 @@
+import { api } from '../../api'
+
+export interface Note {
+  id: string
+  parent_id: string
+  title: string
+  icon: string
+  /** Markdown; empty in list responses. */
+  content: string
+  pinned: boolean
+  sort_order: number
+  /** Password-protected: content is sealed and only returned after unlocking. */
+  locked: boolean
+  /** The content in this response was decrypted for this tab's unlock session. */
+  unlocked?: boolean
+  excerpt?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface NotePatch {
+  title?: string
+  icon?: string
+  content?: string
+  pinned?: boolean
+  parent_id?: string
+}
+
+export type PublishFormat = 'md' | 'html'
+
+export interface PublishTarget {
+  id: string
+  note_id: string
+  host_id: string
+  host_name: string
+  remote_path: string
+  format: PublishFormat
+  last_published_at?: string
+  last_error?: string
+  created_at: string
+}
+
+export interface PublishResult {
+  target_id: string
+  host_name: string
+  path: string
+  ok: boolean
+  error?: string
+}
+
+// ---------------------------------------------------------------- unlock sessions
+
+/** Unlock tokens live in sessionStorage: per browser tab, gone when the tab closes. */
+const TOKEN_KEY = (id: string) => `dashbord_note_unlock:${id}`
+
+export function unlockToken(id: string): string {
+  try {
+    return sessionStorage.getItem(TOKEN_KEY(id)) || ''
+  } catch {
+    return ''
+  }
+}
+
+export function setUnlockToken(id: string, token: string) {
+  try {
+    if (token) sessionStorage.setItem(TOKEN_KEY(id), token)
+    else sessionStorage.removeItem(TOKEN_KEY(id))
+  } catch {
+    // private mode: the note simply asks again
+  }
+}
+
+/** Headers carrying this tab's unlock session for a note (empty when there is none). */
+export function unlockHeaders(id: string): Record<string, string> {
+  const t = unlockToken(id)
+  return t ? { 'X-Note-Unlock': t } : {}
+}
+
+/** True when an API error means the note must be unlocked (again). */
+export const isLockedError = (e: unknown) => (e as { status?: number })?.status === 423
+
+interface Unlocked {
+  token: string
+  note: Note
+}
+
+const post = <T,>(id: string, path: string, body?: unknown) =>
+  api<T>(`/api/notes/${id}/${path}`, { method: 'POST', headers: unlockHeaders(id), body: body === undefined ? undefined : JSON.stringify(body) })
+
+const keep = (id: string) => (r: Unlocked) => {
+  setUnlockToken(id, r.token)
+  return r.note
+}
+
+export const lockApi = {
+  /** Sets a password; the note stays unlocked in this tab. */
+  lock: (id: string, password: string) => post<Unlocked>(id, 'lock', { password }).then(keep(id)),
+  unlock: (id: string, password: string) => post<Unlocked>(id, 'unlock', { password }).then(keep(id)),
+  change: (id: string, password: string, newPassword: string) => post<Unlocked>(id, 'password', { password, new_password: newPassword }).then(keep(id)),
+  remove: (id: string, password: string) =>
+    post<Note>(id, 'lock/remove', { password }).then((n) => {
+      setUnlockToken(id, '')
+      return n
+    }),
+  relock: (id: string) => post(id, 'relock').finally(() => setUnlockToken(id, '')),
+  touch: (id: string) => post(id, 'touch'),
+}
+
+export const notesApi = {
+  list: (q = '') => api<{ notes: Note[] }>(`/api/notes${q ? `?q=${encodeURIComponent(q)}` : ''}`).then((r) => r.notes),
+  get: (id: string) => api<Note>(`/api/notes/${id}`, { headers: unlockHeaders(id) }),
+  create: (n: Partial<Note>) => api<Note>('/api/notes', { method: 'POST', body: JSON.stringify(n) }),
+  update: (id: string, p: NotePatch) => api<Note>(`/api/notes/${id}`, { method: 'PUT', headers: unlockHeaders(id), body: JSON.stringify(p) }),
+  remove: (id: string) => api<{ deleted: number }>(`/api/notes/${id}`, { method: 'DELETE' }),
+  /** Adds Markdown to the end of a note (locked notes need this tab's unlock session). */
+  append: (id: string, markdown: string) => api<Note>(`/api/notes/${id}/append`, { method: 'POST', headers: unlockHeaders(id), body: JSON.stringify({ markdown }) }),
+  targets: (id: string) => api<{ targets: PublishTarget[] }>(`/api/notes/${id}/targets`).then((r) => r.targets),
+  addTarget: (id: string, t: { host_id: string; remote_path: string; format: PublishFormat }) =>
+    api<PublishTarget>(`/api/notes/${id}/targets`, {
+      method: 'POST',
+      body: JSON.stringify(t),
+    }),
+  removeTarget: (id: string, tid: string) => api(`/api/notes/${id}/targets/${tid}`, { method: 'DELETE' }),
+  publish: (id: string, targetIds?: string[]) =>
+    api<{ results: PublishResult[] }>(`/api/notes/${id}/publish`, {
+      method: 'POST',
+      headers: unlockHeaders(id),
+      body: JSON.stringify({ target_ids: targetIds || [] }),
+    }).then((r) => r.results),
+  /** Opens the rendered page in a new tab (fetched with the unlock session for locked notes). */
+  openRendered: async (id: string) => {
+    const win = window.open('', '_blank')
+    const res = await fetch(`/api/notes/${id}/render`, { headers: unlockHeaders(id) })
+    if (!res.ok) {
+      win?.close()
+      throw new Error(res.status === 423 ? '笔记已锁定，请先解锁' : `HTTP ${res.status}`)
+    }
+    const url = URL.createObjectURL(new Blob([await res.text()], { type: 'text/html' }))
+    if (win) win.location.href = url
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  },
+}
+
+export function noteTitle(n: Pick<Note, 'title'> | null | undefined): string {
+  return n?.title?.trim() || '无标题'
+}
+
+/** Opens a note in the notes module. */
+export function openNote(id: string) {
+  window.location.hash = `#notes/${id}`
+}
+
+// ---------------------------------------------------------------- settings & images
+
+export type ImageStoreType = 'local' | 's3'
+
+export interface ImageStore {
+  type: ImageStoreType
+  provider: string
+  endpoint: string
+  region: string
+  bucket: string
+  access_key: string
+  /** Write-only: empty keeps the saved secret. */
+  secret_key?: string
+  prefix: string
+  public_base: string
+  path_style: boolean
+  public_acl: boolean
+}
+
+export interface NotesSettings {
+  theme: string
+  code_theme: string
+  width: 'normal' | 'wide'
+  image_store: ImageStore
+  has_secret?: boolean
+}
+
+export const DEFAULT_SETTINGS: NotesSettings = {
+  theme: 'default',
+  code_theme: 'github',
+  width: 'normal',
+  image_store: {
+    type: 'local',
+    provider: '',
+    endpoint: '',
+    region: '',
+    bucket: '',
+    access_key: '',
+    prefix: 'notes/{yyyy}/{mm}/',
+    public_base: '',
+    path_style: false,
+    public_acl: false,
+  },
+}
+
+export const settingsApi = {
+  get: () => api<NotesSettings>('/api/notes/settings'),
+  save: (s: NotesSettings) =>
+    api<NotesSettings>('/api/notes/settings', {
+      method: 'PUT',
+      body: JSON.stringify(s),
+    }),
+  testStore: (s: ImageStore) => api<{ ok: boolean; url: string; warning?: string }>('/api/notes/settings/test-store', { method: 'POST', body: JSON.stringify(s) }),
+}
+
+/** Uploads an image with the configured image store and returns the URL to embed. */
+export async function uploadImage(file: Blob): Promise<string> {
+  const fd = new FormData()
+  fd.append('file', file)
+  const r = await api<{ url: string }>('/api/notes/assets', {
+    method: 'POST',
+    body: fd,
+  })
+  return r.url
+}

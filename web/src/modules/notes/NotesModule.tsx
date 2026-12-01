@@ -1,0 +1,528 @@
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronRight, FilePlus2, FileText, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, X } from 'lucide-react'
+import { readHash, writeHash } from '../../shell/hash'
+import { ShellLayout } from '../../shell/Layout'
+import { useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from '../../shell/context'
+import { useLiveEvent } from '../../shell/live'
+import { Dialog, Field } from '../../ui/forms'
+import { EmptyState } from '../../ui/kit'
+import { fmtAgo } from '../../workbench/shared'
+import { DEFAULT_SETTINGS, notesApi, noteTitle, openNote, settingsApi, type Note, type NotesSettings } from './api'
+import { NoteSettingsContext } from './theme'
+import { QuickNote } from './QuickNote'
+
+const NotePage = lazy(() => import('./NotePage'))
+const SettingsDialog = lazy(() => import('./SettingsDialog').then((m) => ({ default: m.SettingsDialog })))
+
+function currentId(): string {
+  const h = readHash()
+  return h.module === 'notes' ? h.tab : ''
+}
+
+function useExpanded() {
+  const [open, setOpen] = useState<Record<string, boolean>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('dashbord_notes_open') || '{}')
+    } catch {
+      return {}
+    }
+  })
+  const toggle = useCallback((id: string, v?: boolean) => {
+    setOpen((o) => {
+      const next = { ...o, [id]: v ?? !o[id] }
+      try {
+        localStorage.setItem('dashbord_notes_open', JSON.stringify(next))
+      } catch {
+        // ignore
+      }
+      return next
+    })
+  }, [])
+  return [open, toggle] as const
+}
+
+function NoteIcon({ n, className = '' }: { n: Note; className?: string }) {
+  return n.icon ? (
+    <span className={`w-4 shrink-0 text-center text-[14px] leading-none ${className}`}>{n.icon}</span>
+  ) : (
+    <FileText className={`h-4 w-4 shrink-0 text-muted ${className}`} strokeWidth={1.8} />
+  )
+}
+
+function TreeRow({
+  n,
+  depth,
+  kids,
+  activeId,
+  open,
+  toggle,
+  onAddChild,
+}: {
+  n: Note
+  depth: number
+  kids: Map<string, Note[]>
+  activeId: string
+  open: Record<string, boolean>
+  toggle: (id: string, v?: boolean) => void
+  onAddChild: (id: string) => void
+}) {
+  const children = kids.get(n.id) || []
+  const isOpen = !!open[n.id]
+  const active = n.id === activeId
+  return (
+    <>
+      <div
+        className={`group flex h-7 items-center gap-1 rounded-md pr-1 text-[13px] ${active ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'}`}
+        style={{ paddingLeft: 4 + depth * 14 }}
+      >
+        <button
+          type="button"
+          aria-label={isOpen ? '收起' : '展开'}
+          onClick={() => toggle(n.id)}
+          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-soft hover:bg-surface-strong hover:text-ink ${children.length ? '' : 'invisible'}`}
+        >
+          <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-[var(--duration-fast)] ${isOpen ? 'rotate-90' : ''}`} />
+        </button>
+        <a href={`#notes/${n.id}`} className="flex min-w-0 flex-1 items-center gap-1.5" aria-current={active ? 'page' : undefined}>
+          <NoteIcon n={n} />
+          <span className="truncate">{noteTitle(n)}</span>
+          {n.locked && <Lock className="h-3 w-3 shrink-0 text-muted-soft" aria-label="已加密" />}
+        </a>
+        <button
+          type="button"
+          aria-label="新建子页面"
+          title="新建子页面"
+          onClick={() => onAddChild(n.id)}
+          className="hidden h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-surface-strong hover:text-ink group-hover:flex"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      {isOpen && children.map((c) => <TreeRow key={c.id} n={c} depth={depth + 1} kids={kids} activeId={activeId} open={open} toggle={toggle} onAddChild={onAddChild} />)}
+    </>
+  )
+}
+
+function NotesPanel({ notes, activeId, onCreate }: { notes: Note[] | null; activeId: string; onCreate: (parentId?: string) => void }) {
+  const [open, toggle] = useExpanded()
+  const [q, setQ] = useState('')
+  const [hits, setHits] = useState<Note[] | null>(null)
+  useEffect(() => {
+    const query = q.trim()
+    if (!query) {
+      setHits(null)
+      return
+    }
+    const t = setTimeout(() => notesApi.list(query).then(setHits, () => setHits([])), 200)
+    return () => clearTimeout(t)
+  }, [q, notes])
+
+  const { roots, kids, byId } = useMemo(() => {
+    const kids = new Map<string, Note[]>()
+    const byId = new Map((notes || []).map((n) => [n.id, n]))
+    const roots: Note[] = []
+    const sorted = [...(notes || [])].sort((a, b) => a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at))
+    for (const n of sorted) {
+      if (n.parent_id && byId.has(n.parent_id)) {
+        if (!kids.has(n.parent_id)) kids.set(n.parent_id, [])
+        kids.get(n.parent_id)!.push(n)
+      } else roots.push(n)
+    }
+    return { roots, kids, byId }
+  }, [notes])
+
+  // Reveal the active page in the tree.
+  useEffect(() => {
+    let cur = byId.get(byId.get(activeId)?.parent_id || '')
+    for (let i = 0; cur && i < 20; i++) {
+      if (!open[cur.id]) toggle(cur.id, true)
+      cur = byId.get(cur.parent_id)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, byId])
+
+  const pinned = (notes || []).filter((n) => n.pinned)
+  const row = (n: Note) => (
+    <a
+      key={n.id}
+      href={`#notes/${n.id}`}
+      className={`flex h-7 items-center gap-1.5 rounded-md px-2 text-[13px] ${n.id === activeId ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'}`}
+    >
+      <NoteIcon n={n} />
+      <span className="truncate">{noteTitle(n)}</span>
+      {n.locked && <Lock className="h-3 w-3 shrink-0 text-muted-soft" aria-label="已加密" />}
+    </a>
+  )
+
+  return (
+    <div>
+      <label className="relative mb-2 block px-0.5">
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft" />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索标题和内容" className="ui-input ui-input-sm h-8 pl-7 pr-7" aria-label="搜索笔记" />
+        {q && (
+          <button type="button" aria-label="清除搜索" onClick={() => setQ('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-soft hover:text-ink">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </label>
+      {hits ? (
+        <>
+          <div className="ui-eyebrow px-2 pb-1 pt-2">搜索结果 · {hits.length}</div>
+          {hits.length === 0 ? <div className="px-2 text-[12px] text-muted-soft">没有匹配的笔记</div> : hits.map(row)}
+        </>
+      ) : notes === null ? (
+        <div className="space-y-2 px-2 pt-2">
+          <div className="ui-skeleton h-4 w-3/4" />
+          <div className="ui-skeleton h-4 w-1/2" />
+        </div>
+      ) : (
+        <>
+          {pinned.length > 0 && (
+            <>
+              <div className="ui-eyebrow px-2 pb-1 pt-2">置顶</div>
+              {pinned.map(row)}
+            </>
+          )}
+          <div className="flex items-center justify-between px-2 pb-1 pt-4">
+            <span className="ui-eyebrow">全部页面</span>
+            <button type="button" aria-label="新建页面" title="新建页面" onClick={() => onCreate()} className="rounded p-0.5 text-muted hover:bg-surface-strong hover:text-ink">
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {roots.length === 0 ? (
+            <div className="px-2 text-[12px] text-muted-soft">还没有页面</div>
+          ) : (
+            roots.map((n) => <TreeRow key={n.id} n={n} depth={0} kids={kids} activeId={activeId} open={open} toggle={toggle} onAddChild={(id) => onCreate(id)} />)
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+export function NoteCard({ n }: { n: Note }) {
+  return (
+    <a href={`#notes/${n.id}`} className="ui-card ui-card-link group flex min-h-[112px] flex-col p-4">
+      <div className="flex items-center gap-2">
+        <NoteIcon n={n} />
+        <span className="truncate text-[14px] font-semibold text-ink group-hover:text-primary">{noteTitle(n)}</span>
+        {n.locked && <Lock className="h-3.5 w-3.5 shrink-0 text-muted" aria-label="已加密" />}
+        {n.pinned && <Pin className="ml-auto h-3.5 w-3.5 shrink-0 text-muted-soft" />}
+      </div>
+      <p className="mt-1.5 line-clamp-2 flex-1 text-[12px] leading-relaxed text-muted">{n.locked ? '🔒 已加密' : n.excerpt || '（空白页面）'}</p>
+      <div className="mt-2 text-[11px] text-muted-soft">{fmtAgo(n.updated_at)}编辑</div>
+    </a>
+  )
+}
+
+function Overview({ notes, onCreate, onCreated }: { notes: Note[] | null; onCreate: () => void; onCreated: () => void }) {
+  const sorted = useMemo(() => [...(notes || [])].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at)), [notes])
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl">笔记</h1>
+          <p className="mt-1 text-[13px] text-muted">支持 Markdown 的块编辑器：输入 / 插入标题、待办、表格、代码块；可一键发布到远程机器。</p>
+        </div>
+        <button type="button" className="ui-btn ui-btn-primary" onClick={onCreate}>
+          <Plus className="h-3.5 w-3.5" /> 新建页面
+        </button>
+      </div>
+      <div className="ui-card p-4">
+        <QuickNote onCreated={onCreated} />
+      </div>
+      {notes === null ? (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {Array.from({ length: 3 }, (_, i) => (
+            <div key={i} className="ui-skeleton h-[112px] rounded-lg" />
+          ))}
+        </div>
+      ) : sorted.length === 0 ? (
+        <EmptyState icon={NotebookPen} title="还没有笔记" description="新建一个页面，或者在上面随手记一笔。" />
+      ) : (
+        <div className="ui-stagger grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {sorted.slice(0, 30).map((n, i) => (
+            <div key={n.id} style={{ ['--i' as any]: Math.min(i, 8) }}>
+              <NoteCard n={n} />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function MoveDialog({ note, notes, onClose, onMoved }: { note: Note; notes: Note[]; onClose: () => void; onMoved: () => void }) {
+  const { notify } = useShell()
+  const [parent, setParent] = useState(note.parent_id)
+  const [busy, setBusy] = useState(false)
+  // A page cannot move under itself or its descendants.
+  const blocked = useMemo(() => {
+    const out = new Set([note.id])
+    let grew = true
+    while (grew) {
+      grew = false
+      for (const n of notes) if (!out.has(n.id) && out.has(n.parent_id)) (out.add(n.id), (grew = true))
+    }
+    return out
+  }, [note.id, notes])
+  const save = async () => {
+    setBusy(true)
+    try {
+      await notesApi.update(note.id, { parent_id: parent })
+      notify('已移动')
+      onMoved()
+      onClose()
+    } catch (e: any) {
+      notify('移动失败：' + e.message, true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog
+      title={`移动「${noteTitle(note)}」`}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="ui-btn" onClick={onClose}>
+            取消
+          </button>
+          <button type="button" className="ui-btn ui-btn-primary" onClick={save} disabled={busy || parent === note.parent_id}>
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            移动
+          </button>
+        </>
+      }
+    >
+      <Field label="移动到" hint="子页面会一起移动">
+        <select className="ui-select" value={parent} onChange={(e) => setParent(e.target.value)}>
+          <option value="">顶层（没有上级页面）</option>
+          {notes
+            .filter((n) => !blocked.has(n.id))
+            .map((n) => (
+              <option key={n.id} value={n.id}>
+                {n.icon ? n.icon + ' ' : ''}
+                {noteTitle(n)}
+              </option>
+            ))}
+        </select>
+      </Field>
+    </Dialog>
+  )
+}
+
+/** "笔记" module: nested Markdown pages with a block editor, quick capture and publishing. */
+export function NotesModule({ active }: { active: boolean }) {
+  const { notify, confirm } = useShell()
+  const [notes, setNotes] = useState<Note[] | null>(null)
+  const [activeId, setActiveId] = useState(currentId)
+  const [moving, setMoving] = useState<Note | null>(null)
+  const [settings, setSettings] = useState<NotesSettings>(DEFAULT_SETTINGS)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const loadSettings = useCallback(() => {
+    settingsApi.get().then(setSettings, () => {})
+  }, [])
+  const settingsCtx = useMemo(
+    () => ({
+      settings,
+      reload: loadSettings,
+      open: () => setSettingsOpen(true),
+    }),
+    [settings, loadSettings],
+  )
+  const notesRef = useRef<Note[] | null>(null)
+  notesRef.current = notes
+
+  const load = useCallback(async () => {
+    try {
+      setNotes(await notesApi.list())
+    } catch {
+      setNotes((prev) => prev ?? [])
+    }
+  }, [])
+  useEffect(() => {
+    if (!active) return
+    load()
+    loadSettings()
+  }, [active, load, loadSettings])
+  useLiveEvent((m) => {
+    if (m.type === 'notes.changed' || m.type === 'reset') {
+      load()
+      loadSettings()
+    }
+  })
+
+  useEffect(() => {
+    const onHash = () => {
+      const h = readHash()
+      if (h.module === 'notes') setActiveId(h.tab)
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+  useEffect(() => {
+    if (!active) return
+    // Becoming active through a link: follow the page it names instead of overwriting it.
+    const h = readHash()
+    if (h.module === 'notes' && h.tab !== activeId) {
+      setActiveId(h.tab)
+      return
+    }
+    writeHash('notes', activeId)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active])
+  useEffect(() => {
+    if (active) writeHash('notes', activeId)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId])
+  // A deleted page (here or in another tab) falls back to the overview.
+  useEffect(() => {
+    if (notes && activeId && !notes.some((n) => n.id === activeId)) {
+      const t = setTimeout(() => {
+        if (notesRef.current && !notesRef.current.some((n) => n.id === activeId)) setActiveId('')
+      }, 1500)
+      return () => clearTimeout(t)
+    }
+  }, [notes, activeId])
+
+  const create = useCallback(
+    async (parentId?: string): Promise<Note | null> => {
+      try {
+        const n = await notesApi.create({
+          parent_id: parentId || '',
+          title: '',
+        })
+        setNotes((list) => [n, ...(list || [])])
+        openNote(n.id)
+        return n
+      } catch (e: any) {
+        notify('新建失败：' + e.message, true)
+        return null
+      }
+    },
+    [notify],
+  )
+
+  const remove = useCallback(
+    (n: Note) => {
+      const descendants: string[] = []
+      const walk = (id: string) => {
+        for (const c of notesRef.current || []) if (c.parent_id === id) (descendants.push(noteTitle(c)), walk(c.id))
+      }
+      walk(n.id)
+      confirm({
+        title: `删除「${noteTitle(n)}」？`,
+        description: descendants.length ? `它的 ${descendants.length} 个子页面也会一起删除，无法恢复。已发布到远程机器的文件不会被删除。` : '删除后无法恢复。已发布到远程机器的文件不会被删除。',
+        impactItems: descendants.slice(0, 8),
+        impactTitle: '一起删除的子页面',
+        confirmLabel: '删除',
+        danger: true,
+        onConfirm: async () => {
+          try {
+            await notesApi.remove(n.id)
+            notify('已删除')
+            if (n.parent_id) openNote(n.parent_id)
+            else window.location.hash = '#notes/'
+            setActiveId(n.parent_id || '')
+            load()
+          } catch (e: any) {
+            notify('删除失败：' + e.message, true)
+          }
+        },
+      })
+    },
+    [confirm, notify, load],
+  )
+
+  const onSaved = useCallback((n: Note) => {
+    setNotes((list) =>
+      list
+        ? list.map((x) =>
+            x.id === n.id
+              ? {
+                  ...x,
+                  title: n.title,
+                  icon: n.icon,
+                  pinned: n.pinned,
+                  locked: n.locked,
+                  parent_id: n.parent_id,
+                  updated_at: n.updated_at,
+                }
+              : x,
+          )
+        : list,
+    )
+  }, [])
+
+  const commands = useMemo<CommandItem[]>(
+    () => [
+      {
+        id: 'notes.new',
+        category: '笔记',
+        title: '新建笔记',
+        icon: FilePlus2,
+        module: 'notes',
+        run: () => void create(),
+      },
+      {
+        id: 'notes.settings',
+        category: '笔记',
+        title: '笔记主题与图床设置',
+        icon: Palette,
+        module: 'notes',
+        run: () => setSettingsOpen(true),
+      },
+    ],
+    [create],
+  )
+  useRegisterCommands('notes', commands)
+  useRegisterSearch('notes', async (query) => {
+    const list = await notesApi.list(query)
+    return list.slice(0, 8).map((n) => ({
+      id: 'note.' + n.id,
+      category: '笔记',
+      title: noteTitle(n),
+      sub: n.locked ? '🔒 已加密' : n.excerpt,
+      icon: FileText,
+      module: 'notes',
+      run: () => openNote(n.id),
+    }))
+  })
+
+  if (!active) return null
+  return (
+    <NoteSettingsContext.Provider value={settingsCtx}>
+      <ShellLayout
+        actions={
+          <button type="button" onClick={() => void create()} className="ui-btn ui-btn-primary w-full">
+            <Plus className="h-3.5 w-3.5" /> 新建页面
+          </button>
+        }
+        nav={<NotesPanel notes={notes} activeId={activeId} onCreate={(p) => void create(p)} />}
+        footer={
+          <div className="flex items-center justify-between gap-2">
+            <span>{notes ? `${notes.length} 个页面` : '加载中…'}</span>
+            <button type="button" onClick={() => setSettingsOpen(true)} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-surface-strong hover:text-ink" title="主题与图床设置">
+              <Palette className="h-3.5 w-3.5" /> 设置
+            </button>
+          </div>
+        }
+      >
+        {activeId ? (
+          <Suspense fallback={<div className="ui-skeleton mx-auto mt-6 h-9 max-w-[820px]" />}>
+            <NotePage id={activeId} all={notes || []} onSaved={onSaved} onCreateChild={create} onDelete={remove} onMove={setMoving} />
+          </Suspense>
+        ) : (
+          <Overview notes={notes} onCreate={() => void create()} onCreated={load} />
+        )}
+        {moving && notes && <MoveDialog note={moving} notes={notes} onClose={() => setMoving(null)} onMoved={load} />}
+        {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsDialog initial={settings} onClose={() => setSettingsOpen(false)} onSaved={setSettings} />
+        </Suspense>
+      )}
+      </ShellLayout>
+    </NoteSettingsContext.Provider>
+  )
+}

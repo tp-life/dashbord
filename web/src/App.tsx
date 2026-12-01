@@ -7,6 +7,9 @@ import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
 import { PanelSettingsModal } from './components/PanelSettingsModal'
 import { DeployModule } from './modules/deploy/DeployModule'
 import { LocalModule } from './modules/local/LocalModule'
+import { ScheduleModule, ScheduleReminders } from './modules/schedule/ScheduleModule'
+import { NotesModule } from './modules/notes/NotesModule'
+import { RSSModule } from './modules/rss/RSSModule'
 import { ConnectorsModal } from './components/ConnectorsModal'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { ShellContext, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type ShellApi } from './shell/context'
@@ -141,7 +144,7 @@ export default function App() {
 
   // A connector module that is not enabled (or unknown) falls back to the workbench home.
   useEffect(() => {
-    if (!manifestsLoaded || module === 'home' || module === 'deploy' || module === 'local') return
+    if (!manifestsLoaded || ['home', 'deploy', 'local', 'schedule', 'notes', 'rss'].includes(module)) return
     if (!connectors.some((c) => c.id === module && c.enabled)) setModuleState('home')
   }, [manifestsLoaded, connectors, module])
 
@@ -345,12 +348,16 @@ export default function App() {
       <LiveProvider onAuthLost={refreshAuth}>
         <ManifestSync onChange={refreshModules} />
         <ErrorToasts />
+        <ScheduleReminders />
         <NotificationCenter />
         <AppShell>
         <HomeModule active={module === 'home'} />
         {/* Builtin modules stay mounted so state survives switching and ⌘K can search across them. */}
         <DeployModule active={module === 'deploy'} />
         <LocalModule active={module === 'local'} />
+        <ScheduleModule active={module === 'schedule'} />
+        <NotesModule active={module === 'notes'} />
+        <RSSModule active={module === 'rss'} />
         {connectors
           .filter((c) => c.enabled && visited[c.id] && CONNECTOR_MODULES[c.id])
           .map((c) => {

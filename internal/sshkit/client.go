@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"dashbord/internal/store"
@@ -106,12 +107,12 @@ func dialHopSSH(ctx context.Context, host *store.Host, via *ssh.Client, timeout 
 	if via == nil {
 		rawConn, err = dialFirstHop(ctx, addr, viaProxy, timeout)
 		if err != nil {
-			return nil, fmt.Errorf("SSH 连接 %s 失败: %w", addr, err)
+			return nil, fmt.Errorf("SSH 连接 %s 失败: %w%s", addr, err, refusedHint(err))
 		}
 	} else {
 		rawConn, err = dialViaJump(ctx, via, addr, timeout)
 		if err != nil {
-			return nil, fmt.Errorf("SSH 隧道连接 %s 失败: %w", addr, err)
+			return nil, fmt.Errorf("SSH 隧道连接 %s 失败: %w%s", addr, err, refusedHint(err))
 		}
 	}
 
@@ -130,6 +131,15 @@ func dialHopSSH(ctx context.Context, host *store.Host, via *ssh.Client, timeout 
 // buildHostKeyCallback implements Trust-On-First-Use (TOFU) SSH host key verification.
 // On first connection (HostKeyFP == ""), it records the SHA256 fingerprint via SaveHostKeyFP if available.
 // On subsequent connections, any fingerprint mismatch aborts the handshake with a clear security warning.
+// refusedHint explains "connection refused": the machine answered, but nothing listens on the SSH
+// port — most often macOS with 远程登录 off, or sshd not installed/started.
+func refusedHint(err error) string {
+	if errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(strings.ToLower(err.Error()), "connection refused") {
+		return "（网络已通，但目标机器的 SSH 端口没有服务在监听：macOS 请在 系统设置 → 通用 → 共享 中开启「远程登录」；Linux 请确认 sshd 已安装并启动，端口填写正确）"
+	}
+	return ""
+}
+
 func buildHostKeyCallback(host *store.Host) ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		fp := ssh.FingerprintSHA256(key)
@@ -685,4 +695,60 @@ func ShellQuote(s string) string {
 
 func encodeBase64(s string) string {
 	return base64.StdEncoding.EncodeToString([]byte(s))
+}
+
+// WriteFile writes data to remotePath over SFTP as the login user, creating parent directories.
+// A leading "~/" is relative to the login user's home directory. The content goes to a temporary
+// file first and is renamed into place, so readers never see a half-written file.
+func (c *Client) WriteFile(ctx context.Context, remotePath string, data []byte, mode os.FileMode) (string, error) {
+	sc, err := sftp.NewClient(c.client)
+	if err != nil {
+		return "", fmt.Errorf("打开 SFTP 失败: %w", err)
+	}
+	defer sc.Close()
+	stop := context.AfterFunc(ctx, func() { _ = sc.Close() })
+	defer stop()
+
+	p := strings.TrimSpace(remotePath)
+	if p == "~" || p == "" {
+		return "", errors.New("远端路径需要包含文件名")
+	}
+	if strings.HasPrefix(p, "~/") {
+		home, err := sc.Getwd()
+		if err != nil {
+			return "", fmt.Errorf("获取远端家目录失败: %w", err)
+		}
+		p = strings.TrimSuffix(home, "/") + "/" + strings.TrimPrefix(p, "~/")
+	}
+	dir := filepath.ToSlash(filepath.Dir(p))
+	if err := sc.MkdirAll(dir); err != nil {
+		return p, fmt.Errorf("创建远端目录 %s 失败: %w", dir, err)
+	}
+	tmp := p + ".dashbord-tmp"
+	f, err := sc.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		return p, fmt.Errorf("创建远端文件 %s 失败: %w", p, err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = sc.Remove(tmp)
+		return p, fmt.Errorf("写入远端文件 %s 失败: %w", p, err)
+	}
+	if err := f.Close(); err != nil {
+		_ = sc.Remove(tmp)
+		return p, fmt.Errorf("写入远端文件 %s 失败: %w", p, err)
+	}
+	_ = sc.Chmod(tmp, mode)
+	if err := sc.PosixRename(tmp, p); err != nil {
+		// Servers without the posix-rename extension refuse to overwrite with a plain rename.
+		_ = sc.Remove(p)
+		if err := sc.Rename(tmp, p); err != nil {
+			_ = sc.Remove(tmp)
+			return p, fmt.Errorf("替换远端文件 %s 失败: %w", p, err)
+		}
+	}
+	if ctx.Err() != nil {
+		return p, ctx.Err()
+	}
+	return p, nil
 }

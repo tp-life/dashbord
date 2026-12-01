@@ -1,0 +1,601 @@
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronRight, Columns2, Copy, Download, Eye, FilePlus2, FileText, FolderInput, KeyRound, Lock, LockOpen, Palette, PenLine, Pin, PinOff, Send, SmilePlus, Trash2 } from 'lucide-react'
+import { useShell } from '../../shell/context'
+import { useLiveEvent } from '../../shell/live'
+import { RowMenu } from '../../ui/kit'
+import { fmtAgo } from '../../workbench/shared'
+import { isLockedError, lockApi, notesApi, noteTitle, openNote, unlockHeaders, uploadImage, type Note, type NotePatch } from './api'
+import { LockDialog, LockScreen, useIdleLock, type LockDialogMode } from './LockViews'
+import { useCodeTheme, useNoteSettings } from './theme'
+import { renderMarkdown } from './markdown'
+import { PublishDialog } from './PublishDialog'
+
+const BlockEditor = lazy(() => import('./BlockEditor'))
+
+type Mode = 'edit' | 'source' | 'preview'
+type SaveState = 'saved' | 'pending' | 'saving' | 'error'
+
+const SAVE_DELAY = 800
+const EMOJIS = [
+  '📝',
+  '📌',
+  '📒',
+  '📚',
+  '💡',
+  '✅',
+  '🗓️',
+  '🚀',
+  '🔧',
+  '🛠️',
+  '🐛',
+  '🔒',
+  '🔑',
+  '🌐',
+  '🖥️',
+  '🗄️',
+  '☁️',
+  '📦',
+  '🐳',
+  '⚙️',
+  '📊',
+  '📈',
+  '🧪',
+  '🎯',
+  '⭐',
+  '🔥',
+  '❗',
+  '❓',
+  '💬',
+  '📎',
+  '🏠',
+  '✈️',
+  '🍀',
+  '🎉',
+  '📖',
+  '🧠',
+]
+
+function readMode(): Mode {
+  try {
+    const m = localStorage.getItem('dashbord_note_mode')
+    if (m === 'edit' || m === 'source' || m === 'preview') return m
+  } catch {
+    // ignore
+  }
+  return 'edit'
+}
+
+function Preview({ md }: { md: string }) {
+  const html = useMemo(() => renderMarkdown(md), [md])
+  if (!md.trim()) return <div className="text-[14px] text-muted-soft">（空白页面）</div>
+  return (
+    <div
+      className="note-prose"
+      dangerouslySetInnerHTML={{ __html: html }}
+      onClick={(e) => {
+        const a = (e.target as HTMLElement).closest('a')
+        const href = a?.getAttribute('href') || ''
+        if (a && !href.startsWith('#')) {
+          e.preventDefault()
+          window.open(href, '_blank', 'noopener')
+        }
+      }}
+    />
+  )
+}
+
+function AutoTextarea({ value, onChange, className, placeholder, onEnter }: { value: string; onChange: (v: string) => void; className: string; placeholder?: string; onEnter?: () => void }) {
+  const ref = useRef<HTMLTextAreaElement | null>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.style.height = '0px'
+    el.style.height = el.scrollHeight + 'px'
+  }, [value])
+  return (
+    <textarea
+      ref={ref}
+      rows={1}
+      value={value}
+      placeholder={placeholder}
+      onChange={(e) => onChange(e.target.value.replace(/\n/g, ''))}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+          e.preventDefault()
+          onEnter?.()
+        }
+      }}
+      className={`block w-full resize-none overflow-hidden border-0 bg-transparent p-0 outline-none ${className}`}
+    />
+  )
+}
+
+export interface NotePageProps {
+  id: string
+  /** Every note (without content), for breadcrumbs and sub-pages. */
+  all: Note[]
+  onSaved: (n: Note) => void
+  onCreateChild: (parentId: string) => Promise<Note | null>
+  onDelete: (n: Note) => void
+  onMove: (n: Note) => void
+}
+
+/** One notebook page: title, icon, block editor / Markdown source / preview, autosave, publish. */
+export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, onMove }: NotePageProps) {
+  const { notify } = useShell()
+  const { settings, open: openSettings } = useNoteSettings()
+  useCodeTheme(settings.code_theme)
+  const [note, setNote] = useState<Note | null>(null)
+  const [loadErr, setLoadErr] = useState('')
+  const [content, setContent] = useState('')
+  const [title, setTitle] = useState('')
+  const [mode, setModeState] = useState<Mode>(readMode)
+  const [epoch, setEpoch] = useState(0) // bump to rebuild the block editor from `content`
+  const [save, setSave] = useState<SaveState>('saved')
+  const [publishing, setPublishing] = useState(false)
+  const [iconOpen, setIconOpen] = useState(false)
+  const [lockDialog, setLockDialog] = useState<LockDialogMode | null>(null)
+  const pending = useRef<NotePatch>({})
+  /** The page `pending` belongs to (survives switching pages until it is sent). */
+  const pendingFor = useRef(id)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const lastSaved = useRef('')
+  const saving = useRef<Promise<void> | null>(null)
+  const idRef = useRef(id)
+  idRef.current = id
+
+  const setMode = (m: Mode) => {
+    if (m === 'edit' && mode !== 'edit') setEpoch((e) => e + 1)
+    setModeState(m)
+    try {
+      localStorage.setItem('dashbord_note_mode', m)
+    } catch {
+      // ignore
+    }
+  }
+
+  const flush = useCallback(async () => {
+    clearTimeout(timer.current)
+    if (saving.current) await saving.current
+    const patch = pending.current
+    if (!Object.keys(patch).length) return
+    pending.current = {}
+    const noteId = pendingFor.current
+    setSave('saving')
+    const run = (async () => {
+      try {
+        const n = await notesApi.update(noteId, patch)
+        lastSaved.current = n.updated_at
+        if (idRef.current === noteId) {
+          setNote((cur) => (cur ? { ...cur, ...n } : n))
+          setSave(Object.keys(pending.current).length ? 'pending' : 'saved')
+        }
+        onSaved(n)
+      } catch (e: any) {
+        pending.current = { ...patch, ...pending.current }
+        if (isLockedError(e) && idRef.current === noteId) {
+          // The unlock session ended: keep the edits and send them after unlocking again.
+          setSave('pending')
+          setNote((cur) => (cur ? { ...cur, unlocked: false } : cur))
+          notify('笔记已重新锁定，解锁后会继续保存未保存的修改', true)
+          return
+        }
+        setSave('error')
+        notify('笔记保存失败：' + e.message, true)
+      }
+    })()
+    saving.current = run
+    await run
+    saving.current = null
+  }, [notify, onSaved])
+
+  const queue = useCallback(
+    (p: NotePatch, delay = SAVE_DELAY) => {
+      pendingFor.current = idRef.current
+      pending.current = { ...pending.current, ...p }
+      setSave('pending')
+      clearTimeout(timer.current)
+      timer.current = setTimeout(() => void flush(), delay)
+    },
+    [flush],
+  )
+
+  /** A locked note was unlocked: show it, keeping edits that could not be saved meanwhile. */
+  const applyUnlocked = useCallback(
+    (n: Note) => {
+      const pend = pendingFor.current === n.id ? pending.current : {}
+      setNote({ ...n, unlocked: true })
+      lastSaved.current = n.updated_at
+      if (pend.content === undefined) {
+        setContent(n.content)
+        setEpoch((e) => e + 1)
+      }
+      if (pend.title === undefined) setTitle(n.title)
+      if (Object.keys(pend).length) void flush()
+    },
+    [flush],
+  )
+
+  /** Locks the page now (idle timeout or the lock button): pending edits are saved first. */
+  const lockNow = useCallback(async () => {
+    const noteId = idRef.current
+    await flush()
+    await lockApi.relock(noteId).catch(() => {})
+    if (idRef.current !== noteId || Object.keys(pending.current).length) return
+    setNote((cur) => (cur ? { ...cur, unlocked: false, content: '' } : cur))
+    setContent('')
+    setEpoch((e) => e + 1)
+  }, [flush])
+  useIdleLock(!!note?.locked && !!note?.unlocked, id, () => void lockNow())
+
+  // Load the page; save what is pending for the previous one first.
+  useEffect(() => {
+    let cancelled = false
+    setNote(null)
+    setLoadErr('')
+    notesApi.get(id).then(
+      (n) => {
+        if (cancelled) return
+        setNote(n)
+        setContent(n.content)
+        setTitle(n.title)
+        lastSaved.current = n.updated_at
+        setSave('saved')
+        setEpoch((e) => e + 1)
+      },
+      (e) => !cancelled && setLoadErr(e.message),
+    )
+    return () => {
+      cancelled = true
+      // Send the previous page's edits now, addressed to that page.
+      clearTimeout(timer.current)
+      const patch = pending.current
+      const forId = pendingFor.current
+      pending.current = {}
+      if (Object.keys(patch).length) {
+        const after = saving.current || Promise.resolve()
+        void after.then(() => notesApi.update(forId, patch)).then(onSaved, (e) => notify('笔记保存失败：' + e.message, true))
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id])
+
+  // Leaving the page with unsaved edits: send them with keepalive and ask the browser to wait.
+  useEffect(() => {
+    const onUnload = (e: BeforeUnloadEvent) => {
+      if (!Object.keys(pending.current).length) return
+      void fetch(`/api/notes/${pendingFor.current}`, {
+        method: 'PUT',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json', ...unlockHeaders(pendingFor.current) },
+        body: JSON.stringify(pending.current),
+      })
+      e.preventDefault()
+    }
+    window.addEventListener('beforeunload', onUnload)
+    return () => window.removeEventListener('beforeunload', onUnload)
+  }, [])
+
+  // Another tab saved this page: reload when nothing is pending here.
+  useLiveEvent((m) => {
+    if (m.type !== 'notes.changed' || Object.keys(pending.current).length || saving.current) return
+    notesApi.get(idRef.current).then(
+      (n) => {
+        if (n.updated_at === lastSaved.current || Object.keys(pending.current).length) return
+        lastSaved.current = n.updated_at
+        setNote(n)
+        setContent(n.content)
+        setTitle(n.title)
+        setEpoch((e) => e + 1)
+      },
+      () => {},
+    )
+  })
+
+  const crumbs = useMemo(() => {
+    const byId = new Map(all.map((n) => [n.id, n]))
+    const out: Note[] = []
+    let cur = byId.get(note?.parent_id || '')
+    while (cur && out.length < 12) {
+      out.unshift(cur)
+      cur = byId.get(cur.parent_id)
+    }
+    return out
+  }, [all, note?.parent_id])
+  const children = useMemo(() => all.filter((n) => n.parent_id === id).sort((a, b) => a.created_at.localeCompare(b.created_at)), [all, id])
+
+  if (loadErr) return <div className="ui-card p-6 text-[13px] text-tone-error">打开笔记失败：{loadErr}</div>
+  if (!note) {
+    return (
+      <div className="mx-auto max-w-[820px] space-y-4 pt-6" aria-busy="true">
+        <div className="ui-skeleton h-9 w-1/2" />
+        <div className="ui-skeleton h-4 w-full" />
+        <div className="ui-skeleton h-4 w-4/5" />
+      </div>
+    )
+  }
+
+  if (note.locked && !note.unlocked) {
+    return <LockScreen note={note} onUnlocked={applyUnlocked} />
+  }
+
+  const setIcon = (icon: string) => {
+    setNote({ ...note, icon })
+    setIconOpen(false)
+    queue({ icon }, 0)
+  }
+  const saveLabel = save === 'saving' ? '保存中…' : save === 'pending' ? '未保存' : save === 'error' ? '保存失败' : `已保存 · ${fmtAgo(note.updated_at)}`
+  const exportName = (noteTitle({ title }) || 'note').replace(/[\\/:*?"<>|]+/g, '-') + '.md'
+
+  return (
+    <div className="pb-10">
+      {/* page toolbar: -top-8 cancels the scroll area's pt-8 so it sticks flush to the top */}
+      <div className="sticky -top-8 z-20 -mx-2 mb-4 flex items-center gap-2 bg-page px-2 py-2">
+        <nav className="flex min-w-0 flex-1 items-center gap-1 text-[12px] text-muted" aria-label="页面路径">
+          <a href="#notes/" className="shrink-0 hover:text-ink">
+            笔记
+          </a>
+          {crumbs.map((c) => (
+            <span key={c.id} className="flex min-w-0 items-center gap-1">
+              <ChevronRight className="h-3 w-3 shrink-0 text-muted-soft" />
+              <a href={`#notes/${c.id}`} className="truncate hover:text-ink">
+                {c.icon} {noteTitle(c)}
+              </a>
+            </span>
+          ))}
+          <span className={`ml-3 shrink-0 ${save === 'error' ? 'text-tone-error' : 'text-muted-soft'}`} aria-live="polite">
+            {saveLabel}
+          </span>
+        </nav>
+        <div role="tablist" aria-label="编辑模式" className="inline-flex h-8 items-center rounded-md border border-hairline bg-surface-sunken p-0.5">
+          {(
+            [
+              ['edit', '编辑', PenLine],
+              ['source', 'Markdown', Columns2],
+              ['preview', '预览', Eye],
+            ] as const
+          ).map(([m, label, Icon]) => (
+            <button
+              key={m}
+              type="button"
+              role="tab"
+              aria-selected={mode === m}
+              onClick={() => setMode(m)}
+              className={`inline-flex h-full items-center gap-1 rounded-[5px] px-2.5 text-[12px] ${mode === m ? 'bg-canvas font-medium text-ink shadow-sm' : 'text-muted hover:text-ink'}`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {label}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          className="ui-icon-btn"
+          aria-label={note.pinned ? '取消置顶' : '置顶'}
+          title={note.pinned ? '取消置顶' : '置顶（显示在首页）'}
+          onClick={() => {
+            setNote({ ...note, pinned: !note.pinned })
+            queue({ pinned: !note.pinned }, 0)
+          }}
+        >
+          {note.pinned ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />}
+        </button>
+        {note.locked && (
+          <button type="button" className="ui-btn" title="已加密 · 立即锁定（空闲 15 分钟也会自动锁定）" onClick={() => void lockNow()}>
+            <Lock className="h-3.5 w-3.5 text-primary" /> 锁定
+          </button>
+        )}
+        <button type="button" className="ui-btn" onClick={() => setPublishing(true)}>
+          <Send className="h-3.5 w-3.5" /> 发布
+        </button>
+        <RowMenu
+          items={[
+            {
+              label: '新建子页面',
+              icon: FilePlus2,
+              onClick: () => void onCreateChild(note.id),
+            },
+            {
+              label: '移动到…',
+              icon: FolderInput,
+              onClick: () => onMove(note),
+            },
+            {
+              label: '复制 Markdown',
+              icon: Copy,
+              onClick: () =>
+                navigator.clipboard.writeText(content).then(
+                  () => notify('已复制 Markdown'),
+                  () => notify('复制失败：浏览器不允许访问剪贴板', true),
+                ),
+            },
+            {
+              label: '下载 .md',
+              icon: Download,
+              onClick: () => {
+                const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }))
+                const a = document.createElement('a')
+                a.href = url
+                a.download = exportName
+                a.click()
+                setTimeout(() => URL.revokeObjectURL(url), 1000)
+              },
+            },
+            ...(note.locked
+              ? [
+                  { label: '修改密码', icon: KeyRound, separator: true, onClick: () => setLockDialog('change') },
+                  { label: '移除密码', icon: LockOpen, onClick: () => setLockDialog('remove') },
+                ]
+              : [{ label: '设置密码（加密）', icon: Lock, separator: true, onClick: () => void flush().then(() => setLockDialog('set')) }]),
+            {
+              label: '主题与图床设置',
+              icon: Palette,
+              separator: true,
+              onClick: openSettings,
+            },
+            {
+              label: '删除',
+              icon: Trash2,
+              danger: true,
+              separator: true,
+              onClick: () => onDelete(note),
+            },
+          ]}
+        />
+      </div>
+
+      <div
+        data-theme={settings.theme}
+        className={`note-sheet mx-auto rounded-xl border px-6 py-8 shadow-xs sm:px-12 sm:py-10 ${mode === 'source' ? 'max-w-none' : settings.width === 'wide' ? 'max-w-[1120px]' : 'max-w-[860px]'}`}
+      >
+        {/* icon + title */}
+        <div className={mode === 'source' ? 'mx-auto max-w-[820px]' : ''}>
+          <div className="group relative mb-2">
+            {note.icon ? (
+              <button type="button" className="rounded-md p-1 text-[44px] leading-none hover:bg-[var(--np-soft)]" onClick={() => setIconOpen((v) => !v)} aria-label="更换图标">
+                {note.icon}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] text-muted-soft opacity-0 hover:bg-surface-strong hover:text-body focus:opacity-100 group-hover:opacity-100"
+                onClick={() => setIconOpen((v) => !v)}
+              >
+                <SmilePlus className="h-3.5 w-3.5" /> 添加图标
+              </button>
+            )}
+            {iconOpen && (
+              <div className="ui-pop absolute left-0 top-full z-30 mt-1 w-[300px] rounded-lg border border-hairline bg-canvas p-2 shadow-xl" onMouseLeave={() => setIconOpen(false)}>
+                <div className="grid grid-cols-9 gap-0.5">
+                  {EMOJIS.map((e) => (
+                    <button key={e} type="button" className="flex h-8 w-8 items-center justify-center rounded text-[18px] hover:bg-surface-strong" onClick={() => setIcon(e)}>
+                      {e}
+                    </button>
+                  ))}
+                </div>
+                {note.icon && (
+                  <button type="button" className="ui-btn ui-btn-ghost mt-1 w-full" onClick={() => setIcon('')}>
+                    移除图标
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          <AutoTextarea
+            value={title}
+            placeholder="无标题"
+            onChange={(v) => {
+              setTitle(v)
+              queue({ title: v })
+            }}
+            onEnter={() => (document.querySelector('.note-editor .ProseMirror') as HTMLElement | null)?.focus()}
+            className="note-title mb-5 text-[32px] font-bold leading-tight tracking-[-0.015em]"
+          />
+        </div>
+
+        {mode === 'edit' && (
+          <Suspense fallback={<div className="ui-skeleton h-32" />}>
+            <BlockEditor
+              docKey={`${id}:${epoch}`}
+              noteId={note.id}
+              markdown={content}
+              autoFocus={!content && !!title}
+              onChange={(md) => {
+                setContent(md)
+                queue({ content: md })
+              }}
+              onNewSubPage={async () => {
+                const n = await onCreateChild(note.id)
+                return n ? { id: n.id, title: noteTitle(n) } : null
+              }}
+            />
+          </Suspense>
+        )}
+        {mode === 'source' && (
+          <div className="grid min-h-[60vh] gap-4 lg:grid-cols-2">
+            <textarea
+              value={content}
+              onChange={(e) => {
+                setContent(e.target.value)
+                queue({ content: e.target.value })
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Tab') {
+                  e.preventDefault()
+                  const el = e.currentTarget
+                  const s = el.selectionStart
+                  const v = el.value.slice(0, s) + '  ' + el.value.slice(el.selectionEnd)
+                  setContent(v)
+                  queue({ content: v })
+                  requestAnimationFrame(() => el.setSelectionRange(s + 2, s + 2))
+                }
+              }}
+              onPaste={(e) => {
+                const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
+                if (!files.length) return
+                e.preventDefault()
+                const el = e.currentTarget
+                const at = el.selectionStart
+                notify(`正在上传 ${files.length} 张图片…`)
+                Promise.all(files.map((f) => uploadImage(f).then((url) => `![${f.name.replace(/\.[^.]+$/, '')}](${url})`)))
+                  .then((parts) => {
+                    setContent((cur) => {
+                      const v = cur.slice(0, at) + parts.join('\n') + cur.slice(at)
+                      queue({ content: v })
+                      return v
+                    })
+                  })
+                  .catch((err) => notify('图片上传失败：' + err.message, true))
+              }}
+              spellCheck={false}
+              placeholder="# 用 Markdown 书写…（可直接粘贴图片）"
+              className="ui-textarea note-source min-h-[60vh] resize-y font-mono text-[13px] leading-relaxed"
+              aria-label="Markdown 源码"
+            />
+            <div className="note-preview-card overflow-auto px-6 py-5">
+              <div className="mb-3 text-[11px] opacity-50">实时预览</div>
+              <Preview md={content} />
+            </div>
+          </div>
+        )}
+        {mode === 'preview' && <Preview md={content} />}
+
+        {children.length > 0 && (
+          <section className="mt-10 border-t pt-4" style={{ borderColor: 'var(--np-line)' }}>
+            <div className="mb-2 text-[11px] font-medium uppercase tracking-wide opacity-60">子页面</div>
+            <div className="grid gap-1 sm:grid-cols-2">
+              {children.map((c) => (
+                <button key={c.id} type="button" onClick={() => openNote(c.id)} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-[var(--np-soft)]">
+                  {c.icon ? <span className="text-[15px]">{c.icon}</span> : <FileText className="h-4 w-4 text-muted" />}
+                  <span className="truncate">{noteTitle(c)}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+
+      {lockDialog && (
+        <LockDialog
+          note={{ ...note, title }}
+          mode={lockDialog}
+          onClose={() => setLockDialog(null)}
+          onDone={(n) => {
+            setNote((cur) => (cur ? { ...cur, locked: n.locked, unlocked: n.locked, updated_at: n.updated_at } : cur))
+            onSaved(n)
+          }}
+        />
+      )}
+      {publishing && (
+        <PublishDialog
+          note={{ ...note, title }}
+          onClose={() => setPublishing(false)}
+          beforePublish={async () => {
+            await flush()
+            if (saving.current) await saving.current
+          }}
+        />
+      )}
+    </div>
+  )
+}

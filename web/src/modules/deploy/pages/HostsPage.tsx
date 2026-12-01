@@ -5,7 +5,8 @@ import type { ConfirmState } from '../../../components/ConfirmModal'
 import { useFormGuard } from '../../../hooks/useFormGuard'
 import type { Deployment, Host, HostInput } from '../../../types'
 import { EmptyState, Page, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar } from '../../../ui/kit'
-import { isDarwin } from '../platform'
+import { inTailnet, isDarwin, isTailnetAddress } from '../platform'
+import type { DeployHostRequest } from '../../../shell/live'
 
 interface Props {
   hosts: Host[]
@@ -15,6 +16,9 @@ interface Props {
   onOpenInit: (h: Host) => void
   onOpenHeadscale: (h: Host) => void
   onOpenProxyNode: (h: Host) => void
+  onOpenTailnet: (h: Host) => void
+  /** A request from another module (Tailscale nodes): open the add form prefilled, or filter to a host. */
+  request?: (DeployHostRequest & { seq: number }) | null
   onRequestConfirm: (state: ConfirmState) => void
   onNotify: (msg: string, isError?: boolean) => void
 }
@@ -37,7 +41,7 @@ const emptyHost: HostInput = {
   via_proxy: false,
 }
 
-export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpenInit, onOpenHeadscale, onOpenProxyNode, onRequestConfirm, onNotify }: Props) {
+export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpenInit, onOpenHeadscale, onOpenProxyNode, onOpenTailnet, request, onRequestConfirm, onNotify }: Props) {
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Host | null>(null)
   const [form, setForm] = useState<HostInput>(emptyHost)
@@ -79,6 +83,19 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
     setForm({ ...emptyHost, key_path: sshKeys[0] || '~/.ssh/id_ed25519' })
     setModalOpen(true)
   }
+
+  useEffect(() => {
+    if (!request) return
+    if (request.kind === 'show') {
+      setGroupFilter('all')
+      setSearch(request.query)
+      return
+    }
+    setEditing(null)
+    setForm({ ...emptyHost, key_path: sshKeys[0] || '~/.ssh/id_ed25519', ...request.input })
+    setModalOpen(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request?.seq])
 
   const openEdit = (h: Host) => {
     setEditing(h)
@@ -289,6 +306,11 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                                   <Globe2 className="h-3 w-3" /> 经代理
                                 </Tag>
                               )}
+                              {inTailnet(h) && (
+                                <Tag title={(h.tailscale_ips || []).length > 0 ? `已加入 Tailscale：${h.tailscale_ips!.join(', ')}` : '经 Tailscale 地址连接'}>
+                                  <Network className="h-3 w-3" /> {isTailnetAddress(h.host) || h.tailscale_ips?.includes(h.host) ? '经 Tailscale' : 'Tailscale'}
+                                </Tag>
+                              )}
                               {h.host_key_fp && (
                                 <Tag title={`已锁定 SSH 公钥指纹: ${h.host_key_fp}`}>
                                   <Fingerprint className="h-3 w-3" /> 指纹已锁定
@@ -338,6 +360,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                               <RowMenu
                                 items={[
                                   { label: '新机初始化', icon: Wrench, onClick: () => onOpenInit(h) },
+                                  ...(inTailnet(h) ? [] : [{ label: '加入 Tailscale 网络', icon: Network, onClick: () => onOpenTailnet(h) }]),
                                   ...(isDarwin(h)
                                     ? []
                                     : [

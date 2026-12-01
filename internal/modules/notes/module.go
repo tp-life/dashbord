@@ -1,0 +1,581 @@
+// Package notes is the "笔记" module: a notebook of nested Markdown pages that can be published
+// to deploy hosts as .md files or rendered standalone .html pages.
+package notes
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"dashbord/internal/events"
+	"dashbord/internal/httpx"
+	"dashbord/internal/module"
+	"dashbord/internal/sshkit"
+	"dashbord/internal/store"
+
+	"github.com/go-chi/chi/v5"
+)
+
+const publishTimeout = 45 * time.Second
+
+// Module implements module.Module and module.Summarizer.
+type Module struct {
+	st *store.Store
+	// assetsDir holds images uploaded with the local image store.
+	assetsDir string
+	Events    *events.Bus
+	// Calendar lets rendered notes show schedule data (set in main; may be nil).
+	Calendar CalendarSource
+	unlock   *unlockSessions
+	// dial is replaceable in tests.
+	dial func(ctx context.Context, h *store.Host) (remoteWriter, error)
+}
+
+type remoteWriter interface {
+	WriteFile(ctx context.Context, remotePath string, data []byte, mode uint32) (string, error)
+	Close() error
+}
+
+type sshWriter struct{ c *sshkit.Client }
+
+func (w sshWriter) WriteFile(ctx context.Context, p string, data []byte, mode uint32) (string, error) {
+	return w.c.WriteFile(ctx, p, data, os.FileMode(mode))
+}
+func (w sshWriter) Close() error { return w.c.Close() }
+
+func New(st *store.Store, assetsDir string) *Module {
+	return &Module{st: st, assetsDir: assetsDir, unlock: newUnlockSessions(), dial: func(ctx context.Context, h *store.Host) (remoteWriter, error) {
+		c, err := sshkit.DialContext(ctx, h, 15*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		return sshWriter{c}, nil
+	}}
+}
+
+func (m *Module) ID() string   { return "notes" }
+func (m *Module) Close() error { return nil }
+
+func (m *Module) Manifest() module.Manifest {
+	return module.Manifest{ID: m.ID(), Title: "笔记", Kind: module.KindBuiltin, Enabled: true, State: "ok"}
+}
+
+func (m *Module) Mount(r chi.Router) {
+	r.Get("/notes/settings", m.handleGetSettings)
+	r.Put("/notes/settings", m.handleSaveSettings)
+	r.Post("/notes/settings/test-store", m.handleTestStore)
+	r.Post("/notes/assets", m.handleUpload)
+	r.Get("/notes/assets/{name}", m.handleAsset)
+	r.Get("/notes", m.handleList)
+	r.Post("/notes", m.handleCreate)
+	r.Get("/notes/{id}", m.handleGet)
+	r.Put("/notes/{id}", m.handleUpdate)
+	r.Delete("/notes/{id}", m.handleDelete)
+	r.Get("/notes/{id}/render", m.handleRender)
+	r.Get("/notes/{id}/targets", m.handleTargets)
+	r.Post("/notes/{id}/targets", m.handleAddTarget)
+	r.Delete("/notes/{id}/targets/{tid}", m.handleDeleteTarget)
+	r.Post("/notes/{id}/publish", m.handlePublish)
+	r.Post("/notes/{id}/lock", m.handleLock)
+	r.Post("/notes/{id}/lock/remove", m.handleRemoveLock)
+	r.Post("/notes/{id}/unlock", m.handleUnlock)
+	r.Post("/notes/{id}/relock", m.handleRelock)
+	r.Post("/notes/{id}/touch", m.handleTouch)
+	r.Post("/notes/{id}/append", m.handleAppend)
+	r.Post("/notes/{id}/password", m.handleChangePassword)
+}
+
+// Summary implements module.Summarizer.
+func (m *Module) Summary(ctx context.Context) (module.Summary, error) {
+	list, err := m.st.ListNotes("")
+	if err != nil {
+		return module.Summary{}, err
+	}
+	pinned, week := 0, 0
+	cut := time.Now().AddDate(0, 0, -7)
+	for _, n := range list {
+		if n.Pinned {
+			pinned++
+		}
+		if n.UpdatedAt.After(cut) {
+			week++
+		}
+	}
+	headline := "还没有笔记"
+	if len(list) > 0 {
+		headline = fmt.Sprintf("%d 篇笔记 · 最近编辑：%s", len(list), titleOr(list[0].Title))
+	}
+	var alerts []module.Alert
+	fails, err := m.st.FailedNoteTargets()
+	if err == nil {
+		for _, f := range fails {
+			alerts = append(alerts, module.Alert{
+				ID: "notes.publish." + f.TargetID, Severity: module.ToneWarn,
+				Title:  "笔记发布失败：" + titleOr(f.NoteTitle),
+				Detail: f.HostName + " · " + f.Error,
+				Link:   &module.Link{Module: "notes", Tab: f.NoteID},
+			})
+		}
+	}
+	return module.Summary{
+		Headline: headline,
+		Alerts:   alerts,
+		Metrics: []module.Metric{
+			{Key: "total", Label: "笔记", Value: strconv.Itoa(len(list))},
+			{Key: "pinned", Label: "置顶", Value: strconv.Itoa(pinned)},
+			{Key: "week", Label: "本周编辑", Value: strconv.Itoa(week)},
+		},
+	}, nil
+}
+
+func titleOr(t string) string {
+	if strings.TrimSpace(t) == "" {
+		return "无标题"
+	}
+	return t
+}
+
+func (m *Module) changed(id string) {
+	m.Events.Publish(events.Event{Type: events.TypeNotesChanged, Source: m.ID(), Summary: id})
+}
+
+// ---------------------------------------------------------------- CRUD
+
+func decode(w http.ResponseWriter, r *http.Request, v any) error {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(v); err != nil {
+		return fmt.Errorf("请求格式错误: %w", err)
+	}
+	return nil
+}
+
+func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
+	list, err := m.st.ListNotes(r.URL.Query().Get("q"))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"notes": list})
+}
+
+// handleGet returns a note; a locked note carries its content only for a live unlock session.
+func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
+	n, err := m.st.GetNote(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if n.Locked {
+		if content, _, err := m.noteContent(r, n); err == nil {
+			n.Content, n.Unlocked = content, true
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, n)
+}
+
+func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
+	var in store.Note
+	if err := decode(w, r, &in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	n, err := m.st.CreateNote(in)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	m.changed(n.ID)
+	httpx.WriteJSON(w, http.StatusOK, n)
+}
+
+func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
+	var p store.NotePatch
+	if err := decode(w, r, &p); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	id := chi.URLParam(r, "id")
+	var plain *string
+	if p.Content != nil {
+		cur, err := m.st.GetNote(id)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		if cur.Locked {
+			// Content of a locked note is sealed with the unlock session's key before storing.
+			_, key, err := m.noteContent(r, cur)
+			if err != nil {
+				writeLockErr(w, err)
+				return
+			}
+			if p.Sealed, err = seal(key, []byte(*p.Content), noteAAD(id)); err != nil {
+				httpx.WriteErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			plain, p.Content = p.Content, nil
+		}
+	}
+	n, err := m.st.UpdateNote(id, p)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if plain != nil {
+		n.Content, n.Unlocked = *plain, true
+	}
+	m.changed(n.ID)
+	httpx.WriteJSON(w, http.StatusOK, n)
+}
+
+func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	count, err := m.st.DeleteNote(id)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	m.changed(id)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": count})
+}
+
+func (m *Module) handleRender(w http.ResponseWriter, r *http.Request) {
+	n, err := m.st.GetNote(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	content, _, err := m.noteContent(r, n)
+	if err != nil {
+		writeLockErr(w, err)
+		return
+	}
+	page, err := RenderPage(n.Title, n.Icon, content, n.UpdatedAt, m.pageOptions())
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// The rendered page is shown in a sandboxed iframe; forbid scripts outright.
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src * data:")
+	_, _ = w.Write(page)
+}
+
+// ---------------------------------------------------------------- publish targets
+
+// TargetView is a publish target with its host name.
+type TargetView struct {
+	store.NotePublishTarget
+	HostName string `json:"host_name"`
+}
+
+func (m *Module) targetViews(noteID string) ([]TargetView, error) {
+	list, err := m.st.ListNoteTargets(noteID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TargetView, 0, len(list))
+	for _, t := range list {
+		name := "（已删除的机器）"
+		if h, err := m.st.GetHost(t.HostID); err == nil {
+			name = h.Name
+		}
+		out = append(out, TargetView{NotePublishTarget: t, HostName: name})
+	}
+	return out, nil
+}
+
+func (m *Module) handleTargets(w http.ResponseWriter, r *http.Request) {
+	list, err := m.targetViews(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"targets": list})
+}
+
+func (m *Module) handleAddTarget(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if _, err := m.st.GetNote(id); err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	var in store.NotePublishTarget
+	if err := decode(w, r, &in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	in.NoteID = id
+	t, err := m.st.AddNoteTarget(in)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, t)
+}
+
+func (m *Module) handleDeleteTarget(w http.ResponseWriter, r *http.Request) {
+	if err := m.st.DeleteNoteTarget(chi.URLParam(r, "id"), chi.URLParam(r, "tid")); err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	m.changed(chi.URLParam(r, "id"))
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ---------------------------------------------------------------- publish
+
+var unsafeFileChars = regexp.MustCompile(`[\x00-\x1f/\\:*?"<>|]+`)
+
+// FileName is the file a note is written to when a target path names a directory.
+func FileName(title, format string) string {
+	name := strings.Trim(unsafeFileChars.ReplaceAllString(strings.TrimSpace(title), "-"), "-. ")
+	if name == "" {
+		name = "note"
+	}
+	if r := []rune(name); len(r) > 80 {
+		name = string(r[:80])
+	}
+	return name + "." + format
+}
+
+// ResolvePath turns a target path into a file path: a path ending in "/" (or "~") gets the
+// note's file name; a path without the format's extension keeps the user's choice.
+func ResolvePath(p, title, format string) string {
+	p = strings.TrimSpace(p)
+	if p == "~" || strings.HasSuffix(p, "/") {
+		return strings.TrimSuffix(p, "/") + "/" + FileName(title, format)
+	}
+	return path.Clean(p)
+}
+
+// PublishResult is the outcome for one target.
+type PublishResult struct {
+	TargetID string `json:"target_id"`
+	HostName string `json:"host_name"`
+	Path     string `json:"path"`
+	OK       bool   `json:"ok"`
+	Error    string `json:"error,omitempty"`
+}
+
+func (m *Module) handlePublish(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		TargetIDs []string `json:"target_ids"`
+	}
+	if r.ContentLength != 0 {
+		if err := decode(w, r, &in); err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	n, err := m.st.GetNote(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	content, key, err := m.noteContent(r, n)
+	if err != nil {
+		writeLockErr(w, err)
+		return
+	}
+	n.Content = content
+	results, err := m.publish(r.Context(), n, key, in.TargetIDs)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+// Publish writes an unlocked note to the given targets (all of them when ids is empty).
+func (m *Module) Publish(ctx context.Context, noteID string, ids []string) ([]PublishResult, error) {
+	n, err := m.st.GetNote(noteID)
+	if err != nil {
+		return nil, err
+	}
+	if n.Locked {
+		return nil, errLocked
+	}
+	return m.publish(ctx, n, nil, ids)
+}
+
+const errSealedMarkdown = "加密笔记只能发布为网页（HTML），以免明文落到远程机器"
+
+// publish writes n (Content already decrypted) to its targets concurrently. key is set for a
+// locked note: its HTML pages are sealed and its .md targets refused.
+func (m *Module) publish(ctx context.Context, n *store.Note, key []byte, ids []string) ([]PublishResult, error) {
+	noteID := n.ID
+	all, err := m.st.ListNoteTargets(noteID)
+	if err != nil {
+		return nil, err
+	}
+	want := map[string]bool{}
+	for _, id := range ids {
+		want[id] = true
+	}
+	var targets []store.NotePublishTarget
+	for _, t := range all {
+		if len(want) == 0 || want[t.ID] {
+			targets = append(targets, t)
+		}
+	}
+	if len(targets) == 0 {
+		return nil, errors.New("还没有发布目标，请先添加机器和路径")
+	}
+
+	// Images kept on the panel travel with the note into assets/ next to the published file.
+	// A locked note embeds them in its sealed page instead, so they stay encrypted too.
+	content := n.Content
+	assets := map[string][]byte{}
+	for _, name := range localAssets(content) {
+		b, err := os.ReadFile(filepath.Join(m.assetsDir, name))
+		if err != nil {
+			return nil, fmt.Errorf("笔记引用的图片 %s 不存在", name)
+		}
+		assets[name] = b
+	}
+	if key != nil {
+		for name, b := range assets {
+			uri := "data:" + extType[strings.TrimPrefix(path.Ext(name), ".")] + ";base64," + base64.StdEncoding.EncodeToString(b)
+			content = strings.ReplaceAll(content, localAssetPrefix+name, uri)
+		}
+		assets = nil
+	} else if len(assets) > 0 {
+		content = strings.ReplaceAll(content, localAssetPrefix, "assets/")
+	}
+	opt := m.pageOptions()
+
+	var html []byte
+	for _, t := range targets {
+		if t.Format != "html" {
+			continue
+		}
+		if key != nil {
+			l, lerr := m.st.GetNoteLock(noteID)
+			if lerr != nil || l == nil {
+				return nil, errLocked
+			}
+			html, err = RenderSealedPage(n.Title, n.Icon, content, n.UpdatedAt, opt, key, l.Salt, l.Iter)
+		} else {
+			html, err = RenderPage(n.Title, n.Icon, content, n.UpdatedAt, opt)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("渲染 HTML 失败: %w", err)
+		}
+		break
+	}
+
+	// Publishing must finish even if the browser goes away mid-way.
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), publishTimeout)
+	defer cancel()
+	results := make([]PublishResult, len(targets))
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		wg.Add(1)
+		go func(i int, t store.NotePublishTarget) {
+			defer wg.Done()
+			data := []byte(content)
+			if t.Format == "html" {
+				data = html
+			} else if !strings.HasSuffix(content, "\n") {
+				data = append(data, '\n')
+			}
+			res := PublishResult{TargetID: t.ID, Path: ResolvePath(t.RemotePath, n.Title, t.Format)}
+			var err error
+			if key != nil && t.Format != "html" {
+				res.HostName = m.hostName(t.HostID)
+				err = errors.New(errSealedMarkdown)
+			} else {
+				err = m.publishOne(pctx, t.HostID, &res, data, assets)
+			}
+			if err != nil {
+				res.Error = err.Error()
+			} else {
+				res.OK = true
+			}
+			_ = m.st.RecordNotePublish(t.ID, time.Now(), err)
+			results[i] = res
+		}(i, t)
+	}
+	wg.Wait()
+	m.announce(n, results)
+	return results, nil
+}
+
+func (m *Module) publishOne(ctx context.Context, hostID string, res *PublishResult, data []byte, assets map[string][]byte) error {
+	h, err := m.st.GetHost(hostID)
+	if err != nil {
+		res.HostName = "（已删除的机器）"
+		return errors.New("机器不存在")
+	}
+	res.HostName = h.Name
+	c, err := m.dial(ctx, h)
+	if err != nil {
+		return fmt.Errorf("连接失败: %w", err)
+	}
+	defer c.Close()
+	for name, b := range assets {
+		if _, err := c.WriteFile(ctx, path.Dir(res.Path)+"/assets/"+name, b, 0o644); err != nil {
+			return fmt.Errorf("上传图片失败: %w", err)
+		}
+	}
+	p, err := c.WriteFile(ctx, res.Path, data, 0o644)
+	if p != "" {
+		res.Path = p
+	}
+	return err
+}
+
+func (m *Module) announce(n *store.Note, results []PublishResult) {
+	ok, failed := 0, []string{}
+	for _, r := range results {
+		if r.OK {
+			ok++
+		} else {
+			failed = append(failed, r.HostName+"："+r.Error)
+		}
+	}
+	title := titleOr(n.Title)
+	ev := events.Event{Type: events.TypeNotePublished, Source: m.ID(), Link: &events.Link{Module: m.ID(), Tab: n.ID}}
+	switch {
+	case len(failed) == 0:
+		ev.Severity, ev.Summary = events.SeverityOK, fmt.Sprintf("笔记「%s」已发布到 %d 个位置", title, ok)
+		var where []string
+		for _, r := range results {
+			where = append(where, r.HostName+":"+r.Path)
+		}
+		ev.Detail = strings.Join(where, "\n")
+	case ok == 0:
+		ev.Severity, ev.Summary = events.SeverityError, fmt.Sprintf("笔记「%s」发布失败", title)
+		ev.Detail = strings.Join(failed, "\n")
+	default:
+		ev.Severity, ev.Summary = events.SeverityWarn, fmt.Sprintf("笔记「%s」部分发布失败（%d 成功 / %d 失败）", title, ok, len(failed))
+		ev.Detail = strings.Join(failed, "\n")
+	}
+	m.Events.Publish(ev)
+}
+
+func (m *Module) pageOptions() PageOptions {
+	ns, err := m.st.GetNotesSettings()
+	if err != nil {
+		ns = store.DefaultNotesSettings()
+	}
+	return PageOptions{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Wide: ns.Width == "wide", Calendar: m.Calendar}
+}
+
+func (m *Module) hostName(id string) string {
+	if h, err := m.st.GetHost(id); err == nil {
+		return h.Name
+	}
+	return "（已删除的机器）"
+}

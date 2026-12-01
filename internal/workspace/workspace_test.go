@@ -246,3 +246,38 @@ func TestLayoutAPI(t *testing.T) {
 		t.Fatalf("summary layout: %+v", resp.Layout)
 	}
 }
+
+func TestSidebarOrderAPI(t *testing.T) {
+	st := openStore(t)
+	w := New(st, nil, &fakeMod{id: "deploy", sum: okSummary("")}, &fakeMod{id: "local", sum: okSummary("")}, &fakeMod{id: "rss", sum: okSummary("")})
+	r := chi.NewRouter()
+	w.Mount(r)
+
+	do := func(method, body string) (int, string) {
+		req := httptest.NewRequest(method, "/workspace/sidebar", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		var o struct{ Order []string }
+		_ = json.Unmarshal(rec.Body.Bytes(), &o)
+		return rec.Code, strings.Join(o.Order, ",")
+	}
+
+	if code, o := do(http.MethodGet, ""); code != 200 || o != "deploy,local,rss" {
+		t.Fatalf("initial: %d %s", code, o)
+	}
+	// Partial / unknown IDs: listed ones first, the rest keep default order.
+	if code, o := do(http.MethodPut, `{"order":["rss","nope"]}`); code != 200 || o != "rss,deploy,local" {
+		t.Fatalf("save: %d %s", code, o)
+	}
+	if code, o := do(http.MethodGet, ""); code != 200 || o != "rss,deploy,local" {
+		t.Fatalf("reload: %d %s", code, o)
+	}
+	// Independent of the workbench card layout.
+	if l, _ := st.GetWorkbenchLayout(); len(l.Order) != 0 {
+		t.Fatalf("workbench layout touched: %+v", l)
+	}
+	// An empty order restores the default.
+	if code, o := do(http.MethodPut, `{"order":[]}`); code != 200 || o != "deploy,local,rss" {
+		t.Fatalf("reset: %d %s", code, o)
+	}
+}
