@@ -13,8 +13,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/BurntSushi/toml"
+
 	"dashbord/internal/cmdkit"
 	"dashbord/internal/crypto"
+	frpkit "dashbord/internal/frp"
 	"dashbord/internal/modules/localsvc"
 	"dashbord/internal/store"
 )
@@ -284,5 +287,106 @@ remotePort = 9999
 	got, err := st.FindFrpServerByAddr("9.9.9.9", 7000)
 	if err != nil || !got.External || got.ID != ext.ID {
 		t.Fatalf("external: %+v %v", got, err)
+	}
+}
+
+func TestProxyAccess(t *testing.T) {
+	srv := &store.FrpServer{Addr: "1.2.3.4", Managed: true, SubdomainHost: "frp.example.com"}
+	info := &ServerInfo{VhostHTTPPort: 8080, VhostHTTPSPort: 443, SubdomainHost: "frp.example.com"}
+	cases := []struct {
+		p    ServerProxy
+		want string
+	}{
+		{ServerProxy{Type: "tcp", Conf: map[string]any{"remotePort": float64(6022)}}, "1.2.3.4:6022"},
+		{ServerProxy{Type: "udp", Conf: map[string]any{"remote_port": float64(6053)}}, "udp://1.2.3.4:6053"},
+		{ServerProxy{Type: "http", Conf: map[string]any{"subdomain": "blog"}}, "https://blog.frp.example.com"},
+		{ServerProxy{Type: "http", Conf: map[string]any{"customDomains": []any{"app.me.com"}}}, "http://app.me.com:8080"},
+		{ServerProxy{Type: "https", Conf: map[string]any{"customDomains": []any{"s.me.com"}}}, "https://s.me.com"},
+	}
+	for _, c := range cases {
+		got := proxyAccess(srv, info, &c.p)
+		if len(got) != 1 || got[0] != c.want {
+			t.Errorf("%+v: %v, want %s", c.p, got, c.want)
+		}
+	}
+	// An adopted frps serves subdomains on its own vhost port (no Caddy).
+	adopted := &store.FrpServer{Addr: "1.2.3.4"}
+	if got := proxyAccess(adopted, &ServerInfo{VhostHTTPPort: 80, SubdomainHost: "old.me.com"}, &ServerProxy{Type: "http", Conf: map[string]any{"subdomain": "x"}}); len(got) != 1 || got[0] != "http://x.old.me.com" {
+		t.Errorf("adopted: %v", got)
+	}
+}
+
+func TestP2PTunnelAndVisitor(t *testing.T) {
+	st := openStore(t)
+	srv, home := seed(t, st)
+	mac := &store.FrpClient{ServerID: srv.ID, HostID: "mac", Name: "mac", AdminPort: 7400, AdminUser: "admin", AdminPass: "adm-12345678"}
+	if err := st.UpsertFrpClient(mac); err != nil {
+		t.Fatal(err)
+	}
+	m := New(st, &fakeRunner{}, &fakeLocal{}, t.TempDir())
+
+	// Two P2P tunnels need no remote port and never collide with each other.
+	ssh := &store.FrpProxy{ClientID: home.ID, Name: "ssh-p2p", Type: "xtcp", LocalPort: 22, Enabled: true}
+	rdp := &store.FrpProxy{ClientID: home.ID, Name: "rdp-p2p", Type: "stcp", LocalPort: 3389, Enabled: true}
+	for _, p := range []*store.FrpProxy{ssh, rdp} {
+		if err := m.validateProxy(p, srv); err != nil {
+			t.Fatal(err)
+		}
+		if p.SecretKey == "" {
+			t.Fatal("secret key not generated")
+		}
+		if err := st.SaveFrpProxy(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _ := st.GetFrpProxy(ssh.ID); got.SecretKey != ssh.SecretKey {
+		t.Fatal("secret key not stored")
+	}
+
+	v := &store.FrpProxy{ClientID: mac.ID, Name: "home-ssh", Type: "visitor", TargetID: ssh.ID, BindPort: 6000, Enabled: true}
+	if err := m.validateVisitor(v, srv); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveFrpProxy(v); err != nil {
+		t.Fatal(err)
+	}
+	for name, bad := range map[string]*store.FrpProxy{
+		"same client": {ClientID: home.ID, Name: "x", Type: "visitor", TargetID: ssh.ID, BindPort: 6001, Enabled: true},
+		"not p2p":     {ClientID: mac.ID, Name: "x", Type: "visitor", TargetID: "nope", BindPort: 6001, Enabled: true},
+		"port taken":  {ClientID: mac.ID, Name: "x", Type: "visitor", TargetID: rdp.ID, BindPort: 6000, Enabled: true},
+	} {
+		if err := m.validateProxy(bad, srv); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+
+	proxies, _ := st.ListFrpProxies(mac.ID)
+	opts := frpkit.ClientFromRecords(srv, mac, proxies, frpkit.StoreLookup(st))
+	cfg := opts.RenderConfig()
+	for _, want := range []string{"[[visitors]]", `type = "xtcp"`, `serverUser = "local"`, `serverName = "ssh-p2p"`, `secretKey = "` + ssh.SecretKey + `"`, "bindPort = 6000"} {
+		if !strings.Contains(cfg, want) {
+			t.Errorf("visitor config lacks %q:\n%s", want, cfg)
+		}
+	}
+	hp, _ := st.ListFrpProxies(home.ID)
+	ho := frpkit.ClientFromRecords(srv, home, hp, frpkit.StoreLookup(st))
+	hcfg := ho.RenderConfig()
+	if !strings.Contains(hcfg, `allowUsers = ["*"]`) || strings.Contains(hcfg, "remotePort") {
+		t.Errorf("provider config:\n%s", hcfg)
+	}
+	m2 := map[string]any{}
+	if _, err := toml.Decode(cfg, &m2); err != nil {
+		t.Fatalf("invalid toml: %v", err)
+	}
+
+	// A disabled target drops the visitor from the config; deleting it removes the visitor.
+	ssh.Enabled = false
+	_ = st.SaveFrpProxy(ssh)
+	if o := frpkit.ClientFromRecords(srv, mac, proxies, frpkit.StoreLookup(st)); len(o.Visitors) != 0 {
+		t.Fatal("visitor of a disabled tunnel rendered")
+	}
+	_ = m.refreshVisitors(context.Background(), ssh.ID, true)
+	if left, _ := st.ListFrpVisitorsOf(ssh.ID); len(left) != 0 {
+		t.Fatal("visitor not removed with its target")
 	}
 }

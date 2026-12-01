@@ -29,6 +29,10 @@ type frpsInstallRequest struct {
 	// clients already connected to it keep working.
 	Replace      bool `json:"replace"`
 	InheritToken bool `json:"inherit_token"`
+	// PackageSource: auto | remote | local (see frpPkgAuto).
+	PackageSource string `json:"package_source"`
+	// KeepConfig (with Replace) carries the replaced frps's other settings into the new config.
+	KeepConfig bool `json:"keep_config"`
 }
 
 func (s *Server) decodeFrpsRequest(r *http.Request, hostID string) (*frpsInstallRequest, error) {
@@ -36,13 +40,18 @@ func (s *Server) decodeFrpsRequest(r *http.Request, hostID string) (*frpsInstall
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		return nil, err
 	}
+	body.Inherited = "" // only set from a replaced frps's config
+	if strings.TrimSpace(body.SubdomainHost) == "" {
+		body.VhostHTTPPort = 0 // Dashbord opens its vhost port only for HTTP subdomains
+	}
 	// Reinstalling keeps the token and API password so attached clients keep working.
 	if hostID != "" {
 		if old, err := s.Store.GetFrpServerByHost(hostID); err == nil {
 			if strings.TrimSpace(body.Token) == "" {
 				body.Token = old.Token
 			}
-			if strings.TrimSpace(body.DashboardPass) == "" {
+			// An adopted server's API password belongs to its old config, which is being replaced.
+			if strings.TrimSpace(body.DashboardPass) == "" && old.Managed {
 				body.DashboardPass = old.DashboardPass
 			}
 		}
@@ -58,6 +67,11 @@ func (s *Server) decodeFrpsRequest(r *http.Request, hostID string) (*frpsInstall
 		body.Address = norm
 	}
 	body.DNSTarget = strings.TrimSpace(body.DNSTarget)
+	src, err := normalizePkgSource(body.PackageSource)
+	if err != nil {
+		return nil, err
+	}
+	body.PackageSource = src
 	if body.CloudflareDNS {
 		if body.SubdomainHost == "" {
 			return nil, errors.New("启用 Cloudflare 泛解析需要先填写子域名根域")
@@ -123,11 +137,17 @@ func (s *Server) handleInstallFrps(w http.ResponseWriter, r *http.Request) {
 				opts.Token = res.Settings.Token
 				emit("[frps] 沿用原服务端的 Token，已连接的客户端无需修改")
 			}
+			if body.KeepConfig {
+				carryOver(&opts, res, emit)
+			}
 		}); err != nil {
 			return err
 		}
 		if body.Replace {
 			opts.Overwrite = true
+		}
+		if err := opts.Normalize(); err != nil {
+			return fmt.Errorf("沿用原配置后校验失败: %w", err)
 		}
 
 		addr := body.Address
@@ -160,9 +180,17 @@ func (s *Server) handleInstallFrps(w http.ResponseWriter, r *http.Request) {
 		}
 
 		emit("========================================")
+		script, cleanup, err := s.prepareFrpPackage(ctx, client, "frps", opts.Version, body.PackageSource, func(v string) string {
+			opts.Version = v
+			return opts.RenderServerInstallScript()
+		}, emit)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
 		emit(fmt.Sprintf("开始安装 frps · 端口 %d · 版本 %s", opts.BindPort, opts.Version))
 		emit("========================================")
-		out, err := client.RunSudoStream(ctx, opts.RenderServerInstallScript(), emit)
+		out, err := client.RunSudoStream(ctx, script, emit)
 		if err != nil {
 			return fmt.Errorf("安装 frps 失败: %w", err)
 		}
@@ -213,6 +241,8 @@ type frpcInstallRequest struct {
 	Overwrite bool   `json:"overwrite"`
 	// Replace stops an existing (non-Dashbord) frpc first.
 	Replace bool `json:"replace"`
+	// PackageSource: auto | remote | local (see frpPkgAuto).
+	PackageSource string `json:"package_source"`
 }
 
 var nonNameRe = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
@@ -280,13 +310,17 @@ func (s *Server) handleInstallFrpc(w http.ResponseWriter, r *http.Request) {
 	if rec.Name == "" {
 		rec.Name = FrpClientName(host.Name)
 	}
-	opts := frp.ClientFromRecords(srv, rec, proxies)
+	opts := frp.ClientFromRecords(srv, rec, proxies, frp.StoreLookup(s.Store))
 	if err := opts.Normalize(); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	rec.Name, rec.AdminPort, rec.AdminUser, rec.AdminPass = opts.User, opts.AdminPort, opts.AdminUser, opts.AdminPass
-	script := opts.RenderClientInstallScript(version, body.Overwrite || body.Replace)
+	pkgSource, err := normalizePkgSource(body.PackageSource)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 
 	job := func(ctx context.Context, h *store.Host, emit func(string)) error {
 		emit(fmt.Sprintf("正在连接目标机器 %s (%s@%s)...", h.Name, h.Username, h.Host))
@@ -299,6 +333,13 @@ func (s *Server) handleInstallFrpc(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		emit("========================================")
+		script, cleanup, err := s.prepareFrpPackage(ctx, client, "frpc", version, pkgSource, func(v string) string {
+			return opts.RenderClientInstallScript(v, body.Overwrite || body.Replace)
+		}, emit)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
 		emit(fmt.Sprintf("开始安装 frpc · 连接 %s:%d · 客户端标识 %s", opts.ServerAddr, opts.ServerPort, opts.User))
 		emit("========================================")
 		out, err := client.RunSudoStream(ctx, script, emit)
@@ -368,4 +409,38 @@ func (s *Server) UpsertWildcardDNS(ctx context.Context, h *store.Host, client *s
 	}
 	emit(fmt.Sprintf("[Cloudflare] 写入 %s -> %s（%s，仅 DNS）", name, target, how))
 	return s.upsertDNSOnly(ctx, name, target, "Managed by Dashbord (frp)", emit)
+}
+
+// carryOver merges the replaced frps's config into opts: everything the form does not cover is
+// kept, so existing clients (custom domains, HTTPS vhost, plugins...) keep working.
+func carryOver(opts *frp.ServerOptions, res *frp.DetectResult, emit func(string)) {
+	if res.Settings == nil || res.Content() == "" {
+		emit("[frps] 未能读取原配置文件，无法沿用其中的其他设置")
+		return
+	}
+	co, err := frp.CarryOverServerConfig(res.Settings.Format, res.Content(), opts.SubdomainHost != "")
+	if err != nil {
+		emit("[frps] 原配置无法沿用（" + err.Error() + "），只保留了表单中的端口与 Token")
+		return
+	}
+	opts.Inherited = co.Inherited
+	if opts.SubdomainHost == "" {
+		opts.VhostHTTPPort = 0 // kept verbatim in Inherited when the old config had one
+	}
+	if opts.LogLevel == "" || opts.LogLevel == "info" {
+		if co.Options.LogLevel != "" {
+			opts.LogLevel = co.Options.LogLevel
+		}
+	}
+	if opts.LogMaxDays == 0 {
+		opts.LogMaxDays = co.Options.LogMaxDays
+	}
+	if len(co.Kept) > 0 {
+		emit("[frps] 沿用原配置中的其他设置：" + strings.Join(co.Kept, "、"))
+	} else {
+		emit("[frps] 原配置中没有表单之外的设置")
+	}
+	for _, n := range co.Notes {
+		emit("[frps] 注意：" + n)
+	}
 }

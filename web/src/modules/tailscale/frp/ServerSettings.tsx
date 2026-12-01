@@ -4,7 +4,7 @@ import { api } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import { useShell } from '../../../shell/context'
 import { Notice, Segmented } from '../../../ui/kit'
-import type { FrpServer } from './FrpPages'
+import { ServerName, type FrpServer } from './FrpPages'
 
 interface Options {
   bind_port: number
@@ -223,7 +223,7 @@ export function ServerSettingsModal({ server, onClose, onSaved }: { server: FrpS
       <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <span className="font-semibold text-ink">
-            frps 配置 · {server.host_name || server.addr}
+            frps 配置 · <ServerName s={server} onNavigate={onClose} />
             <span className="ml-2 font-mono text-[12px] font-normal text-muted">{configPath}</span>
           </span>
           <div className="flex items-center gap-3">
@@ -583,7 +583,7 @@ export function ServerConfigViewer({ server, onClose }: { server: FrpServer; onC
       <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <span className="font-semibold text-ink">
-            当前配置 · {server.host_name || server.addr}
+            当前配置 · <ServerName s={server} onNavigate={onClose} />
             {res && <span className="ml-2 font-mono text-[12px] font-normal text-muted">{res.path}</span>}
           </span>
           <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">

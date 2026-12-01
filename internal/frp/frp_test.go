@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
 func TestServerNormalize(t *testing.T) {
@@ -21,9 +23,9 @@ func TestServerNormalize(t *testing.T) {
 	}
 	bad := []ServerOptions{
 		{BindPort: 70000},
-		{BindPort: 8080},
-		{Token: "short"},
-		{Token: `abc"def;rm -rf /`},
+		{BindPort: 8080, SubdomainHost: "frp.example.com"},
+		{Token: "line\nbreak"},
+		{Token: strings.Repeat("x", 300)},
 		{SubdomainHost: "frp.example.com; id"},
 		{AllowPorts: "7000-6000"},
 		{Version: "0.51.3"},
@@ -52,9 +54,9 @@ func TestServerConfig(t *testing.T) {
 			t.Errorf("frps.toml missing %q:\n%s", want, cfg)
 		}
 	}
-	o.SubdomainHost = ""
-	if strings.Contains(o.RenderConfig(), "vhostHTTPPort") {
-		t.Error("vhost port must only be set with a subdomain host")
+	plain := ServerOptions{Token: "tok-12345678", Version: "latest"}
+	if err := plain.Normalize(); err != nil || strings.Contains(plain.RenderConfig(), "vhostHTTPPort") {
+		t.Error("vhost port must only be opened for a subdomain host or when asked for")
 	}
 }
 
@@ -157,5 +159,111 @@ func TestScriptsParse(t *testing.T) {
 	}
 	if !strings.Contains(scripts["server"], "ufw allow 6000:7000/udp") || !strings.Contains(scripts["server"], "ufw allow 443/tcp") {
 		t.Error("server firewall ports")
+	}
+}
+
+func TestUnusualTokensRoundTrip(t *testing.T) {
+	for _, tok := range []string{"abc", `a"b\c #x`, "令牌-ünï", "$(reboot)'"} {
+		o := ServerOptions{Token: tok, Version: "latest"}
+		if err := o.Normalize(); err != nil {
+			t.Fatalf("%q rejected: %v", tok, err)
+		}
+		st, err := ParseServerConfig("toml", o.RenderConfig())
+		if err != nil || st.Token != tok {
+			t.Fatalf("server %q: %v %q", tok, err, st.Token)
+		}
+		c := ClientOptions{ServerAddr: "1.2.3.4", Token: tok}
+		if err := c.Normalize(); err != nil {
+			t.Fatal(err)
+		}
+		ic, err := ParseClientConfig("toml", c.RenderConfig(), "")
+		if err != nil || ic.Token != tok {
+			t.Fatalf("client %q: %v", tok, err)
+		}
+	}
+}
+
+func TestCarryOverServerConfig(t *testing.T) {
+	old := `bindPort = 7000
+vhostHTTPPort = 80
+vhostHTTPSPort = 443
+subDomainHost = "old.example.com"
+proxyBindAddr = "0.0.0.0"
+maxPortsPerClient = 5
+auth.token = "abc"
+log.to = "/var/log/frps.log"
+webServer.addr = "0.0.0.0"
+webServer.port = 7500
+transport.tls.force = true
+
+[[httpPlugins]]
+name = "m"
+addr = "127.0.0.1:9000"
+path = "/h"
+ops = ["Login"]
+`
+	// Without Caddy: the vhost / subdomain settings stay as they were.
+	co, err := CarryOverServerConfig("toml", old, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := ServerOptions{BindPort: co.Options.BindPort, Token: co.Options.Token, Version: "latest", Inherited: co.Inherited}
+	if err := o.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := o.RenderConfig()
+	st, err := ParseServerConfig("toml", cfg)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, cfg)
+	}
+	if st.VhostHTTPPort != 80 || st.SubdomainHost != "old.example.com" || st.DashboardAddr != "127.0.0.1" || st.Token != "abc" {
+		t.Fatalf("%+v\n%s", st, cfg)
+	}
+	for _, want := range []string{"vhostHTTPSPort = 443", "maxPortsPerClient = 5", "[[httpPlugins]]", "proxyBindAddr", "force = true"} {
+		if !strings.Contains(cfg, want) {
+			t.Errorf("lost %q:\n%s", want, cfg)
+		}
+	}
+	if strings.Contains(cfg, "/var/log/frps.log") || len(co.Notes) != 2 {
+		t.Fatalf("notes %v\n%s", co.Notes, cfg)
+	}
+	// With Caddy: Dashbord owns the vhost settings and 443.
+	co, _ = CarryOverServerConfig("toml", old, true)
+	o = ServerOptions{Token: "abc", SubdomainHost: "frp.example.com", Version: "latest", Inherited: co.Inherited}
+	_ = o.Normalize()
+	st, err = ParseServerConfig("toml", o.RenderConfig())
+	if err != nil || st.VhostHTTPPort != 8080 || st.SubdomainHost != "frp.example.com" || strings.Contains(o.RenderConfig(), "vhostHTTPSPort") {
+		t.Fatalf("%v %+v\n%s", err, st, o.RenderConfig())
+	}
+	// JSON numbers stay integers.
+	co, err = CarryOverServerConfig("json", `{"bindPort":7000,"vhostHTTPSPort":8443}`, false)
+	if err != nil || !strings.Contains(co.Inherited, "vhostHTTPSPort = 8443") {
+		t.Fatalf("%v %q", err, co.Inherited)
+	}
+}
+
+func TestInheritedMergeFormWins(t *testing.T) {
+	inh := "maxPortsPerClient = 5\nproxyBindAddr = \"0.0.0.0\"\n[transport]\nheartbeatTimeout = 90\n[transport.tls]\nforce = false\n"
+	tcp := false
+	o := ServerOptions{Token: "tok-12345678", Version: "latest", MaxPortsPerClient: 9, TLSForce: true, TCPMux: &tcp, Inherited: inh}
+	if err := o.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := o.RenderConfig()
+	if !strings.HasPrefix(cfg, managedMarker) {
+		t.Fatalf("marker lost:\n%s", cfg)
+	}
+	m := map[string]any{}
+	if _, err := toml.Decode(cfg, &m); err != nil {
+		t.Fatalf("%v\n%s", err, cfg)
+	}
+	if intAt(m, "maxPortsPerClient") != 9 || intAt(m, "transport", "heartbeatTimeout") != 90 || strAt(m, "proxyBindAddr") != "0.0.0.0" {
+		t.Fatalf("merge:\n%s", cfg)
+	}
+	if v, _ := boolAt(m, "transport", "tls", "force"); !v {
+		t.Fatalf("form must win:\n%s", cfg)
+	}
+	if bad := (ServerOptions{Token: "tok-12345678", Version: "latest", Inherited: "x = = 1"}); bad.Normalize() == nil {
+		t.Fatal("invalid inherited accepted")
 	}
 }

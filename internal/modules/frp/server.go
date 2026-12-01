@@ -273,7 +273,7 @@ func savedOptions(srv *store.FrpServer) frpkit.ServerOptions {
 	}
 	o.BindPort, o.SubdomainHost, o.VhostHTTPPort, o.AllowPorts = srv.BindPort, srv.SubdomainHost, srv.VhostHTTPPort, srv.AllowPorts
 	o.DashboardPort, o.DashboardUser = srv.DashboardPort, srv.DashboardUser
-	if o.VhostHTTPPort == 0 {
+	if o.VhostHTTPPort == 0 && o.SubdomainHost != "" {
 		o.VhostHTTPPort = 8080
 	}
 	o.Token, o.DashboardPass, o.Overwrite = "", "", false
@@ -317,6 +317,11 @@ type settingsRequest struct {
 // current ones. (Adopted servers: see adoptedOptions.)
 func (m *Module) settingsFrom(srv *store.FrpServer, body *settingsRequest) (*frpkit.ServerOptions, error) {
 	o := body.ServerOptions
+	// Settings kept from a replaced frps are stored, not edited through the form.
+	o.Inherited = savedOptions(srv).Inherited
+	if strings.TrimSpace(o.SubdomainHost) == "" {
+		o.VhostHTTPPort = 0 // only opened for HTTP subdomains (an inherited one is kept as is)
+	}
 	if strings.TrimSpace(o.Token) == "" {
 		o.Token = srv.Token
 	}

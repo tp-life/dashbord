@@ -196,3 +196,10 @@ func bashSyntax(t *testing.T, script string) {
 		t.Fatalf("syntax: %v\n%s\n%s", err, out, script)
 	}
 }
+
+func TestParseDetectionListening(t *testing.T) {
+	d := ParseDetection("frps", "__LISTEN__=8080|node\n__LISTEN__=8080|\n__LISTEN__=22|sshd\n__LISTEN__=x|y\n")
+	if d.Listening[8080] != "node" || d.Listening[22] != "sshd" || len(d.Listening) != 2 {
+		t.Fatalf("%v", d.Listening)
+	}
+}

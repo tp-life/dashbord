@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCircle2, FileInput, Loader2, Save, Search } from 'l
 import { api } from '../../../api'
 import { useShell } from '../../../shell/context'
 import { Notice, Segmented, Tag } from '../../../ui/kit'
-import { Modal, type FrpClient } from './FrpPages'
+import { HostLink, Modal, type FrpClient } from './FrpPages'
 
 // ---------- types (internal/modules/frp/localimport.go) ----------
 
@@ -30,6 +30,8 @@ interface ImportPlan {
   server_id: string
   server_label: string
   server_kind: 'managed' | 'adopted' | 'external' | 'new'
+  server_host_id?: string
+  server_host_name?: string
   error?: string
 }
 
@@ -245,7 +247,7 @@ export function LocalImportModal({ onClose, onDone }: { onClose: () => void; onD
             {planErr && <Notice tone="error">{planErr}</Notice>}
           </section>
 
-          {plan && <PlanView plan={plan} />}
+          {plan && <PlanView plan={plan} onNavigate={onClose} />}
 
           {plan && !plan.error && (
             <>
@@ -341,7 +343,7 @@ export function LocalImportModal({ onClose, onDone }: { onClose: () => void; onD
   )
 }
 
-function PlanView({ plan }: { plan: ImportPlan }) {
+function PlanView({ plan, onNavigate }: { plan: ImportPlan; onNavigate: () => void }) {
   const c = plan.client
   const [showExtra, setShowExtra] = useState(false)
   return (
@@ -358,7 +360,14 @@ function PlanView({ plan }: { plan: ImportPlan }) {
         <span>格式：{c.format.toUpperCase()}</span>
         <span className="col-span-2 text-muted">
           {SERVER_KIND[plan.server_kind]}
-          {plan.server_kind !== 'new' && `：${plan.server_label}`}
+          {plan.server_kind !== 'new' &&
+            (plan.server_host_id && plan.server_host_name ? (
+              <>
+                ：<HostLink hostId={plan.server_host_id} name={plan.server_host_name} onNavigate={onNavigate} />（{c.server_addr}:{c.server_port}）
+              </>
+            ) : (
+              `：${plan.server_label}`
+            ))}
         </span>
       </div>
       {plan.error && (
@@ -412,7 +421,7 @@ function PlanView({ plan }: { plan: ImportPlan }) {
 }
 
 /** Edits the TOML a client keeps verbatim (imported visitors, plugins, transport options...). */
-export function ClientExtraEditor({ client, label, onClose, onSaved }: { client: FrpClient; label: string; onClose: () => void; onSaved: () => void }) {
+export function ClientExtraEditor({ client, label, onClose, onSaved }: { client: FrpClient; label: React.ReactNode; onClose: () => void; onSaved: () => void }) {
   const { notify } = useShell()
   const [text, setText] = useState(client.extra || '')
   const [busy, setBusy] = useState(false)
@@ -432,7 +441,7 @@ export function ClientExtraEditor({ client, label, onClose, onSaved }: { client:
     }
   }
   return (
-    <Modal title={`附加配置 · ${label}`} onClose={busy ? () => {} : onClose} wide>
+    <Modal title={<>附加配置 · {label}</>} onClose={busy ? () => {} : onClose} wide>
       <p className="mb-2 text-muted">
         这段 TOML 原样写入 frpc.toml（在 Dashbord 管理的隧道之前），用于 Dashbord 表单不支持的内容：visitor、插件、带额外选项的隧道、transport 设置、includes 等。
         serverAddr、auth、user、webServer、log 由 Dashbord 生成，不能在这里设置。保存后会校验并热加载，失败自动还原。
