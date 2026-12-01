@@ -316,6 +316,8 @@ export function openLink(l?: UiLink) {
 export type DeployHostRequest =
   | { kind: 'create'; input: Partial<HostInput> }
   | { kind: 'show'; query: string }
+  /** Opens the frps / frpc install dialog for a host (from 组网 · frp). */
+  | { kind: 'frp'; mode: 'frps' | 'frpc'; hostId: string }
 
 export const DEPLOY_HOST_EVENT = 'dashbord:deploy-host'
 

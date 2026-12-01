@@ -1,0 +1,235 @@
+package frp
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// Remote install layout (Linux / systemd).
+const (
+	ConfDir        = "/etc/frp"
+	FrpsConfig     = ConfDir + "/frps.toml"
+	FrpcConfig     = ConfDir + "/frpc.toml"
+	CaddySite      = "/etc/caddy/conf.d/frp.caddy"
+	binDir         = "/usr/local/bin"
+	managedMarker  = "# Managed by Dashbord"
+	frpsUnitName   = "frps"
+	frpcUnitName   = "frpc"
+	releaseAPI     = "https://api.github.com/repos/fatedier/frp/releases/latest"
+	releaseBaseURL = "https://github.com/fatedier/frp/releases/download"
+)
+
+type scriptWriter struct{ b strings.Builder }
+
+func (s *scriptWriter) w(line string)                { s.b.WriteString(line); s.b.WriteString("\n") }
+func (s *scriptWriter) f(format string, args ...any) { s.w(fmt.Sprintf(format, args...)) }
+
+// header: strict mode, logging, platform checks and $ARCH.
+func (s *scriptWriter) header() {
+	s.w(`set -euo pipefail`)
+	s.w(`log() { echo "[frp] $*"; }`)
+	s.w(`if ! command -v systemctl >/dev/null 2>&1; then echo "仅支持使用 systemd 的 Linux 机器" >&2; exit 1; fi`)
+	s.w(`case "$(uname -m)" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; armv7l|armv6l) ARCH=arm;; i386|i686) ARCH=386;; *) echo "不支持的 CPU 架构: $(uname -m)" >&2; exit 1;; esac`)
+	s.w(`for c in curl tar; do if ! command -v $c >/dev/null 2>&1; then if command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get update -y && DEBIAN_FRONTEND=noninteractive apt-get install -y curl tar ca-certificates; elif command -v dnf >/dev/null 2>&1; then dnf install -y curl tar; else echo "缺少 $c，请先安装" >&2; exit 1; fi; fi; done`)
+}
+
+// installBinary resolves the version and installs /usr/local/bin/<bin> when it differs.
+func (s *scriptWriter) installBinary(bin, version string) {
+	s.f(`WANT=%s`, q(version))
+	s.f(`FALLBACK=%s`, q(FallbackVersion))
+	s.w(`if [ "$WANT" = "latest" ]; then`)
+	s.f(`  WANT="$(curl -fsSL --max-time 20 %s 2>/dev/null | grep -o '"tag_name": *"v[0-9][^"]*"' | sed -E 's/.*"v([^"]+)"/\1/' | head -n1 || true)"`, q(releaseAPI))
+	s.w(`  if [ -z "$WANT" ]; then log "无法查询最新版本，使用 $FALLBACK"; WANT="$FALLBACK"; fi`)
+	s.w(`fi`)
+	s.f(`BIN=%s/%s`, binDir, bin)
+	s.w(`CUR="$("$BIN" --version 2>/dev/null || true)"`)
+	s.w(`if [ "$CUR" = "$WANT" ]; then`)
+	s.f(`  log "已安装 %s $CUR，跳过下载"`, bin)
+	s.w(`else`)
+	s.w(`  PKG="frp_${WANT}_linux_${ARCH}"`)
+	s.f(`  URL="%s/v${WANT}/${PKG}.tar.gz"`, releaseBaseURL)
+	s.w(`  TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT`)
+	s.w(`  log "下载 $URL"`)
+	s.w(`  curl -fL --retry 3 --max-time 300 -o "$TMP/frp.tgz" "$URL"`)
+	s.w(`  tar -xzf "$TMP/frp.tgz" -C "$TMP"`)
+	s.f(`  install -m 0755 "$TMP/$PKG/%s" "$BIN"`, bin)
+	s.f(`  log "已安装 %s ${WANT}（原版本: ${CUR:-未安装}）"`, bin)
+	s.w(`fi`)
+}
+
+// writeConfig installs a managed config, refusing to clobber a foreign one unless overwrite.
+func (s *scriptWriter) writeConfig(bin, path, content string, overwrite bool) {
+	s.f(`mkdir -p %s && chmod 0755 %s`, ConfDir, ConfDir)
+	s.f(`CFG=%s`, path)
+	s.f(`if [ -f "$CFG" ] && ! grep -q '^%s' "$CFG"; then`, managedMarker)
+	if overwrite {
+		s.w(`  BAK="$CFG.bak-$(date +%Y%m%d%H%M%S)"; cp -a "$CFG" "$BAK"; log "已备份原有配置到 $BAK"`)
+	} else {
+		s.w(`  echo "检测到已存在非 Dashbord 管理的 $CFG，为避免覆盖已停止；如需替换请勾选「覆盖已有配置」（会先自动备份）" >&2; exit 1`)
+	}
+	s.w(`fi`)
+	s.f(`printf '%%s' %s | base64 -d > "$CFG.new"`, q(b64(content)))
+	s.w(`chmod 0600 "$CFG.new"`)
+	s.f(`if ! "$BIN" verify -c "$CFG.new"; then rm -f "$CFG.new"; echo "%s 配置校验失败" >&2; exit 1; fi`, bin)
+	s.w(`mv -f "$CFG.new" "$CFG"`)
+	s.w(`log "配置已写入 $CFG"`)
+}
+
+func (s *scriptWriter) unit(name, bin, cfg string) {
+	unit := fmt.Sprintf("[Unit]\nDescription=%s (managed by Dashbord)\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nExecStart=%s/%s -c %s\nRestart=on-failure\nRestartSec=5\nLimitNOFILE=1048576\n\n[Install]\nWantedBy=multi-user.target\n", name, binDir, bin, cfg)
+	s.f(`printf '%%s' %s | base64 -d > /etc/systemd/system/%s.service`, q(b64(unit)), name)
+	s.w(`systemctl daemon-reload`)
+	s.f(`systemctl enable %s >/dev/null 2>&1 || true`, name)
+	s.f(`systemctl restart %s`, name)
+}
+
+// CurlAuth returns a shell pipeline prefix that hands basic-auth credentials to curl on stdin
+// (printf is a shell builtin), so they never appear in the process list. user and pass must
+// already be validated (no quotes or backslashes).
+func CurlAuth(user, pass string) string {
+	return fmt.Sprintf(`printf 'user = "%%s"\n' %s | curl -K - -fsS`, ShellSingleQuote(user+":"+pass))
+}
+
+// ShellSingleQuote quotes s for POSIX shells.
+func ShellSingleQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+func (s *scriptWriter) waitAPI(name string, port int, user, pass, path string) {
+	s.f(`OK=0; for i in $(seq 1 20); do if %s --max-time 2 http://127.0.0.1:%d%s >/dev/null 2>&1; then OK=1; break; fi; sleep 1; done`,
+		CurlAuth(user, pass), port, path)
+	s.f(`if [ "$OK" != 1 ]; then echo "%s 未能在 20 秒内就绪，最近日志：" >&2; journalctl -u %s -n 30 --no-pager >&2 || true; exit 1; fi`, name, name)
+	s.f(`log "%s 已就绪"`, name)
+}
+
+func (s *scriptWriter) firewall(ports []string) {
+	if len(ports) == 0 {
+		return
+	}
+	s.w(`if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then`)
+	for _, p := range ports {
+		s.f(`  ufw allow %s >/dev/null && log "ufw 已放行 %s"`, p, p)
+	}
+	s.f(`else log "ufw 未启用，跳过防火墙配置（如使用云厂商安全组，请自行放行 %s）"; fi`, strings.Join(ports, ", "))
+}
+
+// caddyApply writes the frp Caddy site, validates and reloads Caddy, restoring the old file on failure.
+func (s *scriptWriter) caddyApply(site string) {
+	s.w(`if ! command -v caddy >/dev/null 2>&1; then echo "未安装 Caddy，无法为 HTTP 隧道提供 HTTPS" >&2; exit 1; fi`)
+	s.w(`mkdir -p /etc/caddy/conf.d`)
+	s.w(`if [ ! -f /etc/caddy/Caddyfile ]; then printf '# Managed by Dashbord\nimport /etc/caddy/conf.d/*.caddy\n' > /etc/caddy/Caddyfile; elif ! grep -q "import /etc/caddy/conf.d/\*.caddy" /etc/caddy/Caddyfile; then printf '\n# Managed by Dashbord\nimport /etc/caddy/conf.d/*.caddy\n' >> /etc/caddy/Caddyfile; fi`)
+	s.f(`SITE=%s`, CaddySite)
+	s.w(`BAK="$(mktemp)"; if [ -f "$SITE" ]; then cp -f "$SITE" "$BAK"; else : > "$BAK"; fi`)
+	s.f(`printf '%%s' %s | base64 -d > "$SITE"`, q(b64(site)))
+	s.w(`restore_site() { cp -f "$BAK" "$SITE"; }`)
+	s.w(`if ! caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then restore_site; caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >&2 || true; echo "Caddy 配置校验失败，已还原" >&2; exit 1; fi`)
+	s.w(`systemctl enable caddy >/dev/null 2>&1 || true`)
+	s.w(`if systemctl is-active --quiet caddy; then systemctl reload caddy; else systemctl start caddy; fi || { restore_site; journalctl -u caddy -n 15 --no-pager >&2 || true; echo "Caddy 重载失败，已还原" >&2; exit 1; }`)
+	s.w(`rm -f "$BAK"`)
+	s.w(`log "Caddy 已更新，将自动申请 HTTPS 证书（需泛解析已生效且 80/443 可达）"`)
+}
+
+// RenderServerInstallScript renders the idempotent sudo script that installs frps.
+// When SubdomainHost is set the caller must make sure Caddy is installed first.
+func (o *ServerOptions) RenderServerInstallScript() string {
+	var s scriptWriter
+	s.header()
+	s.w(`port_owner() { ss -Htlnp "sport = :$1" 2>/dev/null | grep -o 'users:(("[^"]*"' | head -n1 | sed 's/users:(("//;s/"$//' || true; }`)
+	ports := []int{o.BindPort, o.DashboardPort}
+	if o.SubdomainHost != "" {
+		ports = append(ports, o.VhostHTTPPort)
+	}
+	for _, p := range ports {
+		s.f(`OWNER="$(port_owner %d)"; if [ -n "$OWNER" ] && [ "$OWNER" != "frps" ]; then echo "端口 %d 已被 $OWNER 占用，请换一个" >&2; exit 1; fi`, p, p)
+	}
+	s.installBinary("frps", o.Version)
+	s.writeConfig("frps", FrpsConfig, o.RenderConfig(), o.Overwrite)
+	s.unit(frpsUnitName, "frps", FrpsConfig)
+	s.waitAPI("frps", o.DashboardPort, o.DashboardUser, o.DashboardPass, "/api/serverinfo")
+	if o.SubdomainHost != "" {
+		// Start with an empty site; tunnels add their subdomains later.
+		s.w(`if [ ! -f ` + CaddySite + ` ]; then`)
+		s.caddyApply(RenderCaddySite(o.SubdomainHost, nil, o.VhostHTTPPort))
+		s.w(`fi`)
+	}
+	if o.OpenFirewall {
+		fw := []string{strconv.Itoa(o.BindPort) + "/tcp"}
+		if r, _ := ParsePortRange(o.AllowPorts); r != nil {
+			rng := fmt.Sprintf("%d:%d", r.Start, r.End)
+			if r.Start == r.End {
+				rng = strconv.Itoa(r.Start)
+			}
+			fw = append(fw, rng+"/tcp", rng+"/udp")
+		}
+		if o.SubdomainHost != "" {
+			fw = append(fw, "80/tcp", "443/tcp")
+		}
+		s.firewall(fw)
+	}
+	s.w(`echo "__FRP_VERSION__=$("$BIN" --version)"`)
+	return s.b.String()
+}
+
+// RenderClientInstallScript renders the sudo script that installs frpc on a remote host.
+func (o *ClientOptions) RenderClientInstallScript(version string, overwrite bool) string {
+	var s scriptWriter
+	s.header()
+	s.installBinary("frpc", version)
+	s.writeConfig("frpc", FrpcConfig, o.RenderConfig(), overwrite)
+	s.unit(frpcUnitName, "frpc", FrpcConfig)
+	s.waitAPI("frpc", o.AdminPort, o.AdminUser, o.AdminPass, "/api/status")
+	s.w(`echo "__FRP_VERSION__=$("$BIN" --version)"`)
+	return s.b.String()
+}
+
+// RenderClientApplyScript renders the sudo script that replaces a remote frpc.toml and hot-reloads
+// it through the admin API, restoring the previous config when verification or reload fails.
+func (o *ClientOptions) RenderClientApplyScript() string {
+	var s scriptWriter
+	s.w(`set -euo pipefail`)
+	s.f(`BIN=%s/frpc; CFG=%s`, binDir, FrpcConfig)
+	s.f(`printf '%%s' %s | base64 -d > "$CFG.new"`, q(b64(o.RenderConfig())))
+	s.w(`chmod 0600 "$CFG.new"`)
+	s.w(`if ! "$BIN" verify -c "$CFG.new" >&2; then rm -f "$CFG.new"; echo "frpc 配置校验失败" >&2; exit 1; fi`)
+	s.w(`cp -a "$CFG" "$CFG.bak-last" 2>/dev/null || true`)
+	s.w(`mv -f "$CFG.new" "$CFG"`)
+	s.w(`if ! systemctl is-active --quiet frpc; then rm -f "$CFG.bak-last"; echo "frpc 未在运行，配置已保存，启动后生效"; exit 0; fi`)
+	reload := fmt.Sprintf(`curl -fsS --max-time 10 -u %s http://127.0.0.1:%d/api/reload`, q(o.AdminUser+":"+o.AdminPass), o.AdminPort)
+	s.f(`if ! OUT="$(%s 2>&1)"; then`, reload)
+	s.w(`  if [ -f "$CFG.bak-last" ]; then mv -f "$CFG.bak-last" "$CFG"; ` + reload + ` >/dev/null 2>&1 || systemctl restart frpc || true; fi`)
+	s.w(`  echo "frpc 热加载失败，已还原上一份配置: $OUT" >&2; exit 1`)
+	s.w(`fi`)
+	s.w(`rm -f "$CFG.bak-last"`)
+	s.w(`echo "frpc 配置已热加载"`)
+	return s.b.String()
+}
+
+// RenderCaddyApplyScript renders the sudo script that refreshes the frps host's HTTP tunnel site.
+func RenderCaddyApplyScript(site string) string {
+	var s scriptWriter
+	s.w(`set -euo pipefail`)
+	s.w(`log() { echo "[frp] $*"; }`)
+	s.caddyApply(site)
+	return s.b.String()
+}
+
+// RenderUninstallScript stops and removes a remote frps or frpc ("frps" | "frpc"); configs are kept as .removed.
+func RenderUninstallScript(bin string) string {
+	if bin != "frps" && bin != "frpc" {
+		return "exit 1\n"
+	}
+	cfg := FrpsConfig
+	if bin == "frpc" {
+		cfg = FrpcConfig
+	}
+	var s scriptWriter
+	s.w(`set -u`)
+	s.f(`systemctl disable --now %s >/dev/null 2>&1 || true`, bin)
+	s.f(`rm -f /etc/systemd/system/%s.service && systemctl daemon-reload || true`, bin)
+	s.f(`[ -f %s ] && mv -f %s %s.removed || true`, cfg, cfg, cfg)
+	if bin == "frps" {
+		s.f(`if [ -f %s ]; then rm -f %s; command -v caddy >/dev/null 2>&1 && systemctl reload caddy >/dev/null 2>&1 || true; fi`, CaddySite, CaddySite)
+	}
+	s.f(`rm -f %s/%s`, binDir, bin)
+	s.f(`echo "%s 已卸载（配置保留为 %s.removed）"`, bin, cfg)
+	return s.b.String()
+}

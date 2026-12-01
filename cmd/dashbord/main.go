@@ -27,6 +27,7 @@ import (
 	"dashbord/internal/integrations/proxyd"
 	"dashbord/internal/integrations/tailscale"
 	"dashbord/internal/modules/deploy"
+	frpmod "dashbord/internal/modules/frp"
 	"dashbord/internal/modules/localsvc"
 	"dashbord/internal/modules/notes"
 	"dashbord/internal/modules/rss"
@@ -98,6 +99,8 @@ func main() {
 	rssMod.Notes = notesMod
 	rssMod.Start()
 
+	frpMod := frpmod.New(st, localRunner, localMod, cfg.DataDir)
+
 	work := workspace.New(st, connectors, deployMod, localMod, scheduleMod, notesMod, rssMod)
 	hub := activity.New(st, bus)
 	hub.OnChange = work.Invalidate
@@ -109,6 +112,7 @@ func main() {
 		scheduleMod,
 		notesMod,
 		rssMod,
+		frpMod,
 		aiSvc,
 		connectors,
 		work,

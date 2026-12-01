@@ -80,8 +80,8 @@ export function useSwitcherModules(): SwitcherMeta[] {
     const extra = connectors
       .filter((c) => c.enabled)
       .map((c) => {
-        const def = CONNECTOR_MODULES[c.id] || FALLBACK_CONNECTOR
-        return { id: c.id, label: c.title, sub: def.sub, icon: def.icon, state: c.state }
+        const def: { sub: string; icon: any; label?: string } = CONNECTOR_MODULES[c.id] || FALLBACK_CONNECTOR
+        return { id: c.id, label: def.label || c.title, sub: def.sub, icon: def.icon, state: c.state }
       })
     return applyOrder([...BUILTIN_META, ...extra], saved)
   }, [connectors, saved])
