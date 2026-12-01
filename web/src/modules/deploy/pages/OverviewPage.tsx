@@ -59,7 +59,7 @@ export function OverviewPage({
 }: Props) {
   const { summary } = useLive()
   const label = useModuleLabel()
-  const summaries = (summary?.summaries || []).filter((x) => x.module_id === 'projects' || x.module_id === 'deploy')
+  const summaries = (summary?.summaries || []).filter((x) => ['projects', 'deploy', 'local'].includes(x.module_id))
   const projMetric = (key: string) => Number(summary?.summaries.find((x) => x.module_id === 'projects')?.metrics.find((m) => m.key === key)?.value || 0)
   const [inspecting, setInspecting] = useState(false)
   const [recovering, setRecovering] = useState(false)

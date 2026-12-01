@@ -5,7 +5,6 @@ import { usePresence } from './shell/motion'
 import { api } from './api'
 import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
 import { PanelSettingsModal } from './components/PanelSettingsModal'
-import { LocalModule } from './modules/local/LocalModule'
 import { ScheduleModule, ScheduleReminders } from './modules/schedule/ScheduleModule'
 import { ProjectsModule } from './modules/projects/ProjectsModule'
 import { NotesModule } from './modules/notes/NotesModule'
@@ -355,7 +354,6 @@ export default function App() {
         <HomeModule active={module === 'home'} />
         {/* Builtin modules stay mounted so state survives switching and ⌘K can search across them. */}
         <ProjectsModule active={module === 'projects'} />
-        <LocalModule active={module === 'local'} />
         <ScheduleModule active={module === 'schedule'} />
         <NotesModule active={module === 'notes'} />
         <RSSModule active={module === 'rss'} />

@@ -3,6 +3,7 @@ import { AlertTriangle, Loader2, Play, Plus, RotateCw, Settings2, Square } from 
 import { api } from '../api'
 import { useShell } from '../shell/context'
 import { readHash, writeHash } from '../shell/hash'
+import { openLink } from '../shell/live'
 import { ACTION_LABEL, localApi } from './local/api'
 import { StateBadge } from './local/shared'
 import { Card } from '../ui/kit'
@@ -54,7 +55,7 @@ export function ConnectorStateBanner({ id }: { id: string }) {
  * shows its state with start/stop/restart, or offers to add it to the local services list.
  */
 export function ServiceLinkCard({ services }: { services: ConnectorServiceRef[] }) {
-  const { notify, setModule } = useShell()
+  const { notify } = useShell()
   const [all, setAll] = useState<LocalSnapshot[] | null>(null)
   const [busy, setBusy] = useState<string>('')
 
@@ -129,7 +130,7 @@ export function ServiceLinkCard({ services }: { services: ConnectorServiceRef[] 
                   ) : (
                     <IconBtn title="启动" busy={busy === svc.id + 'start'} onClick={() => control(svc, 'start')} icon={Play} />
                   )}
-                  <button type="button" onClick={() => setModule('local')} className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]">
+                  <button type="button" onClick={() => openLink({ module: 'local', tab: 'services', ref: svc.id })} className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]">
                     详情
                   </button>
                 </div>

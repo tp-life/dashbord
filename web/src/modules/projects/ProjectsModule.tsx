@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, FolderGit2, FolderPlus, GitBranch, LayoutList, Loader2, Plus, RefreshCw, Zap } from 'lucide-react'
-import { deployTabKey, readHash, writeHash } from '../../shell/hash'
+import { deployTabKey, localTabKey, readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
 import { OPEN_REF_EVENT, useLiveEvent } from '../../shell/live'
@@ -9,6 +9,7 @@ import { EmptyState, Page, PageHeader, Pill, SearchField, Segmented, Tag, Toolba
 import { isDirty, projectsApi, relTime, type HubProject } from './api'
 import { ImportDialog } from './ImportDialog'
 import { useDeployController, type DeployTab } from '../deploy/DeployModule'
+import { LOCAL_KEYS, useLocalController, type LocalTab } from '../local/LocalModule'
 import { ServiceEditorModal, ServiceTypeBadge } from '../deploy/components/ServiceEditor'
 import { ProjectDetail, TABS as DETAIL_TABS, type DetailTab } from './ProjectDetail'
 import { useModuleLabel } from '../../workbench/shared'
@@ -62,9 +63,19 @@ export function ProjectsModule({ active }: { active: boolean }) {
   const onDetailTab = useCallback((t: DetailTab) => {
     detailTab.current = t
   }, [])
+  // The shell may switch to this module before our hashchange listener runs (its listener is older and
+  // React flushes in between), so remember where we came from for the rest of that task.
+  const entry = useRef<{ last: string; from?: string }>({ last: shellModule })
+  if (entry.current.last !== shellModule) entry.current = { last: shellModule, from: shellModule === 'projects' ? entry.current.last : undefined }
+  useEffect(() => {
+    if (!entry.current.from) return
+    const t = setTimeout(() => (entry.current.from = undefined), 0)
+    return () => clearTimeout(t)
+  }, [shellModule])
   const remember = useCallback(() => {
     const h = here.current
-    if (h.module !== 'projects') setBack({ module: h.module })
+    const from = h.module !== 'projects' ? h.module : entry.current.from
+    if (from) setBack({ module: from })
     else setBack({ sel: h.sel, tab: detailTab.current })
   }, [])
 
@@ -72,7 +83,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
     setFocus(null)
     setSelState(id)
     writeHash('projects', id)
-    if (id !== ALL && id !== 'services' && !DEPLOY_KEYS[id]) {
+    if (id !== ALL && id !== 'services' && !DEPLOY_KEYS[id] && !LOCAL_KEYS[id]) {
       setRecent((cur) => {
         const next = [id, ...cur.filter((x) => x !== id)].slice(0, 20)
         try {
@@ -87,7 +98,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
   const deploy = useDeployController(
     useCallback(
       (t: DeployTab) => {
-        if (here.current.module !== 'projects' || here.current.sel !== deployTabKey(t)) remember()
+        if (here.current.module !== 'projects' || entry.current.from || here.current.sel !== deployTabKey(t)) remember()
         setModule('projects')
         select(deployTabKey(t))
       },
@@ -100,6 +111,18 @@ export function ProjectsModule({ active }: { active: boolean }) {
         select(id || ALL)
         if (!id) return
         setFocus((f) => ({ projectId: id, ref, seq: (f?.seq || 0) + 1 }))
+      },
+      [setModule, select, remember],
+    ),
+  )
+  const local = useLocalController(
+    active && !!LOCAL_KEYS[sel],
+    useCallback(
+      (t: LocalTab) => {
+        // Switching between 本机's own tabs is not a jump.
+        if (here.current.module !== 'projects' || entry.current.from) remember()
+        setModule('projects')
+        select(localTabKey(t))
       },
       [setModule, select, remember],
     ),
@@ -132,7 +155,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
     const on = () => {
       const h = readHash()
       if (h.module !== 'projects') return
-      if (here.current.module !== 'projects' || here.current.sel !== (h.tab || ALL)) remember()
+      if (here.current.module !== 'projects' || entry.current.from || here.current.sel !== (h.tab || ALL)) remember()
       setSelState(h.tab || ALL)
       // Old "#deploy/<tab>" links: show the canonical address.
       if (!window.location.hash.startsWith('#projects')) writeHash('projects', h.tab)
@@ -225,9 +248,14 @@ export function ProjectsModule({ active }: { active: boolean }) {
         icon: FolderGit2,
         section: '已归档',
       })
-    for (const it of deploy.navItems) if (it.id !== 'overview') items.push({ ...it, id: deployTabKey(it.id) })
+    for (const it of deploy.navItems) {
+      if (it.id === 'overview') continue
+      items.push({ ...it, id: deployTabKey(it.id) })
+      // 本机 right after the remote machines.
+      if (it.id === 'hosts') items.push(local.navItem)
+    }
     return items
-  }, [visible, list, sel, recent, deploy.navItems])
+  }, [visible, list, sel, recent, deploy.navItems, local.navItem])
 
   const commands = useMemo<CommandItem[]>(
     () => [
@@ -279,9 +307,11 @@ export function ProjectsModule({ active }: { active: boolean }) {
     : (() => {
         const p = list?.find((x) => x.id === back.sel)
         if (p) return back.tab && back.tab !== 'overview' ? `${p.name} · ${DETAIL_TABS.find((t) => t.value === back.tab)?.label || ''}` : p.name
-        return nav.find((n) => n.id === back.sel)?.label || '上一页'
+        return LOCAL_KEYS[back.sel] ? '本机' : nav.find((n) => n.id === back.sel)?.label || '上一页'
       })()
   const deployTab = DEPLOY_KEYS[sel]
+  const localTab = LOCAL_KEYS[sel]
+  const navActive = current || deployTab ? sel : localTab ? 'local' : ALL
 
   return (
     <>
@@ -296,7 +326,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
             </button>
           </div>
         }
-        nav={<SidebarNav items={nav} active={current || deployTab ? sel : ALL} onSelect={pick} />}
+        nav={<SidebarNav items={nav} active={navActive} onSelect={pick} />}
         footer={<PanelSettingsFooter label="仓库每 5 分钟检查 · 无 Agent 部署" extra={deploy.footerExtra} />}
       >
         {back && (
@@ -306,6 +336,8 @@ export function ProjectsModule({ active }: { active: boolean }) {
         )}
         {deployTab ? (
           deploy.page(deployTab)
+        ) : localTab ? (
+          local.page(localTab)
         ) : list === null ? (
           <div className="flex items-center gap-2 text-[13px] text-muted">
             <Loader2 className="h-4 w-4 animate-spin" /> 加载中…
@@ -359,6 +391,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
         )}
       </ShellLayout>
       {deploy.overlays}
+      {local.overlays}
       {creating && (
         <ServiceEditorModal
           mode="create"
