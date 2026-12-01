@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/logo.svg" alt="Dashbord" height="64"></p>
+
 # Dashbord — 本机运维工作台
 
 运行在你本机（macOS / Linux）的单文件运维工作台：在一个面板里查看和处理远程服务器、本机服务和本机工具（proxyd、Tailscale 等）的状态。
@@ -71,7 +73,18 @@ make dev-web
 
 ### 重新打包单二进制
 ```bash
-make build
+make build          # 构建前端并编译本机二进制到 bin/dashbord
+./bin/dashbord --version
+```
+
+### 打包发布
+```bash
+make release                    # 交叉编译 linux/darwin × amd64/arm64，产物与 checksums.txt 在 dist/
+make release VERSION=v1.2.3     # 指定版本号（默认取 git describe）
+```
+推送 `v*` 标签会触发 GitHub Actions（`.github/workflows/release.yml`）：运行测试、执行 `make release`，并创建 GitHub Release 上传各平台压缩包；带 `-` 的标签（如 `v1.2.0-rc.1`）发布为预发布版本。
+```bash
+git tag v1.2.3 && git push origin v1.2.3
 ```
 
 ## 数据与产物存放路径

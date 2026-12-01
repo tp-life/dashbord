@@ -7,3 +7,4 @@ internal/webui/dist/*
 *.db
 *.db-shm
 *.db-wal
+/dist/

@@ -1,3 +1,4 @@
+import { Logo } from './ui/Logo'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, CheckCircle2, Loader2, Lock, X } from 'lucide-react'
 import { AppShell } from './shell/Layout'
@@ -309,7 +310,7 @@ export default function App() {
       <div className="flex h-screen w-screen items-center justify-center bg-surface-sunken p-4">
         <form onSubmit={handleLogin} className="ui-enter w-full max-w-[360px] rounded-xl border border-hairline bg-canvas p-7 shadow-xl">
           <div className="mb-6 flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-md bg-ink font-mono text-[13px] font-bold text-white">D</div>
+            <Logo size={36} className="shrink-0" />
             <div>
               <div className="text-[15px] font-semibold text-ink">Dashbord 已锁定</div>
               <div className="text-[12px] text-muted">输入面板访问口令以继续</div>

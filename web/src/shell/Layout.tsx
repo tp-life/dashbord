@@ -1,3 +1,4 @@
+import { Logo } from '../ui/Logo'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { modKey } from './platform'
@@ -256,9 +257,7 @@ function Rail() {
 
   return (
     <nav aria-label="模块" className="flex h-full w-14 shrink-0 flex-col items-center border-r border-hairline bg-surface-sunken py-2.5">
-      <div className="mb-2 flex h-9 w-9 items-center justify-center rounded-md bg-ink font-mono text-[13px] font-bold text-white" aria-hidden>
-        D
-      </div>
+      <Logo size={36} className="mb-2 shrink-0" />
       <div ref={listRef} className="relative flex flex-col items-center gap-1 pt-1">
         {/* Sliding selection tile behind the active module icon. */}
         <div
