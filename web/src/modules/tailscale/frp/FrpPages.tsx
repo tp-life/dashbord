@@ -4,7 +4,7 @@ import { api, formatBytes } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import { useShell } from '../../../shell/context'
 import { openDeployHost } from '../../../shell/live'
-import type { Host } from '../../../types'
+import type { Host, InitTask } from '../../../types'
 import { ServerConfigViewer, ServerSettingsModal } from './ServerSettings'
 import { ClientExtraEditor, LocalImportModal, type LocalDetection } from './LocalImport'
 import { ConnectGuide, ServerProxyList } from './ConnectGuide'
@@ -97,7 +97,16 @@ export interface ServerLive {
 interface ClientLive {
   state: 'running' | 'stopped' | 'failed' | 'not_installed' | 'unknown'
   proxies?: { name: string; type: string; status: string; err: string; remote_addr: string }[]
+  /** Whether each tunnel's local service answers, checked from the client's machine (by tunnel id). */
+  probes?: Record<string, ProbeResult>
   error?: string
+}
+
+interface ProbeResult {
+  ok: boolean
+  unknown?: boolean
+  error?: string
+  hint?: string
 }
 
 const CLIENT_STATE: Record<ClientLive['state'], { label: string; tone: Tone }> = {
@@ -622,7 +631,7 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
     <Page>
       <PageHeader
         title="frp 客户端"
-        description="运行 frpc 的机器：本机以用户服务运行（无需 root，在「本机服务」中也能看到），远程机器以 systemd 服务运行。"
+        description="客户端 = 运行在某台机器上的 frpc 程序，每台机器一个，负责连接服务端；隧道是它上面的一条条端口映射。在「隧道」页新建时选择还没装客户端的机器会自动安装。"
         actions={
           <>
             <button className="ui-btn" onClick={() => data.refreshLive(ov, 'clients')}>
@@ -911,6 +920,9 @@ export function FrpTunnelsTab({ data, active }: { data: FrpData; active: boolean
       return { label: '已就绪', tone: 'ok' as Tone, title: `在${c?.name || '客户端'}上连接 ${p.local_ip}:${p.bind_port}` }
     }
     if (!s) return { label: '未加载', tone: 'warn' as Tone, title: '客户端尚未加载这条隧道，可在客户端页「重新推送配置」' }
+    const pr = live.probes?.[p.id]
+    if (s.status === 'running' && pr && !pr.ok && !pr.unknown)
+      return { label: '本地服务未响应', tone: 'warn' as Tone, title: `隧道已连上服务端，但 ${p.local_ip}:${p.local_port} ${pr.error || '无法连接'}；${pr.hint || ''}` }
     if (s.status === 'running') return { label: '在线', tone: 'ok' as Tone, title: s.remote_addr }
     return { label: s.status, tone: 'error' as Tone, title: s.err }
   }
@@ -952,20 +964,20 @@ export function FrpTunnelsTab({ data, active }: { data: FrpData; active: boolean
     <Page>
       <PageHeader
         title="隧道"
-        description="把客户端所在机器的端口映射到服务端。保存后自动写入 frpc.toml 并热加载；失败会自动还原。"
+        description="把某台机器的端口映射到服务端，每条隧道一个端口或域名。保存后自动写入该机器的 frpc 配置并热加载；失败会自动还原，并检查本地服务是否在运行。"
         actions={
-          <button className="ui-btn ui-btn-primary" disabled={ov.clients.length === 0} onClick={() => setEditing({ client_id: ov.clients[0]?.id, type: 'tcp', enabled: true })}>
+          <button className="ui-btn ui-btn-primary" disabled={ov.servers.length === 0} onClick={() => setEditing({ client_id: ov.clients[0]?.id, type: 'tcp', enabled: true })}>
             <Plus className="h-3.5 w-3.5" /> 新建隧道
           </button>
         }
       />
-      {ov.clients.length === 0 ? (
-        <EmptyState icon={Cable} title="还没有客户端" description="先在「客户端」页为本机或远程机器安装 frpc。" />
+      {ov.servers.length === 0 ? (
+        <EmptyState icon={Cable} title="还没有服务端" description="隧道需要一台有公网 IP 的 frps 服务端，先在「服务端」页添加。" />
       ) : ov.proxies.length === 0 ? (
         <EmptyState
           icon={Cable}
           title="还没有隧道"
-          description="例如：TCP 隧道把本机 22 端口映射为 服务端:6022；HTTP 隧道把本机 3000 端口发布为 https://demo.你的域名。"
+          description="例如：TCP 隧道把本机 22 端口映射为 服务端:6022；HTTP 隧道把本机 3000 端口发布为 https://demo.你的域名。选择的机器还没装客户端（frpc）时会自动安装。"
           action={
             <button className="ui-btn ui-btn-primary" onClick={() => setEditing({ client_id: ov.clients[0]?.id, type: 'tcp', enabled: true })}>
               <Plus className="h-3.5 w-3.5" /> 新建隧道
@@ -1001,6 +1013,11 @@ export function FrpTunnelsTab({ data, active }: { data: FrpData; active: boolean
                     <td className="text-muted">{c ? <ClientName c={c} /> : '—'}</td>
                     <td className="font-mono text-[12px]">
                       {p.type === 'visitor' ? `监听 ${p.local_ip}:${p.bind_port}` : `${p.local_ip}:${p.local_port}`}
+                      {p.enabled && clientLive[p.client_id]?.probes?.[p.id]?.ok === false && !clientLive[p.client_id]?.probes?.[p.id]?.unknown && (
+                        <div className="max-w-[260px] whitespace-normal font-sans text-[11px] leading-snug text-tone-warn">
+                          {clientLive[p.client_id]?.probes?.[p.id]?.hint}
+                        </div>
+                      )}
                     </td>
                     <td className="font-mono text-[12px]">
                       {p.type === 'visitor' ? (
@@ -1132,8 +1149,18 @@ function TunnelEditor({ initial, ov, onClose, onSaved }: { initial: Partial<FrpP
       ? ov.clients.find((c) => c.id !== initialTarget.client_id && c.server_id === ov.clients.find((x) => x.id === initialTarget.client_id)?.server_id)?.id
       : undefined
   const [mode, setMode] = useState<EditorMode>(modeOf(initial.type))
+  const startClient = initial.client_id || firstVisitorClient || ov.clients[0]?.id || ''
+  // Where the tunnel lives: "c:<client>" for a machine with frpc, "local" / "h:<host>" for one
+  // that gets frpc installed on save.
+  const [machine, setMachine] = useState(startClient ? `c:${startClient}` : ov.local_unsupported ? '' : 'local')
+  const [hosts, setHosts] = useState<Host[]>([])
+  const [serverId, setServerId] = useState(ov.servers[0]?.id || '')
+  const [step, setStep] = useState('')
+  const [installedClient, setInstalledClient] = useState('')
+  const [installFailedHost, setInstallFailedHost] = useState('')
+  const [probe, setProbe] = useState<(ProbeResult & { key: string }) | null>(null)
   const [f, setF] = useState({
-    client_id: initial.client_id || firstVisitorClient || ov.clients[0]?.id || '',
+    client_id: startClient,
     name: initial.name || (initialTarget ? `${initialTarget.name}-visit` : ''),
     p2p: (initial.type === 'stcp' ? 'stcp' : 'xtcp') as 'xtcp' | 'stcp',
     local_ip: initial.local_ip || '127.0.0.1',
@@ -1150,7 +1177,38 @@ function TunnelEditor({ initial, ov, onClose, onSaved }: { initial: Partial<FrpP
   const [err, setErr] = useState('')
   const [shownKey, setShownKey] = useState('')
   const client = ov.clients.find((c) => c.id === f.client_id)
-  const srv = ov.servers.find((s) => s.id === client?.server_id)
+  const newMachine = !client && machine !== ''
+  const srv = ov.servers.find((s) => s.id === (client ? client.server_id : serverId))
+  const freeHosts = hosts.filter((h) => h.os_family !== 'darwin' && !ov.clients.some((c) => c.host_id === h.id))
+  const whereLabel = client ? clientLabel(client) : machine === 'local' ? '本机' : hosts.find((h) => `h:${h.id}` === machine)?.name || '这台机器'
+  useEffect(() => {
+    if (!isNew) return
+    api<Host[]>('/api/hosts')
+      .then(setHosts)
+      .catch(() => setHosts([]))
+  }, [isNew])
+  const probeKey = `${machine}|${f.local_ip}|${f.local_port}`
+  useEffect(() => {
+    const port = Number(f.local_port)
+    if (!machine || mode === 'visitor' || mode === 'udp' || !Number.isInteger(port) || port <= 0 || port > 65535) {
+      setProbe(null)
+      return
+    }
+    const where = machine.startsWith('c:') ? { client_id: machine.slice(2) } : machine === 'local' ? { local: true } : { host_id: machine.slice(2) }
+    const key = probeKey
+    const t = window.setTimeout(() => {
+      api<ProbeResult>('/api/frp/probe', { method: 'POST', body: JSON.stringify({ ...where, ip: f.local_ip, port }) })
+        .then((r) => setProbe({ ...r, key }))
+        .catch(() => setProbe(null))
+    }, 600)
+    return () => window.clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [probeKey, mode])
+  const pickMachine = (v: string) => {
+    setMachine(v)
+    setInstallFailedHost('')
+    set('client_id', v.startsWith('c:') ? v.slice(2) : '')
+  }
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => {
     setF((x) => ({ ...x, [k]: v }))
     setErr('')
@@ -1162,7 +1220,7 @@ function TunnelEditor({ initial, ov, onClose, onSaved }: { initial: Partial<FrpP
   const targets = ov.proxies.filter((p) => {
     if (!isP2P(p.type)) return false
     const owner = ov.clients.find((c) => c.id === p.client_id)
-    return owner && owner.id !== f.client_id && owner.server_id === client?.server_id
+    return owner && owner.id !== f.client_id && owner.server_id === srv?.id
   })
   const target = ov.proxies.find((p) => p.id === f.target_id)
   const targetClient = target && ov.clients.find((c) => c.id === target.client_id)
@@ -1193,11 +1251,53 @@ function TunnelEditor({ initial, ov, onClose, onSaved }: { initial: Partial<FrpP
     }
   }
 
+  /** The client to save the tunnel on, installing frpc on the chosen machine first if needed. */
+  const ensureClient = async (): Promise<string> => {
+    if (client) return client.id
+    if (installedClient) return installedClient
+    const hostId = machine.startsWith('h:') ? machine.slice(2) : ''
+    if (machine === 'local') {
+      setStep('正在本机安装 frpc（首次需要下载 frp，可能要一点时间）…')
+      await api('/api/frp/clients/local', {
+        method: 'POST',
+        body: JSON.stringify({ server_id: serverId, name: 'local', admin_port: 7400, version: 'latest', bin_path: '' }),
+      })
+    } else {
+      setStep(`正在为 ${whereLabel} 安装 frpc…`)
+      let task = await api<InitTask>(`/api/hosts/${hostId}/frpc`, { method: 'POST', body: JSON.stringify({ server_id: serverId }) })
+      while (task.status === 'running') {
+        await new Promise((r) => window.setTimeout(r, 1500))
+        task = await api<InitTask>(`/api/init-tasks/${task.id}`)
+        const last = task.logs?.[task.logs.length - 1]?.message
+        if (last) setStep(`安装 frpc：${last}`)
+      }
+      if (task.status !== 'success') {
+        setInstallFailedHost(hostId)
+        throw new Error(`frpc 安装失败：${task.error || task.status}`)
+      }
+    }
+    const fresh = await api<Overview>('/api/frp/overview')
+    const c = fresh.clients.find((x) => (machine === 'local' ? x.local : x.host_id === hostId))
+    if (!c) throw new Error('frpc 已安装，但没有找到它的客户端记录，请到「客户端」页查看')
+    setInstalledClient(c.id)
+    return c.id
+  }
+
   const save = async () => {
     setBusy(true)
     setErr('')
+    let clientId = ''
+    try {
+      clientId = await ensureClient()
+    } catch (e: any) {
+      setErr(e.message)
+      setBusy(false)
+      setStep('')
+      return
+    }
+    setStep('')
     const body = {
-      client_id: f.client_id,
+      client_id: clientId,
       name: f.name,
       type,
       enabled: f.enabled,
@@ -1214,7 +1314,7 @@ function TunnelEditor({ initial, ov, onClose, onSaved }: { initial: Partial<FrpP
         method: isNew ? 'POST' : 'PUT',
         body: JSON.stringify(body),
       })
-      notify(r.warning || r.note || '已保存', Boolean(r.warning))
+      notify(r.warning || r.note || (!client ? '已安装客户端并创建隧道' : '已保存'), Boolean(r.warning))
       onSaved()
       onClose()
     } catch (e: any) {
@@ -1229,12 +1329,27 @@ function TunnelEditor({ initial, ov, onClose, onSaved }: { initial: Partial<FrpP
       <div className="col-span-2">
         <label className="ui-label">本地地址</label>
         <input className="ui-input font-mono" value={f.local_ip} onChange={(e) => set('local_ip', e.target.value)} />
-        <div className="mt-1 text-[12px] text-muted">从{client ? <ClientName c={client} /> : '客户端'}上看的地址，也可以是它能访问的局域网设备</div>
+        <div className="mt-1 text-[12px] text-muted">从{client ? <ClientName c={client} /> : whereLabel}上看的地址，也可以是它能访问的局域网设备</div>
       </div>
       <div>
         <label className="ui-label">本地端口</label>
         <input className="ui-input font-mono" value={f.local_port} onChange={(e) => set('local_port', e.target.value)} placeholder="22" />
       </div>
+      {probe && probe.key === probeKey && (
+        <div className="col-span-3">
+          {probe.ok ? (
+            <div className="text-[12px] text-tone-ok">
+              ✓ {whereLabel}上 {f.local_ip}:{f.local_port} 有服务在监听
+            </div>
+          ) : probe.unknown ? (
+            <div className="text-[12px] text-muted">未能检查本地服务：{probe.error}</div>
+          ) : (
+            <Notice tone="warn">
+              {whereLabel}上 {f.local_ip}:{f.local_port} {probe.error}。{probe.hint}。隧道仍可保存，但外部连进来会立即断开。
+            </Notice>
+          )}
+        </div>
+      )}
     </div>
   )
 
@@ -1263,13 +1378,26 @@ function TunnelEditor({ initial, ov, onClose, onSaved }: { initial: Partial<FrpP
         )}
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="ui-label">{mode === 'visitor' ? '访问端（在哪台机器上使用）' : '客户端'}</label>
-            <select className="ui-input" value={f.client_id} disabled={!isNew} onChange={(e) => set('client_id', e.target.value)}>
-              {ov.clients.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {clientLabel(c)}
-                </option>
-              ))}
+            <label className="ui-label">{mode === 'visitor' ? '访问端（在哪台机器上使用）' : '所在机器（要开放端口的那台）'}</label>
+            <select className="ui-input" value={machine} disabled={!isNew} onChange={(e) => pickMachine(e.target.value)}>
+              {machine === '' && <option value="">选择机器…</option>}
+              <optgroup label="已装客户端">
+                {ov.clients.map((c) => (
+                  <option key={c.id} value={`c:${c.id}`}>
+                    {clientLabel(c)}
+                  </option>
+                ))}
+              </optgroup>
+              {isNew && (
+                <optgroup label="未装客户端（保存时自动安装 frpc）">
+                  {!ov.clients.some((c) => c.local) && !ov.local_unsupported && <option value="local">本机</option>}
+                  {freeHosts.map((h) => (
+                    <option key={h.id} value={`h:${h.id}`}>
+                      {h.name}（{h.host}）
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </div>
           <div>
@@ -1277,6 +1405,23 @@ function TunnelEditor({ initial, ov, onClose, onSaved }: { initial: Partial<FrpP
             <input className="ui-input font-mono" value={f.name} onChange={(e) => set('name', e.target.value)} placeholder="ssh / web / nas" />
           </div>
         </div>
+        {newMachine && (
+          <div className="space-y-2 rounded-lg border border-hairline-soft bg-surface p-3">
+            <div className="text-[12px] text-body">
+              {whereLabel}还没有安装客户端（frpc）。客户端是运行在这台机器上、负责连接服务端的程序，一台机器装一次即可；保存时会自动安装，之后这台机器的所有隧道都通过它转发。
+            </div>
+            <div>
+              <label className="ui-label">连接到服务端</label>
+              <select className="ui-input" value={serverId} onChange={(e) => setServerId(e.target.value)}>
+                {ov.servers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {serverLabel(s)} · {s.addr}:{s.bind_port}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
         <div>
           <label className="ui-label">类型</label>
           <Segmented
@@ -1434,11 +1579,36 @@ function TunnelEditor({ initial, ov, onClose, onSaved }: { initial: Partial<FrpP
         {(mode === 'tcp' || mode === 'udp') && (f.local_port === '22' || f.local_port === '3389' || f.local_port === '5900') && (
           <Notice tone="warn">该端口会直接暴露在公网上，请确认已关闭密码登录或使用强密码；只给自己的设备用时，更推荐「点对点 P2P」或 Tailscale。</Notice>
         )}
-        {err && <div className="whitespace-pre-wrap text-tone-error">{err}</div>}
+        {err && (
+          <div className="whitespace-pre-wrap text-tone-error">
+            {err}
+            {installFailedHost && (
+              <button
+                type="button"
+                className="ml-2 text-tone-info hover:underline"
+                onClick={() => {
+                  onClose()
+                  openDeployHost({ kind: 'frp', mode: 'frpc', hostId: installFailedHost, from: { module: 'tailscale', tab: 'frp-tunnels' } })
+                }}
+              >
+                在「部署 · 机器」中查看详情 / 处理已有 frpc
+              </button>
+            )}
+          </div>
+        )}
       </fieldset>
+      {step && (
+        <div className="mt-3 flex items-center gap-2 truncate text-[12px] text-muted">
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" /> <span className="truncate">{step}</span>
+        </div>
+      )}
       <div className="mt-4 flex justify-end">
-        <button className="ui-btn ui-btn-primary" disabled={busy || !f.client_id || (mode === 'visitor' && !f.target_id)} onClick={save}>
-          {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} {isNew ? '创建并生效' : '保存并生效'}
+        <button
+          className="ui-btn ui-btn-primary"
+          disabled={busy || !machine || (newMachine && !serverId) || (mode === 'visitor' && !f.target_id)}
+          onClick={save}
+        >
+          {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} {newMachine && !installedClient ? '安装客户端并创建隧道' : isNew ? '创建并生效' : '保存并生效'}
         </button>
       </div>
     </Modal>

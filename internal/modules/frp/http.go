@@ -35,6 +35,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Put("/frp/proxies/{id}", m.handleUpdateProxy)
 	r.Delete("/frp/proxies/{id}", m.handleDeleteProxy)
 	r.Get("/frp/proxies/{id}/secret", m.handleProxySecret)
+	r.Post("/frp/probe", m.handleProbe)
 	m.mountServers(r)
 	m.mountLocalImport(r)
 }
@@ -129,7 +130,7 @@ func (m *Module) handleClientLive(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 	state, proxies, err := m.clientLive(ctx, c)
-	out := map[string]any{"state": state, "proxies": proxies}
+	out := map[string]any{"state": state, "proxies": proxies, "probes": m.probeClient(ctx, c)}
 	if err != nil {
 		out["error"] = err.Error()
 	}
@@ -686,6 +687,7 @@ func (m *Module) handleCreateProxy(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadGateway, fmt.Errorf("隧道未保存: %w", err))
 		return
 	}
+	res.Warning = joinWarn(res.Warning, m.probeWarning(ctx, c, p))
 	cp := *p
 	cp.SecretKey = ""
 	res.Proxy = &cp
@@ -734,6 +736,7 @@ func (m *Module) handleUpdateProxy(w http.ResponseWriter, r *http.Request) {
 	if isP2P(old.Type) {
 		res.Warning = joinWarn(res.Warning, m.refreshVisitors(ctx, p.ID, !isP2P(p.Type)))
 	}
+	res.Warning = joinWarn(res.Warning, m.probeWarning(ctx, c, &p))
 	p.SecretKey = ""
 	res.Proxy = &p
 	httpx.WriteJSON(w, http.StatusOK, res)
