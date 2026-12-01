@@ -1,4 +1,11 @@
-.PHONY: dev dev-api dev-web build install-launchd uninstall-launchd test test-race
+.PHONY: dev dev-api dev-web web build release package checksums clean version tag tag-patch tag-minor tag-major install-launchd uninstall-launchd test test-race
+
+# Version: from the current git tag (v1.2.3), else a describe string; override with `make release VERSION=v1.2.3`.
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS := -s -w -X main.version=$(VERSION)
+DIST    := dist
+# Release targets (pure-Go SQLite, so CGO is off and cross-compiling just works).
+PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 dev-api:
 	go run ./cmd/dashbord
@@ -6,12 +13,63 @@ dev-api:
 dev-web:
 	cd web && pnpm dev
 
-build:
-	cd web && pnpm build
+# Build the frontend and copy it where the Go binary embeds it.
+web:
+	cd web && pnpm install --frozen-lockfile && pnpm build
 	rm -rf internal/webui/dist
 	cp -R web/dist internal/webui/dist
 	touch internal/webui/dist/.gitkeep
-	go build -o bin/dashbord ./cmd/dashbord
+
+# Local binary for this machine.
+build: web
+	go build -trimpath -ldflags "$(LDFLAGS)" -o bin/dashbord ./cmd/dashbord
+
+# Cross-compile every platform into dist/ (frontend built once).
+release: web
+	@rm -rf $(DIST) && mkdir -p $(DIST)
+	@set -e; for p in $(PLATFORMS); do \
+		os=$${p%/*}; arch=$${p#*/}; \
+		name=dashbord_$(VERSION)_$${os}_$${arch}; \
+		echo "==> $$name"; \
+		mkdir -p $(DIST)/$$name; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o $(DIST)/$$name/dashbord ./cmd/dashbord; \
+		cp README.md $(DIST)/$$name/; \
+	done
+	@$(MAKE) --no-print-directory package checksums
+
+# Archive each platform directory as .tar.gz.
+package:
+	@cd $(DIST) && for d in dashbord_*/; do \
+		d=$${d%/}; tar -czf $$d.tar.gz $$d && rm -rf $$d; \
+	done
+
+checksums:
+	@cd $(DIST) && (command -v sha256sum >/dev/null && sha256sum *.tar.gz || shasum -a 256 *.tar.gz) > checksums.txt
+	@cat $(DIST)/checksums.txt
+
+version:
+	@echo $(VERSION)
+
+# Cut a release tag and push it; the push triggers the GitHub release workflow.
+#   make tag                 bump patch from the latest v* tag (first release: v0.1.0)
+#   make tag TAG=v1.2.3      explicit tag
+#   make tag BUMP=minor PRE=rc.1   -> v1.3.0-rc.1 (pre-release)
+#   YES=1 skips the prompt; ALLOW_ANY_BRANCH=1 allows tagging outside main.
+tag:
+	@./scripts/release_tag.sh
+
+tag-patch:
+	@BUMP=patch ./scripts/release_tag.sh
+
+tag-minor:
+	@BUMP=minor ./scripts/release_tag.sh
+
+tag-major:
+	@BUMP=major ./scripts/release_tag.sh
+
+clean:
+	rm -rf bin $(DIST) web/dist
+	find internal/webui/dist -mindepth 1 ! -name .gitkeep -delete 2>/dev/null || true
 
 test:
 	go test ./...
