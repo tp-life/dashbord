@@ -1,4 +1,8 @@
 import { useMemo, useState } from 'react'
+import { FolderGit2 } from 'lucide-react'
+import { useLive } from '../../../shell/live'
+import { AlertsBar } from '../../../workbench/HomeModule'
+import { useModuleLabel } from '../../../workbench/shared'
 import {
   Activity,
   AlertTriangle,
@@ -30,6 +34,12 @@ interface Props {
   onOpenLogs: (d: Deployment) => void
   onOpenCaddy: (d: Deployment) => void
   onNotify: (msg: string, isError?: boolean) => void
+  onOpenHost: (hostId: string) => void
+  onOpenHostInstances: (h: Host) => void
+  onOpenProject: (projectId: string) => void
+  /** Opens 全部项目 (optionally with a filter). */
+  onOpenProjects: () => void
+  onOpenPage: (tab: 'deployments' | 'hosts') => void
 }
 
 export function OverviewPage({
@@ -41,7 +51,16 @@ export function OverviewPage({
   onOpenLogs,
   onOpenCaddy,
   onNotify,
+  onOpenHost,
+  onOpenHostInstances,
+  onOpenProject,
+  onOpenProjects,
+  onOpenPage,
 }: Props) {
+  const { summary } = useLive()
+  const label = useModuleLabel()
+  const summaries = (summary?.summaries || []).filter((x) => x.module_id === 'projects' || x.module_id === 'deploy')
+  const projMetric = (key: string) => Number(summary?.summaries.find((x) => x.module_id === 'projects')?.metrics.find((m) => m.key === key)?.value || 0)
   const [inspecting, setInspecting] = useState(false)
   const [recovering, setRecovering] = useState(false)
   const [busyDepId, setBusyDepId] = useState<string | null>(null)
@@ -135,8 +154,6 @@ export function OverviewPage({
     })
   }, [hosts, deployments, search, onlyAbnormal])
 
-  const needAttention = (data?.rebooted_hosts || 0) > 0 || (data?.stopped_deps || 0) > 0
-
   const stopped = data?.stopped_deps || 0
   const rebooted = data?.rebooted_hosts || 0
   const abnormalCount = hosts.filter(
@@ -149,8 +166,8 @@ export function OverviewPage({
   return (
     <Page>
       <PageHeader
-        title="巡检与恢复"
-        description="所有目标机器的在线状态、重启告警与托管服务存活情况；发现异常可一键拉起。"
+        title="概览"
+        description="项目与部署中需要处理的事项，以及各台机器和上面服务的运行状态；发现异常可一键拉起。"
         actions={
           <>
             <button disabled={inspecting} onClick={inspectAll} className="ui-btn ui-btn-lg">
@@ -169,14 +186,31 @@ export function OverviewPage({
 
       <StatGrid>
         <StatTile
+            onClick={onOpenProjects}
+            label="项目"
+            icon={FolderGit2}
+            value={projMetric('total')}
+            hint={projMetric('dirty') + projMetric('ahead') > 0 ? `${projMetric('dirty')} 个未提交 · ${projMetric('ahead')} 个待推送` : '代码都已提交并推送'}
+            tone={projMetric('dirty') + projMetric('ahead') > 0 ? 'warn' : 'neutral'}
+          />
+        <StatTile
+          onClick={() => onOpenPage('hosts')}
           label="在线机器"
           icon={Server}
           value={data?.online_hosts ?? 0}
           unit={`/ ${data?.hosts_count ?? 0}`}
-          hint={(data?.hosts_count ?? 0) === 0 ? '尚未添加机器' : (data?.online_hosts ?? 0) === (data?.hosts_count ?? 0) ? '全部在线' : `${(data?.hosts_count ?? 0) - (data?.online_hosts ?? 0)} 台离线或未检测`}
+          hint={
+            (data?.hosts_count ?? 0) === 0
+              ? '尚未添加机器'
+              : rebooted > 0
+              ? `${rebooted} 台近期重启`
+              : (data?.online_hosts ?? 0) === (data?.hosts_count ?? 0)
+              ? '全部在线'
+              : `${(data?.hosts_count ?? 0) - (data?.online_hosts ?? 0)} 台离线或未检测`
+          }
           meter={data?.hosts_count ? ((data.online_hosts || 0) / data.hosts_count) * 100 : 0}
         />
-        <StatTile label="运行中服务" icon={Activity} value={data?.running_deps ?? 0} unit={`/ ${deployments.length}`} hint={`共 ${deployments.length} 个部署实例`} />
+        <StatTile onClick={() => onOpenPage('deployments')} label="运行中实例" icon={Activity} value={data?.running_deps ?? 0} unit={`/ ${deployments.length}`} hint={`共 ${deployments.length} 个部署实例`} />
         <StatTile
           label="停止或异常"
           icon={AlertTriangle}
@@ -184,31 +218,11 @@ export function OverviewPage({
           tone={stopped > 0 ? 'error' : 'neutral'}
           hint={stopped > 0 ? '可一键拉起恢复' : '全部健康运行'}
         />
-        <StatTile
-          label="近期重启"
-          icon={RotateCw}
-          value={rebooted}
-          tone={rebooted > 0 ? 'warn' : 'neutral'}
-          hint={rebooted > 0 ? '系统启动时间发生变化' : '未检测到异常重启'}
-        />
       </StatGrid>
 
-      {needAttention && (
-        <Notice
-          tone="warn"
-          icon={AlertTriangle}
-          action={
-            <button disabled={recovering} onClick={() => recoverAll()} className="ui-btn">
-              {recovering && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              立即恢复全部
-            </button>
-          }
-        >
-          {rebooted > 0 && `${rebooted} 台机器近期发生过重启；`}
-          {stopped > 0 && `${stopped} 个服务处于停止或异常状态。`}
-          建议立即拉起并核对状态。
-        </Notice>
-      )}
+      <AlertsBar summaries={summaries} label={label} />
+
+      <h2 className="pt-2 text-[15px] font-semibold text-ink">机器与实例</h2>
 
       {hosts.length === 0 ? (
         <EmptyState
@@ -249,7 +263,9 @@ export function OverviewPage({
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <StatusDot tone={tone} live={isOnline} />
-                            <h3 className="truncate text-[15px] font-semibold text-ink">{h.name}</h3>
+                            <button type="button" className="truncate text-[15px] font-semibold text-ink hover:text-primary hover:underline" onClick={() => onOpenHost(h.id)} title="在「机器」中查看">
+                              {h.name}
+                            </button>
                             <Tag>{h.group_name}</Tag>
                             <Tag mono>{h.arch || 'amd64'}</Tag>
                             {h.jump_host_id && <Tag>经跳板 {h.jump_host_name || ''}</Tag>}
@@ -301,7 +317,15 @@ export function OverviewPage({
                     <div className="flex-1 border-t border-hairline-soft">
                       <div className="flex items-center justify-between bg-surface px-5 py-2 text-[12px] text-muted">
                         <span>部署实例</span>
-                        <span className="font-mono tabular-nums">{hostDeps.length}</span>
+                        <button
+                          type="button"
+                          disabled={hostDeps.length === 0}
+                          className="font-mono tabular-nums enabled:hover:text-primary enabled:hover:underline"
+                          onClick={() => onOpenHostInstances(h)}
+                          title="在「部署实例」中查看这台机器的实例"
+                        >
+                          {hostDeps.length}
+                        </button>
                       </div>
                       {hostDeps.length === 0 ? (
                         <div className="px-5 py-4 text-[13px] text-muted-soft">暂未关联部署实例</div>
@@ -314,7 +338,14 @@ export function OverviewPage({
                                 <div className="min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center gap-2">
                                     <StatusBadge status={d.runtime_status} />
-                                    <span className="truncate text-[13px] font-medium text-ink">{d.project_name}</span>
+                                    <button
+                                      type="button"
+                                      className="truncate text-[13px] font-medium text-ink hover:text-primary hover:underline"
+                                      onClick={() => onOpenProject(d.project_id)}
+                                      title="打开项目的部署页"
+                                    >
+                                      {d.project_name}
+                                    </button>
                                     {d.instance_name && <Tag mono>{d.instance_name}</Tag>}
                                     <Tag mono>{d.process_mode}</Tag>
                                     {d.current_release && <span className="font-mono text-[11px] text-muted-soft">{d.current_release}</span>}

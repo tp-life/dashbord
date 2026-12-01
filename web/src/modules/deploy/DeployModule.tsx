@@ -91,6 +91,22 @@ export function useDeployController(
     from?: UiLink
   } | null>(null)
   const [hostRequest, setHostRequest] = useState<(DeployHostRequest & { seq: number }) | null>(null)
+  // 部署实例 filtered to one machine (from 机器 / 概览).
+  const [hostFilter, setHostFilter] = useState<{ hostId: string; seq: number } | null>(null)
+  const openHost = useCallback(
+    (hostId: string) => {
+      setTab('hosts')
+      setHostRequest((r) => ({ kind: 'show', query: '', hostId, seq: (r?.seq || 0) + 1 }))
+    },
+    [setTab],
+  )
+  const openHostInstances = useCallback(
+    (h: Host) => {
+      setTab('deployments')
+      setHostFilter((f) => ({ hostId: h.id, seq: (f?.seq || 0) + 1 }))
+    },
+    [setTab],
+  )
   useEffect(() => {
     const on = (e: Event) => {
       const req = (e as CustomEvent<DeployHostRequest>).detail
@@ -323,7 +339,7 @@ export function useDeployController(
         id: 'nav-overview',
         module: 'projects',
         category: '页面跳转',
-        title: '前往：巡检与恢复',
+        title: '前往：项目概览（巡检与恢复）',
         icon: LayoutDashboard,
         run: go('overview'),
       },
@@ -433,9 +449,8 @@ export function useDeployController(
   const navItems: NavItem<DeployTab>[] = [
     {
       id: 'overview',
-      label: '巡检与恢复',
+      label: '概览',
       icon: LayoutDashboard,
-      section: '运行',
       badge: overview?.stopped_deps || 0,
       alert: true,
     },
@@ -471,7 +486,7 @@ export function useDeployController(
     },
   ]
   // 运行: instances, services, inspection · 机器: machines, init scripts, DNS.
-  const ORDER: DeployTab[] = ['deployments', 'overview', 'hosts', 'init', 'cloudflare']
+  const ORDER: DeployTab[] = ['overview', 'deployments', 'hosts', 'init', 'cloudflare']
   navItems.sort((x, y) => ORDER.indexOf(x.id) - ORDER.indexOf(y.id))
 
   const footerExtra = shell.authStatus?.auto_inspect_minutes ? (
@@ -484,12 +499,12 @@ export function useDeployController(
       const d = (e as CustomEvent<{ module: string; tab?: string; ref: string }>).detail
       if (d.module !== 'deploy' || !d.ref) return
       if (d.tab === 'deployments') jumpTo('deployments', d.ref)
-      else if (d.tab === 'hosts') setHostRequest((r) => ({ kind: 'show', query: '', hostId: d.ref, seq: (r?.seq || 0) + 1 }))
+      else if (d.tab === 'hosts') openHost(d.ref)
       else if (d.tab === 'projects') showProject(d.ref)
     }
     window.addEventListener(OPEN_REF_EVENT, on)
     return () => window.removeEventListener(OPEN_REF_EVENT, on)
-  }, [jumpTo, showProject])
+  }, [jumpTo, showProject, openHost])
 
   const instanceStats = useMemo(() => {
     const m = new Map<string, { total: number; running: number; bad: number }>()
@@ -519,6 +534,7 @@ export function useDeployController(
       onOpenLogs={setLogTarget}
       onOpenCaddy={setCaddyTarget}
       onOpenTerminal={openDeployTerminal}
+      onOpenHost={openHost}
       onRequestConfirm={confirm}
       onNotify={notify}
       focusDeploymentId={focusRef?.startsWith('deploy:') ? focusRef.slice(7) : undefined}
@@ -539,6 +555,11 @@ export function useDeployController(
           onOpenLogs={setLogTarget}
           onOpenCaddy={setCaddyTarget}
           onNotify={notify}
+          onOpenHost={openHost}
+          onOpenHostInstances={openHostInstances}
+          onOpenProject={(id) => showProject(id)}
+          onOpenProjects={() => openProjRef.current('', '')}
+          onOpenPage={setTab}
         />
       )}
       {tab === 'hosts' && (
@@ -555,6 +576,7 @@ export function useDeployController(
           request={hostRequest}
           onRequestConfirm={confirm}
           onNotify={notify}
+          onOpenInstances={openHostInstances}
         />
       )}
       {tab === 'deployments' && (
@@ -568,6 +590,8 @@ export function useDeployController(
           focusId={focus?.tab === 'deployments' ? focus.id : undefined}
           focusSeq={focus?.seq}
           onOpenProject={(projectId) => showProject(projectId)}
+          hostFilter={hostFilter}
+          onOpenHost={openHost}
           onOpenTerminal={openDeployTerminal}
           onOpenEnv={(dep, project) => setEnvTarget({ kind: 'deployment', deployment: dep, project })}
           onOpenLogs={setLogTarget}

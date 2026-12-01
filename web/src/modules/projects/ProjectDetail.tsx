@@ -49,7 +49,7 @@ import {
 
 export type DetailTab = 'overview' | 'plan' | 'commits' | 'changes' | 'branches' | 'scripts' | 'ci' | 'deploy'
 
-const TABS: { value: DetailTab; label: string }[] = [
+export const TABS: { value: DetailTab; label: string }[] = [
   { value: 'overview', label: '概览' },
   { value: 'plan', label: '计划' },
   { value: 'commits', label: '提交' },
@@ -70,6 +70,7 @@ export function ProjectDetail({
   onChanged,
   onRemoved,
   renderDeploy,
+  onTab,
 }: {
   project: HubProject
   focus?: PlanFocus | null
@@ -77,6 +78,8 @@ export function ProjectDetail({
   onRemoved: (id: string) => void
   /** The 部署 tab (rendered by the deploy controller, which owns its dialogs). */
   renderDeploy: (focus?: PlanFocus | null) => ReactNode
+  /** Reports the open tab (so "back" can return to it). */
+  onTab?: (t: DetailTab) => void
 }) {
   const { notify, confirm } = useShell()
   const repoless = !project.local_dir
@@ -110,7 +113,8 @@ export function ProjectDetail({
   // A task / milestone reference (calendar, reminder) opens the plan.
   useEffect(() => {
     if (!focus) return
-    if (focus.ref === 'deploy' || focus.ref.startsWith('deploy:')) setTab('deploy')
+    if (focus.ref.startsWith('tab:')) setTab(focus.ref.slice(4) as DetailTab)
+    else if (focus.ref === 'deploy' || focus.ref.startsWith('deploy:')) setTab('deploy')
     else if (focus.ref.startsWith('run:')) setTab('ci')
     else if (focus.ref.startsWith('script:')) setTab('scripts')
     else if (focus.ref === 'release') setTab('branches')
@@ -120,6 +124,7 @@ export function ProjectDetail({
   const focusScript = focus?.ref.startsWith('script:') ? focus.ref.slice(7) : null
   const planFocus = focus && /^(task|milestone):/.test(focus.ref) ? focus : null
   const [releasing, setReleasing] = useState(false)
+  useEffect(() => onTab?.(tab), [tab, onTab])
 
   // Re-read when the window regains focus: the user probably committed in their editor.
   useEffect(() => {

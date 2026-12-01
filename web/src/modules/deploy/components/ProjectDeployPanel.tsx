@@ -34,6 +34,7 @@ export interface ProjectDeployPanelProps {
   onOpenLogs: (d: Deployment) => void
   onOpenCaddy: (d: Deployment) => void
   onOpenTerminal: (d: Deployment) => void
+  onOpenHost: (hostId: string) => void
   onRequestConfirm: (state: ConfirmState) => void
   onNotify: (msg: string, isError?: boolean) => void
   focusDeploymentId?: string
@@ -139,6 +140,7 @@ export function ProjectDeployPanel(props: ProjectDeployPanelProps) {
         focusSeq={props.focusSeq}
         onOpenProject={() => {}}
         onOpenTerminal={props.onOpenTerminal}
+        onOpenHost={props.onOpenHost}
         onOpenEnv={props.onOpenEnv}
         onOpenLogs={props.onOpenLogs}
         onOpenCaddy={props.onOpenCaddy}

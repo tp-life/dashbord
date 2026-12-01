@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { FolderGit2, FolderPlus, GitBranch, LayoutList, Loader2, Plus, RefreshCw, Zap } from 'lucide-react'
+import { ArrowLeft, FolderGit2, FolderPlus, GitBranch, LayoutList, Loader2, Plus, RefreshCw, Zap } from 'lucide-react'
 import { deployTabKey, readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
@@ -10,7 +10,8 @@ import { isDirty, projectsApi, relTime, type HubProject } from './api'
 import { ImportDialog } from './ImportDialog'
 import { useDeployController, type DeployTab } from '../deploy/DeployModule'
 import { ServiceEditorModal, ServiceTypeBadge } from '../deploy/components/ServiceEditor'
-import { ProjectDetail } from './ProjectDetail'
+import { ProjectDetail, TABS as DETAIL_TABS, type DetailTab } from './ProjectDetail'
+import { useModuleLabel } from '../../workbench/shared'
 
 const ALL = 'all'
 
@@ -40,7 +41,8 @@ function readRecent(): string[] {
  * 远程部署 module (instances, services, inspection, machines, init scripts, DNS) in one sidebar.
  */
 export function ProjectsModule({ active }: { active: boolean }) {
-  const { notify, setModule } = useShell()
+  const { notify, setModule, module: shellModule } = useShell()
+  const moduleLabel = useModuleLabel()
   const [recent, setRecent] = useState<string[]>(readRecent)
   const [list, setList] = useState<HubProject[] | null>(null)
   const [sel, setSelState] = useState<string>(() => {
@@ -51,6 +53,20 @@ export function ProjectsModule({ active }: { active: boolean }) {
   // Task / milestone reference to open in the selected project's plan.
   const [focus, setFocus] = useState<(PlanFocus & { projectId: string }) | null>(null)
   const [refreshing, setRefreshing] = useState(false)
+
+  // "← 返回": where a jump (instance → machine, overview → project, link from another module) came from.
+  const [back, setBack] = useState<{ module?: string; sel?: string; tab?: DetailTab } | null>(null)
+  const detailTab = useRef<DetailTab | undefined>(undefined)
+  const here = useRef({ module: shellModule, sel })
+  here.current = { module: shellModule, sel }
+  const onDetailTab = useCallback((t: DetailTab) => {
+    detailTab.current = t
+  }, [])
+  const remember = useCallback(() => {
+    const h = here.current
+    if (h.module !== 'projects') setBack({ module: h.module })
+    else setBack({ sel: h.sel, tab: detailTab.current })
+  }, [])
 
   const select = useCallback((id: string) => {
     setFocus(null)
@@ -71,18 +87,21 @@ export function ProjectsModule({ active }: { active: boolean }) {
   const deploy = useDeployController(
     useCallback(
       (t: DeployTab) => {
+        if (here.current.module !== 'projects' || here.current.sel !== deployTabKey(t)) remember()
         setModule('projects')
         select(deployTabKey(t))
       },
-      [setModule, select],
+      [setModule, select, remember],
     ),
     useCallback(
       (id: string, ref: string) => {
+        remember()
         setModule('projects')
-        select(id)
+        select(id || ALL)
+        if (!id) return
         setFocus((f) => ({ projectId: id, ref, seq: (f?.seq || 0) + 1 }))
       },
-      [setModule, select],
+      [setModule, select, remember],
     ),
   )
   const [creating, setCreating] = useState(false)
@@ -113,6 +132,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
     const on = () => {
       const h = readHash()
       if (h.module !== 'projects') return
+      if (here.current.module !== 'projects' || here.current.sel !== (h.tab || ALL)) remember()
       setSelState(h.tab || ALL)
       // Old "#deploy/<tab>" links: show the canonical address.
       if (!window.location.hash.startsWith('#projects')) writeHash('projects', h.tab)
@@ -126,6 +146,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
     const on = (e: Event) => {
       const d = (e as CustomEvent<{ module: string; tab?: string; ref: string }>).detail
       if (d.module !== 'projects' || !d.tab) return
+      if (here.current.sel !== d.tab) remember()
       setSelState(d.tab)
       setFocus((f) => ({
         projectId: d.tab!,
@@ -169,7 +190,9 @@ export function ProjectsModule({ active }: { active: boolean }) {
 
   const visible = useMemo(() => (list || []).filter((p) => !p.archived), [list])
   const nav = useMemo<NavItem[]>(() => {
-    const items: NavItem[] = [{ id: ALL, label: '全部项目', icon: LayoutList }]
+    // 概览 (deploy "overview": alerts of both modules, machines and instances) comes first.
+    const items: NavItem[] = deploy.navItems.filter((it) => it.id === 'overview').map((it) => ({ ...it, id: deployTabKey(it.id) }))
+    items.push({ id: ALL, label: '全部项目', icon: LayoutList })
     // Recently opened projects, filled up to RECENT_MAX; the open one is always listed.
     const byId = new Map(visible.map((p) => [p.id, p]))
     const shown: HubProject[] = []
@@ -202,7 +225,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
         icon: FolderGit2,
         section: '已归档',
       })
-    for (const it of deploy.navItems) items.push({ ...it, id: deployTabKey(it.id) })
+    for (const it of deploy.navItems) if (it.id !== 'overview') items.push({ ...it, id: deployTabKey(it.id) })
     return items
   }, [visible, list, sel, recent, deploy.navItems])
 
@@ -231,6 +254,33 @@ export function ProjectsModule({ active }: { active: boolean }) {
 
   if (!active) return null
   const current = list?.find((p) => p.id === sel)
+  // Plain navigation (sidebar, list) forgets the jump origin.
+  const pick = (id: string) => {
+    setBack(null)
+    select(id)
+  }
+  const goBack = () => {
+    if (!back) return
+    setBack(null)
+    if (back.module) {
+      setModule(back.module as any)
+      return
+    }
+    const to = back.sel || ALL
+    select(to)
+    if (back.tab && list?.some((p) => p.id === to)) setFocus((f) => ({ projectId: to, ref: 'tab:' + back.tab, seq: (f?.seq || 0) + 1 }))
+  }
+  const backLabel = !back
+    ? ''
+    : back.module
+    ? moduleLabel(back.module)
+    : !back.sel || back.sel === ALL
+    ? '全部项目'
+    : (() => {
+        const p = list?.find((x) => x.id === back.sel)
+        if (p) return back.tab && back.tab !== 'overview' ? `${p.name} · ${DETAIL_TABS.find((t) => t.value === back.tab)?.label || ''}` : p.name
+        return nav.find((n) => n.id === back.sel)?.label || '上一页'
+      })()
   const deployTab = DEPLOY_KEYS[sel]
 
   return (
@@ -246,9 +296,14 @@ export function ProjectsModule({ active }: { active: boolean }) {
             </button>
           </div>
         }
-        nav={<SidebarNav items={nav} active={current || deployTab ? sel : ALL} onSelect={select} />}
+        nav={<SidebarNav items={nav} active={current || deployTab ? sel : ALL} onSelect={pick} />}
         footer={<PanelSettingsFooter label="仓库每 5 分钟检查 · 无 Agent 部署" extra={deploy.footerExtra} />}
       >
+        {back && (
+          <button type="button" onClick={goBack} className="mb-4 inline-flex items-center gap-1 text-[13px] text-muted hover:text-ink">
+            <ArrowLeft className="h-3.5 w-3.5" /> 返回 {backLabel}
+          </button>
+        )}
         {deployTab ? (
           deploy.page(deployTab)
         ) : list === null ? (
@@ -260,6 +315,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
             key={current.id}
             project={current}
             focus={focus?.projectId === current.id ? focus : null}
+            onTab={onDetailTab}
             onChanged={upsert}
             onRemoved={(id) => {
               setList((l) => (l || []).filter((p) => p.id !== id))
@@ -284,7 +340,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
             list={list}
             stats={deploy.instanceStats}
             initialFilter={sel === 'services' ? 'deploy' : 'all'}
-            onOpen={select}
+            onOpen={pick}
             onImport={() => setImporting(true)}
             onCreateService={() => setCreating(true)}
             onRefresh={refreshAll}

@@ -117,7 +117,7 @@ export function ModuleCard({ s, icon, onOpen, style }: { s: ModuleSummary; icon?
 
 const SEVERITY_RANK: Partial<Record<Tone, number>> = { error: 0, warn: 1 }
 
-function AlertsBar({ summaries, label }: { summaries: ModuleSummary[]; label: (id: string) => string }) {
+export function AlertsBar({ summaries, label }: { summaries: ModuleSummary[]; label: (id: string) => string }) {
   const [expanded, setExpanded] = useState(false)
   const alerts: (Alert & { module: string })[] = summaries
     .flatMap((s) => s.alerts.map((a) => ({ ...a, module: s.module_id })))

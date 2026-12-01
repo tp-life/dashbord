@@ -32,7 +32,7 @@ import { useEscape } from '../../../hooks/useEscape'
 import { useFormGuard } from '../../../hooks/useFormGuard'
 import { StatusBadge } from './OverviewPage'
 import type { Deployment, Host, Project, Release } from '../../../types'
-import { Card, EmptyState, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar } from '../../../ui/kit'
+import { Card, EmptyState, PageHeader, Pill, RowMenu, SearchField, Segmented, StatusDot, Tag, Toolbar } from '../../../ui/kit'
 
 interface Props {
   deployments: Deployment[]
@@ -53,6 +53,10 @@ interface Props {
   onOpenTerminal: (d: Deployment) => void
   /** Only this project's instances (embedded in the project's 部署 tab). */
   projectId?: string
+  /** Show only the instances on this machine (from 机器); seq re-triggers. */
+  hostFilter?: { hostId: string; seq: number } | null
+  /** Opens a machine on the 机器 page. */
+  onOpenHost?: (hostId: string) => void
 }
 
 export function DeploymentsPage({
@@ -72,11 +76,14 @@ export function DeploymentsPage({
   onOpenProject,
   onOpenTerminal,
   projectId,
+  hostFilter,
+  onOpenHost,
 }: Props) {
   const scoped = Boolean(projectId)
   const deployments = useMemo(() => (projectId ? allDeployments.filter((d) => d.project_id === projectId) : allDeployments), [allDeployments, projectId])
   const [highlight, setHighlight] = useState<string | null>(null)
-  const [viewMode, setViewMode] = useState<'grouped' | 'flat'>('grouped')
+  const [viewMode, setViewMode] = useState<'grouped' | 'host' | 'flat'>('grouped')
+  const [hostId, setHostId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'abnormal' | 'unreleased'>('all')
 
@@ -109,6 +116,24 @@ export function DeploymentsPage({
     }
   }, [focusId, focusSeq])
 
+  // Jumped here from a machine: show only its instances.
+  useEffect(() => {
+    if (!hostFilter) return
+    setHostId(hostFilter.hostId)
+    setSearch('')
+    setStatusFilter('all')
+  }, [hostFilter])
+  const filterHost = hostId ? hosts.find((h) => h.id === hostId) : undefined
+
+  const hostLink = (d: Deployment, className: string) =>
+    onOpenHost ? (
+      <button type="button" onClick={() => onOpenHost(d.host_id)} title="在「机器」中查看" className={`${className} text-left hover:text-primary hover:underline`}>
+        {d.host_name}
+      </button>
+    ) : (
+      <span className={className}>{d.host_name}</span>
+    )
+
   const projectLink = (projectId: string, children: React.ReactNode, className = 'font-medium text-ink') => (
     <button type="button" onClick={() => onOpenProject(projectId)} title="打开项目的部署页" className={`${className} text-left hover:text-primary hover:underline`}>
       {children}
@@ -124,6 +149,7 @@ export function DeploymentsPage({
   const filteredDeployments = useMemo(() => {
     const q = search.trim().toLowerCase()
     return deployments.filter((d) => {
+      if (hostId && d.host_id !== hostId) return false
       if (statusFilter === 'running' && d.runtime_status !== 'running') return false
       if (statusFilter === 'abnormal' && d.runtime_status !== 'stopped' && d.runtime_status !== 'failed') return false
       if (statusFilter === 'unreleased' && d.current_release) return false
@@ -137,7 +163,7 @@ export function DeploymentsPage({
         (d.caddy_config?.listen_addr || '').toLowerCase().includes(q)
       )
     })
-  }, [deployments, search, statusFilter])
+  }, [deployments, search, statusFilter, hostId])
 
   const groupedByProject = useMemo(() => {
     const map = new Map<string, { project?: Project; projectName: string; items: Deployment[] }>()
@@ -155,6 +181,16 @@ export function DeploymentsPage({
     }
     return Array.from(map.values())
   }, [filteredDeployments, projectById])
+
+  const groupedByHost = useMemo(() => {
+    const map = new Map<string, { host?: Host; hostName: string; items: Deployment[] }>()
+    for (const d of filteredDeployments) {
+      const g = map.get(d.host_id)
+      if (g) g.items.push(d)
+      else map.set(d.host_id, { host: hosts.find((h) => h.id === d.host_id), hostName: d.host_name || '未知机器', items: [d] })
+    }
+    return Array.from(map.values()).sort((a, b) => a.hostName.localeCompare(b.hostName))
+  }, [filteredDeployments, hosts])
 
   const defaultModeForProject = (p?: Project): Deployment['process_mode'] => {
     if (!p) return 'systemd'
@@ -374,7 +410,8 @@ export function DeploymentsPage({
 
   const selectedProjectForForm = form.project_id ? projectById.get(form.project_id) : undefined
 
-  const renderDeploymentRow = (d: Deployment, showProject: boolean) => {
+  /** showProject: service name above the machine; byHost: service only (rows grouped by machine). */
+  const renderDeploymentRow = (d: Deployment, showProject: boolean, byHost = false) => {
     const proj = projectById.get(d.project_id)
     const defaultEnvCount = proj?.default_env_vars?.length || 0
     const instanceEnvCount = d.env_vars?.length || 0
@@ -387,11 +424,13 @@ export function DeploymentsPage({
           <StatusBadge status={d.runtime_status} />
         </td>
         <td>
-          {showProject && <div>{projectLink(d.project_id, d.project_name)}</div>}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className={showProject ? 'text-body' : 'font-medium text-ink'}>{d.host_name}</span>
-            <span className="font-mono text-[12px] text-muted">{d.host_address}</span>
-          </div>
+          {(showProject || byHost) && <div>{projectLink(d.project_id, d.project_name)}</div>}
+          {!byHost && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {hostLink(d, showProject ? 'text-body' : 'font-medium text-ink')}
+              <span className="font-mono text-[12px] text-muted">{d.host_address}</span>
+            </div>
+          )}
           <div className="mt-1 flex flex-wrap items-center gap-1">
             {d.instance_name && (
               <button type="button" onClick={() => onOpenProject(d.project_id)} title="打开项目的部署页">
@@ -461,13 +500,13 @@ export function DeploymentsPage({
     )
   }
 
-  const renderTable = (items: Deployment[], showProject: boolean) => (
+  const renderTable = (items: Deployment[], showProject: boolean, byHost = false) => (
     <div className="overflow-x-auto">
       <table className="ui-table min-w-[1000px]">
         <thead>
           <tr>
             <th>状态</th>
-            <th>{showProject ? '服务 / 机器' : '机器'}</th>
+            <th>{byHost ? '服务' : showProject ? '服务 / 机器' : '机器'}</th>
             <th>版本</th>
             <th>目录 / 服务名</th>
             <th className="text-right" title="环境变量 / 配置文件">
@@ -476,7 +515,7 @@ export function DeploymentsPage({
             <th className="w-px text-right">操作</th>
           </tr>
         </thead>
-        <tbody>{items.map((d) => renderDeploymentRow(d, showProject))}</tbody>
+        <tbody>{items.map((d) => renderDeploymentRow(d, showProject, byHost))}</tbody>
       </table>
     </div>
   )
@@ -539,12 +578,19 @@ export function DeploymentsPage({
               onChange={(v) => setViewMode(v as any)}
               options={[
                 { value: 'grouped', label: '按服务分组' },
+                { value: 'host', label: '按机器分组' },
                 { value: 'flat', label: '平铺列表' },
               ]}
             />
           }
         >
           <SearchField value={search} onChange={setSearch} placeholder="搜索服务、机器、实例或域名" />
+          {hostId && (
+            <button type="button" className="ui-btn h-8" onClick={() => setHostId(null)} title="显示所有机器的实例">
+              机器：{filterHost?.name || '未知'}
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
           <Segmented
             value={statusFilter as string}
             onChange={(v) => setStatusFilter(v as any)}
@@ -582,6 +628,39 @@ export function DeploymentsPage({
         <EmptyState icon={Search} title="没有匹配的部署实例" description="调整搜索词或状态筛选。" />
       ) : viewMode === 'flat' || scoped ? (
         <Card flush>{renderTable(filteredDeployments, !scoped)}</Card>
+      ) : viewMode === 'host' ? (
+        <div className="space-y-5">
+          {groupedByHost.map((grp) => {
+            const running = grp.items.filter((x) => x.runtime_status === 'running').length
+            const services = new Set(grp.items.map((x) => x.project_id)).size
+            const tone = grp.host?.status === 'online' ? 'ok' : grp.host?.status === 'offline' ? 'error' : 'neutral'
+            return (
+              <Card
+                key={grp.host?.id || grp.hostName}
+                flush
+                title={
+                  <span className="flex flex-wrap items-center gap-2">
+                    <StatusDot tone={tone} live={tone === 'ok'} />
+                    {grp.host && onOpenHost ? (
+                      <button type="button" className="text-ink hover:text-primary hover:underline" onClick={() => onOpenHost(grp.host!.id)} title="在「机器」中查看">
+                        {grp.hostName}
+                      </button>
+                    ) : (
+                      grp.hostName
+                    )}
+                    {grp.host && <span className="font-mono text-[12px] font-normal text-muted">{grp.host.host}</span>}
+                    <Pill tone={running === grp.items.length ? 'ok' : 'warn'} dot>
+                      {running}/{grp.items.length} 运行中
+                    </Pill>
+                  </span>
+                }
+                description={`${grp.items.length} 个实例 · ${services} 个服务`}
+              >
+                {renderTable(grp.items, false, true)}
+              </Card>
+            )
+          })}
+        </div>
       ) : (
         <div className="space-y-5">
           {groupedByProject.map((grp) => {
