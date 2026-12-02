@@ -258,7 +258,8 @@ func (m *Module) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
-	var s store.MarketSettings
+	// Decode over the saved settings so a partial body keeps the other fields.
+	s, _ := m.st.GetMarketSettings()
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&s); err != nil {
 		badRequest(w, errors.New("请求格式不正确"))
 		return

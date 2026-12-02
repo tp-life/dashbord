@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowDownWideNarrow, Bitcoin, CandlestickChart, GripVertical, Loader2, RefreshCw, Search, Trash2 } from 'lucide-react'
+import { ArrowDownWideNarrow, Bitcoin, CandlestickChart, GripVertical, Loader2, RefreshCw, Search, Settings2, Trash2 } from 'lucide-react'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useShell } from '../../shell/context'
@@ -22,6 +22,7 @@ import {
   type Board,
   type Quote,
   type SearchItem,
+  type TickerSettings,
 } from './api'
 import { ChangePill, IndexCell, KindTag, PriceSpark, SessionBadge, StarButton } from './parts'
 
@@ -48,6 +49,8 @@ export function MarketModule({ active }: { active: boolean }) {
   }, [active, board])
   const [settings, saveSettings] = useMarketSettings()
   const { notify } = useShell()
+  const saveTicker = (p: Partial<TickerSettings>) =>
+    saveSettings({ ...settings, ticker: { ...settings.ticker, ...p } }).catch((e) => notify('保存失败：' + e.message, true))
 
   if (!active) return null
   return (
@@ -59,14 +62,24 @@ export function MarketModule({ active }: { active: boolean }) {
         key={board}
         board={board}
         upColor={
-          <Segmented
-            value={settings.up_color}
-            onChange={(v) => saveSettings({ up_color: v }).catch((e) => notify('保存失败：' + e.message, true))}
-            options={[
-              { value: 'red', label: '红涨绿跌' },
-              { value: 'green', label: '绿涨红跌' },
-            ]}
-          />
+          <div className="flex items-center gap-1.5">
+            <Segmented
+              value={settings.up_color}
+              onChange={(v) => saveSettings({ ...settings, up_color: v }).catch((e) => notify('保存失败：' + e.message, true))}
+              options={[
+                { value: 'red', label: '红涨绿跌' },
+                { value: 'green', label: '绿涨红跌' },
+              ]}
+            />
+            <RowMenu
+              label="行情设置"
+              icon={Settings2}
+              items={[
+                { label: '底部滚动行情', checked: !settings.ticker.hidden, onClick: () => saveTicker({ hidden: !settings.ticker.hidden }) },
+                { label: '在行情页也显示', checked: settings.ticker.show_on_market, disabled: settings.ticker.hidden, onClick: () => saveTicker({ show_on_market: !settings.ticker.show_on_market }) },
+              ]}
+            />
+          </div>
         }
       />
     </ShellLayout>

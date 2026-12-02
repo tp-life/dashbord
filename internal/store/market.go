@@ -27,6 +27,38 @@ type MarketWatch struct {
 type MarketSettings struct {
 	// UpColor is the colour of rising prices: "red" (red up / green down, the default) or "green".
 	UpColor string `json:"up_color"`
+	// Ticker configures the bottom scrolling bar shown on every page.
+	Ticker TickerSettings `json:"ticker"`
+}
+
+// TickerSettings configure the site-wide bottom ticker bar.
+type TickerSettings struct {
+	// Hidden turns the bar off (the zero value keeps it on).
+	Hidden bool `json:"hidden"`
+	// Boards is "both" (default), "cn" or "crypto".
+	Boards string `json:"boards"`
+	// Speed is "slow", "normal" (default) or "fast".
+	Speed string `json:"speed"`
+	// ShowOnMarket keeps the bar on the 行情 page itself (hidden there by default).
+	ShowOnMarket bool `json:"show_on_market"`
+	// PctOnly drops prices and shows only the change percentage.
+	PctOnly bool `json:"pct_only"`
+}
+
+func (v *MarketSettings) normalize() {
+	if v.UpColor != "green" {
+		v.UpColor = "red"
+	}
+	switch v.Ticker.Boards {
+	case "cn", "crypto":
+	default:
+		v.Ticker.Boards = "both"
+	}
+	switch v.Ticker.Speed {
+	case "slow", "fast":
+	default:
+		v.Ticker.Speed = "normal"
+	}
 }
 
 const (
@@ -35,7 +67,11 @@ const (
 	MaxMarketWatch = 200
 )
 
-func DefaultMarketSettings() MarketSettings { return MarketSettings{UpColor: "red"} }
+func DefaultMarketSettings() MarketSettings {
+	v := MarketSettings{}
+	v.normalize()
+	return v
+}
 
 func (s *Store) migrateMarket() error {
 	_, err := s.db.Exec(`
@@ -145,15 +181,11 @@ func (s *Store) GetMarketSettings() (MarketSettings, error) {
 	if _, err := s.getEncryptedSetting(marketSettingsKey, &out); err != nil {
 		return DefaultMarketSettings(), err
 	}
-	if out.UpColor != "green" {
-		out.UpColor = "red"
-	}
+	out.normalize()
 	return out, nil
 }
 
 func (s *Store) SaveMarketSettings(v MarketSettings) error {
-	if v.UpColor != "green" {
-		v.UpColor = "red"
-	}
+	v.normalize()
 	return s.saveEncryptedSetting(marketSettingsKey, v)
 }

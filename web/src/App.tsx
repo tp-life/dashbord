@@ -393,7 +393,7 @@ export default function App() {
 
         {toasts.length > 0 && (
           <div
-            className={`ui-toast-stack pointer-events-none fixed right-5 z-[80] ${terms.length > (activeTerm ? 1 : 0) ? 'bottom-16' : 'bottom-5'} flex w-[388px] max-w-[calc(100vw-2.5rem)] flex-col items-end gap-2.5`}
+            className={`ui-toast-stack pointer-events-none fixed right-5 z-[80] ${terms.length > (activeTerm ? 1 : 0) ? 'bottom-[calc(var(--ticker-h,0px)+4rem)]' : 'bottom-[calc(var(--ticker-h,0px)+1.25rem)]'} flex w-[388px] max-w-[calc(100vw-2.5rem)] flex-col items-end gap-2.5`}
             role="status"
             aria-live="polite"
             onMouseEnter={pauseToasts}

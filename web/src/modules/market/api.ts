@@ -96,9 +96,20 @@ export interface Watch {
   created_at: string
 }
 
+export interface TickerSettings {
+  hidden: boolean
+  boards: 'both' | 'cn' | 'crypto'
+  speed: 'slow' | 'normal' | 'fast'
+  show_on_market: boolean
+  pct_only: boolean
+}
+
 export interface MarketSettings {
   up_color: 'red' | 'green'
+  ticker: TickerSettings
 }
+
+export const DEFAULT_TICKER: TickerSettings = { hidden: false, boards: 'both', speed: 'normal', show_on_market: false, pct_only: false }
 
 export const marketApi = {
   board: (board: Board) => api<BoardQuotes>(`/api/market/quotes?board=${board}`),
@@ -204,15 +215,27 @@ export const toneText = (v: number) => (v > 0 ? 'text-rise' : v < 0 ? 'text-fall
 
 // ---------------------------------------------------------------- settings (shared, applied to <html>)
 
-let settings: MarketSettings = { up_color: (localStorage.getItem('dashbord_market_up') as 'red' | 'green') || 'red' }
+let settings: MarketSettings = {
+  up_color: (localStorage.getItem('dashbord_market_up') as 'red' | 'green') || 'red',
+  ticker: readTickerCache(),
+}
+
+function readTickerCache(): TickerSettings {
+  try {
+    return { ...DEFAULT_TICKER, ...JSON.parse(localStorage.getItem('dashbord_market_ticker') || '{}') }
+  } catch {
+    return DEFAULT_TICKER
+  }
+}
 const listeners = new Set<() => void>()
 let loaded = false
 
 function applySettings(s: MarketSettings) {
-  settings = s
+  settings = { ...s, ticker: { ...DEFAULT_TICKER, ...s.ticker } }
   document.documentElement.dataset.marketUp = s.up_color
   try {
     localStorage.setItem('dashbord_market_up', s.up_color)
+    localStorage.setItem('dashbord_market_ticker', JSON.stringify(settings.ticker))
   } catch {
     // ignore
   }
@@ -283,61 +306,124 @@ function usePageVisible(): boolean {
 /** Which way each price moved on the latest refresh (for the flash). */
 export type Moves = Record<string, { dir: 1 | -1; at: number }>
 
-/**
- * Polls a board while `active` and the tab is visible: every 3 s while prices move (A 股 in
- * session, crypto always), once a minute otherwise. Refreshes at once on watchlist changes.
- */
-export function useBoardQuotes(board: Board, active: boolean) {
-  const [data, setData] = useState<BoardQuotes | null>(null)
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [moves, setMoves] = useState<Moves>({})
-  const visible = usePageVisible()
-  const prev = useRef(new Map<string, number>())
-  const seq = useRef(0)
+interface BoardState {
+  data: BoardQuotes | null
+  error: string
+  loading: boolean
+  moves: Moves
+}
 
-  const load = useCallback(async () => {
-    const my = ++seq.current
-    setLoading(true)
+/**
+ * One poller per board shared by every subscriber (home cards, ticker bar, 行情 page): it runs
+ * while anyone is subscribed and the tab is visible, every 3 s while prices move (A 股 in
+ * session, crypto always), once a minute otherwise.
+ */
+class BoardStore {
+  state: BoardState = { data: null, error: '', loading: false, moves: {} }
+  private listeners = new Set<() => void>()
+  private subs = 0
+  private prev = new Map<string, number>()
+  private seq = 0
+  private timer: ReturnType<typeof setTimeout> | null = null
+  private debounce: ReturnType<typeof setTimeout> | null = null
+  private lastLoad = 0
+
+  constructor(private board: Board) {
+    document.addEventListener('visibilitychange', () => this.schedule(0))
+  }
+
+  private set(p: Partial<BoardState>) {
+    this.state = { ...this.state, ...p }
+    this.listeners.forEach((l) => l())
+  }
+
+  subscribe = (cb: () => void) => {
+    this.listeners.add(cb)
+    return () => this.listeners.delete(cb)
+  }
+
+  get = () => this.state
+
+  private get interval() {
+    return this.board === 'crypto' || isLive(this.state.data?.status) ? 3000 : 60000
+  }
+
+  /** (Re)arms the poll: `delay` ms from now, or the regular interval if omitted. */
+  private schedule(delay?: number) {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+    if (!this.subs || document.hidden) return
+    const wait = delay ?? Math.max(0, this.lastLoad + this.interval - Date.now())
+    this.timer = setTimeout(() => this.load(), wait)
+  }
+
+  acquire() {
+    this.subs++
+    if (this.subs === 1) this.schedule()
+    else if (!this.state.data && !this.state.loading) this.schedule(0)
+  }
+
+  release() {
+    this.subs = Math.max(0, this.subs - 1)
+    if (!this.subs) this.schedule()
+  }
+
+  /** Coalesces bursts of watchlist events into one refresh. */
+  invalidate() {
+    if (this.debounce) clearTimeout(this.debounce)
+    this.debounce = setTimeout(() => {
+      this.load()
+      reloadMarketSettings()
+    }, 200)
+  }
+
+  load = async () => {
+    const my = ++this.seq
+    this.lastLoad = Date.now()
+    this.set({ loading: true })
     try {
-      const d = await marketApi.board(board)
-      if (my !== seq.current) return
+      const d = await marketApi.board(this.board)
+      if (my !== this.seq) return
       const now = Date.now()
       const next: Moves = {}
       for (const q of [...d.items, ...(d.indices || [])]) {
-        const p = prev.current.get(q.ref)
+        const p = this.prev.get(q.ref)
         if (p !== undefined && q.price && p !== q.price) next[q.ref] = { dir: q.price > p ? 1 : -1, at: now }
-        if (q.price) prev.current.set(q.ref, q.price)
+        if (q.price) this.prev.set(q.ref, q.price)
       }
-      if (Object.keys(next).length) setMoves((m) => ({ ...m, ...next }))
-      setData(d)
-      setError(d.items.every((q) => !q.price) && d.errors?.length ? d.errors.join('；') : '')
+      this.set({
+        data: d,
+        moves: Object.keys(next).length ? { ...this.state.moves, ...next } : this.state.moves,
+        error: d.items.every((q) => !q.price) && d.errors?.length ? d.errors.join('；') : '',
+      })
     } catch (e: any) {
-      if (my === seq.current) setError(e?.message || '请求失败')
+      if (my === this.seq) this.set({ error: e?.message || '请求失败' })
     } finally {
-      if (my === seq.current) setLoading(false)
+      if (my === this.seq) {
+        this.set({ loading: false })
+        this.schedule()
+      }
     }
-  }, [board])
+  }
+}
 
-  const live = board === 'crypto' || isLive(data?.status)
+const stores: Partial<Record<Board, BoardStore>> = {}
+const storeOf = (b: Board) => (stores[b] ??= new BoardStore(b))
+
+/** Live quotes of a board's watchlist (or defaults); polled while `active` and the tab is visible. */
+export function useBoardQuotes(board: Board, active: boolean) {
+  const store = storeOf(board)
+  const st = useSyncExternalStore(store.subscribe, store.get)
   useEffect(() => {
-    if (!active || !visible) return
-    load()
-    const t = setInterval(load, live ? 3000 : 60000)
-    return () => clearInterval(t)
-  }, [active, visible, live, load])
-
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+    if (!active) return
+    store.acquire()
+    return () => store.release()
+  }, [store, active])
   useLiveEvent((m) => {
-    if (m.type !== 'market.changed') return
-    if (timer.current) clearTimeout(timer.current)
-    timer.current = setTimeout(() => {
-      load()
-      reloadMarketSettings()
-    }, 200)
+    if (m.type !== 'market.changed' || !active) return
+    store.invalidate()
   })
-
-  return { data, error, loading, moves, reload: load }
+  return { data: st.data, error: st.error, loading: st.loading, moves: st.moves, reload: store.load }
 }
 
 /** Small price series for the visible rows, refreshed every minute. */
