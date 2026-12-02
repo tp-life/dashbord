@@ -35,8 +35,9 @@ type Module struct {
 	hist     map[string][]MetricPoint
 	hostInfo HostInfo
 
-	sniff  sniffCache
-	aboutC aboutCache
+	sniff      sniffCache
+	aboutC     aboutCache
+	procReader func(ctx context.Context, pid int32, withOpen bool) (procSnap, bool) // tests only
 
 	discMu    sync.Mutex
 	discCache map[string]discEntry

@@ -3,11 +3,14 @@ package localsvc
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"testing"
+
+	"dashbord/internal/store"
 )
 
 func touchFile(t *testing.T, path, content string) string {
@@ -193,5 +196,54 @@ func TestSniffRootOnlyConfig(t *testing.T) {
 		if !cf.Exists || cf.Size != 5 || cf.MTime != "sudo:1795674802.939529726" {
 			t.Fatalf("statPrivileged: %+v", cf)
 		}
+	}
+}
+
+type fakeSniffProvider struct {
+	kind string
+	st   *Status
+	spec *launchSpec
+}
+
+func (f fakeSniffProvider) Kind() string                                                 { return f.kind }
+func (f fakeSniffProvider) Available() bool                                              { return true }
+func (f fakeSniffProvider) Discover(context.Context, string) ([]Candidate, error)        { return nil, nil }
+func (f fakeSniffProvider) Status(context.Context, *store.LocalService) (*Status, error) { return f.st, nil }
+func (f fakeSniffProvider) Control(context.Context, *store.LocalService, string) error   { return nil }
+func (f fakeSniffProvider) Logs(context.Context, *store.LocalService, bool, int) (io.ReadCloser, error) {
+	return nil, nil
+}
+func (f fakeSniffProvider) ConfigFiles(context.Context, *store.LocalService) ([]string, error) {
+	return nil, nil
+}
+func (f fakeSniffProvider) LaunchSpec(context.Context, *store.LocalService) *launchSpec {
+	return f.spec
+}
+
+// Regression: on macOS a non-root dashbord inspecting a root LaunchDaemon (like proxyd) gets
+// Name()="proxyd" from kinfo_proc while argv/env/open files all fail with EPERM. detectConfigs
+// must still fall back to the declared LaunchSpec (e.g. plist ProgramArguments).
+func TestDetectConfigsFallsBackToSpecWhenProcUnreadable(t *testing.T) {
+	dir := t.TempDir()
+	cfg := touchFile(t, filepath.Join(dir, "config.yaml"), "port: 19091\n")
+	pid := os.Getpid()
+
+	m := &Module{
+		r:   newFakeRunner(),
+		col: newCollector(),
+		procReader: func(context.Context, int32, bool) (procSnap, bool) {
+			return procSnap{name: "proxyd", argErr: os.ErrPermission}, true
+		},
+	}
+	p := fakeSniffProvider{
+		kind: store.LocalKindLaunchd,
+		st:   &Status{State: StateRunning, MainPID: pid, PIDs: []int{pid}},
+		spec: &launchSpec{Argv: []string{"/opt/bin/proxyd", "serve", "-c", cfg}},
+	}
+	svc := &store.LocalService{ID: "svc-proxyd", Kind: store.LocalKindLaunchd, Ref: "com.proxyd", Scope: "system"}
+
+	got := m.detectConfigs(context.Background(), p, svc, true)
+	if len(got) != 1 || got[0].Path != cfg || got[0].Via != ViaArgs {
+		t.Fatalf("expected fallback to spec argv config %s, got %+v", cfg, got)
 	}
 }

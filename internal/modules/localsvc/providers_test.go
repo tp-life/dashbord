@@ -195,6 +195,14 @@ func TestLaunchdParsing(t *testing.T) {
 	if !f.lastCall().Sudo {
 		t.Fatal("system domain control must use sudo")
 	}
+
+	// A running launchd job with a live PID populates Since from process creation time.
+	selfPID := strconv.Itoa(os.Getpid())
+	f.on("launchctl print system/com.example.live", "system/com.example.live = {\n\tstate = running\n\tpid = "+selfPID+"\n}\n")
+	st, err = p.Status(context.Background(), &store.LocalService{Ref: "com.example.live", Scope: "system"})
+	if err != nil || st.State != StateRunning || st.Since.IsZero() {
+		t.Fatalf("live launchd status should populate Since: %+v %v", st, err)
+	}
 }
 
 // fakeProcs replaces the process table; kill(pid) removes a process, as SIGTERM would.

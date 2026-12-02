@@ -100,6 +100,7 @@ func (m *Module) detectConfigs(ctx context.Context, p Provider, svc *store.Local
 		spec = ls.LaunchSpec(ctx, svc)
 	}
 	sawProcess := false
+	var procProgs []string
 	// Processes inside containers see a different filesystem: their argv paths mean nothing on the host.
 	if p.Kind() != store.LocalKindDocker {
 		if st, err := p.Status(ctx, svc); err == nil && st != nil {
@@ -112,9 +113,12 @@ func (m *Module) detectConfigs(ctx context.Context, p Provider, svc *store.Local
 				pids = pids[:maxSniffProcs]
 			}
 			for i, pid := range pids {
-				found, ok := m.sniffProc(ctx, pid, i < maxOpenProcs, spec)
+				found, prog, ok := m.sniffProc(ctx, pid, i < maxOpenProcs, spec)
 				if ok {
 					sawProcess = true
+				}
+				if prog != "" {
+					procProgs = append(procProgs, prog)
 				}
 				out = append(out, found...)
 			}
@@ -129,14 +133,19 @@ func (m *Module) detectConfigs(ctx context.Context, p Provider, svc *store.Local
 				out = append(out, detectedConfig{Path: f, Via: ViaEnvFile, Reason: "EnvironmentFile", Unverified: true})
 			}
 		}
-		if !sawProcess {
-			// Not running: fall back to what the declared command line points at.
-			found := sniffArgv(spec.Argv, spec.Cwd, 0)
-			found = append(found, sniffEnv(spec.Env, spec.Cwd)...)
-			if !hasExplicit(found) && len(spec.Argv) > 0 {
-				found = append(found, defaultConfigs(commandName(spec.Argv))...)
+		if !sawProcess || !hasExplicit(out) {
+			// Not running, or the running process's argv/env/files could not be inspected (e.g. a
+			// root daemon on macOS): fall back to what the declared command line points at.
+			out = append(out, sniffArgv(spec.Argv, spec.Cwd, 0)...)
+			out = append(out, sniffEnv(spec.Env, spec.Cwd)...)
+			if len(spec.Argv) > 0 {
+				procProgs = append(procProgs, commandName(spec.Argv))
 			}
-			out = append(out, found...)
+		}
+	}
+	if !hasExplicit(out) {
+		for _, prog := range uniqueStrings(procProgs) {
+			out = append(out, defaultConfigs(prog)...)
 		}
 	}
 	out = mergeDetected(m.verifyPrivileged(ctx, out))
@@ -178,59 +187,79 @@ func (m *Module) forgetSniff(id string) {
 	m.sniff.mu.Unlock()
 }
 
-// sniffProc inspects one running process: argv, environment and open files. ok=false when the
-// process could not be read at all.
-func (m *Module) sniffProc(ctx context.Context, pid int32, withOpen bool, spec *launchSpec) ([]detectedConfig, bool) {
+type procSnap struct {
+	argv   []string
+	argErr error
+	cwd    string
+	name   string
+	env    []string
+	open   []string
+}
+
+func (m *Module) readProcSnap(ctx context.Context, pid int32, withOpen bool) (procSnap, bool) {
+	if m.procReader != nil {
+		return m.procReader(ctx, pid, withOpen)
+	}
 	cp := m.col.proc(ctx, pid)
 	if cp == nil {
-		return nil, false
+		return procSnap{}, false
 	}
+	var s procSnap
 	cp.mu.Lock()
-	argv, argErr := cp.p.CmdlineSliceWithContext(ctx)
-	cwd, _ := cp.p.CwdWithContext(ctx)
-	name, _ := cp.p.NameWithContext(ctx)
-	env, _ := cp.p.EnvironWithContext(ctx)
-	var open []string
+	s.argv, s.argErr = cp.p.CmdlineSliceWithContext(ctx)
+	s.cwd, _ = cp.p.CwdWithContext(ctx)
+	s.name, _ = cp.p.NameWithContext(ctx)
+	s.env, _ = cp.p.EnvironWithContext(ctx)
 	if withOpen {
 		if files, err := cp.p.OpenFilesWithContext(ctx); err == nil {
 			for _, f := range files {
-				open = append(open, f.Path)
+				s.open = append(s.open, f.Path)
 			}
 		}
 	}
 	cp.mu.Unlock()
-	if argErr != nil && name == "" {
-		return nil, false
+	if withOpen && s.open == nil && runtime.GOOS == "darwin" {
+		s.open = m.lsofFiles(ctx, pid)
 	}
-	if cwd == "" && spec != nil {
-		cwd = spec.Cwd // root-owned processes hide their cwd; the unit's WorkingDirectory is the same
+	return s, true
+}
+
+// sniffProc inspects one running process: argv, environment and open files. ok=false when none of
+// argv, environment or open files could be read (e.g. a root process on macOS inspected by a
+// non-root user); prog still carries the process name for default-config fallback.
+func (m *Module) sniffProc(ctx context.Context, pid int32, withOpen bool, spec *launchSpec) ([]detectedConfig, string, bool) {
+	s, ok := m.readProcSnap(ctx, pid, withOpen)
+	if !ok {
+		return nil, "", false
 	}
-	if withOpen && open == nil && runtime.GOOS == "darwin" {
-		open = m.lsofFiles(ctx, pid)
+	if s.cwd == "" && spec != nil {
+		s.cwd = spec.Cwd // root-owned processes hide their cwd; the unit's WorkingDirectory is the same
+	}
+	prog := s.name
+	if len(s.argv) > 0 {
+		prog = commandName(s.argv)
+	}
+	// On macOS (or hidepid Linux), Name() still succeeds via kinfo_proc even when argv, env and open
+	// files are all denied. Only treat the process as inspected when at least one of those succeeded.
+	if (s.argErr != nil || len(s.argv) == 0) && len(s.env) == 0 && len(s.open) == 0 {
+		return nil, prog, false
 	}
 
 	var out []detectedConfig
-	for _, f := range open {
+	for _, f := range s.open {
 		if isConfigCandidate(f) && isRegularFile(f) {
 			out = append(out, detectedConfig{Path: f, Via: ViaOpen, Reason: "进程 " + itoa(int(pid)) + " 正打开该文件"})
 		}
 	}
-	out = append(out, sniffArgv(argv, cwd, 0)...)
+	out = append(out, sniffArgv(s.argv, s.cwd, 0)...)
 	envMap := map[string]string{}
-	for _, kv := range env {
+	for _, kv := range s.env {
 		if k, v, ok := strings.Cut(kv, "="); ok {
 			envMap[k] = v
 		}
 	}
-	out = append(out, sniffEnv(envMap, cwd)...)
-	if !hasExplicit(out) {
-		prog := name
-		if len(argv) > 0 {
-			prog = commandName(argv)
-		}
-		out = append(out, defaultConfigs(prog)...)
-	}
-	return out, true
+	out = append(out, sniffEnv(envMap, s.cwd)...)
+	return out, prog, true
 }
 
 // lsofFiles lists regular files a process has open (macOS has no /proc).
@@ -421,6 +450,7 @@ var knownDefaults = map[string][]string{
 	"frps":                   {"/etc/frp/frps.toml", "/etc/frp/frps.ini"},
 	"clash":                  {"~/.config/clash/config.yaml"},
 	"mihomo":                 {"~/.config/mihomo/config.yaml", "/etc/mihomo/config.yaml"},
+	"proxyd":                 {"~/.config/proxyd/config.yaml", "/var/root/.config/proxyd/config.yaml", "/root/.config/proxyd/config.yaml"},
 	"sing-box":               {"/etc/sing-box/config.json"},
 	"xray":                   {"/usr/local/etc/xray/config.json"},
 	"v2ray":                  {"/usr/local/etc/v2ray/config.json"},

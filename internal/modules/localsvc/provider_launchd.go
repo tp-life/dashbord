@@ -13,8 +13,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"dashbord/internal/store"
+
+	"github.com/shirou/gopsutil/v4/process"
 )
 
 // launchdProvider manages launchd jobs on macOS (user LaunchAgents and system LaunchDaemons).
@@ -159,6 +162,13 @@ func (p *launchdProvider) Status(ctx context.Context, svc *store.LocalService) (
 	st, err := p.jobStatus(ctx, svc)
 	if err == nil && (st.State == StateStopped || st.State == StateFailed) {
 		markDetached(ctx, st, p.LaunchSpec(ctx, svc), "launchd")
+	}
+	if err == nil && st.State == StateRunning && st.MainPID > 0 && st.Since.IsZero() {
+		if pr, err := process.NewProcessWithContext(ctx, int32(st.MainPID)); err == nil {
+			if ct, err := pr.CreateTimeWithContext(ctx); err == nil && ct > 0 {
+				st.Since = time.UnixMilli(ct)
+			}
+		}
 	}
 	return st, err
 }
