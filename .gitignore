@@ -8,3 +8,4 @@ internal/webui/dist/*
 *.db-shm
 *.db-wal
 /dist/
+web/tsconfig.tsbuildinfo
