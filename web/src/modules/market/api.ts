@@ -2,17 +2,24 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { api } from '../../api'
 import { useLiveEvent } from '../../shell/live'
 
-export type Board = 'cn' | 'crypto'
+export type Board = 'cn' | 'hk' | 'us' | 'crypto'
+export type Exchange = 'cn' | 'hk' | 'us' | 'bn' | 'okx'
 export type Kind = 'stock' | 'index' | 'spot' | 'perp'
 export type CNStatus = 'pre' | 'auction' | 'open' | 'lunch' | 'closed' | 'holiday'
 
+export const ALL_BOARDS: readonly Board[] = ['cn', 'hk', 'us', 'crypto']
+export const BOARD_LABEL: Record<Board, string> = { cn: 'A 股', hk: '港股', us: '美股', crypto: '加密货币' }
+export const BOARD_SHORT: Record<Board, string> = { cn: 'A股', hk: '港股', us: '美股', crypto: '加密' }
+export const MOVER_PCT = 3
+
 export interface Quote {
   ref: string
-  exchange: 'cn' | 'bn' | 'okx'
+  exchange: Exchange
   kind: Kind
   name: string
   code: string
   quote?: string
+  group?: string
   price: number
   change: number
   change_pct: number
@@ -84,7 +91,7 @@ export interface SearchItem {
   name: string
   code: string
   kind: Kind
-  exchange: 'cn' | 'bn' | 'okx'
+  exchange: Exchange
   tag?: string
 }
 
@@ -92,16 +99,19 @@ export interface Watch {
   ref: string
   board: Board
   name: string
+  group: string
   sort_order: number
   created_at: string
 }
 
 export interface TickerSettings {
   hidden: boolean
-  boards: 'both' | 'cn' | 'crypto'
+  boards: string
   speed: 'slow' | 'normal' | 'fast'
   show_on_market: boolean
   pct_only: boolean
+  groups?: string[]
+  movers_only?: boolean
 }
 
 export interface MarketSettings {
@@ -111,7 +121,15 @@ export interface MarketSettings {
   calendar_off?: boolean
 }
 
-export const DEFAULT_TICKER: TickerSettings = { hidden: false, boards: 'both', speed: 'normal', show_on_market: false, pct_only: false }
+export const DEFAULT_TICKER: TickerSettings = {
+  hidden: false,
+  boards: 'both',
+  speed: 'normal',
+  show_on_market: false,
+  pct_only: false,
+  groups: [],
+  movers_only: false,
+}
 
 // ---------------------------------------------------------------- detail sections
 
@@ -306,19 +324,60 @@ export const marketApi = {
   board: (board: Board) => api<BoardQuotes>(`/api/market/quotes?board=${board}`),
   quotes: (refs: string[]) => api<{ items: Quote[]; errors?: string[] }>(`/api/market/quotes?refs=${encodeURIComponent(refs.join(','))}`),
   sparks: (refs: string[]) => api<{ series: Record<string, number[]> }>(`/api/market/sparks?refs=${encodeURIComponent(refs.join(','))}`),
-  search: (board: Board, q: string) => api<{ items: SearchItem[] }>(`/api/market/search?board=${board}&q=${encodeURIComponent(q)}`),
+  search: (board: Board | 'all', q: string) => api<{ items: SearchItem[] }>(`/api/market/search?board=${board}&q=${encodeURIComponent(q)}`),
   intraday: (ref: string) => api<Intraday>(`/api/market/intraday?ref=${encodeURIComponent(ref)}`),
   kline: (ref: string, period: string, before?: number) =>
     api<KlineResult>(`/api/market/kline?ref=${encodeURIComponent(ref)}&period=${period}${before ? `&before=${before}` : ''}`),
   watchlist: (board?: Board) => api<{ items: Watch[] }>(`/api/market/watchlist${board ? `?board=${board}` : ''}`),
-  star: (ref: string, name: string) => api<Watch>('/api/market/watchlist', { method: 'POST', body: JSON.stringify({ ref, name }) }),
+  star: (ref: string, name: string, group?: string) => api<Watch>('/api/market/watchlist', { method: 'POST', body: JSON.stringify({ ref, name, group }) }),
   unstar: (ref: string) => api<{ ok: boolean }>(`/api/market/watchlist?ref=${encodeURIComponent(ref)}`, { method: 'DELETE' }),
   reorder: (board: Board, refs: string[]) => api<{ ok: boolean }>('/api/market/watchlist/order', { method: 'PUT', body: JSON.stringify({ board, refs }) }),
+  setGroup: (ref: string, group: string) => api<{ ok: boolean }>('/api/market/watchlist/group', { method: 'PUT', body: JSON.stringify({ ref, group }) }),
+  renameGroup: (board: Board, from: string, to: string) => api<{ ok: boolean }>('/api/market/watchlist/groups/rename', { method: 'PUT', body: JSON.stringify({ board, from, to }) }),
   settings: () => api<MarketSettings>('/api/market/settings'),
   saveSettings: (s: MarketSettings) => api<MarketSettings>('/api/market/settings', { method: 'PUT', body: JSON.stringify(s) }),
 }
 
-export const boardOf = (ref: string): Board => (ref.startsWith('cn:') ? 'cn' : 'crypto')
+export const boardOf = (ref: string): Board => {
+  if (ref.startsWith('cn:')) return 'cn'
+  if (ref.startsWith('hk:')) return 'hk'
+  if (ref.startsWith('us:')) return 'us'
+  return 'crypto'
+}
+
+export const isEquityRef = (ref: string) => ref.startsWith('cn:') || ref.startsWith('hk:') || ref.startsWith('us:')
+export const isEquityBoard = (b: Board) => b !== 'crypto'
+
+/** Distinct non-empty watchlist groups in first-seen order. */
+export function collectGroups(items: { group?: string }[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const it of items) {
+    const g = it.group?.trim()
+    if (g && !seen.has(g)) {
+      seen.add(g)
+      out.push(g)
+    }
+  }
+  return out
+}
+
+/** Parses TickerSettings.boards ("both" / "all" / "cn,us" / single board) into enabled boards. */
+export function tickerBoardsSet(raw: string): Set<Board> {
+  if (!raw || raw === 'both' || raw === 'all') return new Set<Board>(ALL_BOARDS)
+  const out = new Set<Board>()
+  for (const p of raw.split(',')) {
+    const b = p.trim() as Board
+    if (ALL_BOARDS.includes(b)) out.add(b)
+  }
+  return out.size ? out : new Set<Board>(ALL_BOARDS)
+}
+
+export function encodeTickerBoards(set: Set<Board>): string {
+  const list = ALL_BOARDS.filter((b) => set.has(b))
+  if (list.length === 0 || list.length === ALL_BOARDS.length) return 'both'
+  return list.join(',')
+}
 
 // ---------------------------------------------------------------- labels & formatting
 
@@ -333,21 +392,23 @@ export const STATUS_LABEL: Record<CNStatus, string> = {
 
 export const isLive = (s?: CNStatus) => s === 'open' || s === 'auction'
 
-export const EXCHANGE_LABEL: Record<string, string> = { cn: 'A 股', bn: '币安', okx: 'OKX' }
+export const EXCHANGE_LABEL: Record<string, string> = { cn: 'A 股', hk: '港股', us: '美股', bn: '币安', okx: 'OKX' }
 export const SOURCE_LABEL: Record<string, string> = { tencent: '腾讯', eastmoney: '东方财富', binance: '币安', okx: 'OKX' }
 
-/** Short market tag shown next to a code: 沪 / 深 / 北 / 指数 / 永续. */
+/** Short market tag shown next to a code: 沪 / 深 / 北 / 港 / 美 / 指数 / 永续. */
 export function kindTag(q: { ref: string; kind: Kind }): string {
   if (q.kind === 'perp') return '永续'
   if (q.kind === 'index') return '指数'
   if (q.kind === 'spot') return '现货'
+  if (q.ref.startsWith('hk:')) return '港'
+  if (q.ref.startsWith('us:')) return '美'
   const m = q.ref.slice(3, 5)
   return m === 'sh' ? '沪' : m === 'sz' ? '深' : m === 'bj' ? '北' : ''
 }
 
-/** Display code: 600519 / BTC/USDT. */
+/** Display code: 600519 / 00700 / AAPL / BTC/USDT. */
 export function displayCode(q: { ref: string; code: string; quote?: string; name?: string }): string {
-  if (q.ref.startsWith('cn:')) return q.code
+  if (isEquityRef(q.ref)) return q.code
   const base = q.name || q.code
   return q.quote ? `${base}/${q.quote}` : q.code
 }
@@ -358,6 +419,12 @@ export function priceDigits(q: { ref: string; kind: Kind; code?: string }, price
     // Funds (ETF / LOF: sh5xxxxx, sz15xxxx, sz16xxxx) quote in 0.001.
     const code = q.ref.slice(5)
     return q.kind === 'stock' && /^(5|1[56])/.test(code) ? 3 : 2
+  }
+  if (q.ref.startsWith('hk:')) {
+    return price > 0 && price < 1 ? 3 : 2
+  }
+  if (q.ref.startsWith('us:')) {
+    return price > 0 && price < 1 ? 4 : 2
   }
   const a = Math.abs(price)
   if (a >= 1000) return 2

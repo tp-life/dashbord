@@ -1,7 +1,7 @@
 import { memo, useState } from 'react'
 import { Star } from 'lucide-react'
 import { useShell } from '../../shell/context'
-import { fmtPct, fmtPrice, isLive, kindTag, marketApi, openMarketDetail, STATUS_LABEL, toneText, type CNStatus, type Quote } from './api'
+import { fmtPct, fmtPrice, isEquityRef, isLive, kindTag, marketApi, openMarketDetail, STATUS_LABEL, toneText, type CNStatus, type Quote } from './api'
 
 /** Price line for a row; coloured by the move from `base` (previous close) or the first sample. */
 export const PriceSpark = memo(function PriceSpark({ values, base, className = 'h-6 w-16' }: { values?: number[]; base?: number; className?: string }) {
@@ -53,7 +53,7 @@ export function KindTag({ q }: { q: { ref: string; kind: Quote['kind'] } }) {
 }
 
 /** ☆ toggle; stops the row click. */
-export function StarButton({ target: r, name, on, className = '' }: { target: string; name: string; on: boolean; className?: string }) {
+export function StarButton({ target: r, name, group, on, className = '' }: { target: string; name: string; group?: string; on: boolean; className?: string }) {
   const { notify } = useShell()
   const [busy, setBusy] = useState(false)
   return (
@@ -68,7 +68,7 @@ export function StarButton({ target: r, name, on, className = '' }: { target: st
         setBusy(true)
         try {
           if (on) await marketApi.unstar(r)
-          else await marketApi.star(r, name)
+          else await marketApi.star(r, name, group)
         } catch (err: any) {
           notify((on ? '取消收藏失败：' : '收藏失败：') + err.message, true)
         } finally {
@@ -95,6 +95,7 @@ export const QuoteRow = memo(function QuoteRow({
   starred: boolean
 }) {
   const has = q.price > 0
+  const equity = isEquityRef(q.ref)
   return (
     <div
       role="button"
@@ -116,10 +117,10 @@ export const QuoteRow = memo(function QuoteRow({
           {q.quote && <span className="font-mono text-[11px] font-normal text-muted">/{q.quote}</span>}
         </span>
         <KindTag q={q} />
-        {q.exchange === 'cn' && <span className="hidden shrink-0 font-mono text-[11px] text-muted @[460px]:inline">{q.code}</span>}
+        {equity && <span className="hidden shrink-0 font-mono text-[11px] text-muted @[460px]:inline">{q.code}</span>}
         {q.exchange === 'okx' && <span className="hidden shrink-0 text-[11px] text-muted @[460px]:inline">OKX</span>}
       </span>
-      <PriceSpark values={spark} base={q.exchange === 'cn' ? q.prev_close : undefined} className="hidden h-6 w-16 @[380px]:block" />
+      <PriceSpark values={spark} base={equity ? q.prev_close : undefined} className="hidden h-6 w-16 @[380px]:block" />
       <span
         key={move?.at}
         className={`truncate rounded px-1 text-right font-mono text-[13px] tabular-nums ${has ? 'text-ink' : 'text-muted'} ${move ? (move.dir > 0 ? 'mk-flash-rise' : 'mk-flash-fall') : ''}`}

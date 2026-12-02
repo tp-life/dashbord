@@ -11,6 +11,8 @@ import (
 // Exchanges / sources a ref can point at.
 const (
 	exCN  = "cn"  // A 股 (沪 / 深 / 北交所), quotes from Tencent
+	exHK  = "hk"  // 港股 (HKEX), quotes from Tencent
+	exUS  = "us"  // 美股 (NYSE / NASDAQ / AMEX), quotes from Tencent
 	exBN  = "bn"  // Binance
 	exOKX = "okx" // OKX
 )
@@ -23,8 +25,8 @@ const (
 	kindPerp  = "perp"
 )
 
-// Ref identifies one instrument: "cn:sh600519", "bn:spot:BTCUSDT", "bn:perp:BTCUSDT",
-// "okx:spot:BTC-USDT", "okx:perp:BTC-USDT-SWAP".
+// Ref identifies one instrument: "cn:sh600519", "hk:00700", "hk:HSI", "us:AAPL", "us:.IXIC",
+// "bn:spot:BTCUSDT", "bn:perp:BTCUSDT", "okx:spot:BTC-USDT", "okx:perp:BTC-USDT-SWAP".
 type Ref struct {
 	Raw      string
 	Exchange string
@@ -33,14 +35,29 @@ type Ref struct {
 }
 
 func (r Ref) Board() string {
-	if r.Exchange == exCN {
+	switch r.Exchange {
+	case exCN:
 		return store.MarketBoardCN
+	case exHK:
+		return store.MarketBoardHK
+	case exUS:
+		return store.MarketBoardUS
+	default:
+		return store.MarketBoardCrypto
 	}
-	return store.MarketBoardCrypto
+}
+
+// isEquity reports whether the instrument is an equity/index fetched from Tencent (A 股 / 港股 / 美股).
+func (r Ref) isEquity() bool {
+	return r.Exchange == exCN || r.Exchange == exHK || r.Exchange == exUS
 }
 
 var (
 	cnCodeRe     = regexp.MustCompile(`^(sh|sz|bj)\d{6}$`)
+	hkStockRe    = regexp.MustCompile(`^\d{5}$`)
+	hkIndexRe    = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,14}$`)
+	usStockRe    = regexp.MustCompile(`^[A-Z][A-Z0-9]{0,9}(\.[A-Z]{1,2})?$`)
+	usIndexRe    = regexp.MustCompile(`^\.[A-Z0-9]{2,12}$`)
 	binanceSymRe = regexp.MustCompile(`^[A-Z0-9]{2,20}$`)
 	okxSymRe     = regexp.MustCompile(`^[A-Z0-9]{1,15}-[A-Z0-9]{2,10}(-SWAP)?$`)
 )
@@ -57,6 +74,24 @@ func ParseRef(s string) (Ref, error) {
 			return Ref{}, bad
 		}
 		return Ref{Raw: exCN + ":" + code, Exchange: exCN, Kind: cnKind(code), Symbol: code}, nil
+	case len(parts) == 2 && parts[0] == exHK:
+		code := strings.ToUpper(parts[1])
+		switch {
+		case hkStockRe.MatchString(code):
+			return Ref{Raw: exHK + ":" + code, Exchange: exHK, Kind: kindStock, Symbol: "hk" + code}, nil
+		case hkIndexRe.MatchString(code):
+			return Ref{Raw: exHK + ":" + code, Exchange: exHK, Kind: kindIndex, Symbol: "hk" + code}, nil
+		}
+		return Ref{}, bad
+	case len(parts) == 2 && parts[0] == exUS:
+		code := strings.ToUpper(parts[1])
+		switch {
+		case usIndexRe.MatchString(code):
+			return Ref{Raw: exUS + ":" + code, Exchange: exUS, Kind: kindIndex, Symbol: "us" + code}, nil
+		case usStockRe.MatchString(code):
+			return Ref{Raw: exUS + ":" + code, Exchange: exUS, Kind: kindStock, Symbol: "us" + code}, nil
+		}
+		return Ref{}, bad
 	case len(parts) == 3 && (parts[0] == exBN || parts[0] == exOKX) && (parts[1] == kindSpot || parts[1] == kindPerp):
 		sym := strings.ToUpper(parts[2])
 		if parts[0] == exBN && !binanceSymRe.MatchString(sym) {
@@ -129,7 +164,8 @@ func (r Ref) okxEquivalent() (Ref, bool) {
 
 // defaultName is the display name used before a quote supplies one.
 func (r Ref) defaultName() string {
-	if r.Exchange == exCN {
+	switch r.Exchange {
+	case exCN, exHK, exUS:
 		return r.Symbol[2:]
 	}
 	base, _ := r.pair()

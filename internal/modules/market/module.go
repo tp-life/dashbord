@@ -24,7 +24,11 @@ import (
 var (
 	defaultCN = []string{"cn:sh000001", "cn:sz399001", "cn:sz399006", "cn:sh000300", "cn:sh000688", "cn:bj899050"}
 	// The index strip above a starred A 股 list.
-	cnIndexStrip  = []string{"cn:sh000001", "cn:sz399001", "cn:sz399006"}
+	cnIndexStrip = []string{"cn:sh000001", "cn:sz399001", "cn:sz399006"}
+	defaultHK    = []string{"hk:00700", "hk:09988", "hk:03690", "hk:01810", "hk:09888", "hk:00981", "hk:HSI", "hk:HSTECH"}
+	hkIndexStrip = []string{"hk:HSI", "hk:HSTECH", "hk:HSCEI"}
+	defaultUS    = []string{"us:AAPL", "us:NVDA", "us:MSFT", "us:GOOG", "us:AMZN", "us:TSLA", "us:META", "us:.IXIC", "us:.INX"}
+	usIndexStrip = []string{"us:.INX", "us:.IXIC", "us:.DJI"}
 	defaultCrypto = []string{
 		"bn:spot:BTCUSDT", "bn:spot:ETHUSDT", "bn:spot:SOLUSDT", "bn:spot:BNBUSDT", "bn:spot:XRPUSDT", "bn:spot:DOGEUSDT",
 		"bn:perp:BTCUSDT", "bn:perp:ETHUSDT",
@@ -73,7 +77,7 @@ func New(st *store.Store, proxy func(ctx context.Context) (string, error)) *Modu
 func (m *Module) ID() string { return "market" }
 
 func (m *Module) Manifest() module.Manifest {
-	return module.Manifest{ID: m.ID(), Title: "行情", Description: "A 股与加密货币行情", Kind: module.KindBuiltin, Enabled: true, State: "ok"}
+	return module.Manifest{ID: m.ID(), Title: "行情", Description: "A 股、港股、美股与加密货币行情", Kind: module.KindBuiltin, Enabled: true, State: "ok"}
 }
 
 func (m *Module) pruneLoop() {
@@ -115,8 +119,8 @@ func (m *Module) quotes(ctx context.Context, refs []Ref) (map[string]Quote, []st
 	groups := map[string][]Ref{}
 	for _, r := range refs {
 		k := r.Exchange + ":" + r.Kind
-		if r.Exchange == exCN {
-			k = exCN
+		if r.isEquity() {
+			k = r.Exchange
 		}
 		groups[k] = append(groups[k], r)
 	}
@@ -190,7 +194,7 @@ func (m *Module) fetchGroup(ctx context.Context, key string, syms []string) (map
 			err error
 		)
 		switch key {
-		case exCN:
+		case exCN, exHK, exUS:
 			res, err = m.cn.quotes(ctx, syms)
 		case exBN + ":" + kindSpot:
 			res, err = m.binanceSpotQuotes(ctx, syms)
@@ -252,20 +256,38 @@ func (m *Module) boardQuotes(ctx context.Context, board string) (BoardQuotes, er
 	resp := BoardQuotes{Board: board, Starred: len(watch) > 0, Items: []Quote{}, FetchedAt: time.Now()}
 	var list []string
 	names := map[string]string{}
+	groups := map[string]string{}
 	if len(watch) > 0 {
 		for _, w := range watch {
 			list = append(list, w.Ref)
 			names[w.Ref] = w.Name
+			groups[w.Ref] = w.Group
 		}
-	} else if board == store.MarketBoardCN {
-		list = defaultCN
 	} else {
-		list = defaultCrypto
+		switch board {
+		case store.MarketBoardCN:
+			list = defaultCN
+		case store.MarketBoardHK:
+			list = defaultHK
+		case store.MarketBoardUS:
+			list = defaultUS
+		default:
+			list = defaultCrypto
+		}
+	}
+	var strip []string
+	switch board {
+	case store.MarketBoardCN:
+		strip = cnIndexStrip
+	case store.MarketBoardHK:
+		strip = hkIndexStrip
+	case store.MarketBoardUS:
+		strip = usIndexStrip
 	}
 	refs := parseRefs(list)
 	fetch := refs
-	if board == store.MarketBoardCN {
-		fetch = append(append([]Ref{}, refs...), parseRefs(cnIndexStrip)...)
+	if len(strip) > 0 {
+		fetch = append(append([]Ref{}, refs...), parseRefs(strip)...)
 	}
 	got, errs := m.quotes(ctx, fetch)
 	resp.Errors = errs
@@ -276,24 +298,30 @@ func (m *Module) boardQuotes(ctx context.Context, board string) (BoardQuotes, er
 			if q.Name == "" {
 				q.Name = r.defaultName()
 			}
-			if r.Exchange == exCN {
+			if r.isEquity() {
 				q.Code = r.Symbol[2:]
 			} else {
 				_, q.Quote = r.pair()
 			}
 		}
+		q.Group = groups[r.Raw]
 		resp.Items = append(resp.Items, q)
 	}
-	if board == store.MarketBoardCN {
-		if resp.Starred {
-			for _, r := range parseRefs(cnIndexStrip) {
-				if q, ok := got[r.Raw]; ok {
-					resp.Indices = append(resp.Indices, q)
-				}
+	if len(strip) > 0 && resp.Starred {
+		for _, r := range parseRefs(strip) {
+			if q, ok := got[r.Raw]; ok {
+				resp.Indices = append(resp.Indices, q)
 			}
 		}
+	}
+	switch board {
+	case store.MarketBoardCN:
 		resp.Status = sessionStatus(time.Now(), got["cn:sh000001"].Time)
-	} else {
+	case store.MarketBoardHK:
+		resp.Status = hkSessionStatus(time.Now(), got["hk:HSI"].Time)
+	case store.MarketBoardUS:
+		resp.Status = usSessionStatus(time.Now(), got["us:.INX"].Time)
+	default:
 		resp.Route = m.net.route()
 	}
 	return resp, nil
@@ -305,16 +333,37 @@ func (m *Module) cnStatus(ctx context.Context) string {
 	return sessionStatus(time.Now(), got["cn:sh000001"].Time)
 }
 
+func (m *Module) hkStatus(ctx context.Context) string {
+	got, _ := m.quotes(ctx, parseRefs([]string{"hk:HSI"}))
+	return hkSessionStatus(time.Now(), got["hk:HSI"].Time)
+}
+
+func (m *Module) usStatus(ctx context.Context) string {
+	got, _ := m.quotes(ctx, parseRefs([]string{"us:.INX"}))
+	return usSessionStatus(time.Now(), got["us:.INX"].Time)
+}
+
+func (m *Module) equityStatus(ctx context.Context, exchange string) string {
+	switch exchange {
+	case exHK:
+		return m.hkStatus(ctx)
+	case exUS:
+		return m.usStatus(ctx)
+	default:
+		return m.cnStatus(ctx)
+	}
+}
+
 // ---------------------------------------------------------------- charts
 
 func (m *Module) intraday(ctx context.Context, r Ref) (Intraday, error) {
 	ttl := 20 * time.Second
-	if r.Exchange == exCN && !sessionLive(m.cnStatus(ctx)) {
+	if r.isEquity() && !sessionLive(m.equityStatus(ctx, r.Exchange)) {
 		ttl = 5 * time.Minute
 	}
 	v, _, _, err := m.cache.get("intraday:"+r.Raw, ttl, func() (any, error) {
-		if r.Exchange == exCN {
-			return m.cn.intraday(ctx, r.Symbol)
+		if r.isEquity() {
+			return m.cn.intraday(ctx, r)
 		}
 		bars, _, err := m.cryptoKline(ctx, r, "5m", 0, 288)
 		if err != nil {
@@ -381,8 +430,8 @@ func (m *Module) kline(ctx context.Context, r Ref, period string, before int64) 
 			src  string
 			err  error
 		)
-		if r.Exchange == exCN {
-			bars, src, err = m.cn.kline(ctx, r.Symbol, period, before, limit)
+		if r.isEquity() {
+			bars, src, err = m.cn.kline(ctx, r, period, before, limit)
 		} else {
 			bars, src, err = m.cryptoKline(ctx, r, period, before, limit)
 		}
@@ -406,18 +455,19 @@ func (m *Module) kline(ctx context.Context, r Ref, period string, before int64) 
 	return v.(KlineResult), nil
 }
 
-// sparks returns small price series for the home rows: today's 分时 for A 股, the last 24 h
+// sparks returns small price series for the home rows: today's 分时 for equities, the last 24 h
 // (hourly) for crypto. Series are cached far longer than quotes.
 func (m *Module) sparks(ctx context.Context, refs []Ref) map[string][]float64 {
 	out := map[string][]float64{}
 	var mu sync.Mutex
 	sem := make(chan struct{}, sparkWorkers)
 	var wg sync.WaitGroup
-	live := false
+	liveEx := map[string]bool{}
 	for _, r := range refs {
-		if r.Exchange == exCN {
-			live = sessionLive(m.cnStatus(ctx))
-			break
+		if r.isEquity() {
+			if _, ok := liveEx[r.Exchange]; !ok {
+				liveEx[r.Exchange] = sessionLive(m.equityStatus(ctx, r.Exchange))
+			}
 		}
 	}
 	for _, r := range refs {
@@ -427,13 +477,13 @@ func (m *Module) sparks(ctx context.Context, refs []Ref) map[string][]float64 {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			ttl := 5 * time.Minute
-			if r.Exchange == exCN && live {
+			if r.isEquity() && liveEx[r.Exchange] {
 				ttl = time.Minute
 			}
 			v, _, _, _ := m.cache.get("spark:"+r.Raw, ttl, func() (any, error) {
 				var series []float64
-				if r.Exchange == exCN {
-					d, err := m.cn.intraday(ctx, r.Symbol)
+				if r.isEquity() {
+					d, err := m.cn.intraday(ctx, r)
 					if err != nil {
 						return nil, err
 					}
@@ -495,16 +545,24 @@ func (m *Module) Summary(ctx context.Context) (module.Summary, error) {
 		s.Headline = strings.Join(parts, " · ")
 	}
 	if watch, err := m.st.ListMarketWatch(""); err == nil {
-		var cn, cr int
+		var cn, hkus, cr int
 		for _, w := range watch {
-			if w.Board == store.MarketBoardCN {
+			switch w.Board {
+			case store.MarketBoardCN:
 				cn++
-			} else {
+			case store.MarketBoardHK, store.MarketBoardUS:
+				hkus++
+			default:
 				cr++
 			}
 		}
 		s.Metrics = append(s.Metrics,
 			module.Metric{Key: "cn", Label: "A 股收藏", Value: fmt.Sprint(cn)},
+		)
+		if hkus > 0 {
+			s.Metrics = append(s.Metrics, module.Metric{Key: "hkus", Label: "港美股收藏", Value: fmt.Sprint(hkus)})
+		}
+		s.Metrics = append(s.Metrics,
 			module.Metric{Key: "crypto", Label: "加密收藏", Value: fmt.Sprint(cr)},
 		)
 	} else {

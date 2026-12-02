@@ -29,6 +29,8 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/watchlist", m.handleStar)
 		r.Delete("/watchlist", m.handleUnstar)
 		r.Put("/watchlist/order", m.handleReorder)
+		r.Put("/watchlist/group", m.handleSetWatchGroup)
+		r.Put("/watchlist/groups/rename", m.handleRenameWatchGroup)
 		r.Get("/settings", m.handleGetSettings)
 		r.Put("/settings", m.handleSaveSettings)
 	})
@@ -66,8 +68,8 @@ func (m *Module) handleQuotes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	board := r.URL.Query().Get("board")
-	if board != store.MarketBoardCN && board != store.MarketBoardCrypto {
-		badRequest(w, errors.New("board 只能是 cn 或 crypto"))
+	if !store.ValidMarketBoard(board) {
+		badRequest(w, errors.New("board 只能是 cn、hk、us 或 crypto"))
 		return
 	}
 	resp, err := m.boardQuotes(r.Context(), board)
@@ -88,10 +90,16 @@ func (m *Module) handleSparks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleStatus(w http.ResponseWriter, r *http.Request) {
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"cn": m.cnStatus(r.Context()), "route": m.net.route(), "now": time.Now()})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"cn":    m.cnStatus(r.Context()),
+		"hk":    m.hkStatus(r.Context()),
+		"us":    m.usStatus(r.Context()),
+		"route": m.net.route(),
+		"now":   time.Now(),
+	})
 }
 
-// GET /market/search?board=cn|crypto&q=
+// GET /market/search?board=cn|hk|us|crypto|all&q=
 func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	if q == "" {
@@ -102,9 +110,10 @@ func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("关键字太长"))
 		return
 	}
-	switch r.URL.Query().Get("board") {
-	case store.MarketBoardCN:
-		items, err := m.cn.search(r.Context(), q)
+	board := r.URL.Query().Get("board")
+	switch board {
+	case store.MarketBoardCN, store.MarketBoardHK, store.MarketBoardUS:
+		items, err := m.cn.search(r.Context(), board, q)
 		if err != nil {
 			httpx.WriteErr(w, http.StatusBadGateway, err)
 			return
@@ -116,8 +125,21 @@ func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) {
 	case store.MarketBoardCrypto:
 		items := m.searchCrypto(r.Context(), q, 40)
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items, "route": m.net.route()})
+	case "all":
+		items := []SearchItem{}
+		for _, b := range []string{store.MarketBoardCN, store.MarketBoardHK, store.MarketBoardUS} {
+			if got, err := m.cn.search(r.Context(), b, q); err == nil {
+				if len(got) > 10 {
+					got = got[:10]
+				}
+				items = append(items, got...)
+			}
+		}
+		cr := m.searchCrypto(r.Context(), q, 10)
+		items = append(items, cr...)
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 	default:
-		badRequest(w, errors.New("board 只能是 cn 或 crypto"))
+		badRequest(w, errors.New("board 只能是 cn、hk、us、crypto 或 all"))
 	}
 }
 
@@ -150,9 +172,9 @@ func (m *Module) handleKline(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("不支持的周期"))
 		return
 	}
-	if ref.Exchange == exCN {
+	if ref.isEquity() {
 		if _, ok := cnPeriods[period]; !ok {
-			badRequest(w, errors.New("A 股只支持日 K、周 K、月 K"))
+			badRequest(w, errors.New("股票只支持日 K、周 K、月 K"))
 			return
 		}
 	}
@@ -182,8 +204,9 @@ func (m *Module) handleWatchlist(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleStar(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Ref  string `json:"ref"`
-		Name string `json:"name"`
+		Ref   string `json:"ref"`
+		Name  string `json:"name"`
+		Group string `json:"group"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil {
 		badRequest(w, errors.New("请求格式不正确"))
@@ -206,7 +229,7 @@ func (m *Module) handleStar(w http.ResponseWriter, r *http.Request) {
 			name = ref.defaultName()
 		}
 	}
-	item, err := m.st.AddMarketWatch(store.MarketWatch{Ref: ref.Raw, Board: ref.Board(), Name: name})
+	item, err := m.st.AddMarketWatch(store.MarketWatch{Ref: ref.Raw, Board: ref.Board(), Name: name, Group: body.Group})
 	if err != nil {
 		badRequest(w, err)
 		return
@@ -238,7 +261,7 @@ func (m *Module) handleReorder(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("请求格式不正确"))
 		return
 	}
-	if body.Board != store.MarketBoardCN && body.Board != store.MarketBoardCrypto || len(body.Refs) > store.MaxMarketWatch {
+	if !store.ValidMarketBoard(body.Board) || len(body.Refs) > store.MaxMarketWatch {
 		badRequest(w, errors.New("参数不正确"))
 		return
 	}
@@ -247,6 +270,50 @@ func (m *Module) handleReorder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.changed("调整收藏顺序")
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (m *Module) handleSetWatchGroup(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Ref   string `json:"ref"`
+		Group string `json:"group"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil {
+		badRequest(w, errors.New("请求格式不正确"))
+		return
+	}
+	ref, err := ParseRef(body.Ref)
+	if err != nil {
+		badRequest(w, err)
+		return
+	}
+	if err := m.st.SetMarketWatchGroup(ref.Raw, body.Group); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			httpx.WriteErr(w, http.StatusNotFound, errors.New("标的未收藏"))
+			return
+		}
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	m.changed("更新收藏分组")
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (m *Module) handleRenameWatchGroup(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Board string `json:"board"`
+		From  string `json:"from"`
+		To    string `json:"to"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil {
+		badRequest(w, errors.New("请求格式不正确"))
+		return
+	}
+	if err := m.st.RenameMarketWatchGroup(body.Board, body.From, body.To); err != nil {
+		badRequest(w, err)
+		return
+	}
+	m.changed("调整收藏分组")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

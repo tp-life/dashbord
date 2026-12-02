@@ -5,25 +5,26 @@ import "time"
 // Quote is the latest price of one instrument. Zero fields are unknown for that market.
 type Quote struct {
 	Ref       string  `json:"ref"`
-	Exchange  string  `json:"exchange"` // cn | bn | okx
+	Exchange  string  `json:"exchange"` // cn | hk | us | bn | okx
 	Kind      string  `json:"kind"`     // stock | index | spot | perp
 	Name      string  `json:"name"`
-	Code      string  `json:"code"`            // 600519 / BTCUSDT / BTC-USDT-SWAP
+	Code      string  `json:"code"`            // 600519 / 00700 / AAPL / BTCUSDT / BTC-USDT-SWAP
 	Quote     string  `json:"quote,omitempty"` // crypto quote asset (USDT)
+	Group     string  `json:"group,omitempty"` // watchlist group (set by boardQuotes)
 	Price     float64 `json:"price"`
 	Change    float64 `json:"change"`
 	ChangePct float64 `json:"change_pct"`
 	Open      float64 `json:"open"`
-	PrevClose float64 `json:"prev_close"` // A 股: 昨收; crypto: price 24 h ago
+	PrevClose float64 `json:"prev_close"` // 股票: 昨收; crypto: price 24 h ago
 	High      float64 `json:"high"`
 	Low       float64 `json:"low"`
-	Volume    float64 `json:"volume"` // A 股: 手; crypto: base asset (24 h)
-	Amount    float64 `json:"amount"` // 成交额 (CNY / quote asset, 24 h for crypto)
+	Volume    float64 `json:"volume"` // A 股: 手; 港美股: 股; crypto: base asset (24 h)
+	Amount    float64 `json:"amount"` // 成交额 (CNY / HKD / USD / quote asset, 24 h for crypto)
 
-	// A 股
+	// 股票 (A 股 / 港股 / 美股)
 	Turnover  float64 `json:"turnover,omitempty"`   // 换手率 %
 	PE        float64 `json:"pe,omitempty"`         // 市盈率 (TTM)
-	MarketCap float64 `json:"market_cap,omitempty"` // 总市值 (CNY)
+	MarketCap float64 `json:"market_cap,omitempty"` // 总市值 (本币)
 	LimitUp   float64 `json:"limit_up,omitempty"`
 	LimitDown float64 `json:"limit_down,omitempty"`
 
@@ -34,6 +35,9 @@ type Quote struct {
 
 	Source string    `json:"source"` // tencent | binance | okx
 	Time   time.Time `json:"time"`
+
+	// fullCode is the Tencent exchange-qualified code (e.g. "AAPL.OQ") used for US K-line requests.
+	fullCode string
 }
 
 // Candle is one K-line bar; T is the bar's open time (unix ms).

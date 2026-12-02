@@ -10,18 +10,30 @@ import (
 	"github.com/google/uuid"
 )
 
-// Market boards: A 股 and crypto (spot + perpetual contracts).
+// Market boards: A 股, 港股, 美股 and crypto (spot + perpetual contracts).
 const (
 	MarketBoardCN     = "cn"
+	MarketBoardHK     = "hk"
+	MarketBoardUS     = "us"
 	MarketBoardCrypto = "crypto"
 )
 
+// ValidMarketBoard reports whether b is one of the supported market boards.
+func ValidMarketBoard(b string) bool {
+	switch b {
+	case MarketBoardCN, MarketBoardHK, MarketBoardUS, MarketBoardCrypto:
+		return true
+	}
+	return false
+}
+
 // MarketWatch is one starred symbol of the 行情 module. Ref identifies it across providers
-// ("cn:sh600519", "bn:spot:BTCUSDT", "okx:perp:BTC-USDT-SWAP").
+// ("cn:sh600519", "hk:00700", "us:AAPL", "bn:spot:BTCUSDT", "okx:perp:BTC-USDT-SWAP").
 type MarketWatch struct {
 	Ref       string    `json:"ref"`
 	Board     string    `json:"board"`
 	Name      string    `json:"name"`
+	Group     string    `json:"group"`
 	SortOrder int       `json:"sort_order"`
 	CreatedAt time.Time `json:"created_at"`
 }
@@ -40,7 +52,8 @@ type MarketSettings struct {
 type TickerSettings struct {
 	// Hidden turns the bar off (the zero value keeps it on).
 	Hidden bool `json:"hidden"`
-	// Boards is "both" (default), "cn" or "crypto".
+	// Boards is "both" (default: all active boards), "all", one board ("cn"|"hk"|"us"|"crypto"),
+	// or a comma-separated subset like "cn,us,crypto".
 	Boards string `json:"boards"`
 	// Speed is "slow", "normal" (default) or "fast".
 	Speed string `json:"speed"`
@@ -48,22 +61,65 @@ type TickerSettings struct {
 	ShowOnMarket bool `json:"show_on_market"`
 	// PctOnly drops prices and shows only the change percentage.
 	PctOnly bool `json:"pct_only"`
+	// Groups restricts starred ticker items to the listed watchlist groups (empty = all groups).
+	Groups []string `json:"groups,omitempty"`
+	// MoversOnly keeps only symbols whose |change_pct| >= 3%.
+	MoversOnly bool `json:"movers_only"`
 }
 
 func (v *MarketSettings) normalize() {
 	if v.UpColor != "green" {
 		v.UpColor = "red"
 	}
-	switch v.Ticker.Boards {
-	case "cn", "crypto":
-	default:
-		v.Ticker.Boards = "both"
-	}
+	v.Ticker.Boards = normalizeTickerBoards(v.Ticker.Boards)
 	switch v.Ticker.Speed {
 	case "slow", "fast":
 	default:
 		v.Ticker.Speed = "normal"
 	}
+	if len(v.Ticker.Groups) > 0 {
+		seen := map[string]bool{}
+		clean := make([]string, 0, len(v.Ticker.Groups))
+		for _, g := range v.Ticker.Groups {
+			g = cleanWatchGroup(g)
+			if g != "" && !seen[g] {
+				seen[g] = true
+				clean = append(clean, g)
+			}
+		}
+		v.Ticker.Groups = clean
+	}
+}
+
+func normalizeTickerBoards(raw string) string {
+	raw = strings.TrimSpace(raw)
+	switch raw {
+	case "", "both", "all":
+		return "both"
+	case MarketBoardCN, MarketBoardHK, MarketBoardUS, MarketBoardCrypto:
+		return raw
+	}
+	var kept []string
+	seen := map[string]bool{}
+	for _, p := range strings.Split(raw, ",") {
+		p = strings.TrimSpace(p)
+		if ValidMarketBoard(p) && !seen[p] {
+			seen[p] = true
+			kept = append(kept, p)
+		}
+	}
+	if len(kept) == 0 {
+		return "both"
+	}
+	return strings.Join(kept, ",")
+}
+
+func cleanWatchGroup(g string) string {
+	g = strings.TrimSpace(g)
+	if r := []rune(g); len(r) > 20 {
+		g = string(r[:20])
+	}
+	return g
 }
 
 const (
@@ -84,6 +140,7 @@ CREATE TABLE IF NOT EXISTS market_watchlist (
 	ref TEXT PRIMARY KEY,
 	board TEXT NOT NULL,
 	name TEXT NOT NULL DEFAULT '',
+	group_name TEXT NOT NULL DEFAULT '',
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at DATETIME NOT NULL
 );
@@ -108,12 +165,15 @@ CREATE TABLE IF NOT EXISTS market_alerts (
 );
 CREATE INDEX IF NOT EXISTS idx_market_alerts_ref ON market_alerts(ref);
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.ensureColumn("market_watchlist", "group_name", "TEXT NOT NULL DEFAULT ''")
 }
 
 // ListMarketWatch returns the starred symbols of a board ("" = all) in display order.
 func (s *Store) ListMarketWatch(board string) ([]MarketWatch, error) {
-	q := `SELECT ref, board, name, sort_order, created_at FROM market_watchlist`
+	q := `SELECT ref, board, name, group_name, sort_order, created_at FROM market_watchlist`
 	var args []any
 	if board != "" {
 		q += ` WHERE board=?`
@@ -128,7 +188,7 @@ func (s *Store) ListMarketWatch(board string) ([]MarketWatch, error) {
 	out := []MarketWatch{}
 	for rows.Next() {
 		var w MarketWatch
-		if err := rows.Scan(&w.Ref, &w.Board, &w.Name, &w.SortOrder, &w.CreatedAt); err != nil {
+		if err := rows.Scan(&w.Ref, &w.Board, &w.Name, &w.Group, &w.SortOrder, &w.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, w)
@@ -140,7 +200,8 @@ func (s *Store) ListMarketWatch(board string) ([]MarketWatch, error) {
 func (s *Store) AddMarketWatch(w MarketWatch) (MarketWatch, error) {
 	w.Ref = strings.TrimSpace(w.Ref)
 	w.Name = strings.TrimSpace(w.Name)
-	if w.Ref == "" || (w.Board != MarketBoardCN && w.Board != MarketBoardCrypto) {
+	w.Group = cleanWatchGroup(w.Group)
+	if w.Ref == "" || !ValidMarketBoard(w.Board) {
 		return w, errors.New("标的不正确")
 	}
 	if len([]rune(w.Name)) > 60 {
@@ -154,9 +215,32 @@ func (s *Store) AddMarketWatch(w MarketWatch) (MarketWatch, error) {
 		return w, fmt.Errorf("每个分组最多收藏 %d 个标的", MaxMarketWatch)
 	}
 	w.SortOrder, w.CreatedAt = max+1, time.Now().UTC()
-	_, err := s.db.Exec(`INSERT INTO market_watchlist (ref, board, name, sort_order, created_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(ref) DO NOTHING`, w.Ref, w.Board, w.Name, w.SortOrder, w.CreatedAt)
+	_, err := s.db.Exec(`INSERT INTO market_watchlist (ref, board, name, group_name, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(ref) DO NOTHING`, w.Ref, w.Board, w.Name, w.Group, w.SortOrder, w.CreatedAt)
 	return w, err
+}
+
+// SetMarketWatchGroup assigns (or clears when group is empty) the watchlist group of a starred symbol.
+func (s *Store) SetMarketWatchGroup(ref, group string) error {
+	group = cleanWatchGroup(group)
+	res, err := s.db.Exec(`UPDATE market_watchlist SET group_name=? WHERE ref=?`, group, strings.TrimSpace(ref))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RenameMarketWatchGroup renames a watchlist group on one board (or clears it when to is empty).
+func (s *Store) RenameMarketWatchGroup(board, from, to string) error {
+	from, to = cleanWatchGroup(from), cleanWatchGroup(to)
+	if !ValidMarketBoard(board) || from == "" {
+		return errors.New("参数不正确")
+	}
+	_, err := s.db.Exec(`UPDATE market_watchlist SET group_name=? WHERE board=? AND group_name=?`, to, board, from)
+	return err
 }
 
 // RemoveMarketWatch unstars a symbol.

@@ -57,6 +57,32 @@ func TestMarketWatchlist(t *testing.T) {
 	if s, _ := st.GetMarketSettings(); s.UpColor != "green" {
 		t.Fatalf("saved up colour %q", s.UpColor)
 	}
+	if _, err := st.AddMarketWatch(store.MarketWatch{Ref: "hk:00700", Board: store.MarketBoardHK, Name: "腾讯控股", Group: "核心"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddMarketWatch(store.MarketWatch{Ref: "us:AAPL", Board: store.MarketBoardUS, Name: "苹果"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetMarketWatchGroup("us:AAPL", "科技"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RenameMarketWatchGroup(store.MarketBoardUS, "科技", "AI"); err != nil {
+		t.Fatal(err)
+	}
+	usList, err := st.ListMarketWatch(store.MarketBoardUS)
+	if err != nil || len(usList) != 1 || usList[0].Group != "AI" {
+		t.Fatalf("usList = %+v, %v", usList, err)
+	}
+	if err := st.SaveMarketSettings(store.MarketSettings{
+		UpColor: "red",
+		Ticker:  store.TickerSettings{Boards: "cn,hk,us,bad", Groups: []string{" AI ", "AI", ""}, MoversOnly: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := st.GetMarketSettings()
+	if err != nil || ms.Ticker.Boards != "cn,hk,us" || !ms.Ticker.MoversOnly || len(ms.Ticker.Groups) != 1 || ms.Ticker.Groups[0] != "AI" {
+		t.Fatalf("settings = %+v, %v", ms, err)
+	}
 }
 
 func TestMarketNotesAndAlerts(t *testing.T) {

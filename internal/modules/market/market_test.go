@@ -12,6 +12,11 @@ func TestParseRef(t *testing.T) {
 	ok := map[string]Ref{
 		"cn:SH600519":            {Raw: "cn:sh600519", Exchange: exCN, Kind: kindStock, Symbol: "sh600519"},
 		"cn:sz399006":            {Raw: "cn:sz399006", Exchange: exCN, Kind: kindIndex, Symbol: "sz399006"},
+		"hk:00700":               {Raw: "hk:00700", Exchange: exHK, Kind: kindStock, Symbol: "hk00700"},
+		"hk:hsi":                 {Raw: "hk:HSI", Exchange: exHK, Kind: kindIndex, Symbol: "hkHSI"},
+		"us:aapl":                {Raw: "us:AAPL", Exchange: exUS, Kind: kindStock, Symbol: "usAAPL"},
+		"us:brk.b":               {Raw: "us:BRK.B", Exchange: exUS, Kind: kindStock, Symbol: "usBRK.B"},
+		"us:.ixic":               {Raw: "us:.IXIC", Exchange: exUS, Kind: kindIndex, Symbol: "us.IXIC"},
 		"bn:spot:btcusdt":        {Raw: "bn:spot:BTCUSDT", Exchange: exBN, Kind: kindSpot, Symbol: "BTCUSDT"},
 		"okx:perp:BTC-USDT-SWAP": {Raw: "okx:perp:BTC-USDT-SWAP", Exchange: exOKX, Kind: kindPerp, Symbol: "BTC-USDT-SWAP"},
 		" okx:spot:eth-usdt ":    {Raw: "okx:spot:ETH-USDT", Exchange: exOKX, Kind: kindSpot, Symbol: "ETH-USDT"},
@@ -22,7 +27,7 @@ func TestParseRef(t *testing.T) {
 			t.Errorf("ParseRef(%q) = %+v, %v; want %+v", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"", "cn:600519", "cn:sh60051", "bn:spot:BTC/USDT", "okx:perp:BTC-USDT", "okx:spot:BTC-USDT-SWAP", "bn:futures:BTCUSDT", "cn:sh600519:x"} {
+	for _, in := range []string{"", "cn:600519", "cn:sh60051", "hk:700", "hk:007000", "us:", "us:AAPL.OQ.X", "bn:spot:BTC/USDT", "okx:perp:BTC-USDT", "okx:spot:BTC-USDT-SWAP", "bn:futures:BTCUSDT", "cn:sh600519:x"} {
 		if _, err := ParseRef(in); err == nil {
 			t.Errorf("ParseRef(%q) should fail", in)
 		}
@@ -56,6 +61,21 @@ func TestParseTencentQuote(t *testing.T) {
 	if _, ok := parseTencentQuote(`v_pv_none_match="1";`); ok {
 		t.Fatal("garbage parsed")
 	}
+
+	hkLine := `v_hk00700="100~腾讯控股~00700~343.000~350.000~347.200~19214254.0~0~0~343.000~0~0~0~0~0~0~0~0~0~343.000~0~0~0~0~0~0~0~0~0~19214254.0~2026/12/02 15:12:54~-7.000~-2.00~351.400~339.000~343.000~19214254.0~6596253447.488~0~12.53~~0~0~3.54~31187.7718~31187.7718~TENCENT~1.55~633.700~333.000~0.80~18.50~0~0~0~0~0~11.34~2.21~0.21~100~-42.23~1.66~GP~19.38~10.24~-7.99~-14.59~-21.76~9092644829.00~9092644829.00~11.30~5.315~343.300~-36.62~HKD~1~30";`
+	hkq, ok := parseTencentQuote(hkLine)
+	if !ok || hkq.Ref != "hk:00700" || hkq.Exchange != exHK || hkq.Kind != kindStock || hkq.Price != 343 || hkq.Turnover != 0.21 || hkq.PE != 12.53 || hkq.Amount != 6596253447.488 {
+		t.Fatalf("unexpected hk quote %+v (ok=%v)", hkq, ok)
+	}
+
+	usLine := `v_usAAPL="200~苹果~AAPL.OQ~351.19~354.00~350.99~38480745~0~0~351.60~200~0~0~0~0~0~0~0~0~351.64~440~0~0~0~0~0~0~0~0~~2026-12-01 16:00:01~-2.81~-0.79~351.72~348.45~USD~38480745~13499968488~0.26~39.11~~39.11~~0.92~51003.71309~51035.56997~Apple Inc.~8.98~360.83~242.57~-240~45.53~0.30~51035.56997~29.63~0.60~GP~142.26~34.61~-0.45~3.89~9.85~14532182000~14523110878~0.80~39.11~1.07~350.82~~~~~";`
+	usq, ok := parseTencentQuote(usLine)
+	if !ok || usq.Ref != "us:AAPL" || usq.Exchange != exUS || usq.Kind != kindStock || usq.Price != 351.19 || usq.Turnover != 0.26 || usq.PE != 39.11 || usq.fullCode != "AAPL.OQ" {
+		t.Fatalf("unexpected us quote %+v (ok=%v)", usq, ok)
+	}
+	if code, tag := splitUSSuffix("brk.b.n"); code != "BRK.B" || tag != "纽交所" {
+		t.Fatalf("splitUSSuffix = %s %s", code, tag)
+	}
 }
 
 func TestCleanName(t *testing.T) {
@@ -88,6 +108,22 @@ func TestSessionStatus(t *testing.T) {
 		if got := sessionStatus(c.now, c.quote); got != c.want {
 			t.Errorf("sessionStatus(%v) = %s, want %s", c.now, got, c.want)
 		}
+	}
+	if got := hkSessionStatus(at(2, 11, 50), today); got != statusOpen {
+		t.Errorf("hk 11:50 = %s, want open", got)
+	}
+	if got := hkSessionStatus(at(2, 12, 30), today); got != statusLunch {
+		t.Errorf("hk 12:30 = %s, want lunch", got)
+	}
+	if got := hkSessionStatus(at(2, 15, 30), today); got != statusOpen {
+		t.Errorf("hk 15:30 = %s, want open", got)
+	}
+	nyAt := func(d, h, m int) time.Time { return time.Date(2026, 12, d, h, m, 0, 0, newYork) }
+	if got := usSessionStatus(nyAt(2, 10, 0), nyAt(2, 9, 55)); got != statusOpen {
+		t.Errorf("us 10:00 ET = %s, want open", got)
+	}
+	if got := usSessionStatus(nyAt(2, 16, 5), nyAt(2, 16, 0)); got != statusClosed {
+		t.Errorf("us 16:05 ET = %s, want closed", got)
 	}
 }
 

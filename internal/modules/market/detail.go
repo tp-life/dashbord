@@ -104,9 +104,9 @@ func (m *Module) detail(ctx context.Context, section string, r Ref, page int) (a
 	key := section + ":" + r.Raw
 	switch section {
 	case "book":
-		if cn {
+		if r.isEquity() {
 			if !stock {
-				return nil, &badSection{"指数没有盘口"}
+				return nil, &badSection{"该标的没有盘口"}
 			}
 			return m.cached(ctx, key, slow(2*time.Second, time.Minute), func(ctx context.Context) (any, error) { return m.cn.book(ctx, r.Symbol) })
 		}
@@ -115,8 +115,8 @@ func (m *Module) detail(ctx context.Context, section string, r Ref, page int) (a
 			return b, err
 		})
 	case "trades":
-		if cn {
-			return nil, &badSection{"A 股没有逐笔成交"}
+		if r.isEquity() {
+			return nil, &badSection{"股票没有逐笔成交"}
 		}
 		return m.cached(ctx, key, 2*time.Second, func(ctx context.Context) (any, error) { return m.trades(ctx, r) })
 	case "derivs":
@@ -182,13 +182,16 @@ func (m *Module) detail(ctx context.Context, section string, r Ref, page int) (a
 // news combines a web search for the instrument's name with matching 阅读 articles.
 func (m *Module) news(ctx context.Context, r Ref, page int) (any, error) {
 	var keywords []string
-	if r.Exchange == exCN {
+	if r.isEquity() {
 		qs, _ := m.quotes(ctx, []Ref{r})
 		name := qs[r.Raw].Name
 		if name == "" {
 			return nil, errors.New("找不到该标的的名称")
 		}
 		keywords = []string{name}
+		if r.Exchange == exUS && !strings.HasPrefix(r.Symbol, "us.") {
+			keywords = append(keywords, strings.TrimPrefix(r.Raw, "us:"))
+		}
 	} else {
 		keywords = coinKeywords(coinBase(r))
 	}

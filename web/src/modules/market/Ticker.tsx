@@ -3,15 +3,24 @@ import { CandlestickChart, ChevronUp, Pause, Play, Settings2, X } from 'lucide-r
 import { RowMenu, type MenuEntry } from '../../ui/kit'
 import { useShell } from '../../shell/context'
 import {
+  ALL_BOARDS,
+  BOARD_LABEL,
+  BOARD_SHORT,
+  collectGroups,
+  encodeTickerBoards,
   fmtPct,
   fmtPrice,
   isLive,
+  MOVER_PCT,
   openMarketDetail,
   STATUS_LABEL,
+  tickerBoardsSet,
   toneText,
   useAlertFlash,
   useBoardQuotes,
   useMarketSettings,
+  useStarred,
+  type Board,
   type BoardQuotes,
   type Moves,
   type Quote,
@@ -28,6 +37,12 @@ const INDEX_SHORT: Record<string, string> = {
   科创50: '科创50',
   北证50: '北证50',
   沪深300: '沪深300',
+  恒生指数: '恒指',
+  恒生科技指数: '恒科',
+  国企指数: '国企',
+  纳斯达克: '纳指',
+  道琼斯: '道指',
+  标普500: '标普',
 }
 
 function shortName(q: Quote): string {
@@ -35,15 +50,26 @@ function shortName(q: Quote): string {
   return q.name || q.code
 }
 
-/** What a board contributes to the bar: the watchlist, or the first few defaults when nothing is starred. */
-function boardItems(d: BoardQuotes | null): Quote[] {
+/** What a board contributes to the bar: the watchlist (filtered by groups/movers), or the first few defaults when nothing is starred. */
+function boardItems(d: BoardQuotes | null, explicit: boolean, groups: Set<string>, moversOnly: boolean): Quote[] {
   if (!d) return []
-  const items = d.items.filter((q) => q.price)
-  return d.starred ? items : items.slice(0, d.board === 'cn' ? 3 : 2)
+  let items = d.items.filter((q) => q.price)
+  if (!d.starred) {
+    // Only show default lists for CN / Crypto (or when HK/US is explicitly chosen), and never when filtering by watchlist groups.
+    if (groups.size > 0) return []
+    if (!explicit && (d.board === 'hk' || d.board === 'us')) return []
+    items = items.slice(0, d.board === 'cn' ? 3 : 2)
+  } else if (groups.size > 0) {
+    items = items.filter((q) => !!q.group && groups.has(q.group))
+  }
+  if (moversOnly) {
+    items = items.filter((q) => Math.abs(q.change_pct) >= MOVER_PCT)
+  }
+  return items
 }
 
 /**
- * Site-wide bottom bar: the starred A 股 and crypto quotes scroll by on every page. Hover pauses,
+ * Site-wide bottom bar: the starred quotes scroll by on every page. Hover pauses,
  * the wheel nudges, a click opens the detail drawer.
  */
 export function TickerBar() {
@@ -54,9 +80,22 @@ export function TickerBar() {
   const [paused, setPaused] = useState(false)
 
   const shown = !t.hidden && (t.show_on_market || module !== 'market')
-  const wantCN = shown && !collapsed && t.boards !== 'crypto'
-  const wantCrypto = shown && !collapsed && t.boards !== 'cn'
+  const active = shown && !collapsed
+  const enabledBoards = useMemo(() => tickerBoardsSet(t.boards), [t.boards])
+  const explicitBoards = t.boards !== 'both' && t.boards !== 'all' && t.boards !== ''
+  const { items: watchAll } = useStarred()
+  const hasHKStar = useMemo(() => (watchAll || []).some((w) => w.board === 'hk'), [watchAll])
+  const hasUSStar = useMemo(() => (watchAll || []).some((w) => w.board === 'us'), [watchAll])
+  const allGroups = useMemo(() => collectGroups(watchAll || []), [watchAll])
+
+  const wantCN = active && enabledBoards.has('cn')
+  const wantHK = active && enabledBoards.has('hk') && (explicitBoards || hasHKStar)
+  const wantUS = active && enabledBoards.has('us') && (explicitBoards || hasUSStar)
+  const wantCrypto = active && enabledBoards.has('crypto')
+
   const cn = useBoardQuotes('cn', wantCN)
+  const hk = useBoardQuotes('hk', wantHK)
+  const us = useBoardQuotes('us', wantUS)
   const crypto = useBoardQuotes('crypto', wantCrypto)
 
   const setCollapse = (v: boolean) => {
@@ -92,25 +131,65 @@ export function TickerBar() {
     )
   }
 
-  const cnItems = wantCN ? boardItems(cn.data) : []
-  const cryptoItems = wantCrypto ? boardItems(crypto.data) : []
-  const all = [...cnItems, ...cryptoItems]
+  const groupSet = new Set((t.groups || []).filter((g) => allGroups.includes(g)))
+  const moversOnly = !!t.movers_only
+  const cnItems = wantCN ? boardItems(cn.data, explicitBoards, groupSet, moversOnly) : []
+  const hkItems = wantHK ? boardItems(hk.data, explicitBoards, groupSet, moversOnly) : []
+  const usItems = wantUS ? boardItems(us.data, explicitBoards, groupSet, moversOnly) : []
+  const cryptoItems = wantCrypto ? boardItems(crypto.data, explicitBoards, groupSet, moversOnly) : []
+  const all = [...cnItems, ...hkItems, ...usItems, ...cryptoItems]
+  const anyLoaded = (wantCN && !!cn.data) || (wantHK && !!hk.data) || (wantUS && !!us.data) || (wantCrypto && !!crypto.data)
   const up = all.filter((q) => q.change_pct > 0).length
   const down = all.filter((q) => q.change_pct < 0).length
   const status = cn.data?.status
   const live = isLive(status)
 
+  const toggleBoard = (b: Board) => {
+    const next = new Set(enabledBoards)
+    if (next.has(b)) {
+      if (next.size === 1) return
+      next.delete(b)
+    } else {
+      next.add(b)
+    }
+    save({ boards: encodeTickerBoards(next) })
+  }
+
+  const toggleGroup = (g: string) => {
+    const next = new Set(groupSet)
+    if (next.has(g)) next.delete(g)
+    else next.add(g)
+    save({ groups: Array.from(next) })
+  }
+
   const menu: MenuEntry[] = [
-    { label: 'A 股 + 加密', checked: t.boards === 'both', onClick: () => save({ boards: 'both' }) },
-    { label: '仅 A 股', checked: t.boards === 'cn', onClick: () => save({ boards: 'cn' }) },
-    { label: '仅加密', checked: t.boards === 'crypto', onClick: () => save({ boards: 'crypto' }) },
+    ...ALL_BOARDS.map((b) => ({
+      label: BOARD_LABEL[b],
+      checked: enabledBoards.has(b),
+      onClick: () => toggleBoard(b),
+    })),
+    ...(allGroups.length > 0
+      ? [
+          { label: '全部分组', separator: true, checked: groupSet.size === 0, onClick: () => save({ groups: [] }) },
+          ...allGroups.map((g) => ({ label: `分组：${g}`, checked: groupSet.has(g), onClick: () => toggleGroup(g) })),
+        ]
+      : []),
     { label: '慢速滚动', separator: true, checked: t.speed === 'slow', onClick: () => save({ speed: 'slow' }) },
     { label: '中速滚动', checked: t.speed === 'normal', onClick: () => save({ speed: 'normal' }) },
     { label: '快速滚动', checked: t.speed === 'fast', onClick: () => save({ speed: 'fast' }) },
     { label: '只看涨跌幅', separator: true, checked: t.pct_only, onClick: () => save({ pct_only: !t.pct_only }) },
+    { label: `仅看异动（±${MOVER_PCT}%）`, checked: moversOnly, onClick: () => save({ movers_only: !moversOnly }) },
     { label: '在行情页也显示', checked: t.show_on_market, onClick: () => save({ show_on_market: !t.show_on_market }) },
     { label: '关闭底部行情', separator: true, danger: true, onClick: () => save({ hidden: true }) },
   ]
+
+  const emptyMsg = !anyLoaded
+    ? cn.error || hk.error || us.error || crypto.error || '正在获取行情…'
+    : moversOnly
+      ? `暂无涨跌幅超过 ±${MOVER_PCT}% 的标的`
+      : groupSet.size > 0
+        ? '所选分组暂无行情'
+        : '暂无行情'
 
   return (
     <div className="flex h-7 shrink-0 items-stretch border-t border-hairline bg-surface-sunken text-[12px]">
@@ -122,6 +201,11 @@ export function TickerBar() {
             <span className="max-sm:hidden">{STATUS_LABEL[status]}</span>
           </span>
         )}
+        {moversOnly && (
+          <span className="rounded bg-tone-warn-soft px-1 text-[10px] leading-[15px] text-tone-warn" title={`仅显示涨跌幅超过 ±${MOVER_PCT}% 的标的`}>
+            异动
+          </span>
+        )}
         {all.length > 0 && (
           <span className="font-mono tabular-nums" title={`上涨 ${up} · 下跌 ${down}`}>
             <span className="text-rise">↑{up}</span> <span className="text-fall">↓{down}</span>
@@ -129,9 +213,11 @@ export function TickerBar() {
         )}
       </div>
       <Marquee speed={SPEED[t.speed]} paused={paused}>
-        {cnItems.length > 0 && <Segment label="A股" items={cnItems} moves={cn.moves} pctOnly={t.pct_only} />}
-        {cryptoItems.length > 0 && <Segment label="加密" items={cryptoItems} moves={crypto.moves} pctOnly={t.pct_only} />}
-        {all.length === 0 && <span className="px-3 text-muted">{cn.error || crypto.error || '正在获取行情…'}</span>}
+        {cnItems.length > 0 && <Segment label={BOARD_SHORT.cn} items={cnItems} moves={cn.moves} pctOnly={t.pct_only} />}
+        {hkItems.length > 0 && <Segment label={BOARD_SHORT.hk} items={hkItems} moves={hk.moves} pctOnly={t.pct_only} />}
+        {usItems.length > 0 && <Segment label={BOARD_SHORT.us} items={usItems} moves={us.moves} pctOnly={t.pct_only} />}
+        {cryptoItems.length > 0 && <Segment label={BOARD_SHORT.crypto} items={cryptoItems} moves={crypto.moves} pctOnly={t.pct_only} />}
+        {all.length === 0 && <span className="px-3 text-muted">{emptyMsg}</span>}
       </Marquee>
       <div className="flex shrink-0 items-center gap-0.5 border-l border-hairline-soft px-1">
         <button type="button" className="ui-icon-btn h-6 w-6" title={paused ? '继续滚动' : '暂停滚动'} onClick={() => setPaused((v) => !v)}>

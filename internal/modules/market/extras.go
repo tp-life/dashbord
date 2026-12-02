@@ -221,11 +221,17 @@ func (m *Module) aiMaterial(ctx context.Context, r Ref) (string, error) {
 	var b strings.Builder
 	b.WriteString("<market>\n")
 	fmt.Fprintf(&b, "标的：%s（%s）\n时间：%s\n", q.Name, q.Code, time.Now().In(shanghai).Format("2006-01-02 15:04"))
-	if r.Exchange == exCN {
-		st := m.cnStatus(ctx)
-		fmt.Fprintf(&b, "A 股交易状态：%s\n", st)
-		fmt.Fprintf(&b, "最新价 %.3f，涨跌 %+.3f（%+.2f%%），今开 %.3f，最高 %.3f，最低 %.3f，昨收 %.3f，成交额 %.0f 元",
-			q.Price, q.Change, q.ChangePct, q.Open, q.High, q.Low, q.PrevClose, q.Amount)
+	if r.isEquity() {
+		st := m.equityStatus(ctx, r.Exchange)
+		mktLabel, cur := "A 股", "元"
+		if r.Exchange == exHK {
+			mktLabel, cur = "港股", "港元"
+		} else if r.Exchange == exUS {
+			mktLabel, cur = "美股", "美元"
+		}
+		fmt.Fprintf(&b, "%s交易状态：%s\n", mktLabel, st)
+		fmt.Fprintf(&b, "最新价 %.3f，涨跌 %+.3f（%+.2f%%），今开 %.3f，最高 %.3f，最低 %.3f，昨收 %.3f，成交额 %.0f %s",
+			q.Price, q.Change, q.ChangePct, q.Open, q.High, q.Low, q.PrevClose, q.Amount, cur)
 		if q.Turnover > 0 {
 			fmt.Fprintf(&b, "，换手率 %.2f%%", q.Turnover)
 		}
@@ -246,9 +252,12 @@ func (m *Module) aiMaterial(ctx context.Context, r Ref) (string, error) {
 		if len(bars) > 20 {
 			bars = bars[len(bars)-20:]
 		}
-		if r.Exchange == exCN {
+		switch {
+		case r.Exchange == exCN:
 			b.WriteString("\n最近 20 个交易日（日期 开 高 低 收 成交量/手）：\n")
-		} else {
+		case r.isEquity():
+			b.WriteString("\n最近 20 个交易日（日期 开 高 低 收 成交量/股）：\n")
+		default:
 			b.WriteString("\n最近 20 天日线（UTC 日期 开 高 低 收 成交量）：\n")
 		}
 		for _, c := range bars {
@@ -417,8 +426,7 @@ func (m *Module) checkAlerts(ctx context.Context, now time.Time) {
 	var active []store.MarketAlert
 	seen := map[string]bool{}
 	var refs []Ref
-	cnLive := false
-	cnChecked := false
+	liveEx := map[string]bool{}
 	for _, a := range list {
 		if !a.Enabled {
 			continue
@@ -427,11 +435,13 @@ func (m *Module) checkAlerts(ctx context.Context, now time.Time) {
 		if err != nil {
 			continue
 		}
-		if r.Exchange == exCN {
-			if !cnChecked {
-				cnLive, cnChecked = sessionLive(m.cnStatus(ctx)), true
+		if r.isEquity() {
+			live, checked := liveEx[r.Exchange]
+			if !checked {
+				live = sessionLive(m.equityStatus(ctx, r.Exchange))
+				liveEx[r.Exchange] = live
 			}
-			if !cnLive {
+			if !live {
 				continue
 			}
 		}

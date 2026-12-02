@@ -5,7 +5,7 @@ import { useLiveEvent } from '../../shell/live'
 import { streamSSE } from '../ai/api'
 import { renderMarkdown } from '../notes/markdown'
 import { openNote } from '../notes/api'
-import { alertText, fmtPct, fmtPrice, marketApi, useAlerts, type AlertKind, type CorpEvent, type Kind, type LinkedNote, type MarketAlert, type Quote } from './api'
+import { alertText, fmtPct, fmtPrice, isEquityRef, marketApi, useAlerts, type AlertKind, type CorpEvent, type Kind, type LinkedNote, type MarketAlert, type Quote } from './api'
 import { SectionState, useDetail } from './DetailSections'
 
 // ---------------------------------------------------------------- notes
@@ -36,7 +36,7 @@ export function NotesPanel({ target, q, onLeave }: { target: string; q: Quote | 
       const r = await marketApi.newNote({
         ref: target,
         name: q?.name,
-        code: q?.ref.startsWith('cn:') ? q.code : undefined,
+        code: q && isEquityRef(q.ref) ? q.code : undefined,
         price: q?.price ? fmtPrice(q, q.price) : undefined,
         pct: q?.change_pct,
       })
@@ -148,7 +148,7 @@ export function AlertsPanel({ target, kind, q }: { target: string; kind: Kind; q
   const [value, setValue] = useState('')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
-  const cn = target.startsWith('cn:')
+  const equity = isEquityRef(target)
   const options = KIND_OPTIONS.filter((o) => !o.perpOnly || kind === 'perp')
 
   // Pre-fill a sensible threshold: ±5 % from the current price, 5 %, 0.1 %.
@@ -199,7 +199,7 @@ export function AlertsPanel({ target, kind, q }: { target: string; kind: Kind; q
         </button>
       </form>
       <div className="mt-1.5 text-[11px] text-muted-soft">
-        每 15 秒检查一次{cn ? '，A 股只在交易时段检查' : ''}。触发后在通知中心和浏览器通知里提醒，并自动停用。
+        每 15 秒检查一次{equity ? '，股票只在交易时段检查' : ''}。触发后在通知中心和浏览器通知里提醒，并自动停用。
         {q?.price ? ` 当前 ${fmtPrice(q, q.price)}，${fmtPct(q.change_pct)}` : ''}
       </div>
       <div className="mt-3">

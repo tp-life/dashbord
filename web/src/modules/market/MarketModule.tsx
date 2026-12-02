@@ -1,18 +1,43 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowDownWideNarrow, Bell, Bitcoin, CandlestickChart, GripVertical, LayoutDashboard, Loader2, RefreshCw, Search, Settings2, Trash2 } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  ArrowDownWideNarrow,
+  Bell,
+  Bitcoin,
+  Building2,
+  CandlestickChart,
+  Check,
+  Flame,
+  Globe2,
+  GripVertical,
+  LayoutDashboard,
+  Loader2,
+  Pencil,
+  RefreshCw,
+  Search,
+  Settings2,
+  Tag,
+  Trash2,
+  X,
+} from 'lucide-react'
+import { useEscape } from '../../hooks/useEscape'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useShell } from '../../shell/context'
 import { Notice, Page, PageHeader, RowMenu, Segmented } from '../../ui/kit'
 import { sortQuotes, type MarketSort } from '../../workbench/MarketWidgets'
 import {
+  BOARD_LABEL,
+  collectGroups,
   displayCode,
   EXCHANGE_LABEL,
   fmtBig,
   fmtChange,
   fmtFunding,
   fmtPrice,
+  isEquityBoard,
   marketApi,
+  MOVER_PCT,
   openMarketDetail,
   toneText,
   useBoardQuotes,
@@ -28,16 +53,33 @@ import { AlertsPage, OverviewPage } from './Overview'
 import { ChangePill, IndexCell, KindTag, PriceSpark, SessionBadge, StarButton } from './parts'
 
 type MarketPage = Board | 'overview' | 'alerts'
-const VALID: readonly MarketPage[] = ['cn', 'crypto', 'overview', 'alerts']
+const VALID: readonly MarketPage[] = ['cn', 'hk', 'us', 'crypto', 'overview', 'alerts']
 const NAV: NavItem<MarketPage>[] = [
   { id: 'cn', label: 'A 股', icon: CandlestickChart },
+  { id: 'hk', label: '港股', icon: Building2 },
+  { id: 'us', label: '美股', icon: Globe2 },
   { id: 'crypto', label: '加密货币', icon: Bitcoin },
   { id: 'overview', label: '市场概览', icon: LayoutDashboard },
   { id: 'alerts', label: '价格提醒', icon: Bell },
 ]
 const SORT_LABEL: Record<MarketSort, string> = { custom: '自定义顺序', up: '涨幅最大', down: '跌幅最大', amount: '成交额最高' }
+const UNGROUPED = '__ungrouped__'
 
-/** 行情 module: full watchlists, search to add, drag to reorder. */
+const BOARD_DESC: Record<Board, string> = {
+  cn: '收藏的股票、指数和 ETF。行情来自腾讯，交易时段每 3 秒刷新；点击一行查看分时与 K 线。',
+  hk: '收藏的港股与恒生系列指数。行情来自腾讯，交易时段每 3 秒刷新；点击一行查看分时与 K 线。',
+  us: '收藏的美股、ETF 与三大指数。行情来自腾讯，交易时段每 3 秒刷新；点击一行查看分时与 K 线。',
+  crypto: '收藏的币安、OKX 现货和 U 本位永续合约，每 3 秒刷新；币安不可用时自动改用 OKX。',
+}
+
+const SEARCH_PLACEHOLDER: Record<Board, string> = {
+  cn: '搜索 A 股股票、指数、ETF：代码、名称或拼音首字母（如 600519、茅台、gzmt）',
+  hk: '搜索港股、恒生指数：代码、名称或拼音（如 00700、腾讯、hsi）',
+  us: '搜索美股、ETF、指数：代码或名称（如 AAPL、NVDA、苹果、ixic）',
+  crypto: '搜索币种或交易对（如 BTC、ETHUSDT、SOL/USDC）',
+}
+
+/** 行情 module: full watchlists, search to add, group & drag to reorder. */
 export function MarketModule({ active }: { active: boolean }) {
   const [board, setBoard] = useState<MarketPage>(() => initialTab('market', VALID, 'cn'))
   useEffect(() => {
@@ -57,7 +99,7 @@ export function MarketModule({ active }: { active: boolean }) {
 
   if (!active) return null
   return (
-    <ShellLayout nav={<SidebarNav items={NAV} active={board} onSelect={setBoard} />} footer={<PanelSettingsFooter label="A 股直连 · 币安 / OKX 在 proxyd 可用时经其代理" />}>
+    <ShellLayout nav={<SidebarNav items={NAV} active={board} onSelect={setBoard} />} footer={<PanelSettingsFooter label="股指直连腾讯 · 币安 / OKX 在 proxyd 可用时经其代理" />}>
       {board === 'overview' ? (
         <OverviewPage />
       ) : board === 'alerts' ? (
@@ -104,19 +146,42 @@ export function MarketModule({ active }: { active: boolean }) {
 }
 
 function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
-  const cn = board === 'cn'
+  const equity = isEquityBoard(board)
   const { notify } = useShell()
   const { data, error, loading, moves, reload } = useBoardQuotes(board, true)
   const { starred } = useStarred()
   const [sort, setSort] = useState<MarketSort>('custom')
+  const [groupFilter, setGroupFilter] = useState<string>('')
+  const [moversOnly, setMoversOnly] = useState(false)
+  const [renaming, setRenaming] = useState<{ from: string; to: string } | null>(null)
   const items = data?.items || []
-  const shown = useMemo(() => sortQuotes(items, sort), [items, sort])
+
+  const groups = useMemo(() => (data?.starred ? collectGroups(items) : []), [data?.starred, items])
+  const groupCounts = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const q of items) {
+      const k = q.group || UNGROUPED
+      m.set(k, (m.get(k) || 0) + 1)
+    }
+    return m
+  }, [items])
+  const hasUngrouped = data?.starred && groups.length > 0 && (groupCounts.get(UNGROUPED) || 0) > 0
+  const activeGroup = groupFilter && (groupFilter === UNGROUPED ? hasUngrouped : groups.includes(groupFilter)) ? groupFilter : ''
+
+  const shown = useMemo(() => {
+    let f = items
+    if (activeGroup === UNGROUPED) f = f.filter((q) => !q.group)
+    else if (activeGroup) f = f.filter((q) => q.group === activeGroup)
+    if (moversOnly) f = f.filter((q) => q.price > 0 && Math.abs(q.change_pct) >= MOVER_PCT)
+    return sortQuotes(f, sort)
+  }, [items, sort, activeGroup, moversOnly])
+
   const sparks = useSparks(
     useMemo(() => items.map((q) => q.ref), [items]),
     true,
   )
 
-  // Drag to reorder (custom order, starred list only).
+  // Drag to reorder (custom order, starred list only, when viewing all items).
   const [order, setOrder] = useState<string[] | null>(null)
   const dragRef = useRef<string | null>(null)
   const rows = useMemo(() => {
@@ -124,7 +189,7 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
     const by = new Map(items.map((q) => [q.ref, q]))
     return order.map((r) => by.get(r)).filter(Boolean) as Quote[]
   }, [order, shown, items])
-  const canDrag = !!data?.starred && sort === 'custom'
+  const canDrag = !!data?.starred && sort === 'custom' && !activeGroup && !moversOnly
   const commitOrder = async (refs: string[]) => {
     try {
       await marketApi.reorder(board, refs)
@@ -135,25 +200,50 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
     }
   }
 
+  const commitRename = async () => {
+    if (!renaming) return
+    const next = renaming.to.trim()
+    if (!next || next === renaming.from) {
+      setRenaming(null)
+      return
+    }
+    try {
+      await marketApi.renameGroup(board, renaming.from, next)
+      if (groupFilter === renaming.from) setGroupFilter(next)
+      setRenaming(null)
+    } catch (e: any) {
+      notify('重命名失败：' + e.message, true)
+    }
+  }
+
+  const dissolveGroup = async (g: string) => {
+    try {
+      await marketApi.renameGroup(board, g, '')
+      if (groupFilter === g) setGroupFilter('')
+    } catch (e: any) {
+      notify('取消分组失败：' + e.message, true)
+    }
+  }
+
   return (
     <Page>
       <PageHeader
-        title={cn ? 'A 股' : '加密货币'}
-        description={cn ? '收藏的股票、指数和 ETF。行情来自腾讯，交易时段每 3 秒刷新；点击一行查看分时与 K 线。' : '收藏的币安、OKX 现货和 U 本位永续合约，每 3 秒刷新；币安不可用时自动改用 OKX。'}
+        title={BOARD_LABEL[board]}
+        description={BOARD_DESC[board]}
         meta={
           <>
-            {cn ? <SessionBadge status={data?.status} /> : data && <span>{data.route === 'proxyd' ? '经 proxyd 代理访问' : '直连交易所'}</span>}
+            {equity ? <SessionBadge status={data?.status} /> : data && <span>{data.route === 'proxyd' ? '经 proxyd 代理访问' : '直连交易所'}</span>}
             {data && <span>{data.starred ? `收藏 ${items.length} 个` : '还没有收藏，下面是默认列表'}</span>}
           </>
         }
         actions={upColor}
       />
 
-      <SymbolSearch board={board} starred={starred} />
+      <SymbolSearch board={board} starred={starred} defaultGroup={activeGroup && activeGroup !== UNGROUPED ? activeGroup : undefined} />
 
       {error && <Notice tone="error">{error}</Notice>}
 
-      {cn && data?.indices && data.indices.length > 0 && (
+      {equity && data?.indices && data.indices.length > 0 && (
         <div className="ui-card grid grid-cols-3 gap-1 p-1.5">
           {data.indices.map((q) => (
             <IndexCell key={q.ref} q={q} move={moves[q.ref]} />
@@ -161,12 +251,119 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
         </div>
       )}
 
+      {data?.starred && groups.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setGroupFilter('')}
+            className={`inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[12px] transition-colors ${
+              activeGroup === '' ? 'border-primary/40 bg-primary-soft font-medium text-primary-ink' : 'border-hairline bg-surface text-muted hover:text-ink'
+            }`}
+          >
+            全部
+            <span className="font-mono text-[11px] opacity-75">{items.length}</span>
+          </button>
+          {groups.map((g) => {
+            const on = activeGroup === g
+            return (
+              <button
+                key={g}
+                type="button"
+                onClick={() => setGroupFilter(on ? '' : g)}
+                className={`inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[12px] transition-colors ${
+                  on ? 'border-primary/40 bg-primary-soft font-medium text-primary-ink' : 'border-hairline bg-surface text-muted hover:text-ink'
+                }`}
+              >
+                <Tag className="h-3 w-3 opacity-70" />
+                {g}
+                <span className="font-mono text-[11px] opacity-75">{groupCounts.get(g) || 0}</span>
+              </button>
+            )
+          })}
+          {hasUngrouped && (
+            <button
+              type="button"
+              onClick={() => setGroupFilter(activeGroup === UNGROUPED ? '' : UNGROUPED)}
+              className={`inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[12px] transition-colors ${
+                activeGroup === UNGROUPED ? 'border-primary/40 bg-primary-soft font-medium text-primary-ink' : 'border-hairline bg-surface text-muted hover:text-ink'
+              }`}
+            >
+              未分组
+              <span className="font-mono text-[11px] opacity-75">{groupCounts.get(UNGROUPED) || 0}</span>
+            </button>
+          )}
+          {activeGroup && activeGroup !== UNGROUPED && (
+            <div className="ml-auto flex items-center gap-1">
+              {renaming?.from === activeGroup ? (
+                <form
+                  className="inline-flex items-center gap-1"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    commitRename()
+                  }}
+                >
+                  <input
+                    autoFocus
+                    maxLength={20}
+                    value={renaming.to}
+                    onChange={(e) => setRenaming({ ...renaming, to: e.target.value })}
+                    onKeyDown={(e) => e.key === 'Escape' && setRenaming(null)}
+                    className="ui-input h-7 w-28 px-2 text-[12px]"
+                  />
+                  <button type="submit" className="ui-icon-btn h-7 w-7 text-primary" title="确认">
+                    <Check className="h-3.5 w-3.5" />
+                  </button>
+                  <button type="button" className="ui-icon-btn h-7 w-7" title="取消" onClick={() => setRenaming(null)}>
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </form>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-muted hover:bg-surface-strong hover:text-ink"
+                    onClick={() => setRenaming({ from: activeGroup, to: activeGroup })}
+                  >
+                    <Pencil className="h-3 w-3" /> 重命名
+                  </button>
+                  <button
+                    type="button"
+                    className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-muted hover:bg-surface-strong hover:text-tone-error"
+                    title="移除该分组标签（保留标的收藏）"
+                    onClick={() => dissolveGroup(activeGroup)}
+                  >
+                    <X className="h-3 w-3" /> 解散分组
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="ui-card overflow-hidden">
-        <div className="flex items-center justify-between gap-2 border-b border-hairline-soft px-4 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft px-4 py-2">
           <span className="text-[12px] text-muted">
-            {!data ? '' : !data.starred ? '还没有收藏：在上方搜索添加，或点每行右侧的 ☆' : canDrag ? '拖动左侧手柄调整顺序，首页卡片使用同样的顺序' : `按${SORT_LABEL[sort]}排列`}
+            {!data
+              ? ''
+              : !data.starred
+                ? '还没有收藏：在上方搜索添加，或点每行右侧的 ☆'
+                : canDrag
+                  ? '拖动左侧手柄调整顺序，首页卡片使用同样的顺序；点每行标签可设置分组'
+                  : `按${SORT_LABEL[sort]}排列${activeGroup ? ` · ${activeGroup === UNGROUPED ? '未分组' : `分组「${activeGroup}」`}` : ''}${moversOnly ? ` · 仅看异动 ±${MOVER_PCT}%` : ''}`}
           </span>
           <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setMoversOnly((v) => !v)}
+              title={`仅显示当日涨跌幅超过 ±${MOVER_PCT}% 的标的`}
+              className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] transition-colors ${
+                moversOnly ? 'bg-tone-warn-soft font-medium text-tone-warn' : 'text-muted hover:bg-surface-strong hover:text-ink'
+              }`}
+            >
+              <Flame className="h-3.5 w-3.5" />
+              异动 ±{MOVER_PCT}%
+            </button>
             <RowMenu
               size="sm"
               icon={ArrowDownWideNarrow}
@@ -187,9 +384,9 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
                 <th className="text-right">最新价</th>
                 <th className="text-right">涨跌</th>
                 <th className="text-right">涨跌幅</th>
-                <th className="text-right">{cn ? '成交额' : '24h 成交额'}</th>
-                <th className="text-right">{cn ? '换手率' : '资金费率'}</th>
-                <th>{cn ? '今日走势' : '24h 走势'}</th>
+                <th className="text-right">{equity ? '成交额' : '24h 成交额'}</th>
+                <th className="text-right">{equity ? '换手率' : '资金费率'}</th>
+                <th>{equity ? '今日走势' : '24h 走势'}</th>
                 <th className="w-12" aria-label="收藏" />
               </tr>
             </thead>
@@ -200,11 +397,26 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
                     <Loader2 className="mx-auto h-5 w-5 animate-spin" />
                   </td>
                 </tr>
+              ) : rows.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-10 text-center text-[13px] text-muted">
+                    {moversOnly ? (
+                      <>
+                        暂无涨跌幅超过 ±{MOVER_PCT}% 的标的 ·{' '}
+                        <button type="button" className="text-primary hover:underline" onClick={() => setMoversOnly(false)}>
+                          显示全部
+                        </button>
+                      </>
+                    ) : (
+                      '该筛选条件下暂无标的'
+                    )}
+                  </td>
+                </tr>
               ) : (
                 rows.map((q) => (
                   <tr
                     key={q.ref}
-                    className="cursor-pointer"
+                    className="group cursor-pointer"
                     onClick={() => openMarketDetail(q.ref, q)}
                     draggable={canDrag}
                     onDragStart={(e) => {
@@ -232,10 +444,11 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
                       <div className="flex min-w-0 items-center gap-2">
                         <span className="truncate font-medium text-ink">{q.name}</span>
                         <KindTag q={q} />
+                        {data.starred && <GroupTag refKey={q.ref} group={q.group || ''} groups={groups} />}
                       </div>
                       <div className="font-mono text-[11px] text-muted">
                         {displayCode(q)}
-                        {!cn && <span className="ml-1.5 font-sans">{EXCHANGE_LABEL[q.exchange]}</span>}
+                        {!equity && <span className="ml-1.5 font-sans">{EXCHANGE_LABEL[q.exchange]}</span>}
                       </div>
                     </td>
                     <td className="!py-2 text-right">
@@ -251,11 +464,11 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
                       <ChangePill pct={q.change_pct} has={q.price > 0} />
                     </td>
                     <td className="!py-2 text-right font-mono tabular-nums text-body">{fmtBig(q.amount)}</td>
-                    <td className={`!py-2 text-right font-mono tabular-nums ${cn ? 'text-body' : toneText(q.funding_rate || 0)}`}>
-                      {cn ? (q.turnover ? `${q.turnover.toFixed(2)}%` : '—') : q.kind === 'perp' ? fmtFunding(q.funding_rate) : '—'}
+                    <td className={`!py-2 text-right font-mono tabular-nums ${equity ? 'text-body' : toneText(q.funding_rate || 0)}`}>
+                      {equity ? (q.turnover ? `${q.turnover.toFixed(2)}%` : '—') : q.kind === 'perp' ? fmtFunding(q.funding_rate) : '—'}
                     </td>
                     <td className="!py-2">
-                      <PriceSpark values={sparks[q.ref]} base={cn ? q.prev_close : undefined} className="h-7 w-24" />
+                      <PriceSpark values={sparks[q.ref]} base={equity ? q.prev_close : undefined} className="h-7 w-24" />
                     </td>
                     <td className="!py-2 text-right">
                       {data.starred ? (
@@ -286,8 +499,141 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
   )
 }
 
+/** Inline group pill + portaled popover for assigning or creating a watchlist group. */
+function GroupTag({ refKey, group, groups }: { refKey: string; group: string; groups: string[] }) {
+  const { notify } = useShell()
+  const [open, setOpen] = useState(false)
+  const [input, setInput] = useState('')
+  const [busy, setBusy] = useState(false)
+  const btn = useRef<HTMLButtonElement | null>(null)
+  const pop = useRef<HTMLDivElement | null>(null)
+  const [pos, setPos] = useState({ top: 0, left: 0, up: false })
+  useEscape(open, () => setOpen(false))
+
+  useLayoutEffect(() => {
+    if (!open || !btn.current) return
+    const r = btn.current.getBoundingClientRect()
+    const w = 220
+    const up = r.bottom + 220 > window.innerHeight
+    setPos({ top: up ? r.top - 6 : r.bottom + 6, left: Math.max(8, Math.min(r.left, window.innerWidth - w - 8)), up })
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const close = (e: Event) => {
+      const t = e.target as Node
+      if (pop.current?.contains(t) || btn.current?.contains(t)) return
+      setOpen(false)
+    }
+    const onScroll = () => setOpen(false)
+    document.addEventListener('mousedown', close)
+    window.addEventListener('scroll', onScroll, true)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      window.removeEventListener('scroll', onScroll, true)
+    }
+  }, [open])
+
+  const apply = async (next: string) => {
+    setBusy(true)
+    try {
+      await marketApi.setGroup(refKey, next.trim())
+      setOpen(false)
+      setInput('')
+    } catch (e: any) {
+      notify('设置分组失败：' + e.message, true)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <button
+        ref={btn}
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation()
+          setOpen((v) => !v)
+        }}
+        title={group ? `分组：${group}（点击修改）` : '设置分组'}
+        className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 text-[10.5px] leading-[17px] transition-opacity ${
+          group
+            ? 'bg-primary-soft/80 text-primary-ink hover:bg-primary-soft'
+            : 'border border-dashed border-hairline text-muted opacity-0 hover:border-primary/40 hover:text-ink group-hover:opacity-100 focus-visible:opacity-100'
+        }`}
+      >
+        {group || '+ 分组'}
+      </button>
+      {open &&
+        createPortal(
+          <div
+            ref={pop}
+            onClick={(e) => e.stopPropagation()}
+            style={{ top: pos.top, left: pos.left, translate: pos.up ? '0 -100%' : undefined }}
+            className="ui-glass-menu fixed z-[75] w-[220px] rounded-xl border p-2 shadow-xl"
+          >
+            <form
+              className="flex items-center gap-1"
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (input.trim()) apply(input)
+              }}
+            >
+              <input
+                autoFocus
+                maxLength={20}
+                disabled={busy}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder="输入新分组名，回车保存"
+                className="ui-input h-7 min-w-0 flex-1 px-2 text-[12px]"
+              />
+              {input.trim() && (
+                <button type="submit" disabled={busy} className="ui-icon-btn h-7 w-7 text-primary" title="保存">
+                  <Check className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </form>
+            {groups.length > 0 && (
+              <div className="mt-1.5 max-h-40 overflow-y-auto border-t border-hairline-soft pt-1">
+                {groups.map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => apply(g)}
+                    className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-body hover:bg-surface-strong hover:text-ink"
+                  >
+                    <Check className={`h-3 w-3 shrink-0 ${group === g ? 'text-primary opacity-100' : 'opacity-0'}`} />
+                    <span className="truncate">{g}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {group && (
+              <div className="mt-1 border-t border-hairline-soft pt-1">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => apply('')}
+                  className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-muted hover:bg-surface-strong hover:text-tone-error"
+                >
+                  <X className="h-3 w-3 shrink-0" />
+                  移出分组
+                </button>
+              </div>
+            )}
+          </div>,
+          document.body,
+        )}
+    </>
+  )
+}
+
 /** Search box with a result list; ☆ stars, a click opens the chart. */
-function SymbolSearch({ board, starred }: { board: Board; starred: Set<string> }) {
+function SymbolSearch({ board, starred, defaultGroup }: { board: Board; starred: Set<string>; defaultGroup?: string }) {
+  const equity = isEquityBoard(board)
   const [q, setQ] = useState('')
   const [items, setItems] = useState<SearchItem[] | null>(null)
   const [busy, setBusy] = useState(false)
@@ -324,7 +670,7 @@ function SymbolSearch({ board, starred }: { board: Board; starred: Set<string> }
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => e.key === 'Escape' && setQ('')}
-          placeholder={board === 'cn' ? '搜索股票、指数、ETF：代码、名称或拼音首字母（如 600519、茅台、gzmt）' : '搜索币种或交易对（如 BTC、ETHUSDT、SOL/USDC）'}
+          placeholder={SEARCH_PLACEHOLDER[board]}
           className="h-11 w-full bg-transparent pl-10 pr-10 text-[13px] text-ink outline-none placeholder:text-muted-soft"
         />
         {busy && <Loader2 className="absolute right-4 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted" />}
@@ -345,11 +691,11 @@ function SymbolSearch({ board, starred }: { board: Board; starred: Set<string> }
                 onKeyDown={(e) => e.key === 'Enter' && openMarketDetail(it.ref, { ref: it.ref, name: it.name, kind: it.kind, exchange: it.exchange })}
                 className="ui-row-hover group flex h-9 cursor-pointer items-center gap-2.5 rounded-lg px-2.5"
               >
-                <StarButton target={it.ref} name={it.name} on={starred.has(it.ref)} />
+                <StarButton target={it.ref} name={it.name} group={defaultGroup} on={starred.has(it.ref)} />
                 <span className="truncate text-[13px] font-medium text-ink group-hover:text-primary">{it.name}</span>
-                {board !== 'cn' && <KindTag q={it} />}
-                <span className="font-mono text-[12px] text-muted">{board === 'cn' ? it.code : `${it.name}/${it.tag}`}</span>
-                <span className="ml-auto shrink-0 text-[11px] text-muted">{board === 'cn' ? it.tag : EXCHANGE_LABEL[it.exchange]}</span>
+                {!equity && <KindTag q={it} />}
+                <span className="font-mono text-[12px] text-muted">{equity ? it.code : `${it.name}/${it.tag}`}</span>
+                <span className="ml-auto shrink-0 text-[11px] text-muted">{equity ? it.tag : EXCHANGE_LABEL[it.exchange]}</span>
               </div>
             ))
           )}
