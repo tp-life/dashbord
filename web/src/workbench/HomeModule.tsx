@@ -24,6 +24,8 @@ import {
   Rss,
   ShieldAlert,
   Sparkles,
+  Bitcoin,
+  CandlestickChart,
 } from 'lucide-react'
 import { api } from '../api'
 import { HOME_MODULE, MERGED_META, ShellLayout, useSwitcherModules } from '../shell/Layout'
@@ -33,6 +35,7 @@ import { openLink, openTask, useLive, useLiveEvent, type ActivityItem, type Aler
 import { ActivityRow, fmtAgo, TaskRow, useModuleLabel } from './shared'
 import { RUNTIME_LABEL } from '../components/ConnectorRuntime'
 import { AgendaWidget, GitHubTrendingWidget, NotesWidget, RSSWidget, WIDGET_MODULES } from './HomeWidgets'
+import { MarketCNWidget, MarketCryptoWidget } from './MarketWidgets'
 
 export const TONE_DOT: Record<Tone, string> = {
   ok: 'bg-tone-ok',
@@ -383,7 +386,7 @@ function moveStep(order: string[], zoneVisible: string[], id: string, dir: -1 | 
 
 function buildDefaultOrder(summaries: ModuleSummary[]): string[] {
   const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id)).map((s) => s.module_id)
-  const out = ['alerts', 'schedule', 'notes', 'github-trending', 'rss', ...cards, 'tasks', 'activity']
+  const out = ['alerts', 'schedule', 'notes', 'github-trending', 'rss', 'market-cn', 'market-crypto', ...cards, 'tasks', 'activity']
   return Array.from(new Set(out))
 }
 
@@ -496,6 +499,22 @@ export function HomeModule({ active }: { active: boolean }) {
         icon: Rss,
         defaultSpan: 6,
         render: () => <RSSWidget active={active} />,
+      })
+    }
+    if (summaries.some((s) => s.module_id === 'market')) {
+      map.set('market-cn', {
+        id: 'market-cn',
+        title: 'A 股',
+        icon: CandlestickChart,
+        defaultSpan: 6,
+        render: () => <MarketCNWidget active={active} />,
+      })
+      map.set('market-crypto', {
+        id: 'market-crypto',
+        title: '加密货币',
+        icon: Bitcoin,
+        defaultSpan: 6,
+        render: () => <MarketCryptoWidget active={active} />,
       })
     }
     for (const s of summaries) {

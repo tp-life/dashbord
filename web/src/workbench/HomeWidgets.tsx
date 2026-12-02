@@ -13,9 +13,9 @@ import { fmtAgo } from './shared'
 import { articleTitle, rssApi, type Article } from '../modules/rss/api'
 
 /** Modules rendered as rich interactive widgets on the home page rather than summary metric cards. */
-export const WIDGET_MODULES = new Set(['schedule', 'notes', 'rss'])
+export const WIDGET_MODULES = new Set(['schedule', 'notes', 'rss', 'market'])
 
-function Widget({
+export function Widget({
   title,
   icon: Icon,
   iconTone = 'text-muted bg-surface border-hairline-soft',
@@ -283,6 +283,21 @@ function fmtCount(n: number): string {
 }
 
 function CompactRangeTabs({ value, onChange }: { value: TrendingSince; onChange: (v: TrendingSince) => void }) {
+  return <CompactTabs options={SINCE_OPTIONS} value={value} onChange={onChange} label="Trending 时间范围" />
+}
+
+/** Small segmented switch for widget headers. */
+export function CompactTabs<T extends string>({
+  options,
+  value,
+  onChange,
+  label,
+}: {
+  options: { value: T; label: string }[]
+  value: T
+  onChange: (v: T) => void
+  label: string
+}) {
   const wrap = useRef<HTMLDivElement | null>(null)
   const ind = useRef<HTMLDivElement | null>(null)
   const placed = useRef(false)
@@ -301,13 +316,13 @@ function CompactRangeTabs({ value, onChange }: { value: TrendingSince; onChange:
       i.style.transition = ''
       placed.current = true
     }
-  }, [value])
+  }, [value, options.length])
 
   return (
     <div
       ref={wrap}
       role="tablist"
-      aria-label="Trending 时间范围"
+      aria-label={label}
       className="relative inline-flex h-7 items-center rounded-md border border-hairline bg-surface-sunken p-0.5"
     >
       <div
@@ -316,7 +331,7 @@ function CompactRangeTabs({ value, onChange }: { value: TrendingSince; onChange:
         style={{ boxShadow: 'var(--shadow-indicator)' }}
         className="absolute bottom-0.5 left-0 top-0.5 rounded-[5px] border border-hairline-soft bg-canvas opacity-0 transition-[transform,width] duration-[var(--duration-slow)] ease-[var(--ease-spring)]"
       />
-      {SINCE_OPTIONS.map((o) => {
+      {options.map((o) => {
         const on = o.value === value
         return (
           <button

@@ -26,6 +26,7 @@ import {
   Sun,
   Moon,
   Monitor,
+  CandlestickChart,
 } from 'lucide-react'
 import { api } from '../api'
 import { useShell, type ModuleId } from './context'
@@ -75,6 +76,7 @@ const BUILTIN_META: SwitcherMeta[] = [
   { id: 'schedule', label: '日程', sub: '日程安排与到点提醒', icon: CalendarDays },
   { id: 'notes', label: '笔记', sub: 'Markdown 笔记本', icon: NotebookPen },
   { id: 'rss', label: '阅读', sub: 'RSS 订阅与乔木精选', icon: Rss },
+  { id: 'market', label: '行情', sub: 'A 股与加密货币行情', icon: CandlestickChart },
 ]
 
 /**

@@ -104,6 +104,12 @@
 
   --color-tone-muted: #94a3b8;
 
+  /* 行情 rise / fall (default 红涨绿跌; :root[data-market-up="green"] swaps them) */
+  --color-rise: #e11d48;
+  --color-rise-soft: rgb(225 29 72 / 0.1);
+  --color-fall: #059669;
+  --color-fall-soft: rgb(5 150 105 / 0.1);
+
   /* Legacy palette safety remaps (light defaults) */
   --color-slate-50: #080c14;
   --color-slate-100: #0f172a;
@@ -244,6 +250,11 @@
   --color-tone-info-line: rgb(94 137 255 / 0.34);
 
   --color-tone-muted: #636e85;
+
+  --color-rise: #fb7185;
+  --color-rise-soft: rgb(251 113 133 / 0.14);
+  --color-fall: #34d399;
+  --color-fall-soft: rgb(52 211 153 / 0.13);
 
   /* Dark shadows: deep ambient bloom + subtle top-edge specular rim */
   --shadow-xs: 0 1px 2px rgb(0 0 0 / 0.32), inset 0 1px 0 rgb(255 255 255 / 0.04);
@@ -1267,4 +1278,26 @@ html.theme-switching *::after {
   --color-tone-warn-soft: rgb(245 158 11 / 0.17);
   --color-tone-error-soft: rgb(244 63 94 / 0.18);
   --color-tone-info-soft: rgb(94 137 255 / 0.18);
+}
+
+/* ---------------------------------------------------------------- 行情 */
+:root[data-market-up="green"] {
+  --color-rise: #059669;
+  --color-rise-soft: rgb(5 150 105 / 0.1);
+  --color-fall: #e11d48;
+  --color-fall-soft: rgb(225 29 72 / 0.1);
+}
+:root[data-theme="dark"][data-market-up="green"] {
+  --color-rise: #34d399;
+  --color-rise-soft: rgb(52 211 153 / 0.13);
+  --color-fall: #fb7185;
+  --color-fall-soft: rgb(251 113 133 / 0.14);
+}
+/* Price cell flash on change: background fades out. */
+@keyframes mk-flash-rise { from { background-color: var(--color-rise-soft); } to { background-color: transparent; } }
+@keyframes mk-flash-fall { from { background-color: var(--color-fall-soft); } to { background-color: transparent; } }
+.mk-flash-rise { animation: mk-flash-rise 0.9s ease-out; }
+.mk-flash-fall { animation: mk-flash-fall 0.9s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .mk-flash-rise, .mk-flash-fall { animation: none; }
 }

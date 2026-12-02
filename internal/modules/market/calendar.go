@@ -1,0 +1,53 @@
+package market
+
+import "time"
+
+// A 股 session states.
+const (
+	statusPre     = "pre"     // 盘前（9:15 前）
+	statusAuction = "auction" // 集合竞价（9:15–9:30）
+	statusOpen    = "open"    // 交易中
+	statusLunch   = "lunch"   // 午间休市
+	statusClosed  = "closed"  // 已收盘
+	statusHoliday = "holiday" // 休市（周末 / 节假日）
+)
+
+var shanghai = func() *time.Location {
+	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
+		return loc
+	}
+	return time.FixedZone("CST", 8*3600)
+}()
+
+// sessionStatus is the A 股 session at now. lastQuote is the timestamp of the latest index quote
+// (zero if unknown); a weekday whose session should have started but has no quote dated today is a
+// holiday, which avoids shipping a holiday calendar.
+func sessionStatus(now, lastQuote time.Time) string {
+	t := now.In(shanghai)
+	if wd := t.Weekday(); wd == time.Saturday || wd == time.Sunday {
+		return statusHoliday
+	}
+	mins := t.Hour()*60 + t.Minute()
+	if mins >= 9*60+35 && !lastQuote.IsZero() {
+		lq := lastQuote.In(shanghai)
+		if lq.Year() != t.Year() || lq.YearDay() != t.YearDay() {
+			return statusHoliday
+		}
+	}
+	switch {
+	case mins < 9*60+15:
+		return statusPre
+	case mins < 9*60+30:
+		return statusAuction
+	case mins < 11*60+30:
+		return statusOpen
+	case mins < 13*60:
+		return statusLunch
+	case mins < 15*60:
+		return statusOpen
+	}
+	return statusClosed
+}
+
+// sessionLive reports whether prices move in this state (fast refresh).
+func sessionLive(s string) bool { return s == statusOpen || s == statusAuction }

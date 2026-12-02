@@ -53,6 +53,9 @@ dependencies:
   highlight.js:
     specifier: ^11.12.0
     version: 11.12.0
+  lightweight-charts:
+    specifier: ^5.3.0
+    version: 5.3.0
   lowlight:
     specifier: ^3.3.0
     version: 3.3.0
@@ -1484,6 +1487,10 @@ packages:
     engines: {node: '>=6'}
     dev: true
 
+  /fancy-canvas@2.1.0:
+    resolution: {integrity: sha512-nifxXJ95JNLFR2NgRV4/MxVP45G9909wJTEKz5fg/TZS20JJZA6hfgRVh/bC9bwl2zBtBNcYPjiBE4njQHVBwQ==}
+    dev: false
+
   /fast-equals@5.4.6:
     resolution: {integrity: sha512-Fct9BhHNYUb/EcfCK9v/+17thDSkIveUASWpUeACQ2mOiCDKrJfjMb2yQLHSYzobH++NWmt3ioJN8tfPvIxb3A==}
     engines: {node: '>=6.0.0'}
@@ -1682,6 +1689,12 @@ packages:
       lightningcss-win32-arm64-msvc: 1.29.2
       lightningcss-win32-x64-msvc: 1.29.2
     dev: true
+
+  /lightweight-charts@5.3.0:
+    resolution: {integrity: sha512-w16fu2/FteUkIJdgc9G2tOCKs1fwFSqnqF8+kMgHGv0uGIfcfpEJhziSaQbML1yrkbeg4nQXV3msjmhBzhLNhw==}
+    dependencies:
+      fancy-canvas: 2.1.0
+    dev: false
 
   /linkifyjs@4.4.0:
     resolution: {integrity: sha512-InTexvtbai+2c+dEVGcc6O6P2DMVIiwD9a/i4zFroazOIYLOS6FSVmAJ7kFeumnCMx6/gQqNAkbUvgMubV4+MA==}

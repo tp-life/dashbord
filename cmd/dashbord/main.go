@@ -30,6 +30,7 @@ import (
 	"dashbord/internal/modules/deploy"
 	frpmod "dashbord/internal/modules/frp"
 	"dashbord/internal/modules/localsvc"
+	"dashbord/internal/modules/market"
 	"dashbord/internal/modules/notes"
 	"dashbord/internal/modules/projects"
 	"dashbord/internal/modules/rss"
@@ -112,6 +113,15 @@ func main() {
 	frpMod.EnsureCaddy = deployMod.EnsureCaddy
 	frpMod.UpsertWildcardDNS = deployMod.UpsertWildcardDNS
 
+	// 行情: crypto exchanges are reached through proxyd's mixed port whenever proxyd is connected.
+	marketMod := market.New(st, integSet.ProxyResolver)
+	marketMod.Events = bus
+	bus.Tap(func(ev events.Event) {
+		if cs, ok := ev.Data.(events.ConnectorStatus); ok && ev.Type == events.TypeConnectorStatus && cs.ID == proxyd.ID {
+			marketMod.OnProxyChange()
+		}
+	})
+
 	projectsMod := projects.New(st)
 	projectsMod.Events = bus
 	projectsMod.Detect = func(dir string) (string, string) {
@@ -123,7 +133,7 @@ func main() {
 	scheduleMod.External = projectsMod.CalendarSource()
 	scheduleMod.Start()
 
-	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod)
+	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod)
 	work.ProxyResolver = integSet.ProxyResolver
 	work.SetHomeOrder(
 		"alerts",
@@ -131,6 +141,8 @@ func main() {
 		"notes",
 		"github-trending",
 		"rss",
+		"market-cn",
+		"market-crypto",
 		"projects",
 		"deploy",
 		"local",
@@ -150,6 +162,7 @@ func main() {
 		scheduleMod,
 		notesMod,
 		rssMod,
+		marketMod,
 		frpMod,
 		aiSvc,
 		connectors,

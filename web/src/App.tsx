@@ -11,6 +11,8 @@ import { ScheduleModule, ScheduleReminders } from './modules/schedule/ScheduleMo
 import { ProjectsModule } from './modules/projects/ProjectsModule'
 import { NotesModule } from './modules/notes/NotesModule'
 import { RSSModule } from './modules/rss/RSSModule'
+import { MarketModule } from './modules/market/MarketModule'
+import { MarketDetailHost } from './modules/market/Host'
 import { ConnectorsModal } from './components/ConnectorsModal'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { ShellContext, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type ShellApi } from './shell/context'
@@ -149,7 +151,7 @@ export default function App() {
 
   // A connector module that is not enabled (or unknown) falls back to the workbench home.
   useEffect(() => {
-    if (!manifestsLoaded || ['home', 'projects', 'local', 'schedule', 'notes', 'rss'].includes(module)) return
+    if (!manifestsLoaded || ['home', 'projects', 'local', 'schedule', 'notes', 'rss', 'market'].includes(module)) return
     if (!connectors.some((c) => c.id === module && c.enabled)) setModuleState('home')
   }, [manifestsLoaded, connectors, module])
 
@@ -368,6 +370,7 @@ export default function App() {
         <ErrorToasts />
         <ScheduleReminders />
         <NotificationCenter />
+        <MarketDetailHost />
         <AppShell>
         <HomeModule active={module === 'home'} />
         {/* Builtin modules stay mounted so state survives switching and ⌘K can search across them. */}
@@ -375,6 +378,7 @@ export default function App() {
         <ScheduleModule active={module === 'schedule'} />
         <NotesModule active={module === 'notes'} />
         <RSSModule active={module === 'rss'} />
+        <MarketModule active={module === 'market'} />
         {connectors
           .filter((c) => c.enabled && visited[c.id] && CONNECTOR_MODULES[c.id])
           .map((c) => {
