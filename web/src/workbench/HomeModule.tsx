@@ -36,7 +36,7 @@ import { api } from '../api'
 import { HOME_MODULE, MERGED_META, ShellLayout, useSwitcherModules } from '../shell/Layout'
 import { useFlip } from '../shell/motion'
 import { useShell } from '../shell/context'
-import { openLink, openTask, useLive, useLiveEvent, type ActivityItem, type Alert, type ModuleSummary, type Tone } from '../shell/live'
+import { openLink, openTask, resolveActivityLink, useLive, useLiveEvent, type ActivityItem, type Alert, type ModuleSummary, type Tone } from '../shell/live'
 import { ActivityRow, fmtAgo, TaskRow, useModuleLabel } from './shared'
 import { RUNTIME_LABEL } from '../components/ConnectorRuntime'
 import { AgendaWidget, GitHubTrendingWidget, NotesWidget, RSSWidget, WIDGET_MODULES } from './HomeWidgets'
@@ -316,9 +316,10 @@ function RecentActivity({ label, active }: { label: (id: string) => string; acti
         <div className="px-3 py-8 text-center text-[13px] text-muted">还没有活动记录</div>
       ) : (
         <div className="max-h-[340px] overflow-y-auto">
-          {items.map((a) => (
-            <ActivityRow key={a.seq} a={a} label={label} onOpen={() => (a.link ? openLink(a.link) : setCenterOpen(true))} />
-          ))}
+          {items.map((a) => {
+            const target = resolveActivityLink(a)
+            return <ActivityRow key={a.seq} a={a} label={label} clickable onOpen={() => (target ? openLink(target) : setCenterOpen(true))} />
+          })}
         </div>
       )}
     </Panel>

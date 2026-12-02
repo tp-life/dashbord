@@ -232,7 +232,11 @@ func (h *Hub) handleDelivery(d events.Delivery) {
 	if !d.OK {
 		sev, title = events.SeverityError, d.Subscriber+" 失败："+d.Message
 	}
-	a, err := h.st.AddActivity(store.Activity{At: d.At, Type: TypeLinkDelivery, Module: d.Source, Severity: sev, Title: title, Detail: d.Summary})
+	var link *store.ActivityLink
+	if d.Source != "" {
+		link = &store.ActivityLink{Module: d.Source}
+	}
+	a, err := h.st.AddActivity(store.Activity{At: d.At, Type: TypeLinkDelivery, Module: d.Source, Severity: sev, Title: title, Detail: d.Summary, Link: link})
 	if err != nil {
 		log.Printf("[activity] 写入联动记录失败: %v", err)
 		return

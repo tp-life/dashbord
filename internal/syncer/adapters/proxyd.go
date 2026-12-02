@@ -353,7 +353,7 @@ func (a *ProxydAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRecord
 	}
 
 	// Check if local proxyd already matches this record's canonical hash (zero ping-pong!).
-	localYAML, digest, err := a.client.ExportConfigYAML(ctx)
+	localYAML, _, err := a.client.ExportConfigYAML(ctx)
 	if err != nil {
 		return syncer.ApplyResult{}, err
 	}
@@ -369,7 +369,7 @@ func (a *ProxydAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRecord
 		if err != nil {
 			return syncer.ApplyResult{}, err
 		}
-		if _, err := a.client.ImportConfigYAML(ctx, mergedYAML, digest); err != nil {
+		if _, err := a.previewAndImport(ctx, mergedYAML, ""); err != nil {
 			return syncer.ApplyResult{}, err
 		}
 		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
@@ -451,8 +451,27 @@ func (a *ProxydAdapter) PendingPreview(ctx context.Context) (any, error) {
 	return out, nil
 }
 
+// previewAndImport runs proxyd's preflight preview for mergedYAML to obtain its candidate digest,
+// optionally verifies it matches the digest the user reviewed, and then submits the import using
+// that preflight digest in X-Proxyd-Config-Digest.
+func (a *ProxydAdapter) previewAndImport(ctx context.Context, mergedYAML, expectedDigest string) (map[string]any, error) {
+	preview, err := a.client.PreviewImportYAML(ctx, mergedYAML)
+	if err != nil {
+		return nil, err
+	}
+	liveDigest, _ := preview["digest"].(string)
+	liveDigest = strings.TrimSpace(liveDigest)
+	if liveDigest == "" {
+		return nil, errors.New("proxyd 预检未返回配置摘要 (digest)，请检查 proxyd 版本后重试")
+	}
+	if expectedDigest != "" && liveDigest != expectedDigest {
+		return nil, syncer.ErrProxydPreviewStale
+	}
+	return a.client.ImportConfigYAML(ctx, mergedYAML, liveDigest)
+}
+
 // ApplyPending splices the staged remote proxy changes onto the local proxyd YAML and imports it.
-func (a *ProxydAdapter) ApplyPending(ctx context.Context) (any, error) {
+func (a *ProxydAdapter) ApplyPending(ctx context.Context, expectedDigest string) (any, error) {
 	if a.client == nil {
 		return nil, errors.New("proxyd 未连接")
 	}
@@ -464,7 +483,7 @@ func (a *ProxydAdapter) ApplyPending(ctx context.Context) (any, error) {
 	if err := json.Unmarshal([]byte(c.PayloadJSON), &pending); err != nil || len(pending.Records) == 0 {
 		return nil, errors.New("待应用的 proxyd 变更为空")
 	}
-	localYAML, digest, err := a.client.ExportConfigYAML(ctx)
+	localYAML, _, err := a.client.ExportConfigYAML(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -472,7 +491,7 @@ func (a *ProxydAdapter) ApplyPending(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := a.client.ImportConfigYAML(ctx, mergedYAML, digest)
+	res, err := a.previewAndImport(ctx, mergedYAML, strings.TrimSpace(expectedDigest))
 	if err != nil {
 		return nil, err
 	}
@@ -519,7 +538,7 @@ func (a *ProxydAdapter) RestoreSnapshot(ctx context.Context, records []syncer.Ch
 		return syncer.RestoreResult{Warnings: []string{"proxyd 未连接，跳过恢复"}}, nil
 	}
 	if opts.ProxydApplyMode == "auto" {
-		localYAML, digest, err := a.client.ExportConfigYAML(ctx)
+		localYAML, _, err := a.client.ExportConfigYAML(ctx)
 		if err != nil {
 			return syncer.RestoreResult{}, err
 		}
@@ -527,7 +546,7 @@ func (a *ProxydAdapter) RestoreSnapshot(ctx context.Context, records []syncer.Ch
 		if err != nil {
 			return syncer.RestoreResult{}, err
 		}
-		if _, err := a.client.ImportConfigYAML(ctx, mergedYAML, digest); err != nil {
+		if _, err := a.previewAndImport(ctx, mergedYAML, ""); err != nil {
 			return syncer.RestoreResult{}, err
 		}
 		return syncer.RestoreResult{Restored: len(records)}, nil

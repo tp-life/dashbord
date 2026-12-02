@@ -4,7 +4,7 @@ import { api } from '../api'
 import { useEscape } from '../hooks/useEscape'
 import { useShell } from '../shell/context'
 import { HOME_MODULE, useSwitcherModules } from '../shell/Layout'
-import { openLink, useLive, useLiveEvent, type ActivityItem } from '../shell/live'
+import { openLink, resolveActivityLink, useLive, useLiveEvent, type ActivityItem } from '../shell/live'
 import { ActivityRow, useModuleLabel } from './shared'
 import { usePresence } from '../shell/motion'
 import { Segmented } from '../ui/kit'
@@ -140,20 +140,24 @@ export function NotificationCenter() {
 
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
           {items.length === 0 && !loading && <div className="px-3 py-16 text-center text-[13px] text-muted">暂无通知</div>}
-          {items.map((a) => (
-            <ActivityRow
-              key={a.seq}
-              a={a}
-              label={label}
-              onOpen={() => {
-                if (!a.read) markRead({ ids: [a.seq] })
-                if (a.link) {
-                  openLink(a.link)
-                  close()
-                }
-              }}
-            />
-          ))}
+          {items.map((a) => {
+            const target = resolveActivityLink(a)
+            return (
+              <ActivityRow
+                key={a.seq}
+                a={a}
+                label={label}
+                clickable={Boolean(target)}
+                onOpen={() => {
+                  if (!a.read) markRead({ ids: [a.seq] })
+                  if (target) {
+                    openLink(target)
+                    close()
+                  }
+                }}
+              />
+            )
+          })}
           {loading && (
             <div className="flex justify-center py-4">
               <Loader2 className="h-4 w-4 animate-spin text-muted" />
@@ -171,11 +175,28 @@ export function NotificationCenter() {
   )
 }
 
-/** Shows a toast for error activity as it happens (wherever the user currently is). */
+/** Shows a clickable toast for error activity as it happens (wherever the user currently is). */
 export function ErrorToasts() {
   const { notify } = useShell()
   useLiveEvent((m) => {
-    if (m.seq && m.activity?.severity === 'error') notify(m.activity.title, true)
+    if (m.seq && m.activity?.severity === 'error') {
+      const link = resolveActivityLink(m.activity)
+      notify(m.activity.title, { isError: true, link, actionLabel: '去查看' })
+    }
+  })
+  return null
+}
+
+/** Shows actionable toasts for sync conflicts and pending proxyd updates. */
+export function SyncAlerts() {
+  const { notify } = useShell()
+  useLiveEvent((m) => {
+    if (!m.seq || !m.activity) return
+    if (m.type === 'sync.proxyd_pending') {
+      notify(m.activity.title, { link: resolveActivityLink(m.activity), actionLabel: '预览并应用' })
+    } else if (m.type === 'sync.conflict') {
+      notify(m.activity.title, { link: resolveActivityLink(m.activity), actionLabel: '去处理' })
+    }
   })
   return null
 }

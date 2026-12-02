@@ -1,7 +1,18 @@
 import { createContext, useContext, useEffect, useRef } from 'react'
 import type { ConfirmState } from '../components/ConfirmModal'
 import type { AuthStatus, Host } from '../types'
+import type { UiLink } from './live'
 import type { ResolvedTheme, ThemePreference } from './theme'
+
+export interface NotifyOptions {
+  isError?: boolean
+  /** Destination opened when the user clicks the toast. */
+  link?: UiLink
+  /** Short cue shown on clickable toasts (default: "查看"). */
+  actionLabel?: string
+  /** Custom click handler (takes precedence over `link` if provided). */
+  onClick?: () => void
+}
 
 /** Builtin modules are 'home' | 'deploy' | 'local'; connector modules use their integration ID (e.g. 'proxyd'). */
 export type ModuleId = string
@@ -33,7 +44,7 @@ export type CommandSearch = (query: string, signal: AbortSignal) => Promise<Comm
 export interface ShellApi {
   module: ModuleId
   setModule: (m: ModuleId) => void
-  notify: (msg: string, isError?: boolean) => void
+  notify: (msg: string, opts?: boolean | NotifyOptions) => void
   confirm: (state: ConfirmState) => void
   openPalette: () => void
   openPanelSettings: () => void

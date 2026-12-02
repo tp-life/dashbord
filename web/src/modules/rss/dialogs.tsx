@@ -485,7 +485,7 @@ export function RSSSettingsDialog({ initial, onClose, onSaved, children }: { ini
         <Field label="刷新间隔（分钟）" hint="后台按这个间隔抓取所有订阅，5 – 1440。">
           <input type="number" className="ui-input" min={5} max={1440} value={s.refresh_minutes} onChange={(e) => set('refresh_minutes', Number(e.target.value))} />
         </Field>
-        <Field label="已读文章保留（天）" hint="超过天数的已读文章会被清理，收藏的永久保留。">
+        <Field label="文章保留（天）" hint="超过天数的文章（含未读）会被定期清理，收藏的永久保留。">
           <input type="number" className="ui-input" min={1} max={3650} value={s.retention_days} onChange={(e) => set('retention_days', Number(e.target.value))} />
         </Field>
         <Field label="正文字号">

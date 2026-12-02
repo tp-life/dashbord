@@ -3,7 +3,7 @@ import { CalendarDays, CalendarRange, ChevronLeft, ChevronRight, List, Plus } fr
 import { initialTab, readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
-import { useLiveEvent } from '../../shell/live'
+import { OPEN_REF_EVENT, openLink, useLiveEvent } from '../../shell/live'
 import { openOccurrence, scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from './api'
 import { addDays, addMinutes, fmtTime, startOfDay, startOfMonth, startOfWeek, isPastDay, PAST_DAY_MSG } from './dates'
 import { EventDialog } from './EventDialog'
@@ -96,6 +96,20 @@ export function ScheduleModule({ active }: { active: boolean }) {
   useLiveEvent((m) => {
     if (active && (m.type === 'schedule.changed' || m.type === 'reset')) load()
   })
+
+  // Opening a schedule reminder notification jumps straight to the event detail dialog.
+  useEffect(() => {
+    const onRef = (e: Event) => {
+      const d = (e as CustomEvent).detail
+      if (d?.module !== 'schedule' || !d?.ref) return
+      scheduleApi
+        .get(String(d.ref))
+        .then((ev) => setDialog({ event: ev }))
+        .catch(() => {})
+    }
+    window.addEventListener(OPEN_REF_EVENT, onRef)
+    return () => window.removeEventListener(OPEN_REF_EVENT, onRef)
+  }, [])
 
   const openNew = useCallback((initial?: EventInput) => setDialog({ initial: initial || blankInput(nextHalfHour()) }), [])
   const commands = useMemo<CommandItem[]>(() => [{ id: 'schedule.new', category: '日程', title: '新建日程', icon: Plus, module: 'schedule', run: () => openNew() }], [openNew])
@@ -213,20 +227,21 @@ function TodayMini({ onOpen }: { onOpen: (o: Occurrence) => void }) {
   )
 }
 
-/** Shows a toast and a browser notification for every reminder pushed over the live stream. */
+/** Shows a clickable toast and a browser notification for every reminder pushed over the live stream. */
 export function ScheduleReminders() {
   const { notify } = useShell()
   useLiveEvent((m) => {
     if (m.type !== 'schedule.reminder' || !m.activity) return
     const a = m.activity
-    notify(`${a.title}${a.detail ? ' · ' + a.detail : ''}`)
+    const link = a.link || { module: 'schedule', tab: 'agenda' }
+    notify(`${a.title}${a.detail ? ' · ' + a.detail : ''}`, { link, actionLabel: '查看日程' })
     try {
       if ('Notification' in window && Notification.permission === 'granted') {
         // The tag collapses duplicates when several dashbord tabs are open.
         const n = new Notification(a.title.replace(/^日程提醒：/, ''), { body: a.detail || '', tag: `dashbord-reminder-${a.seq}` })
         n.onclick = () => {
           window.focus()
-          window.location.hash = '#schedule/agenda'
+          openLink(link)
           n.close()
         }
       }

@@ -141,7 +141,25 @@ func (m *Module) prune() {
 		log.Printf("[rss] 清理文章失败: %v", err)
 	} else if n > 0 {
 		log.Printf("[rss] 已清理 %d 篇旧文章", n)
+		m.changed(fmt.Sprintf("已清理 %d 篇旧文章", n))
 	}
+}
+
+// filterByRetention drops feed entries whose publish timestamp is already older than retention,
+// preventing articles deleted by PruneRSS from being re-inserted on subsequent refreshes.
+func filterByRetention(list []store.RSSArticle, retention time.Duration) []store.RSSArticle {
+	if retention <= 0 || len(list) == 0 {
+		return list
+	}
+	cutoff := time.Now().UTC().Add(-retention)
+	out := make([]store.RSSArticle, 0, len(list))
+	for _, a := range list {
+		if a.PublishedAt != nil && a.PublishedAt.UTC().Before(cutoff) {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 // fetchDue fetches every feed whose next fetch time has come.
@@ -228,7 +246,9 @@ func (m *Module) fetchFeed(ctx context.Context, f *store.RSSFeed) (int, error) {
 		close(ch)
 	}()
 
-	interval := time.Duration(m.settings().RefreshMinutes) * time.Minute
+	cfg := m.settings()
+	interval := time.Duration(cfg.RefreshMinutes) * time.Minute
+	retention := time.Duration(cfg.RetentionDays) * 24 * time.Hour
 	res := store.RSSFetchResult{ETag: f.ETag, LastModified: f.LastModified}
 	var list []store.RSSArticle
 	var err error
@@ -261,7 +281,9 @@ func (m *Module) fetchFeed(ctx context.Context, f *store.RSSFeed) (int, error) {
 	}
 	var added []store.RSSArticle
 	if err == nil && len(list) > 0 {
-		added, err = m.st.UpsertRSSArticles(f.ID, list)
+		if filtered := filterByRetention(list, retention); len(filtered) > 0 {
+			added, err = m.st.UpsertRSSArticles(f.ID, filtered)
+		}
 	}
 	if err != nil {
 		res.Err = err

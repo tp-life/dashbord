@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"dashbord/internal/httpx"
@@ -173,10 +175,23 @@ func (e *Engine) handleProxydApply(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("没有待应用的 proxyd 变更"))
 		return
 	}
+	var in struct {
+		ExpectedDigest string `json:"expected_digest"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+			httpx.WriteErr(w, http.StatusBadRequest, fmt.Errorf("请求格式错误: %w", err))
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	res, err := e.ProxydApplyFn(ctx)
+	res, err := e.ProxydApplyFn(ctx, strings.TrimSpace(in.ExpectedDigest))
 	if err != nil {
+		if errors.Is(err, ErrProxydPreviewStale) {
+			httpx.WriteErr(w, http.StatusConflict, err)
+			return
+		}
 		httpx.WriteErr(w, http.StatusBadGateway, err)
 		return
 	}

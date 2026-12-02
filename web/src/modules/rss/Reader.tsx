@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import DOMPurify from 'dompurify'
 import { ArrowLeft, BookOpen, Circle, CircleDot, ExternalLink, FileDown, Languages, Loader2, RotateCcw, Square, Star } from 'lucide-react'
 import { useShell } from '../../shell/context'
+import { EpisodePlayerCard } from '../../components/AudioDock'
 import { EmptyState } from '../../ui/kit'
 import { formatTime } from '../../api'
 import { renderMarkdown } from '../notes/markdown'
@@ -294,7 +295,7 @@ export function Reader({
                 </span>
               )}
             </div>
-            {a.audio && <audio controls preload="none" src={a.audio} className="mt-4 w-full" />}
+            {a.audio && <EpisodePlayerCard article={a} />}
             <div className="mt-6" style={{ fontSize: '1em' }}>
               {gen ? (
                 <div>

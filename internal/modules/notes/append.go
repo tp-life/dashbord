@@ -69,6 +69,13 @@ func (m *Module) Append(r *http.Request, id, md string) (*store.Note, error) {
 
 // CreateFromMarkdown creates a note (under parentID, may be empty).
 func (m *Module) CreateFromMarkdown(parentID, title, md string) (*store.Note, error) {
+	if parentID != "" {
+		if anc, err := m.st.FindLockedAncestor(parentID); err != nil {
+			return nil, err
+		} else if anc != nil {
+			return nil, errors.New("上级笔记已加密，不能直接在其下保存明文笔记")
+		}
+	}
 	n, err := m.st.CreateNote(store.Note{ParentID: parentID, Title: title, Content: strings.TrimSpace(md) + "\n"})
 	if err != nil {
 		return nil, err

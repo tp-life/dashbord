@@ -25,6 +25,7 @@ import (
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 const publishTimeout = 45 * time.Second
@@ -191,6 +192,42 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if in.ParentID != "" {
+		anc, err := m.st.FindLockedAncestor(in.ParentID)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		if anc != nil {
+			tok := r.Header.Get(unlockHeader)
+			key, ancLock, err := m.ancestorUnlockKey(tok, anc.ID)
+			if err != nil {
+				if errors.Is(err, errLocked) {
+					httpx.WriteErr(w, http.StatusLocked, errors.New("上级笔记已加密，请先解锁上级笔记后再新建子页面"))
+					return
+				}
+				writeLockErr(w, err)
+				return
+			}
+			plainContent := in.Content
+			in.ID = uuid.NewString()
+			l, err := sealWithKey(in.ID, key, ancLock.Salt, ancLock.Iter, plainContent)
+			if err != nil {
+				httpx.WriteErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			n, err := m.st.CreateLockedNote(in, l)
+			if err != nil {
+				httpx.WriteErr(w, http.StatusBadRequest, err)
+				return
+			}
+			m.unlock.addNote(tok, n.ID, key)
+			n.Content, n.Unlocked = plainContent, true
+			m.changed(n.ID)
+			httpx.WriteJSON(w, http.StatusOK, n)
+			return
+		}
+	}
 	n, err := m.st.CreateNote(in)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
@@ -207,31 +244,103 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	var plain *string
-	if p.Content != nil {
-		cur, err := m.st.GetNote(id)
+	var cur *store.Note
+	if p.Content != nil || p.ParentID != nil {
+		var err error
+		cur, err = m.st.GetNote(id)
 		if err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, err)
 			return
 		}
-		if cur.Locked {
-			// Content of a locked note is sealed with the unlock session's key before storing.
-			_, key, err := m.noteContent(r, cur)
+	}
+	var plain *string
+	if p.Content != nil && cur.Locked {
+		// Content of a locked note is sealed with the unlock session's key before storing.
+		_, key, err := m.noteContent(r, cur)
+		if err != nil {
+			writeLockErr(w, err)
+			return
+		}
+		if p.Sealed, err = seal(key, []byte(*p.Content), noteAAD(id)); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		plain, p.Content = p.Content, nil
+	}
+
+	// Moving an unlocked note (or a subtree containing unlocked descendants) under a locked
+	// ancestor requires unlocking that ancestor so the moved unlocked pages can be sealed too.
+	var (
+		moveKey     []byte
+		moveLock    *store.NoteLock
+		moveTok     string
+		moveToSeal  []*store.Note
+	)
+	if p.ParentID != nil && *p.ParentID != cur.ParentID && *p.ParentID != "" {
+		anc, err := m.st.FindLockedAncestor(*p.ParentID)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		if anc != nil {
+			subtreeIDs, err := m.st.NoteSubtreeIDs(id)
 			if err != nil {
-				writeLockErr(w, err)
-				return
-			}
-			if p.Sealed, err = seal(key, []byte(*p.Content), noteAAD(id)); err != nil {
 				httpx.WriteErr(w, http.StatusInternalServerError, err)
 				return
 			}
-			plain, p.Content = p.Content, nil
+			for _, nid := range subtreeIDs {
+				sub, err := m.st.GetNote(nid)
+				if err == nil && !sub.Locked {
+					moveToSeal = append(moveToSeal, sub)
+				}
+			}
+			if len(moveToSeal) > 0 {
+				moveTok = r.Header.Get(parentUnlockHeader)
+				if moveTok == "" {
+					moveTok = r.Header.Get(unlockHeader)
+				}
+				moveKey, moveLock, err = m.ancestorUnlockKey(moveTok, anc.ID)
+				if err != nil {
+					if errors.Is(err, errLocked) {
+						httpx.WriteErr(w, http.StatusLocked, errors.New("目标上级笔记已加密，请先解锁目标笔记后再移动"))
+						return
+					}
+					writeLockErr(w, err)
+					return
+				}
+			}
 		}
 	}
+
 	n, err := m.st.UpdateNote(id, p)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
+	}
+	if len(moveToSeal) > 0 {
+		locks := make(map[string]store.NoteLock, len(moveToSeal))
+		for _, sub := range moveToSeal {
+			body := sub.Content
+			if sub.ID == id {
+				body = n.Content
+			}
+			l, err := sealWithKey(sub.ID, moveKey, moveLock.Salt, moveLock.Iter, body)
+			if err != nil {
+				httpx.WriteErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			locks[sub.ID] = l
+		}
+		if err := m.st.SetNoteLocks(locks); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		for nid := range locks {
+			m.unlock.addNote(moveTok, nid, moveKey)
+		}
+		if _, sealedSelf := locks[id]; sealedSelf {
+			n.Locked, n.Unlocked = true, true
+		}
 	}
 	if plain != nil {
 		n.Content, n.Unlocked = *plain, true

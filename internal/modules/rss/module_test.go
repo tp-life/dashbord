@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"dashbord/internal/ai"
 	"dashbord/internal/crypto"
@@ -264,5 +265,50 @@ func TestToNote(t *testing.T) {
 	r.ServeHTTP(rec, httptest.NewRequest("GET", "/rss/articles/"+id+"/markdown?version=translation", nil))
 	if !strings.Contains(rec.Body.String(), `"version":"translation"`) || !strings.Contains(rec.Body.String(), "## 中文译文") {
 		t.Fatalf("markdown translation: %s", rec.Body.String())
+	}
+}
+
+func TestFilterByRetentionAndFetchFeedSkipsExpired(t *testing.T) {
+	now := time.Now().UTC()
+	old := now.Add(-40 * 24 * time.Hour)
+	fresh := now.Add(-2 * time.Hour)
+
+	filtered := filterByRetention([]store.RSSArticle{
+		{GUID: "old", PublishedAt: &old},
+		{GUID: "fresh", PublishedAt: &fresh},
+		{GUID: "nodate"},
+	}, 30*24*time.Hour)
+	if len(filtered) != 2 || filtered[0].GUID != "fresh" || filtered[1].GUID != "nodate" {
+		t.Fatalf("filterByRetention unexpected result: %+v", filtered)
+	}
+
+	// End-to-end check: fetchFeed does not re-insert expired articles after PruneRSS deletes them.
+	st := openStore(t)
+	feedXML := `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Retention Feed</title><link>https://example.com/</link>
+<item><title>Old Post</title><link>https://example.com/old</link><guid>old-1</guid><pubDate>` + old.Format(time.RFC1123Z) + `</pubDate><description>old body</description></item>
+<item><title>Fresh Post</title><link>https://example.com/fresh</link><guid>fresh-1</guid><pubDate>` + fresh.Format(time.RFC1123Z) + `</pubDate><description>fresh body</description></item>
+</channel></rss>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = w.Write([]byte(feedXML))
+	}))
+	t.Cleanup(srv.Close)
+
+	m := New(st)
+	feed, err := st.CreateRSSFeed(store.RSSFeed{Kind: store.FeedKindRSS, URL: srv.URL + "/feed.xml", Title: "Retention Feed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, err := m.fetchFeed(context.Background(), feed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added != 1 {
+		t.Fatalf("expected only 1 fresh article added, got %d", added)
+	}
+	list, err := st.ListRSSArticles(store.RSSFilter{FeedID: feed.ID})
+	if err != nil || len(list) != 1 || list[0].GUID != "fresh-1" {
+		t.Fatalf("expected only fresh-1 stored, got err=%v list=%+v", err, list)
 	}
 }

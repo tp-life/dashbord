@@ -7,7 +7,7 @@ import { useLiveEvent } from '../../shell/live'
 import { Dialog, Field } from '../../ui/forms'
 import { EmptyState } from '../../ui/kit'
 import { fmtAgo } from '../../workbench/shared'
-import { DEFAULT_SETTINGS, notesApi, noteTitle, openNote, settingsApi, type Note, type NotesSettings } from './api'
+import { DEFAULT_SETTINGS, isLockedError, notesApi, noteTitle, openNote, setUnlockToken, settingsApi, unlockToken, type Note, type NotesSettings } from './api'
 import { NoteSettingsContext } from './theme'
 import { QuickNote } from './QuickNote'
 
@@ -270,6 +270,12 @@ function MoveDialog({ note, notes, onClose, onMoved }: { note: Note; notes: Note
     setBusy(true)
     try {
       await notesApi.update(note.id, { parent_id: parent })
+      const parentTok = parent ? unlockToken(parent) : ''
+      if (parentTok) {
+        for (const nid of blocked) {
+          if (!unlockToken(nid)) setUnlockToken(nid, parentTok)
+        }
+      }
       notify('已移动')
       onMoved()
       onClose()
@@ -295,13 +301,14 @@ function MoveDialog({ note, notes, onClose, onMoved }: { note: Note; notes: Note
         </>
       }
     >
-      <Field label="移动到" hint="子页面会一起移动">
+      <Field label="移动到" hint="子页面会一起移动；移动到已加密页面下时，未加密页面会自动加密">
         <select className="ui-select" value={parent} onChange={(e) => setParent(e.target.value)}>
           <option value="">顶层（没有上级页面）</option>
           {notes
             .filter((n) => !blocked.has(n.id))
             .map((n) => (
               <option key={n.id} value={n.id}>
+                {n.locked ? '🔒 ' : ''}
                 {n.icon ? n.icon + ' ' : ''}
                 {noteTitle(n)}
               </option>
@@ -398,6 +405,7 @@ export function NotesModule({ active }: { active: boolean }) {
         return n
       } catch (e: any) {
         notify('新建失败：' + e.message, true)
+        if (isLockedError(e) && parentId) openNote(parentId)
         return null
       }
     },

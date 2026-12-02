@@ -68,7 +68,19 @@ export function LockScreen({ note, onUnlocked }: { note: Note; onUnlocked: (n: N
 export type LockDialogMode = 'set' | 'change' | 'remove'
 
 /** Set, change or remove a note's password. */
-export function LockDialog({ note, mode, onClose, onDone }: { note: Note; mode: LockDialogMode; onClose: () => void; onDone: (n: Note) => void }) {
+export function LockDialog({
+  note,
+  mode,
+  descendantCount = 0,
+  onClose,
+  onDone,
+}: {
+  note: Note
+  mode: LockDialogMode
+  descendantCount?: number
+  onClose: () => void
+  onDone: (n: Note) => void
+}) {
   const { notify } = useShell()
   const [cur, setCur] = useState('')
   const [pw, setPw] = useState('')
@@ -87,7 +99,15 @@ export function LockDialog({ note, mode, onClose, onDone }: { note: Note; mode: 
     try {
       const n = mode === 'set' ? await lockApi.lock(note.id, pw) : mode === 'change' ? await lockApi.change(note.id, cur, pw) : await lockApi.remove(note.id, cur)
       onDone(n)
-      notify(mode === 'set' ? '已设置密码，笔记内容已加密' : mode === 'change' ? '密码已修改' : '已移除密码')
+      notify(
+        mode === 'set'
+          ? descendantCount > 0
+            ? `已设置密码，当前笔记及 ${descendantCount} 个子页面已同步加密`
+            : '已设置密码，笔记内容已加密'
+          : mode === 'change'
+            ? '密码已修改'
+            : '已移除密码',
+      )
       onClose()
     } catch (e: any) {
       setErr(e.message)
@@ -96,10 +116,22 @@ export function LockDialog({ note, mode, onClose, onDone }: { note: Note; mode: 
   }
 
   const title = mode === 'set' ? '为这篇笔记设置密码' : mode === 'change' ? '修改密码' : '移除密码'
+  const description =
+    mode === 'remove'
+      ? descendantCount > 0
+        ? '移除后正文恢复为明文保存，可被搜索（使用相同密码的子页面也会同步移除密码）。'
+        : '移除后正文恢复为明文保存，可被搜索。'
+      : mode === 'change'
+        ? descendantCount > 0
+          ? `修改「${noteTitle(note)}」的密码（使用相同密码的子页面也会同步更新）。`
+          : `「${noteTitle(note)}」的正文会用新密码重新加密保存。`
+        : descendantCount > 0
+          ? `「${noteTitle(note)}」及其 ${descendantCount} 个子页面的正文都会用这个密码加密保存。`
+          : `「${noteTitle(note)}」的正文会用这个密码加密保存。`
   return (
     <Dialog
       title={title}
-      description={mode === 'remove' ? '移除后正文恢复为明文保存，可被搜索。' : `「${noteTitle(note)}」的正文会用这个密码加密保存。`}
+      description={description}
       onClose={onClose}
       footer={
         <>
@@ -143,6 +175,7 @@ export function LockDialog({ note, mode, onClose, onDone }: { note: Note; mode: 
               <div>
                 <b className="text-ink">忘记密码将无法找回内容。</b>面板不保存密码，也没有其他钥匙能解开它。
                 <ul className="mt-1 list-disc pl-4 text-muted">
+                  <li>所有子页面会同步加密；之后新建的子页面也会自动继承加密。</li>
                   <li>标题、图标和页面层级仍以明文显示；正文不再参与搜索。</li>
                   <li>已插入的图片不加密（发布为加密网页时会一起加密嵌入）。</li>
                   <li>以前发布到远程机器的明文文件不会被删除。</li>

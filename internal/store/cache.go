@@ -117,12 +117,13 @@ func (s *Store) incrementalVacuumCache(pages int) {
 	if s.cacheDB == nil {
 		return
 	}
-	if pages <= 0 {
-		pages = 500
+	pragma := `PRAGMA incremental_vacuum`
+	if pages > 0 {
+		pragma = fmt.Sprintf(`PRAGMA incremental_vacuum(%d)`, pages)
 	}
 	// Consume all rows from PRAGMA incremental_vacuum so SQLite finishes reclaiming pages,
 	// then checkpoint WAL so the OS file size reflects the reclaimed pages.
-	if rows, err := s.cacheDB.Query(fmt.Sprintf(`PRAGMA incremental_vacuum(%d)`, pages)); err == nil {
+	if rows, err := s.cacheDB.Query(pragma); err == nil {
 		for rows.Next() {
 		}
 		_ = rows.Close()

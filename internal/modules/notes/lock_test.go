@@ -192,3 +192,173 @@ process.stdout.write(JSON.stringify({bad:bad===null,html:ok?Buffer.from(ok).toSt
 		t.Fatalf("js fallback: %s", outb)
 	}
 }
+
+func (c apiClient) doHeaders(method, path string, headers map[string]string, body string) (int, map[string]any) {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	c.h.ServeHTTP(rec, req)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
+func TestLockedParentCascadesToChildrenAndSubtreeLifecycle(t *testing.T) {
+	m, st, h := newTestModule(t)
+	c := apiClient{t, h}
+
+	root, _ := st.CreateNote(store.Note{Title: "主笔记", Content: "主秘密 root-secret"})
+	child, _ := st.CreateNote(store.Note{ParentID: root.ID, Title: "子笔记", Content: "子秘密 child-secret"})
+	grand, _ := st.CreateNote(store.Note{ParentID: child.ID, Title: "孙笔记", Content: "孙秘密 grand-secret"})
+	indep, _ := st.CreateNote(store.Note{ParentID: root.ID, Title: "独立加密子笔记", Content: "独立秘密 indep-secret"})
+
+	// Pre-lock indep with its own password before locking root.
+	if code, out := c.do("POST", "/api/notes/"+indep.ID+"/lock", "", `{"password":"indep-pass"}`); code != 200 {
+		t.Fatalf("pre-lock indep: %d %v", code, out)
+	}
+
+	// 1. Lock root -> child and grand must also be encrypted; indep keeps its own password.
+	code, out := c.do("POST", "/api/notes/"+root.ID+"/lock", "", `{"password":"parent-pass"}`)
+	if code != 200 {
+		t.Fatalf("lock root: %d %v", code, out)
+	}
+	tok := out["token"].(string)
+
+	for _, id := range []string{root.ID, child.ID, grand.ID, indep.ID} {
+		raw, _ := st.GetNote(id)
+		if !raw.Locked || raw.Content != "" {
+			t.Fatalf("note %s must be locked with empty plaintext in DB: %+v", id, raw)
+		}
+	}
+	if list, _ := st.ListNotes("child-secret"); len(list) != 0 {
+		t.Fatal("search must not find encrypted child content")
+	}
+	if list, _ := st.ListNotes("grand-secret"); len(list) != 0 {
+		t.Fatal("search must not find encrypted grandchild content")
+	}
+
+	// Without token, child & grand are NOT publicly accessible.
+	if _, got := c.do("GET", "/api/notes/"+child.ID, "", ""); got["locked"] != true || got["content"] != "" {
+		t.Fatalf("child without token must be locked: %v", got)
+	}
+	if _, got := c.do("GET", "/api/notes/"+grand.ID, "", ""); got["locked"] != true || got["content"] != "" {
+		t.Fatalf("grand without token must be locked: %v", got)
+	}
+
+	// With parent's unlock token, child & grand open seamlessly; indep does not.
+	if _, got := c.do("GET", "/api/notes/"+child.ID, tok, ""); got["content"] != "子秘密 child-secret" || got["unlocked"] != true {
+		t.Fatalf("child with parent token: %v", got)
+	}
+	if _, got := c.do("GET", "/api/notes/"+grand.ID, tok, ""); got["content"] != "孙秘密 grand-secret" || got["unlocked"] != true {
+		t.Fatalf("grand with parent token: %v", got)
+	}
+	if _, got := c.do("GET", "/api/notes/"+indep.ID, tok, ""); got["content"] != "" {
+		t.Fatalf("independent child must not unlock with parent token: %v", got)
+	}
+
+	// 2. Creating a new child under a locked parent requires unlock token and inherits encryption.
+	if code, _ := c.do("POST", "/api/notes", "", `{"parent_id":"`+root.ID+`","title":"新子页","content":"new-child-secret"}`); code != http.StatusLocked {
+		t.Fatalf("create child without parent token must be 423, got %d", code)
+	}
+	if _, err := m.CreateFromMarkdown(root.ID, "RSS导入", "body"); err == nil {
+		t.Fatal("CreateFromMarkdown under locked parent must be refused")
+	}
+	code, created := c.do("POST", "/api/notes", tok, `{"parent_id":"`+root.ID+`","title":"新子页","content":"new-child-secret"}`)
+	if code != 200 || created["locked"] != true || created["unlocked"] != true || created["content"] != "new-child-secret" {
+		t.Fatalf("create child with parent token: %d %v", code, created)
+	}
+	newChildID := created["id"].(string)
+	if raw, _ := st.GetNote(newChildID); !raw.Locked || raw.Content != "" {
+		t.Fatalf("newly created child must be stored encrypted: %+v", raw)
+	}
+	if _, got := c.do("GET", "/api/notes/"+newChildID, "", ""); got["content"] != "" || got["locked"] != true {
+		t.Fatalf("newly created child without token must stay locked: %v", got)
+	}
+	if _, got := c.do("GET", "/api/notes/"+newChildID, tok, ""); got["content"] != "new-child-secret" {
+		t.Fatalf("newly created child with parent token must be readable: %v", got)
+	}
+
+	// 3. Moving an unlocked subtree under a locked parent requires parent's unlock token and seals it.
+	outside, _ := st.CreateNote(store.Note{Title: "外部笔记", Content: "outside-secret"})
+	outsideSub, _ := st.CreateNote(store.Note{ParentID: outside.ID, Title: "外部子笔记", Content: "outside-sub-secret"})
+	if code, _ := c.do("PUT", "/api/notes/"+outside.ID, "", `{"parent_id":"`+root.ID+`"}`); code != http.StatusLocked {
+		t.Fatalf("move unlocked note under locked parent without token must be 423, got %d", code)
+	}
+	code, moved := c.doHeaders("PUT", "/api/notes/"+outside.ID, map[string]string{parentUnlockHeader: tok}, `{"parent_id":"`+root.ID+`"}`)
+	if code != 200 || moved["locked"] != true {
+		t.Fatalf("move unlocked note with parent token: %d %v", code, moved)
+	}
+	for _, id := range []string{outside.ID, outsideSub.ID} {
+		if raw, _ := st.GetNote(id); !raw.Locked || raw.Content != "" {
+			t.Fatalf("moved note %s must be encrypted in DB: %+v", id, raw)
+		}
+	}
+
+	// 4. Relocking invalidates access for root and all children at once.
+	if code, _ := c.do("POST", "/api/notes/"+root.ID+"/relock", tok, ""); code != 200 {
+		t.Fatalf("relock: %d", code)
+	}
+	if _, got := c.do("GET", "/api/notes/"+child.ID, tok, ""); got["content"] != "" {
+		t.Fatalf("child must be locked again after relock: %v", got)
+	}
+
+	// 5. Auto-heal: a legacy unencrypted child inserted directly in DB gets encrypted on next parent unlock.
+	legacyChild, _ := st.CreateNote(store.Note{ParentID: root.ID, Title: "旧未加密子页", Content: "legacy-secret"})
+	code, out = c.do("POST", "/api/notes/"+root.ID+"/unlock", "", `{"password":"parent-pass"}`)
+	if code != 200 {
+		t.Fatalf("unlock root: %d %v", code, out)
+	}
+	tok = out["token"].(string)
+	if raw, _ := st.GetNote(legacyChild.ID); !raw.Locked || raw.Content != "" {
+		t.Fatalf("legacy unencrypted child must be auto-sealed on parent unlock: %+v", raw)
+	}
+	if _, got := c.do("GET", "/api/notes/"+legacyChild.ID, tok, ""); got["content"] != "legacy-secret" {
+		t.Fatalf("healed child should be readable with parent token: %v", got)
+	}
+	// Child can also be unlocked directly with the same password in a fresh tab.
+	if code, got := c.do("POST", "/api/notes/"+child.ID+"/unlock", "", `{"password":"parent-pass"}`); code != 200 || got["note"].(map[string]any)["content"] != "子秘密 child-secret" {
+		t.Fatalf("direct child unlock: %d %v", code, got)
+	}
+
+	// 6. Changing password on root cascades to children sharing the password, while indep keeps its own.
+	code, out = c.do("POST", "/api/notes/"+root.ID+"/password", "", `{"password":"parent-pass","new_password":"new-parent-pass"}`)
+	if code != 200 {
+		t.Fatalf("change password: %d %v", code, out)
+	}
+	if code, _ := c.do("POST", "/api/notes/"+child.ID+"/unlock", "", `{"password":"parent-pass"}`); code != 400 {
+		t.Fatalf("old password must no longer unlock child: %d", code)
+	}
+	if code, _ := c.do("POST", "/api/notes/"+child.ID+"/unlock", "", `{"password":"new-parent-pass"}`); code != 200 {
+		t.Fatalf("new password must unlock child: %d", code)
+	}
+	if code, _ := c.do("POST", "/api/notes/"+indep.ID+"/unlock", "", `{"password":"indep-pass"}`); code != 200 {
+		t.Fatalf("independent child must still use its own password: %d", code)
+	}
+
+	// 7. Removing lock on a child while parent is locked is refused; removing lock on parent decrypts matching subtree.
+	if code, _ := c.do("POST", "/api/notes/"+child.ID+"/lock/remove", "", `{"password":"new-parent-pass"}`); code != 400 {
+		t.Fatalf("removing lock on child under locked parent must be refused, got %d", code)
+	}
+	if code, out := c.do("POST", "/api/notes/"+root.ID+"/lock/remove", "", `{"password":"new-parent-pass"}`); code != 200 {
+		t.Fatalf("remove lock on root: %d %v", code, out)
+	}
+	for id, want := range map[string]string{
+		root.ID:        "主秘密 root-secret",
+		child.ID:       "子秘密 child-secret",
+		grand.ID:       "孙秘密 grand-secret",
+		newChildID:     "new-child-secret",
+		outside.ID:     "outside-secret",
+		outsideSub.ID:  "outside-sub-secret",
+		legacyChild.ID: "legacy-secret",
+	} {
+		got, _ := st.GetNote(id)
+		if got.Locked || got.Content != want {
+			t.Fatalf("note %s after parent unlock remove: got locked=%v content=%q want=%q", id, got.Locked, got.Content, want)
+		}
+	}
+	if got, _ := st.GetNote(indep.ID); !got.Locked || got.Content != "" {
+		t.Fatalf("independent child must remain locked after parent remove: %+v", got)
+	}
+}

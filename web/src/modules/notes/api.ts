@@ -70,6 +70,20 @@ export function setUnlockToken(id: string, token: string) {
   }
 }
 
+export function clearUnlockTokenValue(token: string) {
+  if (!token) return
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const k = sessionStorage.key(i)
+      if (k?.startsWith('dashbord_note_unlock:') && sessionStorage.getItem(k) === token) {
+        sessionStorage.removeItem(k)
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
 /** Headers carrying this tab's unlock session for a note (empty when there is none). */
 export function unlockHeaders(id: string): Record<string, string> {
   const t = unlockToken(id)
@@ -82,35 +96,61 @@ export const isLockedError = (e: unknown) => (e as { status?: number })?.status 
 interface Unlocked {
   token: string
   note: Note
+  note_ids?: string[]
 }
 
 const post = <T,>(id: string, path: string, body?: unknown) =>
   api<T>(`/api/notes/${id}/${path}`, { method: 'POST', headers: unlockHeaders(id), body: body === undefined ? undefined : JSON.stringify(body) })
 
 const keep = (id: string) => (r: Unlocked) => {
-  setUnlockToken(id, r.token)
+  const ids = r.note_ids?.length ? r.note_ids : [id]
+  for (const nid of ids) setUnlockToken(nid, r.token)
   return r.note
 }
 
 export const lockApi = {
-  /** Sets a password; the note stays unlocked in this tab. */
+  /** Sets a password (and cascades to unlocked descendants); they stay unlocked in this tab. */
   lock: (id: string, password: string) => post<Unlocked>(id, 'lock', { password }).then(keep(id)),
   unlock: (id: string, password: string) => post<Unlocked>(id, 'unlock', { password }).then(keep(id)),
   change: (id: string, password: string, newPassword: string) => post<Unlocked>(id, 'password', { password, new_password: newPassword }).then(keep(id)),
-  remove: (id: string, password: string) =>
-    post<Note>(id, 'lock/remove', { password }).then((n) => {
+  remove: (id: string, password: string) => {
+    const prev = unlockToken(id)
+    return post<Note>(id, 'lock/remove', { password }).then((n) => {
       setUnlockToken(id, '')
+      clearUnlockTokenValue(prev)
       return n
-    }),
-  relock: (id: string) => post(id, 'relock').finally(() => setUnlockToken(id, '')),
+    })
+  },
+  relock: (id: string) => {
+    const prev = unlockToken(id)
+    return post(id, 'relock').finally(() => {
+      setUnlockToken(id, '')
+      clearUnlockTokenValue(prev)
+    })
+  },
   touch: (id: string) => post(id, 'touch'),
 }
 
 export const notesApi = {
   list: (q = '') => api<{ notes: Note[] }>(`/api/notes${q ? `?q=${encodeURIComponent(q)}` : ''}`).then((r) => r.notes),
   get: (id: string) => api<Note>(`/api/notes/${id}`, { headers: unlockHeaders(id) }),
-  create: (n: Partial<Note>) => api<Note>('/api/notes', { method: 'POST', body: JSON.stringify(n) }),
-  update: (id: string, p: NotePatch) => api<Note>(`/api/notes/${id}`, { method: 'PUT', headers: unlockHeaders(id), body: JSON.stringify(p) }),
+  create: (n: Partial<Note>) => {
+    const parentTok = n.parent_id ? unlockToken(n.parent_id) : ''
+    const headers: Record<string, string> = parentTok ? { 'X-Note-Unlock': parentTok } : {}
+    return api<Note>('/api/notes', { method: 'POST', headers, body: JSON.stringify(n) }).then((created) => {
+      if (created.locked && created.unlocked && parentTok) setUnlockToken(created.id, parentTok)
+      return created
+    })
+  },
+  update: (id: string, p: NotePatch) => {
+    const headers: Record<string, string> = { ...unlockHeaders(id) }
+    const parentTok = p.parent_id ? unlockToken(p.parent_id) : ''
+    if (parentTok) headers['X-Note-Parent-Unlock'] = parentTok
+    return api<Note>(`/api/notes/${id}`, { method: 'PUT', headers, body: JSON.stringify(p) }).then((updated) => {
+      if (updated.locked && updated.unlocked && parentTok && !unlockToken(id)) setUnlockToken(id, parentTok)
+      return updated
+    })
+  },
   remove: (id: string) => api<{ deleted: number }>(`/api/notes/${id}`, { method: 'DELETE' }),
   /** Adds Markdown to the end of a note (locked notes need this tab's unlock session). */
   append: (id: string, markdown: string) => api<Note>(`/api/notes/${id}/append`, { method: 'POST', headers: unlockHeaders(id), body: JSON.stringify({ markdown }) }),

@@ -1,10 +1,11 @@
 import { Logo } from './ui/Logo'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, CheckCircle2, Cloud, Loader2, Lock, Monitor, Moon, Sun, X } from 'lucide-react'
+import { AlertCircle, ArrowUpRight, CheckCircle2, Cloud, Loader2, Lock, Monitor, Moon, Sun, X } from 'lucide-react'
 import { AppShell } from './shell/Layout'
 import { usePresence } from './shell/motion'
 import { useThemeController } from './shell/theme'
 import { api } from './api'
+import { AudioFloatingDock } from './components/AudioDock'
 import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
 import { PanelSettingsModal } from './components/PanelSettingsModal'
 import { ScheduleModule, ScheduleReminders } from './modules/schedule/ScheduleModule'
@@ -15,11 +16,12 @@ import { MarketModule } from './modules/market/MarketModule'
 import { MarketAlerts, MarketDetailHost } from './modules/market/Host'
 import { ConnectorsModal } from './components/ConnectorsModal'
 import { CONNECTOR_MODULES } from './modules/registry'
-import { ShellContext, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type ShellApi } from './shell/context'
+import { AudioPlayerProvider } from './shell/audio'
+import { ShellContext, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type NotifyOptions, type ShellApi } from './shell/context'
 import { canonicalModule, isKnownModule, readHash } from './shell/hash'
-import { LiveProvider, useLiveEvent } from './shell/live'
+import { LiveProvider, OPEN_PANEL_EVENT, openLink, useLiveEvent, type OpenPanelRequest, type UiLink } from './shell/live'
 import { HomeModule } from './workbench/HomeModule'
-import { ErrorToasts, NotificationCenter } from './workbench/NotificationCenter'
+import { ErrorToasts, NotificationCenter, SyncAlerts } from './workbench/NotificationCenter'
 import type { AuthStatus, Host } from './types'
 import type { TermSession } from './components/TerminalDock'
 
@@ -32,6 +34,9 @@ interface ToastItem {
   isError?: boolean
   leaving?: boolean
   duration: number
+  link?: UiLink
+  actionLabel?: string
+  onClick?: () => void
 }
 
 const TOAST_MS = 4500
@@ -53,6 +58,31 @@ function initialModule(): ModuleId {
     // ignore
   }
   return 'home'
+}
+
+/** Unified bottom-right corner dock for minimized terminals and the background podcast player; publishes --corner-dock-h for toasts. */
+function CornerDock({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const sync = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height)
+      document.documentElement.style.setProperty('--corner-dock-h', h > 0 ? `${h + 10}px` : '0px')
+    }
+    sync()
+    const ro = new ResizeObserver(sync)
+    ro.observe(el)
+    return () => {
+      ro.disconnect()
+      document.documentElement.style.setProperty('--corner-dock-h', '0px')
+    }
+  }, [])
+  return (
+    <div ref={ref} className="pointer-events-none fixed bottom-[calc(var(--ticker-h,0px)+1rem)] right-4 z-[65] flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2">
+      {children}
+    </div>
+  )
 }
 
 /** Re-fetches module manifests when a connector's state changes (pushed over the live stream). */
@@ -105,6 +135,7 @@ export default function App() {
   const [loginErr, setLoginErr] = useState('')
   const [panelSettingsOpen, setPanelSettingsOpen] = useState(false)
   const [panelSettingsTab, setPanelSettingsTab] = useState<'general' | 'sync'>('general')
+  const [panelSettingsFocus, setPanelSettingsFocus] = useState<string>('')
   const [connectorsOpen, setConnectorsOpen] = useState<{ focus?: string } | null>(null)
 
   // Module manifests: which connector modules exist and are enabled (polled for health dots).
@@ -166,6 +197,23 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
+  // Handle notification / alert links that target shell-level dialogs (panel settings / sync / connectors).
+  useEffect(() => {
+    const onOpenPanel = (e: Event) => {
+      const req = (e as CustomEvent<OpenPanelRequest>).detail
+      if (!req) return
+      if (req.kind === 'settings') {
+        setPanelSettingsTab(req.tab === 'sync' ? 'sync' : 'general')
+        setPanelSettingsFocus(req.ref || '')
+        setPanelSettingsOpen(true)
+      } else if (req.kind === 'connectors') {
+        setConnectorsOpen({ focus: req.ref })
+      }
+    }
+    window.addEventListener(OPEN_PANEL_EVENT, onOpenPanel)
+    return () => window.removeEventListener(OPEN_PANEL_EVENT, onOpenPanel)
+  }, [])
+
   // Toasts & confirm
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const toastSeqRef = useRef(1)
@@ -208,10 +256,15 @@ export default function App() {
     if (toasts.length === 0) toastsPaused.current = false
   }, [toasts.length])
   const notify = useCallback(
-    (msg: string, isError = false) => {
+    (msg: string, opts: boolean | NotifyOptions = false) => {
+      const o: NotifyOptions = typeof opts === 'boolean' ? { isError: opts } : opts || {}
+      const isError = Boolean(o.isError)
       const id = toastSeqRef.current++
       const duration = toastDuration(msg, isError)
-      setToasts((prev) => [...prev.filter((t) => !t.leaving).slice(-3), { id, msg, isError, duration }])
+      setToasts((prev) => [
+        ...prev.filter((t) => !t.leaving).slice(-3),
+        { id, msg, isError, duration, link: o.link, actionLabel: o.actionLabel, onClick: o.onClick },
+      ])
       armToast(id, duration)
     },
     [armToast],
@@ -378,9 +431,11 @@ export default function App() {
 
   return (
     <ShellContext.Provider value={shell}>
+      <AudioPlayerProvider>
       <LiveProvider onAuthLost={refreshAuth}>
         <ManifestSync onChange={refreshModules} />
         <ErrorToasts />
+        <SyncAlerts />
         <ScheduleReminders />
         <MarketAlerts />
         <NotificationCenter />
@@ -407,32 +462,72 @@ export default function App() {
 
         {toasts.length > 0 && (
           <div
-            className={`ui-toast-stack pointer-events-none fixed right-5 z-[80] ${terms.length > (activeTerm ? 1 : 0) ? 'bottom-[calc(var(--ticker-h,0px)+4rem)]' : 'bottom-[calc(var(--ticker-h,0px)+1.25rem)]'} flex w-[388px] max-w-[calc(100vw-2.5rem)] flex-col items-end gap-2.5`}
+            className="ui-toast-stack pointer-events-none fixed bottom-[calc(var(--ticker-h,0px)+var(--corner-dock-h,0px)+1.25rem)] right-5 z-[80] flex w-[388px] max-w-[calc(100vw-2.5rem)] flex-col items-end gap-2.5"
             role="status"
             aria-live="polite"
             onMouseEnter={pauseToasts}
             onMouseLeave={resumeToasts}
           >
-            {toasts.map((t) => (
-              <div
-                key={t.id}
-                data-state={t.leaving ? 'closed' : 'open'}
-                style={{ ['--toast-ms' as any]: `${t.duration}ms` }}
-                className="ui-toast ui-glass-menu pointer-events-auto relative flex w-full items-start gap-2.5 overflow-hidden rounded-xl border border-hairline py-3 pl-3.5 pr-2.5 text-[13px] text-ink shadow-xl"
-              >
-                <span className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${t.isError ? 'bg-tone-error-soft text-tone-error' : 'bg-tone-ok-soft text-tone-ok'}`}>
-                  {t.isError ? <AlertCircle className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                </span>
-                <span className="min-w-0 flex-1 break-words leading-[1.45]">{t.msg}</span>
-                <button type="button" onClick={() => dismissToast(t.id)} aria-label="关闭提示" className="ui-icon-btn -my-1 h-6 w-6 shrink-0">
-                  <X className="h-3.5 w-3.5" />
-                </button>
-                <span
-                  aria-hidden
-                  className={`ui-toast-bar pointer-events-none absolute inset-x-0 bottom-0 h-[2px] opacity-65 ${t.isError ? 'bg-tone-error-bright' : 'bg-tone-ok-bright'}`}
-                />
-              </div>
-            ))}
+            {toasts.map((t) => {
+              const clickable = Boolean(t.link || t.onClick)
+              const activate = () => {
+                if (!clickable) return
+                dismissToast(t.id)
+                if (t.onClick) t.onClick()
+                else if (t.link) openLink(t.link)
+              }
+              return (
+                <div
+                  key={t.id}
+                  data-state={t.leaving ? 'closed' : 'open'}
+                  style={{ ['--toast-ms' as any]: `${t.duration}ms` }}
+                  role={clickable ? 'button' : undefined}
+                  tabIndex={clickable ? 0 : undefined}
+                  onClick={clickable ? activate : undefined}
+                  onKeyDown={
+                    clickable
+                      ? (e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            activate()
+                          }
+                        }
+                      : undefined
+                  }
+                  className={`ui-toast ui-glass-menu pointer-events-auto relative flex w-full items-start gap-2.5 overflow-hidden rounded-xl border border-hairline py-3 pl-3.5 pr-2.5 text-[13px] text-ink shadow-xl ${
+                    clickable ? 'group cursor-pointer transition-colors hover:border-hairline-strong hover:bg-canvas' : ''
+                  }`}
+                >
+                  <span className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${t.isError ? 'bg-tone-error-soft text-tone-error' : 'bg-tone-ok-soft text-tone-ok'}`}>
+                    {t.isError ? <AlertCircle className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <span className="block break-words leading-[1.45]">{t.msg}</span>
+                    {clickable && (
+                      <span className="mt-1 inline-flex items-center gap-0.5 text-[11.5px] font-medium text-primary group-hover:underline">
+                        {t.actionLabel || '前往查看'}
+                        <ArrowUpRight className="h-3 w-3" />
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      dismissToast(t.id)
+                    }}
+                    aria-label="关闭提示"
+                    className="ui-icon-btn -my-1 h-6 w-6 shrink-0"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                  <span
+                    aria-hidden
+                    className={`ui-toast-bar pointer-events-none absolute inset-x-0 bottom-0 h-[2px] opacity-65 ${t.isError ? 'bg-tone-error-bright' : 'bg-tone-ok-bright'}`}
+                  />
+                </div>
+              )
+            })}
           </div>
         )}
 
@@ -455,10 +550,13 @@ export default function App() {
         <PanelSettingsModal
           open={panelSettingsOpen}
           initialTab={panelSettingsTab}
+          focusAction={panelSettingsFocus}
+          onFocusHandled={() => setPanelSettingsFocus('')}
           authStatus={authStatus}
           onClose={() => {
             setPanelSettingsOpen(false)
             setPanelSettingsTab('general')
+            setPanelSettingsFocus('')
           }}
           onUpdated={refreshAuth}
           onNotify={notify}
@@ -473,14 +571,25 @@ export default function App() {
           />
         )}
 
-        {terms.length > 0 && (
-          <Suspense fallback={null}>
-            <TerminalDock sessions={terms} activeKey={activeTerm} onActivate={setActiveTerm} onMinimize={minimizeTerminal} onClose={closeTerminal} />
-          </Suspense>
-        )}
+        <CornerDock>
+          {terms.length > 0 && (
+            <Suspense fallback={null}>
+              <TerminalDock
+                sessions={terms}
+                activeKey={activeTerm}
+                onActivate={setActiveTerm}
+                onMinimize={minimizeTerminal}
+                onClose={closeTerminal}
+                inlineChips
+              />
+            </Suspense>
+          )}
+          <AudioFloatingDock />
+        </CornerDock>
 
         <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
       </LiveProvider>
+      </AudioPlayerProvider>
     </ShellContext.Provider>
   )
 }

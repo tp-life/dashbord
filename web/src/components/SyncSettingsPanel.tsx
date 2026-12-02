@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Archive,
@@ -31,8 +31,19 @@ import type {
 
 interface Props {
   open: boolean
+  focusAction?: string
+  onFocusHandled?: () => void
   onNotify: (msg: string, isError?: boolean) => void
   onCloseModal?: () => void
+}
+
+interface ProxydPreviewData {
+  digest?: string
+  restart_required?: boolean
+  counts?: Record<string, { before: number; after: number }> | null
+  changed_fields?: string[] | null
+  warnings?: string[] | null
+  [key: string]: unknown
 }
 
 interface ProxydPendingResp {
@@ -41,7 +52,7 @@ interface ProxydPendingResp {
   count?: number
   updated_at?: string
   items?: { entity_type: string; entity_id: string; action: string; device_name?: string }[]
-  preview?: Record<string, unknown>
+  preview?: ProxydPreviewData
   preview_error?: string
 }
 
@@ -88,7 +99,8 @@ function formatTime(iso?: string): string {
   }
 }
 
-export function SyncSettingsPanel({ open, onNotify, onCloseModal }: Props) {
+export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify, onCloseModal }: Props) {
+  const alertsRef = useRef<HTMLDivElement | null>(null)
   const [cfg, setCfg] = useState<SyncSettings | null>(null)
   const [status, setStatus] = useState<SyncStatus | null>(null)
   const [conflicts, setConflicts] = useState<SyncConflict[]>([])
@@ -143,6 +155,17 @@ export function SyncSettingsPanel({ open, onNotify, onCloseModal }: Props) {
     setPassInput('')
     loadAll(false)
   }, [open, loadAll])
+
+  useEffect(() => {
+    if (!open || !focusAction || loading) return
+    if (focusAction === 'proxyd-preview' && proxydPending !== null) {
+      if (proxydPending.pending) setProxydDialogOpen(true)
+      onFocusHandled?.()
+    } else if (focusAction === 'conflicts' && cfg !== null) {
+      alertsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      onFocusHandled?.()
+    }
+  }, [open, focusAction, loading, proxydPending, cfg, onFocusHandled])
 
   useLiveEvent((m) => {
     if (!open) return
@@ -325,12 +348,17 @@ export function SyncSettingsPanel({ open, onNotify, onCloseModal }: Props) {
   const applyProxyd = async () => {
     setApplyingProxyd(true)
     try {
-      await api('/api/sync/proxyd/apply', { method: 'POST' })
+      const expectedDigest = typeof proxydPending?.preview?.digest === 'string' ? proxydPending.preview.digest : ''
+      await api('/api/sync/proxyd/apply', {
+        method: 'POST',
+        body: JSON.stringify(expectedDigest ? { expected_digest: expectedDigest } : {}),
+      })
       onNotify('远端 proxyd 代理配置已安全应用到本机')
       setProxydDialogOpen(false)
       await loadAll(false)
     } catch (e: any) {
       onNotify(e.message, true)
+      await loadAll(false)
     } finally {
       setApplyingProxyd(false)
     }
@@ -536,7 +564,7 @@ export function SyncSettingsPanel({ open, onNotify, onCloseModal }: Props) {
 
       {/* Pending conflicts / proxyd preview alerts */}
       {(proxydPending?.pending || noteConflicts.length > 0) && (
-        <div className="space-y-2">
+        <div ref={alertsRef} className="space-y-2">
           {proxydPending?.pending && (
             <Notice
               tone="info"
@@ -1078,9 +1106,41 @@ export function SyncSettingsPanel({ open, onNotify, onCloseModal }: Props) {
               ))}
             </div>
             {proxydPending.preview && (
-              <pre className="max-h-56 overflow-auto rounded-lg border border-hairline-soft bg-surface p-3 font-mono text-[11px] text-body">
-                {JSON.stringify(proxydPending.preview, null, 2)}
-              </pre>
+              <div className="space-y-2.5">
+                {proxydPending.preview.counts && (
+                  <div className="grid grid-cols-2 gap-2">
+                    {Object.entries(proxydPending.preview.counts).map(([k, c]) => (
+                      <div key={k} className="flex items-center justify-between rounded-lg border border-hairline-soft bg-surface px-2.5 py-1.5">
+                        <span className="text-muted">{k}</span>
+                        <span className={`font-mono tabular-nums ${c.before !== c.after ? 'font-medium text-tone-warn' : 'text-body'}`}>
+                          {c.before} → {c.after}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {proxydPending.preview.changed_fields && proxydPending.preview.changed_fields.length > 0 && (
+                  <div className="text-body">
+                    变更字段：<span className="font-mono">{proxydPending.preview.changed_fields.join('、')}</span>
+                  </div>
+                )}
+                {proxydPending.preview.warnings && proxydPending.preview.warnings.length > 0 && (
+                  <div className="space-y-1 text-tone-warn">
+                    {proxydPending.preview.warnings.map((w, i) => (
+                      <div key={i}>· {w}</div>
+                    ))}
+                  </div>
+                )}
+                {proxydPending.preview.restart_required && (
+                  <div className="text-[12px] text-muted">应用后需要重启本机 proxyd 生效（当前配置会自动存入配置历史）。</div>
+                )}
+                <details className="rounded-lg border border-hairline-soft bg-surface">
+                  <summary className="cursor-pointer select-none px-3 py-1.5 text-[11px] text-muted hover:text-ink">查看完整预检 JSON</summary>
+                  <pre className="max-h-48 overflow-auto border-t border-hairline-soft p-3 font-mono text-[11px] text-body">
+                    {JSON.stringify(proxydPending.preview, null, 2)}
+                  </pre>
+                </details>
+              </div>
             )}
             {proxydPending.preview_error && (
               <Notice tone="warn" icon={AlertTriangle}>

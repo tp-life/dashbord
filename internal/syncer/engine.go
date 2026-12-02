@@ -24,6 +24,9 @@ const (
 	compactLogBytesLimit = 1 << 20 // 1 MiB
 )
 
+// ErrProxydPreviewStale indicates the candidate proxyd YAML changed between preview and apply.
+var ErrProxydPreviewStale = errors.New("预览期间本机或待同步配置已变化，已刷新预览，请重新确认应用")
+
 // Engine coordinates multi-device sync, E2EE encryption, quota/GC, snapshots, and backups.
 type Engine struct {
 	st      *store.Store
@@ -37,7 +40,7 @@ type Engine struct {
 
 	// Optional proxyd pending callbacks (wired in Phase 4).
 	ProxydPendingFn func(ctx context.Context) (any, error)
-	ProxydApplyFn   func(ctx context.Context) (any, error)
+	ProxydApplyFn   func(ctx context.Context, expectedDigest string) (any, error)
 	ProxydDismissFn func(ctx context.Context) error
 
 	mu         sync.Mutex
@@ -1417,6 +1420,7 @@ func (e *Engine) emitSyncStatus(rep RunReport) {
 		Severity: sev,
 		Summary:  summary,
 		Detail:   detail,
+		Link:     &events.Link{Module: "settings", Tab: "sync"},
 	})
 }
 
@@ -1424,9 +1428,9 @@ func (e *Engine) emitConflict(c store.SyncConflict) {
 	if e.Events == nil {
 		return
 	}
-	var link *events.Link
+	link := &events.Link{Module: "settings", Tab: "sync", Ref: "conflicts"}
 	if c.Module == store.SyncModNotes && c.CopyID != "" {
-		link = &events.Link{Module: "notes", Ref: c.CopyID}
+		link = &events.Link{Module: "notes", Tab: c.CopyID}
 	}
 	e.Events.Publish(events.Event{
 		Type:     events.TypeSyncConflict,
@@ -1446,6 +1450,7 @@ func (e *Engine) emitProxydPending() {
 		Source:   e.ID(),
 		Severity: events.SeverityInfo,
 		Summary:  "收到远端 proxyd 代理配置更新，请前往设置预览并应用",
+		Link:     &events.Link{Module: "settings", Tab: "sync", Ref: "proxyd-preview"},
 	})
 }
 

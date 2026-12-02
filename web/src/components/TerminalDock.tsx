@@ -100,12 +100,15 @@ export default function TerminalDock({
   onActivate,
   onMinimize,
   onClose,
+  inlineChips = false,
 }: {
   sessions: TermSession[]
   activeKey: string | null
   onActivate: (key: string) => void
   onMinimize: () => void
   onClose: (key: string) => void
+  /** When true, minimized chips render in-flow inside the shared bottom-right CornerDock container. */
+  inlineChips?: boolean
 }) {
   const [states, setStates] = useState<Record<string, ConnState>>({})
   const minimized = sessions.filter((s) => s.key !== activeKey)
@@ -123,7 +126,13 @@ export default function TerminalDock({
         />
       ))}
       {minimized.length > 0 && (
-        <div className="fixed bottom-[calc(var(--ticker-h,0px)+1rem)] right-4 z-[70] flex max-w-[calc(100vw-2rem)] flex-wrap justify-end gap-2">
+        <div
+          className={
+            inlineChips
+              ? 'pointer-events-auto flex max-w-[calc(100vw-2rem)] flex-wrap justify-end gap-2'
+              : 'fixed bottom-[calc(var(--ticker-h,0px)+1rem)] right-4 z-[70] flex max-w-[calc(100vw-2rem)] flex-wrap justify-end gap-2'
+          }
+        >
           {minimized.map((s) => {
             const st = states[s.key] || 'connecting'
             return (

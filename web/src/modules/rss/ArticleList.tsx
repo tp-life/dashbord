@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
-import { CheckCheck, Loader2, RefreshCw, Search, Star, X } from 'lucide-react'
+import { CheckCheck, Headphones, Loader2, RefreshCw, Search, Star, Volume2, X } from 'lucide-react'
+import { useAudioPlayer } from '../../shell/audio'
 import { fmtAgo } from '../../workbench/shared'
 import { articleTitle, type Article } from './api'
 
@@ -46,6 +47,7 @@ export function ArticleList({
 }) {
   const scroller = useRef<HTMLDivElement | null>(null)
   const sentinel = useRef<HTMLDivElement | null>(null)
+  const { track, status } = useAudioPlayer()
 
   // Infinite scroll: load the next page when the sentinel comes into view.
   useEffect(() => {
@@ -129,6 +131,8 @@ export function ArticleList({
           <ul>
             {state.items.map((a) => {
               const active = a.id === activeId
+              const isAudioTrack = track?.articleId === a.id
+              const isPlaying = isAudioTrack && status === 'playing'
               return (
                 <li key={a.id} data-id={a.id}>
                   <button
@@ -145,6 +149,18 @@ export function ArticleList({
                         <span className="truncate">{a.feed_title}</span>
                         <span>·</span>
                         <span className="shrink-0">{fmtAgo(a.published_at || a.sort_at)}</span>
+                        {isAudioTrack ? (
+                          <span
+                            className={`inline-flex shrink-0 items-center gap-1 rounded-sm px-1 text-[10.5px] font-medium ${
+                              isPlaying ? 'bg-primary-soft text-primary-ink' : 'bg-surface-strong text-muted'
+                            }`}
+                          >
+                            <Volume2 className={`h-2.5 w-2.5 ${isPlaying ? 'animate-pulse' : ''}`} />
+                            {isPlaying ? '播放中' : '已暂停'}
+                          </span>
+                        ) : a.audio ? (
+                          <Headphones className="h-3 w-3 shrink-0 text-muted" aria-label="含播客音频" />
+                        ) : null}
                         {a.starred && <Star className="h-3 w-3 shrink-0 fill-current text-tone-warn" aria-label="已收藏" />}
                       </div>
                     </div>

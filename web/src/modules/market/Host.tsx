@@ -35,7 +35,10 @@ export function MarketAlerts() {
     const a = m.activity
     const ref = a.link?.ref
     if (ref) flashAlert(ref)
-    notify(`${a.title}${a.detail && !a.title.includes(a.detail) ? ' · ' + a.detail : ''}`)
+    notify(`${a.title}${a.detail && !a.title.includes(a.detail) ? ' · ' + a.detail : ''}`, {
+      link: a.link || (ref ? { module: 'market', ref } : { module: 'market' }),
+      actionLabel: '看行情',
+    })
     try {
       if ('Notification' in window && Notification.permission === 'granted') {
         const n = new Notification(a.title.replace(/^行情提醒：/, ''), { body: a.detail || '', tag: `dashbord-market-${a.seq}` })

@@ -1,4 +1,4 @@
-import { AlertTriangle, Ban, CheckCircle2, CircleAlert, Info, Loader2, XCircle } from 'lucide-react'
+import { AlertTriangle, Ban, CheckCircle2, ChevronRight, CircleAlert, Info, Loader2, XCircle } from 'lucide-react'
 import { HOME_MODULE, MERGED_META, useSwitcherModules } from '../shell/Layout'
 import type { ActivityItem, LiveTask } from '../shell/live'
 
@@ -68,20 +68,33 @@ export function SeverityIcon({ severity }: { severity: ActivityItem['severity'] 
   }
 }
 
-export function ActivityRow({ a, label, onOpen }: { a: ActivityItem; label: (id: string) => string; onOpen: () => void }) {
+export function ActivityRow({
+  a,
+  label,
+  clickable = true,
+  onOpen,
+}: {
+  a: ActivityItem
+  label: (id: string) => string
+  clickable?: boolean
+  onOpen: () => void
+}) {
   return (
-    <button type="button" onClick={onOpen} className="ui-row-hover flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left">
+    <button type="button" onClick={onOpen} className="ui-row-hover group flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left">
       <span className="mt-0.5">
         <SeverityIcon severity={a.severity} />
       </span>
       <span className="min-w-0 flex-1">
-        <span className={`block text-[13px] text-ink ${a.read ? '' : 'font-semibold'}`}>{a.title}</span>
+        <span className={`block text-[13px] text-ink ${clickable ? 'group-hover:text-primary' : ''} ${a.read ? '' : 'font-semibold'}`}>{a.title}</span>
         {a.detail && <span className="mt-0.5 line-clamp-2 block break-all text-[12px] text-muted">{a.detail}</span>}
         <span className="mt-0.5 block text-[11px] text-muted-soft">
           {label(a.module)} · {fmtAgo(a.at)}
         </span>
       </span>
-      {!a.read && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-tone-info" title="未读" />}
+      <span className="mt-1 flex shrink-0 items-center gap-1.5">
+        {!a.read && <span className="h-2 w-2 rounded-full bg-tone-info" title="未读" />}
+        {clickable && <ChevronRight className="h-3.5 w-3.5 text-muted-soft opacity-0 transition-opacity group-hover:opacity-100" />}
+      </span>
     </button>
   )
 }

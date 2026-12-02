@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api } from '../api'
+import { canonicalModule, isKnownModule } from './hash'
 import type { HostInput } from '../types'
 
 /*
@@ -307,19 +308,61 @@ export function LiveProvider({ children, onAuthLost }: { children: ReactNode; on
   return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>
 }
 
+/** Event requesting a shell-level modal (panel settings or connectors) to open directly. */
+export const OPEN_PANEL_EVENT = 'dashbord:open-panel'
+
+export type OpenPanelRequest =
+  | { kind: 'settings'; tab?: 'general' | 'sync'; ref?: string }
+  | { kind: 'connectors'; ref?: string }
+
+/** Resolves a clickable destination for any activity item, including legacy records missing `link`. */
+export function resolveActivityLink(a: Pick<ActivityItem, 'type' | 'module' | 'link'>): UiLink | undefined {
+  if (a.link) {
+    // Legacy notes conflict links placed the copy ID in `ref` instead of `tab` (#notes/{id}).
+    if (a.link.module === 'notes' && !a.link.tab && a.link.ref) {
+      return { module: 'notes', tab: a.link.ref }
+    }
+    return a.link
+  }
+  if (a.type === 'sync.proxyd_pending') {
+    return { module: 'settings', tab: 'sync', ref: 'proxyd-preview' }
+  }
+  if (a.type === 'sync.conflict') {
+    return { module: 'settings', tab: 'sync', ref: 'conflicts' }
+  }
+  if (a.module === 'sync' || a.type.startsWith('sync.')) {
+    return { module: 'settings', tab: 'sync' }
+  }
+  if (a.module && isKnownModule(canonicalModule(a.module))) {
+    return { module: a.module }
+  }
+  return undefined
+}
+
 /** Hash of a UI link (#module/tab); the module reads the tab from the hash when it activates. */
 export function linkHref(l: UiLink): string {
   return `#${l.module}${l.tab ? '/' + l.tab : ''}`
 }
 
-/** Navigates to a UI link (the shell and modules follow hash changes). */
+/** Navigates to a UI link (the shell and modules follow hash changes, or open shell modals). */
 export function openLink(l?: UiLink) {
   if (!l) return
-  const href = linkHref(l)
+  if (l.module === 'settings') {
+    const detail: OpenPanelRequest = { kind: 'settings', tab: l.tab === 'sync' ? 'sync' : 'general', ref: l.ref }
+    window.dispatchEvent(new CustomEvent<OpenPanelRequest>(OPEN_PANEL_EVENT, { detail }))
+    return
+  }
+  if (l.module === 'connectors') {
+    const detail: OpenPanelRequest = { kind: 'connectors', ref: l.ref }
+    window.dispatchEvent(new CustomEvent<OpenPanelRequest>(OPEN_PANEL_EVENT, { detail }))
+    return
+  }
+  const normalized = l.module === 'notes' && !l.tab && l.ref ? { module: 'notes', tab: l.ref } : l
+  const href = linkHref(normalized)
   if (window.location.hash !== href) window.location.hash = href
-  // Entity references (e.g. a project task) go to the target module once it is active.
-  if (l.ref) {
-    const detail = { module: l.module, tab: l.tab, ref: l.ref }
+  // Entity references (e.g. a project task, schedule event, market symbol) go to the target module once it is active.
+  if (normalized.ref) {
+    const detail = { module: normalized.module, tab: normalized.tab, ref: normalized.ref }
     window.setTimeout(() => window.dispatchEvent(new CustomEvent(OPEN_REF_EVENT, { detail })), 80)
   }
 }

@@ -204,7 +204,7 @@ func TestRSSColdHotLegacyMigrationAndStarredSnapshot(t *testing.T) {
 	}
 }
 
-func TestRSSPruneReclaimsCacheSpaceAndTrimsStaleUnreadBodies(t *testing.T) {
+func TestRSSPruneDeletesOldReadAndUnreadAndReclaimsCacheSpace(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "dashbord.db")
 	cipher, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
@@ -230,11 +230,12 @@ func TestRSSPruneReclaimsCacheSpaceAndTrimsStaleUnreadBodies(t *testing.T) {
 	}
 
 	oldRead := time.Now().Add(-48 * time.Hour)
-	staleUnread := time.Now().Add(-96 * time.Hour)
+	oldUnread := time.Now().Add(-36 * time.Hour)
+	oldStarred := time.Now().Add(-96 * time.Hour)
 	fresh := time.Now().Add(-5 * time.Minute)
 
 	var batch []store.RSSArticle
-	for i := 0; i < 40; i++ {
+	for i := 0; i < 20; i++ {
 		batch = append(batch, store.RSSArticle{
 			GUID:        "old-read-" + time.Duration(i).String(),
 			Title:       "Old Read",
@@ -242,22 +243,39 @@ func TestRSSPruneReclaimsCacheSpaceAndTrimsStaleUnreadBodies(t *testing.T) {
 			Content:     makePayload(24 * 1024),
 		})
 	}
+	for i := 0; i < 20; i++ {
+		batch = append(batch, store.RSSArticle{
+			GUID:        "old-unread-" + time.Duration(i).String(),
+			Title:       "Old Unread",
+			PublishedAt: &oldUnread,
+			Content:     makePayload(24 * 1024),
+		})
+	}
 	batch = append(batch,
-		store.RSSArticle{GUID: "stale-unread", Title: "Stale Unread", PublishedAt: &staleUnread, Content: makePayload(16 * 1024)},
+		store.RSSArticle{GUID: "old-starred-unread", Title: "Old Starred Unread", PublishedAt: &oldStarred, Content: "<p>starred body</p>"},
 		store.RSSArticle{GUID: "fresh", Title: "Fresh", PublishedAt: &fresh, Content: "<p>fresh body</p>"},
 	)
 	added, err := st.UpsertRSSArticles(feed.ID, batch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Mark the first 40 as read.
-	for i := 0; i < 40; i++ {
+	// Mark the first 20 as read; leave the next 20 as unread; star the old-starred-unread article.
+	for i := 0; i < 20; i++ {
 		if err := st.SetRSSArticleState(added[i].ID, ptr(true), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	staleUnreadID := added[40].ID
+	oldReadID := added[0].ID
+	oldUnreadID := added[20].ID
+	oldStarredID := added[40].ID
 	freshID := added[41].ID
+	if err := st.SetRSSArticleState(oldStarredID, nil, ptr(true)); err != nil {
+		t.Fatal(err)
+	}
+	// Create an orphaned AI cache entry with no corresponding rss_articles row.
+	if err := st.SaveRSSAI("nonexistent-article-id", "translation", "orphan", "m"); err != nil {
+		t.Fatal(err)
+	}
 
 	totalCacheBytes := func(base string) int64 {
 		var sum int64
@@ -275,7 +293,7 @@ func TestRSSPruneReclaimsCacheSpaceAndTrimsStaleUnreadBodies(t *testing.T) {
 		t.Fatal(err)
 	}
 	if pruned != 40 {
-		t.Fatalf("expected 40 pruned read articles, got %d", pruned)
+		t.Fatalf("expected 40 pruned articles (20 read + 20 unread), got %d", pruned)
 	}
 
 	afterSize := totalCacheBytes(st.CacheDBPath())
@@ -283,16 +301,26 @@ func TestRSSPruneReclaimsCacheSpaceAndTrimsStaleUnreadBodies(t *testing.T) {
 		t.Fatalf("expected cache.db (+wal) to shrink via incremental_vacuum: before=%d after=%d", beforeSize, afterSize)
 	}
 
-	// Stale unread article (> 2*24h) keeps metadata row in dashbord.db, but its cached body was trimmed.
-	staleArt, err := st.GetRSSArticle(staleUnreadID)
-	if err != nil {
-		t.Fatalf("stale unread metadata should remain: %v", err)
+	// Both old read and old unread unstarred articles must be completely deleted.
+	if _, err := st.GetRSSArticle(oldReadID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected old read article deleted, got err=%v", err)
 	}
-	if staleArt.Title != "Stale Unread" || staleArt.Content != "" {
-		t.Fatalf("expected stale unread metadata kept and body trimmed, got title=%q len(content)=%d", staleArt.Title, len(staleArt.Content))
+	if _, err := st.GetRSSArticle(oldUnreadID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected old unread article deleted, got err=%v", err)
 	}
 
-	// Fresh article keeps its body intact.
+	// Orphaned cache row must be removed as well.
+	if _, err := st.GetRSSAI("nonexistent-article-id", "translation"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected orphaned AI cache removed, got err=%v", err)
+	}
+
+	// Old starred unread article must remain intact with its body.
+	starredArt, err := st.GetRSSArticle(oldStarredID)
+	if err != nil || !starredArt.Starred || starredArt.Read || starredArt.Content != "<p>starred body</p>" {
+		t.Fatalf("old starred unread article should remain intact: err=%v art=%+v", err, starredArt)
+	}
+
+	// Fresh unread article keeps its body intact.
 	freshArt, err := st.GetRSSArticle(freshID)
 	if err != nil || freshArt.Content != "<p>fresh body</p>" {
 		t.Fatalf("fresh article body should remain intact: err=%v art=%+v", err, freshArt)

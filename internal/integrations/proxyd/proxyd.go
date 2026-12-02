@@ -372,13 +372,15 @@ func (p *Integration) handleConsole(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-// ExportConfigYAML fetches proxyd's full YAML configuration via GET /api/config/export.
+// ExportConfigYAML fetches proxyd's full YAML configuration via GET /api/config/export?mask_tokens=false.
+// Tokens must remain unmasked so splicing remote proxy subsets back into local YAML never overwrites
+// local secrets or subscription URLs with redacted placeholders.
 func (p *Integration) ExportConfigYAML(ctx context.Context) (string, string, error) {
 	c, err := p.Client()
 	if err != nil {
 		return "", "", err
 	}
-	resp, err := c.DoRaw(ctx, http.MethodGet, "/api/config/export", nil, nil)
+	resp, err := c.DoRaw(ctx, http.MethodGet, "/api/config/export?mask_tokens=false", nil, nil)
 	if err != nil {
 		return "", "", err
 	}

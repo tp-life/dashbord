@@ -12,6 +12,8 @@ import { SyncSettingsPanel } from './SyncSettingsPanel'
 interface Props {
   open: boolean
   initialTab?: 'general' | 'sync'
+  focusAction?: string
+  onFocusHandled?: () => void
   authStatus: AuthStatus | null
   onClose: () => void
   onUpdated: () => void
@@ -104,7 +106,7 @@ function AutostartSection({ open, onNotify }: { open: boolean; onNotify: (msg: s
   )
 }
 
-export function PanelSettingsModal({ open, initialTab = 'general', authStatus, onClose, onUpdated, onNotify }: Props) {
+export function PanelSettingsModal({ open, initialTab = 'general', focusAction, onFocusHandled, authStatus, onClose, onUpdated, onNotify }: Props) {
   const { theme, setTheme } = useShell()
   const [tab, setTab] = useState<'general' | 'sync'>(initialTab)
   const [newPassword, setNewPassword] = useState('')
@@ -198,7 +200,7 @@ export function PanelSettingsModal({ open, initialTab = 'general', authStatus, o
 
         {tab === 'sync' ? (
           <div className="min-h-0 flex-1 overflow-y-auto p-5">
-            <SyncSettingsPanel open={open && tab === 'sync'} onNotify={onNotify} onCloseModal={onClose} />
+            <SyncSettingsPanel open={open && tab === 'sync'} focusAction={focusAction} onFocusHandled={onFocusHandled} onNotify={onNotify} onCloseModal={onClose} />
           </div>
         ) : (
         <form onSubmit={save} className="flex min-h-0 flex-1 flex-col">

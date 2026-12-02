@@ -334,6 +334,15 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
     return out
   }, [all, note?.parent_id])
   const children = useMemo(() => all.filter((n) => n.parent_id === id).sort((a, b) => a.created_at.localeCompare(b.created_at)), [all, id])
+  const descendantCount = useMemo(() => {
+    const seen = new Set([id])
+    let grew = true
+    while (grew) {
+      grew = false
+      for (const n of all) if (!seen.has(n.id) && seen.has(n.parent_id)) (seen.add(n.id), (grew = true))
+    }
+    return seen.size - 1
+  }, [all, id])
 
   if (loadErr) return <div className="ui-card p-6 text-[13px] text-tone-error">打开笔记失败：{loadErr}</div>
   if (!note) {
@@ -599,6 +608,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
                 <button key={c.id} type="button" onClick={() => openNote(c.id)} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-[var(--np-soft)]">
                   {c.icon ? <span className="text-[15px]">{c.icon}</span> : <FileText className="h-4 w-4 text-muted" />}
                   <span className="truncate">{noteTitle(c)}</span>
+                  {c.locked && <Lock className="h-3 w-3 shrink-0 text-muted-soft" aria-label="已加密" />}
                 </button>
               ))}
             </div>
@@ -610,6 +620,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         <LockDialog
           note={{ ...note, title }}
           mode={lockDialog}
+          descendantCount={descendantCount}
           onClose={() => setLockDialog(null)}
           onDone={(n) => {
             setNote((cur) => (cur ? { ...cur, locked: n.locked, unlocked: n.locked, updated_at: n.updated_at } : cur))

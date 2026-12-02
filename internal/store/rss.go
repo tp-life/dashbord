@@ -1069,12 +1069,11 @@ func (s *Store) RSSCounts() (RSSCounts, error) {
 	return c, err
 }
 
-// PruneRSS deletes read, unstarred articles older than retention, keeps at most
-// MaxArticlesFeed unstarred articles per feed, trims cached bodies of old unread unstarred
-// articles (> 2*retention), cleans orphaned cache rows, and runs incremental_vacuum on cache.db.
+// PruneRSS deletes unstarred articles (both read and unread) older than retention,
+// keeps at most MaxArticlesFeed unstarred articles per feed, removes deleted and
+// orphaned rows from cache.db, and runs incremental_vacuum on cache.db.
 func (s *Store) PruneRSS(retention time.Duration) (int, error) {
 	now := time.Now().UTC()
-	cutoff := now.Add(-retention)
 	var removedIDs []string
 
 	collectIDs := func(query string, args ...any) ([]string, error) {
@@ -1094,20 +1093,24 @@ func (s *Store) PruneRSS(retention time.Duration) (int, error) {
 		return out, rows.Err()
 	}
 
-	if ids, err := collectIDs(`SELECT id FROM rss_articles WHERE read=1 AND starred=0 AND sort_at < ?`, cutoff); err == nil {
-		removedIDs = append(removedIDs, ids...)
+	var n1 int64
+	if retention > 0 {
+		cutoff := now.Add(-retention)
+		if ids, err := collectIDs(`SELECT id FROM rss_articles WHERE starred=0 AND sort_at < ?`, cutoff); err == nil {
+			removedIDs = append(removedIDs, ids...)
+		}
+		res, err := s.db.Exec(`DELETE FROM rss_articles WHERE starred=0 AND sort_at < ?`, cutoff)
+		if err != nil {
+			return 0, err
+		}
+		n1, _ = res.RowsAffected()
 	}
-	res, err := s.db.Exec(`DELETE FROM rss_articles WHERE read=1 AND starred=0 AND sort_at < ?`, cutoff)
-	if err != nil {
-		return 0, err
-	}
-	n1, _ := res.RowsAffected()
 
 	capSQL := `SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY feed_id ORDER BY sort_at DESC, id DESC) AS rn FROM rss_articles) WHERE rn > ?`
 	if ids, err := collectIDs(`SELECT id FROM rss_articles WHERE starred=0 AND id IN (`+capSQL+`)`, MaxArticlesFeed); err == nil {
 		removedIDs = append(removedIDs, ids...)
 	}
-	res, err = s.db.Exec(`DELETE FROM rss_articles WHERE starred=0 AND id IN (`+capSQL+`)`, MaxArticlesFeed)
+	res, err := s.db.Exec(`DELETE FROM rss_articles WHERE starred=0 AND id IN (`+capSQL+`)`, MaxArticlesFeed)
 	if err != nil {
 		if len(removedIDs) > 0 {
 			s.deleteRSSCacheArticles(removedIDs)
@@ -1116,21 +1119,65 @@ func (s *Store) PruneRSS(retention time.Duration) (int, error) {
 	}
 	n2, _ := res.RowsAffected()
 
-	// Trim heavy cached bodies for stale unread unstarred articles (> 2*retention) while keeping metadata in dashbord.db.
-	var trimmedBodyIDs []string
-	if retention > 0 {
-		unreadCutoff := now.Add(-2 * retention)
-		if ids, err := collectIDs(`SELECT id FROM rss_articles WHERE read=0 AND starred=0 AND sort_at < ?`, unreadCutoff); err == nil {
-			trimmedBodyIDs = ids
-		}
+	if len(removedIDs) > 0 {
+		s.deleteRSSCacheArticles(removedIDs)
 	}
-
-	cacheIDs := append(removedIDs, trimmedBodyIDs...)
-	if len(cacheIDs) > 0 {
-		s.deleteRSSCacheArticles(cacheIDs)
-		s.incrementalVacuumCache(500)
+	orphans := s.pruneOrphanedRSSCache()
+	if len(removedIDs) > 0 || orphans > 0 {
+		s.incrementalVacuumCache(0)
 	}
 	return int(n1 + n2), nil
+}
+
+// pruneOrphanedRSSCache removes cache.db rows whose article_id no longer exists in rss_articles.
+// It queries cache.db before rss_articles so concurrently inserted articles (which commit to
+// rss_articles before writing cache.db) are never mistaken for orphans.
+func (s *Store) pruneOrphanedRSSCache() int {
+	if s.cacheDB == nil {
+		return 0
+	}
+	crows, err := s.cacheDB.Query(`SELECT article_id FROM rss_article_bodies UNION SELECT article_id FROM rss_article_ai`)
+	if err != nil {
+		return 0
+	}
+	var cachedIDs []string
+	for crows.Next() {
+		var id string
+		if err := crows.Scan(&id); err == nil {
+			cachedIDs = append(cachedIDs, id)
+		}
+	}
+	_ = crows.Close()
+	if crows.Err() != nil || len(cachedIDs) == 0 {
+		return 0
+	}
+
+	rows, err := s.db.Query(`SELECT id FROM rss_articles`)
+	if err != nil {
+		return 0
+	}
+	existing := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			existing[id] = struct{}{}
+		}
+	}
+	_ = rows.Close()
+	if rows.Err() != nil {
+		return 0
+	}
+
+	var orphans []string
+	for _, id := range cachedIDs {
+		if _, ok := existing[id]; !ok {
+			orphans = append(orphans, id)
+		}
+	}
+	if len(orphans) > 0 {
+		s.deleteRSSCacheArticles(orphans)
+	}
+	return len(orphans)
 }
 
 // ---------------------------------------------------------------- AI results

@@ -4,7 +4,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,24 +35,39 @@ func generateTestEd25519PEM(t *testing.T) string {
 }
 
 type mockProxyd struct {
-	yamlText    string
-	importCount int
-	shuffleOut  bool
+	yamlText          string
+	importCount       int
+	previewCount      int
+	lastPreviewDigest string
+	shuffleOut        bool
+}
+
+func yamlDigest(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }
 
 func (m *mockProxyd) ExportConfigYAML(_ context.Context) (string, string, error) {
 	if m.shuffleOut {
 		// Return semantically identical YAML with extra comments & blank lines to prove canonical hashing prevents ping-pong.
-		return "# re-exported by proxyd\n\n" + m.yamlText + "\n# eof\n", "digest-1", nil
+		out := "# re-exported by proxyd\n\n" + m.yamlText + "\n# eof\n"
+		return out, yamlDigest(out), nil
 	}
-	return m.yamlText, "digest-1", nil
+	return m.yamlText, yamlDigest(m.yamlText), nil
 }
 
 func (m *mockProxyd) PreviewImportYAML(_ context.Context, yamlText string) (map[string]any, error) {
-	return map[string]any{"valid": true, "bytes": len(yamlText)}, nil
+	m.previewCount++
+	d := yamlDigest(yamlText)
+	m.lastPreviewDigest = d
+	return map[string]any{"valid": true, "bytes": len(yamlText), "digest": d}, nil
 }
 
-func (m *mockProxyd) ImportConfigYAML(_ context.Context, yamlText, _ string) (map[string]any, error) {
+func (m *mockProxyd) ImportConfigYAML(_ context.Context, yamlText, digest string) (map[string]any, error) {
+	want := yamlDigest(yamlText)
+	if digest == "" || digest != want || digest != m.lastPreviewDigest {
+		return nil, errors.New("proxyd 配置操作失败 (409 Conflict): 配置内容已变化或尚未预检，请重新预览后确认导入")
+	}
 	m.yamlText = yamlText
 	m.importCount++
 	return map[string]any{"ok": true}, nil
@@ -211,8 +229,25 @@ rules:
 		t.Fatalf("expected pending=true preview, got %+v", pm)
 	}
 
-	// User confirms ApplyPending on B!
-	if _, err := adB.ApplyPending(ctx); err != nil {
+	previewMap, ok := pm["preview"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected preview map, got %+v", pm["preview"])
+	}
+	previewDigest, _ := previewMap["digest"].(string)
+	if previewDigest == "" {
+		t.Fatalf("expected preview digest, got %+v", previewMap)
+	}
+
+	// Stale expected_digest must be rejected without mutating live proxyd.
+	if _, err := adB.ApplyPending(ctx, "stale-digest"); !errors.Is(err, syncer.ErrProxydPreviewStale) {
+		t.Fatalf("expected ErrProxydPreviewStale for mismatched digest, got %v", err)
+	}
+	if pxB.importCount != 0 {
+		t.Fatalf("stale digest must not import, importCount=%d", pxB.importCount)
+	}
+
+	// User confirms ApplyPending on B with the reviewed preview digest!
+	if _, err := adB.ApplyPending(ctx, previewDigest); err != nil {
 		t.Fatal(err)
 	}
 	if pxB.importCount != 1 {
@@ -238,6 +273,21 @@ rules:
 	}
 	if be.UploadedBytes != 0 {
 		t.Fatalf("expected 0-byte second sync after proxyd re-export, got %d bytes", be.UploadedBytes)
+	}
+
+	// Auto mode: A updates rules and B pulls in auto mode -> must preflight preview + import cleanly.
+	cfgB, _ := devB.st.GetSyncSettings()
+	cfgB.ProxydApplyMode = "auto"
+	_, _ = devB.st.SaveSyncSettings(cfgB)
+	pxA.yamlText = strings.Replace(pxA.yamlText, "DOMAIN-SUFFIX,example.com,PROXY", "DOMAIN-SUFFIX,auto.example.com,PROXY", 1)
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatalf("auto mode pull failed: %v", err)
+	}
+	if !strings.Contains(pxB.yamlText, "auto.example.com") {
+		t.Fatalf("expected auto-synced rule in B's YAML:\n%s", pxB.yamlText)
 	}
 }
 

@@ -160,35 +160,140 @@ func (s *Store) GetNoteLock(id string) (*NoteLock, error) {
 // sealed copy stored. Secure delete plus a WAL checkpoint keep the old plaintext from lingering
 // in free pages or the write-ahead log.
 func (s *Store) SetNoteLock(id string, l NoteLock) error {
-	if l.Iter <= 0 || len(l.Salt) == 0 || len(l.Sealed) == 0 {
-		return errors.New("invalid note lock")
+	return s.SetNoteLocks(map[string]NoteLock{id: l})
+}
+
+// SetNoteLocks atomically seals one or more notes (e.g. a parent note and its descendants) in a
+// single transaction, erasing plaintext content and checkpointing WAL afterwards.
+func (s *Store) SetNoteLocks(locks map[string]NoteLock) error {
+	if len(locks) == 0 {
+		return nil
 	}
-	res, err := s.db.Exec(`UPDATE notes SET content='', lock_iter=?, lock_salt=?, lock_data=?, updated_at=? WHERE id=?`, l.Iter, l.Salt, l.Sealed, time.Now().UTC(), id)
+	for _, l := range locks {
+		if l.Iter <= 0 || len(l.Salt) == 0 || len(l.Sealed) == 0 {
+			return errors.New("invalid note lock")
+		}
+	}
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+	defer tx.Rollback()
+	now := time.Now().UTC()
+	for id, l := range locks {
+		res, err := tx.Exec(`UPDATE notes SET content='', lock_iter=?, lock_salt=?, lock_data=?, updated_at=? WHERE id=?`, l.Iter, l.Salt, l.Sealed, now, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
-	s.RecordSyncChange(SyncModNotes, "note", id, false)
+	for id := range locks {
+		s.RecordSyncChange(SyncModNotes, "note", id, false)
+	}
 	return nil
 }
 
 // ClearNoteLock removes the password and stores content in plain text again.
 func (s *Store) ClearNoteLock(id, content string) error {
-	if len(content) > maxNoteContent {
-		return errors.New("笔记内容过大（上限 4 MB）")
+	return s.ClearNoteLocks(map[string]string{id: content})
+}
+
+// ClearNoteLocks atomically removes passwords from one or more notes and restores their plaintext.
+func (s *Store) ClearNoteLocks(plains map[string]string) error {
+	if len(plains) == 0 {
+		return nil
 	}
-	res, err := s.db.Exec(`UPDATE notes SET content=?, lock_iter=0, lock_salt=NULL, lock_data=NULL, updated_at=? WHERE id=?`, content, time.Now().UTC(), id)
+	for _, content := range plains {
+		if len(content) > maxNoteContent {
+			return errors.New("笔记内容过大（上限 4 MB）")
+		}
+	}
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+	defer tx.Rollback()
+	now := time.Now().UTC()
+	for id, content := range plains {
+		res, err := tx.Exec(`UPDATE notes SET content=?, lock_iter=0, lock_salt=NULL, lock_data=NULL, updated_at=? WHERE id=?`, content, now, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
 	}
-	s.RecordSyncChange(SyncModNotes, "note", id, false)
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for id := range plains {
+		s.RecordSyncChange(SyncModNotes, "note", id, false)
+	}
 	return nil
+}
+
+// CreateLockedNote inserts a new note already sealed under l so plaintext never touches disk.
+// Caller must set n.ID (used as AES-GCM AAD when sealing l.Sealed).
+func (s *Store) CreateLockedNote(n Note, l NoteLock) (*Note, error) {
+	if n.ID == "" {
+		return nil, errors.New("missing note id")
+	}
+	if l.Iter <= 0 || len(l.Salt) == 0 || len(l.Sealed) == 0 {
+		return nil, errors.New("invalid note lock")
+	}
+	if len(l.Sealed) > maxNoteContent+64 {
+		return nil, errors.New("笔记内容过大（上限 4 MB）")
+	}
+	n.Content = ""
+	if err := validateNote(&n); err != nil {
+		return nil, err
+	}
+	if err := s.checkParent(n.ID, n.ParentID); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	n.Locked = true
+	n.CreatedAt, n.UpdatedAt = now, now
+	_, err := s.db.Exec(
+		`INSERT INTO notes (id, parent_id, title, icon, content, pinned, sort_order, lock_iter, lock_salt, lock_data, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)`,
+		n.ID, nullID(n.ParentID), n.Title, n.Icon, n.Pinned, n.SortOrder, l.Iter, l.Salt, l.Sealed, n.CreatedAt, n.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	s.RecordSyncChange(SyncModNotes, "note", n.ID, false)
+	return &n, nil
+}
+
+// NoteSubtreeIDs returns id and all of its descendants.
+func (s *Store) NoteSubtreeIDs(id string) ([]string, error) {
+	return s.noteSubtree(id)
+}
+
+// FindLockedAncestor walks from startID upward through parent_id (including startID itself)
+// and returns the nearest locked note, or nil if none of the ancestors are locked.
+func (s *Store) FindLockedAncestor(startID string) (*Note, error) {
+	cur := startID
+	for depth := 0; cur != "" && depth <= 64; depth++ {
+		n, err := s.GetNote(cur)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if n.Locked {
+			return n, nil
+		}
+		cur = n.ParentID
+	}
+	return nil, nil
 }
 
 func nullID(id string) any {

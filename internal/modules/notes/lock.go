@@ -1,6 +1,7 @@
 package notes
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/pbkdf2"
@@ -32,11 +33,12 @@ import (
 // key and decrypted in the reader's browser.
 
 const (
-	lockIter     = 600_000 // OWASP 2023 recommendation for PBKDF2-HMAC-SHA256
-	unlockIdle   = 15 * time.Minute
-	unlockHeader = "X-Note-Unlock"
-	minPassword  = 4
-	maxSessions  = 512
+	lockIter           = 600_000 // OWASP 2023 recommendation for PBKDF2-HMAC-SHA256
+	unlockIdle         = 15 * time.Minute
+	unlockHeader       = "X-Note-Unlock"
+	parentUnlockHeader = "X-Note-Parent-Unlock"
+	minPassword        = 4
+	maxSessions        = 512
 )
 
 var errWrongPassword = errors.New("密码不正确")
@@ -83,6 +85,16 @@ func unseal(key, sealed, aad []byte) ([]byte, error) {
 	return out, nil
 }
 
+// sealWithKey encrypts content for note id using an already-derived key and salt/iter parameters.
+func sealWithKey(id string, key, salt []byte, iter int, content string) (store.NoteLock, error) {
+	sealed, err := seal(key, []byte(content), noteAAD(id))
+	if err != nil {
+		return store.NoteLock{}, err
+	}
+	saltCopy := append([]byte(nil), salt...)
+	return store.NoteLock{Salt: saltCopy, Iter: iter, Sealed: sealed}, nil
+}
+
 // lockNote seals content for note id under a fresh salt and returns the lock and its key.
 func lockNote(id, password, content string) (store.NoteLock, []byte, error) {
 	salt := make([]byte, 16)
@@ -93,11 +105,11 @@ func lockNote(id, password, content string) (store.NoteLock, []byte, error) {
 	if err != nil {
 		return store.NoteLock{}, nil, err
 	}
-	sealed, err := seal(key, []byte(content), noteAAD(id))
+	l, err := sealWithKey(id, key, salt, lockIter, content)
 	if err != nil {
 		return store.NoteLock{}, nil, err
 	}
-	return store.NoteLock{Salt: salt, Iter: lockIter, Sealed: sealed}, key, nil
+	return l, key, nil
 }
 
 // openLock derives the key from password and decrypts the note.
@@ -113,12 +125,28 @@ func openLock(id, password string, l *store.NoteLock) (string, []byte, error) {
 	return string(plain), key, nil
 }
 
+// decryptChildLock tries to open childLock with the parent's password; when salt and iter match
+// the parent lock it reuses parentKey without re-running PBKDF2.
+func decryptChildLock(id, password string, parentKey []byte, parentLock, childLock *store.NoteLock) (string, error) {
+	if childLock == nil {
+		return "", errors.New("not locked")
+	}
+	if parentLock != nil && childLock.Iter == parentLock.Iter && bytes.Equal(childLock.Salt, parentLock.Salt) {
+		plain, err := unseal(parentKey, childLock.Sealed, noteAAD(id))
+		if err != nil {
+			return "", err
+		}
+		return string(plain), nil
+	}
+	plain, _, err := openLock(id, password, childLock)
+	return plain, err
+}
+
 // ---------------------------------------------------------------- unlock sessions
 
 type unlockSession struct {
-	noteID string
-	key    []byte
-	last   time.Time
+	keys map[string][]byte
+	last time.Time
 }
 
 type unlockSessions struct {
@@ -139,6 +167,10 @@ func newUnlockSessions() *unlockSessions {
 }
 
 func (s *unlockSessions) open(noteID string, key []byte) string {
+	return s.openMany(map[string][]byte{noteID: key}, noteID)
+}
+
+func (s *unlockSessions) openMany(keys map[string][]byte, primaryID string) string {
 	b := make([]byte, 24)
 	_, _ = rand.Read(b)
 	tok := hex.EncodeToString(b)
@@ -156,9 +188,36 @@ func (s *unlockSessions) open(noteID string, key []byte) string {
 	if len(s.m) >= maxSessions && oldest != "" {
 		delete(s.m, oldest)
 	}
-	s.m[tok] = &unlockSession{noteID: noteID, key: key, last: now}
-	delete(s.failures, noteID)
+	cp := make(map[string][]byte, len(keys))
+	for k, v := range keys {
+		cp[k] = v
+	}
+	s.m[tok] = &unlockSession{keys: cp, last: now}
+	if primaryID != "" {
+		delete(s.failures, primaryID)
+	}
 	return tok
+}
+
+// addNote grants an existing live unlock session access to an additional note (e.g. a newly
+// created or moved child under an unlocked locked parent).
+func (s *unlockSessions) addNote(tok, noteID string, key []byte) bool {
+	if tok == "" || noteID == "" || len(key) == 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.m[tok]
+	if !ok {
+		return false
+	}
+	if s.now().Sub(v.last) > unlockIdle {
+		delete(s.m, tok)
+		return false
+	}
+	v.keys[noteID] = key
+	v.last = s.now()
+	return true
 }
 
 // key returns the note key for a live token and extends its idle timeout.
@@ -169,15 +228,19 @@ func (s *unlockSessions) key(tok, noteID string) []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v, ok := s.m[tok]
-	if !ok || v.noteID != noteID {
+	if !ok {
 		return nil
 	}
 	if s.now().Sub(v.last) > unlockIdle {
 		delete(s.m, tok)
 		return nil
 	}
+	k := v.keys[noteID]
+	if k == nil {
+		return nil
+	}
 	v.last = s.now()
-	return v.key
+	return k
 }
 
 func (s *unlockSessions) drop(tok string) {
@@ -186,11 +249,22 @@ func (s *unlockSessions) drop(tok string) {
 	s.mu.Unlock()
 }
 
-// dropNote ends every session of a note (password changed or removed).
+// dropNote ends every session's access to a note (password changed or removed).
 func (s *unlockSessions) dropNote(noteID string) {
+	s.dropNotes([]string{noteID})
+}
+
+// dropNotes ends every session's access to all given note IDs.
+func (s *unlockSessions) dropNotes(noteIDs []string) {
+	if len(noteIDs) == 0 {
+		return
+	}
 	s.mu.Lock()
 	for t, v := range s.m {
-		if v.noteID == noteID {
+		for _, id := range noteIDs {
+			delete(v.keys, id)
+		}
+		if len(v.keys) == 0 {
 			delete(s.m, t)
 		}
 	}
@@ -278,11 +352,12 @@ func validPassword(p string) error {
 }
 
 type unlockedNote struct {
-	Token string      `json:"token"`
-	Note  *store.Note `json:"note"`
+	Token   string      `json:"token"`
+	Note    *store.Note `json:"note"`
+	NoteIDs []string    `json:"note_ids,omitempty"`
 }
 
-// POST /notes/{id}/lock {password} — set a password on an unlocked note.
+// POST /notes/{id}/lock {password} — set a password on an unlocked note and all unlocked descendants.
 func (m *Module) handleLock(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var in struct {
@@ -305,43 +380,70 @@ func (m *Module) handleLock(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, errors.New("这篇笔记已经设置了密码"))
 		return
 	}
-	l, key, err := lockNote(id, in.Password, n.Content)
-	if err == nil {
-		err = m.st.SetNoteLock(id, l)
-	}
+	subtreeIDs, err := m.st.NoteSubtreeIDs(id)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	rootLock, key, err := lockNote(id, in.Password, n.Content)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	locks := map[string]store.NoteLock{id: rootLock}
+	sessionKeys := map[string][]byte{id: key}
+	unlockedIDs := []string{id}
+	for _, nid := range subtreeIDs {
+		if nid == id {
+			continue
+		}
+		sub, err := m.st.GetNote(nid)
+		if err != nil || sub.Locked {
+			// Already-locked descendants keep their existing independent encryption.
+			continue
+		}
+		subLock, err := sealWithKey(nid, key, rootLock.Salt, rootLock.Iter, sub.Content)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		locks[nid] = subLock
+		sessionKeys[nid] = key
+		unlockedIDs = append(unlockedIDs, nid)
+	}
+	if err := m.st.SetNoteLocks(locks); err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
 	n.Locked, n.Unlocked = true, true
-	tok := m.unlock.open(id, key)
+	tok := m.unlock.openMany(sessionKeys, id)
 	m.changed(id)
-	httpx.WriteJSON(w, http.StatusOK, unlockedNote{Token: tok, Note: n})
+	httpx.WriteJSON(w, http.StatusOK, unlockedNote{Token: tok, Note: n, NoteIDs: unlockedIDs})
 }
 
 // checkPassword verifies password against a locked note, with throttling.
-func (m *Module) checkPassword(id, password string) (*store.Note, string, []byte, error) {
+func (m *Module) checkPassword(id, password string) (*store.Note, string, []byte, *store.NoteLock, error) {
 	n, err := m.st.GetNote(id)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, nil, err
 	}
 	l, err := m.st.GetNoteLock(id)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, nil, err
 	}
 	if l == nil {
-		return nil, "", nil, errors.New("这篇笔记没有设置密码")
+		return nil, "", nil, nil, errors.New("这篇笔记没有设置密码")
 	}
 	if err := m.unlock.allow(id); err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, nil, err
 	}
 	plain, key, err := openLock(id, password, l)
 	if err != nil {
 		m.unlock.failed(id)
-		return nil, "", nil, err
+		return nil, "", nil, nil, err
 	}
 	n.Content, n.Unlocked = plain, true
-	return n, plain, key, nil
+	return n, plain, key, l, nil
 }
 
 // POST /notes/{id}/unlock {password}
@@ -354,12 +456,52 @@ func (m *Module) handleUnlock(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	n, _, key, err := m.checkPassword(id, in.Password)
+	n, _, key, rootLock, err := m.checkPassword(id, in.Password)
 	if err != nil {
 		writeLockErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, unlockedNote{Token: m.unlock.open(id, key), Note: n})
+	sessionKeys := map[string][]byte{id: key}
+	unlockedIDs := []string{id}
+	toSeal := map[string]store.NoteLock{}
+	if subtreeIDs, err := m.st.NoteSubtreeIDs(id); err == nil {
+		for _, nid := range subtreeIDs {
+			if nid == id {
+				continue
+			}
+			sub, err := m.st.GetNote(nid)
+			if err != nil {
+				continue
+			}
+			if !sub.Locked {
+				// Auto-heal legacy unencrypted children under a locked parent using the parent's key.
+				if subLock, err := sealWithKey(nid, key, rootLock.Salt, rootLock.Iter, sub.Content); err == nil {
+					toSeal[nid] = subLock
+					sessionKeys[nid] = key
+					unlockedIDs = append(unlockedIDs, nid)
+				}
+				continue
+			}
+			subLock, err := m.st.GetNoteLock(nid)
+			if err != nil || subLock == nil {
+				continue
+			}
+			if subLock.Iter == rootLock.Iter && bytes.Equal(subLock.Salt, rootLock.Salt) {
+				if _, err := unseal(key, subLock.Sealed, noteAAD(nid)); err == nil {
+					sessionKeys[nid] = key
+					unlockedIDs = append(unlockedIDs, nid)
+				}
+			}
+		}
+	}
+	if len(toSeal) > 0 {
+		if err := m.st.SetNoteLocks(toSeal); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		m.changed(id)
+	}
+	httpx.WriteJSON(w, http.StatusOK, unlockedNote{Token: m.unlock.openMany(sessionKeys, id), Note: n, NoteIDs: unlockedIDs})
 }
 
 // POST /notes/{id}/password {password, new_password}
@@ -377,25 +519,64 @@ func (m *Module) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	n, plain, _, err := m.checkPassword(id, in.Password)
+	n, plain, oldKey, oldLock, err := m.checkPassword(id, in.Password)
 	if err != nil {
 		writeLockErr(w, err)
 		return
 	}
-	l, key, err := lockNote(id, in.NewPassword, plain)
-	if err == nil {
-		err = m.st.SetNoteLock(id, l)
-	}
+	newRootLock, newKey, err := lockNote(id, in.NewPassword, plain)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	m.unlock.dropNote(id)
+	locks := map[string]store.NoteLock{id: newRootLock}
+	sessionKeys := map[string][]byte{id: newKey}
+	unlockedIDs := []string{id}
+	dropIDs := []string{id}
+	if subtreeIDs, err := m.st.NoteSubtreeIDs(id); err == nil {
+		for _, nid := range subtreeIDs {
+			if nid == id {
+				continue
+			}
+			sub, err := m.st.GetNote(nid)
+			if err != nil {
+				continue
+			}
+			var subPlain string
+			if !sub.Locked {
+				subPlain = sub.Content
+			} else {
+				subLock, err := m.st.GetNoteLock(nid)
+				if err != nil || subLock == nil {
+					continue
+				}
+				subPlain, err = decryptChildLock(nid, in.Password, oldKey, oldLock, subLock)
+				if err != nil {
+					// Child uses a different independent password: leave it alone.
+					continue
+				}
+			}
+			reLock, err := sealWithKey(nid, newKey, newRootLock.Salt, newRootLock.Iter, subPlain)
+			if err != nil {
+				httpx.WriteErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			locks[nid] = reLock
+			sessionKeys[nid] = newKey
+			unlockedIDs = append(unlockedIDs, nid)
+			dropIDs = append(dropIDs, nid)
+		}
+	}
+	if err := m.st.SetNoteLocks(locks); err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	m.unlock.dropNotes(dropIDs)
 	m.changed(id)
-	httpx.WriteJSON(w, http.StatusOK, unlockedNote{Token: m.unlock.open(id, key), Note: n})
+	httpx.WriteJSON(w, http.StatusOK, unlockedNote{Token: m.unlock.openMany(sessionKeys, id), Note: n, NoteIDs: unlockedIDs})
 }
 
-// POST /notes/{id}/lock/remove {password} — store the note in plain text again.
+// POST /notes/{id}/lock/remove {password} — store the note (and descendants sharing the password) in plain text again.
 func (m *Module) handleRemoveLock(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var in struct {
@@ -405,19 +586,73 @@ func (m *Module) handleRemoveLock(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	n, plain, _, err := m.checkPassword(id, in.Password)
+	cur, err := m.st.GetNote(id)
 	if err != nil {
 		writeLockErr(w, err)
 		return
 	}
-	if err := m.st.ClearNoteLock(id, plain); err != nil {
+	if cur.ParentID != "" {
+		if anc, err := m.st.FindLockedAncestor(cur.ParentID); err == nil && anc != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, errors.New("上级笔记已加密，请先移除上级笔记的密码或将此页面移出后再移除密码"))
+			return
+		}
+	}
+	n, plain, oldKey, oldLock, err := m.checkPassword(id, in.Password)
+	if err != nil {
+		writeLockErr(w, err)
+		return
+	}
+	plains := map[string]string{id: plain}
+	dropIDs := []string{id}
+	if subtreeIDs, err := m.st.NoteSubtreeIDs(id); err == nil {
+		for _, nid := range subtreeIDs {
+			if nid == id {
+				continue
+			}
+			sub, err := m.st.GetNote(nid)
+			if err != nil || !sub.Locked {
+				continue
+			}
+			subLock, err := m.st.GetNoteLock(nid)
+			if err != nil || subLock == nil {
+				continue
+			}
+			subPlain, err := decryptChildLock(nid, in.Password, oldKey, oldLock, subLock)
+			if err != nil {
+				// Child uses a different independent password: keep it locked.
+				continue
+			}
+			plains[nid] = subPlain
+			dropIDs = append(dropIDs, nid)
+		}
+	}
+	if err := m.st.ClearNoteLocks(plains); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	m.unlock.dropNote(id)
+	m.unlock.dropNotes(dropIDs)
 	n.Locked, n.Unlocked = false, false
 	m.changed(id)
 	httpx.WriteJSON(w, http.StatusOK, n)
+}
+
+// ancestorUnlockKey verifies that tok holds a valid live key for a locked ancestor note.
+func (m *Module) ancestorUnlockKey(tok, ancID string) ([]byte, *store.NoteLock, error) {
+	key := m.unlock.key(tok, ancID)
+	if key == nil {
+		return nil, nil, errLocked
+	}
+	l, err := m.st.GetNoteLock(ancID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if l == nil {
+		return nil, nil, errors.New("上级笔记已不再加密，请刷新")
+	}
+	if _, err := unseal(key, l.Sealed, noteAAD(ancID)); err != nil {
+		return nil, nil, errLocked
+	}
+	return key, l, nil
 }
 
 // POST /notes/{id}/relock — end the caller's unlock session now.
