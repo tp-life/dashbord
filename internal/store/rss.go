@@ -171,16 +171,180 @@ CREATE TABLE IF NOT EXISTS rss_articles (
 );
 CREATE INDEX IF NOT EXISTS idx_rss_articles_sort ON rss_articles(sort_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_rss_articles_feed ON rss_articles(feed_id, sort_at DESC);
-CREATE TABLE IF NOT EXISTS rss_article_ai (
-	article_id TEXT NOT NULL REFERENCES rss_articles(id) ON DELETE CASCADE,
-	kind TEXT NOT NULL,
-	content TEXT NOT NULL,
-	model TEXT NOT NULL DEFAULT '',
-	created_at DATETIME NOT NULL,
-	PRIMARY KEY(article_id, kind)
+CREATE TABLE IF NOT EXISTS rss_starred_snapshots (
+	article_id TEXT PRIMARY KEY REFERENCES rss_articles(id) ON DELETE CASCADE,
+	content_gz BLOB NOT NULL DEFAULT x'',
+	full_content_gz BLOB NOT NULL DEFAULT x'',
+	updated_at DATETIME NOT NULL
 );
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.migrateRSSColdHot()
+}
+
+// migrateRSSColdHot moves legacy inline HTML bodies (rss_articles.content/full_content) and
+// rss_article_ai rows from dashbord.db into cache.db (gzipped), populates rss_starred_snapshots
+// for starred articles, and runs VACUUM on dashbord.db once if legacy heavy data was migrated.
+func (s *Store) migrateRSSColdHot() error {
+	if s.cacheDB == nil {
+		return nil
+	}
+	migrated := false
+	now := time.Now().UTC()
+
+	// 1. Migrate legacy inline bodies from rss_articles in dashbord.db.
+	var legacyBodies int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM rss_articles WHERE content <> '' OR full_content <> '' OR full_error <> ''`).Scan(&legacyBodies)
+	if legacyBodies > 0 {
+		rows, err := s.db.Query(`SELECT id, content, full_content, full_error, starred FROM rss_articles WHERE content <> '' OR full_content <> '' OR full_error <> ''`)
+		if err != nil {
+			return err
+		}
+		type legacyRow struct {
+			id, content, full, fullErr string
+			starred                    bool
+		}
+		var batch []legacyRow
+		for rows.Next() {
+			var r legacyRow
+			if err := rows.Scan(&r.id, &r.content, &r.full, &r.fullErr, &r.starred); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			batch = append(batch, r)
+		}
+		_ = rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+
+		ctxTx, err := s.cacheDB.Begin()
+		if err != nil {
+			return err
+		}
+		mainTx, err := s.db.Begin()
+		if err != nil {
+			_ = ctxTx.Rollback()
+			return err
+		}
+		for _, r := range batch {
+			cGz, err := gzipCompress(r.content)
+			if err != nil {
+				_ = ctxTx.Rollback()
+				_ = mainTx.Rollback()
+				return err
+			}
+			fGz, err := gzipCompress(r.full)
+			if err != nil {
+				_ = ctxTx.Rollback()
+				_ = mainTx.Rollback()
+				return err
+			}
+			if _, err := ctxTx.Exec(`
+				INSERT INTO rss_article_bodies (article_id, content_gz, full_content_gz, full_error, updated_at)
+				VALUES (?, ?, ?, ?, ?)
+				ON CONFLICT(article_id) DO UPDATE SET
+					content_gz = CASE WHEN length(excluded.content_gz) > 0 THEN excluded.content_gz ELSE rss_article_bodies.content_gz END,
+					full_content_gz = CASE WHEN length(excluded.full_content_gz) > 0 THEN excluded.full_content_gz ELSE rss_article_bodies.full_content_gz END,
+					full_error = CASE WHEN excluded.full_error <> '' THEN excluded.full_error ELSE rss_article_bodies.full_error END,
+					updated_at = excluded.updated_at
+			`, r.id, cGz, fGz, r.fullErr, now); err != nil {
+				_ = ctxTx.Rollback()
+				_ = mainTx.Rollback()
+				return err
+			}
+			if r.starred && (len(cGz) > 0 || len(fGz) > 0) {
+				if _, err := mainTx.Exec(`
+					INSERT INTO rss_starred_snapshots (article_id, content_gz, full_content_gz, updated_at)
+					VALUES (?, ?, ?, ?)
+					ON CONFLICT(article_id) DO UPDATE SET
+						content_gz = CASE WHEN length(excluded.content_gz) > 0 THEN excluded.content_gz ELSE rss_starred_snapshots.content_gz END,
+						full_content_gz = CASE WHEN length(excluded.full_content_gz) > 0 THEN excluded.full_content_gz ELSE rss_starred_snapshots.full_content_gz END,
+						updated_at = excluded.updated_at
+				`, r.id, cGz, fGz, now); err != nil {
+					_ = ctxTx.Rollback()
+					_ = mainTx.Rollback()
+					return err
+				}
+			}
+			if _, err := mainTx.Exec(`UPDATE rss_articles SET content='', full_content='', full_error='' WHERE id=?`, r.id); err != nil {
+				_ = ctxTx.Rollback()
+				_ = mainTx.Rollback()
+				return err
+			}
+		}
+		if err := ctxTx.Commit(); err != nil {
+			_ = mainTx.Rollback()
+			return err
+		}
+		if err := mainTx.Commit(); err != nil {
+			return err
+		}
+		migrated = true
+	}
+
+	// 2. Migrate legacy rss_article_ai table from dashbord.db to cache.db and drop it from main db.
+	var aiTableExists int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='rss_article_ai'`).Scan(&aiTableExists)
+	if aiTableExists > 0 {
+		rows, err := s.db.Query(`SELECT article_id, kind, content, model, created_at FROM rss_article_ai`)
+		if err != nil {
+			return err
+		}
+		type aiRow struct {
+			articleID, kind, content, model string
+			createdAt                       time.Time
+		}
+		var aiBatch []aiRow
+		for rows.Next() {
+			var r aiRow
+			if err := rows.Scan(&r.articleID, &r.kind, &r.content, &r.model, &r.createdAt); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			aiBatch = append(aiBatch, r)
+		}
+		_ = rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(aiBatch) > 0 {
+			ctxTx, err := s.cacheDB.Begin()
+			if err != nil {
+				return err
+			}
+			for _, r := range aiBatch {
+				gz, err := gzipCompress(r.content)
+				if err != nil {
+					_ = ctxTx.Rollback()
+					return err
+				}
+				if _, err := ctxTx.Exec(`
+					INSERT INTO rss_article_ai (article_id, kind, content_gz, model, created_at)
+					VALUES (?, ?, ?, ?, ?)
+					ON CONFLICT(article_id, kind) DO UPDATE SET content_gz=excluded.content_gz, model=excluded.model, created_at=excluded.created_at
+				`, r.articleID, r.kind, gz, r.model, r.createdAt); err != nil {
+					_ = ctxTx.Rollback()
+					return err
+				}
+			}
+			if err := ctxTx.Commit(); err != nil {
+				return err
+			}
+			migrated = true
+		}
+		if _, err := s.db.Exec(`DROP TABLE IF EXISTS rss_article_ai`); err != nil {
+			return err
+		}
+	}
+
+	// 3. Reclaim freed space in dashbord.db immediately after migrating legacy heavy RSS data.
+	if migrated && s.dbPath != "" && s.dbPath != ":memory:" {
+		_, _ = s.db.Exec(`VACUUM`)
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------- settings
@@ -261,7 +425,17 @@ func (s *Store) SaveRSSSettings(r RSSSettings) (RSSSettings, error) {
 	if !strings.HasPrefix(r.QiaomuOrigin, "https://") && !strings.HasPrefix(r.QiaomuOrigin, "http://") {
 		return r, errors.New("乔木服务地址必须以 http:// 或 https:// 开头")
 	}
-	return r, s.saveEncryptedSetting(rssSettingsKey, r)
+	err := s.saveEncryptedSetting(rssSettingsKey, r)
+	if err == nil {
+		s.RecordSyncChange(SyncModRSS, "settings", "rss", false)
+	}
+	return r, err
+}
+
+// SyncSaveRSSSettings writes reader settings from sync without emitting to outbox.
+func (s *Store) SyncSaveRSSSettings(r RSSSettings) error {
+	r = r.normalized()
+	return s.saveEncryptedSetting(rssSettingsKey, r)
 }
 
 // ---------------------------------------------------------------- feeds
@@ -394,6 +568,7 @@ func (s *Store) CreateRSSFeed(f RSSFeed) (*RSSFeed, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModRSS, "feed", f.Kind+":"+f.URL, false)
 	return &f, nil
 }
 
@@ -421,6 +596,7 @@ func (s *Store) UpdateRSSFeed(id string, p RSSFeedPatch) (*RSSFeed, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModRSS, "feed", f.Kind+":"+f.URL, false)
 	return f, nil
 }
 
@@ -435,15 +611,28 @@ func (s *Store) RenameRSSFolder(from, to string) (int, error) {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		s.RecordSyncChange(SyncModRSS, "folder", to, false)
+	}
 	return int(n), nil
 }
 
 // DeleteRSSFeed removes a feed and its articles; it returns the number of articles removed.
 func (s *Store) DeleteRSSFeed(id string) (int, error) {
-	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM rss_articles WHERE feed_id=?`, id).Scan(&n); err != nil {
+	feed, _ := s.GetRSSFeed(id)
+	rows, err := s.db.Query(`SELECT id FROM rss_articles WHERE feed_id=?`, id)
+	if err != nil {
 		return 0, err
 	}
+	var articleIDs []string
+	for rows.Next() {
+		var aid string
+		if err := rows.Scan(&aid); err == nil {
+			articleIDs = append(articleIDs, aid)
+		}
+	}
+	_ = rows.Close()
+
 	res, err := s.db.Exec(`DELETE FROM rss_feeds WHERE id=?`, id)
 	if err != nil {
 		return 0, err
@@ -451,7 +640,39 @@ func (s *Store) DeleteRSSFeed(id string) (int, error) {
 	if c, _ := res.RowsAffected(); c == 0 {
 		return 0, ErrNotFound
 	}
-	return n, nil
+	if len(articleIDs) > 0 {
+		s.deleteRSSCacheArticles(articleIDs)
+	}
+	if feed != nil {
+		s.RecordSyncChange(SyncModRSS, "feed", feed.Kind+":"+feed.URL, true)
+	}
+	return len(articleIDs), nil
+}
+
+func (s *Store) deleteRSSCacheArticles(ids []string) {
+	if s.cacheDB == nil || len(ids) == 0 {
+		return
+	}
+	const chunkSize = 200
+	tx, err := s.cacheDB.Begin()
+	if err != nil {
+		return
+	}
+	for i := 0; i < len(ids); i += chunkSize {
+		end := i + chunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[i:end]
+		ph := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, len(chunk))
+		for j, id := range chunk {
+			args[j] = id
+		}
+		_, _ = tx.Exec(`DELETE FROM rss_article_bodies WHERE article_id IN (`+ph+`)`, args...)
+		_, _ = tx.Exec(`DELETE FROM rss_article_ai WHERE article_id IN (`+ph+`)`, args...)
+	}
+	_ = tx.Commit()
 }
 
 // RSSFetchResult is what one fetch of a feed learned.
@@ -501,7 +722,8 @@ func scanArticle(r rowScanner, extra ...any) (RSSArticle, error) {
 }
 
 // UpsertRSSArticles stores the entries of a feed. Existing entries keep their read / starred
-// state and extracted full text; new entries are returned.
+// state and extracted full text; new entries are returned. Heavy HTML bodies are gzip-compressed
+// and written to cache.db rather than dashbord.db.
 func (s *Store) UpsertRSSArticles(feedID string, list []RSSArticle) ([]RSSArticle, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -510,6 +732,13 @@ func (s *Store) UpsertRSSArticles(feedID string, list []RSSArticle) ([]RSSArticl
 	defer tx.Rollback()
 	now := time.Now().UTC()
 	var added []RSSArticle
+	type bodyWrite struct {
+		id      string
+		content string
+		starred bool
+	}
+	var bodies []bodyWrite
+
 	for _, a := range list {
 		a.GUID = strings.TrimSpace(a.GUID)
 		if a.GUID == "" {
@@ -529,32 +758,83 @@ func (s *Store) UpsertRSSArticles(feedID string, list []RSSArticle) ([]RSSArticl
 			}
 		}
 		var existing string
-		err := tx.QueryRow(`SELECT id FROM rss_articles WHERE feed_id=? AND guid=?`, feedID, a.GUID).Scan(&existing)
+		var starred bool
+		err := tx.QueryRow(`SELECT id, starred FROM rss_articles WHERE feed_id=? AND guid=?`, feedID, a.GUID).Scan(&existing, &starred)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			a.ID = uuid.NewString()
 			a.FeedID = feedID
 			a.CreatedAt = now
 			_, err = tx.Exec(`INSERT INTO rss_articles (id, feed_id, guid, url, title, title_zh, author, published_at, sort_at, image, audio, summary, content, created_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				a.ID, feedID, a.GUID, a.URL, a.Title, a.TitleZh, a.Author, nullTime(a.PublishedAt), a.SortAt, a.Image, a.Audio, a.Summary, a.Content, now)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
+				a.ID, feedID, a.GUID, a.URL, a.Title, a.TitleZh, a.Author, nullTime(a.PublishedAt), a.SortAt, a.Image, a.Audio, a.Summary, now)
 			if err != nil {
 				return nil, err
+			}
+			if a.Content != "" {
+				bodies = append(bodies, bodyWrite{id: a.ID, content: a.Content})
 			}
 			added = append(added, a)
 		case err != nil:
 			return nil, err
 		default:
 			// Keep sort_at stable so updated entries do not jump to the top of the list.
-			_, err = tx.Exec(`UPDATE rss_articles SET url=?, title=?, title_zh=?, author=?, published_at=?, image=?, audio=?, summary=?,
-				content=CASE WHEN ?<>'' THEN ? ELSE content END WHERE id=?`,
-				a.URL, a.Title, a.TitleZh, a.Author, nullTime(a.PublishedAt), a.Image, a.Audio, a.Summary, a.Content, a.Content, existing)
+			_, err = tx.Exec(`UPDATE rss_articles SET url=?, title=?, title_zh=?, author=?, published_at=?, image=?, audio=?, summary=? WHERE id=?`,
+				a.URL, a.Title, a.TitleZh, a.Author, nullTime(a.PublishedAt), a.Image, a.Audio, a.Summary, existing)
 			if err != nil {
 				return nil, err
 			}
+			if a.Content != "" {
+				bodies = append(bodies, bodyWrite{id: existing, content: a.Content, starred: starred})
+			}
 		}
 	}
-	return added, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	if len(bodies) > 0 && s.cacheDB != nil {
+		ctxTx, err := s.cacheDB.Begin()
+		if err != nil {
+			return added, err
+		}
+		var starredUpdates []struct {
+			id  string
+			cGz []byte
+		}
+		for _, b := range bodies {
+			cGz, err := gzipCompress(b.content)
+			if err != nil {
+				_ = ctxTx.Rollback()
+				return added, err
+			}
+			if _, err := ctxTx.Exec(`
+				INSERT INTO rss_article_bodies (article_id, content_gz, full_content_gz, full_error, updated_at)
+				VALUES (?, ?, x'', '', ?)
+				ON CONFLICT(article_id) DO UPDATE SET content_gz=excluded.content_gz, updated_at=excluded.updated_at
+			`, b.id, cGz, now); err != nil {
+				_ = ctxTx.Rollback()
+				return added, err
+			}
+			if b.starred {
+				starredUpdates = append(starredUpdates, struct {
+					id  string
+					cGz []byte
+				}{id: b.id, cGz: cGz})
+			}
+		}
+		if err := ctxTx.Commit(); err != nil {
+			return added, err
+		}
+		for _, su := range starredUpdates {
+			_, _ = s.db.Exec(`
+				INSERT INTO rss_starred_snapshots (article_id, content_gz, full_content_gz, updated_at)
+				VALUES (?, ?, x'', ?)
+				ON CONFLICT(article_id) DO UPDATE SET content_gz=excluded.content_gz, updated_at=excluded.updated_at
+			`, su.id, su.cGz, now)
+		}
+	}
+	return added, nil
 }
 
 func nullTime(t *time.Time) any {
@@ -621,21 +901,38 @@ func (s *Store) ListRSSArticles(f RSSFilter) ([]RSSArticle, error) {
 	return out, rows.Err()
 }
 
-// GetRSSArticle returns one article with its content.
+// GetRSSArticle returns one article with its content loaded from cache.db (or starred snapshot fallback).
 func (s *Store) GetRSSArticle(id string) (*RSSArticle, error) {
-	var content, full, fullErr string
-	a, err := scanArticle(s.db.QueryRow(`SELECT `+articleCols+`, a.content, a.full_content, a.full_error FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id WHERE a.id=?`, id), &content, &full, &fullErr)
+	a, err := scanArticle(s.db.QueryRow(`SELECT `+articleCols+` FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id WHERE a.id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	a.Content, a.FullContent, a.FullError = content, full, fullErr
+	var cGz, fGz []byte
+	var fullErr string
+	if s.cacheDB != nil {
+		_ = s.cacheDB.QueryRow(`SELECT content_gz, full_content_gz, full_error FROM rss_article_bodies WHERE article_id=?`, id).Scan(&cGz, &fGz, &fullErr)
+	}
+	if len(cGz) == 0 && len(fGz) == 0 && a.Starred {
+		_ = s.db.QueryRow(`SELECT content_gz, full_content_gz FROM rss_starred_snapshots WHERE article_id=?`, id).Scan(&cGz, &fGz)
+	}
+	if len(cGz) > 0 {
+		if v, err := gzipDecompress(cGz); err == nil {
+			a.Content = v
+		}
+	}
+	if len(fGz) > 0 {
+		if v, err := gzipDecompress(fGz); err == nil {
+			a.FullContent = v
+		}
+	}
+	a.FullError = fullErr
 	return &a, nil
 }
 
-// SetRSSArticleState changes the read and / or starred flags.
+// SetRSSArticleState changes the read and / or starred flags, maintaining rss_starred_snapshots.
 func (s *Store) SetRSSArticleState(id string, read, starred *bool) error {
 	var sets []string
 	var args []any
@@ -657,7 +954,33 @@ func (s *Store) SetRSSArticleState(id string, read, starred *bool) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	if starred != nil {
+		if *starred {
+			s.syncStarredSnapshotFromCache(id)
+		} else {
+			_, _ = s.db.Exec(`DELETE FROM rss_starred_snapshots WHERE article_id=?`, id)
+		}
+	}
+	s.RecordSyncChange(SyncModRSS, "article_state", id, false)
 	return nil
+}
+
+func (s *Store) syncStarredSnapshotFromCache(id string) {
+	if s.cacheDB == nil {
+		return
+	}
+	var cGz, fGz []byte
+	if err := s.cacheDB.QueryRow(`SELECT content_gz, full_content_gz FROM rss_article_bodies WHERE article_id=?`, id).Scan(&cGz, &fGz); err != nil {
+		return
+	}
+	if len(cGz) == 0 && len(fGz) == 0 {
+		return
+	}
+	_, _ = s.db.Exec(`
+		INSERT INTO rss_starred_snapshots (article_id, content_gz, full_content_gz, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(article_id) DO UPDATE SET content_gz=excluded.content_gz, full_content_gz=excluded.full_content_gz, updated_at=excluded.updated_at
+	`, id, cGz, fGz, time.Now().UTC())
 }
 
 // MarkRSSRead marks every unread article matching f (feed / folder / starred / before) as read.
@@ -686,10 +1009,13 @@ func (s *Store) MarkRSSRead(f RSSFilter) (int, error) {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		s.RecordSyncChange(SyncModRSS, "article_state", "bulk-read", false)
+	}
 	return int(n), nil
 }
 
-// SetRSSFullContent stores the extracted article (or why extraction failed).
+// SetRSSFullContent stores the extracted article (or why extraction failed) in cache.db.
 func (s *Store) SetRSSFullContent(id, html string, extractErr error) error {
 	msg := ""
 	if extractErr != nil {
@@ -698,8 +1024,30 @@ func (s *Store) SetRSSFullContent(id, html string, extractErr error) error {
 	if len(html) > maxArticleHTML {
 		html = html[:maxArticleHTML]
 	}
-	_, err := s.db.Exec(`UPDATE rss_articles SET full_content=?, full_error=? WHERE id=?`, html, msg, id)
-	return err
+	fGz, err := gzipCompress(html)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	if s.cacheDB != nil {
+		_, err = s.cacheDB.Exec(`
+			INSERT INTO rss_article_bodies (article_id, content_gz, full_content_gz, full_error, updated_at)
+			VALUES (?, x'', ?, ?, ?)
+			ON CONFLICT(article_id) DO UPDATE SET full_content_gz=excluded.full_content_gz, full_error=excluded.full_error, updated_at=excluded.updated_at
+		`, id, fGz, msg, now)
+		if err != nil {
+			return err
+		}
+	}
+	var starred bool
+	if err := s.db.QueryRow(`SELECT starred FROM rss_articles WHERE id=?`, id).Scan(&starred); err == nil && starred && len(fGz) > 0 {
+		_, _ = s.db.Exec(`
+			INSERT INTO rss_starred_snapshots (article_id, content_gz, full_content_gz, updated_at)
+			VALUES (?, x'', ?, ?)
+			ON CONFLICT(article_id) DO UPDATE SET full_content_gz=excluded.full_content_gz, updated_at=excluded.updated_at
+		`, id, fGz, now)
+	}
+	return nil
 }
 
 // RSSCounts are the totals shown on the workbench.
@@ -721,21 +1069,67 @@ func (s *Store) RSSCounts() (RSSCounts, error) {
 	return c, err
 }
 
-// PruneRSS deletes read, unstarred articles older than retention, and keeps at most
-// MaxArticlesFeed unstarred articles per feed. Unread articles are only removed by the per-feed cap.
+// PruneRSS deletes read, unstarred articles older than retention, keeps at most
+// MaxArticlesFeed unstarred articles per feed, trims cached bodies of old unread unstarred
+// articles (> 2*retention), cleans orphaned cache rows, and runs incremental_vacuum on cache.db.
 func (s *Store) PruneRSS(retention time.Duration) (int, error) {
-	cutoff := time.Now().UTC().Add(-retention)
+	now := time.Now().UTC()
+	cutoff := now.Add(-retention)
+	var removedIDs []string
+
+	collectIDs := func(query string, args ...any) ([]string, error) {
+		rows, err := s.db.Query(query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			out = append(out, id)
+		}
+		return out, rows.Err()
+	}
+
+	if ids, err := collectIDs(`SELECT id FROM rss_articles WHERE read=1 AND starred=0 AND sort_at < ?`, cutoff); err == nil {
+		removedIDs = append(removedIDs, ids...)
+	}
 	res, err := s.db.Exec(`DELETE FROM rss_articles WHERE read=1 AND starred=0 AND sort_at < ?`, cutoff)
 	if err != nil {
 		return 0, err
 	}
 	n1, _ := res.RowsAffected()
-	res, err = s.db.Exec(`DELETE FROM rss_articles WHERE starred=0 AND id IN (
-		SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY feed_id ORDER BY sort_at DESC, id DESC) AS rn FROM rss_articles) WHERE rn > ?)`, MaxArticlesFeed)
+
+	capSQL := `SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY feed_id ORDER BY sort_at DESC, id DESC) AS rn FROM rss_articles) WHERE rn > ?`
+	if ids, err := collectIDs(`SELECT id FROM rss_articles WHERE starred=0 AND id IN (`+capSQL+`)`, MaxArticlesFeed); err == nil {
+		removedIDs = append(removedIDs, ids...)
+	}
+	res, err = s.db.Exec(`DELETE FROM rss_articles WHERE starred=0 AND id IN (`+capSQL+`)`, MaxArticlesFeed)
 	if err != nil {
+		if len(removedIDs) > 0 {
+			s.deleteRSSCacheArticles(removedIDs)
+		}
 		return int(n1), err
 	}
 	n2, _ := res.RowsAffected()
+
+	// Trim heavy cached bodies for stale unread unstarred articles (> 2*retention) while keeping metadata in dashbord.db.
+	var trimmedBodyIDs []string
+	if retention > 0 {
+		unreadCutoff := now.Add(-2 * retention)
+		if ids, err := collectIDs(`SELECT id FROM rss_articles WHERE read=0 AND starred=0 AND sort_at < ?`, unreadCutoff); err == nil {
+			trimmedBodyIDs = ids
+		}
+	}
+
+	cacheIDs := append(removedIDs, trimmedBodyIDs...)
+	if len(cacheIDs) > 0 {
+		s.deleteRSSCacheArticles(cacheIDs)
+		s.incrementalVacuumCache(500)
+	}
 	return int(n1 + n2), nil
 }
 
@@ -749,29 +1143,296 @@ type RSSAIResult struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// GetRSSAI returns a cached AI result, or ErrNotFound.
+// GetRSSAI returns a cached AI result from cache.db, or ErrNotFound.
 func (s *Store) GetRSSAI(articleID, kind string) (*RSSAIResult, error) {
+	if s.cacheDB == nil {
+		return nil, ErrNotFound
+	}
 	r := RSSAIResult{Kind: kind}
-	err := s.db.QueryRow(`SELECT content, model, created_at FROM rss_article_ai WHERE article_id=? AND kind=?`, articleID, kind).Scan(&r.Content, &r.Model, &r.CreatedAt)
+	var gz []byte
+	err := s.cacheDB.QueryRow(`SELECT content_gz, model, created_at FROM rss_article_ai WHERE article_id=? AND kind=?`, articleID, kind).Scan(&gz, &r.Model, &r.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	r.Content, err = gzipDecompress(gz)
+	if err != nil {
+		return nil, err
+	}
 	return &r, nil
 }
 
-// SaveRSSAI caches an AI result.
+// SaveRSSAI caches a gzip-compressed AI result in cache.db.
 func (s *Store) SaveRSSAI(articleID, kind, content, model string) error {
-	_, err := s.db.Exec(`INSERT INTO rss_article_ai (article_id, kind, content, model, created_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(article_id, kind) DO UPDATE SET content=excluded.content, model=excluded.model, created_at=excluded.created_at`,
-		articleID, kind, content, model, time.Now().UTC())
+	if s.cacheDB == nil {
+		return errors.New("cache database unavailable")
+	}
+	gz, err := gzipCompress(content)
+	if err != nil {
+		return err
+	}
+	_, err = s.cacheDB.Exec(`INSERT INTO rss_article_ai (article_id, kind, content_gz, model, created_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(article_id, kind) DO UPDATE SET content_gz=excluded.content_gz, model=excluded.model, created_at=excluded.created_at`,
+		articleID, kind, gz, model, time.Now().UTC())
 	return err
 }
 
-// DeleteRSSAI removes a cached AI result.
+// DeleteRSSAI removes a cached AI result from cache.db.
 func (s *Store) DeleteRSSAI(articleID, kind string) error {
-	_, err := s.db.Exec(`DELETE FROM rss_article_ai WHERE article_id=? AND kind=?`, articleID, kind)
+	if s.cacheDB == nil {
+		return nil
+	}
+	_, err := s.cacheDB.Exec(`DELETE FROM rss_article_ai WHERE article_id=? AND kind=?`, articleID, kind)
 	return err
+}
+
+// GetRSSStarredSnapshot returns the gzip-decompressed content and full content saved for a starred article.
+func (s *Store) GetRSSStarredSnapshot(articleID string) (content, fullContent string, ok bool) {
+	var cGz, fGz []byte
+	err := s.db.QueryRow(`SELECT content_gz, full_content_gz FROM rss_starred_snapshots WHERE article_id=?`, articleID).Scan(&cGz, &fGz)
+	if err != nil {
+		return "", "", false
+	}
+	c, _ := gzipDecompress(cGz)
+	f, _ := gzipDecompress(fGz)
+	return c, f, true
+}
+
+// SaveRSSStarredSnapshot saves gzip-compressed content for a starred article in dashbord.db and cache.db.
+func (s *Store) SaveRSSStarredSnapshot(articleID, content, fullContent string) error {
+	cGz, err := gzipCompress(content)
+	if err != nil {
+		return err
+	}
+	fGz, err := gzipCompress(fullContent)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	if _, err := s.db.Exec(`
+		INSERT INTO rss_starred_snapshots (article_id, content_gz, full_content_gz, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(article_id) DO UPDATE SET content_gz=excluded.content_gz, full_content_gz=excluded.full_content_gz, updated_at=excluded.updated_at
+	`, articleID, cGz, fGz, now); err != nil {
+		return err
+	}
+	if s.cacheDB != nil {
+		_, _ = s.cacheDB.Exec(`
+			INSERT INTO rss_article_bodies (article_id, content_gz, full_content_gz, full_error, updated_at)
+			VALUES (?, ?, ?, '', ?)
+			ON CONFLICT(article_id) DO UPDATE SET
+				content_gz=CASE WHEN length(excluded.content_gz)>0 THEN excluded.content_gz ELSE rss_article_bodies.content_gz END,
+				full_content_gz=CASE WHEN length(excluded.full_content_gz)>0 THEN excluded.full_content_gz ELSE rss_article_bodies.full_content_gz END,
+				updated_at=excluded.updated_at
+		`, articleID, cGz, fGz, now)
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- sync helpers (no outbox emission)
+
+// RSSArticleStateSync is the portable state layer for a read or starred article.
+// Unstarred articles never include HTML bodies; starred articles carry their snapshot content.
+type RSSArticleStateSync struct {
+	FeedKind    string     `json:"feed_kind"`
+	FeedURL     string     `json:"feed_url"`
+	GUID        string     `json:"guid"`
+	URL         string     `json:"url,omitempty"`
+	Title       string     `json:"title,omitempty"`
+	TitleZh     string     `json:"title_zh,omitempty"`
+	Author      string     `json:"author,omitempty"`
+	PublishedAt *time.Time `json:"published_at,omitempty"`
+	SortAt      time.Time  `json:"sort_at"`
+	Summary     string     `json:"summary,omitempty"`
+	Read        bool       `json:"read"`
+	Starred     bool       `json:"starred"`
+	// Only populated when Starred == true.
+	Content     string `json:"content,omitempty"`
+	FullContent string `json:"full_content,omitempty"`
+}
+
+// SyncUpsertRSSFeed upserts a feed by natural key (kind, url) without emitting to outbox.
+func (s *Store) SyncUpsertRSSFeed(f RSSFeed) (*RSSFeed, error) {
+	if f.Kind == "" {
+		f.Kind = FeedKindRSS
+	}
+	if f.FullText == "" || !validFullText[f.FullText] {
+		f.FullText = FullTextAuto
+	}
+	existing, err := s.FindRSSFeed(f.Kind, f.URL)
+	if err == nil {
+		_, err = s.db.Exec(`UPDATE rss_feeds SET title=?, site_url=?, folder=?, full_text=?, sort_order=? WHERE id=?`,
+			f.Title, f.SiteURL, f.Folder, f.FullText, f.SortOrder, existing.ID)
+		if err != nil {
+			return nil, err
+		}
+		return s.GetRSSFeed(existing.ID)
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	if f.ID == "" {
+		f.ID = uuid.NewString()
+	}
+	if f.CreatedAt.IsZero() {
+		f.CreatedAt = time.Now().UTC()
+	}
+	_, err = s.db.Exec(`INSERT INTO rss_feeds (id, kind, url, title, site_url, folder, full_text, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		f.ID, f.Kind, f.URL, f.Title, f.SiteURL, f.Folder, f.FullText, f.SortOrder, f.CreatedAt.UTC())
+	if err != nil {
+		return nil, err
+	}
+	return s.GetRSSFeed(f.ID)
+}
+
+// SyncDeleteRSSFeedByNaturalKey deletes a feed by (kind, url) without emitting to outbox.
+func (s *Store) SyncDeleteRSSFeedByNaturalKey(kind, url string) error {
+	f, err := s.FindRSSFeed(kind, url)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	rows, _ := s.db.Query(`SELECT id FROM rss_articles WHERE feed_id=?`, f.ID)
+	var aids []string
+	if rows != nil {
+		for rows.Next() {
+			var aid string
+			if rows.Scan(&aid) == nil {
+				aids = append(aids, aid)
+			}
+		}
+		_ = rows.Close()
+	}
+	_, err = s.db.Exec(`DELETE FROM rss_feeds WHERE id=?`, f.ID)
+	if len(aids) > 0 {
+		s.deleteRSSCacheArticles(aids)
+	}
+	return err
+}
+
+// ListRSSArticleStatesForSync exports all starred articles (with snapshots) plus read articles newer than readSince.
+func (s *Store) ListRSSArticleStatesForSync(readSince time.Time) ([]RSSArticleStateSync, error) {
+	rows, err := s.db.Query(`
+		SELECT a.id, f.kind, f.url, a.guid, a.url, a.title, a.title_zh, a.author, a.published_at, a.sort_at, a.summary, a.read, a.starred
+		FROM rss_articles a JOIN rss_feeds f ON f.id = a.feed_id
+		WHERE a.starred = 1 OR (a.read = 1 AND a.sort_at >= ?)
+		ORDER BY f.kind, f.url, a.guid
+	`, readSince.UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type rowItem struct {
+		id string
+		st RSSArticleStateSync
+	}
+	var items []rowItem
+	for rows.Next() {
+		var r rowItem
+		var pub sql.NullTime
+		if err := rows.Scan(&r.id, &r.st.FeedKind, &r.st.FeedURL, &r.st.GUID, &r.st.URL, &r.st.Title, &r.st.TitleZh, &r.st.Author, &pub, &r.st.SortAt, &r.st.Summary, &r.st.Read, &r.st.Starred); err != nil {
+			return nil, err
+		}
+		if pub.Valid {
+			t := pub.Time.UTC()
+			r.st.PublishedAt = &t
+		}
+		items = append(items, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]RSSArticleStateSync, 0, len(items))
+	for _, it := range items {
+		if it.st.Starred {
+			if c, f, ok := s.GetRSSStarredSnapshot(it.id); ok {
+				it.st.Content, it.st.FullContent = c, f
+			} else if fullArt, err := s.GetRSSArticle(it.id); err == nil {
+				it.st.Content, it.st.FullContent = fullArt.Content, fullArt.FullContent
+			}
+		} else {
+			// For read-only state sync, keep payload tiny (omit metadata/body).
+			it.st.URL, it.st.Title, it.st.TitleZh, it.st.Author, it.st.Summary = "", "", "", "", ""
+		}
+		out = append(out, it.st)
+	}
+	return out, nil
+}
+
+// FindRSSArticleByNaturalKey looks up an article by (feed_kind, feed_url, guid).
+func (s *Store) FindRSSArticleByNaturalKey(feedKind, feedURL, guid string) (*RSSArticle, error) {
+	a, err := scanArticle(s.db.QueryRow(`
+		SELECT `+articleCols+` FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id
+		WHERE f.kind=? AND f.url=? AND a.guid=?
+	`, feedKind, feedURL, guid))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+// SyncUpsertRSSArticleState applies remote read/starred state (and starred snapshot) without emitting to outbox.
+func (s *Store) SyncUpsertRSSArticleState(st RSSArticleStateSync) error {
+	feed, err := s.FindRSSFeed(st.FeedKind, st.FeedURL)
+	if errors.Is(err, ErrNotFound) {
+		// If the feed hasn't been created yet locally, create a stub feed only for starred articles.
+		if !st.Starred {
+			return nil
+		}
+		feed, err = s.SyncUpsertRSSFeed(RSSFeed{Kind: st.FeedKind, URL: st.FeedURL, Title: st.FeedURL})
+		if err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+
+	var existingID string
+	err = s.db.QueryRow(`SELECT id FROM rss_articles WHERE feed_id=? AND guid=?`, feed.ID, st.GUID).Scan(&existingID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if !st.Starred && !st.Read {
+			return nil
+		}
+		aid := uuid.NewString()
+		sortAt := st.SortAt.UTC()
+		if sortAt.IsZero() {
+			sortAt = time.Now().UTC()
+		}
+		_, err = s.db.Exec(`
+			INSERT INTO rss_articles (id, feed_id, guid, url, title, title_zh, author, published_at, sort_at, summary, read, starred, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, aid, feed.ID, st.GUID, st.URL, st.Title, st.TitleZh, st.Author, nullTime(st.PublishedAt), sortAt, st.Summary, st.Read, st.Starred, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		if st.Starred && (st.Content != "" || st.FullContent != "") {
+			_ = s.SaveRSSStarredSnapshot(aid, st.Content, st.FullContent)
+		}
+		return nil
+	case err != nil:
+		return err
+	default:
+		_, err = s.db.Exec(`UPDATE rss_articles SET read=?, starred=? WHERE id=?`, st.Read, st.Starred, existingID)
+		if err != nil {
+			return err
+		}
+		if st.Starred {
+			if st.Content != "" || st.FullContent != "" {
+				_ = s.SaveRSSStarredSnapshot(existingID, st.Content, st.FullContent)
+			} else {
+				s.syncStarredSnapshotFromCache(existingID)
+			}
+		} else {
+			_, _ = s.db.Exec(`DELETE FROM rss_starred_snapshots WHERE article_id=?`, existingID)
+		}
+		return nil
+	}
 }

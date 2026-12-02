@@ -16,8 +16,12 @@ export interface Host {
   host: string
   port: number
   username: string
-  auth_type: 'password' | 'key_file' | 'key_content'
+  auth_type: 'password' | 'key_file' | 'key_content' | 'managed_key'
   key_path: string
+  ssh_key_id?: string
+  ssh_key_name?: string
+  local_key_path?: string
+  key_file_missing?: boolean
   use_ssh_pass_for_sudo: boolean
   jump_host_id: string
   via_proxy?: boolean
@@ -53,9 +57,11 @@ export interface HostInput {
   host: string
   port: number
   username: string
-  auth_type: 'password' | 'key_file' | 'key_content'
+  auth_type: 'password' | 'key_file' | 'key_content' | 'managed_key'
   password: string
   key_path: string
+  ssh_key_id?: string
+  local_key_path?: string
   key_content: string
   sudo_password: string
   /** Remove the saved SSH password / key passphrase (an empty field keeps it). */
@@ -64,6 +70,119 @@ export interface HostInput {
   use_ssh_pass_for_sudo: boolean
   jump_host_id: string
   via_proxy?: boolean
+}
+
+export interface SSHKey {
+  id: string
+  name: string
+  fingerprint: string
+  has_private_key: boolean
+  has_passphrase: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface SyncModules {
+  notes: boolean
+  schedule: boolean
+  rss: boolean
+  market: boolean
+  hosts: boolean
+  proxyd: boolean
+  tailscale: boolean
+}
+
+export interface SyncSettings {
+  enabled: boolean
+  device_id: string
+  device_name: string
+  provider: 'r2' | 's3' | 'cos' | 'oss' | 'minio' | 'custom' | string
+  endpoint: string
+  region: string
+  bucket: string
+  prefix: string
+  access_key: string
+  secret_key?: string
+  has_secret: boolean
+  path_style: boolean
+  passphrase?: string
+  has_passphrase: boolean
+  key_epoch: number
+  interval_minutes: number
+  modules: SyncModules
+  sync_credentials: boolean
+  proxyd_apply_mode: 'preview' | 'auto'
+  quota_mb: number
+  log_retention_days: number
+  snapshot_daily_keep: number
+  snapshot_weekly_keep: number
+  max_device_backups: number
+  auto_backup_enabled: boolean
+}
+
+export interface SyncUsageReport {
+  total_bytes: number
+  quota_bytes: number
+  percent: number
+  warning: boolean
+  quota_blocked: boolean
+  object_count: number
+  by_module: Record<string, number>
+  by_backup: Record<string, number>
+  updated_at?: string
+}
+
+export interface ModuleSyncStatus {
+  module: string
+  enabled: boolean
+  pending_count: number
+  last_sync_at?: string
+  last_error?: string
+  pulled: number
+  pushed: number
+}
+
+export interface SyncStatus {
+  configured: boolean
+  enabled: boolean
+  running: boolean
+  device_id: string
+  device_name: string
+  last_sync_at?: string
+  last_error?: string
+  key_epoch: number
+  open_conflicts: number
+  usage: SyncUsageReport
+  modules: ModuleSyncStatus[]
+}
+
+export interface SyncConflict {
+  id: string
+  module: string
+  entity_type: string
+  entity_id: string
+  copy_id?: string
+  summary: string
+  resolved: boolean
+  created_at: string
+}
+
+export interface SyncSnapshotInfo {
+  key: string
+  module: string
+  device_id: string
+  size: number
+  created_at: string
+}
+
+export interface SyncBackupInfo {
+  key: string
+  device_id: string
+  device_name?: string
+  size: number
+  created_at: string
+  modules?: string[]
+  include_credentials?: boolean
 }
 
 export interface DockerConfig {

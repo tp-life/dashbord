@@ -60,17 +60,69 @@ CREATE TABLE IF NOT EXISTS schedule_events (
 	remind_minutes INTEGER NOT NULL DEFAULT -1,
 	repeat TEXT NOT NULL DEFAULT 'none',
 	repeat_until DATETIME,
-	note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
+	note_id TEXT,
 	reminded_at DATETIME,
 	created_at DATETIME NOT NULL,
-	updated_at DATETIME NOT NULL
+	updated_at DATETIME NOT NULL,
+	project_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_schedule_start ON schedule_events(start_at);
 `)
 	if err != nil {
 		return err
 	}
-	return s.ensureColumn("schedule_events", "project_id", "TEXT REFERENCES projects(id) ON DELETE SET NULL")
+	if err := s.ensureColumn("schedule_events", "project_id", "TEXT"); err != nil {
+		return err
+	}
+	return s.migrateWeakenScheduleFKs()
+}
+
+// migrateWeakenScheduleFKs removes cross-module hard foreign keys (notes, projects) on schedule_events
+// so syncing "schedule" independently of "notes"/"projects" never fails SQLite FK checks.
+func (s *Store) migrateWeakenScheduleFKs() error {
+	var tableSQL string
+	err := s.db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='schedule_events'`).Scan(&tableSQL)
+	if err != nil || !strings.Contains(tableSQL, "REFERENCES") {
+		return nil
+	}
+	if _, err := s.db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+		return err
+	}
+	defer func() { _, _ = s.db.Exec(`PRAGMA foreign_keys = ON`) }()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec(`
+CREATE TABLE schedule_events_new (
+	id TEXT PRIMARY KEY,
+	title TEXT NOT NULL,
+	description TEXT NOT NULL DEFAULT '',
+	start_at DATETIME NOT NULL,
+	end_at DATETIME NOT NULL,
+	all_day INTEGER NOT NULL DEFAULT 0,
+	location TEXT NOT NULL DEFAULT '',
+	remind_minutes INTEGER NOT NULL DEFAULT -1,
+	repeat TEXT NOT NULL DEFAULT 'none',
+	repeat_until DATETIME,
+	note_id TEXT,
+	reminded_at DATETIME,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL,
+	project_id TEXT
+);
+INSERT INTO schedule_events_new (id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, note_id, reminded_at, created_at, updated_at, project_id)
+SELECT id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, note_id, reminded_at, created_at, updated_at, project_id FROM schedule_events;
+DROP TABLE schedule_events;
+ALTER TABLE schedule_events_new RENAME TO schedule_events;
+CREATE INDEX IF NOT EXISTS idx_schedule_start ON schedule_events(start_at);
+`)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 const eventCols = `id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, COALESCE(note_id, ''), reminded_at, created_at, updated_at, COALESCE(project_id, '')`
@@ -191,6 +243,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	if err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModSchedule, "event", e.ID, false)
 	return &e, nil
 }
 
@@ -214,6 +267,7 @@ func (s *Store) UpdateScheduleEvent(id string, e ScheduleEvent) (*ScheduleEvent,
 	if err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModSchedule, "event", id, false)
 	return &e, nil
 }
 
@@ -226,7 +280,39 @@ func (s *Store) DeleteScheduleEvent(id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	s.RecordSyncChange(SyncModSchedule, "event", id, true)
 	return nil
+}
+
+// SyncUpsertScheduleEvent inserts or updates an event from sync/restore without emitting to outbox
+// and without requiring cross-module note_id / project_id targets to exist locally.
+func (s *Store) SyncUpsertScheduleEvent(e ScheduleEvent) error {
+	if e.Repeat == "" {
+		e.Repeat = RepeatNone
+	}
+	now := time.Now().UTC()
+	if e.CreatedAt.IsZero() {
+		e.CreatedAt = now
+	}
+	if e.UpdatedAt.IsZero() {
+		e.UpdatedAt = now
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO schedule_events (id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, note_id, project_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			title=excluded.title, description=excluded.description, start_at=excluded.start_at, end_at=excluded.end_at,
+			all_day=excluded.all_day, location=excluded.location, remind_minutes=excluded.remind_minutes,
+			repeat=excluded.repeat, repeat_until=excluded.repeat_until, note_id=excluded.note_id,
+			project_id=excluded.project_id, updated_at=excluded.updated_at
+	`, e.ID, e.Title, e.Description, e.StartAt.UTC(), e.EndAt.UTC(), e.AllDay, e.Location, e.RemindMinutes, e.Repeat, timeArg(e.RepeatUntil), nullID(e.NoteID), nullID(e.ProjectID), e.CreatedAt.UTC(), e.UpdatedAt.UTC())
+	return err
+}
+
+// SyncDeleteScheduleEvent deletes an event from sync without emitting to outbox.
+func (s *Store) SyncDeleteScheduleEvent(id string) error {
+	_, err := s.db.Exec(`DELETE FROM schedule_events WHERE id=?`, id)
+	return err
 }
 
 // SetEventReminded records that the occurrence starting at occ has been reminded.

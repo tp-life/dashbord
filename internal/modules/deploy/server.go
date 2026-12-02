@@ -111,11 +111,16 @@ func (s *Server) Mount(r chi.Router) {
 		r.Post("/inspect-all", s.handleInspectAll)
 		r.Post("/recover-stopped", s.handleRecoverStopped)
 
-		// Hosts
+		// Hosts & SSH Key Vault
 		r.Get("/hosts", s.handleListHosts)
 		r.Post("/hosts", s.handleCreateHost)
 		r.Put("/hosts/{id}", s.handleUpdateHost)
 		r.Delete("/hosts/{id}", s.handleDeleteHost)
+		r.Put("/hosts/{id}/local-key-path", s.handleSetHostLocalKeyPath)
+		r.Get("/deploy/ssh-keys", s.handleListSSHKeys)
+		r.Post("/deploy/ssh-keys", s.handleCreateSSHKey)
+		r.Put("/deploy/ssh-keys/{id}", s.handleUpdateSSHKey)
+		r.Delete("/deploy/ssh-keys/{id}", s.handleDeleteSSHKey)
 		r.Post("/hosts/{id}/probe", s.handleProbeHost)
 		r.Post("/hosts/{id}/ack-reboot", s.handleAckReboot)
 		r.Post("/hosts/{id}/reset-host-key", s.handleResetHostKey)

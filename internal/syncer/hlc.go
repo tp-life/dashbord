@@ -1,0 +1,130 @@
+package syncer
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// HLC is a Hybrid Logical Clock timestamp: (wall_ms, counter, device_id).
+// Formatted strings are fixed-width so standard lexicographical comparison matches total order.
+type HLC struct {
+	WallMS   int64
+	Counter  uint32
+	DeviceID string
+}
+
+// String encodes HLC in lexicographically sortable canonical form: 0000000000000-000000-deviceID.
+func (h HLC) String() string {
+	return fmt.Sprintf("%013d-%06d-%s", h.WallMS, h.Counter, h.DeviceID)
+}
+
+// ParseHLC parses an HLC string; returns zero value and false if invalid.
+func ParseHLC(s string) (HLC, bool) {
+	parts := strings.SplitN(s, "-", 3)
+	if len(parts) != 3 {
+		return HLC{}, false
+	}
+	ms, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil {
+		return HLC{}, false
+	}
+	cnt, err := strconv.ParseUint(parts[1], 10, 32)
+	if err != nil {
+		return HLC{}, false
+	}
+	return HLC{WallMS: ms, Counter: uint32(cnt), DeviceID: parts[2]}, true
+}
+
+// CompareHLC compares two canonical HLC strings (-1 if a < b, 0 if a == b, +1 if a > b).
+func CompareHLC(a, b string) int {
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return -1
+	}
+	if b == "" {
+		return 1
+	}
+	ha, oka := ParseHLC(a)
+	hb, okb := ParseHLC(b)
+	if !oka || !okb {
+		if a < b {
+			return -1
+		}
+		return 1
+	}
+	if ha.WallMS != hb.WallMS {
+		if ha.WallMS < hb.WallMS {
+			return -1
+		}
+		return 1
+	}
+	if ha.Counter != hb.Counter {
+		if ha.Counter < hb.Counter {
+			return -1
+		}
+		return 1
+	}
+	if ha.DeviceID < hb.DeviceID {
+		return -1
+	}
+	if ha.DeviceID > hb.DeviceID {
+		return 1
+	}
+	return 0
+}
+
+// Clock generates strictly monotonic HLC timestamps for one device.
+type Clock struct {
+	mu       sync.Mutex
+	deviceID string
+	lastMS   int64
+	counter  uint32
+	nowFunc  func() time.Time
+}
+
+// NewClock creates an HLC clock bound to deviceID.
+func NewClock(deviceID string) *Clock {
+	return &Clock{deviceID: deviceID, nowFunc: time.Now}
+}
+
+// Next issues the next local HLC timestamp.
+func (c *Clock) Next() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	nowMS := c.nowFunc().UTC().UnixMilli()
+	if nowMS > c.lastMS {
+		c.lastMS = nowMS
+		c.counter = 0
+	} else {
+		c.counter++
+	}
+	return HLC{WallMS: c.lastMS, Counter: c.counter, DeviceID: c.deviceID}.String()
+}
+
+// Observe advances the local clock to stay causally ahead of a remote HLC.
+func (c *Clock) Observe(remote string) {
+	rh, ok := ParseHLC(remote)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	nowMS := c.nowFunc().UTC().UnixMilli()
+	switch {
+	case nowMS > c.lastMS && nowMS > rh.WallMS:
+		c.lastMS = nowMS
+		c.counter = 0
+	case rh.WallMS > c.lastMS:
+		c.lastMS = rh.WallMS
+		c.counter = rh.Counter + 1
+	case rh.WallMS == c.lastMS:
+		if rh.Counter >= c.counter {
+			c.counter = rh.Counter + 1
+		}
+	}
+}

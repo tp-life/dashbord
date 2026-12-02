@@ -1,10 +1,17 @@
 package store_test
 
 import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"dashbord/internal/crypto"
 	"dashbord/internal/store"
 )
 
@@ -83,3 +90,211 @@ func TestRSSFeedsAndArticles(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestRSSColdHotLegacyMigrationAndStarredSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "dashbord.db")
+	cipher, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a legacy dashbord.db containing inline HTML bodies and rss_article_ai rows.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = rawDB.Exec(`
+		CREATE TABLE rss_feeds (
+			id TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'rss', url TEXT NOT NULL,
+			title TEXT NOT NULL DEFAULT '', site_url TEXT NOT NULL DEFAULT '', folder TEXT NOT NULL DEFAULT '',
+			full_text TEXT NOT NULL DEFAULT 'auto', etag TEXT NOT NULL DEFAULT '', last_modified TEXT NOT NULL DEFAULT '',
+			last_fetched_at DATETIME, last_error TEXT NOT NULL DEFAULT '', error_count INTEGER NOT NULL DEFAULT 0,
+			next_fetch_at DATETIME, sort_order INTEGER NOT NULL DEFAULT 0, created_at DATETIME NOT NULL, UNIQUE(kind, url)
+		);
+		CREATE TABLE rss_articles (
+			id TEXT PRIMARY KEY, feed_id TEXT NOT NULL, guid TEXT NOT NULL, url TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL DEFAULT '', title_zh TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '',
+			published_at DATETIME, sort_at DATETIME NOT NULL, image TEXT NOT NULL DEFAULT '', audio TEXT NOT NULL DEFAULT '',
+			summary TEXT NOT NULL DEFAULT '', content TEXT NOT NULL DEFAULT '', full_content TEXT NOT NULL DEFAULT '',
+			full_error TEXT NOT NULL DEFAULT '', read INTEGER NOT NULL DEFAULT 0, starred INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME NOT NULL, UNIQUE(feed_id, guid)
+		);
+		CREATE TABLE rss_article_ai (
+			article_id TEXT NOT NULL, kind TEXT NOT NULL, content TEXT NOT NULL,
+			model TEXT NOT NULL DEFAULT '', created_at DATETIME NOT NULL, PRIMARY KEY(article_id, kind)
+		);
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	bigHTML := "<article><p>" + strings.Repeat("Legacy RSS HTML body content for migration test. ", 8000) + "</p></article>"
+	bigFull := "<article><p>" + strings.Repeat("Extracted full web article body content. ", 8000) + "</p></article>"
+	bigAI := "## 译文\n" + strings.Repeat("这是一段旧库中的 AI 翻译缓存内容。", 4000)
+
+	_, err = rawDB.Exec(`INSERT INTO rss_feeds (id, url, title, created_at) VALUES ('f1', 'https://example.com/rss', 'Feed 1', ?)`, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = rawDB.Exec(`INSERT INTO rss_articles (id, feed_id, guid, title, sort_at, content, full_content, starred, created_at) VALUES ('a1', 'f1', 'g1', 'Starred Legacy', ?, ?, ?, 1, ?)`, now, bigHTML, bigFull, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = rawDB.Exec(`INSERT INTO rss_articles (id, feed_id, guid, title, sort_at, content, starred, created_at) VALUES ('a2', 'f1', 'g2', 'Normal Legacy', ?, ?, 0, ?)`, now, bigHTML, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = rawDB.Exec(`INSERT INTO rss_article_ai (article_id, kind, content, model, created_at) VALUES ('a1', 'translation', ?, 'gpt-5', ?)`, bigAI, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rawDB.Close()
+
+	beforeInfo, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Open with Store -> should migrate to cache.db and VACUUM dashbord.db.
+	st, err := store.Open(dbPath, cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a1, err := st.GetRSSArticle("a1")
+	if err != nil || a1.Content != bigHTML || a1.FullContent != bigFull {
+		t.Fatalf("starred legacy article lost data: err=%v len(content)=%d len(full)=%d", err, len(a1.Content), len(a1.FullContent))
+	}
+	a2, err := st.GetRSSArticle("a2")
+	if err != nil || a2.Content != bigHTML {
+		t.Fatalf("normal legacy article lost data: err=%v len(content)=%d", err, len(a2.Content))
+	}
+	aiRes, err := st.GetRSSAI("a1", "translation")
+	if err != nil || aiRes.Content != bigAI || aiRes.Model != "gpt-5" {
+		t.Fatalf("legacy AI cache lost data: err=%v res=%+v", err, aiRes)
+	}
+	cachePath := st.CacheDBPath()
+	_ = st.Close()
+
+	afterInfo, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterInfo.Size() >= beforeInfo.Size()/2 {
+		t.Fatalf("expected dashbord.db to shrink significantly after migration: before=%d after=%d", beforeInfo.Size(), afterInfo.Size())
+	}
+
+	// Even if cache.db is completely deleted, starred article content must survive via rss_starred_snapshots.
+	_ = os.Remove(cachePath)
+	_ = os.Remove(cachePath + "-wal")
+	_ = os.Remove(cachePath + "-shm")
+
+	st2, err := store.Open(dbPath, cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	a1Again, err := st2.GetRSSArticle("a1")
+	if err != nil || a1Again.Content != bigHTML || a1Again.FullContent != bigFull {
+		t.Fatalf("starred article must survive cache.db wipe: err=%v len(c)=%d len(f)=%d", err, len(a1Again.Content), len(a1Again.FullContent))
+	}
+	a2Again, err := st2.GetRSSArticle("a2")
+	if err != nil || a2Again.Content != "" {
+		t.Fatalf("unstarred article body should be gone after cache.db wipe, metadata kept: err=%v title=%q len(c)=%d", err, a2Again.Title, len(a2Again.Content))
+	}
+}
+
+func TestRSSPruneReclaimsCacheSpaceAndTrimsStaleUnreadBodies(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "dashbord.db")
+	cipher, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(dbPath, cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	feed, err := st.CreateRSSFeed(store.RSSFeed{URL: "https://example.com/big.xml", Title: "Big"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Generate incompressible random payloads so cache.db grows clearly on disk.
+	makePayload := func(n int) string {
+		buf := make([]byte, n)
+		_, _ = rand.Read(buf)
+		return "<p>" + base64.StdEncoding.EncodeToString(buf) + "</p>"
+	}
+
+	oldRead := time.Now().Add(-48 * time.Hour)
+	staleUnread := time.Now().Add(-96 * time.Hour)
+	fresh := time.Now().Add(-5 * time.Minute)
+
+	var batch []store.RSSArticle
+	for i := 0; i < 40; i++ {
+		batch = append(batch, store.RSSArticle{
+			GUID:        "old-read-" + time.Duration(i).String(),
+			Title:       "Old Read",
+			PublishedAt: &oldRead,
+			Content:     makePayload(24 * 1024),
+		})
+	}
+	batch = append(batch,
+		store.RSSArticle{GUID: "stale-unread", Title: "Stale Unread", PublishedAt: &staleUnread, Content: makePayload(16 * 1024)},
+		store.RSSArticle{GUID: "fresh", Title: "Fresh", PublishedAt: &fresh, Content: "<p>fresh body</p>"},
+	)
+	added, err := st.UpsertRSSArticles(feed.ID, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mark the first 40 as read.
+	for i := 0; i < 40; i++ {
+		if err := st.SetRSSArticleState(added[i].ID, ptr(true), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	staleUnreadID := added[40].ID
+	freshID := added[41].ID
+
+	totalCacheBytes := func(base string) int64 {
+		var sum int64
+		for _, suffix := range []string{"", "-wal"} {
+			if fi, err := os.Stat(base + suffix); err == nil {
+				sum += fi.Size()
+			}
+		}
+		return sum
+	}
+	beforeSize := totalCacheBytes(st.CacheDBPath())
+
+	pruned, err := st.PruneRSS(24 * time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pruned != 40 {
+		t.Fatalf("expected 40 pruned read articles, got %d", pruned)
+	}
+
+	afterSize := totalCacheBytes(st.CacheDBPath())
+	if afterSize >= beforeSize/2 {
+		t.Fatalf("expected cache.db (+wal) to shrink via incremental_vacuum: before=%d after=%d", beforeSize, afterSize)
+	}
+
+	// Stale unread article (> 2*24h) keeps metadata row in dashbord.db, but its cached body was trimmed.
+	staleArt, err := st.GetRSSArticle(staleUnreadID)
+	if err != nil {
+		t.Fatalf("stale unread metadata should remain: %v", err)
+	}
+	if staleArt.Title != "Stale Unread" || staleArt.Content != "" {
+		t.Fatalf("expected stale unread metadata kept and body trimmed, got title=%q len(content)=%d", staleArt.Title, len(staleArt.Content))
+	}
+
+	// Fresh article keeps its body intact.
+	freshArt, err := st.GetRSSArticle(freshID)
+	if err != nil || freshArt.Content != "<p>fresh body</p>" {
+		t.Fatalf("fresh article body should remain intact: err=%v art=%+v", err, freshArt)
+	}
+}

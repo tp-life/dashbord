@@ -190,12 +190,29 @@ func buildAuthMethods(host *store.Host) ([]ssh.AuthMethod, error) {
 	var methods []ssh.AuthMethod
 	switch host.AuthType {
 	case "key_file":
-		keyPath := expandHome(host.KeyPath)
+		rawPath := host.KeyPath
+		if strings.TrimSpace(host.LocalKeyPath) != "" {
+			rawPath = host.LocalKeyPath
+		}
+		keyPath := expandHome(rawPath)
 		pemBytes, err := os.ReadFile(keyPath)
 		if err != nil {
 			return nil, fmt.Errorf("读取私钥文件 %s 失败: %w", keyPath, err)
 		}
 		signer, err := parsePrivateKey(pemBytes, host.Password)
+		if err != nil {
+			return nil, err
+		}
+		methods = append(methods, ssh.PublicKeys(signer))
+	case "managed_key":
+		if strings.TrimSpace(host.KeyContent) == "" {
+			return nil, errors.New("托管 SSH 密钥未加载或尚未同步凭据，请检查「SSH 密钥库」或同步设置中的「凭据加密同步」")
+		}
+		pass := host.ManagedKeyPassphrase
+		if pass == "" {
+			pass = host.Password
+		}
+		signer, err := parsePrivateKey([]byte(host.KeyContent), pass)
 		if err != nil {
 			return nil, err
 		}

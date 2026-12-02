@@ -37,6 +37,8 @@ import (
 	"dashbord/internal/modules/schedule"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
+	"dashbord/internal/syncer"
+	syncadapters "dashbord/internal/syncer/adapters"
 	"dashbord/internal/workspace"
 )
 
@@ -157,6 +159,22 @@ func main() {
 	hub.OnChange = work.Invalidate
 	hub.Start()
 
+	// Multi-device selective sync & encrypted R2 backup engine (independent of notes.image_store).
+	syncMod := syncer.New(st, cfg.DataDir)
+	syncMod.Events = bus
+	syncMod.Register(syncadapters.NewNotesAdapter(st))
+	syncMod.Register(syncadapters.NewScheduleAdapter(st))
+	syncMod.Register(syncadapters.NewRSSAdapter(st))
+	syncMod.Register(syncadapters.NewMarketAdapter(st))
+	syncMod.Register(syncadapters.NewHostsAdapter(st))
+	proxydSync := syncadapters.NewProxydAdapter(st, proxydInteg)
+	syncMod.Register(proxydSync)
+	syncMod.ProxydPendingFn = proxydSync.PendingPreview
+	syncMod.ProxydApplyFn = proxydSync.ApplyPending
+	syncMod.ProxydDismissFn = proxydSync.DismissPending
+	syncMod.Register(syncadapters.NewTailscaleAdapter(st))
+	syncMod.Start()
+
 	srv := core.New(st,
 		projectsMod,
 		deployMod,
@@ -170,6 +188,7 @@ func main() {
 		connectors,
 		work,
 		hub,
+		syncMod,
 		autostart.New(localRunner, cfg.DataDir),
 	)
 	defer srv.Close()

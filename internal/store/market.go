@@ -217,19 +217,24 @@ func (s *Store) AddMarketWatch(w MarketWatch) (MarketWatch, error) {
 	w.SortOrder, w.CreatedAt = max+1, time.Now().UTC()
 	_, err := s.db.Exec(`INSERT INTO market_watchlist (ref, board, name, group_name, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(ref) DO NOTHING`, w.Ref, w.Board, w.Name, w.Group, w.SortOrder, w.CreatedAt)
+	if err == nil {
+		s.RecordSyncChange(SyncModMarket, "watch", w.Ref, false)
+	}
 	return w, err
 }
 
 // SetMarketWatchGroup assigns (or clears when group is empty) the watchlist group of a starred symbol.
 func (s *Store) SetMarketWatchGroup(ref, group string) error {
 	group = cleanWatchGroup(group)
-	res, err := s.db.Exec(`UPDATE market_watchlist SET group_name=? WHERE ref=?`, group, strings.TrimSpace(ref))
+	ref = strings.TrimSpace(ref)
+	res, err := s.db.Exec(`UPDATE market_watchlist SET group_name=? WHERE ref=?`, group, ref)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	s.RecordSyncChange(SyncModMarket, "watch", ref, false)
 	return nil
 }
 
@@ -240,12 +245,18 @@ func (s *Store) RenameMarketWatchGroup(board, from, to string) error {
 		return errors.New("参数不正确")
 	}
 	_, err := s.db.Exec(`UPDATE market_watchlist SET group_name=? WHERE board=? AND group_name=?`, to, board, from)
+	if err == nil {
+		s.RecordSyncChange(SyncModMarket, "watch", board+":"+to, false)
+	}
 	return err
 }
 
 // RemoveMarketWatch unstars a symbol.
 func (s *Store) RemoveMarketWatch(ref string) error {
 	_, err := s.db.Exec(`DELETE FROM market_watchlist WHERE ref=?`, ref)
+	if err == nil {
+		s.RecordSyncChange(SyncModMarket, "watch", ref, true)
+	}
 	return err
 }
 
@@ -265,7 +276,13 @@ func (s *Store) ReorderMarketWatch(board string, refs []string) error {
 		append([]any{len(refs) + 1, board}, stringsToAny(refs)...)...); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		s.RecordSyncChange(SyncModMarket, "watch", ref, false)
+	}
+	return nil
 }
 
 func placeholders(n int) string {
@@ -295,7 +312,11 @@ func (s *Store) GetMarketSettings() (MarketSettings, error) {
 
 func (s *Store) SaveMarketSettings(v MarketSettings) error {
 	v.normalize()
-	return s.saveEncryptedSetting(marketSettingsKey, v)
+	err := s.saveEncryptedSetting(marketSettingsKey, v)
+	if err == nil {
+		s.RecordSyncChange(SyncModMarket, "settings", "market", false)
+	}
+	return err
 }
 
 // ---------------------------------------------------------------- notes linked to an instrument
@@ -303,12 +324,18 @@ func (s *Store) SaveMarketSettings(v MarketSettings) error {
 // LinkMarketNote links a note to an instrument (no-op when already linked).
 func (s *Store) LinkMarketNote(ref, noteID string) error {
 	_, err := s.db.Exec(`INSERT INTO market_note_links(ref, note_id, created_at) VALUES(?,?,?) ON CONFLICT DO NOTHING`, ref, noteID, time.Now().UTC())
+	if err == nil {
+		s.RecordSyncChange(SyncModMarket, "note_link", ref+"|"+noteID, false)
+	}
 	return err
 }
 
 // UnlinkMarketNote removes a link (the note itself stays).
 func (s *Store) UnlinkMarketNote(ref, noteID string) error {
 	_, err := s.db.Exec(`DELETE FROM market_note_links WHERE ref=? AND note_id=?`, ref, noteID)
+	if err == nil {
+		s.RecordSyncChange(SyncModMarket, "note_link", ref+"|"+noteID, true)
+	}
 	return err
 }
 
@@ -477,6 +504,7 @@ func (s *Store) SaveMarketAlert(a MarketAlert) (*MarketAlert, error) {
 			return nil, ErrNotFound
 		}
 	}
+	s.RecordSyncChange(SyncModMarket, "alert", a.ID, false)
 	return s.GetMarketAlert(a.ID)
 }
 
@@ -495,6 +523,9 @@ func (s *Store) GetMarketAlert(id string) (*MarketAlert, error) {
 // DeleteMarketAlert removes an alert.
 func (s *Store) DeleteMarketAlert(id string) error {
 	_, err := s.db.Exec(`DELETE FROM market_alerts WHERE id=?`, id)
+	if err == nil {
+		s.RecordSyncChange(SyncModMarket, "alert", id, true)
+	}
 	return err
 }
 
@@ -506,5 +537,101 @@ func (s *Store) FireMarketAlert(id string, price float64, at time.Time) (bool, e
 		return false, err
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		s.RecordSyncChange(SyncModMarket, "alert", id, false)
+	}
 	return n > 0, nil
+}
+
+// ---------------------------------------------------------------- sync helpers (no outbox emission)
+
+// MarketNoteLink represents one row of market_note_links.
+type MarketNoteLink struct {
+	Ref       string    `json:"ref"`
+	NoteID    string    `json:"note_id"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func (s *Store) GetMarketWatch(ref string) (*MarketWatch, error) {
+	var w MarketWatch
+	err := s.db.QueryRow(`SELECT ref, board, name, group_name, sort_order, created_at FROM market_watchlist WHERE ref=?`, ref).
+		Scan(&w.Ref, &w.Board, &w.Name, &w.Group, &w.SortOrder, &w.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &w, nil
+}
+
+func (s *Store) SyncUpsertMarketWatch(w MarketWatch) error {
+	if w.CreatedAt.IsZero() {
+		w.CreatedAt = time.Now().UTC()
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO market_watchlist (ref, board, name, group_name, sort_order, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(ref) DO UPDATE SET board=excluded.board, name=excluded.name, group_name=excluded.group_name, sort_order=excluded.sort_order
+	`, w.Ref, w.Board, w.Name, w.Group, w.SortOrder, w.CreatedAt.UTC())
+	return err
+}
+
+func (s *Store) SyncDeleteMarketWatch(ref string) error {
+	_, err := s.db.Exec(`DELETE FROM market_watchlist WHERE ref=?`, ref)
+	return err
+}
+
+func (s *Store) ListAllMarketNoteLinks() ([]MarketNoteLink, error) {
+	rows, err := s.db.Query(`SELECT ref, note_id, created_at FROM market_note_links ORDER BY ref, note_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []MarketNoteLink{}
+	for rows.Next() {
+		var l MarketNoteLink
+		if err := rows.Scan(&l.Ref, &l.NoteID, &l.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SyncUpsertMarketNoteLink(ref, noteID string, createdAt time.Time) error {
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+	_, err := s.db.Exec(`INSERT INTO market_note_links (ref, note_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, ref, noteID, createdAt.UTC())
+	return err
+}
+
+func (s *Store) SyncDeleteMarketNoteLink(ref, noteID string) error {
+	_, err := s.db.Exec(`DELETE FROM market_note_links WHERE ref=? AND note_id=?`, ref, noteID)
+	return err
+}
+
+func (s *Store) SyncUpsertMarketAlert(a MarketAlert) error {
+	if a.CreatedAt.IsZero() {
+		a.CreatedAt = time.Now().UTC()
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO market_alerts (id, ref, name, kind, value, note, enabled, triggered_at, triggered_price, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			ref=excluded.ref, name=excluded.name, kind=excluded.kind, value=excluded.value, note=excluded.note,
+			enabled=excluded.enabled, triggered_at=excluded.triggered_at, triggered_price=excluded.triggered_price
+	`, a.ID, a.Ref, a.Name, a.Kind, a.Value, a.Note, a.Enabled, timeArg(a.TriggeredAt), a.TriggeredPrice, a.CreatedAt.UTC())
+	return err
+}
+
+func (s *Store) SyncDeleteMarketAlert(id string) error {
+	_, err := s.db.Exec(`DELETE FROM market_alerts WHERE id=?`, id)
+	return err
+}
+
+func (s *Store) SyncSaveMarketSettings(v MarketSettings) error {
+	v.normalize()
+	return s.saveEncryptedSetting(marketSettingsKey, v)
 }

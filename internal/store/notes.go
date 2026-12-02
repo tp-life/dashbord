@@ -171,6 +171,7 @@ func (s *Store) SetNoteLock(id string, l NoteLock) error {
 		return ErrNotFound
 	}
 	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	s.RecordSyncChange(SyncModNotes, "note", id, false)
 	return nil
 }
 
@@ -186,6 +187,7 @@ func (s *Store) ClearNoteLock(id, content string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	s.RecordSyncChange(SyncModNotes, "note", id, false)
 	return nil
 }
 
@@ -298,6 +300,7 @@ func (s *Store) CreateNote(n Note) (*Note, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModNotes, "note", n.ID, false)
 	return &n, nil
 }
 
@@ -350,6 +353,7 @@ func (s *Store) UpdateNote(id string, p NotePatch) (*Note, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModNotes, "note", id, false)
 	return n, nil
 }
 
@@ -377,7 +381,142 @@ func (s *Store) DeleteNote(id string) (int, error) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return 0, ErrNotFound
 	}
-	return len(ids), tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	for _, nid := range ids {
+		s.RecordSyncChange(SyncModNotes, "note", nid, true)
+	}
+	return len(ids), nil
+}
+
+// NoteSyncRow is the complete portable representation of a note (including password lock ciphertext).
+type NoteSyncRow struct {
+	ID        string    `json:"id"`
+	ParentID  string    `json:"parent_id"`
+	Title     string    `json:"title"`
+	Icon      string    `json:"icon"`
+	Content   string    `json:"content"`
+	Pinned    bool      `json:"pinned"`
+	SortOrder int       `json:"sort_order"`
+	LockIter  int       `json:"lock_iter,omitempty"`
+	LockSalt  []byte    `json:"lock_salt,omitempty"`
+	LockData  []byte    `json:"lock_data,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// ListAllNotesForSync returns all notes with full content and lock ciphertext (parents before children).
+func (s *Store) ListAllNotesForSync() ([]NoteSyncRow, error) {
+	rows, err := s.db.Query(`SELECT id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x''), created_at, updated_at FROM notes ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []NoteSyncRow
+	for rows.Next() {
+		var r NoteSyncRow
+		if err := rows.Scan(&r.ID, &r.ParentID, &r.Title, &r.Icon, &r.Content, &r.Pinned, &r.SortOrder, &r.LockIter, &r.LockSalt, &r.LockData, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if r.LockIter == 0 {
+			r.LockSalt, r.LockData = nil, nil
+		}
+		all = append(all, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Topological sort so parents always precede children.
+	byID := map[string]NoteSyncRow{}
+	for _, n := range all {
+		byID[n.ID] = n
+	}
+	visited := map[string]bool{}
+	ordered := make([]NoteSyncRow, 0, len(all))
+	var visit func(id string)
+	visit = func(id string) {
+		if visited[id] {
+			return
+		}
+		n, ok := byID[id]
+		if !ok {
+			return
+		}
+		visited[id] = true
+		if n.ParentID != "" && !visited[n.ParentID] {
+			visit(n.ParentID)
+		}
+		ordered = append(ordered, n)
+	}
+	for _, n := range all {
+		visit(n.ID)
+	}
+	return ordered, nil
+}
+
+// GetNoteForSync returns one note with full content and lock ciphertext, or ErrNotFound.
+func (s *Store) GetNoteForSync(id string) (*NoteSyncRow, error) {
+	var r NoteSyncRow
+	err := s.db.QueryRow(`SELECT id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x''), created_at, updated_at FROM notes WHERE id=?`, id).
+		Scan(&r.ID, &r.ParentID, &r.Title, &r.Icon, &r.Content, &r.Pinned, &r.SortOrder, &r.LockIter, &r.LockSalt, &r.LockData, &r.CreatedAt, &r.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if r.LockIter == 0 {
+		r.LockSalt, r.LockData = nil, nil
+	}
+	return &r, nil
+}
+
+// SyncUpsertNote writes a note from sync/restore without emitting to sync_outbox.
+// If ParentID does not yet exist locally, it attaches at root to avoid FK failure.
+func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
+	parentID := r.ParentID
+	if parentID != "" {
+		if parentID == r.ID {
+			parentID = ""
+		} else {
+			var exists int
+			_ = s.db.QueryRow(`SELECT COUNT(*) FROM notes WHERE id=?`, parentID).Scan(&exists)
+			if exists == 0 {
+				parentID = ""
+			}
+		}
+	}
+	now := time.Now().UTC()
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = now
+	}
+	if r.UpdatedAt.IsZero() {
+		r.UpdatedAt = now
+	}
+	var saltArg, dataArg any
+	if r.LockIter > 0 && len(r.LockSalt) > 0 && len(r.LockData) > 0 {
+		saltArg, dataArg = r.LockSalt, r.LockData
+		r.Content = ""
+	} else {
+		r.LockIter = 0
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO notes (id, parent_id, title, icon, content, pinned, sort_order, lock_iter, lock_salt, lock_data, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			parent_id=excluded.parent_id, title=excluded.title, icon=excluded.icon, content=excluded.content,
+			pinned=excluded.pinned, sort_order=excluded.sort_order,
+			lock_iter=excluded.lock_iter, lock_salt=excluded.lock_salt, lock_data=excluded.lock_data,
+			updated_at=excluded.updated_at
+	`, r.ID, nullID(parentID), r.Title, r.Icon, r.Content, r.Pinned, r.SortOrder, r.LockIter, saltArg, dataArg, r.CreatedAt.UTC(), r.UpdatedAt.UTC())
+	return err
+}
+
+// SyncDeleteNote removes a note from sync without emitting to sync_outbox.
+func (s *Store) SyncDeleteNote(id string) error {
+	_, err := s.db.Exec(`DELETE FROM notes WHERE id=?`, id)
+	return err
 }
 
 // noteSubtree returns id and all its descendants.

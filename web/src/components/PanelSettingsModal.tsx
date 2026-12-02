@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Clock, Loader2, Lock, LogOut, Palette, Power, ShieldCheck, X } from 'lucide-react'
+import { Clock, Cloud, Loader2, Lock, LogOut, Palette, Power, ShieldCheck, X } from 'lucide-react'
 import { api } from '../api'
 import { useFormGuard } from '../hooks/useFormGuard'
 import { useShell } from '../shell/context'
@@ -7,9 +7,11 @@ import { usePresence } from '../shell/motion'
 import type { ThemePreference } from '../shell/theme'
 import { Segmented } from '../ui/kit'
 import type { AuthStatus } from '../types'
+import { SyncSettingsPanel } from './SyncSettingsPanel'
 
 interface Props {
   open: boolean
+  initialTab?: 'general' | 'sync'
   authStatus: AuthStatus | null
   onClose: () => void
   onUpdated: () => void
@@ -102,8 +104,9 @@ function AutostartSection({ open, onNotify }: { open: boolean; onNotify: (msg: s
   )
 }
 
-export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNotify }: Props) {
+export function PanelSettingsModal({ open, initialTab = 'general', authStatus, onClose, onUpdated, onNotify }: Props) {
   const { theme, setTheme } = useShell()
+  const [tab, setTab] = useState<'general' | 'sync'>(initialTab)
   const [newPassword, setNewPassword] = useState('')
   const [autoMinutes, setAutoMinutes] = useState(0)
   const [saving, setSaving] = useState(false)
@@ -111,9 +114,10 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
 
   useEffect(() => {
     if (!open) return
+    setTab(initialTab)
     setNewPassword('')
     setAutoMinutes(authStatus?.auto_inspect_minutes ?? 0)
-  }, [open, authStatus])
+  }, [open, initialTab, authStatus])
 
   const form = useFormGuard(open, onClose, open && !saving)
 
@@ -171,18 +175,34 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
       onMouseDown={(e) => e.target === e.currentTarget && form.requestClose()}
       {...form.formProps}
     >
-      <form onSubmit={save} className="w-full max-w-lg overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl">
-        <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
-          <div className="flex items-center gap-2 font-semibold text-ink">
-            <ShieldCheck className="h-4 w-4 text-tone-ok" />
-            <span>面板设置</span>
+      <div className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl transition-[max-width] duration-150 ${tab === 'sync' ? 'max-w-3xl' : 'max-w-lg'}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft px-5 py-3">
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 font-semibold text-ink">
+              {tab === 'sync' ? <Cloud className="h-4 w-4 text-primary" /> : <ShieldCheck className="h-4 w-4 text-tone-ok" />}
+              <span>{tab === 'sync' ? '同步与备份' : '面板设置'}</span>
+            </div>
+            <Segmented<'general' | 'sync'>
+              value={tab}
+              onChange={setTab}
+              options={[
+                { value: 'general', label: '常规设置' },
+                { value: 'sync', label: '同步与备份' },
+              ]}
+            />
           </div>
           <button type="button" onClick={onClose} aria-label="关闭" className="ui-icon-btn h-7 w-7">
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="max-h-[75vh] space-y-4 overflow-y-auto p-5 text-xs">
+        {tab === 'sync' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto p-5">
+            <SyncSettingsPanel open={open && tab === 'sync'} onNotify={onNotify} onCloseModal={onClose} />
+          </div>
+        ) : (
+        <form onSubmit={save} className="flex min-h-0 flex-1 flex-col">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline-soft bg-surface p-3.5">
             <div>
               <div className="flex items-center gap-1.5 font-medium text-ink">
@@ -293,7 +313,9 @@ export function PanelSettingsModal({ open, authStatus, onClose, onUpdated, onNot
             保存设置
           </button>
         </div>
-      </form>
+        </form>
+        )}
+      </div>
     </div>
   )
 }

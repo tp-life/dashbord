@@ -45,6 +45,11 @@ const (
 	TypeMarketChanged = "market.changed"
 	// TypeMarketAlert is a fired 行情 price alert (goes to the activity feed).
 	TypeMarketAlert = "market.alert"
+
+	// Multi-device sync & backup events.
+	TypeSyncStatus        = "sync.status"
+	TypeSyncConflict      = "sync.conflict"
+	TypeSyncProxydPending = "sync.proxyd_pending"
 )
 
 // Severities of an event as shown in the activity feed.

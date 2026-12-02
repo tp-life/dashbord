@@ -24,13 +24,19 @@ import (
 var ErrNotFound = errors.New("not found")
 
 type Store struct {
-	db     *sql.DB
-	cipher *crypto.Cipher
+	db          *sql.DB
+	cacheDB     *sql.DB
+	dbPath      string
+	cacheDBPath string
+	cipher      *crypto.Cipher
 
 	// panelMu guards panelCache, the decrypted panel settings row. It is read on every API request
 	// for auth, so caching it avoids a SQLite query plus AES decryption each time.
 	panelMu    sync.Mutex
 	panelCache *panelStoredPayload
+
+	syncHookMu sync.Mutex
+	syncHook   func(module string)
 }
 
 func Open(dbPath string, cipher *crypto.Cipher) (*Store, error) {
@@ -41,12 +47,21 @@ func Open(dbPath string, cipher *crypto.Cipher) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1) // SQLite single-writer stability
 
-	s := &Store{db: db, cipher: cipher}
+	cachePath := cachePathFor(dbPath)
+	cacheDB, err := openCacheDB(cachePath)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	s := &Store{db: db, cacheDB: cacheDB, dbPath: dbPath, cacheDBPath: cachePath, cipher: cipher}
 	if err := s.migrate(); err != nil {
+		_ = cacheDB.Close()
 		_ = db.Close()
 		return nil, err
 	}
 	if err := s.seedBuiltinInitScripts(); err != nil {
+		_ = cacheDB.Close()
 		_ = db.Close()
 		return nil, err
 	}
@@ -54,8 +69,21 @@ func Open(dbPath string, cipher *crypto.Cipher) (*Store, error) {
 	return s, nil
 }
 
+func (s *Store) DBPath() string      { return s.dbPath }
+func (s *Store) CacheDBPath() string { return s.cacheDBPath }
+
 func (s *Store) Close() error {
-	return s.db.Close()
+	var err1, err2 error
+	if s.cacheDB != nil {
+		err1 = s.cacheDB.Close()
+	}
+	if s.db != nil {
+		err2 = s.db.Close()
+	}
+	if err2 != nil {
+		return err2
+	}
+	return err1
 }
 
 func (s *Store) migrate() error {
@@ -262,6 +290,12 @@ CREATE TABLE IF NOT EXISTS app_settings (
 		return err
 	}
 	if err := s.migrateMarket(); err != nil {
+		return err
+	}
+	if err := s.migrateSync(); err != nil {
+		return err
+	}
+	if err := s.migrateSSHKeys(); err != nil {
 		return err
 	}
 	return nil
@@ -663,16 +697,20 @@ func (s *Store) CreateHost(in HostInput) (*Host, error) {
 	_, err = s.db.Exec(`
 		INSERT INTO hosts (
 			id, name, group_name, host, port, username, auth_type,
-			password_enc, key_path, key_content_enc, sudo_password_enc, use_ssh_pass_for_sudo,
+			password_enc, key_path, ssh_key_id, key_content_enc, sudo_password_enc, use_ssh_pass_for_sudo,
 			jump_host_id, via_proxy, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, id, strings.TrimSpace(in.Name), strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Host),
 		in.Port, strings.TrimSpace(in.Username), in.AuthType,
-		passEnc, strings.TrimSpace(in.KeyPath), keyEnc, sudoEnc, boolToInt(in.UseSSHPassForSudo),
+		passEnc, strings.TrimSpace(in.KeyPath), strings.TrimSpace(in.SSHKeyID), keyEnc, sudoEnc, boolToInt(in.UseSSHPassForSudo),
 		jumpHostID, boolToInt(in.ViaProxy), now, now)
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(in.LocalKeyPath) != "" {
+		_ = s.SetHostLocalKeyPath(id, in.LocalKeyPath)
+	}
+	s.RecordSyncChange(SyncModHosts, "host", id, false)
 	return s.GetHost(id)
 }
 
@@ -731,16 +769,20 @@ func (s *Store) UpdateHost(id string, in HostInput) (*Host, error) {
 	_, err = s.db.Exec(`
 		UPDATE hosts SET
 			name=?, group_name=?, host=?, port=?, username=?, auth_type=?,
-			password_enc=?, key_path=?, key_content_enc=?, sudo_password_enc=?, use_ssh_pass_for_sudo=?,
+			password_enc=?, key_path=?, ssh_key_id=?, key_content_enc=?, sudo_password_enc=?, use_ssh_pass_for_sudo=?,
 			jump_host_id=?, via_proxy=?, host_key_fp=?, updated_at=?
 		WHERE id=?
 	`, strings.TrimSpace(in.Name), strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Host),
 		in.Port, strings.TrimSpace(in.Username), in.AuthType,
-		passEnc, strings.TrimSpace(in.KeyPath), keyEnc, sudoEnc, boolToInt(in.UseSSHPassForSudo),
+		passEnc, strings.TrimSpace(in.KeyPath), strings.TrimSpace(in.SSHKeyID), keyEnc, sudoEnc, boolToInt(in.UseSSHPassForSudo),
 		jumpHostID, boolToInt(in.ViaProxy), hostKeyFP, now, id)
 	if err != nil {
 		return nil, err
 	}
+	if in.AuthType == "key_file" {
+		_ = s.SetHostLocalKeyPath(id, in.LocalKeyPath)
+	}
+	s.RecordSyncChange(SyncModHosts, "host", id, false)
 	return s.GetHost(id)
 }
 
@@ -792,6 +834,9 @@ func (s *Store) SetHostTailscaleIPs(id string, ips []string) error {
 // SetHostAddress changes only the SSH address of a host (e.g. switching it to its Tailscale IP).
 func (s *Store) SetHostAddress(id, addr string) error {
 	_, err := s.db.Exec(`UPDATE hosts SET host=?, updated_at=? WHERE id=?`, strings.TrimSpace(addr), time.Now().UTC(), id)
+	if err == nil {
+		s.RecordSyncChange(SyncModHosts, "host", id, false)
+	}
 	return err
 }
 
@@ -802,6 +847,9 @@ func (s *Store) AckHostReboot(id string) error {
 
 func (s *Store) SetHostKeyFP(id, fp string) error {
 	_, err := s.db.Exec(`UPDATE hosts SET host_key_fp=?, updated_at=? WHERE id=?`, strings.TrimSpace(fp), time.Now().UTC(), id)
+	if err == nil {
+		s.RecordSyncChange(SyncModHosts, "host", id, false)
+	}
 	return err
 }
 
@@ -840,18 +888,107 @@ func (s *Store) DeleteHost(id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	_, _ = s.db.Exec(`DELETE FROM host_local_overrides WHERE host_id=?`, id)
+	s.RecordSyncChange(SyncModHosts, "host", id, true)
 	return nil
+}
+
+// HostSyncRow holds only static, portable host configuration (runtime probes are strictly excluded).
+type HostSyncRow struct {
+	ID                string    `json:"id"`
+	Name              string    `json:"name"`
+	GroupName         string    `json:"group_name"`
+	Host              string    `json:"host"`
+	Port              int       `json:"port"`
+	Username          string    `json:"username"`
+	AuthType          string    `json:"auth_type"`
+	KeyPath           string    `json:"key_path"`
+	SSHKeyID          string    `json:"ssh_key_id"`
+	UseSSHPassForSudo bool      `json:"use_ssh_pass_for_sudo"`
+	JumpHostID        string    `json:"jump_host_id"`
+	ViaProxy          bool      `json:"via_proxy"`
+	HostKeyFP         string    `json:"host_key_fp"`
+	Password          string    `json:"password,omitempty"`
+	KeyContent        string    `json:"key_content,omitempty"`
+	SudoPassword      string    `json:"sudo_password,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+}
+
+// SyncUpsertHost inserts or updates static host config from sync without overwriting local runtime probe
+// metrics or local key_file path overrides, and without emitting to sync_outbox.
+func (s *Store) SyncUpsertHost(r HostSyncRow, includeSecrets bool) error {
+	existing, _ := s.getHostShallow(r.ID)
+	password := ""
+	keyContent := ""
+	sudoPassword := ""
+	if includeSecrets {
+		password, keyContent, sudoPassword = r.Password, r.KeyContent, r.SudoPassword
+	} else if existing != nil {
+		password, keyContent, sudoPassword = existing.Password, existing.KeyContent, existing.SudoPassword
+	}
+	passEnc, err := s.cipher.Encrypt(password)
+	if err != nil {
+		return err
+	}
+	keyEnc, err := s.cipher.Encrypt(keyContent)
+	if err != nil {
+		return err
+	}
+	sudoEnc, err := s.cipher.Encrypt(sudoPassword)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = now
+	}
+	if r.Port <= 0 {
+		r.Port = 22
+	}
+	if r.GroupName == "" {
+		r.GroupName = "默认分组"
+	}
+	if r.AuthType == "" {
+		r.AuthType = "password"
+	}
+	_, err = s.db.Exec(`
+		INSERT INTO hosts (
+			id, name, group_name, host, port, username, auth_type,
+			password_enc, key_path, ssh_key_id, key_content_enc, sudo_password_enc, use_ssh_pass_for_sudo,
+			jump_host_id, via_proxy, host_key_fp, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name=excluded.name, group_name=excluded.group_name, host=excluded.host, port=excluded.port,
+			username=excluded.username, auth_type=excluded.auth_type,
+			password_enc=excluded.password_enc, key_path=excluded.key_path, ssh_key_id=excluded.ssh_key_id,
+			key_content_enc=excluded.key_content_enc, sudo_password_enc=excluded.sudo_password_enc,
+			use_ssh_pass_for_sudo=excluded.use_ssh_pass_for_sudo, jump_host_id=excluded.jump_host_id,
+			via_proxy=excluded.via_proxy, host_key_fp=excluded.host_key_fp, updated_at=excluded.updated_at
+	`, r.ID, r.Name, r.GroupName, r.Host, r.Port, r.Username, r.AuthType,
+		passEnc, r.KeyPath, r.SSHKeyID, keyEnc, sudoEnc, boolToInt(r.UseSSHPassForSudo),
+		r.JumpHostID, boolToInt(r.ViaProxy), r.HostKeyFP, r.CreatedAt.UTC(), now)
+	return err
+}
+
+// SyncDeleteHost deletes a host from sync without emitting to outbox.
+func (s *Store) SyncDeleteHost(id string) error {
+	_, _ = s.db.Exec(`DELETE FROM host_local_overrides WHERE host_id=?`, id)
+	_, err := s.db.Exec(`DELETE FROM hosts WHERE id=?`, id)
+	return err
 }
 
 const hostSelectSQL = `
 	SELECT h.id, h.name, h.group_name, h.host, h.port, h.username, h.auth_type,
-		h.password_enc, h.key_path, h.key_content_enc, h.sudo_password_enc, h.use_ssh_pass_for_sudo,
+		h.password_enc, h.key_path, h.ssh_key_id, COALESCE(sk.name, ''), COALESCE(sk.private_key_enc, ''), COALESCE(sk.passphrase_enc, ''), COALESCE(ho.local_key_path, ''),
+		h.key_content_enc, h.sudo_password_enc, h.use_ssh_pass_for_sudo,
 		h.jump_host_id, COALESCE(j.name, ''), h.host_key_fp, h.via_proxy,
 		h.os_info, h.os_family, h.arch, h.last_boot_time, h.previous_boot_time, h.rebooted_recently, h.uptime_text,
 		h.cpu_usage, h.mem_usage, h.disk_usage, h.installed_tools_json, h.tailscale_ips, h.status, h.last_error,
 		h.last_checked_at, h.created_at, h.updated_at
 	FROM hosts h
 	LEFT JOIN hosts j ON j.id = h.jump_host_id
+	LEFT JOIN ssh_keys sk ON sk.id = h.ssh_key_id
+	LEFT JOIN host_local_overrides ho ON ho.host_id = h.id
 `
 
 func (s *Store) getHostShallow(id string) (*Host, error) {
@@ -944,14 +1081,15 @@ type scanner interface {
 
 func (s *Store) scanHost(sc scanner) (*Host, error) {
 	var h Host
-	var passEnc, keyEnc, sudoEnc, toolsJSON string
+	var passEnc, keyEnc, sudoEnc, skPrivEnc, skPassEnc, toolsJSON string
 	var useSSHPass, rebooted, viaProxy int
 	var lastChecked sql.NullTime
 	var tsIPs string
 
 	err := sc.Scan(
 		&h.ID, &h.Name, &h.GroupName, &h.Host, &h.Port, &h.Username, &h.AuthType,
-		&passEnc, &h.KeyPath, &keyEnc, &sudoEnc, &useSSHPass,
+		&passEnc, &h.KeyPath, &h.SSHKeyID, &h.SSHKeyName, &skPrivEnc, &skPassEnc, &h.LocalKeyPath,
+		&keyEnc, &sudoEnc, &useSSHPass,
 		&h.JumpHostID, &h.JumpHostName, &h.HostKeyFP, &viaProxy,
 		&h.OSInfo, &h.OSFamily, &h.Arch, &h.LastBootTime, &h.PreviousBootTime, &rebooted, &h.UptimeText,
 		&h.CPUUsage, &h.MemUsage, &h.DiskUsage, &toolsJSON, &tsIPs, &h.Status, &h.LastError,
@@ -990,6 +1128,24 @@ func (s *Store) scanHost(sc scanner) (*Host, error) {
 	if sudoEnc != "" {
 		h.HasSudoPassword = true
 		h.SudoPassword, _ = s.cipher.Decrypt(sudoEnc)
+	}
+	if h.AuthType == "managed_key" && h.SSHKeyID != "" && skPrivEnc != "" {
+		if plain, err := s.cipher.Decrypt(skPrivEnc); err == nil && plain != "" {
+			h.KeyContent = plain
+			h.HasKeyContent = true
+		}
+		if skPassEnc != "" {
+			h.ManagedKeyPassphrase, _ = s.cipher.Decrypt(skPassEnc)
+		}
+	}
+	if h.AuthType == "key_file" {
+		eff := h.LocalKeyPath
+		if eff == "" {
+			eff = h.KeyPath
+		}
+		if eff != "" && !checkLocalKeyFileExists(eff) {
+			h.KeyFileMissing = true
+		}
 	}
 	return &h, nil
 }

@@ -8,15 +8,28 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
+
+// ErrNotFound is returned by Get or Head when the object does not exist (HTTP 404).
+var ErrNotFound = errors.New("object not found")
+
+// ObjectInfo describes one object in a bucket.
+type ObjectInfo struct {
+	Key          string
+	Size         int64
+	LastModified time.Time
+	ETag         string
+}
 
 // Config addresses one bucket.
 type Config struct {
@@ -71,6 +84,22 @@ func escapeKey(key string) string {
 	return strings.Join(parts, "/")
 }
 
+// SetHTTPClient overrides the underlying HTTP client (useful for tests or custom transports).
+func (c *Client) SetHTTPClient(hc *http.Client) {
+	if hc != nil {
+		c.http = hc
+	}
+}
+
+// bucketURL returns the bucket root URL (without trailing object key).
+func (c *Client) bucketURL() string {
+	u, _ := url.Parse(c.cfg.Endpoint)
+	if c.cfg.PathStyle {
+		return fmt.Sprintf("%s://%s/%s", u.Scheme, u.Host, c.cfg.Bucket)
+	}
+	return fmt.Sprintf("%s://%s.%s/", u.Scheme, c.cfg.Bucket, u.Host)
+}
+
 // ObjectURL is where the object lives on the storage endpoint.
 func (c *Client) ObjectURL(key string) string {
 	u, _ := url.Parse(c.cfg.Endpoint)
@@ -91,7 +120,7 @@ func (c *Client) PublicURL(key string) string {
 	return c.ObjectURL(key)
 }
 
-// Put uploads body under key.
+// Put uploads body under key (for public assets such as note images).
 func (c *Client) Put(ctx context.Context, key string, body []byte, contentType string) error {
 	h := http.Header{}
 	h.Set("Content-Type", contentType)
@@ -102,9 +131,167 @@ func (c *Client) Put(ctx context.Context, key string, body []byte, contentType s
 	return c.do(ctx, http.MethodPut, key, body, h)
 }
 
-// Delete removes key.
+// PutPrivate uploads a private object under key without public-read ACL or public caching headers.
+func (c *Client) PutPrivate(ctx context.Context, key string, body []byte, contentType string) error {
+	h := http.Header{}
+	if contentType != "" {
+		h.Set("Content-Type", contentType)
+	} else {
+		h.Set("Content-Type", "application/octet-stream")
+	}
+	return c.do(ctx, http.MethodPut, key, body, h)
+}
+
+// Get downloads the full body of key, returning ErrNotFound on HTTP 404.
+func (c *Client) Get(ctx context.Context, key string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.ObjectURL(key), nil)
+	if err != nil {
+		return nil, err
+	}
+	c.Sign(req, nil)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("连接对象存储失败: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, ErrNotFound
+	}
+	if resp.StatusCode/100 != 2 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return nil, fmt.Errorf("对象存储返回 %s: %s", resp.Status, summarizeError(msg))
+	}
+	return io.ReadAll(resp.Body)
+}
+
+// Head fetches metadata for key, returning ErrNotFound on HTTP 404.
+func (c *Client) Head(ctx context.Context, key string) (ObjectInfo, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, c.ObjectURL(key), nil)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
+	c.Sign(req, nil)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return ObjectInfo{}, fmt.Errorf("连接对象存储失败: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return ObjectInfo{}, ErrNotFound
+	}
+	if resp.StatusCode/100 != 2 {
+		return ObjectInfo{}, fmt.Errorf("对象存储返回 %s", resp.Status)
+	}
+	info := ObjectInfo{
+		Key:  key,
+		ETag: strings.Trim(resp.Header.Get("ETag"), `"`),
+	}
+	if cl := resp.Header.Get("Content-Length"); cl != "" {
+		info.Size, _ = strconv.ParseInt(cl, 10, 64)
+	} else if resp.ContentLength >= 0 {
+		info.Size = resp.ContentLength
+	}
+	if lm := resp.Header.Get("Last-Modified"); lm != "" {
+		if t, err := http.ParseTime(lm); err == nil {
+			info.LastModified = t.UTC()
+		}
+	}
+	return info, nil
+}
+
+type listBucketResult struct {
+	IsTruncated           bool   `xml:"IsTruncated"`
+	NextContinuationToken string `xml:"NextContinuationToken"`
+	Contents              []struct {
+		Key          string `xml:"Key"`
+		LastModified string `xml:"LastModified"`
+		ETag         string `xml:"ETag"`
+		Size         int64  `xml:"Size"`
+	} `xml:"Contents"`
+}
+
+// List enumerates all objects matching prefix (optionally starting strictly after startAfter)
+// using S3 ListObjectsV2 pagination.
+func (c *Client) List(ctx context.Context, prefix, startAfter string) ([]ObjectInfo, error) {
+	var out []ObjectInfo
+	token := ""
+	base := c.bucketURL()
+	for {
+		u, err := url.Parse(base)
+		if err != nil {
+			return nil, err
+		}
+		q := u.Query()
+		q.Set("list-type", "2")
+		if prefix != "" {
+			q.Set("prefix", prefix)
+		}
+		if startAfter != "" && token == "" {
+			q.Set("start-after", startAfter)
+		}
+		if token != "" {
+			q.Set("continuation-token", token)
+		}
+		u.RawQuery = q.Encode()
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		c.Sign(req, nil)
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("连接对象存储失败: %w", err)
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if resp.StatusCode/100 != 2 {
+			return nil, fmt.Errorf("对象存储返回 %s: %s", resp.Status, summarizeError(body))
+		}
+		var page listBucketResult
+		if err := xml.Unmarshal(body, &page); err != nil {
+			return nil, fmt.Errorf("解析对象列表失败: %w", err)
+		}
+		for _, item := range page.Contents {
+			lm, _ := time.Parse(time.RFC3339Nano, item.LastModified)
+			if lm.IsZero() {
+				lm, _ = time.Parse(time.RFC3339, item.LastModified)
+			}
+			out = append(out, ObjectInfo{
+				Key:          item.Key,
+				Size:         item.Size,
+				LastModified: lm.UTC(),
+				ETag:         strings.Trim(item.ETag, `"`),
+			})
+		}
+		if !page.IsTruncated || page.NextContinuationToken == "" {
+			break
+		}
+		token = page.NextContinuationToken
+	}
+	return out, nil
+}
+
+// Delete removes key. Deleting a non-existent key is treated as success (idempotent S3 behavior).
 func (c *Client) Delete(ctx context.Context, key string) error {
-	return c.do(ctx, http.MethodDelete, key, nil, http.Header{})
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.ObjectURL(key), nil)
+	if err != nil {
+		return err
+	}
+	c.Sign(req, nil)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("连接对象存储失败: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode/100 == 2 {
+		return nil
+	}
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+	return fmt.Errorf("对象存储返回 %s: %s", resp.Status, summarizeError(msg))
 }
 
 func (c *Client) do(ctx context.Context, method, key string, body []byte, h http.Header) error {

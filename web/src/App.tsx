@@ -1,6 +1,6 @@
 import { Logo } from './ui/Logo'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, CheckCircle2, Loader2, Lock, Monitor, Moon, Sun, X } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Cloud, Loader2, Lock, Monitor, Moon, Sun, X } from 'lucide-react'
 import { AppShell } from './shell/Layout'
 import { usePresence } from './shell/motion'
 import { useThemeController } from './shell/theme'
@@ -104,6 +104,7 @@ export default function App() {
   const [loggingIn, setLoggingIn] = useState(false)
   const [loginErr, setLoginErr] = useState('')
   const [panelSettingsOpen, setPanelSettingsOpen] = useState(false)
+  const [panelSettingsTab, setPanelSettingsTab] = useState<'general' | 'sync'>('general')
   const [connectorsOpen, setConnectorsOpen] = useState<{ focus?: string } | null>(null)
 
   // Module manifests: which connector modules exist and are enabled (polled for health dots).
@@ -235,6 +236,18 @@ export default function App() {
   }, [])
   const themeCommands = useMemo<CommandItem[]>(
     () => [
+      {
+        id: 'open-sync-settings',
+        category: '面板设置',
+        title: '同步与备份设置（R2 / 恢复中心）',
+        sub: '多端加密同步、模块选择、空间配额与快照回滚',
+        icon: Cloud,
+        module,
+        run: () => {
+          setPanelSettingsTab('sync')
+          setPanelSettingsOpen(true)
+        },
+      },
       { id: 'theme-system', category: '外观主题', title: '外观：跟随系统', sub: theme === 'system' ? '当前' : '自动切换浅色/深色', icon: Monitor, module, run: () => setTheme('system') },
       { id: 'theme-light', category: '外观主题', title: '外观：浅色模式', sub: theme === 'light' ? '当前' : '清透冷白', icon: Sun, module, run: () => setTheme('light') },
       { id: 'theme-dark', category: '外观主题', title: '外观：深色模式', sub: theme === 'dark' ? '当前' : '深石墨灰', icon: Moon, module, run: () => setTheme('dark') },
@@ -441,8 +454,12 @@ export default function App() {
 
         <PanelSettingsModal
           open={panelSettingsOpen}
+          initialTab={panelSettingsTab}
           authStatus={authStatus}
-          onClose={() => setPanelSettingsOpen(false)}
+          onClose={() => {
+            setPanelSettingsOpen(false)
+            setPanelSettingsTab('general')
+          }}
           onUpdated={refreshAuth}
           onNotify={notify}
         />

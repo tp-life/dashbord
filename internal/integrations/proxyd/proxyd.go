@@ -371,3 +371,64 @@ func (p *Integration) handleConsole(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
+
+// ExportConfigYAML fetches proxyd's full YAML configuration via GET /api/config/export.
+func (p *Integration) ExportConfigYAML(ctx context.Context) (string, string, error) {
+	c, err := p.Client()
+	if err != nil {
+		return "", "", err
+	}
+	resp, err := c.DoRaw(ctx, http.MethodGet, "/api/config/export", nil, nil)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return "", "", err
+	}
+	if resp.StatusCode/100 != 2 {
+		return "", "", fmt.Errorf("proxyd 导出配置失败 (%s): %s", resp.Status, strings.TrimSpace(string(body)))
+	}
+	return string(body), resp.Header.Get("X-Proxyd-Config-Digest"), nil
+}
+
+// PreviewImportYAML posts candidate YAML to proxyd's /api/config/import/preview.
+func (p *Integration) PreviewImportYAML(ctx context.Context, yamlText string) (map[string]any, error) {
+	return p.postConfigYAML(ctx, "/api/config/import/preview", yamlText, "")
+}
+
+// ImportConfigYAML applies candidate YAML to proxyd via /api/config/import.
+func (p *Integration) ImportConfigYAML(ctx context.Context, yamlText, digest string) (map[string]any, error) {
+	return p.postConfigYAML(ctx, "/api/config/import", yamlText, digest)
+}
+
+func (p *Integration) postConfigYAML(ctx context.Context, path, yamlText, digest string) (map[string]any, error) {
+	c, err := p.Client()
+	if err != nil {
+		return nil, err
+	}
+	h := http.Header{"Content-Type": []string{"application/x-yaml; charset=utf-8"}}
+	if digest != "" {
+		h.Set("X-Proxyd-Config-Digest", digest)
+	}
+	resp, err := c.DoRaw(ctx, http.MethodPost, path, strings.NewReader(yamlText), h)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode/100 != 2 {
+		return nil, fmt.Errorf("proxyd 配置操作失败 (%s): %s", resp.Status, strings.TrimSpace(string(body)))
+	}
+	out := map[string]any{}
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &out); err != nil {
+			out["raw"] = string(body)
+		}
+	}
+	return out, nil
+}

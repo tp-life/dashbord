@@ -1,7 +1,9 @@
 package objstore
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -62,5 +64,121 @@ func TestPutAgainstServer(t *testing.T) {
 	err := c.Put(context.Background(), "deny.png", []byte("x"), "image/png")
 	if err == nil || !strings.Contains(err.Error(), "AccessDenied · Access Denied") {
 		t.Fatalf("error should summarise S3 XML: %v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGetHeadListDeletePrivate(t *testing.T) {
+	objects := map[string][]byte{}
+	var seenACL bool
+	var listCalls int
+
+	c, err := New(Config{
+		Endpoint:  "https://acc.r2.cloudflarestorage.com",
+		Bucket:    "sync-priv",
+		Region:    "auto",
+		AccessKey: "ak",
+		SecretKey: "sk",
+		PathStyle: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Header.Get("Authorization") == "" || r.Header.Get("x-amz-date") == "" {
+				t.Fatalf("missing SigV4 headers on %s %s", r.Method, r.URL)
+			}
+			if r.Header.Get("x-amz-acl") != "" {
+				seenACL = true
+			}
+			if r.URL.Query().Get("list-type") == "2" {
+				listCalls++
+				if r.URL.Query().Get("continuation-token") == "" {
+					xmlBody := `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult>
+  <IsTruncated>true</IsTruncated>
+  <NextContinuationToken>tok-2</NextContinuationToken>
+  <Contents>
+    <Key>dashbord-sync/sync/notes/logs/devA/00000001.enc</Key>
+    <LastModified>2026-12-01T10:00:00.000Z</LastModified>
+    <ETag>"etag1"</ETag>
+    <Size>128</Size>
+  </Contents>
+</ListBucketResult>`
+					return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(xmlBody))}, nil
+				}
+				xmlBody := `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult>
+  <IsTruncated>false</IsTruncated>
+  <Contents>
+    <Key>dashbord-sync/sync/notes/logs/devA/00000002.enc</Key>
+    <LastModified>2026-12-01T10:05:00.000Z</LastModified>
+    <ETag>"etag2"</ETag>
+    <Size>256</Size>
+  </Contents>
+</ListBucketResult>`
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(xmlBody))}, nil
+			}
+			key := strings.TrimPrefix(r.URL.Path, "/sync-priv/")
+			switch r.Method {
+			case http.MethodPut:
+				b, _ := io.ReadAll(r.Body)
+				objects[key] = b
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+			case http.MethodGet:
+				b, ok := objects[key]
+				if !ok {
+					return &http.Response{StatusCode: 404, Status: "404 Not Found", Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(b))}, nil
+			case http.MethodHead:
+				b, ok := objects[key]
+				if !ok {
+					return &http.Response{StatusCode: 404, Status: "404 Not Found", Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+				}
+				h := http.Header{}
+				h.Set("ETag", `"abc"`)
+				h.Set("Last-Modified", "Tue, 01 Dec 2026 10:00:00 GMT")
+				return &http.Response{StatusCode: 200, ContentLength: int64(len(b)), Header: h, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+			case http.MethodDelete:
+				delete(objects, key)
+				return &http.Response{StatusCode: 204, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+			default:
+				return &http.Response{StatusCode: 405, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+			}
+		}),
+	})
+
+	ctx := context.Background()
+	if err := c.PutPrivate(ctx, "dashbord-sync/meta.json", []byte(`{"version":1}`), "application/json"); err != nil {
+		t.Fatal(err)
+	}
+	if seenACL {
+		t.Fatal("PutPrivate must never set x-amz-acl")
+	}
+	got, err := c.Get(ctx, "dashbord-sync/meta.json")
+	if err != nil || string(got) != `{"version":1}` {
+		t.Fatalf("Get: %v %q", err, string(got))
+	}
+	info, err := c.Head(ctx, "dashbord-sync/meta.json")
+	if err != nil || info.Size != 13 || info.ETag != "abc" {
+		t.Fatalf("Head: %v %+v", err, info)
+	}
+	if _, err := c.Get(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+	list, err := c.List(ctx, "dashbord-sync/sync/notes/logs/", "")
+	if err != nil || len(list) != 2 || listCalls != 2 || list[1].Size != 256 {
+		t.Fatalf("List: err=%v calls=%d items=%+v", err, listCalls, list)
+	}
+	if err := c.Delete(ctx, "dashbord-sync/meta.json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Head(ctx, "dashbord-sync/meta.json"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after delete, got %v", err)
 	}
 }

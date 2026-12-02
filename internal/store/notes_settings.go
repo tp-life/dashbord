@@ -88,5 +88,39 @@ func (s *Store) SaveNotesSettings(ns NotesSettings) error {
 		INSERT INTO app_settings (key, value_enc, updated_at) VALUES (?, ?, ?)
 		ON CONFLICT(key) DO UPDATE SET value_enc=excluded.value_enc, updated_at=excluded.updated_at
 	`, notesSettingsKey, enc, time.Now().UTC())
+	if err == nil {
+		s.RecordSyncChange(SyncModNotes, "settings", "typography", false)
+	}
+	return err
+}
+
+// SyncSaveNotesTypography updates only typography fields (theme/code_theme/width) from sync,
+// strictly preserving the local machine's ImageStore configuration and never emitting to outbox.
+func (s *Store) SyncSaveNotesTypography(theme, codeTheme, width string) error {
+	cur, err := s.GetNotesSettings()
+	if err != nil {
+		cur = DefaultNotesSettings()
+	}
+	if theme != "" {
+		cur.Theme = theme
+	}
+	if codeTheme != "" {
+		cur.CodeTheme = codeTheme
+	}
+	if width != "" {
+		cur.Width = width
+	}
+	raw, err := json.Marshal(cur)
+	if err != nil {
+		return err
+	}
+	enc, err := s.cipher.Encrypt(string(raw))
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`
+		INSERT INTO app_settings (key, value_enc, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value_enc=excluded.value_enc, updated_at=excluded.updated_at
+	`, notesSettingsKey, enc, time.Now().UTC())
 	return err
 }

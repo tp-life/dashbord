@@ -110,5 +110,46 @@ func (s *Store) SaveConnector(id string, in ConnectorInput) (*Connector, error) 
 	if err != nil {
 		return nil, err
 	}
+	if id == "tailscale" {
+		s.RecordSyncChange(SyncModTailscale, "config", "tailscale", false)
+	}
 	return s.GetConnector(id)
+}
+
+// SyncSaveTailscalePortableSettings updates ONLY the portable Tailscale connector fields
+// (login_servers, headscale_user, headscale_host) while preserving local binary/privilege/target
+// and enabled state, and NEVER emitting to sync_outbox.
+func (s *Store) SyncSaveTailscalePortableSettings(loginServers, headscaleUser, headscaleHost string) error {
+	cur, err := s.GetConnector("tailscale")
+	if err != nil {
+		return err
+	}
+	settings := map[string]string{}
+	for k, v := range cur.Settings {
+		settings[k] = v
+	}
+	if loginServers != "" {
+		settings["login_servers"] = loginServers
+	} else {
+		delete(settings, "login_servers")
+	}
+	if headscaleUser != "" {
+		settings["headscale_user"] = headscaleUser
+	} else {
+		delete(settings, "headscale_user")
+	}
+	if headscaleHost != "" {
+		settings["headscale_host"] = headscaleHost
+	} else {
+		delete(settings, "headscale_host")
+	}
+	enc, err := s.marshalEncryptedJSON(connectorPayload{Settings: settings, Secrets: cur.Secrets})
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`
+		INSERT INTO connectors (id, enabled, config_enc, updated_at) VALUES ('tailscale', ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET config_enc=excluded.config_enc, updated_at=excluded.updated_at
+	`, boolToInt(cur.Enabled), enc, time.Now().UTC())
+	return err
 }

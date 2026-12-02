@@ -21,8 +21,12 @@ type Host struct {
 	Host              string         `json:"host"`
 	Port              int            `json:"port"`
 	Username          string         `json:"username"`
-	AuthType          string         `json:"auth_type"` // password | key_file | key_content
+	AuthType          string         `json:"auth_type"` // password | key_file | key_content | managed_key
 	KeyPath           string         `json:"key_path"`
+	SSHKeyID          string         `json:"ssh_key_id"`
+	SSHKeyName        string         `json:"ssh_key_name,omitempty"`
+	LocalKeyPath      string         `json:"local_key_path,omitempty"`   // machine-local override for key_file (never synced)
+	KeyFileMissing    bool           `json:"key_file_missing,omitempty"` // gentle UI warning when key_file doesn't exist on this machine
 	UseSSHPassForSudo bool           `json:"use_ssh_pass_for_sudo"`
 	JumpHostID        string         `json:"jump_host_id"`
 	JumpHostName      string         `json:"jump_host_name,omitempty"`
@@ -50,11 +54,12 @@ type Host struct {
 	UpdatedAt         time.Time      `json:"updated_at"`
 
 	// Decrypted secrets & resolved SSH bastion hops (never serialized to JSON)
-	Password      string                `json:"-"`
-	KeyContent    string                `json:"-"`
-	SudoPassword  string                `json:"-"`
-	JumpChain     []*Host               `json:"-"`
-	SaveHostKeyFP func(fp string) error `json:"-"`
+	Password             string                `json:"-"`
+	KeyContent           string                `json:"-"`
+	ManagedKeyPassphrase string                `json:"-"`
+	SudoPassword         string                `json:"-"`
+	JumpChain            []*Host               `json:"-"`
+	SaveHostKeyFP        func(fp string) error `json:"-"`
 }
 
 // EffectiveSudoPassword returns the sudo password to use for privilege elevation.
@@ -77,6 +82,8 @@ type HostInput struct {
 	AuthType     string `json:"auth_type"`
 	Password     string `json:"password"`
 	KeyPath      string `json:"key_path"`
+	SSHKeyID     string `json:"ssh_key_id"`
+	LocalKeyPath string `json:"local_key_path"`
 	KeyContent   string `json:"key_content"`
 	SudoPassword string `json:"sudo_password"`
 	// ClearPassword / ClearSudoPassword remove a saved secret (an empty field keeps it).

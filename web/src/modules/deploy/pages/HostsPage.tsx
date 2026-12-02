@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Cable, Edit2, Fingerprint, GitBranch, Globe2, Loader2, Network, Plus, Radio, Server, ShieldCheck, Terminal, Trash2, Wrench, X } from 'lucide-react'
+import { AlertTriangle, Cable, Edit2, Fingerprint, GitBranch, Globe2, KeyRound, Loader2, Network, Plus, Radio, Server, ShieldCheck, Terminal, Trash2, Wrench, X } from 'lucide-react'
 import { api } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import { useFormGuard } from '../../../hooks/useFormGuard'
-import type { Deployment, Host, HostInput } from '../../../types'
+import type { Deployment, Host, HostInput, SSHKey } from '../../../types'
 import { EmptyState, Page, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar } from '../../../ui/kit'
 import { inTailnet, isDarwin, isTailnetAddress } from '../platform'
 import type { DeployHostRequest } from '../../../shell/live'
+import { SSHKeysModal } from '../components/SSHKeysModal'
 
 interface Props {
   hosts: Host[]
@@ -35,6 +36,8 @@ const emptyHost: HostInput = {
   auth_type: 'password',
   password: '',
   key_path: '~/.ssh/id_ed25519',
+  ssh_key_id: '',
+  local_key_path: '',
   key_content: '',
   sudo_password: '',
   clear_password: false,
@@ -46,9 +49,11 @@ const emptyHost: HostInput = {
 
 export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpenInit, onOpenHeadscale, onOpenProxyNode, onOpenTailnet, onOpenFrp, request, onRequestConfirm, onNotify, onOpenInstances }: Props) {
   const [modalOpen, setModalOpen] = useState(false)
+  const [sshKeysModalOpen, setSshKeysModalOpen] = useState(false)
   const [editing, setEditing] = useState<Host | null>(null)
   const [form, setForm] = useState<HostInput>(emptyHost)
   const [sshKeys, setSshKeys] = useState<string[]>([])
+  const [managedKeys, setManagedKeys] = useState<SSHKey[]>([])
   const [saving, setSaving] = useState(false)
   const [probingId, setProbingId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
@@ -56,8 +61,15 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
 
   const hostForm = useFormGuard(modalOpen, () => setModalOpen(false), modalOpen && !saving)
 
+  const refreshManagedKeys = () => {
+    api<{ ssh_keys: SSHKey[] }>('/api/deploy/ssh-keys')
+      .then((r) => setManagedKeys(r.ssh_keys || []))
+      .catch(() => {})
+  }
+
   useEffect(() => {
     api<string[]>('/api/fs/ssh-keys').then(setSshKeys).catch(() => {})
+    refreshManagedKeys()
   }, [])
 
   const groups = useMemo(() => {
@@ -128,6 +140,8 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
       auth_type: h.auth_type,
       password: '',
       key_path: h.key_path || sshKeys[0] || '~/.ssh/id_ed25519',
+      ssh_key_id: h.ssh_key_id || '',
+      local_key_path: h.local_key_path || '',
       key_content: '',
       sudo_password: '',
       clear_password: false,
@@ -238,9 +252,15 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
           )
         }
         actions={
-          <button onClick={openCreate} className="ui-btn ui-btn-primary ui-btn-lg">
-            <Plus className="h-4 w-4" /> 添加机器
-          </button>
+          <div className="flex items-center gap-2">
+            <button onClick={() => setSshKeysModalOpen(true)} className="ui-btn ui-btn-lg">
+              <KeyRound className="h-4 w-4" /> SSH 密钥库
+              {managedKeys.length > 0 && <span className="font-mono text-[11px] text-muted">{managedKeys.length}</span>}
+            </button>
+            <button onClick={openCreate} className="ui-btn ui-btn-primary ui-btn-lg">
+              <Plus className="h-4 w-4" /> 添加机器
+            </button>
+          </div>
         }
       />
 
@@ -344,8 +364,23 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                                 </Tag>
                               )}
                             </div>
-                            <div className="mt-1 max-w-[320px] truncate text-[12px] text-muted" title={h.key_path}>
-                              {h.auth_type === 'password' ? '密码登录' : h.auth_type === 'key_file' ? h.key_path : '私钥文本'}
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-muted" title={h.local_key_path || h.key_path}>
+                              <span className="max-w-[260px] truncate">
+                                {h.auth_type === 'password'
+                                  ? '密码登录'
+                                  : h.auth_type === 'managed_key'
+                                  ? `托管密钥：${h.ssh_key_name || '未选择'}`
+                                  : h.auth_type === 'key_file'
+                                  ? h.local_key_path
+                                    ? `${h.local_key_path}（本机覆盖）`
+                                    : h.key_path
+                                  : '私钥文本'}
+                              </span>
+                              {h.key_file_missing && (
+                                <Pill tone="warn" title="此机器配置了本机私钥文件，但当前电脑上未找到该路径，可在编辑中设置本机路径覆盖">
+                                  <AlertTriangle className="h-3 w-3" /> 本机缺私钥文件
+                                </Pill>
+                              )}
                               {h.username !== 'root' && (
                                 <span className="text-muted-soft"> · sudo {h.has_sudo_password ? '独立密码' : h.use_ssh_pass_for_sudo ? '复用 SSH 密码' : '免密'}</span>
                               )}
@@ -519,9 +554,10 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
 
               <div>
                 <label className="ui-label">SSH 认证方式</label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   {[
                     { id: 'password', label: '密码登录' },
+                    { id: 'managed_key', label: '托管密钥库' },
                     { id: 'key_file', label: '本机私钥文件' },
                     { id: 'key_content', label: '粘贴私钥文本' },
                   ].map((opt) => (
@@ -529,7 +565,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                       type="button"
                       key={opt.id}
                       onClick={() => setForm({ ...form, auth_type: opt.id as any })}
-                      className={`h-9 rounded-lg border px-3 font-medium transition ${
+                      className={`h-9 rounded-lg border px-2.5 text-[12px] font-medium transition ${
                         form.auth_type === opt.id
                           ? 'border-hairline-strong bg-tone-info-soft text-tone-info'
                           : 'border-hairline bg-surface text-muted'
@@ -540,6 +576,37 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                   ))}
                 </div>
               </div>
+
+              {form.auth_type === 'managed_key' && (
+                <div className="space-y-2 rounded-lg border border-hairline-soft bg-surface p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="ui-label mb-0">选择托管 SSH 密钥（可多台机器共用）</label>
+                    <button
+                      type="button"
+                      onClick={() => setSshKeysModalOpen(true)}
+                      className="text-[12px] text-primary hover:underline"
+                    >
+                      管理密钥库
+                    </button>
+                  </div>
+                  <select
+                    required
+                    value={form.ssh_key_id || ''}
+                    onChange={(e) => setForm({ ...form, ssh_key_id: e.target.value })}
+                    className="ui-select"
+                  >
+                    <option value="">请选择一把密钥…</option>
+                    {managedKeys.map((k) => (
+                      <option key={k.id} value={k.id}>
+                        {k.name} {k.fingerprint ? `(${k.fingerprint.slice(0, 22)}…)` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="text-[11px] text-muted">
+                    一次录入即可供多台服务器复用；在「设置 → 同步与备份」中开启「凭据加密同步」后，换新电脑开箱即连。
+                  </div>
+                </div>
+              )}
 
               {form.auth_type === 'password' && (
                 <div>
@@ -559,35 +626,47 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
               )}
 
               {form.auth_type === 'key_file' && (
-                <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="ui-label">本机私钥路径</label>
-                    <input
-                      list="local-ssh-keys"
-                      value={form.key_path}
-                      onChange={(e) => setForm({ ...form, key_path: e.target.value })}
-                      className="ui-input font-mono"
-                    />
-                    <datalist id="local-ssh-keys">
-                      {sshKeys.map((k) => (
-                        <option key={k} value={k} />
-                      ))}
-                    </datalist>
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="ui-label">私钥路径（多端同步时自动归一化为 ~/）</label>
+                      <input
+                        list="local-ssh-keys"
+                        value={form.key_path}
+                        onChange={(e) => setForm({ ...form, key_path: e.target.value })}
+                        className="ui-input font-mono"
+                      />
+                      <datalist id="local-ssh-keys">
+                        {sshKeys.map((k) => (
+                          <option key={k} value={k} />
+                        ))}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label className="ui-label">
+                        私钥口令 Passphrase（无则留空）{' '}
+                        {editing?.has_password && (
+                          <SavedSecret cleared={!!form.clear_password} onToggle={(v) => setForm({ ...form, clear_password: v, password: v ? '' : form.password })} />
+                        )}
+                      </label>
+                      <input
+                        type="password"
+                        value={form.password}
+                        disabled={form.clear_password}
+                        placeholder={form.clear_password ? '保存后将清除已保存的口令' : ''}
+                        onChange={(e) => setForm({ ...form, password: e.target.value })}
+                        className="ui-input"
+                      />
+                    </div>
                   </div>
                   <div>
-                    <label className="ui-label">
-                      私钥口令 Passphrase（无则留空）{' '}
-                      {editing?.has_password && (
-                        <SavedSecret cleared={!!form.clear_password} onToggle={(v) => setForm({ ...form, clear_password: v, password: v ? '' : form.password })} />
-                      )}
-                    </label>
+                    <label className="ui-label">本机路径覆盖（可选 · 仅本机生效，绝不同步到云端）</label>
                     <input
-                      type="password"
-                      value={form.password}
-                      disabled={form.clear_password}
-                      placeholder={form.clear_password ? '保存后将清除已保存的口令' : ''}
-                      onChange={(e) => setForm({ ...form, password: e.target.value })}
-                      className="ui-input"
+                      list="local-ssh-keys"
+                      value={form.local_key_path || ''}
+                      onChange={(e) => setForm({ ...form, local_key_path: e.target.value })}
+                      placeholder="若本机私钥存放位置与其他电脑不同，可在此覆盖路径"
+                      className="ui-input font-mono"
                     />
                   </div>
                 </div>
@@ -680,6 +759,15 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
           </form>
         </div>
       )}
+      <SSHKeysModal
+        open={sshKeysModalOpen}
+        onClose={() => setSshKeysModalOpen(false)}
+        onChanged={() => {
+          refreshManagedKeys()
+          onRefresh()
+        }}
+        onNotify={onNotify}
+      />
     </Page>
   )
 }
