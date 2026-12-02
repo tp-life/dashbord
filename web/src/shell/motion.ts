@@ -114,19 +114,27 @@ export const ENTER_X: Keyframe[] = [
  * FLIP reordering: children with data-flip-id glide from their previous position to the new one
  * whenever `key` changes (e.g. the card order while editing the layout).
  */
-export function useFlip(container: RefObject<HTMLElement | null>, key: string) {
+export function useFlip(
+  container: RefObject<HTMLElement | null>,
+  key: string,
+  opts?: { skipId?: string | null; resetKey?: unknown },
+) {
   const rects = useRef(new Map<string, DOMRect>())
+  const prevReset = useRef(opts?.resetKey)
   useLayoutEffect(() => {
     const c = container.current
     if (!c) return
     const cr = c.getBoundingClientRect()
     const els = Array.from(c.querySelectorAll<HTMLElement>('[data-flip-id]'))
+    const didReset = prevReset.current !== opts?.resetKey
+    prevReset.current = opts?.resetKey
     const next = new Map<string, DOMRect>()
     for (const el of els) {
       const id = el.dataset.flipId!
       const b = el.getBoundingClientRect()
       const r = new DOMRect(b.left - cr.left, b.top - cr.top, b.width, b.height)
       next.set(id, r)
+      if (didReset || id === opts?.skipId) continue
       const prev = rects.current.get(id)
       if (!prev || reducedMotion() || !el.animate) continue
       const dx = prev.left - r.left
@@ -138,5 +146,5 @@ export function useFlip(container: RefObject<HTMLElement | null>, key: string) {
       })
     }
     rects.current = next
-  }, [container, key])
+  }, [container, key, opts?.resetKey, opts?.skipId])
 }

@@ -45,6 +45,26 @@ import (
 // version is stamped at build time: -ldflags "-X main.version=v1.2.3".
 var version = "dev"
 
+var defaultHomeOrder = []string{
+	"alerts",
+	"schedule",
+	"notes",
+	"github-trending",
+	"rss",
+	"market-cn",
+	"market-crypto",
+	"market-hk",
+	"market-us",
+	"projects",
+	"deploy",
+	"local",
+	workspace.ConnectorsSlot,
+	"tasks",
+	"activity",
+}
+
+var defaultHomeSide = []string{"tasks", "activity"}
+
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-v" || os.Args[1] == "version") {
 		fmt.Println("dashbord", version)
@@ -139,22 +159,8 @@ func main() {
 
 	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod)
 	work.ProxyResolver = integSet.ProxyResolver
-	work.SetHomeOrder(
-		"alerts",
-		"schedule",
-		"notes",
-		"github-trending",
-		"rss",
-		"market-cn",
-		"market-crypto",
-		"projects",
-		"deploy",
-		"local",
-		workspace.ConnectorsSlot,
-		"tasks",
-		"activity",
-	)
-	work.SetDefaultSide("tasks", "activity")
+	work.SetHomeOrder(defaultHomeOrder...)
+	work.SetDefaultSide(defaultHomeSide...)
 	hub := activity.New(st, bus)
 	hub.OnChange = work.Invalidate
 	hub.Start()

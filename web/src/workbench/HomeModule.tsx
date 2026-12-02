@@ -5,6 +5,7 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowUpRight,
+  ArrowUpToLine,
   Bell,
   CalendarDays,
   ChevronDown,
@@ -17,6 +18,8 @@ import {
   LayoutGrid,
   ListChecks,
   Loader2,
+  Maximize2,
+  Minimize2,
   NotebookPen,
   PanelLeft,
   PanelRight,
@@ -386,6 +389,63 @@ function moveStep(order: string[], zoneVisible: string[], id: string, dir: -1 | 
   return placeRelative(order, id, target, dir > 0)
 }
 
+/** Moves `id` into `zone` at the very start or end of that zone without disturbing the other zone's relative order. */
+function moveToZoneEdge(
+  order: string[],
+  side: string[],
+  id: string,
+  zone: 'main' | 'side',
+  position: 'start' | 'end',
+): { order: string[]; side: string[] } {
+  const wantSide = zone === 'side'
+  const hasSide = side.includes(id)
+  const nextSide = wantSide ? (hasSide ? side : [...side, id]) : hasSide ? side.filter((x) => x !== id) : side
+  const rest = order.filter((x) => x !== id)
+  const nextOrder = position === 'start' ? [id, ...rest] : [...rest, id]
+  const orderSame = nextOrder.length === order.length && nextOrder.every((x, i) => x === order[i])
+  return {
+    order: orderSame ? order : nextOrder,
+    side: nextSide,
+  }
+}
+
+function findScrollContainer(el: HTMLElement | null): HTMLElement | null {
+  let cur = el?.parentElement || null
+  while (cur) {
+    const { overflowY } = window.getComputedStyle(cur)
+    if (overflowY === 'auto' || overflowY === 'scroll') return cur
+    cur = cur.parentElement
+  }
+  return (document.scrollingElement as HTMLElement | null) || null
+}
+
+/** Lightweight floating drag preview pill so dragging large widgets never obscures drop targets. */
+function setCompactDragGhost(e: React.DragEvent, title: string) {
+  if (!e.dataTransfer.setDragImage) return
+  const ghost = document.createElement('div')
+  ghost.textContent = `⠿ ${title}`
+  ghost.style.cssText = [
+    'position:fixed',
+    'top:-9999px',
+    'left:-9999px',
+    'z-index:9999',
+    'padding:6px 12px',
+    'border-radius:10px',
+    'font-size:13px',
+    'font-weight:600',
+    'line-height:1.2',
+    'white-space:nowrap',
+    'pointer-events:none',
+    'background:var(--color-canvas)',
+    'color:var(--color-ink)',
+    'border:1.5px solid var(--color-primary)',
+    'box-shadow:0 8px 20px rgba(15,23,42,0.18)',
+  ].join(';')
+  document.body.appendChild(ghost)
+  e.dataTransfer.setDragImage(ghost, 24, 18)
+  window.requestAnimationFrame(() => ghost.remove())
+}
+
 function buildDefaultOrder(summaries: ModuleSummary[]): string[] {
   const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id)).map((s) => s.module_id)
   const out = ['alerts', 'schedule', 'notes', 'github-trending', 'rss', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
@@ -445,11 +505,22 @@ export function HomeModule({ active }: { active: boolean }) {
   const [saving, setSaving] = useState(false)
   const [dragId, setDragId] = useState<string | null>(null)
   const [dragZone, setDragZone] = useState<'main' | 'side' | null>(null)
+  const [dragEdge, setDragEdge] = useState<'main-top' | 'main-bottom' | 'side-top' | 'side-bottom' | 'dock-main-top' | 'dock-side' | null>(null)
+  const [compactEdit, setCompactEdit] = useState(false)
   const [focusId, setFocusId] = useState<string | null>(null)
   const refs = useRef(new Map<string, HTMLDivElement>())
   const layoutRef = useRef<HTMLDivElement | null>(null)
+  const dragIdRef = useRef<string | null>(null)
+  const lastSwapRef = useRef<{ targetId: string; ts: number; x: number; y: number } | null>(null)
 
   const setDraft = useCallback((fn: (d: Draft) => Draft) => setDraftState((d) => (d ? fn(d) : d)), [])
+  const clearDrag = useCallback(() => {
+    dragIdRef.current = null
+    lastSwapRef.current = null
+    setDragId(null)
+    setDragZone(null)
+    setDragEdge(null)
+  }, [])
 
   const summaries = summary?.summaries || []
   const alertCount = summaries.reduce((n, s) => n + s.alerts.length, 0)
@@ -638,7 +709,55 @@ export function HomeModule({ active }: { active: boolean }) {
   const flipKey = draft
     ? `m:${visibleMainIds.join(',')}|s:${visibleSideIds.join(',')}|w:${visibleMainIds.map((id) => effectiveSpans[id] || blocks.get(id)?.defaultSpan || 6).join(',')}`
     : ''
-  useFlip(layoutRef, flipKey)
+  useFlip(layoutRef, flipKey, { skipId: dragId, resetKey: `${draft !== null}:${compactEdit}` })
+
+  // Smooth edge auto-scroll of the main scroll container while dragging a block near viewport top/bottom.
+  useEffect(() => {
+    if (!dragId) return
+    const scroller = findScrollContainer(layoutRef.current)
+    if (!scroller) return
+
+    let pointerY: number | null = null
+    let rafId = 0
+    let lastTs = 0
+    const EDGE = 112
+    const MAX_PX_PER_FRAME = 24
+
+    const onDragOverWindow = (e: DragEvent) => {
+      if (e.clientY === 0 && e.clientX === 0) return
+      pointerY = e.clientY
+    }
+
+    const tick = (ts: number) => {
+      if (pointerY !== null) {
+        const dt = lastTs ? Math.min((ts - lastTs) / 16.67, 2.5) : 1
+        const isDoc = scroller === document.documentElement || scroller === document.body
+        const rect = isDoc ? { top: 0, bottom: window.innerHeight } : scroller.getBoundingClientRect()
+
+        let velocity = 0
+        if (pointerY < rect.top + EDGE) {
+          const ratio = Math.min(1, Math.max(0, (rect.top + EDGE - pointerY) / EDGE))
+          velocity = -(3 + ratio * ratio * MAX_PX_PER_FRAME)
+        } else if (pointerY > rect.bottom - EDGE) {
+          const ratio = Math.min(1, Math.max(0, (pointerY - (rect.bottom - EDGE)) / EDGE))
+          velocity = 3 + ratio * ratio * MAX_PX_PER_FRAME
+        }
+
+        if (velocity !== 0) {
+          scroller.scrollTop += velocity * dt
+        }
+      }
+      lastTs = ts
+      rafId = window.requestAnimationFrame(tick)
+    }
+
+    window.addEventListener('dragover', onDragOverWindow, true)
+    rafId = window.requestAnimationFrame(tick)
+    return () => {
+      window.removeEventListener('dragover', onDragOverWindow, true)
+      window.cancelAnimationFrame(rafId)
+    }
+  }, [dragId])
 
   useLayoutEffect(() => {
     if (draft && focusId) refs.current.get(focusId)?.focus()
@@ -655,6 +774,7 @@ export function HomeModule({ active }: { active: boolean }) {
 
   const startEdit = () => {
     setFocusId(null)
+    clearDrag()
     setDraftState({
       order: [...effectiveOrder],
       hidden: [...effectiveHidden],
@@ -663,8 +783,15 @@ export function HomeModule({ active }: { active: boolean }) {
     })
   }
 
+  const cancelEdit = () => {
+    clearDrag()
+    setCompactEdit(false)
+    setDraftState(null)
+  }
+
   const resetDefault = () => {
     setFocusId(null)
+    clearDrag()
     setDraftState({
       order: [...defaultOrder],
       hidden: [],
@@ -711,21 +838,41 @@ export function HomeModule({ active }: { active: boolean }) {
     })
   }
 
-  const dropIntoZone = (zone: 'main' | 'side', targetId?: string, after?: boolean) => {
-    if (!dragId) return
+  const moveToTop = (id: string, zone: 'main' | 'side') => {
+    setFocusId(id)
     setDraft((d) => {
-      const inSide = d.side.includes(dragId)
+      const { order, side } = moveToZoneEdge(d.order, d.side, id, zone, 'start')
+      if (order === d.order && side === d.side) return d
+      return { ...d, resetted: false, order, side }
+    })
+  }
+
+  const dropAtEdge = (zone: 'main' | 'side', position: 'start' | 'end') => {
+    const activeDragId = dragIdRef.current || dragId
+    if (!activeDragId) return
+    setDraft((d) => {
+      const { order, side } = moveToZoneEdge(d.order, d.side, activeDragId, zone, position)
+      if (order === d.order && side === d.side) return d
+      return { ...d, resetted: false, order, side }
+    })
+  }
+
+  const dropIntoZone = (zone: 'main' | 'side', targetId?: string, after?: boolean) => {
+    const activeDragId = dragIdRef.current || dragId
+    if (!activeDragId) return
+    setDraft((d) => {
+      const inSide = d.side.includes(activeDragId)
       const wantSide = zone === 'side'
       let nextSide = d.side
       if (inSide !== wantSide) {
-        nextSide = wantSide ? [...d.side, dragId] : d.side.filter((x) => x !== dragId)
+        nextSide = wantSide ? [...d.side, activeDragId] : d.side.filter((x) => x !== activeDragId)
       }
       let nextOrder = d.order
-      if (targetId && targetId !== dragId) {
-        nextOrder = placeRelative(d.order, dragId, targetId, !!after)
+      if (targetId && targetId !== activeDragId) {
+        nextOrder = placeRelative(d.order, activeDragId, targetId, !!after)
       } else if (inSide !== wantSide) {
         // Cross-zone drop onto container empty space: place at end of order so it lands at bottom of target zone.
-        nextOrder = [...d.order.filter((x) => x !== dragId), dragId]
+        nextOrder = [...d.order.filter((x) => x !== activeDragId), activeDragId]
       }
       if (nextSide === d.side && nextOrder === d.order) return d
       return { ...d, resetted: false, side: nextSide, order: nextOrder }
@@ -741,6 +888,8 @@ export function HomeModule({ active }: { active: boolean }) {
         : { order: draft.order, hidden: draft.hidden, spans: draft.spans, side: draft.side }
       await api('/api/workspace/layout', { method: 'PUT', body: JSON.stringify(payload) })
       await reloadSummary()
+      clearDrag()
+      setCompactEdit(false)
       setDraftState(null)
     } catch (e: any) {
       notify(`保存布局失败：${e.message}`, true)
@@ -754,6 +903,7 @@ export function HomeModule({ active }: { active: boolean }) {
     const list = zone === 'side' ? visibleSideIds : visibleMainIds
     const span = normalizeSpan(effectiveSpans[id], def.defaultSpan)
     const outerCls = zone === 'main' ? SPAN_CLASS[span] : ''
+    const Icon = def.icon
 
     return (
       <div
@@ -767,36 +917,46 @@ export function HomeModule({ active }: { active: boolean }) {
         draggable
         aria-label={`${def.title}，位于${zone === 'side' ? '右侧栏' : '主区域'}第 ${i + 1} 个，共 ${list.length} 个。方向键移动位置`}
         onDragStart={(e) => {
+          dragIdRef.current = id
+          lastSwapRef.current = null
           setDragId(id)
           e.dataTransfer.effectAllowed = 'move'
           e.dataTransfer.setData('text/plain', id)
+          setCompactDragGhost(e, def.title)
         }}
         onDragOver={(e) => {
           e.preventDefault()
           e.stopPropagation()
           setDragZone(zone)
-          if (!dragId || dragId === id) return
+          setDragEdge(null)
+          const activeDragId = dragIdRef.current || dragId
+          if (!activeDragId || activeDragId === id) return
+
+          // Prevent flip-animation ping-pong when dragging tall blocks past short ones.
+          const last = lastSwapRef.current
+          if (last && last.targetId === id && Date.now() - last.ts < 260) {
+            const moved = Math.hypot(e.clientX - last.x, e.clientY - last.y)
+            if (moved < 20) return
+          }
+
           const r = e.currentTarget.getBoundingClientRect()
+          let after: boolean
           if (zone === 'side') {
-            const after = e.clientY > r.top + r.height / 2
-            dropIntoZone('side', id, after)
+            after = e.clientY > r.top + r.height / 2
           } else {
-            const dragEl = refs.current.get(dragId)
+            const dragEl = refs.current.get(activeDragId)
             const dr = dragEl?.getBoundingClientRect()
             const sameRow = dr ? Math.abs(dr.top - r.top) < Math.min(dr.height, r.height) * 0.5 : true
-            const after = sameRow ? e.clientX > r.left + r.width / 2 : e.clientY > r.top + r.height / 2
-            dropIntoZone('main', id, after)
+            after = sameRow ? e.clientX > r.left + r.width / 2 : e.clientY > r.top + r.height / 2
           }
+          lastSwapRef.current = { targetId: id, ts: Date.now(), x: e.clientX, y: e.clientY }
+          dropIntoZone(zone, id, after)
         }}
-        onDragEnd={() => {
-          setDragId(null)
-          setDragZone(null)
-        }}
+        onDragEnd={clearDrag}
         onDrop={(e) => {
           e.preventDefault()
           e.stopPropagation()
-          setDragId(null)
-          setDragZone(null)
+          clearDrag()
         }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
@@ -816,10 +976,13 @@ export function HomeModule({ active }: { active: boolean }) {
           draggable={false}
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
-          className="flex flex-wrap items-center justify-between gap-1.5 border-b border-primary/15 bg-primary-soft/55 px-2.5 py-1.5"
+          className={`flex flex-wrap items-center justify-between gap-1.5 bg-primary-soft/55 px-2.5 ${
+            compactEdit ? 'py-2.5' : 'border-b border-primary/15 py-1.5'
+          }`}
         >
-          <span className="flex min-w-0 items-center gap-1 text-[11px] font-semibold text-primary-ink">
+          <span className="flex min-w-0 items-center gap-1.5 text-[12px] font-semibold text-primary-ink">
             <GripVertical className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden />
+            {compactEdit && Icon && <Icon className="h-3.5 w-3.5 shrink-0 opacity-85" aria-hidden />}
             <span className="truncate">{def.title}</span>
           </span>
 
@@ -869,6 +1032,16 @@ export function HomeModule({ active }: { active: boolean }) {
               <button
                 type="button"
                 disabled={i === 0}
+                onClick={() => moveToTop(id, zone)}
+                title={zone === 'side' ? '置顶到右侧栏最上方' : '置顶到主区最上方'}
+                aria-label={`置顶 ${def.title}`}
+                className="ui-icon-btn h-6 w-6 bg-canvas/80 disabled:opacity-30"
+              >
+                <ArrowUpToLine className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={i === 0}
                 onClick={() => stepBlock(id, zone, -1)}
                 title={zone === 'side' ? '上移' : '向前移动'}
                 aria-label={`${zone === 'side' ? '上移' : '向前移动'} ${def.title}`}
@@ -899,9 +1072,11 @@ export function HomeModule({ active }: { active: boolean }) {
           </div>
         </div>
 
-        <div className="pointer-events-none flex-1 opacity-95 [&>*]:rounded-none [&>*]:border-0 [&>*]:shadow-none">
-          {def.render(true, i)}
-        </div>
+        {!compactEdit && (
+          <div className="pointer-events-none flex-1 opacity-95 [&>*]:rounded-none [&>*]:border-0 [&>*]:shadow-none">
+            {def.render(true, i)}
+          </div>
+        )}
       </div>
     )
   }
@@ -937,7 +1112,7 @@ export function HomeModule({ active }: { active: boolean }) {
               <button type="button" onClick={resetDefault} className="ui-btn ui-btn-ghost text-muted hover:text-ink">
                 <RotateCcw className="h-3.5 w-3.5" /> 恢复默认
               </button>
-              <button type="button" onClick={() => setDraftState(null)} className="ui-btn">
+              <button type="button" onClick={cancelEdit} className="ui-btn">
                 取消
               </button>
               <button type="button" onClick={save} disabled={saving} className="ui-btn ui-btn-primary">
@@ -974,20 +1149,101 @@ export function HomeModule({ active }: { active: boolean }) {
       ) : (
         <div className="@container/home space-y-4">
           {editing && (
-            <div className="ui-enter flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-primary/40 bg-primary-soft px-3.5 py-2.5 text-[12px] text-primary-ink">
-              <span className="flex items-center gap-2">
-                <GripVertical className="h-3.5 w-3.5 shrink-0" />
-                拖动组件自由调整位置，主区支持 1/4 · 1/3 · 1/2 · 2/3 · 整行；可将任意组件拖入或一键移至最右侧 1/4 竖向侧边栏。
-              </span>
-              <span className="font-mono text-[11px] opacity-80">
-                主区 {visibleMainIds.length} · 右侧栏 {visibleSideIds.length}
-              </span>
+            <div className="ui-enter sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/35 bg-canvas/95 px-3.5 py-2.5 text-[12px] shadow-md backdrop-blur-md">
+              {dragId ? (
+                <div className="flex flex-1 flex-wrap items-center gap-2">
+                  <span className="flex items-center gap-1.5 font-medium text-primary-ink">
+                    <GripVertical className="h-3.5 w-3.5 shrink-0" />
+                    正在拖动「{blocks.get(dragId)?.title}」
+                  </span>
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setDragZone('main')
+                      setDragEdge('dock-main-top')
+                    }}
+                    onDragLeave={() => setDragEdge((prev) => (prev === 'dock-main-top' ? null : prev))}
+                    onDrop={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      dropAtEdge('main', 'start')
+                      clearDrag()
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border border-dashed px-3 py-1 font-medium transition-colors duration-[var(--duration-fast)] ${
+                      dragEdge === 'dock-main-top'
+                        ? 'border-primary bg-primary text-on-primary shadow-xs'
+                        : 'border-primary/45 bg-primary-soft text-primary-ink'
+                    }`}
+                  >
+                    <ArrowUpToLine className="h-3.5 w-3.5" />
+                    松手置顶到主区最上方
+                  </div>
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setDragZone('side')
+                      setDragEdge('dock-side')
+                    }}
+                    onDragLeave={() => setDragEdge((prev) => (prev === 'dock-side' ? null : prev))}
+                    onDrop={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      dropAtEdge('side', 'end')
+                      clearDrag()
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border border-dashed px-3 py-1 font-medium transition-colors duration-[var(--duration-fast)] ${
+                      dragEdge === 'dock-side'
+                        ? 'border-primary bg-primary text-on-primary shadow-xs'
+                        : 'border-primary/45 bg-primary-soft text-primary-ink'
+                    }`}
+                  >
+                    <PanelRight className="h-3.5 w-3.5" />
+                    松手移至右侧边栏
+                  </div>
+                </div>
+              ) : (
+                <span className="flex min-w-0 items-center gap-2 text-primary-ink">
+                  <GripVertical className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    拖动组件调序（靠近页面上下边缘自动滚动），或切换紧凑视图一屏快速排版；支持置顶与一键移至右侧栏。
+                  </span>
+                </span>
+              )}
+
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="hidden font-mono text-[11px] text-muted sm:inline">
+                  主区 {visibleMainIds.length} · 右侧栏 {visibleSideIds.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCompactEdit((v) => !v)}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors ${
+                    compactEdit
+                      ? 'border-primary bg-primary text-on-primary shadow-2xs'
+                      : 'border-hairline bg-canvas text-body hover:border-primary/40 hover:text-primary'
+                  }`}
+                  title={compactEdit ? '展开卡片完整预览' : '折叠卡片内容，一屏内快速拖拽排序'}
+                >
+                  {compactEdit ? <Maximize2 className="h-3.5 w-3.5" /> : <Minimize2 className="h-3.5 w-3.5" />}
+                  {compactEdit ? '完整预览' : '紧凑排序'}
+                </button>
+                <button type="button" onClick={save} disabled={saving} className="ui-btn ui-btn-primary h-7 px-2.5 text-[12px]">
+                  {saving && <Loader2 className="h-3 w-3 animate-spin" />}
+                  保存
+                </button>
+              </div>
             </div>
           )}
 
           <div
             ref={layoutRef}
-            className={showSide ? 'grid items-start gap-5 @[960px]/home:grid-cols-[minmax(0,3fr)_minmax(272px,1fr)]' : ''}
+            className={
+              showSide
+                ? `grid gap-5 @[960px]/home:grid-cols-[minmax(0,3fr)_minmax(272px,1fr)] ${editing ? 'items-stretch' : 'items-start'}`
+                : ''
+            }
           >
             {/* Main area (3/4 width when right rail has items, full width when right rail is empty) */}
             <div
@@ -996,7 +1252,9 @@ export function HomeModule({ active }: { active: boolean }) {
                   ? (e) => {
                       e.preventDefault()
                       setDragZone('main')
-                      if (dragId && draft?.side.includes(dragId) && visibleMainIds.length === 0) {
+                      setDragEdge(null)
+                      const activeDragId = dragIdRef.current || dragId
+                      if (activeDragId && draft?.side.includes(activeDragId) && visibleMainIds.length === 0) {
                         dropIntoZone('main')
                       }
                     }
@@ -1006,53 +1264,115 @@ export function HomeModule({ active }: { active: boolean }) {
                 editing
                   ? (e) => {
                       e.preventDefault()
-                      if (dragId && draft?.side.includes(dragId)) dropIntoZone('main')
-                      setDragId(null)
-                      setDragZone(null)
+                      const activeDragId = dragIdRef.current || dragId
+                      if (activeDragId && draft?.side.includes(activeDragId)) dropAtEdge('main', 'end')
+                      clearDrag()
                     }
                   : undefined
               }
               className={`@container/main min-w-0 ${
                 editing
-                  ? `rounded-xl border border-dashed p-3 transition-colors duration-[var(--duration-fast)] ${
+                  ? `flex flex-col rounded-xl border border-dashed p-3 transition-colors duration-[var(--duration-fast)] ${
                       dragZone === 'main' ? 'border-primary bg-primary-soft/20' : 'border-hairline-strong/80 bg-surface/35'
                     }`
                   : ''
               }`}
             >
               {editing && (
-                <div className="mb-3 flex items-center justify-between px-0.5">
+                <div
+                  onDragOver={(e) => {
+                    if (!dragIdRef.current && !dragId) return
+                    e.preventDefault()
+                    e.stopPropagation()
+                    setDragZone('main')
+                    setDragEdge('main-top')
+                  }}
+                  onDragLeave={() => setDragEdge((prev) => (prev === 'main-top' ? null : prev))}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    dropAtEdge('main', 'start')
+                    clearDrag()
+                  }}
+                  className={`mb-3 flex h-8 items-center justify-between rounded-lg px-2 transition-colors duration-[var(--duration-fast)] ${
+                    dragId
+                      ? dragEdge === 'main-top'
+                        ? 'border border-dashed border-primary bg-primary-soft text-primary-ink'
+                        : 'border border-dashed border-primary/30 bg-primary-soft/25 text-primary-ink/80'
+                      : ''
+                  }`}
+                >
                   <span className="ui-eyebrow flex items-center gap-1.5">
-                    <PanelLeft className="h-3.5 w-3.5 text-muted" />
-                    主内容区（12 列网格）
+                    {dragId ? (
+                      <>
+                        <ArrowUpToLine className="h-3.5 w-3.5 text-primary" />
+                        <span className="normal-case tracking-normal text-primary-ink">
+                          {dragEdge === 'main-top' ? '松手置顶到主区最上方' : '拖到此处可置顶到主区最上方'}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <PanelLeft className="h-3.5 w-3.5 text-muted" />
+                        主内容区（12 列网格）
+                      </>
+                    )}
                   </span>
                   <span className="font-mono text-[11px] text-muted-soft">{visibleMainIds.length} 项</span>
                 </div>
               )}
 
               {visibleMainIds.length === 0 && editing ? (
-                <div className="flex min-h-[160px] items-center justify-center rounded-lg border border-dashed border-hairline-strong px-4 text-center text-[12px] text-muted">
+                <div className="flex min-h-[200px] flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-hairline-strong px-4 text-center text-[12px] text-muted">
                   将任意组件拖入此处，或点击右侧栏组件上的「主区」移回
                 </div>
               ) : (
-                <div
-                  className={`${editing ? '' : 'ui-stagger '}grid grid-cols-1 gap-4 @[520px]/main:grid-cols-6 @[740px]/main:grid-cols-12`}
-                >
-                  {visibleMainIds.map((id, i) => {
-                    if (editing) return renderEditableBlock(id, i, 'main')
-                    const def = blocks.get(id)!
-                    const span = normalizeSpan(effectiveSpans[id], def.defaultSpan)
-                    return (
-                      <div key={id} className={`${SPAN_CLASS[span]} min-w-0`} style={{ ['--i' as any]: Math.min(i, 8) }}>
-                        {def.render(false, i)}
-                      </div>
-                    )
-                  })}
-                </div>
+                <>
+                  <div
+                    className={`${editing ? '' : 'ui-stagger '}grid grid-cols-1 gap-4 @[520px]/main:grid-cols-6 @[740px]/main:grid-cols-12`}
+                  >
+                    {visibleMainIds.map((id, i) => {
+                      if (editing) return renderEditableBlock(id, i, 'main')
+                      const def = blocks.get(id)!
+                      const span = normalizeSpan(effectiveSpans[id], def.defaultSpan)
+                      return (
+                        <div key={id} className={`${SPAN_CLASS[span]} min-w-0`} style={{ ['--i' as any]: Math.min(i, 8) }}>
+                          {def.render(false, i)}
+                        </div>
+                      )
+                    })}
+                  </div>
+                  {editing && (
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        setDragZone('main')
+                        setDragEdge('main-bottom')
+                      }}
+                      onDragLeave={() => setDragEdge((prev) => (prev === 'main-bottom' ? null : prev))}
+                      onDrop={(e) => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        dropAtEdge('main', 'end')
+                        clearDrag()
+                      }}
+                      className={`mt-4 flex min-h-[56px] flex-1 flex-col items-center rounded-lg border border-dashed px-4 py-4 text-center text-[12px] transition-colors duration-[var(--duration-fast)] ${
+                        dragEdge === 'main-bottom'
+                          ? 'border-primary bg-primary-soft/55 text-primary-ink'
+                          : 'border-hairline-strong/60 text-muted-soft'
+                      }`}
+                    >
+                      <span className="sticky top-[36vh] inline-flex items-center gap-1.5">
+                        <PanelLeft className="h-3.5 w-3.5" />
+                        {dragEdge === 'main-bottom' ? '松手移至主区底部' : '拖到此处移至主区底部'}
+                      </span>
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
-            {/* Right 1/4 vertical rail (hidden automatically in view mode when empty) */}
+            {/* Right 1/4 vertical rail (hidden automatically in view mode when empty; matches full page height in edit mode) */}
             {showSide && (
               <aside
                 aria-label="右侧边栏"
@@ -1061,9 +1381,7 @@ export function HomeModule({ active }: { active: boolean }) {
                     ? (e) => {
                         e.preventDefault()
                         setDragZone('side')
-                        if (dragId && !draft?.side.includes(dragId) && visibleSideIds.length === 0) {
-                          dropIntoZone('side')
-                        }
+                        setDragEdge('side-bottom')
                       }
                     : undefined
                 }
@@ -1071,48 +1389,131 @@ export function HomeModule({ active }: { active: boolean }) {
                   editing
                     ? (e) => {
                         e.preventDefault()
-                        if (dragId && !draft?.side.includes(dragId)) dropIntoZone('side')
-                        setDragId(null)
-                        setDragZone(null)
+                        const activeDragId = dragIdRef.current || dragId
+                        if (activeDragId && !draft?.side.includes(activeDragId)) dropAtEdge('side', 'end')
+                        clearDrag()
                       }
                     : undefined
                 }
                 className={`min-w-0 ${
                   editing
-                    ? `rounded-xl border border-dashed p-3 transition-colors duration-[var(--duration-fast)] ${
+                    ? `flex min-h-[calc(100vh-16rem)] flex-col rounded-xl border border-dashed p-3 transition-colors duration-[var(--duration-fast)] ${
                         dragZone === 'side' ? 'border-primary bg-primary-soft/25' : 'border-hairline-strong/80 bg-surface/35'
                       }`
                     : ''
                 }`}
               >
                 {editing && (
-                  <div className="mb-3 flex items-center justify-between px-0.5">
+                  <div
+                    onDragOver={(e) => {
+                      if (!dragIdRef.current && !dragId) return
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setDragZone('side')
+                      setDragEdge('side-top')
+                    }}
+                    onDragLeave={() => setDragEdge((prev) => (prev === 'side-top' ? null : prev))}
+                    onDrop={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      dropAtEdge('side', 'start')
+                      clearDrag()
+                    }}
+                    className={`mb-3 flex h-8 items-center justify-between rounded-lg px-2 transition-colors duration-[var(--duration-fast)] ${
+                      dragId
+                        ? dragEdge === 'side-top'
+                          ? 'border border-dashed border-primary bg-primary-soft text-primary-ink'
+                          : 'border border-dashed border-primary/30 bg-primary-soft/25 text-primary-ink/80'
+                        : ''
+                    }`}
+                  >
                     <span className="ui-eyebrow flex items-center gap-1.5">
-                      <PanelRight className="h-3.5 w-3.5 text-primary" />
-                      右侧边栏（1/4 竖向）
+                      {dragId ? (
+                        <>
+                          <ArrowUpToLine className="h-3.5 w-3.5 text-primary" />
+                          <span className="normal-case tracking-normal text-primary-ink">
+                            {dragEdge === 'side-top' ? '松手置顶到右侧栏顶部' : '拖到此处置顶到右侧栏'}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <PanelRight className="h-3.5 w-3.5 text-primary" />
+                          右侧边栏（1/4 竖向）
+                        </>
+                      )}
                     </span>
                     <span className="font-mono text-[11px] text-muted-soft">{visibleSideIds.length} 项</span>
                   </div>
                 )}
 
                 {visibleSideIds.length === 0 && editing ? (
-                  <div className="flex min-h-[200px] flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-hairline-strong px-4 py-6 text-center text-[12px] text-muted">
-                    <PanelRight className="h-5 w-5 text-muted-soft" />
-                    <span>拖入任意组件在此竖向展示</span>
-                    <span className="text-[11px] text-muted-soft">留空时左侧主区自动占满整屏</span>
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setDragZone('side')
+                      setDragEdge('side-bottom')
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      dropAtEdge('side', 'end')
+                      clearDrag()
+                    }}
+                    className={`flex min-h-[200px] flex-1 flex-col items-center rounded-lg border border-dashed px-4 py-12 text-center text-[12px] transition-colors duration-[var(--duration-fast)] ${
+                      dragZone === 'side' ? 'border-primary bg-primary-soft/50 text-primary-ink' : 'border-hairline-strong text-muted'
+                    }`}
+                  >
+                    <div className="sticky top-[36vh] flex flex-col items-center gap-2">
+                      <PanelRight className={`h-5 w-5 ${dragZone === 'side' ? 'text-primary' : 'text-muted-soft'}`} />
+                      <span className="font-medium">{dragZone === 'side' ? '松手放入右侧边栏' : '拖入任意组件在此竖向展示'}</span>
+                      <span className="text-[11px] text-muted-soft">留空时左侧主区自动占满整屏</span>
+                    </div>
                   </div>
                 ) : (
-                  <div className={`${editing ? '' : 'ui-stagger '}flex flex-col gap-4`}>
-                    {visibleSideIds.map((id, i) => {
-                      if (editing) return renderEditableBlock(id, i, 'side')
-                      const def = blocks.get(id)!
-                      return (
-                        <div key={id} className="min-w-0" style={{ ['--i' as any]: Math.min(visibleMainIds.length + i, 8) }}>
-                          {def.render(false, visibleMainIds.length + i)}
+                  <>
+                    <div className={`${editing ? '' : 'ui-stagger '}flex flex-col gap-4`}>
+                      {visibleSideIds.map((id, i) => {
+                        if (editing) return renderEditableBlock(id, i, 'side')
+                        const def = blocks.get(id)!
+                        return (
+                          <div key={id} className="min-w-0" style={{ ['--i' as any]: Math.min(visibleMainIds.length + i, 8) }}>
+                            {def.render(false, visibleMainIds.length + i)}
+                          </div>
+                        )
+                      })}
+                    </div>
+                    {editing && (
+                      <div
+                        onDragOver={(e) => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          setDragZone('side')
+                          setDragEdge('side-bottom')
+                        }}
+                        onDragLeave={() => setDragEdge((prev) => (prev === 'side-bottom' ? null : prev))}
+                        onDrop={(e) => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          dropAtEdge('side', 'end')
+                          clearDrag()
+                        }}
+                        className={`mt-4 flex min-h-[120px] flex-1 flex-col items-center rounded-lg border border-dashed px-4 py-10 text-center text-[12px] transition-colors duration-[var(--duration-fast)] ${
+                          dragEdge === 'side-bottom'
+                            ? 'border-primary bg-primary-soft/55 text-primary-ink'
+                            : 'border-hairline-strong/70 text-muted'
+                        }`}
+                      >
+                        <div className="sticky top-[36vh] flex flex-col items-center gap-1.5">
+                          <PanelRight className={`h-4 w-4 ${dragEdge === 'side-bottom' ? 'text-primary' : 'text-muted-soft'}`} />
+                          <span className="font-medium">
+                            {dragEdge === 'side-bottom' ? '松手添加到右侧边栏底部' : '拖到此处放入右侧边栏'}
+                          </span>
+                          <span className="text-[11px] text-muted-soft">右侧可拖放区域与页面等高，随时可拖入</span>
                         </div>
-                      )
-                    })}
-                  </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </aside>
             )}
