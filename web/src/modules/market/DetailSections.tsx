@@ -24,6 +24,7 @@ import {
   type Trade,
 } from './api'
 import { StarButton } from './parts'
+import { CorpEvents } from './DetailExtras'
 
 // ---------------------------------------------------------------- data hook
 
@@ -542,7 +543,8 @@ export function ProfilePanel({ target }: { target: string }) {
               </div>
             </div>
           )}
-          <div className="mt-2 text-right text-[11px] text-muted-soft">数据来源：东方财富 F10</div>
+          <CorpEvents target={target} />
+          <div className="mt-2 text-right text-[11px] text-muted-soft">数据来源：东方财富 F10 / 数据中心</div>
         </>
       )}
     </SectionState>

@@ -13,11 +13,13 @@ type ExternalItem struct {
 	// ScheduleEvent carries the timing and reminder settings; ID must be unique across sources
 	// (e.g. "task:<id>") and Repeat is always none.
 	store.ScheduleEvent
-	Source      string // task | milestone
+	Source      string // task | milestone | market
 	Ref         string // the item's ID in its own module
 	ProjectName string
 	Done        bool
 	Link        *events.Link
+	// owner indexes the source within Sources (set by Sources.CalendarItems).
+	owner int
 }
 
 // ExternalSource is implemented by modules that put items on the calendar.
@@ -85,4 +87,50 @@ func (m *Module) checkExternalReminders(since, now time.Time) {
 			Link:     it.Link,
 		})
 	}
+}
+
+// Sources combines several external sources (项目 tasks, 行情 report dates, …) into one.
+type Sources []ExternalSource
+
+// CalendarItems merges the items of every source; a failing source is skipped unless all fail.
+func (s Sources) CalendarItems(from, to time.Time) ([]ExternalItem, error) {
+	var out []ExternalItem
+	var firstErr error
+	failed := 0
+	for i, src := range s {
+		items, err := src.CalendarItems(from, to)
+		if err != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		for j := range items {
+			items[j].owner = i
+		}
+		out = append(out, items...)
+	}
+	if failed == len(s) && failed > 0 {
+		return nil, firstErr
+	}
+	return out, nil
+}
+
+// SetItemReminded forwards to the source the item came from.
+func (s Sources) SetItemReminded(it ExternalItem, occ time.Time) error {
+	if it.owner < 0 || it.owner >= len(s) {
+		return nil
+	}
+	return s[it.owner].SetItemReminded(it, occ)
+}
+
+// ProjectName asks each source in turn.
+func (s Sources) ProjectName(id string) string {
+	for _, src := range s {
+		if n := src.ProjectName(id); n != "" {
+			return n
+		}
+	}
+	return ""
 }

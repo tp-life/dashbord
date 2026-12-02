@@ -116,6 +116,7 @@ func main() {
 	// 行情: crypto exchanges are reached through proxyd's mixed port whenever proxyd is connected.
 	marketMod := market.New(st, integSet.ProxyResolver)
 	marketMod.Events = bus
+	marketMod.AI = aiSvc
 	bus.Tap(func(ev events.Event) {
 		if cs, ok := ev.Data.(events.ConnectorStatus); ok && ev.Type == events.TypeConnectorStatus && cs.ID == proxyd.ID {
 			marketMod.OnProxyChange()
@@ -130,7 +131,7 @@ func main() {
 	}
 	projectsMod.Start()
 	// Project tasks and milestones appear on the calendar; set before the reminder loop starts.
-	scheduleMod.External = projectsMod.CalendarSource()
+	scheduleMod.External = schedule.Sources{projectsMod.CalendarSource(), marketMod.CalendarSource()}
 	scheduleMod.Start()
 
 	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod)

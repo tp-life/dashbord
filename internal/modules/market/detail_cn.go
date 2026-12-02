@@ -126,6 +126,7 @@ type Member struct {
 	Code      string  `json:"code"`
 	Price     float64 `json:"price"`
 	ChangePct float64 `json:"change_pct"`
+	Amount    float64 `json:"amount,omitempty"` // 成交额 (rankings)
 }
 
 // emSecID turns "sh600519" into Eastmoney's "1.600519".
@@ -147,18 +148,35 @@ func emRef(market int, code string) string {
 	return "cn:sz" + code
 }
 
-// emGet fetches an Eastmoney URL, retrying once: their endpoints drop TLS handshakes now and then.
+// emSlots caps concurrent Eastmoney requests: bursts get answered with 502.
+var emSlots = make(chan struct{}, 3)
+
+// emGet fetches an Eastmoney URL, retrying up to twice: their endpoints drop TLS handshakes and
+// answer 5xx now and then.
 func (c *cnClient) emGet(ctx context.Context, u, referer string) ([]byte, error) {
+	select {
+	case emSlots <- struct{}{}:
+		defer func() { <-emSlots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if referer == "" {
+		referer = "https://quote.eastmoney.com/"
+	}
 	var last error
-	for i := 0; i < 2; i++ {
+	for i := 0; i < 3; i++ {
+		if i > 0 {
+			select {
+			case <-time.After(time.Duration(i) * 400 * time.Millisecond):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36")
-		if referer == "" {
-			referer = "https://quote.eastmoney.com/"
-		}
 		req.Header.Set("Referer", referer)
 		resp, err := c.http.Do(req)
 		if err != nil {
@@ -171,6 +189,9 @@ func (c *cnClient) emGet(ctx context.Context, u, referer string) ([]byte, error)
 		body, err := readLimited(resp, 4<<20)
 		if err != nil {
 			last = err
+			if resp.StatusCode < 500 && resp.StatusCode != http.StatusOK {
+				break
+			}
 			continue
 		}
 		return body, nil

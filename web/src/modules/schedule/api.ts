@@ -1,5 +1,6 @@
 import { api } from '../../api'
 import { openLink } from '../../shell/live'
+import { openMarketDetail } from '../market/api'
 
 export type Repeat = 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly'
 
@@ -39,8 +40,8 @@ export type EventInput = Omit<ScheduleEvent, 'id' | 'created_at' | 'updated_at'>
 export interface Occurrence extends ScheduleEvent {
   start: string
   end: string
-  /** Set for project tasks / milestones: read-only here, edited in 项目. */
-  source?: 'task' | 'milestone'
+  /** Set for project tasks / milestones (edited in 项目) and 行情 report / dividend dates. */
+  source?: 'task' | 'milestone' | 'market'
   ref?: string
   project_name?: string
   done?: boolean
@@ -52,6 +53,10 @@ export function isExternal(o: Occurrence): boolean {
 }
 
 export function openExternal(o: Occurrence) {
+  if (o.source === 'market') {
+    if (o.ref) openMarketDetail(o.ref, { name: o.title.split(' ')[0] })
+    return
+  }
   openLink({ module: 'projects', tab: o.project_id, ref: `${o.source}:${o.ref}` })
 }
 

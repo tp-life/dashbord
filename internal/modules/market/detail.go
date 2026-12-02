@@ -36,7 +36,7 @@ type Boards struct {
 var boardCodeRe = regexp.MustCompile(`^BK\d{4}$`)
 
 // GET /market/detail/{section}?ref=&page= — one section of the detail drawer.
-// Sections: book, trades, news, notices, flow, profile, boards, derivs; members?code=BK1277.
+// Sections: book, trades, news, notices, flow, profile, boards, derivs, events; members?code=BK1277.
 func (m *Module) handleDetail(w http.ResponseWriter, r *http.Request) {
 	section := chi.URLParam(r, "section")
 	q := r.URL.Query()
@@ -166,6 +166,15 @@ func (m *Module) detail(ctx context.Context, section string, r Ref, page int) (a
 		})
 	case "news":
 		return m.news(ctx, r, page)
+	case "events":
+		if !stock {
+			return nil, &badSection{"只有个股有财报与分红日期"}
+		}
+		evs, err := m.corpEventsOf(ctx, r, "")
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ref": r.Raw, "items": evs}, nil
 	}
 	return nil, &badSection{"未知的详情类型：" + section}
 }
@@ -199,6 +208,9 @@ func (m *Module) news(ctx context.Context, r Ref, page int) (any, error) {
 
 // rssMatches returns the newest 阅读 articles whose title or summary mentions any keyword.
 func (m *Module) rssMatches(keywords []string, limit int) []NewsItem {
+	if m.st == nil {
+		return []NewsItem{}
+	}
 	seen := map[string]bool{}
 	var arts []store.RSSArticle
 	for _, kw := range keywords {

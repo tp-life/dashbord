@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"testing"
+	"time"
 
 	"dashbord/internal/store"
 )
@@ -55,5 +56,58 @@ func TestMarketWatchlist(t *testing.T) {
 	}
 	if s, _ := st.GetMarketSettings(); s.UpColor != "green" {
 		t.Fatalf("saved up colour %q", s.UpColor)
+	}
+}
+
+func TestMarketNotesAndAlerts(t *testing.T) {
+	s := openTestStore(t)
+	n, err := s.CreateNote(store.Note{Title: "茅台", Content: "关注理由"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LinkMarketNote("cn:sh600519", n.ID); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.LinkMarketNote("cn:sh600519", n.ID) // idempotent
+	list, err := s.ListMarketNotes("cn:sh600519")
+	if err != nil || len(list) != 1 || list[0].Title != "茅台" || list[0].Excerpt == "" {
+		t.Fatalf("notes = %+v, %v", list, err)
+	}
+	counts, _ := s.MarketNoteCounts()
+	if counts["cn:sh600519"] != 1 {
+		t.Fatalf("counts = %v", counts)
+	}
+	if _, err := s.DeleteNote(n.ID); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := s.ListMarketNotes("cn:sh600519"); len(list) != 0 {
+		t.Fatalf("deleted note still listed: %+v", list)
+	}
+
+	if _, err := s.SaveMarketAlert(store.MarketAlert{Ref: "bn:spot:BTCUSDT", Kind: "bogus", Value: 1}); err == nil {
+		t.Fatal("bad kind accepted")
+	}
+	a, err := s.SaveMarketAlert(store.MarketAlert{Ref: "bn:spot:BTCUSDT", Name: "BTC", Kind: store.AlertPriceAbove, Value: 100000})
+	if err != nil || !a.Enabled {
+		t.Fatalf("alert = %+v, %v", a, err)
+	}
+	ok, err := s.FireMarketAlert(a.ID, 100001, time.Now())
+	if err != nil || !ok {
+		t.Fatalf("fire = %v, %v", ok, err)
+	}
+	if ok, _ := s.FireMarketAlert(a.ID, 100002, time.Now()); ok {
+		t.Fatal("fired twice")
+	}
+	got, _ := s.GetMarketAlert(a.ID)
+	if got.Enabled || got.TriggeredAt == nil || got.TriggeredPrice != 100001 {
+		t.Fatalf("after fire = %+v", got)
+	}
+	got.Enabled = true
+	re, err := s.SaveMarketAlert(*got)
+	if err != nil || !re.Enabled || re.TriggeredAt != nil {
+		t.Fatalf("re-armed = %+v, %v", re, err)
+	}
+	if err := s.DeleteMarketAlert(a.ID); err != nil {
+		t.Fatal(err)
 	}
 }

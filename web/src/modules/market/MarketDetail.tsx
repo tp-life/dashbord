@@ -1,14 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Loader2, X } from 'lucide-react'
+import { Bell, Loader2, NotebookPen, Sparkles, X } from 'lucide-react'
 import { useEscape } from '../../hooks/useEscape'
 import { Segmented } from '../../ui/kit'
 import { IntradayChart, KlineChart } from './Charts'
-import { displayCode, EXCHANGE_LABEL, fmtBig, fmtChange, fmtFunding, fmtPct, fmtPrice, marketApi, SOURCE_LABEL, toneText, useStarred, type Candle, type Intraday, type Kind, type Quote } from './api'
+import {
+  displayCode,
+  EXCHANGE_LABEL,
+  fmtBig,
+  fmtChange,
+  fmtFunding,
+  fmtPct,
+  fmtPrice,
+  marketApi,
+  SOURCE_LABEL,
+  toneText,
+  useAlerts,
+  useStarred,
+  type Candle,
+  type Intraday,
+  type Kind,
+  type Quote,
+} from './api'
 import { KindTag, StarButton } from './parts'
+import { AIPanel, AlertsPanel, NotesPanel } from './DetailExtras'
 import { BoardsPanel, BookPanel, DerivsPanel, FlowPanel, NewsPanel, NoticesPanel, ProfilePanel, TradesPanel } from './DetailSections'
 
-type InfoTab = 'news' | 'notices' | 'flow' | 'profile' | 'boards' | 'derivs' | 'trades'
+type InfoTab = 'news' | 'notices' | 'flow' | 'profile' | 'boards' | 'derivs' | 'trades' | 'ai' | 'notes' | 'alerts'
 const INFO_LABEL: Record<InfoTab, string> = {
+  ai: 'AI 解读',
+  notes: '笔记',
+  alerts: '提醒',
   news: '资讯',
   notices: '公告',
   flow: '资金',
@@ -18,10 +39,10 @@ const INFO_LABEL: Record<InfoTab, string> = {
   trades: '成交',
 }
 const INFO_TABS: Record<Kind, InfoTab[]> = {
-  stock: ['news', 'notices', 'flow', 'profile', 'boards'],
-  index: ['boards', 'news'],
-  spot: ['news', 'trades'],
-  perp: ['derivs', 'trades', 'news'],
+  stock: ['news', 'notices', 'flow', 'profile', 'boards', 'ai', 'notes', 'alerts'],
+  index: ['boards', 'news', 'ai', 'notes', 'alerts'],
+  spot: ['news', 'trades', 'ai', 'notes', 'alerts'],
+  perp: ['derivs', 'trades', 'news', 'ai', 'notes', 'alerts'],
 }
 const INFO_KEY = 'dashbord_market_detail_info'
 
@@ -96,6 +117,13 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
   const infoTabs = INFO_TABS[kind]
   const [info, setInfo] = useState<InfoTab | null>(() => localStorage.getItem(`${INFO_KEY}_${refKind(target)}`) as InfoTab | null)
   const infoTab = info && infoTabs.includes(info) ? info : infoTabs[0]
+  const infoRef = useRef<HTMLDivElement | null>(null)
+  const { items: alerts } = useAlerts(target)
+  const activeAlerts = (alerts || []).filter((a) => a.enabled).length
+  const jumpInfo = (t: InfoTab) => {
+    setInfo(t)
+    requestAnimationFrame(() => infoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+  }
   const selectInfo = (t: InfoTab) => {
     setInfo(t)
     try {
@@ -317,6 +345,16 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
               {qErr && !q && <div className="mt-2 text-[12px] text-tone-error">{qErr}</div>}
             </div>
             <div className="flex shrink-0 items-center gap-1">
+              <button type="button" title="AI 解读" className="ui-icon-btn" onClick={() => jumpInfo('ai')}>
+                <Sparkles className="h-4 w-4" />
+              </button>
+              <button type="button" title="笔记" className="ui-icon-btn" onClick={() => jumpInfo('notes')}>
+                <NotebookPen className="h-4 w-4" />
+              </button>
+              <button type="button" title={activeAlerts ? `${activeAlerts} 条提醒` : '价格提醒'} className="ui-icon-btn relative" onClick={() => jumpInfo('alerts')}>
+                <Bell className="h-4 w-4" />
+                {activeAlerts > 0 && <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-tone-warn-bright" />}
+              </button>
               <StarButton target={target} name={name} on={isStarred} className="h-8 w-8" />
               <button type="button" aria-label="关闭" onClick={onClose} className="ui-icon-btn">
                 <X className="h-4 w-4" />
@@ -370,7 +408,7 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
             {kind !== 'index' && <BookPanel target={target} kind={kind} live={!cn || quoteLive} />}
           </div>
 
-          <div className="mt-6 border-t border-hairline-soft pt-4">
+          <div ref={infoRef} className="mt-6 scroll-mt-4 border-t border-hairline-soft pt-4">
             <div className="mb-3 overflow-x-auto">
               <Segmented
                 options={infoTabs.map((t) => ({
@@ -389,6 +427,9 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
               {infoTab === 'boards' && <BoardsPanel target={target} live={quoteLive} starred={starred} />}
               {infoTab === 'derivs' && <DerivsPanel target={target} base={q?.name || ''} />}
               {infoTab === 'trades' && <TradesPanel target={target} kind={kind} base={q?.name || ''} />}
+              {infoTab === 'ai' && <AIPanel target={target} />}
+              {infoTab === 'notes' && <NotesPanel target={target} q={q} onLeave={onClose} />}
+              {infoTab === 'alerts' && <AlertsPanel target={target} kind={kind} q={q} />}
             </div>
           </div>
         </div>

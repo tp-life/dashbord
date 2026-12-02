@@ -12,7 +12,7 @@ import { ProjectsModule } from './modules/projects/ProjectsModule'
 import { NotesModule } from './modules/notes/NotesModule'
 import { RSSModule } from './modules/rss/RSSModule'
 import { MarketModule } from './modules/market/MarketModule'
-import { MarketDetailHost } from './modules/market/Host'
+import { MarketAlerts, MarketDetailHost } from './modules/market/Host'
 import { ConnectorsModal } from './components/ConnectorsModal'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { ShellContext, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type ShellApi } from './shell/context'
@@ -369,6 +369,7 @@ export default function App() {
         <ManifestSync onChange={refreshModules} />
         <ErrorToasts />
         <ScheduleReminders />
+        <MarketAlerts />
         <NotificationCenter />
         <MarketDetailHost />
         <AppShell>

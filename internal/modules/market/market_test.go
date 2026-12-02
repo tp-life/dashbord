@@ -1,6 +1,7 @@
 package market
 
 import (
+	"dashbord/internal/store"
 	"errors"
 	"strings"
 	"testing"
@@ -154,5 +155,32 @@ func TestEmRef(t *testing.T) {
 	}
 	if emSecID("sh600519") != "1.600519" || emSecID("sz000001") != "0.000001" {
 		t.Error("emSecID")
+	}
+}
+
+func TestAlertHit(t *testing.T) {
+	q := Quote{Kind: kindPerp, Price: 100, ChangePct: -5.5, FundingRate: 0.0012}
+	cases := []struct {
+		kind  string
+		value float64
+		want  bool
+	}{
+		{store.AlertPriceAbove, 99, true},
+		{store.AlertPriceAbove, 101, false},
+		{store.AlertPriceBelow, 100, true},
+		{store.AlertPriceBelow, 99.9, false},
+		{store.AlertPctAbove, 5, true},
+		{store.AlertPctAbove, 6, false},
+		{store.AlertFunding, 0.1, true},
+		{store.AlertFunding, 0.2, false},
+	}
+	for _, c := range cases {
+		if got, _ := alertHit(store.MarketAlert{Kind: c.kind, Value: c.value}, q); got != c.want {
+			t.Errorf("%s %v: got %v", c.kind, c.value, got)
+		}
+	}
+	q.Kind = kindSpot
+	if got, _ := alertHit(store.MarketAlert{Kind: store.AlertFunding, Value: 0.01}, q); got {
+		t.Error("funding alert fired on spot")
 	}
 }

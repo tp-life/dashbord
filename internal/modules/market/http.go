@@ -24,6 +24,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Get("/intraday", m.handleIntraday)
 		r.Get("/kline", m.handleKline)
 		r.Get("/detail/{section}", m.handleDetail)
+		m.mountExtras(r)
 		r.Get("/watchlist", m.handleWatchlist)
 		r.Post("/watchlist", m.handleStar)
 		r.Delete("/watchlist", m.handleUnstar)

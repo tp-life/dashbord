@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"dashbord/internal/ai"
 	"dashbord/internal/events"
 	"dashbord/internal/module"
 	"dashbord/internal/store"
@@ -40,6 +41,8 @@ const (
 type Module struct {
 	st     *store.Store
 	Events *events.Bus
+	// AI writes the 「AI 解读」 of an instrument (nil disables it).
+	AI *ai.Service
 
 	cn    *cnClient
 	net   *cryptoNet
@@ -63,6 +66,7 @@ func New(st *store.Store, proxy func(ctx context.Context) (string, error)) *Modu
 		done:  make(chan struct{}),
 	}
 	go m.pruneLoop()
+	go m.alertLoop()
 	return m
 }
 

@@ -201,6 +201,9 @@
   --cal-milestone-soft: #ffeedc;
   --cal-milestone-ink: #c2410c;
   --cal-milestone-solid: #f97316;
+  --cal-market-soft: #dcf5f1;
+  --cal-market-ink: #0f766e;
+  --cal-market-solid: #14b8a6;
   --cal-weekend-bg: #f8f7ff;
   --cal-weekend-text: #7c3aed;
 }
@@ -352,6 +355,9 @@
   --cal-milestone-soft: rgb(251 146 60 / 0.18);
   --cal-milestone-ink: #fdba74;
   --cal-milestone-solid: #fb923c;
+  --cal-market-soft: rgb(45 212 191 / 0.16);
+  --cal-market-ink: #5eead4;
+  --cal-market-solid: #2dd4bf;
   --cal-weekend-bg: rgb(139 92 246 / 0.055);
   --cal-weekend-text: #a78bfa;
 }

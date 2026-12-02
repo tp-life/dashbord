@@ -107,6 +107,8 @@ export interface TickerSettings {
 export interface MarketSettings {
   up_color: 'red' | 'green'
   ticker: TickerSettings
+  /** Keep the starred stocks' report / dividend dates off the 日程 calendar. */
+  calendar_off?: boolean
 }
 
 export const DEFAULT_TICKER: TickerSettings = { hidden: false, boards: 'both', speed: 'normal', show_on_market: false, pct_only: false }
@@ -219,9 +221,86 @@ export interface Derivs {
   errors?: string[]
 }
 
-export type DetailSection = 'book' | 'trades' | 'news' | 'notices' | 'flow' | 'profile' | 'boards' | 'derivs'
+export type DetailSection = 'book' | 'trades' | 'news' | 'notices' | 'flow' | 'profile' | 'boards' | 'derivs' | 'events'
+
+export interface CorpEvent {
+  ref: string
+  name: string
+  kind: 'report' | 'record' | 'exdiv'
+  date: string
+  title: string
+  detail?: string
+}
+
+export interface LinkedNote {
+  id: string
+  title: string
+  excerpt?: string
+  locked: boolean
+  updated_at: string
+}
+
+export type AlertKind = 'price_above' | 'price_below' | 'pct_above' | 'funding'
+
+export interface MarketAlert {
+  id: string
+  ref: string
+  name: string
+  kind: AlertKind
+  value: number
+  note: string
+  enabled: boolean
+  triggered_at?: string
+  triggered_price?: number
+  created_at: string
+}
+
+export interface Breadth {
+  up: number
+  down: number
+  flat: number
+  limit_up: number
+  limit_down: number
+  buckets: Record<string, number>
+}
+
+export interface CNOverview {
+  status: CNStatus
+  indices: Quote[]
+  amount: number
+  breadth?: Breadth
+  industries: BoardItem[] | null
+  concepts: BoardItem[] | null
+  gainers: Member[] | null
+  losers: Member[] | null
+  active: Member[] | null
+  errors?: string[]
+}
+
+export interface CryptoOverview {
+  fear_greed: SeriesPoint[] | null
+  fear_greed_tag: string
+  total_cap: number
+  cap_change: number
+  btc_dominance: number
+  eth_dominance: number
+  gainers: Quote[] | null
+  losers: Quote[] | null
+  active: Quote[] | null
+  errors?: string[]
+}
 
 export const marketApi = {
+  overview: <T,>(board: Board) => api<T>(`/api/market/overview?board=${board}`),
+  notes: (ref: string) => api<{ notes: LinkedNote[] }>(`/api/market/notes?ref=${encodeURIComponent(ref)}`),
+  newNote: (b: { ref: string; note_id?: string; name?: string; code?: string; price?: string; pct?: number }) =>
+    api<{ note_id: string }>('/api/market/notes', { method: 'POST', body: JSON.stringify(b) }),
+  unlinkNote: (ref: string, noteId: string) => api<{ ok: boolean }>(`/api/market/notes?ref=${encodeURIComponent(ref)}&note_id=${encodeURIComponent(noteId)}`, { method: 'DELETE' }),
+  noteCounts: () => api<{ counts: Record<string, number> }>('/api/market/note-counts'),
+  alerts: (ref?: string) => api<{ alerts: MarketAlert[] }>(`/api/market/alerts${ref ? `?ref=${encodeURIComponent(ref)}` : ''}`),
+  createAlert: (a: { ref: string; name?: string; kind: AlertKind; value: number; note?: string }) => api<MarketAlert>('/api/market/alerts', { method: 'POST', body: JSON.stringify(a) }),
+  updateAlert: (id: string, a: { kind: AlertKind; value: number; note: string; enabled: boolean }) => api<MarketAlert>(`/api/market/alerts/${id}`, { method: 'PUT', body: JSON.stringify(a) }),
+  deleteAlert: (id: string) => api<{ ok: boolean }>(`/api/market/alerts/${id}`, { method: 'DELETE' }),
   detail: <T,>(section: DetailSection, ref: string, page = 1) => api<T>(`/api/market/detail/${section}?ref=${encodeURIComponent(ref)}${page > 1 ? `&page=${page}` : ''}`),
   members: (code: string) => api<{ code: string; items: Member[] }>(`/api/market/detail/members?code=${encodeURIComponent(code)}`),
   board: (board: Board) => api<BoardQuotes>(`/api/market/quotes?board=${board}`),
@@ -573,4 +652,57 @@ export function useStarred() {
   })
   const set = new Set((items || []).map((w) => w.ref))
   return { items, starred: set, reload: load }
+}
+
+export const ALERT_LABEL: Record<AlertKind, string> = {
+  price_above: '价格高于',
+  price_below: '价格低于',
+  pct_above: '涨跌幅超过 ±',
+  funding: '资金费率超过 ±',
+}
+
+/** One-line description of an alert: 价格高于 100,000. */
+export function alertText(a: Pick<MarketAlert, 'kind' | 'value'>): string {
+  const v = a.value.toLocaleString('en-US', { maximumFractionDigits: 8 })
+  return a.kind === 'pct_above' || a.kind === 'funding' ? `${ALERT_LABEL[a.kind]}${v}%` : `${ALERT_LABEL[a.kind]} ${v}`
+}
+
+/** Alerts of the whole panel, shared and kept in sync over the live stream. */
+export function useAlerts(ref?: string) {
+  const [items, setItems] = useState<MarketAlert[] | null>(null)
+  const load = useCallback(() => {
+    marketApi.alerts(ref).then((r) => setItems(r.alerts), () => {})
+  }, [ref])
+  useEffect(load, [load])
+  useLiveEvent((m) => {
+    if (m.type === 'market.changed' || m.type === 'market.alert') load()
+  })
+  return { items, reload: load }
+}
+
+// ---------------------------------------------------------------- fired alerts (ticker highlight)
+
+const ALERT_FLASH_MS = 30000
+let flashed: Record<string, number> = {}
+const flashListeners = new Set<() => void>()
+
+/** Marks an instrument whose alert just fired (highlighted in the ticker for 30 s). */
+export function flashAlert(ref: string) {
+  flashed = { ...flashed, [ref]: Date.now() }
+  flashListeners.forEach((l) => l())
+  setTimeout(() => {
+    const { [ref]: _, ...rest } = flashed
+    flashed = rest
+    flashListeners.forEach((l) => l())
+  }, ALERT_FLASH_MS)
+}
+
+export function useAlertFlash(): Record<string, number> {
+  return useSyncExternalStore(
+    (cb) => {
+      flashListeners.add(cb)
+      return () => flashListeners.delete(cb)
+    },
+    () => flashed,
+  )
 }

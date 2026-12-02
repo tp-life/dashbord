@@ -9,6 +9,7 @@ import {
   openMarketDetail,
   STATUS_LABEL,
   toneText,
+  useAlertFlash,
   useBoardQuotes,
   useMarketSettings,
   type BoardQuotes,
@@ -146,24 +147,25 @@ export function TickerBar() {
 }
 
 const Segment = memo(function Segment({ label, items, moves, pctOnly }: { label: string; items: Quote[]; moves: Moves; pctOnly: boolean }) {
+  const alerted = useAlertFlash()
   return (
     <span className="inline-flex items-center">
       <span className="mx-2 rounded bg-surface-strong px-1.5 text-[10.5px] leading-[16px] text-muted">{label}</span>
       {items.map((q) => (
-        <TickItem key={q.ref} q={q} move={moves[q.ref]} pctOnly={pctOnly} />
+        <TickItem key={q.ref} q={q} move={moves[q.ref]} pctOnly={pctOnly} alerted={!!alerted[q.ref]} />
       ))}
     </span>
   )
 })
 
-function TickItem({ q, move, pctOnly }: { q: Quote; move?: Moves[string]; pctOnly: boolean }) {
+function TickItem({ q, move, pctOnly, alerted }: { q: Quote; move?: Moves[string]; pctOnly: boolean; alerted: boolean }) {
   const flash = move && Date.now() - move.at < 1500 ? (move.dir > 0 ? 'mk-flash-rise' : 'mk-flash-fall') : ''
   return (
     <button
       type="button"
       onClick={() => openMarketDetail(q.ref, q)}
       title={`${q.name} ${fmtPrice(q, q.price)} ${fmtPct(q.change_pct)}`}
-      className="inline-flex h-7 items-center gap-1.5 rounded px-2 hover:bg-surface-strong/70"
+      className={`inline-flex h-7 items-center gap-1.5 rounded px-2 hover:bg-surface-strong/70 ${alerted ? 'animate-pulse bg-tone-warn-soft ring-1 ring-inset ring-tone-warn/40' : ''}`}
     >
       <span className="text-body">{shortName(q)}</span>
       {q.kind === 'perp' && <span className="rounded bg-tone-warn-soft px-0.5 text-[10px] leading-[14px] text-tone-warn">永</span>}

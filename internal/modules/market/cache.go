@@ -95,3 +95,12 @@ func (c *ttlCache) prune(maxAge time.Duration) {
 		}
 	}
 }
+
+// drop forgets a key (the next get fetches again).
+func (c *ttlCache) drop(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.m[key]; e != nil && e.waiting == nil {
+		delete(c.m, key)
+	}
+}

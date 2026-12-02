@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowDownWideNarrow, Bitcoin, CandlestickChart, GripVertical, Loader2, RefreshCw, Search, Settings2, Trash2 } from 'lucide-react'
+import { ArrowDownWideNarrow, Bell, Bitcoin, CandlestickChart, GripVertical, LayoutDashboard, Loader2, RefreshCw, Search, Settings2, Trash2 } from 'lucide-react'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useShell } from '../../shell/context'
@@ -24,22 +24,26 @@ import {
   type SearchItem,
   type TickerSettings,
 } from './api'
+import { AlertsPage, OverviewPage } from './Overview'
 import { ChangePill, IndexCell, KindTag, PriceSpark, SessionBadge, StarButton } from './parts'
 
-const VALID: readonly Board[] = ['cn', 'crypto']
-const NAV: NavItem<Board>[] = [
+type MarketPage = Board | 'overview' | 'alerts'
+const VALID: readonly MarketPage[] = ['cn', 'crypto', 'overview', 'alerts']
+const NAV: NavItem<MarketPage>[] = [
   { id: 'cn', label: 'A 股', icon: CandlestickChart },
   { id: 'crypto', label: '加密货币', icon: Bitcoin },
+  { id: 'overview', label: '市场概览', icon: LayoutDashboard },
+  { id: 'alerts', label: '价格提醒', icon: Bell },
 ]
 const SORT_LABEL: Record<MarketSort, string> = { custom: '自定义顺序', up: '涨幅最大', down: '跌幅最大', amount: '成交额最高' }
 
 /** 行情 module: full watchlists, search to add, drag to reorder. */
 export function MarketModule({ active }: { active: boolean }) {
-  const [board, setBoard] = useState<Board>(() => initialTab('market', VALID, 'cn'))
+  const [board, setBoard] = useState<MarketPage>(() => initialTab('market', VALID, 'cn'))
   useEffect(() => {
     const on = () => {
       const h = readHash()
-      if (h.module === 'market' && VALID.includes(h.tab as Board)) setBoard(h.tab as Board)
+      if (h.module === 'market' && VALID.includes(h.tab as MarketPage)) setBoard(h.tab as MarketPage)
     }
     window.addEventListener('hashchange', on)
     return () => window.removeEventListener('hashchange', on)
@@ -49,39 +53,52 @@ export function MarketModule({ active }: { active: boolean }) {
   }, [active, board])
   const [settings, saveSettings] = useMarketSettings()
   const { notify } = useShell()
-  const saveTicker = (p: Partial<TickerSettings>) =>
-    saveSettings({ ...settings, ticker: { ...settings.ticker, ...p } }).catch((e) => notify('保存失败：' + e.message, true))
+  const saveTicker = (p: Partial<TickerSettings>) => saveSettings({ ...settings, ticker: { ...settings.ticker, ...p } }).catch((e) => notify('保存失败：' + e.message, true))
 
   if (!active) return null
   return (
-    <ShellLayout
-      nav={<SidebarNav items={NAV} active={board} onSelect={setBoard} />}
-      footer={<PanelSettingsFooter label="A 股直连 · 币安 / OKX 在 proxyd 可用时经其代理" />}
-    >
-      <BoardPage
-        key={board}
-        board={board}
-        upColor={
-          <div className="flex items-center gap-1.5">
-            <Segmented
-              value={settings.up_color}
-              onChange={(v) => saveSettings({ ...settings, up_color: v }).catch((e) => notify('保存失败：' + e.message, true))}
-              options={[
-                { value: 'red', label: '红涨绿跌' },
-                { value: 'green', label: '绿涨红跌' },
-              ]}
-            />
-            <RowMenu
-              label="行情设置"
-              icon={Settings2}
-              items={[
-                { label: '底部滚动行情', checked: !settings.ticker.hidden, onClick: () => saveTicker({ hidden: !settings.ticker.hidden }) },
-                { label: '在行情页也显示', checked: settings.ticker.show_on_market, disabled: settings.ticker.hidden, onClick: () => saveTicker({ show_on_market: !settings.ticker.show_on_market }) },
-              ]}
-            />
-          </div>
-        }
-      />
+    <ShellLayout nav={<SidebarNav items={NAV} active={board} onSelect={setBoard} />} footer={<PanelSettingsFooter label="A 股直连 · 币安 / OKX 在 proxyd 可用时经其代理" />}>
+      {board === 'overview' ? (
+        <OverviewPage />
+      ) : board === 'alerts' ? (
+        <AlertsPage />
+      ) : (
+        <BoardPage
+          key={board}
+          board={board}
+          upColor={
+            <div className="flex items-center gap-1.5">
+              <Segmented
+                value={settings.up_color}
+                onChange={(v) => saveSettings({ ...settings, up_color: v }).catch((e) => notify('保存失败：' + e.message, true))}
+                options={[
+                  { value: 'red', label: '红涨绿跌' },
+                  { value: 'green', label: '绿涨红跌' },
+                ]}
+              />
+              <RowMenu
+                label="行情设置"
+                icon={Settings2}
+                items={[
+                  { label: '底部滚动行情', checked: !settings.ticker.hidden, onClick: () => saveTicker({ hidden: !settings.ticker.hidden }) },
+                  {
+                    label: '在行情页也显示',
+                    checked: settings.ticker.show_on_market,
+                    disabled: settings.ticker.hidden,
+                    onClick: () => saveTicker({ show_on_market: !settings.ticker.show_on_market }),
+                  },
+                  {
+                    label: '财报与分红日期进日程',
+                    separator: true,
+                    checked: !settings.calendar_off,
+                    onClick: () => saveSettings({ ...settings, calendar_off: !settings.calendar_off }).catch((e) => notify('保存失败：' + e.message, true)),
+                  },
+                ]}
+              />
+            </div>
+          }
+        />
+      )}
     </ShellLayout>
   )
 }
@@ -122,11 +139,7 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
     <Page>
       <PageHeader
         title={cn ? 'A 股' : '加密货币'}
-        description={
-          cn
-            ? '收藏的股票、指数和 ETF。行情来自腾讯，交易时段每 3 秒刷新；点击一行查看分时与 K 线。'
-            : '收藏的币安、OKX 现货和 U 本位永续合约，每 3 秒刷新；币安不可用时自动改用 OKX。'
-        }
+        description={cn ? '收藏的股票、指数和 ETF。行情来自腾讯，交易时段每 3 秒刷新；点击一行查看分时与 K 线。' : '收藏的币安、OKX 现货和 U 本位永续合约，每 3 秒刷新；币安不可用时自动改用 OKX。'}
         meta={
           <>
             {cn ? <SessionBadge status={data?.status} /> : data && <span>{data.route === 'proxyd' ? '经 proxyd 代理访问' : '直连交易所'}</span>}
@@ -150,7 +163,9 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
 
       <div className="ui-card overflow-hidden">
         <div className="flex items-center justify-between gap-2 border-b border-hairline-soft px-4 py-2">
-          <span className="text-[12px] text-muted">{!data ? '' : !data.starred ? '还没有收藏：在上方搜索添加，或点每行右侧的 ☆' : canDrag ? '拖动左侧手柄调整顺序，首页卡片使用同样的顺序' : `按${SORT_LABEL[sort]}排列`}</span>
+          <span className="text-[12px] text-muted">
+            {!data ? '' : !data.starred ? '还没有收藏：在上方搜索添加，或点每行右侧的 ☆' : canDrag ? '拖动左侧手柄调整顺序，首页卡片使用同样的顺序' : `按${SORT_LABEL[sort]}排列`}
+          </span>
           <div className="flex items-center gap-1">
             <RowMenu
               size="sm"
@@ -224,7 +239,10 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
                       </div>
                     </td>
                     <td className="!py-2 text-right">
-                      <span key={moves[q.ref]?.at} className={`rounded px-1 font-mono tabular-nums ${q.price ? 'text-ink' : 'text-muted'} ${moves[q.ref] ? (moves[q.ref].dir > 0 ? 'mk-flash-rise' : 'mk-flash-fall') : ''}`}>
+                      <span
+                        key={moves[q.ref]?.at}
+                        className={`rounded px-1 font-mono tabular-nums ${q.price ? 'text-ink' : 'text-muted'} ${moves[q.ref] ? (moves[q.ref].dir > 0 ? 'mk-flash-rise' : 'mk-flash-fall') : ''}`}
+                      >
                         {fmtPrice(q, q.price)}
                       </span>
                     </td>

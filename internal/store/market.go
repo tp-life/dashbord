@@ -1,10 +1,13 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Market boards: A 股 and crypto (spot + perpetual contracts).
@@ -29,6 +32,8 @@ type MarketSettings struct {
 	UpColor string `json:"up_color"`
 	// Ticker configures the bottom scrolling bar shown on every page.
 	Ticker TickerSettings `json:"ticker"`
+	// CalendarOff stops putting the starred stocks' report and dividend dates on the 日程 calendar.
+	CalendarOff bool `json:"calendar_off"`
 }
 
 // TickerSettings configure the site-wide bottom ticker bar.
@@ -83,6 +88,25 @@ CREATE TABLE IF NOT EXISTS market_watchlist (
 	created_at DATETIME NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_market_watchlist_board ON market_watchlist(board, sort_order);
+CREATE TABLE IF NOT EXISTS market_note_links (
+	ref TEXT NOT NULL,
+	note_id TEXT NOT NULL,
+	created_at DATETIME NOT NULL,
+	PRIMARY KEY (ref, note_id)
+);
+CREATE TABLE IF NOT EXISTS market_alerts (
+	id TEXT PRIMARY KEY,
+	ref TEXT NOT NULL,
+	name TEXT NOT NULL DEFAULT '',
+	kind TEXT NOT NULL,
+	value REAL NOT NULL,
+	note TEXT NOT NULL DEFAULT '',
+	enabled INTEGER NOT NULL DEFAULT 1,
+	triggered_at DATETIME,
+	triggered_price REAL NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_market_alerts_ref ON market_alerts(ref);
 `)
 	return err
 }
@@ -188,4 +212,215 @@ func (s *Store) GetMarketSettings() (MarketSettings, error) {
 func (s *Store) SaveMarketSettings(v MarketSettings) error {
 	v.normalize()
 	return s.saveEncryptedSetting(marketSettingsKey, v)
+}
+
+// ---------------------------------------------------------------- notes linked to an instrument
+
+// LinkMarketNote links a note to an instrument (no-op when already linked).
+func (s *Store) LinkMarketNote(ref, noteID string) error {
+	_, err := s.db.Exec(`INSERT INTO market_note_links(ref, note_id, created_at) VALUES(?,?,?) ON CONFLICT DO NOTHING`, ref, noteID, time.Now().UTC())
+	return err
+}
+
+// UnlinkMarketNote removes a link (the note itself stays).
+func (s *Store) UnlinkMarketNote(ref, noteID string) error {
+	_, err := s.db.Exec(`DELETE FROM market_note_links WHERE ref=? AND note_id=?`, ref, noteID)
+	return err
+}
+
+// ListMarketNotes returns the notes linked to ref, newest edit first (without content). Links
+// to deleted notes are skipped.
+func (s *Store) ListMarketNotes(ref string) ([]Note, error) {
+	rows, err := s.db.Query(`SELECT n.id, COALESCE(n.parent_id, ''), n.title, n.icon, n.content, n.pinned, n.sort_order, n.lock_iter > 0, n.created_at, n.updated_at FROM market_note_links l JOIN notes n ON n.id=l.note_id WHERE l.ref=? ORDER BY n.updated_at DESC`, ref)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Note{}
+	for rows.Next() {
+		n, err := scanNote(rows)
+		if err != nil {
+			return nil, err
+		}
+		if !n.Locked {
+			n.Excerpt = NoteExcerpt(n.Content)
+		}
+		n.Content = ""
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// MarketNoteCounts returns how many existing notes each instrument has.
+func (s *Store) MarketNoteCounts() (map[string]int, error) {
+	rows, err := s.db.Query(`SELECT l.ref, COUNT(*) FROM market_note_links l JOIN notes n ON n.id=l.note_id GROUP BY l.ref`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var ref string
+		var n int
+		if err := rows.Scan(&ref, &n); err != nil {
+			return nil, err
+		}
+		out[ref] = n
+	}
+	return out, rows.Err()
+}
+
+// ---------------------------------------------------------------- price alerts
+
+// Alert kinds.
+const (
+	AlertPriceAbove = "price_above" // price ≥ value
+	AlertPriceBelow = "price_below" // price ≤ value
+	AlertPctAbove   = "pct_above"   // |change %| ≥ value
+	AlertFunding    = "funding"     // |funding rate| ≥ value (percent)
+)
+
+// MarketAlert is a one-shot price alert: it switches itself off when it fires.
+type MarketAlert struct {
+	ID             string     `json:"id"`
+	Ref            string     `json:"ref"`
+	Name           string     `json:"name"`
+	Kind           string     `json:"kind"`
+	Value          float64    `json:"value"`
+	Note           string     `json:"note"`
+	Enabled        bool       `json:"enabled"`
+	TriggeredAt    *time.Time `json:"triggered_at,omitempty"`
+	TriggeredPrice float64    `json:"triggered_price,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+}
+
+// MaxMarketAlerts caps the number of alerts.
+const MaxMarketAlerts = 300
+
+const alertCols = `id, ref, name, kind, value, note, enabled, triggered_at, triggered_price, created_at`
+
+func scanAlert(r rowScanner) (MarketAlert, error) {
+	var a MarketAlert
+	var trig sql.NullTime
+	err := r.Scan(&a.ID, &a.Ref, &a.Name, &a.Kind, &a.Value, &a.Note, &a.Enabled, &trig, &a.TriggeredPrice, &a.CreatedAt)
+	if trig.Valid {
+		t := trig.Time
+		a.TriggeredAt = &t
+	}
+	return a, err
+}
+
+// ListMarketAlerts returns alerts (of one ref when ref != ""), enabled first, newest first.
+func (s *Store) ListMarketAlerts(ref string) ([]MarketAlert, error) {
+	q := `SELECT ` + alertCols + ` FROM market_alerts`
+	var args []any
+	if ref != "" {
+		q += ` WHERE ref=?`
+		args = append(args, ref)
+	}
+	q += ` ORDER BY enabled DESC, created_at DESC`
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []MarketAlert{}
+	for rows.Next() {
+		a, err := scanAlert(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func validateAlert(a *MarketAlert) error {
+	switch a.Kind {
+	case AlertPriceAbove, AlertPriceBelow:
+		if a.Value <= 0 {
+			return errors.New("价格必须大于 0")
+		}
+	case AlertPctAbove:
+		if a.Value <= 0 || a.Value > 100 {
+			return errors.New("涨跌幅需在 0–100% 之间")
+		}
+	case AlertFunding:
+		if a.Value <= 0 || a.Value > 10 {
+			return errors.New("资金费率阈值需在 0–10% 之间")
+		}
+	default:
+		return errors.New("未知的提醒类型")
+	}
+	if a.Ref == "" {
+		return errors.New("缺少标的")
+	}
+	a.Note = strings.TrimSpace(a.Note)
+	if len([]rune(a.Note)) > 200 {
+		return errors.New("备注最多 200 字")
+	}
+	return nil
+}
+
+// SaveMarketAlert creates (empty ID) or updates an alert. Saving re-arms it.
+func (s *Store) SaveMarketAlert(a MarketAlert) (*MarketAlert, error) {
+	if err := validateAlert(&a); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	if a.ID == "" {
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM market_alerts`).Scan(&n); err != nil {
+			return nil, err
+		}
+		if n >= MaxMarketAlerts {
+			return nil, fmt.Errorf("最多 %d 条提醒", MaxMarketAlerts)
+		}
+		a.ID = uuid.NewString()
+		a.CreatedAt = now
+		_, err := s.db.Exec(`INSERT INTO market_alerts(id, ref, name, kind, value, note, enabled, created_at) VALUES(?,?,?,?,?,?,1,?)`,
+			a.ID, a.Ref, a.Name, a.Kind, a.Value, a.Note, now)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		res, err := s.db.Exec(`UPDATE market_alerts SET kind=?, value=?, note=?, enabled=?, triggered_at=CASE WHEN ? THEN NULL ELSE triggered_at END WHERE id=?`,
+			a.Kind, a.Value, a.Note, a.Enabled, a.Enabled, a.ID)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil, ErrNotFound
+		}
+	}
+	return s.GetMarketAlert(a.ID)
+}
+
+// GetMarketAlert returns one alert.
+func (s *Store) GetMarketAlert(id string) (*MarketAlert, error) {
+	a, err := scanAlert(s.db.QueryRow(`SELECT `+alertCols+` FROM market_alerts WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+// DeleteMarketAlert removes an alert.
+func (s *Store) DeleteMarketAlert(id string) error {
+	_, err := s.db.Exec(`DELETE FROM market_alerts WHERE id=?`, id)
+	return err
+}
+
+// FireMarketAlert records that an enabled alert fired and switches it off. It reports false
+// when the alert was already off (fired by a concurrent check).
+func (s *Store) FireMarketAlert(id string, price float64, at time.Time) (bool, error) {
+	res, err := s.db.Exec(`UPDATE market_alerts SET enabled=0, triggered_at=?, triggered_price=? WHERE id=? AND enabled=1`, at.UTC(), price, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
