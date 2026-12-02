@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Clock, Cloud, Loader2, Lock, LogOut, Palette, Power, ShieldCheck, X } from 'lucide-react'
+import { Clock, Loader2, Lock, LogOut, Palette, Power, ShieldCheck, X } from 'lucide-react'
 import { api } from '../api'
 import { useFormGuard } from '../hooks/useFormGuard'
 import { useShell } from '../shell/context'
@@ -175,12 +175,12 @@ export function PanelSettingsModal({ open, initialTab = 'general', authStatus, o
       onMouseDown={(e) => e.target === e.currentTarget && form.requestClose()}
       {...form.formProps}
     >
-      <div className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl transition-[max-width] duration-150 ${tab === 'sync' ? 'max-w-3xl' : 'max-w-lg'}`}>
+      <div className="flex h-[88vh] max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft px-5 py-3">
           <div className="flex items-center gap-3">
             <div className="flex items-center gap-2 font-semibold text-ink">
-              {tab === 'sync' ? <Cloud className="h-4 w-4 text-primary" /> : <ShieldCheck className="h-4 w-4 text-tone-ok" />}
-              <span>{tab === 'sync' ? '同步与备份' : '面板设置'}</span>
+              <ShieldCheck className="h-4 w-4 text-tone-ok" />
+              <span>面板设置</span>
             </div>
             <Segmented<'general' | 'sync'>
               value={tab}
