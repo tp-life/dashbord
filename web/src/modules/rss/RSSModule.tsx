@@ -34,11 +34,15 @@ function useMediaQuery(q: string) {
   return match
 }
 
-function readRoute(): { sel: Selection; id: string } {
+function parseRoute(): { sel: Selection; id: string } | null {
   const raw = window.location.hash.replace(/^#\/?/, '')
   const [mod, sel = '', id = ''] = raw.split('/')
-  if (mod !== 'rss') return { sel: { kind: 'unread' }, id: '' }
+  if (mod !== 'rss') return null
   return { sel: parseSelection(sel), id }
+}
+
+function readRoute(): { sel: Selection; id: string } {
+  return parseRoute() ?? { sel: { kind: 'unread' }, id: '' }
 }
 
 function writeRoute(sel: Selection, id: string) {
@@ -182,8 +186,8 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
 
   useEffect(() => {
     const onHash = () => {
-      const r = readRoute()
-      if (!window.location.hash.startsWith('#rss')) return
+      const r = parseRoute()
+      if (!r) return
       setSel((s) => (selectionKey(s) === selectionKey(r.sel) ? s : r.sel))
       setActiveId(r.id)
     }
@@ -191,8 +195,25 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
   useEffect(() => {
+    if (!active) return
+    // Becoming active through a link: follow the selection & article it names instead of overwriting it.
+    const r = parseRoute()
+    if (r) {
+      const selDiff = selectionKey(sel) !== selectionKey(r.sel)
+      const idDiff = r.id !== activeId
+      if (selDiff || idDiff) {
+        if (selDiff) setSel(r.sel)
+        if (idDiff) setActiveId(r.id)
+        return
+      }
+    }
+    writeRoute(sel, activeId)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active])
+  useEffect(() => {
     if (active) writeRoute(sel, activeId)
-  }, [active, sel, activeId])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sel, activeId])
 
   // ------------------------------------------------------------ actions
 

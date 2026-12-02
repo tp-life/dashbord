@@ -609,6 +609,10 @@ export function HomeModule({ active }: { active: boolean }) {
     if (draft && focusId) refs.current.get(focusId)?.focus()
   }, [draft, visibleMainIds, visibleSideIds, focusId])
 
+  useEffect(() => {
+    if (active && window.location.hash !== '#home') window.history.replaceState(null, '', '#home')
+  }, [active])
+
   if (!active) return null
 
   const editing = draft !== null
