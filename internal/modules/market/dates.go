@@ -56,7 +56,21 @@ func (c *cnClient) datacenter(ctx context.Context, report, filter, sortCol strin
 }
 
 // corpEvents lists the recent and upcoming report and dividend dates of one stock, oldest first.
+// Priority: Eastmoney datacenter-web (includes report appointments + dividends, cached 12h) ->
+// Tencent jiankuang fhsp (dividend record / ex-dividend dates) fallback.
 func (c *cnClient) corpEvents(ctx context.Context, code, name string) ([]CorpEvent, error) {
+	evs, err := c.emCorpEvents(ctx, code, name)
+	if err == nil {
+		return evs, nil
+	}
+	evs2, err2 := c.qqCorpEvents(ctx, code, name)
+	if err2 == nil {
+		return evs2, nil
+	}
+	return nil, fmt.Errorf("%v；%v", err, err2)
+}
+
+func (c *cnClient) emCorpEvents(ctx context.Context, code, name string) ([]CorpEvent, error) {
 	ref := "cn:" + code
 	filter := `(SECURITY_CODE="` + code[2:] + `")`
 	str := func(m map[string]any, k string) string {

@@ -63,7 +63,7 @@ func New(st *store.Store, proxy func(ctx context.Context) (string, error)) *Modu
 	n.Resolve = proxy
 	m := &Module{
 		st:    st,
-		cn:    &cnClient{http: &http.Client{Timeout: 10 * time.Second}},
+		cn:    &cnClient{http: &http.Client{Timeout: 10 * time.Second}, breaker: newHostBreaker(2, 5*time.Minute)},
 		net:   n,
 		cache: newCache(),
 		stop:  make(chan struct{}),

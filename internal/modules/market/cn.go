@@ -18,8 +18,8 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
-// Equity data (A 股 / 港股 / 美股): Tencent (quotes, 分时, K 线, search) with Eastmoney as the
-// A 股 K-line fallback. Both are unofficial public endpoints in mainland China, always reached directly.
+// Equity data (A 股 / 港股 / 美股): Tencent (quotes, 分时, K 线, search) with Sina and Eastmoney
+// as A 股 K-line fallbacks. All are unofficial public endpoints in mainland China, always reached directly.
 var (
 	tencentQuoteURL    = "https://qt.gtimg.cn/q="
 	tencentMinuteURL   = "https://web.ifzq.gtimg.cn/appstock/app/minute/query"
@@ -32,12 +32,18 @@ var (
 const cnBatch = 60
 
 type cnClient struct {
-	http *http.Client
+	http    *http.Client
+	breaker *hostBreaker
+	cninfo  cninfoOrgCache
 	// usFull maps "usAAPL" -> "usAAPL.OQ" (discovered from qt.gtimg.cn, needed by fqkline/get).
 	usFull sync.Map
 }
 
 func (c *cnClient) get(ctx context.Context, u string, gbk bool) ([]byte, error) {
+	host := hostOf(u)
+	if !c.breaker.allow(host) {
+		return nil, errCircuitOpen
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -46,17 +52,31 @@ func (c *cnClient) get(ctx context.Context, u string, gbk bool) ([]byte, error) 
 	req.Header.Set("Referer", "https://gu.qq.com/")
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if ctx.Err() == nil {
+			c.breaker.recordFail(host)
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+			c.breaker.recordFail(host)
+		}
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	var r io.Reader = io.LimitReader(resp.Body, 8<<20)
 	if gbk {
 		r = simplifiedchinese.GBK.NewDecoder().Reader(r)
 	}
-	return io.ReadAll(r)
+	body, err := io.ReadAll(r)
+	if err != nil {
+		if ctx.Err() == nil {
+			c.breaker.recordFail(host)
+		}
+		return nil, err
+	}
+	c.breaker.recordOK(host)
+	return body, nil
 }
 
 // quotes fetches the latest quotes of Tencent equity codes ("sh600519", "hk00700", "usAAPL"), keyed by symbol.
@@ -361,11 +381,14 @@ func (c *cnClient) kline(ctx context.Context, r Ref, period string, before int64
 	if r.Exchange != exCN {
 		return nil, "", err
 	}
-	bars, err2 := c.eastmoneyKline(ctx, r.Symbol, period, before, limit)
-	if err2 == nil {
+	if bars, err2 := c.sinaKline(ctx, r.Symbol, period, before, limit); err2 == nil {
+		return bars, "sina", nil
+	}
+	bars, err3 := c.eastmoneyKline(ctx, r.Symbol, period, before, limit)
+	if err3 == nil {
 		return bars, "eastmoney", nil
 	}
-	return nil, "", fmt.Errorf("%v；%v", err, err2)
+	return nil, "", fmt.Errorf("%v；%v", err, err3)
 }
 
 func endDate(before int64, loc *time.Location) string {
@@ -431,7 +454,7 @@ func (c *cnClient) eastmoneyKline(ctx context.Context, code, period string, befo
 		"secid": {secid}, "klt": {klt}, "fqt": {"1"}, "end": {end}, "lmt": {strconv.Itoa(limit)},
 		"fields1": {"f1,f2,f3"}, "fields2": {"f51,f52,f53,f54,f55,f56,f57"},
 	}
-	body, err := c.get(ctx, eastmoneyKline+"?"+q.Encode(), false)
+	body, err := c.emGet(ctx, eastmoneyKline+"?"+q.Encode(), "https://quote.eastmoney.com/")
 	if err != nil {
 		return nil, fmt.Errorf("东方财富 K 线: %w", err)
 	}

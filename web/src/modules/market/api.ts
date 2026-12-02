@@ -162,6 +162,7 @@ export interface News {
   ref: string
   items: NewsItem[]
   rss: NewsItem[]
+  source?: string
   error?: string
 }
 export interface FlowSplit {
@@ -177,6 +178,7 @@ export interface Flow {
   day: string
   minute: { t: number; main: number }[] | null
   daily: { t: number; main: number }[] | null
+  source?: string
 }
 export interface FinRow {
   period: string
@@ -203,6 +205,7 @@ export interface Profile {
   intro: string
   business?: string
   fin: FinRow[] | null
+  source?: string
 }
 export interface BoardItem {
   code: string
@@ -216,6 +219,7 @@ export interface Boards {
   boards?: BoardItem[]
   top?: BoardItem[]
   bottom?: BoardItem[]
+  source?: string
 }
 export interface Member {
   ref: string
@@ -292,6 +296,7 @@ export interface CNOverview {
   gainers: Member[] | null
   losers: Member[] | null
   active: Member[] | null
+  sources?: string[]
   errors?: string[]
 }
 
@@ -393,7 +398,14 @@ export const STATUS_LABEL: Record<CNStatus, string> = {
 export const isLive = (s?: CNStatus) => s === 'open' || s === 'auction'
 
 export const EXCHANGE_LABEL: Record<string, string> = { cn: 'A 股', hk: '港股', us: '美股', bn: '币安', okx: 'OKX' }
-export const SOURCE_LABEL: Record<string, string> = { tencent: '腾讯', eastmoney: '东方财富', binance: '币安', okx: 'OKX' }
+export const SOURCE_LABEL: Record<string, string> = {
+  tencent: '腾讯',
+  sina: '新浪',
+  cninfo: '巨潮资讯',
+  eastmoney: '东方财富',
+  binance: '币安',
+  okx: 'OKX',
+}
 
 /** Short market tag shown next to a code: 沪 / 深 / 北 / 港 / 美 / 指数 / 永续. */
 export function kindTag(q: { ref: string; kind: Kind }): string {

@@ -8,6 +8,7 @@ import {
   marketApi,
   openMarketDetail,
   priceDigits,
+  SOURCE_LABEL,
   toneText,
   type Book,
   type Boards,
@@ -343,7 +344,7 @@ export function NewsPanel({ target }: { target: string }) {
           </div>
         </div>
       )}
-      <SubHead end="东方财富">相关资讯</SubHead>
+      <SubHead end={data?.source ? SOURCE_LABEL[data.source] || data.source : undefined}>相关资讯</SubHead>
       {data?.error && !items.length ? (
         <div className="py-6 text-center text-[13px] text-muted">
           资讯暂时取不到（{data.error}）
@@ -375,7 +376,7 @@ export function NewsPanel({ target }: { target: string }) {
 export function NoticesPanel({ target }: { target: string }) {
   const [page, setPage] = useState(1)
   const [items, setItems] = useState<NewsItem[]>([])
-  const { data, error, loading, reload } = useDetail<{ items: NewsItem[] }>('notices', target, { page })
+  const { data, error, loading, reload } = useDetail<{ items: NewsItem[]; source?: string }>('notices', target, { page })
   useEffect(() => {
     if (data) setItems((cur) => (page === 1 ? data.items : [...cur, ...data.items.filter((n) => !cur.some((c) => c.url === n.url))]))
   }, [data, page])
@@ -386,7 +387,7 @@ export function NoticesPanel({ target }: { target: string }) {
       ) : (
         <div className="-mx-2">
           {items.map((n) => (
-            <NewsRow key={n.url} n={n} />
+            <NewsRow key={n.url + n.time} n={n} />
           ))}
         </div>
       )}
@@ -397,6 +398,7 @@ export function NoticesPanel({ target }: { target: string }) {
           </button>
         </div>
       )}
+      {data?.source && <div className="mt-2 text-right text-[11px] text-muted-soft">数据来源：{SOURCE_LABEL[data.source] || data.source}</div>}
     </SectionState>
   )
 }
@@ -417,10 +419,11 @@ export function FlowPanel({ target, live }: { target: string; live: boolean }) {
       ]
     : []
   const max = Math.max(1, ...parts.map((p) => Math.abs(p.v)))
+  const minutePts = (data?.minute || []).map((p) => ({ t: p.t, v: p.main }))
   return (
     <SectionState loading={loading && !data} error={error} onRetry={reload} empty={!data}>
       {split && (
-        <div className="grid gap-5 @[620px]:grid-cols-2">
+        <div className={minutePts.length >= 2 ? 'grid gap-5 @[620px]:grid-cols-2' : ''}>
           <div>
             <SubHead end={data?.day}>今日资金</SubHead>
             <div className="mb-3 flex items-baseline gap-2">
@@ -447,17 +450,19 @@ export function FlowPanel({ target, live }: { target: string; live: boolean }) {
             </div>
             <div className="mt-2 text-[11px] text-muted-soft">主力 = 超大单 + 大单</div>
           </div>
-          <div>
-            <SubHead>今日主力净流入（累计）</SubHead>
-            <LineSeries points={(data?.minute || []).map((p) => ({ t: p.t, v: p.main }))} format={(v) => fmtSigned(v)} label={hm} baseline={0} tone="var(--color-primary)" />
-          </div>
+          {minutePts.length >= 2 && (
+            <div>
+              <SubHead>今日主力净流入（累计）</SubHead>
+              <LineSeries points={minutePts} format={(v) => fmtSigned(v)} label={hm} baseline={0} tone="var(--color-primary)" />
+            </div>
+          )}
         </div>
       )}
       <div className="mt-5">
         <SubHead>近 20 日主力净流入</SubHead>
         <DivergingBars points={(data?.daily || []).map((p) => ({ t: p.t, v: p.main }))} format={(v) => fmtSigned(v)} label={(t) => new Date(t).toLocaleDateString('zh-CN')} />
       </div>
-      <div className="mt-2 text-right text-[11px] text-muted-soft">数据来源：东方财富</div>
+      <div className="mt-2 text-right text-[11px] text-muted-soft">数据来源：{SOURCE_LABEL[data?.source || 'tencent'] || data?.source}</div>
     </SectionState>
   )
 }
@@ -544,7 +549,9 @@ export function ProfilePanel({ target }: { target: string }) {
             </div>
           )}
           <CorpEvents target={target} />
-          <div className="mt-2 text-right text-[11px] text-muted-soft">数据来源：东方财富 F10 / 数据中心</div>
+          <div className="mt-2 text-right text-[11px] text-muted-soft">
+            数据来源：{data.source === 'tencent' ? '腾讯财经 F10' : '东方财富 F10 / 数据中心'}
+          </div>
         </>
       )}
     </SectionState>

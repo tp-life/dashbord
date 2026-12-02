@@ -7,6 +7,7 @@ import {
   fmtPrice,
   marketApi,
   openMarketDetail,
+  SOURCE_LABEL,
   toneText,
   useAlerts,
   useStarred,
@@ -119,7 +120,8 @@ function CNPage() {
   const { starred } = useStarred()
   const { data, error, loading, reload } = usePoll(() => marketApi.overview<CNOverview>('cn'), 60000, [])
   const b = data?.breadth
-  const maxBucket = b ? Math.max(1, ...Object.values(b.buckets)) : 1
+  const hasBuckets = b ? Object.keys(b.buckets || {}).length > 0 : false
+  const maxBucket = b && hasBuckets ? Math.max(1, ...Object.values(b.buckets)) : 1
   return (
     <div className="@container space-y-4">
       {error && !data && (
@@ -164,29 +166,33 @@ function CNPage() {
                       <span className="font-mono text-[16px] font-semibold text-ink">{fmtBig(data.amount)}</span>
                     </span>
                   </div>
-                  <div className="flex h-28 items-end gap-[3px]">
-                    {BUCKETS.map((k) => {
-                      const n = b.buckets[String(k)] || 0
-                      return (
-                        <div key={k} className="group relative flex h-full flex-1 flex-col justify-end" title={`${bucketLabel(k)}：${n} 家`}>
-                          <div
-                            className="w-full rounded-t-sm"
-                            style={{
-                              height: `${(n / maxBucket) * 100}%`,
-                              minHeight: n ? 2 : 0,
-                              background: k > 0 ? 'var(--color-rise)' : k < 0 ? 'var(--color-fall)' : 'var(--color-muted-soft)',
-                              opacity: 0.8,
-                            }}
-                          />
-                        </div>
-                      )
-                    })}
-                  </div>
-                  <div className="mt-1 flex justify-between text-[10.5px] text-muted-soft">
-                    <span>跌停</span>
-                    <span>平</span>
-                    <span>涨停</span>
-                  </div>
+                  {hasBuckets && (
+                    <>
+                      <div className="flex h-28 items-end gap-[3px]">
+                        {BUCKETS.map((k) => {
+                          const n = b.buckets[String(k)] || 0
+                          return (
+                            <div key={k} className="group relative flex h-full flex-1 flex-col justify-end" title={`${bucketLabel(k)}：${n} 家`}>
+                              <div
+                                className="w-full rounded-t-sm"
+                                style={{
+                                  height: `${(n / maxBucket) * 100}%`,
+                                  minHeight: n ? 2 : 0,
+                                  background: k > 0 ? 'var(--color-rise)' : k < 0 ? 'var(--color-fall)' : 'var(--color-muted-soft)',
+                                  opacity: 0.8,
+                                }}
+                              />
+                            </div>
+                          )
+                        })}
+                      </div>
+                      <div className="mt-1 flex justify-between text-[10.5px] text-muted-soft">
+                        <span>跌停</span>
+                        <span>平</span>
+                        <span>涨停</span>
+                      </div>
+                    </>
+                  )}
                   <div className="mt-3 h-2 overflow-hidden rounded-full bg-surface-strong">
                     <div className="flex h-full">
                       <div className="bg-rise" style={{ width: `${(b.up / Math.max(1, b.up + b.down + b.flat)) * 100}%` }} />
@@ -230,7 +236,11 @@ function CNPage() {
             </Panel>
           </div>
           <div className="flex items-center justify-between text-[11px] text-muted-soft">
-            <span>{data.errors?.length ? `部分数据取不到：${data.errors.join('；')}` : '数据来源：腾讯、东方财富'}</span>
+            <span>
+              {data.errors?.length
+                ? `部分数据取不到：${data.errors.join('；')}`
+                : `数据来源：${data.sources?.length ? data.sources.map((s) => SOURCE_LABEL[s] || s).join('、') : '腾讯'}`}
+            </span>
             <button type="button" className="inline-flex items-center gap-1 hover:text-ink" onClick={reload}>
               <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
               刷新

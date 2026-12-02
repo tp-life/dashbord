@@ -1,8 +1,11 @@
 package market
 
 import (
+	"context"
 	"dashbord/internal/store"
 	"errors"
+	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -219,4 +222,224 @@ func TestAlertHit(t *testing.T) {
 	if got, _ := alertHit(store.MarketAlert{Kind: store.AlertFunding, Value: 0.01}, q); got {
 		t.Error("funding alert fired on spot")
 	}
+}
+
+func TestHostBreaker(t *testing.T) {
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	b := newHostBreaker(2, 5*time.Minute)
+	b.now = func() time.Time { return now }
+
+	if !b.allow("push2.eastmoney.com") {
+		t.Fatal("should allow initially")
+	}
+	b.recordFail("push2.eastmoney.com")
+	if !b.allow("push2.eastmoney.com") {
+		t.Fatal("should still allow after 1 fail")
+	}
+	b.recordFail("push2.eastmoney.com")
+	if b.allow("push2.eastmoney.com") {
+		t.Fatal("should trip after 2 fails")
+	}
+	if !b.allow("other.example.com") {
+		t.Fatal("other host should stay open")
+	}
+	now = now.Add(6 * time.Minute)
+	if !b.allow("push2.eastmoney.com") {
+		t.Fatal("should allow half-open probe after cooldown")
+	}
+	b.recordFail("push2.eastmoney.com")
+	if b.allow("push2.eastmoney.com") {
+		t.Fatal("half-open failure should re-trip immediately")
+	}
+	now = now.Add(6 * time.Minute)
+	if !b.allow("push2.eastmoney.com") {
+		t.Fatal("should allow after second cooldown")
+	}
+	b.recordOK("push2.eastmoney.com")
+	b.recordFail("push2.eastmoney.com")
+	if !b.allow("push2.eastmoney.com") {
+		t.Fatal("recordOK should reset fail count")
+	}
+}
+
+func TestParseQQFlow(t *testing.T) {
+	raw := []byte(`{"code":0,"msg":"ok","data":{
+		"todayFundFlow":{"mainNetIn":"-162380646","superFlow":"633556260","bigFlow":"-795936906","normalFlow":"162429678","smallFlow":"-49032"},
+		"todayFundTrend":{"minList":[{"time":"202612020930","MainNetInflow":"-10267886"},{"time":"202612021500","MainNetInflow":"-162380646"}]},
+		"historyFundFlow":{"oneDayKlineList":[{"date":"2026-12-01","mainNetIn":"-254967914"},{"date":"2026-12-02","mainNetIn":"-162380646"}]}
+	}}`)
+	f, err := parseQQFlow("sh600519", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Source != "tencent" || f.Day != "2026-12-02" || f.Today.Main != -162380646 || f.Today.Huge != 633556260 || f.Today.Small != -49032 {
+		t.Fatalf("unexpected flow %+v", f)
+	}
+	if len(f.Minute) != 2 || len(f.Daily) != 2 || f.Daily[0].Main != -254967914 {
+		t.Fatalf("unexpected series minute=%d daily=%+v", len(f.Minute), f.Daily)
+	}
+}
+
+func TestParseQQBoardRankAndNews(t *testing.T) {
+	raw := []byte(`{"code":0,"msg":"ok","data":{"rank_list":[
+		{"code":"pt01801750","name":"计算机","zdf":"3.83","lzg":{"code":"sz300366","name":"创意信息","zdf":"20.03"}}
+	]}}`)
+	bs, err := parseQQBoardRank(raw)
+	if err != nil || len(bs) != 1 || bs[0].Code != "pt01801750" || bs[0].ChangePct != 3.83 || bs[0].Leader != "创意信息" || bs[0].LeaderPct != 20.03 {
+		t.Fatalf("boards = %+v, err = %v", bs, err)
+	}
+	nraw := []byte(`{"code":0,"data":{"data":[
+		{"title":"<b>茅台</b>快讯","url":"http://gu.qq.com/a","time":"2026-12-02 15:31:56","src":"财联社","summary":"摘要内容"}
+	]}}`)
+	ns, err := parseQQNews(nraw)
+	if err != nil || len(ns) != 1 || ns[0].Title != "茅台快讯" || ns[0].URL != "https://gu.qq.com/a" || ns[0].Time != "2026-12-02 15:31" {
+		t.Fatalf("news = %+v, err = %v", ns, err)
+	}
+}
+
+func TestAggregateBreadth(t *testing.T) {
+	rows := []qqRankRow{
+		{Code: "sh600519", Name: "贵州茅台", Zxj: "1480", Zdf: "0.05", StockType: "GP-A"},
+		{Code: "sh600001", Name: "主板涨停", Zxj: "11", Zdf: "10.00", StockType: "GP-A"},
+		{Code: "sz000002", Name: "ST涨停", Zxj: "5", Zdf: "5.00", StockType: "GP-A"},
+		{Code: "sz300663", Name: "ST科蓝", Zxj: "6.38", Zdf: "-19.95", StockType: "GP-A-CYB"},
+		{Code: "sh688845", Name: "N傲拓", Zxj: "73.47", Zdf: "304.13", StockType: "GP-A-KCB"},
+		{Code: "bj830799", Name: "北交涨停", Zxj: "20", Zdf: "29.95", StockType: "GP-A-BJ"},
+		{Code: "sz000001", Name: "平盘", Zxj: "12", Zdf: "0.00", StockType: "GP-A"},
+		{Code: "sz000003", Name: "微跌", Zxj: "9", Zdf: "-1.50", StockType: "GP-A"},
+		{Code: "sz000004", Name: "停牌", Zxj: "0", Zdf: "0", StockType: "GP-A"},
+	}
+	b := aggregateBreadth(rows)
+	if b.LimitUp != 3 || b.LimitDown != 1 || b.Flat != 1 || b.Up != 5 || b.Down != 2 {
+		t.Fatalf("breadth = %+v", b)
+	}
+	if b.Buckets[10] != 1 || b.Buckets[1] != 1 || b.Buckets[-2] != 1 {
+		t.Fatalf("buckets = %+v", b.Buckets)
+	}
+}
+
+func TestParseSinaAndCNInfo(t *testing.T) {
+	flowRaw := []byte(`[
+		{"opendate":"2026-12-02","r0_net":"100","r1_net":"50","r2_net":"-20","r3_net":"-30"},
+		{"opendate":"2026-12-01","r0_net":"10","r1_net":"20","r2_net":"0","r3_net":"0"}
+	]`)
+	f, err := parseSinaFlow("sh600519", flowRaw)
+	if err != nil || f.Source != "sina" || f.Day != "2026-12-02" || f.Today.Main != 150 || len(f.Daily) != 2 || f.Daily[0].Main != 30 {
+		t.Fatalf("sina flow = %+v, err = %v", f, err)
+	}
+
+	bRaw := []byte(`var S_Finance_bankuai_sinaindustry = {"new_blhy":"new_blhy,玻璃行业,19,13.3,0.3,2.31,541604,9670049,sh603601,3.78,7.42,0.27,再升科技"}`)
+	bs, err := parseSinaBoards(bRaw)
+	if err != nil || len(bs) != 1 || bs[0].Code != "sina:new_blhy" || bs[0].Name != "玻璃行业" || bs[0].Leader != "再升科技" {
+		t.Fatalf("sina boards = %+v, err = %v", bs, err)
+	}
+
+	kRaw := []byte(`[
+		{"day":"2026-11-30","open":"10","high":"12","low":"9","close":"11","volume":"1000"},
+		{"day":"2026-12-01","open":"11","high":"13","low":"10","close":"12.5","volume":"2000"}
+	]`)
+	bars, err := parseSinaKline(kRaw)
+	if err != nil || len(bars) != 2 || bars[0].Volume != 10 {
+		t.Fatalf("sina kline = %+v, err = %v", bars, err)
+	}
+	wk := aggregateCandles(bars, "1w")
+	if len(wk) != 1 || wk[0].Open != 10 || wk[0].Close != 12.5 || wk[0].High != 13 || wk[0].Low != 9 || wk[0].Volume != 30 {
+		t.Fatalf("weekly = %+v", wk)
+	}
+
+	ciRaw := []byte(`{"announcements":[{"announcementTitle":"董事会决议公告","announcementTime":1795795200000,"adjunctUrl":"finalpage/2026-11-28/1225692814.PDF","adjunctType":"PDF"}]}`)
+	anns, err := parseCNInfoNotices(ciRaw)
+	if err != nil || len(anns) != 1 || anns[0].URL != "https://static.cninfo.com.cn/finalpage/2026-11-28/1225692814.PDF" || len(anns[0].Tags) != 1 {
+		t.Fatalf("cninfo = %+v, err = %v", anns, err)
+	}
+
+	for _, okCode := range []string{"BK1277", "pt01801750", "pt02GN2218", "sina:new_blhy", "sina:gn_hwqc"} {
+		if !boardCodeRe.MatchString(okCode) {
+			t.Errorf("boardCodeRe should match %q", okCode)
+		}
+	}
+	for _, badCode := range []string{"", "../etc", "BK12", "pt", "sina:"} {
+		if boardCodeRe.MatchString(badCode) {
+			t.Errorf("boardCodeRe should reject %q", badCode)
+		}
+	}
+}
+
+func TestLiveCNProviders(t *testing.T) {
+	if os.Getenv("MARKET_LIVE") != "1" {
+		t.Skip("set MARKET_LIVE=1 to run live network smoke tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c := &cnClient{http: &http.Client{Timeout: 10 * time.Second}, breaker: newHostBreaker(2, 5*time.Minute)}
+
+	f, err := c.flow(ctx, "sh600519")
+	if err != nil || f.Source != "tencent" || len(f.Minute) < 10 || len(f.Daily) < 5 {
+		t.Fatalf("flow: src=%s min=%d daily=%d err=%v", f.Source, len(f.Minute), len(f.Daily), err)
+	}
+	t.Logf("flow OK: src=%s day=%s main=%.0f min=%d daily=%d", f.Source, f.Day, f.Today.Main, len(f.Minute), len(f.Daily))
+
+	ind, src, err := c.topBoards(ctx, "2", false, 60)
+	if err != nil || len(ind) < 20 {
+		t.Fatalf("industries: src=%s len=%d err=%v", src, len(ind), err)
+	}
+	t.Logf("industries OK: src=%s len=%d top=%s(%+.2f%%)", src, len(ind), ind[0].Name, ind[0].ChangePct)
+
+	con, src, err := c.topBoards(ctx, "3", false, 10)
+	if err != nil || len(con) < 5 {
+		t.Fatalf("concepts: src=%s len=%d err=%v", src, len(con), err)
+	}
+	t.Logf("concepts OK: src=%s len=%d top=%s(%+.2f%%)", src, len(con), con[0].Name, con[0].ChangePct)
+
+	mems, src, err := c.boardMembers(ctx, ind[0].Code, 10)
+	if err != nil || len(mems) == 0 {
+		t.Fatalf("boardMembers(%s): src=%s len=%d err=%v", ind[0].Code, src, len(mems), err)
+	}
+	t.Logf("boardMembers(%s) OK: src=%s len=%d first=%s", ind[0].Code, src, len(mems), mems[0].Name)
+
+	sb, src, err := c.boards(ctx, "sh600519")
+	if err != nil || len(sb) == 0 {
+		t.Fatalf("stock boards: src=%s len=%d err=%v", src, len(sb), err)
+	}
+	t.Logf("stock boards OK: src=%s len=%d first=%s(%+.2f%%)", src, len(sb), sb[0].Name, sb[0].ChangePct)
+
+	gain, src, err := c.rankMembers(ctx, "pct", false, 10)
+	if err != nil || len(gain) < 5 {
+		t.Fatalf("gainers: src=%s len=%d err=%v", src, len(gain), err)
+	}
+	act, src2, err := c.rankMembers(ctx, "amount", false, 10)
+	if err != nil || len(act) < 5 || act[0].Amount < 1e8 {
+		t.Fatalf("active: src=%s len=%d amt=%.0f err=%v", src2, len(act), act[0].Amount, err)
+	}
+	t.Logf("rankings OK: gainers=%s(%s %.2f%%) active=%s(%s %.0f)", src, gain[0].Name, gain[0].ChangePct, src2, act[0].Name, act[0].Amount)
+
+	b, src, err := c.breadth(ctx)
+	if err != nil || b.Up+b.Down+b.Flat < 4000 {
+		t.Fatalf("breadth: src=%s %+v err=%v", src, b, err)
+	}
+	t.Logf("breadth OK: src=%s up=%d flat=%d down=%d limitUp=%d limitDown=%d buckets=%d", src, b.Up, b.Flat, b.Down, b.LimitUp, b.LimitDown, len(b.Buckets))
+
+	ns, err := c.qqNews(ctx, "sh600519", 1)
+	if err != nil || len(ns) == 0 {
+		t.Fatalf("qqNews: len=%d err=%v", len(ns), err)
+	}
+	t.Logf("qqNews OK: len=%d first=%s", len(ns), ns[0].Title)
+
+	anns, src, err := c.notices(ctx, "sh600519", 1)
+	if err != nil || src != "cninfo" || len(anns) == 0 {
+		t.Fatalf("notices: src=%s len=%d err=%v", src, len(anns), err)
+	}
+	t.Logf("notices OK: src=%s len=%d first=%s (%s)", src, len(anns), anns[0].Title, anns[0].URL)
+
+	sf, err := c.sinaFlow(ctx, "sh600519")
+	if err != nil || len(sf.Daily) < 5 {
+		t.Fatalf("sinaFlow: daily=%d err=%v", len(sf.Daily), err)
+	}
+	t.Logf("sinaFlow fallback OK: day=%s main=%.0f daily=%d", sf.Day, sf.Today.Main, len(sf.Daily))
+
+	qp, err := c.qqProfile(ctx, "sh600519")
+	if err != nil || qp.FullName == "" || len(qp.Fin) == 0 {
+		t.Fatalf("qqProfile: %+v err=%v", qp, err)
+	}
+	t.Logf("qqProfile fallback OK: %s ind=%s fin=%d", qp.FullName, qp.Industry, len(qp.Fin))
 }

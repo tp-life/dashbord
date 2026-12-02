@@ -78,6 +78,7 @@ type Flow struct {
 	Day    string      `json:"day"`
 	Minute []FlowPoint `json:"minute"`
 	Daily  []FlowPoint `json:"daily"`
+	Source string      `json:"source,omitempty"`
 }
 
 // FinRow is one reporting period of key financials.
@@ -108,6 +109,7 @@ type Profile struct {
 	Intro     string   `json:"intro"`
 	Business  string   `json:"business,omitempty"`
 	Fin       []FinRow `json:"fin"`
+	Source    string   `json:"source,omitempty"`
 }
 
 // BoardItem is a sector (行业 / 概念 板块) with today's change.
@@ -151,9 +153,13 @@ func emRef(market int, code string) string {
 // emSlots caps concurrent Eastmoney requests: bursts get answered with 502.
 var emSlots = make(chan struct{}, 3)
 
-// emGet fetches an Eastmoney URL, retrying up to twice: their endpoints drop TLS handshakes and
-// answer 5xx now and then.
+// emGet fetches an Eastmoney URL, protected by the per-host circuit breaker and retrying once
+// on transient 5xx / disconnect errors.
 func (c *cnClient) emGet(ctx context.Context, u, referer string) ([]byte, error) {
+	host := hostOf(u)
+	if !c.breaker.allow(host) {
+		return nil, errCircuitOpen
+	}
 	select {
 	case emSlots <- struct{}{}:
 		defer func() { <-emSlots }()
@@ -164,10 +170,10 @@ func (c *cnClient) emGet(ctx context.Context, u, referer string) ([]byte, error)
 		referer = "https://quote.eastmoney.com/"
 	}
 	var last error
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 2; i++ {
 		if i > 0 {
 			select {
-			case <-time.After(time.Duration(i) * 400 * time.Millisecond):
+			case <-time.After(300 * time.Millisecond):
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
@@ -194,7 +200,11 @@ func (c *cnClient) emGet(ctx context.Context, u, referer string) ([]byte, error)
 			}
 			continue
 		}
+		c.breaker.recordOK(host)
 		return body, nil
+	}
+	if ctx.Err() == nil {
+		c.breaker.recordFail(host)
 	}
 	return nil, last
 }
@@ -247,8 +257,20 @@ func parseTencentBook(line string) (Book, bool) {
 	return b, true
 }
 
-// notices lists the latest announcements of a stock.
-func (c *cnClient) notices(ctx context.Context, code string, page int) ([]NewsItem, error) {
+// notices lists the latest announcements of a stock: CNINFO official disclosure first, Eastmoney fallback.
+func (c *cnClient) notices(ctx context.Context, code string, page int) ([]NewsItem, string, error) {
+	items, err := c.cninfoNotices(ctx, code, page)
+	if err == nil {
+		return items, "cninfo", nil
+	}
+	items2, err2 := c.emNotices(ctx, code, page)
+	if err2 == nil {
+		return items2, "eastmoney", nil
+	}
+	return nil, "", fmt.Errorf("%v；%v", err, err2)
+}
+
+func (c *cnClient) emNotices(ctx context.Context, code string, page int) ([]NewsItem, error) {
 	q := url.Values{
 		"sr": {"-1"}, "page_size": {"20"}, "page_index": {strconv.Itoa(page)}, "ann_type": {"A"},
 		"client_source": {"web"}, "stock_list": {code[2:]},
@@ -367,9 +389,20 @@ func truncateRunes(s string, n int) string {
 }
 
 // flow returns today's net inflow split, the intraday cumulative main inflow and the last 20 days.
+// Priority: Tencent (single request with minute + daily + 4-tier split) -> Sina -> Eastmoney.
 func (c *cnClient) flow(ctx context.Context, code string) (Flow, error) {
+	if f, err := c.qqFlow(ctx, code); err == nil {
+		return f, nil
+	}
+	if f, err := c.sinaFlow(ctx, code); err == nil {
+		return f, nil
+	}
+	return c.emFlow(ctx, code)
+}
+
+func (c *cnClient) emFlow(ctx context.Context, code string) (Flow, error) {
 	secid := emSecID(code)
-	out := Flow{Ref: "cn:" + code}
+	out := Flow{Ref: "cn:" + code, Source: "eastmoney"}
 	type klines struct {
 		Data *struct {
 			Klines []string `json:"klines"`
@@ -424,7 +457,23 @@ func (c *cnClient) flow(ctx context.Context, code string) (Flow, error) {
 }
 
 // boards lists the 行业 / 概念 boards a stock belongs to, with today's change (largest gain first).
-func (c *cnClient) boards(ctx context.Context, code string) ([]BoardItem, error) {
+// Priority: Tencent jiankuang + live pt/bkqt quotes -> Eastmoney slist fallback.
+func (c *cnClient) boards(ctx context.Context, code string) ([]BoardItem, string, error) {
+	items, err := c.qqStockBoards(ctx, code)
+	if err == nil && len(items) > 0 {
+		return items, "tencent", nil
+	}
+	items2, err2 := c.emBoards(ctx, code)
+	if err2 == nil {
+		return items2, "eastmoney", nil
+	}
+	if err == nil {
+		return items, "tencent", nil
+	}
+	return nil, "", fmt.Errorf("%v；%v", err, err2)
+}
+
+func (c *cnClient) emBoards(ctx context.Context, code string) ([]BoardItem, error) {
 	q := url.Values{
 		"fltt": {"2"}, "invt": {"2"}, "fid": {"f3"}, "pi": {"0"}, "pz": {"60"}, "po": {"1"}, "np": {"1"},
 		"spt": {"3"}, "secid": {emSecID(code)}, "ut": {emUT}, "fields": {"f12,f14,f3,f128,f136"},
@@ -437,7 +486,22 @@ func (c *cnClient) boards(ctx context.Context, code string) ([]BoardItem, error)
 }
 
 // topBoards lists the sectors of one type ("2" = 行业, "3" = 概念) sorted by change.
-func (c *cnClient) topBoards(ctx context.Context, typ string, asc bool, n int) ([]BoardItem, error) {
+// Priority: Tencent -> Sina -> Eastmoney.
+func (c *cnClient) topBoards(ctx context.Context, typ string, asc bool, n int) ([]BoardItem, string, error) {
+	if items, err := c.qqTopBoards(ctx, typ, asc, n); err == nil && len(items) > 0 {
+		return items, "tencent", nil
+	}
+	if items, err := c.sinaTopBoards(ctx, typ, asc, n); err == nil && len(items) > 0 {
+		return items, "sina", nil
+	}
+	items, err := c.emTopBoards(ctx, typ, asc, n)
+	if err != nil {
+		return nil, "", err
+	}
+	return items, "eastmoney", nil
+}
+
+func (c *cnClient) emTopBoards(ctx context.Context, typ string, asc bool, n int) ([]BoardItem, error) {
 	po := "1"
 	if asc {
 		po = "0"
@@ -482,8 +546,45 @@ func parseBoardList(body []byte) ([]BoardItem, error) {
 	return out, nil
 }
 
-// members lists a sector's stocks by change (desc, or asc for the biggest losers).
-func (c *cnClient) members(ctx context.Context, fs string, asc bool, n int) ([]Member, error) {
+// boardMembers routes a sector member lookup by code prefix:
+// "pt..." -> Tencent, "sina:..." -> Sina, "BK..." -> Eastmoney.
+func (c *cnClient) boardMembers(ctx context.Context, code string, n int) ([]Member, string, error) {
+	switch {
+	case strings.HasPrefix(code, "pt"):
+		items, err := c.qqMembers(ctx, code, "priceRatio", false, n)
+		return items, "tencent", err
+	case strings.HasPrefix(code, "sina:"):
+		items, err := c.sinaMembers(ctx, strings.TrimPrefix(code, "sina:"), "changepercent", false, n)
+		return items, "sina", err
+	default:
+		items, err := c.emMembers(ctx, "b:"+code, false, n)
+		return items, "eastmoney", err
+	}
+}
+
+// rankMembers lists top A-share movers sorted by "pct" (change percent) or "amount" (turnover).
+// Priority: Tencent -> Sina -> Eastmoney.
+func (c *cnClient) rankMembers(ctx context.Context, sortBy string, asc bool, n int) ([]Member, string, error) {
+	qqSort, sinaSort, emField := "priceRatio", "changepercent", "f3"
+	if sortBy == "amount" {
+		qqSort, sinaSort, emField = "turnover", "amount", "f6"
+	}
+	if items, err := c.qqMembers(ctx, "aStock", qqSort, asc, n); err == nil && len(items) > 0 {
+		return items, "tencent", nil
+	}
+	if items, err := c.sinaMembers(ctx, "hs_a", sinaSort, asc, n); err == nil && len(items) > 0 {
+		return items, "sina", nil
+	}
+	if sortBy == "amount" {
+		items, err := c.emMembersBy(ctx, emAllA, emField, n)
+		return items, "eastmoney", err
+	}
+	items, err := c.emMembers(ctx, emAllA, asc, n)
+	return items, "eastmoney", err
+}
+
+// emMembers lists a sector's stocks by change (desc, or asc for the biggest losers) from Eastmoney.
+func (c *cnClient) emMembers(ctx context.Context, fs string, asc bool, n int) ([]Member, error) {
 	po := "1"
 	if asc {
 		po = "0"
@@ -520,9 +621,22 @@ func (c *cnClient) members(ctx context.Context, fs string, asc bool, n int) ([]M
 	return out, nil
 }
 
-// profile reads the company survey (F10) and the last eight periods of key financials.
+// profile reads the company survey (F10) and key financials.
+// Priority: Eastmoney F10/datacenter (cached 12h, protected by breaker) -> Tencent jiankuang fallback.
 func (c *cnClient) profile(ctx context.Context, code string) (Profile, error) {
-	out := Profile{Ref: "cn:" + code}
+	p, err := c.emProfile(ctx, code)
+	if err == nil {
+		return p, nil
+	}
+	p2, err2 := c.qqProfile(ctx, code)
+	if err2 == nil {
+		return p2, nil
+	}
+	return p, fmt.Errorf("%v；%v", err, err2)
+}
+
+func (c *cnClient) emProfile(ctx context.Context, code string) (Profile, error) {
+	out := Profile{Ref: "cn:" + code, Source: "eastmoney"}
 	body, err := c.emGet(ctx, emSurveyURL+"?code="+strings.ToUpper(code), "https://emweb.securities.eastmoney.com/")
 	if err != nil {
 		return out, fmt.Errorf("东方财富 F10: %w", err)

@@ -19,10 +19,11 @@ import (
 
 // News is the 资讯 of an instrument: web headlines plus matching articles of the 阅读 module.
 type News struct {
-	Ref   string     `json:"ref"`
-	Items []NewsItem `json:"items"`
-	RSS   []NewsItem `json:"rss"`
-	Error string     `json:"error,omitempty"`
+	Ref    string     `json:"ref"`
+	Items  []NewsItem `json:"items"`
+	RSS    []NewsItem `json:"rss"`
+	Source string     `json:"source,omitempty"`
+	Error  string     `json:"error,omitempty"`
 }
 
 // Boards is the 板块 section: a stock's sectors, or for an index the day's best and worst 行业.
@@ -31,23 +32,28 @@ type Boards struct {
 	Boards []BoardItem `json:"boards,omitempty"`
 	Top    []BoardItem `json:"top,omitempty"`
 	Bottom []BoardItem `json:"bottom,omitempty"`
+	Source string      `json:"source,omitempty"`
 }
 
-var boardCodeRe = regexp.MustCompile(`^BK\d{4}$`)
+var boardCodeRe = regexp.MustCompile(`^(BK\d{4}|pt[0-9A-Za-z_]+|sina:[a-z0-9_]+)$`)
 
 // GET /market/detail/{section}?ref=&page= — one section of the detail drawer.
-// Sections: book, trades, news, notices, flow, profile, boards, derivs, events; members?code=BK1277.
+// Sections: book, trades, news, notices, flow, profile, boards, derivs, events; members?code=pt01801750.
 func (m *Module) handleDetail(w http.ResponseWriter, r *http.Request) {
 	section := chi.URLParam(r, "section")
 	q := r.URL.Query()
 	if section == "members" {
-		code := strings.ToUpper(q.Get("code"))
+		code := strings.TrimSpace(q.Get("code"))
+		if strings.HasPrefix(strings.ToUpper(code), "BK") {
+			code = strings.ToUpper(code)
+		}
 		if !boardCodeRe.MatchString(code) {
 			badRequest(w, errors.New("板块代码不正确"))
 			return
 		}
 		v, err := m.cached(r.Context(), "members:"+code, time.Minute, func(ctx context.Context) (any, error) {
-			return m.cn.members(ctx, "b:"+code, false, 30)
+			items, _, err := m.cn.boardMembers(ctx, code, 30)
+			return items, err
 		})
 		writeDetail(w, map[string]any{"code": code, "items": v}, err)
 		return
@@ -129,11 +135,11 @@ func (m *Module) detail(ctx context.Context, section string, r Ref, page int) (a
 			return nil, &badSection{"只有个股有公告"}
 		}
 		return m.cached(ctx, fmt.Sprintf("%s:%d", key, page), 10*time.Minute, func(ctx context.Context) (any, error) {
-			items, err := m.cn.notices(ctx, r.Symbol, page)
+			items, src, err := m.cn.notices(ctx, r.Symbol, page)
 			if err != nil {
 				return nil, err
 			}
-			return map[string]any{"ref": r.Raw, "items": items}, nil
+			return map[string]any{"ref": r.Raw, "items": items, "source": src}, nil
 		})
 	case "flow":
 		if !stock {
@@ -151,18 +157,18 @@ func (m *Module) detail(ctx context.Context, section string, r Ref, page int) (a
 		}
 		return m.cached(ctx, key, slow(time.Minute, 10*time.Minute), func(ctx context.Context) (any, error) {
 			if stock {
-				b, err := m.cn.boards(ctx, r.Symbol)
-				return Boards{Ref: r.Raw, Boards: b}, err
+				b, src, err := m.cn.boards(ctx, r.Symbol)
+				return Boards{Ref: r.Raw, Boards: b, Source: src}, err
 			}
-			top, err := m.cn.topBoards(ctx, "2", false, 10)
+			top, src, err := m.cn.topBoards(ctx, "2", false, 10)
 			if err != nil {
 				return nil, err
 			}
-			bottom, err := m.cn.topBoards(ctx, "2", true, 10)
+			bottom, _, err := m.cn.topBoards(ctx, "2", true, 10)
 			if err != nil {
 				return nil, err
 			}
-			return Boards{Ref: r.Raw, Top: top, Bottom: bottom}, nil
+			return Boards{Ref: r.Raw, Top: top, Bottom: bottom, Source: src}, nil
 		})
 	case "news":
 		return m.news(ctx, r, page)
@@ -179,16 +185,20 @@ func (m *Module) detail(ctx context.Context, section string, r Ref, page int) (a
 	return nil, &badSection{"未知的详情类型：" + section}
 }
 
-// news combines a web search for the instrument's name with matching 阅读 articles.
+type cachedNews struct {
+	items  []NewsItem
+	source string
+}
+
+// news combines web headlines (Tencent for equities with Eastmoney fallback; Eastmoney for crypto)
+// with matching 阅读 articles.
 func (m *Module) news(ctx context.Context, r Ref, page int) (any, error) {
 	var keywords []string
 	if r.isEquity() {
 		qs, _ := m.quotes(ctx, []Ref{r})
-		name := qs[r.Raw].Name
-		if name == "" {
-			return nil, errors.New("找不到该标的的名称")
+		if name := qs[r.Raw].Name; name != "" {
+			keywords = []string{name}
 		}
-		keywords = []string{name}
 		if r.Exchange == exUS && !strings.HasPrefix(r.Symbol, "us.") {
 			keywords = append(keywords, strings.TrimPrefix(r.Raw, "us:"))
 		}
@@ -196,15 +206,30 @@ func (m *Module) news(ctx context.Context, r Ref, page int) (any, error) {
 		keywords = coinKeywords(coinBase(r))
 	}
 	out := News{Ref: r.Raw, Items: []NewsItem{}, RSS: m.rssMatches(keywords, 20)}
-	if len(keywords) > 0 {
-		v, err := m.cached(ctx, fmt.Sprintf("news:%s:%d", keywords[0], page), 5*time.Minute, func(ctx context.Context) (any, error) {
-			return m.cn.searchNews(ctx, keywords[0], page)
-		})
-		if err != nil {
-			out.Error = err.Error()
-		} else {
-			out.Items = v.([]NewsItem)
+	cacheKey := fmt.Sprintf("news:%s:%d", r.Raw, page)
+	if !r.isEquity() && len(keywords) > 0 {
+		cacheKey = fmt.Sprintf("news:%s:%d", keywords[0], page)
+	}
+	v, err := m.cached(ctx, cacheKey, 5*time.Minute, func(ctx context.Context) (any, error) {
+		if r.isEquity() {
+			if items, err := m.cn.qqNews(ctx, r.Symbol, page); err == nil {
+				return cachedNews{items: items, source: "tencent"}, nil
+			}
 		}
+		if len(keywords) == 0 {
+			return nil, errors.New("找不到该标的的名称")
+		}
+		items, err := m.cn.searchNews(ctx, keywords[0], page)
+		if err != nil {
+			return nil, err
+		}
+		return cachedNews{items: items, source: "eastmoney"}, nil
+	})
+	if err != nil {
+		out.Error = err.Error()
+	} else if cn, ok := v.(cachedNews); ok {
+		out.Items = cn.items
+		out.Source = cn.source
 	}
 	return out, nil
 }

@@ -48,6 +48,7 @@ type CNOverview struct {
 	Gainers    []Member    `json:"gainers"`
 	Losers     []Member    `json:"losers"`
 	Active     []Member    `json:"active"` // by 成交额
+	Sources    []string    `json:"sources,omitempty"`
 	Errors     []string    `json:"errors,omitempty"`
 }
 
@@ -98,6 +99,18 @@ func (m *Module) cnOverview(ctx context.Context) CNOverview {
 	out := CNOverview{Status: m.cnStatus(ctx)}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	seenSrc := map[string]bool{}
+	addSrc := func(s string) {
+		if s == "" {
+			return
+		}
+		mu.Lock()
+		if !seenSrc[s] {
+			seenSrc[s] = true
+			out.Sources = append(out.Sources, s)
+		}
+		mu.Unlock()
+	}
 	fail := func(err error) {
 		mu.Lock()
 		out.Errors = append(out.Errors, err.Error())
@@ -121,29 +134,98 @@ func (m *Module) cnOverview(ctx context.Context) CNOverview {
 		}
 		// 两市成交额 = 上证指数 + 深证成指 turnover.
 		out.Amount = qs["cn:sh000001"].Amount + qs["cn:sz399001"].Amount
+		if len(out.Indices) > 0 {
+			addSrc("tencent")
+		}
 		if len(out.Indices) == 0 && len(errs) > 0 {
 			return errors.New(errs[0])
 		}
 		return nil
 	})
 	run(func() error {
-		b, err := m.cn.breadth(ctx)
-		if err == nil {
-			out.Breadth = b
+		ttl := time.Minute
+		if !sessionLive(out.Status) {
+			ttl = 10 * time.Minute
+		}
+		type breadthRes struct {
+			b   *Breadth
+			src string
+		}
+		v, err := m.cached(ctx, "breadth:cn", ttl, func(ctx context.Context) (any, error) {
+			b, src, err := m.cn.breadth(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return breadthRes{b: b, src: src}, nil
+		})
+		if err == nil && v != nil {
+			res := v.(breadthRes)
+			out.Breadth = res.b
+			addSrc(res.src)
 		}
 		return err
 	})
-	run(func() (err error) { out.Industries, err = m.cn.topBoards(ctx, "2", false, 60); return })
-	run(func() (err error) { out.Concepts, err = m.cn.topBoards(ctx, "3", false, 10); return })
-	run(func() (err error) { out.Gainers, err = m.cn.members(ctx, emAllA, false, 10); return })
-	run(func() (err error) { out.Losers, err = m.cn.members(ctx, emAllA, true, 10); return })
-	run(func() (err error) { out.Active, err = m.cn.membersBy(ctx, emAllA, "f6", 10); return })
+	run(func() error {
+		items, src, err := m.cn.topBoards(ctx, "2", false, 60)
+		if err == nil {
+			out.Industries = items
+			addSrc(src)
+		}
+		return err
+	})
+	run(func() error {
+		items, src, err := m.cn.topBoards(ctx, "3", false, 10)
+		if err == nil {
+			out.Concepts = items
+			addSrc(src)
+		}
+		return err
+	})
+	run(func() error {
+		items, src, err := m.cn.rankMembers(ctx, "pct", false, 10)
+		if err == nil {
+			out.Gainers = items
+			addSrc(src)
+		}
+		return err
+	})
+	run(func() error {
+		items, src, err := m.cn.rankMembers(ctx, "pct", true, 10)
+		if err == nil {
+			out.Losers = items
+			addSrc(src)
+		}
+		return err
+	})
+	run(func() error {
+		items, src, err := m.cn.rankMembers(ctx, "amount", false, 10)
+		if err == nil {
+			out.Active = items
+			addSrc(src)
+		}
+		return err
+	})
 	wg.Wait()
 	return out
 }
 
-// breadth reads Eastmoney's 涨跌分布.
-func (c *cnClient) breadth(ctx context.Context) (*Breadth, error) {
+// breadth computes A-share market breadth: Tencent full-market aggregation first, Eastmoney push2ex
+// second, and Tencent's lightweight SH+SZ up/flat/down counter as a last-resort fallback.
+func (c *cnClient) breadth(ctx context.Context) (*Breadth, string, error) {
+	if b, err := c.qqBreadth(ctx); err == nil {
+		return b, "tencent", nil
+	}
+	if b, err := c.emBreadth(ctx); err == nil {
+		return b, "eastmoney", nil
+	}
+	if b, err := c.qqBreadthQuick(ctx); err == nil {
+		return b, "tencent", nil
+	}
+	return nil, "", errors.New("涨跌分布暂时取不到")
+}
+
+// emBreadth reads Eastmoney's 涨跌分布.
+func (c *cnClient) emBreadth(ctx context.Context) (*Breadth, error) {
 	body, err := c.emGet(ctx, emFenbuURL+"?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt", "https://quote.eastmoney.com/")
 	if err != nil {
 		return nil, errors.New("东方财富涨跌分布: " + err.Error())
@@ -183,8 +265,8 @@ func (c *cnClient) breadth(ctx context.Context) (*Breadth, error) {
 	return b, nil
 }
 
-// membersBy lists stocks sorted by a field (descending), e.g. f6 = 成交额.
-func (c *cnClient) membersBy(ctx context.Context, fs, field string, n int) ([]Member, error) {
+// emMembersBy lists stocks sorted by a field (descending), e.g. f6 = 成交额, from Eastmoney.
+func (c *cnClient) emMembersBy(ctx context.Context, fs, field string, n int) ([]Member, error) {
 	q := url.Values{
 		"fs": {fs}, "fields": {"f12,f13,f14,f2,f3,f6"}, "fid": {field}, "po": {"1"},
 		"pz": {strconv.Itoa(n)}, "pn": {"1"}, "np": {"1"}, "fltt": {"2"}, "invt": {"2"}, "ut": {emUT},
