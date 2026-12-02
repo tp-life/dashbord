@@ -2,6 +2,7 @@ package market
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -112,5 +113,46 @@ func TestDownsample(t *testing.T) {
 	out := downsample(in, 60)
 	if len(out) != 60 || out[0] != 0 || out[59] != 240 {
 		t.Fatalf("got %d points, ends %v %v", len(out), out[0], out[len(out)-1])
+	}
+}
+
+func TestParseTencentBook(t *testing.T) {
+	f := make([]string, 50)
+	for i := range f {
+		f[i] = "0"
+	}
+	f[7], f[8] = "200", "100"
+	f[9], f[10] = "10.01", "5" // 买1
+	f[11], f[12] = "10.00", "7"
+	f[19], f[20] = "10.02", "3" // 卖1
+	line := `v_sh600000="` + strings.Join(f, "~") + `";`
+	b, ok := parseTencentBook(line)
+	if !ok {
+		t.Fatal("not parsed")
+	}
+	if len(b.Bids) != 2 || b.Bids[0].P != 10.01 || b.Bids[1].V != 7 {
+		t.Fatalf("bids = %+v", b.Bids)
+	}
+	if len(b.Asks) != 1 || b.Asks[0].P != 10.02 || b.Asks[0].V != 3 {
+		t.Fatalf("asks = %+v", b.Asks)
+	}
+	if b.Outer != 200 || b.Inner != 100 {
+		t.Fatalf("outer/inner = %v/%v", b.Outer, b.Inner)
+	}
+}
+
+func TestEmRef(t *testing.T) {
+	cases := map[string]string{"1/600519": "cn:sh600519", "0/000858": "cn:sz000858", "0/830799": "cn:bj830799", "0/920001": "cn:bj920001", "0/300750": "cn:sz300750"}
+	for in, want := range cases {
+		m := 0
+		if in[0] == '1' {
+			m = 1
+		}
+		if got := emRef(m, in[2:]); got != want {
+			t.Errorf("emRef(%s) = %s, want %s", in, got, want)
+		}
+	}
+	if emSecID("sh600519") != "1.600519" || emSecID("sz000001") != "0.000001" {
+		t.Error("emSecID")
 	}
 }

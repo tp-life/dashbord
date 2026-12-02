@@ -3,24 +3,27 @@ import { Loader2, X } from 'lucide-react'
 import { useEscape } from '../../hooks/useEscape'
 import { Segmented } from '../../ui/kit'
 import { IntradayChart, KlineChart } from './Charts'
-import {
-  displayCode,
-  EXCHANGE_LABEL,
-  fmtBig,
-  fmtChange,
-  fmtFunding,
-  fmtPct,
-  fmtPrice,
-  marketApi,
-  SOURCE_LABEL,
-  toneText,
-  useStarred,
-  type Candle,
-  type Intraday,
-  type Kind,
-  type Quote,
-} from './api'
+import { displayCode, EXCHANGE_LABEL, fmtBig, fmtChange, fmtFunding, fmtPct, fmtPrice, marketApi, SOURCE_LABEL, toneText, useStarred, type Candle, type Intraday, type Kind, type Quote } from './api'
 import { KindTag, StarButton } from './parts'
+import { BoardsPanel, BookPanel, DerivsPanel, FlowPanel, NewsPanel, NoticesPanel, ProfilePanel, TradesPanel } from './DetailSections'
+
+type InfoTab = 'news' | 'notices' | 'flow' | 'profile' | 'boards' | 'derivs' | 'trades'
+const INFO_LABEL: Record<InfoTab, string> = {
+  news: '资讯',
+  notices: '公告',
+  flow: '资金',
+  profile: '基本面',
+  boards: '板块',
+  derivs: '合约数据',
+  trades: '成交',
+}
+const INFO_TABS: Record<Kind, InfoTab[]> = {
+  stock: ['news', 'notices', 'flow', 'profile', 'boards'],
+  index: ['boards', 'news'],
+  spot: ['news', 'trades'],
+  perp: ['derivs', 'trades', 'news'],
+}
+const INFO_KEY = 'dashbord_market_detail_info'
 
 type Tab = 'intraday' | '1m' | '5m' | '15m' | '1h' | '4h' | '1d' | '1w' | '1M'
 
@@ -90,6 +93,17 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
 
   const kind = q?.kind || refKind(target)
   const meta = { ref: target, kind }
+  const infoTabs = INFO_TABS[kind]
+  const [info, setInfo] = useState<InfoTab | null>(() => localStorage.getItem(`${INFO_KEY}_${refKind(target)}`) as InfoTab | null)
+  const infoTab = info && infoTabs.includes(info) ? info : infoTabs[0]
+  const selectInfo = (t: InfoTab) => {
+    setInfo(t)
+    try {
+      localStorage.setItem(`${INFO_KEY}_${kind}`, t)
+    } catch {
+      // ignore
+    }
+  }
 
   // Quote: every 3 s for crypto and A 股 in session, once a minute otherwise.
   const quoteLive = !cn || (q ? Date.now() - new Date(q.time).getTime() < 3 * 60000 : true)
@@ -184,7 +198,12 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
     if (!bars?.length || !q?.price) return bars
     const last = bars[bars.length - 1]
     if (new Date(q.time).getTime() < last.t) return bars
-    const upd = { ...last, c: q.price, h: Math.max(last.h, q.price), l: Math.min(last.l, q.price) }
+    const upd = {
+      ...last,
+      c: q.price,
+      h: Math.max(last.h, q.price),
+      l: Math.min(last.l, q.price),
+    }
     return [...bars.slice(0, -1), upd]
   }, [bars, q?.price, q?.time])
 
@@ -196,18 +215,41 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
   if (q) {
     if (cn) {
       stats.push(
-        { label: '今开', value: fmtPrice(q, q.open), tone: toneText(q.open - q.prev_close) },
+        {
+          label: '今开',
+          value: fmtPrice(q, q.open),
+          tone: toneText(q.open - q.prev_close),
+        },
         { label: '昨收', value: fmtPrice(q, q.prev_close) },
-        { label: '最高', value: fmtPrice(q, q.high), tone: toneText(q.high - q.prev_close) },
-        { label: '最低', value: fmtPrice(q, q.low), tone: toneText(q.low - q.prev_close) },
+        {
+          label: '最高',
+          value: fmtPrice(q, q.high),
+          tone: toneText(q.high - q.prev_close),
+        },
+        {
+          label: '最低',
+          value: fmtPrice(q, q.low),
+          tone: toneText(q.low - q.prev_close),
+        },
       )
       if (kind === 'stock') {
         stats.push(
-          { label: '涨停', value: q.limit_up ? fmtPrice(q, q.limit_up) : '—', tone: 'text-rise' },
-          { label: '跌停', value: q.limit_down ? fmtPrice(q, q.limit_down) : '—', tone: 'text-fall' },
+          {
+            label: '涨停',
+            value: q.limit_up ? fmtPrice(q, q.limit_up) : '—',
+            tone: 'text-rise',
+          },
+          {
+            label: '跌停',
+            value: q.limit_down ? fmtPrice(q, q.limit_down) : '—',
+            tone: 'text-fall',
+          },
           { label: '成交量', value: fmtBig(q.volume, ' 手') },
           { label: '成交额', value: fmtBig(q.amount) },
-          { label: '换手率', value: q.turnover ? `${q.turnover.toFixed(2)}%` : '—' },
+          {
+            label: '换手率',
+            value: q.turnover ? `${q.turnover.toFixed(2)}%` : '—',
+          },
           { label: '市盈率 TTM', value: q.pe ? q.pe.toFixed(2) : '—' },
           { label: '总市值', value: fmtBig(q.market_cap) },
         )
@@ -220,13 +262,26 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
         { label: '24h 最高', value: fmtPrice(q, q.high) },
         { label: '24h 最低', value: fmtPrice(q, q.low) },
         { label: '24h 成交量', value: fmtBig(q.volume, ` ${q.name}`) },
-        { label: '24h 成交额', value: fmtBig(q.amount, q.quote ? ` ${q.quote}` : '') },
+        {
+          label: '24h 成交额',
+          value: fmtBig(q.amount, q.quote ? ` ${q.quote}` : ''),
+        },
       )
       if (kind === 'perp') {
         stats.push(
-          { label: '标记价格', value: q.mark_price ? fmtPrice(q, q.mark_price) : '—' },
-          { label: '资金费率', value: fmtFunding(q.funding_rate), tone: toneText(q.funding_rate || 0) },
-          { label: '下次结算', value: q.next_funding_time ? <Countdown at={q.next_funding_time} /> : '—' },
+          {
+            label: '标记价格',
+            value: q.mark_price ? fmtPrice(q, q.mark_price) : '—',
+          },
+          {
+            label: '资金费率',
+            value: fmtFunding(q.funding_rate),
+            tone: toneText(q.funding_rate || 0),
+          },
+          {
+            label: '下次结算',
+            value: q.next_funding_time ? <Countdown at={q.next_funding_time} /> : '—',
+          },
         )
       }
     }
@@ -234,7 +289,7 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
 
   return (
     <div className="ui-overlay ui-overlay-drawer fixed inset-0 z-50 flex justify-end" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label={`${name} 行情`} className="flex h-full w-full max-w-3xl flex-col border-l border-hairline-soft bg-surface shadow-2xl">
+      <div role="dialog" aria-modal="true" aria-label={`${name} 行情`} className="flex h-full w-full max-w-[1000px] flex-col border-l border-hairline-soft bg-surface shadow-2xl">
         <div className="border-b border-hairline-soft bg-canvas px-5 pb-4 pt-3.5">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
@@ -251,7 +306,13 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
                     {fmtChange(q, q.change)} {fmtPct(q.change_pct)}
                   </span>
                 )}
-                {q?.time && <span className="text-[12px] text-muted">{new Date(q.time).toLocaleString('zh-CN', { hour12: false })}</span>}
+                {q?.time && (
+                  <span className="text-[12px] text-muted">
+                    {new Date(q.time).toLocaleString('zh-CN', {
+                      hour12: false,
+                    })}
+                  </span>
+                )}
               </div>
               {qErr && !q && <div className="mt-2 text-[12px] text-tone-error">{qErr}</div>}
             </div>
@@ -272,46 +333,63 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
             </div>
           )}
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <div className="@container min-h-0 flex-1 overflow-y-auto px-5 py-4">
           <div className="mb-3 overflow-x-auto">
             <Segmented options={tabs} value={tab} onChange={selectTab} />
           </div>
-          <div className="ui-card relative overflow-hidden p-2">
-            {chartErr ? (
-              <div className="flex h-[360px] items-center justify-center px-6 text-center text-[13px] text-tone-error">{chartErr}</div>
-            ) : tab === 'intraday' ? (
-              intraday ? (
-                intraday.points.length ? (
-                  <IntradayChart data={intraday} q={meta} />
+          <div className={`grid items-start gap-3 ${kind !== 'index' ? '@[760px]:grid-cols-[minmax(0,1fr)_216px]' : ''}`}>
+            <div className="min-w-0">
+              <div className="ui-card relative overflow-hidden p-2">
+                {chartErr ? (
+                  <div className="flex h-[360px] items-center justify-center px-6 text-center text-[13px] text-tone-error">{chartErr}</div>
+                ) : tab === 'intraday' ? (
+                  intraday ? (
+                    intraday.points.length ? (
+                      <IntradayChart data={intraday} q={meta} />
+                    ) : (
+                      <div className="flex h-[360px] items-center justify-center text-[13px] text-muted">今天还没有分时数据</div>
+                    )
+                  ) : (
+                    <ChartLoading />
+                  )
+                ) : liveBars ? (
+                  liveBars.length ? (
+                    <KlineChart key={tab} bars={liveBars} q={meta} intradayPeriod={!['1d', '1w', '1M'].includes(tab)} more={more} loadingMore={loadingMore} onMore={loadMore} />
+                  ) : (
+                    <div className="flex h-[360px] items-center justify-center text-[13px] text-muted">没有 K 线数据</div>
+                  )
                 ) : (
-                  <div className="flex h-[360px] items-center justify-center text-[13px] text-muted">今天还没有分时数据</div>
-                )
-              ) : (
-                <ChartLoading />
-              )
-            ) : liveBars ? (
-              liveBars.length ? (
-                <KlineChart
-                  key={tab}
-                  bars={liveBars}
-                  q={meta}
-                  intradayPeriod={!['1d', '1w', '1M'].includes(tab)}
-                  more={more}
-                  loadingMore={loadingMore}
-                  onMore={loadMore}
-                />
-              ) : (
-                <div className="flex h-[360px] items-center justify-center text-[13px] text-muted">没有 K 线数据</div>
-              )
-            ) : (
-              <ChartLoading />
-            )}
+                  <ChartLoading />
+                )}
+              </div>
+              <div className="mt-2 flex flex-wrap justify-between gap-2 text-[11px] text-muted-soft">
+                <span>{tab === 'intraday' ? (cn ? '分时 · 黄线为均价' : '最近 24 小时 · 5 分钟') : cn ? '前复权 · 均线 MA5 / 10 / 20 / 60' : '均线 MA5 / 10 / 20 / 60 · 向左拖动加载更早数据'}</span>
+                {source && <span>数据来源：{SOURCE_LABEL[source] || source}</span>}
+              </div>
+            </div>
+            {kind !== 'index' && <BookPanel target={target} kind={kind} live={!cn || quoteLive} />}
           </div>
-          <div className="mt-2 flex flex-wrap justify-between gap-2 text-[11px] text-muted-soft">
-            <span>
-              {tab === 'intraday' ? (cn ? '分时 · 黄线为均价' : '最近 24 小时 · 5 分钟') : cn ? '前复权 · 均线 MA5 / 10 / 20 / 60' : '均线 MA5 / 10 / 20 / 60 · 向左拖动加载更早数据'}
-            </span>
-            {source && <span>数据来源：{SOURCE_LABEL[source] || source}</span>}
+
+          <div className="mt-6 border-t border-hairline-soft pt-4">
+            <div className="mb-3 overflow-x-auto">
+              <Segmented
+                options={infoTabs.map((t) => ({
+                  value: t,
+                  label: INFO_LABEL[t],
+                }))}
+                value={infoTab}
+                onChange={selectInfo}
+              />
+            </div>
+            <div key={infoTab}>
+              {infoTab === 'news' && <NewsPanel target={target} />}
+              {infoTab === 'notices' && <NoticesPanel target={target} />}
+              {infoTab === 'flow' && <FlowPanel target={target} live={quoteLive} />}
+              {infoTab === 'profile' && <ProfilePanel target={target} />}
+              {infoTab === 'boards' && <BoardsPanel target={target} live={quoteLive} starred={starred} />}
+              {infoTab === 'derivs' && <DerivsPanel target={target} base={q?.name || ''} />}
+              {infoTab === 'trades' && <TradesPanel target={target} kind={kind} base={q?.name || ''} />}
+            </div>
           </div>
         </div>
       </div>

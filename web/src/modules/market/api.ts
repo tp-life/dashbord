@@ -111,7 +111,119 @@ export interface MarketSettings {
 
 export const DEFAULT_TICKER: TickerSettings = { hidden: false, boards: 'both', speed: 'normal', show_on_market: false, pct_only: false }
 
+// ---------------------------------------------------------------- detail sections
+
+export interface Level {
+  p: number
+  v: number
+}
+export interface Book {
+  ref: string
+  bids: Level[]
+  asks: Level[]
+  outer?: number
+  inner?: number
+}
+export interface Trade {
+  p: number
+  v: number
+  t: number
+  buy: boolean
+}
+export interface NewsItem {
+  title: string
+  url: string
+  time: string
+  source?: string
+  digest?: string
+  tags?: string[]
+}
+export interface News {
+  ref: string
+  items: NewsItem[]
+  rss: NewsItem[]
+  error?: string
+}
+export interface FlowSplit {
+  main: number
+  huge: number
+  large: number
+  medium: number
+  small: number
+}
+export interface Flow {
+  ref: string
+  today: FlowSplit
+  day: string
+  minute: { t: number; main: number }[] | null
+  daily: { t: number; main: number }[] | null
+}
+export interface FinRow {
+  period: string
+  revenue: number
+  revenue_yoy: number
+  profit: number
+  profit_yoy: number
+  roe: number
+  gross_margin: number
+  eps: number
+  bps: number
+}
+export interface Profile {
+  ref: string
+  full_name: string
+  industry: string
+  market: string
+  listed: string
+  founded: string
+  chairman?: string
+  employees?: number
+  province?: string
+  website?: string
+  intro: string
+  business?: string
+  fin: FinRow[] | null
+}
+export interface BoardItem {
+  code: string
+  name: string
+  change_pct: number
+  leader?: string
+  leader_pct?: number
+}
+export interface Boards {
+  ref: string
+  boards?: BoardItem[]
+  top?: BoardItem[]
+  bottom?: BoardItem[]
+}
+export interface Member {
+  ref: string
+  name: string
+  code: string
+  price: number
+  change_pct: number
+}
+export interface SeriesPoint {
+  t: number
+  v: number
+  w?: number
+}
+export interface Derivs {
+  ref: string
+  open_interest: SeriesPoint[] | null
+  long_short: SeriesPoint[] | null
+  taker: SeriesPoint[] | null
+  funding: SeriesPoint[] | null
+  source: string
+  errors?: string[]
+}
+
+export type DetailSection = 'book' | 'trades' | 'news' | 'notices' | 'flow' | 'profile' | 'boards' | 'derivs'
+
 export const marketApi = {
+  detail: <T,>(section: DetailSection, ref: string, page = 1) => api<T>(`/api/market/detail/${section}?ref=${encodeURIComponent(ref)}${page > 1 ? `&page=${page}` : ''}`),
+  members: (code: string) => api<{ code: string; items: Member[] }>(`/api/market/detail/members?code=${encodeURIComponent(code)}`),
   board: (board: Board) => api<BoardQuotes>(`/api/market/quotes?board=${board}`),
   quotes: (refs: string[]) => api<{ items: Quote[]; errors?: string[] }>(`/api/market/quotes?refs=${encodeURIComponent(refs.join(','))}`),
   sparks: (refs: string[]) => api<{ series: Record<string, number[]> }>(`/api/market/sparks?refs=${encodeURIComponent(refs.join(','))}`),
