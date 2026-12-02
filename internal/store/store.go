@@ -261,6 +261,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateFrp(); err != nil {
 		return err
 	}
+	if err := s.migrateMarket(); err != nil {
+		return err
+	}
 	return nil
 }
 

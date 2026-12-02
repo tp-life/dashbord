@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Bell, CalendarDays, CheckSquare, FileText, Flag, MapPin, Repeat2 } from 'lucide-react'
+import { Bell, CalendarDays, CandlestickChart, CheckSquare, FileText, Flag, MapPin, Repeat2 } from 'lucide-react'
 import { EmptyState } from '../../ui/kit'
 import { projectColor } from '../projects/visual'
 import { openNote } from '../notes/api'
@@ -28,7 +28,7 @@ function onDay(items: Occurrence[], d: Date): Occurrence[] {
 }
 
 /**
- * Highlight colour by kind: plain events blue, project tasks violet, milestones orange.
+ * Highlight colour by kind: plain events blue, project tasks violet, milestones orange, 行情 dates teal.
  * `soft` fills chips / blocks, `ink` is text on it, `solid` marks dots, edges and icons.
  */
 export const KIND_COLOR = {
@@ -53,8 +53,15 @@ export const KIND_COLOR = {
     edge: 'border-[var(--cal-milestone-solid)]',
     icon: 'text-[var(--cal-milestone-solid)]',
   },
+  market: {
+    soft: 'bg-[var(--cal-market-soft)]',
+    ink: 'text-[var(--cal-market-ink)]',
+    solid: 'bg-[var(--cal-market-solid)]',
+    edge: 'border-[var(--cal-market-solid)]',
+    icon: 'text-[var(--cal-market-solid)]',
+  },
 }
-export const KIND_LABEL = { event: '日程', task: '任务', milestone: '里程碑' }
+export const KIND_LABEL = { event: '日程', task: '任务', milestone: '里程碑', market: '行情' }
 export function kindOf(o: Pick<Occurrence, 'source'>): keyof typeof KIND_COLOR {
   return o.source || 'event'
 }
@@ -63,6 +70,7 @@ export function kindOf(o: Pick<Occurrence, 'source'>): keyof typeof KIND_COLOR {
 export function SourceIcon({ o }: { o: Occurrence }) {
   if (o.source === 'task') return <CheckSquare className={`h-3 w-3 shrink-0 ${KIND_COLOR.task.icon}`} aria-label="任务" />
   if (o.source === 'milestone') return <Flag className={`h-3 w-3 shrink-0 ${KIND_COLOR.milestone.icon}`} aria-label="里程碑" />
+  if (o.source === 'market') return <CandlestickChart className={`h-3 w-3 shrink-0 ${KIND_COLOR.market.icon}`} aria-label="行情" />
   return null
 }
 

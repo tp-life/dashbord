@@ -37,6 +37,8 @@ type Module struct {
 	Events    *events.Bus
 	// Calendar lets rendered notes show schedule data (set in main; may be nil).
 	Calendar CalendarSource
+	// Market lets rendered notes show market quote & chart snapshots (set in main; may be nil).
+	Market MarketSource
 	unlock   *unlockSessions
 	// dial is replaceable in tests.
 	dial func(ctx context.Context, h *store.Host) (remoteWriter, error)
@@ -570,7 +572,7 @@ func (m *Module) pageOptions() PageOptions {
 	if err != nil {
 		ns = store.DefaultNotesSettings()
 	}
-	return PageOptions{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Wide: ns.Width == "wide", Calendar: m.Calendar}
+	return PageOptions{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Wide: ns.Width == "wide", Calendar: m.Calendar, Market: m.Market}
 }
 
 func (m *Module) hostName(id string) string {

@@ -104,6 +104,12 @@
 
   --color-tone-muted: #94a3b8;
 
+  /* 行情 rise / fall (default 红涨绿跌; :root[data-market-up="green"] swaps them) */
+  --color-rise: #e11d48;
+  --color-rise-soft: rgb(225 29 72 / 0.1);
+  --color-fall: #059669;
+  --color-fall-soft: rgb(5 150 105 / 0.1);
+
   /* Legacy palette safety remaps (light defaults) */
   --color-slate-50: #080c14;
   --color-slate-100: #0f172a;
@@ -195,6 +201,9 @@
   --cal-milestone-soft: #ffeedc;
   --cal-milestone-ink: #c2410c;
   --cal-milestone-solid: #f97316;
+  --cal-market-soft: #dcf5f1;
+  --cal-market-ink: #0f766e;
+  --cal-market-solid: #14b8a6;
   --cal-weekend-bg: #f8f7ff;
   --cal-weekend-text: #7c3aed;
 }
@@ -244,6 +253,11 @@
   --color-tone-info-line: rgb(94 137 255 / 0.34);
 
   --color-tone-muted: #636e85;
+
+  --color-rise: #fb7185;
+  --color-rise-soft: rgb(251 113 133 / 0.14);
+  --color-fall: #34d399;
+  --color-fall-soft: rgb(52 211 153 / 0.13);
 
   /* Dark shadows: deep ambient bloom + subtle top-edge specular rim */
   --shadow-xs: 0 1px 2px rgb(0 0 0 / 0.32), inset 0 1px 0 rgb(255 255 255 / 0.04);
@@ -341,6 +355,9 @@
   --cal-milestone-soft: rgb(251 146 60 / 0.18);
   --cal-milestone-ink: #fdba74;
   --cal-milestone-solid: #fb923c;
+  --cal-market-soft: rgb(45 212 191 / 0.16);
+  --cal-market-ink: #5eead4;
+  --cal-market-solid: #2dd4bf;
   --cal-weekend-bg: rgb(139 92 246 / 0.055);
   --cal-weekend-text: #a78bfa;
 }
@@ -1181,31 +1198,63 @@ html.theme-switching *::after {
   box-shadow: var(--shadow-sm);
   font-family: var(--font-sans);
 }
-.note-sheet { --nc-gray: #787774; --nc-brown: #9f6b53; --nc-orange: #d9730d; --nc-yellow: #b8860b; --nc-green: #448361; --nc-blue: #337ea9; --nc-purple: #9065b0; --nc-pink: #c14c8a; --nc-red: #d44c47; }
+.note-sheet {
+  --nc-gray: #787774; --nc-slate: #475569; --nc-brown: #9f6b53; --nc-red: #d44c47; --nc-rose: #e11d48;
+  --nc-orange: #d9730d; --nc-amber: #d97706; --nc-yellow: #b8860b; --nc-lime: #65a30d; --nc-green: #448361; --nc-teal: #0d9488;
+  --nc-cyan: #0891b2; --nc-sky: #0284c7; --nc-blue: #337ea9; --nc-indigo: #4f46e5; --nc-purple: #9065b0; --nc-pink: #c14c8a;
+}
 :root[data-theme="dark"] .note-sheet:not([data-theme="github"]):not([data-theme="notion"]):not([data-theme="serif"]):not([data-theme="paper"]),
-.note-sheet[data-theme="dark"] { --nc-gray: #9b9b9b; --nc-brown: #ba856f; --nc-orange: #e6843a; --nc-yellow: #dfab01; --nc-green: #52a37a; --nc-blue: #5a9fd4; --nc-purple: #a782c3; --nc-pink: #d15796; --nc-red: #e5605b; }
+.note-sheet[data-theme="dark"] {
+  --nc-gray: #9b9b9b; --nc-slate: #cbd5e1; --nc-brown: #ba856f; --nc-red: #e5605b; --nc-rose: #fb7185;
+  --nc-orange: #e6843a; --nc-amber: #fbbf24; --nc-yellow: #dfab01; --nc-lime: #a3e635; --nc-green: #52a37a; --nc-teal: #2dd4bf;
+  --nc-cyan: #22d3ee; --nc-sky: #38bdf8; --nc-blue: #5a9fd4; --nc-indigo: #818cf8; --nc-purple: #a782c3; --nc-pink: #d15796;
+}
 .note-prose span[data-color="gray"], .note-swatch[data-color="gray"] { color: var(--nc-gray, #787774); }
+.note-prose span[data-color="slate"], .note-swatch[data-color="slate"] { color: var(--nc-slate, #475569); }
 .note-prose span[data-color="brown"], .note-swatch[data-color="brown"] { color: var(--nc-brown, #9f6b53); }
+.note-prose span[data-color="red"], .note-swatch[data-color="red"] { color: var(--nc-red, #d44c47); }
+.note-prose span[data-color="rose"], .note-swatch[data-color="rose"] { color: var(--nc-rose, #e11d48); }
 .note-prose span[data-color="orange"], .note-swatch[data-color="orange"] { color: var(--nc-orange, #d9730d); }
+.note-prose span[data-color="amber"], .note-swatch[data-color="amber"] { color: var(--nc-amber, #d97706); }
 .note-prose span[data-color="yellow"], .note-swatch[data-color="yellow"] { color: var(--nc-yellow, #b8860b); }
+.note-prose span[data-color="lime"], .note-swatch[data-color="lime"] { color: var(--nc-lime, #65a30d); }
 .note-prose span[data-color="green"], .note-swatch[data-color="green"] { color: var(--nc-green, #448361); }
+.note-prose span[data-color="teal"], .note-swatch[data-color="teal"] { color: var(--nc-teal, #0d9488); }
+.note-prose span[data-color="cyan"], .note-swatch[data-color="cyan"] { color: var(--nc-cyan, #0891b2); }
+.note-prose span[data-color="sky"], .note-swatch[data-color="sky"] { color: var(--nc-sky, #0284c7); }
 .note-prose span[data-color="blue"], .note-swatch[data-color="blue"] { color: var(--nc-blue, #337ea9); }
+.note-prose span[data-color="indigo"], .note-swatch[data-color="indigo"] { color: var(--nc-indigo, #4f46e5); }
 .note-prose span[data-color="purple"], .note-swatch[data-color="purple"] { color: var(--nc-purple, #9065b0); }
 .note-prose span[data-color="pink"], .note-swatch[data-color="pink"] { color: var(--nc-pink, #c14c8a); }
-.note-prose span[data-color="red"], .note-swatch[data-color="red"] { color: var(--nc-red, #d44c47); }
 .note-prose mark, .note-swatch-bg { color: inherit; padding: 0 0.1em; border-radius: 3px; background: rgb(233 168 0 / 0.22); }
 .note-swatch-bg:not([data-color]) { background: transparent; }
 .note-prose mark[data-color="gray"], .note-swatch-bg[data-color="gray"] { background: rgb(120 119 116 / 0.16); }
+.note-prose mark[data-color="slate"], .note-swatch-bg[data-color="slate"] { background: rgb(71 85 105 / 0.16); }
 .note-prose mark[data-color="brown"], .note-swatch-bg[data-color="brown"] { background: rgb(159 107 83 / 0.18); }
+.note-prose mark[data-color="red"], .note-swatch-bg[data-color="red"] { background: rgb(212 76 71 / 0.18); }
+.note-prose mark[data-color="rose"], .note-swatch-bg[data-color="rose"] { background: rgb(225 29 72 / 0.17); }
 .note-prose mark[data-color="orange"], .note-swatch-bg[data-color="orange"] { background: rgb(217 115 13 / 0.18); }
+.note-prose mark[data-color="amber"], .note-swatch-bg[data-color="amber"] { background: rgb(217 119 6 / 0.19); }
 .note-prose mark[data-color="yellow"], .note-swatch-bg[data-color="yellow"] { background: rgb(233 168 0 / 0.22); }
+.note-prose mark[data-color="lime"], .note-swatch-bg[data-color="lime"] { background: rgb(101 163 13 / 0.19); }
 .note-prose mark[data-color="green"], .note-swatch-bg[data-color="green"] { background: rgb(68 131 97 / 0.18); }
+.note-prose mark[data-color="teal"], .note-swatch-bg[data-color="teal"] { background: rgb(13 148 136 / 0.18); }
+.note-prose mark[data-color="cyan"], .note-swatch-bg[data-color="cyan"] { background: rgb(8 145 178 / 0.18); }
+.note-prose mark[data-color="sky"], .note-swatch-bg[data-color="sky"] { background: rgb(2 132 199 / 0.18); }
 .note-prose mark[data-color="blue"], .note-swatch-bg[data-color="blue"] { background: rgb(51 126 169 / 0.18); }
+.note-prose mark[data-color="indigo"], .note-swatch-bg[data-color="indigo"] { background: rgb(79 70 229 / 0.17); }
 .note-prose mark[data-color="purple"], .note-swatch-bg[data-color="purple"] { background: rgb(144 101 176 / 0.18); }
 .note-prose mark[data-color="pink"], .note-swatch-bg[data-color="pink"] { background: rgb(193 76 138 / 0.18); }
-.note-prose mark[data-color="red"], .note-swatch-bg[data-color="red"] { background: rgb(212 76 71 / 0.18); }
 .note-prose mark[data-color] { color: inherit; }
 .note-prose u { text-underline-offset: 3px; }
+.note-color-checker {
+  background-image: linear-gradient(45deg, rgb(128 128 128 / 0.22) 25%, transparent 25%),
+    linear-gradient(-45deg, rgb(128 128 128 / 0.22) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgb(128 128 128 / 0.22) 75%),
+    linear-gradient(-45deg, transparent 75%, rgb(128 128 128 / 0.22) 75%);
+  background-size: 8px 8px;
+  background-position: 0 0, 0 4px, 4px -4px, -4px 0;
+}
 
 .note-date-wrap { display: inline; }
 .note-date, .note-event,
@@ -1239,6 +1288,19 @@ html.theme-switching *::after {
   border: 1px dashed var(--np-line, var(--color-hairline)); border-radius: 10px; color: var(--np-muted, var(--color-muted)); font-size: 13px;
 }
 
+.note-market-block {
+  margin: 0.9em 0; padding: 12px 14px;
+  border: 1px solid var(--np-line, var(--color-hairline)); border-radius: 12px;
+  background: var(--np-bg, var(--color-canvas));
+  font-family: var(--np-font, var(--font-sans));
+  box-shadow: var(--shadow-xs);
+}
+.note-market-block.is-selected, .note-market-block.ProseMirror-selectednode { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+.note-prose div[data-market]:empty::before {
+  content: "📈 行情走势卡片（在块编辑模式中实时显示）"; display: block; padding: 10px 14px;
+  border: 1px dashed var(--np-line, var(--color-hairline)); border-radius: 10px; color: var(--np-muted, var(--color-muted)); font-size: 13px;
+}
+
 /* RSS reader: article bodies come from arbitrary sites, so keep media inside the column. */
 .rss-prose { font-size: 1em; }
 .rss-prose img, .rss-prose video { max-width: 100%; height: auto; border-radius: 8px; }
@@ -1267,4 +1329,26 @@ html.theme-switching *::after {
   --color-tone-warn-soft: rgb(245 158 11 / 0.17);
   --color-tone-error-soft: rgb(244 63 94 / 0.18);
   --color-tone-info-soft: rgb(94 137 255 / 0.18);
+}
+
+/* ---------------------------------------------------------------- 行情 */
+:root[data-market-up="green"] {
+  --color-rise: #059669;
+  --color-rise-soft: rgb(5 150 105 / 0.1);
+  --color-fall: #e11d48;
+  --color-fall-soft: rgb(225 29 72 / 0.1);
+}
+:root[data-theme="dark"][data-market-up="green"] {
+  --color-rise: #34d399;
+  --color-rise-soft: rgb(52 211 153 / 0.13);
+  --color-fall: #fb7185;
+  --color-fall-soft: rgb(251 113 133 / 0.14);
+}
+/* Price cell flash on change: background fades out. */
+@keyframes mk-flash-rise { from { background-color: var(--color-rise-soft); } to { background-color: transparent; } }
+@keyframes mk-flash-fall { from { background-color: var(--color-fall-soft); } to { background-color: transparent; } }
+.mk-flash-rise { animation: mk-flash-rise 0.9s ease-out; }
+.mk-flash-fall { animation: mk-flash-fall 0.9s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .mk-flash-rise, .mk-flash-fall { animation: none; }
 }

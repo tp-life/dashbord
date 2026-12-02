@@ -79,14 +79,15 @@ func renderer(codeTheme string) goldmark.Markdown {
 	return m
 }
 
-// RenderBody converts Markdown to an HTML fragment, filling calendar blocks and event chips
-// from opt.Calendar.
+// RenderBody converts Markdown to an HTML fragment, filling calendar blocks, event chips and
+// market snapshots from opt.
 func RenderBody(content string, opt PageOptions) (string, error) {
 	var buf bytes.Buffer
 	if err := renderer(opt.CodeTheme).Convert([]byte(content), &buf); err != nil {
 		return "", err
 	}
-	return fillSchedule(buf.String(), opt.Calendar, time.Now()), nil
+	out := fillSchedule(buf.String(), opt.Calendar, time.Now())
+	return fillMarket(out, opt.Market), nil
 }
 
 var pageTmpl = template.Must(template.New("page").Parse(`<!doctype html>
@@ -128,9 +129,25 @@ input[type=checkbox] { margin-right:.5em; }
 .unlock button:disabled { opacity:.6; cursor:default; }
 #unlock-msg { margin:12px 0 0; min-height:1.5em; color:var(--muted); font-size:14px; }
 #unlock-msg.err { color:#d1242f; }
-span[data-color=gray] { color:#787774; } span[data-color=brown] { color:#9f6b53; } span[data-color=orange] { color:#d9730d; } span[data-color=yellow] { color:#cb912f; } span[data-color=green] { color:#448361; } span[data-color=blue] { color:#337ea9; } span[data-color=purple] { color:#9065b0; } span[data-color=pink] { color:#c14c8a; } span[data-color=red] { color:#d44c47; }
+span[data-color=gray] { color:#787774; } span[data-color=slate] { color:#475569; } span[data-color=brown] { color:#9f6b53; } span[data-color=red] { color:#d44c47; } span[data-color=rose] { color:#e11d48; } span[data-color=orange] { color:#d9730d; } span[data-color=amber] { color:#d97706; } span[data-color=yellow] { color:#b8860b; } span[data-color=lime] { color:#65a30d; } span[data-color=green] { color:#448361; } span[data-color=teal] { color:#0d9488; } span[data-color=cyan] { color:#0891b2; } span[data-color=sky] { color:#0284c7; } span[data-color=blue] { color:#337ea9; } span[data-color=indigo] { color:#4f46e5; } span[data-color=purple] { color:#9065b0; } span[data-color=pink] { color:#c14c8a; }
 mark { color:inherit; padding:0 .1em; border-radius:3px; background:rgba(233,168,0,.22); }
-mark[data-color=gray] { background:rgba(120,119,116,.16); } mark[data-color=brown] { background:rgba(159,107,83,.18); } mark[data-color=orange] { background:rgba(217,115,13,.18); } mark[data-color=yellow] { background:rgba(233,168,0,.22); } mark[data-color=green] { background:rgba(68,131,97,.18); } mark[data-color=blue] { background:rgba(51,126,169,.18); } mark[data-color=purple] { background:rgba(144,101,176,.18); } mark[data-color=pink] { background:rgba(193,76,138,.18); } mark[data-color=red] { background:rgba(212,76,71,.18); }
+mark[data-color=gray] { background:rgba(120,119,116,.16); } mark[data-color=slate] { background:rgba(71,85,105,.16); } mark[data-color=brown] { background:rgba(159,107,83,.18); } mark[data-color=red] { background:rgba(212,76,71,.18); } mark[data-color=rose] { background:rgba(225,29,72,.17); } mark[data-color=orange] { background:rgba(217,115,13,.18); } mark[data-color=amber] { background:rgba(217,119,6,.19); } mark[data-color=yellow] { background:rgba(233,168,0,.22); } mark[data-color=lime] { background:rgba(101,163,13,.19); } mark[data-color=green] { background:rgba(68,131,97,.18); } mark[data-color=teal] { background:rgba(13,148,136,.18); } mark[data-color=cyan] { background:rgba(8,145,178,.18); } mark[data-color=sky] { background:rgba(2,132,199,.18); } mark[data-color=blue] { background:rgba(51,126,169,.18); } mark[data-color=indigo] { background:rgba(79,70,229,.17); } mark[data-color=purple] { background:rgba(144,101,176,.18); } mark[data-color=pink] { background:rgba(193,76,138,.18); }
+.note-mkt { margin:1em 0; padding:14px 16px; border:1px solid var(--line); border-radius:10px; background:var(--soft); }
+.note-mkt-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:8px; }
+.note-mkt-id { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.note-mkt-code { font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:var(--muted); }
+.note-mkt-tag { font-size:11px; padding:1px 6px; border-radius:4px; border:1px solid var(--line); color:var(--muted); }
+.note-mkt-quote { display:flex; align-items:baseline; gap:8px; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-variant-numeric:tabular-nums; }
+.note-mkt-quote.rise { color:#e11d48; }
+.note-mkt-quote.fall { color:#059669; }
+.note-mkt.up-green .note-mkt-quote.rise { color:#059669; }
+.note-mkt.up-green .note-mkt-quote.fall { color:#e11d48; }
+.note-mkt-quote.flat { color:var(--muted); }
+.note-mkt-price { font-size:20px; font-weight:600; }
+.note-mkt-chg { font-size:13px; }
+.note-mkt-svg { display:block; width:100%; height:120px; margin-top:10px; }
+.note-mkt-foot { margin-top:6px; font-size:11px; color:var(--muted); }
+.note-mkt-meta { font-size:12px; color:var(--muted); }
 time, span[data-event] { display:inline-block; padding:0 .4em; border-radius:4px; background:var(--soft); border:1px solid var(--line); font-size:.9em; line-height:1.5; white-space:nowrap; }
 .note-cal { margin:1em 0; padding:12px 14px; border:1px solid var(--line); border-radius:10px; }
 .note-cal-title { font-weight:600; margin-bottom:8px; }
@@ -175,6 +192,8 @@ type PageOptions struct {
 	Wide             bool
 	// Calendar fills calendar blocks and event chips (nil: placeholders only).
 	Calendar CalendarSource
+	// Market fills embedded market asset quote & chart blocks (nil: placeholders only).
+	Market MarketSource
 }
 
 //go:embed unlock.js

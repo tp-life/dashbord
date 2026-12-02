@@ -1,8 +1,10 @@
 package notes
 
 import (
+	"context"
 	"fmt"
 	"html"
+	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -17,26 +19,38 @@ import (
  * Rich text in notes is stored as a few inline HTML tags inside the Markdown (Markdown itself has
  * no colour or underline):
  *
- *   <span data-color="red">…</span>   text colour      <mark data-color="yellow">…</mark>  background
- *   <u>…</u>                          underline        <time datetime="2026-12-01">…</time> date
- *   <span data-event="ID">…</span>    schedule event   <div data-calendar="week"></div>    calendar block
+ *   <span data-color="red">…</span>      text colour (named preset or #rrggbb)
+ *   <mark data-color="yellow">…</mark>   background colour (named preset or #rrggbb[aa])
+ *   <u>…</u>                             underline
+ *   <time datetime="2026-12-01">…</time> date
+ *   <span data-event="ID">…</span>       schedule event
+ *   <div data-calendar="week"></div>     calendar block
+ *   <div data-market="cn:sh600519" data-period="intraday"></div>  market quote & trend chart block
  *
  * Published pages pass through exactly these tags; any other raw HTML is still dropped, so a page
  * can never carry scripts or handlers written into a note.
  */
 
-// NoteColors are the colour names the editor offers (text and background).
-var NoteColors = []string{"gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"}
+// NoteColors are the named colour presets the editor offers (text and background).
+var NoteColors = []string{
+	"gray", "slate", "brown", "red", "rose",
+	"orange", "amber", "yellow", "lime", "green", "teal",
+	"cyan", "sky", "blue", "indigo", "purple", "pink",
+}
 
 var (
 	colorAlt        = strings.Join(NoteColors, "|")
-	allowedInlineRe = regexp.MustCompile(`^(?:<(?:span|mark) data-color="(?:` + colorAlt + `)">|<span data-event="[A-Za-z0-9_-]{1,64}">|<time datetime="\d{4}-\d{2}-\d{2}">|<u>|</(?:span|mark|u|time)>)$`)
+	hexColorToken   = `#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?`
+	colorTagHexRe   = regexp.MustCompile(`^<(span|mark) data-color="(` + hexColorToken + `)">$`)
+	allowedInlineRe = regexp.MustCompile(`^(?:<(?:span|mark) data-color="(?:` + colorAlt + `|` + hexColorToken + `)">|<span data-event="[A-Za-z0-9_-]{1,64}">|<time datetime="\d{4}-\d{2}-\d{2}">|<u>|</(?:span|mark|u|time)>)$`)
 	calendarBlockRe = regexp.MustCompile(`^<div data-calendar="(week|month|upcoming)"></div>\s*$`)
 	calendarOutRe   = regexp.MustCompile(`<div data-calendar="(week|month|upcoming)"></div>`)
+	marketBlockRe   = regexp.MustCompile(`^<div data-market="([A-Za-z0-9:._-]{3,64})"(?: data-period="(intraday|1m|5m|15m|1h|4h|1d|1w|1M)")?></div>\s*$`)
+	marketOutRe     = regexp.MustCompile(`<div data-market="([A-Za-z0-9:._-]{3,64})"(?: data-period="(intraday|1m|5m|15m|1h|4h|1d|1w|1M)")?></div>`)
 	eventOutRe      = regexp.MustCompile(`<span data-event="([A-Za-z0-9_-]{1,64})">(.*?)</span>`)
 )
 
-// richHTML renders the allowed inline tags and calendar blocks; other raw HTML is omitted.
+// richHTML renders the allowed inline tags and rich blocks; other raw HTML is omitted.
 type richHTML struct{}
 
 func (richHTML) RegisterFuncs(reg gmrenderer.NodeRendererFuncRegisterer) {
@@ -54,7 +68,15 @@ func renderRawHTML(w util.BufWriter, source []byte, node ast.Node, entering bool
 		s := n.Segments.At(i)
 		b.Write(s.Value(source))
 	}
-	if tag := b.String(); allowedInlineRe.MatchString(tag) {
+	tag := b.String()
+	if m := colorTagHexRe.FindStringSubmatch(tag); m != nil {
+		prop := "color"
+		if m[1] == "mark" {
+			prop = "background-color"
+		}
+		hex := strings.ToLower(m[2])
+		_, _ = fmt.Fprintf(w, `<%s data-color="%s" style="%s:%s">`, m[1], hex, prop, hex)
+	} else if allowedInlineRe.MatchString(tag) {
 		_, _ = w.WriteString(tag)
 	} else {
 		_, _ = w.WriteString("<!-- raw HTML omitted -->")
@@ -72,9 +94,17 @@ func renderHTMLBlock(w util.BufWriter, source []byte, node ast.Node, entering bo
 		s := n.Lines().At(i)
 		b.Write(s.Value(source))
 	}
-	if m := calendarBlockRe.FindStringSubmatch(strings.TrimSpace(b.String())); m != nil {
-		// Placeholder filled in by fillCalendar after conversion.
+	raw := strings.TrimSpace(b.String())
+	if m := calendarBlockRe.FindStringSubmatch(raw); m != nil {
+		// Placeholder filled in by fillSchedule after conversion.
 		_, _ = fmt.Fprintf(w, "<div data-calendar=\"%s\"></div>\n", m[1])
+	} else if m := marketBlockRe.FindStringSubmatch(raw); m != nil {
+		// Placeholder filled in by fillMarket after conversion.
+		if m[2] != "" {
+			_, _ = fmt.Fprintf(w, "<div data-market=\"%s\" data-period=\"%s\"></div>\n", m[1], m[2])
+		} else {
+			_, _ = fmt.Fprintf(w, "<div data-market=\"%s\"></div>\n", m[1])
+		}
 	} else {
 		_, _ = w.WriteString("<!-- raw HTML omitted -->\n")
 	}
@@ -264,4 +294,170 @@ func renderCalendar(view string, src CalendarSource, now time.Time) string {
 	}
 	b.WriteString("</div>")
 	return b.String()
+}
+
+// ---------------------------------------------------------------- market data
+
+// MarketSnapshot is one instrument's price and price curve rendered into a published note.
+type MarketSnapshot struct {
+	Ref       string
+	Name      string
+	Code      string
+	Exchange  string
+	Period    string
+	Price     string
+	Change    string
+	ChangePct float64
+	Time      string
+	Series    []float64
+	Base      float64
+	UpGreen   bool
+}
+
+// MarketSource gives rendered notes access to live market quotes and chart points (wired in main).
+type MarketSource interface {
+	Snapshot(ctx context.Context, ref, period string) (MarketSnapshot, error)
+}
+
+var marketPeriodLabel = map[string]string{
+	"intraday": "分时",
+	"1m":       "1分",
+	"5m":       "5分",
+	"15m":      "15分",
+	"1h":       "1时",
+	"4h":       "4时",
+	"1d":       "日K",
+	"1w":       "周K",
+	"1M":       "月K",
+}
+
+// fillMarket replaces market block placeholders with a static HTML + inline SVG snapshot card.
+func fillMarket(body string, src MarketSource) string {
+	return marketOutRe.ReplaceAllStringFunc(body, func(s string) string {
+		m := marketOutRe.FindStringSubmatch(s)
+		ref, period := m[1], m[2]
+		if src == nil {
+			return `<div class="note-mkt"><div class="note-mkt-head"><strong>` + html.EscapeString(ref) + `</strong><span class="note-mkt-meta">行情走势</span></div></div>`
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		snap, err := src.Snapshot(ctx, ref, period)
+		if err != nil {
+			return `<div class="note-mkt"><div class="note-mkt-head"><strong>` + html.EscapeString(ref) + `</strong><span class="note-mkt-meta">暂无法获取行情</span></div></div>`
+		}
+		return renderMarketCard(snap)
+	})
+}
+
+func renderMarketCard(s MarketSnapshot) string {
+	name := s.Name
+	if name == "" {
+		name = s.Ref
+	}
+	periodLabel := marketPeriodLabel[s.Period]
+	if periodLabel == "" {
+		periodLabel = "分时"
+	}
+	toneCls := "flat"
+	stroke := "#64748b"
+	fill := "rgba(100,116,139,0.12)"
+	if s.ChangePct > 0 {
+		toneCls = "rise"
+		if s.UpGreen {
+			stroke, fill = "#059669", "rgba(5,150,105,0.12)"
+		} else {
+			stroke, fill = "#e11d48", "rgba(225,29,72,0.12)"
+		}
+	} else if s.ChangePct < 0 {
+		toneCls = "fall"
+		if s.UpGreen {
+			stroke, fill = "#e11d48", "rgba(225,29,72,0.12)"
+		} else {
+			stroke, fill = "#059669", "rgba(5,150,105,0.12)"
+		}
+	}
+	var b strings.Builder
+	cls := "note-mkt"
+	if s.UpGreen {
+		cls += " up-green"
+	}
+	b.WriteString(`<div class="` + cls + `"><div class="note-mkt-head"><div class="note-mkt-id"><strong>` + html.EscapeString(name) + `</strong>`)
+	if s.Code != "" {
+		b.WriteString(`<span class="note-mkt-code">` + html.EscapeString(s.Code) + `</span>`)
+	}
+	if s.Exchange != "" {
+		b.WriteString(`<span class="note-mkt-tag">` + html.EscapeString(s.Exchange) + `</span>`)
+	}
+	b.WriteString(`<span class="note-mkt-tag">` + html.EscapeString(periodLabel) + `</span></div>`)
+	if s.Price != "" {
+		pctStr := fmt.Sprintf("%+.2f%%", s.ChangePct)
+		if s.ChangePct == 0 {
+			pctStr = "0.00%"
+		}
+		b.WriteString(`<div class="note-mkt-quote ` + toneCls + `"><span class="note-mkt-price">` + html.EscapeString(s.Price) + `</span>`)
+		if s.Change != "" {
+			b.WriteString(`<span class="note-mkt-chg">` + html.EscapeString(s.Change) + ` ` + html.EscapeString(pctStr) + `</span>`)
+		} else {
+			b.WriteString(`<span class="note-mkt-chg">` + html.EscapeString(pctStr) + `</span>`)
+		}
+		b.WriteString(`</div>`)
+	}
+	b.WriteString(`</div>`)
+	if len(s.Series) >= 2 {
+		b.WriteString(renderMarketSVG(s.Series, s.Base, stroke, fill))
+	}
+	if s.Time != "" {
+		b.WriteString(`<div class="note-mkt-foot">行情快照 · ` + html.EscapeString(s.Time) + `</div>`)
+	}
+	b.WriteString(`</div>`)
+	return b.String()
+}
+
+func renderMarketSVG(vals []float64, base float64, stroke, fill string) string {
+	const w, h = 560.0, 120.0
+	const padY = 8.0
+	lo, hi := vals[0], vals[0]
+	for _, v := range vals {
+		if v < lo {
+			lo = v
+		}
+		if v > hi {
+			hi = v
+		}
+	}
+	if base > 0 {
+		if base < lo {
+			lo = base
+		}
+		if base > hi {
+			hi = base
+		}
+	}
+	span := hi - lo
+	if span <= 0 {
+		span = math.Abs(hi) * 0.001
+		if span == 0 {
+			span = 1
+		}
+	}
+	yOf := func(v float64) float64 {
+		return h - padY - ((v-lo)/span)*(h-padY*2)
+	}
+	var line strings.Builder
+	for i, v := range vals {
+		x := float64(i) / float64(len(vals)-1) * w
+		y := yOf(v)
+		if i == 0 {
+			fmt.Fprintf(&line, "M%.1f,%.1f", x, y)
+		} else {
+			fmt.Fprintf(&line, " L%.1f,%.1f", x, y)
+		}
+	}
+	area := fmt.Sprintf("%s L%.1f,%.1f L0,%.1f Z", line.String(), w, h, h)
+	var baseLine string
+	if base > 0 {
+		by := yOf(base)
+		baseLine = fmt.Sprintf(`<line x1="0" x2="%.0f" y1="%.1f" y2="%.1f" stroke="var(--line)" stroke-width="1" stroke-dasharray="4 4"/>`, w, by, by)
+	}
+	return fmt.Sprintf(`<svg class="note-mkt-svg" viewBox="0 0 %.0f %.0f" preserveAspectRatio="none" aria-hidden="true">%s<path d="%s" fill="%s"/><path d="%s" fill="none" stroke="%s" stroke-width="2" stroke-linejoin="round"/></svg>`, w, h, baseLine, area, fill, line.String(), stroke)
 }

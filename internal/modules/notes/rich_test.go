@@ -1,6 +1,7 @@
 package notes
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -58,5 +59,55 @@ func TestCalendarViews(t *testing.T) {
 	body, _ := RenderBody(`<div data-calendar="week"></div>`, PageOptions{})
 	if !strings.Contains(body, "note-cal-empty") {
 		t.Fatal(body)
+	}
+}
+
+type fakeMarket struct{}
+
+func (fakeMarket) Snapshot(_ context.Context, ref, period string) (MarketSnapshot, error) {
+	return MarketSnapshot{
+		Ref:       ref,
+		Name:      "贵州茅台",
+		Code:      "600519",
+		Exchange:  "A 股",
+		Period:    period,
+		Price:     "1483.31",
+		Change:    "+2.25",
+		ChangePct: 0.15,
+		Time:      "2026-12-02 15:00",
+		Series:    []float64{1480, 1482, 1481, 1483.31},
+		Base:      1481.06,
+	}, nil
+}
+
+func TestCustomColorsAndMarketBlock(t *testing.T) {
+	md := `<span data-color="teal">青绿</span> <span data-color="#FF6B35">自定义红</span> <mark data-color="#FDE04755">自定义底</mark> <span data-color="#bad">坏</span>
+
+<div data-market="cn:sh600519" data-period="1d"></div>
+`
+	body, err := RenderBody(md, PageOptions{Market: fakeMarket{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`<span data-color="teal">青绿</span>`,
+		`<span data-color="#ff6b35" style="color:#ff6b35">自定义红</span>`,
+		`<mark data-color="#fde04755" style="background-color:#fde04755">自定义底</mark>`,
+		`class="note-mkt"`,
+		`贵州茅台`,
+		`1483.31`,
+		`+0.15%`,
+		`<svg class="note-mkt-svg"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q in\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, `data-color="#bad"`) {
+		t.Errorf("invalid hex should be omitted:\n%s", body)
+	}
+	fallback, err := RenderBody(`<div data-market="us:AAPL"></div>`, PageOptions{})
+	if err != nil || !strings.Contains(fallback, "us:AAPL") {
+		t.Fatalf("fallback: %v\n%s", err, fallback)
 	}
 }

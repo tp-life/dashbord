@@ -28,16 +28,29 @@ export interface NoteColor {
 
 export const NOTE_COLORS: NoteColor[] = [
   { id: 'gray', label: '灰色' },
+  { id: 'slate', label: '深灰' },
   { id: 'brown', label: '棕色' },
+  { id: 'red', label: '红色' },
+  { id: 'rose', label: '玫红' },
   { id: 'orange', label: '橙色' },
+  { id: 'amber', label: '琥珀' },
   { id: 'yellow', label: '黄色' },
+  { id: 'lime', label: '青柠' },
   { id: 'green', label: '绿色' },
+  { id: 'teal', label: '青绿' },
+  { id: 'cyan', label: '天青' },
+  { id: 'sky', label: '天蓝' },
   { id: 'blue', label: '蓝色' },
+  { id: 'indigo', label: '靛蓝' },
   { id: 'purple', label: '紫色' },
   { id: 'pink', label: '粉色' },
-  { id: 'red', label: '红色' },
 ]
 const COLOR_IDS = NOTE_COLORS.map((c) => c.id)
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$/
+
+export const isHexColor = (c?: string | null): c is string => !!c && HEX_COLOR_RE.test(c)
+export const isValidNoteColor = (c?: string | null): boolean => !!c && (COLOR_IDS.includes(c) || HEX_COLOR_RE.test(c))
+const normalizeColor = (c: string) => (c.startsWith('#') ? c.toLowerCase() : c)
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 const unesc = (s: string) =>
@@ -50,7 +63,7 @@ const unesc = (s: string) =>
 
 /** Marked tokenizer for `<tag data-color="x">…</tag>`, allowing nested tags of the same name. */
 function colorTokenizer(name: string, tag: string) {
-  const open = new RegExp(`^<${tag} data-color="(${COLOR_IDS.join('|')})">`)
+  const open = new RegExp(`^<${tag} data-color="(${COLOR_IDS.join('|')}|#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?)">`)
   return {
     name,
     level: 'inline' as const,
@@ -74,7 +87,7 @@ function colorTokenizer(name: string, tag: string) {
           if (--depth === 0) {
             const text = src.slice(m[0].length, x.index)
             if (!text) return undefined
-            return { type: name, raw: src.slice(0, re.lastIndex), text, color: m[1], tokens: lexer.inlineTokens(text) }
+            return { type: name, raw: src.slice(0, re.lastIndex), text, color: normalizeColor(m[1]), tokens: lexer.inlineTokens(text) }
           }
         } else depth++
       }
@@ -84,29 +97,37 @@ function colorTokenizer(name: string, tag: string) {
 }
 
 function colorMark(name: string, tag: string) {
+  const cssProp = tag === 'span' ? 'color' : 'background-color'
   return Mark.create({
     name,
     addAttributes() {
       return {
         color: {
           default: 'yellow',
-          parseHTML: (el: HTMLElement) => el.getAttribute('data-color'),
-          renderHTML: (a: { color: string }) => ({ 'data-color': a.color }),
+          parseHTML: (el: HTMLElement) => {
+            const v = el.getAttribute('data-color')
+            return v ? normalizeColor(v) : null
+          },
+          renderHTML: (a: { color: string }) => {
+            const c = a.color ? normalizeColor(a.color) : 'yellow'
+            return isHexColor(c) ? { 'data-color': c, style: `${cssProp}:${c}` } : { 'data-color': c }
+          },
         },
       }
     },
     parseHTML() {
-      return [{ tag: `${tag}[data-color]`, getAttrs: (el: HTMLElement) => (COLOR_IDS.includes(el.getAttribute('data-color') || '') ? null : false) }]
+      return [{ tag: `${tag}[data-color]`, getAttrs: (el: HTMLElement) => (isValidNoteColor(el.getAttribute('data-color')) ? null : false) }]
     },
     renderHTML({ HTMLAttributes }: any) {
       return [tag, HTMLAttributes, 0]
     },
     markdownTokenizer: colorTokenizer(name, tag),
     parseMarkdown(token: any, helpers: any) {
-      return helpers.applyMark(name, helpers.parseInline(token.tokens || []), { color: token.color })
+      return helpers.applyMark(name, helpers.parseInline(token.tokens || []), { color: normalizeColor(token.color) })
     },
     renderMarkdown(node: any, helpers: any) {
-      return `<${tag} data-color="${node.attrs?.color || 'yellow'}">${helpers.renderChildren(node)}</${tag}>`
+      const c = node.attrs?.color ? normalizeColor(node.attrs.color) : 'yellow'
+      return `<${tag} data-color="${c}">${helpers.renderChildren(node)}</${tag}>`
     },
   } as any)
 }

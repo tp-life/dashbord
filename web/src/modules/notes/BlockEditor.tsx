@@ -20,6 +20,7 @@ import { filterSlash, SlashCommand, SlashMenu, slashItems, type SlashItem, type 
 import { BgColor, caretRect, CalendarBlock, DateChip, DatePickerPanel, dateText, EventChip, EventPickerPanel, insertDate, insertEventChip, quickDates, TextColor } from './rich'
 import { ColorButton, EditorToolbar } from './Toolbar'
 import { ArticlePickerPanel, type ArticleRefMode } from './articleRef'
+import { MarketBlock, MarketPickerPanel } from './marketRef'
 import { fmtDay } from '../schedule/dates'
 import { parseQuick } from '../schedule/quickParse'
 
@@ -110,7 +111,7 @@ function FormatBar({ editor, linking, setLinking }: { editor: Editor; linking: s
     <BubbleMenu
       editor={editor}
       shouldShow={({ editor: e, state }) =>
-        (linking !== null || !state.selection.empty) && !e.isActive('codeBlock') && !e.isActive('image') && !e.isActive('calendarBlock') && !e.isActive('dateChip') && !e.isActive('eventChip')
+        (linking !== null || !state.selection.empty) && !e.isActive('codeBlock') && !e.isActive('image') && !e.isActive('calendarBlock') && !e.isActive('marketBlock') && !e.isActive('dateChip') && !e.isActive('eventChip')
       }
       className="flex items-center gap-0.5 rounded-lg border border-hairline bg-canvas p-1 shadow-lg"
     >
@@ -223,7 +224,7 @@ function dateMenuItems(query: string, pick: (e: Editor, r: Range) => void): Slas
   return items
 }
 
-type Picker = { kind: 'date' | 'event'; rect: DOMRect } | { kind: 'article'; rect: DOMRect; mode: ArticleRefMode }
+type Picker = { kind: 'date' | 'event' | 'market'; rect: DOMRect } | { kind: 'article'; rect: DOMRect; mode: ArticleRefMode }
 
 export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, autoFocus, noteId = '' }: BlockEditorProps) {
   const { notify } = useShell()
@@ -285,6 +286,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         DateChip.configure({ noteId: () => noteIdRef.current }),
         EventChip,
         CalendarBlock.configure({ noteId: () => noteIdRef.current }),
+        MarketBlock,
         Placeholder.configure({
           placeholder: ({ node }) => (node.type.name === 'heading' ? '标题' : '输入 / 插入内容，或直接开始写…'),
         }),
@@ -314,6 +316,10 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
                 insertEvent: (e: Editor, r: Range) => {
                   e.chain().focus().deleteRange(r).run()
                   setPicker({ kind: 'event', rect: caretRect(e) })
+                },
+                insertMarket: (e: Editor, r: Range) => {
+                  e.chain().focus().deleteRange(r).run()
+                  setPicker({ kind: 'market', rect: caretRect(e) })
                 },
                 insertArticle: (e: Editor, r: Range, mode: ArticleRefMode) => {
                   e.chain().focus().deleteRange(r).run()
@@ -415,6 +421,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
           insertImage: () => pickImages().then((files) => files.length && insertImages.current(editor.view, files)),
           insertDate: (rect) => setPicker({ kind: 'date', rect }),
           insertEvent: (rect) => setPicker({ kind: 'event', rect }),
+          insertMarket: (rect) => setPicker({ kind: 'market', rect }),
           setLink: () => {
             if (editor.state.selection.empty && !editor.isActive('link')) return notify('先选中要加链接的文字')
             if (editor.isActive('link')) editor.chain().focus().extendMarkRange('link').run()
@@ -447,6 +454,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
           }}
         />
       )}
+      {picker?.kind === 'market' && editor && <MarketPickerPanel rect={picker.rect} editor={editor} noteId={noteId} onClose={() => setPicker(null)} />}
       {picker?.kind === 'article' && editor && <ArticlePickerPanel rect={picker.rect} editor={editor} mode={picker.mode} onClose={() => setPicker(null)} />}
       {uploading > 0 && (
         <div

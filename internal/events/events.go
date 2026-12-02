@@ -41,6 +41,10 @@ const (
 	// TypeProjectsChanged is a live-only notice that the 项目 list changed.
 	TypeProjectsChanged = "projects.changed"
 	TypeRSSChanged      = "rss.changed"
+	// TypeMarketChanged is a live-only notice that the 行情 watchlist or settings changed.
+	TypeMarketChanged = "market.changed"
+	// TypeMarketAlert is a fired 行情 price alert (goes to the activity feed).
+	TypeMarketAlert = "market.alert"
 )
 
 // Severities of an event as shown in the activity feed.

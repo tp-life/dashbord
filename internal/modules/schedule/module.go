@@ -34,7 +34,7 @@ type Module struct {
 	st     *store.Store
 	Events *events.Bus
 	Loc    *time.Location
-	// External contributes read-only items (project tasks / milestones); optional.
+	// External contributes read-only items (project tasks / milestones, 行情 dates); optional.
 	External ExternalSource
 	now      func() time.Time
 

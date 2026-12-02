@@ -11,6 +11,7 @@ import { renderMarkdown } from './markdown'
 import { PublishDialog } from './PublishDialog'
 
 const BlockEditor = lazy(() => import('./BlockEditor'))
+const MarketCard = lazy(() => import('./marketRef').then((m) => ({ default: m.MarketCard })))
 
 type Mode = 'edit' | 'source' | 'preview'
 type SaveState = 'saved' | 'pending' | 'saving' | 'error'
@@ -65,22 +66,52 @@ function readMode(): Mode {
   return 'edit'
 }
 
+const MARKET_DIV_RE = /<div\b([^>]*\bdata-market="[^"]+"[^>]*)>\s*<\/div>/g
+
 function Preview({ md }: { md: string }) {
-  const html = useMemo(() => renderMarkdown(md), [md])
+  const parts = useMemo(() => {
+    const html = renderMarkdown(md)
+    const out: ({ kind: 'html'; html: string } | { kind: 'market'; ref: string; period?: string })[] = []
+    let last = 0
+    MARKET_DIV_RE.lastIndex = 0
+    let m: RegExpExecArray | null
+    while ((m = MARKET_DIV_RE.exec(html))) {
+      if (m.index > last) out.push({ kind: 'html', html: html.slice(last, m.index) })
+      const attrs = m[1]
+      const refM = /\bdata-market="([A-Za-z0-9:._-]{3,64})"/.exec(attrs)
+      const perM = /\bdata-period="(intraday|1m|5m|15m|1h|4h|1d|1w|1M)"/.exec(attrs)
+      if (refM) out.push({ kind: 'market', ref: refM[1], period: perM?.[1] })
+      last = m.index + m[0].length
+    }
+    if (last < html.length) out.push({ kind: 'html', html: html.slice(last) })
+    return out
+  }, [md])
   if (!md.trim()) return <div className="text-[14px] text-muted-soft">（空白页面）</div>
+  const onLinkClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const a = (e.target as HTMLElement).closest('a')
+    const href = a?.getAttribute('href') || ''
+    if (a && !href.startsWith('#')) {
+      e.preventDefault()
+      window.open(href, '_blank', 'noopener')
+    }
+  }
+  if (parts.length === 1 && parts[0].kind === 'html') {
+    return <div className="note-prose" dangerouslySetInnerHTML={{ __html: parts[0].html }} onClick={onLinkClick} />
+  }
   return (
-    <div
-      className="note-prose"
-      dangerouslySetInnerHTML={{ __html: html }}
-      onClick={(e) => {
-        const a = (e.target as HTMLElement).closest('a')
-        const href = a?.getAttribute('href') || ''
-        if (a && !href.startsWith('#')) {
-          e.preventDefault()
-          window.open(href, '_blank', 'noopener')
-        }
-      }}
-    />
+    <div className="space-y-3" onClick={onLinkClick}>
+      {parts.map((p, i) =>
+        p.kind === 'html' ? (
+          <div key={i} className="note-prose" dangerouslySetInnerHTML={{ __html: p.html }} />
+        ) : (
+          <div key={i} className="note-market-block">
+            <Suspense fallback={<div className="ui-skeleton h-[280px]" />}>
+              <MarketCard refCode={p.ref} period={p.period} />
+            </Suspense>
+          </div>
+        ),
+      )}
+    </div>
   )
 }
 

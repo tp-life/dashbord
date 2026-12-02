@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { MoreHorizontal, Search, type LucideIcon } from 'lucide-react'
+import { Check, MoreHorizontal, Search, type LucideIcon } from 'lucide-react'
 import { useEscape } from '../hooks/useEscape'
 import { usePresence } from '../shell/motion'
 
@@ -380,13 +380,26 @@ export interface MenuEntry {
   disabled?: boolean
   hidden?: boolean
   separator?: boolean
+  /** Shows a check mark (choice menus). */
+  checked?: boolean
 }
 
 /**
  * Overflow ("更多") menu. Portaled and fixed-positioned so table scroll containers do not clip it;
  * flips upward near the bottom of the viewport.
  */
-export function RowMenu({ items, label = '更多操作', size = 'md' }: { items: MenuEntry[]; label?: string; size?: 'sm' | 'md' }) {
+export function RowMenu({
+  items,
+  label = '更多操作',
+  size = 'md',
+  icon: TriggerIcon = MoreHorizontal,
+}: {
+  items: MenuEntry[]
+  label?: string
+  size?: 'sm' | 'md'
+  /** Trigger icon (default: ⋯). */
+  icon?: LucideIcon
+}) {
   const [open, setOpen] = useState(false)
   const btn = useRef<HTMLButtonElement | null>(null)
   const menu = useRef<HTMLDivElement | null>(null)
@@ -436,7 +449,7 @@ export function RowMenu({ items, label = '更多操作', size = 'md' }: { items:
         }}
         className={`ui-icon-btn ${size === 'sm' ? 'h-7 w-7' : ''} ${open ? 'bg-surface-strong text-ink' : ''}`}
       >
-        <MoreHorizontal className="h-4 w-4" />
+        <TriggerIcon className={size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
       </button>
       {mounted &&
         createPortal(
@@ -466,7 +479,8 @@ export function RowMenu({ items, label = '更多操作', size = 'md' }: { items:
                     }`}
                   >
                     {Icon ? <Icon className="h-4 w-4 shrink-0 opacity-80" strokeWidth={1.8} /> : <span className="w-4" />}
-                    <span className="truncate">{it.label}</span>
+                    <span className="flex-1 truncate">{it.label}</span>
+                    {it.checked && <Check className="h-3.5 w-3.5 shrink-0 text-primary" strokeWidth={2.2} />}
                   </button>
                 </div>
               )

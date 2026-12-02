@@ -123,7 +123,7 @@ export default function TerminalDock({
         />
       ))}
       {minimized.length > 0 && (
-        <div className="fixed bottom-4 right-4 z-[70] flex max-w-[calc(100vw-2rem)] flex-wrap justify-end gap-2">
+        <div className="fixed bottom-[calc(var(--ticker-h,0px)+1rem)] right-4 z-[70] flex max-w-[calc(100vw-2rem)] flex-wrap justify-end gap-2">
           {minimized.map((s) => {
             const st = states[s.key] || 'connecting'
             return (

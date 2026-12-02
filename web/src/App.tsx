@@ -11,6 +11,8 @@ import { ScheduleModule, ScheduleReminders } from './modules/schedule/ScheduleMo
 import { ProjectsModule } from './modules/projects/ProjectsModule'
 import { NotesModule } from './modules/notes/NotesModule'
 import { RSSModule } from './modules/rss/RSSModule'
+import { MarketModule } from './modules/market/MarketModule'
+import { MarketAlerts, MarketDetailHost } from './modules/market/Host'
 import { ConnectorsModal } from './components/ConnectorsModal'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { ShellContext, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type ShellApi } from './shell/context'
@@ -149,7 +151,7 @@ export default function App() {
 
   // A connector module that is not enabled (or unknown) falls back to the workbench home.
   useEffect(() => {
-    if (!manifestsLoaded || ['home', 'projects', 'local', 'schedule', 'notes', 'rss'].includes(module)) return
+    if (!manifestsLoaded || ['home', 'projects', 'local', 'schedule', 'notes', 'rss', 'market'].includes(module)) return
     if (!connectors.some((c) => c.id === module && c.enabled)) setModuleState('home')
   }, [manifestsLoaded, connectors, module])
 
@@ -367,7 +369,9 @@ export default function App() {
         <ManifestSync onChange={refreshModules} />
         <ErrorToasts />
         <ScheduleReminders />
+        <MarketAlerts />
         <NotificationCenter />
+        <MarketDetailHost />
         <AppShell>
         <HomeModule active={module === 'home'} />
         {/* Builtin modules stay mounted so state survives switching and ⌘K can search across them. */}
@@ -375,6 +379,7 @@ export default function App() {
         <ScheduleModule active={module === 'schedule'} />
         <NotesModule active={module === 'notes'} />
         <RSSModule active={module === 'rss'} />
+        <MarketModule active={module === 'market'} />
         {connectors
           .filter((c) => c.enabled && visited[c.id] && CONNECTOR_MODULES[c.id])
           .map((c) => {
@@ -389,7 +394,7 @@ export default function App() {
 
         {toasts.length > 0 && (
           <div
-            className={`ui-toast-stack pointer-events-none fixed right-5 z-[80] ${terms.length > (activeTerm ? 1 : 0) ? 'bottom-16' : 'bottom-5'} flex w-[388px] max-w-[calc(100vw-2.5rem)] flex-col items-end gap-2.5`}
+            className={`ui-toast-stack pointer-events-none fixed right-5 z-[80] ${terms.length > (activeTerm ? 1 : 0) ? 'bottom-[calc(var(--ticker-h,0px)+4rem)]' : 'bottom-[calc(var(--ticker-h,0px)+1.25rem)]'} flex w-[388px] max-w-[calc(100vw-2.5rem)] flex-col items-end gap-2.5`}
             role="status"
             aria-live="polite"
             onMouseEnter={pauseToasts}

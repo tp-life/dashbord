@@ -1,3 +1,4 @@
+import { TickerBar } from '../modules/market/Ticker'
 import { Logo } from '../ui/Logo'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -26,6 +27,7 @@ import {
   Sun,
   Moon,
   Monitor,
+  CandlestickChart,
 } from 'lucide-react'
 import { api } from '../api'
 import { useShell, type ModuleId } from './context'
@@ -75,6 +77,7 @@ const BUILTIN_META: SwitcherMeta[] = [
   { id: 'schedule', label: '日程', sub: '日程安排与到点提醒', icon: CalendarDays },
   { id: 'notes', label: '笔记', sub: 'Markdown 笔记本', icon: NotebookPen },
   { id: 'rss', label: '阅读', sub: 'RSS 订阅与乔木精选', icon: Rss },
+  { id: 'market', label: '行情', sub: 'A 股与加密货币行情', icon: CandlestickChart },
 ]
 
 /**
@@ -746,17 +749,20 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <ChromeContext.Provider value={chrome}>
-      <div className="flex h-screen w-screen overflow-hidden bg-page text-ink">
-        <Rail />
-        <ModulePanel setSlot={setSlot} />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <TopBar pageNav={pageNav} onSelectPage={(id) => selectRef.current?.(id)} setTopbarSlot={setSlot('topbar')} />
-          <main ref={scrollRef} className={`ui-page-canvas min-h-0 flex-1 ${bleed ? 'overflow-hidden' : 'overflow-y-auto px-6 pb-14 pt-8 lg:px-10'}`}>
-            <div ref={contentRef} className={bleed ? 'h-full w-full' : 'mx-auto w-full max-w-7xl'}>
-              <div ref={setSlot('main')} className={bleed ? 'h-full' : undefined} />
-            </div>
-          </main>
+      <div className="flex h-screen w-screen flex-col overflow-hidden bg-page text-ink">
+        <div className="flex min-h-0 flex-1">
+          <Rail />
+          <ModulePanel setSlot={setSlot} />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <TopBar pageNav={pageNav} onSelectPage={(id) => selectRef.current?.(id)} setTopbarSlot={setSlot('topbar')} />
+            <main ref={scrollRef} className={`ui-page-canvas min-h-0 flex-1 ${bleed ? 'overflow-hidden' : 'overflow-y-auto px-6 pb-14 pt-8 lg:px-10'}`}>
+              <div ref={contentRef} className={bleed ? 'h-full w-full' : 'mx-auto w-full max-w-7xl'}>
+                <div ref={setSlot('main')} className={bleed ? 'h-full' : undefined} />
+              </div>
+            </main>
+          </div>
         </div>
+        <TickerBar />
       </div>
       {children}
     </ChromeContext.Provider>

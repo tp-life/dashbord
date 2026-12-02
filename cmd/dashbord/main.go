@@ -30,6 +30,7 @@ import (
 	"dashbord/internal/modules/deploy"
 	frpmod "dashbord/internal/modules/frp"
 	"dashbord/internal/modules/localsvc"
+	"dashbord/internal/modules/market"
 	"dashbord/internal/modules/notes"
 	"dashbord/internal/modules/projects"
 	"dashbord/internal/modules/rss"
@@ -112,6 +113,17 @@ func main() {
 	frpMod.EnsureCaddy = deployMod.EnsureCaddy
 	frpMod.UpsertWildcardDNS = deployMod.UpsertWildcardDNS
 
+	// 行情: crypto exchanges are reached through proxyd's mixed port whenever proxyd is connected.
+	marketMod := market.New(st, integSet.ProxyResolver)
+	marketMod.Events = bus
+	marketMod.AI = aiSvc
+	notesMod.Market = noteMarket{marketMod}
+	bus.Tap(func(ev events.Event) {
+		if cs, ok := ev.Data.(events.ConnectorStatus); ok && ev.Type == events.TypeConnectorStatus && cs.ID == proxyd.ID {
+			marketMod.OnProxyChange()
+		}
+	})
+
 	projectsMod := projects.New(st)
 	projectsMod.Events = bus
 	projectsMod.Detect = func(dir string) (string, string) {
@@ -120,10 +132,10 @@ func main() {
 	}
 	projectsMod.Start()
 	// Project tasks and milestones appear on the calendar; set before the reminder loop starts.
-	scheduleMod.External = projectsMod.CalendarSource()
+	scheduleMod.External = schedule.Sources{projectsMod.CalendarSource(), marketMod.CalendarSource()}
 	scheduleMod.Start()
 
-	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod)
+	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod)
 	work.ProxyResolver = integSet.ProxyResolver
 	work.SetHomeOrder(
 		"alerts",
@@ -131,6 +143,8 @@ func main() {
 		"notes",
 		"github-trending",
 		"rss",
+		"market-cn",
+		"market-crypto",
 		"projects",
 		"deploy",
 		"local",
@@ -150,6 +164,7 @@ func main() {
 		scheduleMod,
 		notesMod,
 		rssMod,
+		marketMod,
 		frpMod,
 		aiSvc,
 		connectors,
@@ -244,3 +259,27 @@ func (c noteCalendar) Event(id string) (notes.CalendarItem, bool) {
 }
 
 func (c noteCalendar) Location() *time.Location { return c.m.Loc }
+
+// noteMarket lets published notes render embedded market quote & trend cards.
+type noteMarket struct{ m *market.Module }
+
+func (nm noteMarket) Snapshot(ctx context.Context, ref, period string) (notes.MarketSnapshot, error) {
+	s, err := nm.m.NoteSnapshot(ctx, ref, period)
+	if err != nil {
+		return notes.MarketSnapshot{}, err
+	}
+	return notes.MarketSnapshot{
+		Ref:       s.Ref,
+		Name:      s.Name,
+		Code:      s.Code,
+		Exchange:  s.Exchange,
+		Period:    s.Period,
+		Price:     s.Price,
+		Change:    s.Change,
+		ChangePct: s.ChangePct,
+		Time:      s.Time,
+		Series:    s.Series,
+		Base:      s.Base,
+		UpGreen:   s.UpGreen,
+	}, nil
+}
