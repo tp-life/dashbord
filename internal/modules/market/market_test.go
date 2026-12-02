@@ -365,6 +365,23 @@ func TestParseSinaAndCNInfo(t *testing.T) {
 	}
 }
 
+func TestNormalizeNotePeriod(t *testing.T) {
+	eq, _ := ParseRef("cn:sh600519")
+	cr, _ := ParseRef("bn:spot:BTCUSDT")
+	if got := normalizeNotePeriod("1d", eq); got != "1d" {
+		t.Fatalf("eq 1d = %q", got)
+	}
+	if got := normalizeNotePeriod("1h", eq); got != "intraday" {
+		t.Fatalf("eq 1h = %q, want intraday", got)
+	}
+	if got := normalizeNotePeriod("1h", cr); got != "1h" {
+		t.Fatalf("cr 1h = %q", got)
+	}
+	if got := normalizeNotePeriod("bad", cr); got != "intraday" {
+		t.Fatalf("cr bad = %q, want intraday", got)
+	}
+}
+
 func TestLiveCNProviders(t *testing.T) {
 	if os.Getenv("MARKET_LIVE") != "1" {
 		t.Skip("set MARKET_LIVE=1 to run live network smoke tests")

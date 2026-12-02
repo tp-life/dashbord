@@ -70,14 +70,15 @@ func (m *Module) handleNoteCounts(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"counts": c})
 }
 
-// POST /market/notes {ref, note_id?, name?, price?} — links an existing note, or creates a new
-// one from a template when note_id is empty.
+// POST /market/notes {ref, note_id?, name?, code?, period?} — links an existing note, or creates
+// a new note embedding the instrument's live price and trend chart when note_id is empty.
 func (m *Module) handleNewNote(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Ref    string  `json:"ref"`
 		NoteID string  `json:"note_id"`
 		Name   string  `json:"name"`
 		Code   string  `json:"code"`
+		Period string  `json:"period"`
 		Price  string  `json:"price"`
 		Pct    float64 `json:"pct"`
 	}
@@ -99,12 +100,8 @@ func (m *Module) handleNewNote(w http.ResponseWriter, r *http.Request) {
 		if c := strings.TrimSpace(in.Code); c != "" && c != name {
 			title += " " + c
 		}
-		now := time.Now().In(shanghai)
-		head := "记录于 " + now.Format("2006-01-02 15:04")
-		if in.Price != "" {
-			head += fmt.Sprintf("，价格 %s（%+.2f%%）", in.Price, in.Pct)
-		}
-		content := head + "\n\n## 关注理由\n\n- \n\n## 观察点\n\n- \n\n## 复盘\n\n- \n"
+		period := normalizeNotePeriod(in.Period, ref)
+		content := fmt.Sprintf("<div data-market=\"%s\" data-period=\"%s\"></div>\n\n", ref.Raw, period)
 		n, err := m.st.CreateNote(store.Note{Title: title, Content: content})
 		if err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, err)
@@ -122,6 +119,150 @@ func (m *Module) handleNewNote(w http.ResponseWriter, r *http.Request) {
 	}
 	m.changed("关联笔记")
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"note_id": id})
+}
+
+func normalizeNotePeriod(p string, ref Ref) string {
+	switch p {
+	case "intraday", "1d", "1w", "1M":
+		return p
+	case "1m", "5m", "15m", "1h", "4h":
+		if !ref.isEquity() {
+			return p
+		}
+	}
+	return "intraday"
+}
+
+// NoteSnapshot is the quote + price curve used when publishing a note with an embedded market block.
+type NoteSnapshot struct {
+	Ref       string
+	Name      string
+	Code      string
+	Exchange  string
+	Period    string
+	Price     string
+	Change    string
+	ChangePct float64
+	Time      string
+	Series    []float64
+	Base      float64
+	UpGreen   bool
+}
+
+var exchangeLabel = map[string]string{
+	exCN:  "A 股",
+	exHK:  "港股",
+	exUS:  "美股",
+	exBN:  "币安",
+	exOKX: "OKX",
+}
+
+// NoteSnapshot fetches a compact quote and trend series for rendering a published note.
+func (m *Module) NoteSnapshot(ctx context.Context, rawRef, period string) (NoteSnapshot, error) {
+	ref, err := ParseRef(rawRef)
+	if err != nil {
+		return NoteSnapshot{}, err
+	}
+	period = normalizeNotePeriod(period, ref)
+	snap := NoteSnapshot{
+		Ref:      ref.Raw,
+		Name:     ref.defaultName(),
+		Exchange: exchangeLabel[ref.Exchange],
+		Period:   period,
+	}
+	if s, err := m.st.GetMarketSettings(); err == nil {
+		snap.UpGreen = s.UpColor == "green"
+	}
+	qs, errs := m.quotes(ctx, []Ref{ref})
+	if q, ok := qs[ref.Raw]; ok {
+		if q.Name != "" {
+			snap.Name = q.Name
+		}
+		if ref.isEquity() {
+			snap.Code = q.Code
+		} else if q.Quote != "" {
+			snap.Code = snap.Name + "/" + q.Quote
+		} else {
+			snap.Code = q.Code
+		}
+		if q.Price > 0 {
+			snap.Price = fmtQuotePrice(ref, q.Price)
+			snap.Change = fmtQuoteChange(ref, q.Change)
+			snap.ChangePct = q.ChangePct
+		}
+		if !q.Time.IsZero() {
+			snap.Time = q.Time.In(shanghai).Format("2006-01-02 15:04")
+		}
+	} else if len(errs) > 0 {
+		return snap, errors.New(strings.Join(errs, "；"))
+	}
+	if period == "intraday" {
+		if d, err := m.intraday(ctx, ref); err == nil && len(d.Points) >= 2 {
+			vals := make([]float64, len(d.Points))
+			for i, p := range d.Points {
+				vals[i] = p.Price
+			}
+			snap.Series = downsample(vals, 80)
+			snap.Base = d.PrevClose
+		}
+	} else {
+		if k, err := m.kline(ctx, ref, period, 0); err == nil && len(k.Bars) >= 2 {
+			bars := k.Bars
+			if len(bars) > 90 {
+				bars = bars[len(bars)-90:]
+			}
+			vals := make([]float64, len(bars))
+			for i, b := range bars {
+				vals[i] = b.Close
+			}
+			snap.Series = vals
+		}
+	}
+	return snap, nil
+}
+
+func fmtQuotePrice(r Ref, v float64) string {
+	digits := 2
+	switch {
+	case r.Exchange == exCN:
+		code := strings.TrimPrefix(r.Raw, "cn:")
+		if len(code) > 2 {
+			code = code[2:]
+		}
+		if r.Kind == kindStock && (strings.HasPrefix(code, "5") || strings.HasPrefix(code, "15") || strings.HasPrefix(code, "16")) {
+			digits = 3
+		}
+	case r.Exchange == exHK:
+		if v > 0 && v < 1 {
+			digits = 3
+		}
+	case r.Exchange == exUS:
+		if v > 0 && v < 1 {
+			digits = 4
+		}
+	default:
+		a := math.Abs(v)
+		switch {
+		case a >= 1000:
+			digits = 2
+		case a >= 1:
+			digits = 4
+		case a > 0:
+			digits = min(8, max(4, 3-int(math.Floor(math.Log10(a)))))
+		}
+	}
+	return fmt.Sprintf("%.*f", digits, v)
+}
+
+func fmtQuoteChange(r Ref, v float64) string {
+	s := fmtQuotePrice(r, math.Abs(v))
+	if v > 0 {
+		return "+" + s
+	}
+	if v < 0 {
+		return "-" + s
+	}
+	return s
 }
 
 // DELETE /market/notes?ref=&note_id= — unlinks (the note stays in 笔记).

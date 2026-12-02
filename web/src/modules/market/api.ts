@@ -316,7 +316,7 @@ export interface CryptoOverview {
 export const marketApi = {
   overview: <T,>(board: Board) => api<T>(`/api/market/overview?board=${board}`),
   notes: (ref: string) => api<{ notes: LinkedNote[] }>(`/api/market/notes?ref=${encodeURIComponent(ref)}`),
-  newNote: (b: { ref: string; note_id?: string; name?: string; code?: string; price?: string; pct?: number }) =>
+  newNote: (b: { ref: string; note_id?: string; name?: string; code?: string; period?: string; price?: string; pct?: number }) =>
     api<{ note_id: string }>('/api/market/notes', { method: 'POST', body: JSON.stringify(b) }),
   unlinkNote: (ref: string, noteId: string) => api<{ ok: boolean }>(`/api/market/notes?ref=${encodeURIComponent(ref)}&note_id=${encodeURIComponent(noteId)}`, { method: 'DELETE' }),
   noteCounts: () => api<{ counts: Record<string, number> }>('/api/market/note-counts'),

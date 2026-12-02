@@ -612,7 +612,7 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
               {infoTab === 'derivs' && <DerivsPanel target={target} base={q?.name || ''} />}
               {infoTab === 'trades' && <TradesPanel target={target} kind={kind} base={q?.name || ''} />}
               {infoTab === 'ai' && <AIPanel target={target} />}
-              {infoTab === 'notes' && <NotesPanel target={target} q={q} onLeave={onClose} />}
+              {infoTab === 'notes' && <NotesPanel target={target} q={q} period={tab} onLeave={onClose} />}
               {infoTab === 'alerts' && <AlertsPanel target={target} kind={kind} q={q} />}
             </div>
           </div>

@@ -16,5 +16,11 @@ marked.use({
 /** Markdown → sanitized HTML for the preview pane (scripts, handlers and javascript: URLs removed). */
 export function renderMarkdown(md: string): string {
   const html = marked.parse(md, { async: false }) as string
-  return DOMPurify.sanitize(html, { USE_PROFILES: { html: true } })
+  const clean = DOMPurify.sanitize(html, { USE_PROFILES: { html: true } })
+  // Hydrate custom hex colours on <span data-color="#..."> and <mark data-color="#...">.
+  return clean.replace(/<(span|mark)(\s+[^>]*?)data-color="(#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?)"([^>]*)>/g, (_m, tag, before, hex, after) => {
+    const prop = tag === 'span' ? 'color' : 'background-color'
+    const c = (hex as string).toLowerCase()
+    return `<${tag}${before}data-color="${c}" style="${prop}:${c}"${after}>`
+  })
 }

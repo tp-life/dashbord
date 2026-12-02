@@ -10,8 +10,8 @@ import { SectionState, useDetail } from './DetailSections'
 
 // ---------------------------------------------------------------- notes
 
-/** Notes linked to the instrument; "新建笔记" starts one from a template and opens it. */
-export function NotesPanel({ target, q, onLeave }: { target: string; q: Quote | null; onLeave: () => void }) {
+/** Notes linked to the instrument; "新建笔记" embeds its live price and trend chart and opens it. */
+export function NotesPanel({ target, q, period, onLeave }: { target: string; q: Quote | null; period?: string; onLeave: () => void }) {
   const { notify } = useShell()
   const [notes, setNotes] = useState<LinkedNote[] | null>(null)
   const [error, setError] = useState('')
@@ -37,8 +37,7 @@ export function NotesPanel({ target, q, onLeave }: { target: string; q: Quote | 
         ref: target,
         name: q?.name,
         code: q && isEquityRef(q.ref) ? q.code : undefined,
-        price: q?.price ? fmtPrice(q, q.price) : undefined,
-        pct: q?.change_pct,
+        period,
       })
       onLeave()
       openNote(r.note_id)
@@ -52,7 +51,7 @@ export function NotesPanel({ target, q, onLeave }: { target: string; q: Quote | 
   return (
     <SectionState loading={!notes && !error} error={error} onRetry={load} empty={!notes}>
       <div className="mb-3 flex items-center justify-between gap-2">
-        <span className="text-[12px] text-muted">记录关注理由、观察点和复盘；笔记保存在「笔记」模块里。</span>
+        <span className="text-[12px] text-muted">新建笔记将自动插入当前资产的走势图与实时价格；笔记保存在「笔记」模块里。</span>
         <button type="button" className="ui-btn h-7 shrink-0 px-2.5 text-[12px]" disabled={busy} onClick={create}>
           {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FilePlus2 className="h-3.5 w-3.5" />}
           新建笔记

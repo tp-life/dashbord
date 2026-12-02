@@ -21,6 +21,7 @@ import {
   Pilcrow,
   Quote,
   Table2,
+  TrendingUp,
   type LucideIcon,
   Newspaper,
   Sparkles,
@@ -52,6 +53,8 @@ export function slashItems(extra: {
   insertImageLink?: (editor: Editor, range: Range) => void
   insertDate?: (editor: Editor, range: Range) => void
   insertEvent?: (editor: Editor, range: Range) => void
+  /** Market integration: embed an asset's live price and trend chart. */
+  insertMarket?: (editor: Editor, range: Range) => void
   /** Reader integration: quote an article / insert an AI summary of one. */
   insertArticle?: (editor: Editor, range: Range, mode: 'quote' | 'summary') => void
 }): SlashItem[] {
@@ -208,6 +211,15 @@ export function slashItems(extra: {
       run: (e, r) => insertCalendar(e, 'upcoming', r),
     },
   )
+  if (extra.insertMarket)
+    items.push({
+      id: 'market',
+      title: '行情走势',
+      hint: '引用某个资产的实时价格与走势图',
+      icon: TrendingUp,
+      keywords: 'market stock crypto quote chart kline hq zs gp jg zc 行情 走势 股票 加密 资产 价格 K线 引用',
+      run: extra.insertMarket,
+    })
   if (extra.insertArticle) {
     const insertArticle = extra.insertArticle
     items.push(

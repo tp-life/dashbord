@@ -117,6 +117,7 @@ func main() {
 	marketMod := market.New(st, integSet.ProxyResolver)
 	marketMod.Events = bus
 	marketMod.AI = aiSvc
+	notesMod.Market = noteMarket{marketMod}
 	bus.Tap(func(ev events.Event) {
 		if cs, ok := ev.Data.(events.ConnectorStatus); ok && ev.Type == events.TypeConnectorStatus && cs.ID == proxyd.ID {
 			marketMod.OnProxyChange()
@@ -258,3 +259,27 @@ func (c noteCalendar) Event(id string) (notes.CalendarItem, bool) {
 }
 
 func (c noteCalendar) Location() *time.Location { return c.m.Loc }
+
+// noteMarket lets published notes render embedded market quote & trend cards.
+type noteMarket struct{ m *market.Module }
+
+func (nm noteMarket) Snapshot(ctx context.Context, ref, period string) (notes.MarketSnapshot, error) {
+	s, err := nm.m.NoteSnapshot(ctx, ref, period)
+	if err != nil {
+		return notes.MarketSnapshot{}, err
+	}
+	return notes.MarketSnapshot{
+		Ref:       s.Ref,
+		Name:      s.Name,
+		Code:      s.Code,
+		Exchange:  s.Exchange,
+		Period:    s.Period,
+		Price:     s.Price,
+		Change:    s.Change,
+		ChangePct: s.ChangePct,
+		Time:      s.Time,
+		Series:    s.Series,
+		Base:      s.Base,
+		UpGreen:   s.UpGreen,
+	}, nil
+}
