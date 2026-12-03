@@ -718,6 +718,10 @@ func resolveGitHubRepo(ctx context.Context, u string) string {
 
 // gitRemoteOp runs fetch, pull (fast-forward only) or push (current branch to its upstream).
 func gitRemoteOp(ctx context.Context, dir, op string) (string, error) {
+	return gitRemoteOpWithExec(ctx, dir, op, nil)
+}
+
+func gitRemoteOpWithExec(ctx context.Context, dir, op string, execCfg *gitExecConfig) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
 	defer cancel()
 	var args []string
@@ -742,10 +746,27 @@ func gitRemoteOp(ctx context.Context, dir, op string) (string, error) {
 	default:
 		return "", fmt.Errorf("不支持的操作：%s", op)
 	}
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = gitEnv()
+	fullArgs := []string{}
+	if execCfg != nil && len(execCfg.globalFlags) > 0 {
+		fullArgs = append(fullArgs, execCfg.globalFlags...)
+	}
+	fullArgs = append(fullArgs, "-C", dir)
+	fullArgs = append(fullArgs, args...)
+	cmd := exec.CommandContext(ctx, "git", fullArgs...)
+	if execCfg != nil && len(execCfg.env) > 0 {
+		cmd.Env = execCfg.env
+	} else {
+		cmd.Env = gitEnv()
+	}
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
+	if execCfg != nil {
+		for _, sec := range execCfg.secrets {
+			if sec != "" {
+				text = strings.ReplaceAll(text, sec, "***")
+			}
+		}
+	}
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return text, fmt.Errorf("git %s 超时", op)

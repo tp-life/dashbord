@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, FolderGit2, FolderPlus, GitBranch, LayoutList, Loader2, Plus, RefreshCw, Zap } from 'lucide-react'
+import { ArrowLeft, Cloud, FolderGit2, FolderPlus, GitBranch, LayoutList, Loader2, Plus, RefreshCw, Zap } from 'lucide-react'
 import { deployTabKey, localTabKey, readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
-import { OPEN_REF_EVENT, useLiveEvent } from '../../shell/live'
+import { OPEN_REF_EVENT, OPEN_TASK_EVENT, useLiveEvent, type LiveTask } from '../../shell/live'
 import type { PlanFocus } from './PlanTab'
+import { Dialog } from '../../ui/forms'
 import { EmptyState, Page, PageHeader, Pill, SearchField, Segmented, Tag, Toolbar } from '../../ui/kit'
-import { isDirty, projectsApi, relTime, type HubProject } from './api'
+import { isDirty, isRemoteRef, projectsApi, relTime, remoteApi, type CloneTask, type HubProject } from './api'
 import { ImportDialog } from './ImportDialog'
+import { CloneProgressView } from './CloneProgressView'
 import { useDeployController, type DeployTab } from '../deploy/DeployModule'
 import { LOCAL_KEYS, useLocalController, type LocalTab } from '../local/LocalModule'
 import { ServiceEditorModal, ServiceTypeBadge } from '../deploy/components/ServiceEditor'
@@ -52,8 +54,18 @@ export function ProjectsModule({ active }: { active: boolean }) {
     return h.module === 'projects' && h.tab ? h.tab : ALL
   })
   const [importing, setImporting] = useState(false)
+  const [viewedCloneTask, setViewedCloneTask] = useState<CloneTask | null>(null)
   // Task / milestone reference to open in the selected project's plan.
   const [focus, setFocus] = useState<(PlanFocus & { projectId: string }) | null>(null)
+  const focusSeq = useRef(0)
+  const consumeFocus = useCallback((seq: number) => {
+    setFocus((f) => (f && f.seq === seq ? null : f))
+  }, [])
+  const wasActive = useRef(active)
+  useEffect(() => {
+    if (wasActive.current && !active) setFocus(null)
+    wasActive.current = active
+  }, [active])
   const [refreshing, setRefreshing] = useState(false)
 
   // "← 返回": where a jump (instance → machine, overview → project, link from another module) came from.
@@ -111,7 +123,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
         setModule('projects')
         select(id || ALL)
         if (!id) return
-        setFocus((f) => ({ projectId: id, ref, seq: (f?.seq || 0) + 1 }))
+        setFocus({ projectId: id, ref, seq: ++focusSeq.current })
       },
       [setModule, select, remember],
     ),
@@ -182,15 +194,29 @@ export function ProjectsModule({ active }: { active: boolean }) {
       if (d.module !== 'projects' || !d.tab) return
       if (here.current.sel !== d.tab) remember()
       setSelState(d.tab)
-      setFocus((f) => ({
+      setFocus({
         projectId: d.tab!,
         ref: d.ref,
-        seq: (f?.seq || 0) + 1,
-      }))
+        seq: ++focusSeq.current,
+      })
     }
     window.addEventListener(OPEN_REF_EVENT, on)
     return () => window.removeEventListener(OPEN_REF_EVENT, on)
   }, [])
+
+  // Reopen a minimized background clone task when clicked from the global Task Tray.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const t = (e as CustomEvent<LiveTask>).detail
+      if (t.module !== 'projects' || t.kind !== 'clone') return
+      remoteApi
+        .cloneTask(t.id, 0)
+        .then((res) => setViewedCloneTask(res.task))
+        .catch((err) => notify(err.message, true))
+    }
+    window.addEventListener(OPEN_TASK_EVENT, on)
+    return () => window.removeEventListener(OPEN_TASK_EVENT, on)
+  }, [notify])
 
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useLiveEvent((m) => {
@@ -239,14 +265,15 @@ export function ProjectsModule({ active }: { active: boolean }) {
     if (cur && !shown.includes(cur)) shown.push(cur)
     for (const p of shown) {
       const g = p.git
+      const remoteOnly = isRemoteRef(p)
       const dirty = g ? g.changed + g.untracked + (g.conflicted || 0) : 0
       items.push({
         id: p.id,
         label: p.name,
-        icon: p.git?.is_repo ? GitBranch : FolderGit2,
+        icon: remoteOnly ? Cloud : p.git?.is_repo ? GitBranch : FolderGit2,
         section: '最近项目',
         badge: g?.ahead || undefined,
-        alert: !!g?.error,
+        alert: !remoteOnly && !!g?.error,
         dot: dirty > 0,
       })
     }
@@ -273,7 +300,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
       {
         id: 'projects.import',
         category: '项目',
-        title: '导入本地项目',
+        title: '导入项目（本地 / Git URL / GitHub / 自建 Git）',
         icon: FolderPlus,
         module: 'projects',
         run: () => setImporting(true),
@@ -307,7 +334,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
     }
     const to = back.sel || ALL
     select(to)
-    if (back.tab && list?.some((p) => p.id === to)) setFocus((f) => ({ projectId: to, ref: 'tab:' + back.tab, seq: (f?.seq || 0) + 1 }))
+    if (back.tab && list?.some((p) => p.id === to)) setFocus({ projectId: to, ref: 'tab:' + back.tab, seq: ++focusSeq.current })
   }
   const backLabel = !back
     ? ''
@@ -329,7 +356,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
       <ShellLayout
         actions={
           <div className="grid grid-cols-2 gap-2">
-            <button type="button" onClick={() => setImporting(true)} className="ui-btn ui-btn-primary" title="扫描本机目录，把 Git 仓库纳入管理">
+            <button type="button" onClick={() => setImporting(true)} className="ui-btn ui-btn-primary" title="本地扫描、Git URL 克隆，或从 GitHub / 自建 Git 平台批量导入">
               <FolderPlus className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">导入仓库</span>
             </button>
             <button type="button" onClick={deploy.openQuickDeploy} className="ui-btn" title="自动识别目录 / Docker，绑定机器发布">
@@ -359,6 +386,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
             key={current.id}
             project={current}
             focus={focus?.projectId === current.id ? focus : null}
+            onConsumeFocus={consumeFocus}
             onTab={onDetailTab}
             onChanged={upsert}
             onRemoved={(id) => {
@@ -409,7 +437,36 @@ export function ProjectsModule({ active }: { active: boolean }) {
               if (ps.length) notify(`已纳入 ${ps.length} 个项目`)
               if (ps.length === 1) select(ps[0].id)
             }}
+            onOpenProject={(id) => {
+              setImporting(false)
+              load().then(() => select(id))
+            }}
           />
+        )}
+        {viewedCloneTask && (
+          <Dialog
+            title={`克隆任务 · ${viewedCloneTask.name}`}
+            description="查看后台 git clone 实时日志与状态"
+            onClose={() => setViewedCloneTask(null)}
+            wide
+            footer={
+              <button type="button" className="ui-btn ui-btn-primary" onClick={() => setViewedCloneTask(null)}>
+                {viewedCloneTask.status === 'running' ? '关闭（后台继续）' : '关闭'}
+              </button>
+            }
+          >
+            <CloneProgressView
+              initialTasks={[viewedCloneTask]}
+              onTaskUpdated={(t) => {
+                setViewedCloneTask(t)
+                if (t.status === 'success') void load()
+              }}
+              onOpenProject={(pid) => {
+                setViewedCloneTask(null)
+                load().then(() => select(pid))
+              }}
+            />
+          </Dialog>
         )}
         </div>
       </ShellLayout>
@@ -460,7 +517,13 @@ function AllProjects({
   const count = (f: Filter) => (f === 'archived' ? list.filter((p) => p.archived).length : live.filter((p) => match(p, f)).length)
   const shown = (filter === 'archived' ? list.filter((p) => p.archived) : live.filter((p) => match(p, filter))).filter((p) => {
     const s = q.trim().toLowerCase()
-    return !s || p.name.toLowerCase().includes(s) || p.local_dir.toLowerCase().includes(s) || p.github_repo.toLowerCase().includes(s)
+    return (
+      !s ||
+      p.name.toLowerCase().includes(s) ||
+      p.local_dir.toLowerCase().includes(s) ||
+      p.github_repo.toLowerCase().includes(s) ||
+      (p.repo_remote || '').toLowerCase().includes(s)
+    )
   })
 
   if (list.length === 0)
@@ -468,11 +531,11 @@ function AllProjects({
       <EmptyState
         icon={FolderGit2}
         title="还没有项目"
-        description="扫描本机目录，把 Git 仓库纳入管理：查看状态与提交历史、同步远端，并可直接配置部署。没有本地仓库的服务（Docker 镜像、已有服务）可以直接新建。"
+        description="支持扫描本机目录、通过 Git URL 克隆，或对接 GitHub / 自建 GitLab / Gitea 批量导入项目；没有本地仓库的服务也可以直接新建。"
         action={
           <div className="flex gap-2">
             <button type="button" className="ui-btn ui-btn-primary" onClick={onImport}>
-              <FolderPlus className="h-3.5 w-3.5" /> 导入本地项目
+              <FolderPlus className="h-3.5 w-3.5" /> 导入项目
             </button>
             <button type="button" className="ui-btn" onClick={onCreateService}>
               <Plus className="h-3.5 w-3.5" /> 新建服务
@@ -537,7 +600,8 @@ function match(p: HubProject, f: Filter): boolean {
 
 function ProjectRow({ p, stats, onOpen }: { p: HubProject; stats?: { total: number; running: number; bad: number }; onOpen: () => void }) {
   const g = p.git
-  const repoless = !p.local_dir
+  const remoteOnly = isRemoteRef(p)
+  const repoless = !p.local_dir && !remoteOnly
   const dirty = g ? g.changed + g.untracked + (g.conflicted || 0) : 0
   const tone = projectTone(p, stats)
   return (
@@ -556,7 +620,9 @@ function ProjectRow({ p, stats, onOpen }: { p: HubProject; stats?: { total: numb
           ))}
         </span>
         <span className="mt-0.5 block truncate text-[12px] text-muted">
-          {repoless ? (
+          {remoteOnly ? (
+            <span className="font-mono">{p.github_repo || p.repo_remote}</span>
+          ) : repoless ? (
             p.description || '没有本地仓库的服务'
           ) : g?.error ? (
             <span className="text-tone-error">{g.error}</span>
@@ -573,7 +639,12 @@ function ProjectRow({ p, stats, onOpen }: { p: HubProject; stats?: { total: numb
             {stats.running}/{stats.total} 运行
           </Pill>
         )}
-        {g?.branch && (
+        {remoteOnly && (
+          <Pill tone="info" title="仅登记远程引用，尚未克隆到本地">
+            <Cloud className="h-3 w-3" /> 仅远程
+          </Pill>
+        )}
+        {!remoteOnly && g?.branch && (
           <span className="inline-flex items-center gap-1 rounded-full border border-hairline bg-surface px-2 font-mono text-[12px] leading-[20px] text-body">
             <GitBranch className="h-3 w-3 text-tone-info-bright" />
             {g.branch}

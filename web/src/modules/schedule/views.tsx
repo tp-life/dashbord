@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Bell, CalendarDays, CandlestickChart, CheckSquare, FileText, Flag, MapPin, Repeat2 } from 'lucide-react'
+import { Bell, CalendarDays, CandlestickChart, CheckCircle2, CheckSquare, Circle, FileText, Flag, MapPin, Repeat2 } from 'lucide-react'
 import { EmptyState } from '../../ui/kit'
 import { projectColor } from '../projects/visual'
 import { openNote } from '../notes/api'
@@ -11,6 +11,7 @@ export interface ViewProps {
   items: Occurrence[]
   onOpen: (o: Occurrence) => void
   onCreateAt: (start: Date, allDay: boolean) => void
+  onToggleTodo?: (o: Occurrence) => void
 }
 
 const occStart = (o: Occurrence) => new Date(o.start)
@@ -39,6 +40,13 @@ export const KIND_COLOR = {
     edge: 'border-[var(--cal-event-solid)]',
     icon: 'text-[var(--cal-event-solid)]',
   },
+  todo: {
+    soft: 'bg-[var(--cal-todo-soft)]',
+    ink: 'text-[var(--cal-todo-ink)]',
+    solid: 'bg-[var(--cal-todo-solid)]',
+    edge: 'border-[var(--cal-todo-solid)]',
+    icon: 'text-[var(--cal-todo-solid)]',
+  },
   task: {
     soft: 'bg-[var(--cal-task-soft)]',
     ink: 'text-[var(--cal-task-ink)]',
@@ -61,13 +69,20 @@ export const KIND_COLOR = {
     icon: 'text-[var(--cal-market-solid)]',
   },
 }
-export const KIND_LABEL = { event: '日程', task: '任务', milestone: '里程碑', market: '行情' }
+export const KIND_LABEL = { event: '日程', todo: '待办', task: '任务', milestone: '里程碑', market: '行情' }
 export function kindOf(o: Pick<Occurrence, 'source'>): keyof typeof KIND_COLOR {
   return o.source || 'event'
 }
 
-/** Task / milestone marker for project items on the calendar. */
+/** Task / milestone / todo marker for items on the calendar. */
 export function SourceIcon({ o }: { o: Occurrence }) {
+  if (o.source === 'todo') {
+    return o.done ? (
+      <CheckCircle2 className={`h-3 w-3 shrink-0 ${KIND_COLOR.todo.icon}`} aria-label="已完成待办" />
+    ) : (
+      <Circle className={`h-3 w-3 shrink-0 ${KIND_COLOR.todo.icon}`} aria-label="待办" />
+    )
+  }
   if (o.source === 'task') return <CheckSquare className={`h-3 w-3 shrink-0 ${KIND_COLOR.task.icon}`} aria-label="任务" />
   if (o.source === 'milestone') return <Flag className={`h-3 w-3 shrink-0 ${KIND_COLOR.milestone.icon}`} aria-label="里程碑" />
   if (o.source === 'market') return <CandlestickChart className={`h-3 w-3 shrink-0 ${KIND_COLOR.market.icon}`} aria-label="行情" />
@@ -84,32 +99,54 @@ export function ProjectChip({ id, name }: { id?: string; name: string }) {
   )
 }
 
-function EventChip({ o, onOpen, compact }: { o: Occurrence; onOpen: () => void; compact?: boolean }) {
+function EventChip({ o, onOpen, onToggleTodo, compact }: { o: Occurrence; onOpen: () => void; onToggleTodo?: (o: Occurrence) => void; compact?: boolean }) {
   const past = occEnd(o) < new Date()
   const k = KIND_COLOR[kindOf(o)]
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       onClick={(e) => {
         e.stopPropagation()
         onOpen()
       }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.stopPropagation()
+          onOpen()
+        }
+      }}
       title={`${o.title}${o.all_day ? '' : ' · ' + fmtTime(occStart(o))}${o.location ? ' · ' + o.location : ''}`}
-      className={`flex w-full min-w-0 items-center gap-1.5 rounded-sm px-1.5 text-left text-[12px] leading-5 ${
+      className={`flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-sm px-1.5 text-left text-[12px] leading-5 ${
         o.all_day ? `${k.soft} ${k.ink} font-medium hover:brightness-[0.97]` : 'text-body hover:bg-surface-strong'
       } ${past ? 'opacity-55' : ''}`}
     >
-      {!o.all_day && <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${k.solid}`} />}
+      {!o.all_day && o.source !== 'todo' && <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${k.solid}`} />}
       {!o.all_day && !compact && <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted">{fmtTime(occStart(o))}</span>}
-      <SourceIcon o={o} />
+      {o.source === 'todo' && onToggleTodo ? (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            onToggleTodo(o)
+          }}
+          className="shrink-0 rounded-full p-0.5 hover:bg-black/10 dark:hover:bg-white/10"
+          title={o.done ? '取消完成' : '勾选完成'}
+          aria-label={o.done ? '取消完成' : '勾选完成'}
+        >
+          <SourceIcon o={o} />
+        </button>
+      ) : (
+        <SourceIcon o={o} />
+      )}
       <span className={`truncate ${o.done ? 'line-through opacity-70' : ''}`}>{o.title}</span>
-    </button>
+    </div>
   )
 }
 
 // ---------------------------------------------------------------- month
 
-export function MonthView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
+export function MonthView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: ViewProps) {
   const first = startOfWeek(startOfMonth(anchor))
   const days = Array.from({ length: 42 }, (_, i) => addDays(first, i))
   const today = new Date()
@@ -149,7 +186,7 @@ export function MonthView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
               </div>
               <div className="space-y-px">
                 {list.slice(0, 3).map((o) => (
-                  <EventChip key={o.id + o.start} o={o} onOpen={() => onOpen(o)} />
+                  <EventChip key={o.id + o.start} o={o} onOpen={() => onOpen(o)} onToggleTodo={onToggleTodo} />
                 ))}
                 {list.length > 3 && <div className="px-1.5 text-[11px] text-muted">还有 {list.length - 3} 项</div>}
               </div>
@@ -206,7 +243,7 @@ function layoutDay(list: Occurrence[], day: Date): Placed[] {
   return out
 }
 
-export function WeekView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
+export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: ViewProps) {
   const first = startOfWeek(anchor)
   const days = Array.from({ length: 7 }, (_, i) => addDays(first, i))
   const scroller = useRef<HTMLDivElement | null>(null)
@@ -255,7 +292,7 @@ export function WeekView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
           {allDay.map((list, i) => (
             <div key={i} className="space-y-px border-l border-hairline-soft p-1" onClick={() => onCreateAt(days[i], true)}>
               {list.map((o) => (
-                <EventChip key={o.id + o.start} o={o} onOpen={() => onOpen(o)} compact />
+                <EventChip key={o.id + o.start} o={o} onOpen={() => onOpen(o)} onToggleTodo={onToggleTodo} compact />
               ))}
             </div>
           ))}
@@ -293,24 +330,47 @@ export function WeekView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
                 const past = occEnd(p.o) < now
                 const k = KIND_COLOR[kindOf(p.o)]
                 return (
-                  <button
+                  <div
                     key={p.o.id + p.o.start}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={(e) => {
                       e.stopPropagation()
                       onOpen(p.o)
                     }}
-                    className={`absolute z-10 overflow-hidden rounded-[5px] border-l-[3px] ${k.edge} ${k.soft} px-1.5 py-0.5 text-left text-[12px] leading-[1.35] ${k.ink} shadow-xs hover:brightness-[0.97] ${past ? 'opacity-60' : ''}`}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.stopPropagation()
+                        onOpen(p.o)
+                      }
+                    }}
+                    className={`absolute z-10 cursor-pointer overflow-hidden rounded-[5px] border-l-[3px] ${k.edge} ${k.soft} px-1.5 py-0.5 text-left text-[12px] leading-[1.35] ${k.ink} shadow-xs hover:brightness-[0.97] ${past ? 'opacity-60' : ''}`}
                     style={{ top: p.top + 1, height: p.height - 2, left: `calc(${(p.col / p.cols) * 100}% + 2px)`, width: `calc(${100 / p.cols}% - 4px)` }}
                     title={`${p.o.title} · ${fmtTime(occStart(p.o))}–${fmtTime(occEnd(p.o))}`}
                   >
-                    <div className={`truncate font-medium ${p.o.done ? 'line-through opacity-70' : ''}`}>{p.o.title}</div>
+                    <div className="flex items-center gap-1">
+                      {p.o.source === 'todo' && onToggleTodo && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onToggleTodo(p.o)
+                          }}
+                          className="shrink-0 rounded-full hover:bg-black/10 dark:hover:bg-white/10"
+                          title={p.o.done ? '取消完成' : '勾选完成'}
+                          aria-label={p.o.done ? '取消完成' : '勾选完成'}
+                        >
+                          <SourceIcon o={p.o} />
+                        </button>
+                      )}
+                      <span className={`truncate font-medium ${p.o.done ? 'line-through opacity-70' : ''}`}>{p.o.title}</span>
+                    </div>
                     {p.height > 34 && (
                       <div className="truncate font-mono text-[11px] tabular-nums opacity-80">
                         {fmtTime(occStart(p.o))}–{fmtTime(occEnd(p.o))}
                       </div>
                     )}
-                  </button>
+                  </div>
                 )
               })}
             </div>
@@ -323,7 +383,7 @@ export function WeekView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
 
 // ---------------------------------------------------------------- agenda
 
-export function OccurrenceRow({ o, onOpen, showDay }: { o: Occurrence; onOpen: () => void; showDay?: boolean }) {
+export function OccurrenceRow({ o, onOpen, onToggleTodo, showDay }: { o: Occurrence; onOpen: () => void; onToggleTodo?: (o: Occurrence) => void; showDay?: boolean }) {
   const s = occStart(o)
   const e = occEnd(o)
   const now = new Date()
@@ -344,8 +404,25 @@ export function OccurrenceRow({ o, onOpen, showDay }: { o: Occurrence; onOpen: (
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
-          <span className={`h-2 w-2 shrink-0 rounded-full ${running ? 'ui-live-dot bg-tone-ok-bright' : k.solid}`} />
-          <SourceIcon o={o} />
+          {o.source === 'todo' && onToggleTodo ? (
+            <button
+              type="button"
+              onClick={(ev) => {
+                ev.stopPropagation()
+                onToggleTodo(o)
+              }}
+              className="shrink-0 rounded-full p-0.5 text-[var(--cal-todo-solid)] hover:bg-[var(--cal-todo-soft)]"
+              title={o.done ? '取消完成' : '勾选完成'}
+              aria-label={o.done ? '取消完成' : '勾选完成'}
+            >
+              {o.done ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Circle className="h-3.5 w-3.5" />}
+            </button>
+          ) : (
+            <>
+              <span className={`h-2 w-2 shrink-0 rounded-full ${running ? 'ui-live-dot bg-tone-ok-bright' : k.solid}`} />
+              <SourceIcon o={o} />
+            </>
+          )}
           <span className={`truncate text-[13px] font-medium text-ink ${o.done ? 'line-through opacity-60' : ''}`}>{o.title}</span>
           {o.source && <span className={`shrink-0 rounded-sm px-1.5 text-[11px] font-medium ${k.soft} ${k.ink}`}>{KIND_LABEL[o.source]}</span>}
           {o.project_name && <ProjectChip id={o.project_id} name={o.project_name} />}
@@ -395,7 +472,7 @@ export function OccurrenceRow({ o, onOpen, showDay }: { o: Occurrence; onOpen: (
   )
 }
 
-export function AgendaView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
+export function AgendaView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: ViewProps) {
   const groups = useMemo(() => {
     const map = new Map<string, { day: Date; list: Occurrence[] }>()
     const from = startOfDay(anchor)
@@ -432,7 +509,7 @@ export function AgendaView({ anchor, items, onOpen, onCreateAt }: ViewProps) {
           </div>
           <div className="p-1">
             {g.list.map((o) => (
-              <OccurrenceRow key={o.id + o.start} o={o} onOpen={() => onOpen(o)} />
+              <OccurrenceRow key={o.id + o.start} o={o} onOpen={() => onOpen(o)} onToggleTodo={onToggleTodo} />
             ))}
           </div>
         </section>

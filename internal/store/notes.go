@@ -478,6 +478,9 @@ func (s *Store) DeleteNote(id string) (int, error) {
 		if _, err := tx.Exec(`UPDATE schedule_events SET note_id=NULL WHERE note_id=?`, nid); err != nil {
 			return 0, err
 		}
+		if _, err := tx.Exec(`UPDATE schedule_todos SET note_id=NULL WHERE note_id=?`, nid); err != nil {
+			return 0, err
+		}
 	}
 	res, err := tx.Exec(`DELETE FROM notes WHERE id=?`, id) // children cascade
 	if err != nil {

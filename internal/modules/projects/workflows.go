@@ -40,6 +40,9 @@ type LocalWorkflow struct {
 
 func localWorkflows(dir string) []LocalWorkflow {
 	out := []LocalWorkflow{}
+	if strings.TrimSpace(dir) == "" {
+		return out
+	}
 	entries, err := os.ReadDir(filepath.Join(dir, workflowsDir))
 	if err != nil {
 		return out

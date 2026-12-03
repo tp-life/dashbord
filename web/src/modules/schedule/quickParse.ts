@@ -200,3 +200,121 @@ export function parseQuick(input: string, now: Date = new Date()): QuickEvent | 
   if (remind === null) remind = allDay ? -1 : 10
   return { title, start, end, allDay, repeat, remind, matched }
 }
+
+// ---------------------------------------------------------------- quick todo parser
+
+export interface QuickTodo {
+  title: string
+  due: Date | null
+  allDay: boolean
+  repeat: Repeat
+  remind: number
+  priority: number // 0..3
+  listId: string
+  listName: string
+  tags: string[]
+  matched: string[]
+}
+
+const TODO_PREFIX_RE = /^\s*(?:todo(?:[\s:：]+)|待办[\s:：]+)/i
+const DURATION_PHRASE_RE = /^(?:半\s*个?\s*(?:小时|钟头)|(?:\d+(?:\.\d+)?|[一二两三四五六七八九十]{1,3})\s*个?\s*(?:小时|钟头|h)(?:\s*\d+\s*分钟?)?|\d+\s*(?:分钟|min))$/i
+
+/** Reports whether the raw input explicitly starts with "todo " / "todo:" or "待办 ". */
+export function hasTodoPrefix(input: string): boolean {
+  return TODO_PREFIX_RE.test(input)
+}
+
+export function stripTodoPrefix(input: string): string {
+  return input.replace(TODO_PREFIX_RE, '')
+}
+
+/**
+ * Parses a natural-language todo line:
+ *   "todo 明天 15:00 发版检查 !高 #工作 #紧急 提前30分钟"
+ *   "买牛奶" -> inbox todo (due = null)
+ */
+export function parseQuickTodo(input: string, lists: { id: string; name: string }[] = [], now: Date = new Date()): QuickTodo | null {
+  let text = ` ${stripTodoPrefix(input).trim()} `
+  const matched: string[] = []
+  const take = (re: RegExp): RegExpExecArray | null => {
+    const m = re.exec(text)
+    if (m) {
+      matched.push(m[0].trim())
+      text = text.slice(0, m.index) + ' ' + text.slice(m.index + m[0].length)
+    }
+    return m
+  }
+
+  // ---- priority (!高 / !中 / !低 / !1 / !2 / !3 / !!! / !!)
+  let priority = 0
+  if (take(/(?:^|\s)[!！](?:高|紧急|高优|3|p1)(?=\s|$)/i) || take(/(?:^|\s)!!!(?=\s|$)/)) {
+    priority = 3
+  } else if (take(/(?:^|\s)[!！](?:中|普通|2|p2)(?=\s|$)/i) || take(/(?:^|\s)!!(?=\s|$)/)) {
+    priority = 2
+  } else if (take(/(?:^|\s)[!！](?:低|1|p3)(?=\s|$)/i)) {
+    priority = 1
+  }
+
+  // ---- #list / #tags
+  let listId = ''
+  let listName = ''
+  const tags: string[] = []
+  const listByName = new Map(lists.map((l) => [l.name.toLowerCase(), l]))
+  text = text.replace(/(?:^|\s)#([^\s#]{1,30})/g, (_full, word: string) => {
+    matched.push('#' + word)
+    const hit = listByName.get(word.toLowerCase())
+    if (hit && !listId) {
+      listId = hit.id
+      listName = hit.name
+    } else if (!tags.includes(word)) {
+      tags.push(word)
+    }
+    return ' '
+  })
+
+  // Delegate date / time / repeat / reminder parsing to parseQuick.
+  const remaining = text.trim()
+  if (!remaining) return null
+  const ev = parseQuick(remaining, now)
+  if (!ev) return null
+
+  const hasTimeOrDatePhrase = ev.matched.some((ph) => !/^(提前|不|到点|准时|按时|每)/.test(ph) && !DURATION_PHRASE_RE.test(ph))
+  const hasRepeatAnchor =
+    ev.repeat !== 'none' &&
+    ev.matched.some((ph) => /每个?(?:周|星期|礼拜)[一二三四五六日天1-7]|每个?月\s*(\d{1,2}|[一二三四五六七八九十]{1,3})/.test(ph))
+  const hasDate = hasTimeOrDatePhrase || hasRepeatAnchor
+
+  let due: Date | null = hasDate ? ev.start : null
+  const allDay = hasDate ? ev.allDay : true
+
+  // If user specified a repeat without an explicit date, anchor to today (or next Monday for weekdays on weekend).
+  if (!due && ev.repeat !== 'none') {
+    const anchor = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+    if (ev.repeat === 'weekdays') {
+      if (anchor.getDay() === 6) anchor.setDate(anchor.getDate() + 2)
+      else if (anchor.getDay() === 0) anchor.setDate(anchor.getDate() + 1)
+    }
+    due = anchor
+  }
+
+  const explicitRemind = ev.matched.some((ph) => /提前|提醒|通知/.test(ph))
+  const remind = due ? (explicitRemind ? ev.remind : allDay ? -1 : 10) : -1
+
+  // If no date/time/repeat/remind was matched (e.g. "看 1小时 书"), keep the unstripped remaining title so duration words stay intact.
+  const onlyDurationMatched = !due && ev.repeat === 'none' && !explicitRemind && ev.matched.every((ph) => DURATION_PHRASE_RE.test(ph))
+  const title = onlyDurationMatched ? remaining.replace(/\s+/g, ' ').trim() : ev.title
+  const effectiveMatched = onlyDurationMatched ? matched : [...matched, ...ev.matched]
+
+  return {
+    title,
+    due,
+    allDay,
+    repeat: ev.repeat,
+    remind,
+    priority,
+    listId,
+    listName,
+    tags,
+    matched: effectiveMatched,
+  }
+}

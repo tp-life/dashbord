@@ -1,31 +1,201 @@
-import { useState } from 'react'
-import { FolderOpen, Loader2, Search } from 'lucide-react'
-import { Dialog, Field } from '../../ui/forms'
-import { Notice } from '../../ui/kit'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  Cloud,
+  FolderOpen,
+  GitBranch,
+  Globe,
+  KeyRound,
+  Link2,
+  Loader2,
+  Lock,
+  RefreshCw,
+  Search,
+  Settings2,
+} from 'lucide-react'
+import { Dialog, Field, Switch } from '../../ui/forms'
+import { Notice, Pill, Segmented, Tag } from '../../ui/kit'
 import { FolderPickerModal } from '../deploy/components/FolderPickerModal'
-import { projectsApi, type Candidate, type HubProject } from './api'
+import {
+  BUILTIN_GITHUB_ACCOUNT_ID,
+  parseGitUrlMeta,
+  projectsApi,
+  relTime,
+  remoteApi,
+  type Candidate,
+  type CloneTask,
+  type GitAccount,
+  type HubProject,
+  type ManagedSSHKey,
+  type RemoteImportItem,
+  type RemoteRepo,
+} from './api'
+import { CloneProgressView } from './CloneProgressView'
+import { GitAccountsModal } from './GitAccountsModal'
 
-const LAST_ROOT = 'dashbord.projects.scanRoot'
+const LAST_SCAN_ROOT = 'dashbord.projects.scanRoot'
+const LAST_CLONE_ROOT = 'dashbord.projects.cloneRoot'
 
-/** Scan a directory for git repositories and bring the selected ones under management. */
-export function ImportDialog({ onClose, onImported }: { onClose: () => void; onImported: (projects: HubProject[]) => void }) {
-  const [root, setRoot] = useState(() => localStorage.getItem(LAST_ROOT) || '~/')
-  const [depth, setDepth] = useState(3)
-  const [picker, setPicker] = useState(false)
+type ImportTab = 'local' | 'url' | 'platform'
+
+function getDefaultCloneRoot(): string {
+  return localStorage.getItem(LAST_CLONE_ROOT) || localStorage.getItem(LAST_SCAN_ROOT) || '~/Work'
+}
+
+/** Unified project import dialog: local directory scan, arbitrary Git URL, or GitHub / self-hosted Git platform browser. */
+export function ImportDialog({
+  onClose,
+  onImported,
+  onOpenProject,
+}: {
+  onClose: () => void
+  onImported: (projects: HubProject[]) => void
+  onOpenProject?: (projectId: string) => void
+}) {
+  const [tab, setTab] = useState<ImportTab>('local')
+
+  // Shared remote resources
+  const [accounts, setAccounts] = useState<GitAccount[]>([])
+  const [sshKeys, setSshKeys] = useState<ManagedSSHKey[]>([])
+  const [manageAccounts, setManageAccounts] = useState(false)
+
+  // Shared clone destination & active background clone tasks
+  const [cloneRoot, setCloneRoot] = useState(getDefaultCloneRoot)
+  const [clonePicker, setClonePicker] = useState(false)
+  const [activeTasks, setActiveTasks] = useState<CloneTask[] | null>(null)
+  const [retryMap, setRetryMap] = useState<Record<string, { item: RemoteImportItem; target_root: string; ssh_key_id?: string; via_proxy: boolean; depth?: number }>>({})
+  const [cloneErrors, setCloneErrors] = useState<string[]>([])
+
+  // ---------------- Tab 1: Local scan ----------------
+  const [scanRoot, setScanRoot] = useState(() => localStorage.getItem(LAST_SCAN_ROOT) || '~/')
+  const [scanDepth, setScanDepth] = useState(3)
+  const [scanPicker, setScanPicker] = useState(false)
   const [scanning, setScanning] = useState(false)
-  const [importing, setImporting] = useState(false)
   const [found, setFound] = useState<{ candidates: Candidate[]; truncated: boolean } | null>(null)
-  const [picked, setPicked] = useState<Set<string>>(new Set())
+  const [pickedDirs, setPickedDirs] = useState<Set<string>>(new Set())
+
+  // ---------------- Tab 2: Git URL ----------------
+  const [gitUrl, setGitUrl] = useState('')
+  const [urlName, setUrlName] = useState('')
+  const [urlNameTouched, setUrlNameTouched] = useState(false)
+  const [urlBranch, setUrlBranch] = useState('')
+  const [urlShallow, setUrlShallow] = useState(false)
+  const [urlRefOnly, setUrlRefOnly] = useState(false)
+  const [urlAccountId, setUrlAccountId] = useState('')
+  const [urlSshKeyId, setUrlSshKeyId] = useState('')
+  const [urlViaProxy, setUrlViaProxy] = useState(false)
+
+  // ---------------- Tab 3: Platform browser ----------------
+  const [selectedAcctId, setSelectedAcctId] = useState<string>(BUILTIN_GITHUB_ACCOUNT_ID)
+  const [repoQuery, setRepoQuery] = useState('')
+  const [repoOwner, setRepoOwner] = useState('')
+  const [repoVisibility, setRepoVisibility] = useState<'' | 'private' | 'public'>('')
+  const [repos, setRepos] = useState<RemoteRepo[]>([])
+  const [knownOwners, setKnownOwners] = useState<string[]>([])
+  const [reposPage, setReposPage] = useState(1)
+  const [reposHasMore, setReposHasMore] = useState(false)
+  const [loadingRepos, setLoadingRepos] = useState(false)
+  const [reposError, setReposError] = useState('')
+  const [pickedRepos, setPickedRepos] = useState<Set<string>>(new Set())
+  const [protocol, setProtocol] = useState<'https' | 'ssh'>('https')
+  const [platRefOnly, setPlatRefOnly] = useState(false)
+  const [platShallow, setPlatShallow] = useState(false)
+  const [platSshKeyId, setPlatSshKeyId] = useState('')
+  const [platViaProxy, setPlatViaProxy] = useState(false)
+
+  const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
-  const scan = async (dir = root) => {
+  const loadAccountsAndKeys = useCallback(async () => {
+    const [accts, keys] = await Promise.all([remoteApi.accounts().catch(() => []), remoteApi.sshKeys().catch(() => [])])
+    setAccounts(accts)
+    setSshKeys(keys)
+    setSelectedAcctId((cur) => (accts.some((a) => a.id === cur) ? cur : accts[0]?.id || BUILTIN_GITHUB_ACCOUNT_ID))
+  }, [])
+
+  useEffect(() => {
+    loadAccountsAndKeys()
+  }, [loadAccountsAndKeys])
+
+  const selectedAccount = useMemo(() => accounts.find((a) => a.id === selectedAcctId), [accounts, selectedAcctId])
+
+  // Apply selected account's protocol / ssh_key / proxy defaults when switching account
+  useEffect(() => {
+    if (!selectedAccount) return
+    setProtocol(selectedAccount.default_protocol || 'https')
+    setPlatSshKeyId(selectedAccount.ssh_key_id || '')
+    setPlatViaProxy(!!selectedAccount.via_proxy)
+  }, [selectedAccount])
+
+  const loadRepos = useCallback(
+    async (page = 1, append = false) => {
+      if (!selectedAcctId) return
+      setLoadingRepos(true)
+      setReposError('')
+      try {
+        const res = await remoteApi.listRepos(selectedAcctId, {
+          q: repoQuery.trim() || undefined,
+          page,
+          per_page: 50,
+          owner: repoOwner || undefined,
+          visibility: repoVisibility || undefined,
+          via_proxy: selectedAccount?.via_proxy,
+        })
+        setRepos((prev) => (append ? [...prev, ...res.repos] : res.repos))
+        setKnownOwners((prev) => {
+          const s = new Set(append || repoOwner ? prev : [])
+          for (const r of res.repos) if (r.owner) s.add(r.owner)
+          return Array.from(s).sort((a, b) => a.localeCompare(b))
+        })
+        setReposPage(res.page)
+        setReposHasMore(res.has_more)
+        if (!append) setPickedRepos(new Set())
+      } catch (e: any) {
+        setReposError(e.message)
+        if (!append) setRepos([])
+      } finally {
+        setLoadingRepos(false)
+      }
+    },
+    [selectedAcctId, selectedAccount?.via_proxy, repoQuery, repoOwner, repoVisibility],
+  )
+
+  useEffect(() => {
+    if (tab !== 'platform') return
+    if (!selectedAccount) return
+    if (selectedAccount.builtin && !selectedAccount.has_token) {
+      setRepos([])
+      setReposError('')
+      return
+    }
+    const timer = setTimeout(() => {
+      void loadRepos(1, false)
+    }, 220)
+    return () => clearTimeout(timer)
+  }, [tab, selectedAccount, repoQuery, repoOwner, repoVisibility, loadRepos])
+
+  // Auto-fill URL project name when user types URL
+  const urlMeta = useMemo(() => parseGitUrlMeta(gitUrl), [gitUrl])
+  useEffect(() => {
+    if (!urlNameTouched) setUrlName(urlMeta.name)
+  }, [urlMeta.name, urlNameTouched])
+
+  const owners = useMemo(() => {
+    const s = new Set(knownOwners)
+    for (const r of repos) if (r.owner) s.add(r.owner)
+    if (repoOwner) s.add(repoOwner)
+    return Array.from(s).sort((a, b) => a.localeCompare(b))
+  }, [knownOwners, repos, repoOwner])
+
+  // ---------------- Actions ----------------
+
+  const scanLocal = async (dir = scanRoot) => {
     setScanning(true)
     setError('')
     try {
-      const res = await projectsApi.scan(dir, depth)
-      localStorage.setItem(LAST_ROOT, dir)
+      const res = await projectsApi.scan(dir, scanDepth)
+      localStorage.setItem(LAST_SCAN_ROOT, dir)
       setFound(res)
-      setPicked(new Set(res.candidates.filter((c) => !c.project_id).map((c) => c.dir)))
+      setPickedDirs(new Set(res.candidates.filter((c) => !c.project_id).map((c) => c.dir)))
     } catch (e: any) {
       setError(e.message)
       setFound(null)
@@ -34,11 +204,11 @@ export function ImportDialog({ onClose, onImported }: { onClose: () => void; onI
     }
   }
 
-  const doImport = async () => {
-    setImporting(true)
+  const submitLocal = async () => {
+    setSubmitting(true)
     setError('')
     try {
-      const res = await projectsApi.import([...picked])
+      const res = await projectsApi.import([...pickedDirs])
       const failed = res.filter((r) => r.error)
       if (failed.length) setError(failed.map((f) => `${f.dir}：${f.error}`).join('\n'))
       onImported(res.flatMap((r) => (r.project ? [r.project] : [])))
@@ -46,117 +216,724 @@ export function ImportDialog({ onClose, onImported }: { onClose: () => void; onI
     } catch (e: any) {
       setError(e.message)
     } finally {
-      setImporting(false)
+      setSubmitting(false)
     }
   }
 
-  const fresh = found?.candidates.filter((c) => !c.project_id) || []
-  const allPicked = fresh.length > 0 && fresh.every((c) => picked.has(c.dir))
+  const runRemoteImport = async (
+    items: RemoteImportItem[],
+    opts: { mode: 'clone' | 'reference'; target_root?: string; protocol?: 'https' | 'ssh'; ssh_key_id?: string; via_proxy: boolean; depth?: number },
+  ) => {
+    setSubmitting(true)
+    setError('')
+    setCloneErrors([])
+    try {
+      if (opts.mode === 'clone' && opts.target_root) {
+        localStorage.setItem(LAST_CLONE_ROOT, opts.target_root)
+      }
+      const res = await remoteApi.import({
+        items,
+        mode: opts.mode,
+        target_root: opts.mode === 'clone' ? opts.target_root : undefined,
+        protocol: opts.protocol,
+        ssh_key_id: opts.ssh_key_id || undefined,
+        via_proxy: opts.via_proxy,
+        depth: opts.depth || undefined,
+      })
+      if (res.mode === 'reference') {
+        const list = res.results || []
+        const failed = list.filter((r) => r.error)
+        const imported = list.flatMap((r) => (r.project ? [r.project] : []))
+        if (imported.length) onImported(imported)
+        if (failed.length) {
+          setError(failed.map((f) => `${f.repo_url}：${f.error}`).join('\n'))
+        } else {
+          onClose()
+        }
+        return
+      }
+      const tasks = res.tasks || []
+      const errs = (res.errors || []).map((e) => `${e.name || e.repo_url}：${e.error}`)
+      setCloneErrors(errs)
+      if (tasks.length > 0) {
+        const nextRetry: typeof retryMap = {}
+        for (const t of tasks) {
+          const matchedItem = items.find((it) => it.repo_url === t.repo_url || it.name === t.name) || { name: t.name, repo_url: t.repo_url, default_branch: t.branch, git_account_id: t.git_account_id }
+          nextRetry[t.id] = {
+            item: matchedItem,
+            target_root: opts.target_root || cloneRoot,
+            ssh_key_id: opts.ssh_key_id,
+            via_proxy: opts.via_proxy,
+            depth: opts.depth,
+          }
+        }
+        setRetryMap(nextRetry)
+        setActiveTasks(tasks)
+      } else if (errs.length > 0) {
+        setError(errs.join('\n'))
+      }
+    } catch (e: any) {
+      setError(e.message)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const submitUrl = () => {
+    const item: RemoteImportItem = {
+      name: urlName.trim() || urlMeta.name,
+      repo_url: gitUrl.trim(),
+      default_branch: urlBranch.trim() || undefined,
+      github_repo: urlMeta.githubRepo || undefined,
+      git_account_id: urlMeta.isHTTP ? urlAccountId || undefined : undefined,
+    }
+    return runRemoteImport([item], {
+      mode: urlRefOnly ? 'reference' : 'clone',
+      target_root: cloneRoot.trim(),
+      protocol: urlMeta.isSSH ? 'ssh' : 'https',
+      ssh_key_id: urlMeta.isSSH ? urlSshKeyId : undefined,
+      via_proxy: urlViaProxy,
+      depth: urlShallow ? 1 : undefined,
+    })
+  }
+
+  const submitPlatform = () => {
+    const chosen = repos.filter((r) => pickedRepos.has(r.full_name) && !r.project_id)
+    const isPublicGitHub =
+      selectedAccount?.provider === 'github' &&
+      /^https?:\/\/(www\.|api\.)?github\.com(\/|$)/i.test(selectedAccount.base_url || 'https://github.com')
+    const items: RemoteImportItem[] = chosen.map((r) => ({
+      name: r.name,
+      repo_url: protocol === 'ssh' ? r.clone_ssh || r.clone_http : r.clone_http || r.clone_ssh,
+      default_branch: r.default_branch,
+      github_repo: isPublicGitHub ? r.full_name : undefined,
+      git_account_id: selectedAcctId,
+      description: r.description,
+    }))
+    return runRemoteImport(items, {
+      mode: platRefOnly ? 'reference' : 'clone',
+      target_root: cloneRoot.trim(),
+      protocol,
+      ssh_key_id: protocol === 'ssh' ? platSshKeyId : undefined,
+      via_proxy: platViaProxy,
+      depth: platShallow ? 1 : undefined,
+    })
+  }
+
+  const handleCloneTaskUpdated = async (task: CloneTask) => {
+    setActiveTasks((prev) => (prev ? prev.map((t) => (t.id === task.id ? task : t)) : prev))
+    if (task.status === 'success' && task.project_id) {
+      try {
+        const list = await projectsApi.list()
+        const foundProj = list.find((p) => p.id === task.project_id)
+        if (foundProj) onImported([foundProj])
+      } catch {
+        // live event will still refresh
+      }
+    }
+  }
+
+  const handleRetryClone = async (failedTask: CloneTask): Promise<CloneTask | null> => {
+    const cfg = retryMap[failedTask.id]
+    if (!cfg) return null
+    try {
+      const res = await remoteApi.import({
+        items: [cfg.item],
+        mode: 'clone',
+        target_root: cfg.target_root,
+        ssh_key_id: cfg.ssh_key_id || undefined,
+        via_proxy: cfg.via_proxy,
+        depth: cfg.depth || undefined,
+      })
+      const next = res.tasks?.[0] || null
+      if (next) {
+        setRetryMap((m) => ({ ...m, [next.id]: cfg }))
+        setActiveTasks((prev) => (prev ? prev.map((t) => (t.id === failedTask.id ? next : t)) : prev))
+      }
+      return next
+    } catch (e: any) {
+      setError(e.message)
+      return null
+    }
+  }
+
+  const freshLocal = found?.candidates.filter((c) => !c.project_id) || []
+  const allLocalPicked = freshLocal.length > 0 && freshLocal.every((c) => pickedDirs.has(c.dir))
+
+  const freshRepos = repos.filter((r) => !r.project_id)
+  const allReposPicked = freshRepos.length > 0 && freshRepos.every((r) => pickedRepos.has(r.full_name))
+
+  const anyRunning = !!activeTasks?.some((t) => t.status === 'running')
+
+  const renderFooter = () => {
+    if (activeTasks) {
+      return (
+        <>
+          <button type="button" className="ui-btn ui-btn-primary" onClick={onClose}>
+            {anyRunning ? '最小化到任务托盘（后台继续）' : '完成'}
+          </button>
+        </>
+      )
+    }
+    if (tab === 'local') {
+      return (
+        <>
+          <button type="button" className="ui-btn" onClick={onClose}>
+            取消
+          </button>
+          <button type="button" className="ui-btn ui-btn-primary" disabled={pickedDirs.size === 0 || submitting} onClick={submitLocal}>
+            {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            纳入 {pickedDirs.size || ''} 个项目
+          </button>
+        </>
+      )
+    }
+    if (tab === 'url') {
+      const canSubmit = !!gitUrl.trim() && (urlRefOnly || (!!cloneRoot.trim() && !!(urlName.trim() || urlMeta.name)))
+      return (
+        <>
+          <button type="button" className="ui-btn" onClick={onClose}>
+            取消
+          </button>
+          <button type="button" className="ui-btn ui-btn-primary" disabled={!canSubmit || submitting} onClick={submitUrl}>
+            {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {urlRefOnly ? '登记远程引用' : '克隆并纳管'}
+          </button>
+        </>
+      )
+    }
+    const canSubmitPlat = pickedRepos.size > 0 && (platRefOnly || !!cloneRoot.trim())
+    return (
+      <>
+        <button type="button" className="ui-btn" onClick={onClose}>
+          取消
+        </button>
+        <button type="button" className="ui-btn ui-btn-primary" disabled={!canSubmitPlat || submitting} onClick={submitPlatform}>
+          {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+          {platRefOnly ? `登记 ${pickedRepos.size || ''} 个远程引用` : `克隆并纳管 ${pickedRepos.size || ''} 个仓库`}
+        </button>
+      </>
+    )
+  }
 
   return (
     <>
       <Dialog
-        title="导入本地项目"
-        description="扫描目录下的 Git 仓库，选择要纳入管理的项目。只会读取仓库信息，不会改动任何文件。"
-        onClose={onClose}
-        wide
-        footer={
-          <>
-            <button type="button" className="ui-btn" onClick={onClose}>
-              取消
-            </button>
-            <button type="button" className="ui-btn ui-btn-primary" disabled={picked.size === 0 || importing} onClick={doImport}>
-              {importing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              纳入 {picked.size || ''} 个项目
-            </button>
-          </>
+        title={activeTasks ? '正在克隆项目' : '导入项目'}
+        description={
+          activeTasks
+            ? '克隆任务在后台执行，可实时查看 git 输出，也可关闭弹窗在任务托盘中继续跟踪。'
+            : '支持扫描本机目录、输入任意 Git URL，或直接浏览 GitHub / 自建 GitLab / Gitea / Forgejo 仓库批量导入。'
         }
+        onClose={onClose}
+        wide="xl"
+        footer={renderFooter()}
       >
-        <div className="flex items-end gap-2">
-          <Field label="扫描目录" className="min-w-0 flex-1">
-            <div className="flex gap-2">
-              <input
-                className="ui-input font-mono"
-                value={root}
-                onChange={(e) => setRoot(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && scan()}
-                placeholder="~/Work"
-              />
-              <button type="button" className="ui-btn shrink-0" onClick={() => setPicker(true)} title="选择目录">
-                <FolderOpen className="h-3.5 w-3.5" />
+        {!activeTasks && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Segmented
+              value={tab}
+              onChange={(v) => {
+                setTab(v)
+                setError('')
+              }}
+              options={[
+                { value: 'local' as ImportTab, label: '本地扫描' },
+                { value: 'url' as ImportTab, label: 'Git URL' },
+                { value: 'platform' as ImportTab, label: 'GitHub / 自建 Git' },
+              ]}
+            />
+            {tab !== 'local' && (
+              <button type="button" className="ui-btn ui-btn-ghost h-8 px-2.5 text-[12.5px]" onClick={() => setManageAccounts(true)}>
+                <Settings2 className="h-3.5 w-3.5" /> 管理平台账号
+              </button>
+            )}
+          </div>
+        )}
+
+        {error && (
+          <Notice tone="error">
+            <span className="whitespace-pre-wrap">{error}</span>
+          </Notice>
+        )}
+
+        {cloneErrors.length > 0 && (
+          <Notice tone="warn">
+            <div className="font-medium">部分仓库未能启动克隆：</div>
+            <div className="mt-1 whitespace-pre-wrap text-[12px]">{cloneErrors.join('\n')}</div>
+          </Notice>
+        )}
+
+        {activeTasks ? (
+          <CloneProgressView
+            initialTasks={activeTasks}
+            onTaskUpdated={handleCloneTaskUpdated}
+            onOpenProject={(pid) => {
+              if (onOpenProject) onOpenProject(pid)
+              else onClose()
+            }}
+            onRetry={handleRetryClone}
+          />
+        ) : tab === 'local' ? (
+          /* ---------------- Tab 1: Local Scan ---------------- */
+          <div className="space-y-4">
+            <div className="flex items-end gap-2">
+              <Field label="扫描目录" className="min-w-0 flex-1">
+                <div className="flex gap-2">
+                  <input
+                    className="ui-input font-mono"
+                    value={scanRoot}
+                    onChange={(e) => setScanRoot(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && scanLocal()}
+                    placeholder="~/Work"
+                  />
+                  <button type="button" className="ui-btn shrink-0" onClick={() => setScanPicker(true)} title="选择目录">
+                    <FolderOpen className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </Field>
+              <Field label="深度">
+                <select className="ui-select w-20" value={scanDepth} onChange={(e) => setScanDepth(Number(e.target.value))}>
+                  {[1, 2, 3, 4].map((d) => (
+                    <option key={d} value={d}>
+                      {d} 层
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <button type="button" className="ui-btn ui-btn-primary mb-px" disabled={scanning || !scanRoot.trim()} onClick={() => scanLocal()}>
+                {scanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
+                扫描
               </button>
             </div>
-          </Field>
-          <Field label="深度">
-            <select className="ui-select w-20" value={depth} onChange={(e) => setDepth(Number(e.target.value))}>
-              {[1, 2, 3, 4].map((d) => (
-                <option key={d} value={d}>
-                  {d} 层
-                </option>
-              ))}
-            </select>
-          </Field>
-          <button type="button" className="ui-btn ui-btn-primary mb-px" disabled={scanning || !root.trim()} onClick={() => scan()}>
-            {scanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
-            扫描
-          </button>
-        </div>
 
-        {error && <Notice tone="error">{<span className="whitespace-pre-wrap">{error}</span>}</Notice>}
-
-        {found && (
-          <div className="overflow-hidden rounded-md border border-hairline">
-            <div className="flex items-center justify-between border-b border-hairline-soft bg-surface px-3 py-2 text-[12px] text-muted">
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={allPicked}
-                  disabled={fresh.length === 0}
-                  onChange={() => setPicked(allPicked ? new Set() : new Set(fresh.map((c) => c.dir)))}
-                />
-                找到 {found.candidates.length} 个仓库{found.truncated && '（结果过多，只列出前 300 个）'}
-              </label>
-              <span>已纳管 {found.candidates.length - fresh.length}</span>
-            </div>
-            <div className="max-h-[46vh] overflow-y-auto">
-              {found.candidates.length === 0 && <div className="px-3 py-6 text-center text-[13px] text-muted">没有找到 Git 仓库，可以换个目录或加大深度</div>}
-              {found.candidates.map((c) => (
-                <label key={c.dir} className={`flex items-center gap-3 border-b border-hairline-soft px-3 py-2 last:border-b-0 ${c.project_id ? 'opacity-60' : 'hover:bg-surface'}`}>
-                  <input
-                    type="checkbox"
-                    disabled={!!c.project_id}
-                    checked={!!c.project_id || picked.has(c.dir)}
-                    onChange={() =>
-                      setPicked((s) => {
-                        const n = new Set(s)
-                        if (n.has(c.dir)) n.delete(c.dir)
-                        else n.add(c.dir)
-                        return n
-                      })
-                    }
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[13px] font-medium text-ink">{c.name}</span>
-                    <span className="block truncate font-mono text-[11.5px] text-muted">{c.dir}</span>
+            {found && (
+              <div className="overflow-hidden rounded-md border border-hairline">
+                <div className="flex items-center justify-between border-b border-hairline-soft bg-surface px-3 py-2 text-[12px] text-muted">
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={allLocalPicked}
+                      disabled={freshLocal.length === 0}
+                      onChange={() => setPickedDirs(allLocalPicked ? new Set() : new Set(freshLocal.map((c) => c.dir)))}
+                    />
+                    找到 {found.candidates.length} 个仓库{found.truncated && '（结果过多，只列出前 300 个）'}
+                  </label>
+                  <span>已纳管 {found.candidates.length - freshLocal.length}</span>
+                </div>
+                <div className="max-h-[42vh] overflow-y-auto">
+                  {found.candidates.length === 0 && <div className="px-3 py-6 text-center text-[13px] text-muted">没有找到 Git 仓库，可以换个目录或加大深度</div>}
+                  {found.candidates.map((c) => (
+                    <label key={c.dir} className={`flex items-center gap-3 border-b border-hairline-soft px-3 py-2 last:border-b-0 ${c.project_id ? 'opacity-60' : 'hover:bg-surface'}`}>
+                      <input
+                        type="checkbox"
+                        disabled={!!c.project_id}
+                        checked={!!c.project_id || pickedDirs.has(c.dir)}
+                        onChange={() =>
+                          setPickedDirs((s) => {
+                            const n = new Set(s)
+                            if (n.has(c.dir)) n.delete(c.dir)
+                            else n.add(c.dir)
+                            return n
+                          })
+                        }
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[13px] font-medium text-ink">{c.name}</span>
+                        <span className="block truncate font-mono text-[11.5px] text-muted">{c.dir}</span>
+                      </span>
+                      {c.project_id && <span className="text-[12px] text-muted">已纳管</span>}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : tab === 'url' ? (
+          /* ---------------- Tab 2: Git URL ---------------- */
+          <div className="space-y-4">
+            <Field
+              label="Git 仓库地址"
+              hint={
+                urlMeta.githubRepo ? (
+                  <span className="inline-flex items-center gap-1.5 text-tone-info">
+                    已识别 GitHub 仓库：<code className="font-mono">{urlMeta.githubRepo}</code>
                   </span>
-                  {c.project_id && <span className="text-[12px] text-muted">已纳管</span>}
+                ) : (
+                  '支持任意 HTTPS / SSH 仓库地址（GitHub、GitLab、Gitea、Forgejo、Bitbucket、公司内网 Git 等）。'
+                )
+              }
+            >
+              <div className="relative">
+                <Link2 className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-soft" />
+                <input
+                  autoFocus
+                  className="ui-input pl-8 font-mono"
+                  value={gitUrl}
+                  onChange={(e) => setGitUrl(e.target.value)}
+                  placeholder="https://github.com/owner/repo.git 或 git@git.example.com:team/app.git"
+                />
+              </div>
+            </Field>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="项目名称（同时作为克隆目录名）">
+                <input
+                  className="ui-input font-mono"
+                  value={urlName}
+                  onChange={(e) => {
+                    setUrlNameTouched(true)
+                    setUrlName(e.target.value)
+                  }}
+                  placeholder="根据 URL 自动识别"
+                />
+              </Field>
+              <Field label="分支（可选）">
+                <div className="relative">
+                  <GitBranch className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-soft" />
+                  <input
+                    className="ui-input pl-8 font-mono"
+                    value={urlBranch}
+                    onChange={(e) => setUrlBranch(e.target.value)}
+                    placeholder="留空使用默认分支"
+                  />
+                </div>
+              </Field>
+            </div>
+
+            <label className="flex items-start gap-2.5 rounded-lg border border-hairline-soft bg-surface px-3.5 py-2.5">
+              <input type="checkbox" className="mt-0.5" checked={urlRefOnly} onChange={(e) => setUrlRefOnly(e.target.checked)} />
+              <span>
+                <span className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
+                  <Cloud className="h-3.5 w-3.5 text-tone-info" /> 仅登记远程引用（暂不克隆到本地）
+                </span>
+                <span className="block text-[12px] text-muted">不下载代码，立即可用项目计划/任务与 GitHub CI；后续随时可在项目详情页一键克隆或绑定已有目录。</span>
+              </span>
+            </label>
+
+            {!urlRefOnly && (
+              <div className="space-y-4 rounded-lg border border-hairline p-4">
+                <Field
+                  label="目标父目录"
+                  hint={
+                    <span className="font-mono">
+                      完整路径：{cloneRoot.replace(/\/+$/, '')}/{urlName.trim() || urlMeta.name || '<repo>'}
+                    </span>
+                  }
+                >
+                  <div className="flex gap-2">
+                    <input
+                      className="ui-input font-mono"
+                      value={cloneRoot}
+                      onChange={(e) => setCloneRoot(e.target.value)}
+                      placeholder="~/Work"
+                    />
+                    <button type="button" className="ui-btn shrink-0" onClick={() => setClonePicker(true)} title="选择目录">
+                      <FolderOpen className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </Field>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {urlMeta.isSSH ? (
+                    <Field label="SSH 密钥">
+                      <select className="ui-select" value={urlSshKeyId} onChange={(e) => setUrlSshKeyId(e.target.value)}>
+                        <option value="">本机默认 ~/.ssh</option>
+                        {sshKeys.map((k) => (
+                          <option key={k.id} value={k.id}>
+                            托管密钥：{k.name}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  ) : (
+                    <Field label="HTTPS 鉴权账号（私有库）">
+                      <select className="ui-select" value={urlAccountId} onChange={(e) => setUrlAccountId(e.target.value)}>
+                        <option value="">本机默认（公开库或系统凭据）</option>
+                        {accounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                            {a.username ? ` (@${a.username})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  )}
+
+                  <div className="flex flex-col justify-end gap-2 pb-1">
+                    <label className="flex items-center gap-2 text-[13px] text-body">
+                      <input type="checkbox" checked={urlShallow} onChange={(e) => setUrlShallow(e.target.checked)} />
+                      浅克隆（<code className="font-mono text-[11.5px]">--depth 1</code>）
+                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] text-body">经本机代理（proxyd）克隆</span>
+                      <Switch checked={urlViaProxy} onChange={setUrlViaProxy} label="经代理克隆" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          /* ---------------- Tab 3: GitHub / Self-hosted Git ---------------- */
+          <div className="space-y-3.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex min-w-[220px] flex-1 items-center gap-2">
+                <Globe className="h-4 w-4 shrink-0 text-muted" />
+                <select
+                  className="ui-select flex-1"
+                  value={selectedAcctId}
+                  onChange={(e) => {
+                    setSelectedAcctId(e.target.value)
+                    setRepoOwner('')
+                    setKnownOwners([])
+                    setPickedRepos(new Set())
+                  }}
+                >
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                      {a.username ? ` (@${a.username})` : a.builtin && !a.has_token ? ' (未登录)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="relative min-w-[180px] flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-soft" />
+                <input
+                  className="ui-input pl-8"
+                  value={repoQuery}
+                  onChange={(e) => setRepoQuery(e.target.value)}
+                  placeholder="搜索仓库名称或简介…"
+                />
+              </div>
+              {(owners.length > 1 || repoOwner !== '') && (
+                <select className="ui-select w-36" value={repoOwner} onChange={(e) => setRepoOwner(e.target.value)}>
+                  <option value="">全部归属</option>
+                  {owners.map((o) => (
+                    <option key={o} value={o}>
+                      {o}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <select
+                className="ui-select w-24"
+                value={repoVisibility}
+                onChange={(e) => setRepoVisibility(e.target.value as '' | 'private' | 'public')}
+              >
+                <option value="">全部</option>
+                <option value="private">私有</option>
+                <option value="public">公开</option>
+              </select>
+              <button type="button" className="ui-btn shrink-0" disabled={loadingRepos} onClick={() => loadRepos(1, false)} title="刷新仓库列表">
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingRepos ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+
+            {selectedAccount?.builtin && !selectedAccount.has_token ? (
+              <Notice
+                tone="warn"
+                action={
+                  <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" onClick={() => setManageAccounts(true)}>
+                    <KeyRound className="h-3.5 w-3.5" /> 配置 GitHub 凭据
+                  </button>
+                }
+              >
+                未检测到 GitHub 登录态（<code className="font-mono">gh auth login</code> 或 Personal Access Token）。请先配置凭据，或添加自建 GitLab / Gitea 账号。
+              </Notice>
+            ) : reposError ? (
+              <Notice tone="error">{reposError}</Notice>
+            ) : (
+              <div className="overflow-hidden rounded-lg border border-hairline">
+                <div className="flex items-center justify-between border-b border-hairline-soft bg-surface px-3 py-2 text-[12px] text-muted">
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={allReposPicked}
+                      disabled={freshRepos.length === 0}
+                      onChange={() => setPickedRepos(allReposPicked ? new Set() : new Set(freshRepos.map((r) => r.full_name)))}
+                    />
+                    已加载 {repos.length} 个仓库 · 已选 {pickedRepos.size} 个
+                  </label>
+                  <span>已纳管 {repos.length - freshRepos.length}</span>
+                </div>
+                <div className="max-h-[34vh] overflow-y-auto">
+                  {loadingRepos && repos.length === 0 ? (
+                    <div className="flex items-center justify-center gap-2 py-8 text-[13px] text-muted">
+                      <Loader2 className="h-4 w-4 animate-spin" /> 正在拉取仓库列表…
+                    </div>
+                  ) : repos.length === 0 ? (
+                    <div className="py-8 text-center text-[13px] text-muted">没有匹配的仓库</div>
+                  ) : (
+                    <>
+                      {repos.map((r) => {
+                        const managed = !!r.project_id
+                        return (
+                          <label
+                            key={r.full_name}
+                            className={`flex items-start gap-3 border-b border-hairline-soft px-3 py-2.5 last:border-b-0 ${
+                              managed ? 'opacity-60' : 'cursor-pointer hover:bg-surface'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              className="mt-1"
+                              disabled={managed}
+                              checked={managed || pickedRepos.has(r.full_name)}
+                              onChange={() =>
+                                setPickedRepos((s) => {
+                                  const n = new Set(s)
+                                  if (n.has(r.full_name)) n.delete(r.full_name)
+                                  else n.add(r.full_name)
+                                  return n
+                                })
+                              }
+                            />
+                            <span className="min-w-0 flex-1">
+                              <span className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono text-[13px] font-medium text-ink">{r.full_name}</span>
+                                {r.private && (
+                                  <Pill tone="warn">
+                                    <Lock className="h-2.5 w-2.5" /> 私有
+                                  </Pill>
+                                )}
+                                {r.archived && <Pill>已归档</Pill>}
+                                {r.language && <Tag>{r.language}</Tag>}
+                              </span>
+                              {r.description && <span className="mt-0.5 block truncate text-[12px] text-muted">{r.description}</span>}
+                            </span>
+                            <span className="flex shrink-0 flex-col items-end gap-0.5 text-[11.5px] text-muted">
+                              {managed ? <Pill tone="ok">已纳管</Pill> : <span>{relTime(r.updated_at)}</span>}
+                            </span>
+                          </label>
+                        )
+                      })}
+                      {reposHasMore && (
+                        <div className="p-2.5 text-center">
+                          <button
+                            type="button"
+                            className="ui-btn ui-btn-ghost text-[12px]"
+                            disabled={loadingRepos}
+                            onClick={() => loadRepos(reposPage + 1, true)}
+                          >
+                            {loadingRepos && <Loader2 className="h-3.5 w-3.5 animate-spin" />} 加载更多
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Bottom clone / reference settings */}
+            <div className="space-y-3 rounded-lg border border-hairline bg-surface/50 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="text-[12.5px] font-medium text-muted">克隆协议</span>
+                  <Segmented
+                    value={protocol}
+                    onChange={setProtocol}
+                    options={[
+                      { value: 'https' as const, label: 'HTTPS' },
+                      { value: 'ssh' as const, label: 'SSH' },
+                    ]}
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-[13px] text-ink">
+                  <input type="checkbox" checked={platRefOnly} onChange={(e) => setPlatRefOnly(e.target.checked)} />
+                  <Cloud className="h-3.5 w-3.5 text-tone-info" /> 仅登记远程引用（暂不克隆）
                 </label>
-              ))}
+              </div>
+
+              {!platRefOnly && (
+                <div className="grid gap-3 pt-1 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+                  <Field label="克隆目标父目录">
+                    <div className="flex gap-2">
+                      <input
+                        className="ui-input font-mono"
+                        value={cloneRoot}
+                        onChange={(e) => setCloneRoot(e.target.value)}
+                        placeholder="~/Work"
+                      />
+                      <button type="button" className="ui-btn shrink-0" onClick={() => setClonePicker(true)} title="选择目录">
+                        <FolderOpen className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </Field>
+                  {protocol === 'ssh' ? (
+                    <Field label="SSH 密钥">
+                      <select className="ui-select" value={platSshKeyId} onChange={(e) => setPlatSshKeyId(e.target.value)}>
+                        <option value="">本机默认 ~/.ssh</option>
+                        {sshKeys.map((k) => (
+                          <option key={k.id} value={k.id}>
+                            托管密钥：{k.name}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  ) : (
+                    <div className="flex flex-col justify-end gap-2 pb-1">
+                      <label className="flex items-center gap-2 text-[12.5px] text-body">
+                        <input type="checkbox" checked={platShallow} onChange={(e) => setPlatShallow(e.target.checked)} />
+                        浅克隆（<code className="font-mono text-[11px]">--depth 1</code>）
+                      </label>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12.5px] text-body">经本机代理（proxyd）</span>
+                        <Switch checked={platViaProxy} onChange={setPlatViaProxy} label="经代理克隆" />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {!platRefOnly && protocol === 'ssh' && (
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5">
+                  <label className="flex items-center gap-2 text-[12.5px] text-body">
+                    <input type="checkbox" checked={platShallow} onChange={(e) => setPlatShallow(e.target.checked)} />
+                    浅克隆（<code className="font-mono text-[11px]">--depth 1</code>）
+                  </label>
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-[12.5px] text-body">经本机代理（proxyd）</span>
+                    <Switch checked={platViaProxy} onChange={setPlatViaProxy} label="经代理克隆" />
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}
       </Dialog>
+
       <FolderPickerModal
-        open={picker}
-        initialPath={root}
+        open={scanPicker}
+        initialPath={scanRoot}
         title="选择要扫描的目录"
-        onClose={() => setPicker(false)}
+        onClose={() => setScanPicker(false)}
         onSelect={(p) => {
-          setPicker(false)
-          setRoot(p)
-          scan(p)
+          setScanPicker(false)
+          setScanRoot(p)
+          void scanLocal(p)
         }}
       />
+      <FolderPickerModal
+        open={clonePicker}
+        initialPath={cloneRoot}
+        title="选择克隆目标父目录"
+        onClose={() => setClonePicker(false)}
+        onSelect={(p) => {
+          setClonePicker(false)
+          setCloneRoot(p)
+        }}
+      />
+      {manageAccounts && (
+        <GitAccountsModal
+          onClose={() => setManageAccounts(false)}
+          onChanged={() => {
+            void loadAccountsAndKeys()
+          }}
+        />
+      )}
     </>
   )
 }

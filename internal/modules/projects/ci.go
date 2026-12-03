@@ -232,8 +232,23 @@ func (m *Module) githubProject(w http.ResponseWriter, r *http.Request) (*store.P
 // handleLocalCI reports what the working tree says about CI: the remote from git config and the
 // workflow files. It needs neither GitHub credentials nor a GitHub remote.
 func (m *Module) handleLocalCI(w http.ResponseWriter, r *http.Request) {
-	p, dir, ok := m.project(w, r)
-	if !ok {
+	p, err := m.st.GetProject(chi.URLParam(r, "id"))
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	dir := expandHome(p.LocalDir)
+	if dir == "" {
+		info := &RepoInfo{
+			Remote:        p.RepoRemote,
+			GithubRepo:    p.GithubRepo,
+			DefaultBranch: p.DefaultBranch,
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"repo":      info,
+			"manual":    info.GithubRepo != "" && resolveGitHubRepo(r.Context(), info.Remote) == "",
+			"workflows": []LocalWorkflow{},
+		})
 		return
 	}
 	info := m.syncRemote(r.Context(), p, dir)

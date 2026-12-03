@@ -72,7 +72,7 @@ const MODULE_META: {
   exclude: string
 }[] = [
   { key: 'notes', title: '笔记', include: '笔记树、标题、正文、锁定笔记密文、排版外观', exclude: '本地图片文件、发布目标' },
-  { key: 'schedule', title: '日程', include: '事件内容、时间、重复规则、提前提醒、逻辑关联', exclude: '本机提醒弹窗流水' },
+  { key: 'schedule', title: '日程与待办', include: '日程事件、待办事项与子任务、清单分组、重复规则、提醒配置、逻辑关联', exclude: '本机提醒弹窗流水' },
   { key: 'rss', title: '阅读', include: '订阅源、收藏文章快照、近 30 天已读状态、阅读设置', exclude: '普通文章 HTML 正文、AI 翻译缓存' },
   { key: 'market', title: '行情', include: '自选股与分组排序、标的笔记关联、价格提醒、行情设置', exclude: '内存实时行情与 K 线缓存' },
   { key: 'hosts', title: '机器与 SSH 密钥库', include: '主机静态配置、分组、跳板机、主机指纹、托管密钥库', exclude: 'CPU/内存探活态、本机 ~/.ssh/ 磁盘私钥' },

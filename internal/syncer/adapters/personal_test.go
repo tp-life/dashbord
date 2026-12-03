@@ -182,6 +182,88 @@ func TestScheduleWeakFKWhenNotesNotSynced(t *testing.T) {
 	}
 }
 
+func TestScheduleTodosSyncWithSubtasksWeakFKAndZeroPingPong(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	devA := newTestDevice(t, be, "Mac-A", store.SyncModules{Notes: true, Schedule: true})
+	// Device B ONLY enables schedule, NOT notes!
+	devB := newTestDevice(t, be, "Mac-B", store.SyncModules{Schedule: true})
+	ctx := context.Background()
+
+	n, err := devA.st.CreateNote(store.Note{Title: "待办关联笔记"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := devA.st.CreateTodoList(store.TodoList{Name: "工作清单", Color: "#3b6cf6", Icon: "briefcase"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	due := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Second)
+	td, err := devA.st.CreateScheduleTodo(store.ScheduleTodo{
+		ListID:        l.ID,
+		Title:         "同步测试待办",
+		Description:   "含子任务与弱外键",
+		Priority:      store.TodoPriorityHigh,
+		Tags:          []string{"同步", "高优"},
+		DueAt:         &due,
+		AllDay:        false,
+		RemindMinutes: 15,
+		Repeat:        store.RepeatWeekly,
+		NoteID:        n.ID,
+		Subtasks: []store.TodoSubtask{
+			{Title: "步骤一", Done: true},
+			{Title: "步骤二", Done: false},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	gotList, err := devB.st.GetTodoList(l.ID)
+	if err != nil || gotList.Name != "工作清单" {
+		t.Fatalf("todo list failed to sync: err=%v got=%+v", err, gotList)
+	}
+	gotTodo, err := devB.st.GetScheduleTodo(td.ID)
+	if err != nil || gotTodo.Title != "同步测试待办" || gotTodo.ListID != l.ID || gotTodo.NoteID != n.ID || len(gotTodo.Subtasks) != 2 || !gotTodo.Subtasks[0].Done {
+		t.Fatalf("todo with subtasks/weak FK failed to sync: err=%v got=%+v", err, gotTodo)
+	}
+
+	// Zero-ping-pong verification.
+	be.ResetStats()
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 bytes uploaded on schedule todos second sync, got %d", be.UploadedBytes)
+	}
+
+	// RestoreSnapshot round-trip on a fresh device.
+	adA := adapters.NewScheduleAdapter(devA.st)
+	exported, err := adA.ExportAll(ctx, syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	devC := newTestDevice(t, syncer.NewMemoryBackend(), "Mac-C", store.SyncModules{Schedule: true})
+	adC := adapters.NewScheduleAdapter(devC.st)
+	res, err := adC.RestoreSnapshot(ctx, exported, syncer.ApplyOpts{})
+	if err != nil || res.Restored < 2 {
+		t.Fatalf("restore snapshot failed: err=%v res=%+v", err, res)
+	}
+	restored, err := devC.st.GetScheduleTodo(td.ID)
+	if err != nil || len(restored.Subtasks) != 2 {
+		t.Fatalf("restored todo missing subtasks: err=%v got=%+v", err, restored)
+	}
+}
+
 func TestRSSIndependentReadStarMergeAndNoUnstarredHTMLSync(t *testing.T) {
 	be := syncer.NewMemoryBackend()
 	mods := store.SyncModules{RSS: true}

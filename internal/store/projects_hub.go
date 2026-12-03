@@ -40,9 +40,11 @@ func (g *GitSnapshot) Dirty() bool { return g != nil && (g.Changed+g.Untracked+g
 // ProjectMeta is the editable project-hub metadata. Nil fields are left unchanged.
 type ProjectMeta struct {
 	Kind          *string   `json:"kind,omitempty"`
+	LocalDir      *string   `json:"local_dir,omitempty"`
 	RepoRemote    *string   `json:"repo_remote,omitempty"`
 	GithubRepo    *string   `json:"github_repo,omitempty"`
 	DefaultBranch *string   `json:"default_branch,omitempty"`
+	GitAccountID  *string   `json:"git_account_id,omitempty"`
 	Tags          *[]string `json:"tags,omitempty"`
 	NoteID        *string   `json:"note_id,omitempty"`
 	Archived      *bool     `json:"archived,omitempty"`
@@ -68,6 +70,9 @@ func (s *Store) UpdateProjectMeta(id string, m ProjectMeta) (*Project, error) {
 		}
 		add("kind", k)
 	}
+	if m.LocalDir != nil {
+		add("local_dir", strings.TrimSpace(*m.LocalDir))
+	}
 	if m.RepoRemote != nil {
 		add("repo_remote", strings.TrimSpace(*m.RepoRemote))
 	}
@@ -76,6 +81,9 @@ func (s *Store) UpdateProjectMeta(id string, m ProjectMeta) (*Project, error) {
 	}
 	if m.DefaultBranch != nil {
 		add("default_branch", strings.TrimSpace(*m.DefaultBranch))
+	}
+	if m.GitAccountID != nil {
+		add("git_account_id", strings.TrimSpace(*m.GitAccountID))
 	}
 	if m.Tags != nil {
 		tags := make([]string, 0, len(*m.Tags))
@@ -125,6 +133,31 @@ func (s *Store) SetProjectGit(id string, g *GitSnapshot) error {
 	}
 	_, err := s.db.Exec(`UPDATE projects SET git_cache_json=? WHERE id=?`, raw, id)
 	return err
+}
+
+// BindProjectLocal sets a project's local directory and optionally fills service_type/build_command
+// when the project does not have a custom deploy build command yet.
+func (s *Store) BindProjectLocal(id, localDir, serviceType, buildCommand string) (*Project, error) {
+	cur, err := s.GetProject(id)
+	if err != nil {
+		return nil, err
+	}
+	st := cur.ServiceType
+	bc := cur.BuildCommand
+	if cur.Kind == ProjectKindCode && strings.TrimSpace(bc) == "" {
+		if strings.TrimSpace(serviceType) != "" {
+			st = serviceType
+		}
+		if strings.TrimSpace(buildCommand) != "" {
+			bc = buildCommand
+		}
+	}
+	_, err = s.db.Exec(`UPDATE projects SET local_dir=?, service_type=?, build_command=?, updated_at=? WHERE id=?`,
+		strings.TrimSpace(localDir), st, bc, time.Now().UTC(), id)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetProject(id)
 }
 
 // ListDeployProjects lists the projects shown by the remote-deploy module (code-only projects excluded).

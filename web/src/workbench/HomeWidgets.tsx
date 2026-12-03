@@ -1,12 +1,29 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowUpRight, CalendarDays, FileText, Flame, GitFork, NotebookPen, Pin, RefreshCw, Rss, Star } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { ArrowUpRight, CalendarDays, CheckCircle2, CheckSquare, Circle, FileText, Flag, Flame, GitFork, ListChecks, NotebookPen, Pin, RefreshCw, Rss, Square, Star } from 'lucide-react'
 import { api } from '../api'
-import { useLiveEvent } from '../shell/live'
+import { useShell } from '../shell/context'
+import { openLink, useLiveEvent } from '../shell/live'
 import { ENTER_Y, useEnterOnChange } from '../shell/motion'
-import { openOccurrence, scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from '../modules/schedule/api'
+import { isOverdue as isTaskOverdue, planApi, STATUS_LABEL, taskInput } from '../modules/projects/api'
+import { TaskDialog } from '../modules/projects/PlanDialogs'
+import {
+  openOccurrence,
+  scheduleApi,
+  todoApi,
+  type AggregatedProjectTask,
+  type EventInput,
+  type Occurrence,
+  type ScheduleEvent,
+  type ScheduleTodo,
+  type TodoCounts,
+  type TodoInput,
+  type TodoList,
+} from '../modules/schedule/api'
+import { fmtDay, fmtTime } from '../modules/schedule/dates'
 import { EventDialog } from '../modules/schedule/EventDialog'
 import { QuickAdd } from '../modules/schedule/QuickAdd'
-import { OccurrenceRow } from '../modules/schedule/views'
+import { PromoteTodoDialog, TodoDialog } from '../modules/schedule/TodoDialog'
+import { OccurrenceRow, ProjectChip } from '../modules/schedule/views'
 import { notesApi, noteTitle, type Note } from '../modules/notes/api'
 import { QuickNote } from '../modules/notes/QuickNote'
 import { fmtAgo } from './shared'
@@ -66,14 +83,44 @@ export function Widget({
   )
 }
 
-/** Today and the next days, with natural-language quick add. */
+const WIDGET_PRIO_CHECK: Record<number, string> = {
+  0: 'text-muted-soft hover:text-[var(--cal-todo-solid)]',
+  1: 'text-tone-info',
+  2: 'text-tone-warn',
+  3: 'text-tone-error',
+}
+
+type HomeTodoEntry =
+  | { kind: 'todo'; id: string; overdue: boolean; dueMs: number; priority: number; sortOrder: number; todo: ScheduleTodo }
+  | { kind: 'task'; id: string; overdue: boolean; dueMs: number; priority: number; sortOrder: number; task: AggregatedProjectTask }
+
+/** Today and the next days + GTD personal todos & project tasks, with quick add and direct check-off. */
 export function AgendaWidget({ active }: { active: boolean }) {
+  const { notify } = useShell()
+  const [view, setView] = useState<'agenda' | 'todos'>('agenda')
   const [items, setItems] = useState<Occurrence[] | null>(null)
+  const [todos, setTodos] = useState<ScheduleTodo[] | null>(null)
+  const [projectTasks, setProjectTasks] = useState<AggregatedProjectTask[]>([])
+  const [todoLists, setTodoLists] = useState<TodoList[]>([])
+  const [counts, setCounts] = useState<TodoCounts>({ inbox: 0, today: 0, overdue: 0, upcoming: 0, all: 0, done: 0 })
   const [dialog, setDialog] = useState<{ event?: ScheduleEvent; initial?: EventInput } | null>(null)
+  const [todoDlg, setTodoDlg] = useState<{ todo?: ScheduleTodo; initial?: Partial<TodoInput>; asProjectTask?: boolean } | null>(null)
+  const [editingTask, setEditingTask] = useState<AggregatedProjectTask | null>(null)
+  const [promoteTodo, setPromoteTodo] = useState<ScheduleTodo | null>(null)
+
   const load = useCallback(() => {
     scheduleApi.upcoming(7).then(
-      (list) => setItems(list.filter((o) => new Date(o.end) > new Date() || o.all_day)),
+      (list) => setItems(list.filter((o) => !o.done && (new Date(o.end) > new Date() || o.all_day))),
       () => setItems((p) => p ?? []),
+    )
+    todoApi.list({ view: 'all' }).then(setTodos, () => setTodos((p) => p ?? []))
+    todoApi.projectTasks({ status: 'open' }).then(setProjectTasks, () => {})
+    todoApi.lists().then(
+      (r) => {
+        setTodoLists(r.lists)
+        setCounts(r.counts)
+      },
+      () => {},
     )
   }, [])
   useEffect(() => {
@@ -83,35 +130,274 @@ export function AgendaWidget({ active }: { active: boolean }) {
     return () => clearInterval(t)
   }, [active, load])
   useLiveEvent((m) => {
-    if (m.type === 'schedule.changed' || m.type === 'reset') load()
+    if (m.type === 'schedule.changed' || m.type === 'projects.changed' || m.type === 'reset') load()
   })
+
   const today = new Date().toDateString()
   const todayCount = items?.filter((o) => new Date(o.start).toDateString() === today || (o.all_day && new Date(o.start) <= new Date())).length ?? 0
 
+  const combinedTodos = useMemo<HomeTodoEntry[]>(() => {
+    const out: HomeTodoEntry[] = []
+    for (const t of todos || []) {
+      out.push({
+        kind: 'todo',
+        id: t.id,
+        overdue: !!t.overdue,
+        dueMs: t.due_at ? new Date(t.due_at).getTime() : Number.MAX_SAFE_INTEGER,
+        priority: t.priority,
+        sortOrder: t.sort_order,
+        todo: t,
+      })
+    }
+    for (const tk of projectTasks) {
+      out.push({
+        kind: 'task',
+        id: `task:${tk.id}`,
+        overdue: isTaskOverdue(tk),
+        dueMs: tk.due_at ? new Date(tk.due_at).getTime() : Number.MAX_SAFE_INTEGER,
+        priority: tk.priority,
+        sortOrder: tk.sort_order,
+        task: tk,
+      })
+    }
+    out.sort((a, b) => {
+      const ao = a.overdue ? 0 : 1
+      const bo = b.overdue ? 0 : 1
+      if (ao !== bo) return ao - bo
+      if (a.dueMs !== b.dueMs) return a.dueMs - b.dueMs
+      if (a.priority !== b.priority) return b.priority - a.priority
+      return a.sortOrder - b.sortOrder
+    })
+    return out
+  }, [todos, projectTasks])
+
+  const taskOverdueCount = useMemo(() => projectTasks.filter((tk) => isTaskOverdue(tk)).length, [projectTasks])
+  const totalOverdue = counts.overdue + taskOverdueCount
+  const totalOpenTodos = counts.all + projectTasks.length
+
+  const toggleTodo = async (id: string, title: string, curDone = false) => {
+    try {
+      const res = await todoApi.toggle(id, !curDone)
+      if (res.next) notify(`已完成「${title}」，已生成下次待办`)
+      else if (res.completed.done) notify(`已完成待办：${title}`)
+      load()
+    } catch (e: any) {
+      notify('更新待办失败：' + e.message, true)
+    }
+  }
+
+  const toggleProjectTask = async (tk: AggregatedProjectTask) => {
+    try {
+      await planApi.updateTask(tk.id, { ...taskInput(tk), status: 'done' })
+      notify(`已完成项目任务 #${tk.number}：${tk.title}`)
+      load()
+    } catch (e: any) {
+      notify('更新项目任务失败：' + e.message, true)
+    }
+  }
+
   return (
     <Widget
-      title="日程"
+      title="日程与待办"
       icon={CalendarDays}
       iconTone="bg-primary-soft text-primary border-tone-info-line/70"
-      href="#schedule/agenda"
-      meta={items && <span className="font-mono text-[12px] font-normal text-muted">今天 {todayCount}</span>}
+      href={view === 'todos' ? '#schedule/todos' : '#schedule/agenda'}
+      meta={
+        <span className="flex items-center gap-1.5 font-mono text-[12px] font-normal text-muted">
+          {view === 'agenda' ? (
+            items && <span>今天 {todayCount}</span>
+          ) : (
+            <span>共 {totalOpenTodos}</span>
+          )}
+          {totalOverdue > 0 && (
+            <span className="rounded-full bg-tone-error-soft px-1.5 text-[11px] font-medium text-tone-error">逾期 {totalOverdue}</span>
+          )}
+        </span>
+      }
+      actions={
+        <div className="inline-flex items-center rounded-md border border-hairline bg-surface p-0.5 text-[11.5px]" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === 'agenda'}
+            onClick={() => setView('agenda')}
+            className={`rounded-[4px] px-2 py-0.5 font-medium transition-colors ${view === 'agenda' ? 'bg-canvas text-ink shadow-xs' : 'text-muted hover:text-ink'}`}
+          >
+            日程
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === 'todos'}
+            onClick={() => setView('todos')}
+            className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 font-medium transition-colors ${view === 'todos' ? 'bg-canvas text-ink shadow-xs' : 'text-muted hover:text-ink'}`}
+          >
+            待办
+            {totalOpenTodos > 0 && <span className="font-mono text-[10.5px] opacity-75">{totalOpenTodos}</span>}
+          </button>
+        </div>
+      }
     >
       <div className="border-b border-hairline-soft px-4 pb-2 pt-3">
-        <QuickAdd onCreated={load} onDetail={(initial) => setDialog({ initial })} placeholder="明天 15:00 周会 / 周五下午3点 发版" />
+        <QuickAdd
+          defaultMode={view === 'todos' ? 'todo' : 'event'}
+          lists={todoLists}
+          compact
+          onCreated={load}
+          onDetail={(initial) => setDialog({ initial })}
+          onDetailTodo={(initial, asTask) => setTodoDlg({ initial, asProjectTask: !!asTask })}
+          placeholder={view === 'todos' ? '快记待办：买咖啡 / 周五 交周报 !高' : '明天 15:00 周会 / 输入「待办 」快记待办'}
+        />
       </div>
       <div className="max-h-[300px] flex-1 overflow-y-auto p-1">
-        {items === null ? (
+        {view === 'agenda' ? (
+          items === null ? (
+            <div className="space-y-2 p-3" aria-busy="true">
+              <div className="ui-skeleton h-4 w-3/4" />
+              <div className="ui-skeleton h-4 w-1/2" />
+            </div>
+          ) : items.length === 0 ? (
+            <div className="px-3 py-7 text-center text-[12px] text-muted">接下来 7 天没有日程</div>
+          ) : (
+            items.slice(0, 8).map((o) => (
+              <OccurrenceRow
+                key={o.id + o.start}
+                o={o}
+                showDay
+                onOpen={() =>
+                  openOccurrence(
+                    o,
+                    (e) => setDialog({ event: e }),
+                    (occ) => {
+                      if (occ.ref) todoApi.get(occ.ref).then((td) => setTodoDlg({ todo: td }), () => {})
+                    },
+                  )
+                }
+                onToggleTodo={(occ) => occ.ref && void toggleTodo(occ.ref, occ.title, !!occ.done)}
+              />
+            ))
+          )
+        ) : todos === null ? (
           <div className="space-y-2 p-3" aria-busy="true">
             <div className="ui-skeleton h-4 w-3/4" />
             <div className="ui-skeleton h-4 w-1/2" />
           </div>
-        ) : items.length === 0 ? (
-          <div className="px-3 py-7 text-center text-[12px] text-muted">接下来 7 天没有日程</div>
+        ) : combinedTodos.length === 0 ? (
+          <div className="px-3 py-7 text-center text-[12px] text-muted">没有未完成的待办，在上方随手记一条</div>
         ) : (
-          items.slice(0, 8).map((o) => <OccurrenceRow key={o.id + o.start} o={o} showDay onOpen={() => openOccurrence(o, (e) => setDialog({ event: e }))} />)
+          combinedTodos.slice(0, 12).map((entry) => {
+            if (entry.kind === 'task') {
+              const tk = entry.task
+              return (
+                <div key={entry.id} className="ui-row-hover group flex items-start gap-2.5 rounded-lg px-3 py-2">
+                  <button
+                    type="button"
+                    onClick={() => void toggleProjectTask(tk)}
+                    className="mt-0.5 shrink-0 text-[var(--cal-task-solid)] transition-transform active:scale-90"
+                    aria-label="勾选完成项目任务"
+                    title="勾选完成（同步项目看板）"
+                  >
+                    {tk.status === 'done' ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingTask(tk)}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className="shrink-0 font-mono text-[11.5px] text-[var(--cal-task-ink)]">#{tk.number}</span>
+                      <span className="truncate text-[13px] font-medium text-ink group-hover:text-primary">{tk.title}</span>
+                      {tk.status === 'doing' && (
+                        <span className="shrink-0 rounded-sm bg-[var(--cal-task-soft)] px-1 text-[10.5px] font-medium text-[var(--cal-task-ink)]">{STATUS_LABEL.doing}</span>
+                      )}
+                      {tk.priority >= 2 && <Flag className={`h-3 w-3 shrink-0 ${tk.priority === 3 ? 'text-tone-error' : 'text-tone-warn'}`} />}
+                      <ProjectChip id={tk.project_id} name={tk.project_name} />
+                    </div>
+                    {tk.description.trim() && <div className="mt-0.5 truncate text-[12px] text-muted">{tk.description.trim()}</div>}
+                    {tk.due_at && (
+                      <div className={`mt-0.5 text-[11.5px] ${entry.overdue ? 'font-medium text-tone-error' : 'text-muted'}`}>
+                        {tk.all_day ? fmtDay(new Date(tk.due_at)) : `${fmtDay(new Date(tk.due_at))} ${fmtTime(new Date(tk.due_at))}`}
+                        {entry.overdue && ' · 逾期'}
+                      </div>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openLink({ module: 'projects', tab: tk.project_id, ref: 'tab:plan' })}
+                    className="ui-icon-btn h-6 w-6 shrink-0 text-muted-soft opacity-0 hover:text-ink group-hover:opacity-100"
+                    title={`跳转到项目「${tk.project_name}」`}
+                    aria-label={`跳转到项目「${tk.project_name}」`}
+                  >
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )
+            }
+            const t = entry.todo
+            const subTotal = t.subtasks?.length || 0
+            const subDone = t.subtasks?.filter((s) => s.done).length || 0
+            return (
+              <div key={entry.id} className="ui-row-hover group flex items-start gap-2.5 rounded-lg px-3 py-2">
+                <button
+                  type="button"
+                  onClick={() => void toggleTodo(t.id, t.title, t.done)}
+                  className={`mt-0.5 shrink-0 transition-transform active:scale-90 ${t.done ? 'text-[var(--cal-todo-solid)]' : WIDGET_PRIO_CHECK[t.priority] || WIDGET_PRIO_CHECK[0]}`}
+                  aria-label="勾选完成"
+                >
+                  {t.done ? <CheckCircle2 className="h-4 w-4" /> : <Circle className="h-4 w-4" />}
+                </button>
+                <button type="button" onClick={() => setTodoDlg({ todo: t })} className="min-w-0 flex-1 text-left">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-[13px] font-medium text-ink group-hover:text-primary">{t.title}</span>
+                    {t.priority >= 2 && <Flag className={`h-3 w-3 shrink-0 ${t.priority === 3 ? 'text-tone-error' : 'text-tone-warn'}`} />}
+                    {t.project_name && <ProjectChip id={t.project_id} name={t.project_name} />}
+                  </div>
+                  {t.description.trim() && <div className="mt-0.5 truncate text-[12px] text-muted">{t.description.trim()}</div>}
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11.5px] text-muted">
+                    {t.due_at ? (
+                      <span className={t.overdue ? 'font-medium text-tone-error' : ''}>
+                        {t.all_day ? fmtDay(new Date(t.due_at)) : `${fmtDay(new Date(t.due_at))} ${fmtTime(new Date(t.due_at))}`}
+                        {t.overdue && ' · 逾期'}
+                      </span>
+                    ) : (
+                      <span className="text-muted-soft">收集箱</span>
+                    )}
+                    {subTotal > 0 && (
+                      <span className="inline-flex items-center gap-0.5 font-mono">
+                        <ListChecks className="h-3 w-3" />
+                        {subDone}/{subTotal}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              </div>
+            )
+          })
         )}
       </div>
       {dialog && <EventDialog event={dialog.event} initial={dialog.initial} onClose={() => setDialog(null)} onSaved={load} />}
+      {todoDlg && (
+        <TodoDialog
+          todo={todoDlg.todo}
+          initial={todoDlg.initial}
+          defaultAsProjectTask={todoDlg.asProjectTask}
+          lists={todoLists}
+          onClose={() => setTodoDlg(null)}
+          onSaved={load}
+          onPromote={(td) => setPromoteTodo(td)}
+        />
+      )}
+      {editingTask && (
+        <TaskDialog
+          projectId={editingTask.project_id}
+          projectName={editingTask.project_name}
+          task={editingTask}
+          onOpenProject={() => openLink({ module: 'projects', tab: editingTask.project_id, ref: 'tab:plan' })}
+          onClose={() => setEditingTask(null)}
+          onSaved={load}
+        />
+      )}
+      {promoteTodo && <PromoteTodoDialog todo={promoteTodo} onClose={() => setPromoteTodo(null)} onPromoted={load} />}
     </Widget>
   )
 }

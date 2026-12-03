@@ -40,12 +40,17 @@ type Module struct {
 	st     *store.Store
 	Events *events.Bus
 	Detect Detector
+	// ProxyResolver returns proxyd's mixed HTTP/SOCKS5 address ("host:port") when enabled.
+	ProxyResolver func(ctx context.Context) (string, error)
 	// Loc is the time zone all-day tasks and milestones are laid out in.
 	Loc *time.Location
 
-	gh   *githubClient
-	ci   ciCache
-	runs scriptRuns
+	gh            *githubClient
+	ci            ciCache
+	readme        readmeCache
+	runs          scriptRuns
+	clones        cloneManager
+	testTransport http.RoundTripper
 
 	opMu sync.Mutex
 	busy map[string]string // project id -> running remote op
@@ -55,7 +60,16 @@ type Module struct {
 }
 
 func New(st *store.Store) *Module {
-	return &Module{st: st, busy: map[string]string{}, Loc: time.Local, gh: newGitHubClient(newGitHubAuth(st)), ci: ciCache{by: map[string]*ciState{}}, runs: scriptRuns{byID: map[string]*ScriptRun{}, list: map[string][]*ScriptRun{}}}
+	return &Module{
+		st:     st,
+		busy:   map[string]string{},
+		Loc:    time.Local,
+		gh:     newGitHubClient(newGitHubAuth(st)),
+		ci:     ciCache{by: map[string]*ciState{}},
+		readme: readmeCache{by: map[string]*readmeCacheEntry{}},
+		runs:   scriptRuns{byID: map[string]*ScriptRun{}, list: map[string][]*ScriptRun{}},
+		clones: cloneManager{byID: map[string]*CloneTask{}},
+	}
 }
 
 func (m *Module) ID() string { return "projects" }
@@ -82,6 +96,9 @@ func (m *Module) Mount(r chi.Router) {
 	m.mountScripts(r)
 	m.mountOpeners(r)
 	m.mountRelease(r)
+	m.mountGitAccounts(r)
+	m.mountRemoteImport(r)
+	m.mountReadme(r)
 }
 
 // Start runs the background status refresher until Close.
@@ -120,6 +137,7 @@ func (m *Module) Start() {
 
 func (m *Module) Close() error {
 	m.stopAllScripts()
+	m.stopAllClones()
 	if m.stop != nil {
 		close(m.stop)
 		<-m.done
@@ -136,7 +154,13 @@ func (m *Module) Refresh(ctx context.Context, p *store.Project) *store.GitSnapsh
 	var snap store.GitSnapshot
 	switch {
 	case dir == "":
-		snap.Error = "未设置本地目录"
+		if strings.TrimSpace(p.RepoRemote) != "" || strings.TrimSpace(p.GithubRepo) != "" {
+			// Remote-reference project (not yet cloned locally): normal state, not an error.
+			snap.IsRepo = false
+			snap.Branch = p.DefaultBranch
+		} else {
+			snap.Error = "未设置本地目录"
+		}
 	default:
 		if _, err := os.Stat(dir); err != nil {
 			snap.Error = "本地目录不存在：" + dir
@@ -246,6 +270,9 @@ func (m *Module) Summary(ctx context.Context) (module.Summary, error) {
 			continue
 		}
 		if g.Error != "" && p.Kind == store.ProjectKindCode {
+			if strings.TrimSpace(p.LocalDir) == "" && (strings.TrimSpace(p.RepoRemote) != "" || strings.TrimSpace(p.GithubRepo) != "") {
+				continue
+			}
 			alerts = append(alerts, module.Alert{
 				ID: "projects." + p.ID + ".error", Severity: module.ToneWarn,
 				Title: p.Name + " 仓库不可用", Detail: g.Error,
@@ -509,8 +536,19 @@ func (m *Module) handleMeta(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleRefresh(w http.ResponseWriter, r *http.Request) {
-	p, dir, ok := m.project(w, r)
-	if !ok {
+	p, err := m.st.GetProject(chi.URLParam(r, "id"))
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	dir := expandHome(p.LocalDir)
+	if dir == "" {
+		if strings.TrimSpace(p.RepoRemote) != "" || strings.TrimSpace(p.GithubRepo) != "" {
+			m.Refresh(r.Context(), p)
+			writeJSON(w, http.StatusOK, p)
+			return
+		}
+		writeErr(w, http.StatusBadRequest, errors.New("项目没有设置本地目录"))
 		return
 	}
 	m.syncRemote(r.Context(), p, dir)
@@ -632,8 +670,26 @@ func (m *Module) handleRemoteOp(w http.ResponseWriter, r *http.Request) {
 		Status: "running", Link: &events.Link{Module: "projects", Tab: p.ID}, StartedAt: time.Now().UTC(),
 	}
 	m.publish(events.TaskEvent(task, true))
-	// Remote operations outlive a closed browser tab.
-	out, err := gitRemoteOp(context.WithoutCancel(r.Context()), dir, op)
+	// Remote operations outlive a closed browser tab; reuse linked Git account credentials if present.
+	opCtx := context.WithoutCancel(r.Context())
+	var execCfg *gitExecConfig
+	var out string
+	var err error
+	if p.GitAccountID != "" {
+		viaProxy := false
+		if p.GitAccountID != BuiltinGitHubAccountID {
+			if acct, aerr := m.st.GetGitAccount(p.GitAccountID); aerr == nil {
+				viaProxy = acct.ViaProxy
+			}
+		}
+		execCfg, err = m.prepareGitExec(opCtx, p.RepoRemote, p.GitAccountID, "", viaProxy)
+		if execCfg != nil {
+			defer execCfg.cleanup()
+		}
+	}
+	if err == nil {
+		out, err = gitRemoteOpWithExec(opCtx, dir, op, execCfg)
+	}
 	fin := time.Now().UTC()
 	task.FinishedAt = &fin
 	if err != nil {

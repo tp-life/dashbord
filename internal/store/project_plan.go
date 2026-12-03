@@ -277,6 +277,8 @@ type TaskFilter struct {
 	Dated bool
 	// Open: only tasks that are not done.
 	Open bool
+	// DoneOnly: only tasks with status == 'done'.
+	DoneOnly bool
 }
 
 // ListTasks returns tasks in board order (status, sort_order, number).
@@ -292,6 +294,9 @@ func (s *Store) ListTasks(f TaskFilter) ([]Task, error) {
 	}
 	if f.Open {
 		q += ` AND status != 'done'`
+	}
+	if f.DoneOnly {
+		q += ` AND status = 'done'`
 	}
 	rows, err := s.db.Query(q+` ORDER BY sort_order, number`, args...)
 	if err != nil {

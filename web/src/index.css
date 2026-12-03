@@ -195,6 +195,9 @@
   --cal-event-soft: #e6efff;
   --cal-event-ink: #1d4ed8;
   --cal-event-solid: #3b6cf6;
+  --cal-todo-soft: #e6f9f1;
+  --cal-todo-ink: #047857;
+  --cal-todo-solid: #10b981;
   --cal-task-soft: #f0eaff;
   --cal-task-ink: #6d28d9;
   --cal-task-solid: #8b5cf6;
@@ -349,6 +352,9 @@
   --cal-event-soft: rgb(94 137 255 / 0.18);
   --cal-event-ink: #93b4ff;
   --cal-event-solid: #5e89ff;
+  --cal-todo-soft: rgb(16 185 129 / 0.16);
+  --cal-todo-ink: #6ee7b7;
+  --cal-todo-solid: #10b981;
   --cal-task-soft: rgb(167 139 250 / 0.18);
   --cal-task-ink: #c4b5fd;
   --cal-task-solid: #a78bfa;
@@ -1313,6 +1319,19 @@ html.theme-switching *::after {
 .rss-ai-answer { font-size: 13px; line-height: 1.7; }
 .rss-ai-answer > * + * { margin-top: 0.5em; }
 .rss-ai-answer h1, .rss-ai-answer h2, .rss-ai-answer h3 { font-size: 1.05em; }
+
+/* Project overview README preview */
+.readme-prose { font-size: 14px; line-height: 1.7; }
+.readme-prose h1, .readme-prose h2 { padding-bottom: 0.3em; border-bottom: 1px solid var(--color-hairline-soft); }
+.readme-prose h1 { font-size: 1.55em; }
+.readme-prose h2 { font-size: 1.28em; }
+.readme-prose h3 { font-size: 1.12em; }
+.readme-prose img { max-width: 100%; height: auto; border-radius: 6px; }
+.readme-prose p img, .readme-prose a img { display: inline-block; vertical-align: middle; }
+.readme-prose [align="center"] { text-align: center; }
+.readme-prose [align="center"] img { margin-inline: auto; }
+.readme-prose table { display: block; width: max-content; max-width: 100%; table-layout: auto; overflow-x: auto; }
+.readme-prose pre { margin-top: 0.75em; }
 
 /*
  * Vivid scope (项目 module): retains subtle extra vibrancy in light mode while staying harmonious

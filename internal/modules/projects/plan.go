@@ -22,6 +22,7 @@ import (
 // ---------------------------------------------------------------- HTTP
 
 func (m *Module) mountPlan(r chi.Router) {
+	r.Get("/projects-hub/tasks", m.handleListAllTasks)
 	r.Get("/projects-hub/{id}/plan", m.handlePlan)
 	r.Post("/projects-hub/{id}/milestones", m.handleCreateMilestone)
 	r.Put("/projects-hub/milestones/{mid}", m.handleUpdateMilestone)
@@ -46,6 +47,64 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 		return false
 	}
 	return true
+}
+
+// AggregatedTask is a project task enriched with project and milestone titles for cross-project views.
+type AggregatedTask struct {
+	store.Task
+	ProjectName    string `json:"project_name"`
+	MilestoneTitle string `json:"milestone_title,omitempty"`
+}
+
+func (m *Module) handleListAllTasks(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	status := q.Get("status")
+	if status == "" {
+		status = "open"
+	}
+	f := store.TaskFilter{ProjectID: q.Get("project_id")}
+	switch status {
+	case "open":
+		f.Open = true
+	case "done":
+		f.DoneOnly = true
+	case "all":
+	default:
+		writeErr(w, http.StatusBadRequest, errors.New("无效的 status 参数，支持 open | done | all"))
+		return
+	}
+	tasks, err := m.st.ListTasks(f)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	pNames := map[string]string{}
+	archived := map[string]bool{}
+	if ps, err := m.st.ListProjects(); err == nil {
+		for _, p := range ps {
+			pNames[p.ID] = p.Name
+			archived[p.ID] = p.Archived
+		}
+	}
+	mNames := map[string]string{}
+	if ms, err := m.st.ListMilestones(f.ProjectID); err == nil {
+		for _, mi := range ms {
+			mNames[mi.ID] = mi.Title
+		}
+	}
+	includeArchived := q.Get("include_archived") == "1" || f.ProjectID != ""
+	out := make([]AggregatedTask, 0, len(tasks))
+	for _, t := range tasks {
+		if !includeArchived && archived[t.ProjectID] {
+			continue
+		}
+		out = append(out, AggregatedTask{
+			Task:           t,
+			ProjectName:    pNames[t.ProjectID],
+			MilestoneTitle: mNames[t.MilestoneID],
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": out})
 }
 
 func (m *Module) handlePlan(w http.ResponseWriter, r *http.Request) {

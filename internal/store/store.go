@@ -298,6 +298,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateSSHKeys(); err != nil {
 		return err
 	}
+	if err := s.migrateGitAccounts(); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -1191,12 +1194,12 @@ func (s *Store) CreateProject(p Project) (*Project, error) {
 		INSERT INTO projects (
 			id, name, slug, service_type, description, local_dir, build_command,
 			artifact_mappings_json, ignore_patterns_json, default_remote_dir, default_exec_start,
-			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at, updated_at, kind
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at, updated_at, kind, git_account_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, p.ID, strings.TrimSpace(p.Name), p.Slug, p.ServiceType, p.Description,
 		strings.TrimSpace(p.LocalDir), p.BuildCommand, string(mappingsJSON), string(ignoresJSON),
 		strings.TrimSpace(p.DefaultRemoteDir), p.DefaultExecStart, p.PostExtractCmd, p.KeepReleases,
-		envEnc, string(dockerJSON), now, now, p.Kind)
+		envEnc, string(dockerJSON), now, now, p.Kind, strings.TrimSpace(p.GitAccountID))
 	if err != nil {
 		return nil, err
 	}
@@ -1258,6 +1261,8 @@ func (s *Store) DeleteProject(id string) error {
 	}
 	// Local services started from the project keep running and stay managed, just unlinked.
 	_, _ = s.db.Exec(`UPDATE local_services SET project_id='' WHERE project_id=?`, id)
+	_, _ = s.db.Exec(`UPDATE schedule_events SET project_id=NULL WHERE project_id=?`, id)
+	_, _ = s.db.Exec(`UPDATE schedule_todos SET project_id=NULL WHERE project_id=?`, id)
 	return nil
 }
 
@@ -1293,7 +1298,7 @@ func (s *Store) ListProjects() ([]Project, error) {
 const projectCols = `id, name, slug, service_type, description, local_dir, build_command,
 			artifact_mappings_json, ignore_patterns_json, default_remote_dir, default_exec_start,
 			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at, updated_at,
-			kind, repo_remote, github_repo, default_branch, tags_json, note_id, archived, git_cache_json`
+			kind, repo_remote, github_repo, default_branch, git_account_id, tags_json, note_id, archived, git_cache_json`
 
 func (s *Store) scanProject(sc scanner) (*Project, error) {
 	var p Project
@@ -1302,7 +1307,7 @@ func (s *Store) scanProject(sc scanner) (*Project, error) {
 		&p.ID, &p.Name, &p.Slug, &p.ServiceType, &p.Description, &p.LocalDir, &p.BuildCommand,
 		&mappingsJSON, &ignoresJSON, &p.DefaultRemoteDir, &p.DefaultExecStart,
 		&p.PostExtractCmd, &p.KeepReleases, &envJSON, &dockerJSON, &p.CreatedAt, &p.UpdatedAt,
-		&p.Kind, &p.RepoRemote, &p.GithubRepo, &p.DefaultBranch, &tagsJSON, &p.NoteID, &p.Archived, &gitJSON,
+		&p.Kind, &p.RepoRemote, &p.GithubRepo, &p.DefaultBranch, &p.GitAccountID, &tagsJSON, &p.NoteID, &p.Archived, &gitJSON,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

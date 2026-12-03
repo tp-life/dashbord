@@ -74,7 +74,10 @@ CREATE INDEX IF NOT EXISTS idx_schedule_start ON schedule_events(start_at);
 	if err := s.ensureColumn("schedule_events", "project_id", "TEXT"); err != nil {
 		return err
 	}
-	return s.migrateWeakenScheduleFKs()
+	if err := s.migrateWeakenScheduleFKs(); err != nil {
+		return err
+	}
+	return s.migrateScheduleTodos()
 }
 
 // migrateWeakenScheduleFKs removes cross-module hard foreign keys (notes, projects) on schedule_events

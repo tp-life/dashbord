@@ -25,6 +25,7 @@ export type HubProject = Project & {
   repo_remote: string
   github_repo: string
   default_branch: string
+  git_account_id?: string
   tags: string[]
   note_id: string
   archived: boolean
@@ -97,13 +98,30 @@ export interface ImportResult {
 
 export interface ProjectMeta {
   kind?: 'deploy' | 'code'
+  local_dir?: string
+  repo_remote?: string
   github_repo?: string
   default_branch?: string
+  git_account_id?: string
   tags?: string[]
   note_id?: string
   archived?: boolean
   description?: string
   name?: string
+}
+
+export interface ProjectReadme {
+  exists: boolean
+  path?: string
+  name?: string
+  format?: 'markdown' | 'text'
+  content?: string
+  size?: number
+  truncated?: boolean
+  source?: 'local' | 'remote'
+  updated_at?: string
+  html_url?: string
+  raw_base_url?: string
 }
 
 export type RemoteOp = 'fetch' | 'pull' | 'push'
@@ -134,6 +152,10 @@ export const projectsApi = {
   refs: (id: string) => api<GitRef[]>(`${base(id)}/git/refs`),
   remote: (id: string, op: RemoteOp) =>
     api<{ ok: boolean; output: string; error?: string; project: HubProject }>(`${base(id)}/git/${op}`, { method: 'POST' }),
+  readme: (id: string, refresh = false) =>
+    api<ProjectReadme>(`${base(id)}/readme${refresh ? '?refresh=1' : ''}`),
+  readmeAssetUrl: (id: string, relPath: string) =>
+    `${base(id)}/readme/asset?${new URLSearchParams({ path: relPath })}`,
 }
 
 export function isDirty(g?: GitSnapshot): boolean {
@@ -483,3 +505,182 @@ export const releaseApi = {
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)/g
 export const stripAnsi = (s: string) => s.replace(ANSI, '').replace(/\r(?!\n)/g, '\n')
+
+// ---------------------------------------------------------------- remote import & git accounts
+
+export type GitProvider = 'github' | 'gitlab' | 'gitea'
+
+export const BUILTIN_GITHUB_ACCOUNT_ID = 'builtin-github'
+
+export interface GitAccount {
+  id: string
+  name: string
+  provider: GitProvider
+  base_url: string
+  username: string
+  has_token: boolean
+  default_protocol: 'https' | 'ssh'
+  ssh_key_id: string
+  via_proxy: boolean
+  builtin?: boolean
+  auth_source?: 'gh' | 'token' | ''
+  status_error?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface GitAccountInput {
+  name: string
+  provider: GitProvider
+  base_url: string
+  token?: string
+  clear_token?: boolean
+  default_protocol: 'https' | 'ssh'
+  ssh_key_id: string
+  via_proxy: boolean
+}
+
+export interface RemoteRepo {
+  full_name: string
+  name: string
+  description: string
+  language?: string
+  owner?: string
+  clone_http: string
+  clone_ssh: string
+  web_url: string
+  default_branch: string
+  private: boolean
+  archived: boolean
+  updated_at: string
+  project_id?: string
+}
+
+export interface RepoListResult {
+  repos: RemoteRepo[]
+  page: number
+  has_more: boolean
+}
+
+export interface CloneTask {
+  id: string
+  project_id?: string
+  name: string
+  repo_url: string
+  target_dir: string
+  branch?: string
+  depth?: number
+  git_account_id?: string
+  via_proxy?: boolean
+  status: 'running' | 'success' | 'error' | 'cancelled'
+  error?: string
+  started_at: string
+  finished_at?: string
+}
+
+export interface RemoteImportItem {
+  name?: string
+  repo_url: string
+  default_branch?: string
+  github_repo?: string
+  git_account_id?: string
+  description?: string
+}
+
+export interface RemoteImportRequest {
+  items: RemoteImportItem[]
+  mode: 'clone' | 'reference'
+  target_root?: string
+  protocol?: 'https' | 'ssh'
+  ssh_key_id?: string
+  via_proxy?: boolean
+  depth?: number
+}
+
+export interface RemoteImportRefResult {
+  repo_url: string
+  project?: HubProject
+  existed?: boolean
+  error?: string
+}
+
+export interface RemoteImportResponse {
+  mode: 'clone' | 'reference'
+  tasks?: CloneTask[]
+  errors?: { name: string; repo_url: string; error: string }[]
+  results?: RemoteImportRefResult[]
+}
+
+export interface ManagedSSHKey {
+  id: string
+  name: string
+  fingerprint: string
+  has_private_key: boolean
+  has_passphrase: boolean
+}
+
+export const remoteApi = {
+  accounts: () => api<GitAccount[]>('/api/projects-hub/git-accounts'),
+  createAccount: (input: GitAccountInput) =>
+    api<GitAccount>('/api/projects-hub/git-accounts', { method: 'POST', body: JSON.stringify(input) }),
+  updateAccount: (id: string, input: GitAccountInput) =>
+    api<GitAccount>(`/api/projects-hub/git-accounts/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(input) }),
+  deleteAccount: (id: string) =>
+    api(`/api/projects-hub/git-accounts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  listRepos: (accountId: string, opts: { q?: string; page?: number; per_page?: number; owner?: string; visibility?: string; via_proxy?: boolean } = {}) => {
+    const q = new URLSearchParams()
+    if (opts.q) q.set('q', opts.q)
+    if (opts.page && opts.page > 1) q.set('page', String(opts.page))
+    if (opts.per_page) q.set('per_page', String(opts.per_page))
+    if (opts.owner) q.set('owner', opts.owner)
+    if (opts.visibility) q.set('visibility', opts.visibility)
+    if (opts.via_proxy !== undefined) q.set('via_proxy', opts.via_proxy ? '1' : '0')
+    return api<RepoListResult>(`/api/projects-hub/git-accounts/${encodeURIComponent(accountId)}/repos?${q}`)
+  },
+  import: (req: RemoteImportRequest) =>
+    api<RemoteImportResponse>('/api/projects-hub/remote/import', { method: 'POST', body: JSON.stringify(req) }),
+  cloneTasks: () => api<CloneTask[]>('/api/projects-hub/clone-tasks'),
+  cloneTask: (tid: string, since = 0) =>
+    api<{ task: CloneTask; output: string; next: number; truncated: boolean }>(`/api/projects-hub/clone-tasks/${encodeURIComponent(tid)}?since=${since}`),
+  cancelClone: (tid: string) =>
+    api(`/api/projects-hub/clone-tasks/${encodeURIComponent(tid)}/cancel`, { method: 'POST' }),
+  cloneProject: (
+    id: string,
+    body: { target_root: string; dir_name?: string; repo_url?: string; branch?: string; depth?: number; git_account_id?: string; ssh_key_id?: string; via_proxy?: boolean },
+  ) => api<CloneTask>(`${base(id)}/clone`, { method: 'POST', body: JSON.stringify(body) }),
+  bindLocal: (id: string, local_dir: string) =>
+    api<HubProject>(`${base(id)}/bind-local`, { method: 'POST', body: JSON.stringify({ local_dir }) }),
+  sshKeys: () => api<{ ssh_keys: ManagedSSHKey[] }>('/api/deploy/ssh-keys').then((r) => r.ssh_keys || []),
+}
+
+export function isRemoteRef(p: Pick<HubProject, 'local_dir' | 'repo_remote' | 'github_repo'>): boolean {
+  return !p.local_dir && !!(p.repo_remote || p.github_repo)
+}
+
+export function remoteWebUrl(p: Pick<HubProject, 'github_repo' | 'repo_remote'>): string {
+  if (p.github_repo) return `https://github.com/${p.github_repo}`
+  const raw = (p.repo_remote || '').trim()
+  if (!raw) return ''
+  if (/^https?:\/\//i.test(raw)) return raw.replace(/\.git$/i, '')
+  const ssh = raw.match(/^(?:ssh:\/\/)?(?:[^@]+@)?([^:/]+)(?::(\d+))?[:/](.+?)(?:\.git)?$/i)
+  if (ssh) {
+    const [, host, , path] = ssh
+    return `https://${host}/${path.replace(/^\/+/, '')}`
+  }
+  return ''
+}
+
+export function parseGitUrlMeta(raw: string): { name: string; githubRepo: string; isSSH: boolean; isHTTP: boolean } {
+  const u = raw.trim().replace(/\/+$/, '')
+  if (!u) return { name: '', githubRepo: '', isSSH: false, isHTTP: false }
+  const isHTTP = /^https?:\/\//i.test(u)
+  const isSSH = /^ssh:\/\//i.test(u) || /^git\+ssh:\/\//i.test(u) || (!u.includes('://') && /^[^/\s]+:.+/.test(u))
+  const clean = u.replace(/[?#].*$/, '')
+  const lastSep = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf(':'))
+  const name = (lastSep >= 0 ? clean.slice(lastSep + 1) : clean).replace(/\.git$/i, '').trim()
+
+  let githubRepo = ''
+  const ghMatch = clean.match(/(?:https?:\/\/|ssh:\/\/[^@]+@|[^@\s]+@)(?:www\.|ssh\.)?github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?$/i)
+  if (ghMatch) githubRepo = ghMatch[1]
+  return { name, githubRepo, isSSH, isHTTP }
+}

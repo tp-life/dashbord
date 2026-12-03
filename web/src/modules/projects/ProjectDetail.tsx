@@ -4,7 +4,13 @@ import {
   ArrowUp,
   ArrowUpDown,
   Archive,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  Cloud,
   FileDiff as FileDiffIcon,
+  FolderOpen,
   MonitorPlay,
   ArchiveRestore,
   Copy,
@@ -22,6 +28,7 @@ import {
 import { api } from '../../api'
 import type { Deployment } from '../../types'
 import { useShell } from '../../shell/context'
+import { openLink, useLiveEvent } from '../../shell/live'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, Tag, type Tone } from '../../ui/kit'
 import { HostLink } from '../tailscale/frp/FrpPages'
 import { DiffList, FileHeader, PatchBody } from './DiffView'
@@ -29,16 +36,23 @@ import { GRAPH_COLORS, layoutGraph } from './graph'
 import { CITab, StateIcon } from './CITab'
 import { ScriptsTab } from './ScriptsTab'
 import { LocalRunCard, type ProjectLocal } from './LocalRunCard'
+import { ReadmeCard } from './ReadmeCard'
 import { OpenButton, ReleaseDialog } from './ProjectTools'
 import { ProjectAvatar, StatusBlock } from './visual'
+import { FolderPickerModal } from '../deploy/components/FolderPickerModal'
+import { CloneProjectDialog } from './CloneProjectDialog'
 import { dueLabel, PlanTab, type PlanFocus } from './PlanTab'
-import { openOccurrence, scheduleApi, type Occurrence } from '../schedule/api'
+import { openOccurrence, scheduleApi, todoApi, type Occurrence, type ScheduleTodo, type TodoList } from '../schedule/api'
 import { SourceIcon } from '../schedule/views'
 import { EventDialog } from '../schedule/EventDialog'
+import { PromoteTodoDialog, TodoDialog } from '../schedule/TodoDialog'
 import {
   isDirty,
+  isRemoteRef,
   projectsApi,
   relTime,
+  remoteApi,
+  remoteWebUrl,
   shortSha,
   type Commit,
   type CommitDetail,
@@ -66,12 +80,15 @@ export const TABS: { value: DetailTab; label: string }[] = [
 ]
 // A service without a local repository (Docker image, adopted service): only deploy and plan.
 const REPOLESS_TABS: DetailTab[] = ['deploy', 'plan']
+// A remote-reference project (not yet cloned locally): overview, plan, GitHub CI and deploy.
+const REMOTE_REF_TABS: DetailTab[] = ['overview', 'plan', 'ci', 'deploy']
 
 const OP_LABEL: Record<RemoteOp, string> = { fetch: 'Fetch', pull: 'Pull', push: 'Push' }
 
 export function ProjectDetail({
   project,
   focus,
+  onConsumeFocus,
   onChanged,
   onRemoved,
   renderDeploy,
@@ -80,6 +97,7 @@ export function ProjectDetail({
 }: {
   project: HubProject
   focus?: PlanFocus | null
+  onConsumeFocus?: (seq: number) => void
   onChanged: (p: HubProject) => void
   onRemoved: (id: string) => void
   /** The 部署 tab (rendered by the deploy controller, which owns its dialogs). */
@@ -90,7 +108,9 @@ export function ProjectDetail({
   local?: ProjectLocal
 }) {
   const { notify, confirm } = useShell()
-  const repoless = !project.local_dir
+  const remoteRef = isRemoteRef(project)
+  const repoless = !project.local_dir && !remoteRef
+  const hasLocal = !!project.local_dir
   const homeTab: DetailTab = repoless ? 'deploy' : 'overview'
   const [tab, setTab] = useState<DetailTab>(homeTab)
   const [status, setStatus] = useState<GitStatus | null>(null)
@@ -98,6 +118,9 @@ export function ProjectDetail({
   const [running, setRunning] = useState<RemoteOp | null>(null)
   const [opOutput, setOpOutput] = useState<{ op: RemoteOp; ok: boolean; text: string } | null>(null)
   const [seq, setSeq] = useState(0) // bumps after remote ops so tabs reload
+  const [cloning, setCloning] = useState(false)
+  const [bindingLocal, setBindingLocal] = useState(false)
+  const [bindingBusy, setBindingBusy] = useState(false)
 
   const loadStatus = useCallback(async () => {
     if (!project.local_dir) return
@@ -115,19 +138,30 @@ export function ProjectDetail({
     setStatus(null)
     setStatusErr('')
     setOpOutput(null)
-    setTab(project.local_dir ? 'overview' : 'deploy')
+    setTab(project.local_dir || isRemoteRef(project) ? 'overview' : 'deploy')
     loadStatus()
   }, [project.id, loadStatus])
   // A task / milestone reference (calendar, reminder) opens the plan.
   useEffect(() => {
     if (!focus) return
-    if (focus.ref.startsWith('tab:')) setTab(focus.ref.slice(4) as DetailTab)
-    else if (focus.ref === 'deploy' || focus.ref.startsWith('deploy:')) setTab('deploy')
+    if (focus.ref.startsWith('tab:')) {
+      setTab(focus.ref.slice(4) as DetailTab)
+      onConsumeFocus?.(focus.seq)
+    } else if (focus.ref === 'deploy' || focus.ref.startsWith('deploy:')) setTab('deploy')
     else if (focus.ref.startsWith('run:')) setTab('ci')
     else if (focus.ref.startsWith('script:')) setTab('scripts')
-    else if (focus.ref === 'release') setTab('branches')
-    else setTab('plan')
-  }, [focus])
+    else if (focus.ref === 'release') {
+      setTab('branches')
+      onConsumeFocus?.(focus.seq)
+    } else setTab('plan')
+  }, [focus, onConsumeFocus])
+  const handleTabChange = useCallback(
+    (next: DetailTab) => {
+      if (focus) onConsumeFocus?.(focus.seq)
+      setTab(next)
+    },
+    [focus, onConsumeFocus],
+  )
   const focusRun = focus?.ref.startsWith('run:') ? Number(focus.ref.slice(4)) : null
   const focusScript = focus?.ref.startsWith('script:') ? focus.ref.slice(7) : null
   const planFocus = focus && /^(task|milestone):/.test(focus.ref) ? focus : null
@@ -160,6 +194,23 @@ export function ProjectDetail({
 
   const g = status || project.git
   const dirtyCount = g ? g.changed + g.untracked + (g.conflicted || 0) : 0
+  const webUrl = remoteWebUrl(project)
+  const canCloneRemote = !!(project.repo_remote || project.github_repo)
+  const localMissing = hasLocal && canCloneRemote && (statusErr.includes('不存在') || statusErr.includes('no such file') || !!g?.error?.includes('本地目录不存在'))
+
+  const bindDirectory = async (dir: string) => {
+    setBindingLocal(false)
+    setBindingBusy(true)
+    try {
+      const updated = await remoteApi.bindLocal(project.id, dir)
+      onChanged(updated)
+      notify(`已绑定本地目录：${updated.local_dir}`)
+    } catch (e: any) {
+      notify('绑定本地目录失败：' + e.message, true)
+    } finally {
+      setBindingBusy(false)
+    }
+  }
 
   const remove = () =>
     confirm({
@@ -198,24 +249,51 @@ export function ProjectDetail({
         description={project.description || undefined}
         meta={
           <>
-            {repoless ? <span>没有本地仓库</span> : <span className="font-mono">{project.local_dir}</span>}
-            {g?.branch && (
+            {remoteRef ? (
+              <>
+                <Pill tone="info">
+                  <Cloud className="h-3 w-3" /> 仅远程引用
+                </Pill>
+                <span className="truncate font-mono">{project.repo_remote || project.github_repo}</span>
+                {webUrl && (
+                  <a href={webUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-tone-info hover:underline">
+                    <ExternalLink className="h-3 w-3" /> 打开远端
+                  </a>
+                )}
+              </>
+            ) : repoless ? (
+              <span>没有本地仓库</span>
+            ) : (
+              <span className="font-mono">{project.local_dir}</span>
+            )}
+            {hasLocal && g?.branch && (
               <span className="inline-flex items-center gap-1">
                 <GitBranch className="h-3.5 w-3.5" />
                 <span className="font-mono">{g.branch}</span>
                 {g.upstream && <span className="text-muted-soft">→ {g.upstream}</span>}
               </span>
             )}
-            {g && g.ahead > 0 && <Pill tone="warn">↑{g.ahead} 待推送</Pill>}
-            {g && g.behind > 0 && <Pill tone="info">↓{g.behind} 落后</Pill>}
-            {dirtyCount > 0 && <Pill tone="warn" dot>{dirtyCount} 个改动</Pill>}
-            {g && !isDirty(g) && g.is_repo && g.ahead === 0 && g.behind === 0 && <Pill tone="ok" dot>干净</Pill>}
+            {hasLocal && g && g.ahead > 0 && <Pill tone="warn">↑{g.ahead} 待推送</Pill>}
+            {hasLocal && g && g.behind > 0 && <Pill tone="info">↓{g.behind} 落后</Pill>}
+            {hasLocal && dirtyCount > 0 && <Pill tone="warn" dot>{dirtyCount} 个改动</Pill>}
+            {hasLocal && g && !isDirty(g) && g.is_repo && g.ahead === 0 && g.behind === 0 && <Pill tone="ok" dot>干净</Pill>}
           </>
         }
         actions={
           <>
-            {!repoless && <OpenButton project={project} />}
-            {!repoless && (['fetch', 'pull', 'push'] as RemoteOp[]).map((op) => {
+            {remoteRef && (
+              <>
+                <button type="button" className="ui-btn ui-btn-primary" onClick={() => setCloning(true)}>
+                  <Download className="h-3.5 w-3.5" /> 一键克隆到本地
+                </button>
+                <button type="button" className="ui-btn" disabled={bindingBusy} onClick={() => setBindingLocal(true)}>
+                  {bindingBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderOpen className="h-3.5 w-3.5" />}
+                  绑定本地目录
+                </button>
+              </>
+            )}
+            {hasLocal && <OpenButton project={project} />}
+            {hasLocal && (['fetch', 'pull', 'push'] as RemoteOp[]).map((op) => {
               const Icon = op === 'fetch' ? RefreshCw : op === 'pull' ? Download : Upload
               return (
                 <button key={op} type="button" className="ui-btn" disabled={!!running || !g?.is_repo} onClick={() => runOp(op)} title={opHint(op)}>
@@ -226,7 +304,7 @@ export function ProjectDetail({
                 </button>
               )
             })}
-            {!repoless && <button type="button" className="ui-btn" disabled={!g?.is_repo || !!running} onClick={() => setReleasing(true)} title="打标签、生成更新日志、推送并可创建 GitHub Release">
+            {hasLocal && <button type="button" className="ui-btn" disabled={!g?.is_repo || !!running} onClick={() => setReleasing(true)} title="打标签、生成更新日志、推送并可创建 GitHub Release">
               <TagIcon className="h-3.5 w-3.5" />
               发布
             </button>}
@@ -235,24 +313,37 @@ export function ProjectDetail({
                 {
                   label: '复制本地路径',
                   icon: Copy,
-                  hidden: repoless,
+                  hidden: !hasLocal,
                   onClick: () => navigator.clipboard.writeText(project.local_dir).then(() => notify('已复制路径')),
                 },
                 {
-                  label: '在 GitHub 打开',
+                  label: '复制远端地址',
+                  icon: Copy,
+                  hidden: !project.repo_remote,
+                  onClick: () => navigator.clipboard.writeText(project.repo_remote).then(() => notify('已复制远端地址')),
+                },
+                {
+                  label: project.github_repo ? '在 GitHub 打开' : '在远端仓库打开',
                   icon: ExternalLink,
-                  hidden: !project.github_repo,
-                  onClick: () => window.open(`https://github.com/${project.github_repo}`, '_blank', 'noopener'),
+                  hidden: !webUrl,
+                  onClick: () => window.open(webUrl, '_blank', 'noopener'),
+                },
+                {
+                  label: '重新绑定本地目录',
+                  icon: FolderOpen,
+                  hidden: repoless,
+                  onClick: () => setBindingLocal(true),
                 },
                 {
                   label: '重新读取仓库信息',
                   icon: RefreshCw,
-                  hidden: repoless,
+                  hidden: !hasLocal,
                   onClick: () =>
                     projectsApi.refresh(project.id).then(
                       (p) => {
                         onChanged(p)
                         loadStatus()
+                        setSeq((s) => s + 1)
                       },
                       (e) => notify(e.message, true),
                     ),
@@ -271,19 +362,54 @@ export function ProjectDetail({
           <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap font-mono text-[12px] leading-relaxed">{opOutput.text}</pre>
         </Notice>
       )}
-      {statusErr && <Notice tone="error">无法读取仓库：{statusErr}</Notice>}
+      {statusErr && (
+        <Notice
+          tone="error"
+          action={
+            localMissing ? (
+              <div className="flex items-center gap-1.5">
+                <button type="button" className="ui-btn ui-btn-primary h-7 px-2.5 text-[12px]" onClick={() => setCloning(true)}>
+                  <Download className="h-3 w-3" /> 一键克隆到本地
+                </button>
+                <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" onClick={() => setBindingLocal(true)}>
+                  <FolderOpen className="h-3 w-3" /> 重新绑定目录
+                </button>
+              </div>
+            ) : undefined
+          }
+        >
+          无法读取仓库：{statusErr}
+        </Notice>
+      )}
 
       <Segmented
-        options={(repoless ? TABS.filter((t) => REPOLESS_TABS.includes(t.value)).sort((a, b) => REPOLESS_TABS.indexOf(a.value) - REPOLESS_TABS.indexOf(b.value)) : TABS).map((t) => ({
+        options={(repoless
+          ? TABS.filter((t) => REPOLESS_TABS.includes(t.value)).sort((a, b) => REPOLESS_TABS.indexOf(a.value) - REPOLESS_TABS.indexOf(b.value))
+          : remoteRef
+            ? TABS.filter((t) => REMOTE_REF_TABS.includes(t.value)).sort((a, b) => REMOTE_REF_TABS.indexOf(a.value) - REMOTE_REF_TABS.indexOf(b.value))
+            : TABS
+        ).map((t) => ({
           ...t,
           count: t.value === 'changes' && dirtyCount > 0 ? dirtyCount : undefined,
         }))}
         value={tab}
-        onChange={setTab}
+        onChange={handleTabChange}
       />
 
-      {tab === 'overview' && <Overview project={project} status={status} onChanged={onChanged} onOpen={(t) => setTab(t)} local={local} />}
-      {tab === 'plan' && <PlanTab projectId={project.id} focus={planFocus} />}
+      {tab === 'overview' && (
+        <Overview
+          project={project}
+          status={status}
+          onChanged={onChanged}
+          onOpen={handleTabChange}
+          local={local}
+          seq={seq}
+          onClone={() => setCloning(true)}
+          onBindLocal={() => setBindingLocal(true)}
+          bindingBusy={bindingBusy}
+        />
+      )}
+      {tab === 'plan' && <PlanTab projectId={project.id} focus={planFocus} onConsumeFocus={onConsumeFocus} />}
       {tab === 'commits' && <CommitsTab projectId={project.id} githubRepo={project.github_repo} seq={seq} />}
       {tab === 'scripts' && <ScriptsTab project={project} focusRun={focusScript} onRunLocal={local?.openRun} />}
       {releasing && (
@@ -300,6 +426,23 @@ export function ProjectDetail({
       {tab === 'changes' && <ChangesTab projectId={project.id} status={status} onReload={loadStatus} />}
       {tab === 'branches' && <BranchesTab projectId={project.id} seq={seq} />}
       {tab === 'deploy' && renderDeploy(focus && focus.ref.startsWith('deploy') ? focus : null)}
+      {cloning && (
+        <CloneProjectDialog
+          project={project}
+          onClose={() => setCloning(false)}
+          onCloned={(p) => {
+            onChanged(p)
+            notify(`已克隆到本地：${p.local_dir}`)
+          }}
+        />
+      )}
+      <FolderPickerModal
+        open={bindingLocal}
+        initialPath={project.local_dir || '~/Work'}
+        title={`绑定本地仓库目录 · ${project.name}`}
+        onClose={() => setBindingLocal(false)}
+        onSelect={bindDirectory}
+      />
     </Page>
   )
 }
@@ -318,21 +461,34 @@ function Overview({
   onChanged,
   onOpen,
   local,
+  seq,
+  onClone,
+  onBindLocal,
+  bindingBusy,
 }: {
   project: HubProject
   status: GitStatus | null
   onChanged: (p: HubProject) => void
   onOpen: (t: DetailTab) => void
   local?: ProjectLocal
+  seq?: number
+  onClone: () => void
+  onBindLocal: () => void
+  bindingBusy?: boolean
 }) {
-  const { notify } = useShell()
+  const remoteRef = isRemoteRef(project)
+  const webUrl = remoteWebUrl(project)
   const [recent, setRecent] = useState<Commit[] | null>(null)
   const [deps, setDeps] = useState<Deployment[] | null>(null)
   useEffect(() => {
-    projectsApi.log(project.id, { limit: 6 }).then(setRecent, () => setRecent([]))
+    if (!remoteRef && project.local_dir) {
+      projectsApi.log(project.id, { limit: 6 }).then(setRecent, () => setRecent([]))
+    } else {
+      setRecent([])
+    }
     if (project.kind === 'deploy') api<Deployment[]>(`/api/deployments?project_id=${encodeURIComponent(project.id)}`).then(setDeps, () => setDeps([]))
     else setDeps(null)
-  }, [project.id, project.kind])
+  }, [project.id, project.kind, project.local_dir, remoteRef])
 
   const g = status || project.git
   const conflicted = g?.conflicted || 0
@@ -342,10 +498,113 @@ function Overview({
   const svcBad = svcs.filter((x) => x.status.state === 'failed' || x.status.state === 'not-found').length
   const depRunning = deps?.filter((d) => d.runtime_status === 'running').length || 0
   const depBad = deps?.filter((d) => d.runtime_status === 'failed' || d.runtime_status === 'stopped').length || 0
-  const workTone: Tone = !g?.is_repo ? 'neutral' : g.error || conflicted > 0 ? 'error' : dirty > 0 ? 'warn' : 'ok'
+  const workTone: Tone = remoteRef ? 'info' : !g?.is_repo ? 'neutral' : g.error || conflicted > 0 ? 'error' : dirty > 0 ? 'warn' : 'ok'
   const syncTone: Tone = !g?.is_repo || !g.upstream ? 'neutral' : g.ahead > 0 ? 'warn' : g.behind > 0 ? 'info' : 'ok'
   const localTone: Tone = svcBad > 0 ? 'error' : svcs.length > 0 && svcRunning === svcs.length ? 'ok' : svcRunning > 0 ? 'info' : 'neutral'
   const deployTone: Tone = project.kind !== 'deploy' || !deps?.length ? 'neutral' : depBad > 0 ? 'error' : depRunning === deps.length ? 'ok' : 'warn'
+
+  if (remoteRef) {
+    return (
+      <div className="space-y-5">
+        <div className="ui-card flex flex-wrap items-center justify-between gap-4 border-tone-info-bright/50 bg-tone-info-soft/40 px-5 py-4">
+          <div className="flex min-w-0 items-start gap-3.5">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-tone-info-soft text-tone-info-bright">
+              <Cloud className="h-5 w-5" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-[14px] font-semibold text-ink">项目尚未克隆到本地（仅远程引用）</div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-muted">
+                <span className="truncate font-mono">{project.repo_remote || project.github_repo}</span>
+                {webUrl && (
+                  <a href={webUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-tone-info hover:underline">
+                    <ExternalLink className="h-3 w-3" /> 在远端仓库打开
+                  </a>
+                )}
+              </div>
+              <div className="mt-1 text-[12px] text-muted">
+                当前可正常使用项目计划、任务与 GitHub CI；克隆到本地或绑定已有目录后，即可解锁 Git 状态、提交历史、Diff、脚本与本地运行。
+              </div>
+            </div>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button type="button" className="ui-btn ui-btn-primary" onClick={onClone}>
+              <Download className="h-3.5 w-3.5" /> 一键克隆到本地
+            </button>
+            <button type="button" className="ui-btn" disabled={bindingBusy} onClick={onBindLocal}>
+              {bindingBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderOpen className="h-3.5 w-3.5" />}
+              绑定已有本地目录
+            </button>
+          </div>
+        </div>
+
+        <div className="grid gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+          <UpcomingCard projectId={project.id} onPlan={() => onOpen('plan')} />
+          <div className="space-y-5">
+            <Card title="远程仓库" accent="info">
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[13px]">
+                <dt className="text-muted">状态</dt>
+                <dd className="text-tone-info">仅远程引用（未克隆）</dd>
+                <dt className="text-muted">远端地址</dt>
+                <dd className="truncate font-mono text-[12px]" title={project.repo_remote}>
+                  {project.repo_remote || <span className="text-muted-soft">未设置</span>}
+                </dd>
+                <dt className="text-muted">远端链接</dt>
+                <dd>
+                  {webUrl ? (
+                    <a className="font-mono text-[12px] text-tone-info hover:underline" href={webUrl} target="_blank" rel="noreferrer">
+                      {project.github_repo || webUrl}
+                    </a>
+                  ) : (
+                    <span className="text-muted-soft">—</span>
+                  )}
+                </dd>
+                <dt className="text-muted">默认分支</dt>
+                <dd className="font-mono text-[12px]">{project.default_branch || '—'}</dd>
+              </dl>
+            </Card>
+            <Card
+              title="部署"
+              accent={deployTone}
+              actions={
+                project.kind === 'deploy' ? (
+                  <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={() => onOpen('deploy')}>
+                    管理部署
+                  </button>
+                ) : undefined
+              }
+            >
+              {project.kind !== 'deploy' ? (
+                <div className="space-y-3 text-[13px] text-muted">
+                  <p>克隆代码到本地后，可配置构建产物并发布到一台或多台远程机器。</p>
+                  <button type="button" className="ui-btn" onClick={() => onOpen('deploy')}>
+                    <Rocket className="h-3.5 w-3.5" /> 配置部署
+                  </button>
+                </div>
+              ) : deps === null ? (
+                <div className="text-[13px] text-muted">加载中…</div>
+              ) : deps.length === 0 ? (
+                <div className="text-[13px] text-muted">还没有部署实例</div>
+              ) : (
+                <div className="space-y-2">
+                  {deps.map((d) => (
+                    <div key={d.id} className="flex items-center gap-2 text-[13px]">
+                      <span className={`h-2 w-2 shrink-0 rounded-full ${d.runtime_status === 'running' ? 'bg-tone-ok-bright' : d.runtime_status === 'stopped' || d.runtime_status === 'failed' ? 'bg-tone-error-bright' : 'bg-tone-muted'}`} />
+                      <HostLink hostId={d.host_id} name={d.host_name} />
+                      {d.instance_name && <Tag>{d.instance_name}</Tag>}
+                      <button type="button" className="ml-auto truncate font-mono text-[11.5px] text-muted hover:text-ink" onClick={() => onOpen('deploy')}>
+                        {d.current_release || '未部署'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          </div>
+        </div>
+        <ReadmeCard project={project} refreshKey={seq} />
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-5">
@@ -496,15 +755,25 @@ function Overview({
         </Card>
       </div>
     </div>
+    <ReadmeCard project={project} refreshKey={seq} />
     </div>
   )
 }
 
-/** Next two weeks of this project's tasks, milestones and attached events. */
+/** Next two weeks of this project's tasks, milestones, attached events, and linked personal todos. */
 function UpcomingCard({ projectId, onPlan }: { projectId: string; onPlan: () => void }) {
+  const { notify } = useShell()
   const [items, setItems] = useState<Occurrence[] | null>(null)
+  const [linkedTodos, setLinkedTodos] = useState<ScheduleTodo[]>([])
+  const [todoLists, setTodoLists] = useState<TodoList[]>([])
+  const [showUndated, setShowUndated] = useState(false)
   const [dialog, setDialog] = useState<Occurrence | null>(null)
+  const [todoDlg, setTodoDlg] = useState<ScheduleTodo | null>(null)
+  const [promoteTodo, setPromoteTodo] = useState<ScheduleTodo | null>(null)
   const [seq, setSeq] = useState(0)
+
+  const reload = useCallback(() => setSeq((n) => n + 1), [])
+
   useEffect(() => {
     const from = new Date()
     from.setHours(0, 0, 0, 0)
@@ -514,38 +783,163 @@ function UpcomingCard({ projectId, onPlan }: { projectId: string; onPlan: () => 
       (all) => setItems(all.filter((o) => o.project_id === projectId && !o.done)),
       () => setItems([]),
     )
+    todoApi.list({ project_id: projectId }).then(setLinkedTodos, () => setLinkedTodos([]))
+    todoApi.lists().then((r) => setTodoLists(r.lists), () => {})
   }, [projectId, seq])
+
+  useLiveEvent((m) => {
+    if (m.type === 'schedule.changed' || m.type === 'projects.changed') reload()
+  })
+
+  const overdueTodos = useMemo(() => linkedTodos.filter((t) => !!t.overdue && !t.done), [linkedTodos])
+  const undatedTodos = useMemo(() => linkedTodos.filter((t) => !t.due_at && !t.done), [linkedTodos])
+  // Avoid duplicating a dated overdue todo that already appears in today's occurrences window.
+  const upcomingItems = useMemo(() => {
+    if (!items) return null
+    const overdueIds = new Set(overdueTodos.map((t) => t.id))
+    return items.filter((o) => !(o.source === 'todo' && o.ref && overdueIds.has(o.ref)))
+  }, [items, overdueTodos])
+
+  const toggleTodo = async (id: string, title: string) => {
+    try {
+      const res = await todoApi.toggle(id, true)
+      if (res.next) notify(`已完成「${title}」，已生成下次待办`)
+      else notify(`已完成待办：${title}`)
+      reload()
+    } catch (e: any) {
+      notify('更新待办失败：' + e.message, true)
+    }
+  }
+
   return (
     <Card
       title="近期安排"
-      description="未来 14 天的任务、里程碑和关联日程"
+      description="逾期待办、未来 14 天的任务、里程碑与关联日程"
       actions={
         <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={onPlan}>
           计划
         </button>
       }
     >
-      {items === null ? (
+      {upcomingItems === null ? (
         <div className="text-[13px] text-muted">加载中…</div>
-      ) : items.length === 0 ? (
+      ) : upcomingItems.length === 0 && overdueTodos.length === 0 && undatedTodos.length === 0 ? (
         <div className="text-[13px] text-muted">没有安排</div>
       ) : (
-        <div className="space-y-1.5">
-          {items.slice(0, 8).map((o) => (
-            <button
-              key={o.id + o.start}
-              type="button"
-              className="flex w-full items-center gap-2 text-left text-[13px] hover:text-ink"
-              onClick={() => openOccurrence(o, setDialog)}
-            >
-              <span className="w-24 shrink-0 text-[12px] text-muted">{dueLabel(o.start, o.all_day)}</span>
-              <SourceIcon o={o} />
-              <span className="min-w-0 flex-1 truncate text-body">{o.title}</span>
-            </button>
-          ))}
+        <div className="space-y-2.5">
+          {overdueTodos.length > 0 && (
+            <div className="space-y-1.5">
+              {overdueTodos.map((t) => (
+                <div key={`ov:${t.id}`} className="flex w-full items-center gap-2 text-left text-[13px]">
+                  <span className="w-24 shrink-0 text-[12px] font-medium text-tone-error">
+                    {t.due_at ? dueLabel(t.due_at, t.all_day) : ''} · 逾期
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void toggleTodo(t.id, t.title)}
+                    className="shrink-0 text-tone-error hover:opacity-80"
+                    title="勾选完成待办"
+                    aria-label="勾选完成待办"
+                  >
+                    <Circle className="h-3.5 w-3.5" />
+                  </button>
+                  <button type="button" onClick={() => setTodoDlg(t)} className="min-w-0 flex-1 truncate text-left text-body hover:text-ink">
+                    {t.title}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {upcomingItems.length > 0 && (
+            <div className="space-y-1.5">
+              {upcomingItems.slice(0, 8).map((o) => (
+                <div key={o.id + o.start} className="flex w-full items-center gap-2 text-left text-[13px]">
+                  <span className="w-24 shrink-0 text-[12px] text-muted">{dueLabel(o.start, o.all_day)}</span>
+                  {o.source === 'todo' && o.ref ? (
+                    <button
+                      type="button"
+                      onClick={() => void toggleTodo(o.ref!, o.title)}
+                      className="shrink-0 text-[var(--cal-todo-solid)] hover:opacity-80"
+                      title="勾选完成待办"
+                      aria-label="勾选完成待办"
+                    >
+                      {o.done ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Circle className="h-3.5 w-3.5" />}
+                    </button>
+                  ) : (
+                    <SourceIcon o={o} />
+                  )}
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 truncate text-left text-body hover:text-ink"
+                    onClick={() =>
+                      openOccurrence(o, setDialog, (occ) => {
+                        if (occ.ref) todoApi.get(occ.ref).then(setTodoDlg, () => {})
+                      })
+                    }
+                  >
+                    {o.title}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {undatedTodos.length > 0 && (
+            <div className={upcomingItems.length > 0 || overdueTodos.length > 0 ? 'border-t border-hairline-soft pt-2' : ''}>
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setShowUndated((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[12px] font-medium text-muted hover:text-ink"
+                >
+                  {showUndated ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                  关联的个人待办（无日期）
+                  <span className="font-mono text-[11px]">{undatedTodos.length}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openLink({ module: 'schedule', tab: 'todos' })}
+                  className="text-[11.5px] text-muted hover:text-primary"
+                >
+                  去待办
+                </button>
+              </div>
+              {showUndated && (
+                <div className="mt-1.5 space-y-1 pl-1">
+                  {undatedTodos.map((t) => (
+                    <div key={t.id} className="flex items-center gap-2 text-[12.5px]">
+                      <button
+                        type="button"
+                        onClick={() => void toggleTodo(t.id, t.title)}
+                        className="shrink-0 text-[var(--cal-todo-solid)] hover:opacity-80"
+                        title="勾选完成"
+                        aria-label="勾选完成"
+                      >
+                        <Circle className="h-3.5 w-3.5" />
+                      </button>
+                      <button type="button" onClick={() => setTodoDlg(t)} className="min-w-0 flex-1 truncate text-left text-body hover:text-ink">
+                        {t.title}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
-      {dialog && <EventDialog event={dialog} onClose={() => setDialog(null)} onSaved={() => setSeq((n) => n + 1)} />}
+      {dialog && <EventDialog event={dialog} onClose={() => setDialog(null)} onSaved={reload} />}
+      {todoDlg && (
+        <TodoDialog
+          todo={todoDlg}
+          lists={todoLists}
+          onClose={() => setTodoDlg(null)}
+          onSaved={reload}
+          onPromote={(td) => setPromoteTodo(td)}
+        />
+      )}
+      {promoteTodo && <PromoteTodoDialog todo={promoteTodo} onClose={() => setPromoteTodo(null)} onPromoted={reload} />}
     </Card>
   )
 }

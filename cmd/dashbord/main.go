@@ -148,6 +148,7 @@ func main() {
 
 	projectsMod := projects.New(st)
 	projectsMod.Events = bus
+	projectsMod.ProxyResolver = integSet.ProxyResolver
 	projectsMod.Detect = func(dir string) (string, string) {
 		d := deploy.DetectLocalProject(dir)
 		return d.ServiceType, d.BuildCommand

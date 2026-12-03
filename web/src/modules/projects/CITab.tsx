@@ -143,7 +143,7 @@ export function CITab({ project, focusRun }: { project: HubProject; onChanged: (
             <span className="min-w-0 truncate font-mono text-[12.5px]">
               {local.repo.remote ? (
                 <>
-                  <span className="text-muted">{local.repo.remote_name} · </span>
+                  {local.repo.remote_name && <span className="text-muted">{local.repo.remote_name} · </span>}
                   {local.repo.remote}
                 </>
               ) : (
@@ -186,15 +186,46 @@ export function CITab({ project, focusRun }: { project: HubProject; onChanged: (
       <Card
         flush
         title="Workflows"
-        description={`读取本地 ${'.github/workflows'}`}
+        description={project.local_dir ? `读取本地 ${'.github/workflows'}` : '项目尚未克隆到本地，显示远端 GitHub Workflows'}
         actions={
-          <button type="button" className="ui-btn h-8" onClick={() => setGen(true)} disabled={!project.local_dir}>
-            <Plus className="h-3.5 w-3.5" /> 添加 CI 脚本
-          </button>
+          project.local_dir ? (
+            <button type="button" className="ui-btn h-8" onClick={() => setGen(true)}>
+              <Plus className="h-3.5 w-3.5" /> 添加 CI 脚本
+            </button>
+          ) : undefined
         }
       >
         {!local ? (
           <div className="p-5 text-[13px] text-muted">加载中…</div>
+        ) : !project.local_dir ? (
+          remote === null ? (
+            <div className="p-5 text-[13px] text-muted">{authed && repo ? '正在读取远端 Workflows…' : '配置 GitHub 凭据后可查看远端 Workflows 与运行记录'}</div>
+          ) : remote.length === 0 ? (
+            <div className="p-5 text-[13px] text-muted">远端仓库尚未配置 GitHub Actions Workflows</div>
+          ) : (
+            remote.map((rw) => (
+              <div key={rw.id} className="flex items-center gap-3 border-b border-hairline-soft px-5 py-3 last:border-b-0">
+                <FileCode2 className="h-4 w-4 shrink-0 text-muted-soft" />
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={rw.html_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[13px] font-medium text-ink hover:text-tone-info hover:underline"
+                    >
+                      {rw.name}
+                    </a>
+                    <span className="font-mono text-[11.5px] text-muted">{rw.path}</span>
+                    {rw.state !== 'active' && <Tag>{rw.state}</Tag>}
+                  </span>
+                </span>
+                <a href={rw.html_url} target="_blank" rel="noreferrer" className="ui-btn ui-btn-ghost h-7 shrink-0 px-2 text-[12px]">
+                  <ExternalLink className="h-3.5 w-3.5" /> 查看
+                </a>
+              </div>
+            ))
+          )
         ) : local.workflows.length === 0 ? (
           <div className="p-5">
             <EmptyState

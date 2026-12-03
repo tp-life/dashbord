@@ -1,23 +1,54 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { CalendarDays, CalendarRange, ChevronLeft, ChevronRight, List, Plus } from 'lucide-react'
+import {
+  CalendarClock,
+  CalendarDays,
+  CalendarRange,
+  CheckCircle2,
+  CheckSquare,
+  ChevronLeft,
+  ChevronRight,
+  FolderGit2,
+  Inbox,
+  Layers,
+  List,
+  ListTodo,
+  Pencil,
+  Plus,
+  Sun,
+} from 'lucide-react'
+import { api } from '../../api'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
 import { OPEN_REF_EVENT, openLink, useLiveEvent } from '../../shell/live'
-import { openOccurrence, scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from './api'
-import { addDays, addMinutes, fmtTime, startOfDay, startOfMonth, startOfWeek, isPastDay, PAST_DAY_MSG } from './dates'
+import { projectColor } from '../projects/visual'
+import { TaskDialog } from '../projects/PlanDialogs'
+import {
+  NO_REMINDER,
+  openOccurrence,
+  scheduleApi,
+  todoApi,
+  type AggregatedProjectTask,
+  type EventInput,
+  type Occurrence,
+  type ScheduleEvent,
+  type ScheduleTodo,
+  type TodoCounts,
+  type TodoInput,
+  type TodoList,
+  type TodoSmartView,
+} from './api'
+import { addDays, addMinutes, fmtTime, isPastDay, PAST_DAY_MSG, startOfDay, startOfMonth, startOfWeek } from './dates'
 import { EventDialog } from './EventDialog'
 import { nextHalfHour, QuickAdd, whenLabel } from './QuickAdd'
+import { PromoteTodoDialog, TodoDialog, TodoListDialog } from './TodoDialog'
+import { TodosView, type TodoScope } from './TodosView'
 import { AgendaView, KIND_COLOR, KIND_LABEL, kindOf, MonthView, WeekView, type ViewProps } from './views'
 
-export type ScheduleTab = 'agenda' | 'month' | 'week'
-const VALID_TABS: readonly ScheduleTab[] = ['agenda', 'month', 'week']
+export type ScheduleTab = 'todos' | 'agenda' | 'week' | 'month'
+const VALID_TABS: readonly ScheduleTab[] = ['todos', 'agenda', 'week', 'month']
 
-const NAV: NavItem<ScheduleTab>[] = [
-  { id: 'agenda', label: '日程列表', icon: List },
-  { id: 'week', label: '周视图', icon: CalendarRange },
-  { id: 'month', label: '月视图', icon: CalendarDays },
-]
+const SHOW_TASKS_KEY = 'dashbord:schedule:show_project_tasks'
 
 function range(tab: ScheduleTab, anchor: Date): [Date, Date] {
   if (tab === 'month') {
@@ -48,9 +79,36 @@ function blankInput(start: Date, allDay = false): EventInput {
   }
 }
 
-export type DialogState = { event?: ScheduleEvent; initial?: EventInput } | null
+function blankTodoInput(scope: TodoScope): TodoInput {
+  const due = scope.kind === 'smart' && scope.view === 'today' ? startOfDay(new Date()).toISOString() : null
+  return {
+    list_id: scope.kind === 'list' ? scope.listId : '',
+    title: '',
+    description: '',
+    priority: 0,
+    tags: [],
+    due_at: due,
+    all_day: true,
+    remind_minutes: NO_REMINDER,
+    repeat: 'none',
+    repeat_until: null,
+    note_id: '',
+    project_id: scope.kind === 'project' ? scope.projectId : '',
+  }
+}
 
-/** "日程" module: agenda, week and month views with quick add and reminders. */
+export type DialogState = { event?: ScheduleEvent; initial?: EventInput } | null
+export type TodoDialogState = { todo?: ScheduleTodo; initial?: Partial<TodoInput>; asProjectTask?: boolean } | null
+
+const SMART_VIEWS: { id: TodoSmartView; label: string; icon: any }[] = [
+  { id: 'inbox', label: '收集箱', icon: Inbox },
+  { id: 'today', label: '今天', icon: Sun },
+  { id: 'upcoming', label: '近期 7 天', icon: CalendarClock },
+  { id: 'all', label: '全部待办', icon: Layers },
+  { id: 'done', label: '已完成', icon: CheckCircle2 },
+]
+
+/** "日程" module: GTD todos + agenda, week and month views with quick add and reminders. */
 export function ScheduleModule({ active }: { active: boolean }) {
   const { notify } = useShell()
   const [tab, setTabState] = useState<ScheduleTab>(() => initialTab('schedule', VALID_TABS, 'agenda'))
@@ -77,12 +135,42 @@ export function ScheduleModule({ active }: { active: boolean }) {
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
+  // Calendar state
   const [anchor, setAnchor] = useState(() => new Date())
   const [items, setItems] = useState<Occurrence[] | null>(null)
   const [dialog, setDialog] = useState<DialogState>(null)
   const [from, to] = useMemo(() => range(tab, anchor), [tab, anchor])
 
-  const load = useCallback(async () => {
+  // Todos state (default to 'all' so both personal todos and aggregated project tasks are immediately visible)
+  const [todoScope, setTodoScope] = useState<TodoScope>({ kind: 'smart', view: 'all' })
+  const [todoLists, setTodoLists] = useState<TodoList[]>([])
+  const [todoCounts, setTodoCounts] = useState<TodoCounts>({ inbox: 0, today: 0, overdue: 0, upcoming: 0, all: 0, done: 0 })
+  const [todos, setTodos] = useState<ScheduleTodo[] | null>(null)
+  const [allOpenTodos, setAllOpenTodos] = useState<ScheduleTodo[]>([])
+  const [projectTasks, setProjectTasks] = useState<AggregatedProjectTask[]>([])
+  const [projects, setProjects] = useState<{ id: string; name: string; archived: boolean }[]>([])
+  const [showProjectTasks, setShowProjectTasks] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SHOW_TASKS_KEY) !== '0'
+    } catch {
+      return true
+    }
+  })
+  const toggleShowProjectTasks = useCallback((v: boolean) => {
+    setShowProjectTasks(v)
+    try {
+      localStorage.setItem(SHOW_TASKS_KEY, v ? '1' : '0')
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  const [todoDlg, setTodoDlg] = useState<TodoDialogState>(null)
+  const [editingTask, setEditingTask] = useState<AggregatedProjectTask | null>(null)
+  const [promoteTodo, setPromoteTodo] = useState<ScheduleTodo | null>(null)
+  const [listDlg, setListDlg] = useState<{ list?: TodoList | null } | null>(null)
+
+  const loadCalendar = useCallback(async () => {
     try {
       setItems(await scheduleApi.occurrences(from, to))
     } catch (e: any) {
@@ -90,30 +178,199 @@ export function ScheduleModule({ active }: { active: boolean }) {
       notify('读取日程失败：' + e.message, true)
     }
   }, [from, to, notify])
+
+  const loadMeta = useCallback(async () => {
+    try {
+      const [lr, openTodos, tasks, projs] = await Promise.all([
+        todoApi.lists(),
+        todoApi.list({ view: 'all' }),
+        todoApi.projectTasks({ status: 'all' }).catch(() => [] as AggregatedProjectTask[]),
+        api<{ id: string; name: string; archived: boolean }[]>('/api/projects-hub').catch(() => []),
+      ])
+      setTodoLists(lr.lists)
+      setTodoCounts(lr.counts)
+      setAllOpenTodos(openTodos)
+      setProjectTasks(tasks)
+      setProjects(projs)
+    } catch {
+      // keep previous state on transient errors
+    }
+  }, [])
+
+  const loadScopedTodos = useCallback(async () => {
+    try {
+      const params =
+        todoScope.kind === 'smart'
+          ? { view: todoScope.view }
+          : todoScope.kind === 'list'
+            ? { list_id: todoScope.listId }
+            : { project_id: todoScope.projectId }
+      setTodos(await todoApi.list(params))
+    } catch (e: any) {
+      setTodos((prev) => prev ?? [])
+      notify('读取待办失败：' + e.message, true)
+    }
+  }, [todoScope, notify])
+
+  const reloadAll = useCallback(() => {
+    void loadMeta()
+    if (tab === 'todos') void loadScopedTodos()
+    else void loadCalendar()
+  }, [tab, loadMeta, loadScopedTodos, loadCalendar])
+
   useEffect(() => {
-    if (active) load()
-  }, [active, load])
+    if (!active) return
+    void loadMeta()
+  }, [active, loadMeta])
+
+  useEffect(() => {
+    if (!active) return
+    if (tab === 'todos') void loadScopedTodos()
+    else void loadCalendar()
+  }, [active, tab, loadScopedTodos, loadCalendar])
+
   useLiveEvent((m) => {
-    if (active && (m.type === 'schedule.changed' || m.type === 'reset')) load()
+    if (!active) return
+    if (m.type === 'schedule.changed' || m.type === 'projects.changed' || m.type === 'reset') {
+      reloadAll()
+    }
   })
 
-  // Opening a schedule reminder notification jumps straight to the event detail dialog.
+  // Opening a schedule reminder notification jumps straight to the event or todo detail dialog.
   useEffect(() => {
     const onRef = (e: Event) => {
       const d = (e as CustomEvent).detail
       if (d?.module !== 'schedule' || !d?.ref) return
+      const ref = String(d.ref)
+      if (d.tab === 'todos' || ref.startsWith('todo:')) {
+        const id = ref.replace(/^todo:/, '')
+        todoApi
+          .get(id)
+          .then((td) => setTodoDlg({ todo: td }))
+          .catch(() => {})
+        return
+      }
       scheduleApi
-        .get(String(d.ref))
+        .get(ref)
         .then((ev) => setDialog({ event: ev }))
-        .catch(() => {})
+        .catch(() => {
+          todoApi
+            .get(ref)
+            .then((td) => setTodoDlg({ todo: td }))
+            .catch(() => {})
+        })
     }
     window.addEventListener(OPEN_REF_EVENT, onRef)
     return () => window.removeEventListener(OPEN_REF_EVENT, onRef)
   }, [])
 
   const openNew = useCallback((initial?: EventInput) => setDialog({ initial: initial || blankInput(nextHalfHour()) }), [])
-  const commands = useMemo<CommandItem[]>(() => [{ id: 'schedule.new', category: '日程', title: '新建日程', icon: Plus, module: 'schedule', run: () => openNew() }], [openNew])
+  const openNewTodo = useCallback(
+    (initial?: Partial<TodoInput>, asProjectTask = false) => setTodoDlg({ initial: initial || blankTodoInput(todoScope), asProjectTask }),
+    [todoScope],
+  )
+
+  const openTodoFromOccurrence = useCallback(
+    (o: Occurrence) => {
+      if (!o.ref) return
+      todoApi
+        .get(o.ref)
+        .then((td) => setTodoDlg({ todo: td }))
+        .catch((e: any) => notify('读取待办失败：' + e.message, true))
+    },
+    [notify],
+  )
+
+  const toggleTodoOccurrence = useCallback(
+    async (o: Occurrence) => {
+      if (!o.ref) return
+      try {
+        const res = await todoApi.toggle(o.ref, !o.done)
+        if (res.next) notify(`已完成「${o.title}」，已生成下次待办`)
+        reloadAll()
+      } catch (e: any) {
+        notify('更新待办失败：' + e.message, true)
+      }
+    },
+    [notify, reloadAll],
+  )
+
+  const commands = useMemo<CommandItem[]>(
+    () => [
+      { id: 'schedule.new', category: '日程', title: '新建日程', icon: Plus, module: 'schedule', run: () => openNew() },
+      {
+        id: 'schedule.new_todo',
+        category: '日程',
+        title: '新建待办',
+        icon: ListTodo,
+        module: 'schedule',
+        run: () => {
+          setTab('todos')
+          openNewTodo()
+        },
+      },
+    ],
+    [openNew, openNewTodo, setTab],
+  )
   useRegisterCommands('schedule', commands)
+
+  // Active projects that have at least one open task or open linked todo.
+  const activeProjectGroups = useMemo(() => {
+    const counts = new Map<string, { id: string; name: string; count: number }>()
+    const pName = new Map(projects.map((p) => [p.id, p.name]))
+    for (const tk of projectTasks) {
+      if (tk.status === 'done') continue
+      const name = tk.project_name || pName.get(tk.project_id)
+      if (!name) continue
+      const cur = counts.get(tk.project_id) || { id: tk.project_id, name, count: 0 }
+      cur.count++
+      counts.set(tk.project_id, cur)
+    }
+    for (const td of allOpenTodos) {
+      if (!td.project_id || td.done) continue
+      const name = td.project_name || pName.get(td.project_id)
+      if (!name) continue
+      const cur = counts.get(td.project_id) || { id: td.project_id, name, count: 0 }
+      cur.count++
+      counts.set(td.project_id, cur)
+    }
+    return [...counts.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+  }, [projectTasks, allOpenTodos, projects])
+
+  // Smart-view counters combining personal todos + aggregated project tasks (when enabled).
+  const displayCounts = useMemo(() => {
+    const c = { ...todoCounts }
+    if (!showProjectTasks) return c
+    const now = new Date()
+    const today0 = startOfDay(now)
+    const tomorrow0 = addDays(today0, 1)
+    const next7 = addDays(today0, 7)
+    for (const tk of projectTasks) {
+      if (tk.status === 'done') {
+        c.done++
+        continue
+      }
+      c.all++
+      if (tk.due_at) {
+        const d = new Date(tk.due_at)
+        const overdueCut = tk.all_day ? addDays(startOfDay(d), 1) : d
+        if (overdueCut <= now) c.overdue++
+        if (d < tomorrow0) c.today++
+        if (d < next7) c.upcoming++
+      }
+    }
+    return c
+  }, [todoCounts, projectTasks, showProjectTasks])
+
+  const navItems = useMemo<NavItem<ScheduleTab>[]>(
+    () => [
+      { id: 'todos', label: '待办', icon: CheckSquare, badge: displayCounts.today || displayCounts.all || undefined, alert: displayCounts.overdue > 0 },
+      { id: 'agenda', label: '日程列表', icon: List },
+      { id: 'week', label: '周视图', icon: CalendarRange },
+      { id: 'month', label: '月视图', icon: CalendarDays },
+    ],
+    [displayCounts.today, displayCounts.all, displayCounts.overdue],
+  )
 
   if (!active) return null
 
@@ -122,30 +379,172 @@ export function ScheduleModule({ active }: { active: boolean }) {
     else if (tab === 'week') setAnchor((a) => addDays(a, 7 * dir))
     else setAnchor((a) => addDays(a, 30 * dir))
   }
-  const title =
+  const calTitle =
     tab === 'month' ? `${anchor.getFullYear()}年${anchor.getMonth() + 1}月` : `${from.getMonth() + 1}月${from.getDate()}日 – ${addDays(to, -1).getMonth() + 1}月${addDays(to, -1).getDate()}日`
+
+  const todoScopeTitle =
+    todoScope.kind === 'smart'
+      ? SMART_VIEWS.find((v) => v.id === todoScope.view)?.label || '待办'
+      : todoScope.kind === 'list'
+        ? todoLists.find((l) => l.id === todoScope.listId)?.name || '清单'
+        : projects.find((p) => p.id === todoScope.projectId)?.name || '项目待办'
 
   const viewProps: ViewProps = {
     anchor,
     items: items || [],
-    onOpen: (o) => openOccurrence(o, (e) => setDialog({ event: e })),
+    onOpen: (o) => openOccurrence(o, (e) => setDialog({ event: e }), openTodoFromOccurrence),
     onCreateAt: (start, dayOnly) => {
       if (isPastDay(start)) return notify(PAST_DAY_MSG, true)
       openNew(blankInput(dayOnly ? new Date(start.getFullYear(), start.getMonth(), start.getDate(), 9) : start))
     },
+    onToggleTodo: toggleTodoOccurrence,
   }
 
   return (
     <ShellLayout
       actions={
-        <button type="button" onClick={() => openNew()} className="ui-btn ui-btn-primary w-full">
-          <Plus className="h-3.5 w-3.5" /> 新建日程
-        </button>
+        tab === 'todos' ? (
+          <button type="button" onClick={() => openNewTodo()} className="ui-btn ui-btn-primary w-full">
+            <Plus className="h-3.5 w-3.5" /> 新建待办
+          </button>
+        ) : (
+          <button type="button" onClick={() => openNew()} className="ui-btn ui-btn-primary w-full">
+            <Plus className="h-3.5 w-3.5" /> 新建日程
+          </button>
+        )
       }
       nav={
         <>
-          <SidebarNav items={NAV} active={tab} onSelect={setTab} />
-          <TodayMini onOpen={(o) => openOccurrence(o, (e) => setDialog({ event: e }))} />
+          <SidebarNav items={navItems} active={tab} onSelect={setTab} />
+          {tab === 'todos' ? (
+            <div className="space-y-4 pt-3">
+              {/* Smart views */}
+              <div>
+                <div className="ui-eyebrow px-2.5 pb-1">智能视图</div>
+                <div className="space-y-0.5">
+                  {SMART_VIEWS.map((v) => {
+                    const Icon = v.icon
+                    const isSel = todoScope.kind === 'smart' && todoScope.view === v.id
+                    const count = displayCounts[v.id]
+                    const isOverdueToday = v.id === 'today' && displayCounts.overdue > 0
+                    return (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => setTodoScope({ kind: 'smart', view: v.id })}
+                        className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
+                          isSel ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'
+                        }`}
+                      >
+                        <Icon className={`h-3.5 w-3.5 shrink-0 ${isSel ? 'text-primary' : 'text-muted'}`} />
+                        <span className="min-w-0 flex-1 truncate">{v.label}</span>
+                        {count > 0 && (
+                          <span
+                            className={`rounded-full px-1.5 font-mono text-[11px] tabular-nums ${
+                              isOverdueToday ? 'bg-tone-error-soft font-medium text-tone-error' : 'text-muted'
+                            }`}
+                          >
+                            {count}
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {/* Custom lists */}
+              <div>
+                <div className="flex items-center justify-between px-2.5 pb-1">
+                  <span className="ui-eyebrow !p-0">清单</span>
+                  <button
+                    type="button"
+                    onClick={() => setListDlg({ list: null })}
+                    className="rounded p-0.5 text-muted hover:bg-surface-strong hover:text-ink"
+                    title="新建清单"
+                    aria-label="新建清单"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {todoLists.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setListDlg({ list: null })}
+                    className="w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-muted-soft hover:bg-surface-strong/50 hover:text-muted"
+                  >
+                    ＋ 新建自定义清单
+                  </button>
+                ) : (
+                  <div className="space-y-0.5">
+                    {todoLists.map((l) => {
+                      const isSel = todoScope.kind === 'list' && todoScope.listId === l.id
+                      return (
+                        <div
+                          key={l.id}
+                          className={`group flex items-center gap-1 rounded-md px-2.5 py-1.5 text-[12.5px] transition-colors ${
+                            isSel ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setTodoScope({ kind: 'list', listId: l.id })}
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          >
+                            {l.icon ? (
+                              <span className="w-3.5 text-center text-[13px] leading-none">{l.icon}</span>
+                            ) : (
+                              <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: l.color || 'var(--color-primary)' }} />
+                            )}
+                            <span className="min-w-0 flex-1 truncate">{l.name}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setListDlg({ list: l })}
+                            className="rounded p-0.5 text-muted opacity-0 hover:text-ink group-hover:opacity-100"
+                            title="编辑清单"
+                            aria-label="编辑清单"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                          {!!l.todo_count && <span className="font-mono text-[11px] tabular-nums text-muted">{l.todo_count}</span>}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* By project */}
+              {activeProjectGroups.length > 0 && (
+                <div>
+                  <div className="ui-eyebrow px-2.5 pb-1">按项目</div>
+                  <div className="space-y-0.5">
+                    {activeProjectGroups.map((pg) => {
+                      const isSel = todoScope.kind === 'project' && todoScope.projectId === pg.id
+                      const c = projectColor(pg.id)
+                      return (
+                        <button
+                          key={pg.id}
+                          type="button"
+                          onClick={() => setTodoScope({ kind: 'project', projectId: pg.id })}
+                          className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
+                            isSel ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'
+                          }`}
+                        >
+                          <FolderGit2 className="h-3.5 w-3.5 shrink-0" style={{ color: c.fg }} />
+                          <span className="min-w-0 flex-1 truncate">{pg.name}</span>
+                          <span className="font-mono text-[11px] tabular-nums text-muted">{pg.count}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <TodayMini onOpen={(o) => openOccurrence(o, (e) => setDialog({ event: e }), openTodoFromOccurrence)} />
+          )}
         </>
       }
       footer={<PanelSettingsFooter label="到点提醒写入通知中心" />}
@@ -153,48 +552,129 @@ export function ScheduleModule({ active }: { active: boolean }) {
       <div className="ui-vivid space-y-5">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-2xl">日程</h1>
-            <p className="mt-1 text-[13px] text-muted">提醒到点会写入通知中心，并在浏览器允许时弹出系统通知。</p>
+            <h1 className="text-2xl">{tab === 'todos' ? todoScopeTitle : '日程'}</h1>
+            <p className="mt-1 text-[13px] text-muted">
+              {tab === 'todos'
+                ? '独立 GTD 个人待办与项目看板双向联动，有截止日的待办自动呈现在日历中。'
+                : '提醒到点会写入通知中心，并在浏览器允许时弹出系统通知。'}
+            </p>
           </div>
-          <div className="flex items-center gap-1.5">
-            <button type="button" className="ui-icon-btn" aria-label="上一段" onClick={() => step(-1)}>
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <button type="button" className="ui-btn" onClick={() => setAnchor(new Date())}>
-              今天
-            </button>
-            <button type="button" className="ui-icon-btn" aria-label="下一段" onClick={() => step(1)}>
-              <ChevronRight className="h-4 w-4" />
-            </button>
-            <span className="ml-2 min-w-[150px] font-mono text-[14px] font-semibold tabular-nums text-ink">{title}</span>
-          </div>
+          {tab !== 'todos' && (
+            <div className="flex items-center gap-1.5">
+              <button type="button" className="ui-icon-btn" aria-label="上一段" onClick={() => step(-1)}>
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <button type="button" className="ui-btn" onClick={() => setAnchor(new Date())}>
+                今天
+              </button>
+              <button type="button" className="ui-icon-btn" aria-label="下一段" onClick={() => step(1)}>
+                <ChevronRight className="h-4 w-4" />
+              </button>
+              <span className="ml-2 min-w-[150px] font-mono text-[14px] font-semibold tabular-nums text-ink">{calTitle}</span>
+            </div>
+          )}
         </div>
+
         <div className="ui-card p-4">
-          <QuickAdd onCreated={load} onDetail={(input) => openNew(input)} />
+          <QuickAdd
+            defaultMode={tab === 'todos' ? 'todo' : 'event'}
+            defaultListId={tab === 'todos' && todoScope.kind === 'list' ? todoScope.listId : ''}
+            defaultProjectId={tab === 'todos' && todoScope.kind === 'project' ? todoScope.projectId : ''}
+            lists={todoLists}
+            projects={projects}
+            onCreated={reloadAll}
+            onDetail={(input) => openNew(input)}
+            onDetailTodo={(input, asTask) => openNewTodo(input, !!asTask)}
+          />
         </div>
-        <div className="-mt-2 flex items-center gap-4 px-1 text-[12px] text-muted">
-          {(Object.keys(KIND_COLOR) as (keyof typeof KIND_COLOR)[]).map((k) => (
-            <span key={k} className="inline-flex items-center gap-1.5">
-              <span className={`h-2 w-2 rounded-full ${KIND_COLOR[k].solid}`} />
-              {KIND_LABEL[k]}
-            </span>
-          ))}
-        </div>
-        {items === null ? (
-          <div className="ui-card space-y-3 p-5" aria-busy="true">
-            {Array.from({ length: 4 }, (_, i) => (
-              <div key={i} className="ui-skeleton h-4" style={{ width: `${70 - i * 10}%` }} />
-            ))}
-          </div>
-        ) : tab === 'month' ? (
-          <MonthView {...viewProps} />
-        ) : tab === 'week' ? (
-          <WeekView {...viewProps} />
+
+        {tab === 'todos' ? (
+          todos === null ? (
+            <div className="ui-card space-y-3 p-5" aria-busy="true">
+              {Array.from({ length: 4 }, (_, i) => (
+                <div key={i} className="ui-skeleton h-4" style={{ width: `${70 - i * 10}%` }} />
+              ))}
+            </div>
+          ) : (
+            <TodosView
+              scope={todoScope}
+              todos={todos}
+              projectTasks={projectTasks}
+              showProjectTasks={showProjectTasks}
+              onToggleShowProjectTasks={toggleShowProjectTasks}
+              lists={todoLists}
+              projects={projects}
+              onChanged={reloadAll}
+              onEditTodo={(td) => setTodoDlg({ todo: td })}
+              onEditProjectTask={(tk) => setEditingTask(tk)}
+              onNewTodo={() => openNewTodo()}
+              onPromoteTodo={(td) => setPromoteTodo(td)}
+              onSelectProject={(pid) => setTodoScope({ kind: 'project', projectId: pid })}
+            />
+          )
         ) : (
-          <AgendaView {...viewProps} />
+          <>
+            <div className="-mt-2 flex flex-wrap items-center gap-4 px-1 text-[12px] text-muted">
+              {(Object.keys(KIND_COLOR) as (keyof typeof KIND_COLOR)[]).map((k) => (
+                <span key={k} className="inline-flex items-center gap-1.5">
+                  <span className={`h-2 w-2 rounded-full ${KIND_COLOR[k].solid}`} />
+                  {KIND_LABEL[k]}
+                </span>
+              ))}
+            </div>
+            {items === null ? (
+              <div className="ui-card space-y-3 p-5" aria-busy="true">
+                {Array.from({ length: 4 }, (_, i) => (
+                  <div key={i} className="ui-skeleton h-4" style={{ width: `${70 - i * 10}%` }} />
+                ))}
+              </div>
+            ) : tab === 'month' ? (
+              <MonthView {...viewProps} />
+            ) : tab === 'week' ? (
+              <WeekView {...viewProps} />
+            ) : (
+              <AgendaView {...viewProps} />
+            )}
+          </>
         )}
       </div>
-      {dialog && <EventDialog event={dialog.event} initial={dialog.initial} onClose={() => setDialog(null)} onSaved={load} />}
+
+      {dialog && <EventDialog event={dialog.event} initial={dialog.initial} onClose={() => setDialog(null)} onSaved={reloadAll} />}
+      {todoDlg && (
+        <TodoDialog
+          todo={todoDlg.todo}
+          initial={todoDlg.initial}
+          defaultAsProjectTask={todoDlg.asProjectTask}
+          lists={todoLists}
+          onClose={() => setTodoDlg(null)}
+          onSaved={reloadAll}
+          onPromote={(td) => setPromoteTodo(td)}
+        />
+      )}
+      {editingTask && (
+        <TaskDialog
+          projectId={editingTask.project_id}
+          projectName={editingTask.project_name}
+          task={editingTask}
+          onOpenProject={() => openLink({ module: 'projects', tab: editingTask.project_id, ref: 'tab:plan' })}
+          onClose={() => setEditingTask(null)}
+          onSaved={reloadAll}
+        />
+      )}
+      {promoteTodo && <PromoteTodoDialog todo={promoteTodo} onClose={() => setPromoteTodo(null)} onPromoted={reloadAll} />}
+      {listDlg && (
+        <TodoListDialog
+          list={listDlg.list}
+          onClose={() => setListDlg(null)}
+          onSaved={reloadAll}
+          onDeleted={() => {
+            if (listDlg.list && todoScope.kind === 'list' && todoScope.listId === listDlg.list.id) {
+              setTodoScope({ kind: 'smart', view: 'inbox' })
+            }
+            reloadAll()
+          }}
+        />
+      )}
     </ShellLayout>
   )
 }
@@ -219,7 +699,7 @@ function TodayMini({ onOpen }: { onOpen: (o: Occurrence) => void }) {
           <button key={o.id + o.start} type="button" onClick={() => onOpen(o)} className="flex w-full items-center gap-2 rounded-md px-2.5 py-1 text-left text-[12px] hover:bg-surface-strong/70">
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${KIND_COLOR[kindOf(o)].solid}`} />
             <span className="w-10 shrink-0 font-mono tabular-nums text-muted">{o.all_day ? '全天' : fmtTime(new Date(o.start))}</span>
-            <span className="truncate text-body">{o.title}</span>
+            <span className={`truncate text-body ${o.done ? 'line-through opacity-60' : ''}`}>{o.title}</span>
           </button>
         ))
       )}
@@ -234,11 +714,11 @@ export function ScheduleReminders() {
     if (m.type !== 'schedule.reminder' || !m.activity) return
     const a = m.activity
     const link = a.link || { module: 'schedule', tab: 'agenda' }
-    notify(`${a.title}${a.detail ? ' · ' + a.detail : ''}`, { link, actionLabel: '查看日程' })
+    notify(`${a.title}${a.detail ? ' · ' + a.detail : ''}`, { link, actionLabel: link.tab === 'todos' ? '查看待办' : '查看日程' })
     try {
       if ('Notification' in window && Notification.permission === 'granted') {
         // The tag collapses duplicates when several dashbord tabs are open.
-        const n = new Notification(a.title.replace(/^日程提醒：/, ''), { body: a.detail || '', tag: `dashbord-reminder-${a.seq}` })
+        const n = new Notification(a.title.replace(/^(日程|待办)提醒：/, ''), { body: a.detail || '', tag: `dashbord-reminder-${a.seq}` })
         n.onclick = () => {
           window.focus()
           openLink(link)

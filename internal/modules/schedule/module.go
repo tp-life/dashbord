@@ -66,6 +66,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Get("/schedule/events/{id}", m.handleGet)
 	r.Put("/schedule/events/{id}", m.handleUpdate)
 	r.Delete("/schedule/events/{id}", m.handleDelete)
+	m.mountTodos(r)
 }
 
 // Start runs the reminder loop until Close.
@@ -132,6 +133,7 @@ func (m *Module) CheckReminders() {
 		})
 	}
 	m.checkExternalReminders(since, now)
+	m.checkTodoReminders(since, now)
 	m.lastCheck = now
 }
 
@@ -199,11 +201,12 @@ type Occurrence struct {
 	store.ScheduleEvent
 	Start time.Time `json:"start"`
 	End   time.Time `json:"end"`
-	// Source is set for items of other modules (task | milestone); they are edited there.
+	// Source is set for items of other modules (task | milestone | market) or personal todos (todo).
 	Source      string `json:"source,omitempty"`
 	Ref         string `json:"ref,omitempty"`
 	ProjectName string `json:"project_name,omitempty"`
 	Done        bool   `json:"done,omitempty"`
+	Priority    int    `json:"priority,omitempty"`
 }
 
 // Occurrences expands every event overlapping [from, to), ordered by start.
@@ -224,6 +227,7 @@ func (m *Module) Occurrences(from, to time.Time) ([]Occurrence, error) {
 			out = append(out, Occurrence{ScheduleEvent: e, Start: s, End: s.Add(dur), ProjectName: pname})
 		}
 	}
+	out = append(out, m.todoOccurrences(from, to)...)
 	out = append(out, m.externalOccurrences(from, to)...)
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].AllDay != out[j].AllDay {
@@ -277,23 +281,58 @@ func (m *Module) Summary(ctx context.Context) (module.Summary, error) {
 			next = o
 		}
 	}
+	counts, _ := m.st.TodoSmartCounts(now, m.Loc)
+	var alerts []module.Alert
+	if counts.Overdue > 0 {
+		detail := ""
+		var earliest time.Time
+		if overdueList, err := m.st.ListScheduleTodos(store.TodoFilter{View: "today", Now: now, Loc: m.Loc}); err == nil {
+			for i := range overdueList {
+				td := &overdueList[i]
+				if store.IsTodoOverdue(td, now, m.Loc) && td.DueAt != nil {
+					if earliest.IsZero() || td.DueAt.Before(earliest) {
+						earliest = *td.DueAt
+						detail = td.Title
+					}
+				}
+			}
+		}
+		alerts = append(alerts, module.Alert{
+			ID:       "schedule.todos.overdue",
+			Severity: module.ToneWarn,
+			Title:    fmt.Sprintf("%d 项待办已逾期", counts.Overdue),
+			Detail:   detail,
+			Link:     &module.Link{Module: m.ID(), Tab: "todos"},
+		})
+	}
 	headline := "今天没有日程"
 	if todayN > 0 {
 		headline = fmt.Sprintf("今天 %d 个日程", todayN)
+	}
+	if counts.Overdue > 0 {
+		headline += fmt.Sprintf(" · %d 项待办逾期", counts.Overdue)
+	} else if counts.All > 0 {
+		headline += fmt.Sprintf(" · %d 项待办", counts.All)
 	}
 	nextVal := "—"
 	if next != nil {
 		nextVal = dayLabel(next.Start.In(m.Loc), now.In(m.Loc)) + " " + next.Start.In(m.Loc).Format("15:04")
 		headline += " · 下一个：" + next.Title
 	}
+	overdueTone := module.Tone("")
+	if counts.Overdue > 0 {
+		overdueTone = module.ToneWarn
+	}
 	return module.Summary{
-		State:    module.ToneOK,
+		State:    module.StateFromAlerts(alerts),
 		Headline: headline,
 		Metrics: []module.Metric{
 			{Key: "today", Label: "今天", Value: strconv.Itoa(todayN)},
-			{Key: "week", Label: "未来 7 天", Value: strconv.Itoa(len(week))},
+			{Key: "todos", Label: "待办", Value: strconv.Itoa(counts.All)},
+			{Key: "overdue", Label: "逾期", Value: strconv.Itoa(counts.Overdue), Tone: overdueTone},
 			{Key: "next", Label: "下一个", Value: nextVal},
 		},
+		Alerts: alerts,
 	}, nil
 }
 

@@ -2,6 +2,9 @@ package projects
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -11,6 +14,8 @@ import (
 	"dashbord/internal/events"
 	"dashbord/internal/modules/schedule"
 	"dashbord/internal/store"
+
+	"github.com/go-chi/chi/v5"
 )
 
 func testStore(t *testing.T) *store.Store {
@@ -197,5 +202,68 @@ func TestLinkCommits(t *testing.T) {
 	m.Refresh(ctx, p)
 	if again, _ := st.GetTaskByNumber(p.ID, 1); len(again.Commits) != 2 {
 		t.Fatalf("duplicated: %d", len(again.Commits))
+	}
+}
+
+func TestListAllTasksEndpoint(t *testing.T) {
+	st := testStore(t)
+	m := New(st)
+	r := chi.NewRouter()
+	m.Mount(r)
+
+	p1, err := st.CreateProject(store.Project{Name: "Alpha", Kind: store.ProjectKindCode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := st.CreateProject(store.Project{Name: "Beta", Kind: store.ProjectKindCode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms, err := st.CreateMilestone(store.Milestone{ProjectID: p1.ID, Title: "M1", RemindMinutes: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateTask(store.Task{ProjectID: p1.ID, MilestoneID: ms.ID, Title: "Open A", Status: store.TaskTodo}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateTask(store.Task{ProjectID: p1.ID, Title: "Done A", Status: store.TaskDone}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateTask(store.Task{ProjectID: p2.ID, Title: "Doing B", Status: store.TaskDoing}); err != nil {
+		t.Fatal(err)
+	}
+
+	get := func(path string) []AggregatedTask {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s -> %d: %s", path, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Tasks []AggregatedTask `json:"tasks"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Tasks
+	}
+
+	openTasks := get("/projects-hub/tasks?status=open")
+	if len(openTasks) != 2 {
+		t.Fatalf("open tasks len = %d, want 2: %+v", len(openTasks), openTasks)
+	}
+	if openTasks[0].ProjectName != "Alpha" || openTasks[0].MilestoneTitle != "M1" {
+		t.Fatalf("enriched names missing: %+v", openTasks[0])
+	}
+
+	doneTasks := get("/projects-hub/tasks?status=done")
+	if len(doneTasks) != 1 || doneTasks[0].Title != "Done A" {
+		t.Fatalf("done tasks mismatch: %+v", doneTasks)
+	}
+
+	allP1 := get("/projects-hub/tasks?status=all&project_id=" + p1.ID)
+	if len(allP1) != 2 {
+		t.Fatalf("all p1 tasks len = %d, want 2", len(allP1))
 	}
 }

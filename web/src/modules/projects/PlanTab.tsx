@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarDays, Flag, GitCommitHorizontal, Plus } from 'lucide-react'
+import { ArrowUpRight, CalendarDays, CheckCircle2, ChevronDown, ChevronRight, Circle, Flag, FolderUp, GitCommitHorizontal, Plus } from 'lucide-react'
 import { useShell } from '../../shell/context'
-import { useLiveEvent } from '../../shell/live'
+import { openLink, useLiveEvent } from '../../shell/live'
 import { Notice } from '../../ui/kit'
-import { NO_REMINDER } from '../schedule/api'
+import { NO_REMINDER, todoApi, type ScheduleTodo, type TodoList } from '../schedule/api'
 import { fmtTime } from '../schedule/dates'
 import { parseQuick } from '../schedule/quickParse'
+import { PromoteTodoDialog, TodoDialog } from '../schedule/TodoDialog'
 import { isOverdue, planApi, PRIORITY_LABEL, STATUS_LABEL, type Milestone, type Task, type TaskInput, type TaskStatus } from './api'
 import { MilestoneDialog, TaskDialog } from './PlanDialogs'
 import { projectColor } from './visual'
@@ -27,17 +28,37 @@ export interface PlanFocus {
   seq: number
 }
 
-export function PlanTab({ projectId, focus }: { projectId: string; focus?: PlanFocus | null }) {
+export function PlanTab({
+  projectId,
+  focus,
+  onConsumeFocus,
+}: {
+  projectId: string
+  focus?: PlanFocus | null
+  onConsumeFocus?: (seq: number) => void
+}) {
   const { notify } = useShell()
   const [plan, setPlan] = useState<{ milestones: Milestone[]; tasks: Task[] } | null>(null)
   const [error, setError] = useState('')
   const [msFilter, setMsFilter] = useState<string>(ALL)
   const [taskDlg, setTaskDlg] = useState<{ task?: Task; initial?: Partial<TaskInput> } | null>(null)
   const [msDlg, setMsDlg] = useState<{ milestone?: Milestone } | null>(null)
+  const [linkedTodos, setLinkedTodos] = useState<ScheduleTodo[]>([])
+  const [todoLists, setTodoLists] = useState<TodoList[]>([])
+  const [todosOpen, setTodosOpen] = useState(true)
+  const [todoDlg, setTodoDlg] = useState<ScheduleTodo | null>(null)
+  const [promoteTodo, setPromoteTodo] = useState<ScheduleTodo | null>(null)
 
   const load = useCallback(async () => {
     try {
-      setPlan(await planApi.get(projectId))
+      const [pl, tds, lr] = await Promise.all([
+        planApi.get(projectId),
+        todoApi.list({ project_id: projectId }).catch(() => [] as ScheduleTodo[]),
+        todoApi.lists().catch(() => ({ lists: [] as TodoList[] })),
+      ])
+      setPlan(pl)
+      setLinkedTodos(tds)
+      setTodoLists(lr.lists)
       setError('')
     } catch (e: any) {
       setError(e.message)
@@ -49,7 +70,7 @@ export function PlanTab({ projectId, focus }: { projectId: string; focus?: PlanF
 
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useLiveEvent((m) => {
-    if (m.type !== 'projects.changed' && m.type !== 'reset') return
+    if (m.type !== 'projects.changed' && m.type !== 'schedule.changed' && m.type !== 'reset') return
     if (reloadTimer.current) clearTimeout(reloadTimer.current)
     reloadTimer.current = setTimeout(load, 300)
   })
@@ -59,6 +80,7 @@ export function PlanTab({ projectId, focus }: { projectId: string; focus?: PlanF
   useEffect(() => {
     if (!plan || !focus || handled.current === focus.seq) return
     handled.current = focus.seq
+    onConsumeFocus?.(focus.seq)
     const [kind, id] = focus.ref.split(':')
     if (kind === 'task') {
       const t = plan.tasks.find((x) => x.id === id)
@@ -68,7 +90,7 @@ export function PlanTab({ projectId, focus }: { projectId: string; focus?: PlanF
       const m = plan.milestones.find((x) => x.id === id)
       if (m) setMsDlg({ milestone: m })
     }
-  }, [plan, focus, notify])
+  }, [plan, focus, notify, onConsumeFocus])
 
   const tasks = useMemo(() => {
     const all = plan?.tasks || []
@@ -102,10 +124,92 @@ export function PlanTab({ projectId, focus }: { projectId: string; focus?: PlanF
 
       <Board projectId={projectId} tasks={tasks} msName={msName} onOpen={(t) => setTaskDlg({ task: t })} onMoved={load} />
 
+      {linkedTodos.length > 0 && (
+        <section className="ui-card overflow-hidden">
+          <div className="flex items-center justify-between gap-2 border-b border-hairline-soft bg-surface/50 px-4 py-2.5">
+            <button
+              type="button"
+              onClick={() => setTodosOpen((v) => !v)}
+              className="flex items-center gap-1.5 text-[13px] font-medium text-ink"
+            >
+              {todosOpen ? <ChevronDown className="h-4 w-4 text-muted" /> : <ChevronRight className="h-4 w-4 text-muted" />}
+              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--cal-todo-solid)]" />
+              关联的个人待办
+              <span className="rounded-full bg-[var(--cal-todo-soft)] px-2 font-mono text-[11px] text-[var(--cal-todo-ink)]">{linkedTodos.length}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openLink({ module: 'schedule', tab: 'todos' })}
+              className="inline-flex items-center gap-1 text-[12px] text-muted hover:text-primary"
+            >
+              在待办中查看 <ArrowUpRight className="h-3 w-3" />
+            </button>
+          </div>
+          {todosOpen && (
+            <div className="divide-y divide-hairline-soft/70 p-1.5">
+              {linkedTodos.map((td) => (
+                <div key={td.id} className="group flex items-start gap-2.5 rounded-md px-2.5 py-2 hover:bg-surface">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const res = await todoApi.toggle(td.id, !td.done)
+                        if (res.next) notify(`已完成「${td.title}」，已生成下次待办`)
+                        else notify(`已完成待办：${td.title}`)
+                        load()
+                      } catch (e: any) {
+                        notify('更新待办失败：' + e.message, true)
+                      }
+                    }}
+                    className="mt-0.5 shrink-0 text-[var(--cal-todo-solid)]"
+                    title="勾选完成"
+                    aria-label="勾选完成"
+                  >
+                    {td.done ? <CheckCircle2 className="h-4 w-4" /> : <Circle className="h-4 w-4" />}
+                  </button>
+                  <button type="button" onClick={() => setTodoDlg(td)} className="min-w-0 flex-1 text-left">
+                    <div className="truncate text-[13px] font-medium text-ink hover:text-primary">{td.title}</div>
+                    {td.description.trim() && (
+                      <div className="mt-0.5 line-clamp-2 whitespace-pre-line text-[12px] leading-relaxed text-muted">{td.description.trim()}</div>
+                    )}
+                  </button>
+                  {td.due_at ? (
+                    <span className={`shrink-0 font-mono text-[11.5px] ${td.overdue ? 'font-medium text-tone-error' : 'text-muted'}`}>
+                      {dueLabel(td.due_at, td.all_day)}
+                      {td.overdue ? ' · 逾期' : ''}
+                    </span>
+                  ) : (
+                    <span className="shrink-0 text-[11.5px] text-muted-soft">无日期</span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPromoteTodo(td)}
+                    className="ui-btn h-6 shrink-0 px-2 text-[11.5px] opacity-0 group-hover:opacity-100"
+                    title="升级为项目看板任务"
+                  >
+                    <FolderUp className="h-3 w-3" /> 转入看板
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       {taskDlg && (
         <TaskDialog projectId={projectId} task={taskDlg.task} initial={taskDlg.initial} milestones={milestones} onClose={() => setTaskDlg(null)} onSaved={load} />
       )}
       {msDlg && <MilestoneDialog projectId={projectId} milestone={msDlg.milestone} onClose={() => setMsDlg(null)} onSaved={load} />}
+      {todoDlg && (
+        <TodoDialog
+          todo={todoDlg}
+          lists={todoLists}
+          onClose={() => setTodoDlg(null)}
+          onSaved={load}
+          onPromote={(td) => setPromoteTodo(td)}
+        />
+      )}
+      {promoteTodo && <PromoteTodoDialog todo={promoteTodo} onClose={() => setPromoteTodo(null)} onPromoted={load} />}
     </div>
   )
 }
@@ -418,6 +522,11 @@ function TaskCard({
         <span className="shrink-0 pt-px font-mono text-[11px] text-muted-soft">#{t.number}</span>
         <span className={`min-w-0 flex-1 text-[13px] leading-snug ${t.status === 'done' ? 'text-muted line-through' : 'text-ink'}`}>{t.title}</span>
       </div>
+      {t.description.trim() && (
+        <p className={`mt-1 line-clamp-2 whitespace-pre-line pl-6 text-[12px] leading-relaxed ${t.status === 'done' ? 'text-muted-soft' : 'text-muted'}`}>
+          {t.description.trim()}
+        </p>
+      )}
       {(t.due_at || ms || t.priority > 0 || (t.commits?.length || 0) > 0) && (
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 pl-6 text-[11.5px] text-muted">
           {t.priority > 0 && <span className={`rounded-sm px-1.5 font-medium leading-[18px] ${PRIORITY_CLS[t.priority]}`}>{PRIORITY_LABEL[t.priority]}优先</span>}

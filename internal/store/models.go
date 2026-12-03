@@ -141,6 +141,7 @@ type Project struct {
 	RepoRemote    string       `json:"repo_remote"`
 	GithubRepo    string       `json:"github_repo"` // owner/name
 	DefaultBranch string       `json:"default_branch"`
+	GitAccountID  string       `json:"git_account_id"`
 	Tags          []string     `json:"tags"`
 	NoteID        string       `json:"note_id"`
 	Archived      bool         `json:"archived"`

@@ -219,18 +219,20 @@ export function Card({
   const tinted = a !== 'neutral'
   return (
     <section className={`ui-card overflow-hidden ${tinted ? `border-t-2 ${CARD_EDGE[a]}` : ''} ${className}`}>
-      {(title || actions) && (
-        <div className={`flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3.5 ${tinted ? CARD_HEAD[a] : 'border-hairline-soft'}`}>
-          <div className="min-w-0">
-            {title && (
-              <h2 className="flex items-center gap-2 truncate text-sm font-semibold text-ink">
-                {tinted && <span className={`h-2 w-2 shrink-0 rounded-full ${TONE_DOT[a]}`} />}
-                {title}
-              </h2>
-            )}
-            {description && <p className="mt-0.5 text-[12px] text-muted">{description}</p>}
-          </div>
-          {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
+      {(title || description || actions) && (
+        <div className={`border-b px-5 py-3.5 ${tinted ? CARD_HEAD[a] : 'border-hairline-soft'}`}>
+          {(title || actions) && (
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+              {title && (
+                <h2 className="flex min-w-0 items-center gap-2 truncate text-sm font-semibold text-ink">
+                  {tinted && <span className={`h-2 w-2 shrink-0 rounded-full ${TONE_DOT[a]}`} />}
+                  {title}
+                </h2>
+              )}
+              {actions && <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">{actions}</div>}
+            </div>
+          )}
+          {description && <p className={`${title || actions ? (actions ? 'mt-1' : 'mt-0.5') : ''} text-[12px] text-muted`}>{description}</p>}
         </div>
       )}
       <div className={flush ? '' : 'p-5'}>{children}</div>

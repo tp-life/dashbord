@@ -1,0 +1,299 @@
+package store
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+
+	"dashbord/internal/crypto"
+)
+
+func openTodoTestStore(t *testing.T) *Store {
+	t.Helper()
+	dir := t.TempDir()
+	c, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(filepath.Join(dir, "test.db"), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+func TestTodoListsCRUDAndDeleteFallback(t *testing.T) {
+	st := openTodoTestStore(t)
+
+	l1, err := st.CreateTodoList(TodoList{Name: "工作", Color: "#3b6cf6", Icon: "briefcase"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l1.ID == "" || l1.Name != "工作" || l1.SortOrder != 1 {
+		t.Fatalf("unexpected list: %+v", l1)
+	}
+	l1, err = st.UpdateTodoList(l1.ID, TodoList{Name: "核心工作", Color: "#10b981", Icon: "star", SortOrder: 2})
+	if err != nil || l1.Name != "核心工作" || l1.Color != "#10b981" {
+		t.Fatalf("update failed: %v %+v", err, l1)
+	}
+
+	td, err := st.CreateScheduleTodo(ScheduleTodo{
+		ListID: l1.ID,
+		Title:  "整理方案",
+		Tags:   []string{"规划", "GTD", "规划"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(td.Tags) != 2 {
+		t.Fatalf("expected deduped tags, got %v", td.Tags)
+	}
+
+	lists, err := st.ListTodoLists()
+	if err != nil || len(lists) != 1 || lists[0].TodoCount != 1 {
+		t.Fatalf("list counts mismatch: %v %+v", err, lists)
+	}
+
+	// Deleting a list must move its todos back to Inbox without deleting them.
+	if err := st.DeleteTodoList(l1.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetScheduleTodo(td.ID)
+	if err != nil {
+		t.Fatalf("todo should survive list deletion: %v", err)
+	}
+	if got.ListID != "" {
+		t.Fatalf("expected todo to fall back to inbox (empty list_id), got %q", got.ListID)
+	}
+}
+
+func TestTodoSubtasksAndCascadeDelete(t *testing.T) {
+	st := openTodoTestStore(t)
+
+	td, err := st.CreateScheduleTodo(ScheduleTodo{
+		Title: "发布准备",
+		Subtasks: []TodoSubtask{
+			{Title: "跑单测"},
+			{Title: "构建前端"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(td.Subtasks) != 2 || td.Subtasks[0].Title != "跑单测" {
+		t.Fatalf("initial subtasks mismatch: %+v", td.Subtasks)
+	}
+
+	sub3, err := st.CreateTodoSubtask(td.ID, "打 Tag")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := true
+	renamed := "打正式 Tag"
+	sub3, err = st.UpdateTodoSubtask(td.ID, sub3.ID, &renamed, &done, nil)
+	if err != nil || !sub3.Done || sub3.Title != "打正式 Tag" {
+		t.Fatalf("update subtask failed: %v %+v", err, sub3)
+	}
+	if err := st.DeleteTodoSubtask(td.ID, td.Subtasks[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetScheduleTodo(td.ID)
+	if err != nil || len(got.Subtasks) != 2 {
+		t.Fatalf("expected 2 subtasks after delete, got %v %+v", err, got)
+	}
+
+	// Deleting parent todo cascades to subtasks.
+	if err := st.DeleteScheduleTodo(td.ID); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM schedule_todo_subtasks WHERE todo_id=?`, td.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("expected 0 subtasks after parent delete, got %d", count)
+	}
+}
+
+func TestRepeatingTodoToggleAndSubtaskReset(t *testing.T) {
+	st := openTodoTestStore(t)
+	loc := time.FixedZone("CST", 8*3600)
+
+	// 1. Overdue weekly todo: completing it on 2030-05-20 (Monday) when due was 2030-05-01 (Wednesday)
+	// should advance to the next Wednesday on or after today: 2030-05-22!
+	due := time.Date(2030, 5, 1, 9, 0, 0, 0, loc)
+	until := time.Date(2030, 6, 1, 23, 59, 0, 0, loc)
+	td, err := st.CreateScheduleTodo(ScheduleTodo{
+		Title:         "周报",
+		Description:   "总结本周进展",
+		Priority:      TodoPriorityHigh,
+		Tags:          []string{"工作"},
+		DueAt:         &due,
+		AllDay:        false,
+		RemindMinutes: 15,
+		Repeat:        RepeatWeekly,
+		RepeatUntil:   &until,
+		Subtasks: []TodoSubtask{
+			{Title: "收集数据", Done: true},
+			{Title: "发邮件", Done: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2030, 5, 20, 10, 0, 0, 0, loc) // Monday
+	completed, next, err := st.ToggleScheduleTodo(td.ID, true, now, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !completed.Done || completed.DoneAt == nil || completed.Repeat != RepeatNone {
+		t.Fatalf("completed record not locked properly: %+v", completed)
+	}
+	if len(completed.Subtasks) != 2 || !completed.Subtasks[0].Done {
+		t.Fatalf("completed subtasks snapshot lost: %+v", completed.Subtasks)
+	}
+	if next == nil {
+		t.Fatal("expected next occurrence todo")
+	}
+	wantNext := time.Date(2030, 5, 22, 9, 0, 0, 0, loc) // Wednesday >= 2030-05-20
+	if next.DueAt == nil || !next.DueAt.In(loc).Equal(wantNext) {
+		t.Fatalf("next due = %v, want %v", next.DueAt, wantNext)
+	}
+	if next.Done || next.Repeat != RepeatWeekly || next.RemindMinutes != 15 || next.Priority != TodoPriorityHigh {
+		t.Fatalf("next todo metadata mismatch: %+v", next)
+	}
+	if len(next.Subtasks) != 2 || next.Subtasks[0].Done || next.Subtasks[1].Done {
+		t.Fatalf("expected cloned subtasks reset to undone, got %+v", next.Subtasks)
+	}
+
+	// 2. Completing past repeat_until stops spawning new todos.
+	lateNow := time.Date(2030, 6, 5, 10, 0, 0, 0, loc)
+	comp2, next2, err := st.ToggleScheduleTodo(next.ID, true, lateNow, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !comp2.Done || next2 != nil {
+		t.Fatalf("expected no next todo past repeat_until, got comp=%v next=%+v", comp2.Done, next2)
+	}
+
+	// 3. Weekdays skips Saturday and Sunday.
+	fri := time.Date(2030, 5, 17, 0, 0, 0, 0, loc) // Friday
+	gotMon, ok := NextRepeatDue(fri, true, RepeatWeekdays, fri, loc)
+	if !ok || gotMon.Weekday() != time.Monday || gotMon.Day() != 20 {
+		t.Fatalf("weekdays from Fri = %v (%v), want Mon May 20", gotMon, ok)
+	}
+
+	// 4. Monthly 31st clamps to Feb 28 in non-leap year.
+	jan31 := time.Date(2030, 1, 31, 0, 0, 0, 0, loc)
+	gotFeb, ok := NextRepeatDue(jan31, true, RepeatMonthly, jan31, loc)
+	if !ok || gotFeb.Month() != time.February || gotFeb.Day() != 28 {
+		t.Fatalf("monthly from Jan 31 = %v (%v), want Feb 28", gotFeb, ok)
+	}
+
+	// 5. Overdue timed daily todo (09:00) completed at 14:00 must advance to tomorrow 09:00, not today 09:00.
+	oldMorning := time.Date(2030, 5, 1, 9, 0, 0, 0, loc)
+	afternoon := time.Date(2030, 5, 10, 14, 0, 0, 0, loc)
+	gotTimed, ok := NextRepeatDue(oldMorning, false, RepeatDaily, afternoon, loc)
+	wantTimed := time.Date(2030, 5, 11, 9, 0, 0, 0, loc)
+	if !ok || !gotTimed.Equal(wantTimed) {
+		t.Fatalf("timed overdue catch-up = %v (%v), want %v", gotTimed, ok, wantTimed)
+	}
+}
+
+func TestTodoWeakFKUpdateAndCleanup(t *testing.T) {
+	st := openTodoTestStore(t)
+
+	// Simulate a todo synced from another device referencing a note/project that does not exist locally.
+	err := st.SyncUpsertScheduleTodo(ScheduleTodo{
+		ID:        "synced-todo-1",
+		Title:     "远端待办",
+		NoteID:    "remote-note-id",
+		ProjectID: "remote-project-id",
+		AllDay:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Editing its title must succeed even though remote-note-id / remote-project-id do not exist locally.
+	cur, err := st.GetScheduleTodo("synced-todo-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur.Title = "远端待办（已编辑）"
+	updated, err := st.UpdateScheduleTodo(cur.ID, *cur)
+	if err != nil || updated.Title != "远端待办（已编辑）" || updated.NoteID != "remote-note-id" {
+		t.Fatalf("updating synced todo with weak FKs failed: err=%v updated=%+v", err, updated)
+	}
+
+	// Local DeleteNote / DeleteProject must clear links on schedule_todos.
+	note, _ := st.CreateNote(Note{Title: "临时笔记"})
+	proj, _ := st.CreateProject(Project{Name: "临时项目", Kind: ProjectKindCode})
+	localTodo, err := st.CreateScheduleTodo(ScheduleTodo{Title: "本地关联", NoteID: note.ID, ProjectID: proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DeleteNote(note.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteProject(proj.ID); err != nil {
+		t.Fatal(err)
+	}
+	after, err := st.GetScheduleTodo(localTodo.ID)
+	if err != nil || after.NoteID != "" || after.ProjectID != "" {
+		t.Fatalf("expected weak refs cleared after note/project delete, got err=%v after=%+v", err, after)
+	}
+}
+
+func TestTodoSmartViewsFilterAndReorder(t *testing.T) {
+	st := openTodoTestStore(t)
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2030, 5, 10, 14, 0, 0, 0, loc)
+	yesterday := time.Date(2030, 5, 9, 0, 0, 0, 0, loc)
+	today := time.Date(2030, 5, 10, 0, 0, 0, 0, loc)
+	in3Days := time.Date(2030, 5, 13, 0, 0, 0, 0, loc)
+	in20Days := time.Date(2030, 5, 30, 0, 0, 0, 0, loc)
+
+	list, _ := st.CreateTodoList(TodoList{Name: "生活"})
+	t1, _ := st.CreateScheduleTodo(ScheduleTodo{Title: "收集箱项", Tags: []string{"随手"}})
+	t2, _ := st.CreateScheduleTodo(ScheduleTodo{Title: "逾期项", DueAt: &yesterday, AllDay: true, Priority: TodoPriorityHigh})
+	t3, _ := st.CreateScheduleTodo(ScheduleTodo{Title: "今日项", ListID: list.ID, DueAt: &today, AllDay: true, Tags: []string{"急"}})
+	t4, _ := st.CreateScheduleTodo(ScheduleTodo{Title: "近期项", ListID: list.ID, DueAt: &in3Days, AllDay: true})
+	t5, _ := st.CreateScheduleTodo(ScheduleTodo{Title: "远期项", DueAt: &in20Days, AllDay: true})
+	t6, _ := st.CreateScheduleTodo(ScheduleTodo{Title: "已完成项", Done: true})
+	_ = t5
+	_ = t6
+
+	counts, err := st.TodoSmartCounts(now, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.Inbox != 3 || counts.Overdue != 1 || counts.Today != 2 || counts.Upcoming != 3 || counts.All != 5 || counts.Done != 1 {
+		t.Fatalf("counts = %+v", counts)
+	}
+
+	todayList, _ := st.ListScheduleTodos(TodoFilter{View: "today", Now: now, Loc: loc})
+	if len(todayList) != 2 {
+		t.Fatalf("today view len = %d, want 2", len(todayList))
+	}
+	tagList, _ := st.ListScheduleTodos(TodoFilter{View: "all", Tag: "急", Now: now, Loc: loc})
+	if len(tagList) != 1 || tagList[0].ID != t3.ID {
+		t.Fatalf("tag filter mismatch: %+v", tagList)
+	}
+	hi := TodoPriorityHigh
+	prioList, _ := st.ListScheduleTodos(TodoFilter{View: "all", Priority: &hi, Now: now, Loc: loc})
+	if len(prioList) != 1 || prioList[0].ID != t2.ID {
+		t.Fatalf("priority filter mismatch: %+v", prioList)
+	}
+
+	// Reorder t4 before t3 inside list.
+	if err := st.ReorderScheduleTodos([]string{t4.ID, t3.ID}); err != nil {
+		t.Fatal(err)
+	}
+	byList, _ := st.ListScheduleTodos(TodoFilter{ListID: list.ID, Now: now, Loc: loc})
+	if len(byList) != 2 || byList[0].ID != t4.ID || byList[1].ID != t3.ID {
+		t.Fatalf("reorder failed: %+v", byList)
+	}
+	_ = t1
+}

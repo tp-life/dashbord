@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { GitCommitHorizontal, Loader2, Trash2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ArrowUpRight, GitCommitHorizontal, Loader2, Trash2 } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { Dialog, Field } from '../../ui/forms'
 import { fromInputs, toDateInput, toTimeInput } from '../schedule/dates'
@@ -67,13 +67,17 @@ export function TaskDialog({
   task,
   initial,
   milestones,
+  projectName,
+  onOpenProject,
   onClose,
   onSaved,
 }: {
   projectId: string
   task?: Task
   initial?: Partial<TaskInput>
-  milestones: Milestone[]
+  milestones?: Milestone[]
+  projectName?: string
+  onOpenProject?: () => void
   onClose: () => void
   onSaved: () => void
 }) {
@@ -84,9 +88,21 @@ export function TaskDialog({
   const [status, setStatus] = useState<TaskStatus>(src.status || 'todo')
   const [priority, setPriority] = useState(src.priority || 0)
   const [milestone, setMilestone] = useState(src.milestone_id || '')
+  const [loadedMilestones, setLoadedMilestones] = useState<Milestone[]>(milestones || [])
   const [due, setDue] = useState<DueForm>(() => dueFromIso(src.due_at, src.all_day ?? true, src.remind_minutes ?? NO_REMINDER))
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+
+  useEffect(() => {
+    if (milestones) {
+      setLoadedMilestones(milestones)
+      return
+    }
+    planApi.get(projectId).then(
+      (p) => setLoadedMilestones(p.milestones || []),
+      () => setLoadedMilestones([]),
+    )
+  }, [projectId, milestones])
 
   const save = async () => {
     const d = dueToIso(due)
@@ -132,7 +148,7 @@ export function TaskDialog({
 
   return (
     <Dialog
-      title={task ? `任务 #${task.number}` : '新建任务'}
+      title={task ? `${projectName ? projectName + ' · ' : ''}任务 #${task.number}` : '新建任务'}
       description={task ? undefined : '提交信息里写 #编号 会自动关联，写 fixes #编号 会把任务标记为完成'}
       onClose={onClose}
       wide
@@ -141,6 +157,18 @@ export function TaskDialog({
           {task && (
             <button type="button" className="ui-btn ui-btn-danger mr-auto" onClick={remove}>
               <Trash2 className="h-3.5 w-3.5" /> 删除
+            </button>
+          )}
+          {onOpenProject && (
+            <button
+              type="button"
+              className="ui-btn"
+              onClick={() => {
+                onClose()
+                onOpenProject()
+              }}
+            >
+              前往项目 <ArrowUpRight className="h-3.5 w-3.5" />
             </button>
           )}
           <button type="button" className="ui-btn" onClick={onClose}>
@@ -177,7 +205,7 @@ export function TaskDialog({
         <Field label="里程碑">
           <select className="ui-select" value={milestone} onChange={(e) => setMilestone(e.target.value)}>
             <option value="">无</option>
-            {milestones.map((m) => (
+            {loadedMilestones.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.title}
               </option>

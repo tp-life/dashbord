@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import type { Tone } from '../../ui/kit'
-import type { HubProject } from './api'
+import { isRemoteRef, type HubProject } from './api'
 
 /*
  * Colour helpers for the 项目 module: an identity colour per project (avatar) and state-tinted
@@ -51,6 +51,10 @@ export function ProjectAvatar({ project, size = 32, dim }: { project: Pick<HubPr
 export function projectTone(p: HubProject, stats?: { total: number; running: number; bad: number }): Tone {
   const g = p.git
   if (p.archived) return 'neutral'
+  if (isRemoteRef(p)) {
+    if (stats && stats.bad > 0) return 'error'
+    return 'info'
+  }
   if (g?.error || (g?.conflicted || 0) > 0 || (stats && stats.bad > 0)) return 'error'
   const dirty = g ? g.changed + g.untracked : 0
   if (dirty > 0 || (g && g.ahead > 0)) return 'warn'
