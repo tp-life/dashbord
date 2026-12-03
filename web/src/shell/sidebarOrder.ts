@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { api } from '../api'
+import { useLiveEvent } from './live'
 
 /**
  * The user's module rail order (home excluded), saved server-side under app_settings
@@ -18,12 +19,12 @@ function subscribe(l: () => void) {
   return () => listeners.delete(l)
 }
 
-function load() {
-  if (order || loading) return
+function fetchOrder(force = false) {
+  if ((!force && order) || loading) return
   loading = true
   api<{ order: string[] }>('/api/workspace/sidebar')
     .then((r) => {
-      order = r.order
+      order = r.order?.length ? r.order : null
       emit()
     })
     .catch(() => {
@@ -34,8 +35,19 @@ function load() {
     })
 }
 
+export function reloadSidebarOrder() {
+  fetchOrder(true)
+}
+
 export function useSidebarOrder(): string[] | null {
-  useEffect(load, [])
+  useEffect(() => {
+    fetchOrder(false)
+  }, [])
+  useLiveEvent((m) => {
+    if (m.type === 'preferences.changed' || m.type === 'reset') {
+      fetchOrder(true)
+    }
+  })
   return useSyncExternalStore(subscribe, () => order)
 }
 

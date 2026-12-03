@@ -243,6 +243,11 @@ export function useDeployController(
   useLiveEvent((m) => {
     if (m.type === 'hosts.changed' || m.type === 'reset') {
       refreshAll()
+      if (m.type === 'reset') refreshCloudflare()
+      return
+    }
+    if (m.type === 'preferences.changed') {
+      refreshCloudflare()
       return
     }
     if (!m.task || m.task.module !== 'deploy') return

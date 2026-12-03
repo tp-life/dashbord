@@ -6,8 +6,8 @@
 
 ### 1.1 同步归属决策（三选一，必须显式明确）
 
-1. **纳入现有同步模块**：属于 `notes`、`schedule`、`rss`、`market`、`hosts`、`proxyd`、`tailscale` 之一的便携配置或用户数据，直接接入对应适配器。
-2. **新增独立同步模块**：属于独立业务域（如项目与计划、FRP 穿透、全局设置等），需在 `internal/store/sync.go`、`internal/syncer/adapters/`、`cmd/dashbord/main.go`、`web/src/components/SyncSettingsPanel.tsx` 同步登记开关与适配器。
+1. **纳入现有同步模块**：属于 `notes`、`schedule`、`projects`、`rss`、`market`、`hosts`、`proxyd`、`tailscale`、`preferences` 之一的便携配置或用户数据，直接接入对应适配器。
+2. **新增独立同步模块**：属于独立业务域（如 FRP 穿透、部署实例等），需在 `internal/store/sync.go`、`internal/syncer/adapters/`、`cmd/dashbord/main.go`、`web/src/components/SyncSettingsPanel.tsx` 同步登记开关与适配器。
 3. **明确排除（不同步）**：仅限本机绑定路径、运行态探活指标、可再生缓存（`cache.db` / 内存缓存）、本机服务/进程状态、活动/通知流水、或本机加密密钥与磁盘私钥文件；必须在代码注释或方案文档中注明排除原因。
 
 ### 1.2 接入同步的实现检查清单

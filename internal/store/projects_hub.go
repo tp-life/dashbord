@@ -1,7 +1,9 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -113,10 +115,17 @@ func (s *Store) UpdateProjectMeta(id string, m ProjectMeta) (*Project, error) {
 	if len(sets) == 0 {
 		return s.GetProject(id)
 	}
+	syncFieldChanged := m.Kind != nil || m.RepoRemote != nil || m.GithubRepo != nil ||
+		m.DefaultBranch != nil || m.GitAccountID != nil || m.Tags != nil ||
+		m.NoteID != nil || m.Archived != nil || m.Description != nil ||
+		(m.Name != nil && strings.TrimSpace(*m.Name) != "")
 	add("updated_at", time.Now().UTC())
 	args = append(args, id)
 	if _, err := s.db.Exec(`UPDATE projects SET `+strings.Join(sets, ", ")+` WHERE id=?`, args...); err != nil {
 		return nil, err
+	}
+	if syncFieldChanged {
+		s.RecordSyncChange(SyncModProjects, "project", id, false)
 	}
 	return s.GetProject(id)
 }
@@ -157,6 +166,9 @@ func (s *Store) BindProjectLocal(id, localDir, serviceType, buildCommand string)
 	if err != nil {
 		return nil, err
 	}
+	if st != cur.ServiceType || bc != cur.BuildCommand {
+		s.RecordSyncChange(SyncModProjects, "project", id, false)
+	}
 	return s.GetProject(id)
 }
 
@@ -189,4 +201,212 @@ func (s *Store) UniqueProjectSlug(slug, name string) (string, error) {
 		}
 		cand = base + "-" + strconv.Itoa(i)
 	}
+}
+
+// ---------------------------------------------------------------- sync helpers (no outbox emission)
+
+// ProjectSyncRow holds all portable project configuration (excluding machine-local local_dir and git_cache_json).
+type ProjectSyncRow struct {
+	ID                  string            `json:"id"`
+	Name                string            `json:"name"`
+	Slug                string            `json:"slug"`
+	ServiceType         string            `json:"service_type"`
+	Description         string            `json:"description"`
+	BuildCommand        string            `json:"build_command"`
+	ArtifactMappings    []ArtifactMapping `json:"artifact_mappings"`
+	IgnorePatterns      []string          `json:"ignore_patterns"`
+	DefaultRemoteDir    string            `json:"default_remote_dir"`
+	DefaultExecStart    string            `json:"default_exec_start"`
+	PostExtractCmd      string            `json:"post_extract_cmd"`
+	KeepReleases        int               `json:"keep_releases"`
+	DefaultEnvVars      []EnvVar          `json:"default_env_vars,omitempty"`
+	DefaultDockerConfig DockerConfig      `json:"default_docker_config"`
+	Kind                string            `json:"kind"`
+	RepoRemote          string            `json:"repo_remote"`
+	GithubRepo          string            `json:"github_repo"`
+	DefaultBranch       string            `json:"default_branch"`
+	GitAccountID        string            `json:"git_account_id"`
+	Tags                []string          `json:"tags"`
+	NoteID              string            `json:"note_id"`
+	Archived            bool              `json:"archived"`
+	Scripts             []ProjectScript   `json:"scripts"`
+	CreatedAt           time.Time         `json:"created_at"`
+}
+
+const projectSyncCols = `id, name, slug, service_type, description, build_command,
+	artifact_mappings_json, ignore_patterns_json, default_remote_dir, default_exec_start,
+	post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at,
+	kind, repo_remote, github_repo, default_branch, git_account_id, tags_json, note_id, archived, scripts_json`
+
+func (s *Store) scanProjectSyncRow(sc scanner) (*ProjectSyncRow, error) {
+	var r ProjectSyncRow
+	var mappingsJSON, ignoresJSON, envJSON, dockerJSON, tagsJSON, scriptsJSON string
+	err := sc.Scan(
+		&r.ID, &r.Name, &r.Slug, &r.ServiceType, &r.Description, &r.BuildCommand,
+		&mappingsJSON, &ignoresJSON, &r.DefaultRemoteDir, &r.DefaultExecStart,
+		&r.PostExtractCmd, &r.KeepReleases, &envJSON, &dockerJSON, &r.CreatedAt,
+		&r.Kind, &r.RepoRemote, &r.GithubRepo, &r.DefaultBranch, &r.GitAccountID, &tagsJSON, &r.NoteID, &r.Archived, &scriptsJSON,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(mappingsJSON), &r.ArtifactMappings)
+	_ = json.Unmarshal([]byte(ignoresJSON), &r.IgnorePatterns)
+	s.unmarshalProtectedJSON(envJSON, &r.DefaultEnvVars)
+	_ = json.Unmarshal([]byte(dockerJSON), &r.DefaultDockerConfig)
+	_ = json.Unmarshal([]byte(tagsJSON), &r.Tags)
+	_ = json.Unmarshal([]byte(scriptsJSON), &r.Scripts)
+	if r.ArtifactMappings == nil {
+		r.ArtifactMappings = []ArtifactMapping{}
+	}
+	if r.IgnorePatterns == nil {
+		r.IgnorePatterns = []string{}
+	}
+	if r.DefaultEnvVars == nil {
+		r.DefaultEnvVars = []EnvVar{}
+	}
+	if r.Tags == nil {
+		r.Tags = []string{}
+	}
+	if r.Scripts == nil {
+		r.Scripts = []ProjectScript{}
+	}
+	normalizeDockerConfig(&r.DefaultDockerConfig)
+	return &r, nil
+}
+
+// ListProjectsForSync returns every project with portable fields including custom scripts (excluding local_dir/git_cache).
+func (s *Store) ListProjectsForSync() ([]ProjectSyncRow, error) {
+	rows, err := s.db.Query(`SELECT ` + projectSyncCols + ` FROM projects ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ProjectSyncRow, 0)
+	for rows.Next() {
+		r, err := s.scanProjectSyncRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *r)
+	}
+	return out, rows.Err()
+}
+
+// GetProjectForSync returns one project's portable sync row.
+func (s *Store) GetProjectForSync(id string) (*ProjectSyncRow, error) {
+	return s.scanProjectSyncRow(s.db.QueryRow(`SELECT `+projectSyncCols+` FROM projects WHERE id=?`, id))
+}
+
+// SyncUpsertProject inserts or updates a project from sync/restore without emitting to outbox.
+// - Machine-local `local_dir` and `git_cache_json` are NEVER overwritten (new synced projects start with local_dir="").
+// - Sensitive `default_env_vars` are only overwritten when includeSecrets is true; otherwise existing local env vars are preserved.
+// - If another project already occupies r.Slug, r.Slug is deterministically disambiguated and slugAdjusted=true is returned.
+func (s *Store) SyncUpsertProject(r ProjectSyncRow, includeSecrets bool) (slugAdjusted bool, err error) {
+	existing, _ := s.GetProjectForSync(r.ID)
+	slug := normalizeSlug(r.Slug, r.Name)
+
+	var conflictID string
+	if err := s.db.QueryRow(`SELECT id FROM projects WHERE slug=? AND id<>?`, slug, r.ID).Scan(&conflictID); err == nil && conflictID != "" {
+		short := r.ID
+		if len(short) > 6 {
+			short = short[:6]
+		}
+		cand := slug + "-" + strings.ToLower(short)
+		var again string
+		if s.db.QueryRow(`SELECT id FROM projects WHERE slug=? AND id<>?`, cand, r.ID).Scan(&again) == nil && again != "" {
+			if uniq, uerr := s.UniqueProjectSlug(slug, r.Name); uerr == nil {
+				cand = uniq
+			}
+		}
+		slug = cand
+		slugAdjusted = true
+	}
+
+	if r.ServiceType == "" {
+		r.ServiceType = "binary"
+	}
+	if r.KeepReleases <= 0 {
+		r.KeepReleases = 5
+	}
+	if r.Kind != ProjectKindCode {
+		r.Kind = ProjectKindDeploy
+	}
+	if r.ArtifactMappings == nil {
+		r.ArtifactMappings = []ArtifactMapping{}
+	}
+	if r.IgnorePatterns == nil {
+		r.IgnorePatterns = []string{}
+	}
+	if r.Tags == nil {
+		r.Tags = []string{}
+	}
+	if r.Scripts == nil {
+		r.Scripts = []ProjectScript{}
+	}
+	normalizeDockerConfig(&r.DefaultDockerConfig)
+
+	envVars := r.DefaultEnvVars
+	if !includeSecrets {
+		if existing != nil {
+			envVars = existing.DefaultEnvVars
+		} else {
+			envVars = []EnvVar{}
+		}
+	}
+	if envVars == nil {
+		envVars = []EnvVar{}
+	}
+
+	mappingsJSON, _ := json.Marshal(r.ArtifactMappings)
+	ignoresJSON, _ := json.Marshal(r.IgnorePatterns)
+	envEnc, err := s.marshalEncryptedJSON(envVars)
+	if err != nil {
+		return false, err
+	}
+	dockerJSON, _ := json.Marshal(r.DefaultDockerConfig)
+	tagsJSON, _ := json.Marshal(r.Tags)
+	scriptsJSON, _ := json.Marshal(r.Scripts)
+
+	now := time.Now().UTC()
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = now
+	}
+
+	_, err = s.db.Exec(`
+		INSERT INTO projects (
+			id, name, slug, service_type, description, local_dir, build_command,
+			artifact_mappings_json, ignore_patterns_json, default_remote_dir, default_exec_start,
+			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json,
+			created_at, updated_at, kind, repo_remote, github_repo, default_branch,
+			git_account_id, tags_json, note_id, archived, git_cache_json, scripts_json
+		) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name=excluded.name, slug=excluded.slug, service_type=excluded.service_type,
+			description=excluded.description, build_command=excluded.build_command,
+			artifact_mappings_json=excluded.artifact_mappings_json, ignore_patterns_json=excluded.ignore_patterns_json,
+			default_remote_dir=excluded.default_remote_dir, default_exec_start=excluded.default_exec_start,
+			post_extract_cmd=excluded.post_extract_cmd, keep_releases=excluded.keep_releases,
+			default_env_vars_json=excluded.default_env_vars_json, default_docker_config_json=excluded.default_docker_config_json,
+			updated_at=excluded.updated_at, kind=excluded.kind, repo_remote=excluded.repo_remote,
+			github_repo=excluded.github_repo, default_branch=excluded.default_branch,
+			git_account_id=excluded.git_account_id, tags_json=excluded.tags_json,
+			note_id=excluded.note_id, archived=excluded.archived, scripts_json=excluded.scripts_json
+	`, r.ID, strings.TrimSpace(r.Name), slug, r.ServiceType, r.Description, r.BuildCommand,
+		string(mappingsJSON), string(ignoresJSON), strings.TrimSpace(r.DefaultRemoteDir), r.DefaultExecStart,
+		r.PostExtractCmd, r.KeepReleases, envEnc, string(dockerJSON),
+		r.CreatedAt.UTC(), now, r.Kind, strings.TrimSpace(r.RepoRemote), strings.Trim(strings.TrimSpace(r.GithubRepo), "/"),
+		strings.TrimSpace(r.DefaultBranch), strings.TrimSpace(r.GitAccountID), string(tagsJSON), strings.TrimSpace(r.NoteID),
+		boolToInt(r.Archived), string(scriptsJSON))
+	return slugAdjusted, err
+}
+
+// SyncDeleteProject removes a project from sync without emitting to outbox, preserving local services (unlinked).
+func (s *Store) SyncDeleteProject(id string) error {
+	_, _ = s.db.Exec(`UPDATE local_services SET project_id='' WHERE project_id=?`, id)
+	_, err := s.db.Exec(`DELETE FROM projects WHERE id=?`, id)
+	return err
 }

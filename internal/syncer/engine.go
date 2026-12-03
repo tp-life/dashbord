@@ -1467,11 +1467,15 @@ func (e *Engine) emitModuleChanged(mod string) {
 		e.Events.Publish(events.Event{Type: events.TypeNotesChanged, Source: e.ID(), Summary: "同步更新笔记"})
 	case store.SyncModSchedule:
 		e.Events.Publish(events.Event{Type: events.TypeScheduleChanged, Source: e.ID(), Summary: "同步更新日程"})
+	case store.SyncModProjects:
+		e.Events.Publish(events.Event{Type: events.TypeProjectsChanged, Source: e.ID(), Summary: "同步更新项目与计划"})
 	case store.SyncModRSS:
 		e.Events.Publish(events.Event{Type: events.TypeRSSChanged, Source: e.ID(), Summary: "同步更新阅读"})
 	case store.SyncModMarket:
 		e.Events.Publish(events.Event{Type: events.TypeMarketChanged, Source: e.ID(), Summary: "同步更新行情"})
 	case store.SyncModHosts:
 		e.Events.Publish(events.Event{Type: events.TypeHostsChanged, Source: e.ID(), Summary: "同步更新机器与脚本"})
+	case store.SyncModPreferences:
+		e.Events.Publish(events.Event{Type: events.TypePreferencesChanged, Source: e.ID(), Summary: "同步更新全局偏好与集成配置"})
 	}
 }

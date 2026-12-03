@@ -52,35 +52,41 @@ func TodoRepeatSubtaskID(nextTodoID, origSubtaskID string, idx int) string {
 
 // Sync module IDs.
 const (
-	SyncModNotes     = "notes"
-	SyncModSchedule  = "schedule"
-	SyncModRSS       = "rss"
-	SyncModMarket    = "market"
-	SyncModHosts     = "hosts"
-	SyncModProxyd    = "proxyd"
-	SyncModTailscale = "tailscale"
+	SyncModNotes       = "notes"
+	SyncModSchedule    = "schedule"
+	SyncModProjects    = "projects"
+	SyncModRSS         = "rss"
+	SyncModMarket      = "market"
+	SyncModHosts       = "hosts"
+	SyncModProxyd      = "proxyd"
+	SyncModTailscale   = "tailscale"
+	SyncModPreferences = "preferences"
 )
 
-// AllSyncModules lists the 7 selectable sync modules in UI display order.
+// AllSyncModules lists the 9 selectable sync modules in UI display order.
 var AllSyncModules = []string{
 	SyncModNotes,
 	SyncModSchedule,
+	SyncModProjects,
 	SyncModRSS,
 	SyncModMarket,
 	SyncModHosts,
 	SyncModProxyd,
 	SyncModTailscale,
+	SyncModPreferences,
 }
 
 // SyncModules stores per-module manual enable switches.
 type SyncModules struct {
-	Notes     bool `json:"notes"`
-	Schedule  bool `json:"schedule"`
-	RSS       bool `json:"rss"`
-	Market    bool `json:"market"`
-	Hosts     bool `json:"hosts"`
-	Proxyd    bool `json:"proxyd"`
-	Tailscale bool `json:"tailscale"`
+	Notes       bool `json:"notes"`
+	Schedule    bool `json:"schedule"`
+	Projects    bool `json:"projects"`
+	RSS         bool `json:"rss"`
+	Market      bool `json:"market"`
+	Hosts       bool `json:"hosts"`
+	Proxyd      bool `json:"proxyd"`
+	Tailscale   bool `json:"tailscale"`
+	Preferences bool `json:"preferences"`
 }
 
 // Enabled reports whether module id is selected by the user.
@@ -90,6 +96,8 @@ func (m SyncModules) Enabled(id string) bool {
 		return m.Notes
 	case SyncModSchedule:
 		return m.Schedule
+	case SyncModProjects:
+		return m.Projects
 	case SyncModRSS:
 		return m.RSS
 	case SyncModMarket:
@@ -100,6 +108,8 @@ func (m SyncModules) Enabled(id string) bool {
 		return m.Proxyd
 	case SyncModTailscale:
 		return m.Tailscale
+	case SyncModPreferences:
+		return m.Preferences
 	default:
 		return false
 	}
@@ -161,7 +171,7 @@ func DefaultSyncSettings() SyncSettings {
 		Prefix:             "dashbord-sync",
 		PathStyle:          true,
 		IntervalMinutes:    5,
-		Modules:            SyncModules{Notes: true, Schedule: true, RSS: true, Market: true},
+		Modules:            SyncModules{Notes: true, Schedule: true, Projects: true, RSS: true, Market: true, Preferences: true},
 		SyncCredentials:    false,
 		ProxydApplyMode:    "preview",
 		QuotaMB:            512,

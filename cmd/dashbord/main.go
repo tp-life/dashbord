@@ -171,6 +171,7 @@ func main() {
 	syncMod.Events = bus
 	syncMod.Register(syncadapters.NewNotesAdapter(st))
 	syncMod.Register(syncadapters.NewScheduleAdapter(st))
+	syncMod.Register(syncadapters.NewProjectsAdapter(st))
 	syncMod.Register(syncadapters.NewRSSAdapter(st))
 	syncMod.Register(syncadapters.NewMarketAdapter(st))
 	syncMod.Register(syncadapters.NewHostsAdapter(st))
@@ -180,6 +181,7 @@ func main() {
 	syncMod.ProxydApplyFn = proxydSync.ApplyPending
 	syncMod.ProxydDismissFn = proxydSync.DismissPending
 	syncMod.Register(syncadapters.NewTailscaleAdapter(st))
+	syncMod.Register(syncadapters.NewPreferencesAdapter(st))
 	syncMod.Start()
 
 	srv := core.New(st,

@@ -73,11 +73,13 @@ const MODULE_META: {
 }[] = [
   { key: 'notes', title: '笔记', include: '笔记树、标题、正文、锁定笔记密文、排版外观', exclude: '本地图片文件、发布目标' },
   { key: 'schedule', title: '日程与待办', include: '日程事件、待办事项与子任务、清单分组、重复规则、提醒配置、逻辑关联', exclude: '本机提醒弹窗流水' },
+  { key: 'projects', title: '项目与计划', include: '项目元信息、构建/部署模板、自定义脚本、里程碑、项目任务看板、Git 账号（开凭据含 PAT 与默认环境变量）', exclude: '本机代码目录 local_dir、Git 状态缓存、本地构建产物、提交关联缓存' },
   { key: 'rss', title: '阅读', include: '订阅源、收藏文章快照、近 30 天已读状态、阅读设置', exclude: '普通文章 HTML 正文、AI 翻译缓存' },
   { key: 'market', title: '行情', include: '自选股与分组排序、标的笔记关联、价格提醒、行情设置', exclude: '内存实时行情与 K 线缓存' },
   { key: 'hosts', title: '机器与 SSH 密钥库', include: '主机静态配置、分组、跳板机、主机指纹、托管密钥库、初始化与快捷脚本（含钉选/执行方式）、机器快捷操作偏好', exclude: 'CPU/内存探活态、已装组件探测、本机 ~/.ssh/ 磁盘私钥' },
   { key: 'proxyd', title: 'proxyd 代理', include: '订阅源、手动节点、策略组、规则、规则集、去广告、兼容域名', exclude: 'api-secret、TUN、端口、远程隧道 keyfile' },
   { key: 'tailscale', title: 'Tailscale 组网', include: '常用控制服务器、Headscale 用户与主机', exclude: '命令路径、sudo 权限、本机节点登录态与私钥' },
+  { key: 'preferences', title: '全局偏好与集成', include: 'Cloudflare DNS、AI 模型、GitHub 访问、笔记图床、首页工作台布局与侧栏顺序（开凭据含 API Token/Key）', exclude: '面板登录密码、本机 sudo 密码、同步自身配置' },
 ]
 
 const MODULE_LABELS: Record<string, string> = Object.fromEntries(MODULE_META.map((m) => [m.key, m.title]))
@@ -787,7 +789,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
         <div className="divide-y divide-hairline-soft">
           {MODULE_META.map((m) => {
             const ms = modStatusMap[m.key]
-            const checked = cfg.modules[m.key]
+            const checked = !!cfg.modules[m.key]
             return (
               <SettingRow
                 key={m.key}
@@ -837,7 +839,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
                 </Pill>
               </div>
             }
-            description="开启后，机器 SSH 密码、Sudo 密码、粘贴私钥与「SSH 密钥库」托管私钥将经同步口令本地加密后上传；关闭时绝不上传任何密码或私钥。"
+            description="开启后，机器 SSH 密码、Sudo 密码、粘贴私钥、「SSH 密钥库」托管私钥、Git 账号 PAT、项目默认环境变量，以及 Cloudflare / AI / GitHub / 图床密钥将经同步口令本地加密后上传；关闭时绝不上传任何密码、私钥或令牌。"
           >
             <Switch
               label="凭据加密同步"

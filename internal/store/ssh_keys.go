@@ -229,8 +229,21 @@ func (s *Store) DeleteSSHKey(id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	var affectedGitAccounts []string
+	if gRows, gErr := s.db.Query(`SELECT id FROM git_accounts WHERE ssh_key_id=?`, id); gErr == nil {
+		for gRows.Next() {
+			var gid string
+			if gRows.Scan(&gid) == nil {
+				affectedGitAccounts = append(affectedGitAccounts, gid)
+			}
+		}
+		_ = gRows.Close()
+	}
 	_, _ = s.db.Exec(`UPDATE git_accounts SET ssh_key_id='' WHERE ssh_key_id=?`, id)
 	s.RecordSyncChange(SyncModHosts, "ssh_key", id, true)
+	for _, gid := range affectedGitAccounts {
+		s.RecordSyncChange(SyncModProjects, "git_account", gid, false)
+	}
 	return nil
 }
 

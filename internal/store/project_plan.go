@@ -208,6 +208,7 @@ func (s *Store) CreateMilestone(m Milestone) (*Milestone, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModProjects, "milestone", m.ID, false)
 	return s.GetMilestone(m.ID)
 }
 
@@ -231,16 +232,31 @@ func (s *Store) UpdateMilestone(id string, m Milestone) (*Milestone, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModProjects, "milestone", id, false)
 	return s.GetMilestone(id)
 }
 
 func (s *Store) DeleteMilestone(id string) error {
+	var affectedTasks []string
+	if rows, err := s.db.Query(`SELECT id FROM project_tasks WHERE milestone_id=?`, id); err == nil {
+		for rows.Next() {
+			var tid string
+			if rows.Scan(&tid) == nil {
+				affectedTasks = append(affectedTasks, tid)
+			}
+		}
+		_ = rows.Close()
+	}
 	res, err := s.db.Exec(`DELETE FROM project_milestones WHERE id=?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
+	}
+	s.RecordSyncChange(SyncModProjects, "milestone", id, true)
+	for _, tid := range affectedTasks {
+		s.RecordSyncChange(SyncModProjects, "task", tid, false)
 	}
 	return nil
 }
@@ -374,7 +390,7 @@ func (s *Store) GetTaskByNumber(projectID string, n int) (*Task, error) {
 	return s.GetTask(id)
 }
 
-func (s *Store) validateTask(t *Task) error {
+func (s *Store) validateTask(t *Task, old *Task) error {
 	if err := validateTitle(&t.Title, "任务"); err != nil {
 		return err
 	}
@@ -396,7 +412,7 @@ func (s *Store) validateTask(t *Task) error {
 	if err := validRemind(t.RemindMinutes); err != nil {
 		return err
 	}
-	if t.MilestoneID != "" {
+	if t.MilestoneID != "" && (old == nil || t.MilestoneID != old.MilestoneID) {
 		m, err := s.GetMilestone(t.MilestoneID)
 		if err != nil || m.ProjectID != t.ProjectID {
 			return errors.New("里程碑不属于该项目")
@@ -409,7 +425,7 @@ func (s *Store) CreateTask(t Task) (*Task, error) {
 	if _, err := s.GetProject(t.ProjectID); err != nil {
 		return nil, err
 	}
-	if err := s.validateTask(&t); err != nil {
+	if err := s.validateTask(&t, nil); err != nil {
 		return nil, err
 	}
 	tx, err := s.db.Begin()
@@ -440,6 +456,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModProjects, "task", t.ID, false)
 	return s.GetTask(t.ID)
 }
 
@@ -451,7 +468,7 @@ func (s *Store) UpdateTask(id string, t Task) (*Task, error) {
 		return nil, err
 	}
 	t.ProjectID = old.ProjectID
-	if err := s.validateTask(&t); err != nil {
+	if err := s.validateTask(&t, old); err != nil {
 		return nil, err
 	}
 	reminded := old.RemindedAt
@@ -476,6 +493,7 @@ func (s *Store) UpdateTask(id string, t Task) (*Task, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModProjects, "task", id, false)
 	return s.GetTask(id)
 }
 
@@ -487,6 +505,7 @@ func (s *Store) DeleteTask(id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	s.RecordSyncChange(SyncModProjects, "task", id, true)
 	return nil
 }
 
@@ -518,7 +537,13 @@ func (s *Store) MoveTasks(projectID, status string, ids []string) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		s.RecordSyncChange(SyncModProjects, "task", id, false)
+	}
+	return nil
 }
 
 func (s *Store) SetTaskReminded(id string, at time.Time) error {
@@ -542,10 +567,130 @@ func (s *Store) LinkTaskCommit(taskID string, c TaskCommit) (bool, error) {
 		now := time.Now().UTC()
 		var order int
 		_ = s.db.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) + 1 FROM project_tasks WHERE project_id=(SELECT project_id FROM project_tasks WHERE id=?) AND status='done'`, taskID).Scan(&order)
-		if _, err := s.db.Exec(`UPDATE project_tasks SET status='done', closed_by_commit=?, done_at=COALESCE(done_at, ?), sort_order=?, updated_at=? WHERE id=? AND status != 'done'`,
-			c.SHA, now, order, now, taskID); err != nil {
+		uRes, err := s.db.Exec(`UPDATE project_tasks SET status='done', closed_by_commit=?, done_at=COALESCE(done_at, ?), sort_order=?, updated_at=? WHERE id=? AND status != 'done'`,
+			c.SHA, now, order, now, taskID)
+		if err != nil {
 			return true, err
+		}
+		if closedN, _ := uRes.RowsAffected(); closedN > 0 {
+			s.RecordSyncChange(SyncModProjects, "task", taskID, false)
 		}
 	}
 	return true, nil
+}
+
+// ---------------------------------------------------------------- sync helpers (no outbox emission)
+
+// SyncUpsertMilestone upserts a project milestone from sync/restore without emitting to outbox.
+// Returns ErrNotFound if parent project_id does not exist locally.
+func (s *Store) SyncUpsertMilestone(m Milestone) error {
+	var exists int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM projects WHERE id=?`, m.ProjectID).Scan(&exists); err != nil {
+		return err
+	}
+	if exists == 0 {
+		return ErrNotFound
+	}
+	now := time.Now().UTC()
+	if m.CreatedAt.IsZero() {
+		m.CreatedAt = now
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO project_milestones (id, project_id, title, description, due_at, done, remind_minutes, sort_order, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			project_id=excluded.project_id, title=excluded.title, description=excluded.description,
+			due_at=excluded.due_at, done=excluded.done, remind_minutes=excluded.remind_minutes,
+			reminded_at=CASE WHEN due_at IS NOT excluded.due_at OR remind_minutes != excluded.remind_minutes THEN NULL ELSE reminded_at END,
+			sort_order=excluded.sort_order, updated_at=excluded.updated_at
+	`, m.ID, m.ProjectID, m.Title, m.Description, timeArg(m.DueAt), m.Done, m.RemindMinutes, m.SortOrder, m.CreatedAt.UTC(), now)
+	return err
+}
+
+// SyncDeleteMilestone deletes a project milestone from sync without emitting to outbox.
+func (s *Store) SyncDeleteMilestone(id string) error {
+	_, err := s.db.Exec(`DELETE FROM project_milestones WHERE id=?`, id)
+	return err
+}
+
+// SyncUpsertTask upserts a project task from sync/restore without emitting to outbox.
+// Resolves UNIQUE(project_id, number) collisions deterministically (smaller task ID keeps the number;
+// larger task ID moves to MAX(number)+1) so offline task creation on two devices never fails FK/UNIQUE checks.
+func (s *Store) SyncUpsertTask(t Task) (renumbered bool, err error) {
+	if t.Status == "" {
+		t.Status = TaskTodo
+	}
+	now := time.Now().UTC()
+	if t.CreatedAt.IsZero() {
+		t.CreatedAt = now
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var projExists int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM projects WHERE id=?`, t.ProjectID).Scan(&projExists); err != nil {
+		return false, err
+	}
+	if projExists == 0 {
+		return false, ErrNotFound
+	}
+
+	// Clear milestone_id if the milestone doesn't exist locally (e.g., deleted concurrently).
+	if t.MilestoneID != "" {
+		var mExists int
+		_ = tx.QueryRow(`SELECT COUNT(*) FROM project_milestones WHERE id=? AND project_id=?`, t.MilestoneID, t.ProjectID).Scan(&mExists)
+		if mExists == 0 {
+			t.MilestoneID = ""
+		}
+	}
+
+	// Deterministically resolve (project_id, number) uniqueness collision.
+	var otherID string
+	err = tx.QueryRow(`SELECT id FROM project_tasks WHERE project_id=? AND number=? AND id<>?`, t.ProjectID, t.Number, t.ID).Scan(&otherID)
+	if err == nil && otherID != "" {
+		var nextNum int
+		if err := tx.QueryRow(`SELECT COALESCE(MAX(number), 0) + 1 FROM project_tasks WHERE project_id=?`, t.ProjectID).Scan(&nextNum); err != nil {
+			return false, err
+		}
+		if t.ID < otherID {
+			// Incoming task keeps t.Number; bump the existing colliding task to nextNum.
+			if _, err := tx.Exec(`UPDATE project_tasks SET number=?, updated_at=? WHERE id=?`, nextNum, now, otherID); err != nil {
+				return false, err
+			}
+		} else {
+			// Existing task keeps its number; move incoming task to nextNum.
+			t.Number = nextNum
+			renumbered = true
+		}
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+
+	_, err = tx.Exec(`
+		INSERT INTO project_tasks (id, project_id, milestone_id, number, title, description, status, priority, due_at, all_day, remind_minutes, sort_order, closed_by_commit, created_at, updated_at, done_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			project_id=excluded.project_id, milestone_id=excluded.milestone_id, number=excluded.number,
+			title=excluded.title, description=excluded.description, status=excluded.status,
+			priority=excluded.priority, due_at=excluded.due_at, all_day=excluded.all_day,
+			remind_minutes=excluded.remind_minutes,
+			reminded_at=CASE WHEN due_at IS NOT excluded.due_at OR remind_minutes != excluded.remind_minutes THEN NULL ELSE reminded_at END,
+			sort_order=excluded.sort_order, closed_by_commit=excluded.closed_by_commit,
+			updated_at=excluded.updated_at, done_at=excluded.done_at
+	`, t.ID, t.ProjectID, nullID(t.MilestoneID), t.Number, t.Title, t.Description, t.Status, t.Priority,
+		timeArg(t.DueAt), t.AllDay, t.RemindMinutes, t.SortOrder, t.ClosedByCommit, t.CreatedAt.UTC(), now, timeArg(t.DoneAt))
+	if err != nil {
+		return false, err
+	}
+	return renumbered, tx.Commit()
+}
+
+// SyncDeleteTask deletes a project task from sync without emitting to outbox.
+func (s *Store) SyncDeleteTask(id string) error {
+	_, err := s.db.Exec(`DELETE FROM project_tasks WHERE id=?`, id)
+	return err
 }

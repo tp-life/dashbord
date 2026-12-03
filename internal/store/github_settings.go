@@ -28,5 +28,21 @@ func (s *Store) SaveGitHubSettings(in GitHubSettings, clearToken bool) error {
 	if in.Token == "" && !clearToken {
 		in.Token = cur.Token
 	}
+	if err := s.saveEncryptedSetting(githubSettingsKey, in); err != nil {
+		return err
+	}
+	s.RecordSyncChange(SyncModPreferences, "pref", "github", false)
+	return nil
+}
+
+// SyncSaveGitHubSettings persists GitHub token settings from sync/restore without emitting to outbox.
+// When includeSecrets is false, any existing local token is preserved untouched.
+func (s *Store) SyncSaveGitHubSettings(in GitHubSettings, includeSecrets bool) error {
+	cur, _ := s.GetGitHubSettings()
+	if includeSecrets {
+		in.Token = strings.TrimSpace(in.Token)
+	} else {
+		in.Token = cur.Token
+	}
 	return s.saveEncryptedSetting(githubSettingsKey, in)
 }

@@ -1233,6 +1233,7 @@ func (s *Store) CreateProject(p Project) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModProjects, "project", p.ID, false)
 	return s.GetProject(p.ID)
 }
 
@@ -1277,10 +1278,49 @@ func (s *Store) UpdateProject(id string, p Project) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModProjects, "project", id, false)
 	return s.GetProject(id)
 }
 
 func (s *Store) DeleteProject(id string) error {
+	var milestoneIDs, taskIDs, eventIDs, todoIDs []string
+	if rows, err := s.db.Query(`SELECT id FROM project_milestones WHERE project_id=?`, id); err == nil {
+		for rows.Next() {
+			var mid string
+			if rows.Scan(&mid) == nil {
+				milestoneIDs = append(milestoneIDs, mid)
+			}
+		}
+		_ = rows.Close()
+	}
+	if rows, err := s.db.Query(`SELECT id FROM project_tasks WHERE project_id=?`, id); err == nil {
+		for rows.Next() {
+			var tid string
+			if rows.Scan(&tid) == nil {
+				taskIDs = append(taskIDs, tid)
+			}
+		}
+		_ = rows.Close()
+	}
+	if rows, err := s.db.Query(`SELECT id FROM schedule_events WHERE project_id=?`, id); err == nil {
+		for rows.Next() {
+			var eid string
+			if rows.Scan(&eid) == nil {
+				eventIDs = append(eventIDs, eid)
+			}
+		}
+		_ = rows.Close()
+	}
+	if rows, err := s.db.Query(`SELECT id FROM schedule_todos WHERE project_id=?`, id); err == nil {
+		for rows.Next() {
+			var tid string
+			if rows.Scan(&tid) == nil {
+				todoIDs = append(todoIDs, tid)
+			}
+		}
+		_ = rows.Close()
+	}
+
 	res, err := s.db.Exec(`DELETE FROM projects WHERE id=?`, id)
 	if err != nil {
 		return err
@@ -1293,6 +1333,20 @@ func (s *Store) DeleteProject(id string) error {
 	_, _ = s.db.Exec(`UPDATE local_services SET project_id='' WHERE project_id=?`, id)
 	_, _ = s.db.Exec(`UPDATE schedule_events SET project_id=NULL WHERE project_id=?`, id)
 	_, _ = s.db.Exec(`UPDATE schedule_todos SET project_id=NULL WHERE project_id=?`, id)
+
+	s.RecordSyncChange(SyncModProjects, "project", id, true)
+	for _, mid := range milestoneIDs {
+		s.RecordSyncChange(SyncModProjects, "milestone", mid, true)
+	}
+	for _, tid := range taskIDs {
+		s.RecordSyncChange(SyncModProjects, "task", tid, true)
+	}
+	for _, eid := range eventIDs {
+		s.RecordSyncChange(SyncModSchedule, "event", eid, false)
+	}
+	for _, tid := range todoIDs {
+		s.RecordSyncChange(SyncModSchedule, "todo", tid, false)
+	}
 	return nil
 }
 
@@ -2024,6 +2078,15 @@ func (s *Store) GetCloudflareConfig() (*CloudflareConfig, error) {
 	}, nil
 }
 
+// HasAppSetting reports whether a row for key has been persisted in app_settings.
+func (s *Store) HasAppSetting(key string) bool {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM app_settings WHERE key=?`, key).Scan(&n); err != nil {
+		return false
+	}
+	return n > 0
+}
+
 func (s *Store) SaveCloudflareConfig(in CloudflareConfigInput) (*CloudflareConfig, error) {
 	existing, err := s.GetCloudflareConfig()
 	if err != nil {
@@ -2059,7 +2122,40 @@ func (s *Store) SaveCloudflareConfig(in CloudflareConfigInput) (*CloudflareConfi
 	if err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModPreferences, "pref", "cloudflare", false)
 	return s.GetCloudflareConfig()
+}
+
+// SyncSaveCloudflareConfig writes Cloudflare DNS config from sync/restore without emitting to outbox.
+// When includeSecrets is false, any existing local API token is preserved untouched.
+func (s *Store) SyncSaveCloudflareConfig(in CloudflareConfig, includeSecrets bool) error {
+	existing, _ := s.GetCloudflareConfig()
+	token := ""
+	if includeSecrets {
+		token = strings.TrimSpace(in.APIToken)
+	} else if existing != nil {
+		token = existing.APIToken
+	}
+	payload := cloudflareStoredPayload{
+		APIToken:        token,
+		DefaultZoneID:   strings.TrimSpace(in.DefaultZoneID),
+		DefaultZoneName: strings.TrimSpace(in.DefaultZoneName),
+		DefaultProxied:  in.DefaultProxied,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	enc, err := s.cipher.Encrypt(string(raw))
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`
+		INSERT INTO app_settings (key, value_enc, updated_at)
+		VALUES ('cloudflare', ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value_enc=excluded.value_enc, updated_at=excluded.updated_at
+	`, enc, time.Now().UTC())
+	return err
 }
 
 // ---------- Panel Security & Background Auto-Inspect Settings ----------

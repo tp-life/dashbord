@@ -75,6 +75,30 @@ func (s *Store) SaveAISettings(in AISettings, clearKey bool) (AISettings, error)
 	if err := s.saveEncryptedSetting(aiSettingsKey, in); err != nil {
 		return cur, err
 	}
+	s.RecordSyncChange(SyncModPreferences, "pref", "ai", false)
 	in.HasKey = in.APIKey != ""
 	return in, nil
+}
+
+// SyncSaveAISettings persists AI settings from sync/restore without emitting to outbox.
+// When includeSecrets is false, any existing local API key is preserved untouched.
+func (s *Store) SyncSaveAISettings(in AISettings, includeSecrets bool) error {
+	cur, _ := s.GetAISettings()
+	if in.Provider != AIProviderAnthropic && in.Provider != AIProviderOpenAI {
+		in.Provider = AIProviderAnthropic
+	}
+	in.BaseURL = strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
+	in.Model = strings.TrimSpace(in.Model)
+	switch in.Effort {
+	case "low", "medium", "high":
+	default:
+		in.Effort = "medium"
+	}
+	if includeSecrets {
+		in.APIKey = strings.TrimSpace(in.APIKey)
+	} else {
+		in.APIKey = cur.APIKey
+	}
+	in.HasKey = false
+	return s.saveEncryptedSetting(aiSettingsKey, in)
 }

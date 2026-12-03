@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Loader2, X } from 'lucide-react'
 import { useFormGuard } from '../hooks/useFormGuard'
 import { usePresence } from '../shell/motion'
@@ -86,7 +87,7 @@ export function Dialog({
   const { mounted, state } = usePresence(open, 140)
   const form = useFormGuard(open, onClose)
   if (!mounted) return null
-  return (
+  return createPortal(
     <div
       data-state={state}
       className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -111,6 +112,7 @@ export function Dialog({
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">{children}</div>
         {footer && <div className="flex justify-end gap-2 border-t border-hairline-soft bg-surface px-6 py-3">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

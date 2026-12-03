@@ -179,6 +179,7 @@ func (s *Store) CreateGitAccount(in GitAccountInput) (*GitAccount, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModProjects, "git_account", id, false)
 	return s.GetGitAccount(id)
 }
 
@@ -223,11 +224,22 @@ func (s *Store) UpdateGitAccount(id string, in GitAccountInput) (*GitAccount, er
 	if err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModProjects, "git_account", id, false)
 	return s.GetGitAccount(id)
 }
 
 // DeleteGitAccount removes a Git account and unlinks any projects referencing it.
 func (s *Store) DeleteGitAccount(id string) error {
+	var affectedProjects []string
+	if rows, err := s.db.Query(`SELECT id FROM projects WHERE git_account_id=?`, id); err == nil {
+		for rows.Next() {
+			var pid string
+			if rows.Scan(&pid) == nil {
+				affectedProjects = append(affectedProjects, pid)
+			}
+		}
+		_ = rows.Close()
+	}
 	res, err := s.db.Exec(`DELETE FROM git_accounts WHERE id=?`, id)
 	if err != nil {
 		return err
@@ -236,5 +248,52 @@ func (s *Store) DeleteGitAccount(id string) error {
 		return ErrNotFound
 	}
 	_, _ = s.db.Exec(`UPDATE projects SET git_account_id='' WHERE git_account_id=?`, id)
+	s.RecordSyncChange(SyncModProjects, "git_account", id, true)
+	for _, pid := range affectedProjects {
+		s.RecordSyncChange(SyncModProjects, "project", pid, false)
+	}
 	return nil
+}
+
+// SyncUpsertGitAccount inserts or updates a Git account from sync/restore without emitting to outbox.
+// When includeSecrets is false, any existing local PAT token is preserved untouched.
+func (s *Store) SyncUpsertGitAccount(a GitAccount, includeSecrets bool) error {
+	cur, _ := s.GetGitAccount(a.ID)
+	tok := ""
+	if includeSecrets {
+		tok = a.Token
+	} else if cur != nil {
+		tok = cur.Token
+	}
+	tokenEnc, err := s.cipher.Encrypt(tok)
+	if err != nil {
+		return err
+	}
+	proto := strings.ToLower(strings.TrimSpace(a.DefaultProtocol))
+	if proto != "ssh" {
+		proto = "https"
+	}
+	now := time.Now().UTC()
+	if a.CreatedAt.IsZero() {
+		a.CreatedAt = now
+	}
+	_, err = s.db.Exec(`
+		INSERT INTO git_accounts (id, name, provider, base_url, username, token_enc, default_protocol, ssh_key_id, via_proxy, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name=excluded.name, provider=excluded.provider, base_url=excluded.base_url,
+			username=excluded.username, token_enc=excluded.token_enc,
+			default_protocol=excluded.default_protocol, ssh_key_id=excluded.ssh_key_id,
+			via_proxy=excluded.via_proxy, updated_at=excluded.updated_at
+	`, a.ID, strings.TrimSpace(a.Name), strings.ToLower(strings.TrimSpace(a.Provider)),
+		strings.TrimRight(strings.TrimSpace(a.BaseURL), "/"), strings.TrimSpace(a.Username),
+		tokenEnc, proto, strings.TrimSpace(a.SSHKeyID), boolToInt(a.ViaProxy), a.CreatedAt.UTC(), now)
+	return err
+}
+
+// SyncDeleteGitAccount removes a Git account from sync without emitting to outbox.
+func (s *Store) SyncDeleteGitAccount(id string) error {
+	_, _ = s.db.Exec(`UPDATE projects SET git_account_id='' WHERE git_account_id=?`, id)
+	_, err := s.db.Exec(`DELETE FROM git_accounts WHERE id=?`, id)
+	return err
 }

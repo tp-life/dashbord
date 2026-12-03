@@ -28,6 +28,15 @@ func (s *Store) GetWorkbenchLayout() (WorkbenchLayout, error) { return s.getLayo
 
 // SaveWorkbenchLayout stores the layout as given (callers normalise it first).
 func (s *Store) SaveWorkbenchLayout(l WorkbenchLayout) error {
+	if err := s.saveLayout(workbenchLayoutKey, l); err != nil {
+		return err
+	}
+	s.RecordSyncChange(SyncModPreferences, "pref", "workbench_layout", false)
+	return nil
+}
+
+// SyncSaveWorkbenchLayout persists workbench_layout from sync/restore without emitting to outbox.
+func (s *Store) SyncSaveWorkbenchLayout(l WorkbenchLayout) error {
 	return s.saveLayout(workbenchLayoutKey, l)
 }
 
@@ -35,7 +44,18 @@ func (s *Store) SaveWorkbenchLayout(l WorkbenchLayout) error {
 func (s *Store) GetSidebarOrder() (WorkbenchLayout, error) { return s.getLayout(sidebarOrderKey) }
 
 // SaveSidebarOrder stores the module rail order as given (callers normalise it first).
-func (s *Store) SaveSidebarOrder(l WorkbenchLayout) error { return s.saveLayout(sidebarOrderKey, l) }
+func (s *Store) SaveSidebarOrder(l WorkbenchLayout) error {
+	if err := s.saveLayout(sidebarOrderKey, l); err != nil {
+		return err
+	}
+	s.RecordSyncChange(SyncModPreferences, "pref", "sidebar_order", false)
+	return nil
+}
+
+// SyncSaveSidebarOrder persists sidebar_order from sync/restore without emitting to outbox.
+func (s *Store) SyncSaveSidebarOrder(l WorkbenchLayout) error {
+	return s.saveLayout(sidebarOrderKey, l)
+}
 
 func (s *Store) getLayout(key string) (WorkbenchLayout, error) {
 	var enc string

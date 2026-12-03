@@ -90,6 +90,7 @@ func (s *Store) SaveNotesSettings(ns NotesSettings) error {
 	`, notesSettingsKey, enc, time.Now().UTC())
 	if err == nil {
 		s.RecordSyncChange(SyncModNotes, "settings", "typography", false)
+		s.RecordSyncChange(SyncModPreferences, "pref", "notes_image_store", false)
 	}
 	return err
 }
@@ -110,6 +111,35 @@ func (s *Store) SyncSaveNotesTypography(theme, codeTheme, width string) error {
 	if width != "" {
 		cur.Width = width
 	}
+	raw, err := json.Marshal(cur)
+	if err != nil {
+		return err
+	}
+	enc, err := s.cipher.Encrypt(string(raw))
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`
+		INSERT INTO app_settings (key, value_enc, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value_enc=excluded.value_enc, updated_at=excluded.updated_at
+	`, notesSettingsKey, enc, time.Now().UTC())
+	return err
+}
+
+// SyncSaveNotesImageStore updates ONLY the notes ImageStore fields from sync/restore, strictly preserving
+// local typography settings and (when includeSecrets is false) any existing local SecretKey, without emitting to outbox.
+func (s *Store) SyncSaveNotesImageStore(img ImageStore, includeSecrets bool) error {
+	cur, err := s.GetNotesSettings()
+	if err != nil {
+		cur = DefaultNotesSettings()
+	}
+	if img.Type == "" {
+		img.Type = ImageStoreLocal
+	}
+	if !includeSecrets {
+		img.SecretKey = cur.ImageStore.SecretKey
+	}
+	cur.ImageStore = img
 	raw, err := json.Marshal(cur)
 	if err != nil {
 		return err

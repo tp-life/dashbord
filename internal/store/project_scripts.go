@@ -55,5 +55,6 @@ func (s *Store) SetProjectScripts(id string, list []ProjectScript) ([]ProjectScr
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrNotFound
 	}
+	s.RecordSyncChange(SyncModProjects, "project", id, false)
 	return clean, nil
 }

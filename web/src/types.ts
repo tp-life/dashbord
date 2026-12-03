@@ -208,11 +208,13 @@ export interface SSHKey {
 export interface SyncModules {
   notes: boolean
   schedule: boolean
+  projects: boolean
   rss: boolean
   market: boolean
   hosts: boolean
   proxyd: boolean
   tailscale: boolean
+  preferences: boolean
 }
 
 export interface SyncSettings {

@@ -170,7 +170,7 @@ func (h *Hub) prune() {
 // persisted reports whether ev belongs in the activity feed (vs. live-only).
 func persisted(ev events.Event) bool {
 	switch ev.Type {
-	case events.TypeTaskStarted, events.TypeTaskProgress, events.TypeConnectorDetail, events.TypeScheduleChanged, events.TypeNotesChanged, events.TypeRSSChanged, events.TypeProjectsChanged, events.TypeMarketChanged, events.TypeHostsChanged:
+	case events.TypeTaskStarted, events.TypeTaskProgress, events.TypeConnectorDetail, events.TypeScheduleChanged, events.TypeNotesChanged, events.TypeRSSChanged, events.TypeProjectsChanged, events.TypeMarketChanged, events.TypeHostsChanged, events.TypePreferencesChanged:
 		return false
 	case events.TypeSyncStatus:
 		// Routine sync ticks are live-only; warnings (quota >= 80%) and errors go to the activity feed.
