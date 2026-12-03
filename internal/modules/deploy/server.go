@@ -135,6 +135,25 @@ func (s *Server) Mount(r chi.Router) {
 		r.Post("/hosts/{id}/frpc", s.handleInstallFrpc)
 		r.Post("/frps/preview", s.handlePreviewFrps)
 
+		// Host Workbench: Components, Quick Actions Settings, Ops Snapshot & Actions, SFTP
+		r.Get("/hosts/{id}/components", s.handleGetHostComponents)
+		r.Post("/hosts/{id}/components/{name}/control", s.handleControlHostComponent)
+		r.Get("/settings/host-actions", s.handleGetHostActionsSettings)
+		r.Put("/settings/host-actions", s.handleSaveHostActionsSettings)
+		r.Get("/hosts/{id}/ops/snapshot", s.handleHostOpsSnapshot)
+		r.Post("/hosts/{id}/ops/service", s.handleHostOpsService)
+		r.Get("/hosts/{id}/ops/logs", s.handleHostOpsLogs)
+		r.Post("/hosts/{id}/ops/action", s.handleHostOpsAction)
+		r.Post("/hosts/{id}/ssh/push-key", s.handleHostPushSSHKey)
+		r.Get("/hosts/{id}/sftp/list", s.handleSFTPList)
+		r.Get("/hosts/{id}/sftp/download", s.handleSFTPDownload)
+		r.Get("/hosts/{id}/sftp/read", s.handleSFTPRead)
+		r.Put("/hosts/{id}/sftp/write", s.handleSFTPWrite)
+		r.Post("/hosts/{id}/sftp/upload", s.handleSFTPUpload)
+		r.Post("/hosts/{id}/sftp/mkdir", s.handleSFTPMkdir)
+		r.Post("/hosts/{id}/sftp/rename", s.handleSFTPRename)
+		r.Post("/hosts/{id}/sftp/delete", s.handleSFTPDelete)
+
 		// Projects & Local Artifact Hub
 		r.Get("/projects", s.handleListProjects)
 		r.Post("/projects", s.handleCreateProject)
@@ -176,6 +195,7 @@ func (s *Server) Mount(r chi.Router) {
 		r.Get("/init-scripts", s.handleListInitScripts)
 		r.Post("/init-scripts", s.handleCreateInitScript)
 		r.Put("/init-scripts/{id}", s.handleUpdateInitScript)
+		r.Patch("/init-scripts/{id}/quick", s.handlePatchInitScriptQuick)
 		r.Delete("/init-scripts/{id}", s.handleDeleteInitScript)
 		r.Get("/init-tasks", s.handleListInitTasks)
 		r.Post("/init-tasks", s.handleStartInitTasks)

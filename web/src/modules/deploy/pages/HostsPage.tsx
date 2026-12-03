@@ -1,19 +1,60 @@
-import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, Cable, Edit2, Fingerprint, GitBranch, Globe2, KeyRound, Loader2, Network, Plus, Radio, Server, ShieldCheck, Terminal, Trash2, Wrench, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  Activity,
+  AlertTriangle,
+  Box,
+  ClipboardCopy,
+  Edit2,
+  Fingerprint,
+  Folder,
+  GitBranch,
+  Globe2,
+  KeyRound,
+  LayoutGrid,
+  Loader2,
+  Pin,
+  Plus,
+  Radio,
+  Server,
+  ShieldCheck,
+  SlidersHorizontal,
+  Terminal,
+  Trash2,
+  Wrench,
+  X,
+} from 'lucide-react'
 import { api } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import { useFormGuard } from '../../../hooks/useFormGuard'
-import type { Deployment, Host, HostInput, SSHKey } from '../../../types'
-import { EmptyState, Page, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar } from '../../../ui/kit'
-import { inTailnet, isDarwin, isTailnetAddress } from '../platform'
+import { useShell } from '../../../shell/context'
+import type {
+  Deployment,
+  Host,
+  HostActionsSettings,
+  HostExtensionKey,
+  HostInput,
+  InitScript,
+  SSHKey,
+} from '../../../types'
+import { EmptyState, Page, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar, type MenuEntry } from '../../../ui/kit'
+import { scriptMatchesHost } from '../platform'
 import type { DeployHostRequest } from '../../../shell/live'
 import { SSHKeysModal } from '../components/SSHKeysModal'
+import { HostActionsModal } from '../components/HostActionsModal'
+import { HostWorkbenchDrawer, type WorkbenchTab } from '../components/HostWorkbenchDrawer'
+import {
+  buildSSHCommand,
+  copyText,
+  DEFAULT_HOST_ACTIONS_SETTINGS,
+  getHostInstalledComponents,
+} from '../hostActions'
 
 interface Props {
   hosts: Host[]
   deployments: Deployment[]
   onRefresh: () => void
-  onOpenTerminal: (h: Host) => void
+  onTasksChange?: () => void
+  onOpenTerminal: (h: Host, opts?: { cwd?: string; label?: string; command?: string }) => void
   onOpenInit: (h: Host) => void
   onOpenHeadscale: (h: Host) => void
   onOpenProxyNode: (h: Host) => void
@@ -47,9 +88,18 @@ const emptyHost: HostInput = {
   via_proxy: false,
 }
 
-export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpenInit, onOpenHeadscale, onOpenProxyNode, onOpenTailnet, onOpenFrp, request, onRequestConfirm, onNotify, onOpenInstances }: Props) {
+export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpenTerminal, onOpenInit, onOpenHeadscale, onOpenProxyNode, onOpenTailnet, onOpenFrp, request, onRequestConfirm, onNotify, onOpenInstances }: Props) {
+  const { connectors } = useShell()
   const [modalOpen, setModalOpen] = useState(false)
   const [sshKeysModalOpen, setSshKeysModalOpen] = useState(false)
+  const [actionsModalOpen, setActionsModalOpen] = useState(false)
+  const [workbenchState, setWorkbenchState] = useState<{
+    hostId: string
+    tab: WorkbenchTab
+    focusComponent?: HostExtensionKey | null
+  } | null>(null)
+  const [actionsSettings, setActionsSettings] = useState<HostActionsSettings>(DEFAULT_HOST_ACTIONS_SETTINGS)
+  const [scripts, setScripts] = useState<InitScript[]>([])
   const [editing, setEditing] = useState<Host | null>(null)
   const [form, setForm] = useState<HostInput>(emptyHost)
   const [sshKeys, setSshKeys] = useState<string[]>([])
@@ -61,16 +111,144 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
 
   const hostForm = useFormGuard(modalOpen, () => setModalOpen(false), modalOpen && !saving)
 
-  const refreshManagedKeys = () => {
+  const refreshManagedKeys = useCallback(() => {
     api<{ ssh_keys: SSHKey[] }>('/api/deploy/ssh-keys')
       .then((r) => setManagedKeys(r.ssh_keys || []))
       .catch(() => {})
-  }
+  }, [])
+
+  const refreshActionsSettings = useCallback(() => {
+    api<HostActionsSettings>('/api/settings/host-actions')
+      .then(setActionsSettings)
+      .catch(() => {})
+  }, [])
+
+  const refreshScripts = useCallback(() => {
+    api<InitScript[]>('/api/init-scripts')
+      .then(setScripts)
+      .catch(() => {})
+  }, [])
 
   useEffect(() => {
     api<string[]>('/api/fs/ssh-keys').then(setSshKeys).catch(() => {})
     refreshManagedKeys()
-  }, [])
+    refreshActionsSettings()
+    refreshScripts()
+  }, [refreshManagedKeys, refreshActionsSettings, refreshScripts])
+
+  // Re-sync connector-linked extension visibility whenever external connectors are toggled.
+  const connectorKey = connectors.map((c) => `${c.id}:${c.enabled ? 1 : 0}`).join(',')
+  useEffect(() => {
+    if (connectors.length > 0) refreshActionsSettings()
+  }, [connectorKey, connectors.length, refreshActionsSettings])
+
+  const openWorkbench = useCallback(
+    (h: Host, tab: WorkbenchTab = 'ops', focusComponent: HostExtensionKey | null = null) => {
+      setWorkbenchState({ hostId: h.id, tab, focusComponent })
+    },
+    [],
+  )
+
+  const openExtensionModal = useCallback(
+    (h: Host, ext: HostExtensionKey) => {
+      switch (ext) {
+        case 'tailscale':
+          onOpenTailnet(h)
+          break
+        case 'headscale':
+          onOpenHeadscale(h)
+          break
+        case 'frps':
+          onOpenFrp(h, 'frps')
+          break
+        case 'frpc':
+          onOpenFrp(h, 'frpc')
+          break
+        case 'proxynode':
+          onOpenProxyNode(h)
+          break
+      }
+    },
+    [onOpenTailnet, onOpenHeadscale, onOpenFrp, onOpenProxyNode],
+  )
+
+  const runPinnedScript = useCallback(
+    async (h: Host, sc: InitScript) => {
+      if (sc.exec_mode === 'terminal') {
+        onOpenTerminal(h, { label: sc.name, command: sc.script })
+        return
+      }
+      try {
+        await api('/api/init-tasks', {
+          method: 'POST',
+          body: JSON.stringify({ host_ids: [h.id], script_ids: [sc.id], custom_script: '' }),
+        })
+        onNotify(`已在后台启动「${sc.name}」(${h.name})`)
+        onTasksChange?.()
+      } catch (e: any) {
+        onNotify(e.message || '执行脚本失败', true)
+      }
+    },
+    [onOpenTerminal, onNotify, onTasksChange],
+  )
+
+  const copyHostSSH = useCallback(
+    async (h: Host) => {
+      const cmd = buildSSHCommand(h, hosts)
+      const ok = await copyText(cmd)
+      if (ok) onNotify(`已复制：${cmd}`)
+      else onNotify('复制失败，请进入工作台手动复制', true)
+    },
+    [hosts, onNotify],
+  )
+
+  const buildRowMenuItems = (h: Host): MenuEntry[] => {
+    const items: MenuEntry[] = [
+      { label: '打开机器工作台', icon: LayoutGrid, onClick: () => openWorkbench(h, 'ops') },
+    ]
+    const pinnedBuiltins = actionsSettings.prefs?.pinned_builtin || []
+    for (const id of pinnedBuiltins) {
+      switch (id) {
+        case 'workbench.ops':
+          items.push({ label: '运维速览', icon: Activity, onClick: () => openWorkbench(h, 'ops') })
+          break
+        case 'workbench.sftp':
+          items.push({ label: '文件（SFTP）', icon: Folder, onClick: () => openWorkbench(h, 'sftp') })
+          break
+        case 'workbench.shortcuts':
+          items.push({ label: '快捷与维护', icon: Wrench, onClick: () => openWorkbench(h, 'shortcuts') })
+          break
+        case 'ssh.copy':
+          items.push({ label: '复制 SSH 命令', icon: ClipboardCopy, onClick: () => copyHostSSH(h) })
+          break
+        case 'init':
+          items.push({ label: '新机初始化', icon: Wrench, onClick: () => onOpenInit(h) })
+          break
+      }
+    }
+
+    const pinnedScripts = scripts.filter(
+      (sc) => sc.pinned_to_host_menu && scriptMatchesHost(sc.platforms || '', h.os_family),
+    )
+    pinnedScripts.forEach((sc, idx) => {
+      items.push({
+        label: `${sc.name}${sc.exec_mode === 'terminal' ? ' (终端)' : ''}`,
+        icon: Pin,
+        separator: idx === 0,
+        onClick: () => runPinnedScript(h, sc),
+      })
+    })
+
+    items.push({
+      label: '工具与扩展…',
+      icon: Box,
+      separator: true,
+      onClick: () => openWorkbench(h, 'extensions'),
+    })
+    items.push({ label: '编辑机器', icon: Edit2, separator: true, onClick: () => openEdit(h) })
+    items.push({ label: '删除机器', icon: Trash2, danger: true, onClick: () => remove(h) })
+    return items
+  }
 
   const groups = useMemo(() => {
     const set = new Set<string>()
@@ -252,7 +430,10 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
           )
         }
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button onClick={() => setActionsModalOpen(true)} className="ui-btn ui-btn-lg">
+              <SlidersHorizontal className="h-4 w-4" /> 快捷操作管理
+            </button>
             <button onClick={() => setSshKeysModalOpen(true)} className="ui-btn ui-btn-lg">
               <KeyRound className="h-4 w-4" /> SSH 密钥库
               {managedKeys.length > 0 && <span className="font-mono text-[11px] text-muted">{managedKeys.length}</span>}
@@ -315,15 +496,27 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                       const hasFpErr = (h.last_error || '').includes('指纹')
                       const tone = h.status === 'online' ? 'ok' : h.status === 'offline' ? 'error' : 'neutral'
                       const n = depCount(h.id)
+                      const installedComps = getHostInstalledComponents(h)
                       return (
                         <tr key={h.id} id={`host-${h.id}`} className={highlight === h.id ? '!bg-tone-info-soft transition-colors' : 'transition-colors'}>
                           <td>
                             <div className="flex items-center gap-3">
-                              <div className="ui-icon-btn h-9 w-9 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => openWorkbench(h, 'ops')}
+                                title="打开机器工作台"
+                                className="ui-icon-btn h-9 w-9 shrink-0"
+                              >
                                 <Server className="h-4 w-4" strokeWidth={1.8} />
-                              </div>
+                              </button>
                               <div className="min-w-0">
-                                <div className="truncate font-medium text-ink">{h.name}</div>
+                                <button
+                                  type="button"
+                                  onClick={() => openWorkbench(h, 'ops')}
+                                  className="block max-w-full truncate text-left font-medium text-ink hover:text-primary"
+                                >
+                                  {h.name}
+                                </button>
                                 <div className="mt-0.5 text-[12px] text-muted">
                                   {h.group_name}
                                   {n > 0 && (
@@ -353,16 +546,27 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                                   <Globe2 className="h-3 w-3" /> 经代理
                                 </Tag>
                               )}
-                              {inTailnet(h) && (
-                                <Tag title={(h.tailscale_ips || []).length > 0 ? `已加入 Tailscale：${h.tailscale_ips!.join(', ')}` : '经 Tailscale 地址连接'}>
-                                  <Network className="h-3 w-3" /> {isTailnetAddress(h.host) || h.tailscale_ips?.includes(h.host) ? '经 Tailscale' : 'Tailscale'}
-                                </Tag>
-                              )}
                               {h.host_key_fp && (
                                 <Tag title={`已锁定 SSH 公钥指纹: ${h.host_key_fp}`}>
                                   <Fingerprint className="h-3 w-3" /> 指纹已锁定
                                 </Tag>
                               )}
+                              {installedComps.map((comp) => (
+                                <button
+                                  key={comp.key}
+                                  type="button"
+                                  onClick={() => openWorkbench(h, 'extensions', comp.key)}
+                                  title={`${comp.label}：${comp.running ? '运行中' : '已停止'}${comp.summary ? ` (${comp.summary})` : ''} · 点击管理`}
+                                  className="inline-flex items-center gap-1 rounded-full bg-surface-sunken px-2 py-0.5 text-[11.5px] font-medium text-ink ring-1 ring-inset ring-hairline transition-colors hover:bg-primary-soft hover:text-primary-ink hover:ring-primary/30"
+                                >
+                                  <span
+                                    className={`h-1.5 w-1.5 rounded-full ${
+                                      comp.running ? 'bg-tone-ok-bright' : 'bg-tone-muted'
+                                    }`}
+                                  />
+                                  {comp.label}
+                                </button>
+                              ))}
                             </div>
                             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-muted" title={h.local_key_path || h.key_path}>
                               <span className="max-w-[260px] truncate">
@@ -412,29 +616,23 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
                           </td>
                           <td>
                             <div className="flex items-center justify-end gap-1">
-                              <button disabled={probingId === h.id} onClick={() => probe(h)} className="ui-btn h-8">
-                                {probingId === h.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radio className="h-3.5 w-3.5" />}
-                                测试连接
+                              <button onClick={() => openWorkbench(h, 'ops')} className="ui-btn h-8">
+                                <LayoutGrid className="h-3.5 w-3.5" />
+                                工作台
                               </button>
                               <button onClick={() => onOpenTerminal(h)} className="ui-icon-btn" title="Web 终端" aria-label="Web 终端">
                                 <Terminal className="h-4 w-4" />
                               </button>
-                              <RowMenu
-                                items={[
-                                  { label: '新机初始化', icon: Wrench, onClick: () => onOpenInit(h) },
-                                  ...(inTailnet(h) ? [] : [{ label: '加入 Tailscale 网络', icon: Network, onClick: () => onOpenTailnet(h) }]),
-                                  ...(isDarwin(h)
-                                    ? []
-                                    : [
-                                        { label: '安装 Headscale', icon: Network, onClick: () => onOpenHeadscale(h) },
-                                        { label: '自建代理节点', icon: Globe2, onClick: () => onOpenProxyNode(h) },
-                                        { label: '安装 frps（内网穿透服务端）', icon: Cable, onClick: () => onOpenFrp(h, 'frps') },
-                                      ]),
-                                  { label: '安装 frpc（内网穿透客户端）', icon: Cable, onClick: () => onOpenFrp(h, 'frpc') },
-                                  { label: '编辑机器', icon: Edit2, onClick: () => openEdit(h), separator: true },
-                                  { label: '删除机器', icon: Trash2, danger: true, onClick: () => remove(h) },
-                                ]}
-                              />
+                              <button
+                                disabled={probingId === h.id}
+                                onClick={() => probe(h)}
+                                className="ui-icon-btn"
+                                title="测试连接与探测组件"
+                                aria-label="测试连接"
+                              >
+                                {probingId === h.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Radio className="h-4 w-4" />}
+                              </button>
+                              <RowMenu items={buildRowMenuItems(h)} />
                             </div>
                           </td>
                         </tr>
@@ -766,6 +964,34 @@ export function HostsPage({ hosts, deployments, onRefresh, onOpenTerminal, onOpe
           refreshManagedKeys()
           onRefresh()
         }}
+        onNotify={onNotify}
+      />
+      <HostActionsModal
+        open={actionsModalOpen}
+        settings={actionsSettings}
+        scripts={scripts}
+        onClose={() => setActionsModalOpen(false)}
+        onSaved={(next) => setActionsSettings(next)}
+        onScriptsChanged={refreshScripts}
+        onNotify={onNotify}
+      />
+      <HostWorkbenchDrawer
+        host={workbenchState ? hosts.find((x) => x.id === workbenchState.hostId) || null : null}
+        allHosts={hosts}
+        initialTab={workbenchState?.tab || 'ops'}
+        focusComponent={workbenchState?.focusComponent || null}
+        actionsSettings={actionsSettings}
+        scripts={scripts}
+        managedKeys={managedKeys}
+        onClose={() => setWorkbenchState(null)}
+        onRefreshHosts={onRefresh}
+        onScriptsChanged={refreshScripts}
+        onTasksChange={() => onTasksChange?.()}
+        onOpenTerminal={onOpenTerminal}
+        onOpenInit={onOpenInit}
+        onOpenExtension={openExtensionModal}
+        onOpenActionsManager={() => setActionsModalOpen(true)}
+        onRequestConfirm={onRequestConfirm}
         onNotify={onNotify}
       />
     </Page>

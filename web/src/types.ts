@@ -9,6 +9,128 @@ export interface InstalledTools {
   tailscale?: boolean
 }
 
+export interface ComponentStatus {
+  installed: boolean
+  running: boolean
+  managed?: boolean
+  version?: string
+  summary?: string
+}
+
+export interface HostComponents {
+  tailscale: ComponentStatus
+  headscale: ComponentStatus
+  frps: ComponentStatus
+  frpc: ComponentStatus
+  proxynode: ComponentStatus
+}
+
+export type HostExtensionKey = 'tailscale' | 'headscale' | 'frps' | 'frpc' | 'proxynode'
+export type HostExtensionVisibilityMode = 'auto' | 'show' | 'hide'
+
+export interface HostActionsPrefs {
+  extensions: Record<HostExtensionKey, HostExtensionVisibilityMode>
+  extension_order: HostExtensionKey[]
+  pinned_builtin: string[]
+}
+
+export interface HostActionsSettings {
+  prefs: HostActionsPrefs
+  connector_states: Record<string, boolean>
+  effective_extensions: Record<HostExtensionKey, boolean>
+}
+
+export interface ComponentItem extends ComponentStatus {
+  name: HostExtensionKey
+  label: string
+  description: string
+  connector: string
+  service_name: string
+  config_path: string
+  supported: boolean
+}
+
+export interface OpsPort {
+  proto: string
+  address: string
+  port: string
+  process: string
+  pid: string
+}
+
+export interface OpsProcess {
+  pid: string
+  user: string
+  cpu: number
+  mem: number
+  rss_kb: number
+  command: string
+}
+
+export interface OpsContainer {
+  id: string
+  name: string
+  image: string
+  state: string
+  status: string
+  ports: string
+}
+
+export interface OpsService {
+  name: string
+  kind: 'systemd' | 'launchd' | string
+  load_state: string
+  active_state: string
+  sub_state: string
+  description: string
+}
+
+export interface OpsSnapshot {
+  meta: {
+    os_family: string
+    uptime: string
+    load_avg: string
+    has_docker: boolean
+    has_systemd: boolean
+    has_launchd: boolean
+    sudo_used: boolean
+    collected_at: string
+  }
+  ports: OpsPort[]
+  processes: OpsProcess[]
+  containers: OpsContainer[]
+  services: OpsService[]
+}
+
+export interface SFTPEntry {
+  name: string
+  path: string
+  size: number
+  mode: string
+  perm: string
+  mod_time: string
+  is_dir: boolean
+  is_symlink: boolean
+  type: 'dir' | 'file' | 'symlink'
+}
+
+export interface SFTPListResult {
+  path: string
+  parent: string
+  home: string
+  entries: SFTPEntry[]
+}
+
+export interface SFTPReadResult {
+  path: string
+  name: string
+  size: number
+  mode: string
+  perm: string
+  mod_time: string
+  content: string
+}
+
 export interface Host {
   id: string
   name: string
@@ -42,6 +164,7 @@ export interface Host {
   mem_usage: number
   disk_usage: number
   installed_tools: InstalledTools
+  components?: HostComponents
   /** The host's own Tailscale addresses, from the last probe or tailnet join. */
   tailscale_ips?: string[]
   status: 'online' | 'offline' | 'unknown'
@@ -343,6 +466,9 @@ export interface InitScript {
   script: string
   /** comma list of OS families the script targets; '' = any */
   platforms?: string
+  pinned_to_host_menu?: boolean
+  exec_mode?: 'task' | 'terminal'
+  sort_order?: number
   created_at: string
   updated_at: string
 }

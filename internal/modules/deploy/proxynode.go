@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"dashbord/internal/events"
+	"dashbord/internal/monitor"
 	"dashbord/internal/proxynode"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
@@ -93,6 +94,7 @@ func (s *Server) handleInstallProxyNode(w http.ResponseWriter, r *http.Request) 
 		if _, err := client.RunSudoStream(ctx, proxynode.RenderInstallScript(opts, config), emit); err != nil {
 			return fmt.Errorf("安装节点失败: %w", err)
 		}
+		_, _ = monitor.ProbeHost(ctx, s.Store, h.ID)
 		link := proxynode.ShareLink(opts, creds, server)
 		emit("========================================")
 		emit("[节点] 分享链接（包含凭据，请妥善保管）:")

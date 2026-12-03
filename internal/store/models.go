@@ -14,6 +14,24 @@ type InstalledTools struct {
 	Tailscale bool `json:"tailscale"`
 }
 
+// ComponentStatus describes the probed install/runtime state of an optional host component.
+type ComponentStatus struct {
+	Installed bool   `json:"installed"`
+	Running   bool   `json:"running"`
+	Managed   bool   `json:"managed,omitempty"` // installed/managed by Dashbord
+	Version   string `json:"version,omitempty"`
+	Summary   string `json:"summary,omitempty"` // e.g. listen port, unit name, or tailnet IP
+}
+
+// HostComponents holds the probed state of manageable infrastructure components on a host.
+type HostComponents struct {
+	Tailscale ComponentStatus `json:"tailscale"`
+	Headscale ComponentStatus `json:"headscale"`
+	Frps      ComponentStatus `json:"frps"`
+	Frpc      ComponentStatus `json:"frpc"`
+	ProxyNode ComponentStatus `json:"proxynode"` // Xray VLESS+Reality (/usr/local/etc/xray/config.json)
+}
+
 type Host struct {
 	ID                string         `json:"id"`
 	Name              string         `json:"name"`
@@ -46,6 +64,7 @@ type Host struct {
 	MemUsage          float64        `json:"mem_usage"`
 	DiskUsage         float64        `json:"disk_usage"`
 	InstalledTools    InstalledTools `json:"installed_tools"`
+	Components        HostComponents `json:"components"`
 	TailscaleIPs      []string       `json:"tailscale_ips"` // the host's own tailnet addresses, from the last probe
 	Status            string         `json:"status"`        // online | offline | unknown
 	LastError         string         `json:"last_error"`
@@ -346,14 +365,17 @@ type Release struct {
 }
 
 type InitScript struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Category    string    `json:"category"` // builtin | custom
-	Script      string    `json:"script"`
-	Platforms   string    `json:"platforms"` // comma list of OS families (linux | debian | rhel | darwin ...); "" = any
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	Description      string    `json:"description"`
+	Category         string    `json:"category"` // builtin | custom
+	Script           string    `json:"script"`
+	Platforms        string    `json:"platforms"`           // comma list of OS families (linux | debian | rhel | darwin ...); "" = any
+	PinnedToHostMenu bool      `json:"pinned_to_host_menu"` // show in host row quick menu
+	ExecMode         string    `json:"exec_mode"`           // task | terminal
+	SortOrder        int       `json:"sort_order"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 type CloudflareConfig struct {

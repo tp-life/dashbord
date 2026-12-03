@@ -284,6 +284,15 @@ func (c *Client) Host() *store.Host {
 	return c.host
 }
 
+// NewSFTPClient opens an SFTP subsystem channel over the existing SSH (or jump-host) connection.
+func (c *Client) NewSFTPClient() (*sftp.Client, error) {
+	sc, err := sftp.NewClient(c.client)
+	if err != nil {
+		return nil, fmt.Errorf("打开 SFTP 失败: %w", err)
+	}
+	return sc, nil
+}
+
 // Run executes a non-privileged command and returns combined output.
 func (c *Client) Run(cmd string) (string, error) {
 	sess, err := c.client.NewSession()

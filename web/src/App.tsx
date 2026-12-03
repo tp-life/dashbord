@@ -325,9 +325,20 @@ export default function App() {
 
   const [terms, setTerms] = useState<TermSession[]>([])
   const [activeTerm, setActiveTerm] = useState<string | null>(null)
-  const openTerminal = useCallback((host: Host, opts?: { cwd?: string; label?: string }) => {
+  const termCmdSeqRef = useRef(1)
+  const openTerminal = useCallback((host: Host, opts?: { cwd?: string; label?: string; command?: string }) => {
     const key = `${host.id}|${opts?.cwd || ''}`
-    setTerms((list) => (list.some((t) => t.key === key) ? list : [...list, { key, host, cwd: opts?.cwd, label: opts?.label }]))
+    const pendingCommand = opts?.command ? { text: opts.command, seq: termCmdSeqRef.current++ } : undefined
+    setTerms((list) => {
+      const idx = list.findIndex((t) => t.key === key)
+      if (idx === -1) {
+        return [...list, { key, host, cwd: opts?.cwd, label: opts?.label, pendingCommand }]
+      }
+      if (!pendingCommand) return list
+      const next = [...list]
+      next[idx] = { ...next[idx], host, pendingCommand }
+      return next
+    })
     setActiveTerm(key)
   }, [])
   const closeTerminal = useCallback((key: string) => {

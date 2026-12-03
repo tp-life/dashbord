@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Edit2,
   Loader2,
+  Pin,
   Play,
   Plus,
   Server,
@@ -18,6 +19,7 @@ import type { ConfirmState } from '../../../components/ConfirmModal'
 import { useFormGuard } from '../../../hooks/useFormGuard'
 import type { Host, InitLogEntry, InitScript, InitTask } from '../../../types'
 import { Card, PageHeader, Pill, Segmented, Tag } from '../../../ui/kit'
+import { Switch } from '../../../ui/forms'
 import { OS_FAMILY_LABEL, platformsLabel, SCRIPT_PLATFORM_OPTIONS, scriptGroup, scriptMatchesHost, SCRIPT_GROUPS, splitPlatforms, type ScriptGroup } from '../platform'
 
 interface Props {
@@ -50,6 +52,8 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
   const [description, setDescription] = useState('')
   const [script, setScript] = useState('')
   const [platforms, setPlatforms] = useState<string[]>([])
+  const [pinnedToHostMenu, setPinnedToHostMenu] = useState(false)
+  const [execMode, setExecMode] = useState<'task' | 'terminal'>('task')
 
   const scriptForm = useFormGuard(modalOpen, () => setModalOpen(false))
 
@@ -251,6 +255,8 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
     setDescription('')
     setScript('set -e\n# 在目标机器以 sudo root 权限执行（macOS 上调用 brew 需切回登录用户: sudo -u "$SUDO_USER" brew ...）\n')
     setPlatforms([])
+    setPinnedToHostMenu(false)
+    setExecMode('task')
     setModalOpen(true)
   }
 
@@ -260,22 +266,50 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
     setDescription(sc.description)
     setScript(sc.script)
     setPlatforms(splitPlatforms(sc.platforms || ''))
+    setPinnedToHostMenu(Boolean(sc.pinned_to_host_menu))
+    setExecMode(sc.exec_mode === 'terminal' ? 'terminal' : 'task')
     setModalOpen(true)
+  }
+
+  const togglePin = async (sc: InitScript) => {
+    try {
+      const next = !sc.pinned_to_host_menu
+      await api(`/api/init-scripts/${sc.id}/quick`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          pinned_to_host_menu: next,
+          exec_mode: sc.exec_mode || 'task',
+        }),
+      })
+      onNotify(next ? `已将「${sc.name}」钉选到机器快捷菜单` : `已取消「${sc.name}」的快捷菜单钉选`)
+      loadScripts()
+    } catch (err: any) {
+      onNotify(err.message, true)
+    }
   }
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault()
     try {
+      const payload = {
+        name,
+        description,
+        script,
+        platforms: platforms.join(','),
+        pinned_to_host_menu: pinnedToHostMenu,
+        exec_mode: execMode,
+        sort_order: editing?.sort_order ?? 0,
+      }
       if (editing) {
         await api(`/api/init-scripts/${editing.id}`, {
           method: 'PUT',
-          body: JSON.stringify({ name, description, script, platforms: platforms.join(',') }),
+          body: JSON.stringify(payload),
         })
         onNotify('初始化脚本已更新')
       } else {
         await api('/api/init-scripts', {
           method: 'POST',
-          body: JSON.stringify({ name, description, script, platforms: platforms.join(',') }),
+          body: JSON.stringify(payload),
         })
         onNotify('已添加自定义初始化脚本')
       }
@@ -334,6 +368,11 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
                 </span>
                 <Tag>{sc.category === 'builtin' ? '内置模板' : '自定义'}</Tag>
                 <Tag>{platformsLabel(sc.platforms || '')}</Tag>
+                {sc.pinned_to_host_menu && (
+                  <Pill tone="info" title={`已钉选到机器快捷菜单（${sc.exec_mode === 'terminal' ? '发送至终端' : '后台任务'}）`}>
+                    <Pin className="h-3 w-3" /> 快捷 · {sc.exec_mode === 'terminal' ? '终端' : '后台'}
+                  </Pill>
+                )}
               </div>
               <p className="mt-1.5 line-clamp-2 min-h-[2.5rem] text-[13px] leading-relaxed text-muted" title={sc.description}>
                 {sc.description}
@@ -348,6 +387,14 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
               title={blockedTip || '直接在上方所选机器后台执行此脚本'}
             >
               <Play className="h-3 w-3" /> 执行
+            </button>
+            <button
+              onClick={() => togglePin(sc)}
+              title={sc.pinned_to_host_menu ? '取消钉选到机器快捷菜单' : '钉选到机器快捷菜单'}
+              aria-label={sc.pinned_to_host_menu ? '取消钉选' : '钉选到机器快捷菜单'}
+              className={`ui-icon-btn ${sc.pinned_to_host_menu ? '!text-primary' : ''}`}
+            >
+              <Pin className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={() => openEdit(sc)}
@@ -621,8 +668,33 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
                   ))}
                 </div>
               </div>
+              <div className="grid grid-cols-1 gap-3 rounded-lg border border-hairline-soft bg-surface p-3 sm:grid-cols-2">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[12.5px] font-medium text-ink">钉选到机器快捷菜单</div>
+                    <div className="mt-0.5 text-[11.5px] text-muted">开启后可在机器列表行菜单一键触发</div>
+                  </div>
+                  <Switch checked={pinnedToHostMenu} onChange={setPinnedToHostMenu} label="钉选到机器快捷菜单" />
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[12.5px] font-medium text-ink">执行方式</div>
+                    <div className="mt-0.5 text-[11.5px] text-muted">从机器快捷菜单 / 工作台触发时的运行模式</div>
+                  </div>
+                  <Segmented<'task' | 'terminal'>
+                    value={execMode}
+                    onChange={setExecMode}
+                    options={[
+                      { value: 'task', label: '后台任务' },
+                      { value: 'terminal', label: '发送至终端' },
+                    ]}
+                  />
+                </div>
+              </div>
               <div>
-                <label className="ui-label">Bash 脚本内容（将以 sudo 权限执行）*</label>
+                <label className="ui-label">
+                  {execMode === 'terminal' ? '脚本 / 命令内容（发送至交互终端执行）*' : 'Bash 脚本内容（将以 sudo 权限在后台执行）*'}
+                </label>
                 <textarea
                   required
                   rows={12}

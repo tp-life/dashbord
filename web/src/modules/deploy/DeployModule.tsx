@@ -567,7 +567,8 @@ export function useDeployController(
           hosts={overview?.hosts || []}
           deployments={overview?.deployments || []}
           onRefresh={refreshAll}
-          onOpenTerminal={(h) => openTerminal(h)}
+          onTasksChange={refreshInitTasks}
+          onOpenTerminal={(h, opts) => openTerminal(h, opts)}
           onOpenInit={setInitHost}
           onOpenHeadscale={setHeadscaleHost}
           onOpenProxyNode={setProxyNodeHost}

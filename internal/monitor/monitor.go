@@ -78,6 +78,7 @@ func probeWithClient(st *store.Store, host *store.Host, client *sshkit.Client) (
 	mem := parseFloat(kv["MEM"])
 	disk := parseFloat(kv["DISK"])
 	tools := parseTools(kv["TOOLS"])
+	comps := ParseComponents(kv)
 
 	// Verify sudo privilege
 	sudoOK := true
@@ -104,6 +105,9 @@ func probeWithClient(st *store.Store, host *store.Host, client *sshkit.Client) (
 		if err := st.SetHostTailscaleIPs(host.ID, ips); err == nil {
 			updated.TailscaleIPs = ips
 		}
+	}
+	if err := st.SetHostComponents(host.ID, comps); err == nil {
+		updated.Components = comps
 	}
 
 	return &ProbeResult{
@@ -505,6 +509,61 @@ func parseTools(csv string) store.InstalledTools {
 		Nginx:     at(6),
 		Tailscale: at(7),
 	}
+}
+
+// ParseComponents parses COMP_* probe lines into a HostComponents struct.
+func ParseComponents(kv map[string]string) store.HostComponents {
+	parseOne := func(raw string) store.ComponentStatus {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return store.ComponentStatus{}
+		}
+		parts := strings.SplitN(raw, "|", 5)
+		at := func(i int) string {
+			if i < len(parts) {
+				return strings.TrimSpace(parts[i])
+			}
+			return ""
+		}
+		return store.ComponentStatus{
+			Installed: at(0) == "1",
+			Running:   at(1) == "1",
+			Managed:   at(2) == "1",
+			Version:   at(3),
+			Summary:   at(4),
+		}
+	}
+	comps := store.HostComponents{
+		Tailscale: parseOne(kv["COMP_TAILSCALE"]),
+		Headscale: parseOne(kv["COMP_HEADSCALE"]),
+		Frps:      parseOne(kv["COMP_FRPS"]),
+		Frpc:      parseOne(kv["COMP_FRPC"]),
+		ProxyNode: parseOne(kv["COMP_PROXYNODE"]),
+	}
+	// Backfill tailscale from legacy TOOLS / TS_IPS if COMP_TAILSCALE was omitted.
+	if kv["COMP_TAILSCALE"] == "" {
+		tools := parseTools(kv["TOOLS"])
+		ips := ParseIPs(kv["TS_IPS"])
+		if tools.Tailscale || len(ips) > 0 {
+			comps.Tailscale.Installed = true
+			comps.Tailscale.Running = len(ips) > 0
+			if len(ips) > 0 {
+				comps.Tailscale.Summary = ips[0]
+			}
+		}
+	}
+	return comps
+}
+
+// ParseProbeOutput parses the full stdout of hostProbeScript into structured fields (exported for reuse/tests).
+func ParseProbeOutput(out string) (map[string]string, store.InstalledTools, store.HostComponents) {
+	kv := parseKV(out)
+	return kv, parseTools(kv["TOOLS"]), ParseComponents(kv)
+}
+
+// HostProbeScript returns the POSIX sh script used to inspect hosts (exported for live component refresh).
+func HostProbeScript() string {
+	return hostProbeScript
 }
 
 // ParseIPs keeps the valid IP addresses from whitespace-separated command output.

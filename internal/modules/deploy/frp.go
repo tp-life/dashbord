@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"dashbord/internal/frp"
+	"dashbord/internal/monitor"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 
@@ -204,6 +205,7 @@ func (s *Server) handleInstallFrps(w http.ResponseWriter, r *http.Request) {
 		if err := s.Store.UpsertFrpServer(rec); err != nil {
 			return fmt.Errorf("frps 已安装，但保存记录失败: %w", err)
 		}
+		_, _ = monitor.ProbeHost(ctx, s.Store, h.ID)
 		emit("========================================")
 		emit(fmt.Sprintf("[frps] 安装完成：%s:%d（版本 %s）。Token 已保存在 Dashbord，可在「组网 · frp」中为本机或其他机器添加客户端", addr, opts.BindPort, rec.Version))
 		if opts.SubdomainHost != "" {
@@ -357,6 +359,7 @@ func (s *Server) handleInstallFrpc(w http.ResponseWriter, r *http.Request) {
 		if err := s.Store.UpsertFrpClient(rec); err != nil {
 			return fmt.Errorf("frpc 已安装，但保存记录失败: %w", err)
 		}
+		_, _ = monitor.ProbeHost(ctx, s.Store, h.ID)
 		emit(fmt.Sprintf("[frpc] 安装完成（版本 %s，%d 条隧道）。可在「组网 · frp · 隧道」中添加或修改隧道", rec.Version, len(opts.Proxies)))
 		return nil
 	}

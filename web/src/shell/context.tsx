@@ -69,7 +69,7 @@ export interface ShellApi {
   /** Open the external tools (connectors) settings dialog, optionally focused on one integration. */
   openConnectors: (id?: string) => void
   /** Open (or wake) an SSH terminal to a host; sessions survive module/tab switches and minimize to the corner. */
-  openTerminal: (host: Host, opts?: { cwd?: string; label?: string }) => void
+  openTerminal: (host: Host, opts?: { cwd?: string; label?: string; command?: string }) => void
 }
 
 export const ShellContext = createContext<ShellApi | null>(null)

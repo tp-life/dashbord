@@ -114,6 +114,7 @@ CREATE TABLE IF NOT EXISTS hosts (
 	mem_usage REAL NOT NULL DEFAULT 0,
 	disk_usage REAL NOT NULL DEFAULT 0,
 	installed_tools_json TEXT NOT NULL DEFAULT '{}',
+	components_json TEXT NOT NULL DEFAULT '{}',
 	status TEXT NOT NULL DEFAULT 'unknown',
 	last_error TEXT NOT NULL DEFAULT '',
 	last_checked_at DATETIME,
@@ -207,6 +208,9 @@ CREATE TABLE IF NOT EXISTS init_scripts (
 	category TEXT NOT NULL DEFAULT 'custom',
 	script TEXT NOT NULL,
 	platforms TEXT NOT NULL DEFAULT '',
+	pinned_to_host_menu INTEGER NOT NULL DEFAULT 0,
+	exec_mode TEXT NOT NULL DEFAULT 'task',
+	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at DATETIME NOT NULL,
 	updated_at DATETIME NOT NULL
 );
@@ -233,7 +237,11 @@ CREATE TABLE IF NOT EXISTS app_settings (
 		{"hosts", "via_proxy", "INTEGER NOT NULL DEFAULT 0"},
 		{"hosts", "os_family", "TEXT NOT NULL DEFAULT ''"},
 		{"hosts", "tailscale_ips", "TEXT NOT NULL DEFAULT ''"},
+		{"hosts", "components_json", "TEXT NOT NULL DEFAULT '{}'"},
 		{"init_scripts", "platforms", "TEXT NOT NULL DEFAULT ''"},
+		{"init_scripts", "pinned_to_host_menu", "INTEGER NOT NULL DEFAULT 0"},
+		{"init_scripts", "exec_mode", "TEXT NOT NULL DEFAULT 'task'"},
+		{"init_scripts", "sort_order", "INTEGER NOT NULL DEFAULT 0"},
 		{"projects", "default_env_vars_json", "TEXT NOT NULL DEFAULT '[]'"},
 		{"projects", "default_docker_config_json", "TEXT NOT NULL DEFAULT '{}'"},
 		{"deployments", "instance_name", "TEXT NOT NULL DEFAULT ''"},
@@ -834,6 +842,16 @@ func (s *Store) SetHostTailscaleIPs(id string, ips []string) error {
 	return err
 }
 
+// SetHostComponents persists the probed state of optional components (headscale, frps, frpc, proxynode, tailscale).
+func (s *Store) SetHostComponents(id string, c HostComponents) error {
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE hosts SET components_json=? WHERE id=?`, string(raw), id)
+	return err
+}
+
 // SetHostAddress changes only the SSH address of a host (e.g. switching it to its Tailscale IP).
 func (s *Store) SetHostAddress(id, addr string) error {
 	_, err := s.db.Exec(`UPDATE hosts SET host=?, updated_at=? WHERE id=?`, strings.TrimSpace(addr), time.Now().UTC(), id)
@@ -986,7 +1004,7 @@ const hostSelectSQL = `
 		h.key_content_enc, h.sudo_password_enc, h.use_ssh_pass_for_sudo,
 		h.jump_host_id, COALESCE(j.name, ''), h.host_key_fp, h.via_proxy,
 		h.os_info, h.os_family, h.arch, h.last_boot_time, h.previous_boot_time, h.rebooted_recently, h.uptime_text,
-		h.cpu_usage, h.mem_usage, h.disk_usage, h.installed_tools_json, h.tailscale_ips, h.status, h.last_error,
+		h.cpu_usage, h.mem_usage, h.disk_usage, h.installed_tools_json, h.components_json, h.tailscale_ips, h.status, h.last_error,
 		h.last_checked_at, h.created_at, h.updated_at
 	FROM hosts h
 	LEFT JOIN hosts j ON j.id = h.jump_host_id
@@ -1084,7 +1102,7 @@ type scanner interface {
 
 func (s *Store) scanHost(sc scanner) (*Host, error) {
 	var h Host
-	var passEnc, keyEnc, sudoEnc, skPrivEnc, skPassEnc, toolsJSON string
+	var passEnc, keyEnc, sudoEnc, skPrivEnc, skPassEnc, toolsJSON, componentsJSON string
 	var useSSHPass, rebooted, viaProxy int
 	var lastChecked sql.NullTime
 	var tsIPs string
@@ -1095,7 +1113,7 @@ func (s *Store) scanHost(sc scanner) (*Host, error) {
 		&keyEnc, &sudoEnc, &useSSHPass,
 		&h.JumpHostID, &h.JumpHostName, &h.HostKeyFP, &viaProxy,
 		&h.OSInfo, &h.OSFamily, &h.Arch, &h.LastBootTime, &h.PreviousBootTime, &rebooted, &h.UptimeText,
-		&h.CPUUsage, &h.MemUsage, &h.DiskUsage, &toolsJSON, &tsIPs, &h.Status, &h.LastError,
+		&h.CPUUsage, &h.MemUsage, &h.DiskUsage, &toolsJSON, &componentsJSON, &tsIPs, &h.Status, &h.LastError,
 		&lastChecked, &h.CreatedAt, &h.UpdatedAt,
 	)
 	if err != nil {
@@ -1119,6 +1137,17 @@ func (s *Store) scanHost(sc scanner) (*Host, error) {
 	}
 	_ = json.Unmarshal([]byte(toolsJSON), &h.InstalledTools)
 	h.TailscaleIPs = strings.Fields(tsIPs)
+	trimmedComp := strings.TrimSpace(componentsJSON)
+	if trimmedComp != "" && trimmedComp != "{}" {
+		_ = json.Unmarshal([]byte(trimmedComp), &h.Components)
+	} else if h.InstalledTools.Tailscale || len(h.TailscaleIPs) > 0 {
+		// Backward compatibility for rows probed before components_json existed.
+		h.Components.Tailscale.Installed = true
+		h.Components.Tailscale.Running = len(h.TailscaleIPs) > 0
+		if len(h.TailscaleIPs) > 0 {
+			h.Components.Tailscale.Summary = h.TailscaleIPs[0]
+		}
+	}
 
 	if passEnc != "" {
 		h.HasPassword = true
@@ -1806,10 +1835,17 @@ func (s *Store) ListReleases(deploymentID string, limit int) ([]Release, error) 
 
 // ---------- Init Scripts ----------
 
+func normalizeScriptExecMode(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), "terminal") {
+		return "terminal"
+	}
+	return "task"
+}
+
 func (s *Store) ListInitScripts() ([]InitScript, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, description, category, script, platforms, created_at, updated_at
-		FROM init_scripts ORDER BY category ASC, created_at ASC
+		SELECT id, name, description, category, script, platforms, pinned_to_host_menu, exec_mode, sort_order, created_at, updated_at
+		FROM init_scripts ORDER BY sort_order ASC, category ASC, created_at ASC
 	`)
 	if err != nil {
 		return nil, err
@@ -1819,9 +1855,12 @@ func (s *Store) ListInitScripts() ([]InitScript, error) {
 	out := make([]InitScript, 0)
 	for rows.Next() {
 		var sc InitScript
-		if err := rows.Scan(&sc.ID, &sc.Name, &sc.Description, &sc.Category, &sc.Script, &sc.Platforms, &sc.CreatedAt, &sc.UpdatedAt); err != nil {
+		var pinned int
+		if err := rows.Scan(&sc.ID, &sc.Name, &sc.Description, &sc.Category, &sc.Script, &sc.Platforms, &pinned, &sc.ExecMode, &sc.SortOrder, &sc.CreatedAt, &sc.UpdatedAt); err != nil {
 			return nil, err
 		}
+		sc.PinnedToHostMenu = pinned == 1
+		sc.ExecMode = normalizeScriptExecMode(sc.ExecMode)
 		out = append(out, sc)
 	}
 	return out, rows.Err()
@@ -1829,40 +1868,67 @@ func (s *Store) ListInitScripts() ([]InitScript, error) {
 
 func (s *Store) GetInitScript(id string) (*InitScript, error) {
 	var sc InitScript
+	var pinned int
 	err := s.db.QueryRow(`
-		SELECT id, name, description, category, script, platforms, created_at, updated_at
+		SELECT id, name, description, category, script, platforms, pinned_to_host_menu, exec_mode, sort_order, created_at, updated_at
 		FROM init_scripts WHERE id=?
-	`, id).Scan(&sc.ID, &sc.Name, &sc.Description, &sc.Category, &sc.Script, &sc.Platforms, &sc.CreatedAt, &sc.UpdatedAt)
+	`, id).Scan(&sc.ID, &sc.Name, &sc.Description, &sc.Category, &sc.Script, &sc.Platforms, &pinned, &sc.ExecMode, &sc.SortOrder, &sc.CreatedAt, &sc.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
+	sc.PinnedToHostMenu = pinned == 1
+	sc.ExecMode = normalizeScriptExecMode(sc.ExecMode)
 	return &sc, nil
 }
 
 func (s *Store) SaveInitScript(sc InitScript) (*InitScript, error) {
 	now := time.Now().UTC()
+	execMode := normalizeScriptExecMode(sc.ExecMode)
 	if sc.ID == "" {
 		sc.ID = uuid.NewString()
 		sc.Category = "custom"
 		_, err := s.db.Exec(`
-			INSERT INTO init_scripts (id, name, description, category, script, platforms, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		`, sc.ID, strings.TrimSpace(sc.Name), sc.Description, sc.Category, sc.Script, NormalizePlatforms(sc.Platforms), now, now)
+			INSERT INTO init_scripts (id, name, description, category, script, platforms, pinned_to_host_menu, exec_mode, sort_order, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, sc.ID, strings.TrimSpace(sc.Name), sc.Description, sc.Category, sc.Script, NormalizePlatforms(sc.Platforms), boolToInt(sc.PinnedToHostMenu), execMode, sc.SortOrder, now, now)
 		if err != nil {
 			return nil, err
 		}
 		return s.GetInitScript(sc.ID)
 	}
 	_, err := s.db.Exec(`
-		UPDATE init_scripts SET name=?, description=?, script=?, platforms=?, updated_at=? WHERE id=?
-	`, strings.TrimSpace(sc.Name), sc.Description, sc.Script, NormalizePlatforms(sc.Platforms), now, sc.ID)
+		UPDATE init_scripts SET name=?, description=?, script=?, platforms=?, pinned_to_host_menu=?, exec_mode=?, sort_order=?, updated_at=? WHERE id=?
+	`, strings.TrimSpace(sc.Name), sc.Description, sc.Script, NormalizePlatforms(sc.Platforms), boolToInt(sc.PinnedToHostMenu), execMode, sc.SortOrder, now, sc.ID)
 	if err != nil {
 		return nil, err
 	}
 	return s.GetInitScript(sc.ID)
+}
+
+// UpdateInitScriptQuickMeta updates only the quick-action pinning/exec_mode/sort_order metadata of an init script
+// (works for both builtin and custom scripts without modifying script content).
+func (s *Store) UpdateInitScriptQuickMeta(id string, pinned bool, execMode string, sortOrder *int) (*InitScript, error) {
+	cur, err := s.GetInitScript(id)
+	if err != nil {
+		return nil, err
+	}
+	mode := cur.ExecMode
+	if strings.TrimSpace(execMode) != "" {
+		mode = normalizeScriptExecMode(execMode)
+	}
+	order := cur.SortOrder
+	if sortOrder != nil {
+		order = *sortOrder
+	}
+	_, err = s.db.Exec(`UPDATE init_scripts SET pinned_to_host_menu=?, exec_mode=?, sort_order=?, updated_at=? WHERE id=?`,
+		boolToInt(pinned), mode, order, time.Now().UTC(), id)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetInitScript(id)
 }
 
 func (s *Store) DeleteInitScript(id string) error {

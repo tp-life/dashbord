@@ -5,6 +5,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Minus, RefreshCw, ShieldAlert, Terminal, X } from 'lucide-react'
 import { wsUrl } from '../api'
 import type { Host } from '../types'
+import { useEscape } from '../hooks/useEscape'
 import { modKey } from '../shell/platform'
 import { useShell } from '../shell/context'
 import { fitTerminal } from '../ui/fitTerminal'
@@ -16,6 +17,8 @@ export interface TermSession {
   cwd?: string
   /** Shown next to the host name, e.g. the deployment it was opened from. */
   label?: string
+  /** Optional command queued to be typed into the interactive PTY once connected. */
+  pendingCommand?: { text: string; seq: number }
 }
 
 type ConnState = 'connecting' | 'connected' | 'disconnected'
@@ -176,6 +179,7 @@ function TerminalWindow({
   const fitRef = useRef<(() => void) | null>(null)
   const [status, setStatus] = useState<ConnState>('connecting')
   const [reconnectSeq, setReconnectSeq] = useState(0)
+  const lastCmdSeqRef = useRef<number>(0)
   const onStateRef = useRef(onState)
   onStateRef.current = onState
 
@@ -298,6 +302,23 @@ function TerminalWindow({
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [visible, onMinimize])
+
+  // Consume bubbled Esc while terminal is visible so underlying drawers (e.g. HostWorkbenchDrawer) don't close
+  // while xterm still receives Esc at the target phase for shell/vim usage.
+  useEscape(visible, () => {})
+
+  useEffect(() => {
+    const pc = session.pendingCommand
+    if (!pc || status !== 'connected' || pc.seq === lastCmdSeqRef.current) return
+    const payload = pc.text.endsWith('\n') ? pc.text : pc.text + '\n'
+    const timer = window.setTimeout(() => {
+      if (wsRef.current?.readyState === WebSocket.OPEN && pc.seq !== lastCmdSeqRef.current) {
+        lastCmdSeqRef.current = pc.seq
+        wsRef.current.send(JSON.stringify({ type: 'input', data: payload }))
+      }
+    }, 140)
+    return () => window.clearTimeout(timer)
+  }, [session.pendingCommand, status])
 
   const send = (msg: object) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(JSON.stringify(msg))
