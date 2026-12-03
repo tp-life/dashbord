@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Folder, File, ArrowUp, FolderOpen, X, Check } from 'lucide-react'
 import { api } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
@@ -75,9 +76,17 @@ export function FolderPickerModal({ open, initialPath, allowFile = false, title 
 
   if (!open) return null
 
-  return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+  return createPortal(
+    <div
+      className="ui-overlay fixed inset-0 z-[60] flex items-center justify-center p-4"
+      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className="flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <div className="flex items-center gap-2 font-medium text-ink">
             <FolderOpen className="h-4 w-4 text-tone-info" />
@@ -196,6 +205,7 @@ export function FolderPickerModal({ open, initialPath, allowFile = false, title 
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
