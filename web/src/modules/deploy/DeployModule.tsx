@@ -239,8 +239,12 @@ export function useDeployController(
     window.addEventListener(OPEN_TASK_EVENT, onOpen)
     return () => window.removeEventListener(OPEN_TASK_EVENT, onOpen)
   }, [])
-  // Tasks started elsewhere (another tab, an integration) show up without waiting for a poll.
+  // Tasks started elsewhere (another tab, an integration) and synced host updates show up without waiting for a poll.
   useLiveEvent((m) => {
+    if (m.type === 'hosts.changed' || m.type === 'reset') {
+      refreshAll()
+      return
+    }
     if (!m.task || m.task.module !== 'deploy') return
     if (m.type === 'task.started' || m.type === 'task.finished') {
       if (m.task.kind === 'init') refreshInitTasks()

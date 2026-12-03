@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"time"
 
 	"dashbord/internal/store"
@@ -120,7 +121,7 @@ func toScheduleTodoPayload(t store.ScheduleTodo) scheduleTodoPayload {
 			Title:     st.Title,
 			Done:      st.Done,
 			SortOrder: st.SortOrder,
-			CreatedAt: st.CreatedAt.UTC().Truncate(time.Second),
+			CreatedAt: st.CreatedAt.UTC().Truncate(time.Millisecond),
 		})
 	}
 	return scheduleTodoPayload{
@@ -279,9 +280,11 @@ func (a *ScheduleAdapter) ExportEntity(_ context.Context, entityType, entityID s
 	}
 }
 
-func (a *ScheduleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, _ syncer.ApplyOpts) (syncer.ApplyResult, error) {
+func (a *ScheduleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
+	localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
+
 	if rec.Deleted {
-		if base != nil && syncer.CompareHLC(rec.HLC, base.BaseHLC) < 0 {
+		if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
 			return syncer.ApplyResult{Applied: false}, nil
 		}
 		var err error
@@ -301,10 +304,10 @@ func (a *ScheduleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 		return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
 	}
 
-	if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
+	if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
 		return syncer.ApplyResult{Applied: false}, nil
 	}
-	if base != nil && base.BaseHLC != "" && syncer.CompareHLC(rec.HLC, base.BaseHLC) < 0 {
+	if rec.EntityType != "todo" && localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
 		return syncer.ApplyResult{Applied: false}, nil
 	}
 
@@ -359,6 +362,50 @@ func (a *ScheduleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 		if err := json.Unmarshal(rec.Payload, &p); err != nil {
 			return syncer.ApplyResult{}, err
 		}
+		remoteWins := localHLC == "" || syncer.CompareHLC(rec.HLC, localHLC) >= 0
+
+		// Concurrent offline edit on an existing todo: merge subtasks by ID so checking/adding
+		// different subtasks on two devices never clobbers each other!
+		if base != nil && base.LocalDirty {
+			localTodo, err := a.st.GetScheduleTodo(rec.EntityID)
+			if err == nil && localTodo != nil {
+				localP := toScheduleTodoPayload(*localTodo)
+				localHash, _ := syncer.CanonicalHash(localP)
+
+				var baseWallMS int64
+				if bh, ok := syncer.ParseHLC(base.BaseHLC); ok {
+					baseWallMS = bh.WallMS
+				}
+
+				merged := p
+				if !remoteWins {
+					merged = localP
+				}
+				merged.Subtasks = mergeTodoSubtasks(localP.Subtasks, p.Subtasks, remoteWins, baseWallMS)
+				mergedHash, _ := syncer.CanonicalHash(merged)
+
+				if !remoteWins && mergedHash == localHash {
+					return syncer.ApplyResult{Applied: false}, nil
+				}
+				if err := a.st.SyncUpsertScheduleTodo(fromScheduleTodoPayload(rec.EntityID, merged)); err != nil {
+					return syncer.ApplyResult{}, err
+				}
+				newHash := mergedHash
+				if mergedHash != rec.Hash {
+					// Keep base hash at rec.Hash so Push step propagates the combined merge to other devices.
+					newHash = rec.Hash
+				}
+				bestHLC := rec.HLC
+				if base.BaseHLC != "" && syncer.CompareHLC(base.BaseHLC, bestHLC) > 0 {
+					bestHLC = base.BaseHLC
+				}
+				return syncer.ApplyResult{Applied: true, NewHash: newHash, NewHLC: bestHLC, NotifyChange: true}, nil
+			}
+		}
+
+		if !remoteWins {
+			return syncer.ApplyResult{Applied: false}, nil
+		}
 		if err := a.st.SyncUpsertScheduleTodo(fromScheduleTodoPayload(rec.EntityID, p)); err != nil {
 			return syncer.ApplyResult{}, err
 		}
@@ -367,6 +414,56 @@ func (a *ScheduleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 	default:
 		return syncer.ApplyResult{Applied: false}, nil
 	}
+}
+
+// mergeTodoSubtasks merges subtask slices commutatively by subtask ID.
+// - Present in both: title/sort_order follow the HLC winner; done preserves concurrent check-offs (local.Done || remote.Done).
+// - Present only on one side: kept if created after baseWallMS (newly added offline); otherwise treated as deleted on the absent side.
+func mergeTodoSubtasks(local, remote []todoSubtaskPayload, remoteWins bool, baseWallMS int64) []todoSubtaskPayload {
+	locMap := make(map[string]todoSubtaskPayload, len(local))
+	for _, st := range local {
+		locMap[st.ID] = st
+	}
+	remMap := make(map[string]todoSubtaskPayload, len(remote))
+	for _, st := range remote {
+		remMap[st.ID] = st
+	}
+
+	merged := make([]todoSubtaskPayload, 0, len(locMap)+len(remMap))
+	seen := make(map[string]bool, len(locMap)+len(remMap))
+
+	for id, ls := range locMap {
+		seen[id] = true
+		if rs, ok := remMap[id]; ok {
+			chosen := ls
+			if remoteWins {
+				chosen = rs
+			}
+			chosen.Done = ls.Done || rs.Done
+			merged = append(merged, chosen)
+		} else if baseWallMS == 0 || ls.CreatedAt.UTC().UnixMilli() > baseWallMS {
+			merged = append(merged, ls)
+		}
+	}
+	for id, rs := range remMap {
+		if seen[id] {
+			continue
+		}
+		if baseWallMS == 0 || rs.CreatedAt.UTC().UnixMilli() > baseWallMS {
+			merged = append(merged, rs)
+		}
+	}
+
+	sort.Slice(merged, func(i, j int) bool {
+		if merged[i].SortOrder != merged[j].SortOrder {
+			return merged[i].SortOrder < merged[j].SortOrder
+		}
+		if !merged[i].CreatedAt.Equal(merged[j].CreatedAt) {
+			return merged[i].CreatedAt.Before(merged[j].CreatedAt)
+		}
+		return merged[i].ID < merged[j].ID
+	})
+	return merged
 }
 
 func (a *ScheduleAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, _ syncer.ApplyOpts) (syncer.RestoreResult, error) {

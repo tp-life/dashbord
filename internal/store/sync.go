@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +13,42 @@ import (
 )
 
 const syncSettingsKey = "sync"
+
+// SyncNamespaceUUID is the fixed UUIDv5 namespace shared by store and syncer for deterministic sync IDs.
+var SyncNamespaceUUID = uuid.MustParse("7c6b9b42-9c83-4e54-8a11-3d21a8e5f102")
+
+// SyncDeterministicUUID5 returns a stable UUIDv5 derived from parts.
+func SyncDeterministicUUID5(parts ...string) string {
+	var b strings.Builder
+	for i, p := range parts {
+		if i > 0 {
+			b.WriteByte(0)
+		}
+		b.WriteString(p)
+	}
+	return uuid.NewSHA1(SyncNamespaceUUID, []byte(b.String())).String()
+}
+
+// RSSFeedSyncID returns the canonical sync entity ID for an RSS feed.
+func RSSFeedSyncID(kind, url string) string {
+	return SyncDeterministicUUID5("rss-feed", kind, url)
+}
+
+// RSSArticleSyncID returns the canonical sync entity ID for an RSS article state.
+func RSSArticleSyncID(kind, url, guid string) string {
+	return SyncDeterministicUUID5("rss-article", kind, url, guid)
+}
+
+// TodoRepeatNextID returns a deterministic UUIDv5 for the next occurrence of a repeating todo,
+// preventing duplicate spawns when two offline devices complete the same cycle independently.
+func TodoRepeatNextID(origTodoID string, nextDueUnix int64) string {
+	return SyncDeterministicUUID5("todo-repeat", origTodoID, strconv.FormatInt(nextDueUnix, 10))
+}
+
+// TodoRepeatSubtaskID returns a deterministic UUIDv5 for a cloned subtask of a repeating todo.
+func TodoRepeatSubtaskID(nextTodoID, origSubtaskID string, idx int) string {
+	return SyncDeterministicUUID5("todo-repeat-sub", nextTodoID, origSubtaskID, strconv.Itoa(idx))
+}
 
 // Sync module IDs.
 const (

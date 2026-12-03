@@ -810,9 +810,11 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 		toPush = append(toPush, rec)
 	}
 
-	// Detect local deletions (present in sync_state as non-deleted, or explicit tombstone in outbox, but absent from ExportAll).
+	// Detect local deletions (present in sync_state as non-deleted, or explicitly marked as a pending local
+	// deletion via RecordSyncChange(deleted=true) => Deleted && LocalDirty, but absent from ExportAll).
+	// An already-pushed/applied tombstone has Deleted && !LocalDirty and must not be re-pushed.
 	for k, base := range stateMap {
-		if base.Deleted || presentKeys[k] {
+		if presentKeys[k] || (base.Deleted && !base.LocalDirty) {
 			continue
 		}
 		hlc := e.clock.Next()
@@ -820,6 +822,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 			EntityType: base.EntityType,
 			EntityID:   base.EntityID,
 			HLC:        hlc,
+			BaseHLC:    base.BaseHLC,
 			Hash:       "deleted",
 			Deleted:    true,
 			DeviceID:   cfg.DeviceID,
@@ -831,7 +834,8 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 		if !it.Deleted || presentKeys[k] {
 			continue
 		}
-		if base, ok := stateMap[k]; ok && base.Deleted {
+		if _, tracked := stateMap[k]; tracked {
+			// Entities with a sync_state baseline are handled by the stateMap loop above.
 			continue
 		}
 		if _, already := stateMap[k]; !already {
@@ -1467,5 +1471,7 @@ func (e *Engine) emitModuleChanged(mod string) {
 		e.Events.Publish(events.Event{Type: events.TypeRSSChanged, Source: e.ID(), Summary: "同步更新阅读"})
 	case store.SyncModMarket:
 		e.Events.Publish(events.Event{Type: events.TypeMarketChanged, Source: e.ID(), Summary: "同步更新行情"})
+	case store.SyncModHosts:
+		e.Events.Publish(events.Event{Type: events.TypeHostsChanged, Source: e.ID(), Summary: "同步更新机器与脚本"})
 	}
 }

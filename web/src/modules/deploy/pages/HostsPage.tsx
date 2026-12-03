@@ -38,7 +38,7 @@ import type {
 } from '../../../types'
 import { EmptyState, Page, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar, type MenuEntry } from '../../../ui/kit'
 import { scriptMatchesHost } from '../platform'
-import type { DeployHostRequest } from '../../../shell/live'
+import { useLiveEvent, type DeployHostRequest } from '../../../shell/live'
 import { SSHKeysModal } from '../components/SSHKeysModal'
 import { HostActionsModal } from '../components/HostActionsModal'
 import { HostWorkbenchDrawer, type WorkbenchTab } from '../components/HostWorkbenchDrawer'
@@ -135,6 +135,14 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
     refreshActionsSettings()
     refreshScripts()
   }, [refreshManagedKeys, refreshActionsSettings, refreshScripts])
+
+  useLiveEvent((m) => {
+    if (m.type === 'hosts.changed' || m.type === 'reset') {
+      refreshManagedKeys()
+      refreshActionsSettings()
+      refreshScripts()
+    }
+  })
 
   // Re-sync connector-linked extension visibility whenever external connectors are toggled.
   const connectorKey = connectors.map((c) => `${c.id}:${c.enabled ? 1 : 0}`).join(',')

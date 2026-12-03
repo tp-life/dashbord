@@ -15,7 +15,8 @@ import (
 	"io"
 	"time"
 
-	"github.com/google/uuid"
+	"dashbord/internal/store"
+
 	"golang.org/x/crypto/pbkdf2"
 )
 
@@ -27,18 +28,11 @@ const (
 )
 
 // NamespaceUUID is the fixed UUIDv5 namespace for deterministic sync IDs (RSS keys, note conflict copies).
-var NamespaceUUID = uuid.MustParse("7c6b9b42-9c83-4e54-8a11-3d21a8e5f102")
+var NamespaceUUID = store.SyncNamespaceUUID
 
 // DeterministicUUID5 returns a stable UUIDv5 derived from parts.
 func DeterministicUUID5(parts ...string) string {
-	joined := ""
-	for i, p := range parts {
-		if i > 0 {
-			joined += "\x00"
-		}
-		joined += p
-	}
-	return uuid.NewSHA1(NamespaceUUID, []byte(joined)).String()
+	return store.SyncDeterministicUUID5(parts...)
 }
 
 // MetaFile is stored at <prefix>/meta.json to verify bucket passphrase & key epoch before any writes.

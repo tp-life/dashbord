@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"dashbord/internal/events"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 	"dashbord/internal/syncer/adapters"
@@ -411,5 +412,188 @@ func TestFullDeviceBackupSelectiveRestoreAndSnapshotRollback(t *testing.T) {
 	}
 	if recovered, err := devA.st.GetNote(n1.ID); err != nil || recovered.Content != "不可丢失的正文" {
 		t.Fatalf("snapshot rollback did not recover deleted note: err=%v note=%+v", err, recovered)
+	}
+}
+
+func TestHostsInitScriptsAndActionsPrefsSyncRestoreAndSSE(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Hosts: true}
+	devA := newTestDevice(t, be, "Mac-A", mods)
+	devB := newTestDevice(t, be, "Mac-B", mods)
+	devA.eng.Register(adapters.NewHostsAdapter(devA.st))
+	devB.eng.Register(adapters.NewHostsAdapter(devB.st))
+
+	busB := events.New()
+	var gotHostsChanged int
+	busB.Tap(func(ev events.Event) {
+		if ev.Type == events.TypeHostsChanged {
+			gotHostsChanged++
+		}
+	})
+	devB.eng.Events = busB
+
+	// A creates a custom quick-command script, pins a builtin script, and customizes host_actions_prefs.
+	custom, err := devA.st.SaveInitScript(store.InitScript{
+		Name:             "查看磁盘与内存",
+		Description:      "快捷运维检查",
+		Script:           "df -h && free -m",
+		Platforms:        "linux",
+		PinnedToHostMenu: true,
+		ExecMode:         "terminal",
+		SortOrder:        2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	order1 := 1
+	if _, err := devA.st.UpdateInitScriptQuickMeta("builtin-docker", true, "terminal", &order1); err != nil {
+		t.Fatal(err)
+	}
+	prefs := store.DefaultHostActionsPrefs()
+	prefs.Extensions["frps"] = "show"
+	prefs.Extensions["proxynode"] = "hide"
+	prefs.ExtensionOrder = []string{"frps", "frpc", "tailscale", "headscale", "proxynode"}
+	prefs.PinnedBuiltin = []string{"workbench.ops", "ssh.copy"}
+	if _, err := devA.st.SaveHostActionsPrefs(prefs); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify SSE hosts.changed emitted on B.
+	if gotHostsChanged == 0 {
+		t.Fatal("expected events.TypeHostsChanged to be emitted on B after pulling host/script/prefs changes")
+	}
+
+	// Verify custom script, builtin pin metadata, and host_actions_prefs all arrived on B.
+	gotCustom, err := devB.st.GetInitScript(custom.ID)
+	if err != nil || gotCustom.Name != "查看磁盘与内存" || !gotCustom.PinnedToHostMenu || gotCustom.ExecMode != "terminal" || gotCustom.SortOrder != 2 {
+		t.Fatalf("custom init_script did not sync cleanly: err=%v got=%+v", err, gotCustom)
+	}
+	gotBuiltin, err := devB.st.GetInitScript("builtin-docker")
+	if err != nil || !gotBuiltin.PinnedToHostMenu || gotBuiltin.ExecMode != "terminal" || gotBuiltin.SortOrder != 1 {
+		t.Fatalf("builtin init_script quick meta did not sync: err=%v got=%+v", err, gotBuiltin)
+	}
+	gotPrefs, err := devB.st.GetHostActionsPrefs()
+	if err != nil || gotPrefs.Extensions["frps"] != "show" || gotPrefs.Extensions["proxynode"] != "hide" || len(gotPrefs.PinnedBuiltin) != 2 || gotPrefs.ExtensionOrder[0] != "frps" {
+		t.Fatalf("host_actions_prefs did not sync cleanly: err=%v got=%+v", err, gotPrefs)
+	}
+
+	// Zero-ping-pong verification (including freshly seeded builtin scripts!).
+	be.ResetStats()
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 bytes on second sync after init_scripts + host_actions_prefs convergence, got %d", be.UploadedBytes)
+	}
+
+	// Snapshot restore round-trip on brand-new Device C.
+	adA := adapters.NewHostsAdapter(devA.st)
+	exported, err := adA.ExportAll(ctx, syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	devC := newTestDevice(t, syncer.NewMemoryBackend(), "Mac-C", mods)
+	adC := adapters.NewHostsAdapter(devC.st)
+	if _, err := adC.RestoreSnapshot(ctx, exported, syncer.ApplyOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	restoredCustom, err := devC.st.GetInitScript(custom.ID)
+	if err != nil || !restoredCustom.PinnedToHostMenu {
+		t.Fatalf("restored custom script missing: err=%v got=%+v", err, restoredCustom)
+	}
+	restoredPrefs, err := devC.st.GetHostActionsPrefs()
+	if err != nil || restoredPrefs.Extensions["frps"] != "show" || restoredPrefs.ExtensionOrder[0] != "frps" {
+		t.Fatalf("restored host_actions_prefs mismatch: err=%v got=%+v", err, restoredPrefs)
+	}
+
+	// Delete custom script on B -> sync -> deleted on A, builtin scripts stay intact.
+	if err := devB.st.DeleteInitScript(custom.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.st.GetInitScript(custom.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected custom init_script to be deleted on A, got err=%v", err)
+	}
+	if _, err := devA.st.GetInitScript("builtin-docker"); err != nil {
+		t.Fatalf("builtin script should stay intact: %v", err)
+	}
+}
+
+func TestHostsOfflineNewerLocalEditNotClobberedByOlderRemote(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Hosts: true}
+	devA := newTestDevice(t, be, "Mac-A", mods)
+	devB := newTestDevice(t, be, "Mac-B", mods)
+	devA.eng.Register(adapters.NewHostsAdapter(devA.st))
+	devB.eng.Register(adapters.NewHostsAdapter(devB.st))
+	ctx := context.Background()
+
+	h, err := devA.st.CreateHost(store.HostInput{
+		Name: "Edge-1", Host: "10.0.0.10", Port: 22, Username: "root", AuthType: "password", Password: "p1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// A edits earlier and pushes.
+	if _, err := devA.st.UpdateHost(h.ID, store.HostInput{
+		Name: "Edge-1-Older-A", Host: "10.0.0.10", Port: 22, Username: "root", AuthType: "password",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait so B's offline edit is strictly newer in wall clock than A's pushed HLC.
+	time.Sleep(25 * time.Millisecond)
+	if _, err := devB.st.UpdateHost(h.ID, store.HostInput{
+		Name: "Edge-1-Newer-B", Host: "10.0.0.10", Port: 22, Username: "root", AuthType: "password",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// B syncs (Pulls A's older record, MUST keep B's newer offline edit and Push it).
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A syncs and must converge to B's newer edit.
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	hA, _ := devA.st.GetHost(h.ID)
+	hB, _ := devB.st.GetHost(h.ID)
+	if hB.Name != "Edge-1-Newer-B" || hA.Name != "Edge-1-Newer-B" {
+		t.Fatalf("expected both devices to converge to newer offline edit Edge-1-Newer-B, got A=%q B=%q", hA.Name, hB.Name)
+	}
+
+	be.ResetStats()
+	_, _ = devB.eng.RunSync(ctx, nil)
+	_, _ = devA.eng.RunSync(ctx, nil)
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 bytes after host conflict convergence, got %d", be.UploadedBytes)
 	}
 }

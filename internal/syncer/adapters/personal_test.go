@@ -370,3 +370,338 @@ func TestMarketSyncAndZeroPingPong(t *testing.T) {
 		t.Fatalf("expected 0 bytes on market second sync, got %d", be.UploadedBytes)
 	}
 }
+
+func TestScheduleTodosConcurrentSubtaskMergeAndZeroPingPong(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Schedule: true}
+	devA := newTestDevice(t, be, "Mac-A", mods)
+	devB := newTestDevice(t, be, "Mac-B", mods)
+	ctx := context.Background()
+
+	td, err := devA.st.CreateScheduleTodo(store.ScheduleTodo{
+		Title: "发版清单",
+		Subtasks: []store.TodoSubtask{
+			{Title: "跑单测", Done: false},
+			{Title: "打标签", Done: false},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait past baseWallMS so offline-added subtasks have strictly newer timestamps.
+	time.Sleep(25 * time.Millisecond)
+
+	s1ID := td.Subtasks[0].ID
+	s2ID := td.Subtasks[1].ID
+	tr := true
+
+	// Offline on A: check S1 and add S3.
+	if _, err := devA.st.UpdateTodoSubtask(td.ID, s1ID, nil, &tr, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.st.CreateTodoSubtask(td.ID, "A新增检查项"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Offline on B: check S2 and add S4.
+	if _, err := devB.st.UpdateTodoSubtask(td.ID, s2ID, nil, &tr, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.st.CreateTodoSubtask(td.ID, "B新增检查项"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sync A -> B -> A.
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	gotA, _ := devA.st.GetScheduleTodo(td.ID)
+	gotB, _ := devB.st.GetScheduleTodo(td.ID)
+	if len(gotA.Subtasks) != 4 || len(gotB.Subtasks) != 4 {
+		t.Fatalf("expected 4 merged subtasks on both devices, got A=%d B=%d", len(gotA.Subtasks), len(gotB.Subtasks))
+	}
+	checkSubtasks := func(name string, subs []store.TodoSubtask) {
+		byTitle := map[string]bool{}
+		for _, s := range subs {
+			byTitle[s.Title] = s.Done
+		}
+		if !byTitle["跑单测"] || !byTitle["打标签"] {
+			t.Fatalf("%s lost concurrent subtask check-offs: %+v", name, byTitle)
+		}
+		if _, ok := byTitle["A新增检查项"]; !ok {
+			t.Fatalf("%s missing A's new subtask: %+v", name, byTitle)
+		}
+		if _, ok := byTitle["B新增检查项"]; !ok {
+			t.Fatalf("%s missing B's new subtask: %+v", name, byTitle)
+		}
+	}
+	checkSubtasks("A", gotA.Subtasks)
+	checkSubtasks("B", gotB.Subtasks)
+
+	// Zero-ping-pong verification.
+	be.ResetStats()
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 bytes after subtask merge convergence, got %d", be.UploadedBytes)
+	}
+}
+
+func TestScheduleRepeatingTodoOfflineDoubleCompleteConvergesToOne(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Schedule: true}
+	devA := newTestDevice(t, be, "Mac-A", mods)
+	devB := newTestDevice(t, be, "Mac-B", mods)
+	ctx := context.Background()
+
+	due := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	td, err := devA.st.CreateScheduleTodo(store.ScheduleTodo{
+		Title:    "每周复盘",
+		DueAt:    &due,
+		AllDay:   false,
+		Repeat:   store.RepeatWeekly,
+		Subtasks: []store.TodoSubtask{{Title: "整理指标"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both devices complete the same cycle while offline.
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	_, nextA, err := devA.st.ToggleScheduleTodo(td.ID, true, now, time.UTC)
+	if err != nil || nextA == nil {
+		t.Fatalf("A toggle failed: err=%v next=%+v", err, nextA)
+	}
+	_, nextB, err := devB.st.ToggleScheduleTodo(td.ID, true, now.Add(time.Minute), time.UTC)
+	if err != nil || nextB == nil {
+		t.Fatalf("B toggle failed: err=%v next=%+v", err, nextB)
+	}
+	if nextA.ID != nextB.ID {
+		t.Fatalf("expected deterministic identical next repeat ID, got A=%s B=%s", nextA.ID, nextB.ID)
+	}
+
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	allA, _ := devA.st.ListAllScheduleTodos()
+	allB, _ := devB.st.ListAllScheduleTodos()
+	if len(allA) != 2 || len(allB) != 2 {
+		t.Fatalf("expected exactly 2 todos (1 done + 1 shared next cycle), got A=%d B=%d", len(allA), len(allB))
+	}
+
+	be.ResetStats()
+	_, _ = devB.eng.RunSync(ctx, nil)
+	_, _ = devA.eng.RunSync(ctx, nil)
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 bytes after repeating todo convergence, got %d", be.UploadedBytes)
+	}
+}
+
+func TestScheduleEventDanglingWeakFKUpdateAndOfflineNewerLocalEdit(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	devA := newTestDevice(t, be, "Mac-A", store.SyncModules{Notes: true, Schedule: true})
+	devB := newTestDevice(t, be, "Mac-B", store.SyncModules{Schedule: true})
+	ctx := context.Background()
+
+	n, err := devA.st.CreateNote(store.Note{Title: "关联纪要"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Second)
+	ev, err := devA.st.CreateScheduleEvent(store.ScheduleEvent{
+		Title:   "初始会议",
+		StartAt: start,
+		EndAt:   start.Add(time.Hour),
+		NoteID:  n.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// A edits earlier and pushes.
+	evA, _ := devA.st.GetScheduleEvent(ev.ID)
+	evA.Title = "旧修改-A"
+	if _, err := devA.st.UpdateScheduleEvent(ev.ID, *evA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// B (which does NOT have note n.ID locally!) edits later while offline -> must succeed AND beat A's older edit!
+	time.Sleep(25 * time.Millisecond)
+	evB, err := devB.st.GetScheduleEvent(ev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evB.Title = "新修改-B"
+	if _, err := devB.st.UpdateScheduleEvent(ev.ID, *evB); err != nil {
+		t.Fatalf("updating synced event with dangling note_id failed: %v", err)
+	}
+
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	finalA, _ := devA.st.GetScheduleEvent(ev.ID)
+	finalB, _ := devB.st.GetScheduleEvent(ev.ID)
+	if finalA.Title != "新修改-B" || finalB.Title != "新修改-B" || finalB.NoteID != n.ID {
+		t.Fatalf("expected convergence to 新修改-B preserving note_id, got A=%+v B=%+v", finalA, finalB)
+	}
+}
+
+func TestRSSAlreadySyncedArticleSecondEditDirtyAndNoGhostTombstone(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{RSS: true}
+	devA := newTestDevice(t, be, "Mac-A", mods)
+	devB := newTestDevice(t, be, "Mac-B", mods)
+	ctx := context.Background()
+
+	fA, err := devA.st.CreateRSSFeed(store.RSSFeed{URL: "https://rss.example.com/feed", Title: "Example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fB, err := devB.st.CreateRSSFeed(store.RSSFeed{URL: "https://rss.example.com/feed", Title: "Example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	artA, _ := devA.st.UpsertRSSArticles(fA.ID, []store.RSSArticle{{GUID: "art-1", Title: "Post 1", PublishedAt: &pub, Content: "<p>Body</p>"}})
+	artB, _ := devB.st.UpsertRSSArticles(fB.ID, []store.RSSArticle{{GUID: "art-1", Title: "Post 1", PublishedAt: &pub, Content: "<p>Body</p>"}})
+
+	// Mark read=true on A and sync BOTH devices so article_state sync_state baseline EXISTS on both A & B!
+	tr, fl := true, false
+	if err := devA.st.SetRSSArticleState(artA[0].ID, &tr, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Now both A and B have a sync_state baseline for this article.
+	// Offline: A unmarks read (false), B stars it (true) -> B's local_dirty MUST be set in sync_state!
+	if err := devA.st.SetRSSArticleState(artA[0].ID, &fl, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := devB.st.SetRSSArticleState(artB[0].ID, nil, &tr); err != nil {
+		t.Fatal(err)
+	}
+	artSyncID := store.RSSArticleSyncID(fB.Kind, fB.URL, "art-1")
+	stB, err := devB.st.GetSyncState(store.SyncModRSS, "article_state", artSyncID)
+	if err != nil || stB == nil || !stB.LocalDirty {
+		t.Fatalf("expected sync_state.local_dirty=true for natural UUIDv5 %s, got %+v err=%v", artSyncID, stB, err)
+	}
+
+	// Sync A -> B -> A: B's star MUST survive A's concurrent read=false!
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	resA, _ := devA.st.GetRSSArticle(artA[0].ID)
+	resB, _ := devB.st.GetRSSArticle(artB[0].ID)
+	if !resA.Starred || !resB.Starred {
+		t.Fatalf("expected starred=true preserved on both after concurrent edit on synced article, got A=%+v B=%+v", resA, resB)
+	}
+
+	// Delete feed on A -> verify pushed tombstone count is exactly 1 (no ghost kind:url tombstone!).
+	if _, err := devA.st.DeleteRSSFeed(fA.ID); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := devA.eng.RunSync(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Modules[store.SyncModRSS].Pushed != 2 { // 1 feed tombstone + 1 article_state tombstone (NOT 3 with ghost kind:url!)
+		t.Fatalf("expected exactly 2 pushed tombstones (feed + article_state, no ghost), got %+v", rep.Modules[store.SyncModRSS])
+	}
+}
+
+func TestMarketOfflineNewerLocalEditNotClobberedByOlderRemote(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Market: true}
+	devA := newTestDevice(t, be, "Mac-A", mods)
+	devB := newTestDevice(t, be, "Mac-B", mods)
+	ctx := context.Background()
+
+	if _, err := devA.st.AddMarketWatch(store.MarketWatch{Ref: "cn:sh600519", Board: store.MarketBoardCN, Name: "贵州茅台", Group: "初始"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := devA.st.SetMarketWatchGroup("cn:sh600519", "旧分组-A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	time.Sleep(25 * time.Millisecond)
+	if err := devB.st.SetMarketWatchGroup("cn:sh600519", "新分组-B"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	wA, _ := devA.st.GetMarketWatch("cn:sh600519")
+	wB, _ := devB.st.GetMarketWatch("cn:sh600519")
+	if wA.Group != "新分组-B" || wB.Group != "新分组-B" {
+		t.Fatalf("expected convergence to 新分组-B, got A=%q B=%q", wA.Group, wB.Group)
+	}
+}

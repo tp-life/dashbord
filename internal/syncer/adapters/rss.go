@@ -36,11 +36,11 @@ type rssFeedPayload struct {
 }
 
 func feedNaturalID(kind, url string) string {
-	return syncer.DeterministicUUID5("rss-feed", kind, url)
+	return store.RSSFeedSyncID(kind, url)
 }
 
 func articleNaturalID(kind, url, guid string) string {
-	return syncer.DeterministicUUID5("rss-article", kind, url, guid)
+	return store.RSSArticleSyncID(kind, url, guid)
 }
 
 func (a *RSSAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]syncer.ChangeRecord, error) {

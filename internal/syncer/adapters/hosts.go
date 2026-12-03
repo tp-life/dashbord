@@ -12,8 +12,9 @@ import (
 	"dashbord/internal/syncer"
 )
 
-// HostsAdapter syncs static hosts configuration and the managed ssh_keys vault.
-// - Runtime probe fields (status, cpu, mem, disk, uptime, last_checked_at, installed_tools, etc.) are strictly excluded.
+// HostsAdapter syncs static hosts configuration, the managed ssh_keys vault,
+// init_scripts (custom scripts & pinned quick-command metadata), and host_actions_prefs.
+// - Runtime probe fields (status, cpu, mem, disk, uptime, last_checked_at, installed_tools, components, etc.) are strictly excluded.
 // - key_file paths are normalized to ~/ relative to the user's home directory; disk private keys are NEVER read or uploaded.
 // - Machine-local key_file overrides (host_local_overrides) are NEVER synced.
 // - Sensitive credentials (password, key_content, sudo_password, ssh_keys.private_key/passphrase) are ONLY included when sync_credentials is enabled.
@@ -54,6 +55,19 @@ type hostPayload struct {
 	SudoPassword      string    `json:"sudo_password,omitempty"`
 	HasSecrets        bool      `json:"has_secrets,omitempty"`
 	CreatedAt         time.Time `json:"created_at"`
+}
+
+// initScriptPayload omits created_at/updated_at so identically seeded builtin scripts across devices
+// always produce the same canonical hash (zero ping-pong).
+type initScriptPayload struct {
+	Name             string `json:"name"`
+	Description      string `json:"description"`
+	Category         string `json:"category"`
+	Script           string `json:"script"`
+	Platforms        string `json:"platforms"`
+	PinnedToHostMenu bool   `json:"pinned_to_host_menu"`
+	ExecMode         string `json:"exec_mode"`
+	SortOrder        int    `json:"sort_order"`
 }
 
 // normalizeKeyPath replaces the current user's home directory prefix with "~/".
@@ -148,6 +162,45 @@ func (a *HostsAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 			Payload:    raw,
 		})
 	}
+
+	// 3. Init scripts & host quick commands (custom scripts + builtin pin/exec_mode/sort_order).
+	scripts, err := a.st.ListInitScripts()
+	if err != nil {
+		return nil, err
+	}
+	for _, sc := range scripts {
+		p := initScriptPayload{
+			Name:             sc.Name,
+			Description:      sc.Description,
+			Category:         sc.Category,
+			Script:           sc.Script,
+			Platforms:        store.NormalizePlatforms(sc.Platforms),
+			PinnedToHostMenu: sc.PinnedToHostMenu,
+			ExecMode:         sc.ExecMode,
+			SortOrder:        sc.SortOrder,
+		}
+		raw, _ := json.Marshal(p)
+		h, _ := syncer.CanonicalHash(p)
+		out = append(out, syncer.ChangeRecord{
+			EntityType: "init_script",
+			EntityID:   sc.ID,
+			Hash:       h,
+			Payload:    raw,
+		})
+	}
+
+	// 4. Host quick-action preferences (extension visibility/order & pinned built-in items).
+	if prefs, err := a.st.GetHostActionsPrefs(); err == nil {
+		norm := store.NormalizeHostActionsPrefs(prefs)
+		raw, _ := json.Marshal(norm)
+		h, _ := syncer.CanonicalHash(norm)
+		out = append(out, syncer.ChangeRecord{
+			EntityType: "host_actions_prefs",
+			EntityID:   "default",
+			Hash:       h,
+			Payload:    raw,
+		})
+	}
 	return out, nil
 }
 
@@ -193,10 +246,11 @@ func (a *HostsAdapter) ExportEntity(ctx context.Context, entityType, entityID st
 }
 
 func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
-	if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
+	localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
+	if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
 		return syncer.ApplyResult{Applied: false}, nil
 	}
-	if base != nil && base.BaseHLC != "" && syncer.CompareHLC(rec.HLC, base.BaseHLC) < 0 {
+	if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
 		return syncer.ApplyResult{Applied: false}, nil
 	}
 
@@ -258,6 +312,43 @@ func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			return syncer.ApplyResult{}, err
 		}
 		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+
+	case "init_script":
+		if rec.Deleted {
+			_ = a.st.SyncDeleteInitScript(rec.EntityID)
+			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
+		}
+		var p initScriptPayload
+		if err := json.Unmarshal(rec.Payload, &p); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		if err := a.st.SyncUpsertInitScript(store.InitScript{
+			ID:               rec.EntityID,
+			Name:             p.Name,
+			Description:      p.Description,
+			Category:         p.Category,
+			Script:           p.Script,
+			Platforms:        p.Platforms,
+			PinnedToHostMenu: p.PinnedToHostMenu,
+			ExecMode:         p.ExecMode,
+			SortOrder:        p.SortOrder,
+		}); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+
+	case "host_actions_prefs":
+		if rec.Deleted {
+			return syncer.ApplyResult{Applied: false}, nil
+		}
+		var p store.HostActionsPrefs
+		if err := json.Unmarshal(rec.Payload, &p); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		if err := a.st.SyncSaveHostActionsPrefs(p); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
 	}
 	return syncer.ApplyResult{Applied: false}, nil
 }
@@ -305,6 +396,40 @@ func (a *HostsAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 			res.Restored++
 		} else {
 			res.Skipped++
+		}
+	}
+	// Pass 3: init_scripts & host_actions_prefs
+	for _, rec := range records {
+		if rec.Deleted {
+			continue
+		}
+		switch rec.EntityType {
+		case "init_script":
+			var p initScriptPayload
+			if json.Unmarshal(rec.Payload, &p) != nil {
+				res.Skipped++
+				continue
+			}
+			if err := a.st.SyncUpsertInitScript(store.InitScript{
+				ID: rec.EntityID, Name: p.Name, Description: p.Description, Category: p.Category,
+				Script: p.Script, Platforms: p.Platforms, PinnedToHostMenu: p.PinnedToHostMenu,
+				ExecMode: p.ExecMode, SortOrder: p.SortOrder,
+			}); err == nil {
+				res.Restored++
+			} else {
+				res.Skipped++
+			}
+		case "host_actions_prefs":
+			var p store.HostActionsPrefs
+			if json.Unmarshal(rec.Payload, &p) != nil {
+				res.Skipped++
+				continue
+			}
+			if err := a.st.SyncSaveHostActionsPrefs(p); err == nil {
+				res.Restored++
+			} else {
+				res.Skipped++
+			}
 		}
 	}
 	return res, nil

@@ -113,10 +113,15 @@ func (a *MarketAdapter) ExportEntity(ctx context.Context, entityType, entityID s
 	return nil, nil
 }
 
-func (a *MarketAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, _ syncer.ApplyOpts) (syncer.ApplyResult, error) {
+func (a *MarketAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
+	localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
+
 	switch rec.EntityType {
 	case "settings":
-		if base != nil && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
+		if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
+			return syncer.ApplyResult{Applied: false}, nil
+		}
+		if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
 			return syncer.ApplyResult{Applied: false}, nil
 		}
 		var cfg store.MarketSettings
@@ -130,13 +135,16 @@ func (a *MarketAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, 
 
 	case "watch":
 		if rec.Deleted {
-			if base != nil && syncer.CompareHLC(rec.HLC, base.BaseHLC) < 0 {
+			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
 				return syncer.ApplyResult{Applied: false}, nil
 			}
 			_ = a.st.SyncDeleteMarketWatch(rec.EntityID)
 			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
 		}
-		if base != nil && syncer.CompareHLC(rec.HLC, base.BaseHLC) < 0 {
+		if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
+			return syncer.ApplyResult{Applied: false}, nil
+		}
+		if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
 			return syncer.ApplyResult{Applied: false}, nil
 		}
 		var p marketWatchPayload
@@ -156,11 +164,14 @@ func (a *MarketAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, 
 			return syncer.ApplyResult{Applied: false}, nil
 		}
 		if rec.Deleted {
-			if base != nil && syncer.CompareHLC(rec.HLC, base.BaseHLC) < 0 {
+			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
 				return syncer.ApplyResult{Applied: false}, nil
 			}
 			_ = a.st.SyncDeleteMarketNoteLink(ref, noteID)
 			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
+		}
+		if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
+			return syncer.ApplyResult{Applied: false}, nil
 		}
 		var l store.MarketNoteLink
 		_ = json.Unmarshal(rec.Payload, &l)
@@ -171,11 +182,17 @@ func (a *MarketAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, 
 
 	case "alert":
 		if rec.Deleted {
-			if base != nil && syncer.CompareHLC(rec.HLC, base.BaseHLC) < 0 {
+			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
 				return syncer.ApplyResult{Applied: false}, nil
 			}
 			_ = a.st.SyncDeleteMarketAlert(rec.EntityID)
 			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
+		}
+		if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
+			return syncer.ApplyResult{Applied: false}, nil
+		}
+		if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
+			return syncer.ApplyResult{Applied: false}, nil
 		}
 		var p marketAlertPayload
 		if err := json.Unmarshal(rec.Payload, &p); err != nil {
@@ -183,7 +200,7 @@ func (a *MarketAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, 
 		}
 		// Monotonic triggered preference: if local already triggered and remote is still armed with older/concurrent HLC, keep triggered!
 		if localAl, err := a.st.GetMarketAlert(rec.EntityID); err == nil {
-			if localAl.TriggeredAt != nil && p.TriggeredAt == nil && base != nil && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
+			if localAl.TriggeredAt != nil && p.TriggeredAt == nil && localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
 				return syncer.ApplyResult{Applied: false}, nil
 			}
 		} else if !errors.Is(err, store.ErrNotFound) {

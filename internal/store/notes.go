@@ -474,7 +474,26 @@ func (s *Store) DeleteNote(id string) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
+	var affectedEvents, affectedTodos []string
 	for _, nid := range ids {
+		if erows, err := tx.Query(`SELECT id FROM schedule_events WHERE note_id=?`, nid); err == nil {
+			for erows.Next() {
+				var eid string
+				if erows.Scan(&eid) == nil {
+					affectedEvents = append(affectedEvents, eid)
+				}
+			}
+			_ = erows.Close()
+		}
+		if trows, err := tx.Query(`SELECT id FROM schedule_todos WHERE note_id=?`, nid); err == nil {
+			for trows.Next() {
+				var tid string
+				if trows.Scan(&tid) == nil {
+					affectedTodos = append(affectedTodos, tid)
+				}
+			}
+			_ = trows.Close()
+		}
 		if _, err := tx.Exec(`UPDATE schedule_events SET note_id=NULL WHERE note_id=?`, nid); err != nil {
 			return 0, err
 		}
@@ -494,6 +513,12 @@ func (s *Store) DeleteNote(id string) (int, error) {
 	}
 	for _, nid := range ids {
 		s.RecordSyncChange(SyncModNotes, "note", nid, true)
+	}
+	for _, eid := range affectedEvents {
+		s.RecordSyncChange(SyncModSchedule, "event", eid, false)
+	}
+	for _, tid := range affectedTodos {
+		s.RecordSyncChange(SyncModSchedule, "todo", tid, false)
 	}
 	return len(ids), nil
 }

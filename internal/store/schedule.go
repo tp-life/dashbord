@@ -177,7 +177,7 @@ func (s *Store) GetScheduleEvent(id string) (*ScheduleEvent, error) {
 	return &e, nil
 }
 
-func (s *Store) validateEvent(e *ScheduleEvent) error {
+func (s *Store) validateEvent(e *ScheduleEvent, old *ScheduleEvent) error {
 	e.Title = strings.TrimSpace(e.Title)
 	if e.Title == "" {
 		return errors.New("请填写日程标题")
@@ -206,12 +206,14 @@ func (s *Store) validateEvent(e *ScheduleEvent) error {
 	if e.RemindMinutes < NoReminder || e.RemindMinutes > 60*24*30 {
 		return errors.New("提醒时间应在开始前 30 天以内")
 	}
-	if e.NoteID != "" {
+	// Weak cross-module references: validate when newly assigned or changed, while allowing
+	// existing synced/dangling IDs to remain untouched on update.
+	if e.NoteID != "" && (old == nil || e.NoteID != old.NoteID) {
 		if _, err := s.GetNote(e.NoteID); err != nil {
 			return errors.New("关联的笔记不存在")
 		}
 	}
-	if e.ProjectID != "" {
+	if e.ProjectID != "" && (old == nil || e.ProjectID != old.ProjectID) {
 		if _, err := s.GetProject(e.ProjectID); err != nil {
 			return errors.New("关联的项目不存在")
 		}
@@ -233,7 +235,7 @@ func timeArg(t *time.Time) any {
 
 // CreateScheduleEvent stores e and returns it with ID and timestamps set.
 func (s *Store) CreateScheduleEvent(e ScheduleEvent) (*ScheduleEvent, error) {
-	if err := s.validateEvent(&e); err != nil {
+	if err := s.validateEvent(&e, nil); err != nil {
 		return nil, err
 	}
 	e.ID = uuid.NewString()
@@ -257,7 +259,7 @@ func (s *Store) UpdateScheduleEvent(id string, e ScheduleEvent) (*ScheduleEvent,
 	if err != nil {
 		return nil, err
 	}
-	if err := s.validateEvent(&e); err != nil {
+	if err := s.validateEvent(&e, old); err != nil {
 		return nil, err
 	}
 	e.ID, e.CreatedAt, e.UpdatedAt = id, old.CreatedAt, time.Now().UTC()

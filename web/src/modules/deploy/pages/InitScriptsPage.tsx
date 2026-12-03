@@ -17,6 +17,7 @@ import {
 import { api, formatTime, wsUrl } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import { useFormGuard } from '../../../hooks/useFormGuard'
+import { useLiveEvent } from '../../../shell/live'
 import type { Host, InitLogEntry, InitScript, InitTask } from '../../../types'
 import { Card, PageHeader, Pill, Segmented, Tag } from '../../../ui/kit'
 import { Switch } from '../../../ui/forms'
@@ -65,6 +66,12 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
     loadScripts()
     onTasksChange()
   }, [loadScripts, onTasksChange])
+
+  useLiveEvent((m) => {
+    if (m.type === 'hosts.changed' || m.type === 'reset') {
+      loadScripts()
+    }
+  })
 
   // Auto-select the first running task or newest task when tasks update
   useEffect(() => {

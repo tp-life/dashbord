@@ -568,7 +568,7 @@ func (s *Store) CreateRSSFeed(f RSSFeed) (*RSSFeed, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.RecordSyncChange(SyncModRSS, "feed", f.Kind+":"+f.URL, false)
+	s.RecordSyncChange(SyncModRSS, "feed", RSSFeedSyncID(f.Kind, f.URL), false)
 	return &f, nil
 }
 
@@ -596,7 +596,7 @@ func (s *Store) UpdateRSSFeed(id string, p RSSFeedPatch) (*RSSFeed, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.RecordSyncChange(SyncModRSS, "feed", f.Kind+":"+f.URL, false)
+	s.RecordSyncChange(SyncModRSS, "feed", RSSFeedSyncID(f.Kind, f.URL), false)
 	return f, nil
 }
 
@@ -606,13 +606,27 @@ func (s *Store) RenameRSSFolder(from, to string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	res, err := s.db.Exec(`UPDATE rss_feeds SET folder=? WHERE folder=?`, to, strings.TrimSpace(from))
+	fromTrim := strings.TrimSpace(from)
+	type feedKey struct{ kind, url string }
+	var affected []feedKey
+	if rows, qerr := s.db.Query(`SELECT kind, url FROM rss_feeds WHERE folder=?`, fromTrim); qerr == nil {
+		for rows.Next() {
+			var fk feedKey
+			if rows.Scan(&fk.kind, &fk.url) == nil {
+				affected = append(affected, fk)
+			}
+		}
+		_ = rows.Close()
+	}
+	res, err := s.db.Exec(`UPDATE rss_feeds SET folder=? WHERE folder=?`, to, fromTrim)
 	if err != nil {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
 	if n > 0 {
-		s.RecordSyncChange(SyncModRSS, "folder", to, false)
+		for _, fk := range affected {
+			s.RecordSyncChange(SyncModRSS, "feed", RSSFeedSyncID(fk.kind, fk.url), false)
+		}
 	}
 	return int(n), nil
 }
@@ -644,7 +658,7 @@ func (s *Store) DeleteRSSFeed(id string) (int, error) {
 		s.deleteRSSCacheArticles(articleIDs)
 	}
 	if feed != nil {
-		s.RecordSyncChange(SyncModRSS, "feed", feed.Kind+":"+feed.URL, true)
+		s.RecordSyncChange(SyncModRSS, "feed", RSSFeedSyncID(feed.Kind, feed.URL), true)
 	}
 	return len(articleIDs), nil
 }
@@ -961,7 +975,10 @@ func (s *Store) SetRSSArticleState(id string, read, starred *bool) error {
 			_, _ = s.db.Exec(`DELETE FROM rss_starred_snapshots WHERE article_id=?`, id)
 		}
 	}
-	s.RecordSyncChange(SyncModRSS, "article_state", id, false)
+	var fk, fu, guid string
+	if err := s.db.QueryRow(`SELECT f.kind, f.url, a.guid FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id WHERE a.id=?`, id).Scan(&fk, &fu, &guid); err == nil && guid != "" {
+		s.RecordSyncChange(SyncModRSS, "article_state", RSSArticleSyncID(fk, fu, guid), false)
+	}
 	return nil
 }
 
@@ -1004,13 +1021,26 @@ func (s *Store) MarkRSSRead(f RSSFilter) (int, error) {
 		where = append(where, `sort_at <= ?`)
 		args = append(args, f.BeforeAt.UTC())
 	}
+	type artKey struct{ kind, url, guid string }
+	var affected []artKey
+	if rows, qerr := s.db.Query(`SELECT f.kind, f.url, a.guid FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id WHERE `+strings.Join(where, ` AND `), args...); qerr == nil {
+		for rows.Next() {
+			var ak artKey
+			if rows.Scan(&ak.kind, &ak.url, &ak.guid) == nil && ak.guid != "" {
+				affected = append(affected, ak)
+			}
+		}
+		_ = rows.Close()
+	}
 	res, err := s.db.Exec(`UPDATE rss_articles SET read=1 WHERE `+strings.Join(where, ` AND `), args...)
 	if err != nil {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
 	if n > 0 {
-		s.RecordSyncChange(SyncModRSS, "article_state", "bulk-read", false)
+		for _, ak := range affected {
+			s.RecordSyncChange(SyncModRSS, "article_state", RSSArticleSyncID(ak.kind, ak.url, ak.guid), false)
+		}
 	}
 	return int(n), nil
 }

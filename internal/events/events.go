@@ -45,6 +45,8 @@ const (
 	TypeMarketChanged = "market.changed"
 	// TypeMarketAlert is a fired 行情 price alert (goes to the activity feed).
 	TypeMarketAlert = "market.alert"
+	// TypeHostsChanged is a live-only notice that hosts, SSH keys, init scripts, or host quick-action prefs changed.
+	TypeHostsChanged = "hosts.changed"
 
 	// Multi-device sync & backup events.
 	TypeSyncStatus        = "sync.status"

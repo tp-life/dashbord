@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"dashbord/internal/store"
 )
 
 // HLC is a Hybrid Logical Clock timestamp: (wall_ms, counter, device_id).
@@ -127,4 +129,32 @@ func (c *Clock) Observe(remote string) {
 			c.counter = rh.Counter + 1
 		}
 	}
+}
+
+// EffectiveLocalHLC returns the HLC representing the local entity's latest version for LWW comparison.
+// When base.LocalDirty is false, it returns base.BaseHLC.
+// When base.LocalDirty is true (unpushed local edit), it synthesizes an HLC from base.UpdatedAt and
+// localDeviceID guaranteed to be causally newer than base.BaseHLC, preventing an older remote record
+// from overwriting a newer offline local edit during Pull.
+func EffectiveLocalHLC(base *store.SyncState, localDeviceID string) string {
+	if base == nil {
+		return ""
+	}
+	if !base.LocalDirty {
+		return base.BaseHLC
+	}
+	cand := HLC{
+		WallMS:   base.UpdatedAt.UTC().UnixMilli(),
+		Counter:  0,
+		DeviceID: localDeviceID,
+	}
+	if bh, ok := ParseHLC(base.BaseHLC); ok {
+		if cand.WallMS < bh.WallMS {
+			cand.WallMS = bh.WallMS
+			cand.Counter = bh.Counter + 1
+		} else if cand.WallMS == bh.WallMS && cand.Counter <= bh.Counter {
+			cand.Counter = bh.Counter + 1
+		}
+	}
+	return cand.String()
 }

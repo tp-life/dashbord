@@ -244,9 +244,21 @@ func (s *Store) RenameMarketWatchGroup(board, from, to string) error {
 	if !ValidMarketBoard(board) || from == "" {
 		return errors.New("参数不正确")
 	}
+	var refs []string
+	if rows, qerr := s.db.Query(`SELECT ref FROM market_watchlist WHERE board=? AND group_name=?`, board, from); qerr == nil {
+		for rows.Next() {
+			var r string
+			if rows.Scan(&r) == nil {
+				refs = append(refs, r)
+			}
+		}
+		_ = rows.Close()
+	}
 	_, err := s.db.Exec(`UPDATE market_watchlist SET group_name=? WHERE board=? AND group_name=?`, to, board, from)
 	if err == nil {
-		s.RecordSyncChange(SyncModMarket, "watch", board+":"+to, false)
+		for _, ref := range refs {
+			s.RecordSyncChange(SyncModMarket, "watch", ref, false)
+		}
 	}
 	return err
 }

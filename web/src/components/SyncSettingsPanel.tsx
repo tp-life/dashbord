@@ -75,7 +75,7 @@ const MODULE_META: {
   { key: 'schedule', title: '日程与待办', include: '日程事件、待办事项与子任务、清单分组、重复规则、提醒配置、逻辑关联', exclude: '本机提醒弹窗流水' },
   { key: 'rss', title: '阅读', include: '订阅源、收藏文章快照、近 30 天已读状态、阅读设置', exclude: '普通文章 HTML 正文、AI 翻译缓存' },
   { key: 'market', title: '行情', include: '自选股与分组排序、标的笔记关联、价格提醒、行情设置', exclude: '内存实时行情与 K 线缓存' },
-  { key: 'hosts', title: '机器与 SSH 密钥库', include: '主机静态配置、分组、跳板机、主机指纹、托管密钥库', exclude: 'CPU/内存探活态、本机 ~/.ssh/ 磁盘私钥' },
+  { key: 'hosts', title: '机器与 SSH 密钥库', include: '主机静态配置、分组、跳板机、主机指纹、托管密钥库、初始化与快捷脚本（含钉选/执行方式）、机器快捷操作偏好', exclude: 'CPU/内存探活态、已装组件探测、本机 ~/.ssh/ 磁盘私钥' },
   { key: 'proxyd', title: 'proxyd 代理', include: '订阅源、手动节点、策略组、规则、规则集、去广告、兼容域名', exclude: 'api-secret、TUN、端口、远程隧道 keyfile' },
   { key: 'tailscale', title: 'Tailscale 组网', include: '常用控制服务器、Headscale 用户与主机', exclude: '命令路径、sudo 权限、本机节点登录态与私钥' },
 ]

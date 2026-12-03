@@ -993,6 +993,7 @@ func (s *Store) SyncUpsertHost(r HostSyncRow, includeSecrets bool) error {
 
 // SyncDeleteHost deletes a host from sync without emitting to outbox.
 func (s *Store) SyncDeleteHost(id string) error {
+	_, _ = s.db.Exec(`UPDATE hosts SET jump_host_id='' WHERE jump_host_id=?`, id)
 	_, _ = s.db.Exec(`DELETE FROM host_local_overrides WHERE host_id=?`, id)
 	_, err := s.db.Exec(`DELETE FROM hosts WHERE id=?`, id)
 	return err
@@ -1897,6 +1898,7 @@ func (s *Store) SaveInitScript(sc InitScript) (*InitScript, error) {
 		if err != nil {
 			return nil, err
 		}
+		s.RecordSyncChange(SyncModHosts, "init_script", sc.ID, false)
 		return s.GetInitScript(sc.ID)
 	}
 	_, err := s.db.Exec(`
@@ -1905,6 +1907,7 @@ func (s *Store) SaveInitScript(sc InitScript) (*InitScript, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModHosts, "init_script", sc.ID, false)
 	return s.GetInitScript(sc.ID)
 }
 
@@ -1928,6 +1931,7 @@ func (s *Store) UpdateInitScriptQuickMeta(id string, pinned bool, execMode strin
 	if err != nil {
 		return nil, err
 	}
+	s.RecordSyncChange(SyncModHosts, "init_script", id, false)
 	return s.GetInitScript(id)
 }
 
@@ -1940,7 +1944,37 @@ func (s *Store) DeleteInitScript(id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	s.RecordSyncChange(SyncModHosts, "init_script", id, true)
 	return nil
+}
+
+// SyncUpsertInitScript inserts or updates an init script (custom or builtin overrides/pinning)
+// from sync/restore without emitting to sync_outbox.
+func (s *Store) SyncUpsertInitScript(sc InitScript) error {
+	now := time.Now().UTC()
+	cat := strings.TrimSpace(sc.Category)
+	if cat != "builtin" {
+		cat = "custom"
+	}
+	execMode := normalizeScriptExecMode(sc.ExecMode)
+	platforms := NormalizePlatforms(sc.Platforms)
+	_, err := s.db.Exec(`
+		INSERT INTO init_scripts (id, name, description, category, script, platforms, pinned_to_host_menu, exec_mode, sort_order, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name=excluded.name, description=excluded.description, category=excluded.category,
+			script=excluded.script, platforms=excluded.platforms,
+			pinned_to_host_menu=excluded.pinned_to_host_menu, exec_mode=excluded.exec_mode,
+			sort_order=excluded.sort_order, updated_at=excluded.updated_at
+	`, sc.ID, strings.TrimSpace(sc.Name), sc.Description, cat, sc.Script, platforms, boolToInt(sc.PinnedToHostMenu), execMode, sc.SortOrder, now, now)
+	return err
+}
+
+// SyncDeleteInitScript deletes a custom init script from sync without emitting to sync_outbox.
+// Builtin scripts are never deleted by sync tombstones.
+func (s *Store) SyncDeleteInitScript(id string) error {
+	_, err := s.db.Exec(`DELETE FROM init_scripts WHERE id=? AND category='custom'`, id)
+	return err
 }
 
 // ---------- App Settings (Encrypted) ----------

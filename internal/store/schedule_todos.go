@@ -959,25 +959,30 @@ func (s *Store) ToggleScheduleTodo(id string, done bool, now time.Time, loc *tim
 		return cur, nil, err
 	}
 
-	// 2. Insert the next cycle row if within repeat_until.
+	// 2. Insert the next cycle row if within repeat_until, using deterministic UUIDv5 IDs and
+	// deterministic content (created_at inherited from the completed row) so two offline devices
+	// completing the same cycle produce byte-identical next todos and converge without ping-pong.
 	var nextID string
 	if hasNext {
-		nextID = uuid.NewString()
-		nextDueUTC := nextDue.UTC()
-		_, err = tx.Exec(`INSERT INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, reminded_at, repeat, repeat_until, note_id, project_id, sort_order, created_at, updated_at)
+		nextDueUTC := nextDue.UTC().Truncate(time.Second)
+		nextID = TodoRepeatNextID(id, nextDueUTC.Unix())
+		resNext, err := tx.Exec(`INSERT OR IGNORE INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, reminded_at, repeat, repeat_until, note_id, project_id, sort_order, created_at, updated_at)
 VALUES (?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
 			nextID, nullID(old.ListID), old.Title, old.Description, old.Priority,
 			marshalTags(old.Tags), nextDueUTC, old.AllDay, old.RemindMinutes,
 			old.Repeat, timeArg(old.RepeatUntil), nullID(old.NoteID), nullID(old.ProjectID),
-			old.SortOrder, nowUTC, nowUTC)
+			old.SortOrder, old.CreatedAt.UTC(), nowUTC)
 		if err != nil {
 			return nil, nil, err
 		}
-		for i, st := range old.Subtasks {
-			_, err = tx.Exec(`INSERT INTO schedule_todo_subtasks (id, todo_id, title, done, sort_order, created_at) VALUES (?, ?, ?, 0, ?, ?)`,
-				uuid.NewString(), nextID, st.Title, i+1, nowUTC)
-			if err != nil {
-				return nil, nil, err
+		if n, _ := resNext.RowsAffected(); n > 0 {
+			for i, st := range old.Subtasks {
+				subID := TodoRepeatSubtaskID(nextID, st.ID, i)
+				_, err = tx.Exec(`INSERT OR IGNORE INTO schedule_todo_subtasks (id, todo_id, title, done, sort_order, created_at) VALUES (?, ?, ?, 0, ?, ?)`,
+					subID, nextID, st.Title, i+1, st.CreatedAt.UTC())
+				if err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 	}
