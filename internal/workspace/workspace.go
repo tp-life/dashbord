@@ -50,6 +50,11 @@ type Module struct {
 	ProxyResolver  func(ctx context.Context) (string, error)
 	trending       trendingFetcher
 
+	// PluginWidgets returns the home block IDs ("plugin:<id>:<widget>") of enabled, installed
+	// frontend plugins; PluginPages the rail IDs ("plugin:<id>") of plugins with a page.
+	PluginWidgets func() []string
+	PluginPages   func() []string
+
 	mu       sync.Mutex // serialises computation so concurrent requests share one result
 	cache    *Response
 	cachedAt time.Time
@@ -149,7 +154,7 @@ func (w *Module) compute(ctx context.Context) (*Response, error) {
 		byID[s.ModuleID] = s
 		visMods = append(visMods, s.ModuleID)
 	}
-	visHome := w.expandHome(visMods, extractConnectorIDs(connSums))
+	visHome := w.withPluginWidgets(w.expandHome(visMods, extractConnectorIDs(connSums)))
 	layout := Arrange(w.upgradeLegacySaved(saved, visHome), visHome)
 	ordered := make([]module.Summary, 0, len(all))
 	seenMod := make(map[string]bool, len(all))
@@ -226,8 +231,24 @@ func (w *Module) knownModules() []string {
 	return ids
 }
 
-// visibleModules returns the module IDs currently shown: builtin modules then enabled integrations.
+func (w *Module) withPluginWidgets(ids []string) []string {
+	if w.PluginWidgets == nil {
+		return ids
+	}
+	return append(ids, w.PluginWidgets()...)
+}
+
+// visibleModules returns the module IDs currently shown: builtin modules, enabled integrations,
+// then plugin pages.
 func (w *Module) visibleModules() []string {
+	ids := w.visibleBuiltinAndConnectors()
+	if w.PluginPages != nil {
+		ids = append(ids, w.PluginPages()...)
+	}
+	return ids
+}
+
+func (w *Module) visibleBuiltinAndConnectors() []string {
 	ids := make([]string, 0, len(w.builtins)+4)
 	for _, m := range w.builtins {
 		ids = append(ids, m.ID())
@@ -296,7 +317,7 @@ func (w *Module) expandHome(modIDs, connIDs []string) []string {
 }
 
 func (w *Module) visibleHome() []string {
-	return w.expandHome(w.visibleModules(), w.connectorIDs(true))
+	return w.withPluginWidgets(w.expandHome(w.visibleBuiltinAndConnectors(), w.connectorIDs(true)))
 }
 
 func (w *Module) knownHome() []string {

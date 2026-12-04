@@ -221,7 +221,7 @@ func (m *Module) handleCreateTodoList(w http.ResponseWriter, r *http.Request) {
 		writeTodoStoreErr(w, err)
 		return
 	}
-	m.changed("新建待办清单：" + l.Name)
+	m.todosChanged("新建待办清单：" + l.Name)
 	httpx.WriteJSON(w, http.StatusOK, l)
 }
 
@@ -235,7 +235,7 @@ func (m *Module) handleUpdateTodoList(w http.ResponseWriter, r *http.Request) {
 		writeTodoStoreErr(w, err)
 		return
 	}
-	m.changed("修改待办清单：" + l.Name)
+	m.todosChanged("修改待办清单：" + l.Name)
 	httpx.WriteJSON(w, http.StatusOK, l)
 }
 
@@ -244,7 +244,7 @@ func (m *Module) handleDeleteTodoList(w http.ResponseWriter, r *http.Request) {
 		writeTodoStoreErr(w, err)
 		return
 	}
-	m.changed("删除待办清单")
+	m.todosChanged("删除待办清单")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -308,7 +308,7 @@ func (m *Module) handleCreateTodo(w http.ResponseWriter, r *http.Request) {
 		writeTodoStoreErr(w, err)
 		return
 	}
-	m.changed("新建待办：" + t.Title)
+	m.todosChanged("新建待办：" + t.Title)
 	httpx.WriteJSON(w, http.StatusOK, m.enrichTodo(*t, m.now()))
 }
 
@@ -326,7 +326,7 @@ func (m *Module) handleUpdateTodo(w http.ResponseWriter, r *http.Request) {
 		writeTodoStoreErr(w, err)
 		return
 	}
-	m.changed("修改待办：" + t.Title)
+	m.todosChanged("修改待办：" + t.Title)
 	httpx.WriteJSON(w, http.StatusOK, m.enrichTodo(*t, m.now()))
 }
 
@@ -335,7 +335,7 @@ func (m *Module) handleDeleteTodo(w http.ResponseWriter, r *http.Request) {
 		writeTodoStoreErr(w, err)
 		return
 	}
-	m.changed("删除待办")
+	m.todosChanged("删除待办")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -370,7 +370,7 @@ func (m *Module) handleToggleTodo(w http.ResponseWriter, r *http.Request) {
 	if !completed.Done {
 		verb = "重新打开待办："
 	}
-	m.changed(verb + completed.Title)
+	m.todosChanged(verb + completed.Title)
 	resp := map[string]any{
 		"completed": m.enrichTodo(*completed, now),
 	}
@@ -391,7 +391,7 @@ func (m *Module) handleReorderTodos(w http.ResponseWriter, r *http.Request) {
 		writeTodoStoreErr(w, err)
 		return
 	}
-	m.changed("调整待办顺序")
+	m.todosChanged("调整待办顺序")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -475,7 +475,7 @@ func (m *Module) handlePromoteTodo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	summary := fmt.Sprintf("待办转为项目任务 #%d：%s", task.Number, task.Title)
-	m.changed(summary)
+	m.todosChanged(summary)
 	m.Events.Publish(events.Event{Type: events.TypeProjectsChanged, Source: m.ID(), Summary: summary})
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"task":            task,
@@ -497,7 +497,7 @@ func (m *Module) handleCreateSubtask(w http.ResponseWriter, r *http.Request) {
 		writeTodoStoreErr(w, err)
 		return
 	}
-	m.changed("添加子任务")
+	m.todosChanged("添加子任务")
 	httpx.WriteJSON(w, http.StatusOK, st)
 }
 
@@ -515,7 +515,7 @@ func (m *Module) handleUpdateSubtask(w http.ResponseWriter, r *http.Request) {
 		writeTodoStoreErr(w, err)
 		return
 	}
-	m.changed("更新子任务")
+	m.todosChanged("更新子任务")
 	httpx.WriteJSON(w, http.StatusOK, st)
 }
 
@@ -524,6 +524,6 @@ func (m *Module) handleDeleteSubtask(w http.ResponseWriter, r *http.Request) {
 		writeTodoStoreErr(w, err)
 		return
 	}
-	m.changed("删除子任务")
+	m.todosChanged("删除子任务")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

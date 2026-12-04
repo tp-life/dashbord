@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"dashbord/internal/store"
@@ -118,4 +119,38 @@ func TestSpansArrangeAndMerge(t *testing.T) {
 	if !reflect.DeepEqual(mergedSide.Side, []string{"proxyd", "alerts"}) {
 		t.Fatalf("preserved disabled side = %+v", mergedSide.Side)
 	}
+}
+
+// Plugin blocks saved on another device (or while the plugin is disabled / not downloaded / the
+// plugins sync module is off) keep their place, span and sidebar placement through a save here.
+func TestMergeKeepsUnknownPluginBlocks(t *testing.T) {
+	saved := store.WorkbenchLayout{
+		Order:  []string{"schedule", "plugin:pomo:mini", "notes", "plugin:gone:x"},
+		Hidden: []string{"plugin:gone:x"},
+		Spans:  map[string]int{"plugin:pomo:mini": 3},
+		Side:   []string{"plugin:pomo:mini"},
+	}
+	visible := []string{"schedule", "notes"}
+	got := Merge(saved, Layout{Order: []string{"notes", "schedule"}}, visible, visible)
+	want := []string{"notes", "plugin:gone:x", "schedule", "plugin:pomo:mini"} // re-inserted after their saved predecessors
+	if strings.Join(got.Order, ",") != strings.Join(want, ",") {
+		t.Fatalf("order %v, want %v", got.Order, want)
+	}
+	if got.Spans["plugin:pomo:mini"] != 3 || len(got.Side) != 1 || len(got.Hidden) != 1 {
+		t.Fatalf("plugin block placement lost: %+v", got)
+	}
+	// A visible plugin widget is arranged like any other block.
+	arr := Arrange(got, []string{"schedule", "notes", "plugin:pomo:mini"})
+	if !slicesContains(arr.Order, "plugin:pomo:mini") || len(arr.Side) != 1 {
+		t.Fatalf("arrange: %+v", arr)
+	}
+}
+
+func slicesContains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }

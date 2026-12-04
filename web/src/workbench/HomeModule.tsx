@@ -41,6 +41,9 @@ import { ActivityRow, fmtAgo, TaskRow, useModuleLabel } from './shared'
 import { RUNTIME_LABEL } from '../components/ConnectorRuntime'
 import { AgendaWidget, GitHubTrendingWidget, NotesWidget, RSSWidget, WIDGET_MODULES } from './HomeWidgets'
 import { MarketCNWidget, MarketCryptoWidget, MarketHKWidget, MarketUSWidget } from './MarketWidgets'
+import { usePlugins } from '../plugins/store'
+import { PluginWidget } from '../plugins/PluginWidget'
+import { pluginIcon } from '../plugins/icons'
 
 export const TONE_DOT: Record<Tone, string> = {
   ok: 'bg-tone-ok',
@@ -532,6 +535,9 @@ export function HomeModule({ active }: { active: boolean }) {
     [metas],
   )
 
+  const plugins = usePlugins()
+  // Span / side of each block, read by plugin widgets when they render (set once the layout is known).
+  const placeRef = useRef<{ spans: Record<string, number>; side: Set<string> }>({ spans: {}, side: new Set() })
   const blocks = useMemo(() => {
     const map = new Map<string, HomeBlockDef>()
     map.set('alerts', {
@@ -650,8 +656,32 @@ export function HomeModule({ active }: { active: boolean }) {
       defaultSpan: 6,
       render: () => <RecentActivity label={label} active={active} />,
     })
+    // Frontend plugin widgets ("plugin:<id>:<widget>"): every enabled plugin's declared widgets.
+    for (const p of plugins.plugins) {
+      if (!p.enabled) continue
+      for (const w of p.manifest.contributes?.widgets || []) {
+        const id = `plugin:${p.id}:${w.id}`
+        const span = ([3, 4, 6, 8, 12].includes(w.default_span || 4) ? w.default_span || 4 : 4) as ColumnSpan
+        map.set(id, {
+          id,
+          title: w.title,
+          icon: pluginIcon(p),
+          defaultSpan: span,
+          render: (editing) => (
+            <PluginWidget
+              plugin={p}
+              widget={w}
+              runtime={plugins.runtime[p.id]}
+              editing={editing}
+              span={placeRef.current.spans[id] || span}
+              inSide={placeRef.current.side.has(id)}
+            />
+          ),
+        })
+      }
+    }
     return map
-  }, [summaries, label, active, iconOf, setModule, running, tasks])
+  }, [summaries, label, active, iconOf, setModule, running, tasks, plugins])
 
   const defaultOrder = useMemo(() => buildDefaultOrder(summaries), [summaries])
 
@@ -694,6 +724,7 @@ export function HomeModule({ active }: { active: boolean }) {
   const sideSet = useMemo(() => new Set(effectiveSide), [effectiveSide])
   const effectiveSpans = draft ? draft.spans : summary?.layout.spans || {}
 
+  placeRef.current = { spans: effectiveSpans, side: sideSet }
   const visibleMainIds = useMemo(
     () => effectiveOrder.filter((id) => !effectiveHidden.includes(id) && !sideSet.has(id) && blocks.has(id)),
     [effectiveOrder, effectiveHidden, sideSet, blocks],

@@ -23,6 +23,8 @@ import { LiveProvider, OPEN_PANEL_EVENT, openLink, useLiveEvent, type OpenPanelR
 import { HomeModule } from './workbench/HomeModule'
 import { ErrorToasts, NotificationCenter, SyncAlerts } from './workbench/NotificationCenter'
 import type { AuthStatus, Host } from './types'
+import { PluginPages, PluginRuntimeBridge, RightDockHost } from './plugins/PluginHost'
+import { pagePlugins, usePlugins } from './plugins/store'
 import type { TermSession } from './components/TerminalDock'
 
 const TerminalDock = lazy(() => import('./components/TerminalDock'))
@@ -79,7 +81,7 @@ function CornerDock({ children }: { children: React.ReactNode }) {
     }
   }, [])
   return (
-    <div ref={ref} className="pointer-events-none fixed bottom-[calc(var(--ticker-h,0px)+1rem)] right-4 z-[65] flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2">
+    <div ref={ref} className="pointer-events-none fixed bottom-[calc(var(--ticker-h,0px)+1rem)] right-[calc(var(--right-dock-w,0px)+1rem)] z-[65] flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2">
       {children}
     </div>
   )
@@ -181,11 +183,18 @@ export default function App() {
     return () => clearInterval(t)
   }, [unlocked, refreshModules])
 
-  // A connector module that is not enabled (or unknown) falls back to the workbench home.
+  // A connector module that is not enabled, a plugin page that is not installed / enabled, or an
+  // unknown module falls back to the workbench home — only once both lists have loaded, so a first
+  // load of "#<plugin-id>/…" is not bounced before GET /api/plugins answers.
+  const pluginsState = usePlugins()
   useEffect(() => {
-    if (!manifestsLoaded || ['home', 'projects', 'local', 'schedule', 'notes', 'rss', 'market'].includes(module)) return
-    if (!connectors.some((c) => c.id === module && c.enabled)) setModuleState('home')
-  }, [manifestsLoaded, connectors, module])
+    if (['home', 'projects', 'local', 'schedule', 'notes', 'rss', 'market'].includes(module)) return
+    if (!manifestsLoaded) return
+    if (connectors.some((c) => c.id === module && c.enabled)) return
+    if (!pluginsState.loaded && !CONNECTOR_MODULES[module]) return
+    if (pagePlugins(pluginsState).some((p) => p.id === module)) return
+    setModuleState('home')
+  }, [manifestsLoaded, connectors, module, pluginsState])
 
   // Follow manual hash edits / links such as "#local/services" or legacy "#hosts".
   useEffect(() => {
@@ -446,6 +455,7 @@ export default function App() {
       <AudioPlayerProvider>
       <LiveProvider onAuthLost={refreshAuth}>
         <ManifestSync onChange={refreshModules} />
+        <PluginRuntimeBridge />
         <ErrorToasts />
         <SyncAlerts />
         <ScheduleReminders />
@@ -470,11 +480,13 @@ export default function App() {
               </Suspense>
             )
           })}
+        <PluginPages module={module} />
         </AppShell>
+        <RightDockHost />
 
         {toasts.length > 0 && (
           <div
-            className="ui-toast-stack pointer-events-none fixed bottom-[calc(var(--ticker-h,0px)+var(--corner-dock-h,0px)+1.25rem)] right-5 z-[80] flex w-[388px] max-w-[calc(100vw-2.5rem)] flex-col items-end gap-2.5"
+            className="ui-toast-stack pointer-events-none fixed bottom-[calc(var(--ticker-h,0px)+var(--corner-dock-h,0px)+1.25rem)] right-[calc(var(--right-dock-w,0px)+1.25rem)] z-[80] flex w-[388px] max-w-[calc(100vw-2.5rem)] flex-col items-end gap-2.5"
             role="status"
             aria-live="polite"
             onMouseEnter={pauseToasts}

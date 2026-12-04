@@ -35,6 +35,7 @@ import (
 	"dashbord/internal/modules/projects"
 	"dashbord/internal/modules/rss"
 	"dashbord/internal/modules/schedule"
+	"dashbord/internal/plugins"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
@@ -154,14 +155,25 @@ func main() {
 		return d.ServiceType, d.BuildCommand
 	}
 	projectsMod.Start()
-	// Project tasks and milestones appear on the calendar; set before the reminder loop starts.
-	scheduleMod.External = schedule.Sources{projectsMod.CalendarSource(), marketMod.CalendarSource()}
+	// Frontend JS plugins: package hosting, permissions and the plugin host API.
+	pluginsMod := plugins.New(st, filepath.Join(cfg.DataDir, "plugins"))
+	pluginsMod.HostVersion = version
+	pluginsMod.Events = bus
+	pluginsMod.ProxyResolver = integSet.ProxyResolver
+	pluginsMod.Notes = notesMod
+	pluginsMod.AI = aiSvc
+	pluginsMod.Start()
+
+	// Project tasks and milestones (and plugin items) appear on the calendar; set before the reminder loop starts.
+	scheduleMod.External = schedule.Sources{projectsMod.CalendarSource(), marketMod.CalendarSource(), pluginsMod.CalendarSource()}
 	scheduleMod.Start()
 
 	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod)
 	work.ProxyResolver = integSet.ProxyResolver
 	work.SetHomeOrder(defaultHomeOrder...)
 	work.SetDefaultSide(defaultHomeSide...)
+	work.PluginWidgets = pluginsMod.VisibleWidgets
+	work.PluginPages = pluginsMod.VisiblePages
 	hub := activity.New(st, bus)
 	hub.OnChange = work.Invalidate
 	hub.Start()
@@ -182,6 +194,7 @@ func main() {
 	syncMod.ProxydDismissFn = proxydSync.DismissPending
 	syncMod.Register(syncadapters.NewTailscaleAdapter(st))
 	syncMod.Register(syncadapters.NewPreferencesAdapter(st))
+	syncMod.Register(syncadapters.NewPluginsAdapter(st))
 	syncMod.Start()
 
 	srv := core.New(st,
@@ -198,6 +211,7 @@ func main() {
 		work,
 		hub,
 		syncMod,
+		pluginsMod,
 		autostart.New(localRunner, cfg.DataDir),
 	)
 	defer srv.Close()

@@ -26,6 +26,8 @@ import (
  *   <span data-event="ID">…</span>       schedule event
  *   <div data-calendar="week"></div>     calendar block
  *   <div data-market="cn:sh600519" data-period="intraday"></div>  market quote & trend chart block
+ *   <span data-plugin-chip="id:kind" data-ref="…">…</span>        plugin reference chip (plugins.go)
+ *   <div data-plugin-block="id:kind" data-ref="…" data-snapshot="…"></div>  plugin card (plugins.go)
  *
  * Published pages pass through exactly these tags; any other raw HTML is still dropped, so a page
  * can never carry scripts or handlers written into a note.
@@ -42,7 +44,7 @@ var (
 	colorAlt        = strings.Join(NoteColors, "|")
 	hexColorToken   = `#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?`
 	colorTagHexRe   = regexp.MustCompile(`^<(span|mark) data-color="(` + hexColorToken + `)">$`)
-	allowedInlineRe = regexp.MustCompile(`^(?:<(?:span|mark) data-color="(?:` + colorAlt + `|` + hexColorToken + `)">|<span data-event="[A-Za-z0-9_-]{1,64}">|<time datetime="\d{4}-\d{2}-\d{2}">|<u>|</(?:span|mark|u|time)>)$`)
+	allowedInlineRe = regexp.MustCompile(`^(?:<(?:span|mark) data-color="(?:` + colorAlt + `|` + hexColorToken + `)">|<span data-event="[A-Za-z0-9_-]{1,64}">|` + pluginChipOpen + `|<time datetime="\d{4}-\d{2}-\d{2}">|<u>|</(?:span|mark|u|time)>)$`)
 	calendarBlockRe = regexp.MustCompile(`^<div data-calendar="(week|month|upcoming)"></div>\s*$`)
 	calendarOutRe   = regexp.MustCompile(`<div data-calendar="(week|month|upcoming)"></div>`)
 	marketBlockRe   = regexp.MustCompile(`^<div data-market="([A-Za-z0-9:._-]{3,64})"(?: data-period="(intraday|1m|5m|15m|1h|4h|1d|1w|1M)")?></div>\s*$`)
@@ -98,6 +100,8 @@ func renderHTMLBlock(w util.BufWriter, source []byte, node ast.Node, entering bo
 	if m := calendarBlockRe.FindStringSubmatch(raw); m != nil {
 		// Placeholder filled in by fillSchedule after conversion.
 		_, _ = fmt.Fprintf(w, "<div data-calendar=\"%s\"></div>\n", m[1])
+	} else if m := pluginBlockRe.FindStringSubmatch(raw); m != nil {
+		_, _ = w.WriteString(renderPluginCard(m[1], m[2], m[3]) + "\n")
 	} else if m := marketBlockRe.FindStringSubmatch(raw); m != nil {
 		// Placeholder filled in by fillMarket after conversion.
 		if m[2] != "" {

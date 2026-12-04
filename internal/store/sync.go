@@ -61,9 +61,10 @@ const (
 	SyncModProxyd      = "proxyd"
 	SyncModTailscale   = "tailscale"
 	SyncModPreferences = "preferences"
+	SyncModPlugins     = "plugins"
 )
 
-// AllSyncModules lists the 9 selectable sync modules in UI display order.
+// AllSyncModules lists the selectable sync modules in UI display order.
 var AllSyncModules = []string{
 	SyncModNotes,
 	SyncModSchedule,
@@ -74,6 +75,7 @@ var AllSyncModules = []string{
 	SyncModProxyd,
 	SyncModTailscale,
 	SyncModPreferences,
+	SyncModPlugins,
 }
 
 // SyncModules stores per-module manual enable switches.
@@ -87,6 +89,7 @@ type SyncModules struct {
 	Proxyd      bool `json:"proxyd"`
 	Tailscale   bool `json:"tailscale"`
 	Preferences bool `json:"preferences"`
+	Plugins     bool `json:"plugins"`
 }
 
 // Enabled reports whether module id is selected by the user.
@@ -110,6 +113,8 @@ func (m SyncModules) Enabled(id string) bool {
 		return m.Tailscale
 	case SyncModPreferences:
 		return m.Preferences
+	case SyncModPlugins:
+		return m.Plugins
 	default:
 		return false
 	}
@@ -171,7 +176,7 @@ func DefaultSyncSettings() SyncSettings {
 		Prefix:             "dashbord-sync",
 		PathStyle:          true,
 		IntervalMinutes:    5,
-		Modules:            SyncModules{Notes: true, Schedule: true, Projects: true, RSS: true, Market: true, Preferences: true},
+		Modules:            SyncModules{Notes: true, Schedule: true, Projects: true, RSS: true, Market: true, Preferences: true, Plugins: true},
 		SyncCredentials:    false,
 		ProxydApplyMode:    "preview",
 		QuotaMB:            512,

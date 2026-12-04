@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Bell, CalendarDays, CandlestickChart, CheckCircle2, CheckSquare, Circle, FileText, Flag, MapPin, Repeat2 } from 'lucide-react'
+import { Bell, CalendarDays, CandlestickChart, CheckCircle2, CheckSquare, Circle, FileText, Flag, MapPin, Puzzle, Repeat2 } from 'lucide-react'
 import { EmptyState } from '../../ui/kit'
 import { projectColor } from '../projects/visual'
 import { openNote } from '../notes/api'
@@ -68,8 +68,15 @@ export const KIND_COLOR = {
     edge: 'border-[var(--cal-market-solid)]',
     icon: 'text-[var(--cal-market-solid)]',
   },
+  plugin: {
+    soft: 'bg-primary-soft',
+    ink: 'text-primary-ink',
+    solid: 'bg-primary',
+    edge: 'border-primary',
+    icon: 'text-primary',
+  },
 }
-export const KIND_LABEL = { event: '日程', todo: '待办', task: '任务', milestone: '里程碑', market: '行情' }
+export const KIND_LABEL = { event: '日程', todo: '待办', task: '任务', milestone: '里程碑', market: '行情', plugin: '插件' }
 export function kindOf(o: Pick<Occurrence, 'source'>): keyof typeof KIND_COLOR {
   return o.source || 'event'
 }
@@ -86,6 +93,7 @@ export function SourceIcon({ o }: { o: Occurrence }) {
   if (o.source === 'task') return <CheckSquare className={`h-3 w-3 shrink-0 ${KIND_COLOR.task.icon}`} aria-label="任务" />
   if (o.source === 'milestone') return <Flag className={`h-3 w-3 shrink-0 ${KIND_COLOR.milestone.icon}`} aria-label="里程碑" />
   if (o.source === 'market') return <CandlestickChart className={`h-3 w-3 shrink-0 ${KIND_COLOR.market.icon}`} aria-label="行情" />
+  if (o.source === 'plugin') return <Puzzle className={`h-3 w-3 shrink-0 ${KIND_COLOR.plugin.icon}`} aria-label="插件" />
   return null
 }
 

@@ -1,0 +1,246 @@
+/*
+ * Dashbord plugin SDK types (docs/plans/Dashbord 插件系统架构设计方案.md §6.2).
+ * sdk/dashbord-plugin-sdk.d.ts is generated from the plugin-facing part of this file
+ * (scripts/gen-plugin-sdk.sh); keep the two in sync.
+ */
+
+export type CleanupFn = () => void
+
+export interface MountProps<T = Record<string, unknown>> {
+  /** Defaults to a container inside an open ShadowRoot created by the host; a Light DOM element when manifest.shadow_dom === false. */
+  container: HTMLElement
+  ctx: DashbordPluginContext
+  theme: 'light' | 'dark'
+  data?: T
+}
+
+export interface PageNavItem {
+  id: string
+  label: string
+  /** lucide icon name in kebab-case (e.g. "headphones"); unknown names fall back to a puzzle piece. */
+  icon?: string
+  badge?: number
+  section?: string
+}
+
+export interface NoteSnapshotPayload {
+  card?: {
+    title: string
+    subtitle?: string
+    badge?: string
+    cover?: string
+    url?: string
+    metrics?: { label: string; value: string; tone?: 'ok' | 'warn' | 'error' | 'muted' }[]
+    summary?: string
+    /** Numbers only: the host draws a theme-aware SVG (raw svg strings are never accepted). */
+    sparkline?: { points: number[]; tone?: 'ok' | 'warn' | 'error' | 'info' }
+    updatedAt?: string
+  }
+  /** Optional static HTML; sanitized with a strict allowlist when published. */
+  html?: string
+}
+
+export interface NoteRefItem {
+  id: string
+  title: string
+  subtitle?: string
+  data?: unknown
+}
+
+export interface NoteRefHandler {
+  search: (query: string) => Promise<NoteRefItem[]>
+  toMarkdown?: (item: { id: string; title: string; data?: unknown }) => Promise<string> | string
+  mount?: (props: MountProps<{ ref: string; snapshot?: NoteSnapshotPayload }>) => CleanupFn | void
+  renderSnapshot?: (ref: string) => Promise<NoteSnapshotPayload>
+  onChipClick?: (ref: string) => void
+}
+
+export interface PluginCommand {
+  id: string
+  title: string
+  sub?: string
+  run: () => void
+}
+
+export interface DockBadge {
+  text?: string
+  pulse?: boolean
+  tone?: 'ok' | 'info' | 'warn' | 'error'
+}
+
+export interface FetchInit {
+  method?: string
+  headers?: Record<string, string>
+  body?: string
+  /** Set when body is base64 (binary uploads). */
+  bodyBase64?: boolean
+  responseType?: 'text' | 'json' | 'base64'
+  timeoutMs?: number
+}
+
+export interface FetchResult {
+  status: number
+  headers: Record<string, string>
+  body: any
+  url: string
+}
+
+export interface StorageChange {
+  keys: string[]
+  source: 'local' | 'sync'
+}
+
+export interface DashbordPluginContext {
+  readonly pluginId: string
+  readonly version: string
+  /** Base URL of the plugin's package files ("/plugins/<id>/<version>/"). */
+  readonly assetBaseUrl: string
+  /** Resolves a package-relative path ("assets/rain.mp3") to a URL (cache-busted in dev mode). */
+  asset(path: string): string
+
+  // UI extension points
+  registerPage(mount: (props: MountProps<{ tab?: string; ref?: string }>) => CleanupFn | void): void
+  /** Optional: put the plugin page's views into the Dashbord secondary sidebar and breadcrumb. */
+  setPageNav(items: PageNavItem[], activeId: string, onSelect: (id: string) => void): void
+  registerWidget(widgetId: string, mount: (props: MountProps<{ span: number; inSide: boolean }>) => CleanupFn | void): void
+  /**
+   * The panel mounts once and stays mounted while collapsed (persistent). `data` is live: width
+   * and collapsed are updated in place, and the container dispatches "db-data-change" (detail =
+   * the new values) when either changes, without remounting.
+   */
+  registerRightDock(mount: (props: MountProps<{ width: number; collapsed: boolean }>) => CleanupFn | void): void
+  registerSettings(mount: (props: MountProps) => CleanupFn | void): void
+  registerNoteReference(kind: string, handler: NoteRefHandler): void
+  registerCommands(items: PluginCommand[]): void
+  setRightDockBadge(badge: DockBadge | null): void
+
+  // Theme, routing and multi-tab cooperation
+  getTheme(): 'light' | 'dark'
+  onThemeChange(cb: (theme: 'light' | 'dark') => void): CleanupFn
+  navigate(target: { module?: string; tab?: string; ref?: string }): void
+  /** Exactly one open tab of this browser is the leader (Web Locks). */
+  isLeaderTab(): boolean
+  /** Runs fn in a single tab only; the signal aborts when the returned cleanup runs or the tab closes. */
+  runAsLeader(taskKey: string, fn: (signal: AbortSignal) => void | Promise<void>): CleanupFn
+  /** Host live events the plugin is allowed to see (schedule.changed, notes.changed, …). */
+  /** Host events, filtered by granted permission: schedule.changed / schedule.reminder (schedule:read),
+   *  todos.changed (todos:read), notes.changed / notes.published (notes:read). */
+  onHostEvent(type: string, cb: (payload: unknown) => void): CleanupFn
+
+  // Declarative settings (manifest settings_schema), secrets included
+  getSettings<T = Record<string, unknown>>(): Promise<T>
+
+  // Isolated KV storage
+  storage: {
+    get<T = unknown>(key: string): Promise<T | null>
+    set(key: string, value: unknown, opts?: { secret?: boolean; localOnly?: boolean }): Promise<void>
+    remove(key: string): Promise<void>
+    keys(): Promise<string[]>
+    /** Changes from other tabs of this browser or pulled by multi-device sync. */
+    onChange(cb: (ev: StorageChange) => void): CleanupFn
+  }
+
+  // Host infrastructure
+  fetch(url: string, init?: FetchInit): Promise<FetchResult>
+  notify(input: { severity?: 'info' | 'ok' | 'warn' | 'error'; title: string; detail?: string; tab?: string; ref?: string }): Promise<void>
+  tasks: {
+    start(input: { title: string; stage?: string; tab?: string; ref?: string }): Promise<string>
+    update(taskId: string, patch: { status?: 'running' | 'success' | 'error' | 'cancelled'; stage?: string; message?: string }): Promise<void>
+  }
+  activity: {
+    log(input: { summary: string; detail?: string; severity?: 'info' | 'ok' | 'warn' | 'error'; tab?: string; ref?: string }): Promise<void>
+  }
+  schedule: {
+    listEvents(fromISO: string, toISO: string): Promise<any[]>
+    createEvent(ev: Record<string, unknown>): Promise<any>
+    upsertExternalItem(
+      externalId: string,
+      item: { title: string; startAt: string; endAt: string; allDay?: boolean; remindMin?: number; done?: boolean; tab?: string; ref?: string },
+    ): Promise<void>
+    deleteExternalItem(externalId: string): Promise<void>
+  }
+  todos: {
+    list(params?: Record<string, string>): Promise<any[]>
+    create(todo: Record<string, unknown>): Promise<any>
+    update(id: string, patch: Record<string, unknown>): Promise<any>
+    remove(id: string): Promise<void>
+  }
+  notes: {
+    search(q: string): Promise<{ id: string; title: string; parent_id: string; locked: boolean }[]>
+    create(input: { parentId?: string; title: string; markdown: string }): Promise<any>
+    append(noteId: string, markdown: string): Promise<any>
+  }
+  /** Present when the plugin was granted ai:invoke. */
+  ai?: {
+    complete(input: { system?: string; prompt: string; maxTokens?: number }): Promise<{ text: string; model: string }>
+  }
+}
+
+export interface DashbordPluginModule {
+  activate(ctx: DashbordPluginContext): CleanupFn | void | Promise<CleanupFn | void>
+  deactivate?(): void | Promise<void>
+}
+
+// ---------------------------------------------------------------- host-side shapes (GET /api/plugins)
+
+export interface SettingField {
+  key: string
+  type: 'text' | 'secret' | 'number' | 'boolean' | 'select'
+  label: string
+  description?: string
+  default?: unknown
+  min?: number
+  max?: number
+  options?: { value: string; label: string }[]
+  placeholder?: string
+}
+
+export interface PluginManifest {
+  manifest_version: number
+  id: string
+  name: string
+  version: string
+  description?: string
+  author?: string
+  homepage?: string
+  min_host_version?: string
+  entry: string
+  style?: string
+  icon?: string
+  shadow_dom?: boolean
+  permissions: string[]
+  host_permissions: string[]
+  settings_schema?: SettingField[]
+  contributes: {
+    page?: { title: string; icon?: string; sub?: string }
+    widgets?: { id: string; title: string; description?: string; default_span?: number; allow_side?: boolean }[]
+    right_dock?: { title: string; icon?: string; default_width?: number; persistent?: boolean }
+    note_references?: { kind: string; label: string; mode: 'chip' | 'block' }[]
+  }
+}
+
+export type InstallState = 'ready' | 'pending_download' | 'local_only' | 'missing_dev_dir'
+
+export interface PluginInfo {
+  id: string
+  name: string
+  version: string
+  description: string
+  author: string
+  source: 'github' | 'local' | 'dev'
+  repo?: string
+  ref?: string
+  release_tag?: string
+  dev_path?: string
+  enabled: boolean
+  manifest: PluginManifest
+  granted_perms: string[]
+  granted_hosts: string[]
+  allow_local_network: boolean
+  install_state: InstallState
+  reload_nonce?: number
+  asset_base: string
+  warnings?: string[]
+  installed_at: string
+  updated_at: string
+}

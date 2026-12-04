@@ -2,6 +2,8 @@
 package module
 
 import (
+	"net/http"
+
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
@@ -65,4 +67,16 @@ func Describe(m Module) Manifest {
 // reports one manifest per integration in addition to its own).
 type ManifestProvider interface {
 	Manifests() []Manifest
+}
+
+// RootMounter is implemented by modules serving routes outside /api (e.g. plugin package files).
+// auth is the panel's API authentication middleware and must guard every such route.
+type RootMounter interface {
+	MountRoot(r chi.Router, auth func(http.Handler) http.Handler)
+}
+
+// APIHandlerAware is implemented by modules that re-dispatch requests to other modules' handlers
+// (the plugin host API reuses the builtin schedule / todo routes).
+type APIHandlerAware interface {
+	SetAPIHandler(h http.Handler)
 }

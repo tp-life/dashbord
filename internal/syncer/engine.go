@@ -1467,6 +1467,7 @@ func (e *Engine) emitModuleChanged(mod string) {
 		e.Events.Publish(events.Event{Type: events.TypeNotesChanged, Source: e.ID(), Summary: "同步更新笔记"})
 	case store.SyncModSchedule:
 		e.Events.Publish(events.Event{Type: events.TypeScheduleChanged, Source: e.ID(), Summary: "同步更新日程"})
+		e.Events.Publish(events.Event{Type: events.TypeTodosChanged, Source: e.ID(), Summary: "同步更新待办"})
 	case store.SyncModProjects:
 		e.Events.Publish(events.Event{Type: events.TypeProjectsChanged, Source: e.ID(), Summary: "同步更新项目与计划"})
 	case store.SyncModRSS:
@@ -1477,5 +1478,10 @@ func (e *Engine) emitModuleChanged(mod string) {
 		e.Events.Publish(events.Event{Type: events.TypeHostsChanged, Source: e.ID(), Summary: "同步更新机器与脚本"})
 	case store.SyncModPreferences:
 		e.Events.Publish(events.Event{Type: events.TypePreferencesChanged, Source: e.ID(), Summary: "同步更新全局偏好与集成配置"})
+	case store.SyncModPlugins:
+		// Plugin rows and KV may both have changed; the browser refreshes the extension center and
+		// fires ctx.storage.onChange({source: 'sync'}) for every running plugin.
+		e.Events.Publish(events.Event{Type: events.TypePluginsChanged, Source: e.ID(), Summary: "同步更新前端插件", Data: events.PluginChange{Source: "sync"}})
+		e.Events.Publish(events.Event{Type: events.TypePluginsKVChanged, Source: e.ID(), Summary: "同步更新插件数据", Data: events.PluginChange{Source: "sync"}})
 	}
 }

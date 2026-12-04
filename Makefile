@@ -1,4 +1,4 @@
-.PHONY: dev dev-api dev-web web build release package checksums clean version tag tag-patch tag-minor tag-major install-launchd uninstall-launchd test test-race
+.PHONY: plugin-sdk plugin-example e2e-plugins plan-check plan-check-e2e dev dev-api dev-web web build release package checksums clean version tag tag-patch tag-minor tag-major install-launchd uninstall-launchd test test-race
 
 # Version: from the current git tag (v1.2.3), else a describe string; override with `make release VERSION=v1.2.3`.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -82,3 +82,25 @@ install-launchd: build
 
 uninstall-launchd:
 	./scripts/uninstall_launchd.sh
+
+# Frontend plugin SDK type declarations (sdk/dashbord-plugin-sdk.d.ts) from web/src/plugins/types.ts.
+plugin-sdk:
+	scripts/gen-plugin-sdk.sh
+
+# Zip the demo plugin (install it from 扩展中心 · 前端插件 · 本地 zip).
+plugin-example:
+	@mkdir -p $(DIST)
+	cd examples/plugins && rm -f ../../$(DIST)/pomodoro-player.zip && zip -qr ../../$(DIST)/pomodoro-player.zip pomodoro-player
+	@echo "wrote $(DIST)/pomodoro-player.zip"
+
+# Browser end-to-end check of the plugin system (two synced instances + headless Chrome).
+e2e-plugins: build plugin-example
+	node scripts/e2e-plugins.mjs --bin bin/dashbord --zip $(DIST)/pomodoro-player.zip
+
+# Plan traceability: every §1–§8 section of the plugin plan mapped to passing tests
+# (docs/plans/plugin-plan-coverage.json). plan-check-e2e also runs the browser suite.
+plan-check:
+	node scripts/plan-check.mjs
+
+plan-check-e2e: build plugin-example
+	node scripts/plan-check.mjs --e2e

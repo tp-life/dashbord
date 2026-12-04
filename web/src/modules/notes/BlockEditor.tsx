@@ -56,6 +56,7 @@ import {
 import { ColorButton, EditorToolbar, QuickColorStrip, ShortcutsPanel } from './Toolbar'
 import { ArticlePickerPanel, type ArticleRefMode } from './articleRef'
 import { MarketBlock, MarketPickerPanel } from './marketRef'
+import { PluginBlock, PluginChip, PluginRefPicker, pluginSlashItems, type PluginRefPick } from './pluginRef'
 import { BlockHandle } from './BlockHandle'
 import { isSingleUrl, MOD_LABEL, NoteShortcuts } from './shortcuts'
 import { REPEAT_LABEL, scheduleApi } from '../schedule/api'
@@ -410,6 +411,7 @@ type Picker =
   | { kind: 'date' | 'market'; rect: DOMRect }
   | { kind: 'event'; rect: DOMRect; initialText?: string; replaceRange?: Range; heading?: string }
   | { kind: 'article'; rect: DOMRect; mode: ArticleRefMode }
+  | { kind: 'plugin'; rect: DOMRect; pick: PluginRefPick }
 
 export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, autoFocus, noteId = '' }: BlockEditorProps) {
   const { notify } = useShell()
@@ -537,6 +539,8 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         EventChip,
         CalendarBlock.configure({ noteId: () => noteIdRef.current }),
         MarketBlock,
+        PluginBlock,
+        PluginChip,
         NoteShortcuts.configure({
           openEvent: () => openEventFromSelection.current(),
           openDate: () => openDateAtCaret.current(),
@@ -632,7 +636,12 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
                           .run()
                     }
                   : undefined,
-              }),
+              }).concat(
+                pluginSlashItems((e: Editor, r: Range, pick: PluginRefPick) => {
+                  e.chain().focus().deleteRange(r).run()
+                  setPicker({ kind: 'plugin', rect: caretRect(e), pick })
+                }),
+              ),
               q,
             ),
         }),
@@ -752,6 +761,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         />
       )}
       {picker?.kind === 'market' && editor && <MarketPickerPanel rect={picker.rect} editor={editor} noteId={noteId} onClose={() => setPicker(null)} />}
+      {picker?.kind === 'plugin' && editor && <PluginRefPicker rect={picker.rect} editor={editor} pick={picker.pick} onClose={() => setPicker(null)} />}
       {picker?.kind === 'article' && editor && <ArticlePickerPanel rect={picker.rect} editor={editor} mode={picker.mode} onClose={() => setPicker(null)} />}
       {uploading > 0 && (
         <div

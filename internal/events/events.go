@@ -36,7 +36,10 @@ const (
 	TypeScheduleReminder = "schedule.reminder"
 	TypeScheduleChanged  = "schedule.changed"
 	TypeNotesChanged     = "notes.changed"
-	TypeNotePublished    = "notes.published"
+	// TypeTodosChanged accompanies schedule.changed for todo writes, so plugins holding only
+	// todos:read can follow todos without schedule events (live-only, never in the activity feed).
+	TypeTodosChanged  = "todos.changed"
+	TypeNotePublished = "notes.published"
 	// TypeRSSChanged is live-only: feeds were refreshed or articles changed state.
 	// TypeProjectsChanged is a live-only notice that the 项目 list changed.
 	TypeProjectsChanged = "projects.changed"
@@ -49,6 +52,13 @@ const (
 	TypeHostsChanged = "hosts.changed"
 	// TypePreferencesChanged is a live-only notice that global preferences or integration configs changed.
 	TypePreferencesChanged = "preferences.changed"
+
+	// Frontend plugins. *.changed are live-only: the plugin list / a plugin's KV changed (locally,
+	// from another tab or from sync). plugin.notify and plugin.activity go to the activity feed.
+	TypePluginsChanged   = "plugins.changed"
+	TypePluginsKVChanged = "plugins.kv_changed"
+	TypePluginNotify     = "plugin.notify"
+	TypePluginActivity   = "plugin.activity"
 
 	// Multi-device sync & backup events.
 	TypeSyncStatus        = "sync.status"
@@ -115,6 +125,18 @@ func TaskEvent(t Task, started bool) Event {
 		ev.Detail = t.Message
 	}
 	return ev
+}
+
+// PluginChange is the payload of plugins.changed / plugins.kv_changed. An empty ID means "every
+// plugin may have changed" (e.g. after a sync pull).
+type PluginChange struct {
+	ID          string   `json:"id,omitempty"`
+	Keys        []string `json:"keys,omitempty"`
+	Source      string   `json:"source,omitempty"` // local | sync
+	Origin      string   `json:"origin,omitempty"` // browser tab that made the change
+	ReloadNonce int64    `json:"reload_nonce,omitempty"`
+	// Popup asks the browser to raise a toast (plugin.notify).
+	Popup bool `json:"popup,omitempty"`
 }
 
 // HeadscaleInstalled is published by the deploy module after a successful Headscale install.

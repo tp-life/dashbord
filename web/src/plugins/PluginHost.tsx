@@ -1,0 +1,441 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { ChevronRight, CloudDownload, Loader2, PanelRightClose, PanelRightOpen, Puzzle } from 'lucide-react'
+import { api } from '../api'
+import { useShell, useRegisterCommands, type CommandItem } from '../shell/context'
+import { setKnownPluginPages, readHash, writeHash } from '../shell/hash'
+import { ShellLayout, SidebarNav, type NavItem } from '../shell/Layout'
+import { useLiveEvent } from '../shell/live'
+import { EmptyState } from '../ui/kit'
+import { PluginError, PluginMount } from './PluginMount'
+import { dispatchLive, restartPlugin, startPluginRuntime } from './runtime'
+import { pluginIcon } from './icons'
+import { pagePlugins, refreshPlugins, SAFE_MODE, usePlugins } from './store'
+import type { PluginInfo } from './types'
+
+// ---------------------------------------------------------------- bridge
+
+/**
+ * Loads the plugin list, starts the runtime and feeds it live events: list changes (install, sync,
+ * dev reload), KV changes for storage.onChange, allowed host events, popup notifications; also
+ * registers plugin ⌘K commands and keeps the hash parser in step with the known plugin pages.
+ */
+export function PluginRuntimeBridge() {
+  const { notify, module, openConnectors } = useShell()
+  const state = usePlugins()
+  useEffect(() => {
+    void refreshPlugins().then(startPluginRuntime)
+  }, [])
+  useEffect(() => {
+    if (state.loaded) setKnownPluginPages(pagePlugins(state).map((p) => p.id))
+  }, [state])
+  useLiveEvent((m: any) => {
+    if (m.type === 'plugins.changed' || m.type === 'reset') {
+      void refreshPlugins()
+      if (m.type === 'plugins.changed' && m.plugin?.source === 'sync') dispatchLive({ ...m, type: 'plugins.kv_changed' })
+      return
+    }
+    if (m.type === 'plugin.notify') {
+      // Errors are already toasted by <ErrorToasts>; everything else pops up here once.
+      if (m.seq && m.activity && m.activity.severity !== 'error') notify(m.activity.title, { link: m.activity.link, actionLabel: '打开插件' })
+      return
+    }
+    dispatchLive(m)
+  })
+
+  const commands = useMemo<CommandItem[]>(() => {
+    const out: CommandItem[] = [
+      { id: 'plugins:manage', category: '插件', title: '管理前端插件（扩展中心）', sub: '安装、启用、权限与设置', icon: Puzzle, module, run: () => openConnectors('plugins') },
+    ]
+    if (state.plugins.some((p) => p.enabled && p.manifest.contributes?.right_dock)) {
+      out.push(
+        { id: 'plugins:dock-show', category: '插件', title: '显示右侧插件面板', icon: PanelRightOpen, module, run: () => setRightDockMode('open') },
+        { id: 'plugins:dock-hide', category: '插件', title: '隐藏右侧插件面板', icon: PanelRightClose, module, run: () => setRightDockMode('hidden') },
+      )
+    }
+    for (const p of state.plugins) {
+      const rt = state.runtime[p.id]
+      if (!p.enabled) continue
+      const Icon = pluginIcon(p)
+      if (p.manifest.contributes?.page) {
+        out.push({ id: `plugin:${p.id}:open`, category: '插件', title: `打开 ${p.manifest.contributes.page.title || p.name}`, sub: p.description, icon: Icon, module: p.id, run: () => {} })
+      }
+      for (const c of rt?.commands || []) {
+        out.push({
+          id: `plugin:${p.id}:${c.id}`,
+          category: p.name,
+          title: c.title,
+          sub: c.sub,
+          icon: Icon,
+          module,
+          run: () => {
+            try {
+              c.run()
+            } catch (e: any) {
+              notify(`插件「${p.name}」命令出错：${e.message}`, true)
+            }
+          },
+        })
+      }
+    }
+    return out
+  }, [state.plugins, state.runtime, module, notify, openConnectors])
+  useRegisterCommands('plugins', commands)
+  return null
+}
+
+// ---------------------------------------------------------------- pages
+
+/** Renders every enabled plugin page that was visited (kept alive like connector modules). */
+export function PluginPages({ module }: { module: string }) {
+  const state = usePlugins()
+  const [visited, setVisited] = useState<Record<string, boolean>>({})
+  const pages = pagePlugins(state)
+  useEffect(() => {
+    if (pages.some((p) => p.id === module)) setVisited((v) => (v[module] ? v : { ...v, [module]: true }))
+  }, [module, pages])
+  return (
+    <>
+      {pages
+        .filter((p) => visited[p.id])
+        .map((p) => (
+          <PluginPage key={p.id} plugin={p} active={module === p.id} />
+        ))}
+    </>
+  )
+}
+
+function PluginPage({ plugin: p, active }: { plugin: PluginInfo; active: boolean }) {
+  const { runtime } = usePlugins()
+  const { openConnectors } = useShell()
+  const rt = runtime[p.id]
+  const [busy, setBusy] = useState(false)
+  // The initial tab comes from the URL ("#pomodoro-player/focus"); later navigation is the plugin's.
+  const initial = useRef(readHash())
+  const data = useMemo(() => ({ tab: initial.current.module === p.id ? initial.current.tab : undefined }), [p.id])
+  // The page is mounted once into a persistent element (keep-alive) that moves between the shell's
+  // main slot (active) and a hidden parking element, so switching modules never remounts the plugin.
+  const keeper = rt?.page && !SAFE_MODE ? <PageKeeper plugin={p} mount={rt.page} data={data} /> : null
+  const nav = rt?.pageNav
+  // URL ↔ sub-view (setPageNav). A later "#<id>/<tab>" (back/forward, a notification or ⌘K link)
+  // selects that view through the plugin's own onSelect; the plugin's selection is mirrored back
+  // into the URL with replaceState so a reload restores it.
+  const urlTab = useHashTab(p.id, active)
+  const navRef = useRef(nav)
+  navRef.current = nav
+  useEffect(() => {
+    const n = navRef.current
+    if (!active || !n || !urlTab || urlTab === n.active || !n.items.some((it) => it.id === urlTab)) return
+    try {
+      n.onSelect(urlTab)
+    } catch (e) {
+      console.error(`[plugin ${p.id}] setPageNav onSelect`, e)
+    }
+  }, [active, urlTab, p.id, !!nav])
+  useEffect(() => {
+    if (active && nav?.active && readHash().module === p.id && readHash().tab !== nav.active) writeHash(p.id, nav.active)
+  }, [active, nav?.active, p.id])
+  if (!active) return keeper
+
+  const navItems: NavItem[] = (nav?.items || []).map((it) => ({ id: it.id, label: it.label, icon: pluginIcon(p, it.icon || 'puzzle'), badge: it.badge, section: it.section }))
+  let body: React.ReactNode = null
+  if (SAFE_MODE) body = <EmptyState icon={Puzzle} title="安全模式" description="本次打开没有加载插件。" />
+  else if (p.install_state === 'pending_download')
+    body = (
+      <EmptyState
+        icon={CloudDownload}
+        title="本机还没有这个插件的安装包"
+        description="它是从其他设备同步来的。"
+        action={
+          <button
+            type="button"
+            className="ui-btn ui-btn-primary"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true)
+              try {
+                await api(`/api/plugins/${encodeURIComponent(p.id)}/download`, { method: 'POST' })
+                await refreshPlugins()
+              } finally {
+                setBusy(false)
+              }
+            }}
+          >
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            下载到本机
+          </button>
+        }
+      />
+    )
+  else if (p.install_state !== 'ready')
+    body = (
+      <EmptyState
+        icon={Puzzle}
+        title="插件暂时无法加载"
+        description={p.install_state === 'missing_dev_dir' ? `开发目录 ${p.dev_path || ''} 不存在` : '本机缺少安装包'}
+        action={
+          <button type="button" className="ui-btn" onClick={() => openConnectors(`plugin:${p.id}`)}>
+            打开扩展中心
+          </button>
+        }
+      />
+    )
+  else if (rt?.status === 'error') body = <PluginError plugin={p} message={rt.error || '未知错误'} onRetry={() => void restartPlugin(p.id)} />
+  else if (!rt?.page)
+    body =
+      rt?.status === 'active' ? (
+        <EmptyState icon={Puzzle} title="这个插件没有注册页面" />
+      ) : (
+        <div className="flex h-40 items-center justify-center text-muted">
+          <Loader2 className="h-5 w-5 animate-spin" />
+        </div>
+      )
+  if (body) body = <div className="mx-auto w-full max-w-7xl px-6 pb-14 pt-8 lg:px-10">{body}</div>
+  else body = <PageSlot id={p.id} />
+  return (
+    <>
+      {keeper}
+      <ShellLayout
+        bleed
+        nav={nav && navItems.length > 0 ? <SidebarNav items={navItems} active={nav.active} onSelect={(id) => nav.onSelect(id)} /> : undefined}
+        footer={
+          <button type="button" onClick={() => openConnectors(`plugin:${p.id}`)} className="flex w-full items-center justify-between gap-2 truncate text-left hover:text-body">
+            <span className="truncate">
+              插件 · {p.name} <span className="font-mono">v{p.version}</span>
+            </span>
+            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+          </button>
+        }
+      >
+        {body === null ? null : <div className="h-full overflow-y-auto">{body}</div>}
+      </ShellLayout>
+    </>
+  )
+}
+
+/** The URL's sub-view for plugin page `id` while it is the active module ('' otherwise). */
+function useHashTab(id: string, active: boolean): string {
+  const read = () => {
+    const h = readHash()
+    return h.module === id ? h.tab : ''
+  }
+  const [tab, setTab] = useState(read)
+  useEffect(() => {
+    if (!active) return
+    setTab(read())
+    const on = () => setTab(read())
+    window.addEventListener('hashchange', on)
+    return () => window.removeEventListener('hashchange', on)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, active])
+  return tab
+}
+
+const hosts = new Map<string, HTMLDivElement>()
+function persistentHost(id: string): HTMLDivElement {
+  let el = hosts.get(id)
+  if (!el) {
+    el = document.createElement('div')
+    el.className = 'h-full'
+    hosts.set(id, el)
+  }
+  return el
+}
+
+function parking(): HTMLElement {
+  let el = document.getElementById('plugin-parking')
+  if (!el) {
+    el = document.createElement('div')
+    el.id = 'plugin-parking'
+    el.hidden = true
+    document.body.appendChild(el)
+  }
+  return el
+}
+
+function PageKeeper({ plugin, mount, data }: { plugin: PluginInfo; mount: any; data: any }) {
+  const el = persistentHost(plugin.id)
+  useEffect(() => {
+    if (!el.isConnected) parking().appendChild(el)
+    return () => el.remove()
+  }, [el])
+  return createPortal(<PluginMount plugin={plugin} mount={mount} data={data} fill label={plugin.name} />, el)
+}
+
+function PageSlot({ id }: { id: string }) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const el = persistentHost(id)
+    ref.current?.appendChild(el)
+    return () => {
+      parking().appendChild(el)
+    }
+  }, [id])
+  return <div ref={ref} className="h-full min-h-full" />
+}
+
+// ---------------------------------------------------------------- right dock
+
+const DOCK_STRIP = 44
+type DockMode = 'hidden' | 'strip' | 'open'
+
+function readDockPref(): { mode: DockMode; active: string; widths: Record<string, number> } {
+  try {
+    const raw = JSON.parse(localStorage.getItem('dashbord_right_dock') || '{}')
+    return { mode: raw.mode === 'open' || raw.mode === 'hidden' ? raw.mode : 'strip', active: raw.active || '', widths: raw.widths || {} }
+  } catch {
+    return { mode: 'strip', active: '', widths: {} }
+  }
+}
+
+/**
+ * Right dock (plan §6.3): three states — hidden, an icon strip, or open with one plugin's panel.
+ * Panels stay mounted once opened (a music player keeps playing when collapsed). The occupied width
+ * is published as --right-dock-w so the shell, corner dock and toasts make room for it.
+ */
+export function RightDockHost() {
+  const { plugins, runtime } = usePlugins()
+  const docks = plugins.filter((p) => p.enabled && p.manifest.contributes?.right_dock && runtime[p.id]?.dock)
+  const [pref, setPref] = useState(readDockPref)
+  useEffect(() => {
+    const on = () => setPref(readDockPref())
+    window.addEventListener('dashbord:right-dock', on)
+    return () => window.removeEventListener('dashbord:right-dock', on)
+  }, [])
+  const [opened, setOpened] = useState<Record<string, boolean>>({})
+  const save = (next: typeof pref) => {
+    setPref(next)
+    try {
+      localStorage.setItem('dashbord_right_dock', JSON.stringify(next))
+    } catch {
+      // ignore
+    }
+  }
+  const current = docks.find((p) => p.id === pref.active) || docks[0]
+  const mode: DockMode = docks.length === 0 ? 'hidden' : pref.mode
+  const width = current ? Math.min(480, Math.max(260, pref.widths[current.id] || current.manifest.contributes?.right_dock?.default_width || 320)) : 0
+  // Below 1024px the open panel floats over the page as a drawer; only the icon strip takes room.
+  const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 1023px)').matches)
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 1023px)')
+    const on = () => setNarrow(mq.matches)
+    mq.addEventListener('change', on)
+    return () => mq.removeEventListener('change', on)
+  }, [])
+  const visual = mode === 'hidden' ? 0 : mode === 'strip' ? DOCK_STRIP : DOCK_STRIP + width
+  const occupied = narrow && mode === 'open' ? DOCK_STRIP : visual
+
+  useEffect(() => {
+    if (mode === 'open' && current) setOpened((o) => (o[current.id] ? o : { ...o, [current.id]: true }))
+  }, [mode, current])
+  useEffect(() => {
+    document.documentElement.style.setProperty('--right-dock-w', `${occupied}px`)
+    return () => document.documentElement.style.setProperty('--right-dock-w', '0px')
+  }, [occupied])
+
+  // Drag the left edge to resize (260–480px, remembered per plugin).
+  const dragRef = useRef<{ x: number; w: number } | null>(null)
+  const onResizeStart = (e: React.PointerEvent) => {
+    if (!current) return
+    dragRef.current = { x: e.clientX, w: width }
+    ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
+  }
+  const onResizeMove = (e: React.PointerEvent) => {
+    const d = dragRef.current
+    if (!d || !current) return
+    const w = Math.min(480, Math.max(260, d.w + (d.x - e.clientX)))
+    setPref((p) => ({ ...p, widths: { ...p.widths, [current.id]: w } }))
+  }
+  const onResizeEnd = () => {
+    if (!dragRef.current) return
+    dragRef.current = null
+    save(pref)
+  }
+
+  if (docks.length === 0) return null
+  return (
+    <aside
+      aria-label="插件侧边面板"
+      className={`fixed bottom-[var(--ticker-h,0px)] right-0 top-0 flex border-l border-hairline bg-surface ${narrow && mode === 'open' ? 'z-[45] shadow-2xl' : 'z-[30]'}`}
+      style={{ width: visual }}
+      hidden={mode === 'hidden'}
+    >
+      {/* Panels: kept mounted once opened; only the current one is visible. */}
+      <div className="relative min-w-0 flex-1 overflow-hidden" hidden={mode !== 'open'}>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整面板宽度"
+          onPointerDown={onResizeStart}
+          onPointerMove={onResizeMove}
+          onPointerUp={onResizeEnd}
+          className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize hover:bg-primary/30"
+        />
+        {docks
+          // persistent panels stay mounted once opened (audio keeps playing); others unmount when hidden
+          .filter((p) => opened[p.id] && (p.manifest.contributes?.right_dock?.persistent !== false || (mode === 'open' && p.id === current?.id)))
+          .map((p) => (
+            <div key={p.id} className="flex h-full flex-col" hidden={p.id !== current?.id}>
+              <div className="flex h-12 shrink-0 items-center justify-between border-b border-hairline px-3.5">
+                <span className="truncate text-[13px] font-semibold text-ink">{p.manifest.contributes?.right_dock?.title || p.name}</span>
+                <button type="button" className="ui-icon-btn h-7 w-7" aria-label="收起面板" onClick={() => save({ ...pref, mode: 'strip' })}>
+                  <PanelRightClose className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                <PluginMount
+                  plugin={p}
+                  mount={runtime[p.id]!.dock!}
+                  data={{ width, collapsed: !(mode === 'open' && p.id === current?.id) }}
+                  liveData
+                  fill
+                  label={p.name}
+                />
+              </div>
+            </div>
+          ))}
+      </div>
+      <div className="flex w-11 shrink-0 flex-col items-center gap-1 border-l border-hairline-soft py-2.5">
+        {docks.map((p) => {
+          const Icon = pluginIcon(p, p.manifest.contributes?.right_dock?.icon)
+          const on = mode === 'open' && current?.id === p.id
+          const badge = runtime[p.id]?.dockBadge
+          const title = p.manifest.contributes?.right_dock?.title || p.name
+          return (
+            <button
+              key={p.id}
+              type="button"
+              data-tip={title}
+              aria-label={title}
+              aria-pressed={on}
+              onClick={() => save({ ...pref, active: p.id, mode: on ? 'strip' : 'open' })}
+              className={`ui-tip relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors ${on ? 'bg-canvas text-primary shadow-xs' : 'text-muted hover:bg-surface-strong hover:text-ink'}`}
+            >
+              <Icon className="h-[18px] w-[18px]" />
+              {badge && (badge.text || badge.pulse) && (
+                <span
+                  className={`absolute -right-0.5 -top-0.5 min-w-4 rounded-full px-1 text-center font-mono text-[10px] leading-4 text-white ring-2 ring-surface ${
+                    badge.tone === 'error' ? 'bg-tone-error-bright' : badge.tone === 'warn' ? 'bg-tone-warn-bright' : badge.tone === 'ok' ? 'bg-tone-ok-bright' : 'bg-tone-info-bright'
+                  } ${badge.pulse ? 'animate-pulse' : ''}`}
+                >
+                  {badge.text || ''}
+                </span>
+              )}
+            </button>
+          )
+        })}
+      </div>
+    </aside>
+  )
+}
+
+/** Toggles the right dock between hidden and the icon strip (⌘K command / top bar). */
+export function setRightDockMode(mode: DockMode) {
+  const pref = readDockPref()
+  try {
+    localStorage.setItem('dashbord_right_dock', JSON.stringify({ ...pref, mode }))
+  } catch {
+    // ignore
+  }
+  window.dispatchEvent(new Event('dashbord:right-dock'))
+}

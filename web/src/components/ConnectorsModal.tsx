@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { CheckCircle2, History, Loader2, Plug, RefreshCw, X, XCircle } from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { CheckCircle2, History, Loader2, Plug, Puzzle, RefreshCw, X, XCircle } from 'lucide-react'
 import { api, formatTime } from '../api'
 import { InstallPanel } from './InstallPanel'
 import { useEscape } from '../hooks/useEscape'
@@ -91,10 +91,17 @@ interface Props {
   onNotify: (msg: string, isError?: boolean) => void
 }
 
-/** External tools: configure, test and enable integrations; view the cross-module event log. */
+const PluginsPanel = lazy(() => import('../plugins/PluginsPanel').then((m) => ({ default: m.PluginsPanel })))
+
+/**
+ * 扩展中心: external tools (configure, test and enable integrations; the cross-module event log) and
+ * frontend plugins. focus "plugins" / "plugin:<id>" opens the plugins tab (on that plugin).
+ */
 export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) {
+  const pluginFocus = focus === 'plugins' || focus?.startsWith('plugin:')
+  const [section, setSection] = useState<'connectors' | 'plugins'>(pluginFocus ? 'plugins' : 'connectors')
   const [list, setList] = useState<ConnectorView[] | null>(null)
-  const [selected, setSelected] = useState<string>(focus || '')
+  const [selected, setSelected] = useState<string>(pluginFocus ? '' : focus || '')
   const [view, setView] = useState<'config' | 'log'>('config')
   const [hosts, setHosts] = useState<{ id: string; name: string; host: string }[]>([])
   useEscape(true, onClose)
@@ -128,16 +135,42 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
     <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="flex h-[min(680px,90vh)] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
-          <div className="flex items-center gap-2 font-semibold text-ink">
-            <Plug className="h-4 w-4 text-tone-info" />
-            <span>外部工具</span>
-            <span className="text-[12px] font-normal text-muted">独立运行的本机工具，经 API 或命令行接入 Dashbord</span>
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="font-semibold text-ink">扩展中心</span>
+            <div role="tablist" className="flex items-center gap-0.5 rounded-lg bg-surface-sunken p-0.5">
+              {(
+                [
+                  ['connectors', '外部连接器', Plug],
+                  ['plugins', '前端插件', Puzzle],
+                ] as const
+              ).map(([id, label, Icon]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={section === id}
+                  onClick={() => setSection(id)}
+                  className={`flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12.5px] transition ${section === id ? 'bg-canvas font-medium text-ink shadow-xs' : 'text-muted hover:text-ink'}`}
+                >
+                  <Icon className={`h-3.5 w-3.5 ${section === id ? 'text-primary' : ''}`} />
+                  {label}
+                </button>
+              ))}
+            </div>
+            <span className="hidden truncate text-[12px] font-normal text-muted md:inline">
+              {section === 'connectors' ? '独立运行的本机工具，经 API 或命令行接入 Dashbord' : '在面板里运行的扩展：页面、工作台组件、右侧面板与笔记引用'}
+            </span>
           </div>
           <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
             <X className="h-4 w-4" />
           </button>
         </div>
 
+        {section === 'plugins' ? (
+          <Suspense fallback={<Loader2 className="m-5 h-4 w-4 animate-spin text-muted" />}>
+            <PluginsPanel focus={focus?.startsWith('plugin:') ? focus.slice(7) : undefined} />
+          </Suspense>
+        ) : (
         <div className="flex min-h-0 flex-1">
           <div className="w-56 shrink-0 space-y-1 overflow-y-auto border-r border-hairline-soft p-2.5">
             {!list && <Loader2 className="m-3 h-4 w-4 animate-spin text-muted" />}
@@ -200,6 +233,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
             ) : null}
           </div>
         </div>
+        )}
       </div>
     </div>
   )

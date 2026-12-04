@@ -59,7 +59,19 @@ func (s *Server) Router() http.Handler {
 		}
 	})
 
+	// Routes outside /api still require the panel session (never the unauthenticated web UI handler).
+	for _, m := range s.Modules {
+		if rm, ok := m.(module.RootMounter); ok {
+			rm.MountRoot(r, s.apiAuthMiddleware)
+		}
+	}
+
 	r.Handle("/*", webui.Handler())
+	for _, m := range s.Modules {
+		if a, ok := m.(module.APIHandlerAware); ok {
+			a.SetAPIHandler(r)
+		}
+	}
 	return r
 }
 

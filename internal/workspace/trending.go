@@ -262,8 +262,8 @@ func simplifyTrendingErr(err error) string {
 // ---------- HTML parser ----------
 
 var (
-	bgColorRe     = regexp.MustCompile(`background-color\s*:\s*([^;"]+)`)
-	periodStarsRe = regexp.MustCompile(`([\d,]+)\s+stars?\s+(?:today|this week|this month)`)
+	bgColorRe      = regexp.MustCompile(`background-color\s*:\s*([^;"]+)`)
+	periodStarsRe  = regexp.MustCompile(`([\d,]+)\s+stars?\s+(?:today|this week|this month)`)
 	reservedOwners = map[string]bool{
 		"sponsors": true, "login": true, "signup": true, "orgs": true,
 		"trending": true, "topics": true, "collections": true, "events": true,

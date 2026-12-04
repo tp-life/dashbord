@@ -149,6 +149,23 @@ mark[data-color=gray] { background:rgba(120,119,116,.16); } mark[data-color=slat
 .note-mkt-foot { margin-top:6px; font-size:11px; color:var(--muted); }
 .note-mkt-meta { font-size:12px; color:var(--muted); }
 time, span[data-event] { display:inline-block; padding:0 .4em; border-radius:4px; background:var(--soft); border:1px solid var(--line); font-size:.9em; line-height:1.5; white-space:nowrap; }
+.note-plugin-card { margin:1em 0; padding:14px 16px; border:1px solid var(--line); border-radius:10px; background:var(--soft); overflow:hidden; }
+.note-plugin-cover { display:block; width:calc(100% + 32px); max-height:220px; object-fit:cover; margin:-14px -16px 12px; border-radius:0; }
+.note-plugin-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:8px; }
+.note-plugin-title { font-weight:600; }
+.note-plugin-title a { text-decoration:none; }
+.note-plugin-badge, .note-plugin-src { font-size:11px; padding:1px 6px; border-radius:4px; border:1px solid var(--line); color:var(--muted); }
+.note-plugin-sub { margin-top:2px; font-size:13px; color:var(--muted); }
+.note-plugin-metrics { display:grid; grid-template-columns:repeat(auto-fill,minmax(110px,1fr)); gap:8px; margin-top:10px; }
+.note-plugin-metric { display:flex; flex-direction:column; }
+.note-plugin-metric .l { font-size:11px; color:var(--muted); }
+.note-plugin-metric .v { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-variant-numeric:tabular-nums; font-weight:600; }
+.note-plugin-metric .v.ok { color:#059669; } .note-plugin-metric .v.warn { color:#d97706; } .note-plugin-metric .v.error { color:#e11d48; } .note-plugin-metric .v.info { color:var(--link); } .note-plugin-metric .v.muted { color:var(--muted); }
+.note-plugin-spark { display:block; width:100%; height:64px; margin-top:10px; }
+.note-plugin-summary { margin:8px 0 0; font-size:14px; }
+.note-plugin-html { margin-top:8px; font-size:14px; }
+.note-plugin-foot { margin-top:8px; font-size:11px; color:var(--muted); }
+span[data-plugin-chip] { display:inline-block; padding:0 .45em; border-radius:99px; background:var(--soft); border:1px solid var(--line); font-size:.9em; line-height:1.5; white-space:nowrap; }
 .note-cal { margin:1em 0; padding:12px 14px; border:1px solid var(--line); border-radius:10px; }
 .note-cal-title { font-weight:600; margin-bottom:8px; }
 .note-cal ul { list-style:none; margin:0; padding:0; }

@@ -1,0 +1,32 @@
+/* Uses the host design tokens (CSS custom properties inherit into the plugin's shadow root). */
+.pp { display: flex; flex-direction: column; gap: 14px; }
+.pp-clock { font-family: var(--font-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; font-weight: 600; letter-spacing: -0.02em; color: var(--color-ink); line-height: 1; }
+.pp-big .pp-clock { font-size: 64px; }
+.pp-mid .pp-clock { font-size: 34px; }
+.pp-small .pp-clock { font-size: 26px; }
+.pp-ring { position: relative; display: grid; place-items: center; }
+.pp-ring svg { transform: rotate(-90deg); }
+.pp-ring .track { stroke: var(--color-surface-strong, #e3e9f3); }
+.pp-ring .bar { stroke: var(--color-primary, #3b6cf6); transition: stroke-dashoffset .6s ease; }
+.pp-ring.break .bar { stroke: var(--color-tone-ok-bright, #10b981); }
+.pp-ring .center { position: absolute; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.pp-mode { font-size: 12px; color: var(--color-muted); }
+.pp-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.pp-sounds { display: flex; gap: 6px; flex-wrap: wrap; }
+.pp-sound[aria-pressed="true"] { border-color: var(--color-primary); color: var(--color-primary); background: var(--color-primary-soft); }
+.pp-vol { width: 100%; accent-color: var(--color-primary); }
+.pp-list { display: flex; flex-direction: column; }
+.pp-item { display: flex; justify-content: space-between; gap: 8px; padding: 8px 2px; border-bottom: 1px solid var(--color-hairline-soft, #edf1f7); font-size: 12.5px; }
+.pp-item:last-child { border-bottom: 0; }
+.pp-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.pp-stat .v { font-family: var(--font-mono, monospace); font-size: 22px; font-weight: 600; color: var(--color-ink); }
+.pp-stat .l { font-size: 11.5px; color: var(--color-muted); }
+.pp-bars { display: flex; align-items: flex-end; gap: 6px; height: 90px; }
+.pp-bars div { flex: 1; background: var(--color-primary-soft, #ecf2ff); border-radius: 4px 4px 0 0; position: relative; min-height: 2px; }
+.pp-bars div span { position: absolute; bottom: -18px; left: 0; right: 0; text-align: center; font-size: 10.5px; color: var(--color-muted); }
+.pp-center { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 8px 0; }
+.pp-page { max-width: 1080px; margin: 0 auto; padding: 32px 40px 56px; }
+
+/* Right dock below 300px: smaller dial and controls. */
+.pp-compact .pp-mid .pp-clock { font-size: 28px; }
+.pp-compact .db-btn { padding-inline: 8px; }

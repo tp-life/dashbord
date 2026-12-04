@@ -10,6 +10,8 @@ import { useCodeTheme, useNoteSettings } from './theme'
 import { renderMarkdown } from './markdown'
 import { PublishDialog } from './PublishDialog'
 import { handleSourceKeyDown, handleSourceUrlPaste, MOD_LABEL } from './shortcuts'
+import { refreshPluginSnapshots } from '../../plugins/snapshots'
+import { decodeSnapshot, SnapshotCard } from '../../plugins/SnapshotCard'
 
 const BlockEditor = lazy(() => import('./BlockEditor'))
 const MarketCard = lazy(() => import('./marketRef').then((m) => ({ default: m.MarketCard })))
@@ -67,18 +69,24 @@ function readMode(): Mode {
   return 'edit'
 }
 
-const MARKET_DIV_RE = /<div\b([^>]*\bdata-market="[^"]+"[^>]*)>\s*<\/div>/g
+const MARKET_DIV_RE = /<div\b([^>]*\bdata-(?:market|plugin-block)="[^"]+"[^>]*)>\s*<\/div>/g
 
 function Preview({ md }: { md: string }) {
   const parts = useMemo(() => {
     const html = renderMarkdown(md)
-    const out: ({ kind: 'html'; html: string } | { kind: 'market'; ref: string; period?: string })[] = []
+    const out: ({ kind: 'html'; html: string } | { kind: 'market'; ref: string; period?: string } | { kind: 'plugin'; target: string; ref: string; snapshot: string })[] = []
     let last = 0
     MARKET_DIV_RE.lastIndex = 0
     let m: RegExpExecArray | null
     while ((m = MARKET_DIV_RE.exec(html))) {
       if (m.index > last) out.push({ kind: 'html', html: html.slice(last, m.index) })
       const attrs = m[1]
+      const plug = /\bdata-plugin-block="([^"]+)"/.exec(attrs)
+      if (plug) {
+        out.push({ kind: 'plugin', target: plug[1], ref: /\bdata-ref="([^"]*)"/.exec(attrs)?.[1] || '', snapshot: /\bdata-snapshot="([A-Za-z0-9_-]*)"/.exec(attrs)?.[1] || '' })
+        last = m.index + m[0].length
+        continue
+      }
       const refM = /\bdata-market="([A-Za-z0-9:._-]{3,64})"/.exec(attrs)
       const perM = /\bdata-period="(intraday|1m|5m|15m|1h|4h|1d|1w|1M)"/.exec(attrs)
       if (refM) out.push({ kind: 'market', ref: refM[1], period: perM?.[1] })
@@ -104,6 +112,8 @@ function Preview({ md }: { md: string }) {
       {parts.map((p, i) =>
         p.kind === 'html' ? (
           <div key={i} className="note-prose" dangerouslySetInnerHTML={{ __html: p.html }} />
+        ) : p.kind === 'plugin' ? (
+          <SnapshotCard key={i} target={p.target} refId={p.ref} snapshot={decodeSnapshot(p.snapshot)} />
         ) : (
           <div key={i} className="note-market-block">
             <Suspense fallback={<div className="ui-skeleton h-[280px]" />}>
@@ -635,6 +645,9 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           note={{ ...note, title }}
           onClose={() => setPublishing(false)}
           beforePublish={async () => {
+            // Plugin blocks re-render their snapshots so the published card is current.
+            await refreshPluginSnapshots()
+            await new Promise((r) => setTimeout(r, 0))
             await flush()
             if (saving.current) await saving.current
           }}

@@ -1,6 +1,19 @@
 package workspace
 
-import "dashbord/internal/store"
+import (
+	"strings"
+
+	"dashbord/internal/store"
+)
+
+// PluginBlockPrefix marks frontend plugin blocks ("plugin:<id>:<widget>") and rail entries
+// ("plugin:<id>"). Merge always keeps them: a plugin can be known on another device (synced
+// layout) before its row or files arrive here, or the plugins sync module may be off.
+const PluginBlockPrefix = "plugin:"
+
+func isPluginBlock(id string) bool {
+	return strings.HasPrefix(id, PluginBlockPrefix) && len(id) > len(PluginBlockPrefix)
+}
 
 // Layout is the arrangement of the blocks currently shown on the workbench home page: Order lists
 // every visible block in display order, Hidden is the subset the user collapsed, Spans holds
@@ -80,9 +93,15 @@ func Arrange(saved store.WorkbenchLayout, visible []string) Layout {
 // Merge folds a layout edited in the UI (which only knows the visible blocks) into the saved
 // one. Known-but-invisible blocks (disabled tools) keep their place, span and sidebar placement:
 // each is re-inserted right after the block that preceded it in the saved order, so it returns
-// there when re-enabled. IDs that are not known at all (removed modules) are dropped.
+// there when re-enabled. IDs that are not known at all (removed modules) are dropped, except
+// plugin blocks, which are always kept.
 func Merge(saved store.WorkbenchLayout, edit Layout, visible, known []string) store.WorkbenchLayout {
 	vis, kn := set(visible), set(known)
+	for _, id := range saved.Order {
+		if isPluginBlock(id) {
+			kn[id] = true
+		}
+	}
 
 	// Visible part: the edited order, then any visible module the edit omitted.
 	order := make([]string, 0, len(known))

@@ -41,6 +41,7 @@ type Message struct {
 	Activity  *store.Activity         `json:"activity,omitempty"`
 	Task      *events.Task            `json:"task,omitempty"`
 	Connector *events.ConnectorStatus `json:"connector,omitempty"`
+	Plugin    *events.PluginChange    `json:"plugin,omitempty"`
 	Unread    *int                    `json:"unread,omitempty"`
 }
 
@@ -170,7 +171,8 @@ func (h *Hub) prune() {
 // persisted reports whether ev belongs in the activity feed (vs. live-only).
 func persisted(ev events.Event) bool {
 	switch ev.Type {
-	case events.TypeTaskStarted, events.TypeTaskProgress, events.TypeConnectorDetail, events.TypeScheduleChanged, events.TypeNotesChanged, events.TypeRSSChanged, events.TypeProjectsChanged, events.TypeMarketChanged, events.TypeHostsChanged, events.TypePreferencesChanged:
+	case events.TypeTaskStarted, events.TypeTaskProgress, events.TypeConnectorDetail, events.TypeScheduleChanged, events.TypeNotesChanged, events.TypeRSSChanged, events.TypeProjectsChanged, events.TypeMarketChanged, events.TypeHostsChanged, events.TypePreferencesChanged,
+		events.TypePluginsChanged, events.TypePluginsKVChanged, events.TypeTodosChanged:
 		return false
 	case events.TypeSyncStatus:
 		// Routine sync ticks are live-only; warnings (quota >= 80%) and errors go to the activity feed.
@@ -205,6 +207,8 @@ func (h *Hub) handleEvent(ev events.Event) {
 		msg.Task = &d
 	case events.ConnectorStatus:
 		msg.Connector = &d
+	case events.PluginChange:
+		msg.Plugin = &d
 	}
 	if persisted(ev) {
 		sev := ev.Severity

@@ -45,10 +45,14 @@ func (m *Module) externalOccurrences(from, to time.Time) []Occurrence {
 	}
 	out := make([]Occurrence, 0, len(items))
 	for _, it := range items {
-		out = append(out, Occurrence{
+		o := Occurrence{
 			ScheduleEvent: it.ScheduleEvent, Start: it.StartAt, End: it.EndAt,
 			Source: it.Source, Ref: it.Ref, ProjectName: it.ProjectName, Done: it.Done,
-		})
+		}
+		if it.Source == "plugin" {
+			o.Link = it.Link
+		}
+		out = append(out, o)
 	}
 	return out
 }

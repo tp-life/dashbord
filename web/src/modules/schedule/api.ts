@@ -44,8 +44,10 @@ export interface Occurrence extends ScheduleEvent {
   start: string
   end: string
   /** Set for personal todos, project tasks / milestones (edited in 项目), and 行情 dates. */
-  source?: 'todo' | 'task' | 'milestone' | 'market'
+  source?: 'todo' | 'task' | 'milestone' | 'market' | 'plugin'
   ref?: string
+  /** Plugin items: where the item opens (the plugin's page). */
+  link?: { module: string; tab?: string; ref?: string }
   project_name?: string
   done?: boolean
   priority?: number
@@ -138,6 +140,11 @@ export function isExternal(o: Occurrence): boolean {
 }
 
 export function openExternal(o: Occurrence) {
+  if (o.source === 'plugin') {
+    const pid = o.link?.module || (o.ref || '').split(':')[1]
+    if (pid) openLink({ module: pid, tab: o.link?.tab, ref: o.link?.ref })
+    return
+  }
   if (o.source === 'market') {
     if (o.ref) openMarketDetail(o.ref, { name: o.title.split(' ')[0] })
     return

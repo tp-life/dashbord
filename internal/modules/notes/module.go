@@ -598,8 +598,12 @@ func (m *Module) publish(ctx context.Context, n *store.Note, key []byte, ids []s
 			data := []byte(content)
 			if t.Format == "html" {
 				data = html
-			} else if !strings.HasSuffix(content, "\n") {
-				data = append(data, '\n')
+			} else {
+				// Plain Markdown: plugin snapshots become a readable summary (no base64 blobs).
+				data = []byte(PluginRefsToMarkdown(content))
+				if !strings.HasSuffix(string(data), "\n") {
+					data = append(data, '\n')
+				}
 			}
 			res := PublishResult{TargetID: t.ID, Path: ResolvePath(t.RemotePath, n.Title, t.Format)}
 			var err error

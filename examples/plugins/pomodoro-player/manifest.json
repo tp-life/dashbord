@@ -1,0 +1,31 @@
+{
+  "manifest_version": 1,
+  "id": "pomodoro-player",
+  "name": "番茄专注",
+  "version": "1.0.0",
+  "description": "番茄钟 + 白噪音：在侧边栏页面、工作台组件和右侧面板里专注计时，完成后提醒并记录，可把专注记录引用进笔记。",
+  "author": "Dashbord",
+  "min_host_version": "0.1.0",
+  "entry": "index.js",
+  "style": "style.css",
+  "icon": "timer",
+  "permissions": ["storage", "notify", "activity", "schedule:write"],
+  "host_permissions": [],
+  "settings_schema": [
+    { "key": "focus_minutes", "type": "number", "label": "专注时长（分钟）", "default": 25, "min": 5, "max": 120 },
+    { "key": "break_minutes", "type": "number", "label": "休息时长（分钟）", "default": 5, "min": 1, "max": 60 },
+    { "key": "sound", "type": "select", "label": "默认白噪音", "default": "rain", "options": [
+      { "value": "rain", "label": "雨声" }, { "value": "brown", "label": "棕噪音" }, { "value": "white", "label": "白噪音" }, { "value": "off", "label": "关闭" }
+    ] },
+    { "key": "calendar", "type": "boolean", "label": "把进行中的专注显示在日程里", "default": true }
+  ],
+  "contributes": {
+    "page": { "title": "专注", "icon": "timer", "sub": "番茄钟与白噪音" },
+    "widgets": [{ "id": "mini-timer", "title": "番茄钟", "description": "当前专注进度", "default_span": 4, "allow_side": true }],
+    "right_dock": { "title": "专注", "icon": "headphones", "default_width": 300, "persistent": true },
+    "note_references": [
+      { "kind": "session", "label": "专注记录", "mode": "block" },
+      { "kind": "track", "label": "白噪音", "mode": "chip" }
+    ]
+  }
+}

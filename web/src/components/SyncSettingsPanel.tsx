@@ -79,6 +79,12 @@ const MODULE_META: {
   { key: 'hosts', title: '机器与 SSH 密钥库', include: '主机静态配置、分组、跳板机、主机指纹、托管密钥库、初始化与快捷脚本（含钉选/执行方式）、机器快捷操作偏好', exclude: 'CPU/内存探活态、已装组件探测、本机 ~/.ssh/ 磁盘私钥' },
   { key: 'proxyd', title: 'proxyd 代理', include: '订阅源、手动节点、策略组、规则、规则集、去广告、兼容域名', exclude: 'api-secret、TUN、端口、远程隧道 keyfile' },
   { key: 'tailscale', title: 'Tailscale 组网', include: '常用控制服务器、Headscale 用户与主机', exclude: '命令路径、sudo 权限、本机节点登录态与私钥' },
+  {
+    key: 'plugins',
+    title: '前端插件',
+    include: '已安装插件（来源、版本、启用状态、权限授权）与插件存储数据、插件设置（开凭据含插件密钥）；其他设备需在扩展中心「下载到本机」',
+    exclude: '插件安装包文件、开发目录链接的插件、标记为仅本机的数据、本机内网访问开关、插件写入日历的条目',
+  },
   { key: 'preferences', title: '全局偏好与集成', include: 'Cloudflare DNS、AI 模型、GitHub 访问、笔记图床、首页工作台布局与侧栏顺序（开凭据含 API Token/Key）', exclude: '面板登录密码、本机 sudo 密码、同步自身配置' },
 ]
 

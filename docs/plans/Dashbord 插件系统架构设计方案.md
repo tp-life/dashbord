@@ -483,3 +483,21 @@ export interface DashbordPluginContext {
 * **Phase 3（日程/笔记生态互通与多端同步）**
   * 生态互通：`plugin_schedule_items` 接入 `schedule.ExternalSource`（含停用隐藏与卸载清理）、日程/待办/笔记写入 API（加密笔记返回 `423 Locked`）、Tiptap 插件引用节点（`16 KB` `base64url` 紧凑快照 + `.md` 导出剥离）与发布态安全渲染（`.note-plugin-card` + 后端安全 `sparkline` SVG + `bluemonday` 净化）。
   * 多端同步：新增 `plugins` 同步适配器、换机 `pending_download` 一键拉取交互、`SyncSettingsPanel` 登记及双设备全量回归测试。
+
+---
+
+## 9. 实施状态（2026-12-04，分支 `feat/plugins`）
+
+Phase 1–3 已全部落地：
+
+* **后端**：`internal/plugins`（manifest 校验与权限 diff、zip 安全解压、GitHub Release/zipball 下载、SSRF 防护 fetch、管理 API、宿主 API、静态托管、任务/日历条目）、`internal/store/plugins.go`（三张表、KV 限额与加密）、`internal/syncer/adapters/plugins.go`（`plugins` 同步模块，分组字段合并）、`workspace` 保留 `plugin:*` 布局 ID、笔记插件引用的发布渲染与 `.md` 摘要。
+* **前端**：`web/src/plugins/`（注册表、并行加载运行时、上下文、Shadow DOM 挂载、扩展中心「前端插件」、插件页面保活 + `setPageNav`、右侧 Dock 三态/窄屏抽屉/`--right-dock-w`、工作台组件、⌘K 命令）、`hash.ts` 首屏竞态修复、Tiptap 插件 chip/block 节点与发布前快照刷新、日程中的插件条目。
+* **交付物**：`sdk/dashbord-plugin-sdk.d.ts`（`make plugin-sdk` 生成）、开发文档 `docs/plugins.md`、演示插件 `examples/plugins/pomodoro-player`（`make plugin-example` 打包）。
+* **测试**：`internal/plugins/plugins_test.go`、`internal/syncer/adapters/plugins_test.go`（双设备：双向增删改、dev/local_only 排除、0 字节收敛、凭据开关、离线并发字段合并、布局保留、整机备份与快照回滚）、`internal/workspace`、`internal/modules/notes` 插件卡片安全渲染；无头 Chrome 端到端验证了演示插件的页面、组件、Dock、笔记引用与扩展中心。
+
+* **端到端验证（2026-12-04）**：两台独立实例经 S3 兼容存储同步——A 写入插件数据、收回权限后，B 已打开的插件页面经 `storage.onChange({source:'sync'})` 实时刷新、权限同步；B 停用插件后 A 的页面实时卸载；`local_only` 键只留在本机；二次同步 pushed/pulled 均为 0。笔记点「发布」先刷新插件快照，再经真实 SFTP 写出 `.html`（静态卡片、无 `data-snapshot`）与 `.md`（引用块摘要）。此轮修复：同步拉取同时停用插件时，`storage.onChange` 会先于停用到达导致 403——现在等插件列表刷新后只通知仍启用且有 `storage` 权限的插件。
+* **逐节核对（2026-12-04）**：§1 安全模式与权限定位、保留 ID ✔；§2 manifest 全字段与权限 ✔；§3 GitHub（Release 优先 / zipball 回退 / Token / 代理）、zip、dev（`no-store`、`reload_nonce`）、升级 `perm_diff`、Zip Slip 与限额、鉴权托管 + `nosniff`、SSRF（拨号期校验、重定向逐跳复查）✔；§4 三张表、`install_state` 四态、KV 限额、`local_only` 墓碑、停用隐藏日程 ✔；§5 管理接口与宿主接口全部（含任务停用/卸载/热重载取消与心跳回收、`ai/complete`、加密笔记 423、布局保留）✔；§6 生命周期与错误隔离、ctx 全部方法、Shadow DOM / Light DOM、扩展中心、Rail 与 `setPageNav`、hash 竞态、RightDock 三态与 `--right-dock-w`、笔记引用编辑态 / `.md` / HTML 发布 ✔；§7 同步归属与 8 项清单 ✔（适配器测试 + 双实例端到端）。核对中补齐两处：`todos.changed` 宿主事件（待办写入与同步拉取时发出，需 `todos:read`，不进活动流），以及笔记引用的「插入为 Markdown 文本」（`NoteRefHandler.toMarkdown`）。
+* **右侧 Dock 契约（2026-12-04）**：`registerRightDock` 的 `data = { width, collapsed }` 改为实时对象——拖宽、收起、展开时原地更新并派发 `db-data-change`，不重新挂载（此前拖宽会触发重新挂载，打断白噪音）。浏览器验证 1440 / 1100 / 1023 / 700 px：拖宽到 444px、拖窄到最小 260px（演示插件切换紧凑布局）、收起为 44px 且 `collapsed=true`、再展开，始终是同一挂载节点；< 1024px 为悬浮抽屉，只占 44px。
+* **可重复的端到端检查**：`make e2e-plugins`（`scripts/e2e-plugins.mjs`）。全新两个实例经内置 S3 替身同步，无头 Chrome 跑 44 项按章节标注的检查（§1.1 安全模式、§3 安装 / dev 链接 / 托管 / `allow_local_network` 开关、§2.2 `settings_schema` 表单与 §6.2 `registerSettings`、§6.4 ⌘K 命令与 URL 子视图切换、§6.2–§6.6 页面 / 保活 / onChange / Dock 实时数据与 600–1920px 宽度、笔记插入与发布前快照刷新、§7 双设备数据 / 权限 / 停用 / local_only / 0 字节收敛、全程无控制台错误）；Go 侧为 `go test ./...`。
+* **URL ↔ 插件子视图**：e2e 发现已保活的插件页在地址变为另一子视图（前进后退、通知 / ⌘K 链接）时不会切换——现在宿主在页面激活时把地址中的子视图交给 `setPageNav` 的 `onSelect`，并把插件自己的切换用 `replaceState` 写回地址。
+* **方案追溯检查**：`make plan-check`（`scripts/plan-check.mjs` + `docs/plans/plugin-plan-coverage.json`）把 §1–§8 的 62 条要求逐条映射到 Go 测试与 e2e 检查：任一章节无要求、任一要求无可执行测试、任一测试缺失或失败都会失败；`make plan-check-e2e` 另跑浏览器套件并要求每条映射的检查通过。补齐的测试：保留 ID、GitHub zipball 回退、更新流程（不扩权直接应用 / 扩权待确认）、`ai/complete`、任务心跳回收、静态托管鉴权、`kv_changed` 事件、fetch 头隔离 / 超时 / 体积上限、运维模块不暴露、同步键改为 `local_only` 的墓碑。

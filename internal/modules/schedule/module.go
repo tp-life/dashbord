@@ -207,6 +207,8 @@ type Occurrence struct {
 	ProjectName string `json:"project_name,omitempty"`
 	Done        bool   `json:"done,omitempty"`
 	Priority    int    `json:"priority,omitempty"`
+	// Link is where a plugin item opens (plugin page tab / ref).
+	Link *events.Link `json:"link,omitempty"`
 }
 
 // Occurrences expands every event overlapping [from, to), ordered by start.
@@ -418,6 +420,12 @@ func (m *Module) pastDay(t time.Time) bool {
 
 func (m *Module) changed(summary string) {
 	m.Events.Publish(events.Event{Type: events.TypeScheduleChanged, Source: m.ID(), Summary: summary})
+}
+
+// todosChanged is changed plus todos.changed for listeners that only follow todos.
+func (m *Module) todosChanged(summary string) {
+	m.changed(summary)
+	m.Events.Publish(events.Event{Type: events.TypeTodosChanged, Source: m.ID(), Summary: summary})
 }
 
 func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {

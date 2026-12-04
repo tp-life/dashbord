@@ -1,0 +1,127 @@
+# Dashbord 前端插件开发指南
+
+插件是一个原生 ES 模块，运行在 Dashbord 面板页面里，通过宿主提供的 `ctx` 扩展界面、读写数据。
+设计方案见 `docs/plans/Dashbord 插件系统架构设计方案.md`；类型声明见 `sdk/dashbord-plugin-sdk.d.ts`；
+完整示例见 `examples/plugins/pomodoro-player`（番茄钟 + 白噪音，覆盖全部扩展点）。
+
+> 信任模型与 Obsidian 相同：插件与面板运行在同一页面，能做到你授权范围内的一切。只安装可信来源的插件。
+> 权限用来约束宿主 API（数据、网络、通知），不是浏览器级沙箱。
+
+## 1. 包结构
+
+```
+my-plugin/
+├── manifest.json      必需
+├── index.js           入口（manifest.entry），ES module，导出 activate(ctx)
+├── style.css          可选（manifest.style），注入到插件的 Shadow DOM
+└── assets/…           可选，用 ctx.asset('assets/x.png') 取地址
+```
+
+打包为 `.zip`：`manifest.json` 可以在压缩包根目录、`dist/`、唯一的顶层目录或其中的 `dist/`。
+限制：压缩包 ≤ 20 MB，解压后 ≤ 50 MB、≤ 500 个文件；不允许绝对路径、`..`、符号链接。
+
+## 2. manifest.json
+
+| 字段 | 说明 |
+| --- | --- |
+| `manifest_version` | 固定 `1` |
+| `id` | 2–48 位小写字母、数字、`-`，以字母或数字开头；不能与内置模块重名。也是页面路由（`#<id>/…`） |
+| `name` / `version` / `description` / `author` / `homepage` | `version` 为 semver（`1.2.3`） |
+| `min_host_version` | 需要的最低宿主版本；正式版低于它会拒绝安装，开发版只警告 |
+| `entry` / `style` / `icon` | 包内相对路径；`icon` 也可以是 lucide 图标名（如 `timer`） |
+| `shadow_dom` | 默认 `true`（挂载到 Shadow DOM）；`false` 时挂载到普通 DOM，`style` 注入到页面 `<head>` |
+| `permissions` | 能力权限，见下表 |
+| `host_permissions` | `ctx.fetch` 可访问的地址，如 `https://api.github.com/*`、`https://*.example.com/v1/*` |
+| `settings_schema` | 声明式设置：`text` / `secret` / `number`（`min`/`max`）/ `boolean` / `select`（`options`） |
+| `contributes.page` | 侧边栏页面 `{ title, icon, sub }` |
+| `contributes.widgets[]` | 工作台组件 `{ id, title, description, default_span: 3/4/6/8/12, allow_side }` |
+| `contributes.right_dock` | 右侧面板 `{ title, icon, default_width: 260–480 }` |
+| `contributes.note_references[]` | 笔记引用 `{ kind, label, mode: "chip" | "block" }` |
+
+### 权限
+
+| 权限 | 能力 |
+| --- | --- |
+| `storage` | 插件独立的键值存储（每个值 ≤ 256 KB，每个插件共 ≤ 5 MB） |
+| `storage:secret` | 存加密保存的机密值（`{ secret: true }`） |
+| `notify` | 弹出通知（进入通知中心） |
+| `tasks` | 在任务托盘显示后台任务进度 |
+| `activity` | 写入「最近活动」 |
+| `schedule:read` / `schedule:write` | 读日程；创建日程、把插件自己的条目显示在日历上 |
+| `todos:read` / `todos:write` | 读写待办 |
+| `notes:read` / `notes:write` | 搜索笔记（仅元数据）；新建笔记、向笔记追加内容（加密笔记返回 423） |
+| `ai:invoke` | 调用面板配置的 AI 模型 |
+
+用户可以随时收回单项权限；升级时新增的权限需要再次确认，已收回的权限保持收回。
+
+## 3. 入口与生命周期
+
+```js
+/** @param {import('./dashbord-plugin-sdk').DashbordPluginContext} ctx */
+export function activate(ctx) {
+  ctx.registerPage(({ container, data }) => {
+    container.innerHTML = '<div class="db-card">Hello</div>'
+    return () => {} // 卸载时调用
+  })
+  return () => {} // 插件停用 / 升级 / 重新加载时调用
+}
+export function deactivate() {}
+```
+
+- 所有插件并行加载，单个插件抛错或 10 秒内没完成 `activate` 只影响它自己。
+- 地址加 `?safe_mode=1` 打开面板时不加载任何插件，用于排查问题。
+- `registerWidget` / `registerNoteReference` 只接受 manifest 里声明过的 id / kind。
+
+## 4. 界面
+
+- `mount({ container, ctx, theme, data })` 返回清理函数。`container` 位于插件自己的 Shadow DOM 中，面板的设计变量（`--color-ink`、`--color-primary`、`--radius-xl`、`--font-sans`…）会继承进来，跟随深浅色主题。
+- 宿主预置了一组 `db-*` 样式：`db-card`、`db-btn`、`db-btn-primary`、`db-input`、`db-chip`、`db-title`、`db-muted`、`db-eyebrow`、`db-row`、`db-stack`、`db-mono`、`db-ok`/`db-warn`/`db-error`。
+- 页面：占满主内容区（不带宿主的边距与最大宽度，滚动由宿主提供），边距自行设置。`ctx.setPageNav(items, activeId, onSelect)` 把插件页面的子视图放进 Dashbord 的二级侧栏和面包屑；页面切走后保持挂载（状态不丢）。初始子视图来自地址 `#<id>/<tab>`，在 `data.tab` 里；页面打开后地址再变到 `#<id>/<tab>`（前进后退、通知或 ⌘K 链接）时，宿主调用 `setPageNav` 的 `onSelect(tab)` 切换，插件切换的子视图也会写回地址。
+- 工作台组件：`data = { span, inSide }`。
+- 右侧面板：`data = { width, collapsed }` 是实时对象——拖宽或收起时原地更新并在 `container` 上派发 `db-data-change` 事件，不会重新挂载。一旦打开就保持挂载（收起后音乐等继续播放；manifest 里 `persistent: false` 则收起即卸载）；窗口窄于 1024px 时以悬浮抽屉展开；`ctx.setRightDockBadge({ text, pulse, tone })` 在图标上显示角标。
+- 主题：`ctx.getTheme()`、`ctx.onThemeChange(cb)`；容器上也有 `data-theme` 属性。
+- 图标名（`page.icon`、`setPageNav` 的 `icon`）支持：activity、bar-chart、bell、book-open、bot、calendar、clock、code、compass、file-text、gamepad、github、globe、headphones、heart、home、image、layout-grid、list、mail、music、puzzle、radio、settings、star、tag、target、terminal、timer、trending-up、wallet、zap；也可以是包内 svg/png 路径。
+
+## 5. 数据与多标签页
+
+- `ctx.storage.get/set/remove/keys`：`set(key, value, { secret, localOnly })`。键名 1–128 位字母、数字或 `._:-`，不能以 `__` 开头。
+- `localOnly: true` 的值只留在本机，不参与多端同步（如音量、窗口尺寸）。
+- `ctx.storage.onChange(cb)`：其他标签页写入或多端同步拉取到变化时触发（本标签页自己的写入不触发）。
+- `ctx.getSettings()`：读取 `settings_schema` 的当前值（含机密项，只有插件自己能读到明文）。
+- `ctx.runAsLeader(key, fn)`：同一浏览器的多个标签页里只有一个会执行 `fn`（定时任务、到点提醒放这里），该标签页关闭后由下一个接手。`ctx.isLeaderTab()` 查询当前标签页是否为主标签页。
+- `ctx.onHostEvent(type, cb)`：订阅宿主事件 `schedule.changed`、`schedule.reminder`（需 `schedule:read`）、`todos.changed`（需 `todos:read`）、`notes.changed`、`notes.published`（需 `notes:read`）。
+
+## 6. 网络
+
+`ctx.fetch(url, { method, headers, body, bodyBase64, responseType: 'text' | 'json' | 'base64', timeoutMs })` 由服务端代发：
+
+- 只能访问 `host_permissions` 中用户授权的地址；重定向逐跳复查（最多 5 次）。
+- 默认禁止访问本机、局域网、链路本地等内网地址（防 SSRF）；用户可在扩展中心为单个插件打开「允许访问本机与局域网地址」（只对本机生效）。
+- 不转发 Cookie、Host 等头，丢弃响应中的 `Set-Cookie`；直连失败时自动走面板代理。
+- 请求体 ≤ 4 MB、响应 ≤ 10 MB、超时默认 30 秒（最长 60 秒）。
+
+## 7. 笔记引用
+
+```js
+ctx.registerNoteReference('session', {
+  search: async (q) => [{ id: '2026-12-04', title: '今天', subtitle: '4 个番茄' }],
+  renderSnapshot: async (ref) => ({ card: { title: '…', metrics: [{ label: '专注', value: '100 分钟' }], sparkline: { points: [1, 3, 2] } } }),
+  mount: ({ container, data }) => { /* 插件在线时的实时视图，data = { ref, snapshot } */ },
+  toMarkdown: (item) => `**${item.title}**：4 个番茄`, // 可选：「插入为 Markdown 文本」
+  onChipClick: (ref) => ctx.navigate({ tab: 'stats' }),
+})
+```
+
+- `mode: "block"` 的引用在笔记里保存为 `<div data-plugin-block="<id>:<kind>" data-ref="…" data-snapshot="…">`，快照（≤ 16 KB 的 JSON）在插入时、手动刷新时以及发布前更新。插件未安装或停用时编辑器与发布页都用快照渲染静态卡片：所有字段按纯文本转义，折线图只接受数字，`html` 字段经严格白名单过滤。发布为 `.md` 时卡片转成引用块摘要。
+- 提供 `toMarkdown` 时，选择器里可以勾选「插入为 Markdown 文本」，插入的是普通笔记文字，不再与插件关联。
+- `mode: "chip"` 的引用是行内标签 `<span data-plugin-chip="<id>:<kind>" data-ref="…">文字</span>`。
+- ref 只能包含 `A-Za-z0-9._:/@+=%~-`，最长 256。
+
+## 8. 安装与开发
+
+- 扩展中心（侧栏「＋」→ 前端插件）支持：GitHub（优先 Release 里的 `.zip` 资源，没有时用源码包；使用面板设置里的 GitHub Token 和代理）、本地 `.zip`、开发目录。
+- 开发目录模式直接从本机目录加载、不缓存，改完点「重新加载」生效；默认获得 manifest 声明的全部权限，不参与多端同步。
+- 多端同步（同步设置中的「前端插件」模块）同步已安装插件、启用状态、权限和插件数据；其他设备显示「待下载」，点「下载到本机」从 GitHub 获取同版本安装包（本地 zip 安装的插件需要在每台设备上分别上传）。
+- 生成类型声明：`make plugin-sdk`（运行 `scripts/gen-plugin-sdk.sh`）。
+- 端到端检查：`make e2e-plugins`（`scripts/e2e-plugins.mjs`，两个同步实例 + 无头 Chrome，44 项，按方案章节标注）。
+- 方案追溯：`make plan-check`（每条方案要求 → 通过的测试）；`make plan-check-e2e` 同时跑浏览器套件。

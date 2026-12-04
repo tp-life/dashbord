@@ -39,6 +39,8 @@ import { NotificationBell, TaskTray } from '../workbench/TaskTray'
 import { AttachRuntimeLabel } from '../components/ConnectorRuntime'
 import { useEscape } from '../hooks/useEscape'
 import { applyOrder, moveTo, saveSidebarOrder, useSidebarOrder } from './sidebarOrder'
+import { pagePlugins, usePlugins } from '../plugins/store'
+import { pluginIcon } from '../plugins/icons'
 
 /*
  * Workbench shell (DESIGN.md §4). Two tiers of navigation that never remount:
@@ -89,10 +91,11 @@ export const MERGED_META: Record<string, SwitcherMeta> = {
   local: { id: 'local', label: '本机服务', sub: '本机服务与进程管理', icon: HardDrive },
 }
 
-/** Builtin modules plus enabled connector modules, in the user's sidebar order (home excluded). */
+/** Builtin modules, enabled connector modules and plugin pages, in the user's sidebar order (home excluded). */
 export function useSwitcherModules(): SwitcherMeta[] {
   const { connectors } = useShell()
   const saved = useSidebarOrder()
+  const plugins = usePlugins()
   return useMemo(() => {
     const extra = connectors
       .filter((c) => c.enabled)
@@ -100,8 +103,14 @@ export function useSwitcherModules(): SwitcherMeta[] {
         const def: { sub: string; icon: any; label?: string } = CONNECTOR_MODULES[c.id] || FALLBACK_CONNECTOR
         return { id: c.id, label: def.label || c.title, sub: def.sub, icon: def.icon, state: c.state }
       })
-    return applyOrder([...BUILTIN_META, ...extra], saved)
-  }, [connectors, saved])
+    const pages = pagePlugins(plugins).map((p) => {
+      const page = p.manifest.contributes!.page!
+      const rt = plugins.runtime[p.id]
+      const state = p.install_state !== 'ready' ? 'unknown' : rt?.status === 'error' ? 'error' : undefined
+      return { id: p.id, label: page.title || p.name, sub: page.sub || p.description || '插件', icon: pluginIcon(p, page.icon), state }
+    })
+    return applyOrder([...BUILTIN_META, ...extra, ...pages], saved)
+  }, [connectors, saved, plugins])
 }
 
 // ---------------------------------------------------------------- slots
@@ -281,8 +290,8 @@ function Rail() {
         <button
           type="button"
           onClick={() => openConnectors()}
-          data-tip="接入外部工具"
-          aria-label="接入外部工具"
+          data-tip="扩展中心：外部工具与前端插件"
+          aria-label="扩展中心"
           className="ui-tip mt-1 flex h-10 w-10 items-center justify-center rounded-lg border border-dashed border-hairline-strong text-muted transition-[color,background-color,border-color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:border-primary/60 hover:bg-canvas hover:text-primary active:scale-[0.92]"
         >
           <Plus className="h-4 w-4" />
@@ -750,7 +759,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <ChromeContext.Provider value={chrome}>
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-page text-ink">
-        <div className="flex min-h-0 flex-1">
+        <div className="flex min-h-0 flex-1" style={{ paddingRight: 'var(--right-dock-w, 0px)' }}>
           <Rail />
           <ModulePanel setSlot={setSlot} />
           <div className="flex min-w-0 flex-1 flex-col">

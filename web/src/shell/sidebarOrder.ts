@@ -1,6 +1,15 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { api } from '../api'
 import { useLiveEvent } from './live'
+import { isPluginModule } from './hash'
+
+/*
+ * Plugin pages are saved as "plugin:<id>" (the backend workspace keeps such IDs even when the plugin is
+ * disabled or not installed on this device); in the UI their module ID is the plain plugin ID.
+ */
+const PLUGIN_PREFIX = 'plugin:'
+const fromSaved = (id: string) => (id.startsWith(PLUGIN_PREFIX) ? id.slice(PLUGIN_PREFIX.length) : id)
+const toSaved = (id: string) => (isPluginModule(id) ? PLUGIN_PREFIX + id : id)
 
 /**
  * The user's module rail order (home excluded), saved server-side under app_settings
@@ -24,7 +33,7 @@ function fetchOrder(force = false) {
   loading = true
   api<{ order: string[] }>('/api/workspace/sidebar')
     .then((r) => {
-      order = r.order?.length ? r.order : null
+      order = r.order?.length ? r.order.map(fromSaved) : null
       emit()
     })
     .catch(() => {
@@ -44,7 +53,7 @@ export function useSidebarOrder(): string[] | null {
     fetchOrder(false)
   }, [])
   useLiveEvent((m) => {
-    if (m.type === 'preferences.changed' || m.type === 'reset') {
+    if (m.type === 'preferences.changed' || m.type === 'reset' || m.type === 'plugins.changed') {
       fetchOrder(true)
     }
   })
@@ -67,8 +76,8 @@ export async function saveSidebarOrder(next: string[]): Promise<void> {
   order = next.length ? next : null
   emit()
   try {
-    const r = await api<{ order: string[] }>('/api/workspace/sidebar', { method: 'PUT', body: JSON.stringify({ order: next }) })
-    order = next.length ? r.order : null
+    const r = await api<{ order: string[] }>('/api/workspace/sidebar', { method: 'PUT', body: JSON.stringify({ order: next.map(toSaved) }) })
+    order = next.length ? r.order.map(fromSaved) : null
     emit()
   } catch (e) {
     order = prev
