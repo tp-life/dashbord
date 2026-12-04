@@ -1,0 +1,79 @@
+/* Uses the host design tokens (CSS custom properties inherit into the plugin's shadow root). */
+.ah { display: flex; flex-direction: column; gap: 14px; color: var(--color-ink); font-family: var(--font-sans, system-ui, sans-serif); }
+.ah b { font-weight: 600; }
+.ah-page { max-width: 1080px; margin: 0 auto; padding: 32px 40px 56px; }
+.ah-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.ah-h1 { margin: 4px 0 0; font-size: 20px; font-weight: 500; letter-spacing: -0.01em; }
+.ah-years { display: flex; gap: 6px; flex-wrap: wrap; }
+.ah-year { font-size: 12px; padding-block: 4px; }
+.ah-year[aria-pressed="true"] { border-color: var(--color-primary); color: var(--color-primary); background: var(--color-primary-soft); }
+.ah-card { display: flex; flex-direction: column; gap: 10px; }
+.ah-scroll { overflow-x: auto; padding-top: 4px; }
+.ah-hover { position: relative; }
+.ah-svg { display: block; max-width: none; }
+.ah-axis { font-size: 9.5px; fill: var(--color-muted); }
+.ah-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 12px; }
+
+/* Cells: rects in the chart and <i> swatches in the legend share the level classes. */
+rect.ah-c { cursor: pointer; stroke: rgba(27, 31, 35, 0.06); stroke-width: 1; }
+.ah[data-theme="dark"] rect.ah-c { stroke: rgba(255, 255, 255, 0.05); }
+rect.ah-c:hover { stroke: var(--color-ink); stroke-opacity: 0.45; }
+rect.ah-c.sel { stroke: var(--color-ink); stroke-width: 1.5; stroke-opacity: 0.85; }
+i.ah-c { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+
+.ah[data-palette="green"] { --ah0: #ebedf0; --ah1: #9be9a8; --ah2: #40c463; --ah3: #30a14e; --ah4: #216e39; }
+.ah[data-palette="green"][data-theme="dark"] { --ah0: #1e242c; --ah1: #0e4429; --ah2: #006d32; --ah3: #26a641; --ah4: #39d353; }
+.ah[data-palette="primary"] {
+  --ah0: var(--color-surface-strong, #e9edf3);
+  --ah1: color-mix(in srgb, var(--color-primary, #3b6cf6) 28%, var(--ah0));
+  --ah2: color-mix(in srgb, var(--color-primary, #3b6cf6) 52%, var(--ah0));
+  --ah3: color-mix(in srgb, var(--color-primary, #3b6cf6) 76%, var(--ah0));
+  --ah4: var(--color-primary, #3b6cf6);
+}
+rect.l0 { fill: var(--ah0); } rect.l1 { fill: var(--ah1); } rect.l2 { fill: var(--ah2); } rect.l3 { fill: var(--ah3); } rect.l4 { fill: var(--ah4); }
+i.l0 { background: var(--ah0); } i.l1 { background: var(--ah1); } i.l2 { background: var(--ah2); } i.l3 { background: var(--ah3); } i.l4 { background: var(--ah4); }
+
+.ah-legend { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: var(--color-muted); }
+.ah-legend span { margin: 0 3px; }
+
+.ah-tip {
+  position: absolute; transform: translate(-50%, -100%); pointer-events: none; white-space: nowrap; z-index: 2;
+  padding: 5px 8px; border-radius: 6px; font-size: 11.5px;
+  background: var(--color-ink, #1f2937); color: var(--color-canvas, #fff);
+}
+.ah-tip[hidden] { display: none; }
+
+.ah-stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+.ah-stat { display: flex; flex-direction: column; gap: 4px; }
+.ah-stat .l { font-size: 11.5px; color: var(--color-muted); }
+.ah-stat .v { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ah-stat .s { font-size: 11px; }
+
+.ah-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.ah-panel { display: flex; flex-direction: column; gap: 10px; }
+.ah-title { font-size: 15px; font-weight: 600; }
+.ah-kv { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: var(--color-muted); }
+.ah-kv b { color: var(--color-ink); }
+.ah-empty { font-size: 12.5px; padding: 8px 0; }
+
+.ah-bars { display: flex; flex-direction: column; gap: 7px; }
+.ah-bar { display: grid; grid-template-columns: 72px 1fr 92px; align-items: center; gap: 10px; font-size: 12.5px; }
+.ah-bar-l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ah-bar-t { height: 8px; border-radius: 4px; background: var(--color-surface-strong, #eef1f6); overflow: hidden; }
+.ah-bar-t i { display: block; height: 100%; border-radius: 4px; background: var(--ah3); }
+.ah-bar-v { text-align: right; font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--color-muted); }
+
+.ah-hours { display: flex; align-items: flex-end; gap: 2px; height: 64px; margin-top: 6px; padding-bottom: 14px; }
+.ah-hour { flex: 1; height: 100%; display: flex; align-items: flex-end; position: relative; }
+.ah-hour i { display: block; width: 100%; border-radius: 2px 2px 0 0; background: var(--ah2); }
+.ah-hour span { position: absolute; bottom: -15px; left: 0; font-size: 10px; color: var(--color-muted); }
+
+.ah-widget { gap: 8px; }
+.ah-whead { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+.ah-widget .ah-legend { align-self: flex-end; }
+
+@media (max-width: 900px) {
+  .ah-page { padding: 20px 16px 40px; }
+  .ah-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ah-two { grid-template-columns: 1fr; }
+}

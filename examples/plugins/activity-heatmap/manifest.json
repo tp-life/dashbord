@@ -1,0 +1,28 @@
+{
+  "manifest_version": 1,
+  "id": "activity-heatmap",
+  "name": "活动轨迹",
+  "version": "1.0.0",
+  "description": "仿 GitHub「contributions in the last year」的每日活跃热力图：记录你每天在面板上的活跃分钟、常用模块与时段，多台设备的数据合并展示。",
+  "author": "Dashbord",
+  "min_host_version": "0.1.0",
+  "entry": "index.js",
+  "style": "style.css",
+  "icon": "activity",
+  "permissions": ["storage"],
+  "host_permissions": [],
+  "settings_schema": [
+    { "key": "idle_minutes", "type": "number", "label": "无操作多久后停止计时（分钟）", "default": 3, "min": 1, "max": 30 },
+    { "key": "week_start", "type": "select", "label": "每周从哪天开始", "default": "monday", "options": [
+      { "value": "monday", "label": "周一" }, { "value": "sunday", "label": "周日（与 GitHub 一致）" }
+    ] },
+    { "key": "palette", "type": "select", "label": "配色", "default": "green", "options": [
+      { "value": "green", "label": "GitHub 绿" }, { "value": "primary", "label": "面板主色" }
+    ] },
+    { "key": "device_name", "type": "text", "label": "本机名称（多设备合并时显示，留空用主机名）", "default": "" }
+  ],
+  "contributes": {
+    "page": { "title": "活动轨迹", "icon": "activity", "sub": "每日活跃热力图" },
+    "widgets": [{ "id": "heatmap", "title": "活动轨迹", "description": "最近几个月的每日活跃热力图", "default_span": 8, "allow_side": true }]
+  }
+}
