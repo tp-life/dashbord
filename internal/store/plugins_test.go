@@ -33,15 +33,28 @@ func TestPluginKVQuotaSecretsAndOutbox(t *testing.T) {
 	}
 	chunk, _ := json.Marshal(strings.Repeat("y", 250<<10))
 	var quotaErr error
-	for i := 0; i < 25 && quotaErr == nil; i++ {
+	for i := 0; i < 45 && quotaErr == nil; i++ {
 		quotaErr = st.SetPluginKV("kvq", "k"+string(rune('a'+i)), chunk, false, false)
 	}
 	if !errors.Is(quotaErr, store.ErrPluginKVQuota) {
 		t.Fatalf("total quota: %v", quotaErr)
 	}
-	used, _ := st.PluginKVUsage("kvq")
+	used, _, _ := st.PluginKVUsage("kvq")
 	if used > store.PluginKVMaxTotalBytes {
 		t.Fatalf("usage %d exceeds quota", used)
+	}
+	// local_only keys: bigger per-key limit, separate total.
+	bigLocal, _ := json.Marshal(strings.Repeat("z", 1<<20))
+	if err := st.SetPluginKV("kvq", "cache", bigLocal, false, true); err != nil {
+		t.Fatalf("local_only 1 MB value: %v", err)
+	}
+	tooBig, _ := json.Marshal(strings.Repeat("z", store.PluginKVMaxLocalValueBytes))
+	if err := st.SetPluginKV("kvq", "cache2", tooBig, false, true); !errors.Is(err, store.ErrPluginKVTooLarge) {
+		t.Fatalf("local per-value limit: %v", err)
+	}
+	// Turning the big local key into a synced key is refused (synced per-key limit).
+	if err := st.SetPluginKV("kvq", "cache", bigLocal, false, false); !errors.Is(err, store.ErrPluginKVTooLarge) {
+		t.Fatalf("local→synced big value: %v", err)
 	}
 	// Overwriting an existing key with a same-size value is allowed at the quota edge.
 	if err := st.SetPluginKV("kvq", "ka", chunk, false, false); err != nil {

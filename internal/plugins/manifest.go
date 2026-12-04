@@ -431,26 +431,44 @@ func CompareSemver(a, b string) int {
 // ---------------------------------------------------------------- host patterns
 
 type hostPattern struct {
-	scheme   string
+	scheme   string // http | https | * (either)
 	host     string // exact, or suffix after "*."
 	wildcard bool
+	anyHost  bool // "*" host: full network access (still subject to the SSRF guard)
 	port     string
 	path     *regexp.Regexp
 }
 
+// AllURLs is the host permission for full network access (any http/https address).
+const AllURLs = "<all_urls>"
+
+// IsAllHosts reports whether a host permission pattern matches every host (full network access).
+func IsAllHosts(p string) bool {
+	hp, err := compilePattern(p)
+	return err == nil && hp.anyHost
+}
+
 func compilePattern(p string) (*hostPattern, error) {
+	if p == AllURLs {
+		p = "*://*/*"
+	}
 	scheme, rest, ok := strings.Cut(p, "://")
-	if !ok || (scheme != "http" && scheme != "https") {
-		return nil, errors.New("仅支持 http:// 或 https:// 开头的模式")
+	if !ok || (scheme != "http" && scheme != "https" && scheme != "*") {
+		return nil, errors.New("仅支持 http://、https://、*:// 开头的模式或 <all_urls>")
 	}
 	hostPart, pathPart := rest, "/*"
 	if i := strings.Index(rest, "/"); i >= 0 {
 		hostPart, pathPart = rest[:i], rest[i:]
 	}
-	if hostPart == "" || hostPart == "*" {
-		return nil, errors.New("必须指定域名")
+	if hostPart == "" {
+		return nil, errors.New("必须指定域名（或用 * 表示任意域名）")
 	}
 	hp := &hostPattern{scheme: scheme}
+	if hostPart == "*" {
+		hp.anyHost = true
+		hp.path = regexp.MustCompile("^" + strings.ReplaceAll(regexp.QuoteMeta(pathPart), `\*`, ".*") + "$")
+		return hp, nil
+	}
 	h := strings.ToLower(hostPart)
 	if host, port, found := strings.Cut(h, ":"); found && !strings.Contains(h, "]") {
 		h, hp.port = host, port
@@ -471,11 +489,13 @@ func compilePattern(p string) (*hostPattern, error) {
 }
 
 func (hp *hostPattern) match(u *url.URL) bool {
-	if u.Scheme != hp.scheme {
+	if u.Scheme != hp.scheme && !(hp.scheme == "*" && (u.Scheme == "http" || u.Scheme == "https")) {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
-	if hp.wildcard {
+	if hp.anyHost {
+		// any host and port
+	} else if hp.wildcard {
 		if host != hp.host && !strings.HasSuffix(host, "."+hp.host) {
 			return false
 		}

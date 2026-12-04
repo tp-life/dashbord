@@ -3,12 +3,15 @@ package plugins
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -79,6 +82,7 @@ func (m *Module) mountHost(r chi.Router) {
 	r.Delete("/kv/{key}", need(m.hostKVDelete, PermStorage))
 
 	r.Post("/fetch", m.hostFetch)
+	r.Post("/fetch/stream", m.hostFetchStream)
 
 	r.Post("/notify", need(m.hostNotify, PermNotify))
 	r.Post("/tasks", need(m.hostTaskStart, PermTasks))
@@ -179,8 +183,12 @@ func (m *Module) hostKVList(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, kv)
 	}
-	used, _ := m.st.PluginKVUsage(p.ID)
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": out, "used_bytes": used, "quota_bytes": store.PluginKVMaxTotalBytes})
+	synced, local, _ := m.st.PluginKVUsage(p.ID)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"items":      out,
+		"used_bytes": synced, "quota_bytes": store.PluginKVMaxTotalBytes,
+		"local_used_bytes": local, "local_quota_bytes": store.PluginKVMaxLocalTotalBytes,
+	})
 }
 
 func (m *Module) hostKVGet(w http.ResponseWriter, r *http.Request) {
@@ -210,7 +218,7 @@ func (m *Module) hostKVPut(w http.ResponseWriter, r *http.Request) {
 		Secret    bool            `json:"secret"`
 		LocalOnly bool            `json:"local_only"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, store.PluginKVMaxValueBytes+4096)).Decode(&in); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, store.PluginKVMaxLocalValueBytes+4096)).Decode(&in); err != nil {
 		httpx.WriteErr(w, http.StatusRequestEntityTooLarge, store.ErrPluginKVTooLarge)
 		return
 	}
@@ -259,14 +267,99 @@ func (m *Module) hostFetch(w http.ResponseWriter, r *http.Request) {
 	f := &fetcher{hosts: p.GrantedHosts, allowLocal: p.AllowLocalNetwork, proxy: m.ProxyResolver, transport: m.FetchTransport}
 	resp, err := f.do(r.Context(), in)
 	if err != nil {
-		code := http.StatusBadGateway
-		if errors.Is(err, ErrBlockedAddress) || strings.Contains(err.Error(), "白名单") {
-			code = http.StatusForbidden
-		}
-		httpx.WriteErr(w, code, err)
+		m.fetchError(w, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+// Streaming fetch (ctx.net.fetch): the upstream status/URL/headers travel in X-Plugin-Fetch-*
+// response headers and the body is streamed through unchanged, so the SDK can hand the plugin a
+// standard Response. A response without X-Plugin-Fetch-Status is a host error (JSON {error}).
+const (
+	hdrFetchMeta    = "X-Plugin-Fetch"         // request: URL-encoded JSON {url, method, headers, timeout_ms}
+	hdrFetchStatus  = "X-Plugin-Fetch-Status"  // response: upstream status code
+	hdrFetchURL     = "X-Plugin-Fetch-Url"     // response: final URL after redirects
+	hdrFetchHeaders = "X-Plugin-Fetch-Headers" // response: base64(JSON [[name, value], …])
+)
+
+func (m *Module) fetchError(w http.ResponseWriter, err error) {
+	code := http.StatusBadGateway
+	if errors.Is(err, ErrBlockedAddress) || strings.Contains(err.Error(), "白名单") {
+		code = http.StatusForbidden
+	}
+	httpx.WriteErr(w, code, err)
+}
+
+func (m *Module) hostFetchStream(w http.ResponseWriter, r *http.Request) {
+	p := pluginFrom(r)
+	if len(p.GrantedHosts) == 0 {
+		httpx.WriteErr(w, http.StatusForbidden, errors.New("插件未声明或未获授权任何 host_permissions"))
+		return
+	}
+	var meta struct {
+		URL       string            `json:"url"`
+		Method    string            `json:"method"`
+		Headers   map[string]string `json:"headers"`
+		TimeoutMs int               `json:"timeout_ms"`
+	}
+	rawMeta, err := url.PathUnescape(r.Header.Get(hdrFetchMeta))
+	if err == nil {
+		err = json.Unmarshal([]byte(rawMeta), &meta)
+	}
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, fmt.Errorf("%s 请求头格式错误", hdrFetchMeta))
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, fetchMaxRawReqBody))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusRequestEntityTooLarge, errors.New("请求体超过 32 MB 上限"))
+		return
+	}
+	f := &fetcher{hosts: p.GrantedHosts, allowLocal: p.AllowLocalNetwork, proxy: m.ProxyResolver, transport: m.FetchTransport}
+	pr, err := f.prepare(r.Context(), meta.URL, meta.Method, meta.Headers, body, meta.TimeoutMs)
+	if err != nil {
+		m.fetchError(w, err)
+		return
+	}
+	resp, release, err := f.open(r.Context(), pr)
+	if err != nil {
+		m.fetchError(w, err)
+		return
+	}
+	defer release()
+	pairs := [][2]string{}
+	for k, vs := range responseHeaders(resp) {
+		for _, v := range vs {
+			pairs = append(pairs, [2]string{strings.ToLower(k), v})
+		}
+	}
+	enc, _ := json.Marshal(pairs)
+	h := w.Header()
+	h.Set(hdrFetchStatus, strconv.Itoa(resp.StatusCode))
+	h.Set(hdrFetchURL, resp.Request.URL.String())
+	h.Set(hdrFetchHeaders, base64.StdEncoding.EncodeToString(enc))
+	h.Set("Content-Type", "application/octet-stream")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	w.WriteHeader(http.StatusOK)
+	// Flush every chunk so event streams and long polls reach the plugin as they arrive.
+	rc := http.NewResponseController(w)
+	_ = rc.Flush()
+	buf := make([]byte, 32<<10)
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return
+			}
+			_ = rc.Flush()
+		}
+		if rerr != nil {
+			return
+		}
+	}
 }
 
 // ---------------------------------------------------------------- notify / tasks / activity

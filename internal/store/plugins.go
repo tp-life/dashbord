@@ -30,15 +30,19 @@ const (
 	PluginSourceDev    = "dev"
 )
 
-// Plugin KV limits.
+// Plugin KV limits. Synced keys travel through the outbox to every device and the object store,
+// so they stay small; local_only keys (machine-local caches, history, offline data) are counted
+// separately with a much larger budget.
 const (
-	PluginKVMaxValueBytes = 256 << 10
-	PluginKVMaxTotalBytes = 5 << 20
+	PluginKVMaxValueBytes      = 256 << 10 // synced key
+	PluginKVMaxTotalBytes      = 10 << 20  // synced keys of one plugin
+	PluginKVMaxLocalValueBytes = 4 << 20   // local_only key
+	PluginKVMaxLocalTotalBytes = 64 << 20  // local_only keys of one plugin
 )
 
 var (
-	ErrPluginKVTooLarge = errors.New("单个键的值超过 256 KB 上限")
-	ErrPluginKVQuota    = errors.New("插件存储总量超过 5 MB 上限")
+	ErrPluginKVTooLarge = errors.New("单个键的值超过上限（同步键 256 KB / 仅本机键 4 MB）")
+	ErrPluginKVQuota    = errors.New("插件存储总量超过上限（同步键共 10 MB / 仅本机键共 64 MB）")
 )
 
 // Plugin is one installed frontend plugin.
@@ -476,16 +480,22 @@ func (s *Store) GetPluginKV(pluginID, key string) (*PluginKV, error) {
 	return &kv, nil
 }
 
-// PluginKVUsage returns the stored bytes of a plugin's KV excluding one key.
-func (s *Store) pluginKVUsage(pluginID, exceptKey string) (int64, error) {
+// pluginKVUsage returns the stored bytes of a plugin's synced (localOnly=false) or local_only KV,
+// excluding one key.
+func (s *Store) pluginKVUsage(pluginID, exceptKey string, localOnly bool) (int64, error) {
 	var n sql.NullInt64
-	err := s.db.QueryRow(`SELECT SUM(LENGTH(value_json) + IFNULL(LENGTH(sealed), 0) + LENGTH(key)) FROM plugin_kv WHERE plugin_id=? AND key<>?`, pluginID, exceptKey).Scan(&n)
+	err := s.db.QueryRow(`SELECT SUM(LENGTH(value_json) + IFNULL(LENGTH(sealed), 0) + LENGTH(key)) FROM plugin_kv
+		WHERE plugin_id=? AND key<>? AND local_only=?`, pluginID, exceptKey, boolToInt(localOnly)).Scan(&n)
 	return n.Int64, err
 }
 
-// PluginKVUsage returns the stored bytes of a plugin's KV.
-func (s *Store) PluginKVUsage(pluginID string) (int64, error) {
-	return s.pluginKVUsage(pluginID, "\x00")
+// PluginKVUsage returns the stored bytes of a plugin's synced and local_only KV.
+func (s *Store) PluginKVUsage(pluginID string) (synced, local int64, err error) {
+	if synced, err = s.pluginKVUsage(pluginID, "\x00", false); err != nil {
+		return 0, 0, err
+	}
+	local, err = s.pluginKVUsage(pluginID, "\x00", true)
+	return synced, local, err
 }
 
 func (s *Store) writeKV(pluginID, key string, value json.RawMessage, secret, localOnly bool, at time.Time) error {
@@ -515,14 +525,18 @@ func (s *Store) SetPluginKV(pluginID, key string, value json.RawMessage, secret,
 	if !json.Valid(value) {
 		return errors.New("值必须是合法 JSON")
 	}
-	if len(value) > PluginKVMaxValueBytes {
+	maxValue, maxTotal := int64(PluginKVMaxValueBytes), int64(PluginKVMaxTotalBytes)
+	if localOnly {
+		maxValue, maxTotal = PluginKVMaxLocalValueBytes, PluginKVMaxLocalTotalBytes
+	}
+	if int64(len(value)) > maxValue {
 		return ErrPluginKVTooLarge
 	}
-	used, err := s.pluginKVUsage(pluginID, key)
+	used, err := s.pluginKVUsage(pluginID, key, localOnly)
 	if err != nil {
 		return err
 	}
-	if used+int64(len(value)+len(key)) > PluginKVMaxTotalBytes {
+	if used+int64(len(value)+len(key)) > maxTotal {
 		return ErrPluginKVQuota
 	}
 	prev, _ := s.GetPluginKV(pluginID, key)

@@ -305,6 +305,18 @@ function InstallView({ hostVersion, onInstalled }: { hostVersion: string; onInst
   )
 }
 
+// Host permission that matches every site: <all_urls>, or a "*" host such as *://*/* or https://*/*.
+const isAllHosts = (h: string) => h === '<all_urls>' || /^(\*|https?):\/\/\*(\/|$)/.test(h)
+
+function HostPattern({ h }: { h: string }) {
+  return (
+    <span className="min-w-0">
+      {isAllHosts(h) && <span className="mr-1.5 rounded bg-tone-warn-soft px-1.5 py-0.5 text-[11px] font-medium text-tone-warn">完全网络访问</span>}
+      <span className="break-all font-mono text-[11.5px] text-body">{h}</span>
+    </span>
+  )
+}
+
 function PermList({ ids, labels, tone }: { ids: string[]; labels: Record<string, string>; tone?: 'add' | 'remove' }) {
   if (!ids.length) return <div className="text-[12px] text-muted-soft">无</div>
   return (
@@ -378,8 +390,8 @@ function PermissionReview({ preview, busy, onCancel, onConfirm }: { preview: Pre
             {preview.hosts.length ? (
               <ul className="space-y-1">
                 {preview.hosts.map((h) => (
-                  <li key={h} className="break-all font-mono text-[11.5px] text-body">
-                    {h}
+                  <li key={h}>
+                    <HostPattern h={h} />
                   </li>
                 ))}
               </ul>
@@ -654,7 +666,7 @@ function PermissionsEditor({ plugin: p, labels }: { plugin: PluginInfo; labels: 
         <div className="divide-y divide-hairline-soft rounded-xl border border-hairline empty:hidden">
           {p.manifest.host_permissions.map((h) => (
             <label key={h} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-              <span className="break-all font-mono text-[12px] text-body">{h}</span>
+              <HostPattern h={h} />
               <Switch checked={p.granted_hosts.includes(h)} disabled={busy} label={h} onChange={(v) => toggleHost(h, v)} />
             </label>
           ))}

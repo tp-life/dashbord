@@ -32,7 +32,7 @@ my-plugin/
 | `entry` / `style` / `icon` | 包内相对路径；`icon` 也可以是 lucide 图标名（如 `timer`） |
 | `shadow_dom` | 默认 `true`（挂载到 Shadow DOM）；`false` 时挂载到普通 DOM，`style` 注入到页面 `<head>` |
 | `permissions` | 能力权限，见下表 |
-| `host_permissions` | `ctx.fetch` 可访问的地址，如 `https://api.github.com/*`、`https://*.example.com/v1/*` |
+| `host_permissions` | `ctx.net.fetch` / `ctx.fetch` 可访问的地址，如 `https://api.github.com/*`、`https://*.example.com/v1/*`；`<all_urls>`（或 `*://*/*`、`https://*/*`）表示「完全网络访问」，安装时会醒目提示 |
 | `settings_schema` | 声明式设置：`text` / `secret` / `number`（`min`/`max`）/ `boolean` / `select`（`options`） |
 | `contributes.page` | 侧边栏页面 `{ title, icon, sub }`；可省略，省略后侧边栏不出现入口，适合只提供工作台组件、右侧面板或命令的插件 |
 | `contributes.widgets[]` | 工作台组件 `{ id, title, description, default_span: 3/4/6/8/12, allow_side }` |
@@ -43,7 +43,7 @@ my-plugin/
 
 | 权限 | 能力 |
 | --- | --- |
-| `storage` | 插件独立的键值存储（每个值 ≤ 256 KB，每个插件共 ≤ 5 MB） |
+| `storage` | 插件独立的键值存储：同步键每个值 ≤ 256 KB、共 ≤ 10 MB；`localOnly` 键每个值 ≤ 4 MB、共 ≤ 64 MB（两者分别计算） |
 | `storage:secret` | 存加密保存的机密值（`{ secret: true }`） |
 | `notify` | 弹出通知（进入通知中心） |
 | `tasks` | 在任务托盘显示后台任务进度 |
@@ -86,7 +86,7 @@ export function deactivate() {}
 ## 5. 数据与多标签页
 
 - `ctx.storage.get/set/remove/keys`：`set(key, value, { secret, localOnly })`。键名 1–128 位字母、数字或 `._:-`，不能以 `__` 开头。
-- `localOnly: true` 的值只留在本机，不参与多端同步（如音量、窗口尺寸）。
+- `localOnly: true` 的值只留在本机，不参与多端同步（如音量、窗口尺寸、缓存、历史记录），配额也更大（见权限表）。需要多端共享的数据才用同步键，尽量保持精简。
 - `ctx.storage.onChange(cb)`：其他标签页写入或多端同步拉取到变化时触发（本标签页自己的写入不触发）。
 - `ctx.getSettings()`：读取 `settings_schema` 的当前值（含机密项，只有插件自己能读到明文）。
 - `ctx.runAsLeader(key, fn)`：同一浏览器的多个标签页里只有一个会执行 `fn`（定时任务、到点提醒放这里），该标签页关闭后由下一个接手。`ctx.isLeaderTab()` 查询当前标签页是否为主标签页。
@@ -94,12 +94,22 @@ export function deactivate() {}
 
 ## 6. 网络
 
-`ctx.fetch(url, { method, headers, body, bodyBase64, responseType: 'text' | 'json' | 'base64', timeoutMs })` 由服务端代发：
+页面里的插件和面板同源运行，直接 `fetch` 第三方地址会被浏览器的 CORS 拦截。宿主在服务端代发请求，用法与原生 `fetch` 一致：
 
-- 只能访问 `host_permissions` 中用户授权的地址；重定向逐跳复查（最多 5 次）。
-- 默认禁止访问本机、局域网、链路本地等内网地址（防 SSRF）；用户可在扩展中心为单个插件打开「允许访问本机与局域网地址」（只对本机生效）。
-- 不转发 Cookie、Host 等头，丢弃响应中的 `Set-Cookie`；直连失败时自动走面板代理。
-- 请求体 ≤ 4 MB、响应 ≤ 10 MB、超时默认 30 秒（最长 60 秒）。
+```js
+const res = await ctx.net.fetch('https://api.github.com/repos/owner/repo', { headers: { Accept: 'application/json' } })
+if (!res.ok) throw new Error(`HTTP ${res.status}`)
+const repo = await res.json()
+
+// 流式读取（大文件、SSE、长轮询）：body 逐块转发，不经内存缓冲，也没有大小上限
+const reader = (await ctx.net.fetch(url, { signal })).body.getReader()
+```
+
+- `ctx.net.fetch(input, init)` 返回标准 `Response`：任意 HTTP 状态码都正常返回（与原生一致，`4xx/5xx` 不抛错），`res.url` 为重定向后的最终地址；`init` 额外支持 `timeoutMs`（等待响应头的超时，默认 30 秒、最长 60 秒），响应体本身不限时长，用 `signal` 取消。
+- 宿主拒绝请求时 Promise 以 `TypeError` 拒绝（同原生网络错误）：地址不在已授权的 `host_permissions` 内、目标是本机/内网地址、超时、请求体超过 32 MB。
+- 只能访问 `host_permissions` 中用户授权的地址；重定向逐跳复查（最多 5 次）。申请 `<all_urls>` 即可访问任意公网地址，但本机与内网地址仍需用户单独开启「允许访问本机与局域网地址」（只对本机生效）。
+- 不转发 Cookie、Origin、Referer、Host、Accept-Encoding 等头，丢弃响应中的 `Set-Cookie`；gzip 等压缩由宿主解开。直连失败时自动走面板代理。
+- 旧接口 `ctx.fetch(url, { method, headers, body, bodyBase64, responseType: 'text' | 'json' | 'base64', timeoutMs })` 仍可用：返回 `{ status, headers, body, url }` 包装对象，请求体 ≤ 4 MB、响应 ≤ 10 MB、整体超时默认 30 秒（最长 60 秒）。新代码建议用 `ctx.net.fetch`。
 
 ## 7. 笔记引用
 
