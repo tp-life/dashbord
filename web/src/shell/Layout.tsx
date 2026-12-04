@@ -759,7 +759,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <ChromeContext.Provider value={chrome}>
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-page text-ink">
-        <div className="flex min-h-0 flex-1" style={{ paddingRight: 'var(--right-dock-w, 0px)' }}>
+        <div className="right-dock-pad flex min-h-0 flex-1" style={{ paddingRight: 'var(--right-dock-w, 0px)' }}>
           <Rail />
           <ModulePanel setSlot={setSlot} />
           <div className="flex min-w-0 flex-1 flex-col">

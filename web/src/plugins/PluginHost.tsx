@@ -338,6 +338,7 @@ export function RightDockHost() {
   const onResizeStart = (e: React.PointerEvent) => {
     if (!current) return
     dragRef.current = { x: e.clientX, w: width }
+    document.documentElement.setAttribute('data-dock-resizing', '')
     ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
   }
   const onResizeMove = (e: React.PointerEvent) => {
@@ -349,6 +350,7 @@ export function RightDockHost() {
   const onResizeEnd = () => {
     if (!dragRef.current) return
     dragRef.current = null
+    document.documentElement.removeAttribute('data-dock-resizing')
     save(pref)
   }
 
@@ -356,12 +358,15 @@ export function RightDockHost() {
   return (
     <aside
       aria-label="插件侧边面板"
-      className={`fixed bottom-[var(--ticker-h,0px)] right-0 top-0 flex border-l border-hairline bg-surface ${narrow && mode === 'open' ? 'z-[45] shadow-2xl' : 'z-[30]'}`}
+      data-mode={mode}
+      className={`right-dock fixed bottom-[var(--ticker-h,0px)] right-0 top-0 flex justify-end overflow-hidden bg-surface ${mode === 'hidden' ? 'invisible' : 'border-l border-hairline'} ${narrow && mode === 'open' ? 'z-[45] shadow-2xl' : 'z-[30]'}`}
       style={{ width: visual }}
-      hidden={mode === 'hidden'}
+      inert={mode === 'hidden' || undefined}
     >
-      {/* Panels: kept mounted once opened; only the current one is visible. */}
-      <div className="relative min-w-0 flex-1 overflow-hidden" hidden={mode !== 'open'}>
+      {/* Panels: kept mounted once opened; only the current one is visible. The panel keeps its full
+          width and is anchored to the strip, so opening/closing slides it instead of squeezing it. */}
+      <div className="relative min-w-0 flex-1 overflow-hidden" inert={mode !== 'open' || undefined} aria-hidden={mode !== 'open' || undefined}>
+        <div className={`right-dock-panel absolute inset-y-0 right-0 ${mode === 'open' ? 'opacity-100' : 'opacity-0'}`} style={{ width }}>
         <div
           role="separator"
           aria-orientation="vertical"
@@ -394,6 +399,7 @@ export function RightDockHost() {
               </div>
             </div>
           ))}
+        </div>
       </div>
       <div className="flex w-11 shrink-0 flex-col items-center gap-1 border-l border-hairline-soft py-2.5">
         {docks.map((p) => {
