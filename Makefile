@@ -87,11 +87,10 @@ uninstall-launchd:
 plugin-sdk:
 	scripts/gen-plugin-sdk.sh
 
-# Zip the demo plugin (install it from 扩展中心 · 前端插件 · 本地 zip).
+# Zip the demo plugins (install them from 扩展中心 · 前端插件 · 本地 zip).
 plugin-example:
 	@mkdir -p $(DIST)
-	cd examples/plugins && rm -f ../../$(DIST)/pomodoro-player.zip && zip -qr ../../$(DIST)/pomodoro-player.zip pomodoro-player
-	@echo "wrote $(DIST)/pomodoro-player.zip"
+	cd examples/plugins && for p in pomodoro-player activity-heatmap; do rm -f ../../$(DIST)/$$p.zip && zip -qr ../../$(DIST)/$$p.zip $$p && echo "wrote $(DIST)/$$p.zip"; done
 
 # Browser end-to-end check of the plugin system (two synced instances + headless Chrome).
 e2e-plugins: build plugin-example

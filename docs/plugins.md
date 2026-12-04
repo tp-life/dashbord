@@ -2,7 +2,8 @@
 
 插件是一个原生 ES 模块，运行在 Dashbord 面板页面里，通过宿主提供的 `ctx` 扩展界面、读写数据。
 设计方案见 `docs/plans/Dashbord 插件系统架构设计方案.md`；类型声明见 `sdk/dashbord-plugin-sdk.d.ts`；
-完整示例见 `examples/plugins/pomodoro-player`（番茄钟 + 白噪音，覆盖全部扩展点）。
+完整示例见 `examples/plugins/pomodoro-player`（番茄钟 + 白噪音，覆盖全部扩展点）；
+`examples/plugins/activity-heatmap`（仿 GitHub 贡献图的每日活跃热力图，演示按设备分键的多端同步数据）。
 
 > 信任模型与 Obsidian 相同：插件与面板运行在同一页面，能做到你授权范围内的一切。只安装可信来源的插件。
 > 权限用来约束宿主 API（数据、网络、通知），不是浏览器级沙箱。
@@ -33,7 +34,7 @@ my-plugin/
 | `permissions` | 能力权限，见下表 |
 | `host_permissions` | `ctx.fetch` 可访问的地址，如 `https://api.github.com/*`、`https://*.example.com/v1/*` |
 | `settings_schema` | 声明式设置：`text` / `secret` / `number`（`min`/`max`）/ `boolean` / `select`（`options`） |
-| `contributes.page` | 侧边栏页面 `{ title, icon, sub }` |
+| `contributes.page` | 侧边栏页面 `{ title, icon, sub }`；可省略，省略后侧边栏不出现入口，适合只提供工作台组件、右侧面板或命令的插件 |
 | `contributes.widgets[]` | 工作台组件 `{ id, title, description, default_span: 3/4/6/8/12, allow_side }` |
 | `contributes.right_dock` | 右侧面板 `{ title, icon, default_width: 260–480 }` |
 | `contributes.note_references[]` | 笔记引用 `{ kind, label, mode: "chip" | "block" }` |
