@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -22,6 +23,7 @@ const (
 	fetchMaxTimeout     = 60 * time.Second
 	fetchMaxBody        = 10 << 20
 	fetchMaxReqBody     = 4 << 20
+	fetchMaxRawReqBody  = 32 << 20 // streaming endpoint: raw bytes, no base64/JSON overhead
 	fetchMaxRedirects   = 5
 )
 
@@ -121,6 +123,8 @@ var forbiddenHeaders = map[string]bool{
 	"cookie": true, "host": true, "connection": true, "proxy-authorization": true, "proxy-connection": true,
 	"transfer-encoding": true, "upgrade": true, "te": true, "trailer": true, "keep-alive": true,
 	"content-length": true, "x-dashbord-session": true, "origin": true, "referer": true,
+	// The transport negotiates gzip itself and hands plugins a decoded body.
+	"accept-encoding": true,
 }
 
 // fetcher performs plugin fetches against granted host patterns.
@@ -148,7 +152,7 @@ func (f *fetcher) checkURL(ctx context.Context, u *url.URL, viaProxy bool) error
 	return nil
 }
 
-func (f *fetcher) client(ctx context.Context, viaProxy bool, timeout time.Duration) (*http.Client, error) {
+func (f *fetcher) client(ctx context.Context, viaProxy bool) (*http.Client, error) {
 	var tr http.RoundTripper
 	switch {
 	case f.transport != nil:
@@ -167,7 +171,6 @@ func (f *fetcher) client(ctx context.Context, viaProxy bool, timeout time.Durati
 		tr = &http.Transport{DialContext: guardedDialer(f.allowLocal).DialContext, TLSHandshakeTimeout: 15 * time.Second, Proxy: nil}
 	}
 	return &http.Client{
-		Timeout:   timeout,
 		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= fetchMaxRedirects {
@@ -178,17 +181,25 @@ func (f *fetcher) client(ctx context.Context, viaProxy bool, timeout time.Durati
 	}, nil
 }
 
-// do runs req directly (dial-time IP checks); on a network failure it retries through proxyd
-// (with pre-resolved IP checks) when a proxy is available.
-func (f *fetcher) do(ctx context.Context, in FetchRequest) (*FetchResponse, error) {
-	u, err := url.Parse(strings.TrimSpace(in.URL))
+// prepared is a validated outbound request.
+type prepared struct {
+	u       *url.URL
+	method  string
+	headers map[string]string
+	body    []byte
+	timeout time.Duration
+}
+
+// prepare validates the target, method and timeout of a plugin request.
+func (f *fetcher) prepare(ctx context.Context, rawURL, method string, headers map[string]string, body []byte, timeoutMs int) (*prepared, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, errors.New("URL 不合法")
 	}
 	if err := f.checkURL(ctx, u, false); err != nil {
 		return nil, err
 	}
-	method := strings.ToUpper(strings.TrimSpace(in.Method))
+	method = strings.ToUpper(strings.TrimSpace(method))
 	if method == "" {
 		method = http.MethodGet
 	}
@@ -197,42 +208,41 @@ func (f *fetcher) do(ctx context.Context, in FetchRequest) (*FetchResponse, erro
 	default:
 		return nil, fmt.Errorf("不支持的请求方法 %s", method)
 	}
-	var body []byte
-	if in.Body != "" {
-		if in.BodyBase64 {
-			if body, err = base64.StdEncoding.DecodeString(in.Body); err != nil {
-				return nil, errors.New("body 不是合法 base64")
-			}
-		} else {
-			body = []byte(in.Body)
-		}
-	}
-	if len(body) > fetchMaxReqBody {
-		return nil, errors.New("请求体超过 4 MB 上限")
-	}
 	timeout := fetchDefaultTimeout
-	if in.TimeoutMs > 0 {
-		timeout = time.Duration(in.TimeoutMs) * time.Millisecond
+	if timeoutMs > 0 {
+		timeout = time.Duration(timeoutMs) * time.Millisecond
 	}
 	if timeout > fetchMaxTimeout {
 		timeout = fetchMaxTimeout
 	}
+	return &prepared{u: u, method: method, headers: headers, body: body, timeout: timeout}, nil
+}
 
+// open sends the request directly (dial-time IP checks); on a network failure it retries through
+// proxyd (with pre-resolved IP checks) when a proxy is available. The timeout bounds the wait for
+// response headers; the returned body is bounded by ctx only, and release must be called after it
+// has been read.
+func (f *fetcher) open(ctx context.Context, pr *prepared) (resp *http.Response, release func(), err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(pr.timeout, cancel)
 	attempt := func(viaProxy bool) (*http.Response, error) {
 		if viaProxy {
-			if err := f.checkURL(ctx, u, true); err != nil {
+			if err := f.checkURL(ctx, pr.u, true); err != nil {
 				return nil, err
 			}
 		}
-		c, err := f.client(ctx, viaProxy, timeout)
+		c, err := f.client(ctx, viaProxy)
 		if err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, method, u.String(), strings.NewReader(string(body)))
+		req, err := http.NewRequestWithContext(ctx, pr.method, pr.u.String(), bytes.NewReader(pr.body))
 		if err != nil {
 			return nil, err
 		}
-		for k, v := range in.Headers {
+		if len(pr.body) == 0 {
+			req.Body, req.ContentLength = http.NoBody, 0
+		}
+		for k, v := range pr.headers {
 			if forbiddenHeaders[strings.ToLower(strings.TrimSpace(k))] || strings.ContainsAny(k+v, "\r\n") {
 				continue
 			}
@@ -243,31 +253,75 @@ func (f *fetcher) do(ctx context.Context, in FetchRequest) (*FetchResponse, erro
 		}
 		return c.Do(req)
 	}
-	resp, err := attempt(false)
+	resp, err = attempt(false)
 	if err != nil && !errors.Is(err, ErrBlockedAddress) && f.proxy != nil && f.transport == nil && ctx.Err() == nil {
 		if r2, err2 := attempt(true); err2 == nil {
 			resp, err = r2, nil
 		}
 	}
+	timedOut := !timer.Stop()
 	if err != nil {
+		cancel()
 		if errors.Is(err, ErrBlockedAddress) {
-			return nil, ErrBlockedAddress
+			return nil, nil, ErrBlockedAddress
 		}
-		return nil, fmt.Errorf("请求失败：%w", err)
+		if timedOut {
+			return nil, nil, fmt.Errorf("请求超时（%s 内未收到响应）", pr.timeout)
+		}
+		return nil, nil, fmt.Errorf("请求失败：%w", err)
 	}
-	defer resp.Body.Close()
+	return resp, func() { resp.Body.Close(); cancel() }, nil
+}
+
+// responseHeaders returns the upstream headers a plugin may see (no Set-Cookie).
+func responseHeaders(resp *http.Response) http.Header {
+	out := http.Header{}
+	for k, v := range resp.Header {
+		if strings.EqualFold(k, "Set-Cookie") || strings.EqualFold(k, "Set-Cookie2") {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// do runs a buffered (JSON-wrapped) fetch: the whole exchange is bounded by the timeout and the
+// response body by fetchMaxBody.
+func (f *fetcher) do(ctx context.Context, in FetchRequest) (*FetchResponse, error) {
+	var body []byte
+	if in.Body != "" {
+		if in.BodyBase64 {
+			var err error
+			if body, err = base64.StdEncoding.DecodeString(in.Body); err != nil {
+				return nil, errors.New("body 不是合法 base64")
+			}
+		} else {
+			body = []byte(in.Body)
+		}
+	}
+	if len(body) > fetchMaxReqBody {
+		return nil, errors.New("请求体超过 4 MB 上限")
+	}
+	pr, err := f.prepare(ctx, in.URL, in.Method, in.Headers, body, in.TimeoutMs)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, pr.timeout)
+	defer cancel()
+	resp, release, err := f.open(ctx, pr)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, fetchMaxBody+1))
 	if err != nil {
 		return nil, fmt.Errorf("读取响应失败：%w", err)
 	}
 	if len(raw) > fetchMaxBody {
-		return nil, errors.New("响应体超过 10 MB 上限（大文件请直接用 <audio>/<img> 加载远端地址）")
+		return nil, errors.New("响应体超过 10 MB 上限（大文件请改用 ctx.net.fetch 流式读取）")
 	}
 	out := &FetchResponse{Status: resp.StatusCode, Headers: map[string]string{}, URL: resp.Request.URL.String()}
-	for k, v := range resp.Header {
-		if strings.EqualFold(k, "Set-Cookie") {
-			continue
-		}
+	for k, v := range responseHeaders(resp) {
 		out.Headers[strings.ToLower(k)] = strings.Join(v, ", ")
 	}
 	switch in.ResponseType {

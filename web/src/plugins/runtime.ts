@@ -1,7 +1,7 @@
 import { api } from '../api'
 import { openLink } from '../shell/live'
 import { clearRuntime, getPluginsState, pluginsSettled, SAFE_MODE, setPluginContext, subscribePlugins, updateRuntime, type MountFn } from './store'
-import type { CleanupFn, DashbordPluginContext, DashbordPluginModule, FetchInit, FetchResult, PluginInfo, StorageChange } from './types'
+import type { CleanupFn, DashbordPluginContext, DashbordPluginModule, FetchInit, FetchResult, NetFetchInit, PluginInfo, StorageChange } from './types'
 
 /*
  * Plugin runtime (docs/plans/Dashbord 插件系统架构设计方案.md §6.1–6.4).
@@ -166,6 +166,61 @@ async function host<T>(pid: string, path: string, init?: RequestInit): Promise<T
   })
 }
 
+/** Statuses whose Response must not carry a body. */
+const NULL_BODY_STATUS = new Set([101, 103, 204, 205, 304])
+
+/**
+ * ctx.net.fetch: sends the request through /fetch/stream and rebuilds the upstream response from
+ * the X-Plugin-Fetch-* headers, streaming the body through unchanged.
+ */
+async function netFetch(pid: string, input: string | URL | Request, init?: NetFetchInit): Promise<Response> {
+  const { timeoutMs, ...rest } = init || {}
+  const req = new Request(input, rest)
+  const headers: Record<string, string> = {}
+  req.headers.forEach((v, k) => {
+    headers[k] = v
+  })
+  const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer()
+  const meta = JSON.stringify({ url: req.url, method: req.method, headers, timeout_ms: timeoutMs })
+  const res = await fetch(`/api/plugin-host/v1/${encodeURIComponent(pid)}/fetch/stream`, {
+    method: 'POST',
+    headers: { 'X-Dashbord-Tab': TAB_ID, 'X-Plugin-Fetch': encodeURIComponent(meta), 'Content-Type': 'application/octet-stream' },
+    body: body && body.byteLength ? body : undefined,
+    signal: req.signal,
+  })
+  const status = Number(res.headers.get('X-Plugin-Fetch-Status'))
+  if (!status) {
+    let msg = `HTTP ${res.status}`
+    try {
+      msg = (await res.json())?.error || msg
+    } catch {
+      // not JSON
+    }
+    throw new TypeError(`插件网络请求失败：${msg}`)
+  }
+  const upstream = new Headers()
+  try {
+    const pairs = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(res.headers.get('X-Plugin-Fetch-Headers') || ''), (c) => c.charCodeAt(0)))) as [string, string][]
+    for (const [k, v] of pairs) {
+      try {
+        upstream.append(k, v)
+      } catch {
+        // header name/value the Headers API refuses
+      }
+    }
+  } catch {
+    // malformed header block: keep an empty set
+  }
+  const out = new Response(NULL_BODY_STATUS.has(status) || req.method === 'HEAD' ? null : res.body, {
+    status: status >= 200 && status <= 599 ? status : 502,
+    headers: upstream,
+  })
+  const finalURL = res.headers.get('X-Plugin-Fetch-Url') || req.url
+  Object.defineProperty(out, 'url', { value: finalURL })
+  Object.defineProperty(out, 'redirected', { value: finalURL !== req.url })
+  return out
+}
+
 const json = (method: string, body?: unknown): RequestInit => ({ method, body: body === undefined ? undefined : JSON.stringify(body) })
 
 function addTo<T>(map: Map<string, Set<T>>, id: string, v: T): CleanupFn {
@@ -247,6 +302,9 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
       onChange: (cb) => track(addTo(storageListeners, pid, cb)),
     },
 
+    net: {
+      fetch: (input, init) => netFetch(pid, input, init),
+    },
     fetch: (url: string, init?: FetchInit) =>
       host<FetchResult>(
         pid,

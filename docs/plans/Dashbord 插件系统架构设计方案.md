@@ -174,6 +174,8 @@ Dashbord 定位为个人本机工作台，目前已内置项目/部署、本机�
   * **抗 DNS Rebinding 的 SSRF 防护**：必须在自定义 `net.Dialer` / `DialContext` 建连阶段校验解析后的真实目标 IP，默认拒绝回环地址（`127.0.0.1`、`::1`）、内网保留段（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`fc00::/7`、`fe80::/10`）及多播/未指定地址，除非该插件已获得用户的显式本机例外授权（`allow_local_network = 1`，可审计、可随时撤销）。
   * **重定向复验**：自定义 `CheckRedirect`（最多 5 跳），每一跳重定向目标都必须重新通过 `granted_hosts` 白名单与内网 IP 校验，防止开放重定向绕过。
   * **体积与头隔离**：限制请求超时（默认 30s，上限 60s）与响应体上限（默认 10 MB），严禁透传面板 Cookie / Authorization 头。大体积流媒体（如长音频）建议打包在插件 `assets/` 或由 `<audio>` 直接播放远端 URL，不经 `/fetch` 缓冲。
+  * **流式代理（`POST /fetch/stream`，SDK `ctx.net.fetch`）**：请求元数据（url/method/headers/timeout_ms）放在 URL 编码的 `X-Plugin-Fetch` 请求头，请求体为原始字节（≤ 32 MB）；成功时 HTTP 200，上游状态码、最终 URL 与响应头分别放在 `X-Plugin-Fetch-Status` / `X-Plugin-Fetch-Url` / `X-Plugin-Fetch-Headers`（base64 JSON 键值对，剔除 `Set-Cookie`），响应体逐块转发并 flush（不缓冲、不限大小）；没有 `X-Plugin-Fetch-Status` 的响应即宿主错误（JSON `{error}`），SDK 以 `TypeError` 拒绝。超时只约束到收到响应头为止，之后由浏览器端 `signal` 取消。白名单、SSRF、重定向复验与 `/fetch` 完全一致。
+  * **完全网络访问**：`host_permissions` 允许 `<all_urls>`、`*://*/*`、`https://*/*`（主机为 `*`），安装预览给出醒目警告、权限面板标注「完全网络访问」；SSRF 防护不因此放宽，内网仍需 `allow_local_network`。
 
 ---
 
@@ -238,7 +240,7 @@ CREATE INDEX IF NOT EXISTS idx_plugin_sched_range ON plugin_schedule_items(start
   * `pending_download`：`source = "github"` 且数据库有记录（如多端同步拉回），但本机 `~/.dashbord/plugins/<id>/<version>/` 尚未下载；
   * `local_only`：`source = "local"` 且本机缺少文件（如另一台设备通过 zip 安装后同步了清单）；
   * `missing_dev_dir`：`source = "dev"` 但 `dev_path` 不存在或缺少 `manifest.json`。
-* **KV 容量与同步保护**：后端强制单 key 值上限 **`256 KB`**、单插件 `plugin_kv` 总容量上限 **`5 MB`**；`local_only = 1` 的写入不触发 `RecordSyncChange`；若已有同步 key 被改为 `local_only = 1`，需同时发出对应同步墓碑以保持远端收敛。
+* **KV 容量与同步保护**：同步键与 `local_only` 键分别计量——同步键单值上限 **`256 KB`**、单插件总量 **`10 MB`**（会进 outbox 与对象存储，保持精简）；`local_only` 键单值上限 **`4 MB`**、单插件总量 **`64 MB`**（只在本机，适合缓存与历史）；`local_only = 1` 的写入不触发 `RecordSyncChange`；若已有同步 key 被改为 `local_only = 1`，需同时发出对应同步墓碑以保持远端收敛。
 * **日程项生命周期**：`schedule.ExternalSource` 查询 `plugin_schedule_items` 时自动关联 `plugins.enabled = 1`（停用插件后其外部日程立即隐藏且停止提醒）；卸载插件时默认清理该插件的 `plugin_schedule_items`。
 
 ---
@@ -266,7 +268,7 @@ CREATE INDEX IF NOT EXISTS idx_plugin_sched_range ON plugin_schedule_items(start
 
 所有接口均校验插件存在、已启用且具备对应 `granted_perms`：
 
-1. **KV 存储（`storage` / `storage:secret`）**：`GET /kv`、`GET/PUT/DELETE /kv/{key}`（支持 `secret` 与 `local_only` 参数，校验 256 KB 单键 / 5 MB 总配额，变更后广播 `plugins.kv_changed`）。
+1. **KV 存储（`storage` / `storage:secret`）**：`GET /kv`、`GET/PUT/DELETE /kv/{key}`（支持 `secret` 与 `local_only` 参数，校验同步键 256 KB 单键 / 10 MB 总量、`local_only` 键 4 MB 单键 / 64 MB 总量；`GET /kv` 返回两类用量，变更后广播 `plugins.kv_changed`）。
 2. **受限跨域代理（`host_permissions`）**：`POST /fetch`（自动走 `ProxyResolver` + DialContext SSRF 防护 + 重定向复验）。
 3. **通知、任务与活动（`notify` / `tasks` / `activity`）**：`POST /notify`、`POST /tasks`、`PATCH /tasks/{taskId}`、`POST /activity`，统一发布至 `events.Bus` 与 SSE 流；插件任务标记归属 `plugin:<id>`，插件停用/卸载或长时间无心跳时自动标记 `cancelled` 避免僵尸任务常驻顶栏。
 4. **日程与待办（`schedule:*` / `todos:*`）**：日程/待办 CRUD + `PUT/DELETE /schedule/external/{externalId}`（接入 `schedule.ExternalSource`，关浏览器后后端仍可到点提醒）。
@@ -475,7 +477,7 @@ export interface DashbordPluginContext {
 ## 8. 分期实施路线图
 
 * **Phase 1（核心底座、开发体验与最小闭环）**
-  * 后端：`plugins` / `plugin_kv` 表（含 `dev_path`、`local_only`、`granted_hosts`、`allow_local_network`）、本地 `.zip` / GitHub（复用 `ProxyResolver` + GitHub Token） / `dev` 目录链接安装、权限扩容比对、受 `apiAuthMiddleware` 保护的静态托管、KV（含 256 KB / 5 MB 限额）与抗 DNS Rebinding SSRF 代理、通知/任务/活动 API。
+  * 后端：`plugins` / `plugin_kv` 表（含 `dev_path`、`local_only`、`granted_hosts`、`allow_local_network`）、本地 `.zip` / GitHub（复用 `ProxyResolver` + GitHub Token） / `dev` 目录链接安装、权限扩容比对、受 `apiAuthMiddleware` 保护的静态托管、KV（同步键 256 KB / 10 MB、本机键 4 MB / 64 MB 分别限额）与抗 DNS Rebinding SSRF 代理、通知/任务/活动 API。
   * 前端：统一「扩展中心」（外部连接器 | 前端插件）、ESM 并行加载器与生命周期清理、默认 Shadow DOM 容器与 Design Token 契约、`?safe_mode=1` 安全模式、URL Hash 延迟解析修复 + 官方类型定义（`dashbord-plugin-sdk.d.ts`）与 1 个演示插件。
 * **Phase 2（工作台融合、右侧常驻 Dock 与生态能力）**
   * 布局与交互：`workspace/layout.go` 支持 `plugin:*` Widget 持久化与首页网格渲染、`AppShell` 全局 `RightDockHost`（三态 + 保活 + 多插件切换 + `--right-dock-w` 避让 `CornerDock`/Toast）、插件页可选 `ctx.setPageNav` 二级侧栏、⌘K 命令注册。

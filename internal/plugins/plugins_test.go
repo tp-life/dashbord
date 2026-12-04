@@ -3,14 +3,17 @@ package plugins
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/base64"
 
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -179,6 +182,26 @@ func TestHostPatternsAndSemver(t *testing.T) {
 			t.Errorf("%s: got %v want %v", u, got, want)
 		}
 	}
+	// Full network access patterns.
+	for _, all := range []string{AllURLs, "*://*/*", "https://*/*"} {
+		if !IsAllHosts(all) {
+			t.Errorf("%s should be an all-hosts pattern", all)
+		}
+	}
+	if IsAllHosts("https://*.example.com/*") || IsAllHosts("https://api.github.com/*") {
+		t.Error("scoped pattern reported as all-hosts")
+	}
+	for u, want := range map[string]bool{"https://any.site/x": true, "http://1.2.3.4:81/": true, "ftp://x/": false} {
+		if got := MatchHosts([]string{AllURLs}, u); got != want {
+			t.Errorf("<all_urls> %s: got %v want %v", u, got, want)
+		}
+	}
+	if MatchHosts([]string{"https://*/*"}, "http://a.com/") {
+		t.Error("https://*/* matched http")
+	}
+	if _, err := compilePattern("https://*foo.com/*"); err == nil {
+		t.Error("partial host wildcard accepted")
+	}
 	if CompareSemver("1.10.0", "1.9.9") != 1 || CompareSemver("1.0.0-beta", "1.0.0") != -1 || CompareSemver("v2.0.0", "2.0.0") != 0 {
 		t.Fatal("semver compare")
 	}
@@ -320,17 +343,35 @@ func TestHostKVPermissionsAndQuota(t *testing.T) {
 	if code := e.do("PUT", "/api/plugin-host/v1/kvp/kv/big", map[string]any{"value": big}, nil); code != 413 {
 		t.Fatalf("oversize: %d", code)
 	}
-	// total quota: 21 × 250 KB > 5 MB
+	// local_only keys get a larger per-key limit.
+	if code := e.do("PUT", "/api/plugin-host/v1/kvp/kv/bigLocal", map[string]any{"value": big, "local_only": true}, nil); code != 200 {
+		t.Fatalf("local_only 256 KB+ value: %d", code)
+	}
+	// total synced quota: 41 × 250 KB > 10 MB (local_only bytes are counted separately)
 	chunk := strings.Repeat("b", 250<<10)
 	quotaHit := false
-	for i := 0; i < 25; i++ {
-		if code := e.do("PUT", "/api/plugin-host/v1/kvp/kv/k"+string(rune('a'+i)), map[string]any{"value": chunk}, nil); code == 413 {
+	for i := 0; i < 45; i++ {
+		if code := e.do("PUT", "/api/plugin-host/v1/kvp/kv/k"+strconv.Itoa(i), map[string]any{"value": chunk}, nil); code == 413 {
 			quotaHit = true
 			break
 		}
 	}
 	if !quotaHit {
 		t.Fatal("total quota not enforced")
+	}
+	var usage struct {
+		Used       int64 `json:"used_bytes"`
+		Quota      int64 `json:"quota_bytes"`
+		LocalUsed  int64 `json:"local_used_bytes"`
+		LocalQuota int64 `json:"local_quota_bytes"`
+	}
+	e.do("GET", "/api/plugin-host/v1/kvp/kv", nil, &usage)
+	if usage.Used > usage.Quota || usage.Quota != store.PluginKVMaxTotalBytes || usage.LocalUsed < int64(len(big)) || usage.LocalQuota != store.PluginKVMaxLocalTotalBytes {
+		t.Fatalf("usage report: %+v", usage)
+	}
+	// The synced quota being full does not block local_only writes.
+	if code := e.do("PUT", "/api/plugin-host/v1/kvp/kv/cache", map[string]any{"value": chunk, "local_only": true}, nil); code != 200 {
+		t.Fatalf("local write with synced quota full: %d", code)
 	}
 	// local_only never enters the outbox; synced keys do.
 	before, _ := e.st.CountSyncOutbox()
@@ -395,6 +436,80 @@ func TestFetchSSRFAndWhitelist(t *testing.T) {
 	n2, _ := e.st.CountSyncOutbox()
 	if n2[store.SyncModPlugins] != n[store.SyncModPlugins] {
 		t.Fatal("allow_local_network toggle was synced")
+	}
+}
+
+func TestFetchStream(t *testing.T) {
+	e := newEnv(t)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != "" || r.Header.Get("Accept-Encoding") == "identity" {
+			w.WriteHeader(500)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Set-Cookie", "upstream=1")
+		w.Header().Add("X-Multi", "a")
+		w.Header().Add("X-Multi", "b")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusTeapot)
+		_, _ = w.Write([]byte(r.Method + ":" + r.Header.Get("X-Token") + ":" + string(body)))
+	}))
+	defer target.Close()
+	e.install(makeZip(t, map[string]string{"manifest.json": manifestJSON("streamy", "1.0.0", nil, []string{AllURLs}, nil), "index.js": "x"}))
+
+	send := func(meta map[string]any, body string) *http.Response {
+		raw, _ := json.Marshal(meta)
+		req, _ := http.NewRequest("POST", e.srv.URL+"/api/plugin-host/v1/streamy/fetch/stream", strings.NewReader(body))
+		req.Header.Set(hdrFetchMeta, url.PathEscape(string(raw)))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	meta := map[string]any{"url": target.URL + "/x", "method": "PUT", "headers": map[string]string{"X-Token": "t1", "Cookie": "a=b", "Accept-Encoding": "identity"}}
+
+	// <all_urls> still keeps the SSRF guard: loopback is a host error (no status header).
+	resp := send(meta, "hi")
+	resp.Body.Close()
+	if resp.StatusCode != 403 || resp.Header.Get(hdrFetchStatus) != "" {
+		t.Fatalf("loopback via <all_urls>: %d %q", resp.StatusCode, resp.Header.Get(hdrFetchStatus))
+	}
+	allow := true
+	if _, err := e.st.SetPluginGrants("streamy", nil, nil, &allow); err != nil {
+		t.Fatal(err)
+	}
+	resp = send(meta, "hi")
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get(hdrFetchStatus) != "418" || string(body) != "PUT:t1:hi" {
+		t.Fatalf("stream: %d %q %q", resp.StatusCode, resp.Header.Get(hdrFetchStatus), body)
+	}
+	if !strings.HasPrefix(resp.Header.Get(hdrFetchURL), target.URL) {
+		t.Fatalf("final url %q", resp.Header.Get(hdrFetchURL))
+	}
+	rawHdr, _ := base64.StdEncoding.DecodeString(resp.Header.Get(hdrFetchHeaders))
+	var pairs [][2]string
+	_ = json.Unmarshal(rawHdr, &pairs)
+	multi := 0
+	for _, p := range pairs {
+		if p[0] == "set-cookie" {
+			t.Fatal("Set-Cookie forwarded")
+		}
+		if p[0] == "x-multi" {
+			multi++
+		}
+	}
+	if multi != 2 {
+		t.Fatalf("multi-value header pairs: %v", pairs)
+	}
+	// Malformed meta → 400 host error.
+	req, _ := http.NewRequest("POST", e.srv.URL+"/api/plugin-host/v1/streamy/fetch/stream", nil)
+	req.Header.Set(hdrFetchMeta, "%zz")
+	r2, _ := http.DefaultClient.Do(req)
+	r2.Body.Close()
+	if r2.StatusCode != 400 {
+		t.Fatalf("bad meta: %d", r2.StatusCode)
 	}
 }
 

@@ -25,11 +25,12 @@
     { "section": "3.3", "req": "Static hosting behind the panel auth middleware, nosniff, immutable vs no-store caching", "go": ["internal/plugins/TestStaticAssetsRequireAuth", "internal/plugins/TestInstallServeUpgradeAndUninstall", "internal/plugins/TestDevLinkAndSettings"], "e2e": ["plugin asset served with nosniff"] },
     { "section": "3.3", "req": "fetch: whitelist, dial-time private-IP guard, per-hop redirect checks", "go": ["internal/plugins/TestFetchSSRFAndWhitelist", "internal/plugins/TestHostPatternsAndSemver"] },
     { "section": "3.3", "req": "fetch: allow_local_network exception, local only, revocable from the UI", "go": ["internal/plugins/TestFetchSSRFAndWhitelist"], "e2e": ["allow_local_network switch grants and revokes"] },
+    { "section": "3.3", "req": "fetch/stream: standard Response via X-Plugin-Fetch-* headers, streamed body, <all_urls> keeps the SSRF guard", "go": ["internal/plugins/TestFetchStream", "internal/plugins/TestHostPatternsAndSemver"] },
     { "section": "3.3", "req": "fetch: never forwards panel Cookie/Authorization, drops Set-Cookie, timeout and 10 MB limits", "go": ["internal/plugins/TestFetchHeadersTimeoutAndSize", "internal/plugins/TestFetchSSRFAndWhitelist"] },
 
     { "section": "4", "req": "Tables plugins / plugin_kv / plugin_schedule_items in SQLite", "go": ["internal/store/TestPluginKVQuotaSecretsAndOutbox", "internal/plugins/TestForwardTasksAndCalendar"] },
     { "section": "4.1", "req": "Derived install_state: ready / pending_download / local_only / missing_dev_dir", "go": ["internal/plugins/TestGitHubInstallPrefersReleaseAsset", "internal/plugins/TestDevLinkAndSettings", "internal/syncer/adapters/TestPluginsBidirectionalExclusionsAndZeroByte"], "e2e": ["install_state ready, enabled"] },
-    { "section": "4.1", "req": "KV limits 256 KB per value / 5 MB per plugin; secrets sealed at rest", "go": ["internal/store/TestPluginKVQuotaSecretsAndOutbox", "internal/plugins/TestHostKVPermissionsAndQuota"] },
+    { "section": "4.1", "req": "KV limits counted separately: synced 256 KB per value / 10 MB per plugin, local_only 4 MB / 64 MB; secrets sealed at rest", "go": ["internal/store/TestPluginKVQuotaSecretsAndOutbox", "internal/plugins/TestHostKVPermissionsAndQuota"] },
     { "section": "4.1", "req": "local_only writes stay out of the outbox; synced → local_only leaves a tombstone", "go": ["internal/store/TestPluginKVQuotaSecretsAndOutbox", "internal/store/TestPluginKVBecomingLocalOnlyLeavesTombstone"], "e2e": ["local_only KV stays on device A"] },
     { "section": "4.1", "req": "Disabled plugin's calendar items hidden; uninstall removes them", "go": ["internal/plugins/TestForwardTasksAndCalendar", "internal/store/TestPluginKVQuotaSecretsAndOutbox"] },
 

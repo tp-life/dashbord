@@ -84,6 +84,11 @@ export interface FetchInit {
   timeoutMs?: number
 }
 
+export interface NetFetchInit extends RequestInit {
+  /** Time to wait for response headers (ms, default 30 000, max 60 000). The body is not limited; abort with `signal`. */
+  timeoutMs?: number
+}
+
 export interface FetchResult {
   status: number
   headers: Record<string, string>
@@ -147,7 +152,19 @@ export interface DashbordPluginContext {
   }
 
   // Host infrastructure
+  /** Buffered cross-origin request through the host (JSON-wrapped result; response ≤ 10 MB). Prefer `net.fetch`. */
   fetch(url: string, init?: FetchInit): Promise<FetchResult>
+  net: {
+    /**
+     * Cross-origin `fetch` through the host with the native signature: resolves to a standard
+     * `Response` (any upstream status, streamed body: `.json()`, `.blob()`, `.body.getReader()`, SSE…).
+     * Rejects (like native fetch) when the host refuses the request: address outside the granted
+     * `host_permissions`, local/LAN address without the local network exception, timeout before
+     * response headers (`timeoutMs`, default 30 s, max 60 s), or request body > 32 MB.
+     * Cookie / Origin / Referer headers are never forwarded and `Set-Cookie` is never returned.
+     */
+    fetch(input: string | URL | Request, init?: NetFetchInit): Promise<Response>
+  }
   notify(input: { severity?: 'info' | 'ok' | 'warn' | 'error'; title: string; detail?: string; tab?: string; ref?: string }): Promise<void>
   tasks: {
     start(input: { title: string; stage?: string; tab?: string; ref?: string }): Promise<string>

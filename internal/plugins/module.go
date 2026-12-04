@@ -417,6 +417,12 @@ func (m *Module) preview(s *stagedInstall) Preview {
 	if w := m.hostVersionWarning(s.manifest); w != "" {
 		p.Warnings = append(p.Warnings, w)
 	}
+	for _, h := range s.manifest.HostPermissions {
+		if IsAllHosts(h) {
+			p.Warnings = append(p.Warnings, fmt.Sprintf("该插件申请「完全网络访问」（%s）：可经面板服务端访问任意公网地址。请只为信任的插件授权；本机与局域网地址仍默认拦截。", h))
+			break
+		}
+	}
 	if cur, err := m.st.GetPlugin(s.manifest.ID); err == nil {
 		v := m.view(*cur)
 		p.Existing = &v
