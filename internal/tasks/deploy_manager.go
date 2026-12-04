@@ -74,6 +74,7 @@ type DeployTaskRequest struct {
 	ArtifactID    string   `json:"artifact_id"`
 	BuildNow      bool     `json:"build_now"`
 	SkipBuild     bool     `json:"skip_build"`
+	Incremental   bool     `json:"incremental"`
 	OverridePath  string   `json:"override_path"`
 	TargetVersion string   `json:"target_version"`
 	Notes         string   `json:"notes"`
@@ -334,6 +335,7 @@ func (m *DeployManager) startSingle(req DeployTaskRequest) (*DeployTaskSnapshot,
 				ArtifactID:   req.ArtifactID,
 				BuildNow:     req.BuildNow,
 				SkipBuild:    req.SkipBuild,
+				Incremental:  req.Incremental,
 				OverridePath: req.OverridePath,
 				Notes:        req.Notes,
 				Action:       req.Action,
@@ -481,10 +483,11 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 			task.setInstanceState(t.dep.ID, "running", "正在发布...")
 			task.emitLog(t.dep.ID, t.label, "deploy", fmt.Sprintf("开始发布实例 %s (%s)", t.label, t.dep.RemoteDir))
 			_, err := m.deployer.Deploy(ctx, t.dep.ID, deployer.DeployOptions{
-				ArtifactID: artifactByArch[t.arch],
-				BuildNow:   false,
-				Action:     action,
-				Notes:      req.Notes,
+				ArtifactID:  artifactByArch[t.arch],
+				BuildNow:    false,
+				Incremental: req.Incremental,
+				Action:      action,
+				Notes:       req.Notes,
 			}, func(stage, msg string) {
 				task.emitLog(t.dep.ID, t.label, stage, msg)
 			})

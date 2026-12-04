@@ -45,6 +45,7 @@ func (s *Server) handleWSDeploy(w http.ResponseWriter, r *http.Request) {
 		ArtifactID    string `json:"artifact_id"`
 		BuildNow      bool   `json:"build_now"`
 		SkipBuild     bool   `json:"skip_build"`
+		Incremental   bool   `json:"incremental"`
 		OverridePath  string `json:"override_path"`
 		Notes         string `json:"notes"`
 		Action        string `json:"action"` // deploy | config_sync
@@ -89,6 +90,7 @@ func (s *Server) handleWSDeploy(w http.ResponseWriter, r *http.Request) {
 		ArtifactID:   req.ArtifactID,
 		BuildNow:     req.BuildNow,
 		SkipBuild:    req.SkipBuild,
+		Incremental:  req.Incremental,
 		OverridePath: req.OverridePath,
 		Notes:        req.Notes,
 		Action:       req.Action,
@@ -123,6 +125,7 @@ func (s *Server) handleWSDeployBatch(w http.ResponseWriter, r *http.Request) {
 		ArtifactID    string   `json:"artifact_id"`
 		BuildNow      bool     `json:"build_now"`
 		SkipBuild     bool     `json:"skip_build"`
+		Incremental   bool     `json:"incremental"`
 		Notes         string   `json:"notes"`
 		Action        string   `json:"action"` // deploy | config_sync
 	}
@@ -244,10 +247,11 @@ func (s *Server) handleWSDeployBatch(w http.ResponseWriter, r *http.Request) {
 		emitStatus(t.dep.ID, "running", "正在部署...")
 		emit(t.dep.ID, t.label, "deploy", fmt.Sprintf("开始部署实例 %s (%s)", t.label, t.dep.RemoteDir))
 		_, err := s.Deployer.Deploy(ctx, t.dep.ID, deployer.DeployOptions{
-			ArtifactID: artifactByArch[t.arch],
-			BuildNow:   false,
-			Action:     action,
-			Notes:      req.Notes,
+			ArtifactID:  artifactByArch[t.arch],
+			BuildNow:    false,
+			Incremental: req.Incremental,
+			Action:      action,
+			Notes:       req.Notes,
 		}, func(stage, msg string) {
 			emit(t.dep.ID, t.label, stage, msg)
 		})

@@ -3,6 +3,7 @@ import {
   Archive,
   CheckCircle2,
   FolderOpen,
+  FolderX,
   History,
   Loader2,
   Minimize2,
@@ -18,18 +19,30 @@ import {
 import { api, formatBytes, formatTime, wsUrl } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import { FolderPickerModal } from './FolderPickerModal'
-import type { Artifact, DeployLogEntry, Deployment, DeployTask } from '../../../types'
+import { IgnorePatternsEditor } from './IgnorePatternsEditor'
+import type { Artifact, DeployLogEntry, Deployment, DeployTask, Project } from '../../../types'
 
 interface Props {
   deployment: Deployment | null
+  project?: Project
   deployTasks: DeployTask[]
   autoStart?: boolean
   onTasksChange: () => void
+  onProjectUpdated?: () => void
   onClose: () => void
   onFinished: () => void
 }
 
-export function DeployModal({ deployment, deployTasks, autoStart = false, onTasksChange, onClose, onFinished }: Props) {
+export function DeployModal({
+  deployment,
+  project,
+  deployTasks,
+  autoStart = false,
+  onTasksChange,
+  onProjectUpdated,
+  onClose,
+  onFinished,
+}: Props) {
   const [tab, setTab] = useState<'build' | 'artifact' | 'config' | 'rollback'>('build')
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
   const [selectedArtifactId, setSelectedArtifactId] = useState('')
@@ -37,8 +50,14 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
   const [loadingRemote, setLoadingRemote] = useState(false)
   const [notes, setNotes] = useState('')
   const [skipBuild, setSkipBuild] = useState(false)
+  const [incremental, setIncremental] = useState(false)
   const [overridePath, setOverridePath] = useState('')
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [ignoreOpen, setIgnoreOpen] = useState(false)
+  const [ignorePickerOpen, setIgnorePickerOpen] = useState(false)
+  const [ignorePatterns, setIgnorePatterns] = useState<string[]>([])
+  const [savingIgnores, setSavingIgnores] = useState(false)
+  const [ignoreHint, setIgnoreHint] = useState('')
 
   const [activeTaskId, setActiveTaskId] = useState('')
   const [running, setRunning] = useState(false)
@@ -47,12 +66,19 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
   const wsRef = useRef<WebSocket | null>(null)
   const endRef = useRef<HTMLDivElement | null>(null)
 
-  useEscape(Boolean(deployment) && !pickerOpen, onClose)
+  useEscape(Boolean(deployment) && !pickerOpen && !ignorePickerOpen, onClose)
+
+  useEffect(() => {
+    setIgnorePatterns(project?.ignore_patterns || [])
+  }, [project?.id, project?.ignore_patterns])
 
   useEffect(() => {
     if (!deployment) return
     setSkipBuild(false)
+    setIncremental(false)
     setOverridePath('')
+    setIgnoreOpen(false)
+    setIgnoreHint('')
     setTab(deployment.process_mode === 'legacy' ? 'config' : 'build')
     api<Artifact[]>(`/api/projects/${deployment.project_id}/artifacts`)
       .then((list) => {
@@ -74,7 +100,7 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
       setResultState('idle')
       setRunning(false)
       if (autoStart && deployment.process_mode !== 'legacy') {
-        startTask({ mode: 'deploy', build_now: true, action: 'deploy' })
+        startTask({ mode: 'deploy', build_now: true, incremental: false, action: 'deploy' })
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -171,6 +197,25 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
     onTasksChange()
   }
 
+  const updateProjectIgnores = async (next: string[]) => {
+    setIgnorePatterns(next)
+    if (!project) return
+    setSavingIgnores(true)
+    setIgnoreHint('')
+    try {
+      await api<Project>(`/api/projects/${project.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ ...project, ignore_patterns: next }),
+      })
+      setIgnoreHint('已保存，下次发版生效')
+      onProjectUpdated?.()
+    } catch (e: any) {
+      setIgnoreHint('保存失败：' + e.message)
+    } finally {
+      setSavingIgnores(false)
+    }
+  }
+
   return (
     <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
@@ -249,18 +294,62 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
           {tab === 'build' && (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <label className="flex cursor-pointer items-center gap-2 text-ink">
-                  <input
-                    type="checkbox"
-                    checked={skipBuild || Boolean(overridePath.trim())}
-                    disabled={Boolean(overridePath.trim()) || running}
-                    onChange={(e) => setSkipBuild(e.target.checked)}
-                    className=""
-                  />
-                  跳过本地构建命令（直接传输本地现成文件/文件夹，无需手动压缩）
-                </label>
-                <span className="text-[12px] text-muted">支持后台脱离执行，关闭窗口或切页均不中断</span>
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="flex cursor-pointer items-center gap-2 text-ink">
+                    <input
+                      type="checkbox"
+                      checked={skipBuild || Boolean(overridePath.trim())}
+                      disabled={Boolean(overridePath.trim()) || running}
+                      onChange={(e) => setSkipBuild(e.target.checked)}
+                      className=""
+                    />
+                    跳过本地构建命令（直接上传本地文件）
+                  </label>
+                  <label
+                    className="flex cursor-pointer items-center gap-2 text-body"
+                    title="默认每次全量重新上传全部文件；勾选后仅上传内容、修改时间或权限有变化的文件"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={incremental}
+                      disabled={running}
+                      onChange={(e) => setIncremental(e.target.checked)}
+                      className=""
+                    />
+                    增量复用未变更文件（默认全量重新上传）
+                  </label>
+                </div>
+                {project && (
+                  <button
+                    type="button"
+                    disabled={running}
+                    onClick={() => setIgnoreOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-1 text-[12px] text-body hover:border-hairline-strong hover:text-ink disabled:opacity-40"
+                  >
+                    <FolderX className="h-3.5 w-3.5 text-tone-warn" />
+                    忽略不上传 ({ignorePatterns.length})
+                  </button>
+                )}
               </div>
+
+              {project && ignoreOpen && (
+                <div className="space-y-1.5">
+                  <IgnorePatternsEditor
+                    value={ignorePatterns}
+                    onChange={updateProjectIgnores}
+                    localDir={project.local_dir || ''}
+                    disabled={running || savingIgnores}
+                    compact
+                    onPickerOpenChange={setIgnorePickerOpen}
+                    onNotify={(msg) => setIgnoreHint(msg)}
+                  />
+                  {(savingIgnores || ignoreHint) && (
+                    <div className="text-right text-[11px] text-muted">
+                      {savingIgnores ? '正在保存忽略规则...' : ignoreHint}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-end gap-2.5">
                 <div className="min-w-[240px] flex-1">
@@ -297,6 +386,7 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
                       mode: 'deploy',
                       build_now: true,
                       skip_build: skipBuild || Boolean(overridePath.trim()),
+                      incremental,
                       override_path: overridePath.trim(),
                       notes,
                       action: 'deploy',
@@ -305,7 +395,13 @@ export function DeployModal({ deployment, deployTasks, autoStart = false, onTask
                   className="ui-btn ui-btn-primary"
                 >
                   {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
-                  {skipBuild || overridePath.trim() ? '直接同步并部署' : '构建并增量部署'}
+                  {skipBuild || overridePath.trim()
+                    ? incremental
+                      ? '直接增量同步并部署'
+                      : '直接重新上传并部署'
+                    : incremental
+                    ? '构建并增量部署'
+                    : '构建并重新上传部署'}
                 </button>
               </div>
             </div>

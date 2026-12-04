@@ -378,7 +378,7 @@ export function OverviewPage({
                                     <button
                                       onClick={() => onOpenDeploy(d, true)}
                                       className="ui-btn h-7 px-2.5 text-[12px]"
-                                      title="不经二次确认，直接构建并增量发版"
+                                      title="不经二次确认，直接构建并全量重新上传发版"
                                     >
                                       <Zap className="h-3 w-3" /> 发版
                                     </button>

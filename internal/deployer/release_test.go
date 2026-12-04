@@ -81,3 +81,28 @@ func TestLocalShellPrefersPOSIXShell(t *testing.T) {
 		t.Fatalf("expected a POSIX shell fallback, got %s", got)
 	}
 }
+
+func TestShouldIgnorePatterns(t *testing.T) {
+	cases := []struct {
+		rel      string
+		base     string
+		isDir    bool
+		patterns []string
+		want     bool
+	}{
+		{"logs", "logs", true, []string{"logs/"}, true},
+		{"logs", "logs", false, []string{"logs/"}, false}, // dir-only pattern must not ignore a regular file
+		{"logs/app.log", "app.log", false, []string{"logs/"}, true},
+		{"data/runs", "runs", true, []string{"./data/runs"}, true},
+		{"data/runs/2026/a.txt", "a.txt", false, []string{"/data/runs/"}, true},
+		{"data/runs/2026/a.txt", "a.txt", false, []string{"data/runs/**"}, true},
+		{"nested/cache", "cache", true, []string{"**/cache"}, true},
+		{"a/b/debug.log", "debug.log", false, []string{"*.log"}, true},
+		{"a/b/main.go", "main.go", false, []string{"*.log", "logs/"}, false},
+	}
+	for _, tc := range cases {
+		if got := shouldIgnore(tc.rel, tc.base, tc.isDir, tc.patterns); got != tc.want {
+			t.Errorf("shouldIgnore(%q, %q, isDir=%v, %v) = %v, want %v", tc.rel, tc.base, tc.isDir, tc.patterns, got, tc.want)
+		}
+	}
+}

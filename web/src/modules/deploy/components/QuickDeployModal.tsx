@@ -5,6 +5,7 @@ import { useFormGuard } from '../../../hooks/useFormGuard'
 import { defaultDockerConfig, DockerConfigFields } from './DockerConfigFields'
 import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import { FolderPickerModal } from './FolderPickerModal'
+import { IgnorePatternsEditor } from './IgnorePatternsEditor'
 import type { ArtifactMapping, CloudflareConfig, CloudflareUpsertResult, Deployment, DockerConfig, EnvVar, Host, Project } from '../../../types'
 
 interface DetectedProject {
@@ -38,6 +39,7 @@ interface Props {
 export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, onBatchDeployed, onNotify }: Props) {
   const [localDir, setLocalDir] = useState('')
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [ignorePickerOpen, setIgnorePickerOpen] = useState(false)
   const [detecting, setDetecting] = useState(false)
   const [detected, setDetected] = useState<DetectedProject | null>(null)
 
@@ -46,6 +48,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
   const [buildCommand, setBuildCommand] = useState('')
   const [skipBuild, setSkipBuild] = useState(false)
   const [mappings, setMappings] = useState<ArtifactMapping[]>([])
+  const [ignorePatterns, setIgnorePatterns] = useState<string[]>(['.git', 'node_modules', '.venv', '__pycache__', '.DS_Store'])
   const [execStart, setExecStart] = useState('')
   const [postExtractCmd, setPostExtractCmd] = useState('')
   const [remoteDir, setRemoteDir] = useState('')
@@ -64,7 +67,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
   const [envVars, setEnvVars] = useState<EnvVar[]>([])
   const [submitting, setSubmitting] = useState(false)
 
-  const form = useFormGuard(open, onClose, open && !pickerOpen && !submitting)
+  const form = useFormGuard(open, onClose, open && !pickerOpen && !ignorePickerOpen && !submitting)
 
   useEffect(() => {
     if (!open) return
@@ -75,6 +78,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
     setBuildCommand('')
     setSkipBuild(false)
     setMappings([])
+    setIgnorePatterns(['.git', 'node_modules', '.venv', '__pycache__', '.DS_Store'])
     setExecStart('')
     setPostExtractCmd('')
     setRemoteDir('')
@@ -177,7 +181,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
             : mappings.length > 0
             ? mappings
             : [{ source: '.', target: '.', executable: false }],
-          ignore_patterns: ['.git', 'node_modules', '.venv', '__pycache__', '.DS_Store'],
+          ignore_patterns: ignorePatterns.map((s) => s.trim()).filter(Boolean),
           default_remote_dir: remoteDir.trim() || `/opt/dashbord/apps/${slugBase}`,
           default_exec_start: serviceType === 'docker' ? '' : execStart.trim(),
           post_extract_cmd: postExtractCmd.trim(),
@@ -539,6 +543,17 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                   </div>
                 )}
               </>
+            )}
+
+            {!isDockerImageMode && (
+              <IgnorePatternsEditor
+                value={ignorePatterns}
+                onChange={setIgnorePatterns}
+                localDir={localDir}
+                compact
+                onPickerOpenChange={setIgnorePickerOpen}
+                onNotify={onNotify}
+              />
             )}
 
             {/* Service Environment Variables */}

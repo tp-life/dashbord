@@ -7,6 +7,7 @@ import type { ArtifactMapping, DockerConfig, Project } from '../../../types'
 import { Tag } from '../../../ui/kit'
 import { defaultDockerConfig, DockerConfigFields } from './DockerConfigFields'
 import { FolderPickerModal } from './FolderPickerModal'
+import { IgnorePatternsEditor } from './IgnorePatternsEditor'
 
 export const PRESETS: Record<string, Partial<Project>> = {
   binary: {
@@ -91,10 +92,10 @@ export function ServiceEditorModal({
     if (mode === 'enable' && project) return { ...init, name: project.name || '', slug: project.slug || '', description: project.description || '', local_dir: project.local_dir || '' }
     return init
   })
-  const [ignoresText, setIgnoresText] = useState(() => (form.ignore_patterns || []).join(', '))
   const [saving, setSaving] = useState(false)
   const [pickerTarget, setPickerTarget] = useState<{ kind: 'local_dir' } | { kind: 'mapping'; index: number } | null>(null)
-  const projectForm = useFormGuard(true, onClose, pickerTarget === null && !saving)
+  const [ignorePickerOpen, setIgnorePickerOpen] = useState(false)
+  const projectForm = useFormGuard(true, onClose, pickerTarget === null && !ignorePickerOpen && !saving)
 
   const applyPreset = (type: 'binary' | 'frontend' | 'script' | 'docker' | 'legacy') => {
     const p = PRESETS[type]
@@ -157,10 +158,7 @@ export function ServiceEditorModal({
     try {
       const payload = {
         ...form,
-        ignore_patterns: ignoresText
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
+        ignore_patterns: (form.ignore_patterns || []).map((s) => s.trim()).filter(Boolean),
       }
       let saved: Project
       if (mode === 'create') {
@@ -364,14 +362,13 @@ export function ServiceEditorModal({
                 ))}
               </div>
 
-              <div>
-                <label className="ui-label">目录打包忽略规则（逗号分隔）</label>
-                <input
-                  value={ignoresText}
-                  onChange={(e) => setIgnoresText(e.target.value)}
-                  className="ui-input font-mono"
-                />
-              </div>
+              <IgnorePatternsEditor
+                value={form.ignore_patterns || []}
+                onChange={(next) => setForm({ ...form, ignore_patterns: next })}
+                localDir={form.local_dir || ''}
+                onPickerOpenChange={setIgnorePickerOpen}
+                onNotify={onNotify}
+              />
             </>
           )}
 

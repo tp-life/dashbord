@@ -468,7 +468,7 @@ export function DeploymentsPage({
         <td>
           <div className="flex items-center justify-end gap-1">
             {d.process_mode !== 'legacy' && (
-              <button type="button" onClick={() => onOpenDeploy(d, true)} className="ui-btn ui-btn-primary h-8" title="直接开始构建与增量部署（可后台运行）">
+              <button type="button" onClick={() => onOpenDeploy(d, true)} className="ui-btn ui-btn-primary h-8" title="直接开始构建并全量重新上传部署（自动跳过忽略目录）">
                 <Zap className="h-3.5 w-3.5" /> 发版
               </button>
             )}

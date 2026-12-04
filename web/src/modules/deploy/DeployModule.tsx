@@ -676,9 +676,11 @@ export function useDeployController(
 
       <DeployModal
         deployment={deployTarget?.dep || null}
+        project={deployTarget ? projects.find((p) => p.id === deployTarget.dep.project_id) : undefined}
         deployTasks={deployTasks}
         autoStart={deployTarget?.autoStart || false}
         onTasksChange={refreshDeployTasks}
+        onProjectUpdated={refreshAll}
         onClose={() => setDeployTarget(null)}
         onFinished={refreshAll}
       />

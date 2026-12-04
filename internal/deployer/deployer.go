@@ -99,6 +99,7 @@ type DeployOptions struct {
 	ArtifactID   string `json:"artifact_id"`   // Deploy from existing local archived artifact
 	BuildNow     bool   `json:"build_now"`     // Run local build/pack + archive before deploying
 	SkipBuild    bool   `json:"skip_build"`    // Skip running project.BuildCommand and directly sync local files/folders
+	Incremental  bool   `json:"incremental"`   // Opt-in incremental delta upload (false = full fresh re-upload of all files)
 	OverridePath string `json:"override_path"` // Optional ad-hoc local folder or file to deploy directly without manual compression
 	Notes        string `json:"notes"`
 	Action       string `json:"action"` // deploy | config_sync
@@ -257,8 +258,12 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *store.
 		return nil, fmt.Errorf("未配置本地项目目录或文件映射清单")
 	}
 
-	logf("pack", "正在读取本机文件并自动压缩打包（远端会自动解压为普通目录/文件）...")
-	manifest, fileCount, err := PackMappingsToTarGz(packWorkDir, mappings, project.IgnorePatterns, archivePath)
+	if len(project.IgnorePatterns) > 0 {
+		logf("pack", "正在读取本机文件并自动压缩打包（已排除 %d 条忽略规则：%s）...", len(project.IgnorePatterns), strings.Join(project.IgnorePatterns, ", "))
+	} else {
+		logf("pack", "正在读取本机文件并自动压缩打包（远端会自动解压为普通目录/文件）...")
+	}
+	manifest, fileCount, ignoredCount, err := packMappingsToTarGz(packWorkDir, mappings, project.IgnorePatterns, archivePath)
 	if err != nil {
 		_ = os.Remove(archivePath)
 		return nil, fmt.Errorf("收集本机文件失败: %w", err)
@@ -297,7 +302,11 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *store.
 		return nil, err
 	}
 
-	logf("pack", "已归档到本地仓库：%s（共 %d 个文件，传输包大小 %s）", version, fileCount, formatBytes(stat.Size()))
+	if ignoredCount > 0 {
+		logf("pack", "已归档到本地仓库：%s（共 %d 个文件，已忽略跳过 %d 项，传输包大小 %s）", version, fileCount, ignoredCount, formatBytes(stat.Size()))
+	} else {
+		logf("pack", "已归档到本地仓库：%s（共 %d 个文件，传输包大小 %s）", version, fileCount, formatBytes(stat.Size()))
+	}
 	return artifact, nil
 }
 
@@ -492,9 +501,9 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	}
 	defer client.Close()
 
-	// Step 3: Incremental transfer + release extraction
+	// Step 3: File transfer + release extraction (full fresh upload by default; incremental when opted in)
 	if artifact != nil {
-		if err := e.transferAndExtract(ctx, client, dep, proj, artifact, relVersion, emit); err != nil {
+		if err := e.transferAndExtract(ctx, client, dep, proj, artifact, relVersion, opts.Incremental, emit); err != nil {
 			return finishFail(err)
 		}
 	} else {
@@ -530,10 +539,13 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 			runUser = host.Username
 		}
 		emit("switch", "原子切换版本软链 current -> releases/%s...", relVersion)
-		switchScript := fmt.Sprintf("set -e\nprev=$(readlink %s 2>/dev/null || true)\nchown -R %s:%s %s 2>/dev/null || chown -R %s %s\nln -sfn %s %s\necho \"__DASHBORD_PREV__=$prev\"\n",
+		backupCurrent := currentLink + ".bak-" + relVersion
+		switchScript := fmt.Sprintf("set -e\nprev=$(readlink %s 2>/dev/null || true)\nchown -R %s:%s %s 2>/dev/null || chown -R %s %s\nif [ -e %s ] && [ ! -L %s ]; then\n  mv %s %s\nfi\nln -sfn %s %s\necho \"__DASHBORD_PREV__=$prev\"\n",
 			sshkit.ShellQuote(currentLink),
 			sshkit.ShellQuote(runUser), sshkit.ShellQuote(runUser), sshkit.ShellQuote(dep.RemoteDir),
 			sshkit.ShellQuote(runUser), sshkit.ShellQuote(dep.RemoteDir),
+			sshkit.ShellQuote(currentLink), sshkit.ShellQuote(currentLink),
+			sshkit.ShellQuote(currentLink), sshkit.ShellQuote(backupCurrent),
 			sshkit.ShellQuote(releaseDir), sshkit.ShellQuote(currentLink),
 		)
 		out, err := client.RunSudo(switchScript)
@@ -764,40 +776,60 @@ func (e *Engine) transferAndExtract(
 	proj *store.Project,
 	artifact *store.Artifact,
 	version string,
+	incremental bool,
 	emit func(stage, format string, args ...any),
 ) error {
-	// Read remote current/.manifest.json for incremental transfer optimization
-	remoteManifest := map[string]string{}
-	manifestPath := path.Join(dep.RemoteDir, "current", ".manifest.json")
-	if raw, err := client.ReadRemoteFile(manifestPath); err == nil && strings.TrimSpace(raw) != "" {
-		_ = json.Unmarshal([]byte(raw), &remoteManifest)
-	}
-
 	reused := make([]string, 0)
 	changed := make(map[string]bool)
-	for relPath, sum := range artifact.Manifest {
-		if oldSum, ok := remoteManifest[relPath]; ok && oldSum == sum {
-			reused = append(reused, relPath)
-		} else {
-			changed[relPath] = true
-		}
-	}
-	sort.Strings(reused)
-
 	uploadLocalPath := artifact.FilePath
-	var tmpDeltaPath string
-	if len(reused) > 0 {
-		var err error
-		tmpDeltaPath, err = BuildDeltaTarGz(artifact.FilePath, changed, artifact.Manifest)
-		if err == nil {
-			defer os.Remove(tmpDeltaPath)
-			deltaStat, _ := os.Stat(tmpDeltaPath)
-			uploadLocalPath = tmpDeltaPath
-			emit("transfer", "增量压缩优化命中：远端直接硬链接复用 %d 个未变更文件，仅需上传 %d 个变更文件（%s / 原包 %s）",
-				len(reused), len(changed), formatBytes(deltaStat.Size()), formatBytes(artifact.SizeBytes))
+
+	if incremental {
+		// Read remote current/.manifest.json for incremental transfer optimization.
+		// Manifest values encode "<sha256>:<unix_mtime>:<octal_mode>", so content, mtime, or permission changes trigger re-upload.
+		remoteManifest := map[string]string{}
+		manifestPath := path.Join(dep.RemoteDir, "current", ".manifest.json")
+		if raw, err := client.ReadRemoteFile(manifestPath); err == nil && strings.TrimSpace(raw) != "" {
+			_ = json.Unmarshal([]byte(raw), &remoteManifest)
+		}
+
+		changedNames := make([]string, 0)
+		for relPath, fp := range artifact.Manifest {
+			if oldFP, ok := remoteManifest[relPath]; ok && oldFP == fp {
+				reused = append(reused, relPath)
+			} else {
+				changed[relPath] = true
+				changedNames = append(changedNames, relPath)
+			}
+		}
+		sort.Strings(reused)
+		sort.Strings(changedNames)
+
+		if len(reused) > 0 {
+			tmpDeltaPath, err := BuildDeltaTarGz(artifact.FilePath, changed, artifact.Manifest)
+			if err == nil {
+				defer os.Remove(tmpDeltaPath)
+				deltaStat, _ := os.Stat(tmpDeltaPath)
+				uploadLocalPath = tmpDeltaPath
+				sample := formatFileSample(changedNames, 8)
+				if sample != "" {
+					emit("transfer", "增量传输命中：复用 %d 个未变更文件，上传 %d 个变更文件（%s / 原包 %s）：%s",
+						len(reused), len(changed), formatBytes(deltaStat.Size()), formatBytes(artifact.SizeBytes), sample)
+				} else {
+					emit("transfer", "增量传输命中：复用 %d 个未变更文件，上传 %d 个变更文件（%s / 原包 %s）",
+						len(reused), len(changed), formatBytes(deltaStat.Size()), formatBytes(artifact.SizeBytes))
+				}
+			} else {
+				// Delta packaging failed; clear reused so we extract the full archive cleanly.
+				reused = nil
+				emit("transfer", "增量打包回退为全量重新上传：%d 个文件（%s）", len(artifact.Manifest), formatBytes(artifact.SizeBytes))
+			}
+		} else {
+			emit("transfer", "全量重新上传：%d 个文件（%s）%s",
+				len(artifact.Manifest), formatBytes(artifact.SizeBytes), formatManifestSampleSuffix(artifact.Manifest, 8))
 		}
 	} else {
-		emit("transfer", "全量压缩传输：%d 个文件（%s）", len(artifact.Manifest), formatBytes(artifact.SizeBytes))
+		emit("transfer", "全量重新上传：%d 个文件（%s）%s",
+			len(artifact.Manifest), formatBytes(artifact.SizeBytes), formatManifestSampleSuffix(artifact.Manifest, 8))
 	}
 
 	stageDir := fmt.Sprintf("/tmp/dashbord-stage-%s", uuid.NewString()[:8])
@@ -1038,9 +1070,9 @@ func (e *Engine) activateDocker(ctx context.Context, client *sshkit.Client, dep 
 		}
 		workDir := path.Join(dep.RemoteDir, "current")
 		envPath := path.Join(dep.RemoteDir, "shared", ".env")
-		buildFlag := "--build"
+		buildFlag := "--build --force-recreate"
 		if configSyncOnly {
-			buildFlag = ""
+			buildFlag = "--force-recreate"
 		}
 		pullFlag := ""
 		if dc.PullAlways {
@@ -1291,20 +1323,35 @@ func (e *Engine) CleanupRemoteResources(ctx context.Context, dep *store.Deployme
 
 // ---------- Packaging & Delta Tarball Helpers ----------
 
+type packedFileEntry struct {
+	absPath   string
+	relDest   string
+	info      os.FileInfo
+	forceExec bool
+}
+
 func PackMappingsToTarGz(workDir string, mappings []store.ArtifactMapping, ignores []string, outPath string) (map[string]string, int, error) {
-	outFile, err := os.Create(outPath)
-	if err != nil {
-		return nil, 0, err
+	manifest, count, _, err := packMappingsToTarGz(workDir, mappings, ignores, outPath)
+	return manifest, count, err
+}
+
+func packMappingsToTarGz(workDir string, mappings []store.ArtifactMapping, ignores []string, outPath string) (map[string]string, int, int, error) {
+	entries := make([]packedFileEntry, 0)
+	indexByDest := make(map[string]int)
+	ignoredCount := 0
+
+	addOrReplace := func(entry packedFileEntry) {
+		entry.relDest = strings.TrimPrefix(path.Clean("/"+entry.relDest), "/")
+		if entry.relDest == "" || entry.relDest == "." {
+			return
+		}
+		if idx, exists := indexByDest[entry.relDest]; exists {
+			entries[idx] = entry
+			return
+		}
+		indexByDest[entry.relDest] = len(entries)
+		entries = append(entries, entry)
 	}
-	defer outFile.Close()
-
-	gz := gzip.NewWriter(outFile)
-	defer gz.Close()
-	tw := tar.NewWriter(gz)
-	defer tw.Close()
-
-	manifest := make(map[string]string)
-	added := make(map[string]bool)
 
 	for _, m := range mappings {
 		src := expandHome(strings.TrimSpace(m.Source))
@@ -1316,7 +1363,7 @@ func PackMappingsToTarGz(workDir string, mappings []store.ArtifactMapping, ignor
 		}
 		info, err := os.Stat(src)
 		if err != nil {
-			return nil, 0, fmt.Errorf("映射源路径不存在 %s: %w", src, err)
+			return nil, 0, 0, fmt.Errorf("映射源路径不存在 %s: %w", src, err)
 		}
 
 		targetBase := strings.Trim(filepath.ToSlash(strings.TrimSpace(m.Target)), "/")
@@ -1329,24 +1376,34 @@ func PackMappingsToTarGz(workDir string, mappings []store.ArtifactMapping, ignor
 			if relTarget == "" {
 				relTarget = filepath.Base(src)
 			}
-			if err := addFileToTar(tw, src, relTarget, info, m.Executable, manifest, added); err != nil {
-				return nil, 0, err
-			}
+			addOrReplace(packedFileEntry{
+				absPath:   src,
+				relDest:   relTarget,
+				info:      info,
+				forceExec: m.Executable,
+			})
 			continue
 		}
 
-		err = filepath.WalkDir(src, func(p string, d os.DirEntry, walkErr error) error {
+		// Follow a root symlink so filepath.WalkDir actually traverses symlinked project/build dirs.
+		walkRoot := src
+		if resolved, rErr := filepath.EvalSymlinks(src); rErr == nil {
+			walkRoot = resolved
+		}
+
+		err = filepath.WalkDir(walkRoot, func(p string, d os.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
 			}
-			rel, err := filepath.Rel(src, p)
+			rel, err := filepath.Rel(walkRoot, p)
 			if err != nil {
 				return err
 			}
 			if rel == "." {
 				return nil
 			}
-			if shouldIgnore(rel, d.Name(), ignores) {
+			if shouldIgnore(rel, d.Name(), d.IsDir(), ignores) {
+				ignoredCount++
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
@@ -1359,7 +1416,13 @@ func PackMappingsToTarGz(workDir string, mappings []store.ArtifactMapping, ignor
 			if err != nil {
 				return err
 			}
-			if !finfo.Mode().IsRegular() {
+			if finfo.Mode()&os.ModeSymlink != 0 {
+				targetInfo, sErr := os.Stat(p)
+				if sErr != nil || !targetInfo.Mode().IsRegular() {
+					return nil
+				}
+				finfo = targetInfo
+			} else if !finfo.Mode().IsRegular() {
 				return nil
 			}
 			relSlash := filepath.ToSlash(rel)
@@ -1367,10 +1430,34 @@ func PackMappingsToTarGz(workDir string, mappings []store.ArtifactMapping, ignor
 			if targetBase != "" {
 				destPath = path.Join(targetBase, relSlash)
 			}
-			return addFileToTar(tw, p, destPath, finfo, m.Executable, manifest, added)
+			addOrReplace(packedFileEntry{
+				absPath:   p,
+				relDest:   destPath,
+				info:      finfo,
+				forceExec: m.Executable,
+			})
+			return nil
 		})
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
+		}
+	}
+
+	outFile, err := os.Create(outPath)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer outFile.Close()
+
+	gz := gzip.NewWriter(outFile)
+	defer gz.Close()
+	tw := tar.NewWriter(gz)
+	defer tw.Close()
+
+	manifest := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		if err := writeFileToTar(tw, entry.absPath, entry.relDest, entry.info, entry.forceExec, manifest); err != nil {
+			return nil, 0, 0, err
 		}
 	}
 
@@ -1382,13 +1469,13 @@ func PackMappingsToTarGz(workDir string, mappings []store.ArtifactMapping, ignor
 		Mode:    0o644,
 		ModTime: time.Now(),
 	}); err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	if _, err := tw.Write(manifestBytes); err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 
-	return manifest, len(manifest), nil
+	return manifest, len(manifest), ignoredCount, nil
 }
 
 // BuildDeltaTarGz extracts only changed files + .manifest.json from a full archive into a tiny delta archive.
@@ -1458,24 +1545,21 @@ func BuildDeltaTarGz(fullTarGzPath string, changed map[string]bool, manifest map
 	return tmpPath, nil
 }
 
-func addFileToTar(tw *tar.Writer, absPath, relDest string, info os.FileInfo, forceExec bool, manifest map[string]string, added map[string]bool) error {
+func writeFileToTar(tw *tar.Writer, absPath, relDest string, info os.FileInfo, forceExec bool, manifest map[string]string) error {
 	relDest = strings.TrimPrefix(path.Clean("/"+relDest), "/")
-	if added[relDest] {
-		return nil
-	}
-	added[relDest] = true
-
 	data, err := os.ReadFile(absPath)
 	if err != nil {
 		return err
 	}
-	sum := sha256.Sum256(data)
-	manifest[relDest] = hex.EncodeToString(sum[:])
-
 	mode := int64(info.Mode().Perm())
 	if forceExec {
 		mode |= 0o755
 	}
+	sum := sha256.Sum256(data)
+	// Include content SHA-256, modification time (Unix seconds), and permission bits so incremental
+	// comparisons detect content edits, timestamp updates, and executable-bit changes.
+	manifest[relDest] = fmt.Sprintf("%s:%d:%04o", hex.EncodeToString(sum[:]), info.ModTime().Unix(), mode&0o777)
+
 	hdr := &tar.Header{
 		Name:    relDest,
 		Size:    int64(len(data)),
@@ -1489,24 +1573,141 @@ func addFileToTar(tw *tar.Writer, absPath, relDest string, info os.FileInfo, for
 	return err
 }
 
-func shouldIgnore(relPath, baseName string, patterns []string) bool {
-	relSlash := filepath.ToSlash(relPath)
-	for _, pat := range patterns {
-		pat = strings.TrimSpace(pat)
+func formatFileSample(files []string, limit int) string {
+	if len(files) == 0 {
+		return ""
+	}
+	if len(files) <= limit {
+		return strings.Join(files, ", ")
+	}
+	return fmt.Sprintf("%s 等 %d 个文件", strings.Join(files[:limit], ", "), len(files))
+}
+
+func formatManifestSampleSuffix(manifest map[string]string, limit int) string {
+	if len(manifest) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(manifest))
+	for k := range manifest {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return "（" + formatFileSample(keys, limit) + "）"
+}
+
+func shouldIgnore(relPath, baseName string, isDir bool, patterns []string) bool {
+	relSlash := strings.TrimPrefix(filepath.ToSlash(relPath), "./")
+	for _, rawPat := range patterns {
+		pat := strings.TrimSpace(rawPat)
 		if pat == "" {
 			continue
 		}
-		if baseName == pat || relSlash == pat {
+		pat = strings.ReplaceAll(pat, "\\", "/")
+		dirOnly := strings.HasSuffix(pat, "/")
+		for strings.HasPrefix(pat, "./") {
+			pat = strings.TrimPrefix(pat, "./")
+		}
+		pat = strings.TrimPrefix(pat, "/")
+		for strings.HasSuffix(pat, "/**") || strings.HasSuffix(pat, "/*") || strings.HasSuffix(pat, "/") {
+			if strings.HasSuffix(pat, "/**") {
+				pat = strings.TrimSuffix(pat, "/**")
+				dirOnly = false
+			} else if strings.HasSuffix(pat, "/*") {
+				pat = strings.TrimSuffix(pat, "/*")
+				dirOnly = false
+			} else {
+				pat = strings.TrimSuffix(pat, "/")
+			}
+		}
+		if pat == "" {
+			continue
+		}
+
+		// Descendant of an ignored directory (e.g. pat="logs" or "data/logs" matches "data/logs/a.log")
+		if strings.HasPrefix(relSlash, pat+"/") {
 			return true
 		}
-		if ok, _ := filepath.Match(pat, baseName); ok {
-			return true
+
+		if strings.Contains(pat, "/") {
+			if relSlash == pat {
+				if !dirOnly || isDir {
+					return true
+				}
+				continue
+			}
+			if matchSlashGlob(pat, relSlash) {
+				if !dirOnly || isDir {
+					return true
+				}
+			}
+			continue
 		}
-		if ok, _ := filepath.Match(pat, relSlash); ok {
-			return true
+
+		// Single-segment rule (e.g. "logs", "*.log", ".git")
+		if baseName == pat {
+			if !dirOnly || isDir {
+				return true
+			}
+			continue
+		}
+		if ok, _ := path.Match(pat, baseName); ok {
+			if !dirOnly || isDir {
+				return true
+			}
+		}
+		// Match any ancestor directory segment as defense-in-depth
+		if idx := strings.LastIndex(relSlash, "/"); idx > 0 {
+			for _, seg := range strings.Split(relSlash[:idx], "/") {
+				if seg == pat {
+					return true
+				}
+				if ok, _ := path.Match(pat, seg); ok {
+					return true
+				}
+			}
 		}
 	}
 	return false
+}
+
+// matchSlashGlob matches slash-separated patterns supporting single-segment wildcards (*, ?) and ** across segments.
+func matchSlashGlob(pat, target string) bool {
+	if !strings.Contains(pat, "**") {
+		ok, _ := path.Match(pat, target)
+		return ok
+	}
+	patSegs := strings.Split(pat, "/")
+	tgtSegs := strings.Split(target, "/")
+	var match func(pi, ti int) bool
+	match = func(pi, ti int) bool {
+		for pi < len(patSegs) && ti < len(tgtSegs) {
+			if patSegs[pi] == "**" {
+				for pi+1 < len(patSegs) && patSegs[pi+1] == "**" {
+					pi++
+				}
+				if pi == len(patSegs)-1 {
+					return true
+				}
+				for k := ti; k <= len(tgtSegs); k++ {
+					if match(pi+1, k) {
+						return true
+					}
+				}
+				return false
+			}
+			ok, _ := path.Match(patSegs[pi], tgtSegs[ti])
+			if !ok {
+				return false
+			}
+			pi++
+			ti++
+		}
+		for pi < len(patSegs) && patSegs[pi] == "**" {
+			pi++
+		}
+		return pi == len(patSegs) && ti == len(tgtSegs)
+	}
+	return match(0, 0)
 }
 
 func extractTarGzLocal(srcPath, destDir string) error {

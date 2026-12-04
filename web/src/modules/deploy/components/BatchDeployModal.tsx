@@ -26,6 +26,7 @@ export function BatchDeployModal({
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [strategy, setStrategy] = useState<'rolling' | 'parallel'>('rolling')
   const [stopOnError, setStopOnError] = useState(true)
+  const [incremental, setIncremental] = useState(false)
   const [mode, setMode] = useState<'build' | 'skip_build' | 'artifact' | 'config_sync'>('build')
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
   const [artifactId, setArtifactId] = useState('')
@@ -47,6 +48,7 @@ export function BatchDeployModal({
     const ids = instances.map((d) => d.id)
     setSelectedIds(ids)
     setFilterDepId('all')
+    setIncremental(false)
     setMode(project.service_type === 'legacy' ? 'config_sync' : 'build')
     api<Artifact[]>(`/api/projects/${project.id}/artifacts`)
       .then((list) => {
@@ -149,6 +151,7 @@ export function BatchDeployModal({
           action: runMode === 'config_sync' ? 'config_sync' : 'deploy',
           build_now: runMode === 'build' || runMode === 'skip_build',
           skip_build: runMode === 'skip_build',
+          incremental,
           artifact_id: runMode === 'artifact' ? chosenArtId : '',
           notes: notes.trim(),
         }),
@@ -332,7 +335,22 @@ export function BatchDeployModal({
                 />
               </div>
             )}
-            <div className="flex items-center justify-end gap-2 sm:col-span-3">
+            <div className="flex flex-wrap items-center justify-end gap-2 sm:col-span-3">
+              {mode !== 'config_sync' && (
+                <label
+                  className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[12px] text-body"
+                  title="默认全量重新上传；勾选后仅上传内容、修改时间或权限有变更的文件"
+                >
+                  <input
+                    type="checkbox"
+                    disabled={running}
+                    checked={incremental}
+                    onChange={(e) => setIncremental(e.target.checked)}
+                    className=""
+                  />
+                  增量复用
+                </label>
+              )}
               {strategy === 'rolling' && (
                 <label className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[12px] text-body">
                   <input

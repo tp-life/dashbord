@@ -125,6 +125,22 @@ export function ProjectDeployPanel(props: ProjectDeployPanelProps) {
               <dd className="text-[12px]">{dp.artifact_mappings?.length || 0} 条</dd>
             </>
           )}
+          {dp.service_type !== 'legacy' && (
+            <>
+              <dt className="text-muted">忽略不上传</dt>
+              <dd className="flex flex-wrap items-center gap-1 sm:col-span-3">
+                {dp.ignore_patterns?.length ? (
+                  dp.ignore_patterns.map((pat) => (
+                    <Tag key={pat} mono>
+                      {pat}
+                    </Tag>
+                  ))
+                ) : (
+                  <span className="text-[12px] text-muted-soft">未配置（点右上角「编辑配置」可指定忽略目录）</span>
+                )}
+              </dd>
+            </>
+          )}
         </dl>
       </Card>
 
