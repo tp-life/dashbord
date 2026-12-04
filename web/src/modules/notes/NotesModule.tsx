@@ -519,7 +519,7 @@ export function NotesModule({ active }: { active: boolean }) {
       >
         {activeId ? (
           <Suspense fallback={<div className="ui-skeleton mx-auto mt-6 h-9 max-w-[820px]" />}>
-            <NotePage id={activeId} all={notes || []} onSaved={onSaved} onCreateChild={create} onDelete={remove} onMove={setMoving} />
+            <NotePage key={activeId} id={activeId} all={notes || []} onSaved={onSaved} onCreateChild={create} onDelete={remove} onMove={setMoving} />
           </Suspense>
         ) : (
           <Overview notes={notes} onCreate={() => void create()} onCreated={load} />

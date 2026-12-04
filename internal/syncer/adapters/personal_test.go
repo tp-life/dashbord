@@ -2,14 +2,22 @@ package adapters_test
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"dashbord/internal/crypto"
+	"dashbord/internal/events"
+	"dashbord/internal/modules/notes"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 	"dashbord/internal/syncer/adapters"
+
+	"github.com/go-chi/chi/v5"
 )
 
 type testDevice struct {
@@ -703,5 +711,212 @@ func TestMarketOfflineNewerLocalEditNotClobberedByOlderRemote(t *testing.T) {
 	wB, _ := devB.st.GetMarketWatch("cn:sh600519")
 	if wA.Group != "新分组-B" || wB.Group != "新分组-B" {
 		t.Fatalf("expected convergence to 新分组-B, got A=%q B=%q", wA.Group, wB.Group)
+	}
+}
+
+func mountNotesHandler(t *testing.T, st *store.Store) http.Handler {
+	t.Helper()
+	m := notes.New(st, t.TempDir())
+	m.Events = events.New()
+	r := chi.NewRouter()
+	r.Route("/api", func(r chi.Router) { m.Mount(r) })
+	return r
+}
+
+func doNotesJSON(h http.Handler, method, path, tok, body string) (int, map[string]any) {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if tok != "" {
+		req.Header.Set("X-Note-Unlock", tok)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
+func TestNotesLockedConflictCopyPreservesAADAndSnapshotHLCAvoidsFalseConflict(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Notes: true}
+	devA := newTestDevice(t, be, "Mac-A", mods)
+	devB := newTestDevice(t, be, "Mac-B", mods)
+	hA := mountNotesHandler(t, devA.st)
+	hB := mountNotesHandler(t, devB.st)
+	ctx := context.Background()
+
+	// 1. Mac-A creates a parent + child note and locks the subtree.
+	parent, err := devA.st.CreateNote(store.Note{Title: "每日复盘", Content: "父页面"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := devA.st.CreateNote(store.Note{ParentID: parent.ID, Title: "20261202", Content: "1202 初始内容"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out := doNotesJSON(hA, "POST", "/api/notes/"+parent.ID+"/lock", "", `{"password":"note-pass-123"}`)
+	if code != 200 {
+		t.Fatalf("lock parent on A: %d %v", code, out)
+	}
+	tokA := out["token"].(string)
+
+	// 2. Mac-A syncs (writes initial log + snapshot with HLCs); Mac-B cold-starts from snapshot.
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify Mac-B received non-empty BaseHLC from snapshot!
+	stB, err := devB.st.GetSyncState(store.SyncModNotes, "note", child.ID)
+	if err != nil || stB == nil || stB.BaseHLC == "" {
+		t.Fatalf("expected non-empty BaseHLC on B after cold-start snapshot, got %+v err=%v", stB, err)
+	}
+
+	// 3. Clean non-concurrent edit on Mac-B -> sync B -> A must NOT create a false conflict!
+	code, outB := doNotesJSON(hB, "POST", "/api/notes/"+parent.ID+"/unlock", "", `{"password":"note-pass-123"}`)
+	if code != 200 {
+		t.Fatalf("unlock parent on B: %d %v", code, outB)
+	}
+	tokB := outB["token"].(string)
+	if code, out := doNotesJSON(hB, "PUT", "/api/notes/"+child.ID, tokB, `{"content":"Mac-B 正常修改"}`); code != 200 {
+		t.Fatalf("update child on B: %d %v", code, out)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if conflictsA, _ := devA.st.ListSyncConflicts(true); len(conflictsA) != 0 {
+		t.Fatalf("expected 0 conflicts on clean post-snapshot edit, got %+v", conflictsA)
+	}
+	if code, got := doNotesJSON(hA, "GET", "/api/notes/"+child.ID, tokA, ""); code != 200 || got["content"] != "Mac-B 正常修改" {
+		t.Fatalf("A should fast-forward cleanly to B's edit: %d %v", code, got)
+	}
+
+	// 4. Now make a TRUE concurrent offline edit on BOTH Mac-A and Mac-B to the locked child note!
+	if code, out := doNotesJSON(hA, "PUT", "/api/notes/"+child.ID, tokA, `{"content":"Mac-A 离线修改正文"}`); code != 200 {
+		t.Fatalf("offline edit on A: %d %v", code, out)
+	}
+	if code, out := doNotesJSON(hB, "PUT", "/api/notes/"+child.ID, tokB, `{"content":"Mac-B 离线修改正文"}`); code != 200 {
+		t.Fatalf("offline edit on B: %d %v", code, out)
+	}
+
+	// Sync A -> B -> A.
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	conflictsB, _ := devB.st.ListSyncConflicts(true)
+	if len(conflictsB) != 1 || conflictsB[0].CopyID == "" {
+		t.Fatalf("expected 1 conflict with CopyID on B, got %+v", conflictsB)
+	}
+	copyID := conflictsB[0].CopyID
+
+	// 5. BOTH Mac-A and Mac-B MUST be able to unlock the conflict copy with the EXACT original password!
+	for name, h := range map[string]http.Handler{"Mac-A": hA, "Mac-B": hB} {
+		code, unlocked := doNotesJSON(h, "POST", "/api/notes/"+copyID+"/unlock", "", `{"password":"note-pass-123"}`)
+		if code != 200 {
+			t.Fatalf("%s failed to unlock conflict copy %s with correct password: %d %v", name, copyID, code, unlocked)
+		}
+		noteObj := unlocked["note"].(map[string]any)
+		if noteObj["content"] != "Mac-B 离线修改正文" {
+			t.Fatalf("%s decrypted unexpected conflict copy content: %v", name, noteObj["content"])
+		}
+	}
+
+	// 6. Zero-ping-pong check: subsequent sync uploads 0 bytes!
+	be.ResetStats()
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 bytes uploaded after locked conflict convergence, got %d", be.UploadedBytes)
+	}
+
+	// 7. RestoreSnapshot round-trip on a 3rd device preserves LockAAD so conflict copy still unlocks!
+	adA := adapters.NewNotesAdapter(devA.st)
+	exported, err := adA.ExportAll(ctx, syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	devC := newTestDevice(t, syncer.NewMemoryBackend(), "Mac-C", mods)
+	hC := mountNotesHandler(t, devC.st)
+	adC := adapters.NewNotesAdapter(devC.st)
+	if _, err := adC.RestoreSnapshot(ctx, exported, syncer.ApplyOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	code, unlockedC := doNotesJSON(hC, "POST", "/api/notes/"+copyID+"/unlock", "", `{"password":"note-pass-123"}`)
+	if code != 200 || unlockedC["note"].(map[string]any)["content"] != "Mac-B 离线修改正文" {
+		t.Fatalf("Mac-C restore snapshot conflict copy unlock failed: %d %v", code, unlockedC)
+	}
+}
+
+func TestRestoreModuleSnapshotNotUndoneByNextSync(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Notes: true}
+	devA := newTestDevice(t, be, "Mac-A", mods)
+	devB := newTestDevice(t, be, "Mac-B", mods)
+	ctx := context.Background()
+
+	// 1. A creates a clean note and syncs (writes initial clean snapshot).
+	n, err := devA.st.CreateNote(store.Note{Title: "20261203", Content: "干净的历史内容"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	snaps, err := devA.eng.ListSnapshots(ctx, store.SyncModNotes)
+	if err != nil || len(snaps) == 0 {
+		t.Fatalf("expected initial snapshot, got %v %+v", err, snaps)
+	}
+	cleanSnapKey := snaps[0].Key
+
+	// 2. Later B corrupts the note and syncs to cloud.
+	bad := "被误覆盖的错误正文"
+	if _, err := devB.st.UpdateNote(n.ID, store.NotePatch{Content: &bad}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := devA.st.GetNote(n.ID); got.Content != bad {
+		t.Fatalf("expected A to have bad content before restore, got %q", got.Content)
+	}
+
+	// 3. A restores the clean snapshot and then syncs -> must stay clean AND propagate clean version to B!
+	if _, err := devA.eng.RestoreModuleSnapshot(ctx, store.SyncModNotes, cleanSnapKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	gotA, _ := devA.st.GetNote(n.ID)
+	gotB, _ := devB.st.GetNote(n.ID)
+	if gotA.Content != "干净的历史内容" || gotB.Content != "干净的历史内容" {
+		t.Fatalf("expected restored clean content on both A & B after sync, got A=%q B=%q", gotA.Content, gotB.Content)
+	}
+	if conflicts, _ := devA.st.ListSyncConflicts(true); len(conflicts) != 0 {
+		t.Fatalf("expected 0 conflicts after snapshot restore + sync, got %+v", conflicts)
 	}
 }

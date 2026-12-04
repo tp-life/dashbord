@@ -465,6 +465,13 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
   subPageRef.current = onNewSubPage
 
   const editorRef = useRef<Editor | null>(null)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [docKey])
 
   const openEventFromSelection = useRef<() => void>(() => {})
   openEventFromSelection.current = () => {
@@ -692,7 +699,10 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
           return true
         },
       },
-      onUpdate: ({ editor: e }) => changeRef.current(tidyMarkdown(e.getMarkdown())),
+      onUpdate: ({ editor: e }) => {
+        if (!mountedRef.current || e.isDestroyed) return
+        changeRef.current(tidyMarkdown(e.getMarkdown()))
+      },
     },
     [docKey],
   )

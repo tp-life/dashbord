@@ -362,3 +362,87 @@ func TestLockedParentCascadesToChildrenAndSubtreeLifecycle(t *testing.T) {
 		t.Fatalf("independent child must remain locked after parent remove: %+v", got)
 	}
 }
+
+func TestLockedNoteConflictCopyWithLockAADAndLegacyFallback(t *testing.T) {
+	_, st, h := newTestModule(t)
+	c := apiClient{t, h}
+
+	parent, _ := st.CreateNote(store.Note{Title: "每日复盘", Content: "复盘目录"})
+	child, _ := st.CreateNote(store.Note{ParentID: parent.ID, Title: "20261202", Content: "原始 1202 内容"})
+	if code, out := c.do("POST", "/api/notes/"+parent.ID+"/lock", "", `{"password":"my-secret"}`); code != 200 {
+		t.Fatalf("lock parent: %d %v", code, out)
+	}
+	origRow, err := st.GetNoteForSync(child.ID)
+	if err != nil || origRow.LockIter == 0 {
+		t.Fatalf("expected locked child row: %v %+v", err, origRow)
+	}
+
+	// 1. Modern conflict copy carrying explicit LockAAD = origRow.ID.
+	copyWithAAD := "copy-with-aad-1"
+	if err := st.SyncUpsertNote(store.NoteSyncRow{
+		ID: copyWithAAD, ParentID: parent.ID, Title: "20261202 (冲突副本)",
+		LockIter: origRow.LockIter, LockSalt: origRow.LockSalt, LockData: origRow.LockData, LockAAD: child.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Wrong password must still fail.
+	if code, _ := c.do("POST", "/api/notes/"+copyWithAAD+"/unlock", "", `{"password":"wrong-pass"}`); code != 400 {
+		t.Fatalf("wrong password on conflict copy must fail, got %d", code)
+	}
+	// Correct password must unlock and decrypt the original ciphertext!
+	code, out := c.do("POST", "/api/notes/"+copyWithAAD+"/unlock", "", `{"password":"my-secret"}`)
+	if code != 200 || out["note"].(map[string]any)["content"] != "原始 1202 内容" {
+		t.Fatalf("unlock conflict copy with LockAAD failed: %d %v", code, out)
+	}
+	tok := out["token"].(string)
+	// Editing the conflict copy re-seals under copyWithAAD and clears lock_aad.
+	if code, out := c.do("PUT", "/api/notes/"+copyWithAAD, tok, `{"content":"已合并的新内容"}`); code != 200 {
+		t.Fatalf("update unlocked conflict copy failed: %d %v", code, out)
+	}
+	if l, _ := st.GetNoteLock(copyWithAAD); l == nil || l.AADID != "" {
+		t.Fatalf("expected lock_aad cleared after re-seal, got %+v", l)
+	}
+	if code, out := c.do("POST", "/api/notes/"+copyWithAAD+"/unlock", "", `{"password":"my-secret"}`); code != 200 || out["note"].(map[string]any)["content"] != "已合并的新内容" {
+		t.Fatalf("re-unlock after edit failed: %d %v", code, out)
+	}
+
+	// 2. Legacy conflict copy created BEFORE lock_aad existed (LockAAD == "", sync_conflicts row present).
+	legacyWithConflict := "legacy-copy-with-conflict"
+	if err := st.SyncUpsertNote(store.NoteSyncRow{
+		ID: legacyWithConflict, ParentID: parent.ID, Title: "20261202 (旧冲突副本A)",
+		LockIter: origRow.LockIter, LockSalt: origRow.LockSalt, LockData: origRow.LockData,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.AddSyncConflict(store.SyncConflict{
+		ID: "c1", Module: store.SyncModNotes, EntityType: "note", EntityID: child.ID, CopyID: legacyWithConflict, Summary: "conflict",
+	})
+	code, out = c.do("POST", "/api/notes/"+legacyWithConflict+"/unlock", "", `{"password":"my-secret"}`)
+	if code != 200 || out["note"].(map[string]any)["content"] != "原始 1202 内容" {
+		t.Fatalf("legacy conflict copy unlock via sync_conflicts failed: %d %v", code, out)
+	}
+	if l, _ := st.GetNoteLock(legacyWithConflict); l == nil || l.AADID != child.ID {
+		t.Fatalf("expected legacy conflict copy lock_aad healed to %s, got %+v", child.ID, l)
+	}
+
+	// 3. Legacy conflict copy synced to another Mac WITHOUT a sync_conflicts row (recovers via same salt+iter).
+	legacyNoConflict := "legacy-copy-no-conflict"
+	if err := st.SyncUpsertNote(store.NoteSyncRow{
+		ID: legacyNoConflict, ParentID: parent.ID, Title: "20261202 (旧冲突副本B)",
+		LockIter: origRow.LockIter, LockSalt: origRow.LockSalt, LockData: origRow.LockData,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Unlocking the parent should ALSO auto-unlock and heal the legacy conflict copy child!
+	code, out = c.do("POST", "/api/notes/"+parent.ID+"/unlock", "", `{"password":"my-secret"}`)
+	if code != 200 {
+		t.Fatalf("unlock parent: %d %v", code, out)
+	}
+	parentTok := out["token"].(string)
+	if code, got := c.do("GET", "/api/notes/"+legacyNoConflict, parentTok, ""); code != 200 || got["content"] != "原始 1202 内容" {
+		t.Fatalf("parent unlock should auto-unlock legacy conflict copy child: %d %v", code, got)
+	}
+	if l, _ := st.GetNoteLock(legacyNoConflict); l == nil || l.AADID != child.ID {
+		t.Fatalf("expected parent unlock to heal lock_aad to %s, got %+v", child.ID, l)
+	}
+}

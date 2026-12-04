@@ -214,7 +214,10 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         }
         onSaved(n)
       } catch (e: any) {
-        pending.current = { ...patch, ...pending.current }
+        if (idRef.current === noteId) {
+          pendingFor.current = noteId
+          pending.current = { ...patch, ...pending.current }
+        }
         if (isLockedError(e) && idRef.current === noteId) {
           // The unlock session ended: keep the edits and send them after unlocking again.
           setSave('pending')
@@ -222,7 +225,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           notify('笔记已重新锁定，解锁后会继续保存未保存的修改', true)
           return
         }
-        setSave('error')
+        if (idRef.current === noteId) setSave('error')
         notify('笔记保存失败：' + e.message, true)
       }
     })()
@@ -233,13 +236,22 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
 
   const queue = useCallback(
     (p: NotePatch, delay = SAVE_DELAY) => {
+      if (pendingFor.current !== idRef.current && Object.keys(pending.current).length) {
+        // Never merge edits across two different note IDs.
+        const prevPatch = pending.current
+        const prevId = pendingFor.current
+        pending.current = {}
+        clearTimeout(timer.current)
+        const after = saving.current || Promise.resolve()
+        void after.then(() => notesApi.update(prevId, prevPatch)).then(onSaved, (e) => notify('笔记保存失败：' + e.message, true))
+      }
       pendingFor.current = idRef.current
       pending.current = { ...pending.current, ...p }
       setSave('pending')
       clearTimeout(timer.current)
       timer.current = setTimeout(() => void flush(), delay)
     },
-    [flush],
+    [flush, notify, onSaved],
   )
 
   /** A locked note was unlocked: show it, keeping edits that could not be saved meanwhile. */
@@ -321,9 +333,10 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   // Another tab saved this page: reload when nothing is pending here.
   useLiveEvent((m) => {
     if (m.type !== 'notes.changed' || Object.keys(pending.current).length || saving.current) return
-    notesApi.get(idRef.current).then(
+    const reqId = idRef.current
+    notesApi.get(reqId).then(
       (n) => {
-        if (n.updated_at === lastSaved.current || Object.keys(pending.current).length) return
+        if (reqId !== idRef.current || n.id !== idRef.current || n.updated_at === lastSaved.current || Object.keys(pending.current).length) return
         lastSaved.current = n.updated_at
         setNote(n)
         setContent(n.content)
@@ -356,7 +369,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   }, [all, id])
 
   if (loadErr) return <div className="ui-card p-6 text-[13px] text-tone-error">打开笔记失败：{loadErr}</div>
-  if (!note) {
+  if (!note || note.id !== id) {
     return (
       <div className="mx-auto max-w-[820px] space-y-4 pt-6" aria-busy="true">
         <div className="ui-skeleton h-9 w-1/2" />
@@ -547,11 +560,13 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         {mode === 'edit' && (
           <Suspense fallback={<div className="ui-skeleton h-32" />}>
             <BlockEditor
-              docKey={`${id}:${epoch}`}
+              key={`${note.id}:${epoch}`}
+              docKey={`${note.id}:${epoch}`}
               noteId={note.id}
               markdown={content}
               autoFocus={!content && !!title}
               onChange={(md) => {
+                if (note.id !== idRef.current) return
                 setContent(md)
                 queue({ content: md })
               }}

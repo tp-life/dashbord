@@ -969,6 +969,26 @@ func (e *Engine) writeModuleSnapshot(ctx context.Context, be Backend, key []byte
 	if err != nil {
 		return "", err
 	}
+	stateMap := map[string]store.SyncState{}
+	if states, err := e.st.ListSyncStates(mod); err == nil {
+		for _, st := range states {
+			stateMap[st.EntityType+":"+st.EntityID] = st
+		}
+	}
+	for i := range records {
+		k := records[i].EntityType + ":" + records[i].EntityID
+		if st, ok := stateMap[k]; ok {
+			if records[i].HLC == "" && st.BaseHLC != "" {
+				records[i].HLC = st.BaseHLC
+			}
+			if len(records[i].FieldHLCs) == 0 && len(st.FieldHLCs) > 0 {
+				records[i].FieldHLCs = st.FieldHLCs
+			}
+		}
+		if records[i].HLC == "" {
+			records[i].HLC = e.clock.Next()
+		}
+	}
 	cursors := map[string]int64{}
 	if list, err := e.st.ListSyncCursors(mod); err == nil {
 		for _, c := range list {
@@ -1076,9 +1096,35 @@ func (e *Engine) RestoreModuleSnapshot(ctx context.Context, mod, snapshotKey str
 	if err != nil {
 		return res, err
 	}
-	_ = e.st.ResetSyncStateForModule(mod)
+	e.markModuleRestored(ctx, be, cfg, mod, snapshotKey)
 	e.emitModuleChanged(mod)
 	return res, nil
+}
+
+// markModuleRestored clears entity baselines so restored data becomes the new authoritative state
+// to push on the next sync, while advancing remote log cursors to current bucket heads so the next
+// sync never treats this device as cold-start and re-pulls the stale/corrupted latest snapshot.
+func (e *Engine) markModuleRestored(ctx context.Context, be Backend, cfg store.SyncSettings, mod, sourceKey string) {
+	_ = e.st.ResetSyncStateForModule(mod)
+	maxSeqByDev := map[string]int64{}
+	if objs, err := be.List(ctx, fmt.Sprintf("sync/%s/logs/", mod)); err == nil {
+		for _, o := range objs {
+			if _, dev, seq, ok := parseLogKey(o.Key); ok && seq > maxSeqByDev[dev] {
+				maxSeqByDev[dev] = seq
+			}
+		}
+	}
+	if _, hasSelf := maxSeqByDev[cfg.DeviceID]; !hasSelf {
+		maxSeqByDev[cfg.DeviceID] = 0
+	}
+	for dev, seq := range maxSeqByDev {
+		_ = e.st.UpsertSyncCursor(store.SyncCursor{
+			Module:         mod,
+			RemoteDeviceID: dev,
+			LastSeq:        seq,
+			LastSnapshot:   sourceKey,
+		})
+	}
 }
 
 // CreateDeviceBackup creates a full encrypted backup of all registered modules under backups/<device_id>/.
@@ -1279,7 +1325,7 @@ func (e *Engine) RestoreDeviceBackup(ctx context.Context, backupKey string, modu
 			return results, fmt.Errorf("恢复模块 %s 失败: %w", mod, err)
 		}
 		results[mod] = res
-		_ = e.st.ResetSyncStateForModule(mod)
+		e.markModuleRestored(ctx, be, cfg, mod, backupKey)
 		e.emitModuleChanged(mod)
 	}
 	return results, nil

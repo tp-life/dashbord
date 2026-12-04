@@ -34,6 +34,7 @@ type notePayload struct {
 	LockIter  int       `json:"lock_iter,omitempty"`
 	LockSalt  []byte    `json:"lock_salt,omitempty"`
 	LockData  []byte    `json:"lock_data,omitempty"`
+	LockAAD   string    `json:"lock_aad,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -44,6 +45,10 @@ type notesTypographyPayload struct {
 }
 
 func toNotePayload(r store.NoteSyncRow) notePayload {
+	aad := r.LockAAD
+	if r.LockIter == 0 || aad == r.ID {
+		aad = ""
+	}
 	return notePayload{
 		ParentID:  r.ParentID,
 		Title:     r.Title,
@@ -54,6 +59,7 @@ func toNotePayload(r store.NoteSyncRow) notePayload {
 		LockIter:  r.LockIter,
 		LockSalt:  r.LockSalt,
 		LockData:  r.LockData,
+		LockAAD:   aad,
 		CreatedAt: r.CreatedAt.UTC().Truncate(time.Second),
 	}
 }
@@ -121,7 +127,7 @@ func (a *NotesAdapter) ExportEntity(_ context.Context, entityType, entityID stri
 }
 
 func bodyDiffers(a, b notePayload) bool {
-	if a.Content != b.Content || a.LockIter != b.LockIter {
+	if a.Content != b.Content || a.LockIter != b.LockIter || a.LockAAD != b.LockAAD {
 		return true
 	}
 	return !bytes.Equal(a.LockData, b.LockData) || !bytes.Equal(a.LockSalt, b.LockSalt)
@@ -169,7 +175,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 		if err := a.st.SyncUpsertNote(store.NoteSyncRow{
 			ID: rec.EntityID, ParentID: remote.ParentID, Title: remote.Title, Icon: remote.Icon,
 			Content: remote.Content, Pinned: remote.Pinned, SortOrder: remote.SortOrder,
-			LockIter: remote.LockIter, LockSalt: remote.LockSalt, LockData: remote.LockData,
+			LockIter: remote.LockIter, LockSalt: remote.LockSalt, LockData: remote.LockData, LockAAD: remote.LockAAD,
 			CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC(),
 		}); err != nil {
 			return syncer.ApplyResult{}, err
@@ -193,7 +199,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 	// Case A: local was edited offline and hasn't pushed yet (localDirty or localHash != base.BaseHash).
 	// Case B: local already pushed its own edit (base.BaseHLC) and remote was edited off an older ancestor (rec.BaseHLC != base.BaseHLC).
 	localUnpushed := base == nil || base.LocalDirty || (base.BaseHash != "" && localHash != base.BaseHash)
-	bothPushedConcurrent := !localUnpushed && base != nil && base.BaseHLC != "" && rec.BaseHLC != base.BaseHLC && base.BaseHLC != rec.HLC
+	bothPushedConcurrent := !localUnpushed && base != nil && base.BaseHLC != "" && rec.BaseHLC != "" && rec.BaseHLC != base.BaseHLC && base.BaseHLC != rec.HLC
 
 	if !localUnpushed && !bothPushedConcurrent {
 		// Clean fast-forward from remote.
@@ -203,7 +209,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 		if err := a.st.SyncUpsertNote(store.NoteSyncRow{
 			ID: rec.EntityID, ParentID: remote.ParentID, Title: remote.Title, Icon: remote.Icon,
 			Content: remote.Content, Pinned: remote.Pinned, SortOrder: remote.SortOrder,
-			LockIter: remote.LockIter, LockSalt: remote.LockSalt, LockData: remote.LockData,
+			LockIter: remote.LockIter, LockSalt: remote.LockSalt, LockData: remote.LockData, LockAAD: remote.LockAAD,
 			CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC(),
 		}); err != nil {
 			return syncer.ApplyResult{}, err
@@ -231,7 +237,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			_ = a.st.SyncUpsertNote(store.NoteSyncRow{
 				ID: rec.EntityID, ParentID: remote.ParentID, Title: remote.Title, Icon: remote.Icon,
 				Content: remote.Content, Pinned: remote.Pinned, SortOrder: remote.SortOrder,
-				LockIter: remote.LockIter, LockSalt: remote.LockSalt, LockData: remote.LockData,
+				LockIter: remote.LockIter, LockSalt: remote.LockSalt, LockData: remote.LockData, LockAAD: remote.LockAAD,
 				CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC(),
 			})
 			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
@@ -280,7 +286,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 	if err := a.st.SyncUpsertNote(store.NoteSyncRow{
 		ID: rec.EntityID, ParentID: winner.ParentID, Title: winner.Title, Icon: winner.Icon,
 		Content: winner.Content, Pinned: winner.Pinned, SortOrder: winner.SortOrder,
-		LockIter: winner.LockIter, LockSalt: winner.LockSalt, LockData: winner.LockData,
+		LockIter: winner.LockIter, LockSalt: winner.LockSalt, LockData: winner.LockData, LockAAD: winner.LockAAD,
 		CreatedAt: winner.CreatedAt, UpdatedAt: time.Now().UTC(),
 	}); err != nil {
 		return syncer.ApplyResult{}, err
@@ -294,10 +300,19 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 		baseTitle = "无标题"
 	}
 	copyTitle := fmt.Sprintf("%s (冲突副本 · %s %s)", baseTitle, loserDevice, loserAt.Format("01-02 15:04"))
+	copyLockAAD := ""
+	if loser.LockIter > 0 && len(loser.LockData) > 0 {
+		// Preserve the AES-GCM AAD binding from the original note so the conflict copy can still
+		// be unlocked with the original note's password without re-encrypting.
+		copyLockAAD = loser.LockAAD
+		if copyLockAAD == "" {
+			copyLockAAD = rec.EntityID
+		}
+	}
 	copyRow := store.NoteSyncRow{
 		ID: copyID, ParentID: winner.ParentID, Title: copyTitle, Icon: loser.Icon,
 		Content: loser.Content, Pinned: false, SortOrder: loser.SortOrder,
-		LockIter: loser.LockIter, LockSalt: loser.LockSalt, LockData: loser.LockData,
+		LockIter: loser.LockIter, LockSalt: loser.LockSalt, LockData: loser.LockData, LockAAD: copyLockAAD,
 		CreatedAt: loserAt.Truncate(time.Second), UpdatedAt: time.Now().UTC(),
 	}
 	if err := a.st.SyncUpsertNote(copyRow); err != nil {
@@ -376,7 +391,7 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 		if err := a.st.SyncUpsertNote(store.NoteSyncRow{
 			ID: rec.EntityID, ParentID: p.ParentID, Title: p.Title, Icon: p.Icon,
 			Content: p.Content, Pinned: p.Pinned, SortOrder: p.SortOrder,
-			LockIter: p.LockIter, LockSalt: p.LockSalt, LockData: p.LockData,
+			LockIter: p.LockIter, LockSalt: p.LockSalt, LockData: p.LockData, LockAAD: p.LockAAD,
 			CreatedAt: p.CreatedAt, UpdatedAt: time.Now().UTC(),
 		}); err != nil {
 			res.Skipped++

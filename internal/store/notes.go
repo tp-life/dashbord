@@ -61,6 +61,9 @@ type NoteLock struct {
 	Salt   []byte
 	Iter   int
 	Sealed []byte
+	// AADID overrides the note ID bound into AES-GCM AAD (e.g. a sync conflict copy keeping the
+	// original note's ciphertext intact without knowing its password). Empty means the note's own ID.
+	AADID string
 }
 
 // ErrNoteLocked is returned when plain content is written to a password-protected note.
@@ -103,7 +106,7 @@ CREATE INDEX IF NOT EXISTS idx_note_targets_note ON note_publish_targets(note_id
 	if err != nil {
 		return err
 	}
-	for _, c := range [][2]string{{"lock_iter", "INTEGER NOT NULL DEFAULT 0"}, {"lock_salt", "BLOB"}, {"lock_data", "BLOB"}} {
+	for _, c := range [][2]string{{"lock_iter", "INTEGER NOT NULL DEFAULT 0"}, {"lock_salt", "BLOB"}, {"lock_data", "BLOB"}, {"lock_aad", "TEXT NOT NULL DEFAULT ''"}} {
 		if err := s.ensureColumn("notes", c[0], c[1]); err != nil {
 			return err
 		}
@@ -146,14 +149,65 @@ func scanNote(r rowScanner) (Note, error) {
 // GetNoteLock returns the sealed content of a locked note (nil when the note has no password).
 func (s *Store) GetNoteLock(id string) (*NoteLock, error) {
 	var l NoteLock
-	err := s.db.QueryRow(`SELECT lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x'') FROM notes WHERE id=?`, id).Scan(&l.Iter, &l.Salt, &l.Sealed)
+	err := s.db.QueryRow(`SELECT lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x''), COALESCE(lock_aad, '') FROM notes WHERE id=?`, id).Scan(&l.Iter, &l.Salt, &l.Sealed, &l.AADID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil || l.Iter == 0 {
 		return nil, err
 	}
+	if l.AADID == id {
+		l.AADID = ""
+	}
 	return &l, nil
+}
+
+// SetNoteLockAAD records the original note ID used as AES-GCM AAD on a locked note (used to
+// self-heal legacy conflict copies whose lock_data was bound to the original note's ID).
+func (s *Store) SetNoteLockAAD(id, aadID string) error {
+	if aadID == id {
+		aadID = ""
+	}
+	res, err := s.db.Exec(`UPDATE notes SET lock_aad=? WHERE id=? AND lock_iter>0`, aadID, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	s.RecordSyncChange(SyncModNotes, "note", id, false)
+	return nil
+}
+
+// FindConflictOriginNoteID looks up the original note ID for a sync conflict copy, or "" if none.
+func (s *Store) FindConflictOriginNoteID(copyID string) (string, error) {
+	var orig string
+	err := s.db.QueryRow(`SELECT entity_id FROM sync_conflicts WHERE module=? AND entity_type='note' AND copy_id=? LIMIT 1`, SyncModNotes, copyID).Scan(&orig)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return orig, err
+}
+
+// ListNoteIDsByLockSalt returns IDs of other locked notes sharing the same PBKDF2 iter and salt.
+func (s *Store) ListNoteIDsByLockSalt(excludeID string, iter int, salt []byte) ([]string, error) {
+	if iter <= 0 || len(salt) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT id FROM notes WHERE id!=? AND lock_iter=? AND lock_salt=?`, excludeID, iter, salt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var nid string
+		if err := rows.Scan(&nid); err != nil {
+			return nil, err
+		}
+		out = append(out, nid)
+	}
+	return out, rows.Err()
 }
 
 // SetNoteLock protects a note (or changes its password): the plain content is erased and the
@@ -181,7 +235,11 @@ func (s *Store) SetNoteLocks(locks map[string]NoteLock) error {
 	defer tx.Rollback()
 	now := time.Now().UTC()
 	for id, l := range locks {
-		res, err := tx.Exec(`UPDATE notes SET content='', lock_iter=?, lock_salt=?, lock_data=?, updated_at=? WHERE id=?`, l.Iter, l.Salt, l.Sealed, now, id)
+		aad := l.AADID
+		if aad == id {
+			aad = ""
+		}
+		res, err := tx.Exec(`UPDATE notes SET content='', lock_iter=?, lock_salt=?, lock_data=?, lock_aad=?, updated_at=? WHERE id=?`, l.Iter, l.Salt, l.Sealed, aad, now, id)
 		if err != nil {
 			return err
 		}
@@ -221,7 +279,7 @@ func (s *Store) ClearNoteLocks(plains map[string]string) error {
 	defer tx.Rollback()
 	now := time.Now().UTC()
 	for id, content := range plains {
-		res, err := tx.Exec(`UPDATE notes SET content=?, lock_iter=0, lock_salt=NULL, lock_data=NULL, updated_at=? WHERE id=?`, content, now, id)
+		res, err := tx.Exec(`UPDATE notes SET content=?, lock_iter=0, lock_salt=NULL, lock_data=NULL, lock_aad='', updated_at=? WHERE id=?`, content, now, id)
 		if err != nil {
 			return err
 		}
@@ -260,9 +318,13 @@ func (s *Store) CreateLockedNote(n Note, l NoteLock) (*Note, error) {
 	now := time.Now().UTC()
 	n.Locked = true
 	n.CreatedAt, n.UpdatedAt = now, now
+	aad := l.AADID
+	if aad == n.ID {
+		aad = ""
+	}
 	_, err := s.db.Exec(
-		`INSERT INTO notes (id, parent_id, title, icon, content, pinned, sort_order, lock_iter, lock_salt, lock_data, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)`,
-		n.ID, nullID(n.ParentID), n.Title, n.Icon, n.Pinned, n.SortOrder, l.Iter, l.Salt, l.Sealed, n.CreatedAt, n.UpdatedAt,
+		`INSERT INTO notes (id, parent_id, title, icon, content, pinned, sort_order, lock_iter, lock_salt, lock_data, lock_aad, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?)`,
+		n.ID, nullID(n.ParentID), n.Title, n.Icon, n.Pinned, n.SortOrder, l.Iter, l.Salt, l.Sealed, aad, n.CreatedAt, n.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -449,7 +511,7 @@ func (s *Store) UpdateNote(id string, p NotePatch) (*Note, error) {
 	}
 	n.UpdatedAt = time.Now().UTC()
 	if p.Sealed != nil {
-		_, err = s.db.Exec(`UPDATE notes SET parent_id=?, title=?, icon=?, pinned=?, lock_data=?, updated_at=? WHERE id=?`,
+		_, err = s.db.Exec(`UPDATE notes SET parent_id=?, title=?, icon=?, pinned=?, lock_data=?, lock_aad='', updated_at=? WHERE id=?`,
 			nullID(n.ParentID), n.Title, n.Icon, n.Pinned, p.Sealed, n.UpdatedAt, id)
 	} else {
 		_, err = s.db.Exec(`UPDATE notes SET parent_id=?, title=?, icon=?, content=?, pinned=?, updated_at=? WHERE id=?`,
@@ -535,13 +597,14 @@ type NoteSyncRow struct {
 	LockIter  int       `json:"lock_iter,omitempty"`
 	LockSalt  []byte    `json:"lock_salt,omitempty"`
 	LockData  []byte    `json:"lock_data,omitempty"`
+	LockAAD   string    `json:"lock_aad,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // ListAllNotesForSync returns all notes with full content and lock ciphertext (parents before children).
 func (s *Store) ListAllNotesForSync() ([]NoteSyncRow, error) {
-	rows, err := s.db.Query(`SELECT id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x''), created_at, updated_at FROM notes ORDER BY created_at ASC, id ASC`)
+	rows, err := s.db.Query(`SELECT id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x''), COALESCE(lock_aad, ''), created_at, updated_at FROM notes ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -549,11 +612,13 @@ func (s *Store) ListAllNotesForSync() ([]NoteSyncRow, error) {
 	var all []NoteSyncRow
 	for rows.Next() {
 		var r NoteSyncRow
-		if err := rows.Scan(&r.ID, &r.ParentID, &r.Title, &r.Icon, &r.Content, &r.Pinned, &r.SortOrder, &r.LockIter, &r.LockSalt, &r.LockData, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.ParentID, &r.Title, &r.Icon, &r.Content, &r.Pinned, &r.SortOrder, &r.LockIter, &r.LockSalt, &r.LockData, &r.LockAAD, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if r.LockIter == 0 {
-			r.LockSalt, r.LockData = nil, nil
+			r.LockSalt, r.LockData, r.LockAAD = nil, nil, ""
+		} else if r.LockAAD == r.ID {
+			r.LockAAD = ""
 		}
 		all = append(all, r)
 	}
@@ -591,8 +656,8 @@ func (s *Store) ListAllNotesForSync() ([]NoteSyncRow, error) {
 // GetNoteForSync returns one note with full content and lock ciphertext, or ErrNotFound.
 func (s *Store) GetNoteForSync(id string) (*NoteSyncRow, error) {
 	var r NoteSyncRow
-	err := s.db.QueryRow(`SELECT id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x''), created_at, updated_at FROM notes WHERE id=?`, id).
-		Scan(&r.ID, &r.ParentID, &r.Title, &r.Icon, &r.Content, &r.Pinned, &r.SortOrder, &r.LockIter, &r.LockSalt, &r.LockData, &r.CreatedAt, &r.UpdatedAt)
+	err := s.db.QueryRow(`SELECT id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x''), COALESCE(lock_aad, ''), created_at, updated_at FROM notes WHERE id=?`, id).
+		Scan(&r.ID, &r.ParentID, &r.Title, &r.Icon, &r.Content, &r.Pinned, &r.SortOrder, &r.LockIter, &r.LockSalt, &r.LockData, &r.LockAAD, &r.CreatedAt, &r.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -600,7 +665,9 @@ func (s *Store) GetNoteForSync(id string) (*NoteSyncRow, error) {
 		return nil, err
 	}
 	if r.LockIter == 0 {
-		r.LockSalt, r.LockData = nil, nil
+		r.LockSalt, r.LockData, r.LockAAD = nil, nil, ""
+	} else if r.LockAAD == r.ID {
+		r.LockAAD = ""
 	}
 	return &r, nil
 }
@@ -628,21 +695,26 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 		r.UpdatedAt = now
 	}
 	var saltArg, dataArg any
+	lockAAD := r.LockAAD
 	if r.LockIter > 0 && len(r.LockSalt) > 0 && len(r.LockData) > 0 {
 		saltArg, dataArg = r.LockSalt, r.LockData
 		r.Content = ""
+		if lockAAD == r.ID {
+			lockAAD = ""
+		}
 	} else {
 		r.LockIter = 0
+		lockAAD = ""
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO notes (id, parent_id, title, icon, content, pinned, sort_order, lock_iter, lock_salt, lock_data, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO notes (id, parent_id, title, icon, content, pinned, sort_order, lock_iter, lock_salt, lock_data, lock_aad, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			parent_id=excluded.parent_id, title=excluded.title, icon=excluded.icon, content=excluded.content,
 			pinned=excluded.pinned, sort_order=excluded.sort_order,
-			lock_iter=excluded.lock_iter, lock_salt=excluded.lock_salt, lock_data=excluded.lock_data,
+			lock_iter=excluded.lock_iter, lock_salt=excluded.lock_salt, lock_data=excluded.lock_data, lock_aad=excluded.lock_aad,
 			updated_at=excluded.updated_at
-	`, r.ID, nullID(parentID), r.Title, r.Icon, r.Content, r.Pinned, r.SortOrder, r.LockIter, saltArg, dataArg, r.CreatedAt.UTC(), r.UpdatedAt.UTC())
+	`, r.ID, nullID(parentID), r.Title, r.Icon, r.Content, r.Pinned, r.SortOrder, r.LockIter, saltArg, dataArg, lockAAD, r.CreatedAt.UTC(), r.UpdatedAt.UTC())
 	return err
 }
 

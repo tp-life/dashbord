@@ -57,6 +57,13 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 
 func noteAAD(id string) []byte { return []byte("dashbord-note:" + id) }
 
+func lockAAD(id string, l *store.NoteLock) []byte {
+	if l != nil && l.AADID != "" {
+		return noteAAD(l.AADID)
+	}
+	return noteAAD(id)
+}
+
 // seal returns nonce || ciphertext || tag.
 func seal(key, plain, aad []byte) ([]byte, error) {
 	g, err := newGCM(key)
@@ -118,7 +125,7 @@ func openLock(id, password string, l *store.NoteLock) (string, []byte, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	plain, err := unseal(key, l.Sealed, noteAAD(id))
+	plain, err := unseal(key, l.Sealed, lockAAD(id, l))
 	if err != nil {
 		return "", nil, err
 	}
@@ -132,7 +139,7 @@ func decryptChildLock(id, password string, parentKey []byte, parentLock, childLo
 		return "", errors.New("not locked")
 	}
 	if parentLock != nil && childLock.Iter == parentLock.Iter && bytes.Equal(childLock.Salt, parentLock.Salt) {
-		plain, err := unseal(parentKey, childLock.Sealed, noteAAD(id))
+		plain, err := unseal(parentKey, childLock.Sealed, lockAAD(id, childLock))
 		if err != nil {
 			return "", err
 		}
@@ -322,12 +329,44 @@ func (m *Module) noteContent(r *http.Request, n *store.Note) (string, []byte, er
 	if l == nil {
 		return "", nil, errors.New("笔记已不再加密，请刷新")
 	}
-	plain, err := unseal(key, l.Sealed, noteAAD(n.ID))
+	plain, err := unseal(key, l.Sealed, lockAAD(n.ID, l))
 	if err != nil {
 		// Password changed elsewhere: the old session can no longer read the note.
 		return "", nil, errLocked
 	}
 	return string(plain), key, nil
+}
+
+// recoverLegacyLockAAD attempts to decrypt a legacy sync conflict copy whose lock_data was sealed
+// under the original note's ID as AAD before lock_aad existed. On success it persists lock_aad so
+// future reads, unlocks and syncs work directly without fallback.
+func (m *Module) recoverLegacyLockAAD(id string, key []byte, l *store.NoteLock) (string, bool) {
+	if l == nil || l.AADID != "" || len(key) == 0 {
+		return "", false
+	}
+	seen := map[string]bool{id: true}
+	var cands []string
+	if orig, err := m.st.FindConflictOriginNoteID(id); err == nil && orig != "" && !seen[orig] {
+		seen[orig] = true
+		cands = append(cands, orig)
+	}
+	if ids, err := m.st.ListNoteIDsByLockSalt(id, l.Iter, l.Salt); err == nil {
+		for _, cid := range ids {
+			if cid != "" && !seen[cid] {
+				seen[cid] = true
+				cands = append(cands, cid)
+			}
+		}
+	}
+	for _, cid := range cands {
+		plain, err := unseal(key, l.Sealed, noteAAD(cid))
+		if err == nil {
+			l.AADID = cid
+			_ = m.st.SetNoteLockAAD(id, cid)
+			return string(plain), true
+		}
+	}
+	return "", false
 }
 
 func writeLockErr(w http.ResponseWriter, err error) {
@@ -437,7 +476,20 @@ func (m *Module) checkPassword(id, password string) (*store.Note, string, []byte
 	if err := m.unlock.allow(id); err != nil {
 		return nil, "", nil, nil, err
 	}
-	plain, key, err := openLock(id, password, l)
+	key, err := deriveKey(password, l.Salt, l.Iter)
+	if err != nil {
+		return nil, "", nil, nil, err
+	}
+	plainBytes, err := unseal(key, l.Sealed, lockAAD(id, l))
+	var plain string
+	if err != nil {
+		if recovered, ok := m.recoverLegacyLockAAD(id, key, l); ok {
+			plain = recovered
+			err = nil
+		}
+	} else {
+		plain = string(plainBytes)
+	}
 	if err != nil {
 		m.unlock.failed(id)
 		return nil, "", nil, nil, err
@@ -487,7 +539,10 @@ func (m *Module) handleUnlock(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if subLock.Iter == rootLock.Iter && bytes.Equal(subLock.Salt, rootLock.Salt) {
-				if _, err := unseal(key, subLock.Sealed, noteAAD(nid)); err == nil {
+				if _, err := unseal(key, subLock.Sealed, lockAAD(nid, subLock)); err == nil {
+					sessionKeys[nid] = key
+					unlockedIDs = append(unlockedIDs, nid)
+				} else if _, ok := m.recoverLegacyLockAAD(nid, key, subLock); ok {
 					sessionKeys[nid] = key
 					unlockedIDs = append(unlockedIDs, nid)
 				}
@@ -551,6 +606,11 @@ func (m *Module) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				subPlain, err = decryptChildLock(nid, in.Password, oldKey, oldLock, subLock)
+				if err != nil && subLock.AADID == "" && subLock.Iter == oldLock.Iter && bytes.Equal(subLock.Salt, oldLock.Salt) {
+					if recovered, ok := m.recoverLegacyLockAAD(nid, oldKey, subLock); ok {
+						subPlain, err = recovered, nil
+					}
+				}
 				if err != nil {
 					// Child uses a different independent password: leave it alone.
 					continue
@@ -618,6 +678,11 @@ func (m *Module) handleRemoveLock(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			subPlain, err := decryptChildLock(nid, in.Password, oldKey, oldLock, subLock)
+			if err != nil && subLock.AADID == "" && subLock.Iter == oldLock.Iter && bytes.Equal(subLock.Salt, oldLock.Salt) {
+				if recovered, ok := m.recoverLegacyLockAAD(nid, oldKey, subLock); ok {
+					subPlain, err = recovered, nil
+				}
+			}
 			if err != nil {
 				// Child uses a different independent password: keep it locked.
 				continue
@@ -649,7 +714,7 @@ func (m *Module) ancestorUnlockKey(tok, ancID string) ([]byte, *store.NoteLock, 
 	if l == nil {
 		return nil, nil, errors.New("上级笔记已不再加密，请刷新")
 	}
-	if _, err := unseal(key, l.Sealed, noteAAD(ancID)); err != nil {
+	if _, err := unseal(key, l.Sealed, lockAAD(ancID, l)); err != nil {
 		return nil, nil, errLocked
 	}
 	return key, l, nil
