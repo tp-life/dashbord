@@ -11,18 +11,57 @@ import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
 import { ReactNodeViewRenderer } from '@tiptap/react'
 import type { EditorView } from '@tiptap/pm/view'
 import { useShell } from '../../shell/context'
+import { useLiveEvent } from '../../shell/live'
 import { uploadImage } from './api'
 import { CodeBlockView } from './CodeBlockView'
 import { lowlight } from './highlight'
 import type { Range } from '@tiptap/core'
-import { Bold, CalendarDays, Check, Code, Heading1, Heading2, Italic, Link2, Loader2, Strikethrough, Trash2, Underline, X } from 'lucide-react'
-import { filterSlash, SlashCommand, SlashMenu, slashItems, type SlashItem, type SlashState } from './slash'
-import { BgColor, caretRect, CalendarBlock, DateChip, DatePickerPanel, dateText, EventChip, EventPickerPanel, insertDate, insertEventChip, quickDates, TextColor } from './rich'
-import { ColorButton, EditorToolbar } from './Toolbar'
+import {
+  Bold,
+  CalendarClock,
+  CalendarDays,
+  CalendarPlus,
+  Check,
+  Code,
+  Heading1,
+  Heading2,
+  Heading3,
+  Italic,
+  Link2,
+  Loader2,
+  RemoveFormatting,
+  Strikethrough,
+  Trash2,
+  Underline,
+  X,
+} from 'lucide-react'
+import { filterSlash, findAtMatch, findSlashMatch, SlashCommand, SlashMenu, slashItems, type SlashItem, type SlashState } from './slash'
+import {
+  BgColor,
+  CalendarBlock,
+  caretRect,
+  DateChip,
+  DatePickerPanel,
+  dateText,
+  EventChip,
+  EventPickerPanel,
+  getCachedUpcomingEvents,
+  insertDate,
+  insertEventChip,
+  invalidateUpcomingEvents,
+  loadUpcomingEvents,
+  quickDates,
+  TextColor,
+} from './rich'
+import { ColorButton, EditorToolbar, QuickColorStrip, ShortcutsPanel } from './Toolbar'
 import { ArticlePickerPanel, type ArticleRefMode } from './articleRef'
 import { MarketBlock, MarketPickerPanel } from './marketRef'
-import { fmtDay } from '../schedule/dates'
+import { BlockHandle } from './BlockHandle'
+import { isSingleUrl, MOD_LABEL, NoteShortcuts } from './shortcuts'
+import { REPEAT_LABEL, scheduleApi } from '../schedule/api'
+import { fmtDay, isPastDay, PAST_DAY_MSG } from '../schedule/dates'
 import { parseQuick } from '../schedule/quickParse'
+import { quickToInput, whenLabel } from '../schedule/QuickAdd'
 
 /*
  * Notion-like block editor over Markdown: the note is loaded from and saved as Markdown, so the
@@ -78,7 +117,17 @@ function MenuBtn({ on, label, onClick, children }: { on?: boolean; label: string
   )
 }
 
-function FormatBar({ editor, linking, setLinking }: { editor: Editor; linking: string | null; setLinking: (v: string | null) => void }) {
+function FormatBar({
+  editor,
+  linking,
+  setLinking,
+  onTurnToEvent,
+}: {
+  editor: Editor
+  linking: string | null
+  setLinking: (v: string | null) => void
+  onTurnToEvent: () => void
+}) {
   const st = useEditorState({
     editor,
     selector: ({ editor: e }) => ({
@@ -90,6 +139,7 @@ function FormatBar({ editor, linking, setLinking }: { editor: Editor; linking: s
       link: e.isActive('link'),
       h1: e.isActive('heading', { level: 1 }),
       h2: e.isActive('heading', { level: 2 }),
+      h3: e.isActive('heading', { level: 3 }),
       href: (e.getAttributes('link').href as string) || '',
     }),
   })
@@ -111,9 +161,15 @@ function FormatBar({ editor, linking, setLinking }: { editor: Editor; linking: s
     <BubbleMenu
       editor={editor}
       shouldShow={({ editor: e, state }) =>
-        (linking !== null || !state.selection.empty) && !e.isActive('codeBlock') && !e.isActive('image') && !e.isActive('calendarBlock') && !e.isActive('marketBlock') && !e.isActive('dateChip') && !e.isActive('eventChip')
+        (linking !== null || !state.selection.empty) &&
+        !e.isActive('codeBlock') &&
+        !e.isActive('image') &&
+        !e.isActive('calendarBlock') &&
+        !e.isActive('marketBlock') &&
+        !e.isActive('dateChip') &&
+        !e.isActive('eventChip')
       }
-      className="flex items-center gap-0.5 rounded-lg border border-hairline bg-canvas p-1 shadow-lg"
+      className="flex flex-wrap items-center gap-0.5 rounded-lg border border-hairline bg-canvas p-1 shadow-lg"
     >
       {linking !== null ? (
         <form
@@ -123,7 +179,20 @@ function FormatBar({ editor, linking, setLinking }: { editor: Editor; linking: s
             applyLink()
           }}
         >
-          <input autoFocus value={linking} onChange={(e) => setLinking(e.target.value)} placeholder="粘贴链接，留空移除" className="ui-input ui-input-sm h-7 w-56" />
+          <input
+            autoFocus
+            value={linking}
+            onChange={(e) => setLinking(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                setLinking(null)
+                editor.commands.focus()
+              }
+            }}
+            placeholder="粘贴链接，留空移除"
+            className="ui-input ui-input-sm h-7 w-56"
+          />
           <MenuBtn label="确定" onClick={applyLink}>
             <Check className="h-3.5 w-3.5" />
           </MenuBtn>
@@ -150,27 +219,38 @@ function FormatBar({ editor, linking, setLinking }: { editor: Editor; linking: s
           <MenuBtn on={st.h2} label="标题 2" onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}>
             <Heading2 className="h-3.5 w-3.5" />
           </MenuBtn>
+          <MenuBtn on={st.h3} label="标题 3" onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}>
+            <Heading3 className="h-3.5 w-3.5" />
+          </MenuBtn>
           <span className="mx-0.5 h-4 w-px bg-hairline" />
-          <MenuBtn on={st.bold} label="加粗 (Ctrl+B)" onClick={() => editor.chain().focus().toggleBold().run()}>
+          <MenuBtn on={st.bold} label={`加粗 (${MOD_LABEL}+B)`} onClick={() => editor.chain().focus().toggleBold().run()}>
             <Bold className="h-3.5 w-3.5" />
           </MenuBtn>
-          <MenuBtn on={st.italic} label="斜体 (Ctrl+I)" onClick={() => editor.chain().focus().toggleItalic().run()}>
+          <MenuBtn on={st.italic} label={`斜体 (${MOD_LABEL}+I)`} onClick={() => editor.chain().focus().toggleItalic().run()}>
             <Italic className="h-3.5 w-3.5" />
           </MenuBtn>
-          <MenuBtn on={st.underline} label="下划线 (Ctrl+U)" onClick={() => editor.chain().focus().toggleUnderline().run()}>
+          <MenuBtn on={st.underline} label={`下划线 (${MOD_LABEL}+U)`} onClick={() => editor.chain().focus().toggleUnderline().run()}>
             <Underline className="h-3.5 w-3.5" />
           </MenuBtn>
-          <MenuBtn on={st.strike} label="删除线" onClick={() => editor.chain().focus().toggleStrike().run()}>
+          <MenuBtn on={st.strike} label={`删除线 (${MOD_LABEL}+Shift+S)`} onClick={() => editor.chain().focus().toggleStrike().run()}>
             <Strikethrough className="h-3.5 w-3.5" />
           </MenuBtn>
-          <MenuBtn on={st.code} label="行内代码 (Ctrl+E)" onClick={() => editor.chain().focus().toggleCode().run()}>
+          <MenuBtn on={st.code} label={`行内代码 (${MOD_LABEL}+E)`} onClick={() => editor.chain().focus().toggleCode().run()}>
             <Code className="h-3.5 w-3.5" />
           </MenuBtn>
-          <MenuBtn on={st.link} label="链接" onClick={() => setLinking(st.href)}>
+          <MenuBtn on={st.link} label={`链接 (${MOD_LABEL}+K)`} onClick={() => setLinking(st.href)}>
             <Link2 className="h-3.5 w-3.5" />
           </MenuBtn>
           <span className="mx-0.5 h-4 w-px bg-hairline" />
+          <QuickColorStrip editor={editor} compact />
           <ColorButton editor={editor} />
+          <MenuBtn label={`清除格式 (${MOD_LABEL}+\\)`} onClick={() => editor.chain().focus().unsetAllMarks().run()}>
+            <RemoveFormatting className="h-3.5 w-3.5" />
+          </MenuBtn>
+          <span className="mx-0.5 h-4 w-px bg-hairline" />
+          <MenuBtn label={`转为日程 (${MOD_LABEL}+Shift+E)`} onClick={onTurnToEvent}>
+            <CalendarPlus className="h-3.5 w-3.5 text-primary" />
+          </MenuBtn>
         </>
       )}
     </BubbleMenu>
@@ -204,37 +284,158 @@ export function pickImages(): Promise<File[]> {
   })
 }
 
-/** Items of the "@" date menu for what has been typed after "@". */
-function dateMenuItems(query: string, pick: (e: Editor, r: Range) => void): SlashItem[] {
-  const q = query.trim().toLowerCase()
+/** Unified "@" menu: create schedule from natural language, insert date, or pick an upcoming event. */
+function atMenuItems(
+  query: string,
+  opts: {
+    noteId: () => string
+    notify: (msg: string, err?: boolean) => void
+    pickDate: (e: Editor, r: Range) => void
+    pickEvent: (e: Editor, r: Range, initialText: string) => void
+  },
+): SlashItem[] {
+  const raw = query.trim()
+  const q = raw.toLowerCase()
   const items: SlashItem[] = []
-  const seen = new Set<string>()
-  const add = (title: string, d: Date) => {
+
+  // 1. Direct natural-language event creation (e.g. "@明天 15:00 评审会")
+  if (raw) {
+    const parsed = parseQuick(raw)
+    if (parsed && parsed.title && parsed.matched.length > 0) {
+      const past = isPastDay(parsed.start)
+      items.push({
+        id: 'at-create-event',
+        group: '一键创建日程',
+        title: `创建日程：${parsed.title}`,
+        hint: past
+          ? PAST_DAY_MSG
+          : `${whenLabel(parsed.start, parsed.end, parsed.allDay)}${parsed.repeat !== 'none' ? ' · ' + REPEAT_LABEL[parsed.repeat] : ''}`,
+        badge: past ? undefined : '回车创建',
+        icon: CalendarPlus,
+        keywords: '',
+        run: (e, r) => {
+          if (past) {
+            opts.notify(PAST_DAY_MSG, true)
+            return
+          }
+          e.chain().focus().deleteRange(r).run()
+          const insertPos = Math.min(r.from, e.state.doc.content.size)
+          scheduleApi
+            .create({ ...quickToInput(parsed), note_id: opts.noteId() })
+            .then((ev) => {
+              invalidateUpcomingEvents()
+              const safePos = Math.min(insertPos, e.state.doc.content.size)
+              insertEventChip(e, ev, { from: safePos, to: safePos })
+              opts.notify(`已创建日程：${ev.title}`)
+            })
+            .catch((err) => opts.notify('创建日程失败：' + err.message, true))
+        },
+      })
+    }
+  }
+
+  // 2. Quick & parsed dates
+  const seenDate = new Set<string>()
+  const addDate = (title: string, d: Date) => {
     const k = d.toDateString()
-    if (seen.has(k)) return
-    seen.add(k)
-    items.push({ id: 'd' + k, title, hint: dateText(d), icon: CalendarDays, keywords: '', run: (e, r) => insertDate(e, d, r) })
+    if (seenDate.has(k)) return
+    seenDate.add(k)
+    items.push({
+      id: 'd-' + k,
+      group: '插入日期',
+      title,
+      hint: dateText(d),
+      icon: CalendarDays,
+      keywords: '',
+      run: (e, r) => insertDate(e, d, r),
+    })
   }
-  if (q) {
-    const p = parseQuick(q)
-    if (p && p.matched.length && !p.title) add(fmtDay(p.start), p.start)
+  if (raw) {
+    // Check pure date phrase (e.g. "12月10日", "下周三") via sentinel title.
+    const dateOnly = parseQuick(raw + ' _')
+    if (dateOnly && dateOnly.matched.length > 0 && dateOnly.title === '_') {
+      addDate(fmtDay(dateOnly.start), dateOnly.start)
+    }
   }
-  for (const d of quickDates()) if (!q || d.label.includes(q) || d.keys.includes(q)) add(d.label, d.date)
-  if (!q || '选择日期 xzrq date pick'.includes(q)) items.push({ id: 'pick', title: '选择日期…', hint: '打开日历', icon: CalendarDays, keywords: '', run: pick })
+  for (const d of quickDates()) {
+    if (!q || d.label.includes(q) || d.keys.includes(q)) addDate(d.label, d.date)
+  }
+
+  // 3. Matching upcoming schedule events
+  const upcoming = getCachedUpcomingEvents()
+  const seenEv = new Set<string>()
+  const matchedEvs = upcoming
+    .filter((o) => !seenEv.has(o.id) && seenEv.add(o.id) && (!q || o.title.toLowerCase().includes(q)))
+    .slice(0, q ? 4 : 3)
+  for (const o of matchedEvs) {
+    items.push({
+      id: 'ev-' + o.id,
+      group: '已有日程',
+      title: o.title,
+      hint: whenLabel(new Date(o.start), new Date(o.end), o.all_day),
+      icon: CalendarClock,
+      keywords: '',
+      run: (e, r) => insertEventChip(e, o, r),
+    })
+  }
+
+  // 4. Fallback panels
+  if (!q || '新建日程 查找日程 event schedule rc 日程'.includes(q) || items.length === 0) {
+    items.push({
+      id: 'at-open-event',
+      group: '更多',
+      title: raw ? `打开日程面板「${raw}」…` : '新建或查找日程…',
+      hint: '支持自然语言解析与全部日程搜索',
+      icon: CalendarClock,
+      keywords: '',
+      run: (e, r) => opts.pickEvent(e, r, raw),
+    })
+  }
+  if (!q || '选择日期 xzrq date pick'.includes(q)) {
+    items.push({
+      id: 'at-pick-date',
+      group: '更多',
+      title: '选择日期…',
+      hint: '打开月历选择任意日期',
+      icon: CalendarDays,
+      keywords: '',
+      run: opts.pickDate,
+    })
+  }
+
   return items
 }
 
-type Picker = { kind: 'date' | 'event' | 'market'; rect: DOMRect } | { kind: 'article'; rect: DOMRect; mode: ArticleRefMode }
+type Picker =
+  | { kind: 'date' | 'market'; rect: DOMRect }
+  | { kind: 'event'; rect: DOMRect; initialText?: string; replaceRange?: Range; heading?: string }
+  | { kind: 'article'; rect: DOMRect; mode: ArticleRefMode }
 
 export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, autoFocus, noteId = '' }: BlockEditorProps) {
   const { notify } = useShell()
+  const containerRef = useRef<HTMLDivElement | null>(null)
   const [picker, setPicker] = useState<Picker | null>(null)
+  const [shortcutsRect, setShortcutsRect] = useState<DOMRect | null>(null)
   const [linking, setLinking] = useState<string | null>(null)
   const [dateMenu, setDateMenu] = useState<SlashState | null>(null)
   const dateKeyHandler = useRef<((e: KeyboardEvent) => boolean) | null>(null)
   const noteIdRef = useRef(noteId)
   noteIdRef.current = noteId
+  const notifyRef = useRef(notify)
+  notifyRef.current = notify
   const [uploading, setUploading] = useState(0)
+
+  // Warm upcoming events cache so the "@" menu can filter events synchronously.
+  useEffect(() => {
+    void loadUpcomingEvents()
+  }, [])
+  useLiveEvent((m) => {
+    if (m.type === 'schedule.changed') {
+      invalidateUpcomingEvents()
+      void loadUpcomingEvents(true)
+    }
+  })
+
   /** Uploads files and inserts them at pos (or the selection). */
   const insertImages = useRef<(view: EditorView, files: File[], pos?: number) => void>(() => {})
   insertImages.current = (view, files, pos) => {
@@ -260,6 +461,55 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
   changeRef.current = onChange
   const subPageRef = useRef(onNewSubPage)
   subPageRef.current = onNewSubPage
+
+  const editorRef = useRef<Editor | null>(null)
+
+  const openEventFromSelection = useRef<() => void>(() => {})
+  openEventFromSelection.current = () => {
+    const e = editorRef.current
+    if (!e) return
+    const { from, to, empty } = e.state.selection
+    const selectedText = empty ? '' : e.state.doc.textBetween(from, to, ' ').trim()
+    setPicker({
+      kind: 'event',
+      rect: caretRect(e),
+      initialText: selectedText,
+      replaceRange: empty ? undefined : { from, to },
+      heading: selectedText ? '选中文字转为日程（回车创建并替换原文）' : undefined,
+    })
+  }
+
+  const openDateAtCaret = useRef<() => void>(() => {})
+  openDateAtCaret.current = () => {
+    const e = editorRef.current
+    if (!e) return
+    setPicker({ kind: 'date', rect: caretRect(e) })
+  }
+
+  const openLinkAction = useRef<(onlyIfSelectionOrLink: boolean) => boolean>(() => false)
+  openLinkAction.current = (onlyIfSelectionOrLink) => {
+    const e = editorRef.current
+    if (!e) return false
+    const hasSel = !e.state.selection.empty
+    const inLink = e.isActive('link')
+    if (!hasSel && !inLink) {
+      if (onlyIfSelectionOrLink) return false // let global Cmd+K open command palette
+      notify('先选中要加链接的文字')
+      return true
+    }
+    if (inLink) e.chain().focus().extendMarkRange('link').run()
+    setLinking((e.getAttributes('link').href as string) || '')
+    return true
+  }
+
+  const toggleShortcutsAction = useRef<() => void>(() => {})
+  toggleShortcutsAction.current = () => {
+    setShortcutsRect((cur) => {
+      if (cur) return null
+      const e = editorRef.current
+      return e ? caretRect(e) : new DOMRect(window.innerWidth / 2 - 190, 96, 1, 1)
+    })
+  }
 
   const editor = useEditor(
     {
@@ -287,23 +537,46 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         EventChip,
         CalendarBlock.configure({ noteId: () => noteIdRef.current }),
         MarketBlock,
+        NoteShortcuts.configure({
+          openEvent: () => openEventFromSelection.current(),
+          openDate: () => openDateAtCaret.current(),
+          openLink: (onlyIfSelectionOrLink) => openLinkAction.current(onlyIfSelectionOrLink),
+          toggleCheatsheet: () => toggleShortcutsAction.current(),
+        }),
         Placeholder.configure({
-          placeholder: ({ node }) => (node.type.name === 'heading' ? '标题' : '输入 / 插入内容，或直接开始写…'),
+          placeholder: ({ node }) => (node.type.name === 'heading' ? '标题' : '输入 / 插入块或模板，输入 @ 快速加日期/日程…'),
         }),
         Markdown,
         SlashCommand.extend({ name: 'dateMenu' }).configure({
           char: '@',
           key: 'dateMenu',
           prefixes: null,
+          allowSpaces: true,
+          trackRecent: false,
+          findMatch: findAtMatch,
           onState: setDateMenu,
           onKey: (e: KeyboardEvent) => dateKeyHandler.current?.(e) ?? false,
           items: (q: string) =>
-            dateMenuItems(q, (e, r) => {
-              e.chain().focus().deleteRange(r).run()
-              setPicker({ kind: 'date', rect: caretRect(e) })
+            atMenuItems(q, {
+              noteId: () => noteIdRef.current,
+              notify: (msg, err) => notifyRef.current(msg, err),
+              pickDate: (e, r) => {
+                e.chain().focus().deleteRange(r).run()
+                setPicker({ kind: 'date', rect: caretRect(e) })
+              },
+              pickEvent: (e, r, initialText) => {
+                e.chain().focus().deleteRange(r).run()
+                setPicker({ kind: 'event', rect: caretRect(e), initialText })
+              },
             }),
         }),
         SlashCommand.configure({
+          char: '/',
+          key: 'slashCommand',
+          prefixes: null,
+          allowSpaces: false,
+          trackRecent: true,
+          findMatch: findSlashMatch,
           onState: setSlash,
           onKey: (e: KeyboardEvent) => keyHandler.current?.(e) ?? false,
           items: (q: string) =>
@@ -369,13 +642,25 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
       autofocus: autoFocus ? 'end' : false,
       editorProps: {
         attributes: { class: 'note-prose', spellcheck: 'false' },
-        // Pasted or dropped images are uploaded to the configured image store.
+        // Pasted images upload to the configured image store; pasting a URL over selected text applies a link.
         handlePaste: (view, event) => {
           const files = imageFiles(event.clipboardData?.files)
-          if (!files.length) return false
-          event.preventDefault()
-          insertImages.current(view, files)
-          return true
+          if (files.length) {
+            event.preventDefault()
+            insertImages.current(view, files)
+            return true
+          }
+          const { from, to, empty } = view.state.selection
+          if (!empty) {
+            const pasted = event.clipboardData?.getData('text/plain')?.trim() || ''
+            if (isSingleUrl(pasted) && view.state.schema.marks.link) {
+              event.preventDefault()
+              const mark = view.state.schema.marks.link.create({ href: pasted })
+              view.dispatch(view.state.tr.addMark(from, to, mark))
+              return true
+            }
+          }
+          return false
         },
         handleDrop: (view, event, _slice, moved) => {
           const files = imageFiles(event.dataTransfer?.files)
@@ -402,37 +687,41 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
     },
     [docKey],
   )
+  editorRef.current = editor
 
   useEffect(
     () => () => {
       setSlash(null)
       setDateMenu(null)
       setPicker(null)
+      setShortcutsRect(null)
     },
     [docKey],
   )
 
   if (!editor) return null
   return (
-    <div className="note-editor">
+    <div ref={containerRef} className="note-editor">
       <EditorToolbar
         editor={editor}
         actions={{
           insertImage: () => pickImages().then((files) => files.length && insertImages.current(editor.view, files)),
           insertDate: (rect) => setPicker({ kind: 'date', rect }),
-          insertEvent: (rect) => setPicker({ kind: 'event', rect }),
+          insertEvent: () => openEventFromSelection.current(),
           insertMarket: (rect) => setPicker({ kind: 'market', rect }),
           setLink: () => {
-            if (editor.state.selection.empty && !editor.isActive('link')) return notify('先选中要加链接的文字')
-            if (editor.isActive('link')) editor.chain().focus().extendMarkRange('link').run()
-            setLinking((editor.getAttributes('link').href as string) || '')
+            openLinkAction.current(false)
           },
+          toggleShortcuts: (rect) => setShortcutsRect((cur) => (cur ? null : rect)),
+          shortcutsOpen: !!shortcutsRect,
         }}
       />
+      <BlockHandle editor={editor} containerRef={containerRef} />
       <EditorContent editor={editor} />
-      <FormatBar editor={editor} linking={linking} setLinking={setLinking} />
+      <FormatBar editor={editor} linking={linking} setLinking={setLinking} onTurnToEvent={() => openEventFromSelection.current()} />
       {slash && <SlashMenu state={slash} keyHandler={keyHandler} />}
-      {dateMenu && <SlashMenu state={dateMenu} keyHandler={dateKeyHandler} heading="插入日期" />}
+      {dateMenu && <SlashMenu state={dateMenu} keyHandler={dateKeyHandler} heading="日期与日程" width={310} />}
+      {shortcutsRect && <ShortcutsPanel rect={shortcutsRect} onClose={() => setShortcutsRect(null)} />}
       {picker?.kind === 'date' && (
         <DatePickerPanel
           rect={picker.rect}
@@ -447,10 +736,18 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         <EventPickerPanel
           rect={picker.rect}
           noteId={noteId}
+          initialText={picker.initialText}
+          heading={picker.heading}
           onClose={() => setPicker(null)}
           onDone={(ev) => {
+            const replace = picker.replaceRange
             setPicker(null)
-            insertEventChip(editor, ev)
+            if (replace) {
+              const size = editor.state.doc.content.size
+              insertEventChip(editor, ev, { from: Math.min(replace.from, size), to: Math.min(replace.to, size) })
+            } else {
+              insertEventChip(editor, ev)
+            }
           }}
         />
       )}

@@ -132,20 +132,97 @@ function colorMark(name: string, tag: string) {
   } as any)
 }
 
-export const TextColor = colorMark('textColor', 'span')
+export const QUICK_TEXT_COLORS: NoteColor[] = [
+  { id: 'red', label: '红色' },
+  { id: 'orange', label: '橙色' },
+  { id: 'blue', label: '蓝色' },
+  { id: 'green', label: '绿色' },
+]
+
+/*
+ * Browser-local UI memory for last-used text/highlight colours.
+ * Explicitly excluded from multi-device sync (ephemeral editor convenience state, not persisted in SQLite).
+ */
+const LAST_COLOR_KEY: Record<'textColor' | 'bgColor', string> = {
+  textColor: 'dashbord_note_last_fg',
+  bgColor: 'dashbord_note_last_bg',
+}
+const DEFAULT_LAST_COLOR: Record<'textColor' | 'bgColor', string> = {
+  textColor: 'red',
+  bgColor: 'yellow',
+}
+const lastColorListeners = new Set<() => void>()
+
+export function getLastColor(kind: 'textColor' | 'bgColor'): string {
+  try {
+    const v = localStorage.getItem(LAST_COLOR_KEY[kind])
+    if (isValidNoteColor(v)) return normalizeColor(v!)
+  } catch {
+    // ignore
+  }
+  return DEFAULT_LAST_COLOR[kind]
+}
+
+export function setLastColor(kind: 'textColor' | 'bgColor', color: string) {
+  if (!isValidNoteColor(color)) return
+  const norm = normalizeColor(color)
+  try {
+    localStorage.setItem(LAST_COLOR_KEY[kind], norm)
+  } catch {
+    // ignore
+  }
+  lastColorListeners.forEach((fn) => fn())
+}
+
+export function useLastColors(): { fg: string; bg: string } {
+  const [val, setVal] = useState(() => ({ fg: getLastColor('textColor'), bg: getLastColor('bgColor') }))
+  useEffect(() => {
+    const update = () => setVal({ fg: getLastColor('textColor'), bg: getLastColor('bgColor') })
+    lastColorListeners.add(update)
+    return () => {
+      lastColorListeners.delete(update)
+    }
+  }, [])
+  return val
+}
+
+export function colorLabel(color: string): string {
+  return NOTE_COLORS.find((c) => c.id === color)?.label || color.toUpperCase()
+}
+
+/** Toggles the last-used text or highlight colour on the selection (or active mark). */
+export function toggleLastColor(editor: Editor, kind: 'textColor' | 'bgColor'): boolean {
+  const color = getLastColor(kind)
+  const cur = (editor.getAttributes(kind).color as string) || ''
+  const c = editor.chain().focus()
+  if (cur && normalizeColor(cur) === color) return c.unsetMark(kind).run()
+  return c.setMark(kind, { color }).run()
+}
+
+export const TextColor = colorMark('textColor', 'span').extend({
+  addKeyboardShortcuts() {
+    return {
+      'Alt-Shift-c': () => toggleLastColor(this.editor, 'textColor'),
+    }
+  },
+})
 export const BgColor = colorMark('bgColor', 'mark').extend({
   addKeyboardShortcuts() {
     return {
-      'Mod-Shift-h': () => this.editor.commands.toggleMark('bgColor', { color: 'yellow' }),
+      'Mod-Shift-h': () => toggleLastColor(this.editor, 'bgColor'),
     }
   },
 })
 
-/** Applies a colour (or removes it with null) to the selection. */
+/** Applies a colour (or removes it with null) to the selection, remembering non-null choices. */
 export function applyColor(editor: Editor, kind: 'textColor' | 'bgColor', color: string | null) {
   const c = editor.chain().focus()
-  if (color) c.setMark(kind, { color }).run()
-  else c.unsetMark(kind).run()
+  if (color) {
+    setLastColor(kind, color)
+    c.setMark(kind, { color }).run()
+  } else {
+    c.unsetMark(kind).run()
+  }
 }
 
 // ---------------------------------------------------------------- floating panel
@@ -436,6 +513,34 @@ export function insertDate(editor: Editor, d: Date, range?: { from: number; to: 
 // ---------------------------------------------------------------- schedule events
 
 let eventCache = new Map<string, Promise<ScheduleEvent | null>>()
+let upcomingCache: { list: Occurrence[]; at: number } | null = null
+let upcomingInflight: Promise<Occurrence[]> | null = null
+
+export function loadUpcomingEvents(force = false): Promise<Occurrence[]> {
+  const fresh = upcomingCache && Date.now() - upcomingCache.at < 30_000
+  if (!force && fresh) return Promise.resolve(upcomingCache!.list)
+  if (!force && upcomingInflight) return upcomingInflight
+  upcomingInflight = scheduleApi
+    .upcoming(60)
+    .then((list) => {
+      upcomingCache = { list, at: Date.now() }
+      return list
+    })
+    .catch(() => upcomingCache?.list || [])
+    .finally(() => {
+      upcomingInflight = null
+    })
+  return upcomingInflight
+}
+
+export function getCachedUpcomingEvents(): Occurrence[] {
+  return upcomingCache?.list || []
+}
+
+export function invalidateUpcomingEvents() {
+  upcomingCache = null
+}
+
 function loadEvent(id: string): Promise<ScheduleEvent | null> {
   let p = eventCache.get(id)
   if (!p) {
@@ -594,13 +699,27 @@ export function insertEventChip(editor: Editor, ev: ScheduleEvent, range?: { fro
 }
 
 /** Create-or-link panel: natural-language quick add, or pick an upcoming event. */
-export function EventPickerPanel({ rect, noteId, onDone, onClose }: { rect: DOMRect; noteId: string; onDone: (ev: ScheduleEvent) => void; onClose: () => void }) {
-  const [text, setText] = useState('')
+export function EventPickerPanel({
+  rect,
+  noteId,
+  initialText = '',
+  heading,
+  onDone,
+  onClose,
+}: {
+  rect: DOMRect
+  noteId: string
+  initialText?: string
+  heading?: string
+  onDone: (ev: ScheduleEvent) => void
+  onClose: () => void
+}) {
+  const [text, setText] = useState(initialText)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
-  const [upcoming, setUpcoming] = useState<Occurrence[] | null>(null)
+  const [upcoming, setUpcoming] = useState<Occurrence[] | null>(() => (upcomingCache ? upcomingCache.list : null))
   useEffect(() => {
-    scheduleApi.upcoming(60).then(setUpcoming, () => setUpcoming([]))
+    loadUpcomingEvents().then(setUpcoming)
   }, [])
   const parsed = useMemo(() => (text.trim() ? parseQuick(text) : null), [text])
   const matches = useMemo(() => {
@@ -610,29 +729,40 @@ export function EventPickerPanel({ rect, noteId, onDone, onClose }: { rect: DOMR
   }, [upcoming, text])
   const create = async () => {
     if (!parsed || !parsed.title || busy) {
-      if (parsed && !parsed.title) setErr('还缺少标题，例如「明天 15:00 评审会」')
+      if (!parsed || !parsed.title) setErr('请包含时间与标题，例如「明天 15:00 评审会」')
       return
     }
     if (isPastDay(parsed.start)) return setErr(PAST_DAY_MSG)
     setBusy(true)
     setErr('')
     try {
-      onDone(await scheduleApi.create({ ...quickToInput(parsed), note_id: noteId }))
+      const ev = await scheduleApi.create({ ...quickToInput(parsed), note_id: noteId })
+      invalidateUpcomingEvents()
+      onDone(ev)
     } catch (e: any) {
       setErr(e.message)
       setBusy(false)
     }
   }
   return (
-    <Floating rect={rect} onClose={onClose} width={340}>
-      <div className="px-1 pb-1 text-[11px] text-muted-soft">新建日程并插入（关联到这篇笔记）</div>
+    <Floating rect={rect} onClose={onClose} width={350}>
+      <div className="px-1 pb-1 text-[11px] text-muted-soft">{heading || '新建日程并插入（关联到这篇笔记）'}</div>
       <form
         onSubmit={(e) => {
           e.preventDefault()
-          create()
+          void create()
         }}
       >
-        <input autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder="明天 15:00 评审会 1小时 / 每周一 10点 例会" className="ui-input ui-input-sm w-full" />
+        <input
+          autoFocus
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value)
+            if (err) setErr('')
+          }}
+          placeholder="明天 15:00 评审会 1小时 / 每周一 10点 例会"
+          className="ui-input ui-input-sm w-full"
+        />
       </form>
       {parsed && (
         <div className="mt-1.5 flex items-center gap-2 rounded-md bg-surface px-2 py-1.5 text-[12px]">
@@ -642,8 +772,8 @@ export function EventPickerPanel({ rect, noteId, onDone, onClose }: { rect: DOMR
             {parsed.repeat !== 'none' && ` · ${REPEAT_LABEL[parsed.repeat]}`}
             {isPastDay(parsed.start) && <span className="text-tone-error"> · 不能添加过去的日期</span>}
           </span>
-          <button type="button" className="ui-btn ui-btn-primary h-6 px-2 text-[12px]" disabled={busy || !parsed.title || isPastDay(parsed.start)} onClick={create}>
-            {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : '创建'}
+          <button type="button" className="ui-btn ui-btn-primary h-6 px-2 text-[12px]" disabled={busy || !parsed.title || isPastDay(parsed.start)} onClick={() => void create()}>
+            {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : '回车创建'}
           </button>
         </div>
       )}
@@ -945,4 +1075,5 @@ export function insertCalendar(editor: Editor, view: CalendarView, range?: { fro
 /** Resets cached events (e.g. when the editor is re-created). */
 export function resetEventCache() {
   eventCache = new Map()
+  upcomingCache = null
 }

@@ -312,6 +312,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         // In a web terminal Ctrl+K belongs to the shell (kill to end of line); ⌘K on macOS does not clash.
         if (!e.metaKey && (e.target as Element | null)?.closest?.('.xterm')) return

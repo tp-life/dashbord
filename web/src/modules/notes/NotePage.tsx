@@ -9,6 +9,7 @@ import { LockDialog, LockScreen, useIdleLock, type LockDialogMode } from './Lock
 import { useCodeTheme, useNoteSettings } from './theme'
 import { renderMarkdown } from './markdown'
 import { PublishDialog } from './PublishDialog'
+import { handleSourceKeyDown, handleSourceUrlPaste, MOD_LABEL } from './shortcuts'
 
 const BlockEditor = lazy(() => import('./BlockEditor'))
 const MarketCard = lazy(() => import('./marketRef').then((m) => ({ default: m.MarketCard })))
@@ -560,19 +561,20 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
                 queue({ content: e.target.value })
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Tab') {
-                  e.preventDefault()
-                  const el = e.currentTarget
-                  const s = el.selectionStart
-                  const v = el.value.slice(0, s) + '  ' + el.value.slice(el.selectionEnd)
+                handleSourceKeyDown(e, (v) => {
                   setContent(v)
                   queue({ content: v })
-                  requestAnimationFrame(() => el.setSelectionRange(s + 2, s + 2))
-                }
+                })
               }}
               onPaste={(e) => {
                 const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
-                if (!files.length) return
+                if (!files.length) {
+                  handleSourceUrlPaste(e, (v) => {
+                    setContent(v)
+                    queue({ content: v })
+                  })
+                  return
+                }
                 e.preventDefault()
                 const el = e.currentTarget
                 const at = el.selectionStart
@@ -588,7 +590,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
                   .catch((err) => notify('图片上传失败：' + err.message, true))
               }}
               spellCheck={false}
-              placeholder="# 用 Markdown 书写…（可直接粘贴图片）"
+              placeholder={`# 用 Markdown 书写…（支持 ${MOD_LABEL}+B/I/E/K 快捷键、选中粘贴网址、粘贴图片）`}
               className="ui-textarea note-source min-h-[60vh] resize-y font-mono text-[13px] leading-relaxed"
               aria-label="Markdown 源码"
             />

@@ -10,21 +10,38 @@ import {
   ChevronDown,
   Code,
   Code2,
+  Highlighter,
   ImageIcon,
   Italic,
+  Keyboard,
   Link2,
   List,
   ListOrdered,
   Palette,
   Quote,
   Redo2,
+  RemoveFormatting,
   Strikethrough,
   Table2,
   TrendingUp,
   Underline,
   Undo2,
 } from 'lucide-react'
-import { applyColor, caretRect, Floating, insertCalendar, isHexColor, NOTE_COLORS, type CalendarView } from './rich'
+import {
+  applyColor,
+  caretRect,
+  colorLabel,
+  Floating,
+  insertCalendar,
+  isHexColor,
+  NOTE_COLORS,
+  QUICK_TEXT_COLORS,
+  setLastColor,
+  toggleLastColor,
+  useLastColors,
+  type CalendarView,
+} from './rich'
+import { ALT_LABEL, MOD_LABEL, SHORTCUT_GROUPS } from './shortcuts'
 
 export function ToolBtn({
   on,
@@ -374,8 +391,12 @@ export function ColorPalette({ editor, onDone }: { editor: Editor; onDone: () =>
       .chain()
       .focus()
       .setTextSelection({ from: Math.min(from, docSize), to: Math.min(to, docSize) })
-    if (color) c.setMark(kind, { color }).run()
-    else c.unsetMark(kind).run()
+    if (color) {
+      setLastColor(kind, color)
+      c.setMark(kind, { color }).run()
+    } else {
+      c.unsetMark(kind).run()
+    }
   }
 
   if (customKind) {
@@ -469,27 +490,109 @@ export function ColorPalette({ editor, onDone }: { editor: Editor; onDone: () =>
   )
 }
 
-/** "A" button that opens the colour palette. */
+/** Quick one-click text colours + last-used highlight button (shared by Toolbar & BubbleMenu). */
+export function QuickColorStrip({ editor, compact = false }: { editor: Editor; compact?: boolean }) {
+  const last = useLastColors()
+  const st = useEditorState({
+    editor,
+    selector: ({ editor: e }) => ({
+      fg: (e.getAttributes('textColor').color as string) || '',
+      bg: (e.getAttributes('bgColor').color as string) || '',
+    }),
+  })
+  const colors = compact ? QUICK_TEXT_COLORS.slice(0, 3) : QUICK_TEXT_COLORS
+  const bgHex = isHexColor(last.bg)
+  const bgActive = !!st.bg && st.bg === last.bg
+
+  return (
+    <span className="inline-flex items-center gap-0.5">
+      {colors.map((c) => {
+        const active = st.fg === c.id
+        return (
+          <button
+            key={c.id}
+            type="button"
+            aria-label={`${c.label}文字`}
+            title={`${c.label}文字（再点取消）`}
+            aria-pressed={active}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyColor(editor, 'textColor', active ? null : c.id)}
+            className={`flex h-7 w-6 shrink-0 items-center justify-center rounded text-[12.5px] font-bold ${active ? 'bg-primary-soft ring-1 ring-primary/50' : 'hover:bg-surface-strong'}`}
+          >
+            <span className="note-swatch" data-color={c.id}>
+              A
+            </span>
+          </button>
+        )
+      })}
+      <button
+        type="button"
+        aria-label={`一键高亮：${colorLabel(last.bg)}`}
+        title={`高亮：${colorLabel(last.bg)} (${MOD_LABEL}+Shift+H)`}
+        aria-pressed={bgActive}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => toggleLastColor(editor, 'bgColor')}
+        className={`flex h-7 min-w-7 shrink-0 items-center justify-center rounded px-1 ${bgActive ? 'bg-primary-soft text-primary-ink ring-1 ring-primary/40' : 'text-body hover:bg-surface-strong'}`}
+      >
+        <span
+          className="note-swatch-bg flex h-5 w-5 items-center justify-center rounded"
+          data-color={!bgHex ? last.bg : undefined}
+          style={bgHex ? { backgroundColor: last.bg } : undefined}
+        >
+          <Highlighter className="h-3.5 w-3.5" />
+        </span>
+      </button>
+    </span>
+  )
+}
+
+/**
+ * Split "A ▾" colour button:
+ * - clicking "A" immediately applies/toggles the last-used text colour (Alt+Shift+C);
+ * - clicking "▾" opens the full preset + custom HSV colour palette.
+ */
 export function ColorButton({ editor }: { editor: Editor }) {
   const [rect, setRect] = useState<DOMRect | null>(null)
+  const last = useLastColors()
   const st = useEditorState({
     editor,
     selector: ({ editor: e }) => ({ fg: (e.getAttributes('textColor').color as string) || '', bg: (e.getAttributes('bgColor').color as string) || '' }),
   })
-  const fgHex = isHexColor(st.fg)
+  const shownFg = st.fg || last.fg
+  const fgHex = isHexColor(shownFg)
   const bgHex = isHexColor(st.bg)
   return (
     <>
-      <ToolBtn label="文字颜色 / 背景色" on={!!rect} onClick={(e) => setRect(rect ? null : e.currentTarget.getBoundingClientRect())}>
-        <span
-          className="note-swatch-bg relative flex h-5 w-5 items-center justify-center rounded"
-          data-color={!bgHex ? st.bg || undefined : undefined}
-          style={bgHex ? { backgroundColor: st.bg } : undefined}
+      <span className={`inline-flex h-7 shrink-0 items-center rounded ${rect ? 'bg-primary-soft text-primary-ink' : ''}`}>
+        <button
+          type="button"
+          aria-label={`复用上次文字颜色：${colorLabel(last.fg)}`}
+          title={`一键套用上次文字色：${colorLabel(last.fg)} (${ALT_LABEL}+Shift+C)`}
+          aria-pressed={!!st.fg && st.fg === last.fg}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => toggleLastColor(editor, 'textColor')}
+          className="flex h-7 w-6 items-center justify-center rounded-l text-body hover:bg-surface-strong"
         >
-          <Baseline className="note-swatch h-3.5 w-3.5" data-color={!fgHex ? st.fg || undefined : undefined} style={fgHex ? { color: st.fg } : undefined} />
-        </span>
-        <ChevronDown className="h-3 w-3 text-muted" />
-      </ToolBtn>
+          <span
+            className="note-swatch-bg relative flex h-5 w-5 items-center justify-center rounded"
+            data-color={!bgHex ? st.bg || undefined : undefined}
+            style={bgHex ? { backgroundColor: st.bg } : undefined}
+          >
+            <Baseline className="note-swatch h-3.5 w-3.5" data-color={!fgHex ? shownFg || undefined : undefined} style={fgHex ? { color: shownFg } : undefined} />
+          </span>
+        </button>
+        <button
+          type="button"
+          aria-label="打开完整颜色面板"
+          title="更多文字色 / 背景色与取色盘"
+          aria-expanded={!!rect}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={(e) => setRect(rect ? null : e.currentTarget.getBoundingClientRect())}
+          className="flex h-7 w-4 items-center justify-center rounded-r text-muted hover:bg-surface-strong hover:text-ink"
+        >
+          <ChevronDown className="h-3 w-3" />
+        </button>
+      </span>
       {rect && (
         <Floating rect={rect} onClose={() => setRect(null)} width={240}>
           <ColorPalette editor={editor} onDone={() => setRect(null)} />
@@ -499,12 +602,47 @@ export function ColorButton({ editor }: { editor: Editor }) {
   )
 }
 
+/** Lightweight keyboard-shortcut reference popover ("?" button or Mod+/). */
+export function ShortcutsPanel({ rect, onClose }: { rect: DOMRect; onClose: () => void }) {
+  return (
+    <Floating rect={rect} onClose={onClose} width={380}>
+      <div className="mb-2 flex items-center justify-between px-1">
+        <span className="text-[12.5px] font-semibold text-ink">笔记快捷键速查</span>
+        <span className="text-[11px] text-muted-soft">{MOD_LABEL}+/ 随时开关</span>
+      </div>
+      <div className="max-h-[420px] space-y-3 overflow-y-auto px-1 pb-1">
+        {SHORTCUT_GROUPS.map((g) => (
+          <div key={g.title}>
+            <div className="mb-1 text-[11px] font-medium text-muted-soft">{g.title}</div>
+            <div className="space-y-1">
+              {g.items.map((it) => (
+                <div key={it.label} className="flex items-center justify-between gap-2 text-[12px]">
+                  <span className="truncate text-body">{it.label}</span>
+                  <span className="flex shrink-0 items-center gap-1">
+                    {it.keys.map((k) => (
+                      <kbd key={k} className="note-kbd">
+                        {k}
+                      </kbd>
+                    ))}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </Floating>
+  )
+}
+
 export interface ToolbarActions {
   insertImage: () => void
   insertDate: (rect: DOMRect) => void
   insertEvent: (rect: DOMRect) => void
   insertMarket: (rect: DOMRect) => void
   setLink: () => void
+  toggleShortcuts: (rect: DOMRect) => void
+  shortcutsOpen?: boolean
 }
 
 const BLOCKS = [
@@ -570,23 +708,28 @@ export function EditorToolbar({ editor, actions }: { editor: Editor; actions: To
         ))}
       </select>
       <Sep />
-      <ToolBtn on={st.bold} label="加粗 (Ctrl+B)" onClick={() => c().toggleBold().run()}>
+      <ToolBtn on={st.bold} label={`加粗 (${MOD_LABEL}+B)`} onClick={() => c().toggleBold().run()}>
         <Bold className="h-3.5 w-3.5" />
       </ToolBtn>
-      <ToolBtn on={st.italic} label="斜体 (Ctrl+I)" onClick={() => c().toggleItalic().run()}>
+      <ToolBtn on={st.italic} label={`斜体 (${MOD_LABEL}+I)`} onClick={() => c().toggleItalic().run()}>
         <Italic className="h-3.5 w-3.5" />
       </ToolBtn>
-      <ToolBtn on={st.underline} label="下划线 (Ctrl+U)" onClick={() => c().toggleUnderline().run()}>
+      <ToolBtn on={st.underline} label={`下划线 (${MOD_LABEL}+U)`} onClick={() => c().toggleUnderline().run()}>
         <Underline className="h-3.5 w-3.5" />
       </ToolBtn>
-      <ToolBtn on={st.strike} label="删除线 (Ctrl+Shift+S)" onClick={() => c().toggleStrike().run()}>
+      <ToolBtn on={st.strike} label={`删除线 (${MOD_LABEL}+Shift+S)`} onClick={() => c().toggleStrike().run()}>
         <Strikethrough className="h-3.5 w-3.5" />
       </ToolBtn>
-      <ToolBtn on={st.code} label="行内代码 (Ctrl+E)" onClick={() => c().toggleCode().run()}>
+      <ToolBtn on={st.code} label={`行内代码 (${MOD_LABEL}+E)`} onClick={() => c().toggleCode().run()}>
         <Code className="h-3.5 w-3.5" />
       </ToolBtn>
+      <Sep />
+      <QuickColorStrip editor={editor} />
       <ColorButton editor={editor} />
-      <ToolBtn on={st.link} label="链接" onClick={actions.setLink}>
+      <ToolBtn label={`清除格式 (${MOD_LABEL}+\\)`} onClick={() => c().unsetAllMarks().run()}>
+        <RemoveFormatting className="h-3.5 w-3.5" />
+      </ToolBtn>
+      <ToolBtn on={st.link} label={`链接 (${MOD_LABEL}+K)`} onClick={actions.setLink}>
         <Link2 className="h-3.5 w-3.5" />
       </ToolBtn>
       <Sep />
@@ -596,10 +739,10 @@ export function EditorToolbar({ editor, actions }: { editor: Editor; actions: To
       <ToolBtn on={st.ol} label="有序列表" onClick={() => c().toggleOrderedList().run()}>
         <ListOrdered className="h-3.5 w-3.5" />
       </ToolBtn>
-      <ToolBtn on={st.todo} label="待办列表" onClick={() => c().toggleTaskList().run()}>
+      <ToolBtn on={st.todo} label="待办列表（行首 【】 ）" onClick={() => c().toggleTaskList().run()}>
         <CheckSquare className="h-3.5 w-3.5" />
       </ToolBtn>
-      <ToolBtn on={st.quote} label="引用" onClick={() => c().toggleBlockquote().run()}>
+      <ToolBtn on={st.quote} label="引用（行首 》 ）" onClick={() => c().toggleBlockquote().run()}>
         <Quote className="h-3.5 w-3.5" />
       </ToolBtn>
       <ToolBtn on={st.codeBlock} label="代码块" onClick={() => c().toggleCodeBlock().run()}>
@@ -612,10 +755,10 @@ export function EditorToolbar({ editor, actions }: { editor: Editor; actions: To
         <ImageIcon className="h-3.5 w-3.5" />
       </ToolBtn>
       <Sep />
-      <ToolBtn label="插入日期（也可输入 @）" onClick={() => actions.insertDate(caretRect(editor))}>
+      <ToolBtn label={`插入日期 (${ALT_LABEL}+Shift+D 或输入 @)`} onClick={() => actions.insertDate(caretRect(editor))}>
         <CalendarDays className="h-3.5 w-3.5" />
       </ToolBtn>
-      <ToolBtn label="插入日程" onClick={() => actions.insertEvent(caretRect(editor))}>
+      <ToolBtn label={`插入 / 选中转日程 (${MOD_LABEL}+Shift+E)`} onClick={() => actions.insertEvent(caretRect(editor))}>
         <CalendarClock className="h-3.5 w-3.5" />
       </ToolBtn>
       <ToolBtn label="引用资产走势图与价格" onClick={(e) => actions.insertMarket(e.currentTarget.getBoundingClientRect())}>
@@ -626,6 +769,11 @@ export function EditorToolbar({ editor, actions }: { editor: Editor; actions: To
         <span className="text-[12px]">日历</span>
         <ChevronDown className="h-3 w-3 text-muted" />
       </ToolBtn>
+      <span className="ml-auto flex items-center">
+        <ToolBtn label={`快捷键速查 (${MOD_LABEL}+/)`} on={actions.shortcutsOpen} onClick={(e) => actions.toggleShortcuts(e.currentTarget.getBoundingClientRect())}>
+          <Keyboard className="h-3.5 w-3.5" />
+        </ToolBtn>
+      </span>
       {calMenu && (
         <Floating rect={calMenu} onClose={() => setCalMenu(null)} width={200}>
           <div className="px-1 pb-1 text-[11px] text-muted-soft">插入日历视图（实时显示日程）</div>

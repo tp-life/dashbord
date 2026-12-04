@@ -1061,6 +1061,7 @@ html.theme-switching *::after {
 .note-sheet {
   --np-font: var(--font-sans);
   --np-fg: var(--color-ink);
+  --np-heading: var(--color-ink);
   --np-muted: var(--color-muted);
   --np-bg: var(--color-canvas);
   --np-soft: var(--color-surface);
@@ -1072,14 +1073,14 @@ html.theme-switching *::after {
   color: var(--np-fg);
   border-color: var(--np-line);
 }
-.note-sheet[data-theme="github"] { --np-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, "PingFang SC", sans-serif; --np-fg: #1f2328; --np-muted: #59636e; --np-bg: #ffffff; --np-soft: #f6f8fa; --np-line: #d1d9e0; --np-link: #0969da; --np-icode: #1f2328; --np-icode-bg: rgb(129 139 152 / 0.15); color-scheme: light; }
-.note-sheet[data-theme="notion"] { --np-font: ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; --np-fg: #37352f; --np-muted: #787774; --np-bg: #ffffff; --np-soft: #f7f6f3; --np-line: #e9e9e7; --np-link: #37352f; --np-icode: #eb5757; --np-icode-bg: rgb(135 131 120 / 0.15); color-scheme: light; }
-.note-sheet[data-theme="serif"] { --np-font: "Noto Serif SC", "Source Han Serif SC", "Songti SC", STSong, Georgia, serif; --np-fg: #222222; --np-muted: #6b6b6b; --np-bg: #ffffff; --np-soft: #f5f5f2; --np-line: #e2e2dc; --np-link: #8a3b12; --np-icode: #8a3b12; --np-icode-bg: #f3efe7; color-scheme: light; }
-.note-sheet[data-theme="paper"] { --np-fg: #3a3226; --np-muted: #857a68; --np-bg: #fbf7ef; --np-soft: #f3ecdd; --np-line: #e5dcc8; --np-link: #9a5b13; --np-icode: #9a4313; --np-icode-bg: #efe6d3; color-scheme: light; }
-.note-sheet[data-theme="dark"] { --np-fg: #e2e8f0; --np-muted: #8b96ab; --np-bg: #151923; --np-soft: #1d2332; --np-line: #283044; --np-link: #7ea6ff; --np-icode: #ff9b8f; --np-icode-bg: #232a3a; color-scheme: dark; }
+.note-sheet[data-theme="github"] { --np-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, "PingFang SC", sans-serif; --np-fg: #1f2328; --np-heading: #0f172a; --np-muted: #59636e; --np-bg: #ffffff; --np-soft: #f6f8fa; --np-line: #d1d9e0; --np-link: #0969da; --np-icode: #1f2328; --np-icode-bg: rgb(129 139 152 / 0.15); color-scheme: light; }
+.note-sheet[data-theme="notion"] { --np-font: ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; --np-fg: #2f2d28; --np-heading: #191815; --np-muted: #6f6e69; --np-bg: #ffffff; --np-soft: #f7f6f3; --np-line: #e9e9e7; --np-link: #37352f; --np-icode: #eb5757; --np-icode-bg: rgb(135 131 120 / 0.15); color-scheme: light; }
+.note-sheet[data-theme="serif"] { --np-font: "Noto Serif SC", "Source Han Serif SC", "Songti SC", STSong, Georgia, serif; --np-fg: #222222; --np-heading: #111111; --np-muted: #616161; --np-bg: #ffffff; --np-soft: #f5f5f2; --np-line: #e2e2dc; --np-link: #8a3b12; --np-icode: #8a3b12; --np-icode-bg: #f3efe7; color-scheme: light; }
+.note-sheet[data-theme="paper"] { --np-fg: #3a3226; --np-heading: #231c13; --np-muted: #786d5b; --np-bg: #fbf7ef; --np-soft: #f3ecdd; --np-line: #e5dcc8; --np-link: #9a5b13; --np-icode: #9a4313; --np-icode-bg: #efe6d3; color-scheme: light; }
+.note-sheet[data-theme="dark"] { --np-fg: #e2e8f0; --np-heading: #f8fafc; --np-muted: #8b96ab; --np-bg: #151923; --np-soft: #1d2332; --np-line: #283044; --np-link: #7ea6ff; --np-icode: #ff9b8f; --np-icode-bg: #232a3a; color-scheme: dark; }
 .note-sheet[data-theme="notion"] .note-prose a { text-decoration-color: rgb(55 53 47 / 0.4); }
-.note-sheet .note-title { color: var(--np-fg); font-family: var(--np-font); }
-.note-sheet .note-title::placeholder { color: var(--np-muted); opacity: 0.6; }
+.note-sheet .note-title { color: var(--np-heading, var(--np-fg)); font-family: var(--np-font); font-weight: 700; }
+.note-sheet .note-title::placeholder { color: var(--np-muted); opacity: 0.78; }
 .note-sheet .note-source { background: var(--np-bg); color: var(--np-fg); border-color: var(--np-line); }
 .note-sheet .note-preview-card { background: var(--np-bg); border: 1px solid var(--np-line); border-radius: 10px; box-shadow: var(--shadow-card); }
 
@@ -1093,11 +1094,13 @@ html.theme-switching *::after {
 .note-sheet[data-theme="serif"] .note-prose { font-size: 16px; line-height: 1.85; }
 .note-prose > * + * { margin-top: 0.6em; }
 .note-prose h1, .note-prose h2, .note-prose h3, .note-prose h4 {
-  font-weight: 600;
+  color: var(--np-heading, var(--np-fg, var(--color-ink)));
+  font-weight: 700;
   line-height: 1.3;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.012em;
   margin-top: 1.4em;
 }
+.note-prose h3, .note-prose h4 { font-weight: 650; }
 .note-prose h1 { font-size: 1.75em; }
 .note-prose h2 { font-size: 1.4em; }
 .note-sheet[data-theme="github"] .note-prose h1, .note-sheet[data-theme="github"] .note-prose h2 { padding-bottom: 0.3em; border-bottom: 1px solid var(--np-line); }
@@ -1159,6 +1162,7 @@ html.theme-switching *::after {
 .note-prose ul[data-type="taskList"] input[type="checkbox"] { margin-right: 0; }
 
 /* Block editor specifics */
+.note-editor { position: relative; }
 .note-editor .ProseMirror { outline: none; min-height: 50vh; padding-bottom: 30vh; }
 .note-editor .ProseMirror p.is-empty::before,
 .note-editor .ProseMirror h1.is-empty::before,
@@ -1169,7 +1173,73 @@ html.theme-switching *::after {
   height: 0;
   pointer-events: none;
   color: var(--np-muted, var(--color-muted-soft));
-  opacity: 0.7;
+  opacity: 0.78;
+}
+.note-block-gutter {
+  position: absolute;
+  left: -46px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease, top 80ms ease;
+}
+.note-block-gutter[data-visible="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (max-width: 639px) {
+  .note-block-gutter { display: none; }
+}
+.note-block-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 21px;
+  height: 22px;
+  border-radius: 5px;
+  color: var(--np-muted, var(--color-muted));
+  background: transparent;
+}
+.note-block-btn:hover {
+  background: var(--np-soft, var(--color-surface-strong));
+  color: var(--np-heading, var(--np-fg, var(--color-ink)));
+}
+.note-block-drop {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 9999px;
+  background: var(--color-primary);
+  pointer-events: none;
+  z-index: 20;
+}
+.note-block-drop::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--color-primary);
+}
+.note-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--color-hairline);
+  background: var(--color-surface);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--color-body);
 }
 .note-editor .ProseMirror .selectedCell::after {
   content: "";
