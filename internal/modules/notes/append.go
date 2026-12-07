@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"dashbord/internal/httpx"
+	"dashbord/internal/module"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
@@ -69,6 +70,9 @@ func (m *Module) Append(r *http.Request, id, md string) (*store.Note, error) {
 
 // CreateFromMarkdown creates a note (under parentID, may be empty).
 func (m *Module) CreateFromMarkdown(parentID, title, md string) (*store.Note, error) {
+	if m.IsEnabled != nil && !m.IsEnabled() {
+		return nil, module.ErrModuleDisabled
+	}
 	if parentID != "" {
 		if anc, err := m.st.FindLockedAncestor(parentID); err != nil {
 			return nil, err

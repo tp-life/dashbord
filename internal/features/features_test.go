@@ -1,0 +1,274 @@
+package features_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"dashbord/internal/core"
+	"dashbord/internal/crypto"
+	"dashbord/internal/deployer"
+	"dashbord/internal/events"
+	"dashbord/internal/features"
+	"dashbord/internal/module"
+	"dashbord/internal/modules/deploy"
+	"dashbord/internal/modules/market"
+	"dashbord/internal/modules/projects"
+	"dashbord/internal/modules/rss"
+	"dashbord/internal/modules/schedule"
+	"dashbord/internal/store"
+	"dashbord/internal/syncer"
+	"dashbord/internal/syncer/adapters"
+	"dashbord/internal/workspace"
+
+	"github.com/go-chi/chi/v5"
+)
+
+func openTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	dir := t.TempDir()
+	c, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatalf("crypto: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "dashbord.db"), c)
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+type fakeLifecycle struct {
+	starts atomic.Int32
+	stops  atomic.Int32
+}
+
+func (f *fakeLifecycle) Start() { f.starts.Add(1) }
+func (f *fakeLifecycle) Stop()  { f.stops.Add(1) }
+
+type dummyMod struct {
+	id string
+}
+
+func (d dummyMod) ID() string   { return d.id }
+func (d dummyMod) Close() error { return nil }
+func (d dummyMod) Mount(r chi.Router) {
+	r.Get("/"+d.id+"/ping", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("pong"))
+	})
+}
+func (d dummyMod) Summary(_ context.Context) (module.Summary, error) {
+	return module.Summary{ModuleID: d.id, Title: d.id, State: module.ToneOK}, nil
+}
+
+func TestRegistryDefaultsPersistenceAndLocked(t *testing.T) {
+	st := openTestStore(t)
+	bus := events.New()
+	var gotEv atomic.Int32
+	bus.Tap(func(ev events.Event) {
+		if ev.Type == events.TypeFeaturesChanged {
+			gotEv.Add(1)
+		}
+	})
+
+	reg := features.New(st, bus)
+	if !reg.Enabled("home") || !reg.Enabled("rss") {
+		t.Fatalf("expected home and rss enabled by default")
+	}
+	if reg.Enabled("hot") || reg.Enabled("practice") || reg.Enabled("codelab") || reg.Enabled("devtools") {
+		t.Fatalf("expected new modules disabled by default")
+	}
+	if err := reg.Set("home", false); err != features.ErrLocked {
+		t.Fatalf("expected ErrLocked for home, got %v", err)
+	}
+	if err := reg.Set("unknown-mod", false); err != features.ErrNotFound {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+
+	lc := &fakeLifecycle{}
+	reg.Bind("rss", lc)
+	reg.StartEnabled()
+	if lc.starts.Load() != 1 {
+		t.Fatalf("expected StartEnabled to start rss once, got %d", lc.starts.Load())
+	}
+
+	if err := reg.Set("rss", false); err != nil {
+		t.Fatalf("disable rss: %v", err)
+	}
+	if reg.Enabled("rss") || lc.stops.Load() != 1 {
+		t.Fatalf("expected rss disabled and stopped")
+	}
+	if err := reg.Set("hot", true); err != nil {
+		t.Fatalf("enable hot: %v", err)
+	}
+	if gotEv.Load() != 2 {
+		t.Fatalf("expected 2 features.changed events, got %d", gotEv.Load())
+	}
+
+	// Re-open registry from same store and verify persistence.
+	reg2 := features.New(st, nil)
+	if reg2.Enabled("rss") {
+		t.Fatalf("expected rss to remain disabled after reload")
+	}
+	if !reg2.Enabled("hot") {
+		t.Fatalf("expected hot to remain enabled after reload")
+	}
+}
+
+func TestRouteGateAndAPIEndpoints(t *testing.T) {
+	st := openTestStore(t)
+	reg := features.New(st, events.New())
+	srv := core.New(st, reg, dummyMod{id: "rss"}, dummyMod{id: "deploy"})
+	srv.Features = reg
+	h := srv.Router()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/rss/ping", nil)
+	req.Host = "127.0.0.1:8080"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when rss enabled, got %d", rec.Code)
+	}
+
+	// Disable rss via HTTP API.
+	putReq := httptest.NewRequest(http.MethodPut, "/api/features/rss", bytes.NewBufferString(`{"enabled":false}`))
+	putReq.Host = "127.0.0.1:8080"
+	putRec := httptest.NewRecorder()
+	h.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/features/rss failed: %d %s", putRec.Code, putRec.Body.String())
+	}
+
+	// Now /api/rss/ping must return 409 {"error":"module_disabled","module":"rss"}.
+	req2 := httptest.NewRequest(http.MethodGet, "/api/rss/ping", nil)
+	req2.Host = "127.0.0.1:8080"
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when rss disabled, got %d", rec2.Code)
+	}
+	var errBody map[string]string
+	_ = json.Unmarshal(rec2.Body.Bytes(), &errBody)
+	if errBody["error"] != "module_disabled" || errBody["module"] != "rss" {
+		t.Fatalf("unexpected 409 body: %v", errBody)
+	}
+
+	// Exempt module (deploy) is not gated by features.
+	req3 := httptest.NewRequest(http.MethodGet, "/api/deploy/ping", nil)
+	req3.Host = "127.0.0.1:8080"
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("expected exempt deploy route 200, got %d", rec3.Code)
+	}
+
+	// Locked module returns 400.
+	lockReq := httptest.NewRequest(http.MethodPut, "/api/features/home", bytes.NewBufferString(`{"enabled":false}`))
+	lockReq.Host = "127.0.0.1:8080"
+	lockRec := httptest.NewRecorder()
+	h.ServeHTTP(lockRec, lockReq)
+	if lockRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for locked home, got %d", lockRec.Code)
+	}
+}
+
+func TestModulesStartStopRestartable(t *testing.T) {
+	st := openTestStore(t)
+	lifecycles := []module.Lifecycle{
+		rss.New(st),
+		market.New(st, nil),
+		schedule.New(st),
+		projects.New(st),
+		deploy.NewServer(st, &deployer.Engine{Store: st}),
+	}
+	for _, lc := range lifecycles {
+		lc.Start()
+		lc.Start() // idempotent
+		lc.Stop()
+		lc.Stop() // idempotent
+		lc.Start()
+		lc.Stop()
+	}
+}
+
+type fakeCalSrc struct{ items []schedule.ExternalItem }
+
+func (f fakeCalSrc) CalendarItems(_, _ time.Time) ([]schedule.ExternalItem, error) {
+	return f.items, nil
+}
+func (f fakeCalSrc) SetItemReminded(_ schedule.ExternalItem, _ time.Time) error { return nil }
+func (f fakeCalSrc) ProjectName(_ string) string                                { return "demo" }
+
+func TestScheduleGatedSourceAndWorkspaceFiltering(t *testing.T) {
+	st := openTestStore(t)
+	reg := features.New(st, nil)
+	src := schedule.Sources{
+		schedule.GatedSource{
+			ModuleID: "projects",
+			Enabled:  reg.Enabled,
+			Source: fakeCalSrc{items: []schedule.ExternalItem{
+				{ScheduleEvent: store.ScheduleEvent{ID: "t1", Title: "task"}, Source: "task"},
+			}},
+		},
+	}
+	now := time.Now()
+	items, err := src.CalendarItems(now, now.Add(time.Hour))
+	if err != nil || len(items) != 1 {
+		t.Fatalf("expected 1 item when enabled, got %d err=%v", len(items), err)
+	}
+	_ = reg.Set("projects", false)
+	items, err = src.CalendarItems(now, now.Add(time.Hour))
+	if err != nil || len(items) != 0 {
+		t.Fatalf("expected 0 items when projects disabled, got %d err=%v", len(items), err)
+	}
+
+	// Workspace skips disabled modules in Summary while preserving layout position.
+	w := workspace.New(st, nil, dummyMod{id: "projects"}, dummyMod{id: "rss"})
+	w.FeatureEnabled = reg.Enabled
+	w.SetHomeOrder("projects", "rss")
+	resp, err := w.Summary(context.Background(), true)
+	if err != nil {
+		t.Fatalf("workspace summary: %v", err)
+	}
+	if len(resp.Summaries) != 1 || resp.Summaries[0].ModuleID != "rss" {
+		t.Fatalf("expected only rss in summary, got %+v", resp.Summaries)
+	}
+}
+
+func TestFeaturesLocalExcludedFromSync(t *testing.T) {
+	st := openTestStore(t)
+	reg := features.New(st, nil)
+	if err := reg.Set("rss", false); err != nil {
+		t.Fatalf("set rss: %v", err)
+	}
+	if err := reg.Set("hot", true); err != nil {
+		t.Fatalf("set hot: %v", err)
+	}
+	// Outbox must have zero entries for features_local.
+	outbox, err := st.ListSyncOutbox(store.SyncModPreferences)
+	if err != nil {
+		t.Fatalf("outbox: %v", err)
+	}
+	if len(outbox) != 0 {
+		t.Fatalf("features_local must not emit to sync_outbox, got %+v", outbox)
+	}
+	// PreferencesAdapter must not export features_local.
+	pa := adapters.NewPreferencesAdapter(st)
+	recs, err := pa.ExportAll(context.Background(), syncer.ExportOpts{IncludeCredentials: true})
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	for _, r := range recs {
+		if r.EntityID == store.FeaturesLocalKey || r.EntityID == "features" {
+			t.Fatalf("features_local leaked into preferences export: %+v", r)
+		}
+	}
+}

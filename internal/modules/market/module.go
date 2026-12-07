@@ -52,26 +52,22 @@ type Module struct {
 	net   *cryptoNet
 	cache *ttlCache
 
-	stop chan struct{}
-	done chan struct{}
-	once sync.Once
+	stopMu sync.Mutex
+	stop   chan struct{}
+	done   chan struct{}
 }
 
 // New creates the module. proxy resolves proxyd's mixed proxy address (nil: always direct).
+// Call Start to run the background cache prune and price alert loops.
 func New(st *store.Store, proxy func(ctx context.Context) (string, error)) *Module {
 	n := newCryptoNet()
 	n.Resolve = proxy
-	m := &Module{
+	return &Module{
 		st:    st,
 		cn:    &cnClient{http: &http.Client{Timeout: 10 * time.Second}, breaker: newHostBreaker(2, 5*time.Minute)},
 		net:   n,
 		cache: newCache(),
-		stop:  make(chan struct{}),
-		done:  make(chan struct{}),
 	}
-	go m.pruneLoop()
-	go m.alertLoop()
-	return m
 }
 
 func (m *Module) ID() string { return "market" }
@@ -80,13 +76,50 @@ func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{ID: m.ID(), Title: "行情", Description: "A 股、港股、美股与加密货币行情", Kind: module.KindBuiltin, Enabled: true, State: "ok"}
 }
 
-func (m *Module) pruneLoop() {
-	defer close(m.done)
+// Start starts the background cache pruning and price alert loops. Idempotent and restartable.
+func (m *Module) Start() {
+	m.stopMu.Lock()
+	if m.stop != nil {
+		m.stopMu.Unlock()
+		return
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	m.stop, m.done = stop, done
+	m.stopMu.Unlock()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		m.pruneLoop(stop)
+	}()
+	go func() {
+		defer wg.Done()
+		m.alertLoop(stop)
+	}()
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+}
+
+// Stop halts background polling and price alerts; Start may be called again later.
+func (m *Module) Stop() {
+	m.stopMu.Lock()
+	stop, done := m.stop, m.done
+	m.stop, m.done = nil, nil
+	m.stopMu.Unlock()
+	if stop != nil {
+		close(stop)
+		<-done
+	}
+}
+
+func (m *Module) pruneLoop(stop <-chan struct{}) {
 	t := time.NewTicker(10 * time.Minute)
 	defer t.Stop()
 	for {
 		select {
-		case <-m.stop:
+		case <-stop:
 			return
 		case <-t.C:
 			m.cache.prune(7 * time.Hour)
@@ -95,10 +128,7 @@ func (m *Module) pruneLoop() {
 }
 
 func (m *Module) Close() error {
-	m.once.Do(func() {
-		close(m.stop)
-		<-m.done
-	})
+	m.Stop()
 	return nil
 }
 

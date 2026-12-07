@@ -2,12 +2,25 @@
 package module
 
 import (
+	"errors"
 	"net/http"
 
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
 )
+
+// ErrModuleDisabled is returned by cross-module sinks (e.g. NoteSink) when the target
+// module has been disabled on this device via the feature switch.
+var ErrModuleDisabled = errors.New("module_disabled")
+
+// Lifecycle is optionally implemented by modules with background work that can be paused
+// and resumed via the per-device feature switch. Start and Stop must be idempotent and safe
+// to call repeatedly without leaking goroutines.
+type Lifecycle interface {
+	Start()
+	Stop()
+}
 
 // Module is a top-level feature area (e.g. remote deploy, local services).
 type Module interface {

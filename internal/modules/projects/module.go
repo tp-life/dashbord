@@ -55,8 +55,9 @@ type Module struct {
 	opMu sync.Mutex
 	busy map[string]string // project id -> running remote op
 
-	stop chan struct{}
-	done chan struct{}
+	stopMu sync.Mutex
+	stop   chan struct{}
+	done   chan struct{}
 }
 
 func New(st *store.Store) *Module {
@@ -101,23 +102,30 @@ func (m *Module) Mount(r chi.Router) {
 	m.mountReadme(r)
 }
 
-// Start runs the background status refresher until Close.
+// Start runs the background status refresher until Stop/Close. Idempotent and safe to restart.
 func (m *Module) Start() {
-	m.stop, m.done = make(chan struct{}), make(chan struct{})
+	m.stopMu.Lock()
+	if m.stop != nil {
+		m.stopMu.Unlock()
+		return
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	m.stop, m.done = stop, done
+	m.stopMu.Unlock()
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		wg.Wait()
-		close(m.done)
+		close(done)
 	}()
 	go func() {
 		defer wg.Done()
-		m.ciLoop()
+		m.ciLoop(stop)
 	}()
 	go func() {
 		defer wg.Done()
 		select {
-		case <-m.stop:
+		case <-stop:
 			return
 		case <-time.After(5 * time.Second):
 		}
@@ -126,7 +134,7 @@ func (m *Module) Start() {
 		defer t.Stop()
 		for {
 			select {
-			case <-m.stop:
+			case <-stop:
 				return
 			case <-t.C:
 				m.RefreshAll(context.Background())
@@ -135,14 +143,22 @@ func (m *Module) Start() {
 	}()
 }
 
+// Stop halts background repo refresh and CI polling; Start may be called again later.
+func (m *Module) Stop() {
+	m.stopMu.Lock()
+	stop, done := m.stop, m.done
+	m.stop, m.done = nil, nil
+	m.stopMu.Unlock()
+	if stop != nil {
+		close(stop)
+		<-done
+	}
+}
+
 func (m *Module) Close() error {
 	m.stopAllScripts()
 	m.stopAllClones()
-	if m.stop != nil {
-		close(m.stop)
-		<-m.done
-		m.stop = nil
-	}
+	m.Stop()
 	return nil
 }
 

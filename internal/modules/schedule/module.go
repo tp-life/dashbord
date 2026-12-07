@@ -40,6 +40,7 @@ type Module struct {
 
 	mu        sync.Mutex // serialises reminder checks
 	lastCheck time.Time
+	stopMu    sync.Mutex
 	stop      chan struct{}
 	done      chan struct{}
 }
@@ -69,18 +70,28 @@ func (m *Module) Mount(r chi.Router) {
 	m.mountTodos(r)
 }
 
-// Start runs the reminder loop until Close.
+// Start runs the reminder loop until Stop/Close. Idempotent and safe to restart.
 func (m *Module) Start() {
-	m.stop, m.done = make(chan struct{}), make(chan struct{})
+	m.stopMu.Lock()
+	if m.stop != nil {
+		m.stopMu.Unlock()
+		return
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	m.stop, m.done = stop, done
+	m.stopMu.Unlock()
+
+	m.mu.Lock()
 	m.lastCheck = m.now().Add(-grace)
+	m.mu.Unlock()
 	go func() {
-		defer close(m.done)
+		defer close(done)
 		t := time.NewTicker(tickEvery)
 		defer t.Stop()
 		m.CheckReminders()
 		for {
 			select {
-			case <-m.stop:
+			case <-stop:
 				return
 			case <-t.C:
 				m.CheckReminders()
@@ -89,12 +100,20 @@ func (m *Module) Start() {
 	}()
 }
 
-func (m *Module) Close() error {
-	if m.stop != nil {
-		close(m.stop)
-		<-m.done
-		m.stop = nil
+// Stop halts the reminder loop; Start may be called again later.
+func (m *Module) Stop() {
+	m.stopMu.Lock()
+	stop, done := m.stop, m.done
+	m.stop, m.done = nil, nil
+	m.stopMu.Unlock()
+	if stop != nil {
+		close(stop)
+		<-done
 	}
+}
+
+func (m *Module) Close() error {
+	m.Stop()
 	return nil
 }
 

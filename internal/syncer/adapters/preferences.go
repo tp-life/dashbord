@@ -16,7 +16,8 @@ import (
 // - workbench_layout (home widget order, visibility, spans, sidebar placement)
 // - sidebar_order (left rail module order)
 //
-// Machine-local settings (panel password/session secret, local sudo password, sync config/device_id) are strictly excluded.
+// Machine-local settings (panel password/session secret, local sudo password, sync config/device_id,
+// and per-device feature module switches in features_local) are strictly excluded.
 type PreferencesAdapter struct {
 	st *store.Store
 }

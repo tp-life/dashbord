@@ -36,8 +36,9 @@ type Server struct {
 	// integration); nil means keys must be typed in.
 	TailnetKey TailnetKeyFunc
 
-	inspectMu     sync.Mutex
-	inspectCancel context.CancelFunc
+	inspectMu      sync.Mutex
+	inspectEnabled bool
+	inspectCancel  context.CancelFunc
 }
 
 // ID implements module.Module.
@@ -50,9 +51,31 @@ func (s *Server) SetEvents(bus *events.Bus) {
 	s.DeployTasks.Events = bus
 }
 
+// Start enables the periodic auto-inspection loop (if configured in panel settings).
+// Implements module.Lifecycle so disabling "projects" pauses inspections while keeping host APIs.
+func (s *Server) Start() {
+	s.inspectMu.Lock()
+	s.inspectEnabled = true
+	s.inspectMu.Unlock()
+	if ps, err := s.Store.GetPanelSettings(false); err == nil && ps.AutoInspectMinutes > 0 {
+		s.reloadAutoInspect(ps.AutoInspectMinutes)
+	}
+}
+
+// Stop pauses the periodic auto-inspection loop without shutting down host data endpoints.
+func (s *Server) Stop() {
+	s.inspectMu.Lock()
+	s.inspectEnabled = false
+	if s.inspectCancel != nil {
+		s.inspectCancel()
+		s.inspectCancel = nil
+	}
+	s.inspectMu.Unlock()
+}
+
 // Close implements module.Module: stops the periodic auto-inspection loop.
 func (s *Server) Close() error {
-	s.reloadAutoInspect(0)
+	s.Stop()
 	return nil
 }
 
@@ -62,16 +85,13 @@ func (s *Server) OnPanelSettings(ps *store.PanelSettings) {
 }
 
 func NewServer(st *store.Store, dep *deployer.Engine) *Server {
-	s := &Server{
-		Store:       st,
-		Deployer:    dep,
-		InitTasks:   tasks.NewInitManager(st),
-		DeployTasks: tasks.NewDeployManager(st, dep),
+	return &Server{
+		Store:          st,
+		Deployer:       dep,
+		InitTasks:      tasks.NewInitManager(st),
+		DeployTasks:    tasks.NewDeployManager(st, dep),
+		inspectEnabled: true,
 	}
-	if ps, err := st.GetPanelSettings(false); err == nil && ps.AutoInspectMinutes > 0 {
-		s.reloadAutoInspect(ps.AutoInspectMinutes)
-	}
-	return s
 }
 
 func (s *Server) reloadAutoInspect(minutes int) {
@@ -81,7 +101,7 @@ func (s *Server) reloadAutoInspect(minutes int) {
 		s.inspectCancel()
 		s.inspectCancel = nil
 	}
-	if minutes <= 0 {
+	if !s.inspectEnabled || minutes <= 0 {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())

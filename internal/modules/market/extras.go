@@ -544,12 +544,12 @@ func (m *Module) handleDeleteAlert(w http.ResponseWriter, r *http.Request) {
 const alertEvery = 15 * time.Second
 
 // alertLoop checks the enabled alerts: crypto always, A 股 only while it trades.
-func (m *Module) alertLoop() {
+func (m *Module) alertLoop(stop <-chan struct{}) {
 	t := time.NewTicker(alertEvery)
 	defer t.Stop()
 	for {
 		select {
-		case <-m.stop:
+		case <-stop:
 			return
 		case <-t.C:
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)

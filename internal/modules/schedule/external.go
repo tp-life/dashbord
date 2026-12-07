@@ -93,6 +93,39 @@ func (m *Module) checkExternalReminders(since, now time.Time) {
 	}
 }
 
+// GatedSource wraps an ExternalSource with an owning module ID and an enabled predicate so
+// schedule.Sources skips items and reminders from disabled modules.
+type GatedSource struct {
+	ModuleID string
+	Enabled  func(moduleID string) bool
+	Source   ExternalSource
+}
+
+func (g GatedSource) active() bool {
+	return g.Source != nil && (g.Enabled == nil || g.ModuleID == "" || g.Enabled(g.ModuleID))
+}
+
+func (g GatedSource) CalendarItems(from, to time.Time) ([]ExternalItem, error) {
+	if !g.active() {
+		return nil, nil
+	}
+	return g.Source.CalendarItems(from, to)
+}
+
+func (g GatedSource) SetItemReminded(it ExternalItem, occ time.Time) error {
+	if !g.active() {
+		return nil
+	}
+	return g.Source.SetItemReminded(it, occ)
+}
+
+func (g GatedSource) ProjectName(id string) string {
+	if !g.active() {
+		return ""
+	}
+	return g.Source.ProjectName(id)
+}
+
 // Sources combines several external sources (项目 tasks, 行情 report dates, …) into one.
 type Sources []ExternalSource
 

@@ -52,6 +52,8 @@ const (
 	TypeHostsChanged = "hosts.changed"
 	// TypePreferencesChanged is a live-only notice that global preferences or integration configs changed.
 	TypePreferencesChanged = "preferences.changed"
+	// TypeFeaturesChanged is a live-only notice that per-device feature switches changed.
+	TypeFeaturesChanged = "features.changed"
 
 	// Frontend plugins. *.changed are live-only: the plugin list / a plugin's KV changed (locally,
 	// from another tab or from sync). plugin.notify and plugin.activity go to the activity feed.

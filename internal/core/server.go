@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 
+	"dashbord/internal/features"
 	"dashbord/internal/httpx"
 	"dashbord/internal/module"
 	"dashbord/internal/store"
@@ -19,6 +20,7 @@ import (
 type Server struct {
 	Store       *store.Store
 	Modules     []module.Module
+	Features    *features.Registry
 	AccessToken string // optional override for tests
 
 	// AllowedHosts lists extra hostnames (besides IP literals and localhost) accepted in the Host header.
@@ -55,6 +57,14 @@ func (s *Server) Router() http.Handler {
 		r.Put("/settings/panel", s.handleSavePanelSettings)
 
 		for _, m := range s.Modules {
+			if s.Features != nil && s.Features.Has(m.ID()) && !s.Features.Locked(m.ID()) {
+				mod := m
+				r.Group(func(r chi.Router) {
+					r.Use(s.Features.Gate(mod.ID()))
+					mod.Mount(r)
+				})
+				continue
+			}
 			m.Mount(r)
 		}
 	})
@@ -82,7 +92,12 @@ func (s *Server) handleListModules(w http.ResponseWriter, r *http.Request) {
 	manifests := make([]module.Manifest, 0, len(s.Modules))
 	for _, m := range s.Modules {
 		ids = append(ids, m.ID())
-		manifests = append(manifests, module.Describe(m))
+		man := module.Describe(m)
+		if s.Features != nil && s.Features.Has(man.ID) && !s.Features.Enabled(man.ID) {
+			man.Enabled = false
+			man.State = "disabled"
+		}
+		manifests = append(manifests, man)
 		if p, ok := m.(module.ManifestProvider); ok {
 			manifests = append(manifests, p.Manifests()...)
 		}

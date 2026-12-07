@@ -54,12 +54,12 @@ type ciCache struct {
 
 // ciLoop polls GitHub for projects with a repository: every 20 s while runs are in progress,
 // otherwise every 5 minutes. Finished runs become events (notification center / activity).
-func (m *Module) ciLoop() {
+func (m *Module) ciLoop(stop <-chan struct{}) {
 	t := time.NewTicker(ciTick)
 	defer t.Stop()
 	for {
 		select {
-		case <-m.stop:
+		case <-stop:
 			return
 		case <-t.C:
 			m.pollAllCI(context.Background())

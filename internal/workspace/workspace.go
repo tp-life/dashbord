@@ -55,6 +55,13 @@ type Module struct {
 	PluginWidgets func() []string
 	PluginPages   func() []string
 
+	// FeatureEnabled reports whether a feature ID is enabled on this device (nil = all enabled).
+	FeatureEnabled func(id string) bool
+	// BlockFeature maps a module or home-widget ID (e.g. "market-cn", "deploy") to its owning
+	// feature ID (e.g. "market", "projects") so disabled features are skipped cleanly while
+	// keeping their saved layout slots.
+	BlockFeature map[string]string
+
 	mu       sync.Mutex // serialises computation so concurrent requests share one result
 	cache    *Response
 	cachedAt time.Time
@@ -117,6 +124,19 @@ func (w *Module) Summary(ctx context.Context, fresh bool) (*Response, error) {
 	return resp, nil
 }
 
+func (w *Module) blockEnabled(id string) bool {
+	if w.FeatureEnabled == nil {
+		return true
+	}
+	fid := id
+	if w.BlockFeature != nil {
+		if mapped, ok := w.BlockFeature[id]; ok && mapped != "" {
+			fid = mapped
+		}
+	}
+	return w.FeatureEnabled(fid)
+}
+
 func (w *Module) compute(ctx context.Context) (*Response, error) {
 	saved, err := w.st.GetWorkbenchLayout()
 	if err != nil {
@@ -126,11 +146,17 @@ func (w *Module) compute(ctx context.Context) (*Response, error) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), summaryTimeout+time.Second)
 	defer cancel()
 
-	builtin := make([]module.Summary, len(w.builtins))
+	enabledBuiltins := make([]module.Module, 0, len(w.builtins))
+	for _, m := range w.builtins {
+		if w.blockEnabled(m.ID()) {
+			enabledBuiltins = append(enabledBuiltins, m)
+		}
+	}
+	builtin := make([]module.Summary, len(enabledBuiltins))
 	var conns []connector.State
 	var connSums []module.Summary
 	var wg sync.WaitGroup
-	for i, m := range w.builtins {
+	for i, m := range enabledBuiltins {
 		wg.Add(1)
 		go func(i int, m module.Module) {
 			defer wg.Done()
@@ -154,7 +180,7 @@ func (w *Module) compute(ctx context.Context) (*Response, error) {
 		byID[s.ModuleID] = s
 		visMods = append(visMods, s.ModuleID)
 	}
-	visHome := w.withPluginWidgets(w.expandHome(visMods, extractConnectorIDs(connSums)))
+	visHome := w.withPluginWidgets(w.expandHome(visMods, extractConnectorIDs(connSums), true))
 	layout := Arrange(w.upgradeLegacySaved(saved, visHome), visHome)
 	ordered := make([]module.Summary, 0, len(all))
 	seenMod := make(map[string]bool, len(all))
@@ -251,7 +277,9 @@ func (w *Module) visibleModules() []string {
 func (w *Module) visibleBuiltinAndConnectors() []string {
 	ids := make([]string, 0, len(w.builtins)+4)
 	for _, m := range w.builtins {
-		ids = append(ids, m.ID())
+		if w.blockEnabled(m.ID()) {
+			ids = append(ids, m.ID())
+		}
 	}
 	if w.conns != nil {
 		for _, st := range w.conns.Manifests() {
@@ -277,8 +305,9 @@ func (w *Module) connectorIDs(enabledOnly bool) []string {
 }
 
 // expandHome produces the default home block list from homeOrder (or falls back to modIDs when
-// SetHomeOrder was not called).
-func (w *Module) expandHome(modIDs, connIDs []string) []string {
+// SetHomeOrder was not called). When filterWidgets is true, non-module widgets belonging to a
+// disabled feature are omitted.
+func (w *Module) expandHome(modIDs, connIDs []string, filterWidgets bool) []string {
 	if len(w.homeOrder) == 0 {
 		return modIDs
 	}
@@ -307,8 +336,10 @@ func (w *Module) expandHome(modIDs, connIDs []string) []string {
 			}
 			continue
 		}
-		// Non-module home widget (e.g. alerts, github-trending, tasks, activity).
-		add(id)
+		// Non-module home widget (e.g. alerts, github-trending, tasks, activity, market-cn, hot-rising).
+		if !filterWidgets || w.blockEnabled(id) {
+			add(id)
+		}
 	}
 	for _, id := range modIDs {
 		add(id)
@@ -317,11 +348,11 @@ func (w *Module) expandHome(modIDs, connIDs []string) []string {
 }
 
 func (w *Module) visibleHome() []string {
-	return w.withPluginWidgets(w.expandHome(w.visibleBuiltinAndConnectors(), w.connectorIDs(true)))
+	return w.withPluginWidgets(w.expandHome(w.visibleBuiltinAndConnectors(), w.connectorIDs(true), true))
 }
 
 func (w *Module) knownHome() []string {
-	return w.expandHome(w.knownModules(), w.connectorIDs(false))
+	return w.expandHome(w.knownModules(), w.connectorIDs(false), false)
 }
 
 // upgradeLegacySaved adapts an unsaved or pre-widget saved layout so default right-sidebar blocks

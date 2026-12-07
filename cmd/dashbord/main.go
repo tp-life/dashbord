@@ -24,6 +24,7 @@ import (
 	"dashbord/internal/crypto"
 	"dashbord/internal/deployer"
 	"dashbord/internal/events"
+	"dashbord/internal/features"
 	"dashbord/internal/integrations"
 	"dashbord/internal/integrations/proxyd"
 	"dashbord/internal/integrations/tailscale"
@@ -98,6 +99,7 @@ func main() {
 	}
 	// The event bus links modules (integrations, activity feed); create it before anything publishes.
 	bus := events.New()
+	featReg := features.New(st, bus)
 	localMod.Events = bus
 	localMod.Start()
 
@@ -124,13 +126,13 @@ func main() {
 	notesMod := notes.New(st, filepath.Join(cfg.DataDir, "notes-assets"))
 	notesMod.Events = bus
 	notesMod.Calendar = noteCalendar{scheduleMod}
+	notesMod.IsEnabled = func() bool { return featReg.Enabled("notes") }
 
 	aiSvc := ai.New(st)
 	rssMod := rss.New(st)
 	rssMod.Events = bus
 	rssMod.AI = aiSvc
 	rssMod.Notes = notesMod
-	rssMod.Start()
 
 	frpMod := frpmod.New(st, localRunner, localMod, cfg.DataDir)
 	frpMod.EnsureCaddy = deployMod.EnsureCaddy
@@ -154,7 +156,6 @@ func main() {
 		d := deploy.DetectLocalProject(dir)
 		return d.ServiceType, d.BuildCommand
 	}
-	projectsMod.Start()
 	// Frontend JS plugins: package hosting, permissions and the plugin host API.
 	pluginsMod := plugins.New(st, filepath.Join(cfg.DataDir, "plugins"))
 	pluginsMod.HostVersion = version
@@ -165,11 +166,36 @@ func main() {
 	pluginsMod.Start()
 
 	// Project tasks and milestones (and plugin items) appear on the calendar; set before the reminder loop starts.
-	scheduleMod.External = schedule.Sources{projectsMod.CalendarSource(), marketMod.CalendarSource(), pluginsMod.CalendarSource()}
-	scheduleMod.Start()
+	scheduleMod.External = schedule.Sources{
+		schedule.GatedSource{ModuleID: "projects", Enabled: featReg.Enabled, Source: projectsMod.CalendarSource()},
+		schedule.GatedSource{ModuleID: "market", Enabled: featReg.Enabled, Source: marketMod.CalendarSource()},
+		pluginsMod.CalendarSource(),
+	}
+
+	// Bind per-device feature lifecycles and start only currently enabled modules.
+	featReg.Bind("projects", projectsMod)
+	featReg.Bind("projects", deployMod)
+	featReg.Bind("schedule", scheduleMod)
+	featReg.Bind("rss", rssMod)
+	featReg.Bind("market", marketMod)
+	featReg.StartEnabled()
 
 	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod)
 	work.ProxyResolver = integSet.ProxyResolver
+	work.FeatureEnabled = featReg.Enabled
+	work.BlockFeature = map[string]string{
+		"deploy":          "projects",
+		"local":           "projects",
+		"market-cn":       "market",
+		"market-crypto":   "market",
+		"market-hk":       "market",
+		"market-us":       "market",
+		"hot-rising":      "hot",
+		"practice-today":  "practice",
+		"codelab-reading": "codelab",
+		"github-inbox":    "devtools",
+	}
+	featReg.OnChange = func(_ string, _ bool) { work.Invalidate() }
 	work.SetHomeOrder(defaultHomeOrder...)
 	work.SetDefaultSide(defaultHomeSide...)
 	work.PluginWidgets = pluginsMod.VisibleWidgets
@@ -198,6 +224,7 @@ func main() {
 	syncMod.Start()
 
 	srv := core.New(st,
+		featReg,
 		projectsMod,
 		deployMod,
 		localMod,
@@ -214,6 +241,7 @@ func main() {
 		pluginsMod,
 		autostart.New(localRunner, cfg.DataDir),
 	)
+	srv.Features = featReg
 	defer srv.Close()
 
 	httpServer := &http.Server{

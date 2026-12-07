@@ -44,8 +44,9 @@ type Module struct {
 	cfg      store.RSSSettings
 	cfgAt    time.Time
 
-	stop chan struct{}
-	done chan struct{}
+	stopMu sync.Mutex
+	stop   chan struct{}
+	done   chan struct{}
 }
 
 // New creates the module; call Start to run background fetching.
@@ -81,15 +82,22 @@ func (m *Module) setSettings(cfg store.RSSSettings) {
 	m.mu.Unlock()
 }
 
-// Start runs the fetch loop until Close.
+// Start runs the fetch loop until Stop/Close. Idempotent and safe to restart.
 func (m *Module) Start() {
-	m.stop, m.done = make(chan struct{}), make(chan struct{})
+	m.stopMu.Lock()
+	if m.stop != nil {
+		m.stopMu.Unlock()
+		return
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	m.stop, m.done = stop, done
+	m.stopMu.Unlock()
 	go func() {
-		defer close(m.done)
+		defer close(done)
 		first := time.NewTimer(firstRoundIn)
 		defer first.Stop()
 		select {
-		case <-m.stop:
+		case <-stop:
 			return
 		case <-first.C:
 		}
@@ -103,7 +111,7 @@ func (m *Module) Start() {
 				lastPrune = time.Now()
 			}
 			select {
-			case <-m.stop:
+			case <-stop:
 				return
 			case <-t.C:
 			}
@@ -111,19 +119,29 @@ func (m *Module) Start() {
 	}()
 }
 
-func (m *Module) Close() error {
-	if m.stop != nil {
-		close(m.stop)
-		<-m.done
-		m.stop = nil
+// Stop halts the background fetch loop; Start may be called again later.
+func (m *Module) Stop() {
+	m.stopMu.Lock()
+	stop, done := m.stop, m.done
+	m.stop, m.done = nil, nil
+	m.stopMu.Unlock()
+	if stop != nil {
+		close(stop)
+		<-done
 	}
+}
+
+func (m *Module) Close() error {
+	m.Stop()
 	return nil
 }
 
 func (m *Module) ctx() (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
-	if m.stop != nil {
-		stop := m.stop
+	m.stopMu.Lock()
+	stop := m.stop
+	m.stopMu.Unlock()
+	if stop != nil {
 		go func() {
 			select {
 			case <-stop:

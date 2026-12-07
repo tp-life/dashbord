@@ -40,7 +40,9 @@ type Module struct {
 	Calendar CalendarSource
 	// Market lets rendered notes show market quote & chart snapshots (set in main; may be nil).
 	Market MarketSource
-	unlock   *unlockSessions
+	// IsEnabled reports whether the notes feature is enabled on this device (nil = always enabled).
+	IsEnabled func() bool
+	unlock    *unlockSessions
 	// dial is replaceable in tests.
 	dial func(ctx context.Context, h *store.Host) (remoteWriter, error)
 }
