@@ -25,6 +25,7 @@ func (e *Engine) Mount(r chi.Router) {
 	r.Get("/sync/status", e.handleStatus)
 	r.Post("/sync/run", e.handleRun)
 	r.Get("/sync/conflicts", e.handleListConflicts)
+	r.Get("/sync/conflicts/{id}", e.handleGetConflict)
 	r.Post("/sync/conflicts/{id}/resolve", e.handleResolveConflict)
 	r.Get("/sync/proxyd/pending", e.handleProxydPending)
 	r.Post("/sync/proxyd/apply", e.handleProxydApply)
@@ -135,7 +136,8 @@ func (e *Engine) handleRun(w http.ResponseWriter, r *http.Request) {
 
 func (e *Engine) handleListConflicts(w http.ResponseWriter, r *http.Request) {
 	onlyOpen := r.URL.Query().Get("all") != "1"
-	list, err := e.st.ListSyncConflicts(onlyOpen)
+	mod := strings.TrimSpace(r.URL.Query().Get("module"))
+	list, err := e.ListConflictsForUI(r.Context(), onlyOpen, mod)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
@@ -143,8 +145,9 @@ func (e *Engine) handleListConflicts(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"conflicts": list})
 }
 
-func (e *Engine) handleResolveConflict(w http.ResponseWriter, r *http.Request) {
-	if err := e.st.ResolveSyncConflict(chi.URLParam(r, "id")); err != nil {
+func (e *Engine) handleGetConflict(w http.ResponseWriter, r *http.Request) {
+	detail, err := e.GetConflictDetailForUI(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			httpx.WriteErr(w, http.StatusNotFound, errors.New("冲突记录不存在"))
 			return
@@ -152,7 +155,30 @@ func (e *Engine) handleResolveConflict(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpx.WriteJSON(w, http.StatusOK, detail)
+}
+
+func (e *Engine) handleResolveConflict(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Action     string `json:"action"`
+		DeleteCopy bool   `json:"delete_copy"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+			httpx.WriteErr(w, http.StatusBadRequest, fmt.Errorf("请求格式错误: %w", err))
+			return
+		}
+	}
+	res, err := e.ResolveConflict(r.Context(), chi.URLParam(r, "id"), in.Action, in.DeleteCopy)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			httpx.WriteErr(w, http.StatusNotFound, errors.New("冲突记录不存在"))
+			return
+		}
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
 func (e *Engine) handleProxydPending(w http.ResponseWriter, r *http.Request) {

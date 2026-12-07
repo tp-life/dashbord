@@ -281,139 +281,298 @@ func (a *ScheduleAdapter) ExportEntity(_ context.Context, entityType, entityID s
 }
 
 func (a *ScheduleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
-	localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
-
-	if rec.Deleted {
-		if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		var err error
-		switch rec.EntityType {
-		case "", "event":
-			err = a.st.SyncDeleteScheduleEvent(rec.EntityID)
-		case "todo_list":
-			err = a.st.SyncDeleteTodoList(rec.EntityID)
-		case "todo":
-			err = a.st.SyncDeleteScheduleTodo(rec.EntityID)
-		default:
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		if err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-	}
-
-	if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
-		return syncer.ApplyResult{Applied: false}, nil
-	}
-	if rec.EntityType != "todo" && localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
-		return syncer.ApplyResult{Applied: false}, nil
-	}
-
 	switch rec.EntityType {
 	case "", "event":
 		var p scheduleEventPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 		}
-		ev := store.ScheduleEvent{
-			ID:            rec.EntityID,
-			Title:         p.Title,
-			Description:   p.Description,
-			StartAt:       p.StartAt,
-			EndAt:         p.EndAt,
-			AllDay:        p.AllDay,
-			Location:      p.Location,
-			RemindMinutes: p.RemindMinutes,
-			Repeat:        p.Repeat,
-			RepeatUntil:   p.RepeatUntil,
-			NoteID:        p.NoteID,
-			ProjectID:     p.ProjectID,
-			CreatedAt:     p.CreatedAt,
-			UpdatedAt:     time.Now().UTC(),
-		}
-		if err := a.st.SyncUpsertScheduleEvent(ev); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module:     store.SyncModSchedule,
+			EntityType: "event",
+			Rec:        rec,
+			Base:       base,
+			Opts:       opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetScheduleEvent(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := toSchedulePayload(*cur)
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, lp.Title, nil
+			},
+			RemoteLabel: func() string { return p.Title },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertScheduleEvent(store.ScheduleEvent{
+					ID:            rec.EntityID,
+					Title:         p.Title,
+					Description:   p.Description,
+					StartAt:       p.StartAt,
+					EndAt:         p.EndAt,
+					AllDay:        p.AllDay,
+					Location:      p.Location,
+					RemindMinutes: p.RemindMinutes,
+					Repeat:        p.Repeat,
+					RepeatUntil:   p.RepeatUntil,
+					NoteID:        p.NoteID,
+					ProjectID:     p.ProjectID,
+					CreatedAt:     p.CreatedAt,
+					UpdatedAt:     syncer.RecordTime(rec),
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteScheduleEvent(rec.EntityID) },
+		})
 
 	case "todo_list":
 		var p todoListPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 		}
-		l := store.TodoList{
-			ID:        rec.EntityID,
-			Name:      p.Name,
-			Color:     p.Color,
-			Icon:      p.Icon,
-			SortOrder: p.SortOrder,
-			CreatedAt: p.CreatedAt,
-			UpdatedAt: time.Now().UTC(),
-		}
-		if err := a.st.SyncUpsertTodoList(l); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module:     store.SyncModSchedule,
+			EntityType: "todo_list",
+			Rec:        rec,
+			Base:       base,
+			Opts:       opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetTodoList(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := toTodoListPayload(*cur)
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, lp.Name, nil
+			},
+			RemoteLabel: func() string { return p.Name },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertTodoList(store.TodoList{
+					ID:        rec.EntityID,
+					Name:      p.Name,
+					Color:     p.Color,
+					Icon:      p.Icon,
+					SortOrder: p.SortOrder,
+					CreatedAt: p.CreatedAt,
+					UpdatedAt: syncer.RecordTime(rec),
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteTodoList(rec.EntityID) },
+		})
 
 	case "todo":
 		var p scheduleTodoPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+		}
+		localTodo, err := a.st.GetScheduleTodo(rec.EntityID)
+		if errors.Is(err, store.ErrNotFound) {
+			localTodo = nil
+		} else if err != nil {
 			return syncer.ApplyResult{}, err
 		}
-		remoteWins := localHLC == "" || syncer.CompareHLC(rec.HLC, localHLC) >= 0
-
-		// Concurrent offline edit on an existing todo: merge subtasks by ID so checking/adding
-		// different subtasks on two devices never clobbers each other!
-		if base != nil && base.LocalDirty {
-			localTodo, err := a.st.GetScheduleTodo(rec.EntityID)
-			if err == nil && localTodo != nil {
-				localP := toScheduleTodoPayload(*localTodo)
-				localHash, _ := syncer.CanonicalHash(localP)
-
-				var baseWallMS int64
+		var localP scheduleTodoPayload
+		var localRaw json.RawMessage
+		var localHash string
+		if localTodo != nil {
+			localP = toScheduleTodoPayload(*localTodo)
+			localRaw, localHash = marshalAndHash(localP)
+		}
+		dec := syncer.DecideEntity(syncer.DecideInput{
+			Rec:           rec,
+			Base:          base,
+			LocalExists:   localTodo != nil,
+			LocalHash:     localHash,
+			LocalDeviceID: opts.LocalDeviceID,
+			SupportsMerge: true,
+		})
+		label := localP.Title
+		if label == "" {
+			label = p.Title
+		}
+		switch dec.Kind {
+		case syncer.DecisionSkip:
+			return syncer.ApplyResult{Applied: false}, nil
+		case syncer.DecisionConverge:
+			h := rec.Hash
+			if rec.Deleted {
+				h = "deleted"
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: h, NewHLC: dec.BestHLC}, nil
+		case syncer.DecisionDeleteLocal:
+			if err := a.st.SyncDeleteScheduleTodo(rec.EntityID); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
+		case syncer.DecisionKeepLocal:
+			var conf *store.SyncConflict
+			if dec.Conflict {
+				conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+					Module: store.SyncModSchedule, EntityType: "todo", EntityID: rec.EntityID,
+					Kind: dec.ConflictKind, Winner: "local", Label: label,
+					LocalPayload: localRaw, RemotePayload: nil,
+					LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+				})
+			}
+			baseHash := rec.Hash
+			if rec.Deleted {
+				baseHash = "deleted"
+			}
+			return syncer.ApplyResult{Applied: false, NeedsPush: true, NewHash: baseHash, NewHLC: rec.HLC, Conflict: conf}, nil
+		case syncer.DecisionApplyRemote:
+			if err := a.st.SyncUpsertScheduleTodo(fromScheduleTodoPayload(rec.EntityID, p)); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			var conf *store.SyncConflict
+			if dec.Conflict {
+				conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+					Module: store.SyncModSchedule, EntityType: "todo", EntityID: rec.EntityID,
+					Kind: dec.ConflictKind, Winner: "remote", Label: label,
+					LocalPayload: localRaw, RemotePayload: rec.Payload,
+					LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+				})
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, Conflict: conf, NotifyChange: true}, nil
+		case syncer.DecisionMerge:
+			// Concurrent edit (either local offline or both-pushed): merge subtasks commutatively by ID!
+			remoteWins := dec.LocalHLC == "" || syncer.CompareHLC(rec.HLC, dec.LocalHLC) >= 0
+			var baseWallMS int64
+			if base != nil {
 				if bh, ok := syncer.ParseHLC(base.BaseHLC); ok {
 					baseWallMS = bh.WallMS
 				}
-
-				merged := p
-				if !remoteWins {
-					merged = localP
-				}
-				merged.Subtasks = mergeTodoSubtasks(localP.Subtasks, p.Subtasks, remoteWins, baseWallMS)
-				mergedHash, _ := syncer.CanonicalHash(merged)
-
-				if !remoteWins && mergedHash == localHash {
-					return syncer.ApplyResult{Applied: false}, nil
-				}
-				if err := a.st.SyncUpsertScheduleTodo(fromScheduleTodoPayload(rec.EntityID, merged)); err != nil {
-					return syncer.ApplyResult{}, err
-				}
-				newHash := mergedHash
-				if mergedHash != rec.Hash {
-					// Keep base hash at rec.Hash so Push step propagates the combined merge to other devices.
-					newHash = rec.Hash
-				}
-				bestHLC := rec.HLC
-				if base.BaseHLC != "" && syncer.CompareHLC(base.BaseHLC, bestHLC) > 0 {
-					bestHLC = base.BaseHLC
-				}
-				return syncer.ApplyResult{Applied: true, NewHash: newHash, NewHLC: bestHLC, NotifyChange: true}, nil
 			}
-		}
+			merged := p
+			if !remoteWins {
+				merged = localP
+			}
+			merged.Subtasks = mergeTodoSubtasks(localP.Subtasks, p.Subtasks, remoteWins, baseWallMS)
+			mergedHash, _ := syncer.CanonicalHash(merged)
 
-		if !remoteWins {
-			return syncer.ApplyResult{Applied: false}, nil
+			// Check if non-subtask scalar fields also collided.
+			localScalar := localP
+			localScalar.Subtasks = nil
+			remScalar := p
+			remScalar.Subtasks = nil
+			lsH, _ := syncer.CanonicalHash(localScalar)
+			rsH, _ := syncer.CanonicalHash(remScalar)
+			var conf *store.SyncConflict
+			if lsH != rsH {
+				winner := "local"
+				if remoteWins {
+					winner = "remote"
+				}
+				conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+					Module: store.SyncModSchedule, EntityType: "todo", EntityID: rec.EntityID,
+					Kind: "field_conflict", Winner: winner, Label: label,
+					LocalPayload: localRaw, RemotePayload: rec.Payload,
+					LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+				})
+			}
+
+			if err := a.st.SyncUpsertScheduleTodo(fromScheduleTodoPayload(rec.EntityID, merged)); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			needsPush := mergedHash != rec.Hash
+			newHash := mergedHash
+			if needsPush {
+				newHash = rec.Hash
+			}
+			return syncer.ApplyResult{
+				Applied:      true,
+				NeedsPush:    needsPush,
+				NewHash:      newHash,
+				NewHLC:       dec.BestHLC,
+				Conflict:     conf,
+				NotifyChange: true,
+			}, nil
 		}
-		if err := a.st.SyncUpsertScheduleTodo(fromScheduleTodoPayload(rec.EntityID, p)); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return syncer.ApplyResult{Applied: false}, nil
 
 	default:
 		return syncer.ApplyResult{Applied: false}, nil
 	}
+}
+
+// ApplyConflictPayload applies a chosen snapshot from the Conflict Center and emits sync change.
+func (a *ScheduleAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
+	switch entityType {
+	case "", "event":
+		if deleted {
+			if err := a.st.SyncDeleteScheduleEvent(entityID); err != nil {
+				return err
+			}
+			a.st.RecordSyncChange(store.SyncModSchedule, "event", entityID, true)
+			return nil
+		}
+		var p scheduleEventPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertScheduleEvent(store.ScheduleEvent{
+			ID: entityID, Title: p.Title, Description: p.Description,
+			StartAt: p.StartAt, EndAt: p.EndAt, AllDay: p.AllDay, Location: p.Location,
+			RemindMinutes: p.RemindMinutes, Repeat: p.Repeat, RepeatUntil: p.RepeatUntil,
+			NoteID: p.NoteID, ProjectID: p.ProjectID, CreatedAt: p.CreatedAt, UpdatedAt: time.Now().UTC(),
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModSchedule, "event", entityID, false)
+		return nil
+
+	case "todo_list":
+		if deleted {
+			if err := a.st.SyncDeleteTodoList(entityID); err != nil {
+				return err
+			}
+			a.st.RecordSyncChange(store.SyncModSchedule, "todo_list", entityID, true)
+			return nil
+		}
+		var p todoListPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertTodoList(store.TodoList{
+			ID: entityID, Name: p.Name, Color: p.Color, Icon: p.Icon,
+			SortOrder: p.SortOrder, CreatedAt: p.CreatedAt, UpdatedAt: time.Now().UTC(),
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModSchedule, "todo_list", entityID, false)
+		return nil
+
+	case "todo":
+		if deleted {
+			if err := a.st.SyncDeleteScheduleTodo(entityID); err != nil {
+				return err
+			}
+			a.st.RecordSyncChange(store.SyncModSchedule, "todo", entityID, true)
+			return nil
+		}
+		var p scheduleTodoPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertScheduleTodo(fromScheduleTodoPayload(entityID, p)); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModSchedule, "todo", entityID, false)
+		return nil
+	}
+	return nil
 }
 
 // mergeTodoSubtasks merges subtask slices commutatively by subtask ID.

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -279,6 +280,7 @@ func (c SyncSettings) Redacted() SyncSettings {
 }
 
 // SyncState tracks the per-entity sync baseline for three-way comparison and ping-pong elimination.
+// Explicitly excluded from cross-device sync (local sync engine metadata).
 type SyncState struct {
 	Module     string
 	EntityType string
@@ -287,11 +289,13 @@ type SyncState struct {
 	BaseHLC    string
 	FieldHLCs  map[string]string
 	LocalDirty bool
+	LocalHLC   string
 	Deleted    bool
 	UpdatedAt  time.Time
 }
 
 // SyncCursor tracks the latest consumed log sequence per remote device for a module.
+// Explicitly excluded from cross-device sync (local sync engine metadata).
 type SyncCursor struct {
 	Module         string
 	RemoteDeviceID string
@@ -301,6 +305,7 @@ type SyncCursor struct {
 }
 
 // SyncOutboxItem is a pending local change waiting to be pushed.
+// Explicitly excluded from cross-device sync (local sync engine metadata).
 type SyncOutboxItem struct {
 	ID         int64
 	Module     string
@@ -312,16 +317,27 @@ type SyncOutboxItem struct {
 }
 
 // SyncConflict records a conflict item requiring user visibility or resolution.
+// Explicitly excluded from cross-device sync (local conflict queue; resolving an item
+// writes the chosen entity state which then syncs normally via the module adapter).
 type SyncConflict struct {
-	ID          string    `json:"id"`
-	Module      string    `json:"module"`
-	EntityType  string    `json:"entity_type"`
-	EntityID    string    `json:"entity_id"`
-	CopyID      string    `json:"copy_id,omitempty"`
-	Summary     string    `json:"summary"`
-	PayloadJSON string    `json:"payload_json,omitempty"`
-	Resolved    bool      `json:"resolved"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID               string     `json:"id"`
+	Module           string     `json:"module"`
+	EntityType       string     `json:"entity_type"`
+	EntityID         string     `json:"entity_id"`
+	CopyID           string     `json:"copy_id,omitempty"`
+	Kind             string     `json:"kind,omitempty"`
+	Winner           string     `json:"winner,omitempty"`
+	Summary          string     `json:"summary"`
+	PayloadJSON      string     `json:"payload_json,omitempty"`
+	LocalPayload     string     `json:"-"`
+	RemotePayload    string     `json:"-"`
+	LocalHLC         string     `json:"local_hlc,omitempty"`
+	RemoteHLC        string     `json:"remote_hlc,omitempty"`
+	RemoteDeviceName string     `json:"remote_device_name,omitempty"`
+	Resolved         bool       `json:"resolved"`
+	Resolution       string     `json:"resolution,omitempty"`
+	ResolvedAt       *time.Time `json:"resolved_at,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
 }
 
 func (s *Store) migrateSync() error {
@@ -334,6 +350,7 @@ CREATE TABLE IF NOT EXISTS sync_state (
 	base_hlc    TEXT NOT NULL DEFAULT '',
 	field_hlcs  TEXT NOT NULL DEFAULT '{}',
 	local_dirty INTEGER NOT NULL DEFAULT 0,
+	local_hlc   TEXT NOT NULL DEFAULT '',
 	deleted     INTEGER NOT NULL DEFAULT 0,
 	updated_at  DATETIME NOT NULL,
 	PRIMARY KEY (module, entity_type, entity_id)
@@ -357,19 +374,49 @@ CREATE TABLE IF NOT EXISTS sync_outbox (
 );
 CREATE INDEX IF NOT EXISTS idx_sync_outbox_mod ON sync_outbox(module, id);
 CREATE TABLE IF NOT EXISTS sync_conflicts (
-	id           TEXT PRIMARY KEY,
-	module       TEXT NOT NULL,
-	entity_type  TEXT NOT NULL,
-	entity_id    TEXT NOT NULL,
-	copy_id      TEXT NOT NULL DEFAULT '',
-	summary      TEXT NOT NULL DEFAULT '',
-	payload_json TEXT NOT NULL DEFAULT '',
-	resolved     INTEGER NOT NULL DEFAULT 0,
-	created_at   DATETIME NOT NULL
+	id                 TEXT PRIMARY KEY,
+	module             TEXT NOT NULL,
+	entity_type        TEXT NOT NULL,
+	entity_id          TEXT NOT NULL,
+	copy_id            TEXT NOT NULL DEFAULT '',
+	kind               TEXT NOT NULL DEFAULT 'edit_conflict',
+	winner             TEXT NOT NULL DEFAULT '',
+	summary            TEXT NOT NULL DEFAULT '',
+	payload_json       TEXT NOT NULL DEFAULT '',
+	local_payload      TEXT NOT NULL DEFAULT '',
+	remote_payload     TEXT NOT NULL DEFAULT '',
+	local_hlc          TEXT NOT NULL DEFAULT '',
+	remote_hlc         TEXT NOT NULL DEFAULT '',
+	remote_device_name TEXT NOT NULL DEFAULT '',
+	resolved           INTEGER NOT NULL DEFAULT 0,
+	resolution         TEXT NOT NULL DEFAULT '',
+	resolved_at        DATETIME,
+	created_at         DATETIME NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sync_conflicts_open ON sync_conflicts(resolved, created_at DESC);
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	if err := s.ensureColumn("sync_state", "local_hlc", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	for _, col := range [][2]string{
+		{"kind", "TEXT NOT NULL DEFAULT 'edit_conflict'"},
+		{"winner", "TEXT NOT NULL DEFAULT ''"},
+		{"local_payload", "TEXT NOT NULL DEFAULT ''"},
+		{"remote_payload", "TEXT NOT NULL DEFAULT ''"},
+		{"local_hlc", "TEXT NOT NULL DEFAULT ''"},
+		{"remote_hlc", "TEXT NOT NULL DEFAULT ''"},
+		{"remote_device_name", "TEXT NOT NULL DEFAULT ''"},
+		{"resolution", "TEXT NOT NULL DEFAULT ''"},
+		{"resolved_at", "DATETIME"},
+	} {
+		if err := s.ensureColumn("sync_conflicts", col[0], col[1]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // GetSyncSettings returns the independent sync configuration, initializing a stable device_id once.
@@ -420,17 +467,63 @@ func (s *Store) SetSyncOutboxHook(fn func(module string)) {
 	s.syncHookMu.Unlock()
 }
 
-// RecordSyncChange records a local user-originated change into sync_outbox and marks sync_state dirty.
+// SetSyncHLCFunc registers a monotonic HLC generator (wired by syncer.Engine) so local mutations
+// receive exact HLC timestamps at edit time instead of wall-clock guesses during Pull.
+func (s *Store) SetSyncHLCFunc(fn func() string) {
+	s.syncHookMu.Lock()
+	s.syncHLCFn = fn
+	s.syncHookMu.Unlock()
+}
+
+func (s *Store) nextSyncHLC(now time.Time) string {
+	s.syncHookMu.Lock()
+	fn := s.syncHLCFn
+	s.syncHookMu.Unlock()
+	if fn != nil {
+		if h := fn(); h != "" {
+			return h
+		}
+	}
+	devID := "local"
+	if s.cipher != nil {
+		if cfg, err := s.GetSyncSettings(); err == nil && cfg.DeviceID != "" {
+			devID = cfg.DeviceID
+		}
+	}
+	return fmt.Sprintf("%013d-%06d-%s", now.UTC().UnixMilli(), 0, devID)
+}
+
+// MaxKnownSyncHLC returns the lexicographically highest HLC stored in sync_state, used to seed
+// the sync engine's HLC clock on startup so timestamps remain monotonic across restarts.
+func (s *Store) MaxKnownSyncHLC() string {
+	var maxBase, maxLocal sql.NullString
+	_ = s.db.QueryRow(`SELECT MAX(base_hlc), MAX(local_hlc) FROM sync_state`).Scan(&maxBase, &maxLocal)
+	if maxLocal.String > maxBase.String {
+		return maxLocal.String
+	}
+	return maxBase.String
+}
+
+// RecordSyncChange records a local user-originated change into sync_outbox and upserts sync_state
+// with local_dirty=1 and an exact local_hlc.
 // Sync engine merge writes MUST NOT call this method (preventing ping-pong loops).
 func (s *Store) RecordSyncChange(module, entityType, entityID string, deleted bool) {
 	if module == "" || entityType == "" || entityID == "" {
 		return
 	}
 	now := time.Now().UTC()
-	_, _ = s.db.Exec(`INSERT INTO sync_outbox (module, entity_type, entity_id, hlc, deleted, created_at) VALUES (?, ?, ?, '', ?, ?)`,
-		module, entityType, entityID, boolToInt(deleted), now)
-	_, _ = s.db.Exec(`UPDATE sync_state SET local_dirty=1, deleted=?, updated_at=? WHERE module=? AND entity_type=? AND entity_id=?`,
-		boolToInt(deleted), now, module, entityType, entityID)
+	hlc := s.nextSyncHLC(now)
+	_, _ = s.db.Exec(`INSERT INTO sync_outbox (module, entity_type, entity_id, hlc, deleted, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		module, entityType, entityID, hlc, boolToInt(deleted), now)
+	_, _ = s.db.Exec(`
+		INSERT INTO sync_state (module, entity_type, entity_id, base_hash, base_hlc, field_hlcs, local_dirty, local_hlc, deleted, updated_at)
+		VALUES (?, ?, ?, '', '', '{}', 1, ?, ?, ?)
+		ON CONFLICT(module, entity_type, entity_id) DO UPDATE SET
+			local_dirty = 1,
+			local_hlc   = excluded.local_hlc,
+			deleted     = excluded.deleted,
+			updated_at  = excluded.updated_at
+	`, module, entityType, entityID, hlc, boolToInt(deleted), now)
 
 	s.syncHookMu.Lock()
 	fn := s.syncHook
@@ -502,9 +595,9 @@ func (s *Store) GetSyncState(module, entityType, entityID string) (*SyncState, e
 	var st SyncState
 	var fieldJSON string
 	var dirty, del int
-	err := s.db.QueryRow(`SELECT module, entity_type, entity_id, base_hash, base_hlc, field_hlcs, local_dirty, deleted, updated_at
+	err := s.db.QueryRow(`SELECT module, entity_type, entity_id, base_hash, base_hlc, field_hlcs, local_dirty, local_hlc, deleted, updated_at
 		FROM sync_state WHERE module=? AND entity_type=? AND entity_id=?`, module, entityType, entityID).
-		Scan(&st.Module, &st.EntityType, &st.EntityID, &st.BaseHash, &st.BaseHLC, &fieldJSON, &dirty, &del, &st.UpdatedAt)
+		Scan(&st.Module, &st.EntityType, &st.EntityID, &st.BaseHash, &st.BaseHLC, &fieldJSON, &dirty, &st.LocalHLC, &del, &st.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -522,7 +615,7 @@ func (s *Store) GetSyncState(module, entityType, entityID string) (*SyncState, e
 
 // ListSyncStates returns all sync_state entries for a module.
 func (s *Store) ListSyncStates(module string) ([]SyncState, error) {
-	rows, err := s.db.Query(`SELECT module, entity_type, entity_id, base_hash, base_hlc, field_hlcs, local_dirty, deleted, updated_at
+	rows, err := s.db.Query(`SELECT module, entity_type, entity_id, base_hash, base_hlc, field_hlcs, local_dirty, local_hlc, deleted, updated_at
 		FROM sync_state WHERE module=?`, module)
 	if err != nil {
 		return nil, err
@@ -533,7 +626,7 @@ func (s *Store) ListSyncStates(module string) ([]SyncState, error) {
 		var st SyncState
 		var fieldJSON string
 		var dirty, del int
-		if err := rows.Scan(&st.Module, &st.EntityType, &st.EntityID, &st.BaseHash, &st.BaseHLC, &fieldJSON, &dirty, &del, &st.UpdatedAt); err != nil {
+		if err := rows.Scan(&st.Module, &st.EntityType, &st.EntityID, &st.BaseHash, &st.BaseHLC, &fieldJSON, &dirty, &st.LocalHLC, &del, &st.UpdatedAt); err != nil {
 			return nil, err
 		}
 		st.LocalDirty = dirty != 0
@@ -555,16 +648,17 @@ func (s *Store) UpsertSyncState(st SyncState) error {
 	rawFields, _ := json.Marshal(st.FieldHLCs)
 	now := time.Now().UTC()
 	_, err := s.db.Exec(`
-		INSERT INTO sync_state (module, entity_type, entity_id, base_hash, base_hlc, field_hlcs, local_dirty, deleted, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO sync_state (module, entity_type, entity_id, base_hash, base_hlc, field_hlcs, local_dirty, local_hlc, deleted, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(module, entity_type, entity_id) DO UPDATE SET
 			base_hash=excluded.base_hash,
 			base_hlc=excluded.base_hlc,
 			field_hlcs=excluded.field_hlcs,
 			local_dirty=excluded.local_dirty,
+			local_hlc=excluded.local_hlc,
 			deleted=excluded.deleted,
 			updated_at=excluded.updated_at
-	`, st.Module, st.EntityType, st.EntityID, st.BaseHash, st.BaseHLC, string(rawFields), boolToInt(st.LocalDirty), boolToInt(st.Deleted), now)
+	`, st.Module, st.EntityType, st.EntityID, st.BaseHash, st.BaseHLC, string(rawFields), boolToInt(st.LocalDirty), st.LocalHLC, boolToInt(st.Deleted), now)
 	return err
 }
 
@@ -619,30 +713,101 @@ func (s *Store) UpsertSyncCursor(c SyncCursor) error {
 	return err
 }
 
+const conflictPayloadEncPrefix = "enc:"
+
+func (s *Store) sealConflictPayload(plain string) string {
+	if plain == "" || s.cipher == nil {
+		return plain
+	}
+	enc, err := s.cipher.Encrypt(plain)
+	if err != nil {
+		return plain
+	}
+	return conflictPayloadEncPrefix + enc
+}
+
+func (s *Store) openConflictPayload(stored string) string {
+	if !strings.HasPrefix(stored, conflictPayloadEncPrefix) || s.cipher == nil {
+		return stored
+	}
+	plain, err := s.cipher.Decrypt(strings.TrimPrefix(stored, conflictPayloadEncPrefix))
+	if err != nil {
+		return ""
+	}
+	return plain
+}
+
 // AddSyncConflict records a new conflict (idempotent by ID).
 func (s *Store) AddSyncConflict(c SyncConflict) error {
 	if c.ID == "" {
 		c.ID = uuid.NewString()
 	}
+	if c.Kind == "" {
+		if c.EntityType == "proxyd_pending" {
+			c.Kind = "proxyd_pending"
+		} else if c.CopyID != "" {
+			c.Kind = "note_copy"
+		} else {
+			c.Kind = "edit_conflict"
+		}
+	}
 	if c.CreatedAt.IsZero() {
 		c.CreatedAt = time.Now().UTC()
 	}
+	locSealed := s.sealConflictPayload(c.LocalPayload)
+	remSealed := s.sealConflictPayload(c.RemotePayload)
 	_, err := s.db.Exec(`
-		INSERT INTO sync_conflicts (id, module, entity_type, entity_id, copy_id, summary, payload_json, resolved, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET summary=excluded.summary, payload_json=excluded.payload_json, resolved=excluded.resolved
-	`, c.ID, c.Module, c.EntityType, c.EntityID, c.CopyID, c.Summary, c.PayloadJSON, boolToInt(c.Resolved), c.CreatedAt)
+		INSERT INTO sync_conflicts (
+			id, module, entity_type, entity_id, copy_id, kind, winner, summary,
+			payload_json, local_payload, remote_payload, local_hlc, remote_hlc,
+			remote_device_name, resolved, resolution, resolved_at, created_at
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			copy_id=excluded.copy_id,
+			kind=excluded.kind,
+			winner=excluded.winner,
+			summary=excluded.summary,
+			payload_json=excluded.payload_json,
+			local_payload=excluded.local_payload,
+			remote_payload=excluded.remote_payload,
+			local_hlc=excluded.local_hlc,
+			remote_hlc=excluded.remote_hlc,
+			remote_device_name=excluded.remote_device_name,
+			resolved=excluded.resolved,
+			resolution=excluded.resolution,
+			resolved_at=excluded.resolved_at
+	`, c.ID, c.Module, c.EntityType, c.EntityID, c.CopyID, c.Kind, c.Winner, c.Summary,
+		c.PayloadJSON, locSealed, remSealed, c.LocalHLC, c.RemoteHLC,
+		c.RemoteDeviceName, boolToInt(c.Resolved), c.Resolution, c.ResolvedAt, c.CreatedAt)
 	return err
 }
 
 // ListSyncConflicts returns conflicts, optionally filtering to unresolved only.
 func (s *Store) ListSyncConflicts(onlyOpen bool) ([]SyncConflict, error) {
-	q := `SELECT id, module, entity_type, entity_id, copy_id, summary, payload_json, resolved, created_at FROM sync_conflicts`
+	return s.ListSyncConflictsFiltered(onlyOpen, "")
+}
+
+// ListSyncConflictsFiltered returns conflicts filtered by open state and optional module.
+func (s *Store) ListSyncConflictsFiltered(onlyOpen bool, module string) ([]SyncConflict, error) {
+	q := `SELECT id, module, entity_type, entity_id, copy_id, kind, winner, summary,
+		payload_json, local_payload, remote_payload, local_hlc, remote_hlc,
+		remote_device_name, resolved, resolution, resolved_at, created_at
+		FROM sync_conflicts`
+	var conds []string
+	var args []any
 	if onlyOpen {
-		q += ` WHERE resolved=0`
+		conds = append(conds, `resolved=0`)
 	}
-	q += ` ORDER BY created_at DESC LIMIT 200`
-	rows, err := s.db.Query(q)
+	if module != "" {
+		conds = append(conds, `module=?`)
+		args = append(args, module)
+	}
+	if len(conds) > 0 {
+		q += ` WHERE ` + strings.Join(conds, ` AND `)
+	}
+	q += ` ORDER BY resolved ASC, created_at DESC LIMIT 200`
+	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -651,18 +816,39 @@ func (s *Store) ListSyncConflicts(onlyOpen bool) ([]SyncConflict, error) {
 	for rows.Next() {
 		var c SyncConflict
 		var res int
-		if err := rows.Scan(&c.ID, &c.Module, &c.EntityType, &c.EntityID, &c.CopyID, &c.Summary, &c.PayloadJSON, &res, &c.CreatedAt); err != nil {
+		var locEnc, remEnc string
+		var resolvedAt sql.NullTime
+		if err := rows.Scan(
+			&c.ID, &c.Module, &c.EntityType, &c.EntityID, &c.CopyID, &c.Kind, &c.Winner, &c.Summary,
+			&c.PayloadJSON, &locEnc, &remEnc, &c.LocalHLC, &c.RemoteHLC,
+			&c.RemoteDeviceName, &res, &c.Resolution, &resolvedAt, &c.CreatedAt,
+		); err != nil {
 			return nil, err
 		}
 		c.Resolved = res != 0
+		if resolvedAt.Valid {
+			t := resolvedAt.Time.UTC()
+			c.ResolvedAt = &t
+		}
+		c.LocalPayload = s.openConflictPayload(locEnc)
+		c.RemotePayload = s.openConflictPayload(remEnc)
 		out = append(out, c)
 	}
 	return out, rows.Err()
 }
 
-// ResolveSyncConflict marks a conflict resolved.
+// ResolveSyncConflict marks a conflict resolved with default "dismiss" resolution.
 func (s *Store) ResolveSyncConflict(id string) error {
-	res, err := s.db.Exec(`UPDATE sync_conflicts SET resolved=1 WHERE id=?`, id)
+	return s.ResolveSyncConflictWithAction(id, "dismiss")
+}
+
+// ResolveSyncConflictWithAction marks a conflict resolved and records the chosen resolution action.
+func (s *Store) ResolveSyncConflictWithAction(id, resolution string) error {
+	if resolution == "" {
+		resolution = "dismiss"
+	}
+	now := time.Now().UTC()
+	res, err := s.db.Exec(`UPDATE sync_conflicts SET resolved=1, resolution=?, resolved_at=? WHERE id=?`, resolution, now, id)
 	if err != nil {
 		return err
 	}
@@ -676,8 +862,17 @@ func (s *Store) ResolveSyncConflict(id string) error {
 func (s *Store) GetSyncConflict(id string) (*SyncConflict, error) {
 	var c SyncConflict
 	var res int
-	err := s.db.QueryRow(`SELECT id, module, entity_type, entity_id, copy_id, summary, payload_json, resolved, created_at FROM sync_conflicts WHERE id=?`, id).
-		Scan(&c.ID, &c.Module, &c.EntityType, &c.EntityID, &c.CopyID, &c.Summary, &c.PayloadJSON, &res, &c.CreatedAt)
+	var locEnc, remEnc string
+	var resolvedAt sql.NullTime
+	err := s.db.QueryRow(`SELECT id, module, entity_type, entity_id, copy_id, kind, winner, summary,
+		payload_json, local_payload, remote_payload, local_hlc, remote_hlc,
+		remote_device_name, resolved, resolution, resolved_at, created_at
+		FROM sync_conflicts WHERE id=?`, id).
+		Scan(
+			&c.ID, &c.Module, &c.EntityType, &c.EntityID, &c.CopyID, &c.Kind, &c.Winner, &c.Summary,
+			&c.PayloadJSON, &locEnc, &remEnc, &c.LocalHLC, &c.RemoteHLC,
+			&c.RemoteDeviceName, &res, &c.Resolution, &resolvedAt, &c.CreatedAt,
+		)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -685,5 +880,11 @@ func (s *Store) GetSyncConflict(id string) (*SyncConflict, error) {
 		return nil, err
 	}
 	c.Resolved = res != 0
+	if resolvedAt.Valid {
+		t := resolvedAt.Time.UTC()
+		c.ResolvedAt = &t
+	}
+	c.LocalPayload = s.openConflictPayload(locEnc)
+	c.RemotePayload = s.openConflictPayload(remEnc)
 	return &c, nil
 }

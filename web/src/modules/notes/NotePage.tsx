@@ -209,9 +209,26 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const pendingFor = useRef(id)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const lastSaved = useRef('')
+  const savedFields = useRef<{ id: string; title: string; content: string; icon: string; pinned: boolean }>({
+    id: '',
+    title: '',
+    content: '',
+    icon: '',
+    pinned: false,
+  })
   const saving = useRef<Promise<void> | null>(null)
   const idRef = useRef(id)
   idRef.current = id
+
+  const rememberSaved = useCallback((n: Note) => {
+    savedFields.current = {
+      id: n.id,
+      title: n.title,
+      content: n.content,
+      icon: n.icon,
+      pinned: n.pinned,
+    }
+  }, [])
 
   const setMode = (m: Mode) => {
     if (m === 'edit' && mode !== 'edit') setEpoch((e) => e + 1)
@@ -236,6 +253,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         const n = await notesApi.update(noteId, patch)
         lastSaved.current = n.updated_at
         if (idRef.current === noteId) {
+          rememberSaved(n)
           setNote((cur) => (cur ? { ...cur, ...n } : n))
           setSave(Object.keys(pending.current).length ? 'pending' : 'saved')
         }
@@ -272,8 +290,23 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         const after = saving.current || Promise.resolve()
         void after.then(() => notesApi.update(prevId, prevPatch)).then(onSaved, (e) => notify('笔记保存失败：' + e.message, true))
       }
+      const nextPending: NotePatch = { ...pending.current, ...p }
+      // Strip fields that match the last saved server baseline so opening or undoing back
+      // to unchanged text never fires a no-op PUT or bumps updated_at.
+      if (savedFields.current.id === idRef.current) {
+        const s = savedFields.current
+        if (nextPending.title !== undefined && nextPending.title === s.title) delete nextPending.title
+        if (nextPending.content !== undefined && nextPending.content === s.content) delete nextPending.content
+        if (nextPending.icon !== undefined && nextPending.icon === s.icon) delete nextPending.icon
+        if (nextPending.pinned !== undefined && nextPending.pinned === s.pinned) delete nextPending.pinned
+      }
       pendingFor.current = idRef.current
-      pending.current = { ...pending.current, ...p }
+      pending.current = nextPending
+      if (!Object.keys(nextPending).length) {
+        clearTimeout(timer.current)
+        setSave('saved')
+        return
+      }
       setSave('pending')
       clearTimeout(timer.current)
       timer.current = setTimeout(() => void flush(), delay)
@@ -285,6 +318,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const applyUnlocked = useCallback(
     (n: Note) => {
       const pend = pendingFor.current === n.id ? pending.current : {}
+      rememberSaved(n)
       setNote({ ...n, unlocked: true })
       lastSaved.current = n.updated_at
       if (pend.content === undefined) {
@@ -294,7 +328,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
       if (pend.title === undefined) setTitle(n.title)
       if (Object.keys(pend).length) void flush()
     },
-    [flush],
+    [flush, rememberSaved],
   )
 
   /** Locks the page now (idle timeout or the lock button): pending edits are saved first. */
@@ -317,6 +351,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
     notesApi.get(id).then(
       (n) => {
         if (cancelled) return
+        rememberSaved(n)
         setNote(n)
         setContent(n.content)
         setTitle(n.title)
@@ -357,14 +392,21 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
     return () => window.removeEventListener('beforeunload', onUnload)
   }, [])
 
-  // Another tab saved this page: reload when nothing is pending here.
+  // Another tab or sync saved this page: reload when nothing is pending here.
   useLiveEvent((m) => {
-    if (m.type !== 'notes.changed' || Object.keys(pending.current).length || saving.current) return
+    if (m.type !== 'notes.changed') return
+    if (Object.keys(pending.current).length || saving.current) {
+      if (m.activity?.module === 'sync') {
+        notify('远端同步已更新此笔记，保存后如产生分叉可在冲突中心或历史版本查看')
+      }
+      return
+    }
     const reqId = idRef.current
     notesApi.get(reqId).then(
       (n) => {
         if (reqId !== idRef.current || n.id !== idRef.current || n.updated_at === lastSaved.current || Object.keys(pending.current).length) return
         lastSaved.current = n.updated_at
+        rememberSaved(n)
         setNote(n)
         setContent(n.content)
         setTitle(n.title)

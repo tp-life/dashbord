@@ -37,6 +37,7 @@ type Store struct {
 
 	syncHookMu sync.Mutex
 	syncHook   func(module string)
+	syncHLCFn  func() string
 }
 
 func Open(dbPath string, cipher *crypto.Cipher) (*Store, error) {

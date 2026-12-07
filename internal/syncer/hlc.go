@@ -133,9 +133,9 @@ func (c *Clock) Observe(remote string) {
 
 // EffectiveLocalHLC returns the HLC representing the local entity's latest version for LWW comparison.
 // When base.LocalDirty is false, it returns base.BaseHLC.
-// When base.LocalDirty is true (unpushed local edit), it synthesizes an HLC from base.UpdatedAt and
-// localDeviceID guaranteed to be causally newer than base.BaseHLC, preventing an older remote record
-// from overwriting a newer offline local edit during Pull.
+// When base.LocalDirty is true (unpushed local edit), it uses the exact LocalHLC stamped at edit time
+// (falling back to synthesizing from base.UpdatedAt for legacy rows without LocalHLC), guaranteed to
+// be causally newer than base.BaseHLC.
 func EffectiveLocalHLC(base *store.SyncState, localDeviceID string) string {
 	if base == nil {
 		return ""
@@ -143,10 +143,15 @@ func EffectiveLocalHLC(base *store.SyncState, localDeviceID string) string {
 	if !base.LocalDirty {
 		return base.BaseHLC
 	}
-	cand := HLC{
-		WallMS:   base.UpdatedAt.UTC().UnixMilli(),
-		Counter:  0,
-		DeviceID: localDeviceID,
+	var cand HLC
+	if parsed, ok := ParseHLC(base.LocalHLC); ok {
+		cand = parsed
+	} else {
+		cand = HLC{
+			WallMS:   base.UpdatedAt.UTC().UnixMilli(),
+			Counter:  0,
+			DeviceID: localDeviceID,
+		}
 	}
 	if bh, ok := ParseHLC(base.BaseHLC); ok {
 		if cand.WallMS < bh.WallMS {
@@ -157,4 +162,24 @@ func EffectiveLocalHLC(base *store.SyncState, localDeviceID string) string {
 		}
 	}
 	return cand.String()
+}
+
+// RecordTime returns the best-known edit timestamp for a remote ChangeRecord:
+// prefers rec.At, then the WallMS component of rec.HLC, and finally time.Now().UTC().
+func RecordTime(rec ChangeRecord) time.Time {
+	if !rec.At.IsZero() {
+		return rec.At.UTC()
+	}
+	if h, ok := ParseHLC(rec.HLC); ok && h.WallMS > 0 {
+		return time.UnixMilli(h.WallMS).UTC()
+	}
+	return time.Now().UTC()
+}
+
+// HLCTime returns the UTC timestamp encoded in an HLC string (or zero if invalid).
+func HLCTime(hlc string) time.Time {
+	if h, ok := ParseHLC(hlc); ok && h.WallMS > 0 {
+		return time.UnixMilli(h.WallMS).UTC()
+	}
+	return time.Time{}
 }

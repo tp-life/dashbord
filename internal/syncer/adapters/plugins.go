@@ -217,72 +217,179 @@ func validPluginPayload(p pluginPayload, entityID string) bool {
 }
 
 func (a *PluginsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
-	localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
 	switch rec.EntityType {
 	case "plugin":
-		if rec.Deleted {
-			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
+		var rem pluginPayload
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &rem); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			if !validPluginPayload(rem, rec.EntityID) {
 				return syncer.ApplyResult{Applied: false}, nil
 			}
-			if id := a.pluginIDFor(rec.EntityID); id != "" {
-				if err := a.st.SyncDeletePlugin(id); err != nil {
+		}
+		var local *store.Plugin
+		if !rec.Deleted {
+			var err error
+			local, err = a.st.GetPlugin(rem.ID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return syncer.ApplyResult{}, err
+			}
+		} else if id := a.pluginIDFor(rec.EntityID); id != "" {
+			local, _ = a.st.GetPlugin(id)
+		}
+		if local != nil && local.Source == store.PluginSourceDev {
+			// A dev link on this machine owns the ID; never overwrite or delete it from sync.
+			if rec.Deleted {
+				return syncer.ApplyResult{Applied: false}, nil
+			}
+			remHashes := groupHashes(rem)
+			newFields := map[string]string{}
+			for _, g := range pluginGroups {
+				v := rec.FieldHLCs[g]
+				if v == "" {
+					v = rec.HLC
+				}
+				newFields[g] = v
+				newFields["h:"+g] = remHashes[g]
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NewFieldHLCs: newFields}, nil
+		}
+
+		var localRaw json.RawMessage
+		var localHash, localLabel string
+		if local != nil {
+			lp := payloadOf(*local)
+			localRaw, localHash = marshalAndHash(lp)
+			localLabel = local.Name
+			if localLabel == "" {
+				localLabel = local.ID
+			}
+		}
+		dec := syncer.DecideEntity(syncer.DecideInput{
+			Rec:           rec,
+			Base:          base,
+			LocalExists:   local != nil,
+			LocalHash:     localHash,
+			LocalDeviceID: opts.LocalDeviceID,
+			SupportsMerge: true,
+		})
+		label := localLabel
+		if label == "" {
+			label = rem.Pkg.Name
+			if label == "" {
+				label = rem.ID
+			}
+		}
+		switch dec.Kind {
+		case syncer.DecisionSkip:
+			return syncer.ApplyResult{Applied: false}, nil
+		case syncer.DecisionConverge:
+			h := rec.Hash
+			if rec.Deleted {
+				h = "deleted"
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: h, NewHLC: dec.BestHLC}, nil
+		case syncer.DecisionDeleteLocal:
+			if local != nil {
+				if err := a.st.SyncDeletePlugin(local.ID); err != nil {
 					return syncer.ApplyResult{}, err
 				}
 			}
 			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
+		case syncer.DecisionKeepLocal:
+			var conf *store.SyncConflict
+			if dec.Conflict {
+				conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+					Module: store.SyncModPlugins, EntityType: "plugin", EntityID: rec.EntityID,
+					Kind: dec.ConflictKind, Winner: "local", Label: label,
+					LocalPayload: localRaw, RemotePayload: nil,
+					LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+				})
+			}
+			baseHash := rec.Hash
+			if rec.Deleted {
+				baseHash = "deleted"
+			}
+			return syncer.ApplyResult{Applied: false, NeedsPush: true, NewHash: baseHash, NewHLC: rec.HLC, Conflict: conf}, nil
+		case syncer.DecisionApplyRemote:
+			remHashes := groupHashes(rem)
+			newFields := map[string]string{}
+			for _, g := range pluginGroups {
+				v := rec.FieldHLCs[g]
+				if v == "" {
+					v = rec.HLC
+				}
+				newFields[g] = v
+				newFields["h:"+g] = remHashes[g]
+			}
+			if err := a.st.SyncUpsertPlugin(toPlugin(rem)); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			var conf *store.SyncConflict
+			if dec.Conflict {
+				conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+					Module: store.SyncModPlugins, EntityType: "plugin", EntityID: rec.EntityID,
+					Kind: dec.ConflictKind, Winner: "remote", Label: label,
+					LocalPayload: localRaw, RemotePayload: rec.Payload,
+					LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+				})
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NewFieldHLCs: newFields, Conflict: conf, NotifyChange: true}, nil
+		case syncer.DecisionMerge:
+			return a.mergePlugin(rec, rem, local, localRaw, base, dec)
 		}
-		if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		var rem pluginPayload
-		if err := json.Unmarshal(rec.Payload, &rem); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if !validPluginPayload(rem, rec.EntityID) {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		return a.mergePlugin(rec, rem, base, localHLC)
+		return syncer.ApplyResult{Applied: false}, nil
 
 	case "kv":
-		if rec.Deleted {
-			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
+		var p pluginKVPayload
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			if p.PluginID == "" || store.PluginKVSyncID(p.PluginID, p.Key) != rec.EntityID {
 				return syncer.ApplyResult{Applied: false}, nil
 			}
-			if pid, key, ok := a.kvKeyFor(rec.EntityID); ok {
-				if err := a.st.SyncDeletePluginKV(pid, key); err != nil {
-					return syncer.ApplyResult{}, err
-				}
+			if p.Redacted {
+				// Credentials were withheld by the sender: keep whatever sealed value we have.
+				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
 			}
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
 		}
-		if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		var p pluginKVPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if p.PluginID == "" || store.PluginKVSyncID(p.PluginID, p.Key) != rec.EntityID {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		if p.Redacted {
-			// Credentials were withheld by the sender: keep whatever sealed value we have.
-			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
-		}
-		if err := a.st.SyncUpsertPluginKV(store.PluginKV{PluginID: p.PluginID, Key: p.Key, Value: p.Value, Secret: p.Secret}, opts.IncludeCredentials); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModPlugins, EntityType: "kv", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				kvs, err := a.st.ListSyncedPluginKV()
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				for _, kv := range kvs {
+					if store.PluginKVSyncID(kv.PluginID, kv.Key) == rec.EntityID {
+						exp := exportKV(kv, opts.IncludeCredentials)
+						return true, exp.Hash, exp.Payload, kv.PluginID + "/" + kv.Key, nil
+					}
+				}
+				return false, "", nil, "", nil
+			},
+			RemoteLabel: func() string { return p.PluginID + "/" + p.Key },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertPluginKV(store.PluginKV{PluginID: p.PluginID, Key: p.Key, Value: p.Value, Secret: p.Secret}, opts.IncludeCredentials)
+				return err == nil, err
+			},
+			DeleteLocal: func() error {
+				if pid, key, ok := a.kvKeyFor(rec.EntityID); ok {
+					return a.st.SyncDeletePluginKV(pid, key)
+				}
+				return nil
+			},
+		})
 	}
 	return syncer.ApplyResult{Applied: false}, nil
 }
 
-// mergePlugin merges a remote plugin row group by group: a group the local side did not change
-// since the shared baseline takes the remote value; a locally edited group keeps the newer side.
-func (a *PluginsAdapter) mergePlugin(rec syncer.ChangeRecord, rem pluginPayload, base *store.SyncState, localHLC string) (syncer.ApplyResult, error) {
+// mergePlugin merges a remote plugin row group by group (pkg / state / grants) for BOTH offline
+// local-dirty edits AND both-pushed concurrent edits: a group changed on only one side survives;
+// a group edited on both sides takes the newer group HLC and logs a field_conflict record.
+func (a *PluginsAdapter) mergePlugin(rec syncer.ChangeRecord, rem pluginPayload, local *store.Plugin, localRaw json.RawMessage, base *store.SyncState, dec syncer.Decision) (syncer.ApplyResult, error) {
 	remHashes := groupHashes(rem)
 	newFields := map[string]string{}
 	for _, g := range pluginGroups {
@@ -294,26 +401,42 @@ func (a *PluginsAdapter) mergePlugin(rec syncer.ChangeRecord, rem pluginPayload,
 		newFields["h:"+g] = remHashes[g]
 	}
 	merged := rem
-	local, err := a.st.GetPlugin(rem.ID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return syncer.ApplyResult{}, err
-	}
-	if local != nil && local.Source == store.PluginSourceDev {
-		// A dev link on this machine owns the ID; the remote row is recorded but not applied.
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NewFieldHLCs: newFields}, nil
-	}
 	keptLocal := false
-	if local != nil && base != nil && base.LocalDirty {
+	sameGroupCollided := false
+
+	if local != nil {
 		lp := payloadOf(*local)
 		lh := groupHashes(lp)
 		for _, g := range pluginGroups {
-			if lh[g] == base.FieldHLCs["h:"+g] || lh[g] == remHashes[g] {
-				continue // unchanged locally (or already equal): remote value stands
+			if lh[g] == remHashes[g] {
+				continue
 			}
-			if syncer.CompareHLC(newFields[g], localHLC) >= 0 {
-				continue // remote edit of this group is newer
+			// Determine each group's local HLC.
+			locGroupHLC := dec.LocalHLC
+			if base != nil && !base.LocalDirty {
+				if v := base.FieldHLCs[g]; v != "" {
+					locGroupHLC = v
+				}
 			}
-			keptLocal = true
+			// Did local change this group since base?
+			localChangedGroup := base == nil || base.FieldHLCs["h:"+g] == "" || lh[g] != base.FieldHLCs["h:"+g]
+			// Did remote change this group since base?
+			remoteChangedGroup := base == nil || base.FieldHLCs["h:"+g] == "" || remHashes[g] != base.FieldHLCs["h:"+g]
+
+			if !localChangedGroup && remoteChangedGroup {
+				continue // only remote changed this group -> remote stands
+			}
+			if localChangedGroup && !remoteChangedGroup {
+				// Only local changed this group -> keep local cleanly (no collision!).
+				keptLocal = true
+			} else {
+				// Both sides changed the same group -> HLC LWW + record field conflict.
+				sameGroupCollided = true
+				if syncer.CompareHLC(newFields[g], locGroupHLC) >= 0 {
+					continue
+				}
+				keptLocal = true
+			}
 			switch g {
 			case "pkg":
 				merged.Pkg = lp.Pkg
@@ -322,18 +445,86 @@ func (a *PluginsAdapter) mergePlugin(rec syncer.ChangeRecord, rem pluginPayload,
 			case "grants":
 				merged.Grants = lp.Grants
 			}
+			if syncer.CompareHLC(locGroupHLC, newFields[g]) > 0 {
+				newFields[g] = locGroupHLC
+			}
 		}
 	}
 	if err := a.st.SyncUpsertPlugin(toPlugin(merged)); err != nil {
 		return syncer.ApplyResult{}, err
 	}
-	hash := rec.Hash
-	if !keptLocal {
-		hash, _ = syncer.CanonicalHash(merged)
+	var conf *store.SyncConflict
+	if sameGroupCollided {
+		winner := "remote"
+		if keptLocal {
+			winner = "local"
+		}
+		lbl := rem.Pkg.Name
+		if lbl == "" {
+			lbl = rem.ID
+		}
+		conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+			Module: store.SyncModPlugins, EntityType: "plugin", EntityID: rec.EntityID,
+			Kind: "field_conflict", Winner: winner, Label: lbl,
+			LocalPayload: localRaw, RemotePayload: rec.Payload,
+			LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+		})
 	}
-	// When local groups were kept, base_hash = remote hash makes the push step propagate the
-	// combined row; the kept groups' "h:" baselines stay at the remote value so they read as edits.
-	return syncer.ApplyResult{Applied: true, NewHash: hash, NewHLC: rec.HLC, NewFieldHLCs: newFields, NotifyChange: true}, nil
+	mergedHash, _ := syncer.CanonicalHash(merged)
+	needsPush := mergedHash != rec.Hash
+	hash := mergedHash
+	if needsPush {
+		hash = rec.Hash
+	}
+	return syncer.ApplyResult{
+		Applied:      true,
+		NeedsPush:    needsPush,
+		NewHash:      hash,
+		NewHLC:       dec.BestHLC,
+		NewFieldHLCs: newFields,
+		Conflict:     conf,
+		NotifyChange: true,
+	}, nil
+}
+
+func (a *PluginsAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, opts syncer.ApplyOpts) error {
+	switch entityType {
+	case "plugin":
+		if deleted {
+			if id := a.pluginIDFor(entityID); id != "" {
+				_ = a.st.SyncDeletePlugin(id)
+			}
+			a.st.RecordSyncChange(store.SyncModPlugins, "plugin", entityID, true)
+			return nil
+		}
+		var p pluginPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertPlugin(toPlugin(p)); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModPlugins, "plugin", store.PluginMetaSyncID(p.ID), false)
+		return nil
+	case "kv":
+		if deleted {
+			if pid, key, ok := a.kvKeyFor(entityID); ok {
+				_ = a.st.SyncDeletePluginKV(pid, key)
+			}
+			a.st.RecordSyncChange(store.SyncModPlugins, "kv", entityID, true)
+			return nil
+		}
+		var p pluginKVPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertPluginKV(store.PluginKV{PluginID: p.PluginID, Key: p.Key, Value: p.Value, Secret: p.Secret}, opts.IncludeCredentials); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModPlugins, "kv", store.PluginKVSyncID(p.PluginID, p.Key), false)
+		return nil
+	}
+	return nil
 }
 
 func (a *PluginsAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {

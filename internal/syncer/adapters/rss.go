@@ -121,51 +121,86 @@ func (a *RSSAdapter) ExportEntity(_ context.Context, entityType, entityID string
 	return nil, nil
 }
 
-func (a *RSSAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, _ syncer.ApplyOpts) (syncer.ApplyResult, error) {
+func (a *RSSAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
 	switch rec.EntityType {
 	case "settings":
-		if base != nil && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
 		var cfg store.RSSSettings
-		if err := json.Unmarshal(rec.Payload, &cfg); err != nil {
-			return syncer.ApplyResult{}, err
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &cfg); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 		}
-		if err := a.st.SyncSaveRSSSettings(cfg); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModRSS, EntityType: "settings", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetRSSSettings()
+				if err != nil {
+					return false, "", nil, "阅读设置", nil
+				}
+				raw, h := marshalAndHash(cur)
+				return true, h, raw, "阅读设置", nil
+			},
+			RemoteLabel: func() string { return "阅读设置" },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncSaveRSSSettings(cfg)
+				return err == nil, err
+			},
+		})
 
 	case "feed":
-		if rec.Deleted {
-			if base != nil && syncer.CompareHLC(rec.HLC, base.BaseHLC) < 0 {
-				return syncer.ApplyResult{Applied: false}, nil
+		var p rssFeedPayload
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
-			// Find feed matching natural ID and remove it.
-			if feeds, err := a.st.ListRSSFeeds(); err == nil {
+		}
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModRSS, EntityType: "feed", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				feeds, err := a.st.ListRSSFeeds()
+				if err != nil {
+					return false, "", nil, "", err
+				}
 				for _, f := range feeds {
 					if feedNaturalID(f.Kind, f.URL) == rec.EntityID {
-						_ = a.st.SyncDeleteRSSFeedByNaturalKey(f.Kind, f.URL)
-						break
+						lp := rssFeedPayload{
+							Kind: f.Kind, URL: f.URL, Title: f.Title, SiteURL: f.SiteURL,
+							Folder: f.Folder, FullText: f.FullText, SortOrder: f.SortOrder,
+						}
+						raw, h := marshalAndHash(lp)
+						lbl := f.Title
+						if lbl == "" {
+							lbl = f.URL
+						}
+						return true, h, raw, lbl, nil
 					}
 				}
-			}
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
-		if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		var p rssFeedPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if _, err := a.st.SyncUpsertRSSFeed(store.RSSFeed{
-			Kind: p.Kind, URL: p.URL, Title: p.Title, SiteURL: p.SiteURL,
-			Folder: p.Folder, FullText: p.FullText, SortOrder: p.SortOrder,
-		}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+				return false, "", nil, "", nil
+			},
+			RemoteLabel: func() string {
+				if p.Title != "" {
+					return p.Title
+				}
+				return p.URL
+			},
+			ApplyRemote: func() (bool, error) {
+				_, err := a.st.SyncUpsertRSSFeed(store.RSSFeed{
+					Kind: p.Kind, URL: p.URL, Title: p.Title, SiteURL: p.SiteURL,
+					Folder: p.Folder, FullText: p.FullText, SortOrder: p.SortOrder,
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error {
+				if feeds, err := a.st.ListRSSFeeds(); err == nil {
+					for _, f := range feeds {
+						if feedNaturalID(f.Kind, f.URL) == rec.EntityID {
+							return a.st.SyncDeleteRSSFeedByNaturalKey(f.Kind, f.URL)
+						}
+					}
+				}
+				return nil
+			},
+		})
 
 	case "article_state":
 		if rec.Deleted {
@@ -238,10 +273,11 @@ func (a *RSSAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, bas
 			t := merged.PublishedAt.UTC().Truncate(time.Second)
 			merged.PublishedAt = &t
 		}
-		// If the merge combined flags from both sides (merged != rem), record base_hash = rec.Hash
-		// so the Push step immediately propagates the combined state back to other devices, then converges to 0-byte sync.
+		// If the merge combined flags from both sides (merged != rem), keep NeedsPush=true and
+		// record base_hash = rec.Hash so the Push step immediately propagates the combined state back.
 		newHash, _ := syncer.CanonicalHash(merged)
-		if merged.Read != rem.Read || merged.Starred != rem.Starred {
+		needsPush := merged.Read != rem.Read || merged.Starred != rem.Starred
+		if needsPush {
 			newHash = rec.Hash
 		}
 		bestHLC := rec.HLC
@@ -250,6 +286,7 @@ func (a *RSSAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, bas
 		}
 		return syncer.ApplyResult{
 			Applied:      true,
+			NeedsPush:    needsPush,
 			NewHash:      newHash,
 			NewHLC:       bestHLC,
 			NewFieldHLCs: newFieldHLCs,
@@ -257,6 +294,47 @@ func (a *RSSAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, bas
 		}, nil
 	}
 	return syncer.ApplyResult{Applied: false}, nil
+}
+
+func (a *RSSAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
+	switch entityType {
+	case "settings":
+		var cfg store.RSSSettings
+		if err := json.Unmarshal(payload, &cfg); err != nil {
+			return err
+		}
+		if err := a.st.SyncSaveRSSSettings(cfg); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModRSS, "settings", "rss", false)
+		return nil
+	case "feed":
+		if deleted {
+			if feeds, err := a.st.ListRSSFeeds(); err == nil {
+				for _, f := range feeds {
+					if feedNaturalID(f.Kind, f.URL) == entityID {
+						_ = a.st.SyncDeleteRSSFeedByNaturalKey(f.Kind, f.URL)
+						break
+					}
+				}
+			}
+			a.st.RecordSyncChange(store.SyncModRSS, "feed", entityID, true)
+			return nil
+		}
+		var p rssFeedPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if _, err := a.st.SyncUpsertRSSFeed(store.RSSFeed{
+			Kind: p.Kind, URL: p.URL, Title: p.Title, SiteURL: p.SiteURL,
+			Folder: p.Folder, FullText: p.FullText, SortOrder: p.SortOrder,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModRSS, "feed", feedNaturalID(p.Kind, p.URL), false)
+		return nil
+	}
+	return nil
 }
 
 // mergeRSSFlag merges a boolean flag with independent HLCs.

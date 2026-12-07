@@ -20,6 +20,7 @@ import { api } from '../api'
 import { useLiveEvent } from '../shell/live'
 import { Dialog, Field, SettingRow, Switch } from '../ui/forms'
 import { MeterBar, Notice, Pill, Segmented } from '../ui/kit'
+import { SyncConflictDialog } from './SyncConflictDialog'
 import type {
   SyncBackupInfo,
   SyncConflict,
@@ -141,6 +142,8 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
   const [restoring, setRestoring] = useState(false)
   const [proxydDialogOpen, setProxydDialogOpen] = useState(false)
   const [applyingProxyd, setApplyingProxyd] = useState(false)
+  const [showAllConflicts, setShowAllConflicts] = useState(false)
+  const [activeConflict, setActiveConflict] = useState<SyncConflict | null>(null)
 
   const loadAll = useCallback(async (refreshUsage = false) => {
     setLoading(true)
@@ -148,7 +151,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
       const [s, st, cf, px] = await Promise.all([
         api<SyncSettings>('/api/sync/settings'),
         api<SyncStatus>(`/api/sync/status${refreshUsage ? '?refresh=1' : ''}`),
-        api<{ conflicts: SyncConflict[] }>('/api/sync/conflicts').catch(() => ({ conflicts: [] })),
+        api<{ conflicts: SyncConflict[] }>(`/api/sync/conflicts${showAllConflicts ? '?all=1' : ''}`).catch(() => ({ conflicts: [] })),
         api<ProxydPendingResp>('/api/sync/proxyd/pending').catch(() => ({ pending: false })),
       ])
       setCfg(s)
@@ -160,7 +163,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
     } finally {
       setLoading(false)
     }
-  }, [onNotify])
+  }, [onNotify, showAllConflicts])
 
   useEffect(() => {
     if (!open) return
@@ -506,6 +509,14 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
               {gcing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
               清理旧版本
             </button>
+            <button
+              type="button"
+              onClick={() => setShowAllConflicts((v) => !v)}
+              className="ui-btn"
+            >
+              <AlertTriangle className="h-3.5 w-3.5" />
+              {showAllConflicts ? '收起冲突记录' : `冲突记录${status?.open_conflicts ? ` (${status.open_conflicts})` : ''}`}
+            </button>
           </div>
         </div>
 
@@ -575,8 +586,8 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
         )}
       </div>
 
-      {/* Pending conflicts / proxyd preview alerts */}
-      {(proxydPending?.pending || noteConflicts.length > 0) && (
+      {/* Pending conflicts / proxyd preview alerts & Conflict Center */}
+      {(proxydPending?.pending || noteConflicts.length > 0 || showAllConflicts) && (
         <div ref={alertsRef} className="space-y-2">
           {proxydPending?.pending && (
             <Notice
@@ -591,34 +602,78 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
               {proxydPending.summary || '收到远端 proxyd 代理配置变更，等待预览确认'}
             </Notice>
           )}
-          {noteConflicts.map((c) => (
-            <Notice
-              key={c.id}
-              tone="warn"
-              icon={AlertTriangle}
-              action={
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {c.copy_id && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        window.location.hash = `#notes/${c.copy_id}`
-                        onCloseModal?.()
-                      }}
-                      className="ui-btn"
-                    >
-                      <ExternalLink className="h-3 w-3" /> 查看副本
-                    </button>
+          {(noteConflicts.length > 0 || showAllConflicts) && (
+            <div className="rounded-xl border border-hairline-soft bg-surface p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-tone-warn" />
+                  <span className="text-[13px] font-semibold text-ink">同步冲突中心</span>
+                  {(status?.open_conflicts || 0) > 0 && (
+                    <Pill tone="warn">{status?.open_conflicts} 项待处理</Pill>
                   )}
-                  <button type="button" onClick={() => resolveConflict(c.id)} className="ui-btn">
-                    标记已处理
-                  </button>
                 </div>
-              }
-            >
-              {c.summary}
-            </Notice>
-          ))}
+                <Segmented<'open' | 'all'>
+                  value={showAllConflicts ? 'all' : 'open'}
+                  onChange={(v) => setShowAllConflicts(v === 'all')}
+                  options={[
+                    { value: 'open', label: '待处理' },
+                    { value: 'all', label: '全部历史' },
+                  ]}
+                />
+              </div>
+              {noteConflicts.length === 0 ? (
+                <div className="rounded-lg border border-hairline-soft bg-canvas py-5 text-center text-[12px] text-muted">
+                  暂无冲突记录
+                </div>
+              ) : (
+                <div className="divide-y divide-hairline-soft rounded-lg border border-hairline-soft bg-canvas">
+                  {noteConflicts.map((c) => (
+                    <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Pill tone="neutral">{MODULE_LABELS[c.module] || c.module}</Pill>
+                          {c.kind === 'delete_vs_edit' && <Pill tone="warn">删除 vs 编辑</Pill>}
+                          {c.kind === 'note_copy' && <Pill tone="warn">正文副本</Pill>}
+                          {c.kind === 'field_conflict' && <Pill tone="info">字段合并</Pill>}
+                          {c.resolved ? (
+                            <Pill tone="ok">已处理</Pill>
+                          ) : (
+                            <Pill tone={c.winner === 'local' ? 'info' : 'neutral'}>
+                              当前生效：{c.winner === 'local' ? '本机' : c.winner === 'remote' ? '远端' : '合并'}
+                            </Pill>
+                          )}
+                          <span className="text-[11px] text-muted">{formatTime(c.created_at)}</span>
+                        </div>
+                        <div className="text-[12px] text-ink">{c.summary}</div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button type="button" onClick={() => setActiveConflict(c)} className="ui-btn ui-btn-primary">
+                          {c.resolved ? '查看详情' : '对比并处理'}
+                        </button>
+                        {c.copy_id && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              window.location.hash = `#notes/${c.copy_id}`
+                              onCloseModal?.()
+                            }}
+                            className="ui-btn"
+                          >
+                            <ExternalLink className="h-3 w-3" /> 副本
+                          </button>
+                        )}
+                        {!c.resolved && (
+                          <button type="button" onClick={() => resolveConflict(c.id)} className="ui-btn ui-btn-ghost">
+                            忽略
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1163,6 +1218,21 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
           </div>
         )}
       </Dialog>
+      <SyncConflictDialog
+        conflict={activeConflict}
+        moduleLabel={activeConflict ? MODULE_LABELS[activeConflict.module] || activeConflict.module : ''}
+        onClose={() => setActiveConflict(null)}
+        onResolved={(msg) => {
+          onNotify(msg)
+          void loadAll(false)
+        }}
+        onError={(msg) => onNotify(msg, true)}
+        onJumpNote={(noteId) => {
+          setActiveConflict(null)
+          window.location.hash = `#notes/${noteId}`
+          onCloseModal?.()
+        }}
+      />
     </div>
   )
 }

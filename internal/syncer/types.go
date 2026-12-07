@@ -79,6 +79,7 @@ type ApplyOpts struct {
 // ApplyResult summarizes applying one remote ChangeRecord locally.
 type ApplyResult struct {
 	Applied      bool
+	NeedsPush    bool // merged or local-win result must be pushed in Step 2 (keeps LocalDirty=true across same-round pulls)
 	NewHash      string
 	NewHLC       string
 	NewFieldHLCs map[string]string
@@ -86,6 +87,12 @@ type ApplyResult struct {
 	ExtraPush    []ChangeRecord // e.g., deterministic note conflict copy created locally
 	PendingEvent string         // e.g., events.TypeSyncProxydPending
 	NotifyChange bool           // notify UI that module data changed
+}
+
+// ConflictResolver is an optional interface implemented by adapters so the Conflict Center
+// can apply a user-chosen snapshot (local or remote, or deletion) and sync the resolution out.
+type ConflictResolver interface {
+	ApplyConflictPayload(ctx context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, opts ApplyOpts) error
 }
 
 // RestoreResult summarizes restoring a full module snapshot.

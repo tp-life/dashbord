@@ -345,10 +345,11 @@ func (a *ProxydAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRecord
 	if a.client == nil {
 		return syncer.ApplyResult{Applied: false}, nil
 	}
-	if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
+	localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
+	if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
 		return syncer.ApplyResult{Applied: false}, nil
 	}
-	if base != nil && base.BaseHLC != "" && syncer.CompareHLC(rec.HLC, base.BaseHLC) < 0 {
+	if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
 		return syncer.ApplyResult{Applied: false}, nil
 	}
 

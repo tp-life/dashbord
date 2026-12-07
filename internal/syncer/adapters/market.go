@@ -114,107 +114,237 @@ func (a *MarketAdapter) ExportEntity(ctx context.Context, entityType, entityID s
 }
 
 func (a *MarketAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
-	localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
-
 	switch rec.EntityType {
 	case "settings":
-		if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
 		var cfg store.MarketSettings
-		if err := json.Unmarshal(rec.Payload, &cfg); err != nil {
-			return syncer.ApplyResult{}, err
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &cfg); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 		}
-		if err := a.st.SyncSaveMarketSettings(cfg); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModMarket, EntityType: "settings", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetMarketSettings()
+				if err != nil {
+					return false, "", nil, "行情设置", nil
+				}
+				raw, h := marshalAndHash(cur)
+				return true, h, raw, "行情设置", nil
+			},
+			RemoteLabel: func() string { return "行情设置" },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncSaveMarketSettings(cfg)
+				return err == nil, err
+			},
+		})
 
 	case "watch":
-		if rec.Deleted {
-			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
-				return syncer.ApplyResult{Applied: false}, nil
-			}
-			_ = a.st.SyncDeleteMarketWatch(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
-		if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
 		var p marketWatchPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 		}
-		if err := a.st.SyncUpsertMarketWatch(store.MarketWatch{
-			Ref: p.Ref, Board: p.Board, Name: p.Name, Group: p.Group, SortOrder: p.SortOrder, CreatedAt: p.CreatedAt,
-		}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModMarket, EntityType: "watch", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				list, err := a.st.ListMarketWatch("")
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				for _, w := range list {
+					if w.Ref == rec.EntityID {
+						lp := marketWatchPayload{
+							Ref: w.Ref, Board: w.Board, Name: w.Name, Group: w.Group,
+							SortOrder: w.SortOrder, CreatedAt: w.CreatedAt.UTC().Truncate(time.Second),
+						}
+						raw, h := marshalAndHash(lp)
+						lbl := w.Name
+						if lbl == "" {
+							lbl = w.Ref
+						}
+						return true, h, raw, lbl, nil
+					}
+				}
+				return false, "", nil, "", nil
+			},
+			RemoteLabel: func() string {
+				if p.Name != "" {
+					return p.Name
+				}
+				return p.Ref
+			},
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertMarketWatch(store.MarketWatch{
+					Ref: p.Ref, Board: p.Board, Name: p.Name, Group: p.Group, SortOrder: p.SortOrder, CreatedAt: p.CreatedAt,
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteMarketWatch(rec.EntityID) },
+		})
 
 	case "note_link":
 		ref, noteID, ok := strings.Cut(rec.EntityID, "|")
 		if !ok {
 			return syncer.ApplyResult{Applied: false}, nil
 		}
-		if rec.Deleted {
-			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
-				return syncer.ApplyResult{Applied: false}, nil
-			}
-			_ = a.st.SyncDeleteMarketNoteLink(ref, noteID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
-		if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
 		var l store.MarketNoteLink
-		_ = json.Unmarshal(rec.Payload, &l)
-		if err := a.st.SyncUpsertMarketNoteLink(ref, noteID, l.CreatedAt); err != nil {
-			return syncer.ApplyResult{}, err
+		if !rec.Deleted {
+			_ = json.Unmarshal(rec.Payload, &l)
 		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModMarket, EntityType: "note_link", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				links, err := a.st.ListAllMarketNoteLinks()
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				for _, cur := range links {
+					if cur.Ref == ref && cur.NoteID == noteID {
+						cur.CreatedAt = cur.CreatedAt.UTC().Truncate(time.Second)
+						raw, h := marshalAndHash(cur)
+						return true, h, raw, ref, nil
+					}
+				}
+				return false, "", nil, "", nil
+			},
+			RemoteLabel: func() string { return ref },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertMarketNoteLink(ref, noteID, l.CreatedAt)
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteMarketNoteLink(ref, noteID) },
+		})
 
 	case "alert":
-		if rec.Deleted {
-			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
-				return syncer.ApplyResult{Applied: false}, nil
-			}
-			_ = a.st.SyncDeleteMarketAlert(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
-		if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
 		var p marketAlertPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		// Monotonic triggered preference: if local already triggered and remote is still armed with older/concurrent HLC, keep triggered!
-		if localAl, err := a.st.GetMarketAlert(rec.EntityID); err == nil {
-			if localAl.TriggeredAt != nil && p.TriggeredAt == nil && localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
-				return syncer.ApplyResult{Applied: false}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
-		} else if !errors.Is(err, store.ErrNotFound) {
-			return syncer.ApplyResult{}, err
 		}
-		if err := a.st.SyncUpsertMarketAlert(store.MarketAlert{
-			ID: rec.EntityID, Ref: p.Ref, Name: p.Name, Kind: p.Kind, Value: p.Value, Note: p.Note,
-			Enabled: p.Enabled, TriggeredAt: p.TriggeredAt, TriggeredPrice: p.TriggeredPrice, CreatedAt: p.CreatedAt,
-		}); err != nil {
-			return syncer.ApplyResult{}, err
+		// Preserve monotonic triggered preference when remote is still armed while local already triggered.
+		if !rec.Deleted {
+			if localAl, err := a.st.GetMarketAlert(rec.EntityID); err == nil && localAl != nil {
+				localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
+				if localAl.TriggeredAt != nil && p.TriggeredAt == nil && localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
+					return syncer.ApplyResult{Applied: false}, nil
+				}
+			}
 		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModMarket, EntityType: "alert", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				al, err := a.st.GetMarketAlert(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				var trig *time.Time
+				if al.TriggeredAt != nil {
+					t := al.TriggeredAt.UTC().Truncate(time.Second)
+					trig = &t
+				}
+				lp := marketAlertPayload{
+					Ref: al.Ref, Name: al.Name, Kind: al.Kind, Value: al.Value, Note: al.Note,
+					Enabled: al.Enabled, TriggeredAt: trig, TriggeredPrice: al.TriggeredPrice,
+					CreatedAt: al.CreatedAt.UTC().Truncate(time.Second),
+				}
+				raw, h := marshalAndHash(lp)
+				lbl := al.Name
+				if lbl == "" {
+					lbl = al.Ref
+				}
+				return true, h, raw, lbl, nil
+			},
+			RemoteLabel: func() string {
+				if p.Name != "" {
+					return p.Name
+				}
+				return p.Ref
+			},
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertMarketAlert(store.MarketAlert{
+					ID: rec.EntityID, Ref: p.Ref, Name: p.Name, Kind: p.Kind, Value: p.Value, Note: p.Note,
+					Enabled: p.Enabled, TriggeredAt: p.TriggeredAt, TriggeredPrice: p.TriggeredPrice, CreatedAt: p.CreatedAt,
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteMarketAlert(rec.EntityID) },
+		})
 	}
 	return syncer.ApplyResult{Applied: false}, nil
+}
+
+func (a *MarketAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
+	switch entityType {
+	case "settings":
+		var cfg store.MarketSettings
+		if err := json.Unmarshal(payload, &cfg); err != nil {
+			return err
+		}
+		if err := a.st.SyncSaveMarketSettings(cfg); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModMarket, "settings", "market", false)
+		return nil
+	case "watch":
+		if deleted {
+			_ = a.st.SyncDeleteMarketWatch(entityID)
+			a.st.RecordSyncChange(store.SyncModMarket, "watch", entityID, true)
+			return nil
+		}
+		var p marketWatchPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertMarketWatch(store.MarketWatch{
+			Ref: p.Ref, Board: p.Board, Name: p.Name, Group: p.Group, SortOrder: p.SortOrder, CreatedAt: p.CreatedAt,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModMarket, "watch", entityID, false)
+		return nil
+	case "note_link":
+		ref, noteID, ok := strings.Cut(entityID, "|")
+		if !ok {
+			return nil
+		}
+		if deleted {
+			_ = a.st.SyncDeleteMarketNoteLink(ref, noteID)
+			a.st.RecordSyncChange(store.SyncModMarket, "note_link", entityID, true)
+			return nil
+		}
+		var l store.MarketNoteLink
+		_ = json.Unmarshal(payload, &l)
+		if err := a.st.SyncUpsertMarketNoteLink(ref, noteID, l.CreatedAt); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModMarket, "note_link", entityID, false)
+		return nil
+	case "alert":
+		if deleted {
+			_ = a.st.SyncDeleteMarketAlert(entityID)
+			a.st.RecordSyncChange(store.SyncModMarket, "alert", entityID, true)
+			return nil
+		}
+		var p marketAlertPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertMarketAlert(store.MarketAlert{
+			ID: entityID, Ref: p.Ref, Name: p.Name, Kind: p.Kind, Value: p.Value, Note: p.Note,
+			Enabled: p.Enabled, TriggeredAt: p.TriggeredAt, TriggeredPrice: p.TriggeredPrice, CreatedAt: p.CreatedAt,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModMarket, "alert", entityID, false)
+		return nil
+	}
+	return nil
 }
 
 func (a *MarketAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, _ syncer.ApplyOpts) (syncer.RestoreResult, error) {

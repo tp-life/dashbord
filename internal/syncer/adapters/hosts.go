@@ -246,96 +246,144 @@ func (a *HostsAdapter) ExportEntity(ctx context.Context, entityType, entityID st
 }
 
 func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
-	localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
-	if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
-		return syncer.ApplyResult{Applied: false}, nil
-	}
-	if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
-		return syncer.ApplyResult{Applied: false}, nil
-	}
-
 	switch rec.EntityType {
 	case "ssh_key":
-		if rec.Deleted {
-			_ = a.st.SyncDeleteSSHKey(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p sshKeyPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 		}
-		k := store.SSHKey{
-			ID:          rec.EntityID,
-			Name:        p.Name,
-			Fingerprint: p.Fingerprint,
-			CreatedAt:   p.CreatedAt,
-		}
-		if opts.IncludeCredentials && p.HasSecrets {
-			k.PrivateKey = p.PrivateKey
-			k.Passphrase = p.Passphrase
-		}
-		if err := a.st.SyncUpsertSSHKey(k); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModHosts, EntityType: "ssh_key", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				keys, err := a.st.ListSSHKeys()
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				for _, k := range keys {
+					if k.ID == rec.EntityID {
+						lp := sshKeyPayload{Name: k.Name, Fingerprint: k.Fingerprint, CreatedAt: k.CreatedAt.UTC().Truncate(time.Second)}
+						if opts.IncludeCredentials {
+							lp.PrivateKey, lp.Passphrase, lp.HasSecrets = k.PrivateKey, k.Passphrase, true
+						}
+						raw, h := marshalAndHash(lp)
+						return true, h, raw, k.Name, nil
+					}
+				}
+				return false, "", nil, "", nil
+			},
+			RemoteLabel: func() string { return p.Name },
+			ApplyRemote: func() (bool, error) {
+				k := store.SSHKey{ID: rec.EntityID, Name: p.Name, Fingerprint: p.Fingerprint, CreatedAt: p.CreatedAt}
+				if opts.IncludeCredentials && p.HasSecrets {
+					k.PrivateKey, k.Passphrase = p.PrivateKey, p.Passphrase
+				}
+				err := a.st.SyncUpsertSSHKey(k)
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteSSHKey(rec.EntityID) },
+		})
 
 	case "host":
-		if rec.Deleted {
-			_ = a.st.SyncDeleteHost(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p hostPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 		}
-		includeSecrets := opts.IncludeCredentials && p.HasSecrets
-		err := a.st.SyncUpsertHost(store.HostSyncRow{
-			ID:                rec.EntityID,
-			Name:              p.Name,
-			GroupName:         p.GroupName,
-			Host:              p.Host,
-			Port:              p.Port,
-			Username:          p.Username,
-			AuthType:          p.AuthType,
-			KeyPath:           p.KeyPath,
-			SSHKeyID:          p.SSHKeyID,
-			UseSSHPassForSudo: p.UseSSHPassForSudo,
-			JumpHostID:        p.JumpHostID,
-			ViaProxy:          p.ViaProxy,
-			HostKeyFP:         p.HostKeyFP,
-			Password:          p.Password,
-			KeyContent:        p.KeyContent,
-			SudoPassword:      p.SudoPassword,
-			CreatedAt:         p.CreatedAt,
-		}, includeSecrets)
-		if err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModHosts, EntityType: "host", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				hosts, err := a.st.ListHosts()
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				for _, hst := range hosts {
+					if hst.ID == rec.EntityID {
+						lp := hostPayload{
+							Name: hst.Name, GroupName: hst.GroupName, Host: hst.Host, Port: hst.Port,
+							Username: hst.Username, AuthType: hst.AuthType, KeyPath: normalizeKeyPath(hst.KeyPath),
+							SSHKeyID: hst.SSHKeyID, UseSSHPassForSudo: hst.UseSSHPassForSudo,
+							JumpHostID: hst.JumpHostID, ViaProxy: hst.ViaProxy, HostKeyFP: hst.HostKeyFP,
+							CreatedAt: hst.CreatedAt.UTC().Truncate(time.Second),
+						}
+						if opts.IncludeCredentials {
+							lp.Password = hst.Password
+							if hst.AuthType == "key_content" {
+								lp.KeyContent = hst.KeyContent
+							}
+							lp.SudoPassword = hst.SudoPassword
+							lp.HasSecrets = true
+						}
+						raw, h := marshalAndHash(lp)
+						lbl := hst.Name
+						if lbl == "" {
+							lbl = hst.Host
+						}
+						return true, h, raw, lbl, nil
+					}
+				}
+				return false, "", nil, "", nil
+			},
+			RemoteLabel: func() string {
+				if p.Name != "" {
+					return p.Name
+				}
+				return p.Host
+			},
+			ApplyRemote: func() (bool, error) {
+				includeSecrets := opts.IncludeCredentials && p.HasSecrets
+				err := a.st.SyncUpsertHost(store.HostSyncRow{
+					ID: rec.EntityID, Name: p.Name, GroupName: p.GroupName, Host: p.Host, Port: p.Port,
+					Username: p.Username, AuthType: p.AuthType, KeyPath: p.KeyPath, SSHKeyID: p.SSHKeyID,
+					UseSSHPassForSudo: p.UseSSHPassForSudo, JumpHostID: p.JumpHostID, ViaProxy: p.ViaProxy,
+					HostKeyFP: p.HostKeyFP, Password: p.Password, KeyContent: p.KeyContent, SudoPassword: p.SudoPassword,
+					CreatedAt: p.CreatedAt,
+				}, includeSecrets)
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteHost(rec.EntityID) },
+		})
 
 	case "init_script":
-		if rec.Deleted {
-			_ = a.st.SyncDeleteInitScript(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p initScriptPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 		}
-		if err := a.st.SyncUpsertInitScript(store.InitScript{
-			ID:               rec.EntityID,
-			Name:             p.Name,
-			Description:      p.Description,
-			Category:         p.Category,
-			Script:           p.Script,
-			Platforms:        p.Platforms,
-			PinnedToHostMenu: p.PinnedToHostMenu,
-			ExecMode:         p.ExecMode,
-			SortOrder:        p.SortOrder,
-		}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModHosts, EntityType: "init_script", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				scripts, err := a.st.ListInitScripts()
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				for _, sc := range scripts {
+					if sc.ID == rec.EntityID {
+						lp := initScriptPayload{
+							Name: sc.Name, Description: sc.Description, Category: sc.Category, Script: sc.Script,
+							Platforms: store.NormalizePlatforms(sc.Platforms), PinnedToHostMenu: sc.PinnedToHostMenu,
+							ExecMode: sc.ExecMode, SortOrder: sc.SortOrder,
+						}
+						raw, h := marshalAndHash(lp)
+						return true, h, raw, sc.Name, nil
+					}
+				}
+				return false, "", nil, "", nil
+			},
+			RemoteLabel: func() string { return p.Name },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertInitScript(store.InitScript{
+					ID: rec.EntityID, Name: p.Name, Description: p.Description, Category: p.Category,
+					Script: p.Script, Platforms: p.Platforms, PinnedToHostMenu: p.PinnedToHostMenu,
+					ExecMode: p.ExecMode, SortOrder: p.SortOrder,
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteInitScript(rec.EntityID) },
+		})
 
 	case "host_actions_prefs":
 		if rec.Deleted {
@@ -345,12 +393,100 @@ func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 		if err := json.Unmarshal(rec.Payload, &p); err != nil {
 			return syncer.ApplyResult{}, err
 		}
-		if err := a.st.SyncSaveHostActionsPrefs(p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModHosts, EntityType: "host_actions_prefs", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				prefs, err := a.st.GetHostActionsPrefs()
+				if err != nil {
+					return false, "", nil, "机器快捷操作偏好", nil
+				}
+				norm := store.NormalizeHostActionsPrefs(prefs)
+				raw, h := marshalAndHash(norm)
+				return true, h, raw, "机器快捷操作偏好", nil
+			},
+			RemoteLabel: func() string { return "机器快捷操作偏好" },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncSaveHostActionsPrefs(p)
+				return err == nil, err
+			},
+		})
 	}
 	return syncer.ApplyResult{Applied: false}, nil
+}
+
+func (a *HostsAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, opts syncer.ApplyOpts) error {
+	switch entityType {
+	case "ssh_key":
+		if deleted {
+			_ = a.st.SyncDeleteSSHKey(entityID)
+			a.st.RecordSyncChange(store.SyncModHosts, "ssh_key", entityID, true)
+			return nil
+		}
+		var p sshKeyPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		k := store.SSHKey{ID: entityID, Name: p.Name, Fingerprint: p.Fingerprint, CreatedAt: p.CreatedAt}
+		if opts.IncludeCredentials && p.HasSecrets {
+			k.PrivateKey, k.Passphrase = p.PrivateKey, p.Passphrase
+		}
+		if err := a.st.SyncUpsertSSHKey(k); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModHosts, "ssh_key", entityID, false)
+		return nil
+	case "host":
+		if deleted {
+			_ = a.st.SyncDeleteHost(entityID)
+			a.st.RecordSyncChange(store.SyncModHosts, "host", entityID, true)
+			return nil
+		}
+		var p hostPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertHost(store.HostSyncRow{
+			ID: entityID, Name: p.Name, GroupName: p.GroupName, Host: p.Host, Port: p.Port,
+			Username: p.Username, AuthType: p.AuthType, KeyPath: p.KeyPath, SSHKeyID: p.SSHKeyID,
+			UseSSHPassForSudo: p.UseSSHPassForSudo, JumpHostID: p.JumpHostID, ViaProxy: p.ViaProxy,
+			HostKeyFP: p.HostKeyFP, Password: p.Password, KeyContent: p.KeyContent, SudoPassword: p.SudoPassword,
+			CreatedAt: p.CreatedAt,
+		}, opts.IncludeCredentials && p.HasSecrets); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModHosts, "host", entityID, false)
+		return nil
+	case "init_script":
+		if deleted {
+			_ = a.st.SyncDeleteInitScript(entityID)
+			a.st.RecordSyncChange(store.SyncModHosts, "init_script", entityID, true)
+			return nil
+		}
+		var p initScriptPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertInitScript(store.InitScript{
+			ID: entityID, Name: p.Name, Description: p.Description, Category: p.Category,
+			Script: p.Script, Platforms: p.Platforms, PinnedToHostMenu: p.PinnedToHostMenu,
+			ExecMode: p.ExecMode, SortOrder: p.SortOrder,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModHosts, "init_script", entityID, false)
+		return nil
+	case "host_actions_prefs":
+		var p store.HostActionsPrefs
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncSaveHostActionsPrefs(p); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModHosts, "host_actions_prefs", "default", false)
+		return nil
+	}
+	return nil
 }
 
 func (a *HostsAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {

@@ -355,10 +355,14 @@ func (a *PracticeAdapter) ExportEntity(_ context.Context, entityType, entityID s
 	}
 }
 
-func (a *PracticeAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, _ syncer.ApplyOpts) (syncer.ApplyResult, error) {
+func (a *PracticeAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
 	switch rec.EntityType {
 	case "attempt":
 		if rec.Deleted {
+			localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
+			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
+				return syncer.ApplyResult{Applied: false}, nil
+			}
 			_ = a.st.SyncDeletePracticeAttempt(rec.EntityID)
 			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
 		}
@@ -383,153 +387,203 @@ func (a *PracticeAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
 
 	case "draft":
-		if rec.Deleted {
-			if base != nil && base.LocalDirty {
-				return syncer.ApplyResult{Applied: false}, nil
-			}
-			_ = a.st.SyncDeletePracticeDraft(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
-		// Never blindly overwrite locally edited unpushed draft (docs/plans/practice.md §15.5).
-		if base != nil && base.LocalDirty {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
 		var p practiceDraftPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetPracticeDraft(rec.EntityID); err == nil && cur != nil {
-			if h, _ := syncer.CanonicalHash(practiceDraftPayload{Code: cur.Code}); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
 		}
-		if err := a.st.SyncUpsertPracticeDraft(store.PracticeDraft{Slug: rec.EntityID, Code: p.Code}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModPractice, EntityType: "draft", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetPracticeDraft(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := practiceDraftPayload{Code: cur.Code}
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, "代码草稿 " + rec.EntityID, nil
+			},
+			RemoteLabel: func() string { return "代码草稿 " + rec.EntityID },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertPracticeDraft(store.PracticeDraft{Slug: rec.EntityID, Code: p.Code})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeletePracticeDraft(rec.EntityID) },
+		})
 
 	case "answer":
-		if rec.Deleted {
-			if base != nil && base.LocalDirty {
-				return syncer.ApplyResult{Applied: false}, nil
-			}
-			_ = a.st.SyncDeletePracticeAnswer(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p practiceAnswerPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			// Verified answer strictly beats unverified answer (docs/plans/practice.md §15.5) with conflict audit trail.
+			if cur, err := a.st.GetPracticeAnswer(rec.EntityID); err == nil && cur != nil {
+				if cur.Verified && !p.Verified {
+					curP := practiceAnswerPayload{
+						ApproachMD: cur.ApproachMD, Code: cur.Code, Verified: cur.Verified,
+						VerifyNote: cur.VerifyNote, Model: cur.Model, CreatedAt: cur.CreatedAt,
+					}
+					localRaw, _ := json.Marshal(curP)
+					conf := syncer.NewConflictRecord(syncer.ConflictBuildParams{
+						Module: store.SyncModPractice, EntityType: "answer", EntityID: rec.EntityID,
+						Kind: "edit_conflict", Winner: "local", Label: "参考题解 " + rec.EntityID,
+						LocalPayload: localRaw, RemotePayload: rec.Payload,
+						LocalHLC: syncer.EffectiveLocalHLC(base, opts.LocalDeviceID), RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+					})
+					return syncer.ApplyResult{Applied: false, NeedsPush: true, NewHash: rec.Hash, NewHLC: rec.HLC, Conflict: conf}, nil
+				}
+				if !cur.Verified && p.Verified {
+					if err := a.st.SyncUpsertPracticeAnswer(store.PracticeAnswer{
+						Slug: rec.EntityID, ApproachMD: p.ApproachMD, Code: p.Code,
+						Verified: p.Verified, VerifyNote: p.VerifyNote, Model: p.Model, CreatedAt: p.CreatedAt,
+					}); err != nil {
+						return syncer.ApplyResult{}, err
+					}
+					return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+				}
+			}
 		}
-		if cur, err := a.st.GetPracticeAnswer(rec.EntityID); err == nil && cur != nil {
-			curP := practiceAnswerPayload{
-				ApproachMD: cur.ApproachMD, Code: cur.Code, Verified: cur.Verified,
-				VerifyNote: cur.VerifyNote, Model: cur.Model, CreatedAt: cur.CreatedAt,
-			}
-			if h, _ := syncer.CanonicalHash(curP); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
-			}
-			// Verified answer strictly beats unverified answer (docs/plans/practice.md §15.5).
-			if cur.Verified && !p.Verified {
-				return syncer.ApplyResult{Applied: false}, nil
-			}
-			if cur.Verified == p.Verified && base != nil && base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-				return syncer.ApplyResult{Applied: false}, nil
-			}
-		}
-		if err := a.st.SyncUpsertPracticeAnswer(store.PracticeAnswer{
-			Slug: rec.EntityID, ApproachMD: p.ApproachMD, Code: p.Code,
-			Verified: p.Verified, VerifyNote: p.VerifyNote, Model: p.Model, CreatedAt: p.CreatedAt,
-		}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModPractice, EntityType: "answer", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetPracticeAnswer(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := practiceAnswerPayload{
+					ApproachMD: cur.ApproachMD, Code: cur.Code, Verified: cur.Verified,
+					VerifyNote: cur.VerifyNote, Model: cur.Model, CreatedAt: cur.CreatedAt,
+				}
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, "参考题解 " + rec.EntityID, nil
+			},
+			RemoteLabel: func() string { return "参考题解 " + rec.EntityID },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertPracticeAnswer(store.PracticeAnswer{
+					Slug: rec.EntityID, ApproachMD: p.ApproachMD, Code: p.Code,
+					Verified: p.Verified, VerifyNote: p.VerifyNote, Model: p.Model, CreatedAt: p.CreatedAt,
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeletePracticeAnswer(rec.EntityID) },
+		})
 
 	case "flag":
-		if rec.Deleted {
-			if base != nil && base.LocalDirty {
-				return syncer.ApplyResult{Applied: false}, nil
-			}
-			_ = a.st.SyncDeletePracticeProblemFlags(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p practiceFlagPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetPracticeProblemFlags(rec.EntityID); err == nil && cur != nil {
-			if h, _ := syncer.CanonicalHash(practiceFlagPayload{Suspended: cur.Suspended, Mastered: cur.Mastered, UnorderedCmp: cur.UnorderedCmp}); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
-			}
-			if base != nil && base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-				return syncer.ApplyResult{Applied: false}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
 		}
-		if err := a.st.SyncUpsertPracticeProblemFlags(store.PracticeProblemFlags{
-			Slug: rec.EntityID, Suspended: p.Suspended, Mastered: p.Mastered, UnorderedCmp: p.UnorderedCmp,
-		}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModPractice, EntityType: "flag", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetPracticeProblemFlags(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := practiceFlagPayload{Suspended: cur.Suspended, Mastered: cur.Mastered, UnorderedCmp: cur.UnorderedCmp}
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, "题目标记 " + rec.EntityID, nil
+			},
+			RemoteLabel: func() string { return "题目标记 " + rec.EntityID },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertPracticeProblemFlags(store.PracticeProblemFlags{
+					Slug: rec.EntityID, Suspended: p.Suspended, Mastered: p.Mastered, UnorderedCmp: p.UnorderedCmp,
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeletePracticeProblemFlags(rec.EntityID) },
+		})
 
 	case "list":
-		if rec.Deleted {
-			if base != nil && base.LocalDirty {
-				return syncer.ApplyResult{Applied: false}, nil
-			}
-			_ = a.st.SyncDeletePracticeList(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p practiceListPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetPracticeList(rec.EntityID); err == nil && cur != nil {
-			if h, _ := syncer.CanonicalHash(practiceListPayload{Name: cur.Name, Slugs: cur.Slugs}); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
-			}
-			if base != nil && base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-				return syncer.ApplyResult{Applied: false}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
 		}
-		if err := a.st.SyncUpsertPracticeList(store.PracticeList{ID: rec.EntityID, Name: p.Name, Kind: "custom", Slugs: p.Slugs}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModPractice, EntityType: "list", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetPracticeList(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				slugs := cur.Slugs
+				if slugs == nil {
+					slugs = []string{}
+				}
+				lp := practiceListPayload{Name: cur.Name, Slugs: slugs}
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, cur.Name, nil
+			},
+			RemoteLabel: func() string { return p.Name },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertPracticeList(store.PracticeList{ID: rec.EntityID, Name: p.Name, Kind: "custom", Slugs: p.Slugs})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeletePracticeList(rec.EntityID) },
+		})
 
 	case "interview":
-		if rec.Deleted {
-			_ = a.st.SyncDeletePracticeInterview(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p practiceInterviewPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetPracticeInterview(rec.EntityID); err == nil && cur != nil {
-			if h, _ := syncer.CanonicalHash(toInterviewPayload(*cur)); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
-			}
-			if base != nil && base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-				return syncer.ApplyResult{Applied: false}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
 		}
-		var fin *time.Time
-		if p.FinishedAt > 0 {
-			t := time.Unix(p.FinishedAt, 0).UTC()
-			fin = &t
-		}
-		err := a.st.SyncUpsertPracticeInterview(store.PracticeInterview{
-			ID: rec.EntityID, Kind: p.Kind, Topic: p.Topic, Status: p.Status, Stage: p.Stage,
-			StartedAt: time.Unix(p.StartedAt, 0).UTC(), FinishedAt: fin,
-			Report: p.Report, ScoresJSON: p.ScoresJSON, WeakTags: p.WeakTags,
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModPractice, EntityType: "interview", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetPracticeInterview(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := toInterviewPayload(*cur)
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, cur.Topic, nil
+			},
+			RemoteLabel: func() string { return p.Topic },
+			ApplyRemote: func() (bool, error) {
+				var fin *time.Time
+				if p.FinishedAt > 0 {
+					t := time.Unix(p.FinishedAt, 0).UTC()
+					fin = &t
+				}
+				err := a.st.SyncUpsertPracticeInterview(store.PracticeInterview{
+					ID: rec.EntityID, Kind: p.Kind, Topic: p.Topic, Status: p.Status, Stage: p.Stage,
+					StartedAt: time.Unix(p.StartedAt, 0).UTC(), FinishedAt: fin,
+					Report: p.Report, ScoresJSON: p.ScoresJSON, WeakTags: p.WeakTags,
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeletePracticeInterview(rec.EntityID) },
 		})
-		if err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
 
 	case "interview_msg":
 		if rec.Deleted {
+			localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
+			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
+				return syncer.ApplyResult{Applied: false}, nil
+			}
 			_ = a.st.SyncDeleteInterviewMessage(rec.EntityID)
 			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
 		}
@@ -551,40 +605,45 @@ func (a *PracticeAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
 
 	case "deck":
-		if rec.Deleted {
-			if rec.EntityID == store.DefaultPracticeDeckID {
-				return syncer.ApplyResult{Applied: false}, nil
-			}
-			_ = a.st.SyncDeletePracticeDeck(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
+		if rec.Deleted && rec.EntityID == store.DefaultPracticeDeckID {
+			return syncer.ApplyResult{Applied: false}, nil
 		}
 		var p practiceDeckPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetPracticeDeck(rec.EntityID); err == nil && cur != nil {
-			if h, _ := syncer.CanonicalHash(practiceDeckPayload{Name: cur.Name, Suspended: cur.Suspended, Sort: cur.Sort}); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
-			}
-			if base != nil && base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-				return syncer.ApplyResult{Applied: false}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
 		}
-		if err := a.st.SyncUpsertPracticeDeck(store.PracticeDeck{
-			ID: rec.EntityID, Name: p.Name, Suspended: p.Suspended, Sort: p.Sort,
-		}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModPractice, EntityType: "deck", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetPracticeDeck(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := practiceDeckPayload{Name: cur.Name, Suspended: cur.Suspended, Sort: cur.Sort}
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, cur.Name, nil
+			},
+			RemoteLabel: func() string { return p.Name },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertPracticeDeck(store.PracticeDeck{
+					ID: rec.EntityID, Name: p.Name, Suspended: p.Suspended, Sort: p.Sort,
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeletePracticeDeck(rec.EntityID) },
+		})
 
 	case "card":
-		if rec.Deleted {
-			_ = a.st.SyncDeletePracticeCard(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var remote practiceCardPayload
-		if err := json.Unmarshal(rec.Payload, &remote); err != nil {
-			return syncer.ApplyResult{}, err
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &remote); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 		}
 		local, err := a.st.GetPracticeCard(rec.EntityID)
 		if errors.Is(err, store.ErrNotFound) {
@@ -592,8 +651,60 @@ func (a *PracticeAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 		} else if err != nil {
 			return syncer.ApplyResult{}, err
 		}
-		if local == nil {
-			err := a.st.SyncUpsertPracticeCard(store.PracticeCard{
+		var localRaw json.RawMessage
+		var localHash, localLabel string
+		if local != nil {
+			lp := toCardPayload(*local)
+			localRaw, localHash = marshalAndHash(lp)
+			localLabel = local.Front
+			if len([]rune(localLabel)) > 24 {
+				localLabel = string([]rune(localLabel)[:24]) + "…"
+			}
+		}
+		dec := syncer.DecideEntity(syncer.DecideInput{
+			Rec:           rec,
+			Base:          base,
+			LocalExists:   local != nil,
+			LocalHash:     localHash,
+			LocalDeviceID: opts.LocalDeviceID,
+			SupportsMerge: true,
+		})
+		label := localLabel
+		if label == "" {
+			label = remote.Front
+			if len([]rune(label)) > 24 {
+				label = string([]rune(label)[:24]) + "…"
+			}
+		}
+		switch dec.Kind {
+		case syncer.DecisionSkip:
+			return syncer.ApplyResult{Applied: false}, nil
+		case syncer.DecisionConverge:
+			h := rec.Hash
+			if rec.Deleted {
+				h = "deleted"
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: h, NewHLC: dec.BestHLC}, nil
+		case syncer.DecisionDeleteLocal:
+			_ = a.st.SyncDeletePracticeCard(rec.EntityID)
+			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
+		case syncer.DecisionKeepLocal:
+			var conf *store.SyncConflict
+			if dec.Conflict {
+				conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+					Module: store.SyncModPractice, EntityType: "card", EntityID: rec.EntityID,
+					Kind: dec.ConflictKind, Winner: "local", Label: label,
+					LocalPayload: localRaw, RemotePayload: nil,
+					LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+				})
+			}
+			baseHash := rec.Hash
+			if rec.Deleted {
+				baseHash = "deleted"
+			}
+			return syncer.ApplyResult{Applied: false, NeedsPush: true, NewHash: baseHash, NewHLC: rec.HLC, Conflict: conf}, nil
+		case syncer.DecisionApplyRemote:
+			err = a.st.SyncUpsertPracticeCard(store.PracticeCard{
 				ID: rec.EntityID, DeckID: remote.DeckID, Kind: remote.Kind, Front: remote.Front, Back: remote.Back,
 				Tags: remote.Tags, SourceKind: remote.SourceKind, SourceID: remote.SourceID, SourceURL: remote.SourceURL,
 				Status: remote.Status, FieldTS: remote.FieldTS, CreatedAt: remote.CreatedAt,
@@ -601,36 +712,59 @@ func (a *PracticeAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 			if err != nil {
 				return syncer.ApplyResult{}, err
 			}
-			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
-		localP := toCardPayload(*local)
-		if h, _ := syncer.CanonicalHash(localP); h == rec.Hash {
-			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
-		}
-		if base != nil && base.LocalDirty {
-			// Deterministic per-field LWW merge (front, back, deck_id, status, kind, tags).
-			merged := mergeCardFields(*local, remote)
+			var conf *store.SyncConflict
+			if dec.Conflict {
+				conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+					Module: store.SyncModPractice, EntityType: "card", EntityID: rec.EntityID,
+					Kind: dec.ConflictKind, Winner: "remote", Label: label,
+					LocalPayload: localRaw, RemotePayload: rec.Payload,
+					LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+				})
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, Conflict: conf, NotifyChange: true}, nil
+		case syncer.DecisionMerge:
+			// Deterministic per-field LWW merge (works for BOTH localUnpushed AND bothPushedConcurrent!).
+			remoteHLCNewer := dec.LocalHLC == "" || syncer.CompareHLC(rec.HLC, dec.LocalHLC) >= 0
+			merged, collided := mergeCardFields(*local, remote, remoteHLCNewer)
 			if err := a.st.SyncUpsertPracticeCard(merged); err != nil {
 				return syncer.ApplyResult{}, err
 			}
-			// Returning rec.Hash/rec.HLC lets syncer Step 2 detect mergedHash != rec.Hash and push cleanly!
-			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+			var conf *store.SyncConflict
+			if collided {
+				winner := "local"
+				if remoteHLCNewer {
+					winner = "remote"
+				}
+				conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+					Module: store.SyncModPractice, EntityType: "card", EntityID: rec.EntityID,
+					Kind: "field_conflict", Winner: winner, Label: label,
+					LocalPayload: localRaw, RemotePayload: rec.Payload,
+					LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+				})
+			}
+			mergedHash, _ := syncer.CanonicalHash(toCardPayload(merged))
+			needsPush := mergedHash != rec.Hash
+			newHash := mergedHash
+			if needsPush {
+				newHash = rec.Hash
+			}
+			return syncer.ApplyResult{
+				Applied:      true,
+				NeedsPush:    needsPush,
+				NewHash:      newHash,
+				NewHLC:       dec.BestHLC,
+				Conflict:     conf,
+				NotifyChange: true,
+			}, nil
 		}
-		if base != nil && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		err = a.st.SyncUpsertPracticeCard(store.PracticeCard{
-			ID: rec.EntityID, DeckID: remote.DeckID, Kind: remote.Kind, Front: remote.Front, Back: remote.Back,
-			Tags: remote.Tags, SourceKind: remote.SourceKind, SourceID: remote.SourceID, SourceURL: remote.SourceURL,
-			Status: remote.Status, FieldTS: remote.FieldTS, CreatedAt: remote.CreatedAt,
-		})
-		if err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return syncer.ApplyResult{Applied: false}, nil
 
 	case "card_review":
 		if rec.Deleted {
+			localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
+			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
+				return syncer.ApplyResult{Applied: false}, nil
+			}
 			_ = a.st.SyncDeletePracticeCardReview(rec.EntityID)
 			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
 		}
@@ -652,61 +786,214 @@ func (a *PracticeAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
 
 	case "settings":
-		if base != nil && base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
 		var cfg store.PracticeSettings
-		if err := json.Unmarshal(rec.Payload, &cfg); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetPracticeSettings(); err == nil {
-			if h, _ := syncer.CanonicalHash(cur); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &cfg); err != nil {
+				return syncer.ApplyResult{}, err
 			}
 		}
-		if err := a.st.SyncSavePracticeSettings(cfg); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModPractice, EntityType: "settings", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetPracticeSettings()
+				if err != nil {
+					return false, "", nil, "学习模块设置", nil
+				}
+				raw, h := marshalAndHash(cur)
+				return true, h, raw, "学习模块设置", nil
+			},
+			RemoteLabel: func() string { return "学习模块设置" },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncSavePracticeSettings(cfg)
+				return err == nil, err
+			},
+		})
 	}
 	return syncer.ApplyResult{}, nil
 }
 
-func mergeCardFields(local store.PracticeCard, remote practiceCardPayload) store.PracticeCard {
+func mergeCardFields(local store.PracticeCard, remote practiceCardPayload, remoteHLCNewer bool) (store.PracticeCard, bool) {
 	out := local
 	mergedTS := map[string]int64{}
 	for k, v := range local.FieldTS {
 		mergedTS[k] = v
 	}
-	pick := func(field string) bool {
+	collided := false
+	pick := func(field string, differs bool) bool {
 		rt := remote.FieldTS[field]
 		lt := local.FieldTS[field]
-		if rt > lt {
-			mergedTS[field] = rt
+		if differs && rt > 0 && lt > 0 {
+			collided = true
+		}
+		if rt > lt || (rt == lt && differs && remoteHLCNewer) {
+			if rt > mergedTS[field] {
+				mergedTS[field] = rt
+			}
 			return true
 		}
 		return false
 	}
-	if pick("deck_id") {
+	if pick("deck_id", local.DeckID != remote.DeckID) {
 		out.DeckID = remote.DeckID
 	}
-	if pick("kind") {
+	if pick("kind", local.Kind != remote.Kind) {
 		out.Kind = remote.Kind
 	}
-	if pick("front") {
+	if pick("front", local.Front != remote.Front) {
 		out.Front = remote.Front
 	}
-	if pick("back") {
+	if pick("back", local.Back != remote.Back) {
 		out.Back = remote.Back
 	}
-	if pick("status") {
+	if pick("status", local.Status != remote.Status) {
 		out.Status = remote.Status
 	}
-	if pick("tags") {
+	ltH, _ := syncer.CanonicalHash(local.Tags)
+	rtH, _ := syncer.CanonicalHash(remote.Tags)
+	if pick("tags", ltH != rtH) {
 		out.Tags = remote.Tags
 	}
 	out.FieldTS = mergedTS
-	return out
+	return out, collided
+}
+
+func (a *PracticeAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
+	switch entityType {
+	case "draft":
+		if deleted {
+			_ = a.st.SyncDeletePracticeDraft(entityID)
+			a.st.RecordSyncChange(store.SyncModPractice, "draft", entityID, true)
+			return nil
+		}
+		var p practiceDraftPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertPracticeDraft(store.PracticeDraft{Slug: entityID, Code: p.Code}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModPractice, "draft", entityID, false)
+		return nil
+	case "answer":
+		if deleted {
+			_ = a.st.SyncDeletePracticeAnswer(entityID)
+			a.st.RecordSyncChange(store.SyncModPractice, "answer", entityID, true)
+			return nil
+		}
+		var p practiceAnswerPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertPracticeAnswer(store.PracticeAnswer{
+			Slug: entityID, ApproachMD: p.ApproachMD, Code: p.Code, Verified: p.Verified,
+			VerifyNote: p.VerifyNote, Model: p.Model, CreatedAt: p.CreatedAt,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModPractice, "answer", entityID, false)
+		return nil
+	case "flag":
+		if deleted {
+			_ = a.st.SyncDeletePracticeProblemFlags(entityID)
+			a.st.RecordSyncChange(store.SyncModPractice, "flag", entityID, true)
+			return nil
+		}
+		var p practiceFlagPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertPracticeProblemFlags(store.PracticeProblemFlags{
+			Slug: entityID, Suspended: p.Suspended, Mastered: p.Mastered, UnorderedCmp: p.UnorderedCmp,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModPractice, "flag", entityID, false)
+		return nil
+	case "list":
+		if deleted {
+			_ = a.st.SyncDeletePracticeList(entityID)
+			a.st.RecordSyncChange(store.SyncModPractice, "list", entityID, true)
+			return nil
+		}
+		var p practiceListPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertPracticeList(store.PracticeList{ID: entityID, Name: p.Name, Kind: "custom", Slugs: p.Slugs}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModPractice, "list", entityID, false)
+		return nil
+	case "interview":
+		if deleted {
+			_ = a.st.SyncDeletePracticeInterview(entityID)
+			a.st.RecordSyncChange(store.SyncModPractice, "interview", entityID, true)
+			return nil
+		}
+		var p practiceInterviewPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		var fin *time.Time
+		if p.FinishedAt > 0 {
+			t := time.Unix(p.FinishedAt, 0).UTC()
+			fin = &t
+		}
+		if err := a.st.SyncUpsertPracticeInterview(store.PracticeInterview{
+			ID: entityID, Kind: p.Kind, Topic: p.Topic, Status: p.Status, Stage: p.Stage,
+			StartedAt: time.Unix(p.StartedAt, 0).UTC(), FinishedAt: fin,
+			Report: p.Report, ScoresJSON: p.ScoresJSON, WeakTags: p.WeakTags,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModPractice, "interview", entityID, false)
+		return nil
+	case "deck":
+		if deleted && entityID != store.DefaultPracticeDeckID {
+			_ = a.st.SyncDeletePracticeDeck(entityID)
+			a.st.RecordSyncChange(store.SyncModPractice, "deck", entityID, true)
+			return nil
+		}
+		var p practiceDeckPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertPracticeDeck(store.PracticeDeck{ID: entityID, Name: p.Name, Suspended: p.Suspended, Sort: p.Sort}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModPractice, "deck", entityID, false)
+		return nil
+	case "card":
+		if deleted {
+			_ = a.st.SyncDeletePracticeCard(entityID)
+			a.st.RecordSyncChange(store.SyncModPractice, "card", entityID, true)
+			return nil
+		}
+		var p practiceCardPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertPracticeCard(store.PracticeCard{
+			ID: entityID, DeckID: p.DeckID, Kind: p.Kind, Front: p.Front, Back: p.Back,
+			Tags: p.Tags, SourceKind: p.SourceKind, SourceID: p.SourceID, SourceURL: p.SourceURL,
+			Status: p.Status, FieldTS: p.FieldTS, CreatedAt: p.CreatedAt,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModPractice, "card", entityID, false)
+		return nil
+	case "settings":
+		var cfg store.PracticeSettings
+		if err := json.Unmarshal(payload, &cfg); err != nil {
+			return err
+		}
+		if err := a.st.SyncSavePracticeSettings(cfg); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModPractice, "settings", "practice", false)
+		return nil
+	}
+	return nil
 }
 
 func (a *PracticeAdapter) RestoreSnapshot(ctx context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {

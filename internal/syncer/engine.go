@@ -27,6 +27,8 @@ const (
 // ErrProxydPreviewStale indicates the candidate proxyd YAML changed between preview and apply.
 var ErrProxydPreviewStale = errors.New("预览期间本机或待同步配置已变化，已刷新预览，请重新确认应用")
 
+var errSyncRunning = errors.New("同步任务正在进行中")
+
 // Engine coordinates multi-device sync, E2EE encryption, quota/GC, snapshots, and backups.
 type Engine struct {
 	st      *store.Store
@@ -64,7 +66,10 @@ type Engine struct {
 	// Debounce & background scheduler.
 	debounceMu    sync.Mutex
 	debounceTimer *time.Timer
+	rerunTimer    *time.Timer
 	dirtyMods     map[string]bool
+	pendingRerun  map[string]bool
+	closed        bool
 	stopCh        chan struct{}
 	doneCh        chan struct{}
 }
@@ -72,15 +77,21 @@ type Engine struct {
 // New creates a new sync Engine.
 func New(st *store.Store, dataDir string) *Engine {
 	cfg, _ := st.GetSyncSettings()
-	e := &Engine{
-		st:        st,
-		dataDir:   dataDir,
-		adapters:  map[string]Adapter{},
-		clock:     NewClock(cfg.DeviceID),
-		modStatus: map[string]*ModuleSyncStatus{},
-		dirtyMods: map[string]bool{},
-		NowFunc:   time.Now,
+	clk := NewClock(cfg.DeviceID)
+	if maxHLC := st.MaxKnownSyncHLC(); maxHLC != "" {
+		clk.Observe(maxHLC)
 	}
+	e := &Engine{
+		st:           st,
+		dataDir:      dataDir,
+		adapters:     map[string]Adapter{},
+		clock:        clk,
+		modStatus:    map[string]*ModuleSyncStatus{},
+		dirtyMods:    map[string]bool{},
+		pendingRerun: map[string]bool{},
+		NowFunc:      time.Now,
+	}
+	st.SetSyncHLCFunc(e.clock.Next)
 	st.SetSyncOutboxHook(e.OnLocalChange)
 	return e
 }
@@ -166,10 +177,16 @@ func (e *Engine) Start() {
 // Close stops background goroutines and pending debounce timers.
 func (e *Engine) Close() error {
 	e.debounceMu.Lock()
+	e.closed = true
 	if e.debounceTimer != nil {
 		e.debounceTimer.Stop()
 		e.debounceTimer = nil
 	}
+	if e.rerunTimer != nil {
+		e.rerunTimer.Stop()
+		e.rerunTimer = nil
+	}
+	e.pendingRerun = map[string]bool{}
 	e.debounceMu.Unlock()
 
 	e.mu.Lock()
@@ -193,6 +210,9 @@ func (e *Engine) OnLocalChange(mod string) {
 	}
 	e.debounceMu.Lock()
 	defer e.debounceMu.Unlock()
+	if e.closed {
+		return
+	}
 	e.dirtyMods[mod] = true
 	if e.debounceTimer != nil {
 		e.debounceTimer.Reset(debounceWindow)
@@ -206,14 +226,52 @@ func (e *Engine) OnLocalChange(mod string) {
 		}
 		e.dirtyMods = map[string]bool{}
 		e.debounceTimer = nil
+		closed := e.closed
 		e.debounceMu.Unlock()
-		if len(mods) == 0 {
+		if closed || len(mods) == 0 {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		_, _ = e.RunSync(ctx, mods)
+		if _, err := e.RunSync(ctx, mods); errors.Is(err, errSyncRunning) {
+			e.queuePendingRerun(mods)
+		}
 	})
+}
+
+func (e *Engine) queuePendingRerun(mods []string) {
+	e.debounceMu.Lock()
+	defer e.debounceMu.Unlock()
+	if e.closed {
+		return
+	}
+	for _, m := range mods {
+		e.pendingRerun[m] = true
+	}
+}
+
+func (e *Engine) schedulePendingRerunIfNeeded() {
+	e.debounceMu.Lock()
+	if e.closed || len(e.pendingRerun) == 0 {
+		e.debounceMu.Unlock()
+		return
+	}
+	mods := make([]string, 0, len(e.pendingRerun))
+	for m := range e.pendingRerun {
+		mods = append(mods, m)
+	}
+	e.pendingRerun = map[string]bool{}
+	if e.rerunTimer != nil {
+		e.rerunTimer.Stop()
+	}
+	e.rerunTimer = time.AfterFunc(500*time.Millisecond, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if _, err := e.RunSync(ctx, mods); errors.Is(err, errSyncRunning) {
+			e.queuePendingRerun(mods)
+		}
+	})
+	e.debounceMu.Unlock()
 }
 
 func isConfigured(cfg store.SyncSettings) bool {
@@ -466,7 +524,7 @@ func (e *Engine) RunSync(ctx context.Context, modules []string) (RunReport, erro
 	e.mu.Lock()
 	if e.running {
 		e.mu.Unlock()
-		return RunReport{}, errors.New("同步任务正在进行中")
+		return RunReport{}, errSyncRunning
 	}
 	e.running = true
 	e.mu.Unlock()
@@ -485,6 +543,7 @@ func (e *Engine) RunSync(ctx context.Context, modules []string) (RunReport, erro
 		}
 		e.mu.Unlock()
 		e.emitSyncStatus(rep)
+		e.schedulePendingRerunIfNeeded()
 	}()
 
 	cfg, err := e.st.GetSyncSettings()
@@ -628,63 +687,144 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 	for _, c := range cursors {
 		cursorMap[c.RemoteDeviceID] = c
 	}
+	// Preserve monotonic local sequence across GC deletions of old self logs.
+	if selfCur, ok := cursorMap[cfg.DeviceID]; ok && selfCur.LastSeq > myMaxSeq {
+		myMaxSeq = selfCur.LastSeq
+	}
 	existingStates, _ := e.st.ListSyncStates(mod)
-	coldStart := len(cursors) == 0 && len(existingStates) == 0
+	hasSyncedBaseline := false
+	for _, st := range existingStates {
+		if st.BaseHash != "" || st.BaseHLC != "" {
+			hasSyncedBaseline = true
+			break
+		}
+	}
+	coldStart := len(cursors) == 0 && !hasSyncedBaseline
+
+	// Detect log gaps (e.g., offline device whose unread remote logs were compacted & GC'd).
+	hasLogGap := false
+	if !coldStart && len(snapshots) > 0 {
+		for rdev, entries := range remoteLogs {
+			cur := cursorMap[rdev]
+			if len(entries) == 0 {
+				continue
+			}
+			minSeq := entries[0].seq
+			for _, ent := range entries[1:] {
+				if ent.seq < minSeq {
+					minSeq = ent.seq
+				}
+			}
+			if cur.LastSeq > 0 && minSeq > cur.LastSeq+1 {
+				hasLogGap = true
+				break
+			}
+		}
+		// Also check if any remote device cursor lags behind the latest snapshot with zero remaining logs.
+		if !hasLogGap && len(snapshots) > 0 {
+			for rdev, cur := range cursorMap {
+				if rdev == cfg.DeviceID || cur.LastSeq <= 0 {
+					continue
+				}
+				if len(remoteLogs[rdev]) == 0 {
+					// Could have been completely compacted into a newer snapshot; check below if snapshot is newer.
+					hasLogGap = true
+					break
+				}
+			}
+		}
+	}
 
 	var extraPushes []ChangeRecord
 	anyLocalDataChanged := false
 
-	// On cold start, bootstrap from the latest module snapshot if one exists.
-	if coldStart && len(snapshots) > 0 {
+	applyOneRec := func(rec ChangeRecord, phase string) {
+		e.clock.Observe(rec.HLC)
+		base, _ := e.st.GetSyncState(mod, rec.EntityType, rec.EntityID)
+		res, aerr := adapter.ApplyRemote(ctx, rec, base, applyOpts)
+		if aerr != nil {
+			log.Printf("[sync:%s] %s apply %s/%s failed: %v", mod, phase, rec.EntityType, rec.EntityID, aerr)
+			return
+		}
+		if res.Applied {
+			mr.Pulled++
+			if res.NotifyChange {
+				anyLocalDataChanged = true
+			}
+			e.saveAppliedState(mod, rec, base, res)
+		} else if res.NeedsPush {
+			e.saveAppliedState(mod, rec, base, res)
+		}
+		if res.Conflict != nil {
+			mr.Conflicts++
+			_ = e.st.AddSyncConflict(*res.Conflict)
+			e.emitConflict(*res.Conflict)
+		}
+		if res.PendingEvent == events.TypeSyncProxydPending {
+			e.emitProxydPending()
+		}
+		if len(res.ExtraPush) > 0 {
+			extraPushes = append(extraPushes, res.ExtraPush...)
+		}
+	}
+
+	// On cold start OR detected log gap, catch up from the latest module snapshot first.
+	if (coldStart || hasLogGap) && len(snapshots) > 0 {
 		sort.Slice(snapshots, func(i, j int) bool { return snapshots[i].Key > snapshots[j].Key })
 		latestSnap := snapshots[0]
 		if raw, err := be.Get(ctx, latestSnap.Key); err == nil {
 			if plain, err := Open(key, latestSnap.Key, raw); err == nil {
 				var snap ModuleSnapshot
 				if json.Unmarshal(plain, &snap) == nil {
-					for _, rec := range snap.Entities {
-						e.clock.Observe(rec.HLC)
-						base, _ := e.st.GetSyncState(mod, rec.EntityType, rec.EntityID)
-						res, aerr := adapter.ApplyRemote(ctx, rec, base, applyOpts)
-						if aerr != nil {
-							log.Printf("[sync:%s] cold-start apply %s/%s failed: %v", mod, rec.EntityType, rec.EntityID, aerr)
-							continue
-						}
-						if res.Applied {
-							mr.Pulled++
-							if res.NotifyChange {
-								anyLocalDataChanged = true
+					needSnapApply := coldStart
+					if !needSnapApply {
+						for rdev, rseq := range snap.Cursors {
+							if rdev == cfg.DeviceID {
+								continue
 							}
-							e.saveAppliedState(mod, rec, res)
-						}
-						if res.Conflict != nil {
-							mr.Conflicts++
-							_ = e.st.AddSyncConflict(*res.Conflict)
-							e.emitConflict(*res.Conflict)
-						}
-						if len(res.ExtraPush) > 0 {
-							extraPushes = append(extraPushes, res.ExtraPush...)
+							if cur, ok := cursorMap[rdev]; !ok || rseq > cur.LastSeq {
+								needSnapApply = true
+								break
+							}
 						}
 					}
-					for rdev, rseq := range snap.Cursors {
-						if rdev == cfg.DeviceID {
-							continue
+					if needSnapApply {
+						for _, rec := range snap.Entities {
+							applyOneRec(rec, "snapshot")
 						}
-						cur := store.SyncCursor{Module: mod, RemoteDeviceID: rdev, LastSeq: rseq, LastSnapshot: latestSnap.Key}
-						_ = e.st.UpsertSyncCursor(cur)
-						cursorMap[rdev] = cur
+						for rdev, rseq := range snap.Cursors {
+							if rdev == cfg.DeviceID {
+								continue
+							}
+							cur := cursorMap[rdev]
+							if rseq > cur.LastSeq {
+								cur = store.SyncCursor{Module: mod, RemoteDeviceID: rdev, LastSeq: rseq, LastSnapshot: latestSnap.Key}
+								_ = e.st.UpsertSyncCursor(cur)
+								cursorMap[rdev] = cur
+							}
+						}
 					}
 				}
 			}
 		}
 	}
 
-	// Pull incremental logs from every remote device past our stored cursor.
+	// Pull incremental logs from every remote device past our stored cursor,
+	// then apply all records in global causal HLC order so multi-device edits converge deterministically.
 	remoteDevs := make([]string, 0, len(remoteLogs))
 	for dev := range remoteLogs {
 		remoteDevs = append(remoteDevs, dev)
 	}
 	sort.Strings(remoteDevs)
+
+	type orderedRec struct {
+		rdev string
+		seq  int64
+		idx  int
+		rec  ChangeRecord
+	}
+	var pendingRecs []orderedRec
+	maxFetchedSeq := map[string]int64{}
 
 	for _, rdev := range remoteDevs {
 		entries := remoteLogs[rdev]
@@ -709,39 +849,41 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 				mr.Error = fmt.Sprintf("解析日志失败 (%s): %v", ent.obj.Key, err)
 				return mr
 			}
-			for _, rec := range batch.Records {
-				e.clock.Observe(rec.HLC)
-				base, _ := e.st.GetSyncState(mod, rec.EntityType, rec.EntityID)
-				res, aerr := adapter.ApplyRemote(ctx, rec, base, applyOpts)
-				if aerr != nil {
-					log.Printf("[sync:%s] apply %s/%s failed: %v", mod, rec.EntityType, rec.EntityID, aerr)
-					continue
-				}
-				if res.Applied {
-					mr.Pulled++
-					if res.NotifyChange {
-						anyLocalDataChanged = true
-					}
-					e.saveAppliedState(mod, rec, res)
-				}
-				if res.Conflict != nil {
-					mr.Conflicts++
-					_ = e.st.AddSyncConflict(*res.Conflict)
-					e.emitConflict(*res.Conflict)
-				}
-				if res.PendingEvent == events.TypeSyncProxydPending {
-					e.emitProxydPending()
-				}
-				if len(res.ExtraPush) > 0 {
-					extraPushes = append(extraPushes, res.ExtraPush...)
-				}
+			for i, rec := range batch.Records {
+				pendingRecs = append(pendingRecs, orderedRec{rdev: rdev, seq: ent.seq, idx: i, rec: rec})
 			}
-			cur.Module = mod
-			cur.RemoteDeviceID = rdev
-			cur.LastSeq = ent.seq
-			_ = e.st.UpsertSyncCursor(cur)
-			cursorMap[rdev] = cur
+			if ent.seq > maxFetchedSeq[rdev] {
+				maxFetchedSeq[rdev] = ent.seq
+			}
 		}
+	}
+
+	sort.SliceStable(pendingRecs, func(i, j int) bool {
+		if c := CompareHLC(pendingRecs[i].rec.HLC, pendingRecs[j].rec.HLC); c != 0 {
+			return c < 0
+		}
+		if pendingRecs[i].rdev != pendingRecs[j].rdev {
+			return pendingRecs[i].rdev < pendingRecs[j].rdev
+		}
+		if pendingRecs[i].seq != pendingRecs[j].seq {
+			return pendingRecs[i].seq < pendingRecs[j].seq
+		}
+		return pendingRecs[i].idx < pendingRecs[j].idx
+	})
+
+	for _, item := range pendingRecs {
+		applyOneRec(item.rec, "log")
+	}
+
+	for rdev, maxSeq := range maxFetchedSeq {
+		cur := cursorMap[rdev]
+		cur.Module = mod
+		cur.RemoteDeviceID = rdev
+		if maxSeq > cur.LastSeq {
+			cur.LastSeq = maxSeq
+		}
+		_ = e.st.UpsertSyncCursor(cur)
+		cursorMap[rdev] = cur
 	}
 
 	if anyLocalDataChanged {
@@ -773,6 +915,11 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 		stateMap[s.EntityType+":"+s.EntityID] = s
 	}
 
+	extraMap := map[string]ChangeRecord{}
+	for _, ep := range extraPushes {
+		extraMap[ep.EntityType+":"+ep.EntityID] = ep
+	}
+
 	presentKeys := map[string]bool{}
 	var toPush []ChangeRecord
 
@@ -791,19 +938,38 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 			// Canonical hash unchanged -> zero ping-pong! Clear dirty flag if set.
 			if base.LocalDirty {
 				base.LocalDirty = false
+				base.LocalHLC = ""
 				_ = e.st.UpsertSyncState(base)
 			}
 			continue
 		}
 
-		hlc := e.clock.Next()
-		rec.HLC = hlc
-		if hasBase {
-			rec.BaseHLC = base.BaseHLC
+		if ep, hasExtra := extraMap[k]; hasExtra && !hasBase && ep.HLC != "" {
+			// Preserve deterministic HLC/metadata for newly materialized conflict copies.
+			rec.HLC = ep.HLC
+			rec.BaseHLC = ep.BaseHLC
+			rec.DeviceID = ep.DeviceID
+			if rec.DeviceID == "" {
+				rec.DeviceID = cfg.DeviceID
+			}
+			rec.DeviceName = ep.DeviceName
+			if rec.DeviceName == "" {
+				rec.DeviceName = cfg.DeviceName
+			}
+			rec.At = ep.At
+			if rec.At.IsZero() {
+				rec.At = e.now()
+			}
+		} else {
+			hlc := e.clock.Next()
+			rec.HLC = hlc
+			if hasBase {
+				rec.BaseHLC = base.BaseHLC
+			}
+			rec.DeviceID = cfg.DeviceID
+			rec.DeviceName = cfg.DeviceName
+			rec.At = e.now()
 		}
-		rec.DeviceID = cfg.DeviceID
-		rec.DeviceName = cfg.DeviceName
-		rec.At = e.now()
 		if len(rec.FieldHLCs) == 0 && hasBase && len(base.FieldHLCs) > 0 {
 			rec.FieldHLCs = base.FieldHLCs
 		}
@@ -815,6 +981,10 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 	// An already-pushed/applied tombstone has Deleted && !LocalDirty and must not be re-pushed.
 	for k, base := range stateMap {
 		if presentKeys[k] || (base.Deleted && !base.LocalDirty) {
+			continue
+		}
+		// Never broadcast a tombstone for an entity that has never been synced to the cloud.
+		if base.BaseHash == "" && base.BaseHLC == "" {
 			continue
 		}
 		hlc := e.clock.Next()
@@ -906,6 +1076,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 				BaseHLC:    rec.HLC,
 				FieldHLCs:  rec.FieldHLCs,
 				LocalDirty: false,
+				LocalHLC:   "",
 				Deleted:    rec.Deleted,
 			})
 		}
@@ -933,7 +1104,7 @@ func (e *Engine) syncOneModule(ctx context.Context, be Backend, key []byte, cfg 
 	return mr
 }
 
-func (e *Engine) saveAppliedState(mod string, rec ChangeRecord, res ApplyResult) {
+func (e *Engine) saveAppliedState(mod string, rec ChangeRecord, prevBase *store.SyncState, res ApplyResult) {
 	hash := res.NewHash
 	if hash == "" {
 		hash = rec.Hash
@@ -946,6 +1117,29 @@ func (e *Engine) saveAppliedState(mod string, rec ChangeRecord, res ApplyResult)
 	if fieldHLCs == nil {
 		fieldHLCs = rec.FieldHLCs
 	}
+	if res.NeedsPush {
+		// Record the remote record's HLC (not our unpushed localHLC) as BaseHLC so when Step 2
+		// pushes our merged/local-win record, its BaseHLC matches the peer's pushed HLC and the
+		// peer fast-forwards cleanly without triggering a spurious bothPushed re-merge.
+		// Keep LocalDirty=true with a fresh monotonic LocalHLC causally after rec.HLC so any
+		// subsequent remote record in the same Pull round still sees our merged/local-win state.
+		bestBaseHLC := rec.HLC
+		if prevBase != nil && CompareHLC(prevBase.BaseHLC, bestBaseHLC) > 0 {
+			bestBaseHLC = prevBase.BaseHLC
+		}
+		_ = e.st.UpsertSyncState(store.SyncState{
+			Module:     mod,
+			EntityType: rec.EntityType,
+			EntityID:   rec.EntityID,
+			BaseHash:   hash,
+			BaseHLC:    bestBaseHLC,
+			FieldHLCs:  fieldHLCs,
+			LocalDirty: true,
+			LocalHLC:   e.clock.Next(),
+			Deleted:    false,
+		})
+		return
+	}
 	_ = e.st.UpsertSyncState(store.SyncState{
 		Module:     mod,
 		EntityType: rec.EntityType,
@@ -954,6 +1148,7 @@ func (e *Engine) saveAppliedState(mod string, rec ChangeRecord, res ApplyResult)
 		BaseHLC:    hlc,
 		FieldHLCs:  fieldHLCs,
 		LocalDirty: false,
+		LocalHLC:   "",
 		Deleted:    rec.Deleted,
 	})
 	_ = e.st.ClearSyncOutboxEntity(mod, rec.EntityType, rec.EntityID)
@@ -1479,9 +1674,6 @@ func (e *Engine) emitConflict(c store.SyncConflict) {
 		return
 	}
 	link := &events.Link{Module: "settings", Tab: "sync", Ref: "conflicts"}
-	if c.Module == store.SyncModNotes && c.CopyID != "" {
-		link = &events.Link{Module: "notes", Tab: c.CopyID}
-	}
 	e.Events.Publish(events.Event{
 		Type:     events.TypeSyncConflict,
 		Source:   e.ID(),

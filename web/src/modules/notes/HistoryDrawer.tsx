@@ -2,50 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { Bookmark, Clock, Copy, History, Loader2, RefreshCw, RotateCcw, Sparkles } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { Drawer } from '../../ui/forms'
+import { computeLineDiff } from '../../ui/diff'
 import { Pill, Segmented, type Tone } from '../../ui/kit'
 import { formatLocalDateTime, revisionsApi, type Note, type NoteRevision, type NoteRevisionDetail } from './api'
-
-interface DiffLine {
-  kind: 'same' | 'add' | 'del'
-  text: string
-}
-
-/** Simple LCS line diff between historical version (oldText) and current note (newText). */
-function computeLineDiff(oldText: string, newText: string): DiffLine[] {
-  const a = oldText.split('\n')
-  const b = newText.split('\n')
-  // Cap DP size for huge notes to stay responsive.
-  if (a.length * b.length > 400_000) {
-    return [...a.map((text): DiffLine => ({ kind: 'del', text })), ...b.map((text): DiffLine => ({ kind: 'add', text }))]
-  }
-  const m = a.length
-  const n = b.length
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0))
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
-    }
-  }
-  const out: DiffLine[] = []
-  let i = 0
-  let j = 0
-  while (i < m && j < n) {
-    if (a[i] === b[j]) {
-      out.push({ kind: 'same', text: a[i] })
-      i++
-      j++
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      out.push({ kind: 'del', text: a[i] })
-      i++
-    } else {
-      out.push({ kind: 'add', text: b[j] })
-      j++
-    }
-  }
-  while (i < m) out.push({ kind: 'del', text: a[i++] })
-  while (j < n) out.push({ kind: 'add', text: b[j++] })
-  return out
-}
 
 const KIND_META: Record<string, { label: string; tone: Tone }> = {
   session: { label: '会话', tone: 'neutral' },

@@ -134,9 +134,13 @@ func (a *WarningsAdapter) ExportEntity(_ context.Context, entityType, entityID s
 	}
 }
 
-func (a *WarningsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, _ syncer.ApplyOpts) (syncer.ApplyResult, error) {
+func (a *WarningsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
 	if rec.EntityType == "warning_event" {
 		if rec.Deleted {
+			localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
+			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
+				return syncer.ApplyResult{Applied: false}, nil
+			}
 			_ = a.st.SyncDeleteWarningEvent(rec.EntityID)
 			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
 		}
@@ -163,77 +167,71 @@ func (a *WarningsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 		return syncer.ApplyResult{}, nil
 	}
 
-	if rec.Deleted {
-		if base != nil && base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) < 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		if err := a.st.SyncDeleteWarning(rec.EntityID); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-	}
-
 	var remote warningPayload
-	if err := json.Unmarshal(rec.Payload, &remote); err != nil {
-		return syncer.ApplyResult{}, err
-	}
-	local, err := a.st.GetWarningRawForSync(rec.EntityID)
-	if errors.Is(err, store.ErrNotFound) {
-		local = nil
-	} else if err != nil {
-		return syncer.ApplyResult{}, err
-	}
-
-	if local == nil {
-		w := store.Warning{
-			ID: rec.EntityID, Text: remote.Text, Detail: remote.Detail, Level: remote.Level,
-			Scenes: remote.Scenes, SourceKind: remote.SourceKind, SourceNoteID: remote.SourceNoteID,
-			SortOrder: remote.SortOrder, CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC(),
-		}
-		if evs, _ := a.st.ListWarningEvents(rec.EntityID); len(evs) > 0 {
-			store.ReplayWarningState(&w, evs, time.Now())
-		}
-		if err := a.st.SyncUpsertWarning(w); err != nil {
+	if !rec.Deleted {
+		if err := json.Unmarshal(rec.Payload, &remote); err != nil {
 			return syncer.ApplyResult{}, err
 		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
 	}
+	return applyStandardLWW(lwwEntitySpec{
+		Module: store.SyncModWarnings, EntityType: "warning", Rec: rec, Base: base, Opts: opts,
+		LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+			local, err := a.st.GetWarningRawForSync(rec.EntityID)
+			if errors.Is(err, store.ErrNotFound) {
+				return false, "", nil, "", nil
+			}
+			if err != nil {
+				return false, "", nil, "", err
+			}
+			lp := toWarningPayload(*local)
+			raw, h := marshalAndHash(lp)
+			return true, h, raw, lp.Text, nil
+		},
+		RemoteLabel: func() string { return remote.Text },
+		ApplyRemote: func() (bool, error) {
+			w := store.Warning{
+				ID: rec.EntityID, Text: remote.Text, Detail: remote.Detail, Level: remote.Level,
+				Scenes: remote.Scenes, SourceKind: remote.SourceKind, SourceNoteID: remote.SourceNoteID,
+				SortOrder: remote.SortOrder, CreatedAt: remote.CreatedAt, UpdatedAt: syncer.RecordTime(rec),
+			}
+			if evs, _ := a.st.ListWarningEvents(rec.EntityID); len(evs) > 0 {
+				store.ReplayWarningState(&w, evs, time.Now())
+			}
+			err := a.st.SyncUpsertWarning(w)
+			return err == nil, err
+		},
+		DeleteLocal: func() error { return a.st.SyncDeleteWarning(rec.EntityID) },
+	})
+}
 
-	localP := toWarningPayload(*local)
-	localHash, _ := syncer.CanonicalHash(localP)
-	if localHash == rec.Hash {
-		bestHLC := rec.HLC
-		if base != nil && syncer.CompareHLC(base.BaseHLC, bestHLC) > 0 {
-			bestHLC = base.BaseHLC
+func (a *WarningsAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
+	if entityType != "warning" {
+		return nil
+	}
+	if deleted {
+		if err := a.st.SyncDeleteWarning(entityID); err != nil {
+			return err
 		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: bestHLC}, nil
+		a.st.RecordSyncChange(store.SyncModWarnings, "warning", entityID, true)
+		return nil
 	}
-
-	// Guard against blindly clobbering newer unpushed local edits (AGENTS.md 1.2-5).
-	if base != nil && base.LocalDirty && !local.UpdatedAt.IsZero() && !rec.At.IsZero() && local.UpdatedAt.After(rec.At) {
-		return syncer.ApplyResult{Applied: false}, nil
+	var p warningPayload
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return err
 	}
-	if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-		return syncer.ApplyResult{Applied: false}, nil
+	w := store.Warning{
+		ID: entityID, Text: p.Text, Detail: p.Detail, Level: p.Level,
+		Scenes: p.Scenes, SourceKind: p.SourceKind, SourceNoteID: p.SourceNoteID,
+		SortOrder: p.SortOrder, CreatedAt: p.CreatedAt, UpdatedAt: time.Now().UTC(),
 	}
-
-	merged := *local
-	merged.Text = remote.Text
-	merged.Detail = remote.Detail
-	merged.Level = remote.Level
-	merged.Scenes = remote.Scenes
-	merged.SourceKind = remote.SourceKind
-	merged.SourceNoteID = remote.SourceNoteID
-	merged.SortOrder = remote.SortOrder
-	merged.CreatedAt = remote.CreatedAt
-	merged.UpdatedAt = time.Now().UTC()
-	if evs, _ := a.st.ListWarningEvents(rec.EntityID); len(evs) > 0 {
-		store.ReplayWarningState(&merged, evs, time.Now())
+	if evs, _ := a.st.ListWarningEvents(entityID); len(evs) > 0 {
+		store.ReplayWarningState(&w, evs, time.Now())
 	}
-	if err := a.st.SyncUpsertWarning(merged); err != nil {
-		return syncer.ApplyResult{}, err
+	if err := a.st.SyncUpsertWarning(w); err != nil {
+		return err
 	}
-	return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+	a.st.RecordSyncChange(store.SyncModWarnings, "warning", entityID, false)
+	return nil
 }
 
 func (a *WarningsAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, _ syncer.ApplyOpts) (syncer.RestoreResult, error) {

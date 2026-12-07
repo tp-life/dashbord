@@ -308,132 +308,242 @@ func (a *ProjectsAdapter) ExportEntity(ctx context.Context, entityType, entityID
 }
 
 func (a *ProjectsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
-	localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
-
-	if rec.Deleted {
-		if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		var err error
-		switch rec.EntityType {
-		case "git_account":
-			err = a.st.SyncDeleteGitAccount(rec.EntityID)
-		case "project":
-			err = a.st.SyncDeleteProject(rec.EntityID)
-		case "milestone":
-			err = a.st.SyncDeleteMilestone(rec.EntityID)
-		case "task":
-			err = a.st.SyncDeleteTask(rec.EntityID)
-		default:
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		if err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-	}
-
-	if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
-		return syncer.ApplyResult{Applied: false}, nil
-	}
-	if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
-		return syncer.ApplyResult{Applied: false}, nil
-	}
-
 	switch rec.EntityType {
 	case "git_account":
 		var p gitAccountPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 		}
-		includeSecrets := opts.IncludeCredentials && p.HasSecrets
-		err := a.st.SyncUpsertGitAccount(store.GitAccount{
-			ID:              rec.EntityID,
-			Name:            p.Name,
-			Provider:        p.Provider,
-			BaseURL:         p.BaseURL,
-			Username:        p.Username,
-			Token:           p.Token,
-			DefaultProtocol: p.DefaultProtocol,
-			SSHKeyID:        p.SSHKeyID,
-			ViaProxy:        p.ViaProxy,
-			CreatedAt:       p.CreatedAt,
-		}, includeSecrets)
-		if err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModProjects, EntityType: "git_account", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				accs, err := a.st.ListGitAccounts()
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				for _, acc := range accs {
+					if acc.ID == rec.EntityID {
+						lp := toGitAccountPayload(acc, opts.IncludeCredentials)
+						raw, h := marshalAndHash(lp)
+						return true, h, raw, lp.Name, nil
+					}
+				}
+				return false, "", nil, "", nil
+			},
+			RemoteLabel: func() string { return p.Name },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertGitAccount(store.GitAccount{
+					ID: rec.EntityID, Name: p.Name, Provider: p.Provider, BaseURL: p.BaseURL,
+					Username: p.Username, Token: p.Token, DefaultProtocol: p.DefaultProtocol,
+					SSHKeyID: p.SSHKeyID, ViaProxy: p.ViaProxy, CreatedAt: p.CreatedAt,
+				}, opts.IncludeCredentials && p.HasSecrets)
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteGitAccount(rec.EntityID) },
+		})
 
 	case "project":
 		var p projectPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 		}
-		includeSecrets := opts.IncludeCredentials && p.HasSecrets
-		_, err := a.st.SyncUpsertProject(fromProjectPayload(rec.EntityID, p), includeSecrets)
-		if err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		// Keep NewHash = rec.Hash; if slug was disambiguated locally, Push step propagates the adjusted slug cleanly.
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModProjects, EntityType: "project", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				projs, err := a.st.ListProjectsForSync()
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				for _, proj := range projs {
+					if proj.ID == rec.EntityID {
+						lp := toProjectPayload(proj, opts.IncludeCredentials)
+						raw, h := marshalAndHash(lp)
+						return true, h, raw, lp.Name, nil
+					}
+				}
+				return false, "", nil, "", nil
+			},
+			RemoteLabel: func() string { return p.Name },
+			ApplyRemote: func() (bool, error) {
+				_, err := a.st.SyncUpsertProject(fromProjectPayload(rec.EntityID, p), opts.IncludeCredentials && p.HasSecrets)
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteProject(rec.EntityID) },
+		})
 
 	case "milestone":
 		var p projectMilestonePayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 		}
-		err := a.st.SyncUpsertMilestone(store.Milestone{
-			ID:            rec.EntityID,
-			ProjectID:     p.ProjectID,
-			Title:         p.Title,
-			Description:   p.Description,
-			DueAt:         p.DueAt,
-			Done:          p.Done,
-			RemindMinutes: p.RemindMinutes,
-			SortOrder:     p.SortOrder,
-			CreatedAt:     p.CreatedAt,
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModProjects, EntityType: "milestone", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				list, err := a.st.ListMilestones("")
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				for _, m := range list {
+					if m.ID == rec.EntityID {
+						lp := toMilestonePayload(m)
+						raw, h := marshalAndHash(lp)
+						return true, h, raw, lp.Title, nil
+					}
+				}
+				return false, "", nil, "", nil
+			},
+			RemoteLabel: func() string { return p.Title },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertMilestone(store.Milestone{
+					ID: rec.EntityID, ProjectID: p.ProjectID, Title: p.Title, Description: p.Description,
+					DueAt: p.DueAt, Done: p.Done, RemindMinutes: p.RemindMinutes, SortOrder: p.SortOrder,
+					CreatedAt: p.CreatedAt,
+				})
+				if errors.Is(err, store.ErrNotFound) {
+					return false, nil
+				}
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteMilestone(rec.EntityID) },
 		})
-		if errors.Is(err, store.ErrNotFound) {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		if err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
 
 	case "task":
 		var p projectTaskPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 		}
-		_, err := a.st.SyncUpsertTask(store.Task{
-			ID:             rec.EntityID,
-			ProjectID:      p.ProjectID,
-			MilestoneID:    p.MilestoneID,
-			Number:         p.Number,
-			Title:          p.Title,
-			Description:    p.Description,
-			Status:         p.Status,
-			Priority:       p.Priority,
-			DueAt:          p.DueAt,
-			AllDay:         p.AllDay,
-			RemindMinutes:  p.RemindMinutes,
-			SortOrder:      p.SortOrder,
-			ClosedByCommit: p.ClosedByCommit,
-			DoneAt:         p.DoneAt,
-			CreatedAt:      p.CreatedAt,
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModProjects, EntityType: "task", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				tasks, err := a.st.ListTasks(store.TaskFilter{})
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				for _, tk := range tasks {
+					if tk.ID == rec.EntityID {
+						lp := toTaskPayload(tk)
+						raw, h := marshalAndHash(lp)
+						return true, h, raw, lp.Title, nil
+					}
+				}
+				return false, "", nil, "", nil
+			},
+			RemoteLabel: func() string { return p.Title },
+			ApplyRemote: func() (bool, error) {
+				_, err := a.st.SyncUpsertTask(store.Task{
+					ID: rec.EntityID, ProjectID: p.ProjectID, MilestoneID: p.MilestoneID, Number: p.Number,
+					Title: p.Title, Description: p.Description, Status: p.Status, Priority: p.Priority,
+					DueAt: p.DueAt, AllDay: p.AllDay, RemindMinutes: p.RemindMinutes, SortOrder: p.SortOrder,
+					ClosedByCommit: p.ClosedByCommit, DoneAt: p.DoneAt, CreatedAt: p.CreatedAt,
+				})
+				if errors.Is(err, store.ErrNotFound) {
+					return false, nil
+				}
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteTask(rec.EntityID) },
 		})
-		if errors.Is(err, store.ErrNotFound) {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		if err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		// Keep NewHash = rec.Hash; if task number was bumped on collision, Push step propagates the resolved number.
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
 	}
 
 	return syncer.ApplyResult{Applied: false}, nil
+}
+
+func (a *ProjectsAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, opts syncer.ApplyOpts) error {
+	switch entityType {
+	case "git_account":
+		if deleted {
+			if err := a.st.SyncDeleteGitAccount(entityID); err != nil {
+				return err
+			}
+			a.st.RecordSyncChange(store.SyncModProjects, "git_account", entityID, true)
+			return nil
+		}
+		var p gitAccountPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertGitAccount(store.GitAccount{
+			ID: entityID, Name: p.Name, Provider: p.Provider, BaseURL: p.BaseURL,
+			Username: p.Username, Token: p.Token, DefaultProtocol: p.DefaultProtocol,
+			SSHKeyID: p.SSHKeyID, ViaProxy: p.ViaProxy, CreatedAt: p.CreatedAt,
+		}, opts.IncludeCredentials && p.HasSecrets); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModProjects, "git_account", entityID, false)
+		return nil
+
+	case "project":
+		if deleted {
+			if err := a.st.SyncDeleteProject(entityID); err != nil {
+				return err
+			}
+			a.st.RecordSyncChange(store.SyncModProjects, "project", entityID, true)
+			return nil
+		}
+		var p projectPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if _, err := a.st.SyncUpsertProject(fromProjectPayload(entityID, p), opts.IncludeCredentials && p.HasSecrets); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModProjects, "project", entityID, false)
+		return nil
+
+	case "milestone":
+		if deleted {
+			if err := a.st.SyncDeleteMilestone(entityID); err != nil {
+				return err
+			}
+			a.st.RecordSyncChange(store.SyncModProjects, "milestone", entityID, true)
+			return nil
+		}
+		var p projectMilestonePayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertMilestone(store.Milestone{
+			ID: entityID, ProjectID: p.ProjectID, Title: p.Title, Description: p.Description,
+			DueAt: p.DueAt, Done: p.Done, RemindMinutes: p.RemindMinutes, SortOrder: p.SortOrder,
+			CreatedAt: p.CreatedAt,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModProjects, "milestone", entityID, false)
+		return nil
+
+	case "task":
+		if deleted {
+			if err := a.st.SyncDeleteTask(entityID); err != nil {
+				return err
+			}
+			a.st.RecordSyncChange(store.SyncModProjects, "task", entityID, true)
+			return nil
+		}
+		var p projectTaskPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if _, err := a.st.SyncUpsertTask(store.Task{
+			ID: entityID, ProjectID: p.ProjectID, MilestoneID: p.MilestoneID, Number: p.Number,
+			Title: p.Title, Description: p.Description, Status: p.Status, Priority: p.Priority,
+			DueAt: p.DueAt, AllDay: p.AllDay, RemindMinutes: p.RemindMinutes, SortOrder: p.SortOrder,
+			ClosedByCommit: p.ClosedByCommit, DoneAt: p.DoneAt, CreatedAt: p.CreatedAt,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModProjects, "task", entityID, false)
+		return nil
+	}
+	return nil
 }
 
 func (a *ProjectsAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {

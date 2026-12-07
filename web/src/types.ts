@@ -293,8 +293,23 @@ export interface SyncConflict {
   entity_type: string
   entity_id: string
   copy_id?: string
+  kind?: 'note_copy' | 'edit_conflict' | 'delete_vs_edit' | 'field_conflict' | 'proxyd_pending' | string
+  winner?: 'local' | 'remote' | 'merged' | 'pending' | string
   summary: string
+  local_hlc?: string
+  remote_hlc?: string
+  local_at?: string
+  remote_at?: string
+  remote_device_name?: string
+  local_deleted?: boolean
+  remote_deleted?: boolean
+  local_preview?: Record<string, unknown> | null
+  remote_preview?: Record<string, unknown> | null
+  current_preview?: Record<string, unknown> | null
+  can_resolve?: boolean
   resolved: boolean
+  resolution?: string
+  resolved_at?: string
   created_at: string
 }
 

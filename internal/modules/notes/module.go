@@ -287,21 +287,24 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusConflict, errors.New("笔记在回收站中，请先恢复再编辑"))
 			return
 		}
-		if p.Content != nil {
+		if p.Content != nil && !cur.Locked && *p.Content != cur.Content {
 			m.snapshotBeforeEdit(cur)
 		}
 	}
 	var plain *string
 	if p.Content != nil && cur.Locked {
 		// Content of a locked note is sealed with the unlock session's key before storing.
-		_, key, err := m.noteContent(r, cur)
+		curPlain, key, err := m.noteContent(r, cur)
 		if err != nil {
 			writeLockErr(w, err)
 			return
 		}
-		if p.Sealed, err = seal(key, []byte(*p.Content), noteAAD(id)); err != nil {
-			httpx.WriteErr(w, http.StatusInternalServerError, err)
-			return
+		if *p.Content != curPlain {
+			m.snapshotBeforeEdit(cur)
+			if p.Sealed, err = seal(key, []byte(*p.Content), noteAAD(id)); err != nil {
+				httpx.WriteErr(w, http.StatusInternalServerError, err)
+				return
+			}
 		}
 		plain, p.Content = p.Content, nil
 	}

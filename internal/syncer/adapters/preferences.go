@@ -170,7 +170,7 @@ func (a *PreferencesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts
 	if a.st.HasAppSetting("notes") {
 		if ns, err := a.st.GetNotesSettings(); err == nil {
 			prev, _ := a.st.GetSyncState(store.SyncModPreferences, "pref", "notes_image_store")
-			if isCustomImageStore(ns.ImageStore) || prev != nil {
+			if isCustomImageStore(ns.ImageStore) || (prev != nil && prev.BaseHash != "") {
 				p := imageStorePrefPayload{
 					Type:       ns.ImageStore.Type,
 					Provider:   ns.ImageStore.Provider,
@@ -326,25 +326,55 @@ func (a *PreferencesAdapter) applyOne(rec syncer.ChangeRecord, opts syncer.Apply
 	return false, nil
 }
 
-func (a *PreferencesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
-	if rec.Deleted {
+var prefLabels = map[string]string{
+	"cloudflare":        "Cloudflare DNS 配置",
+	"ai":                "AI 模型配置",
+	"github":            "GitHub 访问配置",
+	"notes_image_store": "笔记图床配置",
+	"workbench_layout":  "首页工作台布局",
+	"sidebar_order":     "侧栏顺序",
+	"weekly_review":     "每周回顾设置",
+}
+
+func (a *PreferencesAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
+	if rec.Deleted || rec.EntityType != "pref" {
 		return syncer.ApplyResult{Applied: false}, nil
 	}
-	localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
-	if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, localHLC) <= 0 {
-		return syncer.ApplyResult{Applied: false}, nil
+	lbl := prefLabels[rec.EntityID]
+	if lbl == "" {
+		lbl = rec.EntityID
 	}
-	if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
-		return syncer.ApplyResult{Applied: false}, nil
+	return applyStandardLWW(lwwEntitySpec{
+		Module: store.SyncModPreferences, EntityType: "pref", Rec: rec, Base: base, Opts: opts,
+		LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+			cur, err := a.ExportEntity(ctx, "pref", rec.EntityID, syncer.ExportOpts{IncludeCredentials: opts.IncludeCredentials})
+			if err != nil {
+				return false, "", nil, lbl, err
+			}
+			if cur == nil {
+				return false, "", nil, lbl, nil
+			}
+			return true, cur.Hash, cur.Payload, lbl, nil
+		},
+		RemoteLabel: func() string { return lbl },
+		ApplyRemote: func() (bool, error) {
+			return a.applyOne(rec, opts)
+		},
+	})
+}
+
+func (a *PreferencesAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, opts syncer.ApplyOpts) error {
+	if deleted || entityType != "pref" {
+		return nil
 	}
-	applied, err := a.applyOne(rec, opts)
+	ok, err := a.applyOne(syncer.ChangeRecord{EntityType: entityType, EntityID: entityID, Payload: payload}, opts)
 	if err != nil {
-		return syncer.ApplyResult{}, err
+		return err
 	}
-	if !applied {
-		return syncer.ApplyResult{Applied: false}, nil
+	if ok {
+		a.st.RecordSyncChange(store.SyncModPreferences, "pref", entityID, false)
 	}
-	return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+	return nil
 }
 
 func (a *PreferencesAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {

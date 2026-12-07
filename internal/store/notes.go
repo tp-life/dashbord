@@ -520,20 +520,32 @@ func (s *Store) CreateNoteWithID(n Note) (*Note, error) {
 }
 
 // UpdateNote applies p to the note and returns the result.
+// If no field actually changed, returns the existing note without bumping updated_at or emitting sync changes.
 func (s *Store) UpdateNote(id string, p NotePatch) (*Note, error) {
 	n, err := s.GetNote(id)
 	if err != nil {
 		return nil, err
 	}
+	changed := false
 	if p.Title != nil {
+		if *p.Title != n.Title {
+			changed = true
+		}
 		n.Title = *p.Title
 	}
 	if p.Icon != nil {
-		n.Icon = strings.TrimSpace(*p.Icon)
+		trimmed := strings.TrimSpace(*p.Icon)
+		if trimmed != n.Icon {
+			changed = true
+		}
+		n.Icon = trimmed
 	}
 	if p.Content != nil {
 		if n.Locked {
 			return nil, ErrNoteLocked
+		}
+		if *p.Content != n.Content {
+			changed = true
 		}
 		n.Content = *p.Content
 	}
@@ -544,8 +556,12 @@ func (s *Store) UpdateNote(id string, p NotePatch) (*Note, error) {
 		if len(p.Sealed) > maxNoteContent+64 {
 			return nil, errors.New("笔记内容过大（上限 4 MB）")
 		}
+		changed = true
 	}
 	if p.Pinned != nil {
+		if *p.Pinned != n.Pinned {
+			changed = true
+		}
 		n.Pinned = *p.Pinned
 	}
 	if p.ParentID != nil && *p.ParentID != n.ParentID {
@@ -553,9 +569,13 @@ func (s *Store) UpdateNote(id string, p NotePatch) (*Note, error) {
 			return nil, err
 		}
 		n.ParentID = *p.ParentID
+		changed = true
 	}
 	if err := validateNote(n); err != nil {
 		return nil, err
+	}
+	if !changed {
+		return n, nil
 	}
 	n.UpdatedAt = time.Now().UTC()
 	if p.Sealed != nil {

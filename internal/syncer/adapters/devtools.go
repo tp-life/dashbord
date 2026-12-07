@@ -232,60 +232,74 @@ func (a *DevtoolsAdapter) ExportEntity(_ context.Context, entityType, entityID s
 func (a *DevtoolsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
 	switch rec.EntityType {
 	case "collection":
-		if rec.Deleted {
-			_ = a.st.SyncDeleteDevtoolsCollection(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p dtCollectionPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetDevtoolsCollection(rec.EntityID, opts.IncludeCredentials); err == nil && cur != nil {
-			if h, _ := syncer.CanonicalHash(toDTCollectionPayload(*cur, opts.IncludeCredentials)); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
-			}
-			if base != nil && base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-				return syncer.ApplyResult{Applied: false}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
 		}
-		updateSecret := opts.IncludeCredentials && p.Auth.Secret != ""
-		if err := a.st.SyncUpsertDevtoolsCollection(store.DevtoolsCollection{
-			ID: rec.EntityID, Name: p.Name, DefaultHeaders: p.DefaultHeaders, Auth: p.Auth, Sort: p.Sort, CreatedAt: p.CreatedAt,
-		}, updateSecret); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModDevtools, EntityType: "collection", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetDevtoolsCollection(rec.EntityID, opts.IncludeCredentials)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := toDTCollectionPayload(*cur, opts.IncludeCredentials)
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, cur.Name, nil
+			},
+			RemoteLabel: func() string { return p.Name },
+			ApplyRemote: func() (bool, error) {
+				updateSecret := opts.IncludeCredentials && p.Auth.Secret != ""
+				err := a.st.SyncUpsertDevtoolsCollection(store.DevtoolsCollection{
+					ID: rec.EntityID, Name: p.Name, DefaultHeaders: p.DefaultHeaders, Auth: p.Auth, Sort: p.Sort, CreatedAt: p.CreatedAt,
+				}, updateSecret)
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteDevtoolsCollection(rec.EntityID) },
+		})
 
 	case "folder":
-		if rec.Deleted {
-			_ = a.st.SyncDeleteDevtoolsFolder(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p dtFolderPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetDevtoolsFolder(rec.EntityID); err == nil && cur != nil {
-			curP := dtFolderPayload{CollectionID: cur.CollectionID, ParentID: cur.ParentID, Name: cur.Name, Sort: cur.Sort}
-			if h, _ := syncer.CanonicalHash(curP); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
 		}
-		if err := a.st.SyncUpsertDevtoolsFolder(store.DevtoolsFolder{
-			ID: rec.EntityID, CollectionID: p.CollectionID, ParentID: p.ParentID, Name: p.Name, Sort: p.Sort,
-		}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModDevtools, EntityType: "folder", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetDevtoolsFolder(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := dtFolderPayload{CollectionID: cur.CollectionID, ParentID: cur.ParentID, Name: cur.Name, Sort: cur.Sort}
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, cur.Name, nil
+			},
+			RemoteLabel: func() string { return p.Name },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertDevtoolsFolder(store.DevtoolsFolder{
+					ID: rec.EntityID, CollectionID: p.CollectionID, ParentID: p.ParentID, Name: p.Name, Sort: p.Sort,
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteDevtoolsFolder(rec.EntityID) },
+		})
 
 	case "request":
-		if rec.Deleted {
-			_ = a.st.SyncDeleteDevtoolsRequest(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var remote dtRequestPayload
-		if err := json.Unmarshal(rec.Payload, &remote); err != nil {
-			return syncer.ApplyResult{}, err
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &remote); err != nil {
+				return syncer.ApplyResult{}, err
+			}
 		}
 		local, err := a.st.GetDevtoolsRequest(rec.EntityID, opts.IncludeCredentials)
 		if errors.Is(err, store.ErrNotFound) {
@@ -293,9 +307,61 @@ func (a *DevtoolsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 		} else if err != nil {
 			return syncer.ApplyResult{}, err
 		}
-		if local == nil {
+		var localRaw json.RawMessage
+		var localHash, localLabel string
+		if local != nil {
+			lp := toDTRequestPayload(*local, opts.IncludeCredentials)
+			localRaw, localHash = marshalAndHash(lp)
+			localLabel = local.Name
+			if localLabel == "" {
+				localLabel = local.Method + " " + local.URL
+			}
+		}
+		dec := syncer.DecideEntity(syncer.DecideInput{
+			Rec:           rec,
+			Base:          base,
+			LocalExists:   local != nil,
+			LocalHash:     localHash,
+			LocalDeviceID: opts.LocalDeviceID,
+			SupportsMerge: true,
+		})
+		label := localLabel
+		if label == "" {
+			label = remote.Name
+			if label == "" {
+				label = remote.Method + " " + remote.URL
+			}
+		}
+		switch dec.Kind {
+		case syncer.DecisionSkip:
+			return syncer.ApplyResult{Applied: false}, nil
+		case syncer.DecisionConverge:
+			h := rec.Hash
+			if rec.Deleted {
+				h = "deleted"
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: h, NewHLC: dec.BestHLC}, nil
+		case syncer.DecisionDeleteLocal:
+			_ = a.st.SyncDeleteDevtoolsRequest(rec.EntityID)
+			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
+		case syncer.DecisionKeepLocal:
+			var conf *store.SyncConflict
+			if dec.Conflict {
+				conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+					Module: store.SyncModDevtools, EntityType: "request", EntityID: rec.EntityID,
+					Kind: dec.ConflictKind, Winner: "local", Label: label,
+					LocalPayload: localRaw, RemotePayload: nil,
+					LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+				})
+			}
+			baseHash := rec.Hash
+			if rec.Deleted {
+				baseHash = "deleted"
+			}
+			return syncer.ApplyResult{Applied: false, NeedsPush: true, NewHash: baseHash, NewHLC: rec.HLC, Conflict: conf}, nil
+		case syncer.DecisionApplyRemote:
 			updateSecret := opts.IncludeCredentials && remote.Auth.Secret != ""
-			err := a.st.SyncUpsertDevtoolsRequest(store.DevtoolsRequest{
+			err = a.st.SyncUpsertDevtoolsRequest(store.DevtoolsRequest{
 				ID: rec.EntityID, CollectionID: remote.CollectionID, FolderID: remote.FolderID,
 				Name: remote.Name, Method: remote.Method, URL: remote.URL,
 				Params: remote.Params, Headers: remote.Headers, Body: remote.Body,
@@ -305,138 +371,300 @@ func (a *DevtoolsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 			if err != nil {
 				return syncer.ApplyResult{}, err
 			}
-			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
-		if h, _ := syncer.CanonicalHash(toDTRequestPayload(*local, opts.IncludeCredentials)); h == rec.Hash {
-			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
-		}
-		if base != nil && base.LocalDirty {
-			merged, updateSec := mergeDevtoolsRequest(*local, remote, opts.IncludeCredentials)
+			var conf *store.SyncConflict
+			if dec.Conflict {
+				conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+					Module: store.SyncModDevtools, EntityType: "request", EntityID: rec.EntityID,
+					Kind: dec.ConflictKind, Winner: "remote", Label: label,
+					LocalPayload: localRaw, RemotePayload: rec.Payload,
+					LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+				})
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, Conflict: conf, NotifyChange: true}, nil
+		case syncer.DecisionMerge:
+			remoteHLCNewer := dec.LocalHLC == "" || syncer.CompareHLC(rec.HLC, dec.LocalHLC) >= 0
+			merged, updateSec, collided := mergeDevtoolsRequest(*local, remote, opts.IncludeCredentials, remoteHLCNewer)
 			if err := a.st.SyncUpsertDevtoolsRequest(merged, updateSec); err != nil {
 				return syncer.ApplyResult{}, err
 			}
-			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+			var conf *store.SyncConflict
+			if collided {
+				winner := "local"
+				if remoteHLCNewer {
+					winner = "remote"
+				}
+				conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+					Module: store.SyncModDevtools, EntityType: "request", EntityID: rec.EntityID,
+					Kind: "field_conflict", Winner: winner, Label: label,
+					LocalPayload: localRaw, RemotePayload: rec.Payload,
+					LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+				})
+			}
+			mergedHash, _ := syncer.CanonicalHash(toDTRequestPayload(merged, opts.IncludeCredentials))
+			needsPush := mergedHash != rec.Hash
+			newHash := mergedHash
+			if needsPush {
+				newHash = rec.Hash
+			}
+			return syncer.ApplyResult{
+				Applied:      true,
+				NeedsPush:    needsPush,
+				NewHash:      newHash,
+				NewHLC:       dec.BestHLC,
+				Conflict:     conf,
+				NotifyChange: true,
+			}, nil
 		}
-		if base != nil && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
-		updateSecret := opts.IncludeCredentials && remote.Auth.Secret != ""
-		err = a.st.SyncUpsertDevtoolsRequest(store.DevtoolsRequest{
-			ID: rec.EntityID, CollectionID: remote.CollectionID, FolderID: remote.FolderID,
-			Name: remote.Name, Method: remote.Method, URL: remote.URL,
-			Params: remote.Params, Headers: remote.Headers, Body: remote.Body,
-			Auth: remote.Auth, Options: remote.Options, Sort: remote.Sort,
-			FieldTS: remote.FieldTS, CreatedAt: remote.CreatedAt,
-		}, updateSecret)
-		if err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return syncer.ApplyResult{Applied: false}, nil
 
 	case "env":
-		if rec.Deleted {
-			_ = a.st.SyncDeleteDevtoolsEnv(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p dtEnvPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetDevtoolsEnv(rec.EntityID); err == nil && cur != nil {
-			if h, _ := syncer.CanonicalHash(dtEnvPayload{Name: cur.Name, Sort: cur.Sort, CreatedAt: cur.CreatedAt}); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
 		}
-		if err := a.st.SyncUpsertDevtoolsEnv(store.DevtoolsEnv{ID: rec.EntityID, Name: p.Name, Sort: p.Sort, CreatedAt: p.CreatedAt}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModDevtools, EntityType: "env", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetDevtoolsEnv(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := dtEnvPayload{Name: cur.Name, Sort: cur.Sort, CreatedAt: cur.CreatedAt}
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, cur.Name, nil
+			},
+			RemoteLabel: func() string { return p.Name },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertDevtoolsEnv(store.DevtoolsEnv{ID: rec.EntityID, Name: p.Name, Sort: p.Sort, CreatedAt: p.CreatedAt})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteDevtoolsEnv(rec.EntityID) },
+		})
 
 	case "var":
-		if rec.Deleted {
-			_ = a.st.SyncDeleteDevtoolsVar(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p dtVarPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetDevtoolsVar(rec.EntityID, opts.IncludeCredentials); err == nil && cur != nil {
-			if h, _ := syncer.CanonicalHash(toDTVarPayload(*cur, opts.IncludeCredentials)); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
-			}
-			if base != nil && base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-				return syncer.ApplyResult{Applied: false}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
 		}
-		// When credentials sync is OFF and variable is secret, DO NOT overwrite existing local secret!
-		updateSecret := !p.Secret || (opts.IncludeCredentials && p.Value != "")
-		if err := a.st.SyncUpsertDevtoolsVar(store.DevtoolsVar{
-			ID: rec.EntityID, Scope: p.Scope, ScopeID: p.ScopeID, Key: p.Key,
-			Value: p.Value, Secret: p.Secret, HasSecret: p.HasSecret, Enabled: p.Enabled,
-		}, updateSecret); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModDevtools, EntityType: "var", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetDevtoolsVar(rec.EntityID, opts.IncludeCredentials)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := toDTVarPayload(*cur, opts.IncludeCredentials)
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, cur.Key, nil
+			},
+			RemoteLabel: func() string { return p.Key },
+			ApplyRemote: func() (bool, error) {
+				updateSecret := !p.Secret || (opts.IncludeCredentials && p.Value != "")
+				err := a.st.SyncUpsertDevtoolsVar(store.DevtoolsVar{
+					ID: rec.EntityID, Scope: p.Scope, ScopeID: p.ScopeID, Key: p.Key,
+					Value: p.Value, Secret: p.Secret, HasSecret: p.HasSecret, Enabled: p.Enabled,
+				}, updateSecret)
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteDevtoolsVar(rec.EntityID) },
+		})
 
 	case "github_settings":
-		if base != nil && base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
 		var cfg store.DevtoolsGitHubSettings
-		if err := json.Unmarshal(rec.Payload, &cfg); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetDevtoolsGitHubSettings(); err == nil {
-			if h, _ := syncer.CanonicalHash(cur); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &cfg); err != nil {
+				return syncer.ApplyResult{}, err
 			}
 		}
-		if err := a.st.SyncSaveDevtoolsGitHubSettings(cfg); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModDevtools, EntityType: "github_settings", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetDevtoolsGitHubSettings()
+				if err != nil {
+					return false, "", nil, "GitHub 关注设置", nil
+				}
+				raw, h := marshalAndHash(cur)
+				return true, h, raw, "GitHub 关注设置", nil
+			},
+			RemoteLabel: func() string { return "GitHub 关注设置" },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncSaveDevtoolsGitHubSettings(cfg)
+				return err == nil, err
+			},
+		})
 	}
 	return syncer.ApplyResult{}, nil
 }
 
-func mergeDevtoolsRequest(local store.DevtoolsRequest, remote dtRequestPayload, includeCreds bool) (store.DevtoolsRequest, bool) {
+func mergeDevtoolsRequest(local store.DevtoolsRequest, remote dtRequestPayload, includeCreds, remoteHLCNewer bool) (store.DevtoolsRequest, bool, bool) {
 	out := local
 	mergedTS := map[string]int64{}
 	for k, v := range local.FieldTS {
 		mergedTS[k] = v
 	}
-	pick := func(group string) bool {
+	collided := false
+	pick := func(group string, differs bool) bool {
 		rt := remote.FieldTS[group]
 		lt := local.FieldTS[group]
-		if rt > lt {
-			mergedTS[group] = rt
+		if differs && rt > 0 && lt > 0 {
+			collided = true
+		}
+		if rt > lt || (rt == lt && differs && remoteHLCNewer) {
+			if rt > mergedTS[group] {
+				mergedTS[group] = rt
+			}
 			return true
 		}
 		return false
 	}
-	if pick("meta") {
+	metaDiff := local.Name != remote.Name || local.Method != remote.Method || local.URL != remote.URL || local.FolderID != remote.FolderID
+	if pick("meta", metaDiff) {
 		out.Name, out.Method, out.URL, out.FolderID = remote.Name, remote.Method, remote.URL, remote.FolderID
 	}
-	if pick("params") {
+	lpH, _ := syncer.CanonicalHash(local.Params)
+	rpH, _ := syncer.CanonicalHash(remote.Params)
+	if pick("params", lpH != rpH) {
 		out.Params = remote.Params
 	}
-	if pick("headers") {
+	lhH, _ := syncer.CanonicalHash(local.Headers)
+	rhH, _ := syncer.CanonicalHash(remote.Headers)
+	if pick("headers", lhH != rhH) {
 		out.Headers = remote.Headers
 	}
-	if pick("body") {
+	lbH, _ := syncer.CanonicalHash(local.Body)
+	rbH, _ := syncer.CanonicalHash(remote.Body)
+	if pick("body", lbH != rbH) {
 		out.Body = remote.Body
 	}
 	updateSec := false
-	if pick("auth") {
+	laH, _ := syncer.CanonicalHash(redactAuth(local.Auth, includeCreds))
+	raH, _ := syncer.CanonicalHash(redactAuth(remote.Auth, includeCreds))
+	if pick("auth", laH != raH) {
 		out.Auth = remote.Auth
 		updateSec = includeCreds && remote.Auth.Secret != ""
 	}
-	if pick("options") {
+	loH, _ := syncer.CanonicalHash(local.Options)
+	roH, _ := syncer.CanonicalHash(remote.Options)
+	if pick("options", loH != roH) {
 		out.Options = remote.Options
 	}
 	out.FieldTS = mergedTS
-	return out, updateSec
+	return out, updateSec, collided
+}
+
+func (a *DevtoolsAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, opts syncer.ApplyOpts) error {
+	switch entityType {
+	case "collection":
+		if deleted {
+			_ = a.st.SyncDeleteDevtoolsCollection(entityID)
+			a.st.RecordSyncChange(store.SyncModDevtools, "collection", entityID, true)
+			return nil
+		}
+		var p dtCollectionPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertDevtoolsCollection(store.DevtoolsCollection{
+			ID: entityID, Name: p.Name, DefaultHeaders: p.DefaultHeaders, Auth: p.Auth, Sort: p.Sort, CreatedAt: p.CreatedAt,
+		}, opts.IncludeCredentials && p.Auth.Secret != ""); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModDevtools, "collection", entityID, false)
+		return nil
+	case "folder":
+		if deleted {
+			_ = a.st.SyncDeleteDevtoolsFolder(entityID)
+			a.st.RecordSyncChange(store.SyncModDevtools, "folder", entityID, true)
+			return nil
+		}
+		var p dtFolderPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertDevtoolsFolder(store.DevtoolsFolder{
+			ID: entityID, CollectionID: p.CollectionID, ParentID: p.ParentID, Name: p.Name, Sort: p.Sort,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModDevtools, "folder", entityID, false)
+		return nil
+	case "request":
+		if deleted {
+			_ = a.st.SyncDeleteDevtoolsRequest(entityID)
+			a.st.RecordSyncChange(store.SyncModDevtools, "request", entityID, true)
+			return nil
+		}
+		var p dtRequestPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertDevtoolsRequest(store.DevtoolsRequest{
+			ID: entityID, CollectionID: p.CollectionID, FolderID: p.FolderID,
+			Name: p.Name, Method: p.Method, URL: p.URL,
+			Params: p.Params, Headers: p.Headers, Body: p.Body,
+			Auth: p.Auth, Options: p.Options, Sort: p.Sort,
+			FieldTS: p.FieldTS, CreatedAt: p.CreatedAt,
+		}, opts.IncludeCredentials && p.Auth.Secret != ""); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModDevtools, "request", entityID, false)
+		return nil
+	case "env":
+		if deleted {
+			_ = a.st.SyncDeleteDevtoolsEnv(entityID)
+			a.st.RecordSyncChange(store.SyncModDevtools, "env", entityID, true)
+			return nil
+		}
+		var p dtEnvPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertDevtoolsEnv(store.DevtoolsEnv{ID: entityID, Name: p.Name, Sort: p.Sort, CreatedAt: p.CreatedAt}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModDevtools, "env", entityID, false)
+		return nil
+	case "var":
+		if deleted {
+			_ = a.st.SyncDeleteDevtoolsVar(entityID)
+			a.st.RecordSyncChange(store.SyncModDevtools, "var", entityID, true)
+			return nil
+		}
+		var p dtVarPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		updateSecret := !p.Secret || (opts.IncludeCredentials && p.Value != "")
+		if err := a.st.SyncUpsertDevtoolsVar(store.DevtoolsVar{
+			ID: entityID, Scope: p.Scope, ScopeID: p.ScopeID, Key: p.Key,
+			Value: p.Value, Secret: p.Secret, HasSecret: p.HasSecret, Enabled: p.Enabled,
+		}, updateSecret); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModDevtools, "var", entityID, false)
+		return nil
+	case "github_settings":
+		var cfg store.DevtoolsGitHubSettings
+		if err := json.Unmarshal(payload, &cfg); err != nil {
+			return err
+		}
+		if err := a.st.SyncSaveDevtoolsGitHubSettings(cfg); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModDevtools, "github_settings", "devtools_github", false)
+		return nil
+	}
+	return nil
 }
 
 func (a *DevtoolsAdapter) RestoreSnapshot(ctx context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {

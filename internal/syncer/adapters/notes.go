@@ -92,6 +92,23 @@ func rowFromPayload(id string, p notePayload, updatedAt time.Time) store.NoteSyn
 	}
 }
 
+func noteBodyHash(p notePayload) string {
+	h, _ := syncer.CanonicalHash(struct {
+		Content  string `json:"content"`
+		LockIter int    `json:"lock_iter,omitempty"`
+		LockSalt []byte `json:"lock_salt,omitempty"`
+		LockData []byte `json:"lock_data,omitempty"`
+		LockAAD  string `json:"lock_aad,omitempty"`
+	}{
+		Content:  p.Content,
+		LockIter: p.LockIter,
+		LockSalt: p.LockSalt,
+		LockData: p.LockData,
+		LockAAD:  p.LockAAD,
+	})
+	return h
+}
+
 func (a *NotesAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
 	rows, err := a.st.ListAllNotesForSync()
 	if err != nil {
@@ -111,6 +128,7 @@ func (a *NotesAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]sync
 		out = append(out, syncer.ChangeRecord{
 			EntityType: "note",
 			EntityID:   r.ID,
+			FieldHLCs:  map[string]string{"body_hash": noteBodyHash(p)},
 			Hash:       h,
 			Payload:    raw,
 		})
@@ -151,7 +169,13 @@ func (a *NotesAdapter) ExportEntity(_ context.Context, entityType, entityID stri
 	p := toNotePayload(*r)
 	raw, _ := json.Marshal(p)
 	h, _ := syncer.CanonicalHash(p)
-	return &syncer.ChangeRecord{EntityType: "note", EntityID: r.ID, Hash: h, Payload: raw}, nil
+	return &syncer.ChangeRecord{
+		EntityType: "note",
+		EntityID:   r.ID,
+		FieldHLCs:  map[string]string{"body_hash": noteBodyHash(p)},
+		Hash:       h,
+		Payload:    raw,
+	}, nil
 }
 
 func bodyDiffers(a, b notePayload) bool {
@@ -163,23 +187,100 @@ func bodyDiffers(a, b notePayload) bool {
 
 func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
 	if rec.EntityType == "settings" {
-		if base != nil && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
+		ns, _ := a.st.GetNotesSettings()
+		localTP := notesTypographyPayload{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Width: ns.Width}
+		localHash, _ := syncer.CanonicalHash(localTP)
+		localRaw, _ := json.Marshal(localTP)
+		dec := syncer.DecideEntity(syncer.DecideInput{
+			Rec:           rec,
+			Base:          base,
+			LocalExists:   a.st.HasAppSetting("notes"),
+			LocalHash:     localHash,
+			LocalDeviceID: opts.LocalDeviceID,
+		})
+		switch dec.Kind {
+		case syncer.DecisionSkip:
 			return syncer.ApplyResult{Applied: false}, nil
+		case syncer.DecisionConverge:
+			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: dec.BestHLC}, nil
+		case syncer.DecisionKeepLocal:
+			var conf *store.SyncConflict
+			if dec.Conflict {
+				conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+					Module: store.SyncModNotes, EntityType: "settings", EntityID: "typography",
+					Kind: dec.ConflictKind, Winner: "local", Label: "笔记排版外观",
+					LocalPayload: localRaw, RemotePayload: rec.Payload,
+					LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+				})
+			}
+			return syncer.ApplyResult{Applied: false, NeedsPush: true, NewHash: rec.Hash, NewHLC: rec.HLC, Conflict: conf}, nil
+		case syncer.DecisionApplyRemote:
+			var tp notesTypographyPayload
+			if err := json.Unmarshal(rec.Payload, &tp); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			if err := a.st.SyncSaveNotesTypography(tp.Theme, tp.CodeTheme, tp.Width); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			var conf *store.SyncConflict
+			if dec.Conflict {
+				conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+					Module: store.SyncModNotes, EntityType: "settings", EntityID: "typography",
+					Kind: dec.ConflictKind, Winner: "remote", Label: "笔记排版外观",
+					LocalPayload: localRaw, RemotePayload: rec.Payload,
+					LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+				})
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, Conflict: conf, NotifyChange: true}, nil
 		}
-		var tp notesTypographyPayload
-		if err := json.Unmarshal(rec.Payload, &tp); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if err := a.st.SyncSaveNotesTypography(tp.Theme, tp.CodeTheme, tp.Width); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return syncer.ApplyResult{Applied: false}, nil
 	}
 
+	localRow, err := a.st.GetNoteForSync(rec.EntityID)
+	if errors.Is(err, store.ErrNotFound) {
+		localRow = nil
+	} else if err != nil {
+		return syncer.ApplyResult{}, err
+	}
+
+	recTime := syncer.RecordTime(rec)
+	localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
+
 	if rec.Deleted {
-		// Tombstone (permanent purge) wins deterministically over concurrent restore/edit.
-		// Preserve a local safety revision before deleting so the user can still recover locally for 7 days.
-		if localRow, err := a.st.GetNoteForSync(rec.EntityID); err == nil && localRow != nil {
+		if localRow != nil {
+			localP := toNotePayload(*localRow)
+			localHash, _ := syncer.CanonicalHash(localP)
+			localRaw, _ := json.Marshal(localP)
+			curBodyHash := noteBodyHash(localP)
+			prevBodyHash := ""
+			if base != nil {
+				prevBodyHash = base.FieldHLCs["body_hash"]
+			}
+			// Edit-Wins over remote permanent purge when local has a substantive unpushed/concurrent
+			// body edit (active note whose body hash changed since baseline). Pure trash-restore
+			// without body edit yields to permanent purge while preserving a 7-day local safety revision.
+			localActiveBodyEdited := localP.DeletedAt == nil &&
+				base != nil && base.LocalDirty && base.BaseHash != "" && localHash != base.BaseHash &&
+				(prevBodyHash != "" && curBodyHash != prevBodyHash)
+			if localActiveBodyEdited {
+				label := localP.Title
+				if label == "" {
+					label = "无标题"
+				}
+				conf := syncer.NewConflictRecord(syncer.ConflictBuildParams{
+					Module: store.SyncModNotes, EntityType: "note", EntityID: rec.EntityID,
+					Kind: "delete_vs_edit", Winner: "local", Label: label,
+					LocalPayload: localRaw, RemotePayload: nil,
+					LocalHLC: localHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+				})
+				return syncer.ApplyResult{
+					Applied:   false,
+					NeedsPush: true,
+					NewHash:   "deleted",
+					NewHLC:    rec.HLC,
+					Conflict:  conf,
+				}, nil
+			}
 			dev := rec.DeviceName
 			if dev == "" {
 				dev = "另一设备"
@@ -201,23 +302,44 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 		return syncer.ApplyResult{}, err
 	}
 
-	localRow, err := a.st.GetNoteForSync(rec.EntityID)
-	if errors.Is(err, store.ErrNotFound) {
-		localRow = nil
-	} else if err != nil {
-		return syncer.ApplyResult{}, err
-	}
-
-	// Brand new note locally -> apply directly.
+	// Local note does not exist: check if it was purged offline vs genuinely brand new.
 	if localRow == nil {
-		if err := a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, remote, time.Now().UTC())); err != nil {
+		if base != nil && base.Deleted {
+			// Stale remote edit older than our pre-delete baseline -> do NOT resurrect!
+			if base.BaseHLC != "" && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
+				return syncer.ApplyResult{Applied: false}, nil
+			}
+			// Concurrent remote edit vs local offline purge -> Edit-Wins! Restore remote note & log conflict.
+			if err := a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, remote, recTime)); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			label := remote.Title
+			if label == "" {
+				label = "无标题"
+			}
+			conf := syncer.NewConflictRecord(syncer.ConflictBuildParams{
+				Module: store.SyncModNotes, EntityType: "note", EntityID: rec.EntityID,
+				Kind: "delete_vs_edit", Winner: "remote", Label: label,
+				LocalPayload: nil, RemotePayload: rec.Payload,
+				LocalHLC: localHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+			})
+			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, Conflict: conf, NotifyChange: true}, nil
+		}
+		if err := a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, remote, recTime)); err != nil {
 			return syncer.ApplyResult{}, err
 		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return syncer.ApplyResult{
+			Applied:      true,
+			NewHash:      rec.Hash,
+			NewHLC:       rec.HLC,
+			NewFieldHLCs: map[string]string{"body_hash": noteBodyHash(remote)},
+			NotifyChange: true,
+		}, nil
 	}
 
 	localP := toNotePayload(*localRow)
 	localHash, _ := syncer.CanonicalHash(localP)
+	localRaw, _ := json.Marshal(localP)
 
 	// Identical content already -> converge baseline with no write!
 	if localHash == rec.Hash {
@@ -225,13 +347,27 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 		if base != nil && syncer.CompareHLC(base.BaseHLC, bestHLC) > 0 {
 			bestHLC = base.BaseHLC
 		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: bestHLC}, nil
+		return syncer.ApplyResult{
+			Applied:      true,
+			NewHash:      rec.Hash,
+			NewHLC:       bestHLC,
+			NewFieldHLCs: map[string]string{"body_hash": noteBodyHash(localP)},
+		}, nil
 	}
 
-	// Determine whether local has an un-merged concurrent modification:
-	// Case A: local was edited offline and hasn't pushed yet (localDirty or localHash != base.BaseHash).
-	// Case B: local already pushed its own edit (base.BaseHLC) and remote was edited off an older ancestor (rec.BaseHLC != base.BaseHLC).
-	localUnpushed := base == nil || base.LocalDirty || (base.BaseHash != "" && localHash != base.BaseHash)
+	// Three-way content-hash guard: if localHash == base.BaseHash (not deleted), local has NO
+	// substantive modification even if LocalDirty was erroneously set -> clean fast-forward!
+	localUnpushed := false
+	switch {
+	case base == nil:
+		localUnpushed = false
+	case base.Deleted:
+		localUnpushed = true
+	case base.BaseHash != "":
+		localUnpushed = localHash != base.BaseHash
+	default:
+		localUnpushed = base.LocalDirty
+	}
 	bothPushedConcurrent := !localUnpushed && base != nil && base.BaseHLC != "" && rec.BaseHLC != "" && rec.BaseHLC != base.BaseHLC && base.BaseHLC != rec.HLC
 
 	savePreSyncRev := func() {
@@ -250,10 +386,16 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			return syncer.ApplyResult{Applied: false}, nil
 		}
 		savePreSyncRev()
-		if err := a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, remote, time.Now().UTC())); err != nil {
+		if err := a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, remote, recTime)); err != nil {
 			return syncer.ApplyResult{}, err
 		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return syncer.ApplyResult{
+			Applied:      true,
+			NewHash:      rec.Hash,
+			NewHLC:       rec.HLC,
+			NewFieldHLCs: map[string]string{"body_hash": noteBodyHash(remote)},
+			NotifyChange: true,
+		}, nil
 	}
 
 	// Concurrent modification! Check independent trash-vs-edit merge first:
@@ -285,88 +427,93 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 		if err := a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, merged, updAt)); err != nil {
 			return syncer.ApplyResult{}, err
 		}
-		// Record remote's hash/HLC as baseline: Step 2 (Diff & Push) will automatically detect
-		// mergedHash != rec.Hash and push the merged note with BaseHLC = rec.HLC and a strictly
-		// greater HLC so the peer fast-forwards cleanly without conflict!
+		// Keep NeedsPush=true so same-round subsequent remote logs don't overwrite the merged note,
+		// and Step 2 (Diff & Push) propagates the merged note cleanly to peers.
 		return syncer.ApplyResult{
 			Applied:      true,
+			NeedsPush:    true,
 			NewHash:      rec.Hash,
 			NewHLC:       rec.HLC,
 			NotifyChange: true,
 		}, nil
 	}
 
-	// If body did not diverge, resolve metadata (including trash/restore) via HLC LWW.
-	localHLC := ""
-	if base != nil {
-		localHLC = base.BaseHLC
-	}
-	if localUnpushed {
-		if opts.Clock != nil {
-			localHLC = opts.Clock.Next()
+	// True local edit HLC (never synthesized via Clock.Next() after Observe!).
+	if localHLC == "" && opts.Clock != nil {
+		// Cold-start local note with no prior sync_state: derive deterministic HLC from its real UpdatedAt.
+		t := localRow.UpdatedAt.UTC()
+		if t.IsZero() {
+			t = time.Now().UTC()
 		}
+		localHLC = syncer.HLC{WallMS: t.UnixMilli(), Counter: 0, DeviceID: opts.LocalDeviceID}.String()
 	}
 
 	if !bodyDiffers(localP, remote) {
-		// Only metadata differed -> LWW by HLC.
-		if syncer.CompareHLC(rec.HLC, localHLC) >= 0 {
-			_ = a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, remote, time.Now().UTC()))
-			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		// Only metadata differed -> LWW by true HLC + conflict backup trail.
+		label := localP.Title
+		if label == "" {
+			label = remote.Title
 		}
-		return syncer.ApplyResult{Applied: false}, nil
+		if syncer.CompareHLC(rec.HLC, localHLC) >= 0 {
+			_ = a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, remote, recTime))
+			conf := syncer.NewConflictRecord(syncer.ConflictBuildParams{
+				Module: store.SyncModNotes, EntityType: "note", EntityID: rec.EntityID,
+				Kind: "edit_conflict", Winner: "remote", Label: label,
+				LocalPayload: localRaw, RemotePayload: rec.Payload,
+				LocalHLC: localHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+			})
+			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, Conflict: conf, NotifyChange: true}, nil
+		}
+		conf := syncer.NewConflictRecord(syncer.ConflictBuildParams{
+			Module: store.SyncModNotes, EntityType: "note", EntityID: rec.EntityID,
+			Kind: "edit_conflict", Winner: "local", Label: label,
+			LocalPayload: localRaw, RemotePayload: rec.Payload,
+			LocalHLC: localHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+		})
+		return syncer.ApplyResult{Applied: false, NeedsPush: true, NewHash: rec.Hash, NewHLC: rec.HLC, Conflict: conf}, nil
 	}
 
 	// True concurrent body edit!
 	savePreSyncRev()
-	// Deterministic winner/loser selection by HLC so both sides converge to the EXACT same main note and conflict copy ID!
+	// Deterministic winner/loser selection by true HLC so the latest real edit keeps the main note
+	// and both sides converge to the EXACT same main note and conflict copy ID/title/hash!
 	var winner, loser notePayload
-	var winnerHLC, loserHLC, loserDevice string
-	var loserAt time.Time
-	var needPushCopy bool
+	var winnerHLC, loserHLC, loserDevice, winnerSide string
+	var winnerTime time.Time
 
-	if localUnpushed {
-		// Remote was pushed first; keep remote on main note and push our unpushed local edit as a conflict copy.
-		winner, winnerHLC = remote, rec.HLC
+	if syncer.CompareHLC(rec.HLC, localHLC) >= 0 {
+		winner, winnerHLC, winnerSide, winnerTime = remote, rec.HLC, "remote", recTime
 		loser, loserHLC = localP, localHLC
 		loserDevice = opts.LocalDeviceName
-		loserAt = time.Now().UTC()
-		needPushCopy = true
 	} else {
-		// Both sides already pushed their edits; both sides possess the exact pair (localHLC, rec.HLC)!
-		if syncer.CompareHLC(rec.HLC, localHLC) > 0 {
-			winner, winnerHLC = remote, rec.HLC
-			loser, loserHLC = localP, localHLC
-			loserDevice = opts.LocalDeviceName
-			loserAt = localRow.UpdatedAt.UTC()
-		} else {
-			winner, winnerHLC = localP, localHLC
-			loser, loserHLC = remote, rec.HLC
-			loserDevice = rec.DeviceName
-			loserAt = rec.At.UTC()
-		}
-		needPushCopy = false // Both sides deterministically derive the exact same conflict copy!
+		winner, winnerHLC, winnerSide, winnerTime = localP, localHLC, "local", localRow.UpdatedAt.UTC()
+		loser, loserHLC = remote, rec.HLC
+		loserDevice = rec.DeviceName
 	}
-
 	if loserDevice == "" {
 		loserDevice = "另一设备"
 	}
+	// Derive loserAt strictly from loserHLC so both devices format the exact same title & created_at!
+	loserAt := syncer.HLCTime(loserHLC)
 	if loserAt.IsZero() {
-		loserAt = time.Now().UTC()
+		loserAt = recTime
 	}
 
-	// 1. Write winner to main note_id.
-	if err := a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, winner, time.Now().UTC())); err != nil {
-		return syncer.ApplyResult{}, err
+	// 1. Write winner to main note_id (if remote won; if local won, local DB already holds winner).
+	if winnerSide == "remote" {
+		if err := a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, winner, winnerTime)); err != nil {
+			return syncer.ApplyResult{}, err
+		}
 	}
 	winnerHash, _ := syncer.CanonicalHash(winner)
 
-	// 2. Materialize loser at deterministic UUIDv5(note_id + ":" + loser_hlc) so copies never multiply!
+	// 2. Materialize loser at deterministic UUIDv5("note-conflict", note_id, loser_hlc) so copies never multiply!
 	copyID := syncer.DeterministicUUID5("note-conflict", rec.EntityID, loserHLC)
 	baseTitle := loser.Title
 	if baseTitle == "" {
 		baseTitle = "无标题"
 	}
-	copyTitle := fmt.Sprintf("%s (冲突副本 · %s %s)", baseTitle, loserDevice, loserAt.Format("01-02 15:04"))
+	copyTitle := fmt.Sprintf("%s (冲突副本 · %s %s)", baseTitle, loserDevice, loserAt.UTC().Format("01-02 15:04"))
 	copyLockAAD := ""
 	if loser.LockIter > 0 && len(loser.LockData) > 0 {
 		// Preserve the AES-GCM AAD binding from the original note so the conflict copy can still
@@ -380,7 +527,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 		ID: copyID, ParentID: winner.ParentID, Title: copyTitle, Icon: loser.Icon,
 		Content: loser.Content, Pinned: false, SortOrder: loser.SortOrder,
 		LockIter: loser.LockIter, LockSalt: loser.LockSalt, LockData: loser.LockData, LockAAD: copyLockAAD,
-		CreatedAt: loserAt.Truncate(time.Second), UpdatedAt: time.Now().UTC(),
+		CreatedAt: loserAt.UTC().Truncate(time.Second), UpdatedAt: loserAt.UTC().Truncate(time.Second),
 	}
 	if err := a.st.SyncUpsertNote(copyRow); err != nil {
 		return syncer.ApplyResult{}, err
@@ -390,7 +537,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 	copyHash, _ := syncer.CanonicalHash(copyP)
 
 	var extra []syncer.ChangeRecord
-	if needPushCopy {
+	if localUnpushed {
 		extra = append(extra, syncer.ChangeRecord{
 			EntityType: "note",
 			EntityID:   copyID,
@@ -399,10 +546,11 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			Payload:    copyRaw,
 			DeviceID:   opts.LocalDeviceID,
 			DeviceName: opts.LocalDeviceName,
-			At:         loserAt,
+			At:         loserAt.UTC(),
 		})
 	} else {
-		// Record baseline for the deterministic copy so neither side re-pushes it on the next sync!
+		// Both sides already pushed their edits; both sides deterministically derive the exact same
+		// conflict copy (same ID, title, created_at, hash), so record baseline to prevent re-push!
 		_ = a.st.UpsertSyncState(store.SyncState{
 			Module:     store.SyncModNotes,
 			EntityType: "note",
@@ -413,24 +561,87 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 		})
 	}
 
-	conflict := &store.SyncConflict{
-		ID:         syncer.DeterministicUUID5("conflict-row", rec.EntityID, loserHLC),
-		Module:     store.SyncModNotes,
-		EntityType: "note",
-		EntityID:   rec.EntityID,
-		CopyID:     copyID,
-		Summary:    fmt.Sprintf("笔记「%s」存在并发修改，已生成冲突副本", baseTitle),
-		CreatedAt:  time.Now().UTC(),
+	conflict := syncer.NewConflictRecord(syncer.ConflictBuildParams{
+		Module:           store.SyncModNotes,
+		EntityType:       "note",
+		EntityID:         rec.EntityID,
+		CopyID:           copyID,
+		Kind:             "note_copy",
+		Winner:           winnerSide,
+		Label:            baseTitle,
+		LocalPayload:     localRaw,
+		RemotePayload:    rec.Payload,
+		LocalHLC:         localHLC,
+		RemoteHLC:        rec.HLC,
+		RemoteDeviceName: rec.DeviceName,
+	})
+
+	if winnerSide == "local" && localUnpushed {
+		// Local won main note while unpushed: keep NeedsPush=true with rec.Hash as baseline so
+		// Step 2 pushes our winning main note to overwrite peer's older main note cleanly!
+		return syncer.ApplyResult{
+			Applied:      true,
+			NeedsPush:    true,
+			NewHash:      rec.Hash,
+			NewHLC:       rec.HLC,
+			NewFieldHLCs: map[string]string{"body_hash": noteBodyHash(winner)},
+			Conflict:     conflict,
+			ExtraPush:    extra,
+			NotifyChange: true,
+		}, nil
 	}
 
 	return syncer.ApplyResult{
 		Applied:      true,
 		NewHash:      winnerHash,
 		NewHLC:       winnerHLC,
+		NewFieldHLCs: map[string]string{"body_hash": noteBodyHash(winner)},
 		Conflict:     conflict,
 		ExtraPush:    extra,
 		NotifyChange: true,
 	}, nil
+}
+
+// ApplyConflictPayload writes a user-selected conflict snapshot back to SQLite and records a sync
+// change so the resolution propagates cleanly to all devices.
+func (a *NotesAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
+	if entityType == "settings" {
+		var tp notesTypographyPayload
+		if err := json.Unmarshal(payload, &tp); err != nil {
+			return err
+		}
+		if err := a.st.SyncSaveNotesTypography(tp.Theme, tp.CodeTheme, tp.Width); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModNotes, "settings", "typography", false)
+		return nil
+	}
+	if deleted {
+		if localRow, err := a.st.GetNoteForSync(entityID); err == nil && localRow != nil {
+			_, _, _ = a.st.SaveNoteRevision(localRow.ID, localRow.Title, localRow.Icon, localRow.Content, localRow.LockData, "sync", "冲突裁决删除前备份")
+		}
+		_ = a.st.SyncClearNoteScheduleRefs(entityID)
+		if a.OnNotePurged != nil {
+			a.OnNotePurged(entityID)
+		}
+		if err := a.st.SyncDeleteNote(entityID); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModNotes, "note", entityID, true)
+		return nil
+	}
+	var p notePayload
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return err
+	}
+	if localRow, err := a.st.GetNoteForSync(entityID); err == nil && localRow != nil {
+		_, _, _ = a.st.SaveNoteRevision(localRow.ID, localRow.Title, localRow.Icon, localRow.Content, localRow.LockData, "sync", "冲突裁决覆盖前备份")
+	}
+	if err := a.st.SyncUpsertNote(rowFromPayload(entityID, p, time.Now().UTC())); err != nil {
+		return err
+	}
+	a.st.RecordSyncChange(store.SyncModNotes, "note", entityID, false)
+	return nil
 }
 
 func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, _ syncer.ApplyOpts) (syncer.RestoreResult, error) {

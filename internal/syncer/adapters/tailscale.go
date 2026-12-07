@@ -86,25 +86,49 @@ func (a *TailscaleAdapter) ExportEntity(ctx context.Context, _, _ string, opts s
 	return &all[0], nil
 }
 
-func (a *TailscaleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, _ syncer.ApplyOpts) (syncer.ApplyResult, error) {
+func (a *TailscaleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
 	if rec.Deleted {
-		return syncer.ApplyResult{Applied: false}, nil
-	}
-	if base != nil && !base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
 		return syncer.ApplyResult{Applied: false}, nil
 	}
 	var rem tailscalePayload
 	if err := json.Unmarshal(rec.Payload, &rem); err != nil {
 		return syncer.ApplyResult{}, err
 	}
+	rem.LoginServers = parseLoginServers(strings.Join(rem.LoginServers, ","))
+
 	loc, err := a.currentPayload()
 	if err != nil {
 		return syncer.ApplyResult{}, err
 	}
+	localExists := len(loc.LoginServers) > 0 || loc.HeadscaleUser != "" || loc.HeadscaleHost != ""
+	localRaw, localHash := marshalAndHash(loc)
 
-	merged := rem
-	if base != nil && base.LocalDirty {
-		// Set union for login_servers when both sides edited concurrently.
+	dec := syncer.DecideEntity(syncer.DecideInput{
+		Rec:           rec,
+		Base:          base,
+		LocalExists:   localExists,
+		LocalHash:     localHash,
+		LocalDeviceID: opts.LocalDeviceID,
+		SupportsMerge: true,
+	})
+
+	switch dec.Kind {
+	case syncer.DecisionSkip:
+		return syncer.ApplyResult{Applied: false}, nil
+	case syncer.DecisionConverge:
+		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: dec.BestHLC}, nil
+	case syncer.DecisionApplyRemote:
+		if err := a.st.SyncSaveTailscalePortableSettings(
+			strings.Join(rem.LoginServers, ", "),
+			rem.HeadscaleUser,
+			rem.HeadscaleHost,
+		); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+	case syncer.DecisionMerge:
+		// Concurrent edit (local offline or both-pushed): set-union login_servers, true-HLC LWW for user/host!
+		merged := rem
 		set := map[string]bool{}
 		for _, s := range loc.LoginServers {
 			set[s] = true
@@ -118,7 +142,9 @@ func (a *TailscaleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecor
 		}
 		sort.Strings(servers)
 		merged.LoginServers = servers
-		if syncer.CompareHLC(rec.HLC, base.BaseHLC) < 0 {
+
+		remoteWins := dec.LocalHLC == "" || syncer.CompareHLC(rec.HLC, dec.LocalHLC) >= 0
+		if !remoteWins {
 			if loc.HeadscaleUser != "" {
 				merged.HeadscaleUser = loc.HeadscaleUser
 			}
@@ -126,30 +152,64 @@ func (a *TailscaleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecor
 				merged.HeadscaleHost = loc.HeadscaleHost
 			}
 		}
-	} else {
-		// Normalize remote servers sorted/deduped.
-		merged.LoginServers = parseLoginServers(strings.Join(rem.LoginServers, ","))
-	}
 
+		var conf *store.SyncConflict
+		if (loc.HeadscaleUser != rem.HeadscaleUser && loc.HeadscaleUser != "" && rem.HeadscaleUser != "") ||
+			(loc.HeadscaleHost != rem.HeadscaleHost && loc.HeadscaleHost != "" && rem.HeadscaleHost != "") {
+			winner := "local"
+			if remoteWins {
+				winner = "remote"
+			}
+			conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+				Module: store.SyncModTailscale, EntityType: "config", EntityID: "tailscale",
+				Kind: "field_conflict", Winner: winner, Label: "Tailscale 控制服务器配置",
+				LocalPayload: localRaw, RemotePayload: rec.Payload,
+				LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+			})
+		}
+
+		if err := a.st.SyncSaveTailscalePortableSettings(
+			strings.Join(merged.LoginServers, ", "),
+			merged.HeadscaleUser,
+			merged.HeadscaleHost,
+		); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		mergedHash, _ := syncer.CanonicalHash(merged)
+		needsPush := mergedHash != rec.Hash
+		newHash := mergedHash
+		if needsPush {
+			newHash = rec.Hash
+		}
+		return syncer.ApplyResult{
+			Applied:      true,
+			NeedsPush:    needsPush,
+			NewHash:      newHash,
+			NewHLC:       dec.BestHLC,
+			Conflict:     conf,
+			NotifyChange: true,
+		}, nil
+	}
+	return syncer.ApplyResult{Applied: false}, nil
+}
+
+func (a *TailscaleAdapter) ApplyConflictPayload(_ context.Context, _, _ string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
+	if deleted {
+		return nil
+	}
+	var p tailscalePayload
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return err
+	}
 	if err := a.st.SyncSaveTailscalePortableSettings(
-		strings.Join(merged.LoginServers, ", "),
-		merged.HeadscaleUser,
-		merged.HeadscaleHost,
+		strings.Join(parseLoginServers(strings.Join(p.LoginServers, ",")), ", "),
+		p.HeadscaleUser,
+		p.HeadscaleHost,
 	); err != nil {
-		return syncer.ApplyResult{}, err
+		return err
 	}
-
-	newHash, _ := syncer.CanonicalHash(merged)
-	if newHash != rec.Hash {
-		// Propagate merged set back cleanly on next push step.
-		newHash = rec.Hash
-	}
-	return syncer.ApplyResult{
-		Applied:      true,
-		NewHash:      newHash,
-		NewHLC:       rec.HLC,
-		NotifyChange: true,
-	}, nil
+	a.st.RecordSyncChange(store.SyncModTailscale, "config", "tailscale", false)
+	return nil
 }
 
 func (a *TailscaleAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, _ syncer.ApplyOpts) (syncer.RestoreResult, error) {

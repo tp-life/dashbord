@@ -489,12 +489,15 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
   subPageRef.current = onNewSubPage
 
   const editorRef = useRef<Editor | null>(null)
+  const lastEmittedRef = useRef<string>(tidyMarkdown(markdown))
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
+    lastEmittedRef.current = tidyMarkdown(markdown)
     return () => {
       mountedRef.current = false
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docKey])
 
   const openEventFromSelection = useRef<() => void>(() => {})
@@ -740,6 +743,9 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
       },
       onCreate: ({ editor: e }) => {
         prevWarningIdsRef.current = extractWarningIds(e)
+        // Lock the initial serialized Markdown baseline so opening a note never triggers
+        // spurious autosaves or bumps updated_at when Tiptap normalizes formatting.
+        lastEmittedRef.current = tidyMarkdown(e.getMarkdown())
       },
       onUpdate: ({ editor: e }) => {
         if (!mountedRef.current || e.isDestroyed) return
@@ -755,7 +761,10 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
           setRemovedWarningId((pending) => (pending && curIds.has(pending) ? null : pending))
         }
         prevWarningIdsRef.current = curIds
-        changeRef.current(tidyMarkdown(e.getMarkdown()))
+        const next = tidyMarkdown(e.getMarkdown())
+        if (next === lastEmittedRef.current) return
+        lastEmittedRef.current = next
+        changeRef.current(next)
       },
     },
     [docKey],

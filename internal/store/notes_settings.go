@@ -76,6 +76,7 @@ func (s *Store) GetNotesSettings() (NotesSettings, error) {
 
 // SaveNotesSettings stores the settings encrypted (they include the object storage secret).
 func (s *Store) SaveNotesSettings(ns NotesSettings) error {
+	prev, _ := s.GetNotesSettings()
 	raw, err := json.Marshal(ns)
 	if err != nil {
 		return err
@@ -89,8 +90,12 @@ func (s *Store) SaveNotesSettings(ns NotesSettings) error {
 		ON CONFLICT(key) DO UPDATE SET value_enc=excluded.value_enc, updated_at=excluded.updated_at
 	`, notesSettingsKey, enc, time.Now().UTC())
 	if err == nil {
-		s.RecordSyncChange(SyncModNotes, "settings", "typography", false)
-		s.RecordSyncChange(SyncModPreferences, "pref", "notes_image_store", false)
+		if prev.Theme != ns.Theme || prev.CodeTheme != ns.CodeTheme || prev.Width != ns.Width {
+			s.RecordSyncChange(SyncModNotes, "settings", "typography", false)
+		}
+		if prev.ImageStore != ns.ImageStore {
+			s.RecordSyncChange(SyncModPreferences, "pref", "notes_image_store", false)
+		}
 	}
 	return err
 }

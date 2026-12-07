@@ -261,173 +261,239 @@ func (a *CodelabAdapter) ExportEntity(_ context.Context, entityType, entityID st
 	return nil, nil
 }
 
-func (a *CodelabAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, _ syncer.ApplyOpts) (syncer.ApplyResult, error) {
+func (a *CodelabAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
 	switch rec.EntityType {
 	case "repo":
-		if rec.Deleted {
-			if base != nil && base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-				return syncer.ApplyResult{Applied: false}, nil
-			}
-			_ = a.st.SyncDeleteCodelabRepo(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p codelabRepoPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetCodelabRepo(rec.EntityID); err == nil && cur != nil {
-			if h, _ := syncer.CanonicalHash(toCodelabRepoPayload(*cur)); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
-			}
-			if base != nil && base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-				return syncer.ApplyResult{Applied: false}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
 		}
-		if err := a.st.SyncUpsertCodelabRepo(store.CodelabRepo{
-			ID: rec.EntityID, RemoteURL: p.RemoteURL, DisplayName: p.DisplayName,
-			Ref: p.Ref, Commit: p.Commit, Subdir: p.Subdir, CreatedAt: p.CreatedAt,
-		}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModCodelab, EntityType: "repo", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetCodelabRepo(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := toCodelabRepoPayload(*cur)
+				raw, h := marshalAndHash(lp)
+				lbl := cur.DisplayName
+				if lbl == "" {
+					lbl = cur.RemoteURL
+				}
+				return true, h, raw, lbl, nil
+			},
+			RemoteLabel: func() string {
+				if p.DisplayName != "" {
+					return p.DisplayName
+				}
+				return p.RemoteURL
+			},
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertCodelabRepo(store.CodelabRepo{
+					ID: rec.EntityID, RemoteURL: p.RemoteURL, DisplayName: p.DisplayName,
+					Ref: p.Ref, Commit: p.Commit, Subdir: p.Subdir, CreatedAt: p.CreatedAt,
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteCodelabRepo(rec.EntityID) },
+		})
 
 	case "map":
-		if rec.Deleted {
-			_ = a.st.SyncDeleteCodelabMap(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p codelabMapPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetCodelabMap(rec.EntityID); err == nil && cur != nil {
-			curP := codelabMapPayload{
-				RepoID: cur.RepoID, Commit: cur.Commit, OneLiner: cur.OneLiner,
-				SummaryMD: cur.SummaryMD, Mermaid: cur.Mermaid, Model: cur.Model, CreatedAt: cur.CreatedAt,
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
-			if h, _ := syncer.CanonicalHash(curP); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
-			}
-			// Keep newer generated architecture map
-			if cur.CreatedAt > p.CreatedAt {
-				return syncer.ApplyResult{Applied: false}, nil
+			if cur, err := a.st.GetCodelabMap(rec.EntityID); err == nil && cur != nil {
+				if cur.CreatedAt > p.CreatedAt {
+					curP := codelabMapPayload{
+						RepoID: cur.RepoID, Commit: cur.Commit, OneLiner: cur.OneLiner,
+						SummaryMD: cur.SummaryMD, Mermaid: cur.Mermaid, Model: cur.Model, CreatedAt: cur.CreatedAt,
+					}
+					if h, _ := syncer.CanonicalHash(curP); h != rec.Hash {
+						return syncer.ApplyResult{Applied: false, NeedsPush: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+					}
+				}
 			}
 		}
-		if err := a.st.SyncUpsertCodelabMap(store.CodelabMap{
-			ID: rec.EntityID, RepoID: p.RepoID, Commit: p.Commit, OneLiner: p.OneLiner,
-			SummaryMD: p.SummaryMD, Mermaid: p.Mermaid, Model: p.Model, CreatedAt: p.CreatedAt,
-		}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModCodelab, EntityType: "map", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetCodelabMap(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := codelabMapPayload{
+					RepoID: cur.RepoID, Commit: cur.Commit, OneLiner: cur.OneLiner,
+					SummaryMD: cur.SummaryMD, Mermaid: cur.Mermaid, Model: cur.Model, CreatedAt: cur.CreatedAt,
+				}
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, "架构地图 " + cur.Commit, nil
+			},
+			RemoteLabel: func() string { return "架构地图 " + p.Commit },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertCodelabMap(store.CodelabMap{
+					ID: rec.EntityID, RepoID: p.RepoID, Commit: p.Commit, OneLiner: p.OneLiner,
+					SummaryMD: p.SummaryMD, Mermaid: p.Mermaid, Model: p.Model, CreatedAt: p.CreatedAt,
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteCodelabMap(rec.EntityID) },
+		})
 
 	case "route":
-		if rec.Deleted {
-			if base != nil && base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-				return syncer.ApplyResult{Applied: false}, nil
-			}
-			_ = a.st.SyncDeleteCodelabRoute(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p codelabRoutePayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetCodelabRoute(rec.EntityID); err == nil && cur != nil {
-			if h, _ := syncer.CanonicalHash(toCodelabRoutePayload(*cur)); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
-			}
-			if base != nil && base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-				return syncer.ApplyResult{Applied: false}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
 		}
-		if err := a.st.SyncUpsertCodelabRoute(store.CodelabRoute{
-			ID: rec.EntityID, RepoID: p.RepoID, Commit: p.Commit, Goal: p.Goal, Steps: p.Steps, CreatedAt: p.CreatedAt,
-		}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModCodelab, EntityType: "route", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetCodelabRoute(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := toCodelabRoutePayload(*cur)
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, cur.Goal, nil
+			},
+			RemoteLabel: func() string { return p.Goal },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertCodelabRoute(store.CodelabRoute{
+					ID: rec.EntityID, RepoID: p.RepoID, Commit: p.Commit, Goal: p.Goal, Steps: p.Steps, CreatedAt: p.CreatedAt,
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteCodelabRoute(rec.EntityID) },
+		})
 
 	case "progress":
-		if rec.Deleted {
-			_ = a.st.SyncDeleteCodelabProgress(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p codelabProgressPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetCodelabProgress(rec.EntityID); err == nil && cur != nil {
-			curP := codelabProgressPayload{RouteID: cur.RouteID, StepIndex: cur.StepIndex, DoneAt: cur.DoneAt, Notes: cur.Notes}
-			if h, _ := syncer.CanonicalHash(curP); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
-			// Preserve non-empty notes if both completed the same step offline
-			if cur.Notes != "" && p.Notes == "" {
-				return syncer.ApplyResult{Applied: false}, nil
+			// Preserve non-empty notes if both completed the same step offline without overwriting with empty.
+			if cur, err := a.st.GetCodelabProgress(rec.EntityID); err == nil && cur != nil {
+				if cur.Notes != "" && p.Notes == "" && (base == nil || base.BaseHash == "" || base.LocalDirty) {
+					return syncer.ApplyResult{Applied: false, NeedsPush: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+				}
 			}
 		}
-		if err := a.st.SyncUpsertCodelabProgress(store.CodelabProgress{
-			ID: rec.EntityID, RouteID: p.RouteID, StepIndex: p.StepIndex, DoneAt: p.DoneAt, Notes: p.Notes,
-		}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModCodelab, EntityType: "progress", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetCodelabProgress(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := codelabProgressPayload{RouteID: cur.RouteID, StepIndex: cur.StepIndex, DoneAt: cur.DoneAt, Notes: cur.Notes}
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, "阅读进度", nil
+			},
+			RemoteLabel: func() string { return "阅读进度" },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertCodelabProgress(store.CodelabProgress{
+					ID: rec.EntityID, RouteID: p.RouteID, StepIndex: p.StepIndex, DoneAt: p.DoneAt, Notes: p.Notes,
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteCodelabProgress(rec.EntityID) },
+		})
 
 	case "mark":
-		if rec.Deleted {
-			_ = a.st.SyncDeleteCodelabMark(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p codelabMarkPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetCodelabMark(rec.EntityID); err == nil && cur != nil {
-			curP := codelabMarkPayload{
-				RepoID: cur.RepoID, Commit: cur.Commit, File: cur.File, Line: cur.Line,
-				Kind: cur.Kind, Content: cur.Content, CreatedAt: cur.CreatedAt,
-			}
-			if h, _ := syncer.CanonicalHash(curP); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
 		}
-		if err := a.st.SyncUpsertCodelabMark(store.CodelabMark{
-			ID: rec.EntityID, RepoID: p.RepoID, Commit: p.Commit, File: p.File, Line: p.Line,
-			Kind: p.Kind, Content: p.Content, CreatedAt: p.CreatedAt,
-		}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModCodelab, EntityType: "mark", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetCodelabMark(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := codelabMarkPayload{
+					RepoID: cur.RepoID, Commit: cur.Commit, File: cur.File, Line: cur.Line,
+					Kind: cur.Kind, Content: cur.Content, CreatedAt: cur.CreatedAt,
+				}
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, cur.File, nil
+			},
+			RemoteLabel: func() string { return p.File },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertCodelabMark(store.CodelabMark{
+					ID: rec.EntityID, RepoID: p.RepoID, Commit: p.Commit, File: p.File, Line: p.Line,
+					Kind: p.Kind, Content: p.Content, CreatedAt: p.CreatedAt,
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteCodelabMark(rec.EntityID) },
+		})
 
 	case "qa":
-		if rec.Deleted {
-			_ = a.st.SyncDeleteCodelabQA(rec.EntityID)
-			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
-		}
 		var p codelabQAPayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetCodelabQA(rec.EntityID); err == nil && cur != nil {
-			curP := codelabQAPayload{
-				RepoID: cur.RepoID, File: cur.File, StartLine: cur.StartLine, EndLine: cur.EndLine,
-				Question: cur.Question, Answer: cur.Answer, CreatedAt: cur.CreatedAt,
-			}
-			if h, _ := syncer.CanonicalHash(curP); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
 		}
-		if err := a.st.SyncUpsertCodelabQA(store.CodelabQA{
-			ID: rec.EntityID, RepoID: p.RepoID, File: p.File, StartLine: p.StartLine,
-			EndLine: p.EndLine, Question: p.Question, Answer: p.Answer, CreatedAt: p.CreatedAt,
-		}); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModCodelab, EntityType: "qa", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetCodelabQA(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := codelabQAPayload{
+					RepoID: cur.RepoID, File: cur.File, StartLine: cur.StartLine, EndLine: cur.EndLine,
+					Question: cur.Question, Answer: cur.Answer, CreatedAt: cur.CreatedAt,
+				}
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, cur.Question, nil
+			},
+			RemoteLabel: func() string { return p.Question },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertCodelabQA(store.CodelabQA{
+					ID: rec.EntityID, RepoID: p.RepoID, File: p.File, StartLine: p.StartLine,
+					EndLine: p.EndLine, Question: p.Question, Answer: p.Answer, CreatedAt: p.CreatedAt,
+				})
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteCodelabQA(rec.EntityID) },
+		})
 
 	case "file_read":
 		if rec.Deleted {
+			localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
+			if localHLC != "" && syncer.CompareHLC(rec.HLC, localHLC) < 0 {
+				return syncer.ApplyResult{Applied: false}, nil
+			}
 			_ = a.st.SyncDeleteCodelabFileRead(rec.EntityID)
 			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
 		}
@@ -440,9 +506,9 @@ func (a *CodelabAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord,
 			if h, _ := syncer.CanonicalHash(curP); h == rec.Hash {
 				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
 			}
-			// Deterministic convergence: keep earliest ReadAt when both read offline
+			// Deterministic convergence: keep earliest ReadAt when both read offline.
 			if cur.ReadAt < p.ReadAt {
-				return syncer.ApplyResult{Applied: false}, nil
+				return syncer.ApplyResult{Applied: false, NeedsPush: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
 			}
 		}
 		if err := a.st.SyncUpsertCodelabFileRead(store.CodelabFileRead{
@@ -453,24 +519,152 @@ func (a *CodelabAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord,
 		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
 
 	case "settings":
-		if base != nil && base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
-			return syncer.ApplyResult{Applied: false}, nil
-		}
 		var cfg store.CodelabSettings
-		if err := json.Unmarshal(rec.Payload, &cfg); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		if cur, err := a.st.GetCodelabSettings(); err == nil {
-			if h, _ := syncer.CanonicalHash(cur); h == rec.Hash {
-				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &cfg); err != nil {
+				return syncer.ApplyResult{}, err
 			}
 		}
-		if err := a.st.SyncSaveCodelabSettings(cfg); err != nil {
-			return syncer.ApplyResult{}, err
-		}
-		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModCodelab, EntityType: "settings", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetCodelabSettings()
+				if err != nil {
+					return false, "", nil, "源码阅读设置", nil
+				}
+				raw, h := marshalAndHash(cur)
+				return true, h, raw, "源码阅读设置", nil
+			},
+			RemoteLabel: func() string { return "源码阅读设置" },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncSaveCodelabSettings(cfg)
+				return err == nil, err
+			},
+		})
 	}
 	return syncer.ApplyResult{}, nil
+}
+
+func (a *CodelabAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
+	switch entityType {
+	case "repo":
+		if deleted {
+			_ = a.st.SyncDeleteCodelabRepo(entityID)
+			a.st.RecordSyncChange(store.SyncModCodelab, "repo", entityID, true)
+			return nil
+		}
+		var p codelabRepoPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertCodelabRepo(store.CodelabRepo{
+			ID: entityID, RemoteURL: p.RemoteURL, DisplayName: p.DisplayName,
+			Ref: p.Ref, Commit: p.Commit, Subdir: p.Subdir, CreatedAt: p.CreatedAt,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModCodelab, "repo", entityID, false)
+		return nil
+	case "map":
+		if deleted {
+			_ = a.st.SyncDeleteCodelabMap(entityID)
+			a.st.RecordSyncChange(store.SyncModCodelab, "map", entityID, true)
+			return nil
+		}
+		var p codelabMapPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertCodelabMap(store.CodelabMap{
+			ID: entityID, RepoID: p.RepoID, Commit: p.Commit, OneLiner: p.OneLiner,
+			SummaryMD: p.SummaryMD, Mermaid: p.Mermaid, Model: p.Model, CreatedAt: p.CreatedAt,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModCodelab, "map", entityID, false)
+		return nil
+	case "route":
+		if deleted {
+			_ = a.st.SyncDeleteCodelabRoute(entityID)
+			a.st.RecordSyncChange(store.SyncModCodelab, "route", entityID, true)
+			return nil
+		}
+		var p codelabRoutePayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertCodelabRoute(store.CodelabRoute{
+			ID: entityID, RepoID: p.RepoID, Commit: p.Commit, Goal: p.Goal, Steps: p.Steps, CreatedAt: p.CreatedAt,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModCodelab, "route", entityID, false)
+		return nil
+	case "progress":
+		if deleted {
+			_ = a.st.SyncDeleteCodelabProgress(entityID)
+			a.st.RecordSyncChange(store.SyncModCodelab, "progress", entityID, true)
+			return nil
+		}
+		var p codelabProgressPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertCodelabProgress(store.CodelabProgress{
+			ID: entityID, RouteID: p.RouteID, StepIndex: p.StepIndex, DoneAt: p.DoneAt, Notes: p.Notes,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModCodelab, "progress", entityID, false)
+		return nil
+	case "mark":
+		if deleted {
+			_ = a.st.SyncDeleteCodelabMark(entityID)
+			a.st.RecordSyncChange(store.SyncModCodelab, "mark", entityID, true)
+			return nil
+		}
+		var p codelabMarkPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertCodelabMark(store.CodelabMark{
+			ID: entityID, RepoID: p.RepoID, Commit: p.Commit, File: p.File, Line: p.Line,
+			Kind: p.Kind, Content: p.Content, CreatedAt: p.CreatedAt,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModCodelab, "mark", entityID, false)
+		return nil
+	case "qa":
+		if deleted {
+			_ = a.st.SyncDeleteCodelabQA(entityID)
+			a.st.RecordSyncChange(store.SyncModCodelab, "qa", entityID, true)
+			return nil
+		}
+		var p codelabQAPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertCodelabQA(store.CodelabQA{
+			ID: entityID, RepoID: p.RepoID, File: p.File, StartLine: p.StartLine,
+			EndLine: p.EndLine, Question: p.Question, Answer: p.Answer, CreatedAt: p.CreatedAt,
+		}); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModCodelab, "qa", entityID, false)
+		return nil
+	case "settings":
+		var cfg store.CodelabSettings
+		if err := json.Unmarshal(payload, &cfg); err != nil {
+			return err
+		}
+		if err := a.st.SyncSaveCodelabSettings(cfg); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModCodelab, "settings", "codelab", false)
+		return nil
+	}
+	return nil
 }
 
 func (a *CodelabAdapter) RestoreSnapshot(ctx context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {
