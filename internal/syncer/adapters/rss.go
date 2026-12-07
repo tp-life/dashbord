@@ -224,7 +224,9 @@ func (a *RSSAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, bas
 			}
 			if !merged.Starred {
 				merged.Content, merged.FullContent = "", ""
-				merged.URL, merged.Title, merged.TitleZh, merged.Author, merged.Summary = "", "", "", "", ""
+				if merged.FeedKind != store.FeedKindVideoInbox {
+					merged.URL, merged.Title, merged.TitleZh, merged.Author, merged.Summary, merged.Image = "", "", "", "", "", ""
+				}
 			}
 		}
 

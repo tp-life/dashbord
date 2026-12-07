@@ -1,0 +1,153 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+func (s *Store) GetRSSLocalSettings() (RSSLocalSettings, error) {
+	var cfg RSSLocalSettings
+	_, err := s.GetAppSettingJSON(rssLocalSettingsKey, &cfg)
+	return cfg, err
+}
+
+func (s *Store) SaveRSSLocalSettings(cfg RSSLocalSettings) error {
+	// Strictly machine-local (yt-dlp binary path); NEVER calls RecordSyncChange.
+	cfg.YtDlpPath = strings.TrimSpace(cfg.YtDlpPath)
+	return s.SaveAppSettingJSON(rssLocalSettingsKey, cfg)
+}
+
+// VideoGUID returns the deterministic GUID for a pasted video so two offline devices pasting
+// the same video converge to a single entry without duplicates (docs/plans/video-notes.md §9).
+func VideoGUID(platform, videoID string) string {
+	return SyncDeterministicUUID5("video", strings.ToLower(strings.TrimSpace(platform)), strings.TrimSpace(videoID))
+}
+
+// EnsureVideoInboxFeed creates (if absent) and returns the built-in "单个视频" feed.
+func (s *Store) EnsureVideoInboxFeed() (*RSSFeed, error) {
+	if f, err := s.FindRSSFeed(FeedKindVideoInbox, VideoInboxURL); err == nil {
+		return f, nil
+	}
+	f, err := s.CreateRSSFeed(RSSFeed{
+		Kind:     FeedKindVideoInbox,
+		URL:      VideoInboxURL,
+		Title:    "单个视频",
+		Folder:   "视频",
+		FullText: FullTextNever,
+	})
+	if err != nil {
+		if existing, e2 := s.FindRSSFeed(FeedKindVideoInbox, VideoInboxURL); e2 == nil {
+			return existing, nil
+		}
+		return nil, err
+	}
+	return f, nil
+}
+
+// UpsertPastedVideo adds or updates a single pasted video inside the built-in video_inbox feed
+// and records its sync change using the deterministic natural key.
+func (s *Store) UpsertPastedVideo(platform, videoID, url, title, author, thumb string, durationS int) (*RSSArticle, error) {
+	feed, err := s.EnsureVideoInboxFeed()
+	if err != nil {
+		return nil, err
+	}
+	guid := VideoGUID(platform, videoID)
+	vidKey := strings.ToLower(platform) + ":" + videoID
+	now := time.Now().UTC().Truncate(time.Second)
+
+	var existingID string
+	err = s.db.QueryRow(`SELECT id FROM rss_articles WHERE feed_id=? AND guid=?`, feed.ID, guid).Scan(&existingID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		aid := uuid.NewString()
+		_, err = s.db.Exec(`
+			INSERT INTO rss_articles (id, feed_id, guid, url, title, author, sort_at, image, media_kind, video_id, duration_s, summary, content, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'video', ?, ?, '', '', ?)
+		`, aid, feed.ID, guid, url, clipRunes(title, maxArticleRunes), author, now, thumb, vidKey, durationS, now)
+		if err != nil {
+			return nil, err
+		}
+		existingID = aid
+	case err != nil:
+		return nil, err
+	default:
+		_, err = s.db.Exec(`
+			UPDATE rss_articles SET url=?, title=CASE WHEN ?!='' THEN ? ELSE title END, author=CASE WHEN ?!='' THEN ? ELSE author END,
+				image=CASE WHEN ?!='' THEN ? ELSE image END, duration_s=CASE WHEN ?>0 THEN ? ELSE duration_s END
+			WHERE id=?
+		`, url, title, clipRunes(title, maxArticleRunes), author, author, thumb, thumb, durationS, durationS, existingID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	s.RecordSyncChange(SyncModRSS, "article_state", RSSArticleSyncID(FeedKindVideoInbox, VideoInboxURL, guid), false)
+	return s.GetRSSArticle(existingID)
+}
+
+// ---------------------------------------------------------------- video cache.db helpers (NOT synced)
+
+type VideoSubtitleCache struct {
+	VideoKey   string
+	Lang       string
+	SegmentsGz []byte
+	Status     string // ok | none | error
+	FetchedAt  int64
+}
+
+func (s *Store) GetVideoSubtitleCache(videoKey string) (*VideoSubtitleCache, error) {
+	if s.cacheDB == nil {
+		return nil, ErrNotFound
+	}
+	var c VideoSubtitleCache
+	err := s.cacheDB.QueryRow(`SELECT video_key, lang, segments_gz, status, fetched_at FROM video_subtitles WHERE video_key=?`, videoKey).
+		Scan(&c.VideoKey, &c.Lang, &c.SegmentsGz, &c.Status, &c.FetchedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &c, err
+}
+
+func (s *Store) SaveVideoSubtitleCache(c VideoSubtitleCache) error {
+	if s.cacheDB == nil {
+		return nil
+	}
+	if c.FetchedAt == 0 {
+		c.FetchedAt = time.Now().UTC().Unix()
+	}
+	if c.SegmentsGz == nil {
+		c.SegmentsGz = []byte{}
+	}
+	_, err := s.cacheDB.Exec(`
+		INSERT INTO video_subtitles (video_key, lang, segments_gz, status, fetched_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(video_key) DO UPDATE SET lang=excluded.lang, segments_gz=excluded.segments_gz, status=excluded.status, fetched_at=excluded.fetched_at
+	`, c.VideoKey, c.Lang, c.SegmentsGz, c.Status, c.FetchedAt)
+	return err
+}
+
+func (s *Store) GetVideoSummaryCache(cacheKey string) (string, string, int64, error) {
+	if s.cacheDB == nil {
+		return "", "", 0, ErrNotFound
+	}
+	var raw, model string
+	var at int64
+	err := s.cacheDB.QueryRow(`SELECT summary_json, model, created_at FROM video_ai_summaries WHERE cache_key=?`, cacheKey).Scan(&raw, &model, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", 0, ErrNotFound
+	}
+	return raw, model, at, err
+}
+
+func (s *Store) SaveVideoSummaryCache(cacheKey, summaryJSON, model string) error {
+	if s.cacheDB == nil {
+		return nil
+	}
+	_, err := s.cacheDB.Exec(`
+		INSERT INTO video_ai_summaries (cache_key, summary_json, model, created_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(cache_key) DO UPDATE SET summary_json=excluded.summary_json, model=excluded.model, created_at=excluded.created_at
+	`, cacheKey, summaryJSON, model, time.Now().UTC().Unix())
+	return err
+}

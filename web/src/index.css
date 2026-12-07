@@ -749,6 +749,12 @@ html.theme-switching *::after {
     background: var(--color-surface-strong);
     box-shadow: none;
   }
+  .ui-btn-sm {
+    height: 1.75rem;
+    padding: 0 0.625rem;
+    font-size: 12px;
+    gap: 0.25rem;
+  }
   .ui-btn-lg {
     height: 2.25rem;
     padding: 0 0.9375rem;
@@ -994,6 +1000,79 @@ html.theme-switching *::after {
     background-color: var(--color-surface);
     color: var(--color-body);
   }
+
+  /* Pane underline tab bar for full-bleed multi-pane workbenches. */
+  .ui-tab-bar {
+    display: flex;
+    align-items: stretch;
+    gap: 0.25rem;
+    border-bottom: 1px solid var(--color-hairline);
+    background-color: var(--color-surface);
+    padding: 0 0.5rem;
+  }
+  .ui-tab {
+    position: relative;
+    display: inline-flex;
+    height: 2.25rem;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    white-space: nowrap;
+    padding: 0 0.625rem;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--color-muted);
+    transition: color var(--duration-fast) var(--ease-standard);
+  }
+  .ui-tab:hover {
+    color: var(--color-ink);
+  }
+  .ui-tab[data-active="true"] {
+    color: var(--color-primary);
+  }
+  .ui-tab[data-active="true"]::after {
+    content: "";
+    position: absolute;
+    left: 0.375rem;
+    right: 0.375rem;
+    bottom: -1px;
+    height: 2px;
+    border-radius: 9999px;
+    background-color: var(--color-primary);
+  }
+
+  /* Scoped syntax colors for CodeEditor (tracks light/dark theme cleanly). */
+  .ui-code-editor {
+    --ce-kw: #cf222e;
+    --ce-fn: #6639ba;
+    --ce-str: #0a3069;
+    --ce-num: #0550ae;
+    --ce-type: #953800;
+    --ce-cmt: #6e7781;
+  }
+  :root[data-theme="dark"] .ui-code-editor {
+    --ce-kw: #ff7b72;
+    --ce-fn: #d2a8ff;
+    --ce-str: #a5d6ff;
+    --ce-num: #79c0ff;
+    --ce-type: #ffa657;
+    --ce-cmt: #8b949e;
+  }
+  .ui-code-editor .hljs-keyword,
+  .ui-code-editor .hljs-selector-tag,
+  .ui-code-editor .hljs-built_in { color: var(--ce-kw); }
+  .ui-code-editor .hljs-title,
+  .ui-code-editor .hljs-title\.function_ { color: var(--ce-fn); }
+  .ui-code-editor .hljs-string,
+  .ui-code-editor .hljs-regexp { color: var(--ce-str); }
+  .ui-code-editor .hljs-number,
+  .ui-code-editor .hljs-literal,
+  .ui-code-editor .hljs-attr { color: var(--ce-num); }
+  .ui-code-editor .hljs-type,
+  .ui-code-editor .hljs-class,
+  .ui-code-editor .hljs-title\.class_ { color: var(--ce-type); }
+  .ui-code-editor .hljs-comment,
+  .ui-code-editor .hljs-meta { color: var(--ce-cmt); font-style: italic; }
 
   /* Interactive list rows with subtle slide & tint feedback */
   .ui-row-hover {

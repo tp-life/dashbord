@@ -19,9 +19,13 @@ func (s *Store) GetAppSettingJSON(key string, dst any) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	plain, err := s.cipher.Decrypt(enc)
-	if err != nil {
-		return false, err
+	plain := enc
+	if s.cipher != nil {
+		var derr error
+		plain, derr = s.cipher.Decrypt(enc)
+		if derr != nil {
+			return false, derr
+		}
 	}
 	if plain == "" {
 		return true, nil
@@ -40,9 +44,13 @@ func (s *Store) SaveAppSettingJSON(key string, src any) error {
 	if err != nil {
 		return err
 	}
-	enc, err := s.cipher.Encrypt(string(raw))
-	if err != nil {
-		return err
+	enc := string(raw)
+	if s.cipher != nil {
+		var eerr error
+		enc, eerr = s.cipher.Encrypt(string(raw))
+		if eerr != nil {
+			return eerr
+		}
 	}
 	_, err = s.db.Exec(`
 		INSERT INTO app_settings (key, value_enc, updated_at) VALUES (?, ?, ?)

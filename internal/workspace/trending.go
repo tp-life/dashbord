@@ -273,6 +273,12 @@ var (
 )
 
 // parseTrendingHTML extracts trending repositories from a github.com/trending HTML document.
+// ParseTrendingHTML parses GitHub's /trending HTML page into TrendingRepo entries.
+// Shared with the hot radar module so both use the same parser.
+func ParseTrendingHTML(r io.Reader) ([]TrendingRepo, error) {
+	return parseTrendingHTML(r)
+}
+
 func parseTrendingHTML(r io.Reader) ([]TrendingRepo, error) {
 	doc, err := html.Parse(r)
 	if err != nil {

@@ -1,0 +1,112 @@
+[
+  {
+    "repo": "etcd-io/raft",
+    "remote_url": "https://github.com/etcd-io/raft",
+    "name": "etcd-io/raft",
+    "focus": "共识算法、状态机设计、WAL 与 Ready 模型",
+    "difficulty": 3,
+    "ref": "v3.5.14",
+    "subdir": "",
+    "start_file": "raft.go",
+    "reason": "工业界最经典的 Go Raft 库，把网络/存储 I/O 与纯状态机彻底解耦，代码极其凝练。"
+  },
+  {
+    "repo": "etcd-io/bbolt",
+    "remote_url": "https://github.com/etcd-io/bbolt",
+    "name": "etcd-io/bbolt",
+    "focus": "B+ 树、mmap、COW 事务与 freelist",
+    "difficulty": 3,
+    "ref": "v1.3.10",
+    "subdir": "",
+    "start_file": "db.go",
+    "reason": "etcd 底层嵌入式 KV 引擎，读完可彻底掌握 mmap 页管理、MVCC 快照读与 B+ 树分裂合并。"
+  },
+  {
+    "repo": "golang/groupcache",
+    "remote_url": "https://github.com/golang/groupcache",
+    "name": "golang/groupcache",
+    "focus": "分布式缓存、singleflight 防击穿、一致性哈希",
+    "difficulty": 2,
+    "ref": "master",
+    "subdir": "",
+    "start_file": "groupcache.go",
+    "reason": "Brad Fitzpatrick 操刀，代码量小但处处是 Go 并发与缓存设计的教科书级范例。"
+  },
+  {
+    "repo": "nsqio/nsq",
+    "remote_url": "https://github.com/nsqio/nsq",
+    "name": "nsqio/nsq",
+    "focus": "消息队列、channel/topic 扇出、nsqlookupd 拓扑发现",
+    "difficulty": 2,
+    "ref": "v1.3.0",
+    "subdir": "nsqd",
+    "start_file": "nsqd/topic.go",
+    "reason": "无中心化实时消息队列，非常适合学习 Go goroutine 管道编排与磁盘队列持久化。"
+  },
+  {
+    "repo": "go-kratos/kratos",
+    "remote_url": "https://github.com/go-kratos/kratos",
+    "name": "go-kratos/kratos",
+    "focus": "微服务框架分层、HTTP/gRPC 抽象、洋葱模型中间件",
+    "difficulty": 2,
+    "ref": "v2.8.0",
+    "subdir": "",
+    "start_file": "app.go",
+    "reason": "Go 生态代表性微服务框架，清晰展示服务注册发现、配置热更新与优雅退出。"
+  },
+  {
+    "repo": "redis/go-redis",
+    "remote_url": "https://github.com/redis/go-redis",
+    "name": "redis/go-redis",
+    "focus": "客户端连接池、Pipeline、Cluster 槽位路由与 Hook",
+    "difficulty": 2,
+    "ref": "v9.6.1",
+    "subdir": "",
+    "start_file": "redis.go",
+    "reason": "高频使用的客户端库，连接池超时控制、RESP 协议解析和自动重试值得细读。"
+  },
+  {
+    "repo": "hashicorp/raft",
+    "remote_url": "https://github.com/hashicorp/raft",
+    "name": "hashicorp/raft",
+    "focus": "另一种 Raft 实现（对比 etcd/raft 的驱动模型）",
+    "difficulty": 3,
+    "ref": "v1.7.1",
+    "subdir": "",
+    "start_file": "raft.go",
+    "reason": "与 etcd/raft 对比阅读极佳：它内置 Transport/LogStore/SnapshotStore 驱动循环，风格截然不同。"
+  },
+  {
+    "repo": "google/btree",
+    "remote_url": "https://github.com/google/btree",
+    "name": "google/btree",
+    "focus": "内存 B-Tree 工程实现、泛型与 COW 克隆",
+    "difficulty": 1,
+    "ref": "v1.1.3",
+    "subdir": "",
+    "start_file": "btree_generic.go",
+    "reason": "单文件级小仓库，非常适合作为源码阅读的第一站，学习切片复用与 freelist 优化。"
+  },
+  {
+    "repo": "uber-go/zap",
+    "remote_url": "https://github.com/uber-go/zap",
+    "name": "uber-go/zap",
+    "focus": "高性能日志、零分配 Field 编码、sync.Pool 复用",
+    "difficulty": 2,
+    "ref": "v1.27.0",
+    "subdir": "",
+    "start_file": "logger.go",
+    "reason": "展示如何用强类型 Field 规避 reflect 与 interface{} 逃逸，打造极致低 GC 压力库。"
+  },
+  {
+    "repo": "grpc/grpc-go",
+    "remote_url": "https://github.com/grpc/grpc-go",
+    "name": "grpc/grpc-go (transport)",
+    "focus": "HTTP/2 帧解析、BDP 流控、多路复用与连接管理",
+    "difficulty": 4,
+    "ref": "v1.65.0",
+    "subdir": "internal/transport",
+    "start_file": "internal/transport/http2_client.go",
+    "reason": "聚焦 transport 子目录，深入理解生产级 HTTP/2 传输层、流控窗口和背压控制。"
+  }
+]

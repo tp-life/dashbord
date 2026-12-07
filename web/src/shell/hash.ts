@@ -1,7 +1,8 @@
 import type { ModuleId } from './context'
 import { CONNECTOR_IDS } from '../modules/registry'
+import { ALL_BUILTIN_IDS } from './builtinModules'
 
-const BUILTIN_MODULES: ModuleId[] = ['home', 'projects', 'local', 'schedule', 'notes', 'rss', 'market']
+const BUILTIN_MODULES: readonly ModuleId[] = ALL_BUILTIN_IDS
 const LEGACY_DEPLOY_TABS = ['overview', 'hosts', 'projects', 'deployments', 'init', 'cloudflare']
 
 /**

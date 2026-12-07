@@ -90,7 +90,7 @@ plugin-sdk:
 # Zip the demo plugins (install them from 扩展中心 · 前端插件 · 本地 zip).
 plugin-example:
 	@mkdir -p $(DIST)
-	cd examples/plugins && for p in pomodoro-player activity-heatmap; do rm -f ../../$(DIST)/$$p.zip && zip -qr ../../$(DIST)/$$p.zip $$p && echo "wrote $(DIST)/$$p.zip"; done
+	cd examples/plugins && for p in pomodoro-player activity-heatmap dev-toolbox; do rm -f ../../$(DIST)/$$p.zip && zip -qr ../../$(DIST)/$$p.zip $$p && echo "wrote $(DIST)/$$p.zip"; done
 
 # Browser end-to-end check of the plugin system (two synced instances + headless Chrome).
 e2e-plugins: build plugin-example

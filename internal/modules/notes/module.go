@@ -40,11 +40,19 @@ type Module struct {
 	Calendar CalendarSource
 	// Market lets rendered notes show market quote & chart snapshots (set in main; may be nil).
 	Market MarketSource
+	// Warnings lets rendered notes show embedded warning text/level (set in main; may be nil).
+	Warnings WarningSource
 	// IsEnabled reports whether the notes feature is enabled on this device (nil = always enabled).
 	IsEnabled func() bool
-	unlock    *unlockSessions
+	// OnPurged is optionally invoked when a note is permanently purged (e.g. warnings.DetachNote).
+	OnPurged func(noteID string)
+	unlock   *unlockSessions
 	// dial is replaceable in tests.
 	dial func(ctx context.Context, h *store.Host) (remoteWriter, error)
+
+	stopMu sync.Mutex
+	stop   chan struct{}
+	done   chan struct{}
 }
 
 type remoteWriter interface {
@@ -69,8 +77,11 @@ func New(st *store.Store, assetsDir string) *Module {
 	}}
 }
 
-func (m *Module) ID() string   { return "notes" }
-func (m *Module) Close() error { return nil }
+func (m *Module) ID() string { return "notes" }
+func (m *Module) Close() error {
+	m.Stop()
+	return nil
+}
 
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{ID: m.ID(), Title: "笔记", Kind: module.KindBuiltin, Enabled: true, State: "ok"}
@@ -84,9 +95,19 @@ func (m *Module) Mount(r chi.Router) {
 	r.Get("/notes/assets/{name}", m.handleAsset)
 	r.Get("/notes", m.handleList)
 	r.Post("/notes", m.handleCreate)
+	r.Get("/notes/trash", m.handleListTrash)
+	r.Delete("/notes/trash", m.handleEmptyTrash)
+	r.Post("/notes/trash/{batch}/restore", m.handleRestoreTrash)
+	r.Delete("/notes/trash/{batch}", m.handlePurgeTrashBatch)
+	r.Get("/notes/revisions/stats", m.handleRevisionStats)
+	r.Delete("/notes/revisions", m.handleClearRevisions)
 	r.Get("/notes/{id}", m.handleGet)
 	r.Put("/notes/{id}", m.handleUpdate)
 	r.Delete("/notes/{id}", m.handleDelete)
+	r.Get("/notes/{id}/revisions", m.handleListRevisions)
+	r.Post("/notes/{id}/revisions", m.handleCreateRevision)
+	r.Get("/notes/{id}/revisions/{rid}", m.handleGetRevision)
+	r.Post("/notes/{id}/revisions/{rid}/restore", m.handleRestoreRevision)
 	r.Get("/notes/{id}/render", m.handleRender)
 	r.Get("/notes/{id}/targets", m.handleTargets)
 	r.Post("/notes/{id}/targets", m.handleAddTarget)
@@ -185,7 +206,15 @@ func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
 			n.Content, n.Unlocked = content, true
 		}
 	}
-	httpx.WriteJSON(w, http.StatusOK, n)
+	n.RevisionCount = m.st.CountNoteRevisions(n.ID)
+	var largeChange *store.LargeChangeAlert
+	if !n.Locked && n.DeletedAt == nil {
+		largeChange = m.st.LatestExternalOrSyncLargeDrop(n.ID, len([]rune(n.Content)))
+	}
+	httpx.WriteJSON(w, http.StatusOK, struct {
+		*store.Note
+		LargeChange *store.LargeChangeAlert `json:"large_change,omitempty"`
+	}{Note: n, LargeChange: largeChange})
 }
 
 func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
@@ -253,6 +282,13 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, err)
 			return
+		}
+		if cur.DeletedAt != nil {
+			httpx.WriteErr(w, http.StatusConflict, errors.New("笔记在回收站中，请先恢复再编辑"))
+			return
+		}
+		if p.Content != nil {
+			m.snapshotBeforeEdit(cur)
 		}
 	}
 	var plain *string
@@ -347,19 +383,28 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if plain != nil {
 		n.Content, n.Unlocked = *plain, true
 	}
+	if !n.Locked {
+		m.st.RebuildWarningNoteRefs(n.ID, n.Content)
+	}
 	m.changed(n.ID)
 	httpx.WriteJSON(w, http.StatusOK, n)
 }
 
 func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	count, err := m.st.DeleteNote(id)
+	targets, _ := m.st.ListNoteTargets(id)
+	batchID, count, err := m.st.TrashNote(id, m.localDeviceName())
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	m.changed(id)
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": count})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":                true,
+		"deleted":           count,
+		"batch_id":          batchID,
+		"published_targets": len(targets),
+	})
 }
 
 func (m *Module) handleRender(w http.ResponseWriter, r *http.Request) {
@@ -687,7 +732,7 @@ func (m *Module) pageOptions() PageOptions {
 	if err != nil {
 		ns = store.DefaultNotesSettings()
 	}
-	return PageOptions{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Wide: ns.Width == "wide", Calendar: m.Calendar, Market: m.Market}
+	return PageOptions{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Wide: ns.Width == "wide", Calendar: m.Calendar, Market: m.Market, Warnings: m.Warnings}
 }
 
 func (m *Module) hostName(id string) string {

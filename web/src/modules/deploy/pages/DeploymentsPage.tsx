@@ -381,6 +381,7 @@ export function DeploymentsPage({
       options,
       confirmLabel: '确认移除',
       danger: true,
+      scene: 'deploy',
       onConfirm: async (checked) => {
         const qs = new URLSearchParams()
         if (checked.cleanup_service) qs.set('cleanup_service', '1')

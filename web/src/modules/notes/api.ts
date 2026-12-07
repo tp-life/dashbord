@@ -14,8 +14,53 @@ export interface Note {
   /** The content in this response was decrypted for this tab's unlock session. */
   unlocked?: boolean
   excerpt?: string
+  deleted_at?: string
+  trash_batch?: string
+  trash_device?: string
+  revision_count?: number
+  large_change?: LargeChangeAlert
   created_at: string
   updated_at: string
+}
+
+export interface LargeChangeAlert {
+  revision_id: string
+  kind: string
+  label: string
+  prev_size: number
+  cur_size: number
+  at: string
+}
+
+export interface TrashBatch {
+  batch_id: string
+  root_note_id: string
+  title: string
+  icon: string
+  count: number
+  deleted_at: string
+  device: string
+  days_left: number
+  modified_after_delete: boolean
+  notes: Note[]
+}
+
+export interface NoteRevision {
+  id: string
+  note_id: string
+  title: string
+  icon: string
+  hash: string
+  kind: 'session' | 'external' | 'sync' | 'restore' | 'manual' | string
+  label: string
+  size: number
+  locked: boolean
+  created_at: string
+}
+
+export interface NoteRevisionDetail extends NoteRevision {
+  content?: string
+  sealed_b64?: string
 }
 
 export interface NotePatch {
@@ -151,7 +196,7 @@ export const notesApi = {
       return updated
     })
   },
-  remove: (id: string) => api<{ deleted: number }>(`/api/notes/${id}`, { method: 'DELETE' }),
+  remove: (id: string) => api<{ ok: boolean; deleted: number; batch_id: string; published_targets?: number }>(`/api/notes/${id}`, { method: 'DELETE' }),
   /** Adds Markdown to the end of a note (locked notes need this tab's unlock session). */
   append: (id: string, markdown: string) => api<Note>(`/api/notes/${id}/append`, { method: 'POST', headers: unlockHeaders(id), body: JSON.stringify({ markdown }) }),
   targets: (id: string) => api<{ targets: PublishTarget[] }>(`/api/notes/${id}/targets`).then((r) => r.targets),
@@ -254,4 +299,37 @@ export async function uploadImage(file: Blob): Promise<string> {
     body: fd,
   })
   return r.url
+}
+
+export const trashApi = {
+  list: () => api<{ batches: TrashBatch[]; count: number }>('/api/notes/trash'),
+  restore: (batch: string) => api<{ ok: boolean; restored: number }>(`/api/notes/trash/${encodeURIComponent(batch)}/restore`, { method: 'POST' }),
+  purge: (batch: string) => api<{ ok: boolean; purged: number }>(`/api/notes/trash/${encodeURIComponent(batch)}`, { method: 'DELETE' }),
+  empty: () => api<{ ok: boolean; purged: number }>('/api/notes/trash', { method: 'DELETE' }),
+}
+
+export const revisionsApi = {
+  list: (noteId: string) => api<{ revisions: NoteRevision[] }>(`/api/notes/${noteId}/revisions`).then((r) => r.revisions),
+  get: (noteId: string, rid: string) => api<NoteRevisionDetail>(`/api/notes/${noteId}/revisions/${rid}`, { headers: unlockHeaders(noteId) }),
+  create: (noteId: string, label: string) =>
+    api<NoteRevision>(`/api/notes/${noteId}/revisions`, { method: 'POST', headers: unlockHeaders(noteId), body: JSON.stringify({ label }) }),
+  restore: (noteId: string, rid: string) =>
+    api<Note>(`/api/notes/${noteId}/revisions/${rid}/restore`, { method: 'POST', headers: unlockHeaders(noteId) }),
+  stats: () => api<{ count: number; bytes: number }>('/api/notes/revisions/stats'),
+  clear: (all = false) => api<{ ok: boolean; deleted: number }>(`/api/notes/revisions${all ? '?all=1' : ''}`, { method: 'DELETE' }),
+}
+
+export function formatLocalDateTime(iso?: string): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+export function formatFullDateTime(iso?: string): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return d.toLocaleString('zh-CN', { hour12: false })
 }

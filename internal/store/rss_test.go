@@ -129,9 +129,9 @@ func TestRSSColdHotLegacyMigrationAndStarredSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	bigHTML := "<article><p>" + strings.Repeat("Legacy RSS HTML body content for migration test. ", 8000) + "</p></article>"
-	bigFull := "<article><p>" + strings.Repeat("Extracted full web article body content. ", 8000) + "</p></article>"
-	bigAI := "## 译文\n" + strings.Repeat("这是一段旧库中的 AI 翻译缓存内容。", 4000)
+	bigHTML := "<article><p>" + strings.Repeat("Legacy RSS HTML body content for migration test. ", 24000) + "</p></article>"
+	bigFull := "<article><p>" + strings.Repeat("Extracted full web article body content. ", 24000) + "</p></article>"
+	bigAI := "## 译文\n" + strings.Repeat("这是一段旧库中的 AI 翻译缓存内容。", 12000)
 
 	_, err = rawDB.Exec(`INSERT INTO rss_feeds (id, url, title, created_at) VALUES ('f1', 'https://example.com/rss', 'Feed 1', ?)`, now)
 	if err != nil {

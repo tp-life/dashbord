@@ -1,0 +1,691 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  Eye,
+  FileText,
+  Loader2,
+  Play,
+  Plus,
+  Send,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  Wand2,
+} from 'lucide-react'
+import DOMPurify from 'dompurify'
+import { CodeEditor } from '../../components/CodeEditor'
+import { useShell } from '../../shell/context'
+import { useFeatures } from '../../shell/features'
+import { Dialog, Field } from '../../ui/forms'
+import { Card, Notice, Pill, RowMenu, Tag, type Tone } from '../../ui/kit'
+import {
+  practiceApi,
+  type PracticeAnswer,
+  type PracticeAttempt,
+  type PracticeProblem,
+  type PracticeProblemFlags,
+  type RunResult,
+  type TestCase,
+} from './api'
+
+interface Props {
+  slug: string
+  mode?: 'daily' | 'list' | 'review' | 'free'
+  onBack: () => void
+  onSolved?: () => void
+}
+
+const DIFF_META: Record<string, { label: string; tone: Tone }> = {
+  Easy: { label: '简单', tone: 'ok' },
+  Medium: { label: '中等', tone: 'warn' },
+  Hard: { label: '困难', tone: 'error' },
+}
+
+export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) {
+  const { notify, confirm } = useShell()
+  const { enabled } = useFeatures()
+  const [loading, setLoading] = useState(true)
+  const [problem, setProblem] = useState<PracticeProblem | null>(null)
+  const [html, setHtml] = useState('')
+  const [code, setCode] = useState('')
+  const [samples, setSamples] = useState<TestCase[]>([])
+  const [customCases, setCustomCases] = useState<TestCase[]>([])
+  const [attempts, setAttempts] = useState<PracticeAttempt[]>([])
+  const [flags, setFlags] = useState<PracticeProblemFlags>({ slug, suspended: false, mastered: false, unordered_cmp: false })
+  const [runSupported, setRunSupported] = useState(true)
+  const [unsupportedReason, setUnsupportedReason] = useState('')
+
+  const [running, setRunning] = useState(false)
+  const [runResult, setRunResult] = useState<RunResult | null>(null)
+  const [runErr, setRunErr] = useState('')
+
+  // Hints & Answer & Free Q&A
+  const [hintsUsed, setHintsUsed] = useState(0)
+  const [hints, setHints] = useState<Record<number, string>>({})
+  const [hintLoading, setHintLoading] = useState(0)
+  const [usedAnswer, setUsedAnswer] = useState(false)
+  const [showAnswer, setShowAnswer] = useState(false)
+  const [answer, setAnswer] = useState<PracticeAnswer | null>(null)
+  const [answerLoading, setAnswerLoading] = useState(false)
+  const [community, setCommunity] = useState<{ slug: string; title: string; author: string; summary: string; upvotes: number; url: string }[]>([])
+  const [askInput, setAskInput] = useState('')
+  const [askLog, setAskLog] = useState<{ q: string; a: string }[]>([])
+  const [asking, setAsking] = useState(false)
+
+  // Timer & Self-eval
+  const [elapsed, setElapsed] = useState(0)
+  const [evalOpen, setEvalOpen] = useState(false)
+  const [grade, setGrade] = useState<'again' | 'hard' | 'good' | 'easy'>('good')
+  const [notes, setNotes] = useState('')
+  const [wantReview, setWantReview] = useState(true)
+  const [submitting, setSubmitting] = useState(false)
+  const [lastSavedAttempt, setLastSavedAttempt] = useState<PracticeAttempt | null>(null)
+
+  const draftTimer = useRef<number | null>(null)
+
+  useEffect(() => {
+    setLoading(true)
+    setRunResult(null)
+    setRunErr('')
+    setHints({})
+    setHintsUsed(0)
+    setUsedAnswer(false)
+    setShowAnswer(false)
+    setElapsed(0)
+    setLastSavedAttempt(null)
+    practiceApi
+      .getProblem(slug)
+      .then((res) => {
+        setProblem(res.problem)
+        setHtml(res.html || '')
+        setCode(res.draft_code || res.code_template || '')
+        setSamples(res.samples || [])
+        setAttempts(res.attempts || [])
+        if (res.flags) setFlags(res.flags)
+        setAnswer(res.answer || null)
+        setRunSupported(res.run_supported)
+        setUnsupportedReason(res.unsupported_reason || '')
+      })
+      .finally(() => setLoading(false))
+  }, [slug])
+
+  useEffect(() => {
+    const t = window.setInterval(() => setElapsed((s) => s + 1), 1000)
+    return () => window.clearInterval(t)
+  }, [slug])
+
+  const handleCodeChange = (next: string) => {
+    setCode(next)
+    if (draftTimer.current) window.clearTimeout(draftTimer.current)
+    draftTimer.current = window.setTimeout(() => {
+      practiceApi.saveDraft(slug, next).catch(() => {})
+    }, 800)
+  }
+
+  const handleRun = async () => {
+    setRunning(true)
+    setRunErr('')
+    try {
+      const res = await practiceApi.runProblem(
+        slug,
+        code,
+        customCases.filter((c) => c.input.trim()),
+      )
+      setRunResult(res)
+    } catch (e: unknown) {
+      setRunErr(e instanceof Error ? e.message : '运行失败')
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  const handleFormat = async () => {
+    try {
+      const res = await practiceApi.formatGo(slug, code)
+      handleCodeChange(res.code)
+    } catch (e: unknown) {
+      notify(e instanceof Error ? e.message : '格式化失败', true)
+    }
+  }
+
+  const requestHint = async (level: number) => {
+    setHintLoading(level)
+    try {
+      const res = await practiceApi.hint(slug, level, code)
+      setHints((prev) => ({ ...prev, [level]: res.hint }))
+      setHintsUsed((h) => Math.max(h, level))
+    } catch (e: unknown) {
+      notify(e instanceof Error ? e.message : '获取提示失败', true)
+    } finally {
+      setHintLoading(0)
+    }
+  }
+
+  const doRevealAnswer = async (regenerate: boolean, alreadySolved: boolean) => {
+    if (!alreadySolved) setUsedAnswer(true)
+    setShowAnswer(true)
+    if (!answer || regenerate) {
+      setAnswerLoading(true)
+      try {
+        const ans = await practiceApi.answer(slug, regenerate)
+        setAnswer(ans)
+      } catch (e: unknown) {
+        notify(e instanceof Error ? e.message : '生成参考答案失败', true)
+      } finally {
+        setAnswerLoading(false)
+      }
+    }
+    if (community.length === 0) {
+      practiceApi
+        .communitySolutions(slug)
+        .then((r) => setCommunity(r.items || []))
+        .catch(() => {})
+    }
+  }
+
+  const revealAnswer = (regenerate = false) => {
+    const alreadySolved = attempts.some((a) => a.passed || a.grade === 'good' || a.grade === 'easy')
+    if (!showAnswer && !alreadySolved) {
+      confirm({
+        title: '查看参考答案？',
+        description: '未完成本题前查看参考答案，本次自评将自动锁定为「没做出 / 看了答案」。',
+        confirmLabel: '查看答案',
+        danger: false,
+        onConfirm: () => doRevealAnswer(regenerate, alreadySolved),
+      })
+      return
+    }
+    void doRevealAnswer(regenerate, alreadySolved)
+  }
+
+  const handleAsk = async () => {
+    if (!askInput.trim()) return
+    const q = askInput.trim()
+    setAskInput('')
+    setAsking(true)
+    try {
+      const res = await practiceApi.askProblem(slug, q, code)
+      setAskLog((prev) => [...prev, { q, a: res.answer }])
+    } catch (e: unknown) {
+      setAskLog((prev) => [...prev, { q, a: `请求失败：${e instanceof Error ? e.message : ''}` }])
+    } finally {
+      setAsking(false)
+    }
+  }
+
+  const toggleFlag = async (patch: Partial<PracticeProblemFlags>) => {
+    const next = { ...flags, ...patch, slug }
+    setFlags(next)
+    await practiceApi.saveFlags(slug, next).catch(() => {})
+  }
+
+  const openEval = () => {
+    if (usedAnswer) setGrade('again')
+    else if (hintsUsed > 0) setGrade('hard')
+    else setGrade('good')
+    setEvalOpen(true)
+  }
+
+  const submitAttempt = async () => {
+    setSubmitting(true)
+    try {
+      const saved = await practiceApi.createAttempt(slug, {
+        mode,
+        grade,
+        hints_used: hintsUsed,
+        used_answer: usedAnswer,
+        passed: Boolean(runResult?.passed_all),
+        code,
+        duration_s: elapsed,
+        notes,
+        want_ai_review: wantReview,
+      })
+      setLastSavedAttempt(saved)
+      setAttempts((prev) => [...prev, saved])
+      setEvalOpen(false)
+      notify('已保存本次做题记录')
+      onSolved?.()
+    } catch (e: unknown) {
+      notify(e instanceof Error ? e.message : '提交记录失败', true)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const saveAttemptToNote = async (attId: string) => {
+    try {
+      const r = await practiceApi.saveAttemptNote(attId)
+      notify('已存为笔记', { link: { module: 'notes', tab: r.note_id }, actionLabel: '打开笔记' })
+    } catch (e: unknown) {
+      notify(e instanceof Error ? e.message : '存为笔记失败', true)
+    }
+  }
+
+  const fmtTime = (s: number) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+  const errLines = (runResult?.compile_errors || []).map((e) => e.line)
+  const diffMeta = problem?.difficulty ? DIFF_META[problem.difficulty] : undefined
+
+  if (loading) {
+    return (
+      <div className="flex h-full flex-col bg-page">
+        <div className="flex h-12 shrink-0 items-center gap-3 border-b border-hairline bg-canvas px-4">
+          <div className="ui-skeleton h-6 w-56" />
+        </div>
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 p-5 lg:grid-cols-12">
+          <div className="ui-skeleton lg:col-span-5" />
+          <div className="ui-skeleton lg:col-span-7" />
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-page">
+      {/* Top Bar */}
+      <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-hairline bg-canvas px-4">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <button type="button" onClick={onBack} aria-label="返回题目列表" title="返回" className="ui-icon-btn h-8 w-8 shrink-0">
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+          <h2 className="truncate text-[14px] font-semibold text-ink">
+            {problem?.frontend_id ? `${problem.frontend_id}. ` : ''}
+            {problem?.title_cn || problem?.title || slug}
+          </h2>
+          {diffMeta && <Pill tone={diffMeta.tone}>{diffMeta.label}</Pill>}
+          <div className="hidden items-center gap-1 md:flex">
+            {(problem?.tags || []).slice(0, 3).map((t) => (
+              <Tag key={t}>{t}</Tag>
+            ))}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="inline-flex h-7 items-center gap-1.5 rounded-md border border-hairline bg-surface px-2.5 font-mono text-[12px] tabular-nums text-muted">
+            <Clock className="h-3.5 w-3.5" />
+            {fmtTime(elapsed)}
+          </span>
+          <RowMenu
+            label="题目选项"
+            icon={SlidersHorizontal}
+            items={[
+              {
+                label: '无序比较（忽略返回顺序）',
+                checked: flags.unordered_cmp,
+                onClick: () => void toggleFlag({ unordered_cmp: !flags.unordered_cmp }),
+              },
+              {
+                label: '标记为已掌握',
+                checked: flags.mastered,
+                onClick: () => void toggleFlag({ mastered: !flags.mastered }),
+              },
+              {
+                label: '暂停复习排期',
+                checked: flags.suspended,
+                onClick: () => void toggleFlag({ suspended: !flags.suspended }),
+              },
+            ]}
+          />
+        </div>
+      </div>
+
+      {/* Main Split Pane */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
+        {/* Left: Statement, Samples, Hints, Answer, Q&A */}
+        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto border-b border-hairline bg-canvas p-5 lg:col-span-5 lg:border-b-0 lg:border-r">
+          <div
+            className="note-prose text-[13px] leading-relaxed"
+            dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html || '<p>暂无缓存题面，请检查网络后重试。</p>') }}
+          />
+
+          {/* Samples */}
+          {samples.length > 0 && (
+            <div className="space-y-2 border-t border-hairline-soft pt-4">
+              <div className="text-[13px] font-semibold text-ink">示例用例</div>
+              <div className="space-y-2">
+                {samples.map((s, i) => (
+                  <div key={i} className="space-y-1 rounded-lg border border-hairline-soft bg-surface p-3 font-mono text-[12px]">
+                    <div className="text-[11px] text-muted">{s.name}</div>
+                    <div className="text-body">
+                      <span className="text-muted">输入：</span>
+                      <span className="text-ink">{s.input.replace(/\n/g, ' | ')}</span>
+                    </div>
+                    {s.expected && (
+                      <div className="text-body">
+                        <span className="text-muted">输出：</span>
+                        <span className="text-tone-ok">{s.expected}</span>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Tiered AI Hints + Answer */}
+          <div className="space-y-2.5 border-t border-hairline-soft pt-4">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[1, 2, 3].map((lv) => (
+                <button
+                  key={lv}
+                  type="button"
+                  disabled={hintLoading !== 0}
+                  onClick={() => requestHint(lv)}
+                  className={`ui-btn ui-btn-sm ${hints[lv] ? 'border-primary/40 bg-primary-soft text-primary-ink' : ''}`}
+                >
+                  {hintLoading === lv ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                  {hintLoading === lv ? '思考中…' : `提示 ${lv}`}
+                </button>
+              ))}
+              <button type="button" onClick={() => revealAnswer(false)} className="ui-btn ui-btn-sm ml-auto">
+                <Eye className="h-3.5 w-3.5" /> 查看答案
+              </button>
+            </div>
+            {[1, 2, 3].map((lv) =>
+              hints[lv] ? (
+                <div key={lv} className="whitespace-pre-wrap rounded-lg border border-hairline-soft bg-surface p-3 text-[13px] leading-relaxed text-body">
+                  <div className="mb-1 text-[12px] font-semibold text-primary-ink">提示 {lv}</div>
+                  {hints[lv]}
+                </div>
+              ) : null,
+            )}
+          </div>
+
+          {/* Reference Answer */}
+          {showAnswer && (
+            <Card
+              title="AI 参考解"
+              actions={
+                <div className="flex items-center gap-2">
+                  {answer?.verify_note && <Pill tone={answer.verified ? 'ok' : 'warn'}>{answer.verify_note}</Pill>}
+                  <button type="button" onClick={() => revealAnswer(true)} disabled={answerLoading} className="ui-btn ui-btn-sm">
+                    重新生成
+                  </button>
+                </div>
+              }
+            >
+              {answerLoading && (
+                <div className="space-y-2">
+                  <div className="text-[12px] text-muted">正在生成并本机验证参考解…</div>
+                  <div className="ui-skeleton h-20" />
+                </div>
+              )}
+              {answer && (
+                <div className="max-h-72 overflow-y-auto whitespace-pre-wrap rounded-lg bg-surface p-3 text-[13px] leading-relaxed text-body">
+                  {answer.approach_md}
+                </div>
+              )}
+              {community.length > 0 && (
+                <div className="mt-3 space-y-1.5 border-t border-hairline-soft pt-3">
+                  <div className="text-[12px] font-medium text-muted">力扣社区高赞 Go 题解</div>
+                  {community.map((cs) => (
+                    <a
+                      key={cs.slug}
+                      href={cs.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="ui-row-hover flex items-center justify-between gap-2 rounded-lg border border-hairline-soft bg-surface px-3 py-2 text-[12px]"
+                    >
+                      <span className="truncate text-ink">
+                        {cs.title} · <span className="text-muted">@{cs.author}</span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] tabular-nums text-muted">
+                        {cs.upvotes} <ExternalLink className="h-3 w-3" />
+                      </span>
+                    </a>
+                  ))}
+                </div>
+              )}
+            </Card>
+          )}
+
+          {/* Last Attempt AI Review */}
+          {lastSavedAttempt && (
+            <Card
+              accent="ok"
+              title={`已记录本次做题（自评：${lastSavedAttempt.grade}）`}
+              actions={
+                enabled('notes') ? (
+                  <button type="button" onClick={() => saveAttemptToNote(lastSavedAttempt.id)} className="ui-btn ui-btn-sm">
+                    <FileText className="h-3.5 w-3.5" /> 存为笔记
+                  </button>
+                ) : undefined
+              }
+            >
+              {lastSavedAttempt.ai_review ? (
+                <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-body">{lastSavedAttempt.ai_review}</div>
+              ) : (
+                <div className="text-[12px] text-muted">本次未启用 AI 点评。</div>
+              )}
+            </Card>
+          )}
+
+          {/* Free Q&A */}
+          <div className="space-y-2.5 border-t border-hairline-soft pt-4">
+            <div className="text-[13px] font-semibold text-ink">对本题自由提问</div>
+            {askLog.map((item, i) => (
+              <div key={i} className="space-y-1.5 text-[13px]">
+                <div className="font-medium text-primary-ink">Q：{item.q}</div>
+                <div className="whitespace-pre-wrap rounded-lg border border-hairline-soft bg-surface p-3 leading-relaxed text-body">{item.a}</div>
+              </div>
+            ))}
+            <div className="flex gap-2">
+              <input
+                value={askInput}
+                onChange={(e) => setAskInput(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleAsk()}
+                placeholder="例如：为什么这里要用单调栈？"
+                className="ui-input ui-input-sm flex-1"
+              />
+              <button type="button" disabled={asking} onClick={handleAsk} aria-label="发送提问" className="ui-btn ui-btn-primary">
+                {asking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Code Editor + Runner Output */}
+        <div className="flex min-h-0 flex-col gap-3 overflow-y-auto p-4 lg:col-span-7">
+          {!runSupported && (
+            <Notice tone="warn" icon={AlertTriangle}>
+              {unsupportedReason || '本题暂不支持本机运行，仍可编写代码、查看答案与 AI 点评。'}
+            </Notice>
+          )}
+
+          <CodeEditor
+            value={code}
+            onChange={handleCodeChange}
+            errorLines={errLines}
+            onRunShortcut={runSupported ? handleRun : undefined}
+            minHeight={360}
+            className="min-h-0 flex-1"
+          />
+
+          {/* Action Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" disabled={!runSupported || running} onClick={handleRun} className="ui-btn ui-btn-primary">
+                {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                {running ? '运行中…' : '运行 (⌘⏎)'}
+              </button>
+              <button type="button" onClick={handleFormat} className="ui-btn">
+                <Wand2 className="h-3.5 w-3.5" /> 格式化
+              </button>
+              <button
+                type="button"
+                onClick={() => setCustomCases((prev) => [...prev, { name: `自定义 ${prev.length + 1}`, input: '', expected: '' }])}
+                className="ui-btn"
+              >
+                <Plus className="h-3.5 w-3.5" /> 自定义用例
+              </button>
+            </div>
+            <button type="button" onClick={openEval} className="ui-btn">
+              <CheckCircle2 className="h-3.5 w-3.5 text-tone-ok" /> 完成并自评
+            </button>
+          </div>
+
+          {/* Custom Cases */}
+          {customCases.length > 0 && (
+            <Card title="自定义用例" description="期望输出留空时将自动用已验证参考解计算">
+              <div className="space-y-2">
+                {customCases.map((cc, idx) => (
+                  <div key={idx} className="grid grid-cols-12 items-start gap-2">
+                    <textarea
+                      rows={2}
+                      value={cc.input}
+                      onChange={(e) => setCustomCases((prev) => prev.map((x, i) => (i === idx ? { ...x, input: e.target.value } : x)))}
+                      placeholder="输入（一行一个 JSON 参数）"
+                      className="ui-textarea col-span-6 font-mono text-[12px]"
+                    />
+                    <input
+                      value={cc.expected}
+                      onChange={(e) => setCustomCases((prev) => prev.map((x, i) => (i === idx ? { ...x, expected: e.target.value } : x)))}
+                      placeholder="期望输出（可选）"
+                      className="ui-input ui-input-sm col-span-5 font-mono text-[12px]"
+                    />
+                    <button
+                      type="button"
+                      aria-label="删除用例"
+                      onClick={() => setCustomCases((prev) => prev.filter((_, i) => i !== idx))}
+                      className="ui-icon-btn col-span-1 hover:text-tone-error"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+
+          {/* Run Result */}
+          {runErr && (
+            <Notice tone="error" icon={AlertTriangle}>
+              {runErr}
+            </Notice>
+          )}
+          {runResult && (
+            <Card
+              accent={!runResult.compile_ok ? 'error' : runResult.passed_all ? 'ok' : 'warn'}
+              title={
+                !runResult.compile_ok
+                  ? '编译失败'
+                  : runResult.passed_all
+                    ? '全部用例通过'
+                    : `通过 ${runResult.passed_count} / ${runResult.total_count} 个用例`
+              }
+            >
+              <div className="max-h-56 space-y-2 overflow-y-auto">
+                {!runResult.compile_ok ? (
+                  <div className="space-y-1 font-mono text-[12px] text-tone-error">
+                    {(runResult.compile_errors || []).map((ce, i) => (
+                      <div key={i}>
+                        第 {ce.line} 行:{ce.col} — {ce.message}
+                      </div>
+                    ))}
+                    {(!runResult.compile_errors || runResult.compile_errors.length === 0) && (
+                      <pre className="whitespace-pre-wrap">{runResult.compile_output}</pre>
+                    )}
+                  </div>
+                ) : (
+                  runResult.cases.map((c, i) => (
+                    <div
+                      key={i}
+                      className="rounded-lg border border-hairline-soft bg-surface px-3 py-2 font-mono text-[12px]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <Pill tone={c.passed ? 'ok' : 'error'} dot>
+                          {c.name}
+                        </Pill>
+                        <span className="text-[11px] tabular-nums text-muted">{c.duration_ms} ms</span>
+                      </div>
+                      {c.error && <div className="mt-1.5 text-tone-error">{c.error}</div>}
+                      {!c.error && !c.passed && (
+                        <div className="mt-1.5 space-y-0.5 text-body">
+                          <div>
+                            <span className="text-muted">期望：</span>
+                            <span className="text-tone-ok">{c.expected}</span>
+                          </div>
+                          <div>
+                            <span className="text-muted">实际：</span>
+                            <span className="text-tone-error">{c.actual}</span>
+                          </div>
+                        </div>
+                      )}
+                      {c.stdout && (
+                        <div className="mt-1.5 border-t border-hairline-soft pt-1 text-muted">stdout: {c.stdout}</div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </Card>
+          )}
+        </div>
+      </div>
+
+      {/* Self-Evaluation Modal */}
+      <Dialog
+        open={evalOpen}
+        title="完成并自评"
+        description="根据本次解题流利度记录评分，系统会自动按 SM-2 安排下次复习时间。"
+        onClose={() => setEvalOpen(false)}
+        footer={
+          <>
+            <button type="button" onClick={() => setEvalOpen(false)} className="ui-btn">
+              取消
+            </button>
+            <button type="button" disabled={submitting} onClick={submitAttempt} className="ui-btn ui-btn-primary">
+              {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {submitting ? '提交中…' : '确认提交'}
+            </button>
+          </>
+        }
+      >
+        {(usedAnswer || hintsUsed > 0) && (
+          <Notice tone="warn" icon={AlertTriangle}>
+            {usedAnswer ? '本次查看了参考答案，自评已自动锁定为「没做出 / 看了答案」。' : `本次使用了 ${hintsUsed} 级提示，自评上限已锁定为「看了提示」。`}
+          </Notice>
+        )}
+        <div className="grid grid-cols-2 gap-2">
+          {(
+            [
+              { id: 'easy', label: '秒杀 (Easy)', disabled: usedAnswer || hintsUsed > 0 },
+              { id: 'good', label: '有卡顿 (Good)', disabled: usedAnswer || hintsUsed > 0 },
+              { id: 'hard', label: '看了提示 (Hard)', disabled: usedAnswer },
+              { id: 'again', label: '没做出 / 看答案 (Again)', disabled: false },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              disabled={opt.disabled}
+              onClick={() => setGrade(opt.id)}
+              className={`rounded-lg border px-3 py-2 text-left text-[13px] transition-colors disabled:opacity-40 ${
+                grade === opt.id
+                  ? 'border-primary bg-primary-soft font-medium text-primary-ink'
+                  : 'border-hairline bg-surface text-body hover:border-hairline-strong hover:text-ink'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+        <Field label="解题心得与踩坑点（可选）">
+          <textarea
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            rows={3}
+            placeholder="记录复杂度思路、边界条件或容易写错的细节…"
+            className="ui-textarea"
+          />
+        </Field>
+        <label className="flex cursor-pointer items-center gap-2 text-[13px] text-body">
+          <input type="checkbox" checked={wantReview} onChange={(e) => setWantReview(e.target.checked)} />
+          提交后让 AI 点评复杂度、边界与 Go 写法
+        </label>
+      </Dialog>
+    </div>
+  )
+}

@@ -1,0 +1,32 @@
+{
+  "manifest_version": 1,
+  "id": "dev-toolbox",
+  "name": "开发工具箱",
+  "version": "1.0.0",
+  "description": "面向 Go 后端开发的纯前端工具箱：JSON 转 Go struct、JSON/YAML/TOML、JWT、时间戳、Cron、正则(RE2 提示)、Diff、UUID/ULID、哈希与进制换算。",
+  "author": "Dashbord",
+  "min_host_version": "0.1.0",
+  "entry": "dist/index.js",
+  "style": "style.css",
+  "icon": "code",
+  "permissions": ["storage"],
+  "host_permissions": [],
+  "settings_schema": [
+    {
+      "key": "timezones",
+      "type": "text",
+      "label": "默认显示时区（逗号分隔）",
+      "default": "Asia/Shanghai,UTC,America/New_York"
+    },
+    {
+      "key": "remember_recent",
+      "type": "boolean",
+      "label": "记住每个工具的最近输入（仅存本机，不同步）",
+      "default": true
+    }
+  ],
+  "contributes": {
+    "page": { "title": "工具箱", "icon": "code", "sub": "JSON / 编码 / 时间 / 正则…" },
+    "right_dock": { "title": "工具箱", "icon": "code", "default_width": 420, "persistent": true }
+  }
+}

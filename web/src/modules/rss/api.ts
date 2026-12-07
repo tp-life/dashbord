@@ -1,6 +1,6 @@
 import { api } from '../../api'
 
-export type FeedKind = 'rss' | 'qiaomu'
+export type FeedKind = 'rss' | 'qiaomu' | 'youtube' | 'bilibili' | 'video_inbox'
 export type FullTextMode = 'auto' | 'always' | 'never'
 
 export interface Feed {
@@ -31,6 +31,9 @@ export interface Article {
   sort_at: string
   image?: string
   audio?: string
+  media_kind?: 'video' | ''
+  video_id?: string
+  duration_s?: number
   summary: string
   read: boolean
   starred: boolean
@@ -168,6 +171,41 @@ export const rssApi = {
     api<{ added: number; skipped: number; errors: string[] }>('/api/rss/opml', { method: 'POST', body: text, headers: { 'Content-Type': 'text/xml' } }),
   settings: () => api<RSSSettings>('/api/rss/settings'),
   saveSettings: (s: RSSSettings) => api<RSSSettings>('/api/rss/settings', { method: 'PUT', body: JSON.stringify(s) }),
+}
+
+export interface VideoSubtitleSeg {
+  start: number
+  end: number
+  text: string
+}
+
+export interface VideoSummary {
+  one_liner: string
+  audience: string
+  worth_watching: string
+  chapters: { time_s: number; time_str: string; title: string; points: string[] }[]
+  key_points: string[]
+  glossary: { term: string; explain: string }[]
+  model?: string
+}
+
+export const videoApi = {
+  paste: (url: string, title = '') =>
+    api<{ article: ArticleDetail }>('/api/rss/video/paste', { method: 'POST', body: JSON.stringify({ url, title }) }),
+  subtitles: (articleId: string, force = false) =>
+    api<{ status: 'ok' | 'none' | 'error'; lang?: string; error?: string; segments: VideoSubtitleSeg[] }>(
+      `/api/rss/articles/${encodeURIComponent(articleId)}/video/subtitles${force ? '?force=1' : ''}`,
+    ),
+  summary: (articleId: string, force = false) =>
+    api<VideoSummary>(`/api/rss/articles/${encodeURIComponent(articleId)}/video/summary${force ? '?force=1' : ''}`, { method: 'POST' }),
+  ytdlpStatus: () =>
+    api<{ local_path: string; resolved: string; version: string; error: string }>('/api/rss/video/ytdlp'),
+  saveLocalSettings: (yt_dlp_path: string) =>
+    api<{ local_path: string; resolved: string; version: string; error: string }>('/api/rss/video/local-settings', {
+      method: 'PUT',
+      body: JSON.stringify({ yt_dlp_path }),
+    }),
+  ytdlpUpdate: () => api<{ ok: boolean; output: string }>('/api/rss/video/ytdlp/update', { method: 'POST' }),
 }
 
 export const articleTitle = (a: Pick<Article, 'title' | 'title_zh'>) => a.title_zh || a.title || '(无标题)'

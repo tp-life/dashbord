@@ -49,6 +49,7 @@ var (
 	calendarOutRe   = regexp.MustCompile(`<div data-calendar="(week|month|upcoming)"></div>`)
 	marketBlockRe   = regexp.MustCompile(`^<div data-market="([A-Za-z0-9:._-]{3,64})"(?: data-period="(intraday|1m|5m|15m|1h|4h|1d|1w|1M)")?></div>\s*$`)
 	marketOutRe     = regexp.MustCompile(`<div data-market="([A-Za-z0-9:._-]{3,64})"(?: data-period="(intraday|1m|5m|15m|1h|4h|1d|1w|1M)")?></div>`)
+	warningBlockRe  = regexp.MustCompile(`^<div data-warning="([A-Za-z0-9_-]{8,64})"></div>\s*$`)
 	eventOutRe      = regexp.MustCompile(`<span data-event="([A-Za-z0-9_-]{1,64})">(.*?)</span>`)
 )
 
@@ -109,6 +110,9 @@ func renderHTMLBlock(w util.BufWriter, source []byte, node ast.Node, entering bo
 		} else {
 			_, _ = fmt.Fprintf(w, "<div data-market=\"%s\"></div>\n", m[1])
 		}
+	} else if m := warningBlockRe.FindStringSubmatch(raw); m != nil {
+		// Placeholder filled in by fillWarnings after conversion.
+		_, _ = fmt.Fprintf(w, "<div data-warning=\"%s\"></div>\n", m[1])
 	} else {
 		_, _ = w.WriteString("<!-- raw HTML omitted -->\n")
 	}

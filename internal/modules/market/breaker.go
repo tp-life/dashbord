@@ -1,93 +1,43 @@
 package market
 
 import (
-	"errors"
-	"net/url"
-	"sync"
 	"time"
+
+	"dashbord/internal/httpx"
 )
 
 // errCircuitOpen is returned immediately when a host is cooling down after consecutive failures.
-var errCircuitOpen = errors.New("数据源暂时熔断")
+var errCircuitOpen = httpx.ErrCircuitOpen
 
-// hostBreaker tracks consecutive failures per upstream host so a broken endpoint (such as
-// Eastmoney's push2 cluster returning 502s) is skipped immediately instead of stalling every
-// request behind retries and timeouts.
+// hostBreaker wraps the shared httpx.HostBreaker for market data sources.
 type hostBreaker struct {
-	mu       sync.Mutex
-	hosts    map[string]*hostState
-	thresh   int
-	cooldown time.Duration
-	now      func() time.Time
-}
-
-type hostState struct {
-	fails     int
-	openUntil time.Time
+	b   *httpx.HostBreaker
+	now func() time.Time
 }
 
 func newHostBreaker(threshold int, cooldown time.Duration) *hostBreaker {
-	return &hostBreaker{
-		hosts:    map[string]*hostState{},
-		thresh:   threshold,
-		cooldown: cooldown,
-		now:      time.Now,
-	}
+	h := &hostBreaker{b: httpx.NewHostBreaker(threshold, cooldown), now: time.Now}
+	h.b.SetClock(func() time.Time { return h.now() })
+	return h
 }
 
-func hostOf(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return ""
-	}
-	return u.Hostname()
-}
+func hostOf(rawURL string) string { return httpx.HostOf(rawURL) }
 
-// allow reports whether requests to host should proceed.
-func (b *hostBreaker) allow(host string) bool {
-	if b == nil || host == "" {
+func (h *hostBreaker) allow(host string) bool {
+	if h == nil {
 		return true
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	st, ok := b.hosts[host]
-	if !ok || st.openUntil.IsZero() {
-		return true
-	}
-	if b.now().After(st.openUntil) {
-		// Half-open: let one probe through; if it fails, recordFail re-opens immediately.
-		st.openUntil = time.Time{}
-		st.fails = b.thresh - 1
-		return true
-	}
-	return false
+	return h.b.Allow(host)
 }
 
-func (b *hostBreaker) recordOK(host string) {
-	if b == nil || host == "" {
-		return
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if st, ok := b.hosts[host]; ok {
-		st.fails = 0
-		st.openUntil = time.Time{}
+func (h *hostBreaker) recordOK(host string) {
+	if h != nil {
+		h.b.RecordOK(host)
 	}
 }
 
-func (b *hostBreaker) recordFail(host string) {
-	if b == nil || host == "" {
-		return
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	st, ok := b.hosts[host]
-	if !ok {
-		st = &hostState{}
-		b.hosts[host] = st
-	}
-	st.fails++
-	if st.fails >= b.thresh {
-		st.openUntil = b.now().Add(b.cooldown)
+func (h *hostBreaker) recordFail(host string) {
+	if h != nil {
+		h.b.RecordFail(host)
 	}
 }

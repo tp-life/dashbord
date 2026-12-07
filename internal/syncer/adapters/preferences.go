@@ -15,6 +15,7 @@ import (
 // - notes_image_store (notes.image_store only; SecretKey guarded by sync_credentials; never touches typography)
 // - workbench_layout (home widget order, visibility, spans, sidebar placement)
 // - sidebar_order (left rail module order)
+// - weekly_review (auto-gen toggle, schedule time, included modules, parent note ID; excludes weekly_review_local)
 //
 // Machine-local settings (panel password/session secret, local sudo password, sync config/device_id,
 // and per-device feature module switches in features_local) are strictly excluded.
@@ -203,6 +204,12 @@ func (a *PreferencesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts
 		}
 	}
 
+	if a.st.HasAppSetting("weekly_review") {
+		if wr, err := a.st.GetWeeklyReviewSettings(); err == nil {
+			add("weekly_review", wr)
+		}
+	}
+
 	return out, nil
 }
 
@@ -306,6 +313,14 @@ func (a *PreferencesAdapter) applyOne(rec syncer.ChangeRecord, opts syncer.Apply
 			Spans:  p.Spans,
 			Side:   p.Side,
 		})
+		return err == nil, err
+
+	case "weekly_review":
+		var wr store.WeeklyReviewSettings
+		if err := json.Unmarshal(rec.Payload, &wr); err != nil {
+			return false, err
+		}
+		err := a.st.SyncSaveWeeklyReviewSettings(wr)
 		return err == nil, err
 	}
 	return false, nil

@@ -719,3 +719,152 @@ func TestExamplePomodoroPluginInstalls(t *testing.T) {
 		t.Fatalf("demo plugin: %+v", v.Manifest)
 	}
 }
+
+// Every plugin under examples/plugins must pass manifest validation, zip install, dev link,
+// static asset serving (entry + style) and settings API.
+func TestAllExamplePluginsInstall(t *testing.T) {
+	base := filepath.Join("..", "..", "examples", "plugins")
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+			continue
+		}
+		name := ent.Name()
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(base, name)
+			files := map[string]string{}
+			if err := filepath.WalkDir(dir, func(p string, d os.DirEntry, werr error) error {
+				if werr != nil || d.IsDir() {
+					return werr
+				}
+				rel, err := filepath.Rel(dir, p)
+				if err != nil {
+					return err
+				}
+				b, err := os.ReadFile(p)
+				if err != nil {
+					return err
+				}
+				files[name+"/"+filepath.ToSlash(rel)] = string(b)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			// 1. Zip install + static assets + settings API
+			e := newEnv(t)
+			v := e.install(makeZip(t, files))
+			if v.ID != name || v.InstallState != StateReady || !v.Enabled {
+				t.Fatalf("zip install %s: %+v", name, v)
+			}
+			for _, rel := range []string{v.Manifest.Entry, v.Manifest.Style} {
+				if rel == "" {
+					continue
+				}
+				if code := e.do("GET", v.AssetBase+rel, nil, nil); code != 200 {
+					t.Fatalf("asset %s%s: HTTP %d", v.AssetBase, rel, code)
+				}
+			}
+			var hostSettings struct {
+				Values map[string]any `json:"values"`
+			}
+			if code := e.do("GET", "/api/plugin-host/v1/"+v.ID+"/settings", nil, &hostSettings); code != 200 {
+				t.Fatalf("host settings: HTTP %d", code)
+			}
+
+			// 2. Dev-directory link
+			eDev := newEnv(t)
+			absDir, err := filepath.Abs(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var devView PluginView
+			if code := eDev.do("POST", "/api/plugins/dev/link", map[string]string{"path": absDir}, &devView); code != 200 {
+				t.Fatalf("dev link %s: HTTP %d", name, code)
+			}
+			if devView.ID != name || devView.InstallState != StateReady {
+				t.Fatalf("dev link view %s: %+v", name, devView)
+			}
+		})
+	}
+}
+
+// Browsers encode path parameters with encodeURIComponent (e.g. ":" → "%3A"). Verify that
+// KV keys like "y:<device>:<year>", task IDs "plugin:<id>:<uuid>", and external schedule IDs
+// round-trip cleanly when sent percent-encoded.
+func TestHostPercentEncodedParams(t *testing.T) {
+	e := newEnv(t)
+	e.install(makeZip(t, map[string]string{
+		"manifest.json": manifestJSON("encp", "1.0.0", []string{"storage", "tasks", "schedule:write"}, nil, nil),
+		"index.js":      "export function activate(){}",
+	}))
+
+	// 1. KV with colons sent as %3A (like activity-heatmap's "y:<deviceId>:<year>").
+	const rawKey = "y:abc12345:2026"
+	escKey := url.PathEscape(rawKey)
+	if !strings.Contains(escKey, "%3A") {
+		// Go's url.PathEscape leaves ":" unescaped (RFC 3986 pchar), whereas JS encodeURIComponent encodes it.
+		escKey = strings.ReplaceAll(rawKey, ":", "%3A")
+	}
+	payload := map[string]any{"v": 1, "days": map[string]any{"2026-12-06": map[string]any{"m": 12}}}
+	if code := e.do("PUT", "/api/plugin-host/v1/encp/kv/"+escKey, map[string]any{"value": payload}, nil); code != 200 {
+		t.Fatalf("put encoded key %s: HTTP %d", escKey, code)
+	}
+	var got struct {
+		Key    string         `json:"key"`
+		Exists bool           `json:"exists"`
+		Value  map[string]any `json:"value"`
+	}
+	if code := e.do("GET", "/api/plugin-host/v1/encp/kv/"+escKey, nil, &got); code != 200 || !got.Exists || got.Key != rawKey {
+		t.Fatalf("get encoded key: HTTP %d %+v", code, got)
+	}
+	var list struct {
+		Items []struct {
+			Key string `json:"key"`
+		} `json:"items"`
+	}
+	if code := e.do("GET", "/api/plugin-host/v1/encp/kv", nil, &list); code != 200 || len(list.Items) != 1 || list.Items[0].Key != rawKey {
+		t.Fatalf("list kv: HTTP %d %+v", code, list.Items)
+	}
+	if code := e.do("DELETE", "/api/plugin-host/v1/encp/kv/"+escKey, nil, nil); code != 200 {
+		t.Fatalf("delete encoded key: HTTP %d", code)
+	}
+	got = struct {
+		Key    string         `json:"key"`
+		Exists bool           `json:"exists"`
+		Value  map[string]any `json:"value"`
+	}{}
+	if code := e.do("GET", "/api/plugin-host/v1/encp/kv/"+escKey, nil, &got); code != 200 || got.Exists {
+		t.Fatalf("after delete: HTTP %d %+v", code, got)
+	}
+	// Encoded illegal characters must still be rejected by validKey.
+	if code := e.do("PUT", "/api/plugin-host/v1/encp/kv/bad%2Fkey", map[string]any{"value": 1}, nil); code != 400 {
+		t.Fatalf("encoded slash key should be 400, got %d", code)
+	}
+
+	// 2. Tasks: task IDs always contain colons ("plugin:encp:<uuid>").
+	var started struct {
+		ID string `json:"id"`
+	}
+	if code := e.do("POST", "/api/plugin-host/v1/encp/tasks", map[string]any{"title": "sync"}, &started); code != 200 || !strings.Contains(started.ID, ":") {
+		t.Fatalf("start task: HTTP %d %+v", code, started)
+	}
+	escTask := strings.ReplaceAll(started.ID, ":", "%3A")
+	if code := e.do("PATCH", "/api/plugin-host/v1/encp/tasks/"+escTask, map[string]any{"status": "success"}, nil); code != 200 {
+		t.Fatalf("update encoded task %s: HTTP %d", escTask, code)
+	}
+
+	// 3. External schedule items with colons.
+	const extEsc = "series%3A2026-12-07"
+	if code := e.do("PUT", "/api/plugin-host/v1/encp/schedule/external/"+extEsc, map[string]any{
+		"title": "review", "start_at": time.Now().UTC().Format(time.RFC3339),
+	}, nil); code != 200 {
+		t.Fatalf("put encoded external item: HTTP %d", code)
+	}
+	if code := e.do("DELETE", "/api/plugin-host/v1/encp/schedule/external/"+extEsc, nil, nil); code != 200 {
+		t.Fatalf("delete encoded external item: HTTP %d", code)
+	}
+}

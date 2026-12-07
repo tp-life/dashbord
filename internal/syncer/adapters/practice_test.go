@@ -1,0 +1,204 @@
+package adapters_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"dashbord/internal/modules/practice"
+	"dashbord/internal/store"
+	"dashbord/internal/syncer"
+	"dashbord/internal/syncer/adapters"
+)
+
+func newPracticeDevice(t *testing.T, id string, be syncer.Backend) *testDevice {
+	t.Helper()
+	dev := newTestDevice(t, be, id, store.SyncModules{Practice: true})
+	dev.eng.Register(adapters.NewPracticeAdapter(dev.st))
+	return dev
+}
+
+func TestPracticeSync_FullSuite(t *testing.T) {
+	remote := syncer.NewMemoryBackend()
+	devA := newPracticeDevice(t, "dev-a", remote)
+	devB := newPracticeDevice(t, "dev-b", remote)
+	ctx := context.Background()
+
+	// 1. Attempt bidirectional sync + weak reference (slug not in devB's practice_problems catalog)
+	t1 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	att1, err := devA.st.CreatePracticeAttempt(store.PracticeAttempt{
+		Slug:       "remote-only-slug",
+		Mode:       "daily",
+		FinishedAt: t1,
+		Grade:      "good",
+		Passed:     true,
+		Code:       "func solve() {}",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Also save machine-local Go path on A: must NOT leak to B!
+	_ = devA.st.SavePracticeLocalSettings(store.PracticeLocalSettings{GoBinaryPath: "/opt/dev-a/go"})
+
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	gotB, err := devB.st.GetPracticeAttempt(att1.ID)
+	if err != nil || gotB.Slug != "remote-only-slug" || gotB.Grade != "good" {
+		t.Fatalf("devB missing synced attempt with weak slug ref: %+v %v", gotB, err)
+	}
+	localB, _ := devB.st.GetPracticeLocalSettings()
+	if localB.GoBinaryPath != "" {
+		t.Fatalf("machine-local go path leaked across sync: %q", localB.GoBinaryPath)
+	}
+
+	// 2. Offline concurrent attempts & card reviews -> identical SM-2 schedule after sync
+	card, err := devA.st.SavePracticeCard(store.PracticeCard{
+		DeckID:     store.DefaultPracticeDeckID,
+		Kind:       "qa",
+		Front:      "What is Raft?",
+		Back:       "Consensus algorithm",
+		SourceKind: "note",
+		SourceID:   "non-existent-note-id", // weak cross-module reference
+		Status:     "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = devA.eng.RunSync(ctx, nil)
+	_, _ = devB.eng.RunSync(ctx, nil)
+
+	// Offline on A and B simultaneously:
+	_, _ = devA.st.CreatePracticeAttempt(store.PracticeAttempt{Slug: "remote-only-slug", FinishedAt: t1.Add(24 * time.Hour), Grade: "good"})
+	_, _ = devB.st.CreatePracticeAttempt(store.PracticeAttempt{Slug: "remote-only-slug", FinishedAt: t1.Add(48 * time.Hour), Grade: "easy"})
+	_, _ = devA.st.AddPracticeCardReview(store.PracticeCardReview{CardID: card.ID, Grade: "good", ReviewedAt: t1.Add(24 * time.Hour)})
+	_, _ = devB.st.AddPracticeCardReview(store.PracticeCardReview{CardID: card.ID, Grade: "hard", ReviewedAt: t1.Add(48 * time.Hour)})
+
+	// 3. Offline concurrent card field edits: A edits Front, B edits Back + Status
+	time.Sleep(2 * time.Millisecond)
+	cardA, _ := devA.st.GetPracticeCard(card.ID)
+	cardA.Front = "What is Raft consensus?"
+	_, _ = devA.st.SavePracticeCard(*cardA)
+
+	time.Sleep(2 * time.Millisecond)
+	cardB, _ := devB.st.GetPracticeCard(card.ID)
+	cardB.Back = "Leader-based consensus algorithm with log replication"
+	cardB.Status = "mastered"
+	_, _ = devB.st.SavePracticeCard(*cardB)
+
+	// 4. Draft conflict: both edit offline -> LocalDirty preserved on B until pushed
+	_ = devA.st.SavePracticeDraft("two-sum", "code-from-A")
+	_ = devB.st.SavePracticeDraft("two-sum", "code-from-B")
+
+	// 5. Answer verified wins over unverified
+	_ = devA.st.SavePracticeAnswer(store.PracticeAnswer{Slug: "two-sum", Code: "unverified", Verified: false})
+	_ = devB.st.SavePracticeAnswer(store.PracticeAnswer{Slug: "two-sum", Code: "verified-solution", Verified: true})
+
+	// 6. Interview message merge
+	iv, _ := devA.st.SavePracticeInterview(store.PracticeInterview{Kind: "algo", Topic: "two-sum", Status: "active"})
+	_, _ = devA.st.AddInterviewMessage(store.InterviewMessage{InterviewID: iv.ID, Role: "user", Content: "msg-A"})
+	_, _ = devA.eng.RunSync(ctx, nil)
+	_, _ = devB.eng.RunSync(ctx, nil)
+	_, _ = devB.st.AddInterviewMessage(store.InterviewMessage{InterviewID: iv.ID, Role: "assistant", Content: "msg-B"})
+
+	// Converge both devices
+	_, _ = devB.eng.RunSync(ctx, nil)
+	_, _ = devA.eng.RunSync(ctx, nil)
+	_, _ = devB.eng.RunSync(ctx, nil)
+
+	// Verify identical SM-2 replay on attempts & card reviews
+	attsA, _ := devA.st.ListPracticeAttempts("remote-only-slug")
+	attsB, _ := devB.st.ListPracticeAttempts("remote-only-slug")
+	if len(attsA) != 3 || len(attsB) != 3 {
+		t.Fatalf("expected 3 attempts on both devices, got %d and %d", len(attsA), len(attsB))
+	}
+	toEvs := func(atts []store.PracticeAttempt) []practice.ReviewEvent {
+		out := make([]practice.ReviewEvent, len(atts))
+		for i, a := range atts {
+			out[i] = practice.ReviewEvent{ID: a.ID, At: a.FinishedAt, Grade: a.Grade}
+		}
+		return out
+	}
+	sa, sb := practice.ReplaySM2(toEvs(attsA)), practice.ReplaySM2(toEvs(attsB))
+	if sa.Reps != sb.Reps || sa.Lapses != sb.Lapses || sa.Interval != sb.Interval || sa.Ease != sb.Ease || sa.DueAt == nil || sb.DueAt == nil || !sa.DueAt.Equal(*sb.DueAt) {
+		t.Fatalf("SM-2 schedules diverged: A=%+v B=%+v", sa, sb)
+	}
+
+	// Verify card field-level merge converged on both devices
+	mA, _ := devA.st.GetPracticeCard(card.ID)
+	mB, _ := devB.st.GetPracticeCard(card.ID)
+	if mA.Front != "What is Raft consensus?" || mA.Back != "Leader-based consensus algorithm with log replication" || mA.Status != "mastered" {
+		t.Fatalf("devA card merge mismatch: %+v", mA)
+	}
+	if mB.Front != mA.Front || mB.Back != mA.Back || mB.Status != mA.Status || mB.SourceID != "non-existent-note-id" {
+		t.Fatalf("devB card merge mismatch: %+v", mB)
+	}
+
+	// Verify verified answer won
+	ansA, _ := devA.st.GetPracticeAnswer("two-sum")
+	ansB, _ := devB.st.GetPracticeAnswer("two-sum")
+	if !ansA.Verified || !ansB.Verified || ansA.Code != "verified-solution" {
+		t.Fatalf("expected verified answer to win: A=%+v B=%+v", ansA, ansB)
+	}
+
+	// Verify interview messages merged
+	msgsA, _ := devA.st.ListInterviewMessages(iv.ID)
+	msgsB, _ := devB.st.ListInterviewMessages(iv.ID)
+	if len(msgsA) != 2 || len(msgsB) != 2 {
+		t.Fatalf("expected 2 interview messages on both devices, got %d and %d", len(msgsA), len(msgsB))
+	}
+
+	// 7. Second sync uploads 0 records (No Re-Emit)
+	repA, err := devA.eng.RunSync(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, ok := repA.Modules[store.SyncModPractice]; ok && (s.Pushed != 0 || s.Pulled != 0) {
+		t.Fatalf("expected 0-byte second sync on A, got pushed=%d pulled=%d", s.Pushed, s.Pulled)
+	}
+
+	// 8. Delete card deletes its reviews on both devices; delete custom deck moves cards to default
+	deck2, _ := devA.st.SavePracticeDeck(store.PracticeDeck{Name: "TempDeck"})
+	c2, _ := devA.st.SavePracticeCard(store.PracticeCard{DeckID: deck2.ID, Front: "Stay alive", Back: "Yes"})
+	_, _ = devA.eng.RunSync(ctx, nil)
+	_, _ = devB.eng.RunSync(ctx, nil)
+
+	_ = devA.st.DeletePracticeCard(card.ID)
+	_ = devA.st.DeletePracticeDeck(deck2.ID)
+	_, _ = devA.eng.RunSync(ctx, nil)
+	_, _ = devB.eng.RunSync(ctx, nil)
+
+	if _, err := devB.st.GetPracticeCard(card.ID); err == nil {
+		t.Fatal("deleted card still exists on B")
+	}
+	if revsB, _ := devB.st.ListPracticeCardReviews(card.ID); len(revsB) != 0 {
+		t.Fatalf("reviews of deleted card still exist on B: %d", len(revsB))
+	}
+	movedB, err := devB.st.GetPracticeCard(c2.ID)
+	if err != nil || movedB.DeckID != store.DefaultPracticeDeckID {
+		t.Fatalf("card from deleted deck should move to default on B: %+v %v", movedB, err)
+	}
+
+	// 9. Snapshot restore roundtrip
+	adapterA := adapters.NewPracticeAdapter(devA.st)
+	snap, err := adapterA.ExportAll(ctx, syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	devC := newPracticeDevice(t, "dev-c", syncer.NewMemoryBackend())
+	adapterC := adapters.NewPracticeAdapter(devC.st)
+	res, err := adapterC.RestoreSnapshot(ctx, snap, syncer.ApplyOpts{})
+	if err != nil || res.Skipped != 0 || res.Restored == 0 {
+		t.Fatalf("snapshot restore failed: %+v %v", res, err)
+	}
+	if msgsC, _ := devC.st.ListInterviewMessages(iv.ID); len(msgsC) != 2 {
+		t.Fatalf("snapshot restore lost interview child messages: %d", len(msgsC))
+	}
+	if c2C, err := devC.st.GetPracticeCard(c2.ID); err != nil || c2C.Front != "Stay alive" {
+		t.Fatalf("snapshot restore lost card: %+v %v", c2C, err)
+	}
+}

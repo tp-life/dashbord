@@ -12,10 +12,14 @@ import (
 	"dashbord/internal/syncer"
 )
 
-// NotesAdapter syncs notes (tree, metadata, markdown body, lock_* ciphertext) and typography settings.
-// Local note image files and note_publish_targets are explicitly excluded.
+// NotesAdapter syncs notes (tree, metadata, markdown body, lock_* ciphertext, trash state)
+// and typography settings. Local note image files, note_publish_targets, and note_revisions
+// (per-device revision history) are explicitly excluded.
 type NotesAdapter struct {
 	st *store.Store
+	// OnNotePurged is optionally invoked when a remote tombstone permanently deletes a note
+	// (e.g. warnings.DetachNote). Must NOT emit sync changes for other modules to avoid loops.
+	OnNotePurged func(noteID string)
 }
 
 func NewNotesAdapter(st *store.Store) *NotesAdapter {
@@ -25,17 +29,20 @@ func NewNotesAdapter(st *store.Store) *NotesAdapter {
 func (a *NotesAdapter) Module() string { return store.SyncModNotes }
 
 type notePayload struct {
-	ParentID  string    `json:"parent_id"`
-	Title     string    `json:"title"`
-	Icon      string    `json:"icon"`
-	Content   string    `json:"content"`
-	Pinned    bool      `json:"pinned"`
-	SortOrder int       `json:"sort_order"`
-	LockIter  int       `json:"lock_iter,omitempty"`
-	LockSalt  []byte    `json:"lock_salt,omitempty"`
-	LockData  []byte    `json:"lock_data,omitempty"`
-	LockAAD   string    `json:"lock_aad,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	ParentID    string     `json:"parent_id"`
+	Title       string     `json:"title"`
+	Icon        string     `json:"icon"`
+	Content     string     `json:"content"`
+	Pinned      bool       `json:"pinned"`
+	SortOrder   int        `json:"sort_order"`
+	LockIter    int        `json:"lock_iter,omitempty"`
+	LockSalt    []byte     `json:"lock_salt,omitempty"`
+	LockData    []byte     `json:"lock_data,omitempty"`
+	LockAAD     string     `json:"lock_aad,omitempty"`
+	DeletedAt   *time.Time `json:"deleted_at,omitempty"`
+	TrashBatch  string     `json:"trash_batch,omitempty"`
+	TrashDevice string     `json:"trash_device,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
 }
 
 type notesTypographyPayload struct {
@@ -49,18 +56,39 @@ func toNotePayload(r store.NoteSyncRow) notePayload {
 	if r.LockIter == 0 || aad == r.ID {
 		aad = ""
 	}
+	var delAt *time.Time
+	var batch, device string
+	if r.DeletedAt != nil && !r.DeletedAt.IsZero() {
+		t := r.DeletedAt.UTC().Truncate(time.Second)
+		delAt = &t
+		batch = r.TrashBatch
+		device = r.TrashDevice
+	}
 	return notePayload{
-		ParentID:  r.ParentID,
-		Title:     r.Title,
-		Icon:      r.Icon,
-		Content:   r.Content,
-		Pinned:    r.Pinned,
-		SortOrder: r.SortOrder,
-		LockIter:  r.LockIter,
-		LockSalt:  r.LockSalt,
-		LockData:  r.LockData,
-		LockAAD:   aad,
-		CreatedAt: r.CreatedAt.UTC().Truncate(time.Second),
+		ParentID:    r.ParentID,
+		Title:       r.Title,
+		Icon:        r.Icon,
+		Content:     r.Content,
+		Pinned:      r.Pinned,
+		SortOrder:   r.SortOrder,
+		LockIter:    r.LockIter,
+		LockSalt:    r.LockSalt,
+		LockData:    r.LockData,
+		LockAAD:     aad,
+		DeletedAt:   delAt,
+		TrashBatch:  batch,
+		TrashDevice: device,
+		CreatedAt:   r.CreatedAt.UTC().Truncate(time.Second),
+	}
+}
+
+func rowFromPayload(id string, p notePayload, updatedAt time.Time) store.NoteSyncRow {
+	return store.NoteSyncRow{
+		ID: id, ParentID: p.ParentID, Title: p.Title, Icon: p.Icon,
+		Content: p.Content, Pinned: p.Pinned, SortOrder: p.SortOrder,
+		LockIter: p.LockIter, LockSalt: p.LockSalt, LockData: p.LockData, LockAAD: p.LockAAD,
+		DeletedAt: p.DeletedAt, TrashBatch: p.TrashBatch, TrashDevice: p.TrashDevice,
+		CreatedAt: p.CreatedAt, UpdatedAt: updatedAt,
 	}
 }
 
@@ -149,8 +177,18 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 	}
 
 	if rec.Deleted {
-		if base != nil && base.LocalDirty && syncer.CompareHLC(rec.HLC, base.BaseHLC) < 0 {
-			return syncer.ApplyResult{Applied: false}, nil
+		// Tombstone (permanent purge) wins deterministically over concurrent restore/edit.
+		// Preserve a local safety revision before deleting so the user can still recover locally for 7 days.
+		if localRow, err := a.st.GetNoteForSync(rec.EntityID); err == nil && localRow != nil {
+			dev := rec.DeviceName
+			if dev == "" {
+				dev = "另一设备"
+			}
+			_, _, _ = a.st.SaveNoteRevision(localRow.ID, localRow.Title, localRow.Icon, localRow.Content, localRow.LockData, "sync", "远端彻底删除前备份 · "+dev)
+		}
+		_ = a.st.SyncClearNoteScheduleRefs(rec.EntityID)
+		if a.OnNotePurged != nil {
+			a.OnNotePurged(rec.EntityID)
 		}
 		if err := a.st.SyncDeleteNote(rec.EntityID); err != nil {
 			return syncer.ApplyResult{}, err
@@ -172,12 +210,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 
 	// Brand new note locally -> apply directly.
 	if localRow == nil {
-		if err := a.st.SyncUpsertNote(store.NoteSyncRow{
-			ID: rec.EntityID, ParentID: remote.ParentID, Title: remote.Title, Icon: remote.Icon,
-			Content: remote.Content, Pinned: remote.Pinned, SortOrder: remote.SortOrder,
-			LockIter: remote.LockIter, LockSalt: remote.LockSalt, LockData: remote.LockData, LockAAD: remote.LockAAD,
-			CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC(),
-		}); err != nil {
+		if err := a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, remote, time.Now().UTC())); err != nil {
 			return syncer.ApplyResult{}, err
 		}
 		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
@@ -201,31 +234,74 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 	localUnpushed := base == nil || base.LocalDirty || (base.BaseHash != "" && localHash != base.BaseHash)
 	bothPushedConcurrent := !localUnpushed && base != nil && base.BaseHLC != "" && rec.BaseHLC != "" && rec.BaseHLC != base.BaseHLC && base.BaseHLC != rec.HLC
 
+	savePreSyncRev := func() {
+		if bodyDiffers(localP, remote) {
+			dev := rec.DeviceName
+			if dev == "" {
+				dev = "另一设备"
+			}
+			_, _, _ = a.st.SaveNoteRevision(localRow.ID, localRow.Title, localRow.Icon, localRow.Content, localRow.LockData, "sync", "同步覆盖 · "+dev)
+		}
+	}
+
 	if !localUnpushed && !bothPushedConcurrent {
 		// Clean fast-forward from remote.
 		if base != nil && syncer.CompareHLC(rec.HLC, base.BaseHLC) <= 0 {
 			return syncer.ApplyResult{Applied: false}, nil
 		}
-		if err := a.st.SyncUpsertNote(store.NoteSyncRow{
-			ID: rec.EntityID, ParentID: remote.ParentID, Title: remote.Title, Icon: remote.Icon,
-			Content: remote.Content, Pinned: remote.Pinned, SortOrder: remote.SortOrder,
-			LockIter: remote.LockIter, LockSalt: remote.LockSalt, LockData: remote.LockData, LockAAD: remote.LockAAD,
-			CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC(),
-		}); err != nil {
+		savePreSyncRev()
+		if err := a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, remote, time.Now().UTC())); err != nil {
 			return syncer.ApplyResult{}, err
 		}
 		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
 	}
 
-	// Concurrent modification! If body did not diverge, resolve metadata via HLC LWW.
+	// Concurrent modification! Check independent trash-vs-edit merge first:
+	// If one side trashed the note while the other edited its body (and only one side is trashed),
+	// preserve BOTH: the note stays in Trash AND keeps the edited body (docs/plans/notes-history.md §3.4-5).
+	localTrashed := localP.DeletedAt != nil
+	remoteTrashed := remote.DeletedAt != nil
+	if localTrashed != remoteTrashed && bodyDiffers(localP, remote) {
+		var merged notePayload
+		if localTrashed {
+			// Local trashed, remote edited body: keep remote's body + local's trash metadata.
+			merged = remote
+			merged.DeletedAt = localP.DeletedAt
+			merged.TrashBatch = localP.TrashBatch
+			merged.TrashDevice = localP.TrashDevice
+		} else {
+			// Remote trashed, local edited body: keep local's body + remote's trash metadata.
+			merged = localP
+			merged.DeletedAt = remote.DeletedAt
+			merged.TrashBatch = remote.TrashBatch
+			merged.TrashDevice = remote.TrashDevice
+		}
+		savePreSyncRev()
+		// Bump updated_at > deleted_at so the trash UI shows "modified after delete".
+		updAt := time.Now().UTC()
+		if merged.DeletedAt != nil && !updAt.After(merged.DeletedAt.Add(3*time.Second)) {
+			updAt = merged.DeletedAt.Add(5 * time.Second)
+		}
+		if err := a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, merged, updAt)); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		// Record remote's hash/HLC as baseline: Step 2 (Diff & Push) will automatically detect
+		// mergedHash != rec.Hash and push the merged note with BaseHLC = rec.HLC and a strictly
+		// greater HLC so the peer fast-forwards cleanly without conflict!
+		return syncer.ApplyResult{
+			Applied:      true,
+			NewHash:      rec.Hash,
+			NewHLC:       rec.HLC,
+			NotifyChange: true,
+		}, nil
+	}
+
+	// If body did not diverge, resolve metadata (including trash/restore) via HLC LWW.
 	localHLC := ""
 	if base != nil {
 		localHLC = base.BaseHLC
 	}
 	if localUnpushed {
-		// Remote already has an HLC from the other device; if local wasn't pushed yet, give remote win on main note
-		// and materialize local as a deterministic conflict copy keyed by (note_id, localHLC_assigned).
-		// Wait: if both sides did offline edits before syncing, let's check bothPushedConcurrent vs localUnpushed cleanly!
 		if opts.Clock != nil {
 			localHLC = opts.Clock.Next()
 		}
@@ -234,18 +310,14 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 	if !bodyDiffers(localP, remote) {
 		// Only metadata differed -> LWW by HLC.
 		if syncer.CompareHLC(rec.HLC, localHLC) >= 0 {
-			_ = a.st.SyncUpsertNote(store.NoteSyncRow{
-				ID: rec.EntityID, ParentID: remote.ParentID, Title: remote.Title, Icon: remote.Icon,
-				Content: remote.Content, Pinned: remote.Pinned, SortOrder: remote.SortOrder,
-				LockIter: remote.LockIter, LockSalt: remote.LockSalt, LockData: remote.LockData, LockAAD: remote.LockAAD,
-				CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC(),
-			})
+			_ = a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, remote, time.Now().UTC()))
 			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
 		}
 		return syncer.ApplyResult{Applied: false}, nil
 	}
 
 	// True concurrent body edit!
+	savePreSyncRev()
 	// Deterministic winner/loser selection by HLC so both sides converge to the EXACT same main note and conflict copy ID!
 	var winner, loser notePayload
 	var winnerHLC, loserHLC, loserDevice string
@@ -283,12 +355,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 	}
 
 	// 1. Write winner to main note_id.
-	if err := a.st.SyncUpsertNote(store.NoteSyncRow{
-		ID: rec.EntityID, ParentID: winner.ParentID, Title: winner.Title, Icon: winner.Icon,
-		Content: winner.Content, Pinned: winner.Pinned, SortOrder: winner.SortOrder,
-		LockIter: winner.LockIter, LockSalt: winner.LockSalt, LockData: winner.LockData, LockAAD: winner.LockAAD,
-		CreatedAt: winner.CreatedAt, UpdatedAt: time.Now().UTC(),
-	}); err != nil {
+	if err := a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, winner, time.Now().UTC())); err != nil {
 		return syncer.ApplyResult{}, err
 	}
 	winnerHash, _ := syncer.CanonicalHash(winner)
@@ -388,12 +455,7 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 			res.Skipped++
 			continue
 		}
-		if err := a.st.SyncUpsertNote(store.NoteSyncRow{
-			ID: rec.EntityID, ParentID: p.ParentID, Title: p.Title, Icon: p.Icon,
-			Content: p.Content, Pinned: p.Pinned, SortOrder: p.SortOrder,
-			LockIter: p.LockIter, LockSalt: p.LockSalt, LockData: p.LockData, LockAAD: p.LockAAD,
-			CreatedAt: p.CreatedAt, UpdatedAt: time.Now().UTC(),
-		}); err != nil {
+		if err := a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, p, time.Now().UTC())); err != nil {
 			res.Skipped++
 			continue
 		}

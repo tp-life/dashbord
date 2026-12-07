@@ -20,6 +20,9 @@ var blogsJSON []byte
 //go:embed data/podcast-feeds.json
 var podcastsJSON []byte
 
+//go:embed data/tech-videos.json
+var techVideosJSON []byte
+
 // CatalogItem is one suggested feed.
 type CatalogItem struct {
 	Name     string   `json:"name"`
@@ -79,6 +82,31 @@ func loadCatalog() {
 		catalog = append(catalog, CatalogItem{Name: strings.TrimSuffix(p.Name, " — Podcast"), URL: p.URL, Tags: []string{"播客"}, Kind: "podcast", Language: p.Language})
 	}
 	counts["播客"] += len(pods.Items)
+	var vids struct {
+		Items []struct {
+			Name string   `json:"name"`
+			URL  string   `json:"url"`
+			Site string   `json:"site"`
+			Tags []string `json:"tags"`
+			Kind string   `json:"kind"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(techVideosJSON, &vids); err == nil {
+		for _, v := range vids.Items {
+			tags := v.Tags
+			if len(tags) == 0 {
+				tags = []string{"技术视频"}
+			}
+			k := v.Kind
+			if k == "" {
+				k = "youtube"
+			}
+			catalog = append(catalog, CatalogItem{Name: v.Name, URL: v.URL, Site: v.Site, Tags: tags, Kind: k})
+			for _, t := range tags {
+				counts[t]++
+			}
+		}
+	}
 	for t, n := range counts {
 		catalogTags = append(catalogTags, TagCount{t, n})
 	}

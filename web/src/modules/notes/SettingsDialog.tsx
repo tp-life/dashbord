@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Check, CheckCircle2, AlertTriangle, Loader2 } from 'lucide-react'
 import { Dialog, Field } from '../../ui/forms'
 import { useShell } from '../../shell/context'
-import { settingsApi, type ImageStore, type NotesSettings } from './api'
+import { settingsApi, revisionsApi, type ImageStore, type NotesSettings } from './api'
 import { CODE_THEMES, NOTE_THEMES, useCodeTheme } from './theme'
 import { highlightCode } from './highlight'
 import { AISettingsForm } from '../ai/AISettingsForm'
@@ -122,6 +122,54 @@ function ThemeCard({ id, label, hint, swatch, active, onPick }: (typeof NOTE_THE
 }
 
 /** Notebook appearance (page theme, code theme, width) and image hosting. */
+function RevisionStatsBox() {
+  const { notify, confirm } = useShell()
+  const [stats, setStats] = useState<{ count: number; bytes: number } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const load = () => revisionsApi.stats().then(setStats, () => {})
+  useEffect(() => {
+    load()
+  }, [])
+  const fmtBytes = (b: number) => (b < 1024 ? `${b} B` : b < 1024 * 1024 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1024 / 1024).toFixed(2)} MB`)
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline-soft bg-surface p-3 text-[12px]">
+      <div>
+        <div className="font-medium text-ink">本机历史版本占用</div>
+        <div className="mt-0.5 text-muted">
+          {stats ? `${stats.count} 个快照 · ${fmtBytes(stats.bytes)}（只保存在本机，不同步）` : '统计中…'}
+        </div>
+      </div>
+      <button
+        type="button"
+        disabled={busy || !stats?.count}
+        onClick={() =>
+          confirm({
+            title: '清理自动保存的历史版本？',
+            description: '将删除所有自动记录的历史版本，手动命名的版本会保留。',
+            confirmLabel: '清理历史版本',
+            danger: true,
+            onConfirm: async () => {
+              setBusy(true)
+              try {
+                const r = await revisionsApi.clear(false)
+                notify(`已清理 ${r.deleted} 个历史版本`)
+                load()
+              } catch (e: any) {
+                notify(`清理失败：${e.message}`, true)
+              } finally {
+                setBusy(false)
+              }
+            },
+          })
+        }
+        className="ui-btn ui-btn-sm"
+      >
+        清理历史版本
+      </button>
+    </div>
+  )
+}
+
 export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSettings; onClose: () => void; onSaved: (s: NotesSettings) => void }) {
   const { notify } = useShell()
   const [tab, setTab] = useState<'look' | 'images' | 'ai'>('look')
@@ -277,6 +325,7 @@ export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSe
               ))}
             </div>
           </div>
+          <RevisionStatsBox />
         </div>
       ) : tab === 'ai' ? (
         <AISettingsForm />

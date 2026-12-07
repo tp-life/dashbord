@@ -1,6 +1,6 @@
 import { Logo } from './ui/Logo'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, ArrowUpRight, CheckCircle2, Cloud, Loader2, Lock, Monitor, Moon, Sun, X } from 'lucide-react'
+import { AlertCircle, ArrowUpRight, Blocks, CheckCircle2, Cloud, Loader2, Lock, Monitor, Moon, Sun, X } from 'lucide-react'
 import { AppShell } from './shell/Layout'
 import { usePresence } from './shell/motion'
 import { useThemeController } from './shell/theme'
@@ -8,16 +8,24 @@ import { api } from './api'
 import { AudioFloatingDock } from './components/AudioDock'
 import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
 import { PanelSettingsModal } from './components/PanelSettingsModal'
+import { ModuleDisabled } from './components/ModuleDisabled'
 import { ScheduleModule, ScheduleReminders } from './modules/schedule/ScheduleModule'
 import { ProjectsModule } from './modules/projects/ProjectsModule'
 import { NotesModule } from './modules/notes/NotesModule'
 import { RSSModule } from './modules/rss/RSSModule'
 import { MarketModule } from './modules/market/MarketModule'
+import { HotModule } from './modules/hot/HotModule'
+import { PracticeModule } from './modules/practice/PracticeModule'
+import { CodelabModule } from './modules/codelab/CodelabModule'
+import { DevtoolsModule } from './modules/devtools/DevtoolsModule'
 import { MarketAlerts, MarketDetailHost } from './modules/market/Host'
+import { PanelOpenWarningsModal } from './modules/warnings/WarningsUI'
 import { ConnectorsModal } from './components/ConnectorsModal'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { AudioPlayerProvider } from './shell/audio'
 import { ShellContext, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type NotifyOptions, type ShellApi } from './shell/context'
+import { ALL_BUILTIN_IDS, BUILTIN_BY_ID } from './shell/builtinModules'
+import { FeaturesProvider, useFeatures } from './shell/features'
 import { canonicalModule, isKnownModule, readHash } from './shell/hash'
 import { LiveProvider, OPEN_PANEL_EVENT, openLink, useLiveEvent, type OpenPanelRequest, type UiLink } from './shell/live'
 import { HomeModule } from './workbench/HomeModule'
@@ -87,6 +95,104 @@ function CornerDock({ children }: { children: React.ReactNode }) {
   )
 }
 
+function EnabledShellBody({
+  module,
+  setModule,
+  connectors,
+  visited,
+  cmdPresenceMounted,
+  cmdOpen,
+  setCmdOpen,
+  commandMap,
+  searchMap,
+  themeCommands,
+}: {
+  module: ModuleId
+  setModule: (m: ModuleId) => void
+  connectors: ModuleManifest[]
+  visited: Record<string, boolean>
+  cmdPresenceMounted: boolean
+  cmdOpen: boolean
+  setCmdOpen: (open: boolean) => void
+  commandMap: Partial<Record<ModuleId, CommandItem[]>>
+  searchMap: Partial<Record<ModuleId, CommandSearch>>
+  themeCommands: CommandItem[]
+}) {
+  const { enabled } = useFeatures()
+
+  const isDisabledBuiltin = Boolean(BUILTIN_BY_ID[module] && !BUILTIN_BY_ID[module].locked && !enabled(module))
+
+  const commands = useMemo(() => {
+    const list: CommandItem[] = []
+    for (const [mid, items] of Object.entries(commandMap)) {
+      if (!items) continue
+      if (BUILTIN_BY_ID[mid] && !enabled(mid)) continue
+      list.push(...items)
+    }
+    return [...list, ...themeCommands]
+  }, [commandMap, themeCommands, enabled])
+
+  const searches = useMemo(() => {
+    const list: CommandSearch[] = []
+    for (const [mid, fn] of Object.entries(searchMap)) {
+      if (!fn) continue
+      if (BUILTIN_BY_ID[mid] && !enabled(mid)) continue
+      list.push(fn)
+    }
+    return list
+  }, [searchMap, enabled])
+
+  return (
+    <>
+      {enabled('schedule') && <ScheduleReminders />}
+      {enabled('market') && <MarketAlerts />}
+      <PanelOpenWarningsModal />
+      <NotificationCenter />
+      {enabled('market') && <MarketDetailHost />}
+      <AppShell>
+        <HomeModule active={module === 'home'} />
+        {isDisabledBuiltin && <ModuleDisabled moduleId={module} />}
+        {/* Enabled builtin modules stay mounted so state survives switching and ⌘K can search across them. */}
+        {enabled('projects') && <ProjectsModule active={module === 'projects'} />}
+        {enabled('schedule') && <ScheduleModule active={module === 'schedule'} />}
+        {enabled('notes') && <NotesModule active={module === 'notes'} />}
+        {enabled('rss') && <RSSModule active={module === 'rss'} />}
+        {enabled('market') && <MarketModule active={module === 'market'} />}
+        {enabled('hot') && <HotModule active={module === 'hot'} />}
+        {enabled('practice') && <PracticeModule active={module === 'practice'} />}
+        {enabled('codelab') && <CodelabModule active={module === 'codelab'} />}
+        {enabled('devtools') && <DevtoolsModule active={module === 'devtools'} />}
+        {connectors
+          .filter((c) => c.enabled && visited[c.id] && CONNECTOR_MODULES[c.id])
+          .map((c) => {
+            const Comp = CONNECTOR_MODULES[c.id].component
+            return (
+              <Suspense key={c.id} fallback={null}>
+                <Comp active={module === c.id} />
+              </Suspense>
+            )
+          })}
+        <PluginPages module={module} />
+      </AppShell>
+      {cmdPresenceMounted && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={cmdOpen}
+            module={module}
+            commands={commands}
+            searches={searches}
+            onClose={() => setCmdOpen(false)}
+            onRun={(it) => {
+              if (it.module !== module) setModule(it.module)
+              it.run()
+            }}
+          />
+        </Suspense>
+      )}
+    </>
+  )
+}
+
 /** Re-fetches module manifests when a connector's state changes (pushed over the live stream). */
 function ManifestSync({ onChange }: { onChange: () => void }) {
   useLiveEvent((m) => {
@@ -136,7 +242,7 @@ export default function App() {
   const [loggingIn, setLoggingIn] = useState(false)
   const [loginErr, setLoginErr] = useState('')
   const [panelSettingsOpen, setPanelSettingsOpen] = useState(false)
-  const [panelSettingsTab, setPanelSettingsTab] = useState<'general' | 'sync'>('general')
+  const [panelSettingsTab, setPanelSettingsTab] = useState<'general' | 'features' | 'sync'>('general')
   const [panelSettingsFocus, setPanelSettingsFocus] = useState<string>('')
   const [connectorsOpen, setConnectorsOpen] = useState<{ focus?: string } | null>(null)
 
@@ -186,9 +292,10 @@ export default function App() {
   // A connector module that is not enabled, a plugin page that is not installed / enabled, or an
   // unknown module falls back to the workbench home — only once both lists have loaded, so a first
   // load of "#<plugin-id>/…" is not bounced before GET /api/plugins answers.
+  // Builtin modules stay on their route even when disabled so ModuleDisabled placeholder is shown.
   const pluginsState = usePlugins()
   useEffect(() => {
-    if (['home', 'projects', 'local', 'schedule', 'notes', 'rss', 'market'].includes(module)) return
+    if (ALL_BUILTIN_IDS.includes(module)) return
     if (!manifestsLoaded) return
     if (connectors.some((c) => c.id === module && c.enabled)) return
     if (!pluginsState.loaded && !CONNECTOR_MODULES[module]) return
@@ -212,7 +319,7 @@ export default function App() {
       const req = (e as CustomEvent<OpenPanelRequest>).detail
       if (!req) return
       if (req.kind === 'settings') {
-        setPanelSettingsTab(req.tab === 'sync' ? 'sync' : 'general')
+        setPanelSettingsTab(req.tab === 'sync' ? 'sync' : req.tab === 'features' ? 'features' : 'general')
         setPanelSettingsFocus(req.ref || '')
         setPanelSettingsOpen(true)
       } else if (req.kind === 'connectors') {
@@ -299,6 +406,18 @@ export default function App() {
   const themeCommands = useMemo<CommandItem[]>(
     () => [
       {
+        id: 'open-features-settings',
+        category: '面板设置',
+        title: '功能模块开关（本机）',
+        sub: '按设备启用或停用内置模块',
+        icon: Blocks,
+        module,
+        run: () => {
+          setPanelSettingsTab('features')
+          setPanelSettingsOpen(true)
+        },
+      },
+      {
         id: 'open-sync-settings',
         category: '面板设置',
         title: '同步与备份设置（R2 / 恢复中心）',
@@ -316,8 +435,6 @@ export default function App() {
     ],
     [theme, setTheme, module],
   )
-  const commands = useMemo(() => [...(Object.values(commandMap).flat() as CommandItem[]), ...themeCommands], [commandMap, themeCommands])
-  const searches = useMemo(() => Object.values(searchMap) as CommandSearch[], [searchMap])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -454,34 +571,23 @@ export default function App() {
     <ShellContext.Provider value={shell}>
       <AudioPlayerProvider>
       <LiveProvider onAuthLost={refreshAuth}>
+      <FeaturesProvider>
         <ManifestSync onChange={refreshModules} />
         <PluginRuntimeBridge />
         <ErrorToasts />
         <SyncAlerts />
-        <ScheduleReminders />
-        <MarketAlerts />
-        <NotificationCenter />
-        <MarketDetailHost />
-        <AppShell>
-        <HomeModule active={module === 'home'} />
-        {/* Builtin modules stay mounted so state survives switching and ⌘K can search across them. */}
-        <ProjectsModule active={module === 'projects'} />
-        <ScheduleModule active={module === 'schedule'} />
-        <NotesModule active={module === 'notes'} />
-        <RSSModule active={module === 'rss'} />
-        <MarketModule active={module === 'market'} />
-        {connectors
-          .filter((c) => c.enabled && visited[c.id] && CONNECTOR_MODULES[c.id])
-          .map((c) => {
-            const Comp = CONNECTOR_MODULES[c.id].component
-            return (
-              <Suspense key={c.id} fallback={null}>
-                <Comp active={module === c.id} />
-              </Suspense>
-            )
-          })}
-        <PluginPages module={module} />
-        </AppShell>
+        <EnabledShellBody
+          module={module}
+          setModule={setModule}
+          connectors={connectors}
+          visited={visited}
+          cmdPresenceMounted={cmdPresence.mounted}
+          cmdOpen={cmdOpen}
+          setCmdOpen={setCmdOpen}
+          commandMap={commandMap}
+          searchMap={searchMap}
+          themeCommands={themeCommands}
+        />
         <RightDockHost />
 
         {toasts.length > 0 && (
@@ -555,22 +661,6 @@ export default function App() {
           </div>
         )}
 
-        {cmdPresence.mounted && (
-          <Suspense fallback={null}>
-            <CommandPalette
-              open={cmdOpen}
-              module={module}
-              commands={commands}
-              searches={searches}
-              onClose={() => setCmdOpen(false)}
-              onRun={(it) => {
-                if (it.module !== module) setModule(it.module)
-                it.run()
-              }}
-            />
-          </Suspense>
-        )}
-
         <PanelSettingsModal
           open={panelSettingsOpen}
           initialTab={panelSettingsTab}
@@ -612,6 +702,7 @@ export default function App() {
         </CornerDock>
 
         <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
+      </FeaturesProvider>
       </LiveProvider>
       </AudioPlayerProvider>
     </ShellContext.Provider>

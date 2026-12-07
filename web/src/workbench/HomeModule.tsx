@@ -41,6 +41,12 @@ import { ActivityRow, fmtAgo, TaskRow, useModuleLabel } from './shared'
 import { RUNTIME_LABEL } from '../components/ConnectorRuntime'
 import { AgendaWidget, GitHubTrendingWidget, NotesWidget, RSSWidget, WIDGET_MODULES } from './HomeWidgets'
 import { MarketCNWidget, MarketCryptoWidget, MarketHKWidget, MarketUSWidget } from './MarketWidgets'
+import { CriticalWarningsBanner, WarningsWidget } from '../modules/warnings/WarningsUI'
+import { HotRisingWidget } from '../modules/hot/HotModule'
+import { PracticeTodayWidget } from '../modules/practice/PracticeModule'
+import { CodelabReadingWidget } from '../modules/codelab/CodelabModule'
+import { GitHubInboxWidget } from '../modules/devtools/DevtoolsModule'
+import { WeeklyReviewWidget } from './WeeklyReviewWidget'
 import { usePlugins } from '../plugins/store'
 import { PluginWidget } from '../plugins/PluginWidget'
 import { pluginIcon } from '../plugins/icons'
@@ -452,7 +458,7 @@ function setCompactDragGhost(e: React.DragEvent, title: string) {
 
 function buildDefaultOrder(summaries: ModuleSummary[]): string[] {
   const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id)).map((s) => s.module_id)
-  const out = ['alerts', 'schedule', 'notes', 'github-trending', 'rss', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
+  const out = ['alerts', 'warnings', 'schedule', 'notes', 'github-trending', 'rss', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
   return Array.from(new Set(out))
 }
 
@@ -547,6 +553,20 @@ export function HomeModule({ active }: { active: boolean }) {
       defaultSpan: 12,
       render: () => <AlertsBar summaries={summaries} label={label} />,
     })
+    map.set('warnings', {
+      id: 'warnings',
+      title: '自我警示',
+      icon: ShieldAlert,
+      defaultSpan: 6,
+      render: () => <WarningsWidget active={active} />,
+    })
+    map.set('weekly-review', {
+      id: 'weekly-review',
+      title: '每周回顾',
+      icon: Sparkles,
+      defaultSpan: 6,
+      render: () => <WeeklyReviewWidget active={active} />,
+    })
     if (summaries.some((s) => s.module_id === 'schedule')) {
       map.set('schedule', {
         id: 'schedule',
@@ -579,6 +599,42 @@ export function HomeModule({ active }: { active: boolean }) {
         icon: Rss,
         defaultSpan: 6,
         render: () => <RSSWidget active={active} />,
+      })
+    }
+    if (summaries.some((s) => s.module_id === 'hot')) {
+      map.set('hot-rising', {
+        id: 'hot-rising',
+        title: '热点 · 正在上升',
+        icon: Flame,
+        defaultSpan: 6,
+        render: () => <HotRisingWidget active={active} />,
+      })
+    }
+    if (summaries.some((s) => s.module_id === 'practice')) {
+      map.set('practice-today', {
+        id: 'practice-today',
+        title: '今日学习',
+        icon: Sparkles,
+        defaultSpan: 6,
+        render: () => <PracticeTodayWidget active={active} />,
+      })
+    }
+    if (summaries.some((s) => s.module_id === 'codelab')) {
+      map.set('codelab-reading', {
+        id: 'codelab-reading',
+        title: '源码阅读',
+        icon: NotebookPen,
+        defaultSpan: 6,
+        render: () => <CodelabReadingWidget active={active} />,
+      })
+    }
+    if (summaries.some((s) => s.module_id === 'devtools')) {
+      map.set('github-inbox', {
+        id: 'github-inbox',
+        title: 'GitHub 动态',
+        icon: Bell,
+        defaultSpan: 4,
+        render: () => <GitHubInboxWidget active={active} />,
       })
     }
     if (summaries.some((s) => s.module_id === 'market')) {
@@ -1269,6 +1325,7 @@ export function HomeModule({ active }: { active: boolean }) {
             </div>
           )}
 
+          <CriticalWarningsBanner />
           <div
             ref={layoutRef}
             className={

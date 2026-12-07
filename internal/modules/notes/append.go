@@ -35,6 +35,10 @@ func (m *Module) Append(r *http.Request, id, md string) (*store.Note, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cur.DeletedAt != nil {
+		return nil, errors.New("笔记在回收站中，不能追加内容")
+	}
+	m.snapshotExternal(cur, "外部追加")
 	content := cur.Content
 	var key []byte
 	if cur.Locked {
@@ -63,6 +67,51 @@ func (m *Module) Append(r *http.Request, id, md string) (*store.Note, error) {
 	}
 	if cur.Locked {
 		n.Content, n.Unlocked = content, true
+	}
+	m.changed(n.ID)
+	return n, nil
+}
+
+// CreateFromMarkdownWithID creates a note with a deterministic ID (used by weekly review so two
+// offline devices converge to the same note). If a note with id already exists and overwrite is
+// true, it snapshots an external revision before updating.
+func (m *Module) CreateFromMarkdownWithID(id, parentID, title, md string, overwrite bool, source string) (*store.Note, error) {
+	if m.IsEnabled != nil && !m.IsEnabled() {
+		return nil, module.ErrModuleDisabled
+	}
+	if existing, err := m.st.GetNote(id); err == nil && existing != nil {
+		if !overwrite {
+			return existing, nil
+		}
+		if existing.Locked {
+			return nil, errors.New("目标笔记已加密，不能覆盖")
+		}
+		if source == "" {
+			source = "外部写入"
+		}
+		m.snapshotExternal(existing, source)
+		body := strings.TrimSpace(md) + "\n"
+		p := store.NotePatch{Title: &title, Content: &body}
+		if existing.DeletedAt != nil {
+			_, _ = m.st.RestoreTrashBatch(existing.TrashBatch)
+		}
+		n, err := m.st.UpdateNote(id, p)
+		if err != nil {
+			return nil, err
+		}
+		m.changed(n.ID)
+		return n, nil
+	}
+	if parentID != "" {
+		if anc, err := m.st.FindLockedAncestor(parentID); err != nil {
+			return nil, err
+		} else if anc != nil {
+			return nil, errors.New("上级笔记已加密，不能直接在其下保存明文笔记")
+		}
+	}
+	n, err := m.st.CreateNoteWithID(store.Note{ID: id, ParentID: parentID, Title: title, Content: strings.TrimSpace(md) + "\n"})
+	if err != nil {
+		return nil, err
 	}
 	m.changed(n.ID)
 	return n, nil

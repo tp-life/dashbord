@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Info, Loader2, X } from 'lucide-react'
+import { AlertOctagon, AlertTriangle, Info, Loader2, X } from 'lucide-react'
 import { useEscape } from '../hooks/useEscape'
 import { useLatest, usePresence } from '../shell/motion'
+import { LEVEL_META, warningsApi, type Warning } from '../modules/warnings/api'
 
 export interface ConfirmOption {
   id: string
@@ -20,6 +21,8 @@ export interface ConfirmState {
   options?: ConfirmOption[]
   confirmLabel?: string
   danger?: boolean
+  /** Optional self-warning scene ID (deploy | git_push | host_danger | ...). */
+  scene?: string
   onConfirm: (checked: Record<string, boolean>) => Promise<void> | void
 }
 
@@ -30,6 +33,8 @@ interface Props {
 
 export function ConfirmModal({ state: live, onClose }: Props) {
   const [checked, setChecked] = useState<Record<string, boolean>>({})
+  const [sceneWarnings, setSceneWarnings] = useState<Warning[]>([])
+  const [ackedCritical, setAckedCritical] = useState(false)
   const [busy, setBusy] = useState(false)
   // Keep showing the last state while the dialog animates out.
   const state = useLatest(live)
@@ -45,6 +50,25 @@ export function ConfirmModal({ state: live, onClose }: Props) {
     }
     setChecked(init)
     setBusy(false)
+    setSceneWarnings([])
+    setAckedCritical(false)
+    if (live.scene) {
+      let alive = true
+      warningsApi
+        .list({ status: 'active', scene: live.scene })
+        .then((list) => {
+          if (alive) setSceneWarnings(list)
+        })
+        .catch(() => {})
+      return () => {
+        alive = false
+      }
+    }
+    return undefined
+  }, [live])
+
+  useEffect(() => {
+    if (!live) return
     // Focus the safe choice: Cancel for destructive actions, Confirm otherwise. Restore focus on close.
     const prev = document.activeElement as HTMLElement | null
     const t = setTimeout(() => (live.danger !== false ? cancelRef.current : confirmRef.current)?.focus(), 30)
@@ -59,6 +83,8 @@ export function ConfirmModal({ state: live, onClose }: Props) {
   if (!mounted || !state) return null
 
   const danger = state.danger !== false
+  const hasCriticalSceneWarning = sceneWarnings.some((w) => w.level === 'critical')
+  const confirmBlocked = busy || (hasCriticalSceneWarning && !ackedCritical)
   const runConfirm = async () => {
     setBusy(true)
     try {
@@ -88,6 +114,38 @@ export function ConfirmModal({ state: live, onClose }: Props) {
         </div>
 
         <div className="space-y-3 px-5 pb-5 pl-16 pt-3 text-[13px]">
+          {sceneWarnings.length > 0 && (
+            <div className="space-y-1.5">
+              {sceneWarnings.map((w) => {
+                const lm = LEVEL_META[w.level]
+                const bar = w.level === 'critical' ? 'before:bg-tone-error-bright' : w.level === 'warning' ? 'before:bg-tone-warn-bright' : 'before:bg-hairline-strong'
+                return (
+                  <div
+                    key={w.id}
+                    className={`relative flex items-start gap-2 overflow-hidden rounded-lg border border-hairline bg-surface py-2 pl-4 pr-3 text-[12px] before:absolute before:inset-y-0 before:left-0 before:w-[3px] ${bar}`}
+                  >
+                    <AlertOctagon className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${w.level === 'critical' ? 'text-tone-error' : 'text-tone-warn'}`} />
+                    <div className="min-w-0 flex-1">
+                      <span className={`mr-1.5 rounded px-1.5 py-px text-[11px] font-medium ${lm.badge}`}>{lm.label}</span>
+                      <span className="font-medium text-ink">{w.text}</span>
+                    </div>
+                  </div>
+                )
+              })}
+              {hasCriticalSceneWarning && (
+                <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-tone-error-line bg-tone-error-soft/50 px-3 py-2 text-[12px] font-medium text-tone-error">
+                  <input
+                    type="checkbox"
+                    checked={ackedCritical}
+                    onChange={(e) => setAckedCritical(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[var(--color-tone-error)]"
+                  />
+                  <span>我已注意上述严重警示，确认继续</span>
+                </label>
+              )}
+            </div>
+          )}
+
           {state.impactItems && state.impactItems.length > 0 && (
             <div className="rounded-md border border-hairline bg-surface px-3 py-2.5">
               <div className="ui-eyebrow mb-1.5">{state.impactTitle || '受影响关联项'}</div>
@@ -127,7 +185,7 @@ export function ConfirmModal({ state: live, onClose }: Props) {
           <button ref={cancelRef} type="button" disabled={busy} onClick={onClose} className="ui-btn">
             取消
           </button>
-          <button ref={confirmRef} type="button" disabled={busy} onClick={runConfirm} className={`ui-btn ${danger ? 'ui-btn-danger' : 'ui-btn-primary'}`}>
+          <button ref={confirmRef} type="button" disabled={confirmBlocked} onClick={runConfirm} className={`ui-btn ${danger ? 'ui-btn-danger' : 'ui-btn-primary'}`}>
             {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {state.confirmLabel || '确认执行'}
           </button>

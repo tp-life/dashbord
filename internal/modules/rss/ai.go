@@ -95,7 +95,13 @@ func (m *Module) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	system := companionSystem + "\n\n用户正在读这篇文章：\n" + articleContext(v.RSSArticle, v.Body)
+	body := v.Body
+	if v.MediaKind == "video" {
+		if vc := m.buildVideoContext(v.RSSArticle); vc != "" {
+			body = vc
+		}
+	}
+	system := companionSystem + "\n\n用户正在读这篇文章：\n" + articleContext(v.RSSArticle, body)
 	msgs := append([]ai.Message(nil), in.Messages...)
 	if sel := strings.TrimSpace(in.Selection); sel != "" {
 		last := &msgs[len(msgs)-1]

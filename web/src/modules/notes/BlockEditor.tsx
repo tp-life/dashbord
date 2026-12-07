@@ -57,6 +57,9 @@ import { ColorButton, EditorToolbar, QuickColorStrip, ShortcutsPanel } from './T
 import { ArticlePickerPanel, type ArticleRefMode } from './articleRef'
 import { MarketBlock, MarketPickerPanel } from './marketRef'
 import { PluginBlock, PluginChip, PluginRefPicker, pluginSlashItems, type PluginRefPick } from './pluginRef'
+import { WarningBlock } from './warningRef'
+import { WarningEditorModal } from '../warnings/WarningsUI'
+import { warningsApi } from '../warnings/api'
 import { BlockHandle } from './BlockHandle'
 import { isSingleUrl, MOD_LABEL, NoteShortcuts } from './shortcuts'
 import { REPEAT_LABEL, scheduleApi } from '../schedule/api'
@@ -100,6 +103,10 @@ export interface BlockEditorProps {
   autoFocus?: boolean
   /** Current note (events created from the editor are linked to it). */
   noteId?: string
+  /** True when the note is password-encrypted (blocks inserting plaintext warnings). */
+  locked?: boolean
+  /** Optional handler to generate candidate knowledge cards from selected text. */
+  onGenerateCards?: (selectedText: string) => void
 }
 
 function MenuBtn({ on, label, onClick, children }: { on?: boolean; label: string; onClick: () => void; children: React.ReactNode }) {
@@ -413,10 +420,27 @@ type Picker =
   | { kind: 'article'; rect: DOMRect; mode: ArticleRefMode }
   | { kind: 'plugin'; rect: DOMRect; pick: PluginRefPick }
 
-export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, autoFocus, noteId = '' }: BlockEditorProps) {
+function extractWarningIds(ed: Editor): Set<string> {
+  const ids = new Set<string>()
+  ed.state.doc.descendants((node) => {
+    if (node.type.name === 'warningBlock' && node.attrs.warningId) {
+      ids.add(String(node.attrs.warningId))
+    }
+  })
+  return ids
+}
+
+export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, autoFocus, noteId = '', locked = false, onGenerateCards }: BlockEditorProps) {
   const { notify } = useShell()
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [picker, setPicker] = useState<Picker | null>(null)
+  const [warningModal, setWarningModal] = useState<{ defaultText: string } | null>(null)
+  const [removedWarningId, setRemovedWarningId] = useState<string | null>(null)
+  const prevWarningIdsRef = useRef<Set<string> | null>(null)
+  const lockedRef = useRef(locked)
+  lockedRef.current = locked
+  const genCardsRef = useRef(onGenerateCards)
+  genCardsRef.current = onGenerateCards
   const [shortcutsRect, setShortcutsRect] = useState<DOMRect | null>(null)
   const [linking, setLinking] = useState<string | null>(null)
   const [dateMenu, setDateMenu] = useState<SlashState | null>(null)
@@ -548,6 +572,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         MarketBlock,
         PluginBlock,
         PluginChip,
+        WarningBlock,
         NoteShortcuts.configure({
           openEvent: () => openEventFromSelection.current(),
           openDate: () => openDateAtCaret.current(),
@@ -609,6 +634,20 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
                   e.chain().focus().deleteRange(r).run()
                   setPicker({ kind: 'article', rect: caretRect(e), mode })
                 },
+                insertWarning: lockedRef.current
+                  ? undefined
+                  : (e: Editor, r: Range) => {
+                      const sel = e.state.doc.textBetween(e.state.selection.from, e.state.selection.to, ' ').trim()
+                      e.chain().focus().deleteRange(r).run()
+                      setWarningModal({ defaultText: sel })
+                    },
+                generateCards: genCardsRef.current
+                  ? (e: Editor, r: Range) => {
+                      e.chain().focus().deleteRange(r).run()
+                      const sel = e.state.doc.textBetween(e.state.selection.from, e.state.selection.to, ' ').trim()
+                      genCardsRef.current?.(sel || tidyMarkdown(e.getMarkdown()))
+                    }
+                  : undefined,
                 insertImage: (e: Editor, r: Range) => {
                   e.chain().focus().deleteRange(r).run()
                   pickImages().then((files) => files.length && insertImages.current(e.view, files))
@@ -699,8 +738,23 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
           return true
         },
       },
+      onCreate: ({ editor: e }) => {
+        prevWarningIdsRef.current = extractWarningIds(e)
+      },
       onUpdate: ({ editor: e }) => {
         if (!mountedRef.current || e.isDestroyed) return
+        const curIds = extractWarningIds(e)
+        const prevIds = prevWarningIdsRef.current
+        if (prevIds) {
+          for (const id of prevIds) {
+            if (!curIds.has(id)) {
+              setRemovedWarningId(id)
+            }
+          }
+          // If the removed warning ID reappeared (e.g. cut + paste move), dismiss the prompt!
+          setRemovedWarningId((pending) => (pending && curIds.has(pending) ? null : pending))
+        }
+        prevWarningIdsRef.current = curIds
         changeRef.current(tidyMarkdown(e.getMarkdown()))
       },
     },
@@ -773,6 +827,63 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
       {picker?.kind === 'market' && editor && <MarketPickerPanel rect={picker.rect} editor={editor} noteId={noteId} onClose={() => setPicker(null)} />}
       {picker?.kind === 'plugin' && editor && <PluginRefPicker rect={picker.rect} editor={editor} pick={picker.pick} onClose={() => setPicker(null)} />}
       {picker?.kind === 'article' && editor && <ArticlePickerPanel rect={picker.rect} editor={editor} mode={picker.mode} onClose={() => setPicker(null)} />}
+      {warningModal && editor && (
+        <WarningEditorModal
+          sourceNoteId={noteId}
+          defaultText={warningModal.defaultText}
+          onClose={() => setWarningModal(null)}
+          onSaved={(w) => {
+            editor.chain().focus().insertContent({ type: 'warningBlock', attrs: { warningId: w.id } }).run()
+          }}
+        />
+      )}
+      {removedWarningId && (
+        <div className="fixed bottom-5 left-1/2 z-[60] flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-hairline bg-canvas px-4 py-2.5 text-[12.5px] text-ink shadow-xl">
+          <span>已移除警示块。</span>
+          <button
+            type="button"
+            onClick={async () => {
+              const id = removedWarningId
+              setRemovedWarningId(null)
+              try {
+                await warningsApi.remove(id, true)
+                notify('已同时删除该警示')
+              } catch (e: any) {
+                notify(`删除警示失败：${e.message}`, true)
+              }
+            }}
+            className="ui-btn ui-btn-sm text-tone-error"
+          >
+            同时删除警示
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              const id = removedWarningId
+              setRemovedWarningId(null)
+              try {
+                await warningsApi.detach(id)
+                notify('已保留为首页独立警示')
+              } catch (e: any) {
+                notify(`操作失败：${e.message}`, true)
+              }
+            }}
+            className="ui-btn ui-btn-sm"
+          >
+            保留为独立警示
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setRemovedWarningId(null)
+              editor.chain().focus().undo().run()
+            }}
+            className="ui-btn ui-btn-primary ui-btn-sm"
+          >
+            撤销
+          </button>
+        </div>
+      )}
       {uploading > 0 && (
         <div
           className="fixed bottom-5 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-full border border-hairline bg-canvas px-3.5 py-1.5 text-[12px] text-body shadow-lg"

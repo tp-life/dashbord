@@ -1,0 +1,60 @@
+{
+  "items": [
+    {
+      "name": "GopherCon",
+      "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCx9QVEApa5BKLw9r8cnOFEA",
+      "site": "https://www.youtube.com/@GopherAcademy",
+      "tags": ["技术视频", "Go"],
+      "kind": "youtube"
+    },
+    {
+      "name": "CNCF (Cloud Native Computing Foundation)",
+      "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCvqbFHwN-nwalWPjPUKpvTA",
+      "site": "https://www.youtube.com/@cncf",
+      "tags": ["技术视频", "云原生"],
+      "kind": "youtube"
+    },
+    {
+      "name": "ByteByteGo",
+      "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCZgt6AzoyjslHTC9dz0UoTw",
+      "site": "https://www.youtube.com/@ByteByteGo",
+      "tags": ["技术视频", "系统设计"],
+      "kind": "youtube"
+    },
+    {
+      "name": "Hussein Nasser",
+      "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_ML5xP23TOWKUcc-oAE_Eg",
+      "site": "https://www.youtube.com/@hnasr",
+      "tags": ["技术视频", "后端", "数据库"],
+      "kind": "youtube"
+    },
+    {
+      "name": "InfoQ",
+      "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCkQX1tChV7Z7l1LFF4L9j_g",
+      "site": "https://www.youtube.com/@infoq",
+      "tags": ["技术视频", "架构"],
+      "kind": "youtube"
+    },
+    {
+      "name": "MIT 6.824 Distributed Systems",
+      "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_7WrbZTCODu1o_7UMqnm8g",
+      "site": "https://pdos.csail.mit.edu/6.824/",
+      "tags": ["技术视频", "分布式"],
+      "kind": "youtube"
+    },
+    {
+      "name": "Fireship",
+      "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCsBjURrPoezykLs9EqgamOA",
+      "site": "https://www.youtube.com/@Fireship",
+      "tags": ["技术视频", "开发"],
+      "kind": "youtube"
+    },
+    {
+      "name": "Computerphile",
+      "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC9-y-6csu5WGm29I7JiwpnA",
+      "site": "https://www.youtube.com/@Computerphile",
+      "tags": ["技术视频", "计算机基础"],
+      "kind": "youtube"
+    }
+  ]
+}

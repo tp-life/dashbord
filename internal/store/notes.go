@@ -26,9 +26,13 @@ type Note struct {
 	// Unlocked is set in responses whose Content of a locked note was decrypted for the caller.
 	Unlocked bool `json:"unlocked,omitempty"`
 	// Excerpt is a plain-text preview of Content, filled by ListNotes (which omits Content).
-	Excerpt   string    `json:"excerpt,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Excerpt       string     `json:"excerpt,omitempty"`
+	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
+	TrashBatch    string     `json:"trash_batch,omitempty"`
+	TrashDevice   string     `json:"trash_device,omitempty"`
+	RevisionCount int        `json:"revision_count,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
 // NotePublishTarget is a remembered destination for publishing a note to a deploy host.
@@ -106,12 +110,39 @@ CREATE INDEX IF NOT EXISTS idx_note_targets_note ON note_publish_targets(note_id
 	if err != nil {
 		return err
 	}
-	for _, c := range [][2]string{{"lock_iter", "INTEGER NOT NULL DEFAULT 0"}, {"lock_salt", "BLOB"}, {"lock_data", "BLOB"}, {"lock_aad", "TEXT NOT NULL DEFAULT ''"}} {
+	for _, c := range [][2]string{
+		{"lock_iter", "INTEGER NOT NULL DEFAULT 0"},
+		{"lock_salt", "BLOB"},
+		{"lock_data", "BLOB"},
+		{"lock_aad", "TEXT NOT NULL DEFAULT ''"},
+		{"deleted_at", "DATETIME"},
+		{"trash_batch", "TEXT NOT NULL DEFAULT ''"},
+		{"trash_device", "TEXT NOT NULL DEFAULT ''"},
+	} {
 		if err := s.ensureColumn("notes", c[0], c[1]); err != nil {
 			return err
 		}
 	}
-	return nil
+	// Local-only note revision history (explicitly excluded from multi-device sync per AGENTS.md 1.1-3).
+	_, err = s.db.Exec(`
+CREATE TABLE IF NOT EXISTS note_revisions (
+	id         TEXT PRIMARY KEY,
+	note_id    TEXT NOT NULL,
+	title      TEXT NOT NULL DEFAULT '',
+	icon       TEXT NOT NULL DEFAULT '',
+	content_gz BLOB,
+	sealed     BLOB,
+	hash       TEXT NOT NULL,
+	kind       TEXT NOT NULL,
+	label      TEXT NOT NULL DEFAULT '',
+	size       INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_note_revisions_note ON note_revisions(note_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_notes_deleted ON notes(deleted_at);
+CREATE INDEX IF NOT EXISTS idx_notes_trash_batch ON notes(trash_batch);
+`)
+	return err
 }
 
 var (
@@ -138,11 +169,16 @@ func NoteExcerpt(md string) string {
 	return truncateRunes(t, excerptRunes)
 }
 
-const noteCols = `id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, lock_iter > 0, created_at, updated_at`
+const noteCols = `id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, lock_iter > 0, deleted_at, COALESCE(trash_batch, ''), COALESCE(trash_device, ''), created_at, updated_at`
 
 func scanNote(r rowScanner) (Note, error) {
 	var n Note
-	err := r.Scan(&n.ID, &n.ParentID, &n.Title, &n.Icon, &n.Content, &n.Pinned, &n.SortOrder, &n.Locked, &n.CreatedAt, &n.UpdatedAt)
+	var del sql.NullTime
+	err := r.Scan(&n.ID, &n.ParentID, &n.Title, &n.Icon, &n.Content, &n.Pinned, &n.SortOrder, &n.Locked, &del, &n.TrashBatch, &n.TrashDevice, &n.CreatedAt, &n.UpdatedAt)
+	if del.Valid {
+		t := del.Time.UTC()
+		n.DeletedAt = &t
+	}
 	return n, err
 }
 
@@ -370,13 +406,13 @@ func likeArg(q string) string {
 	return "%" + r.Replace(q) + "%"
 }
 
-// ListNotes returns every note (or those whose title/content contains q) without Content but
-// with an Excerpt, most recently updated first.
+// ListNotes returns every active (non-trashed) note (or those whose title/content contains q)
+// without Content but with an Excerpt, most recently updated first.
 func (s *Store) ListNotes(q string) ([]Note, error) {
-	query := `SELECT ` + noteCols + ` FROM notes`
+	query := `SELECT ` + noteCols + ` FROM notes WHERE deleted_at IS NULL`
 	var args []any
 	if q = strings.TrimSpace(q); q != "" {
-		query += ` WHERE title LIKE ? ESCAPE '\' OR content LIKE ? ESCAPE '\'`
+		query += ` AND (title LIKE ? ESCAPE '\' OR content LIKE ? ESCAPE '\')`
 		args = append(args, likeArg(q), likeArg(q))
 	}
 	query += ` ORDER BY updated_at DESC`
@@ -438,8 +474,9 @@ func (s *Store) checkParent(id, parentID string) error {
 			return errors.New("页面层级过深")
 		}
 		var next sql.NullString
-		err := s.db.QueryRow(`SELECT parent_id FROM notes WHERE id=?`, cur).Scan(&next)
-		if errors.Is(err, sql.ErrNoRows) {
+		var delAt sql.NullTime
+		err := s.db.QueryRow(`SELECT parent_id, deleted_at FROM notes WHERE id=?`, cur).Scan(&next, &delAt)
+		if errors.Is(err, sql.ErrNoRows) || delAt.Valid {
 			return errors.New("上级页面不存在")
 		}
 		if err != nil {
@@ -452,16 +489,27 @@ func (s *Store) checkParent(id, parentID string) error {
 
 // CreateNote inserts n and returns it with ID and timestamps set.
 func (s *Store) CreateNote(n Note) (*Note, error) {
+	n.ID = uuid.NewString()
+	return s.CreateNoteWithID(n)
+}
+
+// CreateNoteWithID inserts n using caller-provided deterministic ID (or generates one if empty).
+func (s *Store) CreateNoteWithID(n Note) (*Note, error) {
 	if err := validateNote(&n); err != nil {
 		return nil, err
 	}
-	n.ID = uuid.NewString()
+	if n.ID == "" {
+		n.ID = uuid.NewString()
+	}
 	n.Locked = false // a password is set afterwards with SetNoteLock
 	if err := s.checkParent(n.ID, n.ParentID); err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	n.CreatedAt, n.UpdatedAt = now, now
+	if n.CreatedAt.IsZero() {
+		n.CreatedAt = now
+	}
+	n.UpdatedAt = now
 	_, err := s.db.Exec(`INSERT INTO notes (id, parent_id, title, icon, content, pinned, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		n.ID, nullID(n.ParentID), n.Title, n.Icon, n.Content, n.Pinned, n.SortOrder, n.CreatedAt, n.UpdatedAt)
 	if err != nil {
@@ -585,26 +633,29 @@ func (s *Store) DeleteNote(id string) (int, error) {
 	return len(ids), nil
 }
 
-// NoteSyncRow is the complete portable representation of a note (including password lock ciphertext).
+// NoteSyncRow is the complete portable representation of a note (including password lock ciphertext and trash state).
 type NoteSyncRow struct {
-	ID        string    `json:"id"`
-	ParentID  string    `json:"parent_id"`
-	Title     string    `json:"title"`
-	Icon      string    `json:"icon"`
-	Content   string    `json:"content"`
-	Pinned    bool      `json:"pinned"`
-	SortOrder int       `json:"sort_order"`
-	LockIter  int       `json:"lock_iter,omitempty"`
-	LockSalt  []byte    `json:"lock_salt,omitempty"`
-	LockData  []byte    `json:"lock_data,omitempty"`
-	LockAAD   string    `json:"lock_aad,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID          string     `json:"id"`
+	ParentID    string     `json:"parent_id"`
+	Title       string     `json:"title"`
+	Icon        string     `json:"icon"`
+	Content     string     `json:"content"`
+	Pinned      bool       `json:"pinned"`
+	SortOrder   int        `json:"sort_order"`
+	LockIter    int        `json:"lock_iter,omitempty"`
+	LockSalt    []byte     `json:"lock_salt,omitempty"`
+	LockData    []byte     `json:"lock_data,omitempty"`
+	LockAAD     string     `json:"lock_aad,omitempty"`
+	DeletedAt   *time.Time `json:"deleted_at,omitempty"`
+	TrashBatch  string     `json:"trash_batch,omitempty"`
+	TrashDevice string     `json:"trash_device,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
-// ListAllNotesForSync returns all notes with full content and lock ciphertext (parents before children).
+// ListAllNotesForSync returns all notes (including trashed notes) with full content and lock ciphertext (parents before children).
 func (s *Store) ListAllNotesForSync() ([]NoteSyncRow, error) {
-	rows, err := s.db.Query(`SELECT id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x''), COALESCE(lock_aad, ''), created_at, updated_at FROM notes ORDER BY created_at ASC, id ASC`)
+	rows, err := s.db.Query(`SELECT id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x''), COALESCE(lock_aad, ''), deleted_at, COALESCE(trash_batch, ''), COALESCE(trash_device, ''), created_at, updated_at FROM notes ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -612,8 +663,13 @@ func (s *Store) ListAllNotesForSync() ([]NoteSyncRow, error) {
 	var all []NoteSyncRow
 	for rows.Next() {
 		var r NoteSyncRow
-		if err := rows.Scan(&r.ID, &r.ParentID, &r.Title, &r.Icon, &r.Content, &r.Pinned, &r.SortOrder, &r.LockIter, &r.LockSalt, &r.LockData, &r.LockAAD, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		var del sql.NullTime
+		if err := rows.Scan(&r.ID, &r.ParentID, &r.Title, &r.Icon, &r.Content, &r.Pinned, &r.SortOrder, &r.LockIter, &r.LockSalt, &r.LockData, &r.LockAAD, &del, &r.TrashBatch, &r.TrashDevice, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			return nil, err
+		}
+		if del.Valid {
+			t := del.Time.UTC()
+			r.DeletedAt = &t
 		}
 		if r.LockIter == 0 {
 			r.LockSalt, r.LockData, r.LockAAD = nil, nil, ""
@@ -656,13 +712,18 @@ func (s *Store) ListAllNotesForSync() ([]NoteSyncRow, error) {
 // GetNoteForSync returns one note with full content and lock ciphertext, or ErrNotFound.
 func (s *Store) GetNoteForSync(id string) (*NoteSyncRow, error) {
 	var r NoteSyncRow
-	err := s.db.QueryRow(`SELECT id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x''), COALESCE(lock_aad, ''), created_at, updated_at FROM notes WHERE id=?`, id).
-		Scan(&r.ID, &r.ParentID, &r.Title, &r.Icon, &r.Content, &r.Pinned, &r.SortOrder, &r.LockIter, &r.LockSalt, &r.LockData, &r.LockAAD, &r.CreatedAt, &r.UpdatedAt)
+	var del sql.NullTime
+	err := s.db.QueryRow(`SELECT id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x''), COALESCE(lock_aad, ''), deleted_at, COALESCE(trash_batch, ''), COALESCE(trash_device, ''), created_at, updated_at FROM notes WHERE id=?`, id).
+		Scan(&r.ID, &r.ParentID, &r.Title, &r.Icon, &r.Content, &r.Pinned, &r.SortOrder, &r.LockIter, &r.LockSalt, &r.LockData, &r.LockAAD, &del, &r.TrashBatch, &r.TrashDevice, &r.CreatedAt, &r.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	if del.Valid {
+		t := del.Time.UTC()
+		r.DeletedAt = &t
 	}
 	if r.LockIter == 0 {
 		r.LockSalt, r.LockData, r.LockAAD = nil, nil, ""
@@ -706,15 +767,30 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 		r.LockIter = 0
 		lockAAD = ""
 	}
+	var delArg any
+	if r.DeletedAt != nil && !r.DeletedAt.IsZero() {
+		delArg = r.DeletedAt.UTC()
+	}
 	_, err := s.db.Exec(`
-		INSERT INTO notes (id, parent_id, title, icon, content, pinned, sort_order, lock_iter, lock_salt, lock_data, lock_aad, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO notes (id, parent_id, title, icon, content, pinned, sort_order, lock_iter, lock_salt, lock_data, lock_aad, deleted_at, trash_batch, trash_device, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			parent_id=excluded.parent_id, title=excluded.title, icon=excluded.icon, content=excluded.content,
 			pinned=excluded.pinned, sort_order=excluded.sort_order,
 			lock_iter=excluded.lock_iter, lock_salt=excluded.lock_salt, lock_data=excluded.lock_data, lock_aad=excluded.lock_aad,
+			deleted_at=excluded.deleted_at, trash_batch=excluded.trash_batch, trash_device=excluded.trash_device,
 			updated_at=excluded.updated_at
-	`, r.ID, nullID(parentID), r.Title, r.Icon, r.Content, r.Pinned, r.SortOrder, r.LockIter, saltArg, dataArg, lockAAD, r.CreatedAt.UTC(), r.UpdatedAt.UTC())
+	`, r.ID, nullID(parentID), r.Title, r.Icon, r.Content, r.Pinned, r.SortOrder, r.LockIter, saltArg, dataArg, lockAAD, delArg, r.TrashBatch, r.TrashDevice, r.CreatedAt.UTC(), r.UpdatedAt.UTC())
+	return err
+}
+
+// SyncClearNoteScheduleRefs clears local schedule_events / schedule_todos references to a purged
+// note WITHOUT emitting sync_outbox records (the peer clears its own copy on tombstone apply).
+func (s *Store) SyncClearNoteScheduleRefs(noteID string) error {
+	if _, err := s.db.Exec(`UPDATE schedule_events SET note_id=NULL WHERE note_id=?`, noteID); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE schedule_todos SET note_id=NULL WHERE note_id=?`, noteID)
 	return err
 }
 
@@ -851,11 +927,11 @@ type NoteTargetFailure struct {
 	Error     string
 }
 
-// FailedNoteTargets lists targets whose most recent publish failed.
+// FailedNoteTargets lists targets whose most recent publish failed (active notes only).
 func (s *Store) FailedNoteTargets() ([]NoteTargetFailure, error) {
 	rows, err := s.db.Query(`SELECT t.id, t.note_id, n.title, COALESCE(h.name, ''), t.last_error
 FROM note_publish_targets t JOIN notes n ON n.id = t.note_id LEFT JOIN hosts h ON h.id = t.host_id
-WHERE t.last_error != '' ORDER BY n.updated_at DESC LIMIT 20`)
+WHERE t.last_error != '' AND n.deleted_at IS NULL ORDER BY n.updated_at DESC LIMIT 20`)
 	if err != nil {
 		return nil, err
 	}

@@ -27,6 +27,7 @@ import {
   NotebookPen,
   Pilcrow,
   Quote,
+  ShieldAlert,
   Sparkles,
   Table2,
   TrendingUp,
@@ -121,6 +122,10 @@ export function slashItems(extra: {
   insertMarket?: (editor: Editor, range: Range) => void
   /** Reader integration: quote an article / insert an AI summary of one. */
   insertArticle?: (editor: Editor, range: Range, mode: 'quote' | 'summary') => void
+  /** Self-warning integration: create a linked warning and insert a warning block (hidden on locked notes). */
+  insertWarning?: (editor: Editor, range: Range) => void
+  /** Practice integration: generate candidate knowledge cards from selected/current text. */
+  generateCards?: (editor: Editor, range: Range) => void
 }): SlashItem[] {
   const chain = (e: Editor, r: Range) => e.chain().focus().deleteRange(r)
   const items: SlashItem[] = [
@@ -452,6 +457,28 @@ export function slashItems(extra: {
       group: '媒体与引用',
       run: extra.newSubPage,
     })
+  if (extra.insertWarning) {
+    items.push({
+      id: 'warning',
+      title: '警示',
+      hint: '创建一条自我警示并嵌入警示块（同步显示到首页）',
+      icon: ShieldAlert,
+      keywords: 'warning alert jingshi 警示 提醒 自我警示',
+      group: '引用与协作',
+      run: extra.insertWarning,
+    })
+  }
+  if (extra.generateCards) {
+    items.push({
+      id: 'cards',
+      title: '生成知识卡片',
+      hint: '用 AI 从当前内容提炼候选复习卡片',
+      icon: Sparkles,
+      keywords: 'card flashcard anki kapian 卡片 知识卡片 复习',
+      group: '引用与协作',
+      run: extra.generateCards,
+    })
+  }
   return items
 }
 

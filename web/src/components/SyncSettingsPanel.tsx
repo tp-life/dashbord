@@ -71,10 +71,10 @@ const MODULE_META: {
   include: string
   exclude: string
 }[] = [
-  { key: 'notes', title: '笔记', include: '笔记树、标题、正文、锁定笔记密文、排版外观', exclude: '本地图片文件、发布目标' },
+  { key: 'notes', title: '笔记', include: '笔记树、标题、正文、锁定笔记密文、排版外观、回收站（30 天）', exclude: '本地图片文件、发布目标、历史版本（只保存在本机，整机备份也不包含）' },
   { key: 'schedule', title: '日程与待办', include: '日程事件、待办事项与子任务、清单分组、重复规则、提醒配置、逻辑关联', exclude: '本机提醒弹窗流水' },
   { key: 'projects', title: '项目与计划', include: '项目元信息、构建/部署模板、自定义脚本、里程碑、项目任务看板、Git 账号（开凭据含 PAT 与默认环境变量）', exclude: '本机代码目录 local_dir、Git 状态缓存、本地构建产物、提交关联缓存' },
-  { key: 'rss', title: '阅读', include: '订阅源、收藏文章快照、近 30 天已读状态、阅读设置', exclude: '普通文章 HTML 正文、AI 翻译缓存' },
+  { key: 'rss', title: '阅读', include: '订阅源（含 YouTube/B站视频订阅与粘贴的单条视频）、收藏文章快照、近 30 天已读状态、阅读设置', exclude: '普通文章 HTML 正文、AI 翻译缓存、视频字幕与视频摘要缓存、本机 yt-dlp 路径' },
   { key: 'market', title: '行情', include: '自选股与分组排序、标的笔记关联、价格提醒、行情设置', exclude: '内存实时行情与 K 线缓存' },
   { key: 'hosts', title: '机器与 SSH 密钥库', include: '主机静态配置、分组、跳板机、主机指纹、托管密钥库、初始化与快捷脚本（含钉选/执行方式）、机器快捷操作偏好', exclude: 'CPU/内存探活态、已装组件探测、本机 ~/.ssh/ 磁盘私钥' },
   { key: 'proxyd', title: 'proxyd 代理', include: '订阅源、手动节点、策略组、规则、规则集、去广告、兼容域名', exclude: 'api-secret、TUN、端口、远程隧道 keyfile' },
@@ -85,7 +85,12 @@ const MODULE_META: {
     include: '已安装插件（来源、版本、启用状态、权限授权）与插件存储数据、插件设置（开凭据含插件密钥）；其他设备需在扩展中心「下载到本机」',
     exclude: '插件安装包文件、开发目录链接的插件、标记为仅本机的数据、本机内网访问开关、插件写入日历的条目',
   },
-  { key: 'preferences', title: '全局偏好与集成', include: 'Cloudflare DNS、AI 模型、GitHub 访问、笔记图床、首页工作台布局与侧栏顺序（开凭据含 API Token/Key）', exclude: '面板登录密码、本机 sudo 密码、同步自身配置' },
+  { key: 'preferences', title: '全局偏好与集成', include: 'Cloudflare DNS、AI 模型、GitHub 访问、笔记图床、首页工作台布局与侧栏顺序、每周回顾设置（开凭据含 API Token/Key）', exclude: '面板登录密码、本机 sudo 密码、同步自身配置、功能模块开关（按设备独立）、每周回顾本机自动生成开关' },
+  { key: 'warnings', title: '自我警示', include: '警示内容、级别、场景绑定、再犯与解除记录及反思', exclude: '笔记引用索引（本机自动重建）' },
+  { key: 'hot', title: '热点雷达', include: '数据源启用与间隔配置、盯梢词/屏蔽词、热点设置', exclude: '热榜快照、采样时间序列、AI 解读缓存与已读状态' },
+  { key: 'practice', title: '学习', include: '做题记录、代码草稿、参考答案、自建题单、模拟面试、知识卡片与复习记录', exclude: '题面缓存、社区题解、本机运行结果与本机 Go 路径' },
+  { key: 'codelab', title: '源码', include: '阅读仓库（远程地址与版本）、架构地图、阅读路线与进度、代码笔记、问答', exclude: '本机路径、克隆的代码与静态分析缓存' },
+  { key: 'devtools', title: '开发', include: 'HTTP 请求集合、文件夹、请求、环境与变量（敏感值受凭据开关控制）、GitHub 关注设置', exclude: '本机请求历史记录与 GitHub 动态缓存' },
 ]
 
 const MODULE_LABELS: Record<string, string> = Object.fromEntries(MODULE_META.map((m) => [m.key, m.title]))

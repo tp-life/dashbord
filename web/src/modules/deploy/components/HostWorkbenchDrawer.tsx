@@ -1860,6 +1860,7 @@ function ShortcutsTab({
       description: desc,
       confirmLabel: `确认${label}`,
       danger,
+      scene: 'host_danger',
       onConfirm: async () => {
         setMaintBusy(action)
         try {

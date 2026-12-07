@@ -67,6 +67,94 @@ CREATE TABLE IF NOT EXISTS rss_article_ai (
 	created_at DATETIME NOT NULL,
 	PRIMARY KEY(article_id, kind)
 );
+CREATE TABLE IF NOT EXISTS hot_items (
+	id            TEXT PRIMARY KEY,
+	source        TEXT NOT NULL,
+	title         TEXT NOT NULL,
+	url           TEXT NOT NULL DEFAULT '',
+	canonical_url TEXT NOT NULL DEFAULT '',
+	desc          TEXT NOT NULL DEFAULT '',
+	extra         TEXT NOT NULL DEFAULT '{}',
+	first_seen    INTEGER NOT NULL,
+	last_seen     INTEGER NOT NULL,
+	last_rank     INTEGER NOT NULL,
+	last_heat     REAL NOT NULL DEFAULT 0,
+	cluster_id    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_hot_items_source ON hot_items(source, last_rank);
+CREATE INDEX IF NOT EXISTS idx_hot_items_seen ON hot_items(last_seen);
+CREATE TABLE IF NOT EXISTS hot_samples (
+	item_id TEXT NOT NULL,
+	ts      INTEGER NOT NULL,
+	rank    INTEGER NOT NULL,
+	heat    REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_hot_samples_item ON hot_samples(item_id, ts);
+CREATE INDEX IF NOT EXISTS idx_hot_samples_ts ON hot_samples(ts);
+CREATE TABLE IF NOT EXISTS hot_clusters (
+	id          TEXT PRIMARY KEY,
+	rep_item_id TEXT NOT NULL,
+	title       TEXT NOT NULL,
+	platforms   TEXT NOT NULL DEFAULT '[]',
+	first_seen  INTEGER NOT NULL,
+	last_seen   INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hot_ai (
+	target_id  TEXT NOT NULL,
+	kind       TEXT NOT NULL,
+	content    TEXT NOT NULL,
+	model      TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY(target_id, kind)
+);
+CREATE TABLE IF NOT EXISTS hot_seen (
+	item_id TEXT PRIMARY KEY,
+	seen_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS practice_content (
+	slug          TEXT PRIMARY KEY,
+	html          TEXT NOT NULL DEFAULT '',
+	samples_json  TEXT NOT NULL DEFAULT '[]',
+	meta_json     TEXT NOT NULL DEFAULT '',
+	code_template TEXT NOT NULL DEFAULT '',
+	fetched_at    INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS practice_solutions (
+	slug       TEXT PRIMARY KEY,
+	items_json TEXT NOT NULL DEFAULT '[]',
+	fetched_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS practice_runs (
+	slug        TEXT PRIMARY KEY,
+	result_json TEXT NOT NULL DEFAULT '{}',
+	ran_at      INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS codelab_analysis (
+	cache_key   TEXT PRIMARY KEY,
+	data_gz     BLOB NOT NULL,
+	analyzed_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS video_subtitles (
+	video_key   TEXT PRIMARY KEY,
+	lang        TEXT NOT NULL DEFAULT '',
+	segments_gz BLOB NOT NULL,
+	status      TEXT NOT NULL DEFAULT 'ok',
+	fetched_at  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS video_ai_summaries (
+	cache_key    TEXT PRIMARY KEY,
+	summary_json TEXT NOT NULL,
+	model        TEXT NOT NULL DEFAULT '',
+	created_at   INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS devtools_github_cache (
+	cache_key     TEXT PRIMARY KEY,
+	payload_json  TEXT NOT NULL,
+	last_modified TEXT NOT NULL DEFAULT '',
+	etag          TEXT NOT NULL DEFAULT '',
+	poll_interval INTEGER NOT NULL DEFAULT 600,
+	fetched_at    INTEGER NOT NULL
+);
 `
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()

@@ -18,6 +18,7 @@ import (
 	"dashbord/internal/ai"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
+	"dashbord/internal/module"
 	"dashbord/internal/modules/schedule"
 	"dashbord/internal/store"
 
@@ -38,10 +39,26 @@ func pluginFrom(r *http.Request) *store.Plugin {
 	return p
 }
 
+// urlParam returns a chi route parameter after percent-decoding (browsers send encodeURIComponent,
+// e.g. %3A for ":" in KV keys like "y:<device>:<year>" or task IDs "plugin:<id>:<uuid>", and chi
+// leaves params raw whenever r.URL.RawPath is set).
+func urlParam(r *http.Request, name string) (string, error) {
+	v, err := url.PathUnescape(chi.URLParam(r, name))
+	if err != nil {
+		return "", errors.New("路径参数编码不合法")
+	}
+	return v, nil
+}
+
 // hostGuard loads the plugin for every host API call: it must exist and be enabled.
 func (m *Module) hostGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p, err := m.st.GetPlugin(chi.URLParam(r, "id"))
+		id, err := urlParam(r, "id")
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, err)
+			return
+		}
+		p, err := m.st.GetPlugin(id)
 		if errors.Is(err, store.ErrNotFound) {
 			httpx.WriteErr(w, http.StatusNotFound, errors.New("插件不存在"))
 			return
@@ -132,8 +149,8 @@ func (m *Module) forwardTo(method, path string) http.HandlerFunc {
 
 func (m *Module) forwardTodo(method, suffix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id := chi.URLParam(r, "todoId")
-		if !extIDRe.MatchString(id) {
+		id, err := urlParam(r, "todoId")
+		if err != nil || !extIDRe.MatchString(id) {
 			httpx.WriteErr(w, http.StatusBadRequest, errors.New("待办 ID 不合法"))
 			return
 		}
@@ -192,7 +209,12 @@ func (m *Module) hostKVList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) hostKVGet(w http.ResponseWriter, r *http.Request) {
-	p, key := pluginFrom(r), chi.URLParam(r, "key")
+	p := pluginFrom(r)
+	key, err := urlParam(r, "key")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
 	if !validKey(w, key) {
 		return
 	}
@@ -209,7 +231,12 @@ func (m *Module) hostKVGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) hostKVPut(w http.ResponseWriter, r *http.Request) {
-	p, key := pluginFrom(r), chi.URLParam(r, "key")
+	p := pluginFrom(r)
+	key, err := urlParam(r, "key")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
 	if !validKey(w, key) {
 		return
 	}
@@ -239,7 +266,12 @@ func (m *Module) hostKVPut(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) hostKVDelete(w http.ResponseWriter, r *http.Request) {
-	p, key := pluginFrom(r), chi.URLParam(r, "key")
+	p := pluginFrom(r)
+	key, err := urlParam(r, "key")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
 	if !validKey(w, key) {
 		return
 	}
@@ -479,7 +511,11 @@ func (m *Module) hostTaskUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	id := chi.URLParam(r, "taskId")
+	id, err := urlParam(r, "taskId")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
 	m.mu.Lock()
 	pt := m.tasks[id]
 	if pt == nil || pt.plugin != p.ID {
@@ -557,8 +593,8 @@ func (m *Module) reapTasks(now time.Time) {
 
 func (m *Module) hostExternalPut(w http.ResponseWriter, r *http.Request) {
 	p := pluginFrom(r)
-	ext := chi.URLParam(r, "externalId")
-	if !extIDRe.MatchString(ext) {
+	ext, err := urlParam(r, "externalId")
+	if err != nil || !extIDRe.MatchString(ext) {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("externalId 不合法"))
 		return
 	}
@@ -605,8 +641,8 @@ func (m *Module) hostExternalPut(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) hostExternalDelete(w http.ResponseWriter, r *http.Request) {
 	p := pluginFrom(r)
-	ext := chi.URLParam(r, "externalId")
-	if !extIDRe.MatchString(ext) {
+	ext, err := urlParam(r, "externalId")
+	if err != nil || !extIDRe.MatchString(ext) {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("externalId 不合法"))
 		return
 	}
@@ -700,6 +736,10 @@ func (m *Module) hostNotesCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	n, err := m.Notes.CreateFromMarkdown(in.ParentID, clip(strings.TrimSpace(in.Title), 200), in.Markdown)
 	if err != nil {
+		if errors.Is(err, module.ErrModuleDisabled) {
+			httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": "module_disabled", "module": "notes"})
+			return
+		}
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -718,7 +758,11 @@ func (m *Module) hostNotesAppend(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusServiceUnavailable, errors.New("笔记模块不可用"))
 		return
 	}
-	id := chi.URLParam(r, "noteId")
+	id, err := urlParam(r, "noteId")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
 	n, err := m.st.GetNote(id)
 	if errors.Is(err, store.ErrNotFound) {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("笔记不存在"))
@@ -726,6 +770,10 @@ func (m *Module) hostNotesAppend(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if n.DeletedAt != nil {
+		httpx.WriteErr(w, http.StatusNotFound, errors.New("笔记在回收站中，插件不能写入"))
 		return
 	}
 	// Never use the browser's unlock session on behalf of a plugin.

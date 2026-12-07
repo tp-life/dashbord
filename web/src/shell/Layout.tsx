@@ -7,19 +7,14 @@ import {
   Check,
   ChevronDown,
   HardDrive,
-  LayoutGrid,
   Loader2,
   Lock,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
   Rocket,
-  FolderGit2,
   Search,
   Settings,
-  CalendarDays,
-  NotebookPen,
-  Rss,
   ArrowUp,
   ArrowDown,
   ArrowUpToLine,
@@ -27,7 +22,6 @@ import {
   Sun,
   Moon,
   Monitor,
-  CandlestickChart,
 } from 'lucide-react'
 import { api } from '../api'
 import { useShell, type ModuleId } from './context'
@@ -41,6 +35,8 @@ import { useEscape } from '../hooks/useEscape'
 import { applyOrder, moveTo, saveSidebarOrder, useSidebarOrder } from './sidebarOrder'
 import { pagePlugins, usePlugins } from '../plugins/store'
 import { pluginIcon } from '../plugins/icons'
+import { BUILTIN_BY_ID, BUILTIN_MODULES, HOME_MODULE_DEF, SIDEBAR_GROUPS, type SidebarGroup } from './builtinModules'
+import { useFeatures } from './features'
 
 /*
  * Workbench shell (DESIGN.md §4). Two tiers of navigation that never remount:
@@ -68,19 +64,17 @@ export interface SwitcherMeta {
   label: string
   sub: string
   icon: any
+  group?: SidebarGroup
   /** Connector health (ok | error | unknown). */
   state?: string
 }
 
-export const HOME_MODULE: SwitcherMeta = { id: 'home', label: '工作台', sub: '所有模块的状态总览', icon: LayoutGrid }
-
-const BUILTIN_META: SwitcherMeta[] = [
-  { id: 'projects', label: '项目', sub: '代码仓库、部署实例、机器与本机服务', icon: FolderGit2 },
-  { id: 'schedule', label: '日程', sub: 'GTD 待办、日程安排与到点提醒', icon: CalendarDays },
-  { id: 'notes', label: '笔记', sub: 'Markdown 笔记本', icon: NotebookPen },
-  { id: 'rss', label: '阅读', sub: 'RSS 订阅与乔木精选', icon: Rss },
-  { id: 'market', label: '行情', sub: 'A 股与加密货币行情', icon: CandlestickChart },
-]
+export const HOME_MODULE: SwitcherMeta = {
+  id: HOME_MODULE_DEF.id,
+  label: HOME_MODULE_DEF.label,
+  sub: HOME_MODULE_DEF.sub,
+  icon: HOME_MODULE_DEF.icon,
+}
 
 /**
  * Modules that no longer have a rail entry but still report summaries, alerts and activity under
@@ -91,26 +85,49 @@ export const MERGED_META: Record<string, SwitcherMeta> = {
   local: { id: 'local', label: '本机服务', sub: '本机服务与进程管理', icon: HardDrive },
 }
 
-/** Builtin modules, enabled connector modules and plugin pages, in the user's sidebar order (home excluded). */
+/** Enabled builtin modules, enabled connector modules and plugin pages, grouped by section and ordered by sidebar_order within each group. */
 export function useSwitcherModules(): SwitcherMeta[] {
   const { connectors } = useShell()
+  const { enabled } = useFeatures()
   const saved = useSidebarOrder()
   const plugins = usePlugins()
   return useMemo(() => {
-    const extra = connectors
+    const builtins: SwitcherMeta[] = BUILTIN_MODULES.filter((m) => enabled(m.id)).map((m) => ({
+      id: m.id,
+      label: m.label,
+      sub: m.sub,
+      icon: m.icon,
+      group: m.group,
+    }))
+    const extra: SwitcherMeta[] = connectors
       .filter((c) => c.enabled)
       .map((c) => {
         const def: { sub: string; icon: any; label?: string } = CONNECTOR_MODULES[c.id] || FALLBACK_CONNECTOR
-        return { id: c.id, label: def.label || c.title, sub: def.sub, icon: def.icon, state: c.state }
+        return { id: c.id, label: def.label || c.title, sub: def.sub, icon: def.icon, group: '工作' as SidebarGroup, state: c.state }
       })
-    const pages = pagePlugins(plugins).map((p) => {
+    const pages: SwitcherMeta[] = pagePlugins(plugins).map((p) => {
       const page = p.manifest.contributes!.page!
       const rt = plugins.runtime[p.id]
       const state = p.install_state !== 'ready' ? 'unknown' : rt?.status === 'error' ? 'error' : undefined
-      return { id: p.id, label: page.title || p.name, sub: page.sub || p.description || '插件', icon: pluginIcon(p, page.icon), state }
+      return {
+        id: p.id,
+        label: page.title || p.name,
+        sub: page.sub || p.description || '插件',
+        icon: pluginIcon(p, page.icon),
+        group: '扩展' as SidebarGroup,
+        state,
+      }
     })
-    return applyOrder([...BUILTIN_META, ...extra, ...pages], saved)
-  }, [connectors, saved, plugins])
+    const combined = [...builtins, ...extra, ...pages]
+    const out: SwitcherMeta[] = []
+    for (const g of SIDEBAR_GROUPS) {
+      const inGroup = combined.filter((m) => m.group === g)
+      if (inGroup.length > 0) {
+        out.push(...applyOrder(inGroup, saved))
+      }
+    }
+    return out
+  }, [connectors, enabled, saved, plugins])
 }
 
 // ---------------------------------------------------------------- slots
@@ -209,7 +226,19 @@ function Rail() {
   const indRef = useRef<HTMLDivElement | null>(null)
   useSlidingIndicator(listRef, indRef, [module, ids.join(',')])
 
-  // Reordering: drag a module icon, Alt+↑/↓ on a focused one, or its right-click menu.
+  // Group modules in fixed section order; drag/reorder operates strictly within the same group.
+  const groups = useMemo(() => {
+    const out: { name: SidebarGroup; items: SwitcherMeta[] }[] = []
+    for (const g of SIDEBAR_GROUPS) {
+      const items = modules.filter((m) => m.group === g)
+      if (items.length > 0) out.push({ name: g, items })
+    }
+    return out
+  }, [modules])
+
+  const groupOf = useCallback((id: string) => modules.find((m) => m.id === id)?.group, [modules])
+
+  // Reordering: drag a module icon within its group, Alt+↑/↓ on a focused one, or its right-click menu.
   const [drag, setDrag] = useState<string | null>(null)
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null)
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
@@ -217,18 +246,31 @@ function Rail() {
     if (next.join(',') === ids.join(',')) return
     saveSidebarOrder(next).catch((e) => notify(`保存排序失败：${e.message}`, true))
   }
-  const move = (id: string, to: number) => reorder(moveTo(ids, id, to))
+  const moveInGroup = (id: string, targetGroupIdx: number) => {
+    const g = groupOf(id)
+    if (!g) return
+    const next: string[] = []
+    for (const grp of groups) {
+      if (grp.name !== g) {
+        next.push(...grp.items.map((x) => x.id))
+      } else {
+        const gIds = grp.items.map((x) => x.id)
+        next.push(...moveTo(gIds, id, targetGroupIdx))
+      }
+    }
+    reorder(next)
+  }
   const dragProps = (m: SwitcherMeta) => ({
     draggable: true,
     dragging: drag === m.id,
-    drop: drag && drop?.id === m.id && drag !== m.id ? (drop.after ? ('after' as const) : ('before' as const)) : null,
+    drop: drag && drop?.id === m.id && drag !== m.id && groupOf(drag) === m.group ? (drop.after ? ('after' as const) : ('before' as const)) : null,
     onDragStart: (e: React.DragEvent) => {
       e.dataTransfer.effectAllowed = 'move'
       e.dataTransfer.setData('text/plain', m.id)
       setDrag(m.id)
     },
     onDragOver: (e: React.DragEvent) => {
-      if (!drag) return
+      if (!drag || groupOf(drag) !== m.group) return
       e.preventDefault()
       const r = e.currentTarget.getBoundingClientRect()
       const after = e.clientY > r.top + r.height / 2
@@ -236,9 +278,12 @@ function Rail() {
     },
     onDrop: (e: React.DragEvent) => {
       e.preventDefault()
-      if (drag && drop && drag !== drop.id) {
-        const rest = ids.filter((x) => x !== drag)
-        move(drag, rest.indexOf(drop.id) + (drop.after ? 1 : 0))
+      if (drag && drop && drag !== drop.id && groupOf(drag) === m.group) {
+        const grp = groups.find((x) => x.name === m.group)
+        if (grp) {
+          const rest = grp.items.map((x) => x.id).filter((x) => x !== drag)
+          moveInGroup(drag, rest.indexOf(drop.id) + (drop.after ? 1 : 0))
+        }
       }
       setDrag(null)
       setDrop(null)
@@ -250,8 +295,11 @@ function Rail() {
     onKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>) => {
       if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
       e.preventDefault()
+      const grp = groups.find((x) => x.name === m.group)
+      if (!grp) return
+      const gIds = grp.items.map((x) => x.id)
       const el = e.currentTarget
-      move(m.id, ids.indexOf(m.id) + (e.key === 'ArrowUp' ? -1 : 1))
+      moveInGroup(m.id, gIds.indexOf(m.id) + (e.key === 'ArrowUp' ? -1 : 1))
       requestAnimationFrame(() => el.focus())
     },
     onContextMenu: (e: React.MouseEvent) => {
@@ -270,11 +318,13 @@ function Rail() {
   }
   const sep = <div className="mx-auto my-1.5 h-px w-6 bg-hairline" />
   const utility = 'ui-tip ui-icon-btn h-10 w-10'
+  const menuGroup = menu ? groups.find((g) => g.items.some((x) => x.id === menu.id)) : null
+  const menuGroupIds = menuGroup ? menuGroup.items.map((x) => x.id) : []
 
   return (
     <nav aria-label="模块" className="ui-rail flex h-full w-14 shrink-0 flex-col items-center border-r border-hairline py-2.5">
       <Logo size={36} className="mb-2 shrink-0 transition-transform duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:scale-[1.04]" />
-      <div ref={listRef} className="relative flex flex-col items-center gap-1 pt-1">
+      <div ref={listRef} className="relative flex min-h-0 flex-1 flex-col items-center gap-0.5 overflow-y-auto pt-1 no-scrollbar">
         {/* Sliding selection tile behind the active module icon. */}
         <div
           ref={indRef}
@@ -283,23 +333,28 @@ function Rail() {
           className="pointer-events-none absolute left-0 top-0 w-10 rounded-lg border border-hairline bg-canvas opacity-0 transition-[transform,height,opacity] duration-[var(--duration-slow)] ease-[var(--ease-spring)] before:absolute before:-left-[9px] before:top-1/2 before:h-4 before:w-[3px] before:-translate-y-1/2 before:rounded-r-full before:bg-primary"
         />
         <RailButton meta={HOME_MODULE} active={module === 'home'} onClick={() => setModule('home')} />
-        {sep}
-        {modules.map((m) => (
-          <RailButton key={m.id} meta={m} active={module === m.id} onClick={() => setModule(m.id)} {...dragProps(m)} />
+        {groups.map((grp) => (
+          <div key={grp.name} className="flex flex-col items-center gap-0.5">
+            {sep}
+            <span className="select-none pb-0.5 text-[9.5px] font-medium tracking-wider text-muted-soft">{grp.name}</span>
+            {grp.items.map((m) => (
+              <RailButton key={m.id} meta={m} active={module === m.id} onClick={() => setModule(m.id)} {...dragProps(m)} />
+            ))}
+          </div>
         ))}
         <button
           type="button"
           onClick={() => openConnectors()}
           data-tip="扩展中心：外部工具与前端插件"
           aria-label="扩展中心"
-          className="ui-tip mt-1 flex h-10 w-10 items-center justify-center rounded-lg border border-dashed border-hairline-strong text-muted transition-[color,background-color,border-color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:border-primary/60 hover:bg-canvas hover:text-primary active:scale-[0.92]"
+          className="ui-tip mt-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-dashed border-hairline-strong text-muted transition-[color,background-color,border-color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:border-primary/60 hover:bg-canvas hover:text-primary active:scale-[0.92]"
         >
           <Plus className="h-4 w-4" />
         </button>
       </div>
 
-      <div className="mt-auto flex flex-col items-center gap-1">
-        <button type="button" onClick={openPanelSettings} data-tip="面板设置：访问口令、后台巡检与开机启动" aria-label="面板设置" className={utility}>
+      <div className="mt-auto flex flex-col items-center gap-1 pt-2">
+        <button type="button" onClick={openPanelSettings} data-tip="面板设置：功能模块、访问口令、同步与备份" aria-label="面板设置" className={utility}>
           <Settings className="h-[18px] w-[18px]" strokeWidth={1.8} />
         </button>
         {authStatus?.password_enabled && (
@@ -323,9 +378,9 @@ function Rail() {
           y={menu.y}
           onClose={() => setMenu(null)}
           items={[
-            { label: '移到最前', icon: ArrowUpToLine, disabled: ids[0] === menu.id, onClick: () => move(menu.id, 0) },
-            { label: '上移', icon: ArrowUp, disabled: ids[0] === menu.id, onClick: () => move(menu.id, ids.indexOf(menu.id) - 1) },
-            { label: '下移', icon: ArrowDown, disabled: ids[ids.length - 1] === menu.id, onClick: () => move(menu.id, ids.indexOf(menu.id) + 1) },
+            { label: '移到组内最前', icon: ArrowUpToLine, disabled: menuGroupIds[0] === menu.id, onClick: () => moveInGroup(menu.id, 0) },
+            { label: '上移', icon: ArrowUp, disabled: menuGroupIds[0] === menu.id, onClick: () => moveInGroup(menu.id, menuGroupIds.indexOf(menu.id) - 1) },
+            { label: '下移', icon: ArrowDown, disabled: menuGroupIds[menuGroupIds.length - 1] === menu.id, onClick: () => moveInGroup(menu.id, menuGroupIds.indexOf(menu.id) + 1) },
             {
               label: '恢复默认顺序',
               icon: RotateCcw,
@@ -425,7 +480,10 @@ function PanelHeader({ meta }: { meta: SwitcherMeta }) {
 function ModulePanel({ setSlot }: { setSlot: (k: keyof Slots) => (el: HTMLElement | null) => void }) {
   const { module, sidebarCollapsed } = useShell()
   const modules = useSwitcherModules()
-  const meta = [HOME_MODULE, ...modules].find((m) => m.id === module) || HOME_MODULE
+  const builtinFallback = BUILTIN_BY_ID[module]
+  const meta =
+    [HOME_MODULE, ...modules].find((m) => m.id === module) ||
+    (builtinFallback ? { id: builtinFallback.id, label: builtinFallback.label, sub: builtinFallback.sub, icon: builtinFallback.icon } : HOME_MODULE)
   const bodyRef = useRef<HTMLDivElement | null>(null)
   useEnterOnChange(bodyRef, module, ENTER_X, 220)
 
@@ -729,6 +787,7 @@ function TopBar({ pageNav, onSelectPage, setTopbarSlot }: { pageNav: PageNav | n
 /** The persistent chrome. Rendered once by App; module elements go in `children`. */
 export function AppShell({ children }: { children: ReactNode }) {
   const { module } = useShell()
+  const { enabled } = useFeatures()
   const [slots, setSlots] = useState<Slots>({ actions: null, nav: null, footer: null, topbar: null, main: null })
   const setters = useRef<Partial<Record<keyof Slots, (el: HTMLElement | null) => void>>>({})
   const setSlot = useCallback((k: keyof Slots) => {
@@ -771,7 +830,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </main>
           </div>
         </div>
-        <TickerBar />
+        {enabled('market') && <TickerBar />}
       </div>
       {children}
     </ChromeContext.Provider>

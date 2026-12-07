@@ -45,11 +45,34 @@ export function activate(ctx) {
   const loadSettings = async () => {
     settings = { ...settings, ...(await ctx.getSettings().catch(() => ({}))) }
   }
+  let loadSeq = 0
+  let flushSeq = 0
   const loadData = async () => {
-    const keys = (await ctx.storage.keys().catch(() => [])).filter((k) => k.startsWith('y:'))
-    const values = await Promise.all(keys.map((k) => ctx.storage.get(k).catch(() => null)))
+    const seq = ++loadSeq
+    const fseq = flushSeq
+    let keys
+    try {
+      keys = (await ctx.storage.keys()).filter((k) => k.startsWith('y:'))
+    } catch {
+      return
+    }
+    const results = await Promise.all(
+      keys.map((k) =>
+        ctx.storage.get(k).then(
+          (v) => ({ ok: true, v }),
+          () => ({ ok: false, v: null }),
+        ),
+      ),
+    )
+    if (seq !== loadSeq) return
+    if (fseq !== flushSeq) return loadData()
+    const prev = new Map(stored)
     stored.clear()
-    keys.forEach((k, i) => values[i] && stored.set(k, values[i]))
+    keys.forEach((k, i) => {
+      const r = results[i]
+      const v = r.ok ? r.v : prev.get(k)
+      if (v) stored.set(k, v)
+    })
     render()
   }
   loadSettings().then(loadData)
@@ -124,7 +147,6 @@ export function activate(ctx) {
   async function doFlush() {
     const pend = readPending()
     if (!Object.keys(pend).length) return
-    writePending({}) // take ownership; anything left unwritten goes back below
     const byYear = {}
     for (const [day, e] of Object.entries(pend)) (byYear[day.slice(0, 4)] ||= {})[day] = e
     try {
@@ -137,14 +159,16 @@ export function activate(ctx) {
         for (const [day, e] of Object.entries(days)) addEntry(cur.days, day, e)
         cur.device = deviceName()
         await ctx.storage.set(key, cur)
+        flushSeq++
         stored.set(key, cur)
-        delete byYear[year]
+        // Only remove flushed minutes from localStorage after the host persisted them, so a tab
+        // close or reload mid-request never drops unpersisted activity.
+        const latest = readPending()
+        for (const [day, e] of Object.entries(days)) subtractEntry(latest, day, e)
+        writePending(latest)
       }
     } catch (e) {
       console.warn('[activity-heatmap] 写入失败，稍后重试', e)
-      const back = readPending()
-      for (const days of Object.values(byYear)) for (const [day, e2] of Object.entries(days)) addEntry(back, day, e2)
-      writePending(back)
     }
     render()
   }
@@ -507,6 +531,24 @@ function addEntry(map, day, e) {
   t.m += e.m || 0
   for (const [k, v] of Object.entries(e.mod || {})) t.mod[k] = (t.mod[k] || 0) + v
   for (const [k, v] of Object.entries(e.h || {})) t.h[k] = (t.h[k] || 0) + v
+}
+
+/** Subtracts flushed entry e ({ m, mod, h }) from map[day], removing zeroed entries. */
+function subtractEntry(map, day, e) {
+  const t = map[day]
+  if (!t) return
+  t.m = Math.max(0, (t.m || 0) - (e.m || 0))
+  for (const [k, v] of Object.entries(e.mod || {})) {
+    if (!t.mod || !(k in t.mod)) continue
+    t.mod[k] -= v
+    if (t.mod[k] <= 0) delete t.mod[k]
+  }
+  for (const [k, v] of Object.entries(e.h || {})) {
+    if (!t.h || !(k in t.h)) continue
+    t.h[k] -= v
+    if (t.h[k] <= 0) delete t.h[k]
+  }
+  if (t.m <= 0) delete map[day]
 }
 
 function startOfDay(d) {

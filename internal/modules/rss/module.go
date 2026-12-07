@@ -271,6 +271,8 @@ func (m *Module) fetchFeed(ctx context.Context, f *store.RSSFeed) (int, error) {
 	var list []store.RSSArticle
 	var err error
 	switch f.Kind {
+	case store.FeedKindVideoInbox:
+		return 0, nil
 	case store.FeedKindQiaomu:
 		list, err = m.qiaomu.Entries(ctx, f.URL, qiaomuPageSize)
 		if err == nil && f.Title == "" {
@@ -290,6 +292,7 @@ func (m *Module) fetchFeed(ctx context.Context, f *store.RSSFeed) (int, error) {
 			res.ETag, res.LastModified = resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
 			var pf *parsedFeed
 			if pf, err = parseFeed(body, f.URL); err == nil {
+				enrichVideoArticles(pf.Articles)
 				list, res.Title, res.SiteURL = pf.Articles, pf.Title, pf.SiteURL
 			}
 		}

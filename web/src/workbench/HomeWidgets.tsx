@@ -30,7 +30,7 @@ import { fmtAgo } from './shared'
 import { articleTitle, rssApi, type Article } from '../modules/rss/api'
 
 /** Modules rendered as rich interactive widgets on the home page rather than summary metric cards. */
-export const WIDGET_MODULES = new Set(['schedule', 'notes', 'rss', 'market'])
+export const WIDGET_MODULES = new Set(['schedule', 'notes', 'rss', 'market', 'hot', 'practice', 'codelab', 'devtools'])
 
 export function Widget({
   title,

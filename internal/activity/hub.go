@@ -172,7 +172,7 @@ func (h *Hub) prune() {
 func persisted(ev events.Event) bool {
 	switch ev.Type {
 	case events.TypeTaskStarted, events.TypeTaskProgress, events.TypeConnectorDetail, events.TypeScheduleChanged, events.TypeNotesChanged, events.TypeRSSChanged, events.TypeProjectsChanged, events.TypeMarketChanged, events.TypeHostsChanged, events.TypePreferencesChanged,
-		events.TypeFeaturesChanged, events.TypePluginsChanged, events.TypePluginsKVChanged, events.TypeTodosChanged:
+		events.TypeFeaturesChanged, events.TypeWarningsChanged, events.TypeHotChanged, events.TypePracticeChanged, events.TypeCodelabChanged, events.TypeDevtoolsChanged, events.TypePluginsChanged, events.TypePluginsKVChanged, events.TypeTodosChanged:
 		return false
 	case events.TypeSyncStatus:
 		// Routine sync ticks are live-only; warnings (quota >= 80%) and errors go to the activity feed.

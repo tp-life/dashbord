@@ -1,0 +1,462 @@
+import { useCallback, useEffect, useState } from 'react'
+import {
+  AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
+  BookOpen,
+  CalendarRange,
+  Check,
+  FileText,
+  Loader2,
+  RefreshCw,
+  Settings2,
+  Sparkles,
+} from 'lucide-react'
+import { api } from '../api'
+import { useShell } from '../shell/context'
+import { openLink, useLiveEvent } from '../shell/live'
+import { useFeatures } from '../shell/features'
+import { Dialog, SettingRow, Switch } from '../ui/forms'
+import { Notice, Tag } from '../ui/kit'
+import { Widget } from './HomeWidgets'
+
+interface WeeklyMetric {
+  label: string
+  current: number
+  previous: number
+  unit?: string
+}
+
+interface WeeklyListItem {
+  title: string
+  detail?: string
+}
+
+interface WeeklySection {
+  module: string
+  title: string
+  metrics?: WeeklyMetric[]
+  lists?: Record<string, WeeklyListItem[]>
+  local_only?: boolean
+  error?: string
+}
+
+interface CachedWeeklyReport {
+  week: string
+  note_id?: string
+  overview: string
+  next_steps?: string[]
+  markdown: string
+  generated_at: number
+}
+
+interface WeeklyReviewSettings {
+  auto_enabled: boolean
+  weekday: number // 0=Sunday .. 6=Saturday
+  hour: number
+  minute: number
+  modules: string[]
+  parent_note_id?: string
+}
+
+interface WeeklyReviewLocal {
+  auto_gen_on_this_device: boolean
+  last_auto_week?: string
+  last_report?: CachedWeeklyReport
+}
+
+interface WeeklyCurrentResponse {
+  week: string
+  from: string
+  to: string
+  sections: WeeklySection[]
+  last_report?: CachedWeeklyReport | null
+  settings: WeeklyReviewSettings
+  local: WeeklyReviewLocal
+}
+
+const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+
+const ALL_WEEKLY_MODULES = [
+  { id: 'practice', label: '学习' },
+  { id: 'codelab', label: '源码' },
+  { id: 'rss', label: '阅读' },
+  { id: 'hot', label: '热点' },
+  { id: 'schedule', label: '日程待办' },
+  { id: 'notes', label: '笔记' },
+  { id: 'warnings', label: '自我警示' },
+  { id: 'activity', label: '活动流（本机）' },
+]
+
+export function WeeklyReviewWidget({ active }: { active: boolean }) {
+  const { notify, confirm } = useShell()
+  const { enabled: featureEnabled } = useFeatures()
+  const notesEnabled = featureEnabled('notes')
+
+  const [data, setData] = useState<WeeklyCurrentResponse | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [generating, setGenerating] = useState(false)
+  const [error, setError] = useState('')
+  const [previewMD, setPreviewMD] = useState<string | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+
+  // Settings modal state
+  const [editSettings, setEditSettings] = useState<WeeklyReviewSettings | null>(null)
+  const [editLocalAuto, setEditLocalAuto] = useState(false)
+  const [savingSettings, setSavingSettings] = useState(false)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const res = await api<WeeklyCurrentResponse>('/api/workspace/weekly/current')
+      setData(res)
+    } catch (e: any) {
+      setError(e?.message || '加载每周回顾失败')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (active) void load()
+  }, [active, load])
+
+  useLiveEvent((ev) => {
+    if (ev.type === 'preferences.changed' || ev.type === 'reset') {
+      void load()
+    }
+  })
+
+  const generate = async (force: boolean) => {
+    setGenerating(true)
+    setError('')
+    try {
+      const rep = await api<CachedWeeklyReport>('/api/workspace/weekly/generate', {
+        method: 'POST',
+        body: JSON.stringify({ force }),
+      })
+      setData((prev) => (prev ? { ...prev, last_report: rep } : prev))
+      notify('已生成本周周报')
+      if (!rep.note_id && rep.markdown) {
+        setPreviewMD(rep.markdown)
+      }
+    } catch (e: any) {
+      setError(e?.message || '生成周报失败')
+    } finally {
+      setGenerating(false)
+    }
+  }
+
+  const requestGenerate = () => {
+    if (isCurrentWeekGenerated) {
+      confirm({
+        title: '重新生成本周周报？',
+        description: '系统将重新汇总本周数据与 AI 复盘，更新同一篇周报笔记（并在历史版本留档）；你在「## 我的反思」中写下的内容将被完整保留。',
+        confirmLabel: '确认重新生成',
+        danger: false,
+        onConfirm: () => generate(true),
+      })
+      return
+    }
+    void generate(false)
+  }
+
+  const openSettings = () => {
+    if (!data) return
+    setEditSettings({ ...data.settings, modules: [...(data.settings.modules || [])] })
+    setEditLocalAuto(!!data.local?.auto_gen_on_this_device)
+    setSettingsOpen(true)
+  }
+
+  const saveSettings = async () => {
+    if (!editSettings) return
+    setSavingSettings(true)
+    try {
+      const res = await api<WeeklyCurrentResponse>('/api/workspace/weekly/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          settings: editSettings,
+          local: { auto_gen_on_this_device: editLocalAuto },
+        }),
+      })
+      setData((prev) => (prev ? { ...prev, settings: res.settings, local: res.local } : prev))
+      setSettingsOpen(false)
+      notify('已保存每周回顾设置')
+      void load()
+    } catch (e: any) {
+      notify(e?.message || '保存设置失败', true)
+    } finally {
+      setSavingSettings(false)
+    }
+  }
+
+  const toggleMod = (id: string) => {
+    if (!editSettings) return
+    const cur = editSettings.modules || []
+    const effective = cur.length === 0 ? ALL_WEEKLY_MODULES.map((m) => m.id) : cur
+    const next = effective.includes(id) ? effective.filter((x) => x !== id) : [...effective, id]
+    setEditSettings({
+      ...editSettings,
+      modules: next.length === ALL_WEEKLY_MODULES.length ? [] : next,
+    })
+  }
+
+  // Flatten top metrics (prefer non-zero or first 6 metrics across sections).
+  const allMetrics: { mod: string; label: string; current: number; previous: number; unit: string; localOnly?: boolean }[] = []
+  for (const sec of data?.sections || []) {
+    for (const m of sec.metrics || []) {
+      allMetrics.push({
+        mod: sec.title,
+        label: m.label,
+        current: m.current,
+        previous: m.previous,
+        unit: m.unit || '',
+        localOnly: sec.local_only,
+      })
+    }
+  }
+  const activeMetrics = allMetrics.filter((m) => m.current > 0 || m.previous > 0)
+  const displayMetrics = (activeMetrics.length > 0 ? activeMetrics : allMetrics).slice(0, 6)
+
+  const report = data?.last_report || null
+  const isCurrentWeekGenerated = Boolean(report && data && report.week === data.week)
+
+  return (
+    <>
+      <Widget
+        title="每周回顾"
+        icon={CalendarRange}
+        iconTone="text-primary bg-primary-soft border-primary/20"
+        meta={data?.week && <Tag mono>{data.week}</Tag>}
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={requestGenerate}
+              disabled={generating}
+              className="ui-btn ui-btn-sm"
+              title={isCurrentWeekGenerated ? '重新生成本周周报（保留「我的反思」）' : '生成本周周报'}
+            >
+              {generating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-primary" />}
+              {isCurrentWeekGenerated ? '重新生成' : '立即生成'}
+            </button>
+            <button type="button" onClick={openSettings} aria-label="每周回顾设置" title="每周回顾设置" className="ui-icon-btn h-7 w-7">
+              <Settings2 className="h-3.5 w-3.5" />
+            </button>
+          </>
+        }
+      >
+        <div className="flex-1 space-y-3.5 overflow-y-auto p-4">
+          {error && (
+            <Notice tone="error" icon={AlertTriangle}>
+              {error}
+            </Notice>
+          )}
+
+          {loading && !data ? (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                {Array.from({ length: 6 }, (_, i) => (
+                  <div key={i} className="ui-skeleton h-14 rounded-lg" />
+                ))}
+              </div>
+              <div className="ui-skeleton h-20 rounded-lg" />
+            </div>
+          ) : (
+            <>
+              {/* Live metrics grid */}
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                {displayMetrics.map((m, idx) => {
+                  const diff = m.current - m.previous
+                  return (
+                    <div key={`${m.mod}-${m.label}-${idx}`} className="rounded-lg border border-hairline-soft bg-surface px-3 py-2">
+                      <div className="flex items-center justify-between gap-1 text-[11px] text-muted">
+                        <span className="truncate">{m.label}</span>
+                        {m.localOnly && <span className="shrink-0 text-[10px] text-muted-soft">本机</span>}
+                      </div>
+                      <div className="mt-1 flex items-baseline justify-between gap-1">
+                        <span className="font-mono text-[16px] font-semibold tabular-nums text-ink">
+                          {m.current}
+                          {m.unit && <span className="ml-0.5 text-[11px] font-normal text-muted">{m.unit}</span>}
+                        </span>
+                        {diff !== 0 && (
+                          <span className={`inline-flex items-center font-mono text-[11px] tabular-nums ${diff > 0 ? 'text-tone-ok' : 'text-tone-warn'}`}>
+                            {diff > 0 ? <ArrowUpRight className="h-3 w-3" /> : <ArrowDownRight className="h-3 w-3" />}
+                            {diff > 0 ? `+${diff}` : diff}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+
+              {/* Latest generated weekly report overview */}
+              {report ? (
+                <div className="space-y-2.5 rounded-xl border border-hairline-soft bg-surface p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-medium text-ink">
+                      最近周报 · <span className="font-mono text-muted">{report.week}</span>
+                    </span>
+                    {report.note_id && notesEnabled ? (
+                      <button
+                        type="button"
+                        onClick={() => openLink({ module: 'notes', ref: report.note_id })}
+                        className="ui-btn ui-btn-sm ui-btn-ghost text-primary"
+                      >
+                        <BookOpen className="h-3.5 w-3.5" />
+                        打开周报笔记
+                      </button>
+                    ) : (
+                      <button type="button" onClick={() => setPreviewMD(report.markdown)} className="ui-btn ui-btn-sm ui-btn-ghost text-primary">
+                        <FileText className="h-3.5 w-3.5" />
+                        查看周报
+                      </button>
+                    )}
+                  </div>
+                  {report.overview && <p className="line-clamp-3 text-[13px] leading-relaxed text-body">{report.overview}</p>}
+                  {report.next_steps && report.next_steps.length > 0 && (
+                    <ul className="space-y-1.5 border-t border-hairline-soft pt-2">
+                      {report.next_steps.slice(0, 3).map((step, i) => (
+                        <li key={i} className="flex items-start gap-2 text-[12px] text-body">
+                          <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary-soft font-mono text-[10px] font-medium text-primary-ink">
+                            {i + 1}
+                          </span>
+                          <span>{step}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-hairline px-3.5 py-2.5 text-[12px] text-muted">
+                  <span>
+                    {data?.from} – {data?.to} 尚未生成周报
+                    {data?.settings?.auto_enabled && data?.local?.auto_gen_on_this_device
+                      ? `（将于${WEEKDAYS[data.settings.weekday]} ${String(data.settings.hour).padStart(2, '0')}:${String(data.settings.minute).padStart(2, '0')} 自动生成）`
+                      : ''}
+                  </span>
+                  <button type="button" onClick={() => void load()} aria-label="刷新统计" title="刷新统计" className="ui-icon-btn h-7 w-7 shrink-0">
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </Widget>
+
+      {/* Markdown preview modal */}
+      <Dialog
+        open={previewMD !== null}
+        wide
+        title="每周回顾 Markdown"
+        onClose={() => setPreviewMD(null)}
+        footer={
+          <button type="button" onClick={() => setPreviewMD(null)} className="ui-btn">
+            关闭
+          </button>
+        }
+      >
+        <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-lg border border-hairline-soft bg-surface p-4 font-mono text-[12px] leading-relaxed text-body">
+          {previewMD}
+        </pre>
+      </Dialog>
+
+      {/* Settings modal */}
+      <Dialog
+        open={settingsOpen && Boolean(editSettings)}
+        title="每周回顾设置"
+        description="配置周报定时生成策略与纳入汇总的数据模块。"
+        onClose={() => setSettingsOpen(false)}
+        footer={
+          <>
+            <button type="button" onClick={() => setSettingsOpen(false)} className="ui-btn">
+              取消
+            </button>
+            <button type="button" disabled={savingSettings} onClick={saveSettings} className="ui-btn ui-btn-primary">
+              {savingSettings && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              保存
+            </button>
+          </>
+        }
+      >
+        {editSettings && (
+          <div className="space-y-4">
+            <div className="divide-y divide-hairline-soft rounded-xl border border-hairline-soft bg-surface px-4">
+              <SettingRow title="启用定时自动生成" description="跨设备同步此定时策略">
+                <Switch
+                  label="启用定时自动生成"
+                  checked={editSettings.auto_enabled}
+                  onChange={(v) => setEditSettings({ ...editSettings, auto_enabled: v })}
+                />
+              </SettingRow>
+              <SettingRow title="由本机负责自动生成" description="仅本机生效（不同步），避免多台设备重复触发">
+                <Switch label="由本机负责自动生成" checked={editLocalAuto} onChange={setEditLocalAuto} />
+              </SettingRow>
+            </div>
+
+            <div>
+              <span className="ui-label">定时生成时间</span>
+              <div className="flex items-center gap-2">
+                <select
+                  value={editSettings.weekday}
+                  onChange={(e) => setEditSettings({ ...editSettings, weekday: Number(e.target.value) })}
+                  className="ui-select w-28"
+                >
+                  {WEEKDAYS.map((w, i) => (
+                    <option key={i} value={i}>
+                      每{w}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  min={0}
+                  max={23}
+                  value={editSettings.hour}
+                  onChange={(e) => setEditSettings({ ...editSettings, hour: Math.max(0, Math.min(23, Number(e.target.value) || 0)) })}
+                  className="ui-input w-16 text-center font-mono"
+                />
+                <span className="text-muted">:</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={59}
+                  value={editSettings.minute}
+                  onChange={(e) => setEditSettings({ ...editSettings, minute: Math.max(0, Math.min(59, Number(e.target.value) || 0)) })}
+                  className="ui-input w-16 text-center font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <span className="ui-label">纳入汇总的模块（未启用的功能模块自动跳过）</span>
+              <div className="flex flex-wrap gap-1.5">
+                {ALL_WEEKLY_MODULES.map((m) => {
+                  const activeMod = editSettings.modules.length === 0 || editSettings.modules.includes(m.id)
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => toggleMod(m.id)}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[12px] transition-colors ${
+                        activeMod
+                          ? 'border-primary/40 bg-primary-soft font-medium text-primary-ink'
+                          : 'border-hairline bg-surface text-muted hover:text-ink'
+                      }`}
+                    >
+                      {activeMod && <Check className="h-3 w-3" />}
+                      {m.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+      </Dialog>
+    </>
+  )
+}

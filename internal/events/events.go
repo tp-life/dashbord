@@ -54,6 +54,14 @@ const (
 	TypePreferencesChanged = "preferences.changed"
 	// TypeFeaturesChanged is a live-only notice that per-device feature switches changed.
 	TypeFeaturesChanged = "features.changed"
+	// TypeWarningsChanged is a live-only notice that self-warnings or warning events changed.
+	TypeWarningsChanged = "warnings.changed"
+	// TypeHotChanged is a live-only notice that hot radar sources, keywords, or snapshots changed.
+	TypeHotChanged = "hot.changed"
+	// TypePracticeChanged is a live-only notice that practice attempts, cards, lists, or interviews changed.
+	TypePracticeChanged = "practice.changed"
+	TypeCodelabChanged  = "codelab.changed"
+	TypeDevtoolsChanged = "devtools.changed"
 
 	// Frontend plugins. *.changed are live-only: the plugin list / a plugin's KV changed (locally,
 	// from another tab or from sync). plugin.notify and plugin.activity go to the activity feed.

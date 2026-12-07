@@ -354,7 +354,7 @@ func (s *Store) UnlinkMarketNote(ref, noteID string) error {
 // ListMarketNotes returns the notes linked to ref, newest edit first (without content). Links
 // to deleted notes are skipped.
 func (s *Store) ListMarketNotes(ref string) ([]Note, error) {
-	rows, err := s.db.Query(`SELECT n.id, COALESCE(n.parent_id, ''), n.title, n.icon, n.content, n.pinned, n.sort_order, n.lock_iter > 0, n.created_at, n.updated_at FROM market_note_links l JOIN notes n ON n.id=l.note_id WHERE l.ref=? ORDER BY n.updated_at DESC`, ref)
+	rows, err := s.db.Query(`SELECT n.id, COALESCE(n.parent_id, ''), n.title, n.icon, n.content, n.pinned, n.sort_order, n.lock_iter > 0, n.deleted_at, COALESCE(n.trash_batch, ''), COALESCE(n.trash_device, ''), n.created_at, n.updated_at FROM market_note_links l JOIN notes n ON n.id=l.note_id WHERE l.ref=? AND n.deleted_at IS NULL ORDER BY n.updated_at DESC`, ref)
 	if err != nil {
 		return nil, err
 	}

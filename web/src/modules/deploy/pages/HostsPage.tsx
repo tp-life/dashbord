@@ -404,6 +404,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
       impactItems: boundDeps.map((d) => `级联移除部署绑定：${d.project_name}${d.instance_name ? ` (${d.instance_name})` : ''}`),
       confirmLabel: '确认删除机器',
       danger: true,
+      scene: 'host_danger',
       onConfirm: async () => {
         try {
           await api(`/api/hosts/${h.id}`, { method: 'DELETE' })

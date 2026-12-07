@@ -1,0 +1,351 @@
+package notes
+
+import (
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"dashbord/internal/httpx"
+	"dashbord/internal/store"
+
+	"github.com/go-chi/chi/v5"
+)
+
+const maintenanceInterval = 6 * time.Hour
+
+// Start starts the background maintenance loop (30-day trash auto-purge + revision retention pruning).
+// Implements module.Lifecycle; idempotent and safe to restart.
+func (m *Module) Start() {
+	m.stopMu.Lock()
+	if m.stop != nil {
+		m.stopMu.Unlock()
+		return
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	m.stop, m.done = stop, done
+	m.stopMu.Unlock()
+	go func() {
+		defer close(done)
+		first := time.NewTimer(30 * time.Second)
+		defer first.Stop()
+		select {
+		case <-stop:
+			return
+		case <-first.C:
+		}
+		m.runMaintenance()
+		t := time.NewTicker(maintenanceInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				m.runMaintenance()
+			}
+		}
+	}()
+}
+
+// Stop halts the background maintenance loop.
+func (m *Module) Stop() {
+	m.stopMu.Lock()
+	stop, done := m.stop, m.done
+	m.stop, m.done = nil, nil
+	m.stopMu.Unlock()
+	if stop != nil {
+		close(stop)
+		<-done
+	}
+}
+
+func (m *Module) runMaintenance() {
+	now := time.Now().UTC()
+	if n, purgedIDs, err := m.st.PurgeExpiredTrash(now); err != nil {
+		log.Printf("[notes] 清理过期回收站失败: %v", err)
+	} else if n > 0 {
+		for _, nid := range purgedIDs {
+			m.notifyPurged(nid)
+		}
+		m.changed("")
+	}
+	if _, err := m.st.PruneNoteRevisions(now); err != nil {
+		log.Printf("[notes] 清理历史版本失败: %v", err)
+	}
+}
+
+func (m *Module) notifyPurged(noteID string) {
+	if m.OnPurged != nil && noteID != "" {
+		m.OnPurged(noteID)
+	}
+}
+
+func (m *Module) localDeviceName() string {
+	if cfg, err := m.st.GetSyncSettings(); err == nil && strings.TrimSpace(cfg.DeviceName) != "" {
+		return strings.TrimSpace(cfg.DeviceName)
+	}
+	if host, err := os.Hostname(); err == nil && host != "" {
+		return host
+	}
+	return "本机"
+}
+
+// snapshotBeforeEdit saves a "session" revision if >= 10 min elapsed since the last revision.
+func (m *Module) snapshotBeforeEdit(cur *store.Note) {
+	if cur == nil || cur.DeletedAt != nil {
+		return
+	}
+	ok, err := m.st.ShouldSaveSessionRevision(cur.ID, time.Now().UTC())
+	if err != nil || !ok {
+		return
+	}
+	if cur.Locked {
+		if l, err := m.st.GetNoteLock(cur.ID); err == nil && l != nil {
+			_, _, _ = m.st.SaveNoteRevision(cur.ID, cur.Title, cur.Icon, "", l.Sealed, "session", "")
+		}
+		return
+	}
+	if cur.Content != "" {
+		_, _, _ = m.st.SaveNoteRevision(cur.ID, cur.Title, cur.Icon, cur.Content, nil, "session", "")
+	}
+}
+
+// snapshotExternal saves an "external" revision before external writers (append, plugin, AI, weekly review) modify a note.
+func (m *Module) snapshotExternal(cur *store.Note, source string) {
+	if cur == nil {
+		return
+	}
+	if cur.Locked {
+		if l, err := m.st.GetNoteLock(cur.ID); err == nil && l != nil {
+			_, _, _ = m.st.SaveNoteRevision(cur.ID, cur.Title, cur.Icon, "", l.Sealed, "external", source)
+		}
+		return
+	}
+	_, _, _ = m.st.SaveNoteRevision(cur.ID, cur.Title, cur.Icon, cur.Content, nil, "external", source)
+}
+
+// ---------------------------------------------------------------- Trash HTTP handlers
+
+func (m *Module) handleListTrash(w http.ResponseWriter, _ *http.Request) {
+	batches, err := m.st.ListTrashBatches()
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	total := 0
+	for _, b := range batches {
+		total += b.Count
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"batches": batches, "count": total})
+}
+
+func (m *Module) handleRestoreTrash(w http.ResponseWriter, r *http.Request) {
+	batch := chi.URLParam(r, "batch")
+	n, err := m.st.RestoreTrashBatch(batch)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			httpx.WriteErr(w, http.StatusNotFound, errors.New("回收站批次不存在"))
+			return
+		}
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	m.changed("")
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "restored": n})
+}
+
+func (m *Module) handlePurgeTrashBatch(w http.ResponseWriter, r *http.Request) {
+	batch := chi.URLParam(r, "batch")
+	n, ids, err := m.st.PurgeTrashBatch(batch)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			httpx.WriteErr(w, http.StatusNotFound, errors.New("回收站批次不存在"))
+			return
+		}
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	for _, nid := range ids {
+		m.notifyPurged(nid)
+	}
+	m.changed("")
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "purged": n})
+}
+
+func (m *Module) handleEmptyTrash(w http.ResponseWriter, _ *http.Request) {
+	n, ids, err := m.st.EmptyTrash()
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	for _, nid := range ids {
+		m.notifyPurged(nid)
+	}
+	m.changed("")
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "purged": n})
+}
+
+// ---------------------------------------------------------------- Revision HTTP handlers
+
+func (m *Module) handleListRevisions(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	list, err := m.st.ListNoteRevisions(id)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"revisions": list})
+}
+
+func (m *Module) handleGetRevision(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	rid := chi.URLParam(r, "rid")
+	rev, sealed, err := m.st.GetNoteRevision(id, rid)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			httpx.WriteErr(w, http.StatusNotFound, errors.New("历史版本不存在"))
+			return
+		}
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	// If locked note is unlocked in this session, decrypt the revision using the active unlock key.
+	if rev.Locked && len(sealed) > 0 {
+		if n, nerr := m.st.GetNote(id); nerr == nil && n.Locked {
+			if _, key, kerr := m.noteContent(r, n); kerr == nil {
+				if plain, derr := unseal(key, sealed, noteAAD(id)); derr == nil {
+					rev.Content = string(plain)
+				}
+			}
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, rev)
+}
+
+func (m *Module) handleCreateRevision(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var in struct {
+		Label string `json:"label"`
+	}
+	_ = decode(w, r, &in)
+	n, err := m.st.GetNote(id)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusNotFound, err)
+		return
+	}
+	var sealed []byte
+	content := n.Content
+	if n.Locked {
+		l, err := m.st.GetNoteLock(id)
+		if err != nil || l == nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, errors.New("读取加密内容失败"))
+			return
+		}
+		sealed = l.Sealed
+		content = ""
+	}
+	label := strings.TrimSpace(in.Label)
+	if label == "" {
+		label = "手动保存"
+	}
+	rev, _, err := m.st.SaveNoteRevision(id, n.Title, n.Icon, content, sealed, "manual", label)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, rev)
+}
+
+func (m *Module) handleRestoreRevision(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	rid := chi.URLParam(r, "rid")
+	cur, err := m.st.GetNote(id)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusNotFound, err)
+		return
+	}
+	if cur.DeletedAt != nil {
+		httpx.WriteErr(w, http.StatusConflict, errors.New("请先从回收站恢复该笔记再恢复历史版本"))
+		return
+	}
+	rev, sealed, err := m.st.GetNoteRevision(id, rid)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusNotFound, err)
+		return
+	}
+	// Save current state as a "restore" revision before restoring, so restore itself is undoable.
+	if cur.Locked {
+		if l, lerr := m.st.GetNoteLock(id); lerr == nil && l != nil {
+			_, _, _ = m.st.SaveNoteRevision(id, cur.Title, cur.Icon, "", l.Sealed, "restore", "恢复版本前自动备份")
+		}
+	} else {
+		_, _, _ = m.st.SaveNoteRevision(id, cur.Title, cur.Icon, cur.Content, nil, "restore", "恢复版本前自动备份")
+	}
+
+	p := store.NotePatch{Title: &rev.Title, Icon: &rev.Icon}
+	var decryptedPlain string
+	if cur.Locked {
+		if len(sealed) == 0 {
+			// Restoring a plaintext revision into a currently locked note: seal with active unlock key.
+			_, key, kerr := m.noteContent(r, cur)
+			if kerr != nil {
+				writeLockErr(w, kerr)
+				return
+			}
+			ciph, serr := seal(key, []byte(rev.Content), noteAAD(id))
+			if serr != nil {
+				httpx.WriteErr(w, http.StatusInternalServerError, serr)
+				return
+			}
+			p.Sealed = ciph
+			decryptedPlain = rev.Content
+		} else {
+			p.Sealed = sealed
+			if _, key, kerr := m.noteContent(r, cur); kerr == nil {
+				if pl, derr := unseal(key, sealed, noteAAD(id)); derr == nil {
+					decryptedPlain = string(pl)
+				}
+			}
+		}
+	} else {
+		if len(sealed) > 0 {
+			httpx.WriteErr(w, http.StatusBadRequest, errors.New("该历史版本为加密版本，当前笔记未加密"))
+			return
+		}
+		content := rev.Content
+		p.Content = &content
+	}
+
+	updated, err := m.st.UpdateNote(id, p)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if cur.Locked && decryptedPlain != "" {
+		updated.Content, updated.Unlocked = decryptedPlain, true
+	}
+	m.changed(id)
+	httpx.WriteJSON(w, http.StatusOK, updated)
+}
+
+func (m *Module) handleRevisionStats(w http.ResponseWriter, _ *http.Request) {
+	count, bytes, err := m.st.NoteRevisionsStats()
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"count": count, "bytes": bytes})
+}
+
+func (m *Module) handleClearRevisions(w http.ResponseWriter, r *http.Request) {
+	keepManual := r.URL.Query().Get("all") != "1"
+	n, err := m.st.ClearNoteRevisions(keepManual)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": n})
+}

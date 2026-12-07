@@ -312,6 +312,21 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateGitAccounts(); err != nil {
 		return err
 	}
+	if err := s.migrateWarnings(); err != nil {
+		return err
+	}
+	if err := s.migrateHot(); err != nil {
+		return err
+	}
+	if err := s.migratePractice(); err != nil {
+		return err
+	}
+	if err := s.migrateCodelab(); err != nil {
+		return err
+	}
+	if err := s.migrateDevtools(); err != nil {
+		return err
+	}
 	return nil
 }
 

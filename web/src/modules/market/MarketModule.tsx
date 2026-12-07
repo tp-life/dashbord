@@ -51,6 +51,7 @@ import {
 } from './api'
 import { AlertsPage, OverviewPage } from './Overview'
 import { ChangePill, IndexCell, KindTag, PriceSpark, SessionBadge, StarButton } from './parts'
+import { warningsApi } from '../warnings/api'
 
 type MarketPage = Board | 'overview' | 'alerts'
 const VALID: readonly MarketPage[] = ['cn', 'hk', 'us', 'crypto', 'overview', 'alerts']
@@ -95,6 +96,28 @@ export function MarketModule({ active }: { active: boolean }) {
   }, [active, board])
   const [settings, saveSettings] = useMarketSettings()
   const { notify } = useShell()
+  useEffect(() => {
+    if (!active) return
+    const today = new Date().toISOString().slice(0, 10)
+    try {
+      if (localStorage.getItem('dashbord_warnings_market_open_day') === today) return
+    } catch {
+      // ignore
+    }
+    warningsApi
+      .list({ status: 'active', scene: 'market_open' })
+      .then((list) => {
+        if (list.length > 0) {
+          try {
+            localStorage.setItem('dashbord_warnings_market_open_day', today)
+          } catch {
+            // ignore
+          }
+          notify(`行情自我警示：${list.map((w) => w.text).join('；')}`)
+        }
+      })
+      .catch(() => {})
+  }, [active, notify])
   const saveTicker = (p: Partial<TickerSettings>) => saveSettings({ ...settings, ticker: { ...settings.ticker, ...p } }).catch((e) => notify('保存失败：' + e.message, true))
 
   if (!active) return null

@@ -296,7 +296,27 @@ export function ProjectDetail({
             {hasLocal && (['fetch', 'pull', 'push'] as RemoteOp[]).map((op) => {
               const Icon = op === 'fetch' ? RefreshCw : op === 'pull' ? Download : Upload
               return (
-                <button key={op} type="button" className="ui-btn" disabled={!!running || !g?.is_repo} onClick={() => runOp(op)} title={opHint(op)}>
+                <button
+                  key={op}
+                  type="button"
+                  className="ui-btn"
+                  disabled={!!running || !g?.is_repo}
+                  onClick={() => {
+                    if (op === 'push') {
+                      confirm({
+                        title: `推送到远端 · ${project.name}`,
+                        description: `将当前分支「${g?.branch || 'HEAD'}」推送至远端仓库？`,
+                        confirmLabel: '确认推送',
+                        danger: false,
+                        scene: 'git_push',
+                        onConfirm: () => runOp('push'),
+                      })
+                    } else {
+                      runOp(op)
+                    }
+                  }}
+                  title={opHint(op)}
+                >
                   {running === op ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Icon className="h-3.5 w-3.5" />}
                   {OP_LABEL[op]}
                   {op === 'push' && g && g.ahead > 0 && <span className="font-mono text-[11px] text-muted">{g.ahead}</span>}

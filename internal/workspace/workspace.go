@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"dashbord/internal/ai"
 	"dashbord/internal/connector"
 	"dashbord/internal/httpx"
 	"dashbord/internal/module"
@@ -50,6 +51,14 @@ type Module struct {
 	ProxyResolver  func(ctx context.Context) (string, error)
 	trending       trendingFetcher
 
+	// Weekly review collaborators & scheduler state.
+	AI          *ai.Service
+	WeeklyNotes WeeklyNoteSink
+	Now         func() time.Time
+	weeklyMu    sync.Mutex
+	weeklyStop  chan struct{}
+	weeklyDone  chan struct{}
+
 	// PluginWidgets returns the home block IDs ("plugin:<id>:<widget>") of enabled, installed
 	// frontend plugins; PluginPages the rail IDs ("plugin:<id>") of plugins with a page.
 	PluginWidgets func() []string
@@ -86,8 +95,11 @@ func (w *Module) SetDefaultSide(ids ...string) {
 	w.defaultSide = append([]string(nil), ids...)
 }
 
-func (w *Module) ID() string   { return "workspace" }
-func (w *Module) Close() error { return nil }
+func (w *Module) ID() string { return "workspace" }
+func (w *Module) Close() error {
+	w.stopWeeklyScheduler()
+	return nil
+}
 
 func (w *Module) Manifest() module.Manifest {
 	return module.Manifest{ID: w.ID(), Title: "工作台", Kind: module.KindSystem, Enabled: true, State: "ok"}
@@ -100,6 +112,7 @@ func (w *Module) Mount(r chi.Router) {
 	r.Get("/workspace/sidebar", w.handleGetSidebar)
 	r.Put("/workspace/sidebar", w.handleSaveSidebar)
 	r.Get("/workspace/github-trending", w.handleGitHubTrending)
+	w.mountWeekly(r)
 }
 
 // Invalidate drops the cached summary (after layout changes and on activity events).

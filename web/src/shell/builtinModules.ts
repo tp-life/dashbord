@@ -1,0 +1,152 @@
+import {
+  BookOpenCheck,
+  CalendarDays,
+  CandlestickChart,
+  Code2,
+  Flame,
+  FolderGit2,
+  GraduationCap,
+  LayoutGrid,
+  NotebookPen,
+  Rss,
+  Terminal,
+} from 'lucide-react'
+import type { ModuleId } from './context'
+
+export type SidebarGroup = '工作' | '效率' | '信息' | '学习' | '扩展'
+
+export const SIDEBAR_GROUPS: readonly SidebarGroup[] = ['工作', '效率', '信息', '学习', '扩展']
+
+export interface BuiltinModuleDef {
+  id: ModuleId
+  label: string
+  sub: string
+  icon: any
+  group?: SidebarGroup
+  locked?: boolean
+  defaultEnabled: boolean
+  isNew?: boolean
+  widgets?: string[]
+}
+
+export const HOME_MODULE_DEF: BuiltinModuleDef = {
+  id: 'home',
+  label: '工作台',
+  sub: '所有模块的状态总览',
+  icon: LayoutGrid,
+  locked: true,
+  defaultEnabled: true,
+}
+
+/** Canonical registry of all builtin modules (excluding home). */
+export const BUILTIN_MODULES: readonly BuiltinModuleDef[] = [
+  {
+    id: 'projects',
+    label: '项目',
+    sub: '代码仓库、部署实例、机器与本机服务',
+    icon: FolderGit2,
+    group: '工作',
+    defaultEnabled: true,
+    widgets: ['projects', 'deploy', 'local'],
+  },
+  {
+    id: 'devtools',
+    label: '开发',
+    sub: 'HTTP 调试与 GitHub 动态',
+    icon: Terminal,
+    group: '工作',
+    defaultEnabled: false,
+    isNew: true,
+    widgets: ['devtools', 'github-inbox'],
+  },
+  {
+    id: 'schedule',
+    label: '日程',
+    sub: 'GTD 待办、日程安排与到点提醒',
+    icon: CalendarDays,
+    group: '效率',
+    defaultEnabled: true,
+    widgets: ['schedule'],
+  },
+  {
+    id: 'notes',
+    label: '笔记',
+    sub: 'Markdown 笔记本',
+    icon: NotebookPen,
+    group: '效率',
+    defaultEnabled: true,
+    widgets: ['notes'],
+  },
+  {
+    id: 'rss',
+    label: '阅读',
+    sub: 'RSS 订阅、乔木精选与视频笔记',
+    icon: Rss,
+    group: '信息',
+    defaultEnabled: true,
+    widgets: ['rss'],
+  },
+  {
+    id: 'market',
+    label: '行情',
+    sub: 'A 股与加密货币行情',
+    icon: CandlestickChart,
+    group: '信息',
+    defaultEnabled: true,
+    widgets: ['market', 'market-cn', 'market-crypto', 'market-hk', 'market-us'],
+  },
+  {
+    id: 'hot',
+    label: '热点',
+    sub: '多平台热榜、趋势与 AI 解读',
+    icon: Flame,
+    group: '信息',
+    defaultEnabled: false,
+    isNew: true,
+    widgets: ['hot', 'hot-rising'],
+  },
+  {
+    id: 'practice',
+    label: '学习',
+    sub: '刷题、知识卡片、复习与模拟面试',
+    icon: GraduationCap,
+    group: '学习',
+    defaultEnabled: false,
+    isNew: true,
+    widgets: ['practice', 'practice-today'],
+  },
+  {
+    id: 'codelab',
+    label: '源码',
+    sub: '开源项目源码导读',
+    icon: Code2,
+    group: '学习',
+    defaultEnabled: false,
+    isNew: true,
+    widgets: ['codelab', 'codelab-reading'],
+  },
+]
+
+export const ALL_BUILTIN_IDS: readonly ModuleId[] = [
+  'home',
+  'local',
+  ...BUILTIN_MODULES.map((m) => m.id),
+]
+
+export const BUILTIN_BY_ID: Record<string, BuiltinModuleDef> = Object.fromEntries(
+  [HOME_MODULE_DEF, ...BUILTIN_MODULES].map((m) => [m.id, m]),
+)
+
+/** Maps any home widget / summary block ID to its owning feature ID. */
+export const WIDGET_FEATURE_MAP: Record<string, string> = (() => {
+  const map: Record<string, string> = {}
+  for (const m of BUILTIN_MODULES) {
+    map[m.id] = m.id
+    for (const w of m.widgets || []) {
+      map[w] = m.id
+    }
+  }
+  return map
+})()
+
+export { BookOpenCheck }

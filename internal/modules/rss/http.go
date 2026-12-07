@@ -38,6 +38,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Put("/rss/settings", m.handleSaveSettings)
 	m.mountAI(r)
 	m.mountNotes(r)
+	m.mountVideo(r)
 }
 
 func decode(w http.ResponseWriter, r *http.Request, dest any) error {
@@ -99,6 +100,48 @@ func (m *Module) Subscribe(ctx context.Context, in subscribeReq) (*store.RSSFeed
 		if articles, err = m.qiaomu.Entries(ctx, src.ID, qiaomuPageSize); err != nil {
 			return nil, err
 		}
+	case store.FeedKindYouTube:
+		feedURL, err := m.resolveYouTubeChannelFeed(ctx, strings.TrimSpace(in.URL))
+		if err != nil {
+			return nil, err
+		}
+		if existing, err := m.st.FindRSSFeed(store.FeedKindYouTube, feedURL); err == nil {
+			return existing, store.ErrFeedExists
+		}
+		_, pf, err := resolveFeed(ctx, m.client, feedURL)
+		if err != nil {
+			return nil, err
+		}
+		enrichVideoArticles(pf.Articles)
+		f.URL, f.SiteURL, articles = feedURL, pf.SiteURL, pf.Articles
+		if f.Folder == "" {
+			f.Folder = "技术视频"
+		}
+		if f.Title == "" {
+			f.Title = pf.Title
+		}
+	case store.FeedKindBilibili:
+		rawU := strings.TrimSpace(in.URL)
+		feedURL := rawU
+		if match := biliMidRe.FindStringSubmatch(rawU); len(match) == 2 {
+			// Default to RSSHub format if user pastes space.bilibili.com/<mid>; also accepts direct RSSHub feed URL.
+			feedURL = "https://rsshub.app/bilibili/user/video/" + match[1]
+		}
+		if existing, err := m.st.FindRSSFeed(store.FeedKindBilibili, feedURL); err == nil {
+			return existing, store.ErrFeedExists
+		}
+		_, pf, err := resolveFeed(ctx, m.client, feedURL)
+		if err != nil {
+			return nil, fmt.Errorf("订阅 B站 UP 主失败（可改填自定义 RSSHub 地址）: %w", err)
+		}
+		enrichVideoArticles(pf.Articles)
+		f.URL, f.SiteURL, articles = feedURL, pf.SiteURL, pf.Articles
+		if f.Folder == "" {
+			f.Folder = "技术视频"
+		}
+		if f.Title == "" {
+			f.Title = pf.Title
+		}
 	case "", store.FeedKindRSS:
 		f.Kind = store.FeedKindRSS
 		if existing, err := m.st.FindRSSFeed(f.Kind, strings.TrimSpace(in.URL)); err == nil {
@@ -108,6 +151,7 @@ func (m *Module) Subscribe(ctx context.Context, in subscribeReq) (*store.RSSFeed
 		if err != nil {
 			return nil, err
 		}
+		enrichVideoArticles(pf.Articles)
 		f.URL, f.SiteURL, articles = feedURL, pf.SiteURL, pf.Articles
 		if f.Title == "" {
 			f.Title = pf.Title

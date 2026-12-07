@@ -28,11 +28,15 @@ import (
 	"dashbord/internal/integrations"
 	"dashbord/internal/integrations/proxyd"
 	"dashbord/internal/integrations/tailscale"
+	"dashbord/internal/modules/codelab"
 	"dashbord/internal/modules/deploy"
+	"dashbord/internal/modules/devtools"
 	frpmod "dashbord/internal/modules/frp"
+	"dashbord/internal/modules/hot"
 	"dashbord/internal/modules/localsvc"
 	"dashbord/internal/modules/market"
 	"dashbord/internal/modules/notes"
+	"dashbord/internal/modules/practice"
 	"dashbord/internal/modules/projects"
 	"dashbord/internal/modules/rss"
 	"dashbord/internal/modules/schedule"
@@ -41,6 +45,7 @@ import (
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 	syncadapters "dashbord/internal/syncer/adapters"
+	"dashbord/internal/warnings"
 	"dashbord/internal/workspace"
 )
 
@@ -49,10 +54,16 @@ var version = "dev"
 
 var defaultHomeOrder = []string{
 	"alerts",
+	"warnings",
+	"weekly-review",
 	"schedule",
 	"notes",
 	"github-trending",
 	"rss",
+	"hot-rising",
+	"practice-today",
+	"codelab-reading",
+	"github-inbox",
 	"market-cn",
 	"market-crypto",
 	"market-hk",
@@ -121,11 +132,16 @@ func main() {
 	deployMod.SetEvents(bus)
 	deployMod.TailnetKey = tailscaleInteg.CreatePreauthKey
 
+	warningsMod := warnings.New(st)
+	warningsMod.Events = bus
+
 	scheduleMod := schedule.New(st)
 	scheduleMod.Events = bus
 	notesMod := notes.New(st, filepath.Join(cfg.DataDir, "notes-assets"))
 	notesMod.Events = bus
 	notesMod.Calendar = noteCalendar{scheduleMod}
+	notesMod.Warnings = warningsMod
+	notesMod.OnPurged = func(noteID string) { warningsMod.DetachNote(noteID, true) }
 	notesMod.IsEnabled = func() bool { return featReg.Enabled("notes") }
 
 	aiSvc := ai.New(st)
@@ -133,6 +149,17 @@ func main() {
 	rssMod.Events = bus
 	rssMod.AI = aiSvc
 	rssMod.Notes = notesMod
+
+	hotMod := hot.New(st)
+	hotMod.Events = bus
+	hotMod.AI = aiSvc
+	hotMod.Notes = notesMod
+	hotMod.ProxyResolver = integSet.ProxyResolver
+
+	practiceMod := practice.New(st, bus, aiSvc, notesMod, cfg.DataDir)
+	codelabMod := codelab.New(st, bus, aiSvc, notesMod, cfg.DataDir)
+	devtoolsMod := devtools.New(st, bus, aiSvc)
+	devtoolsMod.ProxyResolver = integSet.ProxyResolver
 
 	frpMod := frpmod.New(st, localRunner, localMod, cfg.DataDir)
 	frpMod.EnsureCaddy = deployMod.EnsureCaddy
@@ -169,6 +196,7 @@ func main() {
 	scheduleMod.External = schedule.Sources{
 		schedule.GatedSource{ModuleID: "projects", Enabled: featReg.Enabled, Source: projectsMod.CalendarSource()},
 		schedule.GatedSource{ModuleID: "market", Enabled: featReg.Enabled, Source: marketMod.CalendarSource()},
+		schedule.GatedSource{ModuleID: "practice", Enabled: featReg.Enabled, Source: practiceMod.CalendarSource()},
 		pluginsMod.CalendarSource(),
 	}
 
@@ -176,13 +204,18 @@ func main() {
 	featReg.Bind("projects", projectsMod)
 	featReg.Bind("projects", deployMod)
 	featReg.Bind("schedule", scheduleMod)
+	featReg.Bind("notes", notesMod)
 	featReg.Bind("rss", rssMod)
 	featReg.Bind("market", marketMod)
+	featReg.Bind("hot", hotMod)
+	featReg.Bind("devtools", devtoolsMod)
 	featReg.StartEnabled()
 
-	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod)
+	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod)
 	work.ProxyResolver = integSet.ProxyResolver
 	work.FeatureEnabled = featReg.Enabled
+	work.AI = aiSvc
+	work.WeeklyNotes = notesMod
 	work.BlockFeature = map[string]string{
 		"deploy":          "projects",
 		"local":           "projects",
@@ -200,6 +233,7 @@ func main() {
 	work.SetDefaultSide(defaultHomeSide...)
 	work.PluginWidgets = pluginsMod.VisibleWidgets
 	work.PluginPages = pluginsMod.VisiblePages
+	work.StartWeeklyScheduler()
 	hub := activity.New(st, bus)
 	hub.OnChange = work.Invalidate
 	hub.Start()
@@ -207,7 +241,9 @@ func main() {
 	// Multi-device selective sync & encrypted R2 backup engine (independent of notes.image_store).
 	syncMod := syncer.New(st, cfg.DataDir)
 	syncMod.Events = bus
-	syncMod.Register(syncadapters.NewNotesAdapter(st))
+	notesAdapter := syncadapters.NewNotesAdapter(st)
+	notesAdapter.OnNotePurged = func(noteID string) { warningsMod.DetachNote(noteID, false) }
+	syncMod.Register(notesAdapter)
 	syncMod.Register(syncadapters.NewScheduleAdapter(st))
 	syncMod.Register(syncadapters.NewProjectsAdapter(st))
 	syncMod.Register(syncadapters.NewRSSAdapter(st))
@@ -221,10 +257,16 @@ func main() {
 	syncMod.Register(syncadapters.NewTailscaleAdapter(st))
 	syncMod.Register(syncadapters.NewPreferencesAdapter(st))
 	syncMod.Register(syncadapters.NewPluginsAdapter(st))
+	syncMod.Register(syncadapters.NewWarningsAdapter(st))
+	syncMod.Register(syncadapters.NewHotAdapter(st))
+	syncMod.Register(syncadapters.NewPracticeAdapter(st))
+	syncMod.Register(syncadapters.NewCodelabAdapter(st))
+	syncMod.Register(syncadapters.NewDevtoolsAdapter(st))
 	syncMod.Start()
 
 	srv := core.New(st,
 		featReg,
+		warningsMod,
 		projectsMod,
 		deployMod,
 		localMod,
@@ -232,6 +274,10 @@ func main() {
 		notesMod,
 		rssMod,
 		marketMod,
+		hotMod,
+		practiceMod,
+		codelabMod,
+		devtoolsMod,
 		frpMod,
 		aiSvc,
 		connectors,

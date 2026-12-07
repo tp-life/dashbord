@@ -216,6 +216,11 @@ export interface SyncModules {
   tailscale: boolean
   plugins: boolean
   preferences: boolean
+  warnings?: boolean
+  hot?: boolean
+  practice?: boolean
+  codelab?: boolean
+  devtools?: boolean
 }
 
 export interface SyncSettings {

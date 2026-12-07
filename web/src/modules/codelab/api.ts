@@ -1,0 +1,163 @@
+import { api as rawApi } from '../../api';
+
+const api = {
+  get: <T,>(p: string) => rawApi<T>(`/api${p}`),
+  post: <T = any,>(p: string, body?: unknown) =>
+    rawApi<T>(`/api${p}`, { method: 'POST', body: body !== undefined ? JSON.stringify(body) : undefined }),
+  put: <T = any,>(p: string, body?: unknown) =>
+    rawApi<T>(`/api${p}`, { method: 'PUT', body: body !== undefined ? JSON.stringify(body) : undefined }),
+  del: <T = any,>(p: string) => rawApi<T>(`/api${p}`, { method: 'DELETE' }),
+};
+
+export interface RecommendedRepo {
+  repo: string;
+  remote_url: string;
+  name: string;
+  focus: string;
+  difficulty: number;
+  ref: string;
+  subdir: string;
+  start_file: string;
+  reason: string;
+}
+
+export interface CodelabRepo {
+  id: string;
+  remote_url: string;
+  display_name: string;
+  ref: string;
+  commit: string;
+  subdir: string;
+  local_dir?: string;
+  source?: string;
+  cloned: boolean;
+  routes_count?: number;
+  steps_total?: number;
+  steps_done?: number;
+  files_read?: number;
+}
+
+export interface CodelabMap {
+  id: string;
+  repo_id: string;
+  commit: string;
+  one_liner: string;
+  summary_md: string;
+  mermaid: string;
+  model: string;
+  created_at: number;
+}
+
+export interface CodelabRouteStep {
+  file: string;
+  symbol?: string;
+  line?: number;
+  question: string;
+  est_min: number;
+}
+
+export interface CodelabProgress {
+  id: string;
+  route_id: string;
+  step_index: number;
+  done_at: number;
+  notes: string;
+}
+
+export interface CodelabRoute {
+  id: string;
+  repo_id: string;
+  commit: string;
+  goal: string;
+  steps: CodelabRouteStep[];
+  progress?: CodelabProgress[];
+}
+
+export interface CodelabMark {
+  id: string;
+  repo_id: string;
+  commit: string;
+  file: string;
+  line: number;
+  kind: string;
+  content: string;
+}
+
+export interface CodelabQA {
+  id: string;
+  repo_id: string;
+  file: string;
+  start_line: number;
+  end_line: number;
+  question: string;
+  answer: string;
+  created_at: number;
+}
+
+export interface CodelabFileRead {
+  id: string;
+  repo_id: string;
+  commit: string;
+  path: string;
+  read_at: number;
+}
+
+export interface AnalysisResult {
+  module_path: string;
+  subdir: string;
+  mode: 'typed' | 'syntax_fallback';
+  fallback_warning?: string;
+  packages: { import_path: string; rel_dir: string; name: string; files: number; loc: number; has_tests: boolean; inbound_deps: number; is_core: boolean; imports: string[] }[];
+  dep_edges: { from: string; to: string }[];
+  types: { pkg: string; name: string; kind: string; file: string; line: number; methods: string[]; ref_count: number }[];
+  impls: { interface_pkg: string; interface_name: string; concrete_pkg: string; concrete_name: string; concrete_file: string; concrete_line: number }[];
+  entrypoints: { kind: string; name: string; detail: string; file: string; line: number }[];
+  call_edges: { caller: string; caller_file: string; caller_line: number; callee: string; via_interface: boolean }[];
+  symbols: { name: string; full: string; kind: string; pkg: string; file: string; line: number; end_line: number }[];
+  files: { path: string; pkg: string; loc: number }[];
+}
+
+export const codelabApi = {
+  recommended: () => api.get<{ items: RecommendedRepo[] }>('/codelab/recommended'),
+  importableProjects: () => api.get<{ items: { id: string; name: string; repo_url: string; local_dir: string }[] }>('/codelab/projects-importable'),
+  getSettings: () => api.get<{ settings: { call_graph_depth: number; auto_gen_map: boolean }; local: { clone_root: string }; effective_clone_dir: string }>('/codelab/settings'),
+  saveSettings: (body: { settings?: { call_graph_depth: number; auto_gen_map: boolean }; local?: { clone_root: string } }) => api.put('/codelab/settings', body),
+
+  listRepos: () => api.get<{ items: CodelabRepo[] }>('/codelab/repos'),
+  addRepo: (body: { remote_url?: string; display_name?: string; ref?: string; subdir?: string; project_id?: string; local_dir?: string; auto_clone?: boolean }) =>
+    api.post<{ repo: CodelabRepo; clone_error?: string }>('/codelab/repos', body),
+  getRepo: (id: string) =>
+    api.get<{ repo: CodelabRepo; map?: CodelabMap; routes: CodelabRoute[]; marks: CodelabMark[]; qa: CodelabQA[]; files_read: CodelabFileRead[] }>(
+      `/codelab/repos/${encodeURIComponent(id)}`,
+    ),
+  deleteRepo: (id: string) => api.del(`/codelab/repos/${encodeURIComponent(id)}`),
+  cloneRepo: (id: string) => api.post<{ repo: CodelabRepo; local_dir: string }>(`/codelab/repos/${encodeURIComponent(id)}/clone`),
+  checkoutRepo: (id: string, ref: string, subdir: string) =>
+    api.post<CodelabRepo>(`/codelab/repos/${encodeURIComponent(id)}/checkout`, { ref, subdir }),
+  analyze: (id: string) => api.post<AnalysisResult>(`/codelab/repos/${encodeURIComponent(id)}/analyze`),
+  getAnalysis: (id: string) => api.get<AnalysisResult & { analyzed?: boolean; error?: string }>(`/codelab/repos/${encodeURIComponent(id)}/analysis`),
+  readFile: (id: string, path: string) => api.get<{ path: string; content: string }>(`/codelab/repos/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`),
+  findSymbol: (id: string, name: string) =>
+    api.get<{
+      name: string;
+      defs: { name: string; full: string; kind: string; file: string; line: number }[];
+      callers: { caller: string; caller_file: string; caller_line: number; callee: string; via_interface: boolean }[];
+      callees: { caller: string; caller_file: string; caller_line: number; callee: string; via_interface: boolean }[];
+    }>(`/codelab/repos/${encodeURIComponent(id)}/symbol?name=${encodeURIComponent(name)}`),
+
+  genMap: (id: string) => api.post<CodelabMap>(`/codelab/repos/${encodeURIComponent(id)}/map`),
+  genRoute: (id: string, goal: string) => api.post<CodelabRoute>(`/codelab/repos/${encodeURIComponent(id)}/routes`, { goal }),
+  deleteRoute: (routeId: string) => api.del(`/codelab/routes/${encodeURIComponent(routeId)}`),
+  toggleProgress: (routeId: string, idx: number, done: boolean, notes = '') =>
+    api.put(`/codelab/routes/${encodeURIComponent(routeId)}/steps/${idx}`, { done, notes }),
+  ask: (id: string, body: { file: string; start_line: number; end_line: number; question: string }) =>
+    api.post<CodelabQA>(`/codelab/repos/${encodeURIComponent(id)}/ask`, body),
+  quiz: (id: string, body: { file: string; question?: string; user_answer?: string }) =>
+    api.post<{ questions?: { question: string; key_points: string }[]; feedback?: string }>(`/codelab/repos/${encodeURIComponent(id)}/quiz`, body),
+  exportNote: (id: string) => api.post<{ note_id: string }>(`/codelab/repos/${encodeURIComponent(id)}/export-note`),
+  saveMark: (id: string, body: { file: string; line: number; kind?: string; content: string }) =>
+    api.post<CodelabMark>(`/codelab/repos/${encodeURIComponent(id)}/marks`, body),
+  deleteMark: (markId: string) => api.del(`/codelab/marks/${encodeURIComponent(markId)}`),
+  toggleFileRead: (id: string, path: string, read: boolean) =>
+    api.post(`/codelab/repos/${encodeURIComponent(id)}/read`, { path, read }),
+};

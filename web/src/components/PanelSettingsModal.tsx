@@ -1,17 +1,21 @@
 import { useEffect, useState } from 'react'
-import { Clock, Loader2, Lock, LogOut, Palette, Power, ShieldCheck, X } from 'lucide-react'
+import { Blocks, Clock, Loader2, Lock, LogOut, Palette, Power, ShieldCheck, X } from 'lucide-react'
 import { api } from '../api'
 import { useFormGuard } from '../hooks/useFormGuard'
 import { useShell } from '../shell/context'
 import { usePresence } from '../shell/motion'
 import type { ThemePreference } from '../shell/theme'
-import { Segmented } from '../ui/kit'
+import { Pill, Segmented } from '../ui/kit'
+import { Switch } from '../ui/forms'
 import type { AuthStatus } from '../types'
 import { SyncSettingsPanel } from './SyncSettingsPanel'
+import { useFeatures, type FeatureState } from '../shell/features'
+import { useLive } from '../shell/live'
+import { BUILTIN_BY_ID, SIDEBAR_GROUPS } from '../shell/builtinModules'
 
 interface Props {
   open: boolean
-  initialTab?: 'general' | 'sync'
+  initialTab?: 'general' | 'features' | 'sync'
   focusAction?: string
   onFocusHandled?: () => void
   authStatus: AuthStatus | null
@@ -106,9 +110,111 @@ function AutostartSection({ open, onNotify }: { open: boolean; onNotify: (msg: s
   )
 }
 
+function FeatureModulesTab({ onNotify }: { onNotify: (msg: string, isError?: boolean) => void }) {
+  const { features, setFeature } = useFeatures()
+  const { refreshModules, confirm } = useShell()
+  const { reloadSummary } = useLive()
+  const [busyId, setBusyId] = useState<string | null>(null)
+
+  const requestDisable = (f: FeatureState) =>
+    confirm({
+      title: `停用「${f.title}」？`,
+      description: '停用只隐藏本机入口并停止后台任务，所有数据均完整保留，多端同步不受影响，随时可重新启用。',
+      impactItems: f.affects && f.affects.length > 0 ? f.affects : undefined,
+      impactTitle: '停用后受影响的功能',
+      confirmLabel: '确认停用',
+      danger: true,
+      onConfirm: () => applyToggle(f, false),
+    })
+
+  const controllable = features.filter((f) => !f.locked)
+  const groups = SIDEBAR_GROUPS.filter((g) => g !== '扩展')
+    .map((g) => ({ name: g, items: controllable.filter((f) => f.group === g) }))
+    .filter((g) => g.items.length > 0)
+
+  const applyToggle = async (f: FeatureState, next: boolean) => {
+    setBusyId(f.id)
+    try {
+      const updated = await setFeature(f.id, next)
+      refreshModules()
+      reloadSummary().catch(() => {})
+      if (next) {
+        onNotify(updated?.has_widgets ? `已启用「${f.title}」，已添加到工作台` : `已启用「${f.title}」`)
+      } else {
+        onNotify(`已停用「${f.title}」（数据完整保留，可随时重新启用）`)
+      }
+    } catch (e: any) {
+      onNotify(`切换失败：${e.message}`, true)
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  return (
+    <div className="space-y-4 text-[13px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline-soft bg-surface px-4 py-3">
+        <div className="flex items-center gap-2 font-medium text-ink">
+          <Blocks className="h-4 w-4 text-primary" />
+          <span>功能模块</span>
+        </div>
+        <span className="text-[12px] text-muted">这些开关只影响本机，不参与多端同步；停用后数据完整保留</span>
+      </div>
+
+      {groups.map((grp) => (
+        <div key={grp.name} className="overflow-hidden rounded-xl border border-hairline bg-canvas">
+          <div className="border-b border-hairline-soft bg-surface px-4 py-2 text-[12px] font-medium text-muted">
+            {grp.name}
+          </div>
+          <div className="divide-y divide-hairline-soft">
+            {grp.items.map((f) => {
+              const Icon = BUILTIN_BY_ID[f.id]?.icon
+              const busy = busyId === f.id
+              return (
+                <div key={f.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${f.enabled ? 'border-primary/30 bg-primary-soft text-primary' : 'border-hairline bg-canvas text-muted'}`}>
+                      {Icon && <Icon className="h-4 w-4" />}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-ink">{f.title}</span>
+                        {f.is_new && <Pill tone="info">新</Pill>}
+                      </div>
+                      <div className="mt-0.5 truncate text-[12px] text-muted">{f.desc}</div>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted" />}
+                    <Switch
+                      checked={f.enabled}
+                      disabled={busy}
+                      label={`切换${f.title}`}
+                      onChange={(next) => {
+                        if (!next) {
+                          requestDisable(f)
+                        } else {
+                          applyToggle(f, true)
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      ))}
+
+      <div className="text-center text-[12px] text-muted">
+        接入的外部工具在「接入」中管理 · 插件在「扩展中心」中管理
+      </div>
+    </div>
+  )
+}
+
 export function PanelSettingsModal({ open, initialTab = 'general', focusAction, onFocusHandled, authStatus, onClose, onUpdated, onNotify }: Props) {
   const { theme, setTheme } = useShell()
-  const [tab, setTab] = useState<'general' | 'sync'>(initialTab)
+  const [tab, setTab] = useState<'general' | 'features' | 'sync'>(initialTab)
   const [newPassword, setNewPassword] = useState('')
   const [autoMinutes, setAutoMinutes] = useState(0)
   const [saving, setSaving] = useState(false)
@@ -184,11 +290,12 @@ export function PanelSettingsModal({ open, initialTab = 'general', focusAction, 
               <ShieldCheck className="h-4 w-4 text-tone-ok" />
               <span>面板设置</span>
             </div>
-            <Segmented<'general' | 'sync'>
+            <Segmented<'general' | 'features' | 'sync'>
               value={tab}
               onChange={setTab}
               options={[
                 { value: 'general', label: '常规设置' },
+                { value: 'features', label: '功能模块' },
                 { value: 'sync', label: '同步与备份' },
               ]}
             />
@@ -201,6 +308,10 @@ export function PanelSettingsModal({ open, initialTab = 'general', focusAction, 
         {tab === 'sync' ? (
           <div className="min-h-0 flex-1 overflow-y-auto p-5">
             <SyncSettingsPanel open={open && tab === 'sync'} focusAction={focusAction} onFocusHandled={onFocusHandled} onNotify={onNotify} onCloseModal={onClose} />
+          </div>
+        ) : tab === 'features' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto p-5">
+            <FeatureModulesTab onNotify={onNotify} />
           </div>
         ) : (
         <form onSubmit={save} className="flex min-h-0 flex-1 flex-col">

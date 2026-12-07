@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronRight, FilePlus2, FileText, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, X } from 'lucide-react'
+import { ChevronRight, FilePlus2, FileText, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, Trash2, X } from 'lucide-react'
 import { readHash, writeHash } from '../../shell/hash'
 import { ShellLayout } from '../../shell/Layout'
 import { useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from '../../shell/context'
@@ -7,9 +7,10 @@ import { useLiveEvent } from '../../shell/live'
 import { Dialog, Field } from '../../ui/forms'
 import { EmptyState } from '../../ui/kit'
 import { fmtAgo } from '../../workbench/shared'
-import { DEFAULT_SETTINGS, isLockedError, notesApi, noteTitle, openNote, setUnlockToken, settingsApi, unlockToken, type Note, type NotesSettings } from './api'
+import { DEFAULT_SETTINGS, formatFullDateTime, isLockedError, notesApi, noteTitle, openNote, setUnlockToken, settingsApi, trashApi, unlockToken, type Note, type NotesSettings } from './api'
 import { NoteSettingsContext } from './theme'
 import { QuickNote } from './QuickNote'
+import { TrashDialog } from './TrashView'
 
 const NotePage = lazy(() => import('./NotePage'))
 const SettingsDialog = lazy(() => import('./SettingsDialog').then((m) => ({ default: m.SettingsDialog })))
@@ -201,8 +202,9 @@ function NotesPanel({ notes, activeId, onCreate }: { notes: Note[] | null; activ
 }
 
 export function NoteCard({ n }: { n: Note }) {
+  const tip = `创建于 ${formatFullDateTime(n.created_at)}\n最后编辑 ${formatFullDateTime(n.updated_at)}`
   return (
-    <a href={`#notes/${n.id}`} className="ui-card ui-card-link group flex min-h-[112px] flex-col p-4">
+    <a href={`#notes/${n.id}`} title={tip} className="ui-card ui-card-link group flex min-h-[112px] flex-col p-4">
       <div className="flex items-center gap-2">
         <NoteIcon n={n} />
         <span className="truncate text-[14px] font-semibold text-ink group-hover:text-primary">{noteTitle(n)}</span>
@@ -215,8 +217,37 @@ export function NoteCard({ n }: { n: Note }) {
   )
 }
 
+type NoteSortKey = 'updated_desc' | 'created_desc' | 'created_asc'
+
+function readNoteSort(): NoteSortKey {
+  try {
+    const v = localStorage.getItem('dashbord_notes_sort')
+    if (v === 'created_desc' || v === 'created_asc' || v === 'updated_desc') return v
+  } catch {
+    // ignore
+  }
+  return 'updated_desc'
+}
+
 function Overview({ notes, onCreate, onCreated }: { notes: Note[] | null; onCreate: () => void; onCreated: () => void }) {
-  const sorted = useMemo(() => [...(notes || [])].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at)), [notes])
+  const [sortBy, setSortBy] = useState<NoteSortKey>(readNoteSort)
+  const changeSort = (next: NoteSortKey) => {
+    setSortBy(next)
+    try {
+      localStorage.setItem('dashbord_notes_sort', next)
+    } catch {
+      // ignore
+    }
+  }
+  const sorted = useMemo(() => {
+    return [...(notes || [])].sort((a, b) => {
+      const pin = Number(b.pinned) - Number(a.pinned)
+      if (pin !== 0) return pin
+      if (sortBy === 'created_desc') return b.created_at.localeCompare(a.created_at)
+      if (sortBy === 'created_asc') return a.created_at.localeCompare(b.created_at)
+      return b.updated_at.localeCompare(a.updated_at)
+    })
+  }, [notes, sortBy])
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -224,9 +255,21 @@ function Overview({ notes, onCreate, onCreated }: { notes: Note[] | null; onCrea
           <h1 className="text-2xl">笔记</h1>
           <p className="mt-1 text-[13px] text-muted">支持 Markdown 的块编辑器：输入 / 插入标题、待办、表格、代码块；可一键发布到远程机器。</p>
         </div>
-        <button type="button" className="ui-btn ui-btn-primary" onClick={onCreate}>
-          <Plus className="h-3.5 w-3.5" /> 新建页面
-        </button>
+        <div className="flex items-center gap-2">
+          <select
+            aria-label="排序方式"
+            value={sortBy}
+            onChange={(e) => changeSort(e.target.value as NoteSortKey)}
+            className="ui-select h-8 text-[12px]"
+          >
+            <option value="updated_desc">最近编辑</option>
+            <option value="created_desc">创建时间（新→旧）</option>
+            <option value="created_asc">创建时间（旧→新）</option>
+          </select>
+          <button type="button" className="ui-btn ui-btn-primary" onClick={onCreate}>
+            <Plus className="h-3.5 w-3.5" /> 新建页面
+          </button>
+        </div>
       </div>
       <div className="ui-card p-4">
         <QuickNote onCreated={onCreated} />
@@ -327,6 +370,8 @@ export function NotesModule({ active }: { active: boolean }) {
   const [moving, setMoving] = useState<Note | null>(null)
   const [settings, setSettings] = useState<NotesSettings>(DEFAULT_SETTINGS)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [trashOpen, setTrashOpen] = useState(false)
+  const [trashCount, setTrashCount] = useState(0)
   const loadSettings = useCallback(() => {
     settingsApi.get().then(setSettings, () => {})
   }, [])
@@ -347,6 +392,7 @@ export function NotesModule({ active }: { active: boolean }) {
     } catch {
       setNotes((prev) => prev ?? [])
     }
+    trashApi.list().then((r) => setTrashCount(r.count || 0), () => {})
   }, [])
   useEffect(() => {
     if (!active) return
@@ -420,16 +466,32 @@ export function NotesModule({ active }: { active: boolean }) {
       }
       walk(n.id)
       confirm({
-        title: `删除「${noteTitle(n)}」？`,
-        description: descendants.length ? `它的 ${descendants.length} 个子页面也会一起删除，无法恢复。已发布到远程机器的文件不会被删除。` : '删除后无法恢复。已发布到远程机器的文件不会被删除。',
+        title: `移入回收站：「${noteTitle(n)}」？`,
+        description: descendants.length
+          ? `它的 ${descendants.length} 个子页面也会一起移入回收站，30 天内可随时恢复。已发布到远程机器的文件不会被自动撤下。`
+          : '笔记将移入回收站，30 天内可随时恢复。已发布到远程机器的文件不会被自动撤下。',
         impactItems: descendants.slice(0, 8),
-        impactTitle: '一起删除的子页面',
-        confirmLabel: '删除',
+        impactTitle: '一起移入回收站的子页面',
+        confirmLabel: '移入回收站',
         danger: true,
         onConfirm: async () => {
           try {
-            await notesApi.remove(n.id)
-            notify('已删除')
+            const res = await notesApi.remove(n.id)
+            const pubWarn = res.published_targets ? `（已发布到 ${res.published_targets} 个远端目标，未自动撤下）` : ''
+            notify(`已移入回收站${pubWarn}`, {
+              actionLabel: '撤销',
+              onClick: async () => {
+                if (!res.batch_id) return
+                try {
+                  await trashApi.restore(res.batch_id)
+                  notify('已撤销删除')
+                  load()
+                  openNote(n.id)
+                } catch (e: any) {
+                  notify('撤销失败：' + e.message, true)
+                }
+              },
+            })
             if (n.parent_id) openNote(n.parent_id)
             else window.location.hash = '#notes/'
             setActiveId(n.parent_id || '')
@@ -510,7 +572,14 @@ export function NotesModule({ active }: { active: boolean }) {
         nav={<NotesPanel notes={notes} activeId={activeId} onCreate={(p) => void create(p)} />}
         footer={
           <div className="flex items-center justify-between gap-2">
-            <span>{notes ? `${notes.length} 个页面` : '加载中…'}</span>
+            <button
+              type="button"
+              onClick={() => setTrashOpen(true)}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-surface-strong hover:text-ink"
+              title="笔记回收站（保留 30 天）"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> 回收站{trashCount > 0 ? ` (${trashCount})` : ''}
+            </button>
             <button type="button" onClick={() => setSettingsOpen(true)} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-surface-strong hover:text-ink" title="主题与图床设置">
               <Palette className="h-3.5 w-3.5" /> 设置
             </button>
@@ -525,6 +594,7 @@ export function NotesModule({ active }: { active: boolean }) {
           <Overview notes={notes} onCreate={() => void create()} onCreated={load} />
         )}
         {moving && notes && <MoveDialog note={moving} notes={notes} onClose={() => setMoving(null)} onMoved={load} />}
+        {trashOpen && <TrashDialog onClose={() => setTrashOpen(false)} onChanged={load} />}
         {settingsOpen && (
         <Suspense fallback={null}>
           <SettingsDialog initial={settings} onClose={() => setSettingsOpen(false)} onSaved={setSettings} />

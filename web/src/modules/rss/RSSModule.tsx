@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Languages, Lightbulb, Loader2, MessageSquareQuote, NotebookPen, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles } from 'lucide-react'
+import { Languages, Layers, Lightbulb, Loader2, MessageSquareQuote, NotebookPen, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles, Video } from 'lucide-react'
+import { GenerateCardsModal } from '../../components/GenerateCardsModal'
+import { PasteVideoDialog, VideoReader, YtDlpSettingsSection } from './VideoReader'
 import { ShellLayout } from '../../shell/Layout'
 import { useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from '../../shell/context'
+import { useFeatures } from '../../shell/features'
 import { useLiveEvent } from '../../shell/live'
 import { ArticleList, type ListState } from './ArticleList'
 import { FeedPanel } from './FeedPanel'
@@ -58,6 +61,7 @@ const isTyping = (e: KeyboardEvent) => {
 /** "阅读" module: feeds | article list | reader. */
 export function RSSModule({ active, plugins }: { active: boolean; plugins?: ReaderPlugins }) {
   const { notify, confirm } = useShell()
+  const { enabled: featureEnabled } = useFeatures()
   const [feeds, setFeeds] = useState<Feed[] | null>(null)
   const [sel, setSel] = useState<Selection>(() => readRoute().sel)
   const [activeId, setActiveId] = useState(() => readRoute().id)
@@ -73,6 +77,8 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   >(null)
   const articleRef = useRef<ArticleDetail | null>(null)
   const [savingNote, setSavingNote] = useState(false)
+  const [cardSource, setCardSource] = useState<{ title: string; text: string; id: string; url: string } | null>(null)
+  const [pasteVideoOpen, setPasteVideoOpen] = useState(false)
   const [companion, setCompanion] = useState(() => localStorage.getItem('dashbord_rss_companion') === '1')
   const [ask, setAsk] = useState<{ quote: string; prompt?: string; seq: number } | null>(null)
   useEffect(() => {
@@ -387,9 +393,14 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
     <ShellLayout
       bleed
       actions={
-        <button type="button" className="ui-btn ui-btn-primary w-full" onClick={() => setDialog({ kind: 'subscribe' })}>
-          <Plus className="h-3.5 w-3.5" /> 添加订阅
-        </button>
+        <div className="flex gap-1.5 w-full">
+          <button type="button" className="ui-btn ui-btn-primary flex-1" onClick={() => setDialog({ kind: 'subscribe' })}>
+            <Plus className="h-3.5 w-3.5" /> 添加订阅
+          </button>
+          <button type="button" className="ui-btn shrink-0" title="粘贴 YouTube / B站视频链接" onClick={() => setPasteVideoOpen(true)}>
+            <Video className="h-3.5 w-3.5" />
+          </button>
+        </div>
       }
       nav={<FeedPanel feeds={feeds} selection={sel} onSelect={select} onEditFeed={(feed) => setDialog({ kind: 'feed', feed })} onEditFolder={(folder) => setDialog({ kind: 'folder', folder })} />}
       footer={
@@ -426,6 +437,23 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
         </div>
         <div className={`h-full min-w-0 flex-1 bg-canvas ${activeId ? 'block' : 'hidden xl:block'}`}>
           {activeId ? (
+            (list.items || []).find((x) => x.id === activeId)?.media_kind === 'video' ? (
+              <VideoReader
+                key={activeId}
+                id={activeId}
+                onBack={() => setActiveId('')}
+                onState={markLocal}
+                onQuote={(markdown, title) => setDialog({ kind: 'quote', markdown, title })}
+                onCompanion={() => setCompanion((x) => !x)}
+                aside={
+                  companion && wide ? (
+                    <div className="h-full">
+                      <CompanionPanel articleId={activeId} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => setDialog({ kind: 'settings' })} />
+                    </div>
+                  ) : null
+                }
+              />
+            ) : (
             <Reader
               key={activeId}
               id={activeId}
@@ -435,26 +463,46 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
               toolbarExtra={(a, v) => (
                 <>
                   {plugins?.toolbar?.(a, v)}
-                  <button
-                    type="button"
-                    className="ui-icon-btn"
-                    disabled={savingNote}
-                    title="存为笔记（当前阅读版本，转成 Markdown）"
-                    aria-label="存为笔记"
-                    onClick={async () => {
-                      setSavingNote(true)
-                      try {
-                        const n = await rssApi.toNote(a.id, v && !v.missing ? v.version : 'original')
-                        notify(`已存为笔记「${n.title}」`)
-                      } catch (e: any) {
-                        notify('存为笔记失败：' + e.message, true)
-                      } finally {
-                        setSavingNote(false)
+                  {featureEnabled('notes') && (
+                    <button
+                      type="button"
+                      className="ui-icon-btn"
+                      disabled={savingNote}
+                      title="存为笔记（当前阅读版本，转成 Markdown）"
+                      aria-label="存为笔记"
+                      onClick={async () => {
+                        setSavingNote(true)
+                        try {
+                          const n = await rssApi.toNote(a.id, v && !v.missing ? v.version : 'original')
+                          notify(`已存为笔记「${n.title}」`)
+                        } catch (e: any) {
+                          notify('存为笔记失败：' + e.message, true)
+                        } finally {
+                          setSavingNote(false)
+                        }
+                      }}
+                    >
+                      {savingNote ? <Loader2 className="h-4 w-4 animate-spin" /> : <NotebookPen className="h-4 w-4" />}
+                    </button>
+                  )}
+                  {featureEnabled('practice') && (
+                    <button
+                      type="button"
+                      className="ui-icon-btn"
+                      title="生成知识卡片（AI 提炼候选）"
+                      aria-label="生成知识卡片"
+                      onClick={() =>
+                        setCardSource({
+                          title: articleTitle(a),
+                          text: (v?.body || a.body || a.summary || '').replace(/<[^>]+>/g, ' '),
+                          id: a.id,
+                          url: a.url || '',
+                        })
                       }
-                    }}
-                  >
-                    {savingNote ? <Loader2 className="h-4 w-4 animate-spin" /> : <NotebookPen className="h-4 w-4" />}
-                  </button>
+                    >
+                      <Layers className="h-4 w-4" />
+                    </button>
+                  )}
                   <button type="button" className={`ui-icon-btn ${companion ? 'text-primary' : ''}`} onClick={() => setCompanion((x) => !x)} title="AI 伴读 (a)" aria-label="AI 伴读" aria-pressed={companion}>
                     <Sparkles className="h-4 w-4" />
                   </button>
@@ -478,6 +526,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
               }}
               onOpenAISettings={() => setDialog({ kind: 'settings' })}
             />
+            )
           ) : (
             <ReaderEmpty />
           )}
@@ -529,8 +578,30 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
       {dialog?.kind === 'settings' && (
         <RSSSettingsDialog initial={settings} onClose={() => setDialog(null)} onSaved={setSettings}>
           <AISettingsForm />
+          <YtDlpSettingsSection />
           {plugins?.settingsExtra}
         </RSSSettingsDialog>
+      )}
+      {pasteVideoOpen && (
+        <PasteVideoDialog
+          onClose={() => setPasteVideoOpen(false)}
+          onAdded={(aid) => {
+            loadFeeds()
+            loadList()
+            setActiveId(aid)
+          }}
+        />
+      )}
+      {cardSource && (
+        <GenerateCardsModal
+          open
+          onClose={() => setCardSource(null)}
+          title={cardSource.title}
+          text={cardSource.text}
+          sourceKind="rss"
+          sourceId={cardSource.id}
+          sourceUrl={cardSource.url}
+        />
       )}
     </ShellLayout>
   )

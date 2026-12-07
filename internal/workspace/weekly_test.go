@@ -1,0 +1,228 @@
+package workspace_test
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"dashbord/internal/module"
+	"dashbord/internal/modules/notes"
+	"dashbord/internal/store"
+	"dashbord/internal/workspace"
+)
+
+type failingReporter struct {
+	module.Module
+	err error
+}
+
+func (f failingReporter) ID() string    { return "broken" }
+func (f failingReporter) Title() string { return "故障模块" }
+
+func (f failingReporter) WeeklyStats(_ context.Context, _, _ time.Time) (module.WeeklySection, error) {
+	return module.WeeklySection{Module: "broken", Title: "故障模块"}, f.err
+}
+
+func newWeeklyTestEnv(t *testing.T) (*store.Store, *notes.Module, *workspace.Module) {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "test.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	nm := notes.New(st, filepath.Join(dir, "notes"))
+	wm := workspace.New(st, nil, nm)
+	wm.WeeklyNotes = nm
+	return st, nm, wm
+}
+
+func TestISOWeekBounds(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	// Sunday 2026-12-06 21:30 belongs to ISO week 2026-W49 (Mon 2026-11-30 .. Mon 2026-12-07).
+	sun := time.Date(2026, 12, 6, 21, 30, 0, 0, loc)
+	week, from, to, prevFrom, prevTo := workspace.ISOWeekBounds(sun)
+	if week != "2026-W49" {
+		t.Fatalf("expected 2026-W49, got %s", week)
+	}
+	if from.Weekday() != time.Monday || from.Format("2006-01-02 15:04") != "2026-11-30 00:00" {
+		t.Fatalf("unexpected from: %v", from)
+	}
+	if to.Format("2006-01-02 15:04") != "2026-12-07 00:00" {
+		t.Fatalf("unexpected to: %v", to)
+	}
+	if prevFrom.Format("2006-01-02") != "2026-11-23" || !prevTo.Equal(from) {
+		t.Fatalf("unexpected prev bounds: %v .. %v", prevFrom, prevTo)
+	}
+
+	// Monday 00:00 belongs to the new week.
+	mon := time.Date(2026, 12, 7, 0, 0, 0, 0, loc)
+	w2, f2, _, _, _ := workspace.ISOWeekBounds(mon)
+	if w2 != "2026-W50" || f2.Format("2006-01-02") != "2026-12-07" {
+		t.Fatalf("expected 2026-W50 starting 2026-12-07, got %s %v", w2, f2)
+	}
+}
+
+func TestWeeklyReview_DisabledSkippedAndErrorIsolated(t *testing.T) {
+	st, nm, _ := newWeeklyTestEnv(t)
+	wm := workspace.New(st, nil, nm, failingReporter{Module: nm, err: errors.New("db timeout")})
+	wm.WeeklyNotes = nm
+	wm.FeatureEnabled = func(id string) bool {
+		// Disable hot and practice so they must be skipped.
+		return id != "hot" && id != "practice"
+	}
+
+	now := time.Date(2026, 12, 6, 21, 5, 0, 0, time.Local)
+	wm.Now = func() time.Time { return now }
+	_, from, to, _, _ := workspace.ISOWeekBounds(now)
+
+	sections := wm.CollectWeeklySections(context.Background(), from, to)
+	var sawNotes, sawError, sawHot, sawPractice bool
+	for _, s := range sections {
+		switch s.Module {
+		case "notes":
+			sawNotes = true
+		case "hot":
+			sawHot = true
+		case "practice":
+			sawPractice = true
+		}
+		if s.Error != "" {
+			sawError = true
+		}
+	}
+	if !sawNotes {
+		t.Fatalf("expected notes section to be collected")
+	}
+	if !sawError {
+		t.Fatalf("expected failing reporter error to be captured without aborting")
+	}
+	if sawHot || sawPractice {
+		t.Fatalf("disabled modules must be skipped (hot=%v practice=%v)", sawHot, sawPractice)
+	}
+}
+
+func TestWeeklyReview_DeterministicIDAndPreserveReflection(t *testing.T) {
+	st, nm, wm := newWeeklyTestEnv(t)
+	now := time.Date(2026, 12, 6, 21, 10, 0, 0, time.Local)
+	wm.Now = func() time.Time { return now }
+
+	// Seed a note so metrics are non-empty.
+	if _, err := st.CreateNote(store.Note{Title: "本周学习", Content: "内容"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// First generation creates root "周报" + deterministic week note.
+	rep1, err := wm.GenerateWeeklyReview(context.Background(), now, false)
+	if err != nil {
+		t.Fatalf("GenerateWeeklyReview 1: %v", err)
+	}
+	expectedID := store.WeeklyReviewNoteID("2026-W49")
+	if rep1.NoteID != expectedID {
+		t.Fatalf("expected deterministic note id %s, got %s", expectedID, rep1.NoteID)
+	}
+	root, err := st.GetNote(store.WeeklyReviewRootID())
+	if err != nil || root == nil || root.Title != "周报" {
+		t.Fatalf("expected deterministic root note 周报, got %+v err=%v", root, err)
+	}
+
+	// User adds personal reflection under "## 我的反思".
+	n, err := st.GetNote(expectedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := strings.Replace(n.Content, "（在这里补充你本周的想法与总结；重新生成周报时会保留本节内容）", "这周系统设计练得不错，下周继续坚持！", 1)
+	if _, err := st.UpdateNote(expectedID, store.NotePatch{Content: &updated}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second call with force=false returns existing note without overwriting.
+	rep2, err := wm.GenerateWeeklyReview(context.Background(), now, false)
+	if err != nil {
+		t.Fatalf("GenerateWeeklyReview 2: %v", err)
+	}
+	if !strings.Contains(rep2.Markdown, "这周系统设计练得不错") {
+		t.Fatalf("force=false should return existing content with user reflection")
+	}
+
+	// Regenerate with force=true must preserve user's "## 我的反思" section and keep deterministic ID (no duplicate note).
+	rep3, err := wm.GenerateWeeklyReview(context.Background(), now, true)
+	if err != nil {
+		t.Fatalf("GenerateWeeklyReview force: %v", err)
+	}
+	if rep3.NoteID != expectedID {
+		t.Fatalf("force regenerate changed note id: %s", rep3.NoteID)
+	}
+	nAfter, err := st.GetNote(expectedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(nAfter.Content, "这周系统设计练得不错，下周继续坚持！") {
+		t.Fatalf("force regenerate lost user reflection! content=\n%s", nAfter.Content)
+	}
+	// Verify only one weekly note exists under root.
+	allNotes, _ := st.ListNotes("")
+	weekCount := 0
+	for _, item := range allNotes {
+		if item.ParentID == store.WeeklyReviewRootID() {
+			weekCount++
+		}
+	}
+	if weekCount != 1 {
+		t.Fatalf("expected 1 weekly note under root, got %d", weekCount)
+	}
+
+	// Fallback when Notes module is disabled: still generates report & returns Markdown without error.
+	wm.FeatureEnabled = func(id string) bool { return id != "notes" }
+	nm.IsEnabled = func() bool { return false }
+	prevWeekTime := now.AddDate(0, 0, -7) // 2026-W48
+	repNoNotes, err := wm.GenerateWeeklyReview(context.Background(), prevWeekTime, true)
+	if err != nil {
+		t.Fatalf("GenerateWeeklyReview with notes disabled failed: %v", err)
+	}
+	if repNoNotes.NoteID != "" || !strings.Contains(repNoNotes.Markdown, "2026-W48") {
+		t.Fatalf("expected local markdown fallback without note_id, got %+v", repNoNotes)
+	}
+}
+
+func TestShouldAutoGenerate_Catchup(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	cfg := store.DefaultWeeklyReviewSettings()
+	cfg.AutoEnabled = true
+	cfg.Weekday = 0 // Sunday
+	cfg.Hour = 21
+	cfg.Minute = 0
+
+	localOff := store.WeeklyReviewLocal{AutoGenOnThisDevice: false}
+	sun2105 := time.Date(2026, 12, 6, 21, 5, 0, 0, loc)
+	if _, _, ok := workspace.ShouldAutoGenerate(sun2105, cfg, localOff); ok {
+		t.Fatalf("should not auto-generate when AutoGenOnThisDevice=false")
+	}
+
+	localOn := store.WeeklyReviewLocal{AutoGenOnThisDevice: true}
+	// Sunday 20:59 -> too early.
+	sun2059 := time.Date(2026, 12, 6, 20, 59, 0, 0, loc)
+	if _, _, ok := workspace.ShouldAutoGenerate(sun2059, cfg, localOn); ok {
+		t.Fatalf("should not trigger before scheduled time 21:00")
+	}
+
+	// Sunday 21:05 -> triggers for 2026-W49.
+	if wk, _, ok := workspace.ShouldAutoGenerate(sun2105, cfg, localOn); !ok || wk != "2026-W49" {
+		t.Fatalf("expected trigger for 2026-W49 at Sunday 21:05, got ok=%v wk=%s", ok, wk)
+	}
+
+	// Already generated for 2026-W49 -> does not trigger again.
+	localDone := store.WeeklyReviewLocal{AutoGenOnThisDevice: true, LastAutoWeek: "2026-W49"}
+	if _, _, ok := workspace.ShouldAutoGenerate(sun2105, cfg, localDone); ok {
+		t.Fatalf("should not re-trigger for already generated week")
+	}
+
+	// Monday 09:00 startup catchup when Sunday 21:00 was missed -> catches up previous week 2026-W49!
+	mon0900 := time.Date(2026, 12, 7, 9, 0, 0, 0, loc)
+	if wk, _, ok := workspace.ShouldAutoGenerate(mon0900, cfg, localOn); !ok || wk != "2026-W49" {
+		t.Fatalf("expected startup catchup for previous week 2026-W49 on Monday, got ok=%v wk=%s", ok, wk)
+	}
+}

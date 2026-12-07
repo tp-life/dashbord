@@ -1529,5 +1529,15 @@ func (e *Engine) emitModuleChanged(mod string) {
 		// fires ctx.storage.onChange({source: 'sync'}) for every running plugin.
 		e.Events.Publish(events.Event{Type: events.TypePluginsChanged, Source: e.ID(), Summary: "同步更新前端插件", Data: events.PluginChange{Source: "sync"}})
 		e.Events.Publish(events.Event{Type: events.TypePluginsKVChanged, Source: e.ID(), Summary: "同步更新插件数据", Data: events.PluginChange{Source: "sync"}})
+	case store.SyncModWarnings:
+		e.Events.Publish(events.Event{Type: events.TypeWarningsChanged, Source: e.ID(), Summary: "同步更新自我警示"})
+	case store.SyncModHot:
+		e.Events.Publish(events.Event{Type: events.TypeHotChanged, Source: e.ID(), Summary: "同步更新热点雷达"})
+	case store.SyncModPractice:
+		e.Events.Publish(events.Event{Type: events.TypePracticeChanged, Source: e.ID(), Summary: "同步更新学习记录与卡片"})
+	case store.SyncModCodelab:
+		e.Events.Publish(events.Event{Type: events.TypeCodelabChanged, Source: e.ID(), Summary: "同步更新源码阅读记录"})
+	case store.SyncModDevtools:
+		e.Events.Publish(events.Event{Type: events.TypeDevtoolsChanged, Source: e.ID(), Summary: "同步更新开发工具配置"})
 	}
 }

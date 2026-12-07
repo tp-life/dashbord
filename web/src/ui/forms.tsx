@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Loader2, X } from 'lucide-react'
+import { useEscape } from '../hooks/useEscape'
 import { useFormGuard } from '../hooks/useFormGuard'
 import { usePresence } from '../shell/motion'
 
@@ -111,6 +112,68 @@ export function Dialog({
         </div>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">{children}</div>
         {footer && <div className="flex justify-end gap-2 border-t border-hairline-soft bg-surface px-6 py-3">{footer}</div>}
+      </div>
+    </div>,
+    document.body,
+  )
+}
+
+const DRAWER_WIDTH = {
+  md: 'max-w-xl',
+  lg: 'max-w-2xl',
+  xl: 'max-w-4xl',
+} as const
+
+/** Right-side slide-over drawer in the page-kit style with ui-overlay-drawer motion & Esc stack. */
+export function Drawer({
+  open = true,
+  title,
+  description,
+  headerExtra,
+  onClose,
+  children,
+  footer,
+  width = 'md',
+  flush,
+}: {
+  open?: boolean
+  title: ReactNode
+  description?: ReactNode
+  headerExtra?: ReactNode
+  onClose: () => void
+  children: ReactNode
+  footer?: ReactNode
+  width?: keyof typeof DRAWER_WIDTH
+  flush?: boolean
+}) {
+  const { mounted, state } = usePresence(open, 180)
+  useEscape(open, onClose)
+  if (!mounted) return null
+  return createPortal(
+    <div
+      data-state={state}
+      className="ui-overlay ui-overlay-drawer fixed inset-0 z-50 flex justify-end"
+      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        className={`flex h-full w-full flex-col border-l border-hairline bg-canvas shadow-2xl ${DRAWER_WIDTH[width]}`}
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-hairline px-5 py-4">
+          <div className="min-w-0 flex-1">
+            {description && <div className="mb-1.5 flex flex-wrap items-center gap-1.5">{description}</div>}
+            <h2 className="text-[15px] font-semibold leading-snug text-ink">{title}</h2>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {headerExtra}
+            <button type="button" aria-label="关闭" onClick={onClose} className="ui-icon-btn h-7 w-7">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+        <div className={flush ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'min-h-0 flex-1 space-y-4 overflow-y-auto p-5 text-[13px]'}>{children}</div>
+        {footer && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft bg-surface px-5 py-3">{footer}</div>}
       </div>
     </div>,
     document.body,

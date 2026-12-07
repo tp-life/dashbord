@@ -51,6 +51,11 @@ func (m *Module) markdown(ctx context.Context, id, version string) (*ArticleMark
 	if title == "" {
 		title = "无标题文章"
 	}
+	if v.MediaKind == "video" && v.VideoID != "" {
+		if sumMD := m.videoSummaryMarkdown(v.RSSArticle); sumMD != "" {
+			return &ArticleMarkdown{ID: v.ID, Title: title, URL: v.URL, FeedTitle: v.FeedTitle, Version: version, Markdown: sumMD}, nil
+		}
+	}
 	return &ArticleMarkdown{ID: v.ID, Title: title, URL: v.URL, FeedTitle: v.FeedTitle, Version: version, Markdown: articleMarkdown(v.RSSArticle, ver.Body)}, nil
 }
 

@@ -1,14 +1,19 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronRight, Columns2, Copy, Download, Eye, FilePlus2, FileText, FolderInput, KeyRound, Lock, LockOpen, Palette, PenLine, Pin, PinOff, Send, SmilePlus, Trash2 } from 'lucide-react'
+import { AlertTriangle, Bookmark, ChevronRight, Columns2, Copy, Download, Eye, FilePlus2, FileText, FolderInput, History, Info, KeyRound, Layers, Loader2, Lock, LockOpen, Palette, PenLine, Pin, PinOff, RotateCcw, Send, SmilePlus, Trash2, X } from 'lucide-react'
 import { useShell } from '../../shell/context'
+import { useFeatures } from '../../shell/features'
 import { useLiveEvent } from '../../shell/live'
-import { RowMenu } from '../../ui/kit'
+import { GenerateCardsModal } from '../../components/GenerateCardsModal'
+import { Dialog, Field } from '../../ui/forms'
+import { Notice, RowMenu } from '../../ui/kit'
 import { fmtAgo } from '../../workbench/shared'
-import { isLockedError, lockApi, notesApi, noteTitle, openNote, unlockHeaders, uploadImage, type Note, type NotePatch } from './api'
+import { formatFullDateTime, formatLocalDateTime, isLockedError, lockApi, notesApi, noteTitle, openNote, revisionsApi, trashApi, unlockHeaders, uploadImage, type Note, type NotePatch } from './api'
 import { LockDialog, LockScreen, useIdleLock, type LockDialogMode } from './LockViews'
 import { useCodeTheme, useNoteSettings } from './theme'
 import { renderMarkdown } from './markdown'
 import { PublishDialog } from './PublishDialog'
+import { HistoryDrawer } from './HistoryDrawer'
+import { WarningBlockCard } from './warningRef'
 import { handleSourceKeyDown, handleSourceUrlPaste, MOD_LABEL } from './shortcuts'
 import { refreshPluginSnapshots } from '../../plugins/snapshots'
 import { decodeSnapshot, SnapshotCard } from '../../plugins/SnapshotCard'
@@ -69,18 +74,29 @@ function readMode(): Mode {
   return 'edit'
 }
 
-const MARKET_DIV_RE = /<div\b([^>]*\bdata-(?:market|plugin-block)="[^"]+"[^>]*)>\s*<\/div>/g
+const MARKET_DIV_RE = /<div\b([^>]*\bdata-(?:market|plugin-block|warning)="[^"]+"[^>]*)>\s*<\/div>/g
 
 function Preview({ md }: { md: string }) {
   const parts = useMemo(() => {
     const html = renderMarkdown(md)
-    const out: ({ kind: 'html'; html: string } | { kind: 'market'; ref: string; period?: string } | { kind: 'plugin'; target: string; ref: string; snapshot: string })[] = []
+    const out: (
+      | { kind: 'html'; html: string }
+      | { kind: 'market'; ref: string; period?: string }
+      | { kind: 'plugin'; target: string; ref: string; snapshot: string }
+      | { kind: 'warning'; id: string }
+    )[] = []
     let last = 0
     MARKET_DIV_RE.lastIndex = 0
     let m: RegExpExecArray | null
     while ((m = MARKET_DIV_RE.exec(html))) {
       if (m.index > last) out.push({ kind: 'html', html: html.slice(last, m.index) })
       const attrs = m[1]
+      const warn = /\bdata-warning="([A-Za-z0-9_-]{8,64})"/.exec(attrs)
+      if (warn) {
+        out.push({ kind: 'warning', id: warn[1] })
+        last = m.index + m[0].length
+        continue
+      }
       const plug = /\bdata-plugin-block="([^"]+)"/.exec(attrs)
       if (plug) {
         out.push({ kind: 'plugin', target: plug[1], ref: /\bdata-ref="([^"]*)"/.exec(attrs)?.[1] || '', snapshot: /\bdata-snapshot="([A-Za-z0-9_-]*)"/.exec(attrs)?.[1] || '' })
@@ -112,6 +128,8 @@ function Preview({ md }: { md: string }) {
       {parts.map((p, i) =>
         p.kind === 'html' ? (
           <div key={i} className="note-prose" dangerouslySetInnerHTML={{ __html: p.html }} />
+        ) : p.kind === 'warning' ? (
+          <WarningBlockCard key={i} warningId={p.id} />
         ) : p.kind === 'plugin' ? (
           <SnapshotCard key={i} target={p.target} refId={p.ref} snapshot={decodeSnapshot(p.snapshot)} />
         ) : (
@@ -164,8 +182,11 @@ export interface NotePageProps {
 
 /** One notebook page: title, icon, block editor / Markdown source / preview, autosave, publish. */
 export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, onMove }: NotePageProps) {
-  const { notify } = useShell()
+  const { notify, confirm } = useShell()
+  const { enabled: featureEnabled } = useFeatures()
   const { settings, open: openSettings } = useNoteSettings()
+  const [cardsOpen, setCardsOpen] = useState(false)
+  const [cardsText, setCardsText] = useState('')
   useCodeTheme(settings.code_theme)
   const [note, setNote] = useState<Note | null>(null)
   const [loadErr, setLoadErr] = useState('')
@@ -175,6 +196,12 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const [epoch, setEpoch] = useState(0) // bump to rebuild the block editor from `content`
   const [save, setSave] = useState<SaveState>('saved')
   const [publishing, setPublishing] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState<string | boolean>(false)
+  const [infoOpen, setInfoOpen] = useState(false)
+  const [snapshotOpen, setSnapshotOpen] = useState(false)
+  const [snapshotLabel, setSnapshotLabel] = useState('')
+  const [snapshotBusy, setSnapshotBusy] = useState(false)
+  const [dismissedLargeChange, setDismissedLargeChange] = useState('')
   const [iconOpen, setIconOpen] = useState(false)
   const [lockDialog, setLockDialog] = useState<LockDialogMode | null>(null)
   const pending = useRef<NotePatch>({})
@@ -367,6 +394,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
     }
     return seen.size - 1
   }, [all, id])
+  const wordCount = useMemo(() => content.replace(/\s+/g, '').length, [content])
 
   if (loadErr) return <div className="ui-card p-6 text-[13px] text-tone-error">打开笔记失败：{loadErr}</div>
   if (!note || note.id !== id) {
@@ -388,8 +416,63 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
     setIconOpen(false)
     queue({ icon }, 0)
   }
-  const saveLabel = save === 'saving' ? '保存中…' : save === 'pending' ? '未保存' : save === 'error' ? '保存失败' : `已保存 · ${fmtAgo(note.updated_at)}`
+  const saveLabel = save === 'saving' ? '保存中…' : save === 'pending' ? '未保存' : save === 'error' ? '保存失败' : `最后编辑 ${fmtAgo(note.updated_at)}`
+  const dateTip = `创建于 ${formatFullDateTime(note.created_at)}\n最后编辑 ${formatFullDateTime(note.updated_at)}`
+  const isTrashed = Boolean(note.deleted_at)
   const exportName = (noteTitle({ title }) || 'note').replace(/[\\/:*?"<>|]+/g, '-') + '.md'
+  const subpageCount = children.length
+
+  const openManualSnapshot = () => {
+    setSnapshotLabel('')
+    setSnapshotOpen(true)
+  }
+
+  const saveManualSnapshot = async () => {
+    setSnapshotBusy(true)
+    try {
+      await flush()
+      await revisionsApi.create(note.id, snapshotLabel.trim() || '手动保存')
+      notify('已保存当前历史版本')
+      setNote((cur) => (cur ? { ...cur, revision_count: (cur.revision_count || 0) + 1 } : cur))
+      setSnapshotOpen(false)
+    } catch (e: any) {
+      notify(`保存版本失败：${e.message}`, true)
+    } finally {
+      setSnapshotBusy(false)
+    }
+  }
+
+  const restoreFromTrash = async () => {
+    const batch = note.trash_batch || note.id
+    try {
+      await trashApi.restore(batch)
+      notify('已从回收站恢复')
+      const fresh = await notesApi.get(note.id)
+      setNote(fresh)
+      onSaved(fresh)
+    } catch (e: any) {
+      notify(`恢复失败：${e.message}`, true)
+    }
+  }
+
+  const purgeFromTrash = () => {
+    const batch = note.trash_batch || note.id
+    confirm({
+      title: `彻底删除「${noteTitle(note)}」？`,
+      description: '彻底删除后无法从回收站恢复，并会清除关联日程引用（本机历史版本仍保留 7 天）。',
+      confirmLabel: '彻底删除',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await trashApi.purge(batch)
+          notify('已彻底删除')
+          window.location.hash = '#notes/'
+        } catch (e: any) {
+          notify(`删除失败：${e.message}`, true)
+        }
+      },
+    })
+  }
 
   return (
     <div className="pb-10">
@@ -407,8 +490,12 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
               </a>
             </span>
           ))}
-          <span className={`ml-3 shrink-0 ${save === 'error' ? 'text-tone-error' : 'text-muted-soft'}`} aria-live="polite">
-            {saveLabel}
+          <span
+            title={dateTip}
+            className={`ml-3 hidden shrink-0 sm:inline ${save === 'error' ? 'text-tone-error' : 'text-muted-soft'}`}
+            aria-live="polite"
+          >
+            创建于 {formatLocalDateTime(note.created_at)} · {saveLabel}
           </span>
         </nav>
         <div role="tablist" aria-label="编辑模式" className="inline-flex h-8 items-center rounded-md border border-hairline bg-surface-sunken p-0.5">
@@ -492,13 +579,42 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
                 ]
               : [{ label: '设置密码（加密）', icon: Lock, separator: true, onClick: () => void flush().then(() => setLockDialog('set')) }]),
             {
+              label: '历史版本',
+              icon: History,
+              separator: true,
+              onClick: () => void flush().then(() => setHistoryOpen(true)),
+            },
+            {
+              label: '保存版本',
+              icon: Bookmark,
+              onClick: openManualSnapshot,
+            },
+            {
+              label: '页面信息',
+              icon: Info,
+              onClick: () => setInfoOpen(true),
+            },
+            ...(featureEnabled('practice')
+              ? [
+                  {
+                    label: '生成知识卡片',
+                    icon: Layers,
+                    onClick: () => {
+                      const sel = window.getSelection()?.toString().trim()
+                      setCardsText(sel && sel.length > 10 ? sel : content)
+                      setCardsOpen(true)
+                    },
+                  },
+                ]
+              : []),
+            {
               label: '主题与图床设置',
               icon: Palette,
               separator: true,
               onClick: openSettings,
             },
             {
-              label: '删除',
+              label: '移入回收站',
               icon: Trash2,
               danger: true,
               separator: true,
@@ -507,6 +623,67 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           ]}
         />
       </div>
+
+      {isTrashed && (
+        <div className="mx-auto mb-4 max-w-[860px]">
+          <Notice
+            tone="warn"
+            icon={Trash2}
+            action={
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={restoreFromTrash} className="ui-btn ui-btn-primary ui-btn-sm">
+                  <RotateCcw className="h-3.5 w-3.5" /> 恢复
+                </button>
+                <button type="button" onClick={purgeFromTrash} className="ui-btn ui-btn-sm text-tone-error">
+                  <Trash2 className="h-3.5 w-3.5" /> 彻底删除
+                </button>
+              </div>
+            }
+          >
+            此笔记在回收站中（只读）· 删除于 {formatLocalDateTime(note.deleted_at)}
+          </Notice>
+        </div>
+      )}
+
+      {!isTrashed && note.large_change && dismissedLargeChange !== note.large_change.revision_id && (
+        <div className="mx-auto mb-4 max-w-[860px]">
+          <Notice
+            tone="warn"
+            icon={AlertTriangle}
+            action={
+              <div className="flex items-center gap-1.5">
+                <button type="button" onClick={() => setHistoryOpen(note.large_change!.revision_id)} className="ui-btn ui-btn-sm">
+                  查看变化
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const updated = await revisionsApi.restore(note.id, note.large_change!.revision_id)
+                      setNote(updated)
+                      setTitle(updated.title)
+                      setContent(updated.content)
+                      setEpoch((e) => e + 1)
+                      onSaved(updated)
+                      notify('已撤销这次修改')
+                    } catch (e: any) {
+                      notify(`撤销失败：${e.message}`, true)
+                    }
+                  }}
+                  className="ui-btn ui-btn-primary ui-btn-sm"
+                >
+                  撤销这次修改
+                </button>
+                <button type="button" aria-label="忽略" onClick={() => setDismissedLargeChange(note.large_change!.revision_id)} className="ui-icon-btn h-6 w-6">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            }
+          >
+            内容被「{note.large_change.label || (note.large_change.kind === 'sync' ? '多端同步' : '外部写入')}」大幅修改（{note.large_change.prev_size} → {note.large_change.cur_size} 字）。
+          </Notice>
+        </div>
+      )}
 
       <div
         data-theme={settings.theme}
@@ -557,12 +734,15 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           />
         </div>
 
-        {mode === 'edit' && (
+        {isTrashed ? (
+          <Preview md={content} />
+        ) : mode === 'edit' && (
           <Suspense fallback={<div className="ui-skeleton h-32" />}>
             <BlockEditor
               key={`${note.id}:${epoch}`}
               docKey={`${note.id}:${epoch}`}
               noteId={note.id}
+              locked={note.locked}
               markdown={content}
               autoFocus={!content && !!title}
               onChange={(md) => {
@@ -577,7 +757,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             />
           </Suspense>
         )}
-        {mode === 'source' && (
+        {!isTrashed && mode === 'source' && (
           <div className="grid min-h-[60vh] gap-4 lg:grid-cols-2">
             <textarea
               value={content}
@@ -625,7 +805,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             </div>
           </div>
         )}
-        {mode === 'preview' && <Preview md={content} />}
+        {!isTrashed && mode === 'preview' && <Preview md={content} />}
 
         {children.length > 0 && (
           <section className="mt-10 border-t pt-4" style={{ borderColor: 'var(--np-line)' }}>
@@ -666,6 +846,84 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             await flush()
             if (saving.current) await saving.current
           }}
+        />
+      )}
+      {historyOpen && (
+        <HistoryDrawer
+          note={{ ...note, title }}
+          currentContent={content}
+          initialRevId={typeof historyOpen === 'string' ? historyOpen : undefined}
+          onClose={() => setHistoryOpen(false)}
+          onRestored={(updated) => {
+            setNote(updated)
+            setTitle(updated.title)
+            setContent(updated.content)
+            setEpoch((e) => e + 1)
+            onSaved(updated)
+          }}
+        />
+      )}
+      <Dialog open={infoOpen} title="页面信息" onClose={() => setInfoOpen(false)}>
+        <dl className="space-y-2.5 text-[13px]">
+          <div className="flex justify-between gap-2 border-b border-hairline-soft pb-2.5">
+            <dt className="text-muted">创建时间</dt>
+            <dd className="font-mono tabular-nums text-ink">{formatFullDateTime(note.created_at)}</dd>
+          </div>
+          <div className="flex justify-between gap-2 border-b border-hairline-soft pb-2.5">
+            <dt className="text-muted">最后编辑</dt>
+            <dd className="font-mono tabular-nums text-ink">{formatFullDateTime(note.updated_at)}</dd>
+          </div>
+          <div className="flex justify-between gap-2 border-b border-hairline-soft pb-2.5">
+            <dt className="text-muted">字数（不含空白）</dt>
+            <dd className="font-mono tabular-nums text-ink">{wordCount.toLocaleString()}</dd>
+          </div>
+          <div className="flex justify-between gap-2 border-b border-hairline-soft pb-2.5">
+            <dt className="text-muted">直接子页面数</dt>
+            <dd className="font-mono tabular-nums text-ink">{subpageCount}</dd>
+          </div>
+          <div className="flex justify-between gap-2">
+            <dt className="text-muted">本机历史版本数</dt>
+            <dd className="font-mono tabular-nums text-ink">{note.revision_count ?? 0}</dd>
+          </div>
+        </dl>
+      </Dialog>
+
+      <Dialog
+        open={snapshotOpen}
+        title="保存历史版本"
+        description="手动保存的快照会永久保留在本机历史版本中，不受自动清理限制。"
+        onClose={() => setSnapshotOpen(false)}
+        footer={
+          <>
+            <button type="button" onClick={() => setSnapshotOpen(false)} className="ui-btn">
+              取消
+            </button>
+            <button type="button" disabled={snapshotBusy} onClick={() => void saveManualSnapshot()} className="ui-btn ui-btn-primary">
+              {snapshotBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              保存版本
+            </button>
+          </>
+        }
+      >
+        <Field label="版本名称" hint="留空则默认命名为「手动保存」">
+          <input
+            autoFocus
+            value={snapshotLabel}
+            onChange={(e) => setSnapshotLabel(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && void saveManualSnapshot()}
+            placeholder="例如：架构评审前定稿"
+            className="ui-input"
+          />
+        </Field>
+      </Dialog>
+      {cardsOpen && (
+        <GenerateCardsModal
+          open
+          onClose={() => setCardsOpen(false)}
+          title={title || noteTitle(note)}
+          text={cardsText || content}
+          sourceKind="note"
+          sourceId={note.id}
         />
       )}
     </div>

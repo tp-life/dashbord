@@ -62,6 +62,11 @@ const (
 	SyncModTailscale   = "tailscale"
 	SyncModPreferences = "preferences"
 	SyncModPlugins     = "plugins"
+	SyncModWarnings    = "warnings"
+	SyncModHot         = "hot"
+	SyncModPractice    = "practice"
+	SyncModCodelab     = "codelab"
+	SyncModDevtools    = "devtools"
 )
 
 // AllSyncModules lists the selectable sync modules in UI display order.
@@ -76,6 +81,11 @@ var AllSyncModules = []string{
 	SyncModTailscale,
 	SyncModPreferences,
 	SyncModPlugins,
+	SyncModWarnings,
+	SyncModHot,
+	SyncModPractice,
+	SyncModCodelab,
+	SyncModDevtools,
 }
 
 // SyncModules stores per-module manual enable switches.
@@ -90,6 +100,11 @@ type SyncModules struct {
 	Tailscale   bool `json:"tailscale"`
 	Preferences bool `json:"preferences"`
 	Plugins     bool `json:"plugins"`
+	Warnings    bool `json:"warnings"`
+	Hot         bool `json:"hot"`
+	Practice    bool `json:"practice"`
+	Codelab     bool `json:"codelab"`
+	Devtools    bool `json:"devtools"`
 }
 
 // Enabled reports whether module id is selected by the user.
@@ -115,6 +130,16 @@ func (m SyncModules) Enabled(id string) bool {
 		return m.Preferences
 	case SyncModPlugins:
 		return m.Plugins
+	case SyncModWarnings:
+		return m.Warnings
+	case SyncModHot:
+		return m.Hot
+	case SyncModPractice:
+		return m.Practice
+	case SyncModCodelab:
+		return m.Codelab
+	case SyncModDevtools:
+		return m.Devtools
 	default:
 		return false
 	}

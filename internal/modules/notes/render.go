@@ -6,7 +6,11 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
+	"html"
 	"html/template"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -87,7 +91,48 @@ func RenderBody(content string, opt PageOptions) (string, error) {
 		return "", err
 	}
 	out := fillSchedule(buf.String(), opt.Calendar, time.Now())
-	return fillMarket(out, opt.Market), nil
+	out = fillMarket(out, opt.Market)
+	return fillWarnings(out, opt.Warnings, opt.HideWarnings), nil
+}
+
+// WarningSource resolves a warning ID to text/level/status for published notes (without streak or buttons).
+type WarningSource interface {
+	GetSummaryForRender(id string) (text, level, status string, ok bool)
+}
+
+var renderWarningRe = regexp.MustCompile(`<div\b[^>]*\bdata-warning="([A-Za-z0-9_-]{8,64})"[^>]*>\s*</div>`)
+
+func fillWarnings(doc string, src WarningSource, hide bool) string {
+	if !strings.Contains(doc, "data-warning=") {
+		return doc
+	}
+	return renderWarningRe.ReplaceAllStringFunc(doc, func(m string) string {
+		if hide || src == nil {
+			return ""
+		}
+		sub := renderWarningRe.FindStringSubmatch(m)
+		if len(sub) < 2 {
+			return ""
+		}
+		text, level, status, ok := src.GetSummaryForRender(sub[1])
+		if !ok {
+			return ""
+		}
+		border, bg, tag := "#d97706", "rgba(217,119,6,0.08)", "警示"
+		switch level {
+		case "critical":
+			border, bg, tag = "#dc2626", "rgba(220,38,38,0.08)", "严重警示"
+		case "notice":
+			border, bg, tag = "#6b7280", "rgba(107,114,128,0.08)", "提醒"
+		}
+		if status == "resolved" {
+			tag += " · 已解除"
+		}
+		return fmt.Sprintf(
+			`<div style="margin:1em 0;padding:12px 14px;border-left:3px solid %s;background:%s;border-radius:6px"><div style="font-size:12px;font-weight:600;color:%s;margin-bottom:4px">%s</div><div>%s</div></div>`,
+			border, bg, border, html.EscapeString(tag), html.EscapeString(text),
+		)
+	})
 }
 
 var pageTmpl = template.Must(template.New("page").Parse(`<!doctype html>
@@ -211,6 +256,10 @@ type PageOptions struct {
 	Calendar CalendarSource
 	// Market fills embedded market asset quote & chart blocks (nil: placeholders only).
 	Market MarketSource
+	// Warnings fills embedded self-warning blocks (text & level only; never streak/buttons).
+	Warnings WarningSource
+	// HideWarnings omits warning blocks from the published page when true.
+	HideWarnings bool
 }
 
 //go:embed unlock.js
