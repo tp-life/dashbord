@@ -61,6 +61,7 @@ type ghRelease struct {
 		URL         string `json:"url"`
 		ContentType string `json:"content_type"`
 		Size        int64  `json:"size"`
+		Digest      string `json:"digest"` // "sha256:<hex>" (set by GitHub for newer uploads)
 	} `json:"assets"`
 }
 

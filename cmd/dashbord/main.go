@@ -158,6 +158,7 @@ func main() {
 	rssMod.Events = bus
 	rssMod.AI = aiSvc
 	rssMod.Notes = notesMod
+	rssMod.ProxyResolver = integSet.ProxyResolver
 
 	hotMod := hot.New(st)
 	hotMod.Events = bus
@@ -211,6 +212,9 @@ func main() {
 	extConns.Control = integrations.ServiceController(localMod)
 	extConns.Gen = &extconn.ServiceGen{Runner: localRunner, Euid: -1, Uid: -1}
 	extConns.LocalServicesAllowed = func() bool { return caps.Available(features.CapLocalServices) }
+	extConns.Releases = pluginsMod
+	extConns.ToolsDir = filepath.Join(cfg.DataDir, "tools")
+	extConns.InstallAllowed = func() bool { return caps.Available(features.CapLocalInstall) }
 	extConns.Start()
 
 	// Project tasks and milestones (and plugin items) appear on the calendar; set before the reminder loop starts.

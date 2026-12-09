@@ -547,7 +547,7 @@ export interface DashbordConnectorContext extends Omit<DashbordPluginContext, 's
 3. **授权合并**：`grants` 按字段组「最后写入者胜」合并，没有做三方集合合并。撤销与新增并发时以较新的一方为准。
 4. **存储**：`ctx.storage` 是内存实现，`getSettings()` 返回 `{}`，连接器权限列表里也去掉了 `storage` 和 `settings`。
 5. **尚未实现**：
-   - 声明式一键安装（Phase 4）。
+   - 内置连接器 `ExternalUIProvider` 覆盖试点（Phase 4 可选项，需要 proxyd 等上游先提供清单）。
 
 **Phase 2 补完（2026-12-09）**：
 - 「为它创建服务」：实现在 `internal/extconn/servicegen.go`。
@@ -575,3 +575,22 @@ export interface DashbordConnectorContext extends Omit<DashbordPluginContext, 's
 - 验证：
   - 单元测试覆盖 WS 隧道与 Origin 拒绝、嵌入页的头部、重定向、CORS 预检、令牌过期与撤销、origin 守卫豁免。
   - 用无头 Chrome 实测：页面内 `origin` 为 `"null"`，访问 `/api` 被拦截，localStorage 抛出 SecurityError；POST（带预检）和 WS 实时刷新正常；切换模块后 WS 不重连。
+
+**Phase 4（2026-12-09）**：一键安装
+- 后端：`internal/extconn/install.go`。
+  - 接口：`GET` / `POST /connectors/dynamic/{id}/install`，分别是预览（可用的方式及确切步骤）和在后台执行，执行进度可以在任务托盘里看到。`POST` 受 `CapLocalInstall` 门控。
+  - 安装来源是登记里同步来的 `install_hints`。在本机执行前会重新校验，所以「待在本机启用」的每机一份连接器也能直接安装，这正是 §4.4 的场景。
+- 三种方式：
+  - docker：创建 `dashbord-connector-<id>` 容器并绑定。同名容器若由 Dashbord 创建（以标签判断）就沿用，否则不动它。
+  - brew：先 `brew install`；只有 formula 提供服务时才启动并绑定。
+  - github_release：选择附件 → 强制 sha256 校验（来源依次为 GitHub `digest`、`<附件>.sha256`、checksums 文件，都没有就拒绝）→ 解压到 `<数据目录>/tools/<id>/` 并原子替换 → 复用「为它创建服务」。
+- GitHub 访问：复用插件模块的 GitHub 客户端（`plugins.Module.GitHubRelease` / `GitHubAsset`），包括已保存的 Token 和经 proxyd 的回退。
+- 安装完成只绑定服务，不改变信任状态。
+- 多端同步：没有新增同步数据。下载的可执行文件、生成的服务和绑定都属于本机，已有的本机表本来就不同步。
+- 前端：`web/src/components/ConnectorInstaller.tsx`。「安装提示」里每种方式旁有「一键安装」按钮，点开后显示步骤确认；github_release 方式可以选版本和开机自启。之后显示实时日志。
+- 测试：`install_test.go`。
+  - docker：创建、外来容器、沿用已有容器。
+  - brew：有服务和无服务两种情况。
+  - github_release：自动选附件、摘要错误和缺失时拒绝安装、使用附件摘要、生成单元并启动。
+  - 附件匹配和 checksums 文件解析。
+- 未做：内置连接器 `ExternalUIProvider` 覆盖试点。上游 proxyd / tailscale 目前不提供连接器清单，接口先不引入。

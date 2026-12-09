@@ -41,6 +41,7 @@ var capRules = compileCapRules([]capRule{
 	{http.MethodPost, "/connectors/{id}/install", features.CapLocalInstall, nil},
 	{http.MethodPost, "/connectors/{id}/service", features.CapLocalInstall, nil},
 	{http.MethodPost, "/connectors/dynamic/{id}/service", features.CapLocalInstall, nil},
+	{http.MethodPost, "/connectors/dynamic/{id}/install", features.CapLocalInstall, nil},
 	{http.MethodPut, "/connectors/dynamic/{id}/service-unit", features.CapLocalServices, nil},
 	{http.MethodDelete, "/connectors/dynamic/{id}/service-unit", features.CapLocalServices, nil},
 	{"", "/x/proxyd/remote/terminal", features.CapLocalTerminal, nil},

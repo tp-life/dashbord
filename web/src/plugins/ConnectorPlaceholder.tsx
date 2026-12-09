@@ -52,7 +52,7 @@ export function ConnectorPagePlaceholder({ c }: { c: DynamicConnectorInfo }) {
           </p>
           {c.scope === 'per_device' && (
             <div className="mt-3 text-left">
-              <InstallHintsPanel id={c.id} hints={c.install_hints} />
+              <InstallHintsPanel id={c.id} hints={c.install_hints} connector={c} />
             </div>
           )}
         </>

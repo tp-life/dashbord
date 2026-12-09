@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { AlertTriangle, ArrowLeft, Check, CheckCircle2, Copy, ExternalLink, FileCode2, Loader2, Play, Plug, RefreshCw, RotateCw, ShieldCheck, Square, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Check, CheckCircle2, Copy, Download, ExternalLink, FileCode2, Loader2, Play, Plug, RefreshCw, RotateCw, ShieldCheck, Square, Trash2 } from 'lucide-react'
 import { api, formatTime } from '../api'
 import { useShell } from '../shell/context'
 import { Pill, Tag, type Tone } from '../ui/kit'
 import { Switch } from '../ui/forms'
 import { copyText } from '../ui/clipboard'
 import { putConnector, refreshConnectors, usePlugins } from '../plugins/store'
+import { InstallConfirm, InstallJobLog, useConnectorInstall } from './ConnectorInstaller'
 import type { ConnectorInstallHints, ConnectorInstallMethod, ConnectorServiceRefInfo, ConnectorServiceSpec, DynamicConnectorInfo } from '../plugins/types'
 
 /*
@@ -130,23 +131,33 @@ function installCommand(id: string, m: ConnectorInstallMethod): { label: string;
   }
 }
 
-/** Install hints from the manifest (shown only — Dashbord never runs them by itself). */
-export function InstallHintsPanel({ id, hints }: { id: string; hints?: ConnectorInstallHints | null }) {
+/**
+ * Install hints from the manifest. With `connector` (a registration that exists), each method also
+ * offers 一键安装 (Phase 4): the exact steps are shown first, nothing runs without that click.
+ */
+export function InstallHintsPanel({ id, hints, connector }: { id: string; hints?: ConnectorInstallHints | null; connector?: DynamicConnectorInfo }) {
   const methods = hints?.install?.methods || []
   if (!hints?.homepage && !hints?.install?.docs && methods.length === 0) return null
+  if (connector && methods.length > 0) return <InstallHintsWithInstaller c={connector} hints={hints!} />
+  return <InstallHintsList id={id} hints={hints} />
+}
+
+function InstallHintsList({ id, hints, action }: { id: string; hints?: ConnectorInstallHints | null; action?: (i: number) => ReactNode }) {
+  const methods = hints?.install?.methods || []
   return (
     <div className="space-y-2">
       {methods.map((m, i) => {
         const cmd = installCommand(id, m)
         return (
           <div key={i} className="space-y-1">
-            <div className="flex items-center gap-1.5 text-[12px] font-medium text-body">
+            <div className="flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-body">
               {cmd.label}
               {cmd.href && (
                 <a href={cmd.href} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-primary hover:underline">
                   发布页 <ExternalLink className="h-3 w-3" />
                 </a>
               )}
+              {action && <span className="ml-auto">{action(i)}</span>}
             </div>
             {cmd.text && (m.kind === 'github_release' ? <div className="text-[12px] text-muted">{cmd.text}</div> : <CopyLine text={cmd.text} />)}
           </div>
@@ -164,7 +175,51 @@ export function InstallHintsPanel({ id, hints }: { id: string; hints?: Connector
           </a>
         )}
       </div>
-      <div className="text-[11.5px] text-muted-soft">命令仅供复制，Dashbord 不会自动安装或启动外部程序。</div>
+      {!action && <div className="text-[11.5px] text-muted-soft">命令仅供复制，Dashbord 不会自动安装或启动外部程序。</div>}
+    </div>
+  )
+}
+
+function InstallHintsWithInstaller({ c, hints }: { c: DynamicConnectorInfo; hints: ConnectorInstallHints }) {
+  const { info, job, start } = useConnectorInstall(c)
+  const [open, setOpen] = useState<number | null>(null)
+  const busy = !!job?.running
+  const option = (i: number) => info?.methods.find((o) => o.index === i)
+  const action = (i: number) => {
+    const o = option(i)
+    if (!info || !o || !info.allowed) return null
+    if (!o.supported)
+      return (
+        <span className="text-[11.5px] font-normal text-muted-soft" title={o.reason}>
+          {o.reason}
+        </span>
+      )
+    return (
+      <button type="button" className="ui-btn ui-btn-sm" disabled={busy} onClick={() => setOpen(open === i ? null : i)}>
+        {busy && job?.kind === o.kind ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+        一键安装
+      </button>
+    )
+  }
+  const opened = open === null ? undefined : option(open)
+  return (
+    <div className="space-y-2.5">
+      <InstallHintsList id={c.id} hints={hints} action={action} />
+      {opened && !busy && (
+        <InstallConfirm
+          option={opened}
+          busy={busy}
+          onCancel={() => setOpen(null)}
+          onStart={(o) => {
+            setOpen(null)
+            void start({ index: opened.index, ...o })
+          }}
+        />
+      )}
+      {job && <InstallJobLog job={job} />}
+      <div className="text-[11.5px] text-muted-soft">
+        {info && !info.allowed ? '一键安装需要开启「在本机安装外部工具」能力；也可以复制命令自行安装。' : '只在你点击后、在这台设备上执行；同步不会触发任何安装。'}
+      </div>
     </div>
   )
 }
@@ -849,7 +904,7 @@ function TrustFlow({ c, onDone, onNotify }: { c: DynamicConnectorInfo; onDone: (
           {useOverride && <input className="ui-input font-mono" value={override} placeholder="http://nas.tailnet:9090" onChange={(e) => (setOverride(e.target.value), setPreview(null))} />}
         </div>
       )}
-      {first && perDevice && <InstallHintsPanel id={c.id} hints={c.install_hints} />}
+      {first && perDevice && <InstallHintsPanel id={c.id} hints={c.install_hints} connector={c} />}
       {first && (
         <LaunchFields value={launch} onChange={setLaunch} suggestions={c.install_hints?.services} generate={<ServiceGenPanel c={c} onNotify={onNotify} />} />
       )}
@@ -1104,7 +1159,7 @@ export function DynamicConnectorDetail({ c, onRemoved, onNotify }: { c: DynamicC
 
       {(c.install_hints?.install || c.install_hints?.homepage) && (
         <Section title="安装提示">
-          <InstallHintsPanel id={c.id} hints={c.install_hints} />
+          <InstallHintsPanel id={c.id} hints={c.install_hints} connector={c} />
         </Section>
       )}
 

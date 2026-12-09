@@ -72,6 +72,13 @@ type Module struct {
 	// LocalServicesAllowed gates removing a generated service while deleting (features
 	// CapLocalServices; the dedicated service-unit routes are gated by the capability gate).
 	LocalServicesAllowed func() bool
+	// One-click install (install.go): GitHub release access, where binaries go (default
+	// ~/.dashbord/tools), the architecture (tests) and the CapLocalInstall check shown in the UI
+	// (the route itself is gated by the capability gate).
+	Releases       Releases
+	ToolsDir       string
+	GOARCH         string
+	InstallAllowed func() bool
 
 	mu        sync.Mutex
 	status    map[string]connector.Status
@@ -80,6 +87,7 @@ type Module struct {
 	devServed map[string]map[string]struct{} // dev mode: UI files loaded per connector
 	devHash   map[string]string              // dev mode: hash of those files at the last check
 	embeds    embedTokens                    // iframe mode: live embed capabilities (embed.go)
+	jobs      map[string]*installJob         // one-click install runs per connector (install.go)
 	trOpen    http.RoundTripper
 	trGuarded http.RoundTripper
 
@@ -724,6 +732,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Put("/connectors/dynamic/{id}/service-unit", m.handleServiceGen)
 	r.Delete("/connectors/dynamic/{id}/service-unit", m.handleServiceGenDelete)
 	r.Post("/connectors/dynamic/{id}/embed", m.handleEmbedSession)
+	m.mountInstall(r)
 
 	r.HandleFunc("/x/{id}", m.handleProxy)
 	r.HandleFunc("/x/{id}/*", m.handleProxy)

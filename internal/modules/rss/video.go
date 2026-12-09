@@ -70,7 +70,7 @@ var (
 	ytBrowseIDRe   = regexp.MustCompile(`"browseId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"`)
 	ytChanIDRe     = regexp.MustCompile(`"channelId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"`)
 	ytChanURLRe    = regexp.MustCompile(`youtube\.com/channel/(UC[A-Za-z0-9_-]{22})`)
-	biliMidRe      = regexp.MustCompile(`space\.bilibili\.com/(\d+)`)
+	biliMidRe      = regexp.MustCompile(`(?:space\.bilibili\.com/|m\.bilibili\.com/space/)(\d+)`)
 	vttTimeRe    = regexp.MustCompile(`(\d{1,2}:)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(\d{1,2}:)?(\d{2}):(\d{2})[.,](\d{3})`)
 	vttTagRe     = regexp.MustCompile(`<[^>]+>`)
 )
@@ -305,6 +305,7 @@ func ResolveYtDlp(localPath string) (string, error) {
 // ---------------------------------------------------------------- HTTP Routes
 
 func (m *Module) mountVideo(r chi.Router) {
+	r.Get("/rss/video/search", m.handleVideoSearch)
 	r.Post("/rss/video/paste", m.handlePasteVideo)
 	r.Get("/rss/articles/{id}/video/subtitles", m.handleVideoSubtitles)
 	r.Post("/rss/articles/{id}/video/summary", m.handleVideoSummary)
@@ -315,8 +316,11 @@ func (m *Module) mountVideo(r chi.Router) {
 
 func (m *Module) handlePasteVideo(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		URL   string `json:"url"`
-		Title string `json:"title"`
+		URL       string `json:"url"`
+		Title     string `json:"title"`
+		Author    string `json:"author"`
+		Thumbnail string `json:"thumbnail"`
+		DurationS int    `json:"duration_s"`
 	}
 	if err := decode(w, r, &body); err != nil || strings.TrimSpace(body.URL) == "" {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("请粘贴有效的视频链接"))
@@ -328,23 +332,40 @@ func (m *Module) handlePasteVideo(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	title, author, thumb, dur := strings.TrimSpace(body.Title), "", "", 0
+	title := strings.TrimSpace(body.Title)
+	author := strings.TrimSpace(body.Author)
+	thumb := normalizeMediaURL(body.Thumbnail)
+	dur := body.DurationS
 	if ref.Platform == "youtube" {
 		if thumb == "" {
 			thumb = fmt.Sprintf("https://i.ytimg.com/vi/%s/hqdefault.jpg", ref.VideoID)
 		}
-		if t, a := m.fetchYouTubeOEmbed(r.Context(), ref.URL); t != "" {
-			if title == "" {
-				title = t
+		if title == "" || author == "" {
+			if t, a := m.fetchYouTubeOEmbed(r.Context(), ref.URL); t != "" {
+				if title == "" {
+					title = t
+				}
+				if author == "" {
+					author = a
+				}
 			}
-			author = a
 		}
 	} else if ref.Platform == "bilibili" {
-		if t, a, pic, d := m.fetchBilibiliMeta(r.Context(), ref.VideoID); t != "" {
-			if title == "" {
-				title = t
+		if title == "" || author == "" || thumb == "" || dur <= 0 {
+			if t, a, pic, d := m.fetchBilibiliMeta(r.Context(), ref.VideoID); t != "" {
+				if title == "" {
+					title = t
+				}
+				if author == "" {
+					author = a
+				}
+				if thumb == "" {
+					thumb = normalizeMediaURL(pic)
+				}
+				if dur <= 0 {
+					dur = d
+				}
 			}
-			author, thumb, dur = a, pic, d
 		}
 	}
 	if title == "" {
@@ -365,7 +386,7 @@ func (m *Module) fetchYouTubeOEmbed(ctx context.Context, videoURL string) (title
 	if err != nil {
 		return "", ""
 	}
-	resp, err := m.client.Do(req)
+	resp, err := m.httpClientFor(ctx, true).Do(req)
 	if err != nil || resp.StatusCode >= 400 {
 		if resp != nil {
 			_ = resp.Body.Close()
@@ -435,7 +456,7 @@ func detectFeedKind(rawURL string) (kind string, isSingleVideo bool) {
 	switch {
 	case host == "youtube.com" || host == "youtube-nocookie.com":
 		return store.FeedKindYouTube, false
-	case host == "space.bilibili.com" && biliMidRe.MatchString(uStr):
+	case (host == "space.bilibili.com" || host == "bilibili.com") && biliMidRe.MatchString(uStr):
 		return store.FeedKindBilibili, false
 	case host == "b23.tv":
 		return "", true
@@ -481,7 +502,7 @@ func (m *Module) resolveYouTubeChannelFeed(ctx context.Context, rawURL string) (
 	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 	req.Header.Set("Cookie", "CONSENT=PENDING+987; SOCS=CAI")
-	resp, err := m.client.Do(req)
+	resp, err := m.httpClientFor(ctx, true).Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -577,15 +598,19 @@ func (m *Module) fetchYouTubeSubtitles(ctx context.Context, ytID string) ([]Subt
 
 	tctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(tctx, bin,
+	args := []string{
 		"--skip-download",
 		"--write-subs",
 		"--write-auto-subs",
 		"--sub-langs", langs,
 		"--sub-format", "vtt",
 		"-o", filepath.Join(tmpDir, "sub.%(ext)s"),
-		"https://www.youtube.com/watch?v="+ytID,
-	)
+	}
+	if _, pStr := m.proxyURL(ctx); pStr != "" {
+		args = append(args, "--proxy", pStr)
+	}
+	args = append(args, "https://www.youtube.com/watch?v="+ytID)
+	cmd := exec.CommandContext(tctx, bin, args...)
 	out, runErr := cmd.CombinedOutput()
 	if errors.Is(tctx.Err(), context.DeadlineExceeded) {
 		return nil, "", errors.New("yt-dlp 获取字幕超时")

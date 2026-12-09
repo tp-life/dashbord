@@ -194,9 +194,52 @@ export interface VideoSummary {
   model?: string
 }
 
+export interface VideoSearchItem {
+  platform: 'youtube' | 'bilibili'
+  type: 'video' | 'channel'
+  id: string
+  title: string
+  url: string
+  feed_url?: string
+  thumbnail?: string
+  author?: string
+  channel_id?: string
+  channel_url?: string
+  channel_feed?: string
+  description?: string
+  duration_s?: number
+  duration_text?: string
+  stats?: string
+  published?: string
+  subscribed?: boolean
+  added?: boolean
+}
+
+export interface VideoSearchResult {
+  items: VideoSearchItem[]
+  errors?: Record<string, string>
+}
+
 export const videoApi = {
-  paste: (url: string, title = '') =>
-    api<{ article: ArticleDetail }>('/api/rss/video/paste', { method: 'POST', body: JSON.stringify({ url, title }) }),
+  search: (q: string, platform: 'all' | 'youtube' | 'bilibili' = 'all', type: 'video' | 'channel' = 'video', limit = 14) => {
+    const p = new URLSearchParams({ q, platform, type, limit: String(limit) })
+    return api<VideoSearchResult>(`/api/rss/video/search?${p.toString()}`)
+  },
+  paste: (
+    url: string,
+    title = '',
+    meta?: { author?: string; thumbnail?: string; duration_s?: number },
+  ) =>
+    api<{ article: ArticleDetail }>('/api/rss/video/paste', {
+      method: 'POST',
+      body: JSON.stringify({
+        url,
+        title,
+        author: meta?.author || '',
+        thumbnail: meta?.thumbnail || '',
+        duration_s: meta?.duration_s || 0,
+      }),
+    }),
   subtitles: (articleId: string, force = false) =>
     api<{ status: 'ok' | 'none' | 'error'; lang?: string; error?: string; segments: VideoSubtitleSeg[] }>(
       `/api/rss/articles/${encodeURIComponent(articleId)}/video/subtitles${force ? '?force=1' : ''}`,

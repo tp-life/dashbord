@@ -118,7 +118,7 @@ func (m *Module) Subscribe(ctx context.Context, in subscribeReq) (*store.RSSFeed
 		if existing, err := m.st.FindRSSFeed(store.FeedKindYouTube, feedURL); err == nil {
 			return existing, store.ErrFeedExists
 		}
-		_, pf, err := resolveFeed(ctx, m.client, feedURL)
+		_, pf, err := resolveFeed(ctx, m.httpClientFor(ctx, true), feedURL)
 		if err != nil {
 			return nil, err
 		}
@@ -132,32 +132,51 @@ func (m *Module) Subscribe(ctx context.Context, in subscribeReq) (*store.RSSFeed
 		}
 	case store.FeedKindBilibili:
 		rawU := strings.TrimSpace(in.URL)
-		feedURL := rawU
 		if match := biliMidRe.FindStringSubmatch(rawU); len(match) == 2 {
-			// Default to RSSHub format if user pastes space.bilibili.com/<mid>; also accepts direct RSSHub feed URL.
-			feedURL = "https://rsshub.app/bilibili/user/video/" + match[1]
-		}
-		if existing, err := m.st.FindRSSFeed(store.FeedKindBilibili, feedURL); err == nil {
-			return existing, store.ErrFeedExists
-		}
-		_, pf, err := resolveFeed(ctx, m.client, feedURL)
-		if err != nil {
-			return nil, fmt.Errorf("订阅 B站 UP 主失败（可改填自定义 RSSHub 地址）: %w", err)
-		}
-		enrichVideoArticles(pf.Articles)
-		f.URL, f.SiteURL, articles = feedURL, pf.SiteURL, pf.Articles
-		if f.Folder == "" {
-			f.Folder = "技术视频"
-		}
-		if f.Title == "" {
-			f.Title = pf.Title
+			mid := match[1]
+			canonURL := "https://space.bilibili.com/" + mid
+			if existing, err := m.st.FindRSSFeed(store.FeedKindBilibili, canonURL); err == nil {
+				return existing, store.ErrFeedExists
+			}
+			if existing, err := m.st.FindRSSFeed(store.FeedKindBilibili, "https://rsshub.app/bilibili/user/video/"+mid); err == nil {
+				return existing, store.ErrFeedExists
+			}
+			pf, err := m.fetchBilibiliChannel(ctx, mid)
+			if err != nil {
+				return nil, fmt.Errorf("订阅 B站 UP 主失败（可改填自定义 RSSHub 地址）: %w", err)
+			}
+			enrichVideoArticles(pf.Articles)
+			f.URL, f.SiteURL, articles = canonURL, canonURL, pf.Articles
+			if f.Folder == "" {
+				f.Folder = "技术视频"
+			}
+			if f.Title == "" {
+				f.Title = pf.Title
+			}
+		} else {
+			feedURL := rawU
+			if existing, err := m.st.FindRSSFeed(store.FeedKindBilibili, feedURL); err == nil {
+				return existing, store.ErrFeedExists
+			}
+			_, pf, err := resolveFeed(ctx, m.httpClientFor(ctx, shouldUseProxyForURL(feedURL)), feedURL)
+			if err != nil {
+				return nil, fmt.Errorf("订阅 B站 UP 主失败（可改填自定义 RSSHub 地址）: %w", err)
+			}
+			enrichVideoArticles(pf.Articles)
+			f.URL, f.SiteURL, articles = feedURL, pf.SiteURL, pf.Articles
+			if f.Folder == "" {
+				f.Folder = "技术视频"
+			}
+			if f.Title == "" {
+				f.Title = pf.Title
+			}
 		}
 	case "", store.FeedKindRSS:
 		f.Kind = store.FeedKindRSS
 		if existing, err := m.st.FindRSSFeed(f.Kind, strings.TrimSpace(in.URL)); err == nil {
 			return existing, store.ErrFeedExists
 		}
-		feedURL, pf, err := resolveFeed(ctx, m.client, in.URL)
+		feedURL, pf, err := resolveFeed(ctx, m.httpClientFor(ctx, shouldUseProxyForURL(in.URL)), in.URL)
 		if err != nil {
 			return nil, err
 		}

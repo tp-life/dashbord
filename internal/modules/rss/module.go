@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,9 +37,22 @@ type Module struct {
 	// AI generates translations, summaries and companion answers (nil disables them).
 	AI *ai.Service
 	// Notes receives articles saved as notes (nil disables it).
-	Notes  NoteSink
-	client *http.Client
-	qiaomu *qiaomuClient
+	Notes NoteSink
+	// ProxyResolver returns proxyd's mixed HTTP/SOCKS5 address ("host:port") when enabled.
+	ProxyResolver func(ctx context.Context) (string, error)
+	client        *http.Client
+	qiaomu        *qiaomuClient
+
+	// Optional endpoint overrides for tests (default to official origins when empty).
+	youtubeBaseURL string
+	biliAPIBaseURL string
+	biliWebBaseURL string
+	rsshubBaseURL  string
+
+	biliMu      sync.Mutex
+	biliMixin   string
+	biliCookie  string
+	biliSessAt  time.Time
 
 	mu       sync.Mutex
 	inflight map[string]chan struct{} // feed id → closed when its fetch finishes
@@ -80,6 +95,65 @@ func (m *Module) setSettings(cfg store.RSSSettings) {
 	m.mu.Lock()
 	m.cfg, m.cfgAt = cfg, time.Now()
 	m.mu.Unlock()
+}
+
+func (m *Module) proxyURL(ctx context.Context) (*url.URL, string) {
+	if m.ProxyResolver == nil {
+		return nil, ""
+	}
+	addr, err := m.ProxyResolver(ctx)
+	if err != nil {
+		return nil, ""
+	}
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return nil, ""
+	}
+	raw := addr
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	pu, err := url.Parse(raw)
+	if err != nil || pu.Host == "" {
+		return nil, ""
+	}
+	return pu, pu.String()
+}
+
+func (m *Module) httpClientFor(ctx context.Context, useProxy bool) *http.Client {
+	base := m.client
+	if base == nil {
+		base = newClient()
+	}
+	if !useProxy {
+		return base
+	}
+	pu, _ := m.proxyURL(ctx)
+	if pu == nil {
+		return base
+	}
+	var tr *http.Transport
+	if baseTr, ok := base.Transport.(*http.Transport); ok && baseTr != nil {
+		tr = baseTr.Clone()
+	} else {
+		tr = &http.Transport{MaxIdleConnsPerHost: 8}
+	}
+	tr.Proxy = http.ProxyURL(pu)
+	c := *base
+	c.Transport = tr
+	return &c
+}
+
+func shouldUseProxyForURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "youtube.com" || strings.HasSuffix(host, ".youtube.com") ||
+		host == "youtu.be" ||
+		host == "youtube-nocookie.com" || strings.HasSuffix(host, ".youtube-nocookie.com") ||
+		host == "rsshub.app" || strings.HasSuffix(host, ".rsshub.app")
 }
 
 // Start runs the fetch loop until Stop/Close. Idempotent and safe to restart.
@@ -280,10 +354,37 @@ func (m *Module) fetchFeed(ctx context.Context, f *store.RSSFeed) (int, error) {
 				res.Title, res.SiteURL = s.Name, s.SiteURL
 			}
 		}
+	case store.FeedKindBilibili:
+		if match := biliMidRe.FindStringSubmatch(f.URL); len(match) == 2 {
+			var pf *parsedFeed
+			if pf, err = m.fetchBilibiliChannel(ctx, match[1]); err == nil {
+				enrichVideoArticles(pf.Articles)
+				list, res.Title, res.SiteURL = pf.Articles, pf.Title, pf.SiteURL
+			}
+			break
+		}
+		var body []byte
+		var resp *http.Response
+		client := m.httpClientFor(ctx, shouldUseProxyForURL(f.URL))
+		body, resp, err = get(ctx, client, f.URL, f.ETag, f.LastModified, feedAccept, maxFeedBytes)
+		if errors.Is(err, errNotModified) {
+			err = nil
+			break
+		}
+		if err == nil {
+			res.ETag, res.LastModified = resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
+			var pf *parsedFeed
+			if pf, err = parseFeed(body, f.URL); err == nil {
+				enrichVideoArticles(pf.Articles)
+				list, res.Title, res.SiteURL = pf.Articles, pf.Title, pf.SiteURL
+			}
+		}
 	default:
 		var body []byte
 		var resp *http.Response
-		body, resp, err = get(ctx, m.client, f.URL, f.ETag, f.LastModified, feedAccept, maxFeedBytes)
+		useProxy := f.Kind == store.FeedKindYouTube || shouldUseProxyForURL(f.URL)
+		client := m.httpClientFor(ctx, useProxy)
+		body, resp, err = get(ctx, client, f.URL, f.ETag, f.LastModified, feedAccept, maxFeedBytes)
 		if errors.Is(err, errNotModified) {
 			err = nil
 			break
