@@ -5,6 +5,7 @@ import { AppShell, HOME_MODULE, useSwitcherModules } from './shell/Layout'
 import { usePresence } from './shell/motion'
 import { useThemeController } from './shell/theme'
 import { api, AUTH_LOST_EVENT } from './api'
+import { COMPACT_QUERY, useMediaQuery } from './hooks/useMediaQuery'
 import { AudioFloatingDock } from './components/AudioDock'
 import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
 import { ModuleDisabled } from './components/ModuleDisabled'
@@ -14,7 +15,7 @@ import { AudioPlayerProvider } from './shell/audio'
 import { ShellContext, useShell, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type NotifyOptions, type PanelSettingsTab, type ShellApi } from './shell/context'
 import { ALL_BUILTIN_IDS, BUILTIN_BY_ID } from './shell/builtinModules'
 import { FeaturesProvider, useFeatures } from './shell/features'
-import { canonicalModule, isKnownModule, readHash } from './shell/hash'
+import { canonicalModule, isKnownModule, LOCATION_EVENT, readHash } from './shell/hash'
 import { LiveProvider, OPEN_PANEL_EVENT, openLink, useLiveEvent, type OpenPanelRequest, type UiLink } from './shell/live'
 import { HomeModule } from './workbench/HomeModule'
 import { ErrorToasts, NotificationCenter, SyncAlerts } from './workbench/NotificationCenter'
@@ -338,7 +339,30 @@ export default function App() {
       return false
     }
   })
+  // Narrow windows: the panel becomes a floating overlay with its own open state, so the saved
+  // wide-window preference (dashbord_sidebar_collapsed) is left alone.
+  const compactLayout = useMediaQuery(COMPACT_QUERY)
+  const [compactPanelOpen, setCompactPanelOpen] = useState(false)
+  useEffect(() => {
+    setCompactPanelOpen(false)
+  }, [compactLayout, module])
+  useEffect(() => {
+    if (!compactLayout) return
+    const close = () => setCompactPanelOpen(false)
+    window.addEventListener(LOCATION_EVENT, close)
+    window.addEventListener('hashchange', close)
+    return () => {
+      window.removeEventListener(LOCATION_EVENT, close)
+      window.removeEventListener('hashchange', close)
+    }
+  }, [compactLayout])
+  const effectiveCollapsed = compactLayout ? !compactPanelOpen : sidebarCollapsed
+
   const toggleSidebar = useCallback(() => {
+    if (compactLayout) {
+      setCompactPanelOpen((o) => !o)
+      return
+    }
     setSidebarCollapsed((prev) => {
       const next = !prev
       try {
@@ -662,8 +686,9 @@ export default function App() {
       refreshAuth: () => {
         refreshAuth()
       },
-      sidebarCollapsed,
+      sidebarCollapsed: effectiveCollapsed,
       toggleSidebar,
+      compactLayout,
       theme,
       resolvedTheme,
       setTheme,
@@ -677,7 +702,7 @@ export default function App() {
       openConnectors: (id?: string) => setConnectorsOpen({ focus: id }),
       openTerminal,
     }),
-    [module, setModule, notify, authStatus, refreshAuth, sidebarCollapsed, toggleSidebar, theme, resolvedTheme, setTheme, cycleTheme, registerCommands, registerSearch, connectors, refreshModules, openTerminal, openPanelSettings],
+    [module, setModule, notify, authStatus, refreshAuth, effectiveCollapsed, toggleSidebar, compactLayout, theme, resolvedTheme, setTheme, cycleTheme, registerCommands, registerSearch, connectors, refreshModules, openTerminal, openPanelSettings],
   )
 
   const handleLogin = async (e: React.FormEvent) => {

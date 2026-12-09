@@ -60,9 +60,14 @@ export function readHash(): { module: ModuleId | null; tab: string } {
   return { module: null, tab: '' }
 }
 
+/** Fired on window when writeHash changes the address (replaceState fires no hashchange). */
+export const LOCATION_EVENT = 'dashbord:location'
+
 export function writeHash(module: ModuleId, tab: string) {
   const next = `#${module}/${tab}`
-  if (window.location.hash !== next) window.history.replaceState(null, '', next)
+  if (window.location.hash === next) return
+  window.history.replaceState(null, '', next)
+  window.dispatchEvent(new Event(LOCATION_EVENT))
 }
 
 /** Tab state for a module, persisted in the URL hash. */
