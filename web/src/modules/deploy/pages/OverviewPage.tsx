@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
-import { Clock, FolderGit2 } from 'lucide-react'
+import { Clock, FolderGit2, Plus } from 'lucide-react'
 import { useShell } from '../../../shell/context'
-import { useLive } from '../../../shell/live'
+import { openDeployHost, useLive } from '../../../shell/live'
 import { AlertsBar } from '../../../workbench/HomeModule'
 import { useModuleLabel } from '../../../workbench/shared'
 import {
@@ -266,7 +266,12 @@ export function OverviewPage({
         <EmptyState
           icon={Server}
           title="还没有添加目标机器"
-          description="先在「项目 · 机器」添加一台 Linux 服务器或 Mac，并测试 SSH 与 sudo 连接。"
+          description="添加一台 Linux 服务器或 Mac，并测试 SSH 与 sudo 连接。"
+          action={
+            <button type="button" onClick={() => openDeployHost({ kind: 'create', input: {} })} className="ui-btn ui-btn-primary">
+              <Plus className="h-4 w-4" /> 添加机器
+            </button>
+          }
         />
       ) : (
         <>
@@ -286,7 +291,16 @@ export function OverviewPage({
           </Toolbar>
 
           {filteredHosts.length === 0 ? (
-            <EmptyState icon={Search} title="没有匹配的机器或服务" description="换个关键词，或切回「全部」。" />
+            <EmptyState
+              icon={Search}
+              title="没有匹配的机器或服务"
+              description="换个关键词再试。"
+              action={
+                <button type="button" onClick={() => setSearch('')} className="ui-btn">
+                  清除搜索
+                </button>
+              }
+            />
           ) : (
             <div className="grid grid-cols-1 gap-4 2xl:grid-cols-2">
               {filteredHosts.map((h) => {

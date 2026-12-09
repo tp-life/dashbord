@@ -44,6 +44,7 @@ type Module struct {
 	conns       *connector.Manager
 	homeOrder   []string
 	defaultSide []string
+	leadBlocks  []string
 
 	// Optional overrides for GitHub Trending fetching (proxy fallback and test injection).
 	TrendingURL    string
@@ -87,6 +88,13 @@ func New(st *store.Store, conns *connector.Manager, builtins ...module.Module) *
 // and ConnectorsSlot.
 func (w *Module) SetHomeOrder(ids ...string) {
 	w.homeOrder = append([]string(nil), ids...)
+}
+
+// SetLeadBlocks names home blocks that belong at the very top. A saved layout from before such a
+// block existed gets it prepended (instead of appended at the bottom, as Arrange does for other new
+// blocks); once the layout is saved with the block in it, the user's placement and hiding win.
+func (w *Module) SetLeadBlocks(ids ...string) {
+	w.leadBlocks = append([]string(nil), ids...)
 }
 
 // SetDefaultSide defines which blocks sit in the right 1/4 vertical rail by default when the user
@@ -373,6 +381,29 @@ func (w *Module) knownHome() []string {
 // the bottom. Once saved by the unified layout editor, at least one home-only block is present in
 // saved.Order and saved is returned untouched (preserving even an intentionally empty right rail).
 func (w *Module) upgradeLegacySaved(saved store.WorkbenchLayout, defaultHome []string) store.WorkbenchLayout {
+	return w.placeLeadBlocks(w.upgradeLegacyOrder(saved, defaultHome))
+}
+
+// placeLeadBlocks prepends lead blocks (SetLeadBlocks) that a non-empty saved order does not mention.
+func (w *Module) placeLeadBlocks(saved store.WorkbenchLayout) store.WorkbenchLayout {
+	if len(saved.Order) == 0 || len(w.leadBlocks) == 0 {
+		return saved
+	}
+	var missing []string
+	for _, id := range w.leadBlocks {
+		if !contains(saved.Order, id) {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return saved
+	}
+	out := saved
+	out.Order = append(missing, saved.Order...)
+	return out
+}
+
+func (w *Module) upgradeLegacyOrder(saved store.WorkbenchLayout, defaultHome []string) store.WorkbenchLayout {
 	if len(saved.Order) == 0 {
 		if len(w.defaultSide) == 0 || len(saved.Side) > 0 {
 			return saved

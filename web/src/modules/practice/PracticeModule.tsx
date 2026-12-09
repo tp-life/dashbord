@@ -389,8 +389,26 @@ function ProblemsView({ rev, onOpen }: { rev: number; onOpen: (slug: string) => 
       ) : items.length === 0 ? (
         <EmptyState
           icon={BookOpen}
-          title="没有匹配的题目"
-          description="尝试清空筛选条件，或点击右上角「从力扣拉取」同步题库。"
+          title={q || diff ? '没有匹配的题目' : '题库是空的'}
+          description={q || diff ? '换个关键词或难度再试。' : '从力扣拉取题目列表，之后可以按难度和题单练习。'}
+          action={
+            q || diff ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setQ('')
+                  setDiff('')
+                }}
+                className="ui-btn"
+              >
+                清空筛选
+              </button>
+            ) : (
+              <button type="button" disabled={syncing} onClick={syncLC} className="ui-btn ui-btn-primary">
+                {syncing ? '拉取中…' : '从力扣拉取'}
+              </button>
+            )
+          }
         />
       ) : (
         <Card flush>
@@ -810,7 +828,20 @@ function CardsView({ rev, onReload }: { rev: number; onReload: () => void }) {
               ))}
             </div>
           ) : cards.length === 0 ? (
-            <EmptyState icon={Layers} title="暂无知识卡片" description="点击右上角「新建卡片」创建，或在笔记、阅读、热点与源码阅读中用 AI 一键提炼。" />
+            <EmptyState
+              icon={Layers}
+              title="暂无知识卡片"
+              description="手动创建，或在笔记、阅读、热点与源码阅读中用 AI 一键提炼。"
+              action={
+                <button
+                  type="button"
+                  onClick={() => setEditing({ deck_id: deckId || 'default', kind: 'qa', front: '', back: '', tags: [], status: 'active' })}
+                  className="ui-btn ui-btn-primary"
+                >
+                  <Plus className="h-3.5 w-3.5" /> 新建卡片
+                </button>
+              }
+            />
           ) : (
             <Card flush>
               <div className="divide-y divide-hairline-soft">

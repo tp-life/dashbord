@@ -247,6 +247,47 @@ func TestLayoutAPI(t *testing.T) {
 	}
 }
 
+// A lead block (getting-started) introduced after a layout was saved goes to the top, not the
+// bottom; once the user saves a layout containing it (moved or hidden), that choice is kept.
+func TestLeadBlockPlacement(t *testing.T) {
+	st := openStore(t)
+	w := New(st, nil, &fakeMod{id: "deploy", sum: okSummary("")}, &fakeMod{id: "local", sum: okSummary("")})
+	w.SetHomeOrder("getting-started", "alerts", "deploy", "local", "tasks")
+	w.SetLeadBlocks("getting-started")
+	r := chi.NewRouter()
+	w.Mount(r)
+	do := func(method, body string) Layout {
+		req := httptest.NewRequest(method, "/workspace/layout", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d %s", method, rec.Code, rec.Body.String())
+		}
+		var l Layout
+		_ = json.Unmarshal(rec.Body.Bytes(), &l)
+		return l
+	}
+
+	// Fresh install: default order already leads with it.
+	if l := do(http.MethodGet, ""); len(l.Order) == 0 || l.Order[0] != "getting-started" {
+		t.Fatalf("fresh: %+v", l)
+	}
+
+	// Layout saved by a version that did not know the block: prepended, rest untouched.
+	if err := st.SyncSaveWorkbenchLayout(store.WorkbenchLayout{Order: []string{"alerts", "local", "deploy", "tasks"}, Hidden: []string{"tasks"}}); err != nil {
+		t.Fatal(err)
+	}
+	if l := do(http.MethodGet, ""); strings.Join(l.Order, ",") != "getting-started,alerts,local,deploy,tasks" || strings.Join(l.Hidden, ",") != "tasks" {
+		t.Fatalf("legacy saved: %+v", l)
+	}
+
+	// The user moves it down and hides it: both stick (no re-prepending).
+	do(http.MethodPut, `{"order":["alerts","local","deploy","getting-started","tasks"],"hidden":["getting-started","tasks"]}`)
+	if l := do(http.MethodGet, ""); strings.Join(l.Order, ",") != "alerts,local,deploy,getting-started,tasks" || strings.Join(l.Hidden, ",") != "getting-started,tasks" {
+		t.Fatalf("after save: %+v", l)
+	}
+}
+
 func TestSidebarOrderAPI(t *testing.T) {
 	st := openStore(t)
 	w := New(st, nil, &fakeMod{id: "deploy", sum: okSummary("")}, &fakeMod{id: "local", sum: okSummary("")}, &fakeMod{id: "rss", sum: okSummary("")})

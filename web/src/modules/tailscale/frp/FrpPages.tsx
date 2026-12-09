@@ -1179,7 +1179,16 @@ export function FrpTunnelsTab({ data, active }: { data: FrpData; active: boolean
         }
       />
       {ov.servers.length === 0 ? (
-        <EmptyState icon={Cable} title="还没有服务端" description="隧道需要一台有公网 IP 的 frps 服务端，先在「服务端」页添加。" />
+        <EmptyState
+          icon={Cable}
+          title="还没有服务端"
+          description="隧道需要一台有公网 IP 的 frps 服务端，先添加一个。"
+          action={
+            <a href="#tailscale/frp-servers" className="ui-btn ui-btn-primary">
+              <Server className="h-3.5 w-3.5" /> 去添加服务端
+            </a>
+          }
+        />
       ) : ov.proxies.length === 0 ? (
         <EmptyState
           icon={Cable}

@@ -626,7 +626,25 @@ export function DeploymentsPage({
           }
         />
       ) : filteredDeployments.length === 0 ? (
-        <EmptyState icon={Search} title="没有匹配的部署实例" description="调整搜索词或状态筛选。" />
+        <EmptyState
+          icon={Search}
+          title="没有匹配的部署实例"
+          description="调整搜索词或状态筛选。"
+          action={
+            (search || statusFilter !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('')
+                  setStatusFilter('all')
+                }}
+                className="ui-btn"
+              >
+                清除筛选
+              </button>
+            )
+          }
+        />
       ) : viewMode === 'flat' || scoped ? (
         <Card flush>{renderTable(filteredDeployments, !scoped)}</Card>
       ) : viewMode === 'host' ? (

@@ -31,6 +31,7 @@ import {
   Building2,
   CandlestickChart,
   Globe2,
+  Rocket,
 } from 'lucide-react'
 import { api } from '../api'
 import { HOME_MODULE, MERGED_META, ShellLayout, useSwitcherModules } from '../shell/Layout'
@@ -43,6 +44,7 @@ import { AgendaWidget, GitHubTrendingWidget, NotesWidget, RSSWidget, WIDGET_MODU
 import { MarketCNWidget, MarketCryptoWidget, MarketHKWidget, MarketUSWidget } from './MarketWidgets'
 import { CriticalWarningsBanner, WarningsWidget } from '../modules/warnings/WarningsUI'
 import { WeeklyReviewWidget } from './WeeklyReviewWidget'
+import { allStepsDone, GETTING_STARTED_BLOCK, GettingStartedWidget, useOnboarding } from './GettingStarted'
 import { usePlugins } from '../plugins/store'
 import { PluginWidget } from '../plugins/PluginWidget'
 import { pluginIcon } from '../plugins/icons'
@@ -460,7 +462,7 @@ function setCompactDragGhost(e: React.DragEvent, title: string) {
 
 function buildDefaultOrder(summaries: ModuleSummary[]): string[] {
   const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id)).map((s) => s.module_id)
-  const out = ['alerts', 'warnings', 'schedule', 'notes', 'github-trending', 'rss', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
+  const out = [GETTING_STARTED_BLOCK, 'alerts', 'warnings', 'schedule', 'notes', 'github-trending', 'rss', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
   return Array.from(new Set(out))
 }
 
@@ -544,10 +546,44 @@ export function HomeModule({ active }: { active: boolean }) {
   )
 
   const plugins = usePlugins()
+  const onboarding = useOnboarding(active)
+  const showOnboarding = !!onboarding.steps && !allStepsDone(onboarding.steps)
+
+  // 「不再显示」: hide the block through the normal layout (synced with the other layout settings).
+  const dismissOnboarding = useCallback(async () => {
+    const l = summary?.layout
+    if (!l) return
+    try {
+      await api('/api/workspace/layout', {
+        method: 'PUT',
+        body: JSON.stringify({
+          order: l.order.includes(GETTING_STARTED_BLOCK) ? l.order : [GETTING_STARTED_BLOCK, ...l.order],
+          hidden: Array.from(new Set([...l.hidden, GETTING_STARTED_BLOCK])),
+          spans: l.spans || {},
+          side: l.side || [],
+        }),
+      })
+      await reloadSummary()
+      notify('已隐藏「开始使用」，可在「编辑布局」中恢复')
+    } catch (e: any) {
+      notify(`隐藏失败：${e.message}`, true)
+    }
+  }, [summary?.layout, reloadSummary, notify])
+
   // Span / side of each block, read by plugin widgets when they render (set once the layout is known).
   const placeRef = useRef<{ spans: Record<string, number>; side: Set<string> }>({ spans: {}, side: new Set() })
   const blocks = useMemo(() => {
     const map = new Map<string, HomeBlockDef>()
+    if (showOnboarding && onboarding.steps) {
+      const steps = onboarding.steps
+      map.set(GETTING_STARTED_BLOCK, {
+        id: GETTING_STARTED_BLOCK,
+        title: '开始使用',
+        icon: Rocket,
+        defaultSpan: 12,
+        render: (editing) => <GettingStartedWidget steps={steps} onDismiss={editing ? undefined : dismissOnboarding} />,
+      })
+    }
     map.set('alerts', {
       id: 'alerts',
       title: '告警状态',
@@ -755,7 +791,7 @@ export function HomeModule({ active }: { active: boolean }) {
       }
     }
     return map
-  }, [summaries, label, active, iconOf, setModule, running, tasks, plugins])
+  }, [summaries, label, active, iconOf, setModule, running, tasks, plugins, showOnboarding, onboarding.steps, dismissOnboarding])
 
   const defaultOrder = useMemo(() => buildDefaultOrder(summaries), [summaries])
 

@@ -53,6 +53,7 @@ import (
 var version = "dev"
 
 var defaultHomeOrder = []string{
+	"getting-started", // 开始使用清单：全部完成后前端不再渲染；隐藏状态随工作台布局（preferences）同步
 	"alerts",
 	"warnings",
 	"weekly-review",
@@ -232,6 +233,7 @@ func main() {
 	featReg.OnChange = func(_ string, _ bool) { work.Invalidate() }
 	work.SetHomeOrder(defaultHomeOrder...)
 	work.SetDefaultSide(defaultHomeSide...)
+	work.SetLeadBlocks("getting-started")
 	work.PluginWidgets = pluginsMod.VisibleWidgets
 	work.PluginPages = pluginsMod.VisiblePages
 	work.StartWeeklyScheduler()
