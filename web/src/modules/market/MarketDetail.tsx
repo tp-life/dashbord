@@ -29,6 +29,7 @@ import {
 import { KindTag, StarButton } from './parts'
 import { AIPanel, AlertsPanel, NotesPanel } from './DetailExtras'
 import { BoardsPanel, BookPanel, DerivsPanel, FlowPanel, NewsPanel, NoticesPanel, ProfilePanel, TradesPanel } from './DetailSections'
+import { startPolling } from '../../hooks/usePolling'
 
 type InfoTab = 'news' | 'notices' | 'flow' | 'profile' | 'boards' | 'derivs' | 'trades' | 'ai' | 'notes' | 'alerts'
 const INFO_LABEL: Record<InfoTab, string> = {
@@ -201,11 +202,10 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
         },
         (e) => alive && setQErr(e.message),
       )
-    load()
-    const t = setInterval(load, quoteLive ? 3000 : 60000)
+    const stop = startPolling(load, quoteLive ? 3000 : 60000)
     return () => {
       alive = false
-      clearInterval(t)
+      stop()
     }
   }, [target, quoteLive])
 
@@ -225,11 +225,10 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
           },
           (e) => alive && setChartErr(e.message),
         )
-      load()
-      const t = setInterval(load, 30000)
+      const stop = startPolling(load, 30000)
       return () => {
         alive = false
-        clearInterval(t)
+        stop()
       }
     }
     setIntraday(null)
@@ -276,11 +275,10 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
             (e) => alive && setCmpErr(e.message),
           )
           .finally(() => alive && setCmpBusy(false))
-      load()
-      const t = setInterval(load, 30000)
+      const stop = startPolling(load, 30000)
       return () => {
         alive = false
-        clearInterval(t)
+        stop()
       }
     }
     setCmpIntraday(null)

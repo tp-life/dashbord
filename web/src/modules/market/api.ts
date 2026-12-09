@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { api } from '../../api'
 import { useLiveEvent } from '../../shell/live'
+import { startPolling } from '../../hooks/usePolling'
 
 export type Board = 'cn' | 'hk' | 'us' | 'crypto'
 export type Exchange = 'cn' | 'hk' | 'us' | 'bn' | 'okx'
@@ -709,11 +710,10 @@ export function useSparks(refs: string[], active: boolean): Record<string, numbe
         (r) => alive && setSeries((s) => ({ ...s, ...r.series })),
         () => {},
       )
-    load()
-    const t = setInterval(load, 60000)
+    const stop = startPolling(load, 60000)
     return () => {
       alive = false
-      clearInterval(t)
+      stop()
     }
   }, [key, active, visible])
   return series

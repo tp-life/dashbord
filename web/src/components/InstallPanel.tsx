@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CheckCircle2, Download, Loader2, PlugZap, XCircle } from 'lucide-react'
 import { api } from '../api'
+import { startPolling } from '../hooks/usePolling'
 
 export interface InstallInfo {
   supported: boolean
@@ -85,8 +86,7 @@ export function InstallPanel({
 
   useEffect(() => {
     if (!job?.running) return
-    const t = setInterval(() => poll(false), 1000)
-    return () => clearInterval(t)
+    return startPolling(() => poll(false), 1000, { immediate: false })
   }, [job?.running, poll])
 
   useEffect(() => {

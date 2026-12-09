@@ -10,6 +10,7 @@ import { ClientSettingsModal } from './ClientSettings'
 import { ClientExtraEditor, LocalImportModal, type LocalDetection } from './LocalImport'
 import { ConnectGuide, ServerProxyList } from './ConnectGuide'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, StatGrid, StatTile, Tag, type Tone } from '../../../ui/kit'
+import { startPolling } from '../../../hooks/usePolling'
 
 // ---------- types ----------
 
@@ -216,9 +217,7 @@ function useLivePolling(data: FrpData, active: boolean, what: 'servers' | 'clien
   const key = ov ? `${ov.servers.map((s) => s.id).join()}|${ov.clients.map((c) => c.id).join()}` : ''
   useEffect(() => {
     if (!active || !ov) return
-    refreshLive(ov, what)
-    const t = setInterval(() => refreshLive(ov, what), 20000)
-    return () => clearInterval(t)
+    return startPolling(() => refreshLive(ov, what), 20000)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, key, what])
 }

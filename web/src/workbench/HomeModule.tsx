@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown,
   ArrowLeft,
@@ -42,14 +42,16 @@ import { RUNTIME_LABEL } from '../components/ConnectorRuntime'
 import { AgendaWidget, GitHubTrendingWidget, NotesWidget, RSSWidget, WIDGET_MODULES } from './HomeWidgets'
 import { MarketCNWidget, MarketCryptoWidget, MarketHKWidget, MarketUSWidget } from './MarketWidgets'
 import { CriticalWarningsBanner, WarningsWidget } from '../modules/warnings/WarningsUI'
-import { HotRisingWidget } from '../modules/hot/HotModule'
-import { PracticeTodayWidget } from '../modules/practice/PracticeModule'
-import { CodelabReadingWidget } from '../modules/codelab/CodelabModule'
-import { GitHubInboxWidget } from '../modules/devtools/DevtoolsModule'
 import { WeeklyReviewWidget } from './WeeklyReviewWidget'
 import { usePlugins } from '../plugins/store'
 import { PluginWidget } from '../plugins/PluginWidget'
 import { pluginIcon } from '../plugins/icons'
+
+// Widgets of opt-in modules live in those modules' chunks; load them only when the widget is shown.
+const HotRisingWidget = lazy(() => import('../modules/hot/HotModule').then((m) => ({ default: m.HotRisingWidget })))
+const PracticeTodayWidget = lazy(() => import('../modules/practice/PracticeModule').then((m) => ({ default: m.PracticeTodayWidget })))
+const CodelabReadingWidget = lazy(() => import('../modules/codelab/CodelabModule').then((m) => ({ default: m.CodelabReadingWidget })))
+const GitHubInboxWidget = lazy(() => import('../modules/devtools/DevtoolsModule').then((m) => ({ default: m.GitHubInboxWidget })))
 
 export const TONE_DOT: Record<Tone, string> = {
   ok: 'bg-tone-ok',
@@ -607,7 +609,11 @@ export function HomeModule({ active }: { active: boolean }) {
         title: '热点 · 正在上升',
         icon: Flame,
         defaultSpan: 6,
-        render: () => <HotRisingWidget active={active} />,
+        render: () => (
+          <Suspense fallback={null}>
+            <HotRisingWidget active={active} />
+          </Suspense>
+        ),
       })
     }
     if (summaries.some((s) => s.module_id === 'practice')) {
@@ -616,7 +622,11 @@ export function HomeModule({ active }: { active: boolean }) {
         title: '今日学习',
         icon: Sparkles,
         defaultSpan: 6,
-        render: () => <PracticeTodayWidget active={active} />,
+        render: () => (
+          <Suspense fallback={null}>
+            <PracticeTodayWidget active={active} />
+          </Suspense>
+        ),
       })
     }
     if (summaries.some((s) => s.module_id === 'codelab')) {
@@ -625,7 +635,11 @@ export function HomeModule({ active }: { active: boolean }) {
         title: '源码阅读',
         icon: NotebookPen,
         defaultSpan: 6,
-        render: () => <CodelabReadingWidget active={active} />,
+        render: () => (
+          <Suspense fallback={null}>
+            <CodelabReadingWidget active={active} />
+          </Suspense>
+        ),
       })
     }
     if (summaries.some((s) => s.module_id === 'devtools')) {
@@ -634,7 +648,11 @@ export function HomeModule({ active }: { active: boolean }) {
         title: 'GitHub 动态',
         icon: Bell,
         defaultSpan: 4,
-        render: () => <GitHubInboxWidget active={active} />,
+        render: () => (
+          <Suspense fallback={null}>
+            <GitHubInboxWidget active={active} />
+          </Suspense>
+        ),
       })
     }
     if (summaries.some((s) => s.module_id === 'market')) {

@@ -20,6 +20,7 @@ import { HostsPage } from './pages/HostsPage'
 import { InitScriptsPage } from './pages/InitScriptsPage'
 import { OverviewPage } from './pages/OverviewPage'
 import { ProjectDeployPanel, type ProjectBasics } from './components/ProjectDeployPanel'
+import { startPolling } from '../../hooks/usePolling'
 
 // Code-split heavy optional chunks (xterm terminal, Caddy editor, Cloudflare page)
 const CaddyModal = lazy(() => import('./components/CaddyModal').then((m) => ({ default: m.CaddyModal })))
@@ -209,11 +210,15 @@ export function useDeployController(
 
   useEffect(() => {
     if (runningInitCount === 0 && runningDeployCount === 0) return
-    const timer = setInterval(() => {
-      if (runningInitCount > 0) refreshInitTasks()
-      if (runningDeployCount > 0) refreshDeployTasks()
-    }, 2500)
-    return () => clearInterval(timer)
+    return startPolling(
+      () =>
+        Promise.all([
+          runningInitCount > 0 ? refreshInitTasks() : null,
+          runningDeployCount > 0 ? refreshDeployTasks() : null,
+        ]),
+      2500,
+      { immediate: false },
+    )
   }, [runningInitCount, runningDeployCount, refreshInitTasks, refreshDeployTasks])
 
   const openDeploy = useCallback((dep: Deployment, autoStart = false) => {

@@ -21,6 +21,7 @@ import {
 import { LineSeries } from './DetailSections'
 import { AlertRow } from './DetailExtras'
 import { IndexCell, StarButton } from './parts'
+import { startPolling } from '../../hooks/usePolling'
 
 function usePoll<T>(load: () => Promise<T>, every: number, deps: unknown[]) {
   const [data, setData] = useState<T | null>(null)
@@ -40,9 +41,7 @@ function usePoll<T>(load: () => Promise<T>, every: number, deps: unknown[]) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps)
   useEffect(() => {
-    run()
-    const t = setInterval(() => !document.hidden && run(), every)
-    return () => clearInterval(t)
+    return startPolling(run, every)
   }, [run, every])
   return { data, error, loading, reload: run }
 }

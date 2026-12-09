@@ -39,6 +39,7 @@ import {
   type WorkflowRun,
   type WorkflowTemplate,
 } from './api'
+import { startPolling } from '../../hooks/usePolling'
 
 // ---------------------------------------------------------------- shared bits
 
@@ -389,8 +390,7 @@ function Runs({ project, focusRun }: { project: HubProject; focusRun?: number | 
   const active = runs?.some((r) => r.status !== 'completed')
   useEffect(() => {
     if (!active) return
-    const t = setInterval(load, 15000)
-    return () => clearInterval(t)
+    return startPolling(load, 15000, { immediate: false })
   }, [active, load])
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useLiveEvent((m) => {
@@ -502,12 +502,14 @@ function RunJobs({ projectId, run, onLog }: { projectId: string; run: WorkflowRu
         (j) => alive && setJobs(j),
         (e) => alive && setError(e.message),
       )
-    load()
-    if (!active) return () => void (alive = false)
-    const t = setInterval(load, 10000)
+    if (!active) {
+      load()
+      return () => void (alive = false)
+    }
+    const stop = startPolling(load, 10000)
     return () => {
       alive = false
-      clearInterval(t)
+      stop()
     }
   }, [projectId, run.id, run.updated_at, active])
   if (error) return <div className="px-12 pb-3 text-[12px] text-tone-error">{error}</div>

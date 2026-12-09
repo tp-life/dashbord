@@ -16,6 +16,7 @@ import { RulesPage } from './RulesPage'
 import { SettingsPage } from './SettingsPage'
 import { SubscriptionsPage } from './SubscriptionsPage'
 import { BASE, ErrorBox, normalizeOverview, useAct, type Overview } from './shared'
+import { startPolling } from '../../hooks/usePolling'
 
 type Tab = 'overview' | 'nodes' | 'subs' | 'ports' | 'groups' | 'rules' | 'conns' | 'settings' | 'logs' | 'diagnostics' | 'remote' | 'desktop'
 const TABS: readonly Tab[] = ['overview', 'nodes', 'subs', 'ports', 'groups', 'rules', 'conns', 'settings', 'logs', 'diagnostics', 'remote', 'desktop']
@@ -41,9 +42,7 @@ export function ProxydModule({ active }: { active: boolean }) {
   const embedded = tab === 'remote' || tab === 'desktop'
   useEffect(() => {
     if (!active || embedded) return
-    refresh()
-    const t = setInterval(refresh, ov?.testing ? 2000 : 5000)
-    return () => clearInterval(t)
+    return startPolling(refresh, ov?.testing ? 2000 : 5000)
   }, [active, embedded, refresh, ov?.testing])
 
   const commands = useMemo<CommandItem[]>(

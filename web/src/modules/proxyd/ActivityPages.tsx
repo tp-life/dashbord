@@ -4,6 +4,7 @@ import { api, formatBytes, formatTime } from '../../api'
 import { useShell } from '../../shell/context'
 import { PageHeader, SearchField, Toolbar } from '../../ui/kit'
 import { BASE, ErrorBox } from './shared'
+import { startPolling } from '../../hooks/usePolling'
 
 // ---------------------------------------------------------------- connections
 
@@ -38,9 +39,7 @@ export function ConnectionsTab({ active }: { active: boolean }) {
   }, [])
   useEffect(() => {
     if (!active || paused || hovering) return
-    load()
-    const t = setInterval(load, 2000)
-    return () => clearInterval(t)
+    return startPolling(load, 2000)
   }, [active, paused, hovering, load])
 
   const close = async (id?: string) => {
@@ -175,9 +174,7 @@ export function LogsTab({ active }: { active: boolean }) {
   }, [level])
   useEffect(() => {
     if (!active) return
-    load()
-    const t = setInterval(load, 3000)
-    return () => clearInterval(t)
+    return startPolling(load, 3000)
   }, [active, load])
 
   const shown = (entries || []).filter((e) => !q || e.line.toLowerCase().includes(q.toLowerCase())).reverse()

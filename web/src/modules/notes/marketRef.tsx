@@ -21,6 +21,7 @@ import {
   type SearchItem,
 } from '../market/api'
 import { KindTag } from '../market/parts'
+import { startPolling } from '../../hooks/usePolling'
 
 const IntradayChart = lazy(() => import('../market/Charts').then((m) => ({ default: m.IntradayChart })))
 const KlineChart = lazy(() => import('../market/Charts').then((m) => ({ default: m.KlineChart })))
@@ -140,11 +141,10 @@ export function MarketCard({
         },
         (e) => alive && setQErr(e.message),
       )
-    loadQuote()
-    const t = setInterval(loadQuote, quoteLive ? 15000 : 60000)
+    const stop = startPolling(loadQuote, quoteLive ? 15000 : 60000)
     return () => {
       alive = false
-      clearInterval(t)
+      stop()
     }
   }, [refCode, quoteLive, tick])
 
@@ -162,11 +162,10 @@ export function MarketCard({
             (e) => alive && setChartErr(e.message),
           )
           .finally(() => alive && setRefreshing(false))
-      load()
-      const t = setInterval(load, 60000)
+      const stop = startPolling(load, 60000)
       return () => {
         alive = false
-        clearInterval(t)
+        stop()
       }
     }
     setIntraday(null)

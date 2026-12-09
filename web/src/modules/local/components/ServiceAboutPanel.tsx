@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { AlertTriangle, BookOpen, CheckCircle2, ExternalLink, Info, Loader2, Package, RefreshCw, ScrollText, XCircle } from 'lucide-react'
 import { api, formatTime } from '../../../api'
 import type { HealthItem, LocalCandidate, LocalSnapshot, ServiceAbout } from '../types'
+import { startPolling } from '../../../hooks/usePolling'
 
 const HEALTH_META: Record<HealthItem['level'], { icon: any; cls: string }> = {
   ok: { icon: CheckCircle2, cls: 'text-tone-ok' },
@@ -32,9 +33,7 @@ export function ServiceAboutPanel({ s, onOpenLogs }: { s: LocalSnapshot; onOpenL
   )
   useEffect(() => {
     setAbout(null)
-    load()
-    const t = setInterval(() => load(), 20000)
-    return () => clearInterval(t)
+    return startPolling(() => load(), 20000)
   }, [load])
 
   if (!about) {

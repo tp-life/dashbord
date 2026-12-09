@@ -14,6 +14,7 @@ import { LocalServicesPage } from './pages/LocalServicesPage'
 import { LocalSettingsPage } from './pages/LocalSettingsPage'
 import { isAbnormal, KIND_META } from './shared'
 import type { DiscoverResponse, LocalAction, LocalCandidate, LocalCapabilities, LocalOverview, LocalSnapshot } from './types'
+import { startPolling } from '../../hooks/usePolling'
 
 export type LocalTab = 'overview' | 'services' | 'settings'
 
@@ -113,9 +114,7 @@ export function useLocalController({ visible, navigate, projectName, openProject
 
   // Poll quickly while visible, slowly in the background (keeps sidebar badge + ⌘K list fresh).
   useEffect(() => {
-    refresh()
-    const timer = setInterval(refresh, active ? 5000 : 60000)
-    return () => clearInterval(timer)
+    return startPolling(refresh, active ? 5000 : 60000)
   }, [active, refresh])
 
   const services = data?.services

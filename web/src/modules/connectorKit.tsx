@@ -9,6 +9,7 @@ import { StateBadge } from './local/shared'
 import { Card } from '../ui/kit'
 import type { LocalAction, LocalOverview, LocalSnapshot } from './local/types'
 import type { ConnectorServiceRef } from '../components/ConnectorsModal'
+import { startPolling } from '../hooks/usePolling'
 
 /** Tab state persisted in the URL hash, following hash edits while the module is active. */
 export function useModuleTab<T extends string>(module: string, valid: readonly T[], fallback: T, active: boolean) {
@@ -68,9 +69,7 @@ export function ServiceLinkCard({ services }: { services: ConnectorServiceRef[] 
     }
   }, [])
   useEffect(() => {
-    load()
-    const t = setInterval(load, 10000)
-    return () => clearInterval(t)
+    return startPolling(load, 10000)
   }, [load])
 
   if (!services.length) return null

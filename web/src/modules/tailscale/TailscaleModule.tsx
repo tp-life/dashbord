@@ -9,6 +9,7 @@ import { openDeployHost } from '../../shell/live'
 import type { Host } from '../../types'
 import { ConnectorStateBanner, ServiceLinkCard, useConnectorSpec, useModuleTab } from '../connectorKit'
 import { FrpClientsTab, FrpServersTab, FrpTunnelsTab, useFrp } from './frp/FrpPages'
+import { startPolling } from '../../hooks/usePolling'
 
 const BASE = '/api/x/tailscale'
 
@@ -108,9 +109,7 @@ export function TailscaleModule({ active }: { active: boolean }) {
 
   useEffect(() => {
     if (!active || isFrpTab(tab)) return
-    refresh()
-    const t = setInterval(refresh, st?.backend_state === 'NeedsLogin' || st?.backend_state === 'Starting' ? 2500 : 8000)
-    return () => clearInterval(t)
+    return startPolling(refresh, st?.backend_state === 'NeedsLogin' || st?.backend_state === 'Starting' ? 2500 : 8000)
   }, [active, refresh, st?.backend_state, tab])
 
   const run = useCallback(

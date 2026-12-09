@@ -8,6 +8,7 @@ import type { LocalActions } from '../LocalModule'
 import { ServiceAboutPanel } from './ServiceAboutPanel'
 import { btnIcon, btnPrimary, btnSecondary, formatCPU, formatDuration, KindTag, Sparkline, StateBadge } from '../shared'
 import type { LocalConfigFile, LocalProcInfo, LocalSnapshot, MetricPoint } from '../types'
+import { startPolling } from '../../../hooks/usePolling'
 
 export type DrawerTab = 'overview' | 'processes' | 'logs' | 'config' | 'metrics'
 
@@ -250,9 +251,7 @@ function ProcessesTab({ s }: { s: LocalSnapshot }) {
     }
   }, [s.id])
   useEffect(() => {
-    load()
-    const t = setInterval(load, 4000)
-    return () => clearInterval(t)
+    return startPolling(load, 4000)
   }, [load])
 
   // Order as a tree: roots first, children indented beneath their parent.
@@ -611,9 +610,7 @@ function MetricsTab({ s }: { s: LocalSnapshot }) {
       api<{ points: MetricPoint[] }>(`/api/local/services/${s.id}/metrics`)
         .then((r) => setPoints(r.points))
         .catch(() => {})
-    load()
-    const t = setInterval(load, 5000)
-    return () => clearInterval(t)
+    return startPolling(load, 5000)
   }, [s.id])
 
   const cpu = points.map((p) => p.cpu)
