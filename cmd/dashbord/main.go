@@ -209,6 +209,8 @@ func main() {
 	extConns.PrivateNetAllowed = func() bool { return caps.Available(features.CapPrivateNet) }
 	extConns.Probe = integrations.RuntimeProbe(localMod)
 	extConns.Control = integrations.ServiceController(localMod)
+	extConns.Gen = &extconn.ServiceGen{Runner: localRunner, Euid: -1, Uid: -1}
+	extConns.LocalServicesAllowed = func() bool { return caps.Available(features.CapLocalServices) }
 	extConns.Start()
 
 	// Project tasks and milestones (and plugin items) appear on the calendar; set before the reminder loop starts.

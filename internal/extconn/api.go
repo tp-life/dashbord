@@ -58,12 +58,16 @@ type View struct {
 
 // LocalView is this device's configuration of a connector.
 type LocalView struct {
-	OverrideBaseURL   string                `json:"override_base_url"`
-	RuntimeMode       string                `json:"runtime_mode"`
-	ServiceRef        *connector.ServiceRef `json:"service_ref,omitempty"`
-	DevMode           bool                  `json:"dev_mode"`
-	TrustedURL        string                `json:"trusted_url"`
-	ManifestFetchedAt *time.Time            `json:"manifest_fetched_at,omitempty"`
+	OverrideBaseURL string                `json:"override_base_url"`
+	RuntimeMode     string                `json:"runtime_mode"`
+	ServiceRef      *connector.ServiceRef `json:"service_ref,omitempty"`
+	DevMode         bool                  `json:"dev_mode"`
+	TrustedURL      string                `json:"trusted_url"`
+	// ServiceSpec is the service generated on this device (「为它创建服务」); Generated reports
+	// whether it is the one currently bound.
+	ServiceSpec       *ServiceSpec `json:"service_spec,omitempty"`
+	Generated         bool         `json:"generated"`
+	ManifestFetchedAt *time.Time   `json:"manifest_fetched_at,omitempty"`
 }
 
 func serviceRefOf(l *store.DynamicConnectorLocal) *connector.ServiceRef {
@@ -103,6 +107,7 @@ func (m *Module) view(e entry) View {
 		v.Local = &LocalView{
 			OverrideBaseURL: e.l.OverrideBaseURL, RuntimeMode: e.l.RuntimeMode, ServiceRef: serviceRefOf(e.l),
 			DevMode: e.l.DevMode, TrustedURL: e.l.TrustedURL, ManifestFetchedAt: e.l.ManifestFetchedAt,
+			ServiceSpec: specOf(e.l), Generated: generatedBound(e.l),
 		}
 		v.UINonce = e.l.UINonce
 		v.PendingPerms, v.PendingHosts = e.l.PendingPerms, e.l.PendingHosts
@@ -147,6 +152,19 @@ func (m *Module) writeView(w http.ResponseWriter, id string) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, m.view(*e))
+}
+
+// writeViewNote is writeView plus a message for the user (e.g. what a service action did).
+func (m *Module) writeViewNote(w http.ResponseWriter, id, note string) {
+	e, err := m.load(id)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, struct {
+		View
+		Note string `json:"note,omitempty"`
+	}{m.view(*e), note})
 }
 
 func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
@@ -573,6 +591,9 @@ func (m *Module) handleUpdateLocal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	if !l.DevMode {
+		m.forgetDev(e.c.ID)
+	}
 	m.retrust(r.Context(), e.c.ID, wasTrusted)
 	if ne, err := m.load(e.c.ID); err == nil {
 		if m.active(*ne) {
@@ -696,7 +717,23 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if e == nil {
 		return
 	}
-	// Deleting never stops the tool or removes services: it only detaches it from the panel.
+	// Deleting only detaches the tool from the panel. The one exception is explicit: the user ticked
+	// 「同时停止并删除生成的服务」 (remove_service=1), which only touches a unit this device generated.
+	if r.URL.Query().Get("remove_service") == "1" {
+		if m.LocalServicesAllowed != nil && !m.LocalServicesAllowed() {
+			writeErr(w, http.StatusForbidden, errors.New("本机服务管理能力未开启，无法删除生成的服务"))
+			return
+		}
+		if spec := specOf(e.l); spec != nil && m.Gen != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+			err := m.Gen.remove(ctx, *spec)
+			cancel()
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, fmt.Errorf("删除生成的服务失败: %w", err))
+				return
+			}
+		}
+	}
 	if err := m.st.DeleteDynamicConnector(e.c.ID); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -706,6 +743,7 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
 	delete(m.reasons, e.c.ID)
 	delete(m.lastFetch, e.c.ID)
 	m.mu.Unlock()
+	m.forgetDev(e.c.ID)
 	m.changed(e.c.ID, 0, "已删除外部连接器 "+title(*e))
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

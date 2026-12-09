@@ -25,6 +25,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Put("/rss/folders", m.handleRenameFolder)
 	r.Post("/rss/refresh", m.handleRefresh)
 	r.Get("/rss/articles", m.handleArticles)
+	r.Get("/rss/later", m.handleLaterList)
 	r.Get("/rss/articles/{id}", m.handleArticle)
 	r.Put("/rss/articles/{id}", m.handleArticleState)
 	r.Post("/rss/articles/{id}/fulltext", m.handleFullText)
@@ -290,6 +291,8 @@ func filterFrom(r *http.Request) (store.RSSFilter, error) {
 		f.Unread = true
 	case "starred":
 		f.Starred = true
+	case "later":
+		f.Later = true
 	}
 	if v := q.Get("before"); v != "" {
 		at, id, _ := strings.Cut(v, "|")
@@ -321,9 +324,22 @@ func (m *Module) handleArticles(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(list) >= limit {
 		last := list[len(list)-1]
-		next = last.SortAt.UTC().Format(time.RFC3339Nano) + "|" + last.ID
+		cursorAt := last.SortAt
+		if f.Later && last.LaterAt != nil {
+			cursorAt = *last.LaterAt
+		}
+		next = cursorAt.UTC().Format(time.RFC3339Nano) + "|" + last.ID
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"articles": list, "next": next})
+}
+
+func (m *Module) handleLaterList(w http.ResponseWriter, r *http.Request) {
+	list, err := m.st.ListRSSArticles(store.RSSFilter{Later: true, Limit: 200})
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": list, "total": len(list)})
 }
 
 // ArticleView is an article with its best available body.
@@ -413,12 +429,13 @@ func (m *Module) handleArticleState(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Read    *bool `json:"read"`
 		Starred *bool `json:"starred"`
+		Later   *bool `json:"later"`
 	}
 	if err := decode(w, r, &in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := m.st.SetRSSArticleState(chi.URLParam(r, "id"), in.Read, in.Starred); err != nil {
+	if err := m.st.SetRSSArticleFlags(chi.URLParam(r, "id"), in.Read, in.Starred, in.Later); err != nil {
 		writeStoreErr(w, err)
 		return
 	}
@@ -431,13 +448,14 @@ func (m *Module) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 		FeedID  string     `json:"feed_id"`
 		Folder  *string    `json:"folder"`
 		Starred bool       `json:"starred"`
+		Later   bool       `json:"later"`
 		Before  *time.Time `json:"before"`
 	}
 	if err := decode(w, r, &in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	f := store.RSSFilter{FeedID: in.FeedID, Starred: in.Starred}
+	f := store.RSSFilter{FeedID: in.FeedID, Starred: in.Starred, Later: in.Later}
 	if in.Folder != nil {
 		f.Folder = *in.Folder
 		if f.Folder == "" {

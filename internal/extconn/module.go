@@ -67,11 +67,18 @@ type Module struct {
 	Control connector.ServiceController
 	// Transport overrides the upstream transport (tests).
 	Transport http.RoundTripper
+	// Gen generates services for connectors (「为它创建服务」); nil = not offered.
+	Gen *ServiceGen
+	// LocalServicesAllowed gates removing a generated service while deleting (features
+	// CapLocalServices; the dedicated service-unit routes are gated by the capability gate).
+	LocalServicesAllowed func() bool
 
 	mu        sync.Mutex
 	status    map[string]connector.Status
 	reasons   map[string]string // why a connector is pending trust (identity mismatch)
 	lastFetch map[string]time.Time
+	devServed map[string]map[string]struct{} // dev mode: UI files loaded per connector
+	devHash   map[string]string              // dev mode: hash of those files at the last check
 	trOpen    http.RoundTripper
 	trGuarded http.RoundTripper
 
@@ -98,8 +105,9 @@ func (m *Module) Manifest() module.Manifest {
 
 // Start begins background health checks.
 func (m *Module) Start() {
-	m.wg.Add(1)
+	m.wg.Add(2)
 	go m.healthLoop()
+	go m.devLoop()
 }
 
 func (m *Module) Close() error {
@@ -181,7 +189,9 @@ func (e entry) effectiveURL() string { return effectiveURL(e.c, e.l) }
 // state returns the local state and, for pending_trust, why.
 func (m *Module) state(e entry) (string, string) {
 	eff := e.effectiveURL()
-	if e.l == nil || eff == "" {
+	// A local row that never confirmed trust (e.g. only a generated service so far) is still
+	// "pending on this device"; TrustedURL stays set once trust was confirmed.
+	if e.l == nil || eff == "" || (!e.l.Trusted && e.l.TrustedURL == "") {
 		return StatePendingLocal, ""
 	}
 	if !e.l.Trusted {
@@ -709,6 +719,9 @@ func (m *Module) Mount(r chi.Router) {
 	r.Put("/connectors/dynamic/{id}/permissions", m.handlePermissions)
 	r.Post("/connectors/dynamic/{id}/service", m.handleService)
 	r.Get("/connectors/dynamic/{id}/runtime", m.handleRuntime)
+	r.Get("/connectors/dynamic/service-unit", m.handleServiceGenInfo)
+	r.Put("/connectors/dynamic/{id}/service-unit", m.handleServiceGen)
+	r.Delete("/connectors/dynamic/{id}/service-unit", m.handleServiceGenDelete)
 
 	r.HandleFunc("/x/{id}", m.handleProxy)
 	r.HandleFunc("/x/{id}/*", m.handleProxy)

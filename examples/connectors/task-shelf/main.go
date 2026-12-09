@@ -131,6 +131,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:9090", "listen address")
 	token := flag.String("token", os.Getenv("TASK_SHELF_TOKEN"), "require this Bearer token (empty = no auth)")
 	data := flag.String("data", "", "data file (default ~/.task-shelf/items.json)")
+	uiDir := flag.String("ui-dir", "", "serve the UI from this directory instead of the embedded copy (development: edit and Dashbord's dev mode reloads it)")
 	flag.Parse()
 
 	path := *data
@@ -274,6 +275,9 @@ func main() {
 		}
 	})
 	ui, _ := fs.Sub(uiFiles, "ui")
+	if *uiDir != "" {
+		ui = os.DirFS(*uiDir)
+	}
 	mux.Handle("GET /dashbord-ui/", http.StripPrefix("/dashbord-ui/", http.FileServerFS(ui)))
 
 	var h http.Handler = mux

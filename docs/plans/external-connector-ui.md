@@ -547,7 +547,15 @@ export interface DashbordConnectorContext extends Omit<DashbordPluginContext, 's
 3. **授权合并**：`grants` 按字段组「最后写入者胜」合并，没有做三方集合合并。撤销与新增并发时以较新的一方为准。
 4. **存储**：`ctx.storage` 是内存实现，`getSettings()` 返回 `{}`，连接器权限列表里也去掉了 `storage` 和 `settings`。
 5. **尚未实现**：
-   - 「为它创建服务」（Phase 2）。
-   - 开发模式的自动热重载。目前只有资源 `no-store` 加手动「刷新清单」。
    - WebSocket 和 iframe（Phase 3）。
    - 声明式一键安装（Phase 4）。
+
+**Phase 2 补完（2026-12-09）**：
+- 「为它创建服务」：实现在 `internal/extconn/servicegen.go`。
+  - 接口：`GET /connectors/dynamic/service-unit` 查询本机是否支持；`PUT` / `DELETE /connectors/dynamic/{id}/service-unit` 生成或删除，门控为 `CapLocalServices`。
+  - 删除连接器时带 `?remove_service=1` 可同时删除生成的服务，同样需要该能力。
+  - 只生成用户级服务。Dashbord 以 root 运行时不提供。
+  - 生成参数保存在本机字段 `service_spec`，不同步。
+  - 偏差：可以在「待在本机启用」状态下生成服务。这时只创建一个未信任的本机行（`TrustedURL` 为空，状态仍是待在本机启用），不会探测地址，也不会加载界面，以解决「每机一份」程序要先跑起来才能确认信任的问题。
+- 开发模式热重载：实现在 `internal/extconn/devwatch.go`。每 2 秒检查一次清单（借助 ETag）和本机已加载过的界面文件（最多 64 个）的内容哈希，有变化就把 `ui_nonce` 加 1，前端随之自动重载。
+- 示例程序新增 `--ui-dir` 参数，可以直接从磁盘提供界面文件。

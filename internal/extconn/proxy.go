@@ -187,6 +187,7 @@ func (m *Module) handleAsset(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", ct)
 	h.Set("X-Content-Type-Options", "nosniff")
 	if e.l.DevMode {
+		m.noteServed(e.c.ID, rel)
 		h.Set("Cache-Control", "no-store")
 	} else {
 		h.Set("Cache-Control", "private, max-age=3600")

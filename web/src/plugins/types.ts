@@ -314,6 +314,18 @@ export interface PluginInfo {
 
 // ---------------------------------------------------------------- dynamic external connectors (GET /api/connectors/dynamic)
 
+/** A service Dashbord generated for a connector on this device (local only, never synced). */
+export interface ConnectorServiceSpec {
+  exec: string
+  args: string[]
+  work_dir?: string
+  env?: Record<string, string>
+  autostart: boolean
+  kind?: 'systemd' | 'launchd'
+  ref?: string
+  files?: string[]
+}
+
 export type ConnectorLocalState = 'pending_local' | 'pending_trust' | 'enabled' | 'disabled'
 
 export interface ConnectorServiceRefInfo {
@@ -363,6 +375,9 @@ export interface DynamicConnectorInfo {
     dev_mode: boolean
     trusted_url: string
     manifest_fetched_at?: string
+    /** Service generated on this device (「为它创建服务」); generated = it is the bound one. */
+    service_spec?: ConnectorServiceSpec
+    generated: boolean
   }
   status: ConnectorStatusInfo
   manifest: PluginManifest | null

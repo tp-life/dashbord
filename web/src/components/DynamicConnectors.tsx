@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { AlertTriangle, ArrowLeft, Check, CheckCircle2, Copy, ExternalLink, Loader2, Play, Plug, RefreshCw, RotateCw, ShieldCheck, Square, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Check, CheckCircle2, Copy, ExternalLink, FileCode2, Loader2, Play, Plug, RefreshCw, RotateCw, ShieldCheck, Square, Trash2 } from 'lucide-react'
 import { api, formatTime } from '../api'
 import { useShell } from '../shell/context'
 import { Pill, Tag, type Tone } from '../ui/kit'
 import { Switch } from '../ui/forms'
 import { copyText } from '../ui/clipboard'
 import { putConnector, refreshConnectors, usePlugins } from '../plugins/store'
-import type { ConnectorInstallHints, ConnectorInstallMethod, ConnectorServiceRefInfo, DynamicConnectorInfo } from '../plugins/types'
+import type { ConnectorInstallHints, ConnectorInstallMethod, ConnectorServiceRefInfo, ConnectorServiceSpec, DynamicConnectorInfo } from '../plugins/types'
 
 /*
  * 扩展中心 · 外部连接器（动态）— docs/plans/external-connector-ui.md §6.4.
@@ -299,13 +299,31 @@ function AuthFields({ value, onChange, secretSaved }: { value: AuthState; onChan
 }
 
 interface LaunchState {
-  mode: 'external' | 'service'
+  /** generate = 「为它创建服务」: the panel below writes & binds the service itself. */
+  mode: 'external' | 'service' | 'generate'
   ref: ConnectorServiceRefInfo
 }
 
+/** Initial launch choice from this device's configuration. */
+const launchOf = (c: DynamicConnectorInfo): LaunchState => ({
+  mode: c.local?.generated ? 'generate' : c.local?.runtime_mode === 'service' ? 'service' : 'external',
+  ref: c.local?.service_ref && !c.local.generated ? { ...c.local.service_ref } : c.services?.[0] ? { ...c.services[0] } : c.install_hints?.services?.[0] ? { ...c.install_hints.services[0] } : emptyRef(),
+})
+
 const emptyRef = (): ConnectorServiceRefInfo => ({ kind: 'systemd', scope: 'user', ref: '', name: '' })
 
-function LaunchFields({ value, onChange, suggestions }: { value: LaunchState; onChange: (v: LaunchState) => void; suggestions?: ConnectorServiceRefInfo[] }) {
+function LaunchFields({
+  value,
+  onChange,
+  suggestions,
+  generate,
+}: {
+  value: LaunchState
+  onChange: (v: LaunchState) => void
+  suggestions?: ConnectorServiceRefInfo[]
+  /** The 「为它创建服务」 panel; offered only for an existing registration on a supported OS. */
+  generate?: ReactNode
+}) {
   const set = (patch: Partial<LaunchState>) => onChange({ ...value, ...patch })
   const setRef = (patch: Partial<ConnectorServiceRefInfo>) => set({ ref: { ...value.ref, ...patch } })
   const opt = (mode: LaunchState['mode'], title: string, desc: string) => (
@@ -321,10 +339,12 @@ function LaunchFields({ value, onChange, suggestions }: { value: LaunchState; on
   )
   return (
     <div className="space-y-2">
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div className={`grid grid-cols-1 gap-2 sm:grid-cols-2 ${generate ? 'xl:grid-cols-3' : ''}`}>
         {opt('external', '自行管理', '程序由你自己运行（docker compose、NAS、远程服务器…），Dashbord 只做探活。')}
         {opt('service', '绑定本机系统服务', '程序已注册为 systemd / launchd / brew / docker 服务，可在面板里启动、停止、重启。')}
+        {generate && opt('generate', '为它创建服务', '本机只有可执行文件：生成 systemd 用户服务 / LaunchAgent 并绑定，进程归系统管理。')}
       </div>
+      {value.mode === 'generate' && generate}
       {value.mode === 'service' && (
         <div className="space-y-2 rounded-lg border border-hairline-soft p-3">
           {!!suggestions?.length && (
@@ -366,7 +386,177 @@ function LaunchFields({ value, onChange, suggestions }: { value: LaunchState; on
 }
 
 const launchBody = (l: LaunchState) =>
-  l.mode === 'service' ? { runtime_mode: 'service', service_ref: { ...l.ref, ref: l.ref.ref.trim() } } : { runtime_mode: 'external', clear_service: true }
+  l.mode === 'generate'
+    ? {} // bound by the generator itself
+    : l.mode === 'service'
+      ? { runtime_mode: 'service', service_ref: { ...l.ref, ref: l.ref.ref.trim() } }
+      : { runtime_mode: 'external', clear_service: true }
+
+// ---------------------------------------------------------------- 为它创建服务
+
+interface GenSupport {
+  supported: boolean
+  kind?: string
+  message?: string
+}
+let genSupport: Promise<GenSupport> | null = null
+function useGenSupport(): GenSupport | null {
+  const [v, setV] = useState<GenSupport | null>(null)
+  useEffect(() => {
+    genSupport ||= dyn<GenSupport>('/service-unit').catch(() => ({ supported: false, message: '无法读取本机服务能力' }))
+    let live = true
+    void genSupport.then((s) => live && setV(s))
+    return () => {
+      live = false
+    }
+  }, [])
+  return v
+}
+
+const linesOf = (s: string) =>
+  s
+    .split('\n')
+    .map((x) => x.trim())
+    .filter(Boolean)
+
+/** Prefill from the manifest's github_release hint (bin + args), if any. */
+function hintedSpec(c: DynamicConnectorInfo): ConnectorServiceSpec {
+  const gr = c.install_hints?.install?.methods?.find((m) => m.kind === 'github_release')
+  return { exec: gr?.bin ? `~/.local/bin/${gr.bin}` : '', args: gr?.args || [], autostart: true }
+}
+
+/**
+ * Generates a service for this connector's program on this device and binds it (plan §4.2). The
+ * process then belongs to systemd / launchd; Dashbord only starts / stops it on request.
+ */
+function ServiceGenPanel({ c, onNotify }: { c: DynamicConnectorInfo; onNotify: (msg: string, isError?: boolean) => void }) {
+  const support = useGenSupport()
+  const { confirm } = useShell()
+  const spec = c.local?.service_spec
+  const init = spec || hintedSpec(c)
+  const [exec, setExec] = useState(init.exec)
+  const [args, setArgs] = useState((init.args || []).join('\n'))
+  const [workDir, setWorkDir] = useState(init.work_dir || '')
+  const [env, setEnv] = useState(
+    Object.entries(init.env || {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join('\n'),
+  )
+  const [autostart, setAutostart] = useState(init.autostart)
+  const [start, setStart] = useState(true)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+
+  if (!support) return null
+  if (!support.supported) return <div className="rounded-lg border border-hairline-soft p-3 text-[12px] text-muted">{support.message}</div>
+
+  const envMap = () => {
+    const out: Record<string, string> = {}
+    for (const line of linesOf(env)) {
+      const i = line.indexOf('=')
+      if (i <= 0) throw new Error(`环境变量格式应为 KEY=VALUE：${line}`)
+      out[line.slice(0, i).trim()] = line.slice(i + 1)
+    }
+    return out
+  }
+  const save = async () => {
+    setBusy('save')
+    setError('')
+    try {
+      const v = await dyn<DynamicConnectorInfo & { note?: string }>(`/${enc(c.id)}/service-unit`, 'PUT', {
+        exec: exec.trim(),
+        args: args.split('\n').filter((a) => a.trim() !== ''),
+        work_dir: workDir.trim(),
+        env: envMap(),
+        autostart,
+        start,
+      })
+      putConnector(v)
+      onNotify(v.note || '已生成服务')
+      setTimeout(() => void refreshConnectors(), 2500)
+    } catch (e: any) {
+      setError(e.message)
+    } finally {
+      setBusy('')
+    }
+  }
+  const remove = () =>
+    confirm({
+      title: `删除生成的服务 ${spec?.ref}？`,
+      description: '会停止这个服务并删除 Dashbord 生成的服务文件，连接器改为「自行管理」。程序文件和它的数据不受影响。',
+      confirmLabel: '停止并删除',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          putConnector(await dyn<DynamicConnectorInfo>(`/${enc(c.id)}/service-unit`, 'DELETE'))
+          onNotify('已删除生成的服务')
+        } catch (e: any) {
+          onNotify(e.message, true)
+        }
+      },
+    })
+
+  return (
+    <div className="space-y-3 rounded-lg border border-hairline-soft p-3">
+      {spec?.ref && (
+        <div className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-surface-strong/50 p-2.5">
+          <div className="min-w-0 text-[12px]">
+            <div className="flex items-center gap-1.5 font-medium text-ink">
+              <FileCode2 className="h-3.5 w-3.5 shrink-0" />
+              已生成 {spec.kind === 'launchd' ? 'LaunchAgent' : 'systemd 用户服务'} <span className="truncate font-mono">{spec.ref}</span>
+            </div>
+            {spec.files?.map((f) => (
+              <div key={f} className="mt-0.5 break-all font-mono text-[11px] text-muted">
+                {f}
+              </div>
+            ))}
+          </div>
+          <button type="button" className="ui-btn text-tone-error hover:bg-tone-error-soft" disabled={!!busy} onClick={remove}>
+            <Trash2 className="h-3.5 w-3.5" /> 删除服务
+          </button>
+        </div>
+      )}
+      <label className="block">
+        <span className="ui-label">可执行文件</span>
+        <input className="ui-input font-mono" value={exec} placeholder="~/.local/bin/my-tool" onChange={(e) => setExec(e.target.value)} />
+      </label>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <label className="block">
+          <span className="ui-label">参数（每行一个，不经过 shell）</span>
+          <textarea className="ui-input min-h-[76px] font-mono" rows={3} value={args} placeholder={'serve\n--addr\n127.0.0.1:9090'} onChange={(e) => setArgs(e.target.value)} />
+        </label>
+        <label className="block">
+          <span className="ui-label">环境变量（KEY=VALUE，每行一个）</span>
+          <textarea className="ui-input min-h-[76px] font-mono" rows={3} value={env} placeholder="MY_TOOL_TOKEN=…" onChange={(e) => setEnv(e.target.value)} />
+        </label>
+      </div>
+      <label className="block">
+        <span className="ui-label">工作目录（可选，默认为可执行文件所在目录）</span>
+        <input className="ui-input font-mono" value={workDir} onChange={(e) => setWorkDir(e.target.value)} />
+      </label>
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[12px] text-body">
+        <label className="flex items-center gap-2">
+          <Switch checked={autostart} onChange={setAutostart} label="开机自动启动" />
+          {support.kind === 'launchd' ? '登录时自动启动' : '开机自动启动'}
+        </label>
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={start} onChange={(e) => setStart(e.target.checked)} />
+          保存后立即{spec?.ref ? '重启' : '启动'}
+        </label>
+      </div>
+      <div className="text-[11.5px] leading-relaxed text-muted-soft">
+        环境变量写入权限为 0600 的独立文件，只保存在这台设备，不会同步。如果程序现在正手动运行，请先停止它，以免端口冲突。
+      </div>
+      {error && <ErrorLine msg={error} />}
+      <div className="flex justify-end">
+        <button type="button" className="ui-btn ui-btn-primary" disabled={!!busy || !exec.trim()} onClick={save}>
+          {busy === 'save' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+          {spec?.ref ? '重新生成' : '生成服务'}
+        </button>
+      </div>
+    </div>
+  )
+}
 
 // ---------------------------------------------------------------- add wizard
 
@@ -593,10 +783,7 @@ function TrustFlow({ c, onDone, onNotify }: { c: DynamicConnectorInfo; onDone: (
   const perDevice = c.scope === 'per_device'
   const [override, setOverride] = useState(c.local?.override_base_url || (perDevice ? c.base_url : ''))
   const [useOverride, setUseOverride] = useState(perDevice || !!c.local?.override_base_url)
-  const [launch, setLaunch] = useState<LaunchState>(() => ({
-    mode: c.local?.runtime_mode === 'service' ? 'service' : 'external',
-    ref: c.local?.service_ref ? { ...c.local.service_ref } : c.install_hints?.services?.[0] ? { ...c.install_hints.services[0] } : emptyRef(),
-  }))
+  const [launch, setLaunch] = useState<LaunchState>(() => launchOf(c))
   const [preview, setPreview] = useState<TrustPreview | null>(null)
   const [grants, setGrants] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
@@ -663,7 +850,9 @@ function TrustFlow({ c, onDone, onNotify }: { c: DynamicConnectorInfo; onDone: (
         </div>
       )}
       {first && perDevice && <InstallHintsPanel id={c.id} hints={c.install_hints} />}
-      {first && <LaunchFields value={launch} onChange={setLaunch} suggestions={c.install_hints?.services} />}
+      {first && (
+        <LaunchFields value={launch} onChange={setLaunch} suggestions={c.install_hints?.services} generate={<ServiceGenPanel c={c} onNotify={onNotify} />} />
+      )}
 
       {preview && (
         <div className="space-y-2.5 rounded-lg border border-hairline p-3">
@@ -801,11 +990,14 @@ export function DynamicConnectorDetail({ c, onRemoved, onNotify }: { c: DynamicC
     confirm({
       title: `删除外部连接器「${c.name}」？`,
       description: '会从所有同步的设备上移除这条登记，并清除本机的启用状态与缓存。不会停止或卸载外部程序，它自己的数据也不受影响。',
+      options: c.local?.service_spec?.ref
+        ? [{ id: 'service', label: '同时停止并删除这台设备上生成的服务', hint: c.local.service_spec.ref, defaultChecked: false, danger: true }]
+        : undefined,
       confirmLabel: '删除',
       danger: true,
-      onConfirm: async () => {
+      onConfirm: async (checked) => {
         try {
-          await dyn(`/${enc(c.id)}`, 'DELETE')
+          await dyn(`/${enc(c.id)}${checked.service ? '?remove_service=1' : ''}`, 'DELETE')
           await refreshConnectors()
           onNotify(`已删除 ${c.name}`)
           onRemoved()
@@ -848,7 +1040,7 @@ export function DynamicConnectorDetail({ c, onRemoved, onNotify }: { c: DynamicC
               : c.trust_reason || '地址或程序身份变化了，为安全起见已暂停加载它的界面。'
           }
         >
-          <TrustFlow key={c.id + c.local_state + c.updated_at} c={c} onDone={() => void refreshConnectors()} onNotify={onNotify} />
+          <TrustFlow key={[c.id, c.local_state, c.updated_at, c.local?.service_ref?.ref].join('|')} c={c} onDone={() => void refreshConnectors()} onNotify={onNotify} />
         </Section>
       )}
 
@@ -888,7 +1080,7 @@ export function DynamicConnectorDetail({ c, onRemoved, onNotify }: { c: DynamicC
           }
         >
           <ConnectorServiceControls c={c} onNotify={onNotify} />
-          <LocalSettings c={c} busy={busy} act={act} />
+          <LocalSettings key={c.local?.service_ref?.ref || ''} c={c} busy={busy} act={act} onNotify={onNotify} />
         </Section>
       )}
 
@@ -921,13 +1113,14 @@ export function DynamicConnectorDetail({ c, onRemoved, onNotify }: { c: DynamicC
 
 type Act = (key: string, fn: () => Promise<DynamicConnectorInfo | void>, ok?: string) => Promise<void>
 
-function LocalSettings({ c, busy, act }: { c: DynamicConnectorInfo; busy: string; act: Act }) {
+function LocalSettings({ c, busy, act, onNotify }: { c: DynamicConnectorInfo; busy: string; act: Act; onNotify: (msg: string, isError?: boolean) => void }) {
   const [override, setOverride] = useState(c.local?.override_base_url || '')
-  const [launch, setLaunch] = useState<LaunchState>({ mode: c.local?.runtime_mode || 'external', ref: c.local?.service_ref ? { ...c.local.service_ref } : c.services?.[0] ? { ...c.services[0] } : emptyRef() })
+  const [launch, setLaunch] = useState<LaunchState>(() => launchOf(c))
   const [dev, setDev] = useState(!!c.local?.dev_mode)
+  const curMode = launchOf(c).mode
   const dirty =
     override.trim() !== (c.local?.override_base_url || '') ||
-    launch.mode !== (c.local?.runtime_mode || 'external') ||
+    (launch.mode !== curMode && launch.mode !== 'generate') ||
     (launch.mode === 'service' && launch.ref.ref.trim() !== (c.local?.service_ref?.ref || '')) ||
     (launch.mode === 'service' && launch.ref.kind !== (c.local?.service_ref?.kind || 'systemd'))
   return (
@@ -937,7 +1130,7 @@ function LocalSettings({ c, busy, act }: { c: DynamicConnectorInfo; busy: string
         <input className="ui-input font-mono" value={override} placeholder={c.scope === 'per_device' ? c.base_url : `留空则使用 ${c.base_url}`} onChange={(e) => setOverride(e.target.value)} />
         <span className="mt-1 block text-[11.5px] text-muted">改地址后会重新核对程序身份；不一致时暂停加载界面。</span>
       </label>
-      <LaunchFields value={launch} onChange={setLaunch} suggestions={c.services} />
+      <LaunchFields value={launch} onChange={setLaunch} suggestions={c.services} generate={<ServiceGenPanel c={c} onNotify={onNotify} />} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <label className="flex items-center gap-2 text-[12px] text-body">
           <Switch

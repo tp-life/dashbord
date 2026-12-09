@@ -91,10 +91,17 @@ Dashbord **不托管外部程序的进程**：
 
 - 停用或删除连接器，只会断开它与 Dashbord 的连接，不会停止或卸载程序。
 - 程序可以由用户自己管理（docker compose、NAS 等），也可以在本机绑定一个现成的 systemd、launchd、brew 或 docker 服务。绑定后，可以在面板里启动、停止或重启它。
+- 本机只有可执行文件时，可以选「为它创建服务」：填写可执行文件、参数（每行一个，不经过 shell）、工作目录和环境变量，Dashbord 生成服务并自动绑定：
+  - Linux：生成 systemd 用户服务 `~/.config/systemd/user/dashbord-connector-<id>.service`。环境变量写在同目录权限为 0600 的 `.env` 文件里，不写进 unit 正文。勾选开机自启且账户没有开启 linger 时，会提示执行 `loginctl enable-linger`。
+  - macOS：生成 LaunchAgent `~/Library/LaunchAgents/com.dashbord.connector.<id>.plist`。
+  - 进程归 systemd / launchd 管理，不是 Dashbord 的子进程。生成参数只保存在这台设备，不同步。需要「本机服务」能力，服务器模式下默认关闭。以 root 运行 Dashbord 时不提供此功能。
+  - 对于来自其他设备的「每机一份」连接器，可以在启用之前先创建服务，把程序跑起来，再探测并确认。
+  - 删除连接器时，可以勾选「同时停止并删除这台设备上生成的服务」（默认不勾选）。只会删除 Dashbord 生成的、带 `dashbord-connector` 前缀的服务。
 - 程序应该在前台运行，收到 SIGTERM 时正常退出，以便由服务管理器托管。
 - 服务器模式下，默认不允许访问 127.0.0.1 和局域网地址（需要开启内网访问能力）。
 
 ## 6. 开发调试
 
-- 打开扩展中心 › 连接器 › 本机 › **开发模式** 后，界面资源不再缓存，修改后点「刷新清单」即可重新加载。
+- 打开扩展中心 › 连接器 › 本机 › **开发模式** 后，界面资源不再缓存。Dashbord 每 2 秒检查一次清单，以及这台设备已加载过的界面文件。任何一个有变化，打开着的页面都会自动重新加载连接器界面。不改文件时，也可以点「刷新清单」强制重载。
+- 示例程序支持 `--ui-dir ./ui`，直接从磁盘提供界面文件，方便边改边看：`go run ./examples/connectors/task-shelf --ui-dir examples/connectors/task-shelf/ui`。
 - 在地址后加上 `?safe_mode=1` 打开面板，不会加载任何插件或连接器。

@@ -27,6 +27,7 @@ type upstream struct {
 	lastReq  http.Header
 	lastPath string
 	token    string
+	js       string // body of /dashbord-ui/index.js ("" = default)
 }
 
 func newUpstream(t *testing.T, id string) *upstream {
@@ -57,7 +58,11 @@ func newUpstream(t *testing.T, id string) *upstream {
 			_ = json.NewEncoder(w).Encode(map[string]any{"method": r.Method, "body": string(body)})
 		case r.URL.Path == "/dashbord-ui/index.js":
 			w.Header().Set("Content-Type", "text/plain")
-			w.Write([]byte("export function activate(){}"))
+			if u.js != "" {
+				w.Write([]byte(u.js))
+			} else {
+				w.Write([]byte("export function activate(){}"))
+			}
 		default:
 			http.NotFound(w, r)
 		}
