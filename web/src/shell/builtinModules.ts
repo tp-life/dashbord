@@ -1,4 +1,5 @@
 import {
+  Bookmark,
   BookOpenCheck,
   CalendarDays,
   CandlestickChart,
@@ -76,6 +77,16 @@ export const BUILTIN_MODULES: readonly BuiltinModuleDef[] = [
     group: '效率',
     defaultEnabled: true,
     widgets: ['notes'],
+  },
+  {
+    id: 'collect',
+    label: '收藏',
+    sub: '链接、摘抄、视频、音频与文件',
+    icon: Bookmark,
+    group: '效率',
+    defaultEnabled: false,
+    isNew: true,
+    widgets: ['collect', 'collect-review'],
   },
   {
     id: 'rss',

@@ -31,7 +31,7 @@ import { articleTitle, rssApi, type Article } from '../modules/rss/api'
 import { startPolling } from '../hooks/usePolling'
 
 /** Modules rendered as rich interactive widgets on the home page rather than summary metric cards. */
-export const WIDGET_MODULES = new Set(['schedule', 'notes', 'rss', 'market', 'hot', 'practice', 'codelab', 'devtools'])
+export const WIDGET_MODULES = new Set(['schedule', 'notes', 'rss', 'collect', 'market', 'hot', 'practice', 'codelab', 'devtools'])
 
 export function Widget({
   title,

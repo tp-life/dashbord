@@ -6,6 +6,7 @@
  */
 const SHELL_CACHE = 'dashbord-shell-v1'
 const ASSET_CACHE = 'dashbord-assets-v1'
+const SHARE_CACHE = 'dashbord-share-v1'
 const SHELL_URLS = ['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/favicon.svg']
 
 self.addEventListener('install', (event) => {
@@ -21,13 +22,51 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== SHELL_CACHE && k !== ASSET_CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k !== SHELL_CACHE && k !== ASSET_CACHE && k !== SHARE_CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   )
 })
 
+/*
+ * Web Share Target (manifest "share_target"): the system share sheet posts the shared
+ * url/title/text (and files) to /share-target. Files are parked in SHARE_CACHE for the page to
+ * pick up; the app then opens its quick-collect dialog via "#collect/new?…".
+ */
+async function handleShare(req) {
+  let form
+  try {
+    form = await req.formData()
+  } catch {
+    return Response.redirect('/#collect', 303)
+  }
+  const p = new URLSearchParams({ source: 'share' })
+  for (const k of ['url', 'title', 'text']) {
+    const v = form.get(k)
+    if (typeof v === 'string' && v.trim()) p.set(k, v.trim())
+  }
+  const files = form.getAll('files').filter((f) => f && typeof f === 'object' && f.size > 0)
+  if (files.length) {
+    const cache = await caches.open(SHARE_CACHE)
+    const stamp = Date.now()
+    await Promise.all(
+      files.slice(0, 10).map((f, i) =>
+        cache.put(
+          `/__share/${stamp}/${i}`,
+          new Response(f, { headers: { 'Content-Type': f.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(f.name || 'file') } }),
+        ),
+      ),
+    )
+    p.set('files', String(stamp))
+  }
+  return Response.redirect('/#collect/new?' + p.toString(), 303)
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request
+  if (req.method === 'POST' && new URL(req.url).pathname === '/share-target') {
+    event.respondWith(handleShare(req))
+    return
+  }
   if (req.method !== 'GET') return
   const url = new URL(req.url)
   if (url.origin !== self.location.origin) return

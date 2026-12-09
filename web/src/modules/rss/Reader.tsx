@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, Bookmark, BookmarkCheck, BookOpen, Circle, CircleDot, ExternalLink, FileDown, Languages, Loader2, RotateCcw, Square, Star } from 'lucide-react'
 import { useShell } from '../../shell/context'
+import { useFeatures } from '../../shell/features'
+import { CollectButton } from '../collect/Button'
 import { useViewLater } from '../../shell/later'
 import { EpisodePlayerCard } from '../../components/AudioDock'
 import { EmptyState } from '../../ui/kit'
@@ -51,6 +53,7 @@ export function Reader({
 }) {
   const { notify } = useShell()
   const { isLater, toggleLater } = useViewLater()
+  const collectOn = useFeatures().enabled('collect')
   const [a, setA] = useState<ArticleDetail | null>(null)
   const [err, setErr] = useState('')
   const [version, setVersion] = useState<ReadingVersion>('original')
@@ -232,9 +235,13 @@ export function Reader({
             >
               {isLater(a.id) ? <BookmarkCheck className="h-4 w-4" /> : <Bookmark className="h-4 w-4" />}
             </button>
-            <button type="button" className="ui-icon-btn" onClick={toggleStar} title={a.starred ? '取消收藏 (s)' : '收藏 (s)'} aria-label={a.starred ? '取消收藏' : '收藏'} aria-pressed={a.starred}>
-              <Star className={`h-4 w-4 ${a.starred ? 'fill-current text-tone-warn' : ''}`} />
-            </button>
+            {collectOn ? (
+              <CollectButton rssArticleId={a.id} className="ui-icon-btn" />
+            ) : (
+              <button type="button" className="ui-icon-btn" onClick={toggleStar} title={a.starred ? '取消收藏 (s)' : '收藏 (s)'} aria-label={a.starred ? '取消收藏' : '收藏'} aria-pressed={a.starred}>
+                <Star className={`h-4 w-4 ${a.starred ? 'fill-current text-tone-warn' : ''}`} />
+              </button>
+            )}
             <button type="button" className="ui-icon-btn" onClick={toggleRead} title={a.read ? '标为未读 (m)' : '标为已读 (m)'} aria-label={a.read ? '标为未读' : '标为已读'}>
               {a.read ? <Circle className="h-4 w-4" /> : <CircleDot className="h-4 w-4 text-primary" />}
             </button>

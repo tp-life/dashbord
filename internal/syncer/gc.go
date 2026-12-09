@@ -39,6 +39,9 @@ func summarizeObjects(objs []ObjectInfo, quotaMB int) UsageReport {
 		switch {
 		case len(parts) >= 2 && parts[0] == "sync":
 			rep.ByModule[parts[1]] += o.Size
+		case len(parts) >= 3 && parts[0] == "blobs":
+			// Optional file content channels (e.g. blobs/collect/<sha256>) count toward their module.
+			rep.ByModule[parts[1]] += o.Size
 		case len(parts) >= 2 && parts[0] == "backups":
 			rep.ByBackup[parts[1]] += o.Size
 		}

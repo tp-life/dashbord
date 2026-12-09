@@ -26,6 +26,7 @@ import {
 } from '../shell/audio'
 import { useViewLater } from '../shell/later'
 import { usePresence } from '../shell/motion'
+import { TrackCollectButton } from '../modules/collect/Button'
 
 function CoverThumb({ image, playing, size = 'md' }: { image?: string; playing?: boolean; size?: 'sm' | 'md' | 'lg' }) {
   const [broken, setBroken] = useState(false)
@@ -474,6 +475,7 @@ export function AudioFloatingDock() {
           >
             {inLater ? <BookmarkCheck className="h-3.5 w-3.5" /> : <Bookmark className="h-3.5 w-3.5" />}
           </button>
+          <TrackCollectButton articleId={track.articleId} className="ui-icon-btn h-6 w-6" />
           <button
             type="button"
             onClick={() => setCollapsed(true)}

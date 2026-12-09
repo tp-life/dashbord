@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
+  Bookmark,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
@@ -50,6 +51,8 @@ import { PluginWidget } from '../plugins/PluginWidget'
 import { pluginIcon } from '../plugins/icons'
 
 // Widgets of opt-in modules live in those modules' chunks; load them only when the widget is shown.
+const CollectRecentWidget = lazy(() => import('../modules/collect/Widgets').then((m) => ({ default: m.CollectRecentWidget })))
+const CollectReviewWidget = lazy(() => import('../modules/collect/Widgets').then((m) => ({ default: m.CollectReviewWidget })))
 const HotRisingWidget = lazy(() => import('../modules/hot/HotModule').then((m) => ({ default: m.HotRisingWidget })))
 const PracticeTodayWidget = lazy(() => import('../modules/practice/PracticeModule').then((m) => ({ default: m.PracticeTodayWidget })))
 const CodelabReadingWidget = lazy(() => import('../modules/codelab/CodelabModule').then((m) => ({ default: m.CodelabReadingWidget })))
@@ -462,7 +465,7 @@ function setCompactDragGhost(e: React.DragEvent, title: string) {
 
 function buildDefaultOrder(summaries: ModuleSummary[]): string[] {
   const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id)).map((s) => s.module_id)
-  const out = [GETTING_STARTED_BLOCK, 'alerts', 'warnings', 'schedule', 'notes', 'github-trending', 'rss', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
+  const out = [GETTING_STARTED_BLOCK, 'alerts', 'warnings', 'schedule', 'notes', 'github-trending', 'rss', 'collect', 'collect-review', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
   return Array.from(new Set(out))
 }
 
@@ -637,6 +640,30 @@ export function HomeModule({ active }: { active: boolean }) {
         icon: Rss,
         defaultSpan: 6,
         render: () => <RSSWidget active={active} />,
+      })
+    }
+    if (summaries.some((s) => s.module_id === 'collect')) {
+      map.set('collect', {
+        id: 'collect',
+        title: '最近收藏',
+        icon: Bookmark,
+        defaultSpan: 4,
+        render: () => (
+          <Suspense fallback={null}>
+            <CollectRecentWidget active={active} />
+          </Suspense>
+        ),
+      })
+      map.set('collect-review', {
+        id: 'collect-review',
+        title: '随机回顾',
+        icon: Sparkles,
+        defaultSpan: 4,
+        render: () => (
+          <Suspense fallback={null}>
+            <CollectReviewWidget active={active} />
+          </Suspense>
+        ),
       })
     }
     if (summaries.some((s) => s.module_id === 'hot')) {

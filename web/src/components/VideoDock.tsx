@@ -19,6 +19,7 @@ import { useEscape } from '../hooks/useEscape'
 import { openArticle } from '../modules/rss/api'
 import { useViewLater } from '../shell/later'
 import { useVideoPlayer } from '../shell/video'
+import { TrackCollectButton } from '../modules/collect/Button'
 
 interface DragPos {
   x: number
@@ -385,6 +386,7 @@ export function VideoFloatingDock() {
               >
                 {inLater ? <BookmarkCheck className="h-3.5 w-3.5" /> : <Bookmark className="h-3.5 w-3.5" />}
               </button>
+              <TrackCollectButton articleId={track.articleId} className="ui-icon-btn h-6 w-6" />
               {hasMatchingSlot && userPinnedMini && (
                 <button
                   type="button"

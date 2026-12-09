@@ -42,6 +42,8 @@ type Module struct {
 	Market MarketSource
 	// Warnings lets rendered notes show embedded warning text/level (set in main; may be nil).
 	Warnings WarningSource
+	// Collect renders embedded 收藏 blocks as static cards in published notes (set in main; may be nil).
+	Collect CollectSource
 	// IsEnabled reports whether the notes feature is enabled on this device (nil = always enabled).
 	IsEnabled func() bool
 	// OnPurged is optionally invoked when a note is permanently purged (e.g. warnings.DetachNote).
@@ -419,6 +421,7 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if !n.Locked {
 		m.st.RebuildWarningNoteRefs(n.ID, n.Content)
+		m.st.RebuildCollectNoteEmbeds(n.ID, n.Content)
 	}
 	m.changed(n.ID)
 	httpx.WriteJSON(w, http.StatusOK, n)
@@ -766,7 +769,7 @@ func (m *Module) pageOptions() PageOptions {
 	if err != nil {
 		ns = store.DefaultNotesSettings()
 	}
-	return PageOptions{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Wide: ns.Width == "wide", Calendar: m.Calendar, Market: m.Market, Warnings: m.Warnings}
+	return PageOptions{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Wide: ns.Width == "wide", Calendar: m.Calendar, Market: m.Market, Warnings: m.Warnings, Collect: m.Collect}
 }
 
 func (m *Module) hostName(id string) string {

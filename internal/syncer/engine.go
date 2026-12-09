@@ -1753,9 +1753,40 @@ func (e *Engine) emitModuleChanged(mod string) {
 		e.Events.Publish(events.Event{Type: events.TypeCodelabChanged, Source: e.ID(), Summary: "同步更新源码阅读记录"})
 	case store.SyncModDevtools:
 		e.Events.Publish(events.Event{Type: events.TypeDevtoolsChanged, Source: e.ID(), Summary: "同步更新开发工具配置"})
+	case store.SyncModCollect:
+		e.Events.Publish(events.Event{Type: events.TypeCollectChanged, Source: e.ID(), Summary: "同步更新收藏"})
 	case store.SyncModConnectors:
 		// The connector manager reads registrations from the store on every request and health
 		// tick, so only the browser needs telling (extension center, rail, workbench widgets).
 		e.Events.Publish(events.Event{Type: events.TypeConnectorsChanged, Source: e.ID(), Summary: "同步更新外部连接器登记", Data: events.PluginChange{Source: "sync"}})
 	}
+}
+
+// BlobChannel opens the encrypted sync bucket for optional per-module file content (collect files at
+// blobs/collect/<sha256>). It requires sync to be configured and enabled with the collect module
+// selected; the returned key is the current sync encryption key (callers Seal with the object key as
+// AAD, exactly like log batches).
+func (e *Engine) BlobChannel(ctx context.Context) (Backend, []byte, error) {
+	cfg, err := e.st.GetSyncSettings()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !isConfigured(cfg) {
+		return nil, nil, errors.New("多端同步尚未配置")
+	}
+	if !cfg.Enabled {
+		return nil, nil, errors.New("多端同步未启用")
+	}
+	if !cfg.Modules.Enabled(store.SyncModCollect) {
+		return nil, nil, errors.New("同步设置中未勾选「收藏」")
+	}
+	be, err := e.backendFor(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	key, _, _, err := e.loadOrVerifyKey(ctx, be, cfg, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	return be, key, nil
 }

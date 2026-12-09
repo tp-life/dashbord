@@ -5,6 +5,7 @@ import { PluginKey } from '@tiptap/pm/state'
 import { toDateInput } from '../schedule/dates'
 import { insertCalendar } from './rich'
 import {
+  BookmarkPlus,
   CalendarClock,
   CalendarDays,
   CalendarRange,
@@ -122,6 +123,8 @@ export function slashItems(extra: {
   insertMarket?: (editor: Editor, range: Range) => void
   /** Reader integration: quote an article / insert an AI summary of one. */
   insertArticle?: (editor: Editor, range: Range, mode: 'quote' | 'summary') => void
+  /** Collect integration: pick a collect item and embed it as a block. */
+  insertCollect?: (editor: Editor, range: Range) => void
   /** Self-warning integration: create a linked warning and insert a warning block (hidden on locked notes). */
   insertWarning?: (editor: Editor, range: Range) => void
   /** Practice integration: generate candidate knowledge cards from selected/current text. */
@@ -447,6 +450,16 @@ export function slashItems(extra: {
       },
     )
   }
+  if (extra.insertCollect)
+    items.push({
+      id: 'collect',
+      title: '收藏',
+      hint: '从收藏里选一条，嵌入为卡片（随收藏更新）',
+      icon: BookmarkPlus,
+      keywords: 'collect bookmark favorite sc shoucang 收藏 书签 摘抄 引用',
+      group: '媒体与引用',
+      run: extra.insertCollect,
+    })
   if (extra.newSubPage)
     items.push({
       id: 'page',

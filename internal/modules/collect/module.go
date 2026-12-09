@@ -1,0 +1,825 @@
+// Package collect implements the 收藏 module (docs/plans/collect.md): links, text excerpts, videos,
+// audio and files with tags, short remarks, web snapshots, note bridging and optional encrypted file
+// content sync.
+//
+// Multi-device sync (AGENTS.md 1.1-2): own sync module "collect" (internal/syncer/adapters/collect.go).
+// File content goes through a separate optional channel (blobs.go); machine-local preferences
+// (store.CollectLocalKey) are excluded from sync.
+package collect
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"math/rand/v2"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"dashbord/internal/events"
+	"dashbord/internal/httpx"
+	"dashbord/internal/module"
+	"dashbord/internal/store"
+	"dashbord/internal/syncer"
+
+	"github.com/go-chi/chi/v5"
+)
+
+// NoteSink creates notes from collect items (notes.Module).
+type NoteSink interface {
+	CreateFromMarkdown(parentID, title, md string) (*store.Note, error)
+}
+
+// PageTools is provided by the reader module: readable-article extraction and proxy-aware clients.
+type PageTools interface {
+	ExtractPage(ctx context.Context, pageURL string) (string, error)
+	ClientFor(ctx context.Context, rawURL string) *http.Client
+}
+
+// BlobChannel gives access to the encrypted sync bucket for optional file content sync.
+type BlobChannel interface {
+	BlobChannel(ctx context.Context) (syncer.Backend, []byte, error)
+}
+
+// Module implements module.Module, module.Lifecycle and module.Summarizer.
+type Module struct {
+	st      *store.Store
+	Events  *events.Bus
+	Notes   NoteSink
+	Pages   PageTools
+	Blobs   BlobChannel
+	DataDir string
+	// PublicOnly reports whether metadata fetches must refuse private addresses (server mode).
+	PublicOnly func() bool
+	// DeviceName labels files uploaded here ("此文件只在 <设备> 上").
+	DeviceName func() string
+
+	fetchMu sync.Mutex
+	stopMu  sync.Mutex
+	stop    chan struct{}
+	done    chan struct{}
+	pullMu  sync.Mutex
+	pulling map[string]chan struct{}
+	kick    chan struct{}
+	lastGC  time.Time
+}
+
+// New creates the module; dataDir is the panel data directory (blobs live under collect/blobs).
+func New(st *store.Store, dataDir string) *Module {
+	return &Module{st: st, DataDir: dataDir, pulling: map[string]chan struct{}{}, kick: make(chan struct{}, 1)}
+}
+
+func (m *Module) ID() string { return "collect" }
+
+func (m *Module) Manifest() module.Manifest {
+	return module.Manifest{ID: m.ID(), Title: "收藏", Description: "链接、摘抄、视频、音频与文件收藏", Kind: module.KindBuiltin, Enabled: true, State: "ok"}
+}
+
+func (m *Module) Close() error {
+	m.Stop()
+	return nil
+}
+
+func (m *Module) changed(summary string) {
+	if m.Events != nil {
+		m.Events.Publish(events.Event{Type: events.TypeCollectChanged, Source: m.ID(), Summary: summary})
+	}
+}
+
+func (m *Module) blobDir() string { return filepath.Join(m.DataDir, "collect", "blobs") }
+
+// Summary reports counts for the workbench.
+func (m *Module) Summary(_ context.Context) (module.Summary, error) {
+	c, err := m.st.CountCollect()
+	if err != nil {
+		return module.Summary{}, err
+	}
+	week := 0
+	if items, _, err := m.st.ListCollectItems(store.CollectFilter{Sort: "created_plain", Limit: 200, Archived: "all"}); err == nil {
+		since := time.Now().AddDate(0, 0, -7)
+		for _, it := range items {
+			if it.CreatedAt.After(since) {
+				week++
+			}
+		}
+	}
+	headline := "还没有收藏"
+	if c.All > 0 {
+		headline = fmt.Sprintf("共 %d 条收藏，本周新增 %d 条", c.All, week)
+	}
+	return module.Summary{
+		ModuleID: m.ID(), Title: "收藏", Kind: module.KindBuiltin, State: module.ToneOK, Headline: headline, UpdatedAt: time.Now().UTC(),
+		Metrics: []module.Metric{
+			{Key: "all", Label: "全部", Value: strconv.Itoa(c.All)},
+			{Key: "week", Label: "本周新增", Value: strconv.Itoa(week)},
+			{Key: "pinned", Label: "置顶", Value: strconv.Itoa(c.Pinned)},
+		},
+	}, nil
+}
+
+// Mount registers /api/collect routes.
+func (m *Module) Mount(r chi.Router) {
+	r.Route("/collect", func(r chi.Router) {
+		r.Get("/items", m.handleList)
+		r.Post("/items", m.handleCreate)
+		r.Post("/items/batch", m.handleBatch)
+		r.Get("/items/{id}", m.handleGet)
+		r.Patch("/items/{id}", m.handleUpdate)
+		r.Delete("/items/{id}", m.handleDelete)
+		r.Post("/items/{id}/refresh-meta", m.handleRefreshMeta)
+		r.Get("/items/{id}/snapshot", m.handleGetSnapshot)
+		r.Post("/items/{id}/snapshot", m.handleSaveSnapshot)
+		r.Delete("/items/{id}/snapshot", m.handleDeleteSnapshot)
+		r.Post("/items/{id}/to-note", m.handleToNote)
+		r.Post("/items/{id}/merge", m.handleMergeInto)
+		r.Get("/counts", m.handleCounts)
+		r.Get("/review", m.handleReview)
+		r.Get("/lookup", m.handleLookup)
+		r.Post("/lookup", m.handleLookupBatch)
+		r.Post("/lookup/rss", m.handleLookupRSS)
+		r.Post("/from-rss/{articleID}", m.handleFromRSS)
+		r.Get("/tags", m.handleTags)
+		r.Post("/tags", m.handleCreateTag)
+		r.Put("/tags/order", m.handleReorderTags)
+		r.Patch("/tags/{id}", m.handleUpdateTag)
+		r.Delete("/tags/{id}", m.handleDeleteTag)
+		r.Post("/tags/{id}/merge", m.handleMergeTag)
+		r.Post("/fetch-meta", m.handleFetchMeta)
+		r.Get("/settings", m.handleGetSettings)
+		r.Put("/settings", m.handlePutSettings)
+		r.Post("/blobs", m.handleUpload)
+		r.Get("/blobs/{sha}", m.handleBlob)
+		r.Post("/blobs/{sha}/pull", m.handlePullBlob)
+		r.Get("/files/status", m.handleFilesStatus)
+	})
+}
+
+func decode(w http.ResponseWriter, r *http.Request, dest any) error {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(dest); err != nil {
+		return fmt.Errorf("请求格式错误: %w", err)
+	}
+	return nil
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		httpx.WriteErr(w, http.StatusNotFound, errors.New("收藏不存在或已被删除"))
+	case errors.Is(err, store.ErrCollectTagTaken):
+		httpx.WriteErr(w, http.StatusConflict, errors.New("已有同名标签，可以合并到已有标签"))
+	case errors.Is(err, store.ErrCollectInvalid), errors.Is(err, errBadRequest):
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+	case errors.Is(err, module.ErrModuleDisabled):
+		httpx.WriteErr(w, http.StatusConflict, errors.New("笔记模块已停用"))
+	default:
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+	}
+}
+
+var errBadRequest = errors.New("bad request")
+
+// ---------------------------------------------------------------- items
+
+func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := store.CollectFilter{
+		Kind: q.Get("kind"), TagID: q.Get("tag"), Source: q.Get("source"), Archived: q.Get("archived"),
+		Pinned: q.Get("pinned") == "1", Sort: q.Get("sort"), Cursor: q.Get("cursor"),
+	}
+	f.Limit, _ = strconv.Atoi(q.Get("limit"))
+	store.ParseCollectQuery(q.Get("q"), &f)
+	items, next, err := m.st.ListCollectItems(f)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items, "next": next})
+}
+
+func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
+	it, err := m.st.GetCollectItem(chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, it)
+}
+
+type createBody struct {
+	store.CollectItemInput
+	Snapshot    bool `json:"snapshot"`     // also save the readable page body
+	FetchMeta   bool `json:"fetch_meta"`   // fill missing title / site / cover from the page
+	AllowDup    bool `json:"allow_dup"`    // create even when the URL is already collected
+	RemoveLater bool `json:"remove_later"` // drop the RSS view-later flag of meta.rss_article_id
+}
+
+func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
+	var b createBody
+	if err := decode(w, r, &b); err != nil {
+		writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
+		return
+	}
+	in := b.CollectItemInput
+	if in.Meta == nil {
+		in.Meta = map[string]any{}
+	}
+	// The local article ID is machine-specific: use it for the view-later flag, never store it.
+	laterArticle, _ := in.Meta["rss_article_id"].(string)
+	delete(in.Meta, "rss_article_id")
+	// Duplicate links: only for link-like items with a manual source (excerpts may quote one page many
+	// times; deterministic sources such as "rss:…" converge on one item by ID instead).
+	if !b.AllowDup && in.URL != "" && in.Kind != "text" && in.FileSHA256 == "" && !strings.Contains(in.Source, ":") {
+		if dups := linkDuplicates(m.st, in.URL); len(dups) > 0 {
+			httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": "已收藏过这个链接", "duplicates": dups})
+			return
+		}
+	}
+	if b.FetchMeta && in.URL != "" {
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		if meta, err := m.fetchMeta(ctx, in.URL); err == nil {
+			applyMeta(&in, meta)
+		}
+		cancel()
+	}
+	if in.FileSHA256 != "" {
+		if _, ok := in.Meta["origin_device"]; !ok && m.DeviceName != nil {
+			in.Meta["origin_device"] = m.DeviceName()
+		}
+	}
+	it, existed, err := m.st.CreateCollectItem(in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !existed && b.Snapshot && it.URL != "" && m.Pages != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		if body, err := m.Pages.ExtractPage(ctx, it.URL); err == nil {
+			_ = m.st.SaveCollectSnapshot(it.ID, body)
+		}
+		cancel()
+		it, _ = m.st.GetCollectItem(it.ID)
+	}
+	if b.RemoveLater && laterArticle != "" {
+		no := false
+		_ = m.st.SetRSSArticleFlags(laterArticle, nil, nil, &no)
+	}
+	if !existed {
+		m.changed("收藏: " + it.Title)
+		m.kickWorker()
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"item": it, "existed": existed})
+}
+
+func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
+	var p store.CollectItemPatch
+	if err := decode(w, r, &p); err != nil {
+		writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
+		return
+	}
+	it, err := m.st.UpdateCollectItem(chi.URLParam(r, "id"), p)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	m.changed("更新收藏: " + it.Title)
+	httpx.WriteJSON(w, http.StatusOK, it)
+}
+
+func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
+	if err := m.st.DeleteCollectItem(chi.URLParam(r, "id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	m.changed("删除收藏")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (m *Module) handleBatch(w http.ResponseWriter, r *http.Request) {
+	var b store.CollectBatch
+	if err := decode(w, r, &b); err != nil {
+		writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
+		return
+	}
+	n, err := m.st.BatchCollect(b)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	m.changed(fmt.Sprintf("批量操作 %d 条收藏", n))
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"changed": n})
+}
+
+// handleMergeInto merges note and tags of item {id} into target and deletes {id} (duplicate resolution).
+func (m *Module) handleMergeInto(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Target string `json:"target"`
+	}
+	if err := decode(w, r, &b); err != nil || b.Target == "" {
+		writeErr(w, fmt.Errorf("%w: 需要目标收藏", errBadRequest))
+		return
+	}
+	src, err := m.st.GetCollectItem(chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	dst, err := m.st.GetCollectItem(b.Target)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	it, err := mergeInto(m.st, dst, src.Note, src.TagIDs)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	_ = m.st.DeleteCollectItem(src.ID)
+	m.changed("合并收藏: " + it.Title)
+	httpx.WriteJSON(w, http.StatusOK, it)
+}
+
+func mergeInto(st *store.Store, dst *store.CollectItem, note string, tagIDs []string) (*store.CollectItem, error) {
+	p := store.CollectItemPatch{}
+	note = strings.TrimSpace(note)
+	if note != "" && !strings.Contains(dst.Note, note) {
+		merged := strings.TrimSpace(dst.Note + "\n" + note)
+		p.Note = &merged
+	}
+	all := append(append([]string{}, dst.TagIDs...), tagIDs...)
+	p.TagIDs = &all
+	return st.UpdateCollectItem(dst.ID, p)
+}
+
+func (m *Module) handleCounts(w http.ResponseWriter, _ *http.Request) {
+	c, err := m.st.CountCollect()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, c)
+}
+
+// handleReview returns one older item chosen deterministically per day ("随机回顾").
+func (m *Module) handleReview(w http.ResponseWriter, r *http.Request) {
+	items, _, err := m.st.ListCollectItems(store.CollectFilter{Sort: "created_plain", Limit: 500})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	cutoff := time.Now().AddDate(0, 0, -14)
+	var old []store.CollectItem
+	for _, it := range items {
+		if it.CreatedAt.Before(cutoff) {
+			old = append(old, it)
+		}
+	}
+	if len(old) == 0 {
+		old = items
+	}
+	if len(old) == 0 {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"item": nil})
+		return
+	}
+	day := time.Now().Format("20060102")
+	if r.URL.Query().Get("shuffle") == "1" {
+		day += strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+	seed, _ := strconv.ParseUint(strings.TrimLeft(day, "0"), 10, 64)
+	rng := rand.New(rand.NewPCG(seed, 0x9e3779b97f4a7c15))
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"item": old[rng.IntN(len(old))]})
+}
+
+func (m *Module) handleLookup(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if u := q.Get("url"); u != "" {
+		items, err := m.st.FindCollectByURL(u)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+		return
+	}
+	src := q.Get("source")
+	found, err := m.st.LookupCollectSources([]string{src})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"id": found[src]})
+}
+
+func (m *Module) handleLookupBatch(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Sources []string `json:"sources"`
+	}
+	if err := decode(w, r, &b); err != nil {
+		writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
+		return
+	}
+	found, err := m.st.LookupCollectSources(b.Sources)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"found": found})
+}
+
+// ---------------------------------------------------------------- RSS bridge
+
+// handleLookupRSS maps local RSS article IDs to their collect item IDs (for the reader's buttons).
+func (m *Module) handleLookupRSS(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		ArticleIDs []string `json:"article_ids"`
+	}
+	if err := decode(w, r, &b); err != nil {
+		writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
+		return
+	}
+	srcByArticle := map[string]string{}
+	var sources []string
+	for _, aid := range b.ArticleIDs {
+		if src, err := m.st.RSSArticleCollectSource(aid); err == nil {
+			srcByArticle[aid] = src
+			sources = append(sources, src)
+		}
+	}
+	found, err := m.st.LookupCollectSources(sources)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out := map[string]string{}
+	for aid, src := range srcByArticle {
+		if id := found[src]; id != "" {
+			out[aid] = id
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"found": out})
+}
+
+// handleFromRSS collects an RSS article (deterministic ID, snapshot of its body).
+func (m *Module) handleFromRSS(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Note        string   `json:"note"`
+		Tags        []string `json:"tags"`
+		RemoveLater bool     `json:"remove_later"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&b)
+	aid := chi.URLParam(r, "articleID")
+	in, body, err := m.st.RSSArticleCollect(aid)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	in.Note, in.Tags = b.Note, b.Tags
+	it, existed, err := m.st.CreateCollectItem(in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !existed && body != "" && len(body) <= store.CollectSnapshotMaxBytes {
+		_ = m.st.SaveCollectSnapshot(it.ID, body)
+		it, _ = m.st.GetCollectItem(it.ID)
+	}
+	if b.RemoveLater {
+		no := false
+		_ = m.st.SetRSSArticleFlags(aid, nil, nil, &no)
+	}
+	if !existed {
+		m.changed("收藏文章: " + it.Title)
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"item": it, "existed": existed})
+}
+
+// ---------------------------------------------------------------- snapshot / meta / note
+
+func (m *Module) handleGetSnapshot(w http.ResponseWriter, r *http.Request) {
+	body, err := m.st.GetCollectSnapshot(chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"html": body})
+}
+
+func (m *Module) handleSaveSnapshot(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	it, err := m.st.GetCollectItem(id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if it.URL == "" || m.Pages == nil {
+		writeErr(w, fmt.Errorf("%w: 这条收藏没有可保存的网页", errBadRequest))
+		return
+	}
+	if err := m.checkFetchable(r.Context(), it.URL); err != nil {
+		writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	body, err := m.Pages.ExtractPage(ctx, it.URL)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadGateway, err)
+		return
+	}
+	if err := m.st.SaveCollectSnapshot(id, body); err != nil {
+		writeErr(w, err)
+		return
+	}
+	m.changed("保存网页快照")
+	out, _ := m.st.GetCollectItem(id)
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+func (m *Module) handleDeleteSnapshot(w http.ResponseWriter, r *http.Request) {
+	if err := m.st.SaveCollectSnapshot(chi.URLParam(r, "id"), ""); err != nil {
+		writeErr(w, err)
+		return
+	}
+	m.changed("删除网页快照")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (m *Module) handleRefreshMeta(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	it, err := m.st.GetCollectItem(id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if it.URL == "" {
+		writeErr(w, fmt.Errorf("%w: 这条收藏没有链接", errBadRequest))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	meta, err := m.fetchMeta(ctx, it.URL)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadGateway, err)
+		return
+	}
+	merge := map[string]any{}
+	for k, v := range meta.metaMap() {
+		merge[k] = v
+	}
+	p := store.CollectItemPatch{MetaMerge: merge}
+	if (it.Title == "" || it.Title == it.URL) && meta.Title != "" {
+		p.Title = &meta.Title
+	}
+	out, err := m.st.UpdateCollectItem(id, p)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	m.changed("更新收藏元数据")
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+func (m *Module) handleFetchMeta(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		URL string `json:"url"`
+	}
+	if err := decode(w, r, &b); err != nil || strings.TrimSpace(b.URL) == "" {
+		writeErr(w, fmt.Errorf("%w: 需要链接", errBadRequest))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	meta, err := m.fetchMeta(ctx, b.URL)
+	dups := linkDuplicates(m.st, b.URL)
+	resp := map[string]any{"kind": DetectKind(b.URL), "duplicates": dups}
+	if err == nil {
+		resp["title"] = meta.Title
+		resp["meta"] = meta.metaMap()
+	} else {
+		resp["error"] = err.Error()
+	}
+	httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+// handleToNote creates a note from an item (§7.1) and records a derived link.
+func (m *Module) handleToNote(w http.ResponseWriter, r *http.Request) {
+	if m.Notes == nil {
+		writeErr(w, module.ErrModuleDisabled)
+		return
+	}
+	var b struct {
+		ParentID string `json:"parent_id"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&b)
+	it, err := m.st.GetCollectItem(chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	title := it.Title
+	if title == "" {
+		title = "收藏笔记"
+	}
+	n, err := m.Notes.CreateFromMarkdown(b.ParentID, title, NoteMarkdown(it))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	m.st.RebuildCollectNoteEmbeds(n.ID, n.Content)
+	if err := m.st.AddCollectDerivedNote(it.ID, n.ID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	m.changed("收藏转为笔记: " + title)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"note": n})
+}
+
+// NoteMarkdown renders the §7.1 note template for an item.
+func NoteMarkdown(it *store.CollectItem) string {
+	var b strings.Builder
+	body := strings.TrimSpace(it.Content)
+	if body != "" {
+		for _, line := range strings.Split(body, "\n") {
+			b.WriteString("> " + line + "\n")
+		}
+		b.WriteString("\n")
+	}
+	switch {
+	case it.URL != "":
+		label := it.Title
+		if label == "" {
+			label = it.URL
+		}
+		fmt.Fprintf(&b, "来源：[%s](%s)\n\n", escapeMDLink(label), it.URL)
+	case it.SourceLabel != "":
+		fmt.Fprintf(&b, "来源：%s\n\n", it.SourceLabel)
+	}
+	fmt.Fprintf(&b, "<div data-collect=\"%s\"></div>\n\n", html.EscapeString(it.ID))
+	if note := strings.TrimSpace(it.Note); note != "" {
+		b.WriteString(note + "\n")
+	}
+	return b.String()
+}
+
+func escapeMDLink(s string) string {
+	return strings.NewReplacer("[", "\\[", "]", "\\]").Replace(s)
+}
+
+// GetCollectForRender resolves an item for published notes (static card; no file content or player).
+func (m *Module) GetCollectForRender(id string) (title, url, kind, note, content, source string, ok bool) {
+	it, err := m.st.GetCollectItem(id)
+	if err != nil {
+		return "", "", "", "", "", "", false
+	}
+	return it.Title, it.URL, it.Kind, it.Note, it.Content, it.SourceLabel, true
+}
+
+// ---------------------------------------------------------------- tags
+
+func (m *Module) handleTags(w http.ResponseWriter, _ *http.Request) {
+	tags, err := m.st.ListCollectTags()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, tags)
+}
+
+func (m *Module) handleCreateTag(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Name  string `json:"name"`
+		Color string `json:"color"`
+	}
+	if err := decode(w, r, &b); err != nil {
+		writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
+		return
+	}
+	t, err := m.st.CreateCollectTag(b.Name, b.Color)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	m.changed("新建收藏标签: " + t.Name)
+	httpx.WriteJSON(w, http.StatusOK, t)
+}
+
+func (m *Module) handleUpdateTag(w http.ResponseWriter, r *http.Request) {
+	var p store.CollectTagPatch
+	if err := decode(w, r, &p); err != nil {
+		writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
+		return
+	}
+	id := chi.URLParam(r, "id")
+	t, err := m.st.UpdateCollectTag(id, p)
+	if errors.Is(err, store.ErrCollectTagTaken) && p.Name != nil {
+		httpx.WriteJSON(w, http.StatusConflict, map[string]any{
+			"error": "已有同名标签", "merge_into": store.CollectTagID(*p.Name),
+		})
+		return
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	m.changed("更新收藏标签: " + t.Name)
+	httpx.WriteJSON(w, http.StatusOK, t)
+}
+
+func (m *Module) handleDeleteTag(w http.ResponseWriter, r *http.Request) {
+	if err := m.st.DeleteCollectTag(chi.URLParam(r, "id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	m.changed("删除收藏标签")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (m *Module) handleMergeTag(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Into string `json:"into"`
+	}
+	if err := decode(w, r, &b); err != nil || b.Into == "" {
+		writeErr(w, fmt.Errorf("%w: 需要目标标签", errBadRequest))
+		return
+	}
+	t, err := m.st.MergeCollectTag(chi.URLParam(r, "id"), b.Into)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	m.changed("合并收藏标签")
+	httpx.WriteJSON(w, http.StatusOK, t)
+}
+
+func (m *Module) handleReorderTags(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decode(w, r, &b); err != nil {
+		writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
+		return
+	}
+	if err := m.st.ReorderCollectTags(b.IDs); err != nil {
+		writeErr(w, err)
+		return
+	}
+	m.changed("调整收藏标签顺序")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---------------------------------------------------------------- settings (machine-local)
+
+func (m *Module) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	httpx.WriteJSON(w, http.StatusOK, m.settingsView(r.Context()))
+}
+
+func (m *Module) settingsView(ctx context.Context) map[string]any {
+	c := m.st.GetCollectLocalSettings()
+	channel := ""
+	if m.Blobs == nil {
+		channel = "未启用同步引擎"
+	} else if _, _, err := m.Blobs.BlobChannel(ctx); err != nil {
+		channel = err.Error()
+	}
+	return map[string]any{"settings": c, "sync_available": channel == "", "sync_unavailable_reason": channel}
+}
+
+func (m *Module) handlePutSettings(w http.ResponseWriter, r *http.Request) {
+	var c store.CollectLocalSettings
+	if err := decode(w, r, &c); err != nil {
+		writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
+		return
+	}
+	if c.SyncFiles {
+		if m.Blobs == nil {
+			writeErr(w, fmt.Errorf("%w: 需要先配置多端同步", errBadRequest))
+			return
+		}
+		if _, _, err := m.Blobs.BlobChannel(r.Context()); err != nil {
+			writeErr(w, fmt.Errorf("%w: 需要先配置并启用多端同步（%v）", errBadRequest, err))
+			return
+		}
+	}
+	if _, err := m.st.SaveCollectLocalSettings(c); err != nil {
+		writeErr(w, err)
+		return
+	}
+	m.kickWorker()
+	httpx.WriteJSON(w, http.StatusOK, m.settingsView(r.Context()))
+}
+
+// linkDuplicates returns the non-excerpt items already saved for url (normalized).
+func linkDuplicates(st *store.Store, url string) []store.CollectItem {
+	all, _ := st.FindCollectByURL(url)
+	out := []store.CollectItem{}
+	for _, it := range all {
+		if it.Kind != "text" && it.FileSHA256 == "" {
+			out = append(out, it)
+		}
+	}
+	return out
+}

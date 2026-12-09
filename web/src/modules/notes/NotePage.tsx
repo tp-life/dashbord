@@ -783,6 +783,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
               docKey={`${note.id}:${epoch}`}
               noteId={note.id}
               locked={note.locked}
+              noteTitle={title}
               markdown={content}
               autoFocus={!content && !!title}
               onChange={(md) => {

@@ -19,6 +19,7 @@ import {
 } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { useFeatures } from '../../shell/features'
+import { CollectButton } from '../collect/Button'
 import { useViewLater } from '../../shell/later'
 import { useVideoPlayer, type VideoPlatform, type VideoTrack } from '../../shell/video'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
@@ -229,6 +230,9 @@ export function VideoReader({
             >
               {isLater(article.id) ? <BookmarkCheck className="h-4 w-4" /> : <Bookmark className="h-4 w-4" />}
             </button>
+            {enabled('collect') ? (
+              <CollectButton rssArticleId={article.id} className="ui-icon-btn" />
+            ) : (
             <button
               type="button"
               className={`ui-icon-btn ${article.starred ? 'text-tone-warn' : ''}`}
@@ -243,6 +247,7 @@ export function VideoReader({
             >
               <Star className="h-4 w-4" fill={article.starred ? 'currentColor' : 'none'} />
             </button>
+            )}
             {enabled('notes') && (
               <button
                 type="button"

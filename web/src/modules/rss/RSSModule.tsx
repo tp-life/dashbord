@@ -9,6 +9,9 @@ import { useFeatures } from '../../shell/features'
 import { useLiveEvent } from '../../shell/live'
 import { ArticleList, type ListState } from './ArticleList'
 import { FeedPanel } from './FeedPanel'
+import { CollectList } from '../collect/CollectModule'
+import { collectApi, collectLookup, openCollectItem } from '../collect/api'
+import { Notice } from '../../ui/kit'
 import { Reader, ReaderEmpty } from './Reader'
 import { AIStatusCard } from '../../components/settings/AIStatusCard'
 import { QuoteToNoteDialog } from './NoteTarget'
@@ -338,7 +341,18 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
           step(-1)
           break
         case 's':
-          if (cur) {
+          if (cur && featureEnabled('collect')) {
+            const found = collectLookup.rss(cur.id)
+            if (found) openCollectItem(found)
+            else
+              collectApi.fromRSS(cur.id).then(
+                (r) => {
+                  collectLookup.setRSS(cur.id, r.item.id)
+                  notify('已收藏', { onClick: () => openCollectItem(r.item.id), actionLabel: '加标签/备注' })
+                },
+                (err) => notify(`收藏失败：${err.message}`, true),
+              )
+          } else if (cur) {
             markLocal(cur.id, { starred: !cur.starred })
             rssApi.setState(cur.id, { starred: !cur.starred }).catch(() => {})
           }
@@ -368,7 +382,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [active, list.items, activeId, dialog, step, markLocal, refresh])
+  }, [active, list.items, activeId, dialog, step, markLocal, refresh, featureEnabled, notify])
 
   const folders = useMemo(() => [...new Set((feeds || []).map((f) => f.folder).filter(Boolean))].sort(), [feeds])
 
@@ -437,6 +451,14 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
         </div>
       }
     >
+      {sel.kind === 'starred' && featureEnabled('collect') ? (
+        <div className="h-full overflow-y-auto p-4">
+          <Notice tone="info">阅读里的收藏已并入「收藏」模块，这里显示来自阅读的收藏；标签、备注和其他类型的收藏在收藏模块中管理。</Notice>
+          <div className="mt-3">
+            <CollectList filter={{ source: 'rss' }} view="compact" emptyText="还没有从阅读收藏的文章" />
+          </div>
+        </div>
+      ) : (
       <div className="flex h-full">
         <div className={`h-full w-full shrink-0 xl:block xl:w-[360px] ${activeId ? 'hidden' : 'block'}`}>
           <ArticleList
@@ -556,6 +578,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
           )}
         </div>
       </div>
+      )}
       {toolbar}
       {companion && activeId && !wide && (
         <>

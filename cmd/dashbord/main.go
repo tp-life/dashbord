@@ -30,6 +30,7 @@ import (
 	"dashbord/internal/integrations/proxyd"
 	"dashbord/internal/integrations/tailscale"
 	"dashbord/internal/modules/codelab"
+	collectmod "dashbord/internal/modules/collect"
 	"dashbord/internal/modules/deploy"
 	"dashbord/internal/modules/devtools"
 	frpmod "dashbord/internal/modules/frp"
@@ -63,6 +64,8 @@ var defaultHomeOrder = []string{
 	"notes",
 	"github-trending",
 	"rss",
+	"collect",
+	"collect-review",
 	"hot-rising",
 	"practice-today",
 	"codelab-reading",
@@ -166,6 +169,26 @@ func main() {
 	hotMod.Notes = notesMod
 	hotMod.ProxyResolver = integSet.ProxyResolver
 
+	// Multi-device sync engine; constructed early so modules (收藏 file content) can reach its bucket.
+	syncMod := syncer.New(st, cfg.DataDir)
+	syncMod.Events = bus
+
+	// 收藏: links / excerpts / media / files; file content optionally synced through the sync bucket.
+	collectMod := collectmod.New(st, cfg.DataDir)
+	collectMod.Events = bus
+	collectMod.Notes = notesMod
+	collectMod.Pages = rssMod
+	collectMod.Blobs = syncMod
+	collectMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
+	collectMod.DeviceName = func() string {
+		if c, err := st.GetSyncSettings(); err == nil && c.DeviceName != "" {
+			return c.DeviceName
+		}
+		h, _ := os.Hostname()
+		return h
+	}
+	notesMod.Collect = collectMod
+
 	practiceMod := practice.New(st, bus, aiSvc, notesMod, cfg.DataDir)
 	codelabMod := codelab.New(st, bus, aiSvc, notesMod, cfg.DataDir)
 	devtoolsMod := devtools.New(st, bus, aiSvc)
@@ -234,9 +257,10 @@ func main() {
 	featReg.Bind("market", marketMod)
 	featReg.Bind("hot", hotMod)
 	featReg.Bind("devtools", devtoolsMod)
+	featReg.Bind("collect", collectMod)
 	featReg.StartEnabled()
 
-	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod)
+	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, collectMod)
 	work.ProxyResolver = integSet.ProxyResolver
 	work.FeatureEnabled = func(id string) bool {
 		if id == "local" {
@@ -258,6 +282,7 @@ func main() {
 		"practice-today":  "practice",
 		"codelab-reading": "codelab",
 		"github-inbox":    "devtools",
+		"collect-review":  "collect",
 	}
 	featReg.OnChange = func(_ string, _ bool) { work.Invalidate() }
 	work.SetHomeOrder(defaultHomeOrder...)
@@ -271,8 +296,6 @@ func main() {
 	hub.Start()
 
 	// Multi-device selective sync & encrypted R2 backup engine (independent of notes.image_store).
-	syncMod := syncer.New(st, cfg.DataDir)
-	syncMod.Events = bus
 	notesAdapter := syncadapters.NewNotesAdapter(st)
 	notesAdapter.OnNotePurged = func(noteID string) { warningsMod.DetachNote(noteID, false) }
 	syncMod.Register(notesAdapter)
@@ -295,6 +318,7 @@ func main() {
 	syncMod.Register(syncadapters.NewCodelabAdapter(st))
 	syncMod.Register(syncadapters.NewDevtoolsAdapter(st))
 	syncMod.Register(syncadapters.NewConnectorsAdapter(st))
+	syncMod.Register(syncadapters.NewCollectAdapter(st))
 	syncMod.Start()
 
 	srv := core.New(st,
@@ -311,6 +335,7 @@ func main() {
 		practiceMod,
 		codelabMod,
 		devtoolsMod,
+		collectMod,
 		frpMod,
 		aiSvc,
 		connectors,

@@ -20,6 +20,7 @@ import { useEscape } from '../hooks/useEscape'
 import { articleTitle, openArticle, type Article } from '../modules/rss/api'
 import { useAudioPlayer, type AudioTrack } from '../shell/audio'
 import { useFeatures } from '../shell/features'
+import { CollectButton } from '../modules/collect/Button'
 import { useViewLater } from '../shell/later'
 import { usePresence } from '../shell/motion'
 import { useVideoPlayer, type VideoPlatform, type VideoTrack } from '../shell/video'
@@ -475,6 +476,7 @@ export function LaterDrawer() {
                           </button>
                         </>
                       )}
+                      <CollectButton rssArticleId={a.id} removeLater className="ui-icon-btn h-7 w-7" iconClass="h-3.5 w-3.5" />
                       <button
                         type="button"
                         onClick={() => void setLater(a.id, false)}

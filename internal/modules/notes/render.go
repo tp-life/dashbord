@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html"
 	"html/template"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -92,7 +93,58 @@ func RenderBody(content string, opt PageOptions) (string, error) {
 	}
 	out := fillSchedule(buf.String(), opt.Calendar, time.Now())
 	out = fillMarket(out, opt.Market)
+	out = fillCollect(out, opt.Collect)
 	return fillWarnings(out, opt.Warnings, opt.HideWarnings), nil
+}
+
+// CollectSource resolves a 收藏 item for published notes: a static card (title, link, remark,
+// excerpt) without file content or players.
+type CollectSource interface {
+	GetCollectForRender(id string) (title, url, kind, note, content, source string, ok bool)
+}
+
+var renderCollectRe = regexp.MustCompile(`<div\b[^>]*\bdata-collect="([A-Za-z0-9_-]{8,64})"[^>]*>\s*</div>`)
+
+func fillCollect(doc string, src CollectSource) string {
+	if !strings.Contains(doc, "data-collect=") {
+		return doc
+	}
+	return renderCollectRe.ReplaceAllStringFunc(doc, func(m string) string {
+		sub := renderCollectRe.FindStringSubmatch(m)
+		if src == nil || len(sub) < 2 {
+			return ""
+		}
+		title, link, kind, note, content, source, ok := src.GetCollectForRender(sub[1])
+		if !ok {
+			return ""
+		}
+		var b strings.Builder
+		b.WriteString(`<div style="margin:1em 0;padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--soft)">`)
+		if kind == "text" && content != "" {
+			fmt.Fprintf(&b, `<blockquote style="margin:0 0 6px;padding-left:10px;border-left:3px solid var(--line)">%s</blockquote>`, html.EscapeString(content))
+		}
+		label := title
+		if label == "" {
+			label = link
+		}
+		safe := ""
+		if u, err := url.Parse(link); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
+			safe = u.String()
+		}
+		if safe != "" {
+			fmt.Fprintf(&b, `<div style="font-weight:600"><a href="%s" rel="noopener noreferrer">%s</a></div>`, html.EscapeString(safe), html.EscapeString(label))
+		} else if label != "" {
+			fmt.Fprintf(&b, `<div style="font-weight:600">%s</div>`, html.EscapeString(label))
+		}
+		if source != "" {
+			fmt.Fprintf(&b, `<div style="font-size:12px;color:var(--muted)">%s</div>`, html.EscapeString(source))
+		}
+		if note != "" {
+			fmt.Fprintf(&b, `<div style="margin-top:6px;font-size:14px">%s</div>`, html.EscapeString(note))
+		}
+		b.WriteString(`</div>`)
+		return b.String()
+	})
 }
 
 // WarningSource resolves a warning ID to text/level/status for published notes (without streak or buttons).
@@ -260,6 +312,8 @@ type PageOptions struct {
 	Warnings WarningSource
 	// HideWarnings omits warning blocks from the published page when true.
 	HideWarnings bool
+	// Collect fills embedded 收藏 blocks with static cards (nil: blocks are dropped).
+	Collect CollectSource
 }
 
 //go:embed unlock.js

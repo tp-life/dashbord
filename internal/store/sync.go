@@ -69,6 +69,7 @@ const (
 	SyncModCodelab     = "codelab"
 	SyncModDevtools    = "devtools"
 	SyncModConnectors  = "connectors"
+	SyncModCollect     = "collect"
 )
 
 // AllSyncModules lists the selectable sync modules in UI display order.
@@ -89,6 +90,7 @@ var AllSyncModules = []string{
 	SyncModCodelab,
 	SyncModDevtools,
 	SyncModConnectors,
+	SyncModCollect,
 }
 
 // SyncModules stores per-module manual enable switches.
@@ -109,6 +111,7 @@ type SyncModules struct {
 	Codelab     bool `json:"codelab"`
 	Devtools    bool `json:"devtools"`
 	Connectors  bool `json:"connectors"`
+	Collect     bool `json:"collect"`
 }
 
 // Enabled reports whether module id is selected by the user.
@@ -146,6 +149,8 @@ func (m SyncModules) Enabled(id string) bool {
 		return m.Devtools
 	case SyncModConnectors:
 		return m.Connectors
+	case SyncModCollect:
+		return m.Collect
 	default:
 		return false
 	}
@@ -207,7 +212,7 @@ func DefaultSyncSettings() SyncSettings {
 		Prefix:             "dashbord-sync",
 		PathStyle:          true,
 		IntervalMinutes:    5,
-		Modules:            SyncModules{Notes: true, Schedule: true, Projects: true, RSS: true, Market: true, Preferences: true, Plugins: true},
+		Modules:            SyncModules{Notes: true, Schedule: true, Projects: true, RSS: true, Market: true, Preferences: true, Plugins: true, Collect: true},
 		SyncCredentials:    false,
 		ProxydApplyMode:    "preview",
 		QuotaMB:            512,

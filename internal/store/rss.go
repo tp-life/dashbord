@@ -1156,8 +1156,9 @@ func (s *Store) RSSCounts() (RSSCounts, error) {
 	return c, err
 }
 
-// PruneRSS deletes unstarred articles (both read and unread) older than retention,
-// keeps at most MaxArticlesFeed unstarred articles per feed, removes deleted and
+// PruneRSS deletes read unstarred articles older than retention,
+// keeps at most MaxArticlesFeed read unstarred articles per feed (leaving unread,
+// starred, later, and collected articles untouched), removes deleted and
 // orphaned rows from cache.db, and runs incremental_vacuum on cache.db.
 func (s *Store) PruneRSS(retention time.Duration) (int, error) {
 	now := time.Now().UTC()
@@ -1180,13 +1181,16 @@ func (s *Store) PruneRSS(retention time.Duration) (int, error) {
 		return out, rows.Err()
 	}
 
+	// Articles collected into 收藏 (rss:<natural id> sources) are kept like starred ones.
+	keepSQL, keepArgs := s.collectedRSSArticleFilter()
+
 	var n1 int64
 	if retention > 0 {
 		cutoff := now.Add(-retention)
-		if ids, err := collectIDs(`SELECT id FROM rss_articles WHERE starred=0 AND later=0 AND sort_at < ?`, cutoff); err == nil {
+		if ids, err := collectIDs(`SELECT id FROM rss_articles WHERE read=1 AND starred=0 AND later=0 AND sort_at < ?`+keepSQL, append([]any{cutoff}, keepArgs...)...); err == nil {
 			removedIDs = append(removedIDs, ids...)
 		}
-		res, err := s.db.Exec(`DELETE FROM rss_articles WHERE starred=0 AND later=0 AND sort_at < ?`, cutoff)
+		res, err := s.db.Exec(`DELETE FROM rss_articles WHERE read=1 AND starred=0 AND later=0 AND sort_at < ?`+keepSQL, append([]any{cutoff}, keepArgs...)...)
 		if err != nil {
 			return 0, err
 		}
@@ -1194,10 +1198,10 @@ func (s *Store) PruneRSS(retention time.Duration) (int, error) {
 	}
 
 	capSQL := `SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY feed_id ORDER BY sort_at DESC, id DESC) AS rn FROM rss_articles) WHERE rn > ?`
-	if ids, err := collectIDs(`SELECT id FROM rss_articles WHERE starred=0 AND later=0 AND id IN (`+capSQL+`)`, MaxArticlesFeed); err == nil {
+	if ids, err := collectIDs(`SELECT id FROM rss_articles WHERE read=1 AND starred=0 AND later=0 AND id IN (`+capSQL+`)`+keepSQL, append([]any{MaxArticlesFeed}, keepArgs...)...); err == nil {
 		removedIDs = append(removedIDs, ids...)
 	}
-	res, err := s.db.Exec(`DELETE FROM rss_articles WHERE starred=0 AND later=0 AND id IN (`+capSQL+`)`, MaxArticlesFeed)
+	res, err := s.db.Exec(`DELETE FROM rss_articles WHERE read=1 AND starred=0 AND later=0 AND id IN (`+capSQL+`)`+keepSQL, append([]any{MaxArticlesFeed}, keepArgs...)...)
 	if err != nil {
 		if len(removedIDs) > 0 {
 			s.deleteRSSCacheArticles(removedIDs)
@@ -1626,4 +1630,29 @@ func (s *Store) SyncUpsertRSSArticleState(st RSSArticleStateSync) error {
 		}
 		return nil
 	}
+}
+
+// collectedRSSArticleFilter returns an " AND id NOT IN (...)" clause protecting local articles that
+// have a 收藏 item (their source is the natural-key UUID, so the match is computed here).
+func (s *Store) collectedRSSArticleFilter() (string, []any) {
+	sources := s.CollectedRSSSources()
+	if len(sources) == 0 {
+		return "", nil
+	}
+	rows, err := s.db.Query(`SELECT a.id, f.kind, f.url, a.guid FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id WHERE a.starred=0`)
+	if err != nil {
+		return "", nil
+	}
+	defer rows.Close()
+	var keep []any
+	for rows.Next() {
+		var id, kind, url, guid string
+		if rows.Scan(&id, &kind, &url, &guid) == nil && sources[CollectRSSSource(kind, url, guid)] {
+			keep = append(keep, id)
+		}
+	}
+	if len(keep) == 0 || len(keep) > 30000 {
+		return "", nil
+	}
+	return ` AND id NOT IN (` + strings.TrimSuffix(strings.Repeat("?,", len(keep)), ",") + `)`, keep
 }

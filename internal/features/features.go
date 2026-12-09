@@ -113,6 +113,21 @@ func DefaultCatalog() []Feature {
 			},
 		},
 		{
+			ID:             "collect",
+			Title:          "收藏",
+			Group:          "效率",
+			Desc:           "链接、摘抄、视频、音频与文件收藏",
+			DefaultEnabled: false,
+			IsNew:          true,
+			HasWidgets:     true,
+			Affects: []string{
+				"阅读、播放条与笔记中的收藏按钮隐藏（已收藏的数据不受影响）",
+				"快速收藏快捷键与书签小工具停用",
+				"收藏文件的后台上传、下载与清理停止",
+				"工作台「最近收藏」「随机回顾」组件隐藏",
+			},
+		},
+		{
 			ID:             "rss",
 			Title:          "阅读",
 			Group:          "信息",

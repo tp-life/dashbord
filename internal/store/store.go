@@ -319,6 +319,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateWarnings(); err != nil {
 		return err
 	}
+	if err := s.migrateCollect(); err != nil {
+		return err
+	}
 	if err := s.migrateHot(); err != nil {
 		return err
 	}

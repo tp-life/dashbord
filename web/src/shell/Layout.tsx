@@ -866,7 +866,7 @@ function TopBar({ pageNav, onSelectPage, setTopbarSlot }: { pageNav: PageNav | n
   )
 }
 
-const MOBILE_TAB_PRIORITY: readonly ModuleId[] = ['home', 'schedule', 'notes', 'rss', 'market', 'projects', 'hot', 'practice', 'codelab', 'devtools']
+const MOBILE_TAB_PRIORITY: readonly ModuleId[] = ['home', 'schedule', 'notes', 'rss', 'collect', 'market', 'projects', 'hot', 'practice', 'codelab', 'devtools']
 
 /** Bottom tab bar shown on phone viewports (< 768px): 4 quick daily modules + "更多" opening the full drawer. */
 function MobileBottomNav() {

@@ -644,6 +644,7 @@ func (s *Store) DeleteNote(id string) (int, error) {
 	for _, nid := range ids {
 		s.RecordSyncChange(SyncModNotes, "note", nid, true)
 	}
+	s.DetachCollectNote(ids)
 	for _, eid := range affectedEvents {
 		s.RecordSyncChange(SyncModSchedule, "event", eid, false)
 	}
@@ -801,6 +802,10 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 			deleted_at=excluded.deleted_at, trash_batch=excluded.trash_batch, trash_device=excluded.trash_device,
 			updated_at=excluded.updated_at
 	`, r.ID, nullID(parentID), r.Title, r.Icon, r.Content, r.Pinned, r.SortOrder, r.LockIter, saltArg, dataArg, lockAAD, delArg, r.TrashBatch, r.TrashDevice, r.CreatedAt.UTC(), r.UpdatedAt.UTC())
+	if err == nil && r.LockIter == 0 {
+		// Local-only regenerable index of data-collect embeds (never synced).
+		s.RebuildCollectNoteEmbeds(r.ID, r.Content)
+	}
 	return err
 }
 
@@ -817,6 +822,11 @@ func (s *Store) SyncClearNoteScheduleRefs(noteID string) error {
 // SyncDeleteNote removes a note from sync without emitting to sync_outbox.
 func (s *Store) SyncDeleteNote(id string) error {
 	_, err := s.db.Exec(`DELETE FROM notes WHERE id=?`, id)
+	if err == nil {
+		// Embed index is local; derived links travel with their collect items (the deleting device
+		// already recorded those item changes), so only the regenerable rows go here.
+		_, _ = s.db.Exec(`DELETE FROM collect_note_links WHERE note_id=? AND kind=?`, id, CollectLinkEmbed)
+	}
 	return err
 }
 

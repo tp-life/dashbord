@@ -44,6 +44,7 @@ const BUILTIN_PAGES: Partial<Record<ModuleId, React.LazyExoticComponent<ModulePa
   projects: lazy(() => import('./modules/projects/ProjectsModule').then((m) => ({ default: m.ProjectsModule }))),
   schedule: lazy(() => import('./modules/schedule/ScheduleModule').then((m) => ({ default: m.ScheduleModule }))),
   notes: lazy(() => import('./modules/notes/NotesModule').then((m) => ({ default: m.NotesModule }))),
+  collect: lazy(() => import('./modules/collect/CollectModule').then((m) => ({ default: m.CollectModule }))),
   rss: lazy(() => import('./modules/rss/RSSModule').then((m) => ({ default: m.RSSModule }))),
   market: lazy(() => import('./modules/market/MarketModule').then((m) => ({ default: m.MarketModule }))),
   hot: lazy(() => import('./modules/hot/HotModule').then((m) => ({ default: m.HotModule }))),
@@ -53,6 +54,7 @@ const BUILTIN_PAGES: Partial<Record<ModuleId, React.LazyExoticComponent<ModulePa
 }
 const BUILTIN_PAGE_ORDER = Object.keys(BUILTIN_PAGES) as ModuleId[]
 const ScheduleReminders = lazy(() => import('./modules/schedule/ScheduleModule').then((m) => ({ default: m.ScheduleReminders })))
+const CollectHost = lazy(() => import('./modules/collect/Host').then((m) => ({ default: m.CollectHost })))
 const MarketAlerts = lazy(() => import('./modules/market/Host').then((m) => ({ default: m.MarketAlerts })))
 const MarketDetailHost = lazy(() => import('./modules/market/Host').then((m) => ({ default: m.MarketDetailHost })))
 
@@ -159,6 +161,7 @@ const MENU_KEYWORDS: Record<string, string[]> = {
   devtools: ['devtools', 'dev', 'kaifa', 'http', 'api', 'github', '调试', '接口', '开发工具'],
   schedule: ['schedule', 'calendar', 'richeng', 'todo', 'gtd', '日历', '待办', '提醒'],
   notes: ['notes', 'note', 'biji', 'markdown', 'md', '文档', '笔记本'],
+  collect: ['collect', 'bookmark', 'favorite', 'shoucang', 'clip', '收藏', '书签', '摘抄', '稍后'],
   rss: ['rss', 'feed', 'read', 'reader', 'yuedu', 'article', 'video', '订阅', '文章', '精选', '视频', '播客'],
   market: ['market', 'stock', 'crypto', 'quote', 'hangqing', '股市', '股票', 'A股', '港股', '美股', '加密货币', '币圈', '指数', '价格提醒'],
   hot: ['hot', 'trending', 'redian', '热榜', '热搜', '趋势', '榜单'],
@@ -266,6 +269,7 @@ function EnabledShellBody({
       <Suspense fallback={null}>
         {enabled('schedule') && <ScheduleReminders />}
         {enabled('market') && <MarketAlerts />}
+        {enabled('collect') && <CollectHost />}
       </Suspense>
       <PanelOpenWarningsModal />
       <NotificationCenter />

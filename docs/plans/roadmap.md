@@ -27,6 +27,7 @@
 | 每周回顾 | [weekly-review.md](weekly-review.md) | ✅ 已完成 | 工作台组件 + 笔记 | — | 现有 `notes` + `preferences` |
 | 警示（自我警示） | [warnings.md](warnings.md) | ✅ 已完成 | 工作台能力 + 笔记警示块 | — | 新增 `warnings` |
 | 笔记：创建日期 · 历史版本 · 回收站 | [notes-history.md](notes-history.md) | ✅ 已完成 | 笔记模块增强 | 效率 | 回收站走现有 `notes`；历史版本只在本机 |
+| 收藏（书签 · 摘抄 · 音视频 · 文件） | [collect.md](collect.md) | ✅ 已完成 | 内置模块 `collect` | 效率 | 新增 `collect` |
 
 新的内置模块全部接入功能开关，**默认停用**。
 

@@ -18,6 +18,8 @@ import { lowlight } from './highlight'
 import type { Range } from '@tiptap/core'
 import {
   Bold,
+  BookmarkPlus,
+  Copy,
   CalendarClock,
   CalendarDays,
   CalendarPlus,
@@ -58,6 +60,9 @@ import { ArticlePickerPanel, type ArticleRefMode } from './articleRef'
 import { MarketBlock, MarketPickerPanel } from './marketRef'
 import { PluginBlock, PluginChip, PluginRefPicker, pluginSlashItems, type PluginRefPick } from './pluginRef'
 import { WarningBlock } from './warningRef'
+import { CollectBlock, CollectPickerPanel } from './collectRef'
+import { collectApi, openCollectItem } from '../collect/api'
+import { useFeatures } from '../../shell/features'
 import { WarningEditorModal } from '../warnings/WarningsUI'
 import { warningsApi } from '../warnings/api'
 import { BlockHandle } from './BlockHandle'
@@ -107,6 +112,8 @@ export interface BlockEditorProps {
   locked?: boolean
   /** Optional handler to generate candidate knowledge cards from selected text. */
   onGenerateCards?: (selectedText: string) => void
+  /** Note title, used as the source label of excerpts saved to 收藏. */
+  noteTitle?: string
 }
 
 function MenuBtn({ on, label, onClick, children }: { on?: boolean; label: string; onClick: () => void; children: React.ReactNode }) {
@@ -130,11 +137,14 @@ function FormatBar({
   linking,
   setLinking,
   onTurnToEvent,
+  onCollect,
 }: {
   editor: Editor
   linking: string | null
   setLinking: (v: string | null) => void
   onTurnToEvent: () => void
+  /** Saves the selection as a text excerpt in 收藏 (absent when the feature is off or the note is locked). */
+  onCollect?: () => void
 }) {
   const st = useEditorState({
     editor,
@@ -259,9 +269,54 @@ function FormatBar({
           <MenuBtn label={`转为日程 (${MOD_LABEL}+Shift+E)`} onClick={onTurnToEvent}>
             <CalendarPlus className="h-3.5 w-3.5 text-primary" />
           </MenuBtn>
+          {onCollect && (
+            <MenuBtn label="收藏为摘抄" onClick={onCollect}>
+              <BookmarkPlus className="h-3.5 w-3.5 text-tone-warn" />
+            </MenuBtn>
+          )}
         </>
       )}
     </BubbleMenu>
+  )
+}
+
+/** Minimal context menu for a text selection (closes on outside click, Escape or scroll). */
+function SelectionContextMenu({ x, y, items, onClose }: { x: number; y: number; items: { label: string; icon: any; run: () => void }[]; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const down = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && onClose()
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    window.addEventListener('mousedown', down, true)
+    window.addEventListener('keydown', key, true)
+    window.addEventListener('scroll', onClose, true)
+    return () => {
+      window.removeEventListener('mousedown', down, true)
+      window.removeEventListener('keydown', key, true)
+      window.removeEventListener('scroll', onClose, true)
+    }
+  }, [onClose])
+  const left = Math.min(x, window.innerWidth - 180)
+  const top = Math.min(y, window.innerHeight - items.length * 34 - 12)
+  return (
+    <div ref={ref} role="menu" style={{ left, top }} className="fixed z-[70] min-w-[160px] rounded-lg border border-hairline bg-canvas p-1 shadow-xl">
+      {items.map((it) => (
+        <button
+          key={it.label}
+          type="button"
+          role="menuitem"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            onClose()
+            it.run()
+          }}
+          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-body hover:bg-surface-strong"
+        >
+          <it.icon className="h-3.5 w-3.5 text-muted" />
+          {it.label}
+        </button>
+      ))}
+      <div className="px-2.5 pb-0.5 pt-1 text-[11px] text-muted-soft">Shift+右键打开浏览器菜单</div>
+    </div>
   )
 }
 
@@ -419,6 +474,7 @@ type Picker =
   | { kind: 'event'; rect: DOMRect; initialText?: string; replaceRange?: Range; heading?: string }
   | { kind: 'article'; rect: DOMRect; mode: ArticleRefMode }
   | { kind: 'plugin'; rect: DOMRect; pick: PluginRefPick }
+  | { kind: 'collect'; rect: DOMRect }
 
 function extractWarningIds(ed: Editor): Set<string> {
   const ids = new Set<string>()
@@ -430,7 +486,7 @@ function extractWarningIds(ed: Editor): Set<string> {
   return ids
 }
 
-export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, autoFocus, noteId = '', locked = false, onGenerateCards }: BlockEditorProps) {
+export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, autoFocus, noteId = '', locked = false, onGenerateCards, noteTitle = '' }: BlockEditorProps) {
   const { notify } = useShell()
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [picker, setPicker] = useState<Picker | null>(null)
@@ -439,6 +495,10 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
   const prevWarningIdsRef = useRef<Set<string> | null>(null)
   const lockedRef = useRef(locked)
   lockedRef.current = locked
+  const collectOn = useFeatures().enabled('collect')
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
+  const collectOnRef = useRef(collectOn)
+  collectOnRef.current = collectOn
   const genCardsRef = useRef(onGenerateCards)
   genCardsRef.current = onGenerateCards
   const [shortcutsRect, setShortcutsRect] = useState<DOMRect | null>(null)
@@ -576,6 +636,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         PluginBlock,
         PluginChip,
         WarningBlock,
+        CollectBlock,
         NoteShortcuts.configure({
           openEvent: () => openEventFromSelection.current(),
           openDate: () => openDateAtCaret.current(),
@@ -637,6 +698,12 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
                   e.chain().focus().deleteRange(r).run()
                   setPicker({ kind: 'article', rect: caretRect(e), mode })
                 },
+                insertCollect: collectOnRef.current
+                  ? (e: Editor, r: Range) => {
+                      e.chain().focus().deleteRange(r).run()
+                      setPicker({ kind: 'collect', rect: caretRect(e) })
+                    }
+                  : undefined,
                 insertWarning: lockedRef.current
                   ? undefined
                   : (e: Editor, r: Range) => {
@@ -782,8 +849,52 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
   )
 
   if (!editor) return null
+  /** Saves the current selection to 收藏 as a text excerpt sourced from this note. */
+  const collectSelection =
+    collectOn && !locked
+      ? () => {
+          const { from, to } = editor.state.selection
+          const text = editor.state.doc.textBetween(from, to, '\n').trim()
+          if (!text) return
+          collectApi
+            .create({ kind: 'text', content: text, source: noteId ? `note:${noteId}` : 'manual', source_label: noteTitle || '笔记', allow_dup: true })
+            .then(
+              (r) => notify('已收藏为摘抄', { onClick: () => openCollectItem(r.item.id), actionLabel: '加标签/备注' }),
+              (e) => notify(`收藏失败：${e.message}`, true),
+            )
+        }
+      : undefined
   return (
-    <div ref={containerRef} className="note-editor">
+    <div
+      ref={containerRef}
+      className="note-editor"
+      onContextMenu={(e) => {
+        // Right-click on a text selection: small menu with 收藏为摘抄 (Shift+right-click keeps the browser menu).
+        if (!collectSelection || e.shiftKey || editor.state.selection.empty) return
+        if (!(e.target as HTMLElement).closest('.ProseMirror')) return
+        e.preventDefault()
+        setCtxMenu({ x: e.clientX, y: e.clientY })
+      }}
+    >
+      {ctxMenu && collectSelection && (
+        <SelectionContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          onClose={() => setCtxMenu(null)}
+          items={[
+            { label: '收藏为摘抄', icon: BookmarkPlus, run: collectSelection },
+            {
+              label: '复制',
+              icon: Copy,
+              run: () => {
+                const { from, to } = editor.state.selection
+                void navigator.clipboard?.writeText(editor.state.doc.textBetween(from, to, '\n'))
+              },
+            },
+            { label: '转为日程', icon: CalendarPlus, run: () => openEventFromSelection.current() },
+          ]}
+        />
+      )}
       <EditorToolbar
         editor={editor}
         actions={{
@@ -800,7 +911,13 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
       />
       <BlockHandle editor={editor} containerRef={containerRef} />
       <EditorContent editor={editor} />
-      <FormatBar editor={editor} linking={linking} setLinking={setLinking} onTurnToEvent={() => openEventFromSelection.current()} />
+      <FormatBar
+        editor={editor}
+        linking={linking}
+        setLinking={setLinking}
+        onTurnToEvent={() => openEventFromSelection.current()}
+        onCollect={collectSelection}
+      />
       {slash && <SlashMenu state={slash} keyHandler={keyHandler} />}
       {dateMenu && <SlashMenu state={dateMenu} keyHandler={dateKeyHandler} heading="日期与日程" width={310} />}
       {shortcutsRect && <ShortcutsPanel rect={shortcutsRect} onClose={() => setShortcutsRect(null)} />}
@@ -835,6 +952,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
       )}
       {picker?.kind === 'market' && editor && <MarketPickerPanel rect={picker.rect} editor={editor} noteId={noteId} onClose={() => setPicker(null)} />}
       {picker?.kind === 'plugin' && editor && <PluginRefPicker rect={picker.rect} editor={editor} pick={picker.pick} onClose={() => setPicker(null)} />}
+      {picker?.kind === 'collect' && editor && <CollectPickerPanel rect={picker.rect} editor={editor} onClose={() => setPicker(null)} />}
       {picker?.kind === 'article' && editor && <ArticlePickerPanel rect={picker.rect} editor={editor} mode={picker.mode} onClose={() => setPicker(null)} />}
       {warningModal && editor && (
         <WarningEditorModal

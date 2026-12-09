@@ -1,0 +1,268 @@
+package collect
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"dashbord/internal/crypto"
+	"dashbord/internal/store"
+	"dashbord/internal/syncer"
+
+	"github.com/go-chi/chi/v5"
+)
+
+type fakeChannel struct {
+	be  syncer.Backend
+	key []byte
+}
+
+func (f fakeChannel) BlobChannel(context.Context) (syncer.Backend, []byte, error) {
+	return f.be, f.key, nil
+}
+
+func newTestModule(t *testing.T, ch BlobChannel) (*Module, http.Handler) {
+	t.Helper()
+	dir := t.TempDir()
+	c, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "dashbord.db"), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	m := New(st, dir)
+	m.Blobs = ch
+	r := chi.NewRouter()
+	m.Mount(r)
+	return m, r
+}
+
+func upload(t *testing.T, h http.Handler, name, ctype string, body []byte) map[string]any {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	hdr := make(map[string][]string)
+	hdr["Content-Disposition"] = []string{`form-data; name="file"; filename="` + name + `"`}
+	hdr["Content-Type"] = []string{ctype}
+	pw, _ := mw.CreatePart(hdr)
+	_, _ = pw.Write(body)
+	_ = mw.Close()
+	req := httptest.NewRequest(http.MethodPost, "/collect/blobs", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return out
+}
+
+func TestDetectKindAndVideoRef(t *testing.T) {
+	cases := map[string]string{
+		"https://www.youtube.com/watch?v=dQw4w9WgXcQ":      "video",
+		"https://youtu.be/dQw4w9WgXcQ":                     "video",
+		"https://www.bilibili.com/video/BV1GJ411x7h7/?p=1": "video",
+		"https://cdn.example.com/ep1.mp3?x=1":              "audio",
+		"https://example.com/blog/post":                    "link",
+	}
+	for in, want := range cases {
+		if got := DetectKind(in); got != want {
+			t.Errorf("DetectKind(%s)=%s want %s", in, got, want)
+		}
+	}
+	if p, id := VideoRef("https://www.bilibili.com/video/BV1GJ411x7h7"); p != "bilibili" || id != "BV1GJ411x7h7" {
+		t.Fatalf("bilibili ref: %s %s", p, id)
+	}
+}
+
+func TestParsePageMeta(t *testing.T) {
+	base, _ := url.Parse("https://example.com/a/b")
+	page := `<html><head><title> Fallback </title>
+<meta property="og:title" content="OG Title"><meta property="og:site_name" content="Example">
+<meta name="description" content="Desc"><meta property="og:image" content="/img.png">
+<link rel="icon" href="/fav.ico"></head><body>ignored</body></html>`
+	var meta pageMeta
+	parsePageMeta(strings.NewReader(page), base, &meta)
+	if meta.Title != "OG Title" || meta.SiteName != "Example" || meta.Cover != "https://example.com/img.png" || meta.Favicon != "https://example.com/fav.ico" || meta.Description != "Desc" {
+		t.Fatalf("meta: %+v", meta)
+	}
+}
+
+func TestPublicOnlyRefusesPrivateTargets(t *testing.T) {
+	m, _ := newTestModule(t, nil)
+	m.PublicOnly = func() bool { return true }
+	if err := m.checkFetchable(context.Background(), "http://127.0.0.1:8080/"); err == nil {
+		t.Fatal("loopback must be refused in server mode")
+	}
+	if err := m.checkFetchable(context.Background(), "file:///etc/passwd"); err == nil {
+		t.Fatal("non-http scheme must be refused")
+	}
+}
+
+func TestNoteMarkdownTemplate(t *testing.T) {
+	md := NoteMarkdown(&store.CollectItem{ID: "abcdefgh-1", Title: "T", URL: "https://x.dev", Content: "摘抄", Note: "备注"})
+	for _, want := range []string{"> 摘抄", "来源：[T](https://x.dev)", `<div data-collect="abcdefgh-1"></div>`, "备注"} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("missing %q in %s", want, md)
+		}
+	}
+}
+
+func TestUploadServeAndEncryptedFileSync(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	key := bytes.Repeat([]byte{7}, 32)
+	ch := fakeChannel{be: be, key: key}
+	a, ha := newTestModule(t, ch)
+	b, hb := newTestModule(t, ch)
+
+	content := []byte("hello collect file content — 中文")
+	sum := sha256.Sum256(content)
+	sha := hex.EncodeToString(sum[:])
+	out := upload(t, ha, "note.txt", "text/plain", content)
+	if out["kind"] != "file" {
+		t.Fatalf("kind: %v", out["kind"])
+	}
+	if blob := out["blob"].(map[string]any); blob["sha256"] != sha {
+		t.Fatalf("sha: %v", blob)
+	}
+	// Same content again → same blob, no duplicate file.
+	upload(t, ha, "copy.txt", "text/plain", content)
+
+	it, _, err := a.st.CreateCollectItem(store.CollectItemInput{Kind: "file", FileSHA256: sha, Meta: map[string]any{"origin_device": "A"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Serve with Range + sandbox CSP; text/html never served as html.
+	req := httptest.NewRequest(http.MethodGet, "/collect/blobs/"+sha, nil)
+	req.Header.Set("Range", "bytes=0-4")
+	rec := httptest.NewRecorder()
+	ha.ServeHTTP(rec, req)
+	if rec.Code != http.StatusPartialContent || rec.Body.String() != "hello" || !strings.Contains(rec.Header().Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("range serve: %d %q %v", rec.Code, rec.Body.String(), rec.Header())
+	}
+
+	// Without file sync, B only has metadata: serving fails with metadata_only.
+	_ = b.st.SyncUpsertCollectItem(it.ID, store.CollectItemSync{Kind: "file", Title: it.Title, Meta: map[string]any{"origin_device": "A"}, File: &store.CollectFileMeta{SHA256: sha, Name: "note.txt", MIME: "text/plain", Size: int64(len(content))}, CreatedAt: time.Now()})
+	rec = httptest.NewRecorder()
+	hb.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/collect/blobs/"+sha, nil))
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "只在 A 上") {
+		t.Fatalf("metadata-only: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// A turns on file sync → upload sealed object.
+	cfg := a.st.GetCollectLocalSettings()
+	cfg.SyncFiles = true
+	_, _ = a.st.SaveCollectLocalSettings(cfg)
+	a.maintain(make(chan struct{}))
+	sealed, err := be.Get(context.Background(), remoteBlobKey(sha))
+	if err != nil {
+		t.Fatalf("remote object: %v", err)
+	}
+	if bytes.Contains(sealed, content) || bytes.Contains(sealed, []byte("hello")) {
+		t.Fatal("remote object must be encrypted")
+	}
+	if bl, _ := a.st.GetCollectBlob(sha); !bl.Remote {
+		t.Fatal("blob should be marked remote")
+	}
+
+	// B pulls on demand and verifies the hash.
+	rec = httptest.NewRecorder()
+	hb.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/collect/blobs/"+sha, nil))
+	if rec.Code != 200 || rec.Body.String() != string(content) {
+		t.Fatalf("pull serve: %d %q", rec.Code, rec.Body.String())
+	}
+	if bl, _ := b.st.GetCollectBlob(sha); !bl.Local {
+		t.Fatal("pulled blob should be local")
+	}
+
+	// Files over the size cap only sync metadata.
+	big := bytes.Repeat([]byte("x"), 2<<20)
+	bigSum := sha256.Sum256(big)
+	bigSHA := hex.EncodeToString(bigSum[:])
+	upload(t, ha, "big.bin", "application/octet-stream", big)
+	_, _, _ = a.st.CreateCollectItem(store.CollectItemInput{Kind: "file", FileSHA256: bigSHA})
+	cfg.SyncFileMaxMB = 1
+	_, _ = a.st.SaveCollectLocalSettings(cfg)
+	a.maintain(make(chan struct{}))
+	if _, err := be.Head(context.Background(), remoteBlobKey(bigSHA)); err == nil {
+		t.Fatal("file above the cap must not be uploaded")
+	}
+
+	// Tampered remote object is rejected.
+	tamperSHA := strings.Repeat("e", 64)
+	sealedOther, _ := syncer.Seal(key, remoteBlobKey(tamperSHA), []byte("not matching"))
+	_ = be.Put(context.Background(), remoteBlobKey(tamperSHA), sealedOther, "")
+	_ = b.st.SyncUpsertCollectItem("tamper-item-1", store.CollectItemSync{Kind: "file", File: &store.CollectFileMeta{SHA256: tamperSHA, Size: 12}, CreatedAt: time.Now()})
+	if err := b.pull(context.Background(), tamperSHA); err == nil || !strings.Contains(err.Error(), "校验") {
+		t.Fatalf("expected hash mismatch, got %v", err)
+	}
+
+	// Remote GC keeps referenced objects and recent orphans; deletes old orphans.
+	orphanSHA := strings.Repeat("f", 64)
+	be.PutAt(remoteBlobKey(orphanSHA), []byte("x"), time.Now().Add(-40*24*time.Hour))
+	be.PutAt(remoteBlobKey(sha), sealed, time.Now().Add(-40*24*time.Hour))
+	_ = a.st.ClearSyncOutboxUpTo(store.SyncModCollect, 1<<62)
+	n := a.remoteGC(context.Background(), be, a.st.ReferencedCollectBlobs())
+	if n != 1 {
+		t.Fatalf("remote GC deleted %d objects, want 1", n)
+	}
+	if _, err := be.Head(context.Background(), remoteBlobKey(sha)); err != nil {
+		t.Fatal("referenced blob must survive remote GC")
+	}
+	_ = io.Discard
+}
+
+func TestCreateDuplicateRules(t *testing.T) {
+	_, h := newTestModule(t, nil)
+	post := func(body string) int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/collect/items", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if c := post(`{"kind":"link","url":"https://www.example.com/a?utm_source=x"}`); c != http.StatusOK {
+		t.Fatalf("first link: %d", c)
+	}
+	// Same page after normalization: duplicate unless allowed.
+	if c := post(`{"kind":"link","url":"https://example.com/a","source":"manual"}`); c != http.StatusConflict {
+		t.Fatalf("duplicate link should be 409, got %d", c)
+	}
+	if c := post(`{"kind":"link","url":"https://example.com/a","allow_dup":true}`); c != http.StatusOK {
+		t.Fatalf("allow_dup: %d", c)
+	}
+	// Excerpts may quote the same page many times.
+	for i := 0; i < 2; i++ {
+		if c := post(`{"kind":"text","url":"https://example.com/a","content":"一段话"}`); c != http.StatusOK {
+			t.Fatalf("excerpt %d: %d", i, c)
+		}
+	}
+	// Only excerpts exist for another page: a link to it is not a duplicate.
+	if c := post(`{"kind":"text","url":"https://example.com/b","content":"另一段"}`); c != http.StatusOK {
+		t.Fatalf("excerpt b: %d", c)
+	}
+	if c := post(`{"kind":"link","url":"https://example.com/b"}`); c != http.StatusOK {
+		t.Fatalf("link after excerpt should not be a duplicate, got %d", c)
+	}
+	// A shared file keeps its source link without being a duplicate of the link item.
+	sha := strings.Repeat("a", 64)
+	if c := post(`{"kind":"file","url":"https://example.com/b","file_sha256":"` + sha + `","source":"share"}`); c != http.StatusOK {
+		t.Fatalf("file with link: %d", c)
+	}
+}
