@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { chooseDirectory } from '../../../ui/PathPickButton'
 import { FolderOpen, Loader2, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import { api } from '../../../api'
 import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
@@ -255,7 +256,13 @@ export function ServiceEditorModal({
                   />
                   <button
                     type="button"
-                    onClick={() => setPickerTarget({ kind: 'local_dir' })}
+                    onClick={() =>
+                      chooseDirectory({
+                        current: form.local_dir,
+                        onPick: (p) => setForm({ ...form, local_dir: p }),
+                        fallback: () => setPickerTarget({ kind: 'local_dir' }),
+                      })
+                    }
                     className="ui-btn ui-btn-lg shrink-0 whitespace-nowrap"
                   >
                     <FolderOpen className="h-3.5 w-3.5" /> 选目录

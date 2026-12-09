@@ -21,8 +21,12 @@ pub const CONSOLE: &str = "proxyd-console";
 /// has to let iframes (RSS readers, video embeds, connector pages) load any web URL; top-level
 /// clicks on cross-origin links are turned into new-window requests here instead, which
 /// `on_new_window` hands to the system browser. Same-origin links are untouched.
+///
+/// It also marks <html data-desktop="macos|linux"> before the page renders, so the panel can lay
+/// out around the macOS overlay title bar without a flash (web/src/shell/desktop.ts).
 const INIT_SCRIPT: &str = r#"(function () {
   if (window.top !== window) return;
+  document.documentElement.dataset.desktop = __PLATFORM__;
   document.addEventListener('click', function (e) {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
@@ -53,13 +57,22 @@ pub fn create_main(app: &AppHandle, shared: Arc<Shared>) -> tauri::Result<Webvie
         .inner_size(1360.0, 860.0)
         // Leave file drops to the page (note images, collect uploads, imports).
         .disable_drag_drop_handler()
-        .initialization_script(INIT_SCRIPT) // top frame only
+        // Top frame only.
+        .initialization_script(INIT_SCRIPT.replace("__PLATFORM__", &format!("{:?}", platform())))
         .on_navigation(move |url| allow_navigation(&nav_app, &nav_shared, url))
         .on_new_window(move |url, _features| {
             route_new_window(&new_app, &new_shared, url);
             NewWindowResponse::Deny
         })
         .on_download(handle_download);
+
+    #[cfg(target_os = "macos")]
+    {
+        // Immersive title bar; the page keeps the traffic lights clear and provides drag regions.
+        b = b
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
 
     match saved.filter(|s| fits_a_monitor(app, s)) {
         Some(s) => {
@@ -139,7 +152,8 @@ pub fn open_console(app: &AppHandle, url: Url) {
 fn handle_download(webview: tauri::Webview<Wry>, event: DownloadEvent<'_>) -> bool {
     match event {
         DownloadEvent::Requested { url, destination } => {
-            let dir = dirs::download_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_default());
+            let dir = config::download_dir();
+            let _ = std::fs::create_dir_all(&dir);
             let name = destination
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -270,26 +284,91 @@ pub fn show_main(app: &AppHandle) {
 }
 
 pub fn toggle_main(app: &AppHandle) {
+    if main_focused(app) {
+        hide_main(app);
+    } else {
+        show_main(app);
+    }
+}
+
+pub fn platform() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
+}
+
+pub fn main_focused(app: &AppHandle) -> bool {
+    let shared = app.state::<Arc<Shared>>();
+    shared
+        .main_focused
+        .load(std::sync::atomic::Ordering::SeqCst)
+        && app
+            .get_webview_window(MAIN)
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false)
+}
+
+/// Hides the main window (remembering its geometry).
+pub fn hide_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN) {
-        if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
-            save_state(&w);
-            let _ = w.hide();
-        } else {
-            show_main(app);
+        save_state(&w);
+        let _ = w.hide();
+    }
+    app.state::<Arc<Shared>>()
+        .main_focused
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Shows the window and opens the ⌘K command palette (the page listens, see desktop.ts).
+pub fn open_palette(app: &AppHandle) {
+    show_main(app);
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.eval("window.dispatchEvent(new CustomEvent('dashbord-desktop:command'))");
+    }
+}
+
+/// Opens an activity link ({module, tab, ref}) through the page's own openLink, which also selects
+/// the referenced entity. Falls back to the plain route while the panel is not loaded.
+pub fn open_link(app: &AppHandle, shared: &Shared, link: &serde_json::Value, route: &str) {
+    show_main(app);
+    if shared.panel_origin().is_none() || !shared.is_ready() {
+        if let Ok(mut p) = shared.pending_route.lock() {
+            *p = Some(route.to_string());
         }
+        return;
+    }
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.eval(format!(
+            "window.dispatchEvent(new CustomEvent('dashbord-desktop:open-link', {{ detail: {} }}))",
+            link
+        ));
+    }
+}
+
+/// Opens a route queued while the panel was not loaded yet (startup deep link, macOS notification).
+pub fn flush_pending_route(app: &AppHandle, shared: &Shared) {
+    let route = shared.pending_route.lock().ok().and_then(|mut p| p.take());
+    if let Some(r) = route {
+        open_route(app, shared, &r);
     }
 }
 
 /// Shows the main window on a panel route ("schedule", "notes/…"), using the panel's hash router.
 pub fn open_route(app: &AppHandle, shared: &Shared, route: &str) {
     show_main(app);
-    if shared.panel_origin().is_none() {
+    if shared.panel_origin().is_none() || !shared.is_ready() {
+        if let Ok(mut p) = shared.pending_route.lock() {
+            *p = Some(route.to_string());
+        }
         return;
     }
+    // "notes", "schedule/agenda", "settings/desktop" → the page's openLink, which also opens the
+    // settings / connector panels that are not hash routes.
+    let (module, tab) = route.split_once('/').unwrap_or((route, ""));
+    let link = serde_json::json!({ "module": module, "tab": tab });
     if let Some(w) = app.get_webview_window(MAIN) {
-        let _ = w.eval(format!(
-            "location.hash = {}",
-            serde_json::to_string(&format!("#{route}")).unwrap_or_default()
-        ));
+        let _ = w.eval(format!("window.dispatchEvent(new CustomEvent('dashbord-desktop:open-link', {{ detail: {link} }}))"));
     }
 }

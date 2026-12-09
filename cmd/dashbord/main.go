@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -94,6 +95,8 @@ func main() {
 
 	flags := flag.NewFlagSet("dashbord", flag.ExitOnError)
 	parentPID := flags.Int("parent-pid", 0, "exit gracefully when this parent process goes away (set by the desktop shell)")
+	masterKeyFD := flags.Int("master-key-fd", -1, "read the 32-byte master key from this inherited pipe instead of master.key (desktop shell, key ring mode)")
+	eventsTokenFD := flags.Int("events-token-fd", -1, "read a loopback-only /api/events/stream token from this inherited pipe (desktop shell notifier)")
 	_ = flags.Parse(os.Args[1:])
 
 	cfg, err := config.Load()
@@ -124,9 +127,27 @@ func main() {
 		go watchParent(ctx, *parentPID, stop)
 	}
 
-	cipher, err := crypto.LoadOrCreate(cfg.KeyPath)
-	if err != nil {
+	var cipher *crypto.Cipher
+	if *masterKeyFD >= 0 {
+		key, err := readSecretFD(*masterKeyFD, 32)
+		if err == nil {
+			cipher, err = crypto.FromKey(key)
+			clear(key)
+		}
+		if err != nil {
+			log.Fatalf("init master key from fd %d: %v", *masterKeyFD, err)
+		}
+	} else if cipher, err = crypto.LoadOrCreate(cfg.KeyPath); err != nil {
 		log.Fatalf("init master key: %v", err)
+	}
+	var eventsToken string
+	if *eventsTokenFD >= 0 {
+		tok, err := readSecretFD(*eventsTokenFD, 256)
+		if err != nil {
+			log.Fatalf("read events token from fd %d: %v", *eventsTokenFD, err)
+		}
+		eventsToken = strings.TrimSpace(string(tok))
+		clear(tok)
 	}
 
 	st, err := store.Open(cfg.DBPath, cipher)
@@ -386,6 +407,7 @@ func main() {
 	srv.RequireAuth = cfg.RequireAuth()
 	srv.TrustedProxies = core.ParseTrustedProxies(trustedProxies(cfg))
 	srv.Version, srv.DataDir, srv.ConsoleAddr = version, cfg.DataDir, panelConsoleAddr
+	srv.EventsToken = eventsToken
 	if tok := srv.PrepareSetup(); tok != "" {
 		log.Printf("面板尚未设置访问口令。请用以下初始化令牌登录，然后在「设置 › 通用」中设置访问口令：%s", tok)
 	}
@@ -437,6 +459,25 @@ func main() {
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
 	}
+}
+
+// readSecretFD reads a secret the desktop shell wrote into an inherited pipe and closed, so it never
+// appears in argv or the environment (/proc/<pid>/cmdline, /proc/<pid>/environ). At most max bytes.
+func readSecretFD(fd, max int) ([]byte, error) {
+	f := os.NewFile(uintptr(fd), "secret-fd")
+	if f == nil {
+		return nil, fmt.Errorf("invalid fd %d", fd)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > max {
+		clear(data)
+		return nil, fmt.Errorf("secret longer than %d bytes", max)
+	}
+	return data, nil
 }
 
 // watchParent stops the server once the process that launched it (the desktop shell, passed as

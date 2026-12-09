@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { PathPickButton } from '../../../ui/PathPickButton'
 import { FileCode2, FileInput, Settings2, Laptop, Loader2, Play, RefreshCw, RotateCw, Server, Square, SquarePen, Trash2, Upload } from 'lucide-react'
 import { api } from '../../../api'
 import { useShell } from '../../../shell/context'
@@ -390,7 +391,10 @@ function LocalInstall({ servers, current, onClose, onDone }: { servers: FrpServe
           </select>
           {binaries === null && <div className="mt-1 text-[12px] text-muted">正在查找已安装的 frpc...</div>}
           {bin && !known && (
-            <input className="ui-input mt-2 font-mono" value={bin} onChange={(e) => setBin(e.target.value)} placeholder="/opt/homebrew/bin/frpc" />
+            <div className="mt-2 flex gap-2">
+              <input className="ui-input font-mono" value={bin} onChange={(e) => setBin(e.target.value)} placeholder="/opt/homebrew/bin/frpc" />
+              <PathPickButton title="选择 frpc 程序" current={bin} onPick={setBin} />
+            </div>
           )}
         </div>
         <div className="grid grid-cols-3 gap-3">

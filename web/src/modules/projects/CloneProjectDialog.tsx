@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { chooseDirectory } from '../../ui/PathPickButton'
 import { FolderOpen, GitBranch, Loader2 } from 'lucide-react'
 import { Dialog, Field, Switch } from '../../ui/forms'
 import { Notice } from '../../ui/kit'
@@ -163,7 +164,7 @@ export function CloneProjectDialog({
                     onChange={(e) => setTargetRoot(e.target.value)}
                     placeholder="~/Work"
                   />
-                  <button type="button" className="ui-btn shrink-0" onClick={() => setPicker(true)} title="选择目录">
+                  <button type="button" className="ui-btn shrink-0" onClick={() => chooseDirectory({ current: targetRoot, onPick: setTargetRoot, fallback: () => setPicker(true) })} title="选择目录">
                     <FolderOpen className="h-3.5 w-3.5" />
                   </button>
                 </div>

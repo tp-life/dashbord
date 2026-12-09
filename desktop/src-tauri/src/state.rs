@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
+use std::time::Instant;
 
 use serde::Serialize;
 
@@ -16,11 +17,50 @@ pub enum Phase {
     Failed { message: String, log: String },
 }
 
+/// The Rust event subscriber's connection state (docs/plans/desktop-app.md §6.2).
+#[derive(Debug, Clone, Default)]
+pub struct EventsState {
+    pub connected: bool,
+    /// The backend asked for authentication (attached + panel password, no token yet).
+    pub needs_auth: bool,
+    /// Since when the stream has been down (None while connected or before the first attempt).
+    pub down_since: Option<Instant>,
+    /// Token minted by the page after sign-in (attached mode), see desktop_set_auth_token.
+    pub page_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateInfo {
+    pub version: String,
+    pub url: String,
+}
+
+/// How the global shortcut is provided on this machine.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ShortcutStatus {
+    /// "global-shortcut" (macOS / X11), "portal" (Wayland xdg-desktop-portal), "off", "unavailable".
+    pub backend: String,
+    pub accelerator: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 pub struct Shared {
     pub backend: Mutex<Option<Backend>>,
     pub phase: Mutex<Phase>,
     pub starting: AtomicBool,
     pub quitting: AtomicBool,
+    pub events: Mutex<EventsState>,
+    pub update: Mutex<Option<UpdateInfo>>,
+    pub shortcut: Mutex<ShortcutStatus>,
+    /// A route to open once the panel is loaded or the window is next shown (deep link at startup,
+    /// notification click on macOS).
+    pub pending_route: Mutex<Option<String>>,
+    /// A key ring operation (migrate / revert) is running.
+    pub busy: AtomicBool,
+    /// Whether the main window has keyboard focus, from WindowEvent::Focused (the window's own
+    /// is_focused() stays true after hiding on Wayland).
+    pub main_focused: AtomicBool,
     origins: RwLock<(Option<String>, Option<String>)>,
 }
 
@@ -31,6 +71,12 @@ impl Default for Shared {
             phase: Mutex::new(Phase::Starting),
             starting: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
+            events: Mutex::new(EventsState::default()),
+            update: Mutex::new(None),
+            shortcut: Mutex::new(ShortcutStatus::default()),
+            pending_route: Mutex::new(None),
+            busy: AtomicBool::new(false),
+            main_focused: AtomicBool::new(false),
             origins: RwLock::new((None, None)),
         }
     }
@@ -52,6 +98,9 @@ impl Shared {
                 b.console_addr.as_ref().map(|c| format!("http://{c}")),
             );
         }
+        if let Ok(mut ev) = self.events.lock() {
+            *ev = EventsState::default();
+        }
         if let Ok(mut slot) = self.backend.lock() {
             *slot = Some(b);
         }
@@ -63,7 +112,26 @@ impl Shared {
         }
     }
 
-    /// One-line description for the tray ("内置托管 · 127.0.0.1:9527").
+    pub fn is_ready(&self) -> bool {
+        matches!(self.phase.lock().as_deref(), Ok(Phase::Ready))
+    }
+
+    pub fn mode(&self) -> Option<Mode> {
+        self.backend.lock().ok()?.as_ref().map(|b| b.mode)
+    }
+
+    /// (addr, bearer token) for the event subscriber.
+    pub fn events_endpoint(&self) -> Option<(String, Option<String>)> {
+        let b = self.backend.lock().ok()?;
+        let b = b.as_ref()?;
+        let tok = b
+            .events_token
+            .clone()
+            .or_else(|| self.events.lock().ok()?.page_token.clone());
+        Some((b.addr.clone(), tok))
+    }
+
+    /// One-line description for the tray ("桌面端内置托管 · 127.0.0.1:9527 · v1.2.3").
     pub fn mode_label(&self) -> String {
         let Ok(guard) = self.backend.lock() else {
             return "后端未就绪".into();
@@ -87,12 +155,13 @@ impl Shared {
         self.quitting.load(Ordering::SeqCst)
     }
 
-    /// Stops a managed backend (no-op when attached).
+    /// Stops a managed backend (no-op when attached) and forgets it.
     pub fn stop_backend(&self) {
         if let Ok(mut slot) = self.backend.lock() {
             if let Some(b) = slot.as_mut() {
                 b.stop();
             }
+            *slot = None;
         }
     }
 }

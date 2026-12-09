@@ -1,10 +1,13 @@
-//! System tray (docs/plans/desktop-app.md §6.2). Launch-at-login and notifications arrive in Phase 2.
+//! System tray (docs/plans/desktop-app.md §6.2).
 
 use std::sync::Arc;
 
-use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem};
+use tauri::menu::{
+    CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem,
+};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Wry};
+use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::state::Shared;
@@ -12,12 +15,33 @@ use crate::window;
 
 pub struct Tray {
     mode_item: MenuItem<Wry>,
+    update_item: MenuItem<Wry>,
+    autostart_item: CheckMenuItem<Wry>,
 }
 
 impl Tray {
-    /// Refreshes the read-only status line.
+    /// Refreshes the status lines and the launch-at-login check mark.
     pub fn refresh(&self, shared: &Shared) {
         let _ = self.mode_item.set_text(shared.mode_label());
+        match shared.update.lock().ok().and_then(|u| u.clone()) {
+            Some(u) => {
+                let _ = self
+                    .update_item
+                    .set_text(format!("发现新版本 v{}，前往下载…", u.version));
+                let _ = self.update_item.set_enabled(true);
+            }
+            None => {
+                let _ = self.update_item.set_text("已是最新版本");
+                let _ = self.update_item.set_enabled(false);
+            }
+        }
+        let _ = self.autostart_item.set_checked(
+            self.autostart_item
+                .app_handle()
+                .autolaunch()
+                .is_enabled()
+                .unwrap_or(false),
+        );
     }
 }
 
@@ -32,6 +56,12 @@ pub fn create(app: &AppHandle, shared: Arc<Shared>) -> tauri::Result<Tray> {
     let mode_item = MenuItemBuilder::with_id("mode", shared.mode_label())
         .enabled(false)
         .build(app)?;
+    let update_item = MenuItemBuilder::with_id("update", "已是最新版本")
+        .enabled(false)
+        .build(app)?;
+    let autostart_item = CheckMenuItemBuilder::with_id("autostart", "登录时启动（静默到托盘）")
+        .checked(app.autolaunch().is_enabled().unwrap_or(false))
+        .build(app)?;
     let mut menu = MenuBuilder::new(app)
         .text("toggle", "显示 / 隐藏 Dashbord")
         .separator();
@@ -41,7 +71,9 @@ pub fn create(app: &AppHandle, shared: Arc<Shared>) -> tauri::Result<Tray> {
     let menu = menu
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&mode_item)
+        .item(&update_item)
         .text("browser", "在浏览器中打开面板")
+        .item(&autostart_item)
         .separator()
         .text("quit", "退出 Dashbord")
         .build()?;
@@ -62,6 +94,20 @@ pub fn create(app: &AppHandle, shared: Arc<Shared>) -> tauri::Result<Tray> {
                     }
                 }
                 "quit" => app.exit(0),
+                "update" => {
+                    if let Some(u) = menu_shared.update.lock().ok().and_then(|u| u.clone()) {
+                        let _ = app.opener().open_url(u.url, None::<&str>);
+                    }
+                }
+                "autostart" => {
+                    let al = app.autolaunch();
+                    let on = al.is_enabled().unwrap_or(false);
+                    let r = if on { al.disable() } else { al.enable() };
+                    if let Err(e) = r {
+                        eprintln!("[desktop] 开机启动设置失败：{e}");
+                    }
+                    crate::refresh_tray(app);
+                }
                 _ => {
                     if let Some((_, _, route)) = ROUTES.iter().find(|(rid, _, _)| *rid == id) {
                         window::open_route(app, &menu_shared, route);
@@ -84,5 +130,9 @@ pub fn create(app: &AppHandle, shared: Arc<Shared>) -> tauri::Result<Tray> {
         tray = tray.icon(icon);
     }
     tray.build(app)?;
-    Ok(Tray { mode_item })
+    Ok(Tray {
+        mode_item,
+        update_item,
+        autostart_item,
+    })
 }

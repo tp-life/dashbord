@@ -6,9 +6,14 @@
 //! - the managed backend's fixed ports (`managed_addr`, `managed_console_addr`): local port
 //!   occupancy. They stay fixed because localStorage / IndexedDB / Service Worker are keyed by origin
 //!   including the port, so a changing port would silently reset the panel's per-browser state;
-//! - (Phase 2) tray behaviour, launch-at-login, global shortcut, notification filters, master key
-//!   storage mode and download folder: local desktop environment, key ring availability and
-//!   per-device interruption policy. The master key in particular must never leave the machine.
+//! - close-to-tray, launch at login (the OS login item itself), global shortcut: local desktop
+//!   environment; shortcut syntax differs between macOS and Linux WMs;
+//! - notification switches: per-device interruption policy;
+//! - master key storage mode (`file` / `keychain`): bound to this machine's key ring, and the
+//!   master key must never leave the machine (likewise the `master.key.keychain` marker next to
+//!   the data, and the in-memory events-stream tokens, which are never persisted);
+//! - download folder and the WebKitGTK DMA-BUF workaround: local paths and local GPU/driver quirks;
+//! - update checks: per-install choice.
 
 use std::fs;
 use std::io::Write;
@@ -16,7 +21,9 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub const DEFAULT_SHORTCUT: &str = "CmdOrCtrl+Shift+Space";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DesktopConfig {
     /// Listen address of the desktop-managed backend, reused on every launch (see module docs).
@@ -27,6 +34,85 @@ pub struct DesktopConfig {
     pub managed_console_addr: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowState>,
+    /// Where the master key lives (docs/plans/desktop-app.md §7).
+    pub key_storage: KeyStorage,
+    #[serde(flatten)]
+    pub settings: Settings,
+}
+
+impl Default for DesktopConfig {
+    fn default() -> Self {
+        Self {
+            managed_addr: None,
+            managed_console_addr: None,
+            window: None,
+            key_storage: KeyStorage::File,
+            settings: Settings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyStorage {
+    File,
+    Keychain,
+}
+
+/// The preferences the 「设置 › 桌面端」 page edits.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Closing the main window hides it to the tray (otherwise it quits).
+    pub close_to_tray: bool,
+    pub notifications: NotifyPrefs,
+    pub shortcut_enabled: bool,
+    pub shortcut: String,
+    pub check_updates: bool,
+    /// Download folder; empty means the system Downloads folder.
+    pub download_dir: String,
+    /// Linux: set WEBKIT_DISABLE_DMABUF_RENDERER=1 (blank or flickering windows on some GPUs).
+    pub webkit_disable_dmabuf: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            close_to_tray: true,
+            notifications: NotifyPrefs::default(),
+            shortcut_enabled: true,
+            shortcut: DEFAULT_SHORTCUT.into(),
+            check_updates: true,
+            download_dir: String::new(),
+            webkit_disable_dmabuf: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotifyPrefs {
+    pub enabled: bool,
+    /// Schedule / todo reminders and market price alerts.
+    pub reminders: bool,
+    /// Failed tasks and error-level alerts.
+    pub errors: bool,
+    /// Notifications raised by frontend plugins.
+    pub plugins: bool,
+    /// Skip the system popup while the main window is focused (the page shows a toast).
+    pub skip_when_focused: bool,
+}
+
+impl Default for NotifyPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            reminders: true,
+            errors: true,
+            plugins: true,
+            skip_when_focused: true,
+        }
+    }
 }
 
 /// Main window geometry in logical pixels.
@@ -88,5 +174,35 @@ pub fn update(f: impl FnOnce(&mut DesktopConfig)) {
     f(&mut cfg);
     if let Err(e) = save(&cfg) {
         eprintln!("[desktop] save desktop.json: {e}");
+    }
+}
+
+/// The download folder: the configured one, else the system Downloads folder.
+pub fn download_dir() -> PathBuf {
+    let s = load().settings.download_dir;
+    if !s.trim().is_empty() {
+        return expand_home(s.trim());
+    }
+    dirs::download_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_default())
+}
+
+pub fn expand_home(p: &str) -> PathBuf {
+    match p.strip_prefix("~/") {
+        Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+        None => PathBuf::from(p),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_files_get_defaults() {
+        let c: DesktopConfig = serde_json::from_str(r#"{"managed_addr":"127.0.0.1:1"}"#).unwrap();
+        assert_eq!(c.managed_addr.as_deref(), Some("127.0.0.1:1"));
+        assert_eq!(c.key_storage, KeyStorage::File);
+        assert!(c.settings.close_to_tray && c.settings.notifications.reminders);
+        assert_eq!(c.settings.shortcut, DEFAULT_SHORTCUT);
     }
 }

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"dashbord/internal/config"
 	"dashbord/internal/httpx"
 	"dashbord/internal/store"
 )
@@ -187,6 +188,10 @@ func (s *Server) apiAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if p == "/api/health" || p == "/api/auth/status" || p == "/api/auth/login" || p == "/api/auth/logout" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if s.isEventsTokenRequest(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -496,4 +501,74 @@ func (s *Server) GuardSibling(loginURL func(r *http.Request) string, next http.H
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isEventsTokenRequest admits the desktop shell's own event subscriber (docs/plans/desktop-app.md
+// §6.2): a loopback GET of the activity stream carrying the one-time token the shell handed over
+// through --events-token-fd. The token opens nothing else — no other API, no session cookie — so a
+// panel password still guards everything a person can do, while tray notifications work before
+// anyone signs in to the window. Never in the server profile.
+func (s *Server) isEventsTokenRequest(r *http.Request) bool {
+	if s.Profile == config.ProfileServer {
+		return false
+	}
+	if r.Method != http.MethodGet || r.URL.Path != "/api/events/stream" {
+		return false
+	}
+	h := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(h) < 7 || !strings.EqualFold(h[:7], "bearer ") {
+		return false
+	}
+	if !s.validEventsToken(strings.TrimSpace(h[7:])) {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (s *Server) validEventsToken(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	if s.EventsToken != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(s.EventsToken)) == 1 {
+		return true
+	}
+	s.eventsMu.Lock()
+	defer s.eventsMu.Unlock()
+	for _, t := range s.mintedEventsTokens {
+		if subtle.ConstantTimeCompare([]byte(tok), []byte(t)) == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// handleMintEventsToken (POST /api/auth/events-token, behind panel auth) issues an events-only
+// token for the desktop shell attached to a password-protected panel: the signed-in page passes it
+// to the shell, whose notifier then reads /api/events/stream with it (isEventsTokenRequest). Tokens
+// live in memory until restart; the newest 8 are kept. Loopback callers in the desktop profile only.
+func (s *Server) handleMintEventsToken(w http.ResponseWriter, r *http.Request) {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	ip := net.ParseIP(host)
+	if s.Profile == config.ProfileServer || err != nil || ip == nil || !ip.IsLoopback() {
+		httpx.WriteErr(w, http.StatusForbidden, errors.New("仅本机桌面端可用"))
+		return
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	tok := hex.EncodeToString(b)
+	s.eventsMu.Lock()
+	s.mintedEventsTokens = append(s.mintedEventsTokens, tok)
+	if n := len(s.mintedEventsTokens); n > 8 {
+		s.mintedEventsTokens = s.mintedEventsTokens[n-8:]
+	}
+	s.eventsMu.Unlock()
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"token": tok})
 }

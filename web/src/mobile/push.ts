@@ -3,6 +3,7 @@
  * Needs HTTPS and the service worker; on iOS only an app added to the home screen may subscribe.
  */
 import { api } from '../api'
+import { isDesktop } from '../shell/desktop'
 
 export type PushSupport = { ok: true } | { ok: false; reason: string }
 
@@ -15,6 +16,8 @@ function isStandalone(): boolean {
 }
 
 export function pushSupport(): PushSupport {
+  // The desktop app's own notifier delivers reminders as system notifications; WebKit has no Web Push.
+  if (isDesktop()) return { ok: false, reason: '桌面端已通过系统通知提醒，无需开启推送' }
   if (!window.isSecureContext) return { ok: false, reason: '需要通过 HTTPS 访问才能开启推送' }
   if (isIOS() && !isStandalone()) return { ok: false, reason: 'iPhone / iPad 需先在 Safari 中「添加到主屏幕」，再从主屏幕图标打开后开启（iOS 16.4 及以上）' }
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {

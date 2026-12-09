@@ -15,7 +15,7 @@ export interface NotifyOptions {
 }
 
 /** Tabs inside the global PanelSettingsModal. */
-export type PanelSettingsTab = 'general' | 'features' | 'sync' | 'ai' | 'git' | 'ssh-keys' | 'cloudflare'
+export type PanelSettingsTab = 'general' | 'features' | 'sync' | 'desktop' | 'ai' | 'git' | 'ssh-keys' | 'cloudflare'
 
 /** Settings domains that broadcast in-window updates when saved inside PanelSettingsModal. */
 export type GlobalSettingsDomain = 'ai' | 'git' | 'ssh-keys' | 'cloudflare' | 'sudo' | 'panel'

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, useRef } from "react";
+import { PathPickButton } from '../../../ui/PathPickButton'
 import {
   Activity,
   ArrowLeft,
@@ -789,12 +790,15 @@ function ServiceForm({
           label="额外日志文件（可选）"
           hint="会与自动识别的日志一起实时追踪（tail -F）"
         >
-          <input
-            value={form.spec.log_path || ""}
-            onChange={(e) => setSpec({ log_path: e.target.value })}
-            placeholder="/var/log/app.log"
-            className="ui-input font-mono"
-          />
+          <div className="flex gap-2">
+            <input
+              value={form.spec.log_path || ""}
+              onChange={(e) => setSpec({ log_path: e.target.value })}
+              placeholder="/var/log/app.log"
+              className="ui-input font-mono"
+            />
+            <PathPickButton title="选择日志文件" current={form.spec.log_path} onPick={(p) => setSpec({ log_path: p })} />
+          </div>
         </Field>
       )}
 
@@ -808,6 +812,11 @@ function ServiceForm({
           rows={3}
           placeholder="/etc/nginx/nginx.conf"
           className="ui-textarea font-mono"
+        />
+        <PathPickButton
+          title="添加配置文件"
+          className="ui-btn mt-2"
+          onPick={(p) => set({ configPaths: form.configPaths.trim() ? `${form.configPaths.trimEnd()}\n${p}` : p })}
         />
       </Field>
 

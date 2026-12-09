@@ -1,4 +1,4 @@
-.PHONY: plugin-sdk plugin-example e2e-plugins plan-check plan-check-e2e dev dev-api dev-web web build release package checksums clean version tag tag-patch tag-minor tag-major install-launchd uninstall-launchd test test-race desktop-backend dev-desktop build-desktop test-desktop
+.PHONY: plugin-sdk plugin-example e2e-plugins plan-check plan-check-e2e dev dev-api dev-web web build release package checksums clean version tag tag-patch tag-minor tag-major install-launchd uninstall-launchd test test-race desktop-backend dev-desktop build-desktop build-desktop-macos-universal test-desktop
 
 # Version: from the current git tag (v1.2.3), else a describe string; override with `make release VERSION=v1.2.3`.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -13,7 +13,7 @@ dev-api:
 # Desktop shell (docs/plans/desktop-app.md). The Go backend is bundled as a Tauri externalBin named
 # after the Rust target triple; DESKTOP_GOOS/DESKTOP_GOARCH cross-compile it for another target.
 DESKTOP_TRIPLE ?= $(shell rustc -vV 2>/dev/null | sed -n 's/^host: //p')
-DESKTOP_BACKEND = desktop/src-tauri/binaries/dashbord-$(DESKTOP_TRIPLE)
+DESKTOP_BACKEND = desktop/src-tauri/binaries/dashbord-backend-$(DESKTOP_TRIPLE)
 
 desktop-backend: web
 	@test -n "$(DESKTOP_TRIPLE)" || { echo "rustc not found: install Rust or set DESKTOP_TRIPLE"; exit 1; }
@@ -22,8 +22,21 @@ desktop-backend: web
 dev-desktop: desktop-backend
 	cd desktop && pnpm install --frozen-lockfile && pnpm tauri dev
 
+# Bundle version from the git tag (v1.2.3 → 1.2.3); untagged builds keep tauri.conf.json's version.
+DESKTOP_VERSION = $(patsubst v%,%,$(filter v%,$(VERSION)))
+DESKTOP_CONFIG = $(if $(DESKTOP_VERSION),--config '{"version":"$(DESKTOP_VERSION)"}')
+
 build-desktop: desktop-backend
-	cd desktop && pnpm install --frozen-lockfile && pnpm tauri build
+	cd desktop && pnpm install --frozen-lockfile && pnpm tauri build $(DESKTOP_CONFIG) $(DESKTOP_BUNDLES)
+
+# macOS universal app: lipo the two Go builds into the externalBin Tauri expects for
+# --target universal-apple-darwin (both Rust targets must be installed).
+build-desktop-macos-universal: web
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$(LDFLAGS)" -o desktop/src-tauri/binaries/dashbord-backend-aarch64-apple-darwin ./cmd/dashbord
+	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o desktop/src-tauri/binaries/dashbord-backend-x86_64-apple-darwin ./cmd/dashbord
+	lipo -create -output desktop/src-tauri/binaries/dashbord-backend-universal-apple-darwin \
+		desktop/src-tauri/binaries/dashbord-backend-aarch64-apple-darwin desktop/src-tauri/binaries/dashbord-backend-x86_64-apple-darwin
+	cd desktop && pnpm install --frozen-lockfile && pnpm tauri build --target universal-apple-darwin $(DESKTOP_CONFIG)
 
 test-desktop:
 	cd desktop/src-tauri && cargo test

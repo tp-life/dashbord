@@ -59,3 +59,73 @@ jobs:
             gh release create "$VERSION" dist/*.tar.gz dist/checksums.txt \
               --title "Dashbord $VERSION" --generate-notes --verify-tag $prerelease
           fi
+
+  # Desktop app (docs/plans/desktop-app.md §9): uploads to the release created above.
+  desktop:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            make: build-desktop-macos-universal
+            bundles: desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          - os: ubuntu-22.04
+            make: build-desktop
+            bundles: desktop/src-tauri/target/release/bundle/deb/*.deb desktop/src-tauri/target/release/bundle/rpm/*.rpm desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+          - os: ubuntu-22.04-arm
+            make: build-desktop
+            bundles: desktop/src-tauri/target/release/bundle/deb/*.deb desktop/src-tauri/target/release/bundle/rpm/*.rpm desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.VERSION }}
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 8
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            web/pnpm-lock.yaml
+            desktop/pnpm-lock.yaml
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libdbus-1-dev pkg-config patchelf xdg-utils
+
+      - name: Build desktop bundles
+        run: make ${{ matrix.make }} VERSION="$VERSION"
+
+      # After the build: tauri-build needs the bundled backend binary to exist.
+      - name: Shell tests
+        run: make test-desktop
+
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l ${{ matrix.bundles }}
+          gh release upload "$VERSION" ${{ matrix.bundles }} --clobber

@@ -1,0 +1,24 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "panel",
+  "description": "The Dashbord panel page served by the Go backend on loopback. Deliberately small (docs/plans/desktop-app.md §5.2): no shell, fs or process plugins; every command re-checks the caller page (commands.rs panel_guard).",
+  "remote": { "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*"] },
+  "local": false,
+  "windows": ["main"],
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "allow-desktop-get-info",
+    "allow-desktop-bridge-ready",
+    "allow-desktop-pick-path",
+    "allow-desktop-open-external",
+    "allow-desktop-open-proxyd-console",
+    "allow-desktop-open-log",
+    "allow-desktop-get-settings",
+    "allow-desktop-save-settings",
+    "allow-desktop-set-auth-token",
+    "allow-desktop-takeover",
+    "allow-desktop-keychain-status",
+    "allow-desktop-keychain-migrate",
+    "allow-desktop-keychain-revert"
+  ]
+}

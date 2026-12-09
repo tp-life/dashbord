@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
+import { pageNotificationsEnabled } from '../../shell/desktop'
 import { useShell } from '../../shell/context'
 import { OPEN_REF_EVENT, useLiveEvent } from '../../shell/live'
 import { flashAlert, openMarketDetail, useMarketDetailRequests, type Quote } from './api'
@@ -40,7 +41,7 @@ export function MarketAlerts() {
       actionLabel: '看行情',
     })
     try {
-      if ('Notification' in window && Notification.permission === 'granted') {
+      if (pageNotificationsEnabled() && 'Notification' in window && Notification.permission === 'granted') {
         const n = new Notification(a.title.replace(/^行情提醒：/, ''), { body: a.detail || '', tag: `dashbord-market-${a.seq}` })
         n.onclick = () => {
           window.focus()

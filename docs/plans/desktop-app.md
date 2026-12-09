@@ -266,7 +266,9 @@ Dashbord 使用单文件 SQLite（`~/.dashbord/dashbord.db`），同一数据目
   - 托盘行为、开机登录静默启动：绑定本机桌面环境与是否启用无头后台服务；
   - 全局快捷键组合：macOS（`Cmd`）与 Linux（`Ctrl`/`Super`/WM 绑定）按键语义天然不同；
   - 主密钥存储模式（`file` vs `keychain`）：绑定本机密钥环可用性，且 `AGENTS.md` 明确禁止同步本机加密密钥与私钥文件；
-  - 原生系统通知开关与本地过滤偏好：每台设备提醒打扰策略独立。
+  - 原生系统通知开关与本地过滤偏好：每台设备提醒打扰策略独立；
+  - 事件流只读令牌（`EventsToken` / 铸造的令牌）：仅存于进程内存，不落盘。
+  - 钥匙串标记文件 `master.key.keychain`：描述本机密钥存放位置，随本机密钥一并排除。
 
 > 上述排除理由须在 `desktop/src-tauri/src/config.rs` 文件头注释中同步注明。
 
@@ -317,15 +319,26 @@ Tauri v2 在 Linux 上依赖系统 WebKitGTK（`webkit2gtk-4.1`），一期搭�
 - [ ] 完成 Linux（Wayland/X11）与 macOS 实机冒烟，过完第 10 节 WebKitGTK 验证清单。（已过：Linux Wayland/Hyprland arm64 上面板渲染、关闭即隐藏、强杀壳后后端自停、重启复用固定端口、附着外部服务且退出不影响它、端口被占时换端口。待测：托盘菜单、下载、拖放、proxyd 控制台窗口、X11、macOS。）
 
 ### Phase 2 — 深度原生能力
-- [ ] 前端新增 `web/src/shell/desktop.ts` 与「桌面端设置」面板（仅本机 `desktop.json`）。
-- [ ] Go 新增 `--events-token-fd` 事件流只读令牌（仅回环、仅事件流与只读状态端点）。
-- [ ] Rust 侧 SSE 订阅器 + 原生系统通知（含开机静默启动到托盘与点击跳路由、按 `seq` 去重）；前端在 `isDesktop()` 时关闭 `new Notification` 与 Web Push 订阅入口。
-- [ ] 附着服务断线重连提示与「由桌面端接管启动」入口；开机自启仅控制桌面壳并与 Go 常驻服务共存提示。
-- [ ] 原生文件/目录选择器接入项目本地路径、部署产物、导入导出等高频入口。
-- [ ] 注册 `dashbord://` URL Scheme 深链、单实例 `--toggle` / `--command` CLI 参数与全局快捷键（含 Wayland 双轨兜底）。
-- [ ] Go 新增 `--master-key-fd`，完成系统钥匙串可选迁移与回退流程。
+- [x] 前端新增 `web/src/shell/desktop.ts` 与「桌面端设置」面板（仅本机 `desktop.json`）。
+- [x] Go 新增 `--events-token-fd` 事件流只读令牌（仅回环、仅事件流与只读状态端点）。
+- [x] Rust 侧 SSE 订阅器 + 原生系统通知（含开机静默启动到托盘与点击跳路由、按 `seq` 去重）；前端在 `isDesktop()` 时关闭 `new Notification` 与 Web Push 订阅入口。
+- [x] 附着服务断线重连提示与「由桌面端接管启动」入口；开机自启仅控制桌面壳并与 Go 常驻服务共存提示。
+- [x] 原生文件/目录选择器接入项目本地路径、部署产物、导入导出等高频入口。
+- [x] 注册 `dashbord://` URL Scheme 深链、单实例 `--toggle` / `--command` CLI 参数与全局快捷键（含 Wayland 双轨兜底）。
+- [x] Go 新增 `--master-key-fd`，完成系统钥匙串可选迁移与回退流程。
+
+Phase 2 实施备注（feat/desktop-app）：
+- 内置后端改名 `dashbord-backend`（与壳 `dashbord-desktop` 区分），bundle identifier 为 `com.dashbord.desktop`。
+- 事件流令牌：托管模式经 fd 4 传入；附着模式由壳调用新增的 `POST /api/auth/events-token`（仅回环、非服务器模式，保留最近 8 个）换取；面板设了口令时由页面登录后交给壳。令牌只放行 `GET /api/events/stream`。
+- 钥匙串模式写入标记文件 `master.key.keychain`，Go 见到标记时拒绝生成新 `master.key`（防止无头启动静默换钥导致旧数据无法解密）；钥匙串条目 `com.dashbord.panel` / `master-key`（非默认数据目录追加 `data_dir_id`）。
+- 深链与通知点击统一走页面 `openLink`（可打开设置面板等非 hash 路由）；启动时携带的路由由页面 `DesktopBridge` 挂载后调用 `desktop_bridge_ready` 取走。
+- Wayland 全局快捷键走 xdg-desktop-portal GlobalShortcuts，非沙箱应用需先 `register_host_app("com.dashbord.desktop")`，portal 依赖同名 `.desktop` 文件：安装包自带隐藏条目，开发构建/AppImage 写入 `~/.local/share/applications`。
+- 「前台时不弹通知」以 `WindowEvent::Focused` 跟踪焦点（Wayland 下隐藏后 `is_focused()` 不可靠）。
+- 已实测（Linux Wayland/Hyprland arm64）：日程提醒经 Rust 订阅器弹出系统通知（含「打开」动作）、`--toggle`/`--command`、启动与转发深链、设置面板 IPC、portal 全局快捷键切换、钥匙串迁移→无头拒启→回退往返（`keychain_roundtrip` 测试）。
 
 ### Phase 3 — 打包、分发与文档完善
-- [ ] 扩展 `.github/workflows/release.yml` 跨平台桌面构建矩阵（macOS `.dmg`、Linux `.deb`/`.rpm`/`AppImage` x64+arm64）。
-- [ ] 编写并实测 `desktop/packaging/arch/PKGBUILD`（含 `.desktop`、图标与协议注册）。
-- [ ] 实现应用内新版本检测与升级提示，完善 README 桌面端安装与排障文档。
+- [x] 扩展 `.github/workflows/release.yml` 跨平台桌面构建矩阵（macOS `.dmg`、Linux `.deb`/`.rpm`/`AppImage` x64+arm64）。
+- [x] 编写 `desktop/packaging/arch/PKGBUILD`（重新打包 Release 的 `.deb`，含 `.desktop`、图标与协议注册）。（本地已验证 `.deb` 内容；PKGBUILD 需首个正式 Release 后实测。）
+- [x] 实现应用内新版本检测与升级提示，完善 README 桌面端安装与排障文档（`desktop/README.md`）。
+
+Phase 3 实施备注：版本号由 tag 经 `make build-desktop VERSION=vX.Y.Z` 注入（`--config '{"version":…}'`）；macOS 用 `make build-desktop-macos-universal`（Go 双架构 `lipo` 后以 `universal-apple-darwin` 打包）；CI 的 `desktop` 任务在 `release` 任务建好 Release 后上传 `.dmg`/`.deb`/`.rpm`/`.AppImage`。

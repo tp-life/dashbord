@@ -42,6 +42,9 @@ pub struct Backend {
     /// proxyd console proxy host:port, when enabled.
     pub console_addr: Option<String>,
     pub version: Option<String>,
+    /// Loopback-only bearer token for /api/events/stream, handed to a managed backend through
+    /// --events-token-fd (None when attached: the page mints one after sign-in if needed).
+    pub events_token: Option<String>,
     child: Option<Child>,
 }
 
@@ -140,8 +143,9 @@ pub fn log_path() -> PathBuf {
     config::data_dir().join("logs").join("desktop-sidecar.log")
 }
 
-/// Finds or starts the backend. Blocks for at most ~10 s.
-pub fn start() -> Result<Backend, StartError> {
+/// Finds or starts the backend. Blocks for at most ~10 s. `master_key` is the key ring copy of the
+/// master key (key ring mode); it reaches the backend through a pipe, never argv or the environment.
+pub fn start(master_key: Option<&[u8]>) -> Result<Backend, StartError> {
     let dir = config::data_dir();
     let cfg = config::load();
 
@@ -173,7 +177,8 @@ pub fn start() -> Result<Backend, StartError> {
         .unwrap_or_else(|| pick_console_addr(cfg.managed_console_addr.as_deref()));
 
     // 3. Start the bundled backend.
-    let mut child = spawn(&dir, &addr, &console)?;
+    let events_token = random_token();
+    let mut child = spawn(&dir, &addr, &console, master_key, &events_token)?;
     let deadline = Instant::now() + READY_TIMEOUT;
     loop {
         if let Ok(Some(status)) = child.try_wait() {
@@ -199,6 +204,7 @@ pub fn start() -> Result<Backend, StartError> {
                 addr: connect_addr(&addr),
                 console_addr: h.console_addr.as_deref().map(connect_addr),
                 version: h.version,
+                events_token: Some(events_token),
                 child: Some(child),
             });
         }
@@ -217,6 +223,7 @@ fn attached(addr: &str, h: Health) -> Backend {
         addr: connect_addr(addr),
         console_addr: h.console_addr.as_deref().map(connect_addr),
         version: h.version,
+        events_token: None,
         child: None,
     }
 }
@@ -330,26 +337,79 @@ fn backend_binary() -> PathBuf {
         return PathBuf::from(p);
     }
     let exe = std::env::current_exe().unwrap_or_default();
-    exe.parent().unwrap_or(Path::new(".")).join("dashbord")
+    // Named dashbord-backend (not dashbord) so a package never collides with a CLI install in /usr/bin.
+    exe.parent()
+        .unwrap_or(Path::new("."))
+        .join("dashbord-backend")
 }
 
-fn spawn(dir: &Path, addr: &str, console: &str) -> Result<Child, StartError> {
+fn random_token() -> String {
+    use rand::RngCore;
+    let mut b = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Child fd numbers for the secrets (see cmd/dashbord: --master-key-fd, --events-token-fd).
+#[cfg(unix)]
+const MASTER_KEY_FD: i32 = 3;
+#[cfg(unix)]
+const EVENTS_TOKEN_FD: i32 = 4;
+
+/// A pipe whose read end the child inherits; the data is written and the write end closed before
+/// the spawn (a pipe buffer holds far more than these few bytes).
+#[cfg(unix)]
+fn secret_pipe(data: &[u8]) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::io::Write;
+    let (r, w) = nix::unistd::pipe().map_err(std::io::Error::from)?;
+    let mut w = File::from(w);
+    w.write_all(data)?;
+    drop(w);
+    Ok(r)
+}
+
+fn spawn(
+    dir: &Path,
+    addr: &str,
+    console: &str,
+    master_key: Option<&[u8]>,
+    events_token: &str,
+) -> Result<Child, StartError> {
     let bin = backend_binary();
     if !bin.is_file() {
         return Err(StartError::NoBinary(bin));
     }
     let log = open_log().map_err(StartError::Io)?;
     let err_log = log.try_clone().map_err(StartError::Io)?;
-    Command::new(&bin)
-        .arg(format!("--parent-pid={}", std::process::id()))
+    let mut cmd = Command::new(&bin);
+    cmd.arg(format!("--parent-pid={}", std::process::id()))
         .env("DASHBORD_DATA_DIR", dir)
         .env("DASHBORD_ADDR", addr)
         .env("DASHBORD_PROXYD_CONSOLE_ADDR", console)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
-        .stderr(Stdio::from(err_log))
-        .spawn()
-        .map_err(StartError::Io)
+        .stderr(Stdio::from(err_log));
+    #[cfg(unix)]
+    {
+        use command_fds::{CommandFdExt, FdMapping};
+        let mut maps = vec![FdMapping {
+            parent_fd: secret_pipe(events_token.as_bytes()).map_err(StartError::Io)?,
+            child_fd: EVENTS_TOKEN_FD,
+        }];
+        cmd.arg(format!("--events-token-fd={EVENTS_TOKEN_FD}"));
+        if let Some(key) = master_key {
+            maps.push(FdMapping {
+                parent_fd: secret_pipe(key).map_err(StartError::Io)?,
+                child_fd: MASTER_KEY_FD,
+            });
+            cmd.arg(format!("--master-key-fd={MASTER_KEY_FD}"));
+        }
+        cmd.fd_mappings(maps)
+            .map_err(|_| StartError::Io(std::io::Error::other("fd mapping collision")))?;
+    }
+    #[cfg(not(unix))]
+    let _ = (master_key, events_token);
+    cmd.spawn().map_err(StartError::Io)
 }
 
 /// Opens the backend log for appending, rotating it first when it grew past 5 MiB

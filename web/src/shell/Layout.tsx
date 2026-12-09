@@ -336,7 +336,7 @@ function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
   const menuGroupIds = menuGroup ? menuGroup.items.map((x) => x.id) : []
 
   return (
-    <nav aria-label="模块" className="ui-rail flex h-full w-14 shrink-0 flex-col items-center border-r border-hairline py-2.5">
+    <nav aria-label="模块" data-tauri-drag-region className="ui-rail flex h-full w-14 shrink-0 flex-col items-center border-r border-hairline py-2.5">
       <Logo size={36} className="mb-2 shrink-0 transition-transform duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:scale-[1.04]" />
       <div ref={listRef} className="relative flex min-h-0 flex-1 flex-col items-center gap-0.5 overflow-y-auto pt-1 no-scrollbar">
         {/* Sliding selection tile behind the active module icon. */}
@@ -807,7 +807,8 @@ function TopBar({ pageNav, onSelectPage, setTopbarSlot }: { pageNav: PageNav | n
   const hasAnyAlert = Boolean(summary?.summaries.some((s) => s.alerts.length > 0))
   return (
     <header className="ui-glass relative z-20 shrink-0 border-b border-hairline pt-[env(safe-area-inset-top)]">
-      <div className="flex h-12 items-center justify-between gap-2 pl-2 pr-2 sm:gap-4 sm:pl-4 sm:pr-3 lg:pl-6">
+      {/* data-tauri-drag-region: in the desktop app empty header space drags the window (macOS overlay title bar). */}
+      <div data-tauri-drag-region className="ui-topbar-row flex h-12 items-center justify-between gap-2 pl-2 pr-2 sm:gap-4 sm:pl-4 sm:pr-3 lg:pl-6">
         <div className="flex min-w-0 flex-1 items-center gap-1">
           {mobileLayout && (
             <button

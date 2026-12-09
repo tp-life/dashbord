@@ -1,0 +1,25 @@
+# Dashbord desktop for Arch Linux: repackages the .deb published on GitHub Releases.
+# Build: cd desktop/packaging/arch && updpkgsums && makepkg -si
+# (bump pkgver to the release tag without the leading "v").
+pkgname=dashbord-desktop-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Dashbord 本机工作台（桌面端）"
+arch=('x86_64' 'aarch64')
+url="https://github.com/tp-life/dashbord"
+license=('custom')
+depends=('webkit2gtk-4.1' 'libayatana-appindicator' 'gtk3' 'dbus')
+optdepends=(
+  'gnome-keyring: 主密钥存入系统钥匙串（或任意 Secret Service 实现）'
+  'xdg-desktop-portal: Wayland 全局快捷键'
+)
+provides=('dashbord-desktop')
+conflicts=('dashbord-desktop')
+source_x86_64=("${url}/releases/download/v${pkgver}/Dashbord_${pkgver}_amd64.deb")
+source_aarch64=("${url}/releases/download/v${pkgver}/Dashbord_${pkgver}_arm64.deb")
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  bsdtar -xf data.tar.gz -C "${pkgdir}"
+}

@@ -1,4 +1,5 @@
 import { api } from '../../api'
+import { pageNotificationsEnabled } from '../../shell/desktop'
 import { openLink } from '../../shell/live'
 import { openMarketDetail } from '../market/api'
 import type { Task } from '../projects/api'
@@ -230,6 +231,8 @@ export function reminderLabel(min: number, allDay = false): string {
 
 /** Asks for browser notification permission once (call from a user gesture). */
 export function askNotificationPermission() {
+  // The desktop app notifies through the shell; WebKit's permission prompt would only confuse.
+  if (!pageNotificationsEnabled()) return
   try {
     if ('Notification' in window && Notification.permission === 'default') void Notification.requestPermission()
   } catch {

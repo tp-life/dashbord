@@ -312,7 +312,7 @@ export function LiveProvider({ children, onAuthLost }: { children: ReactNode; on
 export const OPEN_PANEL_EVENT = 'dashbord:open-panel'
 
 export type OpenPanelRequest =
-  | { kind: 'settings'; tab?: 'general' | 'features' | 'sync'; ref?: string }
+  | { kind: 'settings'; tab?: 'general' | 'features' | 'sync' | 'desktop'; ref?: string }
   | { kind: 'connectors'; ref?: string }
 
 /** Resolves a clickable destination for any activity item, including legacy records missing `link`. */
@@ -348,7 +348,8 @@ export function linkHref(l: UiLink): string {
 export function openLink(l?: UiLink) {
   if (!l) return
   if (l.module === 'settings') {
-    const detail: OpenPanelRequest = { kind: 'settings', tab: l.tab === 'sync' ? 'sync' : l.tab === 'features' ? 'features' : 'general', ref: l.ref }
+    const tab = l.tab === 'sync' || l.tab === 'features' || l.tab === 'desktop' ? l.tab : 'general'
+    const detail: OpenPanelRequest = { kind: 'settings', tab, ref: l.ref }
     window.dispatchEvent(new CustomEvent<OpenPanelRequest>(OPEN_PANEL_EVENT, { detail }))
     return
   }

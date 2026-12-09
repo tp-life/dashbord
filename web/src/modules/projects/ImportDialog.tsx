@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { chooseDirectory } from '../../ui/PathPickButton'
 import {
   Cloud,
   FolderOpen,
@@ -491,7 +492,7 @@ export function ImportDialog({
                     onKeyDown={(e) => e.key === 'Enter' && scanLocal()}
                     placeholder="~/Work"
                   />
-                  <button type="button" className="ui-btn shrink-0" onClick={() => setScanPicker(true)} title="选择目录">
+                  <button type="button" className="ui-btn shrink-0" onClick={() => chooseDirectory({ current: scanRoot, onPick: setScanRoot, fallback: () => setScanPicker(true) })} title="选择目录">
                     <FolderOpen className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -632,7 +633,7 @@ export function ImportDialog({
                       onChange={(e) => setCloneRoot(e.target.value)}
                       placeholder="~/Work"
                     />
-                    <button type="button" className="ui-btn shrink-0" onClick={() => setClonePicker(true)} title="选择目录">
+                    <button type="button" className="ui-btn shrink-0" onClick={() => chooseDirectory({ current: cloneRoot, onPick: setCloneRoot, fallback: () => setClonePicker(true) })} title="选择目录">
                       <FolderOpen className="h-3.5 w-3.5" />
                     </button>
                   </div>
@@ -861,7 +862,7 @@ export function ImportDialog({
                         onChange={(e) => setCloneRoot(e.target.value)}
                         placeholder="~/Work"
                       />
-                      <button type="button" className="ui-btn shrink-0" onClick={() => setClonePicker(true)} title="选择目录">
+                      <button type="button" className="ui-btn shrink-0" onClick={() => chooseDirectory({ current: cloneRoot, onPick: setCloneRoot, fallback: () => setClonePicker(true) })} title="选择目录">
                         <FolderOpen className="h-3.5 w-3.5" />
                       </button>
                     </div>

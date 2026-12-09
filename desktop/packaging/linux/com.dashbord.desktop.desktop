@@ -1,0 +1,7 @@
+[Desktop Entry]
+# App id for xdg-desktop-portal (Wayland global shortcuts); the launcher entry is Dashbord.desktop.
+Type=Application
+Name=Dashbord
+Exec=dashbord-desktop %u
+Icon=dashbord-desktop
+NoDisplay=true

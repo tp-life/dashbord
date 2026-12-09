@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"sync"
 	"time"
 
 	"dashbord/internal/config"
@@ -44,6 +45,12 @@ type Server struct {
 	Version     string
 	DataDir     string
 	ConsoleAddr string
+	// EventsToken, when set, lets a loopback client read /api/events/stream with it as a bearer
+	// token and nothing else (the desktop shell's notifier, see isEventsTokenRequest).
+	EventsToken string
+
+	eventsMu           sync.Mutex
+	mintedEventsTokens []string // see handleMintEventsToken
 
 	setupToken   string // one-time first-login token, memory only (see PrepareSetup)
 	loginLimiter loginLimiter
@@ -68,6 +75,7 @@ func (s *Server) Router() http.Handler {
 		r.Use((&idempotency{st: s.Store}).middleware)
 
 		r.Get("/health", s.handleHealth)
+		r.Post("/auth/events-token", s.handleMintEventsToken)
 		r.Get("/host", s.handleHostInfo)
 		if s.Capabilities != nil {
 			r.Get("/capabilities", s.Capabilities.HandleList)

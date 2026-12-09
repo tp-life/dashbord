@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { pageNotificationsEnabled } from '../../shell/desktop'
 import {
   CalendarClock,
   CalendarDays,
@@ -729,7 +730,8 @@ export function ScheduleReminders() {
     const link = a.link || { module: 'schedule', tab: 'agenda' }
     notify(`${a.title}${a.detail ? ' · ' + a.detail : ''}`, { link, actionLabel: link.tab === 'todos' ? '查看待办' : '查看日程' })
     try {
-      if ('Notification' in window && Notification.permission === 'granted') {
+      // In the desktop app the shell raises the system notification (also while the window is hidden).
+      if (pageNotificationsEnabled() && 'Notification' in window && Notification.permission === 'granted') {
         // The tag collapses duplicates when several dashbord tabs are open.
         const n = new Notification(a.title.replace(/^(日程|待办)提醒：/, ''), { body: a.detail || '', tag: `dashbord-reminder-${a.seq}` })
         n.onclick = () => {

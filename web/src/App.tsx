@@ -1,4 +1,5 @@
 import { Logo } from './ui/Logo'
+import { isDesktop } from './shell/desktop'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, ArrowUpRight, Blocks, CheckCircle2, Cloud, GitBranch, Globe, KeyRound, Loader2, Lock, Monitor, Moon, Puzzle, Settings, Sparkles, Sun, X } from 'lucide-react'
 import { AppShell, HOME_MODULE, useSwitcherModules } from './shell/Layout'
@@ -53,6 +54,7 @@ const BUILTIN_PAGES: Partial<Record<ModuleId, React.LazyExoticComponent<ModulePa
   devtools: lazy(() => import('./modules/devtools/DevtoolsModule').then((m) => ({ default: m.DevtoolsModule }))),
 }
 const BUILTIN_PAGE_ORDER = Object.keys(BUILTIN_PAGES) as ModuleId[]
+const DesktopBridge = lazy(() => import('./shell/DesktopBridge').then((m) => ({ default: m.DesktopBridge })))
 const ScheduleReminders = lazy(() => import('./modules/schedule/ScheduleModule').then((m) => ({ default: m.ScheduleReminders })))
 const CollectHost = lazy(() => import('./modules/collect/Host').then((m) => ({ default: m.CollectHost })))
 const MarketAlerts = lazy(() => import('./modules/market/Host').then((m) => ({ default: m.MarketAlerts })))
@@ -267,6 +269,7 @@ function EnabledShellBody({
   return (
     <>
       <Suspense fallback={null}>
+        {isDesktop() && <DesktopBridge />}
         {enabled('schedule') && <ScheduleReminders />}
         {enabled('market') && <MarketAlerts />}
         {enabled('collect') && <CollectHost />}
@@ -497,7 +500,7 @@ export default function App() {
       const req = (e as CustomEvent<OpenPanelRequest>).detail
       if (!req) return
       if (req.kind === 'settings') {
-        const validTabs: PanelSettingsTab[] = ['general', 'features', 'sync', 'ai', 'git', 'ssh-keys', 'cloudflare']
+        const validTabs: PanelSettingsTab[] = ['general', 'features', 'sync', 'desktop', 'ai', 'git', 'ssh-keys', 'cloudflare']
         setPanelSettingsTab(validTabs.includes(req.tab as PanelSettingsTab) ? (req.tab as PanelSettingsTab) : 'general')
         setPanelSettingsFocus(req.ref || '')
         setPanelSettingsOpen(true)

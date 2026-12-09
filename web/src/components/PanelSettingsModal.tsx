@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Sparkles,
   X,
+  Monitor,
 } from 'lucide-react'
 import { api } from '../api'
 import { useFormGuard } from '../hooks/useFormGuard'
@@ -25,6 +26,8 @@ import { Pill, Segmented } from '../ui/kit'
 import { Switch } from '../ui/forms'
 import type { AuthStatus } from '../types'
 import { SyncSettingsPanel } from './SyncSettingsPanel'
+import { DesktopSettingsPanel } from './settings/DesktopSettingsPanel'
+import { isDesktop } from '../shell/desktop'
 import { CAP, useCapability, useFeatures, useHostInfo, type FeatureState } from '../shell/features'
 import { useLive } from '../shell/live'
 import { BUILTIN_BY_ID, SIDEBAR_GROUPS } from '../shell/builtinModules'
@@ -89,6 +92,14 @@ const NAV_GROUPS: { group: string; items: NavDef[] }[] = [
         icon: Blocks,
         title: '功能模块开关',
         description: '按本机需要启用或停用内置模块，停用后所有数据完整保留。',
+        syncBadge: { label: '仅本机 · 不同步', tone: 'neutral' },
+      },
+      {
+        id: 'desktop',
+        label: '桌面端',
+        icon: Monitor,
+        title: '桌面端',
+        description: '托盘与窗口、系统通知、全局快捷键、下载目录与主密钥存储方式（仅桌面应用中显示）。',
         syncBadge: { label: '仅本机 · 不同步', tone: 'neutral' },
       },
       {
@@ -435,7 +446,7 @@ export function PanelSettingsModal({
               {NAV_GROUPS.map((grp) => (
                 <div key={grp.group} className="flex shrink-0 items-center gap-1 md:flex-col md:items-stretch md:gap-0.5">
                   <div className="hidden px-2.5 pb-1 pt-0.5 text-[11px] font-medium tracking-wide text-muted-soft md:block">{grp.group}</div>
-                  {grp.items.map((it) => {
+                  {grp.items.filter((it) => it.id !== 'desktop' || isDesktop()).map((it) => {
                     const Icon = it.icon
                     const active = tab === it.id
                     return (
@@ -557,6 +568,8 @@ export function PanelSettingsModal({
             )}
 
             {tab === 'features' && <FeatureModulesTab onNotify={onNotify} />}
+
+            {tab === 'desktop' && isDesktop() && <DesktopSettingsPanel open={open && tab === 'desktop'} onNotify={onNotify} />}
 
             {tab === 'sync' && (
               <SyncSettingsPanel
