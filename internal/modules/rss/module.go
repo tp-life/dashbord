@@ -43,16 +43,8 @@ type Module struct {
 	client        *http.Client
 	qiaomu        *qiaomuClient
 
-	// Optional endpoint overrides for tests (default to official origins when empty).
+	// Optional endpoint override for tests (default to official origin when empty).
 	youtubeBaseURL string
-	biliAPIBaseURL string
-	biliWebBaseURL string
-	rsshubBaseURL  string
-
-	biliMu      sync.Mutex
-	biliMixin   string
-	biliCookie  string
-	biliSessAt  time.Time
 
 	mu       sync.Mutex
 	inflight map[string]chan struct{} // feed id → closed when its fetch finishes
@@ -345,38 +337,14 @@ func (m *Module) fetchFeed(ctx context.Context, f *store.RSSFeed) (int, error) {
 	var list []store.RSSArticle
 	var err error
 	switch f.Kind {
-	case store.FeedKindVideoInbox:
+	case store.FeedKindVideoInbox, store.FeedKindBilibili:
+		// Legacy Bilibili video feeds are no longer fetched; users can remove them from their list.
 		return 0, nil
 	case store.FeedKindQiaomu:
 		list, err = m.qiaomu.Entries(ctx, f.URL, qiaomuPageSize)
 		if err == nil && f.Title == "" {
 			if s, e := m.qiaomu.Source(ctx, f.URL); e == nil {
 				res.Title, res.SiteURL = s.Name, s.SiteURL
-			}
-		}
-	case store.FeedKindBilibili:
-		if match := biliMidRe.FindStringSubmatch(f.URL); len(match) == 2 {
-			var pf *parsedFeed
-			if pf, err = m.fetchBilibiliChannel(ctx, match[1]); err == nil {
-				enrichVideoArticles(pf.Articles)
-				list, res.Title, res.SiteURL = pf.Articles, pf.Title, pf.SiteURL
-			}
-			break
-		}
-		var body []byte
-		var resp *http.Response
-		client := m.httpClientFor(ctx, shouldUseProxyForURL(f.URL))
-		body, resp, err = get(ctx, client, f.URL, f.ETag, f.LastModified, feedAccept, maxFeedBytes)
-		if errors.Is(err, errNotModified) {
-			err = nil
-			break
-		}
-		if err == nil {
-			res.ETag, res.LastModified = resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
-			var pf *parsedFeed
-			if pf, err = parseFeed(body, f.URL); err == nil {
-				enrichVideoArticles(pf.Articles)
-				list, res.Title, res.SiteURL = pf.Articles, pf.Title, pf.SiteURL
 			}
 		}
 	default:

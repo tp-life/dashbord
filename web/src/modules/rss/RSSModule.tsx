@@ -377,6 +377,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   const commands = useMemo<CommandItem[]>(
     () => [
       { id: 'rss.subscribe', category: '阅读', title: '添加订阅', icon: Plus, module: 'rss', run: () => setDialog({ kind: 'subscribe' }) },
+      { id: 'rss.videoSearch', category: '阅读', title: '搜索 YouTube 视频与频道', icon: Video, module: 'rss', run: () => setPasteVideoOpen(true) },
       { id: 'rss.refresh', category: '阅读', title: '刷新所有订阅', icon: RefreshCw, module: 'rss', run: () => void refresh() },
       { id: 'rss.settings', category: '阅读', title: '阅读设置', icon: Settings2, module: 'rss', run: () => setDialog({ kind: 'settings' }) },
     ],
@@ -407,7 +408,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
           <button type="button" className="ui-btn ui-btn-primary flex-1" onClick={() => setDialog({ kind: 'subscribe' })}>
             <Plus className="h-3.5 w-3.5" /> 添加订阅
           </button>
-          <button type="button" className="ui-btn shrink-0" title="粘贴 YouTube / B站视频链接" onClick={() => setPasteVideoOpen(true)}>
+          <button type="button" className="ui-btn shrink-0" title="搜索或添加 YouTube 视频与频道" onClick={() => setPasteVideoOpen(true)}>
             <Video className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -572,6 +573,12 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
             loadFeeds()
             loadList()
           }}
+          onVideoAdded={(aid) => {
+            setKnownVideoIds((m) => ({ ...m, [aid]: true }))
+            loadFeeds()
+            loadList()
+            setActiveId(aid)
+          }}
         />
       )}
       {dialog?.kind === 'feed' && (
@@ -610,7 +617,12 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
       )}
       {pasteVideoOpen && (
         <PasteVideoDialog
+          folders={folders}
           onClose={() => setPasteVideoOpen(false)}
+          onSubscribed={() => {
+            loadFeeds()
+            loadList()
+          }}
           onAdded={(aid) => {
             setKnownVideoIds((m) => ({ ...m, [aid]: true }))
             loadFeeds()

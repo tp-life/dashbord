@@ -24,7 +24,8 @@ import { useVideoPlayer, type VideoPlatform, type VideoTrack } from '../../shell
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { Dialog, Field } from '../../ui/forms'
 import { Card, EmptyState, Notice, Pill, SearchField, Segmented } from '../../ui/kit'
-import { articleTitle, quoteMarkdown, rssApi, videoApi, type ArticleDetail, type VideoSubtitleSeg, type VideoSummary } from './api'
+import { articleTitle, quoteMarkdown, rssApi, videoApi, type ArticleDetail, type Feed, type VideoSubtitleSeg, type VideoSummary } from './api'
+import { VideoSearchPanel } from './VideoSearchPanel'
 
 function fmtSec(sec: number): string {
   const s = Math.max(0, Math.floor(sec))
@@ -560,7 +561,18 @@ export function VideoReader({
   )
 }
 
-export function PasteVideoDialog({ onClose, onAdded }: { onClose: () => void; onAdded: (articleId: string) => void }) {
+export function PasteVideoDialog({
+  folders = [],
+  onClose,
+  onAdded,
+  onSubscribed,
+}: {
+  folders?: string[]
+  onClose: () => void
+  onAdded: (articleId: string) => void
+  onSubscribed?: (feed: Feed) => void
+}) {
+  const [tab, setTab] = useState<'search' | 'paste'>('search')
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -582,35 +594,78 @@ export function PasteVideoDialog({ onClose, onAdded }: { onClose: () => void; on
 
   return (
     <Dialog
-      title="粘贴单个视频链接"
-      description="支持 YouTube（watch / youtu.be / shorts）与 Bilibili（BV 号 / b23.tv 短链），无需先订阅频道。"
+      title="视频搜索与添加"
+      wide
       onClose={onClose}
       footer={
-        <>
+        tab === 'paste' ? (
+          <>
+            <button type="button" onClick={onClose} className="ui-btn">
+              取消
+            </button>
+            <button type="button" disabled={busy || !url.trim()} onClick={submit} className="ui-btn ui-btn-primary">
+              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {busy ? '解析中…' : '添加并打开'}
+            </button>
+          </>
+        ) : (
           <button type="button" onClick={onClose} className="ui-btn">
-            取消
+            完成
           </button>
-          <button type="button" disabled={busy || !url.trim()} onClick={submit} className="ui-btn ui-btn-primary">
-            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            {busy ? '解析中…' : '添加并打开'}
-          </button>
-        </>
+        )
       }
     >
-      <Field label="视频链接">
-        <input
-          autoFocus
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && submit()}
-          placeholder="https://www.youtube.com/watch?v=... 或 https://www.bilibili.com/video/BV..."
-          className="ui-input font-mono"
+      <div className="no-scrollbar -mt-2 flex gap-1 overflow-x-auto border-b border-hairline" role="tablist">
+        {(
+          [
+            ['search', '搜索视频 / 频道'],
+            ['paste', '粘贴链接'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+            className={`-mb-px shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-[13px] ${tab === id ? 'border-primary font-medium text-ink' : 'border-transparent text-muted hover:text-ink'}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'search' ? (
+        <VideoSearchPanel
+          folders={folders}
+          defaultType="video"
+          onSubscribed={onSubscribed}
+          onVideoAdded={(aid) => {
+            onAdded(aid)
+            onClose()
+          }}
         />
-      </Field>
-      {err && (
-        <Notice tone="error" icon={AlertTriangle}>
-          {err}
-        </Notice>
+      ) : (
+        <div className="space-y-3">
+          <p className="text-[12px] leading-relaxed text-muted">
+            支持 YouTube（watch / youtu.be / shorts），无需先订阅频道即可观看并生成 AI 摘要。
+          </p>
+          <Field label="视频链接">
+            <input
+              autoFocus
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && submit()}
+              placeholder="https://www.youtube.com/watch?v=... 或 https://youtu.be/..."
+              className="ui-input font-mono"
+            />
+          </Field>
+          {err && (
+            <Notice tone="error" icon={AlertTriangle}>
+              {err}
+            </Notice>
+          )}
+        </div>
       )}
     </Dialog>
   )

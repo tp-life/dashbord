@@ -67,7 +67,7 @@ export interface CatalogItem {
   url: string
   site?: string
   tags: string[]
-  kind: 'blog' | 'podcast' | 'youtube' | 'bilibili'
+  kind: 'blog' | 'podcast' | 'youtube'
   language?: string
   subscribed: boolean
 }
@@ -195,7 +195,7 @@ export interface VideoSummary {
 }
 
 export interface VideoSearchItem {
-  platform: 'youtube' | 'bilibili'
+  platform: 'youtube'
   type: 'video' | 'channel'
   id: string
   title: string
@@ -221,7 +221,7 @@ export interface VideoSearchResult {
 }
 
 export const videoApi = {
-  search: (q: string, platform: 'all' | 'youtube' | 'bilibili' = 'all', type: 'video' | 'channel' = 'video', limit = 14) => {
+  search: (q: string, platform: 'youtube' = 'youtube', type: 'video' | 'channel' = 'video', limit = 14) => {
     const p = new URLSearchParams({ q, platform, type, limit: String(limit) })
     return api<VideoSearchResult>(`/api/rss/video/search?${p.toString()}`)
   },

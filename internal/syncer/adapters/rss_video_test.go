@@ -18,7 +18,7 @@ func TestRSSSync_VideoNotesAndDedupe(t *testing.T) {
 	devA.eng.Register(adapters.NewRSSAdapter(devA.st))
 	devB.eng.Register(adapters.NewRSSAdapter(devB.st))
 
-	// 1. YouTube feed subscription syncs bidirectionally; machine-local yt_dlp_path must NOT leak!
+	// 1. YouTube & Bilibili channel subscriptions sync bidirectionally; machine-local yt_dlp_path must NOT leak!
 	_, err := devA.st.CreateRSSFeed(store.RSSFeed{
 		Kind:   store.FeedKindYouTube,
 		URL:    "https://www.youtube.com/feeds/videos.xml?channel_id=UCx9QVEApa5BKLw9r8cnOFEA",
@@ -28,9 +28,18 @@ func TestRSSSync_VideoNotesAndDedupe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, err = devA.st.CreateRSSFeed(store.RSSFeed{
+		Kind:   store.FeedKindBilibili,
+		URL:    "https://space.bilibili.com/123456",
+		Title:  "硬核Go教程",
+		Folder: "技术视频",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	_ = devA.st.SaveRSSLocalSettings(store.RSSLocalSettings{YtDlpPath: "/opt/dev-a/yt-dlp"})
 
-	// 2. Both devices paste the exact same YouTube video offline -> deterministic GUID prevents duplicates!
+	// 2. Both devices paste/add the exact same YouTube & Bilibili videos offline -> deterministic GUID prevents duplicates!
 	artA, err := devA.st.UpsertPastedVideo("youtube", "dQw4w9WgXcQ", "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "Go Concurrency", "GopherCon", "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", 1800)
 	if err != nil {
 		t.Fatal(err)
@@ -39,27 +48,50 @@ func TestRSSSync_VideoNotesAndDedupe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, err = devA.st.UpsertPastedVideo("bilibili", "BV1xx411c7mD", "https://www.bilibili.com/video/BV1xx411c7mD", "深入理解 Go 并发", "硬核Go教程", "https://i0.hdslb.com/cover.jpg", 920)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = devB.st.UpsertPastedVideo("bilibili", "BV1xx411c7mD", "https://www.bilibili.com/video/BV1xx411c7mD", "深入理解 Go 并发", "硬核Go教程", "https://i0.hdslb.com/cover.jpg", 920)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	_, _ = devA.eng.RunSync(ctx, nil)
 	_, _ = devB.eng.RunSync(ctx, nil)
 	_, _ = devA.eng.RunSync(ctx, nil)
 
-	// Verify YouTube feed arrived on B
+	// Verify YouTube & Bilibili feeds arrived on B
 	if _, err := devB.st.FindRSSFeed(store.FeedKindYouTube, "https://www.youtube.com/feeds/videos.xml?channel_id=UCx9QVEApa5BKLw9r8cnOFEA"); err != nil {
 		t.Fatalf("YouTube feed missing on B: %v", err)
+	}
+	if _, err := devB.st.FindRSSFeed(store.FeedKindBilibili, "https://space.bilibili.com/123456"); err != nil {
+		t.Fatalf("Bilibili channel feed missing on B: %v", err)
 	}
 	// Verify machine-local yt-dlp path did NOT leak to B
 	if locB, _ := devB.st.GetRSSLocalSettings(); locB.YtDlpPath != "" {
 		t.Fatalf("rss_local yt_dlp_path leaked to B: %q", locB.YtDlpPath)
 	}
-	// Verify pasted video deduplicated on both A and B (only 1 item in video_inbox)
+	// Verify pasted videos deduplicated on both A and B (2 distinct videos in video_inbox: 1 YT + 1 Bilibili)
 	inboxB, err := devB.st.FindRSSFeed(store.FeedKindVideoInbox, store.VideoInboxURL)
 	if err != nil {
 		t.Fatalf("video_inbox missing on B: %v", err)
 	}
 	artsB, _ := devB.st.ListRSSArticles(store.RSSFilter{FeedID: inboxB.ID, Limit: 20})
-	if len(artsB) != 1 || artsB[0].GUID != artA.GUID || artsB[0].MediaKind != "video" || artsB[0].VideoID != "youtube:dQw4w9WgXcQ" {
-		t.Fatalf("expected 1 deduplicated video on B, got %+v", artsB)
+	if len(artsB) != 2 {
+		t.Fatalf("expected 2 deduplicated videos on B, got %d: %+v", len(artsB), artsB)
+	}
+	foundYT, foundBili := false, false
+	for _, a := range artsB {
+		if a.GUID == artA.GUID && a.MediaKind == "video" && a.VideoID == "youtube:dQw4w9WgXcQ" {
+			foundYT = true
+		}
+		if a.MediaKind == "video" && a.VideoID == "bilibili:BV1xx411c7mD" {
+			foundBili = true
+		}
+	}
+	if !foundYT || !foundBili {
+		t.Fatalf("expected both YT and Bilibili videos on B, got %+v", artsB)
 	}
 
 	// 3. Second sync uploads 0 records (No Re-Emit)

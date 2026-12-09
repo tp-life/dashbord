@@ -5,8 +5,9 @@ import { Dialog, Field } from '../../ui/forms'
 import { formatTime } from '../../api'
 import { NOTE_THEMES } from '../notes/theme'
 import { feedTitle, rssApi, type CatalogItem, type Feed, type FullTextMode, type QiaomuSource, type RSSSettings } from './api'
+import { VideoSearchPanel } from './VideoSearchPanel'
 
-type Tab = 'url' | 'discover' | 'qiaomu' | 'opml'
+type Tab = 'url' | 'video' | 'discover' | 'qiaomu' | 'opml'
 
 function FolderInput({ value, onChange, folders }: { value: string; onChange: (v: string) => void; folders: string[] }) {
   return (
@@ -49,8 +50,18 @@ function SubscribeButton({ done, onClick }: { done: boolean; onClick: () => Prom
   )
 }
 
-/** Add subscriptions: by address, from the bundled catalogue, from the Qiaomu channels or OPML. */
-export function SubscribeDialog({ folders, onClose, onAdded }: { folders: string[]; onClose: () => void; onAdded: (f?: Feed) => void }) {
+/** Add subscriptions: by address, by searching YouTube, from the bundled catalogue, from the Qiaomu channels or OPML. */
+export function SubscribeDialog({
+  folders,
+  onClose,
+  onAdded,
+  onVideoAdded,
+}: {
+  folders: string[]
+  onClose: () => void
+  onAdded: (f?: Feed) => void
+  onVideoAdded?: (articleId: string) => void
+}) {
   const { notify } = useShell()
   const [tab, setTab] = useState<Tab>('url')
   const [url, setUrl] = useState('')
@@ -130,6 +141,7 @@ export function SubscribeDialog({ folders, onClose, onAdded }: { folders: string
 
   const tabs: [Tab, string][] = [
     ['url', '输入地址'],
+    ['video', '搜视频 / 频道'],
     ['discover', '发现'],
     ['qiaomu', '乔木精选'],
     ['opml', 'OPML'],
@@ -179,7 +191,7 @@ export function SubscribeDialog({ folders, onClose, onAdded }: { folders: string
         <>
           <Field
             label="订阅地址、网站或视频频道地址"
-            hint="支持 RSS / Atom、网站首页、YouTube 频道（如 youtube.com/@handle、/channel/UC...、播放列表）或 B站 UP 主空间（space.bilibili.com/<mid>）。"
+            hint="支持 RSS / Atom、网站首页、YouTube 频道（如 youtube.com/@handle、/channel/UC...、播放列表）。"
           >
             <input
               className="ui-input"
@@ -195,6 +207,18 @@ export function SubscribeDialog({ folders, onClose, onAdded }: { folders: string
           </Field>
           {err && <div className="rounded-md bg-tone-error-soft px-3 py-2 text-[12px] text-tone-error">{err}</div>}
         </>
+      )}
+
+      {tab === 'video' && (
+        <VideoSearchPanel
+          folders={folders}
+          defaultType="channel"
+          onSubscribed={(f) => onAdded(f)}
+          onVideoAdded={(aid) => {
+            onVideoAdded?.(aid)
+            onClose()
+          }}
+        />
       )}
 
       {tab === 'discover' && (
@@ -231,9 +255,9 @@ export function SubscribeDialog({ folders, onClose, onAdded }: { folders: string
                     addOne(
                       {
                         url: it.url,
-                        kind: it.kind === 'youtube' ? 'youtube' : it.kind === 'bilibili' ? 'bilibili' : undefined,
+                        kind: it.kind === 'youtube' ? 'youtube' : undefined,
                         title: it.name,
-                        folder: it.kind === 'podcast' ? '播客' : it.kind === 'youtube' || it.kind === 'bilibili' ? '技术视频' : '',
+                        folder: it.kind === 'podcast' ? '播客' : it.kind === 'youtube' ? '技术视频' : '',
                       },
                       it.url,
                     )

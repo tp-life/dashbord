@@ -27,8 +27,8 @@ import (
 
 // VideoRef identifies a parsed video link.
 type VideoRef struct {
-	Platform string `json:"platform"` // youtube | bilibili
-	VideoID  string `json:"video_id"` // YT 11-char ID or Bilibili BV...
+	Platform string `json:"platform"` // youtube
+	VideoID  string `json:"video_id"` // YT 11-char ID
 	URL      string `json:"url"`
 }
 
@@ -63,19 +63,17 @@ type VideoSummary struct {
 
 var (
 	ytIDRe         = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
-	biliBVRe       = regexp.MustCompile(`BV[0-9A-Za-z]{10}`)
 	ytCanonicalRe  = regexp.MustCompile(`rel=["']canonical["'][^>]*href=["']https?://(?:www\.)?youtube\.com/channel/(UC[A-Za-z0-9_-]{22})`)
 	ytRSSLinkRe    = regexp.MustCompile(`youtube\.com/feeds/videos\.xml\?channel_id=(UC[A-Za-z0-9_-]{22})`)
 	ytExternalIDRe = regexp.MustCompile(`"externalId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"`)
 	ytBrowseIDRe   = regexp.MustCompile(`"browseId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"`)
 	ytChanIDRe     = regexp.MustCompile(`"channelId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"`)
 	ytChanURLRe    = regexp.MustCompile(`youtube\.com/channel/(UC[A-Za-z0-9_-]{22})`)
-	biliMidRe      = regexp.MustCompile(`(?:space\.bilibili\.com/|m\.bilibili\.com/space/)(\d+)`)
-	vttTimeRe    = regexp.MustCompile(`(\d{1,2}:)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(\d{1,2}:)?(\d{2}):(\d{2})[.,](\d{3})`)
-	vttTagRe     = regexp.MustCompile(`<[^>]+>`)
+	vttTimeRe      = regexp.MustCompile(`(\d{1,2}:)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(\d{1,2}:)?(\d{2}):(\d{2})[.,](\d{3})`)
+	vttTagRe       = regexp.MustCompile(`<[^>]+>`)
 )
 
-// ParseVideoURL parses YouTube and Bilibili video URLs (use ExpandShortVideoURL first for b23.tv).
+// ParseVideoURL parses YouTube video URLs.
 func ParseVideoURL(raw string) (*VideoRef, error) {
 	raw = strings.TrimSpace(raw)
 	u, err := url.Parse(raw)
@@ -102,43 +100,8 @@ func ParseVideoURL(raw string) (*VideoRef, error) {
 		if len(parts) >= 2 && (parts[0] == "shorts" || parts[0] == "embed" || parts[0] == "live") && ytIDRe.MatchString(parts[1]) {
 			return &VideoRef{Platform: "youtube", VideoID: parts[1], URL: "https://www.youtube.com/watch?v=" + parts[1]}, nil
 		}
-	case strings.HasSuffix(host, "bilibili.com"):
-		if m := biliBVRe.FindString(u.Path); m != "" {
-			return &VideoRef{Platform: "bilibili", VideoID: m, URL: "https://www.bilibili.com/video/" + m}, nil
-		}
 	}
-	return nil, errors.New("暂仅支持 YouTube 与 Bilibili 视频链接")
-}
-
-// ExpandShortVideoURL resolves b23.tv short URLs via HTTP redirect.
-func ExpandShortVideoURL(ctx context.Context, client *http.Client, raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return raw
-	}
-	if !strings.EqualFold(u.Hostname(), "b23.tv") {
-		return raw
-	}
-	if client == nil {
-		client = &http.Client{Timeout: 8 * time.Second}
-	}
-	c := *client
-	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
-	if err != nil {
-		return raw
-	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return raw
-	}
-	_ = resp.Body.Close()
-	if loc := resp.Header.Get("Location"); loc != "" {
-		return loc
-	}
-	return raw
+	return nil, errors.New("暂仅支持 YouTube 视频链接")
 }
 
 // ParseVTT parses WebVTT subtitles into normalized segments and removes overlapping duplicates.
@@ -182,28 +145,6 @@ func parseVTTStamp(hStr, mStr, sStr, msStr string) float64 {
 	sc, _ := strconv.Atoi(sStr)
 	ms, _ := strconv.Atoi(msStr)
 	return float64(h*3600+mn*60+sc) + float64(ms)/1000.0
-}
-
-// ParseBilibiliSubJSON parses Bilibili's {"body":[{"from":0.5,"to":2.1,"content":"..."}]} format.
-func ParseBilibiliSubJSON(raw []byte) ([]SubtitleSegment, error) {
-	var doc struct {
-		Body []struct {
-			From    float64 `json:"from"`
-			To      float64 `json:"to"`
-			Content string  `json:"content"`
-		} `json:"body"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, err
-	}
-	segs := make([]SubtitleSegment, 0, len(doc.Body))
-	for _, b := range doc.Body {
-		t := strings.TrimSpace(b.Content)
-		if t != "" {
-			segs = append(segs, SubtitleSegment{Start: b.From, End: b.To, Text: t})
-		}
-	}
-	return MergeShortSegments(segs, 1.5, 24), nil
 }
 
 // MergeShortSegments merges consecutive short cues separated by <= maxGapSec until reaching minChars.
@@ -326,8 +267,7 @@ func (m *Module) handlePasteVideo(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("请粘贴有效的视频链接"))
 		return
 	}
-	expanded := ExpandShortVideoURL(r.Context(), m.client, body.URL)
-	ref, err := ParseVideoURL(expanded)
+	ref, err := ParseVideoURL(body.URL)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
@@ -347,23 +287,6 @@ func (m *Module) handlePasteVideo(w http.ResponseWriter, r *http.Request) {
 				}
 				if author == "" {
 					author = a
-				}
-			}
-		}
-	} else if ref.Platform == "bilibili" {
-		if title == "" || author == "" || thumb == "" || dur <= 0 {
-			if t, a, pic, d := m.fetchBilibiliMeta(r.Context(), ref.VideoID); t != "" {
-				if title == "" {
-					title = t
-				}
-				if author == "" {
-					author = a
-				}
-				if thumb == "" {
-					thumb = normalizeMediaURL(pic)
-				}
-				if dur <= 0 {
-					dur = d
 				}
 			}
 		}
@@ -404,38 +327,8 @@ func (m *Module) fetchYouTubeOEmbed(ctx context.Context, videoURL string) (title
 	return "", ""
 }
 
-func (m *Module) fetchBilibiliMeta(ctx context.Context, bvid string) (title, author, pic string, duration int) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.bilibili.com/x/web-interface/view?bvid="+url.QueryEscape(bvid), nil)
-	if err != nil {
-		return
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; Dashbord/1.0)")
-	resp, err := m.client.Do(req)
-	if err != nil || resp.StatusCode >= 400 {
-		if resp != nil {
-			_ = resp.Body.Close()
-		}
-		return
-	}
-	defer resp.Body.Close()
-	var doc struct {
-		Data struct {
-			Title    string `json:"title"`
-			Pic      string `json:"pic"`
-			Duration int    `json:"duration"`
-			Owner    struct {
-				Name string `json:"name"`
-			} `json:"owner"`
-		} `json:"data"`
-	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 512<<10)).Decode(&doc) == nil {
-		return doc.Data.Title, doc.Data.Owner.Name, doc.Data.Pic, doc.Data.Duration
-	}
-	return
-}
-
 // detectFeedKind inspects a raw subscription URL and infers whether it is a YouTube channel,
-// Bilibili UP space, generic RSS feed, or a single video URL that should be added via video paste.
+// generic RSS feed, or a single video URL that should be added via video paste.
 func detectFeedKind(rawURL string) (kind string, isSingleVideo bool) {
 	uStr := strings.TrimSpace(rawURL)
 	if uStr == "" {
@@ -456,10 +349,6 @@ func detectFeedKind(rawURL string) (kind string, isSingleVideo bool) {
 	switch {
 	case host == "youtube.com" || host == "youtube-nocookie.com":
 		return store.FeedKindYouTube, false
-	case (host == "space.bilibili.com" || host == "bilibili.com") && biliMidRe.MatchString(uStr):
-		return store.FeedKindBilibili, false
-	case host == "b23.tv":
-		return "", true
 	default:
 		return store.FeedKindRSS, false
 	}
@@ -514,7 +403,7 @@ func (m *Module) resolveYouTubeChannelFeed(ctx context.Context, rawURL string) (
 	return "", errors.New("无法从页面解析 YouTube channel_id，请直接填入频道 /channel/UC... 地址或 feeds/videos.xml 地址")
 }
 
-// enrichVideoArticles tags parsed YouTube / Bilibili articles with media_kind="video" and video_id.
+// enrichVideoArticles tags parsed YouTube articles with media_kind="video" and video_id.
 func enrichVideoArticles(arts []store.RSSArticle) {
 	for i := range arts {
 		if ref, err := ParseVideoURL(arts[i].URL); err == nil {
@@ -561,8 +450,6 @@ func (m *Module) loadOrFetchSubtitles(ctx context.Context, art *store.RSSArticle
 	var err error
 	if platform == "youtube" {
 		segs, lang, err = m.fetchYouTubeSubtitles(ctx, vid)
-	} else if platform == "bilibili" {
-		segs, lang, err = m.fetchBilibiliSubtitles(ctx, vid)
 	} else {
 		return nil, "", "error", errors.New("不支持的视频平台")
 	}
@@ -640,58 +527,6 @@ func (m *Module) fetchYouTubeSubtitles(ctx context.Context, ytID string) ([]Subt
 		lang = segParts[len(segParts)-2]
 	}
 	return ParseVTT(string(raw)), lang, nil
-}
-
-func (m *Module) fetchBilibiliSubtitles(ctx context.Context, bvid string) ([]SubtitleSegment, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.bilibili.com/x/web-interface/view?bvid="+url.QueryEscape(bvid), nil)
-	if err != nil {
-		return nil, "", err
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; Dashbord/1.0)")
-	resp, err := m.client.Do(req)
-	if err != nil {
-		return nil, "", err
-	}
-	defer resp.Body.Close()
-	var view struct {
-		Data struct {
-			Subtitle struct {
-				List []struct {
-					Lan         string `json:"lan"`
-					SubtitleURL string `json:"subtitle_url"`
-				} `json:"list"`
-			} `json:"subtitle"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&view); err != nil {
-		return nil, "", err
-	}
-	if len(view.Data.Subtitle.List) == 0 {
-		return nil, "", nil
-	}
-	sub := view.Data.Subtitle.List[0]
-	subURL := sub.SubtitleURL
-	if strings.HasPrefix(subURL, "//") {
-		subURL = "https:" + subURL
-	}
-	if subURL == "" {
-		return nil, "", nil
-	}
-	sreq, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	sresp, err := m.client.Do(sreq)
-	if err != nil {
-		return nil, "", err
-	}
-	defer sresp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(sresp.Body, 4<<20))
-	if err != nil {
-		return nil, "", err
-	}
-	segs, err := ParseBilibiliSubJSON(raw)
-	return segs, sub.Lan, err
 }
 
 func (m *Module) handleVideoSubtitles(w http.ResponseWriter, r *http.Request) {
@@ -898,8 +733,6 @@ func (m *Module) videoSummaryMarkdown(art *store.RSSArticle) string {
 			link := art.URL
 			if strings.Contains(link, "youtube.com/watch") {
 				link = fmt.Sprintf("%s&t=%ds", link, ch.TimeS)
-			} else if strings.Contains(link, "bilibili.com/video") {
-				link = fmt.Sprintf("%s?t=%d", link, ch.TimeS)
 			}
 			sb.WriteString(fmt.Sprintf("### [%s](%s) %s\n\n", ch.TimeStr, link, ch.Title))
 			for _, pt := range ch.Points {

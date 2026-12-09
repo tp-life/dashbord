@@ -17,8 +17,6 @@ func TestParseVideoURL_AllFormats(t *testing.T) {
 		{"https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s", "youtube", "dQw4w9WgXcQ"},
 		{"https://youtu.be/dQw4w9WgXcQ", "youtube", "dQw4w9WgXcQ"},
 		{"https://www.youtube.com/shorts/dQw4w9WgXcQ", "youtube", "dQw4w9WgXcQ"},
-		{"https://www.bilibili.com/video/BV1xx411c7mD/?p=1", "bilibili", "BV1xx411c7mD"},
-		{"https://m.bilibili.com/video/BV1ab4y1c7DE", "bilibili", "BV1ab4y1c7DE"},
 	}
 	for _, tc := range cases {
 		ref, err := ParseVideoURL(tc.url)
@@ -29,23 +27,18 @@ func TestParseVideoURL_AllFormats(t *testing.T) {
 			t.Fatalf("ParseVideoURL(%q) = %+v, want %s/%s", tc.url, ref, tc.platform, tc.vid)
 		}
 	}
-	if _, err := ParseVideoURL("https://example.com/article"); err == nil {
-		t.Fatal("expected unsupported host error")
+	for _, bad := range []string{
+		"https://example.com/article",
+		"https://www.bilibili.com/video/BV1xx411c7mD/?p=1",
+		"https://m.bilibili.com/video/BV1ab4y1c7DE",
+	} {
+		if _, err := ParseVideoURL(bad); err == nil {
+			t.Fatalf("expected unsupported host error for %q", bad)
+		}
 	}
 }
 
-func TestExpandShortVideoURL_Redirect(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "https://www.bilibili.com/video/BV1xx411c7mD", http.StatusFound)
-	}))
-	defer srv.Close()
-	// Verify non-b23.tv returns unchanged
-	if got := ExpandShortVideoURL(context.Background(), srv.Client(), "https://youtu.be/dQw4w9WgXcQ"); got != "https://youtu.be/dQw4w9WgXcQ" {
-		t.Fatalf("unexpected change for non-b23 url: %s", got)
-	}
-}
-
-func TestParseVTTAndBilibiliSubJSON(t *testing.T) {
+func TestParseVTT(t *testing.T) {
 	vtt := `WEBVTT
 
 00:00:01.000 --> 00:00:02.500
@@ -69,12 +62,6 @@ Let's look at Raft consensus.
 	}
 	if FormatTimestamp(segs[1].Start) != "01:02" {
 		t.Fatalf("unexpected timestamp for seg 1: %s", FormatTimestamp(segs[1].Start))
-	}
-
-	biliJSON := []byte(`{"body":[{"from":0.5,"to":2.0,"content":"第一句"},{"from":2.2,"to":4.5,"content":"补充一下。"},{"from":20.0,"to":25.0,"content":"第二段内容"}]}`)
-	bsegs, err := ParseBilibiliSubJSON(biliJSON)
-	if err != nil || len(bsegs) != 2 {
-		t.Fatalf("unexpected bilibili sub parse: err=%v segs=%+v", err, bsegs)
 	}
 }
 
@@ -109,11 +96,8 @@ func TestDetectFeedKindAndYouTubeChannelResolve(t *testing.T) {
 		{"https://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA", "youtube", false},
 		{"https://www.youtube.com/playlist?list=PLrw6a1wE39_tb2fErI4-WkMbsvGQk9_UB", "youtube", false},
 		{"https://www.youtube.com/feeds/videos.xml?channel_id=UCsBjURrPoezykLs9EqgamOA", "youtube", false},
-		{"https://space.bilibili.com/123456", "bilibili", false},
 		{"https://www.youtube.com/watch?v=dQw4w9WgXcQ", "", true},
 		{"https://youtu.be/dQw4w9WgXcQ", "", true},
-		{"https://www.bilibili.com/video/BV1xx411c7mD", "", true},
-		{"https://b23.tv/abcdefg", "", true},
 		{"https://www.ruanyifeng.com/blog/", "rss", false},
 	}
 	for _, tc := range cases {

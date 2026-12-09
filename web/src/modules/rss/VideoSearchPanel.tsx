@@ -4,20 +4,12 @@ import { useShell } from '../../shell/context'
 import { EmptyState, Notice, Segmented } from '../../ui/kit'
 import { feedTitle, rssApi, videoApi, type Feed, type VideoSearchItem } from './api'
 
-type SearchPlatform = 'all' | 'youtube' | 'bilibili'
 type SearchType = 'video' | 'channel'
 
-function PlatformBadge({ platform }: { platform: 'youtube' | 'bilibili' }) {
-  if (platform === 'youtube') {
-    return (
-      <span className="inline-flex shrink-0 items-center rounded bg-red-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-red-600 dark:text-red-400">
-        YouTube
-      </span>
-    )
-  }
+function PlatformBadge() {
   return (
-    <span className="inline-flex shrink-0 items-center rounded bg-sky-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-sky-600 dark:text-sky-400">
-      B站
+    <span className="inline-flex shrink-0 items-center rounded bg-red-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-red-600 dark:text-red-400">
+      YouTube
     </span>
   )
 }
@@ -35,7 +27,6 @@ export function VideoSearchPanel({
 }) {
   const { notify } = useShell()
   const [q, setQ] = useState('')
-  const [platform, setPlatform] = useState<SearchPlatform>('all')
   const [kind, setKind] = useState<SearchType>(defaultType)
   const [folder, setFolder] = useState('技术视频')
   const [loading, setLoading] = useState(false)
@@ -48,14 +39,14 @@ export function VideoSearchPanel({
   const [addedVideos, setAddedVideos] = useState<Record<string, boolean>>({})
 
   const runSearch = useCallback(
-    async (nextQ: string, nextPlatform: SearchPlatform, nextKind: SearchType) => {
+    async (nextQ: string, nextKind: SearchType) => {
       const trimmed = nextQ.trim()
       if (!trimmed) return
       setLoading(true)
       setReqErr('')
       setErrors({})
       try {
-        const res = await videoApi.search(trimmed, nextPlatform, nextKind, 14)
+        const res = await videoApi.search(trimmed, 'youtube', nextKind, 14)
         setItems(res.items || [])
         setErrors(res.errors || {})
         setSearched(true)
@@ -131,7 +122,7 @@ export function VideoSearchPanel({
         className="flex gap-2"
         onSubmit={(e) => {
           e.preventDefault()
-          void runSearch(q, platform, kind)
+          void runSearch(q, kind)
         }}
       >
         <div className="relative min-w-0 flex-1">
@@ -141,7 +132,7 @@ export function VideoSearchPanel({
             className="ui-input pl-8"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder={kind === 'channel' ? '搜索 YouTube 频道或 B站 UP 主名称…' : '搜索 YouTube / B站视频关键词…'}
+            placeholder={kind === 'channel' ? '搜索 YouTube 频道名称…' : '搜索 YouTube 视频关键词…'}
           />
         </div>
         <button type="submit" disabled={loading || !q.trim()} className="ui-btn ui-btn-primary shrink-0">
@@ -156,23 +147,11 @@ export function VideoSearchPanel({
             value={kind}
             onChange={(v) => {
               setKind(v)
-              if (q.trim()) void runSearch(q, platform, v)
+              if (q.trim()) void runSearch(q, v)
             }}
             options={[
               { value: 'video', label: '视频' },
-              { value: 'channel', label: '频道 / UP主' },
-            ]}
-          />
-          <Segmented
-            value={platform}
-            onChange={(v) => {
-              setPlatform(v)
-              if (q.trim()) void runSearch(q, v, kind)
-            }}
-            options={[
-              { value: 'all', label: '全部平台' },
-              { value: 'youtube', label: 'YouTube' },
-              { value: 'bilibili', label: 'B站' },
+              { value: 'channel', label: '频道' },
             ]}
           />
         </div>
@@ -205,7 +184,7 @@ export function VideoSearchPanel({
           <div className="space-y-0.5 text-[12px]">
             {errorEntries.map(([plat, msg]) => (
               <div key={plat}>
-                <span className="font-medium">{plat === 'youtube' ? 'YouTube' : 'B站'}：</span>
+                <span className="font-medium">YouTube：</span>
                 {msg}
               </div>
             ))}
@@ -227,13 +206,13 @@ export function VideoSearchPanel({
         </div>
       ) : !searched ? (
         <div className="rounded-md border border-dashed border-hairline px-4 py-8 text-center text-[12.5px] leading-relaxed text-muted">
-          输入关键词搜索 YouTube 与 B站视频或频道。搜到的频道可直接订阅，单条视频可一键加入「单个视频」订阅或顺手订阅其作者频道。
+          输入关键词搜索 YouTube 视频或频道。搜到的频道可直接订阅，单条视频可一键加入「单个视频」订阅或顺手订阅其作者频道。
         </div>
       ) : items.length === 0 ? (
         <EmptyState
           icon={kind === 'channel' ? Tv : Video}
           title="未找到匹配结果"
-          description="可以尝试更换关键词、切换平台，或使用「粘贴链接」直接添加。"
+          description="可以尝试更换关键词，或使用「粘贴链接」直接添加。"
         />
       ) : (
         <ul className="max-h-[420px] divide-y divide-hairline-soft overflow-y-auto rounded-md border border-hairline">
@@ -265,7 +244,7 @@ export function VideoSearchPanel({
                   )}
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <PlatformBadge platform={it.platform} />
+                      <PlatformBadge />
                       <span className="truncate text-[13px] font-medium text-ink" title={it.title}>
                         {it.title}
                       </span>
@@ -330,7 +309,7 @@ export function VideoSearchPanel({
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start gap-1.5">
-                    <PlatformBadge platform={it.platform} />
+                    <PlatformBadge />
                     <a
                       href={it.url}
                       target="_blank"
