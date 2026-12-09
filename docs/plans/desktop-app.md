@@ -316,7 +316,7 @@ Tauri v2 在 Linux 上依赖系统 WebKitGTK（`webkit2gtk-4.1`），一期搭�
 - [x] 实现附着优先 + 自动拉起 Sidecar（`std::process::Command` 托管、固定端口写入 `desktop.json`、端口冲突回退、日志落盘轮转、本地 Splash 页）。
 - [x] 配置单主窗口（~~macOS Overlay 标题栏~~ 移至 Phase 2、Linux 原生边框、`dragDropEnabled: false`、`on_download` 下载处理）、系统托盘（关闭隐藏保活 + 基础菜单）、单实例锁。
 - [x] 实现外链跳系统默认浏览器 + `proxyd` 9528 次级 WebView 窗口；capability `remote.urls` 排除连接器路径。
-- [ ] 完成 Linux（Wayland/X11）与 macOS 实机冒烟，过完第 10 节 WebKitGTK 验证清单。（已过：Linux Wayland/Hyprland arm64 上面板渲染、关闭即隐藏、强杀壳后后端自停、重启复用固定端口、附着外部服务且退出不影响它、端口被占时换端口。待测：托盘菜单、下载、拖放、proxyd 控制台窗口、X11、macOS。）
+- [ ] 完成 Linux（Wayland/X11）与 macOS 实机冒烟，过完第 10 节 WebKitGTK 验证清单。（已过：Linux Wayland/Hyprland arm64 上面板渲染、关闭即隐藏、强杀壳后后端自停、重启复用固定端口、附着外部服务且退出不影响它、端口被占时换端口。X11（Xwayland，`GDK_BACKEND=x11`）下面板渲染与 X11 全局快捷键（XTest 注入，窗口隐藏时仍可唤出）；托盘菜单经 dbusmenu 触发模块跳转与「登录时启动」开关（写入/删除 `~/.config/autostart/Dashbord.desktop`，带 `--hidden`）。待测：下载、拖放、proxyd 控制台窗口（需在页面内点击操作）、原生 X11 会话、macOS（无设备）。）
 
 ### Phase 2 — 深度原生能力
 - [x] 前端新增 `web/src/shell/desktop.ts` 与「桌面端设置」面板（仅本机 `desktop.json`）。
@@ -338,7 +338,7 @@ Phase 2 实施备注（feat/desktop-app）：
 
 ### Phase 3 — 打包、分发与文档完善
 - [x] 扩展 `.github/workflows/release.yml` 跨平台桌面构建矩阵（macOS `.dmg`、Linux `.deb`/`.rpm`/`AppImage` x64+arm64）。
-- [x] 编写 `desktop/packaging/arch/PKGBUILD`（重新打包 Release 的 `.deb`，含 `.desktop`、图标与协议注册）。（本地已验证 `.deb` 内容；PKGBUILD 需首个正式 Release 后实测。）
+- [x] 编写 `desktop/packaging/arch/PKGBUILD`（重新打包 Release 的 `.deb`，含 `.desktop`、图标与协议注册）。（已实测：用本地构建的 `Dashbord_0.1.0_arm64.deb` 放入源目录跑 `makepkg`，产出包含两个程序、两个 `.desktop` 与图标，依赖均为官方仓库包；解包后运行能拉起内置后端、退出时后端自停。线上下载地址待首个正式 Release 确认文件名。）
 - [x] 实现应用内新版本检测与升级提示，完善 README 桌面端安装与排障文档（`desktop/README.md`）。
 
-Phase 3 实施备注：版本号由 tag 经 `make build-desktop VERSION=vX.Y.Z` 注入（`--config '{"version":…}'`）；macOS 用 `make build-desktop-macos-universal`（Go 双架构 `lipo` 后以 `universal-apple-darwin` 打包）；CI 的 `desktop` 任务在 `release` 任务建好 Release 后上传 `.dmg`/`.deb`/`.rpm`/`.AppImage`。
+Phase 3 实施备注：版本号由 tag 经 `make build-desktop VERSION=vX.Y.Z` 注入（`--config '{"version":…}'`）；macOS 用 `make build-desktop-macos-universal`（Go 双架构 `lipo` 后以 `universal-apple-darwin` 打包）；CI 的 `desktop` 任务在 `release` 任务建好 Release 后上传 `.dmg`/`.deb`/`.rpm`/`.AppImage`。该任务与 `build-desktop-macos-universal` 尚未在 CI / macOS 上实际运行过，首次打 tag 时需关注（尤其 arm64 AppImage 与 macOS `lipo`）。
