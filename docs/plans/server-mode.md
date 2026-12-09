@@ -1,6 +1,6 @@
 # 服务器模式（远程部署 + 浏览器访问，含手机端）· 设计方案
 
-> 状态：🚧 Phase 1 已实现（2026-12-09，分支 `feat/server-mode`）；Phase 2、3 待实施。
+> 状态：🚧 Phase 1 已实现（2026-12-09，分支 `feat/server-mode`）；Phase 2 已实现（2026-12-09，分支 `feat/server-mode-p2`）；Phase 3 待实施。
 > 关联：[桌面端](desktop-app.md)、[功能模块开关](module-switch.md)。部署步骤见 [../server-deploy.md](../server-deploy.md)。
 
 ## 1. 背景与目标
@@ -92,9 +92,18 @@
 
 ## 5. 分期
 - **Phase 1（已完成）**：画像、安全底线、能力注册表、前端不可用状态、剪贴板、时区提示、手动部署文档。
-- **Phase 2**：
-  - 在「部署 › 机器」加「部署 Dashbord 服务器」向导，复用 `svcmgr`、`caddy.Apply` 和 `cloudflare` DNS，并下发 R2 配置；
-  - 手机端第一批：PWA（manifest、Service Worker），移动外壳 `#m`，「记录」和「笔记」两个 Tab。
+- **Phase 2（已完成）**：
+  - 一键部署向导：入口在「机器工作台 › 工具与扩展 › Dashbord 服务器」。
+    - 后端：`internal/dashbordserver`（渲染 systemd 单元、Caddy 站点和各段脚本）和 `deploy/dashbord_server.go`（`POST /api/hosts/{id}/dashbord-server`，走 InitTask 后台任务；`POST /api/dashbord-server/preview`）。
+    - 程序来源：本机与目标同为 linux 且架构相同时上传本机程序，否则在目标机器上下载最新 Release，也可以填自定义地址。
+    - 步骤：Cloudflare DNS（可选）→ 写 systemd 单元，创建 `dashbord` 用户，数据放在 `/var/lib/dashbord/.dashbord`，等待 `/api/health` → `EnsureCaddy`，再用 `caddy.ApplySite` 写 `dashbord-panel.caddy`（校验失败自动回滚）。
+    - 首次登录：从 journal 读出初始化令牌，先下发同步配置（可选），再设置访问口令。设好口令后令牌即失效。令牌放在 stdin 的请求头里，请求体放在 0600 临时文件中，都不会出现在命令行上。重新安装时如果已经设过口令，这一步跳过，不改动口令和同步配置。
+    - 下发的同步配置：沿用本机的存储和同步口令；`device_id` 留空，由服务器自己生成；不勾选 proxyd 和 tailscale。
+    - 同步归属：向导的输入不写入数据库，口令只经 SSH 发给新实例，属于明确排除。
+  - 手机端第一批：
+    - PWA：`web/public/manifest.webmanifest`、`sw.js` 和图标。导航请求网络优先、`/assets/` 缓存优先，`/api/` 和 `/plugins/` 一律不缓存。`webui` 为不同资源设置 Cache-Control。
+    - 移动外壳 `#m`（`web/src/mobile/`），包含「记录」和「笔记」两个 Tab。以独立应用方式打开，或者在触屏窄屏上打开时，自动进入移动外壳；底栏「桌面版」按钮可以切回桌面版。
+    - 笔记编辑：防抖保存。未保存的改动会备份到 localStorage；重新打开时，如果服务器上的 `updated_at` 没变，就重新提交这些改动，否则另存为「手机未保存副本」。
 - **Phase 3**：
   - 手机端离线暂存：IndexedDB 里的 outbox，加上 `Idempotency-Key` 防重复。`idempotency_keys` 表只在本机使用，排除同步；
   - 笔记更新带 `base_updated_at`，不一致时返回 409 并生成冲突副本；

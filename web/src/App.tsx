@@ -16,6 +16,7 @@ import { ShellContext, useShell, type CommandItem, type CommandSearch, type Modu
 import { ALL_BUILTIN_IDS, BUILTIN_BY_ID } from './shell/builtinModules'
 import { FeaturesProvider, useFeatures } from './shell/features'
 import { canonicalModule, isKnownModule, LOCATION_EVENT, readHash } from './shell/hash'
+import { isMobileHash, shouldAutoEnterMobile } from './mobile/route'
 import { LiveProvider, OPEN_PANEL_EVENT, openLink, useLiveEvent, type OpenPanelRequest, type UiLink } from './shell/live'
 import { HomeModule } from './workbench/HomeModule'
 import { ErrorToasts, NotificationCenter, SyncAlerts } from './workbench/NotificationCenter'
@@ -26,6 +27,7 @@ import type { TermSession } from './components/TerminalDock'
 import { startPolling } from './hooks/usePolling'
 
 const TerminalDock = lazy(() => import('./components/TerminalDock'))
+const MobileApp = lazy(() => import('./mobile/MobileApp'))
 const PanelSettingsModal = lazy(() => import('./components/PanelSettingsModal').then((m) => ({ default: m.PanelSettingsModal })))
 const ConnectorsModal = lazy(() => import('./components/ConnectorsModal').then((m) => ({ default: m.ConnectorsModal })))
 
@@ -319,6 +321,16 @@ function ManifestSync({ onChange }: { onChange: () => void }) {
 
 /** Panel shell: authentication, module switching, toasts, confirmations, ⌘K palette. */
 export default function App() {
+  // Phones get the focused mobile shell ("#m…"); everything else uses the full panel.
+  const [mobile, setMobile] = useState(() => {
+    if (shouldAutoEnterMobile()) window.history.replaceState(null, '', '#m')
+    return isMobileHash()
+  })
+  useEffect(() => {
+    const onHash = () => setMobile(isMobileHash())
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
   const [module, setModuleState] = useState<ModuleId>(initialModule)
   const setModule = useCallback((target: ModuleId) => {
     const m = canonicalModule(target)
@@ -785,6 +797,12 @@ export default function App() {
         <PluginRuntimeBridge />
         <ErrorToasts />
         <SyncAlerts />
+        {mobile ? (
+          <Suspense fallback={<ModuleLoading />}>
+            <MobileApp />
+          </Suspense>
+        ) : (
+        <>
         <EnabledShellBody
           module={module}
           setModule={setModule}
@@ -798,6 +816,8 @@ export default function App() {
           themeCommands={themeCommands}
         />
         <RightDockHost />
+        </>
+        )}
 
         {toasts.length > 0 && (
           <div
