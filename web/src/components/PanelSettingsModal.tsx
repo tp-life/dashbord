@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'react'
 import {
   Blocks,
+  Clock,
   Cloud,
   GitBranch,
   Globe,
@@ -24,7 +25,7 @@ import { Pill, Segmented } from '../ui/kit'
 import { Switch } from '../ui/forms'
 import type { AuthStatus } from '../types'
 import { SyncSettingsPanel } from './SyncSettingsPanel'
-import { useFeatures, type FeatureState } from '../shell/features'
+import { CAP, useCapability, useFeatures, useHostInfo, type FeatureState } from '../shell/features'
 import { useLive } from '../shell/live'
 import { BUILTIN_BY_ID, SIDEBAR_GROUPS } from '../shell/builtinModules'
 import { AISettingsForm } from '../modules/ai/AISettingsForm'
@@ -143,10 +144,36 @@ const NAV_BY_ID: Record<PanelSettingsTab, NavDef> = Object.fromEntries(
   NAV_GROUPS.flatMap((g) => g.items.map((it) => [it.id, it])),
 ) as Record<PanelSettingsTab, NavDef>
 
+/**
+ * Warns when the browser's time zone differs from the server's: reminders, "today" and the weekly
+ * review follow the server process zone (TZ). Nothing is stored; the fix is TZ in the service unit.
+ */
+function TimezoneNotice() {
+  const host = useHostInfo()
+  if (!host) return null
+  const browserOffset = -new Date().getTimezoneOffset()
+  if (browserOffset === host.tz_offset_minute) return null
+  const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''
+  const fmt = (m: number) => `UTC${m >= 0 ? '+' : '-'}${String(Math.floor(Math.abs(m) / 60)).padStart(2, '0')}:${String(Math.abs(m) % 60).padStart(2, '0')}`
+  return (
+    <div className="space-y-1 rounded-xl border border-tone-warn-line bg-tone-warn-soft p-3.5 text-[12px] text-tone-warn">
+      <div className="flex items-center gap-1.5 font-medium">
+        <Clock className="h-3.5 w-3.5" />
+        服务器时区与当前浏览器不一致
+      </div>
+      <div className="text-body">
+        {host.hostname || '服务器'} 使用 {host.tz}（{fmt(host.tz_offset_minute)}），浏览器为 {browserTz}（{fmt(browserOffset)}）。日程提醒、「今天」与周报按服务器时区计算。
+        请在服务器的服务配置中设置 <code className="rounded bg-canvas px-1 py-0.5 font-mono text-[11px]">TZ={browserTz || 'Asia/Shanghai'}</code> 后重启 Dashbord。
+      </div>
+    </div>
+  )
+}
+
 /** Registers dashbord to start with the machine; applies immediately. */
 function AutostartSection({ open, onNotify }: { open: boolean; onNotify: (msg: string, isError?: boolean) => void }) {
   const [st, setSt] = useState<AutostartStatus | null>(null)
   const [busy, setBusy] = useState(false)
+  const cap = useCapability(CAP.autostart)
 
   useEffect(() => {
     if (!open) return
@@ -179,7 +206,7 @@ function AutostartSection({ open, onNotify }: { open: boolean; onNotify: (msg: s
           <Power className="h-3.5 w-3.5 text-tone-info" />
           开机自动启动
         </div>
-        {st?.supported && (
+        {st?.supported && cap.available && (
           <button type="button" disabled={busy} onClick={toggle} className={st.enabled ? 'ui-btn' : 'ui-btn ui-btn-primary'}>
             {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {st.enabled ? '关闭开机启动' : '开启开机启动'}
@@ -202,8 +229,9 @@ function AutostartSection({ open, onNotify }: { open: boolean; onNotify: (msg: s
           </div>
           <div className="break-all font-mono text-[11px]">{st.exec}</div>
           <div className="break-all font-mono text-[11px]">{st.path}</div>
+          {!cap.available && <div>服务器模式下不能从面板修改：{cap.reason || '请在服务器上直接管理 systemd 单元'}</div>}
           <div>
-            沿用当前的 DASHBORD_* 环境变量（数据目录、监听地址等）与 PATH；只登记到下次开机，不会再启动一份。
+            沿用当前的 DASHBORD_* 环境变量（数据目录、监听地址等）、TZ 与 PATH；只登记到下次开机，不会再启动一份。
             {st.mode === 'launchd' && ' macOS 在登录用户后启动，无人值守的 Mac 请开启自动登录。'}
             更换程序位置后请重新开启一次。
           </div>
@@ -473,7 +501,9 @@ export function PanelSettingsModal({
                         authStatus?.auth_required ? 'bg-tone-ok-soft text-tone-ok' : 'bg-surface-strong text-muted'
                       }`}
                     >
-                      {authStatus?.env_token_enabled
+                      {authStatus?.setup_required
+                        ? '待设置口令（当前为初始化令牌登录）'
+                        : authStatus?.env_token_enabled
                         ? '已由 DASHBORD_TOKEN 启用'
                         : authStatus?.password_enabled
                         ? '已启用口令锁'
@@ -482,7 +512,11 @@ export function PanelSettingsModal({
                   </div>
                   <div>
                     <label className="ui-label">
-                      {authStatus?.password_enabled ? '修改访问口令（留空保持原口令不变）' : '设置面板访问口令（可选，bcrypt 哈希存储）'}
+                      {authStatus?.password_enabled
+                        ? '修改访问口令（留空保持原口令不变）'
+                        : authStatus?.password_mandatory
+                        ? '设置面板访问口令（服务器模式必填，bcrypt 哈希存储）'
+                        : '设置面板访问口令（可选，bcrypt 哈希存储）'}
                     </label>
                     <div className="flex flex-wrap items-center gap-2">
                       <input
@@ -501,7 +535,7 @@ export function PanelSettingsModal({
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted">
                     <span>已默认开启严格同源校验（拦截一切第三方网页跨站请求与 WebSocket 劫持）</span>
                     <div className="flex items-center gap-3">
-                      {authStatus?.password_enabled && (
+                      {authStatus?.password_enabled && !authStatus?.password_mandatory && (
                         <button type="button" disabled={savingPwd} onClick={clearPassword} className="text-tone-error hover:underline">
                           清除口令
                         </button>
@@ -515,6 +549,7 @@ export function PanelSettingsModal({
                   </div>
                 </form>
 
+                <TimezoneNotice />
                 <AutostartSection open={open && tab === 'general'} onNotify={onNotify} />
 
                 <LocalSudoSection open={open && tab === 'general'} onNotify={onNotify} />

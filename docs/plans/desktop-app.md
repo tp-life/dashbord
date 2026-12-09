@@ -15,7 +15,7 @@ Dashbord 当前以纯 Go 单二进制（`CGO_ENABLED=0`）内嵌 React 19 / Vite
 4. **深度原生能力**：原生文件/目录选择器、系统钥匙串（macOS Keychain / Linux Secret Service）托管主密钥、`dashbord://` URL Scheme 深链。
 
 **非目标**：
-- 不做「连远程/局域网其他机器 Dashbord」的纯客户端模式（桌面端聚焦本机工作台）；
+- 不做「连远程/局域网其他机器 Dashbord」的纯客户端模式（桌面端聚焦本机工作台）；远程访问与手机端见 [服务器模式](server-mode.md)；
 - 不重写或拆分现有 Go 后端业务逻辑，不引入 CGO 破坏纯 Go 交叉编译；
 - 第一阶段不强依赖付费 Apple Developer ID 证书与自动热更新服务器（但预留接入点）。
 

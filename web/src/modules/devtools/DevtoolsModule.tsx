@@ -40,6 +40,7 @@ import {
   type InboxSnapshot,
   type SendResponse,
 } from './api'
+import { copyText, COPY_FAILED } from '../../ui/clipboard'
 
 type TopTab = 'http' | 'github' | 'settings'
 const VALID_TABS: readonly TopTab[] = ['http', 'github', 'settings']
@@ -765,7 +766,7 @@ function HTTPDebuggerView({ rev, onReload }: { rev: number; onReload: () => void
                       type="button"
                       aria-label="复制响应"
                       title="复制响应"
-                      onClick={() => navigator.clipboard.writeText(formattedRespBody).then(() => notify('已复制响应内容'))}
+                      onClick={() => copyText(formattedRespBody).then((ok) => notify(ok ? '已复制响应内容' : COPY_FAILED, !ok))}
                       className="ui-icon-btn h-8 w-8"
                     >
                       <Copy className="h-3.5 w-3.5" />
@@ -921,7 +922,7 @@ function HTTPDebuggerView({ rev, onReload }: { rev: number; onReload: () => void
             {codeModal && (
               <button
                 type="button"
-                onClick={() => navigator.clipboard.writeText(codeModal.code).then(() => notify('已复制代码'))}
+                onClick={() => copyText(codeModal.code).then((ok) => notify(ok ? '已复制代码' : COPY_FAILED, !ok))}
                 className="ui-btn ui-btn-primary"
               >
                 <Copy className="h-3.5 w-3.5" /> 复制

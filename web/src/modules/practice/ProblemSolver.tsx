@@ -19,7 +19,7 @@ import {
 import DOMPurify from 'dompurify'
 import { CodeEditor } from '../../components/CodeEditor'
 import { useShell } from '../../shell/context'
-import { useFeatures } from '../../shell/features'
+import { CAP, useCapability, useFeatures } from '../../shell/features'
 import { Dialog, Field } from '../../ui/forms'
 import { Card, Notice, Pill, RowMenu, Tag, type Tone } from '../../ui/kit'
 import {
@@ -56,7 +56,10 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
   const [customCases, setCustomCases] = useState<TestCase[]>([])
   const [attempts, setAttempts] = useState<PracticeAttempt[]>([])
   const [flags, setFlags] = useState<PracticeProblemFlags>({ slug, suspended: false, mastered: false, unordered_cmp: false })
-  const [runSupported, setRunSupported] = useState(true)
+  const [problemRunnable, setRunSupported] = useState(true)
+  // Code runs on the machine Dashbord is on: a server-profile panel keeps the runner off by default.
+  const runnerCap = useCapability(CAP.codeRunner)
+  const runSupported = problemRunnable && runnerCap.available
   const [unsupportedReason, setUnsupportedReason] = useState('')
 
   const [running, setRunning] = useState(false)
@@ -490,7 +493,9 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
         <div className="flex min-h-0 flex-col gap-3 overflow-y-auto p-4 lg:col-span-7">
           {!runSupported && (
             <Notice tone="warn" icon={AlertTriangle}>
-              {unsupportedReason || '本题暂不支持本机运行，仍可编写代码、查看答案与 AI 点评。'}
+              {!runnerCap.available
+                ? `代码运行在此主机不可用：${runnerCap.reason || '当前环境不支持'}。仍可编写代码、查看答案与 AI 点评。`
+                : unsupportedReason || '本题暂不支持本机运行，仍可编写代码、查看答案与 AI 点评。'}
             </Notice>
           )}
 

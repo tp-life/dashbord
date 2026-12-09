@@ -11,8 +11,10 @@ import (
 	"go/format"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
@@ -20,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"dashbord/internal/httpx"
 	"dashbord/internal/store"
 )
 
@@ -87,6 +90,42 @@ type SendResponse struct {
 	MissingVars []string            `json:"missing_vars,omitempty"`
 	Error       string              `json:"error,omitempty"`
 }
+
+type blockPrivateKey struct{}
+
+// WithPublicOnly marks ctx so SendHTTPRequest refuses loopback / private / metadata targets
+// (server profile without the net.private capability: the request would originate on the server).
+func WithPublicOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, blockPrivateKey{}, true)
+}
+
+func publicOnly(ctx context.Context) bool {
+	v, _ := ctx.Value(blockPrivateKey{}).(bool)
+	return v
+}
+
+// checkPublicHost resolves host and rejects it if any address is internal. Needed when a proxy is
+// used, because the dial-time guard then only sees the proxy address.
+func checkPublicHost(ctx context.Context, host string) error {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if httpx.BlockedIP(ip) {
+			return errPrivateTarget
+		}
+		return nil
+	}
+	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return err
+	}
+	for _, a := range addrs {
+		if httpx.BlockedIP(a) {
+			return errPrivateTarget
+		}
+	}
+	return nil
+}
+
+var errPrivateTarget = errors.New("服务器模式下不能从服务器请求本机或内网地址（需在服务器设置 DASHBORD_ALLOW_EXEC=1）")
 
 // SendHTTPRequest executes an HTTP request with httptrace timing breakdown, optional proxy, TLS skip, and 10MB cap.
 func SendHTTPRequest(ctx context.Context, req store.DevtoolsRequest, colAuth *store.DevtoolsAuth, colHeaders []store.DevtoolsKV, vars map[string]string, proxyURL string) (*SendResponse, error) {
@@ -219,9 +258,20 @@ func SendHTTPRequest(ctx context.Context, req store.DevtoolsRequest, colAuth *st
 	tr := &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: req.Options.InsecureTLS}, //nolint:gosec
 	}
+	proxied := false
 	if req.Options.UseProxy && proxyURL != "" {
 		if pu, perr := url.Parse(proxyURL); perr == nil {
 			tr.Proxy = http.ProxyURL(pu)
+			proxied = true
+		}
+	}
+	if publicOnly(ctx) {
+		if proxied {
+			if err := checkPublicHost(ctx, parsedURL.Hostname()); err != nil {
+				return nil, err
+			}
+		} else {
+			tr.DialContext = (&net.Dialer{Timeout: 30 * time.Second, Control: httpx.PublicOnlyControl(errPrivateTarget)}).DialContext
 		}
 	}
 	defer tr.CloseIdleConnections()

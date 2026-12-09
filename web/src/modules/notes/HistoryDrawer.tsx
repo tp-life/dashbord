@@ -5,6 +5,7 @@ import { Drawer } from '../../ui/forms'
 import { computeLineDiff } from '../../ui/diff'
 import { Pill, Segmented, type Tone } from '../../ui/kit'
 import { formatLocalDateTime, revisionsApi, type Note, type NoteRevision, type NoteRevisionDetail } from './api'
+import { copyText } from '../../ui/clipboard'
 
 const KIND_META: Record<string, { label: string; tone: Tone }> = {
   session: { label: '会话', tone: 'neutral' },
@@ -205,10 +206,7 @@ export function HistoryDrawer({
                   <button
                     type="button"
                     onClick={() =>
-                      navigator.clipboard.writeText(detail.content || '').then(
-                        () => notify('已复制该版本全文'),
-                        () => notify('复制失败', true),
-                      )
+                      copyText(detail.content || '').then((ok) => (ok ? notify('已复制该版本全文') : notify('复制失败', true)))
                     }
                     className="ui-btn ui-btn-sm"
                   >

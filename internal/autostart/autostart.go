@@ -160,7 +160,8 @@ func (m *Manager) legacyPlist() string {
 	return filepath.Join(m.home(), "Library/LaunchAgents", legacyLaunchdLabel+".plist")
 }
 
-// env is what the service inherits: every DASHBORD_* variable plus PATH, sorted.
+// env is what the service inherits: every DASHBORD_* variable plus PATH and TZ, sorted. TZ matters on
+// servers, whose system zone is often UTC: schedule reminders and "today" follow the process zone.
 func (m *Manager) env() [][2]string {
 	var out [][2]string
 	for _, kv := range m.environ() {
@@ -168,7 +169,7 @@ func (m *Manager) env() [][2]string {
 		if !ok || strings.ContainsAny(v, "\n\r") {
 			continue
 		}
-		if strings.HasPrefix(k, "DASHBORD_") || k == "PATH" {
+		if strings.HasPrefix(k, "DASHBORD_") || k == "PATH" || k == "TZ" {
 			out = append(out, [2]string{k, v})
 		}
 	}

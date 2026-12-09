@@ -78,7 +78,7 @@ const MODULE_META: {
   { key: 'rss', title: '阅读', include: '订阅源（含 YouTube/B站视频订阅与粘贴的单条视频）、收藏文章快照、近 30 天已读状态、阅读设置', exclude: '普通文章 HTML 正文、AI 翻译缓存、视频字幕与视频摘要缓存、本机 yt-dlp 路径' },
   { key: 'market', title: '行情', include: '自选股与分组排序、标的笔记关联、价格提醒、行情设置', exclude: '内存实时行情与 K 线缓存' },
   { key: 'hosts', title: '机器与脚本', include: '主机静态配置、分组、跳板机、主机指纹、初始化与快捷脚本（含钉选/执行方式）、机器快捷操作偏好', exclude: 'CPU/内存探活态、已装组件探测、本机 ~/.ssh/ 磁盘私钥（托管 SSH 密钥库已归入全局偏好）' },
-  { key: 'proxyd', title: 'proxyd 代理', include: '订阅源、手动节点、策略组、规则、规则集、去广告、兼容域名', exclude: 'api-secret、TUN、端口、远程隧道 keyfile' },
+  { key: 'proxyd', title: 'proxyd 代理', include: '订阅源、手动节点、策略组、规则、规则集、去广告、兼容域名', exclude: 'api-secret、TUN、端口、远程隧道 keyfile；服务器节点建议不勾选，以免桌面的代理配置写入服务器上的 proxyd' },
   { key: 'tailscale', title: 'Tailscale 组网', include: '常用控制服务器、Headscale 用户与主机', exclude: '命令路径、sudo 权限、本机节点登录态与私钥' },
   {
     key: 'plugins',

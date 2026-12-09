@@ -40,6 +40,7 @@ import {
   type WorkflowTemplate,
 } from './api'
 import { startPolling } from '../../hooks/usePolling'
+import { copyText, COPY_FAILED } from '../../ui/clipboard'
 
 // ---------------------------------------------------------------- shared bits
 
@@ -673,7 +674,7 @@ function WorkflowDialog({
               className="ui-btn"
               disabled={content === null}
               onClick={() => {
-                navigator.clipboard?.writeText(content || '').then(() => notify('已复制'))
+                copyText(content || '').then((ok) => notify(ok ? '已复制' : COPY_FAILED, !ok))
               }}
             >
               复制

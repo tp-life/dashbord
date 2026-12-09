@@ -4,6 +4,7 @@ import { wsUrl } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import type { Deployment } from '../../../types'
 import { useFocusTrap } from '../../../ui/modal'
+import { copyText } from '../../../ui/clipboard'
 
 function formatLogSourceHint(d: Deployment, mac: boolean): string {
   if (d.legacy_log_path?.trim()) return `tail -n 200 -F ${d.legacy_log_path.trim()}`
@@ -128,7 +129,7 @@ export function LogDrawer({ deployment, mac = false, onClose }: Props) {
             {paused ? '继续滚动' : '暂停滚动'}
           </button>
           <button
-            onClick={() => navigator.clipboard.writeText(visible.join('\n'))}
+            onClick={() => void copyText(visible.join('\n'))}
             className="flex items-center gap-1 rounded-lg border border-hairline bg-surface-strong px-2.5 py-1.5 text-xs text-ink hover:bg-surface-strong"
           >
             <Copy className="h-3.5 w-3.5" />

@@ -712,7 +712,10 @@ export default function App() {
     try {
       await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ password: loginPwd }) })
       setLoginPwd('')
+      const wasSetup = Boolean(authStatus?.setup_required)
       await refreshAuth()
+      // First login on a fresh server: go straight to setting the panel password.
+      if (wasSetup) openLink({ module: 'settings', tab: 'general', ref: 'panel-password' })
     } catch (err: any) {
       setLoginErr(err.message || '口令验证失败')
     } finally {
@@ -736,13 +739,18 @@ export default function App() {
           <div className="mb-6 flex items-center gap-3.5">
             <Logo size={40} className="shrink-0 shadow-sm" />
             <div>
-              <div className="text-[16px] font-semibold tracking-[-0.015em] text-ink">Dashbord 已锁定</div>
-              <div className="text-[12px] text-muted">输入面板访问口令以继续</div>
+              <div className="text-[16px] font-semibold tracking-[-0.015em] text-ink">{authStatus.setup_required ? '初始化 Dashbord' : 'Dashbord 已锁定'}</div>
+              <div className="text-[12px] text-muted">{authStatus.setup_required ? '首次访问，请输入服务器日志中的初始化令牌' : '输入面板访问口令以继续'}</div>
             </div>
           </div>
           <label className="ui-label" htmlFor="login-pwd">
-            访问口令
+            {authStatus.setup_required ? '初始化令牌' : '访问口令'}
           </label>
+          {authStatus.setup_required && (
+            <p className="mb-2 text-[12px] leading-relaxed text-muted">
+              在服务器上运行 <code className="rounded bg-canvas px-1 py-0.5 font-mono text-[11px]">journalctl -u dashbord | grep 初始化令牌</code> 查看。登录后请立即设置访问口令，令牌随即失效。
+            </p>
+          )}
           <div className="relative">
             <Lock className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft" />
             <input

@@ -65,6 +65,7 @@ import {
   ciApi,
   type CommitCI,
 } from './api'
+import { copyText, COPY_FAILED } from '../../ui/clipboard'
 
 export type DetailTab = 'overview' | 'plan' | 'commits' | 'changes' | 'branches' | 'scripts' | 'ci' | 'deploy'
 
@@ -334,13 +335,13 @@ export function ProjectDetail({
                   label: '复制本地路径',
                   icon: Copy,
                   hidden: !hasLocal,
-                  onClick: () => navigator.clipboard.writeText(project.local_dir).then(() => notify('已复制路径')),
+                  onClick: () => copyText(project.local_dir).then((ok) => notify(ok ? '已复制路径' : COPY_FAILED, !ok)),
                 },
                 {
                   label: '复制远端地址',
                   icon: Copy,
                   hidden: !project.repo_remote,
-                  onClick: () => navigator.clipboard.writeText(project.repo_remote).then(() => notify('已复制远端地址')),
+                  onClick: () => copyText(project.repo_remote).then((ok) => notify(ok ? '已复制远端地址' : COPY_FAILED, !ok)),
                 },
                 {
                   label: project.github_repo ? '在 GitHub 打开' : '在远端仓库打开',
@@ -1133,7 +1134,7 @@ function CommitView({ projectId, sha }: { projectId: string; sha: string }) {
             {d.author} &lt;{d.author_email}&gt;
           </span>
           <span>{new Date(d.at).toLocaleString()}</span>
-          <button type="button" className="font-mono hover:text-ink" title="复制完整 SHA" onClick={() => navigator.clipboard.writeText(d.sha).then(() => notify('已复制 SHA'))}>
+          <button type="button" className="font-mono hover:text-ink" title="复制完整 SHA" onClick={() => copyText(d.sha).then((ok) => notify(ok ? '已复制 SHA' : COPY_FAILED, !ok))}>
             {shortSha(d.sha)}
           </button>
           {d.parents.length > 1 && <Tag>合并提交</Tag>}

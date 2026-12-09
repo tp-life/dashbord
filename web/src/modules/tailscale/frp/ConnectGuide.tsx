@@ -3,6 +3,7 @@ import { Check, ChevronDown, ChevronRight, Copy, ExternalLink, Eye, Loader2 } fr
 import { api } from '../../../api'
 import { Pill } from '../../../ui/kit'
 import type { FrpServer, ServerLive } from './FrpPages'
+import { copyText } from '../../../ui/clipboard'
 
 function CopyText({ text, className }: { text: string; className?: string }) {
   const [done, setDone] = useState(false)
@@ -12,7 +13,8 @@ function CopyText({ text, className }: { text: string; className?: string }) {
       title="复制"
       className={`rounded p-1 text-muted hover:bg-surface-strong hover:text-ink ${className || ''}`}
       onClick={() => {
-        void navigator.clipboard?.writeText(text).then(() => {
+        void copyText(text).then((ok) => {
+          if (!ok) return
           setDone(true)
           window.setTimeout(() => setDone(false), 1200)
         })

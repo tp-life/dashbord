@@ -4,8 +4,11 @@ package core
 
 import (
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"runtime"
+	"time"
 
 	"dashbord/internal/features"
 	"dashbord/internal/httpx"
@@ -26,6 +29,16 @@ type Server struct {
 	// AllowedHosts lists extra hostnames (besides IP literals and localhost) accepted in the Host header.
 	AllowedHosts []string
 
+	// Profile is config.ProfileDesktop or config.ProfileServer (environment only, never synced).
+	Profile string
+	// RequireAuth forbids running without authentication (server profile or a non-loopback listen).
+	RequireAuth bool
+	// TrustedProxies are reverse proxies whose X-Forwarded-For / X-Forwarded-Proto are believed.
+	TrustedProxies []*net.IPNet
+	// Capabilities reports which host-bound features work on this machine (see features.Capabilities).
+	Capabilities *features.Capabilities
+
+	setupToken   string // one-time first-login token, memory only (see PrepareSetup)
 	loginLimiter loginLimiter
 }
 
@@ -44,10 +57,15 @@ func (s *Server) Router() http.Handler {
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(s.apiAuthMiddleware)
+		r.Use(s.capabilityMiddleware)
 
 		r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
-			httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+			httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "app": "dashbord"})
 		})
+		r.Get("/host", s.handleHostInfo)
+		if s.Capabilities != nil {
+			r.Get("/capabilities", s.Capabilities.HandleList)
+		}
 		r.Get("/modules", s.handleListModules)
 
 		// Auth & Panel Settings
@@ -106,6 +124,30 @@ func (s *Server) handleListModules(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"modules": ids, "manifests": manifests})
+}
+
+// handleHostInfo describes the machine this panel runs on, so the UI can say "服务器 xyz" instead
+// of "本机" and warn about time zone differences. Authenticated (unlike /health): it reveals the hostname.
+func (s *Server) handleHostInfo(w http.ResponseWriter, r *http.Request) {
+	hostname, _ := os.Hostname()
+	now := time.Now()
+	zone, offset := now.Zone()
+	profile := s.Profile
+	if profile == "" {
+		profile = "desktop"
+	}
+	ip := net.ParseIP(s.clientIP(r))
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"profile":          profile,
+		"hostname":         hostname,
+		"os":               runtime.GOOS,
+		"tz":               time.Local.String(),
+		"tz_abbr":          zone,
+		"tz_offset_minute": offset / 60,
+		"secure":           s.isSecureRequest(r),
+		// local_client: the browser runs on this same machine (loopback), so "本机" and 127.0.0.1 links make sense.
+		"local_client": ip != nil && ip.IsLoopback(),
+	})
 }
 
 func (s *Server) notifyPanelSettings(ps *store.PanelSettings) {

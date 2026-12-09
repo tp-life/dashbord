@@ -4,6 +4,7 @@ import { ArrowUp, Copy, Loader2, MessageSquareQuote, Sparkles, Square, Trash2, X
 import { useShell } from '../../shell/context'
 import { renderMarkdown } from '../notes/markdown'
 import { streamSSE, type AIMessage } from '../ai/api'
+import { copyText, COPY_FAILED } from '../../ui/clipboard'
 
 interface Turn extends AIMessage {
   /** The passage the question was about (shown above the question). */
@@ -48,7 +49,7 @@ function Bubble({ t }: { t: Turn }) {
         <button
           type="button"
           className="invisible inline-flex items-center gap-1 rounded px-1 text-[11px] text-muted-soft hover:text-ink group-hover:visible"
-          onClick={() => navigator.clipboard.writeText(t.content).then(() => notify('已复制'))}
+          onClick={() => copyText(t.content).then((ok) => notify(ok ? '已复制' : COPY_FAILED, !ok))}
         >
           <Copy className="h-3 w-3" /> 复制
         </button>

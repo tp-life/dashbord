@@ -3,6 +3,7 @@ import { Copy, ExternalLink, Gauge, Link2, Network, Plus, Shield, Trash2, Unplug
 import { useShell } from '../../shell/context'
 import { SearchField, Segmented as KitSegmented, Toolbar } from '../../ui/kit'
 import { Btn, Card, Check, Delay, srcLabel, Empty, Field, Modal, ModalActions, OutlineBtn, PageTitle, Segmented, useProxydGet, type ActFn, type ManualNode, type NodeEntry, type Overview } from './shared'
+import { copyText, COPY_FAILED } from '../../ui/clipboard'
 
 type Sort = 'default' | 'delay' | 'name'
 
@@ -179,8 +180,7 @@ export function NodesPage({ ov, act, busy, active }: { ov: Overview; act: ActFn;
                         <Btn
                           icon={Copy}
                           onClick={() => {
-                            navigator.clipboard?.writeText(en.registration_url || '')
-                            notify('注册链接已复制')
+                            copyText(en.registration_url || '').then((ok) => notify(ok ? '注册链接已复制' : COPY_FAILED, !ok))
                           }}
                         />
                         <a href={en.registration_url} target="_blank" rel="noreferrer" className="rounded p-1 text-tone-warn hover:bg-tone-warn-soft">

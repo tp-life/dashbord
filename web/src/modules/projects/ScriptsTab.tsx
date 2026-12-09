@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2, MonitorPlay, Pencil, Play, Plus, RefreshCw, Square, Terminal, Trash2 } from 'lucide-react'
 import { useShell } from '../../shell/context'
+import { CAP, useCapability } from '../../shell/features'
 import { useLiveEvent } from '../../shell/live'
 import { Dialog } from '../../ui/forms'
 import { Card, EmptyState, Notice, Tag } from '../../ui/kit'
@@ -33,6 +34,8 @@ export function ScriptsTab({
   onRunLocal?: (script: { name: string; command: string; dir: string }) => void
 }) {
   const { notify } = useShell()
+  // Scripts execute in the checkout on the machine Dashbord runs on (off on a server panel by default).
+  const scriptCap = useCapability(CAP.projectScripts)
   const [scripts, setScripts] = useState<Script[] | null>(null)
   const [custom, setCustom] = useState<CustomScript[]>([])
   const [runs, setRuns] = useState<ScriptRun[]>([])
@@ -162,7 +165,13 @@ export function ScriptsTab({
                         <Square className="h-3 w-3" /> 停止
                       </button>
                     ) : (
-                      <button type="button" className="ui-btn h-7 px-2 text-[12px]" disabled={starting === s.id} onClick={() => start(s)}>
+                      <button
+                        type="button"
+                        className="ui-btn h-7 px-2 text-[12px]"
+                        disabled={starting === s.id || !scriptCap.available}
+                        title={scriptCap.available ? undefined : `在此主机不可用：${scriptCap.reason || ''}`}
+                        onClick={() => start(s)}
+                      >
                         {starting === s.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />} 运行
                       </button>
                     )}

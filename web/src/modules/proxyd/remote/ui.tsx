@@ -1,6 +1,7 @@
 import { useCallback, useState, type ReactNode } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { useShell } from '../../../shell/context'
+import { copyText, COPY_FAILED } from '../../../ui/clipboard'
 
 export { Dialog, Field, SettingRow, Switch } from '../../../ui/forms'
 
@@ -9,12 +10,8 @@ export function useCopy() {
   const { notify } = useShell()
   return useCallback(
     async (text: string, msg = '已复制') => {
-      try {
-        await navigator.clipboard.writeText(text)
-        notify(msg)
-      } catch {
-        notify('复制失败：浏览器未授予剪贴板权限', true)
-      }
+      if (await copyText(text)) notify(msg)
+      else notify(COPY_FAILED, true)
     },
     [notify],
   )

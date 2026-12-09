@@ -27,6 +27,7 @@ import { Card, EmptyState, Page, PageHeader, Pill, Segmented, Tag, Toolbar } fro
 import { Widget } from '../../workbench/HomeWidgets'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { hotApi, sourceLabel, type HotAIEntry, type HotCluster, type HotItem, type HotKeyword, type HotSettings, type HotSourceView, type SparkPoint } from './api'
+import { copyText, COPY_FAILED } from '../../ui/clipboard'
 
 type HotTab = 'aggregate' | 'sources' | 'settings'
 const VALID_TABS: readonly HotTab[] = ['aggregate', 'sources', 'settings']
@@ -186,7 +187,7 @@ function ClusterDetailDrawer({ cluster, onClose }: { cluster: HotCluster; onClos
                 <>
                   <button
                     type="button"
-                    onClick={() => navigator.clipboard.writeText(cluster.url).then(() => notify('已复制链接'))}
+                    onClick={() => copyText(cluster.url).then((ok) => notify(ok ? '已复制链接' : COPY_FAILED, !ok))}
                     className="ui-btn ui-btn-sm"
                   >
                     <Copy className="h-3.5 w-3.5" /> 复制链接

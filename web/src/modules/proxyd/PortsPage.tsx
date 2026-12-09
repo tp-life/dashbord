@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Gauge, Network, Share2, Shuffle, Zap } from 'lucide-react'
+import { useHostInfo } from '../../shell/features'
 import { Btn, Card, Delay, srcLabel, Empty, PageTitle, Row, Toggle, type ActFn, type Overview } from './shared'
 
 /** Entry ports: main mixed port, auto-best port, one-to-one node ports and LAN sharing. */
@@ -13,7 +14,10 @@ export function PortsPage({ ov, act, busy }: { ov: Overview; act: ActFn; busy: s
 
   const lan = ov.listen !== '127.0.0.1' && ov.listen !== 'localhost' && ov.listen !== '::1'
   const listening = new Set(ov.ports.map((p) => p.port))
-  const host = lan ? '<本机 IP>' : '127.0.0.1'
+  // proxyd runs next to Dashbord: when the panel is opened from another device, name that machine.
+  const hostInfo = useHostInfo()
+  const remoteView = hostInfo ? !hostInfo.local_client : false
+  const host = lan ? (remoteView && hostInfo?.hostname ? `<${hostInfo.hostname} 的 IP>` : '<本机 IP>') : '127.0.0.1'
 
   return (
     <div className="space-y-5">

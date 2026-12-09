@@ -17,6 +17,7 @@ import { WarningBlockCard } from './warningRef'
 import { handleSourceKeyDown, handleSourceUrlPaste, MOD_LABEL } from './shortcuts'
 import { refreshPluginSnapshots } from '../../plugins/snapshots'
 import { decodeSnapshot, SnapshotCard } from '../../plugins/SnapshotCard'
+import { copyText } from '../../ui/clipboard'
 
 const BlockEditor = lazy(() => import('./BlockEditor'))
 const MarketCard = lazy(() => import('./marketRef').then((m) => ({ default: m.MarketCard })))
@@ -597,10 +598,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
               label: '复制 Markdown',
               icon: Copy,
               onClick: () =>
-                navigator.clipboard.writeText(content).then(
-                  () => notify('已复制 Markdown'),
-                  () => notify('复制失败：浏览器不允许访问剪贴板', true),
-                ),
+                copyText(content).then((ok) => (ok ? notify('已复制 Markdown') : notify('复制失败：浏览器不允许访问剪贴板', true))),
             },
             {
               label: '下载 .md',
