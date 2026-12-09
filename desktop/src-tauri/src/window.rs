@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tauri::webview::{DownloadEvent, NewWindowResponse};
+use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
 use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, Wry,
@@ -47,6 +47,7 @@ fn origin(u: &Url) -> String {
 pub fn create_main(app: &AppHandle, shared: Arc<Shared>) -> tauri::Result<WebviewWindow> {
     let saved = config::load().window;
     let nav_shared = shared.clone();
+    let load_shared = shared.clone();
     let new_shared = shared.clone();
     let nav_app = app.clone();
     let new_app = app.clone();
@@ -55,7 +56,8 @@ pub fn create_main(app: &AppHandle, shared: Arc<Shared>) -> tauri::Result<Webvie
         .title("Dashbord")
         .min_inner_size(900.0, 600.0)
         .inner_size(1360.0, 860.0)
-        // Leave file drops to the page (note images, collect uploads, imports).
+        // Leave file drops to the page (note images, collect uploads, imports); on Linux
+        // filedrop.rs supplies the files WebKitGTK withholds.
         .disable_drag_drop_handler()
         // Top frame only.
         .initialization_script(INIT_SCRIPT.replace("__PLATFORM__", &format!("{:?}", platform())))
@@ -63,6 +65,13 @@ pub fn create_main(app: &AppHandle, shared: Arc<Shared>) -> tauri::Result<Webvie
         .on_new_window(move |url, _features| {
             route_new_window(&new_app, &new_shared, url);
             NewWindowResponse::Deny
+        })
+        .on_page_load(move |_, p| {
+            if p.event() == PageLoadEvent::Started {
+                load_shared
+                    .bridge_ready
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+            }
         })
         .on_download(handle_download);
 
@@ -333,7 +342,10 @@ pub fn open_palette(app: &AppHandle) {
 /// the referenced entity. Falls back to the plain route while the panel is not loaded.
 pub fn open_link(app: &AppHandle, shared: &Shared, link: &serde_json::Value, route: &str) {
     show_main(app);
-    if shared.panel_origin().is_none() || !shared.is_ready() {
+    if !shared
+        .bridge_ready
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
         if let Ok(mut p) = shared.pending_route.lock() {
             *p = Some(route.to_string());
         }
@@ -358,7 +370,10 @@ pub fn flush_pending_route(app: &AppHandle, shared: &Shared) {
 /// Shows the main window on a panel route ("schedule", "notes/…"), using the panel's hash router.
 pub fn open_route(app: &AppHandle, shared: &Shared, route: &str) {
     show_main(app);
-    if shared.panel_origin().is_none() || !shared.is_ready() {
+    if !shared
+        .bridge_ready
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
         if let Ok(mut p) = shared.pending_route.lock() {
             *p = Some(route.to_string());
         }

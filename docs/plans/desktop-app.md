@@ -316,7 +316,9 @@ Tauri v2 在 Linux 上依赖系统 WebKitGTK（`webkit2gtk-4.1`），一期搭�
 - [x] 实现附着优先 + 自动拉起 Sidecar（`std::process::Command` 托管、固定端口写入 `desktop.json`、端口冲突回退、日志落盘轮转、本地 Splash 页）。
 - [x] 配置单主窗口（~~macOS Overlay 标题栏~~ 移至 Phase 2、Linux 原生边框、`dragDropEnabled: false`、`on_download` 下载处理）、系统托盘（关闭隐藏保活 + 基础菜单）、单实例锁。
 - [x] 实现外链跳系统默认浏览器 + `proxyd` 9528 次级 WebView 窗口；capability `remote.urls` 排除连接器路径。
-- [ ] 完成 Linux（Wayland/X11）与 macOS 实机冒烟，过完第 10 节 WebKitGTK 验证清单。（已过：Linux Wayland/Hyprland arm64 上面板渲染、关闭即隐藏、强杀壳后后端自停、重启复用固定端口、附着外部服务且退出不影响它、端口被占时换端口。X11（Xwayland，`GDK_BACKEND=x11`）下面板渲染与 X11 全局快捷键（XTest 注入，窗口隐藏时仍可唤出）；托盘菜单经 dbusmenu 触发模块跳转与「登录时启动」开关（写入/删除 `~/.config/autostart/Dashbord.desktop`，带 `--hidden`）。待测：下载、拖放、proxyd 控制台窗口（需在页面内点击操作）、原生 X11 会话、macOS（无设备）。）
+- [ ] 完成 Linux（Wayland/X11）与 macOS 实机冒烟，过完第 10 节 WebKitGTK 验证清单。（已过：Linux Wayland/Hyprland arm64 上面板渲染、关闭即隐藏、强杀壳后后端自停、重启复用固定端口、附着外部服务且退出不影响它、端口被占时换端口。X11（Xwayland，`GDK_BACKEND=x11`）下面板渲染与 X11 全局快捷键（XTest 注入，窗口隐藏时仍可唤出）；托盘菜单经 dbusmenu 触发模块跳转与「登录时启动」开关（写入/删除 `~/.config/autostart/Dashbord.desktop`，带 `--hidden`）。下载（链接下载 OPML 与 blob 下载 `.md` 均落入设置的下载目录、文件名正确）、proxyd 控制台次级窗口（新增托盘入口「proxyd 完整控制台」，此前页面无入口）、拖放（见下）。待测：原生 X11 会话（已用 Xwayland 覆盖）、macOS（无设备）。）
+  - 拖放：WebKitGTK 2.52+ 回归（WebKit bug 323277 / 320301：非 Cocoa 平台 `DataTransfer::allowsFileAccess()` 恒为 false），从其他应用拖入时 `dataTransfer.files` 为空，纯 MiniBrowser 同样复现。Linux 上由 `filedrop.rs` 接管：仅当拖入数据全部是本机已存在文件时拦截 GTK drop，壳保存路径并通知页面，`DesktopBridge` 经 `desktop_read_drop`（仅本次拖入、每个文件只读一次、上限 1 GiB）读回内容后在落点派发带真实 `File` 的合成 drop；文本、链接与页内拖拽仍交给 WebKit。已实测拖入收藏页上传，内容 SHA-256 与源文件一致。
+  - 启动深链竞态：后端早于页面就绪时路由会投递进加载中的页面而丢失，改为页面开始加载即清除 `bridge_ready`，由 `desktop_bridge_ready` 取走排队路由。
 
 ### Phase 2 — 深度原生能力
 - [x] 前端新增 `web/src/shell/desktop.ts` 与「桌面端设置」面板（仅本机 `desktop.json`）。

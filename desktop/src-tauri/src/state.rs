@@ -61,6 +61,11 @@ pub struct Shared {
     /// Whether the main window has keyboard focus, from WindowEvent::Focused (the window's own
     /// is_focused() stays true after hiding on Wayland).
     pub main_focused: AtomicBool,
+    /// The loaded page's DesktopBridge listens for our events; cleared whenever the main window
+    /// starts loading a page, so routes are queued instead of dispatched into a loading page.
+    pub bridge_ready: AtomicBool,
+    /// Files of the last native file drop, readable by the page once each (filedrop.rs).
+    pub dropped: Mutex<Vec<std::path::PathBuf>>,
     origins: RwLock<(Option<String>, Option<String>)>,
 }
 
@@ -77,6 +82,8 @@ impl Default for Shared {
             pending_route: Mutex::new(None),
             busy: AtomicBool::new(false),
             main_focused: AtomicBool::new(false),
+            bridge_ready: AtomicBool::new(false),
+            dropped: Mutex::new(Vec::new()),
             origins: RwLock::new((None, None)),
         }
     }
@@ -110,10 +117,6 @@ impl Shared {
         if let Ok(mut slot) = self.phase.lock() {
             *slot = p;
         }
-    }
-
-    pub fn is_ready(&self) -> bool {
-        matches!(self.phase.lock().as_deref(), Ok(Phase::Ready))
     }
 
     pub fn mode(&self) -> Option<Mode> {

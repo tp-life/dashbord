@@ -296,6 +296,35 @@ pub fn desktop_save_settings(
     Ok(config::load().settings)
 }
 
+/// Largest dropped file handed to the page in one piece.
+const MAX_DROP_BYTES: u64 = 1 << 30;
+
+/// Contents of file `index` of the last native file drop (Linux, filedrop.rs). Only paths the user
+/// just dropped are readable, each once.
+#[tauri::command]
+pub fn desktop_read_drop(
+    webview: Webview,
+    shared: State<'_, Arc<Shared>>,
+    index: usize,
+) -> Result<tauri::ipc::Response, String> {
+    panel_guard(&webview, &shared)?;
+    let path = {
+        let mut d = shared.dropped.lock().map_err(|e| e.to_string())?;
+        let p = d.get_mut(index).ok_or("没有可读取的拖入文件")?;
+        std::mem::take(p)
+    };
+    if path.as_os_str().is_empty() {
+        return Err("该文件已读取过".into());
+    }
+    let len = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+    if len > MAX_DROP_BYTES {
+        return Err(format!("文件过大（{} MB），请改用上传按钮", len >> 20));
+    }
+    std::fs::read(&path)
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| format!("读取 {} 失败：{e}", path.display()))
+}
+
 /// The page's DesktopBridge mounted: run a route queued while the panel was loading (a deep link
 /// or notification that started the app).
 #[tauri::command]
@@ -305,6 +334,9 @@ pub fn desktop_bridge_ready(
     shared: State<'_, Arc<Shared>>,
 ) -> Result<(), String> {
     panel_guard(&webview, &shared)?;
+    shared
+        .bridge_ready
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     window::flush_pending_route(&app, &shared);
     Ok(())
 }

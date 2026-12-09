@@ -37,6 +37,9 @@ command-fds = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
+# Same versions as tauri's WebKitGTK backend (filedrop.rs hooks the webview's GTK drag signals).
+gtk = "0.19"
+webkit2gtk = "3.1"
 
 [profile.release]
 codegen-units = 1

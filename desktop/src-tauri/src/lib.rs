@@ -4,6 +4,8 @@
 mod args;
 mod commands;
 mod config;
+#[cfg(target_os = "linux")]
+mod filedrop;
 mod keychain;
 mod shortcut;
 mod sidecar;
@@ -113,6 +115,7 @@ pub fn run() {
             commands::splash_open_log,
             commands::desktop_get_info,
             commands::desktop_bridge_ready,
+            commands::desktop_read_drop,
             commands::desktop_pick_path,
             commands::desktop_open_external,
             commands::desktop_open_proxyd_console,
@@ -128,6 +131,8 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             let main = window::create_main(&handle, shared.clone())?;
+            #[cfg(target_os = "linux")]
+            filedrop::install(&main);
             if start_hidden {
                 let _ = main.hide();
             }

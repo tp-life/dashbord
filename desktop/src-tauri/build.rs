@@ -6,6 +6,7 @@ fn main() {
             "splash_open_log",
             "desktop_get_info",
             "desktop_bridge_ready",
+            "desktop_read_drop",
             "desktop_pick_path",
             "desktop_open_external",
             "desktop_open_proxyd_console",

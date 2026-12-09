@@ -16,6 +16,7 @@ use crate::window;
 pub struct Tray {
     mode_item: MenuItem<Wry>,
     update_item: MenuItem<Wry>,
+    console_item: MenuItem<Wry>,
     autostart_item: CheckMenuItem<Wry>,
 }
 
@@ -35,6 +36,9 @@ impl Tray {
                 let _ = self.update_item.set_enabled(false);
             }
         }
+        let _ = self
+            .console_item
+            .set_enabled(shared.console_origin().is_some());
         let _ = self.autostart_item.set_checked(
             self.autostart_item
                 .app_handle()
@@ -59,6 +63,10 @@ pub fn create(app: &AppHandle, shared: Arc<Shared>) -> tauri::Result<Tray> {
     let update_item = MenuItemBuilder::with_id("update", "已是最新版本")
         .enabled(false)
         .build(app)?;
+    // The full proxyd console (single-sign-on proxy on the sibling port), in its own window.
+    let console_item = MenuItemBuilder::with_id("console", "proxyd 完整控制台")
+        .enabled(shared.console_origin().is_some())
+        .build(app)?;
     let autostart_item = CheckMenuItemBuilder::with_id("autostart", "登录时启动（静默到托盘）")
         .checked(app.autolaunch().is_enabled().unwrap_or(false))
         .build(app)?;
@@ -72,6 +80,7 @@ pub fn create(app: &AppHandle, shared: Arc<Shared>) -> tauri::Result<Tray> {
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&mode_item)
         .item(&update_item)
+        .item(&console_item)
         .text("browser", "在浏览器中打开面板")
         .item(&autostart_item)
         .separator()
@@ -94,6 +103,14 @@ pub fn create(app: &AppHandle, shared: Arc<Shared>) -> tauri::Result<Tray> {
                     }
                 }
                 "quit" => app.exit(0),
+                "console" => {
+                    if let Some(u) = menu_shared
+                        .console_origin()
+                        .and_then(|o| url::Url::parse(&format!("{o}/")).ok())
+                    {
+                        window::open_console(app, u);
+                    }
+                }
                 "update" => {
                     if let Some(u) = menu_shared.update.lock().ok().and_then(|u| u.clone()) {
                         let _ = app.opener().open_url(u.url, None::<&str>);
@@ -133,6 +150,7 @@ pub fn create(app: &AppHandle, shared: Arc<Shared>) -> tauri::Result<Tray> {
     Ok(Tray {
         mode_item,
         update_item,
+        console_item,
         autostart_item,
     })
 }

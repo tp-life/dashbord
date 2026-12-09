@@ -122,6 +122,41 @@ export function pageNotificationsEnabled(): boolean {
 /** Events the shell dispatches into the page (window.rs). */
 export const DESKTOP_COMMAND_EVENT = 'dashbord-desktop:command'
 export const DESKTOP_OPEN_LINK_EVENT = 'dashbord-desktop:open-link'
+/** Linux: files dropped from another app, which WebKitGTK withholds from the page (filedrop.rs). */
+export const DESKTOP_FILE_DROP_EVENT = 'dashbord-desktop:file-drop'
+
+export interface DesktopFileDrop {
+  files: { name: string; size: number; modified: number }[]
+  x: number
+  y: number
+}
+
+const DROP_TYPES: Record<string, string> = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
+  avif: 'image/avif', bmp: 'image/bmp', pdf: 'application/pdf', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg', txt: 'text/plain', md: 'text/markdown',
+  json: 'application/json', yaml: 'application/yaml', yml: 'application/yaml', zip: 'application/zip', opml: 'text/x-opml',
+}
+
+/**
+ * Re-dispatches a native file drop as an ordinary DOM drop carrying real Files at the drop point,
+ * so the page's existing onDrop handlers work unchanged.
+ */
+export async function replayFileDrop(d: DesktopFileDrop) {
+  const files = await Promise.all(
+    d.files.map(async (f, i) => {
+      const buf = await call<ArrayBuffer>('desktop_read_drop', { index: i })
+      const ext = f.name.split('.').pop()?.toLowerCase() ?? ''
+      return new File([buf], f.name, { type: DROP_TYPES[ext] ?? '', lastModified: f.modified || Date.now() })
+    }),
+  )
+  const dt = new DataTransfer()
+  files.forEach((f) => dt.items.add(f))
+  const target = document.elementFromPoint(d.x, d.y) ?? document.body
+  for (const type of ['dragenter', 'dragover', 'drop']) {
+    target.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true, clientX: d.x, clientY: d.y }))
+  }
+}
 
 /**
  * Hands an events-only token to the shell's notifier when the backend asks for one (attached to a

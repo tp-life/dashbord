@@ -9,6 +9,7 @@
     "core:window:allow-start-dragging",
     "allow-desktop-get-info",
     "allow-desktop-bridge-ready",
+    "allow-desktop-read-drop",
     "allow-desktop-pick-path",
     "allow-desktop-open-external",
     "allow-desktop-open-proxyd-console",

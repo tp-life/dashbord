@@ -3,8 +3,11 @@ import { useShell } from './context'
 import { openLink, type UiLink } from './live'
 import {
   DESKTOP_COMMAND_EVENT,
+  DESKTOP_FILE_DROP_EVENT,
   DESKTOP_OPEN_LINK_EVENT,
   desktopBridgeReady,
+  replayFileDrop,
+  type DesktopFileDrop,
   ensureNotifierAuth,
   getDesktopInfo,
   isDesktop,
@@ -34,12 +37,16 @@ export function DesktopBridge() {
     const onLink = (e: Event) => openLink((e as CustomEvent<UiLink>).detail)
     window.addEventListener(DESKTOP_COMMAND_EVENT, onCommand)
     window.addEventListener(DESKTOP_OPEN_LINK_EVENT, onLink)
+    const onFileDrop = (e: Event) =>
+      void replayFileDrop((e as CustomEvent<DesktopFileDrop>).detail).catch((err: Error) => notify(`拖入文件失败：${err.message}`, true))
+    window.addEventListener(DESKTOP_FILE_DROP_EVENT, onFileDrop)
     void desktopBridgeReady().catch(() => {})
     return () => {
       window.removeEventListener(DESKTOP_COMMAND_EVENT, onCommand)
       window.removeEventListener(DESKTOP_OPEN_LINK_EVENT, onLink)
+      window.removeEventListener(DESKTOP_FILE_DROP_EVENT, onFileDrop)
     }
-  }, [desktop, openPalette])
+  }, [desktop, openPalette, notify])
 
   useEffect(() => {
     if (!desktop) return

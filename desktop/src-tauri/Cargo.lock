@@ -804,6 +804,7 @@ dependencies = [
  "command-fds",
  "dirs 5.0.1",
  "futures-util",
+ "gtk",
  "keyring",
  "nix 0.29.0",
  "notify-rust",
@@ -821,6 +822,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "ureq",
  "url",
+ "webkit2gtk",
 ]
 
 [[package]]
