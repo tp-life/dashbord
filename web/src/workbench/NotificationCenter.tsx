@@ -8,6 +8,7 @@ import { openLink, resolveActivityLink, useLive, useLiveEvent, type ActivityItem
 import { ActivityRow, useModuleLabel } from './shared'
 import { usePresence } from '../shell/motion'
 import { Segmented } from '../ui/kit'
+import { useFocusTrap } from '../ui/modal'
 
 const PAGE = 30
 const ALL_READ = Number.MAX_SAFE_INTEGER
@@ -38,6 +39,8 @@ export function NotificationCenter() {
   const close = useCallback(() => setCenterOpen(false), [setCenterOpen])
   useEscape(centerOpen, close)
   const presence = usePresence(centerOpen, 180)
+  const layerRef = useRef<HTMLDivElement | null>(null)
+  useFocusTrap(layerRef, centerOpen, 'container')
 
   const load = useCallback(
     async (before = 0) => {
@@ -100,9 +103,9 @@ export function NotificationCenter() {
   if (!presence.mounted) return null
 
   return (
-    <div data-state={presence.state} className="ui-overlay ui-overlay-drawer fixed inset-0 z-[60] flex justify-end">
+    <div ref={layerRef} data-state={presence.state} className="ui-overlay ui-overlay-drawer fixed inset-0 z-[60] flex justify-end">
       <div className="absolute inset-0" onClick={close} />
-      <aside role="dialog" aria-label="通知中心" className="ui-glass-menu relative flex h-full w-full max-w-[440px] flex-col border-l shadow-2xl">
+      <aside role="dialog" aria-modal="true" aria-label="通知中心" className="ui-glass-menu relative flex h-full w-full max-w-[440px] flex-col border-l shadow-2xl">
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-hairline pl-5 pr-3">
           <span className="text-[14px] font-semibold text-ink">通知中心</span>
           <div className="flex items-center gap-0.5">

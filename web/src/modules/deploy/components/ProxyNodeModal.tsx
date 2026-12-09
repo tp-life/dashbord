@@ -5,6 +5,7 @@ import { useEscape } from '../../../hooks/useEscape'
 import { useShell } from '../../../shell/context'
 import type { Host, InitTask } from '../../../types'
 import { InitLogPane, useInitTaskStream } from './InitTaskStream'
+import { ModalShell } from '../../../ui/modal'
 
 interface NodeForm {
   name: string
@@ -112,7 +113,7 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
   }
 
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+    <ModalShell>
       <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -131,7 +132,7 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
                 <Minimize2 className="h-3.5 w-3.5" /> 转到后台继续执行
               </button>
             )}
-            <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
+            <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -257,6 +258,6 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
           </div>
         </div>
       </div>
-    </div>
+    </ModalShell>
   )
 }

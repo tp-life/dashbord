@@ -5,6 +5,7 @@ import { useEscape } from '../../../hooks/useEscape'
 import { useShell } from '../../../shell/context'
 import { Notice } from '../../../ui/kit'
 import { ClientName, serverLabel, type FrpClient, type FrpServer } from './FrpPages'
+import { ModalShell } from '../../../ui/modal'
 
 interface ClientSavedOptions {
   protocol?: string
@@ -202,14 +203,14 @@ export function ClientSettingsModal({
   const selectedServer = form ? servers.find((s) => s.id === form.server_id) : undefined
 
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+    <ModalShell>
       <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <span className="font-semibold text-ink">
             frpc 配置 · <ClientName c={client} />
             {path && <span className="ml-2 font-mono text-[12px] font-normal text-muted">{path}</span>}
           </span>
-          <button onClick={onClose} disabled={busy === 'save'} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
+          <button onClick={onClose} disabled={busy === 'save'} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -365,6 +366,6 @@ export function ClientSettingsModal({
           </div>
         )}
       </div>
-    </div>
+    </ModalShell>
   )
 }

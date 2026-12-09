@@ -33,6 +33,7 @@ import { useFormGuard } from '../../../hooks/useFormGuard'
 import { StatusBadge } from './OverviewPage'
 import type { Deployment, Host, Project, Release } from '../../../types'
 import { Card, EmptyState, PageHeader, Pill, RowMenu, SearchField, Segmented, StatusDot, Tag, Toolbar } from '../../../ui/kit'
+import { ModalShell } from '../../../ui/modal'
 
 interface Props {
   deployments: Deployment[]
@@ -723,13 +724,13 @@ export function DeploymentsPage({
 
       {/* Deployment Config Modal */}
       {modalOpen && (
-        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" {...depForm.formProps}>
+        <ModalShell overlayProps={depForm.formProps}>
           <form onSubmit={save} className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
             <div className="flex shrink-0 items-center justify-between border-b border-hairline-soft px-5 py-3.5">
               <span className="font-semibold text-ink">
                 {editing ? '编辑部署实例配置' : createMode === 'batch' ? '批量创建多机 / 多实例部署' : '绑定服务到目标机器'}
               </span>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-muted hover:text-ink">
+              <button type="button" onClick={() => setModalOpen(false)} className="text-muted hover:text-ink" aria-label="关闭">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -1105,19 +1106,19 @@ export function DeploymentsPage({
               </button>
             </div>
           </form>
-        </div>
+        </ModalShell>
       )}
 
       {/* Release Audit History Modal */}
       {historyDep && (
-        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+        <ModalShell>
           <div className="flex max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
             <div className="flex shrink-0 items-center justify-between border-b border-hairline-soft px-5 py-3.5">
               <span className="font-semibold text-ink">
                 发版历史记录 · {historyDep.project_name} @ {historyDep.host_name}
                 {historyDep.instance_name ? ` (${historyDep.instance_name})` : ''}
               </span>
-              <button onClick={() => setHistoryDep(null)} className="text-muted hover:text-ink">
+              <button onClick={() => setHistoryDep(null)} className="text-muted hover:text-ink" aria-label="关闭">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -1153,7 +1154,7 @@ export function DeploymentsPage({
               )}
             </div>
           </div>
-        </div>
+        </ModalShell>
       )}
     </div>
   )

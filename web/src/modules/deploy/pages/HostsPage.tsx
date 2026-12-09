@@ -47,6 +47,7 @@ import {
   DEFAULT_HOST_ACTIONS_SETTINGS,
   getHostInstalledComponents,
 } from '../hostActions'
+import { ModalShell } from '../../../ui/modal'
 
 interface Props {
   hosts: Host[]
@@ -660,11 +661,11 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
 
       {/* Host Form Modal */}
       {modalOpen && (
-        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" {...hostForm.formProps}>
+        <ModalShell overlayProps={hostForm.formProps}>
           <form onSubmit={save} className="w-full max-w-xl overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
             <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
               <span className="font-semibold text-ink">{editing ? '编辑机器配置' : '添加目标机器'}</span>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-muted hover:text-ink">
+              <button type="button" onClick={() => setModalOpen(false)} className="text-muted hover:text-ink" aria-label="关闭">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -967,7 +968,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
               </button>
             </div>
           </form>
-        </div>
+        </ModalShell>
       )}
       <HostActionsModal
         open={actionsModalOpen}

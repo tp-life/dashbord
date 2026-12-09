@@ -13,6 +13,7 @@ import {
   ServicesPanel,
   useConnectorStates,
 } from './ConnectorRuntime'
+import { ModalShell } from '../ui/modal'
 
 export interface ConnectorField {
   key: string
@@ -132,7 +133,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
   })
 
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+    <ModalShell>
       <div className="flex h-[min(680px,90vh)] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
@@ -161,7 +162,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
               {section === 'connectors' ? '独立运行的本机工具，经 API 或命令行接入 Dashbord' : '在面板里运行的扩展：页面、工作台组件、右侧面板与笔记引用'}
             </span>
           </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
+          <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -235,7 +236,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
         </div>
         )}
       </div>
-    </div>
+    </ModalShell>
   )
 }
 

@@ -8,6 +8,7 @@ import { Tag } from '../../../ui/kit'
 import { defaultDockerConfig, DockerConfigFields } from './DockerConfigFields'
 import { FolderPickerModal } from './FolderPickerModal'
 import { IgnorePatternsEditor } from './IgnorePatternsEditor'
+import { ModalShell } from '../../../ui/modal'
 
 export const PRESETS: Record<string, Partial<Project>> = {
   binary: {
@@ -183,11 +184,11 @@ export function ServiceEditorModal({
 
   return (
     <>
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" {...projectForm.formProps}>
+    <ModalShell overlayProps={projectForm.formProps}>
       <form onSubmit={save} className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex shrink-0 items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <span className="font-semibold text-ink">{TITLE[mode]}</span>
-          <button type="button" onClick={onClose} className="text-muted hover:text-ink">
+          <button type="button" onClick={onClose} className="text-muted hover:text-ink" aria-label="关闭">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -445,7 +446,7 @@ export function ServiceEditorModal({
           </button>
         </div>
       </form>
-    </div>
+    </ModalShell>
       <FolderPickerModal
         open={pickerTarget !== null}
         initialPath={form.local_dir}

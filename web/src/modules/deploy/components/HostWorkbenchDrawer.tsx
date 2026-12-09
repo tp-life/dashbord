@@ -58,6 +58,7 @@ import type {
 import { Card, EmptyState, Pill, SearchField, Segmented, Tag } from '../../../ui/kit'
 import { buildSSHCommand, copyText, HOST_EXTENSION_MAP } from '../hostActions'
 import { isDarwin, platformsLabel, scriptMatchesHost } from '../platform'
+import { ModalShell, useFocusTrap } from '../../../ui/modal'
 
 export type WorkbenchTab = 'ops' | 'sftp' | 'extensions' | 'shortcuts'
 
@@ -134,6 +135,8 @@ export function HostWorkbenchDrawer({
 
   // Escape closes drawer (useEscape maintains a LIFO stack so top modals close first)
   useEscape(Boolean(host), onClose)
+  const layerRef = useRef<HTMLDivElement | null>(null)
+  useFocusTrap(layerRef, Boolean(host), 'container')
 
   const handleProbe = async () => {
     if (!shownHost) return
@@ -162,6 +165,7 @@ export function HostWorkbenchDrawer({
 
   return createPortal(
     <div
+      ref={layerRef}
       data-state={state}
       className="ui-overlay ui-overlay-drawer fixed inset-0 z-40 flex justify-end"
       onMouseDown={(e) => {
@@ -1331,10 +1335,11 @@ function SFTPTab({
 
       {/* Text File Editor Modal */}
       {editor && (
-        <div
-          className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) requestCloseEditor()
+        <ModalShell
+          overlayProps={{
+            onMouseDown: (e) => {
+              if (e.target === e.currentTarget) requestCloseEditor()
+            },
           }}
         >
           <div className="flex h-[82vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl">
@@ -1384,7 +1389,7 @@ function SFTPTab({
               className="min-h-0 flex-1 resize-none bg-canvas p-4 font-mono text-[12.5px] leading-relaxed text-ink outline-none"
             />
           </div>
-        </div>
+        </ModalShell>
       )}
     </div>
   )

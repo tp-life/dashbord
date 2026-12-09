@@ -549,6 +549,12 @@ html.theme-switching *::after {
   }
 
   /* ---- overlays (presence: data-state="open" | "closed", see shell/motion.ts) ---- */
+  /* Dialog panels receive programmatic focus (useFocusTrap) only to anchor Tab; no focus ring. */
+  [role="dialog"][tabindex="-1"]:focus,
+  [role="alertdialog"][tabindex="-1"]:focus,
+  .ui-overlay[tabindex="-1"]:focus {
+    outline: none;
+  }
   .ui-overlay {
     background-color: var(--color-scrim) !important;
     backdrop-filter: blur(4px);

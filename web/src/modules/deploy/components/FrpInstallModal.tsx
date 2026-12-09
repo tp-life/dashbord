@@ -7,6 +7,7 @@ import { openLink, type UiLink } from '../../../shell/live'
 import type { CloudflareConfig, Host, InitTask } from '../../../types'
 import { InitLogPane, useInitTaskStream } from './InitTaskStream'
 import { isDarwin } from '../platform'
+import { ModalShell } from '../../../ui/modal'
 
 export type FrpInstallMode = 'frps' | 'frpc'
 
@@ -370,7 +371,7 @@ export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChan
   const webPortsBusy = useSub ? [80, 443].map((p) => [p, portUser(detect, p)] as const).filter(([, u]) => u && u !== 'caddy') : []
 
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+    <ModalShell>
       <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -401,7 +402,7 @@ export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChan
                 <Minimize2 className="h-3.5 w-3.5" /> 转到后台继续执行
               </button>
             )}
-            <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
+            <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -779,7 +780,7 @@ export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChan
           </div>
         </div>
       </div>
-    </div>
+    </ModalShell>
   )
 }
 

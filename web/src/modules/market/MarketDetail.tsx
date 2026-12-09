@@ -30,6 +30,7 @@ import { KindTag, StarButton } from './parts'
 import { AIPanel, AlertsPanel, NotesPanel } from './DetailExtras'
 import { BoardsPanel, BookPanel, DerivsPanel, FlowPanel, NewsPanel, NoticesPanel, ProfilePanel, TradesPanel } from './DetailSections'
 import { startPolling } from '../../hooks/usePolling'
+import { useFocusTrap } from '../../ui/modal'
 
 type InfoTab = 'news' | 'notices' | 'flow' | 'profile' | 'boards' | 'derivs' | 'trades' | 'ai' | 'notes' | 'alerts'
 const INFO_LABEL: Record<InfoTab, string> = {
@@ -164,6 +165,8 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
   const [cmpErr, setCmpErr] = useState('')
   const { starred } = useStarred()
   useEscape(true, onClose)
+  const layerRef = useRef<HTMLDivElement | null>(null)
+  useFocusTrap(layerRef, true, 'container')
 
   const kind = q?.kind || refKind(target)
   const meta = { ref: target, kind }
@@ -453,7 +456,7 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
   }
 
   return (
-    <div className="ui-overlay ui-overlay-drawer fixed inset-0 z-50 flex justify-end" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div ref={layerRef} className="ui-overlay ui-overlay-drawer fixed inset-0 z-50 flex justify-end" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div role="dialog" aria-modal="true" aria-label={`${name} 行情`} className="flex h-full w-full max-w-[1000px] flex-col border-l border-hairline-soft bg-surface shadow-2xl">
         <div className="border-b border-hairline-soft bg-canvas px-5 pb-4 pt-3.5">
           <div className="flex items-start justify-between gap-3">

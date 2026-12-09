@@ -5,6 +5,7 @@ import { useEscape } from '../../../hooks/useEscape'
 import { useShell } from '../../../shell/context'
 import { Notice, Segmented } from '../../../ui/kit'
 import { ServerName, type FrpServer } from './FrpPages'
+import { ModalShell } from '../../../ui/modal'
 
 interface Options {
   bind_port: number
@@ -219,7 +220,7 @@ export function ServerSettingsModal({ server, onClose, onSaved }: { server: FrpS
   const formUsable = Boolean(form) && (!adopted || Boolean(meta?.editable))
 
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+    <ModalShell>
       <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <span className="font-semibold text-ink">
@@ -243,7 +244,7 @@ export function ServerSettingsModal({ server, onClose, onSaved }: { server: FrpS
                 ]}
               />
             )}
-            <button onClick={onClose} disabled={busy === 'save'} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
+            <button onClick={onClose} disabled={busy === 'save'} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -439,7 +440,7 @@ export function ServerSettingsModal({ server, onClose, onSaved }: { server: FrpS
           </div>
         )}
       </div>
-    </div>
+    </ModalShell>
   )
 }
 
@@ -579,14 +580,14 @@ export function ServerConfigViewer({ server, onClose }: { server: FrpServer; onC
       .catch((e) => setErr(e.message))
   }, [server.id])
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+    <ModalShell>
       <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <span className="font-semibold text-ink">
             当前配置 · <ServerName s={server} onNavigate={onClose} />
             {res && <span className="ml-2 font-mono text-[12px] font-normal text-muted">{res.path}</span>}
           </span>
-          <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
+          <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -600,6 +601,6 @@ export function ServerConfigViewer({ server, onClose }: { server: FrpServer; onC
           )}
         </div>
       </div>
-    </div>
+    </ModalShell>
   )
 }

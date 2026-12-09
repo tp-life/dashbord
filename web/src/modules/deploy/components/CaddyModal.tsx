@@ -3,6 +3,7 @@ import { CheckCircle2, Cloud, Code2, Globe, Loader2, Lock, Plus, Sparkles, Trash
 import { api, getCaddyFileKey, isPrivateIP } from '../../../api'
 import { useFormGuard } from '../../../hooks/useFormGuard'
 import type { CaddyConfig, CloudflareConfig, CloudflareUpsertResult, Deployment } from '../../../types'
+import { ModalShell } from '../../../ui/modal'
 
 interface Props {
   deployment: Deployment | null
@@ -170,7 +171,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
   const headers = cfg.custom_headers || []
 
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" {...form.formProps}>
+    <ModalShell overlayProps={form.formProps}>
       <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -183,7 +184,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
               /etc/caddy/conf.d/{getCaddyFileKey(deployment)}.caddy
             </span>
           </div>
-          <button onClick={onClose} className="shrink-0 rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
+          <button onClick={onClose} className="shrink-0 rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -672,6 +673,6 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
           </button>
         </div>
       </div>
-    </div>
+    </ModalShell>
   )
 }

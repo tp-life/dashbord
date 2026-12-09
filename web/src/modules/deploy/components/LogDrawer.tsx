@@ -3,6 +3,7 @@ import { Copy, Pause, Play, ScrollText, Search, Trash2, X } from 'lucide-react'
 import { wsUrl } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import type { Deployment } from '../../../types'
+import { useFocusTrap } from '../../../ui/modal'
 
 function formatLogSourceHint(d: Deployment, mac: boolean): string {
   if (d.legacy_log_path?.trim()) return `tail -n 200 -F ${d.legacy_log_path.trim()}`
@@ -34,6 +35,8 @@ export function LogDrawer({ deployment, mac = false, onClose }: Props) {
   const pausedRef = useRef(false)
 
   useEscape(Boolean(deployment), onClose)
+  const layerRef = useRef<HTMLDivElement | null>(null)
+  useFocusTrap(layerRef, Boolean(deployment), 'container')
 
   useEffect(() => {
     pausedRef.current = paused
@@ -74,8 +77,8 @@ export function LogDrawer({ deployment, mac = false, onClose }: Props) {
     : lines
 
   return (
-    <div className="ui-overlay ui-overlay-drawer fixed inset-0 z-50 flex justify-end">
-      <div className="flex h-full w-full max-w-4xl flex-col border-l border-hairline-soft bg-surface shadow-2xl">
+    <div ref={layerRef} className="ui-overlay ui-overlay-drawer fixed inset-0 z-50 flex justify-end">
+      <div role="dialog" aria-modal="true" aria-label="实时日志" className="flex h-full w-full max-w-4xl flex-col border-l border-hairline-soft bg-surface shadow-2xl">
         <div className="flex items-center justify-between border-b border-hairline-soft bg-canvas px-5 py-3.5">
           <div className="flex items-center gap-3">
             <ScrollText className="h-4 w-4 text-tone-info" />
@@ -101,7 +104,7 @@ export function LogDrawer({ deployment, mac = false, onClose }: Props) {
             >
               {status === 'streaming' ? '实时流式追踪中' : status === 'connecting' ? '连接中...' : '已断开'}
             </span>
-            <button onClick={onClose} className="rounded-lg p-1.5 text-muted hover:bg-surface-strong hover:text-ink">
+            <button onClick={onClose} className="rounded-lg p-1.5 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
               <X className="h-4 w-4" />
             </button>
           </div>

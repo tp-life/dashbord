@@ -22,6 +22,7 @@ import type { Host, InitLogEntry, InitScript, InitTask } from '../../../types'
 import { Card, PageHeader, Pill, Segmented, Tag } from '../../../ui/kit'
 import { Switch } from '../../../ui/forms'
 import { OS_FAMILY_LABEL, platformsLabel, SCRIPT_PLATFORM_OPTIONS, scriptGroup, scriptMatchesHost, SCRIPT_GROUPS, splitPlatforms, type ScriptGroup } from '../platform'
+import { ModalShell } from '../../../ui/modal'
 
 interface Props {
   hosts: Host[]
@@ -632,11 +633,11 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
       </div>
 
       {modalOpen && (
-        <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" {...scriptForm.formProps}>
+        <ModalShell overlayProps={scriptForm.formProps}>
           <form onSubmit={save} className="w-full max-w-2xl overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
             <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
               <span className="font-semibold text-ink">{editing ? '编辑初始化脚本' : '新增自定义初始化脚本'}</span>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-muted hover:text-ink">
+              <button type="button" onClick={() => setModalOpen(false)} className="text-muted hover:text-ink" aria-label="关闭">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -720,7 +721,7 @@ export function InitScriptsPage({ hosts, tasks, onTasksChange, onHostsUpdated, o
               </button>
             </div>
           </form>
-        </div>
+        </ModalShell>
       )}
     </div>
   )

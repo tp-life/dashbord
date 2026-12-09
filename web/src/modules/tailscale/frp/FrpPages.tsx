@@ -11,6 +11,7 @@ import { ClientExtraEditor, LocalImportModal, type LocalDetection } from './Loca
 import { ConnectGuide, ServerProxyList } from './ConnectGuide'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, StatGrid, StatTile, Tag, type Tone } from '../../../ui/kit'
 import { startPolling } from '../../../hooks/usePolling'
+import { ModalShell } from '../../../ui/modal'
 
 // ---------- types ----------
 
@@ -227,17 +228,17 @@ function useLivePolling(data: FrpData, active: boolean, what: 'servers' | 'clien
 export function Modal({ title, onClose, children, wide }: { title: React.ReactNode; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
   useEscape(true, onClose)
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+    <ModalShell>
       <div className={`flex max-h-[90vh] w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl`}>
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <span className="font-semibold text-ink">{title}</span>
-          <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
+          <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
             <X className="h-4 w-4" />
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-5 text-xs">{children}</div>
       </div>
-    </div>
+    </ModalShell>
   )
 }
 

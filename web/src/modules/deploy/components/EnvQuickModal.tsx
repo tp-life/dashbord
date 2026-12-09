@@ -4,6 +4,7 @@ import { api, wsUrl } from '../../../api'
 import { useFormGuard } from '../../../hooks/useFormGuard'
 import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import type { Deployment, EnvVar, Project } from '../../../types'
+import { ModalShell } from '../../../ui/modal'
 
 interface Props {
   target: { kind: 'project'; project: Project } | { kind: 'deployment'; deployment: Deployment; project?: Project } | null
@@ -104,14 +105,14 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
         }`
 
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" {...form.formProps}>
+    <ModalShell overlayProps={form.formProps}>
       <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex shrink-0 items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2">
             <KeyRound className="h-4 w-4 shrink-0 text-tone-warn" />
             <span className="truncate font-semibold text-ink">{heading}</span>
           </div>
-          <button type="button" onClick={onClose} className="text-muted hover:text-ink">
+          <button type="button" onClick={onClose} className="text-muted hover:text-ink" aria-label="关闭">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -161,6 +162,6 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
           )}
         </div>
       </div>
-    </div>
+    </ModalShell>
   )
 }

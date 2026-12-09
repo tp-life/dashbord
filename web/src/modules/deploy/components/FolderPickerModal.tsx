@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { Folder, File, ArrowUp, FolderOpen, X, Check } from 'lucide-react'
 import { api } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import type { FSEntry } from '../../../types'
+import { useFocusTrap } from '../../../ui/modal'
 
 // The native chooser opens on the machine running dashbord: offer it only when that is a Mac and the
 // panel is viewed on that same machine (otherwise it errors, or pops up on a screen nobody is watching).
@@ -74,10 +75,13 @@ export function FolderPickerModal({ open, initialPath, allowFile = false, title 
     }
   }
 
+  const layerRef = useRef<HTMLDivElement | null>(null)
+  useFocusTrap(layerRef, open)
   if (!open) return null
 
   return createPortal(
     <div
+      ref={layerRef}
       className="ui-overlay fixed inset-0 z-[60] flex items-center justify-center p-4"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
@@ -102,7 +106,7 @@ export function FolderPickerModal({ open, initialPath, allowFile = false, title 
                 唤起 macOS Finder 选择
               </button>
             )}
-            <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
+            <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
               <X className="h-4 w-4" />
             </button>
           </div>

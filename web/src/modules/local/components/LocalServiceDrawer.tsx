@@ -9,6 +9,7 @@ import { ServiceAboutPanel } from './ServiceAboutPanel'
 import { btnIcon, btnPrimary, btnSecondary, formatCPU, formatDuration, KindTag, Sparkline, StateBadge } from '../shared'
 import type { LocalConfigFile, LocalProcInfo, LocalSnapshot, MetricPoint } from '../types'
 import { startPolling } from '../../../hooks/usePolling'
+import { useFocusTrap } from '../../../ui/modal'
 
 export type DrawerTab = 'overview' | 'processes' | 'logs' | 'config' | 'metrics'
 
@@ -57,6 +58,8 @@ export function LocalServiceDrawer({ service, initialTab, actions, onClose, cove
   }
   const requestClose = () => leaveEditor(onClose)
   useEscape(Boolean(service) && !covered, requestClose)
+  const layerRef = useRef<HTMLDivElement | null>(null)
+  useFocusTrap(layerRef, Boolean(service), 'container')
   if (!service) return null
 
   const s = service
@@ -65,11 +68,12 @@ export function LocalServiceDrawer({ service, initialTab, actions, onClose, cove
 
   return (
     <div
+      ref={layerRef}
       className="ui-overlay ui-overlay-drawer fixed inset-0 z-50 flex justify-end"
       // mousedown, not click: a text selection dragged out of the drawer ends with a click on the backdrop.
       onMouseDown={(e) => e.target === e.currentTarget && requestClose()}
     >
-      <div className="flex h-full w-full max-w-4xl flex-col border-l border-hairline-soft bg-surface shadow-2xl">
+      <div role="dialog" aria-modal="true" aria-label={`本机服务 · ${s.name}`} className="flex h-full w-full max-w-4xl flex-col border-l border-hairline-soft bg-surface shadow-2xl">
         <div className="border-b border-hairline-soft bg-canvas px-5 pt-3.5">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
