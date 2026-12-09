@@ -2,11 +2,15 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { createPortal } from 'react-dom'
 import {
   ArrowDownWideNarrow,
+  ArrowUpDown,
+  ArrowUpToLine,
   Bell,
   Bitcoin,
   Building2,
   CandlestickChart,
   Check,
+  ChevronDown,
+  ChevronUp,
   Flame,
   Globe2,
   GripVertical,
@@ -220,8 +224,10 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
     true,
   )
 
-  // Drag to reorder (custom order, starred list only, when viewing all items).
+  // Drag to reorder (desktop) / arrow reorder mode (mobile), custom order, starred list only, when viewing all items.
   const [order, setOrder] = useState<string[] | null>(null)
+  const [reordering, setReordering] = useState(false)
+  const [savingOrder, setSavingOrder] = useState(false)
   const dragRef = useRef<string | null>(null)
   const rows = useMemo(() => {
     if (!order) return shown
@@ -229,14 +235,55 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
     return order.map((r) => by.get(r)).filter(Boolean) as Quote[]
   }, [order, shown, items])
   const canDrag = !!data?.starred && sort === 'custom' && !activeGroup && !moversOnly
+  const hasAnySpark = useMemo(() => rows.some((q) => (sparks[q.ref]?.length || 0) >= 2), [rows, sparks])
+
+  useEffect(() => {
+    if (!canDrag && reordering) {
+      setReordering(false)
+      setOrder(null)
+    }
+  }, [canDrag, reordering])
+
   const commitOrder = async (refs: string[]) => {
+    setSavingOrder(true)
     try {
       await marketApi.reorder(board, refs)
     } catch (e: any) {
       notify('保存顺序失败：' + e.message, true)
     } finally {
+      setSavingOrder(false)
       setOrder(null)
     }
+  }
+
+  const startReorder = () => {
+    setOrder(items.map((x) => x.ref))
+    setReordering(true)
+  }
+  const moveOrder = (ref: string, toIdx: number) => {
+    setOrder((prev) => {
+      const list = prev ? [...prev] : items.map((x) => x.ref)
+      const from = list.indexOf(ref)
+      if (from < 0) return list
+      const target = Math.max(0, Math.min(list.length - 1, toIdx))
+      if (from === target) return list
+      list.splice(from, 1)
+      list.splice(target, 0, ref)
+      return list
+    })
+  }
+  const cancelReorder = () => {
+    setReordering(false)
+    setOrder(null)
+  }
+  const finishReorder = async () => {
+    const current = order
+    if (current && current.join() !== items.map((x) => x.ref).join()) {
+      await commitOrder(current)
+    } else {
+      setOrder(null)
+    }
+    setReordering(false)
   }
 
   const commitRename = async () => {
@@ -380,41 +427,234 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
         </div>
       )}
 
-      <div className="ui-card overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft px-4 py-2">
-          <span className="text-[12px] text-muted">
-            {!data
-              ? ''
-              : !data.starred
-                ? '还没有收藏：在上方搜索添加，或点每行右侧的 ☆'
-                : canDrag
-                  ? '拖动左侧手柄调整顺序，首页卡片使用同样的顺序；点每行标签可设置分组'
-                  : `按${SORT_LABEL[sort]}排列${activeGroup ? ` · ${activeGroup === UNGROUPED ? '未分组' : `分组「${activeGroup}」`}` : ''}${moversOnly ? ` · 仅看异动 ±${MOVER_PCT}%` : ''}`}
+      <div className="ui-card @container overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft px-3 py-2 sm:px-4">
+          <span className="min-w-0 text-[12px] text-muted">
+            {!data ? (
+              ''
+            ) : reordering ? (
+              '点击箭头调整顺序，完成后保存'
+            ) : !data.starred ? (
+              <>
+                <span className="hidden @[760px]:inline">还没有收藏：在上方搜索添加，或点每行右侧的 ☆</span>
+                <span className="@[760px]:hidden">默认列表 · 点每行 ☆ 收藏</span>
+              </>
+            ) : canDrag ? (
+              <>
+                <span className="hidden @[760px]:inline">拖动左侧手柄调整顺序，首页卡片使用同样的顺序；点每行标签可设置分组</span>
+                <span className="@[760px]:hidden">点击查看分时与 K 线</span>
+              </>
+            ) : (
+              `按${SORT_LABEL[sort]}排列${activeGroup ? ` · ${activeGroup === UNGROUPED ? '未分组' : `分组「${activeGroup}」`}` : ''}${moversOnly ? ` · 仅看异动 ±${MOVER_PCT}%` : ''}`
+            )}
           </span>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setMoversOnly((v) => !v)}
-              title={`仅显示当日涨跌幅超过 ±${MOVER_PCT}% 的标的`}
-              className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] transition-colors ${
-                moversOnly ? 'bg-tone-warn-soft font-medium text-tone-warn' : 'text-muted hover:bg-surface-strong hover:text-ink'
-              }`}
-            >
-              <Flame className="h-3.5 w-3.5" />
-              异动 ±{MOVER_PCT}%
-            </button>
-            <RowMenu
-              size="sm"
-              icon={ArrowDownWideNarrow}
-              label={`排序：${SORT_LABEL[sort]}`}
-              items={(Object.keys(SORT_LABEL) as MarketSort[]).map((k) => ({ label: SORT_LABEL[k], checked: sort === k, onClick: () => setSort(k) }))}
-            />
-            <button type="button" onClick={reload} title="刷新" aria-label="刷新" className="ui-icon-btn h-7 w-7">
-              <RefreshCw className={`h-3.5 w-3.5 ${loading && !data ? 'animate-spin text-primary' : ''}`} />
-            </button>
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            {reordering ? (
+              <>
+                <button type="button" onClick={cancelReorder} disabled={savingOrder} className="ui-btn ui-btn-ghost ui-btn-sm">
+                  取消
+                </button>
+                <button type="button" onClick={finishReorder} disabled={savingOrder} className="ui-btn ui-btn-primary ui-btn-sm">
+                  {savingOrder ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                  完成
+                </button>
+              </>
+            ) : (
+              <>
+                {canDrag && rows.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={startReorder}
+                    className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-muted hover:bg-surface-strong hover:text-ink @[760px]:hidden"
+                  >
+                    <ArrowUpDown className="h-3.5 w-3.5" />
+                    调序
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setMoversOnly((v) => !v)}
+                  title={`仅显示当日涨跌幅超过 ±${MOVER_PCT}% 的标的`}
+                  className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] transition-colors ${
+                    moversOnly ? 'bg-tone-warn-soft font-medium text-tone-warn' : 'text-muted hover:bg-surface-strong hover:text-ink'
+                  }`}
+                >
+                  <Flame className="h-3.5 w-3.5" />
+                  异动 ±{MOVER_PCT}%
+                </button>
+                <RowMenu
+                  size="sm"
+                  icon={ArrowDownWideNarrow}
+                  label={`排序：${SORT_LABEL[sort]}`}
+                  items={(Object.keys(SORT_LABEL) as MarketSort[]).map((k) => ({ label: SORT_LABEL[k], checked: sort === k, onClick: () => setSort(k) }))}
+                />
+                <button type="button" onClick={reload} title="刷新" aria-label="刷新" className="ui-icon-btn h-7 w-7">
+                  <RefreshCw className={`h-3.5 w-3.5 ${loading && !data ? 'animate-spin text-primary' : ''}`} />
+                </button>
+              </>
+            )}
           </div>
         </div>
-        <div className="overflow-x-auto">
+
+        {/* Mobile / narrow card list (< 760px container width): no horizontal scroll */}
+        <div className="divide-y divide-hairline-soft @[760px]:hidden">
+          {!data ? (
+            <div className="py-10 text-center text-muted">
+              <Loader2 className="mx-auto h-5 w-5 animate-spin" />
+            </div>
+          ) : rows.length === 0 ? (
+            <div className="px-4 py-10 text-center text-[13px] text-muted">
+              {moversOnly ? (
+                <>
+                  暂无涨跌幅超过 ±{MOVER_PCT}% 的标的 ·{' '}
+                  <button type="button" className="text-primary hover:underline" onClick={() => setMoversOnly(false)}>
+                    显示全部
+                  </button>
+                </>
+              ) : (
+                '该筛选条件下暂无标的'
+              )}
+            </div>
+          ) : reordering ? (
+            rows.map((q, idx) => (
+              <div key={q.ref} className="flex items-center gap-2.5 px-3 py-2.5">
+                <span className="w-5 shrink-0 text-center font-mono text-[11px] tabular-nums text-muted-soft">{idx + 1}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate text-[13.5px] font-medium text-ink">{q.name}</span>
+                    <KindTag q={q} />
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted">
+                    <span className="truncate font-mono">{displayCode(q)}</span>
+                    {q.group && <span className="truncate rounded bg-primary-soft/80 px-1 text-[10px] text-primary-ink">{q.group}</span>}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <button
+                    type="button"
+                    disabled={idx === 0 || savingOrder}
+                    onClick={() => moveOrder(q.ref, 0)}
+                    title="置顶"
+                    aria-label={`置顶 ${q.name}`}
+                    className="ui-icon-btn h-8 w-8 disabled:opacity-30"
+                  >
+                    <ArrowUpToLine className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === 0 || savingOrder}
+                    onClick={() => moveOrder(q.ref, idx - 1)}
+                    title="上移"
+                    aria-label={`上移 ${q.name}`}
+                    className="ui-icon-btn h-8 w-8 disabled:opacity-30"
+                  >
+                    <ChevronUp className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === rows.length - 1 || savingOrder}
+                    onClick={() => moveOrder(q.ref, idx + 1)}
+                    title="下移"
+                    aria-label={`下移 ${q.name}`}
+                    className="ui-icon-btn h-8 w-8 disabled:opacity-30"
+                  >
+                    <ChevronDown className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))
+          ) : (
+            rows.map((q) => (
+              <div
+                key={q.ref}
+                role="button"
+                tabIndex={0}
+                onClick={() => openMarketDetail(q.ref, q)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    openMarketDetail(q.ref, q)
+                  }
+                }}
+                className="cursor-pointer px-3 py-2.5 transition-colors hover:bg-surface-strong/40 active:bg-surface-strong/60"
+              >
+                <div className="flex items-center gap-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate text-[14px] font-medium leading-snug text-ink">{q.name}</span>
+                      <KindTag q={q} />
+                    </div>
+                    <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted">
+                      <span className="truncate font-mono">{displayCode(q)}</span>
+                      {!equity && <span className="shrink-0">{EXCHANGE_LABEL[q.exchange]}</span>}
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <div
+                      key={moves[q.ref]?.at}
+                      className={`inline-block rounded px-1 font-mono text-[14px] font-semibold leading-snug tabular-nums ${q.price ? 'text-ink' : 'text-muted'} ${moves[q.ref] ? (moves[q.ref].dir > 0 ? 'mk-flash-rise' : 'mk-flash-fall') : ''}`}
+                    >
+                      {fmtPrice(q, q.price)}
+                    </div>
+                    <div className={`px-1 font-mono text-[11px] leading-tight tabular-nums ${toneText(q.change)}`}>
+                      {q.price ? fmtChange(q, q.change) : '—'}
+                    </div>
+                  </div>
+                  <ChangePill pct={q.change_pct} has={q.price > 0} className="min-w-[68px] shrink-0 py-1 text-[12px]" />
+                </div>
+
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5 text-[11px] text-muted">
+                    {hasAnySpark && <PriceSpark values={sparks[q.ref]} base={equity ? q.prev_close : undefined} className="h-5 w-14 shrink-0" />}
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono tabular-nums">
+                      <span>
+                        <span className="font-sans text-muted-soft">{equity ? '额 ' : '24h '}</span>
+                        <span className="text-body">{fmtBig(q.amount)}</span>
+                      </span>
+                      {equity ? (
+                        q.turnover ? (
+                          <span>
+                            <span className="font-sans text-muted-soft">换手 </span>
+                            <span className="text-body">{q.turnover.toFixed(2)}%</span>
+                          </span>
+                        ) : null
+                      ) : q.kind === 'perp' ? (
+                        <span>
+                          <span className="font-sans text-muted-soft">费率 </span>
+                          <span className={toneText(q.funding_rate || 0)}>{fmtFunding(q.funding_rate)}</span>
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                    {data.starred ? (
+                      <>
+                        <GroupTag refKey={q.ref} group={q.group || ''} groups={groups} alwaysVisible />
+                        <button
+                          type="button"
+                          title="取消收藏"
+                          aria-label={`取消收藏 ${q.name}`}
+                          className="ui-icon-btn h-7 w-7 text-muted-soft hover:text-tone-error"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            marketApi.unstar(q.ref).catch((err) => notify('取消收藏失败：' + err.message, true))
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    ) : (
+                      <StarButton target={q.ref} name={q.name} on={starred.has(q.ref)} className="h-7 w-7" />
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Desktop table (>= 760px container width) */}
+        <div className="hidden overflow-x-auto @[760px]:block">
           <table className="ui-table min-w-[820px]">
             <thead>
               <tr>
@@ -539,8 +779,8 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
 }
 
 /** Inline group pill + portaled popover for assigning or creating a watchlist group. */
-function GroupTag({ refKey, group, groups }: { refKey: string; group: string; groups: string[] }) {
-  const { notify } = useShell()
+function GroupTag({ refKey, group, groups, alwaysVisible }: { refKey: string; group: string; groups: string[]; alwaysVisible?: boolean }) {
+  const { notify, mobileLayout } = useShell()
   const [open, setOpen] = useState(false)
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
@@ -564,11 +804,14 @@ function GroupTag({ refKey, group, groups }: { refKey: string; group: string; gr
       if (pop.current?.contains(t) || btn.current?.contains(t)) return
       setOpen(false)
     }
-    const onScroll = () => setOpen(false)
-    document.addEventListener('mousedown', close)
+    const onScroll = (e: Event) => {
+      if (pop.current?.contains(e.target as Node)) return
+      setOpen(false)
+    }
+    document.addEventListener('pointerdown', close)
     window.addEventListener('scroll', onScroll, true)
     return () => {
-      document.removeEventListener('mousedown', close)
+      document.removeEventListener('pointerdown', close)
       window.removeEventListener('scroll', onScroll, true)
     }
   }, [open])
@@ -599,7 +842,9 @@ function GroupTag({ refKey, group, groups }: { refKey: string; group: string; gr
         className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 text-[10.5px] leading-[17px] transition-opacity ${
           group
             ? 'bg-primary-soft/80 text-primary-ink hover:bg-primary-soft'
-            : 'border border-dashed border-hairline text-muted opacity-100 hover:border-primary/40 hover:text-ink sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100'
+            : alwaysVisible
+              ? 'border border-dashed border-hairline text-muted hover:border-primary/40 hover:text-ink'
+              : 'border border-dashed border-hairline text-muted opacity-100 hover:border-primary/40 hover:text-ink sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100'
         }`}
       >
         {group || '+ 分组'}
@@ -620,16 +865,16 @@ function GroupTag({ refKey, group, groups }: { refKey: string; group: string; gr
               }}
             >
               <input
-                autoFocus
+                autoFocus={!mobileLayout || groups.length === 0}
                 maxLength={20}
                 disabled={busy}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 placeholder="输入新分组名，回车保存"
-                className="ui-input h-7 min-w-0 flex-1 px-2 text-[12px]"
+                className="ui-input h-8 min-w-0 flex-1 px-2 text-[12px] sm:h-7"
               />
               {input.trim() && (
-                <button type="submit" disabled={busy} className="ui-icon-btn h-7 w-7 text-primary" title="保存">
+                <button type="submit" disabled={busy} className="ui-icon-btn h-8 w-8 text-primary sm:h-7 sm:w-7" title="保存">
                   <Check className="h-3.5 w-3.5" />
                 </button>
               )}
@@ -642,7 +887,7 @@ function GroupTag({ refKey, group, groups }: { refKey: string; group: string; gr
                     type="button"
                     disabled={busy}
                     onClick={() => apply(g)}
-                    className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-body hover:bg-surface-strong hover:text-ink"
+                    className="flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-body hover:bg-surface-strong hover:text-ink sm:h-7"
                   >
                     <Check className={`h-3 w-3 shrink-0 ${group === g ? 'text-primary opacity-100' : 'opacity-0'}`} />
                     <span className="truncate">{g}</span>
@@ -656,7 +901,7 @@ function GroupTag({ refKey, group, groups }: { refKey: string; group: string; gr
                   type="button"
                   disabled={busy}
                   onClick={() => apply('')}
-                  className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-muted hover:bg-surface-strong hover:text-tone-error"
+                  className="flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-muted hover:bg-surface-strong hover:text-tone-error sm:h-7"
                 >
                   <X className="h-3 w-3 shrink-0" />
                   移出分组
@@ -704,15 +949,29 @@ function SymbolSearch({ board, starred, defaultGroup }: { board: Board; starred:
   return (
     <div className="ui-card overflow-hidden">
       <label className="relative block">
-        <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-soft" />
+        <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-soft sm:left-4" />
         <input
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => e.key === 'Escape' && setQ('')}
           placeholder={SEARCH_PLACEHOLDER[board]}
-          className="h-11 w-full bg-transparent pl-10 pr-10 text-[13px] text-ink outline-none placeholder:text-muted-soft"
+          className="h-11 w-full bg-transparent pl-9 pr-10 text-[16px] text-ink outline-none placeholder:text-muted-soft sm:pl-10 sm:text-[13px]"
         />
-        {busy && <Loader2 className="absolute right-4 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted" />}
+        {busy ? (
+          <Loader2 className="absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted sm:right-4" />
+        ) : q ? (
+          <button
+            type="button"
+            aria-label="清空搜索"
+            onClick={(e) => {
+              e.preventDefault()
+              setQ('')
+            }}
+            className="ui-icon-btn absolute right-2 top-1/2 h-7 w-7 -translate-y-1/2 sm:right-2.5"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
       </label>
       {(items || err) && (
         <div className="max-h-[320px] overflow-y-auto border-t border-hairline-soft p-1.5">
@@ -728,12 +987,16 @@ function SymbolSearch({ board, starred, defaultGroup }: { board: Board; starred:
                 tabIndex={0}
                 onClick={() => openMarketDetail(it.ref, { ref: it.ref, name: it.name, kind: it.kind, exchange: it.exchange })}
                 onKeyDown={(e) => e.key === 'Enter' && openMarketDetail(it.ref, { ref: it.ref, name: it.name, kind: it.kind, exchange: it.exchange })}
-                className="ui-row-hover group flex h-9 cursor-pointer items-center gap-2.5 rounded-lg px-2.5"
+                className="ui-row-hover group flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 sm:min-h-9 sm:py-0"
               >
-                <StarButton target={it.ref} name={it.name} group={defaultGroup} on={starred.has(it.ref)} />
-                <span className="truncate text-[13px] font-medium text-ink group-hover:text-primary">{it.name}</span>
-                {!equity && <KindTag q={it} />}
-                <span className="font-mono text-[12px] text-muted">{equity ? it.code : `${it.name}/${it.tag}`}</span>
+                <StarButton target={it.ref} name={it.name} group={defaultGroup} on={starred.has(it.ref)} className="h-7 w-7 sm:h-6 sm:w-6" />
+                <div className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate text-[13px] font-medium text-ink group-hover:text-primary">{it.name}</span>
+                    {!equity && <KindTag q={it} />}
+                  </div>
+                  <span className="truncate font-mono text-[11px] text-muted sm:text-[12px]">{equity ? it.code : `${it.name}/${it.tag}`}</span>
+                </div>
                 <span className="ml-auto shrink-0 text-[11px] text-muted">{equity ? it.tag : EXCHANGE_LABEL[it.exchange]}</span>
               </div>
             ))
