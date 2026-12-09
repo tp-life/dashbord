@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"net"
@@ -22,6 +23,7 @@ import (
 	"dashbord/internal/connector"
 	"dashbord/internal/core"
 	"dashbord/internal/crypto"
+	"dashbord/internal/datadir"
 	"dashbord/internal/deployer"
 	"dashbord/internal/events"
 	"dashbord/internal/extconn"
@@ -90,9 +92,36 @@ func main() {
 		return
 	}
 
+	flags := flag.NewFlagSet("dashbord", flag.ExitOnError)
+	parentPID := flags.Int("parent-pid", 0, "exit gracefully when this parent process goes away (set by the desktop shell)")
+	_ = flags.Parse(os.Args[1:])
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("load config: %v", err)
+	}
+	panelConsoleAddr := consoleAddr(cfg)
+
+	// One writer per data directory (docs/plans/desktop-app.md §4.0). Taken before the master key
+	// and the database are touched; released by the kernel when the process exits.
+	dirLock, holder, err := datadir.Acquire(cfg.DataDir, datadir.Holder{PID: os.Getpid(), Addr: cfg.ListenAddr, ConsoleAddr: panelConsoleAddr, Version: version})
+	if errors.Is(err, datadir.ErrLocked) {
+		if holder != nil {
+			log.Printf("%s（数据目录 %s，pid %d，地址 http://%s）", err, cfg.DataDir, holder.PID, holder.Addr)
+		} else {
+			log.Printf("%s（数据目录 %s）", err, cfg.DataDir)
+		}
+		os.Exit(datadir.ExitLocked)
+	}
+	if err != nil {
+		log.Fatalf("lock data directory: %v", err)
+	}
+	defer dirLock.Release()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if *parentPID > 0 {
+		go watchParent(ctx, *parentPID, stop)
 	}
 
 	cipher, err := crypto.LoadOrCreate(cfg.KeyPath)
@@ -101,6 +130,10 @@ func main() {
 	}
 
 	st, err := store.Open(cfg.DBPath, cipher)
+	if errors.Is(err, store.ErrSchemaTooNew) {
+		log.Printf("open database: %v", err)
+		os.Exit(datadir.ExitSchemaTooNew)
+	}
 	if err != nil {
 		log.Fatalf("open database: %v", err)
 	}
@@ -127,7 +160,7 @@ func main() {
 	localRunner := cmdkit.NewExecRunner(st.LocalSudoPassword)
 	proxydInteg := proxyd.New()
 	proxydInteg.Local = localRunner
-	proxydInteg.ConsoleAddr = consoleAddr(cfg)
+	proxydInteg.ConsoleAddr = panelConsoleAddr
 	tailscaleInteg := tailscale.New(st, localRunner)
 	connectors := connector.NewManager(st, bus, proxydInteg, tailscaleInteg)
 	integSet := integrations.Set{Manager: connectors, Proxyd: proxydInteg, Tailscale: tailscaleInteg}
@@ -352,6 +385,7 @@ func main() {
 	srv.Profile = cfg.Profile
 	srv.RequireAuth = cfg.RequireAuth()
 	srv.TrustedProxies = core.ParseTrustedProxies(trustedProxies(cfg))
+	srv.Version, srv.DataDir, srv.ConsoleAddr = version, cfg.DataDir, panelConsoleAddr
 	if tok := srv.PrepareSetup(); tok != "" {
 		log.Printf("面板尚未设置访问口令。请用以下初始化令牌登录，然后在「设置 › 通用」中设置访问口令：%s", tok)
 	}
@@ -364,9 +398,6 @@ func main() {
 	}
 	// End event streams first so a graceful shutdown does not wait for long-lived SSE requests.
 	httpServer.RegisterOnShutdown(func() { _ = hub.Close() })
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	// Single-sign-on proxy for the full proxyd console on a sibling port (see proxyd.ConsoleProxy).
 	if addr := proxydInteg.ConsoleAddr; addr != "" {
@@ -405,6 +436,27 @@ func main() {
 	}
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
+	}
+}
+
+// watchParent stops the server once the process that launched it (the desktop shell, passed as
+// --parent-pid) is gone, so a crashed shell never leaves an orphaned backend behind that the next
+// launch would mistake for an independent service. An orphan is re-parented, so its parent pid
+// changes; comparing pids is immune to pid reuse.
+func watchParent(ctx context.Context, pid int, stop context.CancelFunc) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		if os.Getppid() != pid {
+			log.Printf("父进程 %d 已退出，正在关闭 Dashbord", pid)
+			stop()
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
 	}
 }
 

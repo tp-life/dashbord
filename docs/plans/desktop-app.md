@@ -134,6 +134,7 @@ Dashbord 使用单文件 SQLite（`~/.dashbord/dashbord.db`），同一数据目
    - 向 `http://<addr>/api/health` 发起短超时请求（如 300ms）。
    - 若返回 `ok == true && app == "dashbord"` 且 `data_dir_id` 一致：进入 **附着模式（`attached`）**，直接复用该实例，**不启动 Sidecar**。
    - 若返回的是 Dashbord 但 `data_dir_id` 不一致（另一套数据目录的实例占用了端口）：视同端口冲突处理，不附着。
+   - 若返回的是**不带任何身份字段的旧版 Dashbord**（早于本方案，也没有数据目录锁）：按附着处理。误附着最多显示另一份数据，而另起后端可能与之双写同一数据库。
    - 若端口被非 Dashbord 进程占用（连接被拒以外的响应或健康校验不匹配）：为 Sidecar 另选空闲端口（同理为 `proxyd` 控制台代理传入 `DASHBORD_PROXYD_CONSOLE_ADDR` 空闲端口）。
    - **端口固定**：localStorage / IndexedDB / Service Worker 均按 origin（含端口）隔离，前端有大量偏好存在 localStorage。因此首次选定的端口写入 `desktop.json`（`managed_addr` / `managed_console_addr`），之后每次启动优先复用；仅在被占用时才换端口，并在设置页提示「端口已变更，本机界面偏好可能重置」。
 3. **内置 Sidecar 拉起（`managed`）**：
@@ -306,12 +307,14 @@ Tauri v2 在 Linux 上依赖系统 WebKitGTK（`webkit2gtk-4.1`），一期搭�
 ## 11. 分期实施路线图
 
 ### Phase 1 — 可用原型（MVP）
-- [ ] Go 后端：数据目录 `flock` + 专用退出码；`/api/health` 扩展（`version`、`schema_version`、`data_dir_id`，明文路径仅回环）；schema 版本记录与「库比二进制新」拒绝启动；`--parent-pid` 父进程退出自停；确保 `SIGTERM` 优雅回收。
-- [ ] 初始化 `desktop/` Tauri v2 工程、`Makefile` 桌面端开发/构建目标（`make dev-desktop` / `make build-desktop`）。
-- [ ] 实现附着优先 + 自动拉起 Sidecar（`std::process::Command` 托管、固定端口写入 `desktop.json`、端口冲突回退、日志落盘轮转、本地 Splash 页）。
-- [ ] 配置单主窗口（macOS Overlay 标题栏、Linux 原生边框、`dragDropEnabled: false`、`on_download` 下载处理）、系统托盘（关闭隐藏保活 + 基础菜单）、单实例锁。
-- [ ] 实现外链跳系统默认浏览器 + `proxyd` 9528 次级 WebView 窗口；capability `remote.urls` 排除连接器路径。
-- [ ] 完成 Linux（Wayland/X11）与 macOS 实机冒烟，过完第 10 节 WebKitGTK 验证清单。
+实施进度（2026-12-09，分支 `feat/desktop-app`）：前五项已完成；macOS Overlay 标题栏需要前端配合留出交通灯安全区，随 `desktop.ts` 移到 Phase 2，一期 macOS 先用系统标题栏。Phase 1 不向面板 origin 开放任何 IPC（仅本地 splash 页可调用 `splash_*` 命令），因此「排除连接器路径」在一期自然满足，Phase 2 开放白名单命令时再按 §5.2 收窄。
+
+- [x] Go 后端：数据目录 `flock` + 专用退出码；`/api/health` 扩展（`version`、`schema_version`、`data_dir_id`，明文路径仅回环）；schema 版本记录与「库比二进制新」拒绝启动；`--parent-pid` 父进程退出自停；确保 `SIGTERM` 优雅回收。
+- [x] 初始化 `desktop/` Tauri v2 工程、`Makefile` 桌面端开发/构建目标（`make dev-desktop` / `make build-desktop`）。
+- [x] 实现附着优先 + 自动拉起 Sidecar（`std::process::Command` 托管、固定端口写入 `desktop.json`、端口冲突回退、日志落盘轮转、本地 Splash 页）。
+- [x] 配置单主窗口（~~macOS Overlay 标题栏~~ 移至 Phase 2、Linux 原生边框、`dragDropEnabled: false`、`on_download` 下载处理）、系统托盘（关闭隐藏保活 + 基础菜单）、单实例锁。
+- [x] 实现外链跳系统默认浏览器 + `proxyd` 9528 次级 WebView 窗口；capability `remote.urls` 排除连接器路径。
+- [ ] 完成 Linux（Wayland/X11）与 macOS 实机冒烟，过完第 10 节 WebKitGTK 验证清单。（已过：Linux Wayland/Hyprland arm64 上面板渲染、关闭即隐藏、强杀壳后后端自停、重启复用固定端口、附着外部服务且退出不影响它、端口被占时换端口。待测：托盘菜单、下载、拖放、proxyd 控制台窗口、X11、macOS。）
 
 ### Phase 2 — 深度原生能力
 - [ ] 前端新增 `web/src/shell/desktop.ts` 与「桌面端设置」面板（仅本机 `desktop.json`）。

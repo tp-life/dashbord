@@ -1,4 +1,4 @@
-.PHONY: plugin-sdk plugin-example e2e-plugins plan-check plan-check-e2e dev dev-api dev-web web build release package checksums clean version tag tag-patch tag-minor tag-major install-launchd uninstall-launchd test test-race
+.PHONY: plugin-sdk plugin-example e2e-plugins plan-check plan-check-e2e dev dev-api dev-web web build release package checksums clean version tag tag-patch tag-minor tag-major install-launchd uninstall-launchd test test-race desktop-backend dev-desktop build-desktop test-desktop
 
 # Version: from the current git tag (v1.2.3), else a describe string; override with `make release VERSION=v1.2.3`.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -9,6 +9,24 @@ PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 dev-api:
 	go run ./cmd/dashbord
+
+# Desktop shell (docs/plans/desktop-app.md). The Go backend is bundled as a Tauri externalBin named
+# after the Rust target triple; DESKTOP_GOOS/DESKTOP_GOARCH cross-compile it for another target.
+DESKTOP_TRIPLE ?= $(shell rustc -vV 2>/dev/null | sed -n 's/^host: //p')
+DESKTOP_BACKEND = desktop/src-tauri/binaries/dashbord-$(DESKTOP_TRIPLE)
+
+desktop-backend: web
+	@test -n "$(DESKTOP_TRIPLE)" || { echo "rustc not found: install Rust or set DESKTOP_TRIPLE"; exit 1; }
+	CGO_ENABLED=0 GOOS=$(DESKTOP_GOOS) GOARCH=$(DESKTOP_GOARCH) go build -trimpath -ldflags "$(LDFLAGS)" -o $(DESKTOP_BACKEND) ./cmd/dashbord
+
+dev-desktop: desktop-backend
+	cd desktop && pnpm install --frozen-lockfile && pnpm tauri dev
+
+build-desktop: desktop-backend
+	cd desktop && pnpm install --frozen-lockfile && pnpm tauri build
+
+test-desktop:
+	cd desktop/src-tauri && cargo test
 
 dev-web:
 	cd web && pnpm dev

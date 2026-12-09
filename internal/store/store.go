@@ -56,6 +56,11 @@ func Open(dbPath string, cipher *crypto.Cipher) (*Store, error) {
 	}
 
 	s := &Store{db: db, cacheDB: cacheDB, dbPath: dbPath, cacheDBPath: cachePath, cipher: cipher}
+	if err := checkSchemaVersion(db); err != nil {
+		_ = cacheDB.Close()
+		_ = db.Close()
+		return nil, err
+	}
 	if err := s.migrate(); err != nil {
 		_ = cacheDB.Close()
 		_ = db.Close()
@@ -65,6 +70,11 @@ func Open(dbPath string, cipher *crypto.Cipher) (*Store, error) {
 		_ = cacheDB.Close()
 		_ = db.Close()
 		return nil, err
+	}
+	if err := recordSchemaVersion(db); err != nil {
+		_ = cacheDB.Close()
+		_ = db.Close()
+		return nil, fmt.Errorf("record schema version: %w", err)
 	}
 	_ = os.Chmod(dbPath, 0o600)
 	return s, nil
@@ -87,6 +97,8 @@ func (s *Store) Close() error {
 	return err1
 }
 
+// migrate creates and upgrades the schema. Any schema change here must bump SchemaVersion
+// (schema_version.go); TestSchemaFingerprint enforces it.
 func (s *Store) migrate() error {
 	schema := `
 CREATE TABLE IF NOT EXISTS hosts (

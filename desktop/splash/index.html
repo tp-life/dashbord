@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Dashbord</title>
+  <style>
+    :root { --bg: #f7f7f8; --fg: #1d1d1f; --muted: #6e6e73; --card: #fff; --line: #e3e3e6; --accent: #2563eb; --err: #c2410c; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #111113; --fg: #ececee; --muted: #9a9aa2; --card: #1a1a1d; --line: #2a2a2f; --accent: #60a5fa; --err: #fb923c; }
+    }
+    html, body { height: 100%; margin: 0; }
+    body { display: grid; place-items: center; background: var(--bg); color: var(--fg); font: 14px/1.6 system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif; -webkit-user-select: none; user-select: none; }
+    main { width: min(440px, 86vw); text-align: center; }
+    .logo { width: 56px; height: 56px; margin: 0 auto 18px; }
+    .spin { width: 18px; height: 18px; margin: 14px auto 0; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: s .8s linear infinite; }
+    @keyframes s { to { transform: rotate(360deg); } }
+    .muted { color: var(--muted); }
+    .error { display: none; margin-top: 18px; padding: 14px 16px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+    .error p { margin: 0 0 6px; }
+    .error .msg { color: var(--err); font-weight: 600; }
+    .error code { font-size: 12px; word-break: break-all; -webkit-user-select: text; user-select: text; }
+    .actions { display: flex; gap: 8px; margin-top: 12px; }
+    button { font: inherit; padding: 6px 14px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    body.failed .spin, body.failed #status { display: none; }
+    body.failed .error { display: block; }
+  </style>
+</head>
+<body>
+  <main>
+    <img class="logo" src="icon.svg" alt="" />
+    <div id="status" class="muted">正在启动 Dashbord…</div>
+    <div class="spin"></div>
+    <div class="error">
+      <p class="msg" id="msg"></p>
+      <p class="muted">后端日志：<code id="log"></code></p>
+      <div class="actions">
+        <button class="primary" id="retry">重试</button>
+        <button id="openlog">打开日志</button>
+      </div>
+    </div>
+  </main>
+  <script src="splash.js"></script>
+</body>
+</html>

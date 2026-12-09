@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"time"
 
+	"dashbord/internal/config"
+	"dashbord/internal/datadir"
 	"dashbord/internal/features"
 	"dashbord/internal/httpx"
 	"dashbord/internal/module"
@@ -38,6 +40,11 @@ type Server struct {
 	// Capabilities reports which host-bound features work on this machine (see features.Capabilities).
 	Capabilities *features.Capabilities
 
+	// Version, DataDir and ConsoleAddr describe this process in /api/health (see handleHealth).
+	Version     string
+	DataDir     string
+	ConsoleAddr string
+
 	setupToken   string // one-time first-login token, memory only (see PrepareSetup)
 	loginLimiter loginLimiter
 }
@@ -60,9 +67,7 @@ func (s *Server) Router() http.Handler {
 		r.Use(s.capabilityMiddleware)
 		r.Use((&idempotency{st: s.Store}).middleware)
 
-		r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
-			httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "app": "dashbord"})
-		})
+		r.Get("/health", s.handleHealth)
 		r.Get("/host", s.handleHostInfo)
 		if s.Capabilities != nil {
 			r.Get("/capabilities", s.Capabilities.HandleList)
@@ -166,4 +171,31 @@ func (s *Server) Close() {
 			log.Printf("关闭模块 %s 失败: %v", m.ID(), err)
 		}
 	}
+}
+
+// handleHealth answers the unauthenticated liveness probe. Besides "ok" it identifies the process
+// so the desktop shell can decide whether to attach to it (docs/plans/desktop-app.md §4.1):
+// data_dir_id is a hash, so a server-profile panel never reveals its paths here; the plain data
+// directory and the proxyd console address are only included when the panel is loopback-only.
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	body := map[string]any{
+		"ok":             true,
+		"app":            "dashbord",
+		"schema_version": store.SchemaVersion,
+	}
+	if s.Version != "" {
+		body["version"] = s.Version
+	}
+	if s.DataDir != "" {
+		body["data_dir_id"] = datadir.ID(s.DataDir)
+	}
+	if !s.RequireAuth && s.Profile != config.ProfileServer {
+		if s.DataDir != "" {
+			body["data_dir"] = s.DataDir
+		}
+		if s.ConsoleAddr != "" {
+			body["console_addr"] = s.ConsoleAddr
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, body)
 }
