@@ -70,6 +70,11 @@ const (
 	TypePluginNotify     = "plugin.notify"
 	TypePluginActivity   = "plugin.activity"
 
+	// TypeConnectorsChanged is live-only: the dynamic external connector list, a connector's local
+	// state or its cached manifest changed (locally or from sync). Data is a PluginChange whose ID is
+	// the connector ID ("" = reload everything) and ReloadNonce its new UI nonce.
+	TypeConnectorsChanged = "connectors.changed"
+
 	// Multi-device sync & backup events.
 	TypeSyncStatus        = "sync.status"
 	TypeSyncConflict      = "sync.conflict"

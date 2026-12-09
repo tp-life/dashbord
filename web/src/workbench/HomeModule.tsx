@@ -45,7 +45,7 @@ import { MarketCNWidget, MarketCryptoWidget, MarketHKWidget, MarketUSWidget } fr
 import { CriticalWarningsBanner, WarningsWidget } from '../modules/warnings/WarningsUI'
 import { WeeklyReviewWidget } from './WeeklyReviewWidget'
 import { allStepsDone, GETTING_STARTED_BLOCK, GettingStartedWidget, useOnboarding } from './GettingStarted'
-import { usePlugins } from '../plugins/store'
+import { extKey, usePlugins } from '../plugins/store'
 import { PluginWidget } from '../plugins/PluginWidget'
 import { pluginIcon } from '../plugins/icons'
 
@@ -770,7 +770,7 @@ export function HomeModule({ active }: { active: boolean }) {
     for (const p of plugins.plugins) {
       if (!p.enabled) continue
       for (const w of p.manifest.contributes?.widgets || []) {
-        const id = `plugin:${p.id}:${w.id}`
+        const id = `${extKey(p)}:${w.id}`
         const span = ([3, 4, 6, 8, 12].includes(w.default_span || 4) ? w.default_span || 4 : 4) as ColumnSpan
         map.set(id, {
           id,

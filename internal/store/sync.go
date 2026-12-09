@@ -68,6 +68,7 @@ const (
 	SyncModPractice    = "practice"
 	SyncModCodelab     = "codelab"
 	SyncModDevtools    = "devtools"
+	SyncModConnectors  = "connectors"
 )
 
 // AllSyncModules lists the selectable sync modules in UI display order.
@@ -87,6 +88,7 @@ var AllSyncModules = []string{
 	SyncModPractice,
 	SyncModCodelab,
 	SyncModDevtools,
+	SyncModConnectors,
 }
 
 // SyncModules stores per-module manual enable switches.
@@ -106,6 +108,7 @@ type SyncModules struct {
 	Practice    bool `json:"practice"`
 	Codelab     bool `json:"codelab"`
 	Devtools    bool `json:"devtools"`
+	Connectors  bool `json:"connectors"`
 }
 
 // Enabled reports whether module id is selected by the user.
@@ -141,6 +144,8 @@ func (m SyncModules) Enabled(id string) bool {
 		return m.Codelab
 	case SyncModDevtools:
 		return m.Devtools
+	case SyncModConnectors:
+		return m.Connectors
 	default:
 		return false
 	}

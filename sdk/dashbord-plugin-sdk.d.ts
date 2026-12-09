@@ -101,8 +101,42 @@ export interface StorageChange {
   source: 'local' | 'sync'
 }
 
+/** Health of a dynamic external connector's upstream program. */
+export interface ConnectorStatusInfo {
+  state: 'ok' | 'error' | 'unknown' | 'disabled'
+  message?: string
+  version?: string
+  checked_at?: string
+}
+
+export interface ConnectorRuntimeInfo {
+  mode: 'external' | 'service'
+  state: 'running' | 'stopped' | 'failed' | 'not_installed' | 'unknown'
+  services?: { kind: string; scope: string; ref: string; name: string; state: string; message?: string }[]
+}
+
+/**
+ * ctx.connector — only for dynamic external connectors (docs/plans/external-connector-ui.md §6.2):
+ * the UI's channel to its own external program, proxied same-origin with credentials injected by
+ * the host (the browser never sees them).
+ */
+export interface ConnectorChannel {
+  /** fetch() to the program's API through /api/x/<id>/<path> (JSON, FormData, SSE, streamed responses). */
+  fetch(path: string, init?: RequestInit): Promise<Response>
+  getStatus(): ConnectorStatusInfo
+  onStatusChange(cb: (status: ConnectorStatusInfo) => void): CleanupFn
+  /** Runtime of the service bound on this device (mode "external" when none is bound). */
+  getRuntime(): Promise<ConnectorRuntimeInfo>
+  /** Start / stop / restart the service bound on this device (rejects when none is bound). */
+  controlService(action: 'start' | 'stop' | 'restart'): Promise<ConnectorRuntimeInfo>
+  /** Opens the extension center on this connector. */
+  openSettings(): void
+}
+
 export interface DashbordPluginContext {
   readonly pluginId: string
+  /** Present only for dynamic external connectors. */
+  connector?: ConnectorChannel
   readonly version: string
   /** Base URL of the plugin's package files ("/plugins/<id>/<version>/"). */
   readonly assetBaseUrl: string
@@ -201,6 +235,18 @@ export interface DashbordPluginContext {
 
 export interface DashbordPluginModule {
   activate(ctx: DashbordPluginContext): CleanupFn | void | Promise<CleanupFn | void>
+  deactivate?(): void | Promise<void>
+}
+
+/**
+ * The context a dynamic external connector's UI receives (docs/connectors.md): the plugin context
+ * with ctx.connector always present. ctx.storage only keeps values in memory and getSettings()
+ * returns {} — a connector keeps its data and configuration in its own program.
+ */
+export type DashbordConnectorContext = Omit<DashbordPluginContext, 'connector'> & { connector: ConnectorChannel }
+
+export interface DashbordConnectorModule {
+  activate(ctx: DashbordConnectorContext): CleanupFn | void | Promise<CleanupFn | void>
   deactivate?(): void | Promise<void>
 }
 

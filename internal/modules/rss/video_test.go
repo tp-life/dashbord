@@ -97,3 +97,53 @@ func TestChunkTranscriptAndYtDlpError(t *testing.T) {
 		t.Fatal("expected error for invalid yt-dlp path")
 	}
 }
+
+func TestDetectFeedKindAndYouTubeChannelResolve(t *testing.T) {
+	cases := []struct {
+		url      string
+		wantKind string
+		single   bool
+	}{
+		{"https://www.youtube.com/@Fireship", "youtube", false},
+		{"youtube.com/@GopherAcademy", "youtube", false},
+		{"https://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA", "youtube", false},
+		{"https://www.youtube.com/playlist?list=PLrw6a1wE39_tb2fErI4-WkMbsvGQk9_UB", "youtube", false},
+		{"https://www.youtube.com/feeds/videos.xml?channel_id=UCsBjURrPoezykLs9EqgamOA", "youtube", false},
+		{"https://space.bilibili.com/123456", "bilibili", false},
+		{"https://www.youtube.com/watch?v=dQw4w9WgXcQ", "", true},
+		{"https://youtu.be/dQw4w9WgXcQ", "", true},
+		{"https://www.bilibili.com/video/BV1xx411c7mD", "", true},
+		{"https://b23.tv/abcdefg", "", true},
+		{"https://www.ruanyifeng.com/blog/", "rss", false},
+	}
+	for _, tc := range cases {
+		k, single := detectFeedKind(tc.url)
+		if k != tc.wantKind || single != tc.single {
+			t.Fatalf("detectFeedKind(%q) = (%q, %v), want (%q, %v)", tc.url, k, single, tc.wantKind, tc.single)
+		}
+	}
+
+	// Prefer canonical/RSS/externalId over unrelated channelId in page HTML.
+	html := `<html><head><link rel="canonical" href="https://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA"></head><body>{"channelId":"UC0000000000000000000000"}</body></html>`
+	if got := extractYouTubeChannelID(html); got != "UCsBjURrPoezykLs9EqgamOA" {
+		t.Fatalf("extractYouTubeChannelID canonical = %q", got)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<html><script>var ytInitialData={"metadata":{"channelMetadataRenderer":{"externalId":"UCZgt6AzoyjslHTC9dz0UoTw"}}};</script></html>`))
+	}))
+	defer srv.Close()
+
+	mod := &Module{client: srv.Client()}
+	got, err := mod.resolveYouTubeChannelFeed(context.Background(), srv.URL+"/@ByteByteGo")
+	if err != nil {
+		t.Fatalf("resolveYouTubeChannelFeed failed: %v", err)
+	}
+	if want := "https://www.youtube.com/feeds/videos.xml?channel_id=UCZgt6AzoyjslHTC9dz0UoTw"; got != want {
+		t.Fatalf("resolveYouTubeChannelFeed = %q, want %q", got, want)
+	}
+	gotPlaylist, err := mod.resolveYouTubeChannelFeed(context.Background(), "https://www.youtube.com/playlist?list=PL12345")
+	if err != nil || gotPlaylist != "https://www.youtube.com/feeds/videos.xml?playlist_id=PL12345" {
+		t.Fatalf("playlist feed = %q, err = %v", gotPlaylist, err)
+	}
+}

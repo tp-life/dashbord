@@ -221,6 +221,7 @@ export interface SyncModules {
   practice?: boolean
   codelab?: boolean
   devtools?: boolean
+  connectors?: boolean
 }
 
 export interface SyncSettings {

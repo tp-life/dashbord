@@ -65,7 +65,7 @@ export interface CatalogItem {
   url: string
   site?: string
   tags: string[]
-  kind: 'blog' | 'podcast'
+  kind: 'blog' | 'podcast' | 'youtube' | 'bilibili'
   language?: string
   subscribed: boolean
 }

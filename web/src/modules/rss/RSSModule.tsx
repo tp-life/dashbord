@@ -4,6 +4,7 @@ import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { PasteVideoDialog, VideoReader, YtDlpSettingsSection } from './VideoReader'
 import { ShellLayout } from '../../shell/Layout'
 import { useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from '../../shell/context'
+import { useVideoPlayer } from '../../shell/video'
 import { useFeatures } from '../../shell/features'
 import { useLiveEvent } from '../../shell/live'
 import { ArticleList, type ListState } from './ArticleList'
@@ -79,6 +80,8 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   const [savingNote, setSavingNote] = useState(false)
   const [cardSource, setCardSource] = useState<{ title: string; text: string; id: string; url: string } | null>(null)
   const [pasteVideoOpen, setPasteVideoOpen] = useState(false)
+  const [knownVideoIds, setKnownVideoIds] = useState<Record<string, boolean>>({})
+  const videoPlayer = useVideoPlayer()
   const [companion, setCompanion] = useState(() => localStorage.getItem('dashbord_rss_companion') === '1')
   const [ask, setAsk] = useState<{ quote: string; prompt?: string; seq: number } | null>(null)
   useEffect(() => {
@@ -448,7 +451,9 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
         </div>
         <div className={`h-full min-w-0 flex-1 bg-canvas ${activeId ? 'block' : 'hidden xl:block'}`}>
           {activeId ? (
-            (list.items || []).find((x) => x.id === activeId)?.media_kind === 'video' ? (
+            (list.items || []).find((x) => x.id === activeId)?.media_kind === 'video' ||
+            knownVideoIds[activeId] ||
+            videoPlayer.track?.articleId === activeId ? (
               <VideoReader
                 key={activeId}
                 id={activeId}
@@ -600,6 +605,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
         <PasteVideoDialog
           onClose={() => setPasteVideoOpen(false)}
           onAdded={(aid) => {
+            setKnownVideoIds((m) => ({ ...m, [aid]: true }))
             loadFeeds()
             loadList()
             setActiveId(aid)

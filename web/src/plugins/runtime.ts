@@ -1,7 +1,7 @@
 import { api } from '../api'
 import { openLink } from '../shell/live'
-import { clearRuntime, getPluginsState, pluginsSettled, SAFE_MODE, setPluginContext, subscribePlugins, updateRuntime, type MountFn } from './store'
-import type { CleanupFn, DashbordPluginContext, DashbordPluginModule, FetchInit, FetchResult, NetFetchInit, PluginInfo, StorageChange } from './types'
+import { clearRuntime, getPluginsState, isConnector, pluginsSettled, SAFE_MODE, setPluginContext, subscribePlugins, updateRuntime, type MountFn } from './store'
+import type { CleanupFn, ConnectorChannel, ConnectorRuntimeInfo, ConnectorStatusInfo, DashbordPluginContext, DashbordPluginModule, FetchInit, FetchResult, NetFetchInit, PluginInfo, StorageChange } from './types'
 
 /*
  * Plugin runtime (docs/plans/Dashbord 插件系统架构设计方案.md §6.1–6.4).
@@ -159,8 +159,13 @@ export function dispatchLive(m: PluginLiveMessage) {
 
 // ---------------------------------------------------------------- host API
 
-async function host<T>(pid: string, path: string, init?: RequestInit): Promise<T> {
-  return api<T>(`/api/plugin-host/v1/${encodeURIComponent(pid)}${path}`, {
+/** Host API base of an entry: plugins and dynamic connectors have separate, permission-checked endpoints. */
+function hostBase(p: Pick<PluginInfo, 'kind' | 'id'>): string {
+  return `/api/${isConnector(p) ? 'connector-host' : 'plugin-host'}/v1/${encodeURIComponent(p.id)}`
+}
+
+async function host<T>(base: string, path: string, init?: RequestInit): Promise<T> {
+  return api<T>(`${base}${path}`, {
     ...init,
     headers: { 'X-Dashbord-Tab': TAB_ID, ...(init?.headers || {}) },
   })
@@ -173,7 +178,7 @@ const NULL_BODY_STATUS = new Set([101, 103, 204, 205, 304])
  * ctx.net.fetch: sends the request through /fetch/stream and rebuilds the upstream response from
  * the X-Plugin-Fetch-* headers, streaming the body through unchanged.
  */
-async function netFetch(pid: string, input: string | URL | Request, init?: NetFetchInit): Promise<Response> {
+async function netFetch(base: string, input: string | URL | Request, init?: NetFetchInit): Promise<Response> {
   const { timeoutMs, ...rest } = init || {}
   const req = new Request(input, rest)
   const headers: Record<string, string> = {}
@@ -182,7 +187,7 @@ async function netFetch(pid: string, input: string | URL | Request, init?: NetFe
   })
   const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer()
   const meta = JSON.stringify({ url: req.url, method: req.method, headers, timeout_ms: timeoutMs })
-  const res = await fetch(`/api/plugin-host/v1/${encodeURIComponent(pid)}/fetch/stream`, {
+  const res = await fetch(`${base}/fetch/stream`, {
     method: 'POST',
     headers: { 'X-Dashbord-Tab': TAB_ID, 'X-Plugin-Fetch': encodeURIComponent(meta), 'Content-Type': 'application/octet-stream' },
     body: body && body.byteLength ? body : undefined,
@@ -232,12 +237,69 @@ function addTo<T>(map: Map<string, Set<T>>, id: string, v: T): CleanupFn {
 
 export function assetURL(p: PluginInfo, path: string): string {
   const clean = path.replace(/^\.?\/+/, '')
+  // Connector assets are proxied from the external program; the UI nonce is part of the path.
+  if (isConnector(p)) return `${p.asset_base}${clean}`
   const base = p.asset_base || `/plugins/${p.id}/${p.version}/`
   return p.source === 'dev' ? `${base}${clean}?v=${p.reload_nonce || 0}` : `${base}${clean}`
 }
 
+// ---------------------------------------------------------------- ctx.connector
+
+function connectorInfo(id: string) {
+  return getPluginsState().connectors.find((c) => c.id === id)
+}
+
+function connectorStatus(id: string): ConnectorStatusInfo {
+  const c = connectorInfo(id)
+  return c ? c.status : { state: 'unknown' }
+}
+
+function runtimeOf(r: any, mode: 'external' | 'service'): ConnectorRuntimeInfo {
+  return { mode, state: r?.state || 'unknown', services: r?.services || [] }
+}
+
+function makeConnectorChannel(id: string, track: (fn: CleanupFn) => CleanupFn): ConnectorChannel {
+  const enc = encodeURIComponent(id)
+  const mode = () => (connectorInfo(id)?.local?.runtime_mode === 'service' ? 'service' : 'external')
+  return {
+    fetch: (path, init) => {
+      const clean = String(path).replace(/^\/+/, '')
+      const headers = new Headers(init?.headers)
+      return fetch(`/api/x/${enc}/${clean}`, { ...init, headers, credentials: 'same-origin' })
+    },
+    getStatus: () => connectorStatus(id),
+    onStatusChange: (cb) => {
+      let last = JSON.stringify(connectorStatus(id))
+      return track(
+        subscribePlugins(() => {
+          const now = connectorStatus(id)
+          const key = JSON.stringify(now)
+          if (key === last) return
+          last = key
+          try {
+            cb(now)
+          } catch (e) {
+            console.error(`[connector ${id}] onStatusChange`, e)
+          }
+        }),
+      )
+    },
+    getRuntime: async () => runtimeOf((await api<{ runtime: any }>(`/api/connectors/dynamic/${enc}/runtime`)).runtime, mode()),
+    controlService: async (action) =>
+      runtimeOf((await api<{ runtime: any }>(`/api/connectors/dynamic/${enc}/service`, { method: 'POST', body: JSON.stringify({ action }) })).runtime, mode()),
+    openSettings: () => window.dispatchEvent(new CustomEvent(OPEN_CONNECTORS_EVENT, { detail: `connector:${id}` })),
+  }
+}
+
+/** Fired on window with detail = extension-center focus ("connector:<id>"); the shell opens the dialog. */
+export const OPEN_CONNECTORS_EVENT = 'dashbord:open-connectors'
+
 function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
   const pid = p.id
+  const base = hostBase(p)
+  const conn = isConnector(p)
+  const memStore = new Map<string, unknown>()
+  const unsupported = (what: string) => () => Promise.reject(new Error(`外部连接器不支持 ${what}：数据请保存在外部程序中（ctx.connector.fetch）`))
   const track = (fn: CleanupFn): CleanupFn => {
     a.disposers.add(fn)
     return () => {
@@ -285,29 +347,28 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
     runAsLeader: (key, fn) => track(runAsLeader(pid, key, fn)),
     onHostEvent: (type, cb) => track(addTo(hostListeners, pid, { type, cb })),
 
-    getSettings: async <T,>() => (await host<{ values: T }>(pid, '/settings')).values,
+    getSettings: async <T,>() => (await host<{ values: T }>(base, '/settings')).values,
 
     storage: {
       get: async <T,>(key: string) => {
-        const r = await host<{ value: T | null; exists: boolean }>(pid, `/kv/${encodeURIComponent(key)}`)
+        const r = await host<{ value: T | null; exists: boolean }>(base, `/kv/${encodeURIComponent(key)}`)
         return r.exists ? r.value : null
       },
       set: async (key, value, opts) => {
-        await host(pid, `/kv/${encodeURIComponent(key)}`, json('PUT', { value, secret: !!opts?.secret, local_only: !!opts?.localOnly }))
+        await host(base, `/kv/${encodeURIComponent(key)}`, json('PUT', { value, secret: !!opts?.secret, local_only: !!opts?.localOnly }))
       },
       remove: async (key) => {
-        await host(pid, `/kv/${encodeURIComponent(key)}`, json('DELETE'))
+        await host(base, `/kv/${encodeURIComponent(key)}`, json('DELETE'))
       },
-      keys: async () => (await host<{ items: { key: string }[] }>(pid, '/kv')).items.map((i) => i.key),
+      keys: async () => (await host<{ items: { key: string }[] }>(base, '/kv')).items.map((i) => i.key),
       onChange: (cb) => track(addTo(storageListeners, pid, cb)),
     },
 
     net: {
-      fetch: (input, init) => netFetch(pid, input, init),
+      fetch: (input, init) => netFetch(base, input, init),
     },
     fetch: (url: string, init?: FetchInit) =>
-      host<FetchResult>(
-        pid,
+      host<FetchResult>(base,
         '/fetch',
         json('POST', {
           url,
@@ -320,51 +381,70 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
         }),
       ),
     notify: async (input) => {
-      await host(pid, '/notify', json('POST', input))
+      await host(base, '/notify', json('POST', input))
     },
     tasks: {
-      start: async (input) => (await host<{ id: string }>(pid, '/tasks', json('POST', input))).id,
+      start: async (input) => (await host<{ id: string }>(base, '/tasks', json('POST', input))).id,
       update: async (taskId, patch) => {
-        await host(pid, `/tasks/${encodeURIComponent(taskId)}`, json('PATCH', patch))
+        await host(base, `/tasks/${encodeURIComponent(taskId)}`, json('PATCH', patch))
       },
     },
     activity: {
       log: async (input) => {
-        await host(pid, '/activity', json('POST', { ...input, title: input.summary }))
+        await host(base, '/activity', json('POST', { ...input, title: input.summary }))
       },
     },
     schedule: {
-      listEvents: async (from, to) => (await host<{ occurrences: any[] }>(pid, `/schedule/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)).occurrences || [],
-      createEvent: (ev) => host(pid, '/schedule/events', json('POST', ev)),
+      listEvents: async (from, to) => (await host<{ occurrences: any[] }>(base, `/schedule/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)).occurrences || [],
+      createEvent: (ev) => host(base, '/schedule/events', json('POST', ev)),
       upsertExternalItem: async (externalId, it) => {
-        await host(
-          pid,
+        await host(base,
           `/schedule/external/${encodeURIComponent(externalId)}`,
           json('PUT', { title: it.title, start_at: it.startAt, end_at: it.endAt, all_day: it.allDay, remind_min: it.remindMin, done: it.done, tab: it.tab, ref: it.ref }),
         )
       },
       deleteExternalItem: async (externalId) => {
-        await host(pid, `/schedule/external/${encodeURIComponent(externalId)}`, json('DELETE'))
+        await host(base, `/schedule/external/${encodeURIComponent(externalId)}`, json('DELETE'))
       },
     },
     todos: {
-      list: async (params) => (await host<{ todos: any[] }>(pid, `/todos${params ? '?' + new URLSearchParams(params).toString() : ''}`)).todos || [],
-      create: (todo) => host(pid, '/todos', json('POST', todo)),
-      update: (id, patch) => host(pid, `/todos/${encodeURIComponent(id)}`, json('PUT', patch)),
+      list: async (params) => (await host<{ todos: any[] }>(base, `/todos${params ? '?' + new URLSearchParams(params).toString() : ''}`)).todos || [],
+      create: (todo) => host(base, '/todos', json('POST', todo)),
+      update: (id, patch) => host(base, `/todos/${encodeURIComponent(id)}`, json('PUT', patch)),
       remove: async (id) => {
-        await host(pid, `/todos/${encodeURIComponent(id)}`, json('DELETE'))
+        await host(base, `/todos/${encodeURIComponent(id)}`, json('DELETE'))
       },
     },
     notes: {
-      search: async (q) => (await host<{ notes: any[] }>(pid, `/notes?q=${encodeURIComponent(q)}`)).notes,
-      create: (input) => host(pid, '/notes', json('POST', { parent_id: input.parentId, title: input.title, markdown: input.markdown })),
-      append: (noteId, markdown) => host(pid, `/notes/${encodeURIComponent(noteId)}/append`, json('POST', { markdown })),
+      search: async (q) => (await host<{ notes: any[] }>(base, `/notes?q=${encodeURIComponent(q)}`)).notes,
+      create: (input) => host(base, '/notes', json('POST', { parent_id: input.parentId, title: input.title, markdown: input.markdown })),
+      append: (noteId, markdown) => host(base, `/notes/${encodeURIComponent(noteId)}/append`, json('POST', { markdown })),
     },
   }
   if (p.granted_perms.includes('ai:invoke')) {
     ctx.ai = {
-      complete: (input) => host(pid, '/ai/complete', json('POST', { system: input.system, prompt: input.prompt, max_tokens: input.maxTokens })),
+      complete: (input) => host(base, '/ai/complete', json('POST', { system: input.system, prompt: input.prompt, max_tokens: input.maxTokens })),
     }
+  }
+  if (conn) {
+    // External connectors keep their data and configuration in the external program: no host KV,
+    // no declarative settings, no projected calendar items (plan §6.1). storage is an in-memory
+    // stand-in so code shared with a plugin build does not crash; it warns once.
+    let warned = false
+    const warn = () => {
+      if (!warned) console.warn(`[connector ${pid}] ctx.storage 仅在内存中保存（外部连接器的数据应保存在外部程序里）`)
+      warned = true
+    }
+    ctx.storage = {
+      get: async <T,>(key: string) => (warn(), (memStore.has(key) ? (memStore.get(key) as T) : null)),
+      set: async (key, value) => void (warn(), memStore.set(key, value)),
+      remove: async (key) => void memStore.delete(key),
+      keys: async () => [...memStore.keys()],
+      onChange: () => () => {},
+    }
+    ctx.getSettings = async <T,>() => ({}) as T
+    ctx.schedule = { ...ctx.schedule, upsertExternalItem: unsupported('日程外部项'), deleteExternalItem: unsupported('日程外部项') }
+    ctx.connector = makeConnectorChannel(pid, track)
   }
   return Object.freeze(ctx)
 }
@@ -377,6 +457,9 @@ function signature(p: PluginInfo): string {
 }
 
 function shouldRun(p: PluginInfo): boolean {
+  // A connector's ESM is loaded only when it is enabled and trusted on this device and its program
+  // answers; offline / pending connectors get host-rendered placeholders instead (plan §6.3).
+  if (isConnector(p) && (p.connector?.local_state !== 'enabled' || p.connector?.status.state !== 'ok')) return false
   return p.enabled && p.install_state === 'ready' && !!p.manifest?.entry
 }
 
@@ -420,7 +503,7 @@ async function activate(p: PluginInfo) {
   active.set(p.id, a)
   clearRuntime(p.id, { status: 'loading' })
   try {
-    const url = assetURL(p, p.manifest.entry) + (p.source === 'dev' ? '' : `?v=${p.reload_nonce || 0}`)
+    const url = assetURL(p, p.manifest.entry) + (p.source === 'dev' || isConnector(p) ? '' : `?v=${p.reload_nonce || 0}`)
     const mod = (await withTimeout(import(/* @vite-ignore */ url), ACTIVATE_TIMEOUT, '加载超时（10 秒）')) as DashbordPluginModule
     if (active.get(p.id) !== a) return // superseded while loading
     if (typeof mod?.activate !== 'function') throw new Error('入口模块没有导出 activate(ctx)')

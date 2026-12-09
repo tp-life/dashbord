@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
-import { CheckCircle2, History, Loader2, Plug, Puzzle, RefreshCw, X, XCircle } from 'lucide-react'
+import { CheckCircle2, History, Loader2, Plug, Plus, Puzzle, RefreshCw, X, XCircle } from 'lucide-react'
 import { api, formatTime } from '../api'
 import { InstallPanel } from './InstallPanel'
 import { useEscape } from '../hooks/useEscape'
@@ -14,6 +14,8 @@ import {
   useConnectorStates,
 } from './ConnectorRuntime'
 import { ModalShell } from '../ui/modal'
+import { refreshConnectors, usePlugins } from '../plugins/store'
+import { AddConnectorWizard, DynamicConnectorDetail, DynamicConnectorListItem } from './DynamicConnectors'
 
 export interface ConnectorField {
   key: string
@@ -96,13 +98,24 @@ const PluginsPanel = lazy(() => import('../plugins/PluginsPanel').then((m) => ({
 
 /**
  * 扩展中心: external tools (configure, test and enable integrations; the cross-module event log) and
- * frontend plugins. focus "plugins" / "plugin:<id>" opens the plugins tab (on that plugin).
+ * frontend plugins. focus "plugins" / "plugin:<id>" opens the plugins tab (on that plugin);
+ * "connector:<id>" opens a dynamic external connector, "connector:new" the add wizard.
  */
 export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) {
   const pluginFocus = focus === 'plugins' || focus?.startsWith('plugin:')
   const [section, setSection] = useState<'connectors' | 'plugins'>(pluginFocus ? 'plugins' : 'connectors')
   const [list, setList] = useState<ConnectorView[] | null>(null)
-  const [selected, setSelected] = useState<string>(pluginFocus ? '' : focus || '')
+  // Selection: a builtin integration ID, "dyn:<id>" for a dynamic connector, or "add".
+  const [selected, setSelected] = useState<string>(
+    pluginFocus ? '' : focus === 'connector:new' ? 'add' : focus?.startsWith('connector:') ? 'dyn:' + focus.slice(10) : focus || '',
+  )
+  const { connectors: dynamic, connectorsLoaded } = usePlugins()
+  useEffect(() => {
+    void refreshConnectors()
+  }, [])
+  // Pending registrations (synced from other devices) first, then by name.
+  const dynList = useMemo(() => [...dynamic].sort((a, b) => Number(b.local_state.startsWith('pending')) - Number(a.local_state.startsWith('pending')) || a.name.localeCompare(b.name)), [dynamic])
+  const currentDyn = selected.startsWith('dyn:') ? dynamic.find((c) => 'dyn:' + c.id === selected) : undefined
   const [view, setView] = useState<'config' | 'log'>('config')
   const [hosts, setHosts] = useState<{ id: string; name: string; host: string }[]>([])
   useEscape(true, onClose)
@@ -125,6 +138,10 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
   }, [load])
 
   const current = list?.find((c) => c.spec.id === selected) || null
+  useEffect(() => {
+    // A dynamic connector deleted elsewhere (or from sync) leaves the selection dangling.
+    if (connectorsLoaded && selected.startsWith('dyn:') && !currentDyn) setSelected(list?.[0]?.spec.id || '')
+  }, [connectorsLoaded, selected, currentDyn, list])
   const [states, reloadStates] = useConnectorStates(list)
   const stateOf = (id: string) => states?.find((s) => s.id === id)
   // Runtime can change outside the dialog (a service stopped from 本机服务, a tool crashing).
@@ -159,7 +176,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
               ))}
             </div>
             <span className="hidden truncate text-[12px] font-normal text-muted md:inline">
-              {section === 'connectors' ? '独立运行的本机工具，经 API 或命令行接入 Dashbord' : '在面板里运行的扩展：页面、工作台组件、右侧面板与笔记引用'}
+              {section === 'connectors' ? '独立运行的外部程序，经 API 接入 Dashbord，可注入自己的界面' : '在面板里运行的扩展：页面、工作台组件、右侧面板与笔记引用'}
             </span>
           </div>
           <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
@@ -199,6 +216,30 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
                 <div className="mt-0.5 hidden text-[11px] text-muted md:block">{KIND_LABEL[c.spec.kind] || c.spec.kind}</div>
               </button>
             ))}
+            <div className="hidden px-3 pb-0.5 pt-3 text-[11px] font-medium text-muted-soft md:block">外部程序</div>
+            {dynList.map((c) => (
+              <DynamicConnectorListItem
+                key={c.id}
+                c={c}
+                active={view === 'config' && selected === 'dyn:' + c.id}
+                onSelect={() => {
+                  setSelected('dyn:' + c.id)
+                  setView('config')
+                }}
+              />
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setSelected('add')
+                setView('config')
+              }}
+              className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-dashed px-3 py-2 text-left text-xs transition md:w-full ${
+                view === 'config' && selected === 'add' ? 'border-primary text-primary' : 'border-hairline text-muted hover:border-hairline-strong hover:text-ink'
+              }`}
+            >
+              <Plus className="h-3.5 w-3.5" /> 添加外部连接器
+            </button>
             <div className="my-2 hidden border-t border-hairline-soft md:block" />
             <button
               type="button"
@@ -214,6 +255,25 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
           <div className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-5">
             {view === 'log' ? (
               <EventLog />
+            ) : selected === 'add' ? (
+              <AddConnectorWizard
+                onDone={(id) => {
+                  setSelected('dyn:' + id)
+                  onChanged()
+                }}
+                onCancel={() => setSelected(list?.[0]?.spec.id || '')}
+                onNotify={onNotify}
+              />
+            ) : currentDyn ? (
+              <DynamicConnectorDetail
+                key={currentDyn.id}
+                c={currentDyn}
+                onRemoved={() => {
+                  setSelected(list?.[0]?.spec.id || '')
+                  onChanged()
+                }}
+                onNotify={onNotify}
+              />
             ) : current ? (
               <ConnectorForm
                 key={current.spec.id + current.updated_at}

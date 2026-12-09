@@ -20,6 +20,7 @@ import {
   List,
   Mail,
   Music,
+  Plug,
   Puzzle,
   Radio,
   Settings,
@@ -58,6 +59,7 @@ const ICONS: Record<string, any> = {
   list: List,
   mail: Mail,
   music: Music,
+  plug: Plug,
   puzzle: Puzzle,
   radio: Radio,
   settings: Settings,
@@ -74,11 +76,14 @@ const ICONS: Record<string, any> = {
 /** Icon component for a manifest icon: a lucide name, or a package image path ("icon.svg"). */
 export function pluginIcon(p: PluginInfo | undefined, name?: string): any {
   const n = name ?? p?.manifest.contributes?.page?.icon ?? p?.manifest.icon
-  if (!n) return Puzzle
+  const fallback = p?.kind === 'connector' ? Plug : Puzzle
+  if (!n) return fallback
   if (p && /\.(svg|png|webp)$/i.test(n)) {
+    // A connector's image icon is proxied from its program: only usable while it is reachable.
+    if (p.kind === 'connector' && (p.connector?.local_state !== 'enabled' || p.connector?.status.state !== 'ok')) return fallback
     const src = assetURL(p, n)
     const Img = ({ className }: { className?: string }) => <img src={src} alt="" className={className} draggable={false} />
     return Img
   }
-  return ICONS[n] || Puzzle
+  return ICONS[n] || fallback
 }

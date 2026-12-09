@@ -11,8 +11,14 @@ import (
 // layout) before its row or files arrive here, or the plugins sync module may be off.
 const PluginBlockPrefix = "plugin:"
 
+// ConnectorBlockPrefix marks dynamic external connector blocks ("connector:<id>:<widget>") and
+// rail entries ("connector:<id>"); kept like plugin blocks (the registration may arrive later
+// through sync, or be pending local enablement on this device).
+const ConnectorBlockPrefix = "connector:"
+
 func isPluginBlock(id string) bool {
-	return strings.HasPrefix(id, PluginBlockPrefix) && len(id) > len(PluginBlockPrefix)
+	return (strings.HasPrefix(id, PluginBlockPrefix) && len(id) > len(PluginBlockPrefix)) ||
+		(strings.HasPrefix(id, ConnectorBlockPrefix) && len(id) > len(ConnectorBlockPrefix))
 }
 
 // Layout is the arrangement of the blocks currently shown on the workbench home page: Order lists

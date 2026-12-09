@@ -1,8 +1,9 @@
-import { CloudDownload, Loader2, Puzzle } from 'lucide-react'
+import { CloudDownload, Loader2, Plug, Puzzle } from 'lucide-react'
 import { useShell } from '../shell/context'
 import { PluginError, PluginMount } from './PluginMount'
 import { restartPlugin } from './runtime'
-import { SAFE_MODE, type PluginRuntime } from './store'
+import { extKey, isConnector, SAFE_MODE, type PluginRuntime } from './store'
+import { ConnectorCompactPlaceholder, connectorReady } from './ConnectorPlaceholder'
 import type { PluginInfo, PluginManifest } from './types'
 
 type Widget = NonNullable<PluginManifest['contributes']['widgets']>[number]
@@ -25,16 +26,19 @@ export function PluginWidget({
 }) {
   const { openConnectors } = useShell()
   const mount = rt?.widgets[w.id]
+  const conn = isConnector(p) ? p.connector : undefined
   let body: React.ReactNode
   if (editing) {
-    body = <div className="px-3 py-6 text-center text-[12px] text-muted">{p.name} · 插件组件</div>
+    body = <div className="px-3 py-6 text-center text-[12px] text-muted">{p.name} · {conn ? '外部连接器组件' : '插件组件'}</div>
   } else if (SAFE_MODE) {
     body = <div className="px-3 py-6 text-center text-[12px] text-muted">安全模式：未加载插件</div>
+  } else if (conn && !connectorReady(conn)) {
+    body = <ConnectorCompactPlaceholder c={conn} />
   } else if (p.install_state !== 'ready') {
     body = (
       <button
         type="button"
-        onClick={() => openConnectors(`plugin:${p.id}`)}
+        onClick={() => openConnectors(extKey(p))}
         className="flex w-full flex-col items-center gap-1.5 px-3 py-6 text-center text-[12px] text-muted hover:text-ink"
       >
         <CloudDownload className="h-4 w-4" />
@@ -65,8 +69,8 @@ export function PluginWidget({
         <h3 className="flex min-w-0 items-center gap-2 text-[13px]">
           <span className="truncate">{w.title}</span>
         </h3>
-        <span className="flex shrink-0 items-center gap-1 text-[11px] text-muted-soft" title={`来自插件 ${p.name}`}>
-          <Puzzle className="h-3 w-3" />
+        <span className="flex min-w-0 shrink items-center gap-1 truncate text-[11px] text-muted-soft" title={`来自${conn ? '外部连接器' : '插件'} ${p.name}`}>
+          {conn ? <Plug className="h-3 w-3 shrink-0" /> : <Puzzle className="h-3 w-3 shrink-0" />}
           {p.name}
         </span>
       </div>

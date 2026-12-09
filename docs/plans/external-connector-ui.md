@@ -512,3 +512,42 @@ export interface DashbordConnectorContext extends Omit<DashbordPluginContext, 's
 ### Phase 4（可选）
 - 声明式一键安装（docker / brew / github_release + sha256 校验）。
 - 内置连接器 `ExternalUIProvider` 覆盖试点。
+
+---
+
+## 10. 实施进度与偏差记录（2026-12-09）
+
+**已完成（Phase 1 全部 + Phase 2 的同步与增权审批）**：
+- 后端
+  - `internal/extconn`：清单校验、状态机、探活、清单刷新（ETag）、身份核对、HTTP/SSE 反代、`/connectors-ui/{id}/{nonce}/*` 资源、两步信任确认、服务绑定（经 `localsvc`），测试见 `extconn_test.go`。
+  - `internal/plugins/connector_host.go`：复用插件宿主 API。
+  - `internal/store/dynamic_connectors.go`：两张表。
+- 同步：`connectors` 模块（`internal/syncer/adapters/connectors.go`）。
+  - 字段组为 base、secrets、grants，按组合并。凭据受 `sync_credentials` 控制。
+  - 快照恢复和整机恢复都不触碰本机状态。
+  - 双设备测试 5 项。
+  - SSE 刷新事件为 `connectors.changed`。
+  - 同步设置面板已登记该模块，默认关闭。
+- 前端
+  - 连接器以 `kind: 'connector'` 伪插件的形式并入插件运行时。
+  - 布局 ID 为 `connector:<id>[:<widget>]`。
+  - 页面、二级侧栏、工作台组件、右侧面板、命令面板、侧栏排序均已接入。
+  - 待启用、待确认、离线三种占位（`plugins/ConnectorPlaceholder.tsx`）。
+  - 扩展中心 › 外部程序：添加向导、详情、信任流程、权限、服务控制（`components/DynamicConnectors.tsx`）。
+  - 小屏下使用横向滚动列表和单列表单。
+- 示例与文档
+  - `examples/connectors/task-shelf`（标准库 + SSE + Bearer）。
+  - `docs/connectors.md`。
+  - `sdk/dashbord-connector-sdk.d.ts`。
+- 端到端已验证：探测（含 401 提示）→ 添加 → 代理注入 Token → 资源 → SSE 逐事件刷新 → 组件自动加入工作台 → 停用后代理返回 409 → 删除后程序仍在运行。
+
+**与方案的偏差**：
+1. **接口**：动态连接器使用独立的 `/api/connectors/dynamic` 列表，没有合并进 `GET /api/connectors`。服务和运行态接口挂在 `/connectors/dynamic/{id}/service|runtime` 下。服务控制的能力门控为 `CapLocalInstall`。
+2. **增权**：新版本请求新权限时，没有沿用旧版 UI，而是直接加载新版本，新增能力在批准前由服务端拒绝（宿主身份只携带「已批准 ∩ 清单仍声明」的权限）。这样不需要缓存旧版资源。
+3. **授权合并**：`grants` 按字段组「最后写入者胜」合并，没有做三方集合合并。撤销与新增并发时以较新的一方为准。
+4. **存储**：`ctx.storage` 是内存实现，`getSettings()` 返回 `{}`，连接器权限列表里也去掉了 `storage` 和 `settings`。
+5. **尚未实现**：
+   - 「为它创建服务」（Phase 2）。
+   - 开发模式的自动热重载。目前只有资源 `no-store` 加手动「刷新清单」。
+   - WebSocket 和 iframe（Phase 3）。
+   - 声明式一键安装（Phase 4）。

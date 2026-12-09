@@ -81,6 +81,15 @@ type subscribeReq struct {
 
 // Subscribe adds a feed (resolving web pages to their advertised feed) and fetches it once.
 func (m *Module) Subscribe(ctx context.Context, in subscribeReq) (*store.RSSFeed, error) {
+	if in.Kind == "" || in.Kind == store.FeedKindRSS {
+		detected, isSingle := detectFeedKind(in.URL)
+		if isSingle {
+			return nil, errors.New("这是单个视频链接，请点击左上角视频图标粘贴添加单条视频，或填入频道主页地址订阅整个频道")
+		}
+		if detected != "" && detected != store.FeedKindRSS {
+			in.Kind = detected
+		}
+	}
 	f := store.RSSFeed{Kind: in.Kind, Folder: in.Folder, Title: strings.TrimSpace(in.Title), FullText: in.FullText}
 	var articles []store.RSSArticle
 	res := store.RSSFetchResult{}

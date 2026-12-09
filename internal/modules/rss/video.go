@@ -62,11 +62,15 @@ type VideoSummary struct {
 }
 
 var (
-	ytIDRe       = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
-	biliBVRe     = regexp.MustCompile(`BV[0-9A-Za-z]{10}`)
-	ytChanIDRe   = regexp.MustCompile(`"channelId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"`)
-	ytChanURLRe  = regexp.MustCompile(`youtube\.com/channel/(UC[A-Za-z0-9_-]{22})`)
-	biliMidRe    = regexp.MustCompile(`space\.bilibili\.com/(\d+)`)
+	ytIDRe         = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
+	biliBVRe       = regexp.MustCompile(`BV[0-9A-Za-z]{10}`)
+	ytCanonicalRe  = regexp.MustCompile(`rel=["']canonical["'][^>]*href=["']https?://(?:www\.)?youtube\.com/channel/(UC[A-Za-z0-9_-]{22})`)
+	ytRSSLinkRe    = regexp.MustCompile(`youtube\.com/feeds/videos\.xml\?channel_id=(UC[A-Za-z0-9_-]{22})`)
+	ytExternalIDRe = regexp.MustCompile(`"externalId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"`)
+	ytBrowseIDRe   = regexp.MustCompile(`"browseId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"`)
+	ytChanIDRe     = regexp.MustCompile(`"channelId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"`)
+	ytChanURLRe    = regexp.MustCompile(`youtube\.com/channel/(UC[A-Za-z0-9_-]{22})`)
+	biliMidRe      = regexp.MustCompile(`space\.bilibili\.com/(\d+)`)
 	vttTimeRe    = regexp.MustCompile(`(\d{1,2}:)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(\d{1,2}:)?(\d{2}):(\d{2})[.,](\d{3})`)
 	vttTagRe     = regexp.MustCompile(`<[^>]+>`)
 )
@@ -409,27 +413,82 @@ func (m *Module) fetchBilibiliMeta(ctx context.Context, bvid string) (title, aut
 	return
 }
 
-// resolveYouTubeChannelFeed converts a YouTube channel URL (@handle or /channel/UC...) to its official Atom feed.
+// detectFeedKind inspects a raw subscription URL and infers whether it is a YouTube channel,
+// Bilibili UP space, generic RSS feed, or a single video URL that should be added via video paste.
+func detectFeedKind(rawURL string) (kind string, isSingleVideo bool) {
+	uStr := strings.TrimSpace(rawURL)
+	if uStr == "" {
+		return store.FeedKindRSS, false
+	}
+	if !strings.Contains(uStr, "://") {
+		uStr = "https://" + uStr
+	}
+	if _, err := ParseVideoURL(uStr); err == nil {
+		return "", true
+	}
+	u, err := url.Parse(uStr)
+	if err != nil || u.Host == "" {
+		return store.FeedKindRSS, false
+	}
+	host := strings.ToLower(strings.TrimPrefix(u.Hostname(), "www."))
+	host = strings.TrimPrefix(host, "m.")
+	switch {
+	case host == "youtube.com" || host == "youtube-nocookie.com":
+		return store.FeedKindYouTube, false
+	case host == "space.bilibili.com" && biliMidRe.MatchString(uStr):
+		return store.FeedKindBilibili, false
+	case host == "b23.tv":
+		return "", true
+	default:
+		return store.FeedKindRSS, false
+	}
+}
+
+// extractYouTubeChannelID finds the channel's own UC... identifier from a YouTube channel page HTML.
+func extractYouTubeChannelID(html string) string {
+	for _, re := range []*regexp.Regexp{ytCanonicalRe, ytRSSLinkRe, ytExternalIDRe, ytBrowseIDRe, ytChanIDRe} {
+		if m := re.FindStringSubmatch(html); len(m) == 2 {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+// resolveYouTubeChannelFeed converts a YouTube channel/playlist URL (@handle, /channel/UC..., /c/..., /user/..., /playlist?list=...) to its official Atom feed.
 func (m *Module) resolveYouTubeChannelFeed(ctx context.Context, rawURL string) (string, error) {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return "", errors.New("请输入有效的 YouTube 频道地址")
+	}
+	if !strings.Contains(rawURL, "://") {
+		rawURL = "https://" + rawURL
+	}
 	if strings.Contains(rawURL, "youtube.com/feeds/videos.xml") {
 		return rawURL, nil
 	}
 	if m := ytChanURLRe.FindStringSubmatch(rawURL); len(m) == 2 {
 		return "https://www.youtube.com/feeds/videos.xml?channel_id=" + m[1], nil
 	}
+	if u, err := url.Parse(rawURL); err == nil {
+		if listID := strings.TrimSpace(u.Query().Get("list")); listID != "" && strings.HasPrefix(u.Path, "/playlist") {
+			return "https://www.youtube.com/feeds/videos.xml?playlist_id=" + url.QueryEscape(listID), nil
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; Dashbord/1.0)")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("Cookie", "CONSENT=PENDING+987; SOCS=CAI")
 	resp, err := m.client.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if m := ytChanIDRe.FindStringSubmatch(string(body)); len(m) == 2 {
-		return "https://www.youtube.com/feeds/videos.xml?channel_id=" + m[1], nil
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if chanID := extractYouTubeChannelID(string(body)); chanID != "" {
+		return "https://www.youtube.com/feeds/videos.xml?channel_id=" + chanID, nil
 	}
 	return "", errors.New("无法从页面解析 YouTube channel_id，请直接填入频道 /channel/UC... 地址或 feeds/videos.xml 地址")
 }

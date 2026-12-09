@@ -57,7 +57,8 @@ const STATE_PILL: Record<string, { tone: 'ok' | 'warn' | 'error' | 'info' | 'neu
 const SOURCE_LABEL: Record<string, string> = { github: 'GitHub', local: '本地 zip', dev: '开发目录' }
 
 export function PluginsPanel({ focus }: { focus?: string }) {
-  const { plugins, loaded, permLabels, hostVersion, runtime } = usePlugins()
+  // Dynamic external connectors share the runtime but are managed in the 外部连接器 tab.
+  const { installed: plugins, loaded, permLabels, hostVersion, runtime } = usePlugins()
   const [selected, setSelected] = useState<string>(focus || '')
   const [installing, setInstalling] = useState(false)
   useEffect(() => {

@@ -110,11 +110,22 @@ export function useSwitcherModules(): SwitcherMeta[] {
     const pages: SwitcherMeta[] = pagePlugins(plugins).map((p) => {
       const page = p.manifest.contributes!.page!
       const rt = plugins.runtime[p.id]
-      const state = p.install_state !== 'ready' ? 'unknown' : rt?.status === 'error' ? 'error' : undefined
+      const c = p.kind === 'connector' ? p.connector : undefined
+      const state = c
+        ? c.local_state !== 'enabled'
+          ? 'unknown'
+          : c.status.state === 'error' || rt?.status === 'error'
+            ? 'error'
+            : undefined
+        : p.install_state !== 'ready'
+          ? 'unknown'
+          : rt?.status === 'error'
+            ? 'error'
+            : undefined
       return {
         id: p.id,
         label: page.title || p.name,
-        sub: page.sub || p.description || '插件',
+        sub: page.sub || p.description || (c ? '外部连接器' : '插件'),
         icon: pluginIcon(p, page.icon),
         group: '扩展' as SidebarGroup,
         state,

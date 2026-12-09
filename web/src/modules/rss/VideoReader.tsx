@@ -1,7 +1,23 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AlertTriangle, ArrowLeft, ExternalLink, Layers, Loader2, NotebookPen, Play, RefreshCw, Sparkles, Star, Video } from 'lucide-react'
+import {
+  AlertTriangle,
+  ArrowDownToLine,
+  ArrowLeft,
+  ExternalLink,
+  Layers,
+  Loader2,
+  Maximize2,
+  NotebookPen,
+  PictureInPicture2,
+  Play,
+  RefreshCw,
+  Sparkles,
+  Star,
+  Video,
+} from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { useFeatures } from '../../shell/features'
+import { useVideoPlayer, type VideoPlatform, type VideoTrack } from '../../shell/video'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { Dialog, Field } from '../../ui/forms'
 import { Card, EmptyState, Notice, Pill, SearchField, Segmented } from '../../ui/kit'
@@ -34,9 +50,9 @@ export function VideoReader({
 }) {
   const { notify } = useShell()
   const { enabled } = useFeatures()
+  const videoPlayer = useVideoPlayer()
   const [article, setArticle] = useState<ArticleDetail | null>(null)
   const [tab, setTab] = useState<'summary' | 'chapters' | 'subtitles'>('summary')
-  const [seekSec, setSeekSec] = useState(0)
   const [subStatus, setSubStatus] = useState<'loading' | 'ok' | 'none' | 'error'>('loading')
   const [subErr, setSubErr] = useState('')
   const [subLang, setSubLang] = useState('')
@@ -46,12 +62,12 @@ export function VideoReader({
   const [sumLoading, setSumLoading] = useState(false)
   const [savingNote, setSavingNote] = useState(false)
   const [cardsOpen, setCardsOpen] = useState(false)
-  const iframeRef = useRef<HTMLIFrameElement | null>(null)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const slotRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     setArticle(null)
     setSummary(null)
-    setSeekSec(0)
     setSubStatus('loading')
     rssApi
       .article(id)
@@ -78,28 +94,64 @@ export function VideoReader({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
 
-  const [platform, vid] = useMemo(() => {
-    const raw = article?.video_id || ''
+  const videoTrack = useMemo<VideoTrack | null>(() => {
+    if (!article) return null
+    const raw = article.video_id || ''
     const idx = raw.indexOf(':')
-    return idx > 0 ? [raw.slice(0, idx), raw.slice(idx + 1)] : ['', '']
-  }, [article?.video_id])
+    if (idx <= 0) return null
+    const platform = raw.slice(0, idx)
+    const videoId = raw.slice(idx + 1)
+    if ((platform !== 'youtube' && platform !== 'bilibili') || !videoId) return null
+    return {
+      articleId: article.id,
+      platform: platform as VideoPlatform,
+      videoId,
+      title: articleTitle(article),
+      feedTitle: article.feed_title,
+      articleUrl: article.url,
+      image: article.image,
+    }
+  }, [article])
+
+  // Attach this video to the global persistent video player (unless another video is actively floating).
+  useEffect(() => {
+    if (!videoTrack) return
+    videoPlayer.attachInline(videoTrack)
+  }, [videoTrack, videoPlayer.attachInline])
+
+  // Register inline video slot geometry so the single persistent iframe docks over it seamlessly.
+  useEffect(() => {
+    if (!article || !videoTrack || !slotRef.current) return
+    const slotEl = slotRef.current
+    videoPlayer.registerSlot({
+      articleId: article.id,
+      slotEl,
+      scrollEl: scrollRef.current,
+    })
+    return () => {
+      videoPlayer.unregisterSlot(article.id, slotEl)
+    }
+  }, [article?.id, videoTrack?.videoId, videoPlayer.registerSlot, videoPlayer.unregisterSlot])
+
+  const isCurrent = Boolean(article && videoPlayer.track?.articleId === article.id)
+  const isInlineActive = isCurrent && videoPlayer.mode === 'inline'
 
   const seekTo = (sec: number) => {
-    setSeekSec(sec)
-    if (platform === 'youtube' && iframeRef.current?.contentWindow) {
-      iframeRef.current.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'seekTo', args: [sec, true] }), '*')
-    }
+    if (!videoTrack) return
+    videoPlayer.seekTo(sec, videoTrack)
   }
 
-  const embedUrl = useMemo(() => {
-    if (platform === 'youtube' && vid) {
-      return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(vid)}?enablejsapi=1&rel=0&start=${Math.floor(seekSec)}`
-    }
-    if (platform === 'bilibili' && vid) {
-      return `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(vid)}&high_quality=1&danmaku=0&t=${Math.floor(seekSec)}`
-    }
-    return ''
-  }, [platform, vid, seekSec])
+  const openMini = () => {
+    if (!videoTrack) return
+    if (isCurrent) videoPlayer.toMini(true)
+    else videoPlayer.playVideo(videoTrack, 'mini')
+  }
+
+  const openExpanded = () => {
+    if (!videoTrack) return
+    if (isCurrent) videoPlayer.toExpanded()
+    else videoPlayer.playVideo(videoTrack, 'expanded')
+  }
 
   const genSummary = async (force = false) => {
     setSumLoading(true)
@@ -141,6 +193,28 @@ export function VideoReader({
             <h2 className="truncate text-[14px] font-semibold text-ink">{articleTitle(article)}</h2>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            {videoTrack && (
+              <>
+                <button
+                  type="button"
+                  className={`ui-icon-btn ${isCurrent && (videoPlayer.mode === 'mini' || videoPlayer.mode === 'collapsed') ? 'bg-primary-soft text-primary-ink' : ''}`}
+                  aria-label="小屏播放"
+                  title="悬浮小屏播放（切换其他页面不中断）"
+                  onClick={openMini}
+                >
+                  <PictureInPicture2 className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  className={`ui-icon-btn ${isCurrent && videoPlayer.mode === 'expanded' ? 'bg-primary-soft text-primary-ink' : ''}`}
+                  aria-label="放大播放"
+                  title="放大播放"
+                  onClick={openExpanded}
+                >
+                  <Maximize2 className="h-4 w-4" />
+                </button>
+              </>
+            )}
             <button
               type="button"
               className={`ui-icon-btn ${article.starred ? 'text-tone-warn' : ''}`}
@@ -194,17 +268,85 @@ export function VideoReader({
         </div>
 
         {/* Video Player + Tabs Body */}
-        <div className="flex-1 space-y-5 overflow-y-auto p-5">
-          {embedUrl && (
-            <div className="mx-auto aspect-video w-full max-w-3xl overflow-hidden rounded-xl border border-hairline bg-black shadow-sm">
-              <iframe
-                ref={iframeRef}
-                key={platform === 'bilibili' ? embedUrl : `${platform}:${vid}`}
-                src={embedUrl}
-                className="h-full w-full border-0"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                allowFullScreen
-              />
+        <div ref={scrollRef} className="flex-1 space-y-5 overflow-y-auto p-5">
+          {videoTrack && (
+            <div
+              ref={slotRef}
+              className="relative mx-auto aspect-video w-full max-w-3xl overflow-hidden rounded-xl border border-hairline bg-black shadow-sm"
+            >
+              {isInlineActive ? (
+                <div className="flex h-full w-full items-center justify-center text-[12px] text-white/50">正在加载播放器…</div>
+              ) : isCurrent ? (
+                <div className="relative flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden bg-surface p-6 text-center">
+                  {article.image && (
+                    <img
+                      src={article.image}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="pointer-events-none absolute inset-0 h-full w-full scale-105 object-cover opacity-20 blur-md"
+                    />
+                  )}
+                  <div className="relative z-10 flex flex-col items-center gap-3">
+                    <div className="flex h-11 w-11 items-center justify-center rounded-full bg-primary-soft text-primary">
+                      <PictureInPicture2 className="h-5 w-5" />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-[14px] font-medium text-ink">
+                        {videoPlayer.mode === 'expanded'
+                          ? '当前正在放大弹窗播放'
+                          : videoPlayer.mode === 'collapsed'
+                            ? '当前已收起至右下角胶囊播放'
+                            : '当前正在悬浮小屏播放'}
+                      </div>
+                      <div className="text-[12px] text-muted">切换至其他页面也会保持连续播放，不中断进度</div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button type="button" onClick={videoPlayer.toInline} className="ui-btn ui-btn-primary ui-btn-sm">
+                        <ArrowDownToLine className="h-3.5 w-3.5" /> 恢复到此处播放
+                      </button>
+                      {videoPlayer.mode !== 'expanded' && (
+                        <button type="button" onClick={videoPlayer.toExpanded} className="ui-btn ui-btn-sm">
+                          <Maximize2 className="h-3.5 w-3.5" /> 放大播放
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="relative flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden bg-black/90 p-6 text-center text-white">
+                  {article.image && (
+                    <img
+                      src={article.image}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35"
+                    />
+                  )}
+                  <div className="relative z-10 flex flex-col items-center gap-3">
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => videoPlayer.playVideo(videoTrack, 'inline')}
+                        className="ui-btn ui-btn-primary"
+                      >
+                        <Play className="h-4 w-4" /> 在此播放
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => videoPlayer.playVideo(videoTrack, 'mini')}
+                        className="ui-btn bg-black/60 text-white hover:bg-black/80"
+                      >
+                        <PictureInPicture2 className="h-4 w-4" /> 小屏播放
+                      </button>
+                    </div>
+                    {videoPlayer.track && (
+                      <div className="max-w-md truncate rounded-full bg-black/60 px-3 py-1 text-[11.5px] text-white/80">
+                        悬浮窗正在播放：{videoPlayer.track.title}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

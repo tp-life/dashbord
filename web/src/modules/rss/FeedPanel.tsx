@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { AlertCircle, ChevronRight, Inbox, Layers, MoreHorizontal, Sparkles, Star } from 'lucide-react'
+import { AlertCircle, ChevronRight, Inbox, Layers, MoreHorizontal, Sparkles, Star, Video } from 'lucide-react'
 import { feedTitle, selectionKey, type Feed, type Selection } from './api'
 
 function Count({ n, active }: { n: number; active?: boolean }) {
@@ -31,6 +31,9 @@ function useFolderOpen() {
 /** Feed avatar: the first character of the title (no third-party favicon service). */
 export function FeedIcon({ feed, className = 'h-4 w-4' }: { feed: Pick<Feed, 'kind' | 'title' | 'url'>; className?: string }) {
   if (feed.kind === 'qiaomu') return <Sparkles className={`${className} shrink-0 text-tone-warn`} strokeWidth={1.8} />
+  if (feed.kind === 'youtube' || feed.kind === 'bilibili' || feed.kind === 'video_inbox') {
+    return <Video className={`${className} shrink-0 text-primary`} strokeWidth={1.8} />
+  }
   const ch = Array.from((feed.title || feed.url.replace(/^https?:\/\/(www\.)?/, '')).trim())[0] || '·'
   return (
     <span aria-hidden className={`${className} inline-flex shrink-0 items-center justify-center rounded-[3px] bg-surface-strong text-[9px] font-semibold uppercase leading-none text-muted`}>

@@ -304,6 +304,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migratePlugins(); err != nil {
 		return err
 	}
+	if err := s.migrateDynamicConnectors(); err != nil {
+		return err
+	}
 	if err := s.migrateSync(); err != nil {
 		return err
 	}

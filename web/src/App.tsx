@@ -7,11 +7,13 @@ import { useThemeController } from './shell/theme'
 import { api, AUTH_LOST_EVENT } from './api'
 import { COMPACT_QUERY, MOBILE_QUERY, useMediaQuery } from './hooks/useMediaQuery'
 import { AudioFloatingDock } from './components/AudioDock'
+import { VideoFloatingDock } from './components/VideoDock'
 import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
 import { ModuleDisabled } from './components/ModuleDisabled'
 import { PanelOpenWarningsModal } from './modules/warnings/WarningsUI'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { AudioPlayerProvider } from './shell/audio'
+import { VideoPlayerProvider } from './shell/video'
 import { ShellContext, useShell, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type NotifyOptions, type PanelSettingsTab, type ShellApi } from './shell/context'
 import { ALL_BUILTIN_IDS, BUILTIN_BY_ID } from './shell/builtinModules'
 import { FeaturesProvider, useFeatures } from './shell/features'
@@ -467,7 +469,7 @@ export default function App() {
     if (ALL_BUILTIN_IDS.includes(module)) return
     if (!manifestsLoaded) return
     if (connectors.some((c) => c.id === module && c.enabled)) return
-    if (!pluginsState.loaded && !CONNECTOR_MODULES[module]) return
+    if ((!pluginsState.loaded || !pluginsState.connectorsLoaded) && !CONNECTOR_MODULES[module]) return
     if (pagePlugins(pluginsState).some((p) => p.id === module)) return
     setModuleState('home')
   }, [manifestsLoaded, connectors, module, pluginsState])
@@ -795,6 +797,7 @@ export default function App() {
   return (
     <ShellContext.Provider value={shell}>
       <AudioPlayerProvider>
+      <VideoPlayerProvider>
       <LiveProvider onAuthLost={refreshAuth}>
       <FeaturesProvider>
         <ManifestSync onChange={refreshModules} />
@@ -825,7 +828,7 @@ export default function App() {
 
         {toasts.length > 0 && (
           <div
-            className="ui-toast-stack pointer-events-none fixed bottom-[calc(var(--mobile-nav-h,0px)+var(--ticker-h,0px)+var(--corner-dock-h,0px)+1rem)] right-[calc(var(--right-dock-w,0px)+0.75rem)] z-[80] flex w-[388px] max-w-[calc(100vw-1.5rem)] flex-col items-end gap-2.5 sm:bottom-[calc(var(--ticker-h,0px)+var(--corner-dock-h,0px)+1.25rem)] sm:right-[calc(var(--right-dock-w,0px)+1.25rem)] sm:max-w-[calc(100vw-2.5rem)]"
+            className="ui-toast-stack pointer-events-none fixed bottom-[calc(var(--mobile-nav-h,0px)+var(--ticker-h,0px)+var(--corner-dock-h,0px)+var(--video-dock-h,0px)+1rem)] right-[calc(var(--right-dock-w,0px)+0.75rem)] z-[80] flex w-[388px] max-w-[calc(100vw-1.5rem)] flex-col items-end gap-2.5 sm:bottom-[calc(var(--ticker-h,0px)+var(--corner-dock-h,0px)+var(--video-dock-h,0px)+1.25rem)] sm:right-[calc(var(--right-dock-w,0px)+1.25rem)] sm:max-w-[calc(100vw-2.5rem)]"
             role="status"
             aria-live="polite"
             onMouseEnter={pauseToasts}
@@ -941,9 +944,12 @@ export default function App() {
           <AudioFloatingDock />
         </CornerDock>
 
+        <VideoFloatingDock />
+
         <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
       </FeaturesProvider>
       </LiveProvider>
+      </VideoPlayerProvider>
       </AudioPlayerProvider>
     </ShellContext.Provider>
   )

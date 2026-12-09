@@ -22,3 +22,23 @@ HEAD
   awk '/^\/\/ -+ host-side shapes/ { exit } NR > 5 { print }' "$src" | sed -e '/^$/N;/^\n$/D'
 } > "$out"
 echo "wrote $out"
+
+# The connector SDK is the same declarations under the connector-facing header.
+cout=sdk/dashbord-connector-sdk.d.ts
+{
+  cat <<'HEAD'
+/*
+ * Dashbord connector SDK — type declarations for the UI of dynamic external connectors.
+ * Generated from web/src/plugins/types.ts by scripts/gen-plugin-sdk.sh; do not edit by hand.
+ *
+ * Usage (TypeScript or JSDoc):
+ *   import type { DashbordConnectorContext } from './dashbord-connector-sdk'
+ *   export function activate(ctx: DashbordConnectorContext) { ... }
+ *
+ * See docs/connectors.md for the manifest, the proxy (ctx.connector.fetch) and per-device trust.
+ */
+
+HEAD
+  awk '/^\/\/ -+ host-side shapes/ { exit } NR > 5 { print }' "$src" | sed -e '/^$/N;/^\n$/D'
+} > "$cout"
+echo "wrote $cout"

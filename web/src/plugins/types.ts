@@ -95,8 +95,42 @@ export interface StorageChange {
   source: 'local' | 'sync'
 }
 
+/** Health of a dynamic external connector's upstream program. */
+export interface ConnectorStatusInfo {
+  state: 'ok' | 'error' | 'unknown' | 'disabled'
+  message?: string
+  version?: string
+  checked_at?: string
+}
+
+export interface ConnectorRuntimeInfo {
+  mode: 'external' | 'service'
+  state: 'running' | 'stopped' | 'failed' | 'not_installed' | 'unknown'
+  services?: { kind: string; scope: string; ref: string; name: string; state: string; message?: string }[]
+}
+
+/**
+ * ctx.connector — only for dynamic external connectors (docs/plans/external-connector-ui.md §6.2):
+ * the UI's channel to its own external program, proxied same-origin with credentials injected by
+ * the host (the browser never sees them).
+ */
+export interface ConnectorChannel {
+  /** fetch() to the program's API through /api/x/<id>/<path> (JSON, FormData, SSE, streamed responses). */
+  fetch(path: string, init?: RequestInit): Promise<Response>
+  getStatus(): ConnectorStatusInfo
+  onStatusChange(cb: (status: ConnectorStatusInfo) => void): CleanupFn
+  /** Runtime of the service bound on this device (mode "external" when none is bound). */
+  getRuntime(): Promise<ConnectorRuntimeInfo>
+  /** Start / stop / restart the service bound on this device (rejects when none is bound). */
+  controlService(action: 'start' | 'stop' | 'restart'): Promise<ConnectorRuntimeInfo>
+  /** Opens the extension center on this connector. */
+  openSettings(): void
+}
+
 export interface DashbordPluginContext {
   readonly pluginId: string
+  /** Present only for dynamic external connectors. */
+  connector?: ConnectorChannel
   readonly version: string
   /** Base URL of the plugin's package files ("/plugins/<id>/<version>/"). */
   readonly assetBaseUrl: string
@@ -198,6 +232,18 @@ export interface DashbordPluginModule {
   deactivate?(): void | Promise<void>
 }
 
+/**
+ * The context a dynamic external connector's UI receives (docs/connectors.md): the plugin context
+ * with ctx.connector always present. ctx.storage only keeps values in memory and getSettings()
+ * returns {} — a connector keeps its data and configuration in its own program.
+ */
+export type DashbordConnectorContext = Omit<DashbordPluginContext, 'connector'> & { connector: ConnectorChannel }
+
+export interface DashbordConnectorModule {
+  activate(ctx: DashbordConnectorContext): CleanupFn | void | Promise<CleanupFn | void>
+  deactivate?(): void | Promise<void>
+}
+
 // ---------------------------------------------------------------- host-side shapes (GET /api/plugins)
 
 export interface SettingField {
@@ -239,6 +285,10 @@ export interface PluginManifest {
 export type InstallState = 'ready' | 'pending_download' | 'local_only' | 'missing_dev_dir'
 
 export interface PluginInfo {
+  /** "connector" for dynamic external connectors shown through the plugin runtime. */
+  kind?: 'plugin' | 'connector'
+  /** Set for kind "connector". */
+  connector?: DynamicConnectorInfo
   id: string
   name: string
   version: string
@@ -259,5 +309,69 @@ export interface PluginInfo {
   asset_base: string
   warnings?: string[]
   installed_at: string
+  updated_at: string
+}
+
+// ---------------------------------------------------------------- dynamic external connectors (GET /api/connectors/dynamic)
+
+export type ConnectorLocalState = 'pending_local' | 'pending_trust' | 'enabled' | 'disabled'
+
+export interface ConnectorServiceRefInfo {
+  kind: string
+  scope: string
+  ref: string
+  name: string
+}
+
+export interface ConnectorInstallMethod {
+  kind: 'docker' | 'brew' | 'github_release'
+  image?: string
+  ports?: string[]
+  formula?: string
+  repo?: string
+  asset?: string
+  bin?: string
+  args?: string[]
+}
+
+export interface ConnectorInstallHints {
+  homepage?: string
+  install?: { docs?: string; methods?: ConnectorInstallMethod[] }
+  services?: ConnectorServiceRefInfo[]
+}
+
+export interface DynamicConnectorInfo {
+  id: string
+  name: string
+  scope: 'shared' | 'per_device'
+  expected_manifest_id: string
+  base_url: string
+  manifest_path: string
+  auth_type: 'none' | 'bearer' | 'basic' | 'header'
+  auth_settings: Record<string, string>
+  secrets_set: string[]
+  granted_perms: string[]
+  granted_hosts: string[]
+  install_hints: ConnectorInstallHints
+  local_state: ConnectorLocalState
+  trust_reason?: string
+  effective_url: string
+  local?: {
+    override_base_url: string
+    runtime_mode: 'external' | 'service'
+    service_ref?: ConnectorServiceRefInfo
+    dev_mode: boolean
+    trusted_url: string
+    manifest_fetched_at?: string
+  }
+  status: ConnectorStatusInfo
+  manifest: PluginManifest | null
+  version?: string
+  services?: ConnectorServiceRefInfo[]
+  ui_nonce: number
+  asset_base: string
+  pending_perms: string[]
+  pending_hosts: string[]
+  created_at: string
   updated_at: string
 }

@@ -40,6 +40,7 @@ var capRules = compileCapRules([]capRule{
 	// Connectors: installing / controlling tools on this host, and its local shell.
 	{http.MethodPost, "/connectors/{id}/install", features.CapLocalInstall, nil},
 	{http.MethodPost, "/connectors/{id}/service", features.CapLocalInstall, nil},
+	{http.MethodPost, "/connectors/dynamic/{id}/service", features.CapLocalInstall, nil},
 	{"", "/x/proxyd/remote/terminal", features.CapLocalTerminal, nil},
 
 	// frpc on this machine.

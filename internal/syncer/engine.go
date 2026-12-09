@@ -1753,5 +1753,9 @@ func (e *Engine) emitModuleChanged(mod string) {
 		e.Events.Publish(events.Event{Type: events.TypeCodelabChanged, Source: e.ID(), Summary: "同步更新源码阅读记录"})
 	case store.SyncModDevtools:
 		e.Events.Publish(events.Event{Type: events.TypeDevtoolsChanged, Source: e.ID(), Summary: "同步更新开发工具配置"})
+	case store.SyncModConnectors:
+		// The connector manager reads registrations from the store on every request and health
+		// tick, so only the browser needs telling (extension center, rail, workbench widgets).
+		e.Events.Publish(events.Event{Type: events.TypeConnectorsChanged, Source: e.ID(), Summary: "同步更新外部连接器登记", Data: events.PluginChange{Source: "sync"}})
 	}
 }

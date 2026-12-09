@@ -2,14 +2,18 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { api } from '../api'
 import { useLiveEvent } from './live'
 import { isPluginModule } from './hash'
+import { getPluginsState } from '../plugins/store'
 
 /*
  * Plugin pages are saved as "plugin:<id>" (the backend workspace keeps such IDs even when the plugin is
  * disabled or not installed on this device); in the UI their module ID is the plain plugin ID.
  */
 const PLUGIN_PREFIX = 'plugin:'
-const fromSaved = (id: string) => (id.startsWith(PLUGIN_PREFIX) ? id.slice(PLUGIN_PREFIX.length) : id)
-const toSaved = (id: string) => (isPluginModule(id) ? PLUGIN_PREFIX + id : id)
+// Dynamic external connector pages are saved as "connector:<id>" (same module-ID namespace as plugins).
+const CONNECTOR_PREFIX = 'connector:'
+const fromSaved = (id: string) => (id.startsWith(PLUGIN_PREFIX) ? id.slice(PLUGIN_PREFIX.length) : id.startsWith(CONNECTOR_PREFIX) ? id.slice(CONNECTOR_PREFIX.length) : id)
+const toSaved = (id: string) =>
+  isPluginModule(id) ? (getPluginsState().connectors.some((c) => c.id === id) ? CONNECTOR_PREFIX : PLUGIN_PREFIX) + id : id
 
 /**
  * The user's module rail order (home excluded), saved server-side under app_settings
@@ -53,7 +57,7 @@ export function useSidebarOrder(): string[] | null {
     fetchOrder(false)
   }, [])
   useLiveEvent((m) => {
-    if (m.type === 'preferences.changed' || m.type === 'reset' || m.type === 'plugins.changed') {
+    if (m.type === 'preferences.changed' || m.type === 'reset' || m.type === 'plugins.changed' || m.type === 'connectors.changed') {
       fetchOrder(true)
     }
   })

@@ -177,8 +177,18 @@ export function SubscribeDialog({ folders, onClose, onAdded }: { folders: string
 
       {tab === 'url' && (
         <>
-          <Field label="订阅地址或网站地址" hint="填网站首页也可以，会自动找它声明的 RSS / Atom 地址。">
-            <input className="ui-input" autoFocus value={url} onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && url.trim() && submitUrl()} placeholder="https://www.ruanyifeng.com/blog/" />
+          <Field
+            label="订阅地址、网站或视频频道地址"
+            hint="支持 RSS / Atom、网站首页、YouTube 频道（如 youtube.com/@handle、/channel/UC...、播放列表）或 B站 UP 主空间（space.bilibili.com/<mid>）。"
+          >
+            <input
+              className="ui-input"
+              autoFocus
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && url.trim() && submitUrl()}
+              placeholder="https://www.youtube.com/@Fireship 或 https://www.ruanyifeng.com/blog/"
+            />
           </Field>
           <Field label="分组">
             <FolderInput value={folder} onChange={setFolder} folders={folders} />
@@ -204,7 +214,7 @@ export function SubscribeDialog({ folders, onClose, onAdded }: { folders: string
             ))}
           </div>
           <div className="text-[12px] text-muted">
-            共 {cat?.total ?? '…'} 个{cat && cat.total > cat.items.length ? `，显示前 ${cat.items.length} 个` : ''}。博客清单来自 chinese-independent-blogs，播客来自乔木 AI RSS 目录。
+            共 {cat?.total ?? '…'} 个{cat && cat.total > cat.items.length ? `，显示前 ${cat.items.length} 个` : ''}。包含中文独立博客、播客与 YouTube 技术视频频道。
           </div>
           <ul className="divide-y divide-hairline-soft rounded-md border border-hairline">
             {(cat?.items || []).map((it) => (
@@ -212,10 +222,23 @@ export function SubscribeDialog({ folders, onClose, onAdded }: { folders: string
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[13px] font-medium text-ink">{it.name}</div>
                   <div className="truncate text-[11px] text-muted-soft">
-                    {it.kind === 'podcast' ? '播客' : it.tags.join(' · ')} · {it.url}
+                    {it.kind === 'podcast' ? '播客' : it.kind === 'youtube' ? `YouTube · ${it.tags.join(' · ')}` : it.tags.join(' · ')} · {it.url}
                   </div>
                 </div>
-                <SubscribeButton done={it.subscribed || !!added[it.url]} onClick={() => addOne({ url: it.url, title: it.name, folder: it.kind === 'podcast' ? '播客' : '' }, it.url)} />
+                <SubscribeButton
+                  done={it.subscribed || !!added[it.url]}
+                  onClick={() =>
+                    addOne(
+                      {
+                        url: it.url,
+                        kind: it.kind === 'youtube' ? 'youtube' : it.kind === 'bilibili' ? 'bilibili' : undefined,
+                        title: it.name,
+                        folder: it.kind === 'podcast' ? '播客' : it.kind === 'youtube' || it.kind === 'bilibili' ? '技术视频' : '',
+                      },
+                      it.url,
+                    )
+                  }
+                />
               </li>
             ))}
           </ul>

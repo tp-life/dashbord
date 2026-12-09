@@ -24,6 +24,7 @@ import (
 	"dashbord/internal/crypto"
 	"dashbord/internal/deployer"
 	"dashbord/internal/events"
+	"dashbord/internal/extconn"
 	"dashbord/internal/features"
 	"dashbord/internal/integrations"
 	"dashbord/internal/integrations/proxyd"
@@ -202,6 +203,14 @@ func main() {
 	pluginsMod.AI = aiSvc
 	pluginsMod.Start()
 
+	// Dynamic external connectors: programs that serve their own ESM UI (docs/plans/external-connector-ui.md).
+	extConns := extconn.New(st, bus)
+	extConns.Host = pluginsMod
+	extConns.PrivateNetAllowed = func() bool { return caps.Available(features.CapPrivateNet) }
+	extConns.Probe = integrations.RuntimeProbe(localMod)
+	extConns.Control = integrations.ServiceController(localMod)
+	extConns.Start()
+
 	// Project tasks and milestones (and plugin items) appear on the calendar; set before the reminder loop starts.
 	scheduleMod.External = schedule.Sources{
 		schedule.GatedSource{ModuleID: "projects", Enabled: featReg.Enabled, Source: projectsMod.CalendarSource()},
@@ -248,8 +257,8 @@ func main() {
 	work.SetHomeOrder(defaultHomeOrder...)
 	work.SetDefaultSide(defaultHomeSide...)
 	work.SetLeadBlocks("getting-started")
-	work.PluginWidgets = pluginsMod.VisibleWidgets
-	work.PluginPages = pluginsMod.VisiblePages
+	work.PluginWidgets = func() []string { return append(pluginsMod.VisibleWidgets(), extConns.VisibleWidgets()...) }
+	work.PluginPages = func() []string { return append(pluginsMod.VisiblePages(), extConns.VisiblePages()...) }
 	work.StartWeeklyScheduler()
 	hub := activity.New(st, bus)
 	hub.OnChange = work.Invalidate
@@ -279,6 +288,7 @@ func main() {
 	syncMod.Register(syncadapters.NewPracticeAdapter(st))
 	syncMod.Register(syncadapters.NewCodelabAdapter(st))
 	syncMod.Register(syncadapters.NewDevtoolsAdapter(st))
+	syncMod.Register(syncadapters.NewConnectorsAdapter(st))
 	syncMod.Start()
 
 	srv := core.New(st,
@@ -302,6 +312,7 @@ func main() {
 		hub,
 		syncMod,
 		pluginsMod,
+		extConns,
 		pushMod,
 		autostart.New(localRunner, cfg.DataDir),
 	)

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronRight, CloudDownload, Loader2, PanelRightClose, PanelRightOpen, Puzzle } from 'lucide-react'
+import { ChevronRight, CloudDownload, Loader2, PanelRightClose, PanelRightOpen, Plug, Puzzle } from 'lucide-react'
 import { api } from '../api'
 import { useShell, useRegisterCommands, type CommandItem } from '../shell/context'
 import { setKnownPluginPages, readHash, writeHash } from '../shell/hash'
@@ -8,9 +8,10 @@ import { ShellLayout, SidebarNav, type NavItem } from '../shell/Layout'
 import { useLiveEvent } from '../shell/live'
 import { EmptyState } from '../ui/kit'
 import { PluginError, PluginMount } from './PluginMount'
-import { dispatchLive, restartPlugin, startPluginRuntime } from './runtime'
+import { dispatchLive, OPEN_CONNECTORS_EVENT, restartPlugin, startPluginRuntime } from './runtime'
 import { pluginIcon } from './icons'
-import { pagePlugins, refreshPlugins, SAFE_MODE, usePlugins } from './store'
+import { extKey, getPluginsState, isConnector, pagePlugins, refreshConnectors, refreshPlugins, SAFE_MODE, usePlugins } from './store'
+import { ConnectorPagePlaceholder, connectorReady } from './ConnectorPlaceholder'
 import type { PluginInfo } from './types'
 
 // ---------------------------------------------------------------- bridge
@@ -24,14 +25,29 @@ export function PluginRuntimeBridge() {
   const { notify, module, openConnectors } = useShell()
   const state = usePlugins()
   useEffect(() => {
-    void refreshPlugins().then(startPluginRuntime)
+    void Promise.all([refreshPlugins(), refreshConnectors()]).then(startPluginRuntime)
   }, [])
+  // ctx.connector.openSettings() asks the shell to open the extension center on that connector.
+  useEffect(() => {
+    const on = (e: Event) => openConnectors((e as CustomEvent<string>).detail)
+    window.addEventListener(OPEN_CONNECTORS_EVENT, on)
+    return () => window.removeEventListener(OPEN_CONNECTORS_EVENT, on)
+  }, [openConnectors])
   useEffect(() => {
     if (state.loaded) setKnownPluginPages(pagePlugins(state).map((p) => p.id))
   }, [state])
   useLiveEvent((m: any) => {
+    if (m.type === 'connectors.changed') {
+      void refreshConnectors()
+      return
+    }
+    if (m.type === 'connector.status' && getPluginsState().connectors.some((c) => c.id === m.connector?.id)) {
+      void refreshConnectors()
+      return
+    }
     if (m.type === 'plugins.changed' || m.type === 'reset') {
       void refreshPlugins()
+      if (m.type === 'reset') void refreshConnectors()
       if (m.type === 'plugins.changed' && m.plugin?.source === 'sync') dispatchLive({ ...m, type: 'plugins.kv_changed' })
       return
     }
@@ -46,6 +62,7 @@ export function PluginRuntimeBridge() {
   const commands = useMemo<CommandItem[]>(() => {
     const out: CommandItem[] = [
       { id: 'plugins:manage', category: '插件', title: '管理前端插件（扩展中心）', sub: '安装、启用、权限与设置', icon: Puzzle, module, run: () => openConnectors('plugins') },
+      { id: 'connectors:add', category: '扩展', title: '添加外部连接器', sub: '接入自带界面的外部程序', icon: Plug, module, run: () => openConnectors('connector:new') },
     ]
     if (state.plugins.some((p) => p.enabled && p.manifest.contributes?.right_dock)) {
       out.push(
@@ -59,7 +76,7 @@ export function PluginRuntimeBridge() {
       const Icon = pluginIcon(p)
       for (const c of rt?.commands || []) {
         out.push({
-          id: `plugin:${p.id}:${c.id}`,
+          id: `${extKey(p)}:${c.id}`,
           category: p.name,
           title: c.title,
           sub: c.sub,
@@ -106,13 +123,14 @@ function PluginPage({ plugin: p, active }: { plugin: PluginInfo; active: boolean
   const { runtime } = usePlugins()
   const { openConnectors } = useShell()
   const rt = runtime[p.id]
+  const conn = isConnector(p) ? p.connector : undefined
   const [busy, setBusy] = useState(false)
   // The initial tab comes from the URL ("#pomodoro-player/focus"); later navigation is the plugin's.
   const initial = useRef(readHash())
   const data = useMemo(() => ({ tab: initial.current.module === p.id ? initial.current.tab : undefined }), [p.id])
   // The page is mounted once into a persistent element (keep-alive) that moves between the shell's
   // main slot (active) and a hidden parking element, so switching modules never remounts the plugin.
-  const keeper = rt?.page && !SAFE_MODE ? <PageKeeper plugin={p} mount={rt.page} data={data} /> : null
+  const keeper = rt?.page && !SAFE_MODE && (!conn || connectorReady(conn)) ? <PageKeeper plugin={p} mount={rt.page} data={data} /> : null
   const nav = rt?.pageNav
   // URL ↔ sub-view (setPageNav). A later "#<id>/<tab>" (back/forward, a notification or ⌘K link)
   // selects that view through the plugin's own onSelect; the plugin's selection is mirrored back
@@ -136,7 +154,8 @@ function PluginPage({ plugin: p, active }: { plugin: PluginInfo; active: boolean
 
   const navItems: NavItem[] = (nav?.items || []).map((it) => ({ id: it.id, label: it.label, icon: pluginIcon(p, it.icon || 'puzzle'), badge: it.badge, section: it.section }))
   let body: React.ReactNode = null
-  if (SAFE_MODE) body = <EmptyState icon={Puzzle} title="安全模式" description="本次打开没有加载插件。" />
+  if (SAFE_MODE) body = <EmptyState icon={Puzzle} title="安全模式" description="本次打开没有加载插件和外部连接器。" />
+  else if (conn && !connectorReady(conn)) body = <ConnectorPagePlaceholder c={conn} />
   else if (p.install_state === 'pending_download')
     body = (
       <EmptyState
@@ -171,7 +190,7 @@ function PluginPage({ plugin: p, active }: { plugin: PluginInfo; active: boolean
         title="插件暂时无法加载"
         description={p.install_state === 'missing_dev_dir' ? `开发目录 ${p.dev_path || ''} 不存在` : '本机缺少安装包'}
         action={
-          <button type="button" className="ui-btn" onClick={() => openConnectors(`plugin:${p.id}`)}>
+          <button type="button" className="ui-btn" onClick={() => openConnectors(extKey(p))}>
             打开扩展中心
           </button>
         }
@@ -181,7 +200,7 @@ function PluginPage({ plugin: p, active }: { plugin: PluginInfo; active: boolean
   else if (!rt?.page)
     body =
       rt?.status === 'active' ? (
-        <EmptyState icon={Puzzle} title="这个插件没有注册页面" />
+        <EmptyState icon={conn ? Plug : Puzzle} title={conn ? '这个连接器没有注册页面' : '这个插件没有注册页面'} />
       ) : (
         <div className="flex h-40 items-center justify-center text-muted">
           <Loader2 className="h-5 w-5 animate-spin" />
@@ -196,9 +215,9 @@ function PluginPage({ plugin: p, active }: { plugin: PluginInfo; active: boolean
         bleed
         nav={nav && navItems.length > 0 ? <SidebarNav items={navItems} active={nav.active} onSelect={(id) => nav.onSelect(id)} /> : undefined}
         footer={
-          <button type="button" onClick={() => openConnectors(`plugin:${p.id}`)} className="flex w-full items-center justify-between gap-2 truncate text-left hover:text-body">
+          <button type="button" onClick={() => openConnectors(extKey(p))} className="flex w-full items-center justify-between gap-2 truncate text-left hover:text-body">
             <span className="truncate">
-              插件 · {p.name} <span className="font-mono">v{p.version}</span>
+              {conn ? '外部连接器' : '插件'} · {p.name} {p.version && <span className="font-mono">v{p.version}</span>}
             </span>
             <ChevronRight className="h-3.5 w-3.5 shrink-0" />
           </button>
@@ -292,7 +311,7 @@ function readDockPref(): { mode: DockMode; active: string; widths: Record<string
  */
 export function RightDockHost() {
   const { plugins, runtime } = usePlugins()
-  const docks = plugins.filter((p) => p.enabled && p.manifest.contributes?.right_dock && runtime[p.id]?.dock)
+  const docks = plugins.filter((p) => p.enabled && p.manifest.contributes?.right_dock && runtime[p.id]?.dock && (!isConnector(p) || connectorReady(p.connector)))
   const [pref, setPref] = useState(readDockPref)
   useEffect(() => {
     const on = () => setPref(readDockPref())
