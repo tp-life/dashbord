@@ -12,9 +12,10 @@ import (
 
 const rssReadSyncWindow = 30 * 24 * time.Hour
 
-// RSSAdapter syncs feeds (by natural key), reader settings, starred article snapshots, and
-// 30-day read states. Regular unstarred HTML bodies and AI caches are strictly excluded.
-// Read and Starred flags track independent field HLCs so A marking read + B starring never clobber each other!
+// RSSAdapter syncs feeds (by natural key), reader settings, starred article snapshots,
+// view-later queue items (articles/podcasts/videos), and 30-day read states.
+// Regular unstarred HTML bodies and AI caches are strictly excluded.
+// Read, Starred, and Later flags track independent field HLCs so offline concurrent edits never clobber each other!
 type RSSAdapter struct {
 	st *store.Store
 }
@@ -69,21 +70,34 @@ func (a *RSSAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]syncer
 	if err != nil {
 		return nil, err
 	}
-	for _, st := range states {
+	exportedArtIDs := make(map[string]bool, len(states))
+	appendArticleState := func(st store.RSSArticleStateSync) {
 		st.SortAt = st.SortAt.UTC().Truncate(time.Second)
 		if st.PublishedAt != nil {
 			t := st.PublishedAt.UTC().Truncate(time.Second)
 			st.PublishedAt = &t
 		}
+		if st.Later && st.LaterAt != nil {
+			t := st.LaterAt.UTC().Truncate(time.Second)
+			st.LaterAt = &t
+		} else {
+			st.LaterAt = nil
+		}
 		raw, _ := json.Marshal(st)
 		h, _ := syncer.CanonicalHash(st)
 		id := articleNaturalID(st.FeedKind, st.FeedURL, st.GUID)
+		exportedArtIDs[id] = true
 
-		// Preserve per-field HLCs if we have an existing baseline.
+		// Preserve per-field HLCs only when canonical content is unchanged; when locally modified,
+		// pass a marker so Engine.Push does not backfill stale pre-edit FieldHLCs over the fresh rec.HLC.
 		fieldHLCs := map[string]string{}
-		if prev, _ := a.st.GetSyncState(store.SyncModRSS, "article_state", id); prev != nil && len(prev.FieldHLCs) > 0 {
-			for k, v := range prev.FieldHLCs {
-				fieldHLCs[k] = v
+		if prev, _ := a.st.GetSyncState(store.SyncModRSS, "article_state", id); prev != nil {
+			if prev.BaseHash == h && len(prev.FieldHLCs) > 0 {
+				for k, v := range prev.FieldHLCs {
+					fieldHLCs[k] = v
+				}
+			} else if prev.BaseHash != h {
+				fieldHLCs["_updated"] = "1"
 			}
 		}
 		out = append(out, syncer.ChangeRecord{
@@ -93,6 +107,26 @@ func (a *RSSAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]syncer
 			Hash:       h,
 			Payload:    raw,
 		})
+	}
+	for _, st := range states {
+		appendArticleState(st)
+	}
+	// If a previously-synced article still exists locally (feed not deleted) but had its later/starred/read
+	// flags cleared back to false, export its cleared state so remote devices clear it too.
+	if tracked, err := a.st.ListSyncStates(store.SyncModRSS); err == nil {
+		missing := map[string]bool{}
+		for _, s := range tracked {
+			if s.EntityType == "article_state" && !s.Deleted && !exportedArtIDs[s.EntityID] {
+				missing[s.EntityID] = true
+			}
+		}
+		if len(missing) > 0 {
+			if cleared, err := a.st.ListClearedRSSArticleStatesForSync(missing); err == nil {
+				for _, st := range cleared {
+					appendArticleState(st)
+				}
+			}
+		}
 	}
 
 	if cfg, err := a.st.GetRSSSettings(); err == nil {
@@ -218,28 +252,38 @@ func (a *RSSAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, bas
 		if v := rec.FieldHLCs["starred"]; v != "" {
 			remStarHLC = v
 		}
+		remLaterHLC := rec.HLC
+		if v := rec.FieldHLCs["later"]; v != "" {
+			remLaterHLC = v
+		}
 
-		// Merge independently for `read` and `starred`!
+		// Merge independently for `read`, `starred`, and `later`!
 		merged := rem
 		localArt, err := a.st.FindRSSArticleByNaturalKey(rem.FeedKind, rem.FeedURL, rem.GUID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return syncer.ApplyResult{}, err
 		}
 
-		newFieldHLCs := map[string]string{"read": remReadHLC, "starred": remStarHLC}
+		newFieldHLCs := map[string]string{"read": remReadHLC, "starred": remStarHLC, "later": remLaterHLC}
 		if localArt != nil {
 			localRead := localArt.Read
 			localStar := localArt.Starred
+			localLater := localArt.Later
 			locReadHLC := ""
 			locStarHLC := ""
+			locLaterHLC := ""
 			if base != nil {
 				locReadHLC = base.FieldHLCs["read"]
 				locStarHLC = base.FieldHLCs["starred"]
+				locLaterHLC = base.FieldHLCs["later"]
 				if locReadHLC == "" {
 					locReadHLC = base.BaseHLC
 				}
 				if locStarHLC == "" {
 					locStarHLC = base.BaseHLC
+				}
+				if locLaterHLC == "" {
+					locLaterHLC = base.BaseHLC
 				}
 			}
 
@@ -248,6 +292,47 @@ func (a *RSSAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, bas
 			localUnsynced := base == nil || base.LocalDirty
 			merged.Read, newFieldHLCs["read"] = mergeRSSFlag(localRead, locReadHLC, rem.Read, remReadHLC, localUnsynced)
 			merged.Starred, newFieldHLCs["starred"] = mergeRSSFlag(localStar, locStarHLC, rem.Starred, remStarHLC, localUnsynced)
+			merged.Later, newFieldHLCs["later"] = mergeRSSFlag(localLater, locLaterHLC, rem.Later, remLaterHLC, localUnsynced)
+
+			if merged.Later {
+				if merged.LaterAt == nil && localArt.LaterAt != nil {
+					t := localArt.LaterAt.UTC().Truncate(time.Second)
+					merged.LaterAt = &t
+				}
+				// Ensure metadata/media URLs survive when remote only updated another flag (e.g. read).
+				if merged.URL == "" {
+					merged.URL = localArt.URL
+				}
+				if merged.Title == "" {
+					merged.Title = localArt.Title
+				}
+				if merged.TitleZh == "" {
+					merged.TitleZh = localArt.TitleZh
+				}
+				if merged.Author == "" {
+					merged.Author = localArt.Author
+				}
+				if merged.Summary == "" {
+					merged.Summary = localArt.Summary
+				}
+				if merged.Image == "" {
+					merged.Image = localArt.Image
+				}
+				if merged.Audio == "" {
+					merged.Audio = localArt.Audio
+				}
+				if merged.MediaKind == "" {
+					merged.MediaKind = localArt.MediaKind
+				}
+				if merged.VideoID == "" {
+					merged.VideoID = localArt.VideoID
+				}
+				if merged.DurationS == 0 {
+					merged.DurationS = localArt.DurationS
+				}
+			} else {
+				merged.LaterAt = nil
+			}
 
 			// Preserve starred snapshot content if merged is starred.
 			if merged.Starred && merged.Content == "" && merged.FullContent == "" {
@@ -259,8 +344,8 @@ func (a *RSSAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, bas
 			}
 			if !merged.Starred {
 				merged.Content, merged.FullContent = "", ""
-				if merged.FeedKind != store.FeedKindVideoInbox {
-					merged.URL, merged.Title, merged.TitleZh, merged.Author, merged.Summary, merged.Image = "", "", "", "", "", ""
+				if !merged.Later && merged.FeedKind != store.FeedKindVideoInbox {
+					merged.URL, merged.Title, merged.TitleZh, merged.Author, merged.Summary, merged.Image, merged.Audio = "", "", "", "", "", "", ""
 				}
 			}
 		}
@@ -273,10 +358,16 @@ func (a *RSSAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, bas
 			t := merged.PublishedAt.UTC().Truncate(time.Second)
 			merged.PublishedAt = &t
 		}
+		if merged.Later && merged.LaterAt != nil {
+			t := merged.LaterAt.UTC().Truncate(time.Second)
+			merged.LaterAt = &t
+		} else {
+			merged.LaterAt = nil
+		}
 		// If the merge combined flags from both sides (merged != rem), keep NeedsPush=true and
 		// record base_hash = rec.Hash so the Push step immediately propagates the combined state back.
 		newHash, _ := syncer.CanonicalHash(merged)
-		needsPush := merged.Read != rem.Read || merged.Starred != rem.Starred
+		needsPush := merged.Read != rem.Read || merged.Starred != rem.Starred || merged.Later != rem.Later
 		if needsPush {
 			newHash = rec.Hash
 		}
@@ -356,12 +447,13 @@ func mergeRSSFlag(localVal bool, localHLC string, remoteVal bool, remoteHLC stri
 	}
 	cmp := syncer.CompareHLC(remoteHLC, localHLC)
 	if cmp > 0 {
-		// When local is true and remote is false with only a concurrent timestamp (not an explicit clear after seeing true),
-		// check if remote is strictly causally newer or same-ms tie.
-		rh, okr := syncer.ParseHLC(remoteHLC)
-		lh, okl := syncer.ParseHLC(localHLC)
-		if okr && okl && rh.WallMS == lh.WallMS {
-			return localVal || remoteVal, remoteHLC
+		// When both sides edited concurrently in the same millisecond, prefer true to avoid losing a flag.
+		if localDirty {
+			rh, okr := syncer.ParseHLC(remoteHLC)
+			lh, okl := syncer.ParseHLC(localHLC)
+			if okr && okl && rh.WallMS == lh.WallMS {
+				return localVal || remoteVal, remoteHLC
+			}
 		}
 		return remoteVal, remoteHLC
 	}

@@ -5,6 +5,7 @@
 - 设计方案：`docs/plans/external-connector-ui.md`。
 - 类型声明：`sdk/dashbord-connector-sdk.d.ts`，由 `scripts/gen-plugin-sdk.sh` 生成。
 - 完整示例：`examples/connectors/task-shelf`，一个书签架，只用 Go 标准库，带 Bearer 认证和 SSE 实时刷新。
+- iframe 模式示例：`examples/connectors/live-board`，一个留言板，嵌入它自己的页面，用 WebSocket 实时刷新（§7）。
 
 ```
 go run ./examples/connectors/task-shelf --addr 127.0.0.1:9090 --token secret
@@ -35,7 +36,8 @@ go run ./examples/connectors/task-shelf --addr 127.0.0.1:9090 --token secret
 | --- | --- |
 | `id` | 2–48 位小写字母、数字或 `-`。添加时默认用作本地 ID。同一程序接入多个实例时，用户可以改用别名，如 `task-shelf-nas`。之后每次拉取清单，都会核对 `id` 是否与添加时一致 |
 | `health_path` / `api_prefix` | 以 `/` 开头，不允许出现 `..`。`api_prefix` 默认为空，即代理到程序根路径 |
-| `ui.mode` | 目前只支持 `"esm"` |
+| `ui.mode` | `"esm"`（默认）或 `"iframe"`（§7） |
+| `ui.iframe_path` / `ui.iframe_base_path_aware` | 仅 iframe 模式使用，见 §7 |
 | `ui.base_path` | 界面资源的根路径，默认 `/dashbord-ui` |
 | `ui.entry` / `ui.style` / `ui.icon` | 相对 `base_path` 的路径。`icon` 也可以是 lucide 图标名 |
 | `ui.revision` | 可选。改变它（或 `version`）后，各设备会重新加载界面 |
@@ -64,7 +66,8 @@ export function activate(ctx) {
 
 - 代理会去掉请求里的 Cookie、Authorization、Origin、Referer、`X-Dashbord-*` 和 `X-Forwarded-*`，然后注入添加时配置的凭据。凭据加密保存在后端，浏览器和界面代码都拿不到明文。
 - 代理会去掉响应里的 `Set-Cookie` 和 `Access-Control-*`。程序不需要配置 CORS，也不需要开放公网。
-- SSE 和其他流式响应会逐块转发，可以用 `fetch` 加 `ReadableStream` 实现实时刷新（示例里的 `listen()`）。WebSocket 目前不支持，会返回 501。
+- SSE 和其他流式响应会逐块转发，可以用 `fetch` 加 `ReadableStream` 实现实时刷新（示例里的 `listen()`）。
+- WebSocket：`new WebSocket(ctx.connector.wsUrl('events'))` 连到 `/api/x/<id>/events`，由 Dashbord 建立到 `<程序地址><api_prefix>/events` 的隧道，同样去掉浏览器身份、注入凭据。浏览器发起的握手必须来自面板自己的地址，否则返回 403（防跨站 WebSocket 劫持）。程序看到的握手没有 `Origin` 头，按「非浏览器客户端」处理即可（gorilla/websocket 的默认检查就会放行）。
 - `ctx.storage` 只保存在内存里，`getSettings()` 返回 `{}`。需要持久化的数据请存在程序里。
 - 程序离线、在本机待启用或待重新确认时，Dashbord 不会加载界面，而是显示占位页（提供重试、启动服务、去确认等入口）。程序恢复在线后会自动挂载界面。
 
@@ -105,3 +108,23 @@ Dashbord **不托管外部程序的进程**：
 - 打开扩展中心 › 连接器 › 本机 › **开发模式** 后，界面资源不再缓存。Dashbord 每 2 秒检查一次清单，以及这台设备已加载过的界面文件。任何一个有变化，打开着的页面都会自动重新加载连接器界面。不改文件时，也可以点「刷新清单」强制重载。
 - 示例程序支持 `--ui-dir ./ui`，直接从磁盘提供界面文件，方便边改边看：`go run ./examples/connectors/task-shelf --ui-dir examples/connectors/task-shelf/ui`。
 - 在地址后加上 `?safe_mode=1` 打开面板，不会加载任何插件或连接器。
+
+## 7. iframe 模式：嵌入程序自己的页面
+
+已经有完整网页界面的程序，不必重写成 ES 模块，可以把它自己的页面嵌进面板：
+
+```json
+"ui": { "mode": "iframe", "iframe_path": "/", "iframe_base_path_aware": true },
+"contributes": { "page": { "title": "留言板", "icon": "radio" } }
+```
+
+- 只提供一个页面。工作台组件、右侧面板和笔记引用需要 esm 模式；`permissions` 会被忽略，因为页面访问不到面板的宿主 API。
+- 页面经 `/connectors-embed/<id>/<令牌>/` 代理。令牌在每次打开页面时由面板签发，只能访问这个连接器的嵌入路径。闲置 4 小时或累计 24 小时后失效，Dashbord 重启后也会失效，点工具栏的「重新加载」即可。程序看到的请求和 API 代理一样：带着注入的凭据，没有浏览器的 Cookie。
+- **子路径**：页面不在根路径下，所以清单必须声明 `iframe_base_path_aware: true`，表示页面里的地址都是相对路径（`app.js`、`api/messages`、`new URL('api/ws', location.href)`），或者按每个请求带的 `X-Forwarded-Prefix` 头拼前缀。Dashbord 不改写 HTML，只把指回程序自己的重定向挪到前缀下。没有声明的程序，面板只提供「直接打开」它自己的地址。
+- **沙箱**：iframe 和每个响应头里的 `Content-Security-Policy: sandbox` 都不含 `allow-same-origin`，所以页面是不透明源（`origin` 为 `"null"`），访问不到面板的接口、登录状态和本地数据。代价是页面里 **Cookie、localStorage、IndexedDB 都不可用**，需要保存的状态请存在程序里。用工具栏的「新标签页」单独打开时也一样隔离。
+- 页面自己的 `fetch` 属于跨源请求，嵌入路径会自动回应 CORS 预检，程序不需要额外配置。程序原有的 `X-Frame-Options` 和 CSP 里的 `frame-ancestors` / `sandbox` 只在嵌入路径上去掉，其余 CSP 保留。
+- 切换到别的模块时页面保持运行（浏览器支持 `moveBefore` 时连 WebSocket 都不会断开；其他浏览器切回来时会重新加载页面）。
+
+```
+go run ./examples/connectors/live-board --addr 127.0.0.1:9091 --token secret
+```

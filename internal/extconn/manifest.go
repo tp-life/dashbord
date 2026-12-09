@@ -23,14 +23,18 @@ const DefaultManifestPath = "/.well-known/dashbord-connector.json"
 
 // UI describes how the connector's UI is served by the external program.
 type UI struct {
-	Mode       string `json:"mode,omitempty"` // esm (default; iframe is a later phase)
+	Mode       string `json:"mode,omitempty"` // esm (default) | iframe (plan §3.4)
 	BasePath   string `json:"base_path,omitempty"`
 	Entry      string `json:"entry,omitempty"`
 	Style      string `json:"style,omitempty"`
 	Icon       string `json:"icon,omitempty"`
 	ShadowDOM  *bool  `json:"shadow_dom,omitempty"`
 	IframePath string `json:"iframe_path,omitempty"`
-	Revision   string `json:"revision,omitempty"`
+	// IframeBasePathAware declares that the program's pages work under an arbitrary path prefix
+	// (relative URLs, or the X-Forwarded-Prefix request header). Required for embedding: the
+	// proxy never rewrites HTML.
+	IframeBasePathAware bool   `json:"iframe_base_path_aware,omitempty"`
+	Revision            string `json:"revision,omitempty"`
 }
 
 // InstallMethod is one declarative installation hint (shown only; never run by sync or refresh).
@@ -97,6 +101,14 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 	return &m, nil
 }
 
+// iframePathCheck: the embedded start page may end with "/" (a directory index).
+func iframePathCheck(p string) string {
+	if len(p) > 1 && strings.HasSuffix(p, "/") && !strings.HasSuffix(p, "//") {
+		return strings.TrimSuffix(p, "/")
+	}
+	return p
+}
+
 func checkPath(name, p string) error {
 	if p == "" {
 		return nil
@@ -113,8 +125,21 @@ func (m *Manifest) Validate() error {
 	if m.UI.Mode == "" {
 		m.UI.Mode = "esm"
 	}
-	if m.UI.Mode != "esm" {
-		return fmt.Errorf("ui.mode %q 暂不支持（当前仅支持 esm）", m.UI.Mode)
+	if m.UI.Mode != "esm" && m.UI.Mode != "iframe" {
+		return fmt.Errorf("ui.mode %q 不支持（esm / iframe）", m.UI.Mode)
+	}
+	if m.UI.Mode == "iframe" {
+		// The embedded page is the program's own UI: no host API, no ESM, a single page.
+		if m.UI.IframePath == "" {
+			m.UI.IframePath = "/"
+		}
+		if len(m.Contributes.Widgets) > 0 || m.Contributes.RightDock != nil || len(m.Contributes.NoteReferences) > 0 {
+			return errors.New("iframe 模式只能提供一个页面（contributes.page），工作台组件、右侧面板和笔记引用需要 esm 模式")
+		}
+		if m.Contributes.Page == nil {
+			m.Contributes.Page = &plugins.PageContribution{Title: m.Name}
+		}
+		m.Permissions, m.HostPermissions = nil, nil
 	}
 	if m.UI.BasePath == "" {
 		m.UI.BasePath = "/dashbord-ui"
@@ -124,7 +149,7 @@ func (m *Manifest) Validate() error {
 		m.UI.BasePath = "/"
 	}
 	m.APIPrefix = strings.TrimRight(m.APIPrefix, "/")
-	for _, p := range []struct{ name, v string }{{"health_path", m.HealthPath}, {"api_prefix", m.APIPrefix}, {"ui.base_path", m.UI.BasePath}, {"ui.iframe_path", m.UI.IframePath}} {
+	for _, p := range []struct{ name, v string }{{"health_path", m.HealthPath}, {"api_prefix", m.APIPrefix}, {"ui.base_path", m.UI.BasePath}, {"ui.iframe_path", iframePathCheck(m.UI.IframePath)}} {
 		if err := checkPath(p.name, p.v); err != nil {
 			return err
 		}
@@ -147,6 +172,9 @@ func (m *Manifest) Validate() error {
 	}
 	m.ManifestVersion, m.ID, m.Name = pm.ManifestVersion, pm.ID, pm.Name
 	m.UI.Entry, m.Permissions, m.HostPermissions, m.Contributes = pm.Entry, pm.Permissions, pm.HostPermissions, pm.Contributes
+	if m.UI.Mode == "iframe" {
+		m.UI.Entry, m.UI.Style = "", ""
+	}
 	if m.Homepage != "" && !strings.HasPrefix(m.Homepage, "https://") && !strings.HasPrefix(m.Homepage, "http://") {
 		m.Homepage = ""
 	}

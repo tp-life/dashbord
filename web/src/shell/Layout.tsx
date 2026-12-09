@@ -1,4 +1,5 @@
 import { TickerBar } from '../modules/market/Ticker'
+import { LaterTrayButton } from '../components/LaterDrawer'
 import { Logo } from '../ui/Logo'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -855,6 +856,7 @@ function TopBar({ pageNav, onSelectPage, setTopbarSlot }: { pageNav: PageNav | n
             </span>
           </button>
           <span ref={setTopbarSlot} className="contents" />
+          <LaterTrayButton />
           <ThemeMenu />
           <TaskTray />
           <NotificationBell />

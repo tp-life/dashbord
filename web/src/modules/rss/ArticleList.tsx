@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
-import { CheckCheck, Headphones, Loader2, RefreshCw, Search, Star, Video, Volume2, X } from 'lucide-react'
+import { Bookmark, CheckCheck, Headphones, Loader2, RefreshCw, Search, Star, Video, Volume2, X } from 'lucide-react'
 import { useAudioPlayer } from '../../shell/audio'
+import { useViewLater } from '../../shell/later'
 import { useVideoPlayer } from '../../shell/video'
 import { fmtAgo } from '../../workbench/shared'
 import { articleTitle, type Article } from './api'
@@ -50,6 +51,7 @@ export function ArticleList({
   const sentinel = useRef<HTMLDivElement | null>(null)
   const { track, status } = useAudioPlayer()
   const { track: videoTrack, mode: videoMode, isPlaying: videoPlaying } = useVideoPlayer()
+  const { isLater } = useViewLater()
 
   // Infinite scroll: load the next page when the sentinel comes into view.
   useEffect(() => {
@@ -176,6 +178,7 @@ export function ArticleList({
                         ) : a.media_kind === 'video' ? (
                           <Video className="h-3 w-3 shrink-0 text-muted" aria-label="视频" />
                         ) : null}
+                        {isLater(a.id) && <Bookmark className="h-3 w-3 shrink-0 fill-current text-primary" aria-label="稍后查看" />}
                         {a.starred && <Star className="h-3 w-3 shrink-0 fill-current text-tone-warn" aria-label="已收藏" />}
                       </div>
                     </div>

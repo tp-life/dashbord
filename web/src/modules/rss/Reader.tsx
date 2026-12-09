@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, BookOpen, Circle, CircleDot, ExternalLink, FileDown, Languages, Loader2, RotateCcw, Square, Star } from 'lucide-react'
+import { ArrowLeft, Bookmark, BookmarkCheck, BookOpen, Circle, CircleDot, ExternalLink, FileDown, Languages, Loader2, RotateCcw, Square, Star } from 'lucide-react'
 import { useShell } from '../../shell/context'
+import { useViewLater } from '../../shell/later'
 import { EpisodePlayerCard } from '../../components/AudioDock'
 import { EmptyState } from '../../ui/kit'
 import { formatTime } from '../../api'
@@ -49,6 +50,7 @@ export function Reader({
   onOpenAISettings?: () => void
 }) {
   const { notify } = useShell()
+  const { isLater, toggleLater } = useViewLater()
   const [a, setA] = useState<ArticleDetail | null>(null)
   const [err, setErr] = useState('')
   const [version, setVersion] = useState<ReadingVersion>('original')
@@ -220,6 +222,16 @@ export function Reader({
           {verBusy && <Loader2 className="ml-1 h-3.5 w-3.5 shrink-0 animate-spin text-muted" />}
           <div className="ml-auto flex shrink-0 items-center gap-0.5">
             {toolbarExtra?.(a, ver)}
+            <button
+              type="button"
+              className={`ui-icon-btn ${isLater(a.id) ? 'bg-primary-soft text-primary-ink' : ''}`}
+              onClick={() => void toggleLater(a.id, a.audio ? '稍后播放' : '稍后阅读')}
+              title={isLater(a.id) ? '已在稍后查看（点击移出）' : a.audio ? '加入稍后播放（多端同步）' : '加入稍后阅读（多端同步）'}
+              aria-label={isLater(a.id) ? '移出稍后查看' : a.audio ? '加入稍后播放' : '加入稍后阅读'}
+              aria-pressed={isLater(a.id)}
+            >
+              {isLater(a.id) ? <BookmarkCheck className="h-4 w-4" /> : <Bookmark className="h-4 w-4" />}
+            </button>
             <button type="button" className="ui-icon-btn" onClick={toggleStar} title={a.starred ? '取消收藏 (s)' : '收藏 (s)'} aria-label={a.starred ? '取消收藏' : '收藏'} aria-pressed={a.starred}>
               <Star className={`h-4 w-4 ${a.starred ? 'fill-current text-tone-warn' : ''}`} />
             </button>

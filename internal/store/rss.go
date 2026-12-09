@@ -82,9 +82,11 @@ type RSSArticle struct {
 	Content     string    `json:"content,omitempty"`
 	FullContent string    `json:"full_content,omitempty"`
 	FullError   string    `json:"full_error,omitempty"`
-	Read        bool      `json:"read"`
-	Starred     bool      `json:"starred"`
-	CreatedAt   time.Time `json:"created_at"`
+	Read        bool       `json:"read"`
+	Starred     bool       `json:"starred"`
+	Later       bool       `json:"later"`
+	LaterAt     *time.Time `json:"later_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
 	// FeedTitle and FeedKind are joined from the feed in list and get responses.
 	FeedTitle string `json:"feed_title"`
 	FeedKind  string `json:"feed_kind"`
@@ -96,6 +98,7 @@ type RSSFilter struct {
 	Folder  string // "" = any; use FolderNone for feeds without a folder
 	Unread  bool
 	Starred bool
+	Later   bool
 	Query   string
 	// Before is a cursor: articles strictly older than (SortAt, ID).
 	BeforeAt time.Time
@@ -197,10 +200,13 @@ CREATE TABLE IF NOT EXISTS rss_starred_snapshots (
 	if err != nil {
 		return err
 	}
-	// Video notes columns (idempotent ALTER TABLE for existing DBs).
+	// Video notes & watch/read later columns (idempotent ALTER TABLE for existing DBs).
 	_, _ = s.db.Exec(`ALTER TABLE rss_articles ADD COLUMN media_kind TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE rss_articles ADD COLUMN video_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE rss_articles ADD COLUMN duration_s INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE rss_articles ADD COLUMN later INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE rss_articles ADD COLUMN later_at DATETIME`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_rss_articles_later ON rss_articles(later, later_at DESC)`)
 	return s.migrateRSSColdHot()
 }
 
@@ -739,18 +745,22 @@ func (s *Store) RecordRSSFetch(id string, r RSSFetchResult) error {
 
 // ---------------------------------------------------------------- articles
 
-const articleCols = `a.id, a.feed_id, a.guid, a.url, a.title, a.title_zh, a.author, a.published_at, a.sort_at, a.image, a.audio, a.media_kind, a.video_id, a.duration_s, a.summary, a.read, a.starred, a.created_at, f.title, f.kind`
+const articleCols = `a.id, a.feed_id, a.guid, a.url, a.title, a.title_zh, a.author, a.published_at, a.sort_at, a.image, a.audio, a.media_kind, a.video_id, a.duration_s, a.summary, a.read, a.starred, a.later, a.later_at, a.created_at, f.title, f.kind`
 
 func scanArticle(r rowScanner, extra ...any) (RSSArticle, error) {
 	var a RSSArticle
-	var pub sql.NullTime
-	dest := []any{&a.ID, &a.FeedID, &a.GUID, &a.URL, &a.Title, &a.TitleZh, &a.Author, &pub, &a.SortAt, &a.Image, &a.Audio, &a.MediaKind, &a.VideoID, &a.DurationS, &a.Summary, &a.Read, &a.Starred, &a.CreatedAt, &a.FeedTitle, &a.FeedKind}
+	var pub, laterAt sql.NullTime
+	dest := []any{&a.ID, &a.FeedID, &a.GUID, &a.URL, &a.Title, &a.TitleZh, &a.Author, &pub, &a.SortAt, &a.Image, &a.Audio, &a.MediaKind, &a.VideoID, &a.DurationS, &a.Summary, &a.Read, &a.Starred, &a.Later, &laterAt, &a.CreatedAt, &a.FeedTitle, &a.FeedKind}
 	if err := r.Scan(append(dest, extra...)...); err != nil {
 		return a, err
 	}
 	if pub.Valid {
 		v := pub.Time
 		a.PublishedAt = &v
+	}
+	if laterAt.Valid {
+		v := laterAt.Time.UTC()
+		a.LaterAt = &v
 	}
 	return a, nil
 }
@@ -898,13 +908,20 @@ func (s *Store) ListRSSArticles(f RSSFilter) ([]RSSArticle, error) {
 	if f.Starred {
 		where = append(where, `a.starred=1`)
 	}
+	if f.Later {
+		where = append(where, `a.later=1`)
+	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		where = append(where, `(a.title LIKE ? ESCAPE '\' OR a.title_zh LIKE ? ESCAPE '\' OR a.summary LIKE ? ESCAPE '\' OR a.author LIKE ? ESCAPE '\')`)
 		l := likeArg(q)
 		args = append(args, l, l, l, l)
 	}
+	orderCol := `a.sort_at`
+	if f.Later {
+		orderCol = `COALESCE(a.later_at, a.sort_at)`
+	}
 	if !f.BeforeAt.IsZero() {
-		where = append(where, `(a.sort_at < ? OR (a.sort_at = ? AND a.id < ?))`)
+		where = append(where, `(`+orderCol+` < ? OR (`+orderCol+` = ? AND a.id < ?))`)
 		args = append(args, f.BeforeAt.UTC(), f.BeforeAt.UTC(), f.BeforeID)
 	}
 	query := `SELECT ` + articleCols + ` FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id`
@@ -918,7 +935,7 @@ func (s *Store) ListRSSArticles(f RSSFilter) ([]RSSArticle, error) {
 	if limit > rssMaxLimit {
 		limit = rssMaxLimit
 	}
-	query += fmt.Sprintf(` ORDER BY a.sort_at DESC, a.id DESC LIMIT %d`, limit)
+	query += fmt.Sprintf(` ORDER BY %s DESC, a.id DESC LIMIT %d`, orderCol, limit)
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -968,6 +985,11 @@ func (s *Store) GetRSSArticle(id string) (*RSSArticle, error) {
 
 // SetRSSArticleState changes the read and / or starred flags, maintaining rss_starred_snapshots.
 func (s *Store) SetRSSArticleState(id string, read, starred *bool) error {
+	return s.SetRSSArticleFlags(id, read, starred, nil)
+}
+
+// SetRSSArticleFlags changes read, starred, and / or later flags, maintaining rss_starred_snapshots and sync outbox.
+func (s *Store) SetRSSArticleFlags(id string, read, starred, later *bool) error {
 	var sets []string
 	var args []any
 	if read != nil {
@@ -977,6 +999,16 @@ func (s *Store) SetRSSArticleState(id string, read, starred *bool) error {
 	if starred != nil {
 		sets = append(sets, `starred=?`)
 		args = append(args, *starred)
+	}
+	if later != nil {
+		sets = append(sets, `later=?`)
+		args = append(args, *later)
+		if *later {
+			sets = append(sets, `later_at=?`)
+			args = append(args, time.Now().UTC().Truncate(time.Second))
+		} else {
+			sets = append(sets, `later_at=NULL`)
+		}
 	}
 	if len(sets) == 0 {
 		return nil
@@ -1036,6 +1068,9 @@ func (s *Store) MarkRSSRead(f RSSFilter) (int, error) {
 	}
 	if f.Starred {
 		where = append(where, `starred=1`)
+	}
+	if f.Later {
+		where = append(where, `later=1`)
 	}
 	if !f.BeforeAt.IsZero() {
 		where = append(where, `sort_at <= ?`)
@@ -1106,6 +1141,7 @@ type RSSCounts struct {
 	Failed  int
 	Unread  int
 	Starred int
+	Later   int
 }
 
 // RSSCounts returns the reader totals.
@@ -1115,7 +1151,8 @@ func (s *Store) RSSCounts() (RSSCounts, error) {
 		(SELECT COUNT(*) FROM rss_feeds),
 		(SELECT COUNT(*) FROM rss_feeds WHERE last_error<>''),
 		(SELECT COUNT(*) FROM rss_articles WHERE read=0),
-		(SELECT COUNT(*) FROM rss_articles WHERE starred=1)`).Scan(&c.Feeds, &c.Failed, &c.Unread, &c.Starred)
+		(SELECT COUNT(*) FROM rss_articles WHERE starred=1),
+		(SELECT COUNT(*) FROM rss_articles WHERE later=1)`).Scan(&c.Feeds, &c.Failed, &c.Unread, &c.Starred, &c.Later)
 	return c, err
 }
 
@@ -1146,10 +1183,10 @@ func (s *Store) PruneRSS(retention time.Duration) (int, error) {
 	var n1 int64
 	if retention > 0 {
 		cutoff := now.Add(-retention)
-		if ids, err := collectIDs(`SELECT id FROM rss_articles WHERE starred=0 AND sort_at < ?`, cutoff); err == nil {
+		if ids, err := collectIDs(`SELECT id FROM rss_articles WHERE starred=0 AND later=0 AND sort_at < ?`, cutoff); err == nil {
 			removedIDs = append(removedIDs, ids...)
 		}
-		res, err := s.db.Exec(`DELETE FROM rss_articles WHERE starred=0 AND sort_at < ?`, cutoff)
+		res, err := s.db.Exec(`DELETE FROM rss_articles WHERE starred=0 AND later=0 AND sort_at < ?`, cutoff)
 		if err != nil {
 			return 0, err
 		}
@@ -1157,10 +1194,10 @@ func (s *Store) PruneRSS(retention time.Duration) (int, error) {
 	}
 
 	capSQL := `SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY feed_id ORDER BY sort_at DESC, id DESC) AS rn FROM rss_articles) WHERE rn > ?`
-	if ids, err := collectIDs(`SELECT id FROM rss_articles WHERE starred=0 AND id IN (`+capSQL+`)`, MaxArticlesFeed); err == nil {
+	if ids, err := collectIDs(`SELECT id FROM rss_articles WHERE starred=0 AND later=0 AND id IN (`+capSQL+`)`, MaxArticlesFeed); err == nil {
 		removedIDs = append(removedIDs, ids...)
 	}
-	res, err := s.db.Exec(`DELETE FROM rss_articles WHERE starred=0 AND id IN (`+capSQL+`)`, MaxArticlesFeed)
+	res, err := s.db.Exec(`DELETE FROM rss_articles WHERE starred=0 AND later=0 AND id IN (`+capSQL+`)`, MaxArticlesFeed)
 	if err != nil {
 		if len(removedIDs) > 0 {
 			s.deleteRSSCacheArticles(removedIDs)
@@ -1330,8 +1367,9 @@ func (s *Store) SaveRSSStarredSnapshot(articleID, content, fullContent string) e
 
 // ---------------------------------------------------------------- sync helpers (no outbox emission)
 
-// RSSArticleStateSync is the portable state layer for a read or starred article.
-// Unstarred articles never include HTML bodies; starred articles carry their snapshot content.
+// RSSArticleStateSync is the portable state layer for a read, starred, or view-later article.
+// Unstarred articles never include HTML bodies; starred articles carry their snapshot content;
+// view-later and video_inbox items preserve lightweight metadata/media URLs so remote devices can play/read immediately.
 type RSSArticleStateSync struct {
 	FeedKind    string     `json:"feed_kind"`
 	FeedURL     string     `json:"feed_url"`
@@ -1343,12 +1381,15 @@ type RSSArticleStateSync struct {
 	PublishedAt *time.Time `json:"published_at,omitempty"`
 	SortAt      time.Time  `json:"sort_at"`
 	Image       string     `json:"image,omitempty"`
+	Audio       string     `json:"audio,omitempty"`
 	MediaKind   string     `json:"media_kind,omitempty"`
 	VideoID     string     `json:"video_id,omitempty"`
 	DurationS   int        `json:"duration_s,omitempty"`
 	Summary     string     `json:"summary,omitempty"`
 	Read        bool       `json:"read"`
 	Starred     bool       `json:"starred"`
+	Later       bool       `json:"later,omitempty"`
+	LaterAt     *time.Time `json:"later_at,omitempty"`
 	// Only populated when Starred == true.
 	Content     string `json:"content,omitempty"`
 	FullContent string `json:"full_content,omitempty"`
@@ -1415,13 +1456,13 @@ func (s *Store) SyncDeleteRSSFeedByNaturalKey(kind, url string) error {
 	return err
 }
 
-// ListRSSArticleStatesForSync exports all starred articles (with snapshots), pasted video_inbox items,
-// plus read articles newer than readSince.
+// ListRSSArticleStatesForSync exports all starred articles (with snapshots), view-later items,
+// pasted video_inbox items, plus read articles newer than readSince.
 func (s *Store) ListRSSArticleStatesForSync(readSince time.Time) ([]RSSArticleStateSync, error) {
 	rows, err := s.db.Query(`
-		SELECT a.id, f.kind, f.url, a.guid, a.url, a.title, a.title_zh, a.author, a.published_at, a.sort_at, a.image, a.media_kind, a.video_id, a.duration_s, a.summary, a.read, a.starred
+		SELECT a.id, f.kind, f.url, a.guid, a.url, a.title, a.title_zh, a.author, a.published_at, a.sort_at, a.image, a.audio, a.media_kind, a.video_id, a.duration_s, a.summary, a.read, a.starred, a.later, a.later_at
 		FROM rss_articles a JOIN rss_feeds f ON f.id = a.feed_id
-		WHERE a.starred = 1 OR f.kind = 'video_inbox' OR (a.read = 1 AND a.sort_at >= ?)
+		WHERE a.starred = 1 OR a.later = 1 OR f.kind = 'video_inbox' OR (a.read = 1 AND a.sort_at >= ?)
 		ORDER BY f.kind, f.url, a.guid
 	`, readSince.UTC())
 	if err != nil {
@@ -1435,13 +1476,17 @@ func (s *Store) ListRSSArticleStatesForSync(readSince time.Time) ([]RSSArticleSt
 	var items []rowItem
 	for rows.Next() {
 		var r rowItem
-		var pub sql.NullTime
-		if err := rows.Scan(&r.id, &r.st.FeedKind, &r.st.FeedURL, &r.st.GUID, &r.st.URL, &r.st.Title, &r.st.TitleZh, &r.st.Author, &pub, &r.st.SortAt, &r.st.Image, &r.st.MediaKind, &r.st.VideoID, &r.st.DurationS, &r.st.Summary, &r.st.Read, &r.st.Starred); err != nil {
+		var pub, laterAt sql.NullTime
+		if err := rows.Scan(&r.id, &r.st.FeedKind, &r.st.FeedURL, &r.st.GUID, &r.st.URL, &r.st.Title, &r.st.TitleZh, &r.st.Author, &pub, &r.st.SortAt, &r.st.Image, &r.st.Audio, &r.st.MediaKind, &r.st.VideoID, &r.st.DurationS, &r.st.Summary, &r.st.Read, &r.st.Starred, &r.st.Later, &laterAt); err != nil {
 			return nil, err
 		}
 		if pub.Valid {
 			t := pub.Time.UTC()
 			r.st.PublishedAt = &t
+		}
+		if laterAt.Valid && r.st.Later {
+			t := laterAt.Time.UTC().Truncate(time.Second)
+			r.st.LaterAt = &t
 		}
 		items = append(items, r)
 	}
@@ -1456,13 +1501,43 @@ func (s *Store) ListRSSArticleStatesForSync(readSince time.Time) ([]RSSArticleSt
 			} else if fullArt, err := s.GetRSSArticle(it.id); err == nil {
 				it.st.Content, it.st.FullContent = fullArt.Content, fullArt.FullContent
 			}
-		} else if it.st.FeedKind != FeedKindVideoInbox {
+		} else if !it.st.Later && it.st.FeedKind != FeedKindVideoInbox {
 			// For read-only state sync, keep payload tiny (omit metadata/body).
-			it.st.URL, it.st.Title, it.st.TitleZh, it.st.Author, it.st.Summary, it.st.Image = "", "", "", "", "", ""
+			it.st.URL, it.st.Title, it.st.TitleZh, it.st.Author, it.st.Summary, it.st.Image, it.st.Audio = "", "", "", "", "", "", ""
 		}
 		out = append(out, it.st)
 	}
 	return out, nil
+}
+
+// ListClearedRSSArticleStatesForSync returns minimal false-flag sync records for previously-synced
+// article_state IDs whose underlying article still exists in rss_articles (i.e. feed was NOT deleted,
+// the user simply cleared later/starred/read back to false).
+func (s *Store) ListClearedRSSArticleStatesForSync(trackedSyncIDs map[string]bool) ([]RSSArticleStateSync, error) {
+	if len(trackedSyncIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`
+		SELECT f.kind, f.url, a.guid, a.sort_at, a.media_kind, a.video_id, a.duration_s
+		FROM rss_articles a JOIN rss_feeds f ON f.id = a.feed_id
+		WHERE a.starred = 0 AND a.later = 0 AND a.read = 0 AND f.kind <> 'video_inbox'
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RSSArticleStateSync
+	for rows.Next() {
+		var st RSSArticleStateSync
+		if err := rows.Scan(&st.FeedKind, &st.FeedURL, &st.GUID, &st.SortAt, &st.MediaKind, &st.VideoID, &st.DurationS); err != nil {
+			return nil, err
+		}
+		if trackedSyncIDs[RSSArticleSyncID(st.FeedKind, st.FeedURL, st.GUID)] {
+			st.SortAt = st.SortAt.UTC().Truncate(time.Second)
+			out = append(out, st)
+		}
+	}
+	return out, rows.Err()
 }
 
 // FindRSSArticleByNaturalKey looks up an article by (feed_kind, feed_url, guid).
@@ -1480,12 +1555,12 @@ func (s *Store) FindRSSArticleByNaturalKey(feedKind, feedURL, guid string) (*RSS
 	return &a, nil
 }
 
-// SyncUpsertRSSArticleState applies remote read/starred state (and starred snapshot) without emitting to outbox.
+// SyncUpsertRSSArticleState applies remote read/starred/later state (and starred snapshot) without emitting to outbox.
 func (s *Store) SyncUpsertRSSArticleState(st RSSArticleStateSync) error {
 	feed, err := s.FindRSSFeed(st.FeedKind, st.FeedURL)
 	if errors.Is(err, ErrNotFound) {
-		// If the feed hasn't been created yet locally, create a stub feed for starred or video_inbox items.
-		if !st.Starred && st.FeedKind != FeedKindVideoInbox {
+		// If the feed hasn't been created yet locally, create a stub feed for starred, view-later, or video_inbox items.
+		if !st.Starred && !st.Later && st.FeedKind != FeedKindVideoInbox {
 			return nil
 		}
 		title := st.FeedURL
@@ -1500,11 +1575,20 @@ func (s *Store) SyncUpsertRSSArticleState(st RSSArticleStateSync) error {
 		return err
 	}
 
+	var laterAt any
+	if st.Later {
+		if st.LaterAt != nil && !st.LaterAt.IsZero() {
+			laterAt = st.LaterAt.UTC().Truncate(time.Second)
+		} else {
+			laterAt = time.Now().UTC().Truncate(time.Second)
+		}
+	}
+
 	var existingID string
 	err = s.db.QueryRow(`SELECT id FROM rss_articles WHERE feed_id=? AND guid=?`, feed.ID, st.GUID).Scan(&existingID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		if !st.Starred && !st.Read && st.FeedKind != FeedKindVideoInbox {
+		if !st.Starred && !st.Later && !st.Read && st.FeedKind != FeedKindVideoInbox {
 			return nil
 		}
 		aid := uuid.NewString()
@@ -1513,9 +1597,9 @@ func (s *Store) SyncUpsertRSSArticleState(st RSSArticleStateSync) error {
 			sortAt = time.Now().UTC()
 		}
 		_, err = s.db.Exec(`
-			INSERT INTO rss_articles (id, feed_id, guid, url, title, title_zh, author, published_at, sort_at, image, media_kind, video_id, duration_s, summary, read, starred, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, aid, feed.ID, st.GUID, st.URL, st.Title, st.TitleZh, st.Author, nullTime(st.PublishedAt), sortAt, st.Image, st.MediaKind, st.VideoID, st.DurationS, st.Summary, st.Read, st.Starred, time.Now().UTC())
+			INSERT INTO rss_articles (id, feed_id, guid, url, title, title_zh, author, published_at, sort_at, image, audio, media_kind, video_id, duration_s, summary, read, starred, later, later_at, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, aid, feed.ID, st.GUID, st.URL, st.Title, st.TitleZh, st.Author, nullTime(st.PublishedAt), sortAt, st.Image, st.Audio, st.MediaKind, st.VideoID, st.DurationS, st.Summary, st.Read, st.Starred, st.Later, laterAt, time.Now().UTC())
 		if err != nil {
 			return err
 		}
@@ -1526,8 +1610,8 @@ func (s *Store) SyncUpsertRSSArticleState(st RSSArticleStateSync) error {
 	case err != nil:
 		return err
 	default:
-		_, err = s.db.Exec(`UPDATE rss_articles SET read=?, starred=?, sort_at=CASE WHEN ?=? THEN ? ELSE sort_at END, media_kind=CASE WHEN ?!='' THEN ? ELSE media_kind END, video_id=CASE WHEN ?!='' THEN ? ELSE video_id END, duration_s=CASE WHEN ?>0 THEN ? ELSE duration_s END, image=CASE WHEN ?!='' THEN ? ELSE image END WHERE id=?`,
-			st.Read, st.Starred, st.FeedKind, FeedKindVideoInbox, st.SortAt.UTC(), st.MediaKind, st.MediaKind, st.VideoID, st.VideoID, st.DurationS, st.DurationS, st.Image, st.Image, existingID)
+		_, err = s.db.Exec(`UPDATE rss_articles SET read=?, starred=?, later=?, later_at=?, sort_at=CASE WHEN ?=? THEN ? ELSE sort_at END, audio=CASE WHEN ?!='' THEN ? ELSE audio END, media_kind=CASE WHEN ?!='' THEN ? ELSE media_kind END, video_id=CASE WHEN ?!='' THEN ? ELSE video_id END, duration_s=CASE WHEN ?>0 THEN ? ELSE duration_s END, image=CASE WHEN ?!='' THEN ? ELSE image END WHERE id=?`,
+			st.Read, st.Starred, st.Later, laterAt, st.FeedKind, FeedKindVideoInbox, st.SortAt.UTC(), st.Audio, st.Audio, st.MediaKind, st.MediaKind, st.VideoID, st.VideoID, st.DurationS, st.DurationS, st.Image, st.Image, existingID)
 		if err != nil {
 			return err
 		}

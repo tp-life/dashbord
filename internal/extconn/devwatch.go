@@ -95,8 +95,8 @@ func (m *Module) devCheck(ctx context.Context, e entry) {
 		return
 	}
 	ne, err := m.load(e.c.ID)
-	if err != nil || ne.mf == nil || !m.active(*ne) {
-		return
+	if err != nil || ne.mf == nil || !m.active(*ne) || ne.mf.UI.Mode == "iframe" {
+		return // embedded pages reload through the toolbar; only the manifest is watched for them
 	}
 	m.mu.Lock()
 	rels := make([]string, 0, len(m.devServed[e.c.ID]))

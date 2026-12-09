@@ -37,6 +37,8 @@ export interface Article {
   summary: string
   read: boolean
   starred: boolean
+  later?: boolean
+  later_at?: string
   created_at: string
   feed_title: string
   feed_kind: FeedKind
@@ -99,7 +101,7 @@ export const DEFAULT_RSS_SETTINGS: RSSSettings = {
 }
 
 /** What the article list shows: a smart view, a folder or one feed. */
-export type Selection = { kind: 'all' | 'unread' | 'starred' } | { kind: 'folder'; folder: string } | { kind: 'feed'; id: string }
+export type Selection = { kind: 'all' | 'unread' | 'starred' | 'later' } | { kind: 'folder'; folder: string } | { kind: 'feed'; id: string }
 
 export function selectionKey(s: Selection): string {
   switch (s.kind) {
@@ -115,13 +117,13 @@ export function selectionKey(s: Selection): string {
 export function parseSelection(v: string): Selection {
   if (v.startsWith('feed:')) return { kind: 'feed', id: v.slice(5) }
   if (v.startsWith('folder:')) return { kind: 'folder', folder: decodeURIComponent(v.slice(7)) }
-  if (v === 'all' || v === 'starred') return { kind: v }
+  if (v === 'all' || v === 'starred' || v === 'later') return { kind: v }
   return { kind: 'unread' }
 }
 
 export interface ListQuery {
   selection: Selection
-  /** Only unread articles (ignored for the unread / starred views). */
+  /** Only unread articles (ignored for the unread / starred / later views). */
   unreadOnly: boolean
   q: string
 }
@@ -132,6 +134,7 @@ function listParams(lq: ListQuery, before?: string): string {
   if (s.kind === 'feed') p.set('feed', s.id)
   if (s.kind === 'folder') p.set('folder', s.folder)
   if (s.kind === 'starred') p.set('view', 'starred')
+  else if (s.kind === 'later') p.set('view', 'later')
   else if (s.kind === 'unread' || lq.unreadOnly) p.set('view', 'unread')
   if (lq.q.trim()) p.set('q', lq.q.trim())
   if (before) p.set('before', before)
@@ -147,13 +150,14 @@ export const rssApi = {
   refresh: (feedId?: string) => api<{ feeds: number; added: number; failed: number }>('/api/rss/refresh', { method: 'POST', body: JSON.stringify({ feed_id: feedId || '' }) }),
   articles: (lq: ListQuery, before?: string, limit = 50) =>
     api<{ articles: Article[]; next: string }>(`/api/rss/articles?${listParams(lq, before)}&limit=${limit}`),
+  later: () => api<{ items: Article[]; total: number }>('/api/rss/later'),
   search: (q: string, limit = 20) => api<{ articles: Article[] }>(`/api/rss/articles?q=${encodeURIComponent(q)}&limit=${limit}`).then((r) => r.articles),
   article: (id: string) => api<ArticleDetail>(`/api/rss/articles/${id}`),
   /** The article (a reading version, falling back to the original) as Markdown for notes. */
   markdown: (id: string, version: ReadingVersion = 'original') => api<ArticleMarkdown>(`/api/rss/articles/${id}/markdown?version=${version}`),
   toNote: (id: string, version: ReadingVersion = 'original', parentId = '') =>
     api<{ id: string; title: string }>(`/api/rss/articles/${id}/to-note`, { method: 'POST', body: JSON.stringify({ version, parent_id: parentId }) }),
-  setState: (id: string, s: { read?: boolean; starred?: boolean }) => api(`/api/rss/articles/${id}`, { method: 'PUT', body: JSON.stringify(s) }),
+  setState: (id: string, s: { read?: boolean; starred?: boolean; later?: boolean }) => api(`/api/rss/articles/${id}`, { method: 'PUT', body: JSON.stringify(s) }),
   fullText: (id: string) => api<{ body: string }>(`/api/rss/articles/${id}/fulltext`, { method: 'POST' }),
   version: (id: string, v: ReadingVersion) => api<VersionResult>(`/api/rss/articles/${id}/versions/${v}`),
   markRead: (s: Selection, before?: string) => {
@@ -161,6 +165,7 @@ export const rssApi = {
     if (s.kind === 'feed') body.feed_id = s.id
     if (s.kind === 'folder') body.folder = s.folder
     if (s.kind === 'starred') body.starred = true
+    if (s.kind === 'later') body.later = true
     if (before) body.before = before
     return api<{ marked: number }>('/api/rss/mark-read', { method: 'POST', body: JSON.stringify(body) })
   },

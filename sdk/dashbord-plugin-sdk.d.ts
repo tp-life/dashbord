@@ -123,6 +123,11 @@ export interface ConnectorRuntimeInfo {
 export interface ConnectorChannel {
   /** fetch() to the program's API through /api/x/<id>/<path> (JSON, FormData, SSE, streamed responses). */
   fetch(path: string, init?: RequestInit): Promise<Response>
+  /**
+   * WebSocket URL for the program's API path, tunnelled through /api/x/<id>/<path> with the
+   * credentials injected by the host: `new WebSocket(ctx.connector.wsUrl('events'))`.
+   */
+  wsUrl(path: string): string
   getStatus(): ConnectorStatusInfo
   onStatusChange(cb: (status: ConnectorStatusInfo) => void): CleanupFn
   /** Runtime of the service bound on this device (mode "external" when none is bound). */

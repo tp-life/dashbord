@@ -1084,9 +1084,19 @@ export function DynamicConnectorDetail({ c, onRemoved, onNotify }: { c: DynamicC
         </Section>
       )}
 
-      <Section title="权限" hint="批准结果会同步到其他设备；撤销立即生效">
-        <GrantsEditor c={c} labels={connectorPermLabels} busy={busy} act={act} />
-      </Section>
+      {c.ui_mode === 'iframe' ? (
+        <Section title="界面">
+          <p className="text-sm text-muted">
+            {c.iframe_embeddable
+              ? '嵌入它自己的页面。页面运行在隔离的沙箱里，访问不到面板的接口、登录状态和本地数据，所以不需要授予面板权限；它的浏览器本地存储（localStorage、Cookie）也不可用。'
+              : '它的清单是 iframe 模式，但没有声明支持在子路径下运行（ui.iframe_base_path_aware），只能直接打开它自己的地址。'}
+          </p>
+        </Section>
+      ) : (
+        <Section title="权限" hint="批准结果会同步到其他设备；撤销立即生效">
+          <GrantsEditor c={c} labels={connectorPermLabels} busy={busy} act={act} />
+        </Section>
+      )}
 
       <Section title="连接（同步到所有设备）">
         <PortableSettings key={c.updated_at} c={c} busy={busy} act={act} />

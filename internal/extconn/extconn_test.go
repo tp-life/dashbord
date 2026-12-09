@@ -134,7 +134,7 @@ func TestManifestValidation(t *testing.T) {
 		"scheme":         `{"id":"my-tool","name":"T","version":"1.0.0","ui":{"entry":"index.js","base_path":"http://evil/x"}}`,
 		"latest image":   `{"id":"my-tool","name":"T","version":"1.0.0","ui":{"entry":"index.js"},"install":{"methods":[{"kind":"docker","image":"x/y:latest"}]}}`,
 		"script install": `{"id":"my-tool","name":"T","version":"1.0.0","ui":{"entry":"index.js"},"install":{"methods":[{"kind":"script"}]}}`,
-		"iframe":         `{"id":"my-tool","name":"T","version":"1.0.0","ui":{"mode":"iframe","entry":"index.js"}}`,
+		"iframe widgets": `{"id":"my-tool","name":"T","version":"1.0.0","ui":{"mode":"iframe"},"contributes":{"widgets":[{"id":"w","title":"W"}]}}`,
 		"bad service":    `{"id":"my-tool","name":"T","version":"1.0.0","ui":{"entry":"index.js"},"services":[{"kind":"exec","ref":"x"}]}`,
 	} {
 		if _, err := ParseManifest([]byte(raw)); err == nil {

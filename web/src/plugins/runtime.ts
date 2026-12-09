@@ -1,4 +1,4 @@
-import { api } from '../api'
+import { api, wsUrl } from '../api'
 import { openLink } from '../shell/live'
 import { clearRuntime, getPluginsState, isConnector, pluginsSettled, SAFE_MODE, setPluginContext, subscribePlugins, updateRuntime, type MountFn } from './store'
 import type { CleanupFn, ConnectorChannel, ConnectorRuntimeInfo, ConnectorStatusInfo, DashbordPluginContext, DashbordPluginModule, FetchInit, FetchResult, NetFetchInit, PluginInfo, StorageChange } from './types'
@@ -267,6 +267,7 @@ function makeConnectorChannel(id: string, track: (fn: CleanupFn) => CleanupFn): 
       const headers = new Headers(init?.headers)
       return fetch(`/api/x/${enc}/${clean}`, { ...init, headers, credentials: 'same-origin' })
     },
+    wsUrl: (path) => wsUrl(`/api/x/${enc}/${String(path).replace(/^\/+/, '')}`),
     getStatus: () => connectorStatus(id),
     onStatusChange: (cb) => {
       let last = JSON.stringify(connectorStatus(id))
@@ -460,6 +461,8 @@ function shouldRun(p: PluginInfo): boolean {
   // A connector's ESM is loaded only when it is enabled and trusted on this device and its program
   // answers; offline / pending connectors get host-rendered placeholders instead (plan §6.3).
   if (isConnector(p) && (p.connector?.local_state !== 'enabled' || p.connector?.status.state !== 'ok')) return false
+  // iframe-mode connectors show the program's own pages (PluginHost); there is no ESM to load.
+  if (isConnector(p) && p.connector?.ui_mode === 'iframe') return false
   return p.enabled && p.install_state === 'ready' && !!p.manifest?.entry
 }
 

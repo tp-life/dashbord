@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDownToLine,
+  Bookmark,
+  BookmarkCheck,
   ChevronUp,
   ExternalLink,
   GripHorizontal,
@@ -15,6 +17,7 @@ import {
 } from 'lucide-react'
 import { useEscape } from '../hooks/useEscape'
 import { openArticle } from '../modules/rss/api'
+import { useViewLater } from '../shell/later'
 import { useVideoPlayer } from '../shell/video'
 
 interface DragPos {
@@ -55,6 +58,7 @@ export function VideoFloatingDock() {
     engaged,
     userPinnedMini,
     isPlaying,
+    suspended,
     startSec,
     reloadSeq,
     slot,
@@ -65,9 +69,11 @@ export function VideoFloatingDock() {
     toInline,
     exitExpanded,
     togglePlay,
+    resume,
     close,
     _onIframeLoad,
   } = useVideoPlayer()
+  const { isLater, toggleLater } = useViewLater()
 
   const shellRef = useRef<HTMLDivElement | null>(null)
   const inlineAppliedRef = useRef(false)
@@ -311,6 +317,7 @@ export function VideoFloatingDock() {
   const isMini = effectiveMode === 'mini'
   const isExpanded = effectiveMode === 'expanded'
   const isCollapsed = effectiveMode === 'collapsed'
+  const inLater = isLater(track.articleId)
 
   const jumpToVideoNotes = () => {
     toInline()
@@ -369,6 +376,15 @@ export function VideoFloatingDock() {
               {track.title}
             </span>
             <div className="flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => void toggleLater(track.articleId, '稍后播放')}
+                title={inLater ? '已在稍后查看（点击移出）' : '加入稍后播放（多端同步）'}
+                aria-label={inLater ? '移出稍后查看' : '加入稍后播放'}
+                className={`ui-icon-btn h-6 w-6 ${inLater ? '!text-primary' : ''}`}
+              >
+                {inLater ? <BookmarkCheck className="h-3.5 w-3.5" /> : <Bookmark className="h-3.5 w-3.5" />}
+              </button>
               {hasMatchingSlot && userPinnedMini && (
                 <button
                   type="button"
@@ -426,6 +442,16 @@ export function VideoFloatingDock() {
               )}
             </div>
             <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => void toggleLater(track.articleId, '稍后播放')}
+                title={inLater ? '已在稍后查看（点击移出）' : '加入稍后播放（多端同步）'}
+                aria-label={inLater ? '移出稍后查看' : '加入稍后播放'}
+                className={`ui-btn ui-btn-sm h-7 gap-1 px-2 text-[12px] ${inLater ? 'border-primary/40 bg-primary-soft text-primary-ink' : ''}`}
+              >
+                {inLater ? <BookmarkCheck className="h-3.5 w-3.5" /> : <Bookmark className="h-3.5 w-3.5" />}
+                <span className="hidden sm:inline">{inLater ? '已加稍后' : '稍后播放'}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => toMini(true)}
@@ -537,15 +563,34 @@ export function VideoFloatingDock() {
 
         {/* Persistent single iframe container — never unmounts between inline/mini/expanded/collapsed */}
         <div className={videoBoxClass}>
-          <iframe
-            ref={iframeRef}
-            key={iframeKey}
-            src={embedUrl}
-            onLoad={_onIframeLoad}
-            className={`h-full w-full border-0 ${dragging ? 'pointer-events-none' : ''}`}
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-            allowFullScreen
-          />
+          {suspended ? (
+            <div className="relative flex h-full w-full flex-col items-center justify-center gap-2.5 overflow-hidden bg-black/95 p-4 text-center text-white">
+              {track.image && (
+                <img
+                  src={track.image}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-30 blur-[2px]"
+                />
+              )}
+              <div className="relative z-10 flex flex-col items-center gap-2">
+                <div className="text-[12.5px] font-medium text-white/90">播客播放中，视频已自动暂停</div>
+                <button type="button" onClick={resume} className="ui-btn ui-btn-primary ui-btn-sm">
+                  <Play className="h-3.5 w-3.5" /> 继续播放视频
+                </button>
+              </div>
+            </div>
+          ) : (
+            <iframe
+              ref={iframeRef}
+              key={iframeKey}
+              src={embedUrl}
+              onLoad={_onIframeLoad}
+              className={`h-full w-full border-0 ${dragging ? 'pointer-events-none' : ''}`}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              allowFullScreen
+            />
+          )}
         </div>
       </div>
     </>

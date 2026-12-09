@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { FastForward, Headphones, Pause, Play, Rewind, X } from 'lucide-react'
 import { openArticle } from '../modules/rss/api'
 import { useRegisterCommands, useShell, type CommandItem } from './context'
+import { claimMediaPlayback, onOtherMediaPlay } from './mediaBus'
 
 export interface AudioTrack {
   articleId: string
@@ -291,7 +292,18 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  // Pause podcast automatically when a video starts playing.
+  useEffect(() => {
+    return onOtherMediaPlay('audio', () => {
+      const el = audioRef.current
+      if (el && !el.paused) {
+        el.pause()
+      }
+    })
+  }, [])
+
   const startPlayback = useCallback(async (el: HTMLAudioElement) => {
+    claimMediaPlayback('audio')
     setError('')
     setStatus('loading')
     try {

@@ -64,6 +64,13 @@ func (s *Server) originGuardMiddleware(next http.Handler) http.Handler {
 			})
 			return
 		}
+		// External connectors' embedded pages (internal/extconn/embed.go) run in an opaque-origin
+		// sandbox and send "Origin: null": they authenticate with a per-session token in the path,
+		// never with the ambient panel cookie, so the cross-site check (and CORS) does not apply.
+		if strings.HasPrefix(r.URL.Path, "/connectors-embed/") {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if !httpx.CheckSameOrigin(r) {
 			httpx.WriteJSON(w, http.StatusForbidden, map[string]string{
 				"error": "已拦截跨站请求 (Origin 校验未通过)",

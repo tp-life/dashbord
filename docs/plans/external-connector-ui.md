@@ -547,7 +547,6 @@ export interface DashbordConnectorContext extends Omit<DashbordPluginContext, 's
 3. **授权合并**：`grants` 按字段组「最后写入者胜」合并，没有做三方集合合并。撤销与新增并发时以较新的一方为准。
 4. **存储**：`ctx.storage` 是内存实现，`getSettings()` 返回 `{}`，连接器权限列表里也去掉了 `storage` 和 `settings`。
 5. **尚未实现**：
-   - WebSocket 和 iframe（Phase 3）。
    - 声明式一键安装（Phase 4）。
 
 **Phase 2 补完（2026-12-09）**：
@@ -559,3 +558,20 @@ export interface DashbordConnectorContext extends Omit<DashbordPluginContext, 's
   - 偏差：可以在「待在本机启用」状态下生成服务。这时只创建一个未信任的本机行（`TrustedURL` 为空，状态仍是待在本机启用），不会探测地址，也不会加载界面，以解决「每机一份」程序要先跑起来才能确认信任的问题。
 - 开发模式热重载：实现在 `internal/extconn/devwatch.go`。每 2 秒检查一次清单（借助 ETag）和本机已加载过的界面文件（最多 64 个）的内容哈希，有变化就把 `ui_nonce` 加 1，前端随之自动重载。
 - 示例程序新增 `--ui-dir` 参数，可以直接从磁盘提供界面文件。
+
+**Phase 3（2026-12-09）**：
+- WebSocket 透传：`/api/x/{id}/*` 收到 `Upgrade: websocket` 时，经同一个反代建立隧道，处理方式与 HTTP 代理相同（剥离浏览器身份、注入凭据）。浏览器握手的 `Origin` 必须是面板自己的地址（全局 origin 守卫和代理各检查一次）。前端提供 `ctx.connector.wsUrl(path)`。
+- iframe 模式：实现在 `internal/extconn/embed.go`，前端为 `web/src/plugins/ConnectorFrame.tsx`。
+  - 清单可以写 `ui.mode: "iframe"`，配合 `iframe_path` 和 `iframe_base_path_aware`。iframe 模式只能提供一个页面，权限会被清空。
+  - **偏差：鉴权改用路径令牌，而不是路径限定的嵌入 Cookie。** 原因是 `SameSite=None; Secure` 的 Cookie 在纯 HTTP 的局域网地址上会被浏览器拒收。令牌的签发接口是 `POST /api/connectors/dynamic/{id}/embed`，需要面板会话。令牌只在内存里，闲置 4 小时或累计 24 小时后失效。修改本机配置或删除连接器时会作废。响应一律加 `Referrer-Policy: no-referrer`，防止令牌经 Referer 泄露。
+  - 隔离方式：iframe 的 `sandbox` 属性加上响应头 `CSP: sandbox`，都不含 `allow-same-origin`。所以在新标签页里打开也是不透明源。
+  - 全局 origin 守卫放行 `/connectors-embed/`，因为沙箱页面的请求带 `Origin: null`。这条路径不认面板 Cookie，所以不存在 CSRF 问题。由于同样的原因，嵌入路径回应 CORS 时允许任意来源（`*`），并自行处理预检。
+  - 只去掉嵌入路径上的 `X-Frame-Options` 和 CSP 里的 `frame-ancestors` / `sandbox`，再加上 `frame-ancestors 'self'`。重定向如果指向上游自身，会挪到前缀下。
+  - 未声明 `iframe_base_path_aware` 的程序，只提供「直接打开」原地址，不经反代在新标签页打开（因为照样会因绝对路径出错）。
+  - 页面保活：插件页移动时优先用 `Element.moveBefore`，并改在 layout effect 里移出，避免 iframe 在模块切换时被卸载、重载。
+  - Service Worker 不再接管 `/connectors-ui/` 和 `/connectors-embed/`，避免把嵌入页面缓存成面板的离线外壳。
+- 示例：`examples/connectors/live-board`，iframe 模式，用 WebSocket 实时刷新。
+- 多端同步：这一期没有新增持久化数据。嵌入令牌只在内存里，属于本机运行态，不同步。`ui.mode` 等字段随清单缓存在本机表里，各设备自己拉取清单。
+- 验证：
+  - 单元测试覆盖 WS 隧道与 Origin 拒绝、嵌入页的头部、重定向、CORS 预检、令牌过期与撤销、origin 守卫豁免。
+  - 用无头 Chrome 实测：页面内 `origin` 为 `"null"`，访问 `/api` 被拦截，localStorage 抛出 SecurityError；POST（带预检）和 WS 实时刷新正常；切换模块后 WS 不重连。

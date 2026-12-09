@@ -79,6 +79,7 @@ type Module struct {
 	lastFetch map[string]time.Time
 	devServed map[string]map[string]struct{} // dev mode: UI files loaded per connector
 	devHash   map[string]string              // dev mode: hash of those files at the last check
+	embeds    embedTokens                    // iframe mode: live embed capabilities (embed.go)
 	trOpen    http.RoundTripper
 	trGuarded http.RoundTripper
 
@@ -722,6 +723,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Get("/connectors/dynamic/service-unit", m.handleServiceGenInfo)
 	r.Put("/connectors/dynamic/{id}/service-unit", m.handleServiceGen)
 	r.Delete("/connectors/dynamic/{id}/service-unit", m.handleServiceGenDelete)
+	r.Post("/connectors/dynamic/{id}/embed", m.handleEmbedSession)
 
 	r.HandleFunc("/x/{id}", m.handleProxy)
 	r.HandleFunc("/x/{id}/*", m.handleProxy)
@@ -732,10 +734,14 @@ func (m *Module) Mount(r chi.Router) {
 	}
 }
 
-// MountRoot serves the connector UI assets at /connectors-ui/{id}/{rev}/* behind panel auth.
+// MountRoot serves the connector UI assets at /connectors-ui/{id}/{rev}/* behind panel auth, and
+// the iframe-mode pages at /connectors-embed/{id}/{token}/*, authenticated by the embed token in
+// the path instead (embed.go: sandboxed pages never carry the panel session).
 func (m *Module) MountRoot(r chi.Router, auth func(http.Handler) http.Handler) {
 	r.With(auth).Get("/connectors-ui/{id}/{rev}/*", m.handleAsset)
 	r.With(auth).Head("/connectors-ui/{id}/{rev}/*", m.handleAsset)
+	r.HandleFunc("/connectors-embed/{id}/{token}", m.handleEmbed)
+	r.HandleFunc("/connectors-embed/{id}/{token}/*", m.handleEmbed)
 }
 
 // hostIdentity resolves the connector identity used by the host API.

@@ -45,15 +45,21 @@ type View struct {
 
 	// Manifest is the cached manifest in plugin shape (for the shared UI runtime); nil until it
 	// was fetched on this device.
-	Manifest     *plugins.Manifest      `json:"manifest"`
-	Version      string                 `json:"version,omitempty"`
-	Services     []connector.ServiceRef `json:"services,omitempty"`
-	UINonce      int64                  `json:"ui_nonce"`
-	AssetBase    string                 `json:"asset_base"`
-	PendingPerms []string               `json:"pending_perms"`
-	PendingHosts []string               `json:"pending_hosts"`
-	CreatedAt    time.Time              `json:"created_at"`
-	UpdatedAt    time.Time              `json:"updated_at"`
+	Manifest  *plugins.Manifest      `json:"manifest"`
+	Version   string                 `json:"version,omitempty"`
+	Services  []connector.ServiceRef `json:"services,omitempty"`
+	UINonce   int64                  `json:"ui_nonce"`
+	AssetBase string                 `json:"asset_base"`
+	// UIMode is esm or iframe (from the manifest); an iframe page is opened through
+	// POST /connectors/dynamic/{id}/embed. IframeEmbeddable is false when the program did not
+	// declare iframe_base_path_aware: it can then only be opened directly at its own address.
+	UIMode           string    `json:"ui_mode,omitempty"`
+	IframePath       string    `json:"iframe_path,omitempty"`
+	IframeEmbeddable bool      `json:"iframe_embeddable,omitempty"`
+	PendingPerms     []string  `json:"pending_perms"`
+	PendingHosts     []string  `json:"pending_hosts"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // LocalView is this device's configuration of a connector.
@@ -118,6 +124,8 @@ func (m *Module) view(e entry) View {
 		v.Manifest = &pm
 		v.Version = e.mf.Version
 		v.Services = e.mf.Services
+		v.UIMode, v.IframePath = e.mf.UI.Mode, e.mf.UI.IframePath
+		v.IframeEmbeddable = e.mf.UI.Mode == "iframe" && e.mf.UI.IframeBasePathAware
 	}
 	return v
 }
@@ -594,6 +602,7 @@ func (m *Module) handleUpdateLocal(w http.ResponseWriter, r *http.Request) {
 	if !l.DevMode {
 		m.forgetDev(e.c.ID)
 	}
+	m.embeds.revoke(e.c.ID) // address, trust or enablement may have changed: open embeds re-issue
 	m.retrust(r.Context(), e.c.ID, wasTrusted)
 	if ne, err := m.load(e.c.ID); err == nil {
 		if m.active(*ne) {
@@ -744,6 +753,7 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
 	delete(m.lastFetch, e.c.ID)
 	m.mu.Unlock()
 	m.forgetDev(e.c.ID)
+	m.embeds.revoke(e.c.ID)
 	m.changed(e.c.ID, 0, "已删除外部连接器 "+title(*e))
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

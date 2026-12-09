@@ -7,12 +7,14 @@ import { useThemeController } from './shell/theme'
 import { api, AUTH_LOST_EVENT } from './api'
 import { COMPACT_QUERY, MOBILE_QUERY, useMediaQuery } from './hooks/useMediaQuery'
 import { AudioFloatingDock } from './components/AudioDock'
+import { LaterDrawer } from './components/LaterDrawer'
 import { VideoFloatingDock } from './components/VideoDock'
 import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
 import { ModuleDisabled } from './components/ModuleDisabled'
 import { PanelOpenWarningsModal } from './modules/warnings/WarningsUI'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { AudioPlayerProvider } from './shell/audio'
+import { ViewLaterProvider } from './shell/later'
 import { VideoPlayerProvider } from './shell/video'
 import { ShellContext, useShell, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type NotifyOptions, type PanelSettingsTab, type ShellApi } from './shell/context'
 import { ALL_BUILTIN_IDS, BUILTIN_BY_ID } from './shell/builtinModules'
@@ -267,6 +269,7 @@ function EnabledShellBody({
       </Suspense>
       <PanelOpenWarningsModal />
       <NotificationCenter />
+      <LaterDrawer />
       <Suspense fallback={null}>{enabled('market') && <MarketDetailHost />}</Suspense>
       <AppShell>
         <HomeModule active={module === 'home'} />
@@ -800,6 +803,7 @@ export default function App() {
       <VideoPlayerProvider>
       <LiveProvider onAuthLost={refreshAuth}>
       <FeaturesProvider>
+      <ViewLaterProvider>
         <ManifestSync onChange={refreshModules} />
         <PluginRuntimeBridge />
         <ErrorToasts />
@@ -947,6 +951,7 @@ export default function App() {
         <VideoFloatingDock />
 
         <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
+      </ViewLaterProvider>
       </FeaturesProvider>
       </LiveProvider>
       </VideoPlayerProvider>

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Live Board</title>
+    <!-- Every URL is relative: the page also works under Dashbord's /connectors-embed/… prefix. -->
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>留言板</h1>
+        <span id="status" class="status">连接中…</span>
+      </header>
+      <form id="form">
+        <input id="text" maxlength="500" placeholder="写点什么，所有打开的页面会实时看到" autocomplete="off" />
+        <button type="submit">发送</button>
+      </form>
+      <ul id="list"></ul>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>

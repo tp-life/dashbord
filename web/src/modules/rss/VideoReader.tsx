@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ArrowDownToLine,
   ArrowLeft,
+  Bookmark,
+  BookmarkCheck,
   ExternalLink,
   Layers,
   Loader2,
@@ -17,6 +19,7 @@ import {
 } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { useFeatures } from '../../shell/features'
+import { useViewLater } from '../../shell/later'
 import { useVideoPlayer, type VideoPlatform, type VideoTrack } from '../../shell/video'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { Dialog, Field } from '../../ui/forms'
@@ -51,6 +54,7 @@ export function VideoReader({
   const { notify } = useShell()
   const { enabled } = useFeatures()
   const videoPlayer = useVideoPlayer()
+  const { isLater, toggleLater } = useViewLater()
   const [article, setArticle] = useState<ArticleDetail | null>(null)
   const [tab, setTab] = useState<'summary' | 'chapters' | 'subtitles'>('summary')
   const [subStatus, setSubStatus] = useState<'loading' | 'ok' | 'none' | 'error'>('loading')
@@ -215,6 +219,15 @@ export function VideoReader({
                 </button>
               </>
             )}
+            <button
+              type="button"
+              className={`ui-icon-btn ${isLater(article.id) ? 'bg-primary-soft text-primary-ink' : ''}`}
+              aria-label={isLater(article.id) ? '移出稍后查看' : '加入稍后播放'}
+              title={isLater(article.id) ? '已在稍后查看（点击移出）' : '加入稍后播放（多端同步）'}
+              onClick={() => void toggleLater(article.id, '稍后播放')}
+            >
+              {isLater(article.id) ? <BookmarkCheck className="h-4 w-4" /> : <Bookmark className="h-4 w-4" />}
+            </button>
             <button
               type="button"
               className={`ui-icon-btn ${article.starred ? 'text-tone-warn' : ''}`}

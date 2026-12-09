@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { Maximize2, Minimize2, PictureInPicture2, Video, X } from 'lucide-react'
 import { useRegisterCommands, type CommandItem } from './context'
+import { claimMediaPlayback, onOtherMediaPlay } from './mediaBus'
 
 export type VideoPlatform = 'youtube' | 'bilibili'
 export type VideoDisplayMode = 'inline' | 'mini' | 'expanded' | 'collapsed'
@@ -40,6 +41,8 @@ export interface VideoPlayerApi {
   userPinnedMini: boolean
   /** Tracked from YouTube IFrame postMessage events (best-effort; Bilibili iframe doesn't emit state). */
   isPlaying: boolean
+  /** True when Bilibili iframe is temporarily unloaded because podcast audio took over playback. */
+  suspended: boolean
   /** Start timestamp used when (re)loading iframe (primarily for Bilibili seek). */
   startSec: number
   /** Incremented whenever Bilibili needs an iframe reload to seek. */
@@ -66,6 +69,10 @@ export interface VideoPlayerApi {
   seekTo: (sec: number, targetTrack?: VideoTrack) => void
   /** Toggle play/pause for YouTube via postMessage. */
   togglePlay: () => void
+  /** Pause video playback (YouTube via postMessage, Bilibili via clean iframe suspension). */
+  pause: () => void
+  /** Resume a paused/suspended video and pause any playing podcast. */
+  resume: () => void
   /** Mark the active video as interacted with (so switching pages automatically continues in mini mode). */
   markEngaged: () => void
   /** Close and stop the video player. */
@@ -96,6 +103,7 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
   const [engaged, setEngaged] = useState(false)
   const [userPinnedMini, setUserPinnedMini] = useState(false)
   const [isPlaying, setIsPlaying] = useState(false)
+  const [suspended, setSuspended] = useState(false)
   const [startSec, setStartSec] = useState(0)
   const [reloadSeq, setReloadSeq] = useState(0)
   const [slot, setSlot] = useState<VideoSlotRegistration | null>(null)
@@ -164,6 +172,8 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
             : null
       if (typeof state === 'number') {
         if (state === 1 || state === 3) {
+          claimMediaPlayback('video')
+          setSuspended(false)
           setIsPlaying(true)
           setEngaged(true)
         } else if (state === 2 || state === 0) {
@@ -180,11 +190,28 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
     const onBlur = () => {
       if (trackRef.current && iframeRef.current && document.activeElement === iframeRef.current) {
         setEngaged(true)
+        claimMediaPlayback('video')
       }
     }
     window.addEventListener('blur', onBlur)
     return () => window.removeEventListener('blur', onBlur)
   }, [])
+
+  // Pause/suspend video automatically when podcast audio starts playing.
+  useEffect(() => {
+    return onOtherMediaPlay('video', () => {
+      const cur = trackRef.current
+      if (!cur) return
+      if (cur.platform === 'youtube') {
+        postYouTubeCommand('pauseVideo')
+        setIsPlaying(false)
+      } else {
+        // Bilibili iframe has no postMessage pause API; cleanly suspend iframe until user resumes.
+        setSuspended(true)
+        setIsPlaying(false)
+      }
+    })
+  }, [postYouTubeCommand])
 
   const attachInline = useCallback((next: VideoTrack) => {
     const cur = trackRef.current
@@ -194,6 +221,7 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
       setEngaged(false)
       setUserPinnedMini(false)
       setIsPlaying(false)
+      setSuspended(false)
       setStartSec(0)
       return
     }
@@ -215,15 +243,18 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
     setEngaged(false)
     setUserPinnedMini(false)
     setIsPlaying(false)
+    setSuspended(false)
     setStartSec(0)
   }, [])
 
   const playVideo = useCallback((next: VideoTrack, targetMode: VideoDisplayMode = 'inline', startAtSec = 0) => {
+    claimMediaPlayback('video')
     const cur = trackRef.current
     const sameVideo = cur && cur.platform === next.platform && cur.videoId === next.videoId
     setTrack(next)
     setMode(targetMode)
     setEngaged(true)
+    setSuspended(false)
     setUserPinnedMini(targetMode === 'mini')
     if (!sameVideo) {
       setIsPlaying(false)
@@ -289,7 +320,9 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
         return
       }
       if (!cur) return
+      claimMediaPlayback('video')
       setEngaged(true)
+      setSuspended(false)
       if (cur.platform === 'youtube') {
         postYouTubeCommand('seekTo', [target, true])
         postYouTubeCommand('playVideo')
@@ -301,18 +334,49 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
     [playVideo, postYouTubeCommand],
   )
 
-  const togglePlay = useCallback(() => {
+  const pause = useCallback(() => {
     const cur = trackRef.current
-    if (!cur || cur.platform !== 'youtube') return
-    setEngaged(true)
-    if (isPlayingRef.current) {
+    if (!cur) return
+    if (cur.platform === 'youtube') {
       postYouTubeCommand('pauseVideo')
       setIsPlaying(false)
     } else {
-      postYouTubeCommand('playVideo')
-      setIsPlaying(true)
+      setSuspended(true)
+      setIsPlaying(false)
     }
   }, [postYouTubeCommand])
+
+  const resume = useCallback(() => {
+    const cur = trackRef.current
+    if (!cur) return
+    claimMediaPlayback('video')
+    setEngaged(true)
+    setSuspended(false)
+    if (cur.platform === 'youtube') {
+      postYouTubeCommand('playVideo')
+      setIsPlaying(true)
+    } else {
+      setReloadSeq((n) => n + 1)
+    }
+  }, [postYouTubeCommand])
+
+  const togglePlay = useCallback(() => {
+    const cur = trackRef.current
+    if (!cur) return
+    if (cur.platform === 'youtube') {
+      setEngaged(true)
+      if (isPlayingRef.current) {
+        postYouTubeCommand('pauseVideo')
+        setIsPlaying(false)
+      } else {
+        claimMediaPlayback('video')
+        postYouTubeCommand('playVideo')
+        setIsPlaying(true)
+      }
+    } else {
+      resume()
+    }
+  }, [postYouTubeCommand, resume])
 
   const markEngaged = useCallback(() => {
     setEngaged(true)
@@ -324,6 +388,7 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
     setEngaged(false)
     setUserPinnedMini(false)
     setIsPlaying(false)
+    setSuspended(false)
     setStartSec(0)
   }, [])
 
@@ -413,6 +478,7 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
       engaged,
       userPinnedMini,
       isPlaying,
+      suspended,
       startSec,
       reloadSeq,
       slot,
@@ -426,6 +492,8 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
       exitExpanded,
       seekTo,
       togglePlay,
+      pause,
+      resume,
       markEngaged,
       close,
       registerSlot,
@@ -438,6 +506,7 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
       engaged,
       userPinnedMini,
       isPlaying,
+      suspended,
       startSec,
       reloadSeq,
       slot,
@@ -450,6 +519,8 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
       exitExpanded,
       seekTo,
       togglePlay,
+      pause,
+      resume,
       markEngaged,
       close,
       registerSlot,

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
+  Bookmark,
+  BookmarkCheck,
   ChevronUp,
   ExternalLink,
   Headphones,
@@ -22,6 +24,7 @@ import {
   useAudioProgress,
   type AudioTrack,
 } from '../shell/audio'
+import { useViewLater } from '../shell/later'
 import { usePresence } from '../shell/motion'
 
 function CoverThumb({ image, playing, size = 'md' }: { image?: string; playing?: boolean; size?: 'sm' | 'md' | 'lg' }) {
@@ -178,7 +181,9 @@ export function EpisodePlayerCard({ article }: { article: ArticleDetail }) {
     retry,
     reportInlineVisible,
   } = useAudioPlayer()
+  const { isLater, toggleLater } = useViewLater()
   const cardRef = useRef<HTMLDivElement | null>(null)
+  const inLater = isLater(article.id)
   const isCurrent = track?.articleId === article.id
   const playing = isCurrent && status === 'playing'
   const loading = isCurrent && status === 'loading'
@@ -285,6 +290,15 @@ export function EpisodePlayerCard({ article }: { article: ArticleDetail }) {
               {saved ? '继续播放' : '播放音频'}
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => void toggleLater(article.id, '稍后播放')}
+            title={inLater ? '已在稍后查看（点击移出）' : '加入稍后播放（多端同步）'}
+            aria-label={inLater ? '移出稍后查看' : '加入稍后播放'}
+            className={`ui-icon-btn h-8 w-8 ${inLater ? '!text-primary bg-primary-soft' : ''}`}
+          >
+            {inLater ? <BookmarkCheck className="h-4 w-4" /> : <Bookmark className="h-4 w-4" />}
+          </button>
         </div>
       </div>
 
@@ -366,6 +380,7 @@ export function AudioFloatingDock() {
     retry,
     close,
   } = useAudioPlayer()
+  const { isLater, toggleLater } = useViewLater()
 
   const visible = Boolean(track) && !inlineVisible
   const presence = usePresence(visible, 150)
@@ -375,6 +390,7 @@ export function AudioFloatingDock() {
   const playing = status === 'playing'
   const loading = status === 'loading'
   const hasError = status === 'error'
+  const inLater = isLater(track.articleId)
   const jumpToEpisode = () => openArticle(track.articleId, 'all')
 
   if (collapsed) {
@@ -449,6 +465,15 @@ export function AudioFloatingDock() {
           <FloatingSubtitle feedTitle={track.feedTitle} />
         </button>
         <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => void toggleLater(track.articleId, '稍后播放')}
+            title={inLater ? '已在稍后查看（点击移出）' : '加入稍后播放（多端同步）'}
+            aria-label={inLater ? '移出稍后查看' : '加入稍后播放'}
+            className={`ui-icon-btn h-6 w-6 ${inLater ? '!text-primary' : ''}`}
+          >
+            {inLater ? <BookmarkCheck className="h-3.5 w-3.5" /> : <Bookmark className="h-3.5 w-3.5" />}
+          </button>
           <button
             type="button"
             onClick={() => setCollapsed(true)}

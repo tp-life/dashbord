@@ -77,8 +77,12 @@ func (m *Module) handleProxy(w http.ResponseWriter, r *http.Request) {
 	if e == nil {
 		return
 	}
-	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-		httpx.WriteJSON(w, http.StatusNotImplemented, map[string]any{"error": "WebSocket 透传尚未支持"})
+	// WebSocket (plan §3.2): the upgrade is tunnelled by the reverse proxy below with the same
+	// header stripping and credential injection. The panel session cookie is ambient, so a
+	// browser handshake must come from this panel's own origin (cross-site WebSocket hijacking);
+	// the global origin guard checks the same, this keeps the proxy safe on its own.
+	if isWebSocket(r) && !wsOriginOK(r) {
+		httpx.WriteJSON(w, http.StatusForbidden, map[string]any{"error": "WebSocket 来源校验未通过"})
 		return
 	}
 	target, err := url.Parse(e.effectiveURL())
@@ -130,6 +134,19 @@ func (m *Module) handleProxy(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	rp.ServeHTTP(w, r)
+}
+
+func isWebSocket(r *http.Request) bool {
+	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+}
+
+// wsOriginOK accepts handshakes without Origin (non-browser clients authenticated by token) and
+// browser handshakes from the panel's own origin.
+func wsOriginOK(r *http.Request) bool {
+	if r.Header.Get("Origin") == "" {
+		return !strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site")
+	}
+	return httpx.CheckSameOrigin(r)
 }
 
 // handleAsset serves /connectors-ui/{id}/{rev}/{path} from <effective_url><ui.base_path>/{path}

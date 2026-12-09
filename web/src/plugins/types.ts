@@ -117,6 +117,11 @@ export interface ConnectorRuntimeInfo {
 export interface ConnectorChannel {
   /** fetch() to the program's API through /api/x/<id>/<path> (JSON, FormData, SSE, streamed responses). */
   fetch(path: string, init?: RequestInit): Promise<Response>
+  /**
+   * WebSocket URL for the program's API path, tunnelled through /api/x/<id>/<path> with the
+   * credentials injected by the host: `new WebSocket(ctx.connector.wsUrl('events'))`.
+   */
+  wsUrl(path: string): string
   getStatus(): ConnectorStatusInfo
   onStatusChange(cb: (status: ConnectorStatusInfo) => void): CleanupFn
   /** Runtime of the service bound on this device (mode "external" when none is bound). */
@@ -385,6 +390,11 @@ export interface DynamicConnectorInfo {
   services?: ConnectorServiceRefInfo[]
   ui_nonce: number
   asset_base: string
+  /** esm (default): the program's ESM runs in the panel. iframe: its own pages in a sandboxed frame. */
+  ui_mode?: 'esm' | 'iframe'
+  iframe_path?: string
+  /** iframe mode and the program declared iframe_base_path_aware (otherwise: open it directly). */
+  iframe_embeddable?: boolean
   pending_perms: string[]
   pending_hosts: string[]
   created_at: string

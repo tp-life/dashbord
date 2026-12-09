@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
-import { AlertCircle, ChevronRight, Inbox, Layers, MoreHorizontal, Sparkles, Star, Video } from 'lucide-react'
+import { AlertCircle, Bookmark, ChevronRight, Inbox, Layers, MoreHorizontal, Sparkles, Star, Video } from 'lucide-react'
+import { useViewLater } from '../../shell/later'
 import { feedTitle, selectionKey, type Feed, type Selection } from './api'
 
 function Count({ n, active }: { n: number; active?: boolean }) {
@@ -57,6 +58,7 @@ export function FeedPanel({
   onEditFolder: (folder: string) => void
 }) {
   const [closed, toggle] = useFolderOpen()
+  const { count: laterCount } = useViewLater()
   const cur = selectionKey(selection)
   const { groups, unread } = useMemo(() => {
     const groups = new Map<string, Feed[]>()
@@ -143,6 +145,7 @@ export function FeedPanel({
   return (
     <div className="space-y-0.5">
       {smart({ kind: 'unread' }, '未读', Inbox, unread)}
+      {smart({ kind: 'later' }, '稍后查看', Bookmark, laterCount)}
       {smart({ kind: 'all' }, '全部文章', Layers)}
       {smart({ kind: 'starred' }, '收藏', Star)}
       {feeds === null ? (

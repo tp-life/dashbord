@@ -31,8 +31,9 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return
   const url = new URL(req.url)
   if (url.origin !== self.location.origin) return
-  // Private, live data, streams and plugin packages (served behind the panel login): network only.
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/plugins/')) return
+  // Private, live data, streams, plugin packages and external connectors' UI / embedded pages:
+  // network only (an embedded page opened in a tab must never be cached as the panel shell).
+  if (['/api/', '/plugins/', '/connectors-ui/', '/connectors-embed/'].some((p) => url.pathname.startsWith(p))) return
 
   // Pages: network first so a new release shows up at once; the cached shell when offline.
   if (req.mode === 'navigate') {

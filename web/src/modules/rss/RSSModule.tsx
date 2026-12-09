@@ -185,10 +185,15 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   }, [unreadOnly])
 
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const selKindRef = useRef(sel.kind)
+  selKindRef.current = sel.kind
   useLiveEvent((m) => {
     if (m.type !== 'rss.changed' && m.type !== 'reset') return
     if (reloadTimer.current) clearTimeout(reloadTimer.current)
-    reloadTimer.current = setTimeout(() => loadFeeds(true), 400)
+    reloadTimer.current = setTimeout(() => {
+      loadFeeds(true)
+      if (selKindRef.current === 'later') void loadList()
+    }, 400)
   })
 
   // ------------------------------------------------------------ routing
@@ -277,6 +282,8 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
         return '未读'
       case 'starred':
         return '收藏'
+      case 'later':
+        return '稍后查看'
       case 'folder':
         return sel.folder
       case 'feed': {
@@ -436,7 +443,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
             state={list}
             activeId={activeId}
             unreadOnly={unreadOnly}
-            showUnreadToggle={sel.kind !== 'unread' && sel.kind !== 'starred'}
+            showUnreadToggle={sel.kind !== 'unread' && sel.kind !== 'starred' && sel.kind !== 'later'}
             q={q}
             hasNew={hasNew}
             refreshing={refreshing}

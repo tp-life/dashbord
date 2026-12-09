@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronRight, CloudDownload, Loader2, PanelRightClose, PanelRightOpen, Plug, Puzzle } from 'lucide-react'
 import { api } from '../api'
@@ -12,7 +12,8 @@ import { dispatchLive, OPEN_CONNECTORS_EVENT, restartPlugin, startPluginRuntime 
 import { pluginIcon } from './icons'
 import { extKey, getPluginsState, isConnector, pagePlugins, refreshConnectors, refreshPlugins, SAFE_MODE, usePlugins } from './store'
 import { ConnectorPagePlaceholder, connectorReady } from './ConnectorPlaceholder'
-import type { PluginInfo } from './types'
+import { ConnectorDirectOpen, ConnectorFrame } from './ConnectorFrame'
+import type { DynamicConnectorInfo, PluginInfo } from './types'
 
 // ---------------------------------------------------------------- bridge
 
@@ -130,7 +131,13 @@ function PluginPage({ plugin: p, active }: { plugin: PluginInfo; active: boolean
   const data = useMemo(() => ({ tab: initial.current.module === p.id ? initial.current.tab : undefined }), [p.id])
   // The page is mounted once into a persistent element (keep-alive) that moves between the shell's
   // main slot (active) and a hidden parking element, so switching modules never remounts the plugin.
-  const keeper = rt?.page && !SAFE_MODE && (!conn || connectorReady(conn)) ? <PageKeeper plugin={p} mount={rt.page} data={data} /> : null
+  const framed = !!conn && conn.ui_mode === 'iframe'
+  const keeper =
+    SAFE_MODE || (conn && !connectorReady(conn)) ? null : framed ? (
+      conn.iframe_embeddable ? <FrameKeeper id={p.id} c={conn} /> : null
+    ) : rt?.page ? (
+      <PageKeeper plugin={p} mount={rt.page} data={data} />
+    ) : null
   const nav = rt?.pageNav
   // URL ↔ sub-view (setPageNav). A later "#<id>/<tab>" (back/forward, a notification or ⌘K link)
   // selects that view through the plugin's own onSelect; the plugin's selection is mirrored back
@@ -156,6 +163,7 @@ function PluginPage({ plugin: p, active }: { plugin: PluginInfo; active: boolean
   let body: React.ReactNode = null
   if (SAFE_MODE) body = <EmptyState icon={Puzzle} title="安全模式" description="本次打开没有加载插件和外部连接器。" />
   else if (conn && !connectorReady(conn)) body = <ConnectorPagePlaceholder c={conn} />
+  else if (conn && framed) body = conn.iframe_embeddable ? null : <ConnectorDirectOpen c={conn} />
   else if (p.install_state === 'pending_download')
     body = (
       <EmptyState
@@ -269,6 +277,33 @@ function parking(): HTMLElement {
   return el
 }
 
+/**
+ * Moves a kept-alive page element. moveBefore() (where supported) keeps iframes and media running
+ * across the move; appendChild() would reload an iframe-mode connector on every module switch.
+ */
+function moveInto(parent: Element, el: Element) {
+  const p = parent as Element & { moveBefore?: (node: Node, child: Node | null) => void }
+  if (p.moveBefore && el.isConnected && parent.isConnected) {
+    try {
+      p.moveBefore(el, null)
+      return
+    } catch {
+      /* fall back */
+    }
+  }
+  parent.appendChild(el)
+}
+
+/** iframe-mode connector page, kept alive like plugin pages. */
+function FrameKeeper({ id, c }: { id: string; c: DynamicConnectorInfo }) {
+  const el = persistentHost(id)
+  useEffect(() => {
+    if (!el.isConnected) parking().appendChild(el)
+    return () => el.remove()
+  }, [el])
+  return createPortal(<ConnectorFrame c={c} />, el)
+}
+
 function PageKeeper({ plugin, mount, data }: { plugin: PluginInfo; mount: any; data: any }) {
   const el = persistentHost(plugin.id)
   useEffect(() => {
@@ -280,11 +315,13 @@ function PageKeeper({ plugin, mount, data }: { plugin: PluginInfo; mount: any; d
 
 function PageSlot({ id }: { id: string }) {
   const ref = useRef<HTMLDivElement | null>(null)
-  useEffect(() => {
+  // Layout effect: its cleanup runs before React detaches this slot, so the page is moved out while
+  // still connected (a detached iframe would reload).
+  useLayoutEffect(() => {
     const el = persistentHost(id)
-    ref.current?.appendChild(el)
+    if (ref.current) moveInto(ref.current, el)
     return () => {
-      parking().appendChild(el)
+      moveInto(parking(), el)
     }
   }, [id])
   return <div ref={ref} className="h-full min-h-full" />
