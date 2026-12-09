@@ -1,6 +1,6 @@
 # macOS 与 Linux 桌面端 · 设计方案
 
-> 状态：📝 方案已确认，待实施（2026-12-07）。
+> 状态：📝 方案已确认，待实施（2026-12-07）；2026-12-09 对照代码评审修订（数据目录锁、固定端口、子进程托管、通知去重、事件流令牌、拖放/下载、IPC 路径收窄等）。
 > 架构：Tauri v2 + 现有 Go 单二进制（Sidecar / 附着复用）。
 
 ## 1. 背景与目标
@@ -25,7 +25,8 @@ Dashbord 当前以纯 Go 单二进制（`CGO_ENABLED=0`）内嵌 React 19 / Vite
 |---|---|
 | 技术选型 | **Tauri v2 + 现有 Go 单二进制（Sidecar）**（包体小、内存低、纯 Go 后端零侵入） |
 | 仓库组织 | **Monorepo 同仓 `desktop/` 目录** + `web/src/shell/desktop.ts` 薄封装 |
-| 后端生命周期 | **附着优先 + 自动拉起 Sidecar**（检测到已运行本机服务则复用，否则托管内置 Go 进程） |
+| 后端生命周期 | **附着优先 + 自动拉起 Sidecar**（检测到已运行本机服务则复用，否则托管内置 Go 进程）；Go 侧以**数据目录 `flock`** 兜底保证单写入实例 |
+| 端口策略 | 首次分配后**固定端口写入 `desktop.json`**，仅冲突时更换（localStorage / IndexedDB / Service Worker 按 origin 含端口隔离） |
 | WebView 加载方式 | **直接加载 Go 的 `http://127.0.0.1:<port>`** + 最小权限白名单 Tauri IPC |
 | 窗口与标题栏 | **单主窗口**；macOS `Overlay` 沉浸式标题栏、Linux 保留系统/WM 原生边框 |
 | 外链与次级页面 | 普通外链调用系统默认浏览器；**`proxyd` 9528 控制台用次级 Tauri WebView 窗口打开** |
@@ -71,7 +72,7 @@ flowchart LR
 
 ```text
 dashbord/
-├── cmd/dashbord/              # 现有纯 Go 后端入口（新增 --master-key-fd、健康接口标识）
+├── cmd/dashbord/              # 现有纯 Go 后端入口（新增数据目录锁、--parent-pid、--master-key-fd、--events-token-fd、健康接口字段）
 ├── internal/                  # 现有 Go 模块（不引入 CGO 依赖）
 ├── web/src/shell/desktop.ts   # 前端桌面能力薄封装（浏览器环境安全降级）
 ├── desktop/                   # Tauri v2 桌面端目录
@@ -100,35 +101,59 @@ dashbord/
 
 Dashbord 使用单文件 SQLite（`~/.dashbord/dashbord.db`），同一数据目录不能同时存在两个写入实例。
 
+### 4.0 数据目录锁（Go 侧兜底，必须）
+
+现状：Go 打开 `dashbord.db` 时**没有任何进程级互斥**。仅靠桌面端「先探测再拉起」存在竞态（例如桌面端已拉起 Sidecar 后，开机 `systemd`/`launchd` 服务才启动；或探测恰好落在外部服务重启间隙），会导致两个进程同时写同一库。
+
+- Go 启动时对 `<data_dir>/dashbord.lock` 加 `flock(LOCK_EX|LOCK_NB)`（纯 Go `syscall.Flock`，不引入 CGO），持有至进程退出；
+- 拿不到锁时以专用退出码（如 `75`）退出，并在 stderr 输出持锁进程的 `pid` 与监听地址（锁文件内容写入 `pid` + `addr`）；
+- 桌面端收到该退出码时，读取锁文件中的地址转入**附着模式**；CLI / `systemd` 下则给出明确报错而不是静默双写。
+
 ### 4.1 扩展 `/api/health` 身份响应
 
-目前 `GET /api/health`（位于 `internal/core/server.go`）返回 `{"ok": true}`。扩展为（保持向后兼容）：
+目前 `GET /api/health`（位于 `internal/core/server.go`）已返回 `{"ok": true, "app": "dashbord"}`，且在 `apiAuthMiddleware` 中免鉴权。扩展为（保持向后兼容）：
 
 ```json
 {
   "ok": true,
   "app": "dashbord",
   "version": "v1.x.x",
-  "data_dir": "/home/user/.dashbord",
+  "schema_version": 42,
+  "data_dir_id": "sha256(data_dir) 前 16 位",
   "console_addr": "127.0.0.1:9528"
 }
 ```
+
+- 该接口免鉴权，服务器模式下不得泄露服务器路径：**只返回 `data_dir` 的哈希 `data_dir_id`**，桌面端用同样算法比对；明文 `data_dir`、`console_addr` 仅在回环监听（非服务器模式）时返回。
+- `schema_version` 供桌面端判断版本兼容（见 4.3）。
 
 ### 4.2 启动与退出决策流程
 
 1. **读取目标地址**：优先读取 `DASHBORD_ADDR`（默认 `127.0.0.1:9527`）与 `DASHBORD_DATA_DIR`（默认 `~/.dashbord`）。
 2. **附着探测（Attach-First）**：
    - 向 `http://<addr>/api/health` 发起短超时请求（如 300ms）。
-   - 若返回 `ok == true && app == "dashbord"` 且 `data_dir` 一致：进入 **附着模式（`attached`）**，直接复用该实例，**不启动 Sidecar**。
-   - 若端口被非 Dashbord 进程占用（连接被拒以外的响应或健康校验不匹配）：自动在 `127.0.0.1:0` 分配可用空闲端口给即将拉起的 Sidecar（同理为 `proxyd` 控制台代理传入 `DASHBORD_PROXYD_CONSOLE_ADDR` 空闲端口）。
+   - 若返回 `ok == true && app == "dashbord"` 且 `data_dir_id` 一致：进入 **附着模式（`attached`）**，直接复用该实例，**不启动 Sidecar**。
+   - 若返回的是 Dashbord 但 `data_dir_id` 不一致（另一套数据目录的实例占用了端口）：视同端口冲突处理，不附着。
+   - 若端口被非 Dashbord 进程占用（连接被拒以外的响应或健康校验不匹配）：为 Sidecar 另选空闲端口（同理为 `proxyd` 控制台代理传入 `DASHBORD_PROXYD_CONSOLE_ADDR` 空闲端口）。
+   - **端口固定**：localStorage / IndexedDB / Service Worker 均按 origin（含端口）隔离，前端有大量偏好存在 localStorage。因此首次选定的端口写入 `desktop.json`（`managed_addr` / `managed_console_addr`），之后每次启动优先复用；仅在被占用时才换端口，并在设置页提示「端口已变更，本机界面偏好可能重置」。
 3. **内置 Sidecar 拉起（`managed`）**：
-   - 使用 Tauri Sidecar 拉起打包在内的纯 Go `dashbord` 二进制，等待 `/api/health` 返回就绪（轮询间隔 50ms，超时 10s 报错并允许查看日志）。
+   - **不使用 `tauri-plugin-shell` 的 Sidecar API 拉起**：它既不支持向子进程传递额外文件描述符（`--master-key-fd` / `--events-token-fd` 需要），其 `CommandChild::kill()` 也只发 `SIGKILL`。改为 Rust `std::process::Command`（配合 `command-fds` 等 crate 传 FD），二进制仍按 Tauri `externalBin` 规则打包与定位。
+   - 启动参数：`--parent-pid=<桌面壳 pid>`（Go 每秒检查父进程存活，Linux 另设 `PR_SET_PDEATHSIG` 等价语义可选），父进程消失则自行优雅退出，**避免桌面壳崩溃后 Sidecar 变成孤儿、下次启动又被误当作外部服务附着且永不回收**。
+   - 等待 `/api/health` 返回就绪（轮询间隔 50ms，超时 10s 报错并允许查看日志）；若 Sidecar 以「数据目录已被锁定」退出码退出，转入附着流程（见 4.0）。
+   - **日志**：Sidecar 的 stdout/stderr 写入 `~/.dashbord/logs/desktop-sidecar.log`（按大小轮转，保留 3 份），设置页与启动失败页提供「打开日志」。
    - 同时把运行模式（`managed` vs `attached`）通过 IPC 暴露给设置页，明确提示用户当前是「桌面端内置托管」还是「已附着本机常驻服务（systemd / launchd）」，避免开机自启开关语义混淆。
 4. **退出清理**：
    - 关闭主窗口仅执行 `window.hide()`，后端继续运行；
    - 通过托盘「退出」或 `Cmd+Q` 彻底退出时：
-     - `managed` 模式：向 Sidecar 发送 `SIGTERM`，等待最多 5 秒优雅退出（配合 Go 现有的 `signal.NotifyContext` 回收 SSE/SQLite），超时再强制终止；
+     - `managed` 模式：按 pid 向 Sidecar 发送 `SIGTERM`（`nix::sys::signal::kill`），等待最多 5 秒优雅退出（配合 `cmd/dashbord/main.go` 现有的 `signal.NotifyContext` 回收 SSE/SQLite），超时再 `SIGKILL`；
      - `attached` 模式：直接退出桌面壳，**不终止外部常驻服务**。
+
+### 4.3 版本兼容与附着服务中断
+
+- **版本兼容**：桌面端内置的 Go 与用户另装的 CLI/常驻服务版本可能不同。旧二进制打开已被新版迁移过的数据库会出错甚至损坏数据：
+  - 现状：`internal/store/store.go` 仅做增量加列迁移，**没有记录 schema 版本**。需新增 `PRAGMA user_version`（或 `app_settings` 本机键，排除同步）记录迁移版本；Go 启动时若发现库内版本高于自身支持版本，拒绝启动并以专用退出码退出（与桌面端无关，CLI 同样受益）；
+  - 附着时比较 `/api/health.version`，若外部服务明显旧于桌面端，在设置页提示升级外部服务（前端来自被附着的后端，界面以其版本为准）。
+- **附着服务中断**：附着模式下若外部服务停止/重启（如升级），桌面端事件流断线后进入重连并在窗口显示「后端已断开，正在重连…」；连续 30 秒未恢复时提供「由桌面端接管启动」按钮（走 managed 流程，由数据目录锁保证不会与恢复中的外部服务双写），**不自动接管**，避免与 systemd 的自动重启抢跑。
 
 ## 5. WebView 加载与安全边界
 
@@ -153,6 +178,7 @@ Dashbord 使用单文件 SQLite（`~/.dashbord/dashbord.db`），同一数据目
   - `desktop_keychain_status` / `desktop_keychain_migrate` / `desktop_keychain_revert`：主密钥迁移状态查询与显式用户触发的迁移操作（**严禁提供读取明文密钥的 IPC 命令**）；
   - `desktop_set_auth_token`（附着且开启面板口令时）：将前端已验证的会话状态同步给 Rust SSE 订阅器。
 - **明确禁止向 WebView 暴露**：`tauri-plugin-shell` 任意命令执行、`tauri-plugin-fs` 任意文件读写、`process` 任意环境变量读取。
+- **收窄 `remote.urls` 路径**：外部连接器的页面与主窗口同源——`/connectors-ui/{id}/{rev}/*`（UI 资源）、`/connectors-embed/{id}/{token}/*`（iframe 嵌入页）、`/x/{id}/*`（连接器 HTTP 反向代理）。若按 `http://127.0.0.1:*/*` 整体放行，第三方连接器页面也能调用桌面 IPC。capability 须使用 URLPattern 仅放行面板自身页面，并显式排除上述三类路径；`desktop_open_external` 等命令在 Rust 侧再校验调用方 frame URL 作为第二道防线。
 
 ### 5.3 前端薄封装（`web/src/shell/desktop.ts`）
 
@@ -168,6 +194,8 @@ Dashbord 使用单文件 SQLite（`~/.dashbord/dashbord.db`），同一数据目
   - **macOS**：`titleBarStyle: "Overlay"`，隐藏原生标题文字，左上角留出交通灯安全区（`web` 侧在 `isDesktop() && isMac()` 时给侧栏顶部加 `pt-8` 与 `data-tauri-drag-region` 拖拽区）。
   - **Linux**：`decorations: true`，完整保留系统或平铺 WM（Hyprland / Sway / GNOME / KDE）的原生窗口管理行为。
 - **外链拦截**：监听 WebView `on_navigation` / `on_new_window`，凡是目标 `origin` 不等于本机面板地址的外部链接统一交由系统默认浏览器打开；点击「proxyd 完整控制台」则打开复用 Cookie 存储的次级 WebView 窗口。
+- **文件拖放**：Tauri 默认接管窗口级文件拖放（`dragDropEnabled: true`），会让前端现有的 HTML5 拖放上传（笔记图片、收藏文件、导入等）失效。主窗口须设 `dragDropEnabled: false`，交还给网页处理。
+- **下载**：备份导出、文件浏览器下载、`<a download>` 等在 WebView 中默认无处理（macOS WKWebView 点击无反应）。通过 Tauri `on_download` 钩子接管：默认存入系统「下载」目录（可在设置中改为每次询问），完成后发系统通知并支持「在文件夹中显示」。`blob:` / `data:` 下载需一并验证。
 
 ### 6.2 托盘常驻与 Rust 侧 SSE 通知
 
@@ -175,9 +203,14 @@ Dashbord 使用单文件 SQLite（`~/.dashbord/dashbord.db`），同一数据目
 - **Rust 侧 SSE 订阅器（`sse.rs`）**：
   - 独立维护到 `/api/events/stream` 的断线重连连接（含 `Last-Event-ID` 断点续传，与前端一致）；
   - **鉴权方案**：
-    - `managed` 模式：Tauri 启动 Sidecar 时可通过内部管道向 Go 注入一次性本机 IPC 令牌（仅限 `127.0.0.1` 的只读 `/api/events/stream` 与状态端点），即使面板开启了访问口令，Rust 也能在静默启动到托盘时立即接收日程提醒与告警；
-    - `attached` 模式：未开面板口令时直接订阅；若开启了口令，在 WebView 完成登录后激活订阅。
-  - **通知派发与去重**：按桌面偏好过滤级别（默认推送日程到点提醒、任务失败与 `error` 告警、插件主动通知）；当主窗口当前处于前台聚焦状态时可静默跳过系统弹窗避免和页面 Toast 重复；点击系统通知时拉起并聚焦主窗口，导航到事件携带的 `link`（如 `#schedule/...`、`#projects/...`）。
+    - `managed` 模式：Tauri 启动 Sidecar 时通过匿名管道 `--events-token-fd=<N>` 向 Go 注入一次性随机令牌。Go 侧新增独立的**事件流只读令牌**校验：仅允许回环来源访问 `GET /api/events/stream` 与少量只读状态端点，不签发会话 Cookie、不参与 `isRequestAuthenticated` 的全量放行。即使面板开启了访问口令，Rust 也能在静默启动到托盘时立即接收日程提醒与告警；
+      - **不能复用 `DASHBORD_TOKEN`**：它在 `internal/core/auth.go` 中是整个面板的访问口令（设置后对所有 API 放行、可换取会话 Cookie），且经环境变量传递会出现在 `/proc/<pid>/environ`；
+    - `attached` 模式：未开面板口令时直接订阅；若开启了口令，在 WebView 完成登录后由 `desktop_set_auth_token` 激活订阅。
+  - **通知派发与去重**：
+    - 现状：日程/待办提醒由后端 `CheckReminders` 以 `schedule.reminder` 事件经事件流下发（`internal/modules/schedule/module.go`），前端 `ScheduleReminders` 收到后**已自行调用 `new Notification(...)`**（`web/src/modules/schedule/ScheduleModule.tsx`）。窗口隐藏时前端仍在运行，若 Rust 再弹一次就会重复；且 macOS WKWebView 没有 `Notification` 接口，WebKitGTK 下权限行为也不可控。
+    - 决策：**桌面环境下系统通知统一由 Rust 侧派发**。前端在 `isDesktop()` 时跳过 `new Notification` 与 `askNotificationPermission()`，只保留页面内 Toast；Rust 以事件 `seq` 做去重（内存保留最近 N 条），避免断线续传重放时重复弹窗。
+    - 按桌面偏好过滤级别（默认推送日程到点提醒、任务失败与 `error` 告警、插件主动通知）；当主窗口当前处于前台聚焦状态时静默跳过系统弹窗避免和页面 Toast 重复；点击系统通知时拉起并聚焦主窗口，导航到事件携带的 `link`（如 `#schedule/...`、`#projects/...`）。
+  - **Service Worker 与 Web Push**：`web/src/main.tsx` 在安全上下文会注册 `/sw.js`，手机端推送（`internal/webpush`、`web/src/mobile/push.ts`）在 WKWebView / WebKitGTK 中不可用。桌面环境下隐藏推送订阅入口，避免用户订阅后永远收不到。
 - **托盘菜单项**：
   - 显示 / 隐藏主窗口
   - 快捷跳转：工作台 / 日程 / 笔记 / 项目
@@ -185,6 +218,10 @@ Dashbord 使用单文件 SQLite（`~/.dashbord/dashbord.db`），同一数据目
   - 在浏览器中打开面板（`http://127.0.0.1:<port>`）
   - 开机自动启动（复选开关）
   - 退出 Dashbord
+- **两套开机自启的边界**：Go 自带 `internal/autostart`（`launchd` / `systemd` 常驻**后端**）与 Tauri autostart 插件（登录时启动**桌面壳**）语义不同：
+  - 托盘/设置中的「开机自动启动」只控制桌面壳（静默启动到托盘）；
+  - 若检测到已启用 Go 常驻服务，则开关旁提示「后端已由系统服务常驻，桌面端将附着复用」，二者可共存（数据目录锁保证不会双写）；
+  - 桌面端不提供管理 Go 常驻服务的入口，仍由现有设置页/CLI 负责，避免两处控制同一份 unit/plist。
 
 ### 6.3 全局快捷键与 `dashbord://` 深链
 
@@ -205,7 +242,8 @@ Dashbord 使用单文件 SQLite（`~/.dashbord/dashbord.db`），同一数据目
 - **默认模式（`file`）**：保持读写 `~/.dashbord/master.key` 不变，确保纯 Go CLI 与无头 `systemd`/`launchd` 零影响。
 - **钥匙串模式（`keychain`，可选迁移）**：
   - 使用 Rust `keyring` crate（macOS Keychain / Linux D-Bus Secret Service，service=`com.dashbord.panel`，account=`master-key`）。
-  - **安全传递机制**：Go 后端新增 `--master-key-fd=<N>` 参数，Tauri 启动 Sidecar 时创建匿名管道，将 32 字节密钥写入管道后立即关闭写端，Go 启动时读取后擦除缓冲。**严禁通过环境变量或命令行参数明文传递主密钥**（防止 Linux `/proc/<pid>/environ` 或 `ps` 泄漏）。
+  - **安全传递机制**：Go 后端新增 `--master-key-fd=<N>` 参数，Tauri 启动 Sidecar 时创建匿名管道，将 32 字节密钥写入管道后立即关闭写端，Go 启动时读取后擦除缓冲。**严禁通过环境变量或命令行参数明文传递主密钥**（防止 Linux `/proc/<pid>/environ` 或 `ps` 泄漏）。FD 传递依赖 4.2 中改用 `std::process::Command` 拉起 Sidecar（`tauri-plugin-shell` 不支持额外 FD）。
+  - **迁移后的影响（须在迁移确认弹窗中写明）**：磁盘 `master.key` 删除后，① 直接运行 `dashbord` CLI 子命令、`systemd`/`launchd` 无头服务将无法解密凭据；② 整机备份若依赖 `master.key` 文件恢复加密字段，需改为先「导出回退」再备份，或在备份流程中提示密钥在钥匙串内；③ 换机/重装系统需要同时迁移系统钥匙串条目。
 - **一键迁移与回退流程**：
   1. 迁移前校验：① 系统钥匙串读写自检通过；② 当前处于 `managed` 模式（若检测到启用了无头 `systemd linger` 或 `launchd` 服务，明确提示两者互斥并提供先关闭无头服务的引导）。
   2. 读取现有 `master.key` → 写入系统钥匙串 → 回读比对 SHA-256 一致 → 重启 Sidecar 验证以 `--master-key-fd` 正常解密数据库 → 成功后安全删除磁盘 `master.key`。
@@ -216,12 +254,14 @@ Dashbord 使用单文件 SQLite（`~/.dashbord/dashbord.db`），同一数据目
 
 ## 8. 多端同步边界（遵循 `AGENTS.md`）
 
-按照 [AGENTS.md](file:///home/tp/Work/dashbord/AGENTS.md) §1 要求，对桌面端新增的持久化数据做显式同步归属判定：
+按照 [AGENTS.md](../../AGENTS.md) §1 要求，对桌面端新增的持久化数据做显式同步归属判定：
 
 - **同步归属决策：3. 明确排除（不同步）**。
 - **存储位置**：独立本机配置文件 `~/.dashbord/desktop.json`（不写入 `dashbord.db` 的同步表，也不占用需同步的 `app_settings` 键）。
 - **排除清单与原因**：
   - 窗口尺寸、坐标、最大化状态：绑定本机显示器分辨率与多屏布局；
+  - 托管模式固定端口（`managed_addr` / `managed_console_addr`）与下载目录：本机端口占用与文件系统路径；
+  - schema 版本记录（若使用 `app_settings` 键而非 `PRAGMA user_version`）：描述本机数据库迁移状态，必须标记为本机键不进入 outbox；
   - 托盘行为、开机登录静默启动：绑定本机桌面环境与是否启用无头后台服务；
   - 全局快捷键组合：macOS（`Cmd`）与 Linux（`Ctrl`/`Super`/WM 绑定）按键语义天然不同；
   - 主密钥存储模式（`file` vs `keychain`）：绑定本机密钥环可用性，且 `AGENTS.md` 明确禁止同步本机加密密钥与私钥文件；
@@ -238,10 +278,9 @@ Dashbord 使用单文件 SQLite（`~/.dashbord/dashbord.db`），同一数据目
 
 | Runner | 目标平台与架构 | 产出安装包 | 说明 |
 |---|---|---|---|
-| `macos-latest` | macOS `aarch64` (Apple Silicon) | `.dmg` / `.app.tar.gz` | ad-hoc 签名；预留 `APPLE_SIGNING_IDENTITY` / 公证 secrets |
-| `macos-15-intel`（或 universal） | macOS `x86_64` (Intel) | `.dmg` / `.app.tar.gz` | 可评估合成 Universal `.dmg` 减少用户选择成本 |
-| `ubuntu-24.04` | Linux `x86_64` | `.deb`、`.rpm`、`.AppImage` | 同步上传至 GitHub Release |
-| `ubuntu-24.04-arm` | Linux `aarch64` | `.deb`、`.rpm`、`.AppImage` | 覆盖 ARM Linux 桌面设备 |
+| `macos-latest` | macOS **Universal**（`aarch64` + `x86_64`） | `.dmg` / `.app.tar.gz` | `tauri build --target universal-apple-darwin`；Go 两架构交叉编译后 `lipo` 合并为 Universal Sidecar；ad-hoc 签名（Sidecar 同样须签名，Apple Silicon 拒绝运行未签名二进制）；预留 `APPLE_SIGNING_IDENTITY` / 公证 secrets |
+| `ubuntu-22.04` | Linux `x86_64` | `.deb`、`.rpm`、`.AppImage` | 在较旧基线构建以降低 glibc 要求（24.04 产物需 glibc 2.39，旧发行版无法安装）；同步上传至 GitHub Release |
+| `ubuntu-22.04-arm` | Linux `aarch64` | `.deb`、`.rpm`、`.AppImage` | 覆盖 ARM Linux 桌面设备 |
 | 仓库随附脚本 | Arch Linux (`x86_64` / `aarch64`) | `desktop/packaging/arch/PKGBUILD` | 动态链接系统 `webkit2gtk-4.1`，含 `.desktop`、图标与 `dashbord://` MIME 注册 |
 
 ### 9.2 更新提示与未来证书接入
@@ -261,20 +300,24 @@ Tauri v2 在 Linux 上依赖系统 WebKitGTK（`webkit2gtk-4.1`），一期搭�
    - lightweight-charts 行情图表的缩放与交互；
    - 前端 ES Module 插件加载、`Web Locks` 选主与右侧 Dock 挂载。
 4. **系统托盘兼容性**：验证 `libayatana-appindicator` / `StatusNotifierItem` 在 GNOME（AppIndicator 扩展）、KDE、Waybar/Omarchy 等状态栏下的图标与右键菜单表现。
+5. **拖放、下载与剪贴板**：`dragDropEnabled: false` 后笔记/收藏拖放上传正常；`on_download` 覆盖 `<a download>`、`blob:`、后端 `Content-Disposition` 三种下载；xterm/Tiptap 读写剪贴板权限。
+6. **生命周期故障注入**：`kill -9` 桌面壳后 Sidecar 自行退出；Sidecar 运行中启动 `systemd` 服务被数据目录锁拒绝；附着模式下重启外部服务后自动重连；端口被占用后换端口的提示。
 
 ## 11. 分期实施路线图
 
 ### Phase 1 — 可用原型（MVP）
-- [ ] Go 后端扩展 `/api/health` 身份字段，确保 `SIGTERM` 优雅回收。
+- [ ] Go 后端：数据目录 `flock` + 专用退出码；`/api/health` 扩展（`version`、`schema_version`、`data_dir_id`，明文路径仅回环）；schema 版本记录与「库比二进制新」拒绝启动；`--parent-pid` 父进程退出自停；确保 `SIGTERM` 优雅回收。
 - [ ] 初始化 `desktop/` Tauri v2 工程、`Makefile` 桌面端开发/构建目标（`make dev-desktop` / `make build-desktop`）。
-- [ ] 实现附着优先 + 自动拉起 Sidecar（含端口冲突回退与本地 Splash 页）。
-- [ ] 配置单主窗口（macOS Overlay 标题栏、Linux 原生边框）、系统托盘（关闭隐藏保活 + 基础菜单）、单实例锁。
-- [ ] 实现外链跳系统默认浏览器 + `proxyd` 9528 次级 WebView 窗口。
+- [ ] 实现附着优先 + 自动拉起 Sidecar（`std::process::Command` 托管、固定端口写入 `desktop.json`、端口冲突回退、日志落盘轮转、本地 Splash 页）。
+- [ ] 配置单主窗口（macOS Overlay 标题栏、Linux 原生边框、`dragDropEnabled: false`、`on_download` 下载处理）、系统托盘（关闭隐藏保活 + 基础菜单）、单实例锁。
+- [ ] 实现外链跳系统默认浏览器 + `proxyd` 9528 次级 WebView 窗口；capability `remote.urls` 排除连接器路径。
 - [ ] 完成 Linux（Wayland/X11）与 macOS 实机冒烟，过完第 10 节 WebKitGTK 验证清单。
 
 ### Phase 2 — 深度原生能力
 - [ ] 前端新增 `web/src/shell/desktop.ts` 与「桌面端设置」面板（仅本机 `desktop.json`）。
-- [ ] Rust 侧 SSE 订阅器 + 原生系统通知（含开机静默启动到托盘与点击跳路由）。
+- [ ] Go 新增 `--events-token-fd` 事件流只读令牌（仅回环、仅事件流与只读状态端点）。
+- [ ] Rust 侧 SSE 订阅器 + 原生系统通知（含开机静默启动到托盘与点击跳路由、按 `seq` 去重）；前端在 `isDesktop()` 时关闭 `new Notification` 与 Web Push 订阅入口。
+- [ ] 附着服务断线重连提示与「由桌面端接管启动」入口；开机自启仅控制桌面壳并与 Go 常驻服务共存提示。
 - [ ] 原生文件/目录选择器接入项目本地路径、部署产物、导入导出等高频入口。
 - [ ] 注册 `dashbord://` URL Scheme 深链、单实例 `--toggle` / `--command` CLI 参数与全局快捷键（含 Wayland 双轨兜底）。
 - [ ] Go 新增 `--master-key-fd`，完成系统钥匙串可选迁移与回退流程。
