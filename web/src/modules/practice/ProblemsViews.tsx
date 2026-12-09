@@ -186,7 +186,7 @@ export function ProblemsView({ rev, onOpen }: { rev: number; onOpen: (slug: stri
           />
         }
       >
-        <SearchField value={q} onChange={setQ} placeholder="搜索题号 / 中文名 / slug…" className="w-80" />
+        <SearchField value={q} onChange={setQ} placeholder="搜索题号 / 中文名 / slug…" className="w-full sm:w-80" />
       </Toolbar>
 
       {items === null ? (

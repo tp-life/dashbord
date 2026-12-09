@@ -84,7 +84,7 @@ export function NotesPanel({ target, q, period, onLeave }: { target: string; q: 
               <button
                 type="button"
                 title="取消关联（笔记本身保留）"
-                className="ui-icon-btn h-7 w-7 opacity-0 group-hover:opacity-100"
+                className="ui-icon-btn h-7 w-7 opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
                 onClick={() => marketApi.unlinkNote(target, n.id).then(load, (e) => notify(e.message, true))}
               >
                 <Link2Off className="h-3.5 w-3.5" />
@@ -110,9 +110,9 @@ export function AlertRow({ a, showName, onOpen }: { a: MarketAlert; showName?: b
   const { notify } = useShell()
   const toggle = () => marketApi.updateAlert(a.id, { kind: a.kind, value: a.value, note: a.note, enabled: !a.enabled }).catch((e) => notify(e.message, true))
   return (
-    <div className={`group flex items-center gap-3 px-3 py-2.5 ${a.enabled ? '' : 'opacity-70'}`}>
+    <div className={`group flex flex-wrap items-center gap-2.5 px-3 py-2.5 sm:flex-nowrap sm:gap-3 ${a.enabled ? '' : 'opacity-70'}`}>
       {a.enabled ? <Bell className="h-4 w-4 shrink-0 text-tone-warn" /> : <BellOff className="h-4 w-4 shrink-0 text-muted-soft" />}
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 basis-[180px]">
         <div className="flex flex-wrap items-center gap-x-2 text-[13px]">
           {showName && (
             <button type="button" className="font-medium text-ink hover:text-primary" onClick={onOpen}>

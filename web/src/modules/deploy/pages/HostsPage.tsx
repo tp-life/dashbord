@@ -57,6 +57,7 @@ interface Props {
   onOpenTerminal: (h: Host, opts?: { cwd?: string; label?: string; command?: string }) => void
   onOpenInit: (h: Host) => void
   onOpenHeadscale: (h: Host) => void
+  onOpenDashbordServer?: (h: Host) => void
   onOpenProxyNode: (h: Host) => void
   onOpenTailnet: (h: Host) => void
   onOpenFrp: (h: Host, mode: 'frps' | 'frpc') => void
@@ -88,7 +89,7 @@ const emptyHost: HostInput = {
   via_proxy: false,
 }
 
-export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpenTerminal, onOpenInit, onOpenHeadscale, onOpenProxyNode, onOpenTailnet, onOpenFrp, request, onRequestConfirm, onNotify, onOpenInstances }: Props) {
+export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpenTerminal, onOpenInit, onOpenHeadscale, onOpenDashbordServer, onOpenProxyNode, onOpenTailnet, onOpenFrp, request, onRequestConfirm, onNotify, onOpenInstances }: Props) {
   const { connectors, openPanelSettings } = useShell()
   const [modalOpen, setModalOpen] = useState(false)
   const [actionsModalOpen, setActionsModalOpen] = useState(false)
@@ -993,6 +994,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
         onTasksChange={() => onTasksChange?.()}
         onOpenTerminal={onOpenTerminal}
         onOpenInit={onOpenInit}
+        onOpenDashbordServer={onOpenDashbordServer}
         onOpenExtension={openExtensionModal}
         onOpenActionsManager={() => setActionsModalOpen(true)}
         onRequestConfirm={onRequestConfirm}

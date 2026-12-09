@@ -9,12 +9,14 @@ import {
   HardDrive,
   Loader2,
   Lock,
+  Menu,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
   Rocket,
   Search,
   Settings,
+  X,
   ArrowUp,
   ArrowDown,
   ArrowUpToLine,
@@ -218,8 +220,8 @@ function RailButton({
   )
 }
 
-function Rail() {
-  const { module, setModule, openConnectors, openPanelSettings, authStatus, refreshAuth, notify, sidebarCollapsed, toggleSidebar } = useShell()
+function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
+  const { module, setModule, openConnectors, openPanelSettings, authStatus, refreshAuth, notify, sidebarCollapsed, toggleSidebar, closeSidebar } = useShell()
   const modules = useSwitcherModules()
   const ids = modules.map((m) => m.id)
   const listRef = useRef<HTMLDivElement | null>(null)
@@ -344,7 +346,10 @@ function Rail() {
         ))}
         <button
           type="button"
-          onClick={() => openConnectors()}
+          onClick={() => {
+            if (inDrawer) closeSidebar()
+            openConnectors()
+          }}
           data-tip="扩展中心：外部工具与前端插件"
           aria-label="扩展中心"
           className="ui-tip mt-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-dashed border-hairline-strong text-muted transition-[color,background-color,border-color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:border-primary/60 hover:bg-canvas hover:text-primary active:scale-[0.92]"
@@ -354,23 +359,43 @@ function Rail() {
       </div>
 
       <div className="mt-auto flex flex-col items-center gap-1 pt-2">
-        <button type="button" onClick={() => openPanelSettings()} data-tip="面板设置：常规、AI、凭据与密钥、功能模块、同步与备份" aria-label="面板设置" className={utility}>
+        <button
+          type="button"
+          onClick={() => {
+            if (inDrawer) closeSidebar()
+            openPanelSettings()
+          }}
+          data-tip="面板设置：常规、AI、凭据与密钥、功能模块、同步与备份"
+          aria-label="面板设置"
+          className={utility}
+        >
           <Settings className="h-[18px] w-[18px]" strokeWidth={1.8} />
         </button>
         {authStatus?.password_enabled && (
-          <button type="button" onClick={lock} data-tip="锁定面板" aria-label="锁定面板" className={utility}>
+          <button
+            type="button"
+            onClick={() => {
+              if (inDrawer) closeSidebar()
+              void lock()
+            }}
+            data-tip="锁定面板"
+            aria-label="锁定面板"
+            className={utility}
+          >
             <Lock className="h-[18px] w-[18px]" strokeWidth={1.8} />
           </button>
         )}
-        <button
-          type="button"
-          onClick={toggleSidebar}
-          data-tip={sidebarCollapsed ? '展开导航面板' : '收起导航面板'}
-          aria-label={sidebarCollapsed ? '展开导航面板' : '收起导航面板'}
-          className={utility}
-        >
-          {sidebarCollapsed ? <PanelLeftOpen className="h-[18px] w-[18px]" strokeWidth={1.8} /> : <PanelLeftClose className="h-[18px] w-[18px]" strokeWidth={1.8} />}
-        </button>
+        {!inDrawer && (
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            data-tip={sidebarCollapsed ? '展开导航面板' : '收起导航面板'}
+            aria-label={sidebarCollapsed ? '展开导航面板' : '收起导航面板'}
+            className={utility}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen className="h-[18px] w-[18px]" strokeWidth={1.8} /> : <PanelLeftClose className="h-[18px] w-[18px]" strokeWidth={1.8} />}
+          </button>
+        )}
       </div>
       {menu && (
         <RailMenu
@@ -453,34 +478,41 @@ function RailMenu({
 
 // ---------------------------------------------------------------- module panel
 
-function PanelHeader({ meta }: { meta: SwitcherMeta }) {
+function PanelHeader({ meta, onClose }: { meta: SwitcherMeta; onClose?: () => void }) {
   const { summary } = useLive()
   const sum = summary?.summaries.find((s) => s.module_id === meta.id)
   const conn = summary?.connectors.find((c) => c.id === meta.id)
   const state = sum?.state
   return (
-    <div className="px-4 pb-3 pt-4">
-      <div className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">{meta.label}</div>
-      <div className="mt-1 flex min-h-[18px] items-center gap-1.5 text-[12px] text-muted">
-        {conn ? (
-          <AttachRuntimeLabel state={conn} compact />
-        ) : state && STATE_LABEL[state] ? (
-          <>
-            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[state]}`} />
-            <span className="truncate">{sum?.headline || STATE_LABEL[state]}</span>
-          </>
-        ) : (
-          <span className="truncate">{meta.sub}</span>
-        )}
+    <div className="flex items-start justify-between gap-2 px-4 pb-3 pt-4">
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">{meta.label}</div>
+        <div className="mt-1 flex min-h-[18px] items-center gap-1.5 text-[12px] text-muted">
+          {conn ? (
+            <AttachRuntimeLabel state={conn} compact />
+          ) : state && STATE_LABEL[state] ? (
+            <>
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[state]}`} />
+              <span className="truncate">{sum?.headline || STATE_LABEL[state]}</span>
+            </>
+          ) : (
+            <span className="truncate">{meta.sub}</span>
+          )}
+        </div>
       </div>
+      {onClose && (
+        <button type="button" onClick={onClose} aria-label="关闭导航菜单" className="ui-icon-btn -mr-1.5 -mt-1 shrink-0">
+          <X className="h-4 w-4" />
+        </button>
+      )}
     </div>
   )
 }
 
 function ModulePanel({ setSlot }: { setSlot: (k: keyof Slots) => (el: HTMLElement | null) => void }) {
-  const { module, sidebarCollapsed, compactLayout, toggleSidebar } = useShell()
+  const { module, sidebarCollapsed, compactLayout, mobileLayout, toggleSidebar, closeSidebar } = useShell()
   const floating = compactLayout && !sidebarCollapsed
-  useEscape(floating, toggleSidebar)
+  useEscape(floating, closeSidebar)
   const modules = useSwitcherModules()
   const builtinFallback = BUILTIN_BY_ID[module]
   const meta =
@@ -489,23 +521,33 @@ function ModulePanel({ setSlot }: { setSlot: (k: keyof Slots) => (el: HTMLElemen
   const bodyRef = useRef<HTMLDivElement | null>(null)
   useEnterOnChange(bodyRef, module, ENTER_X, 220)
 
+  const asideClass = mobileLayout
+    ? `fixed inset-y-0 left-0 z-50 flex h-full w-[min(88vw,312px)] max-w-full overflow-hidden border-r border-hairline bg-surface pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-2xl transition-transform duration-[var(--duration-slower)] ease-[var(--ease-out)] ${
+        sidebarCollapsed ? 'pointer-events-none -translate-x-full' : 'translate-x-0'
+      }`
+    : `h-full shrink-0 overflow-hidden border-r border-hairline bg-surface transition-[width,border-color] duration-[var(--duration-slower)] ease-[var(--ease-out)] ${
+        sidebarCollapsed ? 'w-0 border-transparent' : 'w-[232px]'
+      } ${compactLayout ? 'absolute inset-y-0 left-14 z-40' : ''} ${floating ? 'shadow-2xl' : ''}`
+
   return (
     <>
-      {/* Narrow window: the panel floats over the page; a click beside it closes it. */}
-      {floating && <div aria-hidden className="absolute inset-y-0 left-14 right-0 z-30 bg-black/15" onClick={toggleSidebar} />}
-      <aside
-        aria-label={`${meta.label} 导航`}
-        aria-hidden={sidebarCollapsed || undefined}
-        inert={sidebarCollapsed || undefined}
-        className={`h-full shrink-0 overflow-hidden border-r border-hairline bg-surface transition-[width,border-color] duration-[var(--duration-slower)] ease-[var(--ease-out)] ${
-          sidebarCollapsed ? 'w-0 border-transparent' : 'w-[232px]'
-        } ${compactLayout ? 'absolute inset-y-0 left-14 z-40' : ''} ${floating ? 'shadow-2xl' : ''}`}
-      >
+      {/* Narrow window / mobile: the panel floats over the page; a tap beside it closes it. */}
+      {floating && (
+        <div
+          aria-hidden
+          className={mobileLayout ? 'fixed inset-0 z-40 bg-black/35 backdrop-blur-[1px]' : 'absolute inset-y-0 left-14 right-0 z-30 bg-black/15'}
+          onClick={toggleSidebar}
+        />
+      )}
+      <aside aria-label={`${meta.label} 导航`} aria-hidden={sidebarCollapsed || undefined} inert={sidebarCollapsed || undefined} className={asideClass}>
+        {mobileLayout && <Rail inDrawer />}
         <div
           ref={bodyRef}
-          className={`flex h-full w-[232px] flex-col transition-[opacity,transform] duration-[var(--duration-base)] ease-[var(--ease-out)] ${sidebarCollapsed ? 'pointer-events-none -translate-x-2 opacity-0' : 'translate-x-0 opacity-100'}`}
+          className={`flex h-full flex-col transition-[opacity,transform] duration-[var(--duration-base)] ease-[var(--ease-out)] ${
+            mobileLayout ? 'min-w-0 flex-1' : 'w-[232px]'
+          } ${sidebarCollapsed ? 'pointer-events-none -translate-x-2 opacity-0' : 'translate-x-0 opacity-100'}`}
         >
-          <PanelHeader meta={meta} />
+          <PanelHeader meta={meta} onClose={mobileLayout ? closeSidebar : undefined} />
           <div ref={setSlot('actions')} className="px-3 pb-3 empty:hidden" />
           <div ref={setSlot('nav')} className="min-h-0 flex-1 overflow-y-auto px-2 pb-3" />
           <div ref={setSlot('footer')} className="shrink-0 border-t border-hairline px-4 py-2.5 text-[12px] text-muted empty:hidden" />
@@ -517,6 +559,7 @@ function ModulePanel({ setSlot }: { setSlot: (k: keyof Slots) => (el: HTMLElemen
 
 /** Page navigation of the active module (portaled into the module panel). */
 export function SidebarNav<T extends string>({ items, active, onSelect }: { items: NavItem<T>[]; active: T; onSelect: (id: T) => void }) {
+  const { closeSidebar } = useShell()
   const chrome = useContext(ChromeContext)
   const listRef = useRef<HTMLDivElement | null>(null)
   const indRef = useRef<HTMLDivElement | null>(null)
@@ -552,7 +595,10 @@ export function SidebarNav<T extends string>({ items, active, onSelect }: { item
             {heading && <div className="ui-eyebrow px-2.5 pb-1.5 pt-4">{item.section}</div>}
             <button
               type="button"
-              onClick={() => onSelect(item.id)}
+              onClick={() => {
+                onSelect(item.id)
+                closeSidebar()
+              }}
               data-active={isActive}
               aria-current={isActive ? 'page' : undefined}
               className={`relative z-10 flex h-8 w-full items-center justify-between gap-2 rounded-md px-2.5 text-[13px] transition-[color,background-color,transform] duration-[var(--duration-fast)] active:scale-[0.985] ${
@@ -741,50 +787,166 @@ function LiveIndicator() {
 }
 
 function TopBar({ pageNav, onSelectPage, setTopbarSlot }: { pageNav: PageNav | null; onSelectPage: (id: string) => void; setTopbarSlot: (el: HTMLElement | null) => void }) {
-  const { module, setModule, openPalette } = useShell()
+  const { module, setModule, openPalette, mobileLayout, toggleSidebar, sidebarCollapsed } = useShell()
+  const { summary } = useLive()
   const all = [HOME_MODULE, ...useSwitcherModules()]
   const meta = all.find((m) => m.id === module) || HOME_MODULE
   const showPage = module !== 'home' && pageNav && pageNav.items.length > 0
+  const hasAnyAlert = Boolean(summary?.summaries.some((s) => s.alerts.length > 0))
   return (
-    <header className="ui-glass relative z-20 flex h-12 shrink-0 items-center justify-between gap-4 border-b border-hairline pl-4 pr-3 lg:pl-6">
-      <nav aria-label="位置" className="flex min-w-0 items-center gap-0.5 text-[13px]">
-        <button
-          type="button"
-          onClick={() => setModule(meta.id)}
-          className={`h-7 truncate rounded-md px-2 active:scale-[0.97] ${showPage ? 'text-muted hover:bg-surface-strong/80 hover:text-ink' : 'font-semibold text-ink'}`}
-        >
-          {meta.label}
-        </button>
-        {showPage && (
-          <>
-            <span className="select-none px-0.5 text-hairline-strong">/</span>
-            <PageMenu nav={pageNav!} onSelect={onSelectPage} />
-          </>
-        )}
-      </nav>
-      <div className="flex shrink-0 items-center gap-1.5">
-        <LiveIndicator />
-        <button
-          type="button"
-          onClick={openPalette}
-          title={`快捷搜索与跳转 (${modKey}+K)`}
-          className="mr-0.5 flex h-8 w-64 items-center justify-between gap-2 rounded-lg border border-hairline bg-surface/90 px-2.5 text-[13px] text-muted shadow-xs transition-[border-color,background-color,box-shadow,color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:border-hairline-strong hover:bg-canvas hover:text-body hover:shadow-sm active:scale-[0.985] max-lg:w-48 max-md:w-8 max-md:justify-center max-md:px-0"
-        >
-          <span className="flex items-center gap-2 truncate">
-            <Search className="h-3.5 w-3.5 shrink-0" />
-            <span className="max-md:hidden">搜索或跳转</span>
-          </span>
-          <span className="flex gap-0.5 max-md:hidden">
-            <kbd className="ui-kbd">{modKey}</kbd>
-            <kbd className="ui-kbd">K</kbd>
-          </span>
-        </button>
-        <span ref={setTopbarSlot} className="contents" />
-        <ThemeMenu />
-        <TaskTray />
-        <NotificationBell />
+    <header className="ui-glass relative z-20 shrink-0 border-b border-hairline pt-[env(safe-area-inset-top)]">
+      <div className="flex h-12 items-center justify-between gap-2 pl-2 pr-2 sm:gap-4 sm:pl-4 sm:pr-3 lg:pl-6">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          {mobileLayout && (
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-label={sidebarCollapsed ? '打开导航菜单' : '关闭导航菜单'}
+              aria-expanded={!sidebarCollapsed}
+              className="ui-icon-btn relative h-9 w-9 shrink-0"
+            >
+              <Menu className="h-[18px] w-[18px]" strokeWidth={1.9} />
+              {hasAnyAlert && <span aria-hidden className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-tone-warn-bright ring-2 ring-canvas" />}
+            </button>
+          )}
+          <nav aria-label="位置" className="flex min-w-0 items-center gap-0.5 text-[13px]">
+            <button
+              type="button"
+              onClick={() => (mobileLayout ? toggleSidebar() : setModule(meta.id))}
+              className={`h-7 truncate rounded-md px-1.5 active:scale-[0.97] sm:px-2 ${showPage ? 'text-muted hover:bg-surface-strong/80 hover:text-ink' : 'font-semibold text-ink'}`}
+            >
+              {meta.label}
+            </button>
+            {showPage && (
+              <>
+                <span className="select-none px-0.5 text-hairline-strong">/</span>
+                <PageMenu nav={pageNav!} onSelect={onSelectPage} />
+              </>
+            )}
+          </nav>
+        </div>
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+          <LiveIndicator />
+          <button
+            type="button"
+            onClick={openPalette}
+            title={`快捷搜索与跳转 (${modKey}+K)`}
+            aria-label="快捷搜索与跳转"
+            className="mr-0.5 flex h-8 w-64 items-center justify-between gap-2 rounded-lg border border-hairline bg-surface/90 px-2.5 text-[13px] text-muted shadow-xs transition-[border-color,background-color,box-shadow,color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:border-hairline-strong hover:bg-canvas hover:text-body hover:shadow-sm active:scale-[0.985] max-lg:w-48 max-md:w-8 max-md:justify-center max-md:px-0"
+          >
+            <span className="flex items-center gap-2 truncate">
+              <Search className="h-3.5 w-3.5 shrink-0" />
+              <span className="max-md:hidden">搜索或跳转</span>
+            </span>
+            <span className="flex gap-0.5 max-md:hidden">
+              <kbd className="ui-kbd">{modKey}</kbd>
+              <kbd className="ui-kbd">K</kbd>
+            </span>
+          </button>
+          <span ref={setTopbarSlot} className="contents" />
+          <ThemeMenu />
+          <TaskTray />
+          <NotificationBell />
+        </div>
       </div>
     </header>
+  )
+}
+
+const MOBILE_TAB_PRIORITY: readonly ModuleId[] = ['home', 'schedule', 'notes', 'rss', 'market', 'projects', 'hot', 'practice', 'codelab', 'devtools']
+
+/** Bottom tab bar shown on phone viewports (< 768px): 4 quick daily modules + "更多" opening the full drawer. */
+function MobileBottomNav() {
+  const { module, setModule, toggleSidebar, sidebarCollapsed } = useShell()
+  const { summary } = useLive()
+  const switcher = useSwitcherModules()
+
+  useEffect(() => {
+    const root = document.documentElement
+    root.style.setProperty('--mobile-nav-h', 'calc(56px + env(safe-area-inset-bottom))')
+    return () => {
+      root.style.removeProperty('--mobile-nav-h')
+    }
+  }, [])
+
+  const quickTabs = useMemo(() => {
+    const all = [HOME_MODULE, ...switcher]
+    const byId = new Map(all.map((m) => [m.id, m]))
+    const picked: SwitcherMeta[] = []
+    for (const id of MOBILE_TAB_PRIORITY) {
+      const m = byId.get(id)
+      if (m && picked.length < 4) picked.push(m)
+    }
+    for (const m of all) {
+      if (picked.length >= 4) break
+      if (!picked.some((p) => p.id === m.id)) picked.push(m)
+    }
+    return picked
+  }, [switcher])
+
+  const inQuick = quickTabs.some((t) => t.id === module)
+  const moreAlerts = useMemo(() => {
+    if (!summary) return 0
+    const quickSet = new Set(quickTabs.map((t) => t.id))
+    let total = 0
+    for (const s of summary.summaries) {
+      if (!quickSet.has(s.module_id)) total += s.alerts.length
+    }
+    return total
+  }, [summary, quickTabs])
+
+  return (
+    <nav
+      aria-label="移动端主导航"
+      className="ui-glass z-20 grid shrink-0 border-t border-hairline pb-[env(safe-area-inset-bottom)]"
+      style={{ gridTemplateColumns: `repeat(${quickTabs.length + 1}, minmax(0, 1fr))` }}
+    >
+      {quickTabs.map((t) => {
+        const Icon = t.icon
+        const active = module === t.id && sidebarCollapsed
+        const alerts = summary?.summaries.find((s) => s.module_id === t.id)?.alerts.length || 0
+        return (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setModule(t.id)}
+            aria-current={active ? 'page' : undefined}
+            className={`relative flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] transition-colors active:scale-[0.95] ${
+              active ? 'font-medium text-primary' : 'text-muted'
+            }`}
+          >
+            <span className="relative flex h-6 w-6 items-center justify-center">
+              <Icon className="h-[20px] w-[20px]" strokeWidth={active ? 2.2 : 1.8} />
+              {alerts > 0 && (
+                <span className="absolute -right-1.5 -top-0.5 min-w-[14px] rounded-full bg-tone-warn-bright px-1 text-center font-mono text-[9.5px] font-semibold leading-[14px] text-white">
+                  {alerts > 9 ? '9+' : alerts}
+                </span>
+              )}
+            </span>
+            <span className="max-w-full truncate px-1">{t.label}</span>
+          </button>
+        )
+      })}
+      <button
+        type="button"
+        onClick={toggleSidebar}
+        aria-expanded={!sidebarCollapsed}
+        aria-label="更多模块与侧栏"
+        className={`relative flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] transition-colors active:scale-[0.95] ${
+          !sidebarCollapsed || !inQuick ? 'font-medium text-primary' : 'text-muted'
+        }`}
+      >
+        <span className="relative flex h-6 w-6 items-center justify-center">
+          <Menu className="h-[20px] w-[20px]" strokeWidth={!sidebarCollapsed || !inQuick ? 2.2 : 1.8} />
+          {moreAlerts > 0 && (
+            <span className="absolute -right-1.5 -top-0.5 min-w-[14px] rounded-full bg-tone-warn-bright px-1 text-center font-mono text-[9.5px] font-semibold leading-[14px] text-white">
+              {moreAlerts > 9 ? '9+' : moreAlerts}
+            </span>
+          )}
+        </span>
+        <span className="max-w-full truncate px-1">更多</span>
+      </button>
+    </nav>
   )
 }
 
@@ -792,7 +954,7 @@ function TopBar({ pageNav, onSelectPage, setTopbarSlot }: { pageNav: PageNav | n
 
 /** The persistent chrome. Rendered once by App; module elements go in `children`. */
 export function AppShell({ children }: { children: ReactNode }) {
-  const { module } = useShell()
+  const { module, mobileLayout } = useShell()
   const { enabled } = useFeatures()
   const [slots, setSlots] = useState<Slots>({ actions: null, nav: null, footer: null, topbar: null, main: null })
   const setters = useRef<Partial<Record<keyof Slots, (el: HTMLElement | null) => void>>>({})
@@ -823,20 +985,21 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <ChromeContext.Provider value={chrome}>
-      <div className="flex h-screen w-screen flex-col overflow-hidden bg-page text-ink">
-        <div className="right-dock-pad relative flex min-h-0 flex-1" style={{ paddingRight: 'var(--right-dock-w, 0px)' }}>
-          <Rail />
+      <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-page text-ink">
+        <div className="right-dock-pad relative flex min-h-0 flex-1" style={{ paddingRight: mobileLayout ? undefined : 'var(--right-dock-w, 0px)' }}>
+          {!mobileLayout && <Rail />}
           <ModulePanel setSlot={setSlot} />
           <div className="flex min-w-0 flex-1 flex-col">
             <TopBar pageNav={pageNav} onSelectPage={(id) => selectRef.current?.(id)} setTopbarSlot={setSlot('topbar')} />
-            <main ref={scrollRef} className={`ui-page-canvas min-h-0 flex-1 ${bleed ? 'overflow-hidden' : 'overflow-y-auto px-6 pb-14 pt-8 lg:px-10'}`}>
+            <main ref={scrollRef} className={`ui-page-canvas min-h-0 flex-1 ${bleed ? 'overflow-hidden' : 'overflow-y-auto px-3.5 pb-8 pt-4 sm:px-6 sm:pb-14 sm:pt-8 lg:px-10'}`}>
               <div ref={contentRef} className={bleed ? 'h-full w-full' : 'mx-auto w-full max-w-7xl'}>
                 <div ref={setSlot('main')} className={bleed ? 'h-full' : undefined} />
               </div>
             </main>
           </div>
         </div>
-        {enabled('market') && <TickerBar />}
+        {enabled('market') && !mobileLayout && <TickerBar />}
+        {mobileLayout && <MobileBottomNav />}
       </div>
       {children}
     </ChromeContext.Provider>

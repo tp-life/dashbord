@@ -35,6 +35,9 @@ import (
 type Engine struct {
 	Store        *store.Store
 	ArtifactsDir string
+	// BuildGuard, when set, must return nil before a local build runs (server profile: local builds
+	// execute commands on the server and need the deploy.build capability).
+	BuildGuard func() error
 
 	busyMu sync.Mutex
 	busy   map[string]bool // deployment IDs with a deploy/rollback in progress
@@ -129,6 +132,11 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *store.
 		}
 	}
 
+	if e.BuildGuard != nil {
+		if err := e.BuildGuard(); err != nil {
+			return nil, err
+		}
+	}
 	targetOS, targetArch := store.SplitPlatform(opts.TargetArch)
 
 	overridePath := expandHome(strings.TrimSpace(opts.OverridePath))

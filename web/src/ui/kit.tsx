@@ -42,9 +42,9 @@ const TONE_STROKE: Record<Tone, string> = {
 
 export function PageHeader({ title, description, actions, meta }: { title: ReactNode; description?: ReactNode; actions?: ReactNode; meta?: ReactNode }) {
   return (
-    <header className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+    <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3 sm:gap-x-6">
       <div className="min-w-0">
-        <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.01em] text-ink">{title}</h1>
+        <h1 className="text-[20px] font-semibold leading-tight tracking-[-0.01em] text-ink sm:text-[22px]">{title}</h1>
         {description && <p className="mt-1.5 max-w-3xl text-[13px] leading-relaxed text-muted">{description}</p>}
         {meta && <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted">{meta}</div>}
       </div>
@@ -53,13 +53,13 @@ export function PageHeader({ title, description, actions, meta }: { title: React
   )
 }
 
-/** Vertical page rhythm: 24px between header, KPI row, toolbar and content. */
+/** Vertical page rhythm: 16px on mobile, 24px on desktop. */
 export function Page({ children }: { children: ReactNode }) {
-  return <div className="space-y-6">{children}</div>
+  return <div className="space-y-4 sm:space-y-6">{children}</div>
 }
 
 export function StatGrid({ children, cols = 4 }: { children: ReactNode; cols?: 3 | 4 }) {
-  return <div className={`grid grid-cols-2 gap-4 ${cols === 4 ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>{children}</div>
+  return <div className={`grid grid-cols-2 gap-3 sm:gap-4 ${cols === 4 ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>{children}</div>
 }
 
 /**
@@ -92,7 +92,7 @@ export function StatTile({
     <Tag
       type={onClick ? 'button' : undefined}
       onClick={onClick}
-      className={`ui-card group relative flex min-w-0 flex-col overflow-hidden p-5 text-left ${onClick ? 'ui-card-link cursor-pointer' : ''}`}
+      className={`ui-card group relative flex min-w-0 flex-col overflow-hidden p-3.5 text-left sm:p-5 ${onClick ? 'ui-card-link cursor-pointer' : ''}`}
     >
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-[13px] font-medium text-muted">{label}</span>
@@ -102,13 +102,13 @@ export function StatTile({
           </span>
         )}
       </div>
-      <div className="mt-3 flex items-baseline gap-1">
+      <div className="mt-2.5 flex items-baseline gap-1 sm:mt-3">
         <span className={`ui-figure ${tone === 'neutral' ? '' : TONE_TEXT[tone]}`}>{value}</span>
         {unit && <span className="text-[13px] font-medium text-muted">{unit}</span>}
       </div>
       {hint && <div className="mt-1.5 truncate text-[12px] text-muted">{hint}</div>}
       {spark && (
-        <div className="-mx-5 -mb-5 mt-3">
+        <div className="-mx-3.5 -mb-3.5 mt-3 sm:-mx-5 sm:-mb-5">
           <Sparkline values={spark} tone={tone === 'neutral' ? 'info' : tone} className="h-11 w-full" />
         </div>
       )}
@@ -220,7 +220,7 @@ export function Card({
   return (
     <section className={`ui-card overflow-hidden ${tinted ? `border-t-2 ${CARD_EDGE[a]}` : ''} ${className}`}>
       {(title || description || actions) && (
-        <div className={`border-b px-5 py-3.5 ${tinted ? CARD_HEAD[a] : 'border-hairline-soft'}`}>
+        <div className={`border-b px-3.5 py-3 sm:px-5 sm:py-3.5 ${tinted ? CARD_HEAD[a] : 'border-hairline-soft'}`}>
           {(title || actions) && (
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
               {title && (
@@ -229,13 +229,13 @@ export function Card({
                   {title}
                 </h2>
               )}
-              {actions && <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">{actions}</div>}
+              {actions && <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center gap-1.5">{actions}</div>}
             </div>
           )}
           {description && <p className={`${title || actions ? (actions ? 'mt-1' : 'mt-0.5') : ''} text-[12px] text-muted`}>{description}</p>}
         </div>
       )}
-      <div className={flush ? '' : 'p-5'}>{children}</div>
+      <div className={flush ? '' : 'p-3.5 sm:p-5'}>{children}</div>
     </section>
   )
 }
@@ -249,7 +249,7 @@ export function Toolbar({ children, end }: { children: ReactNode; end?: ReactNod
   )
 }
 
-export function SearchField({ value, onChange, placeholder, className = 'w-72' }: { value: string; onChange: (v: string) => void; placeholder: string; className?: string }) {
+export function SearchField({ value, onChange, placeholder, className = 'w-full sm:w-72' }: { value: string; onChange: (v: string) => void; placeholder: string; className?: string }) {
   return (
     <label className={`relative block max-w-full ${className}`}>
       <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-soft" />
@@ -287,7 +287,7 @@ export function Segmented<T extends string>({
     }
   }, [value, options.length, options.map((o) => o.count).join()])
   return (
-    <div ref={wrap} role="tablist" className="relative inline-flex h-9 items-center rounded-lg border border-hairline bg-surface-sunken p-0.5 shadow-[inset_0_1px_2px_rgb(15_23_42/0.05)]">
+    <div ref={wrap} role="tablist" className="no-scrollbar relative inline-flex h-9 max-w-full items-center overflow-x-auto rounded-lg border border-hairline bg-surface-sunken p-0.5 shadow-[inset_0_1px_2px_rgb(15_23_42/0.05)]">
       <div
         ref={ind}
         aria-hidden
@@ -461,7 +461,7 @@ export function RowMenu({
             data-state={state}
             onClick={(e) => e.stopPropagation()}
             style={{ top: pos.top, left: pos.left, transformOrigin: pos.up ? 'bottom right' : 'top right', translate: pos.up ? '0 -100%' : undefined }}
-            className="ui-pop ui-glass-menu fixed z-[70] w-[204px] rounded-xl border p-1.5 shadow-xl"
+            className="ui-pop ui-glass-menu fixed z-[70] max-h-[70dvh] w-[204px] overflow-y-auto rounded-xl border p-1.5 shadow-xl"
           >
             {visible.map((it, i) => {
               const Icon = it.icon

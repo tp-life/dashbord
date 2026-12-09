@@ -297,6 +297,7 @@ export function TodoDialog({
       description={todo?.done && todo.done_at ? `已完成于 ${new Date(todo.done_at).toLocaleString('zh-CN', { hour12: false })}` : undefined}
       onClose={onClose}
       wide
+      mobileFullscreen
       footer={
         <>
           {todo && (
@@ -335,7 +336,20 @@ export function TodoDialog({
         className="space-y-4"
       >
         <Field label="标题">
-          <input autoFocus value={form.title} onChange={(e) => set('title', e.target.value)} className="ui-input" placeholder="要做什么？" />
+          <textarea
+            autoFocus
+            rows={2}
+            value={form.title}
+            onChange={(e) => set('title', e.target.value.replace(/\n/g, ' '))}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                void save()
+              }
+            }}
+            className="ui-textarea min-h-[44px] resize-none py-2 text-[15px] font-medium leading-snug"
+            placeholder="要做什么？"
+          />
         </Field>
 
         {/* List selector (always available for personal todos, even when linked to a project) */}
@@ -458,7 +472,7 @@ export function TodoDialog({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <input type="date" value={form.dueDate} onChange={(e) => set('dueDate', e.target.value)} className="ui-input w-44" />
+            <input type="date" value={form.dueDate} onChange={(e) => set('dueDate', e.target.value)} className="ui-input w-full sm:w-44" />
             {form.dueDate && (
               <>
                 <div className="flex items-center gap-2">
@@ -469,12 +483,12 @@ export function TodoDialog({
                     onChange={(v) => setForm((f) => ({ ...f, allDay: v, remind: v ? (f.remind > 0 && f.remind < 1440 ? NO_REMINDER : f.remind) : f.remind }))}
                   />
                 </div>
-                {!form.allDay && <input type="time" value={form.dueTime} onChange={(e) => set('dueTime', e.target.value)} className="ui-input w-28" />}
+                {!form.allDay && <input type="time" value={form.dueTime} onChange={(e) => set('dueTime', e.target.value)} className="ui-input w-[116px]" />}
               </>
             )}
           </div>
           {form.dueDate && (
-            <div className={`grid gap-3 pt-1 ${!asProjectTask ? 'grid-cols-2' : 'grid-cols-1'}`}>
+            <div className={`grid gap-3 pt-1 ${!asProjectTask ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
               <Field label="提醒">
                 <select value={form.remind} onChange={(e) => set('remind', +e.target.value)} className="ui-select">
                   {(remindOptions.includes(form.remind) ? remindOptions : [...remindOptions, form.remind].sort((a, b) => a - b)).map((m) => (
@@ -499,7 +513,7 @@ export function TodoDialog({
           )}
           {!asProjectTask && form.dueDate && form.repeat !== 'none' && (
             <Field label="重复截止（可选）" hint="勾选完成时自动生成下一周期待办，直到此日期为止">
-              <input type="date" value={form.until} min={form.dueDate} onChange={(e) => set('until', e.target.value)} className="ui-input w-44" />
+              <input type="date" value={form.until} min={form.dueDate} onChange={(e) => set('until', e.target.value)} className="ui-input w-full sm:w-44" />
             </Field>
           )}
         </div>
@@ -533,7 +547,7 @@ export function TodoDialog({
                   <button
                     type="button"
                     onClick={() => void removeSubtask(idx)}
-                    className="rounded p-0.5 text-muted-soft opacity-0 hover:text-tone-error group-hover:opacity-100"
+                    className="rounded p-1 text-muted-soft opacity-100 hover:text-tone-error sm:p-0.5 sm:opacity-0 sm:group-hover:opacity-100"
                     aria-label="删除子任务"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -605,14 +619,14 @@ export function TodoDialog({
 
         {/* Description */}
         <Field label="备注（可选，支持 Markdown）">
-          <textarea value={form.description} onChange={(e) => set('description', e.target.value)} rows={3} className="ui-textarea" placeholder="补充细节、链接或背景说明…" />
+          <textarea value={form.description} onChange={(e) => set('description', e.target.value)} rows={4} className="ui-textarea min-h-[108px]" placeholder="补充细节、链接或背景说明…" />
         </Field>
 
         {/* Linked note (personal todo only) */}
         {!asProjectTask && (
           <Field label="关联笔记（可选）">
             <div className="flex gap-2">
-              <select value={form.noteId} onChange={(e) => set('noteId', e.target.value)} className="ui-select" disabled={!notes}>
+              <select value={form.noteId} onChange={(e) => set('noteId', e.target.value)} className="ui-select min-w-0 flex-1" disabled={!notes}>
                 <option value="">{notes ? '不关联' : '加载中…'}</option>
                 {notes?.map((n) => (
                   <option key={n.id} value={n.id}>

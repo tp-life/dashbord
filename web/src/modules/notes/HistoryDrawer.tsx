@@ -5,6 +5,7 @@ import { Drawer } from '../../ui/forms'
 import { computeLineDiff } from '../../ui/diff'
 import { Pill, Segmented, type Tone } from '../../ui/kit'
 import { formatLocalDateTime, revisionsApi, type Note, type NoteRevision, type NoteRevisionDetail } from './api'
+import { copyText } from '../../ui/clipboard'
 
 const KIND_META: Record<string, { label: string; tone: Tone }> = {
   session: { label: '会话', tone: 'neutral' },
@@ -141,9 +142,22 @@ export function HistoryDrawer({
       }
       onClose={onClose}
     >
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        {/* Mobile manual snapshot form */}
+        <form onSubmit={saveManual} className="flex shrink-0 items-center gap-1.5 border-b border-hairline bg-surface px-3 py-2 sm:hidden">
+          <input
+            value={manualLabel}
+            onChange={(e) => setManualLabel(e.target.value)}
+            placeholder="给当前版本起个名字…"
+            className="ui-input ui-input-sm min-w-0 flex-1 text-[12px]"
+          />
+          <button type="submit" disabled={savingManual} className="ui-btn ui-btn-sm shrink-0">
+            {savingManual ? <Loader2 className="h-3 w-3 animate-spin" /> : <Bookmark className="h-3 w-3" />}
+            保存版本
+          </button>
+        </form>
         {/* Left revision list */}
-        <div className="w-64 shrink-0 overflow-y-auto border-r border-hairline bg-surface p-2.5">
+        <div className="max-h-[30dvh] w-full shrink-0 overflow-y-auto border-b border-hairline bg-surface p-2.5 md:max-h-none md:w-64 md:border-b-0 md:border-r">
           {list === null ? (
             <div className="space-y-2 p-1">
               <div className="ui-skeleton h-14 rounded-lg" />
@@ -205,10 +219,7 @@ export function HistoryDrawer({
                   <button
                     type="button"
                     onClick={() =>
-                      navigator.clipboard.writeText(detail.content || '').then(
-                        () => notify('已复制该版本全文'),
-                        () => notify('复制失败', true),
-                      )
+                      copyText(detail.content || '').then((ok) => (ok ? notify('已复制该版本全文') : notify('复制失败', true)))
                     }
                     className="ui-btn ui-btn-sm"
                   >

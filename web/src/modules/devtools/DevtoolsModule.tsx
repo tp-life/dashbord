@@ -40,6 +40,7 @@ import {
   type InboxSnapshot,
   type SendResponse,
 } from './api'
+import { copyText, COPY_FAILED } from '../../ui/clipboard'
 
 type TopTab = 'http' | 'github' | 'settings'
 const VALID_TABS: readonly TopTab[] = ['http', 'github', 'settings']
@@ -128,6 +129,7 @@ function HTTPDebuggerView({ rev, onReload }: { rev: number; onReload: () => void
   const [history, setHistory] = useState<DevtoolsHistoryEntry[]>([])
 
   const [sideTab, setSideTab] = useState<'collections' | 'history' | 'vars'>('collections')
+  const [mobilePane, setMobilePane] = useState<'sidebar' | 'workbench'>('workbench')
   const [envId, setEnvId] = useState('')
   const [req, setReq] = useState<DevtoolsRequest>(emptyRequest())
   const [reqTab, setReqTab] = useState<'params' | 'headers' | 'body' | 'auth' | 'options'>('params')
@@ -236,8 +238,18 @@ function HTTPDebuggerView({ rev, onReload }: { rev: number; onReload: () => void
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-page lg:flex-row">
+      {/* Mobile pane toggle (< lg) */}
+      <div className="ui-tab-bar shrink-0 lg:hidden">
+        <button type="button" data-active={mobilePane === 'workbench'} onClick={() => setMobilePane('workbench')} className="ui-tab flex-1">
+          请求调试
+        </button>
+        <button type="button" data-active={mobilePane === 'sidebar'} onClick={() => setMobilePane('sidebar')} className="ui-tab flex-1">
+          集合 / 历史 / 变量
+        </button>
+      </div>
+
       {/* Left Sidebar: Collections / History / Vars */}
-      <aside className="flex min-h-0 w-full shrink-0 flex-col border-b border-hairline bg-surface lg:w-[272px] lg:border-b-0 lg:border-r">
+      <aside className={`${mobilePane === 'sidebar' ? 'flex' : 'hidden'} min-h-0 w-full flex-1 flex-col bg-surface lg:flex lg:w-[272px] lg:flex-none lg:shrink-0 lg:border-r lg:border-hairline`}>
         <div className="ui-tab-bar shrink-0">
           {[
             { id: 'collections' as const, label: '集合' },
@@ -499,17 +511,17 @@ function HTTPDebuggerView({ rev, onReload }: { rev: number; onReload: () => void
       </aside>
 
       {/* Right Workbench */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className={`${mobilePane === 'workbench' ? 'flex' : 'hidden'} min-h-0 flex-1 flex-col overflow-hidden lg:flex`}>
         {/* Workbench Top Bar */}
-        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-canvas px-4">
+        <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline bg-canvas px-3 py-2 sm:flex-nowrap sm:px-4 sm:py-0">
           <input
             value={req.name}
             onChange={(e) => setReq({ ...req, name: e.target.value })}
             placeholder="请求名称"
-            className="ui-input ui-input-sm w-56 font-medium"
+            className="ui-input ui-input-sm min-w-[140px] flex-1 font-medium sm:w-56 sm:flex-none"
           />
-          <div className="flex items-center gap-2">
-            <select value={envId} onChange={(e) => setEnvId(e.target.value)} className="ui-select ui-select-sm w-40">
+          <div className="flex flex-wrap items-center gap-2">
+            <select value={envId} onChange={(e) => setEnvId(e.target.value)} className="ui-select ui-select-sm w-36 sm:w-40">
               <option value="">环境：全局默认</option>
               {envs.map((e) => (
                 <option key={e.id} value={e.id}>
@@ -545,13 +557,13 @@ function HTTPDebuggerView({ rev, onReload }: { rev: number; onReload: () => void
         </div>
 
         {/* Request & Response Scrollable Area */}
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3 sm:p-4">
           {/* URL Bar */}
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2 sm:flex-nowrap">
             <select
               value={req.method}
               onChange={(e) => setReq({ ...req, method: e.target.value })}
-              className="ui-select w-28 shrink-0 font-mono font-semibold text-primary-ink"
+              className="ui-select w-24 shrink-0 font-mono font-semibold text-primary-ink sm:w-28"
             >
               {['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].map((m) => (
                 <option key={m} value={m}>
@@ -563,7 +575,7 @@ function HTTPDebuggerView({ rev, onReload }: { rev: number; onReload: () => void
               value={req.url}
               onChange={(e) => setReq({ ...req, url: e.target.value })}
               placeholder="http://127.0.0.1:8080/api/health 或 {{base_url}}/users"
-              className="ui-input flex-1 font-mono"
+              className="ui-input min-w-[180px] flex-1 font-mono"
             />
             <button type="button" disabled={sending} onClick={send} className="ui-btn ui-btn-primary ui-btn-lg shrink-0">
               {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
@@ -646,7 +658,7 @@ function HTTPDebuggerView({ rev, onReload }: { rev: number; onReload: () => void
                     </Field>
                   )}
                   {req.auth.type === 'basic' && (
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <Field label="用户名">
                         <input
                           value={req.auth.username || ''}
@@ -667,7 +679,7 @@ function HTTPDebuggerView({ rev, onReload }: { rev: number; onReload: () => void
                     </div>
                   )}
                   {req.auth.type === 'apikey' && (
-                    <div className="grid grid-cols-3 gap-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                       <Field label="键名">
                         <input
                           value={req.auth.key_name || ''}
@@ -765,7 +777,7 @@ function HTTPDebuggerView({ rev, onReload }: { rev: number; onReload: () => void
                       type="button"
                       aria-label="复制响应"
                       title="复制响应"
-                      onClick={() => navigator.clipboard.writeText(formattedRespBody).then(() => notify('已复制响应内容'))}
+                      onClick={() => copyText(formattedRespBody).then((ok) => notify(ok ? '已复制响应内容' : COPY_FAILED, !ok))}
                       className="ui-icon-btn h-8 w-8"
                     >
                       <Copy className="h-3.5 w-3.5" />
@@ -921,7 +933,7 @@ function HTTPDebuggerView({ rev, onReload }: { rev: number; onReload: () => void
             {codeModal && (
               <button
                 type="button"
-                onClick={() => navigator.clipboard.writeText(codeModal.code).then(() => notify('已复制代码'))}
+                onClick={() => copyText(codeModal.code).then((ok) => notify(ok ? '已复制代码' : COPY_FAILED, !ok))}
                 className="ui-btn ui-btn-primary"
               >
                 <Copy className="h-3.5 w-3.5" /> 复制

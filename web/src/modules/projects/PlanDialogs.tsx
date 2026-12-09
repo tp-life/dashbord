@@ -42,7 +42,7 @@ function DueFields({ value, onChange }: { value: DueForm; onChange: (v: DueForm)
   const allDay = !value.time
   const opts = allDay ? REMIND_ALLDAY : REMIND_TIMED
   return (
-    <div className="grid grid-cols-3 gap-3">
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
       <Field label="截止日期">
         <input type="date" className="ui-input" value={value.date} onChange={(e) => onChange({ ...value, date: e.target.value, remind: e.target.value ? value.remind : NO_REMINDER })} />
       </Field>
@@ -183,7 +183,7 @@ export function TaskDialog({
       <Field label="标题">
         <input className="ui-input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && save()} />
       </Field>
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Field label="状态">
           <select className="ui-select" value={status} onChange={(e) => setStatus(e.target.value as TaskStatus)}>
             {(Object.keys(STATUS_LABEL) as TaskStatus[]).map((s) => (

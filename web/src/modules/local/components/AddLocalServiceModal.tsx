@@ -194,9 +194,9 @@ export function AddLocalServiceModal({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl"
+        className="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl sm:max-h-[88dvh]"
       >
-        <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-hairline-soft px-4 py-3 sm:px-5 sm:py-3.5">
           <div className="font-semibold text-ink">{title}</div>
           <button
             onClick={onClose}
@@ -207,7 +207,7 @@ export function AddLocalServiceModal({
         </div>
 
         {!edit && (
-          <div className="flex gap-1 border-b border-hairline-soft px-5 pt-2">
+          <div className="no-scrollbar flex gap-1 overflow-x-auto border-b border-hairline-soft px-4 pt-2 sm:px-5">
             <ModeTab
               active={mode === "discover"}
               onClick={() => switchMode("discover")}

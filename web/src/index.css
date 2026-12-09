@@ -1545,3 +1545,75 @@ html[data-dock-resizing] .right-dock,
 html[data-dock-resizing] .right-dock-pad {
   transition: none;
 }
+
+/* ---------------------------------------------------------------- mobile shell (#m) */
+/* Toolbar: one horizontally scrolling row that sticks under the note's top bar. */
+.mobile-editor .note-toolbar {
+  top: 54px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin-bottom: 12px;
+}
+.mobile-editor .note-toolbar::-webkit-scrollbar { display: none; }
+.mobile-editor .note-toolbar > * { flex-shrink: 0; }
+/* 16px text: iOS Safari zooms the page when focusing smaller text. */
+.mobile-editor .note-prose { font-size: 16px; }
+.mobile-editor .note-editor .ProseMirror { min-height: 40vh; padding-bottom: 20vh; }
+.is-mobile-shell { overscroll-behavior-y: none; }
+
+/* Mobile article reader: phone-sized type, media never wider than the screen. */
+.mobile-article { font-size: 17px; line-height: 1.75; overflow-wrap: anywhere; }
+.mobile-article img, .mobile-article video, .mobile-article iframe { max-width: 100%; height: auto; border-radius: 8px; }
+.mobile-article pre { overflow-x: auto; font-size: 13px; }
+.mobile-article table { display: block; overflow-x: auto; }
+
+/* ---------------------------------------------------------------- responsive mobile polish */
+@media (hover: none) {
+  .ui-tip::after { display: none; }
+}
+
+@media (max-width: 767.98px) {
+  html, body {
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .ui-tab-bar {
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .ui-tab-bar::-webkit-scrollbar { display: none; }
+  .ui-tab { flex-shrink: 0; }
+  .note-toolbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .note-toolbar::-webkit-scrollbar { display: none; }
+  .note-toolbar > * { flex-shrink: 0; }
+  .note-prose table {
+    display: block;
+    overflow-x: auto;
+    max-width: 100%;
+    table-layout: auto;
+  }
+}
+
+@media (max-width: 639.98px) {
+  .ui-table thead th { padding: 0 10px; }
+  .ui-table tbody td { padding: 10px; }
+  .ui-figure { font-size: 22px; }
+}
+
+/* Prevent iOS Safari from zooming the viewport when focusing text inputs on phones. */
+@media (pointer: coarse) and (max-width: 767.98px) {
+  .ui-input,
+  .ui-select,
+  .ui-textarea,
+  .ui-input-sm,
+  .ui-select-sm {
+    font-size: 16px;
+  }
+}

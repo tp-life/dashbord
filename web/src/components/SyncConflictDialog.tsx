@@ -303,7 +303,7 @@ export function SyncConflictDialog({ conflict, moduleLabel, onClose, onResolved,
 
             {viewMode === 'fields' && (
               <div className="overflow-hidden rounded-lg border border-hairline-soft bg-canvas">
-                <div className="grid grid-cols-[140px_1fr_1fr] border-b border-hairline-soft bg-surface px-3 py-1.5 text-[11px] font-medium text-muted">
+                <div className="hidden grid-cols-[140px_1fr_1fr] border-b border-hairline-soft bg-surface px-3 py-1.5 text-[11px] font-medium text-muted sm:grid">
                   <div>字段</div>
                   <div>本机版本 {c.winner === 'local' ? '（当前生效）' : ''}</div>
                   <div>远端版本（{c.remote_device_name || '另一设备'}）{c.winner === 'remote' ? '（当前生效）' : ''}</div>
@@ -315,17 +315,23 @@ export function SyncConflictDialog({ conflict, moduleLabel, onClose, onResolved,
                     visibleFields.map((row) => (
                       <div
                         key={row.key}
-                        className={`grid grid-cols-[140px_1fr_1fr] gap-2 px-3 py-2 text-[12px] ${row.changed ? 'bg-amber-500/5' : ''}`}
+                        className={`grid grid-cols-1 gap-2 px-3 py-2 text-[12px] sm:grid-cols-[140px_1fr_1fr] ${row.changed ? 'bg-amber-500/5' : ''}`}
                       >
                         <div className="truncate font-mono text-[11px] font-medium text-ink" title={row.key}>
                           {row.key}
                         </div>
-                        <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-body">
-                          {c.local_deleted ? '（已删除）' : formatDiffValue(row.localValue)}
-                        </pre>
-                        <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-body">
-                          {c.remote_deleted ? '（已删除）' : formatDiffValue(row.remoteValue)}
-                        </pre>
+                        <div>
+                          <div className="mb-0.5 text-[10.5px] font-medium text-muted sm:hidden">本机版本</div>
+                          <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-body">
+                            {c.local_deleted ? '（已删除）' : formatDiffValue(row.localValue)}
+                          </pre>
+                        </div>
+                        <div>
+                          <div className="mb-0.5 text-[10.5px] font-medium text-muted sm:hidden">远端版本</div>
+                          <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-body">
+                            {c.remote_deleted ? '（已删除）' : formatDiffValue(row.remoteValue)}
+                          </pre>
+                        </div>
                       </div>
                     ))
                   )}

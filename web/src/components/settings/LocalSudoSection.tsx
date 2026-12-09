@@ -2,10 +2,17 @@ import { useCallback, useEffect, useState } from 'react'
 import { CheckCircle2, KeyRound, Loader2, XCircle } from 'lucide-react'
 import { api } from '../../api'
 import { emitSettingsChanged } from '../../shell/context'
+import { CAP, useCapability } from '../../shell/features'
 import type { LocalCapabilities, LocalSettings } from '../../modules/local/types'
 
 /** Machine-local sudo elevation settings shared by autostart, local services, proxyd, tailscale and frp. */
-export function LocalSudoSection({ open, onNotify }: { open: boolean; onNotify: (msg: string, isError?: boolean) => void }) {
+/** Sudo credentials only matter where 本机服务 can run (hidden on a server panel without DASHBORD_ALLOW_EXEC). */
+export function LocalSudoSection(props: { open: boolean; onNotify: (msg: string, isError?: boolean) => void }) {
+  const cap = useCapability(CAP.localServices)
+  return cap.available ? <LocalSudoSectionInner {...props} /> : null
+}
+
+function LocalSudoSectionInner({ open, onNotify }: { open: boolean; onNotify: (msg: string, isError?: boolean) => void }) {
   const [settings, setSettings] = useState<LocalSettings | null>(null)
   const [caps, setCaps] = useState<LocalCapabilities | null>(null)
   const [pwd, setPwd] = useState('')

@@ -325,6 +325,12 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateCodelab(); err != nil {
 		return err
 	}
+	if err := s.migrateIdempotency(); err != nil {
+		return err
+	}
+	if err := s.migratePush(); err != nil {
+		return err
+	}
 	if err := s.migrateDevtools(); err != nil {
 		return err
 	}

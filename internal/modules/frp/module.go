@@ -39,6 +39,10 @@ type Module struct {
 	// mu serialises config changes (tunnel edits render and push whole files).
 	mu sync.Mutex
 
+	// LocalAllowed, when set, must return nil for frpc to run on this machine (host capability
+	// frp.local: on a server-profile panel a local frpc would expose the server, not the desktop).
+	LocalAllowed func() error
+
 	// EnsureCaddy installs Caddy on a host when missing (deploy module); nil = Caddy must exist.
 	EnsureCaddy func(ctx context.Context, client *sshkit.Client, emit func(string)) error
 	// UpsertWildcardDNS writes a Cloudflare DNS-only record to the host (deploy module); nil = unavailable.

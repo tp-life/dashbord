@@ -39,6 +39,11 @@ func (m *Module) localRef() (kind, scope, ref string) {
 }
 
 func (m *Module) localSupported() error {
+	if m.LocalAllowed != nil {
+		if err := m.LocalAllowed(); err != nil {
+			return err
+		}
+	}
 	switch m.goos {
 	case "linux", "darwin":
 	default:

@@ -606,4 +606,8 @@ export interface AuthStatus {
   password_enabled: boolean
   env_token_enabled: boolean
   auto_inspect_minutes: number
+  /** Server profile without a password yet: log in with the setup token printed in the server log. */
+  setup_required?: boolean
+  /** The password cannot be cleared (server profile / non-loopback listen without DASHBORD_TOKEN). */
+  password_mandatory?: boolean
 }

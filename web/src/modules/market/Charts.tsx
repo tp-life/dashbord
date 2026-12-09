@@ -248,7 +248,7 @@ export function IntradayChart({
   return (
     <div className="relative">
       {shown && (
-        <div className="pointer-events-none absolute left-2 top-1 z-10 flex flex-wrap items-baseline gap-x-3 font-mono text-[11px] tabular-nums text-muted">
+        <div className="pointer-events-none absolute left-2 right-14 top-1 z-10 flex flex-wrap items-baseline gap-x-2.5 font-mono text-[10.5px] tabular-nums text-muted sm:gap-x-3 sm:text-[11px]">
           <span>{fmtTime(shown.t, !equity)}</span>
           <span className={toneText(pct)}>
             {fmtPrice(q, shown.p)} {fmtPct(pct)}
@@ -454,7 +454,7 @@ export function KlineChart({
   return (
     <div className="relative">
       {b && (
-        <div className="pointer-events-none absolute left-2 top-1 z-10 space-y-0.5 font-mono text-[11px] tabular-nums text-muted">
+        <div className="pointer-events-none absolute left-2 right-14 top-1 z-10 space-y-0.5 font-mono text-[10.5px] tabular-nums text-muted sm:text-[11px]">
           <div className="flex flex-wrap items-baseline gap-x-2.5">
             <span>{intradayPeriod ? fmtTime(b.t, true) : fmtDate(b.t)}</span>
             <span>开 <span className="text-body">{fmtPrice(q, b.o)}</span></span>

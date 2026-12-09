@@ -587,7 +587,16 @@ func ResolveGoBinary(localPath string) (string, error) {
 }
 
 // RunCases compiles userCode with a generated harness and runs up to 50 test cases locally.
+// RunGuard, when set, must return nil before any code is compiled or executed (server profile:
+// running code on the server needs the practice.run capability). Set once at startup.
+var RunGuard func() error
+
 func RunCases(ctx context.Context, goBin, workDir string, meta *ProblemMeta, userCode string, cases []TestCase, opts RunOptions) (*RunResult, error) {
+	if RunGuard != nil {
+		if err := RunGuard(); err != nil {
+			return nil, err
+		}
+	}
 	res := &RunResult{
 		Supported: true,
 		Cases:     []CaseResult{},

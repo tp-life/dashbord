@@ -148,6 +148,8 @@ func (s *Server) Mount(r chi.Router) {
 		r.Get("/hosts/{id}/ws/init", s.handleWSInitHost)
 		r.Post("/hosts/{id}/headscale", s.handleInstallHeadscale)
 		r.Post("/headscale/preview", s.handlePreviewHeadscale)
+		r.Post("/hosts/{id}/dashbord-server", s.handleInstallDashbordServer)
+		r.Post("/dashbord-server/preview", s.handlePreviewDashbordServer)
 		r.Post("/hosts/{id}/proxy-node", s.handleInstallProxyNode)
 		r.Post("/hosts/{id}/tailnet-join", s.handleTailnetJoin)
 		r.Post("/proxy-node/preview", s.handlePreviewProxyNode)

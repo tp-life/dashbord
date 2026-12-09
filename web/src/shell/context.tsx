@@ -86,11 +86,18 @@ export interface ShellApi {
   refreshAuth: () => void
   sidebarCollapsed: boolean
   toggleSidebar: () => void
+  /** Closes the floating navigation drawer when in compact / mobile layout (no-op on wide desktop). */
+  closeSidebar: () => void
   /**
    * Narrow window (< 1024px): the module panel floats over the content instead of taking width,
    * starts closed and closes again after navigating. sidebarCollapsed then reflects that overlay.
    */
   compactLayout: boolean
+  /**
+   * Phone / mobile viewport (< 768px): hides the permanent left rail into the slide-over drawer,
+   * shows the mobile bottom navigation bar, and gives content full viewport width.
+   */
+  mobileLayout: boolean
   /** Theme preference (system / light / dark) and currently active resolved theme. */
   theme: ThemePreference
   resolvedTheme: ResolvedTheme

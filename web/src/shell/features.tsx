@@ -16,19 +16,76 @@ export interface FeatureState {
   has_widgets?: boolean
 }
 
+/** Host capability (GET /api/capabilities): what the machine running Dashbord allows. */
+export interface Capability {
+  id: string
+  title: string
+  status: 'available' | 'unavailable' | 'restricted'
+  reason?: string
+  hint?: string
+  exec?: boolean
+}
+
+/** The machine Dashbord runs on (GET /api/host). */
+export interface HostInfo {
+  profile: 'desktop' | 'server'
+  hostname: string
+  os: string
+  tz: string
+  tz_abbr: string
+  tz_offset_minute: number
+  secure: boolean
+  /** The browser runs on the same machine (loopback): "本机" and 127.0.0.1 links refer to it. */
+  local_client: boolean
+}
+
+/** Well-known capability IDs (internal/features/capabilities.go). */
+export const CAP = {
+  exec: 'exec',
+  localServices: 'local.services',
+  projectScripts: 'projects.scripts',
+  localBuild: 'deploy.build',
+  fileBrowser: 'deploy.fs',
+  codeRunner: 'practice.run',
+  localTerminal: 'terminal.local',
+  localInstall: 'connectors.install',
+  privateNet: 'net.private',
+  localFrpc: 'frp.local',
+  autostart: 'autostart',
+  toolBinaries: 'tools.binary',
+} as const
+
 interface FeaturesContextValue {
   features: FeatureState[]
   loaded: boolean
   enabled: (id: string) => boolean
   setFeature: (id: string, on: boolean) => Promise<FeatureState | undefined>
   reload: () => Promise<void>
+  capability: (id: string) => Capability
+  host: HostInfo | null
 }
+
+const AVAILABLE = (id: string): Capability => ({ id, title: id, status: 'available' })
 
 const FeaturesContext = createContext<FeaturesContextValue | null>(null)
 
 export function FeaturesProvider({ children }: { children: ReactNode }) {
   const [features, setFeatures] = useState<FeatureState[]>([])
   const [loaded, setLoaded] = useState(false)
+  const [caps, setCaps] = useState<Capability[]>([])
+  const [host, setHost] = useState<HostInfo | null>(null)
+
+  // Capabilities and host info only change with a restart (environment / installed tools).
+  useEffect(() => {
+    api<{ capabilities: Capability[] }>('/api/capabilities')
+      .then((r) => setCaps(Array.isArray(r.capabilities) ? r.capabilities : []))
+      .catch(() => {})
+    api<HostInfo>('/api/host')
+      .then(setHost)
+      .catch(() => {})
+  }, [])
+  const capById = useMemo(() => new Map(caps.map((c) => [c.id, c])), [caps])
+  const capability = useCallback((id: string) => capById.get(id) || AVAILABLE(id), [capById])
 
   const reload = useCallback(async () => {
     try {
@@ -78,8 +135,8 @@ export function FeaturesProvider({ children }: { children: ReactNode }) {
   }, [reload])
 
   const value = useMemo<FeaturesContextValue>(
-    () => ({ features, loaded, enabled, setFeature, reload }),
-    [features, loaded, enabled, setFeature, reload],
+    () => ({ features, loaded, enabled, setFeature, reload, capability, host }),
+    [features, loaded, enabled, setFeature, reload, capability, host],
   )
 
   return <FeaturesContext.Provider value={value}>{children}</FeaturesContext.Provider>
@@ -94,7 +151,30 @@ export function useFeatures(): FeaturesContextValue {
       enabled: (id: string) => BUILTIN_BY_ID[id]?.defaultEnabled ?? true,
       setFeature: async () => undefined,
       reload: async () => {},
+      capability: AVAILABLE,
+      host: null,
     }
   }
   return ctx
+}
+
+/** A host capability; unknown or not yet loaded capabilities count as available. */
+export function useCapability(id: string): Capability & { available: boolean } {
+  const c = useFeatures().capability(id)
+  return { ...c, available: c.status === 'available' }
+}
+
+export function useHostInfo(): HostInfo | null {
+  return useFeatures().host
+}
+
+/**
+ * How the UI should name the machine Dashbord runs on: "本机" when the browser runs on it,
+ * otherwise "服务器 <hostname>" (server profile) or the hostname.
+ */
+export function useHostLabel(): { label: string; isLocal: boolean } {
+  const host = useHostInfo()
+  if (!host || host.local_client) return { label: '本机', isLocal: true }
+  if (host.profile === 'server') return { label: host.hostname ? `服务器 ${host.hostname}` : '服务器', isLocal: false }
+  return { label: host.hostname || '远程主机', isLocal: false }
 }

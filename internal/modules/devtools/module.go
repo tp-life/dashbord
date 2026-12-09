@@ -26,6 +26,9 @@ type Module struct {
 	AI            *ai.Service
 	ProxyResolver func(ctx context.Context) (string, error)
 	GH            *ghkit.Client
+	// PublicOnly, when it returns true, restricts the HTTP debugger to public addresses (server
+	// profile without the net.private capability).
+	PublicOnly func() bool
 
 	stopMu sync.Mutex
 	stop   chan struct{}
@@ -380,7 +383,11 @@ func (m *Module) handleSend(w http.ResponseWriter, r *http.Request) {
 			proxyURL = pu
 		}
 	}
-	resp, err := SendHTTPRequest(r.Context(), req, colAuth, colHeaders, vars, proxyURL)
+	ctx := r.Context()
+	if m.PublicOnly != nil && m.PublicOnly() {
+		ctx = WithPublicOnly(ctx)
+	}
+	resp, err := SendHTTPRequest(ctx, req, colAuth, colHeaders, vars, proxyURL)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

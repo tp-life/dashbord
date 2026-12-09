@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Cable, Eye, Globe2, Network, Play, RefreshCw, RotateCw, SlidersHorizontal, Square, Trash2, Wrench } from 'lucide-react'
+import { Cable, Eye, Globe2, Network, Smartphone, Play, RefreshCw, RotateCw, SlidersHorizontal, Square, Trash2, Wrench } from 'lucide-react'
 import { api } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import type { ComponentItem, Host, HostActionsSettings, HostComponents, HostExtensionKey } from '../../../types'
@@ -26,6 +26,7 @@ export function ExtensionsTab({
   actionsSettings,
   onRefreshHosts,
   onOpenInit,
+  onOpenDashbordServer,
   onOpenExtension,
   onOpenActionsManager,
   onRequestConfirm,
@@ -36,6 +37,7 @@ export function ExtensionsTab({
   actionsSettings: HostActionsSettings
   onRefreshHosts: () => void
   onOpenInit: (h: Host) => void
+  onOpenDashbordServer?: (h: Host) => void
   onOpenExtension: (h: Host, ext: HostExtensionKey) => void
   onOpenActionsManager: () => void
   onRequestConfirm: (s: ConfirmState) => void
@@ -316,6 +318,31 @@ export function ExtensionsTab({
               </button>
             </div>
           </div>
+
+          {onOpenDashbordServer && (
+            <div className={`ui-card flex flex-col justify-between gap-3 p-4 ${isDarwin(host) ? 'opacity-60' : ''}`}>
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-hairline bg-surface text-ink">
+                  <Smartphone className="h-4 w-4" />
+                </span>
+                <div>
+                  <div className="font-semibold text-ink">Dashbord 服务器</div>
+                  <div className="text-[11.5px] text-muted">在此机器部署 Dashbord（HTTPS + 同步），手机浏览器随时访问</div>
+                </div>
+              </div>
+              <div className="flex items-center justify-end border-t border-hairline-soft pt-3">
+                <button
+                  type="button"
+                  disabled={isDarwin(host)}
+                  title={isDarwin(host) ? '仅支持 Linux（systemd）机器' : undefined}
+                  onClick={() => onOpenDashbordServer(host)}
+                  className="ui-btn ui-btn-primary h-7 px-3 text-[12px]"
+                >
+                  部署…
+                </button>
+              </div>
+            </div>
+          )}
 
           {visibleInstallable.map((it) => {
             const Icon = extIcon(it.name)

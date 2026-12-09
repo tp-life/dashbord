@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
-import { CalendarPlus, CheckCircle2, CornerDownLeft, Flag, FolderGit2, Hash, ListTodo, Loader2, Repeat2, SlidersHorizontal } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { CalendarPlus, CheckCircle2, CornerDownLeft, Flag, FolderGit2, Hash, ListTodo, Loader2, Maximize2, Repeat2, Send, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { useShell } from '../../shell/context'
+import { FullscreenComposer } from '../../ui/FullscreenComposer'
 import { planApi } from '../projects/api'
 import {
   askNotificationPermission,
@@ -19,10 +21,27 @@ import { hasTodoPrefix, parseQuick, parseQuickTodo, stripTodoPrefix, type QuickE
 
 export type QuickMode = 'event' | 'todo'
 
-export function quickToInput(q: QuickEvent): EventInput {
+/** Splits quick entry into the first line (natural-language title/time/tags) and optional remark lines. */
+function splitQuickInput(raw: string): { head: string; note: string } {
+  const trimmed = raw.trim()
+  const nl = trimmed.indexOf('\n')
+  if (nl < 0) return { head: trimmed, note: '' }
+  return { head: trimmed.slice(0, nl).trim(), note: trimmed.slice(nl + 1).trim() }
+}
+
+/** Inserts a helper token onto the first line (before any remark lines). */
+function appendTokenToFirstLine(raw: string, token: string): string {
+  const nl = raw.indexOf('\n')
+  const first = nl < 0 ? raw : raw.slice(0, nl)
+  const rest = nl < 0 ? '' : raw.slice(nl)
+  const sep = first.length > 0 && !/\s$/.test(first) ? ' ' : ''
+  return `${first}${sep}${token} ${rest}`
+}
+
+export function quickToInput(q: QuickEvent, description = ''): EventInput {
   return {
     title: q.title,
-    description: '',
+    description,
     start_at: q.start.toISOString(),
     end_at: q.end.toISOString(),
     all_day: q.allDay,
@@ -35,11 +54,11 @@ export function quickToInput(q: QuickEvent): EventInput {
   }
 }
 
-export function quickToTodoInput(q: QuickTodo, defaults?: { listId?: string; projectId?: string }): TodoInput {
+export function quickToTodoInput(q: QuickTodo, defaults?: { listId?: string; projectId?: string; description?: string }): TodoInput {
   return {
     list_id: q.listId || defaults?.listId || '',
     title: q.title,
-    description: '',
+    description: defaults?.description || '',
     priority: q.priority,
     tags: q.tags,
     due_at: q.due ? q.due.toISOString() : null,
@@ -67,11 +86,13 @@ export function todoDueLabel(due: Date, allDay: boolean, now = new Date()): stri
 }
 
 const PRIO_COLOR = ['', 'text-tone-info', 'text-tone-warn', 'text-tone-error']
+const EVENT_CHIPS = ['今天', '明天', '后天', '09:00', '14:00', '15:00', '1小时', '全天', '每周']
+const TODO_CHIPS = ['今天', '明天', '下周一', '!高', '!中', '!低']
 
 /**
- * One-line natural-language entry for both calendar events and GTD todos.
+ * Natural-language entry for both calendar events and GTD todos.
  * Supports switching [日程 | 待办], auto-detects `todo ` / `待办 ` prefixes,
- * and allows routing project-bound items to either personal todos or project board tasks.
+ * multi-line editing (extra lines become remarks), and fullscreen input on mobile or on demand.
  */
 export function QuickAdd({
   defaultMode = 'event',
@@ -98,12 +119,18 @@ export function QuickAdd({
   autoFocus?: boolean
   placeholder?: string
 }) {
-  const { notify } = useShell()
+  const { notify, mobileLayout } = useShell()
   const [mode, setMode] = useState<QuickMode>(defaultMode)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
+  const [fullscreen, setFullscreen] = useState(false)
   const [projectId, setProjectId] = useState(defaultProjectId)
   const [asProjectTask, setAsProjectTask] = useState(false)
+  const inlineRef = useRef<HTMLTextAreaElement | null>(null)
+  const fullRef = useRef<HTMLTextAreaElement | null>(null)
+
+  const minHeight = compact ? 48 : 64
+  const maxHeight = compact ? 140 : 180
 
   useEffect(() => {
     if (!text.trim()) setMode(defaultMode)
@@ -114,13 +141,56 @@ export function QuickAdd({
     if (!defaultProjectId) setAsProjectTask(false)
   }, [defaultProjectId])
 
-  const effectiveMode: QuickMode = hasTodoPrefix(text) ? 'todo' : mode
+  useEffect(() => {
+    const el = inlineRef.current
+    if (!el) return
+    el.style.height = '0px'
+    el.style.height = Math.min(Math.max(el.scrollHeight, minHeight), maxHeight) + 'px'
+  }, [text, minHeight, maxHeight, mobileLayout])
 
-  const parsedEvent = useMemo(() => (effectiveMode === 'event' && text.trim() ? parseQuick(text) : null), [effectiveMode, text])
-  const parsedTodo = useMemo(() => (effectiveMode === 'todo' && text.trim() ? parseQuickTodo(text, lists) : null), [effectiveMode, text, lists])
+  const { head, note } = useMemo(() => splitQuickInput(text), [text])
+  const effectiveMode: QuickMode = hasTodoPrefix(head) ? 'todo' : mode
+
+  const parsedEvent = useMemo(() => (effectiveMode === 'event' && head ? parseQuick(head) : null), [effectiveMode, head])
+  const parsedTodo = useMemo(() => (effectiveMode === 'todo' && head ? parseQuickTodo(head, lists) : null), [effectiveMode, head, lists])
   const pastEvent = !!parsedEvent && isPastDay(parsedEvent.start)
+  const canSubmit = effectiveMode === 'event' ? !!parsedEvent && !pastEvent : !!parsedTodo
 
   const activeProjects = useMemo(() => projects.filter((p) => !p.archived || p.id === projectId), [projects, projectId])
+
+  const openFullscreen = () => {
+    flushSync(() => setFullscreen(true))
+    const el = fullRef.current
+    if (el) {
+      el.focus()
+      const end = el.value.length
+      el.setSelectionRange(end, end)
+    }
+  }
+
+  const switchMode = (next: QuickMode) => {
+    if (next === 'event' && hasTodoPrefix(text)) setText(stripTodoPrefix(text))
+    setMode(next)
+  }
+
+  const handleTextChange = (v: string) => {
+    setText(v)
+    if (hasTodoPrefix(splitQuickInput(v).head) && mode !== 'todo') setMode('todo')
+  }
+
+  const insertChip = (token: string) => {
+    const next = appendTokenToFirstLine(text, token)
+    setText(next)
+    const el = fullRef.current
+    if (el) {
+      el.focus()
+      requestAnimationFrame(() => {
+        const nl = next.indexOf('\n')
+        const pos = nl < 0 ? next.length : nl
+        el.setSelectionRange(pos, pos)
+      })
+    }
+  }
 
   const submit = async () => {
     if (busy) return
@@ -130,9 +200,10 @@ export function QuickAdd({
       setBusy(true)
       try {
         if (parsedEvent.remind >= 0) askNotificationPermission()
-        await scheduleApi.create(quickToInput(parsedEvent))
+        await scheduleApi.create(quickToInput(parsedEvent, note))
         notify(`已添加日程：${parsedEvent.title}（${whenLabel(parsedEvent.start, parsedEvent.end, parsedEvent.allDay)}）`)
         setText('')
+        setFullscreen(false)
         onCreated?.()
       } catch (e: any) {
         notify('添加日程失败：' + e.message, true)
@@ -149,7 +220,7 @@ export function QuickAdd({
       if (projectId && asProjectTask) {
         const t = await planApi.createTask(projectId, {
           title: parsedTodo.title,
-          description: '',
+          description: note,
           status: 'todo',
           priority: parsedTodo.priority,
           milestone_id: '',
@@ -159,11 +230,12 @@ export function QuickAdd({
         })
         notify(`已添加项目任务 #${t.number}：${t.title}`)
       } else {
-        const input = quickToTodoInput(parsedTodo, { listId: defaultListId, projectId })
+        const input = quickToTodoInput(parsedTodo, { listId: defaultListId, projectId, description: note })
         await todoApi.create(input)
         notify(`已添加待办：${parsedTodo.title}${parsedTodo.due ? `（${todoDueLabel(parsedTodo.due, parsedTodo.allDay)}）` : '（收集箱）'}`)
       }
       setText('')
+      setFullscreen(false)
       onCreated?.()
     } catch (e: any) {
       notify('添加待办失败：' + e.message, true)
@@ -173,13 +245,14 @@ export function QuickAdd({
   }
 
   const openFullForm = () => {
+    setFullscreen(false)
     if (effectiveMode === 'todo' && onDetailTodo) {
       const input: TodoInput = parsedTodo
-        ? quickToTodoInput(parsedTodo, { listId: defaultListId, projectId })
+        ? quickToTodoInput(parsedTodo, { listId: defaultListId, projectId, description: note })
         : {
             list_id: defaultListId,
-            title: stripTodoPrefix(text).trim(),
-            description: '',
+            title: stripTodoPrefix(head).trim(),
+            description: note,
             priority: 0,
             tags: [],
             due_at: null,
@@ -195,188 +268,369 @@ export function QuickAdd({
       return
     }
     if (onDetail) {
-      const base = parsedEvent ? quickToInput(parsedEvent) : undefined
-      onDetail(base || quickToInput({ title: '', start: nextHalfHour(), end: new Date(nextHalfHour().getTime() + 3600000), allDay: false, repeat: 'none', remind: 10, matched: [] }))
+      const base = parsedEvent ? quickToInput(parsedEvent, note) : undefined
+      onDetail(
+        base ||
+          quickToInput(
+            { title: head, start: nextHalfHour(), end: new Date(nextHalfHour().getTime() + 3600000), allDay: false, repeat: 'none', remind: 10, matched: [] },
+            note,
+          ),
+      )
       setText('')
     }
   }
 
-  return (
-    <div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <div className="inline-flex shrink-0 items-center rounded-md border border-hairline bg-surface p-0.5 text-[12px]" role="tablist" aria-label="快速录入类型">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={effectiveMode === 'event'}
-            onClick={() => {
-              if (hasTodoPrefix(text)) setText(stripTodoPrefix(text))
-              setMode('event')
-            }}
-            className={`inline-flex items-center gap-1 rounded-[5px] px-2 py-1 font-medium transition-colors ${
-              effectiveMode === 'event' ? 'bg-canvas text-ink shadow-xs' : 'text-muted hover:text-ink'
-            }`}
-          >
-            <CalendarPlus className="h-3.5 w-3.5" />
-            日程
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={effectiveMode === 'todo'}
-            onClick={() => setMode('todo')}
-            className={`inline-flex items-center gap-1 rounded-[5px] px-2 py-1 font-medium transition-colors ${
-              effectiveMode === 'todo' ? 'bg-canvas text-ink shadow-xs' : 'text-muted hover:text-ink'
-            }`}
-          >
-            <ListTodo className="h-3.5 w-3.5" />
-            待办
-          </button>
-        </div>
+  const modeTabs = (
+    <div className="inline-flex shrink-0 items-center rounded-md border border-hairline bg-surface p-0.5 text-[12px]" role="tablist" aria-label="快速录入类型">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={effectiveMode === 'event'}
+        onClick={() => switchMode('event')}
+        className={`inline-flex items-center gap-1 rounded-[5px] px-2.5 py-1 font-medium transition-colors ${
+          effectiveMode === 'event' ? 'bg-canvas text-ink shadow-xs' : 'text-muted hover:text-ink'
+        }`}
+      >
+        <CalendarPlus className="h-3.5 w-3.5" />
+        日程
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={effectiveMode === 'todo'}
+        onClick={() => switchMode('todo')}
+        className={`inline-flex items-center gap-1 rounded-[5px] px-2.5 py-1 font-medium transition-colors ${
+          effectiveMode === 'todo' ? 'bg-canvas text-ink shadow-xs' : 'text-muted hover:text-ink'
+        }`}
+      >
+        <ListTodo className="h-3.5 w-3.5" />
+        待办
+      </button>
+    </div>
+  )
 
-        <div className="relative flex min-w-[200px] flex-1 items-center gap-1.5">
-          <input
+  const previewContent =
+    effectiveMode === 'event' ? (
+      parsedEvent ? (
+        <>
+          <span className="font-medium text-ink">{parsedEvent.title}</span>
+          <span className={pastEvent ? 'text-tone-error' : ''}>{whenLabel(parsedEvent.start, parsedEvent.end, parsedEvent.allDay)}</span>
+          {pastEvent && <span className="text-tone-error">· 不能添加过去的日期</span>}
+          {parsedEvent.repeat !== 'none' && (
+            <span className="inline-flex items-center gap-1">
+              <Repeat2 className="h-3 w-3" />
+              {REPEAT_LABEL[parsedEvent.repeat]}
+            </span>
+          )}
+          <span className="text-muted-soft">{reminderLabel(parsedEvent.remind, parsedEvent.allDay)}</span>
+          {note && <span className="rounded-sm bg-surface-strong px-1.5 text-[11px] text-muted">含备注</span>}
+        </>
+      ) : head ? (
+        <span className="text-tone-warn">还缺标题，例如「明天 15:00 周会」</span>
+      ) : (
+        <span className="text-muted-soft">支持「今天/明天/周五/12月3日」「下午3点半」「1小时」「每周一」，或输入「待办 」快记待办</span>
+      )
+    ) : parsedTodo ? (
+      <>
+        <span className="inline-flex items-center gap-1 font-medium text-ink">
+          <CheckCircle2 className="h-3.5 w-3.5 text-[var(--cal-todo-solid)]" />
+          {parsedTodo.title}
+        </span>
+        <span>{parsedTodo.due ? todoDueLabel(parsedTodo.due, parsedTodo.allDay) : '收集箱 · 无日期'}</span>
+        {parsedTodo.priority > 0 && (
+          <span className={`inline-flex items-center gap-0.5 font-medium ${PRIO_COLOR[parsedTodo.priority]}`}>
+            <Flag className="h-3 w-3" />
+            {TODO_PRIORITY_LABEL[parsedTodo.priority]}优
+          </span>
+        )}
+        {parsedTodo.listName && (
+          <span className="inline-flex items-center gap-0.5 rounded-sm bg-surface-strong px-1.5 text-[11px] text-ink">
+            <Hash className="h-2.5 w-2.5" />
+            {parsedTodo.listName}
+          </span>
+        )}
+        {parsedTodo.tags.map((tg) => (
+          <span key={tg} className="rounded-sm bg-surface-sunken px-1.5 text-[11px] text-muted">
+            #{tg}
+          </span>
+        ))}
+        {parsedTodo.repeat !== 'none' && (
+          <span className="inline-flex items-center gap-1">
+            <Repeat2 className="h-3 w-3" />
+            {REPEAT_LABEL[parsedTodo.repeat]}
+          </span>
+        )}
+        {parsedTodo.due && <span className="text-muted-soft">{reminderLabel(parsedTodo.remind, parsedTodo.allDay)}</span>}
+        {projectId && (
+          <span className="inline-flex items-center gap-1 rounded-sm bg-primary-soft px-1.5 text-[11px] font-medium text-primary-ink">
+            <FolderGit2 className="h-3 w-3" />
+            {asProjectTask ? '落入项目看板任务' : '个人待办（关联项目）'}
+          </span>
+        )}
+        {note && <span className="rounded-sm bg-surface-strong px-1.5 text-[11px] text-muted">含备注</span>}
+      </>
+    ) : head ? (
+      <span className="text-tone-warn">还缺待办标题</span>
+    ) : (
+      <span className="text-muted-soft">无日期自动落入收集箱 · 支持「!高/!中/!低」「#清单/标签」「明天 15:00」「每周一」</span>
+    )
+
+  const projectControls =
+    effectiveMode === 'todo' && activeProjects.length > 0 ? (
+      <div className="flex flex-wrap items-center gap-1.5">
+        <select
+          value={projectId}
+          onChange={(e) => {
+            setProjectId(e.target.value)
+            if (!e.target.value) setAsProjectTask(false)
+          }}
+          aria-label="关联项目"
+          className="ui-select h-9 w-auto max-w-[160px] text-[13px] sm:h-8 sm:text-[12px]"
+        >
+          <option value="">不关联项目</option>
+          {activeProjects.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+        {projectId && (
+          <div className="inline-flex shrink-0 items-center rounded-md border border-hairline bg-surface p-0.5 text-[11.5px]">
+            <button
+              type="button"
+              onClick={() => setAsProjectTask(false)}
+              className={`rounded-[4px] px-2 py-1 ${!asProjectTask ? 'bg-canvas font-medium text-ink shadow-xs' : 'text-muted hover:text-ink'}`}
+            >
+              个人待办
+            </button>
+            <button
+              type="button"
+              onClick={() => setAsProjectTask(true)}
+              className={`rounded-[4px] px-2 py-1 ${asProjectTask ? 'bg-canvas font-medium text-ink shadow-xs' : 'text-muted hover:text-ink'}`}
+            >
+              项目任务
+            </button>
+          </div>
+        )}
+      </div>
+    ) : null
+
+  const quickPlaceholder =
+    placeholder ||
+    (effectiveMode === 'todo'
+      ? '快速添加待办：买咖啡 / 周五 交周报 !高 #工作 / 每天 背单词'
+      : '快速添加日程：明天 15:00 周会 / 输入「待办 」直达待办')
+
+  const chips = useMemo(() => {
+    if (effectiveMode === 'event') return EVENT_CHIPS
+    const listChips = lists.slice(0, 3).map((l) => `#${l.name}`)
+    return [...TODO_CHIPS, ...listChips]
+  }, [effectiveMode, lists])
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {modeTabs}
+          {!compact && !mobileLayout && projectControls}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            className="ui-btn ui-btn-ghost ui-btn-sm px-2 text-muted hover:text-ink"
+            aria-label={effectiveMode === 'todo' ? '全屏输入待办' : '全屏输入日程'}
+            title="全屏输入"
+            onClick={openFullscreen}
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+            {!compact && <span className="hidden sm:inline">全屏</span>}
+          </button>
+          {(onDetail || onDetailTodo) && (
+            <button
+              type="button"
+              className="ui-btn ui-btn-ghost ui-btn-sm px-2 text-muted hover:text-ink"
+              aria-label={effectiveMode === 'todo' ? '填写完整待办' : '填写完整日程'}
+              title={effectiveMode === 'todo' ? '填写完整待办' : '填写完整日程'}
+              onClick={openFullForm}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              {!compact && <span>完整表单</span>}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="overflow-hidden rounded-lg border border-hairline bg-canvas shadow-xs transition-[border-color,box-shadow] duration-[var(--duration-fast)] focus-within:border-primary focus-within:shadow-[var(--focus-ring)] hover:border-hairline-strong">
+        {mobileLayout ? (
+          <div
+            role="button"
+            tabIndex={0}
+            aria-label={effectiveMode === 'todo' ? '快速添加待办，点击全屏输入' : '快速添加日程，点击全屏输入'}
+            onClick={openFullscreen}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                openFullscreen()
+              }
+            }}
+            style={{ minHeight }}
+            className="cursor-text px-3.5 py-2.5 text-left"
+          >
+            <div className={`whitespace-pre-wrap break-words text-[15px] leading-relaxed ${text.trim() ? 'line-clamp-3 text-ink' : 'text-muted-soft'}`}>
+              {text.trim() ? text : quickPlaceholder}
+            </div>
+          </div>
+        ) : (
+          <textarea
+            ref={inlineRef}
+            rows={2}
             value={text}
             autoFocus={autoFocus}
-            onChange={(e) => {
-              const v = e.target.value
-              setText(v)
-              if (hasTodoPrefix(v) && mode !== 'todo') setMode('todo')
-            }}
+            onChange={(e) => handleTextChange(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                void submit()
+              }
+            }}
+            placeholder={quickPlaceholder}
+            aria-label={effectiveMode === 'todo' ? '快速添加待办' : '快速添加日程'}
+            style={{ minHeight }}
+            className="block w-full resize-none bg-transparent px-3.5 py-2.5 text-sm leading-relaxed text-ink outline-none placeholder:text-muted-soft"
+          />
+        )}
+
+        <div className="flex items-center justify-between gap-2 border-t border-hairline-soft bg-surface/50 px-2.5 py-1.5">
+          <span className="truncate text-[11.5px] text-muted-soft">
+            {mobileLayout ? '点击输入区进入全屏编辑' : 'Enter 添加 · Shift+Enter 换行写备注'}
+          </span>
+          <button
+            type="button"
+            disabled={busy || !canSubmit}
+            onClick={() => void submit()}
+            aria-label={effectiveMode === 'todo' ? '添加待办' : '添加日程'}
+            className="ui-btn ui-btn-primary ui-btn-sm shrink-0"
+          >
+            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CornerDownLeft className="h-3.5 w-3.5" />}
+            {effectiveMode === 'todo' ? '添加待办' : '添加日程'}
+          </button>
+        </div>
+      </div>
+
+      <div className="flex min-h-[18px] flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted" aria-live="polite">
+        {previewContent}
+      </div>
+
+      <FullscreenComposer
+        open={fullscreen}
+        onClose={() => setFullscreen(false)}
+        ariaLabel={effectiveMode === 'todo' ? '快速新建待办全屏输入' : '快速新建日程全屏输入'}
+        title={modeTabs}
+        headerRight={
+          <button
+            type="button"
+            disabled={busy || !canSubmit}
+            onClick={() => void submit()}
+            className="ui-btn ui-btn-primary h-9 px-3.5 text-[13px]"
+          >
+            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+            添加
+          </button>
+        }
+        footer={
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {chips.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => insertChip(chip)}
+                  className="shrink-0 rounded-full border border-hairline bg-canvas px-2.5 py-1 text-[12.5px] font-medium text-body hover:border-primary/50 hover:text-primary active:scale-95"
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                {(onDetail || onDetailTodo) && (
+                  <button
+                    type="button"
+                    onClick={openFullForm}
+                    className="ui-btn ui-btn-ghost h-9 px-2.5 text-[13px]"
+                  >
+                    <SlidersHorizontal className="h-4 w-4" />
+                    完整表单
+                  </button>
+                )}
+                {text.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setText('')
+                      fullRef.current?.focus()
+                    }}
+                    className="ui-btn ui-btn-ghost h-9 px-2.5 text-[13px] text-muted hover:text-tone-error"
+                    aria-label="清空输入"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    清空
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2.5">
+                <span className="hidden text-[12px] text-muted-soft sm:inline">⌘/Ctrl + Enter 添加</span>
+                <button
+                  type="button"
+                  disabled={busy || !canSubmit}
+                  onClick={() => void submit()}
+                  className="ui-btn ui-btn-primary h-9 px-4 text-[13px]"
+                >
+                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                  {effectiveMode === 'todo' ? '添加待办' : '添加日程'}
+                </button>
+              </div>
+            </div>
+          </div>
+        }
+      >
+        <div className="flex min-h-0 flex-1 flex-col gap-3">
+          <textarea
+            ref={fullRef}
+            value={text}
+            onChange={(e) => handleTextChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
                 e.preventDefault()
                 void submit()
               }
             }}
             placeholder={
-              placeholder ||
-              (effectiveMode === 'todo'
-                ? '快速添加待办：买咖啡 / 周五 交周报 !高 #工作 / 每天 背单词'
-                : '快速添加：明天 15:00 周会 / 输入「待办 」直达待办')
+              effectiveMode === 'todo'
+                ? '例如：周五 交周报 !高 #工作\n换行可补充备注说明…'
+                : '例如：明天 15:00 周会 1小时 每周一\n换行可补充议程或备注…'
             }
-            aria-label={effectiveMode === 'todo' ? '快速添加待办' : '快速添加日程'}
-            className="ui-input pr-9"
+            aria-label={effectiveMode === 'todo' ? '待办输入内容' : '日程输入内容'}
+            className="min-h-[140px] w-full flex-1 resize-none bg-transparent text-[16px] leading-relaxed text-ink outline-none placeholder:text-muted-soft"
           />
-          <span className="pointer-events-none absolute right-2.5 text-muted-soft">{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CornerDownLeft className="h-3.5 w-3.5" />}</span>
-        </div>
 
-        {effectiveMode === 'todo' && !compact && activeProjects.length > 0 && (
-          <div className="flex shrink-0 items-center gap-1.5">
-            <select
-              value={projectId}
-              onChange={(e) => {
-                setProjectId(e.target.value)
-                if (!e.target.value) setAsProjectTask(false)
-              }}
-              aria-label="关联项目"
-              className="ui-select h-8 w-32 text-[12px]"
-            >
-              <option value="">不关联项目</option>
-              {activeProjects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-            {projectId && (
-              <div className="inline-flex shrink-0 items-center rounded-md border border-hairline bg-surface p-0.5 text-[11.5px]">
-                <button
-                  type="button"
-                  onClick={() => setAsProjectTask(false)}
-                  className={`rounded-[4px] px-2 py-1 ${!asProjectTask ? 'bg-canvas font-medium text-ink shadow-xs' : 'text-muted hover:text-ink'}`}
-                >
-                  个人待办
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAsProjectTask(true)}
-                  className={`rounded-[4px] px-2 py-1 ${asProjectTask ? 'bg-canvas font-medium text-ink shadow-xs' : 'text-muted hover:text-ink'}`}
-                >
-                  项目任务
-                </button>
-              </div>
-            )}
+          <div className="rounded-xl border border-hairline-soft bg-surface/75 px-3.5 py-2.5">
+            <div className="mb-1 text-[11px] font-medium text-muted-soft">实时识别预览</div>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted" aria-live="polite">
+              {previewContent}
+            </div>
+            {note && <div className="mt-1.5 line-clamp-2 whitespace-pre-wrap border-t border-hairline-soft pt-1.5 text-[12px] text-muted">{note}</div>}
           </div>
-        )}
 
-        {(onDetail || onDetailTodo) && (
-          <button
-            type="button"
-            className="ui-icon-btn shrink-0"
-            aria-label={effectiveMode === 'todo' ? '填写完整待办' : '填写完整日程'}
-            title={effectiveMode === 'todo' ? '填写完整待办' : '填写完整日程'}
-            onClick={openFullForm}
-          >
-            <SlidersHorizontal className="h-4 w-4" />
-          </button>
-        )}
-      </div>
-
-      <div className="mt-1.5 flex min-h-[18px] flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted" aria-live="polite">
-        {effectiveMode === 'event' ? (
-          parsedEvent ? (
-            <>
-              <span className="font-medium text-ink">{parsedEvent.title}</span>
-              <span className={pastEvent ? 'text-tone-error' : ''}>{whenLabel(parsedEvent.start, parsedEvent.end, parsedEvent.allDay)}</span>
-              {pastEvent && <span className="text-tone-error">· 不能添加过去的日期</span>}
-              {parsedEvent.repeat !== 'none' && (
-                <span className="inline-flex items-center gap-1">
-                  <Repeat2 className="h-3 w-3" />
-                  {REPEAT_LABEL[parsedEvent.repeat]}
-                </span>
-              )}
-              <span className="text-muted-soft">{reminderLabel(parsedEvent.remind, parsedEvent.allDay)}</span>
-            </>
-          ) : text.trim() ? (
-            <span className="text-tone-warn">还缺标题，例如「明天 15:00 周会」</span>
-          ) : (
-            <span className="text-muted-soft">支持「今天/明天/周五/12月3日」「下午3点半」「1小时」「每周一」，或输入「待办 」快记待办</span>
-          )
-        ) : parsedTodo ? (
-          <>
-            <span className="inline-flex items-center gap-1 font-medium text-ink">
-              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--cal-todo-solid)]" />
-              {parsedTodo.title}
-            </span>
-            <span>{parsedTodo.due ? todoDueLabel(parsedTodo.due, parsedTodo.allDay) : '收集箱 · 无日期'}</span>
-            {parsedTodo.priority > 0 && (
-              <span className={`inline-flex items-center gap-0.5 font-medium ${PRIO_COLOR[parsedTodo.priority]}`}>
-                <Flag className="h-3 w-3" />
-                {TODO_PRIORITY_LABEL[parsedTodo.priority]}优
-              </span>
-            )}
-            {parsedTodo.listName && (
-              <span className="inline-flex items-center gap-0.5 rounded-sm bg-surface-strong px-1.5 text-[11px] text-ink">
-                <Hash className="h-2.5 w-2.5" />
-                {parsedTodo.listName}
-              </span>
-            )}
-            {parsedTodo.tags.map((tg) => (
-              <span key={tg} className="rounded-sm bg-surface-sunken px-1.5 text-[11px] text-muted">
-                #{tg}
-              </span>
-            ))}
-            {parsedTodo.repeat !== 'none' && (
-              <span className="inline-flex items-center gap-1">
-                <Repeat2 className="h-3 w-3" />
-                {REPEAT_LABEL[parsedTodo.repeat]}
-              </span>
-            )}
-            {parsedTodo.due && <span className="text-muted-soft">{reminderLabel(parsedTodo.remind, parsedTodo.allDay)}</span>}
-            {projectId && (
-              <span className="inline-flex items-center gap-1 rounded-sm bg-primary-soft px-1.5 text-[11px] font-medium text-primary-ink">
-                <FolderGit2 className="h-3 w-3" />
-                {asProjectTask ? '落入项目看板任务' : '个人待办（关联项目）'}
-              </span>
-            )}
-          </>
-        ) : text.trim() ? (
-          <span className="text-tone-warn">还缺待办标题</span>
-        ) : (
-          <span className="text-muted-soft">无日期自动落入收集箱 · 支持「!高/!中/!低」「#清单/标签」「明天 15:00」「每周一」</span>
-        )}
-      </div>
+          {!compact && projectControls && (
+            <div className="rounded-xl border border-hairline-soft bg-surface/50 px-3.5 py-2.5">
+              <div className="mb-1.5 text-[11.5px] font-medium text-muted">关联项目</div>
+              {projectControls}
+            </div>
+          )}
+        </div>
+      </FullscreenComposer>
     </div>
   )
 }

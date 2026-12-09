@@ -118,7 +118,7 @@ function VolumeControl({ volume, muted, onVolume, onToggleMute }: { volume: numb
   const effective = muted ? 0 : volume
   return (
     <div
-      className="relative flex items-center"
+      className="relative hidden items-center sm:flex"
       onMouseEnter={() => setOpen(true)}
       onMouseLeave={() => setOpen(false)}
     >
@@ -227,9 +227,9 @@ export function EpisodePlayerCard({ article }: { article: ArticleDetail }) {
       ref={cardRef}
       className="mt-5 rounded-xl border border-hairline bg-surface/90 p-3.5 shadow-xs"
     >
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <CoverThumb image={article.image} playing={playing} size="lg" />
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-[160px]">
           <div className="flex items-center gap-2">
             <span className="truncate text-[13.5px] font-medium text-ink">{articleTitle(article)}</span>
             {playing && (

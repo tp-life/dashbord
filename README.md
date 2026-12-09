@@ -97,4 +97,5 @@ make tag BUMP=minor PRE=rc.1  # 预发布 v1.3.0-rc.1
 - 本机服务模块：托管进程日志 `~/.dashbord/local/logs/`、pidfile `~/.dashbord/local/run/`
 - 环境变量自定义：`DASHBORD_ADDR`（默认 `127.0.0.1:9527`）、`DASHBORD_DATA_DIR`（默认 `~/.dashbord`）
 - `DASHBORD_ALLOWED_HOSTS`：逗号分隔的额外域名白名单。为防御 DNS rebinding，面板只接受 Host 为 IP 地址或 `localhost` 的请求；若通过自定义域名（如反向代理）访问面板，需要把该域名加入此变量
+- 服务器模式（远程部署、浏览器/手机访问）：`DASHBORD_PROFILE=server`；`DASHBORD_TRUSTED_PROXIES`（可信反向代理，server 默认 `127.0.0.1,::1`）；`DASHBORD_ALLOW_EXEC=1` 开放本机服务、脚本、代码运行等高危能力（server 默认关闭）。监听非回环地址或 server 模式下必须设置访问口令，首次启动会在日志打印一次性初始化令牌。部署步骤见 [docs/server-deploy.md](docs/server-deploy.md)
 - 本地构建命令使用 `$SHELL`（zsh/bash/sh 兼容时），否则依次回退到 zsh、bash、sh，macOS 与 Linux 均可用

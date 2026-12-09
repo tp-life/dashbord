@@ -29,6 +29,7 @@ interface Props {
   onTasksChange: () => void
   onOpenTerminal: (h: Host, opts?: { cwd?: string; label?: string; command?: string }) => void
   onOpenInit: (h: Host) => void
+  onOpenDashbordServer?: (h: Host) => void
   onOpenExtension: (h: Host, ext: HostExtensionKey) => void
   onOpenActionsManager: () => void
   onRequestConfirm: (state: ConfirmState) => void
@@ -56,6 +57,7 @@ export function HostWorkbenchDrawer({
   onTasksChange,
   onOpenTerminal,
   onOpenInit,
+  onOpenDashbordServer,
   onOpenExtension,
   onOpenActionsManager,
   onRequestConfirm,
@@ -242,6 +244,7 @@ export function HostWorkbenchDrawer({
               actionsSettings={actionsSettings}
               onRefreshHosts={onRefreshHosts}
               onOpenInit={onOpenInit}
+              onOpenDashbordServer={onOpenDashbordServer}
               onOpenExtension={onOpenExtension}
               onOpenActionsManager={onOpenActionsManager}
               onRequestConfirm={onRequestConfirm}

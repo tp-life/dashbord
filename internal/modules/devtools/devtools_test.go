@@ -149,3 +149,17 @@ func TestGitHubInbox_RecordedResponsesAndPollInterval(t *testing.T) {
 		t.Fatalf("unexpected snap2 after 304: err=%v snap=%+v calls=%d", err, snap2, calls)
 	}
 }
+
+func TestSendHTTPRequest_PublicOnlyBlocksLoopback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer srv.Close()
+	req := store.DevtoolsRequest{Method: "GET", URL: srv.URL, Options: store.DevtoolsRequestOptions{TimeoutSec: 5}}
+
+	resp, err := SendHTTPRequest(WithPublicOnly(context.Background()), req, nil, nil, nil, "")
+	if err == nil && (resp == nil || !strings.Contains(resp.Error, "内网")) {
+		t.Fatalf("public-only request reached loopback: err=%v resp=%+v", err, resp)
+	}
+	if resp, err := SendHTTPRequest(context.Background(), req, nil, nil, nil, ""); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("unrestricted request failed: err=%v resp=%+v", err, resp)
+	}
+}

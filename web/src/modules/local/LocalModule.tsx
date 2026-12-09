@@ -15,6 +15,8 @@ import { LocalSettingsPage } from './pages/LocalSettingsPage'
 import { isAbnormal, KIND_META } from './shared'
 import type { DiscoverResponse, LocalAction, LocalCandidate, LocalCapabilities, LocalOverview, LocalSnapshot } from './types'
 import { startPolling } from '../../hooks/usePolling'
+import { CAP, useCapability, useHostLabel } from '../../shell/features'
+import { CapabilityUnavailable } from '../../components/CapabilityUnavailable'
 
 export type LocalTab = 'overview' | 'services' | 'settings'
 
@@ -67,6 +69,10 @@ export interface LocalControllerOptions {
 export function useLocalController({ visible, navigate, projectName, openProject }: LocalControllerOptions): LocalController {
   const shell = useShell()
   const { notify, confirm } = shell
+  // On a server-profile panel 本机服务 acts on the server and is off unless DASHBORD_ALLOW_EXEC is set.
+  const cap = useCapability(CAP.localServices)
+  const { label: hostLabel } = useHostLabel()
+  const usable = cap.available
   const active = visible
   const setTab = navigate
 
@@ -109,13 +115,14 @@ export function useLocalController({ visible, navigate, projectName, openProject
   }, [])
 
   useEffect(() => {
-    refreshCaps()
-  }, [refreshCaps])
+    if (usable) refreshCaps()
+  }, [refreshCaps, usable])
 
   // Poll quickly while visible, slowly in the background (keeps sidebar badge + ⌘K list fresh).
   useEffect(() => {
+    if (!usable) return
     return startPolling(refresh, active ? 5000 : 60000)
-  }, [active, refresh])
+  }, [active, refresh, usable])
 
   const services = data?.services
   const upsertSnapshot = useCallback((snap: LocalSnapshot) => {
@@ -288,7 +295,7 @@ export function useLocalController({ visible, navigate, projectName, openProject
   const drawerSvc = drawer ? services?.find((s) => s.id === drawer.id) || null : null
   const openAdd = useCallback(() => setAddState({ prefill: null, edit: null }), [])
 
-  const page = (tab: LocalTab) => (
+  const page = (tab: LocalTab) => (usable ? (
     <>
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <Segmented<LocalTab>
@@ -308,7 +315,9 @@ export function useLocalController({ visible, navigate, projectName, openProject
       {tab === 'services' && <LocalServicesPage services={services || []} loaded={Boolean(data)} actions={actions} />}
       {tab === 'settings' && <LocalSettingsPage caps={caps} onChanged={refreshCaps} />}
     </>
-  )
+  ) : (
+    <CapabilityUnavailable cap={CAP.localServices} title="本机服务" icon={HardDrive} />
+  ))
 
   const overlays = (
     <>
@@ -356,7 +365,7 @@ export function useLocalController({ visible, navigate, projectName, openProject
   )
 
   return {
-    navItem: { id: 'local', label: '本机', icon: HardDrive, section: '机器', badge: abnormal || undefined, alert: abnormal > 0 },
+    navItem: { id: 'local', label: hostLabel === '本机' ? '本机' : '服务器本机', icon: HardDrive, section: '机器', badge: abnormal || undefined, alert: abnormal > 0 },
     page,
     overlays,
     openAdd,

@@ -368,7 +368,7 @@ export function VideoReader({
                                 articleTitle(article),
                               )
                             }
-                            className="shrink-0 text-[12px] text-primary opacity-0 hover:underline group-hover:opacity-100"
+                            className="shrink-0 text-[12px] text-primary opacity-100 hover:underline sm:opacity-0 sm:group-hover:opacity-100"
                           >
                             引用
                           </button>
@@ -496,12 +496,12 @@ export function YtDlpSettingsSection() {
         label="视频字幕 · yt-dlp 路径（仅本机，不同步）"
         hint={resolved ? `当前生效：${resolved}${version ? ` (v${version})` : ''}` : err || '未检测到 yt-dlp，留空自动从 PATH 查找'}
       >
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <input
             value={localPath}
             onChange={(e) => setLocalPath(e.target.value)}
             placeholder="留空自动从 PATH 查找 yt-dlp"
-            className="ui-input ui-input-sm flex-1 font-mono"
+            className="ui-input ui-input-sm min-w-[160px] flex-1 font-mono"
           />
           <button type="button" onClick={save} className="ui-btn ui-btn-sm">
             保存路径

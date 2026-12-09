@@ -388,14 +388,14 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
-                <div className="relative">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[160px] flex-1 sm:flex-none">
                   <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted" />
                   <input
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     placeholder="过滤域名 / IP / 类型..."
-                    className="ui-input-sm w-56 pl-8"
+                    className="ui-input-sm w-full pl-8 sm:w-56"
                   />
                 </div>
                 <button

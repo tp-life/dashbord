@@ -292,7 +292,7 @@ export function AgendaWidget({ active }: { active: boolean }) {
                   <button
                     type="button"
                     onClick={() => void toggleProjectTask(tk)}
-                    className="mt-0.5 shrink-0 text-[var(--cal-task-solid)] transition-transform active:scale-90"
+                    className="-m-1.5 mt-0 shrink-0 p-1.5 text-[var(--cal-task-solid)] transition-transform active:scale-90"
                     aria-label="勾选完成项目任务"
                     title="勾选完成（同步项目看板）"
                   >
@@ -323,7 +323,7 @@ export function AgendaWidget({ active }: { active: boolean }) {
                   <button
                     type="button"
                     onClick={() => openLink({ module: 'projects', tab: tk.project_id, ref: 'tab:plan' })}
-                    className="ui-icon-btn h-6 w-6 shrink-0 text-muted-soft opacity-0 hover:text-ink group-hover:opacity-100"
+                    className="ui-icon-btn h-7 w-7 shrink-0 text-muted-soft opacity-100 hover:text-ink sm:h-6 sm:w-6 sm:opacity-0 sm:group-hover:opacity-100"
                     title={`跳转到项目「${tk.project_name}」`}
                     aria-label={`跳转到项目「${tk.project_name}」`}
                   >
@@ -340,7 +340,7 @@ export function AgendaWidget({ active }: { active: boolean }) {
                 <button
                   type="button"
                   onClick={() => void toggleTodo(t.id, t.title, t.done)}
-                  className={`mt-0.5 shrink-0 transition-transform active:scale-90 ${t.done ? 'text-[var(--cal-todo-solid)]' : WIDGET_PRIO_CHECK[t.priority] || WIDGET_PRIO_CHECK[0]}`}
+                  className={`-m-1.5 mt-0 shrink-0 p-1.5 transition-transform active:scale-90 ${t.done ? 'text-[var(--cal-todo-solid)]' : WIDGET_PRIO_CHECK[t.priority] || WIDGET_PRIO_CHECK[0]}`}
                   aria-label="勾选完成"
                 >
                   {t.done ? <CheckCircle2 className="h-4 w-4" /> : <Circle className="h-4 w-4" />}

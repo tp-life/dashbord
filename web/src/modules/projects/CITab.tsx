@@ -40,6 +40,7 @@ import {
   type WorkflowTemplate,
 } from './api'
 import { startPolling } from '../../hooks/usePolling'
+import { copyText, COPY_FAILED } from '../../ui/clipboard'
 
 // ---------------------------------------------------------------- shared bits
 
@@ -445,25 +446,25 @@ function Runs({ project, focusRun }: { project: HubProject; focusRun?: number | 
           const expanded = open === r.id
           return (
             <div key={r.id} className="border-b border-hairline-soft last:border-b-0">
-              <div className={`flex items-center gap-3 px-5 py-2.5 ${expanded ? 'bg-surface' : 'hover:bg-surface'}`}>
-                <button type="button" className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => setOpen(expanded ? null : r.id)}>
+              <div className={`flex items-center gap-2 px-3.5 py-2.5 sm:gap-3 sm:px-5 ${expanded ? 'bg-surface' : 'hover:bg-surface'}`}>
+                <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left sm:gap-3" onClick={() => setOpen(expanded ? null : r.id)}>
                   {expanded ? <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted" />}
                   <StateIcon state={st} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] text-ink">{r.display_title}</span>
-                    <span className="mt-0.5 flex items-center gap-2 text-[11.5px] text-muted">
+                    <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-muted">
                       <span>
                         {r.name} #{r.run_number}
                         {r.run_attempt > 1 && ` · 第 ${r.run_attempt} 次`}
                       </span>
                       <Tag mono>{r.head_branch}</Tag>
-                      <span>{EVENT_LABEL[r.event] || r.event}</span>
+                      <span className="hidden sm:inline">{EVENT_LABEL[r.event] || r.event}</span>
                       <span className="font-mono">{shortSha(r.head_sha)}</span>
-                      <span>@{r.actor?.login}</span>
+                      <span className="hidden sm:inline">@{r.actor?.login}</span>
                     </span>
                   </span>
-                  <span className="w-16 shrink-0 text-right font-mono text-[11.5px] text-muted">{fmtDuration(r.run_started_at, r.status === 'completed' ? r.updated_at : null)}</span>
-                  <span className="w-20 shrink-0 text-right text-[12px] text-muted">{relTime(r.created_at)}</span>
+                  <span className="hidden w-16 shrink-0 text-right font-mono text-[11.5px] text-muted sm:inline">{fmtDuration(r.run_started_at, r.status === 'completed' ? r.updated_at : null)}</span>
+                  <span className="shrink-0 text-right text-[12px] text-muted sm:w-20">{relTime(r.created_at)}</span>
                 </button>
                 <RowMenu
                   size="sm"
@@ -673,7 +674,7 @@ function WorkflowDialog({
               className="ui-btn"
               disabled={content === null}
               onClick={() => {
-                navigator.clipboard?.writeText(content || '').then(() => notify('已复制'))
+                copyText(content || '').then((ok) => notify(ok ? '已复制' : COPY_FAILED, !ok))
               }}
             >
               复制

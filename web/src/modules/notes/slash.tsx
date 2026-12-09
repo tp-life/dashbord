@@ -678,9 +678,10 @@ export function SlashMenu({
   }, [index])
 
   if (!rect || !items.length) return null
+  const effWidth = Math.min(width, window.innerWidth - 16)
   const below = rect.bottom + 330 < window.innerHeight
-  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
-  const style = below ? { top: rect.bottom + 6, left, width } : { bottom: window.innerHeight - rect.top + 6, left, width }
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - effWidth - 8))
+  const style = below ? { top: rect.bottom + 6, left, width: effWidth } : { bottom: window.innerHeight - rect.top + 6, left, width: effWidth }
   const hasGroups = items.some((it) => !!it.group)
   let prevGroup: string | undefined
 

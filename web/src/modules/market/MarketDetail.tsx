@@ -457,18 +457,18 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
 
   return (
     <div ref={layerRef} className="ui-overlay ui-overlay-drawer fixed inset-0 z-50 flex justify-end" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label={`${name} 行情`} className="flex h-full w-full max-w-[1000px] flex-col border-l border-hairline-soft bg-surface shadow-2xl">
-        <div className="border-b border-hairline-soft bg-canvas px-5 pb-4 pt-3.5">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
+      <div role="dialog" aria-modal="true" aria-label={`${name} 行情`} className="flex h-full w-full max-w-[1000px] flex-col border-l border-hairline-soft bg-surface pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] shadow-2xl sm:pb-0 sm:pt-0">
+        <div className="border-b border-hairline-soft bg-canvas px-4 pb-3.5 pt-3 sm:px-5 sm:pb-4 sm:pt-3.5">
+          <div className="flex flex-wrap items-start justify-between gap-2 sm:flex-nowrap sm:gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                 <h2 className="truncate font-semibold text-ink">{name}</h2>
                 <KindTag q={meta} />
                 <span className="font-mono text-[12px] text-muted">{q ? displayCode(q) : target.split(':').pop()}</span>
                 <span className="rounded bg-surface-strong px-1.5 text-[11px] leading-[18px] text-muted">{EXCHANGE_LABEL[target.split(':')[0]]}</span>
               </div>
               <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                <span className={`font-mono text-[28px] font-semibold leading-none tabular-nums ${has ? toneText(q!.change) : 'text-muted'}`}>{q ? fmtPrice(q, q.price) : '—'}</span>
+                <span className={`font-mono text-[24px] font-semibold leading-none tabular-nums sm:text-[28px] ${has ? toneText(q!.change) : 'text-muted'}`}>{q ? fmtPrice(q, q.price) : '—'}</span>
                 {q && has && (
                   <span className={`font-mono text-[14px] tabular-nums ${toneText(q.change)}`}>
                     {fmtChange(q, q.change)} {fmtPct(q.change_pct)}
@@ -511,9 +511,9 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
             </div>
           )}
         </div>
-        <div className="@container min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <div className="@container min-h-0 flex-1 overflow-y-auto px-3.5 py-3.5 sm:px-5 sm:py-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="overflow-x-auto">
+            <div className="min-w-0 max-w-full overflow-x-auto">
               <Segmented options={tabs} value={tab} onChange={selectTab} />
             </div>
             <div className="flex items-center gap-1.5">

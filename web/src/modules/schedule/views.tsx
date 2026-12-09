@@ -159,7 +159,8 @@ export function MonthView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: V
   const days = Array.from({ length: 42 }, (_, i) => addDays(first, i))
   const today = new Date()
   return (
-    <div className="ui-card overflow-hidden">
+    <div className="ui-card overflow-x-auto">
+      <div className="min-w-[640px]">
       <div className="grid grid-cols-7 border-b border-hairline bg-surface text-center text-[12px] text-muted">
         {[1, 2, 3, 4, 5, 6, 0].map((d) => (
           <div key={d} className={`py-2 ${d === 0 || d === 6 ? 'text-[var(--cal-weekend-text)]' : ''}`}>
@@ -201,6 +202,7 @@ export function MonthView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: V
             </div>
           )
         })}
+      </div>
       </div>
     </div>
   )
@@ -277,7 +279,8 @@ export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: Vi
   const hasAllDay = allDay.some((l) => l.length > 0)
 
   return (
-    <div className="ui-card overflow-hidden">
+    <div className="ui-card overflow-x-auto">
+      <div className="min-w-[680px]">
       <div className="grid grid-cols-[52px_repeat(7,minmax(0,1fr))] border-b border-hairline bg-surface">
         <div />
         {days.map((d, i) => {
@@ -306,7 +309,7 @@ export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: Vi
           ))}
         </div>
       )}
-      <div ref={scroller} className="max-h-[calc(100vh-260px)] min-h-[420px] overflow-y-auto">
+      <div ref={scroller} className="max-h-[calc(100dvh-260px)] min-h-[420px] overflow-y-auto">
         <div className="relative grid grid-cols-[52px_repeat(7,minmax(0,1fr))]" style={{ height: 24 * HOUR_PX }}>
           <div className="relative">
             {Array.from({ length: 24 }, (_, h) => (
@@ -385,6 +388,7 @@ export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: Vi
           ))}
         </div>
       </div>
+      </div>
     </div>
   )
 }
@@ -404,14 +408,14 @@ export function OccurrenceRow({ o, onOpen, onToggleTodo, showDay }: { o: Occurre
       tabIndex={0}
       onClick={onOpen}
       onKeyDown={(ev) => ev.key === 'Enter' && onOpen()}
-      className={`group flex w-full cursor-pointer items-start gap-3 rounded-md px-3 py-2 text-left hover:bg-surface ${past ? 'opacity-60' : ''}`}
+      className={`group flex w-full cursor-pointer items-start gap-2 rounded-md px-2.5 py-2 text-left hover:bg-surface sm:gap-3 sm:px-3 ${past ? 'opacity-60' : ''}`}
     >
-      <div className="w-[88px] shrink-0 pt-px font-mono text-[12px] tabular-nums text-muted">
+      <div className="w-[70px] shrink-0 pt-px font-mono text-[11.5px] tabular-nums text-muted sm:w-[88px] sm:text-[12px]">
         {showDay && <div className="font-sans text-[11px] text-muted-soft">{fmtDay(s)}</div>}
         {o.all_day ? <span className="font-sans">全天</span> : `${fmtTime(s)}–${fmtTime(e)}`}
       </div>
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 sm:gap-2">
           {o.source === 'todo' && onToggleTodo ? (
             <button
               type="button"

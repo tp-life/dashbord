@@ -1130,7 +1130,7 @@ export function HomeModule({ active }: { active: boolean }) {
 
           <div className="flex flex-wrap items-center gap-1">
             {zone === 'main' && (
-              <div className="flex items-center rounded-md bg-canvas/85 p-0.5 ring-1 ring-hairline/70" role="group" aria-label={`${def.title} 宽度`}>
+              <div className="hidden items-center rounded-md bg-canvas/85 p-0.5 ring-1 ring-hairline/70 sm:flex" role="group" aria-label={`${def.title} 宽度`}>
                 {SPAN_OPTIONS.map((opt) => {
                   const activeSpan = span === opt.value
                   return (
@@ -1280,7 +1280,7 @@ export function HomeModule({ active }: { active: boolean }) {
                   <div className="ui-skeleton h-2.5 w-1/2" />
                 </div>
               </div>
-              <div className="mt-auto grid grid-cols-4 gap-4 pt-6">
+              <div className="mt-auto grid grid-cols-2 gap-4 pt-6 sm:grid-cols-4">
                 {Array.from({ length: 4 }, (_, j) => (
                   <div key={j} className="ui-skeleton h-6" />
                 ))}
@@ -1540,7 +1540,7 @@ export function HomeModule({ active }: { active: boolean }) {
                 }
                 className={`min-w-0 ${
                   editing
-                    ? `flex min-h-[calc(100vh-16rem)] flex-col rounded-xl border border-dashed p-3 transition-colors duration-[var(--duration-fast)] ${
+                    ? `flex min-h-[160px] flex-col rounded-xl border border-dashed p-3 transition-colors duration-[var(--duration-fast)] lg:min-h-[calc(100dvh-16rem)] ${
                         dragZone === 'side' ? 'border-primary bg-primary-soft/25' : 'border-hairline-strong/80 bg-surface/35'
                       }`
                     : ''

@@ -309,18 +309,25 @@ export function RightDockHost() {
     }
   }
   const current = docks.find((p) => p.id === pref.active) || docks[0]
-  const mode: DockMode = docks.length === 0 ? 'hidden' : pref.mode
-  const width = current ? Math.min(480, Math.max(260, pref.widths[current.id] || current.manifest.contributes?.right_dock?.default_width || 320)) : 0
-  // Below 1024px the open panel floats over the page as a drawer; only the icon strip takes room.
+  // Below 768px (phone): hide the permanent 44px strip so it doesn't eat viewport width; open docks clamp to 100vw.
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 1023px)').matches)
+  const [phone, setPhone] = useState(() => window.matchMedia('(max-width: 767.98px)').matches)
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 1023px)')
+    const mqPhone = window.matchMedia('(max-width: 767.98px)')
     const on = () => setNarrow(mq.matches)
+    const onPhone = () => setPhone(mqPhone.matches)
     mq.addEventListener('change', on)
-    return () => mq.removeEventListener('change', on)
+    mqPhone.addEventListener('change', onPhone)
+    return () => {
+      mq.removeEventListener('change', on)
+      mqPhone.removeEventListener('change', onPhone)
+    }
   }, [])
+  const mode: DockMode = docks.length === 0 ? 'hidden' : phone && pref.mode === 'strip' ? 'hidden' : pref.mode
+  const width = current ? Math.min(480, Math.max(260, pref.widths[current.id] || current.manifest.contributes?.right_dock?.default_width || 320)) : 0
   const visual = mode === 'hidden' ? 0 : mode === 'strip' ? DOCK_STRIP : DOCK_STRIP + width
-  const occupied = narrow && mode === 'open' ? DOCK_STRIP : visual
+  const occupied = phone ? 0 : narrow && mode === 'open' ? DOCK_STRIP : visual
 
   useEffect(() => {
     if (mode === 'open' && current) setOpened((o) => (o[current.id] ? o : { ...o, [current.id]: true }))
@@ -356,14 +363,14 @@ export function RightDockHost() {
     <aside
       aria-label="插件侧边面板"
       data-mode={mode}
-      className={`right-dock fixed bottom-[var(--ticker-h,0px)] right-0 top-0 flex justify-end overflow-hidden bg-surface ${mode === 'hidden' ? 'invisible' : 'border-l border-hairline'} ${narrow && mode === 'open' ? 'z-[45] shadow-2xl' : 'z-[30]'}`}
-      style={{ width: visual }}
+      className={`right-dock fixed bottom-[calc(var(--mobile-nav-h,0px)+var(--ticker-h,0px))] right-0 top-[env(safe-area-inset-top)] flex max-w-full justify-end overflow-hidden bg-surface ${mode === 'hidden' ? 'invisible' : 'border-l border-hairline'} ${narrow && mode === 'open' ? 'z-[45] shadow-2xl' : 'z-[30]'}`}
+      style={{ width: `min(${visual}px, 100vw)` }}
       inert={mode === 'hidden' || undefined}
     >
       {/* Panels: kept mounted once opened; only the current one is visible. The panel keeps its full
           width and is anchored to the strip, so opening/closing slides it instead of squeezing it. */}
       <div className="relative min-w-0 flex-1 overflow-hidden" inert={mode !== 'open' || undefined} aria-hidden={mode !== 'open' || undefined}>
-        <div className={`right-dock-panel absolute inset-y-0 right-0 ${mode === 'open' ? 'opacity-100' : 'opacity-0'}`} style={{ width }}>
+        <div className={`right-dock-panel absolute inset-y-0 right-0 max-w-full ${mode === 'open' ? 'opacity-100' : 'opacity-0'}`} style={{ width: `min(${width}px, calc(100vw - ${DOCK_STRIP}px))` }}>
         <div
           role="separator"
           aria-orientation="vertical"

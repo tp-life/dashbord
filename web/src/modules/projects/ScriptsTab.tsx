@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2, MonitorPlay, Pencil, Play, Plus, RefreshCw, Square, Terminal, Trash2 } from 'lucide-react'
 import { useShell } from '../../shell/context'
+import { CAP, useCapability } from '../../shell/features'
 import { useLiveEvent } from '../../shell/live'
 import { Dialog } from '../../ui/forms'
 import { Card, EmptyState, Notice, Tag } from '../../ui/kit'
@@ -33,6 +34,8 @@ export function ScriptsTab({
   onRunLocal?: (script: { name: string; command: string; dir: string }) => void
 }) {
   const { notify } = useShell()
+  // Scripts execute in the checkout on the machine Dashbord runs on (off on a server panel by default).
+  const scriptCap = useCapability(CAP.projectScripts)
   const [scripts, setScripts] = useState<Script[] | null>(null)
   const [custom, setCustom] = useState<CustomScript[]>([])
   const [runs, setRuns] = useState<ScriptRun[]>([])
@@ -150,7 +153,7 @@ export function ScriptsTab({
                     {onRunLocal && (
                       <button
                         type="button"
-                        className={`ui-btn ui-btn-ghost h-7 px-2 text-[12px] ${s.long ? '' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'}`}
+                        className={`ui-btn ui-btn-ghost h-7 px-2 text-[12px] ${s.long ? '' : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100'}`}
                         title="作为本机服务托管运行：可开机启动、异常退出自动重启，出现在「本机服务」"
                         onClick={() => onRunLocal(s)}
                       >
@@ -162,7 +165,13 @@ export function ScriptsTab({
                         <Square className="h-3 w-3" /> 停止
                       </button>
                     ) : (
-                      <button type="button" className="ui-btn h-7 px-2 text-[12px]" disabled={starting === s.id} onClick={() => start(s)}>
+                      <button
+                        type="button"
+                        className="ui-btn h-7 px-2 text-[12px]"
+                        disabled={starting === s.id || !scriptCap.available}
+                        title={scriptCap.available ? undefined : `在此主机不可用：${scriptCap.reason || ''}`}
+                        onClick={() => start(s)}
+                      >
                         {starting === s.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />} 运行
                       </button>
                     )}
@@ -329,9 +338,9 @@ function CustomDialog({ projectId, initial, onClose, onSaved }: { projectId: str
     >
       <div className="space-y-2">
         {list.map((s, i) => (
-          <div key={i} className="flex items-center gap-2">
-            <input className="ui-input w-40" placeholder="名称，如 deploy" value={s.name} onChange={(e) => set(i, { name: e.target.value })} />
-            <input className="ui-input flex-1 font-mono" placeholder="命令，如 ./scripts/deploy.sh staging" value={s.command} onChange={(e) => set(i, { command: e.target.value })} />
+          <div key={i} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+            <input className="ui-input min-w-[120px] flex-1 sm:w-40 sm:flex-none" placeholder="名称，如 deploy" value={s.name} onChange={(e) => set(i, { name: e.target.value })} />
+            <input className="ui-input min-w-[160px] flex-1 font-mono" placeholder="命令，如 ./scripts/deploy.sh staging" value={s.command} onChange={(e) => set(i, { command: e.target.value })} />
             <button type="button" className="ui-btn ui-btn-ghost h-8 px-2" onClick={() => setList(list.filter((_, j) => j !== i))} title="删除">
               <Trash2 className="h-3.5 w-3.5" />
             </button>

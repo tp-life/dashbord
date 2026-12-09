@@ -286,7 +286,7 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
       >
         {editing && (
           <>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <Field label="牌组">
                 <select value={editing.deck_id || 'default'} onChange={(e) => setEditing({ ...editing, deck_id: e.target.value })} className="ui-select">
                   {decks.map((d) => (

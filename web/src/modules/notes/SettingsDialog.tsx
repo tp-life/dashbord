@@ -329,7 +329,7 @@ export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSe
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {(
               [
                 ['local', '保存在面板', '图片存在本机数据目录；发布笔记时随文件一起上传到 assets/ 目录'],

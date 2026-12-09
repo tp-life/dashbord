@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"dashbord/internal/httpx"
 )
 
 // Fetch proxy limits.
@@ -30,50 +32,18 @@ const (
 // ErrBlockedAddress is returned when a target resolves to a loopback / private / special address.
 var ErrBlockedAddress = errors.New("目标地址属于本机或内网，已被 SSRF 防护拦截（可在插件权限中开启本机网络例外）")
 
-var blockedPrefixes = func() []netip.Prefix {
-	var out []netip.Prefix
-	for _, s := range []string{
-		"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
-		"192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4",
-		"::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8", "64:ff9b::/96",
-	} {
-		out = append(out, netip.MustParsePrefix(s))
-	}
-	return out
-}()
-
 // BlockedIP reports whether ip must not be reached without the local network exception.
-func BlockedIP(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !ip.IsValid() || ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsMulticast() ||
-		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() {
-		return true
-	}
-	for _, p := range blockedPrefixes {
-		if p.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
+func BlockedIP(ip netip.Addr) bool { return httpx.BlockedIP(ip) }
 
 // guardedDialer checks the resolved address at connect time (defeats DNS rebinding).
 func guardedDialer(allowLocal bool) *net.Dialer {
 	return &net.Dialer{
 		Timeout: 15 * time.Second,
-		Control: func(network, address string, _ syscall.RawConn) error {
+		Control: func(network, address string, c syscall.RawConn) error {
 			if allowLocal {
 				return nil
 			}
-			host, _, err := net.SplitHostPort(address)
-			if err != nil {
-				return err
-			}
-			ip, err := netip.ParseAddr(host)
-			if err != nil || BlockedIP(ip) {
-				return ErrBlockedAddress
-			}
-			return nil
+			return httpx.PublicOnlyControl(ErrBlockedAddress)(network, address, c)
 		},
 	}
 }

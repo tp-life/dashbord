@@ -78,7 +78,7 @@ const MODULE_META: {
   { key: 'rss', title: '阅读', include: '订阅源（含 YouTube/B站视频订阅与粘贴的单条视频）、收藏文章快照、近 30 天已读状态、阅读设置', exclude: '普通文章 HTML 正文、AI 翻译缓存、视频字幕与视频摘要缓存、本机 yt-dlp 路径' },
   { key: 'market', title: '行情', include: '自选股与分组排序、标的笔记关联、价格提醒、行情设置', exclude: '内存实时行情与 K 线缓存' },
   { key: 'hosts', title: '机器与脚本', include: '主机静态配置、分组、跳板机、主机指纹、初始化与快捷脚本（含钉选/执行方式）、机器快捷操作偏好', exclude: 'CPU/内存探活态、已装组件探测、本机 ~/.ssh/ 磁盘私钥（托管 SSH 密钥库已归入全局偏好）' },
-  { key: 'proxyd', title: 'proxyd 代理', include: '订阅源、手动节点、策略组、规则、规则集、去广告、兼容域名', exclude: 'api-secret、TUN、端口、远程隧道 keyfile' },
+  { key: 'proxyd', title: 'proxyd 代理', include: '订阅源、手动节点、策略组、规则、规则集、去广告、兼容域名', exclude: 'api-secret、TUN、端口、远程隧道 keyfile；服务器节点建议不勾选，以免桌面的代理配置写入服务器上的 proxyd' },
   { key: 'tailscale', title: 'Tailscale 组网', include: '常用控制服务器、Headscale 用户与主机', exclude: '命令路径、sudo 权限、本机节点登录态与私钥' },
   {
     key: 'plugins',
@@ -733,7 +733,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
               className="ui-input font-mono"
             />
           </Field>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <Field label="Region">
               <input
                 value={cfg.region}
@@ -987,7 +987,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
             <History className="h-4 w-4 text-primary" />
             恢复中心
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex max-w-full flex-wrap items-center gap-2">
             <Segmented<'snapshots' | 'backups'>
               value={restoreTab}
               onChange={setRestoreTab}
@@ -1006,9 +1006,9 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
           <div className="py-4 text-center text-[12px] text-muted">请先完成上方独立 R2 存储与同步口令配置。</div>
         ) : restoreTab === 'snapshots' ? (
           <div className="space-y-2.5">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-[12px] text-muted">选择模块：</span>
-              <select value={snapModule} onChange={(e) => setSnapModule(e.target.value)} className="ui-select w-48">
+              <select value={snapModule} onChange={(e) => setSnapModule(e.target.value)} className="ui-select w-full sm:w-48">
                 {MODULE_META.map((m) => (
                   <option key={m.key} value={m.key}>
                     {m.title}
@@ -1023,10 +1023,10 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
             ) : (
               <div className="divide-y divide-hairline-soft rounded-lg border border-hairline-soft bg-canvas">
                 {snapshots.map((sn) => (
-                  <div key={sn.key} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                  <div key={sn.key} className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5">
                     <div className="min-w-0">
                       <div className="font-medium text-ink">{formatTime(sn.created_at)}</div>
-                      <div className="font-mono text-[11px] text-muted">
+                      <div className="truncate font-mono text-[11px] text-muted">
                         来源设备 {sn.device_id} · {formatBytes(sn.size)}
                       </div>
                     </div>
@@ -1047,9 +1047,9 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
             ) : (
               <div className="divide-y divide-hairline-soft rounded-lg border border-hairline-soft bg-canvas">
                 {backups.map((b) => (
-                  <div key={b.key} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                  <div key={b.key} className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2 font-medium text-ink">
+                      <div className="flex flex-wrap items-center gap-2 font-medium text-ink">
                         <span>{b.device_name || b.device_id.slice(0, 8)}</span>
                         <span className="text-[11px] font-normal text-muted">{formatTime(b.created_at)}</span>
                         {b.include_credentials && <Pill tone="warn">含加密凭据</Pill>}
@@ -1176,7 +1176,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
             {proxydPending.preview && (
               <div className="space-y-2.5">
                 {proxydPending.preview.counts && (
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {Object.entries(proxydPending.preview.counts).map(([k, c]) => (
                       <div key={k} className="flex items-center justify-between rounded-lg border border-hairline-soft bg-surface px-2.5 py-1.5">
                         <span className="text-muted">{k}</span>

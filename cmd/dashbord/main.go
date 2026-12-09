@@ -38,6 +38,7 @@ import (
 	"dashbord/internal/modules/notes"
 	"dashbord/internal/modules/practice"
 	"dashbord/internal/modules/projects"
+	"dashbord/internal/modules/push"
 	"dashbord/internal/modules/rss"
 	"dashbord/internal/modules/schedule"
 	"dashbord/internal/plugins"
@@ -101,10 +102,13 @@ func main() {
 	}
 	defer st.Close()
 
+	caps := newCapabilities(cfg)
 	depEngine := &deployer.Engine{
 		Store:        st,
 		ArtifactsDir: cfg.ArtifactsDir,
+		BuildGuard:   func() error { return caps.Check(features.CapLocalBuild) },
 	}
+	practice.RunGuard = func() error { return caps.Check(features.CapCodeRunner) }
 	localMod, err := localsvc.New(st, filepath.Join(cfg.DataDir, "local"))
 	if err != nil {
 		log.Fatalf("init local services module: %v", err)
@@ -119,7 +123,7 @@ func main() {
 	localRunner := cmdkit.NewExecRunner(st.LocalSudoPassword)
 	proxydInteg := proxyd.New()
 	proxydInteg.Local = localRunner
-	proxydInteg.ConsoleAddr = consoleAddr(cfg.ListenAddr)
+	proxydInteg.ConsoleAddr = consoleAddr(cfg)
 	tailscaleInteg := tailscale.New(st, localRunner)
 	connectors := connector.NewManager(st, bus, proxydInteg, tailscaleInteg)
 	integSet := integrations.Set{Manager: connectors, Proxyd: proxydInteg, Tailscale: tailscaleInteg}
@@ -137,6 +141,8 @@ func main() {
 	warningsMod.Events = bus
 
 	scheduleMod := schedule.New(st)
+	// Schedule reminders also go out as Web Push to subscribed phones (needs HTTPS in the browser).
+	pushMod := push.New(st, bus, push.Subject(os.Getenv("DASHBORD_ALLOWED_HOSTS")))
 	scheduleMod.Events = bus
 	notesMod := notes.New(st, filepath.Join(cfg.DataDir, "notes-assets"))
 	notesMod.Events = bus
@@ -161,9 +167,11 @@ func main() {
 	practiceMod := practice.New(st, bus, aiSvc, notesMod, cfg.DataDir)
 	codelabMod := codelab.New(st, bus, aiSvc, notesMod, cfg.DataDir)
 	devtoolsMod := devtools.New(st, bus, aiSvc)
+	devtoolsMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 	devtoolsMod.ProxyResolver = integSet.ProxyResolver
 
 	frpMod := frpmod.New(st, localRunner, localMod, cfg.DataDir)
+	frpMod.LocalAllowed = func() error { return caps.Check(features.CapLocalFrpc) }
 	frpMod.EnsureCaddy = deployMod.EnsureCaddy
 	frpMod.UpsertWildcardDNS = deployMod.UpsertWildcardDNS
 
@@ -215,12 +223,18 @@ func main() {
 
 	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod)
 	work.ProxyResolver = integSet.ProxyResolver
-	work.FeatureEnabled = featReg.Enabled
+	work.FeatureEnabled = func(id string) bool {
+		if id == "local" {
+			// 本机服务 block: hidden with its module, and on hosts where the capability is unavailable.
+			return featReg.Enabled("projects") && caps.Available(features.CapLocalServices)
+		}
+		return featReg.Enabled(id)
+	}
 	work.AI = aiSvc
 	work.WeeklyNotes = notesMod
 	work.BlockFeature = map[string]string{
 		"deploy":          "projects",
-		"local":           "projects",
+		"local":           "local",
 		"market-cn":       "market",
 		"market-crypto":   "market",
 		"market-hk":       "market",
@@ -288,9 +302,17 @@ func main() {
 		hub,
 		syncMod,
 		pluginsMod,
+		pushMod,
 		autostart.New(localRunner, cfg.DataDir),
 	)
 	srv.Features = featReg
+	srv.Capabilities = caps
+	srv.Profile = cfg.Profile
+	srv.RequireAuth = cfg.RequireAuth()
+	srv.TrustedProxies = core.ParseTrustedProxies(trustedProxies(cfg))
+	if tok := srv.PrepareSetup(); tok != "" {
+		log.Printf("面板尚未设置访问口令。请用以下初始化令牌登录，然后在「设置 › 通用」中设置访问口令：%s", tok)
+	}
 	defer srv.Close()
 
 	httpServer := &http.Server{
@@ -335,26 +357,68 @@ func main() {
 		_ = httpServer.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("Dashbord %s 已启动 -> http://%s (数据目录: %s)", version, cfg.ListenAddr, cfg.DataDir)
+	log.Printf("Dashbord %s 已启动 -> http://%s (数据目录: %s, 运行画像: %s)", version, cfg.ListenAddr, cfg.DataDir, cfg.Profile)
+	if cfg.IsServer() && !cfg.AllowExec {
+		log.Printf("服务器模式：本机服务、脚本运行、文件浏览等高危能力已关闭（DASHBORD_ALLOW_EXEC=1 可开启）")
+	}
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
 	}
 }
 
 // consoleAddr returns the proxyd console proxy listen address: DASHBORD_PROXYD_CONSOLE_ADDR, "off"
-// to disable, or by default the panel's listen host with port 9528.
-func consoleAddr(panelListen string) string {
+// to disable, or by default the panel's listen host with port 9528 (off in the server profile: a
+// second plain-HTTP port would bypass the HTTPS reverse proxy in front of the panel).
+func consoleAddr(cfg *config.Config) string {
 	if v := strings.TrimSpace(os.Getenv("DASHBORD_PROXYD_CONSOLE_ADDR")); v != "" {
 		if strings.EqualFold(v, "off") {
 			return ""
 		}
 		return v
 	}
-	host, _, err := net.SplitHostPort(panelListen)
+	if cfg.IsServer() {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(cfg.ListenAddr)
 	if err != nil {
 		host = "127.0.0.1"
 	}
 	return net.JoinHostPort(host, "9528")
+}
+
+// trustedProxies returns DASHBORD_TRUSTED_PROXIES, defaulting to loopback in the server profile
+// (Caddy on the same host).
+func trustedProxies(cfg *config.Config) string {
+	if v := strings.TrimSpace(os.Getenv("DASHBORD_TRUSTED_PROXIES")); v != "" {
+		return v
+	}
+	if cfg.IsServer() {
+		return "127.0.0.1,::1"
+	}
+	return ""
+}
+
+// newCapabilities declares the host-bound capabilities (see features/capabilities.go). Exec-group
+// capabilities are restricted in the server profile unless DASHBORD_ALLOW_EXEC=1.
+func newCapabilities(cfg *config.Config) *features.Capabilities {
+	caps := features.NewCapabilities(cfg.IsServer(), cfg.AllowExec)
+	caps.Register(features.CapLocalServices, "本机服务", true, nil)
+	caps.Register(features.CapProjectScripts, "项目脚本与本地仓库写入", true, nil)
+	caps.Register(features.CapLocalBuild, "本地构建", true, nil)
+	caps.Register(features.CapFileBrowser, "本机文件浏览", true, nil)
+	caps.Register(features.CapCodeRunner, "代码运行", true, nil)
+	caps.Register(features.CapLocalTerminal, "本机终端", true, nil)
+	caps.Register(features.CapLocalInstall, "在本机安装外部工具", true, nil)
+	caps.Register(features.CapPrivateNet, "访问本机与内网地址", true, nil)
+	caps.Register(features.CapAutostart, "开机自启", true, nil)
+	caps.Register(features.CapToolBinaries, "辅助程序路径与更新", true, nil)
+	caps.Register(features.CapLocalFrpc, "本机 frpc", false, func() (features.CapStatus, string) {
+		if cfg.IsServer() {
+			return features.CapUnavailable, "服务器上的 frpc 只会暴露服务器自身的服务；本机 frpc 请在桌面端管理"
+		}
+		return features.CapAvailable, ""
+	})
+	return caps
 }
 
 // noteCalendar lets notes render calendar blocks and event chips from the schedule.

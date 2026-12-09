@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from '@tiptap/react'
 import { Check, Copy } from 'lucide-react'
 import { CODE_LANGUAGES } from './highlight'
+import { copyText } from '../../ui/clipboard'
 
 /** Code block with a language picker and a copy button (Notion-style, shown on hover). */
 export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps) {
@@ -33,7 +34,8 @@ export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps)
           aria-label="复制代码"
           title="复制代码"
           onClick={() =>
-            navigator.clipboard.writeText(node.textContent).then(() => {
+            void copyText(node.textContent).then((ok) => {
+              if (!ok) return
               setCopied(true)
               setTimeout(() => setCopied(false), 1200)
             })

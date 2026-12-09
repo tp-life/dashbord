@@ -5,7 +5,7 @@ import { AppShell, HOME_MODULE, useSwitcherModules } from './shell/Layout'
 import { usePresence } from './shell/motion'
 import { useThemeController } from './shell/theme'
 import { api, AUTH_LOST_EVENT } from './api'
-import { COMPACT_QUERY, useMediaQuery } from './hooks/useMediaQuery'
+import { COMPACT_QUERY, MOBILE_QUERY, useMediaQuery } from './hooks/useMediaQuery'
 import { AudioFloatingDock } from './components/AudioDock'
 import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
 import { ModuleDisabled } from './components/ModuleDisabled'
@@ -16,6 +16,7 @@ import { ShellContext, useShell, type CommandItem, type CommandSearch, type Modu
 import { ALL_BUILTIN_IDS, BUILTIN_BY_ID } from './shell/builtinModules'
 import { FeaturesProvider, useFeatures } from './shell/features'
 import { canonicalModule, isKnownModule, LOCATION_EVENT, readHash } from './shell/hash'
+import { isMobileHash } from './mobile/route'
 import { LiveProvider, OPEN_PANEL_EVENT, openLink, useLiveEvent, type OpenPanelRequest, type UiLink } from './shell/live'
 import { HomeModule } from './workbench/HomeModule'
 import { ErrorToasts, NotificationCenter, SyncAlerts } from './workbench/NotificationCenter'
@@ -26,6 +27,7 @@ import type { TermSession } from './components/TerminalDock'
 import { startPolling } from './hooks/usePolling'
 
 const TerminalDock = lazy(() => import('./components/TerminalDock'))
+const MobileApp = lazy(() => import('./mobile/MobileApp'))
 const PanelSettingsModal = lazy(() => import('./components/PanelSettingsModal').then((m) => ({ default: m.PanelSettingsModal })))
 const ConnectorsModal = lazy(() => import('./components/ConnectorsModal').then((m) => ({ default: m.ConnectorsModal })))
 
@@ -141,7 +143,7 @@ function CornerDock({ children }: { children: React.ReactNode }) {
     }
   }, [])
   return (
-    <div ref={ref} className="pointer-events-none fixed bottom-[calc(var(--ticker-h,0px)+1rem)] right-[calc(var(--right-dock-w,0px)+1rem)] z-[65] flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2">
+    <div ref={ref} className="pointer-events-none fixed bottom-[calc(var(--mobile-nav-h,0px)+var(--ticker-h,0px)+1rem)] right-[calc(var(--right-dock-w,0px)+0.75rem)] z-[65] flex max-w-[calc(100vw-1.5rem)] flex-col items-end gap-2 sm:right-[calc(var(--right-dock-w,0px)+1rem)] sm:max-w-[calc(100vw-2rem)]">
       {children}
     </div>
   )
@@ -319,6 +321,13 @@ function ManifestSync({ onChange }: { onChange: () => void }) {
 
 /** Panel shell: authentication, module switching, toasts, confirmations, ⌘K palette. */
 export default function App() {
+  // The full panel is natively responsive on mobile; explicit "#m…" routes still mount the legacy shell if visited.
+  const [mobile, setMobile] = useState(() => isMobileHash())
+  useEffect(() => {
+    const onHash = () => setMobile(isMobileHash())
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
   const [module, setModuleState] = useState<ModuleId>(initialModule)
   const setModule = useCallback((target: ModuleId) => {
     const m = canonicalModule(target)
@@ -342,6 +351,7 @@ export default function App() {
   // Narrow windows: the panel becomes a floating overlay with its own open state, so the saved
   // wide-window preference (dashbord_sidebar_collapsed) is left alone.
   const compactLayout = useMediaQuery(COMPACT_QUERY)
+  const mobileLayout = useMediaQuery(MOBILE_QUERY)
   const [compactPanelOpen, setCompactPanelOpen] = useState(false)
   useEffect(() => {
     setCompactPanelOpen(false)
@@ -358,6 +368,10 @@ export default function App() {
   }, [compactLayout])
   const effectiveCollapsed = compactLayout ? !compactPanelOpen : sidebarCollapsed
 
+  const closeSidebar = useCallback(() => {
+    if (compactLayout) setCompactPanelOpen(false)
+  }, [compactLayout])
+
   const toggleSidebar = useCallback(() => {
     if (compactLayout) {
       setCompactPanelOpen((o) => !o)
@@ -372,7 +386,7 @@ export default function App() {
       }
       return next
     })
-  }, [])
+  }, [compactLayout])
 
   // Auth & panel settings
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null)
@@ -688,7 +702,9 @@ export default function App() {
       },
       sidebarCollapsed: effectiveCollapsed,
       toggleSidebar,
+      closeSidebar,
       compactLayout,
+      mobileLayout,
       theme,
       resolvedTheme,
       setTheme,
@@ -702,7 +718,7 @@ export default function App() {
       openConnectors: (id?: string) => setConnectorsOpen({ focus: id }),
       openTerminal,
     }),
-    [module, setModule, notify, authStatus, refreshAuth, effectiveCollapsed, toggleSidebar, compactLayout, theme, resolvedTheme, setTheme, cycleTheme, registerCommands, registerSearch, connectors, refreshModules, openTerminal, openPanelSettings],
+    [module, setModule, notify, authStatus, refreshAuth, effectiveCollapsed, toggleSidebar, closeSidebar, compactLayout, mobileLayout, theme, resolvedTheme, setTheme, cycleTheme, registerCommands, registerSearch, connectors, refreshModules, openTerminal, openPanelSettings],
   )
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -712,7 +728,10 @@ export default function App() {
     try {
       await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ password: loginPwd }) })
       setLoginPwd('')
+      const wasSetup = Boolean(authStatus?.setup_required)
       await refreshAuth()
+      // First login on a fresh server: go straight to setting the panel password.
+      if (wasSetup) openLink({ module: 'settings', tab: 'general', ref: 'panel-password' })
     } catch (err: any) {
       setLoginErr(err.message || '口令验证失败')
     } finally {
@@ -722,7 +741,7 @@ export default function App() {
 
   if (!authChecked) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-canvas text-muted">
+      <div className="flex h-[100dvh] w-full items-center justify-center bg-canvas text-muted">
         <Loader2 className="h-5 w-5 animate-spin" />
       </div>
     )
@@ -731,18 +750,23 @@ export default function App() {
   // Lock screen when authentication is required and the session is unauthenticated
   if (authStatus?.auth_required && !authStatus.authenticated) {
     return (
-      <div className="ui-page-canvas flex h-screen w-screen items-center justify-center p-4">
-        <form onSubmit={handleLogin} className="ui-enter ui-glass-menu w-full max-w-[376px] rounded-2xl border border-hairline p-7 shadow-2xl">
+      <div className="ui-page-canvas flex h-[100dvh] w-full items-center justify-center overflow-y-auto p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-[calc(1rem+env(safe-area-inset-top))]">
+        <form onSubmit={handleLogin} className="ui-enter ui-glass-menu w-full max-w-[376px] rounded-2xl border border-hairline p-5 shadow-2xl sm:p-7">
           <div className="mb-6 flex items-center gap-3.5">
             <Logo size={40} className="shrink-0 shadow-sm" />
             <div>
-              <div className="text-[16px] font-semibold tracking-[-0.015em] text-ink">Dashbord 已锁定</div>
-              <div className="text-[12px] text-muted">输入面板访问口令以继续</div>
+              <div className="text-[16px] font-semibold tracking-[-0.015em] text-ink">{authStatus.setup_required ? '初始化 Dashbord' : 'Dashbord 已锁定'}</div>
+              <div className="text-[12px] text-muted">{authStatus.setup_required ? '首次访问，请输入服务器日志中的初始化令牌' : '输入面板访问口令以继续'}</div>
             </div>
           </div>
           <label className="ui-label" htmlFor="login-pwd">
-            访问口令
+            {authStatus.setup_required ? '初始化令牌' : '访问口令'}
           </label>
+          {authStatus.setup_required && (
+            <p className="mb-2 text-[12px] leading-relaxed text-muted">
+              在服务器上运行 <code className="rounded bg-canvas px-1 py-0.5 font-mono text-[11px]">journalctl -u dashbord | grep 初始化令牌</code> 查看。登录后请立即设置访问口令，令牌随即失效。
+            </p>
+          )}
           <div className="relative">
             <Lock className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft" />
             <input
@@ -777,6 +801,12 @@ export default function App() {
         <PluginRuntimeBridge />
         <ErrorToasts />
         <SyncAlerts />
+        {mobile ? (
+          <Suspense fallback={<ModuleLoading />}>
+            <MobileApp />
+          </Suspense>
+        ) : (
+        <>
         <EnabledShellBody
           module={module}
           setModule={setModule}
@@ -790,10 +820,12 @@ export default function App() {
           themeCommands={themeCommands}
         />
         <RightDockHost />
+        </>
+        )}
 
         {toasts.length > 0 && (
           <div
-            className="ui-toast-stack pointer-events-none fixed bottom-[calc(var(--ticker-h,0px)+var(--corner-dock-h,0px)+1.25rem)] right-[calc(var(--right-dock-w,0px)+1.25rem)] z-[80] flex w-[388px] max-w-[calc(100vw-2.5rem)] flex-col items-end gap-2.5"
+            className="ui-toast-stack pointer-events-none fixed bottom-[calc(var(--mobile-nav-h,0px)+var(--ticker-h,0px)+var(--corner-dock-h,0px)+1rem)] right-[calc(var(--right-dock-w,0px)+0.75rem)] z-[80] flex w-[388px] max-w-[calc(100vw-1.5rem)] flex-col items-end gap-2.5 sm:bottom-[calc(var(--ticker-h,0px)+var(--corner-dock-h,0px)+1.25rem)] sm:right-[calc(var(--right-dock-w,0px)+1.25rem)] sm:max-w-[calc(100vw-2.5rem)]"
             role="status"
             aria-live="polite"
             onMouseEnter={pauseToasts}

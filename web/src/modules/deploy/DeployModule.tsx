@@ -9,6 +9,7 @@ import { BatchDeployModal } from './components/BatchDeployModal'
 import { DeployModal } from './components/DeployModal'
 import { EnvQuickModal } from './components/EnvQuickModal'
 import { HeadscaleModal } from './components/HeadscaleModal'
+import { DashbordServerModal } from './components/DashbordServerModal'
 import { ProxyNodeModal } from './components/ProxyNodeModal'
 import { TailnetJoinModal } from './components/TailnetJoinModal'
 import { FrpInstallModal, type FrpInstallMode } from './components/FrpInstallModal'
@@ -84,6 +85,7 @@ export function useDeployController(
   } | null>(null)
   const [initHost, setInitHost] = useState<Host | null>(null)
   const [headscaleHost, setHeadscaleHost] = useState<Host | null>(null)
+  const [dashbordServerHost, setDashbordServerHost] = useState<Host | null>(null)
   const [proxyNodeHost, setProxyNodeHost] = useState<Host | null>(null)
   const [tailnetHost, setTailnetHost] = useState<Host | null>(null)
   const [frpTarget, setFrpTarget] = useState<{
@@ -588,6 +590,7 @@ export function useDeployController(
           onOpenTerminal={(h, opts) => openTerminal(h, opts)}
           onOpenInit={setInitHost}
           onOpenHeadscale={setHeadscaleHost}
+          onOpenDashbordServer={setDashbordServerHost}
           onOpenProxyNode={setProxyNodeHost}
           onOpenTailnet={setTailnetHost}
           onOpenFrp={(h, mode) => setFrpTarget({ mode, hostId: h.id })}
@@ -665,6 +668,14 @@ export function useDeployController(
         cfConfig={cfConfig}
         onTasksChange={refreshInitTasks}
         onClose={() => setHeadscaleHost(null)}
+        onDone={refreshAll}
+      />
+      <DashbordServerModal
+        host={dashbordServerHost}
+        tasks={initTasks}
+        cfConfig={cfConfig}
+        onTasksChange={refreshInitTasks}
+        onClose={() => setDashbordServerHost(null)}
         onDone={refreshAll}
       />
       <ProxyNodeModal host={proxyNodeHost} tasks={initTasks} onTasksChange={refreshInitTasks} onClose={() => setProxyNodeHost(null)} onDone={refreshAll} />

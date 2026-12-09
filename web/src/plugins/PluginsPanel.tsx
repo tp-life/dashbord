@@ -73,9 +73,9 @@ export function PluginsPanel({ focus }: { focus?: string }) {
   const current = plugins.find((p) => p.id === selected) || null
 
   return (
-    <div className="flex min-h-0 flex-1">
-      <div className="flex w-56 shrink-0 flex-col border-r border-hairline-soft">
-        <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2.5">
+    <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+      <div className="flex shrink-0 flex-row items-center border-b border-hairline-soft md:w-56 md:flex-col md:items-stretch md:border-b-0 md:border-r">
+        <div className="flex min-h-0 flex-1 items-center gap-1 overflow-x-auto p-2 md:flex-col md:items-stretch md:space-y-1 md:overflow-y-auto md:p-2.5">
           {!loaded && <Loader2 className="m-3 h-4 w-4 animate-spin text-muted" />}
           {plugins.map((p) => {
             const rt = runtime[p.id]
@@ -90,13 +90,13 @@ export function PluginsPanel({ focus }: { focus?: string }) {
                   setSelected(p.id)
                   setInstalling(false)
                 }}
-                className={`w-full rounded-lg px-3 py-2 text-left text-xs transition ${!installing && p.id === selected ? 'bg-surface-strong text-ink' : 'text-body hover:bg-surface-strong'}`}
+                className={`shrink-0 rounded-lg px-3 py-2 text-left text-xs transition md:w-full ${!installing && p.id === selected ? 'bg-surface-strong text-ink' : 'text-body hover:bg-surface-strong'}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate font-semibold">{p.name}</span>
                   {pill && <Pill tone={pill.tone}>{pill.label}</Pill>}
                 </div>
-                <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted">
+                <div className="mt-0.5 hidden items-center gap-1.5 text-[11px] text-muted md:flex">
                   <span className="font-mono">v{p.version}</span>
                   <span>·</span>
                   <span>{SOURCE_LABEL[p.source] || p.source}</span>
@@ -105,17 +105,17 @@ export function PluginsPanel({ focus }: { focus?: string }) {
             )
           })}
         </div>
-        <div className="border-t border-hairline-soft p-2.5">
+        <div className="shrink-0 border-l border-hairline-soft p-2 md:border-l-0 md:border-t md:p-2.5">
           <button
             type="button"
             onClick={() => setInstalling(true)}
-            className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition ${installing ? 'bg-surface-strong text-ink' : 'text-muted hover:bg-surface-strong'}`}
+            className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-left text-xs transition md:w-full md:gap-2 md:px-3 ${installing ? 'bg-surface-strong text-ink' : 'text-muted hover:bg-surface-strong'}`}
           >
             <Plus className="h-3.5 w-3.5" /> 安装插件
           </button>
         </div>
       </div>
-      <div className="min-w-0 flex-1 overflow-y-auto p-5">
+      <div className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-5">
         {SAFE_MODE && (
           <div className="mb-4 flex items-start gap-2 rounded-lg border border-tone-warn-line bg-tone-warn-soft px-3 py-2.5 text-[12.5px] text-tone-warn">
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
@@ -226,8 +226,8 @@ function InstallView({ hostVersion, onInstalled }: { hostVersion: string; onInst
           <label className="ui-label" htmlFor="plugin-gh">
             仓库地址
           </label>
-          <div className="flex gap-2">
-            <div className="relative flex-1">
+          <div className="flex flex-wrap gap-2">
+            <div className="relative min-w-[200px] flex-1">
               <Github className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft" />
               <input
                 id="plugin-gh"
@@ -286,8 +286,8 @@ function InstallView({ hostVersion, onInstalled }: { hostVersion: string; onInst
           <label className="ui-label" htmlFor="plugin-dev">
             本机目录
           </label>
-          <div className="flex gap-2">
-            <div className="relative flex-1">
+          <div className="flex flex-wrap gap-2">
+            <div className="relative min-w-[200px] flex-1">
               <FolderOpen className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft" />
               <input id="plugin-dev" value={devPath} onChange={(e) => setDevPath(e.target.value)} placeholder="~/code/my-plugin/dist" className="ui-input pl-8 font-mono" />
             </div>

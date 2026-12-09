@@ -17,6 +17,7 @@ import { WarningBlockCard } from './warningRef'
 import { handleSourceKeyDown, handleSourceUrlPaste, MOD_LABEL } from './shortcuts'
 import { refreshPluginSnapshots } from '../../plugins/snapshots'
 import { decodeSnapshot, SnapshotCard } from '../../plugins/SnapshotCard'
+import { copyText } from '../../ui/clipboard'
 
 const BlockEditor = lazy(() => import('./BlockEditor'))
 const MarketCard = lazy(() => import('./marketRef').then((m) => ({ default: m.MarketCard })))
@@ -518,9 +519,9 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
 
   return (
     <div className="pb-10">
-      {/* page toolbar: -top-8 cancels the scroll area's pt-8 so it sticks flush to the top */}
-      <div className="sticky -top-8 z-20 -mx-2 mb-4 flex items-center gap-2 bg-page px-2 py-2">
-        <nav className="flex min-w-0 flex-1 items-center gap-1 text-[12px] text-muted" aria-label="页面路径">
+      {/* page toolbar: cancels the scroll area's top padding so it sticks flush to the top */}
+      <div className="sticky -top-4 z-20 -mx-2 mb-4 flex flex-wrap items-center gap-x-2 gap-y-1.5 bg-page px-2 py-2 sm:-top-8">
+        <nav className="flex min-w-[120px] flex-1 items-center gap-1 text-[12px] text-muted" aria-label="页面路径">
           <a href="#notes/" className="shrink-0 hover:text-ink">
             笔记
           </a>
@@ -597,10 +598,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
               label: '复制 Markdown',
               icon: Copy,
               onClick: () =>
-                navigator.clipboard.writeText(content).then(
-                  () => notify('已复制 Markdown'),
-                  () => notify('复制失败：浏览器不允许访问剪贴板', true),
-                ),
+                copyText(content).then((ok) => (ok ? notify('已复制 Markdown') : notify('复制失败：浏览器不允许访问剪贴板', true))),
             },
             {
               label: '下载 .md',
@@ -729,27 +727,27 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
 
       <div
         data-theme={settings.theme}
-        className={`note-sheet mx-auto rounded-xl border px-6 py-8 shadow-xs sm:px-12 sm:py-10 ${mode === 'source' ? 'max-w-none' : settings.width === 'wide' ? 'max-w-[1120px]' : 'max-w-[860px]'}`}
+        className={`note-sheet mx-auto rounded-xl border px-4 py-5 shadow-xs sm:px-12 sm:py-10 ${mode === 'source' ? 'max-w-none' : settings.width === 'wide' ? 'max-w-[1120px]' : 'max-w-[860px]'}`}
       >
         {/* icon + title */}
         <div className={mode === 'source' ? 'mx-auto max-w-[820px]' : ''}>
           <div className="group relative mb-2">
             {note.icon ? (
-              <button type="button" className="rounded-md p-1 text-[44px] leading-none hover:bg-[var(--np-soft)]" onClick={() => setIconOpen((v) => !v)} aria-label="更换图标">
+              <button type="button" className="rounded-md p-1 text-[38px] leading-none hover:bg-[var(--np-soft)] sm:text-[44px]" onClick={() => setIconOpen((v) => !v)} aria-label="更换图标">
                 {note.icon}
               </button>
             ) : (
               <button
                 type="button"
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] text-muted-soft opacity-0 hover:bg-surface-strong hover:text-body focus:opacity-100 group-hover:opacity-100"
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] text-muted-soft opacity-100 hover:bg-surface-strong hover:text-body sm:opacity-0 sm:focus:opacity-100 sm:group-hover:opacity-100"
                 onClick={() => setIconOpen((v) => !v)}
               >
                 <SmilePlus className="h-3.5 w-3.5" /> 添加图标
               </button>
             )}
             {iconOpen && (
-              <div className="ui-pop absolute left-0 top-full z-30 mt-1 w-[300px] rounded-lg border border-hairline bg-canvas p-2 shadow-xl" onMouseLeave={() => setIconOpen(false)}>
-                <div className="grid grid-cols-9 gap-0.5">
+              <div className="ui-pop absolute left-0 top-full z-30 mt-1 w-[min(300px,calc(100vw-2.5rem))] rounded-lg border border-hairline bg-canvas p-2 shadow-xl" onMouseLeave={() => setIconOpen(false)}>
+                <div className="grid grid-cols-8 gap-0.5 sm:grid-cols-9">
                   {EMOJIS.map((e) => (
                     <button key={e} type="button" className="flex h-8 w-8 items-center justify-center rounded text-[18px] hover:bg-surface-strong" onClick={() => setIcon(e)}>
                       {e}
@@ -772,7 +770,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
               queue({ title: v })
             }}
             onEnter={() => (document.querySelector('.note-editor .ProseMirror') as HTMLElement | null)?.focus()}
-            className="note-title mb-5 text-[32px] font-bold leading-tight tracking-[-0.015em]"
+            className="note-title mb-4 text-[24px] font-bold leading-tight tracking-[-0.015em] sm:mb-5 sm:text-[32px]"
           />
         </div>
 

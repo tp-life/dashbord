@@ -256,8 +256,8 @@ export function Floating({ rect, onClose, children, width = 260 }: { rect: DOMRe
   return createPortal(
     <div
       ref={ref}
-      className="ui-pop fixed z-[80] rounded-lg border border-hairline bg-canvas p-2 text-[13px] text-body shadow-xl"
-      style={{ width, top: pos?.top ?? -9999, left: pos?.left ?? -9999 }}
+      className="ui-pop fixed z-[80] max-w-[calc(100vw-1rem)] rounded-lg border border-hairline bg-canvas p-2 text-[13px] text-body shadow-xl"
+      style={{ width: `min(${width}px, calc(100vw - 16px))`, top: pos?.top ?? -9999, left: pos?.left ?? -9999 }}
       onMouseDown={(e) => {
         // keep the editor selection unless an input inside the panel is clicked
         if (!(e.target instanceof HTMLInputElement)) e.preventDefault()

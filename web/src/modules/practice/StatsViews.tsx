@@ -70,7 +70,7 @@ export function StatsView({ rev }: { rev: number }) {
                 ) : (
                   <div className="divide-y divide-hairline-soft">
                     {st.deck_stats.map((ds) => (
-                      <div key={ds.deck_id} className="flex items-center justify-between gap-2 px-5 py-3 text-[13px]">
+                      <div key={ds.deck_id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[13px] sm:px-5">
                         <span className="font-medium text-ink">
                           {ds.name} <span className="font-mono text-[12px] text-muted">({ds.card_count} 卡)</span>
                         </span>
@@ -89,8 +89,8 @@ export function StatsView({ rev }: { rev: number }) {
                 ) : (
                   <div className="divide-y divide-hairline-soft">
                     {st.hardest_cards.map((hc) => (
-                      <div key={hc.card_id} className="flex items-center justify-between gap-3 px-5 py-3 text-[13px]">
-                        <span className="truncate text-ink">{hc.front}</span>
+                      <div key={hc.card_id} className="flex items-center justify-between gap-3 px-4 py-3 text-[13px] sm:px-5">
+                        <span className="min-w-0 flex-1 truncate text-ink">{hc.front}</span>
                         <Pill tone="error">
                           忘 {hc.lapses}/{hc.reviews}
                         </Pill>

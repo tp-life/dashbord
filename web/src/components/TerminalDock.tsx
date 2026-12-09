@@ -133,7 +133,7 @@ export default function TerminalDock({
           className={
             inlineChips
               ? 'pointer-events-auto flex max-w-[calc(100vw-2rem)] flex-wrap justify-end gap-2'
-              : 'fixed bottom-[calc(var(--ticker-h,0px)+1rem)] right-4 z-[70] flex max-w-[calc(100vw-2rem)] flex-wrap justify-end gap-2'
+              : 'fixed bottom-[calc(var(--mobile-nav-h,0px)+var(--ticker-h,0px)+1rem)] right-4 z-[70] flex max-w-[calc(100vw-2rem)] flex-wrap justify-end gap-2'
           }
         >
           {minimized.map((s) => {
@@ -326,10 +326,10 @@ function TerminalWindow({
   const sendInput = (data: string) => send({ type: 'input', data })
 
   return createPortal(
-    <div className={visible ? 'ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4' : 'hidden'} onMouseDown={(e) => e.target === e.currentTarget && onMinimize()}>
+    <div className={visible ? 'ui-overlay fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4' : 'hidden'} onMouseDown={(e) => e.target === e.currentTarget && onMinimize()}>
       <div
         onAnimationEnd={() => fitRef.current?.()}
-        className="flex h-[85dvh] max-h-[calc(100dvh-2rem)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl"
+        className="flex h-[90dvh] max-h-[calc(100dvh-1rem)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl sm:h-[85dvh] sm:max-h-[calc(100dvh-2rem)]"
       >
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline-soft bg-surface/70 px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2.5">

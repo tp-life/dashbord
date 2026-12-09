@@ -105,8 +105,8 @@ export function NotificationCenter() {
   return (
     <div ref={layerRef} data-state={presence.state} className="ui-overlay ui-overlay-drawer fixed inset-0 z-[60] flex justify-end">
       <div className="absolute inset-0" onClick={close} />
-      <aside role="dialog" aria-modal="true" aria-label="通知中心" className="ui-glass-menu relative flex h-full w-full max-w-[440px] flex-col border-l shadow-2xl">
-        <div className="flex h-12 shrink-0 items-center justify-between border-b border-hairline pl-5 pr-3">
+      <aside role="dialog" aria-modal="true" aria-label="通知中心" className="ui-glass-menu relative flex h-full w-full max-w-[440px] flex-col border-l pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] shadow-2xl">
+        <div className="flex h-12 shrink-0 items-center justify-between border-b border-hairline pl-4 pr-2.5 sm:pl-5 sm:pr-3">
           <span className="text-[14px] font-semibold text-ink">通知中心</span>
           <div className="flex items-center gap-0.5">
             <button type="button" onClick={() => markRead({ upto: ALL_READ })} title="全部标为已读" className="ui-btn ui-btn-ghost h-8 px-2 text-[12px]">
@@ -121,7 +121,7 @@ export function NotificationCenter() {
           </div>
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline px-5 py-2.5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline px-4 py-2.5 sm:px-5">
           <select value={module} onChange={(e) => setModuleFilter(e.target.value)} className="ui-select-sm w-auto" aria-label="按模块筛选">
             <option value="">全部模块</option>
             {[HOME_MODULE, ...modules].filter((m) => m.id !== 'home').map((m) => (

@@ -88,18 +88,18 @@ export function FeedPanel({
     return (
       <div
         key={f.id}
-        className={`group flex h-7 items-center gap-1.5 rounded-md pr-1 text-[13px] ${active ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'}`}
+        className={`group flex min-h-8 items-center gap-1.5 rounded-md py-0.5 pr-1 text-[13px] sm:h-7 sm:min-h-0 sm:py-0 ${active ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'}`}
         style={{ paddingLeft: indent ? 22 : 8 }}
       >
         <button type="button" onClick={() => onSelect({ kind: 'feed', id: f.id })} className="flex min-w-0 flex-1 items-center gap-1.5 text-left" title={f.last_error ? '抓取失败：' + f.last_error : feedTitle(f)}>
           <FeedIcon feed={f} className="h-3.5 w-3.5" />
           <span className={`truncate ${f.unread ? '' : 'text-muted'}`}>{feedTitle(f)}</span>
           {f.last_error && <AlertCircle className="h-3 w-3 shrink-0 text-tone-warn" aria-label="抓取失败" />}
-          <span className="ml-auto group-hover:hidden">
+          <span className="ml-auto sm:group-hover:hidden">
             <Count n={f.unread} active={active} />
           </span>
         </button>
-        <button type="button" aria-label="订阅设置" title="订阅设置" onClick={() => onEditFeed(f)} className="hidden h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-surface-strong hover:text-ink group-hover:flex">
+        <button type="button" aria-label="订阅设置" title="订阅设置" onClick={() => onEditFeed(f)} className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted hover:bg-surface-strong hover:text-ink sm:hidden sm:h-5 sm:w-5 sm:group-hover:flex">
           <MoreHorizontal className="h-3.5 w-3.5" />
         </button>
       </div>
@@ -113,18 +113,18 @@ export function FeedPanel({
     const n = list.reduce((s, f) => s + f.unread, 0)
     return (
       <div key={key} className="mt-1">
-        <div className={`group flex h-7 items-center gap-0.5 rounded-md pr-1 text-[13px] ${active ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'}`}>
-          <button type="button" aria-label={isClosed ? '展开' : '收起'} onClick={() => toggle(key)} className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-soft hover:text-ink">
+        <div className={`group flex min-h-8 items-center gap-0.5 rounded-md py-0.5 pr-1 text-[13px] sm:h-7 sm:min-h-0 sm:py-0 ${active ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'}`}>
+          <button type="button" aria-label={isClosed ? '展开' : '收起'} onClick={() => toggle(key)} className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-soft hover:text-ink sm:h-5 sm:w-5">
             <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-[var(--duration-fast)] ${isClosed ? '' : 'rotate-90'}`} />
           </button>
           <button type="button" onClick={() => onSelect({ kind: 'folder', folder: name })} className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
             <span className="truncate">{name}</span>
-            <span className="ml-auto group-hover:hidden">
+            <span className="ml-auto sm:group-hover:hidden">
               <Count n={n} active={active} />
             </span>
           </button>
           {name && (
-            <button type="button" aria-label="分组设置" title="重命名或取消分组" onClick={() => onEditFolder(name)} className="hidden h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-surface-strong hover:text-ink group-hover:flex">
+            <button type="button" aria-label="分组设置" title="重命名或取消分组" onClick={() => onEditFolder(name)} className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted hover:bg-surface-strong hover:text-ink sm:hidden sm:h-5 sm:w-5 sm:group-hover:flex">
               <MoreHorizontal className="h-3.5 w-3.5" />
             </button>
           )}

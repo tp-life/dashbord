@@ -180,11 +180,11 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
 
   return (
     <ModalShell>
-      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
-        <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <Network className="h-4 w-4 text-tone-info" />
-            <span className="font-semibold text-ink">
+      <div className="flex max-h-[92dvh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl sm:max-h-[90dvh]">
+        <div className="flex items-center justify-between gap-2 border-b border-hairline-soft px-4 py-3 sm:px-5 sm:py-3.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Network className="h-4 w-4 shrink-0 text-tone-info" />
+            <span className="truncate font-semibold text-ink">
               一键安装 Headscale · {host.name} ({host.host})
             </span>
           </div>
@@ -204,8 +204,8 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
           </div>
         </div>
 
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden p-5 lg:grid-cols-12">
-          <fieldset disabled={disabled} className="flex min-h-0 flex-col gap-3 overflow-y-auto pr-1 text-xs lg:col-span-5">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-4 sm:p-5 lg:grid-cols-12 lg:overflow-hidden">
+          <fieldset disabled={disabled} className="flex min-h-0 flex-col gap-3 pr-1 text-xs lg:col-span-5 lg:overflow-y-auto">
             <div>
               <label className="mb-1 block text-muted">服务域名 *</label>
               <input

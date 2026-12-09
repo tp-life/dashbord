@@ -172,14 +172,18 @@ func renderReverseProxy(target string, ws bool, indent string) string {
 // Apply writes /etc/caddy/conf.d/<slug>.caddy, validates via `caddy validate`, and reloads Caddy.
 // If validation OR reload fails, it automatically restores the previous snippet and returns detailed diagnostics.
 func Apply(client *sshkit.Client, d *store.Deployment, onLog func(string)) error {
+	return ApplySite(client, d.CaddyKey(), RenderSnippet(d), onLog)
+}
+
+// ApplySite writes /etc/caddy/conf.d/<slug>.caddy, validates the whole Caddyfile and reloads Caddy,
+// restoring the previous site file when validation or the reload fails.
+func ApplySite(client *sshkit.Client, slug, snippet string, onLog func(string)) error {
 	logf := func(format string, args ...any) {
 		if onLog != nil {
 			onLog(fmt.Sprintf(format, args...))
 		}
 	}
 
-	snippet := RenderSnippet(d)
-	slug := d.CaddyKey()
 	confPath := fmt.Sprintf("/etc/caddy/conf.d/%s.caddy", slug)
 	backupPath := fmt.Sprintf("/tmp/dashbord-caddy-bak-%s.caddy", slug)
 
