@@ -1,5 +1,9 @@
 # Dashbord 外部连接器动态 UI 注入架构设计方案
 
+> 修订记录
+> - v1：初稿。
+> - v2（2026-12-09）：评审后修订——去掉 `command` 进程托管（改为「生成系统服务」交给 `localsvc`）、去掉 `hybrid` 与 `connector_kv`、iframe 降为后期能力并重做鉴权、新增本机信任确认与 `scope`（共享实例 / 每机一份）、重写多端同步设计、新增「安装与启动」章节（§4）、补齐服务器模式 SSRF 门控与反代安全细节、阶段重排。
+
 ## 1. 背景、目标与架构定位
 
 ### 1.1 问题背景
@@ -15,34 +19,38 @@ Dashbord 当前有两类扩展机制：
 
 ### 1.2 核心目标
 
-让**外部程序能够自行托管并向 Dashbord 注入 UI 界面**，实现「后端逻辑与数据存储完全归外部程序自主掌控，Dashbord 只负责连接代理、进程托管、宿主壳层集成与权限治理」：
+让**外部程序能够自行托管并向 Dashbord 注入 UI 界面**，实现「后端逻辑与数据存储完全归外部程序自主掌控，Dashbord 只负责连接代理、宿主壳层集成、权限治理与（经 `localsvc` 的）服务控制」：
 
 * **支持动态添加任意外部连接器**：用户只需在扩展中心填写外部程序地址与可选凭据，Dashbord 后端主动拉取清单即可发现其页面、组件与能力，无需修改 Dashbord 源码。
-* **外部 UI 自由操作原始程序存储**：注入的 UI 通过 Dashbord 后端同源反代通道直接读写原始外部程序的 API（JSON / 表单 / 文件上传 / SSE / WebSocket），业务数据的存储（数据库、文件、配置等）完全由原始程序负责。
-* **兼容并渐进支持现有内置连接器**：架构上允许 `proxyd`、`tailscale` 等内置 Go 连接器按需由上游暴露的外部 UI 覆盖，缺省平滑回退到内置 React UI；首期保持 `proxyd` / `tailscale` 现有界面不变，聚焦通用框架与官方示例落地。
-* **复用现有前端插件运行时**：ESM + Shadow DOM 作为默认 UI 承载底座，使外部连接器界面与 Dashbord 主题、二级侧栏、工作台和命令面板原生融合；同时支持 **iframe 兜底模式**，兼容已有完整独立 Web 后台的外部程序。
+* **外部 UI 自由操作原始程序存储**：注入的 UI 通过 Dashbord 后端同源反代通道读写原始外部程序的 API（JSON / 表单 / 文件上传 / SSE，后期 WebSocket），业务数据（数据库、文件、配置等）完全由原始程序负责。**Dashbord 不为连接器提供额外的业务存储**。
+* **复用现有前端插件运行时**：ESM + Shadow DOM 作为 UI 承载底座，使外部连接器界面与 Dashbord 主题、二级侧栏、工作台和命令面板原生融合。iframe 模式作为后期能力（§3.4）。
+* **内置连接器渐进兼容**：预留 `ExternalUIProvider` 接口，首期 `proxyd` / `tailscale` 界面不变。
 
 ### 1.3 与「前端插件」的边界划分
 
 | 维度 | 前端插件（`plugins`） | 外部连接器（`connectors`） |
 | --- | --- | --- |
 | 后端进程 | 无（纯浏览器侧 ESM + 宿主代理） | 独立运行的服务进程（本机 / 局域网 / 远程） |
-| 业务数据存储 | Dashbord 宿主 `ctx.storage`（受配额约束） | **原始外部程序自主存储**（数据库、磁盘、配置等） |
+| 业务数据存储 | Dashbord 宿主 `ctx.storage`（受配额约束） | **原始外部程序自主存储** |
 | UI 托管方式 | 静态包安装到 `~/.dashbord/plugins` | 外部程序自身托管，Dashbord 同源反代并缓存清单 |
-| 进程管理 | 无 | 支持绑定系统服务（systemd/launchd/brew/docker）或由 Dashbord 直接启动命令拉起 |
-| 典型场景 | 番茄钟、热力图、轻量效率小工具 | 代理核心、下载器、自研守护进程、HomeLab 管理后台 |
+| 进程生命周期 | 无 | **不归 Dashbord**：用户自管 / 绑定系统服务 / 由 Dashbord 生成系统服务后交给 init 系统（§4） |
+| 典型场景 | 番茄钟、热力图、轻量效率小工具 | 下载器、自研守护进程、HomeLab 管理后台 |
 
 ### 1.4 安全与信任模型
 
-沿用 Dashbord 前端插件的**同页信任模型（Obsidian 风格）**：
+沿用前端插件的**同页信任模型（Obsidian 风格）**，并增加**按设备的信任确认**：
 
-* **信任前提**：ESM 模式下的连接器 UI 与面板运行在同源页面，启用即代表用户信任该外部程序；只应接入用户自己运行或可信来源的外部程序。
+* **信任前提**：ESM 连接器 UI 运行在面板同源页面，可以做面板能做的一切。启用即代表用户信任该外部程序；只应接入自己运行或可信来源的程序。
+* **本机信任确认（Per-device Trust）**：信任是「这台设备 × 这个有效地址 × 这个清单身份」三者绑定的本机状态，**不随同步传播**：
+  - 任何连接器在一台设备上首次加载 ESM 前，必须在该设备上点过一次「在本机启用」（本机新建时即视为确认）。
+  - 信任记录 `trusted_url`（确认时的有效地址）与 `expected_manifest_id`；有效地址变化（远端改了 `base_url`、本机改了覆盖地址）或上游清单 `id` 与预期不符时，自动退回「待确认」，不加载任何代码。
+  - 目的：防止同步过来的登记在另一台设备 / 另一个网络环境下，把同一个地址解析到别的机器并在同源执行其脚本。
 * **权限边界**：
-  - 连接器 UI **默认免授权**享有全部 UI 扩展点以及 `ctx.connector` 专属通道（仅限反代访问**它自己绑定的那一个上游外部程序**，含 HTTP/SSE/WebSocket 与关联服务控制）。
-  - 连接器 UI 如需访问 Dashbord 跨模块宿主能力（通知、任务托盘、活动、日程、待办、笔记、AI、KV 存储、或除自身之外的第三方域名 `ctx.net.fetch`），必须在清单中声明 `permissions` / `host_permissions`，由用户在接入或清单增权时显式批准，且可随时撤销。
-* **凭据与网络隔离**：上游认证凭据（Bearer Token / Basic Auth / 自定义 Header）仅加密保存在 Dashbord 后端，由反代自动注入，浏览器端永不接触明文凭据；同时外部程序无需开放公网或配置 CORS。
-* **iframe 同源提示**：`iframe` 模式经 Dashbord 同源反代解决远程访问与鉴权问题；默认启用 `sandbox="allow-scripts allow-forms allow-downloads allow-popups"`（不默认授予 `allow-same-origin`，仅当上游 Web 应用依赖本地存储/同源特性且清单显式声明 `allow_same_origin: true` 时在接入页醒目提示并由用户确认）。
-* **安全模式逃生舱**：URL 携带 `?safe_mode=1` 时同时跳过所有前端插件与动态连接器 ESM 的激活，确保异常外部脚本不会阻塞面板进入扩展中心禁用或移除该连接器。
+  - 连接器 UI **默认免授权**享有全部 UI 扩展点与 `ctx.connector` 专属通道（仅限反代访问**它自己绑定的那一个上游**，以及对清单声明且用户绑定的服务做启停）。
+  - 访问 Dashbord 跨模块宿主能力（通知、任务托盘、活动、日程、待办、笔记、AI、或第三方域名 `ctx.net.fetch`）必须在清单声明 `permissions` / `host_permissions`，由用户批准，可随时撤销。
+* **凭据与网络隔离**：上游认证凭据仅加密保存在 Dashbord 后端，由反代注入，浏览器端永不接触明文；外部程序无需开放公网或配置 CORS。
+* **服务器模式 SSRF 门控**：动态连接器的上游地址若为 loopback / 私网 / 云元数据地址，受 `features.CapPrivateNet` 约束（与插件 `net.fetch` 同一判定）；服务器模式未放开时，添加向导与反代均拒绝此类地址并给出原因。
+* **安全模式逃生舱**：`?safe_mode=1` 同时跳过所有前端插件与动态连接器 ESM 的激活（复用 `web/src/plugins/store.ts` 的 `SAFE_MODE`）。
 
 ---
 
@@ -57,11 +65,12 @@ GET <base_url><manifest_path>
 Accept: application/json
 ```
 
-外部程序返回清单 JSON（大小上限 `256 KiB`），并建议返回 `ETag` 或清单内的 `ui.revision` / `version` 用于变更检测。
+* 清单大小上限 `256 KiB`，超时 `5s`；**不跟随跨主机重定向**（同主机重定向最多 3 次）。
+* 建议上游返回 `ETag`，或在清单中提供 `ui.revision`，用于变更检测。
 
-### 2.2 清单完整 Schema（`dashbord-connector.json`）
+### 2.2 清单 Schema（`dashbord-connector.json`）
 
-清单结构与 `internal/plugins/manifest.go` 高度同构，直接复用 `Contributes`、`SettingField` 与 `permissions` 定义，新增连接器专属字段（`health_path`、`api_prefix`、`ui`、`services`）：
+与 `internal/plugins/manifest.go` 同构，复用 `Contributes`、`SettingField` 与 `permissions` 定义，新增连接器专属字段（`health_path`、`api_prefix`、`ui`、`services`、`install`）：
 
 ```json
 {
@@ -88,76 +97,58 @@ Accept: application/json
   },
 
   "contributes": {
-    "page": {
-      "title": "My Tool",
-      "icon": "terminal",
-      "sub": "外部工具"
-    },
+    "page": { "title": "My Tool", "icon": "terminal", "sub": "外部工具" },
     "widgets": [
-      {
-        "id": "overview",
-        "title": "运行概览",
-        "description": "展示队列与存储使用情况",
-        "default_span": 6,
-        "allow_side": true
-      }
+      { "id": "overview", "title": "运行概览", "default_span": 6, "allow_side": true }
     ],
-    "right_dock": {
-      "title": "实时日志",
-      "icon": "activity",
-      "default_width": 340,
-      "persistent": true
-    },
-    "note_references": [
-      { "kind": "record", "label": "外部记录", "mode": "block" }
-    ]
+    "right_dock": { "title": "实时日志", "icon": "activity", "default_width": 340, "persistent": true },
+    "note_references": [ { "kind": "record", "label": "外部记录", "mode": "block" } ]
   },
 
   "permissions": ["notify", "tasks"],
   "host_permissions": [],
-  "settings_schema": [
-    {
-      "key": "poll_interval_sec",
-      "type": "number",
-      "label": "页面轮询间隔（秒）",
-      "default": 5,
-      "min": 1,
-      "max": 60
-    }
-  ],
 
   "services": [
-    {
-      "kind": "systemd",
-      "scope": "user",
-      "ref": "my-tool.service",
-      "name": "My Tool 服务"
-    }
-  ]
+    { "kind": "systemd", "scope": "user", "ref": "my-tool.service", "name": "My Tool 服务" }
+  ],
+
+  "install": {
+    "docs": "https://github.com/owner/my-tool#install",
+    "methods": [
+      { "kind": "docker", "image": "ghcr.io/owner/my-tool:1.2.0", "ports": ["9090:9090"] },
+      { "kind": "brew", "formula": "owner/tap/my-tool" },
+      { "kind": "github_release", "repo": "owner/my-tool", "asset": "my-tool_{os}_{arch}.tar.gz", "bin": "my-tool", "args": ["serve", "--addr", "127.0.0.1:9090"] }
+    ]
+  }
 }
 ```
 
-#### `ui` 模式说明
+> 说明：
+> - 去掉 `settings_schema`：连接器的配置属于外部程序自身，由其 UI 通过 `ctx.connector.fetch` 读写，Dashbord 不代存。
+> - `services` 是「建议绑定的系统服务」提示，用户在本机确认后才写入本机绑定。
+> - `install` 仅为**安装提示**，Dashbord 不会因同步或清单刷新自动执行（§4.3）。
+
+#### `ui` 字段
 
 | 字段 | 说明 |
 | --- | --- |
-| `ui.mode` | `"esm"`（默认，推荐）\| `"iframe"` \| `"hybrid"`（主页面用 iframe，工作台 Widget / 右侧栏 / 命令用轻量 ESM） |
-| `ui.base_path` | ESM 资源在外部程序中的根路径（如 `"/dashbord-ui"`），`entry`、`style`、`icon` 及 `ctx.asset(...)` 均相对于此路径解析 |
-| `ui.entry` | ESM 入口相对路径（`mode` 为 `esm` 或 `hybrid` 时必填） |
-| `ui.style` | 可选样式表相对路径，默认注入 Shadow DOM |
-| `ui.shadow_dom` | 默认 `true`；设为 `false` 时挂载到 Light DOM |
-| `ui.iframe_path` | `mode` 为 `iframe` 或 `hybrid` 时的嵌入路径（如 `"/"` 或 `"/ui/"`） |
-| `ui.allow_same_origin` | 仅 `iframe` 有效，默认 `false`；设为 `true` 时接入向导会明确提示并由用户确认 |
-| `ui.revision` | 可选静态资源版本号/哈希；缺省时后端退化为结合 `version` 与上游 `ETag` 生成缓存破坏版本号 |
+| `ui.mode` | `"esm"`（默认，首期唯一支持）\| `"iframe"`（后期，§3.4） |
+| `ui.base_path` | ESM 资源在外部程序中的根路径；`entry`、`style`、`icon`、`ctx.asset(...)` 相对其解析 |
+| `ui.entry` | ESM 入口相对路径（`esm` 必填） |
+| `ui.style` | 可选样式表，默认注入 Shadow DOM |
+| `ui.shadow_dom` | 默认 `true`；`false` 时挂载到 Light DOM |
+| `ui.iframe_path` | `iframe` 模式的嵌入路径（后期） |
+| `ui.revision` | 可选静态资源版本号/哈希；缺省时由 `version` + 上游 `ETag` 生成缓存破坏版本号 |
 
 #### 校验规则
 
 1. **ID 合法性与防冲突**：
-   - `id` 遵循 `^[a-z0-9][a-z0-9-]{1,47}$`。
-   - 禁止与系统保留词（复用 `internal/plugins/manifest.go` 的 `reservedIDs`）、已注册的内置连接器（`proxyd`、`tailscale`）以及已安装前端插件的 `id` 冲突（仅内置连接器启用「外部 UI 覆盖」时允许与自身 ID 匹配）。
-   - 允许用户在接入时自定义本地别名 ID（当同一外部程序在多台机器运行多个实例时，如 `my-tool-home`、`my-tool-vps`）。
-2. **路径安全**：`health_path`、`api_prefix`、`ui.base_path`、`ui.iframe_path` 必须以 `/` 开头且禁止 `..` 与 scheme 注入；`entry`/`style` 必须为相对路径（同 `relPathRe`）。
-3. **版本检测**：清单变化判定键 `manifest_sig = hash(version, ui.revision, raw_manifest_json)`。
+   - 清单 `id` 遵循 `^[a-z0-9][a-z0-9-]{1,47}$`，记录为 `expected_manifest_id`。
+   - 本地连接器 ID（路由、模块、同步自然键）默认等于清单 `id`；同一程序接入多个实例时由用户改为别名（如 `my-tool-nas`）。
+   - 本地 ID 禁止与 `reservedIDs`、内置连接器（`proxyd`、`tailscale`）、已安装前端插件 ID 冲突。
+2. **路径安全**：`health_path`、`api_prefix`、`ui.base_path`、`ui.iframe_path` 必须以 `/` 开头，禁止 `..` 与 scheme 注入；`entry`/`style` 必须为相对路径（同 `relPathRe`）。
+3. **`install` 校验**：`docker.image` 必须为显式 tag 或 digest（禁止裸 `latest`）；`github_release.repo` 为 `owner/name`；不接受任意脚本 URL。
+4. **版本检测**：`manifest_sig = hash(version, ui.revision, raw_manifest_json)`。
 
 ---
 
@@ -165,146 +156,47 @@ Accept: application/json
 
 ### 3.1 上游认证方式
 
-扩展现有 `connector.HTTPClient`（[httpclient.go](file:///home/tp/Work/dashbord/internal/connector/httpclient.go)），支持四种认证配置：
+扩展现有 `connector.HTTPClient`（`internal/connector/httpclient.go`）：
 
-| `auth_type` | 说明 | 凭据字段（加密存 `secrets`） |
-| --- | --- | --- |
-| `none` | 无认证 | — |
-| `bearer` | `Authorization: Bearer <token>` | `token` |
-| `basic` | HTTP Basic Auth | `username`（明文设置）+ `password` |
-| `header` | 自定义认证头（如 `X-API-Key`） | `header_name`（明文设置）+ `header_value` |
+| `auth_type` | 说明 | 明文设置 | 加密凭据 |
+| --- | --- | --- | --- |
+| `none` | 无认证 | — | — |
+| `bearer` | `Authorization: Bearer <token>` | — | `token` |
+| `basic` | HTTP Basic Auth | `username` | `password` |
+| `header` | 自定义认证头（如 `X-API-Key`） | `header_name` | `header_value` |
 
 ### 3.2 API 透明反向代理（`/api/x/{id}/*`）
 
-* **路由挂载**：`connector.Manager` 将固定静态路由改为支持动态查表的通配路由 `/x/{id}` 与 `/x/{id}/*`：
-  - 先查内置连接器 `builtin[id]`；未命中则查动态连接器 `dynamic[id]`。
-  - 若连接器未启用返回 `409 Conflict`；若不存在返回 `404`。
+* **路由挂载**：`connector.Manager` 的 `/x/{id}` 改为通配查表：先查内置 `builtin[id]`，再查动态 `dynamic[id]`。不存在 → `404`；未启用或本机未确认信任 → `409`（带「去扩展中心启用」提示）。
 * **转发规则**：
-  - 将 `/api/x/{id}/{rest}` 转发至 `<base_url><api_prefix>/{rest}`（保留原始 QueryString、Method、Content-Type 与请求体，流式转发不强行缓冲，支持大文件上传与分块请求）。
-  - 自动附加连接器配置的认证头；剥离浏览器 `Cookie`、`Origin`、`Referer`、`X-Dashbord-*`，丢弃上游响应中的 `Set-Cookie`（避免污染 Dashbord 会话 Cookie）。
-  - 设置 `FlushInterval: -1`（支持 SSE 逐事件立即推送）。
-  - **WebSocket 透传**：当请求携带 `Connection: Upgrade` 与 `Upgrade: websocket` 时，使用后端 WebSocket 双向隧道代理至上游 `ws(s)://<host><api_prefix>/{rest}`，并同样自动注入上游认证头（可复用 `internal/integrations/proxyd` 现有的 WebSocket 代理模式）。
+  - `/api/x/{id}/{rest}` → `<effective_base_url><api_prefix>/{rest}`，保留 QueryString、Method、Content-Type 与请求体，流式转发不缓冲。
+  - **请求头剥离**：`Cookie`、`Authorization`、`Origin`、`Referer`、`X-Dashbord-*`、`X-Forwarded-*`（由宿主重新设置），然后注入连接器认证头。
+  - **响应头剥离**：`Set-Cookie`、`Access-Control-*`。
+  - `FlushInterval: -1` 支持 SSE 逐事件推送。
+  - 限额：非流式响应体上限 `64 MiB`、请求头超时 `30s`；SSE 与文件下载不设总时长上限但跟随客户端断开取消。
+* **WebSocket 透传（Phase 3）**：`Upgrade: websocket` 时建立双向隧道至上游并注入认证头；**必须校验 `Origin` 为本面板来源**以防跨站 WebSocket 劫持（参考 `internal/integrations/proxyd/terminal.go` 现有模式）。
+* **SSRF 门控**：每次转发前用与插件 `net.fetch` 相同的地址判定（含 DNS 解析后的 IP），未放开 `CapPrivateNet` 时拒绝私网目标。
 
-### 3.3 UI 静态资源与 iframe 反代（`module.RootMounter`）
+### 3.3 ESM 静态资源（`module.RootMounter`）
 
-参考 `internal/plugins/module.go` 与 `internal/core/server.go` 的 `RootMounter` 机制，`connector.Manager` 实现 `MountRoot(r chi.Router, authMiddleware func(http.Handler) http.Handler)`，所有连接器前端资源均受面板会话鉴权保护：
+`connector.Manager` 实现 `MountRoot`，所有资源受面板会话鉴权保护：
 
-1. **ESM 资源路径**：`GET /connectors-ui/{id}/{rev}/*`
-   - 校验 `id` 存在且已启用，将 `*` 规范化防路径穿越后反代至 `<base_url><ui.base_path>/*`。
-   - 保留/规范 `Content-Type`（`.js`/`.mjs` 强制 `application/javascript; charset=utf-8`，`.css` 为 `text/css; charset=utf-8`），设置 `X-Content-Type-Options: nosniff`。
-   - 非开发模式且 `{rev}` 非 `dev` 时允许短缓存；开发模式或 `rev` 变化时设置 `Cache-Control: no-store`。
-2. **iframe 嵌入路径**：`ALL /connectors-embed/{id}/*`
-   - 反代至 `<base_url><ui.iframe_path>/*`（同样支持 HTTP、SSE 与 WebSocket）。
-   - 自动注入 `X-Forwarded-Prefix: /connectors-embed/{id}`、`X-Forwarded-Proto`、`X-Forwarded-Host`。
-   - 自动注入上游认证头；剥离上游响应中阻止嵌入的 `X-Frame-Options` 与 `frame-ancestors` 指令，同时丢弃与面板冲突的 `Set-Cookie`（或按路径限定 `Path=/connectors-embed/{id}/`）。
+* `GET /connectors-ui/{id}/{rev}/*`
+  - 校验 `id` 存在、本机已启用且已确认信任；规范化 `*` 防路径穿越后反代至 `<effective_base_url><ui.base_path>/*`。
+  - `.js`/`.mjs` 强制 `application/javascript; charset=utf-8`，`.css` 为 `text/css; charset=utf-8`，设置 `X-Content-Type-Options: nosniff`。
+  - 非开发模式短缓存；开发模式或 `rev` 变化时 `Cache-Control: no-store`。
 
----
+### 3.4 iframe 模式（Phase 3，需先解决鉴权）
 
-## 4. 进程托管与运行态管理
+已知问题与约束，作为实现前置条件：
 
-外部连接器支持三种互相解耦的运行模式，同一套协议无缝适用：
+1. **会话 Cookie 是 `SameSite=Strict`**（`internal/core/auth.go`）。默认 sandbox 不含 `allow-same-origin` 时 iframe 为不透明源，其内部 fetch/XHR 视为跨站、不携带会话 Cookie，上游页面的 API 请求会全部 401。
+   - 方案：`/connectors-embed/{id}/` 首次导航时由宿主签发**按路径限定的短期嵌入 Cookie**（`Path=/connectors-embed/{id}/`、`SameSite=None; Secure`、仅对该连接器嵌入路径有效、不具备主会话能力），嵌入反代只认这个 Cookie。
+2. **子路径挂载**：多数 SPA 写死绝对路径（`/assets/`、`/api/`），不认 `X-Forwarded-Prefix`。清单必须显式声明 `ui.iframe_base_path_aware: true` 才允许 iframe 模式；否则只提供「经反代在新标签页打开」。不做 HTML 重写。
+3. **`allow-same-origin` 等于完全信任**：同源 + 脚本即可操作父页面、调用全部 `/api`。不作为可选开关提供；需要同源特性的上游应改用 ESM。
+4. 剥离 `X-Frame-Options` / `frame-ancestors` 仅限嵌入路径。
 
-| 运行模式（`runtime_mode`） | 适用场景 | 启停与日志能力 |
-| --- | --- | --- |
-| `external`（默认） | 远程机器、Docker 外部容器、用户自行启动的进程 | 仅 HTTP 探活，不干预进程 |
-| `service` | 已配置 systemd / launchd / brew / docker 的本机服务 | 复用现有 `localsvc`（`ServiceRef`），支持启动/停止/重启与系统服务日志 |
-| `command` | 轻量本机可执行文件 / 脚本（不想写 systemd unit） | 由 Dashbord `ProcessSupervisor` 直接拉起、优雅停机并捕获环形日志 |
-
-### 4.1 `ProcessSupervisor`（`internal/connector/process.go`）
-
-仅在本机具备本地服务能力（`features.CapLocalServices` 可用，尊重 `server-mode` 能力门控）时启用 `command` 模式：
-
-* **配置字段**（仅保存在本机覆盖表，严禁同步）：
-  - `command`：可执行文件路径或命令名（支持 `~/` 展开）
-  - `args`：`[]string` 参数列表（数组存储，禁止 shell 拼接注入）
-  - `workdir`：工作目录（可选，默认进程所在目录）
-  - `env`：附加环境变量（含敏感键值加密存储）
-  - `auto_start`：`bool`，是否随 Dashbord 启动自动拉起
-* **生命周期**：
-  - `Start(id)`：使用 `exec.CommandContext`（独立进程组 `Setpgid: true`）拉起进程，异步采集 `stdout` / `stderr` 写入环形缓冲（最近 1000 行，每行带时间戳与流标记），发布 `connector.service` 事件。
-  - `Stop(id)`：先向进程组发送 `SIGTERM`，等待最多 `10s` 优雅退出，超时再发 `SIGKILL`。
-  - `Restart(id)`：`Stop` → `Start`，随后触发一次健康检查与清单刷新。
-  - **Dashbord 退出清理**：在 `Manager.Close()` 中并发对所有托管运行中的子进程执行优雅停机，防止产生孤儿进程。
-* **日志查看**：
-  - `GET /api/connectors/{id}/logs`：返回最近缓冲日志快照。
-  - `GET /api/connectors/{id}/logs/stream`：SSE 实时增量日志流，供扩展中心与连接器离线页展示。
-
----
-
-## 5. 后端数据模型、状态机与接口设计
-
-### 5.1 SQLite 表结构（严格区分便携配置与本机配置）
-
-为天然满足多端同步「便携配置同步、本机路径与进程命令隔离」原则，将动态连接器拆分为**便携主表**、**本机运行表**与**独立 KV 表**：
-
-```sql
--- 1. 动态连接器便携配置表（参与 connectors 模块多端同步）
-CREATE TABLE IF NOT EXISTS dynamic_connectors (
-    id                 TEXT PRIMARY KEY,          -- 连接器路由与模块 ID（自然键）
-    name               TEXT NOT NULL DEFAULT '',  -- 用户可覆写的显示名
-    base_url           TEXT NOT NULL DEFAULT '',  -- 上游基础地址（如 http://127.0.0.1:9090）
-    manifest_path      TEXT NOT NULL DEFAULT '/.well-known/dashbord-connector.json',
-    auth_type          TEXT NOT NULL DEFAULT 'none', -- none | bearer | basic | header
-    settings_enc       TEXT NOT NULL DEFAULT '',  -- 加密 JSON：{username, header_name, custom_settings}
-    secrets_enc        TEXT NOT NULL DEFAULT '',  -- 加密 JSON：{token, password, header_value, custom_secrets}
-    enabled            INTEGER NOT NULL DEFAULT 1,
-    granted_perms_json TEXT NOT NULL DEFAULT '[]',
-    granted_hosts_json TEXT NOT NULL DEFAULT '[]',
-    allow_iframe_same_origin INTEGER NOT NULL DEFAULT 0,
-    created_at         DATETIME NOT NULL,
-    updated_at         DATETIME NOT NULL
-);
-
--- 2. 动态连接器本机运行态与缓存表（严禁同步，严格仅限本机）
-CREATE TABLE IF NOT EXISTS dynamic_connector_local (
-    connector_id        TEXT PRIMARY KEY,         -- 弱关联 dynamic_connectors.id（不设硬外键，防同步乱序）
-    override_base_url   TEXT NOT NULL DEFAULT '', -- 可选：本机覆盖远端 URL（例如本机连 127.0.0.1 而他端连局域网 IP）
-    runtime_mode        TEXT NOT NULL DEFAULT 'external', -- external | service | command
-    service_ref_json    TEXT NOT NULL DEFAULT '', -- JSON: connector.ServiceRef
-    command_enc         TEXT NOT NULL DEFAULT '', -- 加密 JSON: {command, args, workdir, env, auto_start}
-    dev_mode            INTEGER NOT NULL DEFAULT 0,
-    allow_local_network INTEGER NOT NULL DEFAULT 0, -- 供 ctx.net.fetch 访问额外本机/局域网地址
-    cached_manifest_json TEXT NOT NULL DEFAULT '', -- 最近一次成功拉取的清单 JSON（离线占位用）
-    manifest_etag       TEXT NOT NULL DEFAULT '',
-    manifest_sig        TEXT NOT NULL DEFAULT '',
-    pending_perms_json  TEXT NOT NULL DEFAULT '[]', -- 上游升级新增的待审批权限
-    pending_hosts_json  TEXT NOT NULL DEFAULT '[]',
-    ui_nonce            INTEGER NOT NULL DEFAULT 1, -- 每次清单/UI 变更或手动重载自增
-    manifest_fetched_at DATETIME,
-    updated_at          DATETIME NOT NULL
-);
-
--- 3. 连接器 UI 私有键值存储（仅在连接器申请 storage 权限时使用；与插件 KV 同构）
-CREATE TABLE IF NOT EXISTS connector_kv (
-    connector_id TEXT NOT NULL,
-    key          TEXT NOT NULL,
-    value_enc    TEXT NOT NULL DEFAULT '',
-    is_secret    INTEGER NOT NULL DEFAULT 0,
-    local_only   INTEGER NOT NULL DEFAULT 0,
-    updated_at   DATETIME NOT NULL,
-    PRIMARY KEY (connector_id, key)
-);
-```
-
-> **设计要点**：
-> - `dynamic_connector_local` 不依赖 `FOREIGN KEY ... ON DELETE CASCADE`，避免同步删除/重建主记录时误删本机启动命令和本机覆盖地址；删除连接器时仅在本地用户主动删除操作中一并清理。
-> - `override_base_url` 允许同一连接器在不同设备使用不同地址（例如主机 A 用 `http://127.0.0.1:9090`，主机 B 通过 Tailscale 用 `http://100.64.0.10:9090`），既同步了连接器元信息与凭据，又不破坏本机连接。
-
-### 5.2 清单缓存、热更新与权限变更状态机
-
-健康检查循环（每 30 秒，以及保存配置/启动进程/点击「刷新」时）对已启用的动态连接器执行：
-
-1. 请求 `<effective_base_url><health_path>`（若 `health_path` 未声明则直接请求 `manifest_path`）更新健康态 `ok` / `error`。
-2. 当状态由离线变为在线、或距离上次拉取清单超过间隔（或收到手动刷新）时，携带 `If-None-Match: <manifest_etag>` 拉取清单：
-   - `304 Not Modified`：无变更。
-   - `200 OK`：校验新清单并计算 `manifest_sig`：
-     - **权限未扩容**（新清单 `permissions` ⊆ `granted_perms` 且 `host_permissions` ⊆ `granted_hosts`）：立即更新 `cached_manifest_json` 与 `manifest_sig`，递增 `ui_nonce`，发布 `connectors.changed` SSE 事件 → 前端自动热重载新版 UI。
-     - **权限发生扩容**：将新增权限差集写入 `pending_perms_json` / `pending_hosts_json`，**仅以已授权子集继续运行旧权限边界**，并发布通知提醒用户到扩展中心确认新增权限（审批通过后写回 `granted_perms_json` 并触发重载）。
-3. **离线降级**：健康检查失败时保留 `cached_manifest_json` 不清空，前端仍可渲染侧栏入口与工作台离线占位卡片，并提供「启动服务 / 重试连接 / 查看日志 / 配置」操作。
-
-### 5.3 内置连接器 UI 覆盖机制（为 `proxyd` 等预留）
-
-在 `internal/connector` 中定义可选接口：
+### 3.5 内置连接器 UI 覆盖（预留接口，不纳入首期验收）
 
 ```go
 // ExternalUIProvider may be implemented by a builtin Integration whose upstream process
@@ -314,26 +206,154 @@ type ExternalUIProvider interface {
 }
 ```
 
-* 当内置连接器实现该接口且用户开启「优先使用外部程序自带 UI」（或在探活时检测到上游提供合法清单）时，`Manager` 复用同一套清单缓存与 `/connectors-ui/{id}/{rev}/*` 反代；
-* 当上游未提供清单、版本不兼容或连接器处于离线状态时，前端自动回退到 `CONNECTOR_MODULES[id]` 的内置 React 组件，保证零回归风险。
+上游未提供清单、版本不兼容或离线时，前端回退到 `CONNECTOR_MODULES[id]` 的内置 React 组件。
 
-### 5.4 后端 HTTP API 列表
+---
+
+## 4. 外部工具的安装与启动
+
+### 4.1 原则
+
+* **Dashbord 不直接托管外部工具进程**（与「停用接入只断开、不停止进程」的既有约定一致）：不做子进程拉起，Dashbord 重启/自更新不影响任何外部工具。
+* 所有启停只经 `localsvc`（systemd / launchd / brew / docker），且仅限用户在本机显式绑定的服务。
+* **同步永不触发安装或启动**：同步只传「我在用这个工具」的登记信息；任何设备上的安装、服务创建、启动都必须由该设备上的用户点击触发。
+
+### 4.2 三种启动方式（`runtime_mode`，本机字段，不同步）
+
+| 方式 | 适用 | Dashbord 做什么 |
+| --- | --- | --- |
+| `external`（默认） | 远程/NAS 上的共享实例、用户自己用 docker compose 或其他方式运行 | 只做 HTTP 探活 |
+| `service` | 本机已有 systemd / launchd / brew / docker 服务 | 绑定 `ServiceRef`，经 `localsvc` 启动/停止/重启/看日志；清单 `services` 作为默认建议 |
+| `service` +「为它创建服务」 | 本机只有一个可执行文件，用户不想手写 unit | 见下文；生成后与上一行完全相同 |
+
+**「为它创建服务」**（受 `CapLocalServices` 门控；服务器模式默认受限）：
+
+1. 用户填写：可执行文件（支持 `~/`）、参数数组（不拼 shell）、工作目录、环境变量、「开机自启」。
+2. Dashbord 复用 `internal/autostart` 的单元生成能力写出：
+   - Linux：`~/.config/systemd/user/dashbord-connector-<id>.service`，环境变量写入同目录 `0600` 的 `EnvironmentFile`，不写进 unit 正文；开机自启 = `systemctl --user enable`，未开启 linger 时提示（与 Dashbord 自启动的 linger 提示一致）。
+   - macOS：`~/Library/LaunchAgents/com.dashbord.connector.<id>.plist`。
+   - 其他平台：不提供，仅允许 `external`。
+3. 写完即把生成的单元作为 `ServiceRef` 绑定，之后走普通 `service` 流程。进程属于 init 系统，不是 Dashbord 的子进程。
+4. 生成参数保存在本机表 `service_spec_json`（便于「编辑后重新生成」），**不同步**（含本机路径）。
+5. 删除连接器时，弹窗提供默认不勾选的「同时停止并删除生成的服务单元」；只对 `dashbord-connector-*` 前缀的、由本机生成的单元生效。
+
+### 4.3 安装
+
+* **Phase 1**：只展示清单 `install` 中的提示——文档链接，以及按平台渲染的可复制命令（`docker run ...`、`brew install ...`、Release 下载地址）。
+* **Phase 4（可选）一键安装**：仅支持声明式方法，受 `CapLocalInstall` 门控，执行前完整展示将要做的事：
+  - `docker`：拉取镜像并创建容器（固定 tag/digest），完成后绑定为 `docker` 服务。
+  - `brew`：`brew install <formula>`，完成后绑定 `brew services`。
+  - `github_release`：按 `{os}_{arch}` 下载资产，**校验 Release 的 sha256 摘要**，解压到 `~/.dashbord/tools/<id>/`，然后走「为它创建服务」。
+  - 不支持任意脚本（`curl | sh`）。
+
+### 4.4 跨设备时的表现
+
+| `scope` | 其他设备收到登记后 |
+| --- | --- |
+| `shared`（共享实例） | 不需要安装；点「在本机启用」后用同步来的地址探测、核对身份、确认权限即可 |
+| `per_device`（每机一份） | 显示「待在本机启用」卡片：安装提示（§4.3）+ 填本机地址（预填同步来的默认值）+ 选择启动方式（§4.2），全部由用户完成 |
+
+---
+
+## 5. 后端数据模型、状态机与接口设计
+
+### 5.1 SQLite 表结构（便携登记 / 本机状态严格分离）
+
+```sql
+-- 1. 动态连接器便携登记（参与 connectors 模块多端同步）
+CREATE TABLE IF NOT EXISTS dynamic_connectors (
+    id                   TEXT PRIMARY KEY,           -- 本地连接器 ID（路由/模块/同步自然键）
+    name                 TEXT NOT NULL DEFAULT '',
+    scope                TEXT NOT NULL DEFAULT 'shared', -- shared | per_device
+    expected_manifest_id TEXT NOT NULL DEFAULT '',   -- 上游清单 id，用于身份核对
+    base_url             TEXT NOT NULL DEFAULT '',   -- shared: 有效地址；per_device: 默认地址（仅预填）
+    manifest_path        TEXT NOT NULL DEFAULT '/.well-known/dashbord-connector.json',
+    auth_type            TEXT NOT NULL DEFAULT 'none',
+    auth_settings_json   TEXT NOT NULL DEFAULT '{}', -- 明文：{username, header_name}
+    secrets_enc          TEXT NOT NULL DEFAULT '',   -- 加密：{token, password, header_value}
+    granted_perms_json   TEXT NOT NULL DEFAULT '[]', -- 排序去重
+    granted_hosts_json   TEXT NOT NULL DEFAULT '[]',
+    install_hints_json   TEXT NOT NULL DEFAULT '{}', -- 清单 homepage + install 的快照，仅在清单 version 变化时更新
+    created_at           DATETIME NOT NULL,
+    updated_at           DATETIME NOT NULL
+);
+
+-- 2. 本机状态（严禁同步）
+CREATE TABLE IF NOT EXISTS dynamic_connector_local (
+    connector_id        TEXT PRIMARY KEY,          -- 弱关联，无硬外键
+    enabled             INTEGER NOT NULL DEFAULT 0,
+    trusted             INTEGER NOT NULL DEFAULT 0, -- 本机信任确认
+    trusted_url         TEXT NOT NULL DEFAULT '',   -- 确认时的有效地址；与当前有效地址不一致即失效
+    override_base_url   TEXT NOT NULL DEFAULT '',   -- 本机地址（per_device 必填；shared 可选覆盖）
+    runtime_mode        TEXT NOT NULL DEFAULT 'external', -- external | service
+    service_ref_json    TEXT NOT NULL DEFAULT '',   -- connector.ServiceRef
+    service_spec_json   TEXT NOT NULL DEFAULT '',   -- 「为它创建服务」的生成参数（本机路径）
+    dev_mode            INTEGER NOT NULL DEFAULT 0,
+    cached_manifest_json TEXT NOT NULL DEFAULT '',
+    manifest_etag       TEXT NOT NULL DEFAULT '',
+    manifest_sig        TEXT NOT NULL DEFAULT '',
+    ui_nonce            INTEGER NOT NULL DEFAULT 1,
+    pending_perms_json  TEXT NOT NULL DEFAULT '[]', -- 上游升级新增、待审批的权限
+    pending_hosts_json  TEXT NOT NULL DEFAULT '[]',
+    manifest_fetched_at DATETIME,
+    updated_at          DATETIME NOT NULL
+);
+```
+
+* **有效地址** `effective_base_url = override_base_url != '' ? override_base_url : (scope == 'shared' ? base_url : '')`；`per_device` 未填本机地址时连接器处于「待在本机启用」。
+* `scope` 默认推断：`base_url` 主机为 loopback（`127.0.0.0/8`、`::1`、`localhost`）时为 `per_device`，否则 `shared`；添加向导中可改。
+* 删除 v1 的 `connector_kv`：业务数据归外部程序，连接器 UI 若需轻量偏好，存到上游或走 `preferences`。
+
+### 5.2 本机状态机
+
+```
+            ┌───────────────── 远端新登记 / 本机 local 行不存在 ─────────────────┐
+            ▼                                                                   │
+   [待在本机启用]  —用户点「在本机启用」→ 探测 effective_base_url               │
+            │                         → 核对 manifest.id == expected_manifest_id │
+            │                         → 展示权限 → 确认                          │
+            ▼                                                                   │
+      [已启用·已信任] ── 有效地址变化 / 清单 id 不符 ──→ [待确认]（不加载代码）──┘
+            │  ▲
+     停用   │  │ 启用（地址未变则无需再确认）
+            ▼  │
+         [已停用]（只断开接入，不停止进程）
+```
+
+* 本机新建的连接器在向导完成时直接写入 `enabled=1, trusted=1, trusted_url=<当前有效地址>`。
+* 「待在本机启用」状态下不探活、不拉清单、不加载 ESM——服务器模式下同步记录不会触发任何对内网地址的请求。
+
+### 5.3 清单刷新、热更新与增权
+
+健康检查循环（30 秒，以及保存配置/服务启动/点击「刷新」时）仅对「已启用·已信任」的连接器执行：
+
+1. 请求 `<effective_base_url><health_path>`（未声明时请求 `manifest_path`）更新健康态。
+2. 离线转在线、超过拉取间隔或手动刷新时，带 `If-None-Match` 拉取清单：
+   - `304`：无变更。
+   - `200`：校验；`id` 与 `expected_manifest_id` 不符 → 转「待确认」。
+     - **权限未扩容**：更新缓存清单与 `manifest_sig`，`ui_nonce++`，发 `connectors.changed` → 前端热重载。
+     - **权限扩容**：差集写入 `pending_*`，**继续使用旧的缓存清单与旧 `rev` 的 UI**（不加载需要新权限的新版代码），通知用户审批；批准后写回 `granted_*`（随同步传播，§7）并重载。若上游不再提供旧 `rev` 资源，则暂停加载 UI 并显示「待审批」占位。
+3. `version` 变化时更新便携表 `install_hints_json`（并记同步变更）。
+4. **离线降级**：保留 `cached_manifest_json`，前端渲染侧栏入口与离线占位。
+
+### 5.4 后端 HTTP API
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/connectors` | 扩展返回列表，统一包含内置连接器与动态连接器（新增 `dynamic: bool`、`manifest`、`ui_mode`、`ui_nonce`、`pending_perms`、`runtime_mode`、`dev_mode` 等字段） |
-| `POST /api/connectors/dynamic/probe` | 输入 `base_url`、`manifest_path`、认证信息，后端试探拉取并校验清单，返回预览（含页面/Widget/权限/声明的 services）与状态，不落库 |
-| `POST /api/connectors/dynamic` | 创建并保存动态连接器（含初次授予权限、可选本机服务/启动命令配置） |
-| `PUT /api/connectors/dynamic/{id}` | 更新动态连接器配置（便携配置 + 本机运行配置分开落库） |
-| `DELETE /api/connectors/dynamic/{id}` | 停止托管进程（如有）并删除连接器及其本机配置与 KV |
-| `POST /api/connectors/dynamic/{id}/refresh` | 立即重拉清单、递增 `ui_nonce` 并广播重载（开发模式快捷键） |
-| `PUT /api/connectors/dynamic/{id}/permissions` | 授予或撤销单项 `permissions` / `host_permissions` / `allow_iframe_same_origin` / `allow_local_network` |
-| `GET /api/connectors/{id}/logs` | 读取托管子进程最近日志（`command` 模式） |
-| `GET /api/connectors/{id}/logs/stream` | SSE 订阅托管子进程实时日志 |
-| `ALL /api/x/{id}/*` | 透明反代到外部程序业务 API（HTTP / SSE / WebSocket，自动注入认证） |
-| `ALL /api/connector-host/v1/{id}/*` | 连接器 UI 调用 Dashbord 宿主能力的权限校验端点（复用 `internal/plugins/host.go` 的共享处理器，覆盖 KV、net.fetch、notify、tasks、activity、schedule、todos、notes、ai） |
-| `GET /connectors-ui/{id}/{rev}/*` | 经会话鉴权的 ESM 静态资源反代 |
-| `ALL /connectors-embed/{id}/*` | 经会话鉴权的 iframe Web 应用反代 |
+| `GET /api/connectors` | 统一返回内置与动态连接器（新增 `dynamic`、`scope`、`local_state`（`pending_local` / `pending_trust` / `enabled` / `disabled`）、`manifest`、`ui_nonce`、`pending_perms`、`runtime_mode`、`install_hints`、`dev_mode`） |
+| `POST /api/connectors/dynamic/probe` | 输入地址/清单路径/认证，试探拉取并校验清单，返回预览（页面/Widget/权限/services/install/推断 scope），不落库 |
+| `POST /api/connectors/dynamic` | 新建（便携登记 + 本机状态，视为本机已信任） |
+| `PUT /api/connectors/dynamic/{id}` | 更新便携配置 |
+| `PUT /api/connectors/dynamic/{id}/local` | 更新本机配置（覆盖地址、启动方式、服务绑定、开发模式、启用/停用） |
+| `POST /api/connectors/dynamic/{id}/trust` | 在本机启用/确认信任（探测 + 身份核对 + 返回待批权限，二次提交确认） |
+| `DELETE /api/connectors/dynamic/{id}` | 删除登记与本机状态；可选 `?remove_generated_service=1` |
+| `POST /api/connectors/dynamic/{id}/refresh` | 立即重拉清单、`ui_nonce++` 并广播重载 |
+| `PUT /api/connectors/dynamic/{id}/permissions` | 批准/撤销 `permissions` / `host_permissions` |
+| `POST /api/connectors/dynamic/{id}/generate-service` | 「为它创建服务」（§4.2） |
+| `POST /api/connectors/{id}/service`、`GET /api/connectors/{id}/runtime` | 复用现有服务控制与运行态接口 |
+| `ALL /api/x/{id}/*` | 透明反代到外部程序 API |
+| `ALL /api/connector-host/v1/{id}/*` | 连接器 UI 调用宿主能力的权限校验端点（复用 `internal/plugins/host.go` 处理器；不含 KV） |
+| `GET /connectors-ui/{id}/{rev}/*` | 会话鉴权的 ESM 静态资源反代 |
 
 ---
 
@@ -341,31 +361,18 @@ type ExternalUIProvider interface {
 
 ### 6.1 抽取共享 UI 挂载运行时
 
-当前 `web/src/plugins/` 已经实现了非常完整的扩展挂载与生命周期管理（[PluginMount.tsx](file:///home/tp/Work/dashbord/web/src/plugins/PluginMount.tsx)、[PluginHost.tsx](file:///home/tp/Work/dashbord/web/src/plugins/PluginHost.tsx)、[PluginWidget.tsx](file:///home/tp/Work/dashbord/web/src/plugins/PluginWidget.tsx)、[runtime.ts](file:///home/tp/Work/dashbord/web/src/plugins/runtime.ts)）。
+将 `web/src/plugins/` 运行时（`PluginMount.tsx`、`PluginHost.tsx`、`PluginWidget.tsx`、`runtime.ts`）抽象为「扩展运行时内核」，支持 `kind: 'plugin' | 'connector'`：
 
-改造思路：**不另起炉灶，将插件运行时抽象为「扩展运行时内核」**，支持两种扩展来源（`kind: 'plugin' | 'connector'`）：
+* 模块加载源：插件 `/plugins/<id>/<version>/<entry>?v=<nonce>`；连接器 `/connectors-ui/<id>/<ui_nonce>/<entry>`。
+* 宿主 API 前缀：插件 `/api/plugin-host/v1/<id>`；连接器 `/api/connector-host/v1/<id>`。
+* 复用：Shadow DOM 与 `db-*` 样式变量、`PageKeeper` 保活、`setPageNav` 与 Hash 同步、工作台 Widget（`connector:<id>:<widgetId>`）、`RightDockHost`、⌘K 命令、笔记引用、`runAsLeader`。
+* `ctx.storage` 对连接器不提供（或提供仅内存的空实现并在开发模式警告）。
 
-* **模块加载源差异**：
-  - 插件：`/plugins/<id>/<version>/<entry>?v=<nonce>`
-  - 连接器：`/connectors-ui/<id>/<ui_nonce>/<entry>`
-* **宿主 API 前缀差异**：
-  - 插件：`/api/plugin-host/v1/<id>`
-  - 连接器：`/api/connector-host/v1/<id>`
-* **复用全部 UI 挂载与桥接基础设施**：
-  - Shadow DOM 隔离容器 + `db-*` 宿主样式变量继承 + `data-theme` 实时响应
-  - `PageKeeper` Keep-Alive 保活机制（切模块不丢页面状态）
-  - `setPageNav` 二级侧栏 + URL Hash `#<id>/<tab>` 双向同步
-  - 工作台 Widget 渲染（id 命名空间 `connector:<id>:<widgetId>`，与 `plugin:<id>:<widgetId>` 平行）
-  - 右侧常驻面板 `RightDockHost` + 角标 `setRightDockBadge`
-  - ⌘K 命令面板注册、笔记引用（`chip` / `block` 快照渲染）、多标签页 Web Locks `runAsLeader`
-
-### 6.2 `DashbordConnectorContext`（Connector SDK）
-
-连接器 ESM 入口同样导出 `export function activate(ctx)` 与可选 `deactivate()`。`ctx` 继承 `DashbordPluginContext` 全部标准能力，并增加专属的 `ctx.connector` 命名空间（同步生成类型声明 `sdk/dashbord-connector-sdk.d.ts`）：
+### 6.2 `DashbordConnectorContext`
 
 ```ts
 export interface ConnectorRuntimeInfo {
-  mode: 'external' | 'service' | 'command'
+  mode: 'external' | 'service'
   state: 'running' | 'stopped' | 'failed' | 'not_installed' | 'unknown'
   services?: { kind: string; scope: string; ref: string; name: string; state: string; message?: string }[]
 }
@@ -377,145 +384,131 @@ export interface ConnectorStatusInfo {
   checked_at?: string
 }
 
-export interface DashbordConnectorContext extends DashbordPluginContext {
+export interface DashbordConnectorContext extends Omit<DashbordPluginContext, 'storage'> {
   readonly connectorId: string
   connector: {
-    /** 请求原始外部程序自身 API（自动走 /api/x/<id>/<path> 透明反代与凭据注入，支持 JSON/FormData/SSE/流式响应） */
+    /** 经 /api/x/<id>/<path> 透明反代访问外部程序 API（JSON/FormData/SSE/流式响应） */
     fetch(path: string, init?: RequestInit): Promise<Response>
-    /** 生成经 Dashbord 后端代理的 WebSocket 地址（同源 ws:// 或 wss://） */
-    wsUrl(path: string): string
-    /** 读取当前连接器健康状态 */
+    /** 读取/订阅健康状态 */
     getStatus(): ConnectorStatusInfo
-    /** 订阅连接器健康状态变化 */
     onStatusChange(cb: (status: ConnectorStatusInfo) => void): CleanupFn
-    /** 查询本机进程/服务运行态 */
+    /** 查询本机绑定服务的运行态 */
     getRuntime(): Promise<ConnectorRuntimeInfo>
-    /** 控制关联系统服务或托管子进程 */
-    controlService(action: 'start' | 'stop' | 'restart', ref?: string): Promise<ConnectorRuntimeInfo>
-    /** 打开扩展中心并聚焦当前连接器配置页 */
+    /** 控制本机已绑定的服务（经 localsvc；未绑定时报错） */
+    controlService(action: 'start' | 'stop' | 'restart'): Promise<ConnectorRuntimeInfo>
+    /** 打开扩展中心并聚焦当前连接器 */
     openSettings(): void
   }
 }
 ```
 
-### 6.3 iframe 与混合模式渲染
+`wsUrl(path)` 随 Phase 3 WebSocket 透传一并提供。类型生成到 `sdk/dashbord-connector-sdk.d.ts`。
 
-* 当连接器 `ui.mode === 'iframe'` 或 `'hybrid'` 时：
-  - 主页面由宿主渲染全高度 `<iframe src="/connectors-embed/{id}/" sandbox={...} />`，并用 `PageKeeper` 保持切换模块时不刷新 iframe。
-  - 若目标页面希望响应 Dashbord 深浅色主题或通知导航，额外提供可选轻量 `postMessage` 桥接协议（`dashbord:theme` / `dashbord:navigate`），外部程序不接入也能直接正常使用。
-  - 在 `hybrid` 模式下，主页面走 iframe，同时后台激活 `ui.entry` ESM 用于注册工作台 Widget、右侧栏与 ⌘K 命令。
+### 6.3 离线 / 待启用占位
 
-### 6.4 离线占位与降级体验
+由宿主统一渲染，不加载外部 ESM：
 
-当动态连接器启用但当前不可达（`status.state === 'error' | 'unknown'`）或离线时：
+* **待在本机启用**（同步来的登记）：侧栏灰色入口；主页面显示「来自其他设备的连接器」卡片——工具名、`scope`、安装提示（`per_device`）、「在本机启用」按钮；工作台 Widget 显示紧凑占位。
+* **待确认**（地址变化 / 身份不符）：说明原因、新旧地址对比、「重新确认」。
+* **离线**（已信任但不可达）：错误原因、目标地址、上次检查时间；绑定了服务时提供「启动 / 重启」与系统服务日志；「立即重试」「打开配置」。恢复 `ok` 后自动挂载外部 UI。
 
-* **侧栏入口保留**：基于 `cached_manifest_json` 的 `contributes.page` 保留导航图标与名称，并附加异常状态点。
-* **主页面宿主兜底卡片**：不加载失效的外部 ESM，而是由宿主渲染统一的「外部程序未连接」页面：
-  - 展示错误原因、目标地址与上次健康检查时间；
-  - 若配置了 `service` 或 `command`，直接提供**「启动服务 / 重启」**按钮与**实时日志折叠面板**；
-  - 提供「立即重试」与「打开配置」按钮；
-  - 一旦后台健康探活恢复为 `ok`，自动无缝切换并挂载外部 UI。
-* **工作台 Widget 占位**：展示紧凑的离线状态卡（连接器名 + 状态 + 快捷启动/跳转按钮），不阻塞其他工作台卡片渲染。
+### 6.4 路由、侧栏与扩展中心
 
-### 6.5 路由、侧栏与扩展中心 UI
-
-1. **路由解析（[hash.ts](file:///home/tp/Work/dashbord/web/src/shell/hash.ts)）**：
-   - 将 `setKnownPluginPages` 扩展为 `setKnownDynamicPages(ids)`，同时涵盖前端插件页面与动态连接器页面，刷新直达 `#<connector-id>/<tab>` 不误跳回工作台。
-2. **工作台与侧栏（[Layout.tsx](file:///home/tp/Work/dashbord/web/src/shell/Layout.tsx)、[HomeModule.tsx](file:///home/tp/Work/dashbord/web/src/workbench/HomeModule.tsx)）**：
-   - 侧栏「扩展/工具」分区同时展示已启用的内置连接器与动态连接器（保留用户自定义侧栏排序 `sidebarOrder.ts` 兼容）。
-   - `workspace.Service` 新增 `ConnectorWidgets` / `ConnectorPages` 回调（与现有 `PluginWidgets` / `PluginPages` 平行），纳入首页布局与模块清单。
-3. **扩展中心（[ConnectorsModal.tsx](file:///home/tp/Work/dashbord/web/src/components/ConnectorsModal.tsx)）**：
-   - 在「外部连接器」标签页左上角增加 **「＋ 添加外部连接器」** 向导：
-     1. 填写连接地址、清单路径（默认折叠）与认证方式/凭据 → 点「探测连接」；
-     2. 自动预览发现的外部程序名称、版本、UI 模式（ESM / iframe / 混合）、注册的页面/Widget/右侧栏，以及申请的宿主权限清单（含 iframe `allow_same_origin` 风险提示）；
-     3. 可选展开「本机进程托管」选择绑定系统服务或填写本机启动命令（含「随 Dashbord 启动」开关）；
-     4. 确认添加并立即启用。
-   - 已有动态连接器详情页提供：连接配置（含「本机覆盖地址」）、权限管理（增权审批条 + 单项开关）、进程托管与实时日志查看器、开发模式（关闭缓存 + 「重载清单与 UI」按钮）、删除连接器。
+1. **路由（`web/src/shell/hash.ts`）**：`setKnownPluginPages` 扩展为 `setKnownDynamicPages(ids)`，涵盖插件与连接器页面（包括待启用状态的连接器，避免刷新跳回工作台）。
+2. **侧栏与工作台**：侧栏顺序与布局 ID 用 `connector:<id>` / `connector:<id>:<widget>`（在 `shell/sidebarOrder.ts` 中与 `plugin:<id>` 平行映射）；`workspace.Service` 新增 `ConnectorWidgets` / `ConnectorPages`。
+3. **扩展中心（`web/src/components/ConnectorsModal.tsx`）**：
+   - 「＋ 添加外部连接器」向导：地址 + 认证 → 探测 → 预览（名称、版本、页面/Widget、权限、推断的 `scope` 可改）→ 启动方式（自管 / 绑定已有服务 / 为它创建服务）→ 确认。
+   - 详情页：便携配置、本机配置（本机地址、启动方式、服务）、权限管理（增权审批条）、开发模式（关闭缓存 + 重载按钮）、删除。
+   - 列表中「待在本机启用」的连接器单独分组置顶。
 
 ---
 
-## 7. 多端同步与整机备份设计（遵循 `AGENTS.md` 强制清单）
+## 7. 多端同步与整机备份（遵循 `AGENTS.md` 强制清单）
 
 ### 7.1 同步归属决策
 
-按 `AGENTS.md` §1.1 明确归属为：**新增独立同步模块 `connectors`（`store.SyncModConnectors = "connectors"`）**。
+**新增独立同步模块 `connectors`**（`store.SyncModConnectors = "connectors"`）。同步的是「我在用哪些外部工具、怎么连」的**登记目录**，不是工具本身，也不是它在每台机器上的接线与启用状态。
 
-* **包含（同步）**：
-  - `entity_type = "connector"`（`entity_id = <connector.id>`）：动态连接器的 `id`、`name`、`base_url`、`manifest_path`、`auth_type`、非敏感设置、`enabled`、`granted_perms`、`granted_hosts`、`allow_iframe_same_origin`；凭据字段（`secrets`）仅在 `opts.IncludeCredentials == true` 时导出。
-  - `entity_type = "kv"`（`entity_id = SyncDeterministicUUID5("connector-kv", connectorID, key)`）：`connector_kv` 中 `local_only = 0` 的条目；`is_secret = 1` 的值受 `opts.IncludeCredentials` 控制。
+* **包含（实体 `connector`，`entity_id = UUIDv5("connector", id)`，`store.ConnectorSyncID(id)`）**，按三个字段组做字段级合并：
+  - `base`：`name`、`scope`、`expected_manifest_id`、`base_url`、`manifest_path`、`auth_type`、`auth_settings`、`install_hints`。
+  - `secrets`：仅 `opts.IncludeCredentials == true` 时导出；关闭时导出脱敏标记，接收方保留本机已有凭据。
+  - `grants`：`granted_perms`、`granted_hosts`（排序去重）。
+  - 删除（墓碑）。
 * **明确排除（不同步）**：
-  - `dynamic_connector_local` 全表（本机覆盖地址 `override_base_url`、本机启动命令/参数/工作目录/环境变量、`auto_start`、本机 systemd/launchd/docker 服务绑定、本机 `allow_local_network` 开关、缓存的 manifest 快照与 `ui_nonce`、开发模式开关）。
-  - 托管子进程内存日志与运行态探活指标。
-  - `connector_kv` 中标记 `local_only = 1` 的条目。
-  - 原始外部程序自己内部存储的业务数据（归原始程序自行管理）。
+  - `dynamic_connector_local` 全表：`enabled`（各设备可用性不同，与 tailscale 适配器排除 `enabled` 一致）、本机信任确认、本机地址、启动方式与服务绑定、生成服务的参数（本机路径）、缓存清单、`ui_nonce`、待批权限、开发模式。
+  - 健康状态等运行态指标。
+  - 外部程序自身的业务数据（归原始程序管理）。
+  - 生成的 systemd/launchd 单元文件与安装产物。
+* **已由其他模块覆盖**：侧栏顺序与工作台布局中的 `connector:*` ID 随 `preferences` 同步；接收方连接器未启用时渲染占位。
 
-### 7.2 8 项同步实现检查清单落实方案
+### 7.2 接收方行为
 
-1. **Outbox 写入钩子一致**：
-   - 本地所有增/改/删/开关/权限变更操作调用 `s.RecordSyncChange(SyncModConnectors, "connector", id, deleted)`；
-   - 非 `local_only` 的 KV 写删调用 `s.RecordSyncChange(SyncModConnectors, "kv", ConnectorKVSyncID(connectorID, key), deleted)`；
-   - `ConnectorKVSyncID` 与适配器 `ExportAll`/`ExportEntity` 使用同一确定性 UUIDv5 键。
-2. **严格防回环（No Re-Emit）**：
-   - 提供专用 `SyncUpsertDynamicConnector`、`SyncDeleteDynamicConnector`、`SyncUpsertConnectorKV`、`SyncDeleteConnectorKV`，**严禁**调用 `RecordSyncChange`。
-   - 导出 Payload 对 `granted_perms`、`granted_hosts`、map 键排序并剥离易变运行态字段，保证同步收敛后二次同步上传 **0 字节**。
-3. **跨模块弱引用与级联安全**：
-   - `dynamic_connector_local`、`connector_kv` 均不设 SQLite 硬外键 `ON DELETE CASCADE`，远端删除/重放 `connector` 实体时不会误删未同步的本机启动命令配置；同步删除主连接器时按业务规则清理关联的同步 KV。
-   - 笔记引用（`data-plugin-block` / `data-connector-block`）按既有快照降级机制容忍悬空引用。
-4. **凭据与本机路径隔离**：
-   - `opts.IncludeCredentials == false` 时导出 payload 不含 `secrets` 与 `is_secret` KV 的密文值，且 `ApplyRemote` 合入时保留本机已存在的 `secrets` 与密钥 KV。
-   - 本机启动命令、工作目录与 `ServiceRef` 物理隔离在 `dynamic_connector_local` 表，永不离开本机。
+* **新登记**：只写 `dynamic_connectors`，不创建 local 行 → 呈现「待在本机启用」；不探活、不加载代码、不安装、不启动。
+* **`base_url` 变更**（`shared` 且本机无覆盖）：有效地址变化 → 本机信任失效 → 「待确认」。
+* **`grants` 变更**：撤销立即生效；新增权限在本机「已信任」时直接生效（审批结果跨设备共享），未信任时在确认环节展示。
+* **远端删除**：删除登记与本机 local 行；**不停止任何进程、不删除生成的服务单元**（本机单元可在本机「本机服务」中自行处理）。
+
+### 7.3 8 项检查清单落实
+
+1. **Outbox 写入钩子一致**：本地对 `dynamic_connectors` 的新建/修改/删除/权限批准与撤销/`install_hints` 更新均调用 `s.RecordSyncChange(SyncModConnectors, "connector", store.ConnectorSyncID(id), deleted)`，与 `ExportAll` 使用同一 ID。对 `dynamic_connector_local` 的任何写入**不**记同步变更。
+2. **防回环**：`SyncUpsertDynamicConnector` / `SyncDeleteDynamicConnector` 不调用 `RecordSyncChange`；导出对集合排序，剔除时间戳；`install_hints` 仅在清单 `version` 变化时改写，保证收敛后二次同步 0 字节。
+3. **弱引用与级联安全**：local 表无硬外键；远端删除仅按 §7.2 清理；笔记引用 `data-connector-block` 按快照降级容忍悬空。
+4. **凭据与本机路径隔离**：`secrets` 受 `IncludeCredentials` 控制且关闭时不清空接收方；本机地址、服务绑定、生成参数全部在 local 表；不读取或上传任何磁盘文件。
 5. **离线并发与确定性收敛**：
-   - `ApplyRemote` 在 `base != nil && base.LocalDirty` 时对比本机未推送修改时间/字段合并：权限集合（`granted_perms` / `granted_hosts`）按显式三方合并（尊重任一端显式撤销），基础配置按 HLC 决定并保留本机未清空的凭据；KV 条目独立按实体级 HLC 合并，避免互相覆盖。
-6. **快照与整机备份往返**：
-   - 完整实现 `internal/syncer/adapters/connectors.go` 的 `ExportAll`、`ExportEntity`、`ApplyRemote`、`RestoreSnapshot`，确保模块时间点回滚与整机按模块恢复后连接器便携配置、权限与同步 KV 均完整还原，且保留本机 `dynamic_connector_local` 中已有覆盖。
-7. **实时刷新（SSE）与 UI 文案同步**：
-   - 新增事件 `events.TypeConnectorsChanged`（`connectors.changed`）与 `events.TypeConnectorsKVChanged`（`connectors.kv_changed`）。
-   - 在 [engine.go](file:///home/tp/Work/dashbord/internal/syncer/engine.go) 的 `emitModuleChanged` 中增加 `case store.SyncModConnectors:` 发出上述事件，并触发 `connector.Manager.ReloadFromStore()` 刷新内存表与探活任务；前端监听该事件刷新连接器列表、侧栏、工作台与 `ctx.storage.onChange`。
-   - 在 [SyncSettingsPanel.tsx](file:///home/tp/Work/dashbord/web/src/components/SyncSettingsPanel.tsx) 的 `MODULE_META`、[sync.go](file:///home/tp/Work/dashbord/internal/store/sync.go) 的 `AllSyncModules`/`SyncModules`、[main.go](file:///home/tp/Work/dashbord/cmd/dashbord/main.go) 中同步登记 `connectors` 模块及包含/排除说明。
-8. **同步回归测试**：
-   - 新增 `internal/syncer/adapters/connectors_test.go`，覆盖双设备模拟同步的：双向增删改、无凭据同步保留本机密钥、`dynamic_connector_local` 隔离不受远端影响、离线并发冲突收敛、二次同步 0 字节防回环、以及快照与整机备份恢复往返。
+   - 实体级 `base.LocalDirty` 时按字段组比较 `FieldHLCs`，不盲目覆盖未推送的本地改动。
+   - 两台设备离线各自新建同一 `id`：落到同一实体，按字段组合并；`per_device` 地址本就在本机表，无冲突；`shared` 地址取 HLC 较新者，另一台设备因有效地址变化自动转「待确认」，**不生成冲突副本**。
+   - `grants` 三方合并，任一端的显式撤销保留。
+6. **快照与整机备份往返**：`internal/syncer/adapters/connectors.go` 实现 `ExportAll`、`ExportEntity`、`ApplyRemote`、`RestoreSnapshot`；恢复后登记、权限、凭据（若包含）完整还原，本机 local 行保持不变。
+7. **SSE 与 UI 文案**：`engine.go` 的 `emitModuleChanged` 增加 `case store.SyncModConnectors:` 发 `connectors.changed` 并调用 `connector.Manager.ReloadFromStore()`；前端刷新连接器列表、侧栏与工作台。`SyncSettingsPanel.tsx` 的 `MODULE_META` 写明：「同步：外部连接器登记、地址（共享实例）、认证方式、已批准权限、凭据（需开启同步凭据）。不同步：每台设备的启用状态与信任确认、本机地址、服务绑定、工具本身及其数据。」同时在 `store/sync.go` 的 `AllSyncModules`、`cmd/dashbord/main.go` 登记。
+8. **回归测试** `internal/syncer/adapters/connectors_test.go`：
+   - 双向增删改；
+   - 接收方新登记呈「待在本机启用」，不探活、不建 local 行；
+   - `shared` 地址变更使接收方信任失效，`per_device` 地址变更不影响；
+   - 无凭据同步保留本机密钥；
+   - `enabled`/local 表不受远端影响；
+   - 离线同 ID 并发新建收敛、权限撤销三方合并；
+   - 二次同步 0 字节；
+   - 快照/整机备份恢复往返。
 
 ---
 
 ## 8. 官方示例外部连接器（`examples/connectors/task-shelf`）
 
-为验证协议完整闭环并作为开发者模板，新增一个零外部依赖（纯 Go 标准库 + 原生 ESM）的示例外部程序 `examples/connectors/task-shelf`（例如「轻量书签/片段库」）：
+零外部依赖（Go 标准库 + 原生 ESM）的示例程序（轻量书签/片段库）：
 
-* **自主存储**：数据持久化在示例程序自己目录下的 JSON/SQLite 文件中，展示连接器 UI 自由增删改查原始程序数据。
-* **认证**：启动时可选 `--token <secret>` 开启 Bearer 鉴权，验证 Dashbord 反代自动注入凭据且浏览器侧无泄露。
+* **自主存储**：数据存在示例程序自己目录下的 JSON/SQLite 文件中。
+* **认证**：`--token <secret>` 开启 Bearer 鉴权，验证反代注入凭据且浏览器侧无泄露。
 * **协议暴露**：
-  - `GET /.well-known/dashbord-connector.json`
+  - `GET /.well-known/dashbord-connector.json`（含 `install` 提示示例）
   - `GET /healthz`
-  - `GET/POST/DELETE /api/items` + `GET /api/events`（SSE 实时推送）
-  - `GET /dashbord-ui/*`（ESM `index.js` + `style.css`，演示 `registerPage`、`setPageNav` 二级导航、`registerWidget`、`registerCommands`、`ctx.connector.fetch` 与 `notify`）
-  - `GET /embed/`（可选 `--mode iframe` 启动，演示 iframe 兜底模式与 `X-Forwarded-Prefix`）
-* **配套文档**：补充 `docs/connectors.md` 开发者指南（对标 [docs/plugins.md](file:///home/tp/Work/dashbord/docs/plugins.md)）。
+  - `GET/POST/DELETE /api/items` + `GET /api/events`（SSE）
+  - `GET /dashbord-ui/*`（演示 `registerPage`、`setPageNav`、`registerWidget`、`registerCommands`、`ctx.connector.fetch`、`notify`）
+* **配套文档**：`docs/connectors.md` 开发者指南（对标 `docs/plugins.md`），包含清单规范、`scope` 选择建议、如何写一个能被「为它创建服务」托管的程序（前台运行、监听地址参数化、优雅处理 SIGTERM）。
 
 ---
 
-## 9. 分阶段实施计划与验收测试
+## 9. 分阶段实施计划与验收
 
-### Phase 1：协议校验、数据存储与动态连接器后端底座
-- 抽取共享清单类型（`internal/extmanifest` 或复用 `internal/plugins` 导出结构体），实现连接器清单解析与校验。
-- 新增 SQLite 迁移（`dynamic_connectors`、`dynamic_connector_local`、`connector_kv`）与 store CRUD + SyncUpsert 方法。
-- 实现 `internal/connector/dynamic.go`（动态连接器驱动、HTTP/SSE/WS 透明反代、探活与清单热更新/增权拦截）。
-- 实现 `internal/connector/process.go`（`command` 子进程托管、优雅停机、环形日志缓冲与 SSE 日志流）。
-- 实现 `connector.Manager` 动态路由查表、`MountRoot`（`/connectors-ui/*`、`/connectors-embed/*`）与 `/api/connector-host/v1/{id}/*` 复用插件宿主 API。
-- 预留 `ExternalUIProvider` 接口供内置连接器渐进采用。
+### Phase 1：最小可用闭环（ESM + 本机）
+- 共享清单类型与连接器清单校验（含 `install`、`expected_manifest_id`）。
+- 迁移 `dynamic_connectors`、`dynamic_connector_local` 与 store CRUD。
+- `internal/connector/dynamic.go`：动态查表路由、HTTP + SSE 反代（头剥离、限额、SSRF 门控）、探活、清单刷新、身份核对、本机信任状态机。
+- `MountRoot`：`/connectors-ui/*`；`/api/connector-host/v1/{id}/*` 复用插件宿主处理器。
+- 启动方式：`external` 与绑定已有服务（`localsvc`）；安装仅展示提示。
+- 前端：运行时内核抽取、`ctx.connector`、路由/侧栏/工作台接入、添加向导、离线与待启用占位。
+- `examples/connectors/task-shelf` 与 `docs/connectors.md` 初版。
+- 验收：启动示例 → 探测接入 → 页面/二级侧栏/Widget 渲染并写入持久化 → 停掉示例看离线占位 → 经绑定服务一键重启恢复 → `?safe_mode=1`。
 
-### Phase 2：前端统一运行时、SDK 与扩展中心交互
-- 重构 `web/src/plugins/` 运行时内核使其同时驱动前端插件与动态连接器，注入 `ctx.connector` 命名空间并更新 SDK 类型声明与构建脚本。
-- 接入 `hash.ts`、`Layout.tsx`、`App.tsx`、`HomeModule.tsx`、`RightDockHost`、`CommandPalette`。
-- 实现离线占位页（带一键启动/重启/实时日志/配置入口）与工作台离线占位卡片。
-- 实现 `iframe` / `hybrid` 渲染器及 `sandbox` 权限提示。
-- 升级 `ConnectorsModal.tsx`：添加外部连接器探测向导、进程托管配置、实时日志面板、权限审批与开发模式热重载按钮。
+### Phase 2：多端同步、增权审批与开发模式
+- `connectors` 同步模块全量接入（§7）及测试套件。
+- 增权审批（沿用旧版 UI）、开发模式热重载。
+- 「为它创建服务」（systemd user / launchd agent，复用 `internal/autostart`）。
+- 验收：双设备模拟——A 新建 → B 呈待启用 → B 在本机启用（`shared` / `per_device` 两种）→ A 改地址使 B 转待确认 → A 撤销权限 B 立即生效 → 二次同步 0 字节。
 
-### Phase 3：多端同步接入与整机备份
-- 在 `internal/store/sync.go`、`internal/syncer/adapters/connectors.go`、`internal/syncer/engine.go`、`cmd/dashbord/main.go`、`web/src/components/SyncSettingsPanel.tsx` 完整接入 `connectors` 同步模块。
-- 编写 `internal/syncer/adapters/connectors_test.go` 回归测试套件。
+### Phase 3：WebSocket 与 iframe
+- WebSocket 透传（含 `Origin` 校验）与 `ctx.connector.wsUrl`。
+- iframe 模式：路径限定嵌入 Cookie、`iframe_base_path_aware` 前置条件、「在新标签页打开」兜底。
 
-### Phase 4：示例程序、文档与端到端验证
-- 实现 `examples/connectors/task-shelf` 与 `docs/connectors.md`。
-- 补充单元与集成测试：
-  - 后端测试：清单校验、ID 冲突、Bearer/Basic/Header 反代与防 Cookie 泄露、SSE/WS 透传、增权拦截、子进程拉起/优雅停机/日志流、离线清单保留、本机覆盖地址。
-  - 前端/端到端测试：启动示例外部连接器 → 探测接入 → 验证页面/二级侧栏/Widget 渲染与对原始程序写入持久化 → 停掉示例程序验证离线占位与一键重启恢复 → 验证升级清单增权拦截 → 验证 iframe 模式与 `?safe_mode=1`。
+### Phase 4（可选）
+- 声明式一键安装（docker / brew / github_release + sha256 校验）。
+- 内置连接器 `ExternalUIProvider` 覆盖试点。
