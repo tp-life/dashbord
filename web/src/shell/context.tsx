@@ -14,6 +14,35 @@ export interface NotifyOptions {
   onClick?: () => void
 }
 
+/** Tabs inside the global PanelSettingsModal. */
+export type PanelSettingsTab = 'general' | 'features' | 'sync' | 'ai' | 'git' | 'ssh-keys' | 'cloudflare'
+
+/** Settings domains that broadcast in-window updates when saved inside PanelSettingsModal. */
+export type GlobalSettingsDomain = 'ai' | 'git' | 'ssh-keys' | 'cloudflare' | 'sudo' | 'panel'
+
+const SETTINGS_CHANGED_EVENT = 'dashbord:settings-changed'
+
+/** Notify open module views that a global setting domain was updated. */
+export function emitSettingsChanged(domain: GlobalSettingsDomain) {
+  window.dispatchEvent(new CustomEvent<{ domain: GlobalSettingsDomain }>(SETTINGS_CHANGED_EVENT, { detail: { domain } }))
+}
+
+/** Subscribe to in-window global settings updates for one or more domains. */
+export function useSettingsChanged(domains: GlobalSettingsDomain | GlobalSettingsDomain[], handler: () => void) {
+  const ref = useRef(handler)
+  ref.current = handler
+  const key = Array.isArray(domains) ? domains.join(',') : domains
+  useEffect(() => {
+    const allowed = new Set(key.split(','))
+    const onEv = (e: Event) => {
+      const d = (e as CustomEvent<{ domain?: GlobalSettingsDomain }>).detail?.domain
+      if (d && allowed.has(d)) ref.current()
+    }
+    window.addEventListener(SETTINGS_CHANGED_EVENT, onEv)
+    return () => window.removeEventListener(SETTINGS_CHANGED_EVENT, onEv)
+  }, [key])
+}
+
 /** Builtin modules are 'home' | 'deploy' | 'local'; connector modules use their integration ID (e.g. 'proxyd'). */
 export type ModuleId = string
 
@@ -33,6 +62,10 @@ export interface CommandItem {
   category: string
   title: string
   sub?: string
+  /** Extra search terms (IDs, aliases, pinyin, group names) matched by the palette. */
+  keywords?: string[]
+  /** Optional right-side badge overriding the default cross-module tag. */
+  badge?: string
   icon: any
   /** Module the command belongs to; the shell switches to it before running. */
   module: ModuleId
@@ -47,7 +80,7 @@ export interface ShellApi {
   notify: (msg: string, opts?: boolean | NotifyOptions) => void
   confirm: (state: ConfirmState) => void
   openPalette: () => void
-  openPanelSettings: () => void
+  openPanelSettings: (tab?: PanelSettingsTab) => void
   authStatus: AuthStatus | null
   /** Re-check authentication (call when an API error says the session expired). */
   refreshAuth: () => void

@@ -76,11 +76,13 @@ func (m *mockProxyd) ImportConfigYAML(_ context.Context, yamlText, digest string
 
 func TestHostsAndManagedSSHKeysSyncAndPrivacyBoundaries(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Hosts: true}
+	mods := store.SyncModules{Hosts: true, Preferences: true}
 	devA := newTestDevice(t, be, "Mac-A", mods)
 	devB := newTestDevice(t, be, "Mac-B", mods)
 	devA.eng.Register(adapters.NewHostsAdapter(devA.st))
+	devA.eng.Register(adapters.NewPreferencesAdapter(devA.st))
 	devB.eng.Register(adapters.NewHostsAdapter(devB.st))
+	devB.eng.Register(adapters.NewPreferencesAdapter(devB.st))
 
 	// Enable sync_credentials on both A and B.
 	for _, dev := range []*testDevice{devA, devB} {

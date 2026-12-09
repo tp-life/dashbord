@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   BarChart3,
   BookOpen,
@@ -24,10 +24,11 @@ import {
 } from 'lucide-react'
 import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
-import { useShell } from '../../shell/context'
+import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { useFeatures } from '../../shell/features'
 import { CodeEditor } from '../../components/CodeEditor'
+import { AIStatusCard } from '../../components/settings/AIStatusCard'
 import { Dialog, Field, SettingRow, Switch } from '../../ui/forms'
 import {
   Card,
@@ -136,6 +137,25 @@ export function PracticeModule({ active }: { active: boolean }) {
   useEffect(() => {
     if (active) writeHash('practice', tab)
   }, [active, tab])
+
+  const commands = useMemo<CommandItem[]>(
+    () =>
+      NAV.map((item) => ({
+        id: `practice.page.${item.id}`,
+        category: '页面跳转',
+        title: item.id === 'settings' || item.id === 'stats' ? `学习 · ${item.label}` : item.label,
+        sub: `学习 · ${item.label}`,
+        keywords: ['practice', '学习', '刷题', item.id],
+        icon: item.icon,
+        module: 'practice',
+        run: () => {
+          setActiveSlug(null)
+          setTab(item.id)
+        },
+      })),
+    [],
+  )
+  useRegisterCommands('practice', commands)
 
   if (!active) return null
 
@@ -1539,6 +1559,7 @@ function SettingsView({ rev, onReload }: { rev: number; onReload: () => void }) 
         </div>
       ) : (
         <div className="max-w-2xl space-y-4">
+          <AIStatusCard />
           <Card title="学习偏好" description="以下偏好随学习模块自动多端同步">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field label="每日推荐题数">

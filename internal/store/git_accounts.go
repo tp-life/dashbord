@@ -179,7 +179,7 @@ func (s *Store) CreateGitAccount(in GitAccountInput) (*GitAccount, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.RecordSyncChange(SyncModProjects, "git_account", id, false)
+	s.RecordSyncChange(SyncModPreferences, "git_account", id, false)
 	return s.GetGitAccount(id)
 }
 
@@ -224,7 +224,7 @@ func (s *Store) UpdateGitAccount(id string, in GitAccountInput) (*GitAccount, er
 	if err != nil {
 		return nil, err
 	}
-	s.RecordSyncChange(SyncModProjects, "git_account", id, false)
+	s.RecordSyncChange(SyncModPreferences, "git_account", id, false)
 	return s.GetGitAccount(id)
 }
 
@@ -248,7 +248,7 @@ func (s *Store) DeleteGitAccount(id string) error {
 		return ErrNotFound
 	}
 	_, _ = s.db.Exec(`UPDATE projects SET git_account_id='' WHERE git_account_id=?`, id)
-	s.RecordSyncChange(SyncModProjects, "git_account", id, true)
+	s.RecordSyncChange(SyncModPreferences, "git_account", id, true)
 	for _, pid := range affectedProjects {
 		s.RecordSyncChange(SyncModProjects, "project", pid, false)
 	}

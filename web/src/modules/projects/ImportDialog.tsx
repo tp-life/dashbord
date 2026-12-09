@@ -13,6 +13,7 @@ import {
   Settings2,
 } from 'lucide-react'
 import { Dialog, Field, Switch } from '../../ui/forms'
+import { useSettingsChanged, useShell } from '../../shell/context'
 import { Notice, Pill, Segmented, Tag } from '../../ui/kit'
 import { FolderPickerModal } from '../deploy/components/FolderPickerModal'
 import {
@@ -30,7 +31,6 @@ import {
   type RemoteRepo,
 } from './api'
 import { CloneProgressView } from './CloneProgressView'
-import { GitAccountsModal } from './GitAccountsModal'
 
 const LAST_SCAN_ROOT = 'dashbord.projects.scanRoot'
 const LAST_CLONE_ROOT = 'dashbord.projects.cloneRoot'
@@ -51,12 +51,12 @@ export function ImportDialog({
   onImported: (projects: HubProject[]) => void
   onOpenProject?: (projectId: string) => void
 }) {
+  const { openPanelSettings } = useShell()
   const [tab, setTab] = useState<ImportTab>('local')
 
   // Shared remote resources
   const [accounts, setAccounts] = useState<GitAccount[]>([])
   const [sshKeys, setSshKeys] = useState<ManagedSSHKey[]>([])
-  const [manageAccounts, setManageAccounts] = useState(false)
 
   // Shared clone destination & active background clone tasks
   const [cloneRoot, setCloneRoot] = useState(getDefaultCloneRoot)
@@ -115,6 +115,10 @@ export function ImportDialog({
   useEffect(() => {
     loadAccountsAndKeys()
   }, [loadAccountsAndKeys])
+
+  useSettingsChanged(['git', 'ssh-keys'], () => {
+    void loadAccountsAndKeys()
+  })
 
   const selectedAccount = useMemo(() => accounts.find((a) => a.id === selectedAcctId), [accounts, selectedAcctId])
 
@@ -444,7 +448,7 @@ export function ImportDialog({
               ]}
             />
             {tab !== 'local' && (
-              <button type="button" className="ui-btn ui-btn-ghost h-8 px-2.5 text-[12.5px]" onClick={() => setManageAccounts(true)}>
+              <button type="button" className="ui-btn ui-btn-ghost h-8 px-2.5 text-[12.5px]" onClick={() => openPanelSettings('git')}>
                 <Settings2 className="h-3.5 w-3.5" /> 管理平台账号
               </button>
             )}
@@ -735,7 +739,7 @@ export function ImportDialog({
               <Notice
                 tone="warn"
                 action={
-                  <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" onClick={() => setManageAccounts(true)}>
+                  <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" onClick={() => openPanelSettings('git')}>
                     <KeyRound className="h-3.5 w-3.5" /> 配置 GitHub 凭据
                   </button>
                 }
@@ -926,14 +930,6 @@ export function ImportDialog({
           setCloneRoot(p)
         }}
       />
-      {manageAccounts && (
-        <GitAccountsModal
-          onClose={() => setManageAccounts(false)}
-          onChanged={() => {
-            void loadAccountsAndKeys()
-          }}
-        />
-      )}
     </>
   )
 }

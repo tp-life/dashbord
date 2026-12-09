@@ -22,7 +22,7 @@ import {
 } from 'lucide-react'
 import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
-import { useShell } from '../../shell/context'
+import { useRegisterCommands, useSettingsChanged, useShell, type CommandItem } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { Dialog, Field, SettingRow, Switch } from '../../ui/forms'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, StatusDot, Tag, Toolbar } from '../../ui/kit'
@@ -88,6 +88,22 @@ export function DevtoolsModule({ active }: { active: boolean }) {
   useEffect(() => {
     if (active) writeHash('devtools', tab)
   }, [active, tab])
+
+  const commands = useMemo<CommandItem[]>(
+    () =>
+      NAV.map((item) => ({
+        id: `devtools.page.${item.id}`,
+        category: '页面跳转',
+        title: item.id === 'settings' ? '开发 · 设置' : item.label,
+        sub: `开发 · ${item.label}`,
+        keywords: ['devtools', '开发', item.id],
+        icon: item.icon,
+        module: 'devtools',
+        run: () => setTab(item.id),
+      })),
+    [],
+  )
+  useRegisterCommands('devtools', commands)
 
   if (!active) return null
 
@@ -966,7 +982,7 @@ function KVTable({ rows, onChange }: { rows: DevtoolsKV[]; onChange: (next: Devt
 // ---------------------------------------------------------------- GitHub Inbox
 
 function GitHubInboxView({ rev }: { rev: number }) {
-  const { notify } = useShell()
+  const { notify, openPanelSettings } = useShell()
   const [snap, setSnap] = useState<InboxSnapshot | null>(null)
   const [group, setGroup] = useState<string>('all')
   const [unreadOnly, setUnreadOnly] = useState(false)
@@ -978,6 +994,7 @@ function GitHubInboxView({ rev }: { rev: number }) {
     devtoolsApi.inbox().then(setSnap).catch(() => {})
   }, [])
   useEffect(load, [load, rev])
+  useSettingsChanged('git', load)
 
   const refresh = async () => {
     setRefreshing(true)
@@ -1039,7 +1056,15 @@ function GitHubInboxView({ rev }: { rev: number }) {
       </Toolbar>
 
       {snap?.error && (
-        <Notice tone="warn" icon={AlertTriangle}>
+        <Notice
+          tone="warn"
+          icon={AlertTriangle}
+          action={
+            <button type="button" onClick={() => openPanelSettings('git')} className="ui-btn ui-btn-sm">
+              配置 GitHub 凭据 →
+            </button>
+          }
+        >
           {snap.error}
         </Notice>
       )}
@@ -1128,7 +1153,7 @@ function GitHubInboxView({ rev }: { rev: number }) {
 // ---------------------------------------------------------------- Settings
 
 function DevtoolsSettingsView({ rev, onReload }: { rev: number; onReload: () => void }) {
-  const { notify } = useShell()
+  const { notify, openPanelSettings } = useShell()
   const [watched, setWatched] = useState('')
   const [relRepos, setRelRepos] = useState('')
   const [watchStars, setWatchStars] = useState(true)
@@ -1183,7 +1208,15 @@ function DevtoolsSettingsView({ rev, onReload }: { rev: number; onReload: () => 
         }
       />
 
-      <div className="max-w-2xl">
+      <div className="max-w-2xl space-y-4">
+        <Card
+          title="GitHub 访问凭据（全局共享）"
+          description="GitHub 动态与项目 CI、扩展中心插件安装共用同一份默认 GitHub 凭据，已在全局「面板设置 → GitHub 与 Git 账号」统一管理。"
+        >
+          <button type="button" onClick={() => openPanelSettings('git')} className="ui-btn">
+            前往面板设置配置 GitHub 凭据 →
+          </button>
+        </Card>
         <Card title="GitHub 动态关注设置" description="多端同步">
           <div className="space-y-4">
             <Field label="关注 Issue 的仓库" hint="每行一个 owner/repo">

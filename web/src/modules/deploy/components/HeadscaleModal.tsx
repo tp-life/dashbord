@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { ChevronDown, ChevronRight, Eye, Loader2, Minimize2, Network, Play, Square, X } from 'lucide-react'
 import { api, isPrivateIP } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
+import { useShell } from '../../../shell/context'
 import type { CloudflareConfig, Host, InitTask } from '../../../types'
 import { InitLogPane, useInitTaskStream } from './InitTaskStream'
 
@@ -79,6 +80,7 @@ interface Props {
 }
 
 export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, onDone }: Props) {
+  const { openPanelSettings } = useShell()
   const [form, setForm] = useState<HeadscaleForm>(DEFAULTS)
   const [advanced, setAdvanced] = useState(false)
   const [activeTaskId, setActiveTaskId] = useState('')
@@ -247,8 +249,11 @@ export function HeadscaleModal({ host, tasks, cfConfig, onTasksChange, onClose, 
                 )}
               </div>
             ) : (
-              <div className="rounded-lg border border-hairline-soft bg-surface px-2.5 py-2 text-[12px] text-muted">
-                未配置 Cloudflare，需自行将域名解析到这台机器；在「Cloudflare DNS」页配置 Token 后可自动写入解析。
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline-soft bg-surface px-2.5 py-2 text-[12px] text-muted">
+                <span>未配置 Cloudflare，需自行将域名解析到这台机器；配置 Token 后可自动写入解析。</span>
+                <button type="button" onClick={() => openPanelSettings('cloudflare')} className="shrink-0 font-medium text-primary hover:underline">
+                  前往面板设置配置 →
+                </button>
               </div>
             )}
 

@@ -416,6 +416,11 @@ CREATE INDEX IF NOT EXISTS idx_sync_conflicts_open ON sync_conflicts(resolved, c
 			return err
 		}
 	}
+	// Clean up legacy sync tracking rows for ssh_key (moved from hosts -> preferences)
+	// and git_account (moved from projects -> preferences) so syncer never mistakes the
+	// module relocation for local deletions and broadcasts tombstones to older devices.
+	_, _ = s.db.Exec(`DELETE FROM sync_state WHERE (module=? AND entity_type='ssh_key') OR (module=? AND entity_type='git_account')`, SyncModHosts, SyncModProjects)
+	_, _ = s.db.Exec(`DELETE FROM sync_outbox WHERE (module=? AND entity_type='ssh_key') OR (module=? AND entity_type='git_account')`, SyncModHosts, SyncModProjects)
 	return nil
 }
 

@@ -309,6 +309,10 @@ export function ScheduleModule({ active }: { active: boolean }) {
           openNewTodo()
         },
       },
+      { id: 'schedule.page.todos', category: '页面跳转', title: '待办', sub: '日程 · GTD 待办', keywords: ['schedule', 'todo', 'gtd', '日程'], icon: CheckSquare, module: 'schedule', run: () => setTab('todos') },
+      { id: 'schedule.page.agenda', category: '页面跳转', title: '日程列表', sub: '日程 · 列表视图', keywords: ['schedule', 'agenda', '日程'], icon: List, module: 'schedule', run: () => setTab('agenda') },
+      { id: 'schedule.page.week', category: '页面跳转', title: '周视图', sub: '日程 · 周视图', keywords: ['schedule', 'week', '日程', '日历'], icon: CalendarRange, module: 'schedule', run: () => setTab('week') },
+      { id: 'schedule.page.month', category: '页面跳转', title: '月视图', sub: '日程 · 月视图', keywords: ['schedule', 'month', '日程', '日历'], icon: CalendarDays, module: 'schedule', run: () => setTab('month') },
     ],
     [openNew, openNewTodo, setTab],
   )

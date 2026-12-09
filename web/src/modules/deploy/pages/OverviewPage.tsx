@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
-import { FolderGit2 } from 'lucide-react'
+import { Clock, FolderGit2 } from 'lucide-react'
+import { useShell } from '../../../shell/context'
 import { useLive } from '../../../shell/live'
 import { AlertsBar } from '../../../workbench/HomeModule'
 import { useModuleLabel } from '../../../workbench/shared'
@@ -57,12 +58,30 @@ export function OverviewPage({
   onOpenProjects,
   onOpenPage,
 }: Props) {
+  const { authStatus, refreshAuth } = useShell()
   const { summary } = useLive()
   const label = useModuleLabel()
   const summaries = (summary?.summaries || []).filter((x) => ['projects', 'deploy', 'local'].includes(x.module_id))
   const projMetric = (key: string) => Number(summary?.summaries.find((x) => x.module_id === 'projects')?.metrics.find((m) => m.key === key)?.value || 0)
   const [inspecting, setInspecting] = useState(false)
+  const [savingAutoInspect, setSavingAutoInspect] = useState(false)
   const [recovering, setRecovering] = useState(false)
+
+  const updateAutoInspect = async (minutes: number) => {
+    setSavingAutoInspect(true)
+    try {
+      await api('/api/settings/panel', {
+        method: 'PUT',
+        body: JSON.stringify({ auto_inspect_minutes: minutes }),
+      })
+      refreshAuth()
+      onNotify(minutes > 0 ? `已开启后台定时巡检：每 ${minutes} 分钟一次` : '已关闭后台定时自动巡检')
+    } catch (e: any) {
+      onNotify(e.message, true)
+    } finally {
+      setSavingAutoInspect(false)
+    }
+  }
   const [busyDepId, setBusyDepId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [onlyAbnormal, setOnlyAbnormal] = useState(false)
@@ -170,6 +189,25 @@ export function OverviewPage({
         description="项目与部署中需要处理的事项，以及各台机器和上面服务的运行状态；发现异常可一键拉起。"
         actions={
           <>
+            <label
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-muted"
+              title="后台静默定时检测机器重启、CPU/内存/磁盘与服务存活状态"
+            >
+              <Clock className="h-3.5 w-3.5 shrink-0 text-tone-info" />
+              <select
+                aria-label="后台定时自动巡检"
+                disabled={savingAutoInspect}
+                value={authStatus?.auto_inspect_minutes ?? 0}
+                onChange={(e) => updateAutoInspect(Number(e.target.value) || 0)}
+                className="bg-transparent text-[12.5px] font-medium text-ink outline-none"
+              >
+                <option value={0}>自动巡检：关</option>
+                <option value={3}>每 3 分钟巡检</option>
+                <option value={5}>每 5 分钟巡检</option>
+                <option value={10}>每 10 分钟巡检</option>
+                <option value={30}>每 30 分钟巡检</option>
+              </select>
+            </label>
             <button disabled={inspecting} onClick={inspectAll} className="ui-btn ui-btn-lg">
               {inspecting ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
               全量巡检

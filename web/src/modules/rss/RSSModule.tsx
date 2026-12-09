@@ -9,7 +9,7 @@ import { useLiveEvent } from '../../shell/live'
 import { ArticleList, type ListState } from './ArticleList'
 import { FeedPanel } from './FeedPanel'
 import { Reader, ReaderEmpty } from './Reader'
-import { AISettingsForm } from '../ai/AISettingsForm'
+import { AIStatusCard } from '../../components/settings/AIStatusCard'
 import { QuoteToNoteDialog } from './NoteTarget'
 import { CompanionPanel, SELECTION_PROMPTS, useSelectionToolbar, type SelectionAction } from './Companion'
 import { FeedDialog, FolderDialog, RSSSettingsDialog, SubscribeDialog } from './dialogs'
@@ -60,7 +60,7 @@ const isTyping = (e: KeyboardEvent) => {
 
 /** "阅读" module: feeds | article list | reader. */
 export function RSSModule({ active, plugins }: { active: boolean; plugins?: ReaderPlugins }) {
-  const { notify, confirm } = useShell()
+  const { notify, confirm, openPanelSettings } = useShell()
   const { enabled: featureEnabled } = useFeatures()
   const [feeds, setFeeds] = useState<Feed[] | null>(null)
   const [sel, setSel] = useState<Selection>(() => readRoute().sel)
@@ -513,7 +513,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
                   {plugins?.aside}
                   {companion && wide && (
                     <div className="h-full">
-                      <CompanionPanel articleId={activeId} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => setDialog({ kind: 'settings' })} />
+                      <CompanionPanel articleId={activeId} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => openPanelSettings('ai')} />
                     </div>
                   )}
                 </>
@@ -524,7 +524,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
                 attach(el)
                 plugins?.onBodyReady?.(el, a)
               }}
-              onOpenAISettings={() => setDialog({ kind: 'settings' })}
+              onOpenAISettings={() => openPanelSettings('ai')}
             />
             )
           ) : (
@@ -535,7 +535,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
       {toolbar}
       {companion && activeId && !wide && (
         <div className="fixed inset-y-0 right-0 z-40 shadow-2xl">
-          <CompanionPanel articleId={activeId} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => setDialog({ kind: 'settings' })} />
+          <CompanionPanel articleId={activeId} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => openPanelSettings('ai')} />
         </div>
       )}
       {dialog?.kind === 'subscribe' && (
@@ -577,7 +577,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
       {dialog?.kind === 'quote' && <QuoteToNoteDialog markdown={dialog.markdown} newTitle={dialog.title} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'settings' && (
         <RSSSettingsDialog initial={settings} onClose={() => setDialog(null)} onSaved={setSettings}>
-          <AISettingsForm />
+          <AIStatusCard onBeforeOpen={() => setDialog(null)} />
           <YtDlpSettingsSection />
           {plugins?.settingsExtra}
         </RSSSettingsDialog>

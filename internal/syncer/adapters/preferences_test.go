@@ -2,6 +2,8 @@ package adapters_test
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +68,7 @@ func TestPreferencesSyncCredentialsBoundaryTypographyIsolationAndBackup(t *testi
 		BaseURL:  "https://api.deepseek.com/v1",
 		Model:    "deepseek-chat",
 		Effort:   "high",
+		ViaProxy: true,
 		APIKey:   "sk_secret_A",
 	}, false); err != nil {
 		t.Fatal(err)
@@ -123,7 +126,7 @@ func TestPreferencesSyncCredentialsBoundaryTypographyIsolationAndBackup(t *testi
 		t.Fatalf("cloudflare sync with credentials=false mismatch: %+v", cfB)
 	}
 	aiB, _ := devB.st.GetAISettings()
-	if aiB.Model != "deepseek-chat" || aiB.APIKey != "" {
+	if aiB.Model != "deepseek-chat" || !aiB.ViaProxy || aiB.APIKey != "" {
 		t.Fatalf("ai sync with credentials=false mismatch: %+v", aiB)
 	}
 	ghB, _ := devB.st.GetGitHubSettings()
@@ -289,5 +292,145 @@ func TestPreferencesUnconfiguredDeviceDoesNotClobberAndOfflineNewerWins(t *testi
 	_, _ = devA.eng.RunSync(ctx, nil)
 	if be.UploadedBytes != 0 {
 		t.Fatalf("expected 0 bytes after preferences conflict convergence, got %d", be.UploadedBytes)
+	}
+}
+
+func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Preferences: true, Hosts: true, Projects: true}
+	devA := newTestDevice(t, be, "Mac-A", mods)
+	devB := newTestDevice(t, be, "Linux-B", mods)
+	for _, d := range []*testDevice{devA, devB} {
+		d.eng.Register(adapters.NewPreferencesAdapter(d.st))
+		d.eng.Register(adapters.NewHostsAdapter(d.st))
+		d.eng.Register(adapters.NewProjectsAdapter(d.st))
+	}
+	ctx := context.Background()
+
+	pemKey := generateTestEd25519PEM(t)
+	sk, err := devA.st.CreateSSHKey(store.SSHKeyInput{Name: "全局 SSH 密钥", PrivateKey: pemKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc, err := devA.st.CreateGitAccount(store.GitAccountInput{
+		Name:            "公司 GitLab",
+		Provider:        store.GitProviderGitLab,
+		BaseURL:         "https://gitlab.example.com",
+		Username:        "alice",
+		Token:           "glpat_secret_A",
+		DefaultProtocol: "ssh",
+		SSHKeyID:        sk.ID,
+		ViaProxy:        true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostA, err := devA.st.CreateHost(store.HostInput{
+		Name: "Edge-1", Host: "10.0.1.1", Port: 22, Username: "ubuntu",
+		AuthType: "managed_key", SSHKeyID: sk.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Sync with SyncCredentials=false: metadata syncs under preferences, secrets stay blank.
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	skB, err := devB.st.GetSSHKey(sk.ID)
+	if err != nil || skB.Name != "全局 SSH 密钥" || skB.PrivateKey != "" {
+		t.Fatalf("ssh_key sync (creds=false) mismatch: err=%v sk=%+v", err, skB)
+	}
+	accB, err := devB.st.GetGitAccount(acc.ID)
+	if err != nil || accB.SSHKeyID != sk.ID || accB.Token != "" {
+		t.Fatalf("git_account sync (creds=false) mismatch: err=%v acc=%+v", err, accB)
+	}
+
+	// 2. Enable SyncCredentials=true -> private key & PAT sync cleanly and converge to 0 bytes.
+	for _, d := range []*testDevice{devA, devB} {
+		cfg, _ := d.st.GetSyncSettings()
+		cfg.SyncCredentials = true
+		_, _ = d.st.SaveSyncSettings(cfg)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	skB, _ = devB.st.GetSSHKey(sk.ID)
+	accB, _ = devB.st.GetGitAccount(acc.ID)
+	if skB.PrivateKey != strings.TrimSpace(pemKey) || accB.Token != "glpat_secret_A" {
+		t.Fatalf("expected secrets synced under preferences: hasKey=%v tok=%q", skB.PrivateKey != "", accB.Token)
+	}
+	be.ResetStats()
+	_, _ = devB.eng.RunSync(ctx, nil)
+	_, _ = devA.eng.RunSync(ctx, nil)
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 bytes after convergence, got %d", be.UploadedBytes)
+	}
+
+	// 3. Full device backup & restore with hosts/projects listed BEFORE preferences must still
+	// prioritize preferences so managed_key host hydrates cleanly.
+	bk, err := devA.eng.CreateDeviceBackup(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devC := newTestDevice(t, be, "Mac-C", mods)
+	devC.eng.Register(adapters.NewPreferencesAdapter(devC.st))
+	devC.eng.Register(adapters.NewHostsAdapter(devC.st))
+	devC.eng.Register(adapters.NewProjectsAdapter(devC.st))
+	cfgC, _ := devC.st.GetSyncSettings()
+	cfgC.SyncCredentials = true
+	_, _ = devC.st.SaveSyncSettings(cfgC)
+	if _, err := devC.eng.RestoreDeviceBackup(ctx, bk["key"].(string), []string{store.SyncModHosts, store.SyncModProjects, store.SyncModPreferences}); err != nil {
+		t.Fatal(err)
+	}
+	hostC, err := devC.st.GetHost(hostA.ID)
+	if err != nil || hostC.KeyContent != strings.TrimSpace(pemKey) {
+		t.Fatalf("restored managed_key host did not hydrate key from preferences: err=%v hasKey=%v", err, hostC != nil && hostC.HasKeyContent)
+	}
+
+	// 4. Legacy compatibility: HostsAdapter silently ignores remote/snapshot ssh_key records,
+	// and ProjectsAdapter silently ignores remote/snapshot git_account records.
+	hostsAd := adapters.NewHostsAdapter(devC.st)
+	legacyKeyPayload, _ := json.Marshal(map[string]any{"name": "Legacy", "fingerprint": "SHA256:old"})
+	resH, err := hostsAd.ApplyRemote(ctx, syncer.ChangeRecord{
+		EntityType: "ssh_key",
+		EntityID:   "legacy-key-id",
+		HLC:        "9999999999999-0001-olddev",
+		Payload:    legacyKeyPayload,
+	}, nil, syncer.ApplyOpts{IncludeCredentials: true})
+	if err != nil || resH.Applied || resH.Conflict != nil {
+		t.Fatalf("HostsAdapter must silently ignore legacy ssh_key, got res=%+v err=%v", resH, err)
+	}
+	if _, err := devC.st.GetSSHKey("legacy-key-id"); err == nil {
+		t.Fatal("legacy ssh_key record should not have been written by HostsAdapter")
+	}
+	snapH, err := hostsAd.RestoreSnapshot(ctx, []syncer.ChangeRecord{{EntityType: "ssh_key", EntityID: "legacy-key-id", Payload: legacyKeyPayload}}, syncer.ApplyOpts{IncludeCredentials: true})
+	if err != nil || snapH.Restored != 0 {
+		t.Fatalf("HostsAdapter RestoreSnapshot must ignore legacy ssh_key, got %+v err=%v", snapH, err)
+	}
+
+	projAd := adapters.NewProjectsAdapter(devC.st)
+	legacyAccPayload, _ := json.Marshal(map[string]any{"name": "LegacyGit", "provider": "gitlab", "base_url": "https://old.example"})
+	resP, err := projAd.ApplyRemote(ctx, syncer.ChangeRecord{
+		EntityType: "git_account",
+		EntityID:   "legacy-acc-id",
+		HLC:        "9999999999999-0001-olddev",
+		Payload:    legacyAccPayload,
+	}, nil, syncer.ApplyOpts{IncludeCredentials: true})
+	if err != nil || resP.Applied || resP.Conflict != nil {
+		t.Fatalf("ProjectsAdapter must silently ignore legacy git_account, got res=%+v err=%v", resP, err)
+	}
+	if _, err := devC.st.GetGitAccount("legacy-acc-id"); err == nil {
+		t.Fatal("legacy git_account record should not have been written by ProjectsAdapter")
+	}
+	snapP, err := projAd.RestoreSnapshot(ctx, []syncer.ChangeRecord{{EntityType: "git_account", EntityID: "legacy-acc-id", Payload: legacyAccPayload}}, syncer.ApplyOpts{IncludeCredentials: true})
+	if err != nil || snapP.Restored != 0 {
+		t.Fatalf("ProjectsAdapter RestoreSnapshot must ignore legacy git_account, got %+v err=%v", snapP, err)
 	}
 }

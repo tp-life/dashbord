@@ -16,12 +16,13 @@ func newProjectsTestDevice(t *testing.T, be syncer.Backend, name string, mods st
 	t.Helper()
 	d := newTestDevice(t, be, name, mods)
 	d.eng.Register(adapters.NewProjectsAdapter(d.st))
+	d.eng.Register(adapters.NewPreferencesAdapter(d.st))
 	return d
 }
 
 func TestProjectsFullSyncLocalDirIsolationCredentialsAndBackup(t *testing.T) {
 	be := syncer.NewMemoryBackend()
-	mods := store.SyncModules{Projects: true}
+	mods := store.SyncModules{Projects: true, Preferences: true}
 	devA := newProjectsTestDevice(t, be, "Mac-A", mods)
 	devB := newProjectsTestDevice(t, be, "Linux-B", mods)
 	ctx := context.Background()
@@ -221,7 +222,7 @@ func TestProjectsFullSyncLocalDirIsolationCredentialsAndBackup(t *testing.T) {
 	cfgC, _ := devC.st.GetSyncSettings()
 	cfgC.SyncCredentials = true
 	_, _ = devC.st.SaveSyncSettings(cfgC)
-	if _, err := devC.eng.RestoreDeviceBackup(ctx, bkRes["key"].(string), []string{store.SyncModProjects}); err != nil {
+	if _, err := devC.eng.RestoreDeviceBackup(ctx, bkRes["key"].(string), []string{store.SyncModProjects, store.SyncModPreferences}); err != nil {
 		t.Fatal(err)
 	}
 	projC, err := devC.st.GetProject(proj.ID)

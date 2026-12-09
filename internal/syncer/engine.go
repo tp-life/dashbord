@@ -571,6 +571,7 @@ func (e *Engine) RunSync(ctx context.Context, modules []string) (RunReport, erro
 	if len(targetMods) == 0 {
 		targetMods = cfg.Modules.EnabledList()
 	}
+	targetMods = prioritizeSyncModules(targetMods)
 
 	// Pre-check quota before pushing. If >= 100%, run aggressive GC first; if still >= 100%, block uploads.
 	usage, err := ComputeUsage(ctx, be, cfg.QuotaMB)
@@ -1494,10 +1495,11 @@ func (e *Engine) RestoreDeviceBackup(ctx context.Context, backupKey string, modu
 	}
 
 	// Create local safety pre-restore backup before mutating local data.
-	_ = e.saveLocalPreRestoreBackup(ctx, cfg, modules)
+	orderedMods := prioritizeSyncModules(modules)
+	_ = e.saveLocalPreRestoreBackup(ctx, cfg, orderedMods)
 
 	results := map[string]RestoreResult{}
-	for _, mod := range modules {
+	for _, mod := range orderedMods {
 		e.mu.Lock()
 		adapter := e.adapters[mod]
 		e.mu.Unlock()
@@ -1694,6 +1696,26 @@ func (e *Engine) emitProxydPending() {
 		Summary:  "收到远端 proxyd 代理配置更新，请前往设置预览并应用",
 		Link:     &events.Link{Module: "settings", Tab: "sync", Ref: "proxyd-preview"},
 	})
+}
+
+// prioritizeSyncModules puts "preferences" first so cross-module credentials
+// (ssh_keys, git_accounts) are applied/restored before modules that reference them (hosts, projects).
+func prioritizeSyncModules(mods []string) []string {
+	idx := -1
+	for i, m := range mods {
+		if m == store.SyncModPreferences {
+			idx = i
+			break
+		}
+	}
+	if idx <= 0 {
+		return mods
+	}
+	out := make([]string, 0, len(mods))
+	out = append(out, store.SyncModPreferences)
+	out = append(out, mods[:idx]...)
+	out = append(out, mods[idx+1:]...)
+	return out
 }
 
 func (e *Engine) emitModuleChanged(mod string) {

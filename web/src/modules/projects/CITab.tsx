@@ -19,7 +19,7 @@ import {
   ScrollText,
   XCircle,
 } from 'lucide-react'
-import { useShell } from '../../shell/context'
+import { useSettingsChanged, useShell } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { Dialog, Field } from '../../ui/forms'
 import { Card, EmptyState, Notice, RowMenu, Segmented, Tag } from '../../ui/kit'
@@ -86,12 +86,11 @@ const TRIGGER_LABEL: Record<string, string> = {
  * config (no login needed); run history, logs and manual runs use the GitHub API.
  */
 export function CITab({ project, focusRun }: { project: HubProject; onChanged: (p: HubProject) => void; focusRun?: number | null }) {
-  const { notify } = useShell()
+  const { notify, openPanelSettings } = useShell()
   const [status, setStatus] = useState<GitHubStatus | null>(null)
   const [local, setLocal] = useState<LocalCI | null>(null)
   const [localErr, setLocalErr] = useState('')
   const [remote, setRemote] = useState<Workflow[] | null>(null)
-  const [account, setAccount] = useState(false)
   const [gen, setGen] = useState(false)
   const [dispatch, setDispatch] = useState<LocalWorkflow | null>(null)
   const [viewing, setViewing] = useState<LocalWorkflow | null>(null)
@@ -107,10 +106,14 @@ export function CITab({ project, focusRun }: { project: HubProject; onChanged: (
       ),
     [project.id],
   )
+  const loadStatus = useCallback(() => {
+    ciApi.status().then(setStatus, () => setStatus(null))
+  }, [])
   useEffect(() => {
     loadLocal()
-    ciApi.status().then(setStatus, () => setStatus(null))
-  }, [loadLocal])
+    loadStatus()
+  }, [loadLocal, loadStatus])
+  useSettingsChanged('git', loadStatus)
   const repo = local?.repo.github_repo || ''
   const authed = !!status?.source
   useEffect(() => {
@@ -175,8 +178,8 @@ export function CITab({ project, focusRun }: { project: HubProject; onChanged: (
               ) : (
                 <span className="text-tone-warn">未登录（查看运行记录与手动运行需要）</span>
               )}
-              <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={() => setAccount(true)}>
-                <KeyRound className="h-3.5 w-3.5" /> 设置
+              <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={() => openPanelSettings('git')}>
+                <KeyRound className="h-3.5 w-3.5" /> 前往面板设置
               </button>
             </span>
           </div>
@@ -297,23 +300,13 @@ export function CITab({ project, focusRun }: { project: HubProject; onChanged: (
 
       {repo &&
         (status && !authed ? (
-          <Notice tone="warn" action={<button type="button" className="ui-btn h-7 px-2 text-[12px]" onClick={() => setAccount(true)}>填写 Token</button>}>
-            查看运行记录需要 GitHub 凭据：在终端执行 <code className="font-mono">gh auth login</code>（推荐），或填写一个有 repo 与 workflow 权限的 Personal Access Token。
+          <Notice tone="warn" action={<button type="button" className="ui-btn h-7 px-2 text-[12px]" onClick={() => openPanelSettings('git')}>前往面板设置 →</button>}>
+            查看运行记录需要 GitHub 凭据：在终端执行 <code className="font-mono">gh auth login</code>（推荐），或在全局「面板设置 → GitHub 与 Git 账号」中填写 Personal Access Token。
           </Notice>
         ) : (
           authed && <Runs project={project} focusRun={focusRun} />
         ))}
 
-      {account && (
-        <AccountDialog
-          status={status}
-          onClose={() => setAccount(false)}
-          onSaved={(s) => {
-            setStatus(s)
-            setAccount(false)
-          }}
-        />
-      )}
       {gen && (
         <TemplateDialog
           project={project}
@@ -914,68 +907,6 @@ function TemplateDialog({ project, existing, onClose, onWritten }: { project: Hu
           <textarea className="ui-textarea h-[36vh] font-mono text-[12px] leading-relaxed" spellCheck={false} value={content} onChange={(e) => setContent(e.target.value)} />
         </>
       )}
-      {err && <div className="text-[12px] text-tone-error">{err}</div>}
-    </Dialog>
-  )
-}
-
-
-// ---------------------------------------------------------------- account
-
-function AccountDialog({ status, onClose, onSaved }: { status: GitHubStatus | null; onClose: () => void; onSaved: (s: GitHubStatus) => void }) {
-  const [token, setToken] = useState('')
-  const [prefer, setPrefer] = useState(status?.prefer_token || false)
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
-  const save = async (clear = false) => {
-    setBusy(true)
-    setErr('')
-    try {
-      onSaved(await ciApi.saveSettings({ token: token.trim() || undefined, clear_token: clear, prefer_token: clear ? false : prefer }))
-    } catch (e: any) {
-      setErr(e.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <Dialog
-      title="GitHub 账号"
-      description="优先使用本机 gh CLI 的登录状态；没有登录时使用这里保存的 Token。Token 加密保存，不会发送到浏览器。"
-      onClose={onClose}
-      footer={
-        <>
-          {status?.has_token && (
-            <button type="button" className="ui-btn ui-btn-danger mr-auto" disabled={busy} onClick={() => save(true)}>
-              删除已保存的 Token
-            </button>
-          )}
-          <button type="button" className="ui-btn" onClick={onClose}>
-            取消
-          </button>
-          <button type="button" className="ui-btn ui-btn-primary" disabled={busy} onClick={() => save()}>
-            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}保存
-          </button>
-        </>
-      }
-    >
-      <div className="space-y-1 text-[13px]">
-        <div>
-          gh CLI：
-          {status?.gh_installed ? (status.source === 'gh' ? <span className="text-tone-ok">已登录{status.user && ` @${status.user}`}</span> : '已安装，未登录') : '未安装'}
-        </div>
-        {status?.gh_installed && status.source !== 'gh' && (
-          <div className="text-[12px] text-muted">
-            在终端执行 <code className="font-mono">gh auth login</code> 后无需填写 Token。
-          </div>
-        )}
-      </div>
-      <Field label={status?.has_token ? 'Personal Access Token（已保存，留空不修改）' : 'Personal Access Token'} hint="经典 Token 需要 repo、workflow 权限；细粒度 Token 需要 Actions 读写、Contents 只读">
-        <input type="password" className="ui-input font-mono" value={token} onChange={(e) => setToken(e.target.value)} placeholder="ghp_… / github_pat_…" autoComplete="off" />
-      </Field>
-      <label className="flex items-center gap-2 text-[13px]">
-        <input type="checkbox" checked={prefer} onChange={(e) => setPrefer(e.target.checked)} /> 即使 gh 已登录也使用这个 Token
-      </label>
       {err && <div className="text-[12px] text-tone-error">{err}</div>}
     </Dialog>
   )

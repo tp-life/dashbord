@@ -12,12 +12,14 @@ import (
 	"dashbord/internal/syncer"
 )
 
-// HostsAdapter syncs static hosts configuration, the managed ssh_keys vault,
-// init_scripts (custom scripts & pinned quick-command metadata), and host_actions_prefs.
+// HostsAdapter syncs static hosts configuration, init_scripts (custom scripts & pinned quick-command metadata),
+// and host_actions_prefs.
+// - Managed ssh_keys live in PreferencesAdapter (cross-module credential vault); any legacy ssh_key records
+//   in remote logs/snapshots from older versions are silently ignored.
 // - Runtime probe fields (status, cpu, mem, disk, uptime, last_checked_at, installed_tools, components, etc.) are strictly excluded.
 // - key_file paths are normalized to ~/ relative to the user's home directory; disk private keys are NEVER read or uploaded.
 // - Machine-local key_file overrides (host_local_overrides) are NEVER synced.
-// - Sensitive credentials (password, key_content, sudo_password, ssh_keys.private_key/passphrase) are ONLY included when sync_credentials is enabled.
+// - Sensitive credentials (password, key_content, sudo_password) are ONLY included when sync_credentials is enabled.
 type HostsAdapter struct {
 	st *store.Store
 }
@@ -27,15 +29,6 @@ func NewHostsAdapter(st *store.Store) *HostsAdapter {
 }
 
 func (a *HostsAdapter) Module() string { return store.SyncModHosts }
-
-type sshKeyPayload struct {
-	Name        string    `json:"name"`
-	Fingerprint string    `json:"fingerprint"`
-	PrivateKey  string    `json:"private_key,omitempty"`
-	Passphrase  string    `json:"passphrase,omitempty"`
-	HasSecrets  bool      `json:"has_secrets,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-}
 
 type hostPayload struct {
 	Name              string    `json:"name"`
@@ -96,33 +89,7 @@ func normalizeKeyPath(p string) string {
 func (a *HostsAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
 	var out []syncer.ChangeRecord
 
-	// 1. Managed SSH keys first (so hosts referencing ssh_key_id resolve cleanly on apply).
-	keys, err := a.st.ListSSHKeys()
-	if err != nil {
-		return nil, err
-	}
-	for _, k := range keys {
-		p := sshKeyPayload{
-			Name:        k.Name,
-			Fingerprint: k.Fingerprint,
-			CreatedAt:   k.CreatedAt.UTC().Truncate(time.Second),
-		}
-		if opts.IncludeCredentials {
-			p.PrivateKey = k.PrivateKey
-			p.Passphrase = k.Passphrase
-			p.HasSecrets = true
-		}
-		raw, _ := json.Marshal(p)
-		h, _ := syncer.CanonicalHash(p)
-		out = append(out, syncer.ChangeRecord{
-			EntityType: "ssh_key",
-			EntityID:   k.ID,
-			Hash:       h,
-			Payload:    raw,
-		})
-	}
-
-	// 2. Hosts sorted topologically (bastions before hosts using them).
+	// 1. Hosts sorted topologically (bastions before hosts using them).
 	hosts, err := a.st.ListHosts()
 	if err != nil {
 		return nil, err
@@ -247,44 +214,6 @@ func (a *HostsAdapter) ExportEntity(ctx context.Context, entityType, entityID st
 
 func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
 	switch rec.EntityType {
-	case "ssh_key":
-		var p sshKeyPayload
-		if !rec.Deleted {
-			if err := json.Unmarshal(rec.Payload, &p); err != nil {
-				return syncer.ApplyResult{}, err
-			}
-		}
-		return applyStandardLWW(lwwEntitySpec{
-			Module: store.SyncModHosts, EntityType: "ssh_key", Rec: rec, Base: base, Opts: opts,
-			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
-				keys, err := a.st.ListSSHKeys()
-				if err != nil {
-					return false, "", nil, "", err
-				}
-				for _, k := range keys {
-					if k.ID == rec.EntityID {
-						lp := sshKeyPayload{Name: k.Name, Fingerprint: k.Fingerprint, CreatedAt: k.CreatedAt.UTC().Truncate(time.Second)}
-						if opts.IncludeCredentials {
-							lp.PrivateKey, lp.Passphrase, lp.HasSecrets = k.PrivateKey, k.Passphrase, true
-						}
-						raw, h := marshalAndHash(lp)
-						return true, h, raw, k.Name, nil
-					}
-				}
-				return false, "", nil, "", nil
-			},
-			RemoteLabel: func() string { return p.Name },
-			ApplyRemote: func() (bool, error) {
-				k := store.SSHKey{ID: rec.EntityID, Name: p.Name, Fingerprint: p.Fingerprint, CreatedAt: p.CreatedAt}
-				if opts.IncludeCredentials && p.HasSecrets {
-					k.PrivateKey, k.Passphrase = p.PrivateKey, p.Passphrase
-				}
-				err := a.st.SyncUpsertSSHKey(k)
-				return err == nil, err
-			},
-			DeleteLocal: func() error { return a.st.SyncDeleteSSHKey(rec.EntityID) },
-		})
-
 	case "host":
 		var p hostPayload
 		if !rec.Deleted {
@@ -416,25 +345,6 @@ func (a *HostsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 
 func (a *HostsAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, opts syncer.ApplyOpts) error {
 	switch entityType {
-	case "ssh_key":
-		if deleted {
-			_ = a.st.SyncDeleteSSHKey(entityID)
-			a.st.RecordSyncChange(store.SyncModHosts, "ssh_key", entityID, true)
-			return nil
-		}
-		var p sshKeyPayload
-		if err := json.Unmarshal(payload, &p); err != nil {
-			return err
-		}
-		k := store.SSHKey{ID: entityID, Name: p.Name, Fingerprint: p.Fingerprint, CreatedAt: p.CreatedAt}
-		if opts.IncludeCredentials && p.HasSecrets {
-			k.PrivateKey, k.Passphrase = p.PrivateKey, p.Passphrase
-		}
-		if err := a.st.SyncUpsertSSHKey(k); err != nil {
-			return err
-		}
-		a.st.RecordSyncChange(store.SyncModHosts, "ssh_key", entityID, false)
-		return nil
 	case "host":
 		if deleted {
 			_ = a.st.SyncDeleteHost(entityID)
@@ -491,27 +401,7 @@ func (a *HostsAdapter) ApplyConflictPayload(_ context.Context, entityType, entit
 
 func (a *HostsAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
-	// Pass 1: ssh_keys
-	for _, rec := range records {
-		if rec.Deleted || rec.EntityType != "ssh_key" {
-			continue
-		}
-		var p sshKeyPayload
-		if json.Unmarshal(rec.Payload, &p) != nil {
-			res.Skipped++
-			continue
-		}
-		k := store.SSHKey{ID: rec.EntityID, Name: p.Name, Fingerprint: p.Fingerprint, CreatedAt: p.CreatedAt}
-		if opts.IncludeCredentials && p.HasSecrets {
-			k.PrivateKey, k.Passphrase = p.PrivateKey, p.Passphrase
-		}
-		if err := a.st.SyncUpsertSSHKey(k); err == nil {
-			res.Restored++
-		} else {
-			res.Skipped++
-		}
-	}
-	// Pass 2: hosts
+	// Pass 1: hosts (legacy ssh_key records from older snapshots are silently ignored)
 	for _, rec := range records {
 		if rec.Deleted || rec.EntityType != "host" {
 			continue

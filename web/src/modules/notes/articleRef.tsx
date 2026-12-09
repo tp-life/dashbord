@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Editor } from '@tiptap/react'
 import { FileText, Loader2, Quote, Search, Sparkles } from 'lucide-react'
+import { useShell } from '../../shell/context'
 import { Floating } from './rich'
 import { articleTitle, quoteMarkdown, rssApi, type Article } from '../rss/api'
 import { streamSSE } from '../ai/api'
@@ -21,12 +22,14 @@ function cardMarkdown(a: Article): string {
 
 /** Picks a reader article and inserts it (a quote card, the full text, or an AI summary). */
 export function ArticlePickerPanel({ rect, editor, mode: initial, onClose }: { rect: DOMRect; editor: Editor; mode: ArticleRefMode; onClose: () => void }) {
+  const { openPanelSettings } = useShell()
   const [q, setQ] = useState('')
   const [mode, setMode] = useState<ArticleRefMode>(initial)
   const [items, setItems] = useState<Article[] | null>(null)
   const [active, setActive] = useState(0)
   const [busy, setBusy] = useState('')
   const [err, setErr] = useState('')
+  const [needsAI, setNeedsAI] = useState(false)
   const seq = useRef(0)
 
   useEffect(() => {
@@ -67,7 +70,9 @@ export function ArticlePickerPanel({ rect, editor, mode: initial, onClose }: { r
       insertMarkdown(`**AI 摘要 · [${articleTitle(a)}](${a.url})**\n\n${text.trim()}`)
       onClose()
     } catch (e: any) {
-      setErr(e.status === 412 ? '还没有配置 AI 模型：在笔记设置 → AI 模型里填写' : e.message)
+      const missing = e.status === 412
+      setNeedsAI(missing)
+      setErr(missing ? '还没有配置 AI 模型' : e.message)
       setBusy('')
     }
   }
@@ -133,7 +138,23 @@ export function ArticlePickerPanel({ rect, editor, mode: initial, onClose }: { r
         )}
       </div>
       {busy && mode === 'summary' && <div className="px-1 pt-1 text-[11px] text-muted">AI 正在生成摘要…</div>}
-      {err && <div className="mt-1 rounded-md bg-tone-error-soft px-2 py-1 text-[12px] text-tone-error">{err}</div>}
+      {err && (
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-md bg-tone-error-soft px-2 py-1 text-[12px] text-tone-error">
+          <span>{err}</span>
+          {needsAI && (
+            <button
+              type="button"
+              className="font-medium underline"
+              onClick={() => {
+                onClose()
+                openPanelSettings('ai')
+              }}
+            >
+              前往面板设置 →
+            </button>
+          )}
+        </div>
+      )}
     </Floating>
   )
 }

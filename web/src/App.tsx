@@ -1,7 +1,7 @@
 import { Logo } from './ui/Logo'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, ArrowUpRight, Blocks, CheckCircle2, Cloud, Loader2, Lock, Monitor, Moon, Sun, X } from 'lucide-react'
-import { AppShell } from './shell/Layout'
+import { AlertCircle, ArrowUpRight, Blocks, CheckCircle2, Cloud, GitBranch, Globe, KeyRound, Loader2, Lock, Monitor, Moon, Puzzle, Settings, Sparkles, Sun, X } from 'lucide-react'
+import { AppShell, HOME_MODULE, useSwitcherModules } from './shell/Layout'
 import { usePresence } from './shell/motion'
 import { useThemeController } from './shell/theme'
 import { api } from './api'
@@ -23,7 +23,7 @@ import { PanelOpenWarningsModal } from './modules/warnings/WarningsUI'
 import { ConnectorsModal } from './components/ConnectorsModal'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { AudioPlayerProvider } from './shell/audio'
-import { ShellContext, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type NotifyOptions, type ShellApi } from './shell/context'
+import { ShellContext, useShell, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type NotifyOptions, type PanelSettingsTab, type ShellApi } from './shell/context'
 import { ALL_BUILTIN_IDS, BUILTIN_BY_ID } from './shell/builtinModules'
 import { FeaturesProvider, useFeatures } from './shell/features'
 import { canonicalModule, isKnownModule, readHash } from './shell/hash'
@@ -95,6 +95,21 @@ function CornerDock({ children }: { children: React.ReactNode }) {
   )
 }
 
+const MENU_KEYWORDS: Record<string, string[]> = {
+  home: ['home', 'workbench', 'gongzuotai', '首页', '主页', '概览', '总览', '仪表盘'],
+  projects: ['projects', 'project', 'xiangmu', 'git', 'repo', 'deploy', 'local', '仓库', '部署', '机器', '本机服务'],
+  devtools: ['devtools', 'dev', 'kaifa', 'http', 'api', 'github', '调试', '接口', '开发工具'],
+  schedule: ['schedule', 'calendar', 'richeng', 'todo', 'gtd', '日历', '待办', '提醒'],
+  notes: ['notes', 'note', 'biji', 'markdown', 'md', '文档', '笔记本'],
+  rss: ['rss', 'feed', 'read', 'reader', 'yuedu', 'article', 'video', '订阅', '文章', '精选', '视频', '播客'],
+  market: ['market', 'stock', 'crypto', 'quote', 'hangqing', '股市', '股票', 'A股', '港股', '美股', '加密货币', '币圈', '指数', '价格提醒'],
+  hot: ['hot', 'trending', 'redian', '热榜', '热搜', '趋势', '榜单'],
+  practice: ['practice', 'study', 'xuexi', 'leetcode', 'algo', 'card', 'interview', '刷题', '题库', '题单', '知识卡片', '复习', '面试'],
+  codelab: ['codelab', 'code', 'source', 'yuanma', '源码导读', '开源', '代码阅读'],
+  proxyd: ['proxyd', 'proxy', 'daili', '代理', '节点', '订阅', '规则', '远程访问', '远程桌面'],
+  tailscale: ['tailscale', 'tailnet', 'frp', 'vpn', 'mesh', 'zuwang', '组网', '内网穿透', '隧道'],
+}
+
 function EnabledShellBody({
   module,
   setModule,
@@ -119,18 +134,63 @@ function EnabledShellBody({
   themeCommands: CommandItem[]
 }) {
   const { enabled } = useFeatures()
+  const { openConnectors } = useShell()
+  const switcherModules = useSwitcherModules()
 
   const isDisabledBuiltin = Boolean(BUILTIN_BY_ID[module] && !BUILTIN_BY_ID[module].locked && !enabled(module))
 
+  const moduleLabels = useMemo<Record<string, string>>(() => {
+    const map: Record<string, string> = {
+      home: HOME_MODULE.label,
+      deploy: '部署',
+      local: '本机',
+    }
+    for (const m of switcherModules) map[m.id] = m.label
+    return map
+  }, [switcherModules])
+
+  const menuCommands = useMemo<CommandItem[]>(() => {
+    const connectorTitleById = new Map(connectors.map((c) => [c.id, c.title]))
+    const railItems = [HOME_MODULE, ...switcherModules]
+    const items: CommandItem[] = railItems.map((m) => {
+      const extra = MENU_KEYWORDS[m.id] || []
+      const cTitle = connectorTitleById.get(m.id)
+      const keywords = [m.id, ...(m.group ? [m.group] : []), ...(cTitle && cTitle !== m.label ? [cTitle] : []), ...extra]
+      return {
+        id: `menu:${m.id}`,
+        category: '菜单栏',
+        title: m.label,
+        sub: m.sub,
+        keywords,
+        badge: module === m.id ? '当前' : m.group || '',
+        icon: m.icon,
+        module: m.id,
+        run: () => setModule(m.id),
+      }
+    })
+    items.push({
+      id: 'menu:connectors',
+      category: '菜单栏',
+      title: '扩展中心',
+      sub: '外部工具与前端插件',
+      keywords: ['connectors', 'extensions', 'plugins', 'kuozhan', 'chajian', '扩展', '插件', '外部工具'],
+      badge: '扩展',
+      icon: Puzzle,
+      module,
+      run: () => openConnectors(),
+    })
+    return items
+  }, [connectors, module, openConnectors, setModule, switcherModules])
+
   const commands = useMemo(() => {
-    const list: CommandItem[] = []
+    const list: CommandItem[] = [...menuCommands]
     for (const [mid, items] of Object.entries(commandMap)) {
       if (!items) continue
       if (BUILTIN_BY_ID[mid] && !enabled(mid)) continue
       list.push(...items)
     }
     return [...list, ...themeCommands]
-  }, [commandMap, themeCommands, enabled])
+  }, [menuCommands, commandMap, themeCommands, enabled])
 
   const searches = useMemo(() => {
     const list: CommandSearch[] = []
@@ -181,6 +241,7 @@ function EnabledShellBody({
             module={module}
             commands={commands}
             searches={searches}
+            moduleLabels={moduleLabels}
             onClose={() => setCmdOpen(false)}
             onRun={(it) => {
               if (it.module !== module) setModule(it.module)
@@ -242,7 +303,7 @@ export default function App() {
   const [loggingIn, setLoggingIn] = useState(false)
   const [loginErr, setLoginErr] = useState('')
   const [panelSettingsOpen, setPanelSettingsOpen] = useState(false)
-  const [panelSettingsTab, setPanelSettingsTab] = useState<'general' | 'features' | 'sync'>('general')
+  const [panelSettingsTab, setPanelSettingsTab] = useState<PanelSettingsTab>('general')
   const [panelSettingsFocus, setPanelSettingsFocus] = useState<string>('')
   const [connectorsOpen, setConnectorsOpen] = useState<{ focus?: string } | null>(null)
 
@@ -319,7 +380,8 @@ export default function App() {
       const req = (e as CustomEvent<OpenPanelRequest>).detail
       if (!req) return
       if (req.kind === 'settings') {
-        setPanelSettingsTab(req.tab === 'sync' ? 'sync' : req.tab === 'features' ? 'features' : 'general')
+        const validTabs: PanelSettingsTab[] = ['general', 'features', 'sync', 'ai', 'git', 'ssh-keys', 'cloudflare']
+        setPanelSettingsTab(validTabs.includes(req.tab as PanelSettingsTab) ? (req.tab as PanelSettingsTab) : 'general')
         setPanelSettingsFocus(req.ref || '')
         setPanelSettingsOpen(true)
       } else if (req.kind === 'connectors') {
@@ -403,8 +465,58 @@ export default function App() {
       return next
     })
   }, [])
+  const openPanelSettings = useCallback((tab?: PanelSettingsTab) => {
+    setPanelSettingsTab(tab || 'general')
+    setPanelSettingsOpen(true)
+  }, [])
+
   const themeCommands = useMemo<CommandItem[]>(
     () => [
+      {
+        id: 'open-general-settings',
+        category: '面板设置',
+        title: '常规与本机设置（口令 / 开机自启 / sudo）',
+        sub: '外观主题、访问口令、开机自启与本机提权密码',
+        icon: Settings,
+        module,
+        run: () => openPanelSettings('general'),
+      },
+      {
+        id: 'open-ai-settings',
+        category: '面板设置',
+        title: 'AI 模型配置（全局共享）',
+        sub: '模型服务、API Key、思考力度与代理设置',
+        icon: Sparkles,
+        module,
+        run: () => openPanelSettings('ai'),
+      },
+      {
+        id: 'open-git-settings',
+        category: '面板设置',
+        title: 'GitHub 与 Git 平台账号',
+        sub: '默认 GitHub 凭据及自建 GitLab / Gitea 账号',
+        icon: GitBranch,
+        module,
+        run: () => openPanelSettings('git'),
+      },
+      {
+        id: 'open-ssh-keys-settings',
+        category: '面板设置',
+        title: 'SSH 密钥库（主机与 Git 共用）',
+        sub: '托管 SSH 私钥增删改查与指纹管理',
+        icon: KeyRound,
+        module,
+        run: () => openPanelSettings('ssh-keys'),
+      },
+      {
+        id: 'open-cloudflare-settings',
+        category: '面板设置',
+        title: 'Cloudflare DNS 凭据与默认域名',
+        sub: '部署 Caddy / Headscale 与 FRP 泛解析共用',
+        icon: Globe,
+        module,
+        run: () => openPanelSettings('cloudflare'),
+      },
       {
         id: 'open-features-settings',
         category: '面板设置',
@@ -412,10 +524,7 @@ export default function App() {
         sub: '按设备启用或停用内置模块',
         icon: Blocks,
         module,
-        run: () => {
-          setPanelSettingsTab('features')
-          setPanelSettingsOpen(true)
-        },
+        run: () => openPanelSettings('features'),
       },
       {
         id: 'open-sync-settings',
@@ -424,16 +533,13 @@ export default function App() {
         sub: '多端加密同步、模块选择、空间配额与快照回滚',
         icon: Cloud,
         module,
-        run: () => {
-          setPanelSettingsTab('sync')
-          setPanelSettingsOpen(true)
-        },
+        run: () => openPanelSettings('sync'),
       },
       { id: 'theme-system', category: '外观主题', title: '外观：跟随系统', sub: theme === 'system' ? '当前' : '自动切换浅色/深色', icon: Monitor, module, run: () => setTheme('system') },
       { id: 'theme-light', category: '外观主题', title: '外观：浅色模式', sub: theme === 'light' ? '当前' : '清透冷白', icon: Sun, module, run: () => setTheme('light') },
       { id: 'theme-dark', category: '外观主题', title: '外观：深色模式', sub: theme === 'dark' ? '当前' : '深石墨灰', icon: Moon, module, run: () => setTheme('dark') },
     ],
-    [theme, setTheme, module],
+    [theme, setTheme, module, openPanelSettings],
   )
 
   useEffect(() => {
@@ -481,7 +587,7 @@ export default function App() {
       notify,
       confirm: setConfirmState,
       openPalette: () => setCmdOpen(true),
-      openPanelSettings: () => setPanelSettingsOpen(true),
+      openPanelSettings,
       authStatus,
       refreshAuth: () => {
         refreshAuth()
@@ -501,7 +607,7 @@ export default function App() {
       openConnectors: (id?: string) => setConnectorsOpen({ focus: id }),
       openTerminal,
     }),
-    [module, setModule, notify, authStatus, refreshAuth, sidebarCollapsed, toggleSidebar, theme, resolvedTheme, setTheme, cycleTheme, registerCommands, registerSearch, connectors, refreshModules, openTerminal],
+    [module, setModule, notify, authStatus, refreshAuth, sidebarCollapsed, toggleSidebar, theme, resolvedTheme, setTheme, cycleTheme, registerCommands, registerSearch, connectors, refreshModules, openTerminal, openPanelSettings],
   )
 
   const handleLogin = async (e: React.FormEvent) => {

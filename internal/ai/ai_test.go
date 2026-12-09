@@ -148,3 +148,42 @@ func TestAnthropicStream(t *testing.T) {
 		t.Fatalf("auth error: %v", err)
 	}
 }
+
+func TestViaProxyUsesProxyResolver(t *testing.T) {
+	st := openStore(t)
+	var proxied bool
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied = true
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"model\":\"m1\",\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer proxySrv.Close()
+
+	if _, err := st.SaveAISettings(store.AISettings{
+		Provider: "openai",
+		BaseURL:  "http://example.invalid/v1",
+		Model:    "m1",
+		APIKey:   "k",
+		ViaProxy: true,
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(st)
+	// Missing ProxyResolver should fail with a clear Chinese error.
+	if _, err := svc.Stream(context.Background(), Request{Messages: []Message{{Role: "user", Content: "hi"}}}, func(string) {}); err == nil || !strings.Contains(err.Error(), "proxyd") {
+		t.Fatalf("expected proxyd error when resolver is nil, got: %v", err)
+	}
+	// With ProxyResolver configured, requests route through proxySrv.
+	svc.ProxyResolver = func(context.Context) (string, error) {
+		return strings.TrimPrefix(proxySrv.URL, "http://"), nil
+	}
+	var out strings.Builder
+	res, err := svc.Stream(context.Background(), Request{Messages: []Message{{Role: "user", Content: "hi"}}}, func(s string) { out.WriteString(s) })
+	if err != nil {
+		t.Fatalf("stream via proxy failed: %v", err)
+	}
+	if !proxied || out.String() != "ok" || res.Model != "m1" {
+		t.Fatalf("unexpected proxy result: proxied=%v out=%q res=%+v", proxied, out.String(), res)
+	}
+}

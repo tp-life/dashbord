@@ -9,6 +9,7 @@ interface Props {
   module: ModuleId
   commands: CommandItem[]
   searches: CommandSearch[]
+  moduleLabels?: Record<string, string>
   onClose: () => void
   onRun: (item: CommandItem) => void
 }
@@ -27,10 +28,42 @@ const MODULE_TAG: Record<ModuleId, string> = {
   deploy: '部署',
   local: '本机',
   proxyd: '代理',
-  tailscale: 'Tailnet',
+  tailscale: '组网',
 }
 
-export function CommandPalette({ open, module, commands, searches, onClose, onRun }: Props) {
+function scoreCommand(it: CommandItem, q: string, terms: string[], currentModule: ModuleId, labels: Record<string, string>): number {
+  const title = it.title.toLowerCase()
+  const category = it.category.toLowerCase()
+  const sub = (it.sub || '').toLowerCase()
+  const keywords = (it.keywords || []).map((k) => k.toLowerCase())
+  const modLabel = (labels[it.module] || '').toLowerCase()
+  const haystack = [title, category, sub, modLabel, ...keywords]
+
+  for (const t of terms) {
+    if (!haystack.some((h) => h.includes(t))) return 0
+  }
+
+  let score = 0
+  if (title === q) score += 1000
+  else if (title.startsWith(q)) score += 600
+  else if (title.includes(q)) score += 350
+
+  if (keywords.some((k) => k === q)) score += 500
+  else if (keywords.some((k) => k.startsWith(q))) score += 260
+  else if (keywords.some((k) => k.includes(q))) score += 140
+
+  if (sub.includes(q)) score += 100
+  if (category.includes(q) || (modLabel && modLabel.includes(q))) score += 80
+  if (score === 0) score = 50
+
+  const isMenu = it.id.startsWith('menu:')
+  if (isMenu) score += 120
+  else if (it.module === currentModule) score += 30
+
+  return score
+}
+
+export function CommandPalette({ open, module, commands, searches, moduleLabels, onClose, onRun }: Props) {
   const [query, setQuery] = useState('')
   const [activeIdx, setActiveIdx] = useState(0)
   const [remote, setRemote] = useState<CommandItem[]>([])
@@ -38,6 +71,8 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
   const inputRef = useRef<HTMLInputElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const indRef = useRef<HTMLDivElement | null>(null)
+
+  const labels = useMemo(() => ({ ...MODULE_TAG, ...moduleLabels }), [moduleLabels])
 
   useEscape(open, onClose)
 
@@ -74,25 +109,31 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    // Current module first, so its commands win when the query is empty or ambiguous.
-    const sorted = [...commands].sort((a, b) => Number(b.module === module) - Number(a.module === module))
-    if (!q) return sorted.filter((c) => c.module === module).slice(0, 18)
-    const local = sorted
-      .filter(
-        (it) =>
-          it.title.toLowerCase().includes(q) ||
-          it.category.toLowerCase().includes(q) ||
-          (it.sub && it.sub.toLowerCase().includes(q)),
-      )
+    if (!q) {
+      const currentOwn = commands
+        .filter((c) => c.module === module && !c.id.startsWith('menu:') && c.category !== '面板设置' && c.category !== '外观主题')
+        .slice(0, 8)
+      const menuItems = commands.filter((c) => c.id.startsWith('menu:'))
+      const globalItems = commands.filter((c) => c.category === '面板设置' || c.category === '外观主题')
+      return [...currentOwn, ...menuItems, ...globalItems]
+    }
+    const terms = q.split(/\s+/).filter(Boolean)
+    const local = commands
+      .map((item) => ({ item, score: scoreCommand(item, q, terms, module, labels) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
       .slice(0, 24)
+      .map((x) => x.item)
     return [...local, ...remote]
-  }, [commands, module, query, remote])
+  }, [commands, labels, module, query, remote])
 
   useEffect(() => {
     setActiveIdx(0)
   }, [query])
 
-  useSlidingIndicator(listRef, indRef, [activeIdx, filtered.length, open])
+  const safeActiveIdx = filtered.length === 0 ? 0 : Math.min(activeIdx, filtered.length - 1)
+
+  useSlidingIndicator(listRef, indRef, [safeActiveIdx, filtered.length, open])
 
   const choose = (it: CommandItem) => {
     if (!open) return
@@ -107,9 +148,9 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
       setActiveIdx((i) => (filtered.length === 0 ? 0 : (i - 1 + filtered.length) % filtered.length))
-    } else if (e.key === 'Enter' && filtered[activeIdx]) {
+    } else if (e.key === 'Enter' && filtered[safeActiveIdx]) {
       e.preventDefault()
-      choose(filtered[activeIdx])
+      choose(filtered[safeActiveIdx])
     }
   }
 
@@ -134,7 +175,7 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索页面、服务、终端、日志、操作…"
+            placeholder="搜索菜单、页面、服务、终端、日志、操作…"
             role="combobox"
             aria-expanded
             aria-controls="cmd-list"
@@ -154,9 +195,10 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
           ) : (
             filtered.map((it, idx) => {
               const Icon = it.icon
-              const active = idx === activeIdx
+              const active = idx === safeActiveIdx
               const heading = it.category !== lastCat
               lastCat = it.category
+              const tag = it.badge ?? (it.module !== module ? labels[it.module] || it.module : '')
               return (
                 <div key={it.id} className="relative z-10">
                   {heading && <div className="ui-eyebrow px-2.5 pb-1 pt-2.5">{it.category}</div>}
@@ -166,7 +208,7 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
                     aria-selected={active}
                     data-active={active}
                     ref={active ? (el) => el?.scrollIntoView({ block: 'nearest' }) : undefined}
-                    onMouseMove={() => idx !== activeIdx && setActiveIdx(idx)}
+                    onMouseMove={() => idx !== safeActiveIdx && setActiveIdx(idx)}
                     onClick={() => choose(it)}
                     className={`flex h-10 w-full items-center justify-between gap-3 rounded-lg px-2.5 text-left text-[13px] transition-colors duration-[var(--duration-fast)] ${
                       active ? 'text-ink' : 'text-body'
@@ -178,7 +220,7 @@ export function CommandPalette({ open, module, commands, searches, onClose, onRu
                       {it.sub && <span className="truncate font-mono text-[11px] text-muted-soft">{it.sub}</span>}
                     </span>
                     <span className="flex shrink-0 items-center gap-1.5">
-                      {it.module !== module && <span className="rounded-sm bg-surface-sunken px-1.5 py-px text-[11px] text-muted">{MODULE_TAG[it.module] || it.module}</span>}
+                      {tag && <span className="rounded-sm bg-surface-sunken px-1.5 py-px text-[11px] text-muted">{tag}</span>}
                       {active && <CornerDownLeft className="h-3.5 w-3.5 text-primary" />}
                     </span>
                   </button>

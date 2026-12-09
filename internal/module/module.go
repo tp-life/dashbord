@@ -88,6 +88,13 @@ type RootMounter interface {
 	MountRoot(r chi.Router, auth func(http.Handler) http.Handler)
 }
 
+// UngatedMounter is optionally implemented by modules that expose shared cross-module API routes
+// (such as global GitHub credentials and Git accounts) that must stay reachable even when the
+// owning feature module is disabled via the per-device feature switch.
+type UngatedMounter interface {
+	MountUngated(r chi.Router)
+}
+
 // APIHandlerAware is implemented by modules that re-dispatch requests to other modules' handlers
 // (the plugin host API reuses the builtin schedule / todo routes).
 type APIHandlerAware interface {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Bell, BellOff, CalendarDays, FilePlus2, Link2Off, Loader2, Lock, NotebookPen, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowUpRight, Bell, BellOff, CalendarDays, FilePlus2, Link2Off, Loader2, Lock, NotebookPen, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { streamSSE } from '../ai/api'
@@ -220,6 +220,7 @@ export function AlertsPanel({ target, kind, q }: { target: string; kind: Kind; q
 
 /** 「AI 解读」: streams a short read of the day from quotes, flows, announcements and news. */
 export function AIPanel({ target }: { target: string }) {
+  const { openPanelSettings } = useShell()
   const [text, setText] = useState('')
   const [state, setState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle')
   const [error, setError] = useState('')
@@ -275,8 +276,13 @@ export function AIPanel({ target }: { target: string }) {
     <div>
       {error ? (
         <div className="flex flex-col items-center gap-2 py-8 text-center text-[13px]">
-          <span className="text-tone-error">{needsKey ? '还没有配置 AI 模型：在「阅读」或「笔记」的设置里填写 API Key 后即可使用。' : `生成失败：${error}`}</span>
-          {needsKey ? null : (
+          <span className="text-tone-error">{needsKey ? '还没有配置 AI 模型，请前往全局「面板设置 → AI 模型」填写 API Key 后即可使用。' : `生成失败：${error}`}</span>
+          {needsKey ? (
+            <button type="button" className="ui-btn ui-btn-primary h-7 px-2.5 text-[12px]" onClick={() => openPanelSettings('ai')}>
+              前往配置 AI 模型
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </button>
+          ) : (
             <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" onClick={() => run(true)}>
               <RefreshCw className="h-3.5 w-3.5" />
               重试

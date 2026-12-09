@@ -184,8 +184,6 @@ func (m *Module) ciAlerts(list []store.Project) (alerts []module.Alert, failing 
 // ---------------------------------------------------------------- HTTP
 
 func (m *Module) mountCI(r chi.Router) {
-	r.Get("/projects-hub/github/status", m.handleGitHubStatus)
-	r.Put("/projects-hub/github/settings", m.handleGitHubSettings)
 	r.Get("/projects-hub/{id}/ci/local", m.handleLocalCI)
 	r.Get("/projects-hub/{id}/ci/local/{file}", m.handleWorkflowFile)
 	r.Put("/projects-hub/{id}/ci/local/{file}", m.handleSaveWorkflowFile)

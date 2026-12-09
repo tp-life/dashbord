@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { AlertTriangle, ArrowLeft, Cable, CheckCircle2, Eye, Loader2, Minimize2, Play, Search, Square, X } from 'lucide-react'
 import { api } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
+import { useShell } from '../../../shell/context'
 import { openLink, type UiLink } from '../../../shell/live'
 import type { CloudflareConfig, Host, InitTask } from '../../../types'
 import { InitLogPane, useInitTaskStream } from './InitTaskStream'
@@ -125,6 +126,7 @@ interface Props {
 
 /** Installs frps (Linux) or frpc (Linux / macOS) on a managed host as a background init task. */
 export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChange, onClose, onDone }: Props) {
+  const { openPanelSettings } = useShell()
   const host = target?.host || null
   const mode = target?.mode || 'frps'
   const [srvForm, setSrvForm] = useState<ServerForm>(SERVER_DEFAULTS)
@@ -568,7 +570,12 @@ export function FrpInstallModal({ target, tasks, cfConfig, returnTo, onTasksChan
                         )}
                       </>
                     ) : (
-                      <div className="text-[12px] text-tone-warn">未配置 Cloudflare，请手动把 *.{srvForm.subdomain_host.trim()} 解析到这台机器。</div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-tone-warn">
+                        <span>未配置 Cloudflare，请手动把 *.{srvForm.subdomain_host.trim()} 解析到这台机器。</span>
+                        <button type="button" onClick={() => openPanelSettings('cloudflare')} className="shrink-0 font-medium text-primary hover:underline">
+                          去配置 Cloudflare →
+                        </button>
+                      </div>
                     ))}
                 </div>
                 <div className="grid grid-cols-2 gap-3">

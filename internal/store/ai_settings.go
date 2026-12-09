@@ -20,6 +20,8 @@ type AISettings struct {
 	APIKey   string `json:"api_key,omitempty"`
 	// Effort is the Claude effort level (low | medium | high); ignored by OpenAI-compatible APIs.
 	Effort string `json:"effort"`
+	// ViaProxy routes AI requests through proxyd's mixed proxy when enabled.
+	ViaProxy bool `json:"via_proxy"`
 	// HasKey is set in responses instead of the key itself.
 	HasKey bool `json:"has_key"`
 }

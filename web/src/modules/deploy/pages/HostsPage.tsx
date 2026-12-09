@@ -26,7 +26,7 @@ import {
 import { api } from '../../../api'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import { useFormGuard } from '../../../hooks/useFormGuard'
-import { useShell } from '../../../shell/context'
+import { useSettingsChanged, useShell } from '../../../shell/context'
 import type {
   Deployment,
   Host,
@@ -39,7 +39,6 @@ import type {
 import { EmptyState, Page, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar, type MenuEntry } from '../../../ui/kit'
 import { scriptMatchesHost } from '../platform'
 import { useLiveEvent, type DeployHostRequest } from '../../../shell/live'
-import { SSHKeysModal } from '../components/SSHKeysModal'
 import { HostActionsModal } from '../components/HostActionsModal'
 import { HostWorkbenchDrawer, type WorkbenchTab } from '../components/HostWorkbenchDrawer'
 import {
@@ -89,9 +88,8 @@ const emptyHost: HostInput = {
 }
 
 export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpenTerminal, onOpenInit, onOpenHeadscale, onOpenProxyNode, onOpenTailnet, onOpenFrp, request, onRequestConfirm, onNotify, onOpenInstances }: Props) {
-  const { connectors } = useShell()
+  const { connectors, openPanelSettings } = useShell()
   const [modalOpen, setModalOpen] = useState(false)
-  const [sshKeysModalOpen, setSshKeysModalOpen] = useState(false)
   const [actionsModalOpen, setActionsModalOpen] = useState(false)
   const [workbenchState, setWorkbenchState] = useState<{
     hostId: string
@@ -116,6 +114,11 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
       .then((r) => setManagedKeys(r.ssh_keys || []))
       .catch(() => {})
   }, [])
+
+  useSettingsChanged('ssh-keys', () => {
+    refreshManagedKeys()
+    onRefresh()
+  })
 
   const refreshActionsSettings = useCallback(() => {
     api<HostActionsSettings>('/api/settings/host-actions')
@@ -443,7 +446,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
             <button onClick={() => setActionsModalOpen(true)} className="ui-btn ui-btn-lg">
               <SlidersHorizontal className="h-4 w-4" /> 快捷操作管理
             </button>
-            <button onClick={() => setSshKeysModalOpen(true)} className="ui-btn ui-btn-lg">
+            <button onClick={() => openPanelSettings('ssh-keys')} className="ui-btn ui-btn-lg">
               <KeyRound className="h-4 w-4" /> SSH 密钥库
               {managedKeys.length > 0 && <span className="font-mono text-[11px] text-muted">{managedKeys.length}</span>}
             </button>
@@ -790,7 +793,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
                     <label className="ui-label mb-0">选择托管 SSH 密钥（可多台机器共用）</label>
                     <button
                       type="button"
-                      onClick={() => setSshKeysModalOpen(true)}
+                      onClick={() => openPanelSettings('ssh-keys')}
                       className="text-[12px] text-primary hover:underline"
                     >
                       管理密钥库
@@ -966,15 +969,6 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
           </form>
         </div>
       )}
-      <SSHKeysModal
-        open={sshKeysModalOpen}
-        onClose={() => setSshKeysModalOpen(false)}
-        onChanged={() => {
-          refreshManagedKeys()
-          onRefresh()
-        }}
-        onNotify={onNotify}
-      />
       <HostActionsModal
         open={actionsModalOpen}
         settings={actionsSettings}

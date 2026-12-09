@@ -23,7 +23,7 @@ import {
 import { useEscape } from '../../hooks/useEscape'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
-import { useShell } from '../../shell/context'
+import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
 import { Notice, Page, PageHeader, RowMenu, Segmented } from '../../ui/kit'
 import { sortQuotes, type MarketSort } from '../../workbench/MarketWidgets'
 import {
@@ -119,6 +119,22 @@ export function MarketModule({ active }: { active: boolean }) {
       .catch(() => {})
   }, [active, notify])
   const saveTicker = (p: Partial<TickerSettings>) => saveSettings({ ...settings, ticker: { ...settings.ticker, ...p } }).catch((e) => notify('保存失败：' + e.message, true))
+
+  const commands = useMemo<CommandItem[]>(
+    () =>
+      NAV.map((item) => ({
+        id: `market.page.${item.id}`,
+        category: '页面跳转',
+        title: item.label,
+        sub: `行情 · ${item.label}`,
+        keywords: ['market', '行情', item.id],
+        icon: item.icon,
+        module: 'market',
+        run: () => setBoard(item.id),
+      })),
+    [],
+  )
+  useRegisterCommands('market', commands)
 
   if (!active) return null
   return (

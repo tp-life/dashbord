@@ -10,10 +10,12 @@ import (
 	"dashbord/internal/syncer"
 )
 
-// ProjectsAdapter syncs git_accounts, portable projects config (with custom scripts),
+// ProjectsAdapter syncs portable projects config (with custom scripts),
 // project_milestones, and project_tasks across devices.
+// - Remote git_accounts live in PreferencesAdapter (cross-module credential vault); any legacy git_account
+//   records in remote logs/snapshots from older versions are silently ignored.
 // - Machine-local fields (`projects.local_dir`, `projects.git_cache_json`, `reminded_at`, `artifacts`, `project_task_commits`) are strictly excluded.
-// - Sensitive credentials (`git_accounts.token`, `projects.default_env_vars`) are ONLY synced when `sync_credentials` is enabled.
+// - Sensitive credentials (`projects.default_env_vars`) are ONLY synced when `sync_credentials` is enabled.
 // - UNIQUE(projects.slug) and UNIQUE(project_tasks.project_id, number) collisions are resolved deterministically.
 type ProjectsAdapter struct {
 	st *store.Store
@@ -24,19 +26,6 @@ func NewProjectsAdapter(st *store.Store) *ProjectsAdapter {
 }
 
 func (a *ProjectsAdapter) Module() string { return store.SyncModProjects }
-
-type gitAccountPayload struct {
-	Name            string    `json:"name"`
-	Provider        string    `json:"provider"`
-	BaseURL         string    `json:"base_url"`
-	Username        string    `json:"username"`
-	DefaultProtocol string    `json:"default_protocol"`
-	SSHKeyID        string    `json:"ssh_key_id,omitempty"`
-	ViaProxy        bool      `json:"via_proxy"`
-	Token           string    `json:"token,omitempty"`
-	HasSecrets      bool      `json:"has_secrets,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
-}
 
 type projectPayload struct {
 	Name                string                  `json:"name"`
@@ -91,24 +80,6 @@ type projectTaskPayload struct {
 	ClosedByCommit string     `json:"closed_by_commit,omitempty"`
 	DoneAt         *time.Time `json:"done_at,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
-}
-
-func toGitAccountPayload(a store.GitAccount, includeCreds bool) gitAccountPayload {
-	p := gitAccountPayload{
-		Name:            a.Name,
-		Provider:        a.Provider,
-		BaseURL:         a.BaseURL,
-		Username:        a.Username,
-		DefaultProtocol: a.DefaultProtocol,
-		SSHKeyID:        a.SSHKeyID,
-		ViaProxy:        a.ViaProxy,
-		CreatedAt:       a.CreatedAt.UTC().Truncate(time.Second),
-	}
-	if includeCreds {
-		p.Token = a.Token
-		p.HasSecrets = true
-	}
-	return p
 }
 
 func toProjectPayload(r store.ProjectSyncRow, includeCreds bool) projectPayload {
@@ -223,24 +194,7 @@ func toTaskPayload(t store.Task) projectTaskPayload {
 func (a *ProjectsAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
 	var out []syncer.ChangeRecord
 
-	// 1. Git accounts first (referenced by projects.git_account_id).
-	accounts, err := a.st.ListGitAccounts()
-	if err != nil {
-		return nil, err
-	}
-	for _, acc := range accounts {
-		p := toGitAccountPayload(acc, opts.IncludeCredentials)
-		raw, _ := json.Marshal(p)
-		h, _ := syncer.CanonicalHash(p)
-		out = append(out, syncer.ChangeRecord{
-			EntityType: "git_account",
-			EntityID:   acc.ID,
-			Hash:       h,
-			Payload:    raw,
-		})
-	}
-
-	// 2. Projects (referenced by milestones & tasks).
+	// 1. Projects (referenced by milestones & tasks).
 	projects, err := a.st.ListProjectsForSync()
 	if err != nil {
 		return nil, err
@@ -309,41 +263,6 @@ func (a *ProjectsAdapter) ExportEntity(ctx context.Context, entityType, entityID
 
 func (a *ProjectsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
 	switch rec.EntityType {
-	case "git_account":
-		var p gitAccountPayload
-		if !rec.Deleted {
-			if err := json.Unmarshal(rec.Payload, &p); err != nil {
-				return syncer.ApplyResult{}, err
-			}
-		}
-		return applyStandardLWW(lwwEntitySpec{
-			Module: store.SyncModProjects, EntityType: "git_account", Rec: rec, Base: base, Opts: opts,
-			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
-				accs, err := a.st.ListGitAccounts()
-				if err != nil {
-					return false, "", nil, "", err
-				}
-				for _, acc := range accs {
-					if acc.ID == rec.EntityID {
-						lp := toGitAccountPayload(acc, opts.IncludeCredentials)
-						raw, h := marshalAndHash(lp)
-						return true, h, raw, lp.Name, nil
-					}
-				}
-				return false, "", nil, "", nil
-			},
-			RemoteLabel: func() string { return p.Name },
-			ApplyRemote: func() (bool, error) {
-				err := a.st.SyncUpsertGitAccount(store.GitAccount{
-					ID: rec.EntityID, Name: p.Name, Provider: p.Provider, BaseURL: p.BaseURL,
-					Username: p.Username, Token: p.Token, DefaultProtocol: p.DefaultProtocol,
-					SSHKeyID: p.SSHKeyID, ViaProxy: p.ViaProxy, CreatedAt: p.CreatedAt,
-				}, opts.IncludeCredentials && p.HasSecrets)
-				return err == nil, err
-			},
-			DeleteLocal: func() error { return a.st.SyncDeleteGitAccount(rec.EntityID) },
-		})
-
 	case "project":
 		var p projectPayload
 		if !rec.Deleted {
@@ -458,28 +377,6 @@ func (a *ProjectsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 
 func (a *ProjectsAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, opts syncer.ApplyOpts) error {
 	switch entityType {
-	case "git_account":
-		if deleted {
-			if err := a.st.SyncDeleteGitAccount(entityID); err != nil {
-				return err
-			}
-			a.st.RecordSyncChange(store.SyncModProjects, "git_account", entityID, true)
-			return nil
-		}
-		var p gitAccountPayload
-		if err := json.Unmarshal(payload, &p); err != nil {
-			return err
-		}
-		if err := a.st.SyncUpsertGitAccount(store.GitAccount{
-			ID: entityID, Name: p.Name, Provider: p.Provider, BaseURL: p.BaseURL,
-			Username: p.Username, Token: p.Token, DefaultProtocol: p.DefaultProtocol,
-			SSHKeyID: p.SSHKeyID, ViaProxy: p.ViaProxy, CreatedAt: p.CreatedAt,
-		}, opts.IncludeCredentials && p.HasSecrets); err != nil {
-			return err
-		}
-		a.st.RecordSyncChange(store.SyncModProjects, "git_account", entityID, false)
-		return nil
-
 	case "project":
 		if deleted {
 			if err := a.st.SyncDeleteProject(entityID); err != nil {
@@ -549,28 +446,7 @@ func (a *ProjectsAdapter) ApplyConflictPayload(_ context.Context, entityType, en
 func (a *ProjectsAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
 
-	// Pass 1: git_accounts
-	for _, rec := range records {
-		if rec.Deleted || rec.EntityType != "git_account" {
-			continue
-		}
-		var p gitAccountPayload
-		if json.Unmarshal(rec.Payload, &p) != nil {
-			res.Skipped++
-			continue
-		}
-		if err := a.st.SyncUpsertGitAccount(store.GitAccount{
-			ID: rec.EntityID, Name: p.Name, Provider: p.Provider, BaseURL: p.BaseURL,
-			Username: p.Username, Token: p.Token, DefaultProtocol: p.DefaultProtocol,
-			SSHKeyID: p.SSHKeyID, ViaProxy: p.ViaProxy, CreatedAt: p.CreatedAt,
-		}, opts.IncludeCredentials && p.HasSecrets); err == nil {
-			res.Restored++
-		} else {
-			res.Skipped++
-		}
-	}
-
-	// Pass 2: projects
+	// Pass 1: projects (legacy git_account records from older snapshots are silently ignored)
 	for _, rec := range records {
 		if rec.Deleted || rec.EntityType != "project" {
 			continue

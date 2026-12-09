@@ -57,6 +57,9 @@ func (s *Server) Router() http.Handler {
 		r.Put("/settings/panel", s.handleSavePanelSettings)
 
 		for _, m := range s.Modules {
+			if um, ok := m.(module.UngatedMounter); ok {
+				um.MountUngated(r)
+			}
 			if s.Features != nil && s.Features.Has(m.ID()) && !s.Features.Locked(m.ID()) {
 				mod := m
 				r.Group(func(r chi.Router) {

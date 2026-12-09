@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ArrowUpRight,
   CheckSquare,
@@ -19,7 +19,7 @@ import {
 } from 'lucide-react'
 import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
-import { useShell } from '../../shell/context'
+import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { useFeatures } from '../../shell/features'
 import { Drawer, Field, SettingRow, Switch } from '../../ui/forms'
@@ -372,6 +372,22 @@ export function HotModule({ active }: { active: boolean }) {
       setRefreshing(false)
     }
   }
+
+  const commands = useMemo<CommandItem[]>(
+    () =>
+      NAV.map((item) => ({
+        id: `hot.page.${item.id}`,
+        category: '页面跳转',
+        title: item.id === 'settings' ? '热点 · 设置与关键词' : item.label,
+        sub: `热点 · ${item.label}`,
+        keywords: ['hot', '热点', '热榜', item.id],
+        icon: item.icon,
+        module: 'hot',
+        run: () => setTab(item.id),
+      })),
+    [],
+  )
+  useRegisterCommands('hot', commands)
 
   if (!active) return null
 

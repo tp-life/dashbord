@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  CheckCircle2,
+  ArrowUpRight,
   Cloud,
   CloudOff,
   Globe,
@@ -13,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { api, isPrivateIP } from '../../../api'
+import { useSettingsChanged, useShell } from '../../../shell/context'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import type {
   CloudflareConfig,
@@ -32,14 +33,7 @@ interface Props {
 }
 
 export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConfirm, onNotify }: Props) {
-  // Credential & default config form
-  const [apiToken, setApiToken] = useState('')
-  const [defaultZoneId, setDefaultZoneId] = useState('')
-  const [defaultZoneName, setDefaultZoneName] = useState('')
-  const [defaultProxied, setDefaultProxied] = useState(false)
-  const [savingCfg, setSavingCfg] = useState(false)
-  const [testingCfg, setTestingCfg] = useState(false)
-
+  const { openPanelSettings } = useShell()
   // Zones & Records
   const [zones, setZones] = useState<CloudflareZone[]>([])
   const [activeZoneId, setActiveZoneId] = useState('')
@@ -59,11 +53,10 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
 
   useEffect(() => {
     if (!cfConfig) return
-    setDefaultZoneId(cfConfig.default_zone_id || '')
-    setDefaultZoneName(cfConfig.default_zone_name || '')
-    setDefaultProxied(Boolean(cfConfig.default_proxied))
     setRecProxied(Boolean(cfConfig.default_proxied))
   }, [cfConfig])
+
+  useSettingsChanged('cloudflare', onConfigUpdated)
 
   useEffect(() => {
     if (hosts.length > 0 && !recHostId && !recContent) {
@@ -125,71 +118,6 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
       loadRecords(activeZoneId)
     }
   }, [activeZoneId, loadRecords])
-
-  const testToken = async () => {
-    setTestingCfg(true)
-    try {
-      const res = await api<{ ok: boolean; zones: CloudflareZone[] }>('/api/cloudflare/test', {
-        method: 'POST',
-        body: JSON.stringify({ api_token: apiToken }),
-      })
-      setZones(res.zones || [])
-      if (res.zones?.length > 0 && !defaultZoneId) {
-        setDefaultZoneId(res.zones[0].id)
-        setDefaultZoneName(res.zones[0].name)
-        setActiveZoneId(res.zones[0].id)
-      }
-      onNotify(`连接成功！发现 ${res.zones?.length || 0} 个托管域名 Zone`)
-    } catch (e: any) {
-      onNotify(e.message, true)
-    } finally {
-      setTestingCfg(false)
-    }
-  }
-
-  const saveConfig = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setSavingCfg(true)
-    try {
-      const chosenZone = zones.find((z) => z.id === defaultZoneId)
-      await api<CloudflareConfig>('/api/cloudflare/config', {
-        method: 'PUT',
-        body: JSON.stringify({
-          api_token: apiToken,
-          default_zone_id: defaultZoneId,
-          default_zone_name: chosenZone?.name || defaultZoneName,
-          default_proxied: defaultProxied,
-        }),
-      })
-      setApiToken('')
-      onConfigUpdated()
-      onNotify('Cloudflare 配置已加密保存')
-    } catch (err: any) {
-      onNotify(err.message, true)
-    } finally {
-      setSavingCfg(false)
-    }
-  }
-
-  const clearToken = () => {
-    onRequestConfirm({
-      title: '清除 Cloudflare API Token',
-      description: '确定清除本地已加密保存的 Cloudflare API Token 吗？清除后将无法自动同步域名 DNS 记录。',
-      confirmLabel: '确认清除',
-      danger: true,
-      onConfirm: async () => {
-        await api('/api/cloudflare/config', {
-          method: 'PUT',
-          body: JSON.stringify({ clear_token: true }),
-        })
-        setApiToken('')
-        setZones([])
-        setRecords([])
-        onConfigUpdated()
-        onNotify('已清除 Cloudflare Token')
-      },
-    })
-  }
 
   const upsertRecord = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -295,104 +223,32 @@ export function CloudflarePage({ hosts, cfConfig, onConfigUpdated, onRequestConf
         }
       />
 
-      {/* API Token & Default Settings */}
-      <form
-        onSubmit={saveConfig}
-        className="ui-card overflow-hidden"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3.5">
-          <div>
-            <h2 className="text-sm font-semibold text-ink">API 凭证</h2>
-            <p className="mt-0.5 text-[12px] text-muted">Token 以 AES-256-GCM 加密保存在本地，不会明文落盘。</p>
+      {/* Global Cloudflare credential status summary (managed in Panel Settings -> Cloudflare) */}
+      <div className="ui-card flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-medium text-ink">
+            <KeyRound className="h-4 w-4 text-primary" />
+            <span>Cloudflare API 凭据与默认域名（全局共享）</span>
+            <Pill tone={cfConfig?.configured ? 'ok' : 'warn'} dot>
+              {cfConfig?.configured ? `已配置 · ${cfConfig.token_masked}` : '未配置'}
+            </Pill>
           </div>
-          <span className="flex items-center gap-1.5 text-[12px] text-muted">
-            所需权限 <Tag mono>Zone:Zone:Read</Tag> <Tag mono>Zone:DNS:Edit</Tag>
-          </span>
-        </div>
-        <div className="space-y-4 p-5">
-
-        <div className="grid grid-cols-1 items-end gap-3 lg:grid-cols-12">
-          <div className="lg:col-span-5">
-            <label className="ui-label">
-              API Token {cfConfig?.configured ? '（留空保持当前 Token）' : '*'}
-            </label>
-            <input
-              type="password"
-              value={apiToken}
-              onChange={(e) => setApiToken(e.target.value)}
-              placeholder={cfConfig?.configured ? `已配置 ${cfConfig.token_masked}` : '粘贴 Cloudflare API Token'}
-              className="ui-input font-mono"
-            />
-          </div>
-
-          <div className="lg:col-span-3">
-            <label className="ui-label">默认主域名 Zone</label>
-            <select
-              value={defaultZoneId}
-              onChange={(e) => {
-                const zid = e.target.value
-                setDefaultZoneId(zid)
-                setDefaultZoneName(zones.find((z) => z.id === zid)?.name || '')
-              }}
-              className="ui-select"
-            >
-              <option value="">自动按域名后缀匹配</option>
-              {zones.map((z) => (
-                <option key={z.id} value={z.id}>
-                  {z.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="lg:col-span-4">
-            <label className="ui-btn ui-btn-lg w-full cursor-pointer">
-              <input
-                type="checkbox"
-                checked={defaultProxied}
-                onChange={(e) => setDefaultProxied(e.target.checked)}
-                className="shrink-0"
-              />
-              <span className="truncate">默认开启 Cloudflare 小黄云 (Proxied)</span>
-            </label>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div className="text-[12px] text-muted">
-            提示：开启小黄云可隐藏源站 IP 并提供 CDN/HTTPS；如需直连或 8443 端口可关闭小黄云（灰云仅 DNS）。
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {cfConfig?.configured && (
-              <button
-                type="button"
-                onClick={clearToken}
-                className="ui-btn !text-tone-error whitespace-nowrap"
-              >
-                清除 Token
-              </button>
+            {cfConfig?.configured ? (
+              <>
+                默认根域名：{cfConfig.default_zone_name || '自动按域名后缀匹配'} · 新建记录默认
+                {cfConfig.default_proxied ? '开启小黄云代理' : '仅 DNS 直连'}；供部署 Caddy / Headscale 与 FRP 泛解析共用。
+              </>
+            ) : (
+              <>API Token 与默认 Zone 已统一归入全局「面板设置 → Cloudflare DNS」管理，配置后即可在此管理解析记录。</>
             )}
-            <button
-              type="button"
-              disabled={testingCfg || (!apiToken && !cfConfig?.configured)}
-              onClick={testToken}
-              className="ui-btn whitespace-nowrap disabled:opacity-40"
-            >
-              {testingCfg ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-              测试连接并拉取域名
-            </button>
-            <button
-              type="submit"
-              disabled={savingCfg}
-              className="ui-btn ui-btn-primary"
-            >
-              {savingCfg && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              保存配置
-            </button>
           </div>
         </div>
-        </div>
-      </form>
+        <button type="button" onClick={() => openPanelSettings('cloudflare')} className="ui-btn ui-btn-primary shrink-0">
+          {cfConfig?.configured ? '管理凭据与默认域名' : '前往配置 Cloudflare Token'}
+          <ArrowUpRight className="h-3.5 w-3.5" />
+        </button>
+      </div>
 
       {/* Quick Bind Domain -> Managed Host */}
       {cfConfig?.configured && (

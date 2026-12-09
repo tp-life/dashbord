@@ -79,6 +79,15 @@ func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{ID: m.ID(), Title: "项目", Kind: module.KindBuiltin, Enabled: true, State: "ok"}
 }
 
+// MountUngated exposes cross-module GitHub credentials and Git platform accounts outside the
+// "projects" feature gate so other modules (e.g. devtools, plugins, global panel settings) can
+// manage credentials even when the Projects module is disabled on this device.
+func (m *Module) MountUngated(r chi.Router) {
+	r.Get("/projects-hub/github/status", m.handleGitHubStatus)
+	r.Put("/projects-hub/github/settings", m.handleGitHubSettings)
+	m.mountGitAccounts(r)
+}
+
 func (m *Module) Mount(r chi.Router) {
 	r.Get("/projects-hub", m.handleList)
 	r.Post("/projects-hub/scan", m.handleScan)
@@ -97,7 +106,6 @@ func (m *Module) Mount(r chi.Router) {
 	m.mountScripts(r)
 	m.mountOpeners(r)
 	m.mountRelease(r)
-	m.mountGitAccounts(r)
 	m.mountRemoteImport(r)
 	m.mountReadme(r)
 }

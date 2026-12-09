@@ -24,11 +24,12 @@ import {
 } from 'lucide-react'
 import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
-import { useShell } from '../../shell/context'
+import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { useFeatures } from '../../shell/features'
 import { CodeEditor } from '../../components/CodeEditor'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
+import { AIStatusCard } from '../../components/settings/AIStatusCard'
 import { Dialog, Field, SettingRow, Switch } from '../../ui/forms'
 import { Card, EmptyState, MeterBar, Notice, Page, PageHeader, Pill, Tag } from '../../ui/kit'
 import { Widget } from '../../workbench/HomeWidgets'
@@ -79,6 +80,25 @@ export function CodelabModule({ active }: { active: boolean }) {
   useEffect(() => {
     if (active) writeHash('codelab', tab)
   }, [active, tab])
+
+  const commands = useMemo<CommandItem[]>(
+    () =>
+      NAV.map((item) => ({
+        id: `codelab.page.${item.id}`,
+        category: '页面跳转',
+        title: item.id === 'settings' ? '源码 · 设置' : item.label,
+        sub: `源码 · ${item.label}`,
+        keywords: ['codelab', '源码', item.id],
+        icon: item.icon,
+        module: 'codelab',
+        run: () => {
+          setActiveRepoId(null)
+          setTab(item.id)
+        },
+      })),
+    [],
+  )
+  useRegisterCommands('codelab', commands)
 
   if (!active) return null
 
@@ -1195,6 +1215,7 @@ function CodelabSettingsView({ rev, onReload }: { rev: number; onReload: () => v
       />
 
       <div className="max-w-2xl space-y-4">
+        <AIStatusCard />
         <Card title="阅读设置" description="多端同步">
           <div className="space-y-4">
             <Field label="默认调用图展开深度">

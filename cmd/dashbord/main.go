@@ -145,6 +145,7 @@ func main() {
 	notesMod.IsEnabled = func() bool { return featReg.Enabled("notes") }
 
 	aiSvc := ai.New(st)
+	aiSvc.ProxyResolver = integSet.ProxyResolver
 	rssMod := rss.New(st)
 	rssMod.Events = bus
 	rssMod.AI = aiSvc

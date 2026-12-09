@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { Box, Cloud, Globe, KeyRound, Layers, LayoutDashboard, Loader2, RefreshCw, ScrollText, Server, Terminal, Wrench, Zap } from 'lucide-react'
 import { api } from '../../api'
 import type { NavItem } from '../../shell/Layout'
-import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
+import { useRegisterCommands, useSettingsChanged, useShell, type CommandItem } from '../../shell/context'
 import { DEPLOY_HOST_EVENT, DEPLOY_PROJECT_EVENT, OPEN_REF_EVENT, OPEN_TASK_EVENT, useLiveEvent, type DeployHostRequest, type LiveTask, type UiLink } from '../../shell/live'
 import type { CloudflareConfig, Deployment, DeployTask, Host, InitTask, OverviewData, Project } from '../../types'
 import { BatchDeployModal } from './components/BatchDeployModal'
@@ -239,6 +239,9 @@ export function useDeployController(
     window.addEventListener(OPEN_TASK_EVENT, onOpen)
     return () => window.removeEventListener(OPEN_TASK_EVENT, onOpen)
   }, [])
+  useSettingsChanged('cloudflare', refreshCloudflare)
+  useSettingsChanged('ssh-keys', refreshAll)
+
   // Tasks started elsewhere (another tab, an integration) and synced host updates show up without waiting for a poll.
   useLiveEvent((m) => {
     if (m.type === 'hosts.changed' || m.type === 'reset') {
@@ -706,7 +709,7 @@ export function useDeployController(
             cfConfig={cfConfig}
             onClose={() => setCaddyTarget(null)}
             onSaved={refreshAll}
-            onOpenCloudflare={() => setTab('cloudflare')}
+            onOpenCloudflare={() => shell.openPanelSettings('cloudflare')}
           />
         </Suspense>
       )}

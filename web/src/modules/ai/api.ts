@@ -7,6 +7,7 @@ export interface AISettings {
   base_url: string
   model: string
   effort: 'low' | 'medium' | 'high'
+  via_proxy: boolean
   has_key: boolean
 }
 

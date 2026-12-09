@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -25,7 +26,7 @@ import (
 )
 
 // ErrNotConfigured means no API key has been saved yet.
-var ErrNotConfigured = errors.New("还没有配置 AI 模型：请在「阅读 → 设置」里填写模型服务和 API Key")
+var ErrNotConfigured = errors.New("还没有配置 AI 模型：请在「面板设置 → AI 模型」里填写模型服务和 API Key")
 
 // Message is one turn of a conversation.
 type Message struct {
@@ -50,6 +51,43 @@ type Result struct {
 type Service struct {
 	st     *store.Store
 	client *http.Client
+	// ProxyResolver returns proxyd's mixed HTTP/SOCKS5 address ("host:port") when enabled.
+	ProxyResolver func(ctx context.Context) (string, error)
+}
+
+func (s *Service) httpClientFor(ctx context.Context, viaProxy bool) (*http.Client, error) {
+	if !viaProxy {
+		return s.client, nil
+	}
+	if s.ProxyResolver == nil {
+		return nil, errors.New("未配置本机代理（proxyd）：请在「扩展中心」启用 proxyd，或在 AI 设置中关闭「经 proxyd 代理请求」")
+	}
+	addr, err := s.ProxyResolver(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("无法获取本机代理地址：%w", err)
+	}
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return nil, errors.New("proxyd 代理地址为空，请检查 proxyd 状态或关闭「经 proxyd 代理请求」")
+	}
+	rawURL := addr
+	if !strings.Contains(rawURL, "://") {
+		rawURL = "http://" + rawURL
+	}
+	pu, err := url.Parse(rawURL)
+	if err != nil || pu.Host == "" {
+		return nil, fmt.Errorf("无效的代理地址：%s", addr)
+	}
+	tr := &http.Transport{Proxy: http.ProxyURL(pu)}
+	if baseTr, ok := s.client.Transport.(*http.Transport); ok && baseTr != nil {
+		tr = baseTr.Clone()
+		tr.Proxy = http.ProxyURL(pu)
+	}
+	timeout := s.client.Timeout
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+	return &http.Client{Timeout: timeout, Transport: tr}, nil
 }
 
 // New creates the service.
@@ -101,7 +139,11 @@ func (s *Service) Stream(ctx context.Context, req Request, onDelta func(string))
 var fallbackModels = map[string]bool{"claude-fable-5-2": true, "claude-fable-5-1": true, "claude-opus-5-5": true, "claude-opus-5": true, "claude-sonnet-5-5": true}
 
 func (s *Service) streamAnthropic(ctx context.Context, cfg store.AISettings, req Request, onDelta func(string)) (Result, error) {
-	opts := []option.RequestOption{option.WithAPIKey(cfg.APIKey), option.WithHTTPClient(s.client)}
+	hc, err := s.httpClientFor(ctx, cfg.ViaProxy)
+	if err != nil {
+		return Result{}, err
+	}
+	opts := []option.RequestOption{option.WithAPIKey(cfg.APIKey), option.WithHTTPClient(hc)}
 	official := cfg.BaseURL == "" || strings.Contains(cfg.BaseURL, "api.anthropic.com")
 	if cfg.BaseURL != "" {
 		opts = append(opts, option.WithBaseURL(cfg.BaseURL))
@@ -210,7 +252,11 @@ func (s *Service) streamOpenAI(ctx context.Context, cfg store.AISettings, req Re
 	hr.Header.Set("Content-Type", "application/json")
 	hr.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 	hr.Header.Set("Accept", "text/event-stream")
-	resp, err := s.client.Do(hr)
+	hc, err := s.httpClientFor(ctx, cfg.ViaProxy)
+	if err != nil {
+		return Result{}, err
+	}
+	resp, err := hc.Do(hr)
 	if err != nil {
 		return Result{}, fmt.Errorf("连接模型服务失败: %w", err)
 	}

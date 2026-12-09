@@ -180,6 +180,44 @@ func TestRouteGateAndAPIEndpoints(t *testing.T) {
 	}
 }
 
+func TestUngatedSharedCredentialsSurviveProjectsDisabled(t *testing.T) {
+	st := openTestStore(t)
+	reg := features.New(st, events.New())
+	projMod := projects.New(st)
+	srv := core.New(st, reg, projMod)
+	srv.Features = reg
+	h := srv.Router()
+
+	// Disable projects module via API.
+	putReq := httptest.NewRequest(http.MethodPut, "/api/features/projects", bytes.NewBufferString(`{"enabled":false}`))
+	putReq.Host = "127.0.0.1:8080"
+	putRec := httptest.NewRecorder()
+	h.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/features/projects failed: %d %s", putRec.Code, putRec.Body.String())
+	}
+
+	// Normal project hub route must be gated (409).
+	gatedReq := httptest.NewRequest(http.MethodGet, "/api/projects-hub", nil)
+	gatedReq.Host = "127.0.0.1:8080"
+	gatedRec := httptest.NewRecorder()
+	h.ServeHTTP(gatedRec, gatedReq)
+	if gatedRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for /api/projects-hub when projects disabled, got %d", gatedRec.Code)
+	}
+
+	// Shared GitHub credentials & Git accounts routes must stay ungated (200).
+	for _, path := range []string{"/api/projects-hub/github/status", "/api/projects-hub/git-accounts"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = "127.0.0.1:8080"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for ungated %s when projects disabled, got %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
 func TestModulesStartStopRestartable(t *testing.T) {
 	st := openTestStore(t)
 	lifecycles := []module.Lifecycle{

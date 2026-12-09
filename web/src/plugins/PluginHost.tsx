@@ -57,9 +57,6 @@ export function PluginRuntimeBridge() {
       const rt = state.runtime[p.id]
       if (!p.enabled) continue
       const Icon = pluginIcon(p)
-      if (p.manifest.contributes?.page) {
-        out.push({ id: `plugin:${p.id}:open`, category: '插件', title: `打开 ${p.manifest.contributes.page.title || p.name}`, sub: p.description, icon: Icon, module: p.id, run: () => {} })
-      }
       for (const c of rt?.commands || []) {
         out.push({
           id: `plugin:${p.id}:${c.id}`,

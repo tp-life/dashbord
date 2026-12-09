@@ -3,14 +3,17 @@ package adapters
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 )
 
-// PreferencesAdapter syncs global portable preferences and third-party integration settings:
+// PreferencesAdapter syncs global portable preferences, cross-module credentials, and third-party integration settings:
+// - ssh_key (managed SSH private keys; private_key/passphrase guarded by sync_credentials)
+// - git_account (remote Git hosting accounts; token guarded by sync_credentials)
 // - cloudflare (DefaultZoneID/Name/Proxied; APIToken guarded by sync_credentials)
-// - ai (Provider/BaseURL/Model/Effort; APIKey guarded by sync_credentials)
+// - ai (Provider/BaseURL/Model/Effort/ViaProxy; APIKey guarded by sync_credentials)
 // - github (PreferToken; Token guarded by sync_credentials)
 // - notes_image_store (notes.image_store only; SecretKey guarded by sync_credentials; never touches typography)
 // - workbench_layout (home widget order, visibility, spans, sidebar placement)
@@ -29,6 +32,46 @@ func NewPreferencesAdapter(st *store.Store) *PreferencesAdapter {
 
 func (a *PreferencesAdapter) Module() string { return store.SyncModPreferences }
 
+type sshKeyPayload struct {
+	Name        string    `json:"name"`
+	Fingerprint string    `json:"fingerprint"`
+	PrivateKey  string    `json:"private_key,omitempty"`
+	Passphrase  string    `json:"passphrase,omitempty"`
+	HasSecrets  bool      `json:"has_secrets,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+type gitAccountPayload struct {
+	Name            string    `json:"name"`
+	Provider        string    `json:"provider"`
+	BaseURL         string    `json:"base_url"`
+	Username        string    `json:"username"`
+	DefaultProtocol string    `json:"default_protocol"`
+	SSHKeyID        string    `json:"ssh_key_id,omitempty"`
+	ViaProxy        bool      `json:"via_proxy"`
+	Token           string    `json:"token,omitempty"`
+	HasSecrets      bool      `json:"has_secrets,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+func toGitAccountPayload(a store.GitAccount, includeCreds bool) gitAccountPayload {
+	p := gitAccountPayload{
+		Name:            a.Name,
+		Provider:        a.Provider,
+		BaseURL:         a.BaseURL,
+		Username:        a.Username,
+		DefaultProtocol: a.DefaultProtocol,
+		SSHKeyID:        a.SSHKeyID,
+		ViaProxy:        a.ViaProxy,
+		CreatedAt:       a.CreatedAt.UTC().Truncate(time.Second),
+	}
+	if includeCreds {
+		p.Token = a.Token
+		p.HasSecrets = true
+	}
+	return p
+}
+
 type cloudflarePrefPayload struct {
 	DefaultZoneID   string `json:"default_zone_id"`
 	DefaultZoneName string `json:"default_zone_name"`
@@ -42,6 +85,7 @@ type aiPrefPayload struct {
 	BaseURL    string `json:"base_url"`
 	Model      string `json:"model"`
 	Effort     string `json:"effort"`
+	ViaProxy   bool   `json:"via_proxy,omitempty"`
 	APIKey     string `json:"api_key,omitempty"`
 	HasSecrets bool   `json:"has_secrets,omitempty"`
 }
@@ -112,6 +156,50 @@ func isCustomImageStore(img store.ImageStore) bool {
 
 func (a *PreferencesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
 	var out []syncer.ChangeRecord
+
+	// 1. Managed SSH keys first (referenced by git_accounts.ssh_key_id and hosts.ssh_key_id).
+	keys, err := a.st.ListSSHKeys()
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range keys {
+		p := sshKeyPayload{
+			Name:        k.Name,
+			Fingerprint: k.Fingerprint,
+			CreatedAt:   k.CreatedAt.UTC().Truncate(time.Second),
+		}
+		if opts.IncludeCredentials {
+			p.PrivateKey = k.PrivateKey
+			p.Passphrase = k.Passphrase
+			p.HasSecrets = true
+		}
+		raw, _ := json.Marshal(p)
+		h, _ := syncer.CanonicalHash(p)
+		out = append(out, syncer.ChangeRecord{
+			EntityType: "ssh_key",
+			EntityID:   k.ID,
+			Hash:       h,
+			Payload:    raw,
+		})
+	}
+
+	// 2. Git platform accounts (referenced by projects.git_account_id).
+	accounts, err := a.st.ListGitAccounts()
+	if err != nil {
+		return nil, err
+	}
+	for _, acc := range accounts {
+		p := toGitAccountPayload(acc, opts.IncludeCredentials)
+		raw, _ := json.Marshal(p)
+		h, _ := syncer.CanonicalHash(p)
+		out = append(out, syncer.ChangeRecord{
+			EntityType: "git_account",
+			EntityID:   acc.ID,
+			Hash:       h,
+			Payload:    raw,
+		})
+	}
+
 	add := func(id string, payload any) {
 		raw, _ := json.Marshal(payload)
 		h, _ := syncer.CanonicalHash(payload)
@@ -145,6 +233,7 @@ func (a *PreferencesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts
 				BaseURL:  aiCfg.BaseURL,
 				Model:    aiCfg.Model,
 				Effort:   aiCfg.Effort,
+				ViaProxy: aiCfg.ViaProxy,
 			}
 			if opts.IncludeCredentials {
 				p.APIKey = aiCfg.APIKey
@@ -254,6 +343,7 @@ func (a *PreferencesAdapter) applyOne(rec syncer.ChangeRecord, opts syncer.Apply
 			BaseURL:  p.BaseURL,
 			Model:    p.Model,
 			Effort:   p.Effort,
+			ViaProxy: p.ViaProxy,
 			APIKey:   p.APIKey,
 		}, opts.IncludeCredentials && p.HasSecrets)
 		return err == nil, err
@@ -337,48 +427,212 @@ var prefLabels = map[string]string{
 }
 
 func (a *PreferencesAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
-	if rec.Deleted || rec.EntityType != "pref" {
-		return syncer.ApplyResult{Applied: false}, nil
-	}
-	lbl := prefLabels[rec.EntityID]
-	if lbl == "" {
-		lbl = rec.EntityID
-	}
-	return applyStandardLWW(lwwEntitySpec{
-		Module: store.SyncModPreferences, EntityType: "pref", Rec: rec, Base: base, Opts: opts,
-		LoadLocal: func() (bool, string, json.RawMessage, string, error) {
-			cur, err := a.ExportEntity(ctx, "pref", rec.EntityID, syncer.ExportOpts{IncludeCredentials: opts.IncludeCredentials})
-			if err != nil {
-				return false, "", nil, lbl, err
+	switch rec.EntityType {
+	case "ssh_key":
+		var p sshKeyPayload
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
-			if cur == nil {
-				return false, "", nil, lbl, nil
+		}
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModPreferences, EntityType: "ssh_key", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				keys, err := a.st.ListSSHKeys()
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				for _, k := range keys {
+					if k.ID == rec.EntityID {
+						lp := sshKeyPayload{Name: k.Name, Fingerprint: k.Fingerprint, CreatedAt: k.CreatedAt.UTC().Truncate(time.Second)}
+						if opts.IncludeCredentials {
+							lp.PrivateKey, lp.Passphrase, lp.HasSecrets = k.PrivateKey, k.Passphrase, true
+						}
+						raw, h := marshalAndHash(lp)
+						return true, h, raw, k.Name, nil
+					}
+				}
+				return false, "", nil, "", nil
+			},
+			RemoteLabel: func() string { return p.Name },
+			ApplyRemote: func() (bool, error) {
+				k := store.SSHKey{ID: rec.EntityID, Name: p.Name, Fingerprint: p.Fingerprint, CreatedAt: p.CreatedAt}
+				if opts.IncludeCredentials && p.HasSecrets {
+					k.PrivateKey, k.Passphrase = p.PrivateKey, p.Passphrase
+				}
+				err := a.st.SyncUpsertSSHKey(k)
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteSSHKey(rec.EntityID) },
+		})
+
+	case "git_account":
+		var p gitAccountPayload
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
 			}
-			return true, cur.Hash, cur.Payload, lbl, nil
-		},
-		RemoteLabel: func() string { return lbl },
-		ApplyRemote: func() (bool, error) {
-			return a.applyOne(rec, opts)
-		},
-	})
+		}
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModPreferences, EntityType: "git_account", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				accs, err := a.st.ListGitAccounts()
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				for _, acc := range accs {
+					if acc.ID == rec.EntityID {
+						lp := toGitAccountPayload(acc, opts.IncludeCredentials)
+						raw, h := marshalAndHash(lp)
+						return true, h, raw, lp.Name, nil
+					}
+				}
+				return false, "", nil, "", nil
+			},
+			RemoteLabel: func() string { return p.Name },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertGitAccount(store.GitAccount{
+					ID: rec.EntityID, Name: p.Name, Provider: p.Provider, BaseURL: p.BaseURL,
+					Username: p.Username, Token: p.Token, DefaultProtocol: p.DefaultProtocol,
+					SSHKeyID: p.SSHKeyID, ViaProxy: p.ViaProxy, CreatedAt: p.CreatedAt,
+				}, opts.IncludeCredentials && p.HasSecrets)
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteGitAccount(rec.EntityID) },
+		})
+
+	case "pref":
+		if rec.Deleted {
+			return syncer.ApplyResult{Applied: false}, nil
+		}
+		lbl := prefLabels[rec.EntityID]
+		if lbl == "" {
+			lbl = rec.EntityID
+		}
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModPreferences, EntityType: "pref", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.ExportEntity(ctx, "pref", rec.EntityID, syncer.ExportOpts{IncludeCredentials: opts.IncludeCredentials})
+				if err != nil {
+					return false, "", nil, lbl, err
+				}
+				if cur == nil {
+					return false, "", nil, lbl, nil
+				}
+				return true, cur.Hash, cur.Payload, lbl, nil
+			},
+			RemoteLabel: func() string { return lbl },
+			ApplyRemote: func() (bool, error) {
+				return a.applyOne(rec, opts)
+			},
+		})
+	}
+	return syncer.ApplyResult{Applied: false}, nil
 }
 
 func (a *PreferencesAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, opts syncer.ApplyOpts) error {
-	if deleted || entityType != "pref" {
+	switch entityType {
+	case "ssh_key":
+		if deleted {
+			_ = a.st.SyncDeleteSSHKey(entityID)
+			a.st.RecordSyncChange(store.SyncModPreferences, "ssh_key", entityID, true)
+			return nil
+		}
+		var p sshKeyPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		k := store.SSHKey{ID: entityID, Name: p.Name, Fingerprint: p.Fingerprint, CreatedAt: p.CreatedAt}
+		if opts.IncludeCredentials && p.HasSecrets {
+			k.PrivateKey, k.Passphrase = p.PrivateKey, p.Passphrase
+		}
+		if err := a.st.SyncUpsertSSHKey(k); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModPreferences, "ssh_key", entityID, false)
 		return nil
-	}
-	ok, err := a.applyOne(syncer.ChangeRecord{EntityType: entityType, EntityID: entityID, Payload: payload}, opts)
-	if err != nil {
-		return err
-	}
-	if ok {
-		a.st.RecordSyncChange(store.SyncModPreferences, "pref", entityID, false)
+
+	case "git_account":
+		if deleted {
+			if err := a.st.SyncDeleteGitAccount(entityID); err != nil {
+				return err
+			}
+			a.st.RecordSyncChange(store.SyncModPreferences, "git_account", entityID, true)
+			return nil
+		}
+		var p gitAccountPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertGitAccount(store.GitAccount{
+			ID: entityID, Name: p.Name, Provider: p.Provider, BaseURL: p.BaseURL,
+			Username: p.Username, Token: p.Token, DefaultProtocol: p.DefaultProtocol,
+			SSHKeyID: p.SSHKeyID, ViaProxy: p.ViaProxy, CreatedAt: p.CreatedAt,
+		}, opts.IncludeCredentials && p.HasSecrets); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModPreferences, "git_account", entityID, false)
+		return nil
+
+	case "pref":
+		if deleted {
+			return nil
+		}
+		ok, err := a.applyOne(syncer.ChangeRecord{EntityType: entityType, EntityID: entityID, Payload: payload}, opts)
+		if err != nil {
+			return err
+		}
+		if ok {
+			a.st.RecordSyncChange(store.SyncModPreferences, "pref", entityID, false)
+		}
+		return nil
 	}
 	return nil
 }
 
 func (a *PreferencesAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
+	// Pass 1: ssh_keys (referenced by git_accounts & hosts)
+	for _, rec := range records {
+		if rec.Deleted || rec.EntityType != "ssh_key" {
+			continue
+		}
+		var p sshKeyPayload
+		if json.Unmarshal(rec.Payload, &p) != nil {
+			res.Skipped++
+			continue
+		}
+		k := store.SSHKey{ID: rec.EntityID, Name: p.Name, Fingerprint: p.Fingerprint, CreatedAt: p.CreatedAt}
+		if opts.IncludeCredentials && p.HasSecrets {
+			k.PrivateKey, k.Passphrase = p.PrivateKey, p.Passphrase
+		}
+		if err := a.st.SyncUpsertSSHKey(k); err == nil {
+			res.Restored++
+		} else {
+			res.Skipped++
+		}
+	}
+	// Pass 2: git_accounts (referenced by projects)
+	for _, rec := range records {
+		if rec.Deleted || rec.EntityType != "git_account" {
+			continue
+		}
+		var p gitAccountPayload
+		if json.Unmarshal(rec.Payload, &p) != nil {
+			res.Skipped++
+			continue
+		}
+		if err := a.st.SyncUpsertGitAccount(store.GitAccount{
+			ID: rec.EntityID, Name: p.Name, Provider: p.Provider, BaseURL: p.BaseURL,
+			Username: p.Username, Token: p.Token, DefaultProtocol: p.DefaultProtocol,
+			SSHKeyID: p.SSHKeyID, ViaProxy: p.ViaProxy, CreatedAt: p.CreatedAt,
+		}, opts.IncludeCredentials && p.HasSecrets); err == nil {
+			res.Restored++
+		} else {
+			res.Skipped++
+		}
+	}
+	// Pass 3: preferences
 	for _, rec := range records {
 		if rec.Deleted || rec.EntityType != "pref" {
 			continue

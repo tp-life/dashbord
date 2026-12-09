@@ -1,19 +1,18 @@
-import { useEffect, useState } from 'react'
-import { CheckCircle2, KeyRound, Loader2, XCircle } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { ArrowUpRight, CheckCircle2, XCircle } from 'lucide-react'
 import { api } from '../../../api'
-import { useShell } from '../../../shell/context'
-import { btnPrimary, btnSecondary, KIND_META } from '../shared'
+import { useSettingsChanged, useShell } from '../../../shell/context'
+import { btnSecondary, KIND_META } from '../shared'
 import type { LocalCapabilities, LocalSettings } from '../types'
 import { Card, PageHeader } from '../../../ui/kit'
 
 export function LocalSettingsPage({ caps, onChanged }: { caps: LocalCapabilities | null; onChanged: () => void }) {
-  const { notify } = useShell()
+  const { notify, openPanelSettings } = useShell()
   const [settings, setSettings] = useState<LocalSettings | null>(null)
-  const [pwd, setPwd] = useState('')
   const [sample, setSample] = useState(5)
   const [saving, setSaving] = useState(false)
 
-  useEffect(() => {
+  const load = useCallback(() => {
     api<LocalSettings>('/api/local/settings')
       .then((s) => {
         setSettings(s)
@@ -22,13 +21,24 @@ export function LocalSettingsPage({ caps, onChanged }: { caps: LocalCapabilities
       .catch(() => {})
   }, [])
 
-  const save = async (body: Record<string, unknown>) => {
+  useEffect(() => {
+    load()
+  }, [load])
+
+  useSettingsChanged('sudo', () => {
+    load()
+    onChanged()
+  })
+
+  const saveSample = async () => {
     setSaving(true)
     try {
-      const s = await api<LocalSettings>('/api/local/settings', { method: 'PUT', body: JSON.stringify(body) })
+      const s = await api<LocalSettings>('/api/local/settings', {
+        method: 'PUT',
+        body: JSON.stringify({ sample_seconds: sample }),
+      })
       setSettings(s)
-      setPwd('')
-      notify('本机服务设置已保存')
+      notify('资源采样频率已保存')
       onChanged()
     } catch (e: any) {
       notify('保存失败：' + e.message, true)
@@ -40,35 +50,22 @@ export function LocalSettingsPage({ caps, onChanged }: { caps: LocalCapabilities
   const sudo = caps?.sudo
   return (
     <div className="max-w-3xl space-y-6">
-      <PageHeader title="设置" description="提权方式、资源采样频率，以及当前系统支持的服务类型。" />
+      <PageHeader title="设置" description="资源采样频率、当前系统支持的服务类型，以及本机提权状态。" />
 
       <Card
         title="本机提权（sudo）"
-        description="启停 system 级 systemd 单元或 LaunchDaemon、编辑 root 拥有的配置文件时需要 root 权限。可以为当前用户配置免密 sudo，或在此保存本机 sudo 密码（使用面板主密钥 AES-256-GCM 加密存储）。"
+        description="开机自启、本机服务、proxyd、Tailscale 与 FRP 共用同一份本机 sudo 凭据，已统一归入全局「面板设置 → 常规与本机」管理。"
       >
-        <div className="space-y-4">
-        <div className="flex flex-wrap gap-2 text-[12px]">
-          <Flag ok={Boolean(sudo?.root)} label="面板以 root 运行" />
-          <Flag ok={Boolean(sudo?.passwordless)} label="免密 sudo 可用" />
-          <Flag ok={Boolean(settings?.has_sudo_password)} label="已保存 sudo 密码" />
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="password"
-            value={pwd}
-            onChange={(e) => setPwd(e.target.value)}
-            placeholder={settings?.has_sudo_password ? '输入新密码以替换已保存的密码' : '本机 sudo 密码'}
-            className="ui-input w-72"
-          />
-          <button disabled={saving || !pwd} onClick={() => save({ sudo_password: pwd })} className={btnPrimary}>
-            {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />} 保存密码
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-2 text-[12px]">
+            <Flag ok={Boolean(sudo?.root)} label="面板以 root 运行" />
+            <Flag ok={Boolean(sudo?.passwordless)} label="免密 sudo 可用" />
+            <Flag ok={Boolean(settings?.has_sudo_password)} label="已保存 sudo 密码" />
+          </div>
+          <button type="button" onClick={() => openPanelSettings('general')} className={btnSecondary}>
+            前往面板设置管理
+            <ArrowUpRight className="h-3.5 w-3.5" />
           </button>
-          {settings?.has_sudo_password && (
-            <button disabled={saving} onClick={() => save({ clear_sudo_password: true })} className={btnSecondary}>
-              清除已保存的密码
-            </button>
-          )}
-        </div>
         </div>
       </Card>
 
@@ -76,7 +73,7 @@ export function LocalSettingsPage({ caps, onChanged }: { caps: LocalCapabilities
         <div className="flex items-center gap-2">
           <input type="number" min={2} max={300} value={sample} onChange={(e) => setSample(Number(e.target.value))} className="ui-input w-28" />
           <span className="text-[13px] text-muted">秒</span>
-          <button disabled={saving || sample === settings?.sample_seconds} onClick={() => save({ sample_seconds: sample })} className={btnSecondary}>
+          <button disabled={saving || sample === settings?.sample_seconds} onClick={saveSample} className={btnSecondary}>
             保存
           </button>
         </div>

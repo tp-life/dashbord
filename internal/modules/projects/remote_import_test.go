@@ -53,6 +53,7 @@ func newTestProjectsRouter(t *testing.T, rt http.RoundTripper) (*Module, chi.Rou
 		return "script", ""
 	}
 	r := chi.NewRouter()
+	m.MountUngated(r)
 	m.Mount(r)
 	t.Cleanup(func() { _ = m.Close() })
 	return m, r
