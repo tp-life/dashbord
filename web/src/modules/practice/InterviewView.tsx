@@ -198,10 +198,10 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
                   {(active.messages || []).map((m) => (
                     <div
                       key={m.id}
-                      className={`rounded-xl border p-3.5 text-[13px] leading-relaxed whitespace-pre-wrap ${
+                      className={`rounded-xl border p-3.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
                         m.role === 'user'
-                          ? 'ml-8 border-primary/25 bg-primary-soft/50 text-ink'
-                          : 'mr-8 border-hairline-soft bg-surface text-body'
+                          ? 'ml-3 border-primary/25 bg-primary-soft/50 text-ink sm:ml-8'
+                          : 'mr-3 border-hairline-soft bg-surface text-body sm:mr-8'
                       }`}
                     >
                       <div className="mb-1 text-[11px] font-medium text-muted">{m.role === 'user' ? '我' : 'AI 面试官'}</div>
@@ -226,7 +226,7 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
                         value={msgInput}
                         onChange={(e) => setMsgInput(e.target.value)}
                         placeholder={active.kind === 'design' ? '阐述你的架构设计、权衡，或贴 Mermaid 图…' : '回复面试官的追问…'}
-                        className="ui-textarea flex-1"
+                        className="ui-textarea min-w-0 flex-1"
                       />
                       <button type="button" disabled={sending} onClick={() => void sendMsg(active.stage)} aria-label="发送回复" className="ui-btn ui-btn-primary self-end">
                         {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}

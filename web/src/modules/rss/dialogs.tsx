@@ -160,7 +160,7 @@ export function SubscribeDialog({ folders, onClose, onAdded }: { folders: string
         )
       }
     >
-      <div className="-mt-2 flex gap-1 border-b border-hairline" role="tablist">
+      <div className="no-scrollbar -mt-2 flex gap-1 overflow-x-auto border-b border-hairline" role="tablist">
         {tabs.map(([id, label]) => (
           <button
             key={id}
@@ -168,7 +168,7 @@ export function SubscribeDialog({ folders, onClose, onAdded }: { folders: string
             role="tab"
             aria-selected={tab === id}
             onClick={() => setTab(id)}
-            className={`-mb-px border-b-2 px-3 py-2 text-[13px] ${tab === id ? 'border-primary font-medium text-ink' : 'border-transparent text-muted hover:text-ink'}`}
+            className={`-mb-px shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-[13px] ${tab === id ? 'border-primary font-medium text-ink' : 'border-transparent text-muted hover:text-ink'}`}
           >
             {label}
           </button>
@@ -505,7 +505,7 @@ export function RSSSettingsDialog({ initial, onClose, onSaved, children }: { ini
         </Field>
       </div>
       <Field label="排版主题" hint="与笔记相同的几套排版。">
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
           {NOTE_THEMES.map((t) => (
             <button
               key={t.id}

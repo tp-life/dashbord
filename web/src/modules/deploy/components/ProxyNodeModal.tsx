@@ -114,11 +114,11 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
 
   return (
     <ModalShell>
-      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
-        <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <Globe2 className="h-4 w-4 text-tone-info" />
-            <span className="font-semibold text-ink">
+      <div className="flex max-h-[92dvh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl sm:max-h-[90dvh]">
+        <div className="flex items-center justify-between gap-2 border-b border-hairline-soft px-4 py-3 sm:px-5 sm:py-3.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Globe2 className="h-4 w-4 shrink-0 text-tone-info" />
+            <span className="truncate font-semibold text-ink">
               一键自建节点 · VLESS-Reality · {host.name} ({host.host})
             </span>
           </div>
@@ -138,13 +138,13 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
           </div>
         </div>
 
-        <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto p-5 lg:grid-cols-12">
+        <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto p-4 sm:p-5 lg:grid-cols-12">
           <fieldset disabled={running} className="space-y-3.5 text-xs lg:col-span-5">
             <div className="rounded-lg border border-hairline bg-tone-info-soft p-3 text-[12px] leading-relaxed text-tone-info">
               在目标机器上安装 Xray-core（官方脚本），配置 VLESS + Reality + XTLS Vision：无需域名和证书，客户端流量伪装成访问伪装域名的 TLS 连接。UUID 与密钥在 Dashbord 本地生成。
             </div>
-            <div className="grid grid-cols-3 gap-3">
-              <div className="col-span-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="sm:col-span-2">
                 <label className="ui-label">节点名称</label>
                 <input className="ui-input" value={form.name} onChange={(e) => set('name', e.target.value)} placeholder={host.name} />
               </div>
@@ -154,8 +154,8 @@ export function ProxyNodeModal({ host, tasks, onTasksChange, onClose, onDone }: 
               </div>
             </div>
             <div className="text-[12px] text-muted">443 已被 Caddy 等占用时安装会中止，可改用 8443 等端口</div>
-            <div className="grid grid-cols-3 gap-3">
-              <div className="col-span-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="sm:col-span-2">
                 <label className="ui-label">伪装域名（SNI）</label>
                 <input className="ui-input font-mono" value={form.sni} onChange={(e) => set('sni', e.target.value)} />
               </div>

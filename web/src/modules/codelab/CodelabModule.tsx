@@ -242,6 +242,11 @@ function ReposOverview({
       <PageHeader
         title="我的源码仓库"
         description="基于 Go AST 静态分析、调用图与 AI 导读，按目标路线系统拆解开源项目。"
+        actions={
+          <button type="button" onClick={onOpenAdd} className="ui-btn ui-btn-primary lg:hidden">
+            <Plus className="h-3.5 w-3.5" /> 添加源码仓库
+          </button>
+        }
       />
 
       {err && (
@@ -288,7 +293,7 @@ function ReposOverview({
                     </Tag>
                     {r.subdir && <Tag mono>/{r.subdir}</Tag>}
                   </div>
-                  <div className="flex items-center gap-4 text-[12px] text-muted">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-muted">
                     <span>
                       路线 <strong className="font-mono tabular-nums text-ink">{r.routes_count || 0}</strong>
                     </span>
@@ -524,6 +529,7 @@ function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; rev: nu
   const [curFile, setCurFile] = useState('')
   const [fileContent, setFileContent] = useState('')
   const [activeLine, setActiveLine] = useState<number | null>(null)
+  const [mobilePane, setMobilePane] = useState<'files' | 'code' | 'ai'>('code')
   const [symbolInfo, setSymbolInfo] = useState<{
     name: string
     defs: { name: string; full: string; kind: string; file: string; line: number }[]
@@ -570,6 +576,7 @@ function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; rev: nu
     setCurFile(path)
     setActiveLine(line || null)
     setSymbolInfo(null)
+    setMobilePane('code')
     codelabApi
       .readFile(repoId, path)
       .then((r) => {
@@ -606,12 +613,12 @@ function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; rev: nu
   return (
     <div className="flex h-full min-h-0 flex-col bg-page">
       {/* Top Bar */}
-      <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-hairline bg-canvas px-4">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline bg-canvas px-2.5 py-1.5 sm:flex-nowrap sm:gap-3 sm:px-4 sm:py-0">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
           <button type="button" onClick={onBack} aria-label="返回仓库列表" title="返回" className="ui-icon-btn h-8 w-8 shrink-0">
             <ArrowLeft className="h-4 w-4" />
           </button>
-          <span className="truncate text-[14px] font-semibold text-ink">{repo?.display_name}</span>
+          <span className="truncate text-[13.5px] font-semibold text-ink sm:text-[14px]">{repo?.display_name}</span>
           <Tag mono>{repo?.ref || 'HEAD'}</Tag>
           {analysis && (
             <span className="hidden text-[12px] text-muted md:inline">
@@ -619,10 +626,11 @@ function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; rev: nu
             </span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <button type="button" disabled={analyzing} onClick={runAnalysis} className="ui-btn ui-btn-sm">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <button type="button" disabled={analyzing} onClick={runAnalysis} className="ui-btn ui-btn-sm" title="重新静态分析">
             <RefreshCw className={`h-3.5 w-3.5 ${analyzing ? 'animate-spin' : ''}`} />
-            {analyzing ? '分析中…' : '重新静态分析'}
+            <span className="hidden sm:inline">{analyzing ? '分析中…' : '重新静态分析'}</span>
+            <span className="sm:hidden">{analyzing ? '分析中' : '分析'}</span>
           </button>
           {enabled('notes') && (
             <button
@@ -636,11 +644,27 @@ function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; rev: nu
                 }
               }}
               className="ui-btn ui-btn-primary ui-btn-sm"
+              title="汇总存为笔记"
             >
-              <FileText className="h-3.5 w-3.5" /> 汇总存为笔记
+              <FileText className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">汇总存为笔记</span>
+              <span className="sm:hidden">存笔记</span>
             </button>
           )}
         </div>
+      </div>
+
+      {/* Mobile 3-pane switcher (< lg) */}
+      <div className="ui-tab-bar shrink-0 lg:hidden">
+        <button type="button" data-active={mobilePane === 'files'} onClick={() => setMobilePane('files')} className="ui-tab flex-1">
+          文件结构
+        </button>
+        <button type="button" data-active={mobilePane === 'code'} onClick={() => setMobilePane('code')} className="ui-tab flex-1">
+          源码阅读
+        </button>
+        <button type="button" data-active={mobilePane === 'ai'} onClick={() => setMobilePane('ai')} className="ui-tab flex-1">
+          AI 导读
+        </button>
       </div>
 
       {analysis?.fallback_warning && (
@@ -654,7 +678,7 @@ function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; rev: nu
       {/* Full-bleed 3-Pane Layout */}
       <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
         {/* Left: Files / Packages / Types / Entrypoints */}
-        <div className="flex min-h-0 flex-col border-b border-hairline bg-surface lg:col-span-3 lg:border-b-0 lg:border-r">
+        <div className={`${mobilePane === 'files' ? 'flex' : 'hidden'} min-h-0 flex-col bg-surface lg:col-span-3 lg:flex lg:border-r lg:border-hairline`}>
           <div className="ui-tab-bar shrink-0">
             {(
               [
@@ -761,7 +785,7 @@ function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; rev: nu
         </div>
 
         {/* Center: Read-Only Code Viewer */}
-        <div className="flex min-h-0 flex-col border-b border-hairline bg-canvas lg:col-span-5 lg:border-b-0 lg:border-r">
+        <div className={`${mobilePane === 'code' ? 'flex' : 'hidden'} min-h-0 flex-col bg-canvas lg:col-span-5 lg:flex lg:border-r lg:border-hairline`}>
           <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline-soft bg-surface/60 px-3">
             <span className="truncate font-mono text-[12px] text-ink">{curFile || '请选择左侧文件'}</span>
             {curFile && (
@@ -816,7 +840,7 @@ function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; rev: nu
           )}
 
           {markDraft && (
-            <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-surface px-3 py-2 text-[12px]">
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-surface px-3 py-2 text-[12px]">
               <span className="shrink-0 font-mono text-muted">L{markDraft.line}</span>
               <input
                 autoFocus
@@ -832,7 +856,7 @@ function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; rev: nu
                   }
                 }}
                 placeholder="写下行级理解或疑问…"
-                className="ui-input ui-input-sm flex-1"
+                className="ui-input ui-input-sm min-w-[140px] flex-1"
               />
               <button
                 type="button"
@@ -872,7 +896,7 @@ function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; rev: nu
         </div>
 
         {/* Right: AI Guided Reading */}
-        <div className="flex min-h-0 flex-col bg-surface lg:col-span-4">
+        <div className={`${mobilePane === 'ai' ? 'flex' : 'hidden'} min-h-0 flex-col bg-surface lg:col-span-4 lg:flex`}>
           <div className="ui-tab-bar shrink-0">
             {(
               [
@@ -1096,10 +1120,10 @@ function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; rev: nu
                       setAiBusy('')
                     }
                   }}
-                  className="ui-btn ui-btn-primary w-full"
+                  className="ui-btn ui-btn-primary w-full max-w-full overflow-hidden"
                 >
-                  {aiBusy === 'quiz' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  {aiBusy === 'quiz' ? '出题中…' : `对 ${curFile || '当前文件'} 生成读后检验`}
+                  {aiBusy === 'quiz' && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />}
+                  <span className="truncate">{aiBusy === 'quiz' ? '出题中…' : `对 ${curFile || '当前文件'} 生成读后检验`}</span>
                 </button>
                 {quizQs.map((q, idx) => (
                   <div key={idx} className="ui-card space-y-2.5 p-3.5">

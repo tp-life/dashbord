@@ -43,7 +43,10 @@ export function TaskTray() {
         )}
       </button>
       {mounted && (
-        <div data-state={state} className="ui-pop ui-glass-menu absolute right-0 top-full z-50 mt-2 w-[380px] overflow-hidden rounded-xl border shadow-xl">
+        <div
+          data-state={state}
+          className="ui-pop ui-glass-menu fixed left-2 right-2 top-[calc(3.25rem+env(safe-area-inset-top))] z-50 overflow-hidden rounded-xl border shadow-xl sm:absolute sm:left-auto sm:right-0 sm:top-full sm:mt-2 sm:w-[380px]"
+        >
           <div className="flex items-center justify-between border-b border-hairline px-4 py-2.5">
             <span className="text-[13px] font-semibold text-ink">后台任务</span>
             <span className="text-[12px] text-muted">{running.length ? `${running.length} 个运行中` : '没有运行中的任务'}</span>

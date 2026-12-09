@@ -412,13 +412,13 @@ export function PanelSettingsModal({
     <div
       ref={layerRef}
       data-state={presence.state}
-      className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4"
       onMouseDown={(e) => e.target === e.currentTarget && form.requestClose()}
       {...form.formProps}
     >
-      <div role="dialog" aria-modal="true" aria-label="面板设置" className="flex h-[min(780px,90vh)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl">
+      <div role="dialog" aria-modal="true" aria-label="面板设置" className="flex h-[min(780px,92dvh)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl sm:h-[min(780px,90dvh)]">
         {/* Top bar */}
-        <div className="flex items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3.5">
+        <div className="flex items-center justify-between gap-3 border-b border-hairline-soft px-4 py-3 sm:px-5 sm:py-3.5">
           <div className="flex items-center gap-2 font-semibold text-ink">
             <ShieldCheck className="h-4 w-4 text-tone-ok" />
             <span>面板设置</span>
@@ -459,7 +459,7 @@ export function PanelSettingsModal({
             </div>
           </aside>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-5">
+          <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
             {/* Unified pane header with sync scope badge */}
             <div className="mb-4 flex flex-wrap items-start justify-between gap-2 border-b border-hairline-soft pb-3.5">
               <div>
@@ -491,7 +491,7 @@ export function PanelSettingsModal({
                 </div>
 
                 <form onSubmit={savePassword} className="space-y-2.5 rounded-xl border border-hairline-soft bg-surface p-3.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 font-medium text-ink">
                       <Lock className="h-3.5 w-3.5 text-tone-info" />
                       面板访问口令保护

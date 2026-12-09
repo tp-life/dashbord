@@ -165,13 +165,13 @@ export function GettingStartedWidget({ steps, onDismiss }: { steps: OnboardingSt
         {ordered.map((s) => {
           const Icon = s.icon
           return (
-            <li key={s.id} className="flex items-start gap-3 rounded-lg px-2.5 py-2.5">
+            <li key={s.id} className="flex flex-wrap items-start gap-2.5 rounded-lg px-2.5 py-2.5 sm:flex-nowrap sm:gap-3">
               {s.done ? (
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-tone-ok" aria-label="已完成" />
               ) : (
                 <Circle className="mt-0.5 h-4 w-4 shrink-0 text-muted-soft" aria-label="未完成" />
               )}
-              <span className="min-w-0 flex-1">
+              <span className="min-w-0 flex-1 basis-[200px]">
                 <span className={`flex items-center gap-1.5 text-[13px] font-medium ${s.done ? 'text-muted line-through decoration-muted-soft' : 'text-ink'}`}>
                   <Icon className="h-3.5 w-3.5 shrink-0 text-muted" strokeWidth={1.9} />
                   {s.title}
@@ -180,7 +180,7 @@ export function GettingStartedWidget({ steps, onDismiss }: { steps: OnboardingSt
                 {!s.done && <span className="mt-0.5 block text-[12px] leading-relaxed text-muted">{s.desc}</span>}
               </span>
               {!s.done && (
-                <button type="button" onClick={s.run} className="ui-btn ui-btn-sm shrink-0">
+                <button type="button" onClick={s.run} className="ui-btn ui-btn-sm ml-6 shrink-0 sm:ml-0">
                   {s.action}
                   <ArrowRight className="h-3 w-3" />
                 </button>

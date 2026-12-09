@@ -38,6 +38,7 @@ import (
 	"dashbord/internal/modules/notes"
 	"dashbord/internal/modules/practice"
 	"dashbord/internal/modules/projects"
+	"dashbord/internal/modules/push"
 	"dashbord/internal/modules/rss"
 	"dashbord/internal/modules/schedule"
 	"dashbord/internal/plugins"
@@ -140,6 +141,8 @@ func main() {
 	warningsMod.Events = bus
 
 	scheduleMod := schedule.New(st)
+	// Schedule reminders also go out as Web Push to subscribed phones (needs HTTPS in the browser).
+	pushMod := push.New(st, bus, push.Subject(os.Getenv("DASHBORD_ALLOWED_HOSTS")))
 	scheduleMod.Events = bus
 	notesMod := notes.New(st, filepath.Join(cfg.DataDir, "notes-assets"))
 	notesMod.Events = bus
@@ -299,6 +302,7 @@ func main() {
 		hub,
 		syncMod,
 		pluginsMod,
+		pushMod,
 		autostart.New(localRunner, cfg.DataDir),
 	)
 	srv.Features = featReg

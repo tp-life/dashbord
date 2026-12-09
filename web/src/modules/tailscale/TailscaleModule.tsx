@@ -325,10 +325,10 @@ function OverviewTab({ st, busy, run, services, onRefresh }: { st: Status; busy:
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card title="连接设置" description="修改后立即生效" flush>
-          <div className="divide-y divide-hairline-soft px-5">
+          <div className="divide-y divide-hairline-soft px-3.5 sm:px-5">
           {p ? (
             <>
-              <div className="flex items-center justify-between gap-3 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
                 <div>
                   <div className="text-xs font-medium text-ink">出口节点</div>
                   <div className="text-[12px] text-muted">所有流量经所选节点出网</div>

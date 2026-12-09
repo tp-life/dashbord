@@ -60,7 +60,7 @@ const isTyping = (e: KeyboardEvent) => {
 
 /** "阅读" module: feeds | article list | reader. */
 export function RSSModule({ active, plugins }: { active: boolean; plugins?: ReaderPlugins }) {
-  const { notify, confirm, openPanelSettings } = useShell()
+  const { notify, confirm, openPanelSettings, closeSidebar } = useShell()
   const { enabled: featureEnabled } = useFeatures()
   const [feeds, setFeeds] = useState<Feed[] | null>(null)
   const [sel, setSel] = useState<Selection>(() => readRoute().sel)
@@ -402,7 +402,18 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
           </button>
         </div>
       }
-      nav={<FeedPanel feeds={feeds} selection={sel} onSelect={select} onEditFeed={(feed) => setDialog({ kind: 'feed', feed })} onEditFolder={(folder) => setDialog({ kind: 'folder', folder })} />}
+      nav={
+        <FeedPanel
+          feeds={feeds}
+          selection={sel}
+          onSelect={(s) => {
+            select(s)
+            closeSidebar()
+          }}
+          onEditFeed={(feed) => setDialog({ kind: 'feed', feed })}
+          onEditFolder={(folder) => setDialog({ kind: 'folder', folder })}
+        />
+      }
       footer={
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5">
@@ -534,9 +545,12 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
       </div>
       {toolbar}
       {companion && activeId && !wide && (
-        <div className="fixed inset-y-0 right-0 z-40 shadow-2xl">
-          <CompanionPanel articleId={activeId} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => openPanelSettings('ai')} />
-        </div>
+        <>
+          <div aria-hidden className="fixed inset-0 z-30 bg-black/30" onClick={() => setCompanion(false)} />
+          <div className="fixed inset-y-0 right-0 z-40 w-full max-w-[380px] shadow-2xl">
+            <CompanionPanel articleId={activeId} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => openPanelSettings('ai')} />
+          </div>
+        </>
       )}
       {dialog?.kind === 'subscribe' && (
         <SubscribeDialog

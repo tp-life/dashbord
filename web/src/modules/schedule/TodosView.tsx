@@ -419,7 +419,7 @@ export function TodosView({
                   e.stopPropagation()
                   onPromoteTodo(t)
                 }}
-                className="ui-icon-btn h-7 w-7 opacity-0 group-hover:opacity-100"
+                className="ui-icon-btn h-7 w-7 opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
                 title="转为项目任务…"
                 aria-label="转为项目任务"
               >
@@ -431,7 +431,7 @@ export function TodosView({
 
         {/* Expandable inline subtasks */}
         {isExp && (
-          <div className="mb-1.5 ml-10 mr-3 space-y-1 border-l-2 border-hairline pl-3">
+          <div className="mb-1.5 ml-6 mr-2 space-y-1 border-l-2 border-hairline pl-2.5 sm:ml-10 sm:mr-3 sm:pl-3">
             {(t.subtasks || []).map((st) => (
               <div key={st.id} className="flex items-center gap-2 py-0.5 text-[12.5px]">
                 <button

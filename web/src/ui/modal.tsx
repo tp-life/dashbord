@@ -118,8 +118,10 @@ function useAutoLabel(panel: RefObject<HTMLElement | null>, label?: string) {
 }
 
 const OVERLAY = {
-  center: 'ui-overlay fixed inset-0 flex items-center justify-center p-4',
+  center: 'ui-overlay fixed inset-0 flex items-center justify-center p-2.5 sm:p-4',
   drawer: 'ui-overlay ui-overlay-drawer fixed inset-0 flex justify-end',
+  /** Bottom sheet (phone layouts). */
+  sheet: 'ui-overlay fixed inset-0 flex items-end justify-center',
 } as const
 
 export interface ModalShellProps {

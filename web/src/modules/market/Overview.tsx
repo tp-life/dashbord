@@ -49,7 +49,7 @@ function usePoll<T>(load: () => Promise<T>, every: number, deps: unknown[]) {
 function Panel({ title, end, children, className = '' }: { title: ReactNode; end?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <section className={`ui-card overflow-hidden p-0 ${className}`}>
-      <header className="flex h-10 items-center justify-between gap-2 border-b border-hairline-soft px-4">
+      <header className="flex min-h-10 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-hairline-soft px-3.5 py-2 sm:px-4">
         <h2 className="text-[13px] font-semibold text-ink">{title}</h2>
         {end && <div className="text-[11px] text-muted">{end}</div>}
       </header>
@@ -142,7 +142,7 @@ function CNPage() {
       )}
       {data && (
         <>
-          <div className="ui-card grid grid-cols-3 gap-1 p-2 @[700px]:grid-cols-6">
+          <div className="ui-card grid grid-cols-2 gap-1 p-2 sm:grid-cols-3 @[700px]:grid-cols-6">
             {data.indices.map((q) => (
               <IndexCell key={q.ref} q={q} />
             ))}

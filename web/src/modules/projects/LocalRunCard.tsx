@@ -86,7 +86,7 @@ export function LocalRunCard({ local }: { local: ProjectLocal }) {
                   {s.spec.build && <span className="text-muted">{s.spec.build} → </span>}
                   {s.spec.command}
                 </div>
-                <div className="mt-1.5 flex items-center gap-3 text-[12px] text-muted">
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-muted">
                   {running && (
                     <>
                       <span className="font-mono">{formatCPU(s.usage.cpu)}</span>

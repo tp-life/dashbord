@@ -214,8 +214,8 @@ export function OpsTab({
             { value: 'services', label: '系统服务', count: snap?.services.length ?? 0 },
           ]}
         />
-        <div className="flex items-center gap-2">
-          <SearchField value={search} onChange={setSearch} placeholder="搜索端口、进程、容器或服务" className="w-56" />
+        <div className="flex flex-wrap items-center gap-2">
+          <SearchField value={search} onChange={setSearch} placeholder="搜索端口、进程、容器或服务" className="w-full sm:w-56" />
           <button type="button" disabled={loading} onClick={loadSnapshot} className="ui-btn h-8">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
           </button>

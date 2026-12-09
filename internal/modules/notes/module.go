@@ -268,20 +268,51 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, n)
 }
 
+// noteUpdate is a patch plus an optional optimistic-concurrency guard: when base_updated_at is
+// set and the note changed since (another device, sync), the update is refused with 409
+// note_conflict so the client can keep its text as a copy instead of overwriting.
+type noteUpdate struct {
+	store.NotePatch
+	BaseUpdatedAt *time.Time `json:"base_updated_at"`
+}
+
+// sameVersion compares at millisecond precision: clients echo the JSON timestamp they were given,
+// and stores on other devices may keep coarser timestamps.
+func sameVersion(a, b time.Time) bool {
+	return a.Truncate(time.Millisecond).Equal(b.Truncate(time.Millisecond))
+}
+
 func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
-	var p store.NotePatch
-	if err := decode(w, r, &p); err != nil {
+	var in noteUpdate
+	if err := decode(w, r, &in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
+	p := in.NotePatch
 	id := chi.URLParam(r, "id")
 	var cur *store.Note
-	if p.Content != nil || p.ParentID != nil {
+	if in.BaseUpdatedAt != nil {
 		var err error
-		cur, err = m.st.GetNote(id)
-		if err != nil {
-			httpx.WriteErr(w, http.StatusInternalServerError, err)
+		if cur, err = m.st.GetNote(id); err != nil {
+			httpx.WriteErr(w, http.StatusNotFound, err)
 			return
+		}
+		if !sameVersion(cur.UpdatedAt, *in.BaseUpdatedAt) {
+			httpx.WriteJSON(w, http.StatusConflict, map[string]any{
+				"error":      "笔记已在其他地方被修改",
+				"code":       "note_conflict",
+				"updated_at": cur.UpdatedAt,
+			})
+			return
+		}
+	}
+	if p.Content != nil || p.ParentID != nil {
+		if cur == nil {
+			var err error
+			if cur, err = m.st.GetNote(id); err != nil {
+				httpx.WriteErr(w, http.StatusInternalServerError, err)
+				return
+			}
 		}
 		if cur.DeletedAt != nil {
 			httpx.WriteErr(w, http.StatusConflict, errors.New("笔记在回收站中，请先恢复再编辑"))

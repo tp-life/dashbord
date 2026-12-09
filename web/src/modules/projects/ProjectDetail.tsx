@@ -1274,9 +1274,9 @@ function BranchesTab({ projectId, seq }: { projectId: string; seq: number }) {
         return (
           <Card key={s.kind} title={`${s.title} · ${items.length}`} flush>
             {items.slice(0, 200).map((r) => (
-              <div key={r.kind + r.name} className="flex items-center gap-3 border-b border-hairline-soft px-5 py-2 last:border-b-0">
+              <div key={r.kind + r.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-hairline-soft px-3.5 py-2 last:border-b-0 sm:flex-nowrap sm:px-5">
                 {s.kind === 'tag' ? <TagIcon className="h-3.5 w-3.5 shrink-0 text-muted-soft" /> : <GitBranch className="h-3.5 w-3.5 shrink-0 text-muted-soft" />}
-                <span className={`w-56 shrink-0 truncate font-mono text-[12.5px] ${r.current ? 'font-semibold text-tone-info' : 'text-ink'}`}>
+                <span className={`min-w-0 flex-1 truncate font-mono text-[12.5px] sm:w-56 sm:flex-none sm:shrink-0 ${r.current ? 'font-semibold text-tone-info' : 'text-ink'}`}>
                   {r.name}
                   {r.current && ' ●'}
                 </span>
@@ -1285,8 +1285,8 @@ function BranchesTab({ projectId, seq }: { projectId: string; seq: number }) {
                     {r.track.replace('[', '').replace(']', '').replace('ahead ', '↑').replace('behind ', '↓').replace('gone', '上游已删除')}
                   </span>
                 )}
-                <span className="min-w-0 flex-1 truncate text-[12.5px] text-muted">{r.subject}</span>
-                <span className="w-20 shrink-0 text-right text-[12px] text-muted">{relTime(r.at)}</span>
+                <span className="hidden min-w-0 flex-1 truncate text-[12.5px] text-muted sm:inline">{r.subject}</span>
+                <span className="shrink-0 text-right text-[12px] text-muted sm:w-20">{relTime(r.at)}</span>
               </div>
             ))}
           </Card>

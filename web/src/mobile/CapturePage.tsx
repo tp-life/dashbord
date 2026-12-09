@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarClock, Check, ImagePlus, Loader2, NotebookPen, Send } from 'lucide-react'
+import { CalendarClock, Check, CloudOff, ImagePlus, Loader2, NotebookPen, Send, TriangleAlert } from 'lucide-react'
 import { useShell } from '../shell/context'
 import { Segmented } from '../ui/kit'
-import { notesApi, uploadImage } from '../modules/notes/api'
+import { uploadImage } from '../modules/notes/api'
 import { splitCapture } from '../modules/notes/QuickNote'
 import { todoApi, type TodoList } from '../modules/schedule/api'
+import { enqueue, onOutboxResult } from './outbox'
 import { parseQuickTodo } from '../modules/schedule/quickParse'
 import { quickToTodoInput, todoDueLabel } from '../modules/schedule/QuickAdd'
 import { goMobile } from './route'
@@ -28,12 +29,27 @@ function loadDraft(): Draft {
   return { mode: 'note', text: '' }
 }
 
+/** Opens 记录 in the given mode; an unsent draft keeps its own mode so its text is never mislabeled. */
+export function startCapture(mode: Mode) {
+  const d = loadDraft()
+  if (!d.text.trim()) {
+    try {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ mode, text: '' }))
+    } catch {
+      // ignore
+    }
+  }
+  goMobile({ page: 'capture' })
+}
+
 interface Recent {
+  /** The outbox entry id until the server confirmed it. */
   key: string
   kind: Mode
   title: string
   detail?: string
   noteId?: string
+  status: 'queued' | 'done' | 'failed'
 }
 
 /**
@@ -84,30 +100,58 @@ export function CapturePage() {
     }
   }
 
+  // Track what this screen queued: confirmed notes become tappable, refused ones are flagged.
+  useEffect(
+    () =>
+      onOutboxResult((res) => {
+        setRecent((list) =>
+          list.map((it) => {
+            if (it.key !== res.entry.id) return it
+            if (res.type === 'done') return { ...it, status: 'done', noteId: it.kind === 'note' ? res.response?.id : undefined }
+            if (res.type === 'failed') {
+              notify(`「${it.title}」提交失败：${res.error}`, true)
+              return { ...it, status: 'failed', detail: res.error }
+            }
+            return it
+          }),
+        )
+      }),
+    [notify],
+  )
+
+  /**
+   * The text goes into the outbox (stored on this device) and the box is cleared at once; the
+   * outbox submits it now or as soon as the server is reachable again.
+   */
   const submit = async () => {
     if (!text.trim() || busy) return
     setBusy(true)
     try {
+      let item: Recent
       if (mode === 'note') {
         const { title, content } = splitCapture(text)
-        const n = await notesApi.create({ title, content, icon: '📝' })
-        setRecent((r) => [{ key: n.id, kind: 'note' as Mode, title: title || '无标题', noteId: n.id }, ...r].slice(0, 5))
-        notify(`已记下：${title || '无标题'}`)
+        const label = title || '无标题'
+        const e = await enqueue({ kind: 'note.create', method: 'POST', path: '/api/notes', body: { title, content, icon: '📝' }, label: `笔记：${label}` })
+        item = { key: e.id, kind: 'note', title: label, status: 'queued' }
       } else {
         if (!parsedTodo || !parsedTodo.title) {
           notify('请写下待办内容', true)
           return
         }
-        await todoApi.create(quickToTodoInput(parsedTodo))
         const detail = parsedTodo.due ? todoDueLabel(parsedTodo.due, parsedTodo.allDay) : '收集箱'
-        setRecent((r) => [{ key: `${Date.now()}`, kind: 'todo' as Mode, title: parsedTodo.title, detail }, ...r].slice(0, 5))
-        notify(`已添加待办：${parsedTodo.title}（${detail}）`)
+        const e = await enqueue({
+          kind: 'todo.create',
+          method: 'POST',
+          path: '/api/schedule/todos',
+          body: quickToTodoInput(parsedTodo) as unknown as Record<string, unknown>,
+          label: `待办：${parsedTodo.title}`,
+        })
+        item = { key: e.id, kind: 'todo', title: parsedTodo.title, detail, status: 'queued' }
       }
+      setRecent((r) => [item, ...r].slice(0, 5))
+      notify(navigator.onLine ? `已记下：${item.title}` : `当前离线，「${item.title}」已暂存在本机，联网后自动提交`)
       setText('')
       areaRef.current?.focus()
-    } catch (e: any) {
-      // The draft stays in the box (and in localStorage): nothing typed is lost.
-      notify((navigator.onLine ? '保存失败：' : '当前离线，内容已暂存在本机：') + e.message, true)
     } finally {
       setBusy(false)
     }
@@ -187,9 +231,19 @@ export function CapturePage() {
               onClick={() => r.noteId && goMobile({ page: 'note', id: r.noteId })}
               className="ui-card flex w-full items-center gap-2.5 px-3.5 py-3 text-left"
             >
-              {r.kind === 'note' ? <NotebookPen className="h-4 w-4 shrink-0 text-muted" /> : <Check className="h-4 w-4 shrink-0 text-tone-ok" />}
+              {r.status === 'failed' ? (
+                <TriangleAlert className="h-4 w-4 shrink-0 text-tone-error" />
+              ) : r.status === 'queued' ? (
+                <CloudOff className="h-4 w-4 shrink-0 text-tone-warn" aria-label="待提交" />
+              ) : r.kind === 'note' ? (
+                <NotebookPen className="h-4 w-4 shrink-0 text-muted" />
+              ) : (
+                <Check className="h-4 w-4 shrink-0 text-tone-ok" />
+              )}
               <span className="min-w-0 flex-1 truncate text-[14px] text-ink">{r.title}</span>
-              {r.detail && <span className="shrink-0 text-[12px] text-muted">{r.detail}</span>}
+              <span className={`shrink-0 truncate text-[12px] ${r.status === 'failed' ? 'text-tone-error' : 'text-muted'}`}>
+                {r.status === 'queued' ? '待提交' : r.detail}
+              </span>
             </button>
           ))}
         </div>

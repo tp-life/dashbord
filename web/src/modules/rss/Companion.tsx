@@ -48,7 +48,7 @@ function Bubble({ t }: { t: Turn }) {
       {t.content && !t.pending && (
         <button
           type="button"
-          className="invisible inline-flex items-center gap-1 rounded px-1 text-[11px] text-muted-soft hover:text-ink group-hover:visible"
+          className="visible inline-flex items-center gap-1 rounded px-1 text-[11px] text-muted-soft hover:text-ink sm:invisible sm:group-hover:visible"
           onClick={() => copyText(t.content).then((ok) => notify(ok ? '已复制' : COPY_FAILED, !ok))}
         >
           <Copy className="h-3 w-3" /> 复制
@@ -144,7 +144,7 @@ export function CompanionPanel({
   }, [pending?.seq])
 
   return (
-    <aside aria-label="AI 伴读" className="flex h-full w-[380px] shrink-0 flex-col border-l border-hairline bg-canvas">
+    <aside aria-label="AI 伴读" className="flex h-full w-full max-w-[380px] shrink-0 flex-col border-l border-hairline bg-canvas pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] sm:w-[380px] sm:pb-0 sm:pt-0">
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-hairline px-3">
         <Sparkles className="h-4 w-4 text-primary" />
         <span className="text-[13px] font-medium text-ink">AI 伴读</span>

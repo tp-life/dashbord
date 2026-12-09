@@ -1,10 +1,15 @@
-import { useEffect, useState } from 'react'
-import { Monitor, NotebookPen, PenLine, WifiOff } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { BookOpen, CalendarDays, Monitor, NotebookPen, PenLine, WifiOff } from 'lucide-react'
 import { Logo } from '../ui/Logo'
 import { CapturePage } from './CapturePage'
 import { NotesListPage } from './NotesListPage'
 import { NoteEditPage } from './NoteEditPage'
-import { goMobile, readMobileRoute, switchToDesktop, type MobileRoute } from './route'
+import { AgendaPage } from './AgendaPage'
+import { ReadPage } from './ReadPage'
+import { ArticlePage } from './ArticlePage'
+import { OutboxBadge, OutboxSheet } from './OutboxSheet'
+import { init as initOutbox } from './outbox'
+import { goMobile, isDetailRoute, readMobileRoute, switchToDesktop, tabOf, type MobileRoute, type MobileTab, type ReadTab } from './route'
 
 function useOnline(): boolean {
   const [online, setOnline] = useState(() => navigator.onLine)
@@ -21,9 +26,11 @@ function useOnline(): boolean {
   return online
 }
 
-const TABS: { key: 'capture' | 'notes'; label: string; icon: typeof PenLine; route: MobileRoute }[] = [
+const TABS: { key: MobileTab; label: string; icon: typeof PenLine; route: MobileRoute }[] = [
   { key: 'capture', label: '记录', icon: PenLine, route: { page: 'capture' } },
   { key: 'notes', label: '笔记', icon: NotebookPen, route: { page: 'notes' } },
+  { key: 'agenda', label: '日程', icon: CalendarDays, route: { page: 'agenda' } },
+  { key: 'read', label: '阅读', icon: BookOpen, route: { page: 'read', tab: 'articles' } },
 ]
 
 /**
@@ -33,6 +40,12 @@ const TABS: { key: 'capture' | 'notes'; label: string; icon: typeof PenLine; rou
 export default function MobileApp() {
   const [route, setRoute] = useState<MobileRoute>(readMobileRoute)
   const online = useOnline()
+  const [outboxOpen, setOutboxOpen] = useState(false)
+
+  // Start the outbox: restores writes queued in an earlier session and sends them.
+  useEffect(() => {
+    void initOutbox()
+  }, [])
 
   useEffect(() => {
     const onHash = () => setRoute(readMobileRoute())
@@ -51,8 +64,12 @@ export default function MobileApp() {
     }
   }, [])
 
-  const activeTab = route.page === 'capture' ? 'capture' : 'notes'
-  const editing = route.page === 'note'
+  // 阅读 remembers whether 文章 or 行情 was last shown (coming back from an article, or re-tapping).
+  const lastReadTab = useRef<ReadTab>('articles')
+  if (route.page === 'read') lastReadTab.current = route.tab
+  const activeTab = tabOf(route)
+  const editing = isDetailRoute(route)
+  const title = TABS.find((t) => t.key === activeTab)?.label || ''
 
   return (
     <div className="ui-page-canvas flex h-[100dvh] flex-col">
@@ -60,13 +77,16 @@ export default function MobileApp() {
         <header className="flex shrink-0 items-center justify-between gap-3 px-4 pb-2 pt-[calc(env(safe-area-inset-top)+12px)]">
           <div className="flex items-center gap-2">
             <Logo size={26} />
-            <span className="text-[17px] font-semibold tracking-[-0.015em] text-ink">{activeTab === 'capture' ? '记录' : '笔记'}</span>
+            <span className="text-[17px] font-semibold tracking-[-0.015em] text-ink">{title}</span>
           </div>
-          {!online && (
-            <span className="inline-flex items-center gap-1 rounded-full border border-tone-warn-line bg-tone-warn-soft px-2.5 py-0.5 text-[12px] text-tone-warn">
-              <WifiOff className="h-3 w-3" /> 离线
-            </span>
-          )}
+          <div className="flex items-center gap-1.5">
+            <OutboxBadge onOpen={() => setOutboxOpen(true)} />
+            {!online && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-tone-warn-line bg-tone-warn-soft px-2.5 py-0.5 text-[12px] text-tone-warn">
+                <WifiOff className="h-3 w-3" /> 离线
+              </span>
+            )}
+          </div>
         </header>
       )}
 
@@ -74,9 +94,14 @@ export default function MobileApp() {
         {route.page === 'capture' && <CapturePage />}
         {route.page === 'notes' && <NotesListPage />}
         {route.page === 'note' && <NoteEditPage key={route.id} id={route.id} />}
+        {route.page === 'agenda' && <AgendaPage />}
+        {route.page === 'read' && <ReadPage tab={route.tab} />}
+        {route.page === 'article' && <ArticlePage key={route.id} id={route.id} />}
       </main>
 
-      <nav className="ui-glass grid shrink-0 grid-cols-3 border-t border-hairline pb-[env(safe-area-inset-bottom)]" aria-label="手机版导航">
+      <OutboxSheet open={outboxOpen} onClose={() => setOutboxOpen(false)} />
+
+      <nav className="ui-glass grid shrink-0 grid-cols-5 border-t border-hairline pb-[env(safe-area-inset-bottom)]" aria-label="手机版导航">
         {TABS.map((t) => {
           const on = activeTab === t.key
           const Icon = t.icon
@@ -84,7 +109,7 @@ export default function MobileApp() {
             <button
               key={t.key}
               type="button"
-              onClick={() => goMobile(t.route)}
+              onClick={() => goMobile(t.key === 'read' ? { page: 'read', tab: lastReadTab.current } : t.route)}
               aria-current={on ? 'page' : undefined}
               className={`flex h-16 flex-col items-center justify-center gap-1 text-[11px] ${on ? 'text-primary' : 'text-muted'}`}
             >

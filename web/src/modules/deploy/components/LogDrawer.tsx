@@ -79,21 +79,21 @@ export function LogDrawer({ deployment, mac = false, onClose }: Props) {
 
   return (
     <div ref={layerRef} className="ui-overlay ui-overlay-drawer fixed inset-0 z-50 flex justify-end">
-      <div role="dialog" aria-modal="true" aria-label="实时日志" className="flex h-full w-full max-w-4xl flex-col border-l border-hairline-soft bg-surface shadow-2xl">
-        <div className="flex items-center justify-between border-b border-hairline-soft bg-canvas px-5 py-3.5">
-          <div className="flex items-center gap-3">
-            <ScrollText className="h-4 w-4 text-tone-info" />
-            <div>
-              <div className="font-medium text-ink">
+      <div role="dialog" aria-modal="true" aria-label="实时日志" className="flex h-full w-full max-w-4xl flex-col border-l border-hairline-soft bg-surface pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] shadow-2xl sm:pb-0 sm:pt-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft bg-canvas px-4 py-3 sm:flex-nowrap sm:px-5 sm:py-3.5">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
+            <ScrollText className="h-4 w-4 shrink-0 text-tone-info" />
+            <div className="min-w-0">
+              <div className="truncate font-medium text-ink">
                 实时日志 · {deployment.project_name} @ {deployment.host_name}
                 {deployment.instance_name ? ` (${deployment.instance_name})` : ''}
               </div>
-              <div className="font-mono text-xs text-muted">
+              <div className="truncate font-mono text-xs text-muted">
                 {formatLogSourceHint(deployment, mac)}
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <span
               className={`rounded-full px-2 py-0.5 text-[12px] ${
                 status === 'streaming'
@@ -111,8 +111,8 @@ export function LogDrawer({ deployment, mac = false, onClose }: Props) {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 border-b border-hairline-soft bg-canvas px-4 py-2">
-          <div className="relative flex-1">
+        <div className="flex flex-wrap items-center gap-2 border-b border-hairline-soft bg-canvas px-3 py-2 sm:flex-nowrap sm:px-4">
+          <div className="relative min-w-[160px] flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted" />
             <input
               value={filter}

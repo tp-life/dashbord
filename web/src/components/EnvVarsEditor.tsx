@@ -72,7 +72,7 @@ export function EnvVarsEditor({ title, subtitle, value, onChange, inherited }: P
           <div className="font-medium text-ink">{title}</div>
           {subtitle && <div className="mt-0.5 text-[12px] text-muted">{subtitle}</div>}
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           {!textMode && (
             <button
               type="button"
@@ -162,7 +162,7 @@ export function EnvVarsEditor({ title, subtitle, value, onChange, inherited }: P
           {list.map((kv, i) => {
             const isSecret = !revealAll && SENSITIVE_RE.test(kv.key)
             return (
-              <div key={i} className="flex items-center gap-2">
+              <div key={i} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                 <input
                   value={kv.key}
                   onChange={(e) => {
@@ -171,9 +171,9 @@ export function EnvVarsEditor({ title, subtitle, value, onChange, inherited }: P
                     onChange(next)
                   }}
                   placeholder="KEY (如 PORT / REDIS_URL)"
-                  className="ui-input w-1/3 font-mono"
+                  className="ui-input min-w-[120px] flex-1 font-mono sm:w-1/3 sm:flex-none"
                 />
-                <span className="text-muted">=</span>
+                <span className="hidden text-muted sm:inline">=</span>
                 <input
                   type={isSecret ? 'password' : 'text'}
                   value={kv.value}

@@ -274,12 +274,12 @@ export function Toggle({ checked, busy, disabled, onChange }: { checked: boolean
 
 export function Row({ title, sub, children }: { icon?: any; title: string; sub?: React.ReactNode; children?: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-6 px-5 py-3.5">
+    <div className="flex flex-col gap-2.5 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:px-5 sm:py-3.5">
       <div className="min-w-0">
         <div className="text-[13px] font-medium text-ink">{title}</div>
         {sub && <div className="mt-0.5 text-[12px] leading-relaxed text-muted">{sub}</div>}
       </div>
-      {children && <div className="flex shrink-0 items-center gap-2">{children}</div>}
+      {children && <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">{children}</div>}
     </div>
   )
 }

@@ -49,6 +49,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
   const { notify, confirm } = useShell()
   const { enabled } = useFeatures()
   const [loading, setLoading] = useState(true)
+  const [mobilePane, setMobilePane] = useState<'statement' | 'code'>('statement')
   const [problem, setProblem] = useState<PracticeProblem | null>(null)
   const [html, setHtml] = useState('')
   const [code, setCode] = useState('')
@@ -289,12 +290,12 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
   return (
     <div className="flex h-full min-h-0 flex-col bg-page">
       {/* Top Bar */}
-      <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-hairline bg-canvas px-4">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-canvas px-2.5 sm:gap-3 sm:px-4">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
           <button type="button" onClick={onBack} aria-label="返回题目列表" title="返回" className="ui-icon-btn h-8 w-8 shrink-0">
             <ArrowLeft className="h-4 w-4" />
           </button>
-          <h2 className="truncate text-[14px] font-semibold text-ink">
+          <h2 className="truncate text-[13.5px] font-semibold text-ink sm:text-[14px]">
             {problem?.frontend_id ? `${problem.frontend_id}. ` : ''}
             {problem?.title_cn || problem?.title || slug}
           </h2>
@@ -305,8 +306,8 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
             ))}
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="inline-flex h-7 items-center gap-1.5 rounded-md border border-hairline bg-surface px-2.5 font-mono text-[12px] tabular-nums text-muted">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <span className="inline-flex h-7 items-center gap-1 rounded-md border border-hairline bg-surface px-2 font-mono text-[11.5px] tabular-nums text-muted sm:gap-1.5 sm:px-2.5 sm:text-[12px]">
             <Clock className="h-3.5 w-3.5" />
             {fmtTime(elapsed)}
           </span>
@@ -334,12 +335,22 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
         </div>
       </div>
 
+      {/* Mobile pane toggle (< lg) */}
+      <div className="ui-tab-bar shrink-0 lg:hidden">
+        <button type="button" data-active={mobilePane === 'statement'} onClick={() => setMobilePane('statement')} className="ui-tab flex-1">
+          题面与提示
+        </button>
+        <button type="button" data-active={mobilePane === 'code'} onClick={() => setMobilePane('code')} className="ui-tab flex-1">
+          代码与运行
+        </button>
+      </div>
+
       {/* Main Split Pane */}
       <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
         {/* Left: Statement, Samples, Hints, Answer, Q&A */}
-        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto border-b border-hairline bg-canvas p-5 lg:col-span-5 lg:border-b-0 lg:border-r">
+        <div className={`${mobilePane === 'statement' ? 'flex' : 'hidden'} min-h-0 flex-col gap-4 overflow-y-auto bg-canvas p-4 sm:p-5 lg:col-span-5 lg:flex lg:border-r lg:border-hairline`}>
           <div
-            className="note-prose text-[13px] leading-relaxed"
+            className="note-prose overflow-x-auto text-[13px] leading-relaxed"
             dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html || '<p>暂无缓存题面，请检查网络后重试。</p>') }}
           />
 
@@ -490,7 +501,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
         </div>
 
         {/* Right: Code Editor + Runner Output */}
-        <div className="flex min-h-0 flex-col gap-3 overflow-y-auto p-4 lg:col-span-7">
+        <div className={`${mobilePane === 'code' ? 'flex' : 'hidden'} min-h-0 flex-col gap-3 overflow-y-auto p-3 sm:p-4 lg:col-span-7 lg:flex`}>
           {!runSupported && (
             <Notice tone="warn" icon={AlertTriangle}>
               {!runnerCap.available
@@ -536,28 +547,30 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
             <Card title="自定义用例" description="期望输出留空时将自动用已验证参考解计算">
               <div className="space-y-2">
                 {customCases.map((cc, idx) => (
-                  <div key={idx} className="grid grid-cols-12 items-start gap-2">
+                  <div key={idx} className="grid grid-cols-1 items-start gap-2 sm:grid-cols-12">
                     <textarea
                       rows={2}
                       value={cc.input}
                       onChange={(e) => setCustomCases((prev) => prev.map((x, i) => (i === idx ? { ...x, input: e.target.value } : x)))}
                       placeholder="输入（一行一个 JSON 参数）"
-                      className="ui-textarea col-span-6 font-mono text-[12px]"
+                      className="ui-textarea font-mono text-[12px] sm:col-span-6"
                     />
-                    <input
-                      value={cc.expected}
-                      onChange={(e) => setCustomCases((prev) => prev.map((x, i) => (i === idx ? { ...x, expected: e.target.value } : x)))}
-                      placeholder="期望输出（可选）"
-                      className="ui-input ui-input-sm col-span-5 font-mono text-[12px]"
-                    />
-                    <button
-                      type="button"
-                      aria-label="删除用例"
-                      onClick={() => setCustomCases((prev) => prev.filter((_, i) => i !== idx))}
-                      className="ui-icon-btn col-span-1 hover:text-tone-error"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    <div className="flex items-center gap-2 sm:col-span-6">
+                      <input
+                        value={cc.expected}
+                        onChange={(e) => setCustomCases((prev) => prev.map((x, i) => (i === idx ? { ...x, expected: e.target.value } : x)))}
+                        placeholder="期望输出（可选）"
+                        className="ui-input ui-input-sm min-w-0 flex-1 font-mono text-[12px]"
+                      />
+                      <button
+                        type="button"
+                        aria-label="删除用例"
+                        onClick={() => setCustomCases((prev) => prev.filter((_, i) => i !== idx))}
+                        className="ui-icon-btn shrink-0 hover:text-tone-error"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

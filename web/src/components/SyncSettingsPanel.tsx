@@ -733,7 +733,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
               className="ui-input font-mono"
             />
           </Field>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <Field label="Region">
               <input
                 value={cfg.region}
@@ -987,7 +987,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
             <History className="h-4 w-4 text-primary" />
             恢复中心
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex max-w-full flex-wrap items-center gap-2">
             <Segmented<'snapshots' | 'backups'>
               value={restoreTab}
               onChange={setRestoreTab}
@@ -1006,9 +1006,9 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
           <div className="py-4 text-center text-[12px] text-muted">请先完成上方独立 R2 存储与同步口令配置。</div>
         ) : restoreTab === 'snapshots' ? (
           <div className="space-y-2.5">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-[12px] text-muted">选择模块：</span>
-              <select value={snapModule} onChange={(e) => setSnapModule(e.target.value)} className="ui-select w-48">
+              <select value={snapModule} onChange={(e) => setSnapModule(e.target.value)} className="ui-select w-full sm:w-48">
                 {MODULE_META.map((m) => (
                   <option key={m.key} value={m.key}>
                     {m.title}
@@ -1023,10 +1023,10 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
             ) : (
               <div className="divide-y divide-hairline-soft rounded-lg border border-hairline-soft bg-canvas">
                 {snapshots.map((sn) => (
-                  <div key={sn.key} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                  <div key={sn.key} className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5">
                     <div className="min-w-0">
                       <div className="font-medium text-ink">{formatTime(sn.created_at)}</div>
-                      <div className="font-mono text-[11px] text-muted">
+                      <div className="truncate font-mono text-[11px] text-muted">
                         来源设备 {sn.device_id} · {formatBytes(sn.size)}
                       </div>
                     </div>
@@ -1047,9 +1047,9 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
             ) : (
               <div className="divide-y divide-hairline-soft rounded-lg border border-hairline-soft bg-canvas">
                 {backups.map((b) => (
-                  <div key={b.key} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                  <div key={b.key} className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2 font-medium text-ink">
+                      <div className="flex flex-wrap items-center gap-2 font-medium text-ink">
                         <span>{b.device_name || b.device_id.slice(0, 8)}</span>
                         <span className="text-[11px] font-normal text-muted">{formatTime(b.created_at)}</span>
                         {b.include_credentials && <Pill tone="warn">含加密凭据</Pill>}
@@ -1176,7 +1176,7 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
             {proxydPending.preview && (
               <div className="space-y-2.5">
                 {proxydPending.preview.counts && (
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {Object.entries(proxydPending.preview.counts).map(([k, c]) => (
                       <div key={k} className="flex items-center justify-between rounded-lg border border-hairline-soft bg-surface px-2.5 py-1.5">
                         <span className="text-muted">{k}</span>

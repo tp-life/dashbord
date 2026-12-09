@@ -110,7 +110,7 @@ const SMART_VIEWS: { id: TodoSmartView; label: string; icon: any }[] = [
 
 /** "日程" module: GTD todos + agenda, week and month views with quick add and reminders. */
 export function ScheduleModule({ active }: { active: boolean }) {
-  const { notify } = useShell()
+  const { notify, closeSidebar } = useShell()
   const [tab, setTabState] = useState<ScheduleTab>(() => initialTab('schedule', VALID_TABS, 'agenda'))
   const setTab = useCallback((t: ScheduleTab) => {
     setTabState(t)
@@ -435,7 +435,10 @@ export function ScheduleModule({ active }: { active: boolean }) {
                       <button
                         key={v.id}
                         type="button"
-                        onClick={() => setTodoScope({ kind: 'smart', view: v.id })}
+                        onClick={() => {
+                          setTodoScope({ kind: 'smart', view: v.id })
+                          closeSidebar()
+                        }}
                         className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
                           isSel ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'
                         }`}
@@ -492,7 +495,10 @@ export function ScheduleModule({ active }: { active: boolean }) {
                         >
                           <button
                             type="button"
-                            onClick={() => setTodoScope({ kind: 'list', listId: l.id })}
+                            onClick={() => {
+                              setTodoScope({ kind: 'list', listId: l.id })
+                              closeSidebar()
+                            }}
                             className="flex min-w-0 flex-1 items-center gap-2 text-left"
                           >
                             {l.icon ? (
@@ -505,7 +511,7 @@ export function ScheduleModule({ active }: { active: boolean }) {
                           <button
                             type="button"
                             onClick={() => setListDlg({ list: l })}
-                            className="rounded p-0.5 text-muted opacity-0 hover:text-ink group-hover:opacity-100"
+                            className="rounded p-1 text-muted opacity-100 hover:text-ink sm:p-0.5 sm:opacity-0 sm:group-hover:opacity-100"
                             title="编辑清单"
                             aria-label="编辑清单"
                           >
@@ -531,7 +537,10 @@ export function ScheduleModule({ active }: { active: boolean }) {
                         <button
                           key={pg.id}
                           type="button"
-                          onClick={() => setTodoScope({ kind: 'project', projectId: pg.id })}
+                          onClick={() => {
+                            setTodoScope({ kind: 'project', projectId: pg.id })
+                            closeSidebar()
+                          }}
                           className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
                             isSel ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'
                           }`}
@@ -564,7 +573,7 @@ export function ScheduleModule({ active }: { active: boolean }) {
             </p>
           </div>
           {tab !== 'todos' && (
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button type="button" className="ui-icon-btn" aria-label="上一段" onClick={() => step(-1)}>
                 <ChevronLeft className="h-4 w-4" />
               </button>
@@ -574,12 +583,12 @@ export function ScheduleModule({ active }: { active: boolean }) {
               <button type="button" className="ui-icon-btn" aria-label="下一段" onClick={() => step(1)}>
                 <ChevronRight className="h-4 w-4" />
               </button>
-              <span className="ml-2 min-w-[150px] font-mono text-[14px] font-semibold tabular-nums text-ink">{calTitle}</span>
+              <span className="ml-1 font-mono text-[13px] font-semibold tabular-nums text-ink sm:ml-2 sm:min-w-[150px] sm:text-[14px]">{calTitle}</span>
             </div>
           )}
         </div>
 
-        <div className="ui-card p-4">
+        <div className="ui-card p-3 sm:p-4">
           <QuickAdd
             defaultMode={tab === 'todos' ? 'todo' : 'event'}
             defaultListId={tab === 'todos' && todoScope.kind === 'list' ? todoScope.listId : ''}
@@ -713,7 +722,7 @@ function TodayMini({ onOpen }: { onOpen: (o: Occurrence) => void }) {
 
 /** Shows a clickable toast and a browser notification for every reminder pushed over the live stream. */
 export function ScheduleReminders() {
-  const { notify } = useShell()
+  const { notify, closeSidebar } = useShell()
   useLiveEvent((m) => {
     if (m.type !== 'schedule.reminder' || !m.activity) return
     const a = m.activity

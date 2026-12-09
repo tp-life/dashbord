@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import DOMPurify from 'dompurify'
 import { ArrowLeft, BookOpen, Circle, CircleDot, ExternalLink, FileDown, Languages, Loader2, RotateCcw, Square, Star } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { EpisodePlayerCard } from '../../components/AudioDock'
@@ -7,40 +6,8 @@ import { EmptyState } from '../../ui/kit'
 import { formatTime } from '../../api'
 import { renderMarkdown } from '../notes/markdown'
 import { streamSSE } from '../ai/api'
+import { articleFragment } from './articleHtml'
 import { articleTitle, rssApi, type ArticleDetail, type ReadingVersion, type RSSSettings, type VersionResult } from './api'
-
-const EMBED_SRC = /^https:\/\/(www\.youtube(-nocookie)?\.com\/embed\/|player\.bilibili\.com\/|player\.vimeo\.com\/video\/)/
-
-/** Sanitizes article HTML and adapts it for reading: no referrer on images (hotlink protection),
- * lazy images, links open in a new tab, only known video embeds. */
-export function articleFragment(html: string): DocumentFragment {
-  const frag = DOMPurify.sanitize(html, {
-    ADD_TAGS: ['iframe'],
-    ADD_ATTR: ['allowfullscreen', 'frameborder', 'target'],
-    RETURN_DOM_FRAGMENT: true,
-  }) as unknown as DocumentFragment
-  frag.querySelectorAll('img').forEach((img) => {
-    img.setAttribute('referrerpolicy', 'no-referrer')
-    img.setAttribute('loading', 'lazy')
-    img.removeAttribute('width')
-    img.removeAttribute('height')
-  })
-  frag.querySelectorAll('a[href]').forEach((a) => {
-    if (!a.getAttribute('href')!.startsWith('#')) {
-      a.setAttribute('target', '_blank')
-      a.setAttribute('rel', 'noopener noreferrer')
-    }
-  })
-  frag.querySelectorAll('iframe').forEach((f) => {
-    if (!EMBED_SRC.test(f.getAttribute('src') || '')) f.remove()
-    else {
-      f.setAttribute('referrerpolicy', 'no-referrer')
-      f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation')
-      f.className = 'rss-embed'
-    }
-  })
-  return frag
-}
 
 function ArticleBody({ html, onReady }: { html: string; onReady?: (el: HTMLElement) => void }) {
   const ref = useRef<HTMLDivElement | null>(null)
@@ -213,7 +180,7 @@ export function Reader({
   if (err) return <div className="flex h-full items-center justify-center p-8 text-[13px] text-tone-error">{err}</div>
   if (!a)
     return (
-      <div className="mx-auto w-full max-w-[720px] space-y-3 p-10" aria-busy="true">
+      <div className="mx-auto w-full max-w-[720px] space-y-3 p-5 sm:p-10" aria-busy="true">
         <div className="ui-skeleton h-7 w-3/4" />
         <div className="ui-skeleton h-4 w-1/3" />
         <div className="ui-skeleton mt-6 h-4 w-full" />
@@ -230,12 +197,12 @@ export function Reader({
   return (
     <div className="flex h-full min-w-0">
       <article className="note-sheet flex h-full min-w-0 flex-1 flex-col" data-theme={settings.theme}>
-        <div className="flex h-11 shrink-0 items-center gap-1 border-b border-[color:var(--np-line)] px-3">
-          <button type="button" className="ui-icon-btn xl:hidden" aria-label="返回列表" onClick={onBack}>
+        <div className="no-scrollbar flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b border-[color:var(--np-line)] px-2 sm:px-3">
+          <button type="button" className="ui-icon-btn shrink-0 xl:hidden" aria-label="返回列表" onClick={onBack}>
             <ArrowLeft className="h-4 w-4" />
           </button>
           {offered.length > 1 && (
-            <div className="inline-flex h-7 items-center rounded-md border border-hairline bg-surface-sunken p-0.5 text-[12px]" role="tablist" aria-label="阅读版本">
+            <div className="inline-flex h-7 shrink-0 items-center rounded-md border border-hairline bg-surface-sunken p-0.5 text-[12px]" role="tablist" aria-label="阅读版本">
               {offered.map((v) => (
                 <button
                   key={v}
@@ -243,15 +210,15 @@ export function Reader({
                   role="tab"
                   aria-selected={version === v}
                   onClick={() => pick(a, v)}
-                  className={`h-full rounded-[5px] px-2.5 ${version === v ? 'bg-canvas font-medium text-ink shadow-sm' : 'text-muted hover:text-ink'}`}
+                  className={`h-full whitespace-nowrap rounded-[5px] px-2 sm:px-2.5 ${version === v ? 'bg-canvas font-medium text-ink shadow-sm' : 'text-muted hover:text-ink'}`}
                 >
                   {VERSION_LABEL[v]}
                 </button>
               ))}
             </div>
           )}
-          {verBusy && <Loader2 className="ml-1 h-3.5 w-3.5 animate-spin text-muted" />}
-          <div className="ml-auto flex items-center gap-0.5">
+          {verBusy && <Loader2 className="ml-1 h-3.5 w-3.5 shrink-0 animate-spin text-muted" />}
+          <div className="ml-auto flex shrink-0 items-center gap-0.5">
             {toolbarExtra?.(a, ver)}
             <button type="button" className="ui-icon-btn" onClick={toggleStar} title={a.starred ? '取消收藏 (s)' : '收藏 (s)'} aria-label={a.starred ? '取消收藏' : '收藏'} aria-pressed={a.starred}>
               <Star className={`h-4 w-4 ${a.starred ? 'fill-current text-tone-warn' : ''}`} />
@@ -272,7 +239,7 @@ export function Reader({
           </div>
         </div>
         <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" data-rss-scroll>
-          <div className={`mx-auto w-full ${width} px-8 pb-24 pt-8`} style={{ fontSize: settings.font_size }}>
+          <div className={`mx-auto w-full ${width} px-4 pb-20 pt-5 sm:px-8 sm:pb-24 sm:pt-8`} style={{ fontSize: settings.font_size }}>
             <h1 className="text-[1.6em] font-semibold leading-snug" style={{ fontFamily: 'var(--np-font)', color: 'var(--np-fg)' }}>
               {title}
             </h1>

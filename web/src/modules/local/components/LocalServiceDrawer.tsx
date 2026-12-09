@@ -73,10 +73,10 @@ export function LocalServiceDrawer({ service, initialTab, actions, onClose, cove
       // mousedown, not click: a text selection dragged out of the drawer ends with a click on the backdrop.
       onMouseDown={(e) => e.target === e.currentTarget && requestClose()}
     >
-      <div role="dialog" aria-modal="true" aria-label={`本机服务 · ${s.name}`} className="flex h-full w-full max-w-4xl flex-col border-l border-hairline-soft bg-surface shadow-2xl">
-        <div className="border-b border-hairline-soft bg-canvas px-5 pt-3.5">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
+      <div role="dialog" aria-modal="true" aria-label={`本机服务 · ${s.name}`} className="flex h-full w-full max-w-4xl flex-col border-l border-hairline-soft bg-surface pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] shadow-2xl sm:pb-0 sm:pt-0">
+        <div className="border-b border-hairline-soft bg-canvas px-4 pt-3 sm:px-5 sm:pt-3.5">
+          <div className="flex flex-wrap items-start justify-between gap-2 sm:flex-nowrap sm:gap-3">
+            <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="truncate font-semibold text-ink">{s.name}</h2>
                 <KindTag kind={s.kind} scope={s.scope} />
@@ -103,14 +103,14 @@ export function LocalServiceDrawer({ service, initialTab, actions, onClose, cove
               </button>
             </div>
           </div>
-          <div className="mt-3 flex gap-1">
+          <div className="no-scrollbar mt-3 flex gap-1 overflow-x-auto">
             {TABS.map((t) => {
               const Icon = t.icon
               return (
                 <button
                   key={t.id}
                   onClick={() => t.id !== tab && leaveEditor(() => setTab(t.id))}
-                  className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition ${
+                  className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition ${
                     tab === t.id ? 'border-hairline-strong text-tone-ok' : 'border-transparent text-muted hover:text-ink'
                   }`}
                 >
@@ -135,7 +135,7 @@ export function LocalServiceDrawer({ service, initialTab, actions, onClose, cove
 
 function Row({ k, v, mono }: { k: string; v: React.ReactNode; mono?: boolean }) {
   return (
-    <div className="grid grid-cols-[120px_1fr] gap-3 py-1.5 text-xs">
+    <div className="grid grid-cols-1 gap-1 py-1.5 text-xs sm:grid-cols-[120px_1fr] sm:gap-3">
       <div className="text-muted">{k}</div>
       <div className={`min-w-0 break-all text-ink ${mono ? 'font-mono text-[12px]' : ''}`}>{v || '—'}</div>
     </div>
@@ -515,8 +515,8 @@ function ConfigTab({ s, onUnsaved }: { s: LocalSnapshot; onUnsaved: (path: strin
   }
 
   return (
-    <div className="flex h-full min-h-0">
-      <div className="w-64 shrink-0 overflow-y-auto border-r border-hairline-soft p-3">
+    <div className="flex h-full min-h-0 flex-col md:flex-row">
+      <div className="max-h-[28dvh] w-full shrink-0 overflow-y-auto border-b border-hairline-soft p-3 md:max-h-none md:w-64 md:border-b-0 md:border-r">
         <div className="mb-2 flex items-center justify-between">
           <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">配置文件</span>
           <button

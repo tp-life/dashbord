@@ -115,7 +115,7 @@ export function TrashDialog({ onClose, onChanged }: { onClose: () => void; onCha
       ) : (
         <div className="divide-y divide-hairline-soft overflow-hidden rounded-xl border border-hairline-soft bg-surface">
           {batches.map((b) => (
-            <div key={b.batch_id} className="ui-row-hover flex items-center justify-between gap-3 px-4 py-3.5">
+            <div key={b.batch_id} className="ui-row-hover flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-3 sm:flex-nowrap sm:gap-3 sm:px-4 sm:py-3.5">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   {b.icon ? <span className="text-[15px]">{b.icon}</span> : <FileText className="h-4 w-4 shrink-0 text-muted" />}

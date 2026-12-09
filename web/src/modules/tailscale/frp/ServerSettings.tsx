@@ -221,11 +221,11 @@ export function ServerSettingsModal({ server, onClose, onSaved }: { server: FrpS
 
   return (
     <ModalShell>
-      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
-        <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
-          <span className="font-semibold text-ink">
+      <div className="flex max-h-[92dvh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft px-4 py-3 sm:px-5 sm:py-3.5">
+          <span className="min-w-0 truncate font-semibold text-ink">
             frps 配置 · <ServerName s={server} onNavigate={onClose} />
-            <span className="ml-2 font-mono text-[12px] font-normal text-muted">{configPath}</span>
+            <span className="ml-2 hidden font-mono text-[12px] font-normal text-muted sm:inline">{configPath}</span>
           </span>
           <div className="flex items-center gap-3">
             {adopted && meta?.text_editable && (

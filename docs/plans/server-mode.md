@@ -1,6 +1,6 @@
 # 服务器模式（远程部署 + 浏览器访问，含手机端）· 设计方案
 
-> 状态：🚧 Phase 1 已实现（2026-12-09，分支 `feat/server-mode`）；Phase 2 已实现（2026-12-09，分支 `feat/server-mode-p2`）；Phase 3 待实施。
+> 状态：🚧 Phase 1 已实现（2026-12-09，分支 `feat/server-mode`）；Phase 2 已实现（2026-12-09，分支 `feat/server-mode-p2`）；Phase 3 已实现（2026-12-09，分支 `feat/server-mode-p3`）。
 > 关联：[桌面端](desktop-app.md)、[功能模块开关](module-switch.md)。部署步骤见 [../server-deploy.md](../server-deploy.md)。
 
 ## 1. 背景与目标
@@ -104,8 +104,29 @@
     - PWA：`web/public/manifest.webmanifest`、`sw.js` 和图标。导航请求网络优先、`/assets/` 缓存优先，`/api/` 和 `/plugins/` 一律不缓存。`webui` 为不同资源设置 Cache-Control。
     - 移动外壳 `#m`（`web/src/mobile/`），包含「记录」和「笔记」两个 Tab。以独立应用方式打开，或者在触屏窄屏上打开时，自动进入移动外壳；底栏「桌面版」按钮可以切回桌面版。
     - 笔记编辑：防抖保存。未保存的改动会备份到 localStorage；重新打开时，如果服务器上的 `updated_at` 没变，就重新提交这些改动，否则另存为「手机未保存副本」。
-- **Phase 3**：
-  - 手机端离线暂存：IndexedDB 里的 outbox，加上 `Idempotency-Key` 防重复。`idempotency_keys` 表只在本机使用，排除同步；
-  - 笔记更新带 `base_updated_at`，不一致时返回 409 并生成冲突副本；
-  - 「日程」「阅读」两个 Tab；
-  - 用 Web Push 推送日程提醒。
+- **Phase 3（已完成）**：
+  - 「日程」Tab（`mobile/AgendaPage.tsx`）：
+    - 列出今天到期和已逾期的待办，可直接勾选完成；
+    - 列出接下来 7 天的日程，点开可看地点、重复规则和描述；
+    - 右下角「+」进入「记录」的待办模式。
+  - 「阅读」Tab：
+    - 文章（`ReadPage` / `ArticlePage`）：分未读、全部、星标三个视图。打开即标记已读，可加星标、存为笔记；正文较短时可以抓取全文。正文的清洗逻辑 `articleFragment` 移到 `rss/articleHtml.ts`，与桌面版共用。
+    - 行情：显示自选列表，每 15 秒刷新一次，涨跌配色跟随红涨或绿涨的设置。
+  - 离线暂存（`mobile/outbox.ts`）：
+    - 记录的笔记、待办，以及对笔记的修改，先写入 IndexedDB 队列，再按顺序提交。同一篇笔记还没发出的多次修改会合并成一条。
+    - 联网、页面回到前台或手动「立即重试」时，会重新发送队列里的请求；遇到 401、5xx 或网络错误时保留在队列中稍后再试，其他错误会丢弃并提示。
+    - 顶栏的「待提交 N」可以打开列表，查看每一条并选择丢弃。
+    - 第二期留在 localStorage 里的备份，启动时会自动迁入队列。
+  - 幂等（`core/idempotency.go` + `store/idempotency.go`）：
+    - 写请求可以带 `Idempotency-Key`，成功（2xx）的响应会保存 7 天。同一个 key 再次提交时直接回放这份响应，并加上 `Idempotent-Replayed: true` 头。
+    - 同一个 key 用在不同的方法或路径上会返回 422，失败的响应不保存。
+    - 同步归属：`idempotency_keys` 是本机的请求流水，排除同步。
+  - 笔记冲突：
+    - `PUT /api/notes/{id}` 可以带 `base_updated_at`，与服务器上的版本不一致时返回 409 `note_conflict`。比较精确到毫秒；不带这个字段时，行为和以前一样。
+    - 收到 409 时，手机上的内容另存为「（手机冲突副本）」，然后编辑器加载服务器上的最新版本。
+  - Web Push 日程提醒：
+    - `internal/webpush` 只用标准库实现了 RFC 8291 的 aes128gcm 加密和 RFC 8292 的 VAPID 签名。
+    - `modules/push` 负责订阅和测试，并订阅事件总线上的 `schedule.reminder`。推送地址必须是 https 且解析到公网地址（拨号阶段校验，防止 SSRF）；推送服务返回 404 或 410 时自动删除对应订阅。
+    - Service Worker 负责显示通知，点击通知打开 `#m/agenda`。
+    - iOS 需要 16.4 及以上，并且要先「添加到主屏幕」。
+    - 同步归属：`push_subscriptions` 和 VAPID 私钥（`app_settings.push_vapid`，加密存储）只属于这台服务器，排除同步。

@@ -165,6 +165,7 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
       description={event && event.repeat !== 'none' ? `${REPEAT_LABEL[event.repeat]}重复 · 修改会应用到所有重复` : undefined}
       onClose={onClose}
       wide
+      mobileFullscreen
       footer={
         <>
           {event && (
@@ -190,7 +191,20 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
         className="space-y-4"
       >
         <Field label="标题">
-          <input autoFocus value={form.title} onChange={(e) => set('title', e.target.value)} className="ui-input" placeholder="例如：周会" />
+          <textarea
+            autoFocus
+            rows={2}
+            value={form.title}
+            onChange={(e) => set('title', e.target.value.replace(/\n/g, ' '))}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                void save()
+              }
+            }}
+            className="ui-textarea min-h-[44px] resize-none py-2 text-[15px] font-medium leading-snug"
+            placeholder="例如：周会"
+          />
         </Field>
         <div className="flex items-center justify-between">
           <span className="text-[13px] text-ink">全天</span>
@@ -202,7 +216,7 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
             }}
           />
         </div>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="开始">
             <div className="flex gap-2">
               <input
@@ -213,19 +227,19 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
                   const v = e.target.value
                   setForm((f) => ({ ...f, startDate: v, endDate: !f.endDate || f.endDate < v ? v : f.endDate }))
                 }}
-                className="ui-input"
+                className="ui-input min-w-0 flex-1"
               />
-              {!form.allDay && <input type="time" value={form.startTime} onChange={(e) => set('startTime', e.target.value)} className="ui-input w-28" />}
+              {!form.allDay && <input type="time" value={form.startTime} onChange={(e) => set('startTime', e.target.value)} className="ui-input w-[116px] shrink-0" />}
             </div>
           </Field>
           <Field label="结束">
             <div className="flex gap-2">
-              <input type="date" value={form.endDate} min={form.startDate} onChange={(e) => set('endDate', e.target.value)} className="ui-input" />
-              {!form.allDay && <input type="time" value={form.endTime} onChange={(e) => set('endTime', e.target.value)} className="ui-input w-28" />}
+              <input type="date" value={form.endDate} min={form.startDate} onChange={(e) => set('endDate', e.target.value)} className="ui-input min-w-0 flex-1" />
+              {!form.allDay && <input type="time" value={form.endTime} onChange={(e) => set('endTime', e.target.value)} className="ui-input w-[116px] shrink-0" />}
             </div>
           </Field>
         </div>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="重复">
             <select value={form.repeat} onChange={(e) => set('repeat', e.target.value as Repeat)} className="ui-select">
               {(Object.keys(REPEAT_LABEL) as Repeat[]).map((r) => (
@@ -247,14 +261,14 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
         </div>
         {form.repeat !== 'none' && (
           <Field label="重复截止（可选）" hint="留空表示一直重复">
-            <input type="date" value={form.until} min={form.startDate} onChange={(e) => set('until', e.target.value)} className="ui-input w-48" />
+            <input type="date" value={form.until} min={form.startDate} onChange={(e) => set('until', e.target.value)} className="ui-input w-full sm:w-48" />
           </Field>
         )}
         <Field label="地点（可选）">
           <input value={form.location} onChange={(e) => set('location', e.target.value)} className="ui-input" placeholder="会议室、链接…" />
         </Field>
         <Field label="说明（可选）">
-          <textarea value={form.description} onChange={(e) => set('description', e.target.value)} rows={3} className="ui-textarea" />
+          <textarea value={form.description} onChange={(e) => set('description', e.target.value)} rows={4} className="ui-textarea min-h-[108px]" placeholder="补充议程、链接或背景说明…" />
         </Field>
         {projects && projects.length > 0 && (
           <Field label="所属项目（可选）" hint="评审会、发版窗口等；会显示在项目概览里">
@@ -272,7 +286,7 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
         )}
         <Field label="关联笔记（可选）" hint="例如会议纪要；在日程上可以一键打开">
           <div className="flex gap-2">
-            <select value={form.noteId} onChange={(e) => set('noteId', e.target.value)} className="ui-select" disabled={!notes}>
+            <select value={form.noteId} onChange={(e) => set('noteId', e.target.value)} className="ui-select min-w-0 flex-1" disabled={!notes}>
               <option value="">{notes ? '不关联' : '加载中…'}</option>
               {notes?.map((n) => (
                 <option key={n.id} value={n.id}>

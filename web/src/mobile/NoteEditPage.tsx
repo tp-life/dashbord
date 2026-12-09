@@ -2,183 +2,121 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronLeft, Loader2, Lock } from 'lucide-react'
 import { useShell } from '../shell/context'
 import { notesApi, noteTitle, type Note, type NotePatch } from '../modules/notes/api'
+import { enqueue, flush as flushOutbox, onOutboxResult, pendingNoteEdit, setNoteBase, useOutbox } from './outbox'
 import { goMobile } from './route'
 
 const BlockEditor = lazy(() => import('../modules/notes/BlockEditor'))
 
+/** Edits are stored on the device at once and sent after this much quiet. */
 const SAVE_DELAY = 800
-const BACKUP_PREFIX = 'dashbord_mobile_note_pending:'
-
-type SaveState = 'saved' | 'pending' | 'saving' | 'error'
 
 /**
- * Unsaved edits are mirrored to localStorage until the server has them, so a dropped connection,
- * a killed app or a reload never loses text. `base` is the server version the edits were made on.
+ * Edits go through the outbox: kept in IndexedDB until the server confirms them, sent with the
+ * version they were made on, and saved as a separate copy if the note changed elsewhere meanwhile.
  */
-interface Backup {
-  base: string
-  patch: NotePatch
-}
-
-function readBackup(id: string): Backup | null {
-  try {
-    const b = JSON.parse(localStorage.getItem(BACKUP_PREFIX + id) || 'null') as Backup | null
-    return b && typeof b.base === 'string' && b.patch ? b : null
-  } catch {
-    return null
-  }
-}
-
-function writeBackup(id: string, b: Backup | null) {
-  try {
-    if (b && Object.keys(b.patch).length) localStorage.setItem(BACKUP_PREFIX + id, JSON.stringify(b))
-    else localStorage.removeItem(BACKUP_PREFIX + id)
-  } catch {
-    // ignore
-  }
-}
-
 export function NoteEditPage({ id }: { id: string }) {
   const { notify } = useShell()
+  const outbox = useOutbox()
   const [note, setNote] = useState<Note | null>(null)
   const [err, setErr] = useState('')
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
   const [epoch, setEpoch] = useState(0)
-  const [save, setSave] = useState<SaveState>('saved')
+  const [reload, setReload] = useState(0)
 
-  const pending = useRef<NotePatch>({})
-  const base = useRef('')
   /** Last title/content the server has: edits equal to it are not sent (no no-op PUTs on open). */
   const saved = useRef<{ title: string; content: string }>({ title: '', content: '' })
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const saving = useRef<Promise<void> | null>(null)
-
-  const flush = useCallback(async () => {
-    clearTimeout(timer.current)
-    if (saving.current) await saving.current
-    const patch = pending.current
-    if (!Object.keys(patch).length) return
-    pending.current = {}
-    setSave('saving')
-    const run = (async () => {
-      try {
-        const n = await notesApi.update(id, patch)
-        base.current = n.updated_at
-        saved.current = { title: n.title, content: n.content }
-        setNote((cur) => (cur ? { ...cur, ...n } : n))
-        const left = Object.keys(pending.current).length > 0
-        writeBackup(id, left ? { base: base.current, patch: pending.current } : null)
-        setSave(left ? 'pending' : 'saved')
-      } catch (e: any) {
-        pending.current = { ...patch, ...pending.current }
-        writeBackup(id, { base: base.current, patch: pending.current })
-        setSave('error')
-        notify(navigator.onLine ? '保存失败：' + e.message : '当前离线，修改已暂存在本机，联网后会继续保存', true)
-      }
-    })()
-    saving.current = run
-    await run
-    saving.current = null
-  }, [id, notify])
 
   const queue = useCallback(
     (p: NotePatch) => {
-      const next: NotePatch = { ...pending.current, ...p }
-      if (next.title !== undefined && next.title === saved.current.title) delete next.title
-      if (next.content !== undefined && next.content === saved.current.content) delete next.content
-      pending.current = next
-      writeBackup(id, { base: base.current, patch: next })
-      if (!Object.keys(next).length) {
-        clearTimeout(timer.current)
-        setSave('saved')
-        return
+      const queued = pendingNoteEdit(id)
+      const next: NotePatch = { ...p }
+      // Typing back to the saved text needs no request — unless an older edit is still queued.
+      if (!queued) {
+        if (next.title !== undefined && next.title === saved.current.title) delete next.title
+        if (next.content !== undefined && next.content === saved.current.content) delete next.content
+        if (!Object.keys(next).length) return
       }
-      setSave('pending')
-      clearTimeout(timer.current)
-      timer.current = setTimeout(() => void flush(), SAVE_DELAY)
+      const label = `修改笔记：${(next.title ?? saved.current.title) || '无标题'}`
+      void enqueue(
+        { kind: 'note.update', method: 'PUT', path: `/api/notes/${encodeURIComponent(id)}`, body: next as Record<string, unknown>, label, coalesce: `note:${id}`, noteId: id },
+        { delayMs: SAVE_DELAY },
+      )
     },
-    [flush, id],
+    [id],
   )
 
-  // Load the note, then re-apply edits left over from an earlier failed save.
+  // Load the note and lay any queued (unconfirmed) edits over it.
   useEffect(() => {
     let alive = true
-    setNote(null)
     setErr('')
     notesApi
       .get(id)
-      .then(async (n) => {
+      .then((n) => {
         if (!alive) return
-        base.current = n.updated_at
         saved.current = { title: n.title, content: n.content }
-        let t = n.title
-        let c = n.content
-        const b = readBackup(id)
-        if (b) {
-          if (b.base === n.updated_at) {
-            // Nobody changed the note since: continue saving the leftover edits.
-            t = b.patch.title ?? t
-            c = b.patch.content ?? c
-            pending.current = b.patch
-            setSave('pending')
-            timer.current = setTimeout(() => void flush(), 0)
-            notify('已恢复上次未保存的修改')
-          } else {
-            // The note changed elsewhere meanwhile: keep both, never overwrite the newer version.
-            writeBackup(id, null)
-            try {
-              const copy = await notesApi.create({
-                title: `${b.patch.title ?? noteTitle(n)}（手机未保存副本）`,
-                content: b.patch.content ?? n.content,
-                icon: n.icon,
-                parent_id: n.parent_id,
-              })
-              notify(`笔记已在其他设备修改，本机未保存的内容另存为「${noteTitle(copy)}」`)
-            } catch (e: any) {
-              writeBackup(id, b)
-              notify('保存冲突副本失败：' + e.message, true)
-            }
-          }
-        }
+        const queued = pendingNoteEdit(id)
+        const patch = (queued?.body || {}) as NotePatch
+        // Without queued edits the next edit is based on this version; with them, the base stays the
+        // version those edits were made on (so a change elsewhere is detected, not overwritten).
+        if (!queued) setNoteBase(id, n.updated_at)
         setNote(n)
-        setTitle(t)
-        setContent(c)
+        setTitle(patch.title ?? n.title)
+        setContent(patch.content ?? n.content)
         setEpoch((e) => e + 1)
+        if (queued) notify('这篇笔记有尚未提交的修改，联网后会继续保存')
       })
-      .catch((e) => alive && setErr(e.message))
+      .catch((e) => {
+        if (!alive) return
+        setErr(e.message)
+      })
     return () => {
       alive = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id])
+  }, [id, reload])
 
-  // Save before the page goes away: leaving the note, switching apps, or the browser closing.
+  // Confirmed saves move the "server has" mark; a conflict reloads the newer server version.
+  useEffect(
+    () =>
+      onOutboxResult((r) => {
+        if (r.entry.noteId !== id) return
+        if (r.type === 'done' && r.response) {
+          saved.current = { title: r.response.title, content: r.response.content }
+          setNote((cur) => (cur ? { ...cur, ...r.response } : cur))
+        } else if (r.type === 'conflict') {
+          notify(`笔记已在其他设备修改，本机的修改另存为「${r.copy.title}」`)
+          setReload((x) => x + 1)
+        } else if (r.type === 'failed') {
+          notify('保存失败：' + r.error, true)
+        }
+      }),
+    [id, notify],
+  )
+
+  // Send right away when the page goes away (leaving the note, switching apps).
   useEffect(() => {
     const onHide = () => {
-      if (document.visibilityState === 'hidden') void flush()
-    }
-    const onOnline = () => {
-      if (Object.keys(pending.current).length) void flush()
+      if (document.visibilityState === 'hidden') void flushOutbox()
     }
     document.addEventListener('visibilitychange', onHide)
     window.addEventListener('pagehide', onHide)
-    window.addEventListener('online', onOnline)
     return () => {
       document.removeEventListener('visibilitychange', onHide)
       window.removeEventListener('pagehide', onHide)
-      window.removeEventListener('online', onOnline)
-      void flush()
+      void flushOutbox()
     }
-  }, [flush])
+  }, [])
 
   const back = () => {
-    void flush()
+    void flushOutbox()
     if (window.history.length > 1) window.history.back()
     else goMobile({ page: 'notes' })
   }
 
-  const saveLabel = save === 'saving' ? '保存中…' : save === 'pending' ? '待保存' : save === 'error' ? '未保存' : '已保存'
+  const queued = outbox.entries.find((e) => e.noteId === id)
+  const save: 'saved' | 'pending' | 'saving' | 'error' = !queued ? 'saved' : queued.last_error ? 'error' : outbox.sending ? 'saving' : 'pending'
+  const saveLabel = save === 'saving' ? '保存中…' : save === 'pending' ? '待保存' : save === 'error' ? '已暂存本机' : '已保存'
 
   return (
     <div className="flex min-h-full flex-col">

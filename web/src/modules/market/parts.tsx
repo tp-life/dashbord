@@ -111,7 +111,7 @@ export const QuoteRow = memo(function QuoteRow({
       title={`${q.name} · 查看 K 线`}
     >
       <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-        <StarButton target={q.ref} name={q.name} on={starred} className={starred ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'} />
+        <StarButton target={q.ref} name={q.name} on={starred} className={starred ? '' : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100'} />
         <span className="min-w-0 truncate text-[13px] font-medium text-ink group-hover:text-primary">
           {q.name}
           {q.quote && <span className="font-mono text-[11px] font-normal text-muted">/{q.quote}</span>}

@@ -608,11 +608,11 @@ function ProjectRow({ p, stats, onOpen }: { p: HubProject; stats?: { total: numb
     <button
       type="button"
       onClick={onOpen}
-      className={`relative flex w-full items-center gap-4 border-b border-hairline-soft px-5 py-3 text-left last:border-b-0 hover:bg-surface before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-r-full ${TONE_STRIPE[tone]}`}
+      className={`relative flex w-full flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline-soft px-3.5 py-3 text-left last:border-b-0 hover:bg-surface before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-r-full sm:flex-nowrap sm:gap-4 sm:px-5 ${TONE_STRIPE[tone]}`}
     >
       <ProjectAvatar project={p} size={34} dim={p.archived} />
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-2">
+      <span className="min-w-0 flex-1 basis-[180px]">
+        <span className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <span className="truncate text-[14px] font-medium text-ink">{p.name}</span>
           {p.kind === 'deploy' && (repoless ? <ServiceTypeBadge type={p.service_type} /> : <Tag>部署</Tag>)}
           {p.tags.map((t) => (
@@ -633,7 +633,7 @@ function ProjectRow({ p, stats, onOpen }: { p: HubProject; stats?: { total: numb
           )}
         </span>
       </span>
-      <span className="flex shrink-0 items-center gap-1.5">
+      <span className="flex shrink-0 flex-wrap items-center gap-1.5 pl-11 sm:pl-0">
         {stats && stats.total > 0 && (
           <Pill tone={stats.bad > 0 ? 'error' : stats.running === stats.total ? 'ok' : 'neutral'} dot title={`${stats.total} 个部署实例，${stats.running} 个运行中`}>
             {stats.running}/{stats.total} 运行

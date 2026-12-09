@@ -197,11 +197,11 @@ export function DashbordServerModal({ host, tasks, cfConfig, onTasksChange, onCl
 
   return (
     <ModalShell>
-      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
-        <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <Smartphone className="h-4 w-4 text-tone-info" />
-            <span className="font-semibold text-ink">
+      <div className="flex max-h-[92dvh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl sm:max-h-[90dvh]">
+        <div className="flex items-center justify-between gap-2 border-b border-hairline-soft px-4 py-3 sm:px-5 sm:py-3.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Smartphone className="h-4 w-4 shrink-0 text-tone-info" />
+            <span className="truncate font-semibold text-ink">
               部署 Dashbord 服务器 · {host.name} ({host.host})
             </span>
           </div>
@@ -221,8 +221,8 @@ export function DashbordServerModal({ host, tasks, cfConfig, onTasksChange, onCl
           </div>
         </div>
 
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden p-5 lg:grid-cols-12">
-          <fieldset disabled={running} className="flex min-h-0 flex-col gap-3 overflow-y-auto pr-1 text-xs lg:col-span-5">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-4 sm:p-5 lg:grid-cols-12 lg:overflow-hidden">
+          <fieldset disabled={running} className="flex min-h-0 flex-col gap-3 pr-1 text-xs lg:col-span-5 lg:overflow-y-auto">
             <div className="rounded-lg border border-hairline-soft bg-surface px-2.5 py-2 text-[12px] text-muted">
               以服务器模式安装 Dashbord（systemd，仅监听本机回环地址），由 Caddy 提供 HTTPS。之后电脑与手机浏览器都可访问；手机上可「添加到主屏幕」。
             </div>

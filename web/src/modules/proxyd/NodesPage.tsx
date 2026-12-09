@@ -80,8 +80,8 @@ export function NodesPage({ ov, act, busy, active }: { ov: Overview; act: ActFn;
           />
         }
       >
-        <SearchField value={q} onChange={setQ} placeholder="搜索节点名称" className="w-64" />
-        <select className="ui-select h-9 w-40" value={source} onChange={(e) => setSource(e.target.value)}>
+        <SearchField value={q} onChange={setQ} placeholder="搜索节点名称" className="w-full sm:w-64" />
+        <select className="ui-select h-9 w-full sm:w-40" value={source} onChange={(e) => setSource(e.target.value)}>
           <option value="">全部来源</option>
           {sources.map((s) => (
             <option key={s || '__manual'} value={s || '__manual'}>

@@ -46,12 +46,12 @@ export function Switch({
 /** One setting: title + explanation on the left, control on the right. */
 export function SettingRow({ title, description, children }: { title: ReactNode; description?: ReactNode; children?: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-6 py-3.5">
+    <div className="flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
       <div className="min-w-0">
         <div className="text-[13px] font-medium text-ink">{title}</div>
         {description && <div className="mt-0.5 text-[12px] leading-relaxed text-muted">{description}</div>}
       </div>
-      {children && <div className="flex shrink-0 items-center gap-2">{children}</div>}
+      {children && <div className="flex shrink-0 flex-wrap items-center gap-2">{children}</div>}
     </div>
   )
 }
@@ -75,6 +75,7 @@ export function Dialog({
   children,
   footer,
   wide,
+  mobileFullscreen,
 }: {
   open?: boolean
   title: string
@@ -84,6 +85,8 @@ export function Dialog({
   footer?: ReactNode
   /** true: medium width; 'xl': extra wide (multi-column pickers). */
   wide?: boolean | 'xl'
+  /** On phone viewports (< 640px), expand into a full-screen editor sheet for comfortable form editing. */
+  mobileFullscreen?: boolean
 }) {
   const { mounted, state } = usePresence(open, 140)
   const form = useFormGuard(open, onClose)
@@ -94,7 +97,7 @@ export function Dialog({
     <div
       ref={overlayRef}
       data-state={state}
-      className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4"
+      className={`ui-overlay fixed inset-0 z-50 flex items-center justify-center ${mobileFullscreen ? 'p-0 sm:p-4' : 'p-2.5 sm:p-4'}`}
       onMouseDown={(e) => e.target === e.currentTarget && form.requestClose()}
       {...form.formProps}
     >
@@ -102,19 +105,31 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl ${wide === 'xl' ? 'max-w-4xl' : wide ? 'max-w-2xl' : 'max-w-lg'}`}
+        className={`flex w-full flex-col overflow-hidden bg-canvas shadow-2xl ${
+          mobileFullscreen
+            ? `h-[100dvh] max-h-none rounded-none border-0 sm:h-auto sm:max-h-[88dvh] sm:rounded-2xl sm:border sm:border-hairline ${wide === 'xl' ? 'sm:max-w-4xl' : wide ? 'sm:max-w-2xl' : 'sm:max-w-lg'}`
+            : `max-h-[92dvh] rounded-2xl border border-hairline sm:max-h-[88dvh] ${wide === 'xl' ? 'max-w-4xl' : wide ? 'max-w-2xl' : 'max-w-lg'}`
+        }`}
       >
-        <div className="flex items-start justify-between gap-4 px-6 pb-2 pt-5">
+        <div
+          className={`flex items-start justify-between gap-3 px-4 pb-2 sm:gap-4 sm:px-6 sm:pt-5 ${
+            mobileFullscreen ? 'border-b border-hairline-soft pb-3 pt-[calc(0.875rem+env(safe-area-inset-top))] sm:border-b-0 sm:pb-2' : 'pt-4'
+          }`}
+        >
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-ink">{title}</h2>
             {description && <p className="mt-1 text-[13px] leading-relaxed text-muted">{description}</p>}
           </div>
-          <button type="button" aria-label="关闭" onClick={onClose} className="ui-icon-btn -mr-2 -mt-1 shrink-0">
+          <button type="button" aria-label="关闭" onClick={onClose} className="ui-icon-btn -mr-1.5 -mt-1 shrink-0 sm:-mr-2">
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">{children}</div>
-        {footer && <div className="flex justify-end gap-2 border-t border-hairline-soft bg-surface px-6 py-3">{footer}</div>}
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5 sm:px-6 sm:py-4">{children}</div>
+        {footer && (
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-hairline-soft bg-surface px-4 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-6 sm:pb-3">
+            {footer}
+          </div>
+        )}
       </div>
     </div>,
     document.body,
@@ -170,7 +185,7 @@ export function Drawer({
         aria-labelledby={titleId}
         className={`flex h-full w-full flex-col border-l border-hairline bg-canvas shadow-2xl ${DRAWER_WIDTH[width]}`}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-hairline px-5 py-4">
+        <div className="flex items-start justify-between gap-3 border-b border-hairline px-4 py-3.5 pt-[calc(0.875rem+env(safe-area-inset-top))] sm:px-5 sm:py-4">
           <div className="min-w-0 flex-1">
             {description && <div className="mb-1.5 flex flex-wrap items-center gap-1.5">{description}</div>}
             <h2 id={titleId} className="text-[15px] font-semibold leading-snug text-ink">
@@ -179,13 +194,17 @@ export function Drawer({
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {headerExtra}
-            <button type="button" aria-label="关闭" onClick={onClose} className="ui-icon-btn h-7 w-7">
+            <button type="button" aria-label="关闭" onClick={onClose} className="ui-icon-btn h-8 w-8 sm:h-7 sm:w-7">
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
-        <div className={flush ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'min-h-0 flex-1 space-y-4 overflow-y-auto p-5 text-[13px]'}>{children}</div>
-        {footer && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft bg-surface px-5 py-3">{footer}</div>}
+        <div className={flush ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-[13px] sm:p-5'}>{children}</div>
+        {footer && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft bg-surface px-4 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-5 sm:pb-3">
+            {footer}
+          </div>
+        )}
       </div>
     </div>,
     document.body,

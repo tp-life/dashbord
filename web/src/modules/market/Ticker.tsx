@@ -113,6 +113,9 @@ export function TickerBar() {
   const reserve = !shown ? 0 : collapsed ? 40 : 28
   useEffect(() => {
     document.documentElement.style.setProperty('--ticker-h', `${reserve}px`)
+    return () => {
+      document.documentElement.style.setProperty('--ticker-h', '0px')
+    }
   }, [reserve])
 
   if (!shown) return null

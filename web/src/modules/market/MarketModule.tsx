@@ -283,7 +283,7 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
       {error && <Notice tone="error">{error}</Notice>}
 
       {equity && data?.indices && data.indices.length > 0 && (
-        <div className="ui-card grid grid-cols-3 gap-1 p-1.5">
+        <div className="ui-card grid grid-cols-2 gap-1 p-1.5 sm:grid-cols-3">
           {data.indices.map((q) => (
             <IndexCell key={q.ref} q={q} move={moves[q.ref]} />
           ))}
@@ -599,7 +599,7 @@ function GroupTag({ refKey, group, groups }: { refKey: string; group: string; gr
         className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 text-[10.5px] leading-[17px] transition-opacity ${
           group
             ? 'bg-primary-soft/80 text-primary-ink hover:bg-primary-soft'
-            : 'border border-dashed border-hairline text-muted opacity-0 hover:border-primary/40 hover:text-ink group-hover:opacity-100 focus-visible:opacity-100'
+            : 'border border-dashed border-hairline text-muted opacity-100 hover:border-primary/40 hover:text-ink sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100'
         }`}
       >
         {group || '+ 分组'}

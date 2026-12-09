@@ -134,9 +134,9 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
 
   return (
     <ModalShell>
-      <div className="flex h-[min(680px,90vh)] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
-        <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
-          <div className="flex min-w-0 items-center gap-3">
+      <div className="flex h-[min(680px,92dvh)] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-hairline bg-canvas shadow-2xl sm:h-[min(680px,90dvh)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft px-4 py-3 sm:px-5 sm:py-3.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
             <span className="font-semibold text-ink">扩展中心</span>
             <div role="tablist" className="flex items-center gap-0.5 rounded-lg bg-surface-sunken p-0.5">
               {(
@@ -172,8 +172,8 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
             <PluginsPanel focus={focus?.startsWith('plugin:') ? focus.slice(7) : undefined} />
           </Suspense>
         ) : (
-        <div className="flex min-h-0 flex-1">
-          <div className="w-56 shrink-0 space-y-1 overflow-y-auto border-r border-hairline-soft p-2.5">
+        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+          <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-hairline-soft p-2 md:w-56 md:flex-col md:items-stretch md:space-y-1 md:overflow-y-auto md:border-b-0 md:border-r md:p-2.5">
             {!list && <Loader2 className="m-3 h-4 w-4 animate-spin text-muted" />}
             {list?.map((c) => (
               <button
@@ -183,7 +183,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
                   setSelected(c.spec.id)
                   setView('config')
                 }}
-                className={`w-full rounded-lg px-3 py-2 text-left text-xs transition ${
+                className={`shrink-0 rounded-lg px-3 py-2 text-left text-xs transition md:w-full ${
                   view === 'config' && c.spec.id === selected ? 'bg-surface-strong text-ink' : 'text-body hover:bg-surface-strong'
                 }`}
               >
@@ -192,18 +192,18 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
                   {!stateOf(c.spec.id) && <StatusPill status={c.enabled ? c.status : { state: 'disabled' }} />}
                 </div>
                 {stateOf(c.spec.id) && (
-                  <div className="mt-0.5">
+                  <div className="mt-0.5 hidden md:block">
                     <AttachRuntimeLabel state={stateOf(c.spec.id)!} compact />
                   </div>
                 )}
-                <div className="mt-0.5 text-[11px] text-muted">{KIND_LABEL[c.spec.kind] || c.spec.kind}</div>
+                <div className="mt-0.5 hidden text-[11px] text-muted md:block">{KIND_LABEL[c.spec.kind] || c.spec.kind}</div>
               </button>
             ))}
-            <div className="my-2 border-t border-hairline-soft" />
+            <div className="my-2 hidden border-t border-hairline-soft md:block" />
             <button
               type="button"
               onClick={() => setView('log')}
-              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition ${
+              className={`flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-left text-xs transition md:w-full ${
                 view === 'log' ? 'bg-surface-strong text-ink' : 'text-muted hover:bg-surface-strong'
               }`}
             >
@@ -211,7 +211,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
             </button>
           </div>
 
-          <div className="min-w-0 flex-1 overflow-y-auto p-5">
+          <div className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-5">
             {view === 'log' ? (
               <EventLog />
             ) : current ? (

@@ -295,7 +295,7 @@ export function WeeklyReviewWidget({ active }: { active: boolean }) {
               {/* Latest generated weekly report overview */}
               {report ? (
                 <div className="space-y-2.5 rounded-xl border border-hairline-soft bg-surface p-3.5">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[12px] font-medium text-ink">
                       最近周报 · <span className="font-mono text-muted">{report.week}</span>
                     </span>
@@ -399,7 +399,7 @@ export function WeeklyReviewWidget({ active }: { active: boolean }) {
 
             <div>
               <span className="ui-label">定时生成时间</span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <select
                   value={editSettings.weekday}
                   onChange={(e) => setEditSettings({ ...editSettings, weekday: Number(e.target.value) })}

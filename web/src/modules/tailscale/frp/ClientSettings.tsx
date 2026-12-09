@@ -204,11 +204,11 @@ export function ClientSettingsModal({
 
   return (
     <ModalShell>
-      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
-        <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
-          <span className="font-semibold text-ink">
+      <div className="flex max-h-[92dvh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+        <div className="flex items-center justify-between gap-2 border-b border-hairline-soft px-4 py-3 sm:px-5 sm:py-3.5">
+          <span className="min-w-0 truncate font-semibold text-ink">
             frpc 配置 · <ClientName c={client} />
-            {path && <span className="ml-2 font-mono text-[12px] font-normal text-muted">{path}</span>}
+            {path && <span className="ml-2 hidden font-mono text-[12px] font-normal text-muted sm:inline">{path}</span>}
           </span>
           <button onClick={onClose} disabled={busy === 'save'} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
             <X className="h-4 w-4" />
@@ -224,10 +224,10 @@ export function ClientSettingsModal({
             <Loader2 className="h-4 w-4 animate-spin text-muted" />
           </div>
         ) : (
-          <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto p-5 text-xs lg:grid-cols-12">
+          <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto p-4 text-xs sm:p-5 lg:grid-cols-12">
             <fieldset disabled={busy === 'save'} className="space-y-3 lg:col-span-6">
               <Section title="连接与身份" hint="隧道配置请在「隧道」页编辑；保存此表单会校验配置并重启运行中的 frpc（失败自动还原）。">
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <Field label="连接到服务端" span>
                     <select className="ui-input" value={form.server_id} onChange={(e) => set('server_id', e.target.value)}>
                       {servers.map((s) => (

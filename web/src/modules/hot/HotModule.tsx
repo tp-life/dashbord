@@ -55,7 +55,7 @@ function SparkSVG({ points, width = 64, height = 20 }: { points?: SparkPoint[]; 
     })
     .join(' ')
   return (
-    <svg width={width} height={height} className="shrink-0 text-primary">
+    <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height} className="h-auto max-w-full shrink-0 text-primary">
       <path d={d} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
@@ -459,12 +459,12 @@ export function HotModule({ active }: { active: boolean }) {
                       key={c.id}
                       type="button"
                       onClick={() => setSelected(c)}
-                      className={`ui-row-hover flex w-full items-center gap-3 px-4 py-3 text-left ${
+                      className={`ui-row-hover flex w-full items-center gap-2.5 px-3 py-3 text-left sm:gap-3 sm:px-4 ${
                         matched ? 'bg-tone-warn-soft/25' : ''
                       } ${c.seen ? 'opacity-70' : ''}`}
                     >
-                      <span className="w-6 shrink-0 text-right font-mono text-[12px] tabular-nums text-muted-soft">{idx + 1}</span>
-                      <span className="w-12 shrink-0 text-center font-mono text-[11px] tabular-nums">
+                      <span className="w-5 shrink-0 text-right font-mono text-[12px] tabular-nums text-muted-soft sm:w-6">{idx + 1}</span>
+                      <span className="w-10 shrink-0 text-center font-mono text-[11px] tabular-nums sm:w-12">
                         {c.rank_delta >= 5 ? (
                           <span className="font-semibold text-tone-error">↑{c.rank_delta}</span>
                         ) : c.is_new ? (
@@ -476,7 +476,12 @@ export function HotModule({ active }: { active: boolean }) {
                         )}
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-[13px] font-medium text-ink">{c.title}</div>
+                        <div className="line-clamp-2 text-[13px] font-medium text-ink sm:truncate">{c.title}</div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1 sm:hidden">
+                          {c.platforms.slice(0, 3).map((p) => (
+                            <Tag key={p}>{sourceLabel(p)}</Tag>
+                          ))}
+                        </div>
                         {matched && (
                           <div className="mt-1 flex flex-wrap gap-1">
                             {c.matched_keywords!.map((kw) => (
@@ -492,7 +497,9 @@ export function HotModule({ active }: { active: boolean }) {
                           <Tag key={p}>{sourceLabel(p)}</Tag>
                         ))}
                       </div>
-                      <SparkSVG points={c.sparkline} />
+                      <span className="hidden shrink-0 sm:inline-flex">
+                        <SparkSVG points={c.sparkline} />
+                      </span>
                     </button>
                   )
                 })}
@@ -631,7 +638,7 @@ export function HotModule({ active }: { active: boolean }) {
                     <option value="watch">盯梢词</option>
                     <option value="block">屏蔽词</option>
                   </select>
-                  <input value={newWord} onChange={(e) => setNewWord(e.target.value)} placeholder="输入关键词（不区分大小写）…" className="ui-input flex-1" />
+                  <input value={newWord} onChange={(e) => setNewWord(e.target.value)} placeholder="输入关键词（不区分大小写）…" className="ui-input min-w-[140px] flex-1" />
                   <button type="submit" className="ui-btn ui-btn-primary ui-btn-lg">
                     <Plus className="h-3.5 w-3.5" /> 添加
                   </button>
@@ -697,7 +704,7 @@ export function HotModule({ active }: { active: boolean }) {
                 </div>
               }
             >
-              <div className="divide-y divide-hairline-soft px-5">
+              <div className="divide-y divide-hairline-soft px-3.5 sm:px-5">
                 {sources.map((sv) => (
                   <SettingRow
                     key={sv.meta.id}

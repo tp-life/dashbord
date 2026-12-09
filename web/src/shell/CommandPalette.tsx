@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CornerDownLeft, Loader2, Search } from 'lucide-react'
+import { CornerDownLeft, Loader2, Search, X } from 'lucide-react'
 import { useEscape } from '../hooks/useEscape'
 import type { CommandItem, CommandSearch, ModuleId } from './context'
 import { useSlidingIndicator } from './motion'
@@ -164,7 +164,7 @@ export function CommandPalette({ open, module, commands, searches, moduleLabels,
       ref={layerRef}
       onClick={onClose}
       data-state={open ? 'open' : 'closed'}
-      className="ui-overlay fixed inset-0 z-[65] flex items-start justify-center px-4 pt-[14vh]"
+      className="ui-overlay fixed inset-0 z-[65] flex items-start justify-center px-3 pt-[max(1rem,env(safe-area-inset-top))] sm:px-4 sm:pt-[14vh]"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -172,9 +172,9 @@ export function CommandPalette({ open, module, commands, searches, moduleLabels,
         role="dialog"
         aria-modal="true"
         aria-label="快捷搜索与跳转"
-        className="ui-glass-menu flex max-h-[64vh] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border shadow-2xl"
+        className="ui-glass-menu flex max-h-[82dvh] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border shadow-2xl sm:max-h-[64vh]"
       >
-        <div className="flex h-12 items-center gap-3 border-b border-hairline px-4">
+        <div className="flex h-12 items-center gap-3 border-b border-hairline px-3.5 sm:px-4">
           {searching ? <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" /> : <Search className="h-4 w-4 shrink-0 text-muted" />}
           <input
             ref={inputRef}
@@ -184,9 +184,12 @@ export function CommandPalette({ open, module, commands, searches, moduleLabels,
             role="combobox"
             aria-expanded
             aria-controls="cmd-list"
-            className="h-full flex-1 bg-transparent text-[14px] text-ink placeholder:text-muted-soft focus:outline-none"
+            className="h-full min-w-0 flex-1 bg-transparent text-[15px] text-ink placeholder:text-muted-soft focus:outline-none sm:text-[14px]"
           />
-          <kbd className="ui-kbd">Esc</kbd>
+          <kbd className="ui-kbd max-sm:hidden">Esc</kbd>
+          <button type="button" onClick={onClose} aria-label="关闭搜索" className="ui-icon-btn -mr-1.5 sm:hidden">
+            <X className="h-4 w-4" />
+          </button>
         </div>
 
         <div id="cmd-list" ref={listRef} role="listbox" className="relative min-h-0 flex-1 overflow-y-auto p-1.5">
@@ -234,7 +237,7 @@ export function CommandPalette({ open, module, commands, searches, moduleLabels,
             })
           )}
         </div>
-        <div className="flex h-9 shrink-0 items-center gap-4 border-t border-hairline bg-surface/80 px-4 text-[11px] text-muted">
+        <div className="hidden h-9 shrink-0 items-center gap-4 border-t border-hairline bg-surface/80 px-4 text-[11px] text-muted sm:flex">
           <span className="flex items-center gap-1">
             <kbd className="ui-kbd">↑</kbd>
             <kbd className="ui-kbd">↓</kbd> 选择

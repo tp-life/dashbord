@@ -172,8 +172,8 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
 
   return (
     <ModalShell overlayProps={form.formProps}>
-      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3.5">
+      <div className="flex max-h-[92dvh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-hairline-soft px-4 py-3 sm:px-5 sm:py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <Globe className="h-4 w-4 shrink-0 text-tone-info" />
             <span className="truncate font-semibold text-ink">
@@ -189,9 +189,9 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
           </button>
         </div>
 
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden p-5 lg:grid-cols-12">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-4 sm:p-5 lg:grid-cols-12 lg:overflow-hidden">
           {/* Left: Rich Visual Form */}
-          <div className="min-h-0 space-y-4 overflow-y-auto pr-1 lg:col-span-7">
+          <div className="min-h-0 space-y-4 pr-1 lg:col-span-7 lg:overflow-y-auto">
             <div className="flex items-center justify-between rounded-lg border border-hairline-soft bg-surface px-3.5 py-2.5">
               <div>
                 <div className="text-sm font-medium text-ink">启用 Caddy 托管该站点</div>

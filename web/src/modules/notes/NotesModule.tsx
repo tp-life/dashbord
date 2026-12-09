@@ -73,14 +73,14 @@ function TreeRow({
   return (
     <>
       <div
-        className={`group flex h-7 items-center gap-1 rounded-md pr-1 text-[13px] ${active ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'}`}
+        className={`group flex min-h-8 items-center gap-1 rounded-md py-0.5 pr-1 text-[13px] sm:h-7 sm:min-h-0 sm:py-0 ${active ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'}`}
         style={{ paddingLeft: 4 + depth * 14 }}
       >
         <button
           type="button"
           aria-label={isOpen ? '收起' : '展开'}
           onClick={() => toggle(n.id)}
-          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-soft hover:bg-surface-strong hover:text-ink ${children.length ? '' : 'invisible'}`}
+          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-soft hover:bg-surface-strong hover:text-ink sm:h-5 sm:w-5 ${children.length ? '' : 'invisible'}`}
         >
           <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-[var(--duration-fast)] ${isOpen ? 'rotate-90' : ''}`} />
         </button>
@@ -94,7 +94,7 @@ function TreeRow({
           aria-label="新建子页面"
           title="新建子页面"
           onClick={() => onAddChild(n.id)}
-          className="hidden h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-surface-strong hover:text-ink group-hover:flex"
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted hover:bg-surface-strong hover:text-ink sm:hidden sm:h-5 sm:w-5 sm:group-hover:flex"
         >
           <Plus className="h-3.5 w-3.5" />
         </button>
@@ -249,29 +249,17 @@ function Overview({ notes, onCreate, onCreated }: { notes: Note[] | null; onCrea
     })
   }, [notes, sortBy])
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex items-start justify-between gap-3 sm:items-end sm:gap-4">
+        <div className="min-w-0 flex-1">
           <h1 className="text-2xl">笔记</h1>
           <p className="mt-1 text-[13px] text-muted">支持 Markdown 的块编辑器：输入 / 插入标题、待办、表格、代码块；可一键发布到远程机器。</p>
         </div>
-        <div className="flex items-center gap-2">
-          <select
-            aria-label="排序方式"
-            value={sortBy}
-            onChange={(e) => changeSort(e.target.value as NoteSortKey)}
-            className="ui-select h-8 text-[12px]"
-          >
-            <option value="updated_desc">最近编辑</option>
-            <option value="created_desc">创建时间（新→旧）</option>
-            <option value="created_asc">创建时间（旧→新）</option>
-          </select>
-          <button type="button" className="ui-btn ui-btn-primary" onClick={onCreate}>
-            <Plus className="h-3.5 w-3.5" /> 新建页面
-          </button>
-        </div>
+        <button type="button" className="ui-btn ui-btn-primary shrink-0" onClick={onCreate}>
+          <Plus className="h-3.5 w-3.5" /> 新建页面
+        </button>
       </div>
-      <div className="ui-card p-4">
+      <div className="ui-card p-3 sm:p-4">
         <QuickNote onCreated={onCreated} />
       </div>
       {notes === null ? (
@@ -292,12 +280,27 @@ function Overview({ notes, onCreate, onCreated }: { notes: Note[] | null; onCrea
           }
         />
       ) : (
-        <div className="ui-stagger grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {sorted.slice(0, 30).map((n, i) => (
-            <div key={n.id} style={{ ['--i' as any]: Math.min(i, 8) }}>
-              <NoteCard n={n} />
-            </div>
-          ))}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[13px] font-medium text-muted">全部笔记 · {sorted.length}</span>
+            <select
+              aria-label="排序方式"
+              value={sortBy}
+              onChange={(e) => changeSort(e.target.value as NoteSortKey)}
+              className="ui-select h-9 w-auto shrink-0 text-[13px] sm:h-8 sm:text-[12px]"
+            >
+              <option value="updated_desc">最近编辑</option>
+              <option value="created_desc">创建时间（新→旧）</option>
+              <option value="created_asc">创建时间（旧→新）</option>
+            </select>
+          </div>
+          <div className="ui-stagger grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {sorted.slice(0, 30).map((n, i) => (
+              <div key={n.id} style={{ ['--i' as any]: Math.min(i, 8) }}>
+                <NoteCard n={n} />
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>

@@ -1,7 +1,8 @@
 /*
  * Dashbord service worker: makes the panel installable and lets the app shell open without a
  * network. API calls are never cached here (they carry private data and must stay live); offline
- * edits are kept by the page itself (localStorage) and sent when the connection returns.
+ * writes are kept by the page itself (IndexedDB outbox) and sent when the connection returns.
+ * It also shows Web Push notifications (schedule reminders) and opens the app when one is tapped.
  */
 const SHELL_CACHE = 'dashbord-shell-v1'
 const ASSET_CACHE = 'dashbord-assets-v1'
@@ -80,6 +81,43 @@ self.addEventListener('fetch', (event) => {
         })
         .catch(() => hit || Response.error())
       return hit || net
+    }),
+  )
+})
+
+// ---------------------------------------------------------------- Web Push (schedule reminders)
+
+self.addEventListener('push', (event) => {
+  let msg = {}
+  try {
+    msg = event.data ? event.data.json() : {}
+  } catch {
+    msg = { title: event.data ? event.data.text() : '' }
+  }
+  const title = msg.title || 'Dashbord'
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body: msg.body || '',
+      tag: msg.tag || undefined,
+      renotify: Boolean(msg.tag),
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
+      data: { url: typeof msg.url === 'string' && msg.url.startsWith('/') ? msg.url : '/#m/agenda' },
+    }),
+  )
+})
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  const url = new URL(event.notification.data?.url || '/#m/agenda', self.location.origin).href
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((wins) => {
+      for (const w of wins) {
+        if (new URL(w.url).origin === self.location.origin && 'focus' in w) {
+          return w.navigate(url).then((c) => (c || w).focus()).catch(() => w.focus())
+        }
+      }
+      return self.clients.openWindow(url)
     }),
   )
 })

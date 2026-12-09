@@ -187,7 +187,7 @@ export function PublishDialog({ note, onClose, beforePublish }: { note: Note; on
             <div className="text-[13px] text-muted">还没有机器。请先在「项目 · 机器」中添加一台服务器。</div>
           ) : (
             <>
-              <div className="grid grid-cols-[1fr_1.4fr_auto] gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1.4fr_auto]">
                 <Field label="机器">
                   <select value={form.host_id} onChange={(e) => setForm({ ...form, host_id: e.target.value })} className="ui-select" disabled={!hosts}>
                     {!hosts && <option>加载中…</option>}

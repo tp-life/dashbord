@@ -78,11 +78,11 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
 
   return (
     <ModalShell>
-      <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
-        <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <Wrench className="h-4 w-4 text-tone-warn" />
-            <span className="font-semibold text-ink">
+      <div className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl sm:max-h-[88dvh]">
+        <div className="flex items-center justify-between gap-2 border-b border-hairline-soft px-4 py-3 sm:px-5 sm:py-3.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Wrench className="h-4 w-4 shrink-0 text-tone-warn" />
+            <span className="truncate font-semibold text-ink">
               {osTitle} 新机一键环境初始化 · {host.name} ({host.host})
             </span>
           </div>
@@ -102,8 +102,8 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
           </div>
         </div>
 
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden p-5 lg:grid-cols-12">
-          <div className="flex min-h-0 flex-col gap-3 overflow-y-auto pr-1 lg:col-span-5">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-4 sm:p-5 lg:grid-cols-12 lg:overflow-hidden">
+          <div className="flex min-h-0 flex-col gap-3 pr-1 lg:col-span-5 lg:overflow-y-auto">
             <div className="text-xs font-medium text-muted">
               勾选要安装的组件（后台独立运行，关闭弹窗或切页均不中断）：
             </div>

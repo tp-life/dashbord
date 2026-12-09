@@ -184,7 +184,7 @@ export function PlanTab({
                   <button
                     type="button"
                     onClick={() => setPromoteTodo(td)}
-                    className="ui-btn h-6 shrink-0 px-2 text-[11.5px] opacity-0 group-hover:opacity-100"
+                    className="ui-btn h-6 shrink-0 px-2 text-[11.5px] opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
                     title="升级为项目看板任务"
                   >
                     <FolderUp className="h-3 w-3" /> 转入看板
