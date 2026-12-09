@@ -4,6 +4,7 @@ import { api } from '../../api'
 import { useShell } from '../../shell/context'
 import { Dialog, Switch } from '../../ui/forms'
 import { Card as KitCard, Notice, PageHeader, Segmented as KitSegmented, StatTile } from '../../ui/kit'
+import { startPolling } from '../../hooks/usePolling'
 
 export const BASE = '/api/x/proxyd'
 
@@ -170,10 +171,11 @@ export function useProxydGet<T>(path: string, active: boolean, interval = 0) {
   }, [path])
   useEffect(() => {
     if (!active) return
-    load()
-    if (!interval) return
-    const t = setInterval(load, interval)
-    return () => clearInterval(t)
+    if (!interval) {
+      load()
+      return
+    }
+    return startPolling(load, interval)
   }, [active, load, interval])
   return { data, err, load, setData }
 }

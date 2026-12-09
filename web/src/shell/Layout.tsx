@@ -478,7 +478,9 @@ function PanelHeader({ meta }: { meta: SwitcherMeta }) {
 }
 
 function ModulePanel({ setSlot }: { setSlot: (k: keyof Slots) => (el: HTMLElement | null) => void }) {
-  const { module, sidebarCollapsed } = useShell()
+  const { module, sidebarCollapsed, compactLayout, toggleSidebar } = useShell()
+  const floating = compactLayout && !sidebarCollapsed
+  useEscape(floating, toggleSidebar)
   const modules = useSwitcherModules()
   const builtinFallback = BUILTIN_BY_ID[module]
   const meta =
@@ -488,24 +490,28 @@ function ModulePanel({ setSlot }: { setSlot: (k: keyof Slots) => (el: HTMLElemen
   useEnterOnChange(bodyRef, module, ENTER_X, 220)
 
   return (
-    <aside
-      aria-label={`${meta.label} 导航`}
-      aria-hidden={sidebarCollapsed || undefined}
-      inert={sidebarCollapsed || undefined}
-      className={`h-full shrink-0 overflow-hidden border-r border-hairline bg-surface transition-[width,border-color] duration-[var(--duration-slower)] ease-[var(--ease-out)] ${
-        sidebarCollapsed ? 'w-0 border-transparent' : 'w-[232px]'
-      }`}
-    >
-      <div
-        ref={bodyRef}
-        className={`flex h-full w-[232px] flex-col transition-[opacity,transform] duration-[var(--duration-base)] ease-[var(--ease-out)] ${sidebarCollapsed ? 'pointer-events-none -translate-x-2 opacity-0' : 'translate-x-0 opacity-100'}`}
+    <>
+      {/* Narrow window: the panel floats over the page; a click beside it closes it. */}
+      {floating && <div aria-hidden className="absolute inset-y-0 left-14 right-0 z-30 bg-black/15" onClick={toggleSidebar} />}
+      <aside
+        aria-label={`${meta.label} 导航`}
+        aria-hidden={sidebarCollapsed || undefined}
+        inert={sidebarCollapsed || undefined}
+        className={`h-full shrink-0 overflow-hidden border-r border-hairline bg-surface transition-[width,border-color] duration-[var(--duration-slower)] ease-[var(--ease-out)] ${
+          sidebarCollapsed ? 'w-0 border-transparent' : 'w-[232px]'
+        } ${compactLayout ? 'absolute inset-y-0 left-14 z-40' : ''} ${floating ? 'shadow-2xl' : ''}`}
       >
-        <PanelHeader meta={meta} />
-        <div ref={setSlot('actions')} className="px-3 pb-3 empty:hidden" />
-        <div ref={setSlot('nav')} className="min-h-0 flex-1 overflow-y-auto px-2 pb-3" />
-        <div ref={setSlot('footer')} className="shrink-0 border-t border-hairline px-4 py-2.5 text-[12px] text-muted empty:hidden" />
-      </div>
-    </aside>
+        <div
+          ref={bodyRef}
+          className={`flex h-full w-[232px] flex-col transition-[opacity,transform] duration-[var(--duration-base)] ease-[var(--ease-out)] ${sidebarCollapsed ? 'pointer-events-none -translate-x-2 opacity-0' : 'translate-x-0 opacity-100'}`}
+        >
+          <PanelHeader meta={meta} />
+          <div ref={setSlot('actions')} className="px-3 pb-3 empty:hidden" />
+          <div ref={setSlot('nav')} className="min-h-0 flex-1 overflow-y-auto px-2 pb-3" />
+          <div ref={setSlot('footer')} className="shrink-0 border-t border-hairline px-4 py-2.5 text-[12px] text-muted empty:hidden" />
+        </div>
+      </aside>
+    </>
   )
 }
 
@@ -818,7 +824,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <ChromeContext.Provider value={chrome}>
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-page text-ink">
-        <div className="right-dock-pad flex min-h-0 flex-1" style={{ paddingRight: 'var(--right-dock-w, 0px)' }}>
+        <div className="right-dock-pad relative flex min-h-0 flex-1" style={{ paddingRight: 'var(--right-dock-w, 0px)' }}>
           <Rail />
           <ModulePanel setSlot={setSlot} />
           <div className="flex min-w-0 flex-1 flex-col">

@@ -17,5 +17,13 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        // React rarely changes between releases: its own chunk stays cached across app rebuilds.
+        manualChunks(id) {
+          if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react-vendor";
+        },
+      },
+    },
   },
 });

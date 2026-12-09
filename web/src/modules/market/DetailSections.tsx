@@ -26,6 +26,7 @@ import {
 } from './api'
 import { StarButton } from './parts'
 import { CorpEvents } from './DetailExtras'
+import { startPolling } from '../../hooks/usePolling'
 
 // ---------------------------------------------------------------- data hook
 
@@ -52,10 +53,11 @@ export function useDetail<T>(section: DetailSection, ref: string, opts: { enable
   }, [section, ref, page])
   useEffect(() => {
     if (!enabled) return
-    load()
-    if (!refresh) return
-    const t = setInterval(() => !document.hidden && load(), refresh)
-    return () => clearInterval(t)
+    if (!refresh) {
+      load()
+      return
+    }
+    return startPolling(load, refresh)
   }, [enabled, refresh, load])
   return { data, error, loading, reload: load }
 }

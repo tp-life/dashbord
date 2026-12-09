@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { api } from '../api'
 import { canonicalModule, isKnownModule } from './hash'
 import type { HostInput } from '../types'
+import { startPolling } from '../hooks/usePolling'
 
 /*
  * The workbench's live layer: one EventSource (/api/events/stream) for the whole shell, plus the
@@ -198,10 +199,9 @@ export function LiveProvider({ children, onAuthLost }: { children: ReactNode; on
     }, SUMMARY_DEBOUNCE)
   }, [loadSummary])
   useEffect(() => {
-    loadSummary()
-    const t = window.setInterval(loadSummary, SUMMARY_FALLBACK_POLL)
+    const stop = startPolling(loadSummary, SUMMARY_FALLBACK_POLL)
     return () => {
-      window.clearInterval(t)
+      stop()
       if (summaryTimer.current !== null) window.clearTimeout(summaryTimer.current)
     }
   }, [loadSummary])

@@ -514,7 +514,16 @@ function AllWarningsModal({ onClose, onReload }: { onClose: () => void; onReload
             <div className="ui-skeleton h-14 rounded-lg" />
           </div>
         ) : items.length === 0 ? (
-          <EmptyState icon={ShieldAlert} title="该分类下暂无警示" description="点击右上角「新建警示」添加一条自我提醒。" />
+          <EmptyState
+            icon={ShieldAlert}
+            title="该分类下暂无警示"
+            description="把踩过的坑写成一条自我提醒，在相关场景下自动提示。"
+            action={
+              <button type="button" onClick={() => setCreating(true)} className="ui-btn ui-btn-primary">
+                <Plus className="h-3.5 w-3.5" /> 新建警示
+              </button>
+            }
+          />
         ) : (
           <div className="divide-y divide-hairline-soft overflow-hidden rounded-xl border border-hairline-soft bg-surface">
             {items.map((w) => {

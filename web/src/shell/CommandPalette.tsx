@@ -3,6 +3,7 @@ import { CornerDownLeft, Loader2, Search } from 'lucide-react'
 import { useEscape } from '../hooks/useEscape'
 import type { CommandItem, CommandSearch, ModuleId } from './context'
 import { useSlidingIndicator } from './motion'
+import { useFocusTrap } from '../ui/modal'
 
 interface Props {
   open: boolean
@@ -75,6 +76,8 @@ export function CommandPalette({ open, module, commands, searches, moduleLabels,
   const labels = useMemo(() => ({ ...MODULE_TAG, ...moduleLabels }), [moduleLabels])
 
   useEscape(open, onClose)
+  const layerRef = useRef<HTMLDivElement | null>(null)
+  useFocusTrap(layerRef, open)
 
   useEffect(() => {
     if (!open) return
@@ -158,6 +161,7 @@ export function CommandPalette({ open, module, commands, searches, moduleLabels,
   let lastCat = ''
   return (
     <div
+      ref={layerRef}
       onClick={onClose}
       data-state={open ? 'open' : 'closed'}
       className="ui-overlay fixed inset-0 z-[65] flex items-start justify-center px-4 pt-[14vh]"
@@ -166,6 +170,7 @@ export function CommandPalette({ open, module, commands, searches, moduleLabels,
         onClick={(e) => e.stopPropagation()}
         onKeyDown={onKeyDown}
         role="dialog"
+        aria-modal="true"
         aria-label="快捷搜索与跳转"
         className="ui-glass-menu flex max-h-[64vh] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border shadow-2xl"
       >

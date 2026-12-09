@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import {
   Activity,
   ArrowLeft,
@@ -34,6 +34,7 @@ import type {
   LocalServiceSpec,
   LocalSnapshot,
 } from "../types";
+import { useFocusTrap } from "../../../ui/modal";
 
 type Mode = "discover" | "process" | "attach";
 
@@ -114,6 +115,8 @@ export function AddLocalServiceModal({
   const [err, setErr] = useState("");
 
   const guard = useFormGuard(open, onClose);
+  const layerRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(layerRef, open);
 
   useEffect(() => {
     if (!open) return;
@@ -181,12 +184,16 @@ export function AddLocalServiceModal({
 
   return (
     <div
+      ref={layerRef}
       className="ui-overlay fixed inset-0 z-[60] flex items-center justify-center p-4"
       // mousedown, not click: a text selection dragged out of the dialog ends with a click on the backdrop.
       onMouseDown={(e) => e.target === e.currentTarget && guard.requestClose()}
       {...guard.formProps}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl"
       >
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
@@ -194,7 +201,7 @@ export function AddLocalServiceModal({
           <button
             onClick={onClose}
             className="rounded p-1 text-muted hover:bg-surface-strong hover:text-ink"
-          >
+           aria-label="关闭">
             <X className="h-4 w-4" />
           </button>
         </div>

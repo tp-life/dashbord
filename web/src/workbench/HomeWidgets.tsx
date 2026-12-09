@@ -28,6 +28,7 @@ import { notesApi, noteTitle, type Note } from '../modules/notes/api'
 import { QuickNote } from '../modules/notes/QuickNote'
 import { fmtAgo } from './shared'
 import { articleTitle, rssApi, type Article } from '../modules/rss/api'
+import { startPolling } from '../hooks/usePolling'
 
 /** Modules rendered as rich interactive widgets on the home page rather than summary metric cards. */
 export const WIDGET_MODULES = new Set(['schedule', 'notes', 'rss', 'market', 'hot', 'practice', 'codelab', 'devtools'])
@@ -125,9 +126,7 @@ export function AgendaWidget({ active }: { active: boolean }) {
   }, [])
   useEffect(() => {
     if (!active) return
-    load()
-    const t = setInterval(load, 60000) // drop finished events as time passes
-    return () => clearInterval(t)
+    return startPolling(load, 60000) // drop finished events as time passes
   }, [active, load])
   useLiveEvent((m) => {
     if (m.type === 'schedule.changed' || m.type === 'projects.changed' || m.type === 'reset') load()

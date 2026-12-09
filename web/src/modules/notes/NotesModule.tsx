@@ -281,7 +281,16 @@ function Overview({ notes, onCreate, onCreated }: { notes: Note[] | null; onCrea
           ))}
         </div>
       ) : sorted.length === 0 ? (
-        <EmptyState icon={NotebookPen} title="还没有笔记" description="新建一个页面，或者在上面随手记一笔。" />
+        <EmptyState
+          icon={NotebookPen}
+          title="还没有笔记"
+          description="新建一个页面，或者在上面随手记一笔。"
+          action={
+            <button type="button" className="ui-btn ui-btn-primary" onClick={onCreate}>
+              <Plus className="h-3.5 w-3.5" /> 新建页面
+            </button>
+          }
+        />
       ) : (
         <div className="ui-stagger grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {sorted.slice(0, 30).map((n, i) => (

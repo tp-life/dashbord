@@ -3,6 +3,7 @@ import { CheckCircle2, Layers, Loader2, Minimize2, MinusCircle, Rocket, Square, 
 import { api, wsUrl } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
 import type { Artifact, DeployInstanceState, DeployLogEntry, Deployment, DeployTask, Project } from '../../../types'
+import { ModalShell } from '../../../ui/modal'
 
 interface Props {
   project: Project | null
@@ -173,7 +174,7 @@ export function BatchDeployModal({
   const visibleLogs = filterDepId === 'all' ? logs : logs.filter((l) => !l.deployment_id || l.deployment_id === filterDepId)
 
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+    <ModalShell>
       <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline-soft px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -202,7 +203,7 @@ export function BatchDeployModal({
                 </button>
               </>
             )}
-            <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
+            <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -440,6 +441,6 @@ export function BatchDeployModal({
           </div>
         </div>
       </div>
-    </div>
+    </ModalShell>
   )
 }

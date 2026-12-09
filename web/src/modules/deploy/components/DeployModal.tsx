@@ -21,6 +21,7 @@ import { useEscape } from '../../../hooks/useEscape'
 import { FolderPickerModal } from './FolderPickerModal'
 import { IgnorePatternsEditor } from './IgnorePatternsEditor'
 import type { Artifact, DeployLogEntry, Deployment, DeployTask, Project } from '../../../types'
+import { ModalShell } from '../../../ui/modal'
 
 interface Props {
   deployment: Deployment | null
@@ -217,7 +218,7 @@ export function DeployModal({
   }
 
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+    <ModalShell>
       <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex items-center justify-between gap-2 border-b border-hairline-soft px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -253,7 +254,7 @@ export function DeployModal({
             <button
               onClick={onClose}
               className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink"
-            >
+             aria-label="关闭">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -575,6 +576,6 @@ export function DeployModal({
         onClose={() => setPickerOpen(false)}
         onSelect={(chosen) => setOverridePath(chosen)}
       />
-    </div>
+    </ModalShell>
   )
 }

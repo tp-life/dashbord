@@ -4,29 +4,18 @@ import { AlertCircle, ArrowUpRight, Blocks, CheckCircle2, Cloud, GitBranch, Glob
 import { AppShell, HOME_MODULE, useSwitcherModules } from './shell/Layout'
 import { usePresence } from './shell/motion'
 import { useThemeController } from './shell/theme'
-import { api } from './api'
+import { api, AUTH_LOST_EVENT } from './api'
+import { COMPACT_QUERY, useMediaQuery } from './hooks/useMediaQuery'
 import { AudioFloatingDock } from './components/AudioDock'
 import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
-import { PanelSettingsModal } from './components/PanelSettingsModal'
 import { ModuleDisabled } from './components/ModuleDisabled'
-import { ScheduleModule, ScheduleReminders } from './modules/schedule/ScheduleModule'
-import { ProjectsModule } from './modules/projects/ProjectsModule'
-import { NotesModule } from './modules/notes/NotesModule'
-import { RSSModule } from './modules/rss/RSSModule'
-import { MarketModule } from './modules/market/MarketModule'
-import { HotModule } from './modules/hot/HotModule'
-import { PracticeModule } from './modules/practice/PracticeModule'
-import { CodelabModule } from './modules/codelab/CodelabModule'
-import { DevtoolsModule } from './modules/devtools/DevtoolsModule'
-import { MarketAlerts, MarketDetailHost } from './modules/market/Host'
 import { PanelOpenWarningsModal } from './modules/warnings/WarningsUI'
-import { ConnectorsModal } from './components/ConnectorsModal'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { AudioPlayerProvider } from './shell/audio'
 import { ShellContext, useShell, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type NotifyOptions, type PanelSettingsTab, type ShellApi } from './shell/context'
 import { ALL_BUILTIN_IDS, BUILTIN_BY_ID } from './shell/builtinModules'
 import { FeaturesProvider, useFeatures } from './shell/features'
-import { canonicalModule, isKnownModule, readHash } from './shell/hash'
+import { canonicalModule, isKnownModule, LOCATION_EVENT, readHash } from './shell/hash'
 import { LiveProvider, OPEN_PANEL_EVENT, openLink, useLiveEvent, type OpenPanelRequest, type UiLink } from './shell/live'
 import { HomeModule } from './workbench/HomeModule'
 import { ErrorToasts, NotificationCenter, SyncAlerts } from './workbench/NotificationCenter'
@@ -34,8 +23,71 @@ import type { AuthStatus, Host } from './types'
 import { PluginPages, PluginRuntimeBridge, RightDockHost } from './plugins/PluginHost'
 import { pagePlugins, usePlugins } from './plugins/store'
 import type { TermSession } from './components/TerminalDock'
+import { startPolling } from './hooks/usePolling'
 
 const TerminalDock = lazy(() => import('./components/TerminalDock'))
+const PanelSettingsModal = lazy(() => import('./components/PanelSettingsModal').then((m) => ({ default: m.PanelSettingsModal })))
+const ConnectorsModal = lazy(() => import('./components/ConnectorsModal').then((m) => ({ default: m.ConnectorsModal })))
+
+/*
+ * Builtin modules are code-split: each loads as its own chunk so the first paint only pays for the
+ * shell, the workbench and the module being opened. See BUILTIN_PAGES / useStagedMount below.
+ */
+type ModulePage = React.ComponentType<{ active: boolean }>
+const BUILTIN_PAGES: Partial<Record<ModuleId, React.LazyExoticComponent<ModulePage>>> = {
+  projects: lazy(() => import('./modules/projects/ProjectsModule').then((m) => ({ default: m.ProjectsModule }))),
+  schedule: lazy(() => import('./modules/schedule/ScheduleModule').then((m) => ({ default: m.ScheduleModule }))),
+  notes: lazy(() => import('./modules/notes/NotesModule').then((m) => ({ default: m.NotesModule }))),
+  rss: lazy(() => import('./modules/rss/RSSModule').then((m) => ({ default: m.RSSModule }))),
+  market: lazy(() => import('./modules/market/MarketModule').then((m) => ({ default: m.MarketModule }))),
+  hot: lazy(() => import('./modules/hot/HotModule').then((m) => ({ default: m.HotModule }))),
+  practice: lazy(() => import('./modules/practice/PracticeModule').then((m) => ({ default: m.PracticeModule }))),
+  codelab: lazy(() => import('./modules/codelab/CodelabModule').then((m) => ({ default: m.CodelabModule }))),
+  devtools: lazy(() => import('./modules/devtools/DevtoolsModule').then((m) => ({ default: m.DevtoolsModule }))),
+}
+const BUILTIN_PAGE_ORDER = Object.keys(BUILTIN_PAGES) as ModuleId[]
+const ScheduleReminders = lazy(() => import('./modules/schedule/ScheduleModule').then((m) => ({ default: m.ScheduleReminders })))
+const MarketAlerts = lazy(() => import('./modules/market/Host').then((m) => ({ default: m.MarketAlerts })))
+const MarketDetailHost = lazy(() => import('./modules/market/Host').then((m) => ({ default: m.MarketDetailHost })))
+
+/** Placeholder while the active module's chunk downloads (only shown for the module on screen). */
+function ModuleLoading() {
+  return (
+    <div className="flex h-full min-h-[50vh] w-full items-center justify-center gap-2 text-[13px] text-muted">
+      <Loader2 className="h-4 w-4 animate-spin" />
+      加载中…
+    </div>
+  )
+}
+
+/** Delay before the remaining enabled modules mount in the background (after the first paint settles). */
+const BACKGROUND_MOUNT_DELAY_MS = 1200
+
+/**
+ * Enabled builtin modules still all end up mounted — state survives switching and ⌘K searches across
+ * them (useRegisterSearch runs on mount) — but only the active one mounts immediately; the others
+ * follow once the browser is idle, so their chunks and first requests don't compete with first paint.
+ */
+function useStagedMount(module: ModuleId): (id: ModuleId) => boolean {
+  const [background, setBackground] = useState(false)
+  const [seen, setSeen] = useState<Record<string, boolean>>(() => ({ [module]: true }))
+  useEffect(() => {
+    setSeen((s) => (s[module] ? s : { ...s, [module]: true }))
+  }, [module])
+  useEffect(() => {
+    let idleId: number | undefined
+    const timer = window.setTimeout(() => {
+      const ric = (window as any).requestIdleCallback as ((cb: () => void, opts?: { timeout: number }) => number) | undefined
+      if (ric) idleId = ric(() => setBackground(true), { timeout: 3000 })
+      else setBackground(true)
+    }, BACKGROUND_MOUNT_DELAY_MS)
+    return () => {
+      window.clearTimeout(timer)
+      if (idleId !== undefined) (window as any).cancelIdleCallback?.(idleId)
+    }
+  }, [])
+  return useCallback((id: ModuleId) => background || !!seen[id], [background, seen])
+}
 const CommandPalette = lazy(() => import('./shell/CommandPalette').then((m) => ({ default: m.CommandPalette })))
 
 interface ToastItem {
@@ -134,6 +186,7 @@ function EnabledShellBody({
   themeCommands: CommandItem[]
 }) {
   const { enabled } = useFeatures()
+  const shouldMount = useStagedMount(module)
   const { openConnectors } = useShell()
   const switcherModules = useSwitcherModules()
 
@@ -204,24 +257,26 @@ function EnabledShellBody({
 
   return (
     <>
-      {enabled('schedule') && <ScheduleReminders />}
-      {enabled('market') && <MarketAlerts />}
+      <Suspense fallback={null}>
+        {enabled('schedule') && <ScheduleReminders />}
+        {enabled('market') && <MarketAlerts />}
+      </Suspense>
       <PanelOpenWarningsModal />
       <NotificationCenter />
-      {enabled('market') && <MarketDetailHost />}
+      <Suspense fallback={null}>{enabled('market') && <MarketDetailHost />}</Suspense>
       <AppShell>
         <HomeModule active={module === 'home'} />
         {isDisabledBuiltin && <ModuleDisabled moduleId={module} />}
-        {/* Enabled builtin modules stay mounted so state survives switching and ⌘K can search across them. */}
-        {enabled('projects') && <ProjectsModule active={module === 'projects'} />}
-        {enabled('schedule') && <ScheduleModule active={module === 'schedule'} />}
-        {enabled('notes') && <NotesModule active={module === 'notes'} />}
-        {enabled('rss') && <RSSModule active={module === 'rss'} />}
-        {enabled('market') && <MarketModule active={module === 'market'} />}
-        {enabled('hot') && <HotModule active={module === 'hot'} />}
-        {enabled('practice') && <PracticeModule active={module === 'practice'} />}
-        {enabled('codelab') && <CodelabModule active={module === 'codelab'} />}
-        {enabled('devtools') && <DevtoolsModule active={module === 'devtools'} />}
+        {/* Enabled builtin modules stay mounted so state survives switching and ⌘K can search across them;
+            each is its own chunk and non-active ones mount in the background (useStagedMount). */}
+        {BUILTIN_PAGE_ORDER.filter((id) => enabled(id) && shouldMount(id)).map((id) => {
+          const Page = BUILTIN_PAGES[id]!
+          return (
+            <Suspense key={id} fallback={module === id ? <ModuleLoading /> : null}>
+              <Page active={module === id} />
+            </Suspense>
+          )
+        })}
         {connectors
           .filter((c) => c.enabled && visited[c.id] && CONNECTOR_MODULES[c.id])
           .map((c) => {
@@ -284,7 +339,30 @@ export default function App() {
       return false
     }
   })
+  // Narrow windows: the panel becomes a floating overlay with its own open state, so the saved
+  // wide-window preference (dashbord_sidebar_collapsed) is left alone.
+  const compactLayout = useMediaQuery(COMPACT_QUERY)
+  const [compactPanelOpen, setCompactPanelOpen] = useState(false)
+  useEffect(() => {
+    setCompactPanelOpen(false)
+  }, [compactLayout, module])
+  useEffect(() => {
+    if (!compactLayout) return
+    const close = () => setCompactPanelOpen(false)
+    window.addEventListener(LOCATION_EVENT, close)
+    window.addEventListener('hashchange', close)
+    return () => {
+      window.removeEventListener(LOCATION_EVENT, close)
+      window.removeEventListener('hashchange', close)
+    }
+  }, [compactLayout])
+  const effectiveCollapsed = compactLayout ? !compactPanelOpen : sidebarCollapsed
+
   const toggleSidebar = useCallback(() => {
+    if (compactLayout) {
+      setCompactPanelOpen((o) => !o)
+      return
+    }
     setSidebarCollapsed((prev) => {
       const next = !prev
       try {
@@ -305,6 +383,10 @@ export default function App() {
   const [panelSettingsOpen, setPanelSettingsOpen] = useState(false)
   const [panelSettingsTab, setPanelSettingsTab] = useState<PanelSettingsTab>('general')
   const [panelSettingsFocus, setPanelSettingsFocus] = useState<string>('')
+  const [panelSettingsLoaded, setPanelSettingsLoaded] = useState(false)
+  useEffect(() => {
+    if (panelSettingsOpen) setPanelSettingsLoaded(true)
+  }, [panelSettingsOpen])
   const [connectorsOpen, setConnectorsOpen] = useState<{ focus?: string } | null>(null)
 
   // Module manifests: which connector modules exist and are enabled (polled for health dots).
@@ -341,13 +423,25 @@ export default function App() {
     refreshAuth()
   }, [refreshAuth])
 
+  // Any request that finds the session gone (api() fires AUTH_LOST_EVENT) re-checks auth once, so
+  // the lock screen replaces a burst of 401 error toasts.
+  useEffect(() => {
+    let last = 0
+    const onLost = () => {
+      const now = Date.now()
+      if (now - last < 3000) return
+      last = now
+      refreshAuth()
+    }
+    window.addEventListener(AUTH_LOST_EVENT, onLost)
+    return () => window.removeEventListener(AUTH_LOST_EVENT, onLost)
+  }, [refreshAuth])
+
   const unlocked = authChecked && !(authStatus?.auth_required && !authStatus.authenticated)
   useEffect(() => {
     if (!unlocked) return
-    refreshModules()
     // Connector changes arrive over the live stream (ManifestSync); this is only a fallback.
-    const t = setInterval(refreshModules, 120000)
-    return () => clearInterval(t)
+    return startPolling(refreshModules, 120000)
   }, [unlocked, refreshModules])
 
   // A connector module that is not enabled, a plugin page that is not installed / enabled, or an
@@ -592,8 +686,9 @@ export default function App() {
       refreshAuth: () => {
         refreshAuth()
       },
-      sidebarCollapsed,
+      sidebarCollapsed: effectiveCollapsed,
       toggleSidebar,
+      compactLayout,
       theme,
       resolvedTheme,
       setTheme,
@@ -607,7 +702,7 @@ export default function App() {
       openConnectors: (id?: string) => setConnectorsOpen({ focus: id }),
       openTerminal,
     }),
-    [module, setModule, notify, authStatus, refreshAuth, sidebarCollapsed, toggleSidebar, theme, resolvedTheme, setTheme, cycleTheme, registerCommands, registerSearch, connectors, refreshModules, openTerminal, openPanelSettings],
+    [module, setModule, notify, authStatus, refreshAuth, effectiveCollapsed, toggleSidebar, compactLayout, theme, resolvedTheme, setTheme, cycleTheme, registerCommands, registerSearch, connectors, refreshModules, openTerminal, openPanelSettings],
   )
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -767,28 +862,35 @@ export default function App() {
           </div>
         )}
 
-        <PanelSettingsModal
-          open={panelSettingsOpen}
-          initialTab={panelSettingsTab}
-          focusAction={panelSettingsFocus}
-          onFocusHandled={() => setPanelSettingsFocus('')}
-          authStatus={authStatus}
-          onClose={() => {
-            setPanelSettingsOpen(false)
-            setPanelSettingsTab('general')
-            setPanelSettingsFocus('')
-          }}
-          onUpdated={refreshAuth}
-          onNotify={notify}
-        />
+        {/* Mounted from the first open on (lazy chunk), then kept so its close animation still plays. */}
+        {(panelSettingsOpen || panelSettingsLoaded) && (
+          <Suspense fallback={null}>
+            <PanelSettingsModal
+              open={panelSettingsOpen}
+              initialTab={panelSettingsTab}
+              focusAction={panelSettingsFocus}
+              onFocusHandled={() => setPanelSettingsFocus('')}
+              authStatus={authStatus}
+              onClose={() => {
+                setPanelSettingsOpen(false)
+                setPanelSettingsTab('general')
+                setPanelSettingsFocus('')
+              }}
+              onUpdated={refreshAuth}
+              onNotify={notify}
+            />
+          </Suspense>
+        )}
 
         {connectorsOpen && (
-          <ConnectorsModal
-            focus={connectorsOpen.focus}
-            onClose={() => setConnectorsOpen(null)}
-            onChanged={refreshModules}
-            onNotify={notify}
-          />
+          <Suspense fallback={null}>
+            <ConnectorsModal
+              focus={connectorsOpen.focus}
+              onClose={() => setConnectorsOpen(null)}
+              onChanged={refreshModules}
+              onNotify={notify}
+            />
+          </Suspense>
         )}
 
         <CornerDock>

@@ -1,9 +1,9 @@
-import type { ReactNode } from 'react'
+import { useId, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Loader2, X } from 'lucide-react'
-import { useEscape } from '../hooks/useEscape'
 import { useFormGuard } from '../hooks/useFormGuard'
 import { usePresence } from '../shell/motion'
+import { useFocusTrap } from './modal'
 
 export function Switch({
   checked,
@@ -87,9 +87,12 @@ export function Dialog({
 }) {
   const { mounted, state } = usePresence(open, 140)
   const form = useFormGuard(open, onClose)
+  const overlayRef = useRef<HTMLDivElement | null>(null)
+  useFocusTrap(overlayRef, open)
   if (!mounted) return null
   return createPortal(
     <div
+      ref={overlayRef}
       data-state={state}
       className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4"
       onMouseDown={(e) => e.target === e.currentTarget && form.requestClose()}
@@ -147,23 +150,32 @@ export function Drawer({
   flush?: boolean
 }) {
   const { mounted, state } = usePresence(open, 180)
-  useEscape(open, onClose)
+  // Same rule as Dialog: Esc / backdrop ask before discarding edits made inside; × closes at once.
+  const form = useFormGuard(open, onClose)
+  const overlayRef = useRef<HTMLDivElement | null>(null)
+  const titleId = useId()
+  useFocusTrap(overlayRef, open, 'container')
   if (!mounted) return null
   return createPortal(
     <div
+      ref={overlayRef}
       data-state={state}
       className="ui-overlay ui-overlay-drawer fixed inset-0 z-50 flex justify-end"
-      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+      onMouseDown={(e) => e.target === e.currentTarget && form.requestClose()}
+      {...form.formProps}
     >
       <div
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
         className={`flex h-full w-full flex-col border-l border-hairline bg-canvas shadow-2xl ${DRAWER_WIDTH[width]}`}
       >
         <div className="flex items-start justify-between gap-3 border-b border-hairline px-5 py-4">
           <div className="min-w-0 flex-1">
             {description && <div className="mb-1.5 flex flex-wrap items-center gap-1.5">{description}</div>}
-            <h2 className="text-[15px] font-semibold leading-snug text-ink">{title}</h2>
+            <h2 id={titleId} className="text-[15px] font-semibold leading-snug text-ink">
+              {title}
+            </h2>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {headerExtra}

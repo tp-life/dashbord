@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import {
   Blocks,
   Cloud,
@@ -32,6 +32,7 @@ import { LocalSudoSection } from './settings/LocalSudoSection'
 import { GitAccountsPanel } from './settings/GitAccountsPanel'
 import { SSHKeysPanel } from './settings/SSHKeysPanel'
 import { CloudflareSettingsPanel } from './settings/CloudflareSettingsPanel'
+import { useFocusTrap } from '../ui/modal'
 
 interface Props {
   open: boolean
@@ -329,6 +330,8 @@ export function PanelSettingsModal({
   }, [open, initialTab])
 
   const form = useFormGuard(open, onClose, open && !savingPwd)
+  const layerRef = useRef<HTMLDivElement | null>(null)
+  useFocusTrap(layerRef, open)
 
   if (!presence.mounted) return null
 
@@ -379,12 +382,13 @@ export function PanelSettingsModal({
 
   return (
     <div
+      ref={layerRef}
       data-state={presence.state}
       className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4"
       onMouseDown={(e) => e.target === e.currentTarget && form.requestClose()}
       {...form.formProps}
     >
-      <div className="flex h-[min(780px,90vh)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl">
+      <div role="dialog" aria-modal="true" aria-label="面板设置" className="flex h-[min(780px,90vh)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl">
         {/* Top bar */}
         <div className="flex items-center justify-between gap-3 border-b border-hairline-soft px-5 py-3.5">
           <div className="flex items-center gap-2 font-semibold text-ink">

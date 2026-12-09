@@ -5,6 +5,7 @@ import { useEscape } from '../../../hooks/useEscape'
 import type { Host, InitScript, InitTask } from '../../../types'
 import { InitLogPane, useInitTaskStream } from './InitTaskStream'
 import { isDarwin, OS_FAMILY_LABEL, platformsLabel, scriptMatchesHost } from '../platform'
+import { ModalShell } from '../../../ui/modal'
 
 interface Props {
   host: Host | null
@@ -76,7 +77,7 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
   }
 
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4">
+    <ModalShell>
       <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl">
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -95,7 +96,7 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
                 <Minimize2 className="h-3.5 w-3.5" /> 转到后台继续执行
               </button>
             )}
-            <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
+            <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -179,6 +180,6 @@ export function HostInitModal({ host, tasks, onTasksChange, onClose, onDone }: P
           </div>
         </div>
       </div>
-    </div>
+    </ModalShell>
   )
 }

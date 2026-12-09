@@ -86,6 +86,11 @@ export interface ShellApi {
   refreshAuth: () => void
   sidebarCollapsed: boolean
   toggleSidebar: () => void
+  /**
+   * Narrow window (< 1024px): the module panel floats over the content instead of taking width,
+   * starts closed and closes again after navigating. sidebarCollapsed then reflects that overlay.
+   */
+  compactLayout: boolean
   /** Theme preference (system / light / dark) and currently active resolved theme. */
   theme: ThemePreference
   resolvedTheme: ResolvedTheme

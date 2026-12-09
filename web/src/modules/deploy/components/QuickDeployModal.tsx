@@ -7,6 +7,7 @@ import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import { FolderPickerModal } from './FolderPickerModal'
 import { IgnorePatternsEditor } from './IgnorePatternsEditor'
 import type { ArtifactMapping, CloudflareConfig, CloudflareUpsertResult, Deployment, DockerConfig, EnvVar, Host, Project } from '../../../types'
+import { ModalShell } from '../../../ui/modal'
 
 interface DetectedProject {
   name: string
@@ -287,7 +288,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
   if (!open) return null
 
   return (
-    <div className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-4" {...form.formProps}>
+    <ModalShell overlayProps={form.formProps}>
       <form
         onSubmit={handleSubmit}
         className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl"
@@ -304,7 +305,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
               </div>
             </div>
           </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink">
+          <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -665,6 +666,6 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
         onClose={() => setPickerOpen(false)}
         onSelect={detectFolder}
       />
-    </div>
+    </ModalShell>
   )
 }
