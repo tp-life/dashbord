@@ -101,3 +101,42 @@ func TestCollectStoreLifecycle(t *testing.T) {
 		t.Fatal("embed parse")
 	}
 }
+
+func TestRSSArticleForCollectSource(t *testing.T) {
+	st := openTestStore(t)
+	f, err := st.CreateRSSFeed(store.RSSFeed{URL: "https://example.com/feed.xml", Title: "Ex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, err := st.UpsertRSSArticles(f.ID, []store.RSSArticle{
+		{GUID: "a", URL: "https://example.com/a", Title: "文章A"},
+		{GUID: "b", URL: "https://example.com/b", Title: "文章B"},
+	})
+	if err != nil || len(added) != 2 {
+		t.Fatalf("upsert: %v %d", err, len(added))
+	}
+	var aid string
+	for _, a := range added {
+		if a.GUID == "b" {
+			aid = a.ID
+		}
+	}
+	src, err := st.RSSArticleCollectSource(aid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// By URL / title candidates.
+	if got, err := st.RSSArticleForCollectSource(src, "https://example.com/b", ""); err != nil || got != aid {
+		t.Fatalf("by url: %q %v", got, err)
+	}
+	// Edited title and missing URL fall back to the full scan.
+	if got, err := st.RSSArticleForCollectSource(src, "", "改过的标题"); err != nil || got != aid {
+		t.Fatalf("full scan: %q %v", got, err)
+	}
+	if _, err := st.RSSArticleForCollectSource("rss:00000000-0000-0000-0000-000000000000", "", ""); err == nil {
+		t.Fatal("unknown source must be ErrNotFound")
+	}
+	if _, err := st.RSSArticleForCollectSource("note:x", "", ""); err == nil {
+		t.Fatal("non-rss source must be ErrNotFound")
+	}
+}

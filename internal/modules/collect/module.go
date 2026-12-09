@@ -137,6 +137,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Delete("/items/{id}/snapshot", m.handleDeleteSnapshot)
 		r.Post("/items/{id}/to-note", m.handleToNote)
 		r.Post("/items/{id}/merge", m.handleMergeInto)
+		r.Get("/items/{id}/rss-article", m.handleItemRSSArticle)
 		r.Get("/counts", m.handleCounts)
 		r.Get("/review", m.handleReview)
 		r.Get("/lookup", m.handleLookup)
@@ -461,6 +462,22 @@ func (m *Module) handleLookupRSS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"found": out})
+}
+
+// handleItemRSSArticle returns the local RSS article an rss:* item was collected from, so the UI can
+// open it in the reader instead of the original page. 404 when this device does not have the article.
+func (m *Module) handleItemRSSArticle(w http.ResponseWriter, r *http.Request) {
+	it, err := m.st.GetCollectItem(chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	aid, err := m.st.RSSArticleForCollectSource(it.Source, it.URL, it.Title)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"article_id": aid})
 }
 
 // handleFromRSS collects an RSS article (deterministic ID, snapshot of its body).

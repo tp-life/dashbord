@@ -10,7 +10,7 @@ import { useLiveEvent } from '../../shell/live'
 import { ArticleList, type ListState } from './ArticleList'
 import { FeedPanel } from './FeedPanel'
 import { CollectList } from '../collect/CollectModule'
-import { collectApi, collectLookup, openCollectItem } from '../collect/api'
+import { collectApi, collectLookup, openCollectItem, resolveRSSArticle, type CollectItem } from '../collect/api'
 import { Notice } from '../../ui/kit'
 import { Reader, ReaderEmpty } from './Reader'
 import { AIStatusCard } from '../../components/settings/AIStatusCard'
@@ -255,9 +255,28 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
     [markLocal],
   )
 
+  // 收藏 view (collect enabled): the list shows collect items from 阅读, clicking one opens its local article.
+  const collectView = sel.kind === 'starred' && featureEnabled('collect')
+  const [activeCollectId, setActiveCollectId] = useState('')
+  const openCollected = useCallback(
+    async (it: CollectItem) => {
+      setActiveCollectId(it.id)
+      const aid = await resolveRSSArticle(it)
+      if (!aid) {
+        notify('本机阅读里没有这篇文章（未订阅该源或已被清理），已打开收藏详情')
+        openCollectItem(it.id)
+        return
+      }
+      if (it.kind === 'video') setKnownVideoIds((m) => ({ ...m, [aid]: true }))
+      setActiveId(aid)
+    },
+    [notify],
+  )
+
   const select = (s: Selection) => {
     setSel(s)
     setActiveId('')
+    setActiveCollectId('')
     setQ('')
     setQuery('')
   }
@@ -451,16 +470,16 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
         </div>
       }
     >
-      {sel.kind === 'starred' && featureEnabled('collect') ? (
-        <div className="h-full overflow-y-auto p-4">
-          <Notice tone="info">阅读里的收藏已并入「收藏」模块，这里显示来自阅读的收藏；标签、备注和其他类型的收藏在收藏模块中管理。</Notice>
-          <div className="mt-3">
-            <CollectList filter={{ source: 'rss' }} view="compact" emptyText="还没有从阅读收藏的文章" />
-          </div>
-        </div>
-      ) : (
       <div className="flex h-full">
         <div className={`h-full w-full shrink-0 xl:block xl:w-[360px] ${activeId ? 'hidden' : 'block'}`}>
+          {collectView ? (
+            <div className="h-full overflow-y-auto border-r border-hairline bg-canvas p-3">
+              <Notice tone="info">阅读里的收藏已并入「收藏」模块，这里显示来自阅读的收藏；标签、备注和其他类型的收藏在收藏模块中管理。</Notice>
+              <div className="mt-3">
+                <CollectList filter={{ source: 'rss' }} view="compact" emptyText="还没有从阅读收藏的文章" activeId={activeCollectId} onOpen={openCollected} />
+              </div>
+            </div>
+          ) : (
           <ArticleList
             title={listTitle}
             state={list}
@@ -478,6 +497,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
             onRefresh={refresh}
             onShowNew={loadList}
           />
+          )}
         </div>
         <div className={`h-full min-w-0 flex-1 bg-canvas ${activeId ? 'block' : 'hidden xl:block'}`}>
           {activeId ? (
@@ -578,7 +598,6 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
           )}
         </div>
       </div>
-      )}
       {toolbar}
       {companion && activeId && !wide && (
         <>

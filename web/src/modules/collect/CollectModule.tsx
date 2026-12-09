@@ -85,11 +85,17 @@ export function CollectList({
   view = 'cards',
   selectable,
   emptyText = '这里还没有收藏',
+  activeId,
+  onOpen,
 }: {
   filter: CollectFilter
   view?: 'cards' | 'compact'
   selectable?: boolean
   emptyText?: string
+  /** Highlighted item (host shows it next to the list). */
+  activeId?: string
+  /** Replaces the default (detail drawer) when an item is clicked. */
+  onOpen?: (it: CollectItem) => void
 }) {
   const { notify } = useShell()
   const tags = useCollectTags()
@@ -191,7 +197,7 @@ export function CollectList({
               selected={sel.has(it.id)}
               selecting={selecting}
               onToggle={selectable ? () => toggle(it.id) : undefined}
-              onOpen={() => openCollectItem(it.id)}
+              onOpen={() => (onOpen ? onOpen(it) : openCollectItem(it.id))}
               onTag={(t) => (window.location.hash = '#collect/tag:' + t)}
             />
           ))}
@@ -203,10 +209,10 @@ export function CollectList({
               key={it.id}
               item={it}
               tags={tagMap}
-              selected={sel.has(it.id)}
+              selected={sel.has(it.id) || (!selectable && !!activeId && activeId === it.id)}
               selecting={selecting}
               onToggle={selectable ? () => toggle(it.id) : undefined}
-              onOpen={() => openCollectItem(it.id)}
+              onOpen={() => (onOpen ? onOpen(it) : openCollectItem(it.id))}
             />
           ))}
         </div>

@@ -244,6 +244,8 @@ export const collectApi = {
   update: (id: string, p: CollectPatch) => api<CollectItem>(`/api/collect/items/${encodeURIComponent(id)}`, { method: 'PATCH', ...J(p) }),
   remove: (id: string) => api(`/api/collect/items/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   batch: (b: { ids: string[]; op: string; tags?: string[]; tag_ids?: string[] }) => api<{ changed: number }>('/api/collect/items/batch', { method: 'POST', ...J(b) }),
+  /** Local RSS article an rss:* item was collected from (404 when this device does not have it). */
+  rssArticle: (id: string) => api<{ article_id: string }>(`/api/collect/items/${encodeURIComponent(id)}/rss-article`),
   mergeInto: (id: string, target: string) => api<CollectItem>(`/api/collect/items/${encodeURIComponent(id)}/merge`, { method: 'POST', ...J({ target }) }),
   refreshMeta: (id: string) => api<CollectItem>(`/api/collect/items/${encodeURIComponent(id)}/refresh-meta`, { method: 'POST' }),
   snapshot: (id: string) => api<{ html: string }>(`/api/collect/items/${encodeURIComponent(id)}/snapshot`),
@@ -309,6 +311,31 @@ export function openQuickCollect(req: QuickCollectRequest = {}) {
 
 export function openCollectItem(id: string) {
   window.dispatchEvent(new CustomEvent<string>(EDIT_COLLECT_EVENT, { detail: id }))
+}
+
+/** Whether an item was collected from the 阅读 module (it can be opened in the reader). */
+export const isRSSItem = (it: Pick<CollectItem, 'source'>) => sourceKey(it.source) === 'rss' && it.source.length > 4
+
+const rssArticleCache = new Map<string, string | null>()
+
+/** Resolves the local article of an rss:* item (null when this device does not have it). */
+export async function resolveRSSArticle(it: Pick<CollectItem, 'id' | 'source'>): Promise<string | null> {
+  if (!isRSSItem(it)) return null
+  const hit = rssArticleCache.get(it.id)
+  if (hit) return hit
+  try {
+    const r = await collectApi.rssArticle(it.id)
+    rssArticleCache.set(it.id, r.article_id)
+    return r.article_id
+  } catch {
+    // Not cached: the article may arrive later (feed refresh / sync).
+    return null
+  }
+}
+
+/** Opens a local RSS article in the 阅读 module, under its 收藏 view. */
+export function openRSSArticle(articleId: string) {
+  window.location.hash = `#rss/starred/${articleId}`
 }
 
 /** Parses "mod+shift+s" style hotkeys. */

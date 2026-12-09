@@ -2077,6 +2077,48 @@ func (s *Store) RSSArticleCollectSource(articleID string) (string, error) {
 	return CollectRSSSource(kind, feedURL, guid), nil
 }
 
+// RSSArticleForCollectSource resolves an "rss:<natural id>" collect source back to the local article ID.
+// The natural ID is a hash of (feed kind, feed URL, guid), so candidates matching the item's URL or title
+// are checked first and the whole table only as a fallback. ErrNotFound when this device does not have
+// the article (feed not subscribed here, or the article was pruned).
+func (s *Store) RSSArticleForCollectSource(src, link, title string) (string, error) {
+	if !strings.HasPrefix(src, "rss:") || len(src) <= len("rss:") {
+		return "", ErrNotFound
+	}
+	scan := func(query string, args ...any) (string, error) {
+		rows, err := s.db.Query(query, args...)
+		if err != nil {
+			return "", err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, kind, feedURL, guid string
+			if err := rows.Scan(&id, &kind, &feedURL, &guid); err != nil {
+				return "", err
+			}
+			if CollectRSSSource(kind, feedURL, guid) == src {
+				return id, nil
+			}
+		}
+		return "", rows.Err()
+	}
+	const sel = `SELECT a.id, f.kind, f.url, a.guid FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id`
+	if link != "" || title != "" {
+		id, err := scan(sel+` WHERE (?<>'' AND a.url=?) OR (?<>'' AND a.title=?)`, link, link, title, title)
+		if err != nil || id != "" {
+			return id, err
+		}
+	}
+	id, err := scan(sel)
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		return "", ErrNotFound
+	}
+	return id, nil
+}
+
 // RSSArticleCollect builds the collect payload of a local article plus its best HTML body (snapshot).
 func (s *Store) RSSArticleCollect(articleID string) (CollectItemInput, string, error) {
 	a, err := s.GetRSSArticle(articleID)

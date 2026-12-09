@@ -35,12 +35,15 @@ import {
   detectKind,
   fmtDate,
   hostOf,
+  isRSSItem,
   isURL,
   itemTitle,
   KIND_META,
   KINDS,
   kindForFile,
   NOTE_MAX,
+  openRSSArticle,
+  resolveRSSArticle,
   SOURCE_LABEL,
   sourceKey,
   videoRef,
@@ -414,7 +417,29 @@ function FileMissing({ item, onPulled }: { item: CollectItem; onPulled: () => vo
   )
 }
 
-export function ItemPreview({ item, onChanged }: { item: CollectItem; onChanged: () => void }) {
+/** Local RSS article of an item collected from 阅读: undefined while resolving, null when absent here. */
+export function useRSSArticle(item: Pick<CollectItem, 'id' | 'source'> | null): string | null | undefined {
+  const { enabled } = useFeatures()
+  const [aid, setAid] = useState<string | null | undefined>(undefined)
+  const id = item?.id || ''
+  const src = item?.source || ''
+  const on = enabled('rss')
+  useEffect(() => {
+    if (!id || !on || !isRSSItem({ source: src })) {
+      setAid(null)
+      return
+    }
+    let live = true
+    setAid(undefined)
+    resolveRSSArticle({ id, source: src }).then((a) => live && setAid(a))
+    return () => {
+      live = false
+    }
+  }, [id, src, on])
+  return aid
+}
+
+export function ItemPreview({ item, onChanged, onReader }: { item: CollectItem; onChanged: () => void; onReader?: () => void }) {
   const audio = useAudioPlayer()
   const video = useVideoPlayer()
   const [snapshot, setSnapshot] = useState<string | null>(null)
@@ -501,20 +526,32 @@ export function ItemPreview({ item, onChanged }: { item: CollectItem; onChanged:
     )
   }
 
-  // link
+  // link (articles collected from 阅读 open in the reader; others open the original page)
+  const cardBody = (
+    <>
+      {cover && <img src={cover} alt="" referrerPolicy="no-referrer" className="aspect-[2/1] w-full object-cover" />}
+      <div className="p-3">
+        <div className="flex items-center gap-1.5 text-[12px] text-muted">
+          <Favicon item={item} />
+          {onReader ? item.source_label || item.meta?.site || hostOf(item.url) : item.meta?.site || hostOf(item.url)}
+          {onReader ? <BookOpen className="h-3 w-3" /> : <ExternalLink className="h-3 w-3" />}
+        </div>
+        {item.content && <div className="mt-1 line-clamp-4 text-[13px] text-body">{item.content}</div>}
+      </div>
+    </>
+  )
+  const cardClass = 'block w-full overflow-hidden rounded-lg border border-hairline text-left hover:border-hairline-strong'
   return (
     <div className="space-y-3">
-      <a href={item.url} target="_blank" rel="noopener noreferrer" className="block overflow-hidden rounded-lg border border-hairline hover:border-hairline-strong">
-        {cover && <img src={cover} alt="" referrerPolicy="no-referrer" className="aspect-[2/1] w-full object-cover" />}
-        <div className="p-3">
-          <div className="flex items-center gap-1.5 text-[12px] text-muted">
-            <Favicon item={item} />
-            {item.meta?.site || hostOf(item.url)}
-            <ExternalLink className="h-3 w-3" />
-          </div>
-          {item.content && <div className="mt-1 line-clamp-4 text-[13px] text-body">{item.content}</div>}
-        </div>
-      </a>
+      {onReader ? (
+        <button type="button" className={cardClass} title="在阅读中打开" onClick={onReader}>
+          {cardBody}
+        </button>
+      ) : (
+        <a href={item.url} target="_blank" rel="noopener noreferrer" className={cardClass}>
+          {cardBody}
+        </a>
+      )}
       {item.has_snapshot &&
         (snapshot === null ? (
           <button type="button" className="ui-btn" onClick={() => collectApi.snapshot(item.id).then((r) => setSnapshot(r.html), () => setSnapshot(''))}>
@@ -556,6 +593,7 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
   const [busy, setBusy] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const dirtyRef = useRef(false)
+  const readerId = useRSSArticle(item && item !== 'missing' ? item : null)
 
   const load = useCallback(() => {
     collectApi.get(id).then(
@@ -645,6 +683,12 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
       setBusy('')
     }
   }
+  const openReader = async () => {
+    if (!readerId) return
+    if (dirty) await save()
+    onClose()
+    openRSSArticle(readerId)
+  }
   const links = item.note_links || []
   const derived = links.filter((l) => l.kind === 'derived')
   const embeds = links.filter((l) => l.kind === 'embed' && !derived.some((d) => d.note_id === l.note_id))
@@ -675,8 +719,16 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
       }
     >
       <div className="space-y-4">
-        <ItemPreview item={item} onChanged={load} />
+        <ItemPreview item={item} onChanged={load} onReader={readerId ? openReader : undefined} />
+        {readerId === null && isRSSItem(item) && enabled('rss') && (
+          <p className="text-[12px] text-muted">本机阅读里没有这篇文章（未订阅该源或文章已被清理），可以阅读快照或打开原链接。</p>
+        )}
         <div className="flex flex-wrap gap-1.5">
+          {readerId && (
+            <button type="button" className="ui-btn ui-btn-sm ui-btn-primary" onClick={openReader}>
+              <BookOpen className="h-3 w-3" /> 在阅读中打开
+            </button>
+          )}
           {item.url && (
             <a href={item.url} target="_blank" rel="noopener noreferrer" className="ui-btn ui-btn-sm">
               <ExternalLink className="h-3 w-3" /> 打开原链接
