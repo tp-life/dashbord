@@ -35,11 +35,29 @@ const (
 // Detector infers build settings for a directory (the deploy module's detection).
 type Detector func(dir string) (serviceType, buildCommand string)
 
+// LocalDetectInfo holds full deployment metadata inferred from a local directory or single file.
+type LocalDetectInfo struct {
+	Name                string
+	Slug                string
+	ServiceType         string
+	Framework           string
+	BuildCommand        string
+	ArtifactMappings    []store.ArtifactMapping
+	DefaultExecStart    string
+	PostExtractCmd      string
+	DefaultRemoteDir    string
+	DefaultDockerConfig store.DockerConfig
+}
+
+// PathDetector inspects any local directory or file (Git or non-Git) and returns deployment defaults.
+type PathDetector func(path string) (LocalDetectInfo, error)
+
 // Module implements module.Module and module.Summarizer.
 type Module struct {
-	st     *store.Store
-	Events *events.Bus
-	Detect Detector
+	st         *store.Store
+	Events     *events.Bus
+	Detect     Detector
+	DetectPath PathDetector
 	// ProxyResolver returns proxyd's mixed HTTP/SOCKS5 address ("host:port") when enabled.
 	ProxyResolver func(ctx context.Context) (string, error)
 	// Loc is the time zone all-day tasks and milestones are laid out in.
@@ -92,6 +110,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Get("/projects-hub", m.handleList)
 	r.Post("/projects-hub/scan", m.handleScan)
 	r.Post("/projects-hub/import", m.handleImport)
+	r.Post("/projects-hub/import-local", m.handleImportLocal)
 	r.Post("/projects-hub/refresh", m.handleRefreshAll)
 	r.Put("/projects-hub/{id}/meta", m.handleMeta)
 	r.Post("/projects-hub/{id}/refresh", m.handleRefresh)
@@ -186,10 +205,19 @@ func (m *Module) Refresh(ctx context.Context, p *store.Project) *store.GitSnapsh
 			snap.Error = "未设置本地目录"
 		}
 	default:
-		if _, err := os.Stat(dir); err != nil {
-			snap.Error = "本地目录不存在：" + dir
+		fi, err := os.Stat(dir)
+		if err != nil {
+			snap.Error = "本地路径不存在：" + dir
+		} else if !fi.IsDir() {
+			// Single-file local deploy project (e.g. compiled binary): normal state without Git.
+			snap.IsRepo = false
 		} else if st, err := gitStatus(ctx, dir); err != nil {
-			snap.Error = err.Error()
+			if errors.Is(err, errNotRepo) {
+				// Plain local directory (e.g. compiled dist folder): normal state without Git.
+				snap.IsRepo = false
+			} else {
+				snap.Error = err.Error()
+			}
 		} else {
 			snap = st.GitSnapshot
 			m.syncRemote(ctx, p, dir)
@@ -417,8 +445,9 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleScan(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Root  string `json:"root"`
-		Depth int    `json:"depth"`
+		Root          string `json:"root"`
+		Depth         int    `json:"depth"`
+		IncludeNonGit *bool  `json:"include_non_git"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -433,7 +462,11 @@ func (m *Module) handleScan(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("目录不存在：%s", root))
 		return
 	}
-	cands, truncated := scanRepos(root, in.Depth)
+	includeNonGit := true
+	if in.IncludeNonGit != nil {
+		includeNonGit = *in.IncludeNonGit
+	}
+	cands, truncated := scanProjects(root, in.Depth, includeNonGit)
 	list, _ := m.st.ListProjects()
 	for i := range cands {
 		for _, p := range list {
@@ -481,20 +514,184 @@ func (m *Module) handleImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// handleImportLocal registers any existing local directory or single file (e.g. compiled binary or
+// Node dist/ folder) as a project without requiring a .git repository.
+func (m *Module) handleImportLocal(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Path                string                  `json:"path"`
+		Name                string                  `json:"name"`
+		Slug                string                  `json:"slug"`
+		ServiceType         string                  `json:"service_type"`
+		Description         string                  `json:"description"`
+		BuildCommand        *string                 `json:"build_command"`
+		ArtifactMappings    []store.ArtifactMapping `json:"artifact_mappings"`
+		IgnorePatterns      []string                `json:"ignore_patterns"`
+		DefaultRemoteDir    string                  `json:"default_remote_dir"`
+		DefaultExecStart    *string                 `json:"default_exec_start"`
+		PostExtractCmd      *string                 `json:"post_extract_cmd"`
+		DefaultDockerConfig *store.DockerConfig     `json:"default_docker_config"`
+		Kind                string                  `json:"kind"` // default "deploy"
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	pPath := expandHome(in.Path)
+	if pPath == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("请选择本地目录或文件路径"))
+		return
+	}
+	fi, err := os.Stat(pPath)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("本地路径不存在：%s", pPath))
+		return
+	}
+
+	// If this exact path is already managed, return it cleanly.
+	existing, _ := m.st.ListProjects()
+	for i := range existing {
+		if sameDir(pPath, expandHome(existing[i].LocalDir)) {
+			m.Refresh(r.Context(), &existing[i])
+			writeJSON(w, http.StatusOK, map[string]any{"project": &existing[i], "existed": true})
+			return
+		}
+	}
+
+	var det LocalDetectInfo
+	if m.DetectPath != nil {
+		if d, derr := m.DetectPath(pPath); derr == nil {
+			det = d
+		}
+	}
+	if det.Name == "" {
+		det.Name = baseName(pPath)
+	}
+	if det.ServiceType == "" {
+		if !fi.IsDir() {
+			det.ServiceType = "binary"
+		} else {
+			det.ServiceType = "script"
+		}
+	}
+	if len(det.ArtifactMappings) == 0 {
+		if !fi.IsDir() {
+			det.ArtifactMappings = []store.ArtifactMapping{{Source: ".", Target: baseName(pPath), Executable: det.ServiceType == "binary"}}
+		} else {
+			det.ArtifactMappings = []store.ArtifactMapping{{Source: ".", Target: ".", Executable: false}}
+		}
+	}
+	if !fi.IsDir() && det.DefaultExecStart == "" && det.ServiceType == "binary" {
+		det.DefaultExecStart = "./" + baseName(pPath)
+	}
+
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = det.Name
+	}
+	slug, err := m.st.UniqueProjectSlug(strings.TrimSpace(in.Slug), name)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	svcType := strings.TrimSpace(in.ServiceType)
+	if svcType == "" {
+		svcType = det.ServiceType
+	}
+	kind := strings.TrimSpace(in.Kind)
+	if kind != store.ProjectKindCode {
+		kind = store.ProjectKindDeploy
+	}
+	desc := strings.TrimSpace(in.Description)
+	if desc == "" {
+		desc = det.Framework
+	}
+	buildCmd := det.BuildCommand
+	if in.BuildCommand != nil {
+		buildCmd = *in.BuildCommand
+	}
+	mappings := det.ArtifactMappings
+	if in.ArtifactMappings != nil {
+		mappings = in.ArtifactMappings
+	}
+	execStart := det.DefaultExecStart
+	if in.DefaultExecStart != nil {
+		execStart = strings.TrimSpace(*in.DefaultExecStart)
+	}
+	postExtract := det.PostExtractCmd
+	if in.PostExtractCmd != nil {
+		postExtract = strings.TrimSpace(*in.PostExtractCmd)
+	}
+	remoteDir := strings.TrimSpace(in.DefaultRemoteDir)
+	if remoteDir == "" {
+		remoteDir = "/opt/dashbord/apps/" + slug
+	}
+	dockerCfg := det.DefaultDockerConfig
+	if in.DefaultDockerConfig != nil {
+		dockerCfg = *in.DefaultDockerConfig
+	}
+
+	proj := store.Project{
+		Name:                name,
+		Slug:                slug,
+		ServiceType:         svcType,
+		Description:         desc,
+		LocalDir:            pPath,
+		BuildCommand:        buildCmd,
+		ArtifactMappings:    mappings,
+		IgnorePatterns:      in.IgnorePatterns,
+		DefaultRemoteDir:    remoteDir,
+		DefaultExecStart:    execStart,
+		PostExtractCmd:      postExtract,
+		DefaultDockerConfig: dockerCfg,
+		Kind:                kind,
+	}
+	created, err := m.st.CreateProject(proj)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	// If the chosen directory itself happens to be a git repo root, attach its remote metadata too.
+	if fi.IsDir() {
+		if info, gerr := gitRepoInfo(r.Context(), pPath); gerr == nil && sameDir(pPath, info.Root) {
+			if updated, uerr := m.st.UpdateProjectMeta(created.ID, store.ProjectMeta{
+				RepoRemote: &info.Remote, GithubRepo: &info.GithubRepo, DefaultBranch: &info.DefaultBranch,
+			}); uerr == nil {
+				created = updated
+			}
+		}
+	}
+	m.Refresh(r.Context(), created)
+	m.changed("添加了本地项目 " + created.Name)
+	writeJSON(w, http.StatusCreated, map[string]any{"project": created, "existed": false})
+}
+
 func (m *Module) importOne(ctx context.Context, dir string, existing []store.Project) importResult {
 	res := importResult{Dir: dir}
-	info, err := gitRepoInfo(ctx, dir)
-	if err != nil {
-		res.Error = err.Error()
+	fi, statErr := os.Stat(dir)
+	if statErr != nil {
+		res.Error = fmt.Sprintf("本地路径不存在：%s", dir)
 		return res
 	}
-	dir = info.Root
-	res.Dir = dir
+
+	var info *RepoInfo
+	isGitRepo := false
+	if fi.IsDir() {
+		if gi, err := gitRepoInfo(ctx, dir); err == nil {
+			info = gi
+			dir = gi.Root
+			res.Dir = dir
+			isGitRepo = true
+		} else if !errors.Is(err, errNotRepo) {
+			res.Error = err.Error()
+			return res
+		}
+	}
+
 	for i := range existing {
 		if sameDir(dir, expandHome(existing[i].LocalDir)) {
 			res.Project, res.Existed = &existing[i], true
 			// Fill in repository metadata a deploy project did not have yet.
-			if existing[i].RepoRemote == "" && info.Remote != "" {
+			if isGitRepo && existing[i].RepoRemote == "" && info.Remote != "" {
 				if p, err := m.st.UpdateProjectMeta(existing[i].ID, store.ProjectMeta{
 					RepoRemote: &info.Remote, GithubRepo: &info.GithubRepo, DefaultBranch: &info.DefaultBranch,
 				}); err == nil {
@@ -505,24 +702,91 @@ func (m *Module) importOne(ctx context.Context, dir string, existing []store.Pro
 			return res
 		}
 	}
-	name := baseName(dir)
-	slug, err := m.st.UniqueProjectSlug("", name)
+
+	if isGitRepo {
+		name := baseName(dir)
+		slug, err := m.st.UniqueProjectSlug("", name)
+		if err != nil {
+			res.Error = err.Error()
+			return res
+		}
+		p := store.Project{Name: name, Slug: slug, LocalDir: dir, Kind: store.ProjectKindCode, ServiceType: "script"}
+		if m.Detect != nil {
+			p.ServiceType, p.BuildCommand = m.Detect(dir)
+		}
+		created, err := m.st.CreateProject(p)
+		if err != nil {
+			res.Error = err.Error()
+			return res
+		}
+		created, err = m.st.UpdateProjectMeta(created.ID, store.ProjectMeta{
+			RepoRemote: &info.Remote, GithubRepo: &info.GithubRepo, DefaultBranch: &info.DefaultBranch,
+		})
+		if err != nil {
+			res.Error = err.Error()
+			return res
+		}
+		m.Refresh(ctx, created)
+		res.Project = created
+		return res
+	}
+
+	// Non-Git local directory or single file (e.g. compiled dist/ or pre-built binary):
+	// import directly as a deployable local project without requiring .git.
+	var det LocalDetectInfo
+	if m.DetectPath != nil {
+		if d, derr := m.DetectPath(dir); derr == nil {
+			det = d
+		}
+	}
+	name := det.Name
+	if name == "" {
+		name = baseName(dir)
+	}
+	slug, err := m.st.UniqueProjectSlug(det.Slug, name)
 	if err != nil {
 		res.Error = err.Error()
 		return res
 	}
-	p := store.Project{Name: name, Slug: slug, LocalDir: dir, Kind: store.ProjectKindCode, ServiceType: "script"}
-	if m.Detect != nil {
-		p.ServiceType, p.BuildCommand = m.Detect(dir)
+	svcType := det.ServiceType
+	if svcType == "" {
+		if !fi.IsDir() {
+			svcType = "binary"
+		} else {
+			svcType = "script"
+		}
+	}
+	mappings := det.ArtifactMappings
+	if len(mappings) == 0 {
+		if !fi.IsDir() {
+			mappings = []store.ArtifactMapping{{Source: ".", Target: baseName(dir), Executable: svcType == "binary"}}
+		} else {
+			mappings = []store.ArtifactMapping{{Source: ".", Target: ".", Executable: false}}
+		}
+	}
+	execStart := det.DefaultExecStart
+	if !fi.IsDir() && execStart == "" && svcType == "binary" {
+		execStart = "./" + baseName(dir)
+	}
+	remoteDir := det.DefaultRemoteDir
+	if remoteDir == "" {
+		remoteDir = "/opt/dashbord/apps/" + slug
+	}
+	p := store.Project{
+		Name:                name,
+		Slug:                slug,
+		ServiceType:         svcType,
+		Description:         det.Framework,
+		LocalDir:            dir,
+		BuildCommand:        det.BuildCommand,
+		ArtifactMappings:    mappings,
+		DefaultRemoteDir:    remoteDir,
+		DefaultExecStart:    execStart,
+		PostExtractCmd:      det.PostExtractCmd,
+		DefaultDockerConfig: det.DefaultDockerConfig,
+		Kind:                store.ProjectKindDeploy,
 	}
 	created, err := m.st.CreateProject(p)
-	if err != nil {
-		res.Error = err.Error()
-		return res
-	}
-	created, err = m.st.UpdateProjectMeta(created.ID, store.ProjectMeta{
-		RepoRemote: &info.Remote, GithubRepo: &info.GithubRepo, DefaultBranch: &info.DefaultBranch,
-	})
 	if err != nil {
 		res.Error = err.Error()
 		return res
@@ -575,7 +839,9 @@ func (m *Module) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("项目没有设置本地目录"))
 		return
 	}
-	m.syncRemote(r.Context(), p, dir)
+	if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+		m.syncRemote(r.Context(), p, dir)
+	}
 	m.Refresh(r.Context(), p)
 	writeJSON(w, http.StatusOK, p)
 }
@@ -590,8 +856,26 @@ func (m *Module) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		m.Refresh(r.Context(), p)
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("本地路径不存在：%s", dir))
+		return
+	}
+	if !fi.IsDir() {
+		snap := store.GitSnapshot{IsRepo: false, CheckedAt: time.Now().UTC()}
+		m.store(r.Context(), p, &snap, dir)
+		writeJSON(w, http.StatusOK, &Status{GitSnapshot: snap, Files: []FileChange{}})
+		return
+	}
 	st, err := gitStatus(r.Context(), dir)
 	if err != nil {
+		if errors.Is(err, errNotRepo) {
+			snap := store.GitSnapshot{IsRepo: false, CheckedAt: time.Now().UTC()}
+			m.store(r.Context(), p, &snap, dir)
+			writeJSON(w, http.StatusOK, &Status{GitSnapshot: snap, Files: []FileChange{}})
+			return
+		}
 		m.Refresh(r.Context(), p)
 		gitHTTPErr(w, err)
 		return

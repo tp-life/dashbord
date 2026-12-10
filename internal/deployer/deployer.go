@@ -142,19 +142,28 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *store.
 	overridePath := expandHome(strings.TrimSpace(opts.OverridePath))
 	workDir := expandHome(strings.TrimSpace(project.LocalDir))
 
+	var workDirIsFile bool
+	var workDirInfo os.FileInfo
 	if overridePath != "" {
 		if _, err := os.Stat(overridePath); err != nil {
 			return nil, fmt.Errorf("指定的本机路径不存在或不可访问: %s", overridePath)
 		}
 	} else if workDir != "" {
-		if st, err := os.Stat(workDir); err != nil || !st.IsDir() {
-			return nil, fmt.Errorf("本地项目目录不存在或不可访问: %s", workDir)
+		st, err := os.Stat(workDir)
+		if err != nil {
+			return nil, fmt.Errorf("本地项目路径不存在或不可访问: %s", workDir)
 		}
+		workDirInfo = st
+		workDirIsFile = !st.IsDir()
 	}
 
 	// Step 1: Run local build command if configured and not skipped
 	if !opts.SkipBuild && overridePath == "" && strings.TrimSpace(project.BuildCommand) != "" {
-		logf("build", "开始在本地目录 %s 执行构建 (TARGET_OS=%s, TARGET_ARCH=%s)...", workDir, targetOS, targetArch)
+		cmdWorkDir := workDir
+		if workDirIsFile {
+			cmdWorkDir = filepath.Dir(workDir)
+		}
+		logf("build", "开始在本地目录 %s 执行构建 (TARGET_OS=%s, TARGET_ARCH=%s)...", cmdWorkDir, targetOS, targetArch)
 		logf("build", "$ %s", project.BuildCommand)
 
 		// Load the user's shell profile and common toolchain paths (macOS + Linux) so pnpm/nvm/go/cargo/uv work reliably.
@@ -177,8 +186,8 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *store.
 ` + project.BuildCommand
 
 		cmd := exec.CommandContext(ctx, shell, "-c", wrappedCmd)
-		if workDir != "" {
-			cmd.Dir = workDir
+		if cmdWorkDir != "" {
+			cmd.Dir = cmdWorkDir
 		}
 		cmd.Env = append(os.Environ(),
 			"TARGET_OS="+targetOS,
@@ -252,10 +261,34 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *store.
 		execFlag := false
 		if !st.IsDir() {
 			target = filepath.Base(overridePath)
-			execFlag = project.ServiceType == "binary"
+			execFlag = project.ServiceType == "binary" || st.Mode().Perm()&0o111 != 0
 		}
 		mappings = []store.ArtifactMapping{{Source: overridePath, Target: target, Executable: execFlag}}
 		packWorkDir = ""
+	} else if workDirIsFile {
+		base := filepath.Base(workDir)
+		defaultExec := project.ServiceType == "binary" || (workDirInfo != nil && workDirInfo.Mode().Perm()&0o111 != 0)
+		if len(project.ArtifactMappings) == 0 {
+			mappings = []store.ArtifactMapping{{Source: workDir, Target: base, Executable: defaultExec}}
+			packWorkDir = ""
+		} else {
+			mappings = make([]store.ArtifactMapping, 0, len(project.ArtifactMappings))
+			for _, m := range project.ArtifactMappings {
+				src := strings.TrimSpace(m.Source)
+				tgt := strings.TrimSpace(m.Target)
+				if src == "" || src == "." {
+					m.Source = workDir
+					if tgt == "" || tgt == "." {
+						m.Target = base
+					}
+					if defaultExec {
+						m.Executable = true
+					}
+				}
+				mappings = append(mappings, m)
+			}
+			packWorkDir = filepath.Dir(workDir)
+		}
 	} else {
 		mappings = project.ArtifactMappings
 		if len(mappings) == 0 && workDir != "" {
@@ -282,7 +315,10 @@ func (e *Engine) BuildAndArchiveWithOptions(ctx context.Context, project *store.
 		return nil, err
 	}
 	archiveHash, _ := fileSHA256(archivePath)
-	gitCommit := detectGitCommit(workDir)
+	gitCommit := ""
+	if !workDirIsFile {
+		gitCommit = detectGitCommit(workDir)
+	}
 
 	arch := store.JoinPlatform(targetOS, targetArch)
 	if project.ServiceType == "frontend" || project.ServiceType == "script" || project.ServiceType == "docker" {
@@ -1800,6 +1836,9 @@ func extractZipLocal(srcPath, destDir string) error {
 
 func detectGitCommit(dir string) string {
 	if dir == "" {
+		return ""
+	}
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 		return ""
 	}
 	cmd := exec.Command("git", "log", "-1", "--pretty=format:%h %s")

@@ -220,20 +220,27 @@ func (m *Module) handleOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := dir
+	workDir := dir
+	if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
+		workDir = filepath.Dir(dir)
+		if in.Opener == "terminal" || in.Opener == "files" {
+			target = workDir
+		}
+	}
 	if in.Path != "" {
-		rel, err := repoPath(dir, in.Path)
+		rel, err := repoPath(workDir, in.Path)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		target = filepath.Join(dir, filepath.FromSlash(rel))
+		target = filepath.Join(workDir, filepath.FromSlash(rel))
 	}
-	argv, err := m.openCommand(in.Opener, dir, target)
+	argv, err := m.openCommand(in.Opener, workDir, target)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := launchDetached(argv, dir); err != nil {
+	if err := launchDetached(argv, workDir); err != nil {
 		writeErr(w, http.StatusBadGateway, fmt.Errorf("启动失败：%w", err))
 		return
 	}

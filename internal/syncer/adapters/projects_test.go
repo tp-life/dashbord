@@ -447,3 +447,112 @@ func TestProjectsOfflineNewerEditAndDeletePropagation(t *testing.T) {
 		t.Fatalf("expected 0 bytes after project deletion convergence, got %d", be.UploadedBytes)
 	}
 }
+
+func TestProjectsLocalNonGitDeploySyncAndSnapshotRoundTrip(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Projects: true}
+	devA := newProjectsTestDevice(t, be, "Mac-A", mods)
+	devB := newProjectsTestDevice(t, be, "Linux-B", mods)
+	ctx := context.Background()
+
+	// Device A creates a non-Git single-binary deploy project and a non-Git compiled Node dist project.
+	// Portable ArtifactMappings use "." (no machine-local absolute paths), while LocalDir stays device-local.
+	binProj, err := devA.st.CreateProject(store.Project{
+		Name:             "Edge Binary",
+		Slug:             "edge-binary",
+		ServiceType:      "binary",
+		LocalDir:         "/Users/alice/bin/edge-server",
+		BuildCommand:     "",
+		ArtifactMappings: []store.ArtifactMapping{{Source: ".", Target: "edge-server", Executable: true}},
+		IgnorePatterns:   []string{},
+		DefaultRemoteDir: "/opt/dashbord/apps/edge-binary",
+		DefaultExecStart: "./edge-server --port 9000",
+		Kind:             store.ProjectKindDeploy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	distProj, err := devA.st.CreateProject(store.Project{
+		Name:             "Billing Dist",
+		Slug:             "billing-dist",
+		ServiceType:      "script",
+		LocalDir:         "/Users/alice/work/billing/dist",
+		BuildCommand:     "",
+		ArtifactMappings: []store.ArtifactMapping{{Source: ".", Target: ".", Executable: false}},
+		IgnorePatterns:   []string{".DS_Store"},
+		DefaultRemoteDir: "/opt/dashbord/apps/billing-dist",
+		DefaultExecStart: "node main.js",
+		Kind:             store.ProjectKindDeploy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Device B receives both deploy configs cleanly, with machine-local LocalDir empty (never leaked from A).
+	gotBinB, err := devB.st.GetProject(binProj.ID)
+	if err != nil {
+		t.Fatalf("binProj missing on B: %v", err)
+	}
+	if gotBinB.LocalDir != "" {
+		t.Fatalf("machine-local LocalDir must not sync to B, got %q", gotBinB.LocalDir)
+	}
+	if gotBinB.ServiceType != "binary" || gotBinB.DefaultExecStart != "./edge-server --port 9000" || gotBinB.BuildCommand != "" {
+		t.Fatalf("binary deploy config mismatch on B: %+v", gotBinB)
+	}
+	if len(gotBinB.ArtifactMappings) != 1 || gotBinB.ArtifactMappings[0].Source != "." || gotBinB.ArtifactMappings[0].Target != "edge-server" || !gotBinB.ArtifactMappings[0].Executable {
+		t.Fatalf("portable artifact mappings mismatch on B: %+v", gotBinB.ArtifactMappings)
+	}
+	if len(gotBinB.IgnorePatterns) != 0 {
+		t.Fatalf("explicit empty ignore_patterns should round-trip as empty, got %+v", gotBinB.IgnorePatterns)
+	}
+
+	gotDistB, err := devB.st.GetProject(distProj.ID)
+	if err != nil {
+		t.Fatalf("distProj missing on B: %v", err)
+	}
+	if gotDistB.LocalDir != "" || gotDistB.DefaultExecStart != "node main.js" || gotDistB.RepoRemote != "" {
+		t.Fatalf("dist deploy config mismatch on B: %+v", gotDistB)
+	}
+
+	// Device B binds its own Linux local path; re-syncing must NOT overwrite A's LocalDir and must upload 0 bytes.
+	if _, err := devB.st.BindProjectLocal(binProj.ID, "/home/bob/releases/edge-server", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	be.ResetStats()
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 bytes uploaded after local-only bind & convergence, got %d", be.UploadedBytes)
+	}
+	gotBinA, _ := devA.st.GetProject(binProj.ID)
+	if gotBinA.LocalDir != "/Users/alice/bin/edge-server" {
+		t.Fatalf("A's LocalDir should remain intact, got %q", gotBinA.LocalDir)
+	}
+
+	// Snapshot round-trip via RestoreSnapshot on a fresh device C.
+	devC := newProjectsTestDevice(t, be, "Device-C", mods)
+	adapterA := adapters.NewProjectsAdapter(devA.st)
+	records, err := adapterA.ExportAll(ctx, syncer.ExportOpts{IncludeCredentials: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapterC := adapters.NewProjectsAdapter(devC.st)
+	if _, err := adapterC.RestoreSnapshot(ctx, records, syncer.ApplyOpts{IncludeCredentials: false}); err != nil {
+		t.Fatalf("RestoreSnapshot failed: %v", err)
+	}
+	gotBinC, err := devC.st.GetProject(binProj.ID)
+	if err != nil || gotBinC.DefaultExecStart != "./edge-server --port 9000" || gotBinC.LocalDir != "" {
+		t.Fatalf("snapshot restore mismatch on C: err=%v proj=%+v", err, gotBinC)
+	}
+}

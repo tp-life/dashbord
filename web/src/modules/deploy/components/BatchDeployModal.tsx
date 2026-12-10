@@ -50,7 +50,7 @@ export function BatchDeployModal({
     setSelectedIds(ids)
     setFilterDepId('all')
     setIncremental(false)
-    setMode(project.service_type === 'legacy' ? 'config_sync' : 'build')
+    setMode(project.service_type === 'legacy' ? 'config_sync' : project.build_command?.trim() ? 'build' : 'skip_build')
     api<Artifact[]>(`/api/projects/${project.id}/artifacts`)
       .then((list) => {
         setArtifacts(list)
@@ -70,7 +70,7 @@ export function BatchDeployModal({
       setSummary(null)
       setRunning(false)
       if (autoStart && ids.length > 0) {
-        startBatch(ids, 'rolling', true, 'build', '')
+        startBatch(ids, 'rolling', true, project.build_command?.trim() ? 'build' : 'skip_build', '')
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -291,7 +291,7 @@ export function BatchDeployModal({
                 className="ui-select"
               >
                 <option value="build">统一构建并分发全部实例</option>
-                <option value="skip_build">跳过构建直接同步目录</option>
+                <option value="skip_build">免构建直接上传本地文件 / 目录</option>
                 {artifacts.length > 0 && <option value="artifact">分发已有本地产物包</option>}
                 <option value="config_sync">仅同步环境变量 / 配置并重启</option>
               </select>

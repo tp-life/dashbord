@@ -617,6 +617,7 @@ export function useDeployController(
           onOpenEnv={(dep, project) => setEnvTarget({ kind: 'deployment', deployment: dep, project })}
           onOpenLogs={setLogTarget}
           onOpenCaddy={setCaddyTarget}
+          onOpenQuickDeploy={() => setQuickDeployOpen(true)}
           onRequestConfirm={confirm}
           onNotify={notify}
         />

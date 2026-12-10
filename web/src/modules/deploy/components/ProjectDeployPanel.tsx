@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Edit2, KeyRound, Rocket } from 'lucide-react'
 import type { ConfirmState } from '../../../components/ConfirmModal'
 import type { Deployment, Host, Project } from '../../../types'
-import { Card, Tag } from '../../../ui/kit'
+import { Card, Notice, Tag } from '../../../ui/kit'
 import { DeploymentsPage } from '../pages/DeploymentsPage'
 import { ArtifactLibrary } from './ArtifactLibrary'
 import { ServiceEditorModal, ServiceTypeBadge } from './ServiceEditor'
@@ -77,8 +77,26 @@ export function ProjectDeployPanel(props: ProjectDeployPanelProps) {
 
   const envCount = dp.default_env_vars?.length || 0
   const docker = dp.service_type === 'docker'
+  const isDockerImage = docker && dp.default_docker_config?.deploy_mode === 'image'
+  const missingLocalPath = !dp.local_dir && dp.service_type !== 'legacy' && !isDockerImage
+  const mappingSummary =
+    dp.artifact_mappings?.length > 0
+      ? dp.artifact_mappings.map((m) => `${m.source || '.'} → ${m.target || '.'}${m.executable ? ' (+x)' : ''}`).join('，')
+      : '全部内容 (. → .)'
   return (
     <div className="space-y-5">
+      {missingLocalPath && (
+        <Notice
+          tone="warn"
+          action={
+            <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" onClick={() => setEditing('edit')}>
+              配置本机路径
+            </button>
+          }
+        >
+          当前设备尚未设置本机路径（多端同步不会同步本机路径 local_dir），请配置本机文件或目录后再执行本地部署。
+        </Notice>
+      )}
       <Card
         title="部署配置"
         actions={
@@ -103,7 +121,7 @@ export function ProjectDeployPanel(props: ProjectDeployPanelProps) {
           <dd className="truncate font-mono text-[12px]">{dp.default_remote_dir || '—'}</dd>
           {dp.service_type !== 'legacy' && (
             <>
-              <dt className="text-muted">本机目录</dt>
+              <dt className="text-muted">本机路径</dt>
               <dd className="truncate font-mono text-[12px]" title={dp.local_dir}>
                 {dp.local_dir || '—'}
               </dd>
@@ -111,7 +129,7 @@ export function ProjectDeployPanel(props: ProjectDeployPanelProps) {
               <dd className="truncate font-mono text-[12px]" title={docker ? undefined : dp.build_command}>
                 {docker
                   ? `${dp.default_docker_config?.deploy_mode || 'dockerfile'}${dp.default_docker_config?.image ? ` · ${dp.default_docker_config.image}` : ''}`
-                  : dp.build_command || '不构建，直接同步文件'}
+                  : dp.build_command || '不构建，直接上传本地文件/目录'}
               </dd>
             </>
           )}
@@ -121,8 +139,10 @@ export function ProjectDeployPanel(props: ProjectDeployPanelProps) {
               <dd className="truncate font-mono text-[12px]" title={dp.default_exec_start}>
                 {dp.default_exec_start || '—'}
               </dd>
-              <dt className="text-muted">产物映射</dt>
-              <dd className="text-[12px]">{dp.artifact_mappings?.length || 0} 条</dd>
+              <dt className="text-muted">上传映射</dt>
+              <dd className="truncate font-mono text-[12px]" title={mappingSummary}>
+                {mappingSummary}
+              </dd>
             </>
           )}
           {dp.service_type !== 'legacy' && (

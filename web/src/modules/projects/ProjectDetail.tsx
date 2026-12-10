@@ -83,6 +83,8 @@ export const TABS: { value: DetailTab; label: string }[] = [
 const REPOLESS_TABS: DetailTab[] = ['deploy', 'plan']
 // A remote-reference project (not yet cloned locally): overview, plan, GitHub CI and deploy.
 const REMOTE_REF_TABS: DetailTab[] = ['overview', 'plan', 'ci', 'deploy']
+// A local non-Git project (e.g. compiled binary or dist/ directory): deploy first, plus overview, scripts and plan.
+const LOCAL_NONGIT_TABS: DetailTab[] = ['deploy', 'overview', 'scripts', 'plan']
 
 const OP_LABEL: Record<RemoteOp, string> = { fetch: 'Fetch', pull: 'Pull', push: 'Push' }
 
@@ -112,7 +114,8 @@ export function ProjectDetail({
   const remoteRef = isRemoteRef(project)
   const repoless = !project.local_dir && !remoteRef
   const hasLocal = !!project.local_dir
-  const homeTab: DetailTab = repoless ? 'deploy' : 'overview'
+  const initialLocalNonGit = hasLocal && !remoteRef && !!project.git && !project.git.is_repo && !project.git.error
+  const homeTab: DetailTab = repoless || (project.kind === 'deploy' && initialLocalNonGit) ? 'deploy' : 'overview'
   const [tab, setTab] = useState<DetailTab>(homeTab)
   const [status, setStatus] = useState<GitStatus | null>(null)
   const [statusErr, setStatusErr] = useState('')
@@ -139,7 +142,9 @@ export function ProjectDetail({
     setStatus(null)
     setStatusErr('')
     setOpOutput(null)
-    setTab(project.local_dir || isRemoteRef(project) ? 'overview' : 'deploy')
+    const isPlainLocalDeploy =
+      project.kind === 'deploy' && !!project.local_dir && !isRemoteRef(project) && !!project.git && !project.git.is_repo && !project.git.error
+    setTab(isPlainLocalDeploy || (!project.local_dir && !isRemoteRef(project)) ? 'deploy' : 'overview')
     loadStatus()
   }, [project.id, loadStatus])
   // A task / milestone reference (calendar, reminder) opens the plan.
@@ -194,10 +199,11 @@ export function ProjectDetail({
   }
 
   const g = status || project.git
+  const localNonGit = hasLocal && !remoteRef && !!g && !g.is_repo && !g.error
   const dirtyCount = g ? g.changed + g.untracked + (g.conflicted || 0) : 0
   const webUrl = remoteWebUrl(project)
   const canCloneRemote = !!(project.repo_remote || project.github_repo)
-  const localMissing = hasLocal && canCloneRemote && (statusErr.includes('不存在') || statusErr.includes('no such file') || !!g?.error?.includes('本地目录不存在'))
+  const localMissing = hasLocal && canCloneRemote && (statusErr.includes('不存在') || statusErr.includes('no such file') || !!g?.error?.includes('本地目录不存在') || !!g?.error?.includes('本地路径不存在'))
 
   const bindDirectory = async (dir: string) => {
     setBindingLocal(false)
@@ -205,9 +211,9 @@ export function ProjectDetail({
     try {
       const updated = await remoteApi.bindLocal(project.id, dir)
       onChanged(updated)
-      notify(`已绑定本地目录：${updated.local_dir}`)
+      notify(`已绑定本地路径：${updated.local_dir}`)
     } catch (e: any) {
-      notify('绑定本地目录失败：' + e.message, true)
+      notify('绑定本地路径失败：' + e.message, true)
     } finally {
       setBindingBusy(false)
     }
@@ -263,9 +269,16 @@ export function ProjectDetail({
                 )}
               </>
             ) : repoless ? (
-              <span>没有本地仓库</span>
+              <span>没有本地路径</span>
             ) : (
-              <span className="font-mono">{project.local_dir}</span>
+              <>
+                {localNonGit && (
+                  <Pill tone="neutral" title="本地目录或单文件项目，无需 Git 仓库">
+                    <FolderOpen className="h-3 w-3" /> 本地路径
+                  </Pill>
+                )}
+                <span className="font-mono">{project.local_dir}</span>
+              </>
             )}
             {hasLocal && g?.branch && (
               <span className="inline-flex items-center gap-1">
@@ -294,7 +307,7 @@ export function ProjectDetail({
               </>
             )}
             {hasLocal && <OpenButton project={project} />}
-            {hasLocal && (['fetch', 'pull', 'push'] as RemoteOp[]).map((op) => {
+            {hasLocal && g?.is_repo && (['fetch', 'pull', 'push'] as RemoteOp[]).map((op) => {
               const Icon = op === 'fetch' ? RefreshCw : op === 'pull' ? Download : Upload
               return (
                 <button
@@ -325,7 +338,7 @@ export function ProjectDetail({
                 </button>
               )
             })}
-            {hasLocal && <button type="button" className="ui-btn" disabled={!g?.is_repo || !!running} onClick={() => setReleasing(true)} title="打标签、生成更新日志、推送并可创建 GitHub Release">
+            {hasLocal && g?.is_repo && <button type="button" className="ui-btn" disabled={!g?.is_repo || !!running} onClick={() => setReleasing(true)} title="打标签、生成更新日志、推送并可创建 GitHub Release">
               <TagIcon className="h-3.5 w-3.5" />
               发布
             </button>}
@@ -350,13 +363,13 @@ export function ProjectDetail({
                   onClick: () => window.open(webUrl, '_blank', 'noopener'),
                 },
                 {
-                  label: '重新绑定本地目录',
+                  label: '重新绑定本地路径',
                   icon: FolderOpen,
-                  hidden: repoless,
+                  hidden: repoless && project.service_type === 'legacy',
                   onClick: () => setBindingLocal(true),
                 },
                 {
-                  label: '重新读取仓库信息',
+                  label: '重新读取状态',
                   icon: RefreshCw,
                   hidden: !hasLocal,
                   onClick: () =>
@@ -408,7 +421,9 @@ export function ProjectDetail({
           ? TABS.filter((t) => REPOLESS_TABS.includes(t.value)).sort((a, b) => REPOLESS_TABS.indexOf(a.value) - REPOLESS_TABS.indexOf(b.value))
           : remoteRef
             ? TABS.filter((t) => REMOTE_REF_TABS.includes(t.value)).sort((a, b) => REMOTE_REF_TABS.indexOf(a.value) - REMOTE_REF_TABS.indexOf(b.value))
-            : TABS
+            : localNonGit
+              ? TABS.filter((t) => LOCAL_NONGIT_TABS.includes(t.value)).sort((a, b) => LOCAL_NONGIT_TABS.indexOf(a.value) - LOCAL_NONGIT_TABS.indexOf(b.value))
+              : TABS
         ).map((t) => ({
           ...t,
           count: t.value === 'changes' && dirtyCount > 0 ? dirtyCount : undefined,
@@ -459,8 +474,9 @@ export function ProjectDetail({
       )}
       <FolderPickerModal
         open={bindingLocal}
-        initialPath={project.local_dir || '~/Work'}
-        title={`绑定本地仓库目录 · ${project.name}`}
+        initialPath={project.local_dir || '~/'}
+        allowFile={!canCloneRemote && !g?.is_repo}
+        title={canCloneRemote ? `绑定本地仓库目录 · ${project.name}` : `绑定本地路径（目录或单文件）· ${project.name}`}
         onClose={() => setBindingLocal(false)}
         onSelect={bindDirectory}
       />
@@ -501,17 +517,18 @@ function Overview({
   const webUrl = remoteWebUrl(project)
   const [recent, setRecent] = useState<Commit[] | null>(null)
   const [deps, setDeps] = useState<Deployment[] | null>(null)
+  const g = status || project.git
+  const localNonGit = !!project.local_dir && !remoteRef && !!g && !g.is_repo && !g.error
   useEffect(() => {
-    if (!remoteRef && project.local_dir) {
+    if (!remoteRef && project.local_dir && g?.is_repo) {
       projectsApi.log(project.id, { limit: 6 }).then(setRecent, () => setRecent([]))
     } else {
       setRecent([])
     }
     if (project.kind === 'deploy') api<Deployment[]>(`/api/deployments?project_id=${encodeURIComponent(project.id)}`).then(setDeps, () => setDeps([]))
     else setDeps(null)
-  }, [project.id, project.kind, project.local_dir, remoteRef])
+  }, [project.id, project.kind, project.local_dir, remoteRef, g?.is_repo])
 
-  const g = status || project.git
   const conflicted = g?.conflicted || 0
   const dirty = g ? g.changed + g.untracked : 0
   const svcs = local?.services || []
@@ -523,6 +540,114 @@ function Overview({
   const syncTone: Tone = !g?.is_repo || !g.upstream ? 'neutral' : g.ahead > 0 ? 'warn' : g.behind > 0 ? 'info' : 'ok'
   const localTone: Tone = svcBad > 0 ? 'error' : svcs.length > 0 && svcRunning === svcs.length ? 'ok' : svcRunning > 0 ? 'info' : 'neutral'
   const deployTone: Tone = project.kind !== 'deploy' || !deps?.length ? 'neutral' : depBad > 0 ? 'error' : depRunning === deps.length ? 'ok' : 'warn'
+
+  if (localNonGit) {
+    return (
+      <div className="space-y-5">
+        <div className={`grid gap-4 sm:grid-cols-2 ${local ? 'xl:grid-cols-3' : ''}`}>
+          <StatusBlock
+            tone="info"
+            icon={FolderOpen}
+            label="本地路径（非 Git）"
+            value={project.local_dir.split('/').filter(Boolean).pop() || project.local_dir}
+            hint={<span className="font-mono">{project.local_dir}</span>}
+            onClick={onBindLocal}
+          />
+          {local && (
+            <StatusBlock
+              tone={localTone}
+              icon={MonitorPlay}
+              label="本机运行"
+              value={!local.loaded ? '…' : svcs.length === 0 ? '未托管' : svcBad > 0 ? `${svcBad} 个异常` : `${svcRunning}/${svcs.length} 运行中`}
+              hint={svcs.length ? svcs.map((x) => x.name).join(' · ') : '可作为本机服务常驻运行'}
+              onClick={svcs.length === 0 ? () => local.openRun() : undefined}
+            />
+          )}
+          <StatusBlock
+            tone={deployTone}
+            icon={Rocket}
+            label="远程部署"
+            value={project.kind !== 'deploy' ? '未配置' : deps === null ? '…' : deps.length === 0 ? '没有实例' : depBad > 0 ? `${depBad} 个实例异常` : `${depRunning}/${deps.length} 运行中`}
+            hint={project.kind === 'deploy' && deps?.length ? `${new Set(deps.map((d) => d.host_name)).size} 台机器` : '直接上传文件或目录到目标服务器运行'}
+            onClick={() => onOpen('deploy')}
+          />
+        </div>
+
+        <div className="grid gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+          <Card
+            title="本地部署来源"
+            accent="info"
+            actions={
+              <div className="flex items-center gap-1.5">
+                <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" disabled={bindingBusy} onClick={onBindLocal}>
+                  <FolderOpen className="h-3.5 w-3.5" /> 更换本地路径
+                </button>
+                <button type="button" className="ui-btn ui-btn-primary h-7 px-2.5 text-[12px]" onClick={() => onOpen('deploy')}>
+                  <Rocket className="h-3.5 w-3.5" /> 前往部署
+                </button>
+              </div>
+            }
+          >
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[13px]">
+              <dt className="text-muted">路径</dt>
+              <dd className="truncate font-mono text-[12px]" title={project.local_dir}>
+                {project.local_dir}
+              </dd>
+              <dt className="text-muted">模式</dt>
+              <dd>{project.build_command ? '本地构建后上传' : '免构建直接上传（无需 Git）'}</dd>
+              <dt className="text-muted">启动命令</dt>
+              <dd className="truncate font-mono text-[12px]">{project.default_exec_start || '—'}</dd>
+              <dt className="text-muted">远端目录</dt>
+              <dd className="truncate font-mono text-[12px]">{project.default_remote_dir || '—'}</dd>
+            </dl>
+          </Card>
+
+          <div className="space-y-5">
+            <UpcomingCard projectId={project.id} onPlan={() => onOpen('plan')} />
+            {local && <LocalRunCard local={local} />}
+            <Card
+              title="部署实例"
+              accent={deployTone}
+              actions={
+                project.kind === 'deploy' ? (
+                  <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={() => onOpen('deploy')}>
+                    管理部署
+                  </button>
+                ) : undefined
+              }
+            >
+              {project.kind !== 'deploy' ? (
+                <div className="space-y-3 text-[13px] text-muted">
+                  <p>尚未启用部署配置，点击配置后可直接上传到服务器运行。</p>
+                  <button type="button" className="ui-btn" onClick={() => onOpen('deploy')}>
+                    <Rocket className="h-3.5 w-3.5" /> 配置部署
+                  </button>
+                </div>
+              ) : deps === null ? (
+                <div className="text-[13px] text-muted">加载中…</div>
+              ) : deps.length === 0 ? (
+                <div className="text-[13px] text-muted">还没有部署实例，点击「管理部署」绑定目标服务器</div>
+              ) : (
+                <div className="space-y-2">
+                  {deps.map((d) => (
+                    <div key={d.id} className="flex items-center gap-2 text-[13px]">
+                      <span className={`h-2 w-2 shrink-0 rounded-full ${d.runtime_status === 'running' ? 'bg-tone-ok-bright' : d.runtime_status === 'stopped' || d.runtime_status === 'failed' ? 'bg-tone-error-bright' : 'bg-tone-muted'}`} />
+                      <HostLink hostId={d.host_id} name={d.host_name} />
+                      {d.instance_name && <Tag>{d.instance_name}</Tag>}
+                      <button type="button" className="ml-auto truncate font-mono text-[11.5px] text-muted hover:text-ink" onClick={() => onOpen('deploy')}>
+                        {d.current_release || '未部署'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          </div>
+        </div>
+        <ReadmeCard project={project} refreshKey={seq} />
+      </div>
+    )
+  }
 
   if (remoteRef) {
     return (

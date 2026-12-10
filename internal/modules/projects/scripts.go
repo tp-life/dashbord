@@ -261,7 +261,11 @@ func (m *Module) startScript(p *store.Project, dir string, sc Script) (*ScriptRu
 	}
 	m.runs.mu.Unlock()
 
-	wd := filepath.Join(dir, filepath.FromSlash(sc.Dir))
+	baseDir := dir
+	if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
+		baseDir = filepath.Dir(dir)
+	}
+	wd := filepath.Join(baseDir, filepath.FromSlash(sc.Dir))
 	ctx, cancel := context.WithCancel(context.Background())
 	shell := "bash"
 	args := []string{"-lc", sc.Command}
@@ -394,6 +398,13 @@ func (m *Module) scriptsOf(p *store.Project, dir string) ([]Script, []store.Proj
 	custom, err := m.st.GetProjectScripts(p.ID)
 	if err != nil {
 		return nil, nil, err
+	}
+	if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
+		out := make([]Script, 0, len(custom))
+		for _, c := range custom {
+			out = append(out, Script{ID: "custom:" + c.Name, Source: "custom", Name: c.Name, Dir: ".", Command: c.Command, Long: longScript.MatchString(c.Name)})
+		}
+		return out, custom, nil
 	}
 	return detectScripts(dir, custom), custom, nil
 }

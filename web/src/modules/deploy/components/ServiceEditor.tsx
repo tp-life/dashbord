@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import { chooseDirectory } from '../../../ui/PathPickButton'
 import { FolderOpen, Loader2, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import { api } from '../../../api'
 import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
@@ -199,9 +198,9 @@ export function ServiceEditorModal({
             <label className="ui-label">服务类型预设（点击自动填入推荐构建与映射模板）</label>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
               {[
-                { id: 'binary', label: 'Go/Rust 二进制' },
+                { id: 'binary', label: '二进制 / 单文件' },
                 { id: 'frontend', label: '前端静态 + Caddy' },
-                { id: 'script', label: 'Python / Node' },
+                { id: 'script', label: 'Node / Python / 目录' },
                 { id: 'docker', label: 'Docker / Compose' },
                 { id: 'legacy', label: '纳管存量老服务' },
               ].map((t) => (
@@ -246,33 +245,27 @@ export function ServiceEditorModal({
           {form.service_type !== 'legacy' && (
             <>
               <div>
-                <label className="ui-label">本机项目所在目录（任意路径，无需移动项目；Docker 镜像模式可留空）</label>
+                <label className="ui-label">本机目录或单个文件（支持二进制文件、编译后的 dist 目录，无需 Git；Docker 镜像模式可留空）</label>
                 <div className="flex gap-2">
                   <input
                     value={form.local_dir || ''}
                     onChange={(e) => setForm({ ...form, local_dir: e.target.value })}
-                    placeholder="/Users/tp/work/my-project"
+                    placeholder="/path/to/my-binary 或 /path/to/node-app/dist"
                     className="ui-input flex-1 font-mono"
                   />
                   <button
                     type="button"
-                    onClick={() =>
-                      chooseDirectory({
-                        current: form.local_dir,
-                        onPick: (p) => setForm({ ...form, local_dir: p }),
-                        fallback: () => setPickerTarget({ kind: 'local_dir' }),
-                      })
-                    }
+                    onClick={() => setPickerTarget({ kind: 'local_dir' })}
                     className="ui-btn ui-btn-lg shrink-0 whitespace-nowrap"
                   >
-                    <FolderOpen className="h-3.5 w-3.5" /> 选目录
+                    <FolderOpen className="h-3.5 w-3.5" /> 选目录 / 文件
                   </button>
                   <button
                     type="button"
                     disabled={!form.local_dir}
                     onClick={() => form.local_dir && autoDetectLocalDir(form.local_dir)}
                     className="ui-btn ui-btn-lg shrink-0 whitespace-nowrap disabled:opacity-40"
-                    title="扫描该目录自动填充构建命令、映射清单与启动命令"
+                    title="识别该路径并自动填充构建命令、映射清单与启动命令"
                   >
                     <Sparkles className="h-3.5 w-3.5" /> 智能填充
                   </button>
@@ -282,7 +275,7 @@ export function ServiceEditorModal({
               {form.service_type !== 'docker' && (
                 <div>
                   <label className="ui-label">
-                    本地构建命令（可选，自动注入 <code className="text-tone-info">${'{TARGET_OS}'}</code> 和 <code className="text-tone-info">${'{TARGET_ARCH}'}</code>）
+                    本地构建命令（留空则不构建，直接上传本机文件/目录；自动注入 <code className="text-tone-info">${'{TARGET_OS}'}</code> 和 <code className="text-tone-info">${'{TARGET_ARCH}'}</code>）
                   </label>
                   <input
                     value={form.build_command || ''}
@@ -457,8 +450,8 @@ export function ServiceEditorModal({
       <FolderPickerModal
         open={pickerTarget !== null}
         initialPath={form.local_dir}
-        allowFile={pickerTarget?.kind === 'mapping'}
-        title={pickerTarget?.kind === 'local_dir' ? '选择本机项目文件夹' : '选择要提取的文件或文件夹'}
+        allowFile
+        title={pickerTarget?.kind === 'local_dir' ? '选择本机项目目录或单个文件（二进制 / dist）' : '选择要提取的文件或文件夹'}
         onClose={() => setPickerTarget(null)}
         onSelect={(chosen) => {
           if (!pickerTarget) return

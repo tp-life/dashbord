@@ -170,7 +170,7 @@ export function FolderPickerModal({ open, initialPath, allowFile = false, title 
                     )}
                     <span className="truncate text-ink">{item.name}</span>
                   </div>
-                  {item.is_dir && (
+                  {item.is_dir ? (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -182,7 +182,19 @@ export function FolderPickerModal({ open, initialPath, allowFile = false, title 
                     >
                       选此目录
                     </button>
-                  )}
+                  ) : allowFile ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onSelect(item.path)
+                        onClose()
+                      }}
+                      className="rounded border border-hairline bg-surface-strong px-2 py-0.5 text-xs text-body hover:border-hairline-strong hover:text-tone-info"
+                    >
+                      选此文件
+                    </button>
+                  ) : null}
                 </div>
               ))}
             </div>

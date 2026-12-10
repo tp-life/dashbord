@@ -73,9 +73,11 @@ export function DeployModal({
     setIgnorePatterns(project?.ignore_patterns || [])
   }, [project?.id, project?.ignore_patterns])
 
+  const hasBuildCmd = Boolean(project?.build_command?.trim())
+
   useEffect(() => {
     if (!deployment) return
-    setSkipBuild(false)
+    setSkipBuild(!hasBuildCmd)
     setIncremental(false)
     setOverridePath('')
     setIgnoreOpen(false)
@@ -101,7 +103,7 @@ export function DeployModal({
       setResultState('idle')
       setRunning(false)
       if (autoStart && deployment.process_mode !== 'legacy') {
-        startTask({ mode: 'deploy', build_now: true, incremental: false, action: 'deploy' })
+        startTask({ mode: 'deploy', build_now: true, skip_build: !hasBuildCmd, incremental: false, action: 'deploy' })
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -263,7 +265,7 @@ export function DeployModal({
         {/* Mode Tabs */}
         <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-hairline-soft bg-surface px-5 pt-2.5">
           {[
-            { id: 'build', label: '本地目录部署（免压缩）', icon: Play, hidden: deployment.process_mode === 'legacy' },
+            { id: 'build', label: '本地直接部署（免压缩）', icon: Play, hidden: deployment.process_mode === 'legacy' },
             { id: 'artifact', label: `从本地产物库部署 (${artifacts.length})`, icon: Archive, hidden: deployment.process_mode === 'legacy' },
             { id: 'config', label: '仅同步配置 / Caddy / 重启', icon: Settings2, hidden: false },
             { id: 'rollback', label: '秒级回滚', icon: History, hidden: deployment.process_mode === 'legacy' },
@@ -296,16 +298,22 @@ export function DeployModal({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex flex-wrap items-center gap-4">
-                  <label className="flex cursor-pointer items-center gap-2 text-ink">
-                    <input
-                      type="checkbox"
-                      checked={skipBuild || Boolean(overridePath.trim())}
-                      disabled={Boolean(overridePath.trim()) || running}
-                      onChange={(e) => setSkipBuild(e.target.checked)}
-                      className=""
-                    />
-                    跳过本地构建命令（直接上传本地文件）
-                  </label>
+                  {hasBuildCmd ? (
+                    <label className="flex cursor-pointer items-center gap-2 text-ink">
+                      <input
+                        type="checkbox"
+                        checked={skipBuild || Boolean(overridePath.trim())}
+                        disabled={Boolean(overridePath.trim()) || running}
+                        onChange={(e) => setSkipBuild(e.target.checked)}
+                        className=""
+                      />
+                      跳过本地构建命令（直接上传本地文件）
+                    </label>
+                  ) : (
+                    <span className="inline-flex items-center rounded-md bg-tone-info-soft px-2 py-0.5 text-[12px] font-medium text-tone-info">
+                      免构建直接上传模式（直接上传本地文件 / 目录）
+                    </span>
+                  )}
                   <label
                     className="flex cursor-pointer items-center gap-2 text-body"
                     title="默认每次全量重新上传全部文件；勾选后仅上传内容、修改时间或权限有变化的文件"
@@ -386,7 +394,7 @@ export function DeployModal({
                     startTask({
                       mode: 'deploy',
                       build_now: true,
-                      skip_build: skipBuild || Boolean(overridePath.trim()),
+                      skip_build: !hasBuildCmd || skipBuild || Boolean(overridePath.trim()),
                       incremental,
                       override_path: overridePath.trim(),
                       notes,
@@ -396,10 +404,10 @@ export function DeployModal({
                   className="ui-btn ui-btn-primary"
                 >
                   {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
-                  {skipBuild || overridePath.trim()
+                  {!hasBuildCmd || skipBuild || overridePath.trim()
                     ? incremental
                       ? '直接增量同步并部署'
-                      : '直接重新上传并部署'
+                      : '直接上传并部署'
                     : incremental
                     ? '构建并增量部署'
                     : '构建并重新上传部署'}

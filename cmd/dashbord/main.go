@@ -272,6 +272,24 @@ func main() {
 		d := deploy.DetectLocalProject(dir)
 		return d.ServiceType, d.BuildCommand
 	}
+	projectsMod.DetectPath = func(p string) (projects.LocalDetectInfo, error) {
+		d, err := deploy.DetectLocalPath(p)
+		if err != nil {
+			return projects.LocalDetectInfo{}, err
+		}
+		return projects.LocalDetectInfo{
+			Name:                d.Name,
+			Slug:                d.Slug,
+			ServiceType:         d.ServiceType,
+			Framework:           d.Framework,
+			BuildCommand:        d.BuildCommand,
+			ArtifactMappings:    d.ArtifactMappings,
+			DefaultExecStart:    d.DefaultExecStart,
+			PostExtractCmd:      d.PostExtractCmd,
+			DefaultRemoteDir:    d.DefaultRemoteDir,
+			DefaultDockerConfig: d.DefaultDockerConfig,
+		}, nil
+	}
 	// Frontend JS plugins: package hosting, permissions and the plugin host API.
 	pluginsMod := plugins.New(st, filepath.Join(cfg.DataDir, "plugins"))
 	pluginsMod.HostVersion = version

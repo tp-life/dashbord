@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, Cloud, FolderGit2, FolderPlus, GitBranch, LayoutList, Loader2, Plus, RefreshCw, Zap } from 'lucide-react'
+import { ArrowLeft, Cloud, FolderGit2, FolderOpen, FolderPlus, GitBranch, LayoutList, Loader2, Plus, RefreshCw, Zap } from 'lucide-react'
 import { deployTabKey, localTabKey, readHash, writeHash } from '../../shell/hash'
 import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
@@ -7,7 +7,7 @@ import { OPEN_REF_EVENT, OPEN_TASK_EVENT, useLiveEvent, type LiveTask } from '..
 import type { PlanFocus } from './PlanTab'
 import { Dialog } from '../../ui/forms'
 import { EmptyState, Page, PageHeader, Pill, SearchField, Segmented, Tag, Toolbar } from '../../ui/kit'
-import { isDirty, isRemoteRef, projectsApi, relTime, remoteApi, type CloneTask, type HubProject } from './api'
+import { isDirty, isLocalNonGit, isRemoteRef, projectsApi, relTime, remoteApi, type CloneTask, type HubProject } from './api'
 import { ImportDialog } from './ImportDialog'
 import { CloneProgressView } from './CloneProgressView'
 import { useDeployController, type DeployTab } from '../deploy/DeployModule'
@@ -266,11 +266,12 @@ export function ProjectsModule({ active }: { active: boolean }) {
     for (const p of shown) {
       const g = p.git
       const remoteOnly = isRemoteRef(p)
+      const localPlain = isLocalNonGit(p)
       const dirty = g ? g.changed + g.untracked + (g.conflicted || 0) : 0
       items.push({
         id: p.id,
         label: p.name,
-        icon: remoteOnly ? Cloud : p.git?.is_repo ? GitBranch : FolderGit2,
+        icon: remoteOnly ? Cloud : p.git?.is_repo ? GitBranch : localPlain ? FolderOpen : FolderGit2,
         section: '最近项目',
         badge: g?.ahead || undefined,
         alert: !remoteOnly && !!g?.error,
@@ -356,10 +357,10 @@ export function ProjectsModule({ active }: { active: boolean }) {
       <ShellLayout
         actions={
           <div className="grid grid-cols-2 gap-2">
-            <button type="button" onClick={() => setImporting(true)} className="ui-btn ui-btn-primary" title="本地扫描、Git URL 克隆，或从 GitHub / 自建 Git 平台批量导入">
-              <FolderPlus className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">导入仓库</span>
+            <button type="button" onClick={() => setImporting(true)} className="ui-btn ui-btn-primary" title="添加本地目录/二进制文件（无需 Git）、扫描 Git 仓库或从远程平台导入">
+              <FolderPlus className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">导入项目</span>
             </button>
-            <button type="button" onClick={deploy.openQuickDeploy} className="ui-btn" title="自动识别目录 / Docker，绑定机器发布">
+            <button type="button" onClick={deploy.openQuickDeploy} className="ui-btn" title="一键部署本地二进制 / dist 目录 / Docker 到服务器">
               <Zap className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">快速部署</span>
             </button>
           </div>
@@ -434,11 +435,13 @@ export function ProjectsModule({ active }: { active: boolean }) {
             onClose={() => setImporting(false)}
             onImported={(ps) => {
               ps.forEach(upsert)
+              deploy.refresh()
               if (ps.length) notify(`已纳入 ${ps.length} 个项目`)
               if (ps.length === 1) select(ps[0].id)
             }}
             onOpenProject={(id) => {
               setImporting(false)
+              deploy.refresh()
               load().then(() => select(id))
             }}
           />
@@ -601,6 +604,7 @@ function match(p: HubProject, f: Filter): boolean {
 function ProjectRow({ p, stats, onOpen }: { p: HubProject; stats?: { total: number; running: number; bad: number }; onOpen: () => void }) {
   const g = p.git
   const remoteOnly = isRemoteRef(p)
+  const localPlain = isLocalNonGit(p)
   const repoless = !p.local_dir && !remoteOnly
   const dirty = g ? g.changed + g.untracked + (g.conflicted || 0) : 0
   const tone = projectTone(p, stats)
@@ -614,7 +618,7 @@ function ProjectRow({ p, stats, onOpen }: { p: HubProject; stats?: { total: numb
       <span className="min-w-0 flex-1 basis-[180px]">
         <span className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <span className="truncate text-[14px] font-medium text-ink">{p.name}</span>
-          {p.kind === 'deploy' && (repoless ? <ServiceTypeBadge type={p.service_type} /> : <Tag>部署</Tag>)}
+          {p.kind === 'deploy' && (repoless || localPlain ? <ServiceTypeBadge type={p.service_type} /> : <Tag>部署</Tag>)}
           {p.tags.map((t) => (
             <Tag key={t}>{t}</Tag>
           ))}
@@ -629,7 +633,7 @@ function ProjectRow({ p, stats, onOpen }: { p: HubProject; stats?: { total: numb
           ) : g?.head_msg ? (
             `${g.head_msg} · ${g.head_author} · ${relTime(g.head_at)}`
           ) : (
-            p.local_dir
+            <span className="font-mono">{p.local_dir}</span>
           )}
         </span>
       </span>
@@ -643,6 +647,9 @@ function ProjectRow({ p, stats, onOpen }: { p: HubProject; stats?: { total: numb
           <Pill tone="info" title="仅登记远程引用，尚未克隆到本地">
             <Cloud className="h-3 w-3" /> 仅远程
           </Pill>
+        )}
+        {localPlain && (
+          <Tag title="非 Git 本地目录或二进制文件">本地路径</Tag>
         )}
         {!remoteOnly && g?.branch && (
           <span className="inline-flex items-center gap-1 rounded-full border border-hairline bg-surface px-2 font-mono text-[12px] leading-[20px] text-body">

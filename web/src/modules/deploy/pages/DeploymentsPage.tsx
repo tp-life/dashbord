@@ -58,6 +58,8 @@ interface Props {
   hostFilter?: { hostId: string; seq: number } | null
   /** Opens a machine on the 机器 page. */
   onOpenHost?: (hostId: string) => void
+  /** Opens QuickDeployModal for direct local binary / dist folder deployment. */
+  onOpenQuickDeploy?: () => void
 }
 
 export function DeploymentsPage({
@@ -79,6 +81,7 @@ export function DeploymentsPage({
   projectId,
   hostFilter,
   onOpenHost,
+  onOpenQuickDeploy,
 }: Props) {
   const scoped = Boolean(projectId)
   const deployments = useMemo(() => (projectId ? allDeployments.filter((d) => d.project_id === projectId) : allDeployments), [allDeployments, projectId])
@@ -561,6 +564,11 @@ export function DeploymentsPage({
           }
           actions={
             <>
+              {onOpenQuickDeploy && (
+                <button disabled={hosts.length === 0} onClick={onOpenQuickDeploy} className="ui-btn ui-btn-lg" title="无需 Git，直接选择本地二进制文件或 dist 目录部署到服务器">
+                  <Zap className="h-4 w-4" /> 本地快速部署
+                </button>
+              )}
               <button disabled={projects.length === 0 || hosts.length === 0} onClick={() => openCreate(projectId, 'batch')} className="ui-btn ui-btn-lg">
                 <Layers className="h-4 w-4" /> 批量部署
               </button>
@@ -614,15 +622,23 @@ export function DeploymentsPage({
             hosts.length === 0
               ? '请先在「机器」中添加至少 1 台机器，再来这里绑定部署实例。'
               : projects.length === 0
-              ? '请先在项目中配置部署（项目详情 → 部署），再来这里绑定部署实例。'
-              : '把项目绑定到目标机器即可发版；也可以批量部署多台机器、多个实例。'
+              ? '可以直接选择本地二进制文件或编译后的 dist 目录快速部署（无需 Git），也可以在项目中配置部署。'
+              : '把项目绑定到目标机器即可发版；也可以直接快速部署本地二进制 / dist 目录或批量部署多台机器。'
           }
           action={
-            projects.length > 0 &&
             hosts.length > 0 && (
-              <button type="button" onClick={() => openCreate(projectId, 'single')} className="ui-btn ui-btn-primary">
-                <Plus className="h-4 w-4" /> {scoped ? '部署到机器' : '绑定服务到机器'}
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {onOpenQuickDeploy && !scoped && (
+                  <button type="button" onClick={onOpenQuickDeploy} className="ui-btn ui-btn-primary">
+                    <Zap className="h-4 w-4" /> 本地快速部署
+                  </button>
+                )}
+                {projects.length > 0 && (
+                  <button type="button" onClick={() => openCreate(projectId, 'single')} className={onOpenQuickDeploy && !scoped ? 'ui-btn' : 'ui-btn ui-btn-primary'}>
+                    <Plus className="h-4 w-4" /> {scoped ? '部署到机器' : '绑定服务到机器'}
+                  </button>
+                )}
+              </div>
             )
           }
         />

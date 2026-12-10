@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Cloud, Container, FolderOpen, Globe, Loader2, Rocket, Server, Sparkles, X, Zap } from 'lucide-react'
+import { Cloud, Container, FolderOpen, Globe, Loader2, Plus, Rocket, Server, Sparkles, Trash2, X, Zap } from 'lucide-react'
 import { api } from '../../../api'
 import { useFormGuard } from '../../../hooks/useFormGuard'
 import { defaultDockerConfig, DockerConfigFields } from './DockerConfigFields'
@@ -40,8 +40,11 @@ interface Props {
 export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, onBatchDeployed, onNotify }: Props) {
   const [localDir, setLocalDir] = useState('')
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [mappingPickerIdx, setMappingPickerIdx] = useState<number | null>(null)
+  const [showMappings, setShowMappings] = useState(false)
   const [ignorePickerOpen, setIgnorePickerOpen] = useState(false)
   const [detecting, setDetecting] = useState(false)
+  const [lastDetectedPath, setLastDetectedPath] = useState('')
   const [detected, setDetected] = useState<DetectedProject | null>(null)
 
   const [name, setName] = useState('')
@@ -68,12 +71,15 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
   const [envVars, setEnvVars] = useState<EnvVar[]>([])
   const [submitting, setSubmitting] = useState(false)
 
-  const form = useFormGuard(open, onClose, open && !pickerOpen && !ignorePickerOpen && !submitting)
+  const form = useFormGuard(open, onClose, open && !pickerOpen && mappingPickerIdx === null && !ignorePickerOpen && !submitting)
 
   useEffect(() => {
     if (!open) return
     setLocalDir('')
+    setLastDetectedPath('')
     setDetected(null)
+    setShowMappings(false)
+    setMappingPickerIdx(null)
     setName('')
     setServiceType('binary')
     setBuildCommand('')
@@ -95,13 +101,16 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
   }, [open, hosts, cfConfig?.configured, cfConfig?.default_proxied])
 
   const detectFolder = async (dirPath: string) => {
-    setLocalDir(dirPath)
+    const trimmed = dirPath.trim()
+    setLocalDir(trimmed)
+    if (!trimmed) return
     setDetecting(true)
     try {
       const res = await api<DetectedProject>('/api/fs/detect-project', {
         method: 'POST',
-        body: JSON.stringify({ path: dirPath }),
+        body: JSON.stringify({ path: trimmed }),
       })
+      setLastDetectedPath(trimmed)
       setDetected(res)
       setName(res.name)
       setServiceType(res.service_type)
@@ -116,7 +125,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
       setEnableCaddy(res.service_type === 'frontend')
       setEnableHealth(res.service_type !== 'frontend')
     } catch (e: any) {
-      onNotify('自动识别目录失败: ' + e.message, true)
+      onNotify('自动识别路径失败: ' + e.message, true)
     } finally {
       setDetecting(false)
     }
@@ -301,7 +310,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
             <div>
               <div className="font-semibold text-ink">一键快速部署新服务</div>
               <div className="text-[12px] text-muted">
-                支持原生二进制 / 前端 / Python / Docker 容器与多机多实例一键批量部署
+                支持单文件二进制、编译后的 dist 目录（无需 Git）、源码构建与 Docker 多机批量部署
               </div>
             </div>
           </div>
@@ -314,7 +323,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
           {/* Step 1: Pick folder & auto-detect (or Docker Image mode) */}
           <div className="rounded-lg border border-hairline-soft bg-surface p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-ink">① 选择本机项目目录（自动识别 Go / 前端 / Python / Docker）</span>
+              <span className="font-semibold text-ink">① 选择本机文件或目录（支持二进制文件、dist 目录、无需 Git）</span>
               <div className="flex items-center gap-2">
                 {detecting && (
                   <span className="flex items-center gap-1 text-tone-info">
@@ -344,8 +353,11 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                   required={!isDockerImageMode}
                   value={localDir}
                   onChange={(e) => setLocalDir(e.target.value)}
-                  onBlur={() => localDir.trim() && !detected && detectFolder(localDir.trim())}
-                  placeholder="点右侧选文件夹（或直接粘贴路径如 /Users/tp/work/person/my-app）"
+                  onBlur={() => {
+                    const p = localDir.trim()
+                    if (p && p !== lastDetectedPath) void detectFolder(p)
+                  }}
+                  placeholder="点右侧选二进制文件或 dist 目录（如 /path/to/server 或 /path/to/app/dist）"
                   className="ui-input flex-1 font-mono"
                 />
                 <button
@@ -465,9 +477,9 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                   onChange={(e) => setServiceType(e.target.value as any)}
                   className="ui-select"
                 >
-                  <option value="binary">编译二进制 (Go/Rust)</option>
-                  <option value="frontend">前端静态站点</option>
-                  <option value="script">Python / Node / 通用目录</option>
+                  <option value="binary">预编译 / Go / Rust 二进制</option>
+                  <option value="frontend">前端静态站点 (dist + Caddy)</option>
+                  <option value="script">Node.js dist / Python / 通用目录</option>
                   <option value="docker">Docker 容器 / Compose</option>
                 </select>
               </div>
@@ -543,6 +555,107 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                     </div>
                   </div>
                 )}
+
+                {serviceType === 'script' && (
+                  <div>
+                    <label className="ui-label">远端解压后钩子命令（可选，编译好的 dist 若无需装依赖请留空）</label>
+                    <input
+                      value={postExtractCmd}
+                      onChange={(e) => setPostExtractCmd(e.target.value)}
+                      placeholder="留空则直接启动；如 npm ci --omit=dev 或 uv sync"
+                      className="ui-input font-mono"
+                    />
+                  </div>
+                )}
+
+                <div className="rounded-lg border border-hairline-soft bg-canvas p-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[12px] text-body">
+                      <span className="font-medium text-ink">上传文件映射：</span>
+                      <span className="font-mono text-muted">
+                        {(mappings.length > 0 ? mappings : [{ source: '.', target: '.', executable: false }])
+                          .map((m) => `${m.source || '.'} → ${m.target || '.'}${m.executable ? ' (+x)' : ''}`)
+                          .join('，')}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowMappings((v) => !v)}
+                      className="text-[12px] text-tone-info hover:underline"
+                    >
+                      {showMappings ? '收起映射' : '自定义上传文件/子目录'}
+                    </button>
+                  </div>
+                  {showMappings && (
+                    <div className="space-y-2 pt-1">
+                      <div className="text-[11.5px] text-muted">
+                        默认上传所选路径全部内容（单文件为 <code className="font-mono">. → 文件名</code>）；也可改为只上传子目录如 <code className="font-mono">dist → .</code> 或添加多个跨目录文件。
+                      </div>
+                      {mappings.map((m, idx) => (
+                        <div key={idx} className="flex flex-wrap items-center gap-1.5">
+                          <div className="flex min-w-[160px] flex-1 gap-1">
+                            <input
+                              value={m.source}
+                              onChange={(e) => {
+                                const next = [...mappings]
+                                next[idx] = { ...m, source: e.target.value }
+                                setMappings(next)
+                              }}
+                              placeholder="源路径（如 . 或 dist 或 /abs/path）"
+                              className="ui-input flex-1 font-mono"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setMappingPickerIdx(idx)}
+                              className="ui-icon-btn h-9 w-9"
+                              title="浏览选择文件或目录"
+                            >
+                              <FolderOpen className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                          <span className="text-muted">→</span>
+                          <input
+                            value={m.target}
+                            onChange={(e) => {
+                              const next = [...mappings]
+                              next[idx] = { ...m, target: e.target.value }
+                              setMappings(next)
+                            }}
+                            placeholder="远端路径（如 . 或 server）"
+                            className="ui-input w-36 font-mono"
+                          />
+                          <label className="flex items-center gap-1 text-[12px] text-muted">
+                            <input
+                              type="checkbox"
+                              checked={m.executable}
+                              onChange={(e) => {
+                                const next = [...mappings]
+                                next[idx] = { ...m, executable: e.target.checked }
+                                setMappings(next)
+                              }}
+                            />
+                            +x
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setMappings(mappings.filter((_, i) => i !== idx))}
+                            className="p-1 text-muted hover:text-tone-error"
+                            aria-label="删除映射"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setMappings([...mappings, { source: '', target: '.', executable: false }])}
+                        className="ui-btn h-7 px-2 text-[12px]"
+                      >
+                        <Plus className="h-3 w-3" /> 添加上传项
+                      </button>
+                    </div>
+                  )}
+                </div>
               </>
             )}
 
@@ -662,9 +775,25 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
       <FolderPickerModal
         open={pickerOpen}
         allowFile
-        title="选择本机项目文件夹或单文件"
+        title="选择本机项目文件夹或单文件（二进制 / dist）"
         onClose={() => setPickerOpen(false)}
         onSelect={detectFolder}
+      />
+      <FolderPickerModal
+        open={mappingPickerIdx !== null}
+        initialPath={localDir}
+        allowFile
+        title="选择要上传的本地文件或文件夹"
+        onClose={() => setMappingPickerIdx(null)}
+        onSelect={(chosen) => {
+          if (mappingPickerIdx === null) return
+          setMappings((prev) => {
+            const next = [...prev]
+            next[mappingPickerIdx] = { ...next[mappingPickerIdx], source: chosen }
+            return next
+          })
+          setMappingPickerIdx(null)
+        }}
       />
     </ModalShell>
   )

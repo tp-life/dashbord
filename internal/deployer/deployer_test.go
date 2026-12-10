@@ -3,12 +3,14 @@ package deployer_test
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"dashbord/internal/crypto"
 	"dashbord/internal/deployer"
 	"dashbord/internal/store"
 )
@@ -178,6 +180,145 @@ func TestPackIgnoresNestedFoldersSymlinksAndLastWriteWins(t *testing.T) {
 	if got := readTarEntryContent(t, tarPath, "app.py"); got != "v2-override" {
 		t.Fatalf("later mapping should override app.py, got %q", got)
 	}
+}
+
+func TestBuildAndArchiveSingleBinaryAndNonGitDist(t *testing.T) {
+	dbDir := t.TempDir()
+	cipher, err := crypto.LoadOrCreate(filepath.Join(dbDir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dbDir, "test.db"), cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	eng := &deployer.Engine{
+		Store:        st,
+		ArtifactsDir: filepath.Join(t.TempDir(), "artifacts"),
+	}
+
+	// 1. Single pre-compiled binary file with portable Source: "." mapping (no .git, no build command)
+	binDir := t.TempDir()
+	binPath := filepath.Join(binDir, "myapi")
+	if err := os.WriteFile(binPath, []byte("\x7fELFfake-binary-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	binProj, err := st.CreateProject(store.Project{
+		Name:             "My API Binary",
+		Slug:             "my-api-bin",
+		ServiceType:      "binary",
+		LocalDir:         binPath,
+		BuildCommand:     "",
+		ArtifactMappings: []store.ArtifactMapping{{Source: ".", Target: "myapi", Executable: true}},
+		DefaultExecStart: "./myapi",
+		Kind:             store.ProjectKindDeploy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	art, err := eng.BuildAndArchiveWithOptions(context.Background(), binProj, deployer.BuildOptions{
+		TargetArch: "amd64",
+		SkipBuild:  true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("BuildAndArchiveWithOptions single binary failed: %v", err)
+	}
+	if art.GitCommit != "" {
+		t.Fatalf("expected empty git commit for single binary, got %q", art.GitCommit)
+	}
+	if got := readTarEntryContent(t, art.FilePath, "myapi"); got != "\x7fELFfake-binary-bytes" {
+		t.Fatalf("unexpected binary payload in archive: %q", got)
+	}
+	if mode := readTarEntryMode(t, art.FilePath, "myapi"); mode&0o111 == 0 {
+		t.Fatalf("expected executable permission bit on archived binary, got %04o", mode)
+	}
+
+	// 2. Single file with empty ArtifactMappings falls back to packing the file directly
+	binProj2, err := st.CreateProject(store.Project{
+		Name:             "Fallback Binary",
+		Slug:             "fallback-bin",
+		ServiceType:      "binary",
+		LocalDir:         binPath,
+		ArtifactMappings: []store.ArtifactMapping{},
+		Kind:             store.ProjectKindDeploy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	art2, err := eng.BuildAndArchiveWithOptions(context.Background(), binProj2, deployer.BuildOptions{TargetArch: "amd64"}, nil)
+	if err != nil {
+		t.Fatalf("BuildAndArchiveWithOptions fallback single binary failed: %v", err)
+	}
+	if !listTarEntries(t, art2.FilePath)["myapi"] {
+		t.Fatalf("expected myapi in fallback single-file archive")
+	}
+
+	// 3. Compiled Node.js dist folder (no .git, no build command, explicit empty IgnorePatterns keeps bundled node_modules)
+	distDir := filepath.Join(t.TempDir(), "order-svc", "dist")
+	if err := os.MkdirAll(filepath.Join(distDir, "chunks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(distDir, "node_modules", "mini"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(distDir, "index.js"), []byte("console.log('ok')"), 0o644)
+	_ = os.WriteFile(filepath.Join(distDir, "chunks", "a.js"), []byte("export const x = 1"), 0o644)
+	_ = os.WriteFile(filepath.Join(distDir, "node_modules", "mini", "index.js"), []byte("module.exports = 1"), 0o644)
+
+	distProj, err := st.CreateProject(store.Project{
+		Name:             "Order Svc Dist",
+		Slug:             "order-svc-dist",
+		ServiceType:      "script",
+		LocalDir:         distDir,
+		BuildCommand:     "",
+		ArtifactMappings: []store.ArtifactMapping{{Source: ".", Target: ".", Executable: false}},
+		IgnorePatterns:   []string{},
+		DefaultExecStart: "node index.js",
+		Kind:             store.ProjectKindDeploy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	art3, err := eng.BuildAndArchiveWithOptions(context.Background(), distProj, deployer.BuildOptions{TargetArch: "amd64"}, nil)
+	if err != nil {
+		t.Fatalf("BuildAndArchiveWithOptions dist folder failed: %v", err)
+	}
+	entries := listTarEntries(t, art3.FilePath)
+	for _, want := range []string{"index.js", "chunks/a.js", "node_modules/mini/index.js"} {
+		if !entries[want] {
+			t.Fatalf("missing %q in dist archive: %+v", want, entries)
+		}
+	}
+}
+
+func readTarEntryMode(t *testing.T, tarGzPath, target string) int64 {
+	t.Helper()
+	f, err := os.Open(tarGzPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gr.Close()
+	tr := tar.NewReader(gr)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Name == target {
+			return h.Mode
+		}
+	}
+	t.Fatalf("entry %q not found in %s", target, tarGzPath)
+	return 0
 }
 
 func readTarEntryContent(t *testing.T, tarGzPath, target string) string {

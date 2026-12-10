@@ -1,5 +1,5 @@
 import { api } from '../../api'
-import type { Project } from '../../types'
+import type { ArtifactMapping, DockerConfig, Project } from '../../types'
 
 export interface GitSnapshot {
   is_repo: boolean
@@ -87,6 +87,8 @@ export interface Candidate {
   dir: string
   name: string
   project_id?: string
+  is_git?: boolean
+  kind_hint?: string
 }
 
 export interface ImportResult {
@@ -128,12 +130,33 @@ export type RemoteOp = 'fetch' | 'pull' | 'push'
 
 const base = (id: string) => `/api/projects-hub/${encodeURIComponent(id)}`
 
+export interface ImportLocalInput {
+  path: string
+  name?: string
+  slug?: string
+  service_type?: 'binary' | 'frontend' | 'script' | 'docker' | 'legacy'
+  description?: string
+  build_command?: string
+  artifact_mappings?: ArtifactMapping[]
+  ignore_patterns?: string[]
+  default_remote_dir?: string
+  default_exec_start?: string
+  post_extract_cmd?: string
+  default_docker_config?: DockerConfig
+  kind?: 'deploy' | 'code'
+}
+
 export const projectsApi = {
   list: () => api<HubProject[]>('/api/projects-hub'),
   refreshAll: () => api<HubProject[]>('/api/projects-hub/refresh', { method: 'POST' }),
-  scan: (root: string, depth = 3) =>
-    api<{ root: string; candidates: Candidate[]; truncated: boolean }>('/api/projects-hub/scan', { method: 'POST', body: JSON.stringify({ root, depth }) }),
+  scan: (root: string, depth = 3, includeNonGit = true) =>
+    api<{ root: string; candidates: Candidate[]; truncated: boolean }>('/api/projects-hub/scan', {
+      method: 'POST',
+      body: JSON.stringify({ root, depth, include_non_git: includeNonGit }),
+    }),
   import: (dirs: string[]) => api<ImportResult[]>('/api/projects-hub/import', { method: 'POST', body: JSON.stringify({ dirs }) }),
+  importLocal: (input: ImportLocalInput) =>
+    api<{ project: HubProject; existed?: boolean }>('/api/projects-hub/import-local', { method: 'POST', body: JSON.stringify(input) }),
   meta: (id: string, m: ProjectMeta) => api<HubProject>(`${base(id)}/meta`, { method: 'PUT', body: JSON.stringify(m) }),
   refresh: (id: string) => api<HubProject>(`${base(id)}/refresh`, { method: 'POST' }),
   remove: (id: string) => api(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
@@ -655,6 +678,10 @@ export const remoteApi = {
 
 export function isRemoteRef(p: Pick<HubProject, 'local_dir' | 'repo_remote' | 'github_repo'>): boolean {
   return !p.local_dir && !!(p.repo_remote || p.github_repo)
+}
+
+export function isLocalNonGit(p: Pick<HubProject, 'local_dir' | 'repo_remote' | 'github_repo' | 'git'>): boolean {
+  return !!p.local_dir && !isRemoteRef(p) && !!p.git && !p.git.is_repo && !p.git.error
 }
 
 export function remoteWebUrl(p: Pick<HubProject, 'github_repo' | 'repo_remote'>): string {

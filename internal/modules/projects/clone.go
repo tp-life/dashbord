@@ -1345,32 +1345,45 @@ func (m *Module) handleBindLocal(w http.ResponseWriter, r *http.Request) {
 	}
 	dir := expandHome(in.LocalDir)
 	if dir == "" {
-		writeErr(w, http.StatusBadRequest, errors.New("请选择本地目录"))
+		writeErr(w, http.StatusBadRequest, errors.New("请选择本地目录或文件"))
 		return
 	}
 	fi, err := os.Stat(dir)
-	if err != nil || !fi.IsDir() {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("目录不存在：%s", dir))
-		return
-	}
-	info, err := gitRepoInfo(r.Context(), dir)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("所选目录不是有效的 Git 仓库：%w", err))
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("本地路径不存在：%s", dir))
 		return
 	}
-	dir = info.Root
+	requireGit := strings.TrimSpace(p.RepoRemote) != "" || strings.TrimSpace(p.GithubRepo) != ""
+	if !fi.IsDir() {
+		if requireGit {
+			writeErr(w, http.StatusBadRequest, errors.New("该远程 Git 仓库只能绑定到本地目录"))
+			return
+		}
+	} else {
+		info, gerr := gitRepoInfo(r.Context(), dir)
+		if gerr == nil {
+			dir = info.Root
+		} else if requireGit {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("所选目录不是有效的 Git 仓库：%w", gerr))
+			return
+		}
+	}
 
 	// Check conflict with another managed project
 	all, _ := m.st.ListProjects()
 	for _, other := range all {
 		if other.ID != p.ID && sameDir(dir, expandHome(other.LocalDir)) {
-			writeErr(w, http.StatusConflict, fmt.Errorf("该目录已被项目「%s」纳管", other.Name))
+			writeErr(w, http.StatusConflict, fmt.Errorf("该路径已被项目「%s」纳管", other.Name))
 			return
 		}
 	}
 
 	var svcType, buildCmd string
-	if m.Detect != nil {
+	if m.DetectPath != nil {
+		if d, derr := m.DetectPath(dir); derr == nil {
+			svcType, buildCmd = d.ServiceType, d.BuildCommand
+		}
+	} else if fi.IsDir() && m.Detect != nil {
 		svcType, buildCmd = m.Detect(dir)
 	}
 	updated, err := m.st.BindProjectLocal(p.ID, dir, svcType, buildCmd)
@@ -1378,8 +1391,10 @@ func (m *Module) handleBindLocal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	m.syncRemote(r.Context(), updated, dir)
+	if fi.IsDir() {
+		m.syncRemote(r.Context(), updated, dir)
+	}
 	m.Refresh(r.Context(), updated)
-	m.changed("绑定了本地目录：" + updated.Name)
+	m.changed("绑定了本地路径：" + updated.Name)
 	writeJSON(w, http.StatusOK, updated)
 }

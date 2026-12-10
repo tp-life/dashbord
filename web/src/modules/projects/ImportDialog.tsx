@@ -12,7 +12,10 @@ import {
   RefreshCw,
   Search,
   Settings2,
+  Sparkles,
 } from 'lucide-react'
+import { api } from '../../api'
+import type { ArtifactMapping, DockerConfig } from '../../types'
 import { Dialog, Field, Switch } from '../../ui/forms'
 import { useSettingsChanged, useShell } from '../../shell/context'
 import { Notice, Pill, Segmented, Tag } from '../../ui/kit'
@@ -36,7 +39,23 @@ import { CloneProgressView } from './CloneProgressView'
 const LAST_SCAN_ROOT = 'dashbord.projects.scanRoot'
 const LAST_CLONE_ROOT = 'dashbord.projects.cloneRoot'
 
-type ImportTab = 'local' | 'url' | 'platform'
+type ImportTab = 'local_path' | 'local' | 'url' | 'platform'
+
+interface DetectedLocalPath {
+  name: string
+  slug: string
+  service_type: 'binary' | 'frontend' | 'script' | 'docker'
+  framework: string
+  build_command: string
+  artifact_mappings: ArtifactMapping[]
+  default_exec_start: string
+  post_extract_cmd: string
+  default_remote_dir: string
+  default_docker_config?: DockerConfig
+  is_git_repo?: boolean
+  is_file?: boolean
+  notes: string
+}
 
 function getDefaultCloneRoot(): string {
   return localStorage.getItem(LAST_CLONE_ROOT) || localStorage.getItem(LAST_SCAN_ROOT) || '~/Work'
@@ -53,7 +72,22 @@ export function ImportDialog({
   onOpenProject?: (projectId: string) => void
 }) {
   const { openPanelSettings } = useShell()
-  const [tab, setTab] = useState<ImportTab>('local')
+  const [tab, setTab] = useState<ImportTab>('local_path')
+
+  // ---------------- Tab 0: Direct Local Directory / File (Non-Git OK) ----------------
+  const [localPath, setLocalPath] = useState('')
+  const [localPathPicker, setLocalPathPicker] = useState(false)
+  const [detectingLocal, setDetectingLocal] = useState(false)
+  const [lastDetectedLocalPath, setLastDetectedLocalPath] = useState('')
+  const [localDetected, setLocalDetected] = useState<DetectedLocalPath | null>(null)
+  const [localName, setLocalName] = useState('')
+  const [localServiceType, setLocalServiceType] = useState<'binary' | 'frontend' | 'script' | 'docker'>('binary')
+  const [localSkipBuild, setLocalSkipBuild] = useState(true)
+  const [localBuildCmd, setLocalBuildCmd] = useState('')
+  const [localExecStart, setLocalExecStart] = useState('')
+  const [localPostExtract, setLocalPostExtract] = useState('')
+  const [localMappings, setLocalMappings] = useState<ArtifactMapping[]>([])
+  const [localRemoteDir, setLocalRemoteDir] = useState('')
 
   // Shared remote resources
   const [accounts, setAccounts] = useState<GitAccount[]>([])
@@ -69,6 +103,7 @@ export function ImportDialog({
   // ---------------- Tab 1: Local scan ----------------
   const [scanRoot, setScanRoot] = useState(() => localStorage.getItem(LAST_SCAN_ROOT) || '~/')
   const [scanDepth, setScanDepth] = useState(3)
+  const [scanIncludeNonGit, setScanIncludeNonGit] = useState(true)
   const [scanPicker, setScanPicker] = useState(false)
   const [scanning, setScanning] = useState(false)
   const [found, setFound] = useState<{ candidates: Candidate[]; truncated: boolean } | null>(null)
@@ -193,11 +228,73 @@ export function ImportDialog({
 
   // ---------------- Actions ----------------
 
-  const scanLocal = async (dir = scanRoot) => {
+  const detectLocalPath = async (raw: string) => {
+    const p = raw.trim()
+    setLocalPath(p)
+    if (!p) return
+    setDetectingLocal(true)
+    setError('')
+    try {
+      const res = await api<DetectedLocalPath>('/api/fs/detect-project', {
+        method: 'POST',
+        body: JSON.stringify({ path: p }),
+      })
+      setLastDetectedLocalPath(p)
+      setLocalDetected(res)
+      setLocalName(res.name)
+      setLocalServiceType(res.service_type)
+      setLocalBuildCmd(res.build_command || '')
+      setLocalSkipBuild(!res.build_command)
+      setLocalExecStart(res.default_exec_start || '')
+      setLocalPostExtract(res.post_extract_cmd || '')
+      setLocalMappings(res.artifact_mappings || [{ source: '.', target: '.', executable: false }])
+      setLocalRemoteDir(res.default_remote_dir || '')
+    } catch (e: any) {
+      setLocalDetected(null)
+      setError('识别本地路径失败：' + e.message)
+    } finally {
+      setDetectingLocal(false)
+    }
+  }
+
+  const submitLocalPath = async () => {
+    const p = localPath.trim()
+    if (!p) return
+    setSubmitting(true)
+    setError('')
+    try {
+      const res = await projectsApi.importLocal({
+        path: p,
+        name: localName.trim() || undefined,
+        service_type: localServiceType,
+        description: localDetected?.framework || undefined,
+        build_command: localSkipBuild || localServiceType === 'docker' ? '' : localBuildCmd,
+        artifact_mappings: localMappings.length > 0 ? localMappings : undefined,
+        default_remote_dir: localRemoteDir.trim() || undefined,
+        default_exec_start: localServiceType === 'frontend' || localServiceType === 'docker' ? '' : localExecStart.trim(),
+        post_extract_cmd: localPostExtract.trim(),
+        default_docker_config: localServiceType === 'docker' ? localDetected?.default_docker_config : undefined,
+        kind: 'deploy',
+      })
+      if (res.project) {
+        onImported([res.project])
+        if (onOpenProject) onOpenProject(res.project.id)
+        else onClose()
+      } else {
+        onClose()
+      }
+    } catch (e: any) {
+      setError(e.message)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const scanLocal = async (dir = scanRoot, includeNonGit = scanIncludeNonGit) => {
     setScanning(true)
     setError('')
     try {
-      const res = await projectsApi.scan(dir, scanDepth)
+      const res = await projectsApi.scan(dir, scanDepth, includeNonGit)
       localStorage.setItem(LAST_SCAN_ROOT, dir)
       setFound(res)
       setPickedDirs(new Set(res.candidates.filter((c) => !c.project_id).map((c) => c.dir)))
@@ -380,6 +477,19 @@ export function ImportDialog({
         </>
       )
     }
+    if (tab === 'local_path') {
+      return (
+        <>
+          <button type="button" className="ui-btn" onClick={onClose}>
+            取消
+          </button>
+          <button type="button" className="ui-btn ui-btn-primary" disabled={!localPath.trim() || detectingLocal || submitting} onClick={submitLocalPath}>
+            {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            添加并配置部署
+          </button>
+        </>
+      )
+    }
     if (tab === 'local') {
       return (
         <>
@@ -428,7 +538,7 @@ export function ImportDialog({
         description={
           activeTasks
             ? '克隆任务在后台执行，可实时查看 git 输出，也可关闭弹窗在任务托盘中继续跟踪。'
-            : '支持扫描本机目录、输入任意 Git URL，或直接浏览 GitHub / 自建 GitLab / Gitea / Forgejo 仓库批量导入。'
+            : '支持直接添加本地文件或目录（二进制 / dist 目录，无需 Git）、扫描本机 Git 仓库，或从 Git URL / GitHub / 自建 Git 导入。'
         }
         onClose={onClose}
         wide="xl"
@@ -443,12 +553,13 @@ export function ImportDialog({
                 setError('')
               }}
               options={[
-                { value: 'local' as ImportTab, label: '本地扫描' },
+                { value: 'local_path' as ImportTab, label: '本地目录 / 文件' },
+                { value: 'local' as ImportTab, label: '批量扫描目录' },
                 { value: 'url' as ImportTab, label: 'Git URL' },
                 { value: 'platform' as ImportTab, label: 'GitHub / 自建 Git' },
               ]}
             />
-            {tab !== 'local' && (
+            {(tab === 'url' || tab === 'platform') && (
               <button type="button" className="ui-btn ui-btn-ghost h-8 px-2.5 text-[12.5px]" onClick={() => openPanelSettings('git')}>
                 <Settings2 className="h-3.5 w-3.5" /> 管理平台账号
               </button>
@@ -479,6 +590,116 @@ export function ImportDialog({
             }}
             onRetry={handleRetryClone}
           />
+        ) : tab === 'local_path' ? (
+          /* ---------------- Tab 0: Direct Local Directory or File (Non-Git OK) ---------------- */
+          <div className="space-y-4">
+            <Field
+              label="本地文件或文件夹路径（无需 Git 仓库）"
+              hint="支持直接选择预编译二进制文件（如 ./server）、Node/前端编译后的 dist 目录，或任意本地项目目录；将自动识别启动方式并启用部署。"
+            >
+              <div className="flex gap-2">
+                <input
+                  autoFocus
+                  className="ui-input flex-1 font-mono"
+                  value={localPath}
+                  onChange={(e) => setLocalPath(e.target.value)}
+                  onBlur={() => {
+                    const p = localPath.trim()
+                    if (p && p !== lastDetectedLocalPath) void detectLocalPath(p)
+                  }}
+                  onKeyDown={(e) => e.key === 'Enter' && localPath.trim() && void detectLocalPath(localPath)}
+                  placeholder="/path/to/my-binary 或 /path/to/node-app/dist"
+                />
+                <button type="button" className="ui-btn shrink-0" onClick={() => setLocalPathPicker(true)}>
+                  <FolderOpen className="h-3.5 w-3.5" /> 选择文件 / 目录
+                </button>
+              </div>
+            </Field>
+
+            {detectingLocal && (
+              <div className="flex items-center gap-2 text-[12.5px] text-tone-info">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在识别路径类型与启动方式…
+              </div>
+            )}
+
+            {localDetected && (
+              <div className="flex items-start gap-2 rounded-lg border border-hairline bg-tone-ok-soft px-3 py-2 text-[12.5px] text-tone-ok">
+                <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <div>
+                  <span className="font-semibold">已识别：{localDetected.framework}</span>
+                  {localDetected.notes && <span className="ml-2">{localDetected.notes}</span>}
+                </div>
+              </div>
+            )}
+
+            {localPath.trim() && (
+              <div className="space-y-3 rounded-lg border border-hairline-soft bg-surface p-3.5">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="项目名称">
+                    <input
+                      className="ui-input"
+                      value={localName}
+                      onChange={(e) => setLocalName(e.target.value)}
+                      placeholder="留空自动使用目录/文件名"
+                    />
+                  </Field>
+                  <Field label="部署类型">
+                    <select
+                      className="ui-select"
+                      value={localServiceType}
+                      onChange={(e) => setLocalServiceType(e.target.value as any)}
+                    >
+                      <option value="binary">预编译二进制 / 单文件</option>
+                      <option value="script">Node.js dist / Python / 脚本目录</option>
+                      <option value="frontend">前端静态站点 (index.html + Caddy)</option>
+                      <option value="docker">Docker / Compose 目录</option>
+                    </select>
+                  </Field>
+                </div>
+
+                {localServiceType !== 'frontend' && localServiceType !== 'docker' && (
+                  <Field label="远端启动命令（上传到服务器后由 systemd / launchd 执行）">
+                    <input
+                      className="ui-input font-mono"
+                      value={localExecStart}
+                      onChange={(e) => setLocalExecStart(e.target.value)}
+                      placeholder={localServiceType === 'binary' ? './my-server --port 8080' : 'node index.js'}
+                    />
+                  </Field>
+                )}
+
+                {localServiceType !== 'docker' && (
+                  <div className="space-y-2">
+                    <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-body">
+                      <input type="checkbox" checked={localSkipBuild} onChange={(e) => setLocalSkipBuild(e.target.checked)} />
+                      跳过本地构建（直接上传现有二进制或已编译的 dist 文件）
+                    </label>
+                    {!localSkipBuild && (
+                      <Field label="本地构建命令">
+                        <input
+                          className="ui-input font-mono"
+                          value={localBuildCmd}
+                          onChange={(e) => setLocalBuildCmd(e.target.value)}
+                          placeholder="留空则直接上传"
+                        />
+                      </Field>
+                    )}
+                  </div>
+                )}
+
+                {localServiceType === 'script' && (
+                  <Field label="远端解压后钩子命令（可选，若 dist 已自包含依赖可留空）">
+                    <input
+                      className="ui-input font-mono"
+                      value={localPostExtract}
+                      onChange={(e) => setLocalPostExtract(e.target.value)}
+                      placeholder="留空则直接运行；如需安装依赖可填 npm ci --omit=dev"
+                    />
+                  </Field>
+                )}
+              </div>
+            )}
+          </div>
         ) : tab === 'local' ? (
           /* ---------------- Tab 1: Local Scan ---------------- */
           <div className="space-y-4">
@@ -512,6 +733,31 @@ export function ImportDialog({
               </button>
             </div>
 
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-body">
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={scanIncludeNonGit}
+                  onChange={(e) => {
+                    const next = e.target.checked
+                    setScanIncludeNonGit(next)
+                    if (found && scanRoot.trim()) void scanLocal(scanRoot, next)
+                  }}
+                />
+                同时扫描非 Git 项目目录（Node / dist / Go / Python / Docker / 二进制）
+              </label>
+              <button
+                type="button"
+                className="text-[12px] text-tone-info hover:underline"
+                onClick={() => {
+                  setTab('local_path')
+                  if (scanRoot.trim()) void detectLocalPath(scanRoot.trim())
+                }}
+              >
+                直接导入此目录 / 单文件 →
+              </button>
+            </div>
+
             {found && (
               <div className="overflow-hidden rounded-md border border-hairline">
                 <div className="flex items-center justify-between border-b border-hairline-soft bg-surface px-3 py-2 text-[12px] text-muted">
@@ -522,12 +768,26 @@ export function ImportDialog({
                       disabled={freshLocal.length === 0}
                       onChange={() => setPickedDirs(allLocalPicked ? new Set() : new Set(freshLocal.map((c) => c.dir)))}
                     />
-                    找到 {found.candidates.length} 个仓库{found.truncated && '（结果过多，只列出前 300 个）'}
+                    找到 {found.candidates.length} 个项目{found.truncated && '（结果过多，只列出前 300 个）'}
                   </label>
                   <span>已纳管 {found.candidates.length - freshLocal.length}</span>
                 </div>
                 <div className="max-h-[42vh] overflow-y-auto">
-                  {found.candidates.length === 0 && <div className="px-3 py-6 text-center text-[13px] text-muted">没有找到 Git 仓库，可以换个目录或加大深度</div>}
+                  {found.candidates.length === 0 && (
+                    <div className="space-y-2 px-3 py-6 text-center text-[13px] text-muted">
+                      <div>未扫描到匹配的项目目录，可以换个目录、加大深度，或直接作为本地目录导入</div>
+                      <button
+                        type="button"
+                        className="ui-btn h-8 text-[12px]"
+                        onClick={() => {
+                          setTab('local_path')
+                          if (scanRoot.trim()) void detectLocalPath(scanRoot.trim())
+                        }}
+                      >
+                        直接导入该本地目录 / 二进制文件 →
+                      </button>
+                    </div>
+                  )}
                   {found.candidates.map((c) => (
                     <label key={c.dir} className={`flex items-center gap-3 border-b border-hairline-soft px-3 py-2 last:border-b-0 ${c.project_id ? 'opacity-60' : 'hover:bg-surface'}`}>
                       <input
@@ -544,7 +804,14 @@ export function ImportDialog({
                         }
                       />
                       <span className="min-w-0 flex-1">
-                        <span className="block text-[13px] font-medium text-ink">{c.name}</span>
+                        <span className="flex items-center gap-2 text-[13px] font-medium text-ink">
+                          <span className="truncate">{c.name}</span>
+                          {c.is_git ? (
+                            <Tag>Git</Tag>
+                          ) : (
+                            <Tag>{c.kind_hint || '非 Git 本地目录'}</Tag>
+                          )}
+                        </span>
                         <span className="block truncate font-mono text-[11.5px] text-muted">{c.dir}</span>
                       </span>
                       {c.project_id && <span className="text-[12px] text-muted">已纳管</span>}
@@ -910,6 +1177,17 @@ export function ImportDialog({
         )}
       </Dialog>
 
+      <FolderPickerModal
+        open={localPathPicker}
+        initialPath={localPath || '~/'}
+        allowFile
+        title="选择本地项目目录或单个文件（二进制 / dist）"
+        onClose={() => setLocalPathPicker(false)}
+        onSelect={(p) => {
+          setLocalPathPicker(false)
+          void detectLocalPath(p)
+        }}
+      />
       <FolderPickerModal
         open={scanPicker}
         initialPath={scanRoot}

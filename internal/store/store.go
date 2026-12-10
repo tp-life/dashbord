@@ -1241,7 +1241,7 @@ func (s *Store) CreateProject(p Project) (*Project, error) {
 	if p.KeepReleases <= 0 {
 		p.KeepReleases = 5
 	}
-	if len(p.IgnorePatterns) == 0 {
+	if p.IgnorePatterns == nil {
 		p.IgnorePatterns = []string{".git", "node_modules", ".venv", "__pycache__", ".DS_Store"}
 	}
 	if p.ArtifactMappings == nil {
