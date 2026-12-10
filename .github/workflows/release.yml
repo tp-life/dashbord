@@ -114,10 +114,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            libdbus-1-dev pkg-config patchelf xdg-utils
+            libdbus-1-dev pkg-config patchelf xdg-utils file
 
       - name: Build desktop bundles
+        env:
+          # Avoid FUSE dependency when linuxdeploy runs inside minimal Ubuntu runners.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: make ${{ matrix.make }} VERSION="$VERSION"
+
+      - name: Verify macOS universal bundle
+        if: runner.os == 'macOS'
+        run: |
+          app="desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/Dashbord.app"
+          lipo -info "$app/Contents/MacOS/dashbord-desktop" "$app/Contents/MacOS/dashbord-backend"
+          codesign --verify --deep --strict --verbose=2 "$app"
 
       # After the build: tauri-build needs the bundled backend binary to exist.
       - name: Shell tests
