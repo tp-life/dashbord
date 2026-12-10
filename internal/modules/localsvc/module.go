@@ -184,20 +184,41 @@ func (m *Module) sampleAll(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	table := m.col.table(ctx)
-	sem := make(chan struct{}, 8)
-	var wg sync.WaitGroup
-	for i := range list {
-		svc := list[i]
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer wg.Done()
-			defer func() { <-sem }()
-			m.sampleOne(ctx, &svc, table)
-		}()
+	idle := time.Since(time.UnixMilli(m.lastAccess.Load())) > idleAfter
+	if len(list) == 0 && idle {
+		// Nothing to watch and nobody is viewing the Local page: skip host metrics and full PID scan.
+		m.mu.Lock()
+		clear(m.snaps)
+		clear(m.hist)
+		m.mu.Unlock()
+		m.col.prune(5 * time.Minute)
+		return
 	}
-	wg.Wait()
+
+	var (
+		tableOnce sync.Once
+		table     *procTable
+	)
+	getTable := func() *procTable {
+		tableOnce.Do(func() { table = m.col.table(ctx) })
+		return table
+	}
+
+	if len(list) > 0 {
+		sem := make(chan struct{}, 8)
+		var wg sync.WaitGroup
+		for i := range list {
+			svc := list[i]
+			wg.Add(1)
+			sem <- struct{}{}
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+				m.sampleOneWithTable(ctx, &svc, getTable)
+			}()
+		}
+		wg.Wait()
+	}
 
 	live := map[string]bool{}
 	for _, s := range list {
@@ -218,9 +239,15 @@ func (m *Module) sampleAll(ctx context.Context) {
 
 // sampleOne refreshes status + usage of one service and records a history point.
 func (m *Module) sampleOne(ctx context.Context, svc *store.LocalService, table *procTable) *Snapshot {
-	if table == nil {
-		table = m.col.table(ctx)
-	}
+	return m.sampleOneWithTable(ctx, svc, func() *procTable {
+		if table != nil {
+			return table
+		}
+		return m.col.table(ctx)
+	})
+}
+
+func (m *Module) sampleOneWithTable(ctx context.Context, svc *store.LocalService, getTable func() *procTable) *Snapshot {
 	snap := &Snapshot{LocalService: *svc, CheckedAt: time.Now(), Usage: Usage{Ports: []int{}}}
 	p, ok := m.provider(svc.Kind)
 	switch {
@@ -239,7 +266,7 @@ func (m *Module) sampleOne(ctx context.Context, svc *store.LocalService, table *
 		}
 	}
 	if len(snap.Status.PIDs) > 0 {
-		pids := table.expand(snap.Status.PIDs)
+		pids := getTable().expand(snap.Status.PIDs)
 		snap.Usage = m.col.usage(ctx, pids)
 	}
 	m.mu.Lock()

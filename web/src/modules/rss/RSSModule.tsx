@@ -191,6 +191,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   const selKindRef = useRef(sel.kind)
   selKindRef.current = sel.kind
   useLiveEvent((m) => {
+    if (!active) return
     if (m.type !== 'rss.changed' && m.type !== 'reset') return
     if (reloadTimer.current) clearTimeout(reloadTimer.current)
     reloadTimer.current = setTimeout(() => {

@@ -22,7 +22,8 @@ import { ALL_BUILTIN_IDS, BUILTIN_BY_ID } from './shell/builtinModules'
 import { FeaturesProvider, useFeatures } from './shell/features'
 import { canonicalModule, isKnownModule, LOCATION_EVENT, readHash } from './shell/hash'
 import { isMobileHash } from './mobile/route'
-import { LiveProvider, OPEN_PANEL_EVENT, openLink, useLiveEvent, type OpenPanelRequest, type UiLink } from './shell/live'
+import { LiveProvider, notifyModuleMounted, OPEN_PANEL_EVENT, openLink, useLiveEvent, type OpenPanelRequest, type UiLink } from './shell/live'
+import { FALLBACK_SEARCHES } from './shell/globalSearch'
 import { HomeModule } from './workbench/HomeModule'
 import { ErrorToasts, NotificationCenter, SyncAlerts } from './workbench/NotificationCenter'
 import type { AuthStatus, Host } from './types'
@@ -70,33 +71,25 @@ function ModuleLoading() {
   )
 }
 
-/** Delay before the remaining enabled modules mount in the background (after the first paint settles). */
-const BACKGROUND_MOUNT_DELAY_MS = 1200
-
 /**
- * Enabled builtin modules still all end up mounted — state survives switching and ⌘K searches across
- * them (useRegisterSearch runs on mount) — but only the active one mounts immediately; the others
- * follow once the browser is idle, so their chunks and first requests don't compete with first paint.
+ * Builtin modules mount lazily on first visit (like connector modules and plugin pages) and stay
+ * mounted afterwards so state survives switching. This avoids loading and holding all 10 feature
+ * bundles, React trees and initial API payloads in WebView/browser memory on startup.
  */
-function useStagedMount(module: ModuleId): (id: ModuleId) => boolean {
-  const [background, setBackground] = useState(false)
+function useLazyVisitMount(module: ModuleId): (id: ModuleId) => boolean {
   const [seen, setSeen] = useState<Record<string, boolean>>(() => ({ [module]: true }))
   useEffect(() => {
     setSeen((s) => (s[module] ? s : { ...s, [module]: true }))
   }, [module])
+  return useCallback((id: ModuleId) => !!seen[id], [seen])
+}
+
+/** Runs after a lazy module mounts inside Suspense so queued cross-module link events can flush. */
+function ModuleMountedSignal({ id }: { id: ModuleId }) {
   useEffect(() => {
-    let idleId: number | undefined
-    const timer = window.setTimeout(() => {
-      const ric = (window as any).requestIdleCallback as ((cb: () => void, opts?: { timeout: number }) => number) | undefined
-      if (ric) idleId = ric(() => setBackground(true), { timeout: 3000 })
-      else setBackground(true)
-    }, BACKGROUND_MOUNT_DELAY_MS)
-    return () => {
-      window.clearTimeout(timer)
-      if (idleId !== undefined) (window as any).cancelIdleCallback?.(idleId)
-    }
-  }, [])
-  return useCallback((id: ModuleId) => background || !!seen[id], [background, seen])
+    notifyModuleMounted(id)
+  }, [id])
+  return null
 }
 const CommandPalette = lazy(() => import('./shell/CommandPalette').then((m) => ({ default: m.CommandPalette })))
 
@@ -197,7 +190,7 @@ function EnabledShellBody({
   themeCommands: CommandItem[]
 }) {
   const { enabled } = useFeatures()
-  const shouldMount = useStagedMount(module)
+  const shouldMount = useLazyVisitMount(module)
   const { openConnectors } = useShell()
   const switcherModules = useSwitcherModules()
 
@@ -258,8 +251,15 @@ function EnabledShellBody({
 
   const searches = useMemo(() => {
     const list: CommandSearch[] = []
+    const covered = new Set<string>()
     for (const [mid, fn] of Object.entries(searchMap)) {
       if (!fn) continue
+      if (BUILTIN_BY_ID[mid] && !enabled(mid)) continue
+      covered.add(mid)
+      list.push(fn)
+    }
+    for (const [mid, fn] of Object.entries(FALLBACK_SEARCHES)) {
+      if (!fn || covered.has(mid)) continue
       if (BUILTIN_BY_ID[mid] && !enabled(mid)) continue
       list.push(fn)
     }
@@ -281,13 +281,13 @@ function EnabledShellBody({
       <AppShell>
         <HomeModule active={module === 'home'} />
         {isDisabledBuiltin && <ModuleDisabled moduleId={module} />}
-        {/* Enabled builtin modules stay mounted so state survives switching and ⌘K can search across them;
-            each is its own chunk and non-active ones mount in the background (useStagedMount). */}
+        {/* Builtin modules mount on first visit and stay mounted afterwards (useLazyVisitMount). */}
         {BUILTIN_PAGE_ORDER.filter((id) => enabled(id) && shouldMount(id)).map((id) => {
           const Page = BUILTIN_PAGES[id]!
           return (
             <Suspense key={id} fallback={module === id ? <ModuleLoading /> : null}>
               <Page active={module === id} />
+              <ModuleMountedSignal id={id} />
             </Suspense>
           )
         })}

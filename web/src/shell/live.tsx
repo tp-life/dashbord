@@ -344,6 +344,40 @@ export function linkHref(l: UiLink): string {
   return `#${l.module}${l.tab ? '/' + l.tab : ''}`
 }
 
+/**
+ * Cross-module events (open-ref, open-task, deploy-host, deploy-project) may target a builtin
+ * module that has not been visited yet and is still downloading its lazy chunk. Queue those
+ * events until `notifyModuleMounted` reports the target module mounted so nothing is dropped.
+ */
+const mountedModules = new Set<string>()
+const pendingModuleEvents = new Map<string, { event: string; detail: unknown; at: number }[]>()
+const PENDING_EVENT_TTL_MS = 5000
+
+export function notifyModuleMounted(moduleId: string) {
+  const target = canonicalModule(moduleId)
+  mountedModules.add(target)
+  const queued = pendingModuleEvents.get(target)
+  if (!queued?.length) return
+  pendingModuleEvents.delete(target)
+  const now = Date.now()
+  for (const item of queued) {
+    if (now - item.at <= PENDING_EVENT_TTL_MS) {
+      window.dispatchEvent(new CustomEvent(item.event, { detail: item.detail }))
+    }
+  }
+}
+
+function dispatchToModule(moduleId: string, event: string, detail: unknown) {
+  const target = canonicalModule(moduleId)
+  if (mountedModules.has(target)) {
+    window.setTimeout(() => window.dispatchEvent(new CustomEvent(event, { detail })), 80)
+    return
+  }
+  const list = pendingModuleEvents.get(target) || []
+  list.push({ event, detail, at: Date.now() })
+  pendingModuleEvents.set(target, list.slice(-5))
+}
+
 /** Navigates to a UI link (the shell and modules follow hash changes, or open shell modals). */
 export function openLink(l?: UiLink) {
   if (!l) return
@@ -364,7 +398,12 @@ export function openLink(l?: UiLink) {
   // Entity references (e.g. a project task, schedule event, market symbol) go to the target module once it is active.
   if (normalized.ref) {
     const detail = { module: normalized.module, tab: normalized.tab, ref: normalized.ref }
-    window.setTimeout(() => window.dispatchEvent(new CustomEvent(OPEN_REF_EVENT, { detail })), 80)
+    // MarketDetailHost is always mounted at shell level, so market refs can dispatch immediately.
+    if (normalized.module === 'market') {
+      window.setTimeout(() => window.dispatchEvent(new CustomEvent(OPEN_REF_EVENT, { detail })), 80)
+    } else {
+      dispatchToModule(normalized.module, OPEN_REF_EVENT, detail)
+    }
   }
 }
 
@@ -384,7 +423,7 @@ export const DEPLOY_HOST_EVENT = 'dashbord:deploy-host'
 /** Switches to 部署 · 机器 and either opens the add-host form prefilled or filters to a host. */
 export function openDeployHost(req: DeployHostRequest) {
   openLink({ module: 'deploy', tab: 'hosts' })
-  window.setTimeout(() => window.dispatchEvent(new CustomEvent<DeployHostRequest>(DEPLOY_HOST_EVENT, { detail: req })), 80)
+  dispatchToModule('deploy', DEPLOY_HOST_EVENT, req)
 }
 
 export const DEPLOY_PROJECT_EVENT = 'dashbord:deploy-project'
@@ -392,7 +431,7 @@ export const DEPLOY_PROJECT_EVENT = 'dashbord:deploy-project'
 /** Opens 部署 · 项目 and focuses a project (or a deployment of it) from another module (e.g. 项目). */
 export function openDeployProject(req: { projectId: string; tab?: 'projects' | 'deployments'; deploymentId?: string }) {
   openLink({ module: 'deploy', tab: req.tab || 'projects' })
-  window.setTimeout(() => window.dispatchEvent(new CustomEvent(DEPLOY_PROJECT_EVENT, { detail: req })), 80)
+  dispatchToModule('deploy', DEPLOY_PROJECT_EVENT, req)
 }
 
 /** Event a module listens to in order to reopen the view of one of its tasks (e.g. a log modal). */
@@ -401,6 +440,6 @@ export const OPEN_TASK_EVENT = 'dashbord:open-task'
 /** Navigates to a task's module and asks it to reopen the task's own view. */
 export function openTask(t: LiveTask) {
   openLink(t.link || { module: t.module })
-  // Let the target module become active (and read the hash) before it handles the request.
-  window.setTimeout(() => window.dispatchEvent(new CustomEvent<LiveTask>(OPEN_TASK_EVENT, { detail: t })), 80)
+  // Let the target module become active (and mount its lazy chunk if first visit) before handling.
+  dispatchToModule(t.link?.module || t.module, OPEN_TASK_EVENT, t)
 }

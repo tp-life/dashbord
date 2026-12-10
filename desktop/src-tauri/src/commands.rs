@@ -338,6 +338,13 @@ pub fn desktop_bridge_ready(
         .bridge_ready
         .store(true, std::sync::atomic::Ordering::SeqCst);
     window::flush_pending_route(&app, &shared);
+    if app
+        .get_webview_window(window::MAIN)
+        .and_then(|w| w.is_visible().ok())
+        == Some(false)
+    {
+        window::notify_visibility(&app, true);
+    }
     Ok(())
 }
 

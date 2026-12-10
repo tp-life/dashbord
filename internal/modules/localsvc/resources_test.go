@@ -65,3 +65,12 @@ func TestDarwinPSStatsCombinesUsageAndThreads(t *testing.T) {
 		t.Fatalf("stats[875] = %+v", z)
 	}
 }
+
+func TestHostInfoCachesStaticMeta(t *testing.T) {
+	c := newCollector()
+	first := c.hostInfo(context.Background())
+	second := c.hostInfo(context.Background())
+	if first.OS == "" || first.OS != second.OS || first.Hostname != second.Hostname || first.Platform != second.Platform || first.Kernel != second.Kernel {
+		t.Fatalf("static host meta mismatch: first=%+v second=%+v", first, second)
+	}
+}

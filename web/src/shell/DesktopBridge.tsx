@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useShell } from './context'
 import { openLink, type UiLink } from './live'
+import { startPolling } from '../hooks/usePolling'
+import { setDesktopHidden } from './visibility'
 import {
   DESKTOP_COMMAND_EVENT,
   DESKTOP_FILE_DROP_EVENT,
   DESKTOP_OPEN_LINK_EVENT,
+  DESKTOP_VISIBILITY_EVENT,
   desktopBridgeReady,
   replayFileDrop,
   type DesktopFileDrop,
@@ -35,8 +38,13 @@ export function DesktopBridge() {
     if (!desktop) return
     const onCommand = () => openPalette()
     const onLink = (e: Event) => openLink((e as CustomEvent<UiLink>).detail)
+    const onVisibility = (e: Event) => {
+      const hidden = Boolean((e as CustomEvent<{ hidden?: boolean }>).detail?.hidden)
+      setDesktopHidden(hidden)
+    }
     window.addEventListener(DESKTOP_COMMAND_EVENT, onCommand)
     window.addEventListener(DESKTOP_OPEN_LINK_EVENT, onLink)
+    window.addEventListener(DESKTOP_VISIBILITY_EVENT, onVisibility)
     const onFileDrop = (e: Event) =>
       void replayFileDrop((e as CustomEvent<DesktopFileDrop>).detail).catch((err: Error) => notify(`拖入文件失败：${err.message}`, true))
     window.addEventListener(DESKTOP_FILE_DROP_EVENT, onFileDrop)
@@ -44,7 +52,9 @@ export function DesktopBridge() {
     return () => {
       window.removeEventListener(DESKTOP_COMMAND_EVENT, onCommand)
       window.removeEventListener(DESKTOP_OPEN_LINK_EVENT, onLink)
+      window.removeEventListener(DESKTOP_VISIBILITY_EVENT, onVisibility)
       window.removeEventListener(DESKTOP_FILE_DROP_EVENT, onFileDrop)
+      setDesktopHidden(false)
     }
   }, [desktop, openPalette, notify])
 
@@ -61,11 +71,10 @@ export function DesktopBridge() {
         // The shell is restarting the backend; try again on the next tick.
       }
     }
-    void tick()
-    const t = window.setInterval(tick, 5000)
+    const stopPoll = startPolling(tick, 10_000)
     return () => {
       stop = true
-      window.clearInterval(t)
+      stopPoll()
     }
   }, [desktop])
 

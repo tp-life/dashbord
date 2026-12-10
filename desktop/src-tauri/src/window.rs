@@ -307,6 +307,7 @@ pub fn show_main(app: &AppHandle) {
         let _ = w.show();
         let _ = w.set_focus();
     }
+    notify_visibility(app, false);
 }
 
 pub fn toggle_main(app: &AppHandle) {
@@ -345,6 +346,17 @@ pub fn hide_main(app: &AppHandle) {
     app.state::<Arc<Shared>>()
         .main_focused
         .store(false, std::sync::atomic::Ordering::SeqCst);
+    notify_visibility(app, true);
+}
+
+/// Tells the page when the main window is hidden to or restored from the tray so timers and
+/// animations pause reliably on macOS WKWebView even if `document.hidden` does not flip.
+pub fn notify_visibility(app: &AppHandle, hidden: bool) {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.eval(format!(
+            "window.dispatchEvent(new CustomEvent('dashbord-desktop:visibility',{{detail:{{hidden:{hidden}}}}}))"
+        ));
+    }
 }
 
 /// Shows the window and opens the ⌘K command palette (the page listens, see desktop.ts).

@@ -33,6 +33,14 @@ type collector struct {
 
 	memTotal uint64
 
+	hostMetaOnce sync.Once
+	hostMeta     struct {
+		hostname string
+		os       string
+		platform string
+		kernel   string
+	}
+
 	// Overridable in tests for the macOS cross-user ps fallback.
 	goos  string
 	euid  uint32
@@ -437,14 +445,27 @@ func (c *collector) procInfos(ctx context.Context, pids []int32, t *procTable) [
 	return out
 }
 
+func (c *collector) staticHostMeta(ctx context.Context) (hostname, osName, platform, kernel string) {
+	c.hostMetaOnce.Do(func() {
+		c.hostMeta.os = runtime.GOOS
+		c.hostMeta.hostname, _ = os.Hostname()
+		// Avoid host.InfoWithContext on every sample: on macOS it forks sw_vers and ioreg and
+		// enumerates all PIDs just to compute fields that never change during a process lifetime.
+		if p, _, ver, err := host.PlatformInformationWithContext(ctx); err == nil {
+			c.hostMeta.platform = strings.TrimSpace(p + " " + ver)
+		}
+		if k, err := host.KernelVersionWithContext(ctx); err == nil {
+			c.hostMeta.kernel = k
+		}
+	})
+	return c.hostMeta.hostname, c.hostMeta.os, c.hostMeta.platform, c.hostMeta.kernel
+}
+
 func (c *collector) hostInfo(ctx context.Context) HostInfo {
 	hi := HostInfo{Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), SampledAt: time.Now()}
-	if h, err := host.InfoWithContext(ctx); err == nil {
-		hi.Hostname, hi.OS, hi.Uptime = h.Hostname, h.OS, h.Uptime
-		hi.Platform = strings.TrimSpace(h.Platform + " " + h.PlatformVersion)
-		hi.Kernel = h.KernelVersion
-	} else {
-		hi.Hostname, _ = os.Hostname()
+	hi.Hostname, hi.OS, hi.Platform, hi.Kernel = c.staticHostMeta(ctx)
+	if up, err := host.UptimeWithContext(ctx); err == nil {
+		hi.Uptime = up
 	}
 	if v, err := cpu.PercentWithContext(ctx, 0, false); err == nil && len(v) > 0 {
 		hi.CPU = v[0]

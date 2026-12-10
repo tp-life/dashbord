@@ -412,6 +412,7 @@ export function NotesModule({ active }: { active: boolean }) {
     loadSettings()
   }, [active, load, loadSettings])
   useLiveEvent((m) => {
+    if (!active) return
     if (m.type === 'notes.changed' || m.type === 'reset') {
       load()
       loadSettings()

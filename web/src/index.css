@@ -516,8 +516,8 @@ html.theme-switching *::after {
   to { background-position: -50% 0; }
 }
 @keyframes ui-pulse-ring {
-  0% { box-shadow: 0 0 0 0 currentColor; opacity: 0.6; }
-  75%, 100% { box-shadow: 0 0 0 6px currentColor; opacity: 0; }
+  0% { transform: scale(1); opacity: 0.6; }
+  75%, 100% { transform: scale(2.8); opacity: 0; }
 }
 @keyframes ui-badge-pop {
   from { transform: scale(0.5); opacity: 0; }
@@ -533,6 +533,10 @@ html.theme-switching *::after {
 
   .ui-rail {
     background: var(--rail-bg);
+  }
+
+  .ui-bar-surface {
+    background-color: var(--surface-glass);
   }
 
   .ui-glass {
@@ -630,7 +634,7 @@ html.theme-switching *::after {
     animation: ui-shimmer 1.35s ease-in-out infinite;
   }
 
-  /* Live status dot with a soft expanding ring (running / connected). */
+  /* Live status dot with a soft expanding ring (running / connected). Uses transform+opacity so it stays compositor-only. */
   .ui-live-dot {
     position: relative;
   }
@@ -639,7 +643,8 @@ html.theme-switching *::after {
     position: absolute;
     inset: 0;
     border-radius: 9999px;
-    color: inherit;
+    background-color: inherit;
+    pointer-events: none;
     animation: ui-pulse-ring 2.2s var(--ease-out) infinite;
   }
 
@@ -1637,4 +1642,11 @@ html[data-desktop='macos'] .ui-topbar-row input,
 html[data-desktop='macos'] .ui-topbar-row textarea {
   -webkit-user-select: text;
   user-select: text;
+}
+
+/* Pause infinite CSS animations while the browser tab or desktop window is hidden (shell/visibility.ts). */
+html[data-page-hidden='1'] *,
+html[data-page-hidden='1'] *::before,
+html[data-page-hidden='1'] *::after {
+  animation-play-state: paused !important;
 }

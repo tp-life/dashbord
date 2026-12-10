@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { api } from '../../api'
 import { useLiveEvent } from '../../shell/live'
 import { startPolling } from '../../hooks/usePolling'
+import { isPageHidden, subscribePageVisibility, usePageVisible } from '../../shell/visibility'
 
 export type Board = 'cn' | 'hk' | 'us' | 'crypto'
 export type Exchange = 'cn' | 'hk' | 'us' | 'bn' | 'okx'
@@ -564,16 +565,6 @@ export function useMarketDetailRequests(fn: (ref: string, seed?: Partial<Quote>)
 
 // ---------------------------------------------------------------- polling hooks
 
-function usePageVisible(): boolean {
-  const [v, setV] = useState(() => !document.hidden)
-  useEffect(() => {
-    const on = () => setV(!document.hidden)
-    document.addEventListener('visibilitychange', on)
-    return () => document.removeEventListener('visibilitychange', on)
-  }, [])
-  return v
-}
-
 /** Which way each price moved on the latest refresh (for the flash). */
 export type Moves = Record<string, { dir: 1 | -1; at: number }>
 
@@ -600,7 +591,7 @@ class BoardStore {
   private lastLoad = 0
 
   constructor(private board: Board) {
-    document.addEventListener('visibilitychange', () => this.schedule(0))
+    subscribePageVisibility(() => this.schedule(0))
   }
 
   private set(p: Partial<BoardState>) {
@@ -623,7 +614,7 @@ class BoardStore {
   private schedule(delay?: number) {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
-    if (!this.subs || document.hidden) return
+    if (!this.subs || isPageHidden()) return
     const wait = delay ?? Math.max(0, this.lastLoad + this.interval - Date.now())
     this.timer = setTimeout(() => this.load(), wait)
   }

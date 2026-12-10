@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import { CandlestickChart, ChevronUp, Pause, Play, Settings2, X } from 'lucide-react'
 import { RowMenu, type MenuEntry } from '../../ui/kit'
 import { useShell } from '../../shell/context'
+import { usePageVisible } from '../../shell/visibility'
 import {
   ALL_BOARDS,
   BOARD_LABEL,
@@ -78,9 +79,10 @@ export function TickerBar() {
   const t = settings.ticker
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(COLLAPSE_KEY) === '1')
   const [paused, setPaused] = useState(false)
+  const pageVisible = usePageVisible()
 
   const shown = !t.hidden && (t.show_on_market || module !== 'market')
-  const active = shown && !collapsed
+  const active = shown && !collapsed && pageVisible
   const enabledBoards = useMemo(() => tickerBoardsSet(t.boards), [t.boards])
   const explicitBoards = t.boards !== 'both' && t.boards !== 'all' && t.boards !== ''
   const { items: watchAll } = useStarred()
@@ -215,7 +217,7 @@ export function TickerBar() {
           </span>
         )}
       </div>
-      <Marquee speed={SPEED[t.speed]} paused={paused}>
+      <Marquee speed={SPEED[t.speed]} paused={paused || !pageVisible}>
         {cnItems.length > 0 && <Segment label={BOARD_SHORT.cn} items={cnItems} moves={cn.moves} pctOnly={t.pct_only} />}
         {hkItems.length > 0 && <Segment label={BOARD_SHORT.hk} items={hkItems} moves={hk.moves} pctOnly={t.pct_only} />}
         {usItems.length > 0 && <Segment label={BOARD_SHORT.us} items={usItems} moves={us.moves} pctOnly={t.pct_only} />}
@@ -273,12 +275,14 @@ function TickItem({ q, move, pctOnly, alerted }: { q: Quote; move?: Moves[string
  * requestAnimationFrame, so price updates never restart the motion. Content narrower than the bar
  * stays still.
  */
+const MARQUEE_FRAME_MS = 32 // ~30fps: smooth at 24–64 px/s and avoids 120Hz ProMotion churn
+
 function Marquee({ speed, paused, children }: { speed: number; paused: boolean; children: React.ReactNode }) {
   const box = useRef<HTMLDivElement | null>(null)
   const track = useRef<HTMLDivElement | null>(null)
   const copy = useRef<HTMLDivElement | null>(null)
   const [overflow, setOverflow] = useState(false)
-  const hover = useRef(false)
+  const [hovered, setHovered] = useState(false)
   const offset = useRef(0)
   const width = useRef(0)
   const reduced = useMemo(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false, [])
@@ -297,8 +301,10 @@ function Marquee({ speed, paused, children }: { speed: number; paused: boolean; 
   }, [])
 
   const apply = () => {
-    if (track.current) track.current.style.transform = overflow ? `translate3d(${-offset.current}px,0,0)` : ''
+    if (track.current) track.current.style.transform = overflow ? `translate3d(${-offset.current.toFixed(1)}px,0,0)` : ''
   }
+
+  const animating = overflow && !paused && !reduced && !hovered
 
   useEffect(() => {
     if (!overflow) {
@@ -306,22 +312,25 @@ function Marquee({ speed, paused, children }: { speed: number; paused: boolean; 
       apply()
       return
     }
-    if (paused || reduced) return
+    if (!animating) return
     let raf = 0
     let last = performance.now()
     const tick = (now: number) => {
-      const dt = Math.min(100, now - last) / 1000
-      last = now
-      if (!hover.current && width.current) {
-        offset.current = (offset.current + speed * dt) % width.current
-        apply()
+      const elapsed = now - last
+      if (elapsed >= MARQUEE_FRAME_MS) {
+        const dt = Math.min(100, elapsed) / 1000
+        last = now
+        if (width.current) {
+          offset.current = (offset.current + speed * dt) % width.current
+          apply()
+        }
       }
       raf = requestAnimationFrame(tick)
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overflow, paused, reduced, speed])
+  }, [overflow, animating, speed])
 
   useEffect(() => {
     const el = box.current
@@ -342,11 +351,11 @@ function Marquee({ speed, paused, children }: { speed: number; paused: boolean; 
     <div
       ref={box}
       className="relative min-w-0 flex-1 overflow-hidden"
-      onMouseEnter={() => (hover.current = true)}
-      onMouseLeave={() => (hover.current = false)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
       style={overflow ? { maskImage: 'linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 16px), transparent)' } : undefined}
     >
-      <div ref={track} className="flex h-full w-max items-center whitespace-nowrap will-change-transform">
+      <div ref={track} className={`flex h-full w-max items-center whitespace-nowrap ${animating ? 'will-change-transform' : ''}`}>
         <div ref={copy} className="flex items-center pr-6">
           {children}
         </div>

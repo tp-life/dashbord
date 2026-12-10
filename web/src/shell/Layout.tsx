@@ -806,7 +806,7 @@ function TopBar({ pageNav, onSelectPage, setTopbarSlot }: { pageNav: PageNav | n
   const showPage = module !== 'home' && pageNav && pageNav.items.length > 0
   const hasAnyAlert = Boolean(summary?.summaries.some((s) => s.alerts.length > 0))
   return (
-    <header data-tauri-drag-region className="ui-glass relative z-20 shrink-0 border-b border-hairline pt-[env(safe-area-inset-top)]">
+    <header data-tauri-drag-region className="ui-bar-surface relative z-20 shrink-0 border-b border-hairline pt-[env(safe-area-inset-top)]">
       {/* data-tauri-drag-region: in the desktop app empty header space drags the window (macOS overlay title bar). */}
       <div data-tauri-drag-region className="ui-topbar-row flex h-12 items-center justify-between gap-2 pl-2 pr-2 sm:gap-4 sm:pl-4 sm:pr-3 lg:pl-6">
         <div data-tauri-drag-region className="flex h-full min-w-0 flex-1 items-center gap-1">
@@ -912,7 +912,7 @@ function MobileBottomNav() {
   return (
     <nav
       aria-label="移动端主导航"
-      className="ui-glass z-20 grid shrink-0 border-t border-hairline pb-[env(safe-area-inset-bottom)]"
+      className="ui-bar-surface z-20 grid shrink-0 border-t border-hairline pb-[env(safe-area-inset-bottom)]"
       style={{ gridTemplateColumns: `repeat(${quickTabs.length + 1}, minmax(0, 1fr))` }}
     >
       {quickTabs.map((t) => {

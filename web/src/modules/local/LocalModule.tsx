@@ -118,10 +118,13 @@ export function useLocalController({ visible, navigate, projectName, openProject
     if (usable) refreshCaps()
   }, [refreshCaps, usable])
 
-  // Poll quickly while visible, slowly in the background (keeps sidebar badge + ⌘K list fresh).
+  // Poll only while a local-services view is visible; load once on mount for the Projects sidebar badge.
+  // Stopping background polling lets the backend sampler enter idle mode when the user is elsewhere.
   useEffect(() => {
     if (!usable) return
-    return startPolling(refresh, active ? 5000 : 60000)
+    if (active) return startPolling(refresh, 5000)
+    if (!data) void refresh()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, refresh, usable])
 
   const services = data?.services

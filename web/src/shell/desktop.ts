@@ -122,6 +122,7 @@ export function pageNotificationsEnabled(): boolean {
 /** Events the shell dispatches into the page (window.rs). */
 export const DESKTOP_COMMAND_EVENT = 'dashbord-desktop:command'
 export const DESKTOP_OPEN_LINK_EVENT = 'dashbord-desktop:open-link'
+export const DESKTOP_VISIBILITY_EVENT = 'dashbord-desktop:visibility'
 /** Linux: files dropped from another app, which WebKitGTK withholds from the page (filedrop.rs). */
 export const DESKTOP_FILE_DROP_EVENT = 'dashbord-desktop:file-drop'
 

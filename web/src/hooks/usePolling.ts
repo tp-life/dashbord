@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { isPageHidden, subscribePageVisibility } from '../shell/visibility'
 
 /*
  * Shared polling for data refreshes (not for UI clocks/tickers).
@@ -34,7 +35,7 @@ export function startPolling(fn: () => unknown, intervalMs: number, opts: Pollin
   }
   const schedule = (delay: number) => {
     clear()
-    if (stopped || document.hidden) return
+    if (stopped || isPageHidden()) return
     timer = window.setTimeout(run, Math.max(0, delay))
   }
   const run = async () => {
@@ -53,7 +54,7 @@ export function startPolling(fn: () => unknown, intervalMs: number, opts: Pollin
   }
   const onVisibility = () => {
     if (stopped) return
-    if (document.hidden) {
+    if (isPageHidden()) {
       clear()
       return
     }
@@ -61,14 +62,14 @@ export function startPolling(fn: () => unknown, intervalMs: number, opts: Pollin
     schedule(intervalMs - (Date.now() - lastRun))
   }
 
-  document.addEventListener('visibilitychange', onVisibility)
+  const unsubVisibility = subscribePageVisibility(onVisibility)
   if (opts.immediate === false) schedule(intervalMs)
-  else void run()
+  else if (!isPageHidden()) void run()
 
   return () => {
     stopped = true
     clear()
-    document.removeEventListener('visibilitychange', onVisibility)
+    unsubVisibility()
   }
 }
 
