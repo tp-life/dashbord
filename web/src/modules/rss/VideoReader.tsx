@@ -20,6 +20,7 @@ import {
 import { useShell } from '../../shell/context'
 import { useFeatures } from '../../shell/features'
 import { CollectButton } from '../collect/Button'
+import { collectApi, openCollectItem } from '../collect/api'
 import { useViewLater } from '../../shell/later'
 import { useVideoPlayer, type VideoPlatform, type VideoTrack } from '../../shell/video'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
@@ -532,6 +533,20 @@ export function VideoReader({
                             className="shrink-0 text-[12px] text-primary opacity-100 hover:underline sm:opacity-0 sm:group-hover:opacity-100"
                           >
                             引用
+                          </button>
+                        )}
+                        {enabled('collect') && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              collectApi.fromRSSExcerpt(article.id, { content: `[${fmtSec(s.start)}] ${s.text}` }).then(
+                                (r) => notify('已添加到收藏', { onClick: () => openCollectItem(r.item.id), actionLabel: '加标签/备注' }),
+                                (e) => notify(`收藏失败：${e.message}`, true),
+                              )
+                            }
+                            className="shrink-0 text-[12px] text-primary opacity-100 hover:underline sm:opacity-0 sm:group-hover:opacity-100"
+                          >
+                            收藏
                           </button>
                         )}
                       </div>

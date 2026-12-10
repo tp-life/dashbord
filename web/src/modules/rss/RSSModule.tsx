@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Languages, Layers, Lightbulb, Loader2, MessageSquareQuote, NotebookPen, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles, Video } from 'lucide-react'
+import { BookmarkPlus, Languages, Layers, Lightbulb, Loader2, MessageSquareQuote, NotebookPen, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles, Video } from 'lucide-react'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { PasteVideoDialog, VideoReader, YtDlpSettingsSection } from './VideoReader'
 import { ShellLayout } from '../../shell/Layout'
@@ -98,6 +98,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
     setCompanion(true)
     setAsk({ quote, prompt, seq: Date.now() })
   }, [])
+  const collectOn = featureEnabled('collect')
   const selectionActions = useCallback(
     (_text: string): SelectionAction[] => [
       { label: '翻译', icon: Languages, run: (t) => askAI(t, SELECTION_PROMPTS.translate) },
@@ -112,10 +113,26 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
           setDialog({ kind: 'quote', markdown: quoteMarkdown(t, { title: articleTitle(a), url: a.url, feed_title: a.feed_title }), title: articleTitle(a) })
         },
       },
+      ...(collectOn
+        ? [
+            {
+              label: '添加到收藏',
+              icon: BookmarkPlus,
+              run: (t: string) => {
+                const a = articleRef.current
+                if (!a) return
+                collectApi.fromRSSExcerpt(a.id, { content: t }).then(
+                  (r) => notify('已添加到收藏', { onClick: () => openCollectItem(r.item.id), actionLabel: '加标签/备注' }),
+                  (e) => notify(`收藏失败：${e.message}`, true),
+                )
+              },
+            },
+          ]
+        : []),
       ...(plugins?.selectionActions?.(_text, activeIdRef.current) || []),
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [askAI, plugins],
+    [askAI, collectOn, notify, plugins],
   )
   const { attach, toolbar } = useSelectionToolbar(selectionActions)
   const activeIdRef = useRef('')
@@ -477,7 +494,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
             <div className="h-full overflow-y-auto border-r border-hairline bg-canvas p-3">
               <Notice tone="info">阅读里的收藏已并入「收藏」模块，这里显示来自阅读的收藏；标签、备注和其他类型的收藏在收藏模块中管理。</Notice>
               <div className="mt-3">
-                <CollectList filter={{ source: 'rss' }} view="compact" emptyText="还没有从阅读收藏的文章" activeId={activeCollectId} onOpen={openCollected} />
+                <CollectList filter={{ source: 'rss' }} view="compact" emptyText="还没有从阅读收藏的文章或摘抄" activeId={activeCollectId} onOpen={openCollected} />
               </div>
             </div>
           ) : (

@@ -144,6 +144,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/lookup", m.handleLookupBatch)
 		r.Post("/lookup/rss", m.handleLookupRSS)
 		r.Post("/from-rss/{articleID}", m.handleFromRSS)
+		r.Post("/from-rss/{articleID}/excerpt", m.handleFromRSSExcerpt)
 		r.Get("/tags", m.handleTags)
 		r.Post("/tags", m.handleCreateTag)
 		r.Put("/tags/order", m.handleReorderTags)
@@ -510,6 +511,37 @@ func (m *Module) handleFromRSS(w http.ResponseWriter, r *http.Request) {
 	}
 	if !existed {
 		m.changed("收藏文章: " + it.Title)
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"item": it, "existed": existed})
+}
+
+// handleFromRSSExcerpt collects a selected passage from an RSS article as a text excerpt.
+// Each excerpt gets its own UUID so one article can yield multiple excerpts without colliding with
+// collecting the whole article.
+func (m *Module) handleFromRSSExcerpt(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Content string   `json:"content"`
+		Note    string   `json:"note"`
+		Tags    []string `json:"tags"`
+	}
+	if err := decode(w, r, &b); err != nil {
+		writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
+		return
+	}
+	aid := chi.URLParam(r, "articleID")
+	in, err := m.st.RSSArticleExcerptCollect(aid, b.Content)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	in.Note, in.Tags = b.Note, b.Tags
+	it, existed, err := m.st.CreateCollectItem(in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !existed {
+		m.changed("收藏摘抄: " + it.Title)
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"item": it, "existed": existed})
 }

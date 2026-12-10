@@ -408,6 +408,9 @@ type CollectItemInput struct {
 	Tags        []string       `json:"tags"` // tag names (created on demand)
 	TagIDs      []string       `json:"tag_ids"`
 	CreatedAt   *time.Time     `json:"created_at,omitempty"`
+	// RandomID forces a fresh UUID even when Source is deterministic (e.g. text excerpts quoted from an
+	// RSS article: one article may yield multiple excerpts and must not collide with collecting the article).
+	RandomID bool `json:"-"`
 }
 
 func validateCollect(it *CollectItem) error {
@@ -746,6 +749,8 @@ func (s *Store) FindCollectByURL(raw string) ([]CollectItem, error) {
 }
 
 // LookupCollectSources maps each source key to its existing item ID (absent when not collected).
+// Deterministic sources (rss:*, video:*, audio:*, hot:*) match by their deterministic whole-item ID so
+// independent text excerpts sharing the same source do not mark the whole article/item as collected.
 func (s *Store) LookupCollectSources(sources []string) (map[string]string, error) {
 	out := map[string]string{}
 	for _, src := range sources {
@@ -754,7 +759,12 @@ func (s *Store) LookupCollectSources(sources []string) (map[string]string, error
 			continue
 		}
 		var id string
-		err := s.db.QueryRow(`SELECT id FROM collect_items WHERE id=? OR source=? ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1`, CollectSourceItemID(src), src, CollectSourceItemID(src)).Scan(&id)
+		var err error
+		if sourceIsDeterministic(src) {
+			err = s.db.QueryRow(`SELECT id FROM collect_items WHERE id=? LIMIT 1`, CollectSourceItemID(src)).Scan(&id)
+		} else {
+			err = s.db.QueryRow(`SELECT id FROM collect_items WHERE id=? OR source=? ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1`, CollectSourceItemID(src), src, CollectSourceItemID(src)).Scan(&id)
+		}
 		if err == nil {
 			out[src] = id
 		} else if !errors.Is(err, sql.ErrNoRows) {
@@ -821,7 +831,7 @@ func (s *Store) CreateCollectItem(in CollectItemInput) (*CollectItem, bool, erro
 	if it.Source == "" {
 		it.Source = "manual"
 	}
-	if sourceIsDeterministic(it.Source) {
+	if !in.RandomID && sourceIsDeterministic(it.Source) {
 		it.ID = CollectSourceItemID(it.Source)
 		if existing, err := s.GetCollectItem(it.ID); err == nil {
 			return existing, true, nil
@@ -2135,6 +2145,64 @@ func (s *Store) RSSArticleCollect(articleID string) (CollectItemInput, string, e
 		body = a.Content
 	}
 	return in, body, nil
+}
+
+// RSSArticleExcerptCollect builds a text-excerpt collect payload quoted from a local RSS article.
+// It uses the article's cross-device natural source ("rss:<RSSArticleSyncID>") for provenance and
+// back-navigation, while setting RandomID=true so multiple excerpts do not collide with each other
+// or with collecting the whole article.
+func (s *Store) RSSArticleExcerptCollect(articleID, content string) (CollectItemInput, error) {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return CollectItemInput{}, fmt.Errorf("%w: 摘抄内容不能为空", ErrCollectInvalid)
+	}
+	a, err := s.GetRSSArticle(articleID)
+	if err != nil {
+		return CollectItemInput{}, err
+	}
+	var feedURL, guid string
+	if err := s.db.QueryRow(`SELECT f.url, a.guid FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id WHERE a.id=?`, articleID).Scan(&feedURL, &guid); err != nil {
+		return CollectItemInput{}, err
+	}
+	title := strings.TrimSpace(a.TitleZh)
+	if title == "" {
+		title = strings.TrimSpace(a.Title)
+	}
+	sourceLabel := title
+	if ft := strings.TrimSpace(a.FeedTitle); ft != "" {
+		if sourceLabel != "" && sourceLabel != ft {
+			sourceLabel = sourceLabel + " · " + ft
+		} else if sourceLabel == "" {
+			sourceLabel = ft
+		}
+	}
+	if sourceLabel == "" {
+		sourceLabel = "阅读"
+	}
+	link := a.URL
+	if u, err := url.Parse(link); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		link = ""
+	}
+	meta := map[string]any{}
+	if a.FeedTitle != "" {
+		meta["site"] = a.FeedTitle
+	}
+	if a.Author != "" {
+		meta["author"] = a.Author
+	}
+	if a.PublishedAt != nil {
+		meta["published_at"] = a.PublishedAt.UTC().Format(time.RFC3339)
+	}
+	return CollectItemInput{
+		Kind:        CollectKindText,
+		Title:       title,
+		URL:         link,
+		Content:     content,
+		Source:      CollectRSSSource(a.FeedKind, feedURL, guid),
+		SourceLabel: sourceLabel,
+		Meta:        meta,
+		RandomID:    true,
+	}, nil
 }
 
 // CollectedRSSSources returns the set of rss:* sources that have a collect item (prune protection).

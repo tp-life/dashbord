@@ -140,3 +140,77 @@ func TestRSSArticleForCollectSource(t *testing.T) {
 		t.Fatal("non-rss source must be ErrNotFound")
 	}
 }
+
+func TestRSSArticleExcerptCollect(t *testing.T) {
+	st := openTestStore(t)
+	f, err := st.CreateRSSFeed(store.RSSFeed{URL: "https://example.com/feed.xml", Title: "示例周刊"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, err := st.UpsertRSSArticles(f.ID, []store.RSSArticle{
+		{GUID: "g1", URL: "https://example.com/p1", Title: "Original Title", TitleZh: "中文标题", Author: "Alice"},
+	})
+	if err != nil || len(added) != 1 {
+		t.Fatalf("upsert: %v %d", err, len(added))
+	}
+	aid := added[0].ID
+	src, err := st.RSSArticleCollectSource(aid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RSSArticleExcerptCollect(aid, "   "); err == nil {
+		t.Fatal("blank excerpt must fail")
+	}
+
+	in1, err := st.RSSArticleExcerptCollect(aid, "第一段摘抄")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex1, existed, err := st.CreateCollectItem(in1)
+	if err != nil || existed {
+		t.Fatalf("create ex1: %v existed=%v", err, existed)
+	}
+	if ex1.Kind != store.CollectKindText || ex1.Source != src || ex1.Title != "中文标题" || ex1.SourceLabel != "中文标题 · 示例周刊" || ex1.URL != "https://example.com/p1" {
+		t.Fatalf("ex1 fields: %+v", ex1)
+	}
+
+	in2, err := st.RSSArticleExcerptCollect(aid, "第二段摘抄")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex2, existed, err := st.CreateCollectItem(in2)
+	if err != nil || existed {
+		t.Fatalf("create ex2: %v existed=%v", err, existed)
+	}
+	if ex1.ID == ex2.ID || ex1.ID == store.CollectSourceItemID(src) || ex2.ID == store.CollectSourceItemID(src) {
+		t.Fatalf("excerpts must have distinct random IDs: ex1=%s ex2=%s det=%s", ex1.ID, ex2.ID, store.CollectSourceItemID(src))
+	}
+
+	// Only excerpts exist: whole-article lookup must still report uncollected.
+	if found, err := st.LookupCollectSources([]string{src}); err != nil || len(found) != 0 {
+		t.Fatalf("excerpts must not mark article collected: %+v err=%v", found, err)
+	}
+	// Back-navigation to the local article still resolves from the excerpt.
+	if got, err := st.RSSArticleForCollectSource(ex1.Source, ex1.URL, ex1.Title); err != nil || got != aid {
+		t.Fatalf("resolve article from excerpt: %q err=%v", got, err)
+	}
+
+	// Collecting the whole article afterwards must succeed without colliding with excerpts.
+	artIn, _, err := st.RSSArticleCollect(aid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	artItem, existed, err := st.CreateCollectItem(artIn)
+	if err != nil || existed {
+		t.Fatalf("collect whole article: %v existed=%v", err, existed)
+	}
+	if artItem.ID != store.CollectSourceItemID(src) {
+		t.Fatalf("whole article ID = %s, want %s", artItem.ID, store.CollectSourceItemID(src))
+	}
+	if found, err := st.LookupCollectSources([]string{src}); err != nil || found[src] != artItem.ID {
+		t.Fatalf("lookup after article collect: %+v err=%v", found, err)
+	}
+	if items, _, err := st.ListCollectItems(store.CollectFilter{Source: "rss"}); err != nil || len(items) != 3 {
+		t.Fatalf("rss collect items: len=%d err=%v", len(items), err)
+	}
+}

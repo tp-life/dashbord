@@ -370,3 +370,97 @@ func TestCollectRSSMigrationConverges(t *testing.T) {
 	}
 	assertZeroSecondSync(t, devA, devB)
 }
+
+func TestCollectRSSExcerptSyncAndCoexistence(t *testing.T) {
+	devA, devB, _ := newCollectPair(t)
+	ctx := context.Background()
+
+	// Device A has the RSS feed and article; Device B does not (cross-module weak reference).
+	f, err := devA.st.CreateRSSFeed(store.RSSFeed{Kind: "rss", URL: "https://blog.example/feed", Title: "Blog"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, err := devA.st.UpsertRSSArticles(f.ID, []store.RSSArticle{
+		{GUID: "excerpt-g1", URL: "https://blog.example/p/excerpt", Title: "深度阅读文章", SortAt: time.Now()},
+	})
+	if err != nil || len(added) != 1 {
+		t.Fatalf("upsert: %v %d", err, len(added))
+	}
+	aid := added[0].ID
+
+	// Create two excerpts and also collect the whole article on Device A.
+	in1, err := devA.st.RSSArticleExcerptCollect(aid, "第一段划词摘抄")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex1, _, err := devA.st.CreateCollectItem(in1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in2, err := devA.st.RSSArticleExcerptCollect(aid, "第二段划词摘抄")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex2, _, err := devA.st.CreateCollectItem(in2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	artIn, _, err := devA.st.RSSArticleCollect(aid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	art, _, err := devA.st.CreateCollectItem(artIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runSyncs(t, devA, devB, devA)
+	for _, d := range []*testDevice{devA, devB} {
+		items, _, err := d.st.ListCollectItems(store.CollectFilter{Source: "rss"})
+		if err != nil || len(items) != 3 {
+			t.Fatalf("expected 3 rss items (1 article + 2 excerpts), got %d err=%v", len(items), err)
+		}
+		got1, err := d.st.GetCollectItem(ex1.ID)
+		if err != nil || got1.Kind != store.CollectKindText || got1.Content != "第一段划词摘抄" || got1.Source != art.Source {
+			t.Fatalf("ex1 on device: %+v err=%v", got1, err)
+		}
+		got2, err := d.st.GetCollectItem(ex2.ID)
+		if err != nil || got2.Kind != store.CollectKindText || got2.Content != "第二段划词摘抄" {
+			t.Fatalf("ex2 on device: %+v err=%v", got2, err)
+		}
+		if cs, _ := d.st.ListSyncConflictsFiltered(true, store.SyncModCollect); len(cs) != 0 {
+			t.Fatalf("unexpected conflicts: %+v", cs)
+		}
+	}
+	assertZeroSecondSync(t, devA, devB)
+
+	// Offline concurrent edits on excerpt 1 (note on B, tags on A) must merge without conflict.
+	note := "B 补充的读后感"
+	if _, err := devB.st.UpdateCollectItem(ex1.ID, store.CollectItemPatch{Note: &note}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.st.UpdateCollectItem(ex1.ID, store.CollectItemPatch{AddTags: []string{"金句"}}); err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devA, devB, devA)
+	for _, d := range []*testDevice{devA, devB} {
+		got, err := d.st.GetCollectItem(ex1.ID)
+		if err != nil || got.Note != note || len(got.TagIDs) != 1 {
+			t.Fatalf("merged excerpt: %+v err=%v", got, err)
+		}
+	}
+	assertZeroSecondSync(t, devA, devB)
+
+	// Snapshot restore preserves all excerpts and the whole article.
+	snaps, err := devA.eng.ListSnapshots(ctx, store.SyncModCollect)
+	if err != nil || len(snaps) == 0 {
+		t.Fatalf("no snapshot: %v", err)
+	}
+	_ = devA.st.DeleteCollectItem(ex2.ID)
+	if _, err := devA.eng.RestoreModuleSnapshot(ctx, store.SyncModCollect, snaps[0].Key); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := devA.st.GetCollectItem(ex2.ID); err != nil || got.Content != "第二段划词摘抄" {
+		t.Fatalf("restored excerpt: %+v err=%v", got, err)
+	}
+}

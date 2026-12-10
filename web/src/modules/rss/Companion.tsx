@@ -265,6 +265,7 @@ export function useSelectionToolbar(actions: (text: string) => SelectionAction[]
     }
   }, [sel])
 
+  const pad = Math.min(200, Math.max(8, window.innerWidth / 2 - 8))
   const toolbar =
     sel &&
     createPortal(
@@ -272,8 +273,8 @@ export function useSelectionToolbar(actions: (text: string) => SelectionAction[]
         data-sel-toolbar
         role="toolbar"
         aria-label="选中文字操作"
-        className="ui-pop fixed z-50 flex -translate-x-1/2 -translate-y-full items-center gap-0.5 rounded-lg border border-hairline bg-canvas p-1 shadow-lg"
-        style={{ left: Math.max(120, Math.min(window.innerWidth - 120, sel.x)), top: Math.max(8, sel.y - 8) }}
+        className="ui-pop fixed z-50 flex max-w-[calc(100vw-16px)] -translate-x-1/2 -translate-y-full flex-wrap items-center justify-center gap-0.5 rounded-lg border border-hairline bg-canvas p-1 shadow-lg"
+        style={{ left: Math.max(pad, Math.min(window.innerWidth - pad, sel.x)), top: Math.max(48, sel.y - 8) }}
       >
         {actions(sel.text).map((a) => (
           <button
@@ -284,7 +285,7 @@ export function useSelectionToolbar(actions: (text: string) => SelectionAction[]
               setSel(null)
               window.getSelection()?.removeAllRanges()
             }}
-            className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-body hover:bg-surface-strong hover:text-ink"
+            className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] text-body hover:bg-surface-strong hover:text-ink"
           >
             <a.icon className="h-3.5 w-3.5" /> {a.label}
           </button>

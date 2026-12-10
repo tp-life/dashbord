@@ -266,3 +266,90 @@ func TestCreateDuplicateRules(t *testing.T) {
 		t.Fatalf("file with link: %d", c)
 	}
 }
+
+func TestFromRSSExcerptHTTP(t *testing.T) {
+	m, h := newTestModule(t, nil)
+	f, err := m.st.CreateRSSFeed(store.RSSFeed{URL: "https://example.com/rss.xml", Title: "Tech"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, err := m.st.UpsertRSSArticles(f.ID, []store.RSSArticle{
+		{GUID: "g-1", URL: "https://example.com/post-1", Title: "Post 1"},
+	})
+	if err != nil || len(added) != 1 {
+		t.Fatalf("upsert: %v %d", err, len(added))
+	}
+	aid := added[0].ID
+
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Empty content -> 400; missing article -> 404.
+	if rec := do(http.MethodPost, "/collect/from-rss/"+aid+"/excerpt", `{"content":"   "}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("blank excerpt: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodPost, "/collect/from-rss/no-such-article/excerpt", `{"content":"hello"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing article: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Create two excerpts from the same article.
+	var ids []string
+	for _, txt := range []string{"第一句好词", "第二句摘抄"} {
+		rec := do(http.MethodPost, "/collect/from-rss/"+aid+"/excerpt", `{"content":"`+txt+`"}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("excerpt %q: %d %s", txt, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Item    store.CollectItem `json:"item"`
+			Existed bool              `json:"existed"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Existed || out.Item.Kind != "text" || out.Item.Content != txt {
+			t.Fatalf("bad response: %+v err=%v", out, err)
+		}
+		ids = append(ids, out.Item.ID)
+	}
+	if ids[0] == ids[1] {
+		t.Fatalf("expected distinct excerpt IDs, got %s", ids[0])
+	}
+
+	// Excerpt resolves back to local article.
+	rec := do(http.MethodGet, "/collect/items/"+ids[0]+"/rss-article", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), aid) {
+		t.Fatalf("rss-article: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Lookup RSS must NOT treat excerpts as whole-article collection.
+	rec = do(http.MethodPost, "/collect/lookup/rss", `{"article_ids":["`+aid+`"]}`)
+	var lookup struct {
+		Found map[string]string `json:"found"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &lookup)
+	if len(lookup.Found) != 0 {
+		t.Fatalf("expected uncollected before from-rss, got %+v", lookup.Found)
+	}
+
+	// Whole-article collect works afterwards and is returned by lookup.
+	rec = do(http.MethodPost, "/collect/from-rss/"+aid, `{}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("from-rss: %d %s", rec.Code, rec.Body.String())
+	}
+	var artResp struct {
+		Item    store.CollectItem `json:"item"`
+		Existed bool              `json:"existed"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &artResp)
+	if artResp.Existed || artResp.Item.ID == ids[0] || artResp.Item.ID == ids[1] {
+		t.Fatalf("whole article collect collided: %+v", artResp)
+	}
+	rec = do(http.MethodPost, "/collect/lookup/rss", `{"article_ids":["`+aid+`"]}`)
+	lookup.Found = nil
+	_ = json.Unmarshal(rec.Body.Bytes(), &lookup)
+	if lookup.Found[aid] != artResp.Item.ID {
+		t.Fatalf("lookup after from-rss: %+v want %s", lookup.Found, artResp.Item.ID)
+	}
+}

@@ -260,6 +260,8 @@ export const collectApi = {
   lookupRSS: (ids: string[]) => api<{ found: Record<string, string> }>('/api/collect/lookup/rss', { method: 'POST', ...J({ article_ids: ids }) }),
   fromRSS: (articleId: string, body: { note?: string; tags?: string[]; remove_later?: boolean } = {}) =>
     api<{ item: CollectItem; existed: boolean }>(`/api/collect/from-rss/${encodeURIComponent(articleId)}`, { method: 'POST', ...J(body) }),
+  fromRSSExcerpt: (articleId: string, body: { content: string; note?: string; tags?: string[] }) =>
+    api<{ item: CollectItem; existed: boolean }>(`/api/collect/from-rss/${encodeURIComponent(articleId)}/excerpt`, { method: 'POST', ...J(body) }),
   tags: () => api<CollectTag[]>('/api/collect/tags'),
   createTag: (name: string, color = '') => api<CollectTag>('/api/collect/tags', { method: 'POST', ...J({ name, color }) }),
   updateTag: (id: string, p: { name?: string; color?: string }) => api<CollectTag>(`/api/collect/tags/${encodeURIComponent(id)}`, { method: 'PATCH', ...J(p) }),
