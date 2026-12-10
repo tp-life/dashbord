@@ -288,8 +288,14 @@ func TestCheckName(t *testing.T) {
 
 func TestCaddyApplyReloadsManualCaddy(t *testing.T) {
 	s := RenderCaddyApplyScript(RenderCaddySite("frp.example.com", []string{"web"}, 8082))
-	if !strings.Contains(s, "elif caddy reload --config /etc/caddy/Caddyfile") {
-		t.Fatal("manual caddy reload branch missing")
+	for _, want := range []string{
+		"__dashbord_detect_caddy",
+		`caddy validate --config "$CADDY_CONFIG" --adapter caddyfile`,
+		`caddy reload --config "$CADDY_CONFIG" --adapter caddyfile`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("expected frp caddy script to contain %q", want)
+		}
 	}
 }
 

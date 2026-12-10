@@ -84,3 +84,40 @@ func TestRenderSnippetDomainHTTP(t *testing.T) {
 		t.Fatalf("expected http://coin.tping.life, got:\n%s", got)
 	}
 }
+
+func TestDiagnoseReloadError(t *testing.T) {
+	// Exact failure shape from a busy 127.0.0.1:2019 admin endpoint alongside ss showing *:443.
+	// Must report the 2019 admin port conflict and NOT misdiagnose it as a 443 conflict.
+	diag2019 := `=== Caddy 最近错误日志 ===
+Dec 10 12:47:41 VM-0-14-ubuntu caddy[2262787]: Error: loading initial config: loading new config: starting caddy administration endpoint: listen tcp 127.0.0.1:2019: bind: address already in use
+=== 80 / 443 端口当前占用 ===
+LISTEN   0 4096 *:80  *:* users:(("caddy",pid=3217142,fd=21))
+LISTEN   0 4096 *:443 *:* users:(("caddy",pid=3217142,fd=20))`
+	hint := caddy.DiagnoseReloadError("Job for caddy.service failed", diag2019)
+	if !strings.Contains(hint, "127.0.0.1:2019") {
+		t.Fatalf("expected 2019 hint, got %q", hint)
+	}
+	if strings.Contains(hint, "443 端口已被其他进程占用") {
+		t.Fatalf("must not misdiagnose 2019 error as 443 conflict: %q", hint)
+	}
+
+	diag443 := `=== Caddy 最近错误日志 ===
+Error: loading new config: http app module: start: listening on :443: listen tcp :443: bind: address already in use
+=== 80 / 443 / 2019 端口当前占用 ===
+LISTEN 0 4096 *:443 *:* users:(("nginx",pid=123,fd=6))`
+	if got := caddy.DiagnoseReloadError("", diag443); !strings.Contains(got, "443 端口已被其他进程占用") {
+		t.Fatalf("expected 443 hint, got %q", got)
+	}
+
+	diag80 := `=== Caddy 最近错误日志 ===
+Error: listening on :80: listen tcp :80: bind: address already in use
+=== 80 / 443 / 2019 端口当前占用 ===
+LISTEN 0 4096 *:80 *:* users:(("nginx",pid=123,fd=5))`
+	if got := caddy.DiagnoseReloadError("", diag80); !strings.Contains(got, "80 端口已被其他进程占用") {
+		t.Fatalf("expected 80 hint, got %q", got)
+	}
+
+	if got := caddy.DiagnoseReloadError("Error: sending configuration to instance: Post \"http://localhost:2019/load\": dial tcp 127.0.0.1:2019: connect: connection refused", ""); !strings.Contains(got, "admin off") {
+		t.Fatalf("expected admin-off/connection-refused hint, got %q", got)
+	}
+}

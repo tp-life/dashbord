@@ -51,7 +51,10 @@ function rewriteAssetSrc(src: string, projectId: string, readme: ProjectReadme):
   return null
 }
 
-function buildReadmeHtml(project: HubProject, readme: ProjectReadme): string {
+function buildReadmeHtml(
+  project: Pick<HubProject, 'id' | 'github_repo' | 'repo_remote' | 'default_branch'>,
+  readme: ProjectReadme,
+): string {
   const sanitized = renderMarkdown(readme.content || '')
   if (typeof DOMParser === 'undefined') return sanitized
 
@@ -70,12 +73,22 @@ function buildReadmeHtml(project: HubProject, readme: ProjectReadme): string {
   })
 
   // Rewrite relative image paths to local asset endpoint or remote raw URL.
+  // Keep local assets eager: lazy loading on localhost offers no bandwidth benefit and can cause
+  // deferred/flickering paints in WebKit-based desktop WebViews.
   doc.body.querySelectorAll('img').forEach((img) => {
-    img.setAttribute('loading', 'lazy')
     const src = img.getAttribute('src')
+    let isLocalAsset = false
     if (src) {
       const next = rewriteAssetSrc(src, project.id, readme)
-      if (next) img.setAttribute('src', next)
+      if (next) {
+        img.setAttribute('src', next)
+        isLocalAsset = readme.source === 'local'
+      } else if (src.trim().startsWith('/api/')) {
+        isLocalAsset = true
+      }
+    }
+    if (!isLocalAsset) {
+      img.setAttribute('loading', 'lazy')
     }
   })
 
@@ -132,6 +145,7 @@ export function ReadmeCard({ project, refreshKey = 0 }: { project: HubProject; r
   const [showRaw, setShowRaw] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const bodyRef = useRef<HTMLDivElement | null>(null)
+  const lastProjectIdRef = useRef(project.id)
 
   const load = useCallback(
     async (forceRefresh = false) => {
@@ -149,9 +163,12 @@ export function ReadmeCard({ project, refreshKey = 0 }: { project: HubProject; r
   )
 
   useEffect(() => {
-    setReadme(null)
-    setShowRaw(false)
-    setCollapsed(false)
+    if (lastProjectIdRef.current !== project.id) {
+      lastProjectIdRef.current = project.id
+      setReadme(null)
+      setShowRaw(false)
+      setCollapsed(false)
+    }
     let cancelled = false
     projectsApi.readme(project.id).then(
       (res) => {
@@ -168,8 +185,21 @@ export function ReadmeCard({ project, refreshKey = 0 }: { project: HubProject; r
 
   const renderedHtml = useMemo(() => {
     if (!readme?.exists || readme.format !== 'markdown' || showRaw) return ''
-    return buildReadmeHtml(project, readme)
-  }, [project, readme, showRaw])
+    return buildReadmeHtml(
+      {
+        id: project.id,
+        github_repo: project.github_repo,
+        repo_remote: project.repo_remote,
+        default_branch: project.default_branch,
+      },
+      readme,
+    )
+  }, [project.id, project.github_repo, project.repo_remote, project.default_branch, readme, showRaw])
+
+  // Keep a stable object reference for React 19: an inline `{ __html: renderedHtml }` object
+  // changes identity on every parent re-render (e.g. 5s local-service polling) and causes React 19
+  // to unconditionally reassign `domElement.innerHTML`, tearing down and reloading all README images.
+  const renderedMarkup = useMemo(() => ({ __html: renderedHtml }), [renderedHtml])
 
   const onProseClick = useCallback((e: MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null
@@ -264,7 +294,7 @@ export function ReadmeCard({ project, refreshKey = 0 }: { project: HubProject; r
               ref={bodyRef}
               className="note-prose readme-prose"
               onClick={onProseClick}
-              dangerouslySetInnerHTML={{ __html: renderedHtml }}
+              dangerouslySetInnerHTML={renderedMarkup}
             />
           )}
           {readme.truncated && (

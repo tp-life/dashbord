@@ -13,6 +13,7 @@ import (
 	"dashbord/internal/proxynode"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
+	"dashbord/internal/svcmgr"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -167,7 +168,8 @@ rm -f /etc/systemd/system/headscale.service
 systemctl daemon-reload >/dev/null 2>&1 || true
 if [ -f /etc/caddy/conf.d/headscale.caddy ]; then
   rm -f /etc/caddy/conf.d/headscale.caddy
-  command -v caddy >/dev/null 2>&1 && systemctl reload caddy >/dev/null 2>&1 || true
+  if command -v caddy >/dev/null 2>&1; then
+` + svcmgr.CaddyReloadIfRunningScript(nil) + `  fi || true
 fi
 if [ -f /etc/headscale/config.yaml ]; then
   mv -f /etc/headscale/config.yaml /etc/headscale/config.yaml.removed

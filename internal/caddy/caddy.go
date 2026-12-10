@@ -175,8 +175,10 @@ func Apply(client *sshkit.Client, d *store.Deployment, onLog func(string)) error
 	return ApplySite(client, d.CaddyKey(), RenderSnippet(d), onLog)
 }
 
-// ApplySite writes /etc/caddy/conf.d/<slug>.caddy, validates the whole Caddyfile and reloads Caddy,
-// restoring the previous site file when validation or the reload fails.
+// ApplySite writes /etc/caddy/conf.d/<slug>.caddy, detects the host's active Caddyfile
+// (reusing non-standard paths such as /etc/Caddyfile and non-systemd Caddy processes),
+// validates the whole Caddyfile and reloads Caddy, restoring both the site snippet and
+// any main Caddyfile edit when validation or the reload fails.
 func ApplySite(client *sshkit.Client, slug, snippet string, onLog func(string)) error {
 	logf := func(format string, args ...any) {
 		if onLog != nil {
@@ -186,6 +188,45 @@ func ApplySite(client *sshkit.Client, slug, snippet string, onLog func(string)) 
 
 	confPath := fmt.Sprintf("/etc/caddy/conf.d/%s.caddy", slug)
 	backupPath := fmt.Sprintf("/tmp/dashbord-caddy-bak-%s.caddy", slug)
+	mainBackupPath := fmt.Sprintf("/tmp/dashbord-caddyfile-bak-%s", slug)
+	mainMarkerPath := fmt.Sprintf("/tmp/dashbord-caddyfile-touched-%s", slug)
+
+	logf("[Caddy] 探测宿主机 Caddy 运行状态与主配置文件路径...")
+	probeOut, err := client.RunSudo(svcmgr.CaddyProbeScript(client.Host()))
+	if err != nil {
+		return fmt.Errorf("准备 Caddy 环境失败: %w (%s)", err, strings.TrimSpace(probeOut))
+	}
+	env := svcmgr.ParseCaddyEnv(probeOut)
+	if msg := env.FormatErr(); msg != "" {
+		return fmt.Errorf("%s", msg)
+	}
+	mainCfg := env.Config
+	if mainCfg == "" {
+		mainCfg = svcmgr.DefaultCaddyConfig
+	}
+
+	switch env.Mode {
+	case "systemd":
+		if mainCfg == svcmgr.DefaultCaddyConfig {
+			logf("[Caddy] 检测到 systemd caddy.service 运行中，使用配置 %s", mainCfg)
+		} else {
+			logf("[Caddy] 检测到 systemd caddy.service 运行中，自动复用非标准配置 %s", mainCfg)
+		}
+	case "custom_systemd":
+		logf("[Caddy] 检测到自定义服务 %s (PID %s) 运行中，自动复用配置 %s", env.Unit, env.PID, mainCfg)
+	case "manual":
+		logf("[Caddy] 检测到运行中的 Caddy 进程 (PID %s)，自动复用配置 %s", env.PID, mainCfg)
+	case "launchd":
+		logf("[Caddy] 检测到 launchd %s 运行中，使用配置 %s", env.Unit, mainCfg)
+	default:
+		logf("[Caddy] 当前未运行 Caddy，将在校验后启动（主配置：%s）", mainCfg)
+	}
+
+	qConf := sshkit.ShellQuote(confPath)
+	qBak := sshkit.ShellQuote(backupPath)
+	qMain := sshkit.ShellQuote(mainCfg)
+	qMainBak := sshkit.ShellQuote(mainBackupPath)
+	qMainMark := sshkit.ShellQuote(mainMarkerPath)
 
 	restoreBackup := func() {
 		rollbackScript := fmt.Sprintf(`
@@ -194,29 +235,45 @@ if [ -f %s ]; then
 else
   rm -f %s
 fi
-`, sshkit.ShellQuote(backupPath), sshkit.ShellQuote(backupPath), sshkit.ShellQuote(confPath), sshkit.ShellQuote(confPath))
+if [ -f %s ]; then
+  if [ -f %s ]; then
+    mv -f %s %s
+  else
+    rm -f %s
+  fi
+  rm -f %s
+fi
+`, qBak, qBak, qConf, qConf, qMainMark, qMainBak, qMainBak, qMain, qMain, qMainMark)
 		_, _ = client.RunSudo(rollbackScript)
 	}
 
-	logf("[Caddy] 检查 Caddy 环境与 conf.d 模块化配置...")
+	logOwner := "caddy:caddy"
+	if env.User != "" {
+		logOwner = env.User
+	}
+
+	logf("[Caddy] 检查 conf.d 模块化配置与 %s 引入关系...", mainCfg)
 	prepScript := fmt.Sprintf(`set -e
-if ! command -v caddy >/dev/null 2>&1; then
-  echo "目标机器未安装 Caddy，请先在「新机初始化脚本」中一键安装 Caddy" >&2
-  exit 1
-fi
-mkdir -p /etc/caddy/conf.d /var/log/caddy
-chown -R caddy:caddy /var/log/caddy 2>/dev/null || true
-if [ ! -f /etc/caddy/Caddyfile ]; then
-  printf '# Managed by Dashbord\nimport /etc/caddy/conf.d/*.caddy\n' > /etc/caddy/Caddyfile
-elif ! grep -q "import /etc/caddy/conf.d/\*.caddy" /etc/caddy/Caddyfile; then
-  printf '\n# Managed by Dashbord\nimport /etc/caddy/conf.d/*.caddy\n' >> /etc/caddy/Caddyfile
+mkdir -p /etc/caddy/conf.d /var/log/caddy "$(dirname %s)"
+chown -R %s /var/log/caddy 2>/dev/null || chown -R caddy:caddy /var/log/caddy 2>/dev/null || true
+rm -f %s %s
+if [ ! -f %s ]; then
+  touch %s
+  printf '# Managed by Dashbord\nimport /etc/caddy/conf.d/*.caddy\n' > %s
+elif ! grep -qE '^[[:space:]]*import[[:space:]]+/etc/caddy/conf\.d/\*\.caddy([[:space:]]|$)' %s; then
+  cp -f %s %s
+  touch %s
+  printf '\n# Managed by Dashbord\nimport /etc/caddy/conf.d/*.caddy\n' >> %s
 fi
 if [ -f %s ]; then
   cp -f %s %s
 else
   rm -f %s
 fi
-`, sshkit.ShellQuote(confPath), sshkit.ShellQuote(confPath), sshkit.ShellQuote(backupPath), sshkit.ShellQuote(backupPath))
+`, qMain, sshkit.ShellQuote(logOwner), qMainBak, qMainMark,
+		qMain, qMainMark, qMain,
+		qMain, qMain, qMainBak, qMainMark, qMain,
+		qConf, qConf, qBak, qBak)
 
 	if out, err := client.RunSudo(prepScript); err != nil {
 		return fmt.Errorf("准备 Caddy 环境失败: %w (%s)", err, strings.TrimSpace(out))
@@ -224,11 +281,12 @@ fi
 
 	logf("[Caddy] 写入站点配置 %s", confPath)
 	if err := client.WriteRemoteFileSudo(confPath, snippet, "0644"); err != nil {
+		restoreBackup()
 		return err
 	}
 
-	logf("[Caddy] 执行 caddy validate 校验配置语法...")
-	valOut, valErr := client.RunSudo("caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile")
+	logf("[Caddy] 执行 caddy validate 校验配置语法（%s）...", mainCfg)
+	valOut, valErr := client.RunSudo("caddy validate --config " + qMain + " --adapter caddyfile")
 	if valErr != nil {
 		logf("[Caddy] 语法校验失败，正在自动回滚旧配置...")
 		restoreBackup()
@@ -236,25 +294,47 @@ fi
 	}
 
 	logf("[Caddy] 校验通过，正在平滑重载 Caddy...")
-	reloadScript := svcmgr.CaddyReloadScript(client.Host())
+	reloadScript := svcmgr.CaddyReloadWithEnvScript(client.Host(), env)
 	if out, err := client.RunSudo(reloadScript); err != nil {
 		logf("[Caddy] 重载失败，正在自动回滚旧配置并抓取详细报错日志...")
-		diagOut, _ := client.RunSudo(svcmgr.CaddyDiagScript(client.Host()))
+		diagOut, _ := client.RunSudo(svcmgr.CaddyDiagWithEnvScript(client.Host(), env))
 		restoreBackup()
 
-		hint := ""
-		if strings.Contains(diagOut, ":443") && strings.Contains(diagOut, "address already in use") {
-			hint = "\n提示：检测到 443 端口已被其他进程占用！可改用「域名仅 HTTP (80)」或「域名自定义 HTTPS 端口（如 :8443）」避开 443 冲突。"
-		} else if strings.Contains(diagOut, ":80") && strings.Contains(diagOut, "address already in use") {
-			hint = "\n提示：检测到 80 端口已被其他进程占用！请检查上方占用进程或改用其他监听端口。"
-		}
+		hint := DiagnoseReloadError(out, diagOut)
 		return fmt.Errorf("重载 Caddy 失败（已自动还原旧配置）:\n%s\n%s%s",
 			strings.TrimSpace(out), strings.TrimSpace(diagOut), hint)
 	}
 
-	_, _ = client.RunSudo("rm -f " + sshkit.ShellQuote(backupPath))
+	_, _ = client.RunSudo("rm -f " + qBak + " " + qMainBak + " " + qMainMark)
 	logf("[Caddy] 配置已生效并平滑重载完成")
 	return nil
+}
+
+// DiagnoseReloadError inspects reload stderr and diagnostic logs (ignoring the port-owner listing
+// section so open ports listed by `ss`/`lsof` are not confused with the actual bind error).
+func DiagnoseReloadError(reloadOut, diagOut string) string {
+	errSection := diagOut
+	for _, marker := range []string{"=== 当前运行中的 Caddy 进程 ===", "=== 80 / 443"} {
+		if idx := strings.Index(errSection, marker); idx >= 0 {
+			errSection = errSection[:idx]
+		}
+	}
+	combined := reloadOut + "\n" + errSection
+	lower := strings.ToLower(combined)
+
+	if strings.Contains(combined, ":2019") && strings.Contains(lower, "address already in use") {
+		return "\n提示：检测到 Caddy 管理端口 127.0.0.1:2019 已被占用，说明宿主机上已有其他 Caddy 进程在运行；请检查上方进程列表，或将其迁移到标准 systemd caddy.service。"
+	}
+	if strings.Contains(combined, ":2019") && strings.Contains(lower, "connection refused") {
+		return "\n提示：无法连接运行中 Caddy 的管理接口（127.0.0.1:2019），可能配置了 admin off 或自定义 admin 地址导致无法热重载。"
+	}
+	if strings.Contains(combined, ":443") && strings.Contains(lower, "address already in use") {
+		return "\n提示：检测到 443 端口已被其他进程占用！可改用「域名仅 HTTP (80)」或「域名自定义 HTTPS 端口（如 :8443）」避开 443 冲突。"
+	}
+	if strings.Contains(combined, ":80") && strings.Contains(lower, "address already in use") {
+		return "\n提示：检测到 80 端口已被其他进程占用！请检查上方占用进程或改用其他监听端口。"
+	}
+	return ""
 }
 
 // ReadCurrent fetches the live /etc/caddy/conf.d/<slug>.caddy from the remote host.

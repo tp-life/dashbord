@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"dashbord/internal/svcmgr"
 )
 
 // TLS / exposure modes.
@@ -383,16 +385,7 @@ func (o *Options) RenderInstallScript() string {
 	if o.TLSMode == TLSCaddy {
 		site := "/etc/caddy/conf.d/headscale.caddy"
 		w(`log "配置 Caddy 反向代理 ` + o.Domain + ` -> 127.0.0.1:` + strconv.Itoa(o.ListenPort) + `"`)
-		w(`mkdir -p /etc/caddy/conf.d`)
-		w(`if [ ! -f /etc/caddy/Caddyfile ]; then printf '# Managed by Dashbord\nimport /etc/caddy/conf.d/*.caddy\n' > /etc/caddy/Caddyfile; elif ! grep -q "import /etc/caddy/conf.d/\*.caddy" /etc/caddy/Caddyfile; then printf '\n# Managed by Dashbord\nimport /etc/caddy/conf.d/*.caddy\n' >> /etc/caddy/Caddyfile; fi`)
-		w(`SITE=` + site)
-		w(`if [ -f "$SITE" ]; then cp -f "$SITE" /tmp/dashbord-headscale-caddy.bak; else rm -f /tmp/dashbord-headscale-caddy.bak; fi`)
-		w(fmt.Sprintf(`printf '%%s' %s | base64 -d > "$SITE"`, q(b64(o.RenderCaddySite()))))
-		w(`restore_site() { if [ -f /tmp/dashbord-headscale-caddy.bak ]; then mv -f /tmp/dashbord-headscale-caddy.bak "$SITE"; else rm -f "$SITE"; fi; }`)
-		w(`if ! caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile; then restore_site; echo "Caddy 配置校验失败，已还原" >&2; exit 1; fi`)
-		w(`systemctl enable caddy >/dev/null 2>&1 || true`)
-		w(`if systemctl is-active --quiet caddy; then systemctl reload caddy; else systemctl start caddy; fi || { restore_site; journalctl -u caddy -n 15 --no-pager >&2 || true; echo "Caddy 重载失败，已还原" >&2; exit 1; }`)
-		w(`rm -f /tmp/dashbord-headscale-caddy.bak`)
+		b.WriteString(svcmgr.CaddyApplySiteShell(site, b64(o.RenderCaddySite()), "目标机器未安装 Caddy"))
 		w(`log "Caddy 已生效，证书将在首次访问时自动签发（需域名已解析到本机且 80/443 可达）"`)
 		w(``)
 	}
