@@ -28,12 +28,12 @@
     body.failed .error { display: block; }
   </style>
 </head>
-<body>
+<body data-tauri-drag-region>
   <main>
     <img class="logo" src="icon.svg" alt="" />
     <div id="status" class="muted">正在启动 Dashbord…</div>
     <div class="spin"></div>
-    <div class="error">
+    <div class="error" data-no-drag>
       <p class="msg" id="msg"></p>
       <p class="muted">后端日志：<code id="log"></code></p>
       <div class="actions">

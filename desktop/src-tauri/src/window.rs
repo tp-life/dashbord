@@ -38,6 +38,23 @@ const INIT_SCRIPT: &str = r#"(function () {
     e.preventDefault();
     window.open(u.href, '_blank');
   }, true);
+  // Tauri's built-in drag handler only checks e.target.hasAttribute('data-tauri-drag-region') and
+  // does not walk up the DOM tree, so nested non-interactive wrappers inside a title bar swallow
+  // drags (especially noticeable with macOS overlay title bars). Delegate for descendant hits.
+  var NO_DRAG = 'a,button,input,textarea,select,option,label,summary,form,[role="button"],[role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="menu"],[role="dialog"],[role="listbox"],[role="tab"],[role="switch"],[contenteditable],[draggable="true"],[data-no-drag],.ui-pop,.ui-glass-menu';
+  document.addEventListener('mousedown', function (e) {
+    if (e.defaultPrevented || e.button !== 0 || e.buttons !== 1) return;
+    var t = e.target;
+    if (!(t instanceof Element) || t.hasAttribute('data-tauri-drag-region')) return;
+    var drag = t.closest('[data-tauri-drag-region]');
+    if (!drag) return;
+    var block = t.closest(NO_DRAG);
+    if (block && drag.contains(block)) return;
+    var inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+    if (!inv) return;
+    e.preventDefault();
+    inv(e.detail === 2 ? 'plugin:window|internal_toggle_maximize' : 'plugin:window|start_dragging').catch(function () {});
+  });
 })();"#;
 
 fn origin(u: &Url) -> String {

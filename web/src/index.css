@@ -1620,12 +1620,21 @@ html[data-dock-resizing] .right-dock-pad {
 
 /*
  * Desktop app, macOS overlay title bar (docs/plans/desktop-app.md §6.1): the window has no title
- * bar, the traffic lights sit over the top-left corner. Keep the rail's logo below them and the
- * header's breadcrumb to their right. <html data-desktop> is set by the desktop shell.
+ * bar, the traffic lights sit over the top-left corner. Keep the rail's logo and sidebar header
+ * below them, keep the top bar's breadcrumb clear when collapsed, and prevent text selection while
+ * dragging the top chrome. <html data-desktop> is set by the desktop shell.
  */
-html[data-desktop='macos'] .ui-rail {
+html[data-desktop='macos'] .ui-rail,
+html[data-desktop='macos'] .ui-panel-header {
   padding-top: 2.25rem;
 }
 html[data-desktop='macos'] .ui-topbar-row {
-  padding-left: 1.5rem;
+  padding-left: 1.75rem;
+  -webkit-user-select: none;
+  user-select: none;
+}
+html[data-desktop='macos'] .ui-topbar-row input,
+html[data-desktop='macos'] .ui-topbar-row textarea {
+  -webkit-user-select: text;
+  user-select: text;
 }

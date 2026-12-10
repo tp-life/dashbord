@@ -753,7 +753,7 @@ export default function App() {
 
   if (!authChecked) {
     return (
-      <div className="flex h-[100dvh] w-full items-center justify-center bg-canvas text-muted">
+      <div data-tauri-drag-region className="flex h-[100dvh] w-full items-center justify-center bg-canvas text-muted">
         <Loader2 className="h-5 w-5 animate-spin" />
       </div>
     )
@@ -762,8 +762,8 @@ export default function App() {
   // Lock screen when authentication is required and the session is unauthenticated
   if (authStatus?.auth_required && !authStatus.authenticated) {
     return (
-      <div className="ui-page-canvas flex h-[100dvh] w-full items-center justify-center overflow-y-auto p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-[calc(1rem+env(safe-area-inset-top))]">
-        <form onSubmit={handleLogin} className="ui-enter ui-glass-menu w-full max-w-[376px] rounded-2xl border border-hairline p-5 shadow-2xl sm:p-7">
+      <div data-tauri-drag-region className="ui-page-canvas flex h-[100dvh] w-full items-center justify-center overflow-y-auto p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-[calc(1rem+env(safe-area-inset-top))]">
+        <form data-no-drag onSubmit={handleLogin} className="ui-enter ui-glass-menu w-full max-w-[376px] rounded-2xl border border-hairline p-5 shadow-2xl sm:p-7">
           <div className="mb-6 flex items-center gap-3.5">
             <Logo size={40} className="shrink-0 shadow-sm" />
             <div>

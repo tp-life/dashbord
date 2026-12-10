@@ -45,6 +45,7 @@ export function TaskTray() {
       {mounted && (
         <div
           data-state={state}
+          data-no-drag
           className="ui-pop ui-glass-menu fixed left-2 right-2 top-[calc(3.25rem+env(safe-area-inset-top))] z-50 overflow-hidden rounded-xl border shadow-xl sm:absolute sm:left-auto sm:right-0 sm:top-full sm:mt-2 sm:w-[380px]"
         >
           <div className="flex items-center justify-between border-b border-hairline px-4 py-2.5">

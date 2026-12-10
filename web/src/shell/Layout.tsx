@@ -338,7 +338,7 @@ function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
   return (
     <nav aria-label="模块" data-tauri-drag-region className="ui-rail flex h-full w-14 shrink-0 flex-col items-center border-r border-hairline py-2.5">
       <Logo size={36} className="mb-2 shrink-0 transition-transform duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:scale-[1.04]" />
-      <div ref={listRef} className="relative flex min-h-0 flex-1 flex-col items-center gap-0.5 overflow-y-auto pt-1 no-scrollbar">
+      <div ref={listRef} data-tauri-drag-region className="relative flex min-h-0 flex-1 flex-col items-center gap-0.5 overflow-y-auto pt-1 no-scrollbar">
         {/* Sliding selection tile behind the active module icon. */}
         <div
           ref={indRef}
@@ -370,7 +370,7 @@ function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
         </button>
       </div>
 
-      <div className="mt-auto flex flex-col items-center gap-1 pt-2">
+      <div data-tauri-drag-region className="mt-auto flex flex-col items-center gap-1 pt-2">
         <button
           type="button"
           onClick={() => {
@@ -496,7 +496,7 @@ function PanelHeader({ meta, onClose }: { meta: SwitcherMeta; onClose?: () => vo
   const conn = summary?.connectors.find((c) => c.id === meta.id)
   const state = sum?.state
   return (
-    <div className="flex items-start justify-between gap-2 px-4 pb-3 pt-4">
+    <div data-tauri-drag-region className="ui-panel-header flex items-start justify-between gap-2 px-4 pb-3 pt-4 select-none">
       <div className="min-w-0 flex-1">
         <div className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">{meta.label}</div>
         <div className="mt-1 flex min-h-[18px] items-center gap-1.5 text-[12px] text-muted">
@@ -806,10 +806,10 @@ function TopBar({ pageNav, onSelectPage, setTopbarSlot }: { pageNav: PageNav | n
   const showPage = module !== 'home' && pageNav && pageNav.items.length > 0
   const hasAnyAlert = Boolean(summary?.summaries.some((s) => s.alerts.length > 0))
   return (
-    <header className="ui-glass relative z-20 shrink-0 border-b border-hairline pt-[env(safe-area-inset-top)]">
+    <header data-tauri-drag-region className="ui-glass relative z-20 shrink-0 border-b border-hairline pt-[env(safe-area-inset-top)]">
       {/* data-tauri-drag-region: in the desktop app empty header space drags the window (macOS overlay title bar). */}
       <div data-tauri-drag-region className="ui-topbar-row flex h-12 items-center justify-between gap-2 pl-2 pr-2 sm:gap-4 sm:pl-4 sm:pr-3 lg:pl-6">
-        <div className="flex min-w-0 flex-1 items-center gap-1">
+        <div data-tauri-drag-region className="flex h-full min-w-0 flex-1 items-center gap-1">
           {mobileLayout && (
             <button
               type="button"
@@ -838,7 +838,7 @@ function TopBar({ pageNav, onSelectPage, setTopbarSlot }: { pageNav: PageNav | n
             )}
           </nav>
         </div>
-        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+        <div data-tauri-drag-region className="flex h-full shrink-0 items-center gap-1 sm:gap-1.5">
           <LiveIndicator />
           <button
             type="button"

@@ -4,5 +4,11 @@
   "description": "Bundled splash page only. No capability targets the panel's http://127.0.0.1 origin: frontend plugins and connector pages run there (docs/plans/desktop-app.md §5.2).",
   "local": true,
   "windows": ["main"],
-  "permissions": ["allow-splash-status", "allow-splash-retry", "allow-splash-open-log"]
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "allow-splash-status",
+    "allow-splash-retry",
+    "allow-splash-open-log"
+  ]
 }

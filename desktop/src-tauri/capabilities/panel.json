@@ -7,6 +7,7 @@
   "windows": ["main"],
   "permissions": [
     "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
     "allow-desktop-get-info",
     "allow-desktop-bridge-ready",
     "allow-desktop-read-drop",
