@@ -1,5 +1,5 @@
-//! Global shortcut (docs/plans/desktop-app.md §6.3): show/hide the window and open the command
-//! palette.
+//! Global shortcut (docs/plans/desktop-app.md §6.3): show/hide the main window (with a separate
+//! portal/CLI action for opening the command palette directly).
 //!
 //! macOS and X11 register the accelerator directly. Wayland forbids global key grabs, so there the
 //! shell asks xdg-desktop-portal's GlobalShortcuts interface (KDE, GNOME 48+, Hyprland…) and, where
@@ -14,13 +14,9 @@ use crate::config;
 use crate::state::{Shared, ShortcutStatus};
 use crate::window;
 
-/// What a shortcut press does: hide if focused, else show and open the command palette.
+/// What a shortcut press does: hide if focused, else show and focus the main window.
 pub fn trigger(app: &AppHandle) {
-    if window::main_focused(app) {
-        window::toggle_main(app);
-    } else {
-        window::open_palette(app);
-    }
+    window::toggle_main(app);
 }
 
 pub fn is_wayland() -> bool {
@@ -197,7 +193,7 @@ mod portal {
                 let session = gs.create_session().await.map_err(|e| e.to_string())?;
                 let hint = super::to_xdg_trigger(&accel);
                 let shortcuts = [
-                    NewShortcut::new("toggle", "显示 / 隐藏 Dashbord 并打开命令面板")
+                    NewShortcut::new("toggle", "显示 / 隐藏 Dashbord")
                         .preferred_trigger(hint.as_str()),
                     NewShortcut::new("command", "打开 Dashbord 命令面板"),
                 ];

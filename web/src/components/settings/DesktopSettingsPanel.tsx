@@ -175,7 +175,7 @@ export function DesktopSettingsPanel({ open, onNotify }: { open: boolean; onNoti
               sc.backend === 'portal'
                 ? '已通过 xdg-desktop-portal 注册，实际按键以桌面环境中的设置为准。'
                 : sc.backend === 'global-shortcut'
-                  ? '按下后显示窗口并打开命令面板；窗口在前台时按下则隐藏。'
+                  ? '按下后显示并聚焦窗口；窗口在前台时按下则隐藏。'
                   : sc.error || '未启用'
             }
           >
