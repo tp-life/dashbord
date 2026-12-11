@@ -263,3 +263,73 @@ func TestAssetsOfflineDualScanDeterminismAndSnapshotRoundtrip(t *testing.T) {
 		t.Fatalf("FTS after snapshot restore failed: total=%d", total)
 	}
 }
+
+func TestAssetsDuplicateMergeSyncsCleanlyWithZeroByteResync(t *testing.T) {
+	devA, devB, be := newAssetsPair(t, false)
+	ctx := context.Background()
+
+	src, _ := devA.st.CreateAssetSource(store.AssetSource{
+		Name: "统一桶", Kind: store.AssetSourceS3, Endpoint: "https://oss.example", Bucket: "b", AccessKey: "ak", SecretKey: "sk",
+	})
+	t1, _ := devA.st.CreateAssetTag("主标签", "", "", 0)
+	t2, _ := devA.st.CreateAssetTag("副标签", "", "", 0)
+	dupHash := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	a1, _, _ := devA.st.UpsertAsset(store.Asset{
+		SourceID: src.ID, ObjectKey: "a.mp4", Kind: store.AssetKindVideo, Title: "主片", Filename: "a.mp4", SizeBytes: 500, SHA256: dupHash,
+	}, []string{t1.ID})
+	a2, _, _ := devA.st.UpsertAsset(store.Asset{
+		SourceID: src.ID, ObjectKey: "b.mp4", Kind: store.AssetKindVideo, Title: "副本", Filename: "b.mp4", SizeBytes: 500, SHA256: dupHash,
+	}, []string{t2.ID})
+	coll, _ := devA.st.CreateAssetCollection(store.AssetCollection{Name: "项目包"})
+	_ = devA.st.AddAssetsToCollection(coll.ID, []string{a2.ID})
+	mk, _ := devA.st.CreateAssetMarker(store.AssetMarker{AssetID: a2.ID, StartMs: 1000, Label: "打点"})
+
+	// Initial sync so B has the pre-merge state
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Device A merges a2 into a1 (soft-trash)
+	if _, _, err := devA.st.MergeDuplicateAssets(a1.ID, []string{a2.ID}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify Device B converged completely
+	keptB, err := devB.st.GetAsset(a1.ID)
+	if err != nil || len(keptB.TagIDs) != 2 {
+		t.Fatalf("device B kept asset missing unioned tags: %+v err=%v", keptB, err)
+	}
+	dupB, err := devB.st.GetAsset(a2.ID)
+	if err != nil || dupB.TrashedAt == nil {
+		t.Fatalf("device B duplicate should be trashed: %+v err=%v", dupB, err)
+	}
+	markersB, _ := devB.st.ListAssetMarkers(a1.ID)
+	if len(markersB) != 1 || markersB[0].ID != mk.ID {
+		t.Fatalf("device B marker not migrated to kept asset: %+v", markersB)
+	}
+	collItemsB, _ := devB.st.ListAssetCollectionItems(coll.ID)
+	if len(collItemsB) != 1 || collItemsB[0].AssetID != a1.ID {
+		t.Fatalf("device B collection membership not migrated: %+v", collItemsB)
+	}
+
+	// Second sync must upload 0 bytes!
+	be.ResetStats()
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 bytes on second sync after duplicate merge, got %d", be.UploadedBytes)
+	}
+}

@@ -55,6 +55,7 @@ import { pluginIcon } from '../plugins/icons'
 const CollectRecentWidget = lazy(() => import('../modules/collect/Widgets').then((m) => ({ default: m.CollectRecentWidget })))
 const CollectReviewWidget = lazy(() => import('../modules/collect/Widgets').then((m) => ({ default: m.CollectReviewWidget })))
 const AssetsRecentWidget = lazy(() => import('../modules/assets/Widgets').then((m) => ({ default: m.AssetsRecentWidget })))
+const AssetsOverviewWidget = lazy(() => import('../modules/assets/Widgets').then((m) => ({ default: m.AssetsOverviewWidget })))
 const HotRisingWidget = lazy(() => import('../modules/hot/HotModule').then((m) => ({ default: m.HotRisingWidget })))
 const PracticeTodayWidget = lazy(() => import('../modules/practice/PracticeModule').then((m) => ({ default: m.PracticeTodayWidget })))
 const CodelabReadingWidget = lazy(() => import('../modules/codelab/CodelabModule').then((m) => ({ default: m.CodelabReadingWidget })))
@@ -467,7 +468,7 @@ function setCompactDragGhost(e: React.DragEvent, title: string) {
 
 function buildDefaultOrder(summaries: ModuleSummary[]): string[] {
   const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id)).map((s) => s.module_id)
-  const out = [GETTING_STARTED_BLOCK, 'alerts', 'warnings', 'schedule', 'notes', 'github-trending', 'rss', 'collect', 'collect-review', 'assets-recent', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
+  const out = [GETTING_STARTED_BLOCK, 'alerts', 'warnings', 'schedule', 'notes', 'github-trending', 'rss', 'collect', 'collect-review', 'assets-recent', 'assets-overview', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
   return Array.from(new Set(out))
 }
 
@@ -677,6 +678,17 @@ export function HomeModule({ active }: { active: boolean }) {
         render: () => (
           <Suspense fallback={null}>
             <AssetsRecentWidget active={active} />
+          </Suspense>
+        ),
+      })
+      map.set('assets-overview', {
+        id: 'assets-overview',
+        title: '素材存储概览',
+        icon: Images,
+        defaultSpan: 4,
+        render: () => (
+          <Suspense fallback={null}>
+            <AssetsOverviewWidget active={active} />
           </Suspense>
         ),
       })

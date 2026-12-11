@@ -154,9 +154,62 @@ export interface AssetCapabilities {
   ffmpeg: boolean
   ffprobe: boolean
   local_allowed: boolean
+  ai_configured?: boolean
   cache_items: number
   cache_bytes: number
   cache_max_bytes: number
+}
+
+export interface AITagSuggestion {
+  asset_id: string
+  existing_tags: string[]
+  existing_tag_ids: string[]
+  new_tags: string[]
+  summary: string
+  ocr_text: string
+  mood: string
+  scene: string
+  model?: string
+  applied: boolean
+  used_vision_image: boolean
+}
+
+export interface AssetSourceStorageStat {
+  source_id: string
+  source_name: string
+  source_kind: 's3' | 'local'
+  provider: string
+  bucket: string
+  read_only: boolean
+  asset_count: number
+  total_bytes: number
+  untagged_count: number
+  missing_sha256: number
+  remote_missing: number
+  by_kind_count: Record<string, number>
+  by_kind_bytes: Record<string, number>
+}
+
+export interface AssetStorageAnalytics {
+  total_assets: number
+  total_bytes: number
+  total_untagged: number
+  total_missing_sha256: number
+  total_remote_missing: number
+  duplicate_groups: number
+  reclaimable_bytes: number
+  by_kind_count: Record<string, number>
+  by_kind_bytes: Record<string, number>
+  sources: AssetSourceStorageStat[]
+}
+
+export interface AssetDuplicateGroup {
+  sha256: string
+  count: number
+  size_bytes: number
+  reclaimable_bytes: number
+  cross_source: boolean
+  items: AssetView[]
 }
 
 export interface BrowseResult {
@@ -486,4 +539,34 @@ export const assetsApi = {
     api<{ ok: boolean }>(`/api/assets/saved-filters/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   clearCache: () => api<{ ok: boolean }>('/api/assets/cache', { method: 'DELETE' }),
+
+  // Phase 3: AI Vision Tagging (user-triggered only)
+  aiTagItem: (id: string, apply = false) =>
+    api<{ suggestion: AITagSuggestion; item?: AssetView }>(`/api/assets/items/${encodeURIComponent(id)}/ai-tag`, {
+      method: 'POST',
+      body: JSON.stringify({ apply }),
+    }),
+  batchAITag: (ids: string[], apply = true) =>
+    api<{
+      succeeded: number
+      total: number
+      results: { asset_id: string; ok: boolean; error?: string; suggestion?: AITagSuggestion }[]
+    }>('/api/assets/items/batch-ai-tag', {
+      method: 'POST',
+      body: JSON.stringify({ ids, apply }),
+    }),
+
+  // Phase 3: Storage Analytics & SHA-256 Deduplication
+  storageAnalytics: () => api<AssetStorageAnalytics>('/api/assets/analytics/storage'),
+  duplicateGroups: () => api<{ groups: AssetDuplicateGroup[]; total_groups: number; reclaimable_bytes: number }>('/api/assets/analytics/duplicates'),
+  mergeDuplicates: (body: { keep_id: string; remove_ids: string[]; delete_remote?: boolean }) =>
+    api<{ item: AssetView; merged: number; remote_deleted: number }>('/api/assets/analytics/duplicates/merge', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  backfillSHA256: (body?: { source_id?: string; limit?: number }) =>
+    api<{ updated: number; skipped: number; failed: number }>('/api/assets/analytics/backfill-sha256', {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
 }

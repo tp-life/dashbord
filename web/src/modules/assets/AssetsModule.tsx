@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  BarChart3,
   BookmarkCheck,
   Check,
   CheckSquare,
@@ -26,10 +27,12 @@ import {
   Search,
   Settings,
   SlidersHorizontal,
+  Sparkles,
   Star,
   Tag as TagIcon,
   Trash2,
   Upload,
+  Wand2,
   X,
 } from 'lucide-react'
 import { formatBytes } from '../../api'
@@ -62,6 +65,8 @@ import {
 } from './api'
 import { DetailDrawer } from './DetailDrawer'
 import { ExportCollectionModal } from './ExportCollectionModal'
+import { ImageStudioModal, loadStudioEnabled, saveStudioEnabled } from './ImageStudioModal'
+import { InsightsModal } from './InsightsModal'
 import { SourceModal } from './SourceModal'
 
 type NavMode = 'logic' | 'storage'
@@ -347,6 +352,10 @@ export function AssetsModule({ active }: { active: boolean }) {
   const [newCollDesc, setNewCollDesc] = useState('')
   const [creditsModal, setCreditsModal] = useState<{ title: string; text: string; warnings: string[] } | null>(null)
   const [exportColl, setExportColl] = useState<AssetCollection | null>(null)
+  const [insightsOpen, setInsightsOpen] = useState(false)
+  const [studioEnabled, setStudioEnabled] = useState<boolean>(() => loadStudioEnabled())
+  const [studioFiles, setStudioFiles] = useState<File[] | null>(null)
+  const [batchAiBusy, setBatchAiBusy] = useState(false)
   const [batchTagOpen, setBatchTagOpen] = useState(false)
   const [batchTagPick, setBatchTagPick] = useState<string[]>([])
 
@@ -506,6 +515,41 @@ export function AssetsModule({ active }: { active: boolean }) {
     [navMode, sources, activeSourceId, defaultUploadSource, logicView, browsePrefix, selectedTagIds, notify, loadMeta, loadItems],
   )
 
+  const handleIncomingFiles = useCallback(
+    (files: FileList | File[]) => {
+      const list = Array.from(files)
+      if (list.length === 0) return
+      const hasProcessableImg = list.some((f) => f.type.startsWith('image/') && f.type !== 'image/gif' && f.type !== 'image/svg+xml')
+      if (studioEnabled && hasProcessableImg) {
+        setStudioFiles(list)
+        return
+      }
+      void handleUploadFiles(list)
+    },
+    [studioEnabled, handleUploadFiles],
+  )
+
+  const handleBatchAITag = async () => {
+    const ids = Array.from(checkedIds)
+    if (ids.length === 0) return
+    if (ids.length > 20) {
+      notify('单次批量 AI 识别最多支持 20 项，请缩小勾选范围', true)
+      return
+    }
+    setBatchAiBusy(true)
+    try {
+      const res = await assetsApi.batchAITag(ids, true)
+      notify(`AI 批量打标完成：成功 ${res.succeeded}/${res.total} 项`)
+      setCheckedIds(new Set())
+      void loadMeta()
+      void loadItems()
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), true)
+    } finally {
+      setBatchAiBusy(false)
+    }
+  }
+
   // Global paste image upload when module is active
   useEffect(() => {
     if (!active) return
@@ -515,12 +559,12 @@ export function AssetsModule({ active }: { active: boolean }) {
       const files = Array.from(e.clipboardData?.files || []).filter((f) => f.type.startsWith('image/'))
       if (files.length > 0) {
         e.preventDefault()
-        void handleUploadFiles(files)
+        handleIncomingFiles(files)
       }
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [active, handleUploadFiles])
+  }, [active, handleIncomingFiles])
 
   const handleScan = async (src: AssetSource) => {
     setScanningId(src.id)
@@ -934,6 +978,14 @@ export function AssetsModule({ active }: { active: boolean }) {
           <button
             type="button"
             className="ui-btn text-xs"
+            onClick={() => setInsightsOpen(true)}
+            title="多桶存储统计看板与 SHA-256 重复去重"
+          >
+            <BarChart3 className="h-3.5 w-3.5" /> 洞察 / 去重
+          </button>
+          <button
+            type="button"
+            className="ui-btn text-xs"
             onClick={() => {
               setEditingSource(null)
               setSourceModalOpen(true)
@@ -950,7 +1002,7 @@ export function AssetsModule({ active }: { active: boolean }) {
         multiple
         className="hidden"
         onChange={(e) => {
-          if (e.target.files) void handleUploadFiles(e.target.files)
+          if (e.target.files) handleIncomingFiles(e.target.files)
           e.target.value = ''
         }}
       />
@@ -965,7 +1017,7 @@ export function AssetsModule({ active }: { active: boolean }) {
         onDrop={(e) => {
           e.preventDefault()
           setDragOver(false)
-          if (e.dataTransfer.files?.length) void handleUploadFiles(e.dataTransfer.files)
+          if (e.dataTransfer.files?.length) handleIncomingFiles(e.dataTransfer.files)
         }}
       >
         {dragOver && (
@@ -1007,6 +1059,19 @@ export function AssetsModule({ active }: { active: boolean }) {
                 <option value="rating_desc">评分最高</option>
                 <option value="title_asc">名称 A-Z</option>
               </select>
+
+              <button
+                type="button"
+                className={`ui-btn text-xs ${studioEnabled ? 'border-primary bg-primary-soft text-primary' : ''}`}
+                title="开启后，上传图片前会先打开本地压缩/转 WebP/封面裁剪/去 EXIF 工作台（仅保存在本机浏览器）"
+                onClick={() => {
+                  const next = !studioEnabled
+                  setStudioEnabled(next)
+                  saveStudioEnabled(next)
+                }}
+              >
+                <Wand2 className="h-3.5 w-3.5" /> 上传前处理{studioEnabled ? '：开' : ''}
+              </button>
 
               <button
                 type="button"
@@ -1295,6 +1360,16 @@ export function AssetsModule({ active }: { active: boolean }) {
                 <button type="button" className="ui-btn text-xs" onClick={() => setBatchTagOpen(true)}>
                   <TagIcon className="h-3.5 w-3.5" /> 批量打标
                 </button>
+                <button
+                  type="button"
+                  className="ui-btn text-xs"
+                  disabled={batchAiBusy}
+                  title="调用已配置的 AI 模型批量识别标签与画面摘要（每次最多 20 项）"
+                  onClick={() => void handleBatchAITag()}
+                >
+                  {batchAiBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-primary" />}
+                  AI 批量打标
+                </button>
                 <button type="button" className="ui-btn text-xs" onClick={() => void handleBatch('probe')}>
                   <RefreshCw className="h-3.5 w-3.5" /> 补全元信息
                 </button>
@@ -1320,6 +1395,7 @@ export function AssetsModule({ active }: { active: boolean }) {
           tagGroups={tagGroups}
           tags={tags}
           collections={collections}
+          aiConfigured={caps?.ai_configured}
           onClose={() => setActiveAssetId(null)}
           onChanged={() => {
             void loadMeta()
@@ -1425,6 +1501,25 @@ export function AssetsModule({ active }: { active: boolean }) {
           })}
         </div>
       </Dialog>
+
+      {/* Pre-Upload Image Studio Modal */}
+      <ImageStudioModal
+        files={studioFiles}
+        onClose={() => setStudioFiles(null)}
+        onUploadProcessed={(processed) => void handleUploadFiles(processed)}
+      />
+
+      {/* Storage Analytics & SHA-256 Deduplication Modal */}
+      <InsightsModal
+        open={insightsOpen}
+        onClose={() => setInsightsOpen(false)}
+        onChanged={() => {
+          void loadMeta()
+          void loadItems()
+        }}
+        onNotify={notify}
+        onSelectAsset={(id) => setActiveAssetId(id)}
+      />
 
       {/* Export Collection to Local Editing Directory Modal */}
       <ExportCollectionModal

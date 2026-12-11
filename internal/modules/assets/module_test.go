@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 
+	"dashbord/internal/ai"
 	"dashbord/internal/crypto"
 	"dashbord/internal/modules/assets"
 	"dashbord/internal/store"
@@ -38,6 +39,7 @@ func newTestRouter(t *testing.T) (*chi.Mux, *store.Store, string) {
 	}
 	t.Cleanup(func() { st.Close() })
 	mod := assets.New(st, dir)
+	mod.AI = ai.New(st)
 	mod.Start()
 	r := chi.NewRouter()
 	r.Route("/api", func(r chi.Router) { mod.Mount(r) })
@@ -480,6 +482,191 @@ func TestAssetsImportFromCollect(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &saved)
 	if saved.Origin != "collect:"+cItem.ID || saved.Width != 200 || saved.Height != 200 || putKey == "" {
 		t.Fatalf("unexpected imported asset: %+v putKey=%q", saved, putKey)
+	}
+}
+
+func TestAssetsAIVisionTagging(t *testing.T) {
+	router, st, dir := newTestRouter(t)
+
+	// Mock OpenAI-compatible vision SSE endpoint
+	var gotImagePart bool
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), "data:image/jpeg;base64,") {
+			gotImagePart = true
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		payload := `{"existing_tags":["封面"],"new_tags":["赛博朋克","霓虹夜景"],"summary":"蓝色霓虹赛博科技感背景图","ocr_text":"SUBSCRIBE","mood":"科技","scene":"城市夜景"}`
+		chunk, _ := json.Marshal(map[string]any{
+			"model": "gpt-4o-test",
+			"choices": []map[string]any{
+				{"delta": map[string]string{"content": payload}},
+			},
+		})
+		_, _ = w.Write([]byte("data: " + string(chunk) + "\n\ndata: [DONE]\n\n"))
+	}))
+	defer aiSrv.Close()
+
+	if _, err := st.SaveAISettings(store.AISettings{
+		Provider: store.AIProviderOpenAI,
+		BaseURL:  aiSrv.URL,
+		Model:    "gpt-4o-test",
+		APIKey:   "sk-test",
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-create an existing tag "封面" and a local PNG asset
+	existingTag, err := st.CreateAssetTag("封面", "", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	volDir := filepath.Join(dir, "img-vol")
+	_ = os.MkdirAll(volDir, 0o755)
+	pngBytes := makeSamplePNG(t, 240, 135)
+	_ = os.WriteFile(filepath.Join(volDir, "cyber.png"), pngBytes, 0o644)
+	src, err := st.CreateAssetSource(store.AssetSource{
+		Name:          "本地图库",
+		Kind:          store.AssetSourceLocal,
+		LocalRootPath: volDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, _, err := st.UpsertAsset(store.Asset{
+		SourceID:  src.ID,
+		ObjectKey: "cyber.png",
+		Kind:      store.AssetKindImage,
+		Title:     "cyber",
+		Filename:  "cyber.png",
+		MimeType:  "image/png",
+		SizeBytes: int64(len(pngBytes)),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Capabilities should report ai_configured=true
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/assets/capabilities", nil))
+	if !strings.Contains(rec.Body.String(), `"ai_configured":true`) {
+		t.Fatalf("expected ai_configured=true, got %s", rec.Body.String())
+	}
+
+	// 2. Call ai-tag with apply=true; must send base64 image block, reconcile existing/new tags, and update FTS.
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/assets/items/"+item.ID+"/ai-tag", strings.NewReader(`{"apply":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ai-tag failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if !gotImagePart {
+		t.Fatalf("expected multimodal image_url base64 data URI in vision request")
+	}
+
+	updated, err := st.GetAsset(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(updated.AISummary, "赛博科技") || updated.AIOCR != "SUBSCRIBE" || len(updated.TagIDs) != 3 {
+		t.Fatalf("unexpected AI-tagged asset: summary=%q ocr=%q tags=%v", updated.AISummary, updated.AIOCR, updated.TagIDs)
+	}
+	hasExisting := false
+	for _, tid := range updated.TagIDs {
+		if tid == existingTag.ID {
+			hasExisting = true
+		}
+	}
+	if !hasExisting {
+		t.Fatalf("expected existing tag %s to be matched, got %v", existingTag.ID, updated.TagIDs)
+	}
+
+	// 3. Natural-language FTS search should find the asset via ai_summary and ai_ocr!
+	found, total, err := st.ListAssets(store.AssetQuery{Q: "SUBSCRIBE", Limit: 10})
+	if err != nil || total != 1 || found[0].ID != item.ID {
+		t.Fatalf("FTS search on ai_ocr failed: total=%d err=%v", total, err)
+	}
+}
+
+func TestAssetsAnalyticsDuplicatesAndSafeMerge(t *testing.T) {
+	router, st, dir := newTestRouter(t)
+
+	s1, err := st.CreateAssetSource(store.AssetSource{Name: "桶 A", Kind: store.AssetSourceS3, Endpoint: "https://a.example", Bucket: "b1", AccessKey: "k", SecretKey: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	volDir := filepath.Join(dir, "vol")
+	_ = os.MkdirAll(volDir, 0o755)
+	s2, err := st.CreateAssetSource(store.AssetSource{Name: "本地卷 B", Kind: store.AssetSourceLocal, LocalRootPath: volDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t1, _ := st.CreateAssetTag("片头", "", "", 0)
+	t2, _ := st.CreateAssetTag("4K", "", "", 0)
+
+	dupHash := strings.Repeat("a", 64)
+	a1, _, _ := st.UpsertAsset(store.Asset{
+		SourceID: s1.ID, ObjectKey: "v/clip.mp4", Kind: store.AssetKindVideo,
+		Title: "航拍主片", Filename: "clip.mp4", SizeBytes: 10000, SHA256: dupHash,
+	}, []string{t1.ID})
+	a2, _, _ := st.UpsertAsset(store.Asset{
+		SourceID: s2.ID, ObjectKey: "raw/clip.mp4", Kind: store.AssetKindVideo,
+		Title: "航拍副本", Filename: "clip.mp4", SizeBytes: 10000, SHA256: dupHash, Note: "来自本地副本备注",
+	}, []string{t2.ID})
+
+	coll, _ := st.CreateAssetCollection(store.AssetCollection{Name: "剪辑包"})
+	_ = st.AddAssetsToCollection(coll.ID, []string{a2.ID})
+	mk, _ := st.CreateAssetMarker(store.AssetMarker{AssetID: a2.ID, StartMs: 3000, Label: "转场点"})
+
+	// 1. Storage analytics & duplicate detection
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/assets/analytics/storage", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("storage analytics: %d %s", rec.Code, rec.Body.String())
+	}
+	var stats store.AssetStorageAnalytics
+	_ = json.Unmarshal(rec.Body.Bytes(), &stats)
+	if stats.TotalAssets != 2 || stats.DuplicateGroups != 1 || stats.ReclaimableBytes != 10000 {
+		t.Fatalf("unexpected analytics: %+v", stats)
+	}
+
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/assets/analytics/duplicates", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"cross_source":true`) {
+		t.Fatalf("duplicates response: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. delete_remote=true against a local-volume duplicate must be strictly rejected (403).
+	badBody, _ := json.Marshal(map[string]any{"keep_id": a1.ID, "remove_ids": []string{a2.ID}, "delete_remote": true})
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/assets/analytics/duplicates/merge", bytes.NewReader(badBody)))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for delete_remote on local source duplicate, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Safe merge (delete_remote=false) migrates tags, collections, markers & note to a1 and soft-trashes a2.
+	okBody, _ := json.Marshal(map[string]any{"keep_id": a1.ID, "remove_ids": []string{a2.ID}, "delete_remote": false})
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/assets/analytics/duplicates/merge", bytes.NewReader(okBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("merge failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	kept, _ := st.GetAsset(a1.ID)
+	if len(kept.TagIDs) != 2 || kept.Note != "来自本地副本备注" {
+		t.Fatalf("expected unioned tags & migrated note on kept asset, got %+v", kept)
+	}
+	markers, _ := st.ListAssetMarkers(a1.ID)
+	if len(markers) != 1 || markers[0].ID != mk.ID {
+		t.Fatalf("expected marker migrated to kept asset, got %+v", markers)
+	}
+	collItems, _ := st.ListAssetCollectionItems(coll.ID)
+	if len(collItems) != 1 || collItems[0].AssetID != a1.ID {
+		t.Fatalf("expected collection item migrated to kept asset, got %+v", collItems)
+	}
+	dupAfter, _ := st.GetAsset(a2.ID)
+	if dupAfter.TrashedAt == nil {
+		t.Fatalf("expected merged duplicate to be soft-trashed")
 	}
 }
 

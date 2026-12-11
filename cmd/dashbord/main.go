@@ -247,6 +247,7 @@ func main() {
 	// 素材中心: multi-OSS & local volume creative asset library.
 	assetsMod := assetsmod.New(st, cfg.DataDir)
 	assetsMod.Events = bus
+	assetsMod.AI = aiSvc
 	assetsMod.LocalAllowed = func() bool { return caps.Available(features.CapLocalServices) }
 
 	practiceMod := practice.New(st, bus, aiSvc, notesMod, cfg.DataDir)

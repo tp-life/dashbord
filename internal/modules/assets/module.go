@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"dashbord/internal/ai"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 	"dashbord/internal/module"
@@ -49,6 +50,7 @@ type AssetView struct {
 type Module struct {
 	st           *store.Store
 	Events       *events.Bus
+	AI           *ai.Service
 	DataDir      string
 	LocalAllowed func() bool // false in server-only deployments where host filesystem access is disabled
 
@@ -172,6 +174,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Get("/items", m.handleListItems)
 		r.Post("/items/upload", m.handleUpload)
 		r.Post("/items/batch", m.handleBatchItems)
+		r.Post("/items/batch-ai-tag", m.handleBatchAITag)
 		r.Get("/items/{id}", m.handleGetItem)
 		r.Patch("/items/{id}", m.handleUpdateItem)
 		r.Delete("/items/{id}", m.handleDeleteItem)
@@ -183,6 +186,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Get("/items/{id}/waveform", m.handleItemWaveform)
 		r.Post("/items/{id}/probe", m.handleProbeItem)
 		r.Patch("/items/{id}/probe-client", m.handleProbeClient)
+		r.Post("/items/{id}/ai-tag", m.handleAITagItem)
 
 		// Multipart upload
 		r.Post("/uploads/multipart/init", m.handleMultipartInit)
@@ -225,6 +229,12 @@ func (m *Module) Mount(r chi.Router) {
 
 		// Cross-module integrations
 		r.Post("/from-collect/{collectItemId}", m.handleImportFromCollect)
+
+		// Storage analytics & SHA-256 deduplication
+		r.Get("/analytics/storage", m.handleAnalyticsStorage)
+		r.Get("/analytics/duplicates", m.handleAnalyticsDuplicates)
+		r.Post("/analytics/duplicates/merge", m.handleMergeDuplicates)
+		r.Post("/analytics/backfill-sha256", m.handleBackfillSHA256)
 
 		// Cache maintenance
 		r.Delete("/cache", m.handleClearCache)
@@ -376,6 +386,7 @@ func (m *Module) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		"ffmpeg":          m.ffmpegPath != "",
 		"ffprobe":         m.ffprobePath != "",
 		"local_allowed":   m.localAllowed(),
+		"ai_configured":   m.AI != nil && m.AI.Configured(),
 		"cache_items":     cnt,
 		"cache_bytes":     bytes,
 		"cache_max_bytes": defaultMediaCacheMaxBytes,

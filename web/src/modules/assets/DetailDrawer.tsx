@@ -30,6 +30,7 @@ import {
   formatTimecode,
   KIND_LABEL,
   LICENSE_META,
+  type AITagSuggestion,
   type AssetCollection,
   type AssetLicense,
   type AssetMarker,
@@ -45,6 +46,7 @@ interface Props {
   tagGroups: AssetTagGroup[]
   tags: AssetTag[]
   collections: AssetCollection[]
+  aiConfigured?: boolean
   onClose: () => void
   onChanged: () => void
   onNotify: (msg: string, isError?: boolean) => void
@@ -57,6 +59,7 @@ export function DetailDrawer({
   tagGroups,
   tags,
   collections,
+  aiConfigured,
   onClose,
   onChanged,
   onNotify,
@@ -69,6 +72,10 @@ export function DetailDrawer({
   const [playUrl, setPlayUrl] = useState('')
   const [peaks, setPeaks] = useState<number[]>([])
   const [probing, setProbing] = useState(false)
+  const [aiBusy, setAiBusy] = useState(false)
+  const [aiSug, setAiSug] = useState<AITagSuggestion | null>(null)
+  const [aiPickExisting, setAiPickExisting] = useState<Set<string>>(new Set())
+  const [aiPickNew, setAiPickNew] = useState<Set<string>>(new Set())
 
   // Editable form state
   const [title, setTitle] = useState('')
@@ -121,6 +128,7 @@ export function DetailDrawer({
       setMediaDurMs(res.item.duration_ms || 0)
       setLoopMarkerId(null)
       setPlayRate(1)
+      setAiSug(null)
 
       if (res.item.kind === 'video' || res.item.kind === 'audio' || res.item.kind === 'image') {
         try {
@@ -240,6 +248,49 @@ export function DetailDrawer({
       onNotify(e instanceof Error ? e.message : String(e), true)
     } finally {
       setProbing(false)
+    }
+  }
+
+  const handleAITag = async () => {
+    if (!item) return
+    setAiBusy(true)
+    try {
+      const res = await assetsApi.aiTagItem(item.id, false)
+      setAiSug(res.suggestion)
+      setAiPickExisting(new Set(res.suggestion.existing_tag_ids || []))
+      setAiPickNew(new Set(res.suggestion.new_tags || []))
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e), true)
+    } finally {
+      setAiBusy(false)
+    }
+  }
+
+  const handleAcceptAISuggestion = async () => {
+    if (!item || !aiSug) return
+    setAiBusy(true)
+    try {
+      const mergedTagIds = new Set<string>(item.tag_ids || [])
+      for (const tid of aiPickExisting) mergedTagIds.add(tid)
+      for (const name of aiPickNew) {
+        const created = await assetsApi.createTag({ name })
+        onTagCreated(created)
+        mergedTagIds.add(created.id)
+      }
+      await patchItem(
+        {
+          tag_ids: Array.from(mergedTagIds),
+          ai_summary: aiSug.summary,
+          ai_ocr: aiSug.ocr_text,
+        },
+        true,
+      )
+      setAiSug(null)
+      onNotify('已采纳 AI 识别标签与描述')
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e), true)
+    } finally {
+      setAiBusy(false)
     }
   }
 
@@ -601,6 +652,16 @@ export function DetailDrawer({
                 {probing ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
                 提取元信息
               </button>
+              <button
+                type="button"
+                className="ui-btn text-xs"
+                disabled={aiBusy}
+                title={aiConfigured ? '使用已配置的视觉/多模态 AI 识别标签与画面描述' : '需先在「面板设置 → AI 模型」配置 API Key'}
+                onClick={() => void handleAITag()}
+              >
+                {aiBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3 text-primary" />}
+                AI 视觉打标
+              </button>
             </div>
 
             {/* CDN Presets copy row */}
@@ -629,6 +690,105 @@ export function DetailDrawer({
             <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-600">
               <ShieldAlert className="h-4 w-4 shrink-0" />
               <span>最近一次扫描未在存储源中发现该文件（可能已在外部移动或删除）。</span>
+            </div>
+          )}
+
+          {/* AI Vision Tagging Review Box */}
+          {aiSug && (
+            <div className="space-y-2 rounded-lg border border-primary/40 bg-primary-soft/25 p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-medium text-primary">
+                  <Sparkles className="h-3.5 w-3.5" /> AI 识别建议
+                  {aiSug.model && <span className="font-mono text-[10px] opacity-75">({aiSug.model})</span>}
+                </span>
+                <button type="button" className="text-muted hover:text-ink" onClick={() => setAiSug(null)}>
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {aiSug.summary && (
+                <div className="rounded bg-canvas/80 px-2 py-1.5 text-[11.5px] leading-relaxed text-ink">
+                  <span className="font-medium text-muted">画面描述：</span>
+                  {aiSug.summary}
+                </div>
+              )}
+              {aiSug.ocr_text && (
+                <div className="rounded bg-canvas/80 px-2 py-1.5 text-[11.5px] text-ink">
+                  <span className="font-medium text-muted">画面文字：</span>
+                  {aiSug.ocr_text}
+                </div>
+              )}
+              {(aiSug.existing_tag_ids?.length > 0 || aiSug.new_tags?.length > 0) && (
+                <div className="flex flex-wrap gap-1">
+                  {aiSug.existing_tag_ids?.map((tid, idx) => {
+                    const name = aiSug.existing_tags?.[idx] || tags.find((t) => t.id === tid)?.name || tid
+                    const on = aiPickExisting.has(tid)
+                    return (
+                      <button
+                        key={tid}
+                        type="button"
+                        onClick={() =>
+                          setAiPickExisting((prev) => {
+                            const next = new Set(prev)
+                            if (on) next.delete(tid)
+                            else next.add(tid)
+                            return next
+                          })
+                        }
+                        className={`rounded-full border px-2 py-0.5 text-[11px] ${
+                          on ? 'border-primary bg-primary text-white' : 'border-hairline-soft bg-canvas text-muted'
+                        }`}
+                      >
+                        #{name}
+                      </button>
+                    )
+                  })}
+                  {aiSug.new_tags?.map((name) => {
+                    const on = aiPickNew.has(name)
+                    return (
+                      <button
+                        key={name}
+                        type="button"
+                        onClick={() =>
+                          setAiPickNew((prev) => {
+                            const next = new Set(prev)
+                            if (on) next.delete(name)
+                            else next.add(name)
+                            return next
+                          })
+                        }
+                        className={`rounded-full border px-2 py-0.5 text-[11px] ${
+                          on ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-hairline-soft bg-canvas text-muted'
+                        }`}
+                      >
+                        +{name}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+              <div className="flex justify-end gap-1.5 pt-1">
+                <button type="button" className="ui-btn text-xs" onClick={() => setAiSug(null)}>
+                  放弃
+                </button>
+                <button
+                  type="button"
+                  className="ui-btn ui-btn-primary text-xs"
+                  disabled={aiBusy}
+                  onClick={() => void handleAcceptAISuggestion()}
+                >
+                  {aiBusy && <Loader2 className="h-3 w-3 animate-spin" />} 采纳所选
+                </button>
+              </div>
+            </div>
+          )}
+
+          {(item.ai_summary || item.ai_ocr) && !aiSug && (
+            <div className="space-y-1 rounded-lg border border-hairline-soft bg-surface px-3 py-2 text-[11.5px]">
+              <div className="flex items-center gap-1 font-medium text-muted">
+                <Sparkles className="h-3 w-3 text-primary" /> AI 检索摘要
+              </div>
+              {item.ai_summary && <div className="text-ink">{item.ai_summary}</div>}
+              {item.ai_ocr && <div className="text-muted">OCR：{item.ai_ocr}</div>}
             </div>
           )}
 
