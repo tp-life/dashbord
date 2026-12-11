@@ -1,5 +1,6 @@
 import { Logo } from './ui/Logo'
 import { isDesktop } from './shell/desktop'
+import { promptPwaInstall, usePwaInstall } from './shell/pwa'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, ArrowUpRight, Blocks, CheckCircle2, Cloud, GitBranch, Globe, KeyRound, Loader2, Lock, Monitor, Moon, Puzzle, Settings, Sparkles, Sun, X } from 'lucide-react'
 import { AppShell, HOME_MODULE, useSwitcherModules } from './shell/Layout'
@@ -354,6 +355,7 @@ export default function App() {
   }, [])
 
   const { theme, resolvedTheme, setTheme, cycleTheme } = useThemeController()
+  const pwa = usePwaInstall()
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
@@ -657,11 +659,29 @@ export default function App() {
         module,
         run: () => openPanelSettings('sync'),
       },
+      ...(!isDesktop() && !pwa.standalone && pwa.canInstall
+        ? [
+            {
+              id: 'install-desktop-pwa',
+              category: '面板设置',
+              title: '安装为桌面应用（PWA）',
+              sub: '复用当前浏览器以独立无地址栏窗口运行',
+              keywords: ['pwa', 'install', 'desktop', 'app', '桌面', '安装', '独立窗口'],
+              icon: Monitor,
+              module,
+              run: () => {
+                void promptPwaInstall().then((outcome) => {
+                  if (outcome === 'accepted') notify('已安装为桌面应用（PWA），可从系统应用启动器或程序坞打开')
+                })
+              },
+            } satisfies CommandItem,
+          ]
+        : []),
       { id: 'theme-system', category: '外观主题', title: '外观：跟随系统', sub: theme === 'system' ? '当前' : '自动切换浅色/深色', icon: Monitor, module, run: () => setTheme('system') },
       { id: 'theme-light', category: '外观主题', title: '外观：浅色模式', sub: theme === 'light' ? '当前' : '清透冷白', icon: Sun, module, run: () => setTheme('light') },
       { id: 'theme-dark', category: '外观主题', title: '外观：深色模式', sub: theme === 'dark' ? '当前' : '深石墨灰', icon: Moon, module, run: () => setTheme('dark') },
     ],
-    [theme, setTheme, module, openPanelSettings],
+    [theme, setTheme, module, openPanelSettings, pwa.standalone, pwa.canInstall, notify],
   )
 
   useEffect(() => {

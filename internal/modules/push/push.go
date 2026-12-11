@@ -193,7 +193,7 @@ func (m *Module) handleTest(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	msg := webpush.Message{Title: "Dashbord 测试通知", Body: "收到这条通知，说明日程提醒推送已经可用。", URL: "/#m/agenda", Tag: "dashbord-test"}
+	msg := webpush.Message{Title: "Dashbord 测试通知", Body: "收到这条通知，说明日程提醒推送已经可用。", URL: "/#schedule", Tag: "dashbord-test"}
 	sent, errs := m.deliver(r.Context(), msg, in.Endpoint, 5*time.Minute)
 	if sent == 0 {
 		err := errors.New("没有可用的推送订阅")
@@ -249,7 +249,7 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
-// onReminder pushes a schedule reminder; the notification opens the phone's 日程 tab.
+// onReminder pushes a schedule reminder; the notification opens the schedule view.
 func (m *Module) onReminder(ctx context.Context, ev events.Event) (string, error) {
 	subs, err := m.st.ListPushSubscriptions()
 	if err != nil || len(subs) == 0 {
@@ -261,7 +261,7 @@ func (m *Module) onReminder(ctx context.Context, ev events.Event) (string, error
 	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	sent, errs := m.deliver(cctx, webpush.Message{Title: ev.Summary, Body: ev.Detail, URL: "/#m/agenda", Tag: tag}, "", ReminderTTL)
+	sent, errs := m.deliver(cctx, webpush.Message{Title: ev.Summary, Body: ev.Detail, URL: "/#schedule", Tag: tag}, "", ReminderTTL)
 	if len(errs) > 0 {
 		log.Printf("[push] 部分推送失败: %v", errs[0])
 		if sent == 0 {

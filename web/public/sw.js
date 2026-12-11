@@ -4,7 +4,7 @@
  * writes are kept by the page itself (IndexedDB outbox) and sent when the connection returns.
  * It also shows Web Push notifications (schedule reminders) and opens the app when one is tapped.
  */
-const SHELL_CACHE = 'dashbord-shell-v1'
+const SHELL_CACHE = 'dashbord-shell-v2'
 const ASSET_CACHE = 'dashbord-assets-v1'
 const SHARE_CACHE = 'dashbord-share-v1'
 const SHELL_URLS = ['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/favicon.svg']
@@ -142,22 +142,22 @@ self.addEventListener('push', (event) => {
       renotify: Boolean(msg.tag),
       icon: '/icon-192.png',
       badge: '/icon-192.png',
-      data: { url: typeof msg.url === 'string' && msg.url.startsWith('/') ? msg.url : '/#m/agenda' },
+      data: { url: typeof msg.url === 'string' && msg.url.startsWith('/') ? msg.url : '/#schedule' },
     }),
   )
 })
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
-  const url = new URL(event.notification.data?.url || '/#m/agenda', self.location.origin).href
+  const target = new URL(event.notification.data?.url || '/#schedule', self.location.origin)
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((wins) => {
-      for (const w of wins) {
-        if (new URL(w.url).origin === self.location.origin && 'focus' in w) {
-          return w.navigate(url).then((c) => (c || w).focus()).catch(() => w.focus())
-        }
+      const same = wins.find((w) => new URL(w.url).origin === self.location.origin && 'focus' in w)
+      if (same) {
+        if (same.url === target.href) return same.focus()
+        return same.navigate(target.href).then((c) => (c || same).focus()).catch(() => same.focus())
       }
-      return self.clients.openWindow(url)
+      return self.clients.openWindow(target.href)
     }),
   )
 })

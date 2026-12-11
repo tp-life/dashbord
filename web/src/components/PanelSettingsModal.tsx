@@ -3,6 +3,7 @@ import {
   Blocks,
   Clock,
   Cloud,
+  Download,
   GitBranch,
   Globe,
   KeyRound,
@@ -28,6 +29,7 @@ import type { AuthStatus } from '../types'
 import { SyncSettingsPanel } from './SyncSettingsPanel'
 import { DesktopSettingsPanel } from './settings/DesktopSettingsPanel'
 import { isDesktop } from '../shell/desktop'
+import { promptPwaInstall, usePwaInstall } from '../shell/pwa'
 import { CAP, useCapability, useFeatures, useHostInfo, type FeatureState } from '../shell/features'
 import { useLive } from '../shell/live'
 import { BUILTIN_BY_ID, SIDEBAR_GROUPS } from '../shell/builtinModules'
@@ -175,6 +177,56 @@ function TimezoneNotice() {
       <div className="text-body">
         {host.hostname || '服务器'} 使用 {host.tz}（{fmt(host.tz_offset_minute)}），浏览器为 {browserTz}（{fmt(browserOffset)}）。日程提醒、「今天」与周报按服务器时区计算。
         请在服务器的服务配置中设置 <code className="rounded bg-canvas px-1 py-0.5 font-mono text-[11px]">TZ={browserTz || 'Asia/Shanghai'}</code> 后重启 Dashbord。
+      </div>
+    </div>
+  )
+}
+
+/** One-click browser PWA install card (hidden inside the native Tauri desktop shell). */
+function PwaInstallSection({ onNotify }: { onNotify: (msg: string, isError?: boolean) => void }) {
+  const pwa = usePwaInstall()
+  if (isDesktop()) return null
+
+  const install = async () => {
+    const outcome = await promptPwaInstall()
+    if (outcome === 'accepted') {
+      onNotify('已安装为桌面应用（PWA），可从系统应用启动器或程序坞打开')
+    }
+  }
+
+  return (
+    <div className="space-y-2 rounded-xl border border-hairline-soft bg-surface p-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 font-medium text-ink">
+          <Monitor className="h-3.5 w-3.5 text-primary" />
+          桌面应用（PWA）
+        </div>
+        {pwa.standalone ? (
+          <span className="rounded-full bg-tone-ok-soft px-2 py-0.5 text-[11px] font-medium text-tone-ok">
+            当前以独立应用运行
+          </span>
+        ) : pwa.canInstall ? (
+          <button type="button" disabled={pwa.installing} onClick={install} className="ui-btn ui-btn-primary">
+            {pwa.installing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+            安装为桌面应用
+          </button>
+        ) : pwa.installed ? (
+          <span className="rounded-full bg-tone-ok-soft px-2 py-0.5 text-[11px] font-medium text-tone-ok">
+            已安装到桌面
+          </span>
+        ) : (
+          <span className="rounded-full bg-surface-strong px-2 py-0.5 text-[11px] font-medium text-muted">
+            {pwa.secureContext ? '浏览器安装' : '需 localhost / HTTPS'}
+          </span>
+        )}
+      </div>
+      <div className="space-y-1 text-[12px] text-muted">
+        <div>
+          复用当前浏览器内核以独立窗口运行（无地址栏、支持单实例聚焦与图标右键快捷入口），无需额外启动桌面客户端进程。
+        </div>
+        {!pwa.standalone && !pwa.canInstall && !pwa.installed && (
+          <div className={pwa.secureContext ? 'text-muted' : 'text-tone-warn'}>{pwa.hint}</div>
+        )}
       </div>
     </div>
   )
@@ -561,6 +613,7 @@ export function PanelSettingsModal({
                 </form>
 
                 <TimezoneNotice />
+                <PwaInstallSection onNotify={onNotify} />
                 <AutostartSection open={open && tab === 'general'} onNotify={onNotify} />
 
                 <LocalSudoSection open={open && tab === 'general'} onNotify={onNotify} />
