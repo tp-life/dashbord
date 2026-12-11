@@ -237,10 +237,12 @@ export function openNote(id: string) {
 
 // ---------------------------------------------------------------- settings & images
 
-export type ImageStoreType = 'local' | 's3'
+export type ImageStoreType = 'local' | 's3' | 'asset_source'
 
 export interface ImageStore {
   type: ImageStoreType
+  /** Weak cross-module reference to asset_sources.id when type === 'asset_source'. */
+  asset_source_id?: string
   provider: string
   endpoint: string
   region: string

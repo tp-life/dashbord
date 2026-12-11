@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { Check, CheckCircle2, AlertTriangle, Loader2 } from 'lucide-react'
 import { Dialog, Field } from '../../ui/forms'
 import { useShell } from '../../shell/context'
+import { useFeatures } from '../../shell/features'
+import { assetsApi, type AssetSource } from '../assets/api'
 import { settingsApi, revisionsApi, type ImageStore, type NotesSettings } from './api'
 import { CODE_THEMES, NOTE_THEMES, useCodeTheme } from './theme'
 import { highlightCode } from './highlight'
@@ -172,8 +174,10 @@ function RevisionStatsBox() {
 
 export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSettings; onClose: () => void; onSaved: (s: NotesSettings) => void }) {
   const { notify } = useShell()
+  const assetsEnabled = useFeatures().enabled('assets')
   const [tab, setTab] = useState<'look' | 'images'>('look')
   const [s, setS] = useState<NotesSettings>(initial)
+  const [assetSources, setAssetSources] = useState<AssetSource[]>([])
   const [account, setAccount] = useState(() => /^([a-z0-9]+)\.r2\.cloudflarestorage\.com$/.exec(initial.image_store.endpoint.replace(/^https?:\/\//, ''))?.[1] || '')
   const [busy, setBusy] = useState(false)
   const [test, setTest] = useState<{
@@ -183,6 +187,14 @@ export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSe
     url?: string
   } | null>(null)
   useCodeTheme(s.code_theme)
+
+  useEffect(() => {
+    if (!assetsEnabled && s.image_store.type !== 'asset_source') return
+    assetsApi
+      .listSources()
+      .then((list) => setAssetSources(list.filter((src) => src.kind === 's3' && !src.read_only)))
+      .catch(() => setAssetSources([]))
+  }, [assetsEnabled, s.image_store.type])
 
   const is = s.image_store
   const preset = PRESETS.find((p) => p.id === is.provider) || PRESETS[PRESETS.length - 1]
@@ -329,11 +341,14 @@ export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSe
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className={`grid grid-cols-1 gap-2 ${assetsEnabled || is.type === 'asset_source' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
             {(
               [
                 ['local', '保存在面板', '图片存在本机数据目录；发布笔记时随文件一起上传到 assets/ 目录'],
-                ['s3', '对象存储 / 图床', '上传到腾讯云、阿里云、七牛、R2、S3 等，笔记里直接引用公网地址'],
+                ...(assetsEnabled || is.type === 'asset_source'
+                  ? ([['asset_source', '复用素材中心 OSS', '直接上传至素材中心已配置的 OSS 桶，并自动登记为素材，免配两遍密钥']] as const)
+                  : []),
+                ['s3', '独立对象存储 / 图床', '单独填写腾讯云、阿里云、七牛、R2、S3 等凭据，笔记直接引用公网地址'],
               ] as const
             ).map(([id, label, hint]) => (
               <button
@@ -343,6 +358,9 @@ export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSe
                 onClick={() => {
                   setIS({ type: id })
                   if (id === 's3' && !is.provider) applyPreset('cos')
+                  if (id === 'asset_source' && !is.asset_source_id && assetSources.length > 0) {
+                    setIS({ type: 'asset_source', asset_source_id: assetSources[0].id })
+                  }
                 }}
                 className={`rounded-lg border p-3 text-left ${is.type === id ? 'border-primary ring-2 ring-primary/20' : 'border-hairline hover:border-hairline-strong'}`}
               >
@@ -351,6 +369,49 @@ export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSe
               </button>
             ))}
           </div>
+
+          {is.type === 'asset_source' && (
+            <div className="space-y-3 rounded-lg border border-hairline-soft bg-surface p-3.5">
+              <Field label="选择素材中心 OSS 存储源 *">
+                <select
+                  className="ui-input"
+                  value={is.asset_source_id || ''}
+                  onChange={(e) => setIS({ asset_source_id: e.target.value })}
+                >
+                  <option value="">-- 请选择可写的 OSS 存储源 --</option>
+                  {assetSources.map((src) => (
+                    <option key={src.id} value={src.id}>
+                      {src.name} ({src.bucket || src.provider})
+                    </option>
+                  ))}
+                </select>
+                {assetSources.length === 0 && (
+                  <p className="mt-1 text-[11.5px] text-tone-warn">
+                    素材中心中暂无可写的 OSS 存储源，请先前往「素材中心」添加一个非只读的 S3/OSS 桶。
+                  </p>
+                )}
+              </Field>
+              <Field label="存放路径前缀" hint="留空则沿用该存储源默认上传前缀；支持 {yyyy} {mm} {dd}（需位于桶前缀白名单内）">
+                <input
+                  className="ui-input font-mono text-[12px]"
+                  value={is.prefix}
+                  placeholder="notes/{yyyy}/{mm}/"
+                  onChange={(e) => setIS({ prefix: e.target.value })}
+                />
+              </Field>
+              <div className="flex flex-wrap items-center gap-3">
+                <button type="button" className="ui-btn" disabled={test?.busy || !is.asset_source_id} onClick={runTest}>
+                  {test?.busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} 测试上传
+                </button>
+                {test && !test.busy && (
+                  <span className={`flex min-w-0 items-start gap-1.5 text-[12px] ${test.ok ? 'text-tone-ok' : 'text-tone-warn'}`}>
+                    {test.ok ? <CheckCircle2 className="mt-px h-3.5 w-3.5 shrink-0" /> : <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" />}
+                    <span className="break-all">{test.msg}</span>
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
 
           {is.type === 's3' && (
             <>

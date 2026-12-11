@@ -11,6 +11,7 @@ import {
   Music,
   Plus,
   RefreshCw,
+  Repeat,
   RotateCcw,
   ShieldAlert,
   Sparkles,
@@ -79,12 +80,16 @@ export function DetailDrawer({
   const [newTagName, setNewTagName] = useState('')
   const [newTagGroupId, setNewTagGroupId] = useState('')
 
-  // Marker composer
+  // Marker composer & playback state
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null)
   const [markerLabel, setMarkerLabel] = useState('')
   const [markerNote, setMarkerNote] = useState('')
   const [inMs, setInMs] = useState<number | null>(null)
   const [outMs, setOutMs] = useState<number | null>(null)
+  const [playPosMs, setPlayPosMs] = useState(0)
+  const [mediaDurMs, setMediaDurMs] = useState(0)
+  const [loopMarkerId, setLoopMarkerId] = useState<string | null>(null)
+  const [playRate, setPlayRate] = useState(1)
 
   // Safe delete dialog
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
@@ -112,6 +117,10 @@ export function DetailDrawer({
       setAttributionText(res.item.attribution_text || '')
       setInMs(null)
       setOutMs(null)
+      setPlayPosMs(0)
+      setMediaDurMs(res.item.duration_ms || 0)
+      setLoopMarkerId(null)
+      setPlayRate(1)
 
       if (res.item.kind === 'video' || res.item.kind === 'audio' || res.item.kind === 'image') {
         try {
@@ -259,11 +268,87 @@ export function DetailDrawer({
     }
   }
 
-  const seekTo = (ms: number) => {
+  const seekTo = (ms: number, loopId: string | null = null) => {
+    setLoopMarkerId(loopId)
     if (!mediaRef.current) return
     mediaRef.current.currentTime = ms / 1000
     void mediaRef.current.play().catch(() => {})
   }
+
+  // Track playback position, duration, and interval marker looping
+  const handleMediaTimeUpdate = () => {
+    const el = mediaRef.current
+    if (!el) return
+    const ms = Math.round(el.currentTime * 1000)
+    setPlayPosMs(ms)
+    if (el.duration && Number.isFinite(el.duration)) {
+      setMediaDurMs(Math.round(el.duration * 1000))
+    }
+    if (loopMarkerId) {
+      const mk = markers.find((x) => x.id === loopMarkerId)
+      if (mk && mk.end_ms > mk.start_ms && ms >= mk.end_ms) {
+        el.currentTime = mk.start_ms / 1000
+      }
+    }
+  }
+
+  // Video/audio editing shortcuts: I (In), O (Out), M (Mark), J/K/L (Shuttle), Space (Play/Pause)
+  const addMarkerRef = useRef(handleAddMarker)
+  addMarkerRef.current = handleAddMarker
+  useEffect(() => {
+    if (!item || (item.kind !== 'video' && item.kind !== 'audio')) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+        return
+      }
+      const el = mediaRef.current
+      if (!el) return
+      const key = e.key.toLowerCase()
+      if (key === 'i') {
+        e.preventDefault()
+        const ms = Math.round(el.currentTime * 1000)
+        setInMs(ms)
+        onNotify(`已设入点 ${formatTimecode(ms)}`)
+      } else if (key === 'o') {
+        e.preventDefault()
+        const ms = Math.round(el.currentTime * 1000)
+        setOutMs(ms)
+        onNotify(`已设出点 ${formatTimecode(ms)}`)
+      } else if (key === 'm') {
+        e.preventDefault()
+        void addMarkerRef.current()
+      } else if (key === 'j') {
+        e.preventDefault()
+        if (el.paused) {
+          el.currentTime = Math.max(0, el.currentTime - 5)
+        } else {
+          const next = el.playbackRate > 1 ? 1 : 0.5
+          el.playbackRate = next
+          setPlayRate(next)
+        }
+      } else if (key === 'k') {
+        e.preventDefault()
+        el.playbackRate = 1
+        setPlayRate(1)
+        if (el.paused) void el.play().catch(() => {})
+        else el.pause()
+      } else if (key === 'l') {
+        e.preventDefault()
+        const next = el.paused ? 1 : el.playbackRate < 1.5 ? 1.5 : 2
+        el.playbackRate = next
+        setPlayRate(next)
+        if (el.paused) void el.play().catch(() => {})
+      } else if (e.code === 'Space') {
+        e.preventDefault()
+        if (el.paused) void el.play().catch(() => {})
+        else el.pause()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [item, onNotify])
 
   const handleTrashOrRestore = async () => {
     if (!item) return
@@ -406,6 +491,8 @@ export function DetailDrawer({
                     poster={item.has_thumb ? item.thumb_url : undefined}
                     controls
                     preload="metadata"
+                    onTimeUpdate={handleMediaTimeUpdate}
+                    onLoadedMetadata={handleMediaTimeUpdate}
                     className="max-h-60 w-full"
                   />
                 ) : (
@@ -460,6 +547,8 @@ export function DetailDrawer({
                     src={playUrl}
                     controls
                     preload="metadata"
+                    onTimeUpdate={handleMediaTimeUpdate}
+                    onLoadedMetadata={handleMediaTimeUpdate}
                     className="h-9 w-full"
                   />
                 )}
@@ -680,13 +769,14 @@ export function DetailDrawer({
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1.5 text-xs font-medium text-ink">
                   <Clock className="h-3.5 w-3.5 text-primary" /> 时间码打点 ({markers.length})
+                  {playRate !== 1 && <span className="rounded bg-primary-soft px-1 text-[10px] font-mono text-primary">{playRate}x</span>}
                 </span>
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
                     className="ui-btn px-1.5 py-0.5 text-[11px]"
                     onClick={() => setInMs(currentMs())}
-                    title="设为入点"
+                    title="设为入点 (快捷键 I)"
                   >
                     入点 {inMs !== null ? formatTimecode(inMs) : ''}
                   </button>
@@ -694,11 +784,57 @@ export function DetailDrawer({
                     type="button"
                     className="ui-btn px-1.5 py-0.5 text-[11px]"
                     onClick={() => setOutMs(currentMs())}
-                    title="设为出点"
+                    title="设为出点 (快捷键 O)"
                   >
                     出点 {outMs !== null ? formatTimecode(outMs) : ''}
                   </button>
                 </div>
+              </div>
+              {mediaDurMs > 0 && (
+                <div
+                  className="relative h-3.5 w-full cursor-pointer overflow-hidden rounded bg-surface-strong"
+                  title="点击跳转时间轴"
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect()
+                    const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
+                    seekTo(Math.round(pct * mediaDurMs))
+                  }}
+                >
+                  <div
+                    className="pointer-events-none absolute inset-y-0 left-0 bg-primary/20"
+                    style={{ width: `${Math.min(100, (playPosMs / mediaDurMs) * 100)}%` }}
+                  />
+                  {inMs !== null && outMs !== null && outMs > inMs && (
+                    <div
+                      className="pointer-events-none absolute inset-y-0 bg-amber-400/40"
+                      style={{
+                        left: `${Math.min(100, (inMs / mediaDurMs) * 100)}%`,
+                        width: `${Math.max(1, ((outMs - inMs) / mediaDurMs) * 100)}%`,
+                      }}
+                    />
+                  )}
+                  {markers.map((m) => {
+                    const leftPct = Math.min(99, (m.start_ms / mediaDurMs) * 100)
+                    const widthPct = m.end_ms > m.start_ms ? Math.max(1.5, ((m.end_ms - m.start_ms) / mediaDurMs) * 100) : 1.5
+                    return (
+                      <div
+                        key={m.id}
+                        title={`${formatTimecode(m.start_ms)} ${m.label}`}
+                        className={`pointer-events-none absolute inset-y-0.5 rounded-sm ${
+                          loopMarkerId === m.id ? 'bg-amber-500' : 'bg-primary'
+                        }`}
+                        style={{ left: `${leftPct}%`, width: `${Math.min(100 - leftPct, widthPct)}%` }}
+                      />
+                    )
+                  })}
+                </div>
+              )}
+              <div className="text-[10.5px] text-muted">
+                快捷键：<kbd className="rounded border border-hairline-soft px-1 font-mono">I</kbd> 入点 ·{' '}
+                <kbd className="rounded border border-hairline-soft px-1 font-mono">O</kbd> 出点 ·{' '}
+                <kbd className="rounded border border-hairline-soft px-1 font-mono">M</kbd> 打点 ·{' '}
+                <kbd className="rounded border border-hairline-soft px-1 font-mono">J/K/L</kbd> 变速 ·{' '}
+                <kbd className="rounded border border-hairline-soft px-1 font-mono">Space</kbd> 播放
               </div>
               <div className="flex gap-1.5">
                 <input
@@ -706,6 +842,12 @@ export function DetailDrawer({
                   placeholder="打点标题（如：副歌卡点 / 航拍转场）"
                   value={markerLabel}
                   onChange={(e) => setMarkerLabel(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      void handleAddMarker()
+                    }
+                  }}
                 />
                 <button type="button" className="ui-btn ui-btn-primary shrink-0 px-2.5 text-xs" onClick={() => void handleAddMarker()}>
                   打点
@@ -713,35 +855,53 @@ export function DetailDrawer({
               </div>
               {markers.length > 0 && (
                 <div className="space-y-1">
-                  {markers.map((m) => (
-                    <div
-                      key={m.id}
-                      className="group flex items-center justify-between gap-2 rounded border border-hairline-soft bg-canvas px-2 py-1.5 text-xs"
-                    >
-                      <button
-                        type="button"
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left hover:text-primary"
-                        onClick={() => seekTo(m.start_ms)}
+                  {markers.map((m) => {
+                    const isLooping = loopMarkerId === m.id
+                    return (
+                      <div
+                        key={m.id}
+                        className={`group flex items-center justify-between gap-2 rounded border px-2 py-1.5 text-xs ${
+                          isLooping ? 'border-amber-500/60 bg-amber-500/10' : 'border-hairline-soft bg-canvas'
+                        }`}
                       >
-                        <span className="shrink-0 rounded bg-primary-soft px-1.5 py-0.5 font-mono text-[11px] text-primary">
-                          {formatTimecode(m.start_ms)}
-                          {m.end_ms > m.start_ms ? `–${formatTimecode(m.end_ms)}` : ''}
-                        </span>
-                        <span className="truncate text-ink">{m.label}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="text-muted opacity-0 transition hover:text-rose-500 group-hover:opacity-100"
-                        onClick={async () => {
-                          await assetsApi.deleteMarker(m.id)
-                          setMarkers((arr) => arr.filter((x) => x.id !== m.id))
-                          onChanged()
-                        }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                        <button
+                          type="button"
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left hover:text-primary"
+                          onClick={() => seekTo(m.start_ms, null)}
+                        >
+                          <span className="shrink-0 rounded bg-primary-soft px-1.5 py-0.5 font-mono text-[11px] text-primary">
+                            {formatTimecode(m.start_ms)}
+                            {m.end_ms > m.start_ms ? `–${formatTimecode(m.end_ms)}` : ''}
+                          </span>
+                          <span className="truncate text-ink">{m.label}</span>
+                        </button>
+                        {m.end_ms > m.start_ms && (
+                          <button
+                            type="button"
+                            title={isLooping ? '停止区间循环' : '循环播放此区间'}
+                            className={`rounded p-0.5 transition ${
+                              isLooping ? 'text-amber-600' : 'text-muted hover:text-primary'
+                            }`}
+                            onClick={() => (isLooping ? setLoopMarkerId(null) : seekTo(m.start_ms, m.id))}
+                          >
+                            <Repeat className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="text-muted opacity-0 transition hover:text-rose-500 group-hover:opacity-100"
+                          onClick={async () => {
+                            await assetsApi.deleteMarker(m.id)
+                            if (loopMarkerId === m.id) setLoopMarkerId(null)
+                            setMarkers((arr) => arr.filter((x) => x.id !== m.id))
+                            onChanged()
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )
+                  })}
                 </div>
               )}
             </div>

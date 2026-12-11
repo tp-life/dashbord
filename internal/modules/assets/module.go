@@ -209,6 +209,8 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/collections/{id}/items", m.handleCollectionAddItems)
 		r.Delete("/collections/{id}/items", m.handleCollectionRemoveItems)
 		r.Get("/collections/{id}/credits", m.handleCollectionCredits)
+		r.Get("/collections/{id}/manifest", m.handleCollectionManifest)
+		r.Post("/collections/{id}/export-local", m.handleCollectionExportLocal)
 
 		// Markers
 		r.Get("/items/{id}/markers", m.handleListMarkers)
@@ -220,6 +222,9 @@ func (m *Module) Mount(r chi.Router) {
 		r.Get("/saved-filters", m.handleListSavedFilters)
 		r.Post("/saved-filters", m.handleCreateSavedFilter)
 		r.Delete("/saved-filters/{id}", m.handleDeleteSavedFilter)
+
+		// Cross-module integrations
+		r.Post("/from-collect/{collectItemId}", m.handleImportFromCollect)
 
 		// Cache maintenance
 		r.Delete("/cache", m.handleClearCache)
@@ -1426,7 +1431,15 @@ func (m *Module) handleDeleteTag(w http.ResponseWriter, r *http.Request) {
 // ---------- Collections ----------
 
 func (m *Module) handleListCollections(w http.ResponseWriter, r *http.Request) {
-	list, err := m.st.ListAssetCollections()
+	var (
+		list []store.AssetCollection
+		err  error
+	)
+	if pid := strings.TrimSpace(r.URL.Query().Get("project_id")); pid != "" {
+		list, err = m.st.ListAssetCollectionsByProject(pid)
+	} else {
+		list, err = m.st.ListAssetCollections()
+	}
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return

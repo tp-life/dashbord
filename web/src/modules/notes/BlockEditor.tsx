@@ -59,6 +59,7 @@ import { ColorButton, EditorToolbar, QuickColorStrip, ShortcutsPanel } from './T
 import { ArticlePickerPanel, type ArticleRefMode } from './articleRef'
 import { MarketBlock, MarketPickerPanel } from './marketRef'
 import { PluginBlock, PluginChip, PluginRefPicker, pluginSlashItems, type PluginRefPick } from './pluginRef'
+import { AssetPickerModal } from '../assets/AssetPickerModal'
 import { WarningBlock } from './warningRef'
 import { CollectBlock, CollectPickerPanel } from './collectRef'
 import { collectApi, openCollectItem } from '../collect/api'
@@ -496,9 +497,13 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
   const lockedRef = useRef(locked)
   lockedRef.current = locked
   const collectOn = useFeatures().enabled('collect')
+  const assetsOn = useFeatures().enabled('assets')
+  const [assetPickerOpen, setAssetPickerOpen] = useState(false)
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
   const collectOnRef = useRef(collectOn)
   collectOnRef.current = collectOn
+  const assetsOnRef = useRef(assetsOn)
+  assetsOnRef.current = assetsOn
   const genCardsRef = useRef(onGenerateCards)
   genCardsRef.current = onGenerateCards
   const [shortcutsRect, setShortcutsRect] = useState<DOMRect | null>(null)
@@ -702,6 +707,12 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
                   ? (e: Editor, r: Range) => {
                       e.chain().focus().deleteRange(r).run()
                       setPicker({ kind: 'collect', rect: caretRect(e) })
+                    }
+                  : undefined,
+                insertAsset: assetsOnRef.current
+                  ? (e: Editor, r: Range) => {
+                      e.chain().focus().deleteRange(r).run()
+                      setAssetPickerOpen(true)
                     }
                   : undefined,
                 insertWarning: lockedRef.current
@@ -953,6 +964,29 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
       {picker?.kind === 'market' && editor && <MarketPickerPanel rect={picker.rect} editor={editor} noteId={noteId} onClose={() => setPicker(null)} />}
       {picker?.kind === 'plugin' && editor && <PluginRefPicker rect={picker.rect} editor={editor} pick={picker.pick} onClose={() => setPicker(null)} />}
       {picker?.kind === 'collect' && editor && <CollectPickerPanel rect={picker.rect} editor={editor} onClose={() => setPicker(null)} />}
+      {editor && (
+        <AssetPickerModal
+          open={assetPickerOpen}
+          onClose={() => setAssetPickerOpen(false)}
+          onPick={({ item, url }) => {
+            setAssetPickerOpen(false)
+            if (item.kind === 'image') {
+              editor.chain().focus().setImage({ src: url, alt: item.title }).run()
+            } else {
+              const badge = item.kind === 'video' ? '🎬 ' : item.kind === 'audio' ? '🎵 ' : '📎 '
+              editor
+                .chain()
+                .focus()
+                .insertContent({
+                  type: 'text',
+                  text: badge + item.title,
+                  marks: [{ type: 'link', attrs: { href: url } }],
+                })
+                .run()
+            }
+          }}
+        />
+      )}
       {picker?.kind === 'article' && editor && <ArticlePickerPanel rect={picker.rect} editor={editor} mode={picker.mode} onClose={() => setPicker(null)} />}
       {warningModal && editor && (
         <WarningEditorModal

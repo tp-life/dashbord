@@ -2039,6 +2039,84 @@ func (s *Store) ListAssetCollections() ([]AssetCollection, error) {
 	return out, rows.Err()
 }
 
+// GetAssetCollection returns a single collection by ID.
+func (s *Store) GetAssetCollection(id string) (AssetCollection, error) {
+	var c AssetCollection
+	var epRaw string
+	var pinned, archived int
+	err := s.db.QueryRow(`
+		SELECT c.id, c.name, c.description, c.cover_asset_id, c.project_id, c.export_profile_json,
+		       c.pinned, c.archived, c.sort_order, c.created_at, c.updated_at,
+		       (SELECT COUNT(*) FROM asset_collection_items ci JOIN assets a ON a.id = ci.asset_id WHERE ci.collection_id = c.id AND a.trashed_at IS NULL)
+		FROM asset_collections c
+		WHERE c.id = ?
+	`, id).Scan(&c.ID, &c.Name, &c.Description, &c.CoverAssetID, &c.ProjectID, &epRaw,
+		&pinned, &archived, &c.SortOrder, &c.CreatedAt, &c.UpdatedAt, &c.ItemCount)
+	if err != nil {
+		return AssetCollection{}, err
+	}
+	c.Pinned = pinned != 0
+	c.Archived = archived != 0
+	c.ExportProfile = map[string]any{}
+	_ = json.Unmarshal([]byte(epRaw), &c.ExportProfile)
+	return c, nil
+}
+
+// ListAssetCollectionsByProject returns non-archived collections linked to a project_id (weak ref).
+func (s *Store) ListAssetCollectionsByProject(projectID string) ([]AssetCollection, error) {
+	rows, err := s.db.Query(`
+		SELECT c.id, c.name, c.description, c.cover_asset_id, c.project_id, c.export_profile_json,
+		       c.pinned, c.archived, c.sort_order, c.created_at, c.updated_at,
+		       (SELECT COUNT(*) FROM asset_collection_items ci JOIN assets a ON a.id = ci.asset_id WHERE ci.collection_id = c.id AND a.trashed_at IS NULL)
+		FROM asset_collections c
+		WHERE c.project_id = ? AND c.archived = 0
+		ORDER BY c.pinned DESC, c.sort_order ASC, c.updated_at DESC
+	`, strings.TrimSpace(projectID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AssetCollection{}
+	for rows.Next() {
+		var c AssetCollection
+		var epRaw string
+		var pinned, archived int
+		if err := rows.Scan(&c.ID, &c.Name, &c.Description, &c.CoverAssetID, &c.ProjectID, &epRaw,
+			&pinned, &archived, &c.SortOrder, &c.CreatedAt, &c.UpdatedAt, &c.ItemCount); err != nil {
+			return nil, err
+		}
+		c.Pinned = pinned != 0
+		c.Archived = archived != 0
+		c.ExportProfile = map[string]any{}
+		_ = json.Unmarshal([]byte(epRaw), &c.ExportProfile)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// ListAssetCollectionItems returns the ordered membership records (including per-item notes) for a collection.
+func (s *Store) ListAssetCollectionItems(collectionID string) ([]AssetCollectionItem, error) {
+	rows, err := s.db.Query(`
+		SELECT collection_id, asset_id, sort_order, note, added_at
+		FROM asset_collection_items
+		WHERE collection_id = ?
+		ORDER BY sort_order ASC, added_at ASC
+	`, collectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AssetCollectionItem{}
+	for rows.Next() {
+		var it AssetCollectionItem
+		if err := rows.Scan(&it.CollectionID, &it.AssetID, &it.SortOrder, &it.Note, &it.AddedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) CreateAssetCollection(in AssetCollection) (AssetCollection, error) {
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" {

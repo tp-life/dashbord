@@ -10,6 +10,7 @@ import {
   Film,
   Folder,
   FolderOpen,
+  FolderOutput,
   HardDrive,
   Headphones,
   Image as ImageIcon,
@@ -35,6 +36,7 @@ import { formatBytes } from '../../api'
 import { ShellLayout } from '../../shell/Layout'
 import { useShell } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
+import { LOCATION_EVENT } from '../../shell/hash'
 import { useAudioPlayer } from '../../shell/audio'
 import { copyText, COPY_FAILED } from '../../ui/clipboard'
 import { Dialog, Field } from '../../ui/forms'
@@ -59,6 +61,7 @@ import {
   type BrowseResult,
 } from './api'
 import { DetailDrawer } from './DetailDrawer'
+import { ExportCollectionModal } from './ExportCollectionModal'
 import { SourceModal } from './SourceModal'
 
 type NavMode = 'logic' | 'storage'
@@ -343,6 +346,7 @@ export function AssetsModule({ active }: { active: boolean }) {
   const [newCollName, setNewCollName] = useState('')
   const [newCollDesc, setNewCollDesc] = useState('')
   const [creditsModal, setCreditsModal] = useState<{ title: string; text: string; warnings: string[] } | null>(null)
+  const [exportColl, setExportColl] = useState<AssetCollection | null>(null)
   const [batchTagOpen, setBatchTagOpen] = useState(false)
   const [batchTagPick, setBatchTagPick] = useState<string[]>([])
 
@@ -433,6 +437,34 @@ export function AssetsModule({ active }: { active: boolean }) {
       void loadItems()
     }
   })
+
+  // Deep-link hash routing: #assets/collection/<id>, #assets/source/<id>, #assets/item/<id>
+  useEffect(() => {
+    const applyHash = () => {
+      const h = window.location.hash.replace(/^#\/?/, '')
+      if (!h.startsWith('assets/')) return
+      const [, kind = '', arg = ''] = h.split('/')
+      const id = decodeURIComponent(arg)
+      if (!id) return
+      if (kind === 'collection') {
+        setNavMode('logic')
+        setLogicView(`collection:${id}`)
+      } else if (kind === 'source') {
+        setNavMode('storage')
+        setActiveSourceId(id)
+        setBrowsePrefix('')
+      } else if (kind === 'item') {
+        setActiveAssetId(id)
+      }
+    }
+    applyHash()
+    window.addEventListener(LOCATION_EVENT, applyHash)
+    window.addEventListener('hashchange', applyHash)
+    return () => {
+      window.removeEventListener(LOCATION_EVENT, applyHash)
+      window.removeEventListener('hashchange', applyHash)
+    }
+  }, [])
 
   const handleUploadFiles = useCallback(
     async (files: FileList | File[]) => {
@@ -1053,14 +1085,19 @@ export function AssetsModule({ active }: { active: boolean }) {
 
             {/* Collection header / Storage breadcrumb */}
             {activeCollection && navMode === 'logic' && (
-              <div className="flex items-center justify-between rounded-lg bg-surface px-3 py-1.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-1.5 text-xs">
                 <div>
                   <span className="font-semibold text-ink">{activeCollection.name}</span>
                   {activeCollection.description && <span className="ml-2 text-muted">{activeCollection.description}</span>}
                 </div>
-                <button type="button" className="ui-btn text-xs" onClick={() => void handleShowCredits(activeCollection)}>
-                  <Copy className="h-3.5 w-3.5" /> 导出版权署名清单
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button type="button" className="ui-btn text-xs" onClick={() => setExportColl(activeCollection)}>
+                    <FolderOutput className="h-3.5 w-3.5" /> 落地剪辑目录
+                  </button>
+                  <button type="button" className="ui-btn text-xs" onClick={() => void handleShowCredits(activeCollection)}>
+                    <Copy className="h-3.5 w-3.5" /> 导出版权署名清单
+                  </button>
+                </div>
               </div>
             )}
 
@@ -1388,6 +1425,14 @@ export function AssetsModule({ active }: { active: boolean }) {
           })}
         </div>
       </Dialog>
+
+      {/* Export Collection to Local Editing Directory Modal */}
+      <ExportCollectionModal
+        collection={exportColl}
+        localAllowed={caps?.local_allowed ?? true}
+        onClose={() => setExportColl(null)}
+        onNotify={notify}
+      />
 
       {/* Credits Export Modal */}
       <Dialog

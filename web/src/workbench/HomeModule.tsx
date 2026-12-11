@@ -16,6 +16,7 @@ import {
   EyeOff,
   Flame,
   GripVertical,
+  Images,
   LayoutGrid,
   ListChecks,
   Loader2,
@@ -53,6 +54,7 @@ import { pluginIcon } from '../plugins/icons'
 // Widgets of opt-in modules live in those modules' chunks; load them only when the widget is shown.
 const CollectRecentWidget = lazy(() => import('../modules/collect/Widgets').then((m) => ({ default: m.CollectRecentWidget })))
 const CollectReviewWidget = lazy(() => import('../modules/collect/Widgets').then((m) => ({ default: m.CollectReviewWidget })))
+const AssetsRecentWidget = lazy(() => import('../modules/assets/Widgets').then((m) => ({ default: m.AssetsRecentWidget })))
 const HotRisingWidget = lazy(() => import('../modules/hot/HotModule').then((m) => ({ default: m.HotRisingWidget })))
 const PracticeTodayWidget = lazy(() => import('../modules/practice/PracticeModule').then((m) => ({ default: m.PracticeTodayWidget })))
 const CodelabReadingWidget = lazy(() => import('../modules/codelab/CodelabModule').then((m) => ({ default: m.CodelabReadingWidget })))
@@ -465,7 +467,7 @@ function setCompactDragGhost(e: React.DragEvent, title: string) {
 
 function buildDefaultOrder(summaries: ModuleSummary[]): string[] {
   const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id)).map((s) => s.module_id)
-  const out = [GETTING_STARTED_BLOCK, 'alerts', 'warnings', 'schedule', 'notes', 'github-trending', 'rss', 'collect', 'collect-review', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
+  const out = [GETTING_STARTED_BLOCK, 'alerts', 'warnings', 'schedule', 'notes', 'github-trending', 'rss', 'collect', 'collect-review', 'assets-recent', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
   return Array.from(new Set(out))
 }
 
@@ -662,6 +664,19 @@ export function HomeModule({ active }: { active: boolean }) {
         render: () => (
           <Suspense fallback={null}>
             <CollectReviewWidget active={active} />
+          </Suspense>
+        ),
+      })
+    }
+    if (summaries.some((s) => s.module_id === 'assets')) {
+      map.set('assets-recent', {
+        id: 'assets-recent',
+        title: '最近素材',
+        icon: Images,
+        defaultSpan: 4,
+        render: () => (
+          <Suspense fallback={null}>
+            <AssetsRecentWidget active={active} />
           </Suspense>
         ),
       })

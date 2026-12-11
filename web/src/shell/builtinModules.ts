@@ -97,6 +97,7 @@ export const BUILTIN_MODULES: readonly BuiltinModuleDef[] = [
     group: '效率',
     defaultEnabled: false,
     isNew: true,
+    widgets: ['assets-recent'],
   },
   {
     id: 'rss',

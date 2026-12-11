@@ -37,6 +37,7 @@ import { CITab, StateIcon } from './CITab'
 import { ScriptsTab } from './ScriptsTab'
 import { LocalRunCard, type ProjectLocal } from './LocalRunCard'
 import { ReadmeCard } from './ReadmeCard'
+import { ProjectAssetsCard } from '../assets/ProjectAssetsCard'
 import { OpenButton, ReleaseDialog } from './ProjectTools'
 import { ProjectAvatar, StatusBlock } from './visual'
 import { FolderPickerModal } from '../deploy/components/FolderPickerModal'
@@ -644,6 +645,7 @@ function Overview({
             </Card>
           </div>
         </div>
+        <ProjectAssetsCard projectId={project.id} projectName={project.name} />
         <ReadmeCard project={project} refreshKey={seq} />
       </div>
     )
@@ -747,6 +749,7 @@ function Overview({
             </Card>
           </div>
         </div>
+        <ProjectAssetsCard projectId={project.id} projectName={project.name} />
         <ReadmeCard project={project} refreshKey={seq} />
       </div>
     )
@@ -901,6 +904,7 @@ function Overview({
         </Card>
       </div>
     </div>
+    <ProjectAssetsCard projectId={project.id} projectName={project.name} />
     <ReadmeCard project={project} refreshKey={seq} />
     </div>
   )

@@ -1,0 +1,283 @@
+package assets
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"dashbord/internal/httpx"
+	"dashbord/internal/store"
+
+	"github.com/go-chi/chi/v5"
+)
+
+type importFromCollectReq struct {
+	SourceID     string   `json:"source_id"`
+	Prefix       string   `json:"prefix"`
+	TagIDs       []string `json:"tag_ids"`
+	CollectionID string   `json:"collection_id"`
+	LicenseType  string   `json:"license_type"`
+}
+
+func (m *Module) handleImportFromCollect(w http.ResponseWriter, r *http.Request) {
+	collectID := strings.TrimSpace(chi.URLParam(r, "collectItemId"))
+	if collectID == "" {
+		httpx.WriteErr(w, http.StatusBadRequest, errors.New("缺少收藏条目 ID"))
+		return
+	}
+	var req importFromCollectReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	req.SourceID = strings.TrimSpace(req.SourceID)
+	if req.SourceID == "" {
+		httpx.WriteErr(w, http.StatusBadRequest, errors.New("请选择目标存储源"))
+		return
+	}
+
+	item, err := m.st.GetCollectItem(collectID)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusNotFound, errors.New("收藏条目不存在"))
+		return
+	}
+	src, err := m.st.GetAssetSource(req.SourceID, true)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusNotFound, errors.New("目标存储源不存在"))
+		return
+	}
+	if src.ReadOnly {
+		httpx.WriteErr(w, http.StatusForbidden, errors.New("目标存储源为只读模式，无法转存"))
+		return
+	}
+
+	// Stage content into a temp file so we can hash, upload via PutStream, and probe locally without extra egress.
+	tmp, err := os.CreateTemp("", "dashbord-collect-asset-*")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+
+	var (
+		filename   string
+		mimeType   string
+		sizeBytes  int64
+		shaHex     string
+		fromLocal  bool
+	)
+
+	// 1. Prefer local collect blob if present on disk.
+	if len(item.FileSHA256) == 64 {
+		blobPath := filepath.Join(m.DataDir, "collect", "blobs", item.FileSHA256[:2], item.FileSHA256)
+		if f, oErr := os.Open(blobPath); oErr == nil {
+			h := sha256.New()
+			n, cErr := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(f, maxSingleUploadBytes+1))
+			_ = f.Close()
+			if cErr != nil {
+				_ = tmp.Close()
+				httpx.WriteErr(w, http.StatusInternalServerError, fmt.Errorf("读取收藏文件失败: %w", cErr))
+				return
+			}
+			if n > maxSingleUploadBytes {
+				_ = tmp.Close()
+				httpx.WriteErr(w, http.StatusBadRequest, errors.New("收藏文件超过 64 MB 转存上限"))
+				return
+			}
+			sizeBytes = n
+			shaHex = hex.EncodeToString(h.Sum(nil))
+			fromLocal = true
+			if item.File != nil {
+				filename = item.File.Name
+				mimeType = item.File.MIME
+			}
+			if filename == "" {
+				filename = item.Title
+			}
+		}
+	}
+
+	// 2. Fallback: download directly from item.URL (for bookmarked image/video/audio/file URLs).
+	if !fromLocal {
+		rawURL := strings.TrimSpace(item.URL)
+		if rawURL == "" || (!strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://")) {
+			_ = tmp.Close()
+			httpx.WriteErr(w, http.StatusBadRequest, errors.New("该收藏条目既没有本机文件，也没有可拉取的 HTTP 媒体链接"))
+			return
+		}
+		dlCtx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		defer cancel()
+		httpReq, rErr := http.NewRequestWithContext(dlCtx, http.MethodGet, rawURL, nil)
+		if rErr != nil {
+			_ = tmp.Close()
+			httpx.WriteErr(w, http.StatusBadRequest, rErr)
+			return
+		}
+		httpReq.Header.Set("User-Agent", "Dashbord-Assets/1.0")
+		resp, dErr := http.DefaultClient.Do(httpReq)
+		if dErr != nil {
+			_ = tmp.Close()
+			httpx.WriteErr(w, http.StatusBadGateway, fmt.Errorf("拉取收藏链接失败: %w", dErr))
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode/100 != 2 {
+			_ = tmp.Close()
+			httpx.WriteErr(w, http.StatusBadGateway, fmt.Errorf("远端返回 %s，无法转存", resp.Status))
+			return
+		}
+		ct := strings.Split(resp.Header.Get("Content-Type"), ";")[0]
+		if strings.HasPrefix(strings.ToLower(ct), "text/html") {
+			_ = tmp.Close()
+			httpx.WriteErr(w, http.StatusBadRequest, errors.New("该链接指向的是网页 HTML 而非图片/音视频/文件直链"))
+			return
+		}
+		mimeType = strings.TrimSpace(ct)
+		h := sha256.New()
+		n, cErr := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, maxSingleUploadBytes+1))
+		if cErr != nil {
+			_ = tmp.Close()
+			httpx.WriteErr(w, http.StatusBadGateway, fmt.Errorf("下载收藏链接失败: %w", cErr))
+			return
+		}
+		if n > maxSingleUploadBytes {
+			_ = tmp.Close()
+			httpx.WriteErr(w, http.StatusBadRequest, errors.New("远端文件超过 64 MB 转存上限"))
+			return
+		}
+		sizeBytes = n
+		shaHex = hex.EncodeToString(h.Sum(nil))
+		if _, params, pErr := mime.ParseMediaType(resp.Header.Get("Content-Disposition")); pErr == nil && params["filename"] != "" {
+			filename = params["filename"]
+		}
+		if filename == "" {
+			if u, uErr := url.Parse(rawURL); uErr == nil {
+				base := path.Base(u.Path)
+				if base != "" && base != "/" && base != "." {
+					filename = base
+				}
+			}
+		}
+	}
+
+	// Ensure filename has a usable extension matching detected mime.
+	head := make([]byte, 512)
+	_, _ = tmp.Seek(0, io.SeekStart)
+	hn, _ := tmp.Read(head)
+	head = head[:hn]
+	if mimeType == "" || mimeType == "application/octet-stream" {
+		mimeType = detectMime(filename, head)
+	}
+	if filename == "" {
+		filename = item.Title
+	}
+	if filename == "" {
+		filename = "collect-" + shaHex[:8]
+	}
+	if path.Ext(filename) == "" {
+		if exts, _ := mime.ExtensionsByType(mimeType); len(exts) > 0 {
+			filename += exts[0]
+		}
+	}
+	_, _ = tmp.Seek(0, io.SeekStart)
+
+	objectKey := buildTargetObjectKey(src, req.Prefix, filename, shaHex)
+	if !src.AllowsKey(objectKey) {
+		_ = tmp.Close()
+		httpx.WriteErr(w, http.StatusForbidden, fmt.Errorf("目标路径 %q 不在存储源前缀白名单内", objectKey))
+		return
+	}
+
+	var etag string
+	if src.Kind == store.AssetSourceLocal {
+		if !m.localAllowed() {
+			_ = tmp.Close()
+			httpx.WriteErr(w, http.StatusForbidden, errors.New("当前部署模式禁止写入本机目录"))
+			return
+		}
+		dstAbs, pErr := m.resolveLocalAssetPath(src, objectKey)
+		if pErr != nil {
+			_ = tmp.Close()
+			httpx.WriteErr(w, http.StatusBadRequest, pErr)
+			return
+		}
+		if err := writeReaderAtomic(tmp, dstAbs); err != nil {
+			_ = tmp.Close()
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		_ = tmp.Close()
+	} else {
+		cli, cErr := s3ClientFromSource(src)
+		if cErr != nil {
+			_ = tmp.Close()
+			httpx.WriteErr(w, http.StatusBadRequest, cErr)
+			return
+		}
+		etag, err = cli.PutStream(r.Context(), objectKey, tmp, sizeBytes, mimeType, src.PublicACL)
+		_ = tmp.Close()
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadGateway, fmt.Errorf("上传至 OSS 失败: %w", err))
+			return
+		}
+	}
+
+	title := strings.TrimSpace(item.Title)
+	if title == "" {
+		title = sanitizeUploadFilename(filename)
+	}
+	lic := strings.TrimSpace(req.LicenseType)
+	if lic == "" {
+		if fromLocal && item.URL == "" {
+			lic = store.AssetLicenseOwned
+		} else {
+			lic = store.AssetLicenseUnknown
+		}
+	}
+	kind := store.InferAssetKind(filename, mimeType)
+
+	saved, _, err := m.st.UpsertAsset(store.Asset{
+		SourceID:          src.ID,
+		ObjectKey:         objectKey,
+		Kind:              kind,
+		Title:             title,
+		Filename:          sanitizeUploadFilename(filename),
+		MimeType:          mimeType,
+		SizeBytes:         sizeBytes,
+		ETag:              etag,
+		SHA256:            shaHex,
+		Note:              strings.TrimSpace(item.Note),
+		LicenseType:       lic,
+		LicenseSourceURL:  strings.TrimSpace(item.URL),
+		LicenseSourceName: strings.TrimSpace(item.SourceLabel),
+		Origin:            "collect:" + item.ID,
+		MetaStatus:        store.AssetMetaPending,
+	}, req.TagIDs)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if req.CollectionID != "" {
+		_ = m.st.AddAssetsToCollection(req.CollectionID, []string{saved.ID})
+	}
+
+	// Probe locally from staged temp file (zero extra OSS egress).
+	if probed, pErr := m.probeAndCacheAsset(r.Context(), saved, tmpPath); pErr == nil {
+		saved = probed
+	}
+	m.changed("从收藏转存素材「" + saved.Title + "」")
+	httpx.WriteJSON(w, http.StatusCreated, m.decorateAsset(saved, src))
+}

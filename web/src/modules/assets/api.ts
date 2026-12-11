@@ -424,8 +424,9 @@ export const assetsApi = {
   deleteTag: (id: string) =>
     api<{ ok: boolean }>(`/api/assets/tags/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  listCollections: () => api<AssetCollection[]>('/api/assets/collections'),
-  createCollection: (body: { name: string; description?: string; pinned?: boolean }) =>
+  listCollections: (projectId?: string) =>
+    api<AssetCollection[]>(`/api/assets/collections${projectId ? '?project_id=' + encodeURIComponent(projectId) : ''}`),
+  createCollection: (body: { name: string; description?: string; pinned?: boolean; project_id?: string }) =>
     api<AssetCollection>('/api/assets/collections', { method: 'POST', body: JSON.stringify(body) }),
   updateCollection: (id: string, body: Partial<AssetCollection>) =>
     api<AssetCollection>(`/api/assets/collections/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
@@ -443,6 +444,34 @@ export const assetsApi = {
     }),
   collectionCredits: (id: string) =>
     api<{ text: string; count: number; warnings: string[] }>(`/api/assets/collections/${encodeURIComponent(id)}/credits`),
+  collectionManifest: (id: string, layout: 'by_kind' | 'flat_numbered' = 'by_kind') =>
+    api<{ collection: string; markdown: string; count: number }>(
+      `/api/assets/collections/${encodeURIComponent(id)}/manifest?layout=${encodeURIComponent(layout)}`,
+    ),
+  exportCollectionLocal: (
+    id: string,
+    body: { target_dir: string; layout: 'by_kind' | 'flat_numbered'; local_mode: 'symlink' | 'copy'; include_manifest?: boolean },
+  ) =>
+    api<{
+      target_dir: string
+      exported: number
+      linked: number
+      skipped: number
+      failed: number
+      manifest_path?: string
+      items: { asset_id: string; title: string; rel_path: string; status: string; error?: string }[]
+    }>(`/api/assets/collections/${encodeURIComponent(id)}/export-local`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  importFromCollect: (
+    collectItemId: string,
+    body: { source_id: string; prefix?: string; tag_ids?: string[]; collection_id?: string; license_type?: string },
+  ) =>
+    api<AssetView>(`/api/assets/from-collect/${encodeURIComponent(collectItemId)}`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   listMarkers: (assetId: string) => api<AssetMarker[]>(`/api/assets/items/${encodeURIComponent(assetId)}/markers`),
   createMarker: (assetId: string, body: { start_ms: number; end_ms?: number; label: string; color?: string; note?: string }) =>
