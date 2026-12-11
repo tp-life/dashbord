@@ -88,6 +88,7 @@ export interface AssetView {
   read_only?: boolean
   public_url?: string
   thumb_url?: string
+  preview_url?: string
   sprite_url?: string
   preset_urls?: Record<string, string>
 }

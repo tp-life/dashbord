@@ -98,10 +98,25 @@ func buildTargetObjectKey(src store.AssetSource, prefixOverride, filename string
 }
 
 func detectMime(filename string, head []byte) string {
-	if ext := path.Ext(filename); ext != "" {
-		if m := mime.TypeByExtension(strings.ToLower(ext)); m != "" {
+	if ext := strings.ToLower(path.Ext(filename)); ext != "" {
+		switch ext {
+		case ".tif", ".tiff":
+			return "image/tiff"
+		case ".webp":
+			return "image/webp"
+		case ".heic":
+			return "image/heic"
+		case ".heif":
+			return "image/heif"
+		case ".avif":
+			return "image/avif"
+		}
+		if m := mime.TypeByExtension(ext); m != "" {
 			return strings.Split(m, ";")[0]
 		}
+	}
+	if len(head) >= 4 && ((head[0] == 'I' && head[1] == 'I' && head[2] == 42 && head[3] == 0) || (head[0] == 'M' && head[1] == 'M' && head[2] == 0 && head[3] == 42)) {
+		return "image/tiff"
 	}
 	if len(head) > 0 {
 		return strings.Split(http.DetectContentType(head), ";")[0]

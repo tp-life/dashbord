@@ -42,6 +42,7 @@ type AssetView struct {
 	ReadOnly   bool              `json:"read_only,omitempty"`
 	PublicURL  string            `json:"public_url,omitempty"`
 	ThumbURL   string            `json:"thumb_url,omitempty"`
+	PreviewURL string            `json:"preview_url,omitempty"`
 	SpriteURL  string            `json:"sprite_url,omitempty"`
 	PresetURLs map[string]string `json:"preset_urls,omitempty"`
 }
@@ -56,6 +57,8 @@ type Module struct {
 
 	ffmpegPath  string
 	ffprobePath string
+	magickPath  string
+	sipsPath    string
 
 	mpMu       sync.Mutex
 	mpSessions map[string]*multipartSession
@@ -67,11 +70,14 @@ type Module struct {
 // New creates the assets module.
 func New(st *store.Store, dataDir string) *Module {
 	ff, fp := detectFFTools()
+	mk, sp := detectImageTools()
 	return &Module{
 		st:          st,
 		DataDir:     dataDir,
 		ffmpegPath:  ff,
 		ffprobePath: fp,
+		magickPath:  mk,
+		sipsPath:    sp,
 		mpSessions:  map[string]*multipartSession{},
 	}
 }
@@ -182,6 +188,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/items/{id}/play-url", m.handlePlayURL)
 		r.Get("/items/{id}/stream", m.handleStreamItem)
 		r.Get("/items/{id}/thumb", m.handleItemThumb)
+		r.Get("/items/{id}/preview", m.handleItemPreview)
 		r.Get("/items/{id}/sprite", m.handleItemSprite)
 		r.Get("/items/{id}/waveform", m.handleItemWaveform)
 		r.Post("/items/{id}/probe", m.handleProbeItem)
@@ -338,6 +345,7 @@ func (m *Module) decorateAsset(a store.Asset, src store.AssetSource) AssetView {
 		ReadOnly:   src.ReadOnly,
 		PresetURLs: map[string]string{},
 	}
+	transcodePreview := a.Kind == store.AssetKindImage && needsWebPreviewTranscode(a.Filename, a.MimeType)
 	if src.Kind == store.AssetSourceS3 {
 		if cli, err := objstore.New(objstore.Config{
 			Endpoint: src.Endpoint, Region: src.Region, Bucket: src.Bucket,
@@ -350,11 +358,15 @@ func (m *Module) decorateAsset(a store.Asset, src store.AssetSource) AssetView {
 				}
 				u := applyCDNPreset(v.PublicURL, a.ObjectKey, p)
 				v.PresetURLs[p.ID] = u
-				if p.IsThumb && a.Kind == store.AssetKindImage && v.ThumbURL == "" && (src.PublicACL || src.PublicBase != "") {
+				if p.IsThumb && a.Kind == store.AssetKindImage && !transcodePreview && v.ThumbURL == "" && (src.PublicACL || src.PublicBase != "") {
 					v.ThumbURL = u
 				}
 			}
 		}
+	}
+	if transcodePreview {
+		v.ThumbURL = fmt.Sprintf("/api/assets/items/%s/thumb", a.ID)
+		v.PreviewURL = fmt.Sprintf("/api/assets/items/%s/preview", a.ID)
 	}
 	if v.ThumbURL == "" && (a.HasThumb || a.Kind == store.AssetKindImage) {
 		v.ThumbURL = fmt.Sprintf("/api/assets/items/%s/thumb", a.ID)
@@ -954,6 +966,7 @@ func (m *Module) handleDeleteItem(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	m.removePreviewCacheFiles(id)
 	m.changed("彻底删除素材")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted_remote": deleteRemote})
 }
@@ -1256,6 +1269,40 @@ func (m *Module) handleItemThumb(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	http.NotFound(w, r)
+}
+
+// handleItemPreview serves a browser-renderable high-res JPEG preview (max 2400px, cached on disk)
+// for image formats browsers cannot natively decode (e.g., TIFF, HEIC, HEIF).
+func (m *Module) handleItemPreview(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	a, err := m.st.GetAsset(id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	src, err := m.st.GetAssetSource(a.SourceID, true)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if a.Kind != store.AssetKindImage {
+		http.NotFound(w, r)
+		return
+	}
+	if !needsWebPreviewTranscode(a.Filename, a.MimeType) {
+		m.handleStreamItem(w, r)
+		return
+	}
+	data, err := m.getOrBuildImagePreview(r.Context(), a, src)
+	if err != nil {
+		// Fall back to thumbnail if high-res preview failed.
+		m.handleItemThumb(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(data)
 }
 
 func (m *Module) handleItemSprite(w http.ResponseWriter, r *http.Request) {

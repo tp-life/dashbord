@@ -99,10 +99,16 @@ export function ImageLightbox({
     setDragging(false)
   }, [item?.id])
 
-  // Resolve full-resolution URL
+  // Resolve full-resolution URL (for TIFF/HEIC etc., use server-transcoded preview_url directly)
   useEffect(() => {
     if (!item) {
       setResolvedUrl('')
+      return
+    }
+    if (item.preview_url) {
+      urlCacheRef.current.set(item.id, item.preview_url)
+      setResolvedUrl(item.preview_url)
+      setLoadingHiRes(false)
       return
     }
     const cached = urlCacheRef.current.get(item.id)
@@ -138,7 +144,7 @@ export function ImageLightbox({
     return () => {
       cancelled = true
     }
-  }, [item?.id, item?.public_url, item?.thumb_url, initialPlayUrl, fallbackItem?.id])
+  }, [item?.id, item?.preview_url, item?.public_url, item?.thumb_url, initialPlayUrl, fallbackItem?.id])
 
   useEffect(() => {
     return () => {
@@ -235,7 +241,7 @@ export function ImageLightbox({
   const canPrev = curIdx > 0
   const canNext = curIdx >= 0 && curIdx < imageItems.length - 1
   const displayStars = hoverStar !== null ? hoverStar : localRating
-  const copyLink = item.public_url || resolvedUrl
+  const copyLink = item.public_url || (item.preview_url ? '' : resolvedUrl)
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     e.preventDefault()
@@ -290,6 +296,14 @@ export function ImageLightbox({
           <span className="truncate text-sm font-medium text-white" title={item.title}>
             {item.title}
           </span>
+          {item.preview_url && (
+            <span
+              className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300"
+              title="原文件为 TIFF/HEIC 等格式，此处已自动转码为高清 JPEG 预览，下载仍为原图"
+            >
+              转码预览
+            </span>
+          )}
           {item.width > 0 && (
             <span className="hidden shrink-0 font-mono text-[11px] text-white/60 sm:inline">
               {item.width} × {item.height}

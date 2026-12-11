@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
+	"image/draw"
 	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
@@ -18,12 +20,18 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"dashbord/internal/store"
+
+	_ "golang.org/x/image/bmp"
+	xdraw "golang.org/x/image/draw"
+	_ "golang.org/x/image/tiff"
+	_ "golang.org/x/image/webp"
 )
 
 const defaultMediaCacheMaxBytes int64 = 2 << 30 // 2 GB
@@ -36,6 +44,31 @@ func detectFFTools() (ffmpegPath, ffprobePath string) {
 	ffmpegPath, _ = exec.LookPath("ffmpeg")
 	ffprobePath, _ = exec.LookPath("ffprobe")
 	return ffmpegPath, ffprobePath
+}
+
+func detectImageTools() (magickPath, sipsPath string) {
+	if p, err := exec.LookPath("magick"); err == nil {
+		magickPath = p
+	} else if p, err := exec.LookPath("convert"); err == nil {
+		magickPath = p
+	}
+	sipsPath, _ = exec.LookPath("sips")
+	return magickPath, sipsPath
+}
+
+// needsWebPreviewTranscode reports whether an image format is not natively renderable
+// in Chromium/Firefox/Edge <img> tags and requires server-side JPEG preview transcoding.
+func needsWebPreviewTranscode(filename, mimeType string) bool {
+	mt := strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
+	switch mt {
+	case "image/tiff", "image/x-tiff", "image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence":
+		return true
+	}
+	switch strings.ToLower(path.Ext(strings.TrimSpace(filename))) {
+	case ".tif", ".tiff", ".heic", ".heif":
+		return true
+	}
+	return false
 }
 
 type ffprobeOutput struct {
@@ -149,7 +182,39 @@ func (m *Module) runFFprobe(ctx context.Context, input string) (store.AssetProbe
 	return upd, nil
 }
 
-// extractImageInfo decodes standard raster images to compute dimensions, dominant color, and a resized JPEG thumbnail.
+func encodeResizedJPEG(img image.Image, maxEdge int, quality int) ([]byte, error) {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return nil, errors.New("invalid image bounds")
+	}
+	tw, th := w, h
+	if maxEdge > 0 && (w > maxEdge || h > maxEdge) {
+		if w >= h {
+			tw = maxEdge
+			th = maxInt(1, int(math.Round(float64(h)*float64(maxEdge)/float64(w))))
+		} else {
+			th = maxEdge
+			tw = maxInt(1, int(math.Round(float64(w)*float64(maxEdge)/float64(h))))
+		}
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, tw, th))
+	// Fill white background so transparent TIFF/PNG areas don't turn black in JPEG output.
+	draw.Draw(dst, dst.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+	if tw == w && th == h {
+		draw.Draw(dst, dst.Bounds(), img, b.Min, draw.Over)
+	} else {
+		xdraw.BiLinear.Scale(dst, dst.Bounds(), img, b, xdraw.Over, nil)
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: quality}); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// extractImageInfo decodes standard raster images (JPEG/PNG/GIF/TIFF/WebP/BMP) to compute
+// dimensions, dominant color, and a resized JPEG thumbnail.
 func extractImageInfo(data []byte) (w, h int, domColor string, thumbJPEG []byte, ok bool) {
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -179,23 +244,8 @@ func extractImageInfo(data []byte) (w, h int, domColor string, thumbJPEG []byte,
 	if count > 0 {
 		domColor = fmt.Sprintf("#%02x%02x%02x", rSum/count, gSum/count, bSum/count)
 	}
-	// Downscale thumbnail to max 480px width using simple nearest/box sampling (zero extra deps).
-	tw, th := w, h
-	if tw > 480 {
-		th = maxInt(1, h*480/w)
-		tw = 480
-	}
-	dst := image.NewRGBA(image.Rect(0, 0, tw, th))
-	for y := 0; y < th; y++ {
-		sy := b.Min.Y + y*h/th
-		for x := 0; x < tw; x++ {
-			sx := b.Min.X + x*w/tw
-			dst.Set(x, y, img.At(sx, sy))
-		}
-	}
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 82}); err == nil {
-		thumbJPEG = buf.Bytes()
+	if tj, err := encodeResizedJPEG(img, 480, 82); err == nil {
+		thumbJPEG = tj
 	}
 	return w, h, domColor, thumbJPEG, true
 }
@@ -342,31 +392,199 @@ func (m *Module) generateAudioWaveform(ctx context.Context, input string) (strin
 	return string(raw), nil
 }
 
-func (m *Module) generateImageThumbFromFile(ctx context.Context, assetID, input string) (w, h int, domColor, thumbRel string, sz int64, err error) {
+func writeFileAtomic(dstPath string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
+		return err
+	}
+	tmp := fmt.Sprintf("%s.tmp.%d", dstPath, time.Now().UnixNano())
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dstPath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// transcodeLocalImageToJPEG converts a local raster image (including exotic TIFF/CMYK/16-bit/multi-page/HEIC)
+// into a browser-compatible JPEG file at dstPath with maxEdge constraint.
+func (m *Module) transcodeLocalImageToJPEG(ctx context.Context, localPath, dstPath string, maxEdge, quality int) (origW, origH int, err error) {
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
+		return 0, 0, err
+	}
+	// 1. Fast pure-Go path (supports JPEG, PNG, GIF, TIFF, WebP, BMP with zero subprocess overhead).
+	if st, sErr := os.Stat(localPath); sErr == nil && st.Size() > 0 && st.Size() <= 80<<20 {
+		if f, oErr := os.Open(localPath); oErr == nil {
+			img, _, dErr := image.Decode(f)
+			_ = f.Close()
+			if dErr == nil {
+				b := img.Bounds()
+				if out, eErr := encodeResizedJPEG(img, maxEdge, quality); eErr == nil && len(out) > 0 {
+					if wErr := writeFileAtomic(dstPath, out); wErr == nil {
+						return b.Dx(), b.Dy(), nil
+					}
+				}
+			}
+		}
+	}
+
+	tmpOut := fmt.Sprintf("%s.tmp.%d.jpg", dstPath, time.Now().UnixNano())
+	defer os.Remove(tmpOut)
+
+	// 2. ImageMagick fallback (handles 16/32-bit TIFF, CMYK, multi-page [0], BigTIFF, JPEG-in-TIFF, HEIC).
+	if m.magickPath != "" {
+		pctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+		defer cancel()
+		args := []string{
+			localPath + "[0]",
+			"-auto-orient",
+			"-colorspace", "sRGB",
+			"-background", "white",
+			"-alpha", "remove",
+			"-alpha", "off",
+		}
+		if maxEdge > 0 {
+			args = append(args, "-resize", fmt.Sprintf("%dx%d>", maxEdge, maxEdge))
+		}
+		args = append(args, "-quality", strconv.Itoa(quality), "-strip", "jpeg:"+tmpOut)
+		if exec.CommandContext(pctx, m.magickPath, args...).Run() == nil {
+			if st, sErr := os.Stat(tmpOut); sErr == nil && st.Size() > 0 {
+				if rErr := os.Rename(tmpOut, dstPath); rErr == nil {
+					probe, _ := m.runFFprobe(ctx, localPath)
+					return probe.Width, probe.Height, nil
+				}
+			}
+		}
+	}
+
+	// 3. FFmpeg fallback (with explicit yuvj420p conversion so 16-bit/RGBA/gray16 TIFFs encode cleanly).
+	if m.ffmpegPath != "" {
+		pctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+		defer cancel()
+		vf := fmt.Sprintf("scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease,format=yuvj420p", maxEdge, maxEdge)
+		qFF := "4"
+		if quality >= 88 {
+			qFF = "2"
+		}
+		cmd := exec.CommandContext(pctx, m.ffmpegPath,
+			"-y", "-hide_banner", "-loglevel", "error",
+			"-i", localPath,
+			"-frames:v", "1",
+			"-vf", vf,
+			"-q:v", qFF,
+			tmpOut,
+		)
+		if cmd.Run() == nil {
+			if st, sErr := os.Stat(tmpOut); sErr == nil && st.Size() > 0 {
+				if rErr := os.Rename(tmpOut, dstPath); rErr == nil {
+					probe, _ := m.runFFprobe(ctx, localPath)
+					return probe.Width, probe.Height, nil
+				}
+			}
+		}
+	}
+
+	// 4. macOS sips fallback.
+	if m.sipsPath != "" {
+		pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		args := []string{"-s", "format", "jpeg", "-s", "formatOptions", strconv.Itoa(quality)}
+		if maxEdge > 0 {
+			args = append(args, "-Z", strconv.Itoa(maxEdge))
+		}
+		args = append(args, localPath, "--out", tmpOut)
+		if exec.CommandContext(pctx, m.sipsPath, args...).Run() == nil {
+			if st, sErr := os.Stat(tmpOut); sErr == nil && st.Size() > 0 {
+				if rErr := os.Rename(tmpOut, dstPath); rErr == nil {
+					return 0, 0, nil
+				}
+			}
+		}
+	}
+
+	return 0, 0, errors.New("无法转码该图片格式")
+}
+
+func (m *Module) downloadToTempImage(ctx context.Context, rawURL, filename string, limit int64) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	cli := &http.Client{Timeout: 60 * time.Second}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return "", fmt.Errorf("HTTP %s", resp.Status)
+	}
+	ext := strings.ToLower(path.Ext(filename))
+	if ext == "" || len(ext) > 8 {
+		ext = ".img"
+	}
+	tmp, err := os.CreateTemp("", "dashbord-img-*"+ext)
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+	n, err := io.Copy(tmp, io.LimitReader(resp.Body, limit+1))
+	_ = tmp.Close()
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if n > limit {
+		_ = os.Remove(tmpPath)
+		return "", errors.New("图片体积超过预览转码上限")
+	}
+	return tmpPath, nil
+}
+
+func (m *Module) generateImageThumbFromFile(ctx context.Context, assetID, input, filename string) (w, h int, domColor, thumbRel string, sz int64, err error) {
 	thumbDir := filepath.Join(m.cacheRoot(), "thumbs")
 	_ = os.MkdirAll(thumbDir, 0o700)
 	thumbRel = filepath.Join("thumbs", assetID+".jpg")
 	thumbAbs := filepath.Join(m.cacheRoot(), thumbRel)
 
-	// Fast path for local files supported by Go stdlib image decoder.
-	if !strings.HasPrefix(input, "http://") && !strings.HasPrefix(input, "https://") {
-		if data, rErr := os.ReadFile(input); rErr == nil {
-			if iw, ih, dc, tj, ok := extractImageInfo(data); ok && len(tj) > 0 {
-				if wErr := os.WriteFile(thumbAbs, tj, 0o600); wErr == nil {
-					return iw, ih, dc, thumbRel, int64(len(tj)), nil
+	isHTTP := strings.HasPrefix(input, "http://") || strings.HasPrefix(input, "https://")
+	if !isHTTP {
+		iw, ih, tErr := m.transcodeLocalImageToJPEG(ctx, input, thumbAbs, 480, 82)
+		if tErr == nil {
+			if data, rErr := os.ReadFile(thumbAbs); rErr == nil {
+				tw, th, dc, _, _ := extractImageInfo(data)
+				if iw == 0 {
+					iw, ih = tw, th
 				}
+				return iw, ih, dc, thumbRel, int64(len(data)), nil
+			}
+		}
+		return 0, 0, "", "", 0, errors.New("无法生成图片缩略图")
+	}
+
+	// HTTP(S) input: try ffmpeg directly first, or spool to temp file for pure-Go/ImageMagick (critical for TIFF/HEIC).
+	if tmpPath, dErr := m.downloadToTempImage(ctx, input, filename, 150<<20); dErr == nil {
+		defer os.Remove(tmpPath)
+		iw, ih, tErr := m.transcodeLocalImageToJPEG(ctx, tmpPath, thumbAbs, 480, 82)
+		if tErr == nil {
+			if data, rErr := os.ReadFile(thumbAbs); rErr == nil {
+				tw, th, dc, _, _ := extractImageInfo(data)
+				if iw == 0 {
+					iw, ih = tw, th
+				}
+				return iw, ih, dc, thumbRel, int64(len(data)), nil
 			}
 		}
 	}
-	// Fallback to ffmpeg (supports WebP/AVIF/HEIC and HTTP presigned URLs).
 	if m.ffmpegPath != "" {
-		pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		pctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(pctx, m.ffmpegPath,
 			"-y", "-hide_banner", "-loglevel", "error",
 			"-i", input,
 			"-frames:v", "1",
-			"-vf", "scale='min(480,iw)':-2",
+			"-vf", "scale='min(480,iw)':'min(480,ih)':force_original_aspect_ratio=decrease,format=yuvj420p",
 			"-q:v", "4",
 			thumbAbs,
 		)
@@ -379,6 +597,116 @@ func (m *Module) generateImageThumbFromFile(ctx context.Context, assetID, input 
 		}
 	}
 	return 0, 0, "", "", 0, errors.New("无法生成图片缩略图")
+}
+
+// previewCachePath returns a fingerprint-keyed disk cache path for high-res web preview JPEGs.
+func (m *Module) previewCachePath(a store.Asset) string {
+	fp := a.SHA256
+	if fp == "" {
+		fp = a.ETag
+	}
+	if fp == "" {
+		fp = fmt.Sprintf("%d-%d", a.SizeBytes, a.UpdatedAt.Unix())
+	}
+	sum := sha256.Sum256([]byte(fp))
+	tag := hex.EncodeToString(sum[:6])
+	return filepath.Join(m.cacheRoot(), "previews", a.ID+"-"+tag+".jpg")
+}
+
+func (m *Module) removePreviewCacheFiles(assetID string) {
+	matches, _ := filepath.Glob(filepath.Join(m.cacheRoot(), "previews", assetID+"-*.jpg"))
+	for _, p := range matches {
+		_ = os.Remove(p)
+	}
+}
+
+// getOrBuildImagePreview returns a cached high-resolution JPEG (max 2400px) for browser-incompatible
+// image formats such as TIFF/HEIC/HEIF.
+func (m *Module) getOrBuildImagePreview(ctx context.Context, a store.Asset, src store.AssetSource) ([]byte, error) {
+	cachePath := m.previewCachePath(a)
+	if data, err := os.ReadFile(cachePath); err == nil && len(data) > 0 {
+		return data, nil
+	}
+
+	// Clean any stale preview files for this asset before writing the current fingerprint.
+	m.removePreviewCacheFiles(a.ID)
+
+	var localPath string
+	var cleanup func()
+	switch src.Kind {
+	case store.AssetSourceLocal:
+		if !m.localAllowed() {
+			return nil, errors.New("local volume unavailable")
+		}
+		abs, err := m.resolveLocalAssetPath(src, a.ObjectKey)
+		if err != nil {
+			return nil, err
+		}
+		localPath = abs
+	case store.AssetSourceS3:
+		cli, err := s3ClientFromSource(src)
+		if err != nil {
+			return nil, err
+		}
+		u, err := cli.PresignGet(a.ObjectKey, 15*time.Minute, "")
+		if err != nil {
+			return nil, err
+		}
+		tmp, err := m.downloadToTempImage(ctx, u, a.Filename, 200<<20)
+		if err != nil {
+			return nil, err
+		}
+		localPath = tmp
+		cleanup = func() { _ = os.Remove(tmp) }
+	default:
+		return nil, errors.New("unsupported source kind")
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	iw, ih, err := m.transcodeLocalImageToJPEG(ctx, localPath, cachePath, 2400, 90)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(cachePath)
+	if err != nil {
+		return nil, err
+	}
+
+	// Opportunistically backfill dimensions / dominant color / 480px thumb if missing.
+	if a.Width == 0 || !a.HasThumb {
+		_, _, dc, thumbJPEG, ok := extractImageInfo(data)
+		var upd store.AssetProbeUpdate
+		if a.Width == 0 && iw > 0 && ih > 0 {
+			upd.Width, upd.Height = iw, ih
+			upd.AspectRatio = store.ClassifyAspectRatio(iw, ih)
+			upd.MetaStatus = store.AssetMetaReady
+		}
+		if a.DominantColor == "" && dc != "" {
+			upd.DominantColor = dc
+		}
+		if upd.Width > 0 || upd.DominantColor != "" {
+			_, _ = m.st.UpdateAssetProbe(a.ID, upd)
+		}
+		if ok && len(thumbJPEG) > 0 && !a.HasThumb {
+			thumbRel := filepath.Join("thumbs", a.ID+".jpg")
+			if writeFileAtomic(filepath.Join(m.cacheRoot(), thumbRel), thumbJPEG) == nil {
+				fp := a.ETag
+				if fp == "" {
+					fp = fmt.Sprintf("%d", a.SizeBytes)
+				}
+				_ = m.st.UpsertAssetMediaCache(store.AssetMediaCache{
+					AssetID:     a.ID,
+					Fingerprint: fp,
+					ThumbRel:    thumbRel,
+					ByteSize:    int64(len(thumbJPEG)),
+				})
+				m.evictCacheIfNeeded()
+			}
+		}
+	}
+	return data, nil
 }
 
 // probeAndCacheAsset extracts metadata + preview artifacts for one asset (local path or S3 presigned URL).
@@ -420,29 +748,33 @@ func (m *Module) probeAndCacheAsset(ctx context.Context, a store.Asset, localFil
 	switch a.Kind {
 	case store.AssetKindImage:
 		if strings.HasPrefix(input, "http://") || strings.HasPrefix(input, "https://") {
-			// Download small/medium image (<= 25 MB) via HTTP to extract dimensions + color + thumb cleanly.
+			// Fast path for small/medium images (<= 25 MB): decode directly via Go (JPEG/PNG/GIF/TIFF/WebP/BMP).
+			extracted := false
 			if data, err := fetchBounded(ctx, input, 25<<20); err == nil {
 				if w, h, dc, tj, ok := extractImageInfo(data); ok {
 					upd.Width, upd.Height, upd.DominantColor, upd.MetaStatus = w, h, dc, store.AssetMetaReady
 					sum := sha256.Sum256(data)
 					upd.SHA256 = hex.EncodeToString(sum[:])
 					if len(tj) > 0 {
-						thumbDir := filepath.Join(m.cacheRoot(), "thumbs")
-						_ = os.MkdirAll(thumbDir, 0o700)
 						rel := filepath.Join("thumbs", a.ID+".jpg")
-						if os.WriteFile(filepath.Join(m.cacheRoot(), rel), tj, 0o600) == nil {
+						if writeFileAtomic(filepath.Join(m.cacheRoot(), rel), tj) == nil {
 							cacheEntry.ThumbRel = rel
 							cacheEntry.ByteSize = int64(len(tj))
 						}
 					}
-				} else if w, h, dc, rel, sz, ferr := m.generateImageThumbFromFile(ctx, a.ID, input); ferr == nil {
+					extracted = true
+				}
+			}
+			// Fallback for large (>25 MB) or exotic TIFF/HEIC/AVIF images via ImageMagick / FFmpeg.
+			if !extracted {
+				if w, h, dc, rel, sz, ferr := m.generateImageThumbFromFile(ctx, a.ID, input, a.Filename); ferr == nil {
 					upd.Width, upd.Height, upd.DominantColor, upd.MetaStatus = w, h, dc, store.AssetMetaReady
 					cacheEntry.ThumbRel = rel
 					cacheEntry.ByteSize = sz
 				}
 			}
 		} else {
-			if w, h, dc, rel, sz, ferr := m.generateImageThumbFromFile(ctx, a.ID, input); ferr == nil {
+			if w, h, dc, rel, sz, ferr := m.generateImageThumbFromFile(ctx, a.ID, input, a.Filename); ferr == nil {
 				upd.Width, upd.Height, upd.DominantColor, upd.MetaStatus = w, h, dc, store.AssetMetaReady
 				cacheEntry.ThumbRel = rel
 				cacheEntry.ByteSize = sz

@@ -566,7 +566,13 @@ export function AssetsModule({ active }: { active: boolean }) {
     (files: FileList | File[]) => {
       const list = Array.from(files)
       if (list.length === 0) return
-      const hasProcessableImg = list.some((f) => f.type.startsWith('image/') && f.type !== 'image/gif' && f.type !== 'image/svg+xml')
+      const hasProcessableImg = list.some((f) => {
+        if (!f.type.startsWith('image/')) return false
+        if (f.type === 'image/gif' || f.type === 'image/svg+xml' || f.type === 'image/tiff' || f.type === 'image/heic' || f.type === 'image/heif') {
+          return false
+        }
+        return !/\.(tif|tiff|heic|heif)$/i.test(f.name)
+      })
       if (studioEnabled && hasProcessableImg) {
         setStudioFiles(list)
         return

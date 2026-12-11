@@ -507,6 +507,7 @@ export function DetailDrawer({
 
   const canDeleteRemote = source?.kind === 's3' && !source.read_only
   const baseLink = item?.public_url || playUrl
+  const imagePreviewUrl = item?.preview_url || playUrl || item?.thumb_url || ''
 
   return (
     <aside className="flex h-full w-full flex-col border-l border-hairline-soft bg-canvas lg:w-[400px] lg:shrink-0">
@@ -548,18 +549,26 @@ export function DetailDrawer({
               <div
                 className="group relative flex max-h-64 cursor-zoom-in items-center justify-center bg-black/5 p-2"
                 title="点击放大预览（支持滚轮缩放与 0-5 快捷评星）"
-                onClick={() => onOpenLightbox?.(item, playUrl)}
+                onClick={() => onOpenLightbox?.(item, imagePreviewUrl)}
               >
                 <img
-                  src={playUrl || item.thumb_url}
+                  src={imagePreviewUrl}
                   alt={item.title}
                   className="max-h-60 max-w-full rounded object-contain transition duration-150 group-hover:brightness-95"
                 />
+                {item.preview_url && (
+                  <span
+                    className="absolute left-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white/90 backdrop-blur-sm"
+                    title="原文件为 TIFF/HEIC 等格式，预览已自动转码为高清 JPEG；下载与复制链接仍保留原文件"
+                  >
+                    转码预览
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation()
-                    onOpenLightbox?.(item, playUrl)
+                    onOpenLightbox?.(item, imagePreviewUrl)
                   }}
                   className="absolute right-2 top-2 flex items-center gap-1 rounded-md bg-black/60 px-2 py-1 text-[11px] text-white opacity-80 backdrop-blur-sm transition hover:bg-primary group-hover:opacity-100"
                   title="放大预览"

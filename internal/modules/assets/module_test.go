@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"mime/multipart"
@@ -24,6 +25,7 @@ import (
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/image/tiff"
 )
 
 func newTestRouter(t *testing.T) (*chi.Mux, *store.Store, string) {
@@ -723,6 +725,137 @@ func TestAssetsRatingFilterHTTP(t *testing.T) {
 	}
 	if got := queryIDs("min_rating=4"); len(got) != 1 || got[0] != a5.ID {
 		t.Fatalf("min_rating=4 got %v, want [%s]", got, a5.ID)
+	}
+}
+
+func makeSampleTIFF(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.RGBA{R: 210, G: 90, B: 45, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := tiff.Encode(&buf, img, &tiff.Options{Compression: tiff.Deflate}); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestAssetsTIFFThumbAndPreviewTranscode(t *testing.T) {
+	tiffBytes := makeSampleTIFF(t, 640, 360)
+
+	s3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/photo.tif") {
+			w.Header().Set("Content-Type", "image/tiff")
+			_, _ = w.Write(tiffBytes)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer s3Srv.Close()
+
+	router, st, dir := newTestRouter(t)
+
+	// 1. Local volume TIFF
+	volDir := filepath.Join(dir, "tiff-vol")
+	if err := os.MkdirAll(volDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(volDir, "scan.tiff"), tiffBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	localSrc, err := st.CreateAssetSource(store.AssetSource{
+		Name:          "本地 TIFF 卷",
+		Kind:          store.AssetSourceLocal,
+		LocalRootPath: volDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localAsset, _, err := st.UpsertAsset(store.Asset{
+		SourceID:  localSrc.ID,
+		ObjectKey: "scan.tiff",
+		Filename:  "scan.tiff",
+		Kind:      store.AssetKindImage,
+		MimeType:  "image/tiff",
+		SizeBytes: int64(len(tiffBytes)),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. S3 TIFF even with a CDN thumb preset (must still use /thumb and /preview transcode)
+	s3Src, err := st.CreateAssetSource(store.AssetSource{
+		Name:       "OSS TIFF 桶",
+		Kind:       store.AssetSourceS3,
+		Provider:   "minio",
+		Endpoint:   s3Srv.URL,
+		Bucket:     "bucket",
+		AccessKey:  "ak",
+		SecretKey:  "sk",
+		PathStyle:  true,
+		PublicACL:  true,
+		PublicBase: s3Srv.URL + "/bucket",
+		CDNPresets: []store.AssetCDNPreset{
+			{ID: "p1", Name: "缩略图", Suffix: "?w=480", IsThumb: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s3Asset, _, err := st.UpsertAsset(store.Asset{
+		SourceID:  s3Src.ID,
+		ObjectKey: "photos/photo.tif",
+		Filename:  "photo.tif",
+		Kind:      store.AssetKindImage,
+		MimeType:  "image/tiff",
+		SizeBytes: int64(len(tiffBytes)),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{localAsset.ID, s3Asset.ID} {
+		// GetItem must expose preview_url and /thumb (not raw .tif URL)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/assets/items/"+id, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("get item %s: %d %s", id, rec.Code, rec.Body.String())
+		}
+		var detail struct {
+			Item assets.AssetView `json:"item"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &detail)
+		if detail.Item.PreviewURL != "/api/assets/items/"+id+"/preview" {
+			t.Fatalf("expected preview_url for TIFF, got %q", detail.Item.PreviewURL)
+		}
+		if detail.Item.ThumbURL != "/api/assets/items/"+id+"/thumb" {
+			t.Fatalf("expected transcoded thumb_url for TIFF, got %q", detail.Item.ThumbURL)
+		}
+
+		// GET /preview must return valid JPEG bytes (640x360)
+		rec = httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, detail.Item.PreviewURL, nil))
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/jpeg" {
+			t.Fatalf("preview %s: code=%d ct=%q", id, rec.Code, rec.Header().Get("Content-Type"))
+		}
+		decodedPrev, err := jpeg.Decode(bytes.NewReader(rec.Body.Bytes()))
+		if err != nil || decodedPrev.Bounds().Dx() != 640 || decodedPrev.Bounds().Dy() != 360 {
+			t.Fatalf("preview jpeg decode %s: err=%v bounds=%v", id, err, decodedPrev)
+		}
+
+		// GET /thumb must return valid downscaled JPEG bytes (480x270)
+		rec = httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, detail.Item.ThumbURL, nil))
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/jpeg" {
+			t.Fatalf("thumb %s: code=%d ct=%q", id, rec.Code, rec.Header().Get("Content-Type"))
+		}
+		decodedThumb, err := jpeg.Decode(bytes.NewReader(rec.Body.Bytes()))
+		if err != nil || decodedThumb.Bounds().Dx() != 480 || decodedThumb.Bounds().Dy() != 270 {
+			t.Fatalf("thumb jpeg decode %s: err=%v bounds=%v", id, err, decodedThumb)
+		}
 	}
 }
 
