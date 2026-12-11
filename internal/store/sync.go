@@ -70,6 +70,7 @@ const (
 	SyncModDevtools    = "devtools"
 	SyncModConnectors  = "connectors"
 	SyncModCollect     = "collect"
+	SyncModAssets      = "assets"
 )
 
 // AllSyncModules lists the selectable sync modules in UI display order.
@@ -91,6 +92,7 @@ var AllSyncModules = []string{
 	SyncModDevtools,
 	SyncModConnectors,
 	SyncModCollect,
+	SyncModAssets,
 }
 
 // SyncModules stores per-module manual enable switches.
@@ -112,6 +114,7 @@ type SyncModules struct {
 	Devtools    bool `json:"devtools"`
 	Connectors  bool `json:"connectors"`
 	Collect     bool `json:"collect"`
+	Assets      bool `json:"assets"`
 }
 
 // Enabled reports whether module id is selected by the user.
@@ -151,6 +154,8 @@ func (m SyncModules) Enabled(id string) bool {
 		return m.Connectors
 	case SyncModCollect:
 		return m.Collect
+	case SyncModAssets:
+		return m.Assets
 	default:
 		return false
 	}

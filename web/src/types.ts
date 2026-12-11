@@ -223,6 +223,7 @@ export interface SyncModules {
   devtools?: boolean
   connectors?: boolean
   collect?: boolean
+  assets?: boolean
 }
 
 export interface SyncSettings {

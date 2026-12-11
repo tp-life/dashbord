@@ -1,0 +1,161 @@
+package store_test
+
+import (
+	"testing"
+
+	"dashbord/internal/store"
+)
+
+func TestAssetsStoreCRUDAndFilters(t *testing.T) {
+	st := openTestStore(t)
+
+	// 1. Sources & prefix whitelist
+	src, err := st.CreateAssetSource(store.AssetSource{
+		Name:            "R2 素材桶",
+		Kind:            store.AssetSourceS3,
+		Provider:        "r2",
+		Endpoint:        "https://acc.r2.cloudflarestorage.com",
+		Region:          "auto",
+		Bucket:          "media",
+		AccessKey:       "ak1",
+		SecretKey:       "sk-secret-1",
+		AllowedPrefixes: []string{"assets", "videos/"},
+		IsDefault:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !src.HasSecret || src.SecretKey != "" {
+		t.Fatalf("public view should hide SecretKey: %+v", src)
+	}
+	if !src.AllowsKey("assets/2026/a.png") || !src.AllowsKey("videos/clip.mp4") || src.AllowsKey("other/secret.png") {
+		t.Fatalf("prefix whitelist check failed for %+v", src.AllowedPrefixes)
+	}
+	dec, err := st.GetAssetSource(src.ID, true)
+	if err != nil || dec.SecretKey != "sk-secret-1" {
+		t.Fatalf("decrypt secret failed: %q %v", dec.SecretKey, err)
+	}
+	// Updating with empty secret preserves existing secret.
+	if _, err := st.UpdateAssetSource(src.ID, store.AssetSource{
+		Name:            "R2 素材桶 v2",
+		Provider:        "r2",
+		Endpoint:        dec.Endpoint,
+		Bucket:          dec.Bucket,
+		AccessKey:       dec.AccessKey,
+		AllowedPrefixes: dec.AllowedPrefixes,
+		IsDefault:       true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dec, _ = st.GetAssetSource(src.ID, true)
+	if dec.SecretKey != "sk-secret-1" {
+		t.Fatalf("expected preserved secret, got %q", dec.SecretKey)
+	}
+
+	// 2. Tag groups & deterministic tags
+	grp, err := st.CreateAssetTagGroup("情绪", "#f59e0b", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1, err := st.CreateAssetTag("赛博朋克", grp.ID, "#8b5cf6", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := st.CreateAssetTag("  赛博朋克 ", grp.ID, "", 0)
+	if err != nil || t1.ID != t2.ID {
+		t.Fatalf("expected deterministic tag ID, got %s vs %s (%v)", t1.ID, t2.ID, err)
+	}
+
+	// 3. Upsert assets (deterministic UUIDv5)
+	a1, created, err := st.UpsertAsset(store.Asset{
+		SourceID:      src.ID,
+		ObjectKey:     "videos/night_drone.mp4",
+		Kind:          store.AssetKindVideo,
+		SizeBytes:     50 << 20,
+		Width:         1920,
+		Height:        1080,
+		DurationMs:    18500,
+		FPS:           60,
+		DominantColor: "#112233",
+		LicenseType:   store.AssetLicenseCC0,
+		Note:          "雨夜航拍城市转场",
+		Favorite:      true,
+	}, []string{t1.ID})
+	if err != nil || !created {
+		t.Fatalf("upsert a1: created=%v err=%v", created, err)
+	}
+	if a1.AspectRatio != "16:9" {
+		t.Fatalf("aspect ratio = %q, want 16:9", a1.AspectRatio)
+	}
+	// Re-scanning same object returns created=false and preserves tags & user title.
+	a1Again, created2, err := st.UpsertAsset(store.Asset{
+		SourceID:  src.ID,
+		ObjectKey: "videos/night_drone.mp4",
+		SizeBytes: 50 << 20,
+		ETag:      "etag-new",
+	}, nil)
+	if err != nil || created2 || a1Again.ID != a1.ID || len(a1Again.TagIDs) != 1 {
+		t.Fatalf("rescan should merge cleanly: id=%s created=%v tags=%v err=%v", a1Again.ID, created2, a1Again.TagIDs, err)
+	}
+
+	// 4. Timecode markers & FTS search
+	mk, err := st.CreateAssetMarker(store.AssetMarker{
+		AssetID: a1.ID,
+		StartMs: 4200,
+		EndMs:   8500,
+		Label:   "霓虹推进卡点",
+		Note:    "适合副歌切换",
+	})
+	if err != nil || mk.ID == "" {
+		t.Fatalf("create marker: %v", err)
+	}
+	found, total, err := st.ListAssets(store.AssetQuery{Q: "副歌切换", TagIDs: []string{t1.ID}, AspectRatio: "16:9"})
+	if err != nil || total != 1 || len(found) != 1 || found[0].ID != a1.ID {
+		t.Fatalf("search by marker + tag + aspect failed: total=%d len=%d err=%v", total, len(found), err)
+	}
+
+	// 5. Collections
+	coll, err := st.CreateAssetCollection(store.AssetCollection{Name: "12月AI测评素材包"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddAssetsToCollection(coll.ID, []string{a1.ID}); err != nil {
+		t.Fatal(err)
+	}
+	inColl, totalC, err := st.ListAssets(store.AssetQuery{CollectionID: coll.ID})
+	if err != nil || totalC != 1 || len(inColl) != 1 {
+		t.Fatalf("list by collection: total=%d err=%v", totalC, err)
+	}
+
+	// 6. Trash & restore
+	if err := st.TrashAsset(a1.ID); err != nil {
+		t.Fatal(err)
+	}
+	counts, _ := st.GetAssetCounts()
+	if counts.All != 0 || counts.Trashed != 1 {
+		t.Fatalf("unexpected counts after trash: %+v", counts)
+	}
+	if err := st.RestoreAsset(a1.ID); err != nil {
+		t.Fatal(err)
+	}
+	counts, _ = st.GetAssetCounts()
+	if counts.All != 1 || counts.ByKind[store.AssetKindVideo] != 1 {
+		t.Fatalf("unexpected counts after restore: %+v", counts)
+	}
+
+	// 7. Media cache (cache.db)
+	if err := st.UpsertAssetMediaCache(store.AssetMediaCache{
+		AssetID:      a1.ID,
+		Fingerprint:  "etag-new",
+		ThumbRel:     "thumbs/a1.webp",
+		SpriteRel:    "sprites/a1.webp",
+		WaveformJSON: "[0.1,0.8,0.4]",
+		ByteSize:     12000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hydrated, err := st.GetAsset(a1.ID)
+	if err != nil || !hydrated.HasThumb || !hydrated.HasSprite || !hydrated.HasWaveform {
+		t.Fatalf("expected cache flags hydrated: %+v err=%v", hydrated, err)
+	}
+}

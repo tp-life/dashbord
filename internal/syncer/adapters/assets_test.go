@@ -1,0 +1,265 @@
+package adapters_test
+
+import (
+	"context"
+	"testing"
+
+	"dashbord/internal/store"
+	"dashbord/internal/syncer"
+	"dashbord/internal/syncer/adapters"
+)
+
+func newAssetsPair(t *testing.T, syncCreds bool) (*testDevice, *testDevice, *syncer.MemoryBackend) {
+	t.Helper()
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Assets: true}
+	devA := newTestDevice(t, be, "Mac-A", mods)
+	devB := newTestDevice(t, be, "Linux-B", mods)
+	for _, d := range []*testDevice{devA, devB} {
+		cfg, _ := d.st.GetSyncSettings()
+		cfg.SyncCredentials = syncCreds
+		if _, err := d.st.SaveSyncSettings(cfg); err != nil {
+			t.Fatal(err)
+		}
+		d.eng.Register(adapters.NewAssetsAdapter(d.st))
+	}
+	return devA, devB, be
+}
+
+func assertZeroAssetsResync(t *testing.T, devs ...*testDevice) {
+	t.Helper()
+	for _, d := range devs {
+		rep, err := d.eng.RunSync(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := rep.Modules[store.SyncModAssets]; m.Pushed != 0 {
+			t.Fatalf("expected 0-byte second sync for assets, got %+v", m)
+		}
+	}
+}
+
+func TestAssetsBidirectionalCRUDCredentialsAndZeroByteResync(t *testing.T) {
+	devA, devB, _ := newAssetsPair(t, false) // credentials OFF
+
+	// Create S3 source with secret + local volume with machine-local path on A.
+	s3Src, err := devA.st.CreateAssetSource(store.AssetSource{
+		Name:            "R2 桶",
+		Kind:            store.AssetSourceS3,
+		Provider:        "r2",
+		Endpoint:        "https://acc.r2.cloudflarestorage.com",
+		Bucket:          "media",
+		AccessKey:       "ak-1",
+		SecretKey:       "top-secret-A",
+		AllowedPrefixes: []string{"assets/"},
+		IsDefault:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	locSrc, err := devA.st.CreateAssetSource(store.AssetSource{
+		Name:          "NAS 剪辑盘",
+		Kind:          store.AssetSourceLocal,
+		LocalRootPath: "/Volumes/NAS/Footage",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	grp, err := devA.st.CreateAssetTagGroup("情绪", "#f59e0b", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag1, err := devA.st.CreateAssetTag("燃", grp.ID, "#ef4444", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a1, _, err := devA.st.UpsertAsset(store.Asset{
+		SourceID:    s3Src.ID,
+		ObjectKey:   "assets/intro.mp4",
+		Kind:        store.AssetKindVideo,
+		SizeBytes:   123456,
+		Width:       1920,
+		Height:      1080,
+		DurationMs:  12000,
+		LicenseType: store.AssetLicenseCC0,
+		Note:        "片头航拍",
+	}, []string{tag1.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	coll, err := devA.st.CreateAssetCollection(store.AssetCollection{
+		Name:      "EP01 素材包",
+		ProjectID: "missing-project-weak-ref", // cross-module weak reference
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := devA.st.AddAssetsToCollection(coll.ID, []string{a1.ID}); err != nil {
+		t.Fatal(err)
+	}
+	mk1, err := devA.st.CreateAssetMarker(store.AssetMarker{
+		AssetID: a1.ID, StartMs: 1500, EndMs: 4000, Label: "卡点1", Note: "重音切换",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.st.CreateAssetSavedFilter(store.AssetSavedFilter{
+		Name: "竖屏视频", Query: map[string]any{"kind": "video", "aspect": "9:16"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	runSyncs(t, devA, devB)
+
+	// Verify B received metadata, did NOT receive SecretKey, and did NOT receive A's local path.
+	s3B, err := devB.st.GetAssetSource(s3Src.ID, true)
+	if err != nil || s3B.Name != "R2 桶" || s3B.SecretKey != "" {
+		t.Fatalf("S3 source on B should omit secret when SyncCredentials=false: %+v err=%v", s3B, err)
+	}
+	locB, err := devB.st.GetAssetSource(locSrc.ID, false)
+	if err != nil || locB.LocalRootPath != "" {
+		t.Fatalf("local source on B must not inherit A's LocalRootPath: %+v err=%v", locB, err)
+	}
+	// B binds its own local path and its own secret locally.
+	if err := devB.st.SaveAssetLocalBinding(store.AssetLocalBinding{
+		SourceID: locSrc.ID, LocalRootPath: "/mnt/nas/footage",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a1B, err := devB.st.GetAsset(a1.ID)
+	if err != nil || a1B.Note != "片头航拍" || len(a1B.TagIDs) != 1 || a1B.MarkerCount != 1 {
+		t.Fatalf("asset on B: %+v err=%v", a1B, err)
+	}
+	// Verify FTS search on B finds synced marker text.
+	if res, total, err := devB.st.ListAssets(store.AssetQuery{Q: "重音切换"}); err != nil || total != 1 || res[0].ID != a1.ID {
+		t.Fatalf("FTS search on B failed: total=%d err=%v", total, err)
+	}
+
+	// Zero-byte second sync on both devices!
+	assertZeroAssetsResync(t, devA, devB)
+
+	// Verify B's local binding survived untouched after resync.
+	locBAgain, _ := devB.st.GetAssetSource(locSrc.ID, false)
+	if locBAgain.LocalRootPath != "/mnt/nas/footage" {
+		t.Fatalf("B local path lost: %q", locBAgain.LocalRootPath)
+	}
+
+	// Verify deleting marker on B propagates to A.
+	if err := devB.st.DeleteAssetMarker(mk1.ID); err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devB, devA)
+	if mks, _ := devA.st.ListAssetMarkers(a1.ID); len(mks) != 0 {
+		t.Fatalf("expected marker deleted on A, got %+v", mks)
+	}
+	assertZeroAssetsResync(t, devA, devB)
+}
+
+func TestAssetsOfflineConcurrencyFieldAndSetMerge(t *testing.T) {
+	devA, devB, _ := newAssetsPair(t, true) // credentials ON
+
+	src, err := devA.st.CreateAssetSource(store.AssetSource{
+		Name: "COS", Kind: store.AssetSourceS3, Provider: "cos",
+		Endpoint: "https://cos.ap-shanghai.myqcloud.com", Bucket: "b1", AccessKey: "ak", SecretKey: "sk-synced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tBase, _ := devA.st.CreateAssetTag("基础", "", "", 0)
+	tA, _ := devA.st.CreateAssetTag("夜景", "", "", 0)
+	tB, _ := devA.st.CreateAssetTag("航拍", "", "", 0)
+
+	asset, _, err := devA.st.UpsertAsset(store.Asset{
+		SourceID: src.ID, ObjectKey: "clips/city.mp4", Kind: store.AssetKindVideo, Title: "原标题", Note: "原备注",
+	}, []string{tBase.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runSyncs(t, devA, devB)
+
+	// Verify secret synced when SyncCredentials=true.
+	srcB, err := devB.st.GetAssetSource(src.ID, true)
+	if err != nil || srcB.SecretKey != "sk-synced" {
+		t.Fatalf("expected synced secret on B, got %q err=%v", srcB.SecretKey, err)
+	}
+
+	// Concurrent offline edits: A updates title + adds tag tA; B updates note + adds tag tB; both add independent markers.
+	newTitle := "赛博夜景"
+	tagsA := []string{tBase.ID, tA.ID}
+	if _, err := devA.st.UpdateAsset(asset.ID, store.AssetPatch{Title: &newTitle, TagIDs: &tagsA}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.st.CreateAssetMarker(store.AssetMarker{AssetID: asset.ID, StartMs: 1000, Label: "A打点"}); err != nil {
+		t.Fatal(err)
+	}
+
+	newNote := "60帧慢动作很稳"
+	tagsB := []string{tBase.ID, tB.ID}
+	if _, err := devB.st.UpdateAsset(asset.ID, store.AssetPatch{Note: &newNote, TagIDs: &tagsB}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.st.CreateAssetMarker(store.AssetMarker{AssetID: asset.ID, StartMs: 5000, Label: "B打点"}); err != nil {
+		t.Fatal(err)
+	}
+
+	runSyncs(t, devA, devB, devA)
+
+	gotA, _ := devA.st.GetAsset(asset.ID)
+	gotB, _ := devB.st.GetAsset(asset.ID)
+	for name, g := range map[string]store.Asset{"A": gotA, "B": gotB} {
+		if g.Title != "赛博夜景" || g.Note != "60帧慢动作很稳" || len(g.TagIDs) != 3 || g.MarkerCount != 2 {
+			t.Fatalf("concurrent merge on %s failed: title=%q note=%q tags=%v markers=%d", name, g.Title, g.Note, g.TagIDs, g.MarkerCount)
+		}
+	}
+	assertZeroAssetsResync(t, devA, devB)
+}
+
+func TestAssetsOfflineDualScanDeterminismAndSnapshotRoundtrip(t *testing.T) {
+	devA, devB, _ := newAssetsPair(t, false)
+
+	src, err := devA.st.CreateAssetSource(store.AssetSource{
+		Name: "OSS", Kind: store.AssetSourceS3, Provider: "oss",
+		Endpoint: "https://oss-cn-hangzhou.aliyuncs.com", Bucket: "b", AccessKey: "ak", SecretKey: "sk-local-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devA, devB)
+
+	// Both devices scan the same OSS object independently offline -> deterministic UUIDv5 ID matches!
+	aA, _, err := devA.st.UpsertAsset(store.Asset{SourceID: src.ID, ObjectKey: "covers/ep01.png", Kind: store.AssetKindImage, SizeBytes: 4096}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aB, _, err := devB.st.UpsertAsset(store.Asset{SourceID: src.ID, ObjectKey: "covers/ep01.png", Kind: store.AssetKindImage, SizeBytes: 4096}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if aA.ID != aB.ID {
+		t.Fatalf("deterministic asset IDs must match: %s vs %s", aA.ID, aB.ID)
+	}
+	runSyncs(t, devA, devB, devA)
+	if _, total, _ := devA.st.ListAssets(store.AssetQuery{}); total != 1 {
+		t.Fatalf("expected 1 converged asset, got %d", total)
+	}
+
+	// Snapshot & restore roundtrip: preserves local secret when IncludeCredentials=false and rebuilds FTS.
+	adapterA := adapters.NewAssetsAdapter(devA.st)
+	recs, err := adapterA.ExportAll(context.Background(), syncer.ExportOpts{IncludeCredentials: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := adapterA.RestoreSnapshot(context.Background(), recs, syncer.ApplyOpts{IncludeCredentials: false})
+	if err != nil || res.Restored != len(recs) {
+		t.Fatalf("restore snapshot: %+v err=%v", res, err)
+	}
+	restoredSrc, err := devA.st.GetAssetSource(src.ID, true)
+	if err != nil || restoredSrc.SecretKey != "sk-local-a" {
+		t.Fatalf("expected preserved local secret after restore, got %q err=%v", restoredSrc.SecretKey, err)
+	}
+	if found, total, _ := devA.st.ListAssets(store.AssetQuery{Q: "ep01"}); total != 1 || len(found) != 1 {
+		t.Fatalf("FTS after snapshot restore failed: total=%d", total)
+	}
+}

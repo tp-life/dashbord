@@ -1,0 +1,872 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Clock,
+  Copy,
+  Download,
+  Film,
+  FolderPlus,
+  Headphones,
+  Link2,
+  Loader2,
+  Music,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  Sparkles,
+  Star,
+  Tag as TagIcon,
+  Trash2,
+  X,
+} from 'lucide-react'
+import { formatBytes } from '../../api'
+import { useAudioPlayer } from '../../shell/audio'
+import { copyText, COPY_FAILED } from '../../ui/clipboard'
+import { ConfirmModal, type ConfirmState } from '../../components/ConfirmModal'
+import {
+  assetsApi,
+  formatDuration,
+  formatTimecode,
+  KIND_LABEL,
+  LICENSE_META,
+  type AssetCollection,
+  type AssetLicense,
+  type AssetMarker,
+  type AssetSource,
+  type AssetTag,
+  type AssetTagGroup,
+  type AssetView,
+} from './api'
+
+interface Props {
+  assetId: string | null
+  sources: AssetSource[]
+  tagGroups: AssetTagGroup[]
+  tags: AssetTag[]
+  collections: AssetCollection[]
+  onClose: () => void
+  onChanged: () => void
+  onNotify: (msg: string, isError?: boolean) => void
+  onTagCreated: (tag: AssetTag) => void
+}
+
+export function DetailDrawer({
+  assetId,
+  sources,
+  tagGroups,
+  tags,
+  collections,
+  onClose,
+  onChanged,
+  onNotify,
+  onTagCreated,
+}: Props) {
+  const { playTrack: playAudioDock } = useAudioPlayer()
+  const [loading, setLoading] = useState(false)
+  const [item, setItem] = useState<AssetView | null>(null)
+  const [markers, setMarkers] = useState<AssetMarker[]>([])
+  const [playUrl, setPlayUrl] = useState('')
+  const [peaks, setPeaks] = useState<number[]>([])
+  const [probing, setProbing] = useState(false)
+
+  // Editable form state
+  const [title, setTitle] = useState('')
+  const [note, setNote] = useState('')
+  const [licenseType, setLicenseType] = useState<AssetLicense>('unknown')
+  const [licenseSourceName, setLicenseSourceName] = useState('')
+  const [licenseSourceURL, setLicenseSourceURL] = useState('')
+  const [attributionText, setAttributionText] = useState('')
+  const [newTagName, setNewTagName] = useState('')
+  const [newTagGroupId, setNewTagGroupId] = useState('')
+
+  // Marker composer
+  const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null)
+  const [markerLabel, setMarkerLabel] = useState('')
+  const [markerNote, setMarkerNote] = useState('')
+  const [inMs, setInMs] = useState<number | null>(null)
+  const [outMs, setOutMs] = useState<number | null>(null)
+
+  // Safe delete dialog
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
+
+  const source = useMemo(() => sources.find((s) => s.id === item?.source_id), [sources, item?.source_id])
+
+  const load = useCallback(async () => {
+    if (!assetId) {
+      setItem(null)
+      setMarkers([])
+      setPlayUrl('')
+      setPeaks([])
+      return
+    }
+    setLoading(true)
+    try {
+      const res = await assetsApi.getItem(assetId)
+      setItem(res.item)
+      setMarkers(res.markers || [])
+      setTitle(res.item.title)
+      setNote(res.item.note || '')
+      setLicenseType(res.item.license_type || 'unknown')
+      setLicenseSourceName(res.item.license_source_name || '')
+      setLicenseSourceURL(res.item.license_source_url || '')
+      setAttributionText(res.item.attribution_text || '')
+      setInMs(null)
+      setOutMs(null)
+
+      if (res.item.kind === 'video' || res.item.kind === 'audio' || res.item.kind === 'image') {
+        try {
+          const p = await assetsApi.playURL(res.item.id, { expires_seconds: 1800 })
+          setPlayUrl(p.url)
+        } catch {
+          setPlayUrl(res.item.public_url || res.item.thumb_url || '')
+        }
+      } else {
+        setPlayUrl('')
+      }
+      if (res.item.kind === 'audio') {
+        assetsApi
+          .waveform(res.item.id)
+          .then((w) => setPeaks(w.peaks || []))
+          .catch(() => setPeaks([]))
+      } else {
+        setPeaks([])
+      }
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e), true)
+    } finally {
+      setLoading(false)
+    }
+  }, [assetId, onNotify])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const patchItem = async (patch: Record<string, unknown>, quiet = false) => {
+    if (!item) return
+    try {
+      const updated = await assetsApi.updateItem(item.id, patch)
+      setItem(updated)
+      onChanged()
+      if (!quiet) onNotify('已保存')
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e), true)
+    }
+  }
+
+  const toggleTag = async (tagId: string) => {
+    if (!item) return
+    const cur = new Set(item.tag_ids || [])
+    if (cur.has(tagId)) cur.delete(tagId)
+    else cur.add(tagId)
+    await patchItem({ tag_ids: Array.from(cur) }, true)
+  }
+
+  const handleQuickCreateTag = async () => {
+    const trimmed = newTagName.trim()
+    if (!trimmed || !item) return
+    try {
+      const created = await assetsApi.createTag({ name: trimmed, group_id: newTagGroupId })
+      onTagCreated(created)
+      setNewTagName('')
+      const cur = new Set(item.tag_ids || [])
+      cur.add(created.id)
+      await patchItem({ tag_ids: Array.from(cur) }, true)
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e), true)
+    }
+  }
+
+  const toggleCollection = async (collId: string) => {
+    if (!item) return
+    const has = (item.collection_ids || []).includes(collId)
+    try {
+      if (has) await assetsApi.removeCollectionItems(collId, [item.id])
+      else await assetsApi.addCollectionItems(collId, [item.id])
+      await load()
+      onChanged()
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e), true)
+    }
+  }
+
+  const handleCopy = async (text: string, label: string) => {
+    const ok = await copyText(text)
+    onNotify(ok ? `已复制 ${label}` : COPY_FAILED, !ok)
+  }
+
+  const handleCopySigned = async (seconds: number, label: string) => {
+    if (!item) return
+    try {
+      const res = await assetsApi.playURL(item.id, { expires_seconds: seconds })
+      await handleCopy(res.url, label)
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e), true)
+    }
+  }
+
+  const handleDownload = async () => {
+    if (!item) return
+    try {
+      const res = await assetsApi.playURL(item.id, { expires_seconds: 600, download: true })
+      window.open(res.url, '_blank', 'noopener')
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e), true)
+    }
+  }
+
+  const handleProbe = async () => {
+    if (!item) return
+    setProbing(true)
+    try {
+      const updated = await assetsApi.probeItem(item.id)
+      setItem(updated)
+      if (updated.kind === 'audio') {
+        const w = await assetsApi.waveform(updated.id)
+        setPeaks(w.peaks || [])
+      }
+      onChanged()
+      onNotify('元信息与预览已补全')
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e), true)
+    } finally {
+      setProbing(false)
+    }
+  }
+
+  const currentMs = () => Math.round((mediaRef.current?.currentTime || 0) * 1000)
+
+  const handleAddMarker = async () => {
+    if (!item) return
+    const start = inMs ?? currentMs()
+    const end = outMs && outMs > start ? outMs : 0
+    const lbl = markerLabel.trim() || `打点 ${formatTimecode(start)}`
+    try {
+      const mk = await assetsApi.createMarker(item.id, {
+        start_ms: start,
+        end_ms: end,
+        label: lbl,
+        note: markerNote.trim(),
+      })
+      setMarkers((prev) => [...prev, mk].sort((a, b) => a.start_ms - b.start_ms))
+      setMarkerLabel('')
+      setMarkerNote('')
+      setInMs(null)
+      setOutMs(null)
+      onChanged()
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e), true)
+    }
+  }
+
+  const seekTo = (ms: number) => {
+    if (!mediaRef.current) return
+    mediaRef.current.currentTime = ms / 1000
+    void mediaRef.current.play().catch(() => {})
+  }
+
+  const handleTrashOrRestore = async () => {
+    if (!item) return
+    try {
+      if (item.trashed_at) {
+        await assetsApi.restoreItem(item.id)
+        onNotify('已还原素材')
+      } else {
+        await assetsApi.deleteItem(item.id)
+        onNotify('已移入素材回收站（OSS 原文件未改动）')
+      }
+      onChanged()
+      onClose()
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e), true)
+    }
+  }
+
+  const openHardDeleteConfirm = () => {
+    if (!item) return
+    setConfirmState({
+      title: '彻底删除素材',
+      description: `确定要从素材中心索引中永久移除「${item.title}」吗？默认仅移出索引，不会影响存储源中的原文件。`,
+      impactTitle: '对象信息',
+      impactItems: [`存储源：${source?.name || item.source_id}`, `路径：${item.object_key}`],
+      options: canDeleteRemote
+        ? [
+            {
+              id: 'delete_remote',
+              label: '同时删除远端 OSS 原文件（不可恢复）',
+              hint: `将调用 S3 Delete 删除桶 ${source?.bucket} 下的该对象`,
+              defaultChecked: false,
+              danger: true,
+            },
+          ]
+        : undefined,
+      confirmLabel: '确认删除',
+      danger: true,
+      scene: 'assets_delete_remote',
+      onConfirm: async (checked) => {
+        const delRemote = Boolean(checked.delete_remote) && canDeleteRemote
+        try {
+          await assetsApi.deleteItem(item.id, { permanent: true, deleteRemote: delRemote })
+          onNotify(delRemote ? '已从索引及远端 OSS 彻底删除' : '已移出素材库索引（保留原文件）')
+          setConfirmState(null)
+          onChanged()
+          onClose()
+        } catch (e) {
+          onNotify(e instanceof Error ? e.message : String(e), true)
+        }
+      },
+    })
+  }
+
+  const groupedTags = useMemo(() => {
+    const byGroup = new Map<string, AssetTag[]>()
+    for (const t of tags) {
+      const key = t.group_id || ''
+      const arr = byGroup.get(key) || []
+      arr.push(t)
+      byGroup.set(key, arr)
+    }
+    const sections: { id: string; name: string; color: string; tags: AssetTag[] }[] = []
+    for (const g of tagGroups) {
+      sections.push({ id: g.id, name: g.name, color: g.color, tags: byGroup.get(g.id) || [] })
+    }
+    const ungrouped = byGroup.get('') || []
+    if (ungrouped.length > 0 || sections.length === 0) {
+      sections.push({ id: '', name: '自由标签', color: '', tags: ungrouped })
+    }
+    return sections
+  }, [tagGroups, tags])
+
+  if (!assetId) return null
+
+  const canDeleteRemote = source?.kind === 's3' && !source.read_only
+  const baseLink = item?.public_url || playUrl
+
+  return (
+    <aside className="flex h-full w-full flex-col border-l border-hairline-soft bg-canvas lg:w-[400px] lg:shrink-0">
+      <div className="flex items-center justify-between border-b border-hairline-soft px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-sm font-semibold text-ink">{item?.title || '素材详情'}</span>
+          {item && (
+            <span className="shrink-0 rounded bg-surface-strong px-1.5 py-0.5 text-[10px] font-medium text-muted">
+              {KIND_LABEL[item.kind]}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1">
+          {item && (
+            <button
+              type="button"
+              className={`ui-btn p-1.5 ${item.favorite ? 'text-amber-500' : 'text-muted'}`}
+              title={item.favorite ? '取消星标' : '加星标'}
+              onClick={() => void patchItem({ favorite: !item.favorite }, true)}
+            >
+              <Star className="h-3.5 w-3.5" fill={item.favorite ? 'currentColor' : 'none'} />
+            </button>
+          )}
+          <button type="button" className="ui-btn p-1.5" onClick={onClose} title="关闭">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {loading || !item ? (
+        <div className="flex flex-1 items-center justify-center text-muted">
+          <Loader2 className="h-5 w-5 animate-spin" />
+        </div>
+      ) : (
+        <div className="flex-1 space-y-4 overflow-y-auto p-4">
+          {/* Media Preview Stage */}
+          <div className="overflow-hidden rounded-xl border border-hairline-soft bg-surface">
+            {item.kind === 'image' && (
+              <div className="relative flex max-h-64 items-center justify-center bg-black/5 p-2">
+                <img
+                  src={playUrl || item.thumb_url}
+                  alt={item.title}
+                  className="max-h-60 max-w-full rounded object-contain"
+                />
+                {item.dominant_color && (
+                  <span
+                    className="absolute bottom-2 right-2 h-4 w-4 rounded-full border border-white/80 shadow"
+                    style={{ backgroundColor: item.dominant_color }}
+                    title={`主色调 ${item.dominant_color}`}
+                  />
+                )}
+              </div>
+            )}
+
+            {item.kind === 'video' && (
+              <div className="bg-black">
+                {playUrl ? (
+                  <video
+                    ref={(el) => {
+                      mediaRef.current = el
+                    }}
+                    src={playUrl}
+                    poster={item.has_thumb ? item.thumb_url : undefined}
+                    controls
+                    preload="metadata"
+                    className="max-h-60 w-full"
+                  />
+                ) : (
+                  <div className="flex h-40 items-center justify-center text-muted">
+                    <Film className="h-8 w-8" />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {item.kind === 'audio' && (
+              <div className="space-y-2.5 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs text-muted">
+                    <Music className="h-4 w-4 text-primary" />
+                    <span>{formatDuration(item.duration_ms) || '未知时长'}</span>
+                    {item.audio_codec && <span className="uppercase">{item.audio_codec}</span>}
+                  </div>
+                  {playUrl && (
+                    <button
+                      type="button"
+                      className="ui-btn text-xs"
+                      onClick={() =>
+                        playAudioDock({
+                          articleId: `asset:${item.id}`,
+                          audioUrl: playUrl,
+                          title: item.title,
+                          feedTitle: item.source_name || '素材中心',
+                        })
+                      }
+                    >
+                      <Headphones className="h-3.5 w-3.5" /> 悬浮播放条
+                    </button>
+                  )}
+                </div>
+                {peaks.length > 0 && (
+                  <div className="flex h-12 items-end gap-[2px] rounded bg-surface-strong px-1.5 py-1">
+                    {peaks.map((v, i) => (
+                      <div
+                        key={i}
+                        className="flex-1 rounded-sm bg-primary/75"
+                        style={{ height: `${Math.max(8, Math.round(v * 100))}%` }}
+                      />
+                    ))}
+                  </div>
+                )}
+                {playUrl && (
+                  <audio
+                    ref={(el) => {
+                      mediaRef.current = el
+                    }}
+                    src={playUrl}
+                    controls
+                    preload="metadata"
+                    className="h-9 w-full"
+                  />
+                )}
+              </div>
+            )}
+
+            {item.kind === 'file' && (
+              <div className="flex flex-col items-center justify-center gap-2 py-8 text-muted">
+                <span className="text-xs font-mono uppercase">{item.filename.split('.').pop() || 'FILE'}</span>
+                <span className="text-xs">{formatBytes(item.size_bytes)}</span>
+              </div>
+            )}
+
+            {/* Quick action bar */}
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-hairline-soft bg-canvas px-2.5 py-2">
+              {baseLink && (
+                <>
+                  <button type="button" className="ui-btn text-xs" onClick={() => void handleCopy(baseLink, 'URL')}>
+                    <Copy className="h-3 w-3" /> URL
+                  </button>
+                  {item.kind === 'image' && (
+                    <>
+                      <button
+                        type="button"
+                        className="ui-btn text-xs"
+                        onClick={() => void handleCopy(`![${item.title}](${baseLink})`, 'Markdown')}
+                      >
+                        MD
+                      </button>
+                      <button
+                        type="button"
+                        className="ui-btn text-xs"
+                        onClick={() => void handleCopy(`<img src="${baseLink}" alt="${item.title}" />`, 'HTML')}
+                      >
+                        HTML
+                      </button>
+                    </>
+                  )}
+                </>
+              )}
+              {source?.kind === 's3' && (
+                <button type="button" className="ui-btn text-xs" onClick={() => void handleCopySigned(3600, '1 小时签名链')}>
+                  <Link2 className="h-3 w-3" /> 1h 临时链
+                </button>
+              )}
+              <button type="button" className="ui-btn text-xs" onClick={() => void handleDownload()}>
+                <Download className="h-3 w-3" /> 下载
+              </button>
+              <button type="button" className="ui-btn text-xs" disabled={probing} onClick={() => void handleProbe()}>
+                {probing ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+                提取元信息
+              </button>
+            </div>
+
+            {/* CDN Presets copy row */}
+            {source && source.cdn_presets?.length > 0 && item.preset_urls && Object.keys(item.preset_urls).length > 0 && (
+              <div className="flex flex-wrap items-center gap-1 border-t border-hairline-soft bg-surface px-2.5 py-1.5">
+                <span className="text-[11px] text-muted">CDN：</span>
+                {source.cdn_presets.map((p) => {
+                  const u = item.preset_urls?.[p.id]
+                  if (!u) return null
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className="rounded border border-hairline-soft bg-canvas px-1.5 py-0.5 text-[11px] text-ink hover:border-primary hover:text-primary"
+                      onClick={() => void handleCopy(u, `CDN「${p.name}」`)}
+                    >
+                      {p.name}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
+          {item.remote_missing && (
+            <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-600">
+              <ShieldAlert className="h-4 w-4 shrink-0" />
+              <span>最近一次扫描未在存储源中发现该文件（可能已在外部移动或删除）。</span>
+            </div>
+          )}
+
+          {/* Title & Rating */}
+          <div className="space-y-2">
+            <div className="flex items-center gap-2">
+              <input
+                className="ui-input text-sm font-medium"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                onBlur={() => {
+                  if (title.trim() && title.trim() !== item.title) {
+                    void patchItem({ title: title.trim() }, true)
+                  }
+                }}
+              />
+              <div className="flex shrink-0 items-center gap-0.5">
+                {[1, 2, 3, 4, 5].map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    className={`p-0.5 ${r <= item.rating ? 'text-amber-500' : 'text-muted/40 hover:text-amber-400'}`}
+                    onClick={() => void patchItem({ rating: r === item.rating ? 0 : r }, true)}
+                  >
+                    <Star className="h-3.5 w-3.5" fill={r <= item.rating ? 'currentColor' : 'none'} />
+                  </button>
+                ))}
+              </div>
+            </div>
+            <textarea
+              className="ui-input min-h-[56px] text-xs"
+              placeholder="添加素材使用备注、镜头描述、适用场景..."
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              onBlur={() => {
+                if (note !== (item.note || '')) void patchItem({ note }, true)
+              }}
+            />
+          </div>
+
+          {/* Grouped Tags */}
+          <div className="space-y-2 rounded-lg border border-hairline-soft bg-surface p-3">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-ink">
+                <TagIcon className="h-3.5 w-3.5 text-primary" /> 分组标签
+              </span>
+            </div>
+            <div className="space-y-2">
+              {groupedTags.map((sec) =>
+                sec.tags.length === 0 ? null : (
+                  <div key={sec.id || 'free'} className="space-y-1">
+                    <div className="text-[11px] font-medium text-muted">{sec.name}</div>
+                    <div className="flex flex-wrap gap-1">
+                      {sec.tags.map((t) => {
+                        const active = (item.tag_ids || []).includes(t.id)
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => void toggleTag(t.id)}
+                            className={`rounded-full border px-2 py-0.5 text-[11px] transition ${
+                              active
+                                ? 'border-primary bg-primary text-white'
+                                : 'border-hairline-soft bg-canvas text-ink hover:border-primary/50'
+                            }`}
+                          >
+                            {t.name}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ),
+              )}
+            </div>
+            <div className="flex gap-1.5 pt-1">
+              <select
+                className="ui-input w-24 shrink-0 text-xs"
+                value={newTagGroupId}
+                onChange={(e) => setNewTagGroupId(e.target.value)}
+              >
+                <option value="">自由标签</option>
+                {tagGroups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+              <input
+                className="ui-input text-xs"
+                placeholder="输入新标签回车..."
+                value={newTagName}
+                onChange={(e) => setNewTagName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void handleQuickCreateTag()
+                  }
+                }}
+              />
+              <button type="button" className="ui-btn shrink-0 px-2 text-xs" onClick={() => void handleQuickCreateTag()}>
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Collections */}
+          {collections.length > 0 && (
+            <div className="space-y-2 rounded-lg border border-hairline-soft bg-surface p-3">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-ink">
+                <FolderPlus className="h-3.5 w-3.5 text-primary" /> 所属素材集 / 项目包
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {collections.map((c) => {
+                  const active = (item.collection_ids || []).includes(c.id)
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => void toggleCollection(c.id)}
+                      className={`rounded-md border px-2 py-1 text-xs transition ${
+                        active
+                          ? 'border-primary bg-primary-soft font-medium text-primary'
+                          : 'border-hairline-soft bg-canvas text-muted hover:text-ink'
+                      }`}
+                    >
+                      {c.name}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Timecode Markers (Video / Audio) */}
+          {(item.kind === 'video' || item.kind === 'audio') && (
+            <div className="space-y-2 rounded-lg border border-hairline-soft bg-surface p-3">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-medium text-ink">
+                  <Clock className="h-3.5 w-3.5 text-primary" /> 时间码打点 ({markers.length})
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    className="ui-btn px-1.5 py-0.5 text-[11px]"
+                    onClick={() => setInMs(currentMs())}
+                    title="设为入点"
+                  >
+                    入点 {inMs !== null ? formatTimecode(inMs) : ''}
+                  </button>
+                  <button
+                    type="button"
+                    className="ui-btn px-1.5 py-0.5 text-[11px]"
+                    onClick={() => setOutMs(currentMs())}
+                    title="设为出点"
+                  >
+                    出点 {outMs !== null ? formatTimecode(outMs) : ''}
+                  </button>
+                </div>
+              </div>
+              <div className="flex gap-1.5">
+                <input
+                  className="ui-input text-xs"
+                  placeholder="打点标题（如：副歌卡点 / 航拍转场）"
+                  value={markerLabel}
+                  onChange={(e) => setMarkerLabel(e.target.value)}
+                />
+                <button type="button" className="ui-btn ui-btn-primary shrink-0 px-2.5 text-xs" onClick={() => void handleAddMarker()}>
+                  打点
+                </button>
+              </div>
+              {markers.length > 0 && (
+                <div className="space-y-1">
+                  {markers.map((m) => (
+                    <div
+                      key={m.id}
+                      className="group flex items-center justify-between gap-2 rounded border border-hairline-soft bg-canvas px-2 py-1.5 text-xs"
+                    >
+                      <button
+                        type="button"
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left hover:text-primary"
+                        onClick={() => seekTo(m.start_ms)}
+                      >
+                        <span className="shrink-0 rounded bg-primary-soft px-1.5 py-0.5 font-mono text-[11px] text-primary">
+                          {formatTimecode(m.start_ms)}
+                          {m.end_ms > m.start_ms ? `–${formatTimecode(m.end_ms)}` : ''}
+                        </span>
+                        <span className="truncate text-ink">{m.label}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="text-muted opacity-0 transition hover:text-rose-500 group-hover:opacity-100"
+                        onClick={async () => {
+                          await assetsApi.deleteMarker(m.id)
+                          setMarkers((arr) => arr.filter((x) => x.id !== m.id))
+                          onChanged()
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* License & Attribution */}
+          <div className="space-y-2 rounded-lg border border-hairline-soft bg-surface p-3">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-ink">
+              <Sparkles className="h-3.5 w-3.5 text-primary" /> 版权与来源
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                className="ui-input text-xs"
+                value={licenseType}
+                onChange={(e) => {
+                  const v = e.target.value as AssetLicense
+                  setLicenseType(v)
+                  void patchItem({ license_type: v }, true)
+                }}
+              >
+                {(Object.keys(LICENSE_META) as AssetLicense[]).map((k) => (
+                  <option key={k} value={k}>
+                    {LICENSE_META[k].label}
+                  </option>
+                ))}
+              </select>
+              <input
+                className="ui-input text-xs"
+                placeholder="来源平台/作者"
+                value={licenseSourceName}
+                onChange={(e) => setLicenseSourceName(e.target.value)}
+                onBlur={() => void patchItem({ license_source_name: licenseSourceName }, true)}
+              />
+            </div>
+            <input
+              className="ui-input text-xs"
+              placeholder="出处链接 URL"
+              value={licenseSourceURL}
+              onChange={(e) => setLicenseSourceURL(e.target.value)}
+              onBlur={() => void patchItem({ license_source_url: licenseSourceURL }, true)}
+            />
+            <input
+              className="ui-input text-xs"
+              placeholder="视频简介署名文案（导出素材集署名清单时自动引用）"
+              value={attributionText}
+              onChange={(e) => setAttributionText(e.target.value)}
+              onBlur={() => void patchItem({ attribution_text: attributionText }, true)}
+            />
+          </div>
+
+          {/* Technical Info */}
+          <div className="space-y-1 rounded-lg border border-hairline-soft bg-surface p-3 text-[11px] text-muted">
+            <div className="flex justify-between">
+              <span>存储源</span>
+              <span className="font-medium text-ink">{item.source_name || item.source_id}</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="shrink-0">对象路径</span>
+              <span className="truncate font-mono text-ink" title={item.object_key}>
+                {item.object_key}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span>文件大小</span>
+              <span className="text-ink">{formatBytes(item.size_bytes)}</span>
+            </div>
+            {item.width > 0 && (
+              <div className="flex justify-between">
+                <span>分辨率 / 画幅</span>
+                <span className="text-ink">
+                  {item.width} × {item.height} {item.aspect_ratio ? `(${item.aspect_ratio})` : ''}
+                </span>
+              </div>
+            )}
+            {item.duration_ms > 0 && (
+              <div className="flex justify-between">
+                <span>时长 / 帧率</span>
+                <span className="text-ink">
+                  {formatDuration(item.duration_ms)} {item.fps > 0 ? `· ${item.fps} fps` : ''}
+                </span>
+              </div>
+            )}
+            {(item.video_codec || item.audio_codec) && (
+              <div className="flex justify-between">
+                <span>编码</span>
+                <span className="font-mono uppercase text-ink">
+                  {[item.video_codec, item.audio_codec].filter(Boolean).join(' / ')}
+                </span>
+              </div>
+            )}
+            {item.sha256 && (
+              <div className="flex justify-between gap-2">
+                <span className="shrink-0">SHA-256</span>
+                <span className="truncate font-mono text-ink" title={item.sha256}>
+                  {item.sha256.slice(0, 16)}…
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Safe Deletion Footer */}
+          <div className="flex items-center justify-between gap-2 border-t border-hairline-soft pt-3">
+            <button type="button" className="ui-btn text-xs" onClick={() => void handleTrashOrRestore()}>
+              {item.trashed_at ? (
+                <>
+                  <RotateCcw className="h-3.5 w-3.5" /> 还原素材
+                </>
+              ) : (
+                <>
+                  <Trash2 className="h-3.5 w-3.5" /> 移入回收站
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              className="ui-btn text-xs text-rose-500 hover:border-rose-500/40 hover:bg-rose-500/10"
+              onClick={openHardDeleteConfirm}
+            >
+              彻底删除
+            </button>
+          </div>
+        </div>
+      )}
+
+      <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
+    </aside>
+  )
+}

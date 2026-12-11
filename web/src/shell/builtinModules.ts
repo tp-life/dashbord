@@ -7,6 +7,7 @@ import {
   Flame,
   FolderGit2,
   GraduationCap,
+  Images,
   LayoutGrid,
   NotebookPen,
   Rss,
@@ -87,6 +88,15 @@ export const BUILTIN_MODULES: readonly BuiltinModuleDef[] = [
     defaultEnabled: false,
     isNew: true,
     widgets: ['collect', 'collect-review'],
+  },
+  {
+    id: 'assets',
+    label: '素材',
+    sub: '多 OSS 与本机多媒体素材中心（图片、视频、音频）',
+    icon: Images,
+    group: '效率',
+    defaultEnabled: false,
+    isNew: true,
   },
   {
     id: 'rss',
