@@ -19,6 +19,7 @@ import {
   Tag as TagIcon,
   Trash2,
   X,
+  ZoomIn,
 } from 'lucide-react'
 import { formatBytes } from '../../api'
 import { useAudioPlayer } from '../../shell/audio'
@@ -39,6 +40,7 @@ import {
   type AssetTagGroup,
   type AssetView,
 } from './api'
+import { isTypingTarget, parseRatingDigitKey } from './ImageLightbox'
 
 interface Props {
   assetId: string | null
@@ -47,8 +49,11 @@ interface Props {
   tags: AssetTag[]
   collections: AssetCollection[]
   aiConfigured?: boolean
+  shortcutsDisabled?: boolean
+  syncedRating?: { id: string; rating: number } | null
   onClose: () => void
   onChanged: () => void
+  onOpenLightbox?: (item: AssetView, playUrl: string) => void
   onNotify: (msg: string, isError?: boolean) => void
   onTagCreated: (tag: AssetTag) => void
 }
@@ -60,8 +65,11 @@ export function DetailDrawer({
   tags,
   collections,
   aiConfigured,
+  shortcutsDisabled,
+  syncedRating,
   onClose,
   onChanged,
+  onOpenLightbox,
   onNotify,
   onTagCreated,
 }: Props) {
@@ -159,17 +167,26 @@ export function DetailDrawer({
     void load()
   }, [load])
 
-  const patchItem = async (patch: Record<string, unknown>, quiet = false) => {
-    if (!item) return
-    try {
-      const updated = await assetsApi.updateItem(item.id, patch)
-      setItem(updated)
-      onChanged()
-      if (!quiet) onNotify('已保存')
-    } catch (e) {
-      onNotify(e instanceof Error ? e.message : String(e), true)
-    }
-  }
+  // Keep drawer star rating in sync when rated inside ImageLightbox
+  useEffect(() => {
+    if (!syncedRating) return
+    setItem((prev) => (prev && prev.id === syncedRating.id ? { ...prev, rating: syncedRating.rating } : prev))
+  }, [syncedRating])
+
+  const patchItem = useCallback(
+    async (patch: Record<string, unknown>, quiet = false) => {
+      if (!item) return
+      try {
+        const updated = await assetsApi.updateItem(item.id, patch)
+        setItem(updated)
+        onChanged()
+        if (!quiet) onNotify('已保存')
+      } catch (e) {
+        onNotify(e instanceof Error ? e.message : String(e), true)
+      }
+    },
+    [item, onChanged, onNotify],
+  )
 
   const toggleTag = async (tagId: string) => {
     if (!item) return
@@ -343,17 +360,30 @@ export function DetailDrawer({
     }
   }
 
+  // Quick numeric star rating (0-5) for any previewed asset in the right drawer
+  useEffect(() => {
+    if (!item || shortcutsDisabled || confirmState) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isTypingTarget(e.target)) return
+      const digit = parseRatingDigitKey(e)
+      if (digit === null) return
+      e.preventDefault()
+      setItem((prev) => (prev ? { ...prev, rating: digit } : prev))
+      void patchItem({ rating: digit }, true)
+      onNotify(digit > 0 ? `已评 ${digit} 星` : '已清除星级评分')
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [item, shortcutsDisabled, confirmState, patchItem, onNotify])
+
   // Video/audio editing shortcuts: I (In), O (Out), M (Mark), J/K/L (Shuttle), Space (Play/Pause)
   const addMarkerRef = useRef(handleAddMarker)
   addMarkerRef.current = handleAddMarker
   useEffect(() => {
-    if (!item || (item.kind !== 'video' && item.kind !== 'audio')) return
+    if (!item || shortcutsDisabled || confirmState || (item.kind !== 'video' && item.kind !== 'audio')) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
-      const target = e.target as HTMLElement | null
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
-        return
-      }
+      if (isTypingTarget(e.target)) return
       const el = mediaRef.current
       if (!el) return
       const key = e.key.toLowerCase()
@@ -399,7 +429,7 @@ export function DetailDrawer({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [item, onNotify])
+  }, [item, shortcutsDisabled, confirmState, onNotify])
 
   const handleTrashOrRestore = async () => {
     if (!item) return
@@ -515,12 +545,27 @@ export function DetailDrawer({
           {/* Media Preview Stage */}
           <div className="overflow-hidden rounded-xl border border-hairline-soft bg-surface">
             {item.kind === 'image' && (
-              <div className="relative flex max-h-64 items-center justify-center bg-black/5 p-2">
+              <div
+                className="group relative flex max-h-64 cursor-zoom-in items-center justify-center bg-black/5 p-2"
+                title="点击放大预览（支持滚轮缩放与 0-5 快捷评星）"
+                onClick={() => onOpenLightbox?.(item, playUrl)}
+              >
                 <img
                   src={playUrl || item.thumb_url}
                   alt={item.title}
-                  className="max-h-60 max-w-full rounded object-contain"
+                  className="max-h-60 max-w-full rounded object-contain transition duration-150 group-hover:brightness-95"
                 />
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onOpenLightbox?.(item, playUrl)
+                  }}
+                  className="absolute right-2 top-2 flex items-center gap-1 rounded-md bg-black/60 px-2 py-1 text-[11px] text-white opacity-80 backdrop-blur-sm transition hover:bg-primary group-hover:opacity-100"
+                  title="放大预览"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" /> 放大
+                </button>
                 {item.dominant_color && (
                   <span
                     className="absolute bottom-2 right-2 h-4 w-4 rounded-full border border-white/80 shadow"
@@ -805,17 +850,21 @@ export function DetailDrawer({
                   }
                 }}
               />
-              <div className="flex shrink-0 items-center gap-0.5">
+              <div className="flex shrink-0 items-center gap-0.5" title="点击评星，或按键盘数字键 1-5 快速评星、0 清零">
                 {[1, 2, 3, 4, 5].map((r) => (
                   <button
                     key={r}
                     type="button"
                     className={`p-0.5 ${r <= item.rating ? 'text-amber-500' : 'text-muted/40 hover:text-amber-400'}`}
+                    title={`设为 ${r} 星（快捷键 ${r}）`}
                     onClick={() => void patchItem({ rating: r === item.rating ? 0 : r }, true)}
                   >
                     <Star className="h-3.5 w-3.5" fill={r <= item.rating ? 'currentColor' : 'none'} />
                   </button>
                 ))}
+                <span className="ml-1 rounded bg-surface-strong px-1 py-0.5 font-mono text-[9.5px] text-muted" title="预览时可直接按数字键 0-5 评分">
+                  0-5
+                </span>
               </div>
             </div>
             <textarea

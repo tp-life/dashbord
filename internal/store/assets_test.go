@@ -158,4 +158,44 @@ func TestAssetsStoreCRUDAndFilters(t *testing.T) {
 	if err != nil || !hydrated.HasThumb || !hydrated.HasSprite || !hydrated.HasWaveform {
 		t.Fatalf("expected cache flags hydrated: %+v err=%v", hydrated, err)
 	}
+
+	// 8. Rating filters (exact rating=0..5 and min_rating)
+	a2, _, err := st.UpsertAsset(store.Asset{
+		SourceID:  src.ID,
+		ObjectKey: "assets/rated5.png",
+		Kind:      store.AssetKindImage,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r3, r5 := 3, 5
+	if _, err := st.UpdateAsset(a1.ID, store.AssetPatch{Rating: &r3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateAsset(a2.ID, store.AssetPatch{Rating: &r5}); err != nil {
+		t.Fatal(err)
+	}
+	a3, _, err := st.UpsertAsset(store.Asset{
+		SourceID:  src.ID,
+		ObjectKey: "assets/unrated.png",
+		Kind:      store.AssetKindImage,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = a3
+
+	r0 := 0
+	unrated, tot0, err := st.ListAssets(store.AssetQuery{Rating: &r0})
+	if err != nil || tot0 != 1 || len(unrated) != 1 || unrated[0].ID != a3.ID {
+		t.Fatalf("exact rating=0 failed: total=%d len=%d err=%v", tot0, len(unrated), err)
+	}
+	only5, tot5, err := st.ListAssets(store.AssetQuery{Rating: &r5})
+	if err != nil || tot5 != 1 || len(only5) != 1 || only5[0].ID != a2.ID {
+		t.Fatalf("exact rating=5 failed: total=%d len=%d err=%v", tot5, len(only5), err)
+	}
+	atLeast3, totMin3, err := st.ListAssets(store.AssetQuery{MinRating: 3})
+	if err != nil || totMin3 != 2 || len(atLeast3) != 2 {
+		t.Fatalf("min_rating=3 failed: total=%d len=%d err=%v", totMin3, len(atLeast3), err)
+	}
 }

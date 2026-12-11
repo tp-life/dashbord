@@ -34,6 +34,7 @@ import {
   Upload,
   Wand2,
   X,
+  ZoomIn,
 } from 'lucide-react'
 import { formatBytes } from '../../api'
 import { ShellLayout } from '../../shell/Layout'
@@ -51,6 +52,7 @@ import {
   formatDuration,
   KIND_LABEL,
   LICENSE_META,
+  RATING_FILTER_OPTIONS,
   type AssetCapabilities,
   type AssetCollection,
   type AssetCounts,
@@ -65,6 +67,7 @@ import {
 } from './api'
 import { DetailDrawer } from './DetailDrawer'
 import { ExportCollectionModal } from './ExportCollectionModal'
+import { ImageLightbox } from './ImageLightbox'
 import { ImageStudioModal, loadStudioEnabled, saveStudioEnabled } from './ImageStudioModal'
 import { InsightsModal } from './InsightsModal'
 import { SourceModal } from './SourceModal'
@@ -85,6 +88,7 @@ interface AssetCardProps {
   active: boolean
   tagsById: Map<string, AssetTag>
   onSelect: () => void
+  onZoomImage?: () => void
   onToggleCheck: () => void
   onCopyUrl: () => void
   onCopyMd: () => void
@@ -97,6 +101,7 @@ function AssetGridCard({
   active,
   tagsById,
   onSelect,
+  onZoomImage,
   onToggleCheck,
   onCopyUrl,
   onCopyMd,
@@ -129,6 +134,9 @@ function AssetGridCard({
   return (
     <div
       onClick={onSelect}
+      onDoubleClick={() => {
+        if (item.kind === 'image') onZoomImage?.()
+      }}
       className={`group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border transition ${
         active
           ? 'border-primary ring-2 ring-primary/25 bg-surface'
@@ -214,6 +222,19 @@ function AssetGridCard({
 
         {/* Quick hover actions */}
         <div className="absolute bottom-2 left-2 flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
+          {item.kind === 'image' && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onZoomImage?.()
+              }}
+              className="flex items-center gap-0.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-white hover:bg-primary"
+              title="放大预览（支持滚轮缩放与 0-5 快捷评星）"
+            >
+              <ZoomIn className="h-3 w-3" /> 放大
+            </button>
+          )}
           {item.kind === 'image' && item.public_url && (
             <>
               <button
@@ -277,7 +298,15 @@ function AssetGridCard({
         </div>
         <div className="flex items-center justify-between gap-1 text-[11px] text-muted">
           <span className="truncate">{item.source_name || KIND_LABEL[item.kind]}</span>
-          <span className="shrink-0">{formatBytes(item.size_bytes)}</span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {item.rating > 0 && (
+              <span className="flex items-center gap-0.5 font-medium text-amber-500" title={`评分 ${item.rating} 星`}>
+                <Star className="h-2.5 w-2.5" fill="currentColor" />
+                {item.rating}
+              </span>
+            )}
+            <span>{formatBytes(item.size_bytes)}</span>
+          </div>
         </div>
         {item.tag_ids?.length > 0 && (
           <div className="flex flex-wrap gap-1 pt-0.5">
@@ -325,6 +354,7 @@ export function AssetsModule({ active }: { active: boolean }) {
   const [searchQ, setSearchQ] = useState('')
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([])
   const [aspectFilter, setAspectFilter] = useState('')
+  const [ratingFilter, setRatingFilter] = useState('')
   const [colorFilter, setColorFilter] = useState('')
   const [licenseFilter, setLicenseFilter] = useState('')
   const [sortBy, setSortBy] = useState('created_desc')
@@ -336,6 +366,10 @@ export function AssetsModule({ active }: { active: boolean }) {
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(false)
   const [activeAssetId, setActiveAssetId] = useState<string | null>(null)
+  const [lightboxAssetId, setLightboxAssetId] = useState<string | null>(null)
+  const [lightboxSeed, setLightboxSeed] = useState<{ item?: AssetView; playUrl?: string }>({})
+  const [syncedRating, setSyncedRating] = useState<{ id: string; rating: number } | null>(null)
+  const lightboxDirtyRef = useRef(false)
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set())
 
   // Modals & uploads
@@ -395,8 +429,16 @@ export function AssetsModule({ active }: { active: boolean }) {
       if (navMode === 'storage' && activeSourceId) {
         const res = await assetsApi.browseSource(activeSourceId, browsePrefix, false)
         setBrowseData(res)
-        setItems(res.items)
-        setTotal(res.items.length)
+        let list = res.items
+        if (ratingFilter.startsWith('eq:')) {
+          const target = Number(ratingFilter.slice(3))
+          list = list.filter((it) => (it.rating || 0) === target)
+        } else if (ratingFilter.startsWith('min:')) {
+          const min = Number(ratingFilter.slice(4))
+          list = list.filter((it) => (it.rating || 0) >= min)
+        }
+        setItems(list)
+        setTotal(list.length)
         return
       }
       setBrowseData(null)
@@ -408,6 +450,11 @@ export function AssetsModule({ active }: { active: boolean }) {
         license: licenseFilter || undefined,
         sort: sortBy,
         limit: 120,
+      }
+      if (ratingFilter.startsWith('eq:')) {
+        params.rating = Number(ratingFilter.slice(3))
+      } else if (ratingFilter.startsWith('min:')) {
+        params.min_rating = Number(ratingFilter.slice(4))
       }
       if (logicView === 'favorite') params.favorite = true
       else if (logicView === 'untagged') params.untagged = true
@@ -426,7 +473,7 @@ export function AssetsModule({ active }: { active: boolean }) {
     } finally {
       setLoading(false)
     }
-  }, [navMode, activeSourceId, browsePrefix, searchQ, selectedTagIds, aspectFilter, colorFilter, licenseFilter, sortBy, logicView, savedFilters, notify])
+  }, [navMode, activeSourceId, browsePrefix, searchQ, selectedTagIds, aspectFilter, ratingFilter, colorFilter, licenseFilter, sortBy, logicView, savedFilters, notify])
 
   useEffect(() => {
     if (!active) return
@@ -585,6 +632,8 @@ export function AssetsModule({ active }: { active: boolean }) {
     if (!name?.trim()) return
     const query: Record<string, unknown> = {}
     if (aspectFilter) query.aspect = aspectFilter
+    if (ratingFilter.startsWith('eq:')) query.rating = Number(ratingFilter.slice(3))
+    else if (ratingFilter.startsWith('min:')) query.min_rating = Number(ratingFilter.slice(4))
     if (colorFilter) query.color = colorFilter
     if (licenseFilter) query.license = licenseFilter
     if (selectedTagIds.length) query.tag_ids = selectedTagIds
@@ -597,6 +646,34 @@ export function AssetsModule({ active }: { active: boolean }) {
       notify(e instanceof Error ? e.message : String(e), true)
     }
   }
+
+  const handleLightboxRate = useCallback(
+    async (id: string, rating: number) => {
+      try {
+        const updated = await assetsApi.updateItem(id, { rating })
+        setItems((prev) => prev.map((it) => (it.id === id ? { ...it, rating: updated.rating } : it)))
+        setLightboxSeed((prev) =>
+          prev.item?.id === id ? { ...prev, item: { ...prev.item, rating: updated.rating } } : prev,
+        )
+        setSyncedRating({ id, rating: updated.rating })
+        lightboxDirtyRef.current = true
+      } catch (e) {
+        notify(e instanceof Error ? e.message : String(e), true)
+        throw e
+      }
+    },
+    [notify],
+  )
+
+  const handleCloseLightbox = useCallback(() => {
+    setLightboxAssetId(null)
+    setLightboxSeed({})
+    if (lightboxDirtyRef.current) {
+      lightboxDirtyRef.current = false
+      void loadItems()
+      void loadMeta()
+    }
+  }, [loadItems, loadMeta])
 
   const handleBatch = async (action: string, extra?: { tag_ids?: string[]; collection_id?: string; license_type?: string }) => {
     const ids = Array.from(checkedIds)
@@ -1051,6 +1128,19 @@ export function AssetsModule({ active }: { active: boolean }) {
                 ))}
               </select>
 
+              <select
+                className={`ui-input w-auto text-xs ${ratingFilter ? 'border-primary text-primary' : ''}`}
+                value={ratingFilter}
+                onChange={(e) => setRatingFilter(e.target.value)}
+                title="按星级筛选素材"
+              >
+                {RATING_FILTER_OPTIONS.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+
               <select className="ui-input w-auto text-xs" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
                 <option value="created_desc">最新入库</option>
                 <option value="updated_desc">最近更新</option>
@@ -1126,7 +1216,7 @@ export function AssetsModule({ active }: { active: boolean }) {
                     </option>
                   ))}
                 </select>
-                {(aspectFilter || colorFilter || licenseFilter || selectedTagIds.length > 0) && (
+                {(aspectFilter || ratingFilter || colorFilter || licenseFilter || selectedTagIds.length > 0) && (
                   <>
                     <button type="button" className="ui-btn text-xs" onClick={() => void handleSaveCurrentFilter()}>
                       保存为智能筛选
@@ -1136,6 +1226,7 @@ export function AssetsModule({ active }: { active: boolean }) {
                       className="text-xs text-muted hover:text-ink"
                       onClick={() => {
                         setAspectFilter('')
+                        setRatingFilter('')
                         setColorFilter('')
                         setLicenseFilter('')
                         setSelectedTagIds([])
@@ -1271,6 +1362,11 @@ export function AssetsModule({ active }: { active: boolean }) {
                         selected={checkedIds.has(it.id)}
                         tagsById={tagsById}
                         onSelect={() => setActiveAssetId(it.id)}
+                        onZoomImage={() => {
+                          setActiveAssetId(it.id)
+                          setLightboxSeed({ item: it })
+                          setLightboxAssetId(it.id)
+                        }}
                         onToggleCheck={() =>
                           setCheckedIds((prev) => {
                             const next = new Set(prev)
@@ -1299,6 +1395,13 @@ export function AssetsModule({ active }: { active: boolean }) {
                       <div
                         key={it.id}
                         onClick={() => setActiveAssetId(it.id)}
+                        onDoubleClick={() => {
+                          if (it.kind === 'image') {
+                            setActiveAssetId(it.id)
+                            setLightboxSeed({ item: it })
+                            setLightboxAssetId(it.id)
+                          }
+                        }}
                         className={`flex cursor-pointer items-center gap-3 px-3 py-2 text-xs transition ${
                           activeAssetId === it.id ? 'bg-primary-soft/50' : 'hover:bg-surface-strong'
                         }`}
@@ -1316,7 +1419,18 @@ export function AssetsModule({ active }: { active: boolean }) {
                             })
                           }
                         />
-                        <div className="h-9 w-12 shrink-0 overflow-hidden rounded bg-surface-strong">
+                        <div
+                          className={`h-9 w-12 shrink-0 overflow-hidden rounded bg-surface-strong ${it.kind === 'image' ? 'cursor-zoom-in' : ''}`}
+                          onClick={(e) => {
+                            if (it.kind === 'image') {
+                              e.stopPropagation()
+                              setActiveAssetId(it.id)
+                              setLightboxSeed({ item: it })
+                              setLightboxAssetId(it.id)
+                            }
+                          }}
+                          title={it.kind === 'image' ? '点击放大预览' : undefined}
+                        >
                           {it.thumb_url ? (
                             <img src={it.thumb_url} alt="" className="h-full w-full object-cover" />
                           ) : (
@@ -1329,6 +1443,12 @@ export function AssetsModule({ active }: { active: boolean }) {
                           <div className="truncate font-medium text-ink">{it.title}</div>
                           <div className="truncate font-mono text-[11px] text-muted">{it.object_key}</div>
                         </div>
+                        {it.rating > 0 && (
+                          <span className="flex shrink-0 items-center gap-0.5 text-amber-500" title={`评分 ${it.rating} 星`}>
+                            <Star className="h-3 w-3" fill="currentColor" />
+                            <span>{it.rating}</span>
+                          </span>
+                        )}
                         <span className="hidden shrink-0 text-muted sm:inline">{it.aspect_ratio || KIND_LABEL[it.kind]}</span>
                         <span className="hidden w-16 shrink-0 text-right font-mono text-muted md:inline">{formatDuration(it.duration_ms)}</span>
                         <span className="w-20 shrink-0 text-right text-muted">{formatBytes(it.size_bytes)}</span>
@@ -1396,15 +1516,45 @@ export function AssetsModule({ active }: { active: boolean }) {
           tags={tags}
           collections={collections}
           aiConfigured={caps?.ai_configured}
+          shortcutsDisabled={Boolean(
+            lightboxAssetId ||
+              sourceModalOpen ||
+              collModalOpen ||
+              batchTagOpen ||
+              insightsOpen ||
+              exportColl ||
+              studioFiles ||
+              creditsModal,
+          )}
+          syncedRating={syncedRating}
           onClose={() => setActiveAssetId(null)}
           onChanged={() => {
             void loadMeta()
             void loadItems()
           }}
+          onOpenLightbox={(item, playUrl) => {
+            setLightboxSeed({ item, playUrl })
+            setLightboxAssetId(item.id)
+          }}
           onNotify={notify}
           onTagCreated={(t) => setTags((prev) => (prev.some((x) => x.id === t.id) ? prev : [...prev, t]))}
         />
       </div>
+
+      {/* Fullscreen Image Lightbox with Zoom/Pan & 0-5 Numeric Rating */}
+      <ImageLightbox
+        items={items}
+        assetId={lightboxAssetId}
+        fallbackItem={lightboxSeed.item}
+        initialPlayUrl={lightboxSeed.playUrl}
+        onClose={handleCloseLightbox}
+        onSelect={(id) => {
+          setLightboxAssetId(id)
+          if (activeAssetId) setActiveAssetId(id)
+        }}
+        onRate={handleLightboxRate}
+        onNotify={notify}
+      />
 
       {/* Source Create / Edit Modal */}
       <SourceModal

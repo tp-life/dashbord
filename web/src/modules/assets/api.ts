@@ -228,6 +228,8 @@ export interface AssetFilterParams {
   aspect?: string
   color?: string
   license?: string
+  rating?: number
+  min_rating?: number
   dur_min?: number
   dur_max?: number
   untagged?: boolean
@@ -262,6 +264,19 @@ export const ASPECT_OPTIONS = [
   { id: '4:3', label: '4:3' },
   { id: '3:4', label: '3:4 竖版' },
   { id: '21:9', label: '21:9 电影' },
+]
+
+export const RATING_FILTER_OPTIONS = [
+  { id: '', label: '全部星级' },
+  { id: 'eq:5', label: '★★★★★ 5 星' },
+  { id: 'min:4', label: '★★★★☆ 4 星及以上' },
+  { id: 'min:3', label: '★★★☆☆ 3 星及以上' },
+  { id: 'eq:4', label: '★★★★☆ 仅 4 星' },
+  { id: 'eq:3', label: '★★★☆☆ 仅 3 星' },
+  { id: 'eq:2', label: '★★☆☆☆ 仅 2 星' },
+  { id: 'eq:1', label: '★☆☆☆☆ 仅 1 星' },
+  { id: 'min:1', label: '已评分 (1-5 星)' },
+  { id: 'eq:0', label: '未评分 (0 星)' },
 ]
 
 export const COLOR_SWATCHES = [
@@ -315,6 +330,8 @@ function buildQuery(params: AssetFilterParams): string {
   if (params.aspect) q.set('aspect', params.aspect)
   if (params.color) q.set('color', params.color)
   if (params.license) q.set('license', params.license)
+  if (params.rating !== undefined && params.rating >= 0 && params.rating <= 5) q.set('rating', String(params.rating))
+  if (params.min_rating !== undefined && params.min_rating > 0 && params.min_rating <= 5) q.set('min_rating', String(params.min_rating))
   if (params.dur_min) q.set('dur_min', String(params.dur_min))
   if (params.dur_max) q.set('dur_max', String(params.dur_max))
   if (params.untagged) q.set('untagged', '1')

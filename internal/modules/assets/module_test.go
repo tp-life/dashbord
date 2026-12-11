@@ -670,6 +670,62 @@ func TestAssetsAnalyticsDuplicatesAndSafeMerge(t *testing.T) {
 	}
 }
 
+func TestAssetsRatingFilterHTTP(t *testing.T) {
+	router, st, dir := newTestRouter(t)
+	src, err := st.CreateAssetSource(store.AssetSource{
+		Name:          "本地素材",
+		Kind:          store.AssetSourceLocal,
+		LocalRootPath: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a0, _, _ := st.UpsertAsset(store.Asset{SourceID: src.ID, ObjectKey: "r0.png", Kind: store.AssetKindImage}, nil)
+	a3, _, _ := st.UpsertAsset(store.Asset{SourceID: src.ID, ObjectKey: "r3.png", Kind: store.AssetKindImage}, nil)
+	a5, _, _ := st.UpsertAsset(store.Asset{SourceID: src.ID, ObjectKey: "r5.png", Kind: store.AssetKindImage}, nil)
+
+	// Patch ratings via HTTP
+	for id, score := range map[string]int{a3.ID: 3, a5.ID: 5} {
+		body, _ := json.Marshal(map[string]int{"rating": score})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/assets/items/"+id, bytes.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("patch rating %d: %d %s", score, rec.Code, rec.Body.String())
+		}
+	}
+
+	queryIDs := func(qs string) []string {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/assets/items?"+qs, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", qs, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Items []assets.AssetView `json:"items"`
+			Total int                `json:"total"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		ids := make([]string, len(out.Items))
+		for i, it := range out.Items {
+			ids[i] = it.ID
+		}
+		return ids
+	}
+
+	if got := queryIDs("rating=0"); len(got) != 1 || got[0] != a0.ID {
+		t.Fatalf("rating=0 got %v, want [%s]", got, a0.ID)
+	}
+	if got := queryIDs("rating=5"); len(got) != 1 || got[0] != a5.ID {
+		t.Fatalf("rating=5 got %v, want [%s]", got, a5.ID)
+	}
+	if got := queryIDs("min_rating=3"); len(got) != 2 {
+		t.Fatalf("min_rating=3 got %v, want 2 items", got)
+	}
+	if got := queryIDs("min_rating=4"); len(got) != 1 || got[0] != a5.ID {
+		t.Fatalf("min_rating=4 got %v, want [%s]", got, a5.ID)
+	}
+}
+
 func itoa(n int) string {
 	return string(bytes.TrimSpace([]byte(func() string {
 		b, _ := json.Marshal(n)

@@ -247,6 +247,8 @@ type AssetQuery struct {
 	AspectRatio  string
 	Color        string
 	LicenseType  string
+	Rating       *int // exact match 0..5 when non-nil
+	MinRating    int  // minimum rating 1..5 when > 0
 	DurMinMs     int64
 	DurMaxMs     int64
 	Untagged     bool
@@ -1644,6 +1646,14 @@ func (s *Store) ListAssets(q AssetQuery) ([]Asset, int, error) {
 	if q.LicenseType != "" && validAssetLicense(q.LicenseType) {
 		where = append(where, `a.license_type = ?`)
 		args = append(args, q.LicenseType)
+	}
+	if q.Rating != nil && *q.Rating >= 0 && *q.Rating <= 5 {
+		where = append(where, `a.rating = ?`)
+		args = append(args, *q.Rating)
+	}
+	if q.MinRating > 0 && q.MinRating <= 5 {
+		where = append(where, `a.rating >= ?`)
+		args = append(args, q.MinRating)
 	}
 	if q.DurMinMs > 0 {
 		where = append(where, `a.duration_ms >= ?`)

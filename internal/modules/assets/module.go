@@ -817,6 +817,13 @@ func (m *Module) handleListItems(w http.ResponseWriter, r *http.Request) {
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	durMin, _ := strconv.ParseInt(q.Get("dur_min"), 10, 64)
 	durMax, _ := strconv.ParseInt(q.Get("dur_max"), 10, 64)
+	minRating, _ := strconv.Atoi(q.Get("min_rating"))
+	var exactRating *int
+	if raw := strings.TrimSpace(q.Get("rating")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 0 && v <= 5 {
+			exactRating = &v
+		}
+	}
 
 	items, total, err := m.st.ListAssets(store.AssetQuery{
 		Q:            q.Get("q"),
@@ -828,6 +835,8 @@ func (m *Module) handleListItems(w http.ResponseWriter, r *http.Request) {
 		AspectRatio:  q.Get("aspect"),
 		Color:        q.Get("color"),
 		LicenseType:  q.Get("license"),
+		Rating:       exactRating,
+		MinRating:    minRating,
 		DurMinMs:     durMin,
 		DurMaxMs:     durMax,
 		Untagged:     q.Get("untagged") == "1" || q.Get("untagged") == "true",
