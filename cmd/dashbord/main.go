@@ -32,6 +32,7 @@ import (
 	"dashbord/internal/integrations"
 	"dashbord/internal/integrations/proxyd"
 	"dashbord/internal/integrations/tailscale"
+	assetsmod "dashbord/internal/modules/assets"
 	"dashbord/internal/modules/codelab"
 	collectmod "dashbord/internal/modules/collect"
 	"dashbord/internal/modules/deploy"
@@ -243,6 +244,12 @@ func main() {
 	}
 	notesMod.Collect = collectMod
 
+	// 素材中心: multi-OSS & local volume creative asset library.
+	assetsMod := assetsmod.New(st, cfg.DataDir)
+	assetsMod.Events = bus
+	assetsMod.AI = aiSvc
+	assetsMod.LocalAllowed = func() bool { return caps.Available(features.CapLocalServices) }
+
 	practiceMod := practice.New(st, bus, aiSvc, notesMod, cfg.DataDir)
 	codelabMod := codelab.New(st, bus, aiSvc, notesMod, cfg.DataDir)
 	devtoolsMod := devtools.New(st, bus, aiSvc)
@@ -330,9 +337,10 @@ func main() {
 	featReg.Bind("hot", hotMod)
 	featReg.Bind("devtools", devtoolsMod)
 	featReg.Bind("collect", collectMod)
+	featReg.Bind("assets", assetsMod)
 	featReg.StartEnabled()
 
-	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, collectMod)
+	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, collectMod, assetsMod)
 	work.ProxyResolver = integSet.ProxyResolver
 	work.FeatureEnabled = func(id string) bool {
 		if id == "local" {
@@ -391,6 +399,7 @@ func main() {
 	syncMod.Register(syncadapters.NewDevtoolsAdapter(st))
 	syncMod.Register(syncadapters.NewConnectorsAdapter(st))
 	syncMod.Register(syncadapters.NewCollectAdapter(st))
+	syncMod.Register(syncadapters.NewAssetsAdapter(st))
 	syncMod.Start()
 
 	srv := core.New(st,
@@ -408,6 +417,7 @@ func main() {
 		codelabMod,
 		devtoolsMod,
 		collectMod,
+		assetsMod,
 		frpMod,
 		aiSvc,
 		connectors,

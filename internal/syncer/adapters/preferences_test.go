@@ -295,6 +295,52 @@ func TestPreferencesUnconfiguredDeviceDoesNotClobberAndOfflineNewerWins(t *testi
 	}
 }
 
+func TestPreferencesNotesImageStoreAssetSourceSync(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Preferences: true}
+	devA := newPrefsTestDevice(t, be, "Mac-A", mods)
+	devB := newPrefsTestDevice(t, be, "Mac-B", mods)
+	ctx := context.Background()
+
+	// Device A points notes image_store to an Assets OSS source (weak cross-module ref).
+	nsA, _ := devA.st.GetNotesSettings()
+	nsA.ImageStore = store.ImageStore{
+		Type:          store.ImageStoreAssetSource,
+		AssetSourceID: "weak-asset-source-id-123",
+		Prefix:        "notes/{yyyy}/{mm}/",
+	}
+	if err := devA.st.SaveNotesSettings(nsA); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	nsB, err := devB.st.GetNotesSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nsB.ImageStore.Type != store.ImageStoreAssetSource || nsB.ImageStore.AssetSourceID != "weak-asset-source-id-123" {
+		t.Fatalf("device B did not receive asset_source notes image_store: %+v", nsB.ImageStore)
+	}
+
+	// Second sync must upload 0 bytes (no re-emit).
+	be.ResetStats()
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 bytes on second sync, got %d", be.UploadedBytes)
+	}
+}
+
 func TestPreferencesSSHKeysGitAccountsAndLegacyModuleIgnore(t *testing.T) {
 	be := syncer.NewMemoryBackend()
 	mods := store.SyncModules{Preferences: true, Hosts: true, Projects: true}

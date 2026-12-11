@@ -128,6 +128,20 @@ func DefaultCatalog() []Feature {
 			},
 		},
 		{
+			ID:             "assets",
+			Title:          "素材中心",
+			Group:          "效率",
+			Desc:           "多 OSS 与本机多媒体素材库（图片、视频、音频）",
+			DefaultEnabled: false,
+			IsNew:          true,
+			HasWidgets:     true,
+			Affects: []string{
+				"多 OSS 扫描、上传与媒体预览缓存入口隐藏（已索引元数据与远端文件不受影响）",
+				"笔记、收藏与项目中的素材中心联动入口隐藏",
+				"工作台「最近素材」「素材存储概览」组件隐藏",
+			},
+		},
+		{
 			ID:             "rss",
 			Title:          "阅读",
 			Group:          "信息",

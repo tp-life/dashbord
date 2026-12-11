@@ -155,6 +155,17 @@ CREATE TABLE IF NOT EXISTS devtools_github_cache (
 	poll_interval INTEGER NOT NULL DEFAULT 600,
 	fetched_at    INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS asset_media_cache (
+	asset_id         TEXT PRIMARY KEY,
+	fingerprint      TEXT NOT NULL DEFAULT '',
+	thumb_rel        TEXT NOT NULL DEFAULT '',
+	sprite_rel       TEXT NOT NULL DEFAULT '',
+	sprite_meta_json TEXT NOT NULL DEFAULT '{}',
+	waveform_json    TEXT NOT NULL DEFAULT '[]',
+	byte_size        INTEGER NOT NULL DEFAULT 0,
+	last_accessed_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_asset_media_cache_lru ON asset_media_cache(last_accessed_at);
 `
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()

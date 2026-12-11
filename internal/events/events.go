@@ -64,6 +64,8 @@ const (
 	TypeDevtoolsChanged = "devtools.changed"
 	// TypeCollectChanged is a live-only notice that 收藏 items, tags or files changed.
 	TypeCollectChanged = "collect.changed"
+	// TypeAssetsChanged is a live-only notice that 素材中心 sources, items, tags, collections or markers changed.
+	TypeAssetsChanged = "assets.changed"
 
 	// Frontend plugins. *.changed are live-only: the plugin list / a plugin's KV changed (locally,
 	// from another tab or from sync). plugin.notify and plugin.activity go to the activity feed.

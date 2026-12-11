@@ -19,6 +19,7 @@ import {
   Heading2,
   Heading3,
   ImageIcon,
+  Images,
   Link2,
   List,
   ListChecks,
@@ -125,6 +126,8 @@ export function slashItems(extra: {
   insertArticle?: (editor: Editor, range: Range, mode: 'quote' | 'summary') => void
   /** Collect integration: pick a collect item and embed it as a block. */
   insertCollect?: (editor: Editor, range: Range) => void
+  /** Assets integration: pick an image/video/audio/file from 素材中心. */
+  insertAsset?: (editor: Editor, range: Range) => void
   /** Self-warning integration: create a linked warning and insert a warning block (hidden on locked notes). */
   insertWarning?: (editor: Editor, range: Range) => void
   /** Practice integration: generate candidate knowledge cards from selected/current text. */
@@ -450,6 +453,16 @@ export function slashItems(extra: {
       },
     )
   }
+  if (extra.insertAsset)
+    items.push({
+      id: 'asset',
+      title: '素材中心',
+      hint: '从素材中心挑选图片、视频或音频插入（支持 CDN 预设）',
+      icon: Images,
+      keywords: 'asset assets media sucai tuchuang oss 素材 素材中心 图床 图片 视频 音频',
+      group: '媒体与引用',
+      run: extra.insertAsset,
+    })
   if (extra.insertCollect)
     items.push({
       id: 'collect',

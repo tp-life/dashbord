@@ -28,10 +28,17 @@ import (
 // ErrNotConfigured means no API key has been saved yet.
 var ErrNotConfigured = errors.New("还没有配置 AI 模型：请在「面板设置 → AI 模型」里填写模型服务和 API Key")
 
+// ImagePart attaches a base64-encoded image to a user message for multimodal vision models.
+type ImagePart struct {
+	MediaType  string `json:"media_type"`  // image/jpeg | image/png | image/webp | image/gif
+	Base64Data string `json:"base64_data"` // raw standard base64 (without data: prefix)
+}
+
 // Message is one turn of a conversation.
 type Message struct {
-	Role    string `json:"role"` // user | assistant
-	Content string `json:"content"`
+	Role    string      `json:"role"` // user | assistant
+	Content string      `json:"content"`
+	Images  []ImagePart `json:"images,omitempty"`
 }
 
 // Request is one generation.
@@ -152,11 +159,27 @@ func (s *Service) streamAnthropic(ctx context.Context, cfg store.AISettings, req
 
 	msgs := make([]anthropic.BetaMessageParam, 0, len(req.Messages))
 	for _, m := range req.Messages {
-		block := anthropic.NewBetaTextBlock(m.Content)
+		blocks := make([]anthropic.BetaContentBlockParamUnion, 0, len(m.Images)+1)
+		for _, img := range m.Images {
+			if img.Base64Data == "" {
+				continue
+			}
+			mt := img.MediaType
+			if mt == "" {
+				mt = "image/jpeg"
+			}
+			blocks = append(blocks, anthropic.NewBetaImageBlock(anthropic.BetaBase64ImageSourceParam{
+				Data:      img.Base64Data,
+				MediaType: anthropic.BetaBase64ImageSourceMediaType(mt),
+			}))
+		}
+		if m.Content != "" || len(blocks) == 0 {
+			blocks = append(blocks, anthropic.NewBetaTextBlock(m.Content))
+		}
 		if m.Role == "assistant" {
-			msgs = append(msgs, anthropic.BetaMessageParam{OfAssistant: &anthropic.BetaAssistantMessageParam{Content: []anthropic.BetaContentBlockParamUnion{block}}})
+			msgs = append(msgs, anthropic.BetaMessageParam{OfAssistant: &anthropic.BetaAssistantMessageParam{Content: blocks}})
 		} else {
-			msgs = append(msgs, anthropic.NewBetaUserMessage(block))
+			msgs = append(msgs, anthropic.NewBetaUserMessage(blocks...))
 		}
 	}
 	params := anthropic.BetaMessageNewParams{
@@ -231,7 +254,7 @@ func anthropicErr(err error) error {
 func (s *Service) streamOpenAI(ctx context.Context, cfg store.AISettings, req Request, onDelta func(string)) (Result, error) {
 	type msg struct {
 		Role    string `json:"role"`
-		Content string `json:"content"`
+		Content any    `json:"content"`
 	}
 	msgs := []msg{}
 	if req.System != "" {
@@ -242,7 +265,30 @@ func (s *Service) streamOpenAI(ctx context.Context, cfg store.AISettings, req Re
 		if m.Role == "assistant" {
 			role = "assistant"
 		}
-		msgs = append(msgs, msg{role, m.Content})
+		if len(m.Images) > 0 && role == "user" {
+			parts := make([]map[string]any, 0, len(m.Images)+1)
+			for _, img := range m.Images {
+				if img.Base64Data == "" {
+					continue
+				}
+				mt := img.MediaType
+				if mt == "" {
+					mt = "image/jpeg"
+				}
+				parts = append(parts, map[string]any{
+					"type": "image_url",
+					"image_url": map[string]string{
+						"url": fmt.Sprintf("data:%s;base64,%s", mt, img.Base64Data),
+					},
+				})
+			}
+			if m.Content != "" {
+				parts = append(parts, map[string]any{"type": "text", "text": m.Content})
+			}
+			msgs = append(msgs, msg{role, parts})
+		} else {
+			msgs = append(msgs, msg{role, m.Content})
+		}
 	}
 	body, _ := json.Marshal(map[string]any{"model": cfg.Model, "messages": msgs, "stream": true, "max_tokens": min(req.MaxTokens, 8192)})
 	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.BaseURL+"/chat/completions", bytes.NewReader(body))

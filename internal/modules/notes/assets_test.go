@@ -133,3 +133,77 @@ func TestExpandPrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestNotesImageStoreAssetSource(t *testing.T) {
+	_, st, h := newTestModule(t)
+
+	var uploadedPath string
+	s3srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			uploadedPath = r.URL.Path
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer s3srv.Close()
+
+	src, err := st.CreateAssetSource(store.AssetSource{
+		Name:            "公共图床桶",
+		Kind:            store.AssetSourceS3,
+		Endpoint:        s3srv.URL,
+		Region:          "auto",
+		Bucket:          "blog-img",
+		AccessKey:       "AK",
+		SecretKey:       "SK",
+		PathStyle:       true,
+		PublicBase:      "https://cdn.example.com",
+		AllowedPrefixes: []string{"notes/"},
+		UploadPrefix:    "notes/{yyyy}/",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Save notes settings pointing to this asset_source.
+	payload := `{"theme":"default","code_theme":"github","width":"normal","image_store":{"type":"asset_source","asset_source_id":"` + src.ID + `","prefix":"notes/{yyyy}/"}}`
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/notes/settings", strings.NewReader(payload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save asset_source image_store: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Upload a PNG via notes image endpoint; must upload to OSS AND register in assets with origin="notes".
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("file", "shot.png")
+	_, _ = fw.Write(probePNG)
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/notes/assets", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upload via asset_source failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "https://cdn.example.com/notes/") || uploadedPath == "" {
+		t.Fatalf("expected CDN URL & S3 PUT, body=%s uploadedPath=%q", rec.Body.String(), uploadedPath)
+	}
+
+	list, total, err := st.ListAssets(store.AssetQuery{SourceID: src.ID, Limit: 10})
+	if err != nil || total != 1 || list[0].Origin != "notes" || list[0].Width != 1 || list[0].Height != 1 {
+		t.Fatalf("expected asset registered with origin=notes and 1x1 dims, got total=%d list=%+v err=%v", total, list, err)
+	}
+
+	// Weak reference tolerance (AGENTS.md 1.2-3): deleting the asset source must not block later typography edits.
+	if err := st.DeleteAssetSource(src.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	payload2 := `{"theme":"serif","code_theme":"github","width":"wide","image_store":{"type":"asset_source","asset_source_id":"` + src.ID + `","prefix":"notes/{yyyy}/"}}`
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/notes/settings", strings.NewReader(payload2)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("updating typography with dangling weak asset_source_id must succeed, got %d %s", rec.Code, rec.Body.String())
+	}
+}

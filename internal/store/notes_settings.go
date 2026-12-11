@@ -10,13 +10,16 @@ import (
 
 // Image storage backends for note images.
 const (
-	ImageStoreLocal = "local" // files under the data dir, served by the panel
-	ImageStoreS3    = "s3"    // any S3-compatible object storage (COS, OSS, R2, Kodo, AWS, MinIO)
+	ImageStoreLocal       = "local"        // files under the data dir, served by the panel
+	ImageStoreS3          = "s3"           // any S3-compatible object storage (COS, OSS, R2, Kodo, AWS, MinIO)
+	ImageStoreAssetSource = "asset_source" // reuse a configured OSS source from the Assets module (weak ref)
 )
 
 // ImageStore is where uploaded note images go. SecretKey is never sent to the browser.
 type ImageStore struct {
 	Type string `json:"type"`
+	// AssetSourceID references asset_sources.id (weak cross-module reference) when Type == "asset_source".
+	AssetSourceID string `json:"asset_source_id,omitempty"`
 	// Provider is a UI preset (aws | r2 | cos | oss | kodo | minio | custom); the fields below are
 	// what is actually used.
 	Provider  string `json:"provider"`

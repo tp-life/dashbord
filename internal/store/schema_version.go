@@ -18,7 +18,7 @@ import (
 //
 // The version lives in the SQLite file header, not in app_settings: it describes this file's
 // migration state, so it is never synced (AGENTS.md §1.1, option 3).
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // ErrSchemaTooNew is returned by Open when the database was migrated by a newer Dashbord.
 var ErrSchemaTooNew = errors.New("数据库由更新版本的 Dashbord 迁移过")

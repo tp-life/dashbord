@@ -8,6 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"net/http"
 	"os"
@@ -17,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 	"dashbord/internal/objstore"
 	"dashbord/internal/store"
@@ -71,6 +76,40 @@ func s3Client(is store.ImageStore) (*objstore.Client, error) {
 	})
 }
 
+func s3ClientFromAssetSource(src store.AssetSource) (*objstore.Client, error) {
+	if src.Kind != store.AssetSourceS3 {
+		return nil, errors.New("所选素材源不是 S3/OSS 对象存储")
+	}
+	if src.ReadOnly {
+		return nil, errors.New("所选素材源为只读模式，无法作为笔记图床上传")
+	}
+	return objstore.New(objstore.Config{
+		Endpoint:   src.Endpoint,
+		Region:     src.Region,
+		Bucket:     src.Bucket,
+		AccessKey:  src.AccessKey,
+		SecretKey:  src.SecretKey,
+		PathStyle:  src.PathStyle,
+		PublicACL:  src.PublicACL,
+		PublicBase: src.PublicBase,
+	})
+}
+
+func resolveAssetSourceKey(src store.AssetSource, customPrefix, name string) (string, error) {
+	tpl := strings.TrimSpace(customPrefix)
+	if tpl == "" {
+		tpl = strings.TrimSpace(src.UploadPrefix)
+	}
+	if tpl == "" {
+		tpl = "notes/{yyyy}/{mm}/"
+	}
+	key := store.NormalizeAssetObjectKey(expandPrefix(tpl, time.Now()) + name)
+	if !src.AllowsKey(key) {
+		return "", fmt.Errorf("上传路径 %q 不在素材源「%s」的前缀白名单内，请调整笔记图床路径前缀", key, src.Name)
+	}
+	return key, nil
+}
+
 // storeImage saves an image with the configured backend and returns the URL to embed.
 func (m *Module) storeImage(ctx context.Context, data []byte) (string, error) {
 	ext, err := sniffImage(data)
@@ -81,6 +120,52 @@ func (m *Module) storeImage(ctx context.Context, data []byte) (string, error) {
 	ns, err := m.st.GetNotesSettings()
 	if err != nil {
 		return "", err
+	}
+	if ns.ImageStore.Type == store.ImageStoreAssetSource {
+		src, err := m.st.GetAssetSource(strings.TrimSpace(ns.ImageStore.AssetSourceID), true)
+		if err != nil {
+			return "", fmt.Errorf("关联的素材中心存储源不存在或已删除，请在笔记设置中重新选择")
+		}
+		c, err := s3ClientFromAssetSource(src)
+		if err != nil {
+			return "", err
+		}
+		key, err := resolveAssetSourceKey(src, ns.ImageStore.Prefix, name)
+		if err != nil {
+			return "", err
+		}
+		if err := c.Put(ctx, key, data, extType[ext]); err != nil {
+			return "", err
+		}
+		sum := sha256.Sum256(data)
+		var w, h int
+		if cfg, _, decErr := image.DecodeConfig(bytes.NewReader(data)); decErr == nil {
+			w, h = cfg.Width, cfg.Height
+		}
+		metaStatus := store.AssetMetaPending
+		if w > 0 && h > 0 {
+			metaStatus = store.AssetMetaReady
+		}
+		_, _, _ = m.st.UpsertAsset(store.Asset{
+			SourceID:    src.ID,
+			ObjectKey:   key,
+			Kind:        store.AssetKindImage,
+			Title:       name,
+			Filename:    name,
+			MimeType:    extType[ext],
+			SizeBytes:   int64(len(data)),
+			SHA256:      hex.EncodeToString(sum[:]),
+			Width:       w,
+			Height:      h,
+			AspectRatio: store.ClassifyAspectRatio(w, h),
+			LicenseType: store.AssetLicenseOwned,
+			Origin:      "notes",
+			MetaStatus:  metaStatus,
+		}, nil)
+		if m.Events != nil {
+			m.Events.Publish(events.Event{Type: events.TypeAssetsChanged, Source: "notes", Summary: "笔记上传配图已登记至素材中心"})
+		}
+		return c.PublicURL(key), nil
 	}
 	if ns.ImageStore.Type == store.ImageStoreS3 {
 		c, err := s3Client(ns.ImageStore)
@@ -193,7 +278,7 @@ func (m *Module) mergeSecret(in *store.ImageStore) {
 	}
 }
 
-func validateSettings(ns *store.NotesSettings) error {
+func (m *Module) validateSettings(ns *store.NotesSettings, prev *store.NotesSettings) error {
 	if !ValidTheme(ns.Theme) {
 		return fmt.Errorf("未知主题: %s", ns.Theme)
 	}
@@ -209,6 +294,21 @@ func validateSettings(ns *store.NotesSettings) error {
 		if _, err := s3Client(ns.ImageStore); err != nil {
 			return err
 		}
+	case store.ImageStoreAssetSource:
+		ns.ImageStore.AssetSourceID = strings.TrimSpace(ns.ImageStore.AssetSourceID)
+		if ns.ImageStore.AssetSourceID == "" {
+			return errors.New("请选择素材中心的一个可写 OSS 存储源")
+		}
+		// Weak cross-module reference (AGENTS.md 1.2-3): validate target only when newly selected or changed.
+		if prev == nil || prev.ImageStore.Type != store.ImageStoreAssetSource || prev.ImageStore.AssetSourceID != ns.ImageStore.AssetSourceID {
+			src, err := m.st.GetAssetSource(ns.ImageStore.AssetSourceID, true)
+			if err != nil {
+				return errors.New("所选素材中心存储源不存在")
+			}
+			if _, err := s3ClientFromAssetSource(src); err != nil {
+				return err
+			}
+		}
 	default:
 		return fmt.Errorf("未知图床类型: %s", ns.ImageStore.Type)
 	}
@@ -222,7 +322,12 @@ func (m *Module) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.mergeSecret(&ns.ImageStore)
-	if err := validateSettings(&ns); err != nil {
+	prev, prevErr := m.st.GetNotesSettings()
+	var prevPtr *store.NotesSettings
+	if prevErr == nil {
+		prevPtr = &prev
+	}
+	if err := m.validateSettings(&ns, prevPtr); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -245,15 +350,39 @@ func (m *Module) handleTestStore(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	m.mergeSecret(&is)
-	c, err := s3Client(is)
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, err)
-		return
+	var (
+		c   *objstore.Client
+		key string
+		err error
+	)
+	probeName := "dashbord-probe-" + fmt.Sprint(time.Now().UnixNano()) + ".png"
+	if is.Type == store.ImageStoreAssetSource {
+		src, sErr := m.st.GetAssetSource(strings.TrimSpace(is.AssetSourceID), true)
+		if sErr != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, errors.New("所选素材中心存储源不存在"))
+			return
+		}
+		c, err = s3ClientFromAssetSource(src)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, err)
+			return
+		}
+		key, err = resolveAssetSourceKey(src, is.Prefix, probeName)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, err)
+			return
+		}
+	} else {
+		m.mergeSecret(&is)
+		c, err = s3Client(is)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, err)
+			return
+		}
+		key = expandPrefix(is.Prefix, time.Now()) + probeName
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	key := expandPrefix(is.Prefix, time.Now()) + "dashbord-probe-" + fmt.Sprint(time.Now().UnixNano()) + ".png"
 	if err := c.Put(ctx, key, probePNG, "image/png"); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, fmt.Errorf("上传失败: %w", err))
 		return

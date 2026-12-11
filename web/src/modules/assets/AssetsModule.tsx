@@ -1,0 +1,1724 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  BarChart3,
+  BookmarkCheck,
+  Check,
+  CheckSquare,
+  ChevronRight,
+  Cloud,
+  Copy,
+  File as FileIcon,
+  Film,
+  Folder,
+  FolderOpen,
+  FolderOutput,
+  HardDrive,
+  Headphones,
+  Image as ImageIcon,
+  Images,
+  Inbox,
+  LayoutGrid,
+  List,
+  Loader2,
+  Music,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+  Tag as TagIcon,
+  Trash2,
+  Upload,
+  Wand2,
+  X,
+  ZoomIn,
+} from 'lucide-react'
+import { formatBytes } from '../../api'
+import { ShellLayout } from '../../shell/Layout'
+import { useShell } from '../../shell/context'
+import { useLiveEvent } from '../../shell/live'
+import { LOCATION_EVENT } from '../../shell/hash'
+import { useAudioPlayer } from '../../shell/audio'
+import { copyText, COPY_FAILED } from '../../ui/clipboard'
+import { Dialog, Field } from '../../ui/forms'
+import { EmptyState, Notice, Segmented } from '../../ui/kit'
+import {
+  ASPECT_OPTIONS,
+  assetsApi,
+  COLOR_SWATCHES,
+  formatDuration,
+  KIND_LABEL,
+  LICENSE_META,
+  RATING_FILTER_OPTIONS,
+  type AssetCapabilities,
+  type AssetCollection,
+  type AssetCounts,
+  type AssetKind,
+  type AssetLicense,
+  type AssetSavedFilter,
+  type AssetSource,
+  type AssetTag,
+  type AssetTagGroup,
+  type AssetView,
+  type BrowseResult,
+} from './api'
+import { DetailDrawer } from './DetailDrawer'
+import { ExportCollectionModal } from './ExportCollectionModal'
+import { ImageLightbox } from './ImageLightbox'
+import { ImageStudioModal, loadStudioEnabled, saveStudioEnabled } from './ImageStudioModal'
+import { InsightsModal } from './InsightsModal'
+import { SourceModal } from './SourceModal'
+
+type NavMode = 'logic' | 'storage'
+type LogicView =
+  | 'all'
+  | 'favorite'
+  | 'untagged'
+  | 'trashed'
+  | `kind:${AssetKind}`
+  | `collection:${string}`
+  | `filter:${string}`
+
+interface AssetCardProps {
+  item: AssetView
+  selected: boolean
+  active: boolean
+  tagsById: Map<string, AssetTag>
+  onSelect: () => void
+  onZoomImage?: () => void
+  onToggleCheck: () => void
+  onCopyUrl: () => void
+  onCopyMd: () => void
+  onPlayAudio: () => void
+}
+
+function AssetGridCard({
+  item,
+  selected,
+  active,
+  tagsById,
+  onSelect,
+  onZoomImage,
+  onToggleCheck,
+  onCopyUrl,
+  onCopyMd,
+  onPlayAudio,
+}: AssetCardProps) {
+  const [scrubIdx, setScrubIdx] = useState<number | null>(null)
+  const [imgErr, setImgErr] = useState(false)
+
+  // 4x3 sprite sheet hover scrub
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (item.kind !== 'video' || !item.has_sprite) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    const pct = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / rect.width))
+    setScrubIdx(Math.floor(pct * 12))
+  }
+
+  const spriteStyle = useMemo(() => {
+    if (scrubIdx === null || !item.sprite_url) return undefined
+    const col = scrubIdx % 4
+    const row = Math.floor(scrubIdx / 4)
+    return {
+      backgroundImage: `url(${item.sprite_url})`,
+      backgroundSize: '400% 300%',
+      backgroundPosition: `${(col / 3) * 100}% ${(row / 2) * 100}%`,
+    }
+  }, [scrubIdx, item.sprite_url])
+
+  const lic = LICENSE_META[item.license_type || 'unknown']
+
+  return (
+    <div
+      onClick={onSelect}
+      onDoubleClick={() => {
+        if (item.kind === 'image') onZoomImage?.()
+      }}
+      className={`group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border transition ${
+        active
+          ? 'border-primary ring-2 ring-primary/25 bg-surface'
+          : selected
+            ? 'border-primary/70 bg-primary-soft/20'
+            : 'border-hairline-soft bg-surface hover:border-hairline-strong'
+      }`}
+    >
+      {/* Visual thumbnail box */}
+      <div
+        className="relative aspect-[16/10] w-full overflow-hidden bg-surface-strong"
+        onMouseMove={handleMouseMove}
+        onMouseLeave={() => setScrubIdx(null)}
+      >
+        {scrubIdx !== null && spriteStyle ? (
+          <div className="h-full w-full bg-no-repeat" style={spriteStyle} />
+        ) : item.thumb_url && !imgErr ? (
+          <img
+            src={item.thumb_url}
+            alt={item.title}
+            loading="lazy"
+            onError={() => setImgErr(true)}
+            className="h-full w-full object-cover transition duration-200 group-hover:scale-[1.02]"
+          />
+        ) : (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-muted">
+            {item.kind === 'video' ? (
+              <Film className="h-7 w-7 opacity-60" />
+            ) : item.kind === 'audio' ? (
+              <Music className="h-7 w-7 text-primary/70" />
+            ) : item.kind === 'image' ? (
+              <ImageIcon className="h-7 w-7 opacity-60" />
+            ) : (
+              <FileIcon className="h-7 w-7 opacity-60" />
+            )}
+            <span className="text-[11px] uppercase opacity-70">{item.filename.split('.').pop()}</span>
+          </div>
+        )}
+
+        {/* Top-left checkbox + aspect ratio */}
+        <div className="absolute left-2 top-2 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onToggleCheck()
+            }}
+            className={`flex h-5 w-5 items-center justify-center rounded border backdrop-blur-sm transition ${
+              selected
+                ? 'border-primary bg-primary text-white opacity-100'
+                : 'border-white/60 bg-black/35 text-white opacity-0 group-hover:opacity-100'
+            }`}
+            title="选择"
+          >
+            {selected && <Check className="h-3.5 w-3.5" />}
+          </button>
+          {item.aspect_ratio && (
+            <span className="rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">
+              {item.aspect_ratio}
+            </span>
+          )}
+        </div>
+
+        {/* Top-right favorite / license */}
+        <div className="absolute right-2 top-2 flex items-center gap-1">
+          {item.favorite && (
+            <span className="rounded-full bg-black/55 p-1 text-amber-400">
+              <Star className="h-3 w-3" fill="currentColor" />
+            </span>
+          )}
+          {item.license_type === 'attribution' && (
+            <span className="rounded bg-amber-500/90 px-1.5 py-0.5 text-[10px] font-medium text-white">需署名</span>
+          )}
+        </div>
+
+        {/* Bottom-right duration / fps */}
+        {(item.duration_ms > 0 || item.fps > 0) && (
+          <div className="absolute bottom-2 right-2 rounded bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-white backdrop-blur-sm">
+            {formatDuration(item.duration_ms)}
+            {item.fps > 0 ? ` · ${Math.round(item.fps)}fps` : ''}
+          </div>
+        )}
+
+        {/* Quick hover actions */}
+        <div className="absolute bottom-2 left-2 flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
+          {item.kind === 'image' && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onZoomImage?.()
+              }}
+              className="flex items-center gap-0.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-white hover:bg-primary"
+              title="放大预览（支持滚轮缩放与 0-5 快捷评星）"
+            >
+              <ZoomIn className="h-3 w-3" /> 放大
+            </button>
+          )}
+          {item.kind === 'image' && item.public_url && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onCopyUrl()
+                }}
+                className="rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-white hover:bg-primary"
+                title="复制链接"
+              >
+                URL
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onCopyMd()
+                }}
+                className="rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-white hover:bg-primary"
+                title="复制 Markdown"
+              >
+                MD
+              </button>
+            </>
+          )}
+          {item.kind === 'audio' && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onPlayAudio()
+              }}
+              className="flex items-center gap-1 rounded bg-primary px-2 py-0.5 text-[10px] text-white shadow"
+            >
+              <Headphones className="h-3 w-3" /> 试听
+            </button>
+          )}
+        </div>
+
+        {/* Scrub progress indicator */}
+        {scrubIdx !== null && (
+          <div className="absolute inset-x-0 bottom-0 h-1 bg-black/30">
+            <div className="h-full bg-primary" style={{ width: `${((scrubIdx + 1) / 12) * 100}%` }} />
+          </div>
+        )}
+      </div>
+
+      {/* Card meta footer */}
+      <div className="flex flex-1 flex-col gap-1.5 p-2.5">
+        <div className="flex items-start justify-between gap-1.5">
+          <div className="min-w-0 flex-1 truncate text-xs font-medium text-ink" title={item.title}>
+            {item.title}
+          </div>
+          {item.dominant_color && (
+            <span
+              className="mt-0.5 h-2.5 w-2.5 shrink-0 rounded-full border border-hairline-soft"
+              style={{ backgroundColor: item.dominant_color }}
+            />
+          )}
+        </div>
+        <div className="flex items-center justify-between gap-1 text-[11px] text-muted">
+          <span className="truncate">{item.source_name || KIND_LABEL[item.kind]}</span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {item.rating > 0 && (
+              <span className="flex items-center gap-0.5 font-medium text-amber-500" title={`评分 ${item.rating} 星`}>
+                <Star className="h-2.5 w-2.5" fill="currentColor" />
+                {item.rating}
+              </span>
+            )}
+            <span>{formatBytes(item.size_bytes)}</span>
+          </div>
+        </div>
+        {item.tag_ids?.length > 0 && (
+          <div className="flex flex-wrap gap-1 pt-0.5">
+            {item.tag_ids.slice(0, 3).map((tid) => {
+              const t = tagsById.get(tid)
+              if (!t) return null
+              return (
+                <span key={tid} className="rounded bg-surface-strong px-1.5 py-0.5 text-[10px] text-muted">
+                  #{t.name}
+                </span>
+              )
+            })}
+            {item.tag_ids.length > 3 && <span className="text-[10px] text-muted">+{item.tag_ids.length - 3}</span>}
+          </div>
+        )}
+        {item.license_type && item.license_type !== 'unknown' && (
+          <div className="mt-auto pt-0.5">
+            <span className={`inline-block rounded border px-1.5 py-0 text-[10px] ${lic.badge}`}>{lic.label}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export function AssetsModule({ active }: { active: boolean }) {
+  const { notify } = useShell()
+  const { playTrack: playAudioDock } = useAudioPlayer()
+
+  const [caps, setCaps] = useState<AssetCapabilities | null>(null)
+  const [counts, setCounts] = useState<AssetCounts | null>(null)
+  const [sources, setSources] = useState<AssetSource[]>([])
+  const [tagGroups, setTagGroups] = useState<AssetTagGroup[]>([])
+  const [tags, setTags] = useState<AssetTag[]>([])
+  const [collections, setCollections] = useState<AssetCollection[]>([])
+  const [savedFilters, setSavedFilters] = useState<AssetSavedFilter[]>([])
+
+  // Navigation & filters
+  const [navMode, setNavMode] = useState<NavMode>('logic')
+  const [logicView, setLogicView] = useState<LogicView>('all')
+  const [activeSourceId, setActiveSourceId] = useState<string>('')
+  const [browsePrefix, setBrowsePrefix] = useState<string>('')
+  const [browseData, setBrowseData] = useState<BrowseResult | null>(null)
+
+  const [searchQ, setSearchQ] = useState('')
+  const [selectedTagIds, setSelectedTagIds] = useState<string[]>([])
+  const [aspectFilter, setAspectFilter] = useState('')
+  const [ratingFilter, setRatingFilter] = useState('')
+  const [colorFilter, setColorFilter] = useState('')
+  const [licenseFilter, setLicenseFilter] = useState('')
+  const [sortBy, setSortBy] = useState('created_desc')
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid')
+  const [showFilters, setShowFilters] = useState(false)
+
+  // Data
+  const [items, setItems] = useState<AssetView[]>([])
+  const [total, setTotal] = useState(0)
+  const [loading, setLoading] = useState(false)
+  const [activeAssetId, setActiveAssetId] = useState<string | null>(null)
+  const [lightboxAssetId, setLightboxAssetId] = useState<string | null>(null)
+  const [lightboxSeed, setLightboxSeed] = useState<{ item?: AssetView; playUrl?: string }>({})
+  const [syncedRating, setSyncedRating] = useState<{ id: string; rating: number } | null>(null)
+  const lightboxDirtyRef = useRef(false)
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set())
+
+  // Modals & uploads
+  const [sourceModalOpen, setSourceModalOpen] = useState(false)
+  const [editingSource, setEditingSource] = useState<AssetSource | null>(null)
+  const [scanningId, setScanningId] = useState<string | null>(null)
+  const [uploading, setUploading] = useState<{ name: string; pct: number } | null>(null)
+  const [dragOver, setDragOver] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  // Quick modals for Collection / Tag / Credits / Batch
+  const [collModalOpen, setCollModalOpen] = useState(false)
+  const [newCollName, setNewCollName] = useState('')
+  const [newCollDesc, setNewCollDesc] = useState('')
+  const [creditsModal, setCreditsModal] = useState<{ title: string; text: string; warnings: string[] } | null>(null)
+  const [exportColl, setExportColl] = useState<AssetCollection | null>(null)
+  const [insightsOpen, setInsightsOpen] = useState(false)
+  const [studioEnabled, setStudioEnabled] = useState<boolean>(() => loadStudioEnabled())
+  const [studioFiles, setStudioFiles] = useState<File[] | null>(null)
+  const [batchAiBusy, setBatchAiBusy] = useState(false)
+  const [batchTagOpen, setBatchTagOpen] = useState(false)
+  const [batchTagPick, setBatchTagPick] = useState<string[]>([])
+
+  const tagsById = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
+  const writableSources = useMemo(() => sources.filter((s) => !s.read_only), [sources])
+  const defaultUploadSource = useMemo(
+    () => writableSources.find((s) => s.is_default) || writableSources[0] || null,
+    [writableSources],
+  )
+
+  const loadMeta = useCallback(async () => {
+    try {
+      const [c, cnt, srcs, grps, tgs, colls, flts] = await Promise.all([
+        assetsApi.capabilities(),
+        assetsApi.counts(),
+        assetsApi.listSources(),
+        assetsApi.listTagGroups(),
+        assetsApi.listTags(),
+        assetsApi.listCollections(),
+        assetsApi.listSavedFilters(),
+      ])
+      setCaps(c)
+      setCounts(cnt)
+      setSources(srcs)
+      setTagGroups(grps)
+      setTags(tgs)
+      setCollections(colls)
+      setSavedFilters(flts)
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), true)
+    }
+  }, [notify])
+
+  const loadItems = useCallback(async () => {
+    setLoading(true)
+    try {
+      if (navMode === 'storage' && activeSourceId) {
+        const res = await assetsApi.browseSource(activeSourceId, browsePrefix, false)
+        setBrowseData(res)
+        let list = res.items
+        if (ratingFilter.startsWith('eq:')) {
+          const target = Number(ratingFilter.slice(3))
+          list = list.filter((it) => (it.rating || 0) === target)
+        } else if (ratingFilter.startsWith('min:')) {
+          const min = Number(ratingFilter.slice(4))
+          list = list.filter((it) => (it.rating || 0) >= min)
+        }
+        setItems(list)
+        setTotal(list.length)
+        return
+      }
+      setBrowseData(null)
+      const params: Record<string, unknown> = {
+        q: searchQ.trim() || undefined,
+        tag_ids: selectedTagIds.length ? selectedTagIds : undefined,
+        aspect: aspectFilter || undefined,
+        color: colorFilter || undefined,
+        license: licenseFilter || undefined,
+        sort: sortBy,
+        limit: 120,
+      }
+      if (ratingFilter.startsWith('eq:')) {
+        params.rating = Number(ratingFilter.slice(3))
+      } else if (ratingFilter.startsWith('min:')) {
+        params.min_rating = Number(ratingFilter.slice(4))
+      }
+      if (logicView === 'favorite') params.favorite = true
+      else if (logicView === 'untagged') params.untagged = true
+      else if (logicView === 'trashed') params.trashed = true
+      else if (logicView.startsWith('kind:')) params.kind = logicView.slice(5)
+      else if (logicView.startsWith('collection:')) params.collection_id = logicView.slice(11)
+      else if (logicView.startsWith('filter:')) {
+        const sf = savedFilters.find((f) => f.id === logicView.slice(7))
+        if (sf?.query) Object.assign(params, sf.query)
+      }
+      const res = await assetsApi.listItems(params)
+      setItems(res.items)
+      setTotal(res.total)
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), true)
+    } finally {
+      setLoading(false)
+    }
+  }, [navMode, activeSourceId, browsePrefix, searchQ, selectedTagIds, aspectFilter, ratingFilter, colorFilter, licenseFilter, sortBy, logicView, savedFilters, notify])
+
+  useEffect(() => {
+    if (!active) return
+    void loadMeta()
+  }, [active, loadMeta])
+
+  useEffect(() => {
+    if (!active) return
+    void loadItems()
+  }, [active, loadItems])
+
+  // Live refresh on multi-tab or multi-device sync events
+  useLiveEvent((ev) => {
+    if (!active) return
+    if (ev.type === 'assets.changed') {
+      void loadMeta()
+      void loadItems()
+    }
+  })
+
+  // Deep-link hash routing: #assets/collection/<id>, #assets/source/<id>, #assets/item/<id>
+  useEffect(() => {
+    const applyHash = () => {
+      const h = window.location.hash.replace(/^#\/?/, '')
+      if (!h.startsWith('assets/')) return
+      const [, kind = '', arg = ''] = h.split('/')
+      const id = decodeURIComponent(arg)
+      if (!id) return
+      if (kind === 'collection') {
+        setNavMode('logic')
+        setLogicView(`collection:${id}`)
+      } else if (kind === 'source') {
+        setNavMode('storage')
+        setActiveSourceId(id)
+        setBrowsePrefix('')
+      } else if (kind === 'item') {
+        setActiveAssetId(id)
+      }
+    }
+    applyHash()
+    window.addEventListener(LOCATION_EVENT, applyHash)
+    window.addEventListener('hashchange', applyHash)
+    return () => {
+      window.removeEventListener(LOCATION_EVENT, applyHash)
+      window.removeEventListener('hashchange', applyHash)
+    }
+  }, [])
+
+  const handleUploadFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const list = Array.from(files)
+      if (list.length === 0) return
+      const targetSrc =
+        (navMode === 'storage' && sources.find((s) => s.id === activeSourceId && !s.read_only)) || defaultUploadSource
+      if (!targetSrc) {
+        notify('请先新增一个可写的 OSS 桶或本机目录存储源', true)
+        setEditingSource(null)
+        setSourceModalOpen(true)
+        return
+      }
+      const collId = logicView.startsWith('collection:') ? logicView.slice(11) : undefined
+      let okCount = 0
+      for (const f of list) {
+        setUploading({ name: f.name, pct: 5 })
+        try {
+          await assetsApi.uploadFile(f, {
+            sourceId: targetSrc.id,
+            sourceKind: targetSrc.kind,
+            prefix: navMode === 'storage' ? browsePrefix : undefined,
+            tagIds: selectedTagIds,
+            collectionId: collId,
+            onProgress: (pct) => setUploading({ name: f.name, pct }),
+          })
+          okCount++
+        } catch (e) {
+          notify(`上传「${f.name}」失败: ${e instanceof Error ? e.message : String(e)}`, true)
+        }
+      }
+      setUploading(null)
+      if (okCount > 0) {
+        notify(`已成功上传 ${okCount} 个素材到「${targetSrc.name}」`)
+        void loadMeta()
+        void loadItems()
+      }
+    },
+    [navMode, sources, activeSourceId, defaultUploadSource, logicView, browsePrefix, selectedTagIds, notify, loadMeta, loadItems],
+  )
+
+  const handleIncomingFiles = useCallback(
+    (files: FileList | File[]) => {
+      const list = Array.from(files)
+      if (list.length === 0) return
+      const hasProcessableImg = list.some((f) => f.type.startsWith('image/') && f.type !== 'image/gif' && f.type !== 'image/svg+xml')
+      if (studioEnabled && hasProcessableImg) {
+        setStudioFiles(list)
+        return
+      }
+      void handleUploadFiles(list)
+    },
+    [studioEnabled, handleUploadFiles],
+  )
+
+  const handleBatchAITag = async () => {
+    const ids = Array.from(checkedIds)
+    if (ids.length === 0) return
+    if (ids.length > 20) {
+      notify('单次批量 AI 识别最多支持 20 项，请缩小勾选范围', true)
+      return
+    }
+    setBatchAiBusy(true)
+    try {
+      const res = await assetsApi.batchAITag(ids, true)
+      notify(`AI 批量打标完成：成功 ${res.succeeded}/${res.total} 项`)
+      setCheckedIds(new Set())
+      void loadMeta()
+      void loadItems()
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), true)
+    } finally {
+      setBatchAiBusy(false)
+    }
+  }
+
+  // Global paste image upload when module is active
+  useEffect(() => {
+    if (!active) return
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+      const files = Array.from(e.clipboardData?.files || []).filter((f) => f.type.startsWith('image/'))
+      if (files.length > 0) {
+        e.preventDefault()
+        handleIncomingFiles(files)
+      }
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [active, handleIncomingFiles])
+
+  const handleScan = async (src: AssetSource) => {
+    setScanningId(src.id)
+    try {
+      const res = await assetsApi.scanSource(src.id)
+      notify(`扫描「${src.name}」完成：新增 ${res.added} · 更新 ${res.updated} · 跳过 ${res.skipped}${res.missing ? ` · 缺失 ${res.missing}` : ''}`)
+      void loadMeta()
+      void loadItems()
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), true)
+    } finally {
+      setScanningId(null)
+    }
+  }
+
+  const handleSaveCurrentFilter = async () => {
+    const name = window.prompt('保存当前筛选为智能视图，请输入名称：')
+    if (!name?.trim()) return
+    const query: Record<string, unknown> = {}
+    if (aspectFilter) query.aspect = aspectFilter
+    if (ratingFilter.startsWith('eq:')) query.rating = Number(ratingFilter.slice(3))
+    else if (ratingFilter.startsWith('min:')) query.min_rating = Number(ratingFilter.slice(4))
+    if (colorFilter) query.color = colorFilter
+    if (licenseFilter) query.license = licenseFilter
+    if (selectedTagIds.length) query.tag_ids = selectedTagIds
+    if (logicView.startsWith('kind:')) query.kind = logicView.slice(5)
+    try {
+      await assetsApi.createSavedFilter({ name: name.trim(), query })
+      notify('已保存智能筛选视图')
+      void loadMeta()
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), true)
+    }
+  }
+
+  const handleLightboxRate = useCallback(
+    async (id: string, rating: number) => {
+      try {
+        const updated = await assetsApi.updateItem(id, { rating })
+        setItems((prev) => prev.map((it) => (it.id === id ? { ...it, rating: updated.rating } : it)))
+        setLightboxSeed((prev) =>
+          prev.item?.id === id ? { ...prev, item: { ...prev.item, rating: updated.rating } } : prev,
+        )
+        setSyncedRating({ id, rating: updated.rating })
+        lightboxDirtyRef.current = true
+      } catch (e) {
+        notify(e instanceof Error ? e.message : String(e), true)
+        throw e
+      }
+    },
+    [notify],
+  )
+
+  const handleCloseLightbox = useCallback(() => {
+    setLightboxAssetId(null)
+    setLightboxSeed({})
+    if (lightboxDirtyRef.current) {
+      lightboxDirtyRef.current = false
+      void loadItems()
+      void loadMeta()
+    }
+  }, [loadItems, loadMeta])
+
+  const handleBatch = async (action: string, extra?: { tag_ids?: string[]; collection_id?: string; license_type?: string }) => {
+    const ids = Array.from(checkedIds)
+    if (ids.length === 0) return
+    try {
+      const res = await assetsApi.batchItems({ ids, action, ...extra })
+      notify(`批量操作已完成（影响 ${res.affected} 项）`)
+      setCheckedIds(new Set())
+      setBatchTagOpen(false)
+      void loadMeta()
+      void loadItems()
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), true)
+    }
+  }
+
+  const handlePlayAudioCard = async (item: AssetView) => {
+    try {
+      const p = await assetsApi.playURL(item.id, { expires_seconds: 1800 })
+      playAudioDock({
+        articleId: `asset:${item.id}`,
+        audioUrl: p.url,
+        title: item.title,
+        feedTitle: item.source_name || '素材中心',
+      })
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), true)
+    }
+  }
+
+  const handleShowCredits = async (coll: AssetCollection) => {
+    try {
+      const res = await assetsApi.collectionCredits(coll.id)
+      setCreditsModal({ title: coll.name, text: res.text, warnings: res.warnings || [] })
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), true)
+    }
+  }
+
+  const toggleTagFilter = (tagId: string) => {
+    setNavMode('logic')
+    setSelectedTagIds((prev) => (prev.includes(tagId) ? prev.filter((x) => x !== tagId) : [...prev, tagId]))
+  }
+
+  const groupedTags = useMemo(() => {
+    const byGroup = new Map<string, AssetTag[]>()
+    for (const t of tags) {
+      const k = t.group_id || ''
+      const arr = byGroup.get(k) || []
+      arr.push(t)
+      byGroup.set(k, arr)
+    }
+    const list: { id: string; name: string; color: string; tags: AssetTag[] }[] = tagGroups.map((g) => ({
+      id: g.id,
+      name: g.name,
+      color: g.color,
+      tags: byGroup.get(g.id) || [],
+    }))
+    const ungrouped = byGroup.get('') || []
+    if (ungrouped.length > 0) list.push({ id: '', name: '自由标签', color: '', tags: ungrouped })
+    return list
+  }, [tagGroups, tags])
+
+  if (!active) return null
+
+  const activeCollection = logicView.startsWith('collection:')
+    ? collections.find((c) => c.id === logicView.slice(11))
+    : null
+  const activeSource = sources.find((s) => s.id === activeSourceId)
+
+  const sidebar = (
+    <div className="flex h-full flex-col gap-3 overflow-y-auto px-2 py-2 text-xs">
+      <Segmented
+        value={navMode}
+        onChange={(v) => {
+          setNavMode(v as NavMode)
+          if (v === 'storage' && !activeSourceId && sources.length > 0) {
+            setActiveSourceId(sources[0].id)
+            setBrowsePrefix('')
+          }
+        }}
+        options={[
+          { value: 'logic', label: '逻辑视角' },
+          { value: 'storage', label: '存储源' },
+        ]}
+      />
+
+      {navMode === 'logic' ? (
+        <>
+          {/* Core views */}
+          <div className="space-y-0.5">
+            {[
+              { id: 'all' as LogicView, label: '全部素材', icon: Images, count: counts?.all },
+              { id: 'favorite' as LogicView, label: '星标收藏', icon: Star, count: counts?.favorite },
+              { id: 'untagged' as LogicView, label: '未打标收件箱', icon: Inbox, count: counts?.untagged },
+            ].map((row) => {
+              const Icon = row.icon
+              const isCur = logicView === row.id
+              return (
+                <button
+                  key={row.id}
+                  type="button"
+                  onClick={() => setLogicView(row.id)}
+                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 transition ${
+                    isCur ? 'bg-primary-soft font-medium text-primary' : 'text-ink hover:bg-surface-strong'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Icon className="h-3.5 w-3.5" /> {row.label}
+                  </span>
+                  {row.count !== undefined && <span className="text-[11px] opacity-70">{row.count}</span>}
+                </button>
+              )
+            })}
+          </div>
+
+          {/* By media kind */}
+          <div className="space-y-0.5">
+            <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-muted">素材类型</div>
+            {(
+              [
+                { k: 'image', label: '图片', icon: ImageIcon },
+                { k: 'video', label: '视频片段', icon: Film },
+                { k: 'audio', label: '音频 / BGM', icon: Music },
+                { k: 'file', label: '其他文件', icon: FileIcon },
+              ] as const
+            ).map(({ k, label, icon: Icon }) => {
+              const isCur = logicView === `kind:${k}`
+              return (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setLogicView(`kind:${k}`)}
+                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 transition ${
+                    isCur ? 'bg-primary-soft font-medium text-primary' : 'text-ink hover:bg-surface-strong'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Icon className="h-3.5 w-3.5" /> {label}
+                  </span>
+                  <span className="text-[11px] opacity-70">{counts?.by_kind?.[k] ?? 0}</span>
+                </button>
+              )
+            })}
+          </div>
+
+          {/* Collections */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between px-2.5">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">素材集 / 项目包</span>
+              <button
+                type="button"
+                className="text-muted hover:text-primary"
+                title="新建素材集"
+                onClick={() => setCollModalOpen(true)}
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            {collections.length === 0 ? (
+              <div className="px-2.5 text-[11px] text-muted/70">暂无项目包</div>
+            ) : (
+              collections.map((c) => {
+                const isCur = logicView === `collection:${c.id}`
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setLogicView(`collection:${c.id}`)}
+                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 transition ${
+                      isCur ? 'bg-primary-soft font-medium text-primary' : 'text-ink hover:bg-surface-strong'
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{c.name}</span>
+                    </span>
+                    <span className="text-[11px] opacity-70">{c.item_count ?? 0}</span>
+                  </button>
+                )
+              })
+            )}
+          </div>
+
+          {/* Saved smart filters */}
+          {savedFilters.length > 0 && (
+            <div className="space-y-0.5">
+              <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-muted">智能筛选</div>
+              {savedFilters.map((sf) => {
+                const isCur = logicView === `filter:${sf.id}`
+                return (
+                  <div key={sf.id} className="group flex items-center">
+                    <button
+                      type="button"
+                      onClick={() => setLogicView(`filter:${sf.id}`)}
+                      className={`flex flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                        isCur ? 'bg-primary-soft font-medium text-primary' : 'text-ink hover:bg-surface-strong'
+                      }`}
+                    >
+                      <BookmarkCheck className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{sf.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="p-1 text-muted opacity-0 hover:text-rose-500 group-hover:opacity-100"
+                      onClick={async () => {
+                        await assetsApi.deleteSavedFilter(sf.id)
+                        if (isCur) setLogicView('all')
+                        void loadMeta()
+                      }}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          {/* Grouped tags */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between px-2.5">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">分组标签</span>
+              {selectedTagIds.length > 0 && (
+                <button type="button" className="text-[11px] text-primary hover:underline" onClick={() => setSelectedTagIds([])}>
+                  清空({selectedTagIds.length})
+                </button>
+              )}
+            </div>
+            {groupedTags.map((g) => (
+              <div key={g.id || 'free'} className="space-y-1 px-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
+                  {g.color && <span className="h-2 w-2 rounded-full" style={{ backgroundColor: g.color }} />}
+                  <span>{g.name}</span>
+                </div>
+                {g.tags.length === 0 ? (
+                  <div className="text-[11px] text-muted/60">暂无标签</div>
+                ) : (
+                  <div className="flex flex-wrap gap-1">
+                    {g.tags.map((t) => {
+                      const on = selectedTagIds.includes(t.id)
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => toggleTagFilter(t.id)}
+                          className={`rounded-full border px-2 py-0.5 text-[11px] transition ${
+                            on
+                              ? 'border-primary bg-primary text-white'
+                              : 'border-hairline-soft bg-surface text-ink hover:border-primary/50'
+                          }`}
+                        >
+                          {t.name}
+                          {(t.count ?? 0) > 0 && <span className="ml-1 opacity-70">{t.count}</span>}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-auto border-t border-hairline-soft pt-2">
+            <button
+              type="button"
+              onClick={() => setLogicView('trashed')}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 transition ${
+                logicView === 'trashed' ? 'bg-rose-500/10 font-medium text-rose-500' : 'text-muted hover:bg-surface-strong hover:text-ink'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <Trash2 className="h-3.5 w-3.5" /> 回收站
+              </span>
+              <span className="text-[11px]">{counts?.trashed ?? 0}</span>
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">已接入存储源 ({sources.length})</span>
+            <button
+              type="button"
+              className="ui-btn px-1.5 py-0.5 text-[11px]"
+              onClick={() => {
+                setEditingSource(null)
+                setSourceModalOpen(true)
+              }}
+            >
+              <Plus className="h-3 w-3" /> 新增
+            </button>
+          </div>
+          {sources.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-hairline-soft p-3 text-center text-muted">
+              还没有配置 OSS 桶或本机目录
+            </div>
+          ) : (
+            sources.map((src) => {
+              const isCur = activeSourceId === src.id
+              const scanning = scanningId === src.id
+              return (
+                <div
+                  key={src.id}
+                  onClick={() => {
+                    setActiveSourceId(src.id)
+                    setBrowsePrefix('')
+                  }}
+                  className={`cursor-pointer rounded-lg border p-2.5 transition ${
+                    isCur ? 'border-primary bg-primary-soft/50' : 'border-hairline-soft bg-surface hover:border-hairline-strong'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="flex min-w-0 items-center gap-1.5 font-medium text-ink">
+                      {src.kind === 's3' ? <Cloud className="h-3.5 w-3.5 shrink-0 text-primary" /> : <HardDrive className="h-3.5 w-3.5 shrink-0 text-emerald-500" />}
+                      <span className="truncate">{src.name}</span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        className="rounded p-1 text-muted hover:bg-surface-strong hover:text-primary"
+                        title="增量扫描纳管"
+                        disabled={scanning}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void handleScan(src)
+                        }}
+                      >
+                        <RefreshCw className={`h-3 w-3 ${scanning ? 'animate-spin' : ''}`} />
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded p-1 text-muted hover:bg-surface-strong hover:text-ink"
+                        title="编辑存储源"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setEditingSource(src)
+                          setSourceModalOpen(true)
+                        }}
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-1 flex items-center justify-between text-[11px] text-muted">
+                    <span>
+                      {src.asset_count ?? 0} 份 · {formatBytes(src.total_bytes ?? 0)}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {src.read_only && <span className="rounded bg-surface-strong px-1 text-[10px]">只读</span>}
+                      {src.is_default && <span className="rounded bg-primary-soft px-1 text-[10px] text-primary">默认</span>}
+                    </div>
+                  </div>
+                  {src.kind === 'local' && !src.local_root_path && (
+                    <div className="mt-1 text-[10px] text-amber-600">未绑定本机路径，点击编辑绑定</div>
+                  )}
+                </div>
+              )
+            })
+          )}
+        </div>
+      )}
+    </div>
+  )
+
+  return (
+    <ShellLayout
+      bleed
+      nav={sidebar}
+      actions={
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            className="ui-btn ui-btn-primary text-xs"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload className="h-3.5 w-3.5" /> 上传素材
+          </button>
+          <button
+            type="button"
+            className="ui-btn text-xs"
+            onClick={() => setInsightsOpen(true)}
+            title="多桶存储统计看板与 SHA-256 重复去重"
+          >
+            <BarChart3 className="h-3.5 w-3.5" /> 洞察 / 去重
+          </button>
+          <button
+            type="button"
+            className="ui-btn text-xs"
+            onClick={() => {
+              setEditingSource(null)
+              setSourceModalOpen(true)
+            }}
+          >
+            <Settings className="h-3.5 w-3.5" /> 存储源
+          </button>
+        </div>
+      }
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files) handleIncomingFiles(e.target.files)
+          e.target.value = ''
+        }}
+      />
+
+      <div
+        className="relative flex h-full min-h-0 flex-1 overflow-hidden"
+        onDragOver={(e) => {
+          e.preventDefault()
+          setDragOver(true)
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault()
+          setDragOver(false)
+          if (e.dataTransfer.files?.length) handleIncomingFiles(e.dataTransfer.files)
+        }}
+      >
+        {dragOver && (
+          <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-primary bg-primary-soft/80 backdrop-blur-sm">
+            <Upload className="h-10 w-10 text-primary" />
+            <div className="mt-2 text-sm font-semibold text-primary">松开立即上传到「{defaultUploadSource?.name || '默认存储源'}」</div>
+            <div className="text-xs text-muted">支持图片、大体积视频（自动分片上传）与音频</div>
+          </div>
+        )}
+
+        {/* Main Center Workspace */}
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {/* Top toolbar */}
+          <div className="space-y-2 border-b border-hairline-soft bg-canvas px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-[200px] flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                <input
+                  className="ui-input pl-8 text-xs"
+                  placeholder="搜索素材名、备注、出处、时间码打点..."
+                  value={searchQ}
+                  onChange={(e) => setSearchQ(e.target.value)}
+                />
+              </div>
+
+              <select className="ui-input w-auto text-xs" value={aspectFilter} onChange={(e) => setAspectFilter(e.target.value)}>
+                {ASPECT_OPTIONS.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                className={`ui-input w-auto text-xs ${ratingFilter ? 'border-primary text-primary' : ''}`}
+                value={ratingFilter}
+                onChange={(e) => setRatingFilter(e.target.value)}
+                title="按星级筛选素材"
+              >
+                {RATING_FILTER_OPTIONS.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+
+              <select className="ui-input w-auto text-xs" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+                <option value="created_desc">最新入库</option>
+                <option value="updated_desc">最近更新</option>
+                <option value="size_desc">体积从大到小</option>
+                <option value="duration_desc">时长从长到短</option>
+                <option value="rating_desc">评分最高</option>
+                <option value="title_asc">名称 A-Z</option>
+              </select>
+
+              <button
+                type="button"
+                className={`ui-btn text-xs ${studioEnabled ? 'border-primary bg-primary-soft text-primary' : ''}`}
+                title="开启后，上传图片前会先打开本地压缩/转 WebP/封面裁剪/去 EXIF 工作台（仅保存在本机浏览器）"
+                onClick={() => {
+                  const next = !studioEnabled
+                  setStudioEnabled(next)
+                  saveStudioEnabled(next)
+                }}
+              >
+                <Wand2 className="h-3.5 w-3.5" /> 上传前处理{studioEnabled ? '：开' : ''}
+              </button>
+
+              <button
+                type="button"
+                className={`ui-btn text-xs ${showFilters || colorFilter || licenseFilter ? 'border-primary text-primary' : ''}`}
+                onClick={() => setShowFilters((v) => !v)}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" /> 筛选
+              </button>
+
+              <div className="flex items-center rounded-lg border border-hairline-soft bg-surface p-0.5">
+                <button
+                  type="button"
+                  className={`rounded p-1 ${viewMode === 'grid' ? 'bg-primary text-white' : 'text-muted'}`}
+                  onClick={() => setViewMode('grid')}
+                  title="网格视图"
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  className={`rounded p-1 ${viewMode === 'list' ? 'bg-primary text-white' : 'text-muted'}`}
+                  onClick={() => setViewMode('list')}
+                  title="列表视图"
+                >
+                  <List className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {showFilters && (
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-muted">主色调：</span>
+                  {COLOR_SWATCHES.map((c) => (
+                    <button
+                      key={c.hex}
+                      type="button"
+                      title={c.name}
+                      onClick={() => setColorFilter((cur) => (cur === c.hex ? '' : c.hex))}
+                      className={`h-4 w-4 rounded-full border transition ${
+                        colorFilter === c.hex ? 'scale-125 ring-2 ring-primary ring-offset-1' : 'border-hairline-strong'
+                      }`}
+                      style={{ backgroundColor: c.hex }}
+                    />
+                  ))}
+                </div>
+                <select className="ui-input w-auto text-xs" value={licenseFilter} onChange={(e) => setLicenseFilter(e.target.value)}>
+                  <option value="">全部授权状态</option>
+                  {(Object.keys(LICENSE_META) as AssetLicense[]).map((k) => (
+                    <option key={k} value={k}>
+                      {LICENSE_META[k].label}
+                    </option>
+                  ))}
+                </select>
+                {(aspectFilter || ratingFilter || colorFilter || licenseFilter || selectedTagIds.length > 0) && (
+                  <>
+                    <button type="button" className="ui-btn text-xs" onClick={() => void handleSaveCurrentFilter()}>
+                      保存为智能筛选
+                    </button>
+                    <button
+                      type="button"
+                      className="text-xs text-muted hover:text-ink"
+                      onClick={() => {
+                        setAspectFilter('')
+                        setRatingFilter('')
+                        setColorFilter('')
+                        setLicenseFilter('')
+                        setSelectedTagIds([])
+                      }}
+                    >
+                      重置筛选
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Collection header / Storage breadcrumb */}
+            {activeCollection && navMode === 'logic' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-1.5 text-xs">
+                <div>
+                  <span className="font-semibold text-ink">{activeCollection.name}</span>
+                  {activeCollection.description && <span className="ml-2 text-muted">{activeCollection.description}</span>}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button type="button" className="ui-btn text-xs" onClick={() => setExportColl(activeCollection)}>
+                    <FolderOutput className="h-3.5 w-3.5" /> 落地剪辑目录
+                  </button>
+                  <button type="button" className="ui-btn text-xs" onClick={() => void handleShowCredits(activeCollection)}>
+                    <Copy className="h-3.5 w-3.5" /> 导出版权署名清单
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {navMode === 'storage' && activeSource && (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1 text-muted">
+                  <button type="button" className="font-medium text-ink hover:text-primary" onClick={() => setBrowsePrefix('')}>
+                    {activeSource.name}
+                  </button>
+                  {browsePrefix
+                    .split('/')
+                    .filter(Boolean)
+                    .map((seg, i, arr) => {
+                      const target = arr.slice(0, i + 1).join('/') + '/'
+                      return (
+                        <span key={target} className="flex items-center gap-1">
+                          <ChevronRight className="h-3 w-3" />
+                          <button type="button" className="hover:text-primary" onClick={() => setBrowsePrefix(target)}>
+                            {seg}
+                          </button>
+                        </span>
+                      )
+                    })}
+                </div>
+                <button
+                  type="button"
+                  className="ui-btn text-xs"
+                  disabled={scanningId === activeSource.id}
+                  onClick={() => void handleScan(activeSource)}
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${scanningId === activeSource.id ? 'animate-spin' : ''}`} />
+                  增量扫描本源
+                </button>
+              </div>
+            )}
+          </div>
+
+          {uploading && (
+            <div className="flex items-center gap-3 border-b border-hairline-soft bg-primary-soft/50 px-4 py-2 text-xs">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+              <span className="truncate font-medium text-ink">正在上传 {uploading.name}</span>
+              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-strong">
+                <div className="h-full bg-primary transition-all" style={{ width: `${uploading.pct}%` }} />
+              </div>
+              <span className="font-mono text-primary">{uploading.pct}%</span>
+            </div>
+          )}
+
+          {/* Content Scroll Area */}
+          <div className="flex-1 overflow-y-auto p-4">
+            {sources.length === 0 ? (
+              <EmptyState
+                icon={Images}
+                title="先接入你的第一个 OSS 桶或本机素材目录"
+                description="支持阿里云 OSS、腾讯云 COS、Cloudflare R2、七牛 Kodo、AWS S3、MinIO 以及本机大视频素材盘。配置好前缀白名单即可秒级扫描纳管存量文件。"
+                action={
+                  <button
+                    type="button"
+                    className="ui-btn ui-btn-primary"
+                    onClick={() => {
+                      setEditingSource(null)
+                      setSourceModalOpen(true)
+                    }}
+                  >
+                    <Plus className="h-4 w-4" /> 新增存储源
+                  </button>
+                }
+              />
+            ) : loading ? (
+              <div className="flex h-48 items-center justify-center text-muted">
+                <Loader2 className="h-6 w-6 animate-spin" />
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {/* Subfolders in storage browse view */}
+                {navMode === 'storage' && browseData && browseData.folders.length > 0 && (
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
+                    {browseData.folders.map((f) => (
+                      <button
+                        key={f.prefix}
+                        type="button"
+                        onClick={() => setBrowsePrefix(f.prefix)}
+                        className="flex items-center gap-2 rounded-lg border border-hairline-soft bg-surface px-3 py-2 text-left text-xs transition hover:border-primary hover:text-primary"
+                      >
+                        <Folder className="h-4 w-4 shrink-0 text-amber-500" />
+                        <span className="min-w-0 flex-1 truncate font-medium">{f.name}</span>
+                        <span className="text-[11px] text-muted">{f.count}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {items.length === 0 ? (
+                  <EmptyState
+                    icon={Images}
+                    title="当前视图没有素材"
+                    description="可以直接拖入图片/音视频文件上传，Ctrl+V 粘贴截图，或在「存储源」视角点击增量扫描纳管桶内已有文件。"
+                  />
+                ) : viewMode === 'grid' ? (
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+                    {items.map((it) => (
+                      <AssetGridCard
+                        key={it.id}
+                        item={it}
+                        active={activeAssetId === it.id}
+                        selected={checkedIds.has(it.id)}
+                        tagsById={tagsById}
+                        onSelect={() => setActiveAssetId(it.id)}
+                        onZoomImage={() => {
+                          setActiveAssetId(it.id)
+                          setLightboxSeed({ item: it })
+                          setLightboxAssetId(it.id)
+                        }}
+                        onToggleCheck={() =>
+                          setCheckedIds((prev) => {
+                            const next = new Set(prev)
+                            if (next.has(it.id)) next.delete(it.id)
+                            else next.add(it.id)
+                            return next
+                          })
+                        }
+                        onCopyUrl={async () => {
+                          if (!it.public_url) return
+                          const ok = await copyText(it.public_url)
+                          notify(ok ? '已复制图片链接' : COPY_FAILED, !ok)
+                        }}
+                        onCopyMd={async () => {
+                          if (!it.public_url) return
+                          const ok = await copyText(`![${it.title}](${it.public_url})`)
+                          notify(ok ? '已复制 Markdown' : COPY_FAILED, !ok)
+                        }}
+                        onPlayAudio={() => void handlePlayAudioCard(it)}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="divide-y divide-hairline-soft overflow-hidden rounded-xl border border-hairline-soft bg-surface">
+                    {items.map((it) => (
+                      <div
+                        key={it.id}
+                        onClick={() => setActiveAssetId(it.id)}
+                        onDoubleClick={() => {
+                          if (it.kind === 'image') {
+                            setActiveAssetId(it.id)
+                            setLightboxSeed({ item: it })
+                            setLightboxAssetId(it.id)
+                          }
+                        }}
+                        className={`flex cursor-pointer items-center gap-3 px-3 py-2 text-xs transition ${
+                          activeAssetId === it.id ? 'bg-primary-soft/50' : 'hover:bg-surface-strong'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checkedIds.has(it.id)}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() =>
+                            setCheckedIds((prev) => {
+                              const next = new Set(prev)
+                              if (next.has(it.id)) next.delete(it.id)
+                              else next.add(it.id)
+                              return next
+                            })
+                          }
+                        />
+                        <div
+                          className={`h-9 w-12 shrink-0 overflow-hidden rounded bg-surface-strong ${it.kind === 'image' ? 'cursor-zoom-in' : ''}`}
+                          onClick={(e) => {
+                            if (it.kind === 'image') {
+                              e.stopPropagation()
+                              setActiveAssetId(it.id)
+                              setLightboxSeed({ item: it })
+                              setLightboxAssetId(it.id)
+                            }
+                          }}
+                          title={it.kind === 'image' ? '点击放大预览' : undefined}
+                        >
+                          {it.thumb_url ? (
+                            <img src={it.thumb_url} alt="" className="h-full w-full object-cover" />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center text-muted">
+                              {it.kind === 'video' ? <Film className="h-4 w-4" /> : it.kind === 'audio' ? <Music className="h-4 w-4" /> : <FileIcon className="h-4 w-4" />}
+                            </div>
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium text-ink">{it.title}</div>
+                          <div className="truncate font-mono text-[11px] text-muted">{it.object_key}</div>
+                        </div>
+                        {it.rating > 0 && (
+                          <span className="flex shrink-0 items-center gap-0.5 text-amber-500" title={`评分 ${it.rating} 星`}>
+                            <Star className="h-3 w-3" fill="currentColor" />
+                            <span>{it.rating}</span>
+                          </span>
+                        )}
+                        <span className="hidden shrink-0 text-muted sm:inline">{it.aspect_ratio || KIND_LABEL[it.kind]}</span>
+                        <span className="hidden w-16 shrink-0 text-right font-mono text-muted md:inline">{formatDuration(it.duration_ms)}</span>
+                        <span className="w-20 shrink-0 text-right text-muted">{formatBytes(it.size_bytes)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {total > items.length && (
+                  <div className="pt-2 text-center text-xs text-muted">
+                    显示前 {items.length} 项，共 {total} 项匹配结果
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Multi-select batch action bar */}
+          {checkedIds.size > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft bg-surface px-4 py-2 text-xs shadow-lg">
+              <div className="flex items-center gap-2">
+                <CheckSquare className="h-4 w-4 text-primary" />
+                <span className="font-medium text-ink">已选 {checkedIds.size} 项</span>
+                <button type="button" className="text-muted hover:text-ink" onClick={() => setCheckedIds(new Set())}>
+                  取消选择
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button type="button" className="ui-btn text-xs" onClick={() => setBatchTagOpen(true)}>
+                  <TagIcon className="h-3.5 w-3.5" /> 批量打标
+                </button>
+                <button
+                  type="button"
+                  className="ui-btn text-xs"
+                  disabled={batchAiBusy}
+                  title="调用已配置的 AI 模型批量识别标签与画面摘要（每次最多 20 项）"
+                  onClick={() => void handleBatchAITag()}
+                >
+                  {batchAiBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-primary" />}
+                  AI 批量打标
+                </button>
+                <button type="button" className="ui-btn text-xs" onClick={() => void handleBatch('probe')}>
+                  <RefreshCw className="h-3.5 w-3.5" /> 补全元信息
+                </button>
+                <button type="button" className="ui-btn text-xs" onClick={() => void handleBatch('favorite')}>
+                  <Star className="h-3.5 w-3.5" /> 星标
+                </button>
+                <button
+                  type="button"
+                  className="ui-btn text-xs text-rose-500"
+                  onClick={() => void handleBatch(logicView === 'trashed' ? 'restore' : 'trash')}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> {logicView === 'trashed' ? '批量还原' : '移入回收站'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Right Inspector Drawer */}
+        <DetailDrawer
+          assetId={activeAssetId}
+          sources={sources}
+          tagGroups={tagGroups}
+          tags={tags}
+          collections={collections}
+          aiConfigured={caps?.ai_configured}
+          shortcutsDisabled={Boolean(
+            lightboxAssetId ||
+              sourceModalOpen ||
+              collModalOpen ||
+              batchTagOpen ||
+              insightsOpen ||
+              exportColl ||
+              studioFiles ||
+              creditsModal,
+          )}
+          syncedRating={syncedRating}
+          onClose={() => setActiveAssetId(null)}
+          onChanged={() => {
+            void loadMeta()
+            void loadItems()
+          }}
+          onOpenLightbox={(item, playUrl) => {
+            setLightboxSeed({ item, playUrl })
+            setLightboxAssetId(item.id)
+          }}
+          onNotify={notify}
+          onTagCreated={(t) => setTags((prev) => (prev.some((x) => x.id === t.id) ? prev : [...prev, t]))}
+        />
+      </div>
+
+      {/* Fullscreen Image Lightbox with Zoom/Pan & 0-5 Numeric Rating */}
+      <ImageLightbox
+        items={items}
+        assetId={lightboxAssetId}
+        fallbackItem={lightboxSeed.item}
+        initialPlayUrl={lightboxSeed.playUrl}
+        onClose={handleCloseLightbox}
+        onSelect={(id) => {
+          setLightboxAssetId(id)
+          if (activeAssetId) setActiveAssetId(id)
+        }}
+        onRate={handleLightboxRate}
+        onNotify={notify}
+      />
+
+      {/* Source Create / Edit Modal */}
+      <SourceModal
+        open={sourceModalOpen}
+        initial={editingSource}
+        localAllowed={caps?.local_allowed ?? true}
+        onClose={() => setSourceModalOpen(false)}
+        onSaved={(saved) => {
+          void loadMeta()
+          if (navMode === 'storage') setActiveSourceId(saved.id)
+        }}
+        onNotify={notify}
+      />
+
+      {/* New Collection Modal */}
+      <Dialog
+        open={collModalOpen}
+        onClose={() => setCollModalOpen(false)}
+        title="新建素材集 / 项目包"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button type="button" className="ui-btn" onClick={() => setCollModalOpen(false)}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="ui-btn ui-btn-primary"
+              onClick={async () => {
+                if (!newCollName.trim()) return
+                try {
+                  const created = await assetsApi.createCollection({ name: newCollName.trim(), description: newCollDesc.trim() })
+                  setNewCollName('')
+                  setNewCollDesc('')
+                  setCollModalOpen(false)
+                  setNavMode('logic')
+                  setLogicView(`collection:${created.id}`)
+                  void loadMeta()
+                } catch (e) {
+                  notify(e instanceof Error ? e.message : String(e), true)
+                }
+              }}
+            >
+              创建
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <Field label="名称 *">
+            <input className="ui-input" value={newCollName} onChange={(e) => setNewCollName(e.target.value)} placeholder="如：2026-12 AI 工具测评视频素材包" />
+          </Field>
+          <Field label="说明（可选）">
+            <textarea className="ui-input min-h-[60px]" value={newCollDesc} onChange={(e) => setNewCollDesc(e.target.value)} placeholder="记录本期视频的画幅要求、BGM 风格等" />
+          </Field>
+        </div>
+      </Dialog>
+
+      {/* Batch Tag Modal */}
+      <Dialog
+        open={batchTagOpen}
+        onClose={() => setBatchTagOpen(false)}
+        title={`批量打标签（${checkedIds.size} 项）`}
+        footer={
+          <div className="flex justify-end gap-2">
+            <button type="button" className="ui-btn" onClick={() => setBatchTagOpen(false)}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="ui-btn ui-btn-primary"
+              disabled={batchTagPick.length === 0}
+              onClick={() => void handleBatch('add_tags', { tag_ids: batchTagPick })}
+            >
+              应用所选标签
+            </button>
+          </div>
+        }
+      >
+        <div className="flex flex-wrap gap-1.5">
+          {tags.map((t) => {
+            const on = batchTagPick.includes(t.id)
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setBatchTagPick((prev) => (on ? prev.filter((x) => x !== t.id) : [...prev, t.id]))}
+                className={`rounded-full border px-2.5 py-1 text-xs ${
+                  on ? 'border-primary bg-primary text-white' : 'border-hairline-soft bg-surface text-ink'
+                }`}
+              >
+                {t.name}
+              </button>
+            )
+          })}
+        </div>
+      </Dialog>
+
+      {/* Pre-Upload Image Studio Modal */}
+      <ImageStudioModal
+        files={studioFiles}
+        onClose={() => setStudioFiles(null)}
+        onUploadProcessed={(processed) => void handleUploadFiles(processed)}
+      />
+
+      {/* Storage Analytics & SHA-256 Deduplication Modal */}
+      <InsightsModal
+        open={insightsOpen}
+        onClose={() => setInsightsOpen(false)}
+        onChanged={() => {
+          void loadMeta()
+          void loadItems()
+        }}
+        onNotify={notify}
+        onSelectAsset={(id) => setActiveAssetId(id)}
+      />
+
+      {/* Export Collection to Local Editing Directory Modal */}
+      <ExportCollectionModal
+        collection={exportColl}
+        localAllowed={caps?.local_allowed ?? true}
+        onClose={() => setExportColl(null)}
+        onNotify={notify}
+      />
+
+      {/* Credits Export Modal */}
+      <Dialog
+        open={Boolean(creditsModal)}
+        onClose={() => setCreditsModal(null)}
+        title={`版权署名清单 · ${creditsModal?.title || ''}`}
+        footer={
+          <div className="flex justify-end gap-2">
+            <button type="button" className="ui-btn" onClick={() => setCreditsModal(null)}>
+              关闭
+            </button>
+            <button
+              type="button"
+              className="ui-btn ui-btn-primary"
+              disabled={!creditsModal?.text}
+              onClick={async () => {
+                if (!creditsModal?.text) return
+                const ok = await copyText(creditsModal.text)
+                notify(ok ? '已复制署名清单' : COPY_FAILED, !ok)
+              }}
+            >
+              <Copy className="h-3.5 w-3.5" /> 一键复制
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          {creditsModal?.warnings.map((w, i) => (
+            <Notice key={i} tone="warn">
+              {w}
+            </Notice>
+          ))}
+          {creditsModal?.text ? (
+            <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg border border-hairline-soft bg-surface p-3 font-mono text-xs text-ink">
+              {creditsModal.text}
+            </pre>
+          ) : (
+            <div className="text-xs text-muted">当前素材集中没有需要署名的条目。</div>
+          )}
+        </div>
+      </Dialog>
+    </ShellLayout>
+  )
+}

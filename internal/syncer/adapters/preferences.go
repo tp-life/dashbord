@@ -97,8 +97,9 @@ type githubPrefPayload struct {
 }
 
 type imageStorePrefPayload struct {
-	Type       string `json:"type"`
-	Provider   string `json:"provider"`
+	Type          string `json:"type"`
+	AssetSourceID string `json:"asset_source_id,omitempty"`
+	Provider      string `json:"provider"`
 	Endpoint   string `json:"endpoint"`
 	Region     string `json:"region"`
 	Bucket     string `json:"bucket"`
@@ -147,7 +148,7 @@ func isCustomImageStore(img store.ImageStore) bool {
 	if img.Type != "" && img.Type != store.ImageStoreLocal {
 		return true
 	}
-	if img.Provider != "" || img.Endpoint != "" || img.Region != "" || img.Bucket != "" ||
+	if img.AssetSourceID != "" || img.Provider != "" || img.Endpoint != "" || img.Region != "" || img.Bucket != "" ||
 		img.AccessKey != "" || img.SecretKey != "" || img.PublicBase != "" || img.PathStyle || img.PublicACL {
 		return true
 	}
@@ -261,8 +262,9 @@ func (a *PreferencesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts
 			prev, _ := a.st.GetSyncState(store.SyncModPreferences, "pref", "notes_image_store")
 			if isCustomImageStore(ns.ImageStore) || (prev != nil && prev.BaseHash != "") {
 				p := imageStorePrefPayload{
-					Type:       ns.ImageStore.Type,
-					Provider:   ns.ImageStore.Provider,
+					Type:          ns.ImageStore.Type,
+					AssetSourceID: ns.ImageStore.AssetSourceID,
+					Provider:      ns.ImageStore.Provider,
 					Endpoint:   ns.ImageStore.Endpoint,
 					Region:     ns.ImageStore.Region,
 					Bucket:     ns.ImageStore.Bucket,
@@ -365,8 +367,9 @@ func (a *PreferencesAdapter) applyOne(rec syncer.ChangeRecord, opts syncer.Apply
 			return false, err
 		}
 		err := a.st.SyncSaveNotesImageStore(store.ImageStore{
-			Type:       p.Type,
-			Provider:   p.Provider,
+			Type:          p.Type,
+			AssetSourceID: p.AssetSourceID,
+			Provider:      p.Provider,
 			Endpoint:   p.Endpoint,
 			Region:     p.Region,
 			Bucket:     p.Bucket,

@@ -8,6 +8,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Images,
   Loader2,
   NotebookPen,
   Pin,
@@ -26,6 +27,7 @@ import { openLink, useLiveEvent } from '../../shell/live'
 import { useAudioPlayer } from '../../shell/audio'
 import { useVideoPlayer } from '../../shell/video'
 import { Dialog, Drawer, Field } from '../../ui/forms'
+import { SaveFromCollectModal } from '../assets/SaveFromCollectModal'
 import { Notice, Segmented } from '../../ui/kit'
 import { copyText, COPY_FAILED } from '../../ui/clipboard'
 import {
@@ -592,6 +594,7 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
   const [tagNames, setTagNames] = useState<string[]>([])
   const [busy, setBusy] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [saveAssetOpen, setSaveAssetOpen] = useState(false)
   const dirtyRef = useRef(false)
   const readerId = useRSSArticle(item && item !== 'missing' ? item : null)
 
@@ -780,6 +783,11 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
               {busy === 'note' ? <Loader2 className="h-3 w-3 animate-spin" /> : <NotebookPen className="h-3 w-3" />} 转为笔记
             </button>
           )}
+          {enabled('assets') && (Boolean(item.file?.local) || (item.kind !== 'text' && Boolean(item.url))) && (
+            <button type="button" className="ui-btn ui-btn-sm" disabled={!!busy} onClick={() => setSaveAssetOpen(true)}>
+              <Images className="h-3 w-3" /> 转存到素材中心
+            </button>
+          )}
         </div>
 
         <Field label="标题">
@@ -828,6 +836,20 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
           </div>
         )}
       </div>
+      {saveAssetOpen && (
+        <SaveFromCollectModal
+          collectItemId={item.id}
+          title={itemTitle(item)}
+          onClose={() => setSaveAssetOpen(false)}
+          onSaved={(saved) => {
+            notify(`已转存到素材中心「${saved.title}」`, {
+              link: { module: 'assets', tab: `item/${saved.id}` },
+              actionLabel: '查看素材',
+            })
+          }}
+          onNotify={notify}
+        />
+      )}
       {confirmDelete && (
         <Dialog
           title="删除这条收藏？"
