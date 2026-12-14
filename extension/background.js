@@ -1,6 +1,6 @@
 // Service worker: context menus, keyboard commands, the "already collected" badge, the API proxy
 // for content scripts and the registration of resident page scripts (docs/plans/clipper.md §5.4).
-import { PAGE_SCRIPTS, api, apiUpload, captureTab, ensureInjected, excerptItem, getConfig, isWebURL, pageItem } from './lib.js'
+import { PAGE_SCRIPTS, api, captureTab, ensureInjected, excerptItem, getConfig, isWebURL, pageItem, saveImageItem } from './lib.js'
 
 const MENU = {
   page: 'save-page',
@@ -11,6 +11,7 @@ const MENU = {
   reader: 'reader',
   image: 'save-image',
   imageAsset: 'save-image-asset',
+  ask: 'ask-ai',
 }
 
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {
@@ -23,6 +24,7 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
     chrome.contextMenus.create({ id: MENU.link, title: '收藏此链接到 Dashbord', contexts: ['link'] })
     chrome.contextMenus.create({ id: MENU.image, title: '收藏此图片到 Dashbord', contexts: ['image'] })
     chrome.contextMenus.create({ id: MENU.imageAsset, title: '转存此图片到素材中心', contexts: ['image'] })
+    chrome.contextMenus.create({ id: MENU.ask, title: '问 AI（伴读侧边栏）', contexts: ['page', 'selection', 'image'] })
   })
   await syncResidentScripts()
   if (reason === 'install') chrome.runtime.openOptionsPage()
@@ -85,83 +87,28 @@ async function pageCommand(tab, type, extra = {}) {
   }
 }
 
-// ---------------------------------------------------------------- images (anti-hotlinking aware)
-
-/** Runs in the page: fetches an image with the page's cookies and referrer, as a data URL. */
-async function fetchInPage(src) {
-  const res = await fetch(src, { credentials: 'include' })
-  if (!res.ok) throw new Error('HTTP ' + res.status)
-  const blob = await res.blob()
-  if (blob.size > 30 * 1024 * 1024) throw new Error('图片超过 30 MB')
-  return await new Promise((resolve, reject) => {
-    const fr = new FileReader()
-    fr.onload = () => resolve({ dataURL: fr.result, type: blob.type })
-    fr.onerror = () => reject(fr.error)
-    fr.readAsDataURL(blob)
-  })
-}
-
-/** Gets the image bytes: from the worker (works across origins once host access is granted), else
- * from the page itself (same-origin or CORS-enabled images, with the page's cookies). */
-async function imageBlob(tabId, src) {
-  if (src.startsWith('data:')) return await (await fetch(src)).blob()
-  try {
-    const res = await fetch(src, { credentials: 'include' })
-    if (res.ok) {
-      const b = await res.blob()
-      if (b.size && /^image\//.test(b.type)) return b
-    }
-  } catch {
-    /* no host access: try in the page */
-  }
-  const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: fetchInPage, args: [src] })
-  if (!r || !r.result) throw new Error('页面不允许读取这张图片；在扩展设置里开启「页内常驻功能」后可以抓取跨域图片')
-  return await (await fetch(r.result.dataURL)).blob()
-}
-
-function imageName(src, type) {
-  let name = ''
-  try {
-    name = decodeURIComponent(new URL(src).pathname.split('/').pop() || '')
-  } catch {
-    /* data: URL */
-  }
-  name = name.replace(/[^\w.\-一-鿿]+/g, '_').slice(-80) || 'image'
-  if (!/\.\w{2,5}$/.test(name)) name += '.' + ((type || 'image/jpeg').split('/')[1] || 'jpg').replace('jpeg', 'jpg').replace('+xml', '')
-  return name
-}
-
 async function saveImage(tab, src, toAssets) {
   const tabId = tab && tab.id
   if (!src) return flash(tabId, false, '没有找到图片地址')
   try {
-    const blob = await imageBlob(tabId, src)
-    if (blob.size > 30 * 1024 * 1024) throw new Error('图片超过 30 MB')
-    const up = await apiUpload(blob, imageName(src, blob.type))
-    const site = tab && isWebURL(tab.url) ? new URL(tab.url).hostname.replace(/^www\./, '') : ''
-    const r = await api('/api/collect/items', {
-      method: 'POST',
-      body: {
-        kind: 'file',
-        title: up.blob.name || (tab && tab.title) || '',
-        url: tab && isWebURL(tab.url) ? tab.url : '',
-        file_sha256: up.blob.sha256,
-        source: 'extension',
-        source_label: (tab && tab.title) || site,
-        meta: { site, image_url: src.startsWith('data:') ? '' : src },
-      },
-    })
+    const r = await saveImageItem(tab, src, toAssets)
     lookupCache.clear()
     if (!toAssets) return notify(tabId, true, '图片已收藏')
-    try {
-      await api('/api/assets/from-collect/' + encodeURIComponent(r.item.id), { method: 'POST', body: {} })
-      notify(tabId, true, '图片已转存到素材中心')
-    } catch (e) {
-      notify(tabId, false, (e.status === 403 ? '令牌没有「转存素材中心」权限' : '转存素材中心失败：' + e.message) + '（图片已保存在收藏）')
-    }
+    if (r.assetsError) return notify(tabId, false, r.assetsError + '（图片已保存在收藏）')
+    notify(tabId, true, '图片已转存到素材中心')
   } catch (e) {
     notify(tabId, false, '保存图片失败：' + e.message)
   }
+}
+
+// ---------------------------------------------------------------- side panel (AI 伴读)
+
+/** Opens the side panel for tab's window. Must be called synchronously inside the user gesture;
+ * pending (selection text / image) is handed over through session storage. */
+function openSidePanel(tab, pending) {
+  if (!tab || tab.windowId == null) return
+  chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {})
+  chrome.storage.session.set({ sidePending: { tabId: tab.id, url: tab.url || '', at: Date.now(), ...(pending || {}) } }).catch(() => {})
 }
 
 // ---------------------------------------------------------------- menus and commands
@@ -169,6 +116,8 @@ async function saveImage(tab, src, toAssets) {
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const tabId = tab && tab.id
   switch (info.menuItemId) {
+    case MENU.ask:
+      return openSidePanel(tab, { selection: (info.selectionText || '').trim(), image: info.mediaType === 'image' ? info.srcUrl || '' : '' })
     case MENU.link:
       if (!isWebURL(info.linkUrl)) return flash(tabId, false, '只能收藏 http(s) 链接')
       return save(tabId, { kind: 'link', url: info.linkUrl, title: (info.selectionText || '').trim(), source: 'extension', fetch_meta: true })
@@ -199,6 +148,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 })
 
 chrome.commands.onCommand.addListener(async (cmd, tab) => {
+  if (cmd === 'side-panel') return openSidePanel(tab)
   if (!tab) [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
   if (cmd === 'quick-save') return savePageOrSelection(tab)
   if (cmd === 'reader') return pageCommand(tab, 'dbd:reader')

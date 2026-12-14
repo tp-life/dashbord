@@ -166,6 +166,15 @@ CREATE TABLE IF NOT EXISTS asset_media_cache (
 	last_accessed_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_asset_media_cache_lru ON asset_media_cache(last_accessed_at);
+CREATE TABLE IF NOT EXISTS collect_ai_cache (
+	item_id       TEXT NOT NULL,
+	kind          TEXT NOT NULL,
+	snapshot_hash TEXT NOT NULL DEFAULT '',
+	content_gz    BLOB NOT NULL,
+	model         TEXT NOT NULL DEFAULT '',
+	updated_at    DATETIME NOT NULL,
+	PRIMARY KEY(item_id, kind)
+);
 `
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()

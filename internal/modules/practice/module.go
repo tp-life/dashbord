@@ -1748,6 +1748,9 @@ func (m *Module) handleCreateCard(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	// POST always creates: updates go through PUT /cards/{id}. This route is open to extension
+	// tokens (practice:write), which must not be able to overwrite an existing card by its ID.
+	body.ID, body.CreatedAt, body.FieldTS = "", 0, nil
 	saved, err := m.Store.SavePracticeCard(body)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})

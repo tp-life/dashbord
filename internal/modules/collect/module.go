@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"dashbord/extension"
+	"dashbord/internal/ai"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 	"dashbord/internal/module"
@@ -61,6 +62,7 @@ type Module struct {
 	Notes   NoteSink
 	Pages   PageTools
 	Blobs   BlobChannel
+	AI      *ai.Service
 	DataDir string
 	// PublicOnly reports whether metadata fetches must refuse private addresses (server mode).
 	PublicOnly func() bool
@@ -170,6 +172,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/blobs/{sha}/pull", m.handlePullBlob)
 		r.Get("/files/status", m.handleFilesStatus)
 		r.Get("/extension.zip", handleExtensionZip)
+		m.mountAI(r)
 	})
 }
 

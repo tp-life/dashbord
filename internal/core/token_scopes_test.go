@@ -26,6 +26,8 @@ func (collectProbe) Mount(r chi.Router) {
 	r.Post("/notes/daily/append", ok)
 	r.Get("/notes/{id}", ok)
 	r.Post("/collect/synthesize-note", ok)
+	r.Post("/collect/ai/chat", ok)
+	r.Post("/collect/items/{id}/chat", ok)
 	r.Get("/probe", ok)
 }
 
@@ -39,6 +41,7 @@ func TestScopedTokens(t *testing.T) {
 	_, ext, _ := st.CreateAPIToken("ext", []string{store.ScopeCollectWrite})
 	_, push, _ := st.CreateAPIToken("push", []string{"inbound:x"})
 	_, notes, _ := st.CreateAPIToken("notes", []string{store.ScopeCollectWrite, store.ScopeNotesAppend})
+	_, aiTok, _ := st.CreateAPIToken("ai", []string{store.ScopeCollectWrite, store.ScopeAICompanion})
 
 	try := func(method, path, tok, origin string) int {
 		req := httptest.NewRequest(method, "http://127.0.0.1:9527"+path, strings.NewReader("{}"))
@@ -69,6 +72,9 @@ func TestScopedTokens(t *testing.T) {
 		{"notes token appends to daily note", http.MethodPost, "/api/notes/daily/append", notes, extOrigin, 200},
 		{"notes token synthesizes a note", http.MethodPost, "/api/collect/synthesize-note", notes, extOrigin, 200},
 		{"notes token cannot read notes", http.MethodGet, "/api/notes/abc", notes, extOrigin, 403},
+		{"collect token cannot ask AI", http.MethodPost, "/api/collect/ai/chat", ext, extOrigin, 403},
+		{"AI token asks about the page", http.MethodPost, "/api/collect/ai/chat", aiTok, extOrigin, 200},
+		{"saved-item chat stays panel-only", http.MethodPost, "/api/collect/items/1/chat", aiTok, extOrigin, 403},
 		{"other modules closed", http.MethodGet, "/api/probe", ext, "", 403},
 		{"token management closed", http.MethodGet, "/api/api-tokens", ext, "", 403},
 		{"missing scope", http.MethodPost, "/api/rss/feeds", ext, extOrigin, 403},

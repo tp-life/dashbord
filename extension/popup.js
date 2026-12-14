@@ -272,6 +272,11 @@ async function main() {
   }
   for (const b of $('kind-seg').querySelectorAll('button')) b.onclick = () => setKind(b.dataset.kind)
   $('reader').onclick = () => pageCommand('dbd:reader')
+  $('side').onclick = () => {
+    // Opened inside the click (user gesture); the popup grant (activeTab) lets the panel read the page.
+    chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {})
+    window.close()
+  }
   $('highlight').onclick = () => pageCommand('dbd:highlight')
   $('restore').onclick = () => pageCommand('dbd:restore')
   checkToken()

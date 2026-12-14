@@ -1051,6 +1051,7 @@ func (s *Store) DeleteCollectItem(id string) error {
 	if err := s.deleteCollectItem(id); err != nil {
 		return err
 	}
+	s.deleteCollectAI(id)
 	s.RecordSyncChange(SyncModCollect, "item", id, true)
 	return nil
 }

@@ -221,6 +221,8 @@ export const FEATURE_SCOPES = [
   { scope: 'rss:subscribe', label: '订阅网页提供的 RSS' },
   { scope: 'notes:append', label: '闪记到今日笔记、汇总划线为读书笔记' },
   { scope: 'assets:write', label: '图片转存到素材中心' },
+  { scope: 'ai:companion', label: '侧边栏 AI 伴读（使用面板里配置的模型）' },
+  { scope: 'practice:write', label: '从伴读回答生成学习卡片' },
 ]
 
 /** a < b for dotted versions. */
@@ -233,4 +235,80 @@ export function olderVersion(a, b) {
     if (x !== y) return x < y
   }
   return false
+}
+
+// ---------------------------------------------------------------- images (anti-hotlinking aware)
+
+/** Runs in the page: fetches an image with the page's cookies and referrer, as a data URL. */
+async function fetchInPage(src) {
+  const res = await fetch(src, { credentials: 'include' })
+  if (!res.ok) throw new Error('HTTP ' + res.status)
+  const blob = await res.blob()
+  if (blob.size > 30 * 1024 * 1024) throw new Error('图片超过 30 MB')
+  return await new Promise((resolve, reject) => {
+    const fr = new FileReader()
+    fr.onload = () => resolve({ dataURL: fr.result, type: blob.type })
+    fr.onerror = () => reject(fr.error)
+    fr.readAsDataURL(blob)
+  })
+}
+
+/** Gets the image bytes: from the worker (works across origins once host access is granted), else
+ * from the page itself (same-origin or CORS-enabled images, with the page's cookies). */
+export async function imageBlob(tabId, src) {
+  if (src.startsWith('data:')) return await (await fetch(src)).blob()
+  try {
+    const res = await fetch(src, { credentials: 'include' })
+    if (res.ok) {
+      const b = await res.blob()
+      if (b.size && /^image\//.test(b.type)) return b
+    }
+  } catch {
+    /* no host access: try in the page */
+  }
+  const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: fetchInPage, args: [src] })
+  if (!r || !r.result) throw new Error('页面不允许读取这张图片；在扩展设置里开启「页内常驻功能」后可以抓取跨域图片')
+  return await (await fetch(r.result.dataURL)).blob()
+}
+
+export function imageName(src, type) {
+  let name = ''
+  try {
+    name = decodeURIComponent(new URL(src).pathname.split('/').pop() || '')
+  } catch {
+    /* data: URL */
+  }
+  name = name.replace(/[^\w.\-一-鿿]+/g, '_').slice(-80) || 'image'
+  if (!/\.\w{2,5}$/.test(name)) name += '.' + ((type || 'image/jpeg').split('/')[1] || 'jpg').replace('jpeg', 'jpg').replace('+xml', '')
+  return name
+}
+
+
+/** Saves an image to 收藏 as a file item (optionally also to 素材中心). Returns { item, assetsError }. */
+export async function saveImageItem(tab, src, toAssets) {
+  const blob = await imageBlob(tab && tab.id, src)
+  if (blob.size > 30 * 1024 * 1024) throw new Error('图片超过 30 MB')
+  const up = await apiUpload(blob, imageName(src, blob.type))
+  const site = tab && isWebURL(tab.url) ? new URL(tab.url).hostname.replace(/^www\./, '') : ''
+  const r = await api('/api/collect/items', {
+    method: 'POST',
+    body: {
+      kind: 'file',
+      title: up.blob.name || (tab && tab.title) || '',
+      url: tab && isWebURL(tab.url) ? tab.url : '',
+      file_sha256: up.blob.sha256,
+      source: 'extension',
+      source_label: (tab && tab.title) || site,
+      meta: { site, image_url: src.startsWith('data:') ? '' : src },
+    },
+  })
+  let assetsError = ''
+  if (toAssets) {
+    try {
+      await api('/api/assets/from-collect/' + encodeURIComponent(r.item.id), { method: 'POST', body: {} })
+    } catch (e) {
+      assetsError = e.status === 403 ? '令牌没有「转存素材中心」权限' : '转存素材中心失败：' + e.message
+    }
+  }
+  return { item: r.item, assetsError }
 }

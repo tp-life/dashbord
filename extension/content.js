@@ -699,6 +699,19 @@
       case 'dbd:toast':
         toast(msg.text, msg.error)
         break
+      case 'dbd:context':
+        reply(pageContext())
+        return
+      case 'dbd:images':
+        reply(pageImages())
+        return
+      case 'dbd:scroll-to':
+        scrollToHighlight(msg.id).then(reply)
+        return true
+      case 'dbd:unwrap':
+        unwrap(msg.id)
+        highlights.delete(msg.id)
+        break
     }
   })
 
@@ -715,6 +728,64 @@
     if (area !== 'local') return
     for (const k of Object.keys(cfg)) if (ch[k]) cfg[k] = ch[k].newValue
   })
+
+  // ------------------------------------------------------------ side panel (AI 伴读) support
+
+  /** Readable HTML as plain text with paragraph breaks. */
+  function htmlText(html) {
+    const box = document.createElement('div')
+    box.innerHTML = html
+    for (const n of box.querySelectorAll('br')) n.replaceWith('\n')
+    for (const n of box.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, tr, figcaption, div')) n.append('\n\n')
+    for (const n of box.querySelectorAll('img[alt]')) if (n.alt.trim()) n.replaceWith('[图片：' + n.alt.trim() + ']')
+    return (box.textContent || '').replace(/[ \t\u00a0]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+  }
+
+  /** What the AI reads: the article text (site extractor / reader heuristic), else the visible page. */
+  function pageContext() {
+    const r = readable()
+    let text = r ? htmlText(r.html) : ''
+    if (text.length < 200) text = (document.body?.innerText || '').trim()
+    const sel = currentSelection()
+    return {
+      title: pageTitle(),
+      url: location.href,
+      site: pageSite(),
+      content: text.slice(0, 200000),
+      selection: sel ? String(sel).trim().slice(0, 8000) : '',
+    }
+  }
+
+  /** Images on the page large enough to matter (≥ 200×200), in page order, de-duplicated. */
+  function pageImages() {
+    const seen = new Set()
+    const out = []
+    for (const img of document.images) {
+      if (isOurs(img)) continue
+      const src = img.currentSrc || img.src
+      if (!src || seen.has(src) || !/^(https?:|data:image\/)/.test(src)) continue
+      const w = img.naturalWidth
+      const h = img.naturalHeight
+      if (w < 200 || h < 200) continue
+      seen.add(src)
+      out.push({ src, w, h, alt: (img.alt || '').trim().slice(0, 200) })
+      if (out.length >= 80) break
+    }
+    return out
+  }
+
+  /** Scrolls to a saved highlight (restoring marks first when needed) and pulses it. */
+  async function scrollToHighlight(id) {
+    let m = document.querySelector(`mark[data-dashbord-hl="${CSS.escape(id)}"]`)
+    if (!m) {
+      await restoreHighlights({ quiet: true })
+      m = document.querySelector(`mark[data-dashbord-hl="${CSS.escape(id)}"]`)
+    }
+    if (!m) return { ok: false }
+    m.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    m.animate([{ outline: '3px solid rgba(99,102,241,.9)' }, { outline: '3px solid rgba(99,102,241,0)' }], { duration: 1600 })
+    return { ok: true }
+  }
 
   D.highlightSelection = highlightSelection
   D.openFlashNote = openFlashNote

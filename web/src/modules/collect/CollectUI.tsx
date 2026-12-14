@@ -29,6 +29,7 @@ import { useAudioPlayer } from '../../shell/audio'
 import { useVideoPlayer } from '../../shell/video'
 import { Dialog, Drawer, Field } from '../../ui/forms'
 import { SaveFromCollectModal } from '../assets/SaveFromCollectModal'
+import { SnapshotReader } from './SnapshotReader'
 import { articleFragment } from '../rss/articleHtml'
 import { renderMarkdown } from '../notes/markdown'
 import { Notice, Segmented } from '../../ui/kit'
@@ -448,6 +449,7 @@ export function ItemPreview({ item, onChanged, onReader }: { item: CollectItem; 
   const audio = useAudioPlayer()
   const video = useVideoPlayer()
   const [snapshot, setSnapshot] = useState<string | null>(null)
+  const [reading, setReading] = useState(false)
   const cover = item.meta?.cover as string | undefined
 
   if (item.kind === 'text') {
@@ -557,9 +559,14 @@ export function ItemPreview({ item, onChanged, onReader }: { item: CollectItem; 
       )}
       {item.has_snapshot &&
         (snapshot === null ? (
-          <button type="button" className="ui-btn" onClick={() => collectApi.snapshot(item.id).then((r) => setSnapshot(r.html), () => setSnapshot(''))}>
-            <BookOpen className="h-3.5 w-3.5" /> 阅读快照
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="ui-btn ui-btn-primary" onClick={() => setReading(true)} title="全屏阅读快照：AI 译文 / 摘要、伴读、划线、制卡">
+              <BookOpen className="h-3.5 w-3.5" /> 沉浸阅读
+            </button>
+            <button type="button" className="ui-btn" onClick={() => collectApi.snapshot(item.id).then((r) => setSnapshot(r.html), () => setSnapshot(''))}>
+              预览快照
+            </button>
+          </div>
         ) : (
           <div className="rounded-lg border border-hairline">
             <div className="flex items-center justify-between border-b border-hairline-soft px-3 py-1.5 text-[12px] text-muted">
@@ -572,6 +579,7 @@ export function ItemPreview({ item, onChanged, onReader }: { item: CollectItem; 
             <SnapshotBody html={snapshot} />
           </div>
         ))}
+      {reading && <SnapshotReader item={item} onClose={() => setReading(false)} />}
     </div>
   )
 }

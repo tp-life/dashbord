@@ -43,6 +43,11 @@ var scopedRoutes = []scopedRoute{
 	{http.MethodPost, regexp.MustCompile(`^/api/collect/items/[^/]+/to-note$`), store.ScopeNotesAppend},
 	{http.MethodPost, regexp.MustCompile(`^/api/collect/synthesize-note$`), store.ScopeNotesAppend},
 
+	// AI 伴读: ask about the open page (uses the panel's model). Summaries / translations of saved
+	// items stay panel-only.
+	{http.MethodGet, regexp.MustCompile(`^/api/collect/ai/status$`), store.ScopeAICompanion},
+	{http.MethodPost, regexp.MustCompile(`^/api/collect/ai/chat$`), store.ScopeAICompanion},
+
 	// 学习: candidate cards from a page.
 	{http.MethodGet, regexp.MustCompile(`^/api/practice/decks$`), store.ScopePracticeWrite},
 	{http.MethodPost, regexp.MustCompile(`^/api/practice/cards/generate$`), store.ScopePracticeWrite},

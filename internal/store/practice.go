@@ -124,7 +124,7 @@ type PracticeCard struct {
 	Front      string           `json:"front"`
 	Back       string           `json:"back"`
 	Tags       []string         `json:"tags"`
-	SourceKind string           `json:"source_kind"` // manual | note | rss | hot | video | codelab | interview
+	SourceKind string           `json:"source_kind"` // manual | note | rss | hot | video | codelab | interview | collect
 	SourceID   string           `json:"source_id,omitempty"`
 	SourceURL  string           `json:"source_url,omitempty"`
 	Status     string           `json:"status"` // pending | active | suspended | mastered
