@@ -119,6 +119,39 @@ func lockNote(id, password, content string) (store.NoteLock, []byte, error) {
 	return l, key, nil
 }
 
+// DecryptNoteLock attempts to decrypt a password-protected note's ciphertext using password.
+// Exported for in-process callers (such as the daily planner's incremental note memory engine).
+func DecryptNoteLock(noteID string, l *store.NoteLock, password string) (string, error) {
+	if l == nil || l.Iter <= 0 || len(l.Salt) == 0 || len(l.Sealed) == 0 {
+		return "", errors.New("笔记未加密或加密数据无效")
+	}
+	if password == "" {
+		return "", errWrongPassword
+	}
+	key, err := deriveKey(password, l.Salt, l.Iter)
+	if err != nil {
+		return "", err
+	}
+	plain, err := unseal(key, l.Sealed, lockAAD(noteID, l))
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
+}
+
+// LockNoteForTest seals an existing unlocked note with password using the production PBKDF2 + AES-GCM path.
+func (m *Module) LockNoteForTest(noteID, password string) error {
+	n, err := m.st.GetNote(noteID)
+	if err != nil {
+		return err
+	}
+	l, _, err := lockNote(noteID, password, n.Content)
+	if err != nil {
+		return err
+	}
+	return m.st.SetNoteLock(noteID, l)
+}
+
 // openLock derives the key from password and decrypts the note.
 func openLock(id, password string, l *store.NoteLock) (string, []byte, error) {
 	key, err := deriveKey(password, l.Salt, l.Iter)

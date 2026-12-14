@@ -230,6 +230,9 @@ func main() {
 
 	aiSvc := ai.New(st)
 	aiSvc.ProxyResolver = integSet.ProxyResolver
+	scheduleMod.AI = aiSvc
+	scheduleMod.NoteDecryptor = notes.DecryptNoteLock
+	scheduleMod.FeatureEnabled = featReg.Enabled
 	rssMod := rss.New(st)
 	rssMod.Events = bus
 	rssMod.AI = aiSvc

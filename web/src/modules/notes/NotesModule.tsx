@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronRight, FilePlus2, FileText, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, Trash2, X } from 'lucide-react'
+import { ChevronRight, EyeOff, FilePlus2, FileText, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, Trash2, X } from 'lucide-react'
 import { readHash, writeHash } from '../../shell/hash'
 import { ShellLayout } from '../../shell/Layout'
 import { useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from '../../shell/context'
@@ -88,6 +88,7 @@ function TreeRow({
           <NoteIcon n={n} />
           <span className="truncate">{noteTitle(n)}</span>
           {n.locked && <Lock className="h-3 w-3 shrink-0 text-muted-soft" aria-label="已加密" />}
+          {n.ai_exclude && <EyeOff className="h-3 w-3 shrink-0 text-muted-soft" aria-label="对 AI 隐藏" />}
         </a>
         <button
           type="button"
@@ -152,6 +153,7 @@ function NotesPanel({ notes, activeId, onCreate }: { notes: Note[] | null; activ
       <NoteIcon n={n} />
       <span className="truncate">{noteTitle(n)}</span>
       {n.locked && <Lock className="h-3 w-3 shrink-0 text-muted-soft" aria-label="已加密" />}
+      {n.ai_exclude && <EyeOff className="h-3 w-3 shrink-0 text-muted-soft" aria-label="对 AI 隐藏" />}
     </a>
   )
 
@@ -209,6 +211,7 @@ export function NoteCard({ n }: { n: Note }) {
         <NoteIcon n={n} />
         <span className="truncate text-[14px] font-semibold text-ink group-hover:text-primary">{noteTitle(n)}</span>
         {n.locked && <Lock className="h-3.5 w-3.5 shrink-0 text-muted" aria-label="已加密" />}
+        {n.ai_exclude && <EyeOff className="h-3.5 w-3.5 shrink-0 text-muted" aria-label="对 AI 隐藏" />}
         {n.pinned && <Pin className="ml-auto h-3.5 w-3.5 shrink-0 text-muted-soft" />}
       </div>
       <p className="mt-1.5 line-clamp-2 flex-1 text-[12px] leading-relaxed text-muted">{n.locked ? '🔒 已加密' : n.excerpt || '（空白页面）'}</p>

@@ -96,6 +96,7 @@ export interface ScheduleTodo {
   repeat_until?: string | null
   note_id: string
   project_id: string
+  goal_id?: string
   project_name?: string
   overdue?: boolean
   sort_order: number
@@ -118,6 +119,7 @@ export interface TodoInput {
   repeat_until?: string | null
   note_id: string
   project_id: string
+  goal_id?: string
   subtasks?: { title: string; done?: boolean }[]
 }
 
@@ -180,11 +182,12 @@ export const todoApi = {
   updateList: (id: string, l: Partial<TodoListInput> & { name: string }) => api<TodoList>(`/api/schedule/todo-lists/${id}`, { method: 'PUT', body: JSON.stringify(l) }),
   removeList: (id: string) => api(`/api/schedule/todo-lists/${id}`, { method: 'DELETE' }),
 
-  list: (params: { view?: TodoSmartView; list_id?: string; project_id?: string; tag?: string; priority?: number; q?: string; include_done?: boolean } = {}) => {
+  list: (params: { view?: TodoSmartView; list_id?: string; project_id?: string; goal_id?: string; tag?: string; priority?: number; q?: string; include_done?: boolean } = {}) => {
     const q = new URLSearchParams()
     if (params.view) q.set('view', params.view)
     if (params.list_id) q.set('list_id', params.list_id)
     if (params.project_id) q.set('project_id', params.project_id)
+    if (params.goal_id) q.set('goal_id', params.goal_id)
     if (params.tag) q.set('tag', params.tag)
     if (params.priority !== undefined) q.set('priority', String(params.priority))
     if (params.q) q.set('q', params.q)
@@ -238,4 +241,338 @@ export function askNotificationPermission() {
   } catch {
     // ignore (insecure context, unsupported browser)
   }
+}
+
+// ---------------------------------------------------------------- Goals & Daily Planner
+
+export type GoalHorizon = 'long' | 'quarterly' | 'monthly' | 'weekly' | 'short'
+export type GoalStatus = 'active' | 'paused' | 'done' | 'archived'
+export type GoalProgressMode = 'auto' | 'manual'
+
+export const GOAL_HORIZON_LABEL: Record<GoalHorizon, string> = {
+  long: '远期长期',
+  quarterly: '季度目标',
+  monthly: '月度阶段',
+  weekly: '本周阶段',
+  short: '短期目标',
+}
+
+export const GOAL_STATUS_LABEL: Record<GoalStatus, string> = {
+  active: '进行中',
+  paused: '已暂停',
+  done: '已完成',
+  archived: '已归档',
+}
+
+export interface Goal {
+  id: string
+  parent_id: string
+  title: string
+  description: string
+  horizon: GoalHorizon
+  status: GoalStatus
+  priority: number
+  target_date?: string | null
+  progress_mode: GoalProgressMode
+  manual_progress: number
+  color: string
+  project_id: string
+  note_id: string
+  sort_order: number
+  completed_at?: string | null
+  created_at: string
+  updated_at: string
+  progress?: number
+  todo_total?: number
+  todo_done?: number
+  stalled_days?: number
+}
+
+export type GoalInput = Partial<Pick<Goal, 'parent_id' | 'title' | 'description' | 'horizon' | 'status' | 'priority' | 'target_date' | 'progress_mode' | 'manual_progress' | 'color' | 'project_id' | 'note_id' | 'sort_order'>> & {
+  title: string
+}
+
+export interface PlannerSources {
+  goals: boolean
+  schedule_events: boolean
+  todos: boolean
+  projects: boolean
+  notes: boolean
+  weekly_review: boolean
+  practice: boolean
+  codelab: boolean
+  collect: boolean
+  rss: boolean
+}
+
+export const PLANNER_SOURCE_META: {
+  key: keyof PlannerSources
+  label: string
+  shortLabel: string
+  desc: string
+}[] = [
+  { key: 'goals', label: '远期与短期目标', shortLabel: '目标', desc: '活跃目标、阶段进度、截止日与停滞天数' },
+  { key: 'schedule_events', label: '日历日程', shortLabel: '日历', desc: '今日与近期已有日程，用于计算空闲时长' },
+  { key: 'todos', label: '个人待办', shortLabel: '待办', desc: '逾期、今日到期及高优个人 GTD 待办' },
+  { key: 'projects', label: '项目任务与里程碑', shortLabel: '项目', desc: '各项目未完成任务与近期里程碑' },
+  { key: 'notes', label: '笔记增量记忆', shortLabel: '笔记', desc: '个人日常画像与近期未排除笔记摘要（关闭后同步暂停自动消化）' },
+  { key: 'weekly_review', label: '周报下周建议', shortLabel: '周报', desc: '最近一份每周回顾中的下周行动项' },
+  { key: 'practice', label: '学习与记忆卡片', shortLabel: '学习', desc: '活跃待复习卡片与未刷练习题' },
+  { key: 'codelab', label: '源码阅读进度', shortLabel: '源码', desc: '阅读路线中的下一步节点' },
+  { key: 'collect', label: '收藏待复习', shortLabel: '收藏', desc: '近期或置顶收藏条目' },
+  { key: 'rss', label: 'RSS 稍后阅读', shortLabel: '阅读', desc: '稍后看队列与重点未读文章' },
+]
+
+export interface PlannerSettings {
+  auto_daily_enabled: boolean
+  auto_daily_hour: number
+  auto_daily_minute: number
+  max_daily_focus: number
+  workday_hours: number
+  weekend_hours: number
+  sources: PlannerSources
+  note_digest_recent_days: number
+  note_digest_batch_size: number
+  note_digest_max_chars: number
+  note_unlock_password?: string
+  has_note_unlock_password?: boolean
+}
+
+export interface PlannerLocal {
+  auto_gen_on_this_device: boolean
+  last_auto_plan_date?: string
+  last_digest_run_at?: string
+  last_digest_error?: string
+  locked_skipped_count?: number
+}
+
+export interface PlannerSettingsResponse {
+  settings: PlannerSettings
+  local: PlannerLocal
+  ai_configured: boolean
+  enabled_features: Record<keyof PlannerSources, boolean>
+}
+
+export interface DailyPlanItem {
+  id: string
+  title: string
+  description?: string
+  is_top: boolean
+  est_minutes: number
+  reason: string
+  goal_id?: string
+  goal_title?: string
+  goal_color?: string
+  source_kind: string
+  source_id?: string
+  todo_id?: string
+  event_id?: string
+  adopted: boolean
+  dismissed: boolean
+  done: boolean
+  sort_order: number
+}
+
+export interface GoalSuggestion {
+  id: string
+  kind: 'new_goal' | 'new_milestone' | 'stalled_nudge'
+  title: string
+  description: string
+  horizon?: GoalHorizon
+  parent_id?: string
+  reason: string
+  status: 'pending' | 'accepted' | 'dismissed'
+}
+
+export interface DailyPlan {
+  id: string
+  plan_date: string
+  status: 'draft' | 'active'
+  summary: string
+  focus_note: string
+  items: DailyPlanItem[]
+  goal_suggestions: GoalSuggestion[]
+  sources_used: string[]
+  model: string
+  generated_at: string
+  created_at: string
+  updated_at: string
+}
+
+export interface WhatNowOption {
+  title: string
+  first_step: string
+  est_minutes: number
+  reason: string
+  goal_id?: string
+  goal_title?: string
+  source_kind: string
+  source_id?: string
+  todo_id?: string
+}
+
+export interface WhatNowResponse {
+  primary: WhatNowOption
+  alternatives: WhatNowOption[]
+  sources_used: string[]
+  model: string
+  generated_at: string
+}
+
+export interface BreakdownMilestone {
+  title: string
+  description: string
+  horizon: GoalHorizon
+}
+
+export interface BreakdownTodo {
+  title: string
+  description: string
+  priority: number
+  est_minutes: number
+}
+
+export interface BreakdownResult {
+  goal_id: string
+  milestones: BreakdownMilestone[]
+  todos: BreakdownTodo[]
+  model: string
+}
+
+export interface AIUserProfile {
+  content: string
+  needs_rebuild: boolean
+  digested_count: number
+  updated_at: string
+}
+
+export interface MemoryDigestView {
+  note_id: string
+  title: string
+  summary: string
+  themes: string[]
+  goal_hints: string[]
+  daily_signals: string[]
+  source_locked: boolean
+  note_updated_at: string
+  digested_at: string
+}
+
+export interface MemoryStatus {
+  profile: AIUserProfile
+  total_active_notes: number
+  digested_notes: number
+  excluded_notes: number
+  pending_recent: number
+  pending_older: number
+  locked_notes: number
+  locked_skipped_last: number
+  last_digest_run_at?: string
+  last_digest_error?: string
+  recent_digests: MemoryDigestView[]
+}
+
+export interface DigestRunResult {
+  mode: string
+  digested: number
+  skipped_unchanged: number
+  skipped_excluded: number
+  locked_decrypted: number
+  locked_skipped: number
+  remaining: number
+  profile_updated: boolean
+  model?: string
+}
+
+export function localDateKey(d = new Date()): string {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+export const goalsApi = {
+  list: () => api<{ goals: Goal[] }>('/api/schedule/goals').then((r) => r.goals),
+  get: (id: string) => api<{ goal: Goal; todos: ScheduleTodo[] }>(`/api/schedule/goals/${id}`),
+  create: (g: GoalInput) => api<Goal>('/api/schedule/goals', { method: 'POST', body: JSON.stringify(g) }),
+  update: (id: string, patch: Partial<GoalInput>) =>
+    api<Goal>(`/api/schedule/goals/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  remove: (id: string, cascade = false) =>
+    api(`/api/schedule/goals/${id}${cascade ? '?cascade=1' : ''}`, { method: 'DELETE' }),
+  breakdown: (id: string, mode: 'milestones' | 'todos' | 'both' = 'both') =>
+    api<BreakdownResult>(`/api/schedule/goals/${id}/breakdown`, { method: 'POST', body: JSON.stringify({ mode }) }),
+  applyBreakdown: (id: string, body: { milestones: BreakdownMilestone[]; todos: BreakdownTodo[] }) =>
+    api<{ milestones: Goal[]; todos: ScheduleTodo[] }>(`/api/schedule/goals/${id}/breakdown/apply`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+}
+
+export const plannerApi = {
+  getPlan: (date = 'today') => api<{ plan: DailyPlan | null; date: string }>(`/api/schedule/planner/plans/${date}`),
+  listPlans: (limit = 14) => api<{ plans: DailyPlan[] }>(`/api/schedule/planner/plans?limit=${limit}`).then((r) => r.plans),
+  generate: (req: {
+    date?: string
+    sources_override?: PlannerSources
+    focus_hint?: string
+    replace_adopted?: boolean
+    skip_note_digest?: boolean
+  } = {}) =>
+    api<{ plan: DailyPlan }>('/api/schedule/planner/generate', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }).then((r) => r.plan),
+  adopt: (date: string, body: { item_ids?: string[]; adopt_all?: boolean }) =>
+    api<{ plan: DailyPlan }>(`/api/schedule/planner/plans/${date}/adopt`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }).then((r) => r.plan),
+  dismiss: (date: string, body: { item_id?: string; suggestion_id?: string }) =>
+    api<{ plan: DailyPlan }>(`/api/schedule/planner/plans/${date}/dismiss`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }).then((r) => r.plan),
+  acceptGoalSuggestion: (date: string, suggestionId: string) =>
+    api<{ goal: Goal; plan: DailyPlan }>(`/api/schedule/planner/plans/${date}/accept-goal-suggestion`, {
+      method: 'POST',
+      body: JSON.stringify({ suggestion_id: suggestionId }),
+    }),
+  scheduleItem: (date: string, itemId: string, startAt?: string, endAt?: string) =>
+    api<{ event: ScheduleEvent; plan: DailyPlan }>(`/api/schedule/planner/plans/${date}/schedule-item`, {
+      method: 'POST',
+      body: JSON.stringify({ item_id: itemId, start_at: startAt, end_at: endAt }),
+    }),
+  whatNow: (req: {
+    available_minutes: number
+    energy: 'low' | 'medium' | 'high'
+    mood_note?: string
+    sources_override?: PlannerSources
+  }) =>
+    api<WhatNowResponse>('/api/schedule/planner/what-now', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+  getSettings: () => api<PlannerSettingsResponse>('/api/schedule/planner/settings'),
+  saveSettings: (body: {
+    settings: PlannerSettings
+    clear_note_password?: boolean
+    auto_gen_on_this_device?: boolean
+  }) =>
+    api<{ settings: PlannerSettings; local: PlannerLocal }>('/api/schedule/planner/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  getMemory: () => api<MemoryStatus>('/api/schedule/planner/memory'),
+  saveProfile: (content: string) =>
+    api<AIUserProfile>('/api/schedule/planner/memory/profile', {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    }),
+  runDigest: (mode: 'recent' | 'backfill' = 'recent') =>
+    api<{ result: DigestRunResult; memory: MemoryStatus }>('/api/schedule/planner/memory/digest', {
+      method: 'POST',
+      body: JSON.stringify({ mode }),
+    }),
+  rebuildProfile: () =>
+    api<AIUserProfile>('/api/schedule/planner/memory/rebuild-profile', { method: 'POST' }),
 }

@@ -304,6 +304,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateSchedule(); err != nil {
 		return err
 	}
+	if err := s.migratePlanner(); err != nil {
+		return err
+	}
 	if err := s.migrateRSS(); err != nil {
 		return err
 	}

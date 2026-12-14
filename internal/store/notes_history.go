@@ -106,6 +106,9 @@ func (s *Store) TrashNote(id, deviceName string) (batchID string, count int, err
 		// Trashing is an update (deleted=false), NOT a tombstone!
 		s.RecordSyncChange(SyncModNotes, "note", nid, false)
 	}
+	if deletedDigests, _ := s.DeleteNoteDigests(ids); deletedDigests > 0 {
+		_ = s.MarkAIUserProfileNeedsRebuild()
+	}
 	return batchID, len(ids), nil
 }
 
@@ -439,6 +442,9 @@ func (s *Store) purgeNoteIDs(ids []string) (int, []string, error) {
 	}
 	for _, nid := range ids {
 		s.RecordSyncChange(SyncModNotes, "note", nid, true)
+	}
+	if deletedDigests, _ := s.DeleteNoteDigests(ids); deletedDigests > 0 {
+		_ = s.MarkAIUserProfileNeedsRebuild()
 	}
 	for _, eid := range affectedEvents {
 		s.RecordSyncChange(SyncModSchedule, "event", eid, false)

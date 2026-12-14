@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Bookmark, ChevronRight, Columns2, Copy, Download, Eye, FilePlus2, FileText, FolderInput, History, Info, KeyRound, Layers, Loader2, Lock, LockOpen, Mic, Palette, Paperclip, PenLine, Pin, PinOff, RotateCcw, Send, SmilePlus, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Bookmark, ChevronRight, Columns2, Copy, Download, Eye, EyeOff, FilePlus2, FileText, FolderInput, History, Info, KeyRound, Layers, Loader2, Lock, LockOpen, Mic, Palette, Paperclip, PenLine, Pin, PinOff, RotateCcw, Send, SmilePlus, Trash2, X } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { useFeatures } from '../../shell/features'
 import { useLiveEvent } from '../../shell/live'
@@ -640,6 +640,26 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
                   { label: '移除密码', icon: LockOpen, onClick: () => setLockDialog('remove') },
                 ]
               : [{ label: '设置密码（加密）', icon: Lock, separator: true, onClick: () => void flush().then(() => setLockDialog('set')) }]),
+            {
+              label: note.ai_exclude ? '允许 AI 规划读取（及子页面）' : '对 AI 隐藏（不参与规划记忆）',
+              icon: note.ai_exclude ? Eye : EyeOff,
+              separator: true,
+              onClick: () => {
+                const next = !note.ai_exclude
+                notesApi.setAIExclude(note.id, next).then(
+                  (r) => {
+                    setNote((cur) => (cur ? { ...cur, ai_exclude: next } : cur))
+                    onSaved({ ...note, ai_exclude: next })
+                    notify(
+                      next
+                        ? `已对 AI 隐藏此笔记及子页面${r.purged_digests ? `（已清除 ${r.purged_digests} 条旧摘要）` : ''}`
+                        : '已恢复允许 AI 规划读取此笔记',
+                    )
+                  },
+                  (e: any) => notify(e.message || '设置失败', true),
+                )
+              },
+            },
             {
               label: '历史版本',
               icon: History,

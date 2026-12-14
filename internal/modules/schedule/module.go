@@ -36,13 +36,21 @@ type Module struct {
 	Loc    *time.Location
 	// External contributes read-only items (project tasks / milestones, 行情 dates); optional.
 	External ExternalSource
-	now      func() time.Time
+	// AI powers daily planning, "What Now", goal breakdown, and incremental note memory; optional.
+	AI PlannerLLM
+	// NoteDecryptor attempts password decryption of locked notes for AI memory; optional.
+	NoteDecryptor func(noteID string, lock *store.NoteLock, password string) (string, error)
+	// FeatureEnabled checks whether an optional Dashbord module is enabled on this device; nil = all enabled.
+	FeatureEnabled func(moduleID string) bool
+	now            func() time.Time
 
-	mu        sync.Mutex // serialises reminder checks
-	lastCheck time.Time
-	stopMu    sync.Mutex
-	stop      chan struct{}
-	done      chan struct{}
+	mu             sync.Mutex // serialises reminder checks
+	lastCheck      time.Time
+	plannerMu      sync.Mutex
+	plannerRunning bool
+	stopMu         sync.Mutex
+	stop           chan struct{}
+	done           chan struct{}
 }
 
 // New creates the module; call Start to run the reminder loop.
@@ -68,6 +76,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Put("/schedule/events/{id}", m.handleUpdate)
 	r.Delete("/schedule/events/{id}", m.handleDelete)
 	m.mountTodos(r)
+	m.mountPlanner(r)
 }
 
 // Start runs the reminder loop until Stop/Close. Idempotent and safe to restart.
@@ -89,12 +98,14 @@ func (m *Module) Start() {
 		t := time.NewTicker(tickEvery)
 		defer t.Stop()
 		m.CheckReminders()
+		m.CheckDailyPlanner()
 		for {
 			select {
 			case <-stop:
 				return
 			case <-t.C:
 				m.CheckReminders()
+				m.CheckDailyPlanner()
 			}
 		}
 	}()

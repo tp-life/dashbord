@@ -256,6 +256,7 @@ func (m *Module) handleListTodos(w http.ResponseWriter, r *http.Request) {
 		View:        q.Get("view"),
 		ListID:      q.Get("list_id"),
 		ProjectID:   q.Get("project_id"),
+		GoalID:      q.Get("goal_id"),
 		Tag:         q.Get("tag"),
 		Q:           q.Get("q"),
 		IncludeDone: q.Get("include_done") == "1" || q.Get("include_done") == "true",

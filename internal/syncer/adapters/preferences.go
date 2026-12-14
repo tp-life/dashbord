@@ -96,6 +96,28 @@ type githubPrefPayload struct {
 	HasSecrets  bool   `json:"has_secrets,omitempty"`
 }
 
+type plannerSettingsPrefPayload struct {
+	AutoDailyEnabled     bool                 `json:"auto_daily_enabled"`
+	AutoDailyHour        int                  `json:"auto_daily_hour"`
+	AutoDailyMinute      int                  `json:"auto_daily_minute"`
+	MaxDailyFocus        int                  `json:"max_daily_focus"`
+	WorkdayHours         float64              `json:"workday_hours"`
+	WeekendHours         float64              `json:"weekend_hours"`
+	Sources              store.PlannerSources `json:"sources"`
+	NoteDigestRecentDays int                  `json:"note_digest_recent_days"`
+	NoteDigestBatchSize  int                  `json:"note_digest_batch_size"`
+	NoteDigestMaxChars   int                  `json:"note_digest_max_chars"`
+	NoteUnlockPassword   string               `json:"note_unlock_password,omitempty"`
+	HasSecrets           bool                 `json:"has_secrets,omitempty"`
+}
+
+type aiUserProfilePrefPayload struct {
+	Content       string    `json:"content"`
+	NeedsRebuild  bool      `json:"needs_rebuild,omitempty"`
+	DigestedCount int       `json:"digested_count,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
 type imageStorePrefPayload struct {
 	Type          string `json:"type"`
 	AssetSourceID string `json:"asset_source_id,omitempty"`
@@ -301,6 +323,39 @@ func (a *PreferencesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts
 		}
 	}
 
+	if a.st.HasAppSetting("planner_settings") {
+		if ps, err := a.st.GetPlannerSettings(); err == nil {
+			p := plannerSettingsPrefPayload{
+				AutoDailyEnabled:     ps.AutoDailyEnabled,
+				AutoDailyHour:        ps.AutoDailyHour,
+				AutoDailyMinute:      ps.AutoDailyMinute,
+				MaxDailyFocus:        ps.MaxDailyFocus,
+				WorkdayHours:         ps.WorkdayHours,
+				WeekendHours:         ps.WeekendHours,
+				Sources:              ps.Sources,
+				NoteDigestRecentDays: ps.NoteDigestRecentDays,
+				NoteDigestBatchSize:  ps.NoteDigestBatchSize,
+				NoteDigestMaxChars:   ps.NoteDigestMaxChars,
+			}
+			if opts.IncludeCredentials {
+				p.NoteUnlockPassword = ps.NoteUnlockPassword
+				p.HasSecrets = true
+			}
+			add("planner_settings", p)
+		}
+	}
+
+	if a.st.HasAppSetting("ai_user_profile") {
+		if prof, err := a.st.GetAIUserProfile(); err == nil {
+			add("ai_user_profile", aiUserProfilePrefPayload{
+				Content:       prof.Content,
+				NeedsRebuild:  prof.NeedsRebuild,
+				DigestedCount: prof.DigestedCount,
+				UpdatedAt:     prof.UpdatedAt.UTC().Truncate(time.Second),
+			})
+		}
+	}
+
 	return out, nil
 }
 
@@ -415,6 +470,39 @@ func (a *PreferencesAdapter) applyOne(rec syncer.ChangeRecord, opts syncer.Apply
 		}
 		err := a.st.SyncSaveWeeklyReviewSettings(wr)
 		return err == nil, err
+
+	case "planner_settings":
+		var p plannerSettingsPrefPayload
+		if err := json.Unmarshal(rec.Payload, &p); err != nil {
+			return false, err
+		}
+		err := a.st.SyncSavePlannerSettings(store.PlannerSettings{
+			AutoDailyEnabled:     p.AutoDailyEnabled,
+			AutoDailyHour:        p.AutoDailyHour,
+			AutoDailyMinute:      p.AutoDailyMinute,
+			MaxDailyFocus:        p.MaxDailyFocus,
+			WorkdayHours:         p.WorkdayHours,
+			WeekendHours:         p.WeekendHours,
+			Sources:              p.Sources,
+			NoteDigestRecentDays: p.NoteDigestRecentDays,
+			NoteDigestBatchSize:  p.NoteDigestBatchSize,
+			NoteDigestMaxChars:   p.NoteDigestMaxChars,
+			NoteUnlockPassword:   p.NoteUnlockPassword,
+		}, opts.IncludeCredentials && p.HasSecrets)
+		return err == nil, err
+
+	case "ai_user_profile":
+		var p aiUserProfilePrefPayload
+		if err := json.Unmarshal(rec.Payload, &p); err != nil {
+			return false, err
+		}
+		err := a.st.SyncSaveAIUserProfile(store.AIUserProfile{
+			Content:       p.Content,
+			NeedsRebuild:  p.NeedsRebuild,
+			DigestedCount: p.DigestedCount,
+			UpdatedAt:     p.UpdatedAt,
+		})
+		return err == nil, err
 	}
 	return false, nil
 }
@@ -427,6 +515,8 @@ var prefLabels = map[string]string{
 	"workbench_layout":  "首页工作台布局",
 	"sidebar_order":     "侧栏顺序",
 	"weekly_review":     "每周回顾设置",
+	"planner_settings":  "每日规划设置",
+	"ai_user_profile":   "AI 个人日常画像",
 }
 
 func (a *PreferencesAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {

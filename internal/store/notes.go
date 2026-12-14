@@ -20,6 +20,7 @@ type Note struct {
 	Content   string `json:"content"`
 	Pinned    bool   `json:"pinned"`
 	SortOrder int    `json:"sort_order"`
+	AIExclude bool   `json:"ai_exclude"`
 	// Locked notes keep their content sealed with a key derived from the note's own password
 	// (see NoteLock); Content is then empty unless the caller unlocked it.
 	Locked bool `json:"locked"`
@@ -52,8 +53,9 @@ type NotePatch struct {
 	Title    *string `json:"title"`
 	Icon     *string `json:"icon"`
 	Content  *string `json:"content"`
-	Pinned   *bool   `json:"pinned"`
-	ParentID *string `json:"parent_id"`
+	Pinned    *bool   `json:"pinned"`
+	ParentID  *string `json:"parent_id"`
+	AIExclude *bool   `json:"ai_exclude"`
 	// Sealed replaces the encrypted content of a locked note (set by the server, never decoded).
 	Sealed []byte `json:"-"`
 }
@@ -118,6 +120,7 @@ CREATE INDEX IF NOT EXISTS idx_note_targets_note ON note_publish_targets(note_id
 		{"deleted_at", "DATETIME"},
 		{"trash_batch", "TEXT NOT NULL DEFAULT ''"},
 		{"trash_device", "TEXT NOT NULL DEFAULT ''"},
+		{"ai_exclude", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := s.ensureColumn("notes", c[0], c[1]); err != nil {
 			return err
@@ -169,12 +172,12 @@ func NoteExcerpt(md string) string {
 	return truncateRunes(t, excerptRunes)
 }
 
-const noteCols = `id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, lock_iter > 0, deleted_at, COALESCE(trash_batch, ''), COALESCE(trash_device, ''), created_at, updated_at`
+const noteCols = `id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, ai_exclude, lock_iter > 0, deleted_at, COALESCE(trash_batch, ''), COALESCE(trash_device, ''), created_at, updated_at`
 
 func scanNote(r rowScanner) (Note, error) {
 	var n Note
 	var del sql.NullTime
-	err := r.Scan(&n.ID, &n.ParentID, &n.Title, &n.Icon, &n.Content, &n.Pinned, &n.SortOrder, &n.Locked, &del, &n.TrashBatch, &n.TrashDevice, &n.CreatedAt, &n.UpdatedAt)
+	err := r.Scan(&n.ID, &n.ParentID, &n.Title, &n.Icon, &n.Content, &n.Pinned, &n.SortOrder, &n.AIExclude, &n.Locked, &del, &n.TrashBatch, &n.TrashDevice, &n.CreatedAt, &n.UpdatedAt)
 	if del.Valid {
 		t := del.Time.UTC()
 		n.DeletedAt = &t
@@ -359,8 +362,8 @@ func (s *Store) CreateLockedNote(n Note, l NoteLock) (*Note, error) {
 		aad = ""
 	}
 	_, err := s.db.Exec(
-		`INSERT INTO notes (id, parent_id, title, icon, content, pinned, sort_order, lock_iter, lock_salt, lock_data, lock_aad, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?)`,
-		n.ID, nullID(n.ParentID), n.Title, n.Icon, n.Pinned, n.SortOrder, l.Iter, l.Salt, l.Sealed, aad, n.CreatedAt, n.UpdatedAt,
+		`INSERT INTO notes (id, parent_id, title, icon, content, pinned, sort_order, ai_exclude, lock_iter, lock_salt, lock_data, lock_aad, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		n.ID, nullID(n.ParentID), n.Title, n.Icon, n.Pinned, n.SortOrder, n.AIExclude, l.Iter, l.Salt, l.Sealed, aad, n.CreatedAt, n.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -510,8 +513,8 @@ func (s *Store) CreateNoteWithID(n Note) (*Note, error) {
 		n.CreatedAt = now
 	}
 	n.UpdatedAt = now
-	_, err := s.db.Exec(`INSERT INTO notes (id, parent_id, title, icon, content, pinned, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		n.ID, nullID(n.ParentID), n.Title, n.Icon, n.Content, n.Pinned, n.SortOrder, n.CreatedAt, n.UpdatedAt)
+	_, err := s.db.Exec(`INSERT INTO notes (id, parent_id, title, icon, content, pinned, sort_order, ai_exclude, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		n.ID, nullID(n.ParentID), n.Title, n.Icon, n.Content, n.Pinned, n.SortOrder, n.AIExclude, n.CreatedAt, n.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -564,6 +567,16 @@ func (s *Store) UpdateNote(id string, p NotePatch) (*Note, error) {
 		}
 		n.Pinned = *p.Pinned
 	}
+	aiExcludeTurnedOn := false
+	if p.AIExclude != nil {
+		if *p.AIExclude != n.AIExclude {
+			changed = true
+			if *p.AIExclude {
+				aiExcludeTurnedOn = true
+			}
+		}
+		n.AIExclude = *p.AIExclude
+	}
 	if p.ParentID != nil && *p.ParentID != n.ParentID {
 		if err := s.checkParent(id, *p.ParentID); err != nil {
 			return nil, err
@@ -579,16 +592,23 @@ func (s *Store) UpdateNote(id string, p NotePatch) (*Note, error) {
 	}
 	n.UpdatedAt = time.Now().UTC()
 	if p.Sealed != nil {
-		_, err = s.db.Exec(`UPDATE notes SET parent_id=?, title=?, icon=?, pinned=?, lock_data=?, lock_aad='', updated_at=? WHERE id=?`,
-			nullID(n.ParentID), n.Title, n.Icon, n.Pinned, p.Sealed, n.UpdatedAt, id)
+		_, err = s.db.Exec(`UPDATE notes SET parent_id=?, title=?, icon=?, pinned=?, ai_exclude=?, lock_data=?, lock_aad='', updated_at=? WHERE id=?`,
+			nullID(n.ParentID), n.Title, n.Icon, n.Pinned, n.AIExclude, p.Sealed, n.UpdatedAt, id)
 	} else {
-		_, err = s.db.Exec(`UPDATE notes SET parent_id=?, title=?, icon=?, content=?, pinned=?, updated_at=? WHERE id=?`,
-			nullID(n.ParentID), n.Title, n.Icon, n.Content, n.Pinned, n.UpdatedAt, id)
+		_, err = s.db.Exec(`UPDATE notes SET parent_id=?, title=?, icon=?, content=?, pinned=?, ai_exclude=?, updated_at=? WHERE id=?`,
+			nullID(n.ParentID), n.Title, n.Icon, n.Content, n.Pinned, n.AIExclude, n.UpdatedAt, id)
 	}
 	if err != nil {
 		return nil, err
 	}
 	s.RecordSyncChange(SyncModNotes, "note", id, false)
+	if aiExcludeTurnedOn {
+		if subIDs, err := s.noteSubtree(id); err == nil {
+			if deleted, _ := s.DeleteNoteDigests(subIDs); deleted > 0 {
+				_ = s.MarkAIUserProfileNeedsRebuild()
+			}
+		}
+	}
 	return n, nil
 }
 
@@ -644,6 +664,9 @@ func (s *Store) DeleteNote(id string) (int, error) {
 	for _, nid := range ids {
 		s.RecordSyncChange(SyncModNotes, "note", nid, true)
 	}
+	if deletedDigests, _ := s.DeleteNoteDigests(ids); deletedDigests > 0 {
+		_ = s.MarkAIUserProfileNeedsRebuild()
+	}
 	s.DetachCollectNote(ids)
 	for _, eid := range affectedEvents {
 		s.RecordSyncChange(SyncModSchedule, "event", eid, false)
@@ -663,6 +686,7 @@ type NoteSyncRow struct {
 	Content     string     `json:"content"`
 	Pinned      bool       `json:"pinned"`
 	SortOrder   int        `json:"sort_order"`
+	AIExclude   bool       `json:"ai_exclude,omitempty"`
 	LockIter    int        `json:"lock_iter,omitempty"`
 	LockSalt    []byte     `json:"lock_salt,omitempty"`
 	LockData    []byte     `json:"lock_data,omitempty"`
@@ -676,7 +700,7 @@ type NoteSyncRow struct {
 
 // ListAllNotesForSync returns all notes (including trashed notes) with full content and lock ciphertext (parents before children).
 func (s *Store) ListAllNotesForSync() ([]NoteSyncRow, error) {
-	rows, err := s.db.Query(`SELECT id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x''), COALESCE(lock_aad, ''), deleted_at, COALESCE(trash_batch, ''), COALESCE(trash_device, ''), created_at, updated_at FROM notes ORDER BY created_at ASC, id ASC`)
+	rows, err := s.db.Query(`SELECT id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, ai_exclude, lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x''), COALESCE(lock_aad, ''), deleted_at, COALESCE(trash_batch, ''), COALESCE(trash_device, ''), created_at, updated_at FROM notes ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -685,7 +709,7 @@ func (s *Store) ListAllNotesForSync() ([]NoteSyncRow, error) {
 	for rows.Next() {
 		var r NoteSyncRow
 		var del sql.NullTime
-		if err := rows.Scan(&r.ID, &r.ParentID, &r.Title, &r.Icon, &r.Content, &r.Pinned, &r.SortOrder, &r.LockIter, &r.LockSalt, &r.LockData, &r.LockAAD, &del, &r.TrashBatch, &r.TrashDevice, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.ParentID, &r.Title, &r.Icon, &r.Content, &r.Pinned, &r.SortOrder, &r.AIExclude, &r.LockIter, &r.LockSalt, &r.LockData, &r.LockAAD, &del, &r.TrashBatch, &r.TrashDevice, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if del.Valid {
@@ -734,8 +758,8 @@ func (s *Store) ListAllNotesForSync() ([]NoteSyncRow, error) {
 func (s *Store) GetNoteForSync(id string) (*NoteSyncRow, error) {
 	var r NoteSyncRow
 	var del sql.NullTime
-	err := s.db.QueryRow(`SELECT id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x''), COALESCE(lock_aad, ''), deleted_at, COALESCE(trash_batch, ''), COALESCE(trash_device, ''), created_at, updated_at FROM notes WHERE id=?`, id).
-		Scan(&r.ID, &r.ParentID, &r.Title, &r.Icon, &r.Content, &r.Pinned, &r.SortOrder, &r.LockIter, &r.LockSalt, &r.LockData, &r.LockAAD, &del, &r.TrashBatch, &r.TrashDevice, &r.CreatedAt, &r.UpdatedAt)
+	err := s.db.QueryRow(`SELECT id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, ai_exclude, lock_iter, COALESCE(lock_salt, x''), COALESCE(lock_data, x''), COALESCE(lock_aad, ''), deleted_at, COALESCE(trash_batch, ''), COALESCE(trash_device, ''), created_at, updated_at FROM notes WHERE id=?`, id).
+		Scan(&r.ID, &r.ParentID, &r.Title, &r.Icon, &r.Content, &r.Pinned, &r.SortOrder, &r.AIExclude, &r.LockIter, &r.LockSalt, &r.LockData, &r.LockAAD, &del, &r.TrashBatch, &r.TrashDevice, &r.CreatedAt, &r.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -793,15 +817,15 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 		delArg = r.DeletedAt.UTC()
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO notes (id, parent_id, title, icon, content, pinned, sort_order, lock_iter, lock_salt, lock_data, lock_aad, deleted_at, trash_batch, trash_device, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO notes (id, parent_id, title, icon, content, pinned, sort_order, ai_exclude, lock_iter, lock_salt, lock_data, lock_aad, deleted_at, trash_batch, trash_device, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			parent_id=excluded.parent_id, title=excluded.title, icon=excluded.icon, content=excluded.content,
-			pinned=excluded.pinned, sort_order=excluded.sort_order,
+			pinned=excluded.pinned, sort_order=excluded.sort_order, ai_exclude=excluded.ai_exclude,
 			lock_iter=excluded.lock_iter, lock_salt=excluded.lock_salt, lock_data=excluded.lock_data, lock_aad=excluded.lock_aad,
 			deleted_at=excluded.deleted_at, trash_batch=excluded.trash_batch, trash_device=excluded.trash_device,
 			updated_at=excluded.updated_at
-	`, r.ID, nullID(parentID), r.Title, r.Icon, r.Content, r.Pinned, r.SortOrder, r.LockIter, saltArg, dataArg, lockAAD, delArg, r.TrashBatch, r.TrashDevice, r.CreatedAt.UTC(), r.UpdatedAt.UTC())
+	`, r.ID, nullID(parentID), r.Title, r.Icon, r.Content, r.Pinned, r.SortOrder, r.AIExclude, r.LockIter, saltArg, dataArg, lockAAD, delArg, r.TrashBatch, r.TrashDevice, r.CreatedAt.UTC(), r.UpdatedAt.UTC())
 	if err == nil && r.LockIter == 0 {
 		// Local-only regenerable index of data-collect embeds (never synced).
 		s.RebuildCollectNoteEmbeds(r.ID, r.Content)
@@ -826,8 +850,76 @@ func (s *Store) SyncDeleteNote(id string) error {
 		// Embed index is local; derived links travel with their collect items (the deleting device
 		// already recorded those item changes), so only the regenerable rows go here.
 		_, _ = s.db.Exec(`DELETE FROM collect_note_links WHERE note_id=? AND kind=?`, id, CollectLinkEmbed)
+		_, _ = s.db.Exec(`DELETE FROM ai_note_digests WHERE note_id=?`, id)
 	}
 	return err
+}
+
+// SetNoteAIExclude toggles ai_exclude on a note. When exclude=true, any existing AI digests in
+// the note's subtree are purged and ai_user_profile is marked for rebuild.
+func (s *Store) SetNoteAIExclude(id string, exclude bool) (*Note, int, error) {
+	n, err := s.GetNote(id)
+	if err != nil {
+		return nil, 0, err
+	}
+	purged := 0
+	if n.AIExclude != exclude {
+		n.AIExclude = exclude
+		n.UpdatedAt = time.Now().UTC()
+		if _, err := s.db.Exec(`UPDATE notes SET ai_exclude=?, updated_at=? WHERE id=?`, exclude, n.UpdatedAt, id); err != nil {
+			return nil, 0, err
+		}
+		s.RecordSyncChange(SyncModNotes, "note", id, false)
+	}
+	if exclude {
+		if subIDs, err := s.noteSubtree(id); err == nil && len(subIDs) > 0 {
+			purged, _ = s.DeleteNoteDigests(subIDs)
+			if purged > 0 {
+				_ = s.MarkAIUserProfileNeedsRebuild()
+			}
+		}
+	}
+	return n, purged, nil
+}
+
+// ListAIExcludedNoteIDs returns the set of all active note IDs that are excluded from AI reading,
+// either directly (ai_exclude=1) or by inheriting exclusion from any ancestor in the note tree.
+func (s *Store) ListAIExcludedNoteIDs() (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT id, COALESCE(parent_id, ''), ai_exclude FROM notes WHERE deleted_at IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	parentOf := map[string]string{}
+	direct := map[string]bool{}
+	var all []string
+	for rows.Next() {
+		var id, pid string
+		var ex bool
+		if err := rows.Scan(&id, &pid, &ex); err != nil {
+			return nil, err
+		}
+		parentOf[id] = pid
+		if ex {
+			direct[id] = true
+		}
+		all = append(all, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	excluded := map[string]bool{}
+	for _, id := range all {
+		cur := id
+		for depth := 0; cur != "" && depth <= 64; depth++ {
+			if direct[cur] || excluded[cur] {
+				excluded[id] = true
+				break
+			}
+			cur = parentOf[cur]
+		}
+	}
+	return excluded, nil
 }
 
 // noteSubtree returns id and all its descendants.

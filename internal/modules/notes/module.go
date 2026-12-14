@@ -123,6 +123,38 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/notes/{id}/touch", m.handleTouch)
 	r.Post("/notes/{id}/append", m.handleAppend)
 	r.Post("/notes/{id}/password", m.handleChangePassword)
+	r.Patch("/notes/{id}/ai-exclude", m.handleSetAIExclude)
+}
+
+// Summary implements module.Summarizer.
+func (m *Module) handleSetAIExclude(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var in struct {
+		Exclude bool `json:"exclude"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	n, purged, err := m.st.SetNoteAIExclude(id, in.Exclude)
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, store.ErrNotFound) {
+			code = http.StatusNotFound
+		}
+		httpx.WriteErr(w, code, err)
+		return
+	}
+	if m.Events != nil {
+		m.Events.Publish(events.Event{Type: events.TypeNotesChanged, Source: m.ID(), Summary: "更新笔记 AI 读取权限"})
+		if purged > 0 {
+			m.Events.Publish(events.Event{Type: events.TypePreferencesChanged, Source: m.ID(), Summary: "更新 AI 个人画像状态"})
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"note":           n,
+		"purged_digests": purged,
+	})
 }
 
 // Summary implements module.Summarizer.

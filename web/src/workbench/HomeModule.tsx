@@ -34,6 +34,7 @@ import {
   CandlestickChart,
   Globe2,
   Rocket,
+  Target,
 } from 'lucide-react'
 import { api } from '../api'
 import { HOME_MODULE, MERGED_META, ShellLayout, useSwitcherModules } from '../shell/Layout'
@@ -46,6 +47,7 @@ import { AgendaWidget, GitHubTrendingWidget, NotesWidget, RSSWidget, WIDGET_MODU
 import { MarketCNWidget, MarketCryptoWidget, MarketHKWidget, MarketUSWidget } from './MarketWidgets'
 import { CriticalWarningsBanner, WarningsWidget } from '../modules/warnings/WarningsUI'
 import { WeeklyReviewWidget } from './WeeklyReviewWidget'
+import { TodayFocusWidget } from './TodayFocusWidget'
 import { allStepsDone, GETTING_STARTED_BLOCK, GettingStartedWidget, useOnboarding } from './GettingStarted'
 import { extKey, usePlugins } from '../plugins/store'
 import { PluginWidget } from '../plugins/PluginWidget'
@@ -468,7 +470,7 @@ function setCompactDragGhost(e: React.DragEvent, title: string) {
 
 function buildDefaultOrder(summaries: ModuleSummary[]): string[] {
   const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id)).map((s) => s.module_id)
-  const out = [GETTING_STARTED_BLOCK, 'alerts', 'warnings', 'weekly-review', 'schedule', 'notes', 'github-trending', 'rss', 'collect', 'collect-review', 'assets-recent', 'assets-overview', 'hot-rising', 'practice-today', 'codelab-reading', 'github-inbox', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
+  const out = [GETTING_STARTED_BLOCK, 'alerts', 'warnings', 'today-focus', 'weekly-review', 'schedule', 'notes', 'github-trending', 'rss', 'collect', 'collect-review', 'assets-recent', 'assets-overview', 'hot-rising', 'practice-today', 'codelab-reading', 'github-inbox', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
   return Array.from(new Set(out))
 }
 
@@ -612,6 +614,13 @@ export function HomeModule({ active }: { active: boolean }) {
       render: () => <WeeklyReviewWidget active={active} />,
     })
     if (summaries.some((s) => s.module_id === 'schedule')) {
+      map.set('today-focus', {
+        id: 'today-focus',
+        title: '今日专注',
+        icon: Target,
+        defaultSpan: 6,
+        render: () => <TodayFocusWidget active={active} />,
+      })
       map.set('schedule', {
         id: 'schedule',
         title: '日程',

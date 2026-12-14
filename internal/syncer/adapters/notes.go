@@ -36,6 +36,7 @@ type notePayload struct {
 	Content     string     `json:"content"`
 	Pinned      bool       `json:"pinned"`
 	SortOrder   int        `json:"sort_order"`
+	AIExclude   bool       `json:"ai_exclude,omitempty"`
 	LockIter    int        `json:"lock_iter,omitempty"`
 	LockSalt    []byte     `json:"lock_salt,omitempty"`
 	LockData    []byte     `json:"lock_data,omitempty"`
@@ -50,6 +51,57 @@ type notesTypographyPayload struct {
 	Theme     string `json:"theme"`
 	CodeTheme string `json:"code_theme"`
 	Width     string `json:"width"`
+}
+
+type noteDigestPayload struct {
+	ContentHash   string    `json:"content_hash"`
+	Summary       string    `json:"summary"`
+	Themes        []string  `json:"themes"`
+	GoalHints     []string  `json:"goal_hints"`
+	DailySignals  []string  `json:"daily_signals"`
+	SourceLocked  bool      `json:"source_locked,omitempty"`
+	NoteUpdatedAt time.Time `json:"note_updated_at"`
+	DigestedAt    time.Time `json:"digested_at"`
+}
+
+func toNoteDigestPayload(d store.NoteDigest) noteDigestPayload {
+	themes := d.Themes
+	if themes == nil {
+		themes = []string{}
+	}
+	hints := d.GoalHints
+	if hints == nil {
+		hints = []string{}
+	}
+	sigs := d.DailySignals
+	if sigs == nil {
+		sigs = []string{}
+	}
+	return noteDigestPayload{
+		ContentHash:   d.ContentHash,
+		Summary:       d.Summary,
+		Themes:        themes,
+		GoalHints:     hints,
+		DailySignals:  sigs,
+		SourceLocked:  d.SourceLocked,
+		NoteUpdatedAt: d.NoteUpdatedAt.UTC().Truncate(time.Second),
+		DigestedAt:    d.DigestedAt.UTC().Truncate(time.Second),
+	}
+}
+
+func fromNoteDigestPayload(noteID string, p noteDigestPayload, updatedAt time.Time) store.NoteDigest {
+	return store.NoteDigest{
+		NoteID:        noteID,
+		ContentHash:   p.ContentHash,
+		Summary:       p.Summary,
+		Themes:        p.Themes,
+		GoalHints:     p.GoalHints,
+		DailySignals:  p.DailySignals,
+		SourceLocked:  p.SourceLocked,
+		NoteUpdatedAt: p.NoteUpdatedAt,
+		DigestedAt:    p.DigestedAt,
+		UpdatedAt:     updatedAt,
+	}
 }
 
 func toNotePayload(r store.NoteSyncRow) notePayload {
@@ -72,6 +124,7 @@ func toNotePayload(r store.NoteSyncRow) notePayload {
 		Content:     r.Content,
 		Pinned:      r.Pinned,
 		SortOrder:   r.SortOrder,
+		AIExclude:   r.AIExclude,
 		LockIter:    r.LockIter,
 		LockSalt:    r.LockSalt,
 		LockData:    r.LockData,
@@ -86,7 +139,7 @@ func toNotePayload(r store.NoteSyncRow) notePayload {
 func rowFromPayload(id string, p notePayload, updatedAt time.Time) store.NoteSyncRow {
 	return store.NoteSyncRow{
 		ID: id, ParentID: p.ParentID, Title: p.Title, Icon: p.Icon,
-		Content: p.Content, Pinned: p.Pinned, SortOrder: p.SortOrder,
+		Content: p.Content, Pinned: p.Pinned, SortOrder: p.SortOrder, AIExclude: p.AIExclude,
 		LockIter: p.LockIter, LockSalt: p.LockSalt, LockData: p.LockData, LockAAD: p.LockAAD,
 		DeletedAt: p.DeletedAt, TrashBatch: p.TrashBatch, TrashDevice: p.TrashDevice,
 		CreatedAt: p.CreatedAt, UpdatedAt: updatedAt,
@@ -146,6 +199,19 @@ func (a *NotesAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]sync
 			Payload:    raw,
 		})
 	}
+	if digests, err := a.st.ListNoteDigests(0); err == nil {
+		for _, d := range digests {
+			dp := toNoteDigestPayload(d)
+			raw, _ := json.Marshal(dp)
+			h, _ := syncer.CanonicalHash(dp)
+			out = append(out, syncer.ChangeRecord{
+				EntityType: "note_digest",
+				EntityID:   d.NoteID,
+				Hash:       h,
+				Payload:    raw,
+			})
+		}
+	}
 	return out, nil
 }
 
@@ -159,6 +225,19 @@ func (a *NotesAdapter) ExportEntity(_ context.Context, entityType, entityID stri
 		raw, _ := json.Marshal(tp)
 		h, _ := syncer.CanonicalHash(tp)
 		return &syncer.ChangeRecord{EntityType: "settings", EntityID: "typography", Hash: h, Payload: raw}, nil
+	}
+	if entityType == "note_digest" {
+		d, err := a.st.GetNoteDigest(entityID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		dp := toNoteDigestPayload(*d)
+		raw, _ := json.Marshal(dp)
+		h, _ := syncer.CanonicalHash(dp)
+		return &syncer.ChangeRecord{EntityType: "note_digest", EntityID: d.NoteID, Hash: h, Payload: raw}, nil
 	}
 	r, err := a.st.GetNoteForSync(entityID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -187,6 +266,45 @@ func bodyDiffers(a, b notePayload) bool {
 }
 
 func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
+	if rec.EntityType == "note_digest" {
+		var p noteDigestPayload
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			// Guard: never resurrect a digest for a note (or subtree) explicitly excluded on this device.
+			if excl, err := a.st.ListAIExcludedNoteIDs(); err == nil && excl[rec.EntityID] {
+				_ = a.st.SyncDeleteNoteDigest(rec.EntityID)
+				return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC}, nil
+			}
+		}
+		return applyStandardLWW(lwwEntitySpec{
+			Module:     store.SyncModNotes,
+			EntityType: "note_digest",
+			Rec:        rec,
+			Base:       base,
+			Opts:       opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetNoteDigest(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := toNoteDigestPayload(*cur)
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, rec.EntityID, nil
+			},
+			RemoteLabel: func() string { return "笔记 AI 摘要" },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertNoteDigest(fromNoteDigestPayload(rec.EntityID, p, syncer.RecordTime(rec)))
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteNoteDigest(rec.EntityID) },
+		})
+	}
+
 	if rec.EntityType == "settings" {
 		ns, _ := a.st.GetNotesSettings()
 		localTP := notesTypographyPayload{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Width: ns.Width}
@@ -606,6 +724,24 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 // ApplyConflictPayload writes a user-selected conflict snapshot back to SQLite and records a sync
 // change so the resolution propagates cleanly to all devices.
 func (a *NotesAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
+	if entityType == "note_digest" {
+		if deleted {
+			if err := a.st.SyncDeleteNoteDigest(entityID); err != nil {
+				return err
+			}
+			a.st.RecordSyncChange(store.SyncModNotes, "note_digest", entityID, true)
+			return nil
+		}
+		var dp noteDigestPayload
+		if err := json.Unmarshal(payload, &dp); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertNoteDigest(fromNoteDigestPayload(entityID, dp, time.Now().UTC())); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModNotes, "note_digest", entityID, false)
+		return nil
+	}
 	if entityType == "settings" {
 		var tp notesTypographyPayload
 		if err := json.Unmarshal(payload, &tp); err != nil {
@@ -656,6 +792,19 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 			if json.Unmarshal(rec.Payload, &tp) == nil {
 				_ = a.st.SyncSaveNotesTypography(tp.Theme, tp.CodeTheme, tp.Width)
 				res.Restored++
+			}
+			continue
+		}
+		if rec.EntityType == "note_digest" {
+			var dp noteDigestPayload
+			if json.Unmarshal(rec.Payload, &dp) == nil {
+				if a.st.SyncUpsertNoteDigest(fromNoteDigestPayload(rec.EntityID, dp, time.Now().UTC())) == nil {
+					res.Restored++
+				} else {
+					res.Skipped++
+				}
+			} else {
+				res.Skipped++
 			}
 			continue
 		}

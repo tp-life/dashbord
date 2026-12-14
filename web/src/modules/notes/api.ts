@@ -9,6 +9,7 @@ export interface Note {
   content: string
   pinned: boolean
   sort_order: number
+  ai_exclude?: boolean
   /** Password-protected: content is sealed and only returned after unlocking. */
   locked: boolean
   /** The content in this response was decrypted for this tab's unlock session. */
@@ -69,6 +70,7 @@ export interface NotePatch {
   content?: string
   pinned?: boolean
   parent_id?: string
+  ai_exclude?: boolean
 }
 
 export type PublishFormat = 'md' | 'html'
@@ -179,6 +181,11 @@ export const lockApi = {
 export const notesApi = {
   list: (q = '') => api<{ notes: Note[] }>(`/api/notes${q ? `?q=${encodeURIComponent(q)}` : ''}`).then((r) => r.notes),
   get: (id: string) => api<Note>(`/api/notes/${id}`, { headers: unlockHeaders(id) }),
+  setAIExclude: (id: string, exclude: boolean) =>
+    api<{ note: Note; purged_digests: number }>(`/api/notes/${id}/ai-exclude`, {
+      method: 'PATCH',
+      body: JSON.stringify({ exclude }),
+    }),
   create: (n: Partial<Note>) => {
     const parentTok = n.parent_id ? unlockToken(n.parent_id) : ''
     const headers: Record<string, string> = parentTok ? { 'X-Note-Unlock': parentTok } : {}

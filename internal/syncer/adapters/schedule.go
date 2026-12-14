@@ -69,6 +69,7 @@ type scheduleTodoPayload struct {
 	RepeatUntil   *time.Time           `json:"repeat_until,omitempty"`
 	NoteID        string               `json:"note_id,omitempty"`
 	ProjectID     string               `json:"project_id,omitempty"`
+	GoalID        string               `json:"goal_id,omitempty"`
 	SortOrder     int                  `json:"sort_order"`
 	Subtasks      []todoSubtaskPayload `json:"subtasks"`
 	CreatedAt     time.Time            `json:"created_at"`
@@ -139,6 +140,7 @@ func toScheduleTodoPayload(t store.ScheduleTodo) scheduleTodoPayload {
 		RepeatUntil:   truncTimePtr(t.RepeatUntil),
 		NoteID:        t.NoteID,
 		ProjectID:     t.ProjectID,
+		GoalID:        t.GoalID,
 		SortOrder:     t.SortOrder,
 		Subtasks:      subs,
 		CreatedAt:     t.CreatedAt.UTC().Truncate(time.Second),
@@ -173,11 +175,172 @@ func fromScheduleTodoPayload(id string, p scheduleTodoPayload) store.ScheduleTod
 		RepeatUntil:   p.RepeatUntil,
 		NoteID:        p.NoteID,
 		ProjectID:     p.ProjectID,
+		GoalID:        p.GoalID,
 		SortOrder:     p.SortOrder,
 		Subtasks:      subs,
 		CreatedAt:     p.CreatedAt,
 		UpdatedAt:     time.Now().UTC(),
 	}
+}
+
+type goalPayload struct {
+	ParentID       string     `json:"parent_id,omitempty"`
+	Title          string     `json:"title"`
+	Description    string     `json:"description"`
+	Horizon        string     `json:"horizon"`
+	Status         string     `json:"status"`
+	Priority       int        `json:"priority"`
+	TargetDate     *time.Time `json:"target_date,omitempty"`
+	ProgressMode   string     `json:"progress_mode"`
+	ManualProgress int        `json:"manual_progress"`
+	Color          string     `json:"color,omitempty"`
+	ProjectID      string     `json:"project_id,omitempty"`
+	NoteID         string     `json:"note_id,omitempty"`
+	SortOrder      int        `json:"sort_order"`
+	CompletedAt    *time.Time `json:"completed_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+}
+
+func toGoalPayload(g store.Goal) goalPayload {
+	return goalPayload{
+		ParentID:       g.ParentID,
+		Title:          g.Title,
+		Description:    g.Description,
+		Horizon:        g.Horizon,
+		Status:         g.Status,
+		Priority:       g.Priority,
+		TargetDate:     truncTimePtr(g.TargetDate),
+		ProgressMode:   g.ProgressMode,
+		ManualProgress: g.ManualProgress,
+		Color:          g.Color,
+		ProjectID:      g.ProjectID,
+		NoteID:         g.NoteID,
+		SortOrder:      g.SortOrder,
+		CompletedAt:    truncTimePtr(g.CompletedAt),
+		CreatedAt:      g.CreatedAt.UTC().Truncate(time.Second),
+	}
+}
+
+func fromGoalPayload(id string, p goalPayload, updatedAt time.Time) store.Goal {
+	return store.Goal{
+		ID:             id,
+		ParentID:       p.ParentID,
+		Title:          p.Title,
+		Description:    p.Description,
+		Horizon:        p.Horizon,
+		Status:         p.Status,
+		Priority:       p.Priority,
+		TargetDate:     p.TargetDate,
+		ProgressMode:   p.ProgressMode,
+		ManualProgress: p.ManualProgress,
+		Color:          p.Color,
+		ProjectID:      p.ProjectID,
+		NoteID:         p.NoteID,
+		SortOrder:      p.SortOrder,
+		CompletedAt:    p.CompletedAt,
+		CreatedAt:      p.CreatedAt,
+		UpdatedAt:      updatedAt,
+	}
+}
+
+type dailyPlanPayload struct {
+	PlanDate        string                 `json:"plan_date"`
+	Status          string                 `json:"status"`
+	Summary         string                 `json:"summary"`
+	FocusNote       string                 `json:"focus_note"`
+	Items           []store.DailyPlanItem  `json:"items"`
+	GoalSuggestions []store.GoalSuggestion `json:"goal_suggestions"`
+	SourcesUsed     []string               `json:"sources_used"`
+	Model           string                 `json:"model"`
+	GeneratedAt     time.Time              `json:"generated_at"`
+	CreatedAt       time.Time              `json:"created_at"`
+}
+
+func toDailyPlanPayload(p store.DailyPlan) dailyPlanPayload {
+	items := p.Items
+	if items == nil {
+		items = []store.DailyPlanItem{}
+	}
+	sugg := p.GoalSuggestions
+	if sugg == nil {
+		sugg = []store.GoalSuggestion{}
+	}
+	srcs := p.SourcesUsed
+	if srcs == nil {
+		srcs = []string{}
+	}
+	return dailyPlanPayload{
+		PlanDate:        p.PlanDate,
+		Status:          p.Status,
+		Summary:         p.Summary,
+		FocusNote:       p.FocusNote,
+		Items:           items,
+		GoalSuggestions: sugg,
+		SourcesUsed:     srcs,
+		Model:           p.Model,
+		GeneratedAt:     p.GeneratedAt.UTC().Truncate(time.Second),
+		CreatedAt:       p.CreatedAt.UTC().Truncate(time.Second),
+	}
+}
+
+func fromDailyPlanPayload(id string, p dailyPlanPayload, updatedAt time.Time) store.DailyPlan {
+	return store.DailyPlan{
+		ID:              id,
+		PlanDate:        p.PlanDate,
+		Status:          p.Status,
+		Summary:         p.Summary,
+		FocusNote:       p.FocusNote,
+		Items:           p.Items,
+		GoalSuggestions: p.GoalSuggestions,
+		SourcesUsed:     p.SourcesUsed,
+		Model:           p.Model,
+		GeneratedAt:     p.GeneratedAt,
+		CreatedAt:       p.CreatedAt,
+		UpdatedAt:       updatedAt,
+	}
+}
+
+// mergeDailyPlanItems merges concurrent offline daily plan edits while preserving adopted items
+// and their materialized TodoID/EventID bindings.
+func mergeDailyPlanItems(local, remote []store.DailyPlanItem, remoteWins bool) []store.DailyPlanItem {
+	base, other := local, remote
+	if remoteWins {
+		base, other = remote, local
+	}
+	out := make([]store.DailyPlanItem, 0, len(base)+len(other))
+	byID := map[string]int{}
+	for _, it := range base {
+		byID[it.ID] = len(out)
+		out = append(out, it)
+	}
+	for _, it := range other {
+		if idx, ok := byID[it.ID]; ok {
+			if it.Adopted && !out[idx].Adopted {
+				out[idx].Adopted = true
+			}
+			if it.TodoID != "" && out[idx].TodoID == "" {
+				out[idx].TodoID = it.TodoID
+			}
+			if it.EventID != "" && out[idx].EventID == "" {
+				out[idx].EventID = it.EventID
+			}
+			continue
+		}
+		if it.Adopted {
+			byID[it.ID] = len(out)
+			out = append(out, it)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].IsTop != out[j].IsTop {
+			return out[i].IsTop
+		}
+		if out[i].SortOrder != out[j].SortOrder {
+			return out[i].SortOrder < out[j].SortOrder
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
 }
 
 func (a *ScheduleAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
@@ -231,6 +394,38 @@ func (a *ScheduleAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]s
 		})
 	}
 
+	goals, err := a.st.ListAllGoalsForSync()
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range goals {
+		p := toGoalPayload(g)
+		raw, _ := json.Marshal(p)
+		h, _ := syncer.CanonicalHash(p)
+		out = append(out, syncer.ChangeRecord{
+			EntityType: "goal",
+			EntityID:   g.ID,
+			Hash:       h,
+			Payload:    raw,
+		})
+	}
+
+	plans, err := a.st.ListAllDailyPlansForSync()
+	if err != nil {
+		return nil, err
+	}
+	for _, pl := range plans {
+		p := toDailyPlanPayload(pl)
+		raw, _ := json.Marshal(p)
+		h, _ := syncer.CanonicalHash(p)
+		out = append(out, syncer.ChangeRecord{
+			EntityType: "daily_plan",
+			EntityID:   pl.ID,
+			Hash:       h,
+			Payload:    raw,
+		})
+	}
+
 	return out, nil
 }
 
@@ -274,6 +469,32 @@ func (a *ScheduleAdapter) ExportEntity(_ context.Context, entityType, entityID s
 		raw, _ := json.Marshal(p)
 		h, _ := syncer.CanonicalHash(p)
 		return &syncer.ChangeRecord{EntityType: "todo", EntityID: t.ID, Hash: h, Payload: raw}, nil
+
+	case "goal":
+		g, err := a.st.GetGoal(entityID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		p := toGoalPayload(*g)
+		raw, _ := json.Marshal(p)
+		h, _ := syncer.CanonicalHash(p)
+		return &syncer.ChangeRecord{EntityType: "goal", EntityID: g.ID, Hash: h, Payload: raw}, nil
+
+	case "daily_plan":
+		pl, err := a.st.GetDailyPlan(entityID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		p := toDailyPlanPayload(*pl)
+		raw, _ := json.Marshal(p)
+		h, _ := syncer.CanonicalHash(p)
+		return &syncer.ChangeRecord{EntityType: "daily_plan", EntityID: pl.ID, Hash: h, Payload: raw}, nil
 
 	default:
 		return nil, nil
@@ -502,6 +723,127 @@ func (a *ScheduleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 		}
 		return syncer.ApplyResult{Applied: false}, nil
 
+	case "goal":
+		var p goalPayload
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+		}
+		return applyStandardLWW(lwwEntitySpec{
+			Module:     store.SyncModSchedule,
+			EntityType: "goal",
+			Rec:        rec,
+			Base:       base,
+			Opts:       opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetGoal(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := toGoalPayload(*cur)
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, lp.Title, nil
+			},
+			RemoteLabel: func() string { return p.Title },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertGoal(fromGoalPayload(rec.EntityID, p, syncer.RecordTime(rec)))
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteGoal(rec.EntityID) },
+		})
+
+	case "daily_plan":
+		var p dailyPlanPayload
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+		}
+		localPlan, err := a.st.GetDailyPlan(rec.EntityID)
+		if errors.Is(err, store.ErrNotFound) {
+			localPlan = nil
+		} else if err != nil {
+			return syncer.ApplyResult{}, err
+		}
+		var localP dailyPlanPayload
+		var localRaw json.RawMessage
+		var localHash string
+		if localPlan != nil {
+			localP = toDailyPlanPayload(*localPlan)
+			localRaw, localHash = marshalAndHash(localP)
+		}
+		dec := syncer.DecideEntity(syncer.DecideInput{
+			Rec:           rec,
+			Base:          base,
+			LocalExists:   localPlan != nil,
+			LocalHash:     localHash,
+			LocalDeviceID: opts.LocalDeviceID,
+			SupportsMerge: true,
+		})
+		label := localP.PlanDate
+		if label == "" {
+			label = p.PlanDate
+		}
+		switch dec.Kind {
+		case syncer.DecisionSkip:
+			return syncer.ApplyResult{Applied: false}, nil
+		case syncer.DecisionConverge:
+			h := rec.Hash
+			if rec.Deleted {
+				h = "deleted"
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: h, NewHLC: dec.BestHLC}, nil
+		case syncer.DecisionDeleteLocal:
+			if err := a.st.SyncDeleteDailyPlan(rec.EntityID); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC, NotifyChange: true}, nil
+		case syncer.DecisionKeepLocal:
+			baseHash := rec.Hash
+			if rec.Deleted {
+				baseHash = "deleted"
+			}
+			return syncer.ApplyResult{Applied: false, NeedsPush: true, NewHash: baseHash, NewHLC: rec.HLC}, nil
+		case syncer.DecisionApplyRemote:
+			if err := a.st.SyncUpsertDailyPlan(fromDailyPlanPayload(rec.EntityID, p, syncer.RecordTime(rec))); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
+		case syncer.DecisionMerge:
+			remoteWins := dec.LocalHLC == "" || syncer.CompareHLC(rec.HLC, dec.LocalHLC) >= 0
+			merged := p
+			if !remoteWins {
+				merged = localP
+			}
+			merged.Items = mergeDailyPlanItems(localP.Items, p.Items, remoteWins)
+			if localP.Status == "active" || p.Status == "active" {
+				merged.Status = "active"
+			}
+			mergedHash, _ := syncer.CanonicalHash(merged)
+			if err := a.st.SyncUpsertDailyPlan(fromDailyPlanPayload(rec.EntityID, merged, syncer.RecordTime(rec))); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			needsPush := mergedHash != rec.Hash
+			newHash := mergedHash
+			if needsPush {
+				newHash = rec.Hash
+			}
+			return syncer.ApplyResult{
+				Applied:      true,
+				NeedsPush:    needsPush,
+				NewHash:      newHash,
+				NewHLC:       dec.BestHLC,
+				NotifyChange: true,
+			}, nil
+		}
+		_ = localRaw
+		_ = label
+		return syncer.ApplyResult{Applied: false}, nil
+
 	default:
 		return syncer.ApplyResult{Applied: false}, nil
 	}
@@ -570,6 +912,42 @@ func (a *ScheduleAdapter) ApplyConflictPayload(_ context.Context, entityType, en
 			return err
 		}
 		a.st.RecordSyncChange(store.SyncModSchedule, "todo", entityID, false)
+		return nil
+
+	case "goal":
+		if deleted {
+			if err := a.st.SyncDeleteGoal(entityID); err != nil {
+				return err
+			}
+			a.st.RecordSyncChange(store.SyncModSchedule, "goal", entityID, true)
+			return nil
+		}
+		var p goalPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertGoal(fromGoalPayload(entityID, p, time.Now().UTC())); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModSchedule, "goal", entityID, false)
+		return nil
+
+	case "daily_plan":
+		if deleted {
+			if err := a.st.SyncDeleteDailyPlan(entityID); err != nil {
+				return err
+			}
+			a.st.RecordSyncChange(store.SyncModSchedule, "daily_plan", entityID, true)
+			return nil
+		}
+		var p dailyPlanPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertDailyPlan(fromDailyPlanPayload(entityID, p, time.Now().UTC())); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModSchedule, "daily_plan", entityID, false)
 		return nil
 	}
 	return nil
@@ -671,6 +1049,30 @@ func (a *ScheduleAdapter) RestoreSnapshot(_ context.Context, records []syncer.Ch
 				continue
 			}
 			if err := a.st.SyncUpsertScheduleTodo(fromScheduleTodoPayload(rec.EntityID, p)); err != nil {
+				res.Skipped++
+				continue
+			}
+			res.Restored++
+
+		case "goal":
+			var p goalPayload
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				res.Skipped++
+				continue
+			}
+			if err := a.st.SyncUpsertGoal(fromGoalPayload(rec.EntityID, p, time.Now().UTC())); err != nil {
+				res.Skipped++
+				continue
+			}
+			res.Restored++
+
+		case "daily_plan":
+			var p dailyPlanPayload
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				res.Skipped++
+				continue
+			}
+			if err := a.st.SyncUpsertDailyPlan(fromDailyPlanPayload(rec.EntityID, p, time.Now().UTC())); err != nil {
 				res.Skipped++
 				continue
 			}

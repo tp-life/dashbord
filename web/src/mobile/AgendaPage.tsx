@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Bell, BellOff, Check, ChevronDown, Clock, Loader2, MapPin, Plus, Repeat as RepeatIcon } from 'lucide-react'
+import { Bell, BellOff, Check, ChevronDown, Clock, Compass, Loader2, MapPin, Plus, Repeat as RepeatIcon, Sparkles, Zap } from 'lucide-react'
 import { useShell } from '../shell/context'
 import { useLiveEvent } from '../shell/live'
-import { REPEAT_LABEL, scheduleApi, todoApi, type Occurrence, type ScheduleTodo } from '../modules/schedule/api'
+import { REPEAT_LABEL, plannerApi, scheduleApi, todoApi, type DailyPlan, type DailyPlanItem, type Occurrence, type ScheduleTodo } from '../modules/schedule/api'
+import { WhatNowModal } from '../modules/schedule/WhatNowModal'
 import { addDays, fmtDay, fmtTime, sameDay, startOfDay } from '../modules/schedule/dates'
 import { startCapture } from './CapturePage'
 import { disablePush, enablePush, pushStatus, pushSupport, testPush, type PushStatus } from './push'
@@ -99,15 +100,23 @@ export function AgendaPage() {
   const { notify } = useShell()
   const [todos, setTodos] = useState<ScheduleTodo[] | null>(null)
   const [occ, setOcc] = useState<Occurrence[] | null>(null)
+  const [todayPlan, setTodayPlan] = useState<DailyPlan | null>(null)
+  const [planning, setPlanning] = useState(false)
+  const [whatNowOpen, setWhatNowOpen] = useState(false)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState<Set<string>>(new Set())
   const [open, setOpen] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     try {
-      const [t, o] = await Promise.all([todoApi.list({ view: 'today' }), scheduleApi.upcoming(DAYS)])
+      const [t, o, p] = await Promise.all([
+        todoApi.list({ view: 'today' }),
+        scheduleApi.upcoming(DAYS),
+        plannerApi.getPlan('today').catch(() => ({ plan: null, date: '' })),
+      ])
       setTodos(t)
       setOcc(o)
+      setTodayPlan(p.plan)
       setErr('')
     } catch (e: any) {
       setErr(e.message)
@@ -169,10 +178,116 @@ export function AgendaPage() {
     )
   }
 
+  const generateToday = async () => {
+    setPlanning(true)
+    try {
+      const p = await plannerApi.generate({})
+      setTodayPlan(p)
+      notify('已为您规划今日聚焦任务')
+    } catch (e: any) {
+      notify(e.message || '规划失败', true)
+    } finally {
+      setPlanning(false)
+    }
+  }
+
+  const toggleFocusItem = async (item: DailyPlanItem) => {
+    setBusy((b) => new Set(b).add('plan:' + item.id))
+    try {
+      if (!item.adopted && todayPlan) {
+        const p = await plannerApi.adopt(todayPlan.plan_date, { item_ids: [item.id] })
+        setTodayPlan(p)
+        notify(`已采纳：${item.title}`)
+      } else if (item.todo_id) {
+        await todoApi.toggle(item.todo_id, !item.done)
+        notify(item.done ? `已恢复：${item.title}` : `已完成：${item.title}`)
+      }
+      await load()
+    } catch (e: any) {
+      notify(e.message || '操作失败', true)
+    } finally {
+      setBusy((b) => {
+        const n = new Set(b)
+        n.delete('plan:' + item.id)
+        return n
+      })
+    }
+  }
+
+  const focusItems = (todayPlan?.items || []).filter((i) => !i.dismissed)
   const emptyWeek = days.every((d) => d.items.length === 0)
 
   return (
     <div className="flex flex-col gap-5 pb-20">
+      {/* Mobile Today's Focus Card */}
+      <section>
+        <div className="mb-2 flex items-center justify-between px-1">
+          <h2 className="text-[13px] font-medium text-muted">今日聚焦 · {focusItems.length}</h2>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setWhatNowOpen(true)}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-hairline bg-surface px-2 text-[12px] text-ink"
+            >
+              <Zap className="h-3 w-3 text-primary" /> 现在干嘛
+            </button>
+            <button
+              type="button"
+              disabled={planning}
+              onClick={() => void generateToday()}
+              className="inline-flex h-7 items-center gap-1 rounded-md bg-primary px-2.5 text-[12px] font-medium text-white"
+            >
+              {planning ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+              {focusItems.length ? '重排' : '规划今日'}
+            </button>
+          </div>
+        </div>
+        {focusItems.length === 0 ? (
+          <div className="ui-card px-4 py-4 text-center text-[13px] text-muted">点击右上角「规划今日」，结合目标安排今天最重要的几件事</div>
+        ) : (
+          <ul className="ui-card divide-y divide-hairline-soft overflow-hidden">
+            {focusItems.map((it) => (
+              <li key={it.id} className="flex items-start gap-3 px-4 py-3">
+                <button
+                  type="button"
+                  disabled={busy.has('plan:' + it.id)}
+                  onClick={() => void toggleFocusItem(it)}
+                  aria-label={it.adopted ? `切换 ${it.title}` : `采纳 ${it.title}`}
+                  className={`mt-0.5 flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-2 ${
+                    it.done
+                      ? 'border-tone-ok bg-tone-ok-soft text-tone-ok'
+                      : it.adopted
+                        ? 'border-hairline-strong text-transparent'
+                        : 'border-dashed border-primary text-primary'
+                  }`}
+                >
+                  {busy.has('plan:' + it.id) ? <Loader2 className="h-3 w-3 animate-spin text-muted" /> : <Check className="h-3 w-3" />}
+                </button>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[14.5px]">
+                    {it.is_top && <span className="rounded bg-primary-soft px-1.5 py-0.5 text-[10px] font-semibold text-primary-ink">TOP 1</span>}
+                    <span className={it.done ? 'text-muted line-through' : 'font-medium text-ink'}>{it.title}</span>
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[12px] text-muted">
+                    <span className="inline-flex items-center gap-0.5 font-mono">
+                      <Clock className="h-3 w-3" /> {it.est_minutes}m
+                    </span>
+                    {it.goal_title && (
+                      <span className="inline-flex items-center gap-0.5 text-primary-ink">
+                        <Compass className="h-3 w-3" /> {it.goal_title}
+                      </span>
+                    )}
+                    {!it.adopted && <span className="text-tone-info">点圆圈采纳</span>}
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {whatNowOpen && <WhatNowModal onClose={() => setWhatNowOpen(false)} onTodoAdded={() => void load()} />}
+
       <section>
         <h2 className="mb-2 px-1 text-[13px] font-medium text-muted">今天要做 · {todos.length}</h2>
         {todos.length === 0 ? (

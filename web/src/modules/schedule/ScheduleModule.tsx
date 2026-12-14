@@ -15,7 +15,9 @@ import {
   ListTodo,
   Pencil,
   Plus,
+  Sparkles,
   Sun,
+  Target,
 } from 'lucide-react'
 import { api } from '../../api'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
@@ -43,11 +45,13 @@ import { addDays, addMinutes, fmtTime, isPastDay, PAST_DAY_MSG, startOfDay, star
 import { EventDialog } from './EventDialog'
 import { nextHalfHour, QuickAdd, whenLabel } from './QuickAdd'
 import { PromoteTodoDialog, TodoDialog, TodoListDialog } from './TodoDialog'
+import { GoalsView } from './GoalsView'
+import { TodayPlanView } from './TodayPlanView'
 import { TodosView, type TodoScope } from './TodosView'
 import { AgendaView, KIND_COLOR, KIND_LABEL, kindOf, MonthView, WeekView, type ViewProps } from './views'
 
-export type ScheduleTab = 'todos' | 'agenda' | 'week' | 'month'
-const VALID_TABS: readonly ScheduleTab[] = ['todos', 'agenda', 'week', 'month']
+export type ScheduleTab = 'today' | 'goals' | 'todos' | 'agenda' | 'week' | 'month'
+const VALID_TABS: readonly ScheduleTab[] = ['today', 'goals', 'todos', 'agenda', 'week', 'month']
 
 const SHOW_TASKS_KEY = 'dashbord:schedule:show_project_tasks'
 
@@ -369,6 +373,8 @@ export function ScheduleModule({ active }: { active: boolean }) {
 
   const navItems = useMemo<NavItem<ScheduleTab>[]>(
     () => [
+      { id: 'today', label: '今日规划', icon: Sparkles },
+      { id: 'goals', label: '目标', icon: Target },
       { id: 'todos', label: '待办', icon: CheckSquare, badge: displayCounts.today || displayCounts.all || undefined, alert: displayCounts.overdue > 0 },
       { id: 'agenda', label: '日程列表', icon: List },
       { id: 'week', label: '周视图', icon: CalendarRange },
@@ -566,14 +572,20 @@ export function ScheduleModule({ active }: { active: boolean }) {
       <div className="ui-vivid space-y-5">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-2xl">{tab === 'todos' ? todoScopeTitle : '日程'}</h1>
+            <h1 className="text-2xl">
+              {tab === 'today' ? '今日规划' : tab === 'goals' ? '远期与短期目标' : tab === 'todos' ? todoScopeTitle : '日程'}
+            </h1>
             <p className="mt-1 text-[13px] text-muted">
-              {tab === 'todos'
-                ? '独立 GTD 个人待办与项目看板双向联动，有截止日的待办自动呈现在日历中。'
-                : '提醒到点会写入通知中心，并在浏览器允许时弹出系统通知。'}
+              {tab === 'today'
+                ? '结合目标、可配置多模块数据源与笔记增量记忆，每天为你排出最清晰可上手的 3~5 件核心行动。'
+                : tab === 'goals'
+                  ? '维护远期方向与短期阶段目标，支持自动汇总关联待办进度及 AI 一键拆解。'
+                  : tab === 'todos'
+                    ? '独立 GTD 个人待办与项目看板双向联动，有截止日的待办自动呈现在日历中。'
+                    : '提醒到点会写入通知中心，并在浏览器允许时弹出系统通知。'}
             </p>
           </div>
-          {tab !== 'todos' && (
+          {tab !== 'todos' && tab !== 'today' && tab !== 'goals' && (
             <div className="flex flex-wrap items-center gap-1.5">
               <button type="button" className="ui-icon-btn" aria-label="上一段" onClick={() => step(-1)}>
                 <ChevronLeft className="h-4 w-4" />
@@ -589,20 +601,26 @@ export function ScheduleModule({ active }: { active: boolean }) {
           )}
         </div>
 
-        <div className="ui-card p-3 sm:p-4">
-          <QuickAdd
-            defaultMode={tab === 'todos' ? 'todo' : 'event'}
-            defaultListId={tab === 'todos' && todoScope.kind === 'list' ? todoScope.listId : ''}
-            defaultProjectId={tab === 'todos' && todoScope.kind === 'project' ? todoScope.projectId : ''}
-            lists={todoLists}
-            projects={projects}
-            onCreated={reloadAll}
-            onDetail={(input) => openNew(input)}
-            onDetailTodo={(input, asTask) => openNewTodo(input, !!asTask)}
-          />
-        </div>
+        {tab !== 'today' && tab !== 'goals' && (
+          <div className="ui-card p-3 sm:p-4">
+            <QuickAdd
+              defaultMode={tab === 'todos' ? 'todo' : 'event'}
+              defaultListId={tab === 'todos' && todoScope.kind === 'list' ? todoScope.listId : ''}
+              defaultProjectId={tab === 'todos' && todoScope.kind === 'project' ? todoScope.projectId : ''}
+              lists={todoLists}
+              projects={projects}
+              onCreated={reloadAll}
+              onDetail={(input) => openNew(input)}
+              onDetailTodo={(input, asTask) => openNewTodo(input, !!asTask)}
+            />
+          </div>
+        )}
 
-        {tab === 'todos' ? (
+        {tab === 'today' ? (
+          <TodayPlanView onChanged={reloadAll} onOpenGoals={() => setTab('goals')} />
+        ) : tab === 'goals' ? (
+          <GoalsView projects={projects} onChanged={reloadAll} onOpenPlanToday={() => setTab('today')} />
+        ) : tab === 'todos' ? (
           todos === null ? (
             <div className="ui-card space-y-3 p-5" aria-busy="true">
               {Array.from({ length: 4 }, (_, i) => (

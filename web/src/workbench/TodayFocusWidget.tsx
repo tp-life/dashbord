@@ -1,0 +1,185 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Check, CheckCircle2, Circle, Clock, Compass, Loader2, Sparkles, Target, Zap } from 'lucide-react'
+import { useShell } from '../shell/context'
+import { useLiveEvent } from '../shell/live'
+import { planApi } from '../modules/projects/api'
+import { plannerApi, todoApi, type DailyPlan, type DailyPlanItem } from '../modules/schedule/api'
+import { WhatNowModal } from '../modules/schedule/WhatNowModal'
+import { Widget } from './HomeWidgets'
+
+/** Home workbench card: today's goal-driven focus list + instant "What Now?" launcher. */
+export function TodayFocusWidget({ active }: { active: boolean }) {
+  const { notify } = useShell()
+  const [plan, setPlan] = useState<DailyPlan | null | undefined>(undefined)
+  const [generating, setGenerating] = useState(false)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [whatNowOpen, setWhatNowOpen] = useState(false)
+
+  const load = useCallback(() => {
+    plannerApi.getPlan('today').then(
+      (r) => setPlan(r.plan),
+      () => setPlan(null),
+    )
+  }, [])
+
+  useEffect(() => {
+    if (active) load()
+  }, [active, load])
+
+  useLiveEvent((m) => {
+    if (m.type === 'schedule.changed' || m.type === 'todos.changed') load()
+  })
+
+  const generate = async () => {
+    setGenerating(true)
+    try {
+      const p = await plannerApi.generate({})
+      setPlan(p)
+      notify(p.model === 'rule-fallback' ? '已用本地规则生成今日聚焦清单' : '已为您生成今日聚焦计划')
+    } catch (e: any) {
+      notify(e.message || '规划失败', true)
+    } finally {
+      setGenerating(false)
+    }
+  }
+
+  const adopt = async (item: DailyPlanItem) => {
+    if (!plan) return
+    setBusyId(item.id)
+    try {
+      const p = await plannerApi.adopt(plan.plan_date, { item_ids: [item.id] })
+      setPlan(p)
+      notify(`已采纳「${item.title}」`)
+    } catch (e: any) {
+      notify(e.message || '采纳失败', true)
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const toggleDone = async (item: DailyPlanItem) => {
+    setBusyId(item.id)
+    try {
+      if (item.todo_id) {
+        await todoApi.toggle(item.todo_id, !item.done)
+      } else if (item.source_kind === 'project_task' && item.source_id) {
+        const tasks = await todoApi.projectTasks({ status: 'all' })
+        const tk = tasks.find((t) => t.id === item.source_id)
+        if (tk) {
+          await planApi.moveTasks(tk.project_id, item.done ? 'todo' : 'done', [tk.id])
+        }
+      }
+      load()
+    } catch (e: any) {
+      notify(e.message || '更新失败', true)
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const visible = (plan?.items || []).filter((i) => !i.dismissed)
+  const doneCount = visible.filter((i) => i.done).length
+
+  return (
+    <>
+      <Widget
+        title="今日专注"
+        icon={Target}
+        iconTone="bg-primary-soft text-primary border-tone-info-line/70"
+        href="#schedule/today"
+        linkLabel="今日规划"
+        meta={
+          visible.length > 0 ? (
+            <span className="rounded-full bg-surface-sunken px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-muted">
+              {doneCount}/{visible.length}
+            </span>
+          ) : undefined
+        }
+        actions={
+          <button
+            type="button"
+            className="inline-flex h-6 items-center gap-1 rounded-md border border-hairline bg-surface px-2 text-[11.5px] font-medium text-ink hover:bg-surface-strong"
+            onClick={() => setWhatNowOpen(true)}
+            title="按当前空闲时长与精力推荐下一步"
+          >
+            <Zap className="h-3 w-3 text-primary" /> 现在干嘛？
+          </button>
+        }
+      >
+        <div className="flex flex-1 flex-col p-3.5">
+          {plan === undefined ? (
+            <div className="space-y-2.5 py-2" aria-busy="true">
+              <div className="ui-skeleton h-4 w-3/4" />
+              <div className="ui-skeleton h-4 w-1/2" />
+            </div>
+          ) : visible.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2.5 py-5 text-center">
+              <p className="max-w-xs text-[12.5px] text-muted">还没决定今天做什么？结合你的远期/短期目标与笔记记忆排个清单吧。</p>
+              <div className="flex items-center gap-2">
+                <button type="button" className="ui-btn ui-btn-primary h-7 px-3 text-[12px]" disabled={generating} onClick={() => void generate()}>
+                  {generating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                  规划今日
+                </button>
+                <a href="#schedule/goals" className="ui-btn h-7 px-2.5 text-[12px]">
+                  设置目标
+                </a>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {plan?.summary && <p className="line-clamp-2 text-[12px] text-muted">{plan.summary}</p>}
+              <ul className="divide-y divide-hairline-soft">
+                {visible.slice(0, 5).map((item) => {
+                  const canCheck = item.adopted && (!!item.todo_id || (item.source_kind === 'project_task' && !!item.source_id))
+                  return (
+                    <li key={item.id} className="flex items-start gap-2.5 py-2 first:pt-1 last:pb-0">
+                      {canCheck ? (
+                        <button
+                          type="button"
+                          disabled={busyId === item.id}
+                          onClick={() => void toggleDone(item)}
+                          className={`mt-0.5 shrink-0 ${item.done ? 'text-tone-ok' : 'text-muted hover:text-primary'}`}
+                          title={item.done ? '取消完成' : '标记完成'}
+                        >
+                          {item.done ? <CheckCircle2 className="h-4 w-4" /> : <Circle className="h-4 w-4" />}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyId === item.id}
+                          onClick={() => void adopt(item)}
+                          className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border border-dashed border-primary/60 text-primary hover:bg-primary-soft"
+                          title="采纳并加入今日待办"
+                        >
+                          {busyId === item.id ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <Check className="h-2.5 w-2.5" />}
+                        </button>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          {item.is_top && <span className="shrink-0 rounded bg-primary-soft px-1.5 py-0.5 text-[10px] font-semibold text-primary-ink">TOP 1</span>}
+                          <span className={`truncate text-[13px] ${item.done ? 'text-muted line-through' : 'font-medium text-ink'}`}>{item.title}</span>
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-muted">
+                          <span className="inline-flex items-center gap-0.5 font-mono">
+                            <Clock className="h-2.5 w-2.5" /> {item.est_minutes}m
+                          </span>
+                          {item.goal_title && (
+                            <span className="inline-flex items-center gap-0.5 truncate text-primary-ink">
+                              <Compass className="h-2.5 w-2.5 shrink-0" /> {item.goal_title}
+                            </span>
+                          )}
+                          {!item.adopted && <span className="text-tone-info">待采纳</span>}
+                        </div>
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+          )}
+        </div>
+      </Widget>
+      {whatNowOpen && <WhatNowModal onClose={() => setWhatNowOpen(false)} onTodoAdded={load} />}
+    </>
+  )
+}

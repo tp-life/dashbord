@@ -60,6 +60,7 @@ type ScheduleTodo struct {
 	RepeatUntil   *time.Time    `json:"repeat_until,omitempty"`
 	NoteID        string        `json:"note_id"`
 	ProjectID     string        `json:"project_id"`
+	GoalID        string        `json:"goal_id"`
 	SortOrder     int           `json:"sort_order"`
 	Subtasks      []TodoSubtask `json:"subtasks"`
 	CreatedAt     time.Time     `json:"created_at"`
@@ -71,6 +72,7 @@ type TodoFilter struct {
 	View        string // inbox | today | upcoming | all | done
 	ListID      string
 	ProjectID   string
+	GoalID      string
 	Tag         string
 	Priority    *int
 	Q           string
@@ -136,6 +138,13 @@ CREATE TABLE IF NOT EXISTS schedule_todo_subtasks (
 );
 CREATE INDEX IF NOT EXISTS idx_todo_subtasks_todo ON schedule_todo_subtasks(todo_id, sort_order);
 `)
+	if err != nil {
+		return err
+	}
+	if err := s.ensureColumn("schedule_todos", "goal_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_schedule_todos_goal ON schedule_todos(goal_id, done)`)
 	return err
 }
 
@@ -316,7 +325,7 @@ func (s *Store) SyncDeleteTodoList(id string) error {
 
 // ---------------------------------------------------------------- todos
 
-const todoCols = `id, COALESCE(list_id, ''), title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, reminded_at, repeat, repeat_until, COALESCE(note_id, ''), COALESCE(project_id, ''), sort_order, created_at, updated_at`
+const todoCols = `id, COALESCE(list_id, ''), title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, reminded_at, repeat, repeat_until, COALESCE(note_id, ''), COALESCE(project_id, ''), COALESCE(goal_id, ''), sort_order, created_at, updated_at`
 
 func scanTodo(r rowScanner) (ScheduleTodo, error) {
 	var t ScheduleTodo
@@ -325,7 +334,7 @@ func scanTodo(r rowScanner) (ScheduleTodo, error) {
 	err := r.Scan(
 		&t.ID, &t.ListID, &t.Title, &t.Description, &t.Done, &doneAt, &t.Priority,
 		&tagsJSON, &dueAt, &t.AllDay, &t.RemindMinutes, &remindedAt, &t.Repeat, &repeatUntil,
-		&t.NoteID, &t.ProjectID, &t.SortOrder, &t.CreatedAt, &t.UpdatedAt,
+		&t.NoteID, &t.ProjectID, &t.GoalID, &t.SortOrder, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
 		return t, err
@@ -572,6 +581,10 @@ func (s *Store) ListScheduleTodos(f TodoFilter) ([]ScheduleTodo, error) {
 		q += ` AND project_id = ?`
 		args = append(args, f.ProjectID)
 	}
+	if f.GoalID != "" {
+		q += ` AND goal_id = ?`
+		args = append(args, f.GoalID)
+	}
 	if f.Priority != nil {
 		q += ` AND priority = ?`
 		args = append(args, *f.Priority)
@@ -705,6 +718,11 @@ func (s *Store) validateTodo(t *ScheduleTodo, old *ScheduleTodo) error {
 			return errors.New("关联的项目不存在")
 		}
 	}
+	if t.GoalID != "" && (old == nil || t.GoalID != old.GoalID) {
+		if _, err := s.GetGoal(t.GoalID); err != nil {
+			return errors.New("关联的目标不存在")
+		}
+	}
 	return nil
 }
 
@@ -733,11 +751,11 @@ func (s *Store) CreateScheduleTodo(t ScheduleTodo) (*ScheduleTodo, error) {
 	if t.Done {
 		doneAt = &now
 	}
-	_, err = tx.Exec(`INSERT INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, repeat, repeat_until, note_id, project_id, sort_order, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err = tx.Exec(`INSERT INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, nullID(t.ListID), t.Title, t.Description, t.Done, timeArg(doneAt), t.Priority,
 		marshalTags(t.Tags), timeArg(t.DueAt), t.AllDay, t.RemindMinutes, t.Repeat, timeArg(t.RepeatUntil),
-		nullID(t.NoteID), nullID(t.ProjectID), t.SortOrder, now, now)
+		nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, t.SortOrder, now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -786,10 +804,10 @@ func (s *Store) UpdateScheduleTodo(id string, t ScheduleTodo) (*ScheduleTodo, er
 	if t.SortOrder != 0 {
 		sortOrder = t.SortOrder
 	}
-	_, err = s.db.Exec(`UPDATE schedule_todos SET list_id=?, title=?, description=?, done=?, done_at=?, priority=?, tags_json=?, due_at=?, all_day=?, remind_minutes=?, reminded_at=?, repeat=?, repeat_until=?, note_id=?, project_id=?, sort_order=?, updated_at=? WHERE id=?`,
+	_, err = s.db.Exec(`UPDATE schedule_todos SET list_id=?, title=?, description=?, done=?, done_at=?, priority=?, tags_json=?, due_at=?, all_day=?, remind_minutes=?, reminded_at=?, repeat=?, repeat_until=?, note_id=?, project_id=?, goal_id=?, sort_order=?, updated_at=? WHERE id=?`,
 		nullID(t.ListID), t.Title, t.Description, t.Done, timeArg(doneAt), t.Priority,
 		marshalTags(t.Tags), timeArg(t.DueAt), t.AllDay, t.RemindMinutes, timeArg(reminded),
-		t.Repeat, timeArg(t.RepeatUntil), nullID(t.NoteID), nullID(t.ProjectID), sortOrder, now, id)
+		t.Repeat, timeArg(t.RepeatUntil), nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, sortOrder, now, id)
 	if err != nil {
 		return nil, err
 	}
@@ -966,11 +984,11 @@ func (s *Store) ToggleScheduleTodo(id string, done bool, now time.Time, loc *tim
 	if hasNext {
 		nextDueUTC := nextDue.UTC().Truncate(time.Second)
 		nextID = TodoRepeatNextID(id, nextDueUTC.Unix())
-		resNext, err := tx.Exec(`INSERT OR IGNORE INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, reminded_at, repeat, repeat_until, note_id, project_id, sort_order, created_at, updated_at)
-VALUES (?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+		resNext, err := tx.Exec(`INSERT OR IGNORE INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, reminded_at, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at)
+VALUES (?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			nextID, nullID(old.ListID), old.Title, old.Description, old.Priority,
 			marshalTags(old.Tags), nextDueUTC, old.AllDay, old.RemindMinutes,
-			old.Repeat, timeArg(old.RepeatUntil), nullID(old.NoteID), nullID(old.ProjectID),
+			old.Repeat, timeArg(old.RepeatUntil), nullID(old.NoteID), nullID(old.ProjectID), old.GoalID,
 			old.SortOrder, old.CreatedAt.UTC(), nowUTC)
 		if err != nil {
 			return nil, nil, err
@@ -1160,8 +1178,8 @@ func (s *Store) SyncUpsertScheduleTodo(t ScheduleTodo) error {
 	defer func() { _ = tx.Rollback() }()
 
 	_, err = tx.Exec(`
-		INSERT INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, repeat, repeat_until, note_id, project_id, sort_order, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			list_id=excluded.list_id, title=excluded.title, description=excluded.description,
 			done=excluded.done, done_at=excluded.done_at, priority=excluded.priority,
@@ -1169,11 +1187,11 @@ func (s *Store) SyncUpsertScheduleTodo(t ScheduleTodo) error {
 			remind_minutes=excluded.remind_minutes,
 			reminded_at=CASE WHEN due_at IS NOT excluded.due_at OR remind_minutes != excluded.remind_minutes THEN NULL ELSE reminded_at END,
 			repeat=excluded.repeat, repeat_until=excluded.repeat_until,
-			note_id=excluded.note_id, project_id=excluded.project_id, sort_order=excluded.sort_order,
+			note_id=excluded.note_id, project_id=excluded.project_id, goal_id=excluded.goal_id, sort_order=excluded.sort_order,
 			updated_at=excluded.updated_at
 	`, t.ID, nullID(t.ListID), t.Title, t.Description, t.Done, timeArg(t.DoneAt), t.Priority,
 		marshalTags(t.Tags), timeArg(t.DueAt), t.AllDay, t.RemindMinutes, t.Repeat, timeArg(t.RepeatUntil),
-		nullID(t.NoteID), nullID(t.ProjectID), t.SortOrder, t.CreatedAt.UTC(), t.UpdatedAt.UTC())
+		nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, t.SortOrder, t.CreatedAt.UTC(), t.UpdatedAt.UTC())
 	if err != nil {
 		return err
 	}
