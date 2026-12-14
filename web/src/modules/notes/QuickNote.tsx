@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { CornerDownLeft, ImagePlus, Loader2, Maximize2, PenLine, Send, Trash2 } from 'lucide-react'
+import { CornerDownLeft, ImagePlus, Loader2, Maximize2, Mic, Paperclip, PenLine, Send, Trash2 } from 'lucide-react'
 import { useShell } from '../../shell/context'
+import { Dialog } from '../../ui/forms'
 import { FullscreenComposer } from '../../ui/FullscreenComposer'
-import { notesApi, uploadImage } from './api'
+import { notesApi, uploadAttachment, uploadImage } from './api'
+import { audioBlockMarkdown, fileBlockMarkdown, isAudioFile, isImageFile, VoiceRecorderBox } from './attachments'
 
 /** Splits captured text into a title (first line) and Markdown body (the rest). */
 export function splitCapture(text: string): { title: string; content: string } {
@@ -22,9 +24,11 @@ export function QuickNote({ onCreated, compact }: { onCreated?: () => void; comp
   const [busy, setBusy] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
+  const [voiceOpen, setVoiceOpen] = useState(false)
   const inlineRef = useRef<HTMLTextAreaElement | null>(null)
   const fullRef = useRef<HTMLTextAreaElement | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
+  const attachRef = useRef<HTMLInputElement | null>(null)
 
   const minHeight = compact ? 76 : 112
   const maxHeight = compact ? 180 : 260
@@ -58,6 +62,31 @@ export function QuickNote({ onCreated, compact }: { onCreated?: () => void; comp
     } finally {
       setUploading(false)
       if (fileRef.current) fileRef.current.value = ''
+      fullRef.current?.focus()
+    }
+  }
+
+  const addFile = async (file: File) => {
+    setUploading(true)
+    try {
+      if (isImageFile(file)) {
+        const url = await uploadImage(file)
+        setText((t) => `${t}${t && !t.endsWith('\n') ? '\n' : ''}![](${url})\n`)
+      } else {
+        const att = await uploadAttachment(file, { filename: file.name, kind: isAudioFile(file) ? 'audio' : 'file' })
+        const snippet =
+          att.kind === 'image'
+            ? `![](${att.url})`
+            : att.kind === 'audio'
+              ? audioBlockMarkdown({ src: att.url, name: att.name, size: att.size })
+              : fileBlockMarkdown({ src: att.url, name: att.name, size: att.size, mime: att.mime })
+        setText((t) => `${t}${t && !t.endsWith('\n') ? '\n' : ''}${snippet}\n`)
+      }
+    } catch (e: any) {
+      notify('文件上传失败：' + e.message, true)
+    } finally {
+      setUploading(false)
+      if (attachRef.current) attachRef.current.value = ''
       fullRef.current?.focus()
     }
   }
@@ -189,6 +218,15 @@ export function QuickNote({ onCreated, compact }: { onCreated?: () => void; comp
                   if (f) void addImage(f)
                 }}
               />
+              <input
+                ref={attachRef}
+                type="file"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0]
+                  if (f) void addFile(f)
+                }}
+              />
               <button
                 type="button"
                 disabled={uploading}
@@ -198,6 +236,26 @@ export function QuickNote({ onCreated, compact }: { onCreated?: () => void; comp
               >
                 {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
                 图片
+              </button>
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => setVoiceOpen(true)}
+                className="ui-btn ui-btn-ghost h-9 px-2.5 text-[13px]"
+                aria-label="录制语音"
+              >
+                <Mic className="h-4 w-4" />
+                语音
+              </button>
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => attachRef.current?.click()}
+                className="ui-btn ui-btn-ghost h-9 px-2.5 text-[13px]"
+                aria-label="保存文件"
+              >
+                <Paperclip className="h-4 w-4" />
+                文件
               </button>
               {text.trim() && (
                 <button
@@ -243,6 +301,18 @@ export function QuickNote({ onCreated, compact }: { onCreated?: () => void; comp
           className="min-h-[220px] w-full flex-1 resize-none bg-transparent text-[16px] leading-relaxed text-ink outline-none placeholder:text-muted-soft"
         />
       </FullscreenComposer>
+
+      <Dialog open={voiceOpen} title="录制语音" onClose={() => setVoiceOpen(false)}>
+        <VoiceRecorderBox
+          onCancel={() => setVoiceOpen(false)}
+          onUploaded={({ attachment, duration }) => {
+            const snippet = audioBlockMarkdown({ src: attachment.url, name: attachment.name, size: attachment.size, duration })
+            setText((t) => `${t}${t && !t.endsWith('\n') ? '\n' : ''}${snippet}\n`)
+            setVoiceOpen(false)
+            fullRef.current?.focus()
+          }}
+        />
+      </Dialog>
     </div>
   )
 }

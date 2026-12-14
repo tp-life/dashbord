@@ -235,6 +235,10 @@ func detectAttachmentMeta(origName, partCT, kindHint string, head []byte) (ext, 
 	switch {
 	case kindHint == "audio" || strings.HasPrefix(bm, "audio/") || audioExtSet[ext]:
 		kind = "audio"
+		if ext == "mp4" {
+			// Safari MediaRecorder emits audio/mp4; store as .m4a so handleAsset serves audio/mp4.
+			ext = "m4a"
+		}
 		if !strings.HasPrefix(bm, "audio/") {
 			if eCT, ok := extType[ext]; ok && strings.HasPrefix(eCT, "audio/") {
 				ct = eCT

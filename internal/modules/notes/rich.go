@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"html"
 	"math"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +29,8 @@ import (
  *   <div data-calendar="week"></div>     calendar block
  *   <div data-market="cn:sh600519" data-period="intraday"></div>  market quote & trend chart block
  *   <div data-collect="ITEM_ID"></div>   收藏 item card (static card when published)
+ *   <div data-audio="URL" data-name="…" data-size="…" data-duration="…"></div>  voice / audio block
+ *   <div data-file="URL" data-name="…" data-size="…" data-mime="…"></div>       file attachment block
  *   <span data-plugin-chip="id:kind" data-ref="…">…</span>        plugin reference chip (plugins.go)
  *   <div data-plugin-block="id:kind" data-ref="…" data-snapshot="…"></div>  plugin card (plugins.go)
  *
@@ -52,8 +56,129 @@ var (
 	marketOutRe     = regexp.MustCompile(`<div data-market="([A-Za-z0-9:._-]{3,64})"(?: data-period="(intraday|1m|5m|15m|1h|4h|1d|1w|1M)")?></div>`)
 	warningBlockRe  = regexp.MustCompile(`^<div data-warning="([A-Za-z0-9_-]{8,64})"></div>\s*$`)
 	collectBlockRe  = regexp.MustCompile(`^<div data-collect="([A-Za-z0-9_-]{8,64})"></div>\s*$`)
+	attachDivRe     = regexp.MustCompile(`^<div((?:\s+data-(?:audio|file|name|size|duration|mime)="[^"<>]*")+)\s*></div>\s*$`)
+	attachAttrRe    = regexp.MustCompile(`\s+data-(audio|file|name|size|duration|mime)="([^"<>]*)"`)
+	safeLocalRelRe  = regexp.MustCompile(`^(?:/api/notes/assets/|assets/)[a-f0-9]{24}\.[a-z0-9]{1,10}$`)
+	safeDataURIRe   = regexp.MustCompile(`^data:[a-zA-Z0-9.+/-]+;base64,[A-Za-z0-9+/=]+$`)
 	eventOutRe      = regexp.MustCompile(`<span data-event="([A-Za-z0-9_-]{1,64})">(.*?)</span>`)
 )
+
+func safeAttachmentURL(raw string) bool {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return false
+	}
+	if safeLocalRelRe.MatchString(u) || safeDataURIRe.MatchString(u) {
+		return true
+	}
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	return parsed.Scheme == "http" || parsed.Scheme == "https"
+}
+
+func formatBytesLabel(raw string) string {
+	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || n <= 0 {
+		return ""
+	}
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	case n < 1024*1024*1024:
+		return fmt.Sprintf("%.2f MB", float64(n)/(1024*1024))
+	default:
+		return fmt.Sprintf("%.2f GB", float64(n)/(1024*1024*1024))
+	}
+}
+
+func formatDurationLabel(raw string) string {
+	sec, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || sec <= 0 {
+		return ""
+	}
+	m, s := sec/60, sec%60
+	return fmt.Sprintf("%02d:%02d", m, s)
+}
+
+func attachmentDownloadHref(rawURL, displayName string) string {
+	if strings.HasPrefix(rawURL, localAssetPrefix) {
+		q := "download=1"
+		if displayName != "" {
+			q += "&filename=" + url.QueryEscape(displayName)
+		}
+		return rawURL + "?" + q
+	}
+	return rawURL
+}
+
+func renderAttachmentBlock(raw string) (string, bool) {
+	m := attachDivRe.FindStringSubmatch(raw)
+	if m == nil {
+		return "", false
+	}
+	attrs := map[string]string{}
+	for _, am := range attachAttrRe.FindAllStringSubmatch(m[1], -1) {
+		attrs[am[1]] = html.UnescapeString(am[2])
+	}
+	if audioURL := strings.TrimSpace(attrs["audio"]); audioURL != "" {
+		if !safeAttachmentURL(audioURL) {
+			return "", false
+		}
+		name := strings.TrimSpace(attrs["name"])
+		if name == "" {
+			name = "语音备忘"
+		}
+		var meta []string
+		if d := formatDurationLabel(attrs["duration"]); d != "" {
+			meta = append(meta, d)
+		}
+		if sz := formatBytesLabel(attrs["size"]); sz != "" {
+			meta = append(meta, sz)
+		}
+		dlHref := attachmentDownloadHref(audioURL, name)
+		var b strings.Builder
+		b.WriteString(`<div class="note-audio"><div class="note-audio-head"><span class="note-audio-name">🎙️ `)
+		b.WriteString(html.EscapeString(name))
+		b.WriteString(`</span>`)
+		if len(meta) > 0 {
+			b.WriteString(`<span class="note-audio-meta">`)
+			b.WriteString(html.EscapeString(strings.Join(meta, " · ")))
+			b.WriteString(`</span>`)
+		}
+		fmt.Fprintf(&b, `<a class="note-attach-dl" href="%s" download="%s" rel="noopener noreferrer">下载</a></div>`,
+			html.EscapeString(dlHref), html.EscapeString(name))
+		fmt.Fprintf(&b, `<audio controls preload="metadata" src="%s"></audio></div>`, html.EscapeString(audioURL))
+		return b.String(), true
+	}
+	if fileURL := strings.TrimSpace(attrs["file"]); fileURL != "" {
+		if !safeAttachmentURL(fileURL) {
+			return "", false
+		}
+		name := strings.TrimSpace(attrs["name"])
+		if name == "" {
+			name = "附件文件"
+		}
+		sz := formatBytesLabel(attrs["size"])
+		dlHref := attachmentDownloadHref(fileURL, name)
+		var b strings.Builder
+		b.WriteString(`<div class="note-file"><div class="note-file-info"><span class="note-file-name">📎 `)
+		b.WriteString(html.EscapeString(name))
+		b.WriteString(`</span>`)
+		if sz != "" {
+			b.WriteString(`<span class="note-file-meta">`)
+			b.WriteString(html.EscapeString(sz))
+			b.WriteString(`</span>`)
+		}
+		fmt.Fprintf(&b, `</div><a class="note-attach-dl" href="%s" download="%s" rel="noopener noreferrer">下载文件</a></div>`,
+			html.EscapeString(dlHref), html.EscapeString(name))
+		return b.String(), true
+	}
+	return "", false
+}
 
 // richHTML renders the allowed inline tags and rich blocks; other raw HTML is omitted.
 type richHTML struct{}
@@ -118,6 +243,8 @@ func renderHTMLBlock(w util.BufWriter, source []byte, node ast.Node, entering bo
 	} else if m := collectBlockRe.FindStringSubmatch(raw); m != nil {
 		// Placeholder filled in by fillCollect after conversion.
 		_, _ = fmt.Fprintf(w, "<div data-collect=\"%s\"></div>\n", m[1])
+	} else if rendered, ok := renderAttachmentBlock(raw); ok {
+		_, _ = w.WriteString(rendered + "\n")
 	} else {
 		_, _ = w.WriteString("<!-- raw HTML omitted -->\n")
 	}

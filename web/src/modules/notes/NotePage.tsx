@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Bookmark, ChevronRight, Columns2, Copy, Download, Eye, FilePlus2, FileText, FolderInput, History, Info, KeyRound, Layers, Loader2, Lock, LockOpen, Palette, PenLine, Pin, PinOff, RotateCcw, Send, SmilePlus, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Bookmark, ChevronRight, Columns2, Copy, Download, Eye, FilePlus2, FileText, FolderInput, History, Info, KeyRound, Layers, Loader2, Lock, LockOpen, Mic, Palette, Paperclip, PenLine, Pin, PinOff, RotateCcw, Send, SmilePlus, Trash2, X } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { useFeatures } from '../../shell/features'
 import { useLiveEvent } from '../../shell/live'
@@ -7,7 +7,8 @@ import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { Dialog, Field } from '../../ui/forms'
 import { Notice, RowMenu } from '../../ui/kit'
 import { fmtAgo } from '../../workbench/shared'
-import { formatFullDateTime, formatLocalDateTime, isLockedError, lockApi, notesApi, noteTitle, openNote, revisionsApi, trashApi, unlockHeaders, uploadImage, type Note, type NotePatch } from './api'
+import { formatFullDateTime, formatLocalDateTime, isLockedError, lockApi, notesApi, noteTitle, openNote, revisionsApi, trashApi, unlockHeaders, uploadAttachment, uploadImage, type Note, type NotePatch } from './api'
+import { AudioBlockCard, audioBlockMarkdown, FileBlockCard, fileBlockMarkdown, isAudioFile, isImageFile, parseAudioAttrsString, parseFileAttrsString, pickFiles, VoiceRecorderBox, type AudioBlockAttrs, type FileBlockAttrs } from './attachments'
 import { LockDialog, LockScreen, useIdleLock, type LockDialogMode } from './LockViews'
 import { useCodeTheme, useNoteSettings } from './theme'
 import { renderMarkdown } from './markdown'
@@ -75,7 +76,7 @@ function readMode(): Mode {
   return 'edit'
 }
 
-const MARKET_DIV_RE = /<div\b([^>]*\bdata-(?:market|plugin-block|warning)="[^"]+"[^>]*)>\s*<\/div>/g
+const MARKET_DIV_RE = /<div\b([^>]*\bdata-(?:market|plugin-block|warning|audio|file)="[^"]+"[^>]*)>\s*<\/div>/g
 
 function Preview({ md }: { md: string }) {
   const parts = useMemo(() => {
@@ -85,6 +86,8 @@ function Preview({ md }: { md: string }) {
       | { kind: 'market'; ref: string; period?: string }
       | { kind: 'plugin'; target: string; ref: string; snapshot: string }
       | { kind: 'warning'; id: string }
+      | { kind: 'audio'; attrs: AudioBlockAttrs }
+      | { kind: 'file'; attrs: FileBlockAttrs }
     )[] = []
     let last = 0
     MARKET_DIV_RE.lastIndex = 0
@@ -92,6 +95,18 @@ function Preview({ md }: { md: string }) {
     while ((m = MARKET_DIV_RE.exec(html))) {
       if (m.index > last) out.push({ kind: 'html', html: html.slice(last, m.index) })
       const attrs = m[1]
+      const audio = parseAudioAttrsString(attrs)
+      if (audio) {
+        out.push({ kind: 'audio', attrs: audio })
+        last = m.index + m[0].length
+        continue
+      }
+      const file = parseFileAttrsString(attrs)
+      if (file) {
+        out.push({ kind: 'file', attrs: file })
+        last = m.index + m[0].length
+        continue
+      }
       const warn = /\bdata-warning="([A-Za-z0-9_-]{8,64})"/.exec(attrs)
       if (warn) {
         out.push({ kind: 'warning', id: warn[1] })
@@ -115,8 +130,9 @@ function Preview({ md }: { md: string }) {
   if (!md.trim()) return <div className="text-[14px] text-muted-soft">（空白页面）</div>
   const onLinkClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const a = (e.target as HTMLElement).closest('a')
-    const href = a?.getAttribute('href') || ''
-    if (a && !href.startsWith('#')) {
+    if (!a || a.hasAttribute('download')) return
+    const href = a.getAttribute('href') || ''
+    if (!href.startsWith('#')) {
       e.preventDefault()
       window.open(href, '_blank', 'noopener')
     }
@@ -129,6 +145,10 @@ function Preview({ md }: { md: string }) {
       {parts.map((p, i) =>
         p.kind === 'html' ? (
           <div key={i} className="note-prose" dangerouslySetInnerHTML={{ __html: p.html }} />
+        ) : p.kind === 'audio' ? (
+          <AudioBlockCard key={i} {...p.attrs} />
+        ) : p.kind === 'file' ? (
+          <FileBlockCard key={i} {...p.attrs} />
         ) : p.kind === 'warning' ? (
           <WarningBlockCard key={i} warningId={p.id} />
         ) : p.kind === 'plugin' ? (
@@ -205,6 +225,8 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const [dismissedLargeChange, setDismissedLargeChange] = useState('')
   const [iconOpen, setIconOpen] = useState(false)
   const [lockDialog, setLockDialog] = useState<LockDialogMode | null>(null)
+  const [sourceVoiceOpen, setSourceVoiceOpen] = useState(false)
+  const sourceAreaRef = useRef<HTMLTextAreaElement | null>(null)
   const pending = useRef<NotePatch>({})
   /** The page `pending` belongs to (survives switching pages until it is sent). */
   const pendingFor = useRef(id)
@@ -800,46 +822,135 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         )}
         {!isTrashed && mode === 'source' && (
           <div className="grid min-h-[60vh] gap-4 lg:grid-cols-2">
-            <textarea
-              value={content}
-              onChange={(e) => {
-                setContent(e.target.value)
-                queue({ content: e.target.value })
-              }}
-              onKeyDown={(e) => {
-                handleSourceKeyDown(e, (v) => {
-                  setContent(v)
-                  queue({ content: v })
-                })
-              }}
-              onPaste={(e) => {
-                const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
-                if (!files.length) {
-                  handleSourceUrlPaste(e, (v) => {
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  className="ui-btn ui-btn-sm"
+                  onClick={() => setSourceVoiceOpen(true)}
+                >
+                  <Mic className="h-3.5 w-3.5" /> 录制语音
+                </button>
+                <button
+                  type="button"
+                  className="ui-btn ui-btn-sm"
+                  onClick={() => {
+                    void pickFiles({ multiple: true }).then((files) => {
+                      if (!files.length) return
+                      const at = sourceAreaRef.current?.selectionStart ?? content.length
+                      notify(`正在上传 ${files.length} 个文件…`)
+                      Promise.all(
+                        files.map((f) =>
+                          isImageFile(f)
+                            ? uploadImage(f).then((url) => `![${f.name.replace(/\.[^.]+$/, '')}](${url})`)
+                            : uploadAttachment(f, { filename: f.name, kind: isAudioFile(f) ? 'audio' : 'file' }).then((att) =>
+                                att.kind === 'image'
+                                  ? `![${att.name.replace(/\.[^.]+$/, '')}](${att.url})`
+                                  : att.kind === 'audio'
+                                    ? audioBlockMarkdown({ src: att.url, name: att.name, size: att.size })
+                                    : fileBlockMarkdown({ src: att.url, name: att.name, size: att.size, mime: att.mime }),
+                              ),
+                        ),
+                      )
+                        .then((parts) => {
+                          setContent((cur) => {
+                            const v = cur.slice(0, at) + '\n' + parts.join('\n\n') + '\n' + cur.slice(at)
+                            queue({ content: v })
+                            return v
+                          })
+                        })
+                        .catch((err) => notify('上传失败：' + err.message, true))
+                    })
+                  }}
+                >
+                  <Paperclip className="h-3.5 w-3.5" /> 保存文件
+                </button>
+              </div>
+              <textarea
+                ref={sourceAreaRef}
+                value={content}
+                onChange={(e) => {
+                  setContent(e.target.value)
+                  queue({ content: e.target.value })
+                }}
+                onKeyDown={(e) => {
+                  handleSourceKeyDown(e, (v) => {
                     setContent(v)
                     queue({ content: v })
                   })
-                  return
-                }
-                e.preventDefault()
-                const el = e.currentTarget
-                const at = el.selectionStart
-                notify(`正在上传 ${files.length} 张图片…`)
-                Promise.all(files.map((f) => uploadImage(f).then((url) => `![${f.name.replace(/\.[^.]+$/, '')}](${url})`)))
-                  .then((parts) => {
-                    setContent((cur) => {
-                      const v = cur.slice(0, at) + parts.join('\n') + cur.slice(at)
-                      queue({ content: v })
-                      return v
+                }}
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes('Files')) e.preventDefault()
+                }}
+                onDrop={(e) => {
+                  const files = Array.from(e.dataTransfer.files || [])
+                  if (!files.length) return
+                  e.preventDefault()
+                  const at = e.currentTarget.selectionStart
+                  notify(`正在上传 ${files.length} 个文件…`)
+                  Promise.all(
+                    files.map((f) =>
+                      isImageFile(f)
+                        ? uploadImage(f).then((url) => `![${f.name.replace(/\.[^.]+$/, '')}](${url})`)
+                        : uploadAttachment(f, { filename: f.name, kind: isAudioFile(f) ? 'audio' : 'file' }).then((att) =>
+                            att.kind === 'image'
+                              ? `![${att.name.replace(/\.[^.]+$/, '')}](${att.url})`
+                              : att.kind === 'audio'
+                                ? audioBlockMarkdown({ src: att.url, name: att.name, size: att.size })
+                                : fileBlockMarkdown({ src: att.url, name: att.name, size: att.size, mime: att.mime }),
+                          ),
+                    ),
+                  )
+                    .then((parts) => {
+                      setContent((cur) => {
+                        const v = cur.slice(0, at) + '\n' + parts.join('\n\n') + '\n' + cur.slice(at)
+                        queue({ content: v })
+                        return v
+                      })
                     })
-                  })
-                  .catch((err) => notify('图片上传失败：' + err.message, true))
-              }}
-              spellCheck={false}
-              placeholder={`# 用 Markdown 书写…（支持 ${MOD_LABEL}+B/I/E/K 快捷键、选中粘贴网址、粘贴图片）`}
-              className="ui-textarea note-source min-h-[60vh] resize-y font-mono text-[13px] leading-relaxed"
-              aria-label="Markdown 源码"
-            />
+                    .catch((err) => notify('上传失败：' + err.message, true))
+                }}
+                onPaste={(e) => {
+                  const files = Array.from(e.clipboardData.files || [])
+                  if (!files.length) {
+                    handleSourceUrlPaste(e, (v) => {
+                      setContent(v)
+                      queue({ content: v })
+                    })
+                    return
+                  }
+                  e.preventDefault()
+                  const el = e.currentTarget
+                  const at = el.selectionStart
+                  notify(`正在上传 ${files.length} 个文件…`)
+                  Promise.all(
+                    files.map((f) =>
+                      isImageFile(f)
+                        ? uploadImage(f).then((url) => `![${f.name.replace(/\.[^.]+$/, '')}](${url})`)
+                        : uploadAttachment(f, { filename: f.name, kind: isAudioFile(f) ? 'audio' : 'file' }).then((att) =>
+                            att.kind === 'image'
+                              ? `![${att.name.replace(/\.[^.]+$/, '')}](${att.url})`
+                              : att.kind === 'audio'
+                                ? audioBlockMarkdown({ src: att.url, name: att.name, size: att.size })
+                                : fileBlockMarkdown({ src: att.url, name: att.name, size: att.size, mime: att.mime }),
+                          ),
+                    ),
+                  )
+                    .then((parts) => {
+                      setContent((cur) => {
+                        const v = cur.slice(0, at) + parts.join('\n\n') + cur.slice(at)
+                        queue({ content: v })
+                        return v
+                      })
+                    })
+                    .catch((err) => notify('上传失败：' + err.message, true))
+                }}
+                spellCheck={false}
+                placeholder={`# 用 Markdown 书写…（支持 ${MOD_LABEL}+B/I/E/K 快捷键、选中粘贴网址、粘贴或拖入图片/语音/文件）`}
+                className="ui-textarea note-source min-h-[60vh] flex-1 resize-y font-mono text-[13px] leading-relaxed"
+                aria-label="Markdown 源码"
+              />
+            </div>
             <div className="note-preview-card overflow-auto px-6 py-5">
               <div className="mb-3 text-[11px] opacity-50">实时预览</div>
               <Preview md={content} />
@@ -904,6 +1015,21 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           }}
         />
       )}
+      <Dialog open={sourceVoiceOpen} title="录制语音" onClose={() => setSourceVoiceOpen(false)}>
+        <VoiceRecorderBox
+          onCancel={() => setSourceVoiceOpen(false)}
+          onUploaded={({ attachment, duration }) => {
+            const snippet = audioBlockMarkdown({ src: attachment.url, name: attachment.name, size: attachment.size, duration })
+            const at = sourceAreaRef.current?.selectionStart ?? content.length
+            setContent((cur) => {
+              const v = cur.slice(0, at) + (at > 0 && !cur.slice(0, at).endsWith('\n') ? '\n' : '') + snippet + '\n' + cur.slice(at)
+              queue({ content: v })
+              return v
+            })
+            setSourceVoiceOpen(false)
+          }}
+        />
+      </Dialog>
       <Dialog open={infoOpen} title="页面信息" onClose={() => setInfoOpen(false)}>
         <dl className="space-y-2.5 text-[13px]">
           <div className="flex justify-between gap-2 border-b border-hairline-soft pb-2.5">

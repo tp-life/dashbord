@@ -282,6 +282,15 @@ table.note-cal-month { display:table; width:100%; table-layout:fixed; margin:0; 
 .note-cal-month td .d { font-size:13px; }
 .note-cal-month td.today .d { display:inline-block; min-width:1.6em; text-align:center; border-radius:99px; background:var(--link); color:#fff; }
 .note-cal-month li { font-size:12px; }
+.note-audio { margin:1em 0; padding:12px 14px; border:1px solid var(--line); border-radius:10px; background:var(--soft); }
+.note-audio-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:8px; font-size:13px; }
+.note-audio-name { font-weight:600; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.note-audio-meta, .note-file-meta { font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+.note-audio audio { display:block; width:100%; height:38px; }
+.note-file { margin:1em 0; padding:11px 14px; border:1px solid var(--line); border-radius:10px; background:var(--soft); display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.note-file-info { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px; min-width:0; }
+.note-file-name { font-weight:600; font-size:14px; word-break:break-all; }
+.note-attach-dl { margin-left:auto; flex-shrink:0; font-size:12px; padding:3px 10px; border:1px solid var(--line); border-radius:6px; background:var(--bg); text-decoration:none; color:var(--link); }
 </style>
 </head>
 <body>

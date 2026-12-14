@@ -265,7 +265,7 @@ export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSe
         {(
           [
             ['look', '外观'],
-            ['images', '图片存储'],
+            ['images', '图片与附件存储'],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -344,11 +344,11 @@ export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSe
           <div className={`grid grid-cols-1 gap-2 ${assetsEnabled || is.type === 'asset_source' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
             {(
               [
-                ['local', '保存在面板', '图片存在本机数据目录；发布笔记时随文件一起上传到 assets/ 目录'],
+                ['local', '保存在面板', '图片、语音与附件存在本机数据目录；发布笔记时随文件一起上传到 assets/ 目录'],
                 ...(assetsEnabled || is.type === 'asset_source'
-                  ? ([['asset_source', '复用素材中心 OSS', '直接上传至素材中心已配置的 OSS 桶，并自动登记为素材，免配两遍密钥']] as const)
+                  ? ([['asset_source', '复用素材中心 OSS', '直接上传至素材中心已配置的 OSS 桶并登记素材，多端同步后可直接播放/下载']] as const)
                   : []),
-                ['s3', '独立对象存储 / 图床', '单独填写腾讯云、阿里云、七牛、R2、S3 等凭据，笔记直接引用公网地址'],
+                ['s3', '独立对象存储 / 图床', '单独填写腾讯云、阿里云、七牛、R2、S3 等凭据，笔记引用公网地址并支持多端访问'],
               ] as const
             ).map(([id, label, hint]) => (
               <button
@@ -498,7 +498,7 @@ export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSe
           )}
           {is.type === 'local' && (
             <p className="text-[12px] leading-relaxed text-muted">
-              粘贴、拖入或用 <code className="rounded bg-surface px-1">/上传图片</code> 插入的图片都会保存到面板。切换到图床后，新图片上传到图床，已有图片不受影响。
+              粘贴、拖入或用 <code className="rounded bg-surface px-1">/上传图片</code>、<code className="rounded bg-surface px-1">/录制语音</code>、<code className="rounded bg-surface px-1">/保存文件</code> 插入的图片、语音和文件（单文件最大 100 MB）都会保存到面板。切换到对象存储后，新上传内容自动上传到云端并支持多端访问，已有本地文件不受影响。
             </p>
           )}
         </div>

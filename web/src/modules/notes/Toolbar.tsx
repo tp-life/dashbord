@@ -17,7 +17,9 @@ import {
   Link2,
   List,
   ListOrdered,
+  Mic,
   Palette,
+  Paperclip,
   Quote,
   Redo2,
   RemoveFormatting,
@@ -637,6 +639,8 @@ export function ShortcutsPanel({ rect, onClose }: { rect: DOMRect; onClose: () =
 
 export interface ToolbarActions {
   insertImage: () => void
+  insertVoice: (rect: DOMRect) => void
+  insertFile: () => void
   insertDate: (rect: DOMRect) => void
   insertEvent: (rect: DOMRect) => void
   insertMarket: (rect: DOMRect) => void
@@ -753,6 +757,12 @@ export function EditorToolbar({ editor, actions }: { editor: Editor; actions: To
       </ToolBtn>
       <ToolBtn label="上传图片" onClick={actions.insertImage}>
         <ImageIcon className="h-3.5 w-3.5" />
+      </ToolBtn>
+      <ToolBtn label="录制语音 / 插入音频" onClick={(e) => actions.insertVoice(e.currentTarget.getBoundingClientRect())}>
+        <Mic className="h-3.5 w-3.5" />
+      </ToolBtn>
+      <ToolBtn label="保存文件附件" onClick={actions.insertFile}>
+        <Paperclip className="h-3.5 w-3.5" />
       </ToolBtn>
       <Sep />
       <ToolBtn label={`插入日期 (${ALT_LABEL}+Shift+D 或输入 @)`} onClick={() => actions.insertDate(caretRect(editor))}>

@@ -207,3 +207,127 @@ func TestNotesImageStoreAssetSource(t *testing.T) {
 		t.Fatalf("updating typography with dangling weak asset_source_id must succeed, got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func uploadFile(t *testing.T, h http.Handler, filename, contentType, kind string, data []byte) (int, UploadedAttachment) {
+	t.Helper()
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	partHeader := make(map[string][]string)
+	partHeader["Content-Disposition"] = []string{`form-data; name="file"; filename="` + filename + `"`}
+	if contentType != "" {
+		partHeader["Content-Type"] = []string{contentType}
+	}
+	fw, err := w.CreatePart(partHeader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write(data)
+	if filename != "" {
+		_ = w.WriteField("filename", filename)
+	}
+	if kind != "" {
+		_ = w.WriteField("kind", kind)
+	}
+	_ = w.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/notes/files", &body)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var out UploadedAttachment
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
+func TestUploadVoiceAndFileAttachments(t *testing.T) {
+	m, st, h := newTestModule(t)
+
+	// 1. Upload browser voice recording (audio/webm)
+	voiceBytes := []byte("OggS-fake-voice-payload-0123456789")
+	code, voice := uploadFile(t, h, "语音 2026-12-14.webm", "audio/webm;codecs=opus", "audio", voiceBytes)
+	if code != http.StatusOK || voice.Kind != "audio" || !strings.HasPrefix(voice.URL, localAssetPrefix) || !strings.HasSuffix(voice.URL, ".webm") {
+		t.Fatalf("voice upload failed: %d %+v", code, voice)
+	}
+
+	// 2. Safari MediaRecorder audio/mp4 should normalize extension to .m4a so handleAsset serves audio/mp4
+	safariCode, safariVoice := uploadFile(t, h, "voice.mp4", "audio/mp4", "audio", []byte("ftypM4A-safari-voice"))
+	if safariCode != http.StatusOK || safariVoice.Kind != "audio" || !strings.HasSuffix(safariVoice.URL, ".m4a") {
+		t.Fatalf("safari audio upload failed: %d %+v", safariCode, safariVoice)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, safariVoice.URL, nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "audio/mp4" {
+		t.Fatalf("expected audio/mp4 for .m4a voice, got %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+
+	// 3. Range request on audio asset (essential for browser audio seeking)
+	rangeReq := httptest.NewRequest(http.MethodGet, voice.URL, nil)
+	rangeReq.Header.Set("Range", "bytes=0-9")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, rangeReq)
+	if rec.Code != http.StatusPartialContent || rec.Body.Len() != 10 {
+		t.Fatalf("expected 206 Partial Content (10 bytes), got %d (%d bytes)", rec.Code, rec.Body.Len())
+	}
+
+	// 4. Upload a PDF document and test download=1&filename=...
+	pdfBytes := []byte("%PDF-1.4\n%test-pdf-content")
+	code, pdf := uploadFile(t, h, "架构设计.pdf", "application/pdf", "file", pdfBytes)
+	if code != http.StatusOK || pdf.Kind != "file" || pdf.Size != int64(len(pdfBytes)) || !strings.HasSuffix(pdf.URL, ".pdf") {
+		t.Fatalf("pdf upload failed: %d %+v", code, pdf)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, pdf.URL+"?download=1&filename=report.pdf", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Disposition"), "attachment") || !strings.Contains(rec.Header().Get("Content-Disposition"), "report.pdf") {
+		t.Fatalf("expected attachment download disposition, got %d %q", rec.Code, rec.Header().Get("Content-Disposition"))
+	}
+
+	// 5. Unsafe HTML attachment must be sandboxed and forced to download as application/octet-stream
+	code, htmlAtt := uploadFile(t, h, "evil.html", "text/html", "file", []byte("<html><script>alert(1)</script></html>"))
+	if code != http.StatusOK || htmlAtt.Kind != "file" {
+		t.Fatalf("html upload failed: %d %+v", code, htmlAtt)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, htmlAtt.URL, nil))
+	if rec.Code != http.StatusOK ||
+		rec.Header().Get("Content-Type") != "application/octet-stream" ||
+		!strings.Contains(rec.Header().Get("Content-Disposition"), "attachment") ||
+		!strings.Contains(rec.Header().Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("unsafe html must be sandboxed attachment, got ct=%q cd=%q csp=%q",
+			rec.Header().Get("Content-Type"), rec.Header().Get("Content-Disposition"), rec.Header().Get("Content-Security-Policy"))
+	}
+
+	// 6. Publishing a note containing audio & file blocks must ship both assets into assets/ and render HTML cleanly
+	host, _ := st.CreateHost(store.HostInput{Name: "h", Host: "10.0.0.1", Port: 22, Username: "u", AuthType: "password", Password: "p"})
+	files := map[string]string{}
+	mu := &sync.Mutex{}
+	m.dial = func(ctx context.Context, h *store.Host) (remoteWriter, error) {
+		return fakeWriter{mu: mu, files: files}, nil
+	}
+	md := `<div data-audio="` + voice.URL + `" data-name="周会录音" data-size="34" data-duration="12"></div>` + "\n\n" +
+		`<div data-file="` + pdf.URL + `" data-name="架构设计.pdf" data-size="25" data-mime="application/pdf"></div>` + "\n"
+	n, _ := st.CreateNote(store.Note{Title: "语音与附件", Content: md})
+	st.AddNoteTarget(store.NotePublishTarget{NoteID: n.ID, HostID: host.ID, RemotePath: "~/site/", Format: "html"})
+	res, err := m.Publish(context.Background(), n.ID, nil)
+	if err != nil || !res[0].OK {
+		t.Fatalf("publish with attachments failed: %v %+v", err, res)
+	}
+	voiceName := strings.TrimPrefix(voice.URL, localAssetPrefix)
+	pdfName := strings.TrimPrefix(pdf.URL, localAssetPrefix)
+	if files["~/site/assets/"+voiceName] != string(voiceBytes) || files["~/site/assets/"+pdfName] != string(pdfBytes) {
+		t.Fatalf("expected voice & pdf uploaded to assets/, got keys=%v", keys(files))
+	}
+	page := files["~/site/语音与附件.html"]
+	for _, want := range []string{
+		`class="note-audio"`,
+		`<audio controls preload="metadata" src="assets/` + voiceName + `"></audio>`,
+		`周会录音`,
+		`00:12`,
+		`class="note-file"`,
+		`href="assets/` + pdfName + `"`,
+		`架构设计.pdf`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("published html missing %q:\n%s", want, page)
+		}
+	}
+}

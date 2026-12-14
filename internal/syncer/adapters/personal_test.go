@@ -920,3 +920,62 @@ func TestRestoreModuleSnapshotNotUndoneByNextSync(t *testing.T) {
 		t.Fatalf("expected 0 conflicts after snapshot restore + sync, got %+v", conflicts)
 	}
 }
+
+func TestNotesAudioAndFileAttachmentsSyncAndRestore(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Notes: true}
+	devA := newTestDevice(t, be, "Mac-A", mods)
+	devB := newTestDevice(t, be, "Mac-B", mods)
+	ctx := context.Background()
+
+	body := "会议记录\n\n" +
+		`<div data-audio="https://cdn.example.com/notes/2026/12/0123456789abcdef01234567.webm" data-name="会议语音" data-size="45678" data-duration="32"></div>` + "\n\n" +
+		`<div data-file="https://cdn.example.com/notes/2026/12/fedcba9876543210fedcba98.pdf" data-name="方案.pdf" data-size="102400" data-mime="application/pdf"></div>` + "\n"
+
+	n, err := devA.st.CreateNote(store.Note{Title: "语音与附件同步测试", Content: body})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Sync A -> B
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	gotB, err := devB.st.GetNote(n.ID)
+	if err != nil || gotB.Content != body {
+		t.Fatalf("expected B to receive exact audio & file attachment blocks, err=%v got=%q", err, gotB.Content)
+	}
+
+	// Zero-byte second sync (no re-emit loop)
+	be.ResetStats()
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 bytes uploaded on second sync, got %d", be.UploadedBytes)
+	}
+
+	// Snapshot restore round-trip
+	snaps, err := devA.eng.ListSnapshots(ctx, store.SyncModNotes)
+	if err != nil || len(snaps) == 0 {
+		t.Fatalf("expected snapshot after sync, got err=%v snaps=%+v", err, snaps)
+	}
+	empty := "已清空"
+	if _, err := devB.st.UpdateNote(n.ID, store.NotePatch{Content: &empty}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RestoreModuleSnapshot(ctx, store.SyncModNotes, snaps[0].Key); err != nil {
+		t.Fatal(err)
+	}
+	restoredB, err := devB.st.GetNote(n.ID)
+	if err != nil || restoredB.Content != body {
+		t.Fatalf("expected snapshot restore to recover audio & file blocks, err=%v got=%q", err, restoredB.Content)
+	}
+}

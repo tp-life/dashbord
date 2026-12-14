@@ -24,9 +24,11 @@ import {
   List,
   ListChecks,
   ListOrdered,
+  Mic,
   Minus,
   Newspaper,
   NotebookPen,
+  Paperclip,
   Pilcrow,
   Quote,
   ShieldAlert,
@@ -118,6 +120,8 @@ export function slashItems(extra: {
   newSubPage?: (editor: Editor, range: Range) => void
   insertImage?: (editor: Editor, range: Range) => void
   insertImageLink?: (editor: Editor, range: Range) => void
+  insertVoice?: (editor: Editor, range: Range) => void
+  insertFile?: (editor: Editor, range: Range) => void
   insertDate?: (editor: Editor, range: Range) => void
   insertEvent?: (editor: Editor, range: Range) => void
   /** Market integration: embed an asset's live price and trend chart. */
@@ -419,6 +423,26 @@ export function slashItems(extra: {
       keywords: 'image img link url tp lj 图片 链接',
       group: '媒体与引用',
       run: extra.insertImageLink,
+    })
+  if (extra.insertVoice)
+    items.push({
+      id: 'voice',
+      title: '录制语音',
+      hint: '录音备忘或上传本地音频文件，支持随时回放',
+      icon: Mic,
+      keywords: 'voice audio record mic mp3 wav m4a yuyin luyin yy ly 语音 录音 音频 声音',
+      group: '媒体与引用',
+      run: extra.insertVoice,
+    })
+  if (extra.insertFile)
+    items.push({
+      id: 'file',
+      title: '保存文件',
+      hint: '上传任意文件作为附件保存（单文件最大 100 MB，也支持直接拖入）',
+      icon: Paperclip,
+      keywords: 'file attach attachment pdf zip doc wj fj 文件 附件 保存 上传',
+      group: '媒体与引用',
+      run: extra.insertFile,
     })
   if (extra.insertMarket)
     items.push({

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarClock, Check, CloudOff, ImagePlus, Loader2, NotebookPen, Send, TriangleAlert } from 'lucide-react'
+import { CalendarClock, Check, CloudOff, ImagePlus, Loader2, Mic, NotebookPen, Paperclip, Send, TriangleAlert } from 'lucide-react'
 import { useShell } from '../shell/context'
 import { Segmented } from '../ui/kit'
-import { uploadImage } from '../modules/notes/api'
+import { uploadAttachment, uploadImage } from '../modules/notes/api'
+import { audioBlockMarkdown, fileBlockMarkdown, isAudioFile, isImageFile, VoiceRecorderBox } from '../modules/notes/attachments'
 import { splitCapture } from '../modules/notes/QuickNote'
 import { todoApi, type TodoList } from '../modules/schedule/api'
 import { enqueue, onOutboxResult } from './outbox'
@@ -64,9 +65,11 @@ export function CapturePage() {
   const [text, setText] = useState(initial.text)
   const [busy, setBusy] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const [voiceOpen, setVoiceOpen] = useState(false)
   const [lists, setLists] = useState<TodoList[]>([])
   const [recent, setRecent] = useState<Recent[]>([])
   const fileRef = useRef<HTMLInputElement | null>(null)
+  const attachRef = useRef<HTMLInputElement | null>(null)
   const areaRef = useRef<HTMLTextAreaElement | null>(null)
 
   useEffect(() => {
@@ -97,6 +100,30 @@ export function CapturePage() {
     } finally {
       setUploading(false)
       if (fileRef.current) fileRef.current.value = ''
+    }
+  }
+
+  const addFile = async (file: File) => {
+    setUploading(true)
+    try {
+      if (isImageFile(file)) {
+        const url = await uploadImage(file)
+        setText((t) => `${t}${t && !t.endsWith('\n') ? '\n' : ''}![](${url})\n`)
+      } else {
+        const att = await uploadAttachment(file, { filename: file.name, kind: isAudioFile(file) ? 'audio' : 'file' })
+        const snippet =
+          att.kind === 'image'
+            ? `![](${att.url})`
+            : att.kind === 'audio'
+              ? audioBlockMarkdown({ src: att.url, name: att.name, size: att.size })
+              : fileBlockMarkdown({ src: att.url, name: att.name, size: att.size, mime: att.mime })
+        setText((t) => `${t}${t && !t.endsWith('\n') ? '\n' : ''}${snippet}\n`)
+      }
+    } catch (e: any) {
+      notify('文件上传失败：' + e.message, true)
+    } finally {
+      setUploading(false)
+      if (attachRef.current) attachRef.current.value = ''
     }
   }
 
@@ -192,8 +219,23 @@ export function CapturePage() {
             {parsedTodo.tags.length > 0 && <span>· {parsedTodo.tags.map((t) => '#' + t).join(' ')}</span>}
           </div>
         )}
+        {mode === 'note' && voiceOpen && (
+          <div className="border-t border-hairline-soft bg-surface/60 px-3.5 py-3">
+            <VoiceRecorderBox
+              onCancel={() => setVoiceOpen(false)}
+              onUploaded={({ attachment, duration }) => {
+                const snippet = audioBlockMarkdown({ src: attachment.url, name: attachment.name, size: attachment.size, duration })
+                setText((t) => {
+                  const prefix = t.trim() ? `${t}${t.endsWith('\n') ? '' : '\n'}` : `${attachment.name}\n`
+                  return `${prefix}${snippet}\n`
+                })
+                setVoiceOpen(false)
+              }}
+            />
+          </div>
+        )}
         <div className="flex items-center justify-between gap-2 border-t border-hairline-soft px-2.5 py-2">
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5">
             {mode === 'note' && (
               <>
                 <input
@@ -206,9 +248,32 @@ export function CapturePage() {
                     if (f) void addImage(f)
                   }}
                 />
-                <button type="button" className="ui-btn ui-btn-ghost h-10 px-3" disabled={uploading} onClick={() => fileRef.current?.click()} aria-label="添加图片">
+                <input
+                  ref={attachRef}
+                  type="file"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    if (f) void addFile(f)
+                  }}
+                />
+                <button type="button" className="ui-btn ui-btn-ghost h-10 px-2.5" disabled={uploading} onClick={() => fileRef.current?.click()} aria-label="添加图片">
                   {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
                   图片
+                </button>
+                <button
+                  type="button"
+                  className={`ui-btn ui-btn-ghost h-10 px-2.5 ${voiceOpen ? 'bg-primary-soft text-primary-ink' : ''}`}
+                  disabled={uploading}
+                  onClick={() => setVoiceOpen((v) => !v)}
+                  aria-label="录制语音"
+                >
+                  <Mic className="h-4 w-4" />
+                  语音
+                </button>
+                <button type="button" className="ui-btn ui-btn-ghost h-10 px-2.5" disabled={uploading} onClick={() => attachRef.current?.click()} aria-label="保存文件">
+                  <Paperclip className="h-4 w-4" />
+                  文件
                 </button>
               </>
             )}

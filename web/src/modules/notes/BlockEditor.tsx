@@ -12,7 +12,8 @@ import { ReactNodeViewRenderer } from '@tiptap/react'
 import type { EditorView } from '@tiptap/pm/view'
 import { useShell } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
-import { uploadImage } from './api'
+import { uploadAttachment, uploadImage } from './api'
+import { AudioBlock, FileBlock, isAudioFile, isImageFile, pickFiles, VoiceRecorderPanel } from './attachments'
 import { CodeBlockView } from './CodeBlockView'
 import { lowlight } from './highlight'
 import type { Range } from '@tiptap/core'
@@ -183,6 +184,8 @@ function FormatBar({
         (linking !== null || !state.selection.empty) &&
         !e.isActive('codeBlock') &&
         !e.isActive('image') &&
+        !e.isActive('audioBlock') &&
+        !e.isActive('fileBlock') &&
         !e.isActive('calendarBlock') &&
         !e.isActive('marketBlock') &&
         !e.isActive('dateChip') &&
@@ -471,7 +474,7 @@ function atMenuItems(
 }
 
 type Picker =
-  | { kind: 'date' | 'market'; rect: DOMRect }
+  | { kind: 'date' | 'market' | 'voice'; rect: DOMRect }
   | { kind: 'event'; rect: DOMRect; initialText?: string; replaceRange?: Range; heading?: string }
   | { kind: 'article'; rect: DOMRect; mode: ArticleRefMode }
   | { kind: 'plugin'; rect: DOMRect; pick: PluginRefPick }
@@ -527,23 +530,41 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
     }
   })
 
-  /** Uploads files and inserts them at pos (or the selection). */
-  const insertImages = useRef<(view: EditorView, files: File[], pos?: number) => void>(() => {})
-  insertImages.current = (view, files, pos) => {
+  /** Uploads dropped/pasted/picked files (images, audio, or general attachments) and inserts them. */
+  const insertFiles = useRef<(view: EditorView, files: File[], pos?: number) => void>(() => {})
+  insertFiles.current = (view, files, pos) => {
     for (const f of files) {
       setUploading((n) => n + 1)
-      uploadImage(f)
-        .then((url) => {
-          const { schema, tr } = view.state
-          const node = schema.nodes.image.create({
-            src: url,
-            alt: f.name.replace(/\.[^.]+$/, ''),
+      if (isImageFile(f)) {
+        uploadImage(f)
+          .then((url) => {
+            const { schema, tr } = view.state
+            const node = schema.nodes.image.create({
+              src: url,
+              alt: f.name.replace(/\.[^.]+$/, ''),
+            })
+            const at = pos ?? tr.selection.from
+            view.dispatch(pos === undefined ? tr.replaceSelectionWith(node) : tr.insert(Math.min(at, tr.doc.content.size), node))
           })
-          const at = pos ?? tr.selection.from
-          view.dispatch(pos === undefined ? tr.replaceSelectionWith(node) : tr.insert(Math.min(at, tr.doc.content.size), node))
-        })
-        .catch((e) => notify('图片上传失败：' + e.message, true))
-        .finally(() => setUploading((n) => n - 1))
+          .catch((e) => notify('图片上传失败：' + e.message, true))
+          .finally(() => setUploading((n) => n - 1))
+      } else {
+        const hint = isAudioFile(f) ? 'audio' : 'file'
+        uploadAttachment(f, { filename: f.name, kind: hint })
+          .then((att) => {
+            const { schema, tr } = view.state
+            const node =
+              att.kind === 'image'
+                ? schema.nodes.image.create({ src: att.url, alt: att.name.replace(/\.[^.]+$/, '') })
+                : att.kind === 'audio'
+                  ? schema.nodes.audioBlock.create({ src: att.url, name: att.name, size: att.size, duration: 0 })
+                  : schema.nodes.fileBlock.create({ src: att.url, name: att.name, size: att.size, mime: att.mime })
+            const at = pos ?? tr.selection.from
+            view.dispatch(pos === undefined ? tr.replaceSelectionWith(node) : tr.insert(Math.min(at, tr.doc.content.size), node))
+          })
+          .catch((e) => notify('文件上传失败：' + e.message, true))
+          .finally(() => setUploading((n) => n - 1))
+      }
     }
   }
   const [slash, setSlash] = useState<SlashState | null>(null)
@@ -632,6 +653,8 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         TableHeader,
         TableCell,
         Image,
+        AudioBlock,
+        FileBlock,
         TextColor,
         BgColor,
         DateChip.configure({ noteId: () => noteIdRef.current }),
@@ -731,12 +754,20 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
                   : undefined,
                 insertImage: (e: Editor, r: Range) => {
                   e.chain().focus().deleteRange(r).run()
-                  pickImages().then((files) => files.length && insertImages.current(e.view, files))
+                  pickImages().then((files) => files.length && insertFiles.current(e.view, files))
                 },
                 insertImageLink: (e: Editor, r: Range) => {
                   const url = window.prompt('图片地址（https://…）')
                   e.chain().focus().deleteRange(r).run()
                   if (url && /^https?:/.test(url.trim())) e.chain().focus().setImage({ src: url.trim() }).run()
+                },
+                insertVoice: (e: Editor, r: Range) => {
+                  e.chain().focus().deleteRange(r).run()
+                  setPicker({ kind: 'voice', rect: caretRect(e) })
+                },
+                insertFile: (e: Editor, r: Range) => {
+                  e.chain().focus().deleteRange(r).run()
+                  pickFiles({ multiple: true }).then((files) => files.length && insertFiles.current(e.view, files))
                 },
                 newSubPage: subPageRef.current
                   ? async (e: Editor, r: Range) => {
@@ -778,12 +809,12 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
       autofocus: autoFocus ? 'end' : false,
       editorProps: {
         attributes: { class: 'note-prose', spellcheck: 'false' },
-        // Pasted images upload to the configured image store; pasting a URL over selected text applies a link.
+        // Pasted files (images, audio, documents) upload to the configured note storage; pasting a URL over selected text applies a link.
         handlePaste: (view, event) => {
-          const files = imageFiles(event.clipboardData?.files)
+          const files = Array.from(event.clipboardData?.files || [])
           if (files.length) {
             event.preventDefault()
-            insertImages.current(view, files)
+            insertFiles.current(view, files)
             return true
           }
           const { from, to, empty } = view.state.selection
@@ -799,14 +830,14 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
           return false
         },
         handleDrop: (view, event, _slice, moved) => {
-          const files = imageFiles(event.dataTransfer?.files)
+          const files = Array.from(event.dataTransfer?.files || [])
           if (moved || !files.length) return false
           event.preventDefault()
           const pos = view.posAtCoords({
             left: event.clientX,
             top: event.clientY,
           })?.pos
-          insertImages.current(view, files, pos)
+          insertFiles.current(view, files, pos)
           return true
         },
         // Ctrl/⌘-click opens links (plain clicks place the caret, as in Notion).
@@ -909,7 +940,9 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
       <EditorToolbar
         editor={editor}
         actions={{
-          insertImage: () => pickImages().then((files) => files.length && insertImages.current(editor.view, files)),
+          insertImage: () => pickImages().then((files) => files.length && insertFiles.current(editor.view, files)),
+          insertVoice: (rect) => setPicker({ kind: 'voice', rect }),
+          insertFile: () => pickFiles({ multiple: true }).then((files) => files.length && insertFiles.current(editor.view, files)),
           insertDate: (rect) => setPicker({ kind: 'date', rect }),
           insertEvent: () => openEventFromSelection.current(),
           insertMarket: (rect) => setPicker({ kind: 'market', rect }),
@@ -962,6 +995,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         />
       )}
       {picker?.kind === 'market' && editor && <MarketPickerPanel rect={picker.rect} editor={editor} noteId={noteId} onClose={() => setPicker(null)} />}
+      {picker?.kind === 'voice' && editor && <VoiceRecorderPanel rect={picker.rect} editor={editor} onClose={() => setPicker(null)} />}
       {picker?.kind === 'plugin' && editor && <PluginRefPicker rect={picker.rect} editor={editor} pick={picker.pick} onClose={() => setPicker(null)} />}
       {picker?.kind === 'collect' && editor && <CollectPickerPanel rect={picker.rect} editor={editor} onClose={() => setPicker(null)} />}
       {editor && (
@@ -1050,7 +1084,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
           className="fixed bottom-5 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-full border border-hairline bg-canvas px-3.5 py-1.5 text-[12px] text-body shadow-lg"
           role="status"
         >
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" /> 正在上传 {uploading} 张图片…
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" /> 正在上传 {uploading} 个文件…
         </div>
       )}
     </div>

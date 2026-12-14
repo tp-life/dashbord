@@ -111,3 +111,38 @@ func TestCustomColorsAndMarketBlock(t *testing.T) {
 		t.Fatalf("fallback: %v\n%s", err, fallback)
 	}
 }
+
+func TestAudioAndFileRichBlocks(t *testing.T) {
+	md := `<div data-audio="/api/notes/assets/0123456789abcdef01234567.webm" data-name="语音 &lt;测试&gt;" data-size="2048" data-duration="65"></div>
+
+<div data-file="https://cdn.example.com/files/spec.pdf" data-name="需求文档.pdf" data-size="1048576" data-mime="application/pdf"></div>
+
+<div data-audio="javascript:alert(1)" data-name="bad"></div>
+
+<div data-file="javascript:alert(2)" onclick="evil()"></div>
+`
+	body, err := RenderBody(md, PageOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`class="note-audio"`,
+		`语音 &lt;测试&gt;`,
+		`01:05 · 2.0 KB`,
+		`<audio controls preload="metadata" src="/api/notes/assets/0123456789abcdef01234567.webm"></audio>`,
+		`download=1`,
+		`class="note-file"`,
+		`需求文档.pdf`,
+		`1.00 MB`,
+		`href="https://cdn.example.com/files/spec.pdf"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q in\n%s", want, body)
+		}
+	}
+	for _, bad := range []string{"javascript:", "onclick="} {
+		if strings.Contains(body, bad) {
+			t.Errorf("unexpected %q in\n%s", bad, body)
+		}
+	}
+}

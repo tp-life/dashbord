@@ -13,8 +13,9 @@ import (
 )
 
 // NotesAdapter syncs notes (tree, metadata, markdown body, lock_* ciphertext, trash state)
-// and typography settings. Local note image files, note_publish_targets, and note_revisions
-// (per-device revision history) are explicitly excluded.
+// and typography settings. Local note image/audio/file attachments in notes-assets/ (remote OSS/S3
+// URLs sync via notes.content), note_publish_targets, and note_revisions (per-device revision history)
+// are explicitly excluded.
 type NotesAdapter struct {
 	st *store.Store
 	// OnNotePurged is optionally invoked when a remote tombstone permanently deletes a note

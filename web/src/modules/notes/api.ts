@@ -303,6 +303,62 @@ export async function uploadImage(file: Blob): Promise<string> {
   return r.url
 }
 
+export interface UploadedAttachment {
+  url: string
+  name: string
+  size: number
+  mime: string
+  kind: 'image' | 'audio' | 'file'
+}
+
+/** Uploads a file or voice/audio recording (up to 100 MB) to the configured note storage backend. */
+export async function uploadAttachment(file: Blob, opts?: { filename?: string; kind?: 'audio' | 'file' }): Promise<UploadedAttachment> {
+  const fd = new FormData()
+  const fallbackName = opts?.filename || (file instanceof File ? file.name : '') || (opts?.kind === 'audio' ? 'voice.webm' : 'attachment')
+  fd.append('file', file, fallbackName)
+  if (opts?.filename) fd.append('filename', opts.filename)
+  if (opts?.kind) fd.append('kind', opts.kind)
+  return api<UploadedAttachment>('/api/notes/files', {
+    method: 'POST',
+    body: fd,
+  })
+}
+
+export function formatFileSize(bytes?: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return ''
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(2)} MB`
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
+
+export function formatDuration(seconds?: number): string {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return ''
+  const total = Math.max(0, Math.round(seconds))
+  const m = Math.floor(total / 60)
+  const s = total % 60
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+
+/** Returns a download URL (forces attachment Content-Disposition for panel-hosted local assets). */
+export function attachmentDownloadUrl(url: string, name?: string): string {
+  if (url.startsWith('/api/notes/assets/')) {
+    const params = new URLSearchParams({ download: '1' })
+    if (name) params.set('filename', name)
+    return `${url}?${params.toString()}`
+  }
+  return url
+}
+
+/** Returns an inline preview URL with a friendly filename hint for panel-hosted local assets. */
+export function attachmentInlineUrl(url: string, name?: string): string {
+  if (url.startsWith('/api/notes/assets/') && name) {
+    const params = new URLSearchParams({ filename: name })
+    return `${url}?${params.toString()}`
+  }
+  return url
+}
+
 export const trashApi = {
   list: () => api<{ batches: TrashBatch[]; count: number }>('/api/notes/trash'),
   restore: (batch: string) => api<{ ok: boolean; restored: number }>(`/api/notes/trash/${encodeURIComponent(batch)}/restore`, { method: 'POST' }),
