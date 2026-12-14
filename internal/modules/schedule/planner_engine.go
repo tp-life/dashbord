@@ -307,7 +307,7 @@ func (m *Module) generateDailyPlanWithAI(ctx context.Context, pctx *PlannerConte
 	res, err := m.AI.Stream(ctx, ai.Request{
 		System:    "你是冷静、克制、极度务实的个人日程与目标规划教练。帮助用户在迷茫时一眼看清今天最重要的 3~5 件事，始终返回合法 JSON。",
 		Messages:  []ai.Message{{Role: "user", Content: b.String()}},
-		MaxTokens: 3000,
+		MaxTokens: 12000,
 	}, nil)
 	if err != nil {
 		return store.DailyPlan{}, err
@@ -1004,7 +1004,7 @@ func (m *Module) whatNowWithAI(ctx context.Context, pctx *PlannerContext, todayI
 	res, err := m.AI.Stream(ctx, ai.Request{
 		System:    "你是用户的即时行动教练，专门帮用户在发呆/卡壳时 10 秒内找到最合适当下时间与精力的下一步行动。始终返回合法 JSON。",
 		Messages:  []ai.Message{{Role: "user", Content: b.String()}},
-		MaxTokens: 1600,
+		MaxTokens: 8000,
 	}, nil)
 	if err != nil {
 		return WhatNowResponse{}, err
@@ -1173,7 +1173,7 @@ func (m *Module) BreakdownGoal(ctx context.Context, goalID, mode string) (Breakd
 	aiRes, err := m.AI.Stream(ctx, ai.Request{
 		System:    "你是目标拆解专家，擅长把宏大目标拆成低阻力、可验证的短期里程碑和具体待办。始终返回合法 JSON。",
 		Messages:  []ai.Message{{Role: "user", Content: b.String()}},
-		MaxTokens: 2000,
+		MaxTokens: 8000,
 	}, nil)
 	if err != nil {
 		return BreakdownResult{}, err

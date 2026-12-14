@@ -407,15 +407,17 @@ func (m *Module) digestBatchWithAI(ctx context.Context, batch []noteDigestCandid
 	res, err := m.AI.Stream(ctx, ai.Request{
 		System:    "你是严谨的个人知识与日常状态提炼助手，始终返回合法 JSON。",
 		Messages:  []ai.Message{{Role: "user", Content: b.String()}},
-		MaxTokens: 2500,
+		MaxTokens: 16000,
 	}, nil)
 	if err != nil {
 		return nil, "", err
 	}
 
-	raw := extractJSON(res.Text)
-	var items []aiNoteDigestItem
-	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+	if strings.TrimSpace(res.Text) == "" {
+		return nil, res.Model, errors.New("模型未返回笔记摘要内容（可能输出被截断或被思考过程耗尽），请稍后重试或调小每批笔记数")
+	}
+	items, err := parseNoteDigestItems(res.Text)
+	if err != nil {
 		return nil, res.Model, fmt.Errorf("解析笔记摘要 JSON 失败: %w", err)
 	}
 	out := make(map[string]aiNoteDigestItem, len(items))
@@ -477,7 +479,7 @@ func (m *Module) mergeDigestsIntoProfile(ctx context.Context, added []store.Note
 	aiRes, err := m.AI.Stream(ctx, ai.Request{
 		System:    "你是用户的私人效率规划记忆管家，负责维护紧凑、准确、低噪声的个人画像。",
 		Messages:  []ai.Message{{Role: "user", Content: b.String()}},
-		MaxTokens: 2000,
+		MaxTokens: 8000,
 	}, nil)
 	if err != nil {
 		return err
@@ -564,7 +566,7 @@ func (m *Module) RebuildUserProfile(ctx context.Context) (store.AIUserProfile, e
 	aiRes, err := m.AI.Stream(ctx, ai.Request{
 		System:    "你是用户的私人效率规划记忆管家，负责生成紧凑、准确的个人画像。",
 		Messages:  []ai.Message{{Role: "user", Content: b.String()}},
-		MaxTokens: 2000,
+		MaxTokens: 8000,
 	}, nil)
 	if err != nil {
 		return oldProf, err
@@ -595,6 +597,48 @@ func extractFixedPrefsSection(md string) string {
 		return strings.TrimSpace(rest[:len("## 固定偏好")+next])
 	}
 	return strings.TrimSpace(rest)
+}
+
+// parseNoteDigestItems decodes the digest array. When the model output was cut
+// off mid-array (token limit), it keeps every complete element decoded before
+// the break; notes missing from the result fall back to a local excerpt.
+func parseNoteDigestItems(text string) ([]aiNoteDigestItem, error) {
+	raw := extractJSON(text)
+	var items []aiNoteDigestItem
+	if err := json.Unmarshal([]byte(raw), &items); err == nil {
+		return items, nil
+	}
+	// Single object instead of an array.
+	var one aiNoteDigestItem
+	if err := json.Unmarshal([]byte(raw), &one); err == nil && one.NoteID != "" {
+		return []aiNoteDigestItem{one}, nil
+	}
+	// Salvage complete elements from a truncated array.
+	s := strings.TrimSpace(text)
+	start := strings.Index(s, "[")
+	if start < 0 {
+		return nil, fmt.Errorf("输出中没有 JSON 数组: %s", truncateStr(s, 120))
+	}
+	dec := json.NewDecoder(strings.NewReader(s[start:]))
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	var lastErr error
+	for dec.More() {
+		var it aiNoteDigestItem
+		if err := dec.Decode(&it); err != nil {
+			lastErr = err
+			break
+		}
+		items = append(items, it)
+	}
+	if len(items) == 0 {
+		if lastErr == nil {
+			lastErr = errors.New("空数组")
+		}
+		return nil, lastErr
+	}
+	return items, nil
 }
 
 // extractJSON strips optional ```json ... ``` fences and locates the outermost JSON object or array.
