@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Copy, KeyRound, Loader2, Plus, Trash2 } from 'lucide-react'
-import { useShell } from '../../shell/context'
+import { emitSettingsChanged, useSettingsChanged, useShell } from '../../shell/context'
 import { formatTime } from '../../api'
 import { copyText } from '../../ui/clipboard'
 import { pushEndpoint, tokenApi, type APIToken } from './api'
@@ -46,13 +46,15 @@ export function PushFeedAccess({ slug, title }: { slug: string; title: string })
   useEffect(() => {
     void load()
   }, [load])
+  // Tokens minted or revoked elsewhere (设置 › 接入令牌 lists all of them).
+  useSettingsChanged('tokens', () => void load())
 
   const create = async () => {
     setBusy(true)
     try {
       const r = await tokenApi.create(title || slug, ['inbound:' + slug])
       setSecret(r.secret)
-      await load()
+      emitSettingsChanged('tokens')
     } catch (e: any) {
       notify('生成令牌失败：' + e.message, true)
     } finally {
@@ -68,8 +70,8 @@ export function PushFeedAccess({ slug, title }: { slug: string; title: string })
       onConfirm: async () => {
         try {
           await tokenApi.remove(t.id)
+          emitSettingsChanged('tokens')
           notify('已撤销')
-          await load()
         } catch (e: any) {
           notify('撤销失败：' + e.message, true)
         }

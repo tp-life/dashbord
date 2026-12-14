@@ -44,6 +44,7 @@ import {
   type CodelabRoute,
   type RecommendedRepo,
 } from './api'
+import { useModuleSettingsTab } from '../../components/settings/useModuleSettingsTab'
 
 type TopTab = 'repos' | 'recommended' | 'settings'
 const VALID_TABS: readonly TopTab[] = ['repos', 'recommended', 'settings']
@@ -61,6 +62,8 @@ export function CodelabModule({ active }: { active: boolean }) {
   const [rev, setRev] = useState(0)
 
   const reload = useCallback(() => setRev((n) => n + 1), [])
+  // 「设置」 opens 设置 › this module in the settings center.
+  useModuleSettingsTab('codelab', tab, setTab, 'repos', reload)
   useLiveEvent((ev) => {
     if (ev.type === 'codelab.changed' || ev.type === 'reset') reload()
   })
@@ -165,7 +168,6 @@ export function CodelabModule({ active }: { active: boolean }) {
               }}
             />
           )}
-          {tab === 'settings' && <CodelabSettingsView rev={rev} onReload={reload} />}
         </>
       )}
     </ShellLayout>
@@ -1205,84 +1207,6 @@ function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; rev: nu
 }
 
 // ---------------------------------------------------------------- Settings
-
-function CodelabSettingsView({ rev, onReload }: { rev: number; onReload: () => void }) {
-  const { notify } = useShell()
-  const [depth, setDepth] = useState(3)
-  const [autoMap, setAutoMap] = useState(false)
-  const [cloneRoot, setCloneRoot] = useState('')
-  const [effective, setEffective] = useState('')
-  const [saving, setSaving] = useState(false)
-
-  useEffect(() => {
-    codelabApi
-      .getSettings()
-      .then((r) => {
-        setDepth(r.settings.call_graph_depth)
-        setAutoMap(r.settings.auto_gen_map)
-        setCloneRoot(r.local.clone_root || '')
-        setEffective(r.effective_clone_dir || '')
-      })
-      .catch(() => {})
-  }, [rev])
-
-  const save = async () => {
-    setSaving(true)
-    try {
-      await codelabApi.saveSettings({ settings: { call_graph_depth: depth, auto_gen_map: autoMap }, local: { clone_root: cloneRoot } })
-      notify('已保存源码阅读设置')
-      onReload()
-    } catch (e: unknown) {
-      notify(e instanceof Error ? e.message : '保存失败', true)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <Page>
-      <PageHeader
-        title="源码阅读设置"
-        description="配置调用图默认深度与本机克隆存储目录。"
-        actions={
-          <button type="button" disabled={saving} onClick={save} className="ui-btn ui-btn-primary">
-            {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            保存设置
-          </button>
-        }
-      />
-
-      <div className="max-w-2xl space-y-4">
-        <AIStatusCard />
-        <Card title="阅读设置" description="多端同步">
-          <div className="space-y-4">
-            <Field label="默认调用图展开深度">
-              <input
-                type="number"
-                min={1}
-                max={6}
-                value={depth}
-                onChange={(e) => setDepth(Number(e.target.value))}
-                className="ui-input w-32"
-              />
-            </Field>
-            <div className="border-t border-hairline-soft">
-              <SettingRow title="分析完成后提示生成架构地图" description="静态分析完成后自动提示一键生成 AI 架构地图">
-                <Switch label="分析完成后提示生成架构地图" checked={autoMap} onChange={setAutoMap} />
-              </SettingRow>
-            </div>
-          </div>
-        </Card>
-
-        <Card title="本机克隆根目录" description="仅在本机生效，不参与多端同步">
-          <Field label="目录路径" hint={`当前生效：${effective || '默认缓存目录'}`}>
-            <input value={cloneRoot} onChange={(e) => setCloneRoot(e.target.value)} placeholder={effective} className="ui-input font-mono" />
-          </Field>
-        </Card>
-      </div>
-    </Page>
-  )
-}
 
 // ---------------------------------------------------------------- Workbench Widget
 

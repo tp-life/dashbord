@@ -15,10 +15,15 @@ export interface NotifyOptions {
 }
 
 /** Tabs inside the global PanelSettingsModal. */
-export type PanelSettingsTab = 'general' | 'features' | 'sync' | 'desktop' | 'ai' | 'git' | 'ssh-keys' | 'cloudflare'
+export type PanelSettingsTab = 'general' | 'features' | 'sync' | 'desktop' | 'ai' | 'git' | 'ssh-keys' | 'cloudflare' | 'tokens' | ModuleSettingsTab
+
+/** A module's own settings pane inside the settings center (see settings/modulePanes.tsx). */
+export type ModuleSettingsTab = `module:${string}`
+
+export const moduleSettingsTab = (id: string): ModuleSettingsTab => `module:${id}`
 
 /** Settings domains that broadcast in-window updates when saved inside PanelSettingsModal. */
-export type GlobalSettingsDomain = 'ai' | 'git' | 'ssh-keys' | 'cloudflare' | 'sudo' | 'panel'
+export type GlobalSettingsDomain = 'ai' | 'git' | 'ssh-keys' | 'cloudflare' | 'sudo' | 'panel' | 'tokens' | ModuleSettingsTab
 
 const SETTINGS_CHANGED_EVENT = 'dashbord:settings-changed'
 

@@ -3,8 +3,7 @@ import { Check, Download, Loader2, Plus, RefreshCw, Sparkles, Trash2, Upload } f
 import { useShell } from '../../shell/context'
 import { Dialog, Field } from '../../ui/forms'
 import { formatTime } from '../../api'
-import { NOTE_THEMES } from '../notes/theme'
-import { feedTitle, pushSlug, rssApi, type CatalogItem, type Feed, type FullTextMode, type QiaomuSource, type RSSSettings } from './api'
+import { feedTitle, pushSlug, rssApi, type CatalogItem, type Feed, type FullTextMode, type QiaomuSource } from './api'
 import { PushFeedAccess } from './PushFeed'
 import { VideoSearchPanel } from './VideoSearchPanel'
 
@@ -566,88 +565,3 @@ export function FolderDialog({ folder, onClose, onChanged }: { folder: string; o
 }
 
 /** Reader settings: refresh interval, retention, appearance, Qiaomu service address. */
-export function RSSSettingsDialog({ initial, onClose, onSaved, children }: { initial: RSSSettings; onClose: () => void; onSaved: (s: RSSSettings) => void; children?: React.ReactNode }) {
-  const { notify } = useShell()
-  const [s, setS] = useState(initial)
-  const [busy, setBusy] = useState(false)
-  const set = <K extends keyof RSSSettings>(k: K, v: RSSSettings[K]) => setS((x) => ({ ...x, [k]: v }))
-  const save = async () => {
-    setBusy(true)
-    try {
-      const r = await rssApi.saveSettings(s)
-      onSaved(r)
-      notify('已保存')
-      onClose()
-    } catch (e: any) {
-      notify('保存失败：' + e.message, true)
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <Dialog
-      title="阅读设置"
-      wide
-      onClose={onClose}
-      footer={
-        <>
-          <button type="button" className="ui-btn" onClick={onClose}>
-            取消
-          </button>
-          <button type="button" className="ui-btn ui-btn-primary" onClick={save} disabled={busy}>
-            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            保存
-          </button>
-        </>
-      }
-    >
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="刷新间隔（分钟）" hint="后台按这个间隔抓取所有订阅，5 – 1440。">
-          <input type="number" className="ui-input" min={5} max={1440} value={s.refresh_minutes} onChange={(e) => set('refresh_minutes', Number(e.target.value))} />
-        </Field>
-        <Field label="文章保留（天）" hint="仅对已读文章生效，超过天数的已读文章会被定期清理；未读、稍后查看与收藏文章永久保留。">
-          <input type="number" className="ui-input" min={1} max={3650} value={s.retention_days} onChange={(e) => set('retention_days', Number(e.target.value))} />
-        </Field>
-        <Field label="正文字号">
-          <select className="ui-select" value={s.font_size} onChange={(e) => set('font_size', Number(e.target.value))}>
-            {[14, 15, 16, 17, 18, 20].map((n) => (
-              <option key={n} value={n}>
-                {n}px
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="版心宽度">
-          <select className="ui-select" value={s.width} onChange={(e) => set('width', e.target.value as RSSSettings['width'])}>
-            <option value="normal">标准</option>
-            <option value="wide">宽</option>
-          </select>
-        </Field>
-      </div>
-      <Field label="排版主题" hint="与笔记相同的几套排版。">
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-          {NOTE_THEMES.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => set('theme', t.id)}
-              className={`flex items-center gap-2 rounded-md border px-2.5 py-2 text-left text-[12px] ${s.theme === t.id ? 'border-primary ring-2 ring-primary/20' : 'border-hairline hover:border-hairline-strong'}`}
-            >
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-hairline text-[11px] font-semibold" style={{ background: t.swatch[0], color: t.swatch[1] }}>
-                文
-              </span>
-              <span className="min-w-0">
-                <span className="block font-medium text-ink">{t.label}</span>
-                <span className="block truncate text-muted-soft">{t.hint}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-      </Field>
-      <Field label="乔木服务地址" hint="乔木精选、译文和改写从这里读取。">
-        <input className="ui-input font-mono" value={s.qiaomu_origin} onChange={(e) => set('qiaomu_origin', e.target.value)} />
-      </Field>
-      {children}
-    </Dialog>
-  )
-}

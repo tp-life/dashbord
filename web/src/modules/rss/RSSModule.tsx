@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { BookmarkPlus, Languages, Layers, Lightbulb, Loader2, MessageSquareQuote, NotebookPen, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles, Video } from 'lucide-react'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
-import { PasteVideoDialog, VideoReader, YtDlpSettingsSection } from './VideoReader'
+import { PasteVideoDialog, VideoReader } from './VideoReader'
 import { ShellLayout } from '../../shell/Layout'
-import { useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from '../../shell/context'
+import { moduleSettingsTab, useRegisterCommands, useRegisterSearch, useSettingsChanged, useShell, type CommandItem } from '../../shell/context'
 import { useVideoPlayer } from '../../shell/video'
 import { useFeatures } from '../../shell/features'
 import { useLiveEvent } from '../../shell/live'
@@ -13,10 +13,9 @@ import { CollectList } from '../collect/CollectModule'
 import { collectApi, collectLookup, openCollectItem, resolveRSSArticle, type CollectItem } from '../collect/api'
 import { Notice } from '../../ui/kit'
 import { Reader, ReaderEmpty } from './Reader'
-import { AIStatusCard } from '../../components/settings/AIStatusCard'
 import { QuoteToNoteDialog } from './NoteTarget'
 import { CompanionPanel, SELECTION_PROMPTS, useSelectionToolbar, type SelectionAction } from './Companion'
-import { FeedDialog, FolderDialog, RSSSettingsDialog, SubscribeDialog } from './dialogs'
+import { FeedDialog, FolderDialog, SubscribeDialog } from './dialogs'
 import { articleTitle, DEFAULT_RSS_SETTINGS, feedTitle, openArticle, parseSelection, quoteMarkdown, rssApi, selectionKey, type Article, type ArticleDetail, type Feed, type ReadingVersion, type RSSSettings, type Selection, type VersionResult } from './api'
 
 /** Hooks other features (AI, notes) plug into the reader with. */
@@ -27,7 +26,6 @@ export interface ReaderPlugins {
   aside?: ReactNode
   versions?: (a: ArticleDetail) => ReadingVersion[]
   onBodyReady?: (el: HTMLElement, a: ArticleDetail) => void
-  settingsExtra?: ReactNode
 }
 
 function useMediaQuery(q: string) {
@@ -77,7 +75,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   const [refreshing, setRefreshing] = useState(false)
   const [settings, setSettings] = useState<RSSSettings>(DEFAULT_RSS_SETTINGS)
   const [dialog, setDialog] = useState<
-    { kind: 'subscribe' } | { kind: 'feed'; feed: Feed } | { kind: 'folder'; folder: string } | { kind: 'settings' } | { kind: 'quote'; markdown: string; title: string } | null
+    { kind: 'subscribe' } | { kind: 'feed'; feed: Feed } | { kind: 'folder'; folder: string } | { kind: 'quote'; markdown: string; title: string } | null
   >(null)
   const articleRef = useRef<ArticleDetail | null>(null)
   const [savingNote, setSavingNote] = useState(false)
@@ -187,6 +185,11 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
     loadFeeds()
     rssApi.settings().then(setSettings, () => {})
   }, [active, loadFeeds])
+  // Saved in the settings center (阅读设置 / 接入令牌 › 新建推送源).
+  useSettingsChanged(moduleSettingsTab('rss'), () => {
+    loadFeeds()
+    rssApi.settings().then(setSettings, () => {})
+  })
   useEffect(() => {
     if (!active) return
     setList((l) => ({ ...l, items: null }))
@@ -430,9 +433,9 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
       { id: 'rss.subscribe', category: '阅读', title: '添加订阅', icon: Plus, module: 'rss', run: () => setDialog({ kind: 'subscribe' }) },
       { id: 'rss.videoSearch', category: '阅读', title: '搜索 YouTube 视频与频道', icon: Video, module: 'rss', run: () => setPasteVideoOpen(true) },
       { id: 'rss.refresh', category: '阅读', title: '刷新所有订阅', icon: RefreshCw, module: 'rss', run: () => void refresh() },
-      { id: 'rss.settings', category: '阅读', title: '阅读设置', icon: Settings2, module: 'rss', run: () => setDialog({ kind: 'settings' }) },
+      { id: 'rss.settings', category: '阅读', title: '阅读设置', icon: Settings2, module: 'rss', run: () => openPanelSettings(moduleSettingsTab('rss')) },
     ],
-    [refresh],
+    [refresh, openPanelSettings],
   )
   useRegisterCommands('rss', commands)
   useRegisterSearch('rss', async (query) => {
@@ -482,7 +485,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
             <Rss className="h-3.5 w-3.5" />
             {feeds ? `${feeds.length} 个订阅 · ${unreadTotal} 未读` : '加载中…'}
           </span>
-          <button type="button" onClick={() => setDialog({ kind: 'settings' })} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-surface-strong hover:text-ink" title="阅读设置">
+          <button type="button" onClick={() => openPanelSettings(moduleSettingsTab('rss'))} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-surface-strong hover:text-ink" title="阅读设置">
             <Settings2 className="h-3.5 w-3.5" /> 设置
           </button>
         </div>
@@ -532,7 +535,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
                 aside={
                   companion && wide ? (
                     <div className="h-full">
-                      <CompanionPanel articleId={activeId} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => setDialog({ kind: 'settings' })} />
+                      <CompanionPanel articleId={activeId} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => openPanelSettings('ai')} />
                     </div>
                   ) : null
                 }
@@ -673,13 +676,6 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
         />
       )}
       {dialog?.kind === 'quote' && <QuoteToNoteDialog markdown={dialog.markdown} newTitle={dialog.title} onClose={() => setDialog(null)} />}
-      {dialog?.kind === 'settings' && (
-        <RSSSettingsDialog initial={settings} onClose={() => setDialog(null)} onSaved={setSettings}>
-          <AIStatusCard onBeforeOpen={() => setDialog(null)} />
-          <YtDlpSettingsSection />
-          {plugins?.settingsExtra}
-        </RSSSettingsDialog>
-      )}
       {pasteVideoOpen && (
         <PasteVideoDialog
           folders={folders}

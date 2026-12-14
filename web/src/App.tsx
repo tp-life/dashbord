@@ -2,7 +2,7 @@ import { Logo } from './ui/Logo'
 import { isDesktop } from './shell/desktop'
 import { promptPwaInstall, usePwaInstall } from './shell/pwa'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, ArrowUpRight, Blocks, CheckCircle2, Cloud, GitBranch, Globe, KeyRound, Loader2, Lock, Monitor, Moon, Puzzle, Settings, Sparkles, Sun, X } from 'lucide-react'
+import { AlertCircle, ArrowUpRight, Blocks, CheckCircle2, Cloud, GitBranch, Globe, KeyRound, Loader2, Lock, Monitor, Moon, Puzzle, Settings, Sparkles, Sun, X, Webhook } from 'lucide-react'
 import { AppShell, HOME_MODULE, useSwitcherModules } from './shell/Layout'
 import { usePresence } from './shell/motion'
 import { useThemeController } from './shell/theme'
@@ -658,6 +658,16 @@ export default function App() {
         icon: Cloud,
         module,
         run: () => openPanelSettings('sync'),
+      },
+      {
+        id: 'open-token-settings',
+        category: '面板设置',
+        title: '接入令牌（推送源 / 浏览器扩展）',
+        sub: '外部程序推送文章、浏览器扩展收藏所用的令牌',
+        keywords: ['token', 'api', 'push', 'webhook', '令牌', '推送', '接口', '扩展'],
+        icon: Webhook,
+        module,
+        run: () => openPanelSettings('tokens'),
       },
       ...(!isDesktop() && !pwa.standalone && pwa.canInstall
         ? [

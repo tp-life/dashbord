@@ -12,7 +12,8 @@ import { DIFF_META } from './shared'
 import { TodayView, ProblemsView, ListsView } from './ProblemsViews'
 import { CardsView, ReviewView } from './CardsViews'
 import { InterviewView } from './InterviewView'
-import { StatsView, SettingsView } from './StatsViews'
+import { StatsView } from './StatsViews'
+import { useModuleSettingsTab } from '../../components/settings/useModuleSettingsTab'
 
 export type Tab = 'today' | 'problems' | 'lists' | 'cards' | 'review' | 'interview' | 'stats' | 'settings'
 const VALID_TABS: readonly Tab[] = ['today', 'problems', 'lists', 'cards', 'review', 'interview', 'stats', 'settings']
@@ -35,6 +36,8 @@ export function PracticeModule({ active }: { active: boolean }) {
   const [rev, setRev] = useState(0)
 
   const reload = useCallback(() => setRev((n) => n + 1), [])
+  // 「设置」 opens 设置 › this module in the settings center.
+  useModuleSettingsTab('practice', tab, setTab, 'today', reload)
   useLiveEvent((ev) => {
     if (ev.type === 'practice.changed' || ev.type === 'reset') reload()
   })
@@ -121,7 +124,6 @@ export function PracticeModule({ active }: { active: boolean }) {
           {tab === 'review' && <ReviewView rev={rev} onOpenProblem={(s) => openProblem(s, 'review')} onReload={reload} />}
           {tab === 'interview' && <InterviewView rev={rev} onReload={reload} />}
           {tab === 'stats' && <StatsView rev={rev} />}
-          {tab === 'settings' && <SettingsView rev={rev} onReload={reload} />}
         </>
       )}
     </ShellLayout>

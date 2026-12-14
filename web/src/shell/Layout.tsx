@@ -377,7 +377,7 @@ function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
             if (inDrawer) closeSidebar()
             openPanelSettings()
           }}
-          data-tip="面板设置：常规、AI、凭据与密钥、功能模块、同步与备份"
+          data-tip="面板设置：常规、同步、AI 与凭据、接入令牌、各模块设置"
           aria-label="面板设置"
           className={utility}
         >

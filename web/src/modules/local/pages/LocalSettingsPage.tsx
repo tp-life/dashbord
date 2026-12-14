@@ -1,23 +1,18 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ArrowUpRight, CheckCircle2, XCircle } from 'lucide-react'
 import { api } from '../../../api'
-import { useSettingsChanged, useShell } from '../../../shell/context'
+import { moduleSettingsTab, useSettingsChanged, useShell } from '../../../shell/context'
 import { btnSecondary, KIND_META } from '../shared'
 import type { LocalCapabilities, LocalSettings } from '../types'
 import { Card, PageHeader } from '../../../ui/kit'
 
 export function LocalSettingsPage({ caps, onChanged }: { caps: LocalCapabilities | null; onChanged: () => void }) {
-  const { notify, openPanelSettings } = useShell()
+  const { openPanelSettings } = useShell()
   const [settings, setSettings] = useState<LocalSettings | null>(null)
-  const [sample, setSample] = useState(5)
-  const [saving, setSaving] = useState(false)
 
   const load = useCallback(() => {
     api<LocalSettings>('/api/local/settings')
-      .then((s) => {
-        setSettings(s)
-        setSample(s.sample_seconds)
-      })
+      .then(setSettings)
       .catch(() => {})
   }, [])
 
@@ -29,28 +24,12 @@ export function LocalSettingsPage({ caps, onChanged }: { caps: LocalCapabilities
     load()
     onChanged()
   })
-
-  const saveSample = async () => {
-    setSaving(true)
-    try {
-      const s = await api<LocalSettings>('/api/local/settings', {
-        method: 'PUT',
-        body: JSON.stringify({ sample_seconds: sample }),
-      })
-      setSettings(s)
-      notify('资源采样频率已保存')
-      onChanged()
-    } catch (e: any) {
-      notify('保存失败：' + e.message, true)
-    } finally {
-      setSaving(false)
-    }
-  }
+  useSettingsChanged(moduleSettingsTab('projects'), load)
 
   const sudo = caps?.sudo
   return (
     <div className="max-w-3xl space-y-6">
-      <PageHeader title="设置" description="资源采样频率、当前系统支持的服务类型，以及本机提权状态。" />
+      <PageHeader title="设置" description="当前系统支持的服务类型与本机提权状态。" />
 
       <Card
         title="本机提权（sudo）"
@@ -69,14 +48,11 @@ export function LocalSettingsPage({ caps, onChanged }: { caps: LocalCapabilities
         </div>
       </Card>
 
-      <Card title="资源采样" description="打开本机模块时按此间隔采样已纳管服务的状态与资源占用（保留最近 1 小时曲线）；页面关闭 2 分钟后自动降为每 30 秒一次。">
-        <div className="flex items-center gap-2">
-          <input type="number" min={2} max={300} value={sample} onChange={(e) => setSample(Number(e.target.value))} className="ui-input w-28" />
-          <span className="text-[13px] text-muted">秒</span>
-          <button disabled={saving || sample === settings?.sample_seconds} onClick={saveSample} className={btnSecondary}>
-            保存
-          </button>
-        </div>
+      <Card title="资源采样" description={`当前每 ${settings?.sample_seconds ?? '…'} 秒采样一次已纳管服务的状态与资源占用。采样频率在设置中心的「项目」中调整。`}>
+        <button type="button" onClick={() => openPanelSettings(moduleSettingsTab('projects'))} className={btnSecondary}>
+          前往设置
+          <ArrowUpRight className="h-3.5 w-3.5" />
+        </button>
       </Card>
 
       <Card title="支持的服务类型" description={caps ? `当前系统 ${caps.os}/${caps.arch}` : '检测中…'}>

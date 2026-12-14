@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Copy, Download, KeyRound, Loader2, Plus, Trash2 } from 'lucide-react'
 import { formatTime } from '../../api'
-import { useShell } from '../../shell/context'
+import { emitSettingsChanged, useSettingsChanged, useShell } from '../../shell/context'
 import { copyText } from '../../ui/clipboard'
 import { Card } from '../../ui/kit'
 import { tokenApi, type APIToken } from '../../ui/apiTokens'
@@ -28,6 +28,8 @@ export function ExtensionAccess() {
   useEffect(() => {
     void load()
   }, [load])
+  // Tokens minted or revoked elsewhere (设置 › 接入令牌 lists all of them).
+  useSettingsChanged('tokens', () => void load())
 
   const copy = (v: string) => copyText(v).then((ok) => notify(ok ? '已复制' : '复制失败，请手动选择', !ok))
   const create = async () => {
@@ -35,7 +37,7 @@ export function ExtensionAccess() {
     try {
       const r = await tokenApi.create('浏览器扩展', EXT_SCOPES)
       setSecret(r.secret)
-      await load()
+      emitSettingsChanged('tokens')
     } catch (e: any) {
       notify('生成令牌失败：' + e.message, true)
     } finally {
@@ -51,8 +53,8 @@ export function ExtensionAccess() {
       onConfirm: async () => {
         try {
           await tokenApi.remove(t.id)
+          emitSettingsChanged('tokens')
           notify('已撤销')
-          await load()
         } catch (e: any) {
           notify('撤销失败：' + e.message, true)
         }

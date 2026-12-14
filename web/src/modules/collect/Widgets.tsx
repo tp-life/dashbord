@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Bookmark, Plus, Shuffle, Sparkles } from 'lucide-react'
+import { moduleSettingsTab, useShell } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { Widget } from '../../workbench/HomeWidgets'
 import { collectApi, fmtDate, itemTitle, KIND_META, openCollectItem, openQuickCollect, type CollectItem } from './api'
@@ -57,6 +58,7 @@ export function CollectRecentWidget({ active }: { active: boolean }) {
 
 /** 随机回顾：每天一条较早的收藏。 */
 export function CollectReviewWidget({ active }: { active: boolean }) {
+  const { openPanelSettings } = useShell()
   const tags = useCollectTags()
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
   const [item, setItem] = useState<CollectItem | null | undefined>(undefined)
@@ -83,9 +85,9 @@ export function CollectReviewWidget({ active }: { active: boolean }) {
       {off ? (
         <div className="px-4 py-6 text-center text-[12.5px] text-muted">
           随机回顾已在
-          <a href="#collect/settings" className="mx-1 text-tone-info hover:underline">
+          <button type="button" onClick={() => openPanelSettings(moduleSettingsTab('collect'))} className="mx-1 text-tone-info hover:underline">
             收藏设置
-          </a>
+          </button>
           中关闭。也可以在「编辑布局」里隐藏这个组件。
         </div>
       ) : item === undefined ? (

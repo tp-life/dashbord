@@ -20,19 +20,15 @@ import {
   Upload,
   X,
 } from 'lucide-react'
-import { formatBytes } from '../../api'
 import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { LOCATION_EVENT, writeHash } from '../../shell/hash'
-import { useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from '../../shell/context'
+import { moduleSettingsTab, useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
-import { Dialog, Field, SettingRow, Switch } from '../../ui/forms'
-import { Card, EmptyState, Notice, Page, PageHeader, RowMenu, SearchField, Segmented, Toolbar } from '../../ui/kit'
-import { copyText, COPY_FAILED } from '../../ui/clipboard'
+import { Dialog, Field } from '../../ui/forms'
+import { Card, EmptyState, Page, PageHeader, RowMenu, SearchField, Segmented, Toolbar } from '../../ui/kit'
 import {
-  bookmarkletCode,
   collectApi,
   hostOf,
-  hotkeyLabel,
   itemTitle,
   KIND_META,
   KINDS,
@@ -42,13 +38,11 @@ import {
   type CollectCounts,
   type CollectFilter,
   type CollectItem,
-  type CollectLocalSettings,
   type CollectTag,
 } from './api'
 import { ItemCard, ItemRow, reloadTags, TagChip, useCollectTags } from './CollectUI'
-import { ExtensionAccess } from './ExtensionAccess'
 
-type View = string // all | pinned | kind:<k> | tag:<id> | source:<s> | archived | settings
+type View = string // all | pinned | kind:<k> | tag:<id> | source:<s> | archived | settings (tag management; id kept for old links)
 
 function viewFilter(v: View): CollectFilter {
   if (v === 'pinned') return { pinned: true }
@@ -62,7 +56,7 @@ function viewFilter(v: View): CollectFilter {
 function viewTitle(v: View, tags: Map<string, CollectTag>): string {
   if (v === 'pinned') return '置顶'
   if (v === 'archived') return '已归档'
-  if (v === 'settings') return '收藏设置'
+  if (v === 'settings') return '标签管理'
   if (v.startsWith('kind:')) return KIND_META[v.slice(5) as keyof typeof KIND_META]?.label || '收藏'
   if (v.startsWith('tag:')) return '#' + (tags.get(v.slice(4))?.name || '标签')
   if (v.startsWith('source:')) return '来源 · ' + (SOURCE_LABEL[v.slice(7)] || v.slice(7))
@@ -433,126 +427,17 @@ function TagManager() {
   )
 }
 
-function SettingsView() {
-  const { notify, openPanelSettings } = useShell()
-  const [cfg, setCfg] = useState<CollectLocalSettings | null>(null)
-  const [avail, setAvail] = useState<{ ok: boolean; reason: string }>({ ok: false, reason: '' })
-  const [status, setStatus] = useState<{ local: number; local_bytes: number; remote: number; metadata_only: number } | null>(null)
-  const [hotkey, setHotkey] = useState('')
-  const load = useCallback(() => {
-    collectApi.settings().then((r) => {
-      setCfg(r.settings)
-      setHotkey(r.settings.hotkey)
-      setAvail({ ok: r.sync_available, reason: r.sync_unavailable_reason })
-    }, () => {})
-    collectApi.filesStatus().then(setStatus, () => {})
-  }, [])
-  useEffect(load, [load])
-  const save = async (p: Partial<CollectLocalSettings>) => {
-    if (!cfg) return
-    try {
-      const r = await collectApi.saveSettings({ ...cfg, ...p })
-      setCfg(r.settings)
-      setAvail({ ok: r.sync_available, reason: r.sync_unavailable_reason })
-      window.dispatchEvent(new Event('dashbord:collect-settings'))
-    } catch (e: any) {
-      notify(e.message, true)
-    }
-  }
-  const bm = bookmarkletCode(window.location.origin)
-  if (!cfg) return <div className="ui-skeleton h-48 rounded-xl" />
+/** 收藏 › 标签管理. The other collect settings live in the settings center (SettingsPane.tsx). */
+function TagsView() {
   return (
-    <div className="space-y-4">
-      <Card title="快速收藏" description="在任意页面按快捷键打开快速收藏，会读取剪贴板里的链接或文字。">
-        <SettingRow title="快捷键" description={`当前：${hotkeyLabel(cfg.hotkey)}。在笔记编辑器等输入框中按下时，该输入框自身的快捷键优先（例如删除线）。`}>
-          <input className="ui-input ui-input-sm w-36" value={hotkey} onChange={(e) => setHotkey(e.target.value)} onBlur={() => hotkey !== cfg.hotkey && save({ hotkey })} placeholder="mod+shift+s" />
-        </SettingRow>
-        <SettingRow
-          title="书签小工具"
-          description="把右侧按钮拖到浏览器书签栏。在任意网页点击它即可收藏当前页面；先选中文字再点，会保存为带出处的文字摘抄。"
-        >
-          <a
-            href={bm}
-            onClick={(e) => {
-              e.preventDefault()
-              notify('请把这个按钮拖到书签栏')
-            }}
-            className="ui-btn ui-btn-primary cursor-grab"
-          >
-            <Bookmark className="h-3.5 w-3.5" /> 收藏到 Dashbord
-          </a>
-          <button type="button" className="ui-btn" onClick={() => copyText(decodeURIComponent(bm)).then((ok) => notify(ok ? '已复制书签代码' : COPY_FAILED, !ok))}>
-            复制代码
-          </button>
-        </SettingRow>
-        <SettingRow title="工作台随机回顾" description="每天在工作台展示一条较早的收藏。">
-          <Switch label="随机回顾" checked={cfg.daily_review} onChange={(v) => save({ daily_review: v })} />
-        </SettingRow>
-      </Card>
-
-      <ExtensionAccess />
-
-      <Card title="文件" description="文件元数据（名称、大小、类型）始终随收藏同步；文件内容默认只在上传它的设备上。本页设置仅对本机生效。">
-        {status && (
-          <div className="mb-2 text-[12.5px] text-muted">
-            本机文件 {status.local} 个（{formatBytes(status.local_bytes)}）· 已同步到云端 {status.remote} 个 · 仅元数据 {status.metadata_only} 个
-          </div>
-        )}
-        {!avail.ok && (
-          <Notice tone="info" action={<button type="button" className="ui-btn ui-btn-sm" onClick={() => openPanelSettings('sync')}>同步设置</button>}>
-            文件内容同步需要先配置多端同步并勾选「收藏」：{avail.reason}
-          </Notice>
-        )}
-        <SettingRow title="同步文件内容" description="打开后把本机文件加密上传到同步存储（与其他同步数据使用同一把密钥），其他设备打开时按需下载。">
-          <Switch label="同步文件内容" checked={cfg.sync_files} disabled={!avail.ok && !cfg.sync_files} onChange={(v) => save({ sync_files: v })} />
-        </SettingRow>
-        <SettingRow
-          title="快照保存图片"
-          description="保存网页快照时把正文图片下载到本机（单张不超过 5 MB、每篇不超过 30 MB），原站删图或防盗链也不影响阅读。开启文件同步后图片会随之同步，否则其他设备显示原图地址。"
-        >
-          <Switch label="快照保存图片" checked={cfg.snapshot_images} onChange={(v) => save({ snapshot_images: v })} />
-        </SettingRow>
-        <SettingRow title="单文件同步上限" description="超过上限的文件只同步元数据。">
-          <input
-            type="number"
-            min={1}
-            className="ui-input ui-input-sm w-24"
-            defaultValue={cfg.sync_file_max_mb}
-            onBlur={(e) => Number(e.target.value) !== cfg.sync_file_max_mb && save({ sync_file_max_mb: Number(e.target.value) })}
-          />
-          <span className="text-[12px] text-muted">MB</span>
-        </SettingRow>
-        <SettingRow title="自动下载小文件" description="其他设备收藏的文件不超过此大小时自动下载到本机；0 表示只在打开时下载。">
-          <input
-            type="number"
-            min={0}
-            className="ui-input ui-input-sm w-24"
-            defaultValue={cfg.auto_download_max_mb}
-            onBlur={(e) => Number(e.target.value) !== cfg.auto_download_max_mb && save({ auto_download_max_mb: Number(e.target.value) })}
-          />
-          <span className="text-[12px] text-muted">MB</span>
-        </SettingRow>
-        <SettingRow title="单文件上传上限" description="本机能接收的最大文件。">
-          <input
-            type="number"
-            min={1}
-            className="ui-input ui-input-sm w-24"
-            defaultValue={cfg.upload_max_mb}
-            onBlur={(e) => Number(e.target.value) !== cfg.upload_max_mb && save({ upload_max_mb: Number(e.target.value) })}
-          />
-          <span className="text-[12px] text-muted">MB</span>
-        </SettingRow>
-      </Card>
-
-      <Card title="标签" description="拖动调整顺序；重命名为已有标签时可以合并。">
-        <TagManager />
-      </Card>
-    </div>
+    <Card title="标签" description="拖动调整顺序；重命名为已有标签时可以合并。">
+      <TagManager />
+    </Card>
   )
 }
 
 export function CollectModule({ active }: { active: boolean }) {
-  const { notify } = useShell()
+  const { notify, openPanelSettings } = useShell()
   const tags = useCollectTags()
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
   const [view, setView] = useState<View>(() => parseDeepLink().view || 'all')
@@ -618,7 +503,7 @@ export function CollectModule({ active }: { active: boolean }) {
       out.push({ id: 'source:' + s, label: SOURCE_LABEL[s] || s, icon: s === 'rss' ? Rss : Bookmark, badge: n, section: '来源' })
     }
     out.push({ id: 'archived', label: '已归档', icon: Archive, badge: counts?.archived || undefined, section: '其他' })
-    out.push({ id: 'settings', label: '设置与标签', icon: Settings, section: '其他' })
+    out.push({ id: 'settings', label: '标签管理', icon: TagIcon, section: '其他' })
     return out
   }, [counts, tags])
 
@@ -626,9 +511,10 @@ export function CollectModule({ active }: { active: boolean }) {
     () => [
       { id: 'collect.quick', category: '操作', title: '快速收藏', sub: '收藏链接、文字或文件', keywords: ['collect', 'shoucang', '收藏', 'bookmark'], icon: Plus, module: 'collect', run: () => openQuickCollect() },
       { id: 'collect.page.all', category: '页面跳转', title: '收藏 · 全部', sub: '收藏', keywords: ['collect', '收藏'], icon: Inbox, module: 'collect', run: () => setView('all') },
-      { id: 'collect.page.settings', category: '页面跳转', title: '收藏 · 设置与标签', sub: '收藏', keywords: ['collect', '收藏', '书签小工具'], icon: Settings, module: 'collect', run: () => setView('settings') },
+      { id: 'collect.page.settings', category: '页面跳转', title: '收藏 · 标签管理', sub: '收藏', keywords: ['collect', '收藏', '标签'], icon: TagIcon, module: 'collect', run: () => setView('settings') },
+      { id: 'collect.settings', category: '设置', title: '收藏设置', sub: '快捷键、书签小工具、浏览器扩展、文件', keywords: ['collect', '收藏', '书签小工具', '扩展'], icon: Settings, module: 'collect', run: () => openPanelSettings(moduleSettingsTab('collect')) },
     ],
-    [],
+    [openPanelSettings],
   )
   useRegisterCommands('collect', commands)
   // ⌘K: plain text plus the tag: / kind: / site: prefixes (shared tag names with notes).
@@ -673,8 +559,16 @@ export function CollectModule({ active }: { active: boolean }) {
       <Page>
         {view === 'settings' ? (
           <>
-            <PageHeader title="收藏设置" description="快捷键、书签小工具、文件同步与标签管理。" />
-            <SettingsView />
+            <PageHeader
+              title="标签管理"
+              description="快捷键、书签小工具、浏览器扩展与文件同步在设置中心。"
+              actions={
+                <button type="button" className="ui-btn" onClick={() => openPanelSettings(moduleSettingsTab('collect'))}>
+                  <Settings className="h-3.5 w-3.5" /> 收藏设置
+                </button>
+              }
+            />
+            <TagsView />
           </>
         ) : (
           <div

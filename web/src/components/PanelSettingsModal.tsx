@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react'
+import { Suspense, useEffect, useMemo, useState, useRef } from 'react'
 import {
   Blocks,
   Clock,
@@ -17,10 +17,11 @@ import {
   Sparkles,
   X,
   Monitor,
+  Webhook,
 } from 'lucide-react'
 import { api } from '../api'
 import { useFormGuard } from '../hooks/useFormGuard'
-import { emitSettingsChanged, useShell, type PanelSettingsTab } from '../shell/context'
+import { emitSettingsChanged, moduleSettingsTab, useShell, type PanelSettingsTab } from '../shell/context'
 import { usePresence } from '../shell/motion'
 import type { ThemePreference } from '../shell/theme'
 import { Pill, Segmented } from '../ui/kit'
@@ -32,12 +33,14 @@ import { isDesktop } from '../shell/desktop'
 import { promptPwaInstall, usePwaInstall } from '../shell/pwa'
 import { CAP, useCapability, useFeatures, useHostInfo, type FeatureState } from '../shell/features'
 import { useLive } from '../shell/live'
-import { BUILTIN_BY_ID, SIDEBAR_GROUPS } from '../shell/builtinModules'
+import { BUILTIN_BY_ID, BUILTIN_MODULES, SIDEBAR_GROUPS } from '../shell/builtinModules'
 import { AISettingsForm } from '../modules/ai/AISettingsForm'
 import { LocalSudoSection } from './settings/LocalSudoSection'
 import { GitAccountsPanel } from './settings/GitAccountsPanel'
 import { SSHKeysPanel } from './settings/SSHKeysPanel'
 import { CloudflareSettingsPanel } from './settings/CloudflareSettingsPanel'
+import { APITokensPanel } from './settings/APITokensPanel'
+import { MODULE_SETTINGS_BY_ID } from './settings/modulePanes'
 import { useFocusTrap } from '../ui/modal'
 
 interface Props {
@@ -149,9 +152,30 @@ const NAV_GROUPS: { group: string; items: NavDef[] }[] = [
         description: '配置 API Token 与默认根域名，供部署 Caddy / Headscale、DNS 记录管理与 FRP 泛解析共用。',
         syncBadge: { label: '随「全局偏好与集成」同步 · Token 受凭据开关控制', tone: 'info' },
       },
+      {
+        id: 'tokens',
+        label: '接入令牌',
+        icon: Webhook,
+        title: '接入令牌',
+        description: '外部程序写入本面板：推送源（AI 每日要闻等）、浏览器扩展，以及本机签发的全部令牌。',
+        syncBadge: { label: '令牌仅本机 · 推送源随「阅读」同步', tone: 'neutral' },
+      },
     ],
   },
 ]
+
+/** The 「模块设置」 group: modules enabled on this device that have a settings pane, in sidebar order. */
+function useModuleNav(): NavDef[] {
+  const { enabled } = useFeatures()
+  return useMemo(
+    () =>
+      BUILTIN_MODULES.filter((m) => MODULE_SETTINGS_BY_ID[m.id] && enabled(m.id)).map((m) => {
+        const d = MODULE_SETTINGS_BY_ID[m.id]
+        return { id: moduleSettingsTab(m.id), label: m.label, icon: m.icon, title: `${m.label}设置`, description: d.description, syncBadge: d.syncBadge }
+      }),
+    [enabled],
+  )
+}
 
 const NAV_BY_ID: Record<PanelSettingsTab, NavDef> = Object.fromEntries(
   NAV_GROUPS.flatMap((g) => g.items.map((it) => [it.id, it])),
@@ -413,6 +437,7 @@ export function PanelSettingsModal({
   const [newPassword, setNewPassword] = useState('')
   const [savingPwd, setSavingPwd] = useState(false)
   const presence = usePresence(open, 140)
+  const moduleNav = useModuleNav()
 
   useEffect(() => {
     if (!open) return
@@ -469,7 +494,11 @@ export function PanelSettingsModal({
     onClose()
   }
 
-  const currentNav = NAV_BY_ID[tab] || NAV_BY_ID.general
+  const moduleTabId = tab.startsWith('module:') ? tab.slice(7) : ''
+  const moduleNavItem = moduleNav.find((it) => it.id === tab)
+  const currentNav = (moduleTabId ? moduleNavItem : NAV_BY_ID[tab]) || NAV_BY_ID.general
+  const ModulePane = moduleNavItem ? MODULE_SETTINGS_BY_ID[moduleTabId]?.Pane : undefined
+  const navGroups = moduleNav.length ? [...NAV_GROUPS, { group: '模块设置', items: moduleNav }] : NAV_GROUPS
 
   return (
     <div
@@ -495,7 +524,7 @@ export function PanelSettingsModal({
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           <aside className="shrink-0 border-b border-hairline-soft bg-surface/60 p-2.5 md:w-56 md:overflow-y-auto md:border-b-0 md:border-r md:p-3">
             <div className="flex gap-1 overflow-x-auto md:flex-col md:gap-4">
-              {NAV_GROUPS.map((grp) => (
+              {navGroups.map((grp) => (
                 <div key={grp.group} className="flex shrink-0 items-center gap-1 md:flex-col md:items-stretch md:gap-0.5">
                   <div className="hidden px-2.5 pb-1 pt-0.5 text-[11px] font-medium tracking-wide text-muted-soft md:block">{grp.group}</div>
                   {grp.items.filter((it) => it.id !== 'desktop' || isDesktop()).map((it) => {
@@ -641,6 +670,15 @@ export function PanelSettingsModal({
             {tab === 'ssh-keys' && <SSHKeysPanel open={open && tab === 'ssh-keys'} />}
 
             {tab === 'cloudflare' && <CloudflareSettingsPanel open={open && tab === 'cloudflare'} />}
+
+            {tab === 'tokens' && <APITokensPanel open={open && tab === 'tokens'} />}
+
+            {ModulePane && (
+              <Suspense fallback={<div className="ui-skeleton h-48 rounded-xl" />}>
+                <ModulePane key={tab} />
+              </Suspense>
+            )}
+            {moduleTabId && !ModulePane && <div className="text-[13px] text-muted">该模块未启用，或没有可设置的项目。</div>}
           </div>
         </div>
       </div>

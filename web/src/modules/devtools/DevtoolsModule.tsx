@@ -41,6 +41,7 @@ import {
   type SendResponse,
 } from './api'
 import { copyText, COPY_FAILED } from '../../ui/clipboard'
+import { useModuleSettingsTab } from '../../components/settings/useModuleSettingsTab'
 
 type TopTab = 'http' | 'github' | 'settings'
 const VALID_TABS: readonly TopTab[] = ['http', 'github', 'settings']
@@ -72,6 +73,8 @@ export function DevtoolsModule({ active }: { active: boolean }) {
   const [tab, setTab] = useState<TopTab>(() => initialTab('devtools', VALID_TABS, 'http'))
   const [rev, setRev] = useState(0)
   const reload = useCallback(() => setRev((n) => n + 1), [])
+  // 「设置」 opens 设置 › this module in the settings center.
+  useModuleSettingsTab('devtools', tab, setTab, 'http', reload)
 
   useLiveEvent((ev) => {
     if (ev.type === 'devtools.changed' || ev.type === 'reset') reload()
@@ -112,7 +115,6 @@ export function DevtoolsModule({ active }: { active: boolean }) {
     <ShellLayout bleed={tab === 'http'} nav={<SidebarNav items={NAV} active={tab} onSelect={setTab} />}>
       {tab === 'http' && <HTTPDebuggerView rev={rev} onReload={reload} />}
       {tab === 'github' && <GitHubInboxView rev={rev} />}
-      {tab === 'settings' && <DevtoolsSettingsView rev={rev} onReload={reload} />}
     </ShellLayout>
   )
 }
@@ -1163,109 +1165,6 @@ function GitHubInboxView({ rev }: { rev: number }) {
 }
 
 // ---------------------------------------------------------------- Settings
-
-function DevtoolsSettingsView({ rev, onReload }: { rev: number; onReload: () => void }) {
-  const { notify, openPanelSettings } = useShell()
-  const [watched, setWatched] = useState('')
-  const [relRepos, setRelRepos] = useState('')
-  const [watchStars, setWatchStars] = useState(true)
-  const [limit, setLimit] = useState(15)
-  const [saving, setSaving] = useState(false)
-
-  useEffect(() => {
-    devtoolsApi
-      .getGHSettings()
-      .then((c) => {
-        setWatched((c.watched_repos || []).join('\n'))
-        setRelRepos((c.release_repos || []).join('\n'))
-        setWatchStars(c.watch_star_releases)
-        setLimit(c.star_release_limit || 15)
-      })
-      .catch(() => {})
-  }, [rev])
-
-  const save = async () => {
-    setSaving(true)
-    try {
-      const parseLines = (s: string) =>
-        s
-          .split(/[\n,]+/)
-          .map((x) => x.trim())
-          .filter(Boolean)
-      await devtoolsApi.saveGHSettings({
-        watched_repos: parseLines(watched),
-        release_repos: parseLines(relRepos),
-        watch_star_releases: watchStars,
-        star_release_limit: limit,
-      })
-      notify('已保存 GitHub 动态设置')
-      onReload()
-    } catch (e: unknown) {
-      notify(e instanceof Error ? e.message : '保存失败', true)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <Page>
-      <PageHeader
-        title="开发设置"
-        description="配置 GitHub 动态关注的仓库范围与 Star 仓库 Release 追踪上限（多端同步）。"
-        actions={
-          <button type="button" disabled={saving} onClick={save} className="ui-btn ui-btn-primary">
-            {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            保存设置
-          </button>
-        }
-      />
-
-      <div className="max-w-2xl space-y-4">
-        <Card
-          title="GitHub 访问凭据（全局共享）"
-          description="GitHub 动态与项目 CI、扩展中心插件安装共用同一份默认 GitHub 凭据，已在全局「面板设置 → GitHub 与 Git 账号」统一管理。"
-        >
-          <button type="button" onClick={() => openPanelSettings('git')} className="ui-btn">
-            前往面板设置配置 GitHub 凭据 →
-          </button>
-        </Card>
-        <Card title="GitHub 动态关注设置" description="多端同步">
-          <div className="space-y-4">
-            <Field label="关注 Issue 的仓库" hint="每行一个 owner/repo">
-              <textarea rows={3} value={watched} onChange={(e) => setWatched(e.target.value)} placeholder="owner/repo" className="ui-textarea font-mono" />
-            </Field>
-            <Field label="重点关注新版本的仓库" hint="每行一个 owner/repo">
-              <textarea
-                rows={3}
-                value={relRepos}
-                onChange={(e) => setRelRepos(e.target.value)}
-                placeholder={'golang/go\netcd-io/etcd'}
-                className="ui-textarea font-mono"
-              />
-            </Field>
-            <div className="divide-y divide-hairline-soft border-t border-hairline-soft">
-              <SettingRow title="追踪最近活跃的 Star 仓库最新 Release" description="自动检查近期有更新的 Star 项目发版动态">
-                <Switch label="追踪 Star 仓库新版本" checked={watchStars} onChange={setWatchStars} />
-              </SettingRow>
-              {watchStars && (
-                <SettingRow title="最多检查 Star 仓库数">
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    value={limit}
-                    onChange={(e) => setLimit(Number(e.target.value))}
-                    className="ui-input ui-input-sm w-20 font-mono text-center"
-                  />
-                </SettingRow>
-              )}
-            </div>
-          </div>
-        </Card>
-      </div>
-    </Page>
-  )
-}
 
 // ---------------------------------------------------------------- Workbench Widget (span 4)
 
