@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { ChevronRight, EyeOff, FilePlus2, FileText, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, Trash2, X } from 'lucide-react'
 import { readHash, writeHash } from '../../shell/hash'
 import { ShellLayout } from '../../shell/Layout'
-import { useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from '../../shell/context'
+import { moduleSettingsTab, useRegisterCommands, useRegisterSearch, useSettingsChanged, useShell, type CommandItem } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { Dialog, Field } from '../../ui/forms'
 import { EmptyState } from '../../ui/kit'
@@ -13,7 +13,6 @@ import { QuickNote } from './QuickNote'
 import { TrashDialog } from './TrashView'
 
 const NotePage = lazy(() => import('./NotePage'))
-const SettingsDialog = lazy(() => import('./SettingsDialog').then((m) => ({ default: m.SettingsDialog })))
 
 function currentId(): string {
   const h = readHash()
@@ -379,24 +378,26 @@ function MoveDialog({ note, notes, onClose, onMoved }: { note: Note; notes: Note
 
 /** "笔记" module: nested Markdown pages with a block editor, quick capture and publishing. */
 export function NotesModule({ active }: { active: boolean }) {
-  const { notify, confirm } = useShell()
+  const { notify, confirm, openPanelSettings } = useShell()
   const [notes, setNotes] = useState<Note[] | null>(null)
   const [activeId, setActiveId] = useState(currentId)
   const [moving, setMoving] = useState<Note | null>(null)
   const [settings, setSettings] = useState<NotesSettings>(DEFAULT_SETTINGS)
-  const [settingsOpen, setSettingsOpen] = useState(false)
   const [trashOpen, setTrashOpen] = useState(false)
   const [trashCount, setTrashCount] = useState(0)
   const loadSettings = useCallback(() => {
     settingsApi.get().then(setSettings, () => {})
   }, [])
+  // Notes settings live in the settings center (设置 › 笔记).
+  const openSettings = useCallback(() => openPanelSettings(moduleSettingsTab('notes')), [openPanelSettings])
+  useSettingsChanged(moduleSettingsTab('notes'), loadSettings)
   const settingsCtx = useMemo(
     () => ({
       settings,
       reload: loadSettings,
-      open: () => setSettingsOpen(true),
+      open: openSettings,
     }),
-    [settings, loadSettings],
+    [settings, loadSettings, openSettings],
   )
   const notesRef = useRef<Note[] | null>(null)
   notesRef.current = notes
@@ -557,10 +558,10 @@ export function NotesModule({ active }: { active: boolean }) {
         title: '笔记主题与图床设置',
         icon: Palette,
         module: 'notes',
-        run: () => setSettingsOpen(true),
+        run: openSettings,
       },
     ],
-    [create],
+    [create, openSettings],
   )
   useRegisterCommands('notes', commands)
   useRegisterSearch('notes', async (query) => {
@@ -596,7 +597,7 @@ export function NotesModule({ active }: { active: boolean }) {
             >
               <Trash2 className="h-3.5 w-3.5" /> 回收站{trashCount > 0 ? ` (${trashCount})` : ''}
             </button>
-            <button type="button" onClick={() => setSettingsOpen(true)} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-surface-strong hover:text-ink" title="主题与图床设置">
+            <button type="button" onClick={openSettings} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-surface-strong hover:text-ink" title="主题与图床设置">
               <Palette className="h-3.5 w-3.5" /> 设置
             </button>
           </div>
@@ -611,11 +612,6 @@ export function NotesModule({ active }: { active: boolean }) {
         )}
         {moving && notes && <MoveDialog note={moving} notes={notes} onClose={() => setMoving(null)} onMoved={load} />}
         {trashOpen && <TrashDialog onClose={() => setTrashOpen(false)} onChanged={load} />}
-        {settingsOpen && (
-        <Suspense fallback={null}>
-          <SettingsDialog initial={settings} onClose={() => setSettingsOpen(false)} onSaved={setSettings} />
-        </Suspense>
-      )}
       </ShellLayout>
     </NoteSettingsContext.Provider>
   )

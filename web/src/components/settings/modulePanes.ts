@@ -60,6 +60,24 @@ export const MODULE_SETTINGS: readonly ModuleSettingsDef[] = [
     syncBadge: { label: '随「源码」同步 · 克隆目录仅本机', tone: 'info' },
     Pane: lazy(() => import('../../modules/codelab/SettingsPane').then((m) => ({ default: m.CodelabSettingsPane }))),
   },
+  {
+    id: 'schedule',
+    description: '提醒送达方式（通知中心、浏览器弹窗、后台推送），以及每日规划的数据源、作息与 AI 记忆。',
+    syncBadge: { label: '规划随「全局偏好」同步 · 提醒方式仅本机', tone: 'info' },
+    Pane: lazy(() => import('../../modules/schedule/SettingsPane').then((m) => ({ default: m.ScheduleSettingsPane }))),
+  },
+  {
+    id: 'notes',
+    description: '排版主题、代码配色，以及图片与附件存储（本机或 S3 兼容对象存储）。',
+    syncBadge: { label: '外观随「笔记」同步 · 图床随「全局偏好」同步', tone: 'info' },
+    Pane: lazy(() => import('../../modules/notes/SettingsPane').then((m) => ({ default: m.NotesSettingsPane }))),
+  },
+  {
+    id: 'market',
+    description: '涨跌颜色、底部滚动行情，以及财报与分红日期是否写入日程。',
+    syncBadge: { label: '随「行情」同步', tone: 'info' },
+    Pane: lazy(() => import('../../modules/market/FooterSettings').then((m) => ({ default: m.MarketSettingsPane }))),
+  },
 ]
 
 export const MODULE_SETTINGS_BY_ID: Record<string, ModuleSettingsDef> = Object.fromEntries(MODULE_SETTINGS.map((d) => [d.id, d]))

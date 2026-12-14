@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowRight, Loader2 } from 'lucide-react'
-import { useShell } from '../../shell/context'
+import { ArrowRight, Loader2, Settings } from 'lucide-react'
+import { moduleSettingsTab, useShell } from '../../shell/context'
 import { isDesktop } from '../../shell/desktop'
 import { ModuleFooterSettings } from '../../shell/Layout'
 import { useLive } from '../../shell/live'
@@ -22,11 +22,11 @@ const PERM_TEXT: Record<NotificationPermission | 'unsupported', string> = {
 }
 
 /**
- * 日程 sidebar footer: where reminders go when they fire — the notification center (always), this
- * page's browser notifications, Web Push to this browser, or the desktop app's system notifications.
- * Permissions and push subscriptions are per device, nothing here is synced.
+ * Where reminders go when they fire: the notification center (always), this page's browser
+ * notifications, Web Push to this browser, or the desktop app's system notifications. Permissions
+ * and push subscriptions are per device, nothing here is synced. Shown in 设置 › 日程.
  */
-export function ScheduleFooterSettings() {
+export function ReminderSettings() {
   const { notify, openPanelSettings } = useShell()
   const { setCenterOpen } = useLive()
   const desktop = isDesktop()
@@ -63,10 +63,93 @@ export function ScheduleFooterSettings() {
   }
 
   return (
+    <div className="space-y-3">
+      <Row title="通知中心" desc="所有日程与待办提醒到点都会写入通知中心，各设备共享。">
+        <button
+          type="button"
+          className="ui-btn ui-btn-sm"
+          onClick={() => setCenterOpen(true)}
+        >
+          打开 <ArrowRight className="h-3.5 w-3.5" />
+        </button>
+      </Row>
+
+      {desktop ? (
+        <Row title="系统通知" desc="桌面应用通过系统通知弹出提醒，可在桌面端设置中调整。">
+          <button
+            type="button"
+            className="ui-btn ui-btn-sm"
+            onClick={() => openPanelSettings('desktop')}
+          >
+            桌面端设置
+          </button>
+        </Row>
+      ) : (
+        <Row title="浏览器弹窗通知" desc={`页面打开时到点弹出系统通知 · ${PERM_TEXT[perm]}`}>
+          {perm === 'default' && (
+            <button type="button" className="ui-btn ui-btn-sm ui-btn-primary" onClick={() => void askPermission()}>
+              允许
+            </button>
+          )}
+        </Row>
+      )}
+
+      {!desktop && (
+        <Row
+          title="后台推送"
+          desc={
+            !support.ok
+              ? support.reason
+              : push?.lastError
+                ? `上次推送失败：${push.lastError}`
+                : push?.enabled
+                  ? '已开启：页面关闭时也会收到提醒'
+                  : '开启后，页面关闭时也能在这台设备上收到提醒'
+          }
+        >
+          {support.ok &&
+            (busy || !push ? (
+              <Loader2 className="h-4 w-4 animate-spin text-muted" />
+            ) : push.enabled ? (
+              <div className="flex gap-1">
+                <button type="button" className="ui-btn ui-btn-sm" onClick={() => void runPush(testPush, '已发送测试通知')}>
+                  测试
+                </button>
+                <button type="button" className="ui-btn ui-btn-sm ui-btn-ghost" onClick={() => void runPush(disablePush, '已关闭提醒推送')}>
+                  关闭
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="ui-btn ui-btn-sm ui-btn-primary"
+                disabled={push.permission === 'denied'}
+                onClick={() => void runPush(enablePush, '已开启提醒推送')}
+              >
+                开启
+              </button>
+            ))}
+        </Row>
+      )}
+      <div className="text-[11px] text-muted-soft">通知权限与推送订阅按设备单独设置，不参与多端同步。</div>
+    </div>
+  )
+}
+
+
+/**
+ * 日程 sidebar footer: a shortcut to the notification center and to 设置 › 日程, where reminder
+ * delivery and the daily planner are configured.
+ */
+export function ScheduleFooterSettings() {
+  const { openPanelSettings } = useShell()
+  const { setCenterOpen } = useLive()
+  return (
     <ModuleFooterSettings label="到点提醒写入通知中心" title="提醒方式">
       {(close) => (
         <div className="space-y-3">
-          <Row title="通知中心" desc="所有日程与待办提醒到点都会写入通知中心，各设备共享。">
+          <div className="text-[12px] text-muted">日程与待办提醒到点都会写入通知中心，各设备共享；本机的弹窗通知与后台推送在日程设置中开启。</div>
+          <div className="flex flex-wrap gap-2">
             <button
               type="button"
               className="ui-btn ui-btn-sm"
@@ -75,71 +158,19 @@ export function ScheduleFooterSettings() {
                 setCenterOpen(true)
               }}
             >
-              打开 <ArrowRight className="h-3.5 w-3.5" />
+              通知中心 <ArrowRight className="h-3.5 w-3.5" />
             </button>
-          </Row>
-
-          {desktop ? (
-            <Row title="系统通知" desc="桌面应用通过系统通知弹出提醒，可在桌面端设置中调整。">
-              <button
-                type="button"
-                className="ui-btn ui-btn-sm"
-                onClick={() => {
-                  close()
-                  openPanelSettings('desktop')
-                }}
-              >
-                桌面端设置
-              </button>
-            </Row>
-          ) : (
-            <Row title="浏览器弹窗通知" desc={`页面打开时到点弹出系统通知 · ${PERM_TEXT[perm]}`}>
-              {perm === 'default' && (
-                <button type="button" className="ui-btn ui-btn-sm ui-btn-primary" onClick={() => void askPermission()}>
-                  允许
-                </button>
-              )}
-            </Row>
-          )}
-
-          {!desktop && (
-            <Row
-              title="后台推送"
-              desc={
-                !support.ok
-                  ? support.reason
-                  : push?.lastError
-                    ? `上次推送失败：${push.lastError}`
-                    : push?.enabled
-                      ? '已开启：页面关闭时也会收到提醒'
-                      : '开启后，页面关闭时也能在这台设备上收到提醒'
-              }
+            <button
+              type="button"
+              className="ui-btn ui-btn-sm"
+              onClick={() => {
+                close()
+                openPanelSettings(moduleSettingsTab('schedule'))
+              }}
             >
-              {support.ok &&
-                (busy || !push ? (
-                  <Loader2 className="h-4 w-4 animate-spin text-muted" />
-                ) : push.enabled ? (
-                  <div className="flex gap-1">
-                    <button type="button" className="ui-btn ui-btn-sm" onClick={() => void runPush(testPush, '已发送测试通知')}>
-                      测试
-                    </button>
-                    <button type="button" className="ui-btn ui-btn-sm ui-btn-ghost" onClick={() => void runPush(disablePush, '已关闭提醒推送')}>
-                      关闭
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="ui-btn ui-btn-sm ui-btn-primary"
-                    disabled={push.permission === 'denied'}
-                    onClick={() => void runPush(enablePush, '已开启提醒推送')}
-                  >
-                    开启
-                  </button>
-                ))}
-            </Row>
-          )}
-          <div className="text-[11px] text-muted-soft">通知权限与推送订阅按设备单独设置，不参与多端同步。</div>
+              <Settings className="h-3.5 w-3.5" /> 提醒与规划设置
+            </button>
+          </div>
         </div>
       )}
     </ModuleFooterSettings>

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Check, CheckCircle2, AlertTriangle, Loader2 } from 'lucide-react'
-import { Dialog, Field } from '../../ui/forms'
-import { useShell } from '../../shell/context'
+import { Field } from '../../ui/forms'
+import { emitSettingsChanged, moduleSettingsTab, useShell } from '../../shell/context'
+import { PaneSaveBar } from '../../components/settings/PaneSaveBar'
 import { useFeatures } from '../../shell/features'
 import { assetsApi, type AssetSource } from '../assets/api'
 import { settingsApi, revisionsApi, type ImageStore, type NotesSettings } from './api'
@@ -172,7 +173,18 @@ function RevisionStatsBox() {
   )
 }
 
-export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSettings; onClose: () => void; onSaved: (s: NotesSettings) => void }) {
+/** 设置中心 › 笔记: appearance syncs with 笔记; the image store with 全局偏好 (keys behind the credentials switch). */
+export function NotesSettingsPane() {
+  const { notify } = useShell()
+  const [initial, setInitial] = useState<NotesSettings | null>(null)
+  useEffect(() => {
+    settingsApi.get().then(setInitial, (e) => notify('读取笔记设置失败：' + e.message, true))
+  }, [notify])
+  if (!initial) return <div className="ui-skeleton h-48 rounded-xl" />
+  return <NotesSettingsForm initial={initial} />
+}
+
+function NotesSettingsForm({ initial }: { initial: NotesSettings }) {
   const { notify } = useShell()
   const assetsEnabled = useFeatures().enabled('assets')
   const [tab, setTab] = useState<'look' | 'images'>('look')
@@ -217,10 +229,9 @@ export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSe
   const save = async () => {
     setBusy(true)
     try {
-      const saved = await settingsApi.save(s)
-      onSaved(saved)
+      setS(await settingsApi.save(s))
+      emitSettingsChanged(moduleSettingsTab('notes'))
       notify('笔记设置已保存')
-      onClose()
     } catch (e: any) {
       notify('保存失败：' + e.message, true)
     } finally {
@@ -245,22 +256,8 @@ export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSe
   const sampleHtml = highlightCode(SAMPLE, 'bash')
 
   return (
-    <Dialog
-      title="笔记本设置"
-      description="外观对所有笔记生效，发布成网页时也会使用同样的主题。"
-      onClose={onClose}
-      wide
-      footer={
-        <>
-          <button type="button" className="ui-btn" onClick={onClose}>
-            取消
-          </button>
-          <button type="button" className="ui-btn ui-btn-primary" disabled={busy} onClick={save}>
-            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} 保存
-          </button>
-        </>
-      }
-    >
+    <div>
+      <p className="mb-3 text-[12px] text-muted">外观对所有笔记生效，发布成网页时也会使用同样的主题。</p>
       <div className="mb-4 flex gap-1 border-b border-hairline" role="tablist">
         {(
           [
@@ -337,7 +334,7 @@ export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSe
             </div>
           </div>
           <RevisionStatsBox />
-          <AIStatusCard onBeforeOpen={onClose} />
+          <AIStatusCard />
         </div>
       ) : (
         <div className="space-y-4">
@@ -503,6 +500,7 @@ export function SettingsDialog({ initial, onClose, onSaved }: { initial: NotesSe
           )}
         </div>
       )}
-    </Dialog>
+      <PaneSaveBar saving={busy} onSave={save} label="保存笔记设置" />
+    </div>
   )
 }

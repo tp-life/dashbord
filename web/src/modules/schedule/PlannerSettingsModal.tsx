@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, Brain, Database, KeyRound, Loader2, RefreshCw, Save, Sliders, Sparkles } from 'lucide-react'
-import { useShell } from '../../shell/context'
-import { Dialog, Field, SettingRow, Switch } from '../../ui/forms'
+import { emitSettingsChanged, moduleSettingsTab, useShell } from '../../shell/context'
+import { Field, SettingRow, Switch } from '../../ui/forms'
 import { Notice, Segmented } from '../../ui/kit'
 import {
   PLANNER_SOURCE_META,
@@ -15,7 +15,26 @@ import {
 
 type TabKey = 'sources' | 'rhythm' | 'memory' | 'profile'
 
+/** Refresh callback of the view that last asked for these settings (see PlannerSettingsModal). */
+let plannerSavedHook: (() => void) | undefined
+
+/**
+ * Kept for callers that still open the planner settings as a modal: it now opens 设置 › 日程 in the
+ * settings center instead and closes at once; `onSaved` still runs after the next save there.
+ */
 export function PlannerSettingsModal({ onClose, onSaved }: { onClose: () => void; onSaved?: () => void }) {
+  const { openPanelSettings } = useShell()
+  useEffect(() => {
+    plannerSavedHook = onSaved
+    openPanelSettings(moduleSettingsTab('schedule'))
+    onClose()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  return null
+}
+
+/** 每日规划与 AI 记忆 settings, shown in 设置 › 日程. */
+export function PlannerSettingsForm() {
   const { notify } = useShell()
   const [tab, setTab] = useState<TabKey>('sources')
   const [resp, setResp] = useState<PlannerSettingsResponse | null>(null)
@@ -66,7 +85,8 @@ export function PlannerSettingsModal({ onClose, onSaved }: { onClose: () => void
       setNotePw('')
       setClearPw(false)
       notify('每日规划设置已保存')
-      onSaved?.()
+      emitSettingsChanged(moduleSettingsTab('schedule'))
+      plannerSavedHook?.()
     } catch (e: any) {
       notify(e.message || '保存失败', true)
     } finally {
@@ -134,7 +154,7 @@ export function PlannerSettingsModal({ onClose, onSaved }: { onClose: () => void
   }
 
   return (
-    <Dialog open onClose={onClose} title="每日规划与 AI 记忆设置" wide>
+    <div>
       {!cfg || !local || !resp ? (
         <div className="flex items-center justify-center py-12 text-muted">
           <Loader2 className="h-5 w-5 animate-spin" />
@@ -430,9 +450,6 @@ export function PlannerSettingsModal({ onClose, onSaved }: { onClose: () => void
                 <Sliders className="h-3.5 w-3.5" /> 数据源与作息设置会随「全局偏好」同步到其他设备
               </span>
               <div className="flex gap-2">
-                <button type="button" className="ui-btn" onClick={onClose}>
-                  取消
-                </button>
                 <button type="button" className="ui-btn ui-btn-primary" disabled={saving} onClick={() => void saveSettings()}>
                   {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
                   保存设置
@@ -442,6 +459,6 @@ export function PlannerSettingsModal({ onClose, onSaved }: { onClose: () => void
           )}
         </div>
       )}
-    </Dialog>
+    </div>
   )
 }
