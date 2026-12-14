@@ -311,7 +311,8 @@ func (m *Module) handleAI(w http.ResponseWriter, r *http.Request) {
 		aiMu.Lock()
 		c, ok := aiCache[ref.Raw]
 		aiMu.Unlock()
-		if ok && time.Since(c.at) < aiTTL {
+		now := time.Now()
+		if ok && elapsedSince(c.at, now) < aiTTL && sameDay(c.at, now, exchangeLocation(ref.Exchange)) {
 			if sse := ai.StartSSE(w); sse != nil {
 				sse.Delta(c.text)
 				sse.Send(map[string]any{"done": true, "model": c.model, "cached_at": c.at})

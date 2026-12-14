@@ -17,6 +17,11 @@ export interface PollingOptions {
   immediate?: boolean
 }
 
+const localDay = (ms: number) => {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+}
+
 /** Starts polling `fn` every `intervalMs`; returns a stop function. Usable inside an effect. */
 export function startPolling(fn: () => unknown, intervalMs: number, opts: PollingOptions = {}): () => void {
   if (!(intervalMs > 0)) {
@@ -27,7 +32,8 @@ export function startPolling(fn: () => unknown, intervalMs: number, opts: Pollin
   let stopped = false
   let timer: number | undefined
   let running = false
-  let lastRun = Date.now()
+  let lastRun = opts.immediate === false ? Date.now() : 0
+  let lastDay = lastRun ? localDay(lastRun) : ''
 
   const clear = () => {
     if (timer !== undefined) window.clearTimeout(timer)
@@ -42,7 +48,9 @@ export function startPolling(fn: () => unknown, intervalMs: number, opts: Pollin
     timer = undefined
     if (stopped || running) return
     running = true
-    lastRun = Date.now()
+    const now = Date.now()
+    lastRun = now
+    lastDay = localDay(now)
     try {
       await fn()
     } catch {
@@ -52,17 +60,37 @@ export function startPolling(fn: () => unknown, intervalMs: number, opts: Pollin
     }
     schedule(intervalMs)
   }
+  const wakeIfStale = (force = false) => {
+    if (stopped || isPageHidden() || running) return
+    const now = Date.now()
+    if (force || !lastRun || localDay(now) !== lastDay) {
+      schedule(0)
+      return
+    }
+    const elapsed = now - lastRun
+    if (elapsed >= intervalMs) schedule(0)
+    else schedule(intervalMs - elapsed)
+  }
   const onVisibility = () => {
     if (stopped) return
     if (isPageHidden()) {
       clear()
       return
     }
-    if (running) return
-    schedule(intervalMs - (Date.now() - lastRun))
+    wakeIfStale(false)
+  }
+  const onOnline = () => wakeIfStale(true)
+  const onFocus = () => {
+    if (stopped || isPageHidden() || running) return
+    const now = Date.now()
+    if (!lastRun || now - lastRun >= intervalMs || localDay(now) !== lastDay) {
+      schedule(0)
+    }
   }
 
   const unsubVisibility = subscribePageVisibility(onVisibility)
+  window.addEventListener('online', onOnline)
+  window.addEventListener('focus', onFocus)
   if (opts.immediate === false) schedule(intervalMs)
   else if (!isPageHidden()) void run()
 
@@ -70,6 +98,8 @@ export function startPolling(fn: () => unknown, intervalMs: number, opts: Pollin
     stopped = true
     clear()
     unsubVisibility()
+    window.removeEventListener('online', onOnline)
+    window.removeEventListener('focus', onFocus)
   }
 }
 

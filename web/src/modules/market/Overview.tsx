@@ -23,15 +23,15 @@ import { AlertRow } from './DetailExtras'
 import { IndexCell, StarButton } from './parts'
 import { startPolling } from '../../hooks/usePolling'
 
-function usePoll<T>(load: () => Promise<T>, every: number, deps: unknown[]) {
+function usePoll<T>(load: (fresh?: boolean) => Promise<T>, every: number, deps: unknown[]) {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const run = useCallback(async () => {
+  const run = useCallback(async (fresh = false) => {
     setLoading(true)
     try {
-      setData(await load())
+      setData(await load(fresh))
       setError('')
     } catch (e: any) {
       setError(e?.message || '请求失败')
@@ -41,9 +41,10 @@ function usePoll<T>(load: () => Promise<T>, every: number, deps: unknown[]) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps)
   useEffect(() => {
-    return startPolling(run, every)
+    return startPolling(() => run(false), every)
   }, [run, every])
-  return { data, error, loading, reload: run }
+  const reload = useCallback(() => run(true), [run])
+  return { data, error, loading, reload }
 }
 
 function Panel({ title, end, children, className = '' }: { title: ReactNode; end?: ReactNode; children: ReactNode; className?: string }) {
@@ -117,7 +118,7 @@ const bucketLabel = (k: number) => (k === 11 ? '涨停' : k === -11 ? '跌停' :
 
 function CNPage() {
   const { starred } = useStarred()
-  const { data, error, loading, reload } = usePoll(() => marketApi.overview<CNOverview>('cn'), 60000, [])
+  const { data, error, loading, reload } = usePoll((fresh) => marketApi.overview<CNOverview>('cn', fresh), 60000, [])
   const b = data?.breadth
   const hasBuckets = b ? Object.keys(b.buckets || {}).length > 0 : false
   const maxBucket = b && hasBuckets ? Math.max(1, ...Object.values(b.buckets)) : 1
@@ -260,7 +261,7 @@ function fearTone(v: number): string {
 
 function CryptoPage() {
   const { starred } = useStarred()
-  const { data, error, loading, reload } = usePoll(() => marketApi.overview<CryptoOverview>('crypto'), 60000, [])
+  const { data, error, loading, reload } = usePoll((fresh) => marketApi.overview<CryptoOverview>('crypto', fresh), 60000, [])
   const fg = data?.fear_greed || []
   const last = fg[fg.length - 1]
   return (

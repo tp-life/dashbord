@@ -110,3 +110,16 @@ func usSessionStatus(now, lastQuote time.Time) string {
 
 // sessionLive reports whether prices move in this state (fast refresh).
 func sessionLive(s string) bool { return s == statusOpen || s == statusAuction }
+
+func exchangeLocation(exchange string) *time.Location {
+	if exchange == exUS {
+		return newYork
+	}
+	return shanghai
+}
+
+// sessionTag keys a cache entry to the exchange's local trading date and session phase so
+// crossing midnight or transitioning sessions (e.g. pre -> open, open -> closed) refreshes at once.
+func sessionTag(now time.Time, exchange, status string) string {
+	return now.In(exchangeLocation(exchange)).Format("2006-01-02") + ":" + status
+}

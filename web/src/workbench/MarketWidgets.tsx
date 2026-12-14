@@ -96,9 +96,13 @@ function MarketWidget({ board, active }: { board: Board; active: boolean }) {
     return sortQuotes(f, sort)
   }, [items, sort, filter, hasBoth, activeGroup, moversOnly])
 
+  const [manualTick, setManualTick] = useState(0)
+  const sparkRefreshKey = `${data?.status || ''}:${data?.fetched_at ? new Date(data.fetched_at).toDateString() : ''}`
   const sparks = useSparks(
     useMemo(() => items.map((q) => q.ref), [items]),
     active,
+    sparkRefreshKey,
+    manualTick,
   )
 
   const menuItems: MenuEntry[] = [
@@ -161,7 +165,16 @@ function MarketWidget({ board, active }: { board: Board; active: boolean }) {
             label={`排序与筛选：${SORT_LABEL[sort]}`}
             items={menuItems}
           />
-          <button type="button" onClick={reload} disabled={loading} title="刷新行情" aria-label="刷新行情" className="ui-icon-btn h-7 w-7">
+          <button
+            type="button"
+            onClick={() => {
+              void reload()
+              setManualTick((n) => n + 1)
+            }}
+            title="刷新行情"
+            aria-label="刷新行情"
+            className="ui-icon-btn h-7 w-7"
+          >
             <RefreshCw className={`h-3.5 w-3.5 ${loading && !data ? 'animate-spin text-primary' : ''}`} />
           </button>
         </>

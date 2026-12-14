@@ -219,9 +219,13 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
     return sortQuotes(f, sort)
   }, [items, sort, activeGroup, moversOnly])
 
+  const [manualTick, setManualTick] = useState(0)
+  const sparkRefreshKey = `${data?.status || ''}:${data?.fetched_at ? new Date(data.fetched_at).toDateString() : ''}`
   const sparks = useSparks(
     useMemo(() => items.map((q) => q.ref), [items]),
     true,
+    sparkRefreshKey,
+    manualTick,
   )
 
   // Drag to reorder (desktop) / arrow reorder mode (mobile), custom order, starred list only, when viewing all items.
@@ -488,7 +492,16 @@ function BoardPage({ board, upColor }: { board: Board; upColor: ReactNode }) {
                   label={`排序：${SORT_LABEL[sort]}`}
                   items={(Object.keys(SORT_LABEL) as MarketSort[]).map((k) => ({ label: SORT_LABEL[k], checked: sort === k, onClick: () => setSort(k) }))}
                 />
-                <button type="button" onClick={reload} title="刷新" aria-label="刷新" className="ui-icon-btn h-7 w-7">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void reload()
+                    setManualTick((n) => n + 1)
+                  }}
+                  title="刷新"
+                  aria-label="刷新"
+                  className="ui-icon-btn h-7 w-7"
+                >
                   <RefreshCw className={`h-3.5 w-3.5 ${loading && !data ? 'animate-spin text-primary' : ''}`} />
                 </button>
               </>

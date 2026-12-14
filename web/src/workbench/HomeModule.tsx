@@ -468,7 +468,7 @@ function setCompactDragGhost(e: React.DragEvent, title: string) {
 
 function buildDefaultOrder(summaries: ModuleSummary[]): string[] {
   const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id)).map((s) => s.module_id)
-  const out = [GETTING_STARTED_BLOCK, 'alerts', 'warnings', 'schedule', 'notes', 'github-trending', 'rss', 'collect', 'collect-review', 'assets-recent', 'assets-overview', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
+  const out = [GETTING_STARTED_BLOCK, 'alerts', 'warnings', 'weekly-review', 'schedule', 'notes', 'github-trending', 'rss', 'collect', 'collect-review', 'assets-recent', 'assets-overview', 'hot-rising', 'practice-today', 'codelab-reading', 'github-inbox', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
   return Array.from(new Set(out))
 }
 

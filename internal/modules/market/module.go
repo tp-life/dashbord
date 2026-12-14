@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -64,7 +63,7 @@ func New(st *store.Store, proxy func(ctx context.Context) (string, error)) *Modu
 	n.Resolve = proxy
 	return &Module{
 		st:    st,
-		cn:    &cnClient{http: &http.Client{Timeout: 10 * time.Second}, breaker: newHostBreaker(2, 5*time.Minute)},
+		cn:    newCNClient(),
 		net:   n,
 		cache: newCache(),
 	}
@@ -273,7 +272,9 @@ type BoardQuotes struct {
 	// Status is the A 股 session (pre | auction | open | lunch | closed | holiday).
 	Status string `json:"status,omitempty"`
 	// Route is how crypto exchanges were reached: proxyd | direct.
-	Route     string    `json:"route,omitempty"`
+	Route string `json:"route,omitempty"`
+	// Stale is true when a live fetch failed and cached quotes were returned as fallback.
+	Stale     bool      `json:"stale,omitempty"`
 	Errors    []string  `json:"errors,omitempty"`
 	FetchedAt time.Time `json:"fetched_at"`
 }
@@ -321,6 +322,7 @@ func (m *Module) boardQuotes(ctx context.Context, board string) (BoardQuotes, er
 	}
 	got, errs := m.quotes(ctx, fetch)
 	resp.Errors = errs
+	resp.Stale = len(errs) > 0 && len(got) > 0
 	for _, r := range refs {
 		q, ok := got[r.Raw]
 		if !ok {
@@ -344,13 +346,21 @@ func (m *Module) boardQuotes(ctx context.Context, board string) (BoardQuotes, er
 			}
 		}
 	}
+	// Only trust an index quote's date for holiday detection when the live fetch succeeded;
+	// a stale quote left over from yesterday must not misclassify a trading day as a holiday.
+	indexTime := func(ref string) time.Time {
+		if len(errs) > 0 {
+			return time.Time{}
+		}
+		return got[ref].Time
+	}
 	switch board {
 	case store.MarketBoardCN:
-		resp.Status = sessionStatus(time.Now(), got["cn:sh000001"].Time)
+		resp.Status = sessionStatus(time.Now(), indexTime("cn:sh000001"))
 	case store.MarketBoardHK:
-		resp.Status = hkSessionStatus(time.Now(), got["hk:HSI"].Time)
+		resp.Status = hkSessionStatus(time.Now(), indexTime("hk:HSI"))
 	case store.MarketBoardUS:
-		resp.Status = usSessionStatus(time.Now(), got["us:.INX"].Time)
+		resp.Status = usSessionStatus(time.Now(), indexTime("us:.INX"))
 	default:
 		resp.Route = m.net.route()
 	}
@@ -359,17 +369,26 @@ func (m *Module) boardQuotes(ctx context.Context, board string) (BoardQuotes, er
 
 // cnStatus returns the current A 股 session using the cached 上证 quote time.
 func (m *Module) cnStatus(ctx context.Context) string {
-	got, _ := m.quotes(ctx, parseRefs([]string{"cn:sh000001"}))
+	got, errs := m.quotes(ctx, parseRefs([]string{"cn:sh000001"}))
+	if len(errs) > 0 {
+		return sessionStatus(time.Now(), time.Time{})
+	}
 	return sessionStatus(time.Now(), got["cn:sh000001"].Time)
 }
 
 func (m *Module) hkStatus(ctx context.Context) string {
-	got, _ := m.quotes(ctx, parseRefs([]string{"hk:HSI"}))
+	got, errs := m.quotes(ctx, parseRefs([]string{"hk:HSI"}))
+	if len(errs) > 0 {
+		return hkSessionStatus(time.Now(), time.Time{})
+	}
 	return hkSessionStatus(time.Now(), got["hk:HSI"].Time)
 }
 
 func (m *Module) usStatus(ctx context.Context) string {
-	got, _ := m.quotes(ctx, parseRefs([]string{"us:.INX"}))
+	got, errs := m.quotes(ctx, parseRefs([]string{"us:.INX"}))
+	if len(errs) > 0 {
+		return usSessionStatus(time.Now(), time.Time{})
+	}
 	return usSessionStatus(time.Now(), got["us:.INX"].Time)
 }
 
@@ -388,10 +407,15 @@ func (m *Module) equityStatus(ctx context.Context, exchange string) string {
 
 func (m *Module) intraday(ctx context.Context, r Ref) (Intraday, error) {
 	ttl := 20 * time.Second
-	if r.isEquity() && !sessionLive(m.equityStatus(ctx, r.Exchange)) {
-		ttl = 5 * time.Minute
+	tag := ""
+	if r.isEquity() {
+		status := m.equityStatus(ctx, r.Exchange)
+		tag = sessionTag(time.Now(), r.Exchange, status)
+		if !sessionLive(status) {
+			ttl = 5 * time.Minute
+		}
 	}
-	v, _, _, err := m.cache.get("intraday:"+r.Raw, ttl, func() (any, error) {
+	v, _, _, err := m.cache.getTag("intraday:"+r.Raw, tag, ttl, func() (any, error) {
 		if r.isEquity() {
 			return m.cn.intraday(ctx, r)
 		}
@@ -492,11 +516,12 @@ func (m *Module) sparks(ctx context.Context, refs []Ref) map[string][]float64 {
 	var mu sync.Mutex
 	sem := make(chan struct{}, sparkWorkers)
 	var wg sync.WaitGroup
-	liveEx := map[string]bool{}
+	exStatus := map[string]string{}
+	now := time.Now()
 	for _, r := range refs {
 		if r.isEquity() {
-			if _, ok := liveEx[r.Exchange]; !ok {
-				liveEx[r.Exchange] = sessionLive(m.equityStatus(ctx, r.Exchange))
+			if _, ok := exStatus[r.Exchange]; !ok {
+				exStatus[r.Exchange] = m.equityStatus(ctx, r.Exchange)
 			}
 		}
 	}
@@ -507,10 +532,15 @@ func (m *Module) sparks(ctx context.Context, refs []Ref) map[string][]float64 {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			ttl := 5 * time.Minute
-			if r.isEquity() && liveEx[r.Exchange] {
-				ttl = time.Minute
+			tag := ""
+			if r.isEquity() {
+				status := exStatus[r.Exchange]
+				tag = sessionTag(now, r.Exchange, status)
+				if sessionLive(status) {
+					ttl = time.Minute
+				}
 			}
-			v, _, _, _ := m.cache.get("spark:"+r.Raw, ttl, func() (any, error) {
+			v, _, _, _ := m.cache.getTag("spark:"+r.Raw, tag, ttl, func() (any, error) {
 				var series []float64
 				if r.isEquity() {
 					d, err := m.cn.intraday(ctx, r)

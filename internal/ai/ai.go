@@ -121,7 +121,7 @@ func (s *Service) Configured() bool {
 	return err == nil && cfg.APIKey != ""
 }
 
-// Stream runs req and calls onDelta with each piece of text as it arrives.
+// Stream runs req and calls onDelta (when non-nil) with each piece of text as it arrives.
 func (s *Service) Stream(ctx context.Context, req Request, onDelta func(string)) (Result, error) {
 	cfg, err := s.st.GetAISettings()
 	if err != nil {
@@ -132,6 +132,9 @@ func (s *Service) Stream(ctx context.Context, req Request, onDelta func(string))
 	}
 	if req.MaxTokens <= 0 {
 		req.MaxTokens = 32000
+	}
+	if onDelta == nil {
+		onDelta = func(string) {}
 	}
 	if cfg.Provider == store.AIProviderOpenAI {
 		return s.streamOpenAI(ctx, cfg, req, onDelta)
@@ -210,7 +213,9 @@ func (s *Service) streamAnthropic(ctx context.Context, cfg store.AISettings, req
 		case anthropic.BetaRawContentBlockDeltaEvent:
 			if d, ok := ev.Delta.AsAny().(anthropic.BetaTextDelta); ok {
 				out.WriteString(d.Text)
-				onDelta(d.Text)
+				if onDelta != nil {
+					onDelta(d.Text)
+				}
 			}
 		case anthropic.BetaRawMessageDeltaEvent:
 			if ev.Delta.StopReason == anthropic.BetaStopReasonRefusal {
@@ -353,7 +358,9 @@ func (s *Service) streamOpenAI(ctx context.Context, cfg store.AISettings, req Re
 		for _, c := range chunk.Choices {
 			if c.Delta.Content != "" {
 				out.WriteString(c.Delta.Content)
-				onDelta(c.Delta.Content)
+				if onDelta != nil {
+					onDelta(c.Delta.Content)
+				}
 			}
 		}
 	}

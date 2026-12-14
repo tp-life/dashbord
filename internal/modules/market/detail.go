@@ -90,7 +90,11 @@ func (e *badSection) Error() string { return e.msg }
 
 // cached memoises fetch for ttl; it keeps serving the last good value when a refresh fails.
 func (m *Module) cached(ctx context.Context, key string, ttl time.Duration, fetch func(ctx context.Context) (any, error)) (any, error) {
-	v, _, _, err := m.cache.get(key, ttl, func() (any, error) { return fetch(ctx) })
+	return m.cachedTag(ctx, key, "", ttl, fetch)
+}
+
+func (m *Module) cachedTag(ctx context.Context, key, tag string, ttl time.Duration, fetch func(ctx context.Context) (any, error)) (any, error) {
+	v, _, _, err := m.cache.getTag(key, tag, ttl, func() (any, error) { return fetch(ctx) })
 	if v != nil {
 		return v, nil
 	}
@@ -100,7 +104,16 @@ func (m *Module) cached(ctx context.Context, key string, ttl time.Duration, fetc
 func (m *Module) detail(ctx context.Context, section string, r Ref, page int) (any, error) {
 	cn := r.Exchange == exCN
 	stock := cn && r.Kind == kindStock
-	live := !cn || sessionLive(m.cnStatus(ctx))
+	status := ""
+	live := true
+	if cn {
+		status = m.cnStatus(ctx)
+		live = sessionLive(status)
+	}
+	cnTag := ""
+	if cn {
+		cnTag = sessionTag(time.Now(), exCN, status)
+	}
 	slow := func(liveTTL, idleTTL time.Duration) time.Duration {
 		if live {
 			return liveTTL
@@ -145,7 +158,7 @@ func (m *Module) detail(ctx context.Context, section string, r Ref, page int) (a
 		if !stock {
 			return nil, &badSection{"只有个股有资金流向"}
 		}
-		return m.cached(ctx, key, slow(time.Minute, 10*time.Minute), func(ctx context.Context) (any, error) { return m.cn.flow(ctx, r.Symbol) })
+		return m.cachedTag(ctx, key, cnTag, slow(time.Minute, 10*time.Minute), func(ctx context.Context) (any, error) { return m.cn.flow(ctx, r.Symbol) })
 	case "profile":
 		if !stock {
 			return nil, &badSection{"只有个股有基本面资料"}
@@ -155,7 +168,7 @@ func (m *Module) detail(ctx context.Context, section string, r Ref, page int) (a
 		if !cn {
 			return nil, &badSection{"加密货币没有板块"}
 		}
-		return m.cached(ctx, key, slow(time.Minute, 10*time.Minute), func(ctx context.Context) (any, error) {
+		return m.cachedTag(ctx, key, cnTag, slow(time.Minute, 10*time.Minute), func(ctx context.Context) (any, error) {
 			if stock {
 				b, src, err := m.cn.boards(ctx, r.Symbol)
 				return Boards{Ref: r.Raw, Boards: b, Source: src}, err

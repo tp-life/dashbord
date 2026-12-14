@@ -17,6 +17,12 @@ import (
 
 func (m *Module) Mount(r chi.Router) {
 	r.Route("/market", func(r chi.Router) {
+		r.Use(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "no-store")
+				next.ServeHTTP(w, r)
+			})
+		})
 		r.Get("/quotes", m.handleQuotes)
 		r.Get("/sparks", m.handleSparks)
 		r.Get("/status", m.handleStatus)
@@ -51,11 +57,16 @@ func splitList(s string) []string {
 // GET /market/quotes?board=cn|crypto — the board's starred (or default) list.
 // GET /market/quotes?refs=a,b — specific instruments.
 func (m *Module) handleQuotes(w http.ResponseWriter, r *http.Request) {
+	fresh := r.URL.Query().Get("fresh") == "1"
 	if raw := r.URL.Query().Get("refs"); raw != "" {
 		refs := parseRefs(splitList(raw))
 		if len(refs) == 0 || len(refs) > store.MaxMarketWatch {
 			badRequest(w, errors.New("标的代码不正确"))
 			return
+		}
+		if fresh {
+			m.cn.resetPrimaryBreakers()
+			m.cache.dropPrefix("q:")
 		}
 		got, errs := m.quotes(r.Context(), refs)
 		items := []Quote{}
@@ -64,13 +75,25 @@ func (m *Module) handleQuotes(w http.ResponseWriter, r *http.Request) {
 				items = append(items, q)
 			}
 		}
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items, "errors": errs, "fetched_at": time.Now()})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items, "errors": errs, "stale": len(errs) > 0 && len(items) > 0, "fetched_at": time.Now()})
 		return
 	}
 	board := r.URL.Query().Get("board")
 	if !store.ValidMarketBoard(board) {
 		badRequest(w, errors.New("board 只能是 cn、hk、us 或 crypto"))
 		return
+	}
+	if fresh {
+		if board == store.MarketBoardCrypto {
+			m.cache.dropPrefix("q:bn:")
+			m.cache.dropPrefix("q:okx:")
+			m.cache.drop("bn:perp:tickers")
+			m.cache.drop("bn:perp:premium")
+			m.cache.dropPrefix("okx:tickers:")
+		} else {
+			m.cn.resetPrimaryBreakers()
+			m.cache.dropPrefix("q:" + board + ":")
+		}
 	}
 	resp, err := m.boardQuotes(r.Context(), board)
 	if err != nil {
@@ -85,6 +108,12 @@ func (m *Module) handleSparks(w http.ResponseWriter, r *http.Request) {
 	refs := parseRefs(splitList(r.URL.Query().Get("refs")))
 	if len(refs) > store.MaxMarketWatch {
 		refs = refs[:store.MaxMarketWatch]
+	}
+	if r.URL.Query().Get("fresh") == "1" {
+		m.cn.resetPrimaryBreakers()
+		for _, ref := range refs {
+			m.cache.drop("spark:" + ref.Raw)
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"series": m.sparks(r.Context(), refs)})
 }
@@ -148,6 +177,12 @@ func (m *Module) handleIntraday(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		badRequest(w, err)
 		return
+	}
+	if r.URL.Query().Get("fresh") == "1" {
+		if ref.isEquity() {
+			m.cn.resetPrimaryBreakers()
+		}
+		m.cache.drop("intraday:" + ref.Raw)
 	}
 	d, err := m.intraday(r.Context(), ref)
 	if err != nil {

@@ -94,6 +94,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Put("/notes/settings", m.handleSaveSettings)
 	r.Post("/notes/settings/test-store", m.handleTestStore)
 	r.Post("/notes/assets", m.handleUpload)
+	r.Post("/notes/files", m.handleUploadFile)
 	r.Get("/notes/assets/{name}", m.handleAsset)
 	r.Get("/notes", m.handleList)
 	r.Post("/notes", m.handleCreate)
@@ -462,7 +463,7 @@ func (m *Module) handleRender(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// The rendered page is shown in a sandboxed iframe; forbid scripts outright.
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src * data:")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src * data:; media-src * data:")
 	_, _ = w.Write(page)
 }
 
@@ -628,20 +629,20 @@ func (m *Module) publish(ctx context.Context, n *store.Note, key []byte, ids []s
 		return nil, errors.New("还没有发布目标，请先添加机器和路径")
 	}
 
-	// Images kept on the panel travel with the note into assets/ next to the published file.
-	// A locked note embeds them in its sealed page instead, so they stay encrypted too.
+	// Assets (images, files, audio) kept on the panel travel with the note into assets/ next to the
+	// published file. A locked note embeds them in its sealed page instead, so they stay encrypted too.
 	content := n.Content
 	assets := map[string][]byte{}
 	for _, name := range localAssets(content) {
 		b, err := os.ReadFile(filepath.Join(m.assetsDir, name))
 		if err != nil {
-			return nil, fmt.Errorf("笔记引用的图片 %s 不存在", name)
+			return nil, fmt.Errorf("笔记引用的附件 %s 不存在", name)
 		}
 		assets[name] = b
 	}
 	if key != nil {
 		for name, b := range assets {
-			uri := "data:" + extType[strings.TrimPrefix(path.Ext(name), ".")] + ";base64," + base64.StdEncoding.EncodeToString(b)
+			uri := "data:" + baseMIME(mimeForExt(path.Ext(name))) + ";base64," + base64.StdEncoding.EncodeToString(b)
 			content = strings.ReplaceAll(content, localAssetPrefix+name, uri)
 		}
 		assets = nil
@@ -725,7 +726,7 @@ func (m *Module) publishOne(ctx context.Context, hostID string, res *PublishResu
 	defer c.Close()
 	for name, b := range assets {
 		if _, err := c.WriteFile(ctx, path.Dir(res.Path)+"/assets/"+name, b, 0o644); err != nil {
-			return fmt.Errorf("上传图片失败: %w", err)
+			return fmt.Errorf("上传附件失败: %w", err)
 		}
 	}
 	p, err := c.WriteFile(ctx, res.Path, data, 0o644)

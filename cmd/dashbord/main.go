@@ -70,6 +70,8 @@ var defaultHomeOrder = []string{
 	"rss",
 	"collect",
 	"collect-review",
+	"assets-recent",
+	"assets-overview",
 	"hot-rising",
 	"practice-today",
 	"codelab-reading",
@@ -87,6 +89,22 @@ var defaultHomeOrder = []string{
 }
 
 var defaultHomeSide = []string{"tasks", "activity"}
+
+var defaultBlockFeature = map[string]string{
+	"deploy":          "projects",
+	"local":           "local",
+	"market-cn":       "market",
+	"market-crypto":   "market",
+	"market-hk":       "market",
+	"market-us":       "market",
+	"hot-rising":      "hot",
+	"practice-today":  "practice",
+	"codelab-reading": "codelab",
+	"github-inbox":    "devtools",
+	"collect-review":  "collect",
+	"assets-recent":   "assets",
+	"assets-overview": "assets",
+}
 
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-v" || os.Args[1] == "version") {
@@ -351,19 +369,7 @@ func main() {
 	}
 	work.AI = aiSvc
 	work.WeeklyNotes = notesMod
-	work.BlockFeature = map[string]string{
-		"deploy":          "projects",
-		"local":           "local",
-		"market-cn":       "market",
-		"market-crypto":   "market",
-		"market-hk":       "market",
-		"market-us":       "market",
-		"hot-rising":      "hot",
-		"practice-today":  "practice",
-		"codelab-reading": "codelab",
-		"github-inbox":    "devtools",
-		"collect-review":  "collect",
-	}
+	work.BlockFeature = defaultBlockFeature
 	featReg.OnChange = func(_ string, _ bool) { work.Invalidate() }
 	work.SetHomeOrder(defaultHomeOrder...)
 	work.SetDefaultSide(defaultHomeSide...)

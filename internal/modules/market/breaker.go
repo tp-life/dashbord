@@ -41,3 +41,9 @@ func (h *hostBreaker) recordFail(host string) {
 		h.b.RecordFail(host)
 	}
 }
+
+func (h *hostBreaker) resetAll() {
+	if h != nil {
+		h.b.ResetAll()
+	}
+}

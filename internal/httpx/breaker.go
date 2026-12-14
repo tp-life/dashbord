@@ -76,6 +76,12 @@ func HostOf(rawURL string) string {
 	return u.Hostname()
 }
 
+// timeReached reports whether now has reached or passed target using both monotonic and wall
+// clocks, so cooldowns still expire across system sleep/suspend when CLOCK_MONOTONIC pauses.
+func timeReached(now, target time.Time) bool {
+	return now.After(target) || now.Round(0).After(target.Round(0))
+}
+
 // Allow reports whether requests to key should proceed.
 func (b *HostBreaker) Allow(key string) bool {
 	if b == nil || key == "" {
@@ -87,7 +93,7 @@ func (b *HostBreaker) Allow(key string) bool {
 	if !ok || st.openUntil.IsZero() {
 		return true
 	}
-	if b.now().After(st.openUntil) {
+	if timeReached(b.now(), st.openUntil) {
 		st.openUntil = time.Time{}
 		if st.fails >= b.thresh {
 			st.fails = b.thresh - 1
@@ -95,6 +101,26 @@ func (b *HostBreaker) Allow(key string) bool {
 		return true
 	}
 	return false
+}
+
+// Reset clears any open circuit and failure count for key so the next request probes immediately.
+func (b *HostBreaker) Reset(key string) {
+	if b == nil || key == "" {
+		return
+	}
+	b.mu.Lock()
+	delete(b.hosts, key)
+	b.mu.Unlock()
+}
+
+// ResetAll clears all tracked host breaker states.
+func (b *HostBreaker) ResetAll() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	clear(b.hosts)
+	b.mu.Unlock()
 }
 
 // RecordOK resets failure counters for key and records the success time.
@@ -160,7 +186,7 @@ func (b *HostBreaker) Status(key string) BreakerStatus {
 		t := st.lastOK
 		out.LastOKAt = &t
 	}
-	if !st.openUntil.IsZero() && b.now().Before(st.openUntil) {
+	if !st.openUntil.IsZero() && !timeReached(b.now(), st.openUntil) {
 		t := st.openUntil
 		out.Open = true
 		out.OpenUntil = &t

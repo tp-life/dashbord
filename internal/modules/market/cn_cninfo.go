@@ -28,7 +28,7 @@ type cninfoOrgCache struct {
 
 func (c *cnClient) cninfoOrgID(ctx context.Context, code6 string) (string, error) {
 	c.cninfo.mu.Lock()
-	if len(c.cninfo.orgIDs) > 0 && time.Since(c.cninfo.fetched) < 24*time.Hour {
+	if len(c.cninfo.orgIDs) > 0 && elapsedSince(c.cninfo.fetched, time.Now()) < 24*time.Hour {
 		id := c.cninfo.orgIDs[code6]
 		c.cninfo.mu.Unlock()
 		if id == "" {
@@ -50,7 +50,9 @@ func (c *cnClient) cninfoOrgID(ctx context.Context, code6 string) (string, error
 	req.Header.Set("Referer", "https://www.cninfo.com.cn/")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		c.breaker.recordFail(host)
+		if ctx.Err() == nil {
+			c.breaker.recordFail(host)
+		}
 		return "", fmt.Errorf("巨潮资讯: %w", err)
 	}
 	body, err := readLimited(resp, 4<<20)
@@ -131,7 +133,9 @@ func (c *cnClient) cninfoNotices(ctx context.Context, code string, page int) ([]
 	req.Header.Set("X-Requested-With", "XMLHttpRequest")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		c.breaker.recordFail(host)
+		if ctx.Err() == nil {
+			c.breaker.recordFail(host)
+		}
 		return nil, fmt.Errorf("巨潮公告: %w", err)
 	}
 	body, err := readLimited(resp, 4<<20)

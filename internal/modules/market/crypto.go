@@ -46,7 +46,7 @@ type cryptoNet struct {
 const proxyRecheck = time.Minute
 
 func newCryptoNet() *cryptoNet {
-	return &cryptoNet{direct: &http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, MaxIdleConnsPerHost: 8}}}
+	return &cryptoNet{direct: &http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, MaxIdleConnsPerHost: 8, IdleConnTimeout: 30 * time.Second}}}
 }
 
 func (n *cryptoNet) proxyClient(ctx context.Context) *http.Client {
@@ -55,7 +55,7 @@ func (n *cryptoNet) proxyClient(ctx context.Context) *http.Client {
 	if n.Resolve == nil {
 		return nil
 	}
-	if time.Since(n.checkedAt) > proxyRecheck {
+	if elapsedSince(n.checkedAt, time.Now()) > proxyRecheck {
 		rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		addr, err := n.Resolve(rctx)
 		cancel()
@@ -67,7 +67,7 @@ func (n *cryptoNet) proxyClient(ctx context.Context) *http.Client {
 			n.addr, n.proxied = addr, nil
 			if addr != "" {
 				if pu, err := url.Parse("http://" + addr); err == nil {
-					n.proxied = &http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(pu), MaxIdleConnsPerHost: 8}}
+					n.proxied = &http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(pu), MaxIdleConnsPerHost: 8, IdleConnTimeout: 30 * time.Second}}
 				}
 			}
 		}
@@ -103,7 +103,7 @@ func (n *cryptoNet) setRoute(r string) {
 // getJSON fetches u and decodes JSON into dest.
 func (n *cryptoNet) getJSON(ctx context.Context, u string, dest any) error {
 	if pc := n.proxyClient(ctx); pc != nil {
-		err := doJSON(ctx, pc, u, dest)
+		err := doJSONRetry(ctx, pc, u, dest)
 		if err == nil {
 			n.setRoute(routeProxyd)
 			return nil
@@ -114,11 +114,25 @@ func (n *cryptoNet) getJSON(ctx context.Context, u string, dest any) error {
 			return err
 		}
 	}
-	err := doJSON(ctx, n.direct, u, dest)
+	err := doJSONRetry(ctx, n.direct, u, dest)
 	if err == nil {
 		n.setRoute(routeDirect)
 	}
 	return err
+}
+
+// doJSONRetry retries once after dropping idle keep-alive sockets on transient transport errors.
+func doJSONRetry(ctx context.Context, c *http.Client, u string, dest any) error {
+	err := doJSON(ctx, c, u, dest)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	var he *httpError
+	if errors.As(err, &he) {
+		return err
+	}
+	c.CloseIdleConnections()
+	return doJSON(ctx, c, u, dest)
 }
 
 type httpError struct {

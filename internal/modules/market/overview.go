@@ -72,21 +72,32 @@ func (m *Module) handleOverview(w http.ResponseWriter, r *http.Request) {
 		v   any
 		err error
 	)
+	fresh := r.URL.Query().Get("fresh") == "1"
 	// A result with failed parts is retried after 15 s instead of living out its TTL.
 	for _, k := range []string{"overview:cn", "overview:crypto"} {
-		if v, at := m.cache.peek(k); v != nil && time.Since(at) > 15*time.Second && overviewHasErrors(v) {
+		if v, at := m.cache.peek(k); v != nil && elapsedSince(at, time.Now()) > 15*time.Second && overviewHasErrors(v) {
 			m.cache.drop(k)
 		}
 	}
 	switch r.URL.Query().Get("board") {
 	case "crypto":
+		if fresh {
+			m.cache.drop("overview:crypto")
+		}
 		v, err = m.cached(r.Context(), "overview:crypto", time.Minute, func(ctx context.Context) (any, error) { return m.cryptoOverview(ctx), nil })
 	default:
+		if fresh {
+			m.cn.resetPrimaryBreakers()
+			m.cache.drop("overview:cn")
+			m.cache.drop("breadth:cn")
+			m.cache.dropPrefix("q:cn:")
+		}
+		status := m.cnStatus(r.Context())
 		ttl := 30 * time.Second
-		if !sessionLive(m.cnStatus(r.Context())) {
+		if !sessionLive(status) {
 			ttl = 10 * time.Minute
 		}
-		v, err = m.cached(r.Context(), "overview:cn", ttl, func(ctx context.Context) (any, error) { return m.cnOverview(ctx), nil })
+		v, err = m.cachedTag(r.Context(), "overview:cn", sessionTag(time.Now(), exCN, status), ttl, func(ctx context.Context) (any, error) { return m.cnOverview(ctx), nil })
 	}
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadGateway, err)
@@ -151,7 +162,7 @@ func (m *Module) cnOverview(ctx context.Context) CNOverview {
 			b   *Breadth
 			src string
 		}
-		v, err := m.cached(ctx, "breadth:cn", ttl, func(ctx context.Context) (any, error) {
+		v, err := m.cachedTag(ctx, "breadth:cn", sessionTag(time.Now(), exCN, out.Status), ttl, func(ctx context.Context) (any, error) {
 			b, src, err := m.cn.breadth(ctx)
 			if err != nil {
 				return nil, err

@@ -190,27 +190,45 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
     }
   }
 
-  // Quote: every 3 s for crypto and equities in session, once a minute otherwise.
+  // Quote: every 3 s for crypto and equities in session, every 5 s while recovering from stale/error, once a minute otherwise.
+  const [quoteStale, setQuoteStale] = useState(false)
   const quoteLive = !equity || (q ? Date.now() - new Date(q.time).getTime() < 3 * 60000 : true)
+  const quoteDay = q?.time ? new Date(q.time).toDateString() : ''
   useEffect(() => {
     let alive = true
     const load = () =>
       marketApi.quotes([target]).then(
         (r) => {
           if (!alive) return
+          setQuoteStale(Boolean(r.stale || r.errors?.length))
           if (r.items[0]) {
             setQ(r.items[0])
             setQErr('')
           } else setQErr(r.errors?.join('；') || '取不到报价')
         },
-        (e) => alive && setQErr(e.message),
+        (e) => {
+          if (!alive) return
+          setQuoteStale(true)
+          setQErr(e.message)
+        },
       )
-    const stop = startPolling(load, quoteLive ? 3000 : 60000)
+    const stop = startPolling(load, quoteLive ? 3000 : quoteStale ? 5000 : 60000)
     return () => {
       alive = false
       stop()
     }
-  }, [target, quoteLive])
+  }, [target, quoteLive, quoteStale])
+
+  // Reload K-line bars when a quote rolls over to a new trading day while the drawer stays open.
+  const klineDayRef = useRef('')
+  const [klineRollTick, setKlineRollTick] = useState(0)
+  useEffect(() => {
+    if (!quoteDay) return
+    if (klineDayRef.current && klineDayRef.current !== quoteDay) {
+      setKlineRollTick((n) => n + 1)
+    }
+    klineDayRef.current = quoteDay
+  }, [quoteDay])
 
   // Chart data for the selected tab.
   useEffect(() => {
@@ -248,7 +266,7 @@ export function MarketDetail({ target, seed, onClose }: { target: string; seed?:
     return () => {
       alive = false
     }
-  }, [target, tab])
+  }, [target, tab, klineRollTick])
 
   // Comparison series for the active chart tab.
   useEffect(() => {

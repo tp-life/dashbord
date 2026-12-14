@@ -32,51 +32,91 @@ var (
 const cnBatch = 60
 
 type cnClient struct {
-	http    *http.Client
-	breaker *hostBreaker
-	cninfo  cninfoOrgCache
+	http      *http.Client
+	breaker   *hostBreaker // secondary / fallback hosts (Eastmoney, Sina, CNINFO)
+	qqBreaker *hostBreaker // primary Tencent hosts: short cooldown so wake-up blips recover fast
+	cninfo    cninfoOrgCache
 	// usFull maps "usAAPL" -> "usAAPL.OQ" (discovered from qt.gtimg.cn, needed by fqkline/get).
 	usFull sync.Map
 }
 
+func newCNClient() *cnClient {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.IdleConnTimeout = 30 * time.Second
+	tr.MaxIdleConnsPerHost = 8
+	tr.TLSHandshakeTimeout = 5 * time.Second
+	return &cnClient{
+		http:      &http.Client{Timeout: 10 * time.Second, Transport: tr},
+		breaker:   newHostBreaker(2, 5*time.Minute),
+		qqBreaker: newHostBreaker(3, 15*time.Second),
+	}
+}
+
+func (c *cnClient) primaryBreaker() *hostBreaker {
+	if c.qqBreaker != nil {
+		return c.qqBreaker
+	}
+	return c.breaker
+}
+
+func (c *cnClient) resetPrimaryBreakers() {
+	if c.qqBreaker != nil {
+		c.qqBreaker.resetAll()
+	}
+}
+
 func (c *cnClient) get(ctx context.Context, u string, gbk bool) ([]byte, error) {
 	host := hostOf(u)
-	if !c.breaker.allow(host) {
+	br := c.primaryBreaker()
+	if !br.allow(host) {
 		return nil, errCircuitOpen
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Referer", "https://gu.qq.com/")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		if ctx.Err() == nil {
-			c.breaker.recordFail(host)
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
 		}
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
-			c.breaker.recordFail(host)
+		req.Header.Set("User-Agent", userAgent)
+		req.Header.Set("Referer", "https://gu.qq.com/")
+		resp, err := c.http.Do(req)
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			// Drop potentially stale keep-alive sockets (e.g. after overnight sleep) and retry once.
+			c.http.CloseIdleConnections()
+			continue
 		}
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	var r io.Reader = io.LimitReader(resp.Body, 8<<20)
-	if gbk {
-		r = simplifiedchinese.GBK.NewDecoder().Reader(r)
-	}
-	body, err := io.ReadAll(r)
-	if err != nil {
-		if ctx.Err() == nil {
-			c.breaker.recordFail(host)
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+				br.recordFail(host)
+			}
+			return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 		}
-		return nil, err
+		var r io.Reader = io.LimitReader(resp.Body, 8<<20)
+		if gbk {
+			r = simplifiedchinese.GBK.NewDecoder().Reader(r)
+		}
+		body, err := io.ReadAll(r)
+		resp.Body.Close()
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			c.http.CloseIdleConnections()
+			continue
+		}
+		br.recordOK(host)
+		return body, nil
 	}
-	c.breaker.recordOK(host)
-	return body, nil
+	if ctx.Err() == nil {
+		br.recordFail(host)
+	}
+	return nil, lastErr
 }
 
 // quotes fetches the latest quotes of Tencent equity codes ("sh600519", "hk00700", "usAAPL"), keyed by symbol.

@@ -90,6 +90,11 @@ func TestOpenAIStream(t *testing.T) {
 	if len(msgs) != 4 || msgs[0].(map[string]any)["role"] != "system" || body["stream"] != true {
 		t.Fatalf("request body: %+v", body)
 	}
+	// Passing nil onDelta must not panic and still return the aggregated text.
+	resNil, err := New(st).Stream(context.Background(), Request{Messages: []Message{{Role: "user", Content: "q"}}}, nil)
+	if err != nil || resNil.Text != "你好" || resNil.Model != "deepseek-x" {
+		t.Fatalf("nil onDelta: %v %+v", err, resNil)
+	}
 }
 
 func TestAnthropicStream(t *testing.T) {
@@ -140,6 +145,11 @@ func TestAnthropicStream(t *testing.T) {
 	// A custom base URL (proxy) does not get the server-side fallback beta.
 	if strings.Contains(beta, "fallback") || body["fallbacks"] != nil {
 		t.Fatalf("fallbacks sent to a custom endpoint: %q %+v", beta, body["fallbacks"])
+	}
+	// Passing nil onDelta must not panic and still return the aggregated text.
+	resNil, err := New(st).Stream(context.Background(), Request{Messages: []Message{{Role: "user", Content: "q"}}}, nil)
+	if err != nil || resNil.Text != "连接正常" || resNil.Model != "claude-opus-5-5" {
+		t.Fatalf("nil onDelta: %v %+v", err, resNil)
 	}
 
 	// Errors are reported in Chinese.

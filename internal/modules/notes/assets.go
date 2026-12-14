@@ -13,6 +13,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path"
@@ -29,19 +30,240 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-const maxImageBytes = 20 << 20
+const (
+	maxImageBytes      = 20 << 20
+	maxAttachmentBytes = 100 << 20
+)
 
-// Local images are stored as <sha256 prefix>.<ext> and served from this path.
+// Local assets (images, files, audio/voice) are stored as <sha256 prefix>.<ext> and served from this path.
+// Machine-local files in notes-assets/ are explicitly excluded from multi-device sync (AGENTS.md §1.1-3);
+// when S3 / Asset Source OSS is configured, uploaded assets are stored remotely and synced via URLs in notes.content.
 const localAssetPrefix = "/api/notes/assets/"
 
 var (
-	assetNameRe  = regexp.MustCompile(`^[a-f0-9]{24}\.(png|jpg|gif|webp)$`)
-	localAssetRe = regexp.MustCompile(regexp.QuoteMeta(localAssetPrefix) + `([a-f0-9]{24}\.(?:png|jpg|gif|webp))`)
+	assetNameRe  = regexp.MustCompile(`^[a-f0-9]{24}\.[a-z0-9]{1,10}$`)
+	localAssetRe = regexp.MustCompile(regexp.QuoteMeta(localAssetPrefix) + `([a-f0-9]{24}\.[a-z0-9]{1,10})`)
 	prefixSafeRe = regexp.MustCompile(`[^A-Za-z0-9/_.\-{}]+`)
+	extSafeRe    = regexp.MustCompile(`^[a-z0-9]{1,10}$`)
 )
 
 var imageExt = map[string]string{"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
-var extType = map[string]string{"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
+var extType = map[string]string{
+	"png":  "image/png",
+	"jpg":  "image/jpeg",
+	"jpeg": "image/jpeg",
+	"gif":  "image/gif",
+	"webp": "image/webp",
+	"mp3":  "audio/mpeg",
+	"wav":  "audio/wav",
+	"m4a":  "audio/mp4",
+	"aac":  "audio/aac",
+	"ogg":  "audio/ogg",
+	"oga":  "audio/ogg",
+	"opus": "audio/opus",
+	"flac": "audio/flac",
+	"webm": "audio/webm",
+	"amr":  "audio/amr",
+	"mp4":  "video/mp4",
+	"mov":  "video/quicktime",
+	"mkv":  "video/x-matroska",
+	"pdf":  "application/pdf",
+	"txt":  "text/plain; charset=utf-8",
+	"md":   "text/markdown; charset=utf-8",
+	"csv":  "text/csv; charset=utf-8",
+	"json": "application/json; charset=utf-8",
+	"yaml": "text/yaml; charset=utf-8",
+	"yml":  "text/yaml; charset=utf-8",
+	"zip":  "application/zip",
+	"tar":  "application/x-tar",
+	"gz":   "application/gzip",
+	"tgz":  "application/gzip",
+	"7z":   "application/x-7z-compressed",
+	"rar":  "application/vnd.rar",
+	"doc":  "application/msword",
+	"docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	"xls":  "application/vnd.ms-excel",
+	"xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	"ppt":  "application/vnd.ms-powerpoint",
+	"pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
+
+var audioExtSet = map[string]bool{
+	"mp3": true, "wav": true, "m4a": true, "aac": true, "ogg": true,
+	"oga": true, "opus": true, "flac": true, "amr": true, "wma": true,
+}
+
+var mimeToExt = map[string]string{
+	"image/png":       "png",
+	"image/jpeg":      "jpg",
+	"image/gif":       "gif",
+	"image/webp":      "webp",
+	"audio/mpeg":      "mp3",
+	"audio/mp3":       "mp3",
+	"audio/wav":       "wav",
+	"audio/x-wav":     "wav",
+	"audio/wave":      "wav",
+	"audio/mp4":       "m4a",
+	"audio/x-m4a":     "m4a",
+	"audio/aac":       "aac",
+	"audio/ogg":       "ogg",
+	"audio/opus":      "opus",
+	"audio/flac":      "flac",
+	"audio/webm":      "webm",
+	"video/webm":      "webm",
+	"video/mp4":       "mp4",
+	"application/pdf": "pdf",
+	"application/zip": "zip",
+	"text/plain":      "txt",
+	"text/markdown":   "md",
+	"application/json": "json",
+}
+
+// UploadedAttachment is returned by POST /api/notes/files.
+type UploadedAttachment struct {
+	URL  string `json:"url"`
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+	MIME string `json:"mime"`
+	Kind string `json:"kind"` // "image" | "audio" | "file"
+}
+
+func mimeForExt(ext string) string {
+	ext = strings.ToLower(strings.TrimPrefix(ext, "."))
+	if ct, ok := extType[ext]; ok {
+		return ct
+	}
+	if ct := mime.TypeByExtension("." + ext); ct != "" {
+		return ct
+	}
+	return "application/octet-stream"
+}
+
+func baseMIME(ct string) string {
+	if i := strings.IndexByte(ct, ';'); i >= 0 {
+		ct = ct[:i]
+	}
+	return strings.ToLower(strings.TrimSpace(ct))
+}
+
+func sanitizeDisplayFilename(name, fallback string) string {
+	name = strings.ReplaceAll(strings.TrimSpace(name), "\\", "/")
+	name = path.Base(name)
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '"' || r == '<' || r == '>' {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == "/" {
+		return fallback
+	}
+	if runes := []rune(name); len(runes) > 120 {
+		ext := filepath.Ext(name)
+		if extRunes := []rune(ext); len(extRunes) < 20 {
+			stem := []rune(strings.TrimSuffix(name, ext))
+			keep := 120 - len(extRunes)
+			if keep < 1 {
+				keep = 1
+			}
+			if len(stem) > keep {
+				stem = stem[:keep]
+			}
+			return string(stem) + ext
+		}
+		return string(runes[:120])
+	}
+	return name
+}
+
+func detectAttachmentMeta(origName, partCT, kindHint string, head []byte) (ext, ct, kind string) {
+	pCT := baseMIME(partCT)
+	rawExt := strings.ToLower(strings.TrimPrefix(filepath.Ext(origName), "."))
+	if extSafeRe.MatchString(rawExt) {
+		ext = rawExt
+	}
+	sniff := baseMIME(http.DetectContentType(head))
+
+	// Resolve MIME type.
+	switch {
+	case strings.HasPrefix(pCT, "audio/"):
+		// Preserve browser MediaRecorder audio/webm even when sniffing says video/webm or octet-stream.
+		ct = pCT
+	case ext != "" && extType[ext] != "":
+		ct = extType[ext]
+		// If .webm was explicitly uploaded as video (not audio), preserve video/webm.
+		if ext == "webm" && strings.HasPrefix(pCT, "video/") && kindHint != "audio" {
+			ct = "video/webm"
+		}
+	case pCT != "" && pCT != "application/octet-stream":
+		ct = pCT
+	case ext != "":
+		if m := mime.TypeByExtension("." + ext); m != "" {
+			ct = m
+		}
+	}
+	if ct == "" {
+		if sniff != "" && sniff != "application/octet-stream" {
+			ct = sniff
+		} else {
+			ct = "application/octet-stream"
+		}
+	}
+	bm := baseMIME(ct)
+
+	// Fill extension when missing.
+	if ext == "" {
+		if e, ok := mimeToExt[bm]; ok {
+			ext = e
+		} else if exts, err := mime.ExtensionsByType(bm); err == nil && len(exts) > 0 {
+			cand := strings.ToLower(strings.TrimPrefix(exts[0], "."))
+			if extSafeRe.MatchString(cand) {
+				ext = cand
+			}
+		}
+	}
+	if ext == "" {
+		if kindHint == "audio" {
+			ext = "webm"
+		} else {
+			ext = "bin"
+		}
+	}
+
+	// Classify attachment kind.
+	switch {
+	case kindHint == "audio" || strings.HasPrefix(bm, "audio/") || audioExtSet[ext]:
+		kind = "audio"
+		if !strings.HasPrefix(bm, "audio/") {
+			if eCT, ok := extType[ext]; ok && strings.HasPrefix(eCT, "audio/") {
+				ct = eCT
+			} else {
+				ct = "audio/webm"
+			}
+		}
+	case imageExt[sniff] != "" && ext != "svg":
+		kind = "image"
+		ct = sniff
+		ext = imageExt[sniff]
+	default:
+		kind = "file"
+	}
+	return ext, ct, kind
+}
+
+func isUnsafeInlineType(ct, ext string) bool {
+	bm := baseMIME(ct)
+	switch ext {
+	case "html", "htm", "xhtml", "svg", "svgz", "js", "mjs", "cjs", "xml", "swf":
+		return true
+	}
+	return strings.Contains(bm, "html") ||
+		strings.Contains(bm, "svg") ||
+		strings.Contains(bm, "javascript") ||
+		strings.Contains(bm, "ecmascript") ||
+		strings.Contains(bm, "xml")
+}
 
 // sniffImage returns the extension of a supported raster image. SVG is refused on purpose: it
 // can carry scripts and would run on the panel's origin.
@@ -215,24 +437,221 @@ func (m *Module) handleUpload(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"url": url})
 }
 
+// storeAttachment saves an uploaded file or audio/voice recording using the configured note storage
+// backend (local / asset_source OSS / standalone S3) and returns the metadata to embed in Markdown.
+func (m *Module) storeAttachment(ctx context.Context, data []byte, origName, partCT, kindHint string) (UploadedAttachment, error) {
+	if len(data) == 0 {
+		return UploadedAttachment{}, errors.New("上传的文件为空")
+	}
+	head := data
+	if len(head) > 512 {
+		head = head[:512]
+	}
+	ext, ct, kind := detectAttachmentMeta(origName, partCT, kindHint, head)
+	fallback := "attachment." + ext
+	if kind == "audio" {
+		fallback = "voice." + ext
+	}
+	displayName := sanitizeDisplayFilename(origName, fallback)
+	storedName := assetName(data, ext)
+	ns, err := m.st.GetNotesSettings()
+	if err != nil {
+		return UploadedAttachment{}, err
+	}
+
+	var outURL string
+	switch ns.ImageStore.Type {
+	case store.ImageStoreAssetSource:
+		src, err := m.st.GetAssetSource(strings.TrimSpace(ns.ImageStore.AssetSourceID), true)
+		if err != nil {
+			return UploadedAttachment{}, fmt.Errorf("关联的素材中心存储源不存在或已删除，请在笔记设置中重新选择")
+		}
+		c, err := s3ClientFromAssetSource(src)
+		if err != nil {
+			return UploadedAttachment{}, err
+		}
+		key, err := resolveAssetSourceKey(src, ns.ImageStore.Prefix, storedName)
+		if err != nil {
+			return UploadedAttachment{}, err
+		}
+		if err := c.Put(ctx, key, data, ct); err != nil {
+			return UploadedAttachment{}, err
+		}
+		sum := sha256.Sum256(data)
+		assetKind := store.AssetKindFile
+		switch {
+		case kind == "image":
+			assetKind = store.AssetKindImage
+		case kind == "audio":
+			assetKind = store.AssetKindAudio
+		case strings.HasPrefix(baseMIME(ct), "video/"):
+			assetKind = store.AssetKindVideo
+		}
+		var w, h int
+		metaStatus := store.AssetMetaReady
+		if assetKind == store.AssetKindImage {
+			if cfg, _, decErr := image.DecodeConfig(bytes.NewReader(data)); decErr == nil {
+				w, h = cfg.Width, cfg.Height
+			} else {
+				metaStatus = store.AssetMetaPending
+			}
+		}
+		_, _, _ = m.st.UpsertAsset(store.Asset{
+			SourceID:    src.ID,
+			ObjectKey:   key,
+			Kind:        assetKind,
+			Title:       displayName,
+			Filename:    displayName,
+			MimeType:    ct,
+			SizeBytes:   int64(len(data)),
+			SHA256:      hex.EncodeToString(sum[:]),
+			Width:       w,
+			Height:      h,
+			AspectRatio: store.ClassifyAspectRatio(w, h),
+			LicenseType: store.AssetLicenseOwned,
+			Origin:      "notes",
+			MetaStatus:  metaStatus,
+		}, nil)
+		if m.Events != nil {
+			m.Events.Publish(events.Event{Type: events.TypeAssetsChanged, Source: "notes", Summary: "笔记上传附件已登记至素材中心"})
+		}
+		outURL = c.PublicURL(key)
+
+	case store.ImageStoreS3:
+		c, err := s3Client(ns.ImageStore)
+		if err != nil {
+			return UploadedAttachment{}, fmt.Errorf("存储配置不完整: %w", err)
+		}
+		key := expandPrefix(ns.ImageStore.Prefix, time.Now()) + storedName
+		if err := c.Put(ctx, key, data, ct); err != nil {
+			return UploadedAttachment{}, err
+		}
+		outURL = c.PublicURL(key)
+
+	default:
+		if err := os.MkdirAll(m.assetsDir, 0o700); err != nil {
+			return UploadedAttachment{}, err
+		}
+		p := filepath.Join(m.assetsDir, storedName)
+		if _, err := os.Stat(p); err != nil {
+			tmp, err := os.CreateTemp(m.assetsDir, ".upload-*")
+			if err != nil {
+				return UploadedAttachment{}, err
+			}
+			tmpPath := tmp.Name()
+			if _, wErr := tmp.Write(data); wErr != nil {
+				_ = tmp.Close()
+				_ = os.Remove(tmpPath)
+				return UploadedAttachment{}, wErr
+			}
+			if cErr := tmp.Close(); cErr != nil {
+				_ = os.Remove(tmpPath)
+				return UploadedAttachment{}, cErr
+			}
+			_ = os.Chmod(tmpPath, 0o600)
+			if rErr := os.Rename(tmpPath, p); rErr != nil {
+				_ = os.Remove(tmpPath)
+				return UploadedAttachment{}, rErr
+			}
+		}
+		outURL = localAssetPrefix + storedName
+	}
+
+	return UploadedAttachment{
+		URL:  outURL,
+		Name: displayName,
+		Size: int64(len(data)),
+		MIME: baseMIME(ct),
+		Kind: kind,
+	}, nil
+}
+
+// handleUploadFile handles general file and audio/voice uploads (up to 100 MB) for notes.
+func (m *Module) handleUploadFile(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxAttachmentBytes+(2<<20))
+	if err := r.ParseMultipartForm(16 << 20); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, fmt.Errorf("读取上传文件失败（单个文件不超过 100 MB）: %w", err))
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	f, hdr, err := r.FormFile("file")
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, fmt.Errorf("没有收到文件: %w", err))
+		return
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxAttachmentBytes+1))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if len(data) > maxAttachmentBytes {
+		httpx.WriteErr(w, http.StatusBadRequest, errors.New("文件不能超过 100 MB"))
+		return
+	}
+	origName := strings.TrimSpace(r.FormValue("filename"))
+	if origName == "" && hdr != nil {
+		origName = hdr.Filename
+	}
+	partCT := ""
+	if hdr != nil {
+		partCT = hdr.Header.Get("Content-Type")
+	}
+	kindHint := strings.TrimSpace(strings.ToLower(r.FormValue("kind")))
+	att, err := m.storeAttachment(r.Context(), data, origName, partCT, kindHint)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, att)
+}
+
 func (m *Module) handleAsset(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 	if !assetNameRe.MatchString(name) {
 		http.NotFound(w, r)
 		return
 	}
-	data, err := os.ReadFile(filepath.Join(m.assetsDir, name))
+	f, err := os.Open(filepath.Join(m.assetsDir, name))
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", extType[strings.TrimPrefix(filepath.Ext(name), ".")])
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
+	ct := mimeForExt(ext)
+	download := r.URL.Query().Get("download") == "1"
+	unsafeInline := isUnsafeInlineType(ct, ext)
+
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-	_, _ = w.Write(data)
+	// Uploaded files other than safe raster images are sandboxed so untrusted content can never script this origin.
+	if imageExt[baseMIME(ct)] == "" {
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'")
+	}
+	if unsafeInline {
+		ct = "application/octet-stream"
+		download = true
+	}
+	w.Header().Set("Content-Type", ct)
+	dlName := sanitizeDisplayFilename(r.URL.Query().Get("filename"), name)
+	if download {
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": dlName}))
+	} else if r.URL.Query().Get("filename") != "" {
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": dlName}))
+	}
+	// http.ServeContent handles Range requests (essential for seeking audio/video) and streaming.
+	http.ServeContent(w, r, "", st.ModTime(), f)
 }
 
-// localAssets lists the panel-hosted images a note references.
+// localAssets lists the panel-hosted assets (images, files, audio) a note references.
 func localAssets(content string) []string {
 	seen := map[string]bool{}
 	var out []string

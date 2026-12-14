@@ -50,6 +50,7 @@ export interface BoardQuotes {
   indices?: Quote[]
   status?: CNStatus
   route?: 'proxyd' | 'direct'
+  stale?: boolean
   errors?: string[]
   fetched_at: string
 }
@@ -315,8 +316,11 @@ export interface CryptoOverview {
   errors?: string[]
 }
 
+const MARKET_TIMEOUT_MS = 15_000
+
 export const marketApi = {
-  overview: <T,>(board: Board) => api<T>(`/api/market/overview?board=${board}`),
+  overview: <T,>(board: Board, fresh = false) =>
+    api<T>(`/api/market/overview?board=${board}${fresh ? '&fresh=1' : ''}`, { timeoutMs: 25_000 }),
   notes: (ref: string) => api<{ notes: LinkedNote[] }>(`/api/market/notes?ref=${encodeURIComponent(ref)}`),
   newNote: (b: { ref: string; note_id?: string; name?: string; code?: string; period?: string; price?: string; pct?: number }) =>
     api<{ note_id: string }>('/api/market/notes', { method: 'POST', body: JSON.stringify(b) }),
@@ -328,11 +332,21 @@ export const marketApi = {
   deleteAlert: (id: string) => api<{ ok: boolean }>(`/api/market/alerts/${id}`, { method: 'DELETE' }),
   detail: <T,>(section: DetailSection, ref: string, page = 1) => api<T>(`/api/market/detail/${section}?ref=${encodeURIComponent(ref)}${page > 1 ? `&page=${page}` : ''}`),
   members: (code: string) => api<{ code: string; items: Member[] }>(`/api/market/detail/members?code=${encodeURIComponent(code)}`),
-  board: (board: Board) => api<BoardQuotes>(`/api/market/quotes?board=${board}`),
-  quotes: (refs: string[]) => api<{ items: Quote[]; errors?: string[] }>(`/api/market/quotes?refs=${encodeURIComponent(refs.join(','))}`),
-  sparks: (refs: string[]) => api<{ series: Record<string, number[]> }>(`/api/market/sparks?refs=${encodeURIComponent(refs.join(','))}`),
+  board: (board: Board, opts?: { fresh?: boolean; signal?: AbortSignal }) =>
+    api<BoardQuotes>(`/api/market/quotes?board=${board}${opts?.fresh ? '&fresh=1' : ''}`, { timeoutMs: MARKET_TIMEOUT_MS, signal: opts?.signal }),
+  quotes: (refs: string[], fresh = false) =>
+    api<{ items: Quote[]; errors?: string[]; stale?: boolean }>(
+      `/api/market/quotes?refs=${encodeURIComponent(refs.join(','))}${fresh ? '&fresh=1' : ''}`,
+      { timeoutMs: MARKET_TIMEOUT_MS },
+    ),
+  sparks: (refs: string[], fresh = false) =>
+    api<{ series: Record<string, number[]> }>(
+      `/api/market/sparks?refs=${encodeURIComponent(refs.join(','))}${fresh ? '&fresh=1' : ''}`,
+      { timeoutMs: 20_000 },
+    ),
   search: (board: Board | 'all', q: string) => api<{ items: SearchItem[] }>(`/api/market/search?board=${board}&q=${encodeURIComponent(q)}`),
-  intraday: (ref: string) => api<Intraday>(`/api/market/intraday?ref=${encodeURIComponent(ref)}`),
+  intraday: (ref: string, fresh = false) =>
+    api<Intraday>(`/api/market/intraday?ref=${encodeURIComponent(ref)}${fresh ? '&fresh=1' : ''}`, { timeoutMs: MARKET_TIMEOUT_MS }),
   kline: (ref: string, period: string, before?: number) =>
     api<KlineResult>(`/api/market/kline?ref=${encodeURIComponent(ref)}&period=${period}${before ? `&before=${before}` : ''}`),
   watchlist: (board?: Board) => api<{ items: Watch[] }>(`/api/market/watchlist${board ? `?board=${board}` : ''}`),
@@ -575,10 +589,15 @@ interface BoardState {
   moves: Moves
 }
 
+const localDay = (ms: number) => {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+}
+
 /**
  * One poller per board shared by every subscriber (home cards, ticker bar, 行情 page): it runs
  * while anyone is subscribed and the tab is visible, every 3 s while prices move (A 股 in
- * session, crypto always), once a minute otherwise.
+ * session, crypto always), every 5 s while recovering from stale/error responses, once a minute otherwise.
  */
 class BoardStore {
   state: BoardState = { data: null, error: '', loading: false, moves: {} }
@@ -588,10 +607,25 @@ class BoardStore {
   private seq = 0
   private timer: ReturnType<typeof setTimeout> | null = null
   private debounce: ReturnType<typeof setTimeout> | null = null
+  private abort: AbortController | null = null
   private lastLoad = 0
+  private lastDay = ''
 
   constructor(private board: Board) {
-    subscribePageVisibility(() => this.schedule(0))
+    subscribePageVisibility(() => {
+      if (isPageHidden()) this.schedule()
+      else this.wake()
+    })
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', () => this.wake())
+      window.addEventListener('focus', () => {
+        if (!this.subs || isPageHidden()) return
+        const now = Date.now()
+        if (!this.lastLoad || now - this.lastLoad >= 5000 || localDay(now) !== this.lastDay) {
+          this.wake()
+        }
+      })
+    }
   }
 
   private set(p: Partial<BoardState>) {
@@ -607,7 +641,9 @@ class BoardStore {
   get = () => this.state
 
   private get interval() {
-    return this.board === 'crypto' || isLive(this.state.data?.status) ? 3000 : 60000
+    if (this.board === 'crypto' || isLive(this.state.data?.status)) return 3000
+    if (this.state.data?.stale || this.state.error || this.state.data?.errors?.length) return 5000
+    return 60000
   }
 
   /** (Re)arms the poll: `delay` ms from now, or the regular interval if omitted. */
@@ -619,15 +655,29 @@ class BoardStore {
     this.timer = setTimeout(() => this.load(), wait)
   }
 
+  /** Triggers an immediate refresh on wake-up, reconnect, or day rollover, cancelling any stuck request. */
+  private wake() {
+    if (!this.subs || isPageHidden()) return
+    this.schedule(0)
+  }
+
   acquire() {
     this.subs++
-    if (this.subs === 1) this.schedule()
-    else if (!this.state.data && !this.state.loading) this.schedule(0)
+    const now = Date.now()
+    const dayChanged = !!this.lastDay && localDay(now) !== this.lastDay
+    if (this.subs === 1) this.schedule(dayChanged ? 0 : undefined)
+    else if ((!this.state.data && !this.state.loading) || dayChanged || (this.lastLoad > 0 && now - this.lastLoad >= 10000)) {
+      this.schedule(0)
+    }
   }
 
   release() {
     this.subs = Math.max(0, this.subs - 1)
-    if (!this.subs) this.schedule()
+    if (!this.subs) {
+      this.abort?.abort()
+      this.abort = null
+      this.schedule()
+    }
   }
 
   /** Coalesces bursts of watchlist events into one refresh. */
@@ -639,12 +689,17 @@ class BoardStore {
     }, 200)
   }
 
-  load = async () => {
+  load = async (fresh = false) => {
+    this.abort?.abort()
+    const ctl = new AbortController()
+    this.abort = ctl
     const my = ++this.seq
-    this.lastLoad = Date.now()
+    const started = Date.now()
+    this.lastLoad = started
+    this.lastDay = localDay(started)
     this.set({ loading: true })
     try {
-      const d = await marketApi.board(this.board)
+      const d = await marketApi.board(this.board, { fresh, signal: ctl.signal })
       if (my !== this.seq) return
       const now = Date.now()
       const next: Moves = {}
@@ -659,14 +714,17 @@ class BoardStore {
         error: d.items.every((q) => !q.price) && d.errors?.length ? d.errors.join('；') : '',
       })
     } catch (e: any) {
-      if (my === this.seq) this.set({ error: e?.message || '请求失败' })
+      if (my === this.seq && !ctl.signal.aborted) this.set({ error: e?.message || '请求失败' })
     } finally {
       if (my === this.seq) {
+        if (this.abort === ctl) this.abort = null
         this.set({ loading: false })
         this.schedule()
       }
     }
   }
+
+  reload = () => this.load(true)
 }
 
 const stores: Partial<Record<Board, BoardStore>> = {}
@@ -685,28 +743,46 @@ export function useBoardQuotes(board: Board, active: boolean) {
     if (m.type !== 'market.changed' || !active) return
     store.invalidate()
   })
-  return { data: st.data, error: st.error, loading: st.loading, moves: st.moves, reload: store.load }
+  return { data: st.data, error: st.error, loading: st.loading, moves: st.moves, reload: store.reload }
 }
 
-/** Small price series for the visible rows, refreshed every minute. */
-export function useSparks(refs: string[], active: boolean): Record<string, number[]> {
+/** Small price series for the visible rows, refreshed every minute and whenever `refreshKey` or `freshTick` changes. */
+export function useSparks(refs: string[], active: boolean, refreshKey?: string, freshTick = 0): Record<string, number[]> {
   const [series, setSeries] = useState<Record<string, number[]>>({})
   const key = refs.join(',')
   const visible = usePageVisible()
+  const prevFreshTick = useRef(freshTick)
   useEffect(() => {
     if (!active || !visible || !key) return
     let alive = true
-    const load = () =>
-      marketApi.sparks(key.split(',')).then(
-        (r) => alive && setSeries((s) => ({ ...s, ...r.series })),
+    const forceFirst = freshTick > 0 && prevFreshTick.current !== freshTick
+    prevFreshTick.current = freshTick
+    let first = true
+    const requested = key.split(',')
+    const load = () => {
+      const fresh = first && forceFirst
+      first = false
+      return marketApi.sparks(requested, fresh).then(
+        (r) => {
+          if (!alive) return
+          setSeries((s) => {
+            const next = { ...s }
+            for (const ref of requested) {
+              if (r.series[ref]?.length) next[ref] = r.series[ref]
+              else delete next[ref]
+            }
+            return next
+          })
+        },
         () => {},
       )
+    }
     const stop = startPolling(load, 60000)
     return () => {
       alive = false
       stop()
     }
-  }, [key, active, visible])
+  }, [key, active, visible, refreshKey, freshTick])
   return series
 }
 

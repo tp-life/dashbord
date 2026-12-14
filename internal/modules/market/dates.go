@@ -162,7 +162,7 @@ func (c *marketCalendar) CalendarItems(from, to time.Time) ([]schedule.ExternalI
 			continue
 		}
 		v, at := c.m.cache.peek("corp:" + r.Raw)
-		if v == nil || time.Since(at) > corpTTL {
+		if v == nil || elapsedSince(at, time.Now()) > corpTTL {
 			stale = append(stale, w)
 		}
 		evs, _ := v.([]CorpEvent)

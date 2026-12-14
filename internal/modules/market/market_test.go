@@ -5,10 +5,14 @@ import (
 	"dashbord/internal/store"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 )
 
 func TestParseRef(t *testing.T) {
@@ -379,6 +383,152 @@ func TestNormalizeNotePeriod(t *testing.T) {
 	}
 	if got := normalizeNotePeriod("bad", cr); got != "intraday" {
 		t.Fatalf("cr bad = %q, want intraday", got)
+	}
+}
+
+func TestCacheSessionTagAndWallClock(t *testing.T) {
+	c := newCache()
+	now := time.Date(2026, 12, 13, 15, 5, 0, 0, shanghai)
+	c.now = func() time.Time { return now }
+
+	calls := 0
+	fetch := func() (any, error) {
+		calls++
+		return calls, nil
+	}
+
+	// Cached under yesterday's closed tag with a 10m TTL.
+	tag1 := sessionTag(now, exCN, statusClosed)
+	v, _, stale, err := c.getTag("overview:cn", tag1, 10*time.Minute, fetch)
+	if err != nil || stale || v != 1 || calls != 1 {
+		t.Fatalf("first fetch: v=%v stale=%v err=%v calls=%d", v, stale, err, calls)
+	}
+
+	// Same tag within TTL hits cache.
+	now = now.Add(2 * time.Minute)
+	v, _, _, _ = c.getTag("overview:cn", tag1, 10*time.Minute, fetch)
+	if v != 1 || calls != 1 {
+		t.Fatalf("same tag should hit cache: v=%v calls=%d", v, calls)
+	}
+
+	// Crossing midnight changes sessionTag -> immediate refresh even if wall clock moved only 1m.
+	now = time.Date(2026, 12, 14, 0, 1, 0, 0, shanghai)
+	tag2 := sessionTag(now, exCN, statusPre)
+	v, _, stale, err = c.getTag("overview:cn", tag2, 10*time.Minute, fetch)
+	if err != nil || stale || v != 2 || calls != 2 {
+		t.Fatalf("day rollover should refresh immediately: v=%v stale=%v err=%v calls=%d", v, stale, err, calls)
+	}
+
+	// Session phase change (pre -> open) within same day & TTL also refreshes immediately.
+	now = time.Date(2026, 12, 14, 9, 30, 0, 0, shanghai)
+	tag3 := sessionTag(now, exCN, statusOpen)
+	v, _, _, _ = c.getTag("overview:cn", tag3, 10*time.Minute, fetch)
+	if v != 3 || calls != 3 {
+		t.Fatalf("session transition should refresh immediately: v=%v calls=%d", v, calls)
+	}
+
+	// elapsedSince handles wall-clock forward jump across system sleep.
+	beforeSleep := time.Now()
+	afterSleep := beforeSleep.Round(0).Add(9 * time.Hour)
+	if got := elapsedSince(beforeSleep, afterSleep); got < 8*time.Hour {
+		t.Fatalf("elapsedSince across sleep = %v, want >= 8h", got)
+	}
+}
+
+func TestCNClientRetryAndPrimaryBreakerReset(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if n == 1 {
+			// Simulate a stale keep-alive socket reset on first attempt.
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				http.Error(w, "no hijack", http.StatusInternalServerError)
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err == nil {
+				conn.Close()
+			}
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	c := newCNClient()
+	body, err := c.get(context.Background(), srv.URL, false)
+	if err != nil || string(body) != "ok" {
+		t.Fatalf("expected transparent retry after dead socket, got body=%q err=%v", body, err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("hits = %d, want 2", hits.Load())
+	}
+
+	// Primary breaker resets cleanly on manual refresh.
+	host := hostOf(srv.URL)
+	c.primaryBreaker().recordFail(host)
+	c.primaryBreaker().recordFail(host)
+	c.primaryBreaker().recordFail(host)
+	if c.primaryBreaker().allow(host) {
+		t.Fatal("primary breaker should be open after 3 consecutive fails")
+	}
+	c.resetPrimaryBreakers()
+	if !c.primaryBreaker().allow(host) {
+		t.Fatal("resetPrimaryBreakers should immediately re-allow host")
+	}
+}
+
+func TestFreshQuotesAndNoStoreHeader(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		price := "3200.00"
+		if n >= 2 {
+			price = "3300.00"
+		}
+		f := make([]string, 62)
+		f[1], f[2], f[3], f[4], f[5] = "上证指数", "000001", price, "3190.00", "3195.00"
+		f[30], f[31], f[32], f[61] = "20261214100000", "10.00", "0.31", "ZS"
+		_, _ = w.Write([]byte(`v_sh000001="` + strings.Join(f, "~") + `";`))
+	}))
+	defer srv.Close()
+
+	origURL := tencentQuoteURL
+	tencentQuoteURL = srv.URL + "/q="
+	defer func() { tencentQuoteURL = origURL }()
+
+	m := New(nil, nil)
+	r := chi.NewRouter()
+	m.Mount(r)
+
+	req1 := httptest.NewRequest(http.MethodGet, "/market/quotes?refs=cn:sh000001", nil)
+	rec1 := httptest.NewRecorder()
+	r.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec1.Code)
+	}
+	if cc := rec1.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", cc)
+	}
+	if !strings.Contains(rec1.Body.String(), "3200") {
+		t.Fatalf("first body = %s", rec1.Body.String())
+	}
+
+	// Within quoteTTL, normal request hits cache (still 3200).
+	req2 := httptest.NewRequest(http.MethodGet, "/market/quotes?refs=cn:sh000001", nil)
+	rec2 := httptest.NewRecorder()
+	r.ServeHTTP(rec2, req2)
+	if hits.Load() != 1 || !strings.Contains(rec2.Body.String(), "3200") {
+		t.Fatalf("cached request: hits=%d body=%s", hits.Load(), rec2.Body.String())
+	}
+
+	// Manual fresh=1 bypasses cache and fetches latest 3300 immediately.
+	req3 := httptest.NewRequest(http.MethodGet, "/market/quotes?refs=cn:sh000001&fresh=1", nil)
+	rec3 := httptest.NewRecorder()
+	r.ServeHTTP(rec3, req3)
+	if hits.Load() != 2 || !strings.Contains(rec3.Body.String(), "3300") {
+		t.Fatalf("fresh request: hits=%d body=%s", hits.Load(), rec3.Body.String())
 	}
 }
 

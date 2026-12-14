@@ -39,7 +39,9 @@ func (c *cnClient) sinaGet(ctx context.Context, u string, gbk bool) ([]byte, err
 	req.Header.Set("Referer", "https://finance.sina.com.cn/")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		c.breaker.recordFail(host)
+		if ctx.Err() == nil {
+			c.breaker.recordFail(host)
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
@@ -55,7 +57,9 @@ func (c *cnClient) sinaGet(ctx context.Context, u string, gbk bool) ([]byte, err
 	}
 	body, err := io.ReadAll(r)
 	if err != nil {
-		c.breaker.recordFail(host)
+		if ctx.Err() == nil {
+			c.breaker.recordFail(host)
+		}
 		return nil, err
 	}
 	c.breaker.recordOK(host)
