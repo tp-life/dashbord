@@ -185,7 +185,7 @@ func GenerateCandidateCards(ctx context.Context, aiSvc *ai.Service, title, text 
 %s`, maxCards, title, text)
 
 	res, err := aiSvc.Stream(ctx, ai.Request{
-		System: "你是严谨的间隔重复学习卡片专家。严格输出合法 JSON 数组。",
+		System:   "你是严谨的间隔重复学习卡片专家。严格输出合法 JSON 数组。",
 		Messages: []ai.Message{{Role: "user", Content: prompt}},
 	}, nil)
 	if err != nil {

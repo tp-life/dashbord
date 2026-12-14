@@ -23,9 +23,9 @@ const longOp = 3*time.Minute + 15*time.Second
 
 // param kinds accepted in relayed paths.
 const (
-	pName   = "name"   // free text, path-escaped
-	pIndex  = "index"  // non-negative integer
-	pID     = "id"     // opaque id: [A-Za-z0-9_.-]
+	pName     = "name"     // free text, path-escaped
+	pIndex    = "index"    // non-negative integer
+	pID       = "id"       // opaque id: [A-Za-z0-9_.-]
 	pModule   = "module"   // proxyd module id
 	pProtocol = "protocol" // remote desktop protocol
 )

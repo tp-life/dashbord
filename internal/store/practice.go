@@ -66,11 +66,11 @@ type PracticeAnswer struct {
 
 // PracticeProblemFlags controls per-problem review flags (synced, keyed by slug).
 type PracticeProblemFlags struct {
-	Slug          string `json:"slug"`
-	Suspended     bool   `json:"suspended"`
-	Mastered      bool   `json:"mastered"`
-	UnorderedCmp  bool   `json:"unordered_cmp"`
-	UpdatedAt     int64  `json:"updated_at"`
+	Slug         string `json:"slug"`
+	Suspended    bool   `json:"suspended"`
+	Mastered     bool   `json:"mastered"`
+	UnorderedCmp bool   `json:"unordered_cmp"`
+	UpdatedAt    int64  `json:"updated_at"`
 }
 
 // PracticeList is a curated or user-created problem list (only kind="custom" is synced).
@@ -144,13 +144,13 @@ type PracticeCardReview struct {
 
 // PracticeSettings stores portable study preferences (synced).
 type PracticeSettings struct {
-	DailyCount      int    `json:"daily_count"`      // 1-3
-	DifficultyPref  string `json:"difficulty_pref"`  // balanced | easy | medium | hard
+	DailyCount      int    `json:"daily_count"`     // 1-3
+	DifficultyPref  string `json:"difficulty_pref"` // balanced | easy | medium | hard
 	IncludeReview   bool   `json:"include_review"`
-	ShowInCalendar  bool   `json:"show_in_calendar"` // default false
-	DailyNewCards   int    `json:"daily_new_cards"`  // default 10
+	ShowInCalendar  bool   `json:"show_in_calendar"`  // default false
+	DailyNewCards   int    `json:"daily_new_cards"`   // default 10
 	DailyMaxReviews int    `json:"daily_max_reviews"` // default 50
-	RunTimeoutSec   int    `json:"run_timeout_sec"`  // default 2
+	RunTimeoutSec   int    `json:"run_timeout_sec"`   // default 2
 }
 
 // PracticeLocalSettings stores machine-local paths (explicitly excluded from sync).

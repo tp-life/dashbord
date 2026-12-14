@@ -79,21 +79,21 @@ type Entrypoint struct {
 }
 
 type CallEdge struct {
-	Caller      string `json:"caller"` // pkg.Func or pkg.Type.Method
-	CallerFile  string `json:"caller_file"`
-	CallerLine  int    `json:"caller_line"`
-	Callee      string `json:"callee"`
-	ViaIface    bool   `json:"via_interface"`
+	Caller     string `json:"caller"` // pkg.Func or pkg.Type.Method
+	CallerFile string `json:"caller_file"`
+	CallerLine int    `json:"caller_line"`
+	Callee     string `json:"callee"`
+	ViaIface   bool   `json:"via_interface"`
 }
 
 type SymbolDef struct {
-	Name   string `json:"name"`
-	Full   string `json:"full"`
-	Kind   string `json:"kind"` // func | method | type | interface
-	Pkg    string `json:"pkg"`
-	File   string `json:"file"`
-	Line   int    `json:"line"`
-	End    int    `json:"end_line"`
+	Name string `json:"name"`
+	Full string `json:"full"`
+	Kind string `json:"kind"` // func | method | type | interface
+	Pkg  string `json:"pkg"`
+	File string `json:"file"`
+	Line int    `json:"line"`
+	End  int    `json:"end_line"`
 }
 
 type FileNode struct {
@@ -333,9 +333,12 @@ func AnalyzeRepo(repoDir, subdir string) (*AnalysisResult, error) {
 	// Collect package stats, dependency graph, types, methods, entrypoints, symbols, and call edges.
 	inbound := map[string]int{}
 	identRefs := map[string]int{}
-	ifaceMethods := map[string]map[string]bool{}   // "pkg.Iface" -> set of method names
+	ifaceMethods := map[string]map[string]bool{}    // "pkg.Iface" -> set of method names
 	concreteMethods := map[string]map[string]bool{} // "pkg.Type" -> set of method names
-	typeLoc := map[string]struct{ pkg, name, file string; line int }{}
+	typeLoc := map[string]struct {
+		pkg, name, file string
+		line            int
+	}{}
 	typeIndex := map[string]*TypeInfo{}
 	filePkgMap := map[string]string{}
 
@@ -404,7 +407,10 @@ func AnalyzeRepo(repoDir, subdir string) (*AnalysisResult, error) {
 							}
 						}
 						key := ip + "." + ts.Name.Name
-						typeLoc[key] = struct{ pkg, name, file string; line int }{ip, ts.Name.Name, rel, pos.Line}
+						typeLoc[key] = struct {
+							pkg, name, file string
+							line            int
+						}{ip, ts.Name.Name, rel, pos.Line}
 						if ast.IsExported(ts.Name.Name) {
 							ti := &TypeInfo{Pkg: ip, Name: ts.Name.Name, Kind: kind, File: rel, Line: pos.Line, Methods: []string{}}
 							typeIndex[key] = ti

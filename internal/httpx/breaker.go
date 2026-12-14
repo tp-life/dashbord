@@ -12,11 +12,11 @@ var ErrCircuitOpen = errors.New("数据源暂时熔断")
 
 // BreakerStatus summarizes the runtime health of one tracked key.
 type BreakerStatus struct {
-	Fails      int        `json:"fails"`
-	Open       bool       `json:"open"`
-	OpenUntil  *time.Time `json:"open_until,omitempty"`
-	LastOKAt   *time.Time `json:"last_ok_at,omitempty"`
-	LastError  string     `json:"last_error,omitempty"`
+	Fails     int        `json:"fails"`
+	Open      bool       `json:"open"`
+	OpenUntil *time.Time `json:"open_until,omitempty"`
+	LastOKAt  *time.Time `json:"last_ok_at,omitempty"`
+	LastError string     `json:"last_error,omitempty"`
 }
 
 // HostBreaker tracks consecutive failures per upstream host or source ID with optional

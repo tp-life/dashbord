@@ -19,10 +19,12 @@ import (
 
 type stubMod struct{ id string }
 
-func (s stubMod) ID() string              { return s.id }
-func (s stubMod) Manifest() module.Manifest { return module.Manifest{ID: s.id, Title: s.id, Kind: module.KindBuiltin, Enabled: true, State: "ok"} }
-func (s stubMod) Mount(chi.Router)        {}
-func (s stubMod) Close() error            { return nil }
+func (s stubMod) ID() string { return s.id }
+func (s stubMod) Manifest() module.Manifest {
+	return module.Manifest{ID: s.id, Title: s.id, Kind: module.KindBuiltin, Enabled: true, State: "ok"}
+}
+func (s stubMod) Mount(chi.Router) {}
+func (s stubMod) Close() error     { return nil }
 
 func TestDefaultHomeOrderPersistsMarketHKAndUSInSide(t *testing.T) {
 	dir := t.TempDir()

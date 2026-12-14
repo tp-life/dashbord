@@ -72,16 +72,16 @@ type RSSArticle struct {
 	PublishedAt *time.Time `json:"published_at,omitempty"`
 	// SortAt orders the list: the publish time, or the time first seen when it is missing or in
 	// the future.
-	SortAt      time.Time `json:"sort_at"`
-	Image       string    `json:"image,omitempty"`
-	Audio       string    `json:"audio,omitempty"`
-	MediaKind   string    `json:"media_kind,omitempty"` // "" | "video"
-	VideoID     string    `json:"video_id,omitempty"`   // "youtube:<id>" | "bilibili:<BV...>"
-	DurationS   int       `json:"duration_s,omitempty"`
-	Summary     string    `json:"summary"`
-	Content     string    `json:"content,omitempty"`
-	FullContent string    `json:"full_content,omitempty"`
-	FullError   string    `json:"full_error,omitempty"`
+	SortAt      time.Time  `json:"sort_at"`
+	Image       string     `json:"image,omitempty"`
+	Audio       string     `json:"audio,omitempty"`
+	MediaKind   string     `json:"media_kind,omitempty"` // "" | "video"
+	VideoID     string     `json:"video_id,omitempty"`   // "youtube:<id>" | "bilibili:<BV...>"
+	DurationS   int        `json:"duration_s,omitempty"`
+	Summary     string     `json:"summary"`
+	Content     string     `json:"content,omitempty"`
+	FullContent string     `json:"full_content,omitempty"`
+	FullError   string     `json:"full_error,omitempty"`
 	Read        bool       `json:"read"`
 	Starred     bool       `json:"starred"`
 	Later       bool       `json:"later"`

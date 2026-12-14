@@ -44,14 +44,14 @@ type CodelabRepoLocal struct {
 
 // CodelabMap stores an AI-generated architecture map keyed deterministically by (repo, commit).
 type CodelabMap struct {
-	ID         string `json:"id"`
-	RepoID     string `json:"repo_id"`
-	Commit     string `json:"commit"`
-	OneLiner   string `json:"one_liner"`
-	SummaryMD  string `json:"summary_md"`
-	Mermaid    string `json:"mermaid"`
-	Model      string `json:"model"`
-	CreatedAt  int64  `json:"created_at"`
+	ID        string `json:"id"`
+	RepoID    string `json:"repo_id"`
+	Commit    string `json:"commit"`
+	OneLiner  string `json:"one_liner"`
+	SummaryMD string `json:"summary_md"`
+	Mermaid   string `json:"mermaid"`
+	Model     string `json:"model"`
+	CreatedAt int64  `json:"created_at"`
 }
 
 type CodelabRouteStep struct {

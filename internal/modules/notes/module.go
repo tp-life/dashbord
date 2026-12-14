@@ -380,10 +380,10 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	// Moving an unlocked note (or a subtree containing unlocked descendants) under a locked
 	// ancestor requires unlocking that ancestor so the moved unlocked pages can be sealed too.
 	var (
-		moveKey     []byte
-		moveLock    *store.NoteLock
-		moveTok     string
-		moveToSeal  []*store.Note
+		moveKey    []byte
+		moveLock   *store.NoteLock
+		moveTok    string
+		moveToSeal []*store.Note
 	)
 	if p.ParentID != nil && *p.ParentID != cur.ParentID && *p.ParentID != "" {
 		anc, err := m.st.FindLockedAncestor(*p.ParentID)

@@ -34,13 +34,13 @@ type NoteSink interface {
 // Module implements the Learning (Practice) built-in module:
 // LeetCode problems + local Go runner + SM-2 review + Knowledge Cards + Mock Interviews.
 type Module struct {
-	Store    *store.Store
-	Events   *events.Bus
-	AI       *ai.Service
-	Notes    NoteSink
-	LC       *LeetCodeClient
-	DataDir  string
-	Now      func() time.Time
+	Store   *store.Store
+	Events  *events.Bus
+	AI      *ai.Service
+	Notes   NoteSink
+	LC      *LeetCodeClient
+	DataDir string
+	Now     func() time.Time
 }
 
 func New(st *store.Store, bus *events.Bus, aiSvc *ai.Service, noteSink NoteSink, dataDir string) *Module {
@@ -1475,12 +1475,12 @@ func (m *Module) handleStats(w http.ResponseWriter, r *http.Request) {
 		cardMap[c.ID] = c
 	}
 	type deckStat struct {
-		DeckID     string  `json:"deck_id"`
-		Name       string  `json:"name"`
-		CardCount  int     `json:"card_count"`
-		Reviews    int     `json:"reviews"`
-		Lapses     int     `json:"lapses"`
-		LapseRate  float64 `json:"lapse_rate"`
+		DeckID    string  `json:"deck_id"`
+		Name      string  `json:"name"`
+		CardCount int     `json:"card_count"`
+		Reviews   int     `json:"reviews"`
+		Lapses    int     `json:"lapses"`
+		LapseRate float64 `json:"lapse_rate"`
 	}
 	dMap := map[string]*deckStat{}
 	for _, d := range decks {
@@ -1552,18 +1552,18 @@ func (m *Module) handleStats(w http.ResponseWriter, r *http.Request) {
 
 	dueProbs, dueCards := m.countDue(now)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"streak":           m.computeStreak(now),
-		"total_attempts":   len(attempts),
-		"solved_problems":  len(solvedSlugs),
-		"difficulty":       diffCounts,
-		"due_problems":     dueProbs,
-		"due_cards":        dueCards,
-		"heatmap":          heatmap,
-		"tag_mastery":      m.computeTagMastery(problems, attempts, now),
-		"deck_stats":       deckStats,
-		"hardest_cards":    hardCards,
-		"total_cards":      len(cards),
-		"total_card_revs":  len(reviews),
+		"streak":          m.computeStreak(now),
+		"total_attempts":  len(attempts),
+		"solved_problems": len(solvedSlugs),
+		"difficulty":      diffCounts,
+		"due_problems":    dueProbs,
+		"due_cards":       dueCards,
+		"heatmap":         heatmap,
+		"tag_mastery":     m.computeTagMastery(problems, attempts, now),
+		"deck_stats":      deckStats,
+		"hardest_cards":   hardCards,
+		"total_cards":     len(cards),
+		"total_card_revs": len(reviews),
 	})
 }
 
@@ -1831,14 +1831,14 @@ func (m *Module) handleReviewCard(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleGenerateCards(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Title      string `json:"title"`
-		Text       string `json:"text"`
-		DeckID     string `json:"deck_id"`
-		SourceKind string `json:"source_kind"`
-		SourceID   string `json:"source_id"`
-		SourceURL  string `json:"source_url"`
-		MaxCards   int    `json:"max_cards"`
-		SavePending bool  `json:"save_pending"`
+		Title       string `json:"title"`
+		Text        string `json:"text"`
+		DeckID      string `json:"deck_id"`
+		SourceKind  string `json:"source_kind"`
+		SourceID    string `json:"source_id"`
+		SourceURL   string `json:"source_url"`
+		MaxCards    int    `json:"max_cards"`
+		SavePending bool   `json:"save_pending"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Text) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "内容不能为空"})

@@ -205,11 +205,13 @@ type fakeSniffProvider struct {
 	spec *launchSpec
 }
 
-func (f fakeSniffProvider) Kind() string                                                 { return f.kind }
-func (f fakeSniffProvider) Available() bool                                              { return true }
-func (f fakeSniffProvider) Discover(context.Context, string) ([]Candidate, error)        { return nil, nil }
-func (f fakeSniffProvider) Status(context.Context, *store.LocalService) (*Status, error) { return f.st, nil }
-func (f fakeSniffProvider) Control(context.Context, *store.LocalService, string) error   { return nil }
+func (f fakeSniffProvider) Kind() string                                          { return f.kind }
+func (f fakeSniffProvider) Available() bool                                       { return true }
+func (f fakeSniffProvider) Discover(context.Context, string) ([]Candidate, error) { return nil, nil }
+func (f fakeSniffProvider) Status(context.Context, *store.LocalService) (*Status, error) {
+	return f.st, nil
+}
+func (f fakeSniffProvider) Control(context.Context, *store.LocalService, string) error { return nil }
 func (f fakeSniffProvider) Logs(context.Context, *store.LocalService, bool, int) (io.ReadCloser, error) {
 	return nil, nil
 }

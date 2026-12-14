@@ -42,15 +42,15 @@ type WhatNowRequest struct {
 
 // WhatNowOption is one actionable suggestion for right now.
 type WhatNowOption struct {
-	Title       string `json:"title"`
-	FirstStep   string `json:"first_step"`
-	EstMinutes  int    `json:"est_minutes"`
-	Reason      string `json:"reason"`
-	GoalID      string `json:"goal_id,omitempty"`
-	GoalTitle   string `json:"goal_title,omitempty"`
-	SourceKind  string `json:"source_kind"`
-	SourceID    string `json:"source_id,omitempty"`
-	TodoID      string `json:"todo_id,omitempty"`
+	Title      string `json:"title"`
+	FirstStep  string `json:"first_step"`
+	EstMinutes int    `json:"est_minutes"`
+	Reason     string `json:"reason"`
+	GoalID     string `json:"goal_id,omitempty"`
+	GoalTitle  string `json:"goal_title,omitempty"`
+	SourceKind string `json:"source_kind"`
+	SourceID   string `json:"source_id,omitempty"`
+	TodoID     string `json:"todo_id,omitempty"`
 }
 
 // WhatNowResponse returns the top action plus up to 2 alternatives.
@@ -242,9 +242,9 @@ func (m *Module) GenerateDailyPlan(ctx context.Context, req GeneratePlanRequest)
 }
 
 type aiDailyPlanJSON struct {
-	Summary         string `json:"summary"`
-	FocusNote       string `json:"focus_note"`
-	Items           []struct {
+	Summary   string `json:"summary"`
+	FocusNote string `json:"focus_note"`
+	Items     []struct {
 		Title       string `json:"title"`
 		Description string `json:"description"`
 		IsTop       bool   `json:"is_top"`

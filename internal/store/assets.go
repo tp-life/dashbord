@@ -1784,20 +1784,29 @@ func (s *Store) GetAssetCounts() (AssetCounts, error) {
 }
 
 // ListAssetObjectKeysBySource returns existing active object_keys -> etag for a source (for incremental scans).
-func (s *Store) ListAssetKeysBySource(sourceID string) (map[string]struct{ ID, ETag string; Size int64 }, error) {
+func (s *Store) ListAssetKeysBySource(sourceID string) (map[string]struct {
+	ID, ETag string
+	Size     int64
+}, error) {
 	rows, err := s.db.Query(`SELECT id, object_key, etag, size_bytes FROM assets WHERE source_id=? AND trashed_at IS NULL`, sourceID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]struct{ ID, ETag string; Size int64 }{}
+	out := map[string]struct {
+		ID, ETag string
+		Size     int64
+	}{}
 	for rows.Next() {
 		var id, key, etag string
 		var sz int64
 		if err := rows.Scan(&id, &key, &etag, &sz); err != nil {
 			return nil, err
 		}
-		out[key] = struct{ ID, ETag string; Size int64 }{ID: id, ETag: etag, Size: sz}
+		out[key] = struct {
+			ID, ETag string
+			Size     int64
+		}{ID: id, ETag: etag, Size: sz}
 	}
 	return out, rows.Err()
 }

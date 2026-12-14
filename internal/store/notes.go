@@ -50,9 +50,9 @@ type NotePublishTarget struct {
 
 // NotePatch updates the non-nil fields of a note.
 type NotePatch struct {
-	Title    *string `json:"title"`
-	Icon     *string `json:"icon"`
-	Content  *string `json:"content"`
+	Title     *string `json:"title"`
+	Icon      *string `json:"icon"`
+	Content   *string `json:"content"`
 	Pinned    *bool   `json:"pinned"`
 	ParentID  *string `json:"parent_id"`
 	AIExclude *bool   `json:"ai_exclude"`
@@ -912,12 +912,12 @@ func (s *Store) SetNoteAIExclude(id string, exclude bool) (*Note, int, error) {
 	if n.AIExclude != exclude {
 		n.AIExclude = exclude
 		now := time.Now().UTC()
-	// Guarantee UpdatedAt advances by at least 1ms so optimistic-concurrency checks (sameVersion at
-	// millisecond precision) never treat back-to-back sub-millisecond writes as the same version.
-	if !now.Truncate(time.Millisecond).After(n.UpdatedAt.Truncate(time.Millisecond)) {
-		now = n.UpdatedAt.Truncate(time.Millisecond).Add(time.Millisecond)
-	}
-	n.UpdatedAt = now
+		// Guarantee UpdatedAt advances by at least 1ms so optimistic-concurrency checks (sameVersion at
+		// millisecond precision) never treat back-to-back sub-millisecond writes as the same version.
+		if !now.Truncate(time.Millisecond).After(n.UpdatedAt.Truncate(time.Millisecond)) {
+			now = n.UpdatedAt.Truncate(time.Millisecond).Add(time.Millisecond)
+		}
+		n.UpdatedAt = now
 		if _, err := s.db.Exec(`UPDATE notes SET ai_exclude=?, updated_at=? WHERE id=?`, exclude, n.UpdatedAt, id); err != nil {
 			return nil, 0, err
 		}

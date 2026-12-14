@@ -45,7 +45,7 @@ type Module struct {
 	// PublicOnly, when returning true, blocks loopback/private/metadata outbound fetches (server mode).
 	PublicOnly func() bool
 	client     *http.Client
-	qiaomu        *qiaomuClient
+	qiaomu     *qiaomuClient
 
 	// Optional endpoint override for tests (default to official origin when empty).
 	youtubeBaseURL string

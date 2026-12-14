@@ -12,11 +12,11 @@ import (
 
 // ProjectsAdapter syncs portable projects config (with custom scripts),
 // project_milestones, and project_tasks across devices.
-// - Remote git_accounts live in PreferencesAdapter (cross-module credential vault); any legacy git_account
-//   records in remote logs/snapshots from older versions are silently ignored.
-// - Machine-local fields (`projects.local_dir`, `projects.git_cache_json`, `reminded_at`, `artifacts`, `project_task_commits`) are strictly excluded.
-// - Sensitive credentials (`projects.default_env_vars`) are ONLY synced when `sync_credentials` is enabled.
-// - UNIQUE(projects.slug) and UNIQUE(project_tasks.project_id, number) collisions are resolved deterministically.
+//   - Remote git_accounts live in PreferencesAdapter (cross-module credential vault); any legacy git_account
+//     records in remote logs/snapshots from older versions are silently ignored.
+//   - Machine-local fields (`projects.local_dir`, `projects.git_cache_json`, `reminded_at`, `artifacts`, `project_task_commits`) are strictly excluded.
+//   - Sensitive credentials (`projects.default_env_vars`) are ONLY synced when `sync_credentials` is enabled.
+//   - UNIQUE(projects.slug) and UNIQUE(project_tasks.project_id, number) collisions are resolved deterministically.
 type ProjectsAdapter struct {
 	st *store.Store
 }

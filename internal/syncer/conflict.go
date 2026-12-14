@@ -39,14 +39,14 @@ type DecideInput struct {
 
 // Decision describes the deterministic outcome for one incoming remote ChangeRecord.
 type Decision struct {
-	Kind           DecisionKind
-	Conflict       bool   // true when a real concurrent divergence occurred
-	ConflictKind   string // edit_conflict | delete_vs_edit | field_conflict | note_copy
-	Winner         string // local | remote | merged
-	LocalHLC       string
-	LocalModified  bool
-	BothPushed     bool
-	BestHLC        string
+	Kind          DecisionKind
+	Conflict      bool   // true when a real concurrent divergence occurred
+	ConflictKind  string // edit_conflict | delete_vs_edit | field_conflict | note_copy
+	Winner        string // local | remote | merged
+	LocalHLC      string
+	LocalModified bool
+	BothPushed    bool
+	BestHLC       string
 }
 
 // DecideEntity performs unified three-way conflict detection and Edit-Wins delete resolution:

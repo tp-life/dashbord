@@ -73,11 +73,11 @@ func (m *Module) handleImportFromCollect(w http.ResponseWriter, r *http.Request)
 	defer os.Remove(tmpPath)
 
 	var (
-		filename   string
-		mimeType   string
-		sizeBytes  int64
-		shaHex     string
-		fromLocal  bool
+		filename  string
+		mimeType  string
+		sizeBytes int64
+		shaHex    string
+		fromLocal bool
 	)
 
 	// 1. Prefer local collect blob if present on disk.

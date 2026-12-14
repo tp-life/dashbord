@@ -17,7 +17,7 @@ func TestSupervisorBuild(t *testing.T) {
 	}
 	cwd := t.TempDir()
 	svc := &store.LocalService{ID: "svc1", Name: "app", Kind: store.LocalKindProcess,
-		Spec: store.LocalServiceSpec{Cwd: cwd, Command: "./app", Build: "echo compiling $APP_MODE && touch built"},
+		Spec:    store.LocalServiceSpec{Cwd: cwd, Command: "./app", Build: "echo compiling $APP_MODE && touch built"},
 		EnvVars: []store.EnvVar{{Key: "APP_MODE", Value: "release"}}}
 
 	if _, err := sup.Build(context.Background(), svc); err != nil {

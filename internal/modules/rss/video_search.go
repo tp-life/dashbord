@@ -516,4 +516,3 @@ func parseDurationText(s string) int {
 	}
 	return total
 }
-

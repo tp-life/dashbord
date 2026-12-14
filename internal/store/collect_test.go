@@ -10,8 +10,8 @@ import (
 func TestNormalizeCollectURL(t *testing.T) {
 	cases := map[string]string{
 		"https://WWW.Example.com/a/b/?utm_source=x&utm_medium=y&b=2&a=1#top": "https://example.com/a/b?a=1&b=2",
-		"http://example.com/":                                                 "https://example.com",
-		"https://example.com:443/x":                                           "https://example.com/x",
+		"http://example.com/":       "https://example.com",
+		"https://example.com:443/x": "https://example.com/x",
 		"https://www.bilibili.com/video/BV1xx/?spm_id_from=333&vd_source=abc": "https://bilibili.com/video/BV1xx",
 		"https://m.youtube.com/watch?v=abc&si=zzz":                            "https://youtube.com/watch?v=abc",
 	}

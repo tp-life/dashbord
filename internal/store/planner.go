@@ -57,9 +57,9 @@ type Goal struct {
 	ParentID       string     `json:"parent_id"` // "" = top-level goal; non-empty = short-term stage/milestone
 	Title          string     `json:"title"`
 	Description    string     `json:"description"`
-	Horizon        string     `json:"horizon"`         // long | quarterly | monthly | weekly | short
-	Status         string     `json:"status"`          // active | paused | done | archived
-	Priority       int        `json:"priority"`        // 0 none | 1 low | 2 medium | 3 high
+	Horizon        string     `json:"horizon"`  // long | quarterly | monthly | weekly | short
+	Status         string     `json:"status"`   // active | paused | done | archived
+	Priority       int        `json:"priority"` // 0 none | 1 low | 2 medium | 3 high
 	TargetDate     *time.Time `json:"target_date,omitempty"`
 	ProgressMode   string     `json:"progress_mode"`   // auto | manual
 	ManualProgress int        `json:"manual_progress"` // 0..100
@@ -459,7 +459,7 @@ func (s *Store) validateGoal(g *Goal, old *Goal) error {
 	return nil
 }
 
-// ListGoals returns all goals ordered by parent_id='', sort_order, priority DESC, created_at ASC,
+// ListGoals returns all goals ordered by parent_id=”, sort_order, priority DESC, created_at ASC,
 // enriched with computed progress, todo counts, and stalled days.
 func (s *Store) ListGoals() ([]Goal, error) {
 	rows, err := s.db.Query(`SELECT ` + goalCols + ` FROM goals ORDER BY sort_order ASC, priority DESC, created_at ASC`)

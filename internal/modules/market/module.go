@@ -23,11 +23,11 @@ import (
 var (
 	defaultCN = []string{"cn:sh000001", "cn:sz399001", "cn:sz399006", "cn:sh000300", "cn:sh000688", "cn:bj899050"}
 	// The index strip above a starred A 股 list.
-	cnIndexStrip = []string{"cn:sh000001", "cn:sz399001", "cn:sz399006"}
-	defaultHK    = []string{"hk:00700", "hk:09988", "hk:03690", "hk:01810", "hk:09888", "hk:00981", "hk:HSI", "hk:HSTECH"}
-	hkIndexStrip = []string{"hk:HSI", "hk:HSTECH", "hk:HSCEI"}
-	defaultUS    = []string{"us:AAPL", "us:NVDA", "us:MSFT", "us:GOOG", "us:AMZN", "us:TSLA", "us:META", "us:.IXIC", "us:.INX"}
-	usIndexStrip = []string{"us:.INX", "us:.IXIC", "us:.DJI"}
+	cnIndexStrip  = []string{"cn:sh000001", "cn:sz399001", "cn:sz399006"}
+	defaultHK     = []string{"hk:00700", "hk:09988", "hk:03690", "hk:01810", "hk:09888", "hk:00981", "hk:HSI", "hk:HSTECH"}
+	hkIndexStrip  = []string{"hk:HSI", "hk:HSTECH", "hk:HSCEI"}
+	defaultUS     = []string{"us:AAPL", "us:NVDA", "us:MSFT", "us:GOOG", "us:AMZN", "us:TSLA", "us:META", "us:.IXIC", "us:.INX"}
+	usIndexStrip  = []string{"us:.INX", "us:.IXIC", "us:.DJI"}
 	defaultCrypto = []string{
 		"bn:spot:BTCUSDT", "bn:spot:ETHUSDT", "bn:spot:SOLUSDT", "bn:spot:BNBUSDT", "bn:spot:XRPUSDT", "bn:spot:DOGEUSDT",
 		"bn:perp:BTCUSDT", "bn:perp:ETHUSDT",

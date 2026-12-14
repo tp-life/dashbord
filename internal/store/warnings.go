@@ -35,21 +35,21 @@ const (
 
 // Warning is one self-warning rule displayed on the workbench and optionally triggered by scenes.
 type Warning struct {
-	ID                string         `json:"id"`
-	Text              string         `json:"text"`
-	Detail            string         `json:"detail"`
-	Level             string         `json:"level"`  // notice | warning | critical
-	Status            string         `json:"status"` // active | paused | resolved (derived from events)
-	PausedUntil       *time.Time     `json:"paused_until,omitempty"`
-	Scenes            []string       `json:"scenes"`
-	SourceKind        string         `json:"source_kind"` // manual | note
-	SourceNoteID      string         `json:"source_note_id,omitempty"`
-	SourceNoteDeleted bool           `json:"source_note_deleted,omitempty"`
-	CreatedAt         time.Time      `json:"created_at"`
-	ResolvedAt        *time.Time     `json:"resolved_at,omitempty"`
-	Reflection        string         `json:"reflection,omitempty"`
-	SortOrder         int            `json:"sort"`
-	UpdatedAt         time.Time      `json:"updated_at"`
+	ID                string     `json:"id"`
+	Text              string     `json:"text"`
+	Detail            string     `json:"detail"`
+	Level             string     `json:"level"`  // notice | warning | critical
+	Status            string     `json:"status"` // active | paused | resolved (derived from events)
+	PausedUntil       *time.Time `json:"paused_until,omitempty"`
+	Scenes            []string   `json:"scenes"`
+	SourceKind        string     `json:"source_kind"` // manual | note
+	SourceNoteID      string     `json:"source_note_id,omitempty"`
+	SourceNoteDeleted bool       `json:"source_note_deleted,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+	ResolvedAt        *time.Time `json:"resolved_at,omitempty"`
+	Reflection        string     `json:"reflection,omitempty"`
+	SortOrder         int        `json:"sort"`
+	UpdatedAt         time.Time  `json:"updated_at"`
 	// Computed fields (never persisted or synced; derived from WarningEvent replay).
 	StreakDays   int            `json:"streak_days"`
 	RelapseCount int            `json:"relapse_count"`

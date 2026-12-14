@@ -152,12 +152,12 @@ type SyncStatus struct {
 
 // RunReport summarizes one sync run.
 type RunReport struct {
-	StartedAt  time.Time              `json:"started_at"`
-	FinishedAt time.Time              `json:"finished_at"`
-	Modules    map[string]ModuleRun   `json:"modules"`
-	Usage      UsageReport            `json:"usage"`
-	Warnings   []string               `json:"warnings,omitempty"`
-	Error      string                 `json:"error,omitempty"`
+	StartedAt  time.Time            `json:"started_at"`
+	FinishedAt time.Time            `json:"finished_at"`
+	Modules    map[string]ModuleRun `json:"modules"`
+	Usage      UsageReport          `json:"usage"`
+	Warnings   []string             `json:"warnings,omitempty"`
+	Error      string               `json:"error,omitempty"`
 }
 
 // ModuleRun summarizes one module's Pull → Merge → Push outcome.
@@ -172,11 +172,11 @@ type ModuleRun struct {
 
 // SnapshotInfo describes an immutable module snapshot in R2.
 type SnapshotInfo struct {
-	Key        string    `json:"key"`
-	Module     string    `json:"module"`
-	DeviceID   string    `json:"device_id"`
-	Size       int64     `json:"size"`
-	CreatedAt  time.Time `json:"created_at"`
+	Key       string    `json:"key"`
+	Module    string    `json:"module"`
+	DeviceID  string    `json:"device_id"`
+	Size      int64     `json:"size"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // BackupInfo describes a full encrypted device backup in R2.

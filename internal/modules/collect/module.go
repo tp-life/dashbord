@@ -71,8 +71,8 @@ type Module struct {
 	pulling map[string]chan struct{}
 	// imageSem limits background snapshot-image downloads to two snapshots at a time.
 	imageSem chan struct{}
-	kick    chan struct{}
-	lastGC  time.Time
+	kick     chan struct{}
+	lastGC   time.Time
 }
 
 // New creates the module; dataDir is the panel data directory (blobs live under collect/blobs).

@@ -778,4 +778,3 @@ func TestBuiltinGitHubAccountErrorsAndShallowClone(t *testing.T) {
 		t.Fatalf("unexpected shallow clone result: %+v", done)
 	}
 }
-

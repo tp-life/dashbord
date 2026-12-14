@@ -14,12 +14,12 @@ import (
 
 // HostsAdapter syncs static hosts configuration, init_scripts (custom scripts & pinned quick-command metadata),
 // and host_actions_prefs.
-// - Managed ssh_keys live in PreferencesAdapter (cross-module credential vault); any legacy ssh_key records
-//   in remote logs/snapshots from older versions are silently ignored.
-// - Runtime probe fields (status, cpu, mem, disk, uptime, last_checked_at, installed_tools, components, etc.) are strictly excluded.
-// - key_file paths are normalized to ~/ relative to the user's home directory; disk private keys are NEVER read or uploaded.
-// - Machine-local key_file overrides (host_local_overrides) are NEVER synced.
-// - Sensitive credentials (password, key_content, sudo_password) are ONLY included when sync_credentials is enabled.
+//   - Managed ssh_keys live in PreferencesAdapter (cross-module credential vault); any legacy ssh_key records
+//     in remote logs/snapshots from older versions are silently ignored.
+//   - Runtime probe fields (status, cpu, mem, disk, uptime, last_checked_at, installed_tools, components, etc.) are strictly excluded.
+//   - key_file paths are normalized to ~/ relative to the user's home directory; disk private keys are NEVER read or uploaded.
+//   - Machine-local key_file overrides (host_local_overrides) are NEVER synced.
+//   - Sensitive credentials (password, key_content, sudo_password) are ONLY included when sync_credentials is enabled.
 type HostsAdapter struct {
 	st *store.Store
 }

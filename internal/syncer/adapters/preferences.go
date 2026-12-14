@@ -122,16 +122,16 @@ type imageStorePrefPayload struct {
 	Type          string `json:"type"`
 	AssetSourceID string `json:"asset_source_id,omitempty"`
 	Provider      string `json:"provider"`
-	Endpoint   string `json:"endpoint"`
-	Region     string `json:"region"`
-	Bucket     string `json:"bucket"`
-	AccessKey  string `json:"access_key"`
-	Prefix     string `json:"prefix"`
-	PublicBase string `json:"public_base"`
-	PathStyle  bool   `json:"path_style"`
-	PublicACL  bool   `json:"public_acl"`
-	SecretKey  string `json:"secret_key,omitempty"`
-	HasSecrets bool   `json:"has_secrets,omitempty"`
+	Endpoint      string `json:"endpoint"`
+	Region        string `json:"region"`
+	Bucket        string `json:"bucket"`
+	AccessKey     string `json:"access_key"`
+	Prefix        string `json:"prefix"`
+	PublicBase    string `json:"public_base"`
+	PathStyle     bool   `json:"path_style"`
+	PublicACL     bool   `json:"public_acl"`
+	SecretKey     string `json:"secret_key,omitempty"`
+	HasSecrets    bool   `json:"has_secrets,omitempty"`
 }
 
 type layoutPrefPayload struct {
@@ -287,14 +287,14 @@ func (a *PreferencesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts
 					Type:          ns.ImageStore.Type,
 					AssetSourceID: ns.ImageStore.AssetSourceID,
 					Provider:      ns.ImageStore.Provider,
-					Endpoint:   ns.ImageStore.Endpoint,
-					Region:     ns.ImageStore.Region,
-					Bucket:     ns.ImageStore.Bucket,
-					AccessKey:  ns.ImageStore.AccessKey,
-					Prefix:     ns.ImageStore.Prefix,
-					PublicBase: ns.ImageStore.PublicBase,
-					PathStyle:  ns.ImageStore.PathStyle,
-					PublicACL:  ns.ImageStore.PublicACL,
+					Endpoint:      ns.ImageStore.Endpoint,
+					Region:        ns.ImageStore.Region,
+					Bucket:        ns.ImageStore.Bucket,
+					AccessKey:     ns.ImageStore.AccessKey,
+					Prefix:        ns.ImageStore.Prefix,
+					PublicBase:    ns.ImageStore.PublicBase,
+					PathStyle:     ns.ImageStore.PathStyle,
+					PublicACL:     ns.ImageStore.PublicACL,
 				}
 				if opts.IncludeCredentials {
 					p.SecretKey = ns.ImageStore.SecretKey
@@ -425,15 +425,15 @@ func (a *PreferencesAdapter) applyOne(rec syncer.ChangeRecord, opts syncer.Apply
 			Type:          p.Type,
 			AssetSourceID: p.AssetSourceID,
 			Provider:      p.Provider,
-			Endpoint:   p.Endpoint,
-			Region:     p.Region,
-			Bucket:     p.Bucket,
-			AccessKey:  p.AccessKey,
-			SecretKey:  p.SecretKey,
-			Prefix:     p.Prefix,
-			PublicBase: p.PublicBase,
-			PathStyle:  p.PathStyle,
-			PublicACL:  p.PublicACL,
+			Endpoint:      p.Endpoint,
+			Region:        p.Region,
+			Bucket:        p.Bucket,
+			AccessKey:     p.AccessKey,
+			SecretKey:     p.SecretKey,
+			Prefix:        p.Prefix,
+			PublicBase:    p.PublicBase,
+			PathStyle:     p.PathStyle,
+			PublicACL:     p.PublicACL,
 		}, opts.IncludeCredentials && p.HasSecrets)
 		return err == nil, err
 

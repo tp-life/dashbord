@@ -194,11 +194,11 @@ func (e *Engine) ResolveConflict(ctx context.Context, id, action string, deleteC
 		e.emitModuleChanged(c.Module)
 	}
 	return map[string]any{
-		"ok":         true,
-		"id":         id,
-		"action":     action,
-		"mutated":    mutated,
-		"module":     c.Module,
-		"entity_id":  c.EntityID,
+		"ok":        true,
+		"id":        id,
+		"action":    action,
+		"mutated":   mutated,
+		"module":    c.Module,
+		"entity_id": c.EntityID,
 	}, nil
 }

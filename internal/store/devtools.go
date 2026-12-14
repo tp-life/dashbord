@@ -19,11 +19,11 @@ type DevtoolsKV struct {
 }
 
 type DevtoolsAuth struct {
-	Type       string `json:"type"` // none | inherit | bearer | basic | apikey
-	Username   string `json:"username,omitempty"`
-	KeyName    string `json:"key_name,omitempty"`
-	KeyIn      string `json:"key_in,omitempty"` // header | query
-	HasSecret  bool   `json:"has_secret,omitempty"`
+	Type      string `json:"type"` // none | inherit | bearer | basic | apikey
+	Username  string `json:"username,omitempty"`
+	KeyName   string `json:"key_name,omitempty"`
+	KeyIn     string `json:"key_in,omitempty"` // header | query
+	HasSecret bool   `json:"has_secret,omitempty"`
 	// Plaintext secret populated at runtime from devtools_http_secrets (never persisted in main table JSON!):
 	Secret string `json:"secret,omitempty"`
 }
@@ -98,22 +98,22 @@ type DevtoolsVar struct {
 
 // DevtoolsHistoryEntry is machine-local only (NEVER synced, capped at 200 rows).
 type DevtoolsHistoryEntry struct {
-	ID         string `json:"id"`
-	Method     string `json:"method"`
-	URL        string `json:"url"`
+	ID          string `json:"id"`
+	Method      string `json:"method"`
+	URL         string `json:"url"`
 	RequestJSON string `json:"request_json"`
-	StatusCode int    `json:"status_code"`
-	DurationMs int64  `json:"duration_ms"`
-	SizeBytes  int    `json:"size_bytes"`
-	Error      string `json:"error,omitempty"`
-	CreatedAt  int64  `json:"created_at"`
+	StatusCode  int    `json:"status_code"`
+	DurationMs  int64  `json:"duration_ms"`
+	SizeBytes   int    `json:"size_bytes"`
+	Error       string `json:"error,omitempty"`
+	CreatedAt   int64  `json:"created_at"`
 }
 
 type DevtoolsGitHubSettings struct {
-	WatchedRepos       []string `json:"watched_repos"`        // "owner/repo" for issue tracking
-	WatchStarReleases  bool     `json:"watch_star_releases"`  // check starred repos latest releases
-	ReleaseRepos       []string `json:"release_repos"`        // explicit repos for release tracking
-	StarReleaseLimit   int      `json:"star_release_limit"`   // default 15
+	WatchedRepos      []string `json:"watched_repos"`       // "owner/repo" for issue tracking
+	WatchStarReleases bool     `json:"watch_star_releases"` // check starred repos latest releases
+	ReleaseRepos      []string `json:"release_repos"`       // explicit repos for release tracking
+	StarReleaseLimit  int      `json:"star_release_limit"`  // default 15
 }
 
 func DefaultDevtoolsGitHubSettings() DevtoolsGitHubSettings {

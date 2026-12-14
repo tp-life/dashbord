@@ -20,12 +20,12 @@ type WeeklyReviewSettings struct {
 }
 
 type CachedWeeklyReport struct {
-	Week       string   `json:"week"`
-	NoteID     string   `json:"note_id,omitempty"`
-	Overview   string   `json:"overview"`
-	NextSteps  []string `json:"next_steps"`
-	Markdown   string   `json:"markdown"`
-	GeneratedAt int64   `json:"generated_at"`
+	Week        string   `json:"week"`
+	NoteID      string   `json:"note_id,omitempty"`
+	Overview    string   `json:"overview"`
+	NextSteps   []string `json:"next_steps"`
+	Markdown    string   `json:"markdown"`
+	GeneratedAt int64    `json:"generated_at"`
 }
 
 // WeeklyReviewLocal holds machine-local scheduling & fallback cache (NEVER synced).

@@ -495,11 +495,11 @@ func parseWeiboJSON(data []byte) ([]RawItem, error) {
 	var root struct {
 		Data struct {
 			Realtime []struct {
-				Word   string  `json:"word"`
-				Note   string  `json:"note"`
-				Num    float64 `json:"num"`
-				IsAd   int     `json:"is_ad"`
-				Label  string  `json:"label_name"`
+				Word  string  `json:"word"`
+				Note  string  `json:"note"`
+				Num   float64 `json:"num"`
+				IsAd  int     `json:"is_ad"`
+				Label string  `json:"label_name"`
 			} `json:"realtime"`
 		} `json:"data"`
 	}

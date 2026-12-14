@@ -26,11 +26,11 @@ import (
 )
 
 const (
-	firstRoundIn = 20 * time.Second
-	tickEvery    = time.Minute
-	pruneEvery   = time.Hour
+	firstRoundIn  = 20 * time.Second
+	tickEvery     = time.Minute
+	pruneEvery    = time.Hour
 	sampleWorkers = 4
-	aiWhyTTL     = 24 * time.Hour
+	aiWhyTTL      = 24 * time.Hour
 	aiCommentsTTL = 6 * time.Hour
 )
 

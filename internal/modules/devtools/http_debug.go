@@ -211,14 +211,30 @@ func SendHTTPRequest(ctx context.Context, req store.DevtoolsRequest, colAuth *st
 	var dnsStart, connStart, tlsStart, wroteReq time.Time
 	var timing HTTPTiming
 	trace := &httptrace.ClientTrace{
-		DNSStart:             func(httptrace.DNSStartInfo) { dnsStart = time.Now() },
-		DNSDone:              func(httptrace.DNSDoneInfo) { if !dnsStart.IsZero() { timing.DNSMs = time.Since(dnsStart).Milliseconds() } },
-		ConnectStart:         func(_, _ string) { connStart = time.Now() },
-		ConnectDone:          func(_, _ string, _ error) { if !connStart.IsZero() { timing.ConnectMs = time.Since(connStart).Milliseconds() } },
-		TLSHandshakeStart:    func() { tlsStart = time.Now() },
-		TLSHandshakeDone:     func(tls.ConnectionState, error) { if !tlsStart.IsZero() { timing.TLSMs = time.Since(tlsStart).Milliseconds() } },
-		WroteRequest:         func(httptrace.WroteRequestInfo) { wroteReq = time.Now() },
-		GotFirstResponseByte: func() { if !wroteReq.IsZero() { timing.TTFBMs = time.Since(wroteReq).Milliseconds() } },
+		DNSStart: func(httptrace.DNSStartInfo) { dnsStart = time.Now() },
+		DNSDone: func(httptrace.DNSDoneInfo) {
+			if !dnsStart.IsZero() {
+				timing.DNSMs = time.Since(dnsStart).Milliseconds()
+			}
+		},
+		ConnectStart: func(_, _ string) { connStart = time.Now() },
+		ConnectDone: func(_, _ string, _ error) {
+			if !connStart.IsZero() {
+				timing.ConnectMs = time.Since(connStart).Milliseconds()
+			}
+		},
+		TLSHandshakeStart: func() { tlsStart = time.Now() },
+		TLSHandshakeDone: func(tls.ConnectionState, error) {
+			if !tlsStart.IsZero() {
+				timing.TLSMs = time.Since(tlsStart).Milliseconds()
+			}
+		},
+		WroteRequest: func(httptrace.WroteRequestInfo) { wroteReq = time.Now() },
+		GotFirstResponseByte: func() {
+			if !wroteReq.IsZero() {
+				timing.TTFBMs = time.Since(wroteReq).Milliseconds()
+			}
+		},
 	}
 	reqCtx = httptrace.WithClientTrace(reqCtx, trace)
 

@@ -161,12 +161,12 @@ func (m *memConn) Write(p []byte) (int, error) {
 	}
 }
 
-func (m *memConn) Close() error                       { m.closeFn(); return nil }
-func (m *memConn) LocalAddr() net.Addr                { return dummyAddr("local") }
-func (m *memConn) RemoteAddr() net.Addr               { return dummyAddr("remote") }
-func (m *memConn) SetDeadline(time.Time) error        { return nil }
-func (m *memConn) SetReadDeadline(time.Time) error    { return nil }
-func (m *memConn) SetWriteDeadline(time.Time) error   { return nil }
+func (m *memConn) Close() error                     { m.closeFn(); return nil }
+func (m *memConn) LocalAddr() net.Addr              { return dummyAddr("local") }
+func (m *memConn) RemoteAddr() net.Addr             { return dummyAddr("remote") }
+func (m *memConn) SetDeadline(time.Time) error      { return nil }
+func (m *memConn) SetReadDeadline(time.Time) error  { return nil }
+func (m *memConn) SetWriteDeadline(time.Time) error { return nil }
 
 type dummyAddr string
 

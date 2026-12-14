@@ -20,13 +20,13 @@ const leetcodeGraphQLURL = "https://leetcode.cn/graphql/"
 
 // CommunitySolution is a cached LeetCode CN community solution summary (never synced).
 type CommunitySolution struct {
-	Slug      string   `json:"slug"`
-	Title     string   `json:"title"`
-	Author    string   `json:"author"`
-	Summary   string   `json:"summary"`
-	Tags      []string `json:"tags"`
-	Upvotes   int      `json:"upvotes"`
-	URL       string   `json:"url"`
+	Slug    string   `json:"slug"`
+	Title   string   `json:"title"`
+	Author  string   `json:"author"`
+	Summary string   `json:"summary"`
+	Tags    []string `json:"tags"`
+	Upvotes int      `json:"upvotes"`
+	URL     string   `json:"url"`
 }
 
 // LeetCodeClient fetches problem metadata, statements, daily problem, and community solutions from leetcode.cn.
