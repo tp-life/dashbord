@@ -487,6 +487,9 @@ func (m *Module) handleLock(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	for nid, k := range sessionKeys {
+		m.sealPlainRevisions(nid, k)
+	}
 	n.Locked, n.Unlocked = true, true
 	tok := m.unlock.openMany(sessionKeys, id)
 	m.changed(id)
@@ -587,6 +590,9 @@ func (m *Module) handleUnlock(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusInternalServerError, err)
 			return
 		}
+		for nid := range toSeal {
+			m.sealPlainRevisions(nid, key)
+		}
 		m.changed(id)
 	}
 	httpx.WriteJSON(w, http.StatusOK, unlockedNote{Token: m.unlock.openMany(sessionKeys, id), Note: n, NoteIDs: unlockedIDs})
@@ -619,6 +625,7 @@ func (m *Module) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	locks := map[string]store.NoteLock{id: newRootLock}
 	sessionKeys := map[string][]byte{id: newKey}
+	oldKeys := map[string][]byte{id: oldKey}
 	unlockedIDs := []string{id}
 	dropIDs := []string{id}
 	if subtreeIDs, err := m.st.NoteSubtreeIDs(id); err == nil {
@@ -631,6 +638,7 @@ func (m *Module) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			var subPlain string
+			var subOldKey []byte
 			if !sub.Locked {
 				subPlain = sub.Content
 			} else {
@@ -639,9 +647,17 @@ func (m *Module) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				subPlain, err = decryptChildLock(nid, in.Password, oldKey, oldLock, subLock)
+				if err == nil {
+					if subLock.Iter == oldLock.Iter && bytes.Equal(subLock.Salt, oldLock.Salt) {
+						subOldKey = oldKey
+					} else if dk, derr := deriveKey(in.Password, subLock.Salt, subLock.Iter); derr == nil {
+						subOldKey = dk
+					}
+				}
 				if err != nil && subLock.AADID == "" && subLock.Iter == oldLock.Iter && bytes.Equal(subLock.Salt, oldLock.Salt) {
 					if recovered, ok := m.recoverLegacyLockAAD(nid, oldKey, subLock); ok {
 						subPlain, err = recovered, nil
+						subOldKey = oldKey
 					}
 				}
 				if err != nil {
@@ -656,6 +672,9 @@ func (m *Module) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 			}
 			locks[nid] = reLock
 			sessionKeys[nid] = newKey
+			if subOldKey != nil {
+				oldKeys[nid] = subOldKey
+			}
 			unlockedIDs = append(unlockedIDs, nid)
 			dropIDs = append(dropIDs, nid)
 		}
@@ -663,6 +682,9 @@ func (m *Module) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	if err := m.st.SetNoteLocks(locks); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
+	}
+	for nid := range locks {
+		m.reencryptRevisions(nid, oldKeys[nid], newKey)
 	}
 	m.unlock.dropNotes(dropIDs)
 	m.changed(id)
@@ -696,6 +718,7 @@ func (m *Module) handleRemoveLock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plains := map[string]string{id: plain}
+	oldKeys := map[string][]byte{id: oldKey}
 	dropIDs := []string{id}
 	if subtreeIDs, err := m.st.NoteSubtreeIDs(id); err == nil {
 		for _, nid := range subtreeIDs {
@@ -711,9 +734,18 @@ func (m *Module) handleRemoveLock(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			subPlain, err := decryptChildLock(nid, in.Password, oldKey, oldLock, subLock)
+			var subOldKey []byte
+			if err == nil {
+				if subLock.Iter == oldLock.Iter && bytes.Equal(subLock.Salt, oldLock.Salt) {
+					subOldKey = oldKey
+				} else if dk, derr := deriveKey(in.Password, subLock.Salt, subLock.Iter); derr == nil {
+					subOldKey = dk
+				}
+			}
 			if err != nil && subLock.AADID == "" && subLock.Iter == oldLock.Iter && bytes.Equal(subLock.Salt, oldLock.Salt) {
 				if recovered, ok := m.recoverLegacyLockAAD(nid, oldKey, subLock); ok {
 					subPlain, err = recovered, nil
+					subOldKey = oldKey
 				}
 			}
 			if err != nil {
@@ -721,12 +753,18 @@ func (m *Module) handleRemoveLock(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			plains[nid] = subPlain
+			if subOldKey != nil {
+				oldKeys[nid] = subOldKey
+			}
 			dropIDs = append(dropIDs, nid)
 		}
 	}
 	if err := m.st.ClearNoteLocks(plains); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
+	}
+	for nid, okKey := range oldKeys {
+		m.unsealRevisions(nid, okKey)
 	}
 	m.unlock.dropNotes(dropIDs)
 	n.Locked, n.Unlocked = false, false
@@ -766,4 +804,63 @@ func (m *Module) handleTouch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (m *Module) sealPlainRevisions(noteID string, key []byte) {
+	if len(key) == 0 {
+		return
+	}
+	_ = m.st.TransformNoteRevisions(noteID, func(plain string, sealed []byte) (string, []byte, bool, error) {
+		if len(sealed) > 0 {
+			return "", nil, false, nil
+		}
+		ciph, err := seal(key, []byte(plain), noteAAD(noteID))
+		if err != nil {
+			return "", nil, false, err
+		}
+		return "", ciph, true, nil
+	})
+}
+
+func (m *Module) reencryptRevisions(noteID string, oldKey, newKey []byte) {
+	if len(newKey) == 0 {
+		return
+	}
+	_ = m.st.TransformNoteRevisions(noteID, func(plain string, sealed []byte) (string, []byte, bool, error) {
+		if len(sealed) == 0 {
+			ciph, err := seal(newKey, []byte(plain), noteAAD(noteID))
+			if err != nil {
+				return "", nil, false, err
+			}
+			return "", ciph, true, nil
+		}
+		if len(oldKey) == 0 {
+			return "", nil, false, nil
+		}
+		dec, err := unseal(oldKey, sealed, noteAAD(noteID))
+		if err != nil {
+			return "", nil, false, nil
+		}
+		ciph, err := seal(newKey, dec, noteAAD(noteID))
+		if err != nil {
+			return "", nil, false, err
+		}
+		return "", ciph, true, nil
+	})
+}
+
+func (m *Module) unsealRevisions(noteID string, oldKey []byte) {
+	if len(oldKey) == 0 {
+		return
+	}
+	_ = m.st.TransformNoteRevisions(noteID, func(plain string, sealed []byte) (string, []byte, bool, error) {
+		if len(sealed) == 0 {
+			return "", nil, false, nil
+		}
+		dec, err := unseal(oldKey, sealed, noteAAD(noteID))
+		if err != nil {
+			return "", nil, false, nil
+		}
+		return string(dec), nil, true, nil
+	})
 }

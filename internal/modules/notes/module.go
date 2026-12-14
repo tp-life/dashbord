@@ -46,6 +46,8 @@ type Module struct {
 	Collect CollectSource
 	// IsEnabled reports whether the notes feature is enabled on this device (nil = always enabled).
 	IsEnabled func() bool
+	// PublicOnly, when returning true, blocks loopback/private/metadata probe requests (server mode).
+	PublicOnly func() bool
 	// OnPurged is optionally invoked when a note is permanently purged (e.g. warnings.DetachNote).
 	OnPurged func(noteID string)
 	unlock   *unlockSessions
@@ -443,6 +445,7 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for nid := range locks {
+			m.sealPlainRevisions(nid, moveKey)
 			m.unlock.addNote(moveTok, nid, moveKey)
 		}
 		if _, sealedSelf := locks[id]; sealedSelf {

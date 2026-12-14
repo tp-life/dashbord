@@ -1248,15 +1248,30 @@ func (e *Engine) ListSnapshots(ctx context.Context, mod string) ([]SnapshotInfo,
 
 // RestoreModuleSnapshot restores a module to a historical snapshot, creating a local pre-restore backup first.
 func (e *Engine) RestoreModuleSnapshot(ctx context.Context, mod, snapshotKey string) (RestoreResult, error) {
+	if !strings.HasPrefix(snapshotKey, fmt.Sprintf("sync/%s/snapshots/", mod)) {
+		return RestoreResult{}, fmt.Errorf("快照路径不属于模块 %q", mod)
+	}
+	e.mu.Lock()
+	if e.running {
+		e.mu.Unlock()
+		return RestoreResult{}, errSyncRunning
+	}
+	adapter := e.adapters[mod]
+	if adapter == nil {
+		e.mu.Unlock()
+		return RestoreResult{}, fmt.Errorf("未知模块 %q", mod)
+	}
+	e.running = true
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.running = false
+		e.mu.Unlock()
+	}()
+
 	cfg, err := e.st.GetSyncSettings()
 	if err != nil {
 		return RestoreResult{}, err
-	}
-	e.mu.Lock()
-	adapter := e.adapters[mod]
-	e.mu.Unlock()
-	if adapter == nil {
-		return RestoreResult{}, fmt.Errorf("未知模块 %q", mod)
 	}
 	be, err := e.backendFor(cfg)
 	if err != nil {
@@ -1277,6 +1292,9 @@ func (e *Engine) RestoreModuleSnapshot(ctx context.Context, mod, snapshotKey str
 	var snap ModuleSnapshot
 	if err := json.Unmarshal(plain, &snap); err != nil {
 		return RestoreResult{}, err
+	}
+	if snap.Module != "" && snap.Module != mod {
+		return RestoreResult{}, fmt.Errorf("快照模块不匹配（期望 %s，实际 %s）", mod, snap.Module)
 	}
 
 	// Always save a local pre-restore safety snapshot before overwriting local state.
@@ -1469,6 +1487,22 @@ func (e *Engine) RestoreDeviceBackup(ctx context.Context, backupKey string, modu
 	if len(modules) == 0 {
 		return nil, errors.New("请至少勾选一个要恢复的模块")
 	}
+	if !strings.HasPrefix(backupKey, "backups/") {
+		return nil, errors.New("无效的整机备份路径")
+	}
+	e.mu.Lock()
+	if e.running {
+		e.mu.Unlock()
+		return nil, errSyncRunning
+	}
+	e.running = true
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.running = false
+		e.mu.Unlock()
+	}()
+
 	cfg, err := e.st.GetSyncSettings()
 	if err != nil {
 		return nil, err

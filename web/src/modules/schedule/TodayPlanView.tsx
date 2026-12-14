@@ -19,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { useShell } from '../../shell/context'
+import { useLiveEvent } from '../../shell/live'
 import { planApi } from '../projects/api'
 import {
   PLANNER_SOURCE_META,
@@ -52,9 +53,11 @@ function shiftDate(dateStr: string, deltaDays: number): string {
 }
 
 export function TodayPlanView({
+  active = true,
   onChanged,
   onOpenGoals,
 }: {
+  active?: boolean
   onChanged?: () => void
   onOpenGoals?: () => void
 }) {
@@ -83,8 +86,22 @@ export function TodayPlanView({
   }, [planDate, notify])
 
   useEffect(() => {
+    if (!active) return
     void load()
-  }, [load])
+  }, [active, load])
+
+  useLiveEvent((m) => {
+    if (!active) return
+    if (
+      m.type === 'schedule.changed' ||
+      m.type === 'todos.changed' ||
+      m.type === 'projects.changed' ||
+      m.type === 'preferences.changed' ||
+      m.type === 'reset'
+    ) {
+      void load()
+    }
+  })
 
   const generate = async (replaceAdopted = false) => {
     setGenerating(true)

@@ -446,3 +446,84 @@ func TestLockedNoteConflictCopyWithLockAADAndLegacyFallback(t *testing.T) {
 		t.Fatalf("expected parent unlock to heal lock_aad to %s, got %+v", child.ID, l)
 	}
 }
+
+func TestLockedNoteRevisionsSecurityAndPasswordRotation(t *testing.T) {
+	_, st, h := newTestModule(t)
+	c := apiClient{t, h}
+	n, err := st.CreateNote(store.Note{Title: "机密笔记", Content: "加锁前的明文内容"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Save a plaintext manual revision before locking.
+	rev1, _, err := st.SaveNoteRevision(n.ID, n.Title, n.Icon, n.Content, nil, "manual", "加锁前版本")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Lock the note.
+	code, out := c.do("POST", "/api/notes/"+n.ID+"/lock", "", `{"password":"pass-one"}`)
+	if code != 200 {
+		t.Fatalf("lock failed: %d %v", code, out)
+	}
+	tok1 := out["token"].(string)
+
+	// 1. Pre-lock revision must now be sealed on disk (no plaintext left in content_gz).
+	rd, sealed, err := st.GetNoteRevision(n.ID, rev1.ID)
+	if err != nil || !rd.Locked || len(sealed) == 0 || rd.Content != "" {
+		t.Fatalf("expected pre-lock revision sealed on disk, got locked=%v sealedLen=%d content=%q err=%v", rd.Locked, len(sealed), rd.Content, err)
+	}
+
+	// 2. Without unlock token, reading or restoring any revision of a locked note must return 423.
+	if code, _ := c.do("GET", "/api/notes/"+n.ID+"/revisions/"+rev1.ID, "", ""); code != http.StatusLocked {
+		t.Fatalf("expected 423 for GET revision without unlock token, got %d", code)
+	}
+	if code, _ := c.do("POST", "/api/notes/"+n.ID+"/revisions/"+rev1.ID+"/restore", "", ""); code != http.StatusLocked {
+		t.Fatalf("expected 423 for POST restore revision without unlock token, got %d", code)
+	}
+
+	// With unlock token, the revision decrypts cleanly.
+	if code, got := c.do("GET", "/api/notes/"+n.ID+"/revisions/"+rev1.ID, tok1, ""); code != 200 || got["content"] != "加锁前的明文内容" {
+		t.Fatalf("expected unlocked GET revision to decrypt, got %d %v", code, got)
+	}
+
+	// 3. Edit note and save an encrypted revision under pass-one, then rotate password to pass-two.
+	if code, _ := c.do("PUT", "/api/notes/"+n.ID, tok1, `{"content":"密码1下的修订"}`); code != 200 {
+		t.Fatalf("update failed: %d", code)
+	}
+	code, rev2Out := c.do("POST", "/api/notes/"+n.ID+"/revisions", tok1, `{"label":"密码1快照"}`)
+	if code != 200 {
+		t.Fatalf("create rev2 failed: %d %v", code, rev2Out)
+	}
+	rev2ID := rev2Out["id"].(string)
+
+	code, rotOut := c.do("POST", "/api/notes/"+n.ID+"/password", "", `{"password":"pass-one","new_password":"pass-two"}`)
+	if code != 200 {
+		t.Fatalf("change password failed: %d %v", code, rotOut)
+	}
+	tok2 := rotOut["token"].(string)
+
+	// Edit under pass-two so current body differs from rev2.
+	if code, _ := c.do("PUT", "/api/notes/"+n.ID, tok2, `{"content":"密码2下的最新内容"}`); code != 200 {
+		t.Fatalf("update under pass-two failed: %d", code)
+	}
+
+	// Restoring rev2 (created before password rotation) must succeed AND remain unlockable with pass-two!
+	code, restOut := c.do("POST", "/api/notes/"+n.ID+"/revisions/"+rev2ID+"/restore", tok2, "")
+	if code != 200 || restOut["content"] != "密码1下的修订" {
+		t.Fatalf("restore re-encrypted rev2 failed: %d %v", code, restOut)
+	}
+	code, reUnlock := c.do("POST", "/api/notes/"+n.ID+"/unlock", "", `{"password":"pass-two"}`)
+	if code != 200 || reUnlock["note"].(map[string]any)["content"] != "密码1下的修订" {
+		t.Fatalf("note must remain decryptable under pass-two after restore: %d %v", code, reUnlock)
+	}
+
+	// 4. An undecryptable legacy sealed revision (wrong key) must be rejected instead of bricking the note!
+	badRev, _, err := st.SaveNoteRevision(n.ID, n.Title, n.Icon, "", []byte("corrupted-ciphertext-from-old-key"), "manual", "损坏密文")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok2b := reUnlock["token"].(string)
+	if code, _ := c.do("POST", "/api/notes/"+n.ID+"/revisions/"+badRev.ID+"/restore", tok2b, ""); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when restoring undecryptable revision, got %d", code)
+	}
+}

@@ -48,6 +48,20 @@ func TestWarningsAPIAndRules(t *testing.T) {
 		t.Fatalf("expected source_kind=note, got %s", created.SourceKind)
 	}
 
+	// Listing warnings with a note-sourced row must not deadlock MaxOpenConns(1).
+	listReq := httptest.NewRequest(http.MethodGet, "/warnings?status=active&scene=deploy", nil)
+	listRec := httptest.NewRecorder()
+	r.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list failed: %d %s", listRec.Code, listRec.Body.String())
+	}
+	var listed struct {
+		Warnings []store.Warning `json:"warnings"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listed); err != nil || len(listed.Warnings) != 1 || !listed.Warnings[0].SourceNoteDeleted {
+		t.Fatalf("unexpected list result: %+v err=%v", listed, err)
+	}
+
 	// Deleting note-sourced warning without ?from_note=1 must return 409!
 	delReq := httptest.NewRequest(http.MethodDelete, "/warnings/"+created.ID, nil)
 	delRec := httptest.NewRecorder()

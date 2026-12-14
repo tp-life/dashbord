@@ -762,3 +762,105 @@ func (s *Store) ClearNoteRevisions(keepManual bool) (int, error) {
 	n, _ := res.RowsAffected()
 	return int(n), nil
 }
+
+// TransformNoteRevisions rewrites local revision payloads for noteID inside a single transaction
+// (used when locking a note, rotating its password, or removing its password so plaintext snapshots
+// never linger on disk and older encrypted snapshots stay decryptable under the new key).
+func (s *Store) TransformNoteRevisions(noteID string, fn func(plain string, sealed []byte) (newPlain string, newSealed []byte, changed bool, err error)) error {
+	rows, err := s.db.Query(`SELECT id, content_gz, sealed FROM note_revisions WHERE note_id=?`, noteID)
+	if err != nil {
+		return err
+	}
+	type revRow struct {
+		id     string
+		gz     []byte
+		sealed []byte
+	}
+	var list []revRow
+	for rows.Next() {
+		var r revRow
+		if err := rows.Scan(&r.id, &r.gz, &r.sealed); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		list = append(list, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	if len(list) == 0 {
+		return nil
+	}
+
+	type update struct {
+		id     string
+		gz     any
+		sealed any
+		size   int
+		hash   string
+	}
+	var updates []update
+	wipedPlain := false
+	for _, r := range list {
+		var plain string
+		if len(r.sealed) == 0 && len(r.gz) > 0 {
+			p, gerr := gunzipBytes(r.gz)
+			if gerr != nil {
+				continue
+			}
+			plain = p
+		}
+		newPlain, newSealed, changed, terr := fn(plain, r.sealed)
+		if terr != nil {
+			return terr
+		}
+		if !changed {
+			continue
+		}
+		var gzArg, sealedArg any
+		var size int
+		if len(newSealed) > 0 {
+			sealedArg = newSealed
+			size = len(newSealed)
+			if len(r.sealed) == 0 {
+				wipedPlain = true
+			}
+		} else {
+			compressed, cerr := gzipString(newPlain)
+			if cerr != nil {
+				return cerr
+			}
+			gzArg = compressed
+			size = len([]rune(newPlain))
+		}
+		updates = append(updates, update{
+			id:     r.id,
+			gz:     gzArg,
+			sealed: sealedArg,
+			size:   size,
+			hash:   revisionHash(newPlain, newSealed),
+		})
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, u := range updates {
+		if _, err := tx.Exec(`UPDATE note_revisions SET content_gz=?, sealed=?, size=?, hash=? WHERE id=?`, u.gz, u.sealed, u.size, u.hash, u.id); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if wipedPlain {
+		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	}
+	return nil
+}

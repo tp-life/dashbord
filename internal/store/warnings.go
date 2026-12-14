@@ -268,14 +268,25 @@ func (s *Store) ListWarnings(status, scene string) ([]Warning, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	now := time.Now()
-	out := []Warning{}
+	var raw []Warning
 	for rows.Next() {
 		w, err := s.scanWarning(rows)
 		if err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
+		raw = append(raw, w)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+
+	now := time.Now()
+	out := make([]Warning, 0, len(raw))
+	for i := range raw {
+		w := raw[i]
 		s.hydrateWarning(&w, now)
 		if status != "" && w.Status != status {
 			continue
@@ -293,9 +304,6 @@ func (s *Store) ListWarnings(status, scene string) ([]Warning, error) {
 			}
 		}
 		out = append(out, w)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	levelRank := map[string]int{WarningLevelCritical: 0, WarningLevelWarning: 1, WarningLevelNotice: 2}
 	sort.SliceStable(out, func(i, j int) bool {

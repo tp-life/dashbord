@@ -141,6 +141,9 @@ func (m *Module) EnrichDailyPlan(p *store.DailyPlan) DailyPlanView {
 
 // GenerateDailyPlan generates (or regenerates) a focused plan for req.Date using configured sources.
 func (m *Module) GenerateDailyPlan(ctx context.Context, req GeneratePlanRequest) (*store.DailyPlan, error) {
+	m.plannerOpMu.Lock()
+	defer m.plannerOpMu.Unlock()
+
 	cfg, err := m.st.GetPlannerSettings()
 	if err != nil {
 		return nil, err
@@ -154,7 +157,7 @@ func (m *Module) GenerateDailyPlan(ctx context.Context, req GeneratePlanRequest)
 	eff := m.EffectiveSources(cfg.Sources, req.SourcesOverride)
 	// Before planning, run a bounded incremental digest of recently changed notes if Notes source is ON.
 	if eff.Notes && !req.SkipNoteDigest {
-		if _, derr := m.DigestNotes(ctx, DigestModeRecent); derr != nil {
+		if _, derr := m.digestNotesLocked(ctx, DigestModeRecent); derr != nil {
 			log.Printf("[planner] 笔记增量消化警告（不阻塞今日规划）: %v", derr)
 		}
 	}
@@ -762,6 +765,10 @@ func (m *Module) AcceptGoalSuggestion(planDate, suggestionID string) (*store.Goa
 		return nil, nil, store.ErrNotFound
 	}
 	sugg := &plan.GoalSuggestions[idx]
+	if sugg.Status == "accepted" {
+		// Idempotent: do not create duplicate Goal rows on repeated clicks or retries.
+		return nil, plan, nil
+	}
 	horizon := sugg.Horizon
 	if horizon == "" {
 		if sugg.ParentID != "" {
@@ -813,6 +820,12 @@ func (m *Module) SchedulePlanItemToCalendar(planDate, itemID string, startAt, en
 		return nil, nil, store.ErrNotFound
 	}
 	it := &plan.Items[idx]
+	if it.EventID != "" {
+		if existing, gerr := m.st.GetScheduleEvent(it.EventID); gerr == nil {
+			// Idempotent: item already has a scheduled calendar block.
+			return existing, plan, nil
+		}
+	}
 	loc := m.Loc
 	if loc == nil {
 		loc = time.Local
@@ -1217,24 +1230,38 @@ func (m *Module) CheckDailyPlanner() {
 		return
 	}
 
+	m.stopMu.Lock()
+	baseCtx := m.plannerCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	m.stopMu.Unlock()
+
 	m.plannerMu.Lock()
 	if m.plannerRunning {
 		m.plannerMu.Unlock()
 		return
 	}
 	m.plannerRunning = true
+	m.plannerWG.Add(1)
 	m.plannerMu.Unlock()
 
 	go func() {
+		defer m.plannerWG.Done()
 		defer func() {
 			m.plannerMu.Lock()
 			m.plannerRunning = false
 			m.plannerMu.Unlock()
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		ctx, cancel := context.WithTimeout(baseCtx, 3*time.Minute)
 		defer cancel()
 		if _, err := m.GenerateDailyPlan(ctx, GeneratePlanRequest{Date: today}); err != nil {
-			log.Printf("[planner] 早间自动规划失败: %v", err)
+			if baseCtx.Err() == nil {
+				log.Printf("[planner] 早间自动规划失败: %v", err)
+			}
+			return
+		}
+		if baseCtx.Err() != nil {
 			return
 		}
 		ls, _ := m.st.GetPlannerLocal()

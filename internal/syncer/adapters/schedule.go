@@ -317,6 +317,9 @@ func mergeDailyPlanItems(local, remote []store.DailyPlanItem, remoteWins bool) [
 		if idx, ok := byID[it.ID]; ok {
 			if it.Adopted && !out[idx].Adopted {
 				out[idx].Adopted = true
+				out[idx].Dismissed = false
+			} else if !out[idx].Adopted && it.Dismissed {
+				out[idx].Dismissed = true
 			}
 			if it.TodoID != "" && out[idx].TodoID == "" {
 				out[idx].TodoID = it.TodoID
@@ -327,6 +330,7 @@ func mergeDailyPlanItems(local, remote []store.DailyPlanItem, remoteWins bool) [
 			continue
 		}
 		if it.Adopted {
+			it.Dismissed = false
 			byID[it.ID] = len(out)
 			out = append(out, it)
 		}
@@ -340,6 +344,42 @@ func mergeDailyPlanItems(local, remote []store.DailyPlanItem, remoteWins bool) [
 		}
 		return out[i].ID < out[j].ID
 	})
+	return out
+}
+
+// mergeGoalSuggestions merges concurrent offline goal suggestion states so "accepted" / "dismissed"
+// actions never revert back to "pending" (priority: accepted > dismissed > pending).
+func mergeGoalSuggestions(local, remote []store.GoalSuggestion, remoteWins bool) []store.GoalSuggestion {
+	rank := func(s string) int {
+		switch s {
+		case "accepted":
+			return 2
+		case "dismissed":
+			return 1
+		default:
+			return 0
+		}
+	}
+	base, other := local, remote
+	if remoteWins {
+		base, other = remote, local
+	}
+	out := make([]store.GoalSuggestion, len(base))
+	copy(out, base)
+	byID := make(map[string]int, len(out))
+	for i, s := range out {
+		byID[s.ID] = i
+	}
+	for _, s := range other {
+		if idx, ok := byID[s.ID]; ok {
+			if rank(s.Status) > rank(out[idx].Status) {
+				out[idx].Status = s.Status
+			}
+		} else if s.Status == "accepted" {
+			byID[s.ID] = len(out)
+			out = append(out, s)
+		}
+	}
 	return out
 }
 
@@ -820,6 +860,7 @@ func (a *ScheduleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 				merged = localP
 			}
 			merged.Items = mergeDailyPlanItems(localP.Items, p.Items, remoteWins)
+			merged.GoalSuggestions = mergeGoalSuggestions(localP.GoalSuggestions, p.GoalSuggestions, remoteWins)
 			if localP.Status == "active" || p.Status == "active" {
 				merged.Status = "active"
 			}
@@ -1005,6 +1046,12 @@ func mergeTodoSubtasks(local, remote []todoSubtaskPayload, remoteWins bool, base
 
 func (a *ScheduleAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, _ syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
+	keepEvents := map[string]bool{}
+	keepLists := map[string]bool{}
+	keepTodos := map[string]bool{}
+	keepGoals := map[string]bool{}
+	keepPlans := map[string]bool{}
+
 	for _, rec := range records {
 		if rec.Deleted {
 			continue
@@ -1025,6 +1072,7 @@ func (a *ScheduleAdapter) RestoreSnapshot(_ context.Context, records []syncer.Ch
 				res.Skipped++
 				continue
 			}
+			keepEvents[rec.EntityID] = true
 			res.Restored++
 
 		case "todo_list":
@@ -1040,6 +1088,7 @@ func (a *ScheduleAdapter) RestoreSnapshot(_ context.Context, records []syncer.Ch
 				res.Skipped++
 				continue
 			}
+			keepLists[rec.EntityID] = true
 			res.Restored++
 
 		case "todo":
@@ -1052,6 +1101,7 @@ func (a *ScheduleAdapter) RestoreSnapshot(_ context.Context, records []syncer.Ch
 				res.Skipped++
 				continue
 			}
+			keepTodos[rec.EntityID] = true
 			res.Restored++
 
 		case "goal":
@@ -1064,6 +1114,7 @@ func (a *ScheduleAdapter) RestoreSnapshot(_ context.Context, records []syncer.Ch
 				res.Skipped++
 				continue
 			}
+			keepGoals[rec.EntityID] = true
 			res.Restored++
 
 		case "daily_plan":
@@ -1076,7 +1127,45 @@ func (a *ScheduleAdapter) RestoreSnapshot(_ context.Context, records []syncer.Ch
 				res.Skipped++
 				continue
 			}
+			keepPlans[rec.EntityID] = true
 			res.Restored++
+		}
+	}
+
+	// Remove post-snapshot entities not present in the restored snapshot.
+	if evs, err := a.st.ListScheduleEvents(); err == nil {
+		for _, e := range evs {
+			if !keepEvents[e.ID] {
+				_ = a.st.SyncDeleteScheduleEvent(e.ID)
+			}
+		}
+	}
+	if todos, err := a.st.ListAllScheduleTodos(); err == nil {
+		for _, t := range todos {
+			if !keepTodos[t.ID] {
+				_ = a.st.SyncDeleteScheduleTodo(t.ID)
+			}
+		}
+	}
+	if lists, err := a.st.ListTodoLists(); err == nil {
+		for _, l := range lists {
+			if !keepLists[l.ID] {
+				_ = a.st.SyncDeleteTodoList(l.ID)
+			}
+		}
+	}
+	if goals, err := a.st.ListAllGoalsForSync(); err == nil {
+		for _, g := range goals {
+			if !keepGoals[g.ID] {
+				_ = a.st.SyncDeleteGoal(g.ID)
+			}
+		}
+	}
+	if plans, err := a.st.ListAllDailyPlansForSync(); err == nil {
+		for _, pl := range plans {
+			if !keepPlans[pl.ID] {
+				_ = a.st.SyncDeleteDailyPlan(pl.ID)
+			}
 		}
 	}
 	return res, nil

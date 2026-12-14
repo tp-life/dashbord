@@ -48,6 +48,10 @@ type Module struct {
 	lastCheck      time.Time
 	plannerMu      sync.Mutex
 	plannerRunning bool
+	plannerOpMu    sync.Mutex // serialises daily plan generation & note digest runs
+	plannerCtx     context.Context
+	plannerCancel  context.CancelFunc
+	plannerWG      sync.WaitGroup
 	stopMu         sync.Mutex
 	stop           chan struct{}
 	done           chan struct{}
@@ -87,7 +91,9 @@ func (m *Module) Start() {
 		return
 	}
 	stop, done := make(chan struct{}), make(chan struct{})
+	pctx, pcancel := context.WithCancel(context.Background())
 	m.stop, m.done = stop, done
+	m.plannerCtx, m.plannerCancel = pctx, pcancel
 	m.stopMu.Unlock()
 
 	m.mu.Lock()
@@ -115,12 +121,18 @@ func (m *Module) Start() {
 func (m *Module) Stop() {
 	m.stopMu.Lock()
 	stop, done := m.stop, m.done
+	pcancel := m.plannerCancel
 	m.stop, m.done = nil, nil
+	m.plannerCancel, m.plannerCtx = nil, nil
 	m.stopMu.Unlock()
+	if pcancel != nil {
+		pcancel()
+	}
 	if stop != nil {
 		close(stop)
 		<-done
 	}
+	m.plannerWG.Wait()
 }
 
 func (m *Module) Close() error {

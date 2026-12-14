@@ -368,3 +368,112 @@ func TestPlannerSync_PreferencesSettingsProfileAndCredentials(t *testing.T) {
 		t.Fatalf("expected password synced when SyncCredentials=true, got %q", gotB2.NoteUnlockPassword)
 	}
 }
+
+func TestAuditRegressions_LockedDigestCycleAndSnapshotRollback(t *testing.T) {
+	ctx := context.Background()
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Notes: true, Schedule: true}
+	devA := newTestDevice(t, be, "Mac-A", mods)
+	devB := newTestDevice(t, be, "Linux-B", mods)
+	devA.eng.Register(adapters.NewNotesAdapter(devA.st))
+	devB.eng.Register(adapters.NewNotesAdapter(devB.st))
+	devA.eng.Register(adapters.NewScheduleAdapter(devA.st))
+	devB.eng.Register(adapters.NewScheduleAdapter(devB.st))
+
+	// 1. SourceLocked digest must NOT sync when SyncCredentials=false.
+	n1, err := devA.st.CreateNote(store.Note{Title: "私密日记", Content: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := devA.st.UpsertNoteDigest(store.NoteDigest{
+		NoteID:        n1.ID,
+		ContentHash:   "h-locked",
+		Summary:       "加密笔记的摘要",
+		SourceLocked:  true,
+		NoteUpdatedAt: now,
+		DigestedAt:    now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.st.GetNoteDigest(n1.ID); err != store.ErrNotFound {
+		t.Fatalf("expected SourceLocked digest NOT synced when SyncCredentials=false, got err=%v", err)
+	}
+
+	// 2. Snapshot rollback removes post-snapshot extra notes instead of leaving/re-pushing them.
+	snaps, err := devA.eng.ListSnapshots(ctx, store.SyncModNotes)
+	if err != nil || len(snaps) == 0 {
+		t.Fatalf("expected notes snapshot, got %v %v", snaps, err)
+	}
+	extra, err := devA.st.CreateNote(store.Note{Title: "误导入的垃圾笔记", Content: "junk"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.eng.RestoreModuleSnapshot(ctx, store.SyncModNotes, snaps[0].Key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.st.GetNote(extra.ID); err != store.ErrNotFound {
+		t.Fatalf("expected post-snapshot note %s removed by rollback, got err=%v", extra.ID, err)
+	}
+	// Wrong module key must be rejected.
+	if _, err := devA.eng.RestoreModuleSnapshot(ctx, store.SyncModSchedule, snaps[0].Key); err == nil {
+		t.Fatal("expected RestoreModuleSnapshot to reject cross-module snapshot key")
+	}
+
+	// 3. Multi-hop cycle guard in SyncUpsertNote prevents infinite loop in NoteSubtreeIDs.
+	na, _ := devA.st.CreateNote(store.Note{Title: "A"})
+	nb, _ := devA.st.CreateNote(store.Note{Title: "B", ParentID: na.ID})
+	if err := devA.st.SyncUpsertNote(store.NoteSyncRow{ID: na.ID, ParentID: nb.ID, Title: "A"}); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := devA.st.NoteSubtreeIDs(na.ID)
+	if err != nil || len(sub) != 2 {
+		t.Fatalf("expected cycle blocked and 2-node subtree, got %v err=%v", sub, err)
+	}
+
+	// 4. DailyPlan concurrent merge clears Dismissed when Adopted & preserves accepted GoalSuggestions.
+	planDate := "2026-12-15"
+	if _, err := devA.st.SaveDailyPlan(store.DailyPlan{
+		PlanDate: planDate,
+		Status:   "active",
+		Items: []store.DailyPlanItem{
+			{ID: "i1", Title: "任务1", Adopted: true, Dismissed: false, TodoID: "td-1", SortOrder: 1},
+		},
+		GoalSuggestions: []store.GoalSuggestion{
+			{ID: "gs1", Kind: "new_goal", Title: "健身", Status: "accepted"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.st.SaveDailyPlan(store.DailyPlan{
+		PlanDate: planDate,
+		Status:   "draft",
+		Items: []store.DailyPlanItem{
+			{ID: "i1", Title: "任务1", Adopted: false, Dismissed: true, SortOrder: 1},
+		},
+		GoalSuggestions: []store.GoalSuggestion{
+			{ID: "gs1", Kind: "new_goal", Title: "健身", Status: "pending"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = devA.eng.RunSync(ctx, nil)
+	_, _ = devB.eng.RunSync(ctx, nil)
+	_, _ = devA.eng.RunSync(ctx, nil)
+	pB, err := devB.st.GetDailyPlanByDate(planDate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pB.Items) != 1 || !pB.Items[0].Adopted || pB.Items[0].Dismissed {
+		t.Fatalf("expected i1 Adopted=true and Dismissed=false, got %+v", pB.Items)
+	}
+	if len(pB.GoalSuggestions) != 1 || pB.GoalSuggestions[0].Status != "accepted" {
+		t.Fatalf("expected gs1 Status=accepted preserved across merge, got %+v", pB.GoalSuggestions)
+	}
+}

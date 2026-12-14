@@ -290,8 +290,14 @@ func (s *Store) SetNoteLocks(locks map[string]NoteLock) error {
 		return err
 	}
 	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	ids := make([]string, 0, len(locks))
 	for id := range locks {
+		ids = append(ids, id)
 		s.RecordSyncChange(SyncModNotes, "note", id, false)
+	}
+	// Purge any pre-lock plaintext AI digests so locked note summaries do not linger in SQLite/sync.
+	if deletedDigests, _ := s.DeleteNoteDigests(ids); deletedDigests > 0 {
+		_ = s.MarkAIUserProfileNeedsRebuild()
 	}
 	return nil
 }
@@ -577,11 +583,13 @@ func (s *Store) UpdateNote(id string, p NotePatch) (*Note, error) {
 		}
 		n.AIExclude = *p.AIExclude
 	}
+	parentChanged := false
 	if p.ParentID != nil && *p.ParentID != n.ParentID {
 		if err := s.checkParent(id, *p.ParentID); err != nil {
 			return nil, err
 		}
 		n.ParentID = *p.ParentID
+		parentChanged = true
 		changed = true
 	}
 	if err := validateNote(n); err != nil {
@@ -590,7 +598,13 @@ func (s *Store) UpdateNote(id string, p NotePatch) (*Note, error) {
 	if !changed {
 		return n, nil
 	}
-	n.UpdatedAt = time.Now().UTC()
+	now := time.Now().UTC()
+	// Guarantee UpdatedAt advances by at least 1ms so optimistic-concurrency checks (sameVersion at
+	// millisecond precision) never treat back-to-back sub-millisecond writes as the same version.
+	if !now.Truncate(time.Millisecond).After(n.UpdatedAt.Truncate(time.Millisecond)) {
+		now = n.UpdatedAt.Truncate(time.Millisecond).Add(time.Millisecond)
+	}
+	n.UpdatedAt = now
 	if p.Sealed != nil {
 		_, err = s.db.Exec(`UPDATE notes SET parent_id=?, title=?, icon=?, pinned=?, ai_exclude=?, lock_data=?, lock_aad='', updated_at=? WHERE id=?`,
 			nullID(n.ParentID), n.Title, n.Icon, n.Pinned, n.AIExclude, p.Sealed, n.UpdatedAt, id)
@@ -602,7 +616,13 @@ func (s *Store) UpdateNote(id string, p NotePatch) (*Note, error) {
 		return nil, err
 	}
 	s.RecordSyncChange(SyncModNotes, "note", id, false)
-	if aiExcludeTurnedOn {
+	needPurgeDigests := aiExcludeTurnedOn
+	if !needPurgeDigests && parentChanged && n.ParentID != "" {
+		if excl, err := s.ListAIExcludedNoteIDs(); err == nil && excl[id] {
+			needPurgeDigests = true
+		}
+	}
+	if needPurgeDigests {
 		if subIDs, err := s.noteSubtree(id); err == nil {
 			if deleted, _ := s.DeleteNoteDigests(subIDs); deleted > 0 {
 				_ = s.MarkAIUserProfileNeedsRebuild()
@@ -779,7 +799,7 @@ func (s *Store) GetNoteForSync(id string) (*NoteSyncRow, error) {
 }
 
 // SyncUpsertNote writes a note from sync/restore without emitting to sync_outbox.
-// If ParentID does not yet exist locally, it attaches at root to avoid FK failure.
+// If ParentID does not yet exist locally or would create an ancestor cycle, it attaches at root.
 func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 	parentID := r.ParentID
 	if parentID != "" {
@@ -790,6 +810,20 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 			_ = s.db.QueryRow(`SELECT COUNT(*) FROM notes WHERE id=?`, parentID).Scan(&exists)
 			if exists == 0 {
 				parentID = ""
+			} else {
+				// Prevent multi-hop cycles from concurrent offline reparenting (A->B on dev1, B->A on dev2).
+				cur := parentID
+				for depth := 0; cur != "" && depth < 128; depth++ {
+					if cur == r.ID {
+						parentID = ""
+						break
+					}
+					var next sql.NullString
+					if err := s.db.QueryRow(`SELECT parent_id FROM notes WHERE id=?`, cur).Scan(&next); err != nil || !next.Valid {
+						break
+					}
+					cur = next.String
+				}
 			}
 		}
 	}
@@ -830,6 +864,18 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 		// Local-only regenerable index of data-collect embeds (never synced).
 		s.RebuildCollectNoteEmbeds(r.ID, r.Content)
 	}
+	if err == nil && (r.AIExclude || (r.DeletedAt != nil && !r.DeletedAt.IsZero())) {
+		// Local cleanup without re-emitting sync outbox: never retain stale digests for excluded/trashed notes.
+		if r.AIExclude {
+			if subIDs, serr := s.noteSubtree(r.ID); serr == nil {
+				for _, sid := range subIDs {
+					_, _ = s.db.Exec(`DELETE FROM ai_note_digests WHERE note_id=?`, sid)
+				}
+			}
+		} else {
+			_, _ = s.db.Exec(`DELETE FROM ai_note_digests WHERE note_id=?`, r.ID)
+		}
+	}
 	return err
 }
 
@@ -865,7 +911,13 @@ func (s *Store) SetNoteAIExclude(id string, exclude bool) (*Note, int, error) {
 	purged := 0
 	if n.AIExclude != exclude {
 		n.AIExclude = exclude
-		n.UpdatedAt = time.Now().UTC()
+		now := time.Now().UTC()
+	// Guarantee UpdatedAt advances by at least 1ms so optimistic-concurrency checks (sameVersion at
+	// millisecond precision) never treat back-to-back sub-millisecond writes as the same version.
+	if !now.Truncate(time.Millisecond).After(n.UpdatedAt.Truncate(time.Millisecond)) {
+		now = n.UpdatedAt.Truncate(time.Millisecond).Add(time.Millisecond)
+	}
+	n.UpdatedAt = now
 		if _, err := s.db.Exec(`UPDATE notes SET ai_exclude=?, updated_at=? WHERE id=?`, exclude, n.UpdatedAt, id); err != nil {
 			return nil, 0, err
 		}
@@ -922,10 +974,10 @@ func (s *Store) ListAIExcludedNoteIDs() (map[string]bool, error) {
 	return excluded, nil
 }
 
-// noteSubtree returns id and all its descendants.
+// noteSubtree returns id and all its descendants (UNION prevents infinite loops on cycles).
 func (s *Store) noteSubtree(id string) ([]string, error) {
 	rows, err := s.db.Query(`
-WITH RECURSIVE sub(id) AS (SELECT id FROM notes WHERE id=? UNION ALL SELECT n.id FROM notes n JOIN sub ON n.parent_id = sub.id)
+WITH RECURSIVE sub(id) AS (SELECT id FROM notes WHERE id=? UNION SELECT n.id FROM notes n JOIN sub ON n.parent_id = sub.id)
 SELECT id FROM sub`, id)
 	if err != nil {
 		return nil, err

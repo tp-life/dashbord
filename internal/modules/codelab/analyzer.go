@@ -102,14 +102,59 @@ type FileNode struct {
 	LOC  int    `json:"loc"`
 }
 
+// resolveSafeRepoPath resolves rel inside repoRoot and rejects lexical or symlink escapes.
+func resolveSafeRepoPath(repoRoot, rawRel string) (string, string, error) {
+	if strings.TrimSpace(repoRoot) == "" {
+		return "", "", os.ErrNotExist
+	}
+	cleanRel := filepath.Clean(strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(rawRel), "\\", "/"), "/"))
+	if cleanRel == "." || cleanRel == "" || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(os.PathSeparator)) || filepath.IsAbs(cleanRel) {
+		return "", "", fmt.Errorf("非法路径")
+	}
+	realRoot, err := filepath.EvalSymlinks(repoRoot)
+	if err != nil {
+		return "", "", err
+	}
+	realRoot, err = filepath.Abs(realRoot)
+	if err != nil {
+		return "", "", err
+	}
+	candidate := filepath.Join(realRoot, cleanRel)
+	realTarget, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return "", "", err
+	}
+	realTarget, err = filepath.Abs(realTarget)
+	if err != nil {
+		return "", "", err
+	}
+	if realTarget != realRoot && !strings.HasPrefix(realTarget, realRoot+string(os.PathSeparator)) {
+		return "", "", fmt.Errorf("非法路径")
+	}
+	return realTarget, cleanRel, nil
+}
+
 // AnalyzeRepo performs deterministic static analysis of a Go repository (or subdir).
 // Uses go/parser + go/types for full type checking and interface implementation resolution,
 // and gracefully falls back to AST syntax-only mode when third-party deps or cgo are unavailable.
 func AnalyzeRepo(repoDir, subdir string) (*AnalysisResult, error) {
+	realRepoDir, err := filepath.EvalSymlinks(repoDir)
+	if err != nil {
+		return nil, fmt.Errorf("源码目录不存在: %w", err)
+	}
+	realRepoDir, err = filepath.Abs(realRepoDir)
+	if err != nil {
+		return nil, err
+	}
+	repoDir = realRepoDir
 	modPath := readModulePath(repoDir)
 	scanRoot := repoDir
 	if strings.TrimSpace(subdir) != "" {
-		scanRoot = filepath.Join(repoDir, filepath.Clean(subdir))
+		safeSub, _, sErr := resolveSafeRepoPath(repoDir, subdir)
+		if sErr != nil {
+			return nil, fmt.Errorf("无效的子目录: %w", sErr)
+		}
+		scanRoot = safeSub
 	}
 	if _, err := os.Stat(scanRoot); err != nil {
 		return nil, fmt.Errorf("源码目录不存在: %w", err)
@@ -120,8 +165,11 @@ func AnalyzeRepo(repoDir, subdir string) (*AnalysisResult, error) {
 	dirHasTests := map[string]bool{}
 	var allRelFiles []FileNode
 
-	err := filepath.WalkDir(scanRoot, func(path string, d os.DirEntry, werr error) error {
+	err = filepath.WalkDir(scanRoot, func(path string, d os.DirEntry, werr error) error {
 		if werr != nil {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
 		if d.IsDir() {
@@ -629,8 +677,14 @@ func matchesShortName(set map[string]bool, sym string) bool {
 // and direct call edges around (file, startLine..endLine) so AI receives crisp, bounded context.
 func BuildPrunedContext(res *AnalysisResult, repoDir, file string, startLine, endLine int) string {
 	var sb strings.Builder
-	fullPath := filepath.Join(repoDir, filepath.FromSlash(file))
-	raw, err := os.ReadFile(fullPath)
+	fullPath, _, pErr := resolveSafeRepoPath(repoDir, file)
+	var raw []byte
+	var err error
+	if pErr != nil {
+		err = pErr
+	} else {
+		raw, err = os.ReadFile(fullPath)
+	}
 	if err == nil {
 		lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
 		if startLine < 1 {

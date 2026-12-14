@@ -14,12 +14,14 @@ import {
   Trash2,
 } from 'lucide-react'
 import { useShell } from '../../shell/context'
+import { useLiveEvent } from '../../shell/live'
 import { Dialog, Field } from '../../ui/forms'
 import { MeterBar, Segmented } from '../../ui/kit'
 import {
   GOAL_HORIZON_LABEL,
   GOAL_STATUS_LABEL,
   goalsApi,
+  localDateKey,
   type BreakdownMilestone,
   type BreakdownResult,
   type BreakdownTodo,
@@ -42,10 +44,12 @@ const PRIO_BADGE: Record<number, { label: string; cls: string }> = {
 }
 
 export function GoalsView({
+  active = true,
   projects,
   onChanged,
   onOpenPlanToday,
 }: {
+  active?: boolean
   projects: ProjectLite[]
   onChanged?: () => void
   onOpenPlanToday?: () => void
@@ -67,8 +71,16 @@ export function GoalsView({
   }, [notify])
 
   useEffect(() => {
+    if (!active) return
     void load()
-  }, [load])
+  }, [active, load])
+
+  useLiveEvent((m) => {
+    if (!active) return
+    if (m.type === 'schedule.changed' || m.type === 'todos.changed' || m.type === 'projects.changed' || m.type === 'reset') {
+      void load()
+    }
+  })
 
   const projectNameById = useMemo(() => Object.fromEntries(projects.map((p) => [p.id, p.name])), [projects])
 
@@ -196,7 +208,7 @@ export function GoalsView({
                           <span className="rounded-full bg-surface-sunken px-2 py-0.5 text-[11px] text-muted">{GOAL_STATUS_LABEL[g.status]}</span>
                         )}
                         {g.target_date && (
-                          <span className="font-mono text-[11.5px] text-muted">截止 {g.target_date.slice(0, 10)}</span>
+                          <span className="font-mono text-[11.5px] text-muted">截止 {localDateKey(new Date(g.target_date))}</span>
                         )}
                         {(g.stalled_days ?? 0) >= 7 && g.status === 'active' && (
                           <span className="inline-flex items-center gap-1 rounded-full bg-tone-warn-soft px-2 py-0.5 text-[11px] font-medium text-tone-warn">
@@ -353,7 +365,7 @@ function GoalDialog({
   const [horizon, setHorizon] = useState<GoalHorizon>(goal?.horizon || (parentId ? 'monthly' : 'quarterly'))
   const [status, setStatus] = useState<GoalStatus>(goal?.status || 'active')
   const [priority, setPriority] = useState<number>(goal?.priority ?? 2)
-  const [targetDate, setTargetDate] = useState(goal?.target_date ? goal.target_date.slice(0, 10) : '')
+  const [targetDate, setTargetDate] = useState(goal?.target_date ? localDateKey(new Date(goal.target_date)) : '')
   const [progressMode, setProgressMode] = useState<'auto' | 'manual'>(goal?.progress_mode || 'auto')
   const [manualProgress, setManualProgress] = useState<number>(goal?.manual_progress ?? 0)
   const [projectId, setProjectId] = useState(goal?.project_id || '')

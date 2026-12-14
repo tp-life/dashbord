@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 
 	"dashbord/internal/ai"
 	"dashbord/internal/events"
+	"dashbord/internal/httpx"
 	"dashbord/internal/module"
 	"dashbord/internal/store"
 )
@@ -40,7 +42,9 @@ type Module struct {
 	Notes NoteSink
 	// ProxyResolver returns proxyd's mixed HTTP/SOCKS5 address ("host:port") when enabled.
 	ProxyResolver func(ctx context.Context) (string, error)
-	client        *http.Client
+	// PublicOnly, when returning true, blocks loopback/private/metadata outbound fetches (server mode).
+	PublicOnly func() bool
+	client     *http.Client
 	qiaomu        *qiaomuClient
 
 	// Optional endpoint override for tests (default to official origin when empty).
@@ -117,11 +121,12 @@ func (m *Module) httpClientFor(ctx context.Context, useProxy bool) *http.Client 
 	if base == nil {
 		base = newClient()
 	}
-	if !useProxy {
-		return base
+	pubOnly := m.PublicOnly != nil && m.PublicOnly()
+	var pu *url.URL
+	if useProxy {
+		pu, _ = m.proxyURL(ctx)
 	}
-	pu, _ := m.proxyURL(ctx)
-	if pu == nil {
+	if pu == nil && !pubOnly {
 		return base
 	}
 	var tr *http.Transport
@@ -130,7 +135,16 @@ func (m *Module) httpClientFor(ctx context.Context, useProxy bool) *http.Client 
 	} else {
 		tr = &http.Transport{MaxIdleConnsPerHost: 8}
 	}
-	tr.Proxy = http.ProxyURL(pu)
+	if pu != nil {
+		tr.Proxy = http.ProxyURL(pu)
+	} else if pubOnly {
+		tr.Proxy = nil
+		tr.DialContext = (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+			Control:   httpx.PublicOnlyControl(nil),
+		}).DialContext
+	}
 	c := *base
 	c.Transport = tr
 	return &c

@@ -211,7 +211,7 @@ function RailButton({
       aria-label={tip}
       aria-current={active ? 'page' : undefined}
       {...rest}
-      className={`ui-tip relative z-10 flex h-10 w-10 items-center justify-center rounded-lg transition-[color,background-color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] active:scale-[0.92] ${
+      className={`relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-[color,background-color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] active:scale-[0.92] ${
         active ? 'text-primary' : 'text-muted hover:bg-surface-strong/80 hover:text-ink'
       } ${dragging ? 'opacity-40' : ''}`}
     >
@@ -256,6 +256,53 @@ function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
   const [drag, setDrag] = useState<string | null>(null)
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null)
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
+
+  // Floating tooltip for scrollable rail icons: rendered in a portal so it neither triggers
+  // horizontal overflow nor gets clipped by listRef's vertical scroll container.
+  const [railTip, setRailTip] = useState<{ text: string; left: number; top: number } | null>(null)
+  const railTipTarget = useRef<HTMLElement | null>(null)
+  const railTipTimer = useRef<number | null>(null)
+  const railTipOpen = useRef(false)
+  railTipOpen.current = railTip !== null
+  const clearRailTipTimer = useCallback(() => {
+    if (railTipTimer.current !== null) {
+      window.clearTimeout(railTipTimer.current)
+      railTipTimer.current = null
+    }
+  }, [])
+  const hideRailTip = useCallback(() => {
+    clearRailTipTimer()
+    railTipTarget.current = null
+    setRailTip(null)
+  }, [clearRailTipTimer])
+  const showRailTip = useCallback(
+    (el: HTMLElement | null, immediate: boolean) => {
+      if (!el || window.matchMedia?.('(hover: none)').matches) {
+        hideRailTip()
+        return
+      }
+      if (el === railTipTarget.current && (railTipOpen.current || railTipTimer.current !== null)) return
+      const text = el.dataset.tip
+      if (!text) {
+        hideRailTip()
+        return
+      }
+      railTipTarget.current = el
+      const r = el.getBoundingClientRect()
+      const next = { text, left: r.right + 10, top: r.top + r.height / 2 }
+      clearRailTipTimer()
+      if (immediate || railTipOpen.current) {
+        setRailTip(next)
+      } else {
+        railTipTimer.current = window.setTimeout(() => {
+          railTipTimer.current = null
+          setRailTip(next)
+        }, 280)
+      }
+    },
+    [clearRailTipTimer, hideRailTip],
+  )
+  useEffect(() => clearRailTipTimer, [clearRailTipTimer])
   const reorder = (next: string[]) => {
     if (next.join(',') === ids.join(',')) return
     saveSidebarOrder(next).catch((e) => notify(`保存排序失败：${e.message}`, true))
@@ -279,6 +326,7 @@ function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
     dragging: drag === m.id,
     drop: drag && drop?.id === m.id && drag !== m.id && groupOf(drag) === m.group ? (drop.after ? ('after' as const) : ('before' as const)) : null,
     onDragStart: (e: React.DragEvent) => {
+      hideRailTip()
       e.dataTransfer.effectAllowed = 'move'
       e.dataTransfer.setData('text/plain', m.id)
       setDrag(m.id)
@@ -318,6 +366,7 @@ function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
     },
     onContextMenu: (e: React.MouseEvent) => {
       e.preventDefault()
+      hideRailTip()
       setMenu({ id: m.id, x: e.clientX, y: e.clientY })
     },
   })
@@ -338,17 +387,33 @@ function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
   return (
     <nav aria-label="模块" data-tauri-drag-region className="ui-rail flex h-full w-14 shrink-0 flex-col items-center border-r border-hairline py-2.5">
       <Logo size={36} className="mb-2 shrink-0 transition-transform duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:scale-[1.04]" />
-      <div ref={listRef} data-tauri-drag-region className="relative flex min-h-0 flex-1 flex-col items-center gap-0.5 overflow-y-auto pt-1 no-scrollbar">
+      <div
+        ref={listRef}
+        data-tauri-drag-region
+        onMouseOver={(e) => {
+          const el = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-tip]') ?? null
+          showRailTip(el && listRef.current?.contains(el) ? el : null, false)
+        }}
+        onMouseLeave={hideRailTip}
+        onMouseDown={hideRailTip}
+        onScroll={hideRailTip}
+        onFocus={(e) => {
+          const el = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-tip]') ?? null
+          if (el && listRef.current?.contains(el) && el.matches(':focus-visible')) showRailTip(el, true)
+        }}
+        onBlur={hideRailTip}
+        className="no-scrollbar relative flex min-h-0 w-full flex-1 flex-col items-center gap-0.5 overflow-x-hidden overflow-y-auto pt-1"
+      >
         {/* Sliding selection tile behind the active module icon. */}
         <div
           ref={indRef}
           aria-hidden
           style={{ boxShadow: 'var(--shadow-indicator)' }}
-          className="pointer-events-none absolute left-0 top-0 w-10 rounded-lg border border-hairline bg-canvas opacity-0 transition-[transform,height,opacity] duration-[var(--duration-slow)] ease-[var(--ease-spring)] before:absolute before:-left-[9px] before:top-1/2 before:h-4 before:w-[3px] before:-translate-y-1/2 before:rounded-r-full before:bg-primary"
+          className="pointer-events-none absolute inset-x-0 top-0 mx-auto w-10 rounded-lg border border-hairline bg-canvas opacity-0 transition-[transform,height,opacity] duration-[var(--duration-slow)] ease-[var(--ease-spring)] before:absolute before:-left-[8px] before:top-1/2 before:h-4 before:w-[3px] before:-translate-y-1/2 before:rounded-r-full before:bg-primary"
         />
         <RailButton meta={HOME_MODULE} active={module === 'home'} onClick={() => setModule('home')} />
         {groups.map((grp) => (
-          <div key={grp.name} className="flex flex-col items-center gap-0.5">
+          <div key={grp.name} className="flex shrink-0 flex-col items-center gap-0.5">
             {sep}
             <span className="select-none pb-0.5 text-[9.5px] font-medium tracking-wider text-muted-soft">{grp.name}</span>
             {grp.items.map((m) => (
@@ -364,7 +429,7 @@ function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
           }}
           data-tip="扩展中心：外部工具与前端插件"
           aria-label="扩展中心"
-          className="ui-tip mt-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-dashed border-hairline-strong text-muted transition-[color,background-color,border-color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:border-primary/60 hover:bg-canvas hover:text-primary active:scale-[0.92]"
+          className="mt-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-dashed border-hairline-strong text-muted transition-[color,background-color,border-color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:border-primary/60 hover:bg-canvas hover:text-primary active:scale-[0.92]"
         >
           <Plus className="h-4 w-4" />
         </button>
@@ -409,6 +474,18 @@ function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
           </button>
         )}
       </div>
+      {railTip &&
+        !menu &&
+        createPortal(
+          <div
+            role="tooltip"
+            style={{ left: railTip.left, top: railTip.top }}
+            className="pointer-events-none fixed z-[90] -translate-y-1/2 whitespace-nowrap rounded-[6px] bg-ink px-[9px] py-[5px] text-[12px] font-medium leading-[1.35] text-canvas shadow-md"
+          >
+            {railTip.text}
+          </div>,
+          document.body,
+        )}
       {menu && (
         <RailMenu
           x={menu.x}

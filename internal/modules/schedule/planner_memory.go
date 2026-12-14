@@ -173,6 +173,12 @@ func (m *Module) GetMemoryStatus() (MemoryStatus, error) {
 // DigestNotes incrementally digests changed/new notes (including encrypted notes when a common
 // unlock password is saved), strictly skipping excluded notes and already-hashed unchanged notes.
 func (m *Module) DigestNotes(ctx context.Context, mode string) (DigestRunResult, error) {
+	m.plannerOpMu.Lock()
+	defer m.plannerOpMu.Unlock()
+	return m.digestNotesLocked(ctx, mode)
+}
+
+func (m *Module) digestNotesLocked(ctx context.Context, mode string) (DigestRunResult, error) {
 	if mode != DigestModeBackfill {
 		mode = DigestModeRecent
 	}

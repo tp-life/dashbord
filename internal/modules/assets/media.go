@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -34,7 +35,12 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-const defaultMediaCacheMaxBytes int64 = 2 << 30 // 2 GB
+const (
+	defaultMediaCacheMaxBytes   int64 = 2 << 30 // 2 GB
+	defaultPreviewCacheMaxBytes int64 = 512 << 20
+	maxDecodeImagePixels              = 100_000_000 // ~100 MP cap to prevent image decompression bombs
+	maxWaveformPCMBytes         int64 = 64 << 20    // cap raw PCM memory during waveform extraction
+)
 
 func (m *Module) cacheRoot() string {
 	return filepath.Join(m.DataDir, "cache", "assets")
@@ -216,6 +222,10 @@ func encodeResizedJPEG(img image.Image, maxEdge int, quality int) ([]byte, error
 // extractImageInfo decodes standard raster images (JPEG/PNG/GIF/TIFF/WebP/BMP) to compute
 // dimensions, dominant color, and a resized JPEG thumbnail.
 func extractImageInfo(data []byte) (w, h int, domColor string, thumbJPEG []byte, ok bool) {
+	cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(data))
+	if cfgErr != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxDecodeImagePixels {
+		return 0, 0, "", nil, false
+	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return 0, 0, "", nil, false
@@ -341,18 +351,31 @@ func (m *Module) generateAudioWaveform(ctx context.Context, input string) (strin
 	}
 	pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	// Downsample to mono 4000 Hz signed 16-bit PCM to compute 120 RMS buckets fast.
+	// Downsample to mono 4000 Hz signed 16-bit PCM (capped at 1h / 64 MiB) to compute 120 RMS buckets fast.
 	cmd := exec.CommandContext(pctx, m.ffmpegPath,
 		"-hide_banner", "-loglevel", "error",
 		"-i", input,
+		"-t", "3600",
 		"-ac", "1",
 		"-ar", "4000",
 		"-f", "s16le",
 		"pipe:1",
 	)
-	out, err := cmd.Output()
-	if err != nil || len(out) < 4 {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "[]", err
+	}
+	if err := cmd.Start(); err != nil {
 		return "[]", fmt.Errorf("提取音频波形失败: %w", err)
+	}
+	out, readErr := io.ReadAll(io.LimitReader(stdout, maxWaveformPCMBytes))
+	_, _ = io.Copy(io.Discard, stdout)
+	waitErr := cmd.Wait()
+	if (readErr != nil && len(out) < 4) || (waitErr != nil && len(out) < 4) || len(out) < 4 {
+		if waitErr != nil {
+			return "[]", fmt.Errorf("提取音频波形失败: %w", waitErr)
+		}
+		return "[]", fmt.Errorf("提取音频波形失败: %v", readErr)
 	}
 	samples := len(out) / 2
 	buckets := 120
@@ -415,14 +438,23 @@ func (m *Module) transcodeLocalImageToJPEG(ctx context.Context, localPath, dstPa
 	}
 	// 1. Fast pure-Go path (supports JPEG, PNG, GIF, TIFF, WebP, BMP with zero subprocess overhead).
 	if st, sErr := os.Stat(localPath); sErr == nil && st.Size() > 0 && st.Size() <= 80<<20 {
-		if f, oErr := os.Open(localPath); oErr == nil {
-			img, _, dErr := image.Decode(f)
-			_ = f.Close()
-			if dErr == nil {
-				b := img.Bounds()
-				if out, eErr := encodeResizedJPEG(img, maxEdge, quality); eErr == nil && len(out) > 0 {
-					if wErr := writeFileAtomic(dstPath, out); wErr == nil {
-						return b.Dx(), b.Dy(), nil
+		safePixels := false
+		if cf, cErr := os.Open(localPath); cErr == nil {
+			if cfg, _, cfgErr := image.DecodeConfig(cf); cfgErr == nil && cfg.Width > 0 && cfg.Height > 0 && int64(cfg.Width)*int64(cfg.Height) <= maxDecodeImagePixels {
+				safePixels = true
+			}
+			_ = cf.Close()
+		}
+		if safePixels {
+			if f, oErr := os.Open(localPath); oErr == nil {
+				img, _, dErr := image.Decode(f)
+				_ = f.Close()
+				if dErr == nil {
+					b := img.Bounds()
+					if out, eErr := encodeResizedJPEG(img, maxEdge, quality); eErr == nil && len(out) > 0 {
+						if wErr := writeFileAtomic(dstPath, out); wErr == nil {
+							return b.Dx(), b.Dy(), nil
+						}
 					}
 				}
 			}
@@ -673,6 +705,7 @@ func (m *Module) getOrBuildImagePreview(ctx context.Context, a store.Asset, src 
 	if err != nil {
 		return nil, err
 	}
+	m.evictPreviewCacheIfNeeded()
 
 	// Opportunistically backfill dimensions / dominant color / 480px thumb if missing.
 	if a.Width == 0 || !a.HasThumb {
@@ -827,11 +860,49 @@ func (m *Module) probeAndCacheAsset(ctx context.Context, a store.Asset, localFil
 
 func (m *Module) evictCacheIfNeeded() {
 	files, err := m.st.EvictAssetMediaCacheLRU(defaultMediaCacheMaxBytes)
-	if err != nil {
+	if err == nil {
+		for _, rel := range files {
+			_ = os.Remove(filepath.Join(m.cacheRoot(), rel))
+		}
+	}
+	m.evictPreviewCacheIfNeeded()
+}
+
+func (m *Module) evictPreviewCacheIfNeeded() {
+	dir := filepath.Join(m.cacheRoot(), "previews")
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
 		return
 	}
-	for _, rel := range files {
-		_ = os.Remove(filepath.Join(m.cacheRoot(), rel))
+	type item struct {
+		path    string
+		size    int64
+		modTime time.Time
+	}
+	var list []item
+	var total int64
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		list = append(list, item{path: filepath.Join(dir, e.Name()), size: info.Size(), modTime: info.ModTime()})
+		total += info.Size()
+	}
+	if total <= defaultPreviewCacheMaxBytes {
+		return
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].modTime.Before(list[j].modTime) })
+	for _, it := range list {
+		if total <= defaultPreviewCacheMaxBytes {
+			break
+		}
+		if os.Remove(it.path) == nil {
+			total -= it.size
+		}
 	}
 }
 

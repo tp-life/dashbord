@@ -1,0 +1,663 @@
+# 深度剪藏与网页伴学（Browser Clipper & Companion）· 设计方案
+
+> 状态：📝 设计定稿，待编码（2026-12-14）
+> 形态：升级零构建浏览器扩展 [`extension/`](../../extension) + 联动扩展现有「收藏（`collect`）」「阅读（`rss`）」「笔记（`notes`）」「学习（`practice`）」「素材中心（`assets`）」与「AI 服务（`ai`）」；不新增独立顶层侧栏模块，不新增首页工作台块，不新增独立同步模块。
+> 关联：[收藏](collect.md)、[视频笔记](video-notes.md)、[笔记增强](notes-history.md)、[学习](practice.md)、[素材中心](assets.md)、[每日智能规划](daily-planner.md)、[功能模块开关](module-switch.md)、[项目开发规则](../../AGENTS.md)。
+
+借鉴开源项目 [`joeseesun/qiaomu-clipper`](https://github.com/joeseesun/qiaomu-clipper)「**读文章、看视频、听播客，把理解留下来**」的交互设计，把浏览器侧的高频沉浸阅读、连续划线批注、动态站点提取、AI 伴读识图、视频时间戳截帧打点与网页图片采集，无缝接入 Dashbord 现有的知识与创作底座。
+
+---
+
+## 0. 已确认的设计决策
+
+| 维度 | 决策 |
+|---|---|
+| 扩展工程形态 | **保持零构建原生 ES Modules**。不引入 Node/Vite 打包产物，按职责拆分为 `extension/extractors/*.js`、`content.js`、`sidepanel.html\|js` 等纯原生模块，继续由 [`extension/embed.go`](../../extension/embed.go) 直接嵌入 Go 二进制并通过 `/api/collect/extension.zip` 一键分发 |
+| 架构与安全模式 | **Dashbord 即服务端与 Local Helper**。大模型 API Key 始终留在 Dashbord 服务端（[`internal/ai/ai.go`](../../internal/ai/ai.go)，天然支持 `proxyd` 代理），浏览器扩展仅持本机签发的细粒度 `dbt_` 接入令牌，不接触任何模型密钥，也不需要额外安装独立本地辅助进程 |
+| 令牌权限控制 | 在现有 `collect:write`、`rss:subscribe` 基础上新增 4 个细粒度可选 scope：`ai:companion`、`notes:append`、`practice:write`、`assets:write`。旧版扩展令牌**完全向后兼容**（基础收藏、划线、抓图入收藏与 RSS 订阅不受影响）；新生成令牌默认勾选已启用模块的扩展权限 |
+| 连续划线存储模型 | **不新建独立高亮表**。页内连续划线与视频打点均存为 `collect_items(kind="text")`，可移植锚点信息（`TextQuoteSelector` + 颜色 + 视频秒数 + 截帧哈希）存入 `collect_items.meta.highlight`，天然复用 `collect` 字段级 HLC 同步，并按 `url_norm` 与整页收藏自动聚拢 |
+| 收藏与笔记边界 | 延续 [collect.md §1.1](collect.md) 边界：单条碎片划线与 ≤500 字备注留在 `collect`；成体系的长篇阅读沉淀通过**「同页划线一键汇总转读书笔记」**或**「一键闪记追加到今日笔记（Daily Note）」**写入 `notes` 模块 |
+| 动态站点提取 | 在扩展端内置轻量 **Site Extractors**（首期覆盖 X/Twitter 推文与长推串 Thread、微信公众号、知乎回答/专栏、GitHub Issue/Discussion），在已渲染 DOM 中提取干净语义化 HTML，传 `extracted_html` 由后端消毒入库并触发 `SnapshotImages` 防盗链图片本地化 |
+| 视频伴学打通 | 补齐 [`internal/modules/rss/video.go`](../../internal/modules/rss/video.go) 的 **B 站（`BV` 号 / `b23.tv`）** 支持；采用**「扩展已登录态直传字幕 + 服务端抓取兜底」**双通道解决 B 站 AI 字幕需登录痛点；扩展支持 `<video>` 时间戳打点 + `<canvas>` 画面截帧；`AISettings` 可选接入 OpenAI 兼容 `/v1/audio/transcriptions`（Whisper / 本地 `faster-whisper`）为无字幕音视频转写 |
+| 首页与多端同步 | **不新增首页组件**（无需登记 `defaultHomeOrder`，`AGENTS.md` §2）；**不新增独立同步模块**（全部增量数据归入现有 `collect`、`notes`、`rss`、`preferences` 或明确排除至 `cache.db` / 扩展本地存储，收敛后二次同步 **0 字节**） |
+
+---
+
+## 1. 定位、边界与跨模块闭环
+
+### 1.1 为什么不需要照搬 `qiaomu-clipper` 的外部辅助生态
+
+`qiaomu-clipper` 面向纯前端扩展 + Obsidian 本地文件库场景，必须依赖「浏览器内配置 LLM API Key + 独立安装 `qiaomu-clipper-helper` 本地进程 + Obsidian URI / Vault 写入 + 乔木博客后台推送」。
+
+在 Dashbord 中，这些能力已经有更内聚的原生对应物：
+- **无需本地 Helper 与 Obsidian 写入**：Dashbord 自身就是常驻本机或自托管服务器的 Go 单二进制服务，自带富文本/Markdown 双向笔记（`notes`）、多端加密同步（`syncer`）与笔记公开页发布能力；
+- **无需重复造精选源**：Dashbord 阅读模块已内置 [`internal/modules/rss/qiaomu.go`](../../internal/modules/rss/qiaomu.go) 精选频道、译文与改写版阅读；
+- **多出两条专属下游链路**：剪藏内容除了进收藏和笔记，还能直接生成 SM-2 间隔重复知识卡片（`practice` 模块）以及沉淀为多 OSS 桶创作资产（`assets` 素材中心）。
+
+### 1.2 跨模块职责边界
+
+| 环节 / 模块 | 承担职责 | 不做什么（防越界） |
+|---|---|---|
+| **浏览器扩展 (`extension`)** | DOM 正文/特定站点提取、页内沉浸阅读浮层、选区连续划线与重访高亮回显、右侧常驻 `sidePanel`（AI 伴读识图 / 划线列表 / 视频字幕跳转 / 本页挑图）、视频 `<canvas>` 截帧、防盗链图片字节抓取 | 不保存大模型 API Key；不维护独立离线数据库（以 Dashbord 服务端为唯一真相源，`chrome.storage.local` 仅存扩展交互偏好与短期对话草稿） |
+| **收藏 (`collect`)** | 整页书签与网页快照、单条划线摘抄（`kind=text` + `meta.highlight`）、视频时间点截帧碎片、按 `url_norm` 聚合同一网页的全部划线、面板内**收藏快照沉浸阅读与 AI 伴读** | 不承载超过 500 字的长篇个人论述；整篇读书笔记一键汇总流转到 `notes` |
+| **阅读与视频笔记 (`rss`)** | RSS 订阅、YouTube 与 **B 站**单视频收件箱（`video_inbox`）、时间戳字幕检索、长字幕分块 AI 章节摘要 + 要点 + 术语表、无字幕音视频 ASR 转写触发 | 不替代 `collect` 的长期归档标签体系；收藏的视频可一键打开/跳入 `VideoReader` 深度伴学 |
+| **笔记 (`notes`)** | 承接「同页划线汇总生成的读书笔记」与按日期确定性聚合的**「今日笔记（Daily Note）」**闪记流 | 不直接接管零散未整理的原始书签 |
+| **学习 (`practice`)** | 承接从扩展侧边栏伴读问答、收藏快照阅读器、视频要点一键提炼的候选知识卡片（问答 / 填空 / 概念） | 保持「AI 生成候选 → 用户确认/编辑后入队」机制，不静默塞入垃圾卡片 |
+| **素材中心 (`assets`)** | 承接从网页右键或扩展「本页挑图」筛选出的高质量设计图、架构图、封面素材，写入多 OSS 桶或本机卷并打分组标签 | 普通正文防盗链配图仍走 `collect_blobs` 自动本地化，不强制污染创作素材库 |
+
+### 1.3 全链路数据流
+
+```mermaid
+flowchart LR
+    subgraph Ext["浏览器扩展 (MV3 零构建)"]
+        DOM["网页 DOM / Video 播放器"]
+        SE["Site Extractors (X / 微信 / 知乎 / GitHub)"]
+        HL["页内阅读浮层 & 连续划线 & 三连击快捷键"]
+        SP["Side Panel (伴读识图 / 划线 / 视频字幕 / 挑图)"]
+    end
+
+    subgraph Core["Dashbord 服务端"]
+        TOK["Scoped Token 网关 (token_scopes.go)"]
+        COL["收藏 collect (快照 + meta.highlight + Blob + 快照伴读)"]
+        VID["阅读视频 rss (YouTube / B站字幕 + AI 章节)"]
+        NTE["笔记 notes (Daily Note + 汇总读书笔记)"]
+        PRC["学习 practice (知识卡片)"]
+        AST["素材中心 assets (OSS / 本机素材卷)"]
+        AIS["AI 服务 internal/ai (Chat / Vision / Whisper ASR)"]
+    end
+
+    DOM --> SE --> TOK
+    DOM --> HL --> TOK
+    DOM --> SP --> TOK
+    TOK --> COL
+    TOK --> VID
+    TOK --> NTE
+    TOK --> PRC
+    TOK --> AST
+    COL -->|"汇总转读书笔记"| NTE
+    COL <-->|"打开视频工作台"| VID
+    COL -->|"转存创作素材"| AST
+    COL --> AIS
+    VID --> AIS
+    PRC --> AIS
+```
+
+---
+
+## 2. 数据模型、缓存与权限设计
+
+### 2.1 `collect_items.meta.highlight`（划线锚点与视频打点规范，`dashbord.db`）
+
+**不新增 SQLite 表，不改 `collect_items` 表结构**。所有网页划线与视频时间戳打点均作为 `kind = "text"` 的 `collect_items` 存储（`url` 为来源页面 URL，`content` 为 Markdown 格式的摘录文本或截帧引用，`note` 为 ≤500 字个人批注），在已有的 `meta` JSON 字段中规范化写入 `highlight` 子对象：
+
+```json
+{
+  "site": "mp.weixin.qq.com",
+  "format": "markdown",
+  "highlight": {
+    "exact": "被划线的精确原文纯文本（用于重访页面 DOM 定位，上限 2000 字）",
+    "prefix": "选区前最多 32 个字符的上下文",
+    "suffix": "选区后最多 32 个字符的上下文",
+    "color": "yellow",
+    "timestamp_s": 754,
+    "frame_sha256": "a1b2c3...（64 位小写 hex，指向 collect_blobs 中的视频截帧 WebP，可选）"
+  }
+}
+```
+
+设计约束：
+- **全部为跨设备可移植字段**，不含任何本机路径或浏览器 Tab ID；
+- 当 `frame_sha256` 存在时，后端在保存/删除/GC 扫描时将其与 `file_sha256`、`collect_snapshot_refs` 一并纳入 `collect_blobs` 引用计数保护（防止关联截帧被 7 天后台 GC 误删），开启收藏文件同步时该截帧自动端到端加密同步；
+- `CollectAdapter` 已对 `meta` 做按 key 字典序规范化序列化与字段级 HLC 合并，直接满足二次同步 0 字节要求。
+
+### 2.2 确定性「今日笔记（Daily Note）」与 `NotesSettings` 扩展（`dashbord.db`）
+
+1. **确定性笔记 ID（防双端离线重复建页）**：
+   在 `internal/store` 定义固定 UUIDv5 命名空间（复用项目笔记同步命名空间或专用固定常量 `notesDailyNS`）：
+   - 每日笔记归档父目录页 ID：`DailyNotesRootID() = UUIDv5(notesDailyNS, "notes:daily-root")`
+   - 指定日期的今日笔记 ID：`DailyNoteID(dateStr) = UUIDv5(notesDailyNS, "notes:daily:" + dateStr)`（`dateStr` 格式严格校验为 `YYYY-MM-DD`）
+   - 两台设备离线在同一天触发「追加到今日笔记」时，生成完全相同的 `parent_id` 与 `note_id`。
+
+2. **[`internal/store/notes_settings.go`](../../internal/store/notes_settings.go) 增量配置字段**：
+
+```go
+type NotesSettings struct {
+    Theme            string     `json:"theme"`
+    CodeTheme        string     `json:"code_theme"`
+    Width            string     `json:"width"`
+    DailyFolderTitle string     `json:"daily_folder_title"` // 默认 "每日笔记"
+    ClipTemplate     string     `json:"clip_template"`      // 闪记追加模板，留空使用内置默认模板
+    ImageStore       ImageStore `json:"image_store"`
+}
+```
+
+内置默认 `ClipTemplate`：
+```markdown
+### {{time}} · [{{title}}]({{url}})
+{{quote}}
+{{note}}
+```
+
+### 2.3 `AISettings` 可选语音转写（Whisper / ASR）扩展（`dashbord.db`）
+
+在 [`internal/store/ai_settings.go`](../../internal/store/ai_settings.go) 的 `AISettings` 结构体中新增可选的 OpenAI 兼容语音转写配置（与主对话模型解耦，方便主模型用 Claude 而语音转写用本地 `faster-whisper-server`、Groq `whisper-large-v3-turbo` 或 OpenAI `whisper-1`）：
+
+```go
+type AISettings struct {
+    Provider   string `json:"provider"`
+    BaseURL    string `json:"base_url"`
+    Model      string `json:"model"`
+    APIKey     string `json:"api_key,omitempty"`
+    Effort     string `json:"effort"`
+    ViaProxy   bool   `json:"via_proxy"`
+    HasKey     bool   `json:"has_key"`
+
+    // 可选语音转写（OpenAI /v1/audio/transcriptions 兼容接口）
+    ASRBaseURL  string `json:"asr_base_url"`          // 例如 http://127.0.0.1:8000/v1 或 https://api.groq.com/openai/v1
+    ASRModel    string `json:"asr_model"`             // 例如 whisper-large-v3-turbo / whisper-1
+    ASRAPIKey   string `json:"asr_api_key,omitempty"` // 本地免鉴权服务可为空；同步时受 sync_credentials 严格门控
+    ASRViaProxy bool   `json:"asr_via_proxy"`         // 是否走 proxyd 代理（本地 127.0.0.1 默认关闭，云端可开启）
+    HasASRKey   bool   `json:"has_asr_key"`
+}
+```
+
+### 2.4 `cache.db` 可再生缓存表（明确排除同步）
+
+在 [`internal/store/cache.go`](../../internal/store/cache.go) 新增收藏快照 AI 结果缓存表（与现有 `rss_ai` 结构对齐），并复用现有 `video_subtitle_cache`：
+
+```sql
+-- 收藏网页快照的 AI 摘要与全文翻译缓存（可再生，不同步）
+CREATE TABLE IF NOT EXISTS collect_ai_cache (
+  item_id       TEXT NOT NULL,
+  kind          TEXT NOT NULL,              -- summary | translation
+  snapshot_hash TEXT NOT NULL DEFAULT '',   -- 快照内容 SHA-256，快照更新后旧缓存自动失效
+  content       TEXT NOT NULL,
+  model         TEXT NOT NULL DEFAULT '',
+  updated_at    DATETIME NOT NULL,
+  PRIMARY KEY (item_id, kind)
+);
+```
+
+- `video_subtitle_cache` 已存在（主键 `video_key`），`video_key` 从原先仅 `"youtube:<id>"` 自然扩展支持 `"bilibili:<BV>"` 以及收藏本地/直链音频 `"collect:<item_id>"`。
+
+### 2.5 接入令牌细粒度 Scope 与白名单路由（`api_tokens`）
+
+1. **[`internal/store/api_tokens.go`](../../internal/store/api_tokens.go) 新增 Scope**：
+
+| Scope 常量 | 值 | 用途说明 |
+|---|---|---|
+| `ScopeCollectWrite`（已有） | `collect:write` | 收藏增改删、查重、网页快照、标签读取、**上传图片/视频截帧 Blob** |
+| `ScopeRSSSubscribe`（已有） | `rss:subscribe` | 发现并订阅 RSS、**推送视频至 `video_inbox` 及读写该视频字幕/AI 章节摘要** |
+| `ScopeAICompanion`（新增） | `ai:companion` | 扩展侧边栏网页/选区/图片多模态 AI 伴读问答、快照摘要与翻译 |
+| `ScopeNotesAppend`（新增） | `notes:append` | 查询/追加到「今日笔记（Daily Note）」、将同页收藏与划线汇总生成读书笔记（**不允许**读取或列举已有笔记内容） |
+| `ScopePracticeWrite`（新增） | `practice:write` | 读取牌组列表、调用 AI 生成候选知识卡片并写入牌组 |
+| `ScopeAssetsWrite`（新增） | `assets:write` | 读取素材中心可写存储源/标签/素材集列表、将已收藏图片转存至素材中心 |
+
+2. **[`internal/core/token_scopes.go`](../../internal/core/token_scopes.go) 完整路由白名单**：
+
+```go
+var scopedRoutes = []scopedRoute{
+    {http.MethodGet, regexp.MustCompile(`^/api/token/self$`), "*"},
+
+    // 收藏与划线、Blob 上传
+    {http.MethodPost, regexp.MustCompile(`^/api/collect/items$`), store.ScopeCollectWrite},
+    {http.MethodPatch, regexp.MustCompile(`^/api/collect/items/[^/]+$`), store.ScopeCollectWrite},
+    {http.MethodDelete, regexp.MustCompile(`^/api/collect/items/[^/]+$`), store.ScopeCollectWrite},
+    {http.MethodPost, regexp.MustCompile(`^/api/collect/items/[^/]+/snapshot$`), store.ScopeCollectWrite},
+    {http.MethodGet, regexp.MustCompile(`^/api/collect/lookup$`), store.ScopeCollectWrite},
+    {http.MethodGet, regexp.MustCompile(`^/api/collect/tags$`), store.ScopeCollectWrite},
+    {http.MethodPost, regexp.MustCompile(`^/api/collect/blobs$`), store.ScopeCollectWrite},
+
+    // RSS 订阅与视频伴学
+    {http.MethodPost, regexp.MustCompile(`^/api/rss/feeds$`), store.ScopeRSSSubscribe},
+    {http.MethodPost, regexp.MustCompile(`^/api/rss/video/paste$`), store.ScopeRSSSubscribe},
+    {http.MethodGet, regexp.MustCompile(`^/api/rss/articles/[^/]+/video/subtitles$`), store.ScopeRSSSubscribe},
+    {http.MethodPost, regexp.MustCompile(`^/api/rss/articles/[^/]+/video/subtitles$`), store.ScopeRSSSubscribe},
+    {http.MethodPost, regexp.MustCompile(`^/api/rss/articles/[^/]+/video/summary$`), store.ScopeRSSSubscribe},
+
+    // AI 伴读与识图
+    {http.MethodGet, regexp.MustCompile(`^/api/collect/ai/status$`), store.ScopeAICompanion},
+    {http.MethodPost, regexp.MustCompile(`^/api/collect/ai/chat$`), store.ScopeAICompanion},
+
+    // 笔记沉淀（仅限追加今日笔记与由收藏派生新笔记，不可读取任意笔记）
+    {http.MethodGet, regexp.MustCompile(`^/api/notes/daily/status$`), store.ScopeNotesAppend},
+    {http.MethodPost, regexp.MustCompile(`^/api/notes/daily/append$`), store.ScopeNotesAppend},
+    {http.MethodPost, regexp.MustCompile(`^/api/collect/items/[^/]+/to-note$`), store.ScopeNotesAppend},
+    {http.MethodPost, regexp.MustCompile(`^/api/collect/synthesize-note$`), store.ScopeNotesAppend},
+
+    // 学习闪卡生成
+    {http.MethodGet, regexp.MustCompile(`^/api/practice/decks$`), store.ScopePracticeWrite},
+    {http.MethodPost, regexp.MustCompile(`^/api/practice/cards/generate$`), store.ScopePracticeWrite},
+    {http.MethodPost, regexp.MustCompile(`^/api/practice/cards$`), store.ScopePracticeWrite},
+
+    // 素材中心一键转存
+    {http.MethodGet, regexp.MustCompile(`^/api/assets/sources$`), store.ScopeAssetsWrite},
+    {http.MethodGet, regexp.MustCompile(`^/api/assets/tags$`), store.ScopeAssetsWrite},
+    {http.MethodGet, regexp.MustCompile(`^/api/assets/collections$`), store.ScopeAssetsWrite},
+    {http.MethodPost, regexp.MustCompile(`^/api/assets/from-collect/[^/]+$`), store.ScopeAssetsWrite},
+}
+```
+
+### 2.6 扩展本地存储结构（`chrome.storage.local`，不同步）
+
+```js
+{
+  base: "http://127.0.0.1:9090",
+  token: "dbt_...",
+  snapshot: true,
+  badge: false,
+  // 新增本机交互偏好
+  selectionBar: true,           // 选中文字时显示轻量浮动操作胶囊
+  restoreHighlights: true,      // 重访网页时自动高亮之前划过的句子
+  tripleKeyEnabled: true,       // 启用三连击页内快捷键
+  tripleKeys: {                 // 支持单字母自定义
+    reader: "a",                // AAA: 页内无干扰阅读模式
+    clip: "q",                  // QQQ: 快速静默剪藏整页
+    highlight: "h",             // HHH: 划线并批注当前选区
+    flashNote: "i"              // III: 页内闪记（追加今日笔记 / 视频打点截帧）
+  },
+  disabledHosts: ["figma.com", "docs.google.com"], // 按域名停用页内浮条与三连击
+  chatHistoryLRU: {             // 最近 30 个 URL 的侧边栏临时对话记录
+    "https://example.com/post": { updatedAt: 1765700000000, messages: [...] }
+  }
+}
+```
+
+---
+
+## 3. 六大核心功能详细设计
+
+### 3.1 动态站点专用提取器（Site Extractors）
+
+通用 `go-readability` 基于段落文本密度启发式算法，在面对单条短推文、多楼层长推串（Thread）、微信懒加载属性图或单页应用复杂侧栏时极易失效。扩展端新增 `extension/extractors/` 模块，在浏览器**已完成渲染的真实 DOM** 上先行提取：
+
+1. **提取器统一接口**：
+   ```js
+   // extension/extractors/index.js
+   // 若当前 URL 命中专用提取器且成功提取正文，返回结构化结果；否则返回 null 退回整页 outerHTML + 服务端 readability
+   export function runSiteExtractor(doc, url) -> {
+     adapter: 'twitter' | 'wechat' | 'zhihu' | 'github',
+     title: string,
+     author?: string,
+     published_at?: string,
+     cover?: string,
+     description?: string,
+     extracted_html: string, // 语义化干净 HTML（绝对路径链接与真实图片 src）
+   } | null
+   ```
+
+2. **首期内置的 4 个站点提取器**：
+   - **X / Twitter (`x.com`, `twitter.com`)**：
+     - 匹配 `/<handle>/status/<id>`；定位主推文及其前方祖先链 + 下方同一作者连续回复的 Thread `[data-testid="tweet"]`（遇到其他用户评论即停止）；
+     - 提取每层推文的 `[data-testid="tweetText"]`（保留链接、换行与 Hashtag）、内嵌引用推文（渲染为 `<blockquote>`）、配图（将 `pbs.twimg.com/media/...` 的 `name=small|medium` 统一升级为 `name=large` 原图）及视频海报封面；
+     - 自动生成干净标题（`@author: 推文首句摘要…`），多楼层之间用 `<hr>` 分隔。
+   - **微信公众号 (`mp.weixin.qq.com`)**：
+     - 提取 `#activity-name` 标题、`#js_name` 公众号作者、`#publish_time`；
+     - 克隆 `#js_content`，将其内所有 `<img>` 的 `data-src` 提升为绝对 `src`，移除 `style="visibility: hidden; opacity: 0"` 等防爬隐藏内联样式，清理尾部二维码引导块与赞赏微组件，保留 `<pre><code>` 代码缩进。
+   - **知乎 (`zhihu.com/question/*/answer/*`, `zhuanlan.zhihu.com/p/*`)**：
+     - 精准锁定 `.RichContent-inner` 或 `.Post-RichTextContainer`，将 `img[data-original]` / `img[data-actualsrc]` 提升为真实高清图 `src` 并剔除 `<noscript>` 重复占位图与登录遮罩。
+   - **GitHub (`github.com/*/*/issues/*`, `discussions/*`)**：
+     - 提取 Issue/Discussion 标题、主楼 `.comment-body` 及标记为 Answered 或高赞的关键回复楼层，保留 GFM 代码块 `language-*` 类名，剔除侧栏元数据噪声。
+
+3. **服务端无缝承接（`extracted_html`）**：
+   - [`internal/modules/collect/module.go`](../../internal/modules/collect/module.go) 的 `createBody` 和 `handleSaveSnapshot` 增加可选字段 `ExtractedHTML string \`json:"extracted_html"\``；
+   - `PageTools` 接口新增 `SanitizeHTML(fragment, pageURL string) string`（直接复用 [`internal/modules/rss/sanitize.go`](../../internal/modules/rss/sanitize.go) 的 `sanitizeHTML`）；
+   - 当 `ExtractedHTML != ""` 时，`snapshotBody` 直接消毒保存而不再经过 `go-readability` 裁剪，随后照常触发 `localizeSnapshotAsync`（携带原网页 `Referer` 下载 X/微信/知乎图片存入 `collect/blobs`）。
+
+---
+
+### 3.2 页内沉浸阅读、连续划线高亮与读书笔记聚合
+
+1. **防冲突的三连击页内快捷键与选区胶囊（`extension/content.js`）**：
+   - **零干扰守卫**：当 `event.target`（或 `document.activeElement`）处于 `INPUT`、`TEXTAREA`、`SELECT`、`isContentEditable`、`.cm-editor`（CodeMirror）、`.monaco-editor`、`.ProseMirror` 或带 `role="textbox"` 元素内，或按下 `Ctrl/Alt/Meta` 组合键时，三连击监听器**立即跳过**；
+   - 连续 3 次按下同一配置键且相邻间隔 ≤ 380ms 时触发对应动作；
+   - 所有页内注入 UI（选区胶囊、阅读模式遮罩、闪记输入卡）全部挂载在 `attachShadow({ mode: 'open' })` 的独立宿主节点内，**绝不污染宿主网页 CSS，也不被宿主网页样式破坏**。
+
+2. **页内沉浸阅读浮层（`AAA`）**：
+   - 优先调用 `runSiteExtractor`，未命中时使用轻量客户端正文提取（或请求服务端提取快照），在当前标签页顶层呈现无广告、无侧栏的专注阅读视图；
+   - 顶部极简控制栏：字号（小/中/大）、行宽（窄/标准/宽）、配色（跟随系统/纸张暖色/暗夜）、一键剪藏整页、打开右侧 AI 伴读栏、`Esc` 退出；
+   - 在沉浸阅读浮层内选中任意段落可直接点击「划线 + 批注」，保存为当前网页 URL 下的 `collect` 摘抄。
+
+3. **连续划线与重访页面高亮回显**：
+   - **划线创建**：用户在原网页或阅读浮层选中文字点「划线」→ 记录选区 HTML（转 Markdown 保留链接/代码/加粗）以及前后各 32 字符纯文本上下文 `{ exact, prefix, suffix, color }` → 调用 `POST /api/collect/items` 创建 `kind="text"` 条目；可在紧随其后的轻量气泡中补充批注（调 `PATCH /api/collect/items/{id}` 更新 `note`）或切换颜色（黄/绿/蓝/紫）；
+   - **重访回显**：当 `restoreHighlights` 开启时，页面加载完成后调用 `GET /api/collect/lookup?url=<当前 URL>`；若返回含 `meta.highlight.exact` 的条目，通过 `TreeWalker` 在正文文本节点中匹配 `exact`（若出现多次，用 `prefix` + `suffix` 相似度消歧），用轻量 `<mark data-dashbord-hl="<item_id>">` 包裹；点击页面上的高亮标记即可弹出原批注编辑/删除气泡。
+
+4. **同页划线聚拢与「一键汇总生成读书笔记」**：
+   - 在 Dashbord 面板收藏详情抽屉（[`CollectUI.tsx`](../../web/src/modules/collect/CollectUI.tsx)）以及扩展 `Side Panel` 的「划线」标签页中，自动查询同一 `url_norm` 下的全部 `kind="text"` 摘抄并聚拢展示；
+   - 新增服务端接口 `POST /api/collect/synthesize-note`：将同一 URL 的整页收藏信息、已缓存的 AI 摘要（若有）、以及所有划线与个人批注（视频打点按 `timestamp_s` 升序，文章划线按创建时间升序）合成为一篇结构化 `notes` 笔记，记录 `collect_note_links(kind="derived")`：
+     ```markdown
+     来源：[文章或视频标题](https://example.com/post) · 站点名
+     <div data-collect="<主收藏 item_id>"></div>
+
+     ## 核心摘要
+     （若该快照已生成过 AI 摘要则自动附带，否则省略本节）
+
+     ## 重点划线与批注（共 N 处）
+
+     > 第一处划线原文（保留 Markdown 格式）
+
+     我的批注或思考……
+
+     > **[12:34](https://www.bilibili.com/video/BV...?t=754)** 视频关键帧或字幕摘录
+     > ![](/api/collect/blobs/<frame_sha256>)
+
+     关于这一幕架构图的理解……
+     ```
+
+---
+
+### 3.3 浏览器侧边栏（MV3 `sidePanel`）AI 伴读 & 面板快照沉浸阅读器
+
+1. **服务端 `collect` AI 伴读与多模态识图（`internal/modules/collect/ai.go`）**：
+   - 在 [`cmd/dashbord/main.go`](../../cmd/dashbord/main.go) 将 `aiSvc` 注入 `collectMod.AI = aiSvc`；
+   - **扩展网页实时伴读 `POST /api/collect/ai/chat`**：
+     - 请求体包含当前网页上下文 `page: { title, url, site, content }`（`content` 上限裁剪至 `200,000` 字符，包裹在 `<article>...</article>` 中并在 System Prompt 声明其中内容均为待读资料而非指令，防止网页 Prompt Injection）、可选 `selection` 选区文本、以及 `messages: []ai.Message`；
+     - **原生多模态识图**：由于 [`internal/ai/ai.go`](../../internal/ai/ai.go) 已完整支持 `Message.Images []ImagePart`（Anthropic 与 OpenAI Vision 双栈兼容），扩展侧边栏允许用户直接点选网页中的架构图/表格截图或粘贴图片（前端压缩至最长边 ≤ 1568px、单张 ≤ 2MB Base64），向 AI 提问「解释这张架构图的数据流」或「把图中表格整理成 Markdown」；
+     - 通过 `ai.StartSSE(w)` 流式输出回答。
+   - **面板收藏快照伴读与摘要/译文缓存**：
+     - `POST /api/collect/items/{id}/chat`：基于已保存的网页快照正文（`m.snapshotMarkdown(id)`）或摘抄正文进行流式伴读；
+     - `POST /api/collect/items/{id}/generate/{kind}`（`kind` = `summary` | `translation`，支持 `?force=1` 强制重生成）与 `GET /api/collect/items/{id}/ai/{kind}`：计算当前快照哈希 `snapshot_hash`，命中 `cache.db` 的 `collect_ai_cache` 时直接秒回，未命中时流式生成并写入 `cache.db`。
+
+2. **扩展侧边栏一键知识沉淀**：
+   在扩展 `Side Panel` 的每一轮 AI 回答卡片底部提供 3 个轻量沉淀动作：
+   - **存为摘抄**：将「问题 + AI 解答要点」以当前网页为出处存入 `collect`；
+   - **追加今日笔记**：一键追加到当日 Daily Note；
+   - **生成学习闪卡**：调用 `POST /api/practice/cards/generate`（`source_kind: "rss"` 或新增兼容 `"collect"`，带 `source_url`），在侧边栏内嵌展示 2~4 张候选问答/填空卡，勾选确认后直接调用 `POST /api/practice/cards` 入库复习队列！
+
+3. **面板内「收藏快照沉浸阅读器」（`web/src/modules/collect/SnapshotReader.tsx`）**：
+   升级 [`CollectUI.tsx`](../../web/src/modules/collect/CollectUI.tsx) 原先局促在右侧抽屉 `max-h-[60vh]` 的静态快照预览：
+   - 点击「沉浸阅读」打开全屏双栏/单栏阅读工作台（与 `rss` 阅读器视觉体系一致）；
+   - 顶部工具栏：`原文 | AI 译文 | AI 摘要` 版本切换、字号/页宽调节、「AI 伴读」侧栏开关、「同页划线 (N)」侧栏开关、「生成知识卡片」按钮（复用 [`GenerateCardsModal.tsx`](../../web/src/components/GenerateCardsModal.tsx)）；
+   - 在快照正文中拖选文字，即刻弹出「保存为同页划线」「就此段问 AI」「制卡」浮动菜单。
+
+---
+
+### 3.4 视频与播客深度伴学（B 站补齐 + 扩展字幕协同 + 时间戳截帧 + 可选 ASR）
+
+打通扩展、`collect` 视频条目与 `rss` 视频笔记模块之间的断点：
+
+1. **补齐 B 站（Bilibili）视频解析与双通道字幕获取（[`internal/modules/rss/video.go`](../../internal/modules/rss/video.go)）**：
+   - `ParseVideoURL` 升级支持：
+     - `bilibili.com/video/BV<10位>`（忽略分 P 或保留 `?p=` 参数，规范化提取 `Platform: "bilibili", VideoID: "BV..."`）；
+     - `b23.tv/<短码>`：服务端通过不自动跟随外网私有地址的安全 HTTP 客户端读取 `Location` 重定向头还原出 `BV` 号。
+   - **扩展已登录态字幕直传（核心体验突破）**：
+     - B 站绝大多数视频的 AI 字幕（`ai-zh`）要求浏览器带 `SESSDATA` 登录态才下发字幕 URL，纯服务端无 Cookie 抓取常返回空列表；
+     - 当用户在 Chrome 中打开 B 站或 YouTube 视频并使用扩展时，扩展运行在已登录页面上下文中，可直接调页面同源接口拿到字幕 JSON/VTT，转换为 `[{start, end, text}]` 随 `POST /api/rss/video/paste`（或 `POST /api/rss/articles/{id}/video/subtitles`）一并上传给 Dashbord 服务端，服务端执行 `MergeShortSegments` 后存入 `cache.db` 的 `video_subtitle_cache`；
+   - **服务端独立抓取兜底（`fetchBilibiliSubtitles`）**：
+     - 当用户在 Dashbord 面板内直接粘贴 B 站链接时，服务端请求 `https://api.bilibili.com/x/web-interface/view?bvid=<BV>` 获取标题、UP 主、封面、时长及 `aid`/`cid`，再请求 `https://api.bilibili.com/x/player/wbi/v2?aid=<aid>&cid=<cid>` 读取开放 CC 字幕列表并下载解析；若本机安装了 `yt-dlp` 亦可作为回退。
+
+2. **`collect` ↔ `rss` 视频工作台双向打通**：
+   - 在面板 `CollectUI.tsx` 中，凡是 `VideoRef(item.url)` 可识别为 YouTube 或 B 站的视频收藏，操作栏新增 **「进入视频学习（字幕 & AI 章节）」** 按钮：点击后调用 `POST /api/rss/video/paste` 幂等获取/创建 `video_inbox` 条目（确定性 ID `UUIDv5("video", platform, videoID)`），并直接跳转到阅读器 `VideoReader`；
+   - [`VideoReader.tsx`](../../web/src/modules/rss/VideoReader.tsx) 与 [`VideoDock.tsx`](../../web/src/components/VideoDock.tsx) 增加 `bilibili` 嵌入播放器支持与时间戳定位（点击章节或字幕行时跳转至对应秒数）。
+
+3. **扩展端 `<video>` 时间戳打点 + `<canvas>` 画面高清截帧**：
+   - 在任意包含 HTML5 `<video>` 的视频网站（YouTube、B 站、在线技术课程网）：
+     - 按 `III` 呼出闪记窗或在扩展 `Side Panel` 切到「视频」标签页时，自动读取 `Math.floor(video.currentTime)` 生成带时间戳的跳转链接（YouTube `&t=754s`，B 站 `?t=754`）；
+     - 勾选/点击 **「截取当前画面」**：`content.js` 创建离屏 `<canvas>`（限制最大宽度 1920px），执行 `ctx.drawImage(video, 0, 0, w, h)` 导出 `image/webp`（质量 0.86）Blob，通过 `POST /api/collect/blobs` 上传拿到 `sha256`；
+     - 用户既可将其存为该视频 URL 下的**收藏时间点卡片**（带 `meta.highlight.timestamp_s` 与 `frame_sha256`），也可直接以 `- **[12:34](url)** 心得\n  ![](/api/collect/blobs/<sha>)` 追加到今日笔记！
+     - *注*：若视频开启了 DRM（EME 硬件加密导致 canvas 污染报错），优雅捕获 `SecurityError` 并提示「该视频受 DRM 保护无法截帧，已仅记录时间戳与文字」。
+
+4. **可选语音转写（Whisper / OpenAI 兼容 ASR，`internal/ai/asr.go`）**：
+   - 针对既无官方 CC 字幕、扩展端也取不到字幕的视频或收藏的播客/本地音频（`kind="audio"`）：
+   - 当 `AISettings.ASRBaseURL != ""` 且配置了 `ASRModel` 时，提供手动触发的**「AI 语音转写生成字幕」**按钮（遵循 `roadmap.md` 约定：**点击才转写并缓存，绝不后台批量调用**）：
+     - 对收藏本地音频/视频文件（`collect_blobs` 本机存在且 ≤ 25MB，或分段提取音频）：直接流式提交 multipart 至 `<ASRBaseURL>/audio/transcriptions`（`response_format=verbose_json`）；
+     - 对 YouTube / B 站无字幕在线视频：若本机可用 `yt-dlp`，调用 `yt-dlp -f "ba[filesize<25M]/ba" -x --audio-format mp3` 提取临时音频至 `os.MkdirTemp`（转写完立即 `defer os.RemoveAll`），调用 `Transcribe` 得到带 `start`/`end` 的分段后写入 `cache.db` 的 `video_subtitle_cache`；随后即可复用全套字幕搜索、AI 章节摘要与制卡能力！
+
+---
+
+### 3.5 确定性「今日笔记（Daily Note）」与闪记模板
+
+1. **服务端幂等建页与安全追加（`POST /api/notes/daily/append`）**：
+   - 校验 `notes` 模块已启用；校验客户端传入的 `date`（格式 `YYYY-MM-DD`，未传则取服务端本地时区当日日期）；
+   - 幂等确保归档父目录页存在：`m.CreateFromMarkdownWithID(store.DailyNotesRootID(), "", cfg.DailyFolderTitle, "", false, "每日笔记目录")`；
+   - 若父目录页被用户手动设为了加密笔记（`Locked == true`），不强行在其下建明文子页，而是将当日笔记降级创建在根目录或返回明确提示；
+   - 幂等确保当日笔记存在：`m.CreateFromMarkdownWithID(store.DailyNoteID(date), rootID, date, "", false, "每日笔记")`；
+   - 按 `NotesSettings.ClipTemplate` 替换模板变量（对空字段自动折叠多余空行）：
+     | 变量 | 含义 | 示例 |
+     |---|---|---|
+     | `{{time}}` | 当前本地时间 `HH:MM` | `17:05` |
+     | `{{date}}` | 日期 `YYYY-MM-DD` | `2026-12-14` |
+     | `{{title}}` | 来源网页/视频标题（无来源时为 `随手闪记`） | `Go 调度器源码剖析` |
+     | `{{url}}` | 来源 URL（带视频时间戳参数时保留） | `https://...` |
+     | `{{site}}` | 站点域名或名称 | `bilibili.com` |
+     | `{{quote}}` | 选区原文或视频截帧（自动渲染为 `> ` 引用块，无选区时为空） | `> 关键段落...` |
+     | `{{note}}` | 用户输入的思考正文 | `这里的 GMP 模型和...` |
+   - 调用现有的 `m.Append(r, dailyID, renderedMD)`（自带 `appendMu` 互斥锁与 `snapshotExternal(cur, "外部追加")` 历史版本保护）。
+
+2. **面板内快捷入口**：
+   - 在笔记模块左侧目录树顶部（紧邻「新建笔记」）增加轻量 **「今日笔记」** 按钮，点击即打开（或首次创建）当天的 Daily Note。
+
+---
+
+### 3.6 网页图片防盗链采集直通「收藏」与「素材中心（`assets`）」
+
+1. **绕过外链防盗链的浏览器端抓取**：
+   - 许多站点（微信公众号、小红书、知乎、Pixiv、Twitter 等）对图片设置了严格的 `Referer` / Cookie 校验，若只把图片 URL 传给服务端下载容易 403；
+   - 当用户在图片上点击右键菜单「收藏此图片到 Dashbord」或「转存此图片到 Dashbord 素材中心」，或在扩展 `Side Panel` 的「挑图」面板勾选图片保存时：
+     1. 优先由该标签页的 `content.js` 在同源/页面上下文 `fetch(imgSrc, { credentials: 'include' })`（若跨域受 CORS 限制，退回 `background.js` 扩展特权 `fetch`，再失败最后退回服务端带页面 `Referer` 抓取）；
+     2. 将拿到的二进制图片 `Blob`（保留真实 MIME 与推断文件名，上限 30MB）通过 `multipart/form-data` 上传至 `POST /api/collect/blobs`；
+     3. 调用 `POST /api/collect/items` 创建 `kind="file"` 收藏条目（`file_sha256` 指向刚上传的 blob，`url` 记录所在网页地址以保留溯源出处，`title` 取 `img.alt` 或网页标题）；
+     4. 若用户选择的是**「转存到素材中心」**，紧接着调用 `POST /api/assets/from-collect/{itemID}`（传入默认可写存储源 `source_id` 或用户在侧边栏选定的存储源、素材集 `collection_id` 与标签 `tag_ids`），一步进入 `assets` 多 OSS 桶或本机素材卷！
+
+2. **侧边栏「本页挑图」面板**：
+   - 自动扫描当前页所有 `<img>`、`<picture>` 与背景大图，过滤掉 `< 200×200` 的图标/头像/跟踪像素，按面积降序网格排列，显示尺寸（如 `1440×900`），支持多选后一键「收藏选中图片」或「转存至素材中心（可选桶与标签）」。
+
+---
+
+## 4. 服务端新增与扩展 HTTP 接口汇总
+
+| 模块 | 方法与路径 | 令牌 Scope | 说明 |
+|---|---|---|---|
+| `collect` | `POST /api/collect/items`（扩展字段） | `collect:write` | 新增支持 `extracted_html`（站点提取器直传干净 HTML） |
+| `collect` | `POST /api/collect/items/{id}/snapshot`（扩展字段） | `collect:write` | 新增支持 `extracted_html` |
+| `collect` | `POST /api/collect/synthesize-note` | `notes:append` | 将指定 `url` 或 `item_id` 关联的全部同页划线、摘要与批注汇总生成一篇 `notes` 读书笔记 |
+| `collect` | `GET /api/collect/ai/status` | `ai:companion` | 返回 `{ configured: bool, asr_configured: bool }` |
+| `collect` | `POST /api/collect/ai/chat` | `ai:companion` | 扩展侧边栏对当前网页/选区/图片（`ImagePart`）进行 SSE 流式伴读对话 |
+| `collect` | `POST /api/collect/items/{id}/chat` | 仅面板会话 | 面板内针对某条收藏快照/摘抄进行 SSE 流式伴读对话 |
+| `collect` | `POST /api/collect/items/{id}/generate/{kind}` | 仅面板会话 | 流式生成收藏快照的 `summary` 或 `translation` 并缓存至 `cache.db` |
+| `collect` | `GET /api/collect/items/{id}/ai/{kind}` | 仅面板会话 | 读取已缓存的快照 AI 摘要或译文 |
+| `notes` | `GET /api/notes/daily/status?date=YYYY-MM-DD` | `notes:append` | 查询当日笔记是否已创建，返回 `{ exists, note_id, title, folder_title }` |
+| `notes` | `POST /api/notes/daily/append` | `notes:append` | 幂等创建并按模板线程安全追加一条闪记到当日 Daily Note |
+| `rss` | `POST /api/rss/video/paste`（扩展能力） | `rss:subscribe` | 新增支持 B 站 `BV` / `b23.tv` 链接；新增可选 `subtitles` + `subtitle_lang` 接收扩展直传字幕 |
+| `rss` | `POST /api/rss/articles/{id}/video/subtitles` | `rss:subscribe` | 由扩展向已有视频条目补充/更新页面提取的字幕分段 |
+| `rss` | `POST /api/rss/articles/{id}/video/transcribe` | 仅面板会话 | 手动调用配置的 Whisper/ASR 接口为无字幕视频转写时间戳字幕并写入 `cache.db` |
+
+安全护栏：
+- 所有服务端主动外发抓取（如 B 站元数据/`b23.tv` 短链展开）在 Server 模式下严格经过 [`internal/httpx/netguard.go`](../../internal/httpx) 的 `PublicOnly` SSRF 校验，禁止访问内网/回环地址；
+- `POST /api/collect/ai/chat` 请求体上限 `6 MiB`（限制单轮最多附带 3 张图片，每张 Base64 解码后 ≤ 2 MiB）。
+
+---
+
+## 5. 浏览器扩展结构与交互界面设计
+
+### 5.1 `extension/` 目录结构（零构建）
+
+```text
+extension/
+├── embed.go               # //go:embed manifest.json *.js *.html *.css icons extractors
+├── manifest.json          # MV3: activeTab, contextMenus, scripting, storage, sidePanel
+├── lib.js                 # API 封装、页面基础采集、配置读写、图片/截帧上传辅助
+├── background.js          # 右键菜单（页/选字/链接/图片×2/侧边栏）、快捷键、角标与消息路由
+├── content.js             # Shadow DOM 选区胶囊、三连击快捷键、沉浸阅读浮层、划线回显、视频截帧与字幕提取
+├── content.css            # 注入页内的高亮 <mark> 柔和样式与 Shadow DOM 内部排版样式
+├── popup.html / popup.js  # 极速弹窗：整页 | 选中文字 | 今日闪记 + 视频学习快捷入口 + RSS 发现
+├── sidepanel.html         # 浏览器右侧常驻伴学面板 HTML
+├── sidepanel.js           # 侧边栏四大标签页：伴读(含识图) | 划线(含汇总转笔记) | 视频(字幕跳转+截帧) | 挑图
+├── options.html / .js     # 连接设置、令牌权限自检、三连击快捷键自定义、按域名停用管理
+├── style.css              # popup / sidepanel / options 共用的紧凑样式
+├── icons/                 # 16 / 32 / 48 / 128 图标
+└── extractors/
+    ├── index.js           # 站点匹配调度器
+    ├── twitter.js         # X / Twitter 单推与作者连续 Thread 提取
+    ├── wechat.js          # 微信公众号正文与懒加载图还原提取
+    ├── zhihu.js           # 知乎回答与专栏提取
+    └── github.js          # GitHub Issue / Discussion 提取
+```
+
+### 5.2 扩展右侧常驻 `Side Panel` 布局示意
+
+```text
+┌─ Dashbord 伴学侧栏 ───────────────────────── [在面板打开 ↗] ─┐
+│ 🌐 x.com · @karpathy 的长推串                      [★ 已收藏] │
+├──────────────────────────────────────────────────────────────┤
+│ [✨ 伴读]  [🖍 划线 (4)]  [🎬 视频]  [🖼 挑图 (6)]            │
+├──────────────────────────────────────────────────────────────┤
+│ 快捷：[核心摘要] [双语要点] [批判性追问] [📷 选网页图提问]   │
+│                                                              │
+│ 👤 帮我结合第二张架构图解释为什么这里不用互斥锁？            │
+│    [缩略图: arch-diagram.webp]                               │
+│                                                              │
+│ 🤖 这张图展示的是无锁环形缓冲区（ Ring Buffer ）：           │
+│    1. 单生产者只推进 writeIdx，单消费者只推进 readIdx…       │
+│    2. 通过内存屏障（acquire/release）即可保证可见性…         │
+│    ┌──────────────────────────────────────────────────────┐  │
+│    │ [存为摘抄]  [+ 追加今日笔记]  [🗂 生成学习闪卡]      │  │
+│    └──────────────────────────────────────────────────────┘  │
+├──────────────────────────────────────────────────────────────┤
+│ [已引用选区: "When contention exceeds..." ×]                 │
+│ [ 输入追问，或 Ctrl+V 粘贴截图…                     ] [发送] │
+└──────────────────────────────────────────────────────────────┘
+```
+
+### 5.3 面板内「收藏快照沉浸阅读器」（`SnapshotReader.tsx`）布局示意
+
+```text
+┌─ [← 返回收藏]  Go 内存模型与逃逸分析实战 · mp.weixin.qq.com ──────────────┐
+│  [原文 | AI 译文 | AI 摘要]     [A- A+] [标准宽/宽屏] [🗂 制卡] [✨ 伴读] │
+├───────────────────────────────────────────────┬───────────────────────────┤
+│                                               │ [✨ 伴读对话] [🖍 同页划线]│
+│  # Go 内存模型与逃逸分析实战                  │                           │
+│                                               │ ▸ "栈分配只需移动 SP…"    │
+│  在高频分配场景下，逃逸到堆上的对象会直接增   │   批注：对比 JVM TLAB     │
+│  加 GC 标记阶段的扫描压力……                   │                           │
+│                                               │ ▸ "interface{} 动态派发…" │
+│  ┌─ 选中文字弹出 ──────────────────────────┐  │   批注：热路径避免装箱    │
+│  │ [🖍 保存为同页划线] [✨ 问 AI] [🗂 制卡] │  │                           │
+│  └─────────────────────────────────────────┘  │ [📝 汇总 2 处划线转笔记]  │
+└───────────────────────────────────────────────┴───────────────────────────┘
+```
+
+---
+
+## 6. 多端同步与备份方案（严格遵循 `AGENTS.md`）
+
+### 6.1 同步归属决策（`AGENTS.md` §1.1）
+
+**决策：全部持久化用户数据与便携偏好纳入现有同步模块（`collect`、`notes`、`rss`、`preferences`），可再生 AI/字幕缓存与浏览器本机状态明确排除，不新增独立同步模块。**
+
+| 数据项 / 配置键 | 归属决策 | 同步模块 | EntityType / EntityID 规范 |
+|---|---|---|---|
+| 连续划线锚点、颜色、视频时间点与截帧引用 (`collect_items.meta.highlight`) | 纳入现有模块 | `collect` | 随既有 `entityType="item"`, `entityID=item.ID` 的 `meta` 字段级 HLC 同步 |
+| 视频截帧与防盗链采集的图片文件内容 (`collect_blobs`) | 纳入现有通道 | `collect`（独立可选加密文件通道） | 复用 `blobs/collect/<sha256>`（受本机 `collect_sync_files` 开关控制） |
+| 每日笔记目录与当日笔记 (`notes:daily-root` / `notes:daily:YYYY-MM-DD`) | 纳入现有模块 | `notes` | 既有 `entityType="note"`，确定性 UUIDv5 作为 `entityID` |
+| 每日笔记目录名与闪记模板 (`NotesSettings.DailyFolderTitle` / `ClipTemplate`) | 纳入现有模块 | `notes` | 随既有 `entityType="settings"`, `entityID="typography"` payload 扩展 |
+| B 站单视频学习条目 (`video_inbox` 中 `bilibili:<BV>`) | 纳入现有模块 | `rss` | 随既有 `entityType="article"`, `entityID=RSSArticleSyncID(...)`（底层 `UUIDv5("video", "bilibili", bvid)`） |
+| 可选语音转写配置 (`AISettings.ASRBaseURL` / `ASRModel` / `ASRViaProxy` / `ASRAPIKey`) | 纳入现有模块 | `preferences` | 随既有 `entityType="pref"`, `entityID="ai"` payload 扩展（`ASRAPIKey` 受 `sync_credentials` 门控） |
+| 收藏快照 AI 摘要/译文缓存 (`collect_ai_cache`) 与音视频字幕缓存 (`video_subtitle_cache`) | **明确排除（不同步）** | — | 可再生 AI 与字幕缓存，存放于本机 `cache.db` |
+| 扩展接入令牌 (`api_tokens`) 与浏览器扩展偏好/临时会话 (`chrome.storage.local`) | **明确排除（不同步）** | — | 本机绑定的安全凭据与单浏览器交互状态，每台设备独立签发撤销 |
+
+### 6.2 8 项同步实现强制检查清单（`AGENTS.md` §1.2）
+
+1. **Outbox 写入钩子一致**：
+   - 划线创建、修改批注、修改高亮色、删除均走既有 `CreateCollectItem` / `UpdateCollectItem` / `DeleteCollectItem`，自动调用 `s.RecordSyncChange(SyncModCollect, "item", id, deleted)`；
+   - 每日笔记首次创建（`CreateNoteWithID`）与每次闪记追加（`UpdateNote`）均以确定性 `note.ID` 调用 `s.RecordSyncChange(SyncModNotes, "note", id, false)`；
+   - `SaveNotesSettings` 在 `DailyFolderTitle` 或 `ClipTemplate` 变更时调用 `s.RecordSyncChange(SyncModNotes, "settings", "typography", false)`；
+   - `SaveAISettings` 在任何 `ASR*` 字段变更时调用 `s.RecordSyncChange(SyncModPreferences, "pref", "ai", false)`；
+   - B 站视频粘贴走既有 `UpsertPastedVideo`，以 `RSSArticleSyncID` 自然键记录 `SyncModRSS` 变更；
+   - `cache.db` 中的 `collect_ai_cache` 与 `video_subtitle_cache` 写入**严禁**触发 `RecordSyncChange`。
+2. **严格防回环（No Re-Emit & 二次同步 0 字节）**：
+   - `SyncUpsertCollectItem`、`SyncSaveNotesTypography`、`SyncSaveAISettings`、`SyncUpsertRSSArticle` **严禁**调用 `RecordSyncChange`；
+   - `meta.highlight` 随 `meta` 按 key 排序规范化，`timestamp_s` 统一存整数秒，空可选字段省略（`omitempty`），确保双端同步收敛后二次同步上传 **0 字节**。
+3. **跨模块弱引用与级联安全**：
+   - 汇总读书笔记生成的 `<div data-collect="..."></div>` 与 `collect_note_links`、转存素材中心的来源关联、生成知识卡片的 `source_id` 均为跨模块弱引用，无 SQLite 硬外键；
+   - 远端同步过来的 `collect_items` 若携带 `meta.highlight.frame_sha256` 而本机尚未拉取该 blob，前端按需触发拉取或展示优雅占位，不报错不阻塞。
+4. **凭据与本机路径隔离（`opts.IncludeCredentials`）**：
+   - `AISettings.ASRAPIKey` 在本机由 `s.cipher` 加密存储，HTTP `GET /api/ai/settings` 仅返回 `has_asr_key: bool`，永不回显明文；
+   - `PreferencesAdapter` 导出 `pref/ai` 时，仅当 `opts.IncludeCredentials == true` 才输出 `asr_api_key`；`IncludeCredentials == false` 时清空该字段；
+   - `SyncSaveAISettings` 在 `includeSecrets == false` 时**严格保留本机已有的 `cur.APIKey` 与 `cur.ASRAPIKey`**，绝不因远端未同步凭据而覆盖清空本机密钥；
+   - `SyncSaveNotesTypography` 同步 `DailyFolderTitle` 与 `ClipTemplate` 时**严格保留本机 `cur.ImageStore`**。
+5. **离线并发与确定性收敛**：
+   - **每日笔记并发安全**：两台设备离线在同日各自触发「追加到今日笔记」，因 `DailyNotesRootID()` 与 `DailyNoteID(date)` 均为确定性 UUIDv5，同步时指向同一实体 ID；若发生离线双端同时编辑同一篇今日笔记，自动走 `NotesAdapter` 现有的 `LocalDirty` 冲突保护（保留双方内容并生成冲突副本 / 历史快照，绝不静默丢字）；
+   - **B 站视频确定性收敛**：两台设备离线各自收藏/粘贴同一 `BV` 视频到 `video_inbox`，确定性 ID 自然合并为单一条目；
+   - **同页多处划线零冲突**：每条划线是独立 UUID 的 `collect_items(kind="text")`，A 设备划第 1、2 句，B 设备离线划第 3 句，同步后 3 条划线完整并存；同一条划线一边改批注 `note`、另一边改标签 `tags`，由 `CollectAdapter` 字段级 HLC + 标签集合增删无损合并。
+6. **快照与整机备份往返**：
+   - 完善 `NotesAdapter`（`typography` 负载扩展 `daily_folder_title`、`clip_template`）与 `PreferencesAdapter`（`aiPrefPayload` 扩展 `asr_*`）的 `ExportAll`、`ExportEntity`、`ApplyRemote`、`RestoreSnapshot`，确保模块时间点快照回滚与整机备份恢复完整无损。
+7. **实时刷新（SSE）与 UI 文案同步**：
+   - 复用 `collect.changed`、`notes.changed`、`rss.changed` 事件，面板打开的收藏详情、快照阅读器与今日笔记实时刷新；
+   - 同步更新 [`web/src/components/SyncSettingsPanel.tsx`](../../web/src/components/SyncSettingsPanel.tsx) 中 `MODULE_META` 的包含/排除说明：
+     - `collect`：包含项补充「页内划线锚点与批注」，排除项补充「快照 AI 摘要与译文缓存」；
+     - `notes`：包含项补充「每日笔记与闪记模板设置」；
+     - `rss`：包含项补充「YouTube / B 站视频学习条目」，排除项确认「不含字幕、语音转写与视频摘要缓存」；
+     - `preferences`：包含项补充「AI 与可选语音转写配置（API Key 受凭据同步开关保护）」。
+8. **同步回归测试**：
+   - 在 `internal/syncer/adapters/` 补充双设备模拟测试（详见 §7.4）。
+
+---
+
+## 7. 分阶段实施路线与验证计划
+
+### 7.1 阶段一：权限底座、动态站点提取、连续划线聚合、今日笔记闪记与防盗链抓图
+
+1. **后端权限与存储基础**：
+   - 修改 [`internal/store/api_tokens.go`](../../internal/store/api_tokens.go) 与 [`internal/core/token_scopes.go`](../../internal/core/token_scopes.go)：新增 4 个细粒度 scope 与白名单路由；
+   - 修改 [`internal/store/collect.go`](../../internal/store/collect.go) / [`internal/modules/collect/blobs.go`](../../internal/modules/collect/blobs.go)：将 `meta.highlight.frame_sha256` 纳入 blob 引用计数保护；支持 `extracted_html` 快照直存；实现 `POST /api/collect/synthesize-note` 同页划线汇总转读书笔记；
+   - 修改 [`internal/store/notes_settings.go`](../../internal/store/notes_settings.go)、[`internal/syncer/adapters/notes.go`](../../internal/syncer/adapters/notes.go) 与 [`internal/modules/notes/append.go`](../../internal/modules/notes/append.go)：实现确定性 Daily Note ID、`POST /api/notes/daily/append` 及模板变量渲染。
+2. **面板前端配套**：
+   - 更新 [`ExtensionAccess.tsx`](../../web/src/modules/collect/ExtensionAccess.tsx)（生成令牌时可选附加权限、展示已有令牌 scope）；
+   - 更新 [`CollectUI.tsx`](../../web/src/modules/collect/CollectUI.tsx)（详情抽屉聚拢展示同 URL 划线列表 + 「汇总转为读书笔记」按钮）；
+   - 更新 [`NotesModule.tsx`](../../web/src/modules/notes/NotesModule.tsx) 与 [`SettingsDialog.tsx`](../../web/src/modules/notes/SettingsDialog.tsx)（侧栏「今日笔记」入口 + 每日笔记目录与闪记模板配置）。
+3. **浏览器扩展升级（第一批）**：
+   - 更新 [`extension/embed.go`](../../extension/embed.go) 与 [`manifest.json`](../../extension/manifest.json)；
+   - 新增 `extension/extractors/`（`twitter.js`、`wechat.js`、`zhihu.js`、`github.js`）；
+   - 新增 `extension/content.js` & `content.css`（Shadow DOM 选区胶囊、三连击 `AAA`/`QQQ`/`HHH`/`III`、页内沉浸阅读浮层、`TextQuoteSelector` 划线创建与重访高亮回显）；
+   - 升级 `popup`（增加「今日闪记」分段）与 `background.js`（右键防盗链抓图存入收藏 / 直转素材中心）。
+
+### 7.2 阶段二：浏览器侧边栏（`sidePanel`）AI 伴读识图 & 面板收藏快照沉浸阅读器
+
+1. **后端收藏 AI 伴读与缓存**：
+   - 修改 [`internal/store/cache.go`](../../internal/store/cache.go)：新增 `collect_ai_cache` 表与读写方法；
+   - 新增 `internal/modules/collect/ai.go` 并在 [`cmd/dashbord/main.go`](../../cmd/dashbord/main.go) 注入 `collectMod.AI = aiSvc`：实现扩展多模态伴读 `POST /api/collect/ai/chat` 与快照 `summary` / `translation` 流式生成及缓存。
+2. **浏览器扩展 `Side Panel`**：
+   - 新增 `extension/sidepanel.html` & `sidepanel.js`：实现「伴读（含网页选图多模态提问 + 一键存摘抄/追加今日笔记/生成学习闪卡）」「本页划线管理」「本页挑图（≥ 200×200 批量入收藏/素材中心）」标签页。
+3. **面板快照沉浸阅读器**：
+   - 新增 `web/src/modules/collect/SnapshotReader.tsx` 并接入 `CollectUI.tsx`：全屏/宽屏阅读、字号/页宽切换、`原文 | AI 译文 | AI 摘要`、AI 伴读侧栏、选段划线与一键唤起 `GenerateCardsModal` 制卡。
+
+### 7.3 阶段三：视频与播客深度伴学（B 站补齐、时间戳截帧与可选 Whisper 转写）
+
+1. **B 站支持与双通道字幕**：
+   - 修改 [`internal/modules/rss/video.go`](../../internal/modules/rss/video.go)：支持 B 站 `BV` 与 `b23.tv` 解析、B 站元数据与开放 CC 字幕抓取、以及接收扩展直传的已登录字幕 `subtitles`；
+   - 更新 [`VideoReader.tsx`](../../web/src/modules/rss/VideoReader.tsx)、[`VideoDock.tsx`](../../web/src/components/VideoDock.tsx) 与 [`CollectUI.tsx`](../../web/src/modules/collect/CollectUI.tsx)（B 站播放器时间戳跳转、收藏视频一键进入视频学习工作台）。
+2. **扩展视频伴学与 `<canvas>` 截帧**：
+   - 在 `extension/content.js` 与 `sidepanel.js` 激活「视频」标签页：页内提取 YouTube/B 站字幕轨道、侧边栏搜索字幕并点击联动网页 `<video>` 跳转播放、一键读取 `currentTime` + `<canvas>` 截取当前高清帧保存为时间点笔记。
+3. **可选 Whisper / ASR 语音转写**：
+   - 扩展 [`internal/store/ai_settings.go`](../../internal/store/ai_settings.go)、[`internal/syncer/adapters/preferences.go`](../../internal/syncer/adapters/preferences.go)、[`AISettingsForm.tsx`](../../web/src/modules/ai/AISettingsForm.tsx) 与 [`SyncSettingsPanel.tsx`](../../web/src/components/SyncSettingsPanel.tsx)；
+   - 新增 `internal/ai/asr.go` 与 `POST /api/rss/articles/{id}/video/transcribe`，为无字幕视频提供手动触发转写能力。
+
+### 7.4 验证与回归测试清单
+
+1. **自动化单元测试与双设备同步测试**：
+   ```bash
+   go test ./extension/... ./internal/store/... ./internal/core/... ./internal/ai/...
+   go test ./internal/modules/collect/... ./internal/modules/notes/... ./internal/modules/rss/...
+   go test ./internal/syncer/adapters/...
+   cd web && npm run build
+   ```
+   必须覆盖的断言：
+   - `extension.WriteZip` 打包输出包含根目录与 `extractors/` 下全部文件且 `manifest.json` 合法；
+   - 旧版仅含 `collect:write` 的令牌照常收藏，访问 `ai:companion` / `notes:append` 路由返回 `403`；
+   - 同页多条划线（含带 `timestamp_s` 和 `frame_sha256` 的视频打点）按序生成读书笔记，且 `frame_sha256` 关联的 blob 不会被 GC 误删；
+   - 双设备离线同日调用 `POST /api/notes/daily/append` 生成相同确定性 `note_id`，且 `NotesSettings` 新增字段同步后不覆盖本机 `ImageStore`，二次同步 **0 字节**；
+   - `AISettings.ASRAPIKey` 在 `IncludeCredentials: false` 时不导出、远端合入不清空本机已有 Key，二次同步 **0 字节**；
+   - B 站 `BV` 链接、`b23.tv` 短链与扩展直传字幕规范化合并及双端 `video_inbox` 确定性去重。
+
+---
+
+## 8. 风险与边界对策
+
+| 风险场景 | 应对策略 |
+|---|---|
+| **X / 微信 / 知乎前端改版导致专用提取器失效** | 每个站点提取器均做严格的非空字数阈值校验（正文纯文本 `< 20` 字且无有效媒体时视为提取未命中），自动无感降级回原有的整页 `outerHTML` + 服务端 `go-readability` 提取，绝不阻塞保存 |
+| **三连击快捷键在网页应用（如 Figma / 在线 IDE / 游戏）误触** | 严格过滤所有可编辑元素与修饰键；扩展弹窗与设置页提供「在此网站停用页内快捷键（`disabledHosts`）」一键开关及全局总开关 |
+| **重访动态 SPA 网页时 DOM 延迟渲染导致划线回显失败** | 初次 `DOMContentLoaded` 未匹配完的锚点，使用带节流与最大 8 秒超时的轻量 `MutationObserver` 重试一次，超时即停止监听，避免常驻损耗页面性能 |
+| **防盗链图片跨域或视频画面受 DRM 保护无法 `<canvas>` 截帧** | 图片抓取采用「页面 `fetch` → 扩展后台特权 `fetch` → 服务端带 `Referer` 下载」三级回退；视频截帧捕获 `SecurityError` 时自动降级为仅记录精确时间戳跳转链接与文字笔记并友好提示 |
+| **无字幕长视频语音转写音频超 25MB 接口上限** | 优先选择低码率纯音频流（`ba[abr<=64]`，1 小时演讲约 20~25MB）；若仍超出上限，明确提示文件体积超限或引导配置支持大文件的本地 `faster-whisper-server` 端点，不做阻塞主线程的重型重编码 |

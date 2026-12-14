@@ -1,10 +1,15 @@
 package codelab
 
 import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 )
 
 func writeTestFiles(t *testing.T, root string, files map[string]string) {
@@ -214,5 +219,81 @@ func main() {
 	}
 	if !foundImpl || !foundRoute {
 		t.Fatalf("fallback mode missed impl=%v or route=%v", foundImpl, foundRoute)
+	}
+}
+
+func TestCodelabSecurityGuards(t *testing.T) {
+	// 1. Git remote URL and ref option injection checks.
+	for _, bad := range []string{
+		"--upload-pack=touch /tmp/pwn",
+		"-o",
+		"file:///etc/passwd",
+		"ext::sh -c id",
+		"https://github.com/a/b --option",
+	} {
+		if err := validateGitRemoteURL(bad); err == nil {
+			t.Fatalf("expected validateGitRemoteURL to reject %q", bad)
+		}
+	}
+	for _, okURL := range []string{
+		"https://github.com/golang/go.git",
+		"http://example.com/team/repo",
+		"ssh://git@github.com/team/repo.git",
+		"git@github.com:team/repo.git",
+	} {
+		if err := validateGitRemoteURL(okURL); err != nil {
+			t.Fatalf("expected validateGitRemoteURL to allow %q, got %v", okURL, err)
+		}
+	}
+	for _, badRef := range []string{"--help", "-b", "main..evil", "HEAD@{0}", "main;id"} {
+		if err := validateGitRef(badRef); err == nil {
+			t.Fatalf("expected validateGitRef to reject %q", badRef)
+		}
+	}
+	for _, okRef := range []string{"main", "v1.2.3", "release/2026-12", "deadbeef1234"} {
+		if err := validateGitRef(okRef); err != nil {
+			t.Fatalf("expected validateGitRef to allow %q, got %v", okRef, err)
+		}
+	}
+
+	// 2. Symlink escape inside repo must be blocked by resolveSafeRepoPath.
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "ok.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "escape.go")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := resolveSafeRepoPath(root, "ok.go"); err != nil {
+		t.Fatalf("expected ok.go to resolve, got %v", err)
+	}
+	if _, _, err := resolveSafeRepoPath(root, "escape.go"); err == nil {
+		t.Fatalf("expected symlink escape.go to be rejected")
+	}
+	if _, _, err := resolveSafeRepoPath(root, "../secret.txt"); err == nil {
+		t.Fatalf("expected .. traversal to be rejected")
+	}
+
+	// 3. Server-mode LocalAllowed=false blocks binding local_dir and custom clone_root.
+	m := &Module{LocalAllowed: func() bool { return false }}
+	r := chi.NewRouter()
+	m.Mount(r)
+
+	req := httptest.NewRequest(http.MethodPost, "/codelab/repos", bytes.NewBufferString(`{"local_dir":"/etc"}`))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for local_dir when LocalAllowed=false, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	req2 := httptest.NewRequest(http.MethodPut, "/codelab/settings", bytes.NewBufferString(`{"local":{"clone_root":"/tmp/x"}}`))
+	rec2 := httptest.NewRecorder()
+	r.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for clone_root when LocalAllowed=false, got %d %s", rec2.Code, rec2.Body.String())
 	}
 }

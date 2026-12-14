@@ -103,7 +103,8 @@ export function MarketModule({ active }: { active: boolean }) {
   const { notify } = useShell()
   useEffect(() => {
     if (!active) return
-    const today = new Date().toISOString().slice(0, 10)
+    const d = new Date()
+    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
     try {
       if (localStorage.getItem('dashbord_warnings_market_open_day') === today) return
     } catch {

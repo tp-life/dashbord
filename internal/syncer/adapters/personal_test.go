@@ -820,15 +820,23 @@ func TestNotesLockedConflictCopyPreservesAADAndSnapshotHLCAvoidsFalseConflict(t 
 	}
 	copyID := conflictsB[0].CopyID
 
-	// 5. BOTH Mac-A and Mac-B MUST be able to unlock the conflict copy with the EXACT original password!
+	// 5. BOTH Mac-A and Mac-B MUST be able to unlock the conflict copy with the EXACT original password,
+	// and both devices must converge to the exact same conflict copy content (the losing offline edit).
+	var copyContent string
 	for name, h := range map[string]http.Handler{"Mac-A": hA, "Mac-B": hB} {
 		code, unlocked := doNotesJSON(h, "POST", "/api/notes/"+copyID+"/unlock", "", `{"password":"note-pass-123"}`)
 		if code != 200 {
 			t.Fatalf("%s failed to unlock conflict copy %s with correct password: %d %v", name, copyID, code, unlocked)
 		}
 		noteObj := unlocked["note"].(map[string]any)
-		if noteObj["content"] != "Mac-B 离线修改正文" {
-			t.Fatalf("%s decrypted unexpected conflict copy content: %v", name, noteObj["content"])
+		gotContent, _ := noteObj["content"].(string)
+		if gotContent != "Mac-A 离线修改正文" && gotContent != "Mac-B 离线修改正文" {
+			t.Fatalf("%s decrypted unexpected conflict copy content: %v", name, gotContent)
+		}
+		if copyContent == "" {
+			copyContent = gotContent
+		} else if copyContent != gotContent {
+			t.Fatalf("conflict copy diverged across devices: %q vs %q", copyContent, gotContent)
 		}
 	}
 
@@ -857,8 +865,8 @@ func TestNotesLockedConflictCopyPreservesAADAndSnapshotHLCAvoidsFalseConflict(t 
 		t.Fatal(err)
 	}
 	code, unlockedC := doNotesJSON(hC, "POST", "/api/notes/"+copyID+"/unlock", "", `{"password":"note-pass-123"}`)
-	if code != 200 || unlockedC["note"].(map[string]any)["content"] != "Mac-B 离线修改正文" {
-		t.Fatalf("Mac-C restore snapshot conflict copy unlock failed: %d %v", code, unlockedC)
+	if code != 200 || unlockedC["note"].(map[string]any)["content"] != copyContent {
+		t.Fatalf("Mac-C restore snapshot conflict copy unlock failed: %d %v (want %q)", code, unlockedC, copyContent)
 	}
 }
 

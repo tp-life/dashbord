@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Bell, BellOff, Check, ChevronDown, Clock, Compass, Loader2, MapPin, Plus, Repeat as RepeatIcon, Sparkles, Zap } from 'lucide-react'
 import { useShell } from '../shell/context'
 import { useLiveEvent } from '../shell/live'
-import { REPEAT_LABEL, plannerApi, scheduleApi, todoApi, type DailyPlan, type DailyPlanItem, type Occurrence, type ScheduleTodo } from '../modules/schedule/api'
+import { REPEAT_LABEL, localDateKey, plannerApi, scheduleApi, todoApi, type DailyPlan, type DailyPlanItem, type Occurrence, type ScheduleTodo } from '../modules/schedule/api'
 import { WhatNowModal } from '../modules/schedule/WhatNowModal'
 import { addDays, fmtDay, fmtTime, sameDay, startOfDay } from '../modules/schedule/dates'
 import { startCapture } from './CapturePage'
@@ -112,7 +112,7 @@ export function AgendaPage() {
       const [t, o, p] = await Promise.all([
         todoApi.list({ view: 'today' }),
         scheduleApi.upcoming(DAYS),
-        plannerApi.getPlan('today').catch(() => ({ plan: null, date: '' })),
+        plannerApi.getPlan(localDateKey()).catch(() => ({ plan: null, date: '' })),
       ])
       setTodos(t)
       setOcc(o)
@@ -181,7 +181,7 @@ export function AgendaPage() {
   const generateToday = async () => {
     setPlanning(true)
     try {
-      const p = await plannerApi.generate({})
+      const p = await plannerApi.generate({ date: localDateKey() })
       setTodayPlan(p)
       notify('已为您规划今日聚焦任务')
     } catch (e: any) {

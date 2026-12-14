@@ -229,6 +229,7 @@ func main() {
 	notesMod.Warnings = warningsMod
 	notesMod.OnPurged = func(noteID string) { warningsMod.DetachNote(noteID, true) }
 	notesMod.IsEnabled = func() bool { return featReg.Enabled("notes") }
+	notesMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 
 	aiSvc := ai.New(st)
 	aiSvc.ProxyResolver = integSet.ProxyResolver
@@ -240,6 +241,7 @@ func main() {
 	rssMod.AI = aiSvc
 	rssMod.Notes = notesMod
 	rssMod.ProxyResolver = integSet.ProxyResolver
+	rssMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 
 	hotMod := hot.New(st)
 	hotMod.Events = bus
@@ -275,6 +277,7 @@ func main() {
 
 	practiceMod := practice.New(st, bus, aiSvc, notesMod, cfg.DataDir)
 	codelabMod := codelab.New(st, bus, aiSvc, notesMod, cfg.DataDir)
+	codelabMod.LocalAllowed = func() bool { return caps.Available(features.CapFileBrowser) }
 	devtoolsMod := devtools.New(st, bus, aiSvc)
 	devtoolsMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 	devtoolsMod.ProxyResolver = integSet.ProxyResolver

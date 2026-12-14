@@ -163,7 +163,7 @@ func noteBodyHash(p notePayload) string {
 	return h
 }
 
-func (a *NotesAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
+func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
 	rows, err := a.st.ListAllNotesForSync()
 	if err != nil {
 		return nil, err
@@ -201,6 +201,11 @@ func (a *NotesAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]sync
 	}
 	if digests, err := a.st.ListNoteDigests(0); err == nil {
 		for _, d := range digests {
+			// Guard locked note summaries behind sync_credentials so devices without unlock credentials
+			// never receive plaintext AI extractions of password-locked notes (AGENTS.md §1.2-4).
+			if d.SourceLocked && !opts.IncludeCredentials {
+				continue
+			}
 			dp := toNoteDigestPayload(d)
 			raw, _ := json.Marshal(dp)
 			h, _ := syncer.CanonicalHash(dp)
@@ -215,7 +220,7 @@ func (a *NotesAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]sync
 	return out, nil
 }
 
-func (a *NotesAdapter) ExportEntity(_ context.Context, entityType, entityID string, _ syncer.ExportOpts) (*syncer.ChangeRecord, error) {
+func (a *NotesAdapter) ExportEntity(_ context.Context, entityType, entityID string, opts syncer.ExportOpts) (*syncer.ChangeRecord, error) {
 	if entityType == "settings" {
 		ns, err := a.st.GetNotesSettings()
 		if err != nil {
@@ -233,6 +238,9 @@ func (a *NotesAdapter) ExportEntity(_ context.Context, entityType, entityID stri
 		}
 		if err != nil {
 			return nil, err
+		}
+		if d.SourceLocked && !opts.IncludeCredentials {
+			return nil, nil
 		}
 		dp := toNoteDigestPayload(*d)
 		raw, _ := json.Marshal(dp)
@@ -271,6 +279,10 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 		if !rec.Deleted {
 			if err := json.Unmarshal(rec.Payload, &p); err != nil {
 				return syncer.ApplyResult{}, err
+			}
+			// Guard: never write plaintext summaries of password-locked notes when sync_credentials is off.
+			if p.SourceLocked && !opts.IncludeCredentials {
+				return syncer.ApplyResult{Applied: false}, nil
 			}
 			// Guard: never resurrect a digest for a note (or subtree) explicitly excluded on this device.
 			if excl, err := a.st.ListAIExcludedNoteIDs(); err == nil && excl[rec.EntityID] {
@@ -781,46 +793,111 @@ func (a *NotesAdapter) ApplyConflictPayload(_ context.Context, entityType, entit
 	return nil
 }
 
-func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, _ syncer.ApplyOpts) (syncer.RestoreResult, error) {
+func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
+	type parsedNote struct {
+		id string
+		p  notePayload
+	}
+	var notesList []parsedNote
+	notesByID := map[string]parsedNote{}
+	keepNotes := map[string]bool{}
+	keepDigests := map[string]bool{}
+	var digestRecs []syncer.ChangeRecord
+
 	for _, rec := range records {
 		if rec.Deleted {
 			continue
 		}
-		if rec.EntityType == "settings" {
+		switch rec.EntityType {
+		case "settings":
 			var tp notesTypographyPayload
 			if json.Unmarshal(rec.Payload, &tp) == nil {
 				_ = a.st.SyncSaveNotesTypography(tp.Theme, tp.CodeTheme, tp.Width)
 				res.Restored++
 			}
-			continue
-		}
-		if rec.EntityType == "note_digest" {
-			var dp noteDigestPayload
-			if json.Unmarshal(rec.Payload, &dp) == nil {
-				if a.st.SyncUpsertNoteDigest(fromNoteDigestPayload(rec.EntityID, dp, time.Now().UTC())) == nil {
-					res.Restored++
-				} else {
-					res.Skipped++
-				}
-			} else {
+		case "note_digest":
+			digestRecs = append(digestRecs, rec)
+		case "note":
+			var p notePayload
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
 				res.Skipped++
+				continue
 			}
-			continue
+			pn := parsedNote{id: rec.EntityID, p: p}
+			notesList = append(notesList, pn)
+			notesByID[rec.EntityID] = pn
+			keepNotes[rec.EntityID] = true
 		}
-		if rec.EntityType != "note" {
-			continue
+	}
+
+	// Topologically order notes (parents before children) so reparented notes preserve hierarchy.
+	visited := map[string]bool{}
+	ordered := make([]parsedNote, 0, len(notesList))
+	var visit func(id string)
+	visit = func(id string) {
+		if visited[id] {
+			return
 		}
-		var p notePayload
-		if err := json.Unmarshal(rec.Payload, &p); err != nil {
-			res.Skipped++
-			continue
+		pn, ok := notesByID[id]
+		if !ok {
+			return
 		}
-		if err := a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, p, time.Now().UTC())); err != nil {
+		visited[id] = true
+		if pn.p.ParentID != "" && !visited[pn.p.ParentID] {
+			visit(pn.p.ParentID)
+		}
+		ordered = append(ordered, pn)
+	}
+	for _, pn := range notesList {
+		visit(pn.id)
+	}
+
+	// Remove post-snapshot notes not present in the snapshot before restoring (children first via FK/leaf order).
+	if existing, err := a.st.ListAllNotesForSync(); err == nil {
+		for i := len(existing) - 1; i >= 0; i-- {
+			if !keepNotes[existing[i].ID] {
+				_ = a.st.SyncClearNoteScheduleRefs(existing[i].ID)
+				if a.OnNotePurged != nil {
+					a.OnNotePurged(existing[i].ID)
+				}
+				_ = a.st.SyncDeleteNote(existing[i].ID)
+			}
+		}
+	}
+
+	now := time.Now().UTC()
+	for _, pn := range ordered {
+		if err := a.st.SyncUpsertNote(rowFromPayload(pn.id, pn.p, now)); err != nil {
 			res.Skipped++
 			continue
 		}
 		res.Restored++
+	}
+
+	for _, rec := range digestRecs {
+		var dp noteDigestPayload
+		if json.Unmarshal(rec.Payload, &dp) != nil {
+			res.Skipped++
+			continue
+		}
+		if dp.SourceLocked && !opts.IncludeCredentials {
+			res.Skipped++
+			continue
+		}
+		if a.st.SyncUpsertNoteDigest(fromNoteDigestPayload(rec.EntityID, dp, now)) == nil {
+			keepDigests[rec.EntityID] = true
+			res.Restored++
+		} else {
+			res.Skipped++
+		}
+	}
+	if existingDigests, err := a.st.ListNoteDigests(0); err == nil {
+		for _, d := range existingDigests {
+			if !keepDigests[d.NoteID] {
+				_ = a.st.SyncDeleteNoteDigest(d.NoteID)
+			}
+		}
 	}
 	return res, nil
 }

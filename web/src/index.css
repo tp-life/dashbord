@@ -1120,6 +1120,14 @@ html.theme-switching *::after {
   background: transparent;
 }
 
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* xterm.js: avoid permanent empty scrollbar track while keeping column alignment stable */
 .xterm .xterm-viewport {
   overflow-y: auto !important;

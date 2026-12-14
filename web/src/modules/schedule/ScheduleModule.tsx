@@ -221,7 +221,7 @@ export function ScheduleModule({ active }: { active: boolean }) {
   const reloadAll = useCallback(() => {
     void loadMeta()
     if (tab === 'todos') void loadScopedTodos()
-    else void loadCalendar()
+    else if (tab !== 'today' && tab !== 'goals') void loadCalendar()
   }, [tab, loadMeta, loadScopedTodos, loadCalendar])
 
   useEffect(() => {
@@ -232,7 +232,7 @@ export function ScheduleModule({ active }: { active: boolean }) {
   useEffect(() => {
     if (!active) return
     if (tab === 'todos') void loadScopedTodos()
-    else void loadCalendar()
+    else if (tab !== 'today' && tab !== 'goals') void loadCalendar()
   }, [active, tab, loadScopedTodos, loadCalendar])
 
   useLiveEvent((m) => {
@@ -618,9 +618,9 @@ export function ScheduleModule({ active }: { active: boolean }) {
         )}
 
         {tab === 'today' ? (
-          <TodayPlanView onChanged={reloadAll} onOpenGoals={() => setTab('goals')} />
+          <TodayPlanView active={active} onChanged={reloadAll} onOpenGoals={() => setTab('goals')} />
         ) : tab === 'goals' ? (
-          <GoalsView projects={projects} onChanged={reloadAll} onOpenPlanToday={() => setTab('today')} />
+          <GoalsView active={active} projects={projects} onChanged={reloadAll} onOpenPlanToday={() => setTab('today')} />
         ) : tab === 'todos' ? (
           todos === null ? (
             <div className="ui-card space-y-3 p-5" aria-busy="true">

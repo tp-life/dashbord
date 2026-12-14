@@ -712,6 +712,8 @@ export function VoiceRecorderBox({
     Boolean(navigator.mediaDevices?.getUserMedia) &&
     typeof MediaRecorder !== 'undefined'
 
+  const mountedRef = useRef(true)
+
   const cleanupMedia = useCallback(() => {
     clearInterval(timerRef.current)
     if (rafRef.current !== null) {
@@ -722,16 +724,27 @@ export function VoiceRecorderBox({
       audioCtxRef.current.close().catch(() => {})
       audioCtxRef.current = null
     }
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      try {
+        recorderRef.current.onstop = null
+        recorderRef.current.ondataavailable = null
+        recorderRef.current.stop()
+      } catch {
+        // ignore recorder teardown errors
+      }
+    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop())
       streamRef.current = null
     }
     recorderRef.current = null
-    setLevel(0)
+    if (mountedRef.current) setLevel(0)
   }, [])
 
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
       cleanupMedia()
     }
   }, [cleanupMedia])
@@ -774,6 +787,11 @@ export function VoiceRecorderBox({
       }
       setBlob(null)
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      if (!mountedRef.current) {
+        // Component unmounted while awaiting microphone permission/device init: release hardware immediately.
+        stream.getTracks().forEach((t) => t.stop())
+        return
+      }
       streamRef.current = stream
       const chosen = pickRecorderMime()
       setExt(chosen.ext)
@@ -819,6 +837,10 @@ export function VoiceRecorderBox({
         if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data)
       }
       rec.onstop = () => {
+        if (!mountedRef.current) {
+          cleanupMedia()
+          return
+        }
         const durSec = Math.max(1, Math.round(elapsedMsRef.current / 1000))
         const mimeType = rec.mimeType || chosen.mime || 'audio/webm'
         const outBlob = new Blob(chunksRef.current, { type: mimeType })

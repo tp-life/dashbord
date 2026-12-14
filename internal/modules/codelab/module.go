@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -44,11 +46,19 @@ type NoteSink interface {
 
 // Module implements the Source Reading Assistant ("源码", ID "codelab").
 type Module struct {
-	Store   *store.Store
-	Events  *events.Bus
-	AI      *ai.Service
-	Notes   NoteSink
-	DataDir string
+	Store        *store.Store
+	Events       *events.Bus
+	AI           *ai.Service
+	Notes        NoteSink
+	DataDir      string
+	LocalAllowed func() bool // false in server-only deployments where host filesystem access is disabled
+}
+
+func (m *Module) localAllowed() bool {
+	if m.LocalAllowed == nil {
+		return true
+	}
+	return m.LocalAllowed()
 }
 
 func New(st *store.Store, bus *events.Bus, aiSvc *ai.Service, noteSink NoteSink, dataDir string) *Module {
@@ -153,6 +163,10 @@ func (m *Module) handleRecommended(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleImportableProjects(w http.ResponseWriter, r *http.Request) {
+	if !m.localAllowed() {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+		return
+	}
 	projs, _ := m.Store.ListProjects()
 	type item struct {
 		ID       string `json:"id"`
@@ -192,6 +206,10 @@ func (m *Module) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		_ = m.Store.SaveCodelabSettings(*body.Settings)
 	}
 	if body.Local != nil {
+		if strings.TrimSpace(body.Local.CloneRoot) != "" && !m.localAllowed() {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前为服务器部署模式，不支持自定义本机克隆目录"})
+			return
+		}
 		_ = m.Store.SaveCodelabLocalSettings(*body.Local)
 	}
 	m.emitChanged()
@@ -283,6 +301,24 @@ func (m *Module) handleAddRepo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请填写 GitHub 仓库地址或选择本地项目"})
 		return
 	}
+	if body.LocalDir != "" && !m.localAllowed() {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前为服务器部署模式，不支持绑定本机目录"})
+		return
+	}
+	body.RemoteURL = strings.TrimSpace(body.RemoteURL)
+	body.Ref = strings.TrimSpace(body.Ref)
+	if body.Ref != "" {
+		if err := validateGitRef(body.Ref); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	if body.RemoteURL != "" && !strings.HasPrefix(body.RemoteURL, "local://") {
+		if err := validateGitRemoteURL(body.RemoteURL); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
 	if body.RemoteURL == "" && body.LocalDir != "" {
 		body.RemoteURL = gitOriginURL(body.LocalDir)
 		if body.RemoteURL == "" {
@@ -337,8 +373,24 @@ func (m *Module) handleAddRepo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) cloneRepoSync(ctx context.Context, rp *store.CodelabRepo) (string, error) {
-	ownerRepo := inferRepoDisplayName(rp.RemoteURL)
-	dest := filepath.Join(m.cloneRoot(), filepath.FromSlash(ownerRepo))
+	remoteURL := strings.TrimSpace(rp.RemoteURL)
+	if err := validateGitRemoteURL(remoteURL); err != nil {
+		return "", err
+	}
+	if rp.Ref != "" {
+		if err := validateGitRef(rp.Ref); err != nil {
+			return "", err
+		}
+	}
+	if rp.Commit != "" {
+		if err := validateGitRef(rp.Commit); err != nil {
+			return "", err
+		}
+	}
+	dest, err := safeCloneDest(m.cloneRoot(), remoteURL)
+	if err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return "", err
 	}
@@ -347,20 +399,20 @@ func (m *Module) cloneRepoSync(ctx context.Context, rp *store.CodelabRepo) (stri
 		if rp.Ref != "" {
 			args = append(args, "--branch", rp.Ref)
 		}
-		args = append(args, rp.RemoteURL, dest)
+		args = append(args, "--", remoteURL, dest)
 		cmd := exec.CommandContext(ctx, "git", args...)
 		out, cerr := cmd.CombinedOutput()
 		if cerr != nil {
 			// Fallback without --branch if ref is a commit SHA
-			cmd2 := exec.CommandContext(ctx, "git", "clone", "--depth", "1", rp.RemoteURL, dest)
+			cmd2 := exec.CommandContext(ctx, "git", "clone", "--depth", "1", "--", remoteURL, dest)
 			if out2, err2 := cmd2.CombinedOutput(); err2 != nil {
 				return "", fmt.Errorf("git clone 失败: %s %s", strings.TrimSpace(string(out)), strings.TrimSpace(string(out2)))
 			}
 		}
 	}
 	if rp.Commit != "" {
-		_ = exec.CommandContext(ctx, "git", "-C", dest, "fetch", "--depth", "1", "origin", rp.Commit).Run()
-		_ = exec.CommandContext(ctx, "git", "-C", dest, "checkout", rp.Commit).Run()
+		_ = exec.CommandContext(ctx, "git", "-C", dest, "fetch", "--depth", "1", "origin", "--", rp.Commit).Run()
+		_ = exec.CommandContext(ctx, "git", "-C", dest, "checkout", rp.Commit, "--").Run()
 	}
 	sha := gitHeadCommit(dest)
 	if sha != "" && sha != rp.Commit {
@@ -403,12 +455,17 @@ func (m *Module) handleCheckoutRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	if rp.LocalDir != "" && strings.TrimSpace(body.Ref) != "" {
-		_ = exec.CommandContext(r.Context(), "git", "-C", rp.LocalDir, "fetch", "--depth", "1", "origin", body.Ref).Run()
-		if out, err := exec.CommandContext(r.Context(), "git", "-C", rp.LocalDir, "checkout", body.Ref).CombinedOutput(); err != nil {
+		ref := strings.TrimSpace(body.Ref)
+		if err := validateGitRef(ref); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		_ = exec.CommandContext(r.Context(), "git", "-C", rp.LocalDir, "fetch", "--depth", "1", "origin", "--", ref).Run()
+		if out, err := exec.CommandContext(r.Context(), "git", "-C", rp.LocalDir, "checkout", ref, "--").CombinedOutput(); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "切换版本失败: " + strings.TrimSpace(string(out))})
 			return
 		}
-		rp.Ref = strings.TrimSpace(body.Ref)
+		rp.Ref = ref
 		rp.Commit = gitHeadCommit(rp.LocalDir)
 	}
 	rp.Subdir = strings.Trim(strings.TrimSpace(body.Subdir), "/")
@@ -529,12 +586,15 @@ func (m *Module) handleReadFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "仓库未克隆"})
 		return
 	}
-	rel := filepath.Clean(strings.TrimPrefix(r.URL.Query().Get("path"), "/"))
-	if strings.HasPrefix(rel, "..") {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "非法路径"})
+	full, rel, err := resolveSafeRepoPath(rp.LocalDir, r.URL.Query().Get("path"))
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, os.ErrNotExist) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
-	full := filepath.Join(rp.LocalDir, rel)
 	raw, err := os.ReadFile(full)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "文件不存在"})
@@ -616,12 +676,14 @@ func (m *Module) handleGenMap(w http.ResponseWriter, r *http.Request) {
 	}
 	readme := ""
 	for _, name := range []string{"README.md", "readme.md"} {
-		if b, e := os.ReadFile(filepath.Join(rp.LocalDir, name)); e == nil {
-			readme = string(b)
-			if len(readme) > 2500 {
-				readme = readme[:2500]
+		if full, _, rErr := resolveSafeRepoPath(rp.LocalDir, name); rErr == nil {
+			if b, e := os.ReadFile(full); e == nil {
+				readme = string(b)
+				if len(readme) > 2500 {
+					readme = readme[:2500]
+				}
+				break
 			}
-			break
 		}
 	}
 	summaryCtx := formatAnalysisSummary(analysis)
@@ -1006,6 +1068,81 @@ func (m *Module) handleToggleFileRead(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------------------------------------------------------------- Helpers
+
+var (
+	gitSCPURLRe = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:[A-Za-z0-9._/@~-]+$`)
+	gitRefRe    = regexp.MustCompile(`^[A-Za-z0-9._/@][A-Za-z0-9._/@+-]*$`)
+)
+
+func validateGitRemoteURL(raw string) error {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return errors.New("仓库地址不能为空")
+	}
+	if strings.HasPrefix(s, "-") {
+		return errors.New("仓库地址不能以 - 开头")
+	}
+	if strings.ContainsAny(s, " \t\r\n\x00") {
+		return errors.New("仓库地址包含非法空白或控制字符")
+	}
+	if gitSCPURLRe.MatchString(s) {
+		return nil
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return errors.New("仓库地址格式不正确（仅支持 https://、http://、ssh:// 或 git@host:path）")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "http", "ssh":
+		return nil
+	default:
+		return errors.New("不支持的仓库协议（仅支持 https://、http://、ssh:// 或 git@host:path）")
+	}
+}
+
+func validateGitRef(ref string) error {
+	s := strings.TrimSpace(ref)
+	if s == "" {
+		return nil
+	}
+	if strings.HasPrefix(s, "-") || strings.Contains(s, "..") || strings.Contains(s, "@{") || !gitRefRe.MatchString(s) {
+		return errors.New("分支/标签/Commit 名称包含非法字符")
+	}
+	return nil
+}
+
+func safeCloneDest(cloneRoot, remoteURL string) (string, error) {
+	ownerRepo := inferRepoDisplayName(remoteURL)
+	if u, err := url.Parse(ownerRepo); err == nil && u.Scheme != "" {
+		ownerRepo = strings.Trim(u.Host+"/"+strings.TrimLeft(u.Path, "/"), "/")
+	}
+	ownerRepo = strings.ReplaceAll(ownerRepo, "\\", "/")
+	ownerRepo = strings.ReplaceAll(ownerRepo, ":", "/")
+	var parts []string
+	for _, seg := range strings.Split(ownerRepo, "/") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		parts = append(parts, seg)
+	}
+	if len(parts) == 0 {
+		return "", errors.New("无法推导仓库克隆目录")
+	}
+	absRoot, err := filepath.Abs(filepath.Clean(cloneRoot))
+	if err != nil {
+		return "", err
+	}
+	dest := filepath.Join(append([]string{absRoot}, parts...)...)
+	absDest, err := filepath.Abs(filepath.Clean(dest))
+	if err != nil {
+		return "", err
+	}
+	if absDest == absRoot || !strings.HasPrefix(absDest, absRoot+string(os.PathSeparator)) {
+		return "", errors.New("克隆目录越界")
+	}
+	return absDest, nil
+}
 
 func inferRepoDisplayName(remote string) string {
 	s := strings.TrimSuffix(strings.TrimSpace(remote), "/")

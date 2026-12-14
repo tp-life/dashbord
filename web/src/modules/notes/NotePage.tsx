@@ -366,48 +366,64 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   }, [flush])
   useIdleLock(!!note?.locked && !!note?.unlocked, id, () => void lockNow())
 
-  // Load the page; save what is pending for the previous one first.
+  // Load the page; wait for any in-flight save (including quick switch-back to the same note) first.
   useEffect(() => {
     let cancelled = false
     setNote(null)
     setLoadErr('')
-    notesApi.get(id).then(
-      (n) => {
-        if (cancelled) return
-        rememberSaved(n)
-        setNote(n)
-        setContent(n.content)
-        setTitle(n.title)
-        lastSaved.current = n.updated_at
-        setSave('saved')
-        setEpoch((e) => e + 1)
-      },
-      (e) => !cancelled && setLoadErr(e.message),
-    )
+    const waitSave = saving.current ? saving.current.catch(() => {}) : Promise.resolve()
+    void waitSave
+      .then(() => {
+        if (cancelled) return null
+        return notesApi.get(id)
+      })
+      .then(
+        (n) => {
+          if (cancelled || !n) return
+          rememberSaved(n)
+          setNote(n)
+          setContent(n.content)
+          setTitle(n.title)
+          lastSaved.current = n.updated_at
+          setSave('saved')
+          setEpoch((e) => e + 1)
+        },
+        (e) => !cancelled && setLoadErr(e.message),
+      )
     return () => {
       cancelled = true
-      // Send the previous page's edits now, addressed to that page.
+      // Send the previous page's edits now, addressed to that page, tracked in saving.current so a
+      // quick switch back waits for the write to commit before reading.
       clearTimeout(timer.current)
       const patch = pending.current
       const forId = pendingFor.current
       pending.current = {}
       if (Object.keys(patch).length) {
         const after = saving.current || Promise.resolve()
-        void after.then(() => notesApi.update(forId, patch)).then(onSaved, (e) => notify('笔记保存失败：' + e.message, true))
+        const run = after
+          .then(() => notesApi.update(forId, patch))
+          .then(onSaved, (e) => notify('笔记保存失败：' + e.message, true))
+        saving.current = run
+        void run.finally(() => {
+          if (saving.current === run) saving.current = null
+        })
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
 
-  // Leaving the page with unsaved edits: send them with keepalive and ask the browser to wait.
+  // Leaving the page with unsaved edits: flush immediately (keepalive only within the 64 KiB spec cap)
+  // and prompt the browser to wait so large notes are never silently dropped.
   useEffect(() => {
     const onUnload = (e: BeforeUnloadEvent) => {
       if (!Object.keys(pending.current).length) return
+      const body = JSON.stringify(pending.current)
+      const fitsKeepalive = new Blob([body]).size <= 60 * 1024
       void fetch(`/api/notes/${pendingFor.current}`, {
         method: 'PUT',
-        keepalive: true,
+        keepalive: fitsKeepalive,
         headers: { 'Content-Type': 'application/json', ...unlockHeaders(pendingFor.current) },
-        body: JSON.stringify(pending.current),
+        body,
       })
       e.preventDefault()
     }

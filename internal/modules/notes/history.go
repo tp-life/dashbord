@@ -203,6 +203,15 @@ func (m *Module) handleListRevisions(w http.ResponseWriter, r *http.Request) {
 func (m *Module) handleGetRevision(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	rid := chi.URLParam(r, "rid")
+	var noteKey []byte
+	if n, nerr := m.st.GetNote(id); nerr == nil && n.Locked {
+		_, key, kerr := m.noteContent(r, n)
+		if kerr != nil {
+			writeLockErr(w, kerr)
+			return
+		}
+		noteKey = key
+	}
 	rev, sealed, err := m.st.GetNoteRevision(id, rid)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -213,13 +222,9 @@ func (m *Module) handleGetRevision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// If locked note is unlocked in this session, decrypt the revision using the active unlock key.
-	if rev.Locked && len(sealed) > 0 {
-		if n, nerr := m.st.GetNote(id); nerr == nil && n.Locked {
-			if _, key, kerr := m.noteContent(r, n); kerr == nil {
-				if plain, derr := unseal(key, sealed, noteAAD(id)); derr == nil {
-					rev.Content = string(plain)
-				}
-			}
+	if rev.Locked && len(sealed) > 0 && len(noteKey) > 0 {
+		if plain, derr := unseal(noteKey, sealed, noteAAD(id)); derr == nil {
+			rev.Content = string(plain)
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, rev)
@@ -271,18 +276,19 @@ func (m *Module) handleRestoreRevision(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, errors.New("请先从回收站恢复该笔记再恢复历史版本"))
 		return
 	}
+	var curKey []byte
+	if cur.Locked {
+		_, key, kerr := m.noteContent(r, cur)
+		if kerr != nil {
+			writeLockErr(w, kerr)
+			return
+		}
+		curKey = key
+	}
 	rev, sealed, err := m.st.GetNoteRevision(id, rid)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusNotFound, err)
 		return
-	}
-	// Save current state as a "restore" revision before restoring, so restore itself is undoable.
-	if cur.Locked {
-		if l, lerr := m.st.GetNoteLock(id); lerr == nil && l != nil {
-			_, _, _ = m.st.SaveNoteRevision(id, cur.Title, cur.Icon, "", l.Sealed, "restore", "恢复版本前自动备份")
-		}
-	} else {
-		_, _, _ = m.st.SaveNoteRevision(id, cur.Title, cur.Icon, cur.Content, nil, "restore", "恢复版本前自动备份")
 	}
 
 	p := store.NotePatch{Title: &rev.Title, Icon: &rev.Icon}
@@ -290,12 +296,7 @@ func (m *Module) handleRestoreRevision(w http.ResponseWriter, r *http.Request) {
 	if cur.Locked {
 		if len(sealed) == 0 {
 			// Restoring a plaintext revision into a currently locked note: seal with active unlock key.
-			_, key, kerr := m.noteContent(r, cur)
-			if kerr != nil {
-				writeLockErr(w, kerr)
-				return
-			}
-			ciph, serr := seal(key, []byte(rev.Content), noteAAD(id))
+			ciph, serr := seal(curKey, []byte(rev.Content), noteAAD(id))
 			if serr != nil {
 				httpx.WriteErr(w, http.StatusInternalServerError, serr)
 				return
@@ -303,12 +304,15 @@ func (m *Module) handleRestoreRevision(w http.ResponseWriter, r *http.Request) {
 			p.Sealed = ciph
 			decryptedPlain = rev.Content
 		} else {
-			p.Sealed = sealed
-			if _, key, kerr := m.noteContent(r, cur); kerr == nil {
-				if pl, derr := unseal(key, sealed, noteAAD(id)); derr == nil {
-					decryptedPlain = string(pl)
-				}
+			// Must verify the revision ciphertext is decryptable with the current key before writing
+			// it back into notes.lock_data (otherwise a revision from an old password/salt would brick the note).
+			pl, derr := unseal(curKey, sealed, noteAAD(id))
+			if derr != nil {
+				httpx.WriteErr(w, http.StatusBadRequest, errors.New("该历史版本由旧密码加密且无法用当前密码解密，为防止损坏笔记已拒绝恢复"))
+				return
 			}
+			p.Sealed = sealed
+			decryptedPlain = string(pl)
 		}
 	} else {
 		if len(sealed) > 0 {
@@ -319,12 +323,21 @@ func (m *Module) handleRestoreRevision(w http.ResponseWriter, r *http.Request) {
 		p.Content = &content
 	}
 
+	// Save current state as a "restore" revision before restoring, so restore itself is undoable.
+	if cur.Locked {
+		if l, lerr := m.st.GetNoteLock(id); lerr == nil && l != nil {
+			_, _, _ = m.st.SaveNoteRevision(id, cur.Title, cur.Icon, "", l.Sealed, "restore", "恢复版本前自动备份")
+		}
+	} else {
+		_, _, _ = m.st.SaveNoteRevision(id, cur.Title, cur.Icon, cur.Content, nil, "restore", "恢复版本前自动备份")
+	}
+
 	updated, err := m.st.UpdateNote(id, p)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	if cur.Locked && decryptedPlain != "" {
+	if cur.Locked {
 		updated.Content, updated.Unlocked = decryptedPlain, true
 	}
 	m.changed(id)

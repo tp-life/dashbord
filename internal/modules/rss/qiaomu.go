@@ -44,7 +44,7 @@ const qiaomuCatalogTTL = 10 * time.Minute
 
 func (q *qiaomuClient) getJSON(ctx context.Context, path string, dest any) error {
 	origin := q.m.settings().QiaomuOrigin
-	body, _, err := get(ctx, q.m.client, origin+path, "", "", "application/json", maxFeedBytes)
+	body, _, err := get(ctx, q.m.httpClientFor(ctx, false), origin+path, "", "", "application/json", maxFeedBytes)
 	if err != nil {
 		return fmt.Errorf("乔木服务: %w", err)
 	}

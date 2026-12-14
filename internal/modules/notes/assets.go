@@ -14,6 +14,7 @@ import (
 	_ "image/png"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"path"
@@ -813,7 +814,13 @@ func (m *Module) handleTestStore(w http.ResponseWriter, r *http.Request) {
 	res := map[string]any{"ok": true, "url": c.PublicURL(key)}
 	// Reading back tells whether the bucket / domain is publicly readable.
 	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.PublicURL(key), nil); err == nil {
-		resp, err := http.DefaultClient.Do(req)
+		probeCli := &http.Client{Timeout: 15 * time.Second}
+		if m.PublicOnly != nil && m.PublicOnly() {
+			probeCli.Transport = &http.Transport{
+				DialContext: (&net.Dialer{Timeout: 10 * time.Second, Control: httpx.PublicOnlyControl(nil)}).DialContext,
+			}
+		}
+		resp, err := probeCli.Do(req)
 		switch {
 		case err != nil:
 			res["warning"] = "上传成功，但通过访问地址读取失败：" + err.Error()
