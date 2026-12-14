@@ -227,6 +227,26 @@ export interface VideoSearchResult {
   errors?: Record<string, string>
 }
 
+export interface PodcastSource {
+  feed_id?: string
+  name: string
+  url: string
+  language?: string
+  episodes?: number
+}
+
+export interface PodcastEpisode {
+  article_id?: string
+  title: string
+  url?: string
+  audio: string
+  image?: string
+  duration_s?: number
+  published_at?: string
+  /** Existing study entry for this episode. */
+  study_id?: string
+}
+
 export const videoApi = {
   search: (q: string, platform: 'youtube' = 'youtube', type: 'video' | 'channel' = 'video', limit = 14) => {
     const p = new URLSearchParams({ q, platform, type, limit: String(limit) })
@@ -258,8 +278,24 @@ export const videoApi = {
       { method: 'POST' },
     ),
   /** Unified 转写学习 entry: a video / audio link, a podcast episode or a 收藏 item. */
-  study: (input: { url?: string; title?: string; article_id?: string; collect_item_id?: string }) =>
-    api<{ article: ArticleDetail }>('/api/rss/media/study', { method: 'POST', body: JSON.stringify(input) }),
+  study: (input: {
+    url?: string
+    title?: string
+    author?: string
+    image?: string
+    duration_s?: number
+    page?: string
+    article_id?: string
+    collect_item_id?: string
+  }) => api<{ article: ArticleDetail }>('/api/rss/media/study', { method: 'POST', body: JSON.stringify(input) }),
+  /** 转写学习 picker: subscribed podcasts and the built-in podcast catalogue. */
+  podcasts: (q = '') =>
+    api<{ subscribed: PodcastSource[]; catalog: PodcastSource[] }>(`/api/rss/media/podcasts?q=${encodeURIComponent(q)}`),
+  /** Latest episodes with audio of a subscribed feed (feed_id) or a catalogue feed (url). */
+  episodes: (src: { feed_id?: string; url?: string }) =>
+    api<{ title: string; episodes: PodcastEpisode[] }>(
+      `/api/rss/media/episodes?${src.feed_id ? `feed_id=${encodeURIComponent(src.feed_id)}` : `url=${encodeURIComponent(src.url || '')}`}`,
+    ),
   /** Cached subtitle translation (segment index → text). */
   translation: (articleId: string, lang: string) =>
     api<{ lang: string; done: boolean; segments: { i: number; text: string }[] }>(

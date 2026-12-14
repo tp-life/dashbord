@@ -85,8 +85,13 @@ func audioTitle(raw string) string {
 }
 
 type studyBody struct {
-	URL           string `json:"url"`
-	Title         string `json:"title"`
+	URL   string `json:"url"`
+	Title string `json:"title"`
+	// Episode details for an audio link picked from a podcast that is not subscribed.
+	Author        string `json:"author"`
+	Image         string `json:"image"`
+	DurationS     int    `json:"duration_s"`
+	Page          string `json:"page"`
 	ArticleID     string `json:"article_id"`
 	CollectItemID string `json:"collect_item_id"`
 	pastedSubtitles
@@ -124,12 +129,13 @@ func (m *Module) study(ctx context.Context, in studyBody) (*store.RSSArticle, er
 	case in.ArticleID != "":
 		return m.studyArticle(in.ArticleID)
 	case strings.TrimSpace(in.URL) != "":
-		return m.studyURL(ctx, strings.TrimSpace(in.URL), strings.TrimSpace(in.Title), in.pastedSubtitles)
+		return m.studyURL(ctx, strings.TrimSpace(in.URL), in)
 	}
 	return nil, errors.New("需要链接、文章或收藏")
 }
 
-func (m *Module) studyURL(ctx context.Context, raw, title string, subs pastedSubtitles) (*store.RSSArticle, error) {
+func (m *Module) studyURL(ctx context.Context, raw string, in studyBody) (*store.RSSArticle, error) {
+	title, subs := strings.TrimSpace(in.Title), in.pastedSubtitles
 	if ref, err := m.resolveVideoURL(ctx, raw); err == nil {
 		art, err := m.addVideo(ctx, ref, videoMeta{Title: title})
 		if err != nil {
@@ -144,7 +150,16 @@ func (m *Module) studyURL(ctx context.Context, raw, title string, subs pastedSub
 		if title == "" {
 			title = audioTitle(raw)
 		}
-		return m.st.UpsertStudyMedia(store.StudyMedia{Platform: "audio", MediaID: audioMediaID(raw), URL: raw, Title: title, MediaKind: "audio", Audio: raw})
+		page := raw
+		if p := strings.TrimSpace(in.Page); strings.HasPrefix(p, "http://") || strings.HasPrefix(p, "https://") {
+			page = p
+		}
+		image := strings.TrimSpace(in.Image)
+		if !strings.HasPrefix(image, "http://") && !strings.HasPrefix(image, "https://") {
+			image = ""
+		}
+		return m.st.UpsertStudyMedia(store.StudyMedia{Platform: "audio", MediaID: audioMediaID(raw), URL: page, Title: title,
+			Author: strings.TrimSpace(in.Author), Image: image, DurationS: max(in.DurationS, 0), MediaKind: "audio", Audio: raw})
 	}
 	return nil, errors.New("暂不支持这个链接：可以学习 YouTube、B 站视频和音频直链（.mp3 / .m4a 等），以及收藏里的音视频文件")
 }

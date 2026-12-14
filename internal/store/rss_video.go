@@ -242,3 +242,41 @@ func (s *Store) SaveVideoSubtitleTranslation(t VideoSubtitleTranslation) error {
 		t.VideoKey, t.TargetLang, t.SourceHash, gz, done, t.Model, time.Now().UTC().Unix())
 	return err
 }
+
+// PodcastFeedIDs lists subscribed feeds that carry audio episodes (the 转写学习 picker), with
+// the number of such episodes kept locally.
+func (s *Store) PodcastFeedIDs() (map[string]int, error) {
+	rows, err := s.db.Query(`SELECT a.feed_id, COUNT(*) FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id
+		WHERE a.audio<>'' AND f.kind<>? GROUP BY a.feed_id`, FeedKindVideoInbox)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
+// StudiedMediaIDs reports which of the given video_inbox media keys (platform, media ID) already
+// have a study entry, by their deterministic GUID.
+func (s *Store) StudiedMediaIDs(platform string, ids []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, id := range ids {
+		var aid string
+		err := s.db.QueryRow(`SELECT a.id FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id WHERE f.kind=? AND a.guid=?`,
+			FeedKindVideoInbox, VideoGUID(platform, id)).Scan(&aid)
+		if err == nil {
+			out[id] = aid
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+	return out, nil
+}

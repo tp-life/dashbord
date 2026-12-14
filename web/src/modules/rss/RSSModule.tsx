@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { BookmarkPlus, GraduationCap, Languages, Layers, Lightbulb, Loader2, MessageSquareQuote, NotebookPen, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles, Video } from 'lucide-react'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
-import { PasteVideoDialog, VideoReader } from './VideoReader'
+import { PasteVideoDialog, VideoReader, type StudyDialogTab } from './VideoReader'
 import { ShellLayout } from '../../shell/Layout'
 import { moduleSettingsTab, useRegisterCommands, useRegisterSearch, useSettingsChanged, useShell, type CommandItem } from '../../shell/context'
 import { useVideoPlayer } from '../../shell/video'
@@ -80,7 +80,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   const articleRef = useRef<ArticleDetail | null>(null)
   const [savingNote, setSavingNote] = useState(false)
   const [cardSource, setCardSource] = useState<{ title: string; text: string; id: string; url: string } | null>(null)
-  const [pasteVideoOpen, setPasteVideoOpen] = useState(false)
+  const [pasteVideoOpen, setPasteVideoOpen] = useState<false | StudyDialogTab>(false)
   const [knownVideoIds, setKnownVideoIds] = useState<Record<string, boolean>>({})
   const videoPlayer = useVideoPlayer()
   const [companion, setCompanion] = useState(() => localStorage.getItem('dashbord_rss_companion') === '1')
@@ -448,7 +448,8 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   const commands = useMemo<CommandItem[]>(
     () => [
       { id: 'rss.subscribe', category: '阅读', title: '添加订阅', icon: Plus, module: 'rss', run: () => setDialog({ kind: 'subscribe' }) },
-      { id: 'rss.videoSearch', category: '阅读', title: '搜索 YouTube 视频与频道', icon: Video, module: 'rss', run: () => setPasteVideoOpen(true) },
+      { id: 'rss.videoSearch', category: '阅读', title: '搜索 YouTube 视频与频道', icon: Video, module: 'rss', run: () => setPasteVideoOpen('search') },
+      { id: 'rss.study', category: '阅读', title: '转写学习：播客单集、音频或视频链接', icon: GraduationCap, module: 'rss', run: () => setPasteVideoOpen('podcast') },
       { id: 'rss.refresh', category: '阅读', title: '刷新所有订阅', icon: RefreshCw, module: 'rss', run: () => void refresh() },
       { id: 'rss.settings', category: '阅读', title: '阅读设置', icon: Settings2, module: 'rss', run: () => openPanelSettings(moduleSettingsTab('rss')) },
     ],
@@ -479,8 +480,11 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
           <button type="button" className="ui-btn ui-btn-primary flex-1" onClick={() => setDialog({ kind: 'subscribe' })}>
             <Plus className="h-3.5 w-3.5" /> 添加订阅
           </button>
-          <button type="button" className="ui-btn shrink-0" title="搜索或添加 YouTube 视频与频道" onClick={() => setPasteVideoOpen(true)}>
+          <button type="button" className="ui-btn shrink-0" title="搜索或添加 YouTube 视频与频道" aria-label="视频搜索与添加" onClick={() => setPasteVideoOpen('search')}>
             <Video className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" className="ui-btn shrink-0" title="转写学习：挑播客单集，或粘贴音频 / 视频链接" aria-label="转写学习" onClick={() => setPasteVideoOpen('podcast')}>
+            <GraduationCap className="h-3.5 w-3.5" />
           </button>
         </div>
       }
@@ -717,6 +721,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
       {pasteVideoOpen && (
         <PasteVideoDialog
           folders={folders}
+          initialTab={pasteVideoOpen}
           onClose={() => setPasteVideoOpen(false)}
           onSubscribed={() => {
             loadFeeds()

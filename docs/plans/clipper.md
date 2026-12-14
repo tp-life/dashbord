@@ -1,6 +1,6 @@
 # 深度剪藏与网页伴学（Browser Clipper & Companion）· 设计方案
 
-> 状态：🚧 第一批（§7.1）、第二批（§7.2）、第三批（§7.3，个别项见实现备注）已实现于 `feat/clipper`，阶段四（§7.3.1）未开始（2026-12-14；同日修订：补齐与 qiaomu-clipper 的功能缺口——双语字幕、统一「转写学习」入口与通用媒体解析；调整扩展权限策略、content script 加载方式、令牌自检与分阶段路线）
+> 状态：🚧 第一批（§7.1）、第二批（§7.2）、第三批（§7.3）已实现于 `feat/clipper`，阶段四（§7.3.1）未开始（2026-12-14；同日修订：补齐与 qiaomu-clipper 的功能缺口——双语字幕、统一「转写学习」入口与通用媒体解析；调整扩展权限策略、content script 加载方式、令牌自检与分阶段路线）
 > 形态：升级零构建浏览器扩展 [`extension/`](../../extension) + 联动扩展现有「收藏（`collect`）」「阅读（`rss`）」「笔记（`notes`）」「学习（`practice`）」「素材中心（`assets`）」与「AI 服务（`ai`）」；不新增独立顶层侧栏模块，不新增首页工作台块，不新增独立同步模块。
 > 关联：[收藏](collect.md)、[视频笔记](video-notes.md)、[笔记增强](notes-history.md)、[学习](practice.md)、[素材中心](assets.md)、[每日智能规划](daily-planner.md)、[功能模块开关](module-switch.md)、[项目开发规则](../../AGENTS.md)。
 
@@ -52,7 +52,7 @@ qiaomu-clipper 基于 Obsidian Web Clipper（TypeScript + npm 构建），与本
 | B 站官方字幕（需登录） | §3.4 扩展登录态直传 + 服务端兜底 | 已实现（第三批） |
 | 无字幕时生成字幕（本机 / 云端识别） | §3.4 OpenAI 兼容 ASR 接口（本机可接 `faster-whisper-server`） | 覆盖；不做 MLX / Qwen3-ASR 等引擎的内置安装 |
 | 双语字幕（翻译字幕，原文 / 译文 / 双语，保留时间戳） | **§3.7 新增** | 已实现（第三批） |
-| 播客、录音、本地音视频转写学习；推荐播客最近几集 | **§3.8 新增统一「转写学习」入口**（播客来自 rss 已订阅源与内置播客目录） | 已实现（第三批；「最近几集」挑选未做） |
+| 播客、录音、本地音视频转写学习；推荐播客最近几集 | **§3.8 新增统一「转写学习」入口**（播客来自 rss 已订阅源与内置播客目录） | 已实现（第三批） |
 | TED / Vimeo / 抖音 / TikTok / X 等媒体学习 | **§3.8 新增**：统一经 `yt-dlp` 通用解析 | 本方案补齐（最低优先级） |
 | `eee` 保存前整页 Markdown 编辑 | 不做：本项目流程为「先收藏 → 在笔记 / 收藏中编辑」 | 有意差异 |
 | 按网址自动匹配剪藏模板、模板 AI 变量 | 仅 §3.5 闪记模板；按网址匹配列入后续候选 | 部分 |
@@ -561,6 +561,8 @@ var scopedRoutes = []scopedRoute{
 | `rss` | `POST /api/rss/articles/{id}/video/translate?lang=` | 仅面板会话 | 字幕 AI 分批翻译（SSE，可续译），写入 `cache.db` 的 `video_subtitle_translations`（§3.7） |
 | `rss` | `GET /api/rss/articles/{id}/video/translate?lang=` | 仅面板会话 | 读取已缓存译文 |
 | `rss` | `POST /api/rss/media/study` | 面板会话；`{url}` 形态另对 `rss:subscribe` 开放 | 统一转写学习入口：视频 / 播客 / 直链音频 / 通用站点 / 收藏本地文件 → 学习工作台（§3.8） |
+| `rss` | `GET /api/rss/media/podcasts?q=` | 仅面板会话 | 转写学习挑选器：已订阅且含音频单集的源 + 内置播客目录（§3.8） |
+| `rss` | `GET /api/rss/media/episodes?feed_id=` \| `?url=` | 仅面板会话 | 某个播客最近 15 集（目录里未订阅的临时抓取、不保存），标出已加入学习的单集 |
 | `collect` | `DELETE /api/collect/items/{id}`（白名单补登记） | `collect:write` | 扩展删除划线 |
 | `core` | `GET /api/token/self`（扩展字段） | 任意有效令牌 | 新增返回 `scopes` 与 `extension_version`，供扩展自检权限与提示更新 |
 
@@ -777,7 +779,10 @@ extension/
 > - **语音转写**：`AISettings` 增加 `asr_base_url` / `asr_model` / `asr_api_key`（key 为空时沿用模型 key）；地址和模型随 `preferences` 同步，key 只在开启「同步凭据」时同步，对端没开时保留本机 key。`POST /api/rss/articles/{id}/video/transcribe` 只对面板会话开放、只在用户点击时运行：YouTube / B 站用 `yt-dlp` 下载 ≤ 25 MB 的音轨（不需要 ffmpeg），音频直链直接下载，收藏文件读本机副本（不在本机时提示先下载）。转写结果与平台字幕存同一缓存（`video_subtitles`，不同步）。
 > - **统一转写学习入口**：`POST /api/rss/media/study` 接受 `url`（视频链接或音频直链，按扩展名或 `HEAD` 的 `Content-Type` 判断）、`article_id`（播客单集）、`collect_item_id`（收藏里的视频链接、音频链接、音视频文件）。音频条目 `video_id = audio:<sha1(链接)>`，收藏文件为 `collect:<条目 ID>`，都在 `video_inbox` 内，GUID 确定，两台设备离线添加同一音频会收敛为一条。令牌只能按 `url` 调用（处理函数用 `httpx.ViaToken` 拒绝其余两种）。阅读模块「视频搜索与添加 › 粘贴链接」改走该接口，可直接粘贴音频直链；播客文章工具栏、收藏详情新增「进入学习 / 进入视频学习」。`VideoReader` 对音频条目用全局音频播放器（点时间戳跳转，`playTrack` 新增 `startAt`），对收藏视频文件用原生 `<video>`。
 > - **扩展「视频」标签页**（1.3.0）：新增 `extension/media.js`（只在侧边栏请求时读取）：主视频识别（正在播放优先，其次面积最大）、当前时间、`<canvas>` 截帧（webp，长边 ≤ 1280，跨域 / DRM 视频提示无法截取）、跳转、页面字幕（B 站带登录态调用页面同源 API；YouTube 尽力读取 `captionTracks`）。「记录时间点」存为收藏文字摘抄：`content` 带 `[mm:ss]`，`meta.video = { timestamp_s, url（带 t 参数）, platform, frame_sha256 }`，画面同时作为条目的 `file_sha256`，因此随收藏文件同步且不会被当作孤儿文件回收；收藏详情显示画面与「视频 mm:ss 处」链接。也可「追加今日笔记」。在 YouTube / B 站页和音频直链页显示「送入视频学习」（需要 `rss:subscribe`）。
-> - **未做 / 推迟**：侧边栏里搜索字幕并联动网页播放器（时间点列表可点击跳转，字幕搜索在面板工作台里做）；阅读模块独立的「转写学习」入口和播客「最近几集」挑选（目前从播客文章工具栏进入）；`VideoDock` 未改动（B 站嵌入与跳转原本已支持）。
+> - **侧边栏字幕搜索**（扩展 1.3.1）：「视频」页打开时自动读取当前视频的页面字幕（B 站、YouTube 走页面接口；其他网页读 `<video>` 的 `<track>` 字幕轨），可搜索（不区分大小写、高亮命中），点一句即让网页播放器跳过去；播放时高亮当前句并跟随滚动（搜索中或手动滚动后 4 秒内不跟随）。「送入视频学习」复用已读取的字幕，不再重复请求。字幕只在侧边栏内存里，不落盘。
+> - **「转写学习」入口与「最近几集」**：阅读模块顶部在视频按钮旁新增「转写学习」按钮（命令面板也有），打开「视频与转写学习」对话框的「播客单集」页：左侧列出已订阅且含音频单集的源与内置播客目录（可搜索，中文优先），右侧显示最近 15 集（日期、时长、是否已加入学习）。已订阅的单集按 `article_id` 加入；目录里未订阅的播客由 `GET /api/rss/media/episodes?url=` 临时抓取订阅、不保存，选中的那一集带上标题、播客名、封面、时长和单集页面按音频直链加入（`POST /api/rss/media/study` 新增可选 `author`、`image`、`duration_s`、`page`）。新接口 `GET /api/rss/media/podcasts`、`GET /api/rss/media/episodes` 只在面板会话中可用。顺带：订阅解析现在读取 `itunes:duration`，播客文章有了时长。
+> - **同步**：这两项没有新增持久化数据。学习条目沿用 `video_inbox` 的确定性 GUID（已有双设备收敛测试）；时长是 rss 文章已有的同步字段，两端解析同一订阅得到相同值。
+> - **未做**：`VideoDock` 未改动（B 站嵌入与跳转原本已支持）。
 
 ### 7.3.1 阶段四（最低优先级）：通用站点媒体解析
 

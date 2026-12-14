@@ -585,6 +585,11 @@ async function saveImages(toAssets) {
 
 let video = null // { found, t, duration, paused, platform, id } of the page's main video
 let videoTimer = 0
+let subs = null // { key, lang, segments, error } for the video in subsKey()
+let subsLoading = false
+let subCur = -1
+let subUserScrollAt = 0
+const SUB_SHOW = 400
 const AUDIO_URL = /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac|weba)(\?|$)/i
 
 function fmtTime(sec) {
@@ -625,6 +630,8 @@ async function pollVideo() {
   if (found) {
     $('video-time').textContent = fmtTime(video.t)
     $('video-dur').textContent = video.duration ? '/ ' + fmtTime(video.duration) + (video.paused ? ' · 已暂停' : '') : ''
+    if (!subs || subs.key !== subsKey()) loadSubs()
+    else markCurrentSub()
   }
   const url = (page && page.url) || (tab && tab.url) || ''
   show($('video-study-box'), !!((video && video.platform) || AUDIO_URL.test(url)) && can('rss:subscribe'))
@@ -746,29 +753,129 @@ async function loadVideoMarks() {
   )
 }
 
+// Page subtitles (§3.4): searched here; clicking a line seeks the page's own player.
+function subsKey() {
+  if (video && video.platform && video.id) return video.platform + ':' + video.id
+  return (page && page.url) || (tab && tab.url) || ''
+}
+
+async function loadSubs(force) {
+  if (!tab || subsLoading) return
+  const key = subsKey()
+  if (!force && subs && subs.key === key) return
+  subsLoading = true
+  $('sub-meta').textContent = '读取中…'
+  let r = null
+  try {
+    await ensureInjected(tab.id)
+    r = await chrome.tabs.sendMessage(tab.id, { type: 'dbd:video-subtitles' })
+  } catch {
+    /* reported below */
+  }
+  subsLoading = false
+  subs = { key, lang: (r && r.lang) || '', segments: (r && r.segments) || [], error: r ? r.error || '' : '读取字幕失败' }
+  renderSubs()
+}
+
+/** text with every case-insensitive occurrence of q wrapped in <mark>. */
+function highlight(text, q) {
+  if (!q) return [text]
+  const out = []
+  const low = text.toLowerCase()
+  let i = 0
+  for (let j = low.indexOf(q); j >= 0; j = low.indexOf(q, i)) {
+    if (j > i) out.push(text.slice(i, j))
+    out.push(el('mark', {}, text.slice(j, j + q.length)))
+    i = j + q.length
+  }
+  if (i < text.length) out.push(text.slice(i))
+  return out
+}
+
+function renderSubs() {
+  const list = $('sub-list')
+  const meta = $('sub-meta')
+  subCur = -1
+  if (!subs) {
+    list.replaceChildren()
+    meta.textContent = ''
+    return
+  }
+  const segs = subs.segments
+  if (!segs.length) {
+    meta.textContent = ''
+    list.replaceChildren(el('div', { class: 'muted' }, subs.error || '页面没有可读的字幕。可以送入视频学习，在面板里语音转写。'))
+    return
+  }
+  const q = $('sub-q').value.trim().toLowerCase()
+  const hits = []
+  segs.forEach((x, i) => (!q || x.text.toLowerCase().includes(q)) && hits.push(i))
+  meta.textContent = q ? `${hits.length} / ${segs.length} 句` : `${segs.length} 句${subs.lang ? ' · ' + subs.lang : ''}`
+  const rows = hits.slice(0, SUB_SHOW).map((i) => {
+    const row = el('div', { class: 'sub-line', 'data-i': String(i), title: '跳到这里' }, el('span', { class: 'ts' }, fmtTime(segs[i].start)), el('span', {}, ...highlight(segs[i].text, q)))
+    row.onclick = async () => {
+      const r = await chrome.tabs.sendMessage(tab.id, { type: 'dbd:video-seek', t: segs[i].start }).catch(() => null)
+      if (!r || !r.ok) toast('没有找到视频', true)
+      else pollVideo()
+    }
+    return row
+  })
+  if (q && !hits.length) rows.push(el('div', { class: 'muted' }, '没有找到'))
+  if (hits.length > SUB_SHOW) rows.push(el('div', { class: 'muted' }, `还有 ${hits.length - SUB_SHOW} 句，换个更具体的词`))
+  list.replaceChildren(...rows)
+  markCurrentSub()
+}
+
+/** Highlights the line being played; follows it while not searching and not scrolled by hand. */
+function markCurrentSub() {
+  if (!subs || !subs.segments.length || !video || !video.found || subs.key !== subsKey()) return
+  const segs = subs.segments
+  let lo = 0
+  let hi = segs.length - 1
+  let cur = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (segs[mid].start <= video.t + 0.05) {
+      cur = mid
+      lo = mid + 1
+    } else hi = mid - 1
+  }
+  if (cur === subCur) return
+  const list = $('sub-list')
+  const old = list.querySelector('.sub-line.cur')
+  if (old) old.classList.remove('cur')
+  subCur = cur
+  const row = cur >= 0 ? list.querySelector(`.sub-line[data-i="${cur}"]`) : null
+  if (!row) return
+  row.classList.add('cur')
+  if (!$('sub-q').value.trim() && !video.paused && Date.now() - subUserScrollAt > 4000) {
+    list.scrollTop = Math.max(0, row.offsetTop - list.clientHeight / 3)
+  }
+}
+
 async function sendToStudy() {
   const btn = $('video-study')
   btn.disabled = true
   const hint = $('video-study-hint')
   try {
     const p = (await freshContext()) || { url: tab.url, title: tab.title }
-    let subs = null
-    if (video && video.platform) {
+    if (video && video.platform && (!subs || subs.key !== subsKey())) {
       btn.textContent = '读取页面字幕…'
-      subs = await chrome.tabs.sendMessage(tab.id, { type: 'dbd:video-subtitles' }).catch(() => null)
+      await loadSubs(true)
     }
+    const pageSubs = video && video.platform && subs && subs.key === subsKey() ? subs : null
     btn.textContent = '发送中…'
     const body = { url: p.url, title: video && video.platform ? '' : p.title || '' }
-    if (subs && subs.segments && subs.segments.length) {
-      body.subtitles = subs.segments
-      body.subtitle_lang = subs.lang || ''
+    if (pageSubs && pageSubs.segments.length) {
+      body.subtitles = pageSubs.segments
+      body.subtitle_lang = pageSubs.lang || ''
     }
     const r = await api('/api/rss/media/study', { method: 'POST', cfg, body })
     const n = body.subtitles ? body.subtitles.length : 0
     const open = el('button', { type: 'button', class: 'btn small primary' }, '在 Dashbord 打开')
     open.onclick = () => openPanel(cfg, 'rss/all/' + r.article.id)
     hint.replaceChildren(
-      el('span', {}, `已送入视频学习${n ? `，带上了页面字幕 ${n} 段` : subs && subs.error ? `（${subs.error}，面板会自己再试）` : '（页面没有可读的字幕，面板会自己再试，也可以在那里语音转写）'}。 `),
+      el('span', {}, `已送入视频学习${n ? `，带上了页面字幕 ${n} 段` : pageSubs && pageSubs.error ? `（${pageSubs.error}，面板会自己再试）` : '（页面没有可读的字幕，面板会自己再试，也可以在那里语音转写）'}。 `),
       open,
     )
   } catch (e) {
@@ -878,6 +985,9 @@ async function main() {
   $('video-mark').onclick = recordPoint
   $('video-daily').onclick = videoDaily
   $('video-study').onclick = sendToStudy
+  $('sub-q').oninput = renderSubs
+  $('sub-load').onclick = () => loadSubs(true)
+  for (const ev of ['wheel', 'touchmove']) $('sub-list').addEventListener(ev, () => (subUserScrollAt = Date.now()), { passive: true })
   $('video-back').onclick = () => video && tab && chrome.tabs.sendMessage(tab.id, { type: 'dbd:video-seek', t: Math.max(0, video.t - 5) }).then(pollVideo, () => {})
   $('img-collect').onclick = () => saveImages(false)
   $('img-assets').onclick = () => saveImages(true)

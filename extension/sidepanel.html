@@ -102,6 +102,12 @@
         </div>
         <h4 class="sub">本页时间点 <span id="video-count" class="muted"></span></h4>
         <div id="video-marks" class="list"></div>
+        <h4 class="sub">字幕 <span id="sub-meta" class="muted"></span></h4>
+        <div class="ask-row">
+          <input type="search" id="sub-q" placeholder="搜索字幕，点一句跳到那里" autocomplete="off" />
+          <button type="button" class="btn small" id="sub-load" title="重新读取页面字幕">↻</button>
+        </div>
+        <div id="sub-list" class="list subs"></div>
       </div>
       <div class="study" id="video-study-box" hidden>
         <p class="muted" id="video-study-hint">送到 Dashbord 的视频工作台：字幕带时间轴，能搜索、生成 AI 章节、双语对照和学习卡片。页面能看到的字幕（比如 B 站登录后才有的 AI 字幕）会一起带过去。</p>

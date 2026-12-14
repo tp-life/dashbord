@@ -28,6 +28,7 @@ import { useVideoPlayer, type VideoPlatform, type VideoTrack } from '../../shell
 import { useAudioPlayer } from '../../shell/audio'
 import { EpisodePlayerCard } from '../../components/AudioDock'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
+import { PodcastPicker } from './PodcastPicker'
 import { Dialog, Field } from '../../ui/forms'
 import { Card, EmptyState, Notice, Pill, SearchField, Segmented } from '../../ui/kit'
 import { articleTitle, quoteMarkdown, rssApi, videoApi, type ArticleDetail, type Feed, type RSSSettings, type VideoSubtitleSeg, type VideoSummary } from './api'
@@ -771,18 +772,22 @@ export function VideoReader({
   )
 }
 
+export type StudyDialogTab = 'search' | 'podcast' | 'paste'
+
 export function PasteVideoDialog({
   folders = [],
+  initialTab = 'search',
   onClose,
   onAdded,
   onSubscribed,
 }: {
   folders?: string[]
+  initialTab?: StudyDialogTab
   onClose: () => void
   onAdded: (articleId: string) => void
   onSubscribed?: (feed: Feed) => void
 }) {
-  const [tab, setTab] = useState<'search' | 'paste'>('search')
+  const [tab, setTab] = useState<StudyDialogTab>(initialTab)
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -805,7 +810,7 @@ export function PasteVideoDialog({
 
   return (
     <Dialog
-      title="视频搜索与添加"
+      title="视频与转写学习"
       wide
       onClose={onClose}
       footer={
@@ -830,6 +835,7 @@ export function PasteVideoDialog({
         {(
           [
             ['search', '搜索视频 / 频道'],
+            ['podcast', '播客单集'],
             ['paste', '粘贴链接'],
           ] as const
         ).map(([id, label]) => (
@@ -852,6 +858,13 @@ export function PasteVideoDialog({
           defaultType="video"
           onSubscribed={onSubscribed}
           onVideoAdded={(aid) => {
+            onAdded(aid)
+            onClose()
+          }}
+        />
+      ) : tab === 'podcast' ? (
+        <PodcastPicker
+          onAdded={(aid) => {
             onAdded(aid)
             onClose()
           }}

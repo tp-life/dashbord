@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Dashbord",
   "short_name": "Dashbord",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "把网页、选中文字、划线和图片收藏到你的 Dashbord；侧边栏 AI 伴读，闪记追加到今日笔记，页内沉浸阅读，发现 RSS 可一键订阅。",
   "icons": {
     "16": "icons/icon-16.png",

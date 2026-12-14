@@ -482,3 +482,47 @@ h4.sub {
   margin: 0 0 8px;
   line-height: 1.5;
 }
+#sub-q {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px 8px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+.subs {
+  margin-top: 6px;
+}
+.sub-line {
+  display: flex;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 1.45;
+}
+.sub-line:hover {
+  background: color-mix(in srgb, var(--primary) 8%, transparent);
+}
+.sub-line.cur {
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+}
+.sub-line .ts {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--primary);
+  font-size: 12px;
+  padding-top: 1px;
+}
+.sub-line mark {
+  background: color-mix(in srgb, #facc15 45%, transparent);
+  color: inherit;
+  border-radius: 2px;
+}
+#tab-video .list.subs {
+  position: relative;
+  max-height: 45vh;
+  overflow: auto;
+}

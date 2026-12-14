@@ -258,6 +258,8 @@ func (m *Module) mountVideo(r chi.Router) {
 	r.Post("/rss/articles/{id}/video/translate", m.handleTranslate)
 	r.Post("/rss/articles/{id}/video/transcribe", m.handleTranscribe)
 	r.Post("/rss/media/study", m.handleMediaStudy)
+	r.Get("/rss/media/podcasts", m.handleMediaPodcasts)
+	r.Get("/rss/media/episodes", m.handleMediaEpisodes)
 	r.Post("/rss/articles/{id}/video/summary", m.handleVideoSummary)
 	r.Get("/rss/video/ytdlp", m.handleYtDlpStatus)
 	r.Put("/rss/video/local-settings", m.handleSaveLocalSettings)

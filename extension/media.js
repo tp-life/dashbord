@@ -136,9 +136,26 @@
     return { lang: tr.languageCode || '', segments }
   }
 
+  /** Cues of a <track> subtitle of the main video (other sites). A disabled track starts loading
+   *  when set to hidden, so the first call may come back empty. */
+  function trackSubtitles() {
+    const v = mainVideo()
+    if (!v || !v.textTracks) return null
+    for (const tr of Array.from(v.textTracks)) {
+      if (tr.kind !== 'subtitles' && tr.kind !== 'captions') continue
+      if (tr.mode === 'disabled') tr.mode = 'hidden'
+      const cues = tr.cues ? Array.from(tr.cues) : []
+      const segments = cues
+        .map((c) => ({ start: c.startTime, end: c.endTime, text: String(c.text || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim() }))
+        .filter((x) => x.text)
+      if (segments.length) return { lang: tr.language || '', segments }
+    }
+    return null
+  }
+
   async function subtitles() {
     const ref = platformRef()
-    if (!ref) return { error: '只有 B 站和 YouTube 视频页能读取页面字幕' }
+    if (!ref) return trackSubtitles() || { error: '这个视频没有可读的字幕（B 站、YouTube 和带字幕轨的网页视频可以读取）' }
     try {
       const r = ref.platform === 'bilibili' ? await bilibiliSubtitles(ref) : await youtubeSubtitles(ref)
       return { platform: ref.platform, id: ref.id, ...r }
