@@ -18,6 +18,8 @@ import {
   X,
   Monitor,
   Webhook,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react'
 import { api } from '../api'
 import { useFormGuard } from '../hooks/useFormGuard'
@@ -176,6 +178,8 @@ function useModuleNav(): NavDef[] {
     [enabled],
   )
 }
+
+const MAXIMIZED_KEY = 'dashbord:panel-settings-maximized'
 
 const NAV_BY_ID: Record<PanelSettingsTab, NavDef> = Object.fromEntries(
   NAV_GROUPS.flatMap((g) => g.items.map((it) => [it.id, it])),
@@ -437,6 +441,13 @@ export function PanelSettingsModal({
   const [newPassword, setNewPassword] = useState('')
   const [savingPwd, setSavingPwd] = useState(false)
   const presence = usePresence(open, 140)
+  // Remembered per browser: the settings window can be maximized for long panes.
+  const [maximized, setMaximized] = useState(() => localStorage.getItem(MAXIMIZED_KEY) === '1')
+  const toggleMaximized = () =>
+    setMaximized((v) => {
+      localStorage.setItem(MAXIMIZED_KEY, v ? '0' : '1')
+      return !v
+    })
   const moduleNav = useModuleNav()
 
   useEffect(() => {
@@ -508,21 +519,39 @@ export function PanelSettingsModal({
       onMouseDown={(e) => e.target === e.currentTarget && form.requestClose()}
       {...form.formProps}
     >
-      <div role="dialog" aria-modal="true" aria-label="面板设置" className="flex h-[min(780px,92dvh)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl sm:h-[min(780px,90dvh)]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="面板设置"
+        className={`flex w-full flex-col overflow-hidden rounded-2xl border border-hairline bg-canvas shadow-2xl transition-[max-width,height] duration-200 ${
+          maximized ? 'h-full max-w-none' : 'h-[min(920px,94dvh)] max-w-[1240px] sm:h-[min(920px,92dvh)]'
+        }`}
+      >
         {/* Top bar */}
         <div className="flex items-center justify-between gap-3 border-b border-hairline-soft px-4 py-3 sm:px-5 sm:py-3.5">
           <div className="flex items-center gap-2 font-semibold text-ink">
             <ShieldCheck className="h-4 w-4 text-tone-ok" />
             <span>面板设置</span>
           </div>
-          <button type="button" onClick={onClose} aria-label="关闭" className="ui-icon-btn h-7 w-7">
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={toggleMaximized}
+              aria-label={maximized ? '还原窗口' : '最大化窗口'}
+              title={maximized ? '还原窗口' : '最大化窗口'}
+              className="ui-icon-btn hidden h-7 w-7 sm:inline-flex"
+            >
+              {maximized ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+            </button>
+            <button type="button" onClick={onClose} aria-label="关闭" className="ui-icon-btn h-7 w-7">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Body: grouped left sidebar + right content pane */}
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-          <aside className="shrink-0 border-b border-hairline-soft bg-surface/60 p-2.5 md:w-56 md:overflow-y-auto md:border-b-0 md:border-r md:p-3">
+          <aside className="shrink-0 border-b border-hairline-soft bg-surface/60 p-2.5 md:w-60 md:overflow-y-auto md:border-b-0 md:border-r md:p-3">
             <div className="flex gap-1 overflow-x-auto md:flex-col md:gap-4">
               {navGroups.map((grp) => (
                 <div key={grp.group} className="flex shrink-0 items-center gap-1 md:flex-col md:items-stretch md:gap-0.5">
@@ -552,6 +581,8 @@ export function PanelSettingsModal({
           </aside>
 
           <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+            {/* Capped width so forms stay readable when the window is maximized. */}
+            <div className="mx-auto w-full max-w-[1080px]">
             {/* Unified pane header with sync scope badge */}
             <div className="mb-4 flex flex-wrap items-start justify-between gap-2 border-b border-hairline-soft pb-3.5">
               <div>
@@ -679,6 +710,7 @@ export function PanelSettingsModal({
               </Suspense>
             )}
             {moduleTabId && !ModulePane && <div className="text-[13px] text-muted">该模块未启用，或没有可设置的项目。</div>}
+            </div>
           </div>
         </div>
       </div>
