@@ -88,6 +88,10 @@ type aiPrefPayload struct {
 	ViaProxy   bool   `json:"via_proxy,omitempty"`
 	APIKey     string `json:"api_key,omitempty"`
 	HasSecrets bool   `json:"has_secrets,omitempty"`
+	// Speech-to-text endpoint (the key only with sync_credentials, like APIKey).
+	ASRBaseURL string `json:"asr_base_url,omitempty"`
+	ASRModel   string `json:"asr_model,omitempty"`
+	ASRAPIKey  string `json:"asr_api_key,omitempty"`
 }
 
 type githubPrefPayload struct {
@@ -252,14 +256,17 @@ func (a *PreferencesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts
 	if a.st.HasAppSetting("ai") {
 		if aiCfg, err := a.st.GetAISettings(); err == nil {
 			p := aiPrefPayload{
-				Provider: aiCfg.Provider,
-				BaseURL:  aiCfg.BaseURL,
-				Model:    aiCfg.Model,
-				Effort:   aiCfg.Effort,
-				ViaProxy: aiCfg.ViaProxy,
+				Provider:   aiCfg.Provider,
+				BaseURL:    aiCfg.BaseURL,
+				Model:      aiCfg.Model,
+				Effort:     aiCfg.Effort,
+				ViaProxy:   aiCfg.ViaProxy,
+				ASRBaseURL: aiCfg.ASRBaseURL,
+				ASRModel:   aiCfg.ASRModel,
 			}
 			if opts.IncludeCredentials {
 				p.APIKey = aiCfg.APIKey
+				p.ASRAPIKey = aiCfg.ASRAPIKey
 				p.HasSecrets = true
 			}
 			add("ai", p)
@@ -396,12 +403,15 @@ func (a *PreferencesAdapter) applyOne(rec syncer.ChangeRecord, opts syncer.Apply
 			return false, err
 		}
 		err := a.st.SyncSaveAISettings(store.AISettings{
-			Provider: p.Provider,
-			BaseURL:  p.BaseURL,
-			Model:    p.Model,
-			Effort:   p.Effort,
-			ViaProxy: p.ViaProxy,
-			APIKey:   p.APIKey,
+			Provider:   p.Provider,
+			BaseURL:    p.BaseURL,
+			Model:      p.Model,
+			Effort:     p.Effort,
+			ViaProxy:   p.ViaProxy,
+			APIKey:     p.APIKey,
+			ASRBaseURL: p.ASRBaseURL,
+			ASRModel:   p.ASRModel,
+			ASRAPIKey:  p.ASRAPIKey,
 		}, opts.IncludeCredentials && p.HasSecrets)
 		return err == nil, err
 

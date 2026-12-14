@@ -9,6 +9,10 @@ export interface AISettings {
   effort: 'low' | 'medium' | 'high'
   via_proxy: boolean
   has_key: boolean
+  /** Optional speech-to-text (OpenAI-compatible /audio/transcriptions); '' = not configured. */
+  asr_base_url?: string
+  asr_model?: string
+  has_asr_key?: boolean
 }
 
 export interface AIMessage {
@@ -18,7 +22,7 @@ export interface AIMessage {
 
 export const aiApi = {
   settings: () => api<AISettings>('/api/ai/settings'),
-  save: (s: Omit<AISettings, 'has_key'> & { api_key?: string; clear_key?: boolean }) => api<AISettings>('/api/ai/settings', { method: 'PUT', body: JSON.stringify(s) }),
+  save: (s: Omit<AISettings, 'has_key' | 'has_asr_key'> & { api_key?: string; clear_key?: boolean; asr_api_key?: string; clear_asr_key?: boolean }) => api<AISettings>('/api/ai/settings', { method: 'PUT', body: JSON.stringify(s) }),
   test: () => api<{ reply: string; model: string; ms: number }>('/api/ai/test', { method: 'POST' }),
 }
 
@@ -66,6 +70,41 @@ export async function streamSSE(url: string, body: unknown, onDelta: (text: stri
     }
   }
   return { model }
+}
+
+/** POSTs to an SSE endpoint and hands every JSON event to onEvent (an {error} event rejects). */
+export async function streamEvents(url: string, onEvent: (ev: any) => void, signal?: AbortSignal): Promise<void> {
+  const res = await fetch(url, { method: 'POST', signal })
+  if (!res.ok || !res.body) {
+    let msg = `HTTP ${res.status}`
+    try {
+      msg = (await res.json()).error || msg
+    } catch {
+      // ignore
+    }
+    const err = new Error(msg) as Error & { status?: number }
+    err.status = res.status
+    throw err
+  }
+  const reader = res.body.getReader()
+  const dec = new TextDecoder()
+  let buf = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buf += dec.decode(value, { stream: true })
+    let i: number
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const chunk = buf.slice(0, i)
+      buf = buf.slice(i + 2)
+      for (const line of chunk.split('\n')) {
+        if (!line.startsWith('data:')) continue
+        const ev = JSON.parse(line.slice(5).trim())
+        if (ev.error) throw new Error(ev.error)
+        onEvent(ev)
+      }
+    }
+  }
 }
 
 export const MODEL_PRESETS: Record<AIProvider, { base: string; models: string[]; hint: string }> = {

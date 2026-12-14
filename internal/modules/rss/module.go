@@ -40,6 +40,8 @@ type Module struct {
 	AI *ai.Service
 	// Notes receives articles saved as notes (nil disables it).
 	Notes NoteSink
+	// CollectFiles reads 收藏 audio / video files for speech-to-text (nil when 收藏 is off).
+	CollectFiles CollectFiles
 	// ProxyResolver returns proxyd's mixed HTTP/SOCKS5 address ("host:port") when enabled.
 	ProxyResolver func(ctx context.Context) (string, error)
 	// PublicOnly, when returning true, blocks loopback/private/metadata outbound fetches (server mode).

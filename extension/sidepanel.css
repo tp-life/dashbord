@@ -422,3 +422,63 @@ body.side {
 .toast.err {
   background: #b91c1c;
 }
+
+/* 视频 */
+#tab-video {
+  overflow: auto;
+  padding: 12px;
+}
+#tab-video .notice {
+  margin: 0;
+}
+#tab-video .list {
+  flex: none;
+  overflow: visible;
+  padding: 0;
+}
+.video-now {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.video-now .time {
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+#tab-video textarea {
+  width: 100%;
+  resize: vertical;
+}
+#tab-video .check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+h4.sub {
+  margin: 14px 0 6px;
+  font-size: 12.5px;
+}
+.mark-item .ts {
+  font-variant-numeric: tabular-nums;
+  color: var(--primary);
+  margin-right: 6px;
+}
+.mark-item img.frame {
+  display: block;
+  max-width: 100%;
+  margin-top: 6px;
+  border-radius: 4px;
+}
+.study {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.study p {
+  margin: 0 0 8px;
+  line-height: 1.5;
+}

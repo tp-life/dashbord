@@ -42,6 +42,7 @@ func TestScopedTokens(t *testing.T) {
 	_, push, _ := st.CreateAPIToken("push", []string{"inbound:x"})
 	_, notes, _ := st.CreateAPIToken("notes", []string{store.ScopeCollectWrite, store.ScopeNotesAppend})
 	_, aiTok, _ := st.CreateAPIToken("ai", []string{store.ScopeCollectWrite, store.ScopeAICompanion})
+	_, rssTok, _ := st.CreateAPIToken("rss", []string{store.ScopeRSSSubscribe})
 
 	try := func(method, path, tok, origin string) int {
 		req := httptest.NewRequest(method, "http://127.0.0.1:9527"+path, strings.NewReader("{}"))
@@ -75,6 +76,11 @@ func TestScopedTokens(t *testing.T) {
 		{"collect token cannot ask AI", http.MethodPost, "/api/collect/ai/chat", ext, extOrigin, 403},
 		{"AI token asks about the page", http.MethodPost, "/api/collect/ai/chat", aiTok, extOrigin, 200},
 		{"saved-item chat stays panel-only", http.MethodPost, "/api/collect/items/1/chat", aiTok, extOrigin, 403},
+		// The rss module is not mounted here: 404 means the token passed the scope check.
+		{"rss token sends a link to 转写学习", http.MethodPost, "/api/rss/media/study", rssTok, extOrigin, 404},
+		{"rss token uploads page subtitles", http.MethodPost, "/api/rss/articles/1/video/subtitles", rssTok, extOrigin, 404},
+		{"speech-to-text stays panel-only", http.MethodPost, "/api/rss/articles/1/video/transcribe", rssTok, extOrigin, 403},
+		{"subtitle translation stays panel-only", http.MethodPost, "/api/rss/articles/1/video/translate", rssTok, extOrigin, 403},
 		{"other modules closed", http.MethodGet, "/api/probe", ext, "", 403},
 		{"token management closed", http.MethodGet, "/api/api-tokens", ext, "", 403},
 		{"missing scope", http.MethodPost, "/api/rss/feeds", ext, extOrigin, 403},

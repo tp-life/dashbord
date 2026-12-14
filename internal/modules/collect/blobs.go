@@ -520,3 +520,12 @@ func (m *Module) remoteGC(ctx context.Context, be syncer.Backend, refs map[strin
 	}
 	return n
 }
+
+// LocalFile returns the path of a file kept on this device (for the video workbench's speech-to-
+// text, which reads 收藏 audio / video files directly).
+func (m *Module) LocalFile(sha string) (string, bool) {
+	if !validSHA(sha) || !m.hasLocal(sha) {
+		return "", false
+	}
+	return m.blobPath(sha), true
+}

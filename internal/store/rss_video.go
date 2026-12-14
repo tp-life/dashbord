@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -51,6 +52,33 @@ func (s *Store) EnsureVideoInboxFeed() (*RSSFeed, error) {
 // UpsertPastedVideo adds or updates a single pasted video inside the built-in video_inbox feed
 // and records its sync change using the deterministic natural key.
 func (s *Store) UpsertPastedVideo(platform, videoID, url, title, author, thumb string, durationS int) (*RSSArticle, error) {
+	return s.UpsertStudyMedia(StudyMedia{Platform: platform, MediaID: videoID, URL: url, Title: title, Author: author, Image: thumb, DurationS: durationS})
+}
+
+// StudyMedia is something to study in the video workbench (docs/plans/clipper.md §3.8): a
+// YouTube / Bilibili video (MediaKind video), a podcast episode or direct audio link
+// (platform audio, MediaKind audio, Audio = its URL) or a 收藏 audio / video file (platform
+// collect, MediaID = the item ID, Audio = /api/collect/blobs/<sha>).
+type StudyMedia struct {
+	Platform  string
+	MediaID   string
+	URL       string
+	Title     string
+	Author    string
+	Image     string
+	DurationS int
+	MediaKind string // video (default) | audio
+	Audio     string // playable media URL for audio / collect entries
+}
+
+// UpsertStudyMedia adds or updates an entry in the built-in video_inbox feed. The GUID is
+// deterministic (VideoGUID), so two devices adding the same media offline converge on one entry.
+func (s *Store) UpsertStudyMedia(sm StudyMedia) (*RSSArticle, error) {
+	platform, videoID, url, title, author, thumb, durationS := sm.Platform, sm.MediaID, sm.URL, sm.Title, sm.Author, sm.Image, sm.DurationS
+	kind := sm.MediaKind
+	if kind != "audio" {
+		kind = "video"
+	}
 	feed, err := s.EnsureVideoInboxFeed()
 	if err != nil {
 		return nil, err
@@ -65,9 +93,9 @@ func (s *Store) UpsertPastedVideo(platform, videoID, url, title, author, thumb s
 	case errors.Is(err, sql.ErrNoRows):
 		aid := uuid.NewString()
 		_, err = s.db.Exec(`
-			INSERT INTO rss_articles (id, feed_id, guid, url, title, author, sort_at, image, media_kind, video_id, duration_s, summary, content, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'video', ?, ?, '', '', ?)
-		`, aid, feed.ID, guid, url, clipRunes(title, maxArticleRunes), author, now, thumb, vidKey, durationS, now)
+			INSERT INTO rss_articles (id, feed_id, guid, url, title, author, sort_at, image, audio, media_kind, video_id, duration_s, summary, content, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?)
+		`, aid, feed.ID, guid, url, clipRunes(title, maxArticleRunes), author, now, thumb, sm.Audio, kind, vidKey, durationS, now)
 		if err != nil {
 			return nil, err
 		}
@@ -77,9 +105,10 @@ func (s *Store) UpsertPastedVideo(platform, videoID, url, title, author, thumb s
 	default:
 		_, err = s.db.Exec(`
 			UPDATE rss_articles SET url=?, title=CASE WHEN ?!='' THEN ? ELSE title END, author=CASE WHEN ?!='' THEN ? ELSE author END,
-				image=CASE WHEN ?!='' THEN ? ELSE image END, duration_s=CASE WHEN ?>0 THEN ? ELSE duration_s END
+				image=CASE WHEN ?!='' THEN ? ELSE image END, duration_s=CASE WHEN ?>0 THEN ? ELSE duration_s END,
+				audio=CASE WHEN ?!='' THEN ? ELSE audio END
 			WHERE id=?
-		`, url, title, clipRunes(title, maxArticleRunes), author, author, thumb, thumb, durationS, durationS, existingID)
+		`, url, title, clipRunes(title, maxArticleRunes), author, author, thumb, thumb, durationS, durationS, sm.Audio, sm.Audio, existingID)
 		if err != nil {
 			return nil, err
 		}
@@ -149,5 +178,67 @@ func (s *Store) SaveVideoSummaryCache(cacheKey, summaryJSON, model string) error
 		INSERT INTO video_ai_summaries (cache_key, summary_json, model, created_at) VALUES (?, ?, ?, ?)
 		ON CONFLICT(cache_key) DO UPDATE SET summary_json=excluded.summary_json, model=excluded.model, created_at=excluded.created_at
 	`, cacheKey, summaryJSON, model, time.Now().UTC().Unix())
+	return err
+}
+
+// VideoSubtitleTranslation is a cached AI translation of a video's subtitles, aligned to the
+// source segments by index. Sync (AGENTS.md 1.1-3): excluded — cache.db, regenerable; SourceHash
+// ties it to the subtitles it was made from.
+type VideoSubtitleTranslation struct {
+	VideoKey   string
+	TargetLang string
+	SourceHash string
+	Texts      map[int]string // segment index → translated text
+	Done       bool
+	Model      string
+	UpdatedAt  int64
+}
+
+func (s *Store) GetVideoSubtitleTranslation(videoKey, lang string) (*VideoSubtitleTranslation, error) {
+	if s.cacheDB == nil {
+		return nil, ErrNotFound
+	}
+	t := VideoSubtitleTranslation{VideoKey: videoKey, TargetLang: lang}
+	var gz []byte
+	var done int
+	err := s.cacheDB.QueryRow(`SELECT source_hash, segments_gz, done, model, updated_at FROM video_subtitle_translations WHERE video_key=? AND target_lang=?`, videoKey, lang).
+		Scan(&t.SourceHash, &gz, &done, &t.Model, &t.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	raw, err := gzipDecompress(gz)
+	if err != nil {
+		return nil, err
+	}
+	t.Texts = map[int]string{}
+	if err := json.Unmarshal([]byte(raw), &t.Texts); err != nil {
+		return nil, err
+	}
+	t.Done = done == 1
+	return &t, nil
+}
+
+func (s *Store) SaveVideoSubtitleTranslation(t VideoSubtitleTranslation) error {
+	if s.cacheDB == nil {
+		return errors.New("cache database unavailable")
+	}
+	raw, err := json.Marshal(t.Texts)
+	if err != nil {
+		return err
+	}
+	gz, err := gzipCompress(string(raw))
+	if err != nil {
+		return err
+	}
+	done := 0
+	if t.Done {
+		done = 1
+	}
+	_, err = s.cacheDB.Exec(`INSERT INTO video_subtitle_translations (video_key, target_lang, source_hash, segments_gz, done, model, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(video_key, target_lang) DO UPDATE SET source_hash=excluded.source_hash, segments_gz=excluded.segments_gz, done=excluded.done, model=excluded.model, updated_at=excluded.updated_at`,
+		t.VideoKey, t.TargetLang, t.SourceHash, gz, done, t.Model, time.Now().UTC().Unix())
 	return err
 }

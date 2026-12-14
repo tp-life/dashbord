@@ -17,6 +17,8 @@ func TestParseVideoURL_AllFormats(t *testing.T) {
 		{"https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s", "youtube", "dQw4w9WgXcQ"},
 		{"https://youtu.be/dQw4w9WgXcQ", "youtube", "dQw4w9WgXcQ"},
 		{"https://www.youtube.com/shorts/dQw4w9WgXcQ", "youtube", "dQw4w9WgXcQ"},
+		{"https://www.bilibili.com/video/BV1xx411c7mD/?p=1&spm_id_from=x", "bilibili", "BV1xx411c7mD"},
+		{"https://m.bilibili.com/video/BV1ab4y1c7DE", "bilibili", "BV1ab4y1c7DE"},
 	}
 	for _, tc := range cases {
 		ref, err := ParseVideoURL(tc.url)
@@ -29,8 +31,8 @@ func TestParseVideoURL_AllFormats(t *testing.T) {
 	}
 	for _, bad := range []string{
 		"https://example.com/article",
-		"https://www.bilibili.com/video/BV1xx411c7mD/?p=1",
-		"https://m.bilibili.com/video/BV1ab4y1c7DE",
+		"https://www.bilibili.com/video/av170001",
+		"https://evilbilibili.com/video/BV1xx411c7mD",
 	} {
 		if _, err := ParseVideoURL(bad); err == nil {
 			t.Fatalf("expected unsupported host error for %q", bad)

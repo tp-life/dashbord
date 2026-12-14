@@ -31,7 +31,7 @@ export interface Article {
   sort_at: string
   image?: string
   audio?: string
-  media_kind?: 'video' | ''
+  media_kind?: 'video' | 'audio' | ''
   video_id?: string
   duration_s?: number
   summary: string
@@ -89,6 +89,11 @@ export interface RSSSettings {
   font_size: number
   width: 'normal' | 'wide'
   theme: string
+  subtitle_langs?: string
+  /** Video subtitles: '' original | translated | bilingual (synced with 阅读). */
+  subtitle_view?: '' | 'translated' | 'bilingual'
+  /** Translation language, '' = zh-CN. */
+  subtitle_target?: string
 }
 
 export const DEFAULT_RSS_SETTINGS: RSSSettings = {
@@ -245,6 +250,20 @@ export const videoApi = {
   subtitles: (articleId: string, force = false) =>
     api<{ status: 'ok' | 'none' | 'error'; lang?: string; error?: string; segments: VideoSubtitleSeg[] }>(
       `/api/rss/articles/${encodeURIComponent(articleId)}/video/subtitles${force ? '?force=1' : ''}`,
+    ),
+  /** Speech-to-text the media (needs the optional ASR endpoint in AI settings). */
+  transcribe: (articleId: string) =>
+    api<{ status: 'ok' | 'none' | 'error'; lang?: string; segments: VideoSubtitleSeg[] }>(
+      `/api/rss/articles/${encodeURIComponent(articleId)}/video/transcribe`,
+      { method: 'POST' },
+    ),
+  /** Unified 转写学习 entry: a video / audio link, a podcast episode or a 收藏 item. */
+  study: (input: { url?: string; title?: string; article_id?: string; collect_item_id?: string }) =>
+    api<{ article: ArticleDetail }>('/api/rss/media/study', { method: 'POST', body: JSON.stringify(input) }),
+  /** Cached subtitle translation (segment index → text). */
+  translation: (articleId: string, lang: string) =>
+    api<{ lang: string; done: boolean; segments: { i: number; text: string }[] }>(
+      `/api/rss/articles/${encodeURIComponent(articleId)}/video/translate?lang=${encodeURIComponent(lang)}`,
     ),
   summary: (articleId: string, force = false) =>
     api<VideoSummary>(`/api/rss/articles/${encodeURIComponent(articleId)}/video/summary${force ? '?force=1' : ''}`, { method: 'POST' }),

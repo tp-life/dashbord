@@ -166,6 +166,16 @@ CREATE TABLE IF NOT EXISTS asset_media_cache (
 	last_accessed_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_asset_media_cache_lru ON asset_media_cache(last_accessed_at);
+CREATE TABLE IF NOT EXISTS video_subtitle_translations (
+	video_key   TEXT NOT NULL,
+	target_lang TEXT NOT NULL,
+	source_hash TEXT NOT NULL,
+	segments_gz BLOB NOT NULL,
+	done        INTEGER NOT NULL DEFAULT 0,
+	model       TEXT NOT NULL DEFAULT '',
+	updated_at  INTEGER NOT NULL,
+	PRIMARY KEY(video_key, target_lang)
+);
 CREATE TABLE IF NOT EXISTS collect_ai_cache (
 	item_id       TEXT NOT NULL,
 	kind          TEXT NOT NULL,

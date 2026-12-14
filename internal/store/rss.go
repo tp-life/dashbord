@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -120,6 +121,11 @@ type RSSSettings struct {
 	// Theme is a note typography theme (default, github, notion, serif, paper, dark).
 	Theme         string `json:"theme"`
 	SubtitleLangs string `json:"subtitle_langs,omitempty"`
+	// SubtitleView is how the video workbench shows subtitles: "" (original) | translated |
+	// bilingual; SubtitleTarget is the translation language ("" = zh-CN). Portable preferences,
+	// synced with the rss module (docs/plans/clipper.md §3.7-3).
+	SubtitleView   string `json:"subtitle_view,omitempty"`
+	SubtitleTarget string `json:"subtitle_target,omitempty"`
 }
 
 // RSSLocalSettings holds machine-local paths (explicitly excluded from multi-device sync).
@@ -442,8 +448,16 @@ func (r RSSSettings) normalized() RSSSettings {
 	default:
 		r.Theme = d.Theme
 	}
+	if r.SubtitleView != "translated" && r.SubtitleView != "bilingual" {
+		r.SubtitleView = ""
+	}
+	if r.SubtitleTarget = strings.TrimSpace(r.SubtitleTarget); r.SubtitleTarget == "zh-CN" || !subtitleLangRe.MatchString(r.SubtitleTarget) {
+		r.SubtitleTarget = ""
+	}
 	return r
 }
+
+var subtitleLangRe = regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,4})?$`)
 
 // SaveRSSSettings stores the reader settings.
 func (s *Store) SaveRSSSettings(r RSSSettings) (RSSSettings, error) {

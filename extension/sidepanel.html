@@ -20,6 +20,7 @@
         <button type="button" data-tab="chat" class="on">伴读</button>
         <button type="button" data-tab="marks">本页划线 <span id="marks-count"></span></button>
         <button type="button" data-tab="images">本页图片</button>
+        <button type="button" data-tab="video" id="video-tab-btn">视频</button>
       </nav>
     </header>
 
@@ -80,6 +81,32 @@
         <button type="button" class="btn small" id="img-assets" hidden>转存素材中心</button>
       </div>
       <div id="images" class="grid"></div>
+    </section>
+
+    <!-- 视频 -->
+    <section id="tab-video" class="pane" hidden>
+      <div id="video-none" class="notice" hidden>这个页面里没有找到正在显示的视频。打开视频后点 ↻。</div>
+      <div id="video-box" hidden>
+        <div class="video-now">
+          <span class="time" id="video-time">00:00</span>
+          <span class="muted" id="video-dur"></span>
+          <span class="grow"></span>
+          <button type="button" class="btn small" id="video-back" title="后退 5 秒">−5s</button>
+        </div>
+        <textarea id="video-note" rows="2" placeholder="这一刻的想法、要点（可选）"></textarea>
+        <div class="ask-row">
+          <label class="check"><input type="checkbox" id="video-frame" checked /> 附上当前画面</label>
+          <span class="grow"></span>
+          <button type="button" class="btn small" id="video-daily" title="把时间点和想法追加到今日笔记">追加今日笔记</button>
+          <button type="button" class="btn small primary" id="video-mark" title="存为收藏里的摘抄（带时间戳和画面）">记录时间点</button>
+        </div>
+        <h4 class="sub">本页时间点 <span id="video-count" class="muted"></span></h4>
+        <div id="video-marks" class="list"></div>
+      </div>
+      <div class="study" id="video-study-box" hidden>
+        <p class="muted" id="video-study-hint">送到 Dashbord 的视频工作台：字幕带时间轴，能搜索、生成 AI 章节、双语对照和学习卡片。页面能看到的字幕（比如 B 站登录后才有的 AI 字幕）会一起带过去。</p>
+        <button type="button" class="btn primary" id="video-study">送入视频学习</button>
+      </div>
     </section>
 
     <div id="toast" class="toast" hidden></div>

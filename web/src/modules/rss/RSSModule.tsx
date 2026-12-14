@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { BookmarkPlus, Languages, Layers, Lightbulb, Loader2, MessageSquareQuote, NotebookPen, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles, Video } from 'lucide-react'
+import { BookmarkPlus, GraduationCap, Languages, Layers, Lightbulb, Loader2, MessageSquareQuote, NotebookPen, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles, Video } from 'lucide-react'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { PasteVideoDialog, VideoReader } from './VideoReader'
 import { ShellLayout } from '../../shell/Layout'
@@ -16,7 +16,7 @@ import { Reader, ReaderEmpty } from './Reader'
 import { QuoteToNoteDialog } from './NoteTarget'
 import { CompanionPanel, SELECTION_PROMPTS, useSelectionToolbar, type SelectionAction } from './Companion'
 import { FeedDialog, FolderDialog, SubscribeDialog } from './dialogs'
-import { articleTitle, DEFAULT_RSS_SETTINGS, feedTitle, openArticle, parseSelection, quoteMarkdown, rssApi, selectionKey, type Article, type ArticleDetail, type Feed, type ReadingVersion, type RSSSettings, type Selection, type VersionResult } from './api'
+import { articleTitle, DEFAULT_RSS_SETTINGS, feedTitle, openArticle, parseSelection, quoteMarkdown, rssApi, selectionKey, videoApi, type Article, type ArticleDetail, type Feed, type ReadingVersion, type RSSSettings, type Selection, type VersionResult } from './api'
 
 /** Hooks other features (AI, notes) plug into the reader with. */
 export interface ReaderPlugins {
@@ -221,6 +221,23 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   })
 
   // ------------------------------------------------------------ routing
+
+  // Articles opened by link (#rss/…/<id>, e.g. 收藏 → 进入学习) may not be in the loaded list: ask
+  // the server whether it is a video / audio study entry so it opens in the video workbench.
+  useEffect(() => {
+    if (!activeId || knownVideoIds[activeId] !== undefined) return
+    if ((list.items || []).some((x) => x.id === activeId)) return
+    let live = true
+    rssApi.article(activeId).then(
+      (a) => {
+        if (live) setKnownVideoIds((m) => ({ ...m, [activeId]: Boolean(a.video_id || a.media_kind === 'video' || a.media_kind === 'audio') }))
+      },
+      () => {},
+    )
+    return () => {
+      live = false
+    }
+  }, [activeId, list.items, knownVideoIds])
 
   useEffect(() => {
     const onHash = () => {
@@ -523,6 +540,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
         <div className={`h-full min-w-0 flex-1 bg-canvas ${activeId ? 'block' : 'hidden xl:block'}`}>
           {activeId ? (
             (list.items || []).find((x) => x.id === activeId)?.media_kind === 'video' ||
+            (list.items || []).find((x) => x.id === activeId)?.media_kind === 'audio' ||
             knownVideoIds[activeId] ||
             videoPlayer.track?.articleId === activeId ? (
               <VideoReader
@@ -550,6 +568,26 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
               toolbarExtra={(a, v) => (
                 <>
                   {plugins?.toolbar?.(a, v)}
+                  {a.audio && (
+                    <button
+                      type="button"
+                      className="ui-icon-btn"
+                      title="进入学习：在视频工作台里听，带时间轴文字稿、搜索、AI 章节、双语与制卡"
+                      aria-label="进入学习"
+                      onClick={async () => {
+                        try {
+                          const r = await videoApi.study({ article_id: a.id })
+                          setKnownVideoIds((m) => ({ ...m, [r.article.id]: true }))
+                          loadFeeds()
+                          setActiveId(r.article.id)
+                        } catch (e: any) {
+                          notify('进入学习失败：' + e.message, true)
+                        }
+                      }}
+                    >
+                      <GraduationCap className="h-4 w-4" />
+                    </button>
+                  )}
                   {featureEnabled('notes') && (
                     <button
                       type="button"

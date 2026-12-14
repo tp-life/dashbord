@@ -73,11 +73,11 @@ export async function apiUpload(blob, filename, { cfg } = {}) {
 }
 
 /** Scripts injected on demand (order matters: extractors first, content.js last). */
-export const PAGE_SCRIPTS = ['extractors/index.js', 'extractors/twitter.js', 'extractors/wechat.js', 'extractors/zhihu.js', 'extractors/github.js', 'content.js']
+export const PAGE_SCRIPTS = ['extractors/index.js', 'extractors/twitter.js', 'extractors/wechat.js', 'extractors/zhihu.js', 'extractors/github.js', 'media.js', 'content.js']
 
 /** Makes sure the extractors and content.js run in the tab (no-op when already there). */
 export async function ensureInjected(tabId) {
-  const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: () => !!(globalThis.__dashbord && globalThis.__dashbord.contentLoaded) })
+  const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: () => !!(globalThis.__dashbord && globalThis.__dashbord.contentLoaded && globalThis.__dashbord.mediaLoaded) })
   if (r && r.result) return
   await chrome.scripting.executeScript({ target: { tabId }, files: PAGE_SCRIPTS })
 }
@@ -218,7 +218,7 @@ export function localStamp(d = new Date()) {
 /** The scopes each feature needs, for the options page self-check. */
 export const FEATURE_SCOPES = [
   { scope: 'collect:write', label: '收藏网页、摘抄、划线与图片' },
-  { scope: 'rss:subscribe', label: '订阅网页提供的 RSS' },
+  { scope: 'rss:subscribe', label: '订阅网页提供的 RSS、把视频送入视频学习' },
   { scope: 'notes:append', label: '闪记到今日笔记、汇总划线为读书笔记' },
   { scope: 'assets:write', label: '图片转存到素材中心' },
   { scope: 'ai:companion', label: '侧边栏 AI 伴读（使用面板里配置的模型）' },

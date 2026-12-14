@@ -260,6 +260,7 @@ func main() {
 	collectMod.Pages = rssMod
 	collectMod.Blobs = syncMod
 	collectMod.AI = aiSvc
+	rssMod.CollectFiles = collectMod
 	collectMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 	collectMod.DeviceName = func() string {
 		if c, err := st.GetSyncSettings(); err == nil && c.DeviceName != "" {

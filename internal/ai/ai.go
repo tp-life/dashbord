@@ -432,7 +432,7 @@ func (s *Service) handleGet(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	cfg.APIKey = ""
+	cfg.APIKey, cfg.ASRAPIKey = "", ""
 	httpx.WriteJSON(w, http.StatusOK, cfg)
 }
 
@@ -450,7 +450,7 @@ func (s *Service) handleSave(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	cfg.APIKey = ""
+	cfg.APIKey, cfg.ASRAPIKey = "", ""
 	httpx.WriteJSON(w, http.StatusOK, cfg)
 }
 

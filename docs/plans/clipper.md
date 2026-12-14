@@ -1,6 +1,6 @@
 # 深度剪藏与网页伴学（Browser Clipper & Companion）· 设计方案
 
-> 状态：🚧 第一批（§7.1）、第二批（§7.2）已实现于 `feat/clipper`，第三批待编码（2026-12-14；同日修订：补齐与 qiaomu-clipper 的功能缺口——双语字幕、统一「转写学习」入口与通用媒体解析；调整扩展权限策略、content script 加载方式、令牌自检与分阶段路线）
+> 状态：🚧 第一批（§7.1）、第二批（§7.2）、第三批（§7.3，个别项见实现备注）已实现于 `feat/clipper`，阶段四（§7.3.1）未开始（2026-12-14；同日修订：补齐与 qiaomu-clipper 的功能缺口——双语字幕、统一「转写学习」入口与通用媒体解析；调整扩展权限策略、content script 加载方式、令牌自检与分阶段路线）
 > 形态：升级零构建浏览器扩展 [`extension/`](../../extension) + 联动扩展现有「收藏（`collect`）」「阅读（`rss`）」「笔记（`notes`）」「学习（`practice`）」「素材中心（`assets`）」与「AI 服务（`ai`）」；不新增独立顶层侧栏模块，不新增首页工作台块，不新增独立同步模块。
 > 关联：[收藏](collect.md)、[视频笔记](video-notes.md)、[笔记增强](notes-history.md)、[学习](practice.md)、[素材中心](assets.md)、[每日智能规划](daily-planner.md)、[功能模块开关](module-switch.md)、[项目开发规则](../../AGENTS.md)。
 
@@ -49,10 +49,10 @@ qiaomu-clipper 基于 Obsidian Web Clipper（TypeScript + npm 构建），与本
 | `iii` / `N` 学习笔记追加到当天日记 | §3.5 今日笔记（写入 `notes`，无需本地助手与 Obsidian） | 覆盖 |
 | `qqq` 按默认模板直接剪藏 | 现有 `Alt+Shift+D` 一键收藏 + 三连击 `QQQ` | 覆盖 |
 | YouTube 学习播放器（字幕搜索、时间戳跳转） | rss `VideoReader`（已有字幕搜索与 AI 章节摘要） | 已有 |
-| B 站官方字幕（需登录） | §3.4 扩展登录态直传 + 服务端兜底 | 本方案补齐 |
+| B 站官方字幕（需登录） | §3.4 扩展登录态直传 + 服务端兜底 | 已实现（第三批） |
 | 无字幕时生成字幕（本机 / 云端识别） | §3.4 OpenAI 兼容 ASR 接口（本机可接 `faster-whisper-server`） | 覆盖；不做 MLX / Qwen3-ASR 等引擎的内置安装 |
-| 双语字幕（翻译字幕，原文 / 译文 / 双语，保留时间戳） | **§3.7 新增** | 本方案补齐 |
-| 播客、录音、本地音视频转写学习；推荐播客最近几集 | **§3.8 新增统一「转写学习」入口**（播客来自 rss 已订阅源与内置播客目录） | 本方案补齐 |
+| 双语字幕（翻译字幕，原文 / 译文 / 双语，保留时间戳） | **§3.7 新增** | 已实现（第三批） |
+| 播客、录音、本地音视频转写学习；推荐播客最近几集 | **§3.8 新增统一「转写学习」入口**（播客来自 rss 已订阅源与内置播客目录） | 已实现（第三批；「最近几集」挑选未做） |
 | TED / Vimeo / 抖音 / TikTok / X 等媒体学习 | **§3.8 新增**：统一经 `yt-dlp` 通用解析 | 本方案补齐（最低优先级） |
 | `eee` 保存前整页 Markdown 编辑 | 不做：本项目流程为「先收藏 → 在笔记 / 收藏中编辑」 | 有意差异 |
 | 按网址自动匹配剪藏模板、模板 AI 变量 | 仅 §3.5 闪记模板；按网址匹配列入后续候选 | 部分 |
@@ -137,6 +137,8 @@ flowchart LR
 - **全部为跨设备可移植字段**，不含任何本机路径或浏览器 Tab ID；
 - 当 `frame_sha256` 存在时，后端在保存/删除/GC 扫描时将其与 `file_sha256`、`collect_snapshot_refs` 一并纳入 `collect_blobs` 引用计数保护（防止关联截帧被 7 天后台 GC 误删），开启收藏文件同步时该截帧自动端到端加密同步；
 - `CollectAdapter` 已对 `meta` 做按 key 字典序规范化序列化与字段级 HLC 合并，直接满足二次同步 0 字节要求。
+
+> **实现调整（第三批）**：视频时间点没有放进 `highlight`，而是单独的 `meta.video = { timestamp_s, url, platform, frame_sha256 }`。`highlight` 只给网页文字划线用，重访回显按 `highlight.exact` 定位，两者分开可以避免回显逻辑误处理时间点。截帧同时写入条目的 `file_sha256`，直接复用现有文件引用计数、GC 保护与文件同步，不需要为 `frame_sha256` 单独加引用扫描。
 
 ### 2.2 确定性「今日笔记（Daily Note）」与 `NotesSettings` 扩展（`dashbord.db`）
 
@@ -768,6 +770,14 @@ extension/
 5. **统一转写学习入口（§3.8，播客 / 直链音频 / 收藏本地文件）**：
    - 新增 `POST /api/rss/media/study`，`video_inbox` 支持 `platform=audio`（`media_kind=audio`）；
    - `VideoReader.tsx` 支持原生 `<audio>/<video>` 播放源；阅读模块新增「转写学习」入口与播客「最近几集」挑选；rss 播客文章、收藏音视频条目新增「进入学习」。
+
+> **第三批实现备注（2026-12-14）**：
+> - **B 站**：`internal/modules/rss/video_bilibili.go`。`BV` 链接（含 `?p=N` 分 P）、`b23.tv` 短链（手动跟随最多 3 次跳转）；元数据走 `x/web-interface/view`，字幕走 `x/player/v2`（优先 AI 中文 / 中文），请求带 Referer 与 UA；服务端拿不到字幕时再试 `yt-dlp`。登录后才有的字幕由扩展在页面里读取后随「送入视频学习」或 `POST /api/rss/articles/{id}/video/subtitles` 直传。字幕统一经 `NormalizeSegments` 清洗（去标签、排序、补结束时间、上限 2 万段）。
+> - **双语字幕**：`video_translate.go`，每批 40 段 / 4000 字，`{"i","text"}` 按下标对齐，缺失的下标下次「继续翻译」补齐；缓存表 `video_subtitle_translations`（`cache.db`）按原字幕哈希失效。显示方式 `subtitle_view` 与目标语言 `subtitle_target` 存在 `RSSSettings`，随 `rss` 模块同步。搜索同时匹配原文和译文；引用、收藏、制卡用当前显示方式的文字。翻译接口只对面板会话开放。
+> - **语音转写**：`AISettings` 增加 `asr_base_url` / `asr_model` / `asr_api_key`（key 为空时沿用模型 key）；地址和模型随 `preferences` 同步，key 只在开启「同步凭据」时同步，对端没开时保留本机 key。`POST /api/rss/articles/{id}/video/transcribe` 只对面板会话开放、只在用户点击时运行：YouTube / B 站用 `yt-dlp` 下载 ≤ 25 MB 的音轨（不需要 ffmpeg），音频直链直接下载，收藏文件读本机副本（不在本机时提示先下载）。转写结果与平台字幕存同一缓存（`video_subtitles`，不同步）。
+> - **统一转写学习入口**：`POST /api/rss/media/study` 接受 `url`（视频链接或音频直链，按扩展名或 `HEAD` 的 `Content-Type` 判断）、`article_id`（播客单集）、`collect_item_id`（收藏里的视频链接、音频链接、音视频文件）。音频条目 `video_id = audio:<sha1(链接)>`，收藏文件为 `collect:<条目 ID>`，都在 `video_inbox` 内，GUID 确定，两台设备离线添加同一音频会收敛为一条。令牌只能按 `url` 调用（处理函数用 `httpx.ViaToken` 拒绝其余两种）。阅读模块「视频搜索与添加 › 粘贴链接」改走该接口，可直接粘贴音频直链；播客文章工具栏、收藏详情新增「进入学习 / 进入视频学习」。`VideoReader` 对音频条目用全局音频播放器（点时间戳跳转，`playTrack` 新增 `startAt`），对收藏视频文件用原生 `<video>`。
+> - **扩展「视频」标签页**（1.3.0）：新增 `extension/media.js`（只在侧边栏请求时读取）：主视频识别（正在播放优先，其次面积最大）、当前时间、`<canvas>` 截帧（webp，长边 ≤ 1280，跨域 / DRM 视频提示无法截取）、跳转、页面字幕（B 站带登录态调用页面同源 API；YouTube 尽力读取 `captionTracks`）。「记录时间点」存为收藏文字摘抄：`content` 带 `[mm:ss]`，`meta.video = { timestamp_s, url（带 t 参数）, platform, frame_sha256 }`，画面同时作为条目的 `file_sha256`，因此随收藏文件同步且不会被当作孤儿文件回收；收藏详情显示画面与「视频 mm:ss 处」链接。也可「追加今日笔记」。在 YouTube / B 站页和音频直链页显示「送入视频学习」（需要 `rss:subscribe`）。
+> - **未做 / 推迟**：侧边栏里搜索字幕并联动网页播放器（时间点列表可点击跳转，字幕搜索在面板工作台里做）；阅读模块独立的「转写学习」入口和播客「最近几集」挑选（目前从播客文章工具栏进入）；`VideoDock` 未改动（B 站嵌入与跳转原本已支持）。
 
 ### 7.3.1 阶段四（最低优先级）：通用站点媒体解析
 

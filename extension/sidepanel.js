@@ -1,7 +1,8 @@
 // Side panel (docs/plans/clipper.md §3.3): AI 伴读 on the open page (text, selection, pictures),
 // with one-click 摘抄 / 今日笔记 / 学习卡片; the page's highlights; and picking the page's images.
 // The conversation lives only here (never stored); it resets when the page changes.
-import { ApiError, api, ensureInjected, getConfig, imageBlob, isWebURL, localStamp, olderVersion, openPanel, saveImageItem } from './lib.js'
+// 视频 (§3.4): record time points (with a frame) of the page's video, send it to 视频学习.
+import { ApiError, api, apiUpload, ensureInjected, getConfig, imageBlob, isWebURL, localStamp, olderVersion, openPanel, saveImageItem } from './lib.js'
 
 const $ = (id) => document.getElementById(id)
 const show = (el, on = true) => (el.hidden = !on)
@@ -144,6 +145,10 @@ async function loadPage({ keepThread = false } = {}) {
   if (page && page.selection && !selection) setSelection(page.selection)
   loadMarks()
   if (!$('tab-images').hidden) loadImages()
+  if (!$('tab-video').hidden) {
+    pollVideo()
+    loadVideoMarks()
+  }
 }
 
 async function freshContext() {
@@ -481,6 +486,11 @@ async function loadMarks() {
         it.note ? el('div', { class: 'note' }, it.note) : null,
       )
       row.onclick = async () => {
+        if (it.meta && it.meta.video && tab) {
+          const r = await chrome.tabs.sendMessage(tab.id, { type: 'dbd:video-seek', t: it.meta.video.timestamp_s }).catch(() => null)
+          if (!r || !r.ok) toast('没有找到视频', true)
+          return
+        }
         if (!hl || !tab) return
         const r = await chrome.tabs.sendMessage(tab.id, { type: 'dbd:scroll-to', id: it.id }).catch(() => null)
         if (!r || !r.ok) toast('没能在页面中找到这处划线（页面内容可能变了）', true)
@@ -571,13 +581,213 @@ async function saveImages(toAssets) {
   toast(`${toAssets ? '转存' : '收藏'}了 ${ok} / ${list.length} 张${firstErr ? '；' + firstErr : ''}`, ok < list.length || !!firstErr)
 }
 
+// ---------------------------------------------------------------- video on the page
+
+let video = null // { found, t, duration, paused, platform, id } of the page's main video
+let videoTimer = 0
+const AUDIO_URL = /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac|weba)(\?|$)/i
+
+function fmtTime(sec) {
+  sec = Math.max(0, Math.floor(sec || 0))
+  const h = Math.floor(sec / 3600)
+  const m = Math.floor((sec % 3600) / 60)
+  const p = (n) => String(n).padStart(2, '0')
+  return (h ? h + ':' + p(m) : p(m)) + ':' + p(sec % 60)
+}
+
+/** The page URL that opens the video at t (YouTube / B 站 understand ?t=). */
+function timeURL(url, t, platform) {
+  try {
+    const u = new URL(url)
+    if (platform === 'youtube') u.searchParams.set('t', Math.floor(t) + 's')
+    else if (platform === 'bilibili') u.searchParams.set('t', String(Math.floor(t)))
+    else return url
+    return u.toString()
+  } catch {
+    return url
+  }
+}
+
+async function pollVideo() {
+  if (!tab || pageError) {
+    video = null
+  } else {
+    try {
+      await ensureInjected(tab.id)
+      video = await chrome.tabs.sendMessage(tab.id, { type: 'dbd:video' })
+    } catch {
+      video = null
+    }
+  }
+  const found = !!(video && video.found)
+  show($('video-none'), !found)
+  show($('video-box'), found)
+  if (found) {
+    $('video-time').textContent = fmtTime(video.t)
+    $('video-dur').textContent = video.duration ? '/ ' + fmtTime(video.duration) + (video.paused ? ' · 已暂停' : '') : ''
+  }
+  const url = (page && page.url) || (tab && tab.url) || ''
+  show($('video-study-box'), !!((video && video.platform) || AUDIO_URL.test(url)) && can('rss:subscribe'))
+}
+
+function startVideoPolling(on) {
+  clearInterval(videoTimer)
+  videoTimer = 0
+  if (on) {
+    pollVideo()
+    videoTimer = setInterval(pollVideo, 1000)
+  }
+}
+
+/** Uploads the current frame; null (with a toast) when the page does not allow it. */
+async function captureFrame() {
+  const r = await chrome.tabs.sendMessage(tab.id, { type: 'dbd:video-frame' }).catch(() => null)
+  if (!r || r.error) {
+    toast((r && r.error) || '截取画面失败', true)
+    return null
+  }
+  const blob = await (await fetch(r.dataURL)).blob()
+  const ext = blob.type === 'image/webp' ? 'webp' : 'jpg'
+  const up = await apiUpload(blob, `frame-${fmtTime(r.t).replace(/:/g, '')}.${ext}`, { cfg })
+  return up.blob.sha256
+}
+
+async function recordPoint() {
+  if (!can('collect:write')) return toast('令牌没有「写入收藏」权限', true)
+  await pollVideo()
+  if (!video || !video.found) return toast('没有找到视频', true)
+  const btn = $('video-mark')
+  btn.disabled = true
+  try {
+    const t = video.t
+    const p = (await freshContext()) || { url: tab.url, title: tab.title, site: '' }
+    const note = $('video-note').value.trim()
+    const sha = $('video-frame').checked ? await captureFrame() : null
+    await api('/api/collect/items', {
+      method: 'POST',
+      cfg,
+      body: {
+        kind: 'text',
+        url: p.url,
+        title: `[${fmtTime(t)}] ${p.title || ''}`.slice(0, 200),
+        content: `[${fmtTime(t)}] ${note || p.title || '视频时间点'}`,
+        source: 'extension',
+        source_label: p.title || p.site,
+        file_sha256: sha || undefined,
+        meta: { site: p.site, video: { timestamp_s: Math.round(t * 10) / 10, url: timeURL(p.url, t, video.platform), platform: video.platform || '', frame_sha256: sha || '' } },
+      },
+    })
+    $('video-note').value = ''
+    toast(sha ? '已记录时间点和画面' : '已记录时间点')
+    chrome.runtime.sendMessage({ type: 'saved', tabId: tab.id }).catch(() => {})
+    loadVideoMarks()
+  } catch (e) {
+    toast('记录失败：' + e.message, true)
+  } finally {
+    btn.disabled = false
+  }
+}
+
+async function videoDaily() {
+  if (!can('notes:append')) return toast('令牌没有「追加笔记」权限', true)
+  await pollVideo()
+  if (!video || !video.found) return toast('没有找到视频', true)
+  const p = (await freshContext()) || { url: tab.url, title: tab.title, site: '' }
+  const t = video.t
+  const st = localStamp()
+  try {
+    const r = await api('/api/notes/daily/append', {
+      method: 'POST',
+      cfg,
+      body: { ...st, title: p.title, url: p.url, site: p.site, quote: '', note: `[${fmtTime(t)}](${timeURL(p.url, t, video.platform)}) ${$('video-note').value.trim()}`.trim() },
+    })
+    $('video-note').value = ''
+    toast(`已追加到「${r.folder_title || '每日笔记'} › ${r.date || st.date}」`)
+  } catch (e) {
+    toast('追加失败：' + e.message, true)
+  }
+}
+
+async function loadVideoMarks() {
+  const list = $('video-marks')
+  const url = page ? page.url : tab && tab.url
+  if (!url || !isWebURL(url) || !can('collect:write')) {
+    list.replaceChildren()
+    $('video-count').textContent = ''
+    return
+  }
+  let items = []
+  try {
+    items = ((await api('/api/collect/lookup?url=' + encodeURIComponent(url), { cfg })).items || []).filter((it) => it.kind === 'text' && it.meta && it.meta.video)
+  } catch {
+    /* shown as empty */
+  }
+  items.sort((a, b) => (a.meta.video.timestamp_s || 0) - (b.meta.video.timestamp_s || 0))
+  $('video-count').textContent = items.length ? `(${items.length})` : ''
+  if (!items.length) {
+    list.replaceChildren(el('div', { class: 'muted' }, '还没有记录。播放到想记住的地方，点「记录时间点」。'))
+    return
+  }
+  list.replaceChildren(
+    ...items.map((it) => {
+      const v = it.meta.video
+      const row = el(
+        'div',
+        { class: 'mark-item', title: '跳到这个时间点' },
+        el('div', { class: 'text' }, el('span', { class: 'ts' }, fmtTime(v.timestamp_s)), el('div', {}, it.content.replace(/^\[[\d:]+\]\s*/, '').slice(0, 300))),
+        v.frame_sha256 ? el('div', { class: 'note' }, '含画面') : null,
+      )
+      row.onclick = async () => {
+        const r = await chrome.tabs.sendMessage(tab.id, { type: 'dbd:video-seek', t: v.timestamp_s }).catch(() => null)
+        if (!r || !r.ok) toast('没有找到视频', true)
+      }
+      return row
+    }),
+  )
+}
+
+async function sendToStudy() {
+  const btn = $('video-study')
+  btn.disabled = true
+  const hint = $('video-study-hint')
+  try {
+    const p = (await freshContext()) || { url: tab.url, title: tab.title }
+    let subs = null
+    if (video && video.platform) {
+      btn.textContent = '读取页面字幕…'
+      subs = await chrome.tabs.sendMessage(tab.id, { type: 'dbd:video-subtitles' }).catch(() => null)
+    }
+    btn.textContent = '发送中…'
+    const body = { url: p.url, title: video && video.platform ? '' : p.title || '' }
+    if (subs && subs.segments && subs.segments.length) {
+      body.subtitles = subs.segments
+      body.subtitle_lang = subs.lang || ''
+    }
+    const r = await api('/api/rss/media/study', { method: 'POST', cfg, body })
+    const n = body.subtitles ? body.subtitles.length : 0
+    const open = el('button', { type: 'button', class: 'btn small primary' }, '在 Dashbord 打开')
+    open.onclick = () => openPanel(cfg, 'rss/all/' + r.article.id)
+    hint.replaceChildren(
+      el('span', {}, `已送入视频学习${n ? `，带上了页面字幕 ${n} 段` : subs && subs.error ? `（${subs.error}，面板会自己再试）` : '（页面没有可读的字幕，面板会自己再试，也可以在那里语音转写）'}。 `),
+      open,
+    )
+  } catch (e) {
+    toast('送入视频学习失败：' + (e.status === 403 ? '令牌没有「订阅 RSS / 视频学习」权限' : e.message), true)
+  } finally {
+    btn.disabled = false
+    btn.textContent = '送入视频学习'
+  }
+}
+
 // ---------------------------------------------------------------- wiring
 
 function switchTab(name) {
   for (const b of document.querySelectorAll('.tabs button')) b.classList.toggle('on', b.dataset.tab === name)
-  for (const t of ['chat', 'marks', 'images']) show($('tab-' + t), t === name)
+  for (const t of ['chat', 'marks', 'images', 'video']) show($('tab-' + t), t === name)
   if (name === 'images') loadImages()
   if (name === 'marks') loadMarks()
+  startVideoPolling(name === 'video')
+  if (name === 'video') loadVideoMarks()
 }
 
 async function takePending() {
@@ -622,7 +832,7 @@ async function main() {
   $('open-options').onclick = () => chrome.runtime.openOptionsPage()
   if (!cfg.base || !cfg.token) {
     show($('setup'))
-    for (const t of ['chat', 'marks', 'images']) show($('tab-' + t), false)
+    for (const t of ['chat', 'marks', 'images', 'video']) show($('tab-' + t), false)
     return
   }
   for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => switchTab(b.dataset.tab)
@@ -665,6 +875,10 @@ async function main() {
     }
     updatePicked()
   }
+  $('video-mark').onclick = recordPoint
+  $('video-daily').onclick = videoDaily
+  $('video-study').onclick = sendToStudy
+  $('video-back').onclick = () => video && tab && chrome.tabs.sendMessage(tab.id, { type: 'dbd:video-seek', t: Math.max(0, video.t - 5) }).then(pollVideo, () => {})
   $('img-collect').onclick = () => saveImages(false)
   $('img-assets').onclick = () => saveImages(true)
   $('img-attach').onclick = async () => {
