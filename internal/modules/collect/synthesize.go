@@ -5,6 +5,7 @@ import (
 	"html"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -85,12 +86,26 @@ func pageItemOf(items []store.CollectItem) *store.CollectItem {
 	return nil
 }
 
-// highlightTS returns the video time mark of an excerpt (-1 when none).
+// timeMark is the video time mark of an excerpt: meta.highlight (a highlight made while a video
+// plays) or meta.video (a time point from the extension's 视频 tab). nil when it has none.
+func timeMark(it store.CollectItem) map[string]any {
+	for _, k := range []string{"video", "highlight"} {
+		if h, ok := it.Meta[k].(map[string]any); ok {
+			if _, has := h["timestamp_s"]; has {
+				return h
+			}
+		}
+	}
+	return nil
+}
+
+// highlightTS returns the video time mark of an excerpt in seconds (-1 when none).
 func highlightTS(it store.CollectItem) int64 {
-	h, _ := it.Meta["highlight"].(map[string]any)
-	switch v := h["timestamp_s"].(type) {
+	switch v := timeMark(it)["timestamp_s"].(type) {
 	case float64:
-		return int64(v)
+		if v >= 0 {
+			return int64(v)
+		}
 	case int64:
 		return v
 	case int:
@@ -100,10 +115,12 @@ func highlightTS(it store.CollectItem) int64 {
 }
 
 func highlightFrame(it store.CollectItem) string {
-	h, _ := it.Meta["highlight"].(map[string]any)
-	s, _ := h["frame_sha256"].(string)
+	s, _ := timeMark(it)["frame_sha256"].(string)
 	return s
 }
+
+// timePrefix is the "[mm:ss] " the extension puts before a time point's text.
+var timePrefix = regexp.MustCompile(`^\[\d{1,2}(?::\d{2}){1,2}\]\s*`)
 
 // SynthesizeMarkdown renders the reading note for the items saved under one URL. It returns the
 // note title, its Markdown and the IDs of the items it used (page item first, when present).
@@ -161,7 +178,11 @@ func SynthesizeMarkdown(items []store.CollectItem) (string, string, []string) {
 		if ts := highlightTS(it); ts >= 0 {
 			quote = append(quote, fmt.Sprintf("**[%s](%s)**", FormatTimestamp(ts), WithTimestamp(it.URL, ts)))
 		}
-		if body := strings.TrimSpace(it.Content); body != "" {
+		body := strings.TrimSpace(it.Content)
+		if _, ok := it.Meta["video"].(map[string]any); ok && highlightTS(it) >= 0 {
+			body = timePrefix.ReplaceAllString(body, "") // the time is the link above
+		}
+		if body != "" {
 			quote = append(quote, strings.Split(body, "\n")...)
 		}
 		if sha := highlightFrame(it); sha != "" && !strings.Contains(it.Content, sha) {

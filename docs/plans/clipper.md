@@ -1,6 +1,6 @@
 # 深度剪藏与网页伴学（Browser Clipper & Companion）· 设计方案
 
-> 状态：🚧 第一批（§7.1）、第二批（§7.2）、第三批（§7.3）已实现于 `feat/clipper`，阶段四（§7.3.1）未开始（2026-12-14；同日修订：补齐与 qiaomu-clipper 的功能缺口——双语字幕、统一「转写学习」入口与通用媒体解析；调整扩展权限策略、content script 加载方式、令牌自检与分阶段路线）
+> 状态：🚧 第一批（§7.1）、第二批（§7.2）、第三批（§7.3）、阶段四（§7.3.1）已实现于 `feat/clipper`，§7.4 自动化验证清单已核对（2026-12-14；同日修订：补齐与 qiaomu-clipper 的功能缺口——双语字幕、统一「转写学习」入口与通用媒体解析；调整扩展权限策略、content script 加载方式、令牌自检与分阶段路线）
 > 形态：升级零构建浏览器扩展 [`extension/`](../../extension) + 联动扩展现有「收藏（`collect`）」「阅读（`rss`）」「笔记（`notes`）」「学习（`practice`）」「素材中心（`assets`）」与「AI 服务（`ai`）」；不新增独立顶层侧栏模块，不新增首页工作台块，不新增独立同步模块。
 > 关联：[收藏](collect.md)、[视频笔记](video-notes.md)、[笔记增强](notes-history.md)、[学习](practice.md)、[素材中心](assets.md)、[每日智能规划](daily-planner.md)、[功能模块开关](module-switch.md)、[项目开发规则](../../AGENTS.md)。
 
@@ -53,7 +53,7 @@ qiaomu-clipper 基于 Obsidian Web Clipper（TypeScript + npm 构建），与本
 | 无字幕时生成字幕（本机 / 云端识别） | §3.4 OpenAI 兼容 ASR 接口（本机可接 `faster-whisper-server`） | 覆盖；不做 MLX / Qwen3-ASR 等引擎的内置安装 |
 | 双语字幕（翻译字幕，原文 / 译文 / 双语，保留时间戳） | **§3.7 新增** | 已实现（第三批） |
 | 播客、录音、本地音视频转写学习；推荐播客最近几集 | **§3.8 新增统一「转写学习」入口**（播客来自 rss 已订阅源与内置播客目录） | 已实现（第三批） |
-| TED / Vimeo / 抖音 / TikTok / X 等媒体学习 | **§3.8 新增**：统一经 `yt-dlp` 通用解析 | 本方案补齐（最低优先级） |
+| TED / Vimeo / 抖音 / TikTok / X 等媒体学习 | **§3.8 新增**：统一经 `yt-dlp` 通用解析 | 已实现（阶段四；站点可用性取决于 yt-dlp） |
 | `eee` 保存前整页 Markdown 编辑 | 不做：本项目流程为「先收藏 → 在笔记 / 收藏中编辑」 | 有意差异 |
 | 按网址自动匹配剪藏模板、模板 AI 变量 | 仅 §3.5 闪记模板；按网址匹配列入后续候选 | 部分 |
 | 原页面播放器布局（剧场 / 小窗 / 画中画） | 跳转面板 `VideoReader` / `VideoDock` | 有意差异 |
@@ -790,6 +790,16 @@ extension/
 - TED、Vimeo 接入官方 embed 播放器，其余站点显示封面与外链；
 - 仅在实际有学习需求的站点上做验收，不承诺所有站点可用。
 
+> **实现备注（阶段四，2026-12-14）**
+> - **识别**：`POST /api/rss/media/study` 依次尝试 YouTube / B 站链接、音频直链，最后交给 `yt-dlp --dump-single-json --no-playlist --flat-playlist --skip-download`（60 秒超时，输出上限 32 MB）。条目为 `platform=web`、`video_id = web:<小写 extractor_key>:<id>`，标题、作者、封面（仅 http(s)）、时长、页面地址（`webpage_url`）取自 yt-dlp；yt-dlp 把链接解析成 YouTube / B 站视频时改建对应平台条目。播放列表 / 合集、直播与预告直接拒绝；yt-dlp 不支持或未安装时返回 400 并说明原因，**不创建条目**（没有媒体 ID 就无法确定性去重，所以与 §8 表述「保留条目」不同：识别失败不留条目，识别成功后字幕失败才保留条目并提示）。
+> - **唯一的站点特例**：`vimeo.com/<id>` 在新版 yt-dlp 里要求登录，失败时改试 `player.vimeo.com/video/<id>`（同一媒体 ID，条目相同）；回退也失败时报告原始原因。
+> - **字幕与转写**：`web` 条目的字幕走已有的 `fetchYtDlpSubtitles`（语言偏好同阅读设置），无字幕时「语音转写」用 `ytDlpAudio` 取音频。扩展直传的页面字幕（含普通网页 `<track>` 字幕轨）照常保存。
+> - **服务器模式**：yt-dlp 自己联网，HTTP 客户端的出站防护管不到它，因此识别、取字幕、取音频前都先解析主机地址，回环 / 内网 / 链路本地地址一律拒绝且不启动 yt-dlp（`checkPublicURL`）。
+> - **播放器**（`WebMediaPlayer.tsx`）：Vimeo 用官方嵌入，点文稿时间通过 postMessage（`setCurrentTime` + `play`）跳转；TED 用 `embed.ted.com/talks/<slug>` 嵌入，播放器不支持跳转，点时间提示手动拖到对应位置；其他站点显示封面和「在原站打开」，点时间在新标签页打开带 `?t=` 的原页面。
+> - **扩展 1.4.0**：任何有视频的网页都显示「送入视频学习」（YouTube / B 站之外由 Dashbord 所在电脑上的 yt-dlp 识别），带上侧边栏已读到的页面字幕。
+> - **同步**：沿用 `video_inbox` 确定性 GUID，新增 `TestRSSSync_WebMediaConverges`（双设备离线添加同一 `web` 媒体 → 一条，二次同步 0 字节）。没有新增持久化字段。
+> - **真实站点验收（本机 yt-dlp 2026.12.06）**：TED 识别为 `TedTalk`、带字幕；`vimeo.com/<id>` 需登录，`player.vimeo.com` 可匿名识别（即上面的回退）。TED 字幕下载受本机网络影响（遇到过 SSL 中断），失败时界面显示原因，可改用语音转写。抖音、TikTok、X 未在真实站点验收（多数需要 cookies），不承诺可用。
+
 ### 7.4 验证与回归测试清单
 
 1. **自动化单元测试与双设备同步测试**：
@@ -809,6 +819,12 @@ extension/
    - 播客直链音频与 `platform=web` 条目双端离线添加后合并为同一条目，二次同步 **0 字节**；
    - 字幕翻译：模型返回缺段 / 乱序 / 非法 JSON 时按下标对齐、缺失段保留原文且 `done=0`，续译只补缺失段；原字幕变化后 `source_hash` 失效重译；译文写入**不**触发 `RecordSyncChange`；
    - 令牌：仅含 `collect:write` 的旧令牌调用 `DELETE /api/collect/items/{id}` 成功、调用 `/api/rss/media/study` 返回 `403`；`/api/token/self` 返回 `scopes` 与 `extension_version`。
+   > **核对结果（2026-12-14，阶段四完成后）**：上面的命令全部通过，`go test ./...` 50 个包通过。逐条核对时补了三处：
+   > - `TestWriteZip` 改为检查 manifest 引用的页面和 `PAGE_SCRIPTS` 里的每个脚本都被打包（新增的 `media.js`、侧边栏文件以后漏打包会直接失败）。`vendor/` 目录不存在（Defuddle 未引入），不检查。
+   > - **修了一个缺口**：扩展「视频」页记录的时间点存在 `meta.video`，「汇总划线为笔记」原先只认 `meta.highlight`，这些时间点不会按时间排在前面，也没有时间链接和画面。现在两种都认，`meta.video` 正文开头的 `[mm:ss]` 不再重复；测试覆盖排序、链接、画面和画面文件不被回收。
+   > - 令牌测试补上：只有 `collect:write` 的旧令牌调用 `/api/rss/media/study` 返回 403，「最近几集」两个接口只限面板，`/api/token/self` 返回 `scopes` 与 `extension_version`。字幕翻译测试补上「写入译文不产生同步待推送记录」。
+   > - 无头 Chrome 端到端三套：第三批 26/26、第三批补齐 17/17、阶段四 12/12。
+   > - **未做**：下面的扩展手动验收（Chrome 与 Edge 真机、从旧版升级的权限提示、真实站点上的 `alwaysOn`）需要人工在浏览器里完成。
 2. **扩展手动验收**（Chrome 与 Edge 各一遍）：
    - 从旧版扩展升级后，浏览器**不**提示新增权限、扩展未被停用；
    - 默认模式下：整页剪藏（4 个专用站点 + 普通文章）、选区划线、沉浸阅读、闪记、挑图均可用，重复点击不重复注入；

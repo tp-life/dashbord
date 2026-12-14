@@ -29,6 +29,7 @@ import { useAudioPlayer } from '../../shell/audio'
 import { EpisodePlayerCard } from '../../components/AudioDock'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { PodcastPicker } from './PodcastPicker'
+import { WebMediaPlayer, type WebMediaHandle } from './WebMediaPlayer'
 import { Dialog, Field } from '../../ui/forms'
 import { Card, EmptyState, Notice, Pill, SearchField, Segmented } from '../../ui/kit'
 import { articleTitle, quoteMarkdown, rssApi, videoApi, type ArticleDetail, type Feed, type RSSSettings, type VideoSubtitleSeg, type VideoSummary } from './api'
@@ -65,6 +66,7 @@ export function VideoReader({
   const videoPlayer = useVideoPlayer()
   const audioPlayer = useAudioPlayer()
   const nativeVideoRef = useRef<HTMLVideoElement | null>(null)
+  const webPlayerRef = useRef<WebMediaHandle | null>(null)
   const [transcribing, setTranscribing] = useState(false)
   const { isLater, toggleLater } = useViewLater()
   const [article, setArticle] = useState<ArticleDetail | null>(null)
@@ -225,10 +227,17 @@ export function VideoReader({
   const mediaKey = article?.video_id || ''
   const nativeVideo = Boolean(article?.audio && article.media_kind === 'video' && mediaKey.startsWith('collect:'))
   const audioEntry = Boolean(article?.audio && !videoTrack && !nativeVideo)
+  // Generic sites through yt-dlp (§7.3.1): Vimeo / TED embeds, otherwise cover + link.
+  const webEntry = mediaKey.startsWith('web:')
 
   const seekTo = (sec: number) => {
     if (videoTrack) {
       videoPlayer.seekTo(sec, videoTrack)
+      return
+    }
+    if (webEntry) {
+      const msg = webPlayerRef.current?.seek(sec)
+      if (msg) notify(msg)
       return
     }
     if (nativeVideo && nativeVideoRef.current) {
@@ -422,6 +431,7 @@ export function VideoReader({
               <EpisodePlayerCard article={article} />
             </div>
           )}
+          {webEntry && <WebMediaPlayer article={article} ref={webPlayerRef} />}
           {nativeVideo && (
             <video
               ref={nativeVideoRef}
@@ -872,15 +882,15 @@ export function PasteVideoDialog({
       ) : (
         <div className="space-y-3">
           <p className="text-[12px] leading-relaxed text-muted">
-            支持 YouTube（watch / youtu.be / shorts）、B 站（BV 链接、b23.tv 短链）与音频直链（.mp3 / .m4a 等，可语音转写），无需先订阅即可学习并生成 AI 摘要。B 站需要登录才能看的字幕，可以在浏览器扩展里把页面字幕送过来。
+            支持 YouTube（watch / youtu.be / shorts）、B 站（BV 链接、b23.tv 短链）与音频直链（.mp3 / .m4a 等，可语音转写），无需先订阅即可学习并生成 AI 摘要。其他站点（TED、Vimeo、抖音、X 等）交给本机的 yt-dlp 识别：有字幕就取字幕，没有可以语音转写。B 站需要登录才能看的字幕，可以在浏览器扩展里把页面字幕送过来。
           </p>
-          <Field label="视频链接">
+          <Field label="链接">
             <input
               autoFocus
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && submit()}
-              placeholder="YouTube / B 站视频链接，或音频直链"
+              placeholder="视频或音频链接：YouTube、B 站、音频直链，或 yt-dlp 支持的其他站点"
               className="ui-input font-mono"
             />
           </Field>

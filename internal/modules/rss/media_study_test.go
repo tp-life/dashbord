@@ -58,6 +58,7 @@ func TestMediaStudy(t *testing.T) {
 	defer srv.Close()
 
 	st := openStore(t)
+	installFakeYtDlp(t, st) // plain pages go to yt-dlp last; never run the real one in tests
 	m := New(st)
 	m.AI = ai.New(st)
 	r := chi.NewRouter()

@@ -121,3 +121,46 @@ func TestRSSSync_StudyMediaConverges(t *testing.T) {
 		}
 	}
 }
+
+// Generic-site entries (platform=web, §7.3.1) added offline on both devices converge too.
+func TestRSSSync_WebMediaConverges(t *testing.T) {
+	ctx := context.Background()
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{RSS: true}
+	devA := newTestDevice(t, be, "A", mods)
+	devB := newTestDevice(t, be, "B", mods)
+	devA.eng.Register(adapters.NewRSSAdapter(devA.st))
+	devB.eng.Register(adapters.NewRSSAdapter(devB.st))
+
+	sm := store.StudyMedia{Platform: "web", MediaID: "vimeo:123", URL: "https://vimeo.com/123", Title: "Talk", Author: "Ann", DurationS: 95, MediaKind: "video"}
+	if _, err := devA.st.UpsertStudyMedia(sm); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.st.UpsertStudyMedia(sm); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []*testDevice{devA, devB, devA} {
+		if _, err := d.eng.RunSync(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, d := range map[string]*testDevice{"A": devA, "B": devB} {
+		feed, _ := d.st.EnsureVideoInboxFeed()
+		list, err := d.st.ListRSSArticles(store.RSSFilter{FeedID: feed.ID})
+		if err != nil || len(list) != 1 {
+			t.Fatalf("%s has %d entries (%v)", name, len(list), err)
+		}
+		if got := list[0]; got.VideoID != "web:vimeo:123" || got.MediaKind != "video" || got.DurationS != 95 || got.GUID != store.VideoGUID("web", "vimeo:123") {
+			t.Fatalf("entry on %s: %+v", name, got)
+		}
+	}
+	for _, d := range []*testDevice{devA, devB} {
+		rep, err := d.eng.RunSync(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s, ok := rep.Modules[store.SyncModRSS]; ok && (s.Pushed != 0 || s.Pulled != 0) {
+			t.Fatalf("second sync not empty: %+v", s)
+		}
+	}
+}

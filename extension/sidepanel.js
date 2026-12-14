@@ -634,7 +634,8 @@ async function pollVideo() {
     else markCurrentSub()
   }
   const url = (page && page.url) || (tab && tab.url) || ''
-  show($('video-study-box'), !!((video && video.platform) || AUDIO_URL.test(url)) && can('rss:subscribe'))
+  // Any page with a video: YouTube / B 站 directly, other sites through yt-dlp on the server (§7.3.1).
+  show($('video-study-box'), !!((video && video.found) || AUDIO_URL.test(url)) && can('rss:subscribe'))
 }
 
 function startVideoPolling(on) {
@@ -859,13 +860,13 @@ async function sendToStudy() {
   const hint = $('video-study-hint')
   try {
     const p = (await freshContext()) || { url: tab.url, title: tab.title }
-    if (video && video.platform && (!subs || subs.key !== subsKey())) {
+    if (video && video.found && (!subs || subs.key !== subsKey())) {
       btn.textContent = '读取页面字幕…'
       await loadSubs(true)
     }
-    const pageSubs = video && video.platform && subs && subs.key === subsKey() ? subs : null
+    const pageSubs = video && video.found && subs && subs.key === subsKey() ? subs : null
     btn.textContent = '发送中…'
-    const body = { url: p.url, title: video && video.platform ? '' : p.title || '' }
+    const body = { url: p.url, title: video && video.found ? '' : p.title || '' }
     if (pageSubs && pageSubs.segments.length) {
       body.subtitles = pageSubs.segments
       body.subtitle_lang = pageSubs.lang || ''

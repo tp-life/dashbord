@@ -161,7 +161,12 @@ func (m *Module) studyURL(ctx context.Context, raw string, in studyBody) (*store
 		return m.st.UpsertStudyMedia(store.StudyMedia{Platform: "audio", MediaID: audioMediaID(raw), URL: page, Title: title,
 			Author: strings.TrimSpace(in.Author), Image: image, DurationS: max(in.DurationS, 0), MediaKind: "audio", Audio: raw})
 	}
-	return nil, errors.New("暂不支持这个链接：可以学习 YouTube、B 站视频和音频直链（.mp3 / .m4a 等），以及收藏里的音视频文件")
+	// Any other site: let yt-dlp identify the media (§7.3.1).
+	art, err := m.studyWeb(ctx, raw, in)
+	if err != nil {
+		return nil, fmt.Errorf("无法学习这个链接：%w。YouTube、B 站、音频直链可直接学习，其他站点（TED、Vimeo、抖音、X 等）需要本机安装 yt-dlp", err)
+	}
+	return art, nil
 }
 
 // studyArticle turns a podcast episode into a study entry (a video article is already one).
@@ -302,6 +307,11 @@ func (m *Module) mediaFile(ctx context.Context, art *store.RSSArticle, vidKey, d
 	case art.Audio != "":
 		return m.downloadAudio(ctx, art.Audio, dir)
 	case platform == "youtube" || platform == "bilibili":
+		return m.ytDlpAudio(ctx, art.URL, dir)
+	case platform == "web":
+		if err := m.checkPublicURL(ctx, art.URL); err != nil {
+			return "", err
+		}
 		return m.ytDlpAudio(ctx, art.URL, dir)
 	}
 	return "", errors.New("找不到可以转写的音频")

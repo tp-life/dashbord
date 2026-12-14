@@ -102,8 +102,15 @@ func TestSynthesizeNote(t *testing.T) {
 	add(`{"kind":"text","url":"https://www.youtube.com/watch?v=abc","content":"later scene","source":"extension","meta":{"highlight":{"timestamp_s":754}}}`)
 	add(`{"kind":"text","url":"https://www.youtube.com/watch?v=abc","content":"early scene","source":"extension","meta":{"highlight":{"timestamp_s":5,"frame_sha256":"` + strings.Repeat("ef", 32) + `"}}}`)
 
+	// A time point from the extension's 视频 tab: meta.video, frame stored as the item's file.
+	vframe := strings.Repeat("a1", 32)
+	if err := m.st.RegisterCollectBlob(store.CollectBlob{SHA256: vframe, Size: 4, MIME: "image/webp", Name: "frame.webp", Local: true}); err != nil {
+		t.Fatal(err)
+	}
+	add(`{"kind":"text","url":"https://www.youtube.com/watch?v=abc","content":"[06:40] middle scene","file_sha256":"` + vframe + `","source":"extension","meta":{"video":{"timestamp_s":400.4,"url":"https://www.youtube.com/watch?v=abc&t=400s","platform":"youtube","frame_sha256":"` + vframe + `"}}}`)
+
 	out := call(t, h, http.MethodPost, "/collect/synthesize-note", `{"url":"https://youtube.com/watch?v=abc"}`, 200)
-	if out["count"].(float64) != 3 {
+	if out["count"].(float64) != 4 {
 		t.Fatalf("count = %v", out["count"])
 	}
 	md := notes.md
@@ -111,12 +118,18 @@ func TestSynthesizeNote(t *testing.T) {
 		t.Fatalf("header:\n%s", md)
 	}
 	pageID := page["item"].(map[string]any)["id"].(string)
-	if !strings.Contains(md, `data-collect="`+pageID+`"`) || !strings.Contains(md, "共 3 处") {
+	if !strings.Contains(md, `data-collect="`+pageID+`"`) || !strings.Contains(md, "共 4 处") {
 		t.Fatalf("page card / count:\n%s", md)
 	}
-	early, late, plain := strings.Index(md, "early scene"), strings.Index(md, "later scene"), strings.Index(md, "plain highlight")
-	if !(early < late && late < plain) {
-		t.Fatalf("order early=%d late=%d plain=%d:\n%s", early, late, plain, md)
+	early, middle, late, plain := strings.Index(md, "early scene"), strings.Index(md, "middle scene"), strings.Index(md, "later scene"), strings.Index(md, "plain highlight")
+	if !(early < middle && middle < late && late < plain) {
+		t.Fatalf("order early=%d middle=%d late=%d plain=%d:\n%s", early, middle, late, plain, md)
+	}
+	if !strings.Contains(md, "> **[6:40](https://www.youtube.com/watch?t=400s&v=abc)**\n> middle scene\n> ![](/api/collect/blobs/"+vframe+")") {
+		t.Fatalf("video time point:\n%s", md)
+	}
+	if !m.st.CollectBlobReferenced(vframe) {
+		t.Fatal("time point frame must stay referenced (not GC'd)")
 	}
 	if !strings.Contains(md, "> **[12:34](https://www.youtube.com/watch?t=754s&v=abc)**") || !strings.Contains(md, "> ![](/api/collect/blobs/"+strings.Repeat("ef", 32)+")") {
 		t.Fatalf("time marks:\n%s", md)

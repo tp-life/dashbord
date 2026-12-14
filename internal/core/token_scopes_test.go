@@ -1,11 +1,13 @@
 package core_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"dashbord/extension"
 	"dashbord/internal/core"
 	"dashbord/internal/store"
 
@@ -79,6 +81,9 @@ func TestScopedTokens(t *testing.T) {
 		// The rss module is not mounted here: 404 means the token passed the scope check.
 		{"rss token sends a link to 转写学习", http.MethodPost, "/api/rss/media/study", rssTok, extOrigin, 404},
 		{"rss token uploads page subtitles", http.MethodPost, "/api/rss/articles/1/video/subtitles", rssTok, extOrigin, 404},
+		{"old collect token cannot use 转写学习", http.MethodPost, "/api/rss/media/study", ext, extOrigin, 403},
+		{"podcast picker stays panel-only", http.MethodGet, "/api/rss/media/podcasts", rssTok, extOrigin, 403},
+		{"episode list stays panel-only", http.MethodGet, "/api/rss/media/episodes?url=x", rssTok, extOrigin, 403},
 		{"speech-to-text stays panel-only", http.MethodPost, "/api/rss/articles/1/video/transcribe", rssTok, extOrigin, 403},
 		{"subtitle translation stays panel-only", http.MethodPost, "/api/rss/articles/1/video/translate", rssTok, extOrigin, 403},
 		{"other modules closed", http.MethodGet, "/api/probe", ext, "", 403},
@@ -95,5 +100,25 @@ func TestScopedTokens(t *testing.T) {
 		if got := try(c.method, c.path, c.tok, c.origin); got != c.want {
 			t.Errorf("%s: %s %s = %d, want %d", c.name, c.method, c.path, got, c.want)
 		}
+	}
+
+	// /api/token/self tells the extension its scopes and the bundled extension version.
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9527/api/token/self", nil)
+	req.Host = "127.0.0.1:9527"
+	req.Header.Set("Authorization", "Bearer "+notes)
+	req.Header.Set("Origin", extOrigin)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var self struct {
+		Name             string   `json:"name"`
+		Scopes           []string `json:"scopes"`
+		ExtensionVersion string   `json:"extension_version"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &self); err != nil || rec.Code != 200 {
+		t.Fatalf("self: %d %s", rec.Code, rec.Body.String())
+	}
+	if self.Name != "notes" || len(self.Scopes) != 2 || self.ExtensionVersion != extension.Version() || self.ExtensionVersion == "" {
+		t.Fatalf("self = %+v", self)
 	}
 }

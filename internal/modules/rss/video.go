@@ -562,6 +562,11 @@ func (m *Module) loadOrFetchSubtitles(ctx context.Context, art *store.RSSArticle
 		segs, lang, err = m.fetchYtDlpSubtitles(ctx, "https://www.youtube.com/watch?v="+vid)
 	case "audio", "collect":
 		return nil, "", "none", nil
+	case "web":
+		// Generic sites (§7.3.1): official subtitles through yt-dlp; none → speech-to-text.
+		if err = m.checkPublicURL(ctx, art.URL); err == nil {
+			segs, lang, err = m.fetchYtDlpSubtitles(ctx, art.URL)
+		}
 	case "bilibili":
 		segs, lang, err = m.fetchBilibiliSubtitles(ctx, vid, art.URL)
 		if err == nil && len(segs) == 0 {

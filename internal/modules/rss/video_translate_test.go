@@ -88,6 +88,16 @@ func TestTranslateResume(t *testing.T) {
 	if n, err := m.savePastedSubtitles("youtube:dQw4w9WgXcQ", pastedSubtitles{SubtitleLang: "en", Subtitles: []SubtitleSegment{{0, 1, "one"}, {1, 2, "two"}, {2, 3, "three"}}}); err != nil || n != 3 {
 		t.Fatal(n, err)
 	}
+	outboxBefore, err := st.CountSyncOutbox()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		// Translations are a regenerable cache (cache.db): nothing for sync to push.
+		if after, _ := st.CountSyncOutbox(); fmt.Sprint(after) != fmt.Sprint(outboxBefore) {
+			t.Errorf("translation recorded sync changes: %v → %v", outboxBefore, after)
+		}
+	}()
 	do := func(method, q string) (int, string) {
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(method, "/rss/articles/"+art.ID+"/video/translate"+q, nil))
