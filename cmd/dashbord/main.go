@@ -63,6 +63,7 @@ var defaultHomeOrder = []string{
 	"getting-started", // 开始使用清单：全部完成后前端不再渲染；隐藏状态随工作台布局（preferences）同步
 	"alerts",
 	"warnings",
+	"today-focus", // 今日专注：依附 schedule 模块，前端仅在 schedule 启用时渲染
 	"weekly-review",
 	"schedule",
 	"notes",
@@ -102,6 +103,7 @@ var defaultBlockFeature = map[string]string{
 	"codelab-reading": "codelab",
 	"github-inbox":    "devtools",
 	"collect-review":  "collect",
+	"today-focus":     "schedule",
 	"assets-recent":   "assets",
 	"assets-overview": "assets",
 }

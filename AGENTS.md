@@ -22,3 +22,14 @@
 6. **快照与整机备份往返**：同步完善适配器的 `ExportAll`、`ExportEntity`、`ApplyRemote`、`RestoreSnapshot`，确保模块时间点回滚与整机按模块恢复均可完整还原且不丢子数据。
 7. **实时刷新（SSE）与 UI 文案同步**：在 `internal/syncer/engine.go` 的 `emitModuleChanged` 发出对应刷新事件，并在前端模块监听刷新；同步更新 `web/src/components/SyncSettingsPanel.tsx`（`MODULE_META` 的包含/排除说明）。
 8. **同步回归测试**：在 `internal/syncer/adapters/*_test.go` 补充双设备模拟同步测试，至少覆盖：双向增删改同步、跨模块弱引用、离线并发冲突、二次同步 0 字节防回环、以及快照/整机备份恢复往返。
+
+## 2. 新增首页（工作台）组件必须前后端同时登记（强制）
+
+首页布局（排序、拖动、侧栏、宽度、隐藏）由后端 `/api/workspace/layout` 统一合并保存：`Merge` 只保留 `knownHome()` / `visibleHome()` 认识的块 ID，**未登记的 ID 会在保存时被静默丢弃**，表现为该组件在编辑模式下可以拖动，但保存或刷新后又回到默认位置（“今日专注”等多个组件都出现过此问题）。
+
+新增首页组件时，以下各项必须同时落实：
+
+1. **前端注册**：在 `web/src/workbench/HomeModule.tsx` 的 `blocks` 中 `map.set('<id>', …)`，并加入 `buildDefaultOrder` 的默认顺序。
+2. **后端登记（最容易遗漏）**：在 `cmd/dashbord/main.go` 的 `defaultHomeOrder` 中加入**完全相同的 `<id>`**，位置与前端默认顺序一致；需要默认放在右侧栏的同时加入 `defaultHomeSide`；依附于可选功能/模块的组件在 `defaultBlockFeature` 中登记所属 feature，使其随功能开关显隐；需要置顶的老布局补位块用 `SetLeadBlocks`。
+3. **验收**：进入首页编辑模式，对新组件分别执行拖动换位、拖入/拖出右侧栏、调整宽度、隐藏再恢复，**保存后刷新页面**确认布局保持；不得只验证编辑态下的拖动效果。
+4. **同步**：首页布局随 `preferences` 模块同步，新增块 ID 无需单独接入同步，但须确认第 1 节的归属判断（组件自身的数据按其业务模块处理）。
