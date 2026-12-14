@@ -5,7 +5,7 @@ import { emitSettingsChanged, moduleSettingsTab, useSettingsChanged, useShell } 
 import { useFeatures } from '../../shell/features'
 import { Field } from '../../ui/forms'
 import { Card, Notice } from '../../ui/kit'
-import { tokenApi, type APIToken } from '../../ui/apiTokens'
+import { extensionScopeLabel, tokenApi, type APIToken } from '../../ui/apiTokens'
 import { feedTitle, pushSlug, rssApi, type Feed } from '../../modules/rss/api'
 import { PushFeedAccess } from '../../modules/rss/PushFeed'
 import { ExtensionAccess } from '../../modules/collect/ExtensionAccess'
@@ -161,8 +161,8 @@ function scopeLabel(scope: string, feedBySlug: Map<string, Feed>): string {
     const f = feedBySlug.get(slug)
     return '推送源 · ' + (f ? feedTitle(f) : slug)
   }
-  if (scope === 'collect:write') return '写入收藏'
-  if (scope === 'rss:subscribe') return '订阅 RSS'
+  const ext = extensionScopeLabel(scope)
+  if (ext) return ext
   return scope
 }
 

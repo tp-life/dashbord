@@ -333,6 +333,31 @@ function NotesSettingsForm({ initial }: { initial: NotesSettings }) {
               ))}
             </div>
           </div>
+          <div className="space-y-3">
+            <div className="ui-label">每日笔记</div>
+            <Field label="目录名" hint="按日期自动创建的笔记放在这个页面下；留空为「每日笔记」">
+              <input
+                className="ui-input"
+                maxLength={60}
+                placeholder="每日笔记"
+                value={s.daily_folder_title || ''}
+                onChange={(e) => setS({ ...s, daily_folder_title: e.target.value })}
+              />
+            </Field>
+            <Field
+              label="闪记模板"
+              hint="浏览器扩展「闪记」追加到今日笔记时使用。可用变量：{{time}} {{date}} {{title}} {{url}} {{site}} {{quote}}（选中文字，自动变为引用）{{note}}；留空用内置模板"
+            >
+              <textarea
+                className="ui-input resize-y py-2 font-mono text-[12px]"
+                rows={4}
+                maxLength={2000}
+                placeholder={'### {{time}} · [{{title}}]({{url}})\n{{quote}}\n{{note}}'}
+                value={s.clip_template || ''}
+                onChange={(e) => setS({ ...s, clip_template: e.target.value })}
+              />
+            </Field>
+          </div>
           <RevisionStatsBox />
           <AIStatusCard />
         </div>

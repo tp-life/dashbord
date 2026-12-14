@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
@@ -711,6 +712,16 @@ func (m *Module) validateSettings(ns *store.NotesSettings, prev *store.NotesSett
 	}
 	if ns.Width != "wide" {
 		ns.Width = "normal"
+	}
+	ns.DailyFolderTitle = strings.TrimSpace(ns.DailyFolderTitle)
+	if utf8.RuneCountInString(ns.DailyFolderTitle) > 60 {
+		return errors.New("每日笔记目录名最多 60 字")
+	}
+	if strings.TrimSpace(ns.ClipTemplate) == "" || strings.TrimSpace(ns.ClipTemplate) == store.DefaultClipTemplate {
+		ns.ClipTemplate = ""
+	}
+	if utf8.RuneCountInString(ns.ClipTemplate) > 2000 {
+		return errors.New("闪记模板最多 2000 字")
 	}
 	switch ns.ImageStore.Type {
 	case store.ImageStoreLocal:

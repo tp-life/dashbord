@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"dashbord/extension"
 	"dashbord/internal/httpx"
 	"dashbord/internal/store"
 )
@@ -23,12 +24,33 @@ type scopedRoute struct {
 
 var scopedRoutes = []scopedRoute{
 	{http.MethodGet, regexp.MustCompile(`^/api/token/self$`), "*"},
+
+	// 收藏: items, excerpts / highlights, snapshots, files (browser extension).
 	{http.MethodPost, regexp.MustCompile(`^/api/collect/items$`), store.ScopeCollectWrite},
 	{http.MethodPatch, regexp.MustCompile(`^/api/collect/items/[^/]+$`), store.ScopeCollectWrite},
+	{http.MethodDelete, regexp.MustCompile(`^/api/collect/items/[^/]+$`), store.ScopeCollectWrite},
 	{http.MethodPost, regexp.MustCompile(`^/api/collect/items/[^/]+/snapshot$`), store.ScopeCollectWrite},
 	{http.MethodGet, regexp.MustCompile(`^/api/collect/lookup$`), store.ScopeCollectWrite},
 	{http.MethodGet, regexp.MustCompile(`^/api/collect/tags$`), store.ScopeCollectWrite},
+	{http.MethodPost, regexp.MustCompile(`^/api/collect/blobs$`), store.ScopeCollectWrite},
+
+	// 阅读: subscribe to a feed found on a page.
 	{http.MethodPost, regexp.MustCompile(`^/api/rss/feeds$`), store.ScopeRSSSubscribe},
+
+	// 笔记: append to today's daily note, derive notes from collect items (never read notes).
+	{http.MethodGet, regexp.MustCompile(`^/api/notes/daily/status$`), store.ScopeNotesAppend},
+	{http.MethodPost, regexp.MustCompile(`^/api/notes/daily/append$`), store.ScopeNotesAppend},
+	{http.MethodPost, regexp.MustCompile(`^/api/collect/items/[^/]+/to-note$`), store.ScopeNotesAppend},
+	{http.MethodPost, regexp.MustCompile(`^/api/collect/synthesize-note$`), store.ScopeNotesAppend},
+
+	// 学习: candidate cards from a page.
+	{http.MethodGet, regexp.MustCompile(`^/api/practice/decks$`), store.ScopePracticeWrite},
+	{http.MethodPost, regexp.MustCompile(`^/api/practice/cards/generate$`), store.ScopePracticeWrite},
+	{http.MethodPost, regexp.MustCompile(`^/api/practice/cards$`), store.ScopePracticeWrite},
+
+	// 素材中心: import a collected image into the first writable source. Source / tag listings stay
+	// behind the panel session (they carry storage endpoints and access keys).
+	{http.MethodPost, regexp.MustCompile(`^/api/assets/from-collect/[^/]+$`), store.ScopeAssetsWrite},
 }
 
 func scopeForRoute(method, path string) string {
@@ -96,5 +118,6 @@ func (s *Server) handleTokenSelf(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("这个接口只接受接入令牌"))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"name": t.Name, "scopes": t.Scopes})
+	// extension_version lets the extension tell its user a newer build is bundled with this panel.
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"name": t.Name, "scopes": t.Scopes, "extension_version": extension.Version()})
 }

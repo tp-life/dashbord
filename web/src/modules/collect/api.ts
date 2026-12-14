@@ -255,6 +255,9 @@ export const collectApi = {
   deleteSnapshot: (id: string) => api(`/api/collect/items/${encodeURIComponent(id)}/snapshot`, { method: 'DELETE' }),
   toNote: (id: string, parentId = '') =>
     api<{ note: { id: string; title: string } }>(`/api/collect/items/${encodeURIComponent(id)}/to-note`, { method: 'POST', ...J({ parent_id: parentId }) }),
+  /** Gathers every highlight / excerpt saved for one page into a reading note (clipper §3.2-4). */
+  synthesizeNote: (url: string, parentId = '') =>
+    api<{ note: { id: string; title: string }; count: number }>('/api/collect/synthesize-note', { method: 'POST', ...J({ url, parent_id: parentId }) }),
   counts: () => api<CollectCounts>('/api/collect/counts'),
   review: (shuffle = false) => api<{ item: CollectItem | null }>(`/api/collect/review${shuffle ? '?shuffle=1' : ''}`),
   lookupURL: (url: string) => api<{ items: CollectItem[] }>(`/api/collect/lookup?url=${encodeURIComponent(url)}`),

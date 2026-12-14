@@ -1,6 +1,6 @@
 # 深度剪藏与网页伴学（Browser Clipper & Companion）· 设计方案
 
-> 状态：📝 设计定稿，待编码（2026-12-14；同日修订：补齐与 qiaomu-clipper 的功能缺口——双语字幕、统一「转写学习」入口与通用媒体解析；调整扩展权限策略、content script 加载方式、令牌自检与分阶段路线）
+> 状态：🚧 第一批（§7.1）已实现于 `feat/clipper`，第二、三批待编码（2026-12-14；同日修订：补齐与 qiaomu-clipper 的功能缺口——双语字幕、统一「转写学习」入口与通用媒体解析；调整扩展权限策略、content script 加载方式、令牌自检与分阶段路线）
 > 形态：升级零构建浏览器扩展 [`extension/`](../../extension) + 联动扩展现有「收藏（`collect`）」「阅读（`rss`）」「笔记（`notes`）」「学习（`practice`）」「素材中心（`assets`）」与「AI 服务（`ai`）」；不新增独立顶层侧栏模块，不新增首页工作台块，不新增独立同步模块。
 > 关联：[收藏](collect.md)、[视频笔记](video-notes.md)、[笔记增强](notes-history.md)、[学习](practice.md)、[素材中心](assets.md)、[每日智能规划](daily-planner.md)、[功能模块开关](module-switch.md)、[项目开发规则](../../AGENTS.md)。
 
@@ -275,15 +275,12 @@ var scopedRoutes = []scopedRoute{
     {http.MethodPost, regexp.MustCompile(`^/api/practice/cards/generate$`), store.ScopePracticeWrite},
     {http.MethodPost, regexp.MustCompile(`^/api/practice/cards$`), store.ScopePracticeWrite},
 
-    // 素材中心一键转存
-    {http.MethodGet, regexp.MustCompile(`^/api/assets/sources$`), store.ScopeAssetsWrite},
-    {http.MethodGet, regexp.MustCompile(`^/api/assets/tags$`), store.ScopeAssetsWrite},
-    {http.MethodGet, regexp.MustCompile(`^/api/assets/collections$`), store.ScopeAssetsWrite},
+    // 素材中心一键转存（不传 source_id 时落到第一个可写存储源）
     {http.MethodPost, regexp.MustCompile(`^/api/assets/from-collect/[^/]+$`), store.ScopeAssetsWrite},
 }
 ```
 
-> 注：现有白名单**没有** `DELETE /api/collect/items/{id}`，删除划线需要它，第一批即补上。字幕翻译（§3.7）与转写触发只在面板会话中开放，不进令牌白名单（会产生模型费用）。
+> 注：现有白名单**没有** `DELETE /api/collect/items/{id}`，删除划线需要它，第一批即补上。素材中心的存储源 / 标签 / 素材集列表**不对令牌开放**（列表含存储端点与 AccessKey）：`POST /api/assets/from-collect/{id}` 在未传 `source_id` 时自动使用第一个可写存储源，扩展因此不需要读取存储配置；以后若要在侧边栏选择存储源，再单独提供只含 `id`/`name` 的精简列表接口。`ai:companion` 与 `practice:write` 两个 scope 已在服务端登记，但面板签发界面在第二批功能上线前不提供勾选。字幕翻译（§3.7）与转写触发只在面板会话中开放，不进令牌白名单（会产生模型费用）。
 
 3. **令牌签发与自检**：令牌在「面板设置 › 接入令牌」页签发（[`APITokensPanel.tsx`](../../web/src/components/settings/APITokensPanel.tsx) 内嵌的 [`ExtensionAccess.tsx`](../../web/src/modules/collect/ExtensionAccess.tsx)），生成时按已启用模块默认勾选扩展 scope。扩展 options 页连接后调用 `GET /api/token/self`，对照各功能所需 scope 列出「已授权 / 缺少」，缺少时给出「去面板重新签发」链接，并在对应按钮上置灰说明，而不是在点击后才报 403。`/api/token/self` 同时返回服务端建议的扩展版本 `extension_version`，popup 与 options 发现本地 `manifest.version` 较旧时提示「下载新版扩展」。
 
@@ -729,7 +726,8 @@ extension/
    - 更新 [`NotesModule.tsx`](../../web/src/modules/notes/NotesModule.tsx) 与 [`SettingsDialog.tsx`](../../web/src/modules/notes/SettingsDialog.tsx)（侧栏「今日笔记」入口 + 每日笔记目录与闪记模板配置）。
 3. **浏览器扩展升级（第一批）**：
    - 更新 [`extension/embed.go`](../../extension/embed.go) 与 [`manifest.json`](../../extension/manifest.json)（改名「Dashbord」、版本递增；**本批不新增任何 host 权限**）；
-   - 新增 `extension/extractors/`（`twitter.js`、`wechat.js`、`zhihu.js`、`github.js`，经典脚本）；评估并决定是否引入 `vendor/defuddle.js`；
+   - 新增 `extension/extractors/`（`twitter.js`、`wechat.js`、`zhihu.js`、`github.js`，经典脚本）；`vendor/defuddle.js` 暂未引入（沉浸阅读的通用正文用轻量启发式，收藏快照仍由服务端 readability 兜底），按实际提取失败情况再决定；
+   - 页内脚本通过 service worker 代理调用 API（`dbd:api` 消息：令牌只在 service worker 中，且不受网页 CORS 限制）；
    - 新增 `extension/content.js` & `content.css`，**仅按需注入**（§5.4 默认模式）：Shadow DOM 页内沉浸阅读浮层、选区「划线 / 闪记」、`TextQuoteSelector` 划线创建、sidePanel 外的手动回显本页划线；
    - 升级 `popup`（增加「今日闪记」分段、版本过旧提示）、`options`（令牌 scope 自检）与 `background.js`（右键防盗链抓图存入收藏 / 直转素材中心、按需注入调度）。
 4. **页内常驻功能（第一批收尾）**：options 新增 `alwaysOn` 开关，授权 `<all_urls>` 后动态注册 content script，启用选区胶囊、重访自动高亮回显与三连击 `AAA`/`QQQ`/`HHH`/`III`；`disabledHosts` 管理。

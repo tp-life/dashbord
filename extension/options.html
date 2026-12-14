@@ -2,17 +2,17 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <title>Dashbord 收藏 · 设置</title>
+    <title>Dashbord 扩展 · 设置</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body class="options">
     <main>
-      <h1><img src="icons/icon-32.png" alt="" /> Dashbord 收藏 · 设置</h1>
+      <h1><img src="icons/icon-32.png" alt="" /> Dashbord 扩展 · 设置</h1>
 
       <section>
         <h2>连接</h2>
         <p class="muted">
-          在 Dashbord 打开「收藏 › 设置 › 浏览器扩展」，点「生成扩展令牌」，把面板地址和令牌填到这里。令牌只能收藏、查询收藏和订阅 RSS，不能访问面板的其他功能；不用时可以在面板里撤销。
+          在 Dashbord 打开「面板设置 › 接入令牌 › 浏览器扩展」，勾选需要的权限后点「生成扩展令牌」，把面板地址和令牌填到这里。令牌只能访问勾选的功能，不能登录面板；不用时可以在面板里撤销。
         </p>
         <label class="field">
           <span>Dashbord 地址</span>
@@ -26,13 +26,15 @@
           <button type="button" class="btn primary" id="save">保存并测试</button>
           <span id="status" class="muted"></span>
         </div>
+        <ul id="scopes" class="scopes" hidden></ul>
+        <p id="update" class="muted" hidden></p>
       </section>
 
       <section>
-        <h2>选项</h2>
+        <h2>收藏</h2>
         <label class="check">
           <input type="checkbox" id="snapshot" />
-          默认保存网页快照
+          默认保存网页快照（X、微信公众号、知乎、GitHub 用专门的提取规则保存干净正文）
         </label>
         <label class="check">
           <input type="checkbox" id="badge" />
@@ -41,11 +43,48 @@
       </section>
 
       <section>
+        <h2>页内常驻功能</h2>
+        <p class="muted">
+          默认只在你点扩展图标、右键菜单或快捷键时才访问当前页面。开启后扩展会在每个网页上运行：选中文字时出现「划线 / 闪记」浮条、重新打开网页时标出之前的划线、连按三次快捷键。需要授予「读取和更改所有网站上的数据」权限；页面内容只发往你自己的 Dashbord。
+        </p>
+        <label class="check">
+          <input type="checkbox" id="alwaysOn" />
+          开启页内常驻功能
+        </label>
+        <div id="resident">
+          <label class="check">
+            <input type="checkbox" id="selectionBar" />
+            选中文字时显示「划线 / 闪记」浮条
+          </label>
+          <label class="check">
+            <input type="checkbox" id="restoreHighlights" />
+            打开网页时标出之前保存的划线
+          </label>
+          <label class="check">
+            <input type="checkbox" id="tripleKeyEnabled" />
+            连按三次快捷键（输入框和编辑器里不会触发；留空表示不用）
+          </label>
+          <div class="keys">
+            <label>沉浸阅读 <input id="key-reader" maxlength="1" /></label>
+            <label>收藏整页 <input id="key-clip" maxlength="1" /></label>
+            <label>划线 <input id="key-highlight" maxlength="1" /></label>
+            <label>闪记 <input id="key-flashNote" maxlength="1" /></label>
+          </div>
+          <label class="field">
+            <span>在这些网站停用 <em class="muted">每行一个域名，如 figma.com（含子域名）</em></span>
+            <textarea id="disabledHosts" rows="3" placeholder="figma.com&#10;docs.google.com"></textarea>
+          </label>
+        </div>
+      </section>
+
+      <section>
         <h2>使用</h2>
         <ul class="muted">
-          <li>点扩展图标（<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>）：编辑标题、备注、标签后收藏；有选中文字时可以收藏为摘抄；页面提供 RSS 时可以一键订阅到阅读。</li>
+          <li>点扩展图标（<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>）：收藏整页或选中文字，切到「闪记」可以把想法追加到今日笔记；页面提供 RSS 时可以一键订阅到阅读。</li>
           <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>：不弹窗直接收藏当前页面（有选中文字时收藏为摘抄）。</li>
-          <li>右键菜单：收藏此页、收藏选中文字、收藏链接。</li>
+          <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>：页内沉浸阅读；<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd>：闪记。</li>
+          <li>右键菜单：收藏此页、沉浸阅读、划线、收藏选中文字、闪记、收藏链接、收藏图片或转存到素材中心。</li>
+          <li>点页面上的划线可以改颜色、写批注或删除；在 Dashbord 收藏详情里可以把同一网页的划线汇总成读书笔记。</li>
           <li>快捷键可以在 <code>chrome://extensions/shortcuts</code> 修改。</li>
         </ul>
       </section>

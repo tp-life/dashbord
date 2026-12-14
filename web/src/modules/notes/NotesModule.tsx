@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronRight, EyeOff, FilePlus2, FileText, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, Trash2, X } from 'lucide-react'
+import { CalendarDays, ChevronRight, EyeOff, FilePlus2, FileText, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, Trash2, X } from 'lucide-react'
 import { readHash, writeHash } from '../../shell/hash'
 import { ShellLayout } from '../../shell/Layout'
 import { moduleSettingsTab, useRegisterCommands, useRegisterSearch, useSettingsChanged, useShell, type CommandItem } from '../../shell/context'
@@ -475,6 +475,18 @@ export function NotesModule({ active }: { active: boolean }) {
     [notify],
   )
 
+  const openToday = useCallback(async () => {
+    const d = new Date()
+    const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    try {
+      const r = await notesApi.openDaily(date)
+      await load()
+      openNote(r.note_id)
+    } catch (e: any) {
+      notify('打开今日笔记失败：' + e.message, true)
+    }
+  }, [load, notify])
+
   const remove = useCallback(
     (n: Note) => {
       const descendants: string[] = []
@@ -553,6 +565,14 @@ export function NotesModule({ active }: { active: boolean }) {
         run: () => void create(),
       },
       {
+        id: 'notes.today',
+        category: '笔记',
+        title: '今日笔记',
+        icon: CalendarDays,
+        module: 'notes',
+        run: () => void openToday(),
+      },
+      {
         id: 'notes.settings',
         category: '笔记',
         title: '笔记主题与图床设置',
@@ -561,7 +581,7 @@ export function NotesModule({ active }: { active: boolean }) {
         run: openSettings,
       },
     ],
-    [create, openSettings],
+    [create, openSettings, openToday],
   )
   useRegisterCommands('notes', commands)
   useRegisterSearch('notes', async (query) => {
@@ -582,9 +602,14 @@ export function NotesModule({ active }: { active: boolean }) {
     <NoteSettingsContext.Provider value={settingsCtx}>
       <ShellLayout
         actions={
-          <button type="button" onClick={() => void create()} className="ui-btn ui-btn-primary w-full">
-            <Plus className="h-3.5 w-3.5" /> 新建页面
-          </button>
+          <div className="flex gap-1.5">
+            <button type="button" onClick={() => void create()} className="ui-btn ui-btn-primary min-w-0 flex-1">
+              <Plus className="h-3.5 w-3.5" /> 新建页面
+            </button>
+            <button type="button" onClick={() => void openToday()} className="ui-btn shrink-0" title="打开今天的每日笔记（浏览器扩展的闪记也追加到这里）">
+              <CalendarDays className="h-3.5 w-3.5" /> 今日
+            </button>
+          </div>
         }
         nav={<NotesPanel notes={notes} activeId={activeId} onCreate={(p) => void create(p)} />}
         footer={

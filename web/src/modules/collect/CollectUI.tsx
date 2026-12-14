@@ -8,6 +8,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Highlighter,
   Images,
   Loader2,
   NotebookPen,
@@ -810,6 +811,8 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
           <NoteField value={note} onChange={(v) => (markDirty(), setNote(v))} onToNote={enabled('notes') ? toNote : undefined} />
         </Field>
 
+        {item.url && <PageHighlights item={item} notesOn={enabled('notes')} />}
+
         {(derived.length > 0 || embeds.length > 0) && (
           <div>
             <div className="ui-label">关联笔记</div>
@@ -1161,6 +1164,93 @@ export function QuickCollectDialog({ req, onClose }: { req: QuickCollectRequest;
         )}
       </div>
     </Dialog>
+  )
+}
+
+// ---------------------------------------------------------------- same-page highlights
+
+const HIGHLIGHT_DOT: Record<string, string> = { yellow: '#facc15', green: '#4ade80', blue: '#60a5fa', purple: '#c084fc' }
+
+function highlightOf(it: CollectItem): { color?: string; timestamp_s?: number } | undefined {
+  const h = it.meta?.highlight
+  return h && typeof h === 'object' ? h : undefined
+}
+
+/** Every highlight / excerpt saved for the same page (url_norm), in reading order, with a button
+ * that gathers them into one reading note (docs/plans/clipper.md §3.2-4). */
+function PageHighlights({ item, notesOn }: { item: CollectItem; notesOn: boolean }) {
+  const { notify } = useShell()
+  const [marks, setMarks] = useState<CollectItem[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const load = useCallback(() => {
+    collectApi.lookupURL(item.url).then(
+      (r) => {
+        const list = r.items.filter((it) => it.kind === 'text')
+        const ts = (it: CollectItem) => highlightOf(it)?.timestamp_s ?? -1
+        list.sort((a, b) => {
+          const ta = ts(a)
+          const tb = ts(b)
+          if (ta >= 0 && tb >= 0) return ta - tb
+          if (ta >= 0 || tb >= 0) return ta >= 0 ? -1 : 1
+          return a.created_at.localeCompare(b.created_at)
+        })
+        setMarks(list)
+      },
+      () => setMarks([]),
+    )
+  }, [item.url])
+  useEffect(load, [load])
+  useLiveEvent((m) => {
+    if (m.type === 'collect.changed') load()
+  })
+  if (!marks || marks.length === 0 || (marks.length === 1 && marks[0].id === item.id)) return null
+  const synthesize = async () => {
+    setBusy(true)
+    try {
+      const r = await collectApi.synthesizeNote(item.url)
+      notify(`已汇总 ${r.count} 处划线为笔记「${r.note.title}」`, { link: { module: 'notes', tab: r.note.id }, actionLabel: '打开笔记' })
+    } catch (e: any) {
+      notify(`汇总失败：${e.message}`, true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div>
+      <div className="mb-1 flex items-center justify-between">
+        <span className="ui-label mb-0">同页划线与摘抄（{marks.length}）</span>
+        {notesOn && (
+          <button type="button" className="ui-btn ui-btn-sm" disabled={busy} onClick={synthesize}>
+            {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <NotebookPen className="h-3 w-3" />} 汇总为读书笔记
+          </button>
+        )}
+      </div>
+      <ul className="space-y-1.5">
+        {marks.map((m) => {
+          const h = highlightOf(m)
+          return (
+            <li key={m.id}>
+              <button
+                type="button"
+                className={`flex w-full gap-2 rounded-md border px-2.5 py-1.5 text-left text-[12.5px] hover:bg-surface-strong ${m.id === item.id ? 'border-tone-info-line' : 'border-hairline'}`}
+                onClick={() => m.id !== item.id && openCollectEdit(m.id)}
+              >
+                {h ? (
+                  <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full" style={{ background: HIGHLIGHT_DOT[h.color || 'yellow'] }} />
+                ) : (
+                  <Highlighter className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-soft" />
+                )}
+                <span className="min-w-0 flex-1">
+                  {h?.timestamp_s != null && <span className="mr-1 font-mono text-tone-info">{fmtDuration(h.timestamp_s)}</span>}
+                  <span className="line-clamp-3 text-body">{excerptPlain(m)}</span>
+                  {m.note && <span className="mt-0.5 block line-clamp-2 text-muted">{m.note}</span>}
+                </span>
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
   )
 }
 

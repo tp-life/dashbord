@@ -1,8 +1,21 @@
 // Shared helpers for the popup, the options page and the service worker.
 
+/** In-page feature defaults (docs/plans/clipper.md §2.6); all machine-local, never synced. */
+export const PAGE_DEFAULTS = {
+  alwaysOn: false, // page features resident on every page (needs the optional <all_urls> permission)
+  selectionBar: true,
+  restoreHighlights: true,
+  tripleKeyEnabled: true,
+  tripleKeys: { reader: 'a', clip: 'q', highlight: 'h', flashNote: 'i' },
+  disabledHosts: [],
+}
+
 export async function getConfig() {
-  const c = await chrome.storage.local.get(['base', 'token', 'snapshot', 'badge'])
-  return { base: (c.base || '').replace(/\/+$/, ''), token: c.token || '', snapshot: c.snapshot !== false, badge: !!c.badge }
+  const c = await chrome.storage.local.get(['base', 'token', 'snapshot', 'badge', ...Object.keys(PAGE_DEFAULTS)])
+  const out = { base: (c.base || '').replace(/\/+$/, ''), token: c.token || '', snapshot: c.snapshot !== false, badge: !!c.badge }
+  for (const [k, v] of Object.entries(PAGE_DEFAULTS)) out[k] = c[k] === undefined ? v : c[k]
+  out.tripleKeys = { ...PAGE_DEFAULTS.tripleKeys, ...(c.tripleKeys || {}) }
+  return out
 }
 
 export async function setConfig(patch) {
@@ -40,6 +53,33 @@ export async function api(path, { method = 'GET', body, cfg } = {}) {
   }
   if (!res.ok) throw new ApiError((data && data.error) || 'HTTP ' + res.status, res.status, data)
   return data
+}
+
+/** Uploads a file (Blob) to 收藏's content store; returns { blob: { sha256, name, mime, size }, kind }. */
+export async function apiUpload(blob, filename, { cfg } = {}) {
+  cfg = cfg || (await getConfig())
+  if (!cfg.base || !cfg.token) throw new ApiError('还没有设置 Dashbord 地址和接入令牌', 0)
+  const fd = new FormData()
+  fd.append('file', blob, filename || 'file')
+  let res
+  try {
+    res = await fetch(cfg.base + '/api/collect/blobs', { method: 'POST', headers: { Authorization: 'Bearer ' + cfg.token }, body: fd, credentials: 'omit' })
+  } catch {
+    throw new ApiError('连不上 Dashbord（' + cfg.base + '）', 0)
+  }
+  const data = await res.json().catch(() => null)
+  if (!res.ok) throw new ApiError((data && data.error) || 'HTTP ' + res.status, res.status, data)
+  return data
+}
+
+/** Scripts injected on demand (order matters: extractors first, content.js last). */
+export const PAGE_SCRIPTS = ['extractors/index.js', 'extractors/twitter.js', 'extractors/wechat.js', 'extractors/zhihu.js', 'extractors/github.js', 'content.js']
+
+/** Makes sure the extractors and content.js run in the tab (no-op when already there). */
+export async function ensureInjected(tabId) {
+  const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: () => !!(globalThis.__dashbord && globalThis.__dashbord.contentLoaded) })
+  if (r && r.result) return
+  await chrome.scripting.executeScript({ target: { tabId }, files: PAGE_SCRIPTS })
 }
 
 /**
@@ -93,6 +133,10 @@ export function capturePage(withHTML) {
     .map((l) => ({ url: abs(l.getAttribute('href')), title: (l.title || '').trim() }))
     .filter((f) => f.url)
   const html = withHTML ? document.documentElement.outerHTML : ''
+  // A site extractor (when injected) gives a clean body plus better title / author.
+  let ext = null
+  if (withHTML && globalThis.__dashbord && globalThis.__dashbord.runSiteExtractor) ext = globalThis.__dashbord.runSiteExtractor(document, location.href)
+  const extracted = ext && ext.extracted_html.length <= 5 * 1024 * 1024 ? ext : null
   return {
     url: location.href,
     title: (meta('meta[property="og:title"]') || document.title || '').trim(),
@@ -106,11 +150,15 @@ export function capturePage(withHTML) {
     published_at: meta('meta[property="article:published_time"]'),
     feeds: [...new Map(feeds.map((f) => [f.url, f])).values()].slice(0, 5),
     html: html.length <= 5 * 1024 * 1024 ? html : '',
+    extracted_html: extracted ? extracted.extracted_html : '',
+    extractor: extracted ? { adapter: extracted.adapter, title: extracted.title || '', author: extracted.author || '', published_at: extracted.published_at || '', cover: extracted.cover || '', description: extracted.description || '' } : null,
   }
 }
 
-/** Captures the active tab (needs activeTab, granted by the click / shortcut / menu). */
+/** Captures the active tab (needs activeTab, granted by the click / shortcut / menu). With HTML
+ * (a snapshot) the site extractors are injected first. */
 export async function captureTab(tabId, withHTML) {
+  if (withHTML) await ensureInjected(tabId).catch(() => {})
   const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: capturePage, args: [!!withHTML] })
   if (!r || !r.result) throw new Error('无法读取这个页面')
   return r.result
@@ -123,11 +171,12 @@ const VIDEO_RE = /^https?:\/\/((www|m)\.)?(youtube\.com\/watch|youtu\.be\/|bilib
 /** The 收藏 create body for a whole page. */
 export function pageItem(p, { note = '', tags = [], snapshot = false } = {}) {
   const meta = {}
-  for (const k of ['site', 'description', 'cover', 'favicon', 'author', 'published_at']) if (p[k]) meta[k] = p[k]
+  const x = p.extractor || {}
+  for (const k of ['site', 'description', 'cover', 'favicon', 'author', 'published_at']) if (x[k] || p[k]) meta[k] = x[k] || p[k]
   const video = VIDEO_RE.test(p.url)
   return {
     kind: video ? 'video' : 'link',
-    title: p.title,
+    title: p.title || x.title,
     url: p.url,
     content: (p.description || '').slice(0, 600),
     note,
@@ -137,6 +186,7 @@ export function pageItem(p, { note = '', tags = [], snapshot = false } = {}) {
     fetch_meta: video, // video id / duration come from the server's parser
     snapshot: snapshot && !video,
     page_html: snapshot && !video ? p.html : '',
+    extracted_html: snapshot && !video ? p.extracted_html || '' : '',
   }
 }
 
@@ -157,4 +207,30 @@ export function excerptItem(p, text, { note = '', tags = [] } = {}) {
 
 export function openPanel(cfg, hash = 'collect') {
   if (cfg.base) chrome.tabs.create({ url: cfg.base + '/#' + hash })
+}
+
+/** Local date / time for flash notes (the panel may run in another time zone). */
+export function localStamp(d = new Date()) {
+  const p = (n) => String(n).padStart(2, '0')
+  return { date: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`, time: `${p(d.getHours())}:${p(d.getMinutes())}` }
+}
+
+/** The scopes each feature needs, for the options page self-check. */
+export const FEATURE_SCOPES = [
+  { scope: 'collect:write', label: '收藏网页、摘抄、划线与图片' },
+  { scope: 'rss:subscribe', label: '订阅网页提供的 RSS' },
+  { scope: 'notes:append', label: '闪记到今日笔记、汇总划线为读书笔记' },
+  { scope: 'assets:write', label: '图片转存到素材中心' },
+]
+
+/** a < b for dotted versions. */
+export function olderVersion(a, b) {
+  const pa = String(a || '0').split('.').map(Number)
+  const pb = String(b || '0').split('.').map(Number)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] || 0
+    const y = pb[i] || 0
+    if (x !== y) return x < y
+  }
+  return false
 }

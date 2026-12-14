@@ -3,20 +3,31 @@ import { Copy, Download, KeyRound, Loader2, Plus, Trash2 } from 'lucide-react'
 import { formatTime } from '../../api'
 import { emitSettingsChanged, useSettingsChanged, useShell } from '../../shell/context'
 import { copyText } from '../../ui/clipboard'
+import { useFeatures } from '../../shell/features'
 import { Card } from '../../ui/kit'
-import { tokenApi, type APIToken } from '../../ui/apiTokens'
-
-const EXT_SCOPES = ['collect:write', 'rss:subscribe']
+import { EXTENSION_SCOPES, extensionScopeLabel, tokenApi, type APIToken } from '../../ui/apiTokens'
 
 /**
- * 收藏 › 设置 › 浏览器扩展: download the bundled extension and mint the scoped token it uses
- * (collect:write + rss:subscribe). Tokens are local to this device and never synced.
+ * 设置 › 接入令牌 › 浏览器扩展: download the bundled extension and mint the scoped token it uses.
+ * The scopes default to the ones whose modules are enabled (docs/plans/clipper.md §2.5); tokens are
+ * local to this device and never synced.
  */
 export function ExtensionAccess() {
   const { notify, confirm } = useShell()
+  const { enabled } = useFeatures()
   const [tokens, setTokens] = useState<APIToken[] | null>(null)
   const [secret, setSecret] = useState('')
   const [busy, setBusy] = useState(false)
+  const available = EXTENSION_SCOPES.filter((s) => !s.later && (s.scope === 'collect:write' || enabled(s.feature)))
+  const [picked, setPicked] = useState<Set<string> | null>(null)
+  const scopes = picked ?? new Set(available.map((s) => s.scope))
+  const toggle = (scope: string) => {
+    const next = new Set(scopes)
+    if (next.has(scope)) next.delete(scope)
+    else next.add(scope)
+    next.add('collect:write')
+    setPicked(next)
+  }
   const load = useCallback(
     () =>
       tokenApi.list().then(
@@ -35,7 +46,7 @@ export function ExtensionAccess() {
   const create = async () => {
     setBusy(true)
     try {
-      const r = await tokenApi.create('浏览器扩展', EXT_SCOPES)
+      const r = await tokenApi.create('浏览器扩展', available.map((s) => s.scope).filter((s) => scopes.has(s)))
       setSecret(r.secret)
       emitSettingsChanged('tokens')
     } catch (e: any) {
@@ -62,7 +73,7 @@ export function ExtensionAccess() {
     })
 
   return (
-    <Card title="浏览器扩展" description="在 Chrome / Edge 里一键收藏网页、选中文字和链接，发现 RSS 时可以直接订阅到阅读。">
+    <Card title="浏览器扩展" description="在 Chrome / Edge 里收藏网页、划线摘抄、闪记到今日笔记、抓取图片，发现 RSS 时可以直接订阅到阅读。">
       <div className="space-y-3 text-[12.5px]">
         <ol className="list-decimal space-y-1 pl-5 text-body">
           <li>
@@ -75,7 +86,7 @@ export function ExtensionAccess() {
             打开 <code className="rounded bg-surface-strong px-1">chrome://extensions</code>，开启右上角「开发者模式」，点「加载已解压的扩展程序」，选择解压出的
             <code className="rounded bg-surface-strong px-1">dashbord-extension</code> 文件夹。
           </li>
-          <li>生成下面的扩展令牌，和面板地址一起填进扩展的设置页。</li>
+          <li>生成下面的扩展令牌，和面板地址一起填进扩展的设置页。扩展更新时重新下载解压覆盖原文件夹，再在扩展页点「重新加载」。</li>
         </ol>
         <div className="flex items-center gap-2">
           <span className="w-16 shrink-0 text-muted">面板地址</span>
@@ -97,11 +108,28 @@ export function ExtensionAccess() {
         )}
         <div>
           <div className="mb-1.5 flex items-center justify-between">
-            <span className="font-medium text-ink">扩展令牌（只能收藏和订阅；仅本机有效，不会同步）</span>
+            <span className="font-medium text-ink">扩展令牌（只开放勾选的权限；仅本机有效，不会同步）</span>
             <button type="button" className="ui-btn ui-btn-sm" onClick={create} disabled={busy}>
               {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
               生成扩展令牌
             </button>
+          </div>
+          <div className="mb-2 grid gap-1 sm:grid-cols-2">
+            {available.map((s) => (
+              <label key={s.scope} className="flex items-start gap-2 rounded px-1 py-0.5 hover:bg-surface-strong" title={s.hint}>
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={scopes.has(s.scope)}
+                  disabled={s.scope === 'collect:write'}
+                  onChange={() => toggle(s.scope)}
+                />
+                <span>
+                  <span className="text-body">{s.label}</span>
+                  <span className="block text-[11.5px] text-muted-soft">{s.hint}</span>
+                </span>
+              </label>
+            ))}
           </div>
           {tokens && tokens.length > 0 && (
             <ul className="divide-y divide-hairline rounded-md border border-hairline">
@@ -114,6 +142,13 @@ export function ExtensionAccess() {
                     </div>
                     <div className="text-muted-soft">
                       创建于 {formatTime(t.created_at)} · {t.last_used_at ? '最近使用 ' + formatTime(t.last_used_at) : '从未使用'}
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap gap-1">
+                      {t.scopes.map((sc) => (
+                        <span key={sc} className="rounded bg-surface-strong px-1.5 text-[11px] text-muted">
+                          {extensionScopeLabel(sc) ?? sc}
+                        </span>
+                      ))}
                     </div>
                   </div>
                   <button type="button" className="ui-btn ui-btn-sm text-tone-error" title="撤销" onClick={() => revoke(t)}>

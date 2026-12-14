@@ -1,4 +1,4 @@
-import { api, getConfig, setConfig } from './lib.js'
+import { FEATURE_SCOPES, api, getConfig, olderVersion, setConfig } from './lib.js'
 
 const $ = (id) => document.getElementById(id)
 
@@ -7,12 +7,70 @@ function status(msg, ok) {
   $('status').className = ok === undefined ? 'muted' : ok ? 'ok-text' : 'err-text'
 }
 
+/** Lists which features the token allows (docs/plans/clipper.md §2.5-3). */
+function showScopes(me, base) {
+  const scopes = me.scopes || []
+  const list = $('scopes')
+  list.textContent = ''
+  for (const f of FEATURE_SCOPES) {
+    const li = document.createElement('li')
+    const ok = scopes.includes(f.scope)
+    li.className = ok ? 'ok' : 'no'
+    li.textContent = f.label + (ok ? '' : '（令牌没有这项权限，需要在面板重新生成）')
+    list.append(li)
+  }
+  list.hidden = false
+  const mine = chrome.runtime.getManifest().version
+  const up = $('update')
+  up.hidden = !(me.extension_version && olderVersion(mine, me.extension_version))
+  if (!up.hidden) {
+    up.textContent = `当前扩展 ${mine}，Dashbord 自带 ${me.extension_version}：`
+    const a = document.createElement('a')
+    a.className = 'link'
+    a.href = base + '/api/collect/extension.zip'
+    a.textContent = '下载新版'
+    up.append(a, '，解压覆盖原文件夹后在 chrome://extensions 点「重新加载」。')
+  }
+}
+
+function renderResident(on) {
+  for (const el of $('resident').querySelectorAll('input, textarea')) el.disabled = !on
+  $('resident').style.opacity = on ? '' : '0.55'
+}
+
 async function main() {
   const cfg = await getConfig()
   $('base').value = cfg.base
   $('token').value = cfg.token
   $('snapshot').checked = cfg.snapshot
   $('badge').checked = cfg.badge && (await chrome.permissions.contains({ permissions: ['tabs'] }))
+  const granted = await chrome.permissions.contains({ origins: ['<all_urls>'] })
+  $('alwaysOn').checked = cfg.alwaysOn && granted
+  renderResident($('alwaysOn').checked)
+  for (const k of ['selectionBar', 'restoreHighlights', 'tripleKeyEnabled']) {
+    $(k).checked = cfg[k]
+    $(k).onchange = () => setConfig({ [k]: $(k).checked })
+  }
+  for (const k of Object.keys(cfg.tripleKeys)) {
+    const input = $('key-' + k)
+    input.value = cfg.tripleKeys[k]
+    input.onchange = async () => {
+      const v = input.value.trim().toLowerCase()
+      if (v && !/^[a-z0-9]$/.test(v)) {
+        input.value = cfg.tripleKeys[k]
+        return
+      }
+      cfg.tripleKeys[k] = v
+      await setConfig({ tripleKeys: cfg.tripleKeys })
+    }
+  }
+  $('disabledHosts').value = (cfg.disabledHosts || []).join('\n')
+  $('disabledHosts').onchange = () =>
+    setConfig({
+      disabledHosts: [...new Set($('disabledHosts').value.split(/[\s,，]+/).map((h) => h.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '')).filter(Boolean))],
+    })
+
+  if (cfg.base && cfg.token) api('/api/token/self', { cfg }).then((me) => showScopes(me, cfg.base), () => {})
 
   $('save').onclick = async () => {
     let base = $('base').value.trim().replace(/\/+$/, '').replace(/\/#.*$/, '')
@@ -24,9 +82,8 @@ async function main() {
     try {
       const me = await api('/api/token/self', { cfg: { base, token } })
       await setConfig({ base, token })
-      const scopes = me.scopes || []
-      const missing = ['collect:write', 'rss:subscribe'].filter((s) => !scopes.includes(s))
-      status(`已连接（令牌「${me.name}」）${missing.length ? '，缺少权限：' + missing.join('、') : ''}`, true)
+      status(`已连接（令牌「${me.name}」）`, true)
+      showScopes(me, base)
     } catch (e) {
       status('连接失败：' + e.message, false)
     }
@@ -37,13 +94,25 @@ async function main() {
     const want = $('badge').checked
     if (want) {
       // Must be requested from the click itself (user gesture).
-      const granted = await chrome.permissions.request({ permissions: ['tabs'] })
-      $('badge').checked = granted
-      await setConfig({ badge: granted })
+      const ok = await chrome.permissions.request({ permissions: ['tabs'] })
+      $('badge').checked = ok
+      await setConfig({ badge: ok })
     } else {
       await setConfig({ badge: false })
       await chrome.permissions.remove({ permissions: ['tabs'] }).catch(() => {})
     }
+  }
+  $('alwaysOn').onchange = async () => {
+    const want = $('alwaysOn').checked
+    if (want) {
+      const ok = await chrome.permissions.request({ origins: ['<all_urls>'] })
+      $('alwaysOn').checked = ok
+      await setConfig({ alwaysOn: ok })
+    } else {
+      await setConfig({ alwaysOn: false })
+      await chrome.permissions.remove({ origins: ['<all_urls>'] }).catch(() => {})
+    }
+    renderResident($('alwaysOn').checked)
   }
 }
 

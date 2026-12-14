@@ -179,6 +179,8 @@ export const lockApi = {
 }
 
 export const notesApi = {
+  /** Opens (creating when missing) the daily note for date, YYYY-MM-DD in local time. */
+  openDaily: (date: string) => api<{ note_id: string; date: string }>('/api/notes/daily/open', { method: 'POST', body: JSON.stringify({ date }) }),
   list: (q = '') => api<{ notes: Note[] }>(`/api/notes${q ? `?q=${encodeURIComponent(q)}` : ''}`).then((r) => r.notes),
   get: (id: string) => api<Note>(`/api/notes/${id}`, { headers: unlockHeaders(id) }),
   setAIExclude: (id: string, exclude: boolean) =>
@@ -267,6 +269,10 @@ export interface NotesSettings {
   theme: string
   code_theme: string
   width: 'normal' | 'wide'
+  /** Daily notes parent page title ('' = 每日笔记). */
+  daily_folder_title?: string
+  /** Flash-note template appended to the daily note ('' = built-in). */
+  clip_template?: string
   image_store: ImageStore
   has_secret?: boolean
 }

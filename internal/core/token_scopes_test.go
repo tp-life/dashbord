@@ -23,6 +23,9 @@ func (collectProbe) Mount(r chi.Router) {
 	r.Get("/collect/lookup", ok)
 	r.Delete("/collect/items/{id}", ok)
 	r.Post("/rss/feeds", ok)
+	r.Post("/notes/daily/append", ok)
+	r.Get("/notes/{id}", ok)
+	r.Post("/collect/synthesize-note", ok)
 	r.Get("/probe", ok)
 }
 
@@ -35,6 +38,7 @@ func TestScopedTokens(t *testing.T) {
 	h := core.New(st, collectProbe{}).Router()
 	_, ext, _ := st.CreateAPIToken("ext", []string{store.ScopeCollectWrite})
 	_, push, _ := st.CreateAPIToken("push", []string{"inbound:x"})
+	_, notes, _ := st.CreateAPIToken("notes", []string{store.ScopeCollectWrite, store.ScopeNotesAppend})
 
 	try := func(method, path, tok, origin string) int {
 		req := httptest.NewRequest(method, "http://127.0.0.1:9527"+path, strings.NewReader("{}"))
@@ -59,7 +63,12 @@ func TestScopedTokens(t *testing.T) {
 		{"lookup with collect token", http.MethodGet, "/api/collect/lookup?url=x", ext, extOrigin, 200},
 		{"self", http.MethodGet, "/api/token/self", push, "", 200},
 		{"listing is not whitelisted", http.MethodGet, "/api/collect/items", ext, extOrigin, 403},
-		{"delete is not whitelisted", http.MethodDelete, "/api/collect/items/1", ext, extOrigin, 403},
+		{"delete an excerpt / highlight", http.MethodDelete, "/api/collect/items/1", ext, extOrigin, 200},
+		{"old token cannot append to daily note", http.MethodPost, "/api/notes/daily/append", ext, extOrigin, 403},
+		{"old token cannot synthesize a note", http.MethodPost, "/api/collect/synthesize-note", ext, extOrigin, 403},
+		{"notes token appends to daily note", http.MethodPost, "/api/notes/daily/append", notes, extOrigin, 200},
+		{"notes token synthesizes a note", http.MethodPost, "/api/collect/synthesize-note", notes, extOrigin, 200},
+		{"notes token cannot read notes", http.MethodGet, "/api/notes/abc", notes, extOrigin, 403},
 		{"other modules closed", http.MethodGet, "/api/probe", ext, "", 403},
 		{"token management closed", http.MethodGet, "/api/api-tokens", ext, "", 403},
 		{"missing scope", http.MethodPost, "/api/rss/feeds", ext, extOrigin, 403},

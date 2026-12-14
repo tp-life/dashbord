@@ -17,6 +17,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +43,9 @@ type PageTools interface {
 	ExtractPage(ctx context.Context, pageURL string) (string, error)
 	ExtractHTML(pageHTML, pageURL string) (string, error)
 	HTMLToMarkdown(fragment, pageURL string) string
+	// SanitizeHTML cleans a readable fragment the browser extension already extracted (site
+	// extractors), resolving relative URLs against pageURL.
+	SanitizeHTML(fragment, pageURL string) string
 	ClientFor(ctx context.Context, rawURL string) *http.Client
 }
 
@@ -142,6 +146,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/items/{id}/snapshot", m.handleSaveSnapshot)
 		r.Delete("/items/{id}/snapshot", m.handleDeleteSnapshot)
 		r.Post("/items/{id}/to-note", m.handleToNote)
+		r.Post("/synthesize-note", m.handleSynthesizeNote)
 		r.Post("/items/{id}/merge", m.handleMergeInto)
 		r.Get("/items/{id}/rss-article", m.handleItemRSSArticle)
 		r.Get("/counts", m.handleCounts)
@@ -231,14 +236,26 @@ type createBody struct {
 	// ContentHTML is a formatted selection (text excerpts): stored as Markdown so links, emphasis,
 	// lists, code and images survive; meta.format = "markdown" tells the UI to render it.
 	ContentHTML string `json:"content_html"`
+	// ExtractedHTML is the readable body a site extractor in the extension pulled from the rendered
+	// page (X threads, WeChat, Zhihu, GitHub): sanitized and stored as is, skipping readability.
+	ExtractedHTML string `json:"extracted_html"`
 }
 
 // maxPageHTML caps a browser-captured page sent along with a save.
 const maxPageHTML = 6 << 20
 
-// snapshotBody returns the readable body for a snapshot: from captured HTML when given, else by
-// downloading the page.
-func (m *Module) snapshotBody(ctx context.Context, pageURL, pageHTML string) (string, error) {
+// minExtractedRunes is the plain-text length below which an extension-extracted body is treated as
+// a miss (falls back to readability), unless it carries an image.
+const minExtractedRunes = 20
+
+// snapshotBody returns the readable body for a snapshot: the extension's extracted body when it is
+// usable, else readability over the captured HTML, else by downloading the page.
+func (m *Module) snapshotBody(ctx context.Context, pageURL, pageHTML, extractedHTML string) (string, error) {
+	if strings.TrimSpace(extractedHTML) != "" {
+		if body := m.Pages.SanitizeHTML(extractedHTML, pageURL); usableExtracted(body) {
+			return body, nil
+		}
+	}
 	if strings.TrimSpace(pageHTML) != "" {
 		return m.Pages.ExtractHTML(pageHTML, pageURL)
 	}
@@ -247,7 +264,7 @@ func (m *Module) snapshotBody(ctx context.Context, pageURL, pageHTML string) (st
 
 func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 	var b createBody
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPageHTML+(1<<20))).Decode(&b); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*maxPageHTML+(1<<20))).Decode(&b); err != nil {
 		writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
 		return
 	}
@@ -291,7 +308,7 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if !existed && b.Snapshot && it.URL != "" && m.Pages != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-		if body, err := m.snapshotBody(ctx, it.URL, b.PageHTML); err == nil {
+		if body, err := m.snapshotBody(ctx, it.URL, b.PageHTML, b.ExtractedHTML); err == nil {
 			if m.st.SaveCollectSnapshot(it.ID, body) == nil {
 				m.localizeSnapshotAsync(it.ID, it.URL)
 			}
@@ -601,17 +618,19 @@ func (m *Module) handleSaveSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, fmt.Errorf("%w: 这条收藏没有可保存的网页", errBadRequest))
 		return
 	}
-	// Optional {"page_html": "..."}: the page as captured by the browser extension.
+	// Optional {"page_html": "...", "extracted_html": "..."}: the page as captured by the browser
+	// extension, and the body its site extractor pulled out.
 	var in struct {
-		PageHTML string `json:"page_html"`
+		PageHTML      string `json:"page_html"`
+		ExtractedHTML string `json:"extracted_html"`
 	}
 	if r.ContentLength != 0 {
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPageHTML+(1<<16))).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*maxPageHTML+(1<<16))).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
 			writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
 			return
 		}
 	}
-	if in.PageHTML == "" {
+	if in.PageHTML == "" && in.ExtractedHTML == "" {
 		if err := m.checkFetchable(r.Context(), it.URL); err != nil {
 			writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
 			return
@@ -619,7 +638,7 @@ func (m *Module) handleSaveSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
-	body, err := m.snapshotBody(ctx, it.URL, in.PageHTML)
+	body, err := m.snapshotBody(ctx, it.URL, in.PageHTML, in.ExtractedHTML)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadGateway, err)
 		return
@@ -931,3 +950,13 @@ func handleExtensionZip(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 	}
 }
+
+// usableExtracted reports whether an extension-extracted body has enough content to keep.
+func usableExtracted(body string) bool {
+	if strings.Contains(body, "<img") || strings.Contains(body, "<video") {
+		return true
+	}
+	return len([]rune(strings.TrimSpace(stripTagsRe.ReplaceAllString(body, " ")))) >= minExtractedRunes
+}
+
+var stripTagsRe = regexp.MustCompile(`<[^>]*>`)

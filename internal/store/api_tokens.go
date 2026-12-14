@@ -55,12 +55,24 @@ const (
 	ScopeCollectWrite = "collect:write"
 	// ScopeRSSSubscribe: subscribe to a feed found on a page (browser extension).
 	ScopeRSSSubscribe = "rss:subscribe"
+	// ScopeAICompanion: page / selection / image AI chat from the browser extension's side panel.
+	ScopeAICompanion = "ai:companion"
+	// ScopeNotesAppend: append to today's daily note and derive notes from collect items. It never
+	// grants reading or listing existing notes.
+	ScopeNotesAppend = "notes:append"
+	// ScopePracticeWrite: list decks, generate candidate cards and add cards.
+	ScopePracticeWrite = "practice:write"
+	// ScopeAssetsWrite: list asset sources / tags / collections and import a collected file.
+	ScopeAssetsWrite = "assets:write"
 )
+
+// ExtensionScopes are the scopes the browser extension may hold (docs/plans/clipper.md §2.5).
+var ExtensionScopes = []string{ScopeCollectWrite, ScopeRSSSubscribe, ScopeAICompanion, ScopeNotesAppend, ScopePracticeWrite, ScopeAssetsWrite}
 
 // ValidAPITokenScope reports whether scope is one the server understands.
 func ValidAPITokenScope(scope string) bool {
 	switch scope {
-	case "inbound:*", ScopeCollectWrite, ScopeRSSSubscribe:
+	case "inbound:*", ScopeCollectWrite, ScopeRSSSubscribe, ScopeAICompanion, ScopeNotesAppend, ScopePracticeWrite, ScopeAssetsWrite:
 		return true
 	}
 	if slug, ok := strings.CutPrefix(scope, "inbound:"); ok {
