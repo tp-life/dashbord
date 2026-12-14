@@ -609,6 +609,8 @@ export interface AuthStatus {
   password_enabled: boolean
   env_token_enabled: boolean
   auto_inspect_minutes: number
+  /** 项目 module: minutes between background git status checks of local repositories (0 = off). */
+  repo_refresh_minutes?: number
   /** Server profile without a password yet: log in with the setup token printed in the server log. */
   setup_required?: boolean
   /** The password cannot be cleared (server profile / non-loopback listen without DASHBORD_TOKEN). */

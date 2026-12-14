@@ -2213,7 +2213,12 @@ type panelStoredPayload struct {
 	PasswordHash       string `json:"password_hash"`
 	SessionSecret      string `json:"session_secret"`
 	AutoInspectMinutes int    `json:"auto_inspect_minutes"`
+	// RepoRefreshMinutes: 0 = unset (DefaultRepoRefreshMinutes), negative = disabled.
+	RepoRefreshMinutes int `json:"repo_refresh_minutes,omitempty"`
 }
+
+// DefaultRepoRefreshMinutes is the 项目 module's repository status check interval when unset.
+const DefaultRepoRefreshMinutes = 5
 
 func (s *Store) getPanelPayload() (panelStoredPayload, error) {
 	s.panelMu.Lock()
@@ -2306,7 +2311,19 @@ func (s *Store) GetPanelSettings(envTokenEnabled bool) (*PanelSettings, error) {
 		PasswordEnabled:    p.PasswordHash != "",
 		EnvTokenEnabled:    envTokenEnabled,
 		AutoInspectMinutes: p.AutoInspectMinutes,
+		RepoRefreshMinutes: effectiveRepoRefresh(p.RepoRefreshMinutes),
 	}, nil
+}
+
+func effectiveRepoRefresh(stored int) int {
+	switch {
+	case stored < 0:
+		return 0
+	case stored == 0:
+		return DefaultRepoRefreshMinutes
+	default:
+		return stored
+	}
 }
 
 func (s *Store) SavePanelSettings(in PanelSettingsInput, envTokenEnabled bool) (*PanelSettings, error) {
@@ -2338,6 +2355,17 @@ func (s *Store) SavePanelSettings(in PanelSettingsInput, envTokenEnabled bool) (
 			mins = 1440
 		}
 		p.AutoInspectMinutes = mins
+	}
+	if in.RepoRefreshMinutes != nil {
+		mins := *in.RepoRefreshMinutes
+		switch {
+		case mins <= 0:
+			p.RepoRefreshMinutes = -1
+		case mins > 1440:
+			p.RepoRefreshMinutes = 1440
+		default:
+			p.RepoRefreshMinutes = mins
+		}
 	}
 
 	if err := s.savePanelPayload(p); err != nil {

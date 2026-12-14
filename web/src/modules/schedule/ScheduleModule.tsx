@@ -20,8 +20,9 @@ import {
   Target,
 } from 'lucide-react'
 import { api } from '../../api'
+import { ScheduleFooterSettings } from './FooterSettings'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
-import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
+import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
 import { OPEN_REF_EVENT, openLink, useLiveEvent } from '../../shell/live'
 import { projectColor } from '../projects/visual'
@@ -567,7 +568,7 @@ export function ScheduleModule({ active }: { active: boolean }) {
           )}
         </>
       }
-      footer={<PanelSettingsFooter label="到点提醒写入通知中心" />}
+      footer={<ScheduleFooterSettings />}
     >
       <div className="ui-vivid space-y-5">
         <div className="flex flex-wrap items-end justify-between gap-4">

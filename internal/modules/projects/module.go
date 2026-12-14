@@ -26,7 +26,6 @@ import (
 )
 
 const (
-	refreshEvery = 5 * time.Minute
 	// staleDirty is how long uncommitted changes may sit before the workbench warns.
 	staleDirty = 72 * time.Hour
 	refreshPar = 4
@@ -76,18 +75,22 @@ type Module struct {
 	stopMu sync.Mutex
 	stop   chan struct{}
 	done   chan struct{}
+	// refreshCh carries a new repo status check interval (panel settings, minutes; 0 = off) to the
+	// running refresh loop.
+	refreshCh chan int
 }
 
 func New(st *store.Store) *Module {
 	return &Module{
-		st:     st,
-		busy:   map[string]string{},
-		Loc:    time.Local,
-		gh:     newGitHubClient(newGitHubAuth(st)),
-		ci:     ciCache{by: map[string]*ciState{}},
-		readme: readmeCache{by: map[string]*readmeCacheEntry{}},
-		runs:   scriptRuns{byID: map[string]*ScriptRun{}, list: map[string][]*ScriptRun{}},
-		clones: cloneManager{byID: map[string]*CloneTask{}},
+		st:        st,
+		busy:      map[string]string{},
+		Loc:       time.Local,
+		gh:        newGitHubClient(newGitHubAuth(st)),
+		ci:        ciCache{by: map[string]*ciState{}},
+		readme:    readmeCache{by: map[string]*readmeCacheEntry{}},
+		runs:      scriptRuns{byID: map[string]*ScriptRun{}, list: map[string][]*ScriptRun{}},
+		clones:    cloneManager{byID: map[string]*CloneTask{}},
+		refreshCh: make(chan int, 1),
 	}
 }
 
@@ -157,17 +160,52 @@ func (m *Module) Start() {
 		case <-time.After(5 * time.Second):
 		}
 		m.RefreshAll(context.Background())
-		t := time.NewTicker(refreshEvery)
-		defer t.Stop()
+		minutes := store.DefaultRepoRefreshMinutes
+		if ps, err := m.st.GetPanelSettings(false); err == nil {
+			minutes = ps.RepoRefreshMinutes
+		}
+		var t *time.Ticker
+		var tick <-chan time.Time
+		reset := func(min int) {
+			if t != nil {
+				t.Stop()
+				t, tick = nil, nil
+			}
+			if min > 0 {
+				t = time.NewTicker(time.Duration(min) * time.Minute)
+				tick = t.C
+			}
+		}
+		reset(minutes)
+		defer func() { reset(0) }()
 		for {
 			select {
 			case <-stop:
 				return
-			case <-t.C:
+			case min := <-m.refreshCh:
+				reset(min)
+			case <-tick:
 				m.RefreshAll(context.Background())
 			}
 		}
 	}()
+}
+
+// OnPanelSettings implements module.PanelSettingsListener: applies a changed repo check interval.
+func (m *Module) OnPanelSettings(ps *store.PanelSettings) {
+	select {
+	case m.refreshCh <- ps.RepoRefreshMinutes:
+	default:
+		// The loop is not running (or a change is already queued); Start reads the stored value.
+		select {
+		case <-m.refreshCh:
+		default:
+		}
+		select {
+		case m.refreshCh <- ps.RepoRefreshMinutes:
+		default:
+		}
+	}
 }
 
 // Stop halts background repo refresh and CI polling; Start may be called again later.

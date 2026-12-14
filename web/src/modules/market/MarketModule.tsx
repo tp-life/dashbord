@@ -26,7 +26,7 @@ import {
 } from 'lucide-react'
 import { useEscape } from '../../hooks/useEscape'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
-import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
+import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
 import { Notice, Page, PageHeader, RowMenu, Segmented } from '../../ui/kit'
 import { sortQuotes, type MarketSort } from '../../workbench/MarketWidgets'
@@ -56,6 +56,7 @@ import {
 import { AlertsPage, OverviewPage } from './Overview'
 import { ChangePill, IndexCell, KindTag, PriceSpark, SessionBadge, StarButton } from './parts'
 import { warningsApi } from '../warnings/api'
+import { MarketFooterSettings } from './FooterSettings'
 
 type MarketPage = Board | 'overview' | 'alerts'
 const VALID: readonly MarketPage[] = ['cn', 'hk', 'us', 'crypto', 'overview', 'alerts']
@@ -142,7 +143,7 @@ export function MarketModule({ active }: { active: boolean }) {
 
   if (!active) return null
   return (
-    <ShellLayout nav={<SidebarNav items={NAV} active={board} onSelect={setBoard} />} footer={<PanelSettingsFooter label="股指直连腾讯 · 币安 / OKX 在 proxyd 可用时经其代理" />}>
+    <ShellLayout nav={<SidebarNav items={NAV} active={board} onSelect={setBoard} />} footer={<MarketFooterSettings onOpenAlerts={() => setBoard('alerts')} />}>
       {board === 'overview' ? (
         <OverviewPage />
       ) : board === 'alerts' ? (

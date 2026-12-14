@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Cloud, FolderGit2, FolderOpen, FolderPlus, GitBranch, LayoutList, Loader2, Plus, RefreshCw, Zap } from 'lucide-react'
 import { deployTabKey, localTabKey, readHash, writeHash } from '../../shell/hash'
-import { PanelSettingsFooter, ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
+import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
 import { OPEN_REF_EVENT, OPEN_TASK_EVENT, useLiveEvent, type LiveTask } from '../../shell/live'
 import type { PlanFocus } from './PlanTab'
@@ -16,6 +16,7 @@ import { ServiceEditorModal, ServiceTypeBadge } from '../deploy/components/Servi
 import { ProjectDetail, TABS as DETAIL_TABS, type DetailTab } from './ProjectDetail'
 import { useModuleLabel } from '../../workbench/shared'
 import { ProjectAvatar, projectTone, TONE_STRIPE } from './visual'
+import { ProjectsFooterSettings } from './FooterSettings'
 
 const ALL = 'all'
 
@@ -366,7 +367,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
           </div>
         }
         nav={<SidebarNav items={nav} active={navActive} onSelect={pick} />}
-        footer={<PanelSettingsFooter label="仓库每 5 分钟检查 · 无 Agent 部署" extra={deploy.footerExtra} />}
+        footer={<ProjectsFooterSettings extra={deploy.footerExtra} refreshing={refreshing} onRefreshAll={() => void refreshAll()} onOpenOverview={() => pick('overview')} />}
       >
         <div className="ui-vivid">
         {back && (

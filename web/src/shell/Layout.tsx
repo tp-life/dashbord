@@ -1056,18 +1056,83 @@ export function ShellLayout({ actions, nav, footer, topbarExtra, bleed, children
   )
 }
 
-/** Panel footer line; opens the panel lock / auto-inspection settings. */
-export function PanelSettingsFooter({ label, extra }: { label: string; extra?: ReactNode }) {
-  const { openPanelSettings } = useShell()
+/**
+ * Module sidebar footer: a status line that opens a small popover with that module's own settings
+ * (rendered by the module), instead of the global settings dialog.
+ */
+export function ModuleFooterSettings({
+  label,
+  extra,
+  title,
+  children,
+}: {
+  label: ReactNode
+  extra?: ReactNode
+  /** Popover heading. */
+  title: string
+  children: (close: () => void) => ReactNode
+}) {
+  const [open, setOpen] = useState(false)
+  const btn = useRef<HTMLButtonElement | null>(null)
+  const pop = useRef<HTMLDivElement | null>(null)
+  const [pos, setPos] = useState({ left: 0, bottom: 0, width: 300 })
+  const { mounted, state } = usePresence(open, 120)
+  const close = useCallback(() => setOpen(false), [])
+  useEscape(open, close)
+
+  useEffect(() => {
+    if (!open || !btn.current) return
+    const place = () => {
+      const r = btn.current!.getBoundingClientRect()
+      const width = Math.min(320, window.innerWidth - 16)
+      setPos({ left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)), bottom: window.innerHeight - r.top + 6, width })
+    }
+    place()
+    const onDown = (e: Event) => {
+      const t = e.target as Node
+      if (pop.current?.contains(t) || btn.current?.contains(t)) return
+      setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    window.addEventListener('resize', place)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      window.removeEventListener('resize', place)
+    }
+  }, [open])
+
   return (
-    <button
-      type="button"
-      onClick={() => openPanelSettings()}
-      title="面板访问口令、后台巡检与开机启动设置"
-      className="-mx-1.5 flex w-[calc(100%+0.75rem)] items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left hover:bg-surface-strong hover:text-body"
-    >
-      <span className="truncate">{label}</span>
-      {extra}
-    </button>
+    <>
+      <button
+        ref={btn}
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        title={title}
+        className={`-mx-1.5 flex w-[calc(100%+0.75rem)] items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left hover:bg-surface-strong hover:text-body ${open ? 'bg-surface-strong text-body' : ''}`}
+      >
+        <span className="min-w-0 truncate">{label}</span>
+        <span className="flex shrink-0 items-center gap-1.5">
+          {extra}
+          <Settings className="h-3.5 w-3.5" />
+        </span>
+      </button>
+      {mounted &&
+        createPortal(
+          <div
+            ref={pop}
+            role="dialog"
+            aria-label={title}
+            data-state={state}
+            style={{ left: pos.left, bottom: pos.bottom, width: pos.width, transformOrigin: 'bottom left' }}
+            className="ui-pop ui-glass-menu fixed z-[70] max-h-[70dvh] overflow-y-auto rounded-xl border p-3 text-[12.5px] text-body shadow-xl"
+          >
+            <div className="mb-2 text-[13px] font-semibold text-ink">{title}</div>
+            {children(close)}
+          </div>,
+          document.body,
+        )}
+    </>
   )
 }

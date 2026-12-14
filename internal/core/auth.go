@@ -219,6 +219,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"password_enabled":     ps.PasswordEnabled,
 		"env_token_enabled":    ps.EnvTokenEnabled,
 		"auto_inspect_minutes": ps.AutoInspectMinutes,
+		"repo_refresh_minutes": ps.RepoRefreshMinutes,
 		// setup_required: log in with the setup token from the server log, then set a password.
 		"setup_required": s.setupTokenActive(),
 		// password_mandatory: the password cannot be cleared (server profile / public listen).
