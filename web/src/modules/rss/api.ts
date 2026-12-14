@@ -1,6 +1,6 @@
 import { api } from '../../api'
 
-export type FeedKind = 'rss' | 'qiaomu' | 'youtube' | 'bilibili' | 'video_inbox'
+export type FeedKind = 'rss' | 'qiaomu' | 'youtube' | 'bilibili' | 'video_inbox' | 'push'
 export type FullTextMode = 'auto' | 'always' | 'never'
 
 export interface Feed {
@@ -157,6 +157,8 @@ export const rssApi = {
   markdown: (id: string, version: ReadingVersion = 'original') => api<ArticleMarkdown>(`/api/rss/articles/${id}/markdown?version=${version}`),
   toNote: (id: string, version: ReadingVersion = 'original', parentId = '') =>
     api<{ id: string; title: string }>(`/api/rss/articles/${id}/to-note`, { method: 'POST', body: JSON.stringify({ version, parent_id: parentId }) }),
+  /** Delete a pushed article (push feeds only). */
+  removeArticle: (id: string) => api(`/api/rss/articles/${id}`, { method: 'DELETE' }),
   setState: (id: string, s: { read?: boolean; starred?: boolean; later?: boolean }) => api(`/api/rss/articles/${id}`, { method: 'PUT', body: JSON.stringify(s) }),
   fullText: (id: string) => api<{ body: string }>(`/api/rss/articles/${id}/fulltext`, { method: 'POST' }),
   version: (id: string, v: ReadingVersion) => api<VersionResult>(`/api/rss/articles/${id}/versions/${v}`),
@@ -284,4 +286,24 @@ export function quoteMarkdown(text: string, a: { title: string; url: string; fee
 
 export function openArticle(id: string, selection = 'all') {
   window.location.hash = `#rss/${selection}/${id}`
+}
+
+/** Push feeds (推送源): external programs write articles with a scoped API token. */
+export const PUSH_URL_PREFIX = 'push://'
+export const pushSlug = (f: Pick<Feed, 'kind' | 'url'>) => (f.kind === 'push' ? f.url.slice(PUSH_URL_PREFIX.length) : '')
+export const pushEndpoint = (slug: string) => `${window.location.origin}/api/inbound/v1/feeds/${slug}/items`
+
+export interface APIToken {
+  id: string
+  name: string
+  hint: string
+  scopes: string[]
+  created_at: string
+  last_used_at?: string
+}
+
+export const tokenApi = {
+  list: () => api<{ tokens: APIToken[] }>('/api/api-tokens').then((r) => r.tokens),
+  create: (name: string, scopes: string[]) => api<{ token: APIToken; secret: string }>('/api/api-tokens', { method: 'POST', body: JSON.stringify({ name, scopes }) }),
+  remove: (id: string) => api('/api/api-tokens/' + id, { method: 'DELETE' }),
 }

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, Bookmark, BookmarkCheck, BookOpen, Circle, CircleDot, ExternalLink, FileDown, Languages, Loader2, RotateCcw, Square, Star } from 'lucide-react'
+import { ArrowLeft, Bookmark, BookmarkCheck, BookOpen, Circle, CircleDot, ExternalLink, FileDown, Languages, Loader2, RotateCcw, Square, Star, Trash2 } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { useFeatures } from '../../shell/features'
 import { CollectButton } from '../collect/Button'
@@ -36,6 +36,7 @@ export function Reader({
   versions,
   onBodyReady,
   onOpenAISettings,
+  onDeleted,
 }: {
   id: string
   settings: RSSSettings
@@ -50,8 +51,10 @@ export function Reader({
   versions?: (a: ArticleDetail) => ReadingVersion[]
   onBodyReady?: (el: HTMLElement, a: ArticleDetail) => void
   onOpenAISettings?: () => void
+  /** A pushed article was deleted here. */
+  onDeleted?: (id: string) => void
 }) {
-  const { notify } = useShell()
+  const { notify, confirm } = useShell()
   const { isLater, toggleLater } = useViewLater()
   const collectOn = useFeatures().enabled('collect')
   const [a, setA] = useState<ArticleDetail | null>(null)
@@ -166,6 +169,24 @@ export function Reader({
       notify('操作失败：' + e.message, true)
     }
   }
+  const removePushed = () => {
+    if (!a) return
+    confirm({
+      title: `删除「${a.title}」？`,
+      description: '推送过来的文章删除后无法恢复，其他设备上也会一起删除。',
+      confirmLabel: '删除',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await rssApi.removeArticle(a.id)
+          notify('已删除')
+          onDeleted?.(a.id)
+        } catch (e: any) {
+          notify('删除失败：' + e.message, true)
+        }
+      },
+    })
+  }
   const refetch = async () => {
     if (!a) return
     setFetching(true)
@@ -245,7 +266,12 @@ export function Reader({
             <button type="button" className="ui-icon-btn" onClick={toggleRead} title={a.read ? '标为未读 (m)' : '标为已读 (m)'} aria-label={a.read ? '标为未读' : '标为已读'}>
               {a.read ? <Circle className="h-4 w-4" /> : <CircleDot className="h-4 w-4 text-primary" />}
             </button>
-            {a.url && (
+            {a.feed_kind === 'push' && (
+              <button type="button" className="ui-icon-btn" onClick={removePushed} title="删除这篇推送文章" aria-label="删除">
+                <Trash2 className="h-4 w-4" />
+              </button>
+            )}
+            {a.url && a.feed_kind !== 'push' && (
               <button type="button" className="ui-icon-btn" onClick={refetch} disabled={fetching} title="从原网页重新提取全文" aria-label="提取全文">
                 {fetching ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
               </button>

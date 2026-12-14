@@ -88,6 +88,11 @@ func (s *Server) Router() http.Handler {
 		r.Post("/auth/logout", s.handleAuthLogout)
 		r.Put("/settings/panel", s.handleSavePanelSettings)
 
+		// Scoped API tokens for external programs (machine-local, never synced)
+		r.Get("/api-tokens", s.handleListAPITokens)
+		r.Post("/api-tokens", s.handleCreateAPIToken)
+		r.Delete("/api-tokens/{id}", s.handleDeleteAPIToken)
+
 		for _, m := range s.Modules {
 			if um, ok := m.(module.UngatedMounter); ok {
 				um.MountUngated(r)

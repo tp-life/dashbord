@@ -566,7 +566,7 @@ func (s *Store) CreateRSSFeed(f RSSFeed) (*RSSFeed, error) {
 	if f.Kind == "" {
 		f.Kind = FeedKindRSS
 	}
-	if f.Kind != FeedKindRSS && f.Kind != FeedKindQiaomu && f.Kind != FeedKindYouTube && f.Kind != FeedKindBilibili && f.Kind != FeedKindVideoInbox {
+	if f.Kind != FeedKindRSS && f.Kind != FeedKindQiaomu && f.Kind != FeedKindYouTube && f.Kind != FeedKindBilibili && f.Kind != FeedKindVideoInbox && f.Kind != FeedKindPush {
 		return nil, fmt.Errorf("未知的订阅类型 %q", f.Kind)
 	}
 	f.URL = strings.TrimSpace(f.URL)
@@ -578,6 +578,9 @@ func (s *Store) CreateRSSFeed(f RSSFeed) (*RSSFeed, error) {
 	}
 	if !validFullText[f.FullText] {
 		return nil, errors.New("全文策略无效")
+	}
+	if f.Kind == FeedKindPush {
+		f.FullText = FullTextNever // pushed articles have no page to extract from
 	}
 	var err error
 	if f.Folder, err = cleanFolder(f.Folder); err != nil {
@@ -617,6 +620,9 @@ func (s *Store) UpdateRSSFeed(id string, p RSSFeedPatch) (*RSSFeed, error) {
 			return nil, errors.New("全文策略无效")
 		}
 		f.FullText = *p.FullText
+	}
+	if f.Kind == FeedKindPush {
+		f.FullText = FullTextNever
 	}
 	_, err = s.db.Exec(`UPDATE rss_feeds SET title=?, folder=?, full_text=? WHERE id=?`, f.Title, f.Folder, f.FullText, id)
 	if err != nil {
@@ -965,6 +971,12 @@ func (s *Store) GetRSSArticle(id string) (*RSSArticle, error) {
 	var fullErr string
 	if s.cacheDB != nil {
 		_ = s.cacheDB.QueryRow(`SELECT content_gz, full_content_gz, full_error FROM rss_article_bodies WHERE article_id=?`, id).Scan(&cGz, &fGz, &fullErr)
+	}
+	if a.FeedKind == FeedKindPush {
+		if body, ok := s.pushBody(id); ok {
+			a.Content = body
+			return &a, nil
+		}
 	}
 	if len(cGz) == 0 && len(fGz) == 0 && a.Starred {
 		_ = s.db.QueryRow(`SELECT content_gz, full_content_gz FROM rss_starred_snapshots WHERE article_id=?`, id).Scan(&cGz, &fGz)
@@ -1406,6 +1418,9 @@ func (s *Store) SyncUpsertRSSFeed(f RSSFeed) (*RSSFeed, error) {
 	}
 	if f.FullText == "" || !validFullText[f.FullText] {
 		f.FullText = FullTextAuto
+	}
+	if f.Kind == FeedKindPush {
+		f.FullText = FullTextNever
 	}
 	existing, err := s.FindRSSFeed(f.Kind, f.URL)
 	if err == nil {

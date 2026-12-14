@@ -609,6 +609,11 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
                 plugins?.onBodyReady?.(el, a)
               }}
               onOpenAISettings={() => openPanelSettings('ai')}
+              onDeleted={() => {
+                setActiveId('')
+                loadList()
+                loadFeeds()
+              }}
             />
             )
           ) : (

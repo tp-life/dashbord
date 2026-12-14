@@ -13,7 +13,9 @@ import (
 const rssReadSyncWindow = 30 * 24 * time.Hour
 
 // RSSAdapter syncs feeds (by natural key), reader settings, starred article snapshots,
-// view-later queue items (articles/podcasts/videos), and 30-day read states.
+// view-later queue items (articles/podcasts/videos), 30-day read states, and pushed articles
+// ("push_item": metadata + body of push-feed articles, which cannot be re-fetched from a source).
+// API tokens used to push are machine-bound and never synced.
 // Regular unstarred HTML bodies and AI caches are strictly excluded.
 // Read, Starred, and Later flags track independent field HLCs so offline concurrent edits never clobber each other!
 type RSSAdapter struct {
@@ -129,6 +131,20 @@ func (a *RSSAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]syncer
 		}
 	}
 
+	pushed, err := a.st.ListPushItemsForSync()
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range pushed {
+		raw, h := marshalAndHash(p)
+		out = append(out, syncer.ChangeRecord{
+			EntityType: "push_item",
+			EntityID:   articleNaturalID(store.FeedKindPush, p.FeedURL, p.GUID),
+			Hash:       h,
+			Payload:    raw,
+		})
+	}
+
 	if cfg, err := a.st.GetRSSSettings(); err == nil {
 		raw, _ := json.Marshal(cfg)
 		h, _ := syncer.CanonicalHash(cfg)
@@ -233,6 +249,41 @@ func (a *RSSAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, bas
 					}
 				}
 				return nil
+			},
+		})
+
+	case "push_item":
+		var p store.PushItemSync
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+		}
+		var local *store.PushItemSync
+		if rec.Deleted {
+			local = a.findPushItem(rec.EntityID) // a tombstone carries no payload
+		} else {
+			local, _ = a.st.FindPushItemForSync(p.FeedURL, p.GUID)
+		}
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModRSS, EntityType: "push_item", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				if local == nil {
+					return false, "", nil, "", nil
+				}
+				raw, h := marshalAndHash(*local)
+				return true, h, raw, local.Title, nil
+			},
+			RemoteLabel: func() string { return p.Title },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertPushItem(p)
+				return err == nil, err
+			},
+			DeleteLocal: func() error {
+				if local == nil {
+					return nil
+				}
+				return a.st.SyncDeletePushItem(local.FeedURL, local.GUID)
 			},
 		})
 
@@ -399,6 +450,23 @@ func (a *RSSAdapter) ApplyConflictPayload(_ context.Context, entityType, entityI
 		}
 		a.st.RecordSyncChange(store.SyncModRSS, "settings", "rss", false)
 		return nil
+	case "push_item":
+		if deleted {
+			if local := a.findPushItem(entityID); local != nil {
+				_ = a.st.SyncDeletePushItem(local.FeedURL, local.GUID)
+			}
+			a.st.RecordSyncChange(store.SyncModRSS, "push_item", entityID, true)
+			return nil
+		}
+		var p store.PushItemSync
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertPushItem(p); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModRSS, "push_item", articleNaturalID(store.FeedKindPush, p.FeedURL, p.GUID), false)
+		return nil
 	case "feed":
 		if deleted {
 			if feeds, err := a.st.ListRSSFeeds(); err == nil {
@@ -489,6 +557,18 @@ func (a *RSSAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeR
 			}
 		}
 	}
+	// Pushed articles next (bodies + metadata), so article states attach to complete rows.
+	for _, rec := range records {
+		if rec.Deleted || rec.EntityType != "push_item" {
+			continue
+		}
+		var p store.PushItemSync
+		if json.Unmarshal(rec.Payload, &p) == nil && a.st.SyncUpsertPushItem(p) == nil {
+			res.Restored++
+		} else {
+			res.Skipped++
+		}
+	}
 	for _, rec := range records {
 		if rec.Deleted || rec.EntityType != "article_state" {
 			continue
@@ -503,4 +583,13 @@ func (a *RSSAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeR
 		}
 	}
 	return res, nil
+}
+
+// findPushItem returns the local pushed article whose natural sync ID is entityID.
+func (a *RSSAdapter) findPushItem(entityID string) *store.PushItemSync {
+	p, err := a.st.FindPushItemBySyncID(entityID)
+	if err != nil {
+		return nil
+	}
+	return p
 }

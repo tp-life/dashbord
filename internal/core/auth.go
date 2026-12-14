@@ -195,6 +195,12 @@ func (s *Server) apiAuthMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// Inbound pushes authenticate with a scoped API token in their own handler (always, even
+		// when the panel has no password); the panel session is never accepted there.
+		if strings.HasPrefix(p, "/api/inbound/") {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if !s.isRequestAuthenticated(r) {
 			httpx.WriteJSON(w, http.StatusUnauthorized, map[string]any{
 				"error":         "需要验证面板访问口令",

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { AlertCircle, Bookmark, ChevronRight, Inbox, Layers, MoreHorizontal, Sparkles, Star, Video } from 'lucide-react'
+import { AlertCircle, Bookmark, ChevronRight, Inbox, Layers, MoreHorizontal, Sparkles, Star, Video, Webhook } from 'lucide-react'
 import { useViewLater } from '../../shell/later'
 import { feedTitle, selectionKey, type Feed, type Selection } from './api'
 
@@ -32,6 +32,7 @@ function useFolderOpen() {
 /** Feed avatar: the first character of the title (no third-party favicon service). */
 export function FeedIcon({ feed, className = 'h-4 w-4' }: { feed: Pick<Feed, 'kind' | 'title' | 'url'>; className?: string }) {
   if (feed.kind === 'qiaomu') return <Sparkles className={`${className} shrink-0 text-tone-warn`} strokeWidth={1.8} />
+  if (feed.kind === 'push') return <Webhook className={`${className} shrink-0 text-primary`} strokeWidth={1.8} />
   if (feed.kind === 'youtube' || feed.kind === 'bilibili' || feed.kind === 'video_inbox') {
     return <Video className={`${className} shrink-0 text-primary`} strokeWidth={1.8} />
   }

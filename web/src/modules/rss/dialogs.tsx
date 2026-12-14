@@ -4,10 +4,11 @@ import { useShell } from '../../shell/context'
 import { Dialog, Field } from '../../ui/forms'
 import { formatTime } from '../../api'
 import { NOTE_THEMES } from '../notes/theme'
-import { feedTitle, rssApi, type CatalogItem, type Feed, type FullTextMode, type QiaomuSource, type RSSSettings } from './api'
+import { feedTitle, pushSlug, rssApi, type CatalogItem, type Feed, type FullTextMode, type QiaomuSource, type RSSSettings } from './api'
+import { PushFeedAccess } from './PushFeed'
 import { VideoSearchPanel } from './VideoSearchPanel'
 
-type Tab = 'url' | 'video' | 'discover' | 'qiaomu' | 'opml'
+type Tab = 'url' | 'video' | 'discover' | 'qiaomu' | 'push' | 'opml'
 
 function FolderInput({ value, onChange, folders }: { value: string; onChange: (v: string) => void; folders: string[] }) {
   return (
@@ -94,6 +95,26 @@ export function SubscribeDialog({
     return (sources || []).filter((s) => (!srcCat || s.category === srcCat) && (!k || (s.name + ' ' + s.description + ' ' + s.id).toLowerCase().includes(k)))
   }, [sources, srcQ, srcCat])
 
+  // push feed
+  const [pushName, setPushName] = useState('')
+  const [slug, setSlug] = useState('')
+  const [pushed, setPushed] = useState<Feed | null>(null)
+  const slugOk = /^[a-z0-9][a-z0-9_-]{0,47}$/.test(slug)
+  const createPush = async () => {
+    setBusy(true)
+    setErr('')
+    try {
+      const f = await rssApi.subscribe({ kind: 'push', url: slug, title: pushName.trim(), folder })
+      notify('已创建推送源：' + feedTitle(f))
+      setPushed(f)
+      onAdded(f)
+    } catch (e: any) {
+      setErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   // opml
   const fileRef = useRef<HTMLInputElement | null>(null)
   const [opmlResult, setOpmlResult] = useState('')
@@ -144,6 +165,7 @@ export function SubscribeDialog({
     ['video', '搜视频 / 频道'],
     ['discover', '发现'],
     ['qiaomu', '乔木精选'],
+    ['push', '推送源'],
     ['opml', 'OPML'],
   ]
   const srcCats = [...new Set((sources || []).map((s) => s.category).filter(Boolean))]
@@ -163,6 +185,16 @@ export function SubscribeDialog({
             <button type="button" className="ui-btn ui-btn-primary" disabled={busy || !url.trim()} onClick={submitUrl}>
               {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               订阅
+            </button>
+          </>
+        ) : tab === 'push' && !pushed ? (
+          <>
+            <button type="button" className="ui-btn" onClick={onClose}>
+              取消
+            </button>
+            <button type="button" className="ui-btn ui-btn-primary" disabled={busy || !slugOk} onClick={createPush}>
+              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              创建
             </button>
           </>
         ) : (
@@ -208,6 +240,34 @@ export function SubscribeDialog({
           {err && <div className="rounded-md bg-tone-error-soft px-3 py-2 text-[12px] text-tone-error">{err}</div>}
         </>
       )}
+
+      {tab === 'push' &&
+        (pushed ? (
+          <PushFeedAccess slug={pushSlug(pushed)} title={feedTitle(pushed)} />
+        ) : (
+          <>
+            <p className="text-[12px] text-muted">
+              推送源不抓取网址，而是由外部程序（如 AI 每日要闻、脚本、爬虫）通过接口把文章写进来。创建后生成接入令牌交给程序使用；文章和正文会随阅读模块同步到其他设备。
+            </p>
+            <Field label="名称">
+              <input className="ui-input" autoFocus value={pushName} onChange={(e) => setPushName(e.target.value)} placeholder="AI 每日要闻" maxLength={300} />
+            </Field>
+            <Field label="标识" hint="出现在接口地址里，创建后不能修改。只能用小写字母、数字、- 和 _。">
+              <input
+                className="ui-input font-mono"
+                value={slug}
+                onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/\s+/g, '-'))}
+                onKeyDown={(e) => e.key === 'Enter' && slugOk && createPush()}
+                placeholder="ai-daily"
+                maxLength={48}
+              />
+            </Field>
+            <Field label="分组">
+              <FolderInput value={folder} onChange={setFolder} folders={folders} />
+            </Field>
+            {err && <div className="rounded-md bg-tone-error-soft px-3 py-2 text-[12px] text-tone-error">{err}</div>}
+          </>
+        ))}
 
       {tab === 'video' && (
         <VideoSearchPanel
@@ -347,6 +407,7 @@ export function FeedDialog({ feed, folders, onClose, onChanged, onRemoved }: { f
   const [mode, setMode] = useState<FullTextMode>(feed.full_text)
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const isPush = feed.kind === 'push'
   const save = async () => {
     setBusy(true)
     try {
@@ -372,8 +433,10 @@ export function FeedDialog({ feed, folders, onClose, onChanged, onRemoved }: { f
   }
   const remove = () =>
     confirm({
-      title: `取消订阅「${feedTitle(feed)}」？`,
-      description: `它的 ${feed.total} 篇文章会一起删除，包括收藏的文章。可以之后重新订阅，但阅读状态不会恢复。`,
+      title: `${isPush ? '删除推送源' : '取消订阅'}「${feedTitle(feed)}」？`,
+      description: isPush
+        ? `它的 ${feed.total} 篇文章会一起删除（其他设备也会删除），推送过来的正文无法恢复。令牌需要另外撤销。`
+        : `它的 ${feed.total} 篇文章会一起删除，包括收藏的文章。可以之后重新订阅，但阅读状态不会恢复。`,
       confirmLabel: '取消订阅',
       danger: true,
       onConfirm: async () => {
@@ -390,12 +453,12 @@ export function FeedDialog({ feed, folders, onClose, onChanged, onRemoved }: { f
 
   return (
     <Dialog
-      title="订阅设置"
+      title={isPush ? '推送源设置' : '订阅设置'}
       onClose={onClose}
       footer={
         <>
           <button type="button" className="ui-btn ui-btn-danger mr-auto" onClick={remove}>
-            <Trash2 className="h-3.5 w-3.5" /> 取消订阅
+            <Trash2 className="h-3.5 w-3.5" /> {isPush ? '删除推送源' : '取消订阅'}
           </button>
           <button type="button" className="ui-btn" onClick={onClose}>
             取消
@@ -413,6 +476,9 @@ export function FeedDialog({ feed, folders, onClose, onChanged, onRemoved }: { f
       <Field label="分组">
         <FolderInput value={folder} onChange={setFolder} folders={folders} />
       </Field>
+      {isPush ? (
+        <PushFeedAccess slug={pushSlug(feed)} title={feedTitle(feed)} />
+      ) : (
       <Field label="全文" hint={FULL_TEXT_OPTIONS.find((o) => o.value === mode)?.hint}>
         <select className="ui-select" value={mode} onChange={(e) => setMode(e.target.value as FullTextMode)}>
           {FULL_TEXT_OPTIONS.map((o) => (
@@ -422,6 +488,12 @@ export function FeedDialog({ feed, folders, onClose, onChanged, onRemoved }: { f
           ))}
         </select>
       </Field>
+      )}
+      {isPush ? (
+        <div className="rounded-md bg-surface px-3 py-2.5 text-[12px] text-muted">
+          推送源 <span className="font-mono text-body">{pushSlug(feed)}</span> · {feed.total} 篇，{feed.unread} 篇未读
+        </div>
+      ) : (
       <div className="space-y-1 rounded-md bg-surface px-3 py-2.5 text-[12px] text-muted">
         <div className="break-all">
           {feed.kind === 'qiaomu' ? '乔木频道：' : '地址：'}
@@ -445,6 +517,7 @@ export function FeedDialog({ feed, folders, onClose, onChanged, onRemoved }: { f
         </div>
         {feed.last_error && <div className="text-tone-error">抓取失败（连续 {feed.error_count} 次）：{feed.last_error}</div>}
       </div>
+      )}
     </Dialog>
   )
 }

@@ -18,6 +18,7 @@ import (
 )
 
 func (m *Module) Mount(r chi.Router) {
+	m.mountInbound(r)
 	r.Get("/rss/feeds", m.handleFeeds)
 	r.Post("/rss/feeds", m.handleSubscribe)
 	r.Put("/rss/feeds/{id}", m.handleUpdateFeed)
@@ -28,6 +29,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Get("/rss/later", m.handleLaterList)
 	r.Get("/rss/articles/{id}", m.handleArticle)
 	r.Put("/rss/articles/{id}", m.handleArticleState)
+	r.Delete("/rss/articles/{id}", m.handleDeleteArticle)
 	r.Post("/rss/articles/{id}/fulltext", m.handleFullText)
 	r.Get("/rss/articles/{id}/versions/{version}", m.handleVersion)
 	r.Post("/rss/mark-read", m.handleMarkRead)
@@ -132,6 +134,14 @@ func (m *Module) Subscribe(ctx context.Context, in subscribeReq) (*store.RSSFeed
 		}
 	case store.FeedKindBilibili:
 		return nil, errors.New("暂仅支持 YouTube 视频订阅")
+	case store.FeedKindPush:
+		// URL is the slug; articles arrive through /api/inbound, nothing to fetch now.
+		feed, err := m.st.CreatePushFeed(strings.TrimSpace(in.URL), f.Title, f.Folder)
+		if err != nil {
+			return nil, err
+		}
+		m.changed("新建推送源：" + feed.Title)
+		return feed, nil
 	case "", store.FeedKindRSS:
 		f.Kind = store.FeedKindRSS
 		if existing, err := m.st.FindRSSFeed(f.Kind, strings.TrimSpace(in.URL)); err == nil {
@@ -176,6 +186,9 @@ func (m *Module) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 	feed, err := m.Subscribe(ctx, in)
 	if err != nil {
 		code := http.StatusBadGateway
+		if in.Kind == store.FeedKindPush {
+			code = http.StatusBadRequest // validation only, no upstream involved
+		}
 		if errors.Is(err, store.ErrFeedExists) {
 			code = http.StatusConflict
 		}

@@ -256,6 +256,9 @@ func (m *Module) fetchDue() {
 	now := time.Now()
 	var due []store.RSSFeed
 	for _, f := range feeds {
+		if f.Kind == store.FeedKindPush || f.Kind == store.FeedKindVideoInbox {
+			continue // nothing to fetch; would otherwise announce a refresh every tick
+		}
 		if f.NextFetchAt == nil || !f.NextFetchAt.After(now) {
 			due = append(due, f)
 		}
@@ -337,6 +340,9 @@ func (m *Module) fetchFeed(ctx context.Context, f *store.RSSFeed) (int, error) {
 	var list []store.RSSArticle
 	var err error
 	switch f.Kind {
+	case store.FeedKindPush:
+		// Written by external programs through /api/inbound; nothing to fetch.
+		return 0, nil
 	case store.FeedKindVideoInbox, store.FeedKindBilibili:
 		// Legacy Bilibili video feeds are no longer fetched; users can remove them from their list.
 		return 0, nil
