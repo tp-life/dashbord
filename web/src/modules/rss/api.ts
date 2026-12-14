@@ -293,17 +293,4 @@ export const PUSH_URL_PREFIX = 'push://'
 export const pushSlug = (f: Pick<Feed, 'kind' | 'url'>) => (f.kind === 'push' ? f.url.slice(PUSH_URL_PREFIX.length) : '')
 export const pushEndpoint = (slug: string) => `${window.location.origin}/api/inbound/v1/feeds/${slug}/items`
 
-export interface APIToken {
-  id: string
-  name: string
-  hint: string
-  scopes: string[]
-  created_at: string
-  last_used_at?: string
-}
-
-export const tokenApi = {
-  list: () => api<{ tokens: APIToken[] }>('/api/api-tokens').then((r) => r.tokens),
-  create: (name: string, scopes: string[]) => api<{ token: APIToken; secret: string }>('/api/api-tokens', { method: 'POST', body: JSON.stringify({ name, scopes }) }),
-  remove: (id: string) => api('/api/api-tokens/' + id, { method: 'DELETE' }),
-}
+export { tokenApi, type APIToken } from '../../ui/apiTokens'

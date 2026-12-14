@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>收藏到 Dashbord</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body class="popup">
+    <div id="setup" class="notice" hidden>
+      <p>还没有连接 Dashbord。</p>
+      <button type="button" class="btn primary" id="open-options">去设置</button>
+    </div>
+
+    <form id="form" hidden>
+      <div class="head">
+        <img id="favicon" alt="" />
+        <div class="grow">
+          <div id="site" class="muted"></div>
+        </div>
+        <a id="open-panel" class="link" href="#">打开收藏</a>
+      </div>
+
+      <div id="existing" class="notice ok" hidden></div>
+
+      <div class="seg" id="kind-seg" hidden>
+        <button type="button" data-kind="page" class="on">整页</button>
+        <button type="button" data-kind="text">选中文字</button>
+      </div>
+
+      <label class="field">
+        <span>标题</span>
+        <input id="title" maxlength="500" />
+      </label>
+      <div id="excerpt" class="excerpt" hidden></div>
+
+      <label class="field">
+        <span>备注 <em id="note-count" class="muted"></em></span>
+        <textarea id="note" rows="3" maxlength="500" placeholder="为什么收藏它（可选）"></textarea>
+      </label>
+
+      <label class="field">
+        <span>标签 <em class="muted">用逗号或空格分隔</em></span>
+        <input id="tags" list="tag-list" autocomplete="off" placeholder="AI, 待读" />
+        <datalist id="tag-list"></datalist>
+      </label>
+
+      <label class="check" id="snapshot-row">
+        <input type="checkbox" id="snapshot" />
+        保存网页快照（用当前看到的页面提取正文，登录后可见的内容也能保存）
+      </label>
+
+      <div id="error" class="notice err" hidden></div>
+
+      <div class="actions">
+        <button type="submit" class="btn primary" id="save">收藏</button>
+      </div>
+
+      <div id="feeds" hidden>
+        <div class="section">这个网站提供订阅</div>
+        <ul id="feed-list"></ul>
+      </div>
+    </form>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

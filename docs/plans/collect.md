@@ -186,7 +186,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS collect_fts USING fts5(
 ### 5.2 二期
 
 - **PWA 分享入口**：在 `web/public/manifest.webmanifest` 中加 `share_target`（POST + multipart，支持 url、text、files）。由 Service Worker 接收请求，转给 `/#collect/new`。手机通过 server 模式安装 PWA 后，系统「分享」菜单就能直接收藏。
-- **浏览器扩展**：等一期用顺手了再决定是否做。
+- **浏览器扩展**（已实现，2026-12-14）：`extension/`（Chrome / Edge MV3，纯 JS 无构建），面板「收藏 › 设置 › 浏览器扩展」提供下载（`/api/collect/extension.zip`）和扩展令牌。
+  - 鉴权：接入令牌 `dbt_…`，权限 `collect:write`（新建、修改、快照、查重、标签）+ `rss:subscribe`（订阅页面上的 RSS）；只开放 `internal/core/token_scopes.go` 白名单里的路由，令牌仅本机有效、不同步。来自扩展源（`chrome-extension://` 等）的请求必须带令牌，不认 Cookie。
+  - 功能：弹窗（标题/备注/标签、整页或选中文字、已收藏时改为更新备注和标签、发现 RSS 一键订阅）、右键菜单（此页/选中文字/链接）、`Alt+Shift+D` 不弹窗直接收藏、可选的「已收藏」图标角标（需要额外的 tabs 权限）。
+  - 快照：扩展把当前页面 HTML 随请求发送（`page_html`），服务端用它提取正文，登录后可见的页面也能保存；超过约 5 MB 时退回服务端下载。
+  - 摘抄保留格式：扩展同时发送选区 HTML（`content_html`），服务端过滤后转成 Markdown 存入 `content`，`meta.format = "markdown"`，界面按 Markdown 渲染；纯文本作为回退。摘抄里的图片仍是原站地址。
+  - 快照图片本地化（收藏设置「快照保存图片」，默认开）：快照保存后在后台下载正文图片（Referer 为原网页，单张 ≤ 5 MB、每篇 ≤ 30 MB、不收 SVG），存入收藏文件存储，`<img>` 改为 `/api/collect/blobs/<sha>`，原地址留在 `data-orig-src`。引用通过 `collect_snapshot_refs`（本机缓存，按快照 `updated_at` 增量重算）和笔记正文里的同类链接计入 GC；开启文件同步时图片随之同步。查看快照时本机缺图会先尝试从同步存储拉取，失败则回退到原地址。快照改为同源内联渲染（DOMPurify），不再用沙箱 iframe，否则无法加载本地图片。
+  - 收藏转笔记：有快照时把正文转成 Markdown 追加到笔记（「## 正文」），图片仍指向本地文件。
+  - 完整存档（SingleFile 式，内联 CSS 和图片）：占用空间大，暂不做。
 
 ### 5.3 重复检测
 

@@ -128,3 +128,18 @@ func TestInboundPush(t *testing.T) {
 		t.Fatal("article still there after delete")
 	}
 }
+
+// HTMLToMarkdown keeps formatting and leaves local collect file URLs relative.
+func TestHTMLToMarkdownForCollect(t *testing.T) {
+	m := New(openStore(t))
+	md := m.HTMLToMarkdown(`<p><b>粗体</b> 和 <a href="/rel">相对链接</a></p><ul><li>一</li><li>二</li></ul><pre><code class="language-go">fmt.Println(1)</code></pre><img src="/api/collect/blobs/abc">`, "https://e.com/post")
+	for _, want := range []string{"**粗体**", "[相对链接](https://e.com/rel)", "- 一", "```go", "fmt.Println(1)"} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("missing %q in:\n%s", want, md)
+		}
+	}
+	md = m.HTMLToMarkdown(`<p>x</p><img src="/api/collect/blobs/abc" alt="图">`, "")
+	if !strings.Contains(md, "](/api/collect/blobs/abc)") {
+		t.Fatalf("local image lost:\n%s", md)
+	}
+}

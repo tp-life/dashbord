@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"dashbord/extension"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 	"dashbord/internal/module"
@@ -38,6 +40,8 @@ type NoteSink interface {
 // PageTools is provided by the reader module: readable-article extraction and proxy-aware clients.
 type PageTools interface {
 	ExtractPage(ctx context.Context, pageURL string) (string, error)
+	ExtractHTML(pageHTML, pageURL string) (string, error)
+	HTMLToMarkdown(fragment, pageURL string) string
 	ClientFor(ctx context.Context, rawURL string) *http.Client
 }
 
@@ -65,13 +69,15 @@ type Module struct {
 	done    chan struct{}
 	pullMu  sync.Mutex
 	pulling map[string]chan struct{}
+	// imageSem limits background snapshot-image downloads to two snapshots at a time.
+	imageSem chan struct{}
 	kick    chan struct{}
 	lastGC  time.Time
 }
 
 // New creates the module; dataDir is the panel data directory (blobs live under collect/blobs).
 func New(st *store.Store, dataDir string) *Module {
-	return &Module{st: st, DataDir: dataDir, pulling: map[string]chan struct{}{}, kick: make(chan struct{}, 1)}
+	return &Module{st: st, DataDir: dataDir, pulling: map[string]chan struct{}{}, kick: make(chan struct{}, 1), imageSem: make(chan struct{}, 2)}
 }
 
 func (m *Module) ID() string { return "collect" }
@@ -158,6 +164,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Get("/blobs/{sha}", m.handleBlob)
 		r.Post("/blobs/{sha}/pull", m.handlePullBlob)
 		r.Get("/files/status", m.handleFilesStatus)
+		r.Get("/extension.zip", handleExtensionZip)
 	})
 }
 
@@ -218,11 +225,29 @@ type createBody struct {
 	FetchMeta   bool `json:"fetch_meta"`   // fill missing title / site / cover from the page
 	AllowDup    bool `json:"allow_dup"`    // create even when the URL is already collected
 	RemoveLater bool `json:"remove_later"` // drop the RSS view-later flag of meta.rss_article_id
+	// PageHTML is the page as the browser extension sees it; with Snapshot the readable body is
+	// extracted from it instead of downloading the URL (works for pages behind a login).
+	PageHTML string `json:"page_html"`
+	// ContentHTML is a formatted selection (text excerpts): stored as Markdown so links, emphasis,
+	// lists, code and images survive; meta.format = "markdown" tells the UI to render it.
+	ContentHTML string `json:"content_html"`
+}
+
+// maxPageHTML caps a browser-captured page sent along with a save.
+const maxPageHTML = 6 << 20
+
+// snapshotBody returns the readable body for a snapshot: from captured HTML when given, else by
+// downloading the page.
+func (m *Module) snapshotBody(ctx context.Context, pageURL, pageHTML string) (string, error) {
+	if strings.TrimSpace(pageHTML) != "" {
+		return m.Pages.ExtractHTML(pageHTML, pageURL)
+	}
+	return m.Pages.ExtractPage(ctx, pageURL)
 }
 
 func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 	var b createBody
-	if err := decode(w, r, &b); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPageHTML+(1<<20))).Decode(&b); err != nil {
 		writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
 		return
 	}
@@ -239,6 +264,12 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 		if dups := linkDuplicates(m.st, in.URL); len(dups) > 0 {
 			httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": "已收藏过这个链接", "duplicates": dups})
 			return
+		}
+	}
+	if in.Kind == store.CollectKindText && strings.TrimSpace(b.ContentHTML) != "" && m.Pages != nil {
+		if md := strings.TrimSpace(m.Pages.HTMLToMarkdown(b.ContentHTML, in.URL)); md != "" {
+			in.Content = md
+			in.Meta["format"] = "markdown"
 		}
 	}
 	if b.FetchMeta && in.URL != "" {
@@ -260,8 +291,10 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if !existed && b.Snapshot && it.URL != "" && m.Pages != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-		if body, err := m.Pages.ExtractPage(ctx, it.URL); err == nil {
-			_ = m.st.SaveCollectSnapshot(it.ID, body)
+		if body, err := m.snapshotBody(ctx, it.URL, b.PageHTML); err == nil {
+			if m.st.SaveCollectSnapshot(it.ID, body) == nil {
+				m.localizeSnapshotAsync(it.ID, it.URL)
+			}
 		}
 		cancel()
 		it, _ = m.st.GetCollectItem(it.ID)
@@ -554,7 +587,7 @@ func (m *Module) handleGetSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"html": body})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"html": m.resolveSnapshotImages(r.Context(), body)})
 }
 
 func (m *Module) handleSaveSnapshot(w http.ResponseWriter, r *http.Request) {
@@ -568,13 +601,25 @@ func (m *Module) handleSaveSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, fmt.Errorf("%w: 这条收藏没有可保存的网页", errBadRequest))
 		return
 	}
-	if err := m.checkFetchable(r.Context(), it.URL); err != nil {
-		writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
-		return
+	// Optional {"page_html": "..."}: the page as captured by the browser extension.
+	var in struct {
+		PageHTML string `json:"page_html"`
+	}
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPageHTML+(1<<16))).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
+			return
+		}
+	}
+	if in.PageHTML == "" {
+		if err := m.checkFetchable(r.Context(), it.URL); err != nil {
+			writeErr(w, fmt.Errorf("%w: %v", errBadRequest, err))
+			return
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
-	body, err := m.Pages.ExtractPage(ctx, it.URL)
+	body, err := m.snapshotBody(ctx, it.URL, in.PageHTML)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadGateway, err)
 		return
@@ -584,6 +629,7 @@ func (m *Module) handleSaveSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.changed("保存网页快照")
+	m.localizeSnapshotAsync(id, it.URL)
 	out, _ := m.st.GetCollectItem(id)
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
@@ -673,7 +719,11 @@ func (m *Module) handleToNote(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = "收藏笔记"
 	}
-	n, err := m.Notes.CreateFromMarkdown(b.ParentID, title, NoteMarkdown(it))
+	md := NoteMarkdown(it)
+	if body := m.snapshotMarkdown(it.ID); body != "" {
+		md = strings.TrimRight(md, "\n") + "\n\n## 正文\n\n" + body + "\n"
+	}
+	n, err := m.Notes.CreateFromMarkdown(b.ParentID, title, md)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -871,4 +921,13 @@ func linkDuplicates(st *store.Store, url string) []store.CollectItem {
 		}
 	}
 	return out
+}
+
+// handleExtensionZip serves the bundled browser extension for "load unpacked" installs.
+func handleExtensionZip(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="dashbord-extension.zip"`)
+	if err := extension.WriteZip(w); err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+	}
 }

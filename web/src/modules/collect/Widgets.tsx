@@ -3,7 +3,7 @@ import { Bookmark, Plus, Shuffle, Sparkles } from 'lucide-react'
 import { useLiveEvent } from '../../shell/live'
 import { Widget } from '../../workbench/HomeWidgets'
 import { collectApi, fmtDate, itemTitle, KIND_META, openCollectItem, openQuickCollect, type CollectItem } from './api'
-import { SourceText, TagChip, useCollectTags } from './CollectUI'
+import { excerptPlain, SourceText, TagChip, useCollectTags } from './CollectUI'
 
 /** 最近收藏 */
 export function CollectRecentWidget({ active }: { active: boolean }) {
@@ -98,7 +98,7 @@ export function CollectReviewWidget({ active }: { active: boolean }) {
             {fmtDate(item.created_at)} 收藏 · <SourceText item={item} link={false} />
           </div>
           {item.kind === 'text' ? (
-            <blockquote className="line-clamp-5 border-l-2 border-hairline-strong pl-2.5 text-[13.5px] leading-relaxed text-body">{item.content}</blockquote>
+            <blockquote className="line-clamp-5 border-l-2 border-hairline-strong pl-2.5 text-[13.5px] leading-relaxed text-body">{excerptPlain(item)}</blockquote>
           ) : (
             <div className="line-clamp-2 text-[14px] font-medium text-ink">{itemTitle(item)}</div>
           )}

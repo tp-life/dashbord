@@ -32,15 +32,23 @@ func needsFullText(feed *store.RSSFeed, a *store.RSSArticle) bool {
 
 // extractArticle downloads pageURL and extracts the readable article as sanitized HTML.
 func extractArticle(ctx context.Context, m *Module, pageURL string) (string, error) {
-	body, resp, err := get(ctx, m.client, pageURL, "", "", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5", maxPageBytes)
+	body, resp, err := get(ctx, m.httpClientFor(ctx, false), pageURL, "", "", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5", maxPageBytes)
 	if err != nil {
 		return "", err
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" && !strings.Contains(ct, "html") && !strings.Contains(ct, "xml") {
 		return "", errors.New("原文不是网页（" + ct + "）")
 	}
-	final := resp.Request.URL
-	art, err := readability.FromReader(bytes.NewReader(body), final)
+	return readableFromHTML(body, resp.Request.URL)
+}
+
+// readableFromHTML extracts the readable article of a downloaded or browser-captured page.
+func readableFromHTML(body []byte, final *url.URL) (string, error) {
+	// Keep classes through extraction so code blocks keep their language-* class; the sanitizer
+	// drops every other class afterwards.
+	parser := readability.NewParser()
+	parser.KeepClasses = true
+	art, err := parser.Parse(bytes.NewReader(body), final)
 	if err != nil {
 		return "", errors.New("没能从网页中提取出正文")
 	}

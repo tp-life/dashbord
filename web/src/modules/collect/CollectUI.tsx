@@ -28,6 +28,8 @@ import { useAudioPlayer } from '../../shell/audio'
 import { useVideoPlayer } from '../../shell/video'
 import { Dialog, Drawer, Field } from '../../ui/forms'
 import { SaveFromCollectModal } from '../assets/SaveFromCollectModal'
+import { articleFragment } from '../rss/articleHtml'
+import { renderMarkdown } from '../notes/markdown'
 import { Notice, Segmented } from '../../ui/kit'
 import { copyText, COPY_FAILED } from '../../ui/clipboard'
 import {
@@ -304,7 +306,7 @@ export function ItemCard({
       ) : null}
       <div className="flex min-w-0 flex-1 flex-col gap-1.5 p-3">
         {item.kind === 'text' ? (
-          <blockquote className="line-clamp-5 border-l-2 border-hairline-strong pl-2.5 text-[13px] leading-relaxed text-body">{item.content}</blockquote>
+          <ExcerptBody item={item} className="line-clamp-5 border-l-2 border-hairline-strong pl-2.5 text-[13px] leading-relaxed text-body" />
         ) : (
           <div className="line-clamp-2 text-[13.5px] font-medium leading-snug text-ink">{itemTitle(item)}</div>
         )}
@@ -363,7 +365,7 @@ export function ItemRow({
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">
           {item.pinned && <Pin className="h-3 w-3 shrink-0 fill-current text-tone-warn" />}
-          <span className="truncate text-[13px] text-ink">{item.kind === 'text' ? item.content.replace(/\s+/g, ' ') : itemTitle(item)}</span>
+          <span className="truncate text-[13px] text-ink">{item.kind === 'text' ? excerptPlain(item) : itemTitle(item)}</span>
         </div>
         {item.note && <div className="truncate text-[12px] text-muted">{item.note}</div>}
       </div>
@@ -449,9 +451,7 @@ export function ItemPreview({ item, onChanged, onReader }: { item: CollectItem; 
 
   if (item.kind === 'text') {
     return (
-      <blockquote className="whitespace-pre-wrap rounded-lg border-l-[3px] border-hairline-strong bg-surface px-4 py-3 text-[14px] leading-relaxed text-body">
-        {item.content}
-      </blockquote>
+      <ExcerptBody item={item} className="rounded-lg border-l-[3px] border-hairline-strong bg-surface px-4 py-3 text-[14px] leading-relaxed text-body" />
     )
   }
 
@@ -567,13 +567,8 @@ export function ItemPreview({ item, onChanged, onReader }: { item: CollectItem; 
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
-            {/* Sanitized at save time by the reader's extractor; rendered in a sandboxed frame anyway. */}
-            <iframe
-              title="网页快照"
-              sandbox=""
-              srcDoc={`<!doctype html><meta charset="utf-8"><style>body{font:15px/1.75 system-ui,sans-serif;max-width:720px;margin:16px auto;padding:0 16px;color:#222}img{max-width:100%;height:auto}</style>${snapshot}`}
-              className="h-[60vh] w-full"
-            />
+            {/* Sanitized at save time by the reader's extractor and again here (DOMPurify). */}
+            <SnapshotBody html={snapshot} />
           </div>
         ))}
     </div>
@@ -1175,4 +1170,47 @@ export function openCollectEdit(id: string) {
 
 export function Empty({ children }: { children: ReactNode }) {
   return <div className="py-10 text-center text-[13px] text-muted">{children}</div>
+}
+
+// ---------------------------------------------------------------- excerpt / snapshot bodies
+
+const isMarkdown = (item: CollectItem) => item.meta?.format === 'markdown'
+
+/** Plain text of an excerpt for one-line rows (Markdown markers dropped). */
+export function excerptPlain(item: CollectItem): string {
+  const t = isMarkdown(item)
+    ? item.content
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/[*_`>#~]+/g, '')
+    : item.content
+  return t.replace(/\s+/g, ' ').trim()
+}
+
+/** An excerpt: formatted (Markdown from the browser extension) or plain text. */
+function ExcerptBody({ item, className }: { item: CollectItem; className: string }) {
+  if (isMarkdown(item)) return <blockquote className={`note-prose ${className}`} dangerouslySetInnerHTML={{ __html: renderMarkdown(item.content) }} />
+  return <blockquote className={`whitespace-pre-wrap ${className}`}>{item.content}</blockquote>
+}
+
+/** A web snapshot rendered inline like a reader article (same-origin, so local images load); a local
+ * image that cannot be loaded falls back to its original address (data-orig-src). */
+function SnapshotBody({ html }: { html: string }) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.replaceChildren(articleFragment(html))
+    el.querySelectorAll<HTMLImageElement>('img[data-orig-src]').forEach((img) => {
+      img.addEventListener(
+        'error',
+        () => {
+          const orig = img.getAttribute('data-orig-src')
+          if (orig && img.src !== orig) img.src = orig
+        },
+        { once: true },
+      )
+    })
+  }, [html])
+  return <div ref={ref} className="note-prose rss-prose max-h-[60vh] overflow-y-auto px-4 py-3" />
 }

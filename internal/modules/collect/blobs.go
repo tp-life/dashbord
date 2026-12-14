@@ -184,8 +184,12 @@ func (m *Module) handleBlob(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	st, _ := f.Stat()
 	ctype := b.MIME
-	if ctype == "" {
-		ctype = "application/octet-stream"
+	if ctype == "" || ctype == "application/octet-stream" {
+		// Snapshot images pulled on another device may only have a placeholder registry row.
+		head := make([]byte, 512)
+		n, _ := io.ReadFull(f, head)
+		_, _ = f.Seek(0, io.SeekStart)
+		ctype = http.DetectContentType(head[:n])
 	}
 	// Uploaded content is untrusted: never let it script this origin.
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'")

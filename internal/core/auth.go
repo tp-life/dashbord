@@ -72,6 +72,24 @@ func (s *Server) originGuardMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// The browser extension calls from its own origin with a scoped dbt_ token and no reliance on
+		// cookies (apiAuthMiddleware authenticates such requests by the token alone).
+		if origin := r.Header.Get("Origin"); isExtensionOrigin(origin) && strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			if r.Method == http.MethodOptions {
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if apiTokenFromRequest(r) == "" {
+				httpx.WriteJSON(w, http.StatusForbidden, map[string]string{"error": "浏览器扩展需要使用接入令牌"})
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
 		if !httpx.CheckSameOrigin(r) {
 			httpx.WriteJSON(w, http.StatusForbidden, map[string]string{
 				"error": "已拦截跨站请求 (Origin 校验未通过)",
@@ -199,6 +217,14 @@ func (s *Server) apiAuthMiddleware(next http.Handler) http.Handler {
 		// when the panel has no password); the panel session is never accepted there.
 		if strings.HasPrefix(p, "/api/inbound/") {
 			next.ServeHTTP(w, r)
+			return
+		}
+		// A scoped API token (browser extension) is checked on its own: it opens only the routes of
+		// its scopes (token_scopes.go) and never falls back to the cookie / panel password.
+		if tok := apiTokenFromRequest(r); tok != "" {
+			if r = s.authorizeAPIToken(w, r, tok); r != nil {
+				next.ServeHTTP(w, r)
+			}
 			return
 		}
 		if !s.isRequestAuthenticated(r) {

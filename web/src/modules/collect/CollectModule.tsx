@@ -46,6 +46,7 @@ import {
   type CollectTag,
 } from './api'
 import { ItemCard, ItemRow, reloadTags, TagChip, useCollectTags } from './CollectUI'
+import { ExtensionAccess } from './ExtensionAccess'
 
 type View = string // all | pinned | kind:<k> | tag:<id> | source:<s> | archived | settings
 
@@ -489,6 +490,8 @@ function SettingsView() {
         </SettingRow>
       </Card>
 
+      <ExtensionAccess />
+
       <Card title="文件" description="文件元数据（名称、大小、类型）始终随收藏同步；文件内容默认只在上传它的设备上。本页设置仅对本机生效。">
         {status && (
           <div className="mb-2 text-[12.5px] text-muted">
@@ -502,6 +505,12 @@ function SettingsView() {
         )}
         <SettingRow title="同步文件内容" description="打开后把本机文件加密上传到同步存储（与其他同步数据使用同一把密钥），其他设备打开时按需下载。">
           <Switch label="同步文件内容" checked={cfg.sync_files} disabled={!avail.ok && !cfg.sync_files} onChange={(v) => save({ sync_files: v })} />
+        </SettingRow>
+        <SettingRow
+          title="快照保存图片"
+          description="保存网页快照时把正文图片下载到本机（单张不超过 5 MB、每篇不超过 30 MB），原站删图或防盗链也不影响阅读。开启文件同步后图片会随之同步，否则其他设备显示原图地址。"
+        >
+          <Switch label="快照保存图片" checked={cfg.snapshot_images} onChange={(v) => save({ snapshot_images: v })} />
         </SettingRow>
         <SettingRow title="单文件同步上限" description="超过上限的文件只同步元数据。">
           <input

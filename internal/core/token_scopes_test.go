@@ -1,0 +1,78 @@
+package core_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"dashbord/internal/core"
+	"dashbord/internal/store"
+
+	"github.com/go-chi/chi/v5"
+)
+
+// collectProbe stands in for the collect / rss routes a browser-extension token may reach.
+type collectProbe struct{ probeMod }
+
+func (collectProbe) ID() string { return "collectprobe" }
+func (collectProbe) Mount(r chi.Router) {
+	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
+	r.Post("/collect/items", ok)
+	r.Get("/collect/items", ok)
+	r.Get("/collect/lookup", ok)
+	r.Delete("/collect/items/{id}", ok)
+	r.Post("/rss/feeds", ok)
+	r.Get("/probe", ok)
+}
+
+func TestScopedTokens(t *testing.T) {
+	t.Setenv("DASHBORD_TOKEN", "")
+	st := openStore(t)
+	if _, err := st.SavePanelSettings(store.PanelSettingsInput{NewPassword: "correct horse battery"}, false); err != nil {
+		t.Fatal(err)
+	}
+	h := core.New(st, collectProbe{}).Router()
+	_, ext, _ := st.CreateAPIToken("ext", []string{store.ScopeCollectWrite})
+	_, push, _ := st.CreateAPIToken("push", []string{"inbound:x"})
+
+	try := func(method, path, tok, origin string) int {
+		req := httptest.NewRequest(method, "http://127.0.0.1:9527"+path, strings.NewReader("{}"))
+		req.Host = "127.0.0.1:9527"
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	const extOrigin = "chrome-extension://abcdefghijklmnop"
+	cases := []struct {
+		name, method, path, tok, origin string
+		want                            int
+	}{
+		{"save with collect token", http.MethodPost, "/api/collect/items", ext, extOrigin, 200},
+		{"lookup with collect token", http.MethodGet, "/api/collect/lookup?url=x", ext, extOrigin, 200},
+		{"self", http.MethodGet, "/api/token/self", push, "", 200},
+		{"listing is not whitelisted", http.MethodGet, "/api/collect/items", ext, extOrigin, 403},
+		{"delete is not whitelisted", http.MethodDelete, "/api/collect/items/1", ext, extOrigin, 403},
+		{"other modules closed", http.MethodGet, "/api/probe", ext, "", 403},
+		{"token management closed", http.MethodGet, "/api/api-tokens", ext, "", 403},
+		{"missing scope", http.MethodPost, "/api/rss/feeds", ext, extOrigin, 403},
+		{"push token cannot collect", http.MethodPost, "/api/collect/items", push, "", 403},
+		{"unknown token", http.MethodPost, "/api/collect/items", "dbt_nope", extOrigin, 401},
+		{"extension origin without token", http.MethodGet, "/api/probe", "", extOrigin, 403},
+		{"other sites still blocked", http.MethodPost, "/api/collect/items", ext, "https://evil.example", 403},
+		{"no token, password panel", http.MethodGet, "/api/probe", "", "", 401},
+		{"preflight", http.MethodOptions, "/api/collect/items", "", extOrigin, 204},
+	}
+	for _, c := range cases {
+		if got := try(c.method, c.path, c.tok, c.origin); got != c.want {
+			t.Errorf("%s: %s %s = %d, want %d", c.name, c.method, c.path, got, c.want)
+		}
+	}
+}

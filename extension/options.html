@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Dashbord 收藏 · 设置</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body class="options">
+    <main>
+      <h1><img src="icons/icon-32.png" alt="" /> Dashbord 收藏 · 设置</h1>
+
+      <section>
+        <h2>连接</h2>
+        <p class="muted">
+          在 Dashbord 打开「收藏 › 设置 › 浏览器扩展」，点「生成扩展令牌」，把面板地址和令牌填到这里。令牌只能收藏、查询收藏和订阅 RSS，不能访问面板的其他功能；不用时可以在面板里撤销。
+        </p>
+        <label class="field">
+          <span>Dashbord 地址</span>
+          <input id="base" placeholder="http://127.0.0.1:9527 或 https://dash.example.com" />
+        </label>
+        <label class="field">
+          <span>接入令牌</span>
+          <input id="token" placeholder="dbt_…" autocomplete="off" spellcheck="false" />
+        </label>
+        <div class="actions left">
+          <button type="button" class="btn primary" id="save">保存并测试</button>
+          <span id="status" class="muted"></span>
+        </div>
+      </section>
+
+      <section>
+        <h2>选项</h2>
+        <label class="check">
+          <input type="checkbox" id="snapshot" />
+          默认保存网页快照
+        </label>
+        <label class="check">
+          <input type="checkbox" id="badge" />
+          在扩展图标上标出已收藏的页面（★）。需要额外授予「读取标签页地址」权限，打开网页时会向你的 Dashbord 查询该网址。
+        </label>
+      </section>
+
+      <section>
+        <h2>使用</h2>
+        <ul class="muted">
+          <li>点扩展图标（<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>）：编辑标题、备注、标签后收藏；有选中文字时可以收藏为摘抄；页面提供 RSS 时可以一键订阅到阅读。</li>
+          <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>：不弹窗直接收藏当前页面（有选中文字时收藏为摘抄）。</li>
+          <li>右键菜单：收藏此页、收藏选中文字、收藏链接。</li>
+          <li>快捷键可以在 <code>chrome://extensions/shortcuts</code> 修改。</li>
+        </ul>
+      </section>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

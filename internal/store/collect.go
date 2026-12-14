@@ -125,11 +125,14 @@ type CollectLocalSettings struct {
 	View              string `json:"view"` // cards | compact
 	Hotkey            string `json:"hotkey"`
 	DailyReview       bool   `json:"daily_review"`
+	// SnapshotImages downloads a snapshot's images into the file store (so hotlink protection or
+	// deleted originals do not break it); they sync like other files when file sync is on.
+	SnapshotImages bool `json:"snapshot_images"`
 }
 
 // DefaultCollectLocalSettings returns plan defaults.
 func DefaultCollectLocalSettings() CollectLocalSettings {
-	return CollectLocalSettings{SyncFileMaxMB: 100, UploadMaxMB: 1024, View: "cards", Hotkey: "mod+shift+s", DailyReview: true}
+	return CollectLocalSettings{SyncFileMaxMB: 100, UploadMaxMB: 1024, View: "cards", Hotkey: "mod+shift+s", DailyReview: true, SnapshotImages: true}
 }
 
 func (c CollectLocalSettings) normalized() CollectLocalSettings {
@@ -210,6 +213,12 @@ CREATE TABLE IF NOT EXISTS collect_snapshots (
 	content_gz BLOB NOT NULL DEFAULT x'',
 	size       INTEGER NOT NULL DEFAULT 0,
 	updated_at DATETIME NOT NULL
+);
+-- Machine-local cache of the blob URLs inside each snapshot (regenerable; never synced).
+CREATE TABLE IF NOT EXISTS collect_snapshot_refs (
+	item_id    TEXT PRIMARY KEY,
+	updated_at DATETIME NOT NULL,
+	shas       TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS collect_blobs (
@@ -1494,25 +1503,95 @@ func (s *Store) ListCollectBlobs() ([]CollectBlob, error) {
 	return out, rows.Err()
 }
 
-// CollectBlobReferenced reports whether any item points at sha.
+// CollectBlobReferenced reports whether any item, snapshot image or note points at sha.
 func (s *Store) CollectBlobReferenced(sha string) bool {
-	var n int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM collect_items WHERE file_sha256=?`, sha).Scan(&n)
-	return n > 0
+	return s.ReferencedCollectBlobs()[sha]
 }
 
-// ReferencedCollectBlobs returns the set of sha256 referenced by local items.
+// ReferencedCollectBlobs returns the set of sha256 referenced locally: item files, images inside web
+// snapshots (/api/collect/blobs/<sha>) and the same image URLs in notes (收藏转笔记 keeps them).
 func (s *Store) ReferencedCollectBlobs() map[string]bool {
 	out := map[string]bool{}
 	rows, err := s.db.Query(`SELECT DISTINCT file_sha256 FROM collect_items WHERE file_sha256<>''`)
 	if err != nil {
 		return out
 	}
-	defer rows.Close()
 	for rows.Next() {
 		var sha string
 		if rows.Scan(&sha) == nil {
 			out[sha] = true
+		}
+	}
+	_ = rows.Close()
+	for sha := range s.CollectSnapshotImageRefs() {
+		out[sha] = true
+	}
+	if rows, err := s.db.Query(`SELECT content FROM notes WHERE content LIKE '%/api/collect/blobs/%'`); err == nil {
+		for rows.Next() {
+			var c string
+			if rows.Scan(&c) == nil {
+				for _, m := range CollectBlobURLRe.FindAllStringSubmatch(c, -1) {
+					out[m[1]] = true
+				}
+			}
+		}
+		_ = rows.Close()
+	}
+	return out
+}
+
+// CollectBlobURLRe matches a local collect file URL and captures its sha256.
+var CollectBlobURLRe = regexp.MustCompile(`/api/collect/blobs/([0-9a-f]{64})`)
+
+// CollectSnapshotImageRefs returns the blobs referenced by web snapshots. The per-snapshot list is
+// cached in collect_snapshot_refs and recomputed only when a snapshot's updated_at changed, so every
+// write path (local save, sync, restore) is covered without decompressing all snapshots each time.
+// Blobs first seen here get a metadata row so this device can pull them on demand.
+func (s *Store) CollectSnapshotImageRefs() map[string]bool {
+	type stale struct {
+		id string
+		gz []byte
+	}
+	var todo []stale
+	if rows, err := s.db.Query(`SELECT c.item_id, c.content_gz FROM collect_snapshots c
+		LEFT JOIN collect_snapshot_refs r ON r.item_id=c.item_id
+		WHERE r.item_id IS NULL OR r.updated_at <> c.updated_at`); err == nil {
+		for rows.Next() {
+			var x stale
+			if rows.Scan(&x.id, &x.gz) == nil {
+				todo = append(todo, x)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, x := range todo {
+		html, _ := gzipDecompress(x.gz)
+		seen := map[string]bool{}
+		var shas []string
+		for _, m := range CollectBlobURLRe.FindAllStringSubmatch(html, -1) {
+			if !seen[m[1]] {
+				seen[m[1]] = true
+				shas = append(shas, m[1])
+				s.ensureCollectBlobMeta(CollectBlob{SHA256: m[1], Name: "image"})
+			}
+		}
+		// Copy updated_at inside SQL so the comparison above matches exactly.
+		_, _ = s.db.Exec(`INSERT INTO collect_snapshot_refs (item_id, updated_at, shas)
+			SELECT item_id, updated_at, ? FROM collect_snapshots WHERE item_id=?
+			ON CONFLICT(item_id) DO UPDATE SET updated_at=excluded.updated_at, shas=excluded.shas`, strings.Join(shas, " "), x.id)
+	}
+	out := map[string]bool{}
+	rows, err := s.db.Query(`SELECT r.shas FROM collect_snapshot_refs r JOIN collect_snapshots c ON c.item_id=r.item_id AND c.updated_at=r.updated_at WHERE r.shas<>''`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v string
+		if rows.Scan(&v) == nil {
+			for _, sha := range strings.Fields(v) {
+				out[sha] = true
+			}
 		}
 	}
 	return out

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -351,5 +352,149 @@ func TestFromRSSExcerptHTTP(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &lookup)
 	if lookup.Found[aid] != artResp.Item.ID {
 		t.Fatalf("lookup after from-rss: %+v want %s", lookup.Found, artResp.Item.ID)
+	}
+}
+
+// fakePages records how snapshots were produced.
+type fakePages struct{ fetched, fromHTML int }
+
+func (f *fakePages) ExtractPage(context.Context, string) (string, error) {
+	f.fetched++
+	return "<p>downloaded</p>", nil
+}
+func (f *fakePages) ExtractHTML(h, _ string) (string, error) {
+	f.fromHTML++
+	return "<p>captured:" + h + "</p>", nil
+}
+func (f *fakePages) ClientFor(context.Context, string) *http.Client { return http.DefaultClient }
+func (f *fakePages) HTMLToMarkdown(h, _ string) string { return "md:" + h }
+
+// The browser extension sends the page it sees: snapshots use it instead of downloading the URL.
+func TestSnapshotFromCapturedHTML(t *testing.T) {
+	m, h := newTestModule(t, nil)
+	pages := &fakePages{}
+	m.Pages = pages
+	call := func(method, path, body string) map[string]any {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out
+	}
+	out := call(http.MethodPost, "/collect/items", `{"kind":"link","url":"https://example.com/private","source":"extension","snapshot":true,"page_html":"<html>secret</html>"}`)
+	id := out["item"].(map[string]any)["id"].(string)
+	if pages.fromHTML != 1 || pages.fetched != 0 {
+		t.Fatalf("create: fromHTML=%d fetched=%d", pages.fromHTML, pages.fetched)
+	}
+	if body, err := m.st.GetCollectSnapshot(id); err != nil || !strings.Contains(body, "captured:<html>secret</html>") {
+		t.Fatalf("snapshot = %q, %v", body, err)
+	}
+	call(http.MethodPost, "/collect/items/"+id+"/snapshot", `{"page_html":"<html>v2</html>"}`)
+	if pages.fromHTML != 2 || pages.fetched != 0 {
+		t.Fatalf("re-snapshot: fromHTML=%d fetched=%d", pages.fromHTML, pages.fetched)
+	}
+}
+
+// A tiny valid PNG (1×1).
+var pngPixel, _ = hex.DecodeString("89504e470d0a1a0a0000000d4948445200000001000000010806000000" +
+	"1f15c4890000000d49444154789c6360000002000100e221bc330000000049454e44ae426082")
+
+func TestSnapshotImagesLocalized(t *testing.T) {
+	m, h := newTestModule(t, nil)
+	m.Pages = &fakePages{}
+	const page = "https://blog.example.com/post"
+	var referers []string
+	img := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		referers = append(referers, r.Header.Get("Referer"))
+		switch r.URL.Path {
+		case "/a.png", "/b.png":
+			if r.Header.Get("Referer") != page {
+				http.Error(w, "hotlink", http.StatusForbidden) // hotlink protection
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngPixel)
+		case "/x.svg":
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = w.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer img.Close()
+	snap := `<p>正文</p><picture><source srcset="` + img.URL + `/b.png 2x"><img src="` + img.URL + `/b.png" srcset="` + img.URL + `/b.png 2x"></picture>` +
+		`<img src="` + img.URL + `/a.png"><img src="` + img.URL + `/a.png"><img src="` + img.URL + `/x.svg"><img src="` + img.URL + `/gone.png">`
+	out, n, err := m.LocalizeImages(context.Background(), snap, page)
+	if err != nil || n != 2 {
+		t.Fatalf("localized %d, err %v\n%s", n, err, out)
+	}
+	sum := sha256.Sum256(pngPixel)
+	sha := hex.EncodeToString(sum[:])
+	if strings.Count(out, "/api/collect/blobs/"+sha) != 3 || !strings.Contains(out, `data-orig-src="`+img.URL+`/a.png"`) {
+		t.Fatalf("images not rewritten:\n%s", out)
+	}
+	if strings.Contains(out, "srcset") || strings.Contains(out, "<source") {
+		t.Fatalf("remote candidates left:\n%s", out)
+	}
+	if !strings.Contains(out, `src="`+img.URL+`/x.svg"`) || !strings.Contains(out, `src="`+img.URL+`/gone.png"`) {
+		t.Fatalf("failed images must keep their original address:\n%s", out)
+	}
+
+	// The snapshot references keep the blob alive and are visible to GC.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/collect/items", strings.NewReader(`{"kind":"link","url":"`+page+`"}`)))
+	var created struct {
+		Item store.CollectItem `json:"item"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+	if err := m.st.SaveCollectSnapshot(created.Item.ID, out); err != nil {
+		t.Fatal(err)
+	}
+	if !m.st.ReferencedCollectBlobs()[sha] {
+		t.Fatal("snapshot image not counted as a reference")
+	}
+
+	// Viewing on a device without the file (and no file sync) falls back to the original address.
+	_ = os.Remove(m.blobPath(sha))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/collect/items/"+created.Item.ID+"/snapshot", nil))
+	var view struct {
+		HTML string `json:"html"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &view)
+	if strings.Contains(view.HTML, "/api/collect/blobs/") || !strings.Contains(view.HTML, `src="`+img.URL+`/a.png"`) {
+		t.Fatalf("missing local image should fall back:\n%s", view.HTML)
+	}
+
+	// Removing the snapshot drops the reference; a note using the image keeps it.
+	_ = m.st.SaveCollectSnapshot(created.Item.ID, "<p>无图</p>")
+	if m.st.ReferencedCollectBlobs()[sha] {
+		t.Fatal("stale snapshot reference")
+	}
+	if _, err := m.st.CreateNote(store.Note{Title: "转来的", Content: "![](/api/collect/blobs/" + sha + ")"}); err != nil {
+		t.Fatal(err)
+	}
+	if !m.st.ReferencedCollectBlobs()[sha] {
+		t.Fatal("image used by a note must stay referenced")
+	}
+}
+
+// Formatted selections are stored as Markdown with meta.format.
+func TestFormattedExcerpt(t *testing.T) {
+	m, h := newTestModule(t, nil)
+	m.Pages = &fakePages{}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/collect/items", strings.NewReader(
+		`{"kind":"text","url":"https://e.com/p","content":"plain","content_html":"<b>bold</b>","source":"extension"}`)))
+	var out struct {
+		Item store.CollectItem `json:"item"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out.Item.Content != "md:<b>bold</b>" || out.Item.Meta["format"] != "markdown" {
+		t.Fatalf("excerpt = %q meta=%v", out.Item.Content, out.Item.Meta)
 	}
 }

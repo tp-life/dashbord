@@ -99,6 +99,7 @@ export interface CollectLocalSettings {
   view: 'cards' | 'compact'
   hotkey: string
   daily_review: boolean
+  snapshot_images: boolean
 }
 
 export interface CollectFilter {
@@ -132,6 +133,7 @@ export const SOURCE_LABEL: Record<string, string> = {
   video: '视频播放器',
   audio: '播客播放条',
   bookmarklet: '书签小工具',
+  extension: '浏览器扩展',
   share: '系统分享',
   hot: '热点',
 }

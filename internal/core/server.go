@@ -92,6 +92,7 @@ func (s *Server) Router() http.Handler {
 		r.Get("/api-tokens", s.handleListAPITokens)
 		r.Post("/api-tokens", s.handleCreateAPIToken)
 		r.Delete("/api-tokens/{id}", s.handleDeleteAPIToken)
+		r.Get("/token/self", s.handleTokenSelf)
 
 		for _, m := range s.Modules {
 			if um, ok := m.(module.UngatedMounter); ok {

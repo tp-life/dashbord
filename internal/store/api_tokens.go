@@ -49,9 +49,18 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 	return err
 }
 
+// Token scopes besides inbound:<slug> / inbound:*.
+const (
+	// ScopeCollectWrite: save to 收藏, look up / edit saved items, read tags (browser extension).
+	ScopeCollectWrite = "collect:write"
+	// ScopeRSSSubscribe: subscribe to a feed found on a page (browser extension).
+	ScopeRSSSubscribe = "rss:subscribe"
+)
+
 // ValidAPITokenScope reports whether scope is one the server understands.
 func ValidAPITokenScope(scope string) bool {
-	if scope == "inbound:*" {
+	switch scope {
+	case "inbound:*", ScopeCollectWrite, ScopeRSSSubscribe:
 		return true
 	}
 	if slug, ok := strings.CutPrefix(scope, "inbound:"); ok {
@@ -163,7 +172,8 @@ func (s *Store) DeleteAPIToken(id string) error {
 var ErrTokenScope = errors.New("令牌没有这个操作的权限")
 
 // VerifyAPIToken checks plain against the stored hashes and that it grants scope ("inbound:<slug>"
-// is also granted by "inbound:*"). It returns ErrNotFound for unknown tokens.
+// is also granted by "inbound:*"); an empty scope only checks the token. It returns ErrNotFound for
+// unknown tokens.
 func (s *Store) VerifyAPIToken(plain, scope string) (*APIToken, error) {
 	plain = strings.TrimSpace(plain)
 	if !strings.HasPrefix(plain, APITokenPrefix) {
@@ -177,7 +187,7 @@ func (s *Store) VerifyAPIToken(plain, scope string) (*APIToken, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !tokenGrants(t.Scopes, scope) {
+	if scope != "" && !tokenGrants(t.Scopes, scope) {
 		return nil, ErrTokenScope
 	}
 	now := time.Now().UTC().Truncate(time.Second)
