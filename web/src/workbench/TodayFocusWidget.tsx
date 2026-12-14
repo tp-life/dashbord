@@ -5,6 +5,7 @@ import { useLiveEvent } from '../shell/live'
 import { planApi } from '../modules/projects/api'
 import { plannerApi, todoApi, type DailyPlan, type DailyPlanItem } from '../modules/schedule/api'
 import { WhatNowModal } from '../modules/schedule/WhatNowModal'
+import { openPlanItem, planItemHasTarget } from '../modules/schedule/planItemLink'
 import { Widget } from './HomeWidgets'
 
 /** Home workbench card: today's goal-driven focus list + instant "What Now?" launcher. */
@@ -130,6 +131,8 @@ export function TodayFocusWidget({ active }: { active: boolean }) {
               {plan?.summary && <p className="line-clamp-2 text-[12px] text-muted">{plan.summary}</p>}
               <ul className="divide-y divide-hairline-soft">
                 {visible.slice(0, 5).map((item) => {
+                  const openable = planItemHasTarget(item)
+                  const open = () => openPlanItem(item).catch((e: any) => notify(e?.message || '打开失败', true))
                   const canCheck = item.adopted && (!!item.todo_id || (item.source_kind === 'project_task' && !!item.source_id))
                   return (
                     <li key={item.id} className="flex items-start gap-2.5 py-2 first:pt-1 last:pb-0">
@@ -154,10 +157,32 @@ export function TodayFocusWidget({ active }: { active: boolean }) {
                           {busyId === item.id ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <Check className="h-2.5 w-2.5" />}
                         </button>
                       )}
-                      <div className="min-w-0 flex-1">
+                      <div
+                        className={`group min-w-0 flex-1 ${openable ? 'cursor-pointer' : ''}`}
+                        role={openable ? 'button' : undefined}
+                        tabIndex={openable ? 0 : undefined}
+                        title={openable ? '打开对应事项' : undefined}
+                        onClick={openable ? open : undefined}
+                        onKeyDown={
+                          openable
+                            ? (e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault()
+                                  void open()
+                                }
+                              }
+                            : undefined
+                        }
+                      >
                         <div className="flex items-center gap-1.5">
                           {item.is_top && <span className="shrink-0 rounded bg-primary-soft px-1.5 py-0.5 text-[10px] font-semibold text-primary-ink">TOP 1</span>}
-                          <span className={`truncate text-[13px] ${item.done ? 'text-muted line-through' : 'font-medium text-ink'}`}>{item.title}</span>
+                          <span
+                            className={`truncate text-[13px] ${item.done ? 'text-muted line-through' : 'font-medium text-ink'} ${
+                              openable ? 'group-hover:text-primary group-hover:underline' : ''
+                            }`}
+                          >
+                            {item.title}
+                          </span>
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-muted">
                           <span className="inline-flex items-center gap-0.5 font-mono">

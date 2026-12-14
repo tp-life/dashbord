@@ -25,7 +25,7 @@ import {
 import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
-import { useLiveEvent } from '../../shell/live'
+import { OPEN_REF_EVENT, useLiveEvent } from '../../shell/live'
 import { useFeatures } from '../../shell/features'
 import { CodeEditor } from '../../components/CodeEditor'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
@@ -80,6 +80,20 @@ export function CodelabModule({ active }: { active: boolean }) {
   useEffect(() => {
     if (active) writeHash('codelab', tab)
   }, [active, tab])
+
+  // Links to one repo's reader (e.g. from 今日规划): {module:'codelab', ref:'repo:<id>'}.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ module: string; ref?: string }>).detail
+      if (d?.module !== 'codelab' || !d.ref?.startsWith('repo:')) return
+      const id = d.ref.slice('repo:'.length)
+      if (!id) return
+      setTab('repos')
+      setActiveRepoId(id)
+    }
+    window.addEventListener(OPEN_REF_EVENT, on)
+    return () => window.removeEventListener(OPEN_REF_EVENT, on)
+  }, [])
 
   const commands = useMemo<CommandItem[]>(
     () =>

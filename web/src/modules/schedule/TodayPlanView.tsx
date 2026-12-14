@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Circle,
+  ArrowUpRight,
   Clock,
   Compass,
   Lightbulb,
@@ -30,6 +31,7 @@ import {
   type PlannerSources,
 } from './api'
 import { PlannerSettingsModal } from './PlannerSettingsModal'
+import { openPlanItem, planItemHasTarget } from './planItemLink'
 import { WhatNowModal } from './WhatNowModal'
 
 const SOURCE_KIND_LABEL: Record<string, string> = {
@@ -177,6 +179,10 @@ export function TodayPlanView({
     } finally {
       setBusyId(null)
     }
+  }
+
+  const openItem = (item: DailyPlanItem) => {
+    openPlanItem(item).catch((e: any) => notify(e?.message || '打开失败', true))
   }
 
   const toggleSourceChip = (k: keyof PlannerSources) => {
@@ -336,6 +342,7 @@ export function TodayPlanView({
               onAdopt={() => void adopt([topItem.id])}
               onDismiss={() => void dismiss({ item_id: topItem.id })}
               onSchedule={() => void scheduleToCalendar(topItem)}
+              onOpen={() => openItem(topItem)}
             />
           )}
 
@@ -351,6 +358,7 @@ export function TodayPlanView({
                   onAdopt={() => void adopt([it.id])}
                   onDismiss={() => void dismiss({ item_id: it.id })}
                   onSchedule={() => void scheduleToCalendar(it)}
+                  onOpen={() => openItem(it)}
                 />
               ))}
             </div>
@@ -421,6 +429,7 @@ function PlanItemCard({
   onAdopt,
   onDismiss,
   onSchedule,
+  onOpen,
 }: {
   item: DailyPlanItem
   hero?: boolean
@@ -429,7 +438,9 @@ function PlanItemCard({
   onAdopt: () => void
   onDismiss: () => void
   onSchedule: () => void
+  onOpen: () => void
 }) {
+  const openable = planItemHasTarget(item)
   const canCheck = item.adopted && (!!item.todo_id || (item.source_kind === 'project_task' && !!item.source_id))
   return (
     <div
@@ -460,12 +471,35 @@ function PlanItemCard({
           </span>
         )}
 
-        <div className="min-w-0 flex-1">
+        <div
+          className={`group min-w-0 flex-1 ${openable ? 'cursor-pointer' : ''}`}
+          role={openable ? 'button' : undefined}
+          tabIndex={openable ? 0 : undefined}
+          title={openable ? '打开对应事项' : undefined}
+          onClick={openable ? onOpen : undefined}
+          onKeyDown={
+            openable
+              ? (e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    onOpen()
+                  }
+                }
+              : undefined
+          }
+        >
           <div className="flex flex-wrap items-center gap-2">
             {hero && (
               <span className="rounded-full bg-primary px-2 py-0.5 text-[10.5px] font-semibold text-white">今日 Top 1</span>
             )}
-            <span className={`text-[14px] font-medium ${item.done ? 'text-muted line-through' : 'text-ink'}`}>{item.title}</span>
+            <span
+              className={`inline-flex items-center gap-1 text-[14px] font-medium ${item.done ? 'text-muted line-through' : 'text-ink'} ${
+                openable ? 'group-hover:text-primary group-hover:underline' : ''
+              }`}
+            >
+              {item.title}
+              {openable && <ArrowUpRight className="h-3.5 w-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100" />}
+            </span>
             <span className="inline-flex items-center gap-1 rounded bg-surface-sunken px-1.5 py-0.5 font-mono text-[11px] text-muted">
               <Clock className="h-3 w-3" /> {item.est_minutes}m
             </span>

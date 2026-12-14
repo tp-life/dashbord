@@ -202,7 +202,7 @@ func (m *Module) GenerateDailyPlan(ctx context.Context, req GeneratePlanRequest)
 					if it.TodoID != "" && seenTodo[it.TodoID] {
 						continue
 					}
-					if it.SourceID != "" && seenSource[it.SourceKind+":"+it.SourceID] {
+					if it.SourceID != "" && uniqueSourceKind(it.SourceKind) && seenSource[it.SourceKind+":"+it.SourceID] {
 						continue
 					}
 					it.IsTop = false
@@ -282,7 +282,7 @@ func (m *Module) generateDailyPlanWithAI(ctx context.Context, pctx *PlannerConte
       "reason": "为什么要今天做它（关联目标/截止/近期笔记线索）",
       "goal_id": "若关联活跃目标请填写上方出现的准确 goal_id，否则留空",
       "source_kind": "todo | project_task | goal_new | practice | codelab | collect | rss | weekly",
-      "source_id": "仅当 source_kind 为 todo 或 project_task 且引用了上方已列出的条目时填写准确 ID，否则留空"
+      "source_id": "引用了上方已列出的具体条目时填写其准确 ID（todo_id / task_id / 练习题 slug / repo_id / collect_id / article_id），否则留空"
     }
   ],
   "goal_suggestions": [
@@ -347,28 +347,9 @@ func (m *Module) generateDailyPlanWithAI(ctx context.Context, pctx *PlannerConte
 		if _, ok := pctx.ValidGoalIDs[goalID]; !ok {
 			goalID = ""
 		}
-		srcKind := strings.TrimSpace(rawItem.SourceKind)
-		srcID := strings.TrimSpace(rawItem.SourceID)
-		switch srcKind {
-		case "todo":
-			if td, ok := pctx.ValidTodoIDs[srcID]; ok {
-				if goalID == "" {
-					goalID = td.GoalID
-				}
-			} else {
-				srcKind = "goal_new"
-				srcID = ""
-			}
-		case "project_task":
-			if _, ok := pctx.ValidProjectTaskIDs[srcID]; !ok {
-				srcKind = "goal_new"
-				srcID = ""
-			}
-		case "goal_new", "practice", "codelab", "collect", "rss", "weekly":
-			srcID = ""
-		default:
-			srcKind = "goal_new"
-			srcID = ""
+		srcKind, srcID := sanitizeSourceRef(pctx, rawItem.SourceKind, rawItem.SourceID)
+		if srcKind == "todo" && goalID == "" {
+			goalID = pctx.ValidTodoIDs[srcID].GoalID
 		}
 
 		isTop := rawItem.IsTop && !topSet
@@ -538,6 +519,7 @@ func (m *Module) generateRuleFallbackPlan(pctx *PlannerContext) store.DailyPlan 
 				EstMinutes: 30,
 				Reason:     "来自最近周报的下周建议",
 				SourceKind: "weekly",
+				SourceID:   pctx.WeeklyNoteID,
 			},
 		})
 	}
@@ -563,6 +545,7 @@ func (m *Module) generateRuleFallbackPlan(pctx *PlannerContext) store.DailyPlan 
 				EstMinutes: maxInt(cl.EstMin, 25),
 				Reason:     "推进源码阅读路线下一步",
 				SourceKind: "codelab",
+				SourceID:   cl.RepoID,
 			},
 		})
 	}
@@ -575,6 +558,7 @@ func (m *Module) generateRuleFallbackPlan(pctx *PlannerContext) store.DailyPlan 
 				EstMinutes: 15,
 				Reason:     "消化稍后阅读队列",
 				SourceKind: "rss",
+				SourceID:   pctx.RSSItems[0].ID,
 			},
 		})
 	} else if len(pctx.CollectItems) > 0 {
@@ -586,6 +570,7 @@ func (m *Module) generateRuleFallbackPlan(pctx *PlannerContext) store.DailyPlan 
 				EstMinutes: 15,
 				Reason:     "回顾近期收藏内容",
 				SourceKind: "collect",
+				SourceID:   pctx.CollectItems[0].ID,
 			},
 		})
 	}
@@ -994,7 +979,7 @@ func (m *Module) whatNowWithAI(ctx context.Context, pctx *PlannerContext, todayI
     "reason": "为什么此时此刻最适合做它",
     "goal_id": "真实 goal_id 或空",
     "source_kind": "todo | project_task | goal_new | practice | codelab | collect | rss | weekly",
-    "source_id": "真实 ID 或空",
+    "source_id": "上方列出的真实条目 ID（todo_id / task_id / 练习题 slug / repo_id / collect_id / article_id）或空",
     "todo_id": "若对应已有待办填其 todo_id，否则留空"
   },
   "alternatives": [ ... 最多 2 个同结构项 ... ]
@@ -1025,9 +1010,7 @@ func (m *Module) whatNowWithAI(ctx context.Context, pctx *PlannerContext, todayI
 		if _, ok := pctx.ValidTodoIDs[opt.TodoID]; !ok {
 			opt.TodoID = ""
 		}
-		if opt.SourceKind == "" {
-			opt.SourceKind = "goal_new"
-		}
+		opt.SourceKind, opt.SourceID = sanitizeSourceRef(pctx, opt.SourceKind, opt.SourceID)
 	}
 	sanitize(&parsed.Primary)
 	alts := make([]WhatNowOption, 0, len(parsed.Alternatives))
@@ -1268,3 +1251,52 @@ func minInt(a, b int) int {
 }
 
 var _ = errors.New
+
+// sanitizeSourceRef checks an AI-supplied source reference against the collected allowlists, so plan items only link
+// to entries that exist. Unknown kinds and missing todo / project-task refs become "goal_new"; for learning and
+// reading sources an unknown ID is dropped (the item then opens the module page). Weekly items always point at the
+// note of the latest weekly report.
+func sanitizeSourceRef(pctx *PlannerContext, kind, id string) (string, string) {
+	kind = strings.TrimSpace(kind)
+	id = strings.TrimSpace(id)
+	valid := func(m map[string]bool) string {
+		if m[id] {
+			return id
+		}
+		return ""
+	}
+	switch kind {
+	case "todo":
+		if _, ok := pctx.ValidTodoIDs[id]; ok {
+			return kind, id
+		}
+		return "goal_new", ""
+	case "project_task":
+		if _, ok := pctx.ValidProjectTaskIDs[id]; ok {
+			return kind, id
+		}
+		return "goal_new", ""
+	case "practice":
+		return kind, valid(pctx.ValidPracticeSlugs)
+	case "codelab":
+		return kind, valid(pctx.ValidCodelabRepoIDs)
+	case "collect":
+		return kind, valid(pctx.ValidCollectIDs)
+	case "rss":
+		return kind, valid(pctx.ValidRSSIDs)
+	case "weekly":
+		return kind, pctx.WeeklyNoteID
+	default:
+		return "goal_new", ""
+	}
+}
+
+// uniqueSourceKind reports whether a source ID names one actionable entry (so an adopted item with the same ref
+// makes a regenerated one redundant). Weekly steps share the report note and codelab steps share the repo.
+func uniqueSourceKind(kind string) bool {
+	switch kind {
+	case "todo", "project_task", "practice", "collect", "rss":
+		return true
+	}
+	return false
+}

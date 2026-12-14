@@ -3,7 +3,7 @@ import { BarChart3, BookOpen, Flame, Layers, ListChecks, MessageSquare, RotateCc
 import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { initialTab, readHash, writeHash } from '../../shell/hash'
 import { useRegisterCommands, type CommandItem } from '../../shell/context'
-import { useLiveEvent } from '../../shell/live'
+import { OPEN_REF_EVENT, useLiveEvent } from '../../shell/live'
 import { Pill, Tag } from '../../ui/kit'
 import { Widget } from '../../workbench/HomeWidgets'
 import { ProblemSolver } from './ProblemSolver'
@@ -54,6 +54,21 @@ export function PracticeModule({ active }: { active: boolean }) {
   useEffect(() => {
     if (active) writeHash('practice', tab)
   }, [active, tab])
+
+  // Links to one problem (e.g. from 今日规划): {module:'practice', ref:'problem:<slug>'}.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ module: string; ref?: string }>).detail
+      if (d?.module !== 'practice' || !d.ref?.startsWith('problem:')) return
+      const slug = d.ref.slice('problem:'.length)
+      if (!slug) return
+      setTab('problems')
+      setActiveMode('free')
+      setActiveSlug(slug)
+    }
+    window.addEventListener(OPEN_REF_EVENT, on)
+    return () => window.removeEventListener(OPEN_REF_EVENT, on)
+  }, [])
 
   const commands = useMemo<CommandItem[]>(
     () =>
