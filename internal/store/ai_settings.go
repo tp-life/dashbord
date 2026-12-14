@@ -24,6 +24,43 @@ type AISettings struct {
 	ViaProxy bool `json:"via_proxy"`
 	// HasKey is set in responses instead of the key itself.
 	HasKey bool `json:"has_key"`
+
+	// Optional speech-to-text (docs/plans/clipper.md §3.4-4): an OpenAI-compatible
+	// /audio/transcriptions endpoint (Whisper and alike). Empty ASRBaseURL = not configured;
+	// an empty ASRAPIKey reuses APIKey. Only ever called when the user clicks 转写.
+	ASRBaseURL string `json:"asr_base_url,omitempty"`
+	ASRModel   string `json:"asr_model,omitempty"`
+	ASRAPIKey  string `json:"asr_api_key,omitempty"`
+	HasASRKey  bool   `json:"has_asr_key,omitempty"`
+	// ClearASRKey is a request flag (never stored): drop the saved ASR key.
+	ClearASRKey bool `json:"clear_asr_key,omitempty"`
+}
+
+// ASRConfigured reports whether speech-to-text can be called.
+func (c AISettings) ASRConfigured() bool {
+	return c.ASRBaseURL != "" && c.ASRModel != "" && (c.ASRAPIKey != "" || c.APIKey != "")
+}
+
+// ASRKey is the key used for speech-to-text.
+func (c AISettings) ASRKey() string {
+	if c.ASRAPIKey != "" {
+		return c.ASRAPIKey
+	}
+	return c.APIKey
+}
+
+func normalizeASR(in *AISettings) error {
+	in.ASRBaseURL = strings.TrimRight(strings.TrimSpace(in.ASRBaseURL), "/")
+	in.ASRModel = strings.TrimSpace(in.ASRModel)
+	if in.ASRBaseURL != "" && !strings.HasPrefix(in.ASRBaseURL, "https://") && !strings.HasPrefix(in.ASRBaseURL, "http://") {
+		return errors.New("语音转写接口地址必须以 http:// 或 https:// 开头")
+	}
+	if in.ASRBaseURL != "" && in.ASRModel == "" {
+		in.ASRModel = "whisper-1"
+	}
+	in.ClearASRKey = false
+	in.HasASRKey = false
+	return nil
 }
 
 const aiSettingsKey = "ai"
@@ -40,6 +77,7 @@ func (s *Store) GetAISettings() (AISettings, error) {
 		return DefaultAISettings(), err
 	}
 	out.HasKey = out.APIKey != ""
+	out.HasASRKey = out.ASRAPIKey != ""
 	return out, nil
 }
 
@@ -73,12 +111,20 @@ func (s *Store) SaveAISettings(in AISettings, clearKey bool) (AISettings, error)
 	if in.APIKey == "" && !clearKey {
 		in.APIKey = cur.APIKey
 	}
+	in.ASRAPIKey = strings.TrimSpace(in.ASRAPIKey)
+	if in.ASRAPIKey == "" && !in.ClearASRKey {
+		in.ASRAPIKey = cur.ASRAPIKey
+	}
+	if err := normalizeASR(&in); err != nil {
+		return cur, err
+	}
 	in.HasKey = false
 	if err := s.saveEncryptedSetting(aiSettingsKey, in); err != nil {
 		return cur, err
 	}
 	s.RecordSyncChange(SyncModPreferences, "pref", "ai", false)
 	in.HasKey = in.APIKey != ""
+	in.HasASRKey = in.ASRAPIKey != ""
 	return in, nil
 }
 
@@ -98,8 +144,13 @@ func (s *Store) SyncSaveAISettings(in AISettings, includeSecrets bool) error {
 	}
 	if includeSecrets {
 		in.APIKey = strings.TrimSpace(in.APIKey)
+		in.ASRAPIKey = strings.TrimSpace(in.ASRAPIKey)
 	} else {
 		in.APIKey = cur.APIKey
+		in.ASRAPIKey = cur.ASRAPIKey
+	}
+	if normalizeASR(&in) != nil {
+		in.ASRBaseURL, in.ASRModel = "", ""
 	}
 	in.HasKey = false
 	return s.saveEncryptedSetting(aiSettingsKey, in)

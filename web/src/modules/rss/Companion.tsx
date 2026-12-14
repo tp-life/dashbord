@@ -61,12 +61,18 @@ function Bubble({ t }: { t: Turn }) {
 /** Right-hand AI companion for the open article. */
 export function CompanionPanel({
   articleId,
+  chatURL,
+  intro,
   pending,
   onConsumed,
   onClose,
   onOpenSettings,
 }: {
   articleId: string
+  /** Chat endpoint; defaults to the RSS article's. articleId still keys the conversation. */
+  chatURL?: string
+  /** Text shown before the first question. */
+  intro?: string
   /** A request from the selection toolbar: ask about a passage. */
   pending: { quote: string; prompt?: string; seq: number } | null
   onConsumed: () => void
@@ -108,7 +114,7 @@ export function CompanionPanel({
       let acc = ''
       try {
         await streamSSE(
-          `/api/rss/articles/${articleId}/chat`,
+          chatURL || `/api/rss/articles/${articleId}/chat`,
           { messages: history.map(({ role, content }) => ({ role, content })), selection: q },
           (d) => {
             acc += d
@@ -128,7 +134,7 @@ export function CompanionPanel({
         abort.current = null
       }
     },
-    [articleId, busy, quote, turns],
+    [articleId, chatURL, busy, quote, turns],
   )
 
   // Selection toolbar requests.
@@ -162,7 +168,7 @@ export function CompanionPanel({
       <div ref={list} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
         {turns.length === 0 && (
           <div className="space-y-3 text-[12px] leading-relaxed text-muted">
-            <p>问问关于这篇文章的任何事。在正文里选中一段文字，可以只针对那一段翻译、解释或提问。</p>
+            <p>{intro || '问问关于这篇文章的任何事。在正文里选中一段文字，可以只针对那一段翻译、解释或提问。'}</p>
             {needsSetup && (
               <p className="rounded-md bg-tone-warn-soft px-3 py-2 text-tone-warn">
                 还没有配置 AI 模型。

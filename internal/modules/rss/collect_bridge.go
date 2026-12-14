@@ -33,6 +33,16 @@ func (m *Module) HTMLToMarkdown(fragment, pageURL string) string {
 	return htmlToMarkdown(sanitizeHTML(fragment, base))
 }
 
+// SanitizeHTML cleans a readable fragment extracted in the browser (relative links resolved
+// against pageURL, lazy images promoted) without running readability over it.
+func (m *Module) SanitizeHTML(fragment, pageURL string) string {
+	var base *url.URL
+	if u, err := url.Parse(pageURL); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
+		base = u
+	}
+	return sanitizeHTML(fragment, base)
+}
+
 // ClientFor returns the reader's HTTP client for rawURL, going through proxyd for hosts that need it
 // (YouTube and friends) the same way feed fetching does.
 func (m *Module) ClientFor(ctx context.Context, rawURL string) *http.Client {

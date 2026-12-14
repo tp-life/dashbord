@@ -1,16 +1,35 @@
-// Service worker: context menus, the quick-save shortcut and the "already collected" badge.
-import { api, captureTab, excerptItem, getConfig, isWebURL, pageItem } from './lib.js'
+// Service worker: context menus, keyboard commands, the "already collected" badge, the API proxy
+// for content scripts and the registration of resident page scripts (docs/plans/clipper.md §5.4).
+import { PAGE_SCRIPTS, api, captureTab, ensureInjected, excerptItem, getConfig, isWebURL, pageItem, saveImageItem } from './lib.js'
 
-const MENU = { page: 'save-page', selection: 'save-selection', link: 'save-link' }
+const MENU = {
+  page: 'save-page',
+  selection: 'save-selection',
+  link: 'save-link',
+  highlight: 'highlight',
+  flash: 'flash-note',
+  reader: 'reader',
+  image: 'save-image',
+  imageAsset: 'save-image-asset',
+  ask: 'ask-ai',
+}
 
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: MENU.page, title: '收藏此页到 Dashbord', contexts: ['page'] })
+    chrome.contextMenus.create({ id: MENU.reader, title: '沉浸阅读此页', contexts: ['page'] })
+    chrome.contextMenus.create({ id: MENU.highlight, title: '划线（保存到收藏）', contexts: ['selection'] })
     chrome.contextMenus.create({ id: MENU.selection, title: '收藏选中文字为摘抄', contexts: ['selection'] })
+    chrome.contextMenus.create({ id: MENU.flash, title: '闪记到今日笔记', contexts: ['page', 'selection'] })
     chrome.contextMenus.create({ id: MENU.link, title: '收藏此链接到 Dashbord', contexts: ['link'] })
+    chrome.contextMenus.create({ id: MENU.image, title: '收藏此图片到 Dashbord', contexts: ['image'] })
+    chrome.contextMenus.create({ id: MENU.imageAsset, title: '转存此图片到素材中心', contexts: ['image'] })
+    chrome.contextMenus.create({ id: MENU.ask, title: '问 AI（伴读侧边栏）', contexts: ['page', 'selection', 'image'] })
   })
+  await syncResidentScripts()
   if (reason === 'install') chrome.runtime.openOptionsPage()
 })
+chrome.runtime.onStartup.addListener(() => syncResidentScripts())
 
 /** Shows a short-lived badge on the tab: ✓ saved, ! failed. */
 function flash(tabId, ok, title) {
@@ -25,11 +44,21 @@ function flash(tabId, ok, title) {
   }, 4000)
 }
 
+/** Tells the page (when our script runs there) or falls back to the badge. */
+async function notify(tabId, ok, text) {
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: 'dbd:toast', text, error: !ok })
+  } catch {
+    flash(tabId, ok, text)
+  }
+}
+
 async function save(tabId, body) {
   try {
     const r = await api('/api/collect/items', { method: 'POST', body })
     flash(tabId, true, r.existed ? '已在收藏中' : '已收藏：' + (r.item.title || ''))
     lookupCache.clear()
+    return r.item
   } catch (e) {
     if (e.status === 409) flash(tabId, true, '这个链接已经收藏过')
     else flash(tabId, false, '收藏失败：' + e.message)
@@ -47,30 +76,84 @@ async function savePageOrSelection(tab) {
   }
 }
 
+/** Injects the page scripts (on demand) and sends them a command. */
+async function pageCommand(tab, type, extra = {}) {
+  if (!tab || !isWebURL(tab.url)) return flash(tab && tab.id, false, '这个页面不能使用页内功能')
+  try {
+    await ensureInjected(tab.id)
+    await chrome.tabs.sendMessage(tab.id, { type, ...extra }).catch(() => {})
+  } catch (e) {
+    flash(tab.id, false, '无法在这个页面运行：' + e.message)
+  }
+}
+
+async function saveImage(tab, src, toAssets) {
+  const tabId = tab && tab.id
+  if (!src) return flash(tabId, false, '没有找到图片地址')
+  try {
+    const r = await saveImageItem(tab, src, toAssets)
+    lookupCache.clear()
+    if (!toAssets) return notify(tabId, true, '图片已收藏')
+    if (r.assetsError) return notify(tabId, false, r.assetsError + '（图片已保存在收藏）')
+    notify(tabId, true, '图片已转存到素材中心')
+  } catch (e) {
+    notify(tabId, false, '保存图片失败：' + e.message)
+  }
+}
+
+// ---------------------------------------------------------------- side panel (AI 伴读)
+
+/** Opens the side panel for tab's window. Must be called synchronously inside the user gesture;
+ * pending (selection text / image) is handed over through session storage. */
+function openSidePanel(tab, pending) {
+  if (!tab || tab.windowId == null) return
+  chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {})
+  chrome.storage.session.set({ sidePending: { tabId: tab.id, url: tab.url || '', at: Date.now(), ...(pending || {}) } }).catch(() => {})
+}
+
+// ---------------------------------------------------------------- menus and commands
+
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const tabId = tab && tab.id
-  if (info.menuItemId === MENU.link) {
-    if (!isWebURL(info.linkUrl)) return flash(tabId, false, '只能收藏 http(s) 链接')
-    return save(tabId, { kind: 'link', url: info.linkUrl, title: (info.selectionText || '').trim(), source: 'extension', fetch_meta: true })
-  }
-  if (info.menuItemId === MENU.selection) {
-    if (!tab || !isWebURL(tab.url)) return flash(tabId, false, '这个页面不能收藏')
-    let p
-    try {
-      p = await captureTab(tab.id, false)
-    } catch {
-      p = { url: tab.url, title: tab.title, site: '' }
+  switch (info.menuItemId) {
+    case MENU.ask:
+      return openSidePanel(tab, { selection: (info.selectionText || '').trim(), image: info.mediaType === 'image' ? info.srcUrl || '' : '' })
+    case MENU.link:
+      if (!isWebURL(info.linkUrl)) return flash(tabId, false, '只能收藏 http(s) 链接')
+      return save(tabId, { kind: 'link', url: info.linkUrl, title: (info.selectionText || '').trim(), source: 'extension', fetch_meta: true })
+    case MENU.selection: {
+      if (!tab || !isWebURL(tab.url)) return flash(tabId, false, '这个页面不能收藏')
+      let p
+      try {
+        p = await captureTab(tab.id, false)
+      } catch {
+        p = { url: tab.url, title: tab.title, site: '' }
+      }
+      // The page selection keeps line breaks; info.selectionText is a flattened fallback.
+      return save(tabId, excerptItem(p, p.selection || info.selectionText || ''))
     }
-    // The page selection keeps line breaks; info.selectionText is a flattened fallback.
-    return save(tabId, excerptItem(p, p.selection || info.selectionText || ''))
+    case MENU.page:
+      return savePageOrSelection(tab)
+    case MENU.highlight:
+      return pageCommand(tab, 'dbd:highlight')
+    case MENU.flash:
+      return pageCommand(tab, 'dbd:flash')
+    case MENU.reader:
+      return pageCommand(tab, 'dbd:reader')
+    case MENU.image:
+      return saveImage(tab, info.srcUrl, false)
+    case MENU.imageAsset:
+      return saveImage(tab, info.srcUrl, true)
   }
-  if (info.menuItemId === MENU.page) return savePageOrSelection(tab)
 })
 
 chrome.commands.onCommand.addListener(async (cmd, tab) => {
-  if (cmd !== 'quick-save') return
+  if (cmd === 'side-panel') return openSidePanel(tab)
   if (!tab) [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-  savePageOrSelection(tab)
+  if (cmd === 'quick-save') return savePageOrSelection(tab)
+  if (cmd === 'reader') return pageCommand(tab, 'dbd:reader')
+  if (cmd === 'flash-note') return pageCommand(tab, 'dbd:flash')
+  if (cmd === 'highlight') return pageCommand(tab, 'dbd:highlight')
 })
 
 // ---------------------------------------------------------------- badge (optional "tabs" permission)
@@ -110,10 +193,65 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 })
 chrome.tabs.onActivated.addListener(({ tabId }) => refreshBadge(tabId))
 
-// The popup tells us after a save so the badge updates without reloading the page.
-chrome.runtime.onMessage.addListener((msg) => {
-  if (msg && msg.type === 'saved') {
+// ---------------------------------------------------------------- messages
+
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (!msg) return
+  // The popup tells us after a save so the badge updates without reloading the page.
+  if (msg.type === 'saved') {
     lookupCache.clear()
-    if (msg.tabId != null) refreshBadge(msg.tabId)
+    const tabId = msg.tabId != null ? msg.tabId : sender.tab && sender.tab.id
+    if (tabId != null) refreshBadge(tabId)
+    return
+  }
+  // Content scripts call the API through us: we hold the token and are not bound by page CORS.
+  if (msg.type === 'dbd:api') {
+    if (!sender.tab || typeof msg.path !== 'string' || !msg.path.startsWith('/api/')) return
+    api(msg.path, { method: msg.method || 'GET', body: msg.body }).then(
+      (data) => reply({ ok: true, data }),
+      (e) => reply({ ok: false, error: e.message, status: e.status }),
+    )
+    return true
+  }
+  if (msg.type === 'dbd:quick-save' && sender.tab) {
+    savePageOrSelection(sender.tab)
+  }
+})
+
+// ---------------------------------------------------------------- resident page scripts
+
+const RESIDENT_ID = 'dashbord-page'
+
+/** Host match patterns excluded from resident scripts (from disabledHosts). */
+function excludeMatches(hosts) {
+  const out = []
+  for (const h of hosts || []) {
+    const host = String(h).trim().toLowerCase().replace(/^\*\./, '')
+    if (!/^[a-z0-9.-]+$/.test(host)) continue
+    out.push(`*://${host}/*`, `*://*.${host}/*`)
+  }
+  return out
+}
+
+/** Registers the page scripts on every page when 页内常驻功能 is on and host access is granted;
+ * unregisters them otherwise. */
+async function syncResidentScripts() {
+  const cfg = await getConfig()
+  const granted = await chrome.permissions.contains({ origins: ['<all_urls>'] })
+  const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [RESIDENT_ID] }).catch(() => [])
+  if (existing.length) await chrome.scripting.unregisterContentScripts({ ids: [RESIDENT_ID] }).catch(() => {})
+  if (!cfg.alwaysOn || !granted) return
+  await chrome.scripting.registerContentScripts([
+    { id: RESIDENT_ID, matches: ['http://*/*', 'https://*/*'], excludeMatches: excludeMatches(cfg.disabledHosts), js: PAGE_SCRIPTS, runAt: 'document_idle', allFrames: false },
+  ])
+}
+
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area === 'local' && (ch.alwaysOn || ch.disabledHosts)) syncResidentScripts()
+})
+chrome.permissions.onRemoved.addListener(async (p) => {
+  if ((p.origins || []).length) {
+    await chrome.storage.local.set({ alwaysOn: false })
+    syncResidentScripts()
   }
 })

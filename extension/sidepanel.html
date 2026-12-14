@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Dashbord 伴读</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body class="side">
+    <header class="side-head">
+      <div class="page">
+        <img id="favicon" alt="" />
+        <div class="grow">
+          <div id="page-title" class="title">—</div>
+          <div id="page-site" class="muted"></div>
+        </div>
+        <button type="button" class="icon-btn" id="refresh" title="重新读取当前页面">↻</button>
+      </div>
+      <nav class="tabs">
+        <button type="button" data-tab="chat" class="on">伴读</button>
+        <button type="button" data-tab="marks">本页划线 <span id="marks-count"></span></button>
+        <button type="button" data-tab="images">本页图片</button>
+        <button type="button" data-tab="video" id="video-tab-btn">视频</button>
+      </nav>
+    </header>
+
+    <div id="setup" class="notice" hidden>
+      <p>还没有连接 Dashbord。</p>
+      <button type="button" class="btn primary" id="open-options">去设置</button>
+    </div>
+    <div id="page-error" class="notice err" hidden></div>
+
+    <!-- 伴读 -->
+    <section id="tab-chat" class="pane">
+      <div id="ai-off" class="notice" hidden></div>
+      <div id="thread" class="thread">
+        <div class="empty" id="chat-empty">
+          <p>针对当前网页提问：总结要点、解释概念、把图里的表格整理出来……</p>
+          <div class="chips">
+            <button type="button" class="chip" data-q="用三五句话总结这篇文章的核心观点。">总结要点</button>
+            <button type="button" class="chip" data-q="这篇文章里有哪些我可能不熟悉的概念？逐个简单解释。">解释概念</button>
+            <button type="button" class="chip" data-q="这篇文章的论证有哪些薄弱或值得质疑的地方？">找出疑点</button>
+          </div>
+        </div>
+      </div>
+      <form id="ask" class="ask">
+        <div id="sel-box" class="sel" hidden>
+          <span class="sel-label">针对选中文字</span>
+          <div id="sel-text" class="sel-text"></div>
+          <button type="button" class="x" id="sel-clear" title="不针对选中文字">×</button>
+        </div>
+        <div id="attach" class="attach" hidden></div>
+        <textarea id="q" rows="3" placeholder="问点什么…（Enter 发送，Shift+Enter 换行；可以粘贴图片）"></textarea>
+        <div class="ask-row">
+          <button type="button" class="btn small" id="use-sel" title="带上页面里当前选中的文字">带上选中文字</button>
+          <button type="button" class="btn small" id="pick-img" title="从本页图片里选择附图">附图</button>
+          <span class="grow"></span>
+          <button type="button" class="btn small" id="new-chat" title="清空对话">新对话</button>
+          <button type="submit" class="btn primary small" id="send">发送</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- 本页划线 -->
+    <section id="tab-marks" class="pane" hidden>
+      <div class="pane-tools">
+        <button type="button" class="btn small" id="marks-reload">刷新</button>
+        <span class="grow"></span>
+        <button type="button" class="btn small primary" id="synthesize" hidden>汇总为读书笔记</button>
+      </div>
+      <div id="marks" class="list"></div>
+    </section>
+
+    <!-- 本页图片 -->
+    <section id="tab-images" class="pane" hidden>
+      <div class="pane-tools">
+        <label class="check"><input type="checkbox" id="img-all" /> 全选</label>
+        <span class="grow muted" id="img-count"></span>
+        <button type="button" class="btn small" id="img-attach" title="作为提问附图（最多 3 张）">附到提问</button>
+        <button type="button" class="btn small" id="img-collect">存到收藏</button>
+        <button type="button" class="btn small" id="img-assets" hidden>转存素材中心</button>
+      </div>
+      <div id="images" class="grid"></div>
+    </section>
+
+    <!-- 视频 -->
+    <section id="tab-video" class="pane" hidden>
+      <div id="video-none" class="notice" hidden>这个页面里没有找到正在显示的视频。打开视频后点 ↻。</div>
+      <div id="video-box" hidden>
+        <div class="video-now">
+          <span class="time" id="video-time">00:00</span>
+          <span class="muted" id="video-dur"></span>
+          <span class="grow"></span>
+          <button type="button" class="btn small" id="video-back" title="后退 5 秒">−5s</button>
+        </div>
+        <textarea id="video-note" rows="2" placeholder="这一刻的想法、要点（可选）"></textarea>
+        <div class="ask-row">
+          <label class="check"><input type="checkbox" id="video-frame" checked /> 附上当前画面</label>
+          <span class="grow"></span>
+          <button type="button" class="btn small" id="video-daily" title="把时间点和想法追加到今日笔记">追加今日笔记</button>
+          <button type="button" class="btn small primary" id="video-mark" title="存为收藏里的摘抄（带时间戳和画面）">记录时间点</button>
+        </div>
+        <h4 class="sub">本页时间点 <span id="video-count" class="muted"></span></h4>
+        <div id="video-marks" class="list"></div>
+        <h4 class="sub">字幕 <span id="sub-meta" class="muted"></span></h4>
+        <div class="ask-row">
+          <input type="search" id="sub-q" placeholder="搜索字幕，点一句跳到那里" autocomplete="off" />
+          <button type="button" class="btn small" id="sub-load" title="重新读取页面字幕">↻</button>
+        </div>
+        <div id="sub-list" class="list subs"></div>
+      </div>
+      <div class="study" id="video-study-box" hidden>
+        <p class="muted" id="video-study-hint">送到 Dashbord 的视频工作台：字幕带时间轴，能搜索、生成 AI 章节、双语对照和学习卡片。页面能看到的字幕（比如 B 站登录后才有的 AI 字幕）会一起带过去。YouTube、B 站以外的站点由 Dashbord 所在电脑上的 yt-dlp 识别。</p>
+        <button type="button" class="btn primary" id="video-study">送入视频学习</button>
+      </div>
+    </section>
+
+    <div id="toast" class="toast" hidden></div>
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>

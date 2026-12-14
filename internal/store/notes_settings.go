@@ -40,10 +40,26 @@ type ImageStore struct {
 
 // NotesSettings is the notebook configuration (one encrypted app_settings row).
 type NotesSettings struct {
-	Theme      string     `json:"theme"`      // typography theme of editor, preview and published pages
-	CodeTheme  string     `json:"code_theme"` // syntax highlighting style
-	Width      string     `json:"width"`      // normal | wide
-	ImageStore ImageStore `json:"image_store"`
+	Theme     string `json:"theme"`      // typography theme of editor, preview and published pages
+	CodeTheme string `json:"code_theme"` // syntax highlighting style
+	Width     string `json:"width"`      // normal | wide
+	// DailyFolderTitle names the parent page of daily notes ("" = 每日笔记).
+	DailyFolderTitle string `json:"daily_folder_title"`
+	// ClipTemplate renders one flash note appended to the daily note ("" = DefaultClipTemplate).
+	ClipTemplate string     `json:"clip_template"`
+	ImageStore   ImageStore `json:"image_store"`
+}
+
+// NotesTypography is the portable part of NotesSettings synced as notes/settings/typography
+// (everything but the machine's image store).
+type NotesTypography struct {
+	Theme, CodeTheme, Width        string
+	DailyFolderTitle, ClipTemplate string
+}
+
+// Typography returns the synced part of the settings.
+func (ns NotesSettings) Typography() NotesTypography {
+	return NotesTypography{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Width: ns.Width, DailyFolderTitle: ns.DailyFolderTitle, ClipTemplate: ns.ClipTemplate}
 }
 
 const notesSettingsKey = "notes"
@@ -93,7 +109,7 @@ func (s *Store) SaveNotesSettings(ns NotesSettings) error {
 		ON CONFLICT(key) DO UPDATE SET value_enc=excluded.value_enc, updated_at=excluded.updated_at
 	`, notesSettingsKey, enc, time.Now().UTC())
 	if err == nil {
-		if prev.Theme != ns.Theme || prev.CodeTheme != ns.CodeTheme || prev.Width != ns.Width {
+		if prev.Typography() != ns.Typography() {
 			s.RecordSyncChange(SyncModNotes, "settings", "typography", false)
 		}
 		if prev.ImageStore != ns.ImageStore {
@@ -103,22 +119,24 @@ func (s *Store) SaveNotesSettings(ns NotesSettings) error {
 	return err
 }
 
-// SyncSaveNotesTypography updates only typography fields (theme/code_theme/width) from sync,
-// strictly preserving the local machine's ImageStore configuration and never emitting to outbox.
-func (s *Store) SyncSaveNotesTypography(theme, codeTheme, width string) error {
+// SyncSaveNotesTypography updates only the portable fields (theme/code_theme/width, daily note
+// folder and flash-note template) from sync, strictly preserving the local machine's ImageStore
+// configuration and never emitting to outbox. Empty daily fields mean "use the default".
+func (s *Store) SyncSaveNotesTypography(tp NotesTypography) error {
 	cur, err := s.GetNotesSettings()
 	if err != nil {
 		cur = DefaultNotesSettings()
 	}
-	if theme != "" {
-		cur.Theme = theme
+	if tp.Theme != "" {
+		cur.Theme = tp.Theme
 	}
-	if codeTheme != "" {
-		cur.CodeTheme = codeTheme
+	if tp.CodeTheme != "" {
+		cur.CodeTheme = tp.CodeTheme
 	}
-	if width != "" {
-		cur.Width = width
+	if tp.Width != "" {
+		cur.Width = tp.Width
 	}
+	cur.DailyFolderTitle, cur.ClipTemplate = tp.DailyFolderTitle, tp.ClipTemplate
 	raw, err := json.Marshal(cur)
 	if err != nil {
 		return err

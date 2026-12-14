@@ -242,3 +242,47 @@ code {
   background: var(--soft);
   font-size: 12px;
 }
+.tools {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.field > span b {
+  font-weight: 500;
+}
+.options .keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 4px 0 10px 22px;
+}
+.options .keys label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+.options .keys input {
+  width: 36px;
+  text-align: center;
+}
+.scopes {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.scopes li::before {
+  display: inline-block;
+  width: 18px;
+}
+.scopes li.ok::before {
+  content: '✓';
+  color: var(--ok);
+}
+.scopes li.no::before {
+  content: '✗';
+  color: var(--err);
+}
+.scopes li.no {
+  color: var(--muted);
+}

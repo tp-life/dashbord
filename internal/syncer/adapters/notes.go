@@ -51,6 +51,18 @@ type notesTypographyPayload struct {
 	Theme     string `json:"theme"`
 	CodeTheme string `json:"code_theme"`
 	Width     string `json:"width"`
+	// Daily note folder title and flash-note template (docs/plans/clipper.md §2.2). omitempty keeps
+	// the hash of untouched settings identical to older versions.
+	DailyFolderTitle string `json:"daily_folder_title,omitempty"`
+	ClipTemplate     string `json:"clip_template,omitempty"`
+}
+
+func typographyPayload(ns store.NotesSettings) notesTypographyPayload {
+	return notesTypographyPayload{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Width: ns.Width, DailyFolderTitle: ns.DailyFolderTitle, ClipTemplate: ns.ClipTemplate}
+}
+
+func (p notesTypographyPayload) store() store.NotesTypography {
+	return store.NotesTypography{Theme: p.Theme, CodeTheme: p.CodeTheme, Width: p.Width, DailyFolderTitle: p.DailyFolderTitle, ClipTemplate: p.ClipTemplate}
 }
 
 type noteDigestPayload struct {
@@ -189,7 +201,7 @@ func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 	}
 	ns, err := a.st.GetNotesSettings()
 	if err == nil {
-		tp := notesTypographyPayload{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Width: ns.Width}
+		tp := typographyPayload(ns)
 		raw, _ := json.Marshal(tp)
 		h, _ := syncer.CanonicalHash(tp)
 		out = append(out, syncer.ChangeRecord{
@@ -226,7 +238,7 @@ func (a *NotesAdapter) ExportEntity(_ context.Context, entityType, entityID stri
 		if err != nil {
 			return nil, err
 		}
-		tp := notesTypographyPayload{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Width: ns.Width}
+		tp := typographyPayload(ns)
 		raw, _ := json.Marshal(tp)
 		h, _ := syncer.CanonicalHash(tp)
 		return &syncer.ChangeRecord{EntityType: "settings", EntityID: "typography", Hash: h, Payload: raw}, nil
@@ -319,7 +331,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 
 	if rec.EntityType == "settings" {
 		ns, _ := a.st.GetNotesSettings()
-		localTP := notesTypographyPayload{Theme: ns.Theme, CodeTheme: ns.CodeTheme, Width: ns.Width}
+		localTP := typographyPayload(ns)
 		localHash, _ := syncer.CanonicalHash(localTP)
 		localRaw, _ := json.Marshal(localTP)
 		dec := syncer.DecideEntity(syncer.DecideInput{
@@ -350,7 +362,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			if err := json.Unmarshal(rec.Payload, &tp); err != nil {
 				return syncer.ApplyResult{}, err
 			}
-			if err := a.st.SyncSaveNotesTypography(tp.Theme, tp.CodeTheme, tp.Width); err != nil {
+			if err := a.st.SyncSaveNotesTypography(tp.store()); err != nil {
 				return syncer.ApplyResult{}, err
 			}
 			var conf *store.SyncConflict
@@ -759,7 +771,7 @@ func (a *NotesAdapter) ApplyConflictPayload(_ context.Context, entityType, entit
 		if err := json.Unmarshal(payload, &tp); err != nil {
 			return err
 		}
-		if err := a.st.SyncSaveNotesTypography(tp.Theme, tp.CodeTheme, tp.Width); err != nil {
+		if err := a.st.SyncSaveNotesTypography(tp.store()); err != nil {
 			return err
 		}
 		a.st.RecordSyncChange(store.SyncModNotes, "settings", "typography", false)
@@ -813,7 +825,7 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 		case "settings":
 			var tp notesTypographyPayload
 			if json.Unmarshal(rec.Payload, &tp) == nil {
-				_ = a.st.SyncSaveNotesTypography(tp.Theme, tp.CodeTheme, tp.Width)
+				_ = a.st.SyncSaveNotesTypography(tp.store())
 				res.Restored++
 			}
 		case "note_digest":

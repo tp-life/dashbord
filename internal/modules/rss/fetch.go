@@ -204,6 +204,9 @@ func normalizeItem(it *gofeed.Item, base *url.URL) (store.RSSArticle, bool) {
 	if a.Image == "" && it.ITunesExt != nil && it.ITunesExt.Image != "" {
 		a.Image = absURL(pageBase, it.ITunesExt.Image)
 	}
+	if a.Audio != "" && it.ITunesExt != nil {
+		a.DurationS = parseDurationText(it.ITunesExt.Duration)
+	}
 	if a.Image == "" {
 		a.Image = firstImage(content)
 	}

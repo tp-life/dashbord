@@ -27,8 +27,8 @@ import (
 
 // VideoRef identifies a parsed video link.
 type VideoRef struct {
-	Platform string `json:"platform"` // youtube
-	VideoID  string `json:"video_id"` // YT 11-char ID
+	Platform string `json:"platform"` // youtube | bilibili
+	VideoID  string `json:"video_id"` // YT 11-char ID | BV…
 	URL      string `json:"url"`
 }
 
@@ -73,7 +73,8 @@ var (
 	vttTagRe       = regexp.MustCompile(`<[^>]+>`)
 )
 
-// ParseVideoURL parses YouTube video URLs.
+// ParseVideoURL parses YouTube and Bilibili (BV) video URLs. b23.tv short links need a network
+// lookup: use (*Module).resolveVideoURL.
 func ParseVideoURL(raw string) (*VideoRef, error) {
 	raw = strings.TrimSpace(raw)
 	u, err := url.Parse(raw)
@@ -101,7 +102,10 @@ func ParseVideoURL(raw string) (*VideoRef, error) {
 			return &VideoRef{Platform: "youtube", VideoID: parts[1], URL: "https://www.youtube.com/watch?v=" + parts[1]}, nil
 		}
 	}
-	return nil, errors.New("暂仅支持 YouTube 视频链接")
+	if ref := parseBilibiliURL(u, host); ref != nil {
+		return ref, nil
+	}
+	return nil, errors.New("暂仅支持 YouTube 与 B 站视频链接")
 }
 
 // ParseVTT parses WebVTT subtitles into normalized segments and removes overlapping duplicates.
@@ -249,10 +253,41 @@ func (m *Module) mountVideo(r chi.Router) {
 	r.Get("/rss/video/search", m.handleVideoSearch)
 	r.Post("/rss/video/paste", m.handlePasteVideo)
 	r.Get("/rss/articles/{id}/video/subtitles", m.handleVideoSubtitles)
+	r.Post("/rss/articles/{id}/video/subtitles", m.handleUploadSubtitles)
+	r.Get("/rss/articles/{id}/video/translate", m.handleGetTranslation)
+	r.Post("/rss/articles/{id}/video/translate", m.handleTranslate)
+	r.Post("/rss/articles/{id}/video/transcribe", m.handleTranscribe)
+	r.Post("/rss/media/study", m.handleMediaStudy)
+	r.Get("/rss/media/podcasts", m.handleMediaPodcasts)
+	r.Get("/rss/media/episodes", m.handleMediaEpisodes)
 	r.Post("/rss/articles/{id}/video/summary", m.handleVideoSummary)
 	r.Get("/rss/video/ytdlp", m.handleYtDlpStatus)
 	r.Put("/rss/video/local-settings", m.handleSaveLocalSettings)
 	r.Post("/rss/video/ytdlp/update", m.handleYtDlpUpdate)
+}
+
+// pastedSubtitles are subtitles a client read from the video page (the browser extension, logged
+// in on the site): stored as the video's transcript when they are usable.
+type pastedSubtitles struct {
+	Subtitles    []SubtitleSegment `json:"subtitles"`
+	SubtitleLang string            `json:"subtitle_lang"`
+}
+
+// savePastedSubtitles normalizes and caches subtitles for a video key; false when nothing usable.
+func (m *Module) savePastedSubtitles(vidKey string, in pastedSubtitles) (int, error) {
+	segs := NormalizeSegments(in.Subtitles)
+	if len(segs) == 0 {
+		return 0, nil
+	}
+	gz, err := compressSegments(segs)
+	if err != nil {
+		return 0, err
+	}
+	lang := strings.TrimSpace(in.SubtitleLang)
+	if len(lang) > 20 {
+		lang = lang[:20]
+	}
+	return len(segs), m.st.SaveVideoSubtitleCache(store.VideoSubtitleCache{VideoKey: vidKey, Lang: lang, SegmentsGz: gz, Status: "ok"})
 }
 
 func (m *Module) handlePasteVideo(w http.ResponseWriter, r *http.Request) {
@@ -262,26 +297,50 @@ func (m *Module) handlePasteVideo(w http.ResponseWriter, r *http.Request) {
 		Author    string `json:"author"`
 		Thumbnail string `json:"thumbnail"`
 		DurationS int    `json:"duration_s"`
+		pastedSubtitles
 	}
-	if err := decode(w, r, &body); err != nil || strings.TrimSpace(body.URL) == "" {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&body); err != nil || strings.TrimSpace(body.URL) == "" {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("请粘贴有效的视频链接"))
 		return
 	}
-	ref, err := ParseVideoURL(body.URL)
+	ref, err := m.resolveVideoURL(r.Context(), body.URL)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	title := strings.TrimSpace(body.Title)
-	author := strings.TrimSpace(body.Author)
-	thumb := normalizeMediaURL(body.Thumbnail)
-	dur := body.DurationS
-	if ref.Platform == "youtube" {
+	art, err := m.addVideo(r.Context(), ref, videoMeta{Title: body.Title, Author: body.Author, Thumbnail: body.Thumbnail, DurationS: body.DurationS})
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	n, err := m.savePastedSubtitles(ref.Platform+":"+ref.VideoID, body.pastedSubtitles)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	m.changed("添加视频笔记: " + art.Title)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"article": art, "subtitles": n})
+}
+
+// videoMeta is what the caller already knows about a video; missing fields are looked up.
+type videoMeta struct {
+	Title, Author, Thumbnail string
+	DurationS                int
+}
+
+// addVideo adds a YouTube / Bilibili video to the video inbox, filling in missing metadata.
+func (m *Module) addVideo(ctx context.Context, ref *VideoRef, meta videoMeta) (*store.RSSArticle, error) {
+	title := strings.TrimSpace(meta.Title)
+	author := strings.TrimSpace(meta.Author)
+	thumb := normalizeMediaURL(meta.Thumbnail)
+	dur := meta.DurationS
+	switch ref.Platform {
+	case "youtube":
 		if thumb == "" {
 			thumb = fmt.Sprintf("https://i.ytimg.com/vi/%s/hqdefault.jpg", ref.VideoID)
 		}
 		if title == "" || author == "" {
-			if t, a := m.fetchYouTubeOEmbed(r.Context(), ref.URL); t != "" {
+			if t, a := m.fetchYouTubeOEmbed(ctx, ref.URL); t != "" {
 				if title == "" {
 					title = t
 				}
@@ -290,17 +349,64 @@ func (m *Module) handlePasteVideo(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+	case "bilibili":
+		if title == "" || author == "" || thumb == "" || dur == 0 {
+			if v, err := m.fetchBilibiliView(ctx, ref.VideoID); err == nil {
+				_, t, d := v.cidFor(pageOf(ref.URL))
+				if title == "" {
+					title = t
+				}
+				if author == "" {
+					author = v.Owner.Name
+				}
+				if thumb == "" {
+					thumb = normalizeMediaURL(v.Pic)
+				}
+				if dur == 0 {
+					dur = d
+				}
+			}
+		}
 	}
 	if title == "" {
 		title = fmt.Sprintf("[%s] %s", strings.ToUpper(ref.Platform), ref.VideoID)
 	}
-	art, err := m.st.UpsertPastedVideo(ref.Platform, ref.VideoID, ref.URL, title, author, thumb, dur)
+	return m.st.UpsertPastedVideo(ref.Platform, ref.VideoID, ref.URL, title, author, thumb, dur)
+}
+
+// handleUploadSubtitles: POST /rss/articles/{id}/video/subtitles — subtitles read from the page.
+func (m *Module) handleUploadSubtitles(w http.ResponseWriter, r *http.Request) {
+	art, err := m.st.GetRSSArticle(chi.URLParam(r, "id"))
 	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
-	m.changed("添加视频笔记: " + art.Title)
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"article": art})
+	vidKey := art.VideoID
+	if vidKey == "" {
+		if ref, err := ParseVideoURL(art.URL); err == nil {
+			vidKey = ref.Platform + ":" + ref.VideoID
+		}
+	}
+	if vidKey == "" {
+		httpx.WriteErr(w, http.StatusBadRequest, errors.New("这篇文章不是视频"))
+		return
+	}
+	var body pastedSubtitles
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&body); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, errors.New("请求格式错误或超过 8 MB"))
+		return
+	}
+	n, err := m.savePastedSubtitles(vidKey, body)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	if n == 0 {
+		httpx.WriteErr(w, http.StatusBadRequest, errors.New("没有可用的字幕"))
+		return
+	}
+	m.changed("更新视频字幕: " + art.Title)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"segments": n})
 }
 
 func (m *Module) fetchYouTubeOEmbed(ctx context.Context, videoURL string) (title, author string) {
@@ -426,7 +532,10 @@ func (m *Module) loadOrFetchSubtitles(ctx context.Context, art *store.RSSArticle
 	if vidKey == "" {
 		return nil, "", "error", errors.New("非视频条目")
 	}
-	if !force {
+	// Audio links and 收藏 files have no platform subtitles: their transcript comes only from
+	// speech-to-text or the extension, so a refresh just re-reads what is stored.
+	noSource := strings.HasPrefix(vidKey, "audio:") || strings.HasPrefix(vidKey, "collect:")
+	if !force || noSource {
 		if cached, err := m.st.GetVideoSubtitleCache(vidKey); err == nil {
 			if cached.Status == "none" {
 				return nil, "", "none", nil
@@ -448,9 +557,26 @@ func (m *Module) loadOrFetchSubtitles(ctx context.Context, art *store.RSSArticle
 	var segs []SubtitleSegment
 	var lang string
 	var err error
-	if platform == "youtube" {
-		segs, lang, err = m.fetchYouTubeSubtitles(ctx, vid)
-	} else {
+	switch platform {
+	case "youtube":
+		segs, lang, err = m.fetchYtDlpSubtitles(ctx, "https://www.youtube.com/watch?v="+vid)
+	case "audio", "collect":
+		return nil, "", "none", nil
+	case "web":
+		// Generic sites (§7.3.1): official subtitles through yt-dlp; none → speech-to-text.
+		if err = m.checkPublicURL(ctx, art.URL); err == nil {
+			segs, lang, err = m.fetchYtDlpSubtitles(ctx, art.URL)
+		}
+	case "bilibili":
+		segs, lang, err = m.fetchBilibiliSubtitles(ctx, vid, art.URL)
+		if err == nil && len(segs) == 0 {
+			// Most AI subtitles need a logged-in session: yt-dlp (if installed and given cookies)
+			// may still get them; otherwise the extension can upload what the page shows.
+			if ys, yl, yerr := m.fetchYtDlpSubtitles(ctx, art.URL); yerr == nil && len(ys) > 0 {
+				segs, lang = ys, yl
+			}
+		}
+	default:
 		return nil, "", "error", errors.New("不支持的视频平台")
 	}
 	if err != nil {
@@ -466,7 +592,8 @@ func (m *Module) loadOrFetchSubtitles(ctx context.Context, art *store.RSSArticle
 	return segs, lang, "ok", nil
 }
 
-func (m *Module) fetchYouTubeSubtitles(ctx context.Context, ytID string) ([]SubtitleSegment, string, error) {
+// fetchYtDlpSubtitles downloads official / automatic subtitles of pageURL with yt-dlp.
+func (m *Module) fetchYtDlpSubtitles(ctx context.Context, pageURL string) ([]SubtitleSegment, string, error) {
 	loc, _ := m.st.GetRSSLocalSettings()
 	bin, err := ResolveYtDlp(loc.YtDlpPath)
 	if err != nil {
@@ -496,7 +623,7 @@ func (m *Module) fetchYouTubeSubtitles(ctx context.Context, ytID string) ([]Subt
 	if _, pStr := m.proxyURL(ctx); pStr != "" {
 		args = append(args, "--proxy", pStr)
 	}
-	args = append(args, "https://www.youtube.com/watch?v="+ytID)
+	args = append(args, "--", pageURL)
 	cmd := exec.CommandContext(tctx, bin, args...)
 	out, runErr := cmd.CombinedOutput()
 	if errors.Is(tctx.Err(), context.DeadlineExceeded) {

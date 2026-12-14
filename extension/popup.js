@@ -1,4 +1,4 @@
-import { api, captureTab, excerptItem, getConfig, isWebURL, openPanel, pageItem, setConfig } from './lib.js'
+import { api, captureTab, ensureInjected, excerptItem, getConfig, isWebURL, localStamp, olderVersion, openPanel, pageItem, setConfig } from './lib.js'
 
 const $ = (id) => document.getElementById(id)
 const show = (el, on = true) => (el.hidden = !on)
@@ -6,7 +6,9 @@ const show = (el, on = true) => (el.hidden = !on)
 let cfg
 let tab
 let page
-let kind = 'page' // page | text
+let kind = 'page' // page | text | flash
+let scopes = null // token scopes (null until known)
+let highlightCount = 0
 let existing = null // an already-collected (non-excerpt) item of this URL
 let tagNames = new Map() // id → name
 
@@ -19,13 +21,29 @@ function parseTags(v) {
   return [...new Set(v.split(/[,，\s]+/).map((t) => t.trim()).filter(Boolean))]
 }
 
+let pageNote = '' // the 备注 draft while the 闪记 tab is open, and vice versa
+let flashNote = ''
+
 function setKind(k) {
+  if ((kind === 'flash') !== (k === 'flash')) {
+    if (kind === 'flash') flashNote = $('note').value
+    else pageNote = $('note').value
+    $('note').value = k === 'flash' ? flashNote : pageNote
+  }
   kind = k
   for (const b of $('kind-seg').querySelectorAll('button')) b.classList.toggle('on', b.dataset.kind === k)
   const text = k === 'text'
-  show($('excerpt'), text)
-  show($('snapshot-row'), !text && !(existing && existing.has_snapshot))
-  $('title').closest('.field').hidden = text
+  const fl = k === 'flash'
+  show($('excerpt'), (text || fl) && !!page.selection)
+  show($('snapshot-row'), k === 'page' && !(existing && existing.has_snapshot))
+  $('title').closest('.field').hidden = text || fl
+  show($('tags-field'), !fl)
+  $('note-label').textContent = fl ? '你的理解' : '备注'
+  $('note').maxLength = fl ? 5000 : 500
+  $('note').placeholder = fl ? '追加到今日笔记；选中的文字会作为引用一起记下' : '为什么收藏它（可选）'
+  if (fl && scopes && !scopes.includes('notes:append')) setError('令牌没有「追加笔记」权限：请在 Dashbord 重新生成扩展令牌')
+  else setError('')
+  updateCount()
   renderExisting()
 }
 
@@ -33,7 +51,7 @@ function renderExisting() {
   const box = $('existing')
   const editing = existing && kind === 'page'
   show(box, !!editing)
-  $('save').textContent = editing ? '更新备注和标签' : kind === 'text' ? '收藏摘抄' : '收藏'
+  $('save').textContent = kind === 'flash' ? '追加到今日笔记' : editing ? '更新备注和标签' : kind === 'text' ? '收藏摘抄' : '收藏'
   if (!editing) return
   box.textContent = ''
   const when = new Date(existing.created_at).toLocaleDateString()
@@ -69,6 +87,11 @@ async function lookup() {
   try {
     const r = await api('/api/collect/lookup?url=' + encodeURIComponent(page.url), { cfg })
     existing = (r.items || []).find((it) => it.kind !== 'text') || null
+    highlightCount = (r.items || []).filter((it) => it.kind === 'text' && it.meta && it.meta.highlight).length
+    if (highlightCount) {
+      $('restore').textContent = `显示本页划线（${highlightCount}）`
+      show($('restore'))
+    }
   } catch (e) {
     if (e.status === 401 || e.status === 403) setError(e.message + '，请在扩展设置里检查令牌')
   }
@@ -116,7 +139,7 @@ function renderFeeds() {
 
 function updateCount() {
   const n = $('note').value.length
-  $('note-count').textContent = n ? `${n}/500` : ''
+  $('note-count').textContent = n && kind !== 'flash' ? `${n}/500` : ''
 }
 
 function done(msg) {
@@ -132,6 +155,18 @@ async function submit(allowDup = false) {
   const note = $('note').value.trim()
   const tags = parseTags($('tags').value)
   try {
+    if (kind === 'flash') {
+      if (!page.selection && !note) {
+        btn.disabled = false
+        return setError('写点什么，或先在页面上选中文字')
+      }
+      const v = await api('/api/notes/daily/append', {
+        method: 'POST',
+        body: { ...localStamp(), title: page.title, url: page.url, site: page.site, quote: page.selection || '', note },
+        cfg,
+      })
+      return done(`已追加到 ${v.date} ✓`)
+    }
     if (existing && kind === 'page' && !allowDup) {
       await api('/api/collect/items/' + existing.id, { method: 'PATCH', body: { note, tags }, cfg })
       if ($('snapshot').checked && !existing.has_snapshot) {
@@ -167,7 +202,39 @@ async function submit(allowDup = false) {
       $('error').append(' ', again)
       return
     }
-    setError('收藏失败：' + e.message)
+    setError((kind === 'flash' ? '追加失败：' : '收藏失败：') + e.message)
+  }
+}
+
+/** Runs a page feature (content.js) in the tab, then closes the popup. */
+async function pageCommand(type) {
+  try {
+    await ensureInjected(tab.id)
+    await chrome.tabs.sendMessage(tab.id, { type })
+  } catch (e) {
+    return setError('无法在这个页面运行：' + e.message)
+  }
+  window.close()
+}
+
+async function checkToken() {
+  try {
+    const me = await api('/api/token/self', { cfg })
+    scopes = me.scopes || []
+    if (me.extension_version && olderVersion(chrome.runtime.getManifest().version, me.extension_version)) {
+      const box = $('update')
+      box.textContent = `Dashbord 自带更新的扩展（${me.extension_version}）。`
+      const a = document.createElement('a')
+      a.className = 'link'
+      a.textContent = '下载新版'
+      a.href = cfg.base + '/api/collect/extension.zip'
+      a.target = '_blank'
+      box.append(a, '，解压覆盖原文件夹后在扩展页点「重新加载」。')
+      show(box)
+    }
+    if (kind === 'flash') setKind('flash')
+  } catch {
+    /* lookup() reports token problems */
   }
 }
 
@@ -199,10 +266,20 @@ async function main() {
   $('excerpt').textContent = page.selection
   $('snapshot').checked = cfg.snapshot
   if (page.selection) {
-    show($('kind-seg'))
+    show($('kind-text'))
+    show($('highlight'))
     kind = 'text'
   }
   for (const b of $('kind-seg').querySelectorAll('button')) b.onclick = () => setKind(b.dataset.kind)
+  $('reader').onclick = () => pageCommand('dbd:reader')
+  $('side').onclick = () => {
+    // Opened inside the click (user gesture); the popup grant (activeTab) lets the panel read the page.
+    chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {})
+    window.close()
+  }
+  $('highlight').onclick = () => pageCommand('dbd:highlight')
+  $('restore').onclick = () => pageCommand('dbd:restore')
+  checkToken()
   $('note').oninput = updateCount
   $('form').onsubmit = (e) => {
     e.preventDefault()

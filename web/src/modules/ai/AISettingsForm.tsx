@@ -10,6 +10,7 @@ export function AISettingsForm() {
   const { notify, confirm } = useShell()
   const [s, setS] = useState<AISettings | null>(null)
   const [key, setKey] = useState('')
+  const [asrKey, setAsrKey] = useState('')
   const [busy, setBusy] = useState<'' | 'save' | 'test' | 'clear'>('')
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
 
@@ -33,20 +34,24 @@ export function AISettingsForm() {
   const switchProvider = (p: AIProvider) =>
     setS({ ...s, provider: p, base_url: MODEL_PRESETS[p].base, model: MODEL_PRESETS[p].models[0] })
 
+  const fields = () => ({
+    provider: s.provider,
+    base_url: s.base_url,
+    model: s.model,
+    effort: s.effort,
+    via_proxy: Boolean(s.via_proxy),
+    asr_base_url: s.asr_base_url || '',
+    asr_model: s.asr_model || '',
+  })
+
   const save = async (andTest: boolean) => {
     setBusy(andTest ? 'test' : 'save')
     setResult(null)
     try {
-      const saved = await aiApi.save({
-        provider: s.provider,
-        base_url: s.base_url,
-        model: s.model,
-        effort: s.effort,
-        via_proxy: Boolean(s.via_proxy),
-        api_key: key,
-      })
+      const saved = await aiApi.save({ ...fields(), api_key: key, asr_api_key: asrKey })
       setS(saved)
       setKey('')
+      setAsrKey('')
       emitSettingsChanged('ai')
       if (andTest) {
         const r = await aiApi.test()
@@ -71,14 +76,7 @@ export function AISettingsForm() {
         setBusy('clear')
         setResult(null)
         try {
-          const saved = await aiApi.save({
-            provider: s.provider,
-            base_url: s.base_url,
-            model: s.model,
-            effort: s.effort,
-            via_proxy: Boolean(s.via_proxy),
-            clear_key: true,
-          })
+          const saved = await aiApi.save({ ...fields(), clear_key: true })
           setS(saved)
           setKey('')
           emitSettingsChanged('ai')
@@ -157,6 +155,73 @@ export function AISettingsForm() {
         </div>
         <Switch checked={Boolean(s.via_proxy)} onChange={(v) => set('via_proxy', v)} label="经 proxyd 代理请求" />
       </div>
+
+      <details className="group rounded-lg border border-hairline-soft bg-canvas px-3.5 py-2.5" open={Boolean(s.asr_base_url)}>
+        <summary className="cursor-pointer list-none text-[13px] font-medium text-ink">
+          语音转写（可选）
+          <span className="ml-2 text-[12px] font-normal text-muted">
+            {s.asr_base_url ? `已配置 · ${s.asr_model || 'whisper-1'}` : '视频、播客没有字幕时，用 Whisper 等模型生成带时间轴的文字稿'}
+          </span>
+        </summary>
+        <div className="mt-3 space-y-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="转写接口地址" hint="OpenAI 兼容的 /audio/transcriptions，例如 https://api.openai.com/v1 、https://api.groq.com/openai/v1 或本地 faster-whisper 服务。">
+              <input
+                className="ui-input font-mono"
+                value={s.asr_base_url || ''}
+                onChange={(e) => set('asr_base_url', e.target.value)}
+                placeholder="留空不启用"
+              />
+            </Field>
+            <Field label="转写模型">
+              <input
+                className="ui-input font-mono"
+                value={s.asr_model || ''}
+                onChange={(e) => set('asr_model', e.target.value)}
+                placeholder="whisper-1"
+                list="asr-models"
+              />
+              <datalist id="asr-models">
+                {['whisper-1', 'whisper-large-v3', 'whisper-large-v3-turbo', 'FunAudioLLM/SenseVoiceSmall'].map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </Field>
+          </div>
+          <Field label="转写 API Key" hint={s.has_asr_key ? '已加密保存，留空保持不变。' : '留空则沿用上面的 API Key。'}>
+            <div className="flex gap-2">
+              <input
+                className="ui-input font-mono"
+                type="password"
+                autoComplete="off"
+                value={asrKey}
+                onChange={(e) => setAsrKey(e.target.value)}
+                placeholder={s.has_asr_key ? '••••••••（已保存）' : '与模型共用'}
+              />
+              {s.has_asr_key && (
+                <button
+                  type="button"
+                  className="ui-btn ui-btn-ghost shrink-0 text-tone-error"
+                  disabled={!!busy}
+                  onClick={async () => {
+                    try {
+                      setS(await aiApi.save({ ...fields(), clear_asr_key: true }))
+                      notify('已清除语音转写 API Key')
+                    } catch (e: any) {
+                      setResult({ ok: false, text: e.message })
+                    }
+                  }}
+                >
+                  清除
+                </button>
+              )}
+            </div>
+          </Field>
+          <p className="text-[12px] leading-relaxed text-muted">
+            只在你点「转写」时调用：音频交给上面的接口识别，单个文件最多 25 MB。视频需要本机装好 yt-dlp 才能取音频。
+          </p>
+        </div>
+      </details>
 
       {result && (
         <div className={`flex items-start gap-2 rounded-md px-3 py-2 text-[12px] ${result.ok ? 'bg-tone-ok-soft text-tone-ok' : 'bg-tone-error-soft text-tone-error'}`}>

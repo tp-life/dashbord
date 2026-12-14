@@ -2,6 +2,7 @@
 package httpx
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -107,4 +108,18 @@ func SplitIncompleteUTF8(b []byte) ([]byte, []byte) {
 		}
 	}
 	return b, nil
+}
+
+type viaTokenKey struct{}
+
+// MarkViaToken records on ctx that the request is authorized by a scoped API token (dbt_…) rather
+// than the panel session, so handlers open to tokens can narrow what such requests may do.
+func MarkViaToken(ctx context.Context) context.Context {
+	return context.WithValue(ctx, viaTokenKey{}, true)
+}
+
+// ViaToken reports whether r is authorized by a scoped API token.
+func ViaToken(r *http.Request) bool {
+	v, _ := r.Context().Value(viaTokenKey{}).(bool)
+	return v
 }

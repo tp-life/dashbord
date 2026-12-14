@@ -8,6 +8,8 @@ import {
   Download,
   ExternalLink,
   FileText,
+  GraduationCap,
+  Highlighter,
   Images,
   Loader2,
   NotebookPen,
@@ -28,6 +30,8 @@ import { useAudioPlayer } from '../../shell/audio'
 import { useVideoPlayer } from '../../shell/video'
 import { Dialog, Drawer, Field } from '../../ui/forms'
 import { SaveFromCollectModal } from '../assets/SaveFromCollectModal'
+import { SnapshotReader } from './SnapshotReader'
+import { openArticle, videoApi } from '../rss/api'
 import { articleFragment } from '../rss/articleHtml'
 import { renderMarkdown } from '../notes/markdown'
 import { Notice, Segmented } from '../../ui/kit'
@@ -447,11 +451,24 @@ export function ItemPreview({ item, onChanged, onReader }: { item: CollectItem; 
   const audio = useAudioPlayer()
   const video = useVideoPlayer()
   const [snapshot, setSnapshot] = useState<string | null>(null)
+  const [reading, setReading] = useState(false)
   const cover = item.meta?.cover as string | undefined
 
   if (item.kind === 'text') {
+    // A video time point from the extension (§3.4): timestamp link and, when captured, the frame.
+    const vt = item.meta?.video as { timestamp_s?: number; url?: string } | undefined
     return (
-      <ExcerptBody item={item} className="rounded-lg border-l-[3px] border-hairline-strong bg-surface px-4 py-3 text-[14px] leading-relaxed text-body" />
+      <div className="space-y-2">
+        <ExcerptBody item={item} className="rounded-lg border-l-[3px] border-hairline-strong bg-surface px-4 py-3 text-[14px] leading-relaxed text-body" />
+        {vt && typeof vt.timestamp_s === 'number' && (
+          <a href={vt.url || item.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[12px] text-primary hover:underline">
+            <Play className="h-3 w-3" /> 视频 {fmtDuration(Math.floor(vt.timestamp_s))} 处
+          </a>
+        )}
+        {item.file?.local && item.file.mime.startsWith('image/') && (
+          <img src={blobURL(item.file.sha256)} alt="视频画面" className="max-h-[50vh] w-full rounded-lg border border-hairline object-contain" />
+        )}
+      </div>
     )
   }
 
@@ -556,9 +573,14 @@ export function ItemPreview({ item, onChanged, onReader }: { item: CollectItem; 
       )}
       {item.has_snapshot &&
         (snapshot === null ? (
-          <button type="button" className="ui-btn" onClick={() => collectApi.snapshot(item.id).then((r) => setSnapshot(r.html), () => setSnapshot(''))}>
-            <BookOpen className="h-3.5 w-3.5" /> 阅读快照
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="ui-btn ui-btn-primary" onClick={() => setReading(true)} title="全屏阅读快照：AI 译文 / 摘要、伴读、划线、制卡">
+              <BookOpen className="h-3.5 w-3.5" /> 沉浸阅读
+            </button>
+            <button type="button" className="ui-btn" onClick={() => collectApi.snapshot(item.id).then((r) => setSnapshot(r.html), () => setSnapshot(''))}>
+              预览快照
+            </button>
+          </div>
         ) : (
           <div className="rounded-lg border border-hairline">
             <div className="flex items-center justify-between border-b border-hairline-soft px-3 py-1.5 text-[12px] text-muted">
@@ -571,6 +593,47 @@ export function ItemPreview({ item, onChanged, onReader }: { item: CollectItem; 
             <SnapshotBody html={snapshot} />
           </div>
         ))}
+      {reading && <SnapshotReader item={item} onClose={() => setReading(false)} />}
+    </div>
+  )
+}
+
+/** Whether a 收藏 item can open in the video workbench (转写学习, docs/plans/clipper.md §3.8). */
+function studyable(item: CollectItem): boolean {
+  const mime = item.file?.mime || ''
+  if (mime.startsWith('audio/') || mime.startsWith('video/')) return true
+  if (item.url && videoRef(item.url)) return true
+  if (item.kind === 'audio' && (item.meta?.audio_url || /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac|weba)(\?|$)/i.test(item.url || ''))) return true
+  return false
+}
+
+function StudyButton({ item }: { item: CollectItem }) {
+  const { notify } = useShell()
+  const [busy, setBusy] = useState(false)
+  if (!studyable(item)) return null
+  const isVideo = item.kind === 'video' || (item.file?.mime || '').startsWith('video/')
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        className="ui-btn ui-btn-sm"
+        disabled={busy}
+        title="在视频工作台里学习：带时间轴的字幕 / 文字稿、搜索、AI 章节、双语与制卡"
+        onClick={async () => {
+          setBusy(true)
+          try {
+            const r = await videoApi.study({ collect_item_id: item.id })
+            openArticle(r.article.id)
+          } catch (e: any) {
+            notify('进入学习失败：' + e.message, true)
+          } finally {
+            setBusy(false)
+          }
+        }}
+      >
+        {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <GraduationCap className="h-3.5 w-3.5" />}
+        {isVideo ? '进入视频学习' : '进入学习'}
+      </button>
     </div>
   )
 }
@@ -718,6 +781,7 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
     >
       <div className="space-y-4">
         <ItemPreview item={item} onChanged={load} onReader={readerId ? openReader : undefined} />
+        {enabled('rss') && <StudyButton item={item} />}
         {readerId === null && isRSSItem(item) && enabled('rss') && (
           <p className="text-[12px] text-muted">本机阅读里没有这篇文章（未订阅该源或文章已被清理），可以阅读快照或打开原链接。</p>
         )}
@@ -809,6 +873,8 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
         <Field label="备注">
           <NoteField value={note} onChange={(v) => (markDirty(), setNote(v))} onToNote={enabled('notes') ? toNote : undefined} />
         </Field>
+
+        {item.url && <PageHighlights item={item} notesOn={enabled('notes')} />}
 
         {(derived.length > 0 || embeds.length > 0) && (
           <div>
@@ -1161,6 +1227,93 @@ export function QuickCollectDialog({ req, onClose }: { req: QuickCollectRequest;
         )}
       </div>
     </Dialog>
+  )
+}
+
+// ---------------------------------------------------------------- same-page highlights
+
+const HIGHLIGHT_DOT: Record<string, string> = { yellow: '#facc15', green: '#4ade80', blue: '#60a5fa', purple: '#c084fc' }
+
+function highlightOf(it: CollectItem): { color?: string; timestamp_s?: number } | undefined {
+  const h = it.meta?.highlight
+  return h && typeof h === 'object' ? h : undefined
+}
+
+/** Every highlight / excerpt saved for the same page (url_norm), in reading order, with a button
+ * that gathers them into one reading note (docs/plans/clipper.md §3.2-4). */
+function PageHighlights({ item, notesOn }: { item: CollectItem; notesOn: boolean }) {
+  const { notify } = useShell()
+  const [marks, setMarks] = useState<CollectItem[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const load = useCallback(() => {
+    collectApi.lookupURL(item.url).then(
+      (r) => {
+        const list = r.items.filter((it) => it.kind === 'text')
+        const ts = (it: CollectItem) => highlightOf(it)?.timestamp_s ?? -1
+        list.sort((a, b) => {
+          const ta = ts(a)
+          const tb = ts(b)
+          if (ta >= 0 && tb >= 0) return ta - tb
+          if (ta >= 0 || tb >= 0) return ta >= 0 ? -1 : 1
+          return a.created_at.localeCompare(b.created_at)
+        })
+        setMarks(list)
+      },
+      () => setMarks([]),
+    )
+  }, [item.url])
+  useEffect(load, [load])
+  useLiveEvent((m) => {
+    if (m.type === 'collect.changed') load()
+  })
+  if (!marks || marks.length === 0 || (marks.length === 1 && marks[0].id === item.id)) return null
+  const synthesize = async () => {
+    setBusy(true)
+    try {
+      const r = await collectApi.synthesizeNote(item.url)
+      notify(`已汇总 ${r.count} 处划线为笔记「${r.note.title}」`, { link: { module: 'notes', tab: r.note.id }, actionLabel: '打开笔记' })
+    } catch (e: any) {
+      notify(`汇总失败：${e.message}`, true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div>
+      <div className="mb-1 flex items-center justify-between">
+        <span className="ui-label mb-0">同页划线与摘抄（{marks.length}）</span>
+        {notesOn && (
+          <button type="button" className="ui-btn ui-btn-sm" disabled={busy} onClick={synthesize}>
+            {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <NotebookPen className="h-3 w-3" />} 汇总为读书笔记
+          </button>
+        )}
+      </div>
+      <ul className="space-y-1.5">
+        {marks.map((m) => {
+          const h = highlightOf(m)
+          return (
+            <li key={m.id}>
+              <button
+                type="button"
+                className={`flex w-full gap-2 rounded-md border px-2.5 py-1.5 text-left text-[12.5px] hover:bg-surface-strong ${m.id === item.id ? 'border-tone-info-line' : 'border-hairline'}`}
+                onClick={() => m.id !== item.id && openCollectEdit(m.id)}
+              >
+                {h ? (
+                  <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full" style={{ background: HIGHLIGHT_DOT[h.color || 'yellow'] }} />
+                ) : (
+                  <Highlighter className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-soft" />
+                )}
+                <span className="min-w-0 flex-1">
+                  {h?.timestamp_s != null && <span className="mr-1 font-mono text-tone-info">{fmtDuration(h.timestamp_s)}</span>}
+                  <span className="line-clamp-3 text-body">{excerptPlain(m)}</span>
+                  {m.note && <span className="mt-0.5 block line-clamp-2 text-muted">{m.note}</span>}
+                </span>
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
   )
 }
 

@@ -167,7 +167,8 @@ export interface AudioPlayerApi {
   collapsed: boolean
   /** True when the active track's inline player card in RSS Reader is currently visible on screen. */
   inlineVisible: boolean
-  playTrack: (track: AudioTrack, opts?: { fromStart?: boolean }) => void
+  /** startAt (seconds) starts a new track at that point instead of the saved position. */
+  playTrack: (track: AudioTrack, opts?: { fromStart?: boolean; startAt?: number }) => void
   toggle: () => void
   pause: () => void
   seek: (seconds: number) => void
@@ -325,18 +326,18 @@ export function AudioPlayerProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const playTrack = useCallback(
-    (next: AudioTrack, opts?: { fromStart?: boolean }) => {
+    (next: AudioTrack, opts?: { fromStart?: boolean; startAt?: number }) => {
       const el = audioRef.current
       const cur = trackRef.current
-      if (cur && cur.articleId === next.articleId && cur.audioUrl === next.audioUrl && !opts?.fromStart) {
+      if (cur && cur.articleId === next.articleId && cur.audioUrl === next.audioUrl && !opts?.fromStart && opts?.startAt === undefined) {
         if (!el) return
         if (el.paused) void startPlayback(el)
         else el.pause()
         return
       }
       flushPosition(true)
-      const saved = opts?.fromStart ? null : getSavedAudioPosition(next.articleId)
-      const resumeAt = saved ? saved.time : 0
+      const saved = opts?.fromStart || opts?.startAt !== undefined ? null : getSavedAudioPosition(next.articleId)
+      const resumeAt = opts?.startAt !== undefined ? Math.max(0, opts.startAt) : saved ? saved.time : 0
       pendingSeekRef.current = resumeAt > 0 ? resumeAt : null
       progress.reset(resumeAt, saved?.duration ?? 0)
       setTrack(next)

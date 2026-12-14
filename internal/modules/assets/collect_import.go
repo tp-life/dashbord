@@ -44,7 +44,18 @@ func (m *Module) handleImportFromCollect(w http.ResponseWriter, r *http.Request)
 	}
 	req.SourceID = strings.TrimSpace(req.SourceID)
 	if req.SourceID == "" {
-		httpx.WriteErr(w, http.StatusBadRequest, errors.New("请选择目标存储源"))
+		// The browser extension does not see source configs: use the first writable source.
+		if list, err := m.st.ListAssetSources(); err == nil {
+			for _, s := range list {
+				if !s.ReadOnly {
+					req.SourceID = s.ID
+					break
+				}
+			}
+		}
+	}
+	if req.SourceID == "" {
+		httpx.WriteErr(w, http.StatusBadRequest, errors.New("素材中心还没有可写的存储源"))
 		return
 	}
 

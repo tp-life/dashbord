@@ -6,7 +6,9 @@ import {
   Bookmark,
   BookmarkCheck,
   ExternalLink,
+  Languages,
   Layers,
+  Mic,
   Loader2,
   Maximize2,
   NotebookPen,
@@ -23,10 +25,15 @@ import { CollectButton } from '../collect/Button'
 import { collectApi, openCollectItem } from '../collect/api'
 import { useViewLater } from '../../shell/later'
 import { useVideoPlayer, type VideoPlatform, type VideoTrack } from '../../shell/video'
+import { useAudioPlayer } from '../../shell/audio'
+import { EpisodePlayerCard } from '../../components/AudioDock'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
+import { PodcastPicker } from './PodcastPicker'
+import { WebMediaPlayer, type WebMediaHandle } from './WebMediaPlayer'
 import { Dialog, Field } from '../../ui/forms'
 import { Card, EmptyState, Notice, Pill, SearchField, Segmented } from '../../ui/kit'
-import { articleTitle, quoteMarkdown, rssApi, videoApi, type ArticleDetail, type Feed, type VideoSubtitleSeg, type VideoSummary } from './api'
+import { articleTitle, quoteMarkdown, rssApi, videoApi, type ArticleDetail, type Feed, type RSSSettings, type VideoSubtitleSeg, type VideoSummary } from './api'
+import { streamEvents } from '../ai/api'
 import { VideoSearchPanel } from './VideoSearchPanel'
 
 function fmtSec(sec: number): string {
@@ -57,6 +64,10 @@ export function VideoReader({
   const { notify } = useShell()
   const { enabled } = useFeatures()
   const videoPlayer = useVideoPlayer()
+  const audioPlayer = useAudioPlayer()
+  const nativeVideoRef = useRef<HTMLVideoElement | null>(null)
+  const webPlayerRef = useRef<WebMediaHandle | null>(null)
+  const [transcribing, setTranscribing] = useState(false)
   const { isLater, toggleLater } = useViewLater()
   const [article, setArticle] = useState<ArticleDetail | null>(null)
   const [tab, setTab] = useState<'summary' | 'chapters' | 'subtitles'>('summary')
@@ -65,6 +76,15 @@ export function VideoReader({
   const [subLang, setSubLang] = useState('')
   const [segments, setSegments] = useState<VideoSubtitleSeg[]>([])
   const [subQuery, setSubQuery] = useState('')
+  // Bilingual subtitles (clipper §3.7): translations by segment index; view and target language are
+  // 阅读 settings (synced).
+  const [rssSettings, setRssSettings] = useState<RSSSettings | null>(null)
+  const [trans, setTrans] = useState<Record<number, string>>({})
+  const [transDone, setTransDone] = useState(false)
+  const [transBusy, setTransBusy] = useState(false)
+  const transAbort = useRef<AbortController | null>(null)
+  const subView = rssSettings?.subtitle_view || ''
+  const subTarget = rssSettings?.subtitle_target || 'zh-CN'
   const [summary, setSummary] = useState<VideoSummary | null>(null)
   const [sumLoading, setSumLoading] = useState(false)
   const [savingNote, setSavingNote] = useState(false)
@@ -100,6 +120,65 @@ export function VideoReader({
       })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
+
+  useEffect(() => {
+    rssApi.settings().then(setRssSettings, () => {})
+  }, [])
+
+  useEffect(() => {
+    transAbort.current?.abort()
+    setTrans({})
+    setTransDone(false)
+    setTransBusy(false)
+    if (subStatus !== 'ok') return
+    videoApi.translation(id, subTarget).then(
+      (r) => {
+        setTrans(Object.fromEntries(r.segments.map((x) => [x.i, x.text])))
+        setTransDone(r.done)
+      },
+      () => {},
+    )
+  }, [id, subStatus, subTarget, segments])
+
+  const setSubView = (v: '' | 'translated' | 'bilingual') => {
+    if (!rssSettings) return
+    const next = { ...rssSettings, subtitle_view: v }
+    setRssSettings(next)
+    rssApi.saveSettings(next).catch(() => {})
+  }
+
+  const translate = async (force = false) => {
+    transAbort.current?.abort()
+    const ctl = new AbortController()
+    transAbort.current = ctl
+    setTransBusy(true)
+    if (force) setTrans({})
+    if (!subView) setSubView('bilingual')
+    try {
+      let complete = false
+      await streamEvents(
+        `/api/rss/articles/${encodeURIComponent(id)}/video/translate?lang=${encodeURIComponent(subTarget)}${force ? '&force=1' : ''}`,
+        (ev) => {
+          if (ev.segments) setTrans((t) => ({ ...t, ...Object.fromEntries(ev.segments.map((x: { i: number; text: string }) => [x.i, x.text])) }))
+          if (ev.done) complete = !!ev.complete
+        },
+        ctl.signal,
+      )
+      setTransDone(complete)
+      if (!complete) notify('部分字幕没有翻译成功，未翻译的显示原文；再点「继续翻译」补齐', true)
+    } catch (e: any) {
+      if (e.name !== 'AbortError') notify(e.status === 412 ? '还没有配置 AI 模型' : `翻译失败：${e.message}`, true)
+    } finally {
+      setTransBusy(false)
+    }
+  }
+
+  /** Subtitle text as currently displayed (original / translated / both). */
+  const segText = (s: VideoSubtitleSeg, i: number) => {
+    const t = trans[i]
+    if (!t || !subView) return s.text
+    return subView === 'translated' ? t : `${s.text}\n${t}`
+  }
 
   const videoTrack = useMemo<VideoTrack | null>(() => {
     if (!article) return null
@@ -143,9 +222,66 @@ export function VideoReader({
   const isCurrent = Boolean(article && videoPlayer.track?.articleId === article.id)
   const isInlineActive = isCurrent && videoPlayer.mode === 'inline'
 
+  // 转写学习 entries without an embeddable platform player (§3.8): audio plays in the global
+  // audio engine (keeps playing across pages); a 收藏 video file plays in a native <video>.
+  const mediaKey = article?.video_id || ''
+  const nativeVideo = Boolean(article?.audio && article.media_kind === 'video' && mediaKey.startsWith('collect:'))
+  const audioEntry = Boolean(article?.audio && !videoTrack && !nativeVideo)
+  // Generic sites through yt-dlp (§7.3.1): Vimeo / TED embeds, otherwise cover + link.
+  const webEntry = mediaKey.startsWith('web:')
+
   const seekTo = (sec: number) => {
-    if (!videoTrack) return
-    videoPlayer.seekTo(sec, videoTrack)
+    if (videoTrack) {
+      videoPlayer.seekTo(sec, videoTrack)
+      return
+    }
+    if (webEntry) {
+      const msg = webPlayerRef.current?.seek(sec)
+      if (msg) notify(msg)
+      return
+    }
+    if (nativeVideo && nativeVideoRef.current) {
+      nativeVideoRef.current.currentTime = sec
+      void nativeVideoRef.current.play().catch(() => {})
+      return
+    }
+    if (audioEntry && article) {
+      if (audioPlayer.track?.articleId === article.id) {
+        audioPlayer.seek(sec)
+        if (audioPlayer.status !== 'playing') audioPlayer.toggle()
+      } else {
+        audioPlayer.playTrack(
+          {
+            articleId: article.id,
+            audioUrl: article.audio!,
+            title: articleTitle(article),
+            feedTitle: article.feed_title,
+            feedId: article.feed_id,
+            author: article.author,
+            image: article.image,
+            articleUrl: article.url,
+          },
+          { startAt: sec },
+        )
+      }
+    }
+  }
+
+  const transcribe = async () => {
+    setTranscribing(true)
+    try {
+      const r = await videoApi.transcribe(id)
+      setSubStatus(r.status)
+      setSubLang(r.lang || '')
+      setSubErr('')
+      setSegments(r.segments || [])
+      setTab('subtitles')
+      notify(`转写完成：${r.segments.length} 段`)
+    } catch (e: any) {
+      notify(e.message || '转写失败', true)
+    } finally {
+      setTranscribing(false)
+    }
   }
 
   const openMini = () => {
@@ -174,9 +310,10 @@ export function VideoReader({
 
   const filteredSegments = useMemo(() => {
     const q = subQuery.trim().toLowerCase()
-    if (!q) return segments
-    return segments.filter((s) => s.text.toLowerCase().includes(q))
-  }, [segments, subQuery])
+    const all = segments.map((s, i) => ({ ...s, i }))
+    if (!q) return all
+    return all.filter((s) => s.text.toLowerCase().includes(q) || (trans[s.i] || '').toLowerCase().includes(q))
+  }, [segments, subQuery, trans])
 
   if (!article) {
     return (
@@ -289,6 +426,21 @@ export function VideoReader({
 
         {/* Video Player + Tabs Body */}
         <div ref={scrollRef} className="flex-1 space-y-5 overflow-y-auto p-5">
+          {audioEntry && (
+            <div className="mx-auto w-full max-w-3xl">
+              <EpisodePlayerCard article={article} />
+            </div>
+          )}
+          {webEntry && <WebMediaPlayer article={article} ref={webPlayerRef} />}
+          {nativeVideo && (
+            <video
+              ref={nativeVideoRef}
+              src={article.audio}
+              controls
+              preload="metadata"
+              className="mx-auto aspect-video w-full max-w-3xl rounded-xl border border-hairline bg-black shadow-sm"
+            />
+          )}
           {videoTrack && (
             <div
               ref={slotRef}
@@ -412,6 +564,18 @@ export function VideoReader({
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                 </button>
+                {(subStatus !== 'ok' || !videoTrack) && subStatus !== 'loading' && (
+                  <button
+                    type="button"
+                    className="ui-btn ui-btn-sm"
+                    disabled={transcribing}
+                    title="用语音转写生成带时间轴的文字稿（需在 AI 设置里配置语音转写接口）"
+                    onClick={() => void transcribe()}
+                  >
+                    {transcribing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mic className="h-3.5 w-3.5" />}
+                    {transcribing ? '转写中…' : subStatus === 'ok' ? '重新转写' : '语音转写'}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -504,11 +668,39 @@ export function VideoReader({
 
             {tab === 'subtitles' && (
               <div className="space-y-3">
-                <SearchField value={subQuery} onChange={setSubQuery} placeholder="搜索字幕内容…" className="w-full" />
+                <div className="flex flex-wrap items-center gap-2">
+                  <SearchField value={subQuery} onChange={setSubQuery} placeholder="搜索字幕（原文与译文）…" className="min-w-0 flex-1" />
+                  {segments.length > 0 && (
+                    <>
+                      <Segmented
+                        value={subView || 'original'}
+                        onChange={(v) => setSubView(v === 'original' ? '' : (v as 'translated' | 'bilingual'))}
+                        options={[
+                          { value: 'original', label: '原文' },
+                          { value: 'translated', label: '译文' },
+                          { value: 'bilingual', label: '双语' },
+                        ]}
+                      />
+                      {transBusy ? (
+                        <button type="button" className="ui-btn h-8" onClick={() => transAbort.current?.abort()}>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" /> 翻译中 {Object.keys(trans).length}/{segments.length}
+                        </button>
+                      ) : transDone ? (
+                        <button type="button" className="ui-btn h-8" title="重新翻译全部字幕" onClick={() => void translate(true)}>
+                          <RefreshCw className="h-3.5 w-3.5" /> 重新翻译
+                        </button>
+                      ) : (
+                        <button type="button" className="ui-btn h-8" title={`用 AI 把字幕翻译成${subTarget === 'zh-CN' ? '简体中文' : subTarget}（结果缓存在本机）`} onClick={() => void translate()}>
+                          <Languages className="h-3.5 w-3.5" /> {Object.keys(trans).length ? '继续翻译' : '翻译字幕'}
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
                 <Card flush>
                   <div className="max-h-[420px] divide-y divide-hairline-soft overflow-y-auto text-[13px]">
-                    {filteredSegments.map((s, i) => (
-                      <div key={i} className="ui-row-hover group flex items-start gap-3 px-4 py-2.5">
+                    {filteredSegments.map((s) => (
+                      <div key={s.i} className="ui-row-hover group flex items-start gap-3 px-4 py-2.5">
                         <button
                           type="button"
                           onClick={() => seekTo(s.start)}
@@ -516,13 +708,22 @@ export function VideoReader({
                         >
                           {fmtSec(s.start)}
                         </button>
-                        <span className="flex-1 leading-relaxed text-body">{s.text}</span>
+                        <span className="flex-1 leading-relaxed text-body">
+                          {subView === 'translated' && trans[s.i] ? (
+                            trans[s.i]
+                          ) : (
+                            <>
+                              {s.text}
+                              {subView === 'bilingual' && trans[s.i] && <span className="mt-0.5 block text-muted">{trans[s.i]}</span>}
+                            </>
+                          )}
+                        </span>
                         {enabled('notes') && (
                           <button
                             type="button"
                             onClick={() =>
                               onQuote(
-                                quoteMarkdown(`[${fmtSec(s.start)}] ${s.text}`, {
+                                quoteMarkdown(`[${fmtSec(s.start)}] ${segText(s, s.i)}`, {
                                   title: articleTitle(article),
                                   url: article.url,
                                   feed_title: article.feed_title,
@@ -539,7 +740,7 @@ export function VideoReader({
                           <button
                             type="button"
                             onClick={() =>
-                              collectApi.fromRSSExcerpt(article.id, { content: `[${fmtSec(s.start)}] ${s.text}` }).then(
+                              collectApi.fromRSSExcerpt(article.id, { content: `[${fmtSec(s.start)}] ${segText(s, s.i)}` }).then(
                                 (r) => notify('已添加到收藏', { onClick: () => openCollectItem(r.item.id), actionLabel: '加标签/备注' }),
                                 (e) => notify(`收藏失败：${e.message}`, true),
                               )
@@ -570,7 +771,7 @@ export function VideoReader({
             ? [summary.one_liner, ...(summary.key_points || []), ...(summary.glossary || []).map((g) => `${g.term}: ${g.explain}`)].join('\n')
             : segments
                 .slice(0, 60)
-                .map((s) => s.text)
+                .map((s, i) => segText(s, i))
                 .join('\n')
         }
         sourceKind="video"
@@ -581,18 +782,22 @@ export function VideoReader({
   )
 }
 
+export type StudyDialogTab = 'search' | 'podcast' | 'paste'
+
 export function PasteVideoDialog({
   folders = [],
+  initialTab = 'search',
   onClose,
   onAdded,
   onSubscribed,
 }: {
   folders?: string[]
+  initialTab?: StudyDialogTab
   onClose: () => void
   onAdded: (articleId: string) => void
   onSubscribed?: (feed: Feed) => void
 }) {
-  const [tab, setTab] = useState<'search' | 'paste'>('search')
+  const [tab, setTab] = useState<StudyDialogTab>(initialTab)
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -602,7 +807,8 @@ export function PasteVideoDialog({
     setBusy(true)
     setErr('')
     try {
-      const r = await videoApi.paste(url.trim())
+      // 转写学习 entry: YouTube / B 站 videos and direct audio links (.mp3 / .m4a …).
+      const r = await videoApi.study({ url: url.trim() })
       onAdded(r.article.id)
       onClose()
     } catch (e: unknown) {
@@ -614,7 +820,7 @@ export function PasteVideoDialog({
 
   return (
     <Dialog
-      title="视频搜索与添加"
+      title="视频与转写学习"
       wide
       onClose={onClose}
       footer={
@@ -639,6 +845,7 @@ export function PasteVideoDialog({
         {(
           [
             ['search', '搜索视频 / 频道'],
+            ['podcast', '播客单集'],
             ['paste', '粘贴链接'],
           ] as const
         ).map(([id, label]) => (
@@ -665,18 +872,25 @@ export function PasteVideoDialog({
             onClose()
           }}
         />
+      ) : tab === 'podcast' ? (
+        <PodcastPicker
+          onAdded={(aid) => {
+            onAdded(aid)
+            onClose()
+          }}
+        />
       ) : (
         <div className="space-y-3">
           <p className="text-[12px] leading-relaxed text-muted">
-            支持 YouTube（watch / youtu.be / shorts），无需先订阅频道即可观看并生成 AI 摘要。
+            支持 YouTube（watch / youtu.be / shorts）、B 站（BV 链接、b23.tv 短链）与音频直链（.mp3 / .m4a 等，可语音转写），无需先订阅即可学习并生成 AI 摘要。其他站点（TED、Vimeo、抖音、X 等）交给本机的 yt-dlp 识别：有字幕就取字幕，没有可以语音转写。B 站需要登录才能看的字幕，可以在浏览器扩展里把页面字幕送过来。
           </p>
-          <Field label="视频链接">
+          <Field label="链接">
             <input
               autoFocus
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && submit()}
-              placeholder="https://www.youtube.com/watch?v=... 或 https://youtu.be/..."
+              placeholder="视频或音频链接：YouTube、B 站、音频直链，或 yt-dlp 支持的其他站点"
               className="ui-input font-mono"
             />
           </Field>

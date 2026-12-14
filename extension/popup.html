@@ -20,11 +20,20 @@
         <a id="open-panel" class="link" href="#">打开收藏</a>
       </div>
 
+      <div id="update" class="notice" hidden></div>
       <div id="existing" class="notice ok" hidden></div>
 
-      <div class="seg" id="kind-seg" hidden>
+      <div class="tools">
+        <button type="button" class="btn small" id="reader" title="页内沉浸阅读（Alt+Shift+A）">沉浸阅读</button>
+        <button type="button" class="btn small" id="side" title="在侧边栏针对本页问 AI、管理本页划线和图片">AI 伴读</button>
+        <button type="button" class="btn small" id="highlight" title="把选中文字划线并保存到收藏" hidden>划线</button>
+        <button type="button" class="btn small" id="restore" title="在页面上标出之前保存的划线" hidden>显示本页划线</button>
+      </div>
+
+      <div class="seg" id="kind-seg">
         <button type="button" data-kind="page" class="on">整页</button>
-        <button type="button" data-kind="text">选中文字</button>
+        <button type="button" data-kind="text" id="kind-text" hidden>选中文字</button>
+        <button type="button" data-kind="flash" title="追加到今日笔记（Alt+Shift+I）">闪记</button>
       </div>
 
       <label class="field">
@@ -34,11 +43,11 @@
       <div id="excerpt" class="excerpt" hidden></div>
 
       <label class="field">
-        <span>备注 <em id="note-count" class="muted"></em></span>
+        <span><b id="note-label">备注</b> <em id="note-count" class="muted"></em></span>
         <textarea id="note" rows="3" maxlength="500" placeholder="为什么收藏它（可选）"></textarea>
       </label>
 
-      <label class="field">
+      <label class="field" id="tags-field">
         <span>标签 <em class="muted">用逗号或空格分隔</em></span>
         <input id="tags" list="tag-list" autocomplete="off" placeholder="AI, 待读" />
         <datalist id="tag-list"></datalist>

@@ -368,6 +368,7 @@ func (f *fakePages) ExtractHTML(h, _ string) (string, error) {
 }
 func (f *fakePages) ClientFor(context.Context, string) *http.Client { return http.DefaultClient }
 func (f *fakePages) HTMLToMarkdown(h, _ string) string              { return "md:" + h }
+func (f *fakePages) SanitizeHTML(h, _ string) string                { return h }
 
 // The browser extension sends the page it sees: snapshots use it instead of downloading the URL.
 func TestSnapshotFromCapturedHTML(t *testing.T) {

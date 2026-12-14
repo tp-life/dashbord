@@ -480,6 +480,7 @@ func validateCollect(it *CollectItem) error {
 	if it.Meta == nil {
 		it.Meta = map[string]any{}
 	}
+	normalizeCollectHighlight(it.Meta)
 	return nil
 }
 
@@ -1050,6 +1051,7 @@ func (s *Store) DeleteCollectItem(id string) error {
 	if err := s.deleteCollectItem(id); err != nil {
 		return err
 	}
+	s.deleteCollectAI(id)
 	s.RecordSyncChange(SyncModCollect, "item", id, true)
 	return nil
 }
@@ -1526,6 +1528,7 @@ func (s *Store) ReferencedCollectBlobs() map[string]bool {
 	for sha := range s.CollectSnapshotImageRefs() {
 		out[sha] = true
 	}
+	s.collectItemInlineBlobRefs(out)
 	if rows, err := s.db.Query(`SELECT content FROM notes WHERE content LIKE '%/api/collect/blobs/%'`); err == nil {
 		for rows.Next() {
 			var c string
