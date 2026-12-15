@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,9 +25,16 @@ import (
 
 const (
 	tickEvery = 30 * time.Second
-	// grace is how far back missed reminders are still delivered (panel restarts, sleep).
-	grace     = 15 * time.Minute
-	maxWindow = 400 * 24 * time.Hour
+	// grace separates on-time reminders from missed ones (panel restarts, sleep); it is also how far
+	// back the very first check looks.
+	grace = 15 * time.Minute
+	// maxCatchUp is how far back reminders missed while the panel was not running are delivered.
+	maxCatchUp = 24 * time.Hour
+	// maxMissed is how many missed reminders are delivered one by one; more become one summary.
+	maxMissed = 3
+	// saveCheckEvery limits how often the last check time is written to disk.
+	saveCheckEvery = 5 * time.Minute
+	maxWindow      = 400 * 24 * time.Hour
 )
 
 // Module implements module.Module and module.Summarizer.
@@ -46,6 +54,7 @@ type Module struct {
 
 	mu             sync.Mutex // serialises reminder checks
 	lastCheck      time.Time
+	savedCheck     time.Time // last check time on disk
 	plannerMu      sync.Mutex
 	plannerRunning bool
 	plannerOpMu    sync.Mutex // serialises daily plan generation & note digest runs
@@ -97,7 +106,7 @@ func (m *Module) Start() {
 	m.stopMu.Unlock()
 
 	m.mu.Lock()
-	m.lastCheck = m.now().Add(-grace)
+	m.lastCheck = m.st.ScheduleLastCheck() // zero on first run
 	m.mu.Unlock()
 	go func() {
 		defer close(done)
@@ -133,6 +142,20 @@ func (m *Module) Stop() {
 		<-done
 	}
 	m.plannerWG.Wait()
+	if stop != nil {
+		m.mu.Lock()
+		m.saveLastCheck(m.lastCheck)
+		m.mu.Unlock()
+	}
+}
+
+func (m *Module) saveLastCheck(at time.Time) {
+	if at.IsZero() {
+		return
+	}
+	if err := m.st.SaveScheduleLastCheck(at); err == nil {
+		m.savedCheck = at
+	}
 }
 
 func (m *Module) Close() error {
@@ -145,11 +168,15 @@ func (m *Module) Close() error {
 func (m *Module) CheckReminders() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := m.now()
+	// Round(0) drops the monotonic clock, which stands still while the machine sleeps.
+	now := m.now().Round(0)
 	since := m.lastCheck
-	if since.IsZero() || now.Sub(since) > grace {
+	if since.IsZero() || since.After(now) {
 		since = now.Add(-grace)
+	} else if now.Sub(since) > maxCatchUp {
+		since = now.Add(-maxCatchUp)
 	}
+	var due []dueReminder
 	list, err := m.st.ListScheduleEvents()
 	if err != nil {
 		log.Printf("[schedule] 读取日程失败: %v", err)
@@ -158,25 +185,82 @@ func (m *Module) CheckReminders() {
 	for i := range list {
 		e := &list[i]
 		occ, ok := DueReminder(e, since, now, m.Loc)
-		if !ok {
+		if !ok || createdAfterReminder(e, occ, now) {
 			continue
 		}
 		if err := m.st.SetEventReminded(e.ID, occ); err != nil {
 			log.Printf("[schedule] 记录提醒失败: %v", err)
 			continue
 		}
-		m.Events.Publish(events.Event{
+		due = append(due, dueReminder{at: reminderTime(e, occ), ev: events.Event{
 			Type:     events.TypeScheduleReminder,
 			Source:   m.ID(),
 			Severity: events.SeverityInfo,
 			Summary:  "日程提醒：" + e.Title,
 			Detail:   m.describe(e, occ, now),
 			Link:     &events.Link{Module: m.ID(), Tab: "agenda", Ref: e.ID},
-		})
+		}})
 	}
-	m.checkExternalReminders(since, now)
-	m.checkTodoReminders(since, now)
+	due = append(due, m.checkExternalReminders(since, now)...)
+	due = append(due, m.checkTodoReminders(since, now)...)
+	m.publishReminders(due, now)
 	m.lastCheck = now
+	if now.Sub(m.savedCheck) >= saveCheckEvery || m.savedCheck.After(now) {
+		m.saveLastCheck(now)
+	}
+}
+
+// dueReminder is a reminder ready to be published and the time it was meant for.
+type dueReminder struct {
+	at time.Time
+	ev events.Event
+}
+
+func reminderTime(e *store.ScheduleEvent, occ time.Time) time.Time {
+	return occ.Add(-time.Duration(e.RemindMinutes) * time.Minute)
+}
+
+// createdAfterReminder skips catch-up reminders of items that did not exist yet when they were due.
+func createdAfterReminder(e *store.ScheduleEvent, occ, now time.Time) bool {
+	at := reminderTime(e, occ)
+	return now.Sub(at) > grace && e.CreatedAt.After(at)
+}
+
+// publishReminders delivers on-time reminders as they are. Reminders missed while the panel was
+// not running are marked as such, and merged into one when there are many.
+func (m *Module) publishReminders(due []dueReminder, now time.Time) {
+	var missed []dueReminder
+	for _, d := range due {
+		if now.Sub(d.at) > grace {
+			missed = append(missed, d)
+			continue
+		}
+		m.Events.Publish(d.ev)
+	}
+	sort.SliceStable(missed, func(i, j int) bool { return missed[i].at.Before(missed[j].at) })
+	if len(missed) <= maxMissed {
+		for _, d := range missed {
+			d.ev.Detail = "错过的提醒 · " + d.ev.Detail
+			m.Events.Publish(d.ev)
+		}
+		return
+	}
+	names := make([]string, 0, maxMissed)
+	for _, d := range missed[:maxMissed] {
+		s := d.ev.Summary
+		for _, p := range []string{"日程提醒：", "待办提醒："} {
+			s = strings.TrimPrefix(s, p)
+		}
+		names = append(names, s)
+	}
+	m.Events.Publish(events.Event{
+		Type:     events.TypeScheduleReminder,
+		Source:   m.ID(),
+		Severity: events.SeverityInfo,
+		Summary:  fmt.Sprintf("错过 %d 条提醒", len(missed)),
+		Detail:   strings.Join(names, "、") + " 等",
+		Link:     &events.Link{Module: m.ID(), Tab: "agenda"},
+	})
 }
 
 // describe renders "今天 15:00–16:00 · 10 分钟后开始 · 会议室".

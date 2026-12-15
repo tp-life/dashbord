@@ -180,14 +180,14 @@ func TestRepeatingTodoToggleAndSubtaskReset(t *testing.T) {
 
 	// 3. Weekdays skips Saturday and Sunday.
 	fri := time.Date(2030, 5, 17, 0, 0, 0, 0, loc) // Friday
-	gotMon, ok := NextRepeatDue(fri, true, RepeatWeekdays, fri, loc)
+	gotMon, ok := NextRepeatDue(fri, true, RepeatWeekdays, 0, fri, loc)
 	if !ok || gotMon.Weekday() != time.Monday || gotMon.Day() != 20 {
 		t.Fatalf("weekdays from Fri = %v (%v), want Mon May 20", gotMon, ok)
 	}
 
 	// 4. Monthly 31st clamps to Feb 28 in non-leap year.
 	jan31 := time.Date(2030, 1, 31, 0, 0, 0, 0, loc)
-	gotFeb, ok := NextRepeatDue(jan31, true, RepeatMonthly, jan31, loc)
+	gotFeb, ok := NextRepeatDue(jan31, true, RepeatMonthly, 0, jan31, loc)
 	if !ok || gotFeb.Month() != time.February || gotFeb.Day() != 28 {
 		t.Fatalf("monthly from Jan 31 = %v (%v), want Feb 28", gotFeb, ok)
 	}
@@ -195,7 +195,7 @@ func TestRepeatingTodoToggleAndSubtaskReset(t *testing.T) {
 	// 5. Overdue timed daily todo (09:00) completed at 14:00 must advance to tomorrow 09:00, not today 09:00.
 	oldMorning := time.Date(2030, 5, 1, 9, 0, 0, 0, loc)
 	afternoon := time.Date(2030, 5, 10, 14, 0, 0, 0, loc)
-	gotTimed, ok := NextRepeatDue(oldMorning, false, RepeatDaily, afternoon, loc)
+	gotTimed, ok := NextRepeatDue(oldMorning, false, RepeatDaily, 0, afternoon, loc)
 	wantTimed := time.Date(2030, 5, 11, 9, 0, 0, 0, loc)
 	if !ok || !gotTimed.Equal(wantTimed) {
 		t.Fatalf("timed overdue catch-up = %v (%v), want %v", gotTimed, ok, wantTimed)
@@ -296,4 +296,60 @@ func TestTodoSmartViewsFilterAndReorder(t *testing.T) {
 		t.Fatalf("reorder failed: %+v", byList)
 	}
 	_ = t1
+}
+
+func TestMonthlyTodoKeepsOriginalDay(t *testing.T) {
+	st := openTodoTestStore(t)
+	loc := time.FixedZone("CST", 8*3600)
+	due := time.Date(2030, 1, 31, 0, 0, 0, 0, loc)
+	td, err := st.CreateScheduleTodo(ScheduleTodo{Title: "月结", DueAt: &due, AllDay: true, RemindMinutes: -1, Repeat: RepeatMonthly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"2030-02-28", "2030-03-31", "2030-04-30", "2030-05-31"} {
+		_, next, err := st.ToggleScheduleTodo(td.ID, true, td.DueAt.In(loc), loc)
+		if err != nil || next == nil {
+			t.Fatalf("toggle: %v", err)
+		}
+		if got := next.DueAt.In(loc).Format("2006-01-02"); got != want {
+			t.Fatalf("next due %s, want %s", got, want)
+		}
+		// Undo and redo must land on the same date again.
+		back, _, err := st.ToggleScheduleTodo(td.ID, false, td.DueAt.In(loc), loc)
+		if err != nil || back.Done || back.Repeat != RepeatMonthly {
+			t.Fatalf("undo: %v %+v", err, back)
+		}
+		if _, err := st.GetScheduleTodo(next.ID); err != ErrNotFound {
+			t.Fatal("generated cycle must be removed by undo")
+		}
+		_, next, _ = st.ToggleScheduleTodo(td.ID, true, td.DueAt.In(loc), loc)
+		if got := next.DueAt.In(loc).Format("2006-01-02"); got != want {
+			t.Fatalf("after undo: next due %s, want %s", got, want)
+		}
+		td = next
+	}
+}
+
+func TestSyncedEventMovedEarlierRemindsAgain(t *testing.T) {
+	st := openTodoTestStore(t)
+	at := time.Date(2030, 1, 31, 9, 0, 0, 0, time.UTC)
+	e, err := st.CreateScheduleEvent(ScheduleEvent{Title: "会", StartAt: at, EndAt: at, RemindMinutes: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.SetEventReminded(e.ID, at)
+	e.Title = "会议"
+	if err := st.SyncUpsertScheduleEvent(*e); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.GetScheduleEvent(e.ID); got.RemindedAt == nil {
+		t.Fatal("a title change must not re-arm the reminder")
+	}
+	e.StartAt = at.Add(-time.Hour)
+	if err := st.SyncUpsertScheduleEvent(*e); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.GetScheduleEvent(e.ID); got.RemindedAt != nil {
+		t.Fatal("moving the event must re-arm the reminder")
+	}
 }

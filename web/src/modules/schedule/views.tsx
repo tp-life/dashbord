@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Bell, CalendarDays, CandlestickChart, CheckCircle2, CheckSquare, Circle, FileText, Flag, MapPin, Puzzle, Repeat2 } from 'lucide-react'
+import { Dialog } from '../../ui/forms'
 import { EmptyState } from '../../ui/kit'
 import { projectColor } from '../projects/visual'
 import { openNote } from '../notes/api'
@@ -10,7 +11,8 @@ export interface ViewProps {
   anchor: Date
   items: Occurrence[]
   onOpen: (o: Occurrence) => void
-  onCreateAt: (start: Date, allDay: boolean) => void
+  /** 'time': at that exact time; 'day': on that day at the default time; 'allDay': an all-day event. */
+  onCreateAt: (start: Date, kind: 'time' | 'day' | 'allDay') => void
   onToggleTodo?: (o: Occurrence) => void
 }
 
@@ -158,6 +160,7 @@ export function MonthView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: V
   const first = startOfWeek(startOfMonth(anchor))
   const days = Array.from({ length: 42 }, (_, i) => addDays(first, i))
   const today = new Date()
+  const [dayOpen, setDayOpen] = useState<Date | null>(null)
   return (
     <div className="ui-card overflow-x-auto">
       <div className="min-w-[640px]">
@@ -178,7 +181,7 @@ export function MonthView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: V
               key={i}
               role="button"
               tabIndex={-1}
-              onClick={() => onCreateAt(d, true)}
+              onClick={() => onCreateAt(d, 'day')}
               className={`group min-h-[112px] cursor-pointer border-hairline-soft p-1 ${i % 7 ? 'border-l' : ''} ${i >= 7 ? 'border-t' : ''} ${
                 isToday ? 'bg-primary-soft/60 shadow-[inset_0_2px_0_var(--color-primary)]' : !inMonth ? 'bg-surface/60' : i % 7 >= 5 ? 'bg-[var(--cal-weekend-bg)]' : ''
               } hover:bg-surface`}
@@ -197,13 +200,41 @@ export function MonthView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: V
                 {list.slice(0, 3).map((o) => (
                   <EventChip key={o.id + o.start} o={o} onOpen={() => onOpen(o)} onToggleTodo={onToggleTodo} />
                 ))}
-                {list.length > 3 && <div className="px-1.5 text-[11px] text-muted">还有 {list.length - 3} 项</div>}
+                {list.length > 3 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setDayOpen(d)
+                    }}
+                    className="w-full rounded-sm px-1.5 text-left text-[11px] text-muted hover:bg-surface-strong hover:text-ink"
+                  >
+                    还有 {list.length - 3} 项
+                  </button>
+                )}
               </div>
             </div>
           )
         })}
       </div>
       </div>
+      {dayOpen && (
+        <Dialog title={fmtDay(dayOpen)} description={`共 ${onDay(items, dayOpen).length} 项`} onClose={() => setDayOpen(null)}>
+          <div className="-mx-2">
+            {onDay(items, dayOpen).map((o) => (
+              <OccurrenceRow
+                key={o.id + o.start}
+                o={o}
+                onOpen={() => {
+                  setDayOpen(null)
+                  onOpen(o)
+                }}
+                onToggleTodo={onToggleTodo}
+              />
+            ))}
+          </div>
+        </Dialog>
+      )}
     </div>
   )
 }
@@ -276,7 +307,6 @@ export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: Vi
       ),
     [items, first.getTime()],
   )
-  const hasAllDay = allDay.some((l) => l.length > 0)
 
   return (
     <div className="ui-card overflow-x-auto">
@@ -297,18 +327,16 @@ export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: Vi
           )
         })}
       </div>
-      {hasAllDay && (
-        <div className="grid grid-cols-[52px_repeat(7,minmax(0,1fr))] border-b border-hairline">
+      <div className="grid grid-cols-[52px_repeat(7,minmax(0,1fr))] border-b border-hairline">
           <div className="px-1.5 py-1.5 text-right text-[11px] text-muted">全天</div>
           {allDay.map((list, i) => (
-            <div key={i} className="space-y-px border-l border-hairline-soft p-1" onClick={() => onCreateAt(days[i], true)}>
+            <div key={i} className="min-h-7 cursor-pointer space-y-px border-l border-hairline-soft p-1 hover:bg-surface" onClick={() => onCreateAt(days[i], 'allDay')}>
               {list.map((o) => (
                 <EventChip key={o.id + o.start} o={o} onOpen={() => onOpen(o)} onToggleTodo={onToggleTodo} compact />
               ))}
             </div>
           ))}
         </div>
-      )}
       <div ref={scroller} className="max-h-[calc(100dvh-260px)] min-h-[420px] overflow-y-auto">
         <div className="relative grid grid-cols-[52px_repeat(7,minmax(0,1fr))]" style={{ height: 24 * HOUR_PX }}>
           <div className="relative">
@@ -326,7 +354,7 @@ export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: Vi
                 const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
                 const mins = Math.floor(((e.clientY - rect.top) / HOUR_PX) * 2) * 30
                 const at = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, mins)
-                onCreateAt(at, false)
+                onCreateAt(at, 'time')
               }}
             >
               {Array.from({ length: 24 }, (_, h) => (
@@ -503,7 +531,7 @@ export function AgendaView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: 
         title="接下来 30 天没有日程"
         description="在上方输入「明天 15:00 周会」即可快速添加，或者切换到月视图点选日期。"
         action={
-          <button type="button" className="ui-btn ui-btn-primary" onClick={() => onCreateAt(new Date(), false)}>
+          <button type="button" className="ui-btn ui-btn-primary" onClick={() => onCreateAt(new Date(), 'time')}>
             新建日程
           </button>
         }

@@ -55,6 +55,19 @@ function toForm(e: EventInput): Form {
   }
 }
 
+/** Moves the start and keeps the duration by shifting the end along. */
+function withStart(f: Form, date: string, time: string): Form {
+  const next = { ...f, startDate: date, startTime: time }
+  const t = (v: string) => (f.allDay ? undefined : v)
+  const oldStart = fromInputs(f.startDate, t(f.startTime))
+  const oldEnd = fromInputs(f.endDate, t(f.endTime))
+  const start = fromInputs(date, t(time))
+  if (!oldStart || !oldEnd || !start || oldEnd < oldStart) return next
+  // Count all-day spans in days so a DST change cannot move the last day.
+  const end = f.allDay ? addDays(start, Math.round((oldEnd.getTime() - oldStart.getTime()) / 86400000)) : new Date(start.getTime() + oldEnd.getTime() - oldStart.getTime())
+  return { ...next, endDate: toDateInput(end), endTime: f.allDay ? f.endTime : toTimeInput(end) }
+}
+
 /** `orig` is the stored start of an edited event: a past event may stay on its own day. */
 function fromForm(f: Form, orig?: Date): EventInput | string {
   if (!f.title.trim()) return '请填写标题'
@@ -225,11 +238,11 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
                 min={event && isPastDay(new Date(event.start_at)) ? undefined : toDateInput(new Date())}
                 onChange={(e) => {
                   const v = e.target.value
-                  setForm((f) => ({ ...f, startDate: v, endDate: !f.endDate || f.endDate < v ? v : f.endDate }))
+                  setForm((f) => withStart(f, v, f.startTime))
                 }}
                 className="ui-input min-w-0 flex-1"
               />
-              {!form.allDay && <input type="time" value={form.startTime} onChange={(e) => set('startTime', e.target.value)} className="ui-input w-[116px] shrink-0" />}
+              {!form.allDay && <input type="time" value={form.startTime} onChange={(e) => { const v = e.target.value; setForm((f) => withStart(f, f.startDate, v)) }} className="ui-input w-[116px] shrink-0" />}
             </div>
           </Field>
           <Field label="结束">

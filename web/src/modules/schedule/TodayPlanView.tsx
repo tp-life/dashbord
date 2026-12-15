@@ -34,6 +34,7 @@ import {
 import { PlannerSettingsModal } from './PlannerSettingsModal'
 import { openPlanItem, planItemHasTarget } from './planItemLink'
 import { WhatNowModal } from './WhatNowModal'
+import { useDayChange, useToday } from './useToday'
 
 const SOURCE_KIND_LABEL: Record<string, string> = {
   todo: '已有待办',
@@ -62,8 +63,10 @@ export function TodayPlanView({
   onOpenGoals?: () => void
 }) {
   const { notify } = useShell()
-  const todayStr = useMemo(() => localDateKey(), [])
+  const today = useToday()
+  const todayStr = localDateKey(today)
   const [planDate, setPlanDate] = useState(todayStr)
+  useDayChange(today, (prev, next) => setPlanDate((d) => (d === localDateKey(prev) ? localDateKey(next) : d)))
   const [plan, setPlan] = useState<DailyPlan | null | undefined>(undefined)
   const [settingsResp, setSettingsResp] = useState<PlannerSettingsResponse | null>(null)
   const [activeSources, setActiveSources] = useState<PlannerSources | null>(null)

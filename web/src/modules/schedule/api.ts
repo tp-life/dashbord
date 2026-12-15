@@ -123,6 +123,9 @@ export interface TodoInput {
   subtasks?: { title: string; done?: boolean }[]
 }
 
+/** Shown when a completed repeating todo is reopened but its next cycle was already edited. */
+export const NEXT_KEPT_MSG = '已重新打开；下一期待办已被修改过，予以保留'
+
 export interface TodoCounts {
   inbox: number
   today: number
@@ -200,7 +203,7 @@ export const todoApi = {
   update: (id: string, t: TodoInput) => api<ScheduleTodo>(`/api/schedule/todos/${id}`, { method: 'PUT', body: JSON.stringify(t) }),
   remove: (id: string) => api(`/api/schedule/todos/${id}`, { method: 'DELETE' }),
   toggle: (id: string, done?: boolean) =>
-    api<{ completed: ScheduleTodo; next?: ScheduleTodo }>(`/api/schedule/todos/${id}/toggle`, {
+    api<{ completed: ScheduleTodo; next?: ScheduleTodo; next_kept?: boolean }>(`/api/schedule/todos/${id}/toggle`, {
       method: 'POST',
       body: JSON.stringify(done === undefined ? {} : { done }),
     }),

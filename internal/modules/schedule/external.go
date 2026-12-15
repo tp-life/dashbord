@@ -58,13 +58,14 @@ func (m *Module) externalOccurrences(from, to time.Time) []Occurrence {
 }
 
 // checkExternalReminders delivers due reminders of external items (not done ones).
-func (m *Module) checkExternalReminders(since, now time.Time) {
+func (m *Module) checkExternalReminders(since, now time.Time) []dueReminder {
 	if m.External == nil {
-		return
+		return nil
 	}
+	var out []dueReminder
 	items, err := m.External.CalendarItems(since, now.Add(maxLead))
 	if err != nil {
-		return
+		return nil
 	}
 	for i := range items {
 		it := &items[i]
@@ -72,7 +73,7 @@ func (m *Module) checkExternalReminders(since, now time.Time) {
 			continue
 		}
 		occ, ok := DueReminder(&it.ScheduleEvent, since, now, m.Loc)
-		if !ok {
+		if !ok || createdAfterReminder(&it.ScheduleEvent, occ, now) {
 			continue
 		}
 		if err := m.External.SetItemReminded(*it, occ); err != nil {
@@ -82,15 +83,16 @@ func (m *Module) checkExternalReminders(since, now time.Time) {
 		if it.ProjectName != "" {
 			summary = it.ProjectName + " · " + it.Title
 		}
-		m.Events.Publish(events.Event{
+		out = append(out, dueReminder{at: reminderTime(&it.ScheduleEvent, occ), ev: events.Event{
 			Type:     events.TypeScheduleReminder,
 			Source:   m.ID(),
 			Severity: events.SeverityInfo,
 			Summary:  summary,
 			Detail:   m.describe(&it.ScheduleEvent, occ, now),
 			Link:     it.Link,
-		})
+		}})
 	}
+	return out
 }
 
 // GatedSource wraps an ExternalSource with an owning module ID and an enabled predicate so

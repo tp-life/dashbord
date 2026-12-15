@@ -71,6 +71,8 @@ type scheduleTodoPayload struct {
 	ProjectID     string               `json:"project_id,omitempty"`
 	GoalID        string               `json:"goal_id,omitempty"`
 	SortOrder     int                  `json:"sort_order"`
+	RepeatDay     int                  `json:"repeat_day,omitempty"`
+	RepeatFrom    string               `json:"repeat_from,omitempty"`
 	Subtasks      []todoSubtaskPayload `json:"subtasks"`
 	CreatedAt     time.Time            `json:"created_at"`
 }
@@ -142,6 +144,8 @@ func toScheduleTodoPayload(t store.ScheduleTodo) scheduleTodoPayload {
 		ProjectID:     t.ProjectID,
 		GoalID:        t.GoalID,
 		SortOrder:     t.SortOrder,
+		RepeatDay:     t.RepeatDay,
+		RepeatFrom:    t.RepeatFrom,
 		Subtasks:      subs,
 		CreatedAt:     t.CreatedAt.UTC().Truncate(time.Second),
 	}
@@ -177,6 +181,8 @@ func fromScheduleTodoPayload(id string, p scheduleTodoPayload) store.ScheduleTod
 		ProjectID:     p.ProjectID,
 		GoalID:        p.GoalID,
 		SortOrder:     p.SortOrder,
+		RepeatDay:     p.RepeatDay,
+		RepeatFrom:    p.RepeatFrom,
 		Subtasks:      subs,
 		CreatedAt:     p.CreatedAt,
 		UpdatedAt:     time.Now().UTC(),

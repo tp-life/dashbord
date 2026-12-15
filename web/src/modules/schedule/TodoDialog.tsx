@@ -17,6 +17,8 @@ import {
   type TodoInput,
   type TodoList,
   type TodoSubtask,
+  type Goal,
+  goalsApi,
 } from './api'
 import { addDays, fromInputs, toDateInput, toTimeInput } from './dates'
 import { REMIND_ALLDAY, REMIND_TIMED, remindOption } from './EventDialog'
@@ -45,6 +47,7 @@ interface Form {
   noteId: string
   projectId: string
   milestoneId: string
+  goalId: string
 }
 
 function toForm(t: Partial<ScheduleTodo | TodoInput>): Form {
@@ -65,6 +68,7 @@ function toForm(t: Partial<ScheduleTodo | TodoInput>): Form {
     noteId: t.note_id || '',
     projectId: t.project_id || '',
     milestoneId: '',
+    goalId: t.goal_id || '',
   }
 }
 
@@ -102,6 +106,7 @@ export function TodoDialog({
   const [notes, setNotes] = useState<Note[] | null>(null)
   const [projects, setProjects] = useState<{ id: string; name: string; archived: boolean }[] | null>(null)
   const [milestones, setMilestones] = useState<Milestone[]>([])
+  const [goals, setGoals] = useState<Goal[]>([])
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
 
@@ -109,6 +114,7 @@ export function TodoDialog({
 
   useEffect(() => {
     notesApi.list().then(setNotes, () => setNotes([]))
+    goalsApi.list().then(setGoals, () => {})
     api<{ id: string; name: string; archived: boolean }[]>('/api/projects-hub').then(setProjects, () => setProjects([]))
   }, [])
 
@@ -241,6 +247,7 @@ export function TodoDialog({
         repeat_until: until ? until.toISOString() : null,
         note_id: form.noteId,
         project_id: form.projectId,
+        goal_id: form.goalId,
         subtasks: todo ? undefined : subtasks.map((s) => ({ title: s.title, done: s.done })),
       }
 
@@ -363,6 +370,23 @@ export function TodoDialog({
                   {l.name}
                 </option>
               ))}
+            </select>
+          </Field>
+        )}
+
+        {/* Goal link; a goal that is gone or not synced yet stays selected instead of being dropped */}
+        {!asProjectTask && (goals.length > 0 || form.goalId) && (
+          <Field label="关联目标（可选）" hint="完成情况会计入目标进度">
+            <select value={form.goalId} onChange={(e) => set('goalId', e.target.value)} className="ui-select">
+              <option value="">不关联</option>
+              {form.goalId && !goals.some((g) => g.id === form.goalId) && <option value={form.goalId}>当前关联的目标</option>}
+              {goals
+                .filter((g) => g.status === 'active' || g.status === 'paused' || g.id === form.goalId)
+                .map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.title}
+                  </option>
+                ))}
             </select>
           </Field>
         )}

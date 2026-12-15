@@ -119,6 +119,12 @@ func (m *Module) EnrichDailyPlan(p *store.DailyPlan) DailyPlanView {
 	}
 	for _, it := range p.Items {
 		iv := DailyPlanItemView{DailyPlanItem: it}
+		if it.EventID != "" {
+			// The calendar block was deleted: show the item as not scheduled so it can be placed again.
+			if _, err := m.st.GetScheduleEvent(it.EventID); errors.Is(err, store.ErrNotFound) {
+				iv.EventID = ""
+			}
+		}
 		if it.GoalID != "" {
 			if g, ok := goalByID[it.GoalID]; ok {
 				iv.GoalTitle = g.Title

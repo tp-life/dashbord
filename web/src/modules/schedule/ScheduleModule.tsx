@@ -28,6 +28,7 @@ import { OPEN_REF_EVENT, openLink, useLiveEvent } from '../../shell/live'
 import { projectColor } from '../projects/visual'
 import { TaskDialog } from '../projects/PlanDialogs'
 import {
+  NEXT_KEPT_MSG,
   NO_REMINDER,
   openOccurrence,
   scheduleApi,
@@ -42,13 +43,14 @@ import {
   type TodoList,
   type TodoSmartView,
 } from './api'
-import { addDays, addMinutes, fmtTime, isPastDay, PAST_DAY_MSG, startOfDay, startOfMonth, startOfWeek } from './dates'
+import { addDays, addMinutes, fmtTime, isPastDay, PAST_DAY_MSG, sameDay, startOfDay, startOfMonth, startOfWeek } from './dates'
 import { EventDialog } from './EventDialog'
 import { nextHalfHour, QuickAdd, whenLabel } from './QuickAdd'
 import { PromoteTodoDialog, TodoDialog, TodoListDialog } from './TodoDialog'
 import { GoalsView } from './GoalsView'
 import { TodayPlanView } from './TodayPlanView'
 import { TodosView, type TodoScope } from './TodosView'
+import { useDayChange, useToday } from './useToday'
 import { AgendaView, KIND_COLOR, KIND_LABEL, kindOf, MonthView, WeekView, type ViewProps } from './views'
 
 export type ScheduleTab = 'today' | 'goals' | 'todos' | 'agenda' | 'week' | 'month'
@@ -146,6 +148,12 @@ export function ScheduleModule({ active }: { active: boolean }) {
   const [items, setItems] = useState<Occurrence[] | null>(null)
   const [dialog, setDialog] = useState<DialogState>(null)
   const [from, to] = useMemo(() => range(tab, anchor), [tab, anchor])
+  const today = useToday()
+  // Left open overnight: keep showing the current day, unless the user is looking at another date.
+  useDayChange(today, (prev) => {
+    setAnchor((a) => (sameDay(a, prev) ? new Date() : a))
+    reloadAll()
+  })
 
   // Todos state (default to 'all' so both personal todos and aggregated project tasks are immediately visible)
   const [todoScope, setTodoScope] = useState<TodoScope>({ kind: 'smart', view: 'all' })
@@ -293,6 +301,7 @@ export function ScheduleModule({ active }: { active: boolean }) {
       try {
         const res = await todoApi.toggle(o.ref, !o.done)
         if (res.next) notify(`已完成「${o.title}」，已生成下次待办`)
+        else if (res.next_kept) notify(NEXT_KEPT_MSG)
         reloadAll()
       } catch (e: any) {
         notify('更新待办失败：' + e.message, true)
@@ -405,9 +414,9 @@ export function ScheduleModule({ active }: { active: boolean }) {
     anchor,
     items: items || [],
     onOpen: (o) => openOccurrence(o, (e) => setDialog({ event: e }), openTodoFromOccurrence),
-    onCreateAt: (start, dayOnly) => {
+    onCreateAt: (start, kind) => {
       if (isPastDay(start)) return notify(PAST_DAY_MSG, true)
-      openNew(blankInput(dayOnly ? new Date(start.getFullYear(), start.getMonth(), start.getDate(), 9) : start))
+      openNew(kind === 'allDay' ? blankInput(startOfDay(start), true) : blankInput(kind === 'day' ? new Date(start.getFullYear(), start.getMonth(), start.getDate(), 9) : start))
     },
     onToggleTodo: toggleTodoOccurrence,
   }
@@ -714,13 +723,14 @@ export function ScheduleModule({ active }: { active: boolean }) {
 
 /** Today's occurrences in the module panel. */
 function TodayMini({ onOpen }: { onOpen: (o: Occurrence) => void }) {
+  const today = useToday()
   const [list, setList] = useState<Occurrence[]>([])
   const load = useCallback(() => {
     scheduleApi.upcoming(1).then(setList, () => {})
   }, [])
-  useEffect(load, [load])
+  useEffect(load, [load, today])
   useLiveEvent((m) => {
-    if (m.type === 'schedule.changed') load()
+    if (m.type === 'schedule.changed' || m.type === 'projects.changed' || m.type === 'reset') load()
   })
   return (
     <div>

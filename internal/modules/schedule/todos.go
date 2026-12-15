@@ -125,11 +125,12 @@ func (m *Module) todoOccurrences(from, to time.Time) []Occurrence {
 	return out
 }
 
-func (m *Module) checkTodoReminders(since, now time.Time) {
+func (m *Module) checkTodoReminders(since, now time.Time) []dueReminder {
+	var out []dueReminder
 	todos, err := m.st.ListDatedScheduleTodos()
 	if err != nil {
 		log.Printf("[schedule] 读取待办失败: %v", err)
-		return
+		return nil
 	}
 	for i := range todos {
 		t := &todos[i]
@@ -145,24 +146,26 @@ func (m *Module) checkTodoReminders(since, now time.Time) {
 			RemindMinutes: t.RemindMinutes,
 			Repeat:        store.RepeatNone,
 			RemindedAt:    t.RemindedAt,
+			CreatedAt:     t.CreatedAt,
 		}
 		occ, ok := DueReminder(&ev, since, now, m.Loc)
-		if !ok {
+		if !ok || createdAfterReminder(&ev, occ, now) {
 			continue
 		}
 		if err := m.st.SetTodoReminded(t.ID, occ); err != nil {
 			log.Printf("[schedule] 记录待办提醒失败: %v", err)
 			continue
 		}
-		m.Events.Publish(events.Event{
+		out = append(out, dueReminder{at: reminderTime(&ev, occ), ev: events.Event{
 			Type:     events.TypeScheduleReminder,
 			Source:   m.ID(),
 			Severity: events.SeverityInfo,
 			Summary:  "待办提醒：" + t.Title,
 			Detail:   m.describeTodo(t, occ, now),
 			Link:     &events.Link{Module: m.ID(), Tab: "todos", Ref: t.ID},
-		})
+		}})
 	}
+	return out
 }
 
 func (m *Module) describeTodo(t *store.ScheduleTodo, occ, now time.Time) string {
@@ -314,15 +317,18 @@ func (m *Module) handleCreateTodo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleUpdateTodo(w http.ResponseWriter, r *http.Request) {
-	in := store.ScheduleTodo{
-		AllDay:        true,
-		RemindMinutes: store.NoReminder,
-		Repeat:        store.RepeatNone,
+	id := chi.URLParam(r, "id")
+	old, err := m.st.GetScheduleTodo(id)
+	if err != nil {
+		writeTodoStoreErr(w, err)
+		return
 	}
+	// Fields the client does not send keep their value (e.g. goal_id).
+	in := *old
 	if !decodeTodoJSON(w, r, &in) {
 		return
 	}
-	t, err := m.st.UpdateScheduleTodo(chi.URLParam(r, "id"), in)
+	t, err := m.st.UpdateScheduleTodo(id, in)
 	if err != nil {
 		writeTodoStoreErr(w, err)
 		return
@@ -362,6 +368,10 @@ func (m *Module) handleToggleTodo(w http.ResponseWriter, r *http.Request) {
 		target = !cur.Done
 	}
 	now := m.now()
+	var generated *store.ScheduleTodo
+	if !target {
+		generated, _ = m.st.NextTodoOf(id)
+	}
 	completed, next, err := m.st.ToggleScheduleTodo(id, target, now, m.Loc)
 	if err != nil {
 		writeTodoStoreErr(w, err)
@@ -374,6 +384,11 @@ func (m *Module) handleToggleTodo(w http.ResponseWriter, r *http.Request) {
 	m.todosChanged(verb + completed.Title)
 	resp := map[string]any{
 		"completed": m.enrichTodo(*completed, now),
+	}
+	if generated != nil {
+		// Reopening: was the generated next cycle taken back, or kept because it was already edited?
+		_, gerr := m.st.GetScheduleTodo(generated.ID)
+		resp["next_kept"] = gerr == nil
 	}
 	if next != nil {
 		resp["next"] = m.enrichTodo(*next, now)

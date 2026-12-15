@@ -28,6 +28,7 @@ import { openLink } from '../../shell/live'
 import { openNote } from '../notes/api'
 import { isOverdue as isTaskOverdue, planApi, STATUS_LABEL, taskInput } from '../projects/api'
 import {
+  NEXT_KEPT_MSG,
   REPEAT_LABEL,
   TODO_PRIORITY_LABEL,
   todoApi,
@@ -189,6 +190,8 @@ export function TodosView({
         notify(`已完成「${t.title}」，已生成下次待办（${res.next.due_at ? fmtDueShort(res.next.due_at, res.next.all_day) : ''}）`)
       } else if (res.completed.done) {
         notify(`已完成：${t.title}`)
+      } else if (res.next_kept) {
+        notify(NEXT_KEPT_MSG)
       }
       onChanged()
     } catch (e: any) {

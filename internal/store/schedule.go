@@ -309,7 +309,8 @@ func (s *Store) SyncUpsertScheduleEvent(e ScheduleEvent) error {
 			title=excluded.title, description=excluded.description, start_at=excluded.start_at, end_at=excluded.end_at,
 			all_day=excluded.all_day, location=excluded.location, remind_minutes=excluded.remind_minutes,
 			repeat=excluded.repeat, repeat_until=excluded.repeat_until, note_id=excluded.note_id,
-			project_id=excluded.project_id, updated_at=excluded.updated_at
+			project_id=excluded.project_id, updated_at=excluded.updated_at,
+			reminded_at=CASE WHEN start_at IS NOT excluded.start_at OR remind_minutes != excluded.remind_minutes OR repeat != excluded.repeat THEN NULL ELSE reminded_at END
 	`, e.ID, e.Title, e.Description, e.StartAt.UTC(), e.EndAt.UTC(), e.AllDay, e.Location, e.RemindMinutes, e.Repeat, timeArg(e.RepeatUntil), nullID(e.NoteID), nullID(e.ProjectID), e.CreatedAt.UTC(), e.UpdatedAt.UTC())
 	return err
 }
@@ -324,4 +325,21 @@ func (s *Store) SyncDeleteScheduleEvent(id string) error {
 func (s *Store) SetEventReminded(id string, occ time.Time) error {
 	_, err := s.db.Exec(`UPDATE schedule_events SET reminded_at=? WHERE id=?`, occ.UTC(), id)
 	return err
+}
+
+// scheduleLastCheckKey holds when reminders were last checked on this machine. Runtime state of the
+// local reminder loop, strictly machine-local: never synced (AGENTS.md §1.1, option 3).
+const scheduleLastCheckKey = "schedule_last_check"
+
+// ScheduleLastCheck returns when reminders were last checked (zero when never).
+func (s *Store) ScheduleLastCheck() time.Time {
+	var at time.Time
+	if ok, err := s.GetAppSettingJSON(scheduleLastCheckKey, &at); err != nil || !ok {
+		return time.Time{}
+	}
+	return at
+}
+
+func (s *Store) SaveScheduleLastCheck(at time.Time) error {
+	return s.SaveAppSettingJSON(scheduleLastCheckKey, at.UTC())
 }
