@@ -2,6 +2,7 @@ package notes
 
 import (
 	"archive/zip"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -193,6 +194,7 @@ func (m *Module) writeExport(out io.Writer, pages []exportPage, locked []string,
 		files[p.note.ID] = p.file
 	}
 	assets, missing := map[string]bool{}, []string{}
+	diagramIDs := map[string]bool{}
 	for _, p := range pages {
 		body := store.MapNoteLinks(p.note.Content, func(id string) string {
 			if f := files[id]; f != "" {
@@ -202,6 +204,9 @@ func (m *Module) writeExport(out io.Writer, pages []exportPage, locked []string,
 		})
 		for _, a := range localAssets(body) {
 			assets[a] = true
+		}
+		for _, did := range extractDiagramIDs(body) {
+			diagramIDs[did] = true
 		}
 		body = localAssetRe.ReplaceAllStringFunc(body, func(u string) string {
 			return relLink(p.dir, "assets/"+strings.TrimPrefix(u, localAssetPrefix))
@@ -243,9 +248,53 @@ func (m *Module) writeExport(out io.Writer, pages []exportPage, locked []string,
 		}
 		written++
 	}
+	diagramsWritten := 0
+	if len(diagramIDs) > 0 {
+		ids := make([]string, 0, len(diagramIDs))
+		for id := range diagramIDs {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		if rows, err := m.st.ListNoteDiagramsByIDs(ids); err == nil {
+			for _, id := range ids {
+				d, ok := rows[id]
+				if !ok || d.Locked {
+					continue
+				}
+				metaJSON, err := json.Marshal(struct {
+					ID     string `json:"id"`
+					Title  string `json:"title"`
+					Kind   string `json:"kind"`
+					Scene  string `json:"scene"`
+					Width  int    `json:"width"`
+					Height int    `json:"height"`
+				}{ID: d.ID, Title: d.Title, Kind: d.Kind, Scene: d.SceneJSON, Width: d.Width, Height: d.Height})
+				if err != nil {
+					return err
+				}
+				jf, err := zw.CreateHeader(&zip.FileHeader{Name: "diagrams/" + d.ID + ".x6.json", Method: zip.Deflate, Modified: d.UpdatedAt})
+				if err != nil {
+					return err
+				}
+				if _, err := jf.Write(metaJSON); err != nil {
+					return err
+				}
+				if svg := SanitizeSVG(d.PreviewSVG); svg != "" {
+					sf, err := zw.CreateHeader(&zip.FileHeader{Name: "diagrams/" + d.ID + ".svg", Method: zip.Deflate, Modified: d.UpdatedAt})
+					if err != nil {
+						return err
+					}
+					if _, err := io.WriteString(sf, svg); err != nil {
+						return err
+					}
+				}
+				diagramsWritten++
+			}
+		}
+	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "导出时间：%s\n页面：%d 篇\n附件：%d 个\n", now.Format("2006-01-02 15:04"), len(pages), written)
-	b.WriteString("\n每个页面是一个 .md 文件，子页面在同名文件夹中，附件在 assets 文件夹中。\n图床上的图片保留原来的网址，没有打包。\n")
+	fmt.Fprintf(&b, "导出时间：%s\n页面：%d 篇\n附件：%d 个\n画板：%d 张\n", now.Format("2006-01-02 15:04"), len(pages), written, diagramsWritten)
+	b.WriteString("\n每个页面是一个 .md 文件，子页面在同名文件夹中，附件在 assets 文件夹中，绘图画板在 diagrams 文件夹中。\n图床上的图片保留原来的网址，没有打包。\n")
 	if len(locked) > 0 {
 		fmt.Fprintf(&b, "\n以下 %d 篇加密笔记没有导出：\n", len(locked))
 		for _, t := range locked {

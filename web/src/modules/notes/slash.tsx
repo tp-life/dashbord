@@ -35,6 +35,7 @@ import {
   Sparkles,
   Table2,
   TrendingUp,
+  Workflow,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -138,6 +139,12 @@ export function slashItems(extra: {
   insertWarning?: (editor: Editor, range: Range) => void
   /** Practice integration: generate candidate knowledge cards from selected/current text. */
   generateCards?: (editor: Editor, range: Range) => void
+  /** Structured AntV X6 whiteboard (flowchart / architecture / swimlane / ER). */
+  insertDiagram?: (editor: Editor, range: Range) => void
+  /** Mermaid fenced code block with live Feishu preview. */
+  insertMermaid?: (editor: Editor, range: Range) => void
+  /** AI diagram generator dialog (X6 or Mermaid). */
+  insertAiDiagram?: (editor: Editor, range: Range) => void
 }): SlashItem[] {
   const chain = (e: Editor, r: Range) => e.chain().focus().deleteRange(r)
   const items: SlashItem[] = [
@@ -241,6 +248,38 @@ export function slashItems(extra: {
       run: (e, r) => chain(e, r).setHorizontalRule().run(),
     },
   ]
+
+  // Diagrams & visual charts
+  if (extra.insertDiagram)
+    items.push({
+      id: 'diagram',
+      title: '流程图 / 架构图画板',
+      hint: '飞书风结构化画板（流程图、架构图、泳道、ER 关系图）',
+      icon: Workflow,
+      keywords: 'diagram flowchart architecture er x6 draw board lct jgt gxt hb 画板 绘图 流程图 架构图 关系图 泳道',
+      group: '绘图与图表',
+      run: extra.insertDiagram,
+    })
+  if (extra.insertMermaid)
+    items.push({
+      id: 'mermaid',
+      title: 'Mermaid 文本绘图',
+      hint: '代码驱动流程图、时序图、状态图、思维导图，支持一键转画板',
+      icon: Code2,
+      keywords: 'mermaid chart sequence mindmap wbht 文本绘图 时序图 状态图 思维导图',
+      group: '绘图与图表',
+      run: extra.insertMermaid,
+    })
+  if (extra.insertAiDiagram)
+    items.push({
+      id: 'ai-diagram',
+      title: 'AI 智能绘图',
+      hint: '一句话描述自动生成可编辑架构图 / 流程图',
+      icon: Sparkles,
+      keywords: 'ai diagram generate flow arch ai绘图 智能画图 自动生成流程图 架构图',
+      group: '绘图与图表',
+      run: extra.insertAiDiagram,
+    })
 
   // Schedule, date & time items
   if (extra.insertEvent)

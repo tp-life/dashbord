@@ -76,11 +76,15 @@ func (m *Module) restoreAsset(name string) bool {
 
 // ---------------------------------------------------------------- encrypted notes
 
-// recordSealedAssets remembers the attachment names in plain for its ciphertext, so cleanup can
-// tell they are in use while the note is locked.
+// recordSealedAssets remembers the attachment names and diagram IDs in plain for its ciphertext,
+// so cleanup can tell they are in use while the note is locked.
 func (m *Module) recordSealedAssets(sealed []byte, plain string) {
 	if len(sealed) > 0 {
-		_ = m.st.RecordSealedAssets(sealed, store.NoteAssetNameRe.FindAllString(plain, -1))
+		names := store.NoteAssetNameRe.FindAllString(plain, -1)
+		for _, did := range extractDiagramIDs(plain) {
+			names = append(names, "diagram:"+did)
+		}
+		_ = m.st.RecordSealedAssets(sealed, names)
 	}
 }
 
@@ -125,13 +129,14 @@ type blockedNote struct {
 }
 
 type cleanupReport struct {
-	Unused      []assetFile   `json:"unused"`
-	UnusedBytes int64         `json:"unused_bytes"`
-	Total       int           `json:"total"`
-	TotalBytes  int64         `json:"total_bytes"`
-	Quarantined []assetFile   `json:"quarantined"`
-	Blocked     []blockedNote `json:"blocked"`
-	KeepDays    int           `json:"keep_days"`
+	Unused         []assetFile   `json:"unused"`
+	UnusedBytes    int64         `json:"unused_bytes"`
+	UnusedDiagrams int           `json:"unused_diagrams,omitempty"`
+	Total          int           `json:"total"`
+	TotalBytes     int64         `json:"total_bytes"`
+	Quarantined    []assetFile   `json:"quarantined"`
+	Blocked        []blockedNote `json:"blocked"`
+	KeepDays       int           `json:"keep_days"`
 }
 
 func listAssets(dir string) ([]assetFile, error) {
@@ -205,6 +210,9 @@ func (m *Module) scanAssets(now time.Time) (*cleanupReport, error) {
 		}
 	}
 	sort.Slice(rep.Unused, func(i, j int) bool { return rep.Unused[i].Size > rep.Unused[j].Size })
+	if orphans, err := m.st.ListOrphanNoteDiagrams(cleanupMinAge); err == nil {
+		rep.UnusedDiagrams = len(orphans)
+	}
 	return rep, nil
 }
 
@@ -241,7 +249,15 @@ func (m *Module) handleCleanup(w http.ResponseWriter, r *http.Request) {
 			bytes += f.Size
 		}
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"moved": moved, "bytes": bytes, "keep_days": quarantineDays})
+	purgedDiagrams := 0
+	if orphans, err := m.st.ListOrphanNoteDiagrams(cleanupMinAge); err == nil {
+		for _, d := range orphans {
+			if m.st.PurgeNoteDiagram(d.ID) == nil {
+				purgedDiagrams++
+			}
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"moved": moved, "bytes": bytes, "purged_diagrams": purgedDiagrams, "keep_days": quarantineDays})
 }
 
 func (m *Module) quarantine(name string, now time.Time) bool {

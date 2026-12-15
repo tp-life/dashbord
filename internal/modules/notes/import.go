@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -288,7 +289,7 @@ func (m *Module) importFiles(ctx context.Context, files []importFile, parent str
 		return nil, err
 	}
 	for _, p := range order {
-		if im.urls[p] == "" && !isMarkdownPath(p) {
+		if im.urls[p] == "" && !isMarkdownPath(p) && !isDiagramArchivePath(p) {
 			im.res.skip(p, "没有页面引用这个文件")
 		}
 	}
@@ -527,11 +528,78 @@ func (im *importer) rewriteText(pg *importPage, s string) string {
 	})
 	return importAttrRe.ReplaceAllStringFunc(s, func(attr string) string {
 		g := importAttrRe.FindStringSubmatch(attr)
+		if g[1] == "data-diagram" {
+			if newID := im.importDiagram(pg, html.UnescapeString(g[2])); newID != "" {
+				return `data-diagram="` + html.EscapeString(newID) + `"`
+			}
+			return attr
+		}
 		if to := im.resolve(pg, dir, html.UnescapeString(g[2]), g[1] == "src"); to != "" {
 			return g[1] + `="` + html.EscapeString(to) + `"`
 		}
 		return attr
 	})
+}
+
+func isDiagramArchivePath(p string) bool {
+	return strings.HasPrefix(p, "diagrams/") && (strings.HasSuffix(p, ".x6.json") || strings.HasSuffix(p, ".svg"))
+}
+
+// importDiagram restores a diagram exported in diagrams/<oldID>.x6.json (+ optional .svg) under a
+// fresh UUID so re-importing never overwrites existing diagrams.
+func (im *importer) importDiagram(pg *importPage, oldID string) string {
+	oldID = strings.TrimSpace(oldID)
+	if !diagramIDValRe.MatchString(oldID) {
+		return ""
+	}
+	jsonPath := "diagrams/" + oldID + ".x6.json"
+	if mapped, done := im.urls[jsonPath]; done {
+		return mapped
+	}
+	if _, ok := im.files[jsonPath]; !ok {
+		return ""
+	}
+	im.urls[jsonPath] = ""
+	raw, err := im.load(jsonPath, maxDiagramHTTPBody)
+	if err != nil {
+		im.res.skip(jsonPath, err.Error())
+		return ""
+	}
+	var payload struct {
+		Title  string `json:"title"`
+		Kind   string `json:"kind"`
+		Scene  string `json:"scene"`
+		Width  int    `json:"width"`
+		Height int    `json:"height"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		im.res.skip(jsonPath, "画板 JSON 格式无效")
+		return ""
+	}
+	svgPath := "diagrams/" + oldID + ".svg"
+	var svg string
+	if _, ok := im.files[svgPath]; ok {
+		if sb, err := im.load(svgPath, 2<<20); err == nil {
+			svg = SanitizeSVG(string(sb))
+		}
+		im.urls[svgPath] = "imported"
+	}
+	created, err := im.m.st.CreateNoteDiagram(store.NoteDiagram{
+		NoteID:     pg.id,
+		Title:      payload.Title,
+		Kind:       payload.Kind,
+		SceneJSON:  payload.Scene,
+		PreviewSVG: svg,
+		Width:      payload.Width,
+		Height:     payload.Height,
+	})
+	if err != nil {
+		im.res.skip(jsonPath, err.Error())
+		return ""
+	}
+	im.urls[jsonPath] = created.ID
+	im.res.Attachments++
+	return created.ID
 }
 
 // resolve maps a relative address to the imported page or file it names; "" leaves the link alone.

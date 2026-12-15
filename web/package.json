@@ -9,6 +9,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@antv/x6": "^3.1.8",
+    "@dagrejs/dagre": "^3.1.5",
     "@tiptap/core": "3.35.1",
     "@tiptap/extension-code-block-lowlight": "3.35.1",
     "@tiptap/extension-image": "3.35.1",
@@ -29,9 +31,11 @@
     "lowlight": "^3.3.0",
     "lucide-react": "^0.487.0",
     "marked": "^18.3.0",
+    "mermaid": "^12.4.1",
     "pdfjs-dist": "6.5.438",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "tslib": "^2.9.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.3",

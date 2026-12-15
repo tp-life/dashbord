@@ -463,6 +463,7 @@ func (m *Module) handleLock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	locks := map[string]store.NoteLock{id: rootLock}
+	plainsByID := map[string]string{id: n.Content}
 	sessionKeys := map[string][]byte{id: key}
 	unlockedIDs := []string{id}
 	for _, nid := range subtreeIDs {
@@ -480,6 +481,7 @@ func (m *Module) handleLock(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		locks[nid] = subLock
+		plainsByID[nid] = sub.Content
 		sessionKeys[nid] = key
 		unlockedIDs = append(unlockedIDs, nid)
 	}
@@ -489,6 +491,7 @@ func (m *Module) handleLock(w http.ResponseWriter, r *http.Request) {
 	}
 	for nid, k := range sessionKeys {
 		m.sealPlainRevisions(nid, k)
+		m.sealPlainDiagrams(nid, plainsByID[nid], k, rootLock.Salt, rootLock.Iter)
 		m.indexSealedNote(nid, k)
 	}
 	n.Locked, n.Unlocked = true, true
@@ -553,6 +556,7 @@ func (m *Module) handleUnlock(w http.ResponseWriter, r *http.Request) {
 	sessionKeys := map[string][]byte{id: key}
 	unlockedIDs := []string{id}
 	toSeal := map[string]store.NoteLock{}
+	toSealPlains := map[string]string{}
 	if subtreeIDs, err := m.st.NoteSubtreeIDs(id); err == nil {
 		for _, nid := range subtreeIDs {
 			if nid == id {
@@ -566,6 +570,7 @@ func (m *Module) handleUnlock(w http.ResponseWriter, r *http.Request) {
 				// Auto-heal legacy unencrypted children under a locked parent using the parent's key.
 				if subLock, err := sealWithKey(nid, key, rootLock.Salt, rootLock.Iter, sub.Content); err == nil {
 					toSeal[nid] = subLock
+					toSealPlains[nid] = sub.Content
 					sessionKeys[nid] = key
 					unlockedIDs = append(unlockedIDs, nid)
 				}
@@ -593,6 +598,7 @@ func (m *Module) handleUnlock(w http.ResponseWriter, r *http.Request) {
 		}
 		for nid := range toSeal {
 			m.sealPlainRevisions(nid, key)
+			m.sealPlainDiagrams(nid, toSealPlains[nid], key, rootLock.Salt, rootLock.Iter)
 		}
 		m.changed(id)
 	}
@@ -628,6 +634,7 @@ func (m *Module) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	locks := map[string]store.NoteLock{id: newRootLock}
+	plainsByID := map[string]string{id: plain}
 	sessionKeys := map[string][]byte{id: newKey}
 	oldKeys := map[string][]byte{id: oldKey}
 	unlockedIDs := []string{id}
@@ -675,6 +682,7 @@ func (m *Module) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			locks[nid] = reLock
+			plainsByID[nid] = subPlain
 			sessionKeys[nid] = newKey
 			if subOldKey != nil {
 				oldKeys[nid] = subOldKey
@@ -689,6 +697,7 @@ func (m *Module) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	for nid := range locks {
 		m.reencryptRevisions(nid, oldKeys[nid], newKey)
+		m.reencryptDiagrams(nid, plainsByID[nid], oldKeys[nid], newKey, newRootLock.Salt, newRootLock.Iter)
 		m.indexSealedNote(nid, newKey)
 	}
 	m.unlock.dropNotes(dropIDs)
@@ -770,6 +779,7 @@ func (m *Module) handleRemoveLock(w http.ResponseWriter, r *http.Request) {
 	}
 	for nid, okKey := range oldKeys {
 		m.unsealRevisions(nid, okKey)
+		m.unsealDiagrams(nid, plains[nid], okKey)
 	}
 	m.unlock.dropNotes(dropIDs)
 	n.Locked, n.Unlocked = false, false

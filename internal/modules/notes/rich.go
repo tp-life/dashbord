@@ -56,6 +56,10 @@ var (
 	marketOutRe     = regexp.MustCompile(`<div data-market="([A-Za-z0-9:._-]{3,64})"(?: data-period="(intraday|1m|5m|15m|1h|4h|1d|1w|1M)")?></div>`)
 	warningBlockRe  = regexp.MustCompile(`^<div data-warning="([A-Za-z0-9_-]{8,64})"></div>\s*$`)
 	collectBlockRe  = regexp.MustCompile(`^<div data-collect="([A-Za-z0-9_-]{8,64})"></div>\s*$`)
+	diagramDivRe    = regexp.MustCompile(`^<div((?:\s+data-(?:diagram|title|height)="[^"<>]*")+)\s*></div>\s*$`)
+	diagramAttrRe   = regexp.MustCompile(`\s+data-(diagram|title|height)="([^"<>]*)"`)
+	diagramIDValRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+	mermaidSlotRe   = regexp.MustCompile(`^<div data-mermaid-svg="([a-f0-9]{64})"></div>\s*$`)
 	attachDivRe     = regexp.MustCompile(`^<div((?:\s+data-(?:audio|file|name|size|duration|mime)="[^"<>]*")+)\s*></div>\s*$`)
 	attachAttrRe    = regexp.MustCompile(`\s+data-(audio|file|name|size|duration|mime)="([^"<>]*)"`)
 	safeLocalRelRe  = regexp.MustCompile(`^(?:/api/notes/assets/|assets/)[a-f0-9]{24}\.[a-z0-9]{1,10}$`)
@@ -243,6 +247,19 @@ func renderHTMLBlock(w util.BufWriter, source []byte, node ast.Node, entering bo
 	} else if m := collectBlockRe.FindStringSubmatch(raw); m != nil {
 		// Placeholder filled in by fillCollect after conversion.
 		_, _ = fmt.Fprintf(w, "<div data-collect=\"%s\"></div>\n", m[1])
+	} else if m := diagramDivRe.FindStringSubmatch(raw); m != nil {
+		// Placeholder filled in by fillDiagrams after conversion.
+		attrs := map[string]string{}
+		for _, am := range diagramAttrRe.FindAllStringSubmatch(m[1], -1) {
+			attrs[am[1]] = html.UnescapeString(am[2])
+		}
+		if diagramIDValRe.MatchString(attrs["diagram"]) {
+			_, _ = fmt.Fprintf(w, `<div data-diagram="%s" data-title="%s"></div>`+"\n", attrs["diagram"], html.EscapeString(attrs["title"]))
+		} else {
+			_, _ = w.WriteString("<!-- raw HTML omitted -->\n")
+		}
+	} else if m := mermaidSlotRe.FindStringSubmatch(raw); m != nil {
+		_, _ = fmt.Fprintf(w, "<div data-mermaid-svg=\"%s\"></div>\n", m[1])
 	} else if rendered, ok := renderAttachmentBlock(raw); ok {
 		_, _ = w.WriteString(rendered + "\n")
 	} else {

@@ -68,6 +68,7 @@ func (m *Module) finishMove(ms *moveSeal, n *store.Note) error {
 		return nil
 	}
 	locks := make(map[string]store.NoteLock, len(ms.notes))
+	plainsByID := make(map[string]string, len(ms.notes))
 	for _, sub := range ms.notes {
 		body := sub.Content
 		if sub.ID == n.ID {
@@ -78,12 +79,14 @@ func (m *Module) finishMove(ms *moveSeal, n *store.Note) error {
 			return err
 		}
 		locks[sub.ID] = l
+		plainsByID[sub.ID] = body
 	}
 	if err := m.st.SetNoteLocks(locks); err != nil {
 		return err
 	}
 	for nid := range locks {
 		m.sealPlainRevisions(nid, ms.key)
+		m.sealPlainDiagrams(nid, plainsByID[nid], ms.key, ms.lock.Salt, ms.lock.Iter)
 		m.indexSealedNote(nid, ms.key)
 		m.unlock.addNote(ms.token, nid, ms.key)
 	}

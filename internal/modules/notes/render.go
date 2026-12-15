@@ -86,9 +86,12 @@ func renderer(codeTheme string) goldmark.Markdown {
 
 var noteAnchorRe = regexp.MustCompile(`(?s)<a href="#notes/[^"]*"[^>]*>(.*?)</a>`)
 
-// RenderBody converts Markdown to an HTML fragment, filling calendar blocks, event chips and
-// market snapshots from opt.
+// RenderBody converts Markdown to an HTML fragment, filling calendar blocks, event chips,
+// market snapshots, diagrams and pre-rendered Mermaid SVGs from opt.
 func RenderBody(content string, opt PageOptions) (string, error) {
+	if len(opt.MermaidSVGs) > 0 {
+		content = replaceMermaidFencesWithSlots(content, opt.MermaidSVGs)
+	}
 	var buf bytes.Buffer
 	if err := renderer(opt.CodeTheme).Convert([]byte(content), &buf); err != nil {
 		return "", err
@@ -98,7 +101,95 @@ func RenderBody(content string, opt PageOptions) (string, error) {
 	out = fillSchedule(out, opt.Calendar, time.Now())
 	out = fillMarket(out, opt.Market)
 	out = fillCollect(out, opt.Collect)
+	out = fillDiagrams(out, opt.Diagrams)
+	out = fillMermaidSVGs(out, opt.MermaidSVGs)
 	return fillWarnings(out, opt.Warnings, opt.HideWarnings), nil
+}
+
+// RenderedDiagram holds a sanitized vector SVG and display title for HTML publishing.
+type RenderedDiagram struct {
+	Title string
+	SVG   string
+}
+
+var (
+	renderDiagramRe = regexp.MustCompile(`<div\b[^>]*\bdata-diagram="([A-Za-z0-9_-]{8,64})"(?:\s+data-title="([^"<>]*)")?[^>]*>\s*</div>`)
+	renderMermaidRe = regexp.MustCompile(`<div\b[^>]*\bdata-mermaid-svg="([a-f0-9]{64})"[^>]*>\s*</div>`)
+	mermaidFenceRe  = regexp.MustCompile("(?m)^```[ \t]*mermaid[^\\n]*\\n([\\s\\S]*?)^```[ \t]*$")
+)
+
+func replaceMermaidFencesWithSlots(md string, svgs map[string]string) string {
+	return mermaidFenceRe.ReplaceAllStringFunc(md, func(block string) string {
+		m := mermaidFenceRe.FindStringSubmatch(block)
+		if len(m) < 2 {
+			return block
+		}
+		code := strings.TrimSpace(m[1])
+		sum := sha256.Sum256([]byte(code))
+		hash := hex.EncodeToString(sum[:])
+		if svgs[hash] == "" {
+			return block
+		}
+		return "\n<div data-mermaid-svg=\"" + hash + "\"></div>\n"
+	})
+}
+
+func fillDiagrams(doc string, diagrams map[string]RenderedDiagram) string {
+	if !strings.Contains(doc, "data-diagram=") {
+		return doc
+	}
+	return renderDiagramRe.ReplaceAllStringFunc(doc, func(m string) string {
+		sub := renderDiagramRe.FindStringSubmatch(m)
+		if len(sub) < 2 {
+			return ""
+		}
+		id := sub[1]
+		fallbackTitle := ""
+		if len(sub) > 2 {
+			fallbackTitle = html.UnescapeString(sub[2])
+		}
+		d, ok := diagrams[id]
+		if !ok || strings.TrimSpace(d.SVG) == "" {
+			if fallbackTitle == "" {
+				fallbackTitle = "图表"
+			}
+			return fmt.Sprintf(`<div class="note-diagram-missing">📊 %s（图表预览不可用）</div>`, html.EscapeString(fallbackTitle))
+		}
+		title := d.Title
+		if title == "" {
+			title = fallbackTitle
+		}
+		clean := SanitizeSVG(d.SVG)
+		if clean == "" {
+			return ""
+		}
+		var b strings.Builder
+		b.WriteString(`<figure class="note-diagram note-diagram-x6"><div class="note-diagram-canvas">`)
+		b.WriteString(clean)
+		b.WriteString(`</div>`)
+		if title != "" {
+			fmt.Fprintf(&b, `<figcaption>%s</figcaption>`, html.EscapeString(title))
+		}
+		b.WriteString(`</figure>`)
+		return b.String()
+	})
+}
+
+func fillMermaidSVGs(doc string, svgs map[string]string) string {
+	if !strings.Contains(doc, "data-mermaid-svg=") {
+		return doc
+	}
+	return renderMermaidRe.ReplaceAllStringFunc(doc, func(m string) string {
+		sub := renderMermaidRe.FindStringSubmatch(m)
+		if len(sub) < 2 {
+			return ""
+		}
+		clean := SanitizeSVG(svgs[sub[1]])
+		if clean == "" {
+			return ""
+		}
+		return `<figure class="note-diagram note-diagram-mermaid"><div class="note-diagram-canvas">` + clean + `</div></figure>`
+	})
 }
 
 // CollectSource resolves a 收藏 item for published notes: a static card (title, link, remark,
@@ -295,6 +386,13 @@ table.note-cal-month { display:table; width:100%; table-layout:fixed; margin:0; 
 .note-file-info { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px; min-width:0; }
 .note-file-name { font-weight:600; font-size:14px; word-break:break-all; }
 .note-attach-dl { margin-left:auto; flex-shrink:0; font-size:12px; padding:3px 10px; border:1px solid var(--line); border-radius:6px; background:var(--bg); text-decoration:none; color:var(--link); }
+.note-diagram { margin:1.25em 0; border:1px solid var(--line); border-radius:10px; background:var(--soft); overflow:hidden; }
+.note-diagram-canvas { padding:16px; overflow:auto; display:flex; justify-content:center; background:#ffffff; }
+.note-diagram-canvas svg { max-width:100%; height:auto; display:block; }
+.note-diagram figcaption { padding:8px 14px; font-size:12px; color:var(--muted); border-top:1px solid var(--line); text-align:center; }
+.note-diagram-missing { margin:1em 0; padding:12px 14px; border:1px dashed var(--line); border-radius:8px; color:var(--muted); font-size:13px; }
+{{if eq .ThemeName "dark"}}.note-diagram-x6 .note-diagram-canvas { background:#16181d; } .note-diagram-x6 .note-diagram-canvas svg { filter:invert(0.92) hue-rotate(180deg); }{{end}}
+{{if .Theme.AutoDark}}@media (prefers-color-scheme: dark) { .note-diagram-x6 .note-diagram-canvas { background:#16181d; } .note-diagram-x6 .note-diagram-canvas svg { filter:invert(0.92) hue-rotate(180deg); } }{{end}}
 </style>
 </head>
 <body>
@@ -327,6 +425,10 @@ type PageOptions struct {
 	HideWarnings bool
 	// Collect fills embedded 收藏 blocks with static cards (nil: blocks are dropped).
 	Collect CollectSource
+	// Diagrams fills embedded <div data-diagram="..."> blocks with sanitized inline vector SVGs.
+	Diagrams map[string]RenderedDiagram
+	// MermaidSVGs maps sha256(trimmed mermaid code) -> sanitized SVG for zero-JS HTML publishing.
+	MermaidSVGs map[string]string
 }
 
 //go:embed unlock.js

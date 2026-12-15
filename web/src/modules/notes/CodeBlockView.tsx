@@ -3,11 +3,16 @@ import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from '@tiptap/re
 import { Check, Copy } from 'lucide-react'
 import { CODE_LANGUAGES } from './highlight'
 import { copyText } from '../../ui/clipboard'
+import { MermaidCodeView } from './diagram/MermaidCodeView'
 
 /** Code block with a language picker and a copy button (Notion-style, shown on hover). */
-export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps) {
+export function CodeBlockView(props: NodeViewProps) {
+  const { node, updateAttributes, editor } = props
   const [copied, setCopied] = useState(false)
-  const lang = (node.attrs.language as string) || ''
+  const lang = ((node.attrs.language as string) || '').toLowerCase()
+  if (lang === 'mermaid') {
+    return <MermaidCodeView {...props} />
+  }
   const known = CODE_LANGUAGES.some((l) => l.value === lang)
   return (
     <NodeViewWrapper className="note-code group relative">

@@ -48,6 +48,8 @@ export default defineConfig({
         manualChunks(id) {
           if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react-vendor";
           if (/node_modules\/lucide-react\//.test(id)) return "icons";
+          if (/node_modules\/(@antv\/x6|@dagrejs\/)/.test(id)) return "diagram-x6-vendor";
+          if (/node_modules\/(mermaid|cytoscape|dagre|elkjs|khroma|stylis)\//.test(id)) return "mermaid-vendor";
         },
       },
     },

@@ -87,7 +87,12 @@ export function PublishDialog({ note, onClose, beforePublish }: { note: Note; on
     setResults({})
     try {
       await beforePublish() // flush unsaved edits so the published copy is current
-      const res = await notesApi.publish(note.id, ids)
+      let mermaidSvgs: Record<string, string> | undefined
+      if (/^```[ \t]*mermaid\b/m.test(note.content || '')) {
+        const { prerenderMermaidBlocks } = await import('./diagram/mermaidEngine')
+        mermaidSvgs = await prerenderMermaidBlocks(note.content || '', false)
+      }
+      const res = await notesApi.publish(note.id, ids, mermaidSvgs)
       setResults(Object.fromEntries(res.map((r) => [r.target_id, r])))
       const ok = res.filter((r) => r.ok).length
       if (ok === res.length) notify(`已发布「${noteTitle(note)}」到 ${ok} 个位置`)

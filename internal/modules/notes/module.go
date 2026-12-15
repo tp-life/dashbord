@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"dashbord/internal/ai"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 	"dashbord/internal/module"
@@ -43,6 +44,8 @@ type Module struct {
 	Warnings WarningSource
 	// Collect renders embedded 收藏 blocks as static cards in published notes (set in main; may be nil).
 	Collect CollectSource
+	// AI powers in-editor diagram generation (set in main; may be nil).
+	AI *ai.Service
 	// IsEnabled reports whether the notes feature is enabled on this device (nil = always enabled).
 	IsEnabled func() bool
 	// PublicOnly, when returning true, blocks loopback/private/metadata probe requests (server mode).
@@ -106,6 +109,12 @@ func (m *Module) Mount(r chi.Router) {
 	r.Get("/notes/daily/status", m.handleDailyStatus)
 	r.Post("/notes/daily/append", m.handleDailyAppend)
 	r.Post("/notes/daily/open", m.handleDailyOpen)
+	r.Post("/notes/diagrams", m.handleCreateDiagram)
+	r.Post("/notes/diagrams/ai-generate", m.handleAIDiagramGenerate)
+	r.Get("/notes/diagrams/{did}", m.handleGetDiagram)
+	r.Get("/notes/diagrams/{did}/preview", m.handleGetDiagramPreview)
+	r.Put("/notes/diagrams/{did}", m.handleUpdateDiagram)
+	r.Delete("/notes/diagrams/{did}", m.handleDeleteDiagram)
 	r.Get("/notes", m.handleList)
 	r.Post("/notes", m.handleCreate)
 	r.Get("/notes/trash", m.handleListTrash)
@@ -484,12 +493,14 @@ func (m *Module) handleRender(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	content, _, err := m.noteContent(r, n)
+	content, key, err := m.noteContent(r, n)
 	if err != nil {
 		writeLockErr(w, err)
 		return
 	}
-	page, err := RenderPage(n.Title, n.Icon, content, n.UpdatedAt, m.pageOptions())
+	opt := m.pageOptions()
+	opt.Diagrams = m.loadRenderedDiagrams(content, key)
+	page, err := RenderPage(n.Title, n.Icon, content, n.UpdatedAt, opt)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
@@ -597,12 +608,36 @@ type PublishResult struct {
 	Error    string `json:"error,omitempty"`
 }
 
+func (m *Module) loadRenderedDiagrams(content string, key []byte) map[string]RenderedDiagram {
+	ids := extractDiagramIDs(content)
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := m.st.ListNoteDiagramsByIDs(ids)
+	if err != nil || len(rows) == 0 {
+		return nil
+	}
+	out := make(map[string]RenderedDiagram, len(rows))
+	for id, d := range rows {
+		if d.Locked {
+			if err := decryptDiagram(&d, key); err != nil {
+				continue
+			}
+		}
+		if svg := SanitizeSVG(d.PreviewSVG); svg != "" {
+			out[id] = RenderedDiagram{Title: d.Title, SVG: svg}
+		}
+	}
+	return out
+}
+
 func (m *Module) handlePublish(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		TargetIDs []string `json:"target_ids"`
+		TargetIDs   []string          `json:"target_ids"`
+		MermaidSVGs map[string]string `json:"mermaid_svgs,omitempty"`
 	}
 	if r.ContentLength != 0 {
-		if err := decode(w, r, &in); err != nil {
+		if err := decodeDiagramBody(w, r, &in); err != nil {
 			httpx.WriteErr(w, http.StatusBadRequest, err)
 			return
 		}
@@ -618,7 +653,7 @@ func (m *Module) handlePublish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n.Content = content
-	results, err := m.publish(r.Context(), n, key, in.TargetIDs)
+	results, err := m.publishWithMermaid(r.Context(), n, key, in.TargetIDs, in.MermaidSVGs)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
@@ -635,14 +670,14 @@ func (m *Module) Publish(ctx context.Context, noteID string, ids []string) ([]Pu
 	if n.Locked {
 		return nil, errLocked
 	}
-	return m.publish(ctx, n, nil, ids)
+	return m.publishWithMermaid(ctx, n, nil, ids, nil)
 }
 
 const errSealedMarkdown = "加密笔记只能发布为网页（HTML），以免明文落到远程机器"
 
 // publish writes n (Content already decrypted) to its targets concurrently. key is set for a
 // locked note: its HTML pages are sealed and its .md targets refused.
-func (m *Module) publish(ctx context.Context, n *store.Note, key []byte, ids []string) ([]PublishResult, error) {
+func (m *Module) publishWithMermaid(ctx context.Context, n *store.Note, key []byte, ids []string, mermaidSVGs map[string]string) ([]PublishResult, error) {
 	noteID := n.ID
 	all, err := m.st.ListNoteTargets(noteID)
 	if err != nil {
@@ -683,6 +718,16 @@ func (m *Module) publish(ctx context.Context, n *store.Note, key []byte, ids []s
 		content = strings.ReplaceAll(content, localAssetPrefix, "assets/")
 	}
 	opt := m.pageOptions()
+	opt.Diagrams = m.loadRenderedDiagrams(content, key)
+	if len(mermaidSVGs) > 0 {
+		cleanMap := make(map[string]string, len(mermaidSVGs))
+		for h, raw := range mermaidSVGs {
+			if s := SanitizeSVG(raw); s != "" {
+				cleanMap[h] = s
+			}
+		}
+		opt.MermaidSVGs = cleanMap
+	}
 
 	var html []byte
 	for _, t := range targets {

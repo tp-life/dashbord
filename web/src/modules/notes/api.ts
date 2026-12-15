@@ -252,11 +252,14 @@ export const notesApi = {
       body: JSON.stringify(t),
     }),
   removeTarget: (id: string, tid: string) => api(`/api/notes/${id}/targets/${tid}`, { method: 'DELETE' }),
-  publish: (id: string, targetIds?: string[]) =>
+  publish: (id: string, targetIds?: string[], mermaidSvgs?: Record<string, string>) =>
     api<{ results: PublishResult[] }>(`/api/notes/${id}/publish`, {
       method: 'POST',
       headers: unlockHeaders(id),
-      body: JSON.stringify({ target_ids: targetIds || [] }),
+      body: JSON.stringify({
+        target_ids: targetIds || [],
+        ...(mermaidSvgs && Object.keys(mermaidSvgs).length ? { mermaid_svgs: mermaidSvgs } : {}),
+      }),
     }).then((r) => r.results),
   /** Opens the rendered page in a new tab (fetched with the unlock session for locked notes). */
   openRendered: async (id: string) => {

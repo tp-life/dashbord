@@ -48,6 +48,7 @@ export const CODE_LANGUAGES: { value: string; label: string }[] = [
   { value: 'diff', label: 'Diff' },
   { value: 'makefile', label: 'Makefile' },
   { value: 'markdown', label: 'Markdown' },
+  { value: 'mermaid', label: 'Mermaid 图表' },
 ]
 
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')

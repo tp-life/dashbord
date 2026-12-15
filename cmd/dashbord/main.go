@@ -244,6 +244,7 @@ func main() {
 
 	aiSvc := ai.New(st)
 	aiSvc.ProxyResolver = integSet.ProxyResolver
+	notesMod.AI = aiSvc
 	scheduleMod.AI = aiSvc
 	scheduleMod.NoteDecryptor = notes.DecryptNoteLock
 	scheduleMod.FeatureEnabled = featReg.Enabled

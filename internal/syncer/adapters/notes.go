@@ -78,6 +78,81 @@ type noteDigestPayload struct {
 	DigestedAt    time.Time `json:"digested_at"`
 }
 
+type noteDiagramPayload struct {
+	NoteID     string     `json:"note_id"`
+	Title      string     `json:"title"`
+	Kind       string     `json:"kind"`
+	SceneJSON  string     `json:"scene,omitempty"`
+	PreviewSVG string     `json:"preview_svg,omitempty"`
+	Width      int        `json:"width,omitempty"`
+	Height     int        `json:"height,omitempty"`
+	LockIter   int        `json:"lock_iter,omitempty"`
+	LockSalt   []byte     `json:"lock_salt,omitempty"`
+	LockData   []byte     `json:"lock_data,omitempty"`
+	LockAAD    string     `json:"lock_aad,omitempty"`
+	DeletedAt  *time.Time `json:"deleted_at,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+}
+
+func toNoteDiagramPayload(d store.NoteDiagram) noteDiagramPayload {
+	aad := d.LockAAD
+	if d.LockIter == 0 || aad == d.ID {
+		aad = ""
+	}
+	var delAt *time.Time
+	if d.DeletedAt != nil && !d.DeletedAt.IsZero() {
+		t := d.DeletedAt.UTC().Truncate(time.Second)
+		delAt = &t
+	}
+	kind := d.Kind
+	if kind == "" {
+		kind = "x6"
+	}
+	p := noteDiagramPayload{
+		NoteID:    d.NoteID,
+		Kind:      kind,
+		Width:     d.Width,
+		Height:    d.Height,
+		LockIter:  d.LockIter,
+		LockSalt:  d.LockSalt,
+		LockData:  d.LockData,
+		LockAAD:   aad,
+		DeletedAt: delAt,
+		CreatedAt: d.CreatedAt.UTC().Truncate(time.Second),
+	}
+	if d.LockIter == 0 {
+		p.Title = d.Title
+		p.SceneJSON = d.SceneJSON
+		p.PreviewSVG = d.PreviewSVG
+	}
+	return p
+}
+
+func fromNoteDiagramPayload(id string, p noteDiagramPayload, updatedAt time.Time) store.NoteDiagram {
+	kind := p.Kind
+	if kind == "" {
+		kind = "x6"
+	}
+	return store.NoteDiagram{
+		ID:         id,
+		NoteID:     p.NoteID,
+		Title:      p.Title,
+		Kind:       kind,
+		SceneJSON:  p.SceneJSON,
+		PreviewSVG: p.PreviewSVG,
+		Width:      p.Width,
+		Height:     p.Height,
+		Locked:     p.LockIter > 0,
+		LockIter:   p.LockIter,
+		LockSalt:   p.LockSalt,
+		LockData:   p.LockData,
+		LockAAD:    p.LockAAD,
+		DeletedAt:  p.DeletedAt,
+		CreatedAt:  p.CreatedAt,
+		UpdatedAt:  updatedAt,
+	}
+}
+
 func toNoteDigestPayload(d store.NoteDigest) noteDigestPayload {
 	themes := d.Themes
 	if themes == nil {
@@ -249,6 +324,25 @@ func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 			})
 		}
 	}
+	if diagrams, err := a.st.ListAllNoteDiagrams(true); err == nil {
+		for _, d := range diagrams {
+			dp := toNoteDiagramPayload(d)
+			raw, err := json.Marshal(dp)
+			if err != nil {
+				return nil, err
+			}
+			h, err := syncer.CanonicalHash(dp)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, syncer.ChangeRecord{
+				EntityType: "note_diagram",
+				EntityID:   d.ID,
+				Hash:       h,
+				Payload:    raw,
+			})
+		}
+	}
 	return out, nil
 }
 
@@ -279,6 +373,25 @@ func (a *NotesAdapter) ExportEntity(_ context.Context, entityType, entityID stri
 		h, _ := syncer.CanonicalHash(dp)
 		return &syncer.ChangeRecord{EntityType: "note_digest", EntityID: d.NoteID, Hash: h, Payload: raw}, nil
 	}
+	if entityType == "note_diagram" {
+		d, err := a.st.GetNoteDiagram(entityID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		dp := toNoteDiagramPayload(*d)
+		raw, err := json.Marshal(dp)
+		if err != nil {
+			return nil, err
+		}
+		h, err := syncer.CanonicalHash(dp)
+		if err != nil {
+			return nil, err
+		}
+		return &syncer.ChangeRecord{EntityType: "note_diagram", EntityID: d.ID, Hash: h, Payload: raw}, nil
+	}
 	r, err := a.st.GetNoteForSync(entityID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
@@ -307,6 +420,49 @@ func bodyDiffers(a, b notePayload) bool {
 }
 
 func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
+	if rec.EntityType == "note_diagram" {
+		var p noteDiagramPayload
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+		}
+		return applyStandardLWW(lwwEntitySpec{
+			Module:     store.SyncModNotes,
+			EntityType: "note_diagram",
+			Rec:        rec,
+			Base:       base,
+			Opts:       opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetNoteDiagram(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := toNoteDiagramPayload(*cur)
+				raw, h := marshalAndHash(lp)
+				lbl := cur.Title
+				if lbl == "" {
+					lbl = "绘图画板"
+				}
+				return true, h, raw, lbl, nil
+			},
+			RemoteLabel: func() string {
+				if p.Title != "" {
+					return p.Title
+				}
+				return "绘图画板"
+			},
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertNoteDiagram(fromNoteDiagramPayload(rec.EntityID, p, syncer.RecordTime(rec)))
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteNoteDiagram(rec.EntityID) },
+		})
+	}
+
 	if rec.EntityType == "note_digest" {
 		var p noteDigestPayload
 		if !rec.Deleted {
@@ -819,6 +975,24 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 // ApplyConflictPayload writes a user-selected conflict snapshot back to SQLite and records a sync
 // change so the resolution propagates cleanly to all devices.
 func (a *NotesAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
+	if entityType == "note_diagram" {
+		if deleted {
+			if err := a.st.SyncDeleteNoteDiagram(entityID); err != nil {
+				return err
+			}
+			a.st.RecordSyncChange(store.SyncModNotes, "note_diagram", entityID, true)
+			return nil
+		}
+		var dp noteDiagramPayload
+		if err := json.Unmarshal(payload, &dp); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertNoteDiagram(fromNoteDiagramPayload(entityID, dp, time.Now().UTC())); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModNotes, "note_diagram", entityID, false)
+		return nil
+	}
 	if entityType == "note_digest" {
 		if deleted {
 			if err := a.st.SyncDeleteNoteDigest(entityID); err != nil {
@@ -886,7 +1060,9 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 	notesByID := map[string]parsedNote{}
 	keepNotes := map[string]bool{}
 	keepDigests := map[string]bool{}
+	keepDiagrams := map[string]bool{}
 	var digestRecs []syncer.ChangeRecord
+	var diagramRecs []syncer.ChangeRecord
 
 	for _, rec := range records {
 		if rec.Deleted {
@@ -901,6 +1077,8 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 			}
 		case "note_digest":
 			digestRecs = append(digestRecs, rec)
+		case "note_diagram":
+			diagramRecs = append(diagramRecs, rec)
 		case "note":
 			var p notePayload
 			if err := json.Unmarshal(rec.Payload, &p); err != nil {
@@ -979,6 +1157,27 @@ func (a *NotesAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chang
 		for _, d := range existingDigests {
 			if !keepDigests[d.NoteID] {
 				_ = a.st.SyncDeleteNoteDigest(d.NoteID)
+			}
+		}
+	}
+
+	for _, rec := range diagramRecs {
+		var dp noteDiagramPayload
+		if json.Unmarshal(rec.Payload, &dp) != nil {
+			res.Skipped++
+			continue
+		}
+		if a.st.SyncUpsertNoteDiagram(fromNoteDiagramPayload(rec.EntityID, dp, now)) == nil {
+			keepDiagrams[rec.EntityID] = true
+			res.Restored++
+		} else {
+			res.Skipped++
+		}
+	}
+	if existingDiagrams, err := a.st.ListAllNoteDiagrams(true); err == nil {
+		for _, d := range existingDiagrams {
+			if !keepDiagrams[d.ID] {
+				_ = a.st.SyncDeleteNoteDiagram(d.ID)
 			}
 		}
 	}

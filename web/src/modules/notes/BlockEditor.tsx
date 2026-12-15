@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MutableRefObject } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react'
 import { BubbleMenu } from '@tiptap/react/menus'
 import StarterKit from '@tiptap/starter-kit'
@@ -34,6 +34,7 @@ import {
   Link2,
   Loader2,
   RemoveFormatting,
+  Sparkles,
   Strikethrough,
   Trash2,
   Underline,
@@ -75,6 +76,13 @@ import { repeatText, scheduleApi } from '../schedule/api'
 import { fmtDay, isPastDay, PAST_DAY_MSG } from '../schedule/dates'
 import { parseQuick } from '../schedule/quickParse'
 import { quickToInput, whenLabel } from '../schedule/QuickAdd'
+import { useNoteSettings } from './theme'
+import { DiagramBlock, DiagramHostContext, insertDiagramBlock, primeDiagramPreviewCache } from './diagram/DiagramBlock'
+import { AiDiagramDialog } from './diagram/AiDiagramDialog'
+import { isDarkThemeActive } from './diagram/palette'
+import type { DiagramScene, NoteDiagramDTO } from './diagram/types'
+
+const X6EditorModal = lazy(() => import('./diagram/X6EditorModal'))
 
 /*
  * Notion-like block editor over Markdown: the note is loaded from and saved as Markdown, so the
@@ -144,6 +152,7 @@ function FormatBar({
   setLinking,
   onTurnToEvent,
   onCollect,
+  onAiDiagram,
 }: {
   editor: Editor
   linking: string | null
@@ -151,6 +160,7 @@ function FormatBar({
   onTurnToEvent: () => void
   /** Saves the selection as a text excerpt in 收藏 (absent when the feature is off or the note is locked). */
   onCollect?: () => void
+  onAiDiagram?: () => void
 }) {
   const st = useEditorState({
     editor,
@@ -190,6 +200,7 @@ function FormatBar({
         !e.isActive('image') &&
         !e.isActive('audioBlock') &&
         !e.isActive('fileBlock') &&
+        !e.isActive('diagramBlock') &&
         !e.isActive('calendarBlock') &&
         !e.isActive('marketBlock') &&
         !e.isActive('dateChip') &&
@@ -280,6 +291,11 @@ function FormatBar({
           {onCollect && (
             <MenuBtn label="收藏为摘抄" onClick={onCollect}>
               <BookmarkPlus className="h-3.5 w-3.5 text-tone-warn" />
+            </MenuBtn>
+          )}
+          {onAiDiagram && (
+            <MenuBtn label="AI 生成图表" onClick={onAiDiagram}>
+              <Sparkles className="h-3.5 w-3.5 text-primary" />
             </MenuBtn>
           )}
         </>
@@ -496,8 +512,16 @@ function extractWarningIds(ed: Editor): Set<string> {
 
 export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, autoFocus, noteId = '', locked = false, onGenerateCards, noteTitle = '', appendRef }: BlockEditorProps) {
   const { notify } = useShell()
+  const { settings: noteSettings } = useNoteSettings()
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [picker, setPicker] = useState<Picker | null>(null)
+  const [newDiagramModal, setNewDiagramModal] = useState<{
+    title?: string
+    scene?: DiagramScene | null
+    replaceMermaid?: () => void
+    insertAfterMermaid?: (dto: NoteDiagramDTO) => void
+  } | null>(null)
+  const [aiDiagramModal, setAiDiagramModal] = useState<{ contextText?: string } | null>(null)
   const [warningModal, setWarningModal] = useState<{ defaultText: string } | null>(null)
   const [removedWarningId, setRemovedWarningId] = useState<string | null>(null)
   const prevWarningIdsRef = useRef<Set<string> | null>(null)
@@ -663,6 +687,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         Image,
         AudioBlock,
         FileBlock,
+        DiagramBlock,
         TextColor,
         BgColor,
         DateChip.configure({ noteId: () => noteIdRef.current }),
@@ -771,6 +796,17 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
                       genCardsRef.current?.(sel || tidyMarkdown(e.getMarkdown()))
                     }
                   : undefined,
+                insertDiagram: (e: Editor, r: Range) => {
+                  e.chain().focus().deleteRange(r).run()
+                  setNewDiagramModal({ title: '未命名图表', scene: null })
+                },
+                insertMermaid: (e: Editor, r: Range) => {
+                  e.chain().focus().deleteRange(r).setCodeBlock({ language: 'mermaid' }).run()
+                },
+                insertAiDiagram: (e: Editor, r: Range) => {
+                  e.chain().focus().deleteRange(r).run()
+                  setAiDiagramModal({})
+                },
                 insertImage: (e: Editor, r: Range) => {
                   e.chain().focus().deleteRange(r).run()
                   pickImages().then((files) => files.length && insertFiles.current(e.view, files))
@@ -925,6 +961,30 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
     [docKey],
   )
 
+  const diagramHost = useMemo(
+    () => ({
+      noteId,
+      noteTheme: noteSettings.theme,
+      onConvertMermaidToX6: (code: string, replaceNode?: () => void, insertAfter?: (dto: NoteDiagramDTO) => void) => {
+        void import('./diagram/converters').then(({ parseMermaidToIR, buildSceneFromIR }) => {
+          const parsed = parseMermaidToIR(code)
+          if (!parsed.ok) {
+            notify(parsed.reason, true)
+            return
+          }
+          const scene = buildSceneFromIR(parsed.ir)
+          setNewDiagramModal({
+            title: parsed.ir.title || 'Mermaid 转换画板',
+            scene,
+            replaceMermaid: replaceNode,
+            insertAfterMermaid: insertAfter,
+          })
+        })
+      },
+    }),
+    [noteId, noteSettings.theme, notify],
+  )
+
   if (!editor) return null
   /** Saves the current selection to 收藏 as a text excerpt sourced from this note. */
   const collectSelection =
@@ -941,7 +1001,13 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
             )
         }
       : undefined
+  const aiDiagramFromSelection = () => {
+    const { from, to } = editor.state.selection
+    const text = editor.state.doc.textBetween(from, to, '\n').trim()
+    setAiDiagramModal({ contextText: text })
+  }
   return (
+    <DiagramHostContext.Provider value={diagramHost}>
     <div
       ref={containerRef}
       className="note-editor"
@@ -996,6 +1062,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         setLinking={setLinking}
         onTurnToEvent={() => openEventFromSelection.current()}
         onCollect={collectSelection}
+        onAiDiagram={aiDiagramFromSelection}
       />
       {slash && <SlashMenu state={slash} keyHandler={keyHandler} />}
       {dateMenu && <SlashMenu state={dateMenu} keyHandler={dateKeyHandler} heading="日期与日程" width={310} />}
@@ -1123,6 +1190,66 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
           <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" /> 正在上传 {uploading} 个文件…
         </div>
       )}
+      {newDiagramModal && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-[1150] flex items-center justify-center bg-black/50 text-sm text-white">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              正在加载画板引擎…
+            </div>
+          }
+        >
+          <X6EditorModal
+            diagramId={null}
+            noteId={noteId}
+            initialTitle={newDiagramModal.title}
+            initialScene={newDiagramModal.scene}
+            darkMode={isDarkThemeActive(noteSettings.theme)}
+            notify={notify}
+            onSaved={(dto) => {
+              primeDiagramPreviewCache(dto)
+              const rep = newDiagramModal.replaceMermaid
+              const insAfter = newDiagramModal.insertAfterMermaid
+              if (insAfter) {
+                insAfter(dto)
+                if (rep) {
+                  notify('已转为可编辑自由画板', { actionLabel: '移除原 Mermaid', onClick: rep })
+                }
+              } else {
+                insertDiagramBlock(editor, dto)
+              }
+            }}
+            onClose={() => setNewDiagramModal(null)}
+          />
+        </Suspense>
+      )}
+      {aiDiagramModal && (
+        <AiDiagramDialog
+          noteId={noteId}
+          initialContext={aiDiagramModal.contextText}
+          darkMode={isDarkThemeActive(noteSettings.theme)}
+          onClose={() => setAiDiagramModal(null)}
+          onInsertX6={(ir) => {
+            setAiDiagramModal(null)
+            void import('./diagram/converters').then(({ buildSceneFromIR }) => {
+              setNewDiagramModal({ title: ir.title || 'AI 生成图表', scene: buildSceneFromIR(ir) })
+            })
+          }}
+          onInsertMermaid={(code) => {
+            setAiDiagramModal(null)
+            editor
+              .chain()
+              .focus()
+              .insertContent({
+                type: 'codeBlock',
+                attrs: { language: 'mermaid' },
+                content: [{ type: 'text', text: code }],
+              })
+              .run()
+          }}
+        />
+      )}
     </div>
+    </DiagramHostContext.Provider>
   )
 }
