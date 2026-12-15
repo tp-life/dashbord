@@ -15,9 +15,11 @@ import {
   ListTodo,
   Pencil,
   Plus,
+  Search,
   Sparkles,
   Sun,
   Target,
+  X,
 } from 'lucide-react'
 import { api } from '../../api'
 import { ScheduleFooterSettings } from './FooterSettings'
@@ -43,9 +45,11 @@ import {
   type TodoInput,
   type TodoList,
   type TodoSmartView,
+  blankInput,
 } from './api'
-import { addDays, addMinutes, fmtTime, isPastDay, PAST_DAY_MSG, fromInputs, sameDay, startOfDay, startOfMonth, startOfWeek, toDateInput } from './dates'
+import { addDays, fmtTime, isPastDay, PAST_DAY_MSG, fromInputs, sameDay, startOfDay, startOfMonth, startOfWeek, toDateInput } from './dates'
 import { EventDialog } from './EventDialog'
+import { SearchResults } from './SearchResults'
 import { shiftDays } from './RepeatField'
 import { RepeatScopeDialog } from './RepeatScopeDialog'
 import { nextHalfHour, QuickAdd, whenLabel } from './QuickAdd'
@@ -73,22 +77,6 @@ function range(tab: ScheduleTab, anchor: Date): [Date, Date] {
   }
   const from = startOfDay(anchor)
   return [from, addDays(from, 30)]
-}
-
-function blankInput(start: Date, allDay = false, end?: Date): EventInput {
-  return {
-    title: '',
-    description: '',
-    start_at: start.toISOString(),
-    end_at: (allDay ? addDays(startOfDay(start), 1) : end || addMinutes(start, 60)).toISOString(),
-    all_day: allDay,
-    location: '',
-    remind_minutes: allDay ? -1 : 10,
-    repeat: 'none',
-    repeat_until: null,
-    note_id: '',
-    project_id: '',
-  }
 }
 
 function blankTodoInput(scope: TodoScope): TodoInput {
@@ -151,6 +139,7 @@ export function ScheduleModule({ active }: { active: boolean }) {
   const [anchor, setAnchor] = useState(() => new Date())
   const [items, setItems] = useState<Occurrence[] | null>(null)
   const [dialog, setDialog] = useState<DialogState>(null)
+  const [search, setSearch] = useState('')
   const [from, to] = useMemo(() => range(tab, anchor), [tab, anchor])
   const today = useToday()
   // Left open overnight: keep showing the current day, unless the user is looking at another date.
@@ -645,6 +634,22 @@ export function ScheduleModule({ active }: { active: boolean }) {
           </div>
           {tab !== 'todos' && tab !== 'today' && tab !== 'goals' && (
             <div className="flex flex-wrap items-center gap-1.5">
+              <div className="relative mr-1 w-full sm:w-52">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft" />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Escape' && setSearch('')}
+                  placeholder="搜索日程与待办…"
+                  aria-label="搜索日程与待办"
+                  className="ui-input h-8 pl-8 pr-7 text-[12.5px]"
+                />
+                {search && (
+                  <button type="button" onClick={() => setSearch('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-ink" aria-label="清除搜索">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
               <button type="button" className="ui-icon-btn" aria-label="上一段" onClick={() => step(-1)}>
                 <ChevronLeft className="h-4 w-4" />
               </button>
@@ -702,6 +707,8 @@ export function ScheduleModule({ active }: { active: boolean }) {
               onSelectProject={(pid) => setTodoScope({ kind: 'project', projectId: pid })}
             />
           )
+        ) : search.trim() ? (
+          <SearchResults q={search.trim()} onOpenEvent={(o) => setDialog({ event: o })} onOpenTodo={(td) => setTodoDlg({ todo: td })} />
         ) : (
           <>
             <div className="-mt-2 flex flex-wrap items-center gap-4 px-1 text-[12px] text-muted">

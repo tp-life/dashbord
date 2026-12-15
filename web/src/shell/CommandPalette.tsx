@@ -200,7 +200,7 @@ export function CommandPalette({ open, module, commands, searches, moduleLabels,
             className="pointer-events-none absolute left-1.5 right-1.5 top-0 rounded-lg bg-primary-soft/80 opacity-0 transition-[transform,height,opacity] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)]"
           />
           {filtered.length === 0 ? (
-            <div className="py-12 text-center text-[13px] text-muted">{searching ? '正在搜索本机已安装的服务…' : '没有匹配的结果'}</div>
+            <div className="py-12 text-center text-[13px] text-muted">{searching ? '正在搜索笔记、日程、收藏与本机服务…' : '没有匹配的结果'}</div>
           ) : (
             filtered.map((it, idx) => {
               const Icon = it.icon
@@ -246,7 +246,7 @@ export function CommandPalette({ open, module, commands, searches, moduleLabels,
           <span className="flex items-center gap-1">
             <kbd className="ui-kbd">↵</kbd> 打开
           </span>
-          <span className="ml-auto">输入两个字以上会同时搜索本机已安装的服务</span>
+          <span className="ml-auto">输入两个字以上会同时搜索笔记、日程、收藏与本机服务</span>
         </div>
       </div>
     </div>

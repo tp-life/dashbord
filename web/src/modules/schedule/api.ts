@@ -3,6 +3,7 @@ import { pageNotificationsEnabled } from '../../shell/desktop'
 import { openLink } from '../../shell/live'
 import { openMarketDetail } from '../market/api'
 import type { Task } from '../projects/api'
+import { addDays, addMinutes, startOfDay } from './dates'
 import { allDayRemindTime } from './settings'
 
 export type Repeat = 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly'
@@ -204,6 +205,7 @@ export const scheduleApi = {
   occurrences: (from: Date, to: Date) =>
     api<{ occurrences: Occurrence[] }>(`/api/schedule/occurrences?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`).then((r) => r.occurrences),
   upcoming: (days = 7) => api<{ occurrences: Occurrence[] }>(`/api/schedule/upcoming?days=${days}`).then((r) => r.occurrences),
+  search: (q: string, signal?: AbortSignal) => api<{ events: Occurrence[]; todos: ScheduleTodo[] }>(`/api/schedule/search?q=${encodeURIComponent(q)}`, { signal }),
   /** The event at its current or next occurrence (the last known time when it is over). */
   get: (id: string) => api<Occurrence>(`/api/schedule/events/${id}?occurrence=next`),
   create: (e: EventInput) => api<ScheduleEvent>('/api/schedule/events', { method: 'POST', body: JSON.stringify(e) }),
@@ -214,6 +216,9 @@ export const scheduleApi = {
   update: (id: string, e: EventInput, at?: { scope: RepeatScope; date?: string }) => api<ScheduleEvent>(`/api/schedule/events/${id}${scopeQuery(at)}`, { method: 'PUT', body: JSON.stringify(e) }),
   remove: (id: string, at?: { scope: RepeatScope; date?: string }) => api(`/api/schedule/events/${id}${scopeQuery(at)}`, { method: 'DELETE' }),
 }
+
+/** One todo of a batch edit; fields left out keep their value, due_at null removes the date. */
+export type TodoPatch = { id: string } & Partial<Pick<TodoInput, 'due_at' | 'all_day' | 'remind_minutes' | 'priority' | 'list_id' | 'repeat_days'>>
 
 export const todoApi = {
   lists: () => api<{ lists: TodoList[]; counts: TodoCounts }>('/api/schedule/todo-lists'),
@@ -237,6 +242,10 @@ export const todoApi = {
   get: (id: string) => api<ScheduleTodo>(`/api/schedule/todos/${id}`),
   create: (t: TodoInput) => api<ScheduleTodo>('/api/schedule/todos', { method: 'POST', body: JSON.stringify(t) }),
   update: (id: string, t: TodoInput) => api<ScheduleTodo>(`/api/schedule/todos/${id}`, { method: 'PUT', body: JSON.stringify(t) }),
+  batch: (action: 'complete' | 'reopen' | 'delete', ids: string[]) =>
+    api<{ count: number; ids?: string[]; next?: number }>('/api/schedule/todos/batch', { method: 'POST', body: JSON.stringify({ action, ids }) }),
+  /** Edits several todos in one go. Moving a repeating todo moves this cycle, not its rule. */
+  batchSet: (items: TodoPatch[]) => api<{ count: number }>('/api/schedule/todos/batch', { method: 'POST', body: JSON.stringify({ action: 'set', items }) }),
   /** Changes only the due time; everything else keeps its value. */
   reschedule: (id: string, t: Partial<Pick<TodoInput, 'due_at' | 'all_day' | 'repeat_days'>>) =>
     api<ScheduleTodo>(`/api/schedule/todos/${id}`, { method: 'PUT', body: JSON.stringify(t) }),
@@ -618,4 +627,21 @@ export const plannerApi = {
     }),
   rebuildProfile: () =>
     api<AIUserProfile>('/api/schedule/planner/memory/rebuild-profile', { method: 'POST' }),
+}
+
+/** Empty form values for a new event. */
+export function blankInput(start: Date, allDay = false, end?: Date): EventInput {
+  return {
+    title: '',
+    description: '',
+    start_at: start.toISOString(),
+    end_at: (allDay ? addDays(startOfDay(start), 1) : end || addMinutes(start, 60)).toISOString(),
+    all_day: allDay,
+    location: '',
+    remind_minutes: allDay ? NO_REMINDER : 10,
+    repeat: 'none',
+    repeat_until: null,
+    note_id: '',
+    project_id: '',
+  }
 }

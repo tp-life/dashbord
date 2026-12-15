@@ -814,35 +814,39 @@ func (s *Store) UpdateScheduleTodo(id string, t ScheduleTodo) (*ScheduleTodo, er
 	if err := s.validateTodo(&t, old); err != nil {
 		return nil, err
 	}
+	// A new due date or rule starts counting from its own day again.
+	repeatDay := old.RepeatDay
+	if !sameTime(old.DueAt, t.DueAt) || old.Repeat != t.Repeat {
+		repeatDay = 0
+	}
+	if err := updateTodoRow(s.db, old, &t, repeatDay, time.Now().UTC()); err != nil {
+		return nil, err
+	}
+	s.RecordSyncChange(SyncModSchedule, "todo", id, false)
+	return s.GetScheduleTodo(id)
+}
+
+// updateTodoRow writes the validated todo t over old.
+func updateTodoRow(db rowExecer, old, t *ScheduleTodo, repeatDay int, now time.Time) error {
 	reminded := old.RemindedAt
 	if !sameTime(old.DueAt, t.DueAt) || old.RemindMinutes != t.RemindMinutes {
 		reminded = nil
 	}
-	now := time.Now().UTC()
 	doneAt := old.DoneAt
 	if t.Done && !old.Done {
 		doneAt = &now
 	} else if !t.Done {
 		doneAt = nil
 	}
-	// A new due date or rule starts counting from its own day again.
-	repeatDay := old.RepeatDay
-	if !sameTime(old.DueAt, t.DueAt) || old.Repeat != t.Repeat {
-		repeatDay = 0
-	}
 	sortOrder := old.SortOrder
 	if t.SortOrder != 0 {
 		sortOrder = t.SortOrder
 	}
-	_, err = s.db.Exec(`UPDATE schedule_todos SET list_id=?, title=?, description=?, done=?, done_at=?, priority=?, tags_json=?, due_at=?, all_day=?, remind_minutes=?, reminded_at=?, repeat=?, repeat_until=?, note_id=?, project_id=?, goal_id=?, sort_order=?, repeat_day=?, repeat_interval=?, repeat_days=?, updated_at=? WHERE id=?`,
+	_, err := db.Exec(`UPDATE schedule_todos SET list_id=?, title=?, description=?, done=?, done_at=?, priority=?, tags_json=?, due_at=?, all_day=?, remind_minutes=?, reminded_at=?, repeat=?, repeat_until=?, note_id=?, project_id=?, goal_id=?, sort_order=?, repeat_day=?, repeat_interval=?, repeat_days=?, updated_at=? WHERE id=?`,
 		nullID(t.ListID), t.Title, t.Description, t.Done, timeArg(doneAt), t.Priority,
 		marshalTags(t.Tags), timeArg(t.DueAt), t.AllDay, t.RemindMinutes, timeArg(reminded),
-		t.Repeat, timeArg(t.RepeatUntil), nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, sortOrder, repeatDay, t.RepeatInterval, formatRepeatDays(t.RepeatDays), now, id)
-	if err != nil {
-		return nil, err
-	}
-	s.RecordSyncChange(SyncModSchedule, "todo", id, false)
-	return s.GetScheduleTodo(id)
+		t.Repeat, timeArg(t.RepeatUntil), nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, sortOrder, repeatDay, t.RepeatInterval, formatRepeatDays(t.RepeatDays), now, old.ID)
+	return err
 }
 
 // NextRepeatDue calculates the next due date for a repeating todo from base, preserving wall-clock
@@ -985,66 +989,20 @@ func (s *Store) ToggleScheduleTodo(id string, done bool, now time.Time, loc *tim
 		return updated, nil, err
 	}
 
-	// Completing an active repeating todo inside a transaction (guarded by WHERE done=0 to prevent duplicate spawns).
-	base := todoStartOfDay(now, loc)
-	if old.DueAt != nil {
-		base = old.DueAt.In(loc)
-	} else if !old.AllDay {
-		base = now.In(loc)
-	}
-
-	nextDue, hasNext := NextRepeatDue(base, old.AllDay, RepeatRule{Repeat: old.Repeat, Interval: old.RepeatInterval, Days: old.RepeatDays, AnchorDay: old.RepeatDay}, now, loc)
-	if hasNext && old.RepeatUntil != nil && nextDue.After(*old.RepeatUntil) {
-		hasNext = false
-	}
-
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	// 1. Atomically lock the original row as completed history (only if still open).
-	res, err := tx.Exec(`UPDATE schedule_todos SET done=1, done_at=?, repeat='none', repeat_until=NULL, repeat_interval=1, repeat_days='', updated_at=? WHERE id=? AND done=0`,
-		nowUTC, nowUTC, id)
+	nextID, ok, err := completeTodoTx(tx, old, now, loc)
 	if err != nil {
 		return nil, nil, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		// Another concurrent request already completed it; return current state without duplicating.
+	if !ok {
 		_ = tx.Rollback()
 		cur, err := s.GetScheduleTodo(id)
 		return cur, nil, err
 	}
-
-	// 2. Insert the next cycle row if within repeat_until, using deterministic UUIDv5 IDs and
-	// deterministic content (created_at inherited from the completed row) so two offline devices
-	// completing the same cycle produce byte-identical next todos and converge without ping-pong.
-	var nextID string
-	if hasNext {
-		nextDueUTC := nextDue.UTC().Truncate(time.Second)
-		nextID = TodoRepeatNextID(id, nextDueUTC.Unix())
-		resNext, err := tx.Exec(`INSERT OR IGNORE INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, reminded_at, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at, repeat_day, repeat_from, repeat_interval, repeat_days)
-VALUES (?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			nextID, nullID(old.ListID), old.Title, old.Description, old.Priority,
-			marshalTags(old.Tags), nextDueUTC, old.AllDay, old.RemindMinutes,
-			old.Repeat, timeArg(old.RepeatUntil), nullID(old.NoteID), nullID(old.ProjectID), old.GoalID,
-			old.SortOrder, old.CreatedAt.UTC(), nowUTC, clampedRepeatDay(old.Repeat, repeatAnchorDay(old.RepeatDay, base), nextDue), id, old.RepeatInterval, formatRepeatDays(old.RepeatDays))
-		if err != nil {
-			return nil, nil, err
-		}
-		if n, _ := resNext.RowsAffected(); n > 0 {
-			for i, st := range old.Subtasks {
-				subID := TodoRepeatSubtaskID(nextID, st.ID, i)
-				_, err = tx.Exec(`INSERT OR IGNORE INTO schedule_todo_subtasks (id, todo_id, title, done, sort_order, created_at) VALUES (?, ?, ?, 0, ?, ?)`,
-					subID, nextID, st.Title, i+1, st.CreatedAt.UTC())
-				if err != nil {
-					return nil, nil, err
-				}
-			}
-		}
-	}
-
 	if err := tx.Commit(); err != nil {
 		return nil, nil, err
 	}
@@ -1063,6 +1021,65 @@ VALUES (?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 
 		}
 	}
 	return completed, nextTodo, nil
+}
+
+// completeTodoTx completes the open todo old and starts the next cycle of a repeating one, guarded
+// by WHERE done=0 against duplicate spawns. ok is false when it was already completed.
+func completeTodoTx(tx *sql.Tx, old *ScheduleTodo, now time.Time, loc *time.Location) (nextID string, ok bool, err error) {
+	id, nowUTC := old.ID, now.UTC()
+	base := todoStartOfDay(now, loc)
+	if old.DueAt != nil {
+		base = old.DueAt.In(loc)
+	} else if !old.AllDay {
+		base = now.In(loc)
+	}
+
+	var nextDue time.Time
+	hasNext := false
+	if old.Repeat != "" && old.Repeat != RepeatNone {
+		nextDue, hasNext = NextRepeatDue(base, old.AllDay, RepeatRule{Repeat: old.Repeat, Interval: old.RepeatInterval, Days: old.RepeatDays, AnchorDay: old.RepeatDay}, now, loc)
+	}
+	if hasNext && old.RepeatUntil != nil && nextDue.After(*old.RepeatUntil) {
+		hasNext = false
+	}
+
+	// 1. Atomically lock the original row as completed history (only if still open).
+	res, err := tx.Exec(`UPDATE schedule_todos SET done=1, done_at=?, repeat='none', repeat_until=NULL, repeat_interval=1, repeat_days='', updated_at=? WHERE id=? AND done=0`,
+		nowUTC, nowUTC, id)
+	if err != nil {
+		return "", false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return "", false, nil // another concurrent request already completed it
+	}
+
+	// 2. Insert the next cycle row if within repeat_until, using deterministic UUIDv5 IDs and
+	// deterministic content (created_at inherited from the completed row) so two offline devices
+	// completing the same cycle produce byte-identical next todos and converge without ping-pong.
+	if hasNext {
+		nextDueUTC := nextDue.UTC().Truncate(time.Second)
+		nextID = TodoRepeatNextID(id, nextDueUTC.Unix())
+		resNext, err := tx.Exec(`INSERT OR IGNORE INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, reminded_at, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at, repeat_day, repeat_from, repeat_interval, repeat_days)
+VALUES (?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			nextID, nullID(old.ListID), old.Title, old.Description, old.Priority,
+			marshalTags(old.Tags), nextDueUTC, old.AllDay, old.RemindMinutes,
+			old.Repeat, timeArg(old.RepeatUntil), nullID(old.NoteID), nullID(old.ProjectID), old.GoalID,
+			old.SortOrder, old.CreatedAt.UTC(), nowUTC, clampedRepeatDay(old.Repeat, repeatAnchorDay(old.RepeatDay, base), nextDue), id, old.RepeatInterval, formatRepeatDays(old.RepeatDays))
+		if err != nil {
+			return "", false, err
+		}
+		if n, _ := resNext.RowsAffected(); n > 0 {
+			for i, st := range old.Subtasks {
+				subID := TodoRepeatSubtaskID(nextID, st.ID, i)
+				_, err = tx.Exec(`INSERT OR IGNORE INTO schedule_todo_subtasks (id, todo_id, title, done, sort_order, created_at) VALUES (?, ?, ?, 0, ?, ?)`,
+					subID, nextID, st.Title, i+1, st.CreatedAt.UTC())
+				if err != nil {
+					return "", false, err
+				}
+			}
+		}
+	}
+	return nextID, true, nil
 }
 
 // repeatAnchorDay is the original day of month of a rule whose current due date is due.

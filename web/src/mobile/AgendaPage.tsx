@@ -1,14 +1,47 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Bell, BellOff, Check, ChevronDown, Clock, Compass, Loader2, MapPin, Plus, Repeat as RepeatIcon, Sparkles, Zap } from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { Bell, BellOff, CalendarPlus, Check, ChevronDown, Clock, Compass, ListTodo, Loader2, MapPin, Plus, Repeat as RepeatIcon, Sparkles, Zap } from 'lucide-react'
 import { useShell } from '../shell/context'
 import { useLiveEvent } from '../shell/live'
-import { localDateKey, plannerApi, repeatText, scheduleApi, todoApi, type DailyPlan, type DailyPlanItem, type Occurrence, type ScheduleTodo } from '../modules/schedule/api'
+import { localDateKey, plannerApi, repeatText, scheduleApi, todoApi, blankInput, isExternal, NEXT_KEPT_MSG, type DailyPlan, type DailyPlanItem, type EventInput, type Occurrence, type RepeatScope, type ScheduleTodo, type TodoList } from '../modules/schedule/api'
+import { moveToDay, patchTodos, tomorrow } from '../modules/schedule/postpone'
+import { RepeatScopeDialog } from '../modules/schedule/RepeatScopeDialog'
+import { shiftDays } from '../modules/schedule/RepeatField'
 import { WhatNowModal } from '../modules/schedule/WhatNowModal'
 import { addDays, fmtDay, fmtTime, sameDay, startOfDay } from '../modules/schedule/dates'
 import { startCapture } from './CapturePage'
 import { disablePush, enablePush, pushStatus, pushSupport, testPush, type PushStatus } from './push'
 
+const EventDialog = lazy(() => import('../modules/schedule/EventDialog').then((m) => ({ default: m.EventDialog })))
+const TodoDialog = lazy(() => import('../modules/schedule/TodoDialog').then((m) => ({ default: m.TodoDialog })))
+
 const DAYS = 7
+
+/** Next half hour from now, for a new event. */
+function newEvent(): EventInput {
+  const at = new Date()
+  at.setMinutes(at.getMinutes() < 30 ? 30 : 60, 0, 0)
+  return blankInput(at)
+}
+
+/** 编辑 / 改到明天 / 删除 under an opened item. */
+function ItemActions({ onEdit, onTomorrow, onDelete }: { onEdit: () => void; onTomorrow?: () => void; onDelete: () => void }) {
+  const btn = 'ui-btn h-9 flex-1 text-[13px]'
+  return (
+    <div className="ml-[34px] mt-2.5 flex gap-2">
+      <button type="button" className={btn} onClick={onEdit}>
+        编辑
+      </button>
+      {onTomorrow && (
+        <button type="button" className={btn} onClick={onTomorrow}>
+          改到明天
+        </button>
+      )}
+      <button type="button" className={`${btn} !text-tone-error`} onClick={onDelete}>
+        删除
+      </button>
+    </div>
+  )
+}
 
 /** 提醒推送: turn schedule reminder notifications on for this phone. */
 function PushCard() {
@@ -94,10 +127,10 @@ const SOURCE_LABEL: Record<string, string> = { task: '项目任务', milestone: 
 
 /**
  * 日程: what needs doing today (due and overdue todos, tick to complete) and the next 7 days of
- * events. Editing events stays in the desktop panel; new todos go through 记录.
+ * events. Tapping an item offers editing, moving to tomorrow and deleting; new todos go through 记录.
  */
 export function AgendaPage() {
-  const { notify } = useShell()
+  const { notify, confirm } = useShell()
   const [todos, setTodos] = useState<ScheduleTodo[] | null>(null)
   const [occ, setOcc] = useState<Occurrence[] | null>(null)
   const [todayPlan, setTodayPlan] = useState<DailyPlan | null>(null)
@@ -106,6 +139,11 @@ export function AgendaPage() {
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState<Set<string>>(new Set())
   const [open, setOpen] = useState<string | null>(null)
+  const [eventDlg, setEventDlg] = useState<{ event?: Occurrence; initial?: EventInput } | null>(null)
+  const [todoDlg, setTodoDlg] = useState<ScheduleTodo | null>(null)
+  const [lists, setLists] = useState<TodoList[]>([])
+  const [scopeAsk, setScopeAsk] = useState<{ o: Occurrence; action: 'edit' | 'delete' } | null>(null)
+  const [adding, setAdding] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -130,11 +168,50 @@ export function AgendaPage() {
     if (m.type === 'schedule.changed') void load()
   })
 
+  const attempt = async (text: string, fn: () => Promise<(() => Promise<unknown>) | void>) => {
+    try {
+      const undo = await fn()
+      setOpen(null)
+      notify(text, undo ? { actionLabel: '撤销', onClick: () => void undo().then(load, (e: any) => notify('撤销失败：' + e.message, true)) } : undefined)
+    } catch (e: any) {
+      notify(e.message || '操作失败', true)
+    }
+    await load()
+  }
+  const withTodo = (id: string, fn: (t: ScheduleTodo) => void) => void todoApi.get(id).then(fn, (e: any) => notify('读取待办失败：' + e.message, true))
+  const editTodo = (t: ScheduleTodo) => {
+    todoApi.lists().then((r) => setLists(r.lists), () => {})
+    setTodoDlg(t)
+  }
+  const postponeTodo = (t: ScheduleTodo) => void attempt(`「${t.title}」已改到明天`, () => patchTodos([t], (x) => moveToDay(x, tomorrow())))
+  const deleteTodo = (t: ScheduleTodo) =>
+    confirm({
+      title: `删除待办「${t.title}」？`,
+      description: '删除后无法恢复。',
+      confirmLabel: '删除',
+      danger: true,
+      onConfirm: () => attempt('待办已删除', async () => void (await todoApi.remove(t.id))),
+    })
+  const postponeEvent = (o: Occurrence, scope: RepeatScope = 'all') => {
+    const was = new Date(o.start)
+    const day = tomorrow()
+    const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), was.getHours(), was.getMinutes())
+    const end = new Date(start.getTime() + new Date(o.end).getTime() - was.getTime())
+    void attempt(`「${o.title}」已改到明天`, async () => {
+      await scheduleApi.reschedule(o.id, { start_at: start.toISOString(), end_at: end.toISOString(), repeat_days: shiftDays(o.repeat_days || [], was, start) }, { scope, date: o.date })
+    })
+  }
+  const removeEvent = (o: Occurrence, scope: RepeatScope = 'all') => attempt('日程已删除', async () => void (await scheduleApi.remove(o.id, { scope, date: o.date })))
+  const deleteEvent = (o: Occurrence) => {
+    if (o.date) setScopeAsk({ o, action: 'delete' })
+    else confirm({ title: `删除日程「${o.title}」？`, description: '删除后无法恢复。', confirmLabel: '删除', danger: true, onConfirm: () => removeEvent(o) })
+  }
+
   const toggle = async (id: string, done: boolean) => {
     setBusy((b) => new Set(b).add(id))
     try {
       const r = await todoApi.toggle(id, done)
-      notify(done ? `已完成：${r.completed.title}${r.next ? '（已生成下一期）' : ''}` : `已恢复：${r.completed.title}`)
+      notify(done ? `已完成：${r.completed.title}${r.next ? '（已生成下一期）' : ''}` : r.next_kept ? NEXT_KEPT_MSG : `已恢复：${r.completed.title}`)
       await load()
     } catch (e: any) {
       notify(e.message || '操作失败', true)
@@ -297,7 +374,8 @@ export function AgendaPage() {
             {todos.map((t) => {
               const late = Boolean(t.overdue)
               return (
-                <li key={t.id} className="flex items-start gap-3 px-4 py-3">
+                <li key={t.id} className="px-4 py-3">
+                  <div className="flex items-start gap-3">
                   <button
                     type="button"
                     disabled={busy.has(t.id)}
@@ -307,7 +385,7 @@ export function AgendaPage() {
                   >
                     {busy.has(t.id) ? <Loader2 className="h-3 w-3 animate-spin text-muted" /> : <Check className="h-3 w-3" />}
                   </button>
-                  <div className="min-w-0 flex-1">
+                  <button type="button" className="min-w-0 flex-1 text-left" aria-expanded={open === t.id} onClick={() => setOpen(open === t.id ? null : t.id)}>
                     <div className="flex items-center gap-1.5 text-[15px] text-ink">
                       {t.priority > 0 && <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_DOT[t.priority]}`} />}
                       <span className="break-words">{t.title}</span>
@@ -318,7 +396,9 @@ export function AgendaPage() {
                       {t.subtasks.length > 0 && ` · 子任务 ${t.subtasks.filter((s) => s.done).length}/${t.subtasks.length}`}
                       {t.project_name && ` · ${t.project_name}`}
                     </div>
+                  </button>
                   </div>
+                  {open === t.id && <ItemActions onEdit={() => editTodo(t)} onTomorrow={() => postponeTodo(t)} onDelete={() => deleteTodo(t)} />}
                 </li>
               )
             })}
@@ -342,7 +422,8 @@ export function AgendaPage() {
                       const key = `${day.toISOString()}|${o.id}|${o.start}`
                       const expanded = open === key
                       const isTodo = o.source === 'todo'
-                      const extra = o.description || o.location || (o.repeat && o.repeat !== 'none')
+                      const editable = !isExternal(o)
+                      const extra = editable || o.description || o.location || (o.repeat && o.repeat !== 'none')
                       return (
                         <li key={key} className="px-4 py-3">
                           <div className="flex items-start gap-3">
@@ -399,6 +480,17 @@ export function AgendaPage() {
                               {o.description && <div className="whitespace-pre-wrap break-words">{o.description}</div>}
                             </div>
                           )}
+                          {expanded && editable && (
+                            <ItemActions
+                              onEdit={() => (isTodo ? withTodo(o.ref!, editTodo) : setEventDlg({ event: o }))}
+                              onTomorrow={
+                                sameDay(new Date(o.start), tomorrow()) || o.done
+                                  ? undefined
+                                  : () => (isTodo ? withTodo(o.ref!, postponeTodo) : o.date ? setScopeAsk({ o, action: 'edit' }) : postponeEvent(o))
+                              }
+                              onDelete={() => (isTodo ? withTodo(o.ref!, deleteTodo) : deleteEvent(o))}
+                            />
+                          )}
                         </li>
                       )
                     })}
@@ -411,10 +503,57 @@ export function AgendaPage() {
 
       <PushCard />
 
+      {scopeAsk && (
+        <RepeatScopeDialog
+          action={scopeAsk.action}
+          onClose={() => setScopeAsk(null)}
+          onPick={(scope) => {
+            setScopeAsk(null)
+            if (scopeAsk.action === 'delete') void removeEvent(scopeAsk.o, scope)
+            else postponeEvent(scopeAsk.o, scope)
+          }}
+        />
+      )}
+      <Suspense fallback={null}>
+        {eventDlg && <EventDialog event={eventDlg.event} initial={eventDlg.initial} onClose={() => setEventDlg(null)} onSaved={() => void load()} />}
+        {todoDlg && <TodoDialog todo={todoDlg} lists={lists} onClose={() => setTodoDlg(null)} onSaved={() => void load()} />}
+      </Suspense>
+
+      {adding && (
+        <>
+          <div className="fixed inset-0 z-10" onClick={() => setAdding(false)} />
+          <div className="ui-glass-menu fixed bottom-[calc(146px+env(safe-area-inset-bottom))] right-5 z-20 flex flex-col overflow-hidden rounded-xl border border-hairline text-[15px] text-ink shadow-lg" role="menu">
+            <button
+              type="button"
+              role="menuitem"
+              className="flex items-center gap-2.5 px-5 py-3 active:bg-surface-strong"
+              onClick={() => {
+                setAdding(false)
+                setEventDlg({ initial: newEvent() })
+              }}
+            >
+              <CalendarPlus className="h-4 w-4 text-muted" /> 新建日程
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="flex items-center gap-2.5 border-t border-hairline-soft px-5 py-3 active:bg-surface-strong"
+              onClick={() => {
+                setAdding(false)
+                startCapture('todo')
+              }}
+            >
+              <ListTodo className="h-4 w-4 text-muted" /> 新建待办
+            </button>
+          </div>
+        </>
+      )}
+
       <button
         type="button"
-        onClick={() => startCapture('todo')}
-        aria-label="新建待办"
+        onClick={() => setAdding((v) => !v)}
+        aria-label="新建日程或待办"
+        aria-expanded={adding}
         className="fixed bottom-[calc(80px+env(safe-area-inset-bottom))] right-5 flex h-14 w-14 items-center justify-center rounded-full bg-primary text-on-primary shadow-lg active:scale-95"
       >
         <Plus className="h-6 w-6" />

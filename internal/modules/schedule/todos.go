@@ -35,6 +35,8 @@ func (m *Module) mountTodos(r chi.Router) {
 	r.Get("/schedule/todos", m.handleListTodos)
 	r.Post("/schedule/todos", m.handleCreateTodo)
 	r.Post("/schedule/todos/reorder", m.handleReorderTodos)
+	r.Post("/schedule/todos/batch", m.handleBatchTodos)
+	r.Get("/schedule/search", m.handleSearch)
 	r.Get("/schedule/todos/{id}", m.handleGetTodo)
 	r.Put("/schedule/todos/{id}", m.handleUpdateTodo)
 	r.Delete("/schedule/todos/{id}", m.handleDeleteTodo)

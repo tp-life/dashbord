@@ -20,6 +20,7 @@ import {
   Repeat2,
   Search,
   Square,
+  SquareCheckBig,
   X,
 } from 'lucide-react'
 import { EmptyState } from '../../ui/kit'
@@ -38,6 +39,8 @@ import {
   type TodoSmartView,
 } from './api'
 import { addDays, fmtDay, fmtTime, startOfDay } from './dates'
+import { BatchBar } from './BatchBar'
+import { moveToDay, patchTodos } from './postpone'
 import { ProjectChip } from './views'
 
 export type TodoScope =
@@ -120,6 +123,17 @@ export function TodosView({
     setTagFilter('')
   }, [scopeKey])
 
+  // Multi-select: ids picked (null = not selecting). Only what the filters show is acted on.
+  const [picked, setPicked] = useState<Set<string> | null>(null)
+  useEffect(() => setPicked(null), [scopeKey])
+  const pick = (ids: string[], on: boolean) =>
+    setPicked((cur) => {
+      const next = new Set(cur)
+      for (const id of ids) on ? next.add(id) : next.delete(id)
+      return next
+    })
+  const filtering = !!q.trim() || prioFilter !== null || !!tagFilter
+
   const listById = useMemo(() => new Map(lists.map((l) => [l.id, l])), [lists])
   const allTags = useMemo(() => {
     const s = new Set<string>()
@@ -196,6 +210,21 @@ export function TodosView({
       onChanged()
     } catch (e: any) {
       notify('更新待办失败：' + e.message, true)
+    }
+  }
+
+  const postponeOverdue = async (list: ScheduleTodo[]) => {
+    try {
+      const undo = await patchTodos(list, (t) => moveToDay(t, new Date()))
+      notify(`已将 ${list.length} 条逾期待办顺延到今天`, {
+        actionLabel: '撤销',
+        onClick: () => {
+          undo().then(onChanged, (e: any) => notify('撤销失败：' + e.message, true))
+        },
+      })
+      onChanged()
+    } catch (e: any) {
+      notify('顺延失败：' + e.message, true)
     }
   }
 
@@ -278,7 +307,8 @@ export function TodosView({
     return (
       <div
         key={t.id}
-        draggable={!isDoneScope}
+        // Sorting a filtered list would shuffle the hidden todos.
+        draggable={!isDoneScope && !filtering && !picked}
         onDragStart={() => setDragId(t.id)}
         onDragOver={(e) => {
           if (dragId && dragId !== t.id) e.preventDefault()
@@ -292,10 +322,19 @@ export function TodosView({
         className={`group rounded-lg transition-colors ${dragId === t.id ? 'opacity-40' : ''}`}
       >
         <div className="flex items-start gap-2 rounded-lg px-2.5 py-2 hover:bg-surface">
-          {!isDoneScope && (
+          {!isDoneScope && !filtering && !picked && (
             <span className="mt-1 hidden cursor-grab text-muted-soft opacity-0 group-hover:opacity-100 sm:inline-flex" title="拖拽排序">
               <GripVertical className="h-3.5 w-3.5" />
             </span>
+          )}
+          {picked && (
+            <input
+              type="checkbox"
+              checked={picked.has(t.id)}
+              onChange={(e) => pick([t.id], e.target.checked)}
+              aria-label={`选择 ${t.title}`}
+              className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-primary)]"
+            />
           )}
           <button
             type="button"
@@ -310,7 +349,7 @@ export function TodosView({
           <div
             role="button"
             tabIndex={0}
-            onClick={() => onEditTodo(t)}
+            onClick={() => (picked ? pick([t.id], !picked.has(t.id)) : onEditTodo(t))}
             onKeyDown={(e) => e.key === 'Enter' && onEditTodo(t)}
             className="min-w-0 flex-1 cursor-pointer"
           >
@@ -600,6 +639,17 @@ export function TodosView({
           </select>
         )}
 
+        {filteredTodos.length > 0 && !isDoneScope && (
+          <button
+            type="button"
+            aria-pressed={!!picked}
+            onClick={() => setPicked(picked ? null : new Set())}
+            className={`ui-btn h-8 px-2.5 text-[12px] ${picked ? '!border-primary !text-primary-ink' : ''}`}
+          >
+            <SquareCheckBig className="h-3.5 w-3.5" /> 多选
+          </button>
+        )}
+
         {scope.kind === 'smart' && scope.view !== 'inbox' && (
           <button
             type="button"
@@ -697,7 +747,26 @@ export function TodosView({
                 >
                   {key === 'overdue' && <AlertCircle className="h-3.5 w-3.5 text-tone-error" />}
                   <h3 className={`text-[13px] font-medium ${key === 'overdue' ? 'text-tone-error' : key === 'today' ? 'text-primary-ink' : 'text-ink'}`}>{label}</h3>
-                  <span className="ml-auto font-mono text-[12px] text-muted-soft">{count}</span>
+                  <span className="ml-auto flex items-center gap-2">
+                    {picked && g.todos.length > 0 && (
+                      <button
+                        type="button"
+                        className="ui-btn ui-btn-sm ui-btn-ghost"
+                        onClick={() => {
+                          const ids = g.todos.map((t) => t.id)
+                          pick(ids, !ids.every((id) => picked.has(id)))
+                        }}
+                      >
+                        {g.todos.every((t) => picked.has(t.id)) ? '取消全选' : '全选'}
+                      </button>
+                    )}
+                    {key === 'overdue' && !picked && g.todos.length > 0 && (
+                      <button type="button" className="ui-btn ui-btn-sm" onClick={() => void postponeOverdue(g.todos)} title="只顺延个人待办，项目任务请在项目中调整">
+                        全部顺延到今天（{g.todos.length}）
+                      </button>
+                    )}
+                    <span className="font-mono text-[12px] text-muted-soft">{count}</span>
+                  </span>
                 </div>
                 <div className="p-1.5">
                   {g.todos.map((t) => renderTodoRow(t, g.todos))}
@@ -707,6 +776,16 @@ export function TodosView({
             )
           })}
         </div>
+      )}
+      {picked && (
+        <BatchBar
+          todos={filteredTodos.filter((t) => picked.has(t.id))}
+          total={filteredTodos.length}
+          lists={lists}
+          onSelectAll={() => pick(filteredTodos.map((t) => t.id), true)}
+          onChanged={onChanged}
+          onClose={() => setPicked(null)}
+        />
       )}
     </div>
   )

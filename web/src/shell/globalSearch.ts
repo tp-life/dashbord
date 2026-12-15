@@ -1,6 +1,9 @@
-import { Bookmark, FileText } from 'lucide-react'
+import { Bookmark, CalendarDays, CheckSquare, FileText } from 'lucide-react'
 import { api } from '../api'
 import { searchReading } from '../modules/rss/search'
+import { scheduleApi } from '../modules/schedule/api'
+import { fmtDay, fmtTime } from '../modules/schedule/dates'
+import { openLink } from './live'
 import type { CommandSearch, ModuleId } from './context'
 
 /**
@@ -42,6 +45,30 @@ export const FALLBACK_SEARCHES: Partial<Record<ModuleId, CommandSearch>> = {
     }))
   },
   rss: searchReading,
+  schedule: async (query, signal) => {
+    const r = await scheduleApi.search(query, signal)
+    const when = (iso: string, allDay: boolean) => fmtDay(new Date(iso)) + (allDay ? '' : ' ' + fmtTime(new Date(iso)))
+    return [
+      ...r.events.slice(0, 5).map((o) => ({
+        id: 'schedule.event.' + o.id,
+        category: '日程',
+        title: o.title,
+        sub: [when(o.start, o.all_day), o.location].filter(Boolean).join(' · '),
+        icon: CalendarDays,
+        module: 'schedule' as ModuleId,
+        run: () => openLink({ module: 'schedule', tab: 'agenda', ref: o.id }),
+      })),
+      ...r.todos.slice(0, 5).map((t) => ({
+        id: 'schedule.todo.' + t.id,
+        category: '待办',
+        title: t.title,
+        sub: [t.done ? '已完成' : '', t.due_at ? when(t.due_at, t.all_day) : '', ...t.tags.map((x) => '#' + x)].filter(Boolean).join(' · '),
+        icon: CheckSquare,
+        module: 'schedule' as ModuleId,
+        run: () => openLink({ module: 'schedule', tab: 'todos', ref: 'todo:' + t.id }),
+      })),
+    ]
+  },
   collect: async (query, signal) => {
     const q = query.trim()
     if (!q) return []
