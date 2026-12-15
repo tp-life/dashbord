@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Cloud, FolderGit2, FolderOpen, FolderPlus, GitBranch, LayoutList, Loader2, Plus, RefreshCw, Zap } from 'lucide-react'
 import { deployTabKey, localTabKey, readHash, writeHash } from '../../shell/hash'
 import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
@@ -8,7 +8,6 @@ import type { PlanFocus } from './PlanTab'
 import { Dialog } from '../../ui/forms'
 import { EmptyState, Page, PageHeader, Pill, SearchField, Segmented, Tag, Toolbar } from '../../ui/kit'
 import { isDirty, isLocalNonGit, isRemoteRef, projectsApi, relTime, remoteApi, type CloneTask, type HubProject } from './api'
-import { ImportDialog } from './ImportDialog'
 import { CloneProgressView } from './CloneProgressView'
 import { useDeployController, type DeployTab } from '../deploy/DeployModule'
 import { LOCAL_KEYS, useLocalController, type LocalTab } from '../local/LocalModule'
@@ -17,6 +16,8 @@ import { ProjectDetail, TABS as DETAIL_TABS, type DetailTab } from './ProjectDet
 import { useModuleLabel } from '../../workbench/shared'
 import { ProjectAvatar, projectTone, TONE_STRIPE } from './visual'
 import { ProjectsFooterSettings } from './FooterSettings'
+
+const ImportDialog = lazy(() => import('./ImportDialog').then((m) => ({ default: m.ImportDialog })))
 
 const ALL = 'all'
 
@@ -432,20 +433,22 @@ export function ProjectsModule({ active }: { active: boolean }) {
           />
         )}
         {importing && (
-          <ImportDialog
-            onClose={() => setImporting(false)}
-            onImported={(ps) => {
-              ps.forEach(upsert)
-              deploy.refresh()
-              if (ps.length) notify(`已纳入 ${ps.length} 个项目`)
-              if (ps.length === 1) select(ps[0].id)
-            }}
-            onOpenProject={(id) => {
-              setImporting(false)
-              deploy.refresh()
-              load().then(() => select(id))
-            }}
-          />
+          <Suspense fallback={null}>
+            <ImportDialog
+              onClose={() => setImporting(false)}
+              onImported={(ps) => {
+                ps.forEach(upsert)
+                deploy.refresh()
+                if (ps.length) notify(`已纳入 ${ps.length} 个项目`)
+                if (ps.length === 1) select(ps[0].id)
+              }}
+              onOpenProject={(id) => {
+                setImporting(false)
+                deploy.refresh()
+                load().then(() => select(id))
+              }}
+            />
+          </Suspense>
         )}
         {viewedCloneTask && (
           <Dialog

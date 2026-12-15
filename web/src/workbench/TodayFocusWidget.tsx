@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { Check, CheckCircle2, Circle, Clock, Compass, Loader2, Sparkles, Target, Zap } from 'lucide-react'
 import { useShell } from '../shell/context'
 import { useLiveEvent } from '../shell/live'
 import { planApi } from '../modules/projects/api'
 import { plannerApi, todoApi, type DailyPlan, type DailyPlanItem } from '../modules/schedule/api'
-import { WhatNowModal } from '../modules/schedule/WhatNowModal'
 import { openPlanItem, planItemHasTarget } from '../modules/schedule/planItemLink'
 import { Widget } from './HomeWidgets'
+
+const WhatNowModal = lazy(() => import('../modules/schedule/WhatNowModal').then((m) => ({ default: m.WhatNowModal })))
 
 /** Home workbench card: today's goal-driven focus list + instant "What Now?" launcher. */
 export function TodayFocusWidget({ active }: { active: boolean }) {
@@ -204,7 +205,11 @@ export function TodayFocusWidget({ active }: { active: boolean }) {
           )}
         </div>
       </Widget>
-      {whatNowOpen && <WhatNowModal onClose={() => setWhatNowOpen(false)} onTodoAdded={load} />}
+      {whatNowOpen && (
+        <Suspense fallback={null}>
+          <WhatNowModal onClose={() => setWhatNowOpen(false)} onTodoAdded={load} />
+        </Suspense>
+      )}
     </>
   )
 }

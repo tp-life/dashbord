@@ -5,27 +5,30 @@ import type { NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useSettingsChanged, useShell, type CommandItem } from '../../shell/context'
 import { DEPLOY_HOST_EVENT, DEPLOY_PROJECT_EVENT, OPEN_REF_EVENT, OPEN_TASK_EVENT, useLiveEvent, type DeployHostRequest, type LiveTask, type UiLink } from '../../shell/live'
 import type { CloudflareConfig, Deployment, DeployTask, Host, InitTask, OverviewData, Project } from '../../types'
-import { BatchDeployModal } from './components/BatchDeployModal'
-import { DeployModal } from './components/DeployModal'
-import { EnvQuickModal } from './components/EnvQuickModal'
-import { HeadscaleModal } from './components/HeadscaleModal'
-import { DashbordServerModal } from './components/DashbordServerModal'
-import { ProxyNodeModal } from './components/ProxyNodeModal'
-import { TailnetJoinModal } from './components/TailnetJoinModal'
-import { FrpInstallModal, type FrpInstallMode } from './components/FrpInstallModal'
-import { HostInitModal } from './components/HostInitModal'
-import { LogDrawer } from './components/LogDrawer'
-import { QuickDeployModal } from './components/QuickDeployModal'
-import { DeploymentsPage } from './pages/DeploymentsPage'
-import { HostsPage } from './pages/HostsPage'
-import { InitScriptsPage } from './pages/InitScriptsPage'
-import { OverviewPage } from './pages/OverviewPage'
-import { ProjectDeployPanel, type ProjectBasics } from './components/ProjectDeployPanel'
+import type { FrpInstallMode } from './components/FrpInstallModal'
+import type { ProjectBasics } from './components/ProjectDeployPanel'
 import { startPolling } from '../../hooks/usePolling'
+import { LazyMount } from '../../ui/LazyMount'
 
-// Code-split heavy optional chunks (xterm terminal, Caddy editor, Cloudflare page)
+// Code-split: each page loads when its tab is opened, each dialog when it is first opened.
 const CaddyModal = lazy(() => import('./components/CaddyModal').then((m) => ({ default: m.CaddyModal })))
 const CloudflarePage = lazy(() => import('./pages/CloudflarePage').then((m) => ({ default: m.CloudflarePage })))
+const DeploymentsPage = lazy(() => import('./pages/DeploymentsPage').then((m) => ({ default: m.DeploymentsPage })))
+const HostsPage = lazy(() => import('./pages/HostsPage').then((m) => ({ default: m.HostsPage })))
+const InitScriptsPage = lazy(() => import('./pages/InitScriptsPage').then((m) => ({ default: m.InitScriptsPage })))
+const OverviewPage = lazy(() => import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage })))
+const ProjectDeployPanel = lazy(() => import('./components/ProjectDeployPanel').then((m) => ({ default: m.ProjectDeployPanel })))
+const BatchDeployModal = lazy(() => import('./components/BatchDeployModal').then((m) => ({ default: m.BatchDeployModal })))
+const DeployModal = lazy(() => import('./components/DeployModal').then((m) => ({ default: m.DeployModal })))
+const EnvQuickModal = lazy(() => import('./components/EnvQuickModal').then((m) => ({ default: m.EnvQuickModal })))
+const HeadscaleModal = lazy(() => import('./components/HeadscaleModal').then((m) => ({ default: m.HeadscaleModal })))
+const DashbordServerModal = lazy(() => import('./components/DashbordServerModal').then((m) => ({ default: m.DashbordServerModal })))
+const ProxyNodeModal = lazy(() => import('./components/ProxyNodeModal').then((m) => ({ default: m.ProxyNodeModal })))
+const TailnetJoinModal = lazy(() => import('./components/TailnetJoinModal').then((m) => ({ default: m.TailnetJoinModal })))
+const HostInitModal = lazy(() => import('./components/HostInitModal').then((m) => ({ default: m.HostInitModal })))
+const LogDrawer = lazy(() => import('./components/LogDrawer').then((m) => ({ default: m.LogDrawer })))
+const QuickDeployModal = lazy(() => import('./components/QuickDeployModal').then((m) => ({ default: m.QuickDeployModal })))
+const FrpInstallModal = lazy(() => import('./components/FrpInstallModal').then((m) => ({ default: m.FrpInstallModal })))
 
 export type DeployTab = 'overview' | 'hosts' | 'deployments' | 'init' | 'cloudflare'
 
@@ -538,31 +541,33 @@ export function useDeployController(
   }, [overview?.deployments])
 
   const renderProjectDeploy = (p: ProjectBasics, onProjectChanged: () => void, focusRef?: string, focusSeq?: number) => (
-    <ProjectDeployPanel
-      project={p}
-      deployProject={projects.find((x) => x.id === p.id)}
-      projects={projects}
-      deployments={overview?.deployments || []}
-      hosts={overview?.hosts || []}
-      onRefresh={refreshAll}
-      onProjectChanged={onProjectChanged}
-      onOpenDeploy={openDeploy}
-      onOpenBatchDeploy={(project, instances) => setBatchDeployTarget({ project, instances })}
-      onOpenProjectEnv={(project) => setEnvTarget({ kind: 'project', project })}
-      onOpenEnv={(dep, project) => setEnvTarget({ kind: 'deployment', deployment: dep, project })}
-      onOpenLogs={setLogTarget}
-      onOpenCaddy={setCaddyTarget}
-      onOpenTerminal={openDeployTerminal}
-      onOpenHost={openHost}
-      onRequestConfirm={confirm}
-      onNotify={notify}
-      focusDeploymentId={focusRef?.startsWith('deploy:') ? focusRef.slice(7) : undefined}
-      focusSeq={focusSeq}
-    />
+    <Suspense fallback={<div className="py-12 text-center text-xs text-muted">加载中...</div>}>
+      <ProjectDeployPanel
+        project={p}
+        deployProject={projects.find((x) => x.id === p.id)}
+        projects={projects}
+        deployments={overview?.deployments || []}
+        hosts={overview?.hosts || []}
+        onRefresh={refreshAll}
+        onProjectChanged={onProjectChanged}
+        onOpenDeploy={openDeploy}
+        onOpenBatchDeploy={(project, instances) => setBatchDeployTarget({ project, instances })}
+        onOpenProjectEnv={(project) => setEnvTarget({ kind: 'project', project })}
+        onOpenEnv={(dep, project) => setEnvTarget({ kind: 'deployment', deployment: dep, project })}
+        onOpenLogs={setLogTarget}
+        onOpenCaddy={setCaddyTarget}
+        onOpenTerminal={openDeployTerminal}
+        onOpenHost={openHost}
+        onRequestConfirm={confirm}
+        onNotify={notify}
+        focusDeploymentId={focusRef?.startsWith('deploy:') ? focusRef.slice(7) : undefined}
+        focusSeq={focusSeq}
+      />
+    </Suspense>
   )
 
   const page = (tab: DeployTab) => (
-    <>
+    <Suspense fallback={<div className="py-12 text-center text-xs text-muted">加载中...</div>}>
       {tab === 'overview' && (
         <OverviewPage
           data={overview}
@@ -633,91 +638,111 @@ export function useDeployController(
         />
       )}
       {tab === 'cloudflare' && (
-        <Suspense fallback={<div className="py-12 text-center text-xs text-muted">加载中...</div>}>
-          <CloudflarePage hosts={overview?.hosts || []} cfConfig={cfConfig} onConfigUpdated={refreshCloudflare} onRequestConfirm={confirm} onNotify={notify} />
-        </Suspense>
+        <CloudflarePage hosts={overview?.hosts || []} cfConfig={cfConfig} onConfigUpdated={refreshCloudflare} onRequestConfirm={confirm} onNotify={notify} />
       )}
-    </>
+    </Suspense>
   )
 
   const overlays = (
     <>
-      <QuickDeployModal
-        open={quickDeployOpen}
-        hosts={overview?.hosts || []}
-        cfConfig={cfConfig}
-        onClose={() => setQuickDeployOpen(false)}
-        onDeployed={(dep) => {
-          refreshAll()
-          openDeploy(dep, true)
-        }}
-        onBatchDeployed={(proj, deps) => {
-          refreshAll()
-          setBatchDeployTarget({
-            project: proj,
-            instances: deps,
-            autoStart: true,
-          })
-        }}
-        onNotify={notify}
-      />
+      <LazyMount when={quickDeployOpen}>
+        <QuickDeployModal
+          open={quickDeployOpen}
+          hosts={overview?.hosts || []}
+          cfConfig={cfConfig}
+          onClose={() => setQuickDeployOpen(false)}
+          onDeployed={(dep) => {
+            refreshAll()
+            openDeploy(dep, true)
+          }}
+          onBatchDeployed={(proj, deps) => {
+            refreshAll()
+            setBatchDeployTarget({
+              project: proj,
+              instances: deps,
+              autoStart: true,
+            })
+          }}
+          onNotify={notify}
+        />
+      </LazyMount>
 
-      <HostInitModal host={initHost} tasks={initTasks} onTasksChange={refreshInitTasks} onClose={() => setInitHost(null)} onDone={refreshAll} />
-      <HeadscaleModal
-        host={headscaleHost}
-        tasks={initTasks}
-        cfConfig={cfConfig}
-        onTasksChange={refreshInitTasks}
-        onClose={() => setHeadscaleHost(null)}
-        onDone={refreshAll}
-      />
-      <DashbordServerModal
-        host={dashbordServerHost}
-        tasks={initTasks}
-        cfConfig={cfConfig}
-        onTasksChange={refreshInitTasks}
-        onClose={() => setDashbordServerHost(null)}
-        onDone={refreshAll}
-      />
-      <ProxyNodeModal host={proxyNodeHost} tasks={initTasks} onTasksChange={refreshInitTasks} onClose={() => setProxyNodeHost(null)} onDone={refreshAll} />
-      <FrpInstallModal
-        target={(() => {
-          const h = frpTarget && overview?.hosts.find((x) => x.id === frpTarget.hostId)
-          return h && frpTarget ? { mode: frpTarget.mode, host: h } : null
-        })()}
-        tasks={initTasks}
-        cfConfig={cfConfig}
-        returnTo={frpTarget?.from}
-        onTasksChange={refreshInitTasks}
-        onClose={() => setFrpTarget(null)}
-        onDone={refreshAll}
-      />
-      <TailnetJoinModal host={tailnetHost} tasks={initTasks} onTasksChange={refreshInitTasks} onClose={() => setTailnetHost(null)} onDone={refreshAll} />
+      <LazyMount when={Boolean(initHost)}>
+        <HostInitModal host={initHost} tasks={initTasks} onTasksChange={refreshInitTasks} onClose={() => setInitHost(null)} onDone={refreshAll} />
+      </LazyMount>
+      <LazyMount when={Boolean(headscaleHost)}>
+        <HeadscaleModal
+          host={headscaleHost}
+          tasks={initTasks}
+          cfConfig={cfConfig}
+          onTasksChange={refreshInitTasks}
+          onClose={() => setHeadscaleHost(null)}
+          onDone={refreshAll}
+        />
+      </LazyMount>
+      <LazyMount when={Boolean(dashbordServerHost)}>
+        <DashbordServerModal
+          host={dashbordServerHost}
+          tasks={initTasks}
+          cfConfig={cfConfig}
+          onTasksChange={refreshInitTasks}
+          onClose={() => setDashbordServerHost(null)}
+          onDone={refreshAll}
+        />
+      </LazyMount>
+      <LazyMount when={Boolean(proxyNodeHost)}>
+        <ProxyNodeModal host={proxyNodeHost} tasks={initTasks} onTasksChange={refreshInitTasks} onClose={() => setProxyNodeHost(null)} onDone={refreshAll} />
+      </LazyMount>
+      <LazyMount when={Boolean(frpTarget)}>
+        <FrpInstallModal
+          target={(() => {
+            const h = frpTarget && overview?.hosts.find((x) => x.id === frpTarget.hostId)
+            return h && frpTarget ? { mode: frpTarget.mode, host: h } : null
+          })()}
+          tasks={initTasks}
+          cfConfig={cfConfig}
+          returnTo={frpTarget?.from}
+          onTasksChange={refreshInitTasks}
+          onClose={() => setFrpTarget(null)}
+          onDone={refreshAll}
+        />
+      </LazyMount>
+      <LazyMount when={Boolean(tailnetHost)}>
+        <TailnetJoinModal host={tailnetHost} tasks={initTasks} onTasksChange={refreshInitTasks} onClose={() => setTailnetHost(null)} onDone={refreshAll} />
+      </LazyMount>
 
-      <DeployModal
-        deployment={deployTarget?.dep || null}
-        project={deployTarget ? projects.find((p) => p.id === deployTarget.dep.project_id) : undefined}
-        deployTasks={deployTasks}
-        autoStart={deployTarget?.autoStart || false}
-        onTasksChange={refreshDeployTasks}
-        onProjectUpdated={refreshAll}
-        onClose={() => setDeployTarget(null)}
-        onFinished={refreshAll}
-      />
+      <LazyMount when={Boolean(deployTarget)}>
+        <DeployModal
+          deployment={deployTarget?.dep || null}
+          project={deployTarget ? projects.find((p) => p.id === deployTarget.dep.project_id) : undefined}
+          deployTasks={deployTasks}
+          autoStart={deployTarget?.autoStart || false}
+          onTasksChange={refreshDeployTasks}
+          onProjectUpdated={refreshAll}
+          onClose={() => setDeployTarget(null)}
+          onFinished={refreshAll}
+        />
+      </LazyMount>
 
-      <BatchDeployModal
-        project={batchDeployTarget?.project || null}
-        instances={batchDeployTarget?.instances || []}
-        deployTasks={deployTasks}
-        autoStart={batchDeployTarget?.autoStart || false}
-        onTasksChange={refreshDeployTasks}
-        onClose={() => setBatchDeployTarget(null)}
-        onFinished={refreshAll}
-      />
+      <LazyMount when={Boolean(batchDeployTarget)}>
+        <BatchDeployModal
+          project={batchDeployTarget?.project || null}
+          instances={batchDeployTarget?.instances || []}
+          deployTasks={deployTasks}
+          autoStart={batchDeployTarget?.autoStart || false}
+          onTasksChange={refreshDeployTasks}
+          onClose={() => setBatchDeployTarget(null)}
+          onFinished={refreshAll}
+        />
+      </LazyMount>
 
-      <EnvQuickModal target={envTarget} onClose={() => setEnvTarget(null)} onSaved={refreshAll} onNotify={notify} />
+      <LazyMount when={Boolean(envTarget)}>
+        <EnvQuickModal target={envTarget} onClose={() => setEnvTarget(null)} onSaved={refreshAll} onNotify={notify} />
+      </LazyMount>
 
-      <LogDrawer deployment={logTarget} mac={hosts?.find((h) => h.id === logTarget?.host_id)?.os_family === 'darwin'} onClose={() => setLogTarget(null)} />
+      <LazyMount when={Boolean(logTarget)}>
+        <LogDrawer deployment={logTarget} mac={hosts?.find((h) => h.id === logTarget?.host_id)?.os_family === 'darwin'} onClose={() => setLogTarget(null)} />
+      </LazyMount>
 
       {caddyTarget && (
         <Suspense fallback={null}>

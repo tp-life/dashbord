@@ -8,10 +8,9 @@ import { useVideoPlayer } from '../../shell/video'
 import { useFeatures } from '../../shell/features'
 import { useLiveEvent } from '../../shell/live'
 import { ArticleList, type ListState } from './ArticleList'
+import { StarredList } from './StarredList'
 import { FeedPanel } from './FeedPanel'
-import { CollectList } from '../collect/CollectModule'
 import { collectApi, collectLookup, openCollectItem, resolveRSSArticle, type CollectItem } from '../collect/api'
-import { Notice } from '../../ui/kit'
 import { Reader, ReaderEmpty } from './Reader'
 import { QuoteToNoteDialog } from './NoteTarget'
 import { BooksView } from './books/Shelf'
@@ -168,7 +167,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   const lq = useMemo(() => ({ selection: sel, unreadOnly, q: query }), [sel, unreadOnly, query])
   const loadList = useCallback(async () => {
     const seq = ++listSeq.current
-    if (lq.selection.kind === 'books') return
+    if (lq.selection.kind === 'books' || (lq.selection.kind === 'starred' && collectOn)) return
     setList((l) => ({ ...l, loading: true, error: undefined }))
     try {
       const r = await rssApi.articles(lq)
@@ -179,7 +178,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
       if (seq !== listSeq.current) return
       setList((l) => ({ items: l.items ?? [], next: '', loading: false, error: e.message }))
     }
-  }, [lq])
+  }, [lq, collectOn])
 
   const loadMore = useCallback(async () => {
     if (list.loading || !list.next) return
@@ -310,6 +309,23 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   // 收藏 view (collect enabled): the list shows collect items from 阅读, clicking one opens its local article.
   const collectView = sel.kind === 'starred' && featureEnabled('collect')
   const [activeCollectId, setActiveCollectId] = useState('')
+  useEffect(() => {
+    if (!collectView || !activeId) {
+      if (!activeId) setActiveCollectId('')
+      return
+    }
+    let live = true
+    collectApi.lookupRSS([activeId]).then(
+      (r) => {
+        const cid = r.found[activeId]
+        if (live && cid) setActiveCollectId((cur) => cur || cid)
+      },
+      () => {},
+    )
+    return () => {
+      live = false
+    }
+  }, [collectView, activeId])
   const openCollected = useCallback(
     async (it: CollectItem) => {
       setActiveCollectId(it.id)
@@ -535,12 +551,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
       <div className="flex h-full">
         <div className={`h-full w-full shrink-0 xl:block xl:w-[360px] ${activeId ? 'hidden' : 'block'}`}>
           {collectView ? (
-            <div className="h-full overflow-y-auto border-r border-hairline bg-canvas p-3">
-              <Notice tone="info">阅读里的收藏已并入「收藏」模块，这里显示来自阅读的收藏；标签、备注和其他类型的收藏在收藏模块中管理。</Notice>
-              <div className="mt-3">
-                <CollectList filter={{ source: 'rss' }} view="compact" emptyText="还没有从阅读收藏的文章或摘抄" activeId={activeCollectId} onOpen={openCollected} />
-              </div>
-            </div>
+            <StarredList activeId={activeCollectId} onOpen={openCollected} />
           ) : (
           <ArticleList
             title={listTitle}

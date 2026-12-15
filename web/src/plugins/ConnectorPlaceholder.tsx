@@ -1,10 +1,13 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { AlertTriangle, Loader2, Plug, RefreshCw, ShieldAlert, WifiOff } from 'lucide-react'
 import { api, formatTime } from '../api'
 import { useShell } from '../shell/context'
-import { ConnectorServiceControls, InstallHintsPanel } from '../components/DynamicConnectors'
 import { putConnector } from './store'
 import type { DynamicConnectorInfo } from './types'
+
+// Only needed while a connector is pending or offline: keep the connector management UI out of the entry bundle.
+const ConnectorServiceControls = lazy(() => import('../components/DynamicConnectors').then((m) => ({ default: m.ConnectorServiceControls })))
+const InstallHintsPanel = lazy(() => import('../components/DynamicConnectors').then((m) => ({ default: m.InstallHintsPanel })))
 
 /*
  * Host-rendered states of a dynamic external connector (plan §6.3): no external code is loaded
@@ -52,7 +55,7 @@ export function ConnectorPagePlaceholder({ c }: { c: DynamicConnectorInfo }) {
           </p>
           {c.scope === 'per_device' && (
             <div className="mt-3 text-left">
-              <InstallHintsPanel id={c.id} hints={c.install_hints} connector={c} />
+              <Suspense fallback={null}><InstallHintsPanel id={c.id} hints={c.install_hints} connector={c} /></Suspense>
             </div>
           )}
         </>
@@ -105,7 +108,7 @@ export function ConnectorPagePlaceholder({ c }: { c: DynamicConnectorInfo }) {
       )
       actions = (
         <div className="flex flex-col items-center gap-2">
-          <ConnectorServiceControls c={c} compact onNotify={(m, err) => notify(m, err)} />
+          <Suspense fallback={null}><ConnectorServiceControls c={c} compact onNotify={(m, err) => notify(m, err)} /></Suspense>
           <div className="flex flex-wrap justify-center gap-2">
             <button type="button" className="ui-btn" disabled={busy} onClick={retry}>
               {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}

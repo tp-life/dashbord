@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { FileCog, HardDrive, LayoutDashboard, ListChecks, Play, Plus, RotateCw, ScrollText, Search, Settings, Square } from 'lucide-react'
 import { api } from '../../api'
 import type { NavItem } from '../../shell/Layout'
@@ -6,17 +6,22 @@ import { OPEN_REF_EVENT } from '../../shell/live'
 import { Segmented } from '../../ui/kit'
 import { useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from '../../shell/context'
 import { ACTION_LABEL, localApi } from './api'
-import { AddLocalServiceModal } from './components/AddLocalServiceModal'
-import { LocalServiceDrawer, type DrawerTab } from './components/LocalServiceDrawer'
-import { ProjectRunModal, type RunProject, type RunScript } from './components/ProjectRunModal'
-import { LocalOverviewPage } from './pages/LocalOverviewPage'
-import { LocalServicesPage } from './pages/LocalServicesPage'
-import { LocalSettingsPage } from './pages/LocalSettingsPage'
+import type { DrawerTab } from './components/LocalServiceDrawer'
+import type { RunProject, RunScript } from './components/ProjectRunModal'
 import { isAbnormal, KIND_META } from './shared'
 import type { DiscoverResponse, LocalAction, LocalCandidate, LocalCapabilities, LocalOverview, LocalSnapshot } from './types'
 import { startPolling } from '../../hooks/usePolling'
 import { CAP, useCapability, useHostLabel } from '../../shell/features'
 import { CapabilityUnavailable } from '../../components/CapabilityUnavailable'
+import { LazyMount } from '../../ui/LazyMount'
+
+// Code-split: pages load with their tab, dialogs when first opened.
+const LocalOverviewPage = lazy(() => import('./pages/LocalOverviewPage').then((m) => ({ default: m.LocalOverviewPage })))
+const LocalServicesPage = lazy(() => import('./pages/LocalServicesPage').then((m) => ({ default: m.LocalServicesPage })))
+const LocalSettingsPage = lazy(() => import('./pages/LocalSettingsPage').then((m) => ({ default: m.LocalSettingsPage })))
+const AddLocalServiceModal = lazy(() => import('./components/AddLocalServiceModal').then((m) => ({ default: m.AddLocalServiceModal })))
+const LocalServiceDrawer = lazy(() => import('./components/LocalServiceDrawer').then((m) => ({ default: m.LocalServiceDrawer })))
+const ProjectRunModal = lazy(() => import('./components/ProjectRunModal').then((m) => ({ default: m.ProjectRunModal })))
 
 export type LocalTab = 'overview' | 'services' | 'settings'
 
@@ -314,9 +319,11 @@ export function useLocalController({ visible, navigate, projectName, openProject
           <Plus className="h-3.5 w-3.5" /> 纳管本机服务
         </button>
       </div>
-      {tab === 'overview' && <LocalOverviewPage data={data} actions={actions} />}
-      {tab === 'services' && <LocalServicesPage services={services || []} loaded={Boolean(data)} actions={actions} />}
-      {tab === 'settings' && <LocalSettingsPage caps={caps} onChanged={refreshCaps} />}
+      <Suspense fallback={<div className="py-12 text-center text-xs text-muted">加载中...</div>}>
+        {tab === 'overview' && <LocalOverviewPage data={data} actions={actions} />}
+        {tab === 'services' && <LocalServicesPage services={services || []} loaded={Boolean(data)} actions={actions} />}
+        {tab === 'settings' && <LocalSettingsPage caps={caps} onChanged={refreshCaps} />}
+      </Suspense>
     </>
   ) : (
     <CapabilityUnavailable cap={CAP.localServices} title="本机服务" icon={HardDrive} />
@@ -324,46 +331,52 @@ export function useLocalController({ visible, navigate, projectName, openProject
 
   const overlays = (
     <>
-      <AddLocalServiceModal
-        open={Boolean(addState)}
-        prefill={addState?.prefill || null}
-        edit={addState?.edit || null}
-        caps={caps}
-        onClose={() => setAddState(null)}
-        onSaved={(snap, created) => {
-          upsertSnapshot(snap)
-          setAddState(null)
-          notify(created ? `已纳管：${snap.name}` : `已保存：${snap.name}`)
-          if (created) setDrawer({ id: snap.id, tab: 'overview' })
-        }}
-      />
-
-      {projectRun && (
-        <ProjectRunModal
-          project={projectRun.project}
-          script={projectRun.script}
-          onClose={() => setProjectRun(null)}
-          onSaved={(snap, start) => {
+      <LazyMount when={Boolean(addState)}>
+        <AddLocalServiceModal
+          open={Boolean(addState)}
+          prefill={addState?.prefill || null}
+          edit={addState?.edit || null}
+          caps={caps}
+          onClose={() => setAddState(null)}
+          onSaved={(snap, created) => {
             upsertSnapshot(snap)
-            setProjectRun(null)
-            if (!start) {
-              notify(`已添加到本机服务：${snap.name}`)
-              return
-            }
-            // Builds can take minutes: run in the background (spinner on the service, task tray).
-            if (snap.spec.build) rebuild(snap)
-            else control(snap, 'start')
+            setAddState(null)
+            notify(created ? `已纳管：${snap.name}` : `已保存：${snap.name}`)
+            if (created) setDrawer({ id: snap.id, tab: 'overview' })
           }}
         />
+      </LazyMount>
+
+      {projectRun && (
+        <Suspense fallback={null}>
+          <ProjectRunModal
+            project={projectRun.project}
+            script={projectRun.script}
+            onClose={() => setProjectRun(null)}
+            onSaved={(snap, start) => {
+              upsertSnapshot(snap)
+              setProjectRun(null)
+              if (!start) {
+                notify(`已添加到本机服务：${snap.name}`)
+                return
+              }
+              // Builds can take minutes: run in the background (spinner on the service, task tray).
+              if (snap.spec.build) rebuild(snap)
+              else control(snap, 'start')
+            }}
+          />
+        </Suspense>
       )}
 
-      <LocalServiceDrawer
-        service={drawerSvc}
-        initialTab={drawer?.tab || 'overview'}
-        actions={actions}
-        onClose={() => setDrawer(null)}
-        covered={Boolean(addState)}
-      />
+      <LazyMount when={Boolean(drawerSvc)}>
+        <LocalServiceDrawer
+          service={drawerSvc}
+          initialTab={drawer?.tab || 'overview'}
+          actions={actions}
+          onClose={() => setDrawer(null)}
+          covered={Boolean(addState)}
+        />
+      </LazyMount>
     </>
   )
 

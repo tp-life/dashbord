@@ -40,11 +40,14 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    // pdf.js is a single ~500 kB library module that only loads when a PDF is opened; it cannot be split further.
+    chunkSizeWarningLimit: 520,
     rollupOptions: {
       output: {
         // React rarely changes between releases: its own chunk stays cached across app rebuilds.
         manualChunks(id) {
           if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react-vendor";
+          if (/node_modules\/lucide-react\//.test(id)) return "icons";
         },
       },
     },

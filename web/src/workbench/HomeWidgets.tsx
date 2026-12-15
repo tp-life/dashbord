@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowUpRight, CalendarDays, CheckCircle2, CheckSquare, Circle, FileText, Flag, Flame, GitFork, ListChecks, NotebookPen, Pin, RefreshCw, Rss, Square, Star } from 'lucide-react'
 import { api } from '../api'
 import { useShell } from '../shell/context'
 import { openLink, useLiveEvent } from '../shell/live'
 import { ENTER_Y, useEnterOnChange } from '../shell/motion'
 import { isOverdue as isTaskOverdue, planApi, STATUS_LABEL, taskInput } from '../modules/projects/api'
-import { TaskDialog } from '../modules/projects/PlanDialogs'
 import {
   openOccurrence,
   scheduleApi,
@@ -20,15 +19,19 @@ import {
   type TodoList,
 } from '../modules/schedule/api'
 import { fmtDay, fmtTime } from '../modules/schedule/dates'
-import { EventDialog } from '../modules/schedule/EventDialog'
 import { QuickAdd } from '../modules/schedule/QuickAdd'
-import { PromoteTodoDialog, TodoDialog } from '../modules/schedule/TodoDialog'
 import { OccurrenceRow, ProjectChip } from '../modules/schedule/views'
 import { notesApi, noteTitle, type Note } from '../modules/notes/api'
 import { QuickNote } from '../modules/notes/QuickNote'
 import { fmtAgo } from './shared'
 import { articleTitle, rssApi, type Article } from '../modules/rss/api'
 import { startPolling } from '../hooks/usePolling'
+
+// Dialogs only open on click: keep them out of the entry bundle.
+const TaskDialog = lazy(() => import('../modules/projects/PlanDialogs').then((m) => ({ default: m.TaskDialog })))
+const EventDialog = lazy(() => import('../modules/schedule/EventDialog').then((m) => ({ default: m.EventDialog })))
+const TodoDialog = lazy(() => import('../modules/schedule/TodoDialog').then((m) => ({ default: m.TodoDialog })))
+const PromoteTodoDialog = lazy(() => import('../modules/schedule/TodoDialog').then((m) => ({ default: m.PromoteTodoDialog })))
 
 /** Modules rendered as rich interactive widgets on the home page rather than summary metric cards. */
 export const WIDGET_MODULES = new Set(['schedule', 'notes', 'rss', 'collect', 'assets', 'market', 'hot', 'practice', 'codelab', 'devtools'])
@@ -374,29 +377,31 @@ export function AgendaWidget({ active }: { active: boolean }) {
           })
         )}
       </div>
-      {dialog && <EventDialog event={dialog.event} initial={dialog.initial} onClose={() => setDialog(null)} onSaved={load} />}
-      {todoDlg && (
-        <TodoDialog
-          todo={todoDlg.todo}
-          initial={todoDlg.initial}
-          defaultAsProjectTask={todoDlg.asProjectTask}
-          lists={todoLists}
-          onClose={() => setTodoDlg(null)}
-          onSaved={load}
-          onPromote={(td) => setPromoteTodo(td)}
-        />
-      )}
-      {editingTask && (
-        <TaskDialog
-          projectId={editingTask.project_id}
-          projectName={editingTask.project_name}
-          task={editingTask}
-          onOpenProject={() => openLink({ module: 'projects', tab: editingTask.project_id, ref: 'tab:plan' })}
-          onClose={() => setEditingTask(null)}
-          onSaved={load}
-        />
-      )}
-      {promoteTodo && <PromoteTodoDialog todo={promoteTodo} onClose={() => setPromoteTodo(null)} onPromoted={load} />}
+      <Suspense fallback={null}>
+        {dialog && <EventDialog event={dialog.event} initial={dialog.initial} onClose={() => setDialog(null)} onSaved={load} />}
+        {todoDlg && (
+          <TodoDialog
+            todo={todoDlg.todo}
+            initial={todoDlg.initial}
+            defaultAsProjectTask={todoDlg.asProjectTask}
+            lists={todoLists}
+            onClose={() => setTodoDlg(null)}
+            onSaved={load}
+            onPromote={(td) => setPromoteTodo(td)}
+          />
+        )}
+        {editingTask && (
+          <TaskDialog
+            projectId={editingTask.project_id}
+            projectName={editingTask.project_name}
+            task={editingTask}
+            onOpenProject={() => openLink({ module: 'projects', tab: editingTask.project_id, ref: 'tab:plan' })}
+            onClose={() => setEditingTask(null)}
+            onSaved={load}
+          />
+        )}
+        {promoteTodo && <PromoteTodoDialog todo={promoteTodo} onClose={() => setPromoteTodo(null)} onPromoted={load} />}
+      </Suspense>
     </Widget>
   )
 }
