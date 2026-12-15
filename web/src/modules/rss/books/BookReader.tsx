@@ -126,11 +126,13 @@ function ToolBtn({ icon: Icon, label, onClick }: { icon: any; label: string; onC
  * pinned inside the viewport (scrolling if taller than the window). Placement is
  * measured from the real box so tall editors never run off the top.
  */
-function Floating({ rect, children, onClose, width }: { rect: SelInfo['rect']; children: ReactNode; onClose: () => void; width?: number }) {
+function Floating({ rect, children, onClose, onEscape, width }: { rect: SelInfo['rect']; children: ReactNode; onClose: () => void; onEscape?: () => void; width?: number }) {
   const ref = useRef<HTMLDivElement | null>(null)
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   const closeRef = useRef(onClose)
   closeRef.current = onClose
+  const escRef = useRef(onEscape ?? onClose)
+  escRef.current = onEscape ?? onClose
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
@@ -163,7 +165,7 @@ function Floating({ rect, children, onClose, width }: { rect: SelInfo['rect']; c
       closeRef.current()
     }
     // Esc elsewhere is handled by the reader's key handler (which also sees keys from the book frame).
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.target as HTMLElement)?.closest?.('[data-book-float]') && closeRef.current()
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.target as HTMLElement)?.closest?.('[data-book-float]') && escRef.current()
     document.addEventListener('mousedown', hide)
     window.addEventListener('keydown', key)
     return () => {
@@ -397,7 +399,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
 
   // ---------------------------------------------------------------- actions
 
-  const createAnn = async (s: SelInfo, extra: { color?: AnnColor; style?: AnnStyle; note?: string } = {}) => {
+  const createAnn = async (s: SelInfo, extra: { color?: AnnColor; style?: AnnStyle; note?: string; keepSelection?: boolean } = {}) => {
     const color = extra.color || pen.color
     const style = extra.style || pen.style
     try {
@@ -419,8 +421,11 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
         engineRef.current?.setAnnotations(next)
         return next
       })
-      engineRef.current?.clearSelection()
-      setSel(null)
+      // keepSelection: saved in the background while the reader may already be selecting something else.
+      if (!extra.keepSelection) {
+        engineRef.current?.clearSelection()
+        setSel(null)
+      }
       return a
     } catch (e: any) {
       notify('划线失败：' + e.message, true)
@@ -551,9 +556,16 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
     if (editing && editing.note !== editing.ann.note) void updateAnn(editing.ann, { note: editing.note })
     setEditing(null)
   }
+  // Clicking away from a new note keeps what was typed (saved as a highlight with that note);
+  // 取消 / Esc discard it.
+  const closeNoteDraft = (keep: boolean) => {
+    if (keep && noteDraft?.text.trim()) void createAnn(noteDraft.sel, { note: noteDraft.text, keepSelection: true })
+    setNoteDraft(null)
+  }
   const dismissRef = useRef<() => void>(() => {})
   dismissRef.current = () => {
     if (editing) closeEditing()
+    if (noteDraft) closeNoteDraft(true)
   }
 
   const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {})
@@ -573,7 +585,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
       void eng.prev()
     } else if (e.key === 'Escape') {
       if (editing) closeEditing()
-      else if (noteDraft) setNoteDraft(null)
+      else if (noteDraft) closeNoteDraft(false)
       else if (sel) setSel(null)
       else if (panel) setPanel(null)
     } else if (e.key === 'a') {
@@ -928,13 +940,14 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
       )}
 
       {noteDraft && (
-        <Floating rect={noteDraft.sel.rect} width={380} onClose={() => setNoteDraft(null)}>
+        <Floating rect={noteDraft.sel.rect} width={380} onClose={() => closeNoteDraft(true)} onEscape={() => closeNoteDraft(false)}>
           <NoteEditor
             quote={noteDraft.sel.text}
             initial=""
             color={pen.color}
             onColor={(c) => setPen((p) => ({ ...p, color: c }))}
-            onCancel={() => setNoteDraft(null)}
+            onChange={(text) => setNoteDraft((d) => (d ? { ...d, text } : d))}
+            onCancel={() => closeNoteDraft(false)}
             onSave={async (text) => {
               const a = await createAnn(noteDraft.sel, { note: text })
               if (a) setNoteDraft(null)
@@ -1034,7 +1047,7 @@ function ProgressBar({ loc, disabled, onSeek, readSeconds }: { loc: Loc | null; 
   )
 }
 
-function NoteEditor({ quote, initial, color, onColor, onSave, onCancel }: { quote: string; initial: string; color: AnnColor; onColor: (c: AnnColor) => void; onSave: (t: string) => void; onCancel: () => void }) {
+function NoteEditor({ quote, initial, color, onColor, onChange, onSave, onCancel }: { quote: string; initial: string; color: AnnColor; onColor: (c: AnnColor) => void; onChange?: (t: string) => void; onSave: (t: string) => void; onCancel: () => void }) {
   const [text, setText] = useState(initial)
   const [busy, setBusy] = useState(false)
   return (
@@ -1045,7 +1058,10 @@ function NoteEditor({ quote, initial, color, onColor, onSave, onCancel }: { quot
       <textarea
         autoFocus
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          setText(e.target.value)
+          onChange?.(e.target.value)
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
             setBusy(true)
