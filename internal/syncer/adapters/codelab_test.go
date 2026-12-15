@@ -122,3 +122,98 @@ func TestCodelabSync_MultiDevice(t *testing.T) {
 		t.Fatalf("snapshot restore lost QA: %d", len(qasC))
 	}
 }
+
+func TestCodelabSync_Quiz(t *testing.T) {
+	ctx := context.Background()
+	be := syncer.NewMemoryBackend()
+	a, b := newCodelabDevice(t, "mac-a", be), newCodelabDevice(t, "linux-b", be)
+	run := func(devs ...*testDevice) {
+		t.Helper()
+		for _, d := range devs {
+			if _, err := d.eng.RunSync(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	quizOf := func(d *testDevice, id string) *store.CodelabQuiz {
+		q, err := d.st.GetCodelabQuiz(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	repo, _ := a.st.SaveCodelabRepo(store.CodelabRepo{RemoteURL: "https://example.test/o/r"})
+	route, _ := a.st.SaveCodelabRoute(store.CodelabRoute{RepoID: repo.ID, Goal: "g", Steps: []store.CodelabRouteStep{{File: "a.go"}}})
+	_, _ = a.st.SaveCodelabProgress(store.CodelabProgress{RouteID: route.ID})
+	q, err := a.st.SaveCodelabQuiz(store.CodelabQuiz{RepoID: repo.ID, File: "a.go", CreatedAt: 100, Items: []store.CodelabQuizItem{{Question: "q1"}, {Question: "q2"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(a, b)
+
+	// Each device answers another question offline: both answers stay.
+	qa, qb := *quizOf(a, q.ID), *quizOf(b, q.ID)
+	qa.Items[0].Answer, qa.Items[0].GradedAt = "from a", 200
+	qb.Items[1].Answer, qb.Items[1].GradedAt = "from b", 300
+	_, _ = a.st.SaveCodelabQuiz(qa)
+	_, _ = b.st.SaveCodelabQuiz(qb)
+	run(a, b, a)
+	for _, d := range []*testDevice{a, b} {
+		if got := quizOf(d, q.ID); got.Items[0].Answer != "from a" || got.Items[1].Answer != "from b" {
+			t.Fatalf("%+v", got)
+		}
+	}
+	for _, d := range []*testDevice{b, a} {
+		rep, err := d.eng.RunSync(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := rep.Modules[store.SyncModCodelab]; s.Pushed != 0 || s.Pulled != 0 {
+			t.Fatalf("second sync moved data: %+v", s)
+		}
+	}
+
+	// A quiz regenerated on one device replaces the old one everywhere, even against an older edit.
+	_, _ = a.st.SaveCodelabQuiz(store.CodelabQuiz{RepoID: repo.ID, File: "a.go", CreatedAt: 500, Items: []store.CodelabQuizItem{{Question: "new"}}})
+	old := *quizOf(b, q.ID)
+	old.Items[0].GradedAt = 600
+	_, _ = b.st.SaveCodelabQuiz(old)
+	run(a, b, a)
+	for _, d := range []*testDevice{a, b} {
+		if got := quizOf(d, q.ID); len(got.Items) != 1 || got.Items[0].Question != "new" {
+			t.Fatalf("%+v", got)
+		}
+	}
+
+	// Snapshot round trip.
+	ad := adapters.NewCodelabAdapter(a.st)
+	snap, err := ad.ExportAll(ctx, syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = a.st.SyncDeleteCodelabRepo(repo.ID)
+	if _, err := ad.RestoreSnapshot(ctx, snap, syncer.ApplyOpts{LocalDeviceID: "mac-a"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := quizOf(a, q.ID); len(got.Items) != 1 {
+		t.Fatalf("%+v", got)
+	}
+
+	// Deleting the repository removes its quiz and step progress on the other device too.
+	if err := a.st.DeleteCodelabRepo(repo.ID); err != nil {
+		t.Fatal(err)
+	}
+	run(a, b, a)
+	if _, err := b.st.GetCodelabQuiz(q.ID); err == nil {
+		t.Fatal("quiz survived its repository")
+	}
+	if ps, _ := b.st.ListCodelabProgress(""); len(ps) != 0 {
+		t.Fatalf("%+v", ps)
+	}
+	recs, _ := adapters.NewCodelabAdapter(b.st).ExportAll(ctx, syncer.ExportOpts{})
+	for _, r := range recs {
+		if r.EntityType != "settings" {
+			t.Fatalf("left over: %+v", r)
+		}
+	}
+}

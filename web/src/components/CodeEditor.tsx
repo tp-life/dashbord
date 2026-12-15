@@ -149,7 +149,7 @@ export function CodeEditor({
                             key={mi}
                             className="inline-flex items-center rounded border border-primary/25 bg-primary-soft px-1.5 py-0.5 text-primary-ink"
                           >
-                            {mk.kind ? `[${mk.kind}] ` : ''}
+                            {mk.kind ? `${mk.kind}：` : ''}
                             {mk.note || '已标记'}
                           </span>
                         ))}

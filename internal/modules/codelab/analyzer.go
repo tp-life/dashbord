@@ -87,6 +87,7 @@ type CallEdge struct {
 	CallerLine int    `json:"caller_line"`
 	Callee     string `json:"callee"`
 	ViaIface   bool   `json:"via_interface"`
+	Level      int    `json:"level,omitempty"` // hops from the symbol, only set by ExpandCallGraph
 }
 
 type SymbolDef struct {
@@ -685,6 +686,7 @@ func ExpandCallGraph(res *AnalysisResult, symbol string, direction string, depth
 			ek := e.Caller + "->" + e.Callee
 			if !edgeSeen[ek] {
 				edgeSeen[ek] = true
+				e.Level = d + 1
 				out = append(out, e)
 			}
 			for _, t := range append([]string{target}, via[target]...) {

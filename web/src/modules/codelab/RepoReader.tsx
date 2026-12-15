@@ -3,24 +3,32 @@ import {
   ArrowLeft,
   BookOpen,
   Check,
+  GitBranch,
   FileText,
   Info,
   Layers,
   Loader2,
   Map as MapIcon,
   MessageSquare,
+  Pencil,
   RefreshCw,
   Route,
   Send,
   Sparkles,
+  StickyNote,
   Trash2,
-  X,
 } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { useFeatures } from '../../shell/features'
 import { CodeEditor } from '../../components/CodeEditor'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
+import { Markdown } from '../../components/Markdown'
 import { Notice, Pill, Tag } from '../../ui/kit'
+import { FileTree } from './FileTree'
+import { QuizPanel } from './QuizPanel'
+import { SearchPanel } from './SearchPanel'
+import { SymbolPanel } from './SymbolPanel'
+import { VersionDialog } from './VersionDialog'
 import {
   codelabApi,
   type AnalysisResult,
@@ -28,8 +36,10 @@ import {
   type CodelabMap,
   type CodelabMark,
   type CodelabQA,
+  type CodelabQuiz,
   type CodelabRepo,
   type CodelabRoute,
+  type SymbolLookup,
 } from './api'
 
 // The last opened file is remembered per device only: it is a view state, not reading progress.
@@ -49,6 +59,16 @@ function saveLastFile(repoId: string, path: string) {
     // ignore
   }
 }
+
+const MARK_KINDS = [
+  { id: 'note', label: '笔记' },
+  { id: 'question', label: '疑问' },
+  { id: 'important', label: '重点' },
+] as const
+const markLabel = (kind: string) => MARK_KINDS.find((k) => k.id === kind)?.label || '笔记'
+
+/** Commits are stored as short SHAs whose length can differ between devices. */
+const sameVersion = (a: string, b: string) => !a || !b || a.startsWith(b) || b.startsWith(a)
 
 export function RepoReader({
   repoId,
@@ -75,8 +95,8 @@ export function RepoReader({
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null)
   const [analyzing, setAnalyzing] = useState(false)
 
-  const [leftTab, setLeftTab] = useState<'files' | 'pkgs' | 'types' | 'entry'>('files')
-  const [rightTab, setRightTab] = useState<'route' | 'map' | 'qa' | 'quiz'>('route')
+  const [leftTab, setLeftTab] = useState<'files' | 'search' | 'pkgs' | 'types' | 'entry'>('files')
+  const [rightTab, setRightTab] = useState<'route' | 'map' | 'marks' | 'qa' | 'quiz'>('route')
 
   const [curFile, setCurFile] = useState('')
   const [fileContent, setFileContent] = useState('')
@@ -84,19 +104,20 @@ export function RepoReader({
   /** Lines the next question is about; null = the whole file. */
   const [range, setRange] = useState<{ from: number; to: number } | null>(null)
   const [mobilePane, setMobilePane] = useState<'files' | 'code' | 'ai'>('code')
-  const [symbolInfo, setSymbolInfo] = useState<{
-    name: string
-    defs: { name: string; full: string; kind: string; file: string; line: number }[]
-    callers: { caller: string; caller_file: string; caller_line: number; callee: string; via_interface: boolean }[]
-    callees: { caller: string; caller_file: string; caller_line: number; callee: string; via_interface: boolean }[]
-  } | null>(null)
+  const [symbolInfo, setSymbolInfo] = useState<SymbolLookup | null>(null)
+  const [tree, setTree] = useState<string[]>([])
+  const [quizzes, setQuizzes] = useState<CodelabQuiz[]>([])
+  const [switchable, setSwitchable] = useState(false)
+  const [versionOpen, setVersionOpen] = useState(false)
+  /** Markdown files open rendered, unless a line was asked for. */
+  const [rendered, setRendered] = useState(true)
+  const [offerMap, setOfferMap] = useState(false) // setting 分析完成后提示生成架构地图
 
-  const [markDraft, setMarkDraft] = useState<{ line: number; text: string } | null>(null)
+  const [markDraft, setMarkDraft] = useState<{ id?: string; line: number; kind: string; text: string } | null>(null)
+  const [stepNote, setStepNote] = useState<{ route: string; step: number; text: string } | null>(null)
   const [goalInput, setGoalInput] = useState('')
   const [askInput, setAskInput] = useState('')
   const [aiBusy, setAiBusy] = useState('')
-  const [quizQs, setQuizQs] = useState<{ question: string; key_points: string; userAnswer?: string; feedback?: string }[]>([])
-  const [quizFile, setQuizFile] = useState('')
   const [cardModal, setCardModal] = useState<{ title: string; text: string } | null>(null)
 
   const startFile = useRef('') // entry file of a recommended repository
@@ -111,10 +132,18 @@ export function RepoReader({
         setQas(r.qa || [])
         setFilesRead(r.files_read || [])
         startFile.current = r.start_file || ''
+        setQuizzes(r.quizzes || [])
+        setSwitchable(r.switchable)
       })
       .catch(() => {})
   }, [repoId])
   useEffect(loadRepo, [loadRepo, rev])
+  useEffect(() => {
+    codelabApi
+      .getSettings()
+      .then((r) => setOfferMap(r.settings.auto_gen_map))
+      .catch(() => {})
+  }, [])
 
   const fileSeq = useRef(0) // a slow response must not replace a file opened later
   const openFile = useCallback(
@@ -126,6 +155,7 @@ export function RepoReader({
       setRange(line ? { from: line, to: line } : null)
       setSymbolInfo(null)
       setMarkDraft(null)
+      setRendered(!line)
       setMobilePane('code')
       codelabApi
         .readFile(repoId, path)
@@ -151,6 +181,12 @@ export function RepoReader({
     if (!version) return
     let stale = false
     codelabApi
+      .tree(repoId)
+      .then((t) => {
+        if (!stale) setTree(t.files.map((f) => f.path))
+      })
+      .catch(() => {})
+    codelabApi
       .getAnalysis(repoId)
       .then((a) => {
         if (stale || !Array.isArray(a.files)) return
@@ -160,7 +196,8 @@ export function RepoReader({
           openFile(start.file, start.line)
           return
         }
-        const first = [curFileRef.current, lastFile(repoId), startFile.current].find(has) || a.files[0]?.path
+        // The open or remembered file may be outside the analysis (README, tests): reading it still works.
+        const first = curFileRef.current || lastFile(repoId) || [startFile.current].find(has) || a.files[0]?.path
         if (first) openFile(first)
       })
       .catch(() => {})
@@ -171,10 +208,17 @@ export function RepoReader({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoId, version, openFile])
 
+  const commit = repo?.commit || ''
+  const markedFiles = useMemo(() => new Set(marks.map((m) => m.file)), [marks])
+  const locOf = useMemo(() => new Map((analysis?.files || []).map((f) => [f.path, f.loc])), [analysis])
   const readSet = useMemo(() => new Set(filesRead.map((f) => f.path)), [filesRead])
   const fileMarks = useMemo(
-    () => marks.filter((m) => m.file === curFile).map((m) => ({ line: m.line, kind: m.kind, note: m.content })),
-    [marks, curFile],
+    () => marks.filter((m) => m.file === curFile).map((m) => ({
+      line: m.line,
+      kind: [m.kind === 'note' ? '' : markLabel(m.kind), sameVersion(m.commit, commit) ? '' : '旧版本'].filter(Boolean).join(' · '),
+      note: m.content,
+    })),
+    [marks, curFile, commit],
   )
 
   // The innermost function or type around the selected lines, which the question will include.
@@ -185,19 +229,58 @@ export function RepoReader({
   }, [range, analysis, curFile])
   const rangeText = range ? (range.from === range.to ? `第 ${range.from} 行` : `第 ${range.from}–${range.to} 行`) : ''
 
-  const gradeAnswer = async (idx: number) => {
-    const q = quizQs[idx]
-    if (!q.userAnswer?.trim()) return
-    setAiBusy(`grade-${idx}`)
+  /** Runs a small change and reloads; failures are shown instead of getting lost. */
+  const change = async (fn: () => Promise<unknown>, fail: string): Promise<boolean> => {
     try {
-      const r = await codelabApi.quiz(repoId, { file: quizFile, question: q.question, user_answer: q.userAnswer })
-      setQuizQs((prev) => prev.map((x, i) => (i === idx ? { ...x, feedback: r.feedback || '' } : x)))
+      await fn()
+      loadRepo()
+      return true
     } catch (e: unknown) {
-      notify(e instanceof Error ? e.message : '点评失败', true)
+      notify(e instanceof Error ? e.message : fail, true)
+      return false
+    }
+  }
+  const saveMark = async () => {
+    const d = markDraft
+    if (!d?.text.trim()) return
+    const ok = await change(() => codelabApi.saveMark(repoId, { id: d.id, file: curFile, line: d.line, kind: d.kind, content: d.text.trim() }), '保存笔记失败')
+    if (ok) setMarkDraft(null)
+  }
+  const saveStepNote = async () => {
+    const n = stepNote
+    if (!n) return
+    if (await change(() => codelabApi.toggleProgress(n.route, n.step, true, n.text.trim()), '保存心得失败')) setStepNote(null)
+  }
+  const lookup = (name: string) => {
+    codelabApi
+      .findSymbol(repoId, name)
+      .then(setSymbolInfo)
+      .catch((e: unknown) => notify(e instanceof Error ? e.message : '查询符号失败', true))
+  }
+  const generateMap = async () => {
+    setRightTab('map')
+    setAiBusy('map')
+    try {
+      setArchMap(await codelabApi.genMap(repoId))
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : '生成架构地图失败', true)
     } finally {
       setAiBusy('')
     }
   }
+  /** Links in a README are relative to its directory. */
+  const openRelative = (href: string) => {
+    const parts = curFile.split('/').slice(0, -1)
+    for (const seg of decodeURIComponent(href.split(/[?#]/)[0]).split('/')) {
+      if (seg === '..') parts.pop()
+      else if (seg && seg !== '.') parts.push(seg)
+    }
+    const path = parts.join('/')
+    if (tree.includes(path)) openFile(path)
+    else notify('仓库里没有可以打开的对应文件', true)
+  }
+  const isMarkdown = /\.(md|markdown)$/i.test(curFile)
+  const showRendered = isMarkdown && rendered
 
   const runAnalysis = async () => {
     setAnalyzing(true)
@@ -222,7 +305,13 @@ export function RepoReader({
             <ArrowLeft className="h-4 w-4" />
           </button>
           <span className="truncate text-[13.5px] font-semibold text-ink sm:text-[14px]">{repo?.display_name}</span>
-          <Tag mono>{repo?.ref || 'HEAD'}</Tag>
+          <button type="button" onClick={() => setVersionOpen(true)} title="版本与阅读范围" className="ui-btn ui-btn-sm min-w-0 font-mono">
+            <GitBranch className="h-3 w-3 shrink-0" />
+            <span className="max-w-[140px] truncate">
+              {repo?.ref || 'HEAD'}
+              {repo?.subdir ? ` · ${repo.subdir}` : ''}
+            </span>
+          </button>
           {analysis && (
             <span className="hidden text-[12px] text-muted md:inline">
               {analysis.packages.length} 包 · {analysis.files.length} 文件
@@ -278,6 +367,27 @@ export function RepoReader({
         </div>
       )}
 
+      {offerMap && analysis && repo && !(archMap && sameVersion(archMap.commit, commit)) && rightTab !== 'map' && (
+        <div className="shrink-0 border-b border-hairline bg-page px-4 py-2">
+          <Notice
+            tone="info"
+            icon={MapIcon}
+            action={
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => setOfferMap(false)} className="ui-btn ui-btn-sm ui-btn-ghost">
+                  暂不
+                </button>
+                <button type="button" disabled={aiBusy !== ''} onClick={() => void generateMap()} className="ui-btn ui-btn-sm">
+                  生成架构地图
+                </button>
+              </div>
+            }
+          >
+            仓库已分析完成，可以让 AI 画一张架构地图，先看清整体再读细节。
+          </Notice>
+        </div>
+      )}
+
       {/* Full-bleed 3-Pane Layout */}
       <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
         {/* Left: Files / Packages / Types / Entrypoints */}
@@ -286,6 +396,7 @@ export function RepoReader({
             {(
               [
                 { id: 'files', label: '文件' },
+                { id: 'search', label: '搜索' },
                 { id: 'pkgs', label: '包图' },
                 { id: 'types', label: '类型' },
                 { id: 'entry', label: '入口' },
@@ -297,28 +408,12 @@ export function RepoReader({
             ))}
           </div>
           <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2 text-[12px]">
-            {!analysis ? (
+            {leftTab === 'files' && tree.length > 0 ? (
+              <FileTree files={tree} current={curFile} subdir={repo?.subdir || ''} loc={locOf} read={readSet} marked={markedFiles} onOpen={openFile} />
+            ) : leftTab === 'search' ? (
+              <SearchPanel repoId={repoId} onOpen={openFile} />
+            ) : !analysis || leftTab === 'files' ? (
               <div className="px-3 py-10 text-center text-[12px] text-muted">点击右上角「重新静态分析」解析仓库结构</div>
-            ) : leftTab === 'files' ? (
-              analysis.files.map((f) => {
-                const on = curFile === f.path
-                return (
-                  <button
-                    key={f.path}
-                    type="button"
-                    onClick={() => openFile(f.path)}
-                    className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors ${
-                      on ? 'bg-primary-soft font-medium text-primary-ink' : 'text-body hover:bg-surface-strong/70 hover:text-ink'
-                    }`}
-                  >
-                    <span className="truncate font-mono text-[12px]">
-                      {readSet.has(f.path) ? '✓ ' : ''}
-                      {f.path}
-                    </span>
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-soft">{f.loc}</span>
-                  </button>
-                )
-              })
             ) : leftTab === 'pkgs' ? (
               analysis.packages.map((p) => (
                 <div key={p.import_path} className="space-y-1 rounded-lg border border-hairline-soft bg-canvas p-2.5">
@@ -391,13 +486,15 @@ export function RepoReader({
         <div className={`${mobilePane === 'code' ? 'flex' : 'hidden'} min-h-0 flex-col bg-canvas lg:col-span-5 lg:flex lg:border-r lg:border-hairline`}>
           <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline-soft bg-surface/60 px-3">
             <span className="truncate font-mono text-[12px] text-ink">{curFile || '请选择左侧文件'}</span>
+            {isMarkdown && (
+              <button type="button" onClick={() => setRendered((v) => !v)} className="ui-btn ui-btn-sm ml-auto h-6 px-2 text-[11px]">
+                {showRendered ? '看源文' : '看排版'}
+              </button>
+            )}
             {curFile && (
               <button
                 type="button"
-                onClick={async () => {
-                  await codelabApi.toggleFileRead(repoId, curFile, !readSet.has(curFile))
-                  loadRepo()
-                }}
+                onClick={() => void change(() => codelabApi.toggleFileRead(repoId, curFile, !readSet.has(curFile)), '标记失败')}
                 className={`ui-btn ui-btn-sm h-6 px-2 text-[11px] ${readSet.has(curFile) ? 'border-tone-ok-line bg-tone-ok-soft text-tone-ok' : ''}`}
               >
                 {readSet.has(curFile) ? '✓ 已读' : '标记已读'}
@@ -406,71 +503,36 @@ export function RepoReader({
           </div>
 
           {symbolInfo && (
-            <div className="shrink-0 space-y-1.5 border-b border-hairline bg-primary-soft/40 px-3.5 py-2.5 text-[12px]">
-              <div className="flex items-center justify-between">
-                <span className="font-mono font-semibold text-primary-ink">符号：{symbolInfo.name}</span>
-                <button type="button" aria-label="关闭符号面板" onClick={() => setSymbolInfo(null)} className="ui-icon-btn h-6 w-6">
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              {symbolInfo.defs.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-muted">定义：</span>
-                  {symbolInfo.defs.map((d, i) => (
-                    <button key={i} type="button" onClick={() => openFile(d.file, d.line)} className="font-mono text-primary hover:underline">
-                      {d.file}:{d.line}
-                    </button>
-                  ))}
-                </div>
-              )}
-              {symbolInfo.callers.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-muted">调用方：</span>
-                  {symbolInfo.callers.slice(0, 6).map((c, i) => (
-                    <button
-                      key={i}
-                      type="button"
-                      onClick={() => openFile(c.caller_file, c.caller_line)}
-                      className="rounded border border-hairline bg-canvas px-1.5 py-0.5 font-mono text-[11px] text-ink hover:border-primary"
-                    >
-                      {c.caller}
-                      {c.via_interface ? ' (iface)' : ''}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+            <SymbolPanel repoId={repoId} info={symbolInfo} analysis={analysis} onOpen={openFile} onLookup={lookup} onClose={() => setSymbolInfo(null)} />
           )}
 
           {markDraft && (
             <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-surface px-3 py-2 text-[12px]">
               <span className="shrink-0 font-mono text-muted">L{markDraft.line}</span>
+              <select
+                value={markDraft.kind}
+                onChange={(e) => setMarkDraft({ ...markDraft, kind: e.target.value })}
+                aria-label="笔记类型"
+                className="ui-input ui-input-sm w-20 shrink-0"
+              >
+                {MARK_KINDS.map((k) => (
+                  <option key={k.id} value={k.id}>
+                    {k.label}
+                  </option>
+                ))}
+              </select>
               <input
                 autoFocus
                 value={markDraft.text}
                 onChange={(e) => setMarkDraft({ ...markDraft, text: e.target.value })}
-                onKeyDown={async (e) => {
-                  if (e.key === 'Enter' && markDraft.text.trim()) {
-                    await codelabApi.saveMark(repoId, { file: curFile, line: markDraft.line, content: markDraft.text.trim() })
-                    setMarkDraft(null)
-                    loadRepo()
-                  } else if (e.key === 'Escape') {
-                    setMarkDraft(null)
-                  }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) void saveMark()
+                  else if (e.key === 'Escape') setMarkDraft(null)
                 }}
                 placeholder="写下行级理解或疑问…"
                 className="ui-input ui-input-sm min-w-[140px] flex-1"
               />
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!markDraft.text.trim()) return
-                  await codelabApi.saveMark(repoId, { file: curFile, line: markDraft.line, content: markDraft.text.trim() })
-                  setMarkDraft(null)
-                  loadRepo()
-                }}
-                className="ui-btn ui-btn-primary ui-btn-sm"
-              >
+              <button type="button" disabled={!markDraft.text.trim()} onClick={() => void saveMark()} className="ui-btn ui-btn-primary ui-btn-sm">
                 保存
               </button>
               <button type="button" onClick={() => setMarkDraft(null)} className="ui-btn ui-btn-sm ui-btn-ghost">
@@ -480,25 +542,30 @@ export function RepoReader({
           )}
 
           <div className="min-h-0 flex-1 overflow-hidden">
+            {showRendered ? (
+              <div className="h-full overflow-y-auto p-5">
+                <Markdown text={fileContent} compact={false} onRelativeLink={openRelative} />
+              </div>
+            ) : (
             <CodeEditor
               readOnly
+              language={curFile.endsWith('.go') || !curFile ? 'go' : 'text'}
               value={fileContent}
               activeRange={range}
               onSelectLines={(from, to) => setRange({ from, to })}
               lineMarks={fileMarks}
               onLineClick={(ln) => {
                 setRange({ from: ln, to: ln })
-                setMarkDraft({ line: ln, text: '' })
+                setMarkDraft({ line: ln, kind: 'note', text: '' })
               }}
-              onSymbolClick={(sym) => {
-                codelabApi.findSymbol(repoId, sym).then(setSymbolInfo).catch(() => {})
-              }}
+              onSymbolClick={lookup}
               className="h-full rounded-none border-0"
               minHeight={360}
             />
+            )}
           </div>
           <div className="shrink-0 border-t border-hairline-soft bg-surface/60 px-3 py-1.5 text-[11px] text-muted">
-            点击行号写笔记，双击标识符看定义与调用方；选中代码后提问，只针对选中的部分。
+            点击行号写笔记，双击标识符看定义与调用链；选中代码后提问，只针对选中的部分。
           </div>
         </div>
 
@@ -507,10 +574,11 @@ export function RepoReader({
           <div className="ui-tab-bar shrink-0">
             {(
               [
-                { id: 'route', label: '阅读路线', icon: Route },
-                { id: 'map', label: '架构地图', icon: MapIcon },
-                { id: 'qa', label: '边读边问', icon: MessageSquare },
-                { id: 'quiz', label: '读后检验', icon: BookOpen },
+                { id: 'route', label: '路线', icon: Route },
+                { id: 'map', label: '地图', icon: MapIcon },
+                { id: 'marks', label: '笔记', icon: StickyNote },
+                { id: 'qa', label: '提问', icon: MessageSquare },
+                { id: 'quiz', label: '检验', icon: BookOpen },
               ] as const
             ).map((t) => (
               <button key={t.id} type="button" data-active={rightTab === t.id} onClick={() => setRightTab(t.id)} className="ui-tab flex-1">
@@ -556,14 +624,15 @@ export function RepoReader({
                   <div className="py-10 text-center text-[12px] text-muted">输入一个具体目标，AI 会结合静态分析生成按步骤推进的阅读路线。</div>
                 ) : (
                   routes.map((rt) => {
-                    const doneSet = new Set((rt.progress || []).map((p) => p.step_index))
+                    const done = new Map((rt.progress || []).map((p) => [p.step_index, p]))
+                    const left = rt.steps.reduce((n, st, i) => n + (done.has(i) ? 0 : st.est_min || 0), 0)
                     return (
                       <div key={rt.id} className="ui-card space-y-2.5 p-3.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-semibold text-ink">
                             {rt.goal}{' '}
                             <span className="font-mono text-[12px] font-normal tabular-nums text-muted">
-                              ({doneSet.size}/{rt.steps.length})
+                              ({done.size}/{rt.steps.length}){left > 0 ? ` 还需约 ${left} 分钟` : ''}
                             </span>
                           </span>
                           <button
@@ -588,16 +657,21 @@ export function RepoReader({
                         </div>
                         <div className="space-y-2">
                           {rt.steps.map((st, idx) => {
-                            const isDone = doneSet.has(idx)
+                            const isDone = done.has(idx)
+                            const notes = done.get(idx)?.notes || ''
+                            const editing = stepNote?.route === rt.id && stepNote.step === idx
                             return (
                               <div key={idx} className="flex items-start gap-2">
                                 <button
                                   type="button"
                                   aria-label={isDone ? '取消完成' : '标记完成'}
-                                  onClick={async () => {
-                                    await codelabApi.toggleProgress(rt.id, idx, !isDone)
-                                    loadRepo()
-                                    onReload()
+                                  onClick={() => {
+                                    const toggle = async () => {
+                                      if (await change(() => codelabApi.toggleProgress(rt.id, idx, !isDone), '保存进度失败')) onReload()
+                                    }
+                                    if (isDone && notes)
+                                      confirm({ title: '取消完成这一步？', description: '这一步写的心得会一起删除。', confirmLabel: '取消完成', danger: true, onConfirm: toggle })
+                                    else void toggle()
                                   }}
                                   className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
                                     isDone ? 'border-tone-ok-bright bg-tone-ok-bright text-white' : 'border-hairline-strong bg-canvas'
@@ -613,7 +687,40 @@ export function RepoReader({
                                   >
                                     {idx + 1}. {st.file} {st.symbol ? `· ${st.symbol}` : ''}
                                   </button>
-                                  <div className="mt-0.5 text-[12px] leading-relaxed text-muted">{st.question}</div>
+                                  <div className="mt-0.5 text-[12px] leading-relaxed text-muted">
+                                    {st.question}
+                                    {st.est_min > 0 && !isDone && <span className="text-muted-soft"> · 约 {st.est_min} 分钟</span>}
+                                  </div>
+                                  {editing ? (
+                                    <div className="mt-1.5 space-y-1.5">
+                                      <textarea
+                                        autoFocus
+                                        rows={2}
+                                        value={stepNote.text}
+                                        aria-label="这一步的心得"
+                                        onChange={(e) => setStepNote({ ...stepNote, text: e.target.value })}
+                                        className="ui-textarea text-[12px]"
+                                      />
+                                      <div className="flex gap-1.5">
+                                        <button type="button" onClick={() => void saveStepNote()} className="ui-btn ui-btn-sm ui-btn-primary">
+                                          保存
+                                        </button>
+                                        <button type="button" onClick={() => setStepNote(null)} className="ui-btn ui-btn-sm ui-btn-ghost">
+                                          取消
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    isDone && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setStepNote({ route: rt.id, step: idx, text: notes })}
+                                        className={`mt-1 block text-left text-[12px] ${notes ? 'whitespace-pre-wrap text-body hover:text-ink' : 'text-primary hover:underline'}`}
+                                      >
+                                        {notes || '写心得'}
+                                      </button>
+                                    )
+                                  )}
                                 </div>
                               </div>
                             )
@@ -631,17 +738,7 @@ export function RepoReader({
                 <button
                   type="button"
                   disabled={aiBusy === 'map'}
-                  onClick={async () => {
-                    setAiBusy('map')
-                    try {
-                      const mp = await codelabApi.genMap(repoId)
-                      setArchMap(mp)
-                    } catch (err: unknown) {
-                      notify(err instanceof Error ? err.message : '生成架构地图失败', true)
-                    } finally {
-                      setAiBusy('')
-                    }
-                  }}
+                  onClick={() => void generateMap()}
                   className="ui-btn ui-btn-primary w-full"
                 >
                   {aiBusy === 'map' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
@@ -649,6 +746,7 @@ export function RepoReader({
                 </button>
                 {archMap && (
                   <div className="space-y-3">
+                    {!sameVersion(archMap.commit, commit) && <Notice>这张地图是按旧版本 {archMap.commit} 生成的，可能与当前代码不符。</Notice>}
                     <Notice tone="info">
                       <span className="font-medium text-ink">{archMap.one_liner}</span>
                     </Notice>
@@ -657,9 +755,58 @@ export function RepoReader({
                         {archMap.mermaid}
                       </pre>
                     )}
-                    <div className="ui-card whitespace-pre-wrap p-4 text-[13px] leading-relaxed text-body">{archMap.summary_md}</div>
+                    <div className="ui-card p-4">
+                      <Markdown text={archMap.summary_md} />
+                    </div>
                   </div>
                 )}
+              </div>
+            )}
+
+            {rightTab === 'marks' && (
+              <div className="space-y-2">
+                {marks.length === 0 && <div className="py-10 text-center text-[12px] text-muted">点击代码左侧的行号，写下理解、疑问或重点。</div>}
+                {marks.map((m) => (
+                  <div key={m.id} className="ui-card space-y-1.5 p-3">
+                    <div className="flex items-center gap-1.5">
+                      <Pill tone={m.kind === 'question' ? 'warn' : m.kind === 'important' ? 'error' : 'neutral'}>{markLabel(m.kind)}</Pill>
+                      <button type="button" onClick={() => openFile(m.file, m.line)} className="min-w-0 flex-1 truncate text-left font-mono text-[12px] text-primary hover:underline">
+                        {m.file}:{m.line}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="编辑笔记"
+                        onClick={() => {
+                          openFile(m.file, m.line)
+                          setMarkDraft({ id: m.id, line: m.line, kind: m.kind, text: m.content })
+                        }}
+                        className="ui-icon-btn h-6 w-6"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="删除笔记"
+                        onClick={() =>
+                          confirm({
+                            title: '删除这条笔记？',
+                            description: m.content,
+                            confirmLabel: '删除笔记',
+                            danger: true,
+                            onConfirm: async () => {
+                              await change(() => codelabApi.deleteMark(m.id), '删除失败')
+                            },
+                          })
+                        }
+                        className="ui-icon-btn h-6 w-6 hover:text-tone-error"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="whitespace-pre-wrap leading-relaxed text-body">{m.content}</div>
+                    {!sameVersion(m.commit, commit) && <div className="text-[12px] text-muted">写于旧版本 {m.commit}，行号可能已变化</div>}
+                  </div>
+                ))}
               </div>
             )}
 
@@ -722,91 +869,50 @@ export function RepoReader({
                           <Layers className="h-3 w-3" /> 存为卡片
                         </button>
                       )}
+                      <button
+                        type="button"
+                        aria-label="删除这条问答"
+                        onClick={() =>
+                          confirm({
+                            title: '删除这条问答？',
+                            description: q.question,
+                            confirmLabel: '删除问答',
+                            danger: true,
+                            onConfirm: async () => {
+                              await change(() => codelabApi.deleteQA(q.id), '删除失败')
+                            },
+                          })
+                        }
+                        className="ui-icon-btn h-6 w-6 shrink-0 hover:text-tone-error"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                     <Tag mono>
                       {q.file}
                       {q.start_line > 0 ? `:${q.start_line}${q.end_line > q.start_line ? `-${q.end_line}` : ''}` : ''}
                     </Tag>
-                    <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-body">{q.answer}</div>
+                    <Markdown text={q.answer} />
                   </div>
                 ))}
               </div>
             )}
 
             {rightTab === 'quiz' && (
-              <div className="space-y-3">
-                <button
-                  type="button"
-                  disabled={aiBusy === 'quiz' || !curFile}
-                  onClick={async () => {
-                    if (!curFile) return
-                    const file = curFile
-                    setAiBusy('quiz')
-                    try {
-                      const r = await codelabApi.quiz(repoId, { file })
-                      setQuizFile(file)
-                      setQuizQs((r.questions || []).map((q) => ({ ...q, userAnswer: '', feedback: '' })))
-                    } catch (err: unknown) {
-                      notify(err instanceof Error ? err.message : '出题失败', true)
-                    } finally {
-                      setAiBusy('')
-                    }
-                  }}
-                  className="ui-btn ui-btn-primary w-full max-w-full overflow-hidden"
-                >
-                  {aiBusy === 'quiz' && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />}
-                  <span className="truncate">{aiBusy === 'quiz' ? '出题中…' : `对 ${curFile || '当前文件'} 生成读后检验`}</span>
-                </button>
-                {quizQs.length > 0 && <div className="truncate font-mono text-[12px] text-muted">{quizFile}</div>}
-                {quizQs.map((q, idx) => (
-                  <div key={idx} className="ui-card space-y-2.5 p-3.5">
-                    <div className="font-medium text-ink">
-                      {idx + 1}. {q.question}
-                    </div>
-                    <textarea
-                      rows={2}
-                      value={q.userAnswer || ''}
-                      onChange={(e) => setQuizQs((prev) => prev.map((x, i) => (i === idx ? { ...x, userAnswer: e.target.value } : x)))}
-                      placeholder="写下你的回答…"
-                      className="ui-textarea text-[13px]"
-                    />
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={aiBusy !== '' || !q.userAnswer?.trim()}
-                        onClick={() => void gradeAnswer(idx)}
-                        className="ui-btn ui-btn-sm"
-                      >
-                        {aiBusy === `grade-${idx}` && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                        {aiBusy === `grade-${idx}` ? '点评中…' : '提交点评'}
-                      </button>
-                      {enabled('practice') && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCardModal({
-                              title: `${repo?.display_name} 检验`,
-                              text: `问题：${q.question}\n要点：${q.key_points}\n点评：${q.feedback || ''}`,
-                            })
-                          }
-                          className="ui-btn ui-btn-sm ui-btn-ghost"
-                        >
-                          <Layers className="h-3 w-3" /> 存为知识卡片
-                        </button>
-                      )}
-                    </div>
-                    {q.feedback && (
-                      <div className="whitespace-pre-wrap rounded-lg border border-hairline-soft bg-surface p-3 text-[13px] leading-relaxed text-body">
-                        {q.feedback}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
+              <QuizPanel
+                repoId={repoId}
+                file={curFile}
+                quizzes={quizzes}
+                onOpenFile={openFile}
+                onSaved={(q) => setQuizzes((prev) => [q, ...prev.filter((x) => x.id !== q.id)])}
+                onMakeCard={enabled('practice') ? (text) => setCardModal({ title: `${repo?.display_name} 检验`, text }) : undefined}
+              />
             )}
           </div>
         </div>
       </div>
+
+      {versionOpen && repo && <VersionDialog repo={repo} switchable={switchable} onClose={() => setVersionOpen(false)} onDone={loadRepo} />}
 
       {cardModal && (
         <GenerateCardsModal

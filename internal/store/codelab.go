@@ -229,7 +229,7 @@ CREATE TABLE IF NOT EXISTS codelab_files_read (
 	path       TEXT NOT NULL,
 	read_at    INTEGER NOT NULL
 );
-`)
+` + codelabQuizSchema)
 	return err
 }
 
@@ -265,6 +265,7 @@ func (s *Store) DeleteCodelabRepo(id string) error {
 	qas, _ := s.ListCodelabQA(id)
 	reads, _ := s.ListCodelabFilesRead(id, "")
 	maps, _ := s.ListCodelabMaps(id)
+	quizzes, _ := s.ListCodelabQuizzes(id)
 	var progs []CodelabProgress // read before the delete removes them with their routes
 	for _, rt := range routes {
 		ps, _ := s.ListCodelabProgress(rt.ID)
@@ -292,6 +293,9 @@ func (s *Store) DeleteCodelabRepo(id string) error {
 	}
 	for _, mp := range maps {
 		s.RecordSyncChange(SyncModCodelab, "map", mp.ID, true)
+	}
+	for _, q := range quizzes {
+		s.RecordSyncChange(SyncModCodelab, "quiz", q.ID, true)
 	}
 	return nil
 }
@@ -321,6 +325,7 @@ func (s *Store) SyncDeleteCodelabRepo(id string) error {
 	_, _ = s.db.Exec(`DELETE FROM codelab_maps WHERE repo_id=?`, id)
 	_, _ = s.db.Exec(`DELETE FROM codelab_marks WHERE repo_id=?`, id)
 	_, _ = s.db.Exec(`DELETE FROM codelab_qa WHERE repo_id=?`, id)
+	_, _ = s.db.Exec(`DELETE FROM codelab_quizzes WHERE repo_id=?`, id)
 	_, _ = s.db.Exec(`DELETE FROM codelab_files_read WHERE repo_id=?`, id)
 	_, err := s.db.Exec(`DELETE FROM codelab_repos WHERE id=?`, id)
 	return err

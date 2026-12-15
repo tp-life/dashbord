@@ -59,6 +59,8 @@ type Module struct {
 	cloneMu sync.Mutex
 	clones  map[string]*CloneStatus // by repo ID: running, or failed until the next try
 
+	quizMu sync.Mutex // quizzes are read, changed and saved as a whole
+
 	analysisMu   sync.Mutex
 	lastKey      string // most recent analysis, so symbol lookups do not decode it every time
 	lastAnalysis *AnalysisResult
@@ -151,6 +153,8 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/repos/{id}/analyze", m.handleAnalyzeRepo)
 		r.Get("/repos/{id}/analysis", m.handleGetAnalysis)
 		r.Get("/repos/{id}/file", m.handleReadFile)
+		r.Get("/repos/{id}/tree", m.handleTree)
+		r.Get("/repos/{id}/search", m.handleSearch)
 		r.Get("/repos/{id}/callgraph", m.handleCallGraph)
 		r.Get("/repos/{id}/symbol", m.handleFindSymbol)
 
@@ -160,6 +164,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Delete("/routes/{id}", m.handleDeleteRoute)
 		r.Put("/routes/{id}/steps/{idx}", m.handleToggleProgress)
 		r.Post("/repos/{id}/ask", m.handleAsk)
+		r.Delete("/qa/{id}", m.handleDeleteQA)
 		r.Post("/repos/{id}/quiz", m.handleQuiz)
 		r.Post("/repos/{id}/export-note", m.handleExportNote)
 
@@ -470,6 +475,7 @@ func (m *Module) handleGetRepo(w http.ResponseWriter, r *http.Request) {
 	maps, _ := m.Store.ListCodelabMaps(id)
 	routes, _ := m.Store.ListCodelabRoutes(id)
 	marks, _ := m.Store.ListCodelabMarks(id, "")
+	quizzes, _ := m.Store.ListCodelabQuizzes(id)
 	qas, _ := m.Store.ListCodelabQA(id)
 	allReads, _ := m.Store.ListCodelabFilesRead(id, "")
 	reads := []store.CodelabFileRead{} // of the current version
@@ -508,6 +514,7 @@ func (m *Module) handleGetRepo(w http.ResponseWriter, r *http.Request) {
 		"files_read": reads,
 		"clone":      m.cloneStatus(id),
 		"start_file": startFile(rp),
+		"quizzes":    quizzes,
 		"switchable": rp.Cloned && rp.Source == "clone" && m.ownsDir(rp.LocalDir),
 	})
 }
@@ -805,8 +812,8 @@ func (m *Module) handleToggleProgress(w http.ResponseWriter, r *http.Request) {
 	routeID := chi.URLParam(r, "id")
 	idx, _ := strconv.Atoi(chi.URLParam(r, "idx"))
 	var body struct {
-		Done  bool   `json:"done"`
-		Notes string `json:"notes"`
+		Done  bool    `json:"done"`
+		Notes *string `json:"notes"` // nil keeps the notes
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -817,7 +824,15 @@ func (m *Module) handleToggleProgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Done {
-		p, err := m.Store.SaveCodelabProgress(store.CodelabProgress{RouteID: routeID, StepIndex: idx, Notes: body.Notes})
+		next := store.CodelabProgress{RouteID: routeID, StepIndex: idx}
+		// Writing notes later must not move the day the step was finished.
+		if cur, err := m.Store.GetCodelabProgress(store.CodelabProgressID(routeID, idx)); err == nil {
+			next = *cur
+		}
+		if body.Notes != nil {
+			next.Notes = strings.TrimSpace(*body.Notes)
+		}
+		p, err := m.Store.SaveCodelabProgress(next)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -891,70 +906,6 @@ func (m *Module) handleAsk(w http.ResponseWriter, r *http.Request) {
 // fileContextLimit is how much of one file (in characters) goes into a prompt.
 const fileContextLimit = 12000
 
-func (m *Module) handleQuiz(w http.ResponseWriter, r *http.Request) {
-	if !m.aiReady() {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未配置 AI 服务"})
-		return
-	}
-	rp, err := m.Store.GetCodelabRepo(chi.URLParam(r, "id"))
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "仓库不存在"})
-		return
-	}
-	var body struct {
-		File     string `json:"file"`
-		Question string `json:"question"`
-		Answer   string `json:"user_answer"` // optional: evaluate user answer
-	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	analysis, _ := m.getOrRunAnalysis(rp, false)
-	ctxTxt := BuildFileContext(analysis, rp.LocalDir, body.File, fileContextLimit)
-	if strings.TrimSpace(ctxTxt) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "读不到这个文件的内容"})
-		return
-	}
-
-	if strings.TrimSpace(body.Question) != "" {
-		if strings.TrimSpace(body.Answer) == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请先写下你的回答"})
-			return
-		}
-		prompt := fmt.Sprintf("仓库：%s，文件：%s\n检验问题：%s\n读者回答：%s\n\n参考代码上下文：\n%s\n\n请点评回答是否准确、有无遗漏，并给出简明标准答案。",
-			rp.DisplayName, body.File, body.Question, body.Answer, ctxTxt)
-		res, err := m.AI.Stream(r.Context(), ai.Request{
-			System:   "你是源码阅读检验官，点评精准客观。",
-			Messages: []ai.Message{{Role: "user", Content: prompt}},
-		}, nil)
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"feedback": res.Text})
-		return
-	}
-
-	prompt := fmt.Sprintf("仓库：%s，刚读完文件：%s\n代码上下文：\n%s\n\n请出 3 道检验理解深度的简答题，严格返回 JSON 数组：[{\"question\":\"...\",\"key_points\":\"...\"}]",
-		rp.DisplayName, body.File, ctxTxt)
-	res, err := m.AI.Stream(r.Context(), ai.Request{
-		System:   "你是源码阅读检验官，严格输出 JSON 数组。",
-		Messages: []ai.Message{{Role: "user", Content: prompt}},
-	}, nil)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-		return
-	}
-	type quizQuestion struct {
-		Question  string `json:"question"`
-		KeyPoints string `json:"key_points"`
-	}
-	qs := extractJSONArray[quizQuestion](res.Text)
-	if len(qs) == 0 {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "AI 没有按要求出题，请重试"})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"questions": qs})
-}
-
 func (m *Module) handleExportNote(w http.ResponseWriter, r *http.Request) {
 	if m.Notes == nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "笔记模块未启用"})
@@ -1002,7 +953,11 @@ func (m *Module) handleExportNote(w http.ResponseWriter, r *http.Request) {
 	if len(marks) > 0 {
 		sb.WriteString("## 行级代码笔记\n\n")
 		for _, mk := range marks {
-			sb.WriteString(fmt.Sprintf("- `%s:%d` [%s] %s\n", mk.File, mk.Line, mk.Kind, mk.Content))
+			kind := map[string]string{"question": "疑问", "important": "重点"}[mk.Kind]
+			if kind == "" {
+				kind = "笔记"
+			}
+			sb.WriteString(fmt.Sprintf("- `%s:%d` [%s] %s\n", mk.File, mk.Line, kind, mk.Content))
 		}
 		sb.WriteString("\n")
 	}
@@ -1037,6 +992,26 @@ func (m *Module) handleSaveMark(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	body.Content = strings.TrimSpace(body.Content)
+	if body.Content == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "笔记内容不能为空"})
+		return
+	}
+	switch body.Kind {
+	case "", "note", "question", "important":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未知的笔记类型"})
+		return
+	}
+	if body.ID != "" { // editing: the location and version stay
+		cur, err := m.Store.GetCodelabMark(body.ID)
+		if err != nil || cur.RepoID != rp.ID {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "笔记不存在"})
+			return
+		}
+		cur.Kind, cur.Content = body.Kind, body.Content
+		body = *cur
+	}
 	body.RepoID = rp.ID
 	if body.Commit == "" {
 		body.Commit = rp.Commit
@@ -1052,6 +1027,15 @@ func (m *Module) handleSaveMark(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleDeleteMark(w http.ResponseWriter, r *http.Request) {
 	if err := m.Store.DeleteCodelabMark(chi.URLParam(r, "id")); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	m.emitChanged()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (m *Module) handleDeleteQA(w http.ResponseWriter, r *http.Request) {
+	if err := m.Store.DeleteCodelabQA(chi.URLParam(r, "id")); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}

@@ -103,6 +103,49 @@ export interface CodelabMark {
   content: string;
 }
 
+export interface CodelabQuizItem {
+  question: string;
+  key_points: string;
+  answer: string;
+  /** good | partial | poor; empty before grading. */
+  verdict: string;
+  feedback: string;
+  graded_at: number;
+}
+
+/** Latest quiz of one file. */
+export interface CodelabQuiz {
+  id: string;
+  repo_id: string;
+  commit: string;
+  file: string;
+  items: CodelabQuizItem[];
+  created_at: number;
+}
+
+export interface CodeSearchHit {
+  file: string;
+  line: number;
+  text: string;
+}
+
+export interface CallEdge {
+  caller: string;
+  caller_file: string;
+  caller_line: number;
+  callee: string;
+  via_interface: boolean;
+  /** Hops from the symbol (call chains only). */
+  level?: number;
+}
+
+export interface SymbolLookup {
+  name: string;
+  defs: { name: string; full: string; kind: string; file: string; line: number }[];
+  callers: CallEdge[];
+  callees: CallEdge[];
+}
+
 export interface CodelabQA {
   id: string;
   repo_id: string;
@@ -132,7 +175,7 @@ export interface AnalysisResult {
   types: { pkg: string; name: string; kind: string; file: string; line: number; methods: string[]; ref_count: number }[];
   impls: { interface_pkg: string; interface_name: string; concrete_pkg: string; concrete_name: string; concrete_file: string; concrete_line: number }[];
   entrypoints: { kind: string; name: string; detail: string; file: string; line: number }[];
-  call_edges: { caller: string; caller_file: string; caller_line: number; callee: string; via_interface: boolean }[];
+  call_edges: CallEdge[];
   symbols: { name: string; full: string; kind: string; pkg: string; file: string; line: number; end_line: number }[];
   files: { path: string; pkg: string; loc: number }[];
 }
@@ -147,7 +190,7 @@ export const codelabApi = {
   addRepo: (body: { remote_url?: string; display_name?: string; ref?: string; subdir?: string; project_id?: string; local_dir?: string; auto_clone?: boolean }) =>
     api.post<{ repo: CodelabRepo; existed?: boolean }>('/codelab/repos', body),
   getRepo: (id: string) =>
-    api.get<{ repo: CodelabRepo; map?: CodelabMap; routes: CodelabRoute[]; marks: CodelabMark[]; qa: CodelabQA[]; files_read: CodelabFileRead[]; clone?: CloneStatus; switchable: boolean; start_file?: string }>(
+    api.get<{ repo: CodelabRepo; map?: CodelabMap; routes: CodelabRoute[]; marks: CodelabMark[]; qa: CodelabQA[]; files_read: CodelabFileRead[]; clone?: CloneStatus; switchable: boolean; start_file?: string; quizzes?: CodelabQuiz[] }>(
       `/codelab/repos/${encodeURIComponent(id)}`,
     ),
   deleteRepo: (id: string) => api.del(`/codelab/repos/${encodeURIComponent(id)}`),
@@ -159,24 +202,27 @@ export const codelabApi = {
   getAnalysis: (id: string) => api.get<AnalysisResult & { analyzed?: boolean; error?: string }>(`/codelab/repos/${encodeURIComponent(id)}/analysis`),
   readFile: (id: string, path: string) => api.get<{ path: string; content: string }>(`/codelab/repos/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`),
   findSymbol: (id: string, name: string) =>
-    api.get<{
-      name: string;
-      defs: { name: string; full: string; kind: string; file: string; line: number }[];
-      callers: { caller: string; caller_file: string; caller_line: number; callee: string; via_interface: boolean }[];
-      callees: { caller: string; caller_file: string; caller_line: number; callee: string; via_interface: boolean }[];
-    }>(`/codelab/repos/${encodeURIComponent(id)}/symbol?name=${encodeURIComponent(name)}`),
+    api.get<SymbolLookup>(`/codelab/repos/${encodeURIComponent(id)}/symbol?name=${encodeURIComponent(name)}`),
+  /** Call chain with the depth from the module settings. */
+  callGraph: (id: string, symbol: string, dir: 'up' | 'down') =>
+    api.get<{ edges: CallEdge[] | null }>(`/codelab/repos/${encodeURIComponent(id)}/callgraph?symbol=${encodeURIComponent(symbol)}&dir=${dir}`),
+  tree: (id: string) => api.get<{ files: { path: string; size: number }[]; truncated: boolean }>(`/codelab/repos/${encodeURIComponent(id)}/tree`),
+  search: (id: string, q: string) =>
+    api.get<{ items: CodeSearchHit[]; truncated: boolean }>(`/codelab/repos/${encodeURIComponent(id)}/search?q=${encodeURIComponent(q)}`),
 
   genMap: (id: string) => api.post<CodelabMap>(`/codelab/repos/${encodeURIComponent(id)}/map`),
   genRoute: (id: string, goal: string) => api.post<CodelabRoute>(`/codelab/repos/${encodeURIComponent(id)}/routes`, { goal }),
   deleteRoute: (routeId: string) => api.del(`/codelab/routes/${encodeURIComponent(routeId)}`),
-  toggleProgress: (routeId: string, idx: number, done: boolean, notes = '') =>
+  /** Leaving out `notes` keeps the ones already written. */
+  toggleProgress: (routeId: string, idx: number, done: boolean, notes?: string) =>
     api.put(`/codelab/routes/${encodeURIComponent(routeId)}/steps/${idx}`, { done, notes }),
   ask: (id: string, body: { file: string; start_line: number; end_line: number; question: string }) =>
     api.post<CodelabQA>(`/codelab/repos/${encodeURIComponent(id)}/ask`, body),
   quiz: (id: string, body: { file: string; question?: string; user_answer?: string }) =>
-    api.post<{ questions?: { question: string; key_points: string }[]; feedback?: string }>(`/codelab/repos/${encodeURIComponent(id)}/quiz`, body),
+    api.post<CodelabQuiz>(`/codelab/repos/${encodeURIComponent(id)}/quiz`, body),
+  deleteQA: (qaId: string) => api.del(`/codelab/qa/${encodeURIComponent(qaId)}`),
   exportNote: (id: string) => api.post<{ note_id: string }>(`/codelab/repos/${encodeURIComponent(id)}/export-note`),
-  saveMark: (id: string, body: { file: string; line: number; kind?: string; content: string }) =>
+  saveMark: (id: string, body: { id?: string; file: string; line: number; kind?: string; content: string }) =>
     api.post<CodelabMark>(`/codelab/repos/${encodeURIComponent(id)}/marks`, body),
   deleteMark: (markId: string) => api.del(`/codelab/marks/${encodeURIComponent(markId)}`),
   toggleFileRead: (id: string, path: string, read: boolean) =>

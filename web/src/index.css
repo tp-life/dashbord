@@ -1190,6 +1190,11 @@ html.theme-switching *::after {
   word-wrap: break-word;
 }
 .note-sheet[data-theme="serif"] .note-prose { font-size: 16px; line-height: 1.85; }
+.note-prose.is-compact { font-size: 13px; line-height: 1.7; }
+.note-prose.is-compact h1, .note-prose.is-compact h2 { font-size: 1.2em; }
+.note-prose.is-compact h3 { font-size: 1.08em; }
+.note-prose.is-compact pre { font-size: 12px; }
+.note-prose.is-compact pre code { padding: 10px 12px; }
 .note-prose > * + * { margin-top: 0.6em; }
 .note-prose h1, .note-prose h2, .note-prose h3, .note-prose h4 {
   color: var(--np-heading, var(--np-fg, var(--color-ink)));

@@ -16,9 +16,11 @@ import (
 // database a newer one already migrated. TestSchemaFingerprint fails when the schema changes
 // without a bump.
 //
+// 16 belongs to the notes diagram tables developed in parallel; codelab_quizzes came with 17.
+//
 // The version lives in the SQLite file header, not in app_settings: it describes this file's
 // migration state, so it is never synced (AGENTS.md §1.1, option 3).
-const SchemaVersion = 15
+const SchemaVersion = 17
 
 // ErrSchemaTooNew is returned by Open when the database was migrated by a newer Dashbord.
 var ErrSchemaTooNew = errors.New("数据库由更新版本的 Dashbord 迁移过")

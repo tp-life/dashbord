@@ -17,6 +17,7 @@ import (
 //   - mark (codelab_marks: line notes)
 //   - qa (codelab_qa: AI Q&A turns)
 //   - file_read (codelab_files_read: deterministic by repo+commit+path)
+//   - quiz (codelab_quizzes: latest quiz per file, deterministic by repo+file, merged per question)
 //   - settings (app_settings["codelab"])
 //
 // Strictly excluded: codelab_repo_local (machine-local path/project_id), codelab_local (clone root),
@@ -159,6 +160,11 @@ func (a *CodelabAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]sy
 			}))
 		}
 	}
+	if quizzes, err := a.st.ListCodelabQuizzes(""); err == nil {
+		for _, q := range quizzes {
+			out = append(out, makeRec("quiz", q.ID, toCodelabQuizPayload(q)))
+		}
+	}
 	if cfg, err := a.st.GetCodelabSettings(); err == nil {
 		out = append(out, makeRec("settings", "codelab", cfg))
 	}
@@ -249,6 +255,16 @@ func (a *CodelabAdapter) ExportEntity(_ context.Context, entityType, entityID st
 		rec := makeRec("file_read", rd.ID, codelabFileReadPayload{
 			RepoID: rd.RepoID, Commit: rd.Commit, Path: rd.Path, ReadAt: rd.ReadAt,
 		})
+		return &rec, nil
+	case "quiz":
+		q, err := a.st.GetCodelabQuiz(entityID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		rec := makeRec("quiz", q.ID, toCodelabQuizPayload(*q))
 		return &rec, nil
 	case "settings":
 		cfg, err := a.st.GetCodelabSettings()
@@ -488,6 +504,9 @@ func (a *CodelabAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord,
 			DeleteLocal: func() error { return a.st.SyncDeleteCodelabQA(rec.EntityID) },
 		})
 
+	case "quiz":
+		return a.applyQuiz(rec, base, opts)
+
 	case "file_read":
 		if rec.Deleted {
 			localHLC := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
@@ -652,6 +671,21 @@ func (a *CodelabAdapter) ApplyConflictPayload(_ context.Context, entityType, ent
 			return err
 		}
 		a.st.RecordSyncChange(store.SyncModCodelab, "qa", entityID, false)
+		return nil
+	case "quiz":
+		if deleted {
+			_ = a.st.SyncDeleteCodelabQuiz(entityID)
+			a.st.RecordSyncChange(store.SyncModCodelab, "quiz", entityID, true)
+			return nil
+		}
+		var p codelabQuizPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertCodelabQuiz(p.quiz(entityID)); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModCodelab, "quiz", entityID, false)
 		return nil
 	case "settings":
 		var cfg store.CodelabSettings

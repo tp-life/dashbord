@@ -487,3 +487,79 @@ func TestRepoListOffersTheNextStep(t *testing.T) {
 		t.Fatalf("%+v", out.Items[0])
 	}
 }
+
+func TestTreeAndSearch(t *testing.T) {
+	e := newLab(t)
+	dir := t.TempDir()
+	writeTestFiles(t, dir, map[string]string{
+		"go.mod": "module x\n", "README.md": "# Hello World\n", "a/a_test.go": "package a\n// hello\n",
+		".env": "SECRET=hello", "a/blob.bin": "hello", "vendor/v/v.go": "package v // hello\n",
+	})
+	rp, _ := e.st.SaveCodelabRepo(store.CodelabRepo{RemoteURL: "local://s"})
+	_ = e.st.SaveCodelabRepoLocal(store.CodelabRepoLocal{RepoID: rp.ID, LocalDir: dir, Source: "project"})
+	var tree struct{ Files []treeFile }
+	e.call("GET", "/repos/"+rp.ID+"/tree", nil, &tree)
+	if len(tree.Files) != 3 {
+		t.Fatalf("%+v", tree.Files)
+	}
+	find := func(q string) (out struct{ Items []searchHit }) {
+		e.call("GET", "/repos/"+rp.ID+"/search?q="+q, nil, &out)
+		return out
+	}
+	if got := find("hello").Items; len(got) != 2 || got[0].File != "README.md" || got[1].Line != 2 {
+		t.Fatalf("%+v", got)
+	}
+	if got := find("Hello").Items; len(got) != 1 {
+		t.Fatalf("an upper-case letter makes the search case-sensitive: %+v", got)
+	}
+}
+
+func TestQuizIsKeptAndGraded(t *testing.T) {
+	e := newLab(t)
+	dir := t.TempDir()
+	writeTestFiles(t, dir, map[string]string{"go.mod": "module x\n", "m.go": "package m\n\nfunc Run() {}\n"})
+	rp, _ := e.st.SaveCodelabRepo(store.CodelabRepo{RemoteURL: "local://q"})
+	_ = e.st.SaveCodelabRepoLocal(store.CodelabRepoLocal{RepoID: rp.ID, LocalDir: dir, Source: "project"})
+	e.reply = `[{"question":"q1","key_points":"k"},{"question":"q2","key_points":"k"}]`
+	if c := e.call("POST", "/repos/"+rp.ID+"/quiz", map[string]string{"file": "m.go"}, nil); c != 200 {
+		t.Fatal(c)
+	}
+	e.reply = "poor\n没答到点上"
+	body := map[string]string{"file": "m.go", "question": "q2", "user_answer": "不知道"}
+	if c := e.call("POST", "/repos/"+rp.ID+"/quiz", body, nil); c != 200 {
+		t.Fatal(c)
+	}
+	var out struct{ Quizzes []store.CodelabQuiz }
+	e.call("GET", "/repos/"+rp.ID, nil, &out)
+	if len(out.Quizzes) != 1 {
+		t.Fatalf("%+v", out)
+	}
+	if it := out.Quizzes[0].Items[1]; it.Verdict != "poor" || it.Feedback != "没答到点上" || it.Answer != "不知道" || out.Quizzes[0].Items[0].Answer != "" {
+		t.Fatalf("%+v", out.Quizzes[0])
+	}
+	body["question"] = "gone"
+	if c := e.call("POST", "/repos/"+rp.ID+"/quiz", body, nil); c != 409 {
+		t.Fatal(c)
+	}
+}
+
+func TestNotesKeepTheDayAStepWasFinished(t *testing.T) {
+	e := newLab(t)
+	rp, _ := e.st.SaveCodelabRepo(store.CodelabRepo{RemoteURL: "local://p"})
+	rt, _ := e.st.SaveCodelabRoute(store.CodelabRoute{RepoID: rp.ID, Goal: "g", Steps: []store.CodelabRouteStep{{File: "a.go"}}})
+	_, _ = e.st.SaveCodelabProgress(store.CodelabProgress{RouteID: rt.ID, DoneAt: 1000})
+	e.call("PUT", "/routes/"+rt.ID+"/steps/0", map[string]any{"done": true, "notes": "心得"}, nil)
+	e.call("PUT", "/routes/"+rt.ID+"/steps/0", map[string]any{"done": true}, nil)
+	ps, _ := e.st.ListCodelabProgress(rt.ID)
+	if len(ps) != 1 || ps[0].DoneAt != 1000 || ps[0].Notes != "心得" {
+		t.Fatalf("%+v", ps)
+	}
+
+	var mk store.CodelabMark
+	e.call("POST", "/repos/"+rp.ID+"/marks", map[string]any{"file": "a.go", "line": 3, "content": "x"}, &mk)
+	e.call("POST", "/repos/"+rp.ID+"/marks", map[string]any{"id": mk.ID, "kind": "question", "content": "y"}, &mk)
+	marks, _ := e.st.ListCodelabMarks(rp.ID, "")
+	if len(marks) != 1 || marks[0].Line != 3 || marks[0].Kind != "question" || marks[0].Content != "y" {
+		t.Fatalf("%+v", marks)
+	}
+}
