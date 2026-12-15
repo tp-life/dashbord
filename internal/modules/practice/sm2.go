@@ -117,24 +117,24 @@ func EnforceGradeCap(grade string, hintsUsed int, usedAnswer bool) string {
 	return g
 }
 
-// IsDue reports whether a scheduled item is due at or before now.
-func (s ScheduleState) IsDue(now time.Time) bool {
-	if s.DueAt == nil {
-		return false
-	}
-	return !s.DueAt.After(now.UTC())
+// calendarDay numbers the calendar day of t in loc, so two days can be compared and subtracted.
+func calendarDay(t time.Time, loc *time.Location) int {
+	y, m, d := t.In(loc).Date()
+	return int(time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Unix() / 86400)
 }
 
-// OverdueDays returns whole days overdue (0 if due today or not yet due).
+// IsDue reports whether the item is due on now's calendar day (in now's location) or earlier.
+// Intervals are whole days, so a card reviewed late last night is already due this morning.
+func (s ScheduleState) IsDue(now time.Time) bool {
+	return s.DueAt != nil && calendarDay(*s.DueAt, now.Location()) <= calendarDay(now, now.Location())
+}
+
+// OverdueDays returns whole calendar days overdue (0 if due today or not yet due).
 func (s ScheduleState) OverdueDays(now time.Time) int {
-	if s.DueAt == nil || s.DueAt.After(now.UTC()) {
+	if s.DueAt == nil {
 		return 0
 	}
-	d := int(now.UTC().Sub(*s.DueAt).Hours() / 24)
-	if d < 0 {
-		return 0
-	}
-	return d
+	return max(0, calendarDay(now, now.Location())-calendarDay(*s.DueAt, now.Location()))
 }
 
 var clozeIndexRe = regexp.MustCompile(`\{\{c(\d+)::`)

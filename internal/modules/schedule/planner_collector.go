@@ -362,25 +362,17 @@ func (m *Module) CollectPlannerContext(now time.Time, planDate string, cfg store
 		}
 	}
 
-	// 7. Practice (cards + unsolved problems)
-	if eff.Practice {
-		if cards, err := m.st.ListPracticeCards("", "active"); err == nil {
-			ctx.PracticeCardsDue = len(cards)
+	// 7. Practice (cards left today + problems to solve or review)
+	if eff.Practice && m.Practice != nil {
+		at := nowLoc
+		if dayStart.After(at) {
+			at = dayStart // planning a later day
 		}
-		if probs, err := m.st.ListPracticeProblems(); err == nil {
-			for _, p := range probs {
-				if len(ctx.PracticeProblems) >= 5 {
-					break
-				}
-				title := p.TitleCN
-				if title == "" {
-					title = p.Title
-				}
-				ctx.PracticeProblems = append(ctx.PracticeProblems, practiceSummary{
-					Slug: p.Slug, Title: title, Difficulty: p.Difficulty,
-				})
-				ctx.ValidPracticeSlugs[p.Slug] = true
-			}
+		sum := m.Practice.PlannerSummary(at)
+		ctx.PracticeCardsDue = sum.CardsDue
+		for _, p := range sum.Problems {
+			ctx.PracticeProblems = append(ctx.PracticeProblems, practiceSummary(p))
+			ctx.ValidPracticeSlugs[p.Slug] = true
 		}
 	}
 
@@ -595,7 +587,7 @@ func (c *PlannerContext) RenderPromptContext() string {
 	if c.ActiveSources.Practice && (c.PracticeCardsDue > 0 || len(c.PracticeProblems) > 0) {
 		b.WriteString("## 学习 / 刷题与记忆卡片（source_kind=\"practice\"；引用练习题时 source_id=slug，复习记忆卡片时 source_id 留空）\n")
 		if c.PracticeCardsDue > 0 {
-			fmt.Fprintf(&b, "- 当前活跃待复习记忆卡片：%d 张\n", c.PracticeCardsDue)
+			fmt.Fprintf(&b, "- 今天待复习的记忆卡片：%d 张\n", c.PracticeCardsDue)
 		}
 		for _, p := range c.PracticeProblems {
 			fmt.Fprintf(&b, "- 练习题 [slug=%s] (%s): %s\n", p.Slug, p.Difficulty, p.Title)

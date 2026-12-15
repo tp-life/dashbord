@@ -202,3 +202,46 @@ func TestPracticeSync_FullSuite(t *testing.T) {
 		t.Fatalf("snapshot restore lost card: %+v %v", c2C, err)
 	}
 }
+
+// The AI review arrives after the attempt was saved (and possibly synced).
+func TestPracticeSync_AttemptReviewWrittenLater(t *testing.T) {
+	remote := syncer.NewMemoryBackend()
+	devA := newPracticeDevice(t, "dev-a", remote)
+	devB := newPracticeDevice(t, "dev-b", remote)
+	ctx := context.Background()
+	run := func(d *testDevice) {
+		t.Helper()
+		if _, err := d.eng.RunSync(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	review := func(d *testDevice, id string) string {
+		t.Helper()
+		a, err := d.st.GetPracticeAttempt(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.AIReview
+	}
+	att, err := devA.st.CreatePracticeAttempt(store.PracticeAttempt{Slug: "two-sum", Grade: "good", Code: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(devA)
+	run(devB)
+	if err := devA.st.SetPracticeAttemptReview(att.ID, "O(n)"); err != nil {
+		t.Fatal(err)
+	}
+	// Meanwhile B pushes a newer record that still has no review.
+	devB.st.RecordSyncChange(store.SyncModPractice, "attempt", att.ID, false)
+	run(devB)
+	run(devA)
+	if got := review(devA, att.ID); got != "O(n)" {
+		t.Fatalf("review wiped on A: %q", got)
+	}
+	run(devA)
+	run(devB)
+	if got := review(devB, att.ID); got != "O(n)" {
+		t.Fatalf("review missing on B: %q", got)
+	}
+}

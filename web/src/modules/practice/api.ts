@@ -211,6 +211,13 @@ export interface PracticeStats {
   total_card_revs: number;
 }
 
+export interface CatalogSyncStatus {
+  running: boolean;
+  done: number;
+  total: number;
+  error?: string;
+}
+
 export const practiceApi = {
   today: () => api.get<TodayPlan>('/practice/today'),
   stats: () => api.get<PracticeStats>('/practice/stats'),
@@ -226,7 +233,10 @@ export const practiceApi = {
     if (params?.show_paid) qs.set('show_paid', '1');
     return api.get<{ items: PracticeProblem[]; total: number }>(`/practice/problems?${qs}`);
   },
-  syncCatalog: (q?: string) => api.post<{ synced: number }>(`/practice/problems/sync-catalog${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  /** With a query: fetches the matches right away. Without: starts downloading the whole catalog. */
+  searchCatalog: (q: string) => api.post<{ synced: number }>(`/practice/problems/sync-catalog?q=${encodeURIComponent(q)}`),
+  startCatalogSync: () => api.post<CatalogSyncStatus>('/practice/problems/sync-catalog'),
+  catalogSyncStatus: () => api.get<CatalogSyncStatus>('/practice/problems/sync-catalog'),
   getProblem: (slug: string) =>
     api.get<{
       problem: PracticeProblem;
@@ -250,6 +260,7 @@ export const practiceApi = {
   formatGo: (slug: string, code: string) => api.post<{ code: string }>(`/practice/problems/${encodeURIComponent(slug)}/format`, { code }),
   createAttempt: (slug: string, body: Record<string, unknown>) =>
     api.post<PracticeAttempt>(`/practice/problems/${encodeURIComponent(slug)}/attempts`, body),
+  reviewAttempt: (id: string) => api.post<PracticeAttempt>(`/practice/attempts/${encodeURIComponent(id)}/review`),
   saveAttemptNote: (id: string) => api.post<{ note_id: string }>(`/practice/attempts/${encodeURIComponent(id)}/save-note`),
   hint: (slug: string, level: number, code: string) =>
     api.post<{ level: number; hint: string }>(`/practice/problems/${encodeURIComponent(slug)}/hint`, { level, code }),
@@ -259,8 +270,8 @@ export const practiceApi = {
     api.get<{ items: { slug: string; title: string; author: string; summary: string; upvotes: number; url: string }[]; error?: string }>(
       `/practice/problems/${encodeURIComponent(slug)}/community-solutions`,
     ),
-  askProblem: (slug: string, question: string, code: string) =>
-    api.post<{ answer: string }>(`/practice/problems/${encodeURIComponent(slug)}/ask`, { question, code }),
+  askProblem: (slug: string, question: string, code: string, history: { q: string; a: string }[]) =>
+    api.post<{ answer: string }>(`/practice/problems/${encodeURIComponent(slug)}/ask`, { question, code, history }),
 
   reviewQueue: () =>
     api.get<{

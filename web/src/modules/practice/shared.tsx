@@ -35,3 +35,6 @@ export function renderClozeFront(front: string, cloze: number, revealed: boolean
     return content
   })
 }
+
+/** Self-evaluation grades of a problem attempt. */
+export const GRADE_LABEL: Record<string, string> = { easy: '秒杀', good: '有卡顿', hard: '看了提示', again: '没做出' }

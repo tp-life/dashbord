@@ -407,6 +407,15 @@ func (s *Store) CreatePracticeAttempt(a PracticeAttempt) (*PracticeAttempt, erro
 	return &a, nil
 }
 
+// SetPracticeAttemptReview stores the AI review written after the attempt itself was saved.
+func (s *Store) SetPracticeAttemptReview(id, review string) error {
+	if _, err := s.db.Exec(`UPDATE practice_attempts SET ai_review=? WHERE id=?`, review, id); err != nil {
+		return err
+	}
+	s.RecordSyncChange(SyncModPractice, "attempt", id, false)
+	return nil
+}
+
 func (s *Store) DeletePracticeAttempt(id string) error {
 	if err := s.SyncDeletePracticeAttempt(id); err != nil {
 		return err

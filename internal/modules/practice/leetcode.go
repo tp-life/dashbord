@@ -33,6 +33,7 @@ type CommunitySolution struct {
 type LeetCodeClient struct {
 	httpClient *http.Client
 	endpoint   string
+	minGap     time.Duration // pause between requests
 	mu         sync.Mutex
 	lastReq    time.Time
 }
@@ -44,14 +45,15 @@ func NewLeetCodeClient(httpClient *http.Client) *LeetCodeClient {
 	return &LeetCodeClient{
 		httpClient: httpClient,
 		endpoint:   leetcodeGraphQLURL,
+		minGap:     400 * time.Millisecond,
 	}
 }
 
 func (c *LeetCodeClient) doGraphQL(ctx context.Context, query string, variables map[string]any, out any) error {
-	// Gentle rate-limiting (1 req / 400ms)
+	// Gentle rate-limiting (1 req / minGap)
 	c.mu.Lock()
-	if since := time.Since(c.lastReq); since < 400*time.Millisecond {
-		time.Sleep(400*time.Millisecond - since)
+	if since := time.Since(c.lastReq); since < c.minGap {
+		time.Sleep(c.minGap - since)
 	}
 	c.lastReq = time.Now()
 	c.mu.Unlock()
@@ -237,10 +239,11 @@ func (c *LeetCodeClient) FetchProblemDetail(ctx context.Context, slug string) (*
 	return prob, cache, nil
 }
 
-// FetchProblemList fetches a page of problems from leetcode.cn.
-func (c *LeetCodeClient) FetchProblemList(ctx context.Context, limit, skip int, search string) ([]store.PracticeProblem, error) {
+// FetchProblemList fetches a page of problems from leetcode.cn and the total number of matches.
+func (c *LeetCodeClient) FetchProblemList(ctx context.Context, limit, skip int, search string) ([]store.PracticeProblem, int, error) {
 	const q = `query problemsetQuestionList($categorySlug: String, $limit: Int, $skip: Int, $filters: QuestionListFilterInput) {
 		problemsetQuestionList(categorySlug: $categorySlug, limit: $limit, skip: $skip, filters: $filters) {
+			total
 			questions {
 				frontendQuestionId
 				title
@@ -259,6 +262,7 @@ func (c *LeetCodeClient) FetchProblemList(ctx context.Context, limit, skip int, 
 	var resp struct {
 		Data struct {
 			ProblemsetQuestionList struct {
+				Total     int `json:"total"`
 				Questions []struct {
 					FrontendID string `json:"frontendQuestionId"`
 					Title      string `json:"title"`
@@ -280,7 +284,7 @@ func (c *LeetCodeClient) FetchProblemList(ctx context.Context, limit, skip int, 
 		"skip":         skip,
 		"filters":      filters,
 	}, &resp); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var out []store.PracticeProblem
 	for _, q := range resp.Data.ProblemsetQuestionList.Questions {
@@ -302,7 +306,7 @@ func (c *LeetCodeClient) FetchProblemList(ctx context.Context, limit, skip int, 
 			PaidOnly:   q.PaidOnly,
 		})
 	}
-	return out, nil
+	return out, resp.Data.ProblemsetQuestionList.Total, nil
 }
 
 // FetchCommunitySolutions fetches top Go-tagged community solution articles from leetcode.cn.

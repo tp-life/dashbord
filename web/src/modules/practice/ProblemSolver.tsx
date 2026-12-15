@@ -17,6 +17,7 @@ import {
   Wand2,
 } from 'lucide-react'
 import DOMPurify from 'dompurify'
+import { GRADE_LABEL } from './shared'
 import { CodeEditor } from '../../components/CodeEditor'
 import { useShell } from '../../shell/context'
 import { CAP, useCapability, useFeatures } from '../../shell/features'
@@ -88,6 +89,8 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
   const [wantReview, setWantReview] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [lastSavedAttempt, setLastSavedAttempt] = useState<PracticeAttempt | null>(null)
+  const [reviewing, setReviewing] = useState(false)
+  const [reviewErr, setReviewErr] = useState('')
 
   const draftTimer = useRef<number | null>(null)
 
@@ -101,9 +104,14 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
     setShowAnswer(false)
     setElapsed(0)
     setLastSavedAttempt(null)
+    setReviewErr('')
+    setAskLog([])
+    setCommunity([])
+    let stale = false
     practiceApi
       .getProblem(slug)
       .then((res) => {
+        if (stale) return
         setProblem(res.problem)
         setHtml(res.html || '')
         setCode(res.draft_code || res.code_template || '')
@@ -114,8 +122,16 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
         setRunSupported(res.run_supported)
         setUnsupportedReason(res.unsupported_reason || '')
       })
-      .finally(() => setLoading(false))
-  }, [slug])
+      .catch((e: unknown) => {
+        if (!stale) notify(e instanceof Error ? e.message : '题目加载失败', true)
+      })
+      .finally(() => {
+        if (!stale) setLoading(false)
+      })
+    return () => {
+      stale = true
+    }
+  }, [slug, notify])
 
   useEffect(() => {
     const t = window.setInterval(() => setElapsed((s) => s + 1), 1000)
@@ -212,10 +228,11 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
     setAskInput('')
     setAsking(true)
     try {
-      const res = await practiceApi.askProblem(slug, q, code)
+      const res = await practiceApi.askProblem(slug, q, code, askLog)
       setAskLog((prev) => [...prev, { q, a: res.answer }])
     } catch (e: unknown) {
-      setAskLog((prev) => [...prev, { q, a: `请求失败：${e instanceof Error ? e.message : ''}` }])
+      setAskInput(q)
+      notify(e instanceof Error ? e.message : '提问失败', true)
     } finally {
       setAsking(false)
     }
@@ -246,17 +263,32 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
         code,
         duration_s: elapsed,
         notes,
-        want_ai_review: wantReview,
       })
       setLastSavedAttempt(saved)
       setAttempts((prev) => [...prev, saved])
       setEvalOpen(false)
       notify('已保存本次做题记录')
       onSolved?.()
+      if (wantReview && code.trim()) void requestReview(saved.id)
     } catch (e: unknown) {
       notify(e instanceof Error ? e.message : '提交记录失败', true)
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  // Runs after the attempt is saved, so a slow or failing model never blocks the record.
+  const requestReview = async (id: string) => {
+    setReviewing(true)
+    setReviewErr('')
+    try {
+      const done = await practiceApi.reviewAttempt(id)
+      setLastSavedAttempt((cur) => (cur?.id === id ? done : cur))
+      setAttempts((prev) => prev.map((a) => (a.id === id ? done : a)))
+    } catch (e: unknown) {
+      setReviewErr(e instanceof Error ? e.message : 'AI 点评失败')
+    } finally {
+      setReviewing(false)
     }
   }
 
@@ -459,7 +491,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
           {lastSavedAttempt && (
             <Card
               accent="ok"
-              title={`已记录本次做题（自评：${lastSavedAttempt.grade}）`}
+              title={`已记录本次做题（自评：${GRADE_LABEL[lastSavedAttempt.grade] || lastSavedAttempt.grade}）`}
               actions={
                 enabled('notes') ? (
                   <button type="button" onClick={() => saveAttemptToNote(lastSavedAttempt.id)} className="ui-btn ui-btn-sm">
@@ -470,8 +502,19 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
             >
               {lastSavedAttempt.ai_review ? (
                 <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-body">{lastSavedAttempt.ai_review}</div>
+              ) : reviewing ? (
+                <div className="flex items-center gap-2 text-[12px] text-muted">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在点评，可以先做别的…
+                </div>
               ) : (
-                <div className="text-[12px] text-muted">本次未启用 AI 点评。</div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted">
+                  <span>{reviewErr ? `点评失败：${reviewErr}` : '本次还没有 AI 点评。'}</span>
+                  {lastSavedAttempt.code.trim() && (
+                    <button type="button" onClick={() => void requestReview(lastSavedAttempt.id)} className="ui-btn ui-btn-sm">
+                      <Sparkles className="h-3.5 w-3.5" /> {reviewErr ? '重试' : 'AI 点评'}
+                    </button>
+                  )}
+                </div>
               )}
             </Card>
           )}

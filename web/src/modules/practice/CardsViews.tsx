@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { BookOpen, Check, CheckCircle2, Download, Layers, Pause, Play, Plus, Trash2, Upload } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { Dialog, Field } from '../../ui/forms'
@@ -388,40 +388,71 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
 
 // ---------------------------------------------------------------- Unified Review Queue
 
+const unitKey = (u: CardUnit) => `${u.card.id}:${u.cloze}`
+
 export function ReviewView({ rev, onOpenProblem, onReload }: { rev: number; onOpenProblem: (slug: string) => void; onReload: () => void }) {
+  const { notify } = useShell()
   const [filter, setFilter] = useState<'all' | 'problems' | 'cards'>('all')
   const [problems, setProblems] = useState<{ slug: string; frontend_id: string; title: string; title_cn: string; difficulty: string; overdue_days: number }[]>([])
   const [cards, setCards] = useState<CardUnit[]>([])
   const [revealed, setRevealed] = useState(false)
+  const [loadErr, setLoadErr] = useState('')
+  const [rating, setRating] = useState(false)
+  const ratingRef = useRef(false) // blocks a second key press before the state update lands
+  const currentRef = useRef('') // unit on screen, which a background refresh must not replace
+  const seq = useRef(0) // drops queue responses that are older than the last rating
 
   const load = useCallback(() => {
+    const mine = ++seq.current
     practiceApi
       .reviewQueue()
       .then((r) => {
+        if (mine !== seq.current) return
+        const next = r.cards || []
+        const at = next.findIndex((u) => unitKey(u) === currentRef.current)
+        if (at > 0) next.unshift(...next.splice(at, 1))
         setProblems(r.problems || [])
-        setCards(r.cards || [])
-        setRevealed(false)
+        setCards(next)
+        setLoadErr('')
+        if (at < 0) setRevealed(false)
       })
-      .catch(() => {})
+      .catch((e: unknown) => {
+        if (mine === seq.current) setLoadErr(e instanceof Error ? e.message : '加载失败')
+      })
   }, [])
   useEffect(load, [load, rev])
 
   const activeCard = cards[0]
+  currentRef.current = activeCard ? unitKey(activeCard) : ''
 
   const rateCard = useCallback(
     async (grade: 'again' | 'hard' | 'good' | 'easy') => {
-      if (!activeCard) return
-      await practiceApi.reviewCard(activeCard.card.id, activeCard.cloze, grade)
-      setCards((prev) => prev.slice(1))
-      setRevealed(false)
-      onReload()
+      if (!activeCard || ratingRef.current) return
+      ratingRef.current = true
+      setRating(true)
+      seq.current++
+      try {
+        await practiceApi.reviewCard(activeCard.card.id, activeCard.cloze, grade)
+        const done = unitKey(activeCard)
+        seq.current++
+        currentRef.current = ''
+        setCards((prev) => prev.filter((u) => unitKey(u) !== done))
+        setRevealed(false)
+        onReload()
+      } catch (e: unknown) {
+        notify(`评分没有保存，请重试：${e instanceof Error ? e.message : '网络错误'}`, true)
+      } finally {
+        ratingRef.current = false
+        setRating(false)
+      }
     },
-    [activeCard, onReload],
+    [activeCard, onReload, notify],
   )
 
   useEffect(() => {
     if (!activeCard || filter === 'problems') return
     const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
       if (e.code === 'Space') {
         e.preventDefault()
@@ -502,8 +533,9 @@ export function ReviewView({ rev, onOpenProblem, onReload }: { rev: number; onOp
                     <button
                       key={b.g}
                       type="button"
+                      disabled={rating}
                       onClick={() => void rateCard(b.g)}
-                      className={`flex h-10 items-center justify-center gap-2 rounded-lg border text-[13px] font-medium active:scale-[0.97] ${b.cls}`}
+                      className={`flex h-10 items-center justify-center gap-2 rounded-lg border text-[13px] font-medium active:scale-[0.97] disabled:opacity-60 ${b.cls}`}
                     >
                       <kbd className="ui-kbd">{b.key}</kbd>
                       <span>{b.label}</span>
@@ -512,6 +544,17 @@ export function ReviewView({ rev, onOpenProblem, onReload }: { rev: number; onOp
                 </div>
               )}
             </div>
+          ) : loadErr ? (
+            <EmptyState
+              icon={Layers}
+              title="复习队列加载失败"
+              description={loadErr}
+              action={
+                <button type="button" onClick={load} className="ui-btn">
+                  重试
+                </button>
+              }
+            />
           ) : (
             <EmptyState icon={CheckCircle2} title="今日知识卡片已全部复习完成" description="干得漂亮，明天会按记忆曲线继续安排到期卡片。" />
           )}

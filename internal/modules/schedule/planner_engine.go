@@ -537,7 +537,7 @@ func (m *Module) generateRuleFallbackPlan(pctx *PlannerContext) store.DailyPlan 
 			score: 24,
 			item: store.DailyPlanItem{
 				ID:         uuid.NewString(),
-				Title:      fmt.Sprintf("复习学习记忆卡片（当前 %d 张活跃）", pctx.PracticeCardsDue),
+				Title:      fmt.Sprintf("复习学习记忆卡片（%d 张待复习）", pctx.PracticeCardsDue),
 				EstMinutes: 15,
 				Reason:     "保持艾宾浩斯复习节奏",
 				SourceKind: "practice",

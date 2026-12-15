@@ -48,6 +48,8 @@ type Module struct {
 	External ExternalSource
 	// AI powers daily planning, "What Now", goal breakdown, and incremental note memory; optional.
 	AI PlannerLLM
+	// Practice reports what is due in 学习 (that module imports this one, hence the interface); optional.
+	Practice PracticeSource
 	// NoteDecryptor attempts password decryption of locked notes for AI memory; optional.
 	NoteDecryptor func(noteID string, lock *store.NoteLock, password string) (string, error)
 	// FeatureEnabled checks whether an optional Dashbord module is enabled on this device; nil = all enabled.
@@ -66,6 +68,24 @@ type Module struct {
 	stopMu         sync.Mutex
 	stop           chan struct{}
 	done           chan struct{}
+}
+
+// PracticeSource is implemented by the 学习 module.
+type PracticeSource interface {
+	PlannerSummary(now time.Time) PracticeSummary
+}
+
+// PracticeSummary is what 学习 has waiting on a given day.
+type PracticeSummary struct {
+	CardsDue int
+	Problems []PracticeProblemRef
+}
+
+// PracticeProblemRef names one problem to solve or review.
+type PracticeProblemRef struct {
+	Slug       string
+	Title      string
+	Difficulty string
 }
 
 // New creates the module; call Start to run the reminder loop.

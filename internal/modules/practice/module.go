@@ -7,13 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"math"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"dashbord/internal/ai"
@@ -41,6 +42,11 @@ type Module struct {
 	LC      *LeetCodeClient
 	DataDir string
 	Now     func() time.Time
+
+	catalogMu sync.Mutex
+	catalog   CatalogSyncStatus
+	stop      context.CancelFunc // ends background work on Close
+	ctx       context.Context
 }
 
 func New(st *store.Store, bus *events.Bus, aiSvc *ai.Service, noteSink NoteSink, dataDir string) *Module {
@@ -53,12 +59,34 @@ func New(st *store.Store, bus *events.Bus, aiSvc *ai.Service, noteSink NoteSink,
 		DataDir: dataDir,
 		Now:     time.Now,
 	}
+	m.ctx, m.stop = context.WithCancel(context.Background())
 	m.seedBuiltins()
 	return m
 }
 
-func (m *Module) ID() string   { return "practice" }
-func (m *Module) Close() error { return nil }
+func (m *Module) ID() string { return "practice" }
+func (m *Module) Close() error {
+	m.stop()
+	return nil
+}
+
+// aiReady reports whether an AI model is configured (the service itself always exists in the app).
+func (m *Module) aiReady() bool { return m.AI != nil && m.AI.Configured() }
+
+func truncateRunes(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
+
+// statementText is the plain-text statement given to the AI, cut to a bounded length.
+func statementText(c *store.PracticeContentCache, limit int) string {
+	if c == nil {
+		return ""
+	}
+	return truncateRunes(strings.TrimSpace(html.UnescapeString(htmlTagRe.ReplaceAllString(c.HTML, ""))), limit)
+}
 
 func (m *Module) now() time.Time {
 	if m.Now != nil {
@@ -195,6 +223,7 @@ func (m *Module) Mount(r chi.Router) {
 		// Problems & Catalog
 		r.Get("/problems", m.handleListProblems)
 		r.Post("/problems/sync-catalog", m.handleSyncCatalog)
+		r.Get("/problems/sync-catalog", m.handleCatalogStatus)
 		r.Get("/problems/{slug}", m.handleGetProblem)
 		r.Put("/problems/{slug}/draft", m.handleSaveDraft)
 		r.Put("/problems/{slug}/flags", m.handleSaveFlags)
@@ -203,6 +232,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/problems/{slug}/check", m.handleCheckGo)
 		r.Post("/problems/{slug}/attempts", m.handleCreateAttempt)
 		r.Delete("/attempts/{id}", m.handleDeleteAttempt)
+		r.Post("/attempts/{id}/review", m.handleReviewAttempt)
 		r.Post("/attempts/{id}/save-note", m.handleSaveAttemptNote)
 		r.Post("/problems/{slug}/hint", m.handleHint)
 		r.Post("/problems/{slug}/answer", m.handleGetOrGenAnswer)
@@ -271,6 +301,10 @@ type TodayPlan struct {
 
 func (m *Module) problemSchedules() map[string]ScheduleState {
 	attempts, _ := m.Store.ListPracticeAttempts("")
+	return schedulesOf(attempts)
+}
+
+func schedulesOf(attempts []store.PracticeAttempt) map[string]ScheduleState {
 	bySlug := map[string][]ReviewEvent{}
 	for _, a := range attempts {
 		bySlug[a.Slug] = append(bySlug[a.Slug], ReviewEvent{ID: a.ID, At: a.FinishedAt, Grade: a.Grade})
@@ -290,7 +324,24 @@ type CardUnit struct {
 	OverdueDays int                `json:"overdue_days"`
 }
 
-func (m *Module) cardReviewUnits(now time.Time) (due []CardUnit, newUnits []CardUnit) {
+// dailyCardQueue is what is left to review today: due cards first, then new ones, within the
+// daily limits. Cards already reviewed today use up the limits, so the queue shrinks to zero.
+func (m *Module) dailyCardQueue(now time.Time) []CardUnit {
+	cfg, _ := m.Store.GetPracticeSettings()
+	due, fresh, newToday, seenToday := m.cardReviewUnits(now)
+	if left := max(0, cfg.DailyNewCards-newToday); len(fresh) > left {
+		fresh = fresh[:left]
+	}
+	queue := append(due, fresh...)
+	if left := max(0, cfg.DailyMaxReviews-seenToday); len(queue) > left {
+		queue = queue[:left]
+	}
+	return queue
+}
+
+// cardReviewUnits returns the due and the never-reviewed card units, plus how many units were
+// learned for the first time today and how many were reviewed today at all.
+func (m *Module) cardReviewUnits(now time.Time) (due, newUnits []CardUnit, newToday, seenToday int) {
 	decks, _ := m.Store.ListPracticeDecks()
 	suspendedDecks := map[string]bool{}
 	for _, d := range decks {
@@ -308,6 +359,16 @@ func (m *Module) cardReviewUnits(now time.Time) (due []CardUnit, newUnits []Card
 	for _, r := range reviews {
 		k := key{r.CardID, r.Cloze}
 		byKey[k] = append(byKey[k], ReviewEvent{ID: r.ID, At: r.ReviewedAt, Grade: r.Grade})
+	}
+	today := calendarDay(now, now.Location())
+	for _, evs := range byKey { // oldest review first
+		if calendarDay(evs[len(evs)-1].At, now.Location()) != today {
+			continue
+		}
+		seenToday++
+		if calendarDay(evs[0].At, now.Location()) == today {
+			newToday++
+		}
 	}
 	for _, c := range cards {
 		if suspendedDecks[c.DeckID] {
@@ -357,40 +418,36 @@ func (m *Module) cardReviewUnits(now time.Time) (due []CardUnit, newUnits []Card
 		}
 		return newUnits[i].Cloze < newUnits[j].Cloze
 	})
-	return due, newUnits
+	return due, newUnits, newToday, seenToday
 }
 
 func (m *Module) countDue(now time.Time) (int, int) {
-	cfg, _ := m.Store.GetPracticeSettings()
 	scheds := m.problemSchedules()
-	flagsList, _ := m.Store.ListPracticeProblemFlags()
-	skip := map[string]bool{}
-	for _, f := range flagsList {
-		if f.Suspended || f.Mastered {
-			skip[f.Slug] = true
-		}
-	}
+	skip := m.skippedSlugs()
 	dueProbs := 0
 	for slug, st := range scheds {
 		if !skip[slug] && st.IsDue(now) {
 			dueProbs++
 		}
 	}
-	dueCards, newCards := m.cardReviewUnits(now)
-	cardCount := len(dueCards)
-	if len(newCards) > cfg.DailyNewCards {
-		cardCount += cfg.DailyNewCards
-	} else {
-		cardCount += len(newCards)
+	return dueProbs, len(m.dailyCardQueue(now))
+}
+
+// skippedSlugs are the problems taken out of the schedule (suspended or mastered).
+func (m *Module) skippedSlugs() map[string]bool {
+	flags, _ := m.Store.ListPracticeProblemFlags()
+	skip := map[string]bool{}
+	for _, f := range flags {
+		if f.Suspended || f.Mastered {
+			skip[f.Slug] = true
+		}
 	}
-	if cardCount > cfg.DailyMaxReviews {
-		cardCount = cfg.DailyMaxReviews
-	}
-	return dueProbs, cardCount
+	return skip
 }
 
 // buildTodayPlan deterministically selects daily problems from date + synced data
-// so two offline devices pick the exact same Today list.
+// so two offline devices pick the exact same Today list. Problems are chosen from the records
+// before today; today's attempts only mark items done, so the list does not change while working.
 func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 	dateStr := now.Format("2006-01-02")
 	cfg, _ := m.Store.GetPracticeSettings()
@@ -400,19 +457,21 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 		probMap[p.Slug] = p
 	}
 	attempts, _ := m.Store.ListPracticeAttempts("")
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	doneTodaySet := map[string]bool{}
+	var earlier []store.PracticeAttempt
 	for _, a := range attempts {
-		if a.FinishedAt.In(now.Location()).Format("2006-01-02") == dateStr {
+		if a.FinishedAt.Before(dayStart) {
+			earlier = append(earlier, a)
+		} else {
 			doneTodaySet[a.Slug] = true
 		}
 	}
-	scheds := m.problemSchedules()
-	flagsList, _ := m.Store.ListPracticeProblemFlags()
-	skip := map[string]bool{}
-	for _, f := range flagsList {
-		if f.Suspended || f.Mastered {
-			skip[f.Slug] = true
-		}
+	current := schedulesOf(attempts)
+	scheds := schedulesOf(earlier)
+	skip := m.skippedSlugs()
+	for slug := range doneTodaySet {
+		delete(skip, slug) // marking a problem mastered after solving it must not undo today's progress
 	}
 
 	picked := map[string]bool{}
@@ -436,18 +495,12 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 			Reason:      reason,
 			OverdueDays: overdue,
 			DoneToday:   doneTodaySet[slug],
-			Schedule:    scheds[slug],
+			Schedule:    current[slug],
 		})
 	}
 
-	// Slot 1: Deterministic daily problem (using date hash over non-paid catalog).
-	var freePool []store.PracticeProblem
-	for _, p := range problems {
-		if !p.PaidOnly {
-			freePool = append(freePool, p)
-		}
-	}
-	sort.Slice(freePool, func(i, j int) bool { return freePool[i].Slug < freePool[j].Slug })
+	// Slot 1: Deterministic daily problem (using date hash over the recommendation pool).
+	freePool := m.recommendPool(problems)
 	if len(freePool) > 0 {
 		idx := deterministicIndex("daily:"+dateStr, len(freePool))
 		addItem(freePool[idx].Slug, "daily", 0)
@@ -480,8 +533,8 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 
 	// Remaining slots: pick unattempted problems from weakest tags + interview weak tags + difficulty preference.
 	if len(items) < cfg.DailyCount && len(freePool) > 0 {
-		weakBoost := m.interviewWeakTagSet()
-		tagScores := m.computeTagMastery(problems, attempts, now)
+		weakBoost := m.interviewWeakTagSet(dayStart)
+		tagScores := m.computeTagMastery(problems, earlier, dayStart)
 		tagScoreMap := map[string]float64{}
 		for _, ts := range tagScores {
 			tagScoreMap[ts.Tag] = ts.Score
@@ -541,6 +594,34 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 	}
 }
 
+// recommendPool is what daily picks choose from: free problems that are on some list. The rest of a
+// downloaded catalog is left out: it is mostly obscure, and it differs between devices (the catalog
+// is not synced), which would give every device another plan.
+func (m *Module) recommendPool(problems []store.PracticeProblem) []store.PracticeProblem {
+	lists, _ := m.Store.ListPracticeLists(false)
+	listed := map[string]bool{}
+	for _, l := range lists {
+		for _, slug := range l.Slugs {
+			listed[slug] = true
+		}
+	}
+	var pool, free []store.PracticeProblem
+	for _, p := range problems {
+		if p.PaidOnly {
+			continue
+		}
+		free = append(free, p)
+		if listed[p.Slug] {
+			pool = append(pool, p)
+		}
+	}
+	if len(pool) == 0 {
+		pool = free
+	}
+	sort.Slice(pool, func(i, j int) bool { return pool[i].Slug < pool[j].Slug })
+	return pool
+}
+
 func deterministicHash(seed string) uint64 {
 	sum := sha256.Sum256([]byte(seed))
 	return binary.BigEndian.Uint64(sum[:8])
@@ -566,10 +647,14 @@ func matchesDiffPref(diff, pref string) bool {
 	}
 }
 
-func (m *Module) interviewWeakTagSet() map[string]bool {
+// interviewWeakTagSet collects the weak tags of interviews finished in the 30 days before asOf.
+func (m *Module) interviewWeakTagSet(asOf time.Time) map[string]bool {
 	ivs, _ := m.Store.ListPracticeInterviews()
 	out := map[string]bool{}
 	for _, iv := range ivs {
+		if iv.FinishedAt == nil || iv.FinishedAt.After(asOf) || asOf.Sub(*iv.FinishedAt) > 30*24*time.Hour {
+			continue
+		}
 		for _, t := range iv.WeakTags {
 			if t = strings.TrimSpace(t); t != "" {
 				out[t] = true
@@ -798,19 +883,73 @@ func (m *Module) handleListProblems(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": out, "total": len(out)})
 }
 
+// CatalogSyncStatus is the progress of the background catalog download. It only describes this
+// process, and the catalog itself is a regenerable cache, so neither is synced between devices.
+type CatalogSyncStatus struct {
+	Running bool   `json:"running"`
+	Done    int    `json:"done"`
+	Total   int    `json:"total"`
+	Error   string `json:"error,omitempty"`
+}
+
+const catalogPageSize = 100
+
+// handleSyncCatalog fetches the matches of a search right away, or starts downloading the whole
+// catalog in the background.
 func (m *Module) handleSyncCatalog(w http.ResponseWriter, r *http.Request) {
-	search := strings.TrimSpace(r.URL.Query().Get("q"))
-	list, err := m.LC.FetchProblemList(r.Context(), 50, 0, search)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "拉取力扣题库失败（已保留内置题库）: " + err.Error()})
+	if search := strings.TrimSpace(r.URL.Query().Get("q")); search != "" {
+		list, _, err := m.LC.FetchProblemList(r.Context(), catalogPageSize, 0, search)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "拉取力扣题库失败（已保留本地题库）: " + err.Error()})
+			return
+		}
+		if err := m.Store.UpsertPracticeProblems(list); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		m.emitChanged()
+		writeJSON(w, http.StatusOK, map[string]any{"synced": len(list)})
 		return
 	}
-	if err := m.Store.UpsertPracticeProblems(list); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
+	m.catalogMu.Lock()
+	if !m.catalog.Running {
+		m.catalog = CatalogSyncStatus{Running: true}
+		go m.syncCatalog()
 	}
+	st := m.catalog
+	m.catalogMu.Unlock()
+	writeJSON(w, http.StatusAccepted, st)
+}
+
+func (m *Module) handleCatalogStatus(w http.ResponseWriter, _ *http.Request) {
+	m.catalogMu.Lock()
+	defer m.catalogMu.Unlock()
+	writeJSON(w, http.StatusOK, m.catalog)
+}
+
+func (m *Module) syncCatalog() {
+	done, errText := 0, ""
+	for {
+		list, total, err := m.LC.FetchProblemList(m.ctx, catalogPageSize, done, "")
+		if err == nil {
+			err = m.Store.UpsertPracticeProblems(list)
+		}
+		if err != nil {
+			errText = "拉取力扣题库失败（已保留拉到的题目）: " + err.Error()
+			break
+		}
+		done += len(list)
+		m.catalogMu.Lock()
+		m.catalog.Done, m.catalog.Total = done, total
+		m.catalogMu.Unlock()
+		if len(list) == 0 || done >= total {
+			break
+		}
+	}
+	m.catalogMu.Lock()
+	m.catalog.Running, m.catalog.Error = false, errText
+	m.catalogMu.Unlock()
 	m.emitChanged()
-	writeJSON(w, http.StatusOK, map[string]any{"synced": len(list)})
 }
 
 func (m *Module) loadProblemContent(ctx context.Context, slug string) (*store.PracticeProblem, *store.PracticeContentCache, []TestCase) {
@@ -1040,26 +1179,12 @@ func (m *Module) handleCreateAttempt(w http.ResponseWriter, r *http.Request) {
 		Code       string `json:"code"`
 		DurationS  int    `json:"duration_s"`
 		Notes      string `json:"notes"`
-		WantReview bool   `json:"want_ai_review"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	grade := EnforceGradeCap(body.Grade, body.HintsUsed, body.UsedAnswer)
-
-	aiReview := ""
-	if body.WantReview && m.AI != nil && strings.TrimSpace(body.Code) != "" {
-		prob, _, _ := m.loadProblemContent(r.Context(), slug)
-		prompt := fmt.Sprintf("题目：%s (%s)\n难度：%s\n用户 Go 代码：\n```go\n%s\n```\n自评：%s（提示级别：%d，看过答案：%v）\n\n请用中文简明点评：1. 时间与空间复杂度是否最优；2. 遗漏的边界情况；3. Go 写法改进建议；4. 面试官常见追问。",
-			prob.TitleCN, prob.Slug, prob.Difficulty, body.Code, grade, body.HintsUsed, body.UsedAnswer)
-		if res, err := m.AI.Stream(r.Context(), ai.Request{
-			System:   "你是资深 Go 算法面试官，点评客观精炼。",
-			Messages: []ai.Message{{Role: "user", Content: prompt}},
-		}, nil); err == nil {
-			aiReview = res.Text
-		}
-	}
 
 	att, err := m.Store.CreatePracticeAttempt(store.PracticeAttempt{
 		Slug:       slug,
@@ -1071,12 +1196,47 @@ func (m *Module) handleCreateAttempt(w http.ResponseWriter, r *http.Request) {
 		Code:       body.Code,
 		DurationS:  body.DurationS,
 		Notes:      body.Notes,
-		AIReview:   aiReview,
+		FinishedAt: m.now().UTC(),
 	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	m.emitChanged()
+	writeJSON(w, http.StatusOK, att)
+}
+
+// handleReviewAttempt writes the AI review of an already saved attempt.
+func (m *Module) handleReviewAttempt(w http.ResponseWriter, r *http.Request) {
+	if !m.aiReady() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未配置 AI 服务"})
+		return
+	}
+	att, err := m.Store.GetPracticeAttempt(chi.URLParam(r, "id"))
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "记录不存在"})
+		return
+	}
+	if strings.TrimSpace(att.Code) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "本次记录没有代码，无法点评"})
+		return
+	}
+	prob, cached, _ := m.loadProblemContent(r.Context(), att.Slug)
+	prompt := fmt.Sprintf("题目：%s (%s)\n难度：%s\n题面：%s\n用户 Go 代码：\n```go\n%s\n```\n自评：%s（提示级别：%d，看过答案：%v）\n\n请用中文简明点评：1. 时间与空间复杂度是否最优；2. 遗漏的边界情况；3. Go 写法改进建议；4. 面试官常见追问。",
+		prob.TitleCN, prob.Slug, prob.Difficulty, statementText(cached, 2500), att.Code, att.Grade, att.HintsUsed, att.UsedAnswer)
+	res, err := m.AI.Stream(r.Context(), ai.Request{
+		System:   "你是资深 Go 算法面试官，点评客观精炼。",
+		Messages: []ai.Message{{Role: "user", Content: prompt}},
+	}, nil)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := m.Store.SetPracticeAttemptReview(att.ID, res.Text); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	att.AIReview = res.Text
 	m.emitChanged()
 	writeJSON(w, http.StatusOK, att)
 }
@@ -1135,7 +1295,7 @@ func (m *Module) handleSaveAttemptNote(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleHint(w http.ResponseWriter, r *http.Request) {
-	if m.AI == nil {
+	if !m.aiReady() {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未配置 AI 服务"})
 		return
 	}
@@ -1154,13 +1314,7 @@ func (m *Module) handleHint(w http.ResponseWriter, r *http.Request) {
 		2: "第 2 级（关键数据结构与算法）：指出核心数据结构/状态转移方向，但不要给出完整代码。",
 		3: "第 3 级（伪代码）：给出清晰的分步伪代码与复杂度分析，不要直接贴完整可运行 Go 代码。",
 	}[body.Level]
-	stmt := ""
-	if cached != nil {
-		stmt = htmlTagRe.ReplaceAllString(cached.HTML, "")
-		if len(stmt) > 2500 {
-			stmt = stmt[:2500]
-		}
-	}
+	stmt := statementText(cached, 2500)
 	prompt := fmt.Sprintf("题目：%s (%s)\n题面：%s\n当前代码：\n```go\n%s\n```\n请给出%s", prob.TitleCN, slug, stmt, body.Code, levelDesc)
 	res, err := m.AI.Stream(r.Context(), ai.Request{
 		System:   "你是算法教练，严格控制提示剧透程度。",
@@ -1182,7 +1336,7 @@ func (m *Module) handleGetOrGenAnswer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if m.AI == nil {
+	if !m.aiReady() {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未配置 AI 服务"})
 		return
 	}
@@ -1195,10 +1349,7 @@ func (m *Module) handleGetOrGenAnswer(w http.ResponseWriter, r *http.Request) {
 			metaStr = cached.MetaJSON
 		}
 		tpl = cached.CodeTemplate
-		stmt = htmlTagRe.ReplaceAllString(cached.HTML, "")
-		if len(stmt) > 3000 {
-			stmt = stmt[:3000]
-		}
+		stmt = statementText(cached, 3000)
 	}
 
 	genOnce := func(feedback string) (approach, code, model string, err error) {
@@ -1342,7 +1493,7 @@ func (m *Module) handleCommunitySolutions(w http.ResponseWriter, r *http.Request
 }
 
 func (m *Module) handleAskProblem(w http.ResponseWriter, r *http.Request) {
-	if m.AI == nil {
+	if !m.aiReady() {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未配置 AI 服务"})
 		return
 	}
@@ -1350,16 +1501,30 @@ func (m *Module) handleAskProblem(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Question string `json:"question"`
 		Code     string `json:"code"`
+		History  []struct {
+			Q string `json:"q"`
+			A string `json:"a"`
+		} `json:"history"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Question) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "问题不能为空"})
 		return
 	}
-	prob, _, _ := m.loadProblemContent(r.Context(), slug)
-	prompt := fmt.Sprintf("题目：%s (%s)\n当前代码：\n```go\n%s\n```\n用户提问：%s", prob.TitleCN, slug, body.Code, body.Question)
+	prob, cached, _ := m.loadProblemContent(r.Context(), slug)
+	if n := len(body.History); n > 6 {
+		body.History = body.History[n-6:]
+	}
+	var msgs []ai.Message
+	for _, h := range body.History {
+		if strings.TrimSpace(h.Q) != "" && strings.TrimSpace(h.A) != "" {
+			msgs = append(msgs, ai.Message{Role: "user", Content: h.Q}, ai.Message{Role: "assistant", Content: h.A})
+		}
+	}
+	msgs = append(msgs, ai.Message{Role: "user", Content: fmt.Sprintf("我当前的代码：\n```go\n%s\n```\n提问：%s", body.Code, body.Question)})
 	res, err := m.AI.Stream(r.Context(), ai.Request{
-		System:   "你是耐心的 Go 算法导师，直接、清晰地回答用户对本题的疑问。",
-		Messages: []ai.Message{{Role: "user", Content: prompt}},
+		System: fmt.Sprintf("你是耐心的 Go 算法导师，直接、清晰地回答用户对本题的疑问。\n\n题目：%s (%s)\n题面：%s",
+			prob.TitleCN, slug, statementText(cached, 2500)),
+		Messages: msgs,
 	}, nil)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
@@ -1370,15 +1535,8 @@ func (m *Module) handleAskProblem(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleReviewQueue(w http.ResponseWriter, r *http.Request) {
 	now := m.now()
-	cfg, _ := m.Store.GetPracticeSettings()
 	scheds := m.problemSchedules()
-	flagsList, _ := m.Store.ListPracticeProblemFlags()
-	skip := map[string]bool{}
-	for _, f := range flagsList {
-		if f.Suspended || f.Mastered {
-			skip[f.Slug] = true
-		}
-	}
+	skip := m.skippedSlugs()
 	problems, _ := m.Store.ListPracticeProblems()
 	probMap := map[string]store.PracticeProblem{}
 	for _, p := range problems {
@@ -1420,18 +1578,9 @@ func (m *Module) handleReviewQueue(w http.ResponseWriter, r *http.Request) {
 		return dueProbs[i].Slug < dueProbs[j].Slug
 	})
 
-	dueCards, newCards := m.cardReviewUnits(now)
-	if len(newCards) > cfg.DailyNewCards {
-		newCards = newCards[:cfg.DailyNewCards]
-	}
-	cardsQueue := append(dueCards, newCards...)
-	if len(cardsQueue) > cfg.DailyMaxReviews {
-		cardsQueue = cardsQueue[:cfg.DailyMaxReviews]
-	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
 		"problems": dueProbs,
-		"cards":    cardsQueue,
+		"cards":    m.dailyCardQueue(now),
 	})
 }
 
@@ -2039,39 +2188,39 @@ func (m *Module) handleInterviewMessage(w http.ResponseWriter, r *http.Request) 
 	if strings.TrimSpace(body.Code) != "" {
 		userText += "\n\n```go\n" + body.Code + "\n```"
 	}
-	userMsg, _ := m.Store.AddInterviewMessage(store.InterviewMessage{
-		InterviewID: iv.ID,
-		Role:        "user",
-		Content:     userText,
-	})
+	sentAt := time.Now().UTC()
 
 	reply := "（未配置 AI 服务，已记录你的回答）"
-	if m.AI != nil {
-		msgs, _ := m.Store.ListInterviewMessages(iv.ID)
-		aiMsgs := make([]ai.Message, 0, len(msgs))
-		for _, mm := range msgs {
+	if m.aiReady() {
+		aiMsgs := make([]ai.Message, 0, len(iv.Messages)+1)
+		for _, mm := range iv.Messages {
 			if mm.Role == "user" || mm.Role == "assistant" {
 				aiMsgs = append(aiMsgs, ai.Message{Role: mm.Role, Content: mm.Content})
 			}
 		}
+		aiMsgs = append(aiMsgs, ai.Message{Role: "user", Content: userText})
 		sysPrompt := fmt.Sprintf("你是严谨友好的 Go 资深算法面试官。当前题目：%s。请结合候选人的回答和代码进行专业追问（复杂度、边界条件、并发/内存优化或变体），不要直接给出完整答案。", iv.Topic)
 		if iv.Kind == "design" {
 			sysPrompt = fmt.Sprintf("你是资深架构师系统设计面试官。题目：%s。当前阶段：%s（全部阶段：%s）。请根据候选人回答追问关键权衡（瓶颈、数据一致性、容错、扩展性），并在合适时引导进入下一阶段；鼓励候选人用 Mermaid 画架构图。", iv.Topic, iv.Stage, strings.Join(designStages, "→"))
 		}
-		if res, err := m.AI.Stream(r.Context(), ai.Request{
-			System:   sysPrompt,
-			Messages: aiMsgs,
-		}, nil); err == nil {
-			reply = res.Text
-		} else {
-			reply = "AI 回复失败：" + err.Error()
+		res, err := m.AI.Stream(r.Context(), ai.Request{System: sysPrompt, Messages: aiMsgs}, nil)
+		if err != nil {
+			// Nothing is stored, so the candidate can simply send the same answer again.
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "面试官没有回复，请重试：" + err.Error()})
+			return
 		}
+		reply = res.Text
 	}
-	aiMsg, _ := m.Store.AddInterviewMessage(store.InterviewMessage{
-		InterviewID: iv.ID,
-		Role:        "assistant",
-		Content:     reply,
-	})
+	userMsg, err := m.Store.AddInterviewMessage(store.InterviewMessage{InterviewID: iv.ID, Role: "user", Content: userText, CreatedAt: sentAt})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	aiMsg, err := m.Store.AddInterviewMessage(store.InterviewMessage{InterviewID: iv.ID, Role: "assistant", Content: reply})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
 	m.emitChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"user_message": userMsg, "assistant_message": aiMsg})
 }
@@ -2089,7 +2238,7 @@ func (m *Module) handleFinishInterview(w http.ResponseWriter, r *http.Request) {
 
 	// Generate evaluation report + weak tags + pending flashcards
 	var createdCards []store.PracticeCard
-	if m.AI != nil && len(iv.Messages) > 0 {
+	if m.aiReady() && len(iv.Messages) > 0 {
 		var transcript strings.Builder
 		for _, mm := range iv.Messages {
 			transcript.WriteString(mm.Role + ": " + mm.Content + "\n\n")
@@ -2097,6 +2246,16 @@ func (m *Module) handleFinishInterview(w http.ResponseWriter, r *http.Request) {
 		dims := "沟通、思路、编码、测试、复杂度分析"
 		if iv.Kind == "design" {
 			dims = "需求澄清、容量估算、数据模型、架构权衡、高可用与深挖"
+		}
+		tagRule := ""
+		catalogTags := m.catalogTags()
+		if iv.Kind == "algo" {
+			names := make([]string, 0, len(catalogTags))
+			for t := range catalogTags {
+				names = append(names, t)
+			}
+			sort.Strings(names)
+			tagRule = "weak_tags 只能从以下标签中选：" + strings.Join(names, "、") + "\n"
 		}
 		prompt := fmt.Sprintf(`请根据以下模拟面试对话生成一份复盘报告。
 类型：%s，题目：%s
@@ -2110,48 +2269,59 @@ func (m *Module) handleFinishInterview(w http.ResponseWriter, r *http.Request) {
   "cards": [{"kind":"qa","front":"针对本次遗漏点的复习问题","back":"答案要点","tags":["面试复盘"]}]
 }
 
-对话记录：
-%s`, iv.Kind, iv.Topic, dims, transcript.String())
-		if res, err := m.AI.Stream(r.Context(), ai.Request{
+%s对话记录：
+%s`, iv.Kind, iv.Topic, dims, tagRule, transcript.String())
+		res, err := m.AI.Stream(r.Context(), ai.Request{
 			System:   "你是面试评估专家，严格输出合法 JSON。",
 			Messages: []ai.Message{{Role: "user", Content: prompt}},
-		}, nil); err == nil {
-			s := strings.TrimSpace(res.Text)
-			if i := strings.Index(s, "{"); i >= 0 {
-				if j := strings.LastIndex(s, "}"); j > i {
-					s = s[i : j+1]
-				}
+		}, nil)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "生成复盘失败，面试仍在进行中，可稍后重试：" + err.Error()})
+			return
+		}
+		s := strings.TrimSpace(res.Text)
+		if i := strings.Index(s, "{"); i >= 0 {
+			if j := strings.LastIndex(s, "}"); j > i {
+				s = s[i : j+1]
 			}
-			var parsed struct {
-				Scores   map[string]int `json:"scores"`
-				WeakTags []string       `json:"weak_tags"`
-				ReportMD string         `json:"report_md"`
-				Cards    []ParsedCard   `json:"cards"`
+		}
+		var parsed struct {
+			Scores   map[string]int `json:"scores"`
+			WeakTags []string       `json:"weak_tags"`
+			ReportMD string         `json:"report_md"`
+			Cards    []ParsedCard   `json:"cards"`
+		}
+		if json.Unmarshal([]byte(s), &parsed) == nil {
+			if b, err := json.Marshal(parsed.Scores); err == nil {
+				iv.ScoresJSON = string(b)
 			}
-			if json.Unmarshal([]byte(s), &parsed) == nil {
-				if b, err := json.Marshal(parsed.Scores); err == nil {
-					iv.ScoresJSON = string(b)
-				}
-				iv.WeakTags = parsed.WeakTags
-				iv.Report = parsed.ReportMD
-				// Save missed points as pending candidate cards
-				for _, c := range parsed.Cards {
-					if sc, err := m.Store.SavePracticeCard(store.PracticeCard{
-						DeckID:     store.DefaultPracticeDeckID,
-						Kind:       c.Kind,
-						Front:      c.Front,
-						Back:       c.Back,
-						Tags:       c.Tags,
-						SourceKind: "interview",
-						SourceID:   iv.ID,
-						Status:     "pending",
-					}); err == nil {
-						createdCards = append(createdCards, *sc)
+			iv.WeakTags = parsed.WeakTags
+			if iv.Kind == "algo" { // these steer the daily picks, so they must be real catalog tags
+				iv.WeakTags = nil
+				for _, t := range parsed.WeakTags {
+					if t = strings.TrimSpace(t); catalogTags[t] {
+						iv.WeakTags = append(iv.WeakTags, t)
 					}
 				}
-			} else {
-				iv.Report = res.Text
 			}
+			iv.Report = parsed.ReportMD
+			// Save missed points as pending candidate cards
+			for _, c := range parsed.Cards {
+				if sc, err := m.Store.SavePracticeCard(store.PracticeCard{
+					DeckID:     store.DefaultPracticeDeckID,
+					Kind:       c.Kind,
+					Front:      c.Front,
+					Back:       c.Back,
+					Tags:       c.Tags,
+					SourceKind: "interview",
+					SourceID:   iv.ID,
+					Status:     "pending",
+				}); err == nil {
+					createdCards = append(createdCards, *sc)
+				}
+			}
+		} else {
+			iv.Report = res.Text
 		}
 	}
 	if iv.Report == "" {
@@ -2161,6 +2331,17 @@ func (m *Module) handleFinishInterview(w http.ResponseWriter, r *http.Request) {
 	saved.Messages = iv.Messages
 	m.emitChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"interview": saved, "pending_cards": createdCards})
+}
+
+func (m *Module) catalogTags() map[string]bool {
+	problems, _ := m.Store.ListPracticeProblems()
+	out := map[string]bool{}
+	for _, p := range problems {
+		for _, t := range p.Tags {
+			out[t] = true
+		}
+	}
+	return out
 }
 
 func (m *Module) handleSaveInterviewNote(w http.ResponseWriter, r *http.Request) {
@@ -2211,5 +2392,33 @@ func (m *Module) handleDeleteInterview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// Ensure os is referenced for future cleanup helpers if needed.
-var _ = os.ErrNotExist
+// PlannerSummary tells 今日规划 what is really waiting: today's unsolved picks, then problems due
+// for review (at most 5), and the number of cards left for the day.
+func (m *Module) PlannerSummary(now time.Time) schedule.PracticeSummary {
+	out := schedule.PracticeSummary{CardsDue: len(m.dailyCardQueue(now))}
+	seen := map[string]bool{}
+	add := func(p store.PracticeProblem) {
+		if seen[p.Slug] || len(out.Problems) >= 5 {
+			return
+		}
+		seen[p.Slug] = true
+		title := p.TitleCN
+		if title == "" {
+			title = p.Title
+		}
+		out.Problems = append(out.Problems, schedule.PracticeProblemRef{Slug: p.Slug, Title: title, Difficulty: p.Difficulty})
+	}
+	for _, it := range m.buildTodayPlan(now).Items {
+		if !it.DoneToday {
+			add(store.PracticeProblem{Slug: it.Slug, Title: it.Title, TitleCN: it.TitleCN, Difficulty: it.Difficulty})
+		}
+	}
+	scheds, skip := m.problemSchedules(), m.skippedSlugs()
+	problems, _ := m.Store.ListPracticeProblems()
+	for _, p := range problems {
+		if !skip[p.Slug] && scheds[p.Slug].IsDue(now) {
+			add(p)
+		}
+	}
+	return out
+}

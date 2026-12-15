@@ -299,6 +299,7 @@ func main() {
 	assetsMod.LocalAllowed = func() bool { return caps.Available(features.CapLocalServices) }
 
 	practiceMod := practice.New(st, bus, aiSvc, notesMod, cfg.DataDir)
+	scheduleMod.Practice = practiceMod
 	codelabMod := codelab.New(st, bus, aiSvc, notesMod, cfg.DataDir)
 	codelabMod.LocalAllowed = func() bool { return caps.Available(features.CapFileBrowser) }
 	devtoolsMod := devtools.New(st, bus, aiSvc)

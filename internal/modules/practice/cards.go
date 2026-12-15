@@ -167,10 +167,7 @@ func GenerateCandidateCards(ctx context.Context, aiSvc *ai.Service, title, text 
 	if maxCards <= 0 || maxCards > 8 {
 		maxCards = 4
 	}
-	text = strings.TrimSpace(text)
-	if len(text) > 12000 {
-		text = text[:12000]
-	}
+	text = truncateRunes(strings.TrimSpace(text), 12000)
 	prompt := fmt.Sprintf(`请从以下技术内容中提炼 %d 张高质量间隔重复知识卡片（中文），仅返回 JSON 数组，不要包含其他文字或代码块围栏以外的说明。
 每张卡片对象格式：
 {"kind":"qa"|"cloze"|"concept", "front":"正面（问题/术语/带{{c1::关键词}}挖空的句子）", "back":"背面（清晰精炼的答案/解释+例子）", "tags":["标签1","标签2"]}

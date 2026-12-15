@@ -374,6 +374,11 @@ func (a *PracticeAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 			if h, _ := syncer.CanonicalHash(toAttemptPayload(*cur)); h == rec.Hash {
 				return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
 			}
+			// The AI review is the only field written after creation: a version from before the
+			// review must not wipe it, so keep ours and push it out.
+			if p.AIReview == "" && cur.AIReview != "" {
+				return syncer.ApplyResult{Applied: false, NeedsPush: true, NewHash: rec.Hash, NewHLC: rec.HLC}, nil
+			}
 		}
 		err := a.st.SyncUpsertPracticeAttempt(store.PracticeAttempt{
 			ID: rec.EntityID, Slug: p.Slug, Mode: p.Mode,

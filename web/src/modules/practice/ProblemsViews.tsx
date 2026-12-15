@@ -3,8 +3,8 @@ import { BookOpen, CheckCircle2, Flame, Info, Layers, ListChecks, Loader2, Plus,
 import { useShell } from '../../shell/context'
 import { Dialog, Field } from '../../ui/forms'
 import { Card, EmptyState, MeterBar, Notice, Page, PageHeader, Pill, SearchField, Segmented, StatGrid, StatTile, Tag, Toolbar } from '../../ui/kit'
-import { practiceApi, type PracticeList, type PracticeProblem, type TodayPlan } from './api'
-import { REASON_LABEL, DIFF_META } from './shared'
+import { practiceApi, type CatalogSyncStatus, type PracticeList, type PracticeProblem, type TodayPlan } from './api'
+import { REASON_LABEL, DIFF_META, GRADE_LABEL } from './shared'
 import { type Tab } from './PracticeModule'
 
 export function TodayView({ rev, onOpen, onGoTab }: { rev: number; onOpen: (slug: string, mode: 'daily' | 'review') => void; onGoTab: (t: Tab) => void }) {
@@ -130,12 +130,17 @@ export function TodayView({ rev, onOpen, onGoTab }: { rev: number; onOpen: (slug
 
 // ---------------------------------------------------------------- Problems
 
+const PAGE = 200
+
 export function ProblemsView({ rev, onOpen }: { rev: number; onOpen: (slug: string) => void }) {
   const { notify } = useShell()
   const [items, setItems] = useState<PracticeProblem[] | null>(null)
   const [q, setQ] = useState('')
   const [diff, setDiff] = useState<'' | 'Easy' | 'Medium' | 'Hard'>('')
-  const [syncing, setSyncing] = useState(false)
+  const [searching, setSearching] = useState(false)
+  const [sync, setSync] = useState<CatalogSyncStatus | null>(null)
+  const [shown, setShown] = useState(PAGE)
+  const syncing = searching || Boolean(sync?.running)
 
   const load = useCallback(() => {
     practiceApi
@@ -143,19 +148,45 @@ export function ProblemsView({ rev, onOpen }: { rev: number; onOpen: (slug: stri
       .then((r) => setItems(r.items || []))
       .catch(() => setItems([]))
   }, [q, diff])
+  useEffect(() => setShown(PAGE), [q, diff])
+
+  // The catalog downloads in the background: pick up a running download and follow it.
+  useEffect(() => {
+    practiceApi.catalogSyncStatus().then(setSync).catch(() => {})
+  }, [])
+  useEffect(() => {
+    if (!sync?.running) return
+    const t = window.setTimeout(() => {
+      practiceApi
+        .catalogSyncStatus()
+        .then((s) => {
+          setSync(s)
+          if (s.running) return
+          if (s.error) notify(s.error, true)
+          else notify(`已从力扣拉取 ${s.done} 道题目`)
+          load()
+        })
+        .catch(() => setSync({ ...sync }))
+    }, 1000)
+    return () => window.clearTimeout(t)
+  }, [sync, notify, load])
 
   useEffect(load, [load, rev])
 
   const syncLC = async () => {
-    setSyncing(true)
     try {
-      const r = await practiceApi.syncCatalog(q)
-      notify(`已从力扣同步 ${r.synced} 道题目`)
+      if (!q.trim()) {
+        setSync(await practiceApi.startCatalogSync())
+        return
+      }
+      setSearching(true)
+      const r = await practiceApi.searchCatalog(q.trim())
+      notify(`已从力扣拉取 ${r.synced} 道匹配的题目`)
       load()
     } catch (e: unknown) {
       notify(e instanceof Error ? e.message : '拉取失败', true)
     } finally {
-      setSyncing(false)
+      setSearching(false)
     }
   }
 
@@ -163,11 +194,11 @@ export function ProblemsView({ rev, onOpen }: { rev: number; onOpen: (slug: stri
     <Page>
       <PageHeader
         title="题库"
-        description="按题号、中文标题或 slug 检索本地题库，支持一键从力扣拉取增量题目。"
+        description="按题号、中文标题或 slug 检索本地题库，可从力扣拉取全部题目；输入关键词后只拉取匹配的题目。"
         actions={
           <button type="button" disabled={syncing} onClick={syncLC} className="ui-btn">
             <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            {syncing ? '同步中…' : '从力扣拉取'}
+            {sync?.running ? `拉取中 ${sync.done}/${sync.total || '…'}` : searching ? '拉取中…' : q.trim() ? '从力扣拉取匹配题目' : '从力扣拉取全部'}
           </button>
         }
       />
@@ -233,7 +264,7 @@ export function ProblemsView({ rev, onOpen }: { rev: number; onOpen: (slug: stri
                 </tr>
               </thead>
               <tbody>
-                {items.map((p) => {
+                {items.slice(0, shown).map((p) => {
                   const dm = DIFF_META[p.difficulty]
                   return (
                     <tr key={p.slug} onClick={() => onOpen(p.slug)} className="cursor-pointer">
@@ -247,7 +278,7 @@ export function ProblemsView({ rev, onOpen }: { rev: number; onOpen: (slug: stri
                             已掌握
                           </Pill>
                         ) : p.schedule?.last_grade ? (
-                          <Tag>{p.schedule.last_grade}</Tag>
+                          <Tag>{GRADE_LABEL[p.schedule.last_grade] || p.schedule.last_grade}</Tag>
                         ) : (
                           <span className="text-muted-soft">未做</span>
                         )}
@@ -258,6 +289,11 @@ export function ProblemsView({ rev, onOpen }: { rev: number; onOpen: (slug: stri
               </tbody>
             </table>
           </div>
+          {items.length > shown && (
+            <button type="button" onClick={() => setShown((n) => n + PAGE)} className="ui-btn ui-btn-ghost m-3">
+              继续显示（已显示 {shown} / {items.length}）
+            </button>
+          )}
         </Card>
       )}
     </Page>
@@ -410,7 +446,7 @@ export function ListsView({ rev, onOpen }: { rev: number; onOpen: (slug: string)
                               <span className={`font-medium ${e.solved ? 'text-tone-ok' : 'text-ink'}`}>{e.title_cn || e.title}</span>
                             </td>
                             <td>{dm ? <Pill tone={dm.tone}>{dm.label}</Pill> : <span className="text-muted">{e.difficulty}</span>}</td>
-                            <td className="text-muted">{e.last_grade ? <Tag>{e.last_grade}</Tag> : '—'}</td>
+                            <td className="text-muted">{e.last_grade ? <Tag>{GRADE_LABEL[e.last_grade] || e.last_grade}</Tag> : '—'}</td>
                           </tr>
                         )
                       })}
