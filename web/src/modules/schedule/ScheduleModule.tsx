@@ -36,6 +36,7 @@ import {
   type AggregatedProjectTask,
   type EventInput,
   type Occurrence,
+  type RepeatScope,
   type ScheduleEvent,
   type ScheduleTodo,
   type TodoCounts,
@@ -43,8 +44,10 @@ import {
   type TodoList,
   type TodoSmartView,
 } from './api'
-import { addDays, addMinutes, fmtTime, isPastDay, PAST_DAY_MSG, sameDay, startOfDay, startOfMonth, startOfWeek } from './dates'
+import { addDays, addMinutes, fmtTime, isPastDay, PAST_DAY_MSG, fromInputs, sameDay, startOfDay, startOfMonth, startOfWeek, toDateInput } from './dates'
 import { EventDialog } from './EventDialog'
+import { shiftDays } from './RepeatField'
+import { RepeatScopeDialog } from './RepeatScopeDialog'
 import { nextHalfHour, QuickAdd, whenLabel } from './QuickAdd'
 import { PromoteTodoDialog, TodoDialog, TodoListDialog } from './TodoDialog'
 import { GoalsView } from './GoalsView'
@@ -71,12 +74,12 @@ function range(tab: ScheduleTab, anchor: Date): [Date, Date] {
   return [from, addDays(from, 30)]
 }
 
-function blankInput(start: Date, allDay = false): EventInput {
+function blankInput(start: Date, allDay = false, end?: Date): EventInput {
   return {
     title: '',
     description: '',
     start_at: start.toISOString(),
-    end_at: (allDay ? addDays(startOfDay(start), 1) : addMinutes(start, 60)).toISOString(),
+    end_at: (allDay ? addDays(startOfDay(start), 1) : end || addMinutes(start, 60)).toISOString(),
     all_day: allDay,
     location: '',
     remind_minutes: allDay ? -1 : 10,
@@ -310,6 +313,49 @@ export function ScheduleModule({ active }: { active: boolean }) {
     [notify, reloadAll],
   )
 
+  // Dragged on the calendar; repeating events first ask which occurrences to move.
+  const [moving, setMoving] = useState<{ o: Occurrence; start: Date; end: Date } | null>(null)
+  const applyMove = async (o: Occurrence, start: Date, end: Date, scope: RepeatScope = 'all') => {
+    const was = new Date(o.start)
+    const days = shiftDays(o.repeat_days || [], was, start)
+    const undo = async (fn: () => Promise<unknown>) => {
+      try {
+        await fn()
+        reloadAll()
+      } catch (e: any) {
+        notify('撤销失败：' + e.message, true)
+      }
+    }
+    try {
+      let revert: () => Promise<unknown>
+      if (o.source === 'todo') {
+        await todoApi.reschedule(o.ref!, { due_at: start.toISOString(), repeat_days: days })
+        revert = () => todoApi.reschedule(o.ref!, { due_at: o.start, repeat_days: o.repeat_days || [] })
+      } else {
+        const saved = await scheduleApi.reschedule(o.id, { start_at: start.toISOString(), end_at: end.toISOString(), repeat_days: days }, { scope, date: o.date })
+        // Put back where it was; after a partial change that is the new event or series.
+        const shift = Math.round((startOfDay(start).getTime() - startOfDay(was).getTime()) / 86400000)
+        const date = saved.repeat !== 'none' && o.date ? toDateInput(addDays(fromInputs(o.date)!, shift)) : undefined
+        revert = () => scheduleApi.reschedule(saved.id, { start_at: o.start, end_at: o.end, repeat_days: o.repeat_days || [] }, { scope: 'all', date })
+      }
+      const day = `${start.getMonth() + 1}月${start.getDate()}日`
+      const text = `「${o.title}」已改到 ${day}${o.all_day ? '' : ' ' + fmtTime(start)}`
+      // A past day cannot be moved back to.
+      if (isPastDay(was) && !sameDay(was, start)) notify(text)
+      else notify(text, { actionLabel: '撤销', onClick: () => void undo(revert) })
+    } catch (e: any) {
+      notify('移动失败：' + e.message, true)
+    }
+    reloadAll()
+  }
+  const moveOccurrence = (o: Occurrence, start: Date, end: Date) => {
+    if (start.getTime() === new Date(o.start).getTime() && end.getTime() === new Date(o.end).getTime()) return
+    if (isPastDay(start) && !sameDay(start, new Date(o.start))) return notify(PAST_DAY_MSG, true)
+    setItems((list) => list && list.map((x) => (x === o ? { ...x, start: start.toISOString(), end: end.toISOString() } : x)))
+    if (o.date) setMoving({ o, start, end })
+    else void applyMove(o, start, end)
+  }
+
   const commands = useMemo<CommandItem[]>(
     () => [
       { id: 'schedule.new', category: '日程', title: '新建日程', icon: Plus, module: 'schedule', run: () => openNew() },
@@ -414,9 +460,10 @@ export function ScheduleModule({ active }: { active: boolean }) {
     anchor,
     items: items || [],
     onOpen: (o) => openOccurrence(o, (e) => setDialog({ event: e }), openTodoFromOccurrence),
-    onCreateAt: (start, kind) => {
+    onMove: (o, start, end) => void moveOccurrence(o, start, end),
+    onCreateAt: (start, kind, end) => {
       if (isPastDay(start)) return notify(PAST_DAY_MSG, true)
-      openNew(kind === 'allDay' ? blankInput(startOfDay(start), true) : blankInput(kind === 'day' ? new Date(start.getFullYear(), start.getMonth(), start.getDate(), 9) : start))
+      openNew(kind === 'allDay' ? blankInput(startOfDay(start), true) : blankInput(kind === 'day' ? new Date(start.getFullYear(), start.getMonth(), start.getDate(), 9) : start, false, end))
     },
     onToggleTodo: toggleTodoOccurrence,
   }
@@ -681,6 +728,19 @@ export function ScheduleModule({ active }: { active: boolean }) {
         )}
       </div>
 
+      {moving && (
+        <RepeatScopeDialog
+          action="edit"
+          onClose={() => {
+            setMoving(null)
+            reloadAll()
+          }}
+          onPick={(scope) => {
+            setMoving(null)
+            void applyMove(moving.o, moving.start, moving.end, scope)
+          }}
+        />
+      )}
       {dialog && <EventDialog event={dialog.event} initial={dialog.initial} onClose={() => setDialog(null)} onSaved={reloadAll} />}
       {todoDlg && (
         <TodoDialog

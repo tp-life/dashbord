@@ -206,6 +206,9 @@ export const scheduleApi = {
   /** The event at its current or next occurrence (the last known time when it is over). */
   get: (id: string) => api<Occurrence>(`/api/schedule/events/${id}?occurrence=next`),
   create: (e: EventInput) => api<ScheduleEvent>('/api/schedule/events', { method: 'POST', body: JSON.stringify(e) }),
+  /** Changes only the time; everything else keeps its value. */
+  reschedule: (id: string, t: Pick<EventInput, 'start_at' | 'end_at' | 'repeat_days'>, at?: { scope: RepeatScope; date?: string }) =>
+    api<ScheduleEvent>(`/api/schedule/events/${id}${scopeQuery(at)}`, { method: 'PUT', body: JSON.stringify(t) }),
   /** For repeating events, `at` names the edited occurrence; e carries that occurrence's new time. */
   update: (id: string, e: EventInput, at?: { scope: RepeatScope; date?: string }) => api<ScheduleEvent>(`/api/schedule/events/${id}${scopeQuery(at)}`, { method: 'PUT', body: JSON.stringify(e) }),
   remove: (id: string, at?: { scope: RepeatScope; date?: string }) => api(`/api/schedule/events/${id}${scopeQuery(at)}`, { method: 'DELETE' }),
@@ -233,6 +236,9 @@ export const todoApi = {
   get: (id: string) => api<ScheduleTodo>(`/api/schedule/todos/${id}`),
   create: (t: TodoInput) => api<ScheduleTodo>('/api/schedule/todos', { method: 'POST', body: JSON.stringify(t) }),
   update: (id: string, t: TodoInput) => api<ScheduleTodo>(`/api/schedule/todos/${id}`, { method: 'PUT', body: JSON.stringify(t) }),
+  /** Changes only the due time; everything else keeps its value. */
+  reschedule: (id: string, t: Partial<Pick<TodoInput, 'due_at' | 'all_day' | 'repeat_days'>>) =>
+    api<ScheduleTodo>(`/api/schedule/todos/${id}`, { method: 'PUT', body: JSON.stringify(t) }),
   remove: (id: string) => api(`/api/schedule/todos/${id}`, { method: 'DELETE' }),
   toggle: (id: string, done?: boolean) =>
     api<{ completed: ScheduleTodo; next?: ScheduleTodo; next_kept?: boolean }>(`/api/schedule/todos/${id}/toggle`, {

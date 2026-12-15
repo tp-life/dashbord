@@ -1,23 +1,81 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { Bell, CalendarDays, CandlestickChart, CheckCircle2, CheckSquare, Circle, FileText, Flag, MapPin, Puzzle, Repeat2 } from 'lucide-react'
 import { Dialog } from '../../ui/forms'
 import { EmptyState } from '../../ui/kit'
 import { projectColor } from '../projects/visual'
 import { openNote } from '../notes/api'
 import { repeatText, type Occurrence } from './api'
-import { addDays, fmtDay, fmtTime, sameDay, startOfDay, startOfMonth, startOfWeek, WEEKDAY, isPastDay } from './dates'
+import { addDays, addMinutes, fmtDay, fmtTime, sameDay, startOfDay, startOfMonth, startOfWeek, toDateInput, fromInputs, WEEKDAY, isPastDay } from './dates'
+import { useDrag } from './drag'
 
 export interface ViewProps {
   anchor: Date
   items: Occurrence[]
   onOpen: (o: Occurrence) => void
   /** 'time': at that exact time; 'day': on that day at the default time; 'allDay': an all-day event. */
-  onCreateAt: (start: Date, kind: 'time' | 'day' | 'allDay') => void
+  onCreateAt: (start: Date, kind: 'time' | 'day' | 'allDay', end?: Date) => void
+  /** An item was dragged to a new time; unset = the view is read-only. */
+  onMove?: (o: Occurrence, start: Date, end: Date) => void
   onToggleTodo?: (o: Occurrence) => void
 }
 
 const occStart = (o: Occurrence) => new Date(o.start)
 const occEnd = (o: Occurrence) => new Date(o.end)
+
+/** Only events and open personal todos can be dragged; the rest is edited in its own module. */
+const canDrag = (o: Occurrence) => !o.source || (o.source === 'todo' && !o.done)
+
+/** o moved by whole days, keeping its wall-clock times. */
+function movedDays(o: Occurrence, days: number): [Date, Date] {
+  return [addDays(occStart(o), days), addDays(occEnd(o), days)]
+}
+
+const dayDiff = (a: Date, b: Date) => Math.round((startOfDay(b).getTime() - startOfDay(a).getTime()) / 86400000)
+
+interface DayDrag {
+  o: Occurrence
+  /** Where it was grabbed and where it hovers ("2006-01-02"). */
+  from: string
+  to: string
+  x: number
+  y: number
+}
+
+/** Dragging chips between day cells (elements with data-day): month view and the all-day row. */
+function useDayDrag(onMove: ViewProps['onMove']) {
+  const [drag, start] = useDrag<DayDrag>()
+  const dayAt = (x: number, y: number) =>
+    document
+      .elementsFromPoint(x, y)
+      .map((el) => (el as HTMLElement).closest<HTMLElement>('[data-day]')?.dataset.day)
+      .find(Boolean)
+  const begin = (e: ReactPointerEvent, o: Occurrence) => {
+    if (!onMove || !canDrag(o)) return
+    const from = dayAt(e.clientX, e.clientY)
+    if (!from) return
+    let to = from
+    start(
+      e,
+      (x, y) => {
+        to = dayAt(x, y) || to
+        return { o, from, to, x, y }
+      },
+      (d) => {
+        const days = dayDiff(fromInputs(d.from)!, fromInputs(d.to)!)
+        if (days) onMove(d.o, ...movedDays(d.o, days))
+      },
+    )
+  }
+  const ghost = drag && (
+    <div
+      className={`pointer-events-none fixed z-50 max-w-48 truncate rounded-sm px-2 text-[12px] leading-6 shadow-md ${KIND_COLOR[kindOf(drag.o)].soft} ${KIND_COLOR[kindOf(drag.o)].ink}`}
+      style={{ left: drag.x + 10, top: drag.y + 8 }}
+    >
+      {drag.o.title}
+    </div>
+  )
+  return { drag, begin, ghost }
+}
 
 /** Occurrences touching the local day d. */
 function onDay(items: Occurrence[], d: Date): Occurrence[] {
@@ -109,13 +167,28 @@ export function ProjectChip({ id, name }: { id?: string; name: string }) {
   )
 }
 
-function EventChip({ o, onOpen, onToggleTodo, compact }: { o: Occurrence; onOpen: () => void; onToggleTodo?: (o: Occurrence) => void; compact?: boolean }) {
+function EventChip({
+  o,
+  onOpen,
+  onToggleTodo,
+  compact,
+  onGrab,
+  dragged,
+}: {
+  o: Occurrence
+  onOpen: () => void
+  onToggleTodo?: (o: Occurrence) => void
+  compact?: boolean
+  onGrab?: (e: ReactPointerEvent, o: Occurrence) => void
+  dragged?: boolean
+}) {
   const past = occEnd(o) < new Date()
   const k = KIND_COLOR[kindOf(o)]
   return (
     <div
       role="button"
       tabIndex={0}
+      onPointerDown={(e) => onGrab?.(e, o)}
       onClick={(e) => {
         e.stopPropagation()
         onOpen()
@@ -129,7 +202,7 @@ function EventChip({ o, onOpen, onToggleTodo, compact }: { o: Occurrence; onOpen
       title={`${o.title}${o.all_day ? '' : ' · ' + fmtTime(occStart(o))}${o.location ? ' · ' + o.location : ''}`}
       className={`flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-sm px-1.5 text-left text-[12px] leading-5 ${
         o.all_day ? `${k.soft} ${k.ink} font-medium hover:brightness-[0.97]` : 'text-body hover:bg-surface-strong'
-      } ${past ? 'opacity-55' : ''}`}
+      } ${dragged ? 'opacity-40' : past ? 'opacity-55' : ''}`}
     >
       {!o.all_day && o.source !== 'todo' && <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${k.solid}`} />}
       {!o.all_day && !compact && <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted">{fmtTime(occStart(o))}</span>}
@@ -156,7 +229,8 @@ function EventChip({ o, onOpen, onToggleTodo, compact }: { o: Occurrence; onOpen
 
 // ---------------------------------------------------------------- month
 
-export function MonthView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: ViewProps) {
+export function MonthView({ anchor, items, onOpen, onCreateAt, onToggleTodo, onMove }: ViewProps) {
+  const { drag, begin, ghost } = useDayDrag(onMove)
   const first = startOfWeek(startOfMonth(anchor))
   const days = Array.from({ length: 42 }, (_, i) => addDays(first, i))
   const today = new Date()
@@ -179,12 +253,13 @@ export function MonthView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: V
           return (
             <div
               key={i}
+              data-day={toDateInput(d)}
               role="button"
               tabIndex={-1}
               onClick={() => onCreateAt(d, 'day')}
               className={`group min-h-[112px] cursor-pointer border-hairline-soft p-1 ${i % 7 ? 'border-l' : ''} ${i >= 7 ? 'border-t' : ''} ${
                 isToday ? 'bg-primary-soft/60 shadow-[inset_0_2px_0_var(--color-primary)]' : !inMonth ? 'bg-surface/60' : i % 7 >= 5 ? 'bg-[var(--cal-weekend-bg)]' : ''
-              } hover:bg-surface`}
+              } ${drag ? (drag.to === toDateInput(d) ? 'ring-2 ring-inset ring-primary' : '') : 'hover:bg-surface'}`}
             >
               <div className="mb-0.5 flex items-center justify-between px-1">
                 <span
@@ -198,7 +273,7 @@ export function MonthView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: V
               </div>
               <div className="space-y-px">
                 {list.slice(0, 3).map((o) => (
-                  <EventChip key={o.id + o.start} o={o} onOpen={() => onOpen(o)} onToggleTodo={onToggleTodo} />
+                  <EventChip key={o.id + o.start} o={o} onOpen={() => onOpen(o)} onToggleTodo={onToggleTodo} onGrab={begin} dragged={drag?.o === o} />
                 ))}
                 {list.length > 3 && (
                   <button
@@ -218,6 +293,7 @@ export function MonthView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: V
         })}
       </div>
       </div>
+      {ghost}
       {dayOpen && (
         <Dialog title={fmtDay(dayOpen)} description={`共 ${onDay(items, dayOpen).length} 项`} onClose={() => setDayOpen(null)}>
           <div className="-mx-2">
@@ -242,6 +318,14 @@ export function MonthView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: V
 // ---------------------------------------------------------------- week
 
 const HOUR_PX = 44
+const SNAP = 15
+
+/** A time range being dragged in the week grid; o is unset while selecting a new event. */
+interface TimeDrag {
+  o?: Occurrence
+  start: Date
+  end: Date
+}
 
 interface Placed {
   o: Occurrence
@@ -284,9 +368,92 @@ function layoutDay(list: Occurrence[], day: Date): Placed[] {
   return out
 }
 
-export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: ViewProps) {
+/** The dragged range as drawn in the column of one day. */
+function DragGhost({ drag, day }: { drag: TimeDrag; day: Date }) {
+  const a = Math.max(drag.start.getTime(), day.getTime())
+  const b = Math.min(Math.max(drag.end.getTime(), drag.start.getTime() + 20 * 60000), addDays(day, 1).getTime())
+  if (a >= b) return null
+  const k = KIND_COLOR[drag.o ? kindOf(drag.o) : 'event']
+  return (
+    <div
+      className={`pointer-events-none absolute inset-x-0.5 z-30 overflow-hidden rounded-[5px] border-2 ${k.edge} ${k.soft} ${k.ink} px-1.5 text-[12px] leading-[1.35] shadow-md`}
+      style={{ top: ((a - day.getTime()) / 3600000) * HOUR_PX, height: Math.max(((b - a) / 3600000) * HOUR_PX, 18) }}
+    >
+      <div className="truncate font-mono text-[11px] tabular-nums">
+        {fmtTime(drag.start)}
+        {drag.o?.source !== 'todo' && `–${fmtTime(drag.end)}`}
+      </div>
+      {drag.o && <div className="truncate font-medium">{drag.o.title}</div>}
+    </div>
+  )
+}
+
+export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo, onMove }: ViewProps) {
   const first = startOfWeek(anchor)
   const days = Array.from({ length: 7 }, (_, i) => addDays(first, i))
+  const { drag: dayDrag, begin: beginDay, ghost } = useDayDrag(onMove)
+  const [drag, startDrag] = useDrag<TimeDrag>()
+  const grid = useRef<HTMLDivElement | null>(null)
+
+  /** Day column and minute of the day under the pointer. */
+  const locate = (x: number, y: number): { day: number; min: number } => {
+    const cols = [...(grid.current?.querySelectorAll<HTMLElement>('[data-col]') || [])].map((c) => c.getBoundingClientRect())
+    let day = cols.findIndex((r) => x < r.right)
+    if (day < 0) day = 6
+    return { day, min: Math.min(1440, Math.max(0, ((y - cols[0].top) / HOUR_PX) * 60)) }
+  }
+  const at = (day: number, min: number) => new Date(days[day].getFullYear(), days[day].getMonth(), days[day].getDate(), 0, min)
+  const snap = (min: number) => Math.round(min / SNAP) * SNAP
+
+  const beginMove = (e: ReactPointerEvent, o: Occurrence) => {
+    e.stopPropagation()
+    if (!onMove || !canDrag(o)) return
+    const s = occStart(o)
+    const len = occEnd(o).getTime() - s.getTime()
+    const g = locate(e.clientX, e.clientY)
+    const sMin = s.getHours() * 60 + s.getMinutes()
+    const sDay = dayDiff(days[0], s) // may lie before this week
+    startDrag(
+      e,
+      (x, y) => {
+        const p = locate(x, y)
+        const delta = p.min - g.min
+        // Moved only sideways: keep a time like 9:10 as it is.
+        const min = Math.abs(delta) < SNAP / 2 ? sMin : Math.min(1440 - SNAP, Math.max(0, snap(sMin + delta)))
+        const start = new Date(days[0].getFullYear(), days[0].getMonth(), days[0].getDate() + sDay + p.day - g.day, 0, min)
+        return { o, start, end: new Date(start.getTime() + len) }
+      },
+      (d) => onMove(o, d.start, d.end),
+      scroller.current,
+    )
+  }
+  const beginResize = (e: ReactPointerEvent, o: Occurrence, day: number) => {
+    e.stopPropagation()
+    if (!onMove) return
+    const start = occStart(o)
+    startDrag(
+      e,
+      (x, y) => {
+        const end = at(day, snap(locate(x, y).min))
+        const min = addMinutes(start, SNAP)
+        return { o, start, end: end < min ? min : end }
+      },
+      (d) => onMove(o, d.start, d.end),
+      scroller.current,
+    )
+  }
+  const beginCreate = (e: ReactPointerEvent, day: number) => {
+    const from = Math.floor(locate(e.clientX, e.clientY).min / SNAP) * SNAP
+    startDrag(
+      e,
+      (x, y) => {
+        const to = snap(locate(x, y).min)
+        return to < from ? { start: at(day, to), end: at(day, from) } : { start: at(day, from), end: at(day, Math.max(to, from + SNAP)) }
+      },
+      (d) => onCreateAt(d.start, 'time', d.end),
+      scroller.current,
+    )
+  }
   const scroller = useRef<HTMLDivElement | null>(null)
   const [now, setNow] = useState(() => new Date())
   useEffect(() => {
@@ -330,15 +497,20 @@ export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: Vi
       <div className="grid grid-cols-[52px_repeat(7,minmax(0,1fr))] border-b border-hairline">
           <div className="px-1.5 py-1.5 text-right text-[11px] text-muted">全天</div>
           {allDay.map((list, i) => (
-            <div key={i} className="min-h-7 cursor-pointer space-y-px border-l border-hairline-soft p-1 hover:bg-surface" onClick={() => onCreateAt(days[i], 'allDay')}>
+            <div
+              key={i}
+              data-day={toDateInput(days[i])}
+              className={`min-h-7 cursor-pointer space-y-px border-l border-hairline-soft p-1 ${dayDrag ? (dayDrag.to === toDateInput(days[i]) ? 'ring-2 ring-inset ring-primary' : '') : 'hover:bg-surface'}`}
+              onClick={() => onCreateAt(days[i], 'allDay')}
+            >
               {list.map((o) => (
-                <EventChip key={o.id + o.start} o={o} onOpen={() => onOpen(o)} onToggleTodo={onToggleTodo} compact />
+                <EventChip key={o.id + o.start} o={o} onOpen={() => onOpen(o)} onToggleTodo={onToggleTodo} compact onGrab={beginDay} dragged={dayDrag?.o === o} />
               ))}
             </div>
           ))}
         </div>
       <div ref={scroller} className="max-h-[calc(100dvh-260px)] min-h-[420px] overflow-y-auto">
-        <div className="relative grid grid-cols-[52px_repeat(7,minmax(0,1fr))]" style={{ height: 24 * HOUR_PX }}>
+        <div ref={grid} className="relative grid grid-cols-[52px_repeat(7,minmax(0,1fr))]" style={{ height: 24 * HOUR_PX }}>
           <div className="relative">
             {Array.from({ length: 24 }, (_, h) => (
               <div key={h} className="absolute right-1.5 -translate-y-1/2 font-mono text-[11px] tabular-nums text-muted-soft" style={{ top: h * HOUR_PX }}>
@@ -349,6 +521,8 @@ export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: Vi
           {days.map((d, i) => (
             <div
               key={i}
+              data-col
+              onPointerDown={(e) => beginCreate(e, i)}
               className={`relative border-l border-hairline-soft ${sameDay(d, now) ? 'bg-primary-soft/30' : ''}`}
               onClick={(e) => {
                 const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
@@ -373,6 +547,7 @@ export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: Vi
                     key={p.o.id + p.o.start}
                     role="button"
                     tabIndex={0}
+                    onPointerDown={(e) => beginMove(e, p.o)}
                     onClick={(e) => {
                       e.stopPropagation()
                       onOpen(p.o)
@@ -383,7 +558,7 @@ export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: Vi
                         onOpen(p.o)
                       }
                     }}
-                    className={`absolute z-10 cursor-pointer overflow-hidden rounded-[5px] border-l-[3px] ${k.edge} ${k.soft} px-1.5 py-0.5 text-left text-[12px] leading-[1.35] ${k.ink} shadow-xs hover:brightness-[0.97] ${past ? 'opacity-60' : ''}`}
+                    className={`absolute z-10 cursor-pointer overflow-hidden rounded-[5px] border-l-[3px] ${k.edge} ${k.soft} px-1.5 py-0.5 text-left text-[12px] leading-[1.35] ${k.ink} shadow-xs hover:brightness-[0.97] ${drag?.o === p.o ? 'opacity-40' : past ? 'opacity-60' : ''}`}
                     style={{ top: p.top + 1, height: p.height - 2, left: `calc(${(p.col / p.cols) * 100}% + 2px)`, width: `calc(${100 / p.cols}% - 4px)` }}
                     title={`${p.o.title} · ${fmtTime(occStart(p.o))}–${fmtTime(occEnd(p.o))}`}
                   >
@@ -409,14 +584,23 @@ export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: Vi
                         {fmtTime(occStart(p.o))}–{fmtTime(occEnd(p.o))}
                       </div>
                     )}
+                    {onMove && !p.o.source && occEnd(p.o) <= addDays(d, 1) && (
+                      <div
+                        className="absolute inset-x-0 bottom-0 h-1.5 cursor-ns-resize"
+                        onPointerDown={(e) => beginResize(e, p.o, i)}
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    )}
                   </div>
                 )
               })}
+              {drag && <DragGhost drag={drag} day={d} />}
             </div>
           ))}
         </div>
       </div>
       </div>
+      {ghost}
     </div>
   )
 }
