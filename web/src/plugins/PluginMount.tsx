@@ -117,7 +117,7 @@ export function PluginMount<T>({
       if (styleHref) ensureGlobalStyle(plugin.id, styleHref)
     }
     const container = document.createElement('div')
-    container.className = 'db-root'
+    container.className = !shadow && fill ? 'db-root h-full' : 'db-root'
     container.dataset.theme = currentTheme()
     root.appendChild(container)
     const obs = new MutationObserver(() => (container.dataset.theme = currentTheme()))

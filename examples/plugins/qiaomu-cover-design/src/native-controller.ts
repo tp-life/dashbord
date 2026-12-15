@@ -30,7 +30,7 @@ import { builtPalette, templateById } from './original/templates';
 import { SerialWriter } from './original/model';
 
 export default class CoverPlugin {
-  manifest={id:"qiaomu-cover-design-dsh",name:"乔木封面",version:packageInfo.version,dir:"QiaomuCoverData"};
+  manifest={id:"qiaomu-cover-design",name:"乔木封面",version:packageInfo.version,dir:"QiaomuCoverData"};
   disposers:Array<()=>void>=[]; commands:any[]=[]; views=new Map<string,any>();
   constructor(public app:any,private api:any){this.ai=new AiService(()=>this.settings.ai,app.secretStorage);}
   loadData(){return this.app.loadData();}saveData(data:any){return this.app.saveData(data);}
@@ -258,6 +258,6 @@ export default class CoverPlugin {
   }
 
   async writeSystemFile(dir:string,filename:string,data:ArrayBuffer):Promise<string>{return this.api.exportFile({directory:dir,filename,base64:bytesToBase64(new Uint8Array(data))});}
-  async saveSystemPng(filename:string,data:ArrayBuffer):Promise<string|undefined>{const directory=await this.chooseSystemFolder(document);if(!directory)return;return this.writeSystemFile(directory,filename,data);}
+  async saveSystemPng(filename:string,data:ArrayBuffer):Promise<string|undefined>{return this.writeSystemFile('browser-download',filename,data);}
   async chooseSystemFolder(_doc:Document):Promise<string|undefined>{return chooseDirectory(this.app,this.isZh());}
 }

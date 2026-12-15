@@ -165,6 +165,8 @@ interface ChromeApi {
   setPageNav: (nav: PageNav | null, select: ((id: string) => void) | null) => void
   /** Full-bleed main area (no padding / max width / page scroll): the page lays out its own panes. */
   setBleed: (v: boolean) => void
+  /** Hide the secondary module sidebar on desktop when the active page has no secondary nav. */
+  setHideSidebar: (v: boolean) => void
 }
 
 const ChromeContext = createContext<ChromeApi | null>(null)
@@ -232,7 +234,7 @@ function RailButton({
   )
 }
 
-function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
+function Rail({ inDrawer = false, hideSidebar = false }: { inDrawer?: boolean; hideSidebar?: boolean }) {
   const { module, setModule, openConnectors, openPanelSettings, authStatus, refreshAuth, notify, sidebarCollapsed, toggleSidebar, closeSidebar } = useShell()
   const modules = useSwitcherModules()
   const ids = modules.map((m) => m.id)
@@ -462,7 +464,7 @@ function Rail({ inDrawer = false }: { inDrawer?: boolean }) {
             <Lock className="h-[18px] w-[18px]" strokeWidth={1.8} />
           </button>
         )}
-        {!inDrawer && (
+        {!inDrawer && !hideSidebar && (
           <button
             type="button"
             onClick={toggleSidebar}
@@ -598,9 +600,10 @@ function PanelHeader({ meta, onClose }: { meta: SwitcherMeta; onClose?: () => vo
   )
 }
 
-function ModulePanel({ setSlot }: { setSlot: (k: keyof Slots) => (el: HTMLElement | null) => void }) {
+function ModulePanel({ setSlot, hideSidebar = false }: { setSlot: (k: keyof Slots) => (el: HTMLElement | null) => void; hideSidebar?: boolean }) {
   const { module, sidebarCollapsed, compactLayout, mobileLayout, toggleSidebar, closeSidebar } = useShell()
-  const floating = compactLayout && !sidebarCollapsed
+  const panelCollapsed = mobileLayout ? sidebarCollapsed : sidebarCollapsed || hideSidebar
+  const floating = compactLayout && !panelCollapsed
   useEscape(floating, closeSidebar)
   const modules = useSwitcherModules()
   const builtinFallback = BUILTIN_BY_ID[module]
@@ -612,10 +615,10 @@ function ModulePanel({ setSlot }: { setSlot: (k: keyof Slots) => (el: HTMLElemen
 
   const asideClass = mobileLayout
     ? `fixed inset-y-0 left-0 z-50 flex h-full w-[min(88vw,312px)] max-w-full overflow-hidden border-r border-hairline bg-surface pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-2xl transition-transform duration-[var(--duration-slower)] ease-[var(--ease-out)] ${
-        sidebarCollapsed ? 'pointer-events-none -translate-x-full' : 'translate-x-0'
+        panelCollapsed ? 'pointer-events-none -translate-x-full' : 'translate-x-0'
       }`
-    : `h-full shrink-0 overflow-hidden border-r border-hairline bg-surface transition-[width,border-color] duration-[var(--duration-slower)] ease-[var(--ease-out)] ${
-        sidebarCollapsed ? 'w-0 border-transparent' : 'w-[232px]'
+    : `h-full shrink-0 overflow-hidden border-hairline bg-surface transition-[width,border-color] duration-[var(--duration-slower)] ease-[var(--ease-out)] ${
+        panelCollapsed ? 'w-0 border-r-0 border-transparent' : 'w-[232px] border-r'
       } ${compactLayout ? 'absolute inset-y-0 left-14 z-40' : ''} ${floating ? 'shadow-2xl' : ''}`
 
   return (
@@ -628,13 +631,13 @@ function ModulePanel({ setSlot }: { setSlot: (k: keyof Slots) => (el: HTMLElemen
           onClick={toggleSidebar}
         />
       )}
-      <aside aria-label={`${meta.label} 导航`} aria-hidden={sidebarCollapsed || undefined} inert={sidebarCollapsed || undefined} className={asideClass}>
+      <aside aria-label={`${meta.label} 导航`} aria-hidden={panelCollapsed || undefined} inert={panelCollapsed || undefined} className={asideClass}>
         {mobileLayout && <Rail inDrawer />}
         <div
           ref={bodyRef}
           className={`flex h-full flex-col transition-[opacity,transform] duration-[var(--duration-base)] ease-[var(--ease-out)] ${
             mobileLayout ? 'min-w-0 flex-1' : 'w-[232px]'
-          } ${sidebarCollapsed ? 'pointer-events-none -translate-x-2 opacity-0' : 'translate-x-0 opacity-100'}`}
+          } ${panelCollapsed ? 'pointer-events-none -translate-x-2 opacity-0' : 'translate-x-0 opacity-100'}`}
         >
           <PanelHeader meta={meta} onClose={mobileLayout ? closeSidebar : undefined} />
           <div ref={setSlot('actions')} className="px-3 pb-3 empty:hidden" />
@@ -1063,7 +1066,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     setPageNavState(nav)
   }, [])
   const [bleed, setBleed] = useState(false)
-  const chrome = useMemo<ChromeApi>(() => ({ slots, setPageNav, setBleed }), [slots, setPageNav])
+  const [hideSidebar, setHideSidebar] = useState(false)
+  const chrome = useMemo<ChromeApi>(() => ({ slots, setPageNav, setBleed, setHideSidebar }), [slots, setPageNav])
 
   // Page content swaps in place: replay a short rise and start at the top.
   const scrollRef = useRef<HTMLElement | null>(null)
@@ -1078,8 +1082,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     <ChromeContext.Provider value={chrome}>
       <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-page text-ink">
         <div className="right-dock-pad relative flex min-h-0 flex-1" style={{ paddingRight: mobileLayout ? undefined : 'var(--right-dock-w, 0px)' }}>
-          {!mobileLayout && <Rail />}
-          <ModulePanel setSlot={setSlot} />
+          {!mobileLayout && <Rail hideSidebar={hideSidebar} />}
+          <ModulePanel setSlot={setSlot} hideSidebar={hideSidebar} />
           <div className="flex min-w-0 flex-1 flex-col">
             <TopBar pageNav={pageNav} onSelectPage={(id) => selectRef.current?.(id)} setTopbarSlot={setSlot('topbar')} />
             <main ref={scrollRef} className={`ui-page-canvas min-h-0 flex-1 ${bleed ? 'overflow-hidden' : 'overflow-y-auto px-3.5 pb-8 pt-4 sm:px-6 sm:pb-14 sm:pt-8 lg:px-10'}`}>
@@ -1108,18 +1112,26 @@ interface LayoutProps {
   topbarExtra?: ReactNode
   /** Full-bleed main area for pages with their own panes (reader). */
   bleed?: boolean
+  /** Hide the secondary module sidebar on desktop (for pages without secondary navigation). */
+  hideSidebar?: boolean
   children: ReactNode
 }
 
 /** Renders the active module into the shell's slots. */
-export function ShellLayout({ actions, nav, footer, topbarExtra, bleed, children }: LayoutProps) {
+export function ShellLayout({ actions, nav, footer, topbarExtra, bleed, hideSidebar, children }: LayoutProps) {
   const chrome = useContext(ChromeContext)
   const setBleed = chrome?.setBleed
+  const setHideSidebar = chrome?.setHideSidebar
   useEffect(() => {
     if (!bleed || !setBleed) return
     setBleed(true)
     return () => setBleed(false)
   }, [bleed, setBleed])
+  useEffect(() => {
+    if (!hideSidebar || !setHideSidebar) return
+    setHideSidebar(true)
+    return () => setHideSidebar(false)
+  }, [hideSidebar, setHideSidebar])
   if (!chrome) return null
   const { slots } = chrome
   return (

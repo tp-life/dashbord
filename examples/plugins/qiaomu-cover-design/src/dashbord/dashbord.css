@@ -1,5 +1,14 @@
 /* Dashbord host theme bridge & scoped container rules (never touches html/body). */
 
+[data-plugin-host="qiaomu-cover-design"] > .db-root {
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .qcover-dsh-surface {
   --text-normal: var(--color-ink, #0f172a);
   --text-muted: var(--color-muted, #64748b);

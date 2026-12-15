@@ -216,20 +216,33 @@ function PluginPage({ plugin: p, active }: { plugin: PluginInfo; active: boolean
       )
   if (body) body = <div className="mx-auto w-full max-w-7xl px-6 pb-14 pt-8 lg:px-10">{body}</div>
   else body = <PageSlot id={p.id} />
+  const hasNav = !!(nav && navItems.length > 0)
+  const metaButton = (
+    <button
+      type="button"
+      onClick={() => openConnectors(extKey(p))}
+      className={
+        hasNav
+          ? 'flex w-full items-center justify-between gap-2 truncate text-left hover:text-body'
+          : 'inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-muted transition-colors hover:bg-surface-strong hover:text-body'
+      }
+      title="在扩展中心管理"
+    >
+      <span className="truncate">
+        {conn ? '外部连接器' : '插件'} · {p.name} {p.version && <span className="font-mono">v{p.version}</span>}
+      </span>
+      <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+    </button>
+  )
   return (
     <>
       {keeper}
       <ShellLayout
         bleed
-        nav={nav && navItems.length > 0 ? <SidebarNav items={navItems} active={nav.active} onSelect={(id) => nav.onSelect(id)} /> : undefined}
-        footer={
-          <button type="button" onClick={() => openConnectors(extKey(p))} className="flex w-full items-center justify-between gap-2 truncate text-left hover:text-body">
-            <span className="truncate">
-              {conn ? '外部连接器' : '插件'} · {p.name} {p.version && <span className="font-mono">v{p.version}</span>}
-            </span>
-            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-          </button>
-        }
+        hideSidebar={!hasNav}
+        nav={hasNav ? <SidebarNav items={navItems} active={nav.active} onSelect={(id) => nav.onSelect(id)} /> : undefined}
+        footer={hasNav ? metaButton : undefined}
+        topbarExtra={!hasNav ? metaButton : undefined}
       >
         {body === null ? null : <div className="h-full overflow-y-auto">{body}</div>}
       </ShellLayout>
