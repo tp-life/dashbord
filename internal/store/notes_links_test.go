@@ -65,6 +65,9 @@ func TestNoteLinksIndex(t *testing.T) {
 	if err := s.RebuildAllNoteLinks(); err != nil || count() != 2 {
 		t.Fatalf("rebuild: %v, links = %d", err, count())
 	}
+	if l, err := s.ListNoteLinks(); err != nil || len(l) != 2 || l[0].Target != dst.ID {
+		t.Fatalf("graph = %+v, %v", l, err)
+	}
 	if _, _, err := s.PurgeNote(src.ID); err != nil {
 		t.Fatal(err)
 	}

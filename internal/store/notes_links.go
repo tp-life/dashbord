@@ -222,3 +222,23 @@ func lowerASCII(s string) string {
 	}
 	return string(b)
 }
+
+// ListNoteLinks returns the links between active notes.
+func (s *Store) ListNoteLinks() ([]NoteLinkEdge, error) {
+	rows, err := s.db.Query(`SELECT l.src_id, l.dst_id FROM note_links l
+JOIN notes a ON a.id = l.src_id AND a.deleted_at IS NULL AND a.lock_iter = 0
+JOIN notes b ON b.id = l.dst_id AND b.deleted_at IS NULL ORDER BY l.src_id, l.dst_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []NoteLinkEdge{}
+	for rows.Next() {
+		var e NoteLinkEdge
+		if err := rows.Scan(&e.Source, &e.Target); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}

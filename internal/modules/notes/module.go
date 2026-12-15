@@ -101,6 +101,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/notes/assets-cleanup", m.handleCleanup)
 	r.Post("/notes/assets-cleanup/restore", m.handleCleanupRestore)
 	r.Get("/notes/export", m.handleExport)
+	r.Get("/notes/graph", m.handleGraph)
 	r.Post("/notes/import", m.handleImport)
 	r.Get("/notes/daily/status", m.handleDailyStatus)
 	r.Post("/notes/daily/append", m.handleDailyAppend)
@@ -465,6 +466,16 @@ func (m *Module) handleBacklinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"backlinks": list})
+}
+
+// handleGraph lists the links between notes; the nodes are the note list the client already has.
+func (m *Module) handleGraph(w http.ResponseWriter, r *http.Request) {
+	links, err := m.st.ListNoteLinks()
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"links": links})
 }
 
 func (m *Module) handleRender(w http.ResponseWriter, r *http.Request) {

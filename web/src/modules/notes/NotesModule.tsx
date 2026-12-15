@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
-import { CalendarDays, ChevronRight, Download, Upload, EyeOff, FilePlus2, FileText, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, Trash2, X } from 'lucide-react'
+import { CalendarDays, ChevronRight, Download, Upload, Waypoints, EyeOff, FilePlus2, FileText, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, Trash2, X } from 'lucide-react'
 import { readHash, writeHash } from '../../shell/hash'
 import { ShellLayout } from '../../shell/Layout'
 import { moduleSettingsTab, useRegisterCommands, useRegisterSearch, useSettingsChanged, useShell, type CommandItem } from '../../shell/context'
@@ -11,6 +11,7 @@ import { DEFAULT_SETTINGS, downloadExport, formatFullDateTime, isLockedError, no
 import { NoteSettingsContext } from './theme'
 import { QuickNote } from './QuickNote'
 import { hasTag, TagFilter, useTagCounts } from './tags'
+import { GraphDialog } from './GraphView'
 import { ImportDialog } from './ImportDialog'
 import { TrashDialog } from './TrashView'
 
@@ -394,7 +395,7 @@ function readNoteSort(): NoteSortKey {
   return 'updated_desc'
 }
 
-function Overview({ notes, onCreate, onCreated, onImport }: { onImport: () => void; notes: Note[] | null; onCreate: () => void; onCreated: () => void }) {
+function Overview({ notes, onCreate, onCreated, onImport, onGraph }: { onImport: () => void; onGraph: () => void; notes: Note[] | null; onCreate: () => void; onCreated: () => void }) {
   const { notify } = useShell()
   const [sortBy, setSortBy] = useState<NoteSortKey>(readNoteSort)
   const [limit, setLimit] = useState(OVERVIEW_PAGE)
@@ -430,6 +431,11 @@ function Overview({ notes, onCreate, onCreated, onImport }: { onImport: () => vo
           <button type="button" className="ui-btn" onClick={onImport} title="从 Markdown 文件、文件夹或 zip 导入">
             <Upload className="h-3.5 w-3.5" /> 导入
           </button>
+          {!!notes?.length && (
+            <button type="button" className="ui-btn" onClick={onGraph} title="查看笔记之间的链接">
+              <Waypoints className="h-3.5 w-3.5" /> 图谱
+            </button>
+          )}
           {!!notes?.length && (
             <button type="button" className="ui-btn" onClick={() => void downloadExport().catch((e) => notify('导出失败：' + e.message, true))} title="把所有页面打包为 Markdown zip（加密笔记除外）">
               <Download className="h-3.5 w-3.5" /> 导出
@@ -558,6 +564,7 @@ export function NotesModule({ active }: { active: boolean }) {
   const [settings, setSettings] = useState<NotesSettings>(DEFAULT_SETTINGS)
   const [trashOpen, setTrashOpen] = useState(false)
   const [importing, setImporting] = useState(false)
+  const [graphOpen, setGraphOpen] = useState(false)
   const [trashCount, setTrashCount] = useState(0)
   const loadSettings = useCallback(() => {
     settingsApi.get().then(setSettings, () => {})
@@ -808,8 +815,9 @@ export function NotesModule({ active }: { active: boolean }) {
             <NotePage key={activeId} id={activeId} all={notes || []} onSaved={onSaved} onCreateChild={create} onDelete={remove} onMove={setMoving} />
           </Suspense>
         ) : (
-          <Overview notes={notes} onCreate={() => void create()} onCreated={load} onImport={() => setImporting(true)} />
+          <Overview notes={notes} onCreate={() => void create()} onCreated={load} onImport={() => setImporting(true)} onGraph={() => setGraphOpen(true)} />
         )}
+        {graphOpen && <GraphDialog notes={notes || []} center="" onClose={() => setGraphOpen(false)} />}
         {importing && <ImportDialog notes={notes || []} onClose={() => setImporting(false)} onImported={load} />}
         {moving && notes && <MoveDialog note={moving} notes={notes} onClose={() => setMoving(null)} onMoved={load} />}
         {trashOpen && <TrashDialog onClose={() => setTrashOpen(false)} onChanged={load} />}

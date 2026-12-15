@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Bookmark, ChevronRight, Columns2, Copy, Download, FileArchive, Eye, EyeOff, FilePlus2, FileText, FolderInput, History, Info, KeyRound, Layers, Loader2, Lock, LockOpen, Mic, Palette, Paperclip, PenLine, Pin, PinOff, RotateCcw, Send, SmilePlus, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Bookmark, ChevronRight, Columns2, Copy, Download, FileArchive, Waypoints, Eye, EyeOff, FilePlus2, FileText, FolderInput, History, Info, KeyRound, Layers, Loader2, Lock, LockOpen, Mic, Palette, Paperclip, PenLine, Pin, PinOff, RotateCcw, Send, SmilePlus, Trash2, X } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { useFeatures } from '../../shell/features'
 import { useLiveEvent } from '../../shell/live'
@@ -15,6 +15,7 @@ import { renderMarkdown } from './markdown'
 import { appendTail, saveNote, saveNoteAndLeave, trackWrite, writesSettled, type SaveBase } from './save'
 import { TagEditor, useTagCounts } from './tags'
 import { Backlinks } from './noteLink'
+import { GraphDialog } from './GraphView'
 import { Outline } from './Outline'
 import { PublishDialog } from './PublishDialog'
 import { HistoryDrawer } from './HistoryDrawer'
@@ -237,6 +238,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const { notify, confirm } = useShell()
   const { enabled: featureEnabled } = useFeatures()
   const { settings, open: openSettings } = useNoteSettings()
+  const [graphOpen, setGraphOpen] = useState(false)
   const [cardsOpen, setCardsOpen] = useState(false)
   const [cardsText, setCardsText] = useState('')
   useCodeTheme(settings.code_theme)
@@ -783,6 +785,11 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
               },
             },
             {
+              label: '关系图谱',
+              icon: Waypoints,
+              onClick: () => setGraphOpen(true),
+            },
+            {
               label: '导出 zip（含子页面）',
               icon: FileArchive,
               onClick: () => void flush().then(() => downloadExport(note.id)).catch((e: any) => notify('导出失败：' + e.message, true)),
@@ -1197,6 +1204,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
       </div>
       </div>
 
+      {graphOpen && <GraphDialog notes={all} center={note.id} onClose={() => setGraphOpen(false)} />}
       {lockDialog && (
         <LockDialog
           note={{ ...note, title }}
