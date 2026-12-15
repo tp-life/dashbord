@@ -10,6 +10,19 @@ import { detectLang, type Lang } from './text'
 // when set up, otherwise the best voice the browser has. Clips are fetched a few chunks ahead so
 // sentences follow each other without gaps; pauses between paragraphs and after headings are
 // added here, scaled by the speed, so it breathes like a person reading.
+//
+// Like a podcast, reading outlives its page: when the reader is closed or hidden the source stops
+// following the page (follow(false)) and carries on from the text alone, controlled by the
+// floating ListenDock. When that work is opened again, the reader offers a fresh source at the
+// sentence being read (attach) and the highlight and page-following come back.
+
+/** Where an utterance sits in its work, enough for a reopened reader to find it again. */
+export interface SpeechAnchor {
+  /** EPUB CFI / PDF locator / article block index. */
+  locator: string
+  /** The text as it stands in the work (before it was made speakable). */
+  text: string
+}
 
 export interface Utterance {
   /** What is said. */
@@ -25,6 +38,7 @@ export interface Utterance {
    */
   enter?: () => boolean | void
   leave?: () => void
+  at?: () => SpeechAnchor | null
   /**
    * A step instead of speech (turning to the next chapter): run only when reading reaches it,
    * never while prefetching, so the page doesn't move before the voice gets there.
@@ -42,8 +56,13 @@ export interface SpeechSource {
   next(): Promise<Utterance[]>
   /** Forget the position; the next call to next() starts from where the reader is now. */
   reset?(): void
+  /** false: the page is closed or hidden — keep reading without touching it. */
+  follow?(on: boolean): void
   dispose?(): void
 }
+
+/** Makes a source for the open page that starts at `at`; null when it is not ready yet. */
+export type AttachSource = (at: SpeechAnchor) => SpeechSource | null
 
 export type NarratorStatus = 'idle' | 'loading' | 'playing' | 'paused'
 export type VoiceMode = 'cloud' | 'browser'
@@ -63,6 +82,8 @@ export interface NarratorState {
   notice: string
   /** Epoch ms when the sleep timer pauses playback (0 = off). */
   sleepAt: number
+  /** The reader is closed or hidden: ListenDock shows the controls instead. */
+  background: boolean
 }
 
 const BROWSER_VOICE_KEY = 'dashbord_listen_browser_voice' // per device: voice lists differ by machine
@@ -164,6 +185,7 @@ class Narrator {
     browserVoice: localStorage.getItem(BROWSER_VOICE_KEY) || '',
     notice: '',
     sleepAt: 0,
+    background: false,
   }
   private subs = new Set<() => void>()
   private source: SpeechSource | null = null
@@ -180,9 +202,16 @@ class Narrator {
   private sleepTimer = 0
   private rateSave = 0
   private browserPausedText = false
+  /** The source reads without its page. */
+  private detached = false
+  private attach: AttachSource | null = null
+  private attaching = false
+  /** Another player took the system media controls; they are ours again on resume. */
+  private yielded = false
 
   constructor() {
     onOtherMediaPlay('listen', () => {
+      this.yielded = this.st.status !== 'idle'
       if (this.st.status === 'playing' || this.st.status === 'loading') this.pause()
     })
     window.addEventListener('pagehide', () => this.stop())
@@ -212,7 +241,10 @@ class Narrator {
     this.idx = 0
     this.ended = false
     this.paused = false
-    this.set({ status: 'loading', key: source.key, title: source.title, current: null, notice: '' })
+    this.detached = false
+    this.attach = null
+    this.takeMediaSession()
+    this.set({ status: 'loading', key: source.key, title: source.title, current: null, notice: '', background: false })
     claimMediaPlayback('listen')
     // Voice and speed: the AI settings decide whether a natural cloud voice is available.
     const [ai, rss] = await Promise.all([aiApi.settings().catch(() => null), rssApi.settings().catch(() => null)])
@@ -239,11 +271,76 @@ class Narrator {
     this.st.current?.leave?.()
     this.source?.dispose?.()
     this.source = null
+    this.attach = null
+    this.detached = false
     this.queue = []
     this.clearSleep()
     this.paused = false
     this.wakeResume()
-    if (this.st.status !== 'idle' || this.st.key) this.set({ status: 'idle', key: '', title: '', current: null, notice: '' })
+    if (this.st.status !== 'idle' || this.st.key) this.set({ status: 'idle', key: '', title: '', current: null, notice: '', background: false })
+  }
+
+  /** The reader of key is on screen; attach gives it the voice back if it went on without it. */
+  show(key: string, attach: AttachSource) {
+    if (this.st.key !== key) return
+    this.attach = attach
+    if (this.st.background) this.set({ background: false })
+    void this.tryAttach()
+  }
+
+  /** The reader of key was closed or hidden: keep reading in the background. */
+  hide(key: string) {
+    if (this.st.key !== key) return
+    this.attach = null
+    if (!this.source) return this.stop() // only a notice was left
+    this.detached = true
+    this.source.follow?.(false)
+    if (!this.st.background) this.set({ background: true })
+  }
+
+  /**
+   * Swaps the detached source for one tied to the reopened page, without interrupting the
+   * sentence being said. When the sentence is not found there (another version of the article is
+   * shown, the page is still loading) reading just goes on; the next sentence tries again.
+   */
+  private async tryAttach() {
+    const old = this.source
+    const at = this.st.current?.at?.()
+    if (!this.detached || !this.attach || this.attaching || !old || !at) return
+    this.attaching = true
+    let next: SpeechSource | null = null
+    try {
+      next = this.attach(at)
+      if (!next) return
+      const list = await next.next()
+      const now = this.queue[this.idx]
+      // Between two sentences idx has already moved on: leave the swap to the next one.
+      if (this.source !== old || !this.detached || !this.attach || !now || now !== this.st.current) return
+      const k = list.findIndex((u) => !u.action && u.text === now.text)
+      if (k < 0) return
+      const clips = new Map<Utterance, Promise<string>>()
+      for (const [u, p] of this.clips) {
+        const same = u === now ? list[k] : list.find((x, i) => i > k && x.text === u.text && !clips.has(x))
+        if (same) clips.set(same, p)
+        else void p.then((url) => URL.revokeObjectURL(url), () => {})
+      }
+      this.clips = clips
+      old.dispose?.()
+      this.source = next
+      next = null
+      this.queue = list
+      this.idx = k
+      this.ended = false
+      this.detached = false
+      this.set({ current: list[k] })
+      list[k].enter?.()
+      this.prefetch(k + 1)
+    } catch (e) {
+      console.error('听书接回阅读器失败', e)
+    } finally {
+      next?.dispose?.()
+      this.attaching = false
+    }
   }
 
   pause() {
@@ -261,6 +358,7 @@ class Narrator {
   resume() {
     if (this.st.status !== 'paused') return
     claimMediaPlayback('listen')
+    this.takeMediaSession()
     this.paused = false
     this.set({ status: 'playing' })
     if (this.audio && this.audio.src && !this.audio.ended) void this.audio.play().catch(() => {})
@@ -448,6 +546,7 @@ class Narrator {
         const u = await this.at(this.idx)
         if (token !== this.token) return
         if (!u) {
+          if (this.st.background) return this.stop() // no reader to show the notice in
           this.st.current?.leave?.()
           this.set({ status: 'idle', current: null, notice: '已经读完了' })
           this.source?.dispose?.()
@@ -473,6 +572,7 @@ class Narrator {
           continue
         }
         this.set({ current: u, status: this.paused ? 'paused' : this.st.status === 'loading' ? 'loading' : 'playing' })
+        if (this.detached && this.attach) void this.tryAttach()
         if (this.st.mode === 'cloud') {
           this.prefetch(this.idx + 1)
           await this.playCloud(u, token)
@@ -560,8 +660,13 @@ class Narrator {
     }
   }
 
+  private takeMediaSession() {
+    this.yielded = false
+    this.mediaOn = false // register the handlers again: another player may have replaced them
+  }
+
   private updateMediaSession() {
-    if (!('mediaSession' in navigator)) return
+    if (!('mediaSession' in navigator) || this.yielded) return
     const ms = navigator.mediaSession
     const on = this.st.status !== 'idle'
     const set = (a: MediaSessionAction, fn: MediaSessionActionHandler | null) => {

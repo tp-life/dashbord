@@ -243,6 +243,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
 
   const flushProgress = useCallback(() => {
     window.clearTimeout(progressTimer.current)
+    progressTimer.current = 0
     const p = pendingProgress.current
     if (!p || !p.locator) return
     pendingProgress.current = null
@@ -312,8 +313,8 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
           onRelocate: (l: Loc) => {
             setLoc(l)
             pendingProgress.current = l
-            window.clearTimeout(progressTimer.current)
-            progressTimer.current = window.setTimeout(flushProgress, 2000)
+            // Not restarted by later moves: 听书 moves on every few seconds, also after this page is closed.
+            if (!progressTimer.current) progressTimer.current = window.setTimeout(flushProgress, 2000)
           },
           onSelect: (s: SelInfo | null) => {
             setSel(s)
@@ -587,6 +588,8 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
   useEffect(() => {
     if (state === 'error' || state === 'nofile') void takeListenRequest(listenKey) // cannot read it: drop the request
     if (state !== 'ready' || !takeListenRequest(listenKey)) return
+    const cur = narrator.getState()
+    if (cur.key === listenKey && cur.status !== 'idle') return narrator.resume() // already reading it in the background
     const src = makeListen()
     if (src) void narrator.start(src)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1020,7 +1023,12 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
               }
             >
               <div ref={hostRef} className="absolute inset-0" style={{ background: isPdf ? 'var(--bk-stage)' : 'var(--bk-bg)' }} />
-              <ListenBar sourceKey={listenKey} tone="book" />
+              <ListenBar
+                sourceKey={listenKey}
+                tone="book"
+                ready={state === 'ready'}
+                attach={(at) => (engineRef.current && state === 'ready' ? engineRef.current.resumeSpeech({ key: listenKey, title: book?.title || '' }, at) : null)}
+              />
               {/* Whisper-soft book spine crease in desktop 2-column spread mode. */}
               {isDual && state === 'ready' && (
                 <div

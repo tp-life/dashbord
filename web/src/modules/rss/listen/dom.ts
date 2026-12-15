@@ -1,4 +1,4 @@
-import type { Utterance } from './narrator'
+import type { SpeechAnchor, Utterance } from './narrator'
 import { blockPause, CHUNK_PAUSE, chunkSpans, detectLang, hasWords, sentenceSpans, speakable, type Lang } from './text'
 
 // Reading a rendered HTML document (an article body, an EPUB section) aloud: find its paragraphs
@@ -123,6 +123,8 @@ export interface ChunkHooks {
   enter: (range: Range | null, block: Element) => boolean | void
   leave: () => void
   where?: () => string
+  /** Locates a chunk for a reader opened later; text is the chunk as written. */
+  at?: (range: Range | null, block: Element, text: string) => SpeechAnchor | null
 }
 
 /** Utterances for one block, each knowing its Range. */
@@ -142,16 +144,15 @@ export function blockUtterances(b: DomBlock, hooks: ChunkHooks, fallbackLang?: L
     const text = speakable(map.text.slice(s, e))
     if (!hasWords(text)) return
     let range: Range | null | undefined
+    const rangeOf = () => (range === undefined ? (range = rangeFor(map, s, e)) : range)
     out.push({
       text,
       lang,
       pauseAfter: i === spans.length - 1 ? blockPause(b.kind) : CHUNK_PAUSE,
       where: hooks.where?.(),
-      enter: () => {
-        if (range === undefined) range = rangeFor(map, s, e)
-        return hooks.enter(range, b.el)
-      },
+      enter: () => hooks.enter(rangeOf(), b.el),
       leave: hooks.leave,
+      at: () => hooks.at?.(rangeOf(), b.el, map.text.slice(s, e)) ?? null,
     })
   })
   // A heading read in the same breath as the text after it sounds hurried.

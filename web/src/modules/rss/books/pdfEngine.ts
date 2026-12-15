@@ -2,7 +2,7 @@ import './pdf.css'
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist'
 import type { TextItem } from 'pdfjs-dist/types/src/display/api'
 import { annColor, type BookAnnotation } from './api'
-import type { SpeechSource, Utterance } from '../listen/narrator'
+import type { SpeechAnchor, SpeechSource, Utterance } from '../listen/narrator'
 import { CHUNK_PAUSE, chunkSpans, detectLang, fixRadicals, hasWords, sentenceSpans, speakable } from '../listen/text'
 import { THEMES, type EngineEvents, type Loc, type OpenedBook, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
 
@@ -75,6 +75,8 @@ export class PdfEngine implements ReaderEngine {
   private scrollTimer = 0
   private lastPage = 0
   private destroyed = false
+  /** 听书 sources in use: they need the document after the page is closed. */
+  private speeches = new Set<SpeechSource>()
 
   constructor(
     private host: HTMLElement,
@@ -598,7 +600,15 @@ export class PdfEngine implements ReaderEngine {
    * so it is read in one breath; running headers / page numbers (lone short lines) are skipped.
    */
   speech(meta: { key: string; title: string }, from?: SelInfo): SpeechSource {
-    let page = 0
+    return this.speechFrom(meta, from)
+  }
+  resumeSpeech(meta: { key: string; title: string }, at: SpeechAnchor): SpeechSource {
+    return this.speechFrom(meta, at)
+  }
+
+  private speechFrom(meta: { key: string; title: string }, from?: SpeechAnchor): SpeechSource {
+    let page = this.position().page
+    let following = true
     let carry = ''
     // Characters of the text being read, each tied to where it sits on its page (highlight).
     let carryChars: PdfChar[] = []
@@ -610,7 +620,14 @@ export class PdfEngine implements ReaderEngine {
       if (Date.now() - autoScrolledAt > 400) userScrolledAt = Date.now()
     }
     this.scroller.addEventListener('scroll', onScroll, { passive: true })
+    const placeOf = (rects: Rect5[], n: number) => ({ page: rects[0]?.[0] ?? n, y: round(rects[0]?.[2] ?? 0) })
     const show = (rects: Rect5[], n: number) => {
+      if (!following) {
+        // No page to show it on: still keep the reading position where the voice is.
+        const p = placeOf(rects, n)
+        this.ev.onRelocate({ locator: JSON.stringify(p), percent: Math.min(1, (p.page - 1 + p.y) / (this.doc?.numPages || 1)), chapter: this.chapterOf(p.page), pageLabel: this.pageLabel(p.page) })
+        return
+      }
       this.setListenMarks(rects)
       if (Date.now() - userScrolledAt < 6000) return
       const first = rects[0]
@@ -633,12 +650,12 @@ export class PdfEngine implements ReaderEngine {
         needle = fixRadicals(from.text).replace(/\s+/g, '').slice(0, 24)
       }
     }
-    return {
+    const source: SpeechSource = {
       key: meta.key,
       title: meta.title,
       next: async () => {
         const doc = this.doc
-        if (!doc || this.destroyed) return []
+        if (!doc) return []
         if (page === 0) page = this.position().page
         while (page <= doc.numPages) {
           const n = page++
@@ -676,6 +693,7 @@ export class PdfEngine implements ReaderEngine {
             const span = locate(flat, squash(t.slice(a, b)), cursor)
             if (span) cursor = span[1]
             const rects = span ? charRects(chars.slice(span[0], span[1]), items) : []
+            const raw = t.slice(a, b)
             out.push({
               text: said,
               lang,
@@ -683,6 +701,7 @@ export class PdfEngine implements ReaderEngine {
               where,
               enter: () => show(rects, n),
               leave: () => this.setListenMarks([]),
+              at: () => ({ locator: JSON.stringify(placeOf(rects, n)), text: raw }),
             })
           }
           if (out.length) return out
@@ -700,20 +719,37 @@ export class PdfEngine implements ReaderEngine {
         carryChars = []
         needle = ''
       },
+      follow: (on) => {
+        following = on
+        if (!on) this.setListenMarks([])
+      },
       dispose: () => {
         this.scroller.removeEventListener('scroll', onScroll)
         this.setListenMarks([])
+        this.speeches.delete(source)
+        if (this.destroyed) this.release()
       },
     }
+    this.speeches.add(source)
+    return source
   }
+
+  /** Frees the document once neither the page nor 听书 needs it. */
+  private release() {
+    if (this.speeches.size) return
+    void this.loading?.destroy()
+    this.loading = null
+    this.doc = null
+  }
+
   destroy() {
     this.destroyed = true
+    for (const s of this.speeches) s.follow?.(false)
     window.clearTimeout(this.scrollTimer)
     this.io?.disconnect()
     this.ro?.disconnect()
     for (const p of this.pages) this.unrenderPage(p)
-    void this.loading?.destroy()
-    this.doc = null
+    this.release()
     this.host.replaceChildren()
   }
 }

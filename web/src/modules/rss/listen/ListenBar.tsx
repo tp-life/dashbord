@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { Headphones, Loader2, Pause, Play, Settings2, SkipBack, SkipForward, Timer, X } from 'lucide-react'
 import { useShell } from '../../../shell/context'
-import { LISTEN_RATES, listBrowserVoices, narrator, onBrowserVoicesChanged, useNarrator, type SpeechSource } from './narrator'
+import { LISTEN_RATES, listBrowserVoices, narrator, onBrowserVoicesChanged, useNarrator, type AttachSource, type SpeechSource } from './narrator'
 
 /** Colours of the bar: the app's tokens in articles, the book theme inside the shelf reader. */
 export type ListenTone = 'app' | 'book'
@@ -49,21 +49,33 @@ export function ListenButton({ sourceKey, make, className, style, disabled }: { 
   )
 }
 
-/** Floating player shown while sourceKey is being read. */
-export function ListenBar({ sourceKey, tone = 'app' }: { sourceKey: string; tone?: ListenTone }) {
+/**
+ * Player inside the reader, shown while sourceKey is being read. When the reader is closed or
+ * hidden, reading goes on in the background (ListenDock); attach gives it back to this page.
+ */
+export function ListenBar({ sourceKey, tone = 'app', attach, ready = true }: { sourceKey: string; tone?: ListenTone; attach: AttachSource; ready?: boolean }) {
   const st = useNarrator()
   const { openPanelSettings } = useShell()
   const [menu, setMenu] = useState(false)
   const [, setTick] = useState(0)
   const boxRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => onBrowserVoicesChanged(() => setTick((t) => t + 1)), [])
-  // Stop reading this work when its reader goes away.
-  useEffect(
-    () => () => {
-      if (narrator.getState().key === sourceKey) narrator.stop()
-    },
-    [sourceKey],
-  )
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const attachRef = useRef(attach)
+  attachRef.current = attach
+  const reading = st.key === sourceKey && st.status !== 'idle'
+  // Modules stay mounted but hidden when another one is open, so watch what is really on screen.
+  useEffect(() => {
+    const el = rootRef.current
+    if (!reading || !ready || !el) return
+    const io = new IntersectionObserver((entries) => {
+      if (entries[entries.length - 1].isIntersecting) narrator.show(sourceKey, (at) => attachRef.current(at))
+      else narrator.hide(sourceKey)
+    })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [reading, ready, sourceKey])
+  useEffect(() => () => narrator.hide(sourceKey), [sourceKey])
   useEffect(() => {
     if (!menu) return
     const close = (e: PointerEvent) => {
@@ -88,7 +100,7 @@ export function ListenBar({ sourceKey, tone = 'app' }: { sourceKey: string; tone
   const voiceLabel = st.mode === 'cloud' ? st.cloudVoice || '朗读声音' : '浏览器声音'
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex justify-center px-3" style={TONES[tone]}>
+    <div ref={rootRef} className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex justify-center px-3" style={TONES[tone]}>
       <div ref={boxRef} className="pointer-events-auto relative w-full max-w-[620px]">
         {st.notice && (active || st.notice !== 'hint') && (
           <div

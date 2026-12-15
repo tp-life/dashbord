@@ -1,6 +1,6 @@
 import type { BookAnnotation } from './api'
 import { blockAt, blockUtterances, clearListenHighlight, collectBlocks, showListenHighlight, type DomBlock } from '../listen/dom'
-import type { SpeechSource, Utterance } from '../listen/narrator'
+import type { SpeechAnchor, SpeechSource, Utterance } from '../listen/narrator'
 import { annColor } from './api'
 import { rangeContext, sanitizeBookDocument, THEMES, type EngineEvents, type Loc, type OpenedBook, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
 import type { FoliateBook, FoliateTocItem, View } from '../../../vendor/foliate-js/view.js'
@@ -101,6 +101,8 @@ export class EpubEngine implements ReaderEngine {
   private typo: Typography | null = null
   private ro: ResizeObserver | null = null
   private compact = false
+  /** 听书 sources in use: they go on reading the book's text after the page is closed. */
+  private speeches = new Set<SpeechSource>()
 
   constructor(
     private host: HTMLElement,
@@ -249,8 +251,11 @@ export class EpubEngine implements ReaderEngine {
   destroy() {
     this.ro?.disconnect()
     this.ro = null
+    for (const s of this.speeches) s.follow?.(false)
     try {
-      this.view?.close()
+      // close() also drops the view's chapter / progress tables, which 听书 still needs.
+      if (this.speeches.size) (this.view?.renderer as unknown as { destroy?: () => void } | undefined)?.destroy?.()
+      else this.view?.close()
     } catch {
       // ignore
     }
@@ -379,81 +384,147 @@ export class EpubEngine implements ReaderEngine {
   }
 
   speech(meta: { key: string; title: string }, from?: SelInfo): SpeechSource {
-    let startAt: Range | null = from ? this.selRange : null
+    return this.speechFrom(meta, from ? this.selRange : null)
+  }
+  resumeSpeech(meta: { key: string; title: string }, at: SpeechAnchor): SpeechSource {
+    return this.speechFrom(meta, null, at.locator)
+  }
+
+  /** A section's text without showing it, cleaned the same way so CFIs match the page's. */
+  private async sectionDoc(book: FoliateBook, index: number): Promise<Document | null> {
+    const doc = await book.sections[index]?.createDocument?.()
+    if (!doc) return null
+    const type = doc.contentType === 'text/html' ? 'text/html' : 'application/xhtml+xml'
+    const clean = new DOMParser().parseFromString(sanitizeBookDocument(new XMLSerializer().serializeToString(doc), type), type)
+    return clean.body && !clean.querySelector('parsererror') ? clean : doc
+  }
+
+  private speechFrom(meta: { key: string; title: string }, startAt: Range | null, resume = ''): SpeechSource {
+    type Renderer = { getContents(): { index: number; doc: Document }[]; nextSection(): Promise<void>; scrollToAnchor?(r: Range): Promise<void> }
+    // Kept for reading on after destroy().
+    const view = this.view
+    const book = this.book
     let doc: Document | null = null
     let blocks: DomBlock[] = []
     let i = -1
+    /** Section the blocks come from. */
+    let index = -1
     let fromStart = false
     let atEnd = false
-    const renderer = () => this.view?.renderer as unknown as { getContents(): { index: number; doc: Document }[]; nextSection(): Promise<void>; scrollToAnchor?(r: Range): Promise<void> } | undefined
+    let following = true
+    let chapter = ''
+    let letGo = () => {}
+    const gone = new Promise<void>((res) => (letGo = res))
+    const renderer = () => this.view?.renderer as unknown as Renderer | undefined
+    const shown = () => (following ? renderer()?.getContents()[0] : undefined)
     const hooks = {
-      enter: (range: Range | null) => {
-        const cur = renderer()?.getContents()[0]
+      enter: (range: Range | null, block: Element) => {
+        if (!following) {
+          // No page to show it on: still keep the reading position where the voice is.
+          if (!view || !range) return
+          const fr = view.getSectionFractions()
+          const a = fr[index] ?? 0
+          const k = Math.max(0, blocks.findIndex((b) => b.el === block))
+          this.ev.onRelocate({ locator: view.getCFI(index, range), percent: Math.min(1, a + ((fr[index + 1] ?? 1) - a) * (k / Math.max(1, blocks.length))), chapter, pageLabel: '' })
+          return
+        }
+        const cur = shown()
         if (!cur || cur.doc !== doc) return false
         showListenHighlight(range)
         if (range && !this.rangeVisible(range)) void renderer()?.scrollToAnchor?.(range)
       },
       leave: () => clearListenHighlight(doc),
-      where: () => this.last?.chapter || '',
+      where: () => (following ? this.last?.chapter || '' : chapter),
+      at: (range: Range | null, _: Element, text: string) => (view && range ? { locator: view.getCFI(index, range), text } : null),
     }
-    return {
+    /** Takes the section on the page and finds the paragraph to begin with. */
+    const begin = () => {
+      const c = shown()
+      if (!c?.doc?.body) return false
+      doc = c.doc
+      index = c.index
+      chapter = this.last?.chapter || ''
+      blocks = collectBlocks(c.doc.body)
+      i = 0
+      // 从这里听: the selected sentence; otherwise the paragraph the page begins with.
+      if (startAt && startAt.startContainer.ownerDocument === doc) {
+        const k = blockAt(blocks, startAt)
+        if (k >= 0) {
+          i = k
+          fromStart = false
+          return true
+        }
+      }
+      startAt = null
+      const at = this.lastRange
+      if (!fromStart && at && at.startContainer.ownerDocument === doc) {
+        const k = blockAt(blocks, at)
+        if (k > 0) i = k
+      }
+      fromStart = false
+      return true
+    }
+    /** Goes on with the next section straight from the book file. */
+    const beginUnseen = async () => {
+      let n = index + 1
+      while (book && n < book.sections.length && (book.sections[n].linear === 'no' || !book.sections[n].createDocument)) n++
+      const d = book && n < book.sections.length ? await this.sectionDoc(book, n) : null
+      if (!d?.body) {
+        atEnd = true
+        return
+      }
+      doc = d
+      index = n
+      const all = d.createRange()
+      all.selectNodeContents(d.body)
+      chapter = view?.getProgressOf(n, all).tocItem?.label?.trim() || chapter
+      blocks = collectBlocks(d.body)
+      i = 0
+    }
+    const source: SpeechSource = {
       key: meta.key,
       title: meta.title,
       next: async () => {
-        const r = renderer()
-        if (!r || atEnd) return []
-        if (i < 0) {
-          const c = r.getContents()[0]
-          if (!c?.doc?.body) return []
-          doc = c.doc
-          blocks = collectBlocks(c.doc.body)
-          i = 0
-          // 从这里听: the selected sentence; otherwise the paragraph the page begins with.
-          if (startAt && startAt.startContainer.ownerDocument === doc) {
-            const k = blockAt(blocks, startAt)
-            if (k >= 0) {
-              i = k
-              const first = startAt
-              startAt = null
-              fromStart = false
-              const out = blockUtterances(blocks[i++], hooks, undefined, first)
-              while (i < blocks.length && out.length < 6) out.push(...blockUtterances(blocks[i++], hooks))
-              return out
-            }
-          }
-          startAt = null
-          const at = this.lastRange
-          if (!fromStart && at && at.startContainer.ownerDocument === doc) {
-            const k = blocks.findIndex((b) => {
-              try {
-                return at.comparePoint(b.el, b.el.childNodes.length) >= 0
-              } catch {
-                return false
-              }
-            })
-            if (k > 0) i = k
-          }
-          fromStart = false
+        if (atEnd) return []
+        if (resume) {
+          const cfi = resume
+          resume = ''
+          await view?.goTo(cfi)
+          const c = shown()
+          const to = (view as unknown as { resolveCFI(cfi: string): { index: number; anchor: (d: Document) => Range | null } } | null)?.resolveCFI(cfi)
+          if (!c || !to || c.index !== to.index) return []
+          startAt = to.anchor(c.doc)
         }
+        if (i < 0 && !begin()) return []
         const out: Utterance[] = []
+        if (startAt && i < blocks.length) out.push(...blockUtterances(blocks[i++], hooks, undefined, startAt))
+        startAt = null
         while (i < blocks.length && out.length < 6) out.push(...blockUtterances(blocks[i++], hooks))
         if (out.length) return out
         // End of this section: turn to the next one only when the voice gets here.
-        const before = r.getContents()[0]?.index ?? -1
         return [
           {
             text: '',
             pauseAfter: 0,
             action: async () => {
               clearListenHighlight(doc)
-              await r.nextSection()
-              for (let t = 0; t < 40 && (r.getContents()[0]?.index ?? -1) === before; t++) await new Promise((res) => setTimeout(res, 50))
-              if ((r.getContents()[0]?.index ?? -1) === before) {
-                atEnd = true // last section: the book is finished
-                return
+              const r = renderer()
+              if (following && r) {
+                const before = r.getContents()[0]?.index ?? -1
+                // The page may be closed while it turns; then go on without it.
+                await Promise.race([r.nextSection(), gone])
+                for (let t = 0; t < 40 && following && shown()?.index === before; t++) await new Promise((res) => setTimeout(res, 50))
+                if (following) {
+                  if ((shown()?.index ?? -1) === before) {
+                    atEnd = true // last section: the book is finished
+                    return
+                  }
+                  i = -1
+                  fromStart = true
+                  return
+                }
               }
-              i = -1
-              fromStart = true
+              await beginUnseen()
             },
           },
         ]
@@ -463,8 +534,20 @@ export class EpubEngine implements ReaderEngine {
         atEnd = false
         startAt = null
       },
-      dispose: () => clearListenHighlight(doc),
+      follow: (on) => {
+        following = on
+        if (on) return
+        letGo()
+        clearListenHighlight(doc)
+      },
+      dispose: () => {
+        clearListenHighlight(doc)
+        this.speeches.delete(source)
+      },
     }
+    this.speeches.add(source)
+    if (!resume) begin() // now, so reading can start even if the page is closed right away
+    return source
   }
 }
 
