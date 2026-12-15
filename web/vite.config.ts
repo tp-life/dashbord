@@ -1,5 +1,5 @@
 import { cpSync, createReadStream, existsSync, readFileSync, statSync } from "node:fs";
-import { join, normalize, resolve } from "node:path";
+import { join, normalize, relative, resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -25,32 +25,83 @@ function pdfjsAssets(): Plugin {
   };
 }
 
-// Excalidraw's fonts (笔记 · 画板, including the Chinese handwriting font) are served by the app itself;
-// without them the library falls back to a public CDN.
-function excalidrawFonts(): Plugin {
-  const root = resolve(__dirname, "node_modules/@excalidraw/excalidraw/dist/prod/fonts");
+const EXCALIDRAW_DIST = resolve(__dirname, "node_modules/@excalidraw/excalidraw/dist/prod");
+
+// Simplified Chinese: every character of GB 2312 (6763 hanzi plus punctuation, kana, full-width forms).
+function gb2312(): Set<number> {
+  const decoder = new TextDecoder("gb2312");
+  const out = new Set<number>();
+  for (let hi = 0xa1; hi <= 0xf7; hi++) {
+    for (let lo = 0xa1; lo <= 0xfe; lo++) {
+      const ch = decoder.decode(new Uint8Array([hi, lo])).codePointAt(0)!;
+      if (ch !== 0xfffd && !(ch >= 0xe000 && ch <= 0xf8ff)) out.add(ch);
+    }
+  }
+  return out;
+}
+
+const coversAny = (unicodeRange: string, chars: Set<number>) =>
+  unicodeRange.split(",").some((r) => {
+    const [from, to = from] = r.trim().slice(2).split("-").map((h) => parseInt(h, 16));
+    for (let c = from; c <= to; c++) if (chars.has(c)) return true;
+    return false;
+  });
+
+// Excalidraw's fonts (笔记 · 画板) are served by the app itself; without them the library falls back to a
+// public CDN. The build leaves out what this app never or hardly uses:
+// - the Chinese handwriting font is 209 files by character range (12.7 MB); only those with GB 2312 characters
+//   are kept. The others (rare and traditional hanzi, hangul…) are also removed from the library's font list, so
+//   it uses a system font for them instead of asking the CDN.
+// - UI translations other than zh-CN (the editor's fixed language) and the built-in English.
+// `vite dev` keeps everything.
+function excalidrawAssets(): Plugin {
+  const fonts = join(EXCALIDRAW_DIST, "fonts");
+  const dropped = new Set<string>();
+  let slimmed = 0;
   return {
-    name: "dashbord-excalidraw-fonts",
+    name: "dashbord-excalidraw-assets",
     configureServer(server) {
       server.middlewares.use("/excalidraw/fonts", (req, res, next) => {
-        const file = join(root, normalize(decodeURIComponent((req.url || "").split("?")[0])));
-        if (!file.startsWith(root) || !existsSync(file) || !statSync(file).isFile()) return next();
+        const file = join(fonts, normalize(decodeURIComponent((req.url || "").split("?")[0])));
+        if (!file.startsWith(fonts) || !existsSync(file) || !statSync(file).isFile()) return next();
         createReadStream(file).pipe(res);
       });
     },
+    transform(code, id) {
+      if (this.environment.mode !== "build" || !id.includes("/@excalidraw/excalidraw/dist/prod/")) return;
+      let out = code;
+      if (code.includes('"./fonts/Xiaolai/')) {
+        const files = new Map([...code.matchAll(/([\w$]+)="\.\/fonts\/(Xiaolai\/[^"]+)"/g)].map((m) => [m[1], m[2]]));
+        const keep = gb2312();
+        out = out.replace(/\{uri:([\w$]+),descriptors:\{unicodeRange:"([^"]+)"\}\},?/g, (entry, name, range) => {
+          const file = files.get(name);
+          if (!file || coversAny(range, keep)) return entry;
+          dropped.add(file);
+          return "";
+        });
+      }
+      out = out.replace(/"\.\/locales\/([\w-]+)\.json":\(\)=>import\("[^"]+"\),?/g, (entry, lang) =>
+        ["en", "zh-CN", "percentages"].includes(lang) ? entry : "",
+      );
+      if (out === code) return;
+      slimmed++;
+      return { code: out, map: null };
+    },
     closeBundle() {
-      cpSync(root, resolve(__dirname, "dist/excalidraw/fonts"), { recursive: true });
+      // Two library files are rewritten; a different count means an upgrade changed their format.
+      if (slimmed !== 2 || !dropped.size) this.error("Excalidraw's font or locale list was not found: update excalidrawAssets() in vite.config.ts");
+      cpSync(fonts, resolve(__dirname, "dist/excalidraw/fonts"), { recursive: true, filter: (src) => !dropped.has(relative(fonts, src).replaceAll("\\", "/")) });
     },
   };
 }
 
 // The files Excalidraw's font-subsetting worker imports (their names carry a hash per release).
 const excalidrawWorkerFiles = [
-  ...readFileSync(resolve(__dirname, "node_modules/@excalidraw/excalidraw/dist/prod/subset-worker.chunk.js"), "utf8").matchAll(/["']\.\/([\w.-]+\.js)["']/g),
+  ...readFileSync(join(EXCALIDRAW_DIST, "subset-worker.chunk.js"), "utf8").matchAll(/["']\.\/([\w.-]+\.js)["']/g),
 ].map((m) => m[1]);
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), pdfjsAssets(), excalidrawFonts()],
+  plugins: [react(), tailwindcss(), pdfjsAssets(), excalidrawAssets()],
   server: {
     port: 5173,
     proxy: {

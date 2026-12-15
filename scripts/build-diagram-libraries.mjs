@@ -34,13 +34,32 @@ const DROP = new Set(["version", "versionNonce", "updated", "isDeleted", "index"
 const round = (v) =>
   typeof v === "number" ? Math.round(v * 100) / 100 : Array.isArray(v) ? v.map(round) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, round(x)])) : v;
 
+// Values restoreElements() fills in when the field is missing.
+const DEFAULTS = { strokeStyle: "solid", opacity: 100, angle: 0, backgroundColor: "transparent" };
+
 function compact(el) {
   const out = {};
   for (const [k, v] of Object.entries(el)) {
-    if (DROP.has(k) || v === null || v === false || (Array.isArray(v) && !v.length)) continue;
+    if (DROP.has(k) || v === null || v === false || v === DEFAULTS[k] || (Array.isArray(v) && !v.length)) continue;
+    if (k === "originalText" && v === el.text) continue;
     out[k] = k === "seed" || k === "lineHeight" ? v : round(v);
   }
   return out;
+}
+
+// Random 21-character element and group ids → short ones, unique within the item (inserting makes new ids).
+function shortIds(elements) {
+  const ids = new Map();
+  for (const el of elements) for (const id of [el.id, ...(el.groupIds || [])]) if (!ids.has(id)) ids.set(id, ids.size.toString(36));
+  const ref = (id) => ids.get(id) ?? id;
+  return elements.map((el) => {
+    const out = { ...el, id: ref(el.id) };
+    for (const k of ["containerId", "frameId"]) if (el[k]) out[k] = ref(el[k]);
+    if (el.groupIds) out.groupIds = el.groupIds.map(ref);
+    if (el.boundElements) out.boundElements = el.boundElements.map((b) => ({ ...b, id: ref(b.id) }));
+    for (const k of ["startBinding", "endBinding"]) if (el[k]) out[k] = { ...el[k], elementId: ref(el[k].elementId) };
+    return out;
+  });
 }
 
 async function read(src) {
@@ -61,7 +80,7 @@ for (const [file, { src, names = [] }] of Object.entries(LIBRARIES)) {
     if (names[i] === null) return;
     const text = it.elements.filter((e) => e.type === "text").map((e) => e.text.replace(/\s+/g, " ").trim()).join(" ");
     const original = (it.name || "").trim() || text.slice(0, 30);
-    items.push({ name: names[i] || original || `#${i + 1}`, ...(names[i] && original ? { keywords: original } : {}), elements: it.elements.filter((e) => !e.isDeleted).map(compact) });
+    items.push({ name: names[i] || original || `#${i + 1}`, ...(names[i] && original ? { keywords: original } : {}), elements: shortIds(it.elements.filter((e) => !e.isDeleted).map(compact)) });
   });
   const body = JSON.stringify({ source: src, items });
   writeFileSync(join(OUT, `${file}.json`), body + "\n");
