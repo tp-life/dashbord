@@ -1,4 +1,4 @@
-// In-page features (docs/plans/clipper.md §3.2, §3.5, §5.4): highlights with portable anchors and
+// In-page features: highlights with portable anchors and
 // their restoration on revisit, the selection pill, triple-press shortcuts, the flash-note card and
 // the immersive reader. Classic script, injected on demand (activeTab) or registered for every page
 // when the user turns on "页内常驻功能". All UI lives in one shadow root so page CSS cannot reach it.

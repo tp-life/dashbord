@@ -110,7 +110,7 @@ export interface ConnectorRuntimeInfo {
 }
 
 /**
- * ctx.connector — only for dynamic external connectors (docs/plans/external-connector-ui.md §6.2):
+ * ctx.connector — only for dynamic external connectors:
  * the UI's channel to its own external program, proxied same-origin with credentials injected by
  * the host (the browser never sees them).
  */

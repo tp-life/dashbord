@@ -1,4 +1,4 @@
-// Full-screen reader for a saved web snapshot (docs/plans/clipper.md §3.3-3): 原文 / AI 译文 /
+// Full-screen reader for a saved web snapshot: 原文 / AI 译文 /
 // AI 摘要, adjustable size and width, the AI companion, the page's highlights (shown in the text and
 // in a side list), and a selection toolbar to highlight, ask, translate or make cards.
 //

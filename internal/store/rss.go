@@ -124,7 +124,7 @@ type RSSSettings struct {
 	SubtitleLangs string `json:"subtitle_langs,omitempty"`
 	// SubtitleView is how the video workbench shows subtitles: "" (original) | translated |
 	// bilingual; SubtitleTarget is the translation language ("" = zh-CN). Portable preferences,
-	// synced with the rss module (docs/plans/clipper.md §3.7-3).
+	// synced with the rss module.
 	SubtitleView   string `json:"subtitle_view,omitempty"`
 	SubtitleTarget string `json:"subtitle_target,omitempty"`
 	// ListenRate is the 听书 playback speed (0 = 1×). A portable preference synced with rss; the

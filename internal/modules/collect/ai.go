@@ -20,7 +20,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// AI companion for 收藏 (docs/plans/clipper.md §3.3): the browser extension's side panel asks about
+// AI companion for 收藏: the browser extension's side panel asks about
 // the page it is on (text, selection and pictures); the panel's snapshot reader asks about a saved
 // item and caches whole-snapshot summaries and translations in cache.db (collect_ai_cache, never
 // synced: it can be regenerated and is keyed to the snapshot content hash).

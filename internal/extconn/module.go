@@ -26,7 +26,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// Local states of a connector on this device (plan §5.2).
+// Local states of a connector on this device.
 const (
 	StatePendingLocal = "pending_local" // registered (e.g. synced) but never enabled here
 	StatePendingTrust = "pending_trust" // address or identity changed since trust was confirmed
@@ -551,7 +551,7 @@ func (m *Module) lockRefresh(id string) func() {
 	return mu.Unlock
 }
 
-// refresh pulls the manifest of an enabled, trusted connector and applies it (plan §5.3):
+// refresh pulls the manifest of an enabled, trusted connector and applies it:
 // identity mismatch → pending trust; new revision → cache + ui_nonce++ (+ pending permissions
 // for anything the new version declares beyond what was approved); force always bumps the nonce.
 func (m *Module) refresh(ctx context.Context, id string, force bool) error {

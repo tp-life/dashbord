@@ -16,7 +16,7 @@ import (
 )
 
 // handleSynthesizeNote gathers every highlight / excerpt saved for one page (same url_norm) into a
-// single reading note (docs/plans/clipper.md §3.2-4): the page item (if collected) as the source
+// single reading note: the page item (if collected) as the source
 // card, then each highlight as a quote followed by its remark. Video time marks come first in time
 // order, other highlights in the order they were made. Each gathered item records a derived link.
 func (m *Module) handleSynthesizeNote(w http.ResponseWriter, r *http.Request) {

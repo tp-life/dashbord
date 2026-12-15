@@ -11,7 +11,7 @@ import (
 	"dashbord/internal/syncer"
 )
 
-// CollectAdapter syncs the 收藏 module (docs/plans/collect.md §10):
+// CollectAdapter syncs the 收藏 module:
 //   - item: collect_items row + tag ID set + web snapshot (gzip) + derived note links + file metadata
 //   - tag:  collect_tags row (ID = UUIDv5(normalized name), so offline same-name tags converge)
 //

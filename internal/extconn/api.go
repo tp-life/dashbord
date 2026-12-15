@@ -633,7 +633,7 @@ type trustPreview struct {
 	PermLabels   map[string]string `json:"perm_labels"`
 }
 
-// handleTrust enables a connector on this device or re-confirms trust (plan §5.2): probe the
+// handleTrust enables a connector on this device or re-confirms trust: probe the
 // effective address, check the manifest identity, show the permissions; confirm=true persists.
 func (m *Module) handleTrust(w http.ResponseWriter, r *http.Request) {
 	e := m.loadOr404(w, r)

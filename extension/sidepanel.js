@@ -1,7 +1,7 @@
-// Side panel (docs/plans/clipper.md §3.3): AI 伴读 on the open page (text, selection, pictures),
+// Side panel: AI 伴读 on the open page (text, selection, pictures),
 // with one-click 摘抄 / 今日笔记 / 学习卡片; the page's highlights; and picking the page's images.
 // The conversation lives only here (never stored); it resets when the page changes.
-// 视频 (§3.4): record time points (with a frame) of the page's video, send it to 视频学习.
+// 视频: record time points (with a frame) of the page's video, send it to 视频学习.
 import { ApiError, api, apiUpload, ensureInjected, getConfig, imageBlob, isWebURL, localStamp, olderVersion, openPanel, saveImageItem } from './lib.js'
 
 const $ = (id) => document.getElementById(id)
@@ -634,7 +634,7 @@ async function pollVideo() {
     else markCurrentSub()
   }
   const url = (page && page.url) || (tab && tab.url) || ''
-  // Any page with a video: YouTube / B 站 directly, other sites through yt-dlp on the server (§7.3.1).
+  // Any page with a video: YouTube / B 站 directly, other sites through yt-dlp on the server.
   show($('video-study-box'), !!((video && video.found) || AUDIO_URL.test(url)) && can('rss:subscribe'))
 }
 
@@ -754,7 +754,7 @@ async function loadVideoMarks() {
   )
 }
 
-// Page subtitles (§3.4): searched here; clicking a line seeks the page's own player.
+// Page subtitles: searched here; clicking a line seeks the page's own player.
 function subsKey() {
   if (video && video.platform && video.id) return video.platform + ':' + video.id
   return (page && page.url) || (tab && tab.url) || ''

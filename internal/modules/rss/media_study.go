@@ -24,11 +24,11 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// Unified 转写学习 entry (docs/plans/clipper.md §3.8): videos, podcast episodes, direct audio
+// Unified 转写学习 entry: videos, podcast episodes, direct audio
 // links and 收藏 audio / video files all become entries of the built-in video_inbox feed and open
 // in the same workbench (player + timed transcript + search + AI chapters + translation + cards).
 // Transcripts come from the platform, from the page (browser extension) or from speech-to-text,
-// which only runs when the user clicks 转写. Generic sites through yt-dlp (§7.3.1) are not here.
+// which only runs when the user clicks 转写. Generic sites through yt-dlp are not here.
 
 // CollectFiles gives access to 收藏 files kept on this device (collect.Module).
 type CollectFiles interface {
@@ -161,7 +161,7 @@ func (m *Module) studyURL(ctx context.Context, raw string, in studyBody) (*store
 		return m.st.UpsertStudyMedia(store.StudyMedia{Platform: "audio", MediaID: audioMediaID(raw), URL: page, Title: title,
 			Author: strings.TrimSpace(in.Author), Image: image, DurationS: max(in.DurationS, 0), MediaKind: "audio", Audio: raw})
 	}
-	// Any other site: let yt-dlp identify the media (§7.3.1).
+	// Any other site: let yt-dlp identify the media.
 	art, err := m.studyWeb(ctx, raw, in)
 	if err != nil {
 		return nil, fmt.Errorf("无法学习这个链接：%w。YouTube、B 站、音频直链可直接学习，其他站点（TED、Vimeo、抖音、X 等）需要本机安装 yt-dlp", err)

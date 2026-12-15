@@ -122,7 +122,7 @@ func TestRSSSync_StudyMediaConverges(t *testing.T) {
 	}
 }
 
-// Generic-site entries (platform=web, §7.3.1) added offline on both devices converge too.
+// Generic-site entries (platform=web) added offline on both devices converge too.
 func TestRSSSync_WebMediaConverges(t *testing.T) {
 	ctx := context.Background()
 	be := syncer.NewMemoryBackend()

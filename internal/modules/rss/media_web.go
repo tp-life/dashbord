@@ -18,7 +18,7 @@ import (
 	"dashbord/internal/store"
 )
 
-// Generic sites (docs/plans/clipper.md §7.3.1, phase 4): TED, Vimeo, 抖音, TikTok, X and the
+// Generic sites: TED, Vimeo, 抖音, TikTok, X and the
 // other sites yt-dlp knows become platform=web study entries, video_id = web:<extractor>:<id>.
 // There is no site-specific code: yt-dlp identifies the media, downloads official subtitles and,
 // for speech-to-text, the audio. yt-dlp is a local install (Reading settings › yt-dlp path); when

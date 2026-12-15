@@ -1,6 +1,6 @@
 // Shared helpers for the popup, the options page and the service worker.
 
-/** In-page feature defaults (docs/plans/clipper.md §2.6); all machine-local, never synced. */
+/** In-page feature defaults; all machine-local, never synced. */
 export const PAGE_DEFAULTS = {
   alwaysOn: false, // page features resident on every page (needs the optional <all_urls> permission)
   selectionBar: true,

@@ -69,7 +69,7 @@ func (m *Module) activeEntry(w http.ResponseWriter, id string) *entry {
 	return e
 }
 
-// handleProxy forwards /api/x/{id}/{rest} to <effective_url><api_prefix>/{rest} (plan §3.2):
+// handleProxy forwards /api/x/{id}/{rest} to <effective_url><api_prefix>/{rest}:
 // method, query, body and content type are kept and streamed; browser credentials are stripped
 // and the connector's own credentials injected; SSE is flushed per event.
 func (m *Module) handleProxy(w http.ResponseWriter, r *http.Request) {
@@ -77,7 +77,7 @@ func (m *Module) handleProxy(w http.ResponseWriter, r *http.Request) {
 	if e == nil {
 		return
 	}
-	// WebSocket (plan §3.2): the upgrade is tunnelled by the reverse proxy below with the same
+	// WebSocket: the upgrade is tunnelled by the reverse proxy below with the same
 	// header stripping and credential injection. The panel session cookie is ambient, so a
 	// browser handshake must come from this panel's own origin (cross-site WebSocket hijacking);
 	// the global origin guard checks the same, this keeps the proxy safe on its own.
@@ -149,8 +149,8 @@ func wsOriginOK(r *http.Request) bool {
 	return httpx.CheckSameOrigin(r)
 }
 
-// handleAsset serves /connectors-ui/{id}/{rev}/{path} from <effective_url><ui.base_path>/{path}
-// (plan §3.3). Only GET / HEAD, only enabled and trusted connectors, clean relative paths.
+// handleAsset serves /connectors-ui/{id}/{rev}/{path} from <effective_url><ui.base_path>/{path}.
+// Only GET / HEAD, only enabled and trusted connectors, clean relative paths.
 func (m *Module) handleAsset(w http.ResponseWriter, r *http.Request) {
 	e := m.activeEntry(w, chi.URLParam(r, "id"))
 	if e == nil {

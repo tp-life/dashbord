@@ -105,7 +105,7 @@ func NormalizeGrade(g string) string {
 }
 
 // EnforceGradeCap caps self-evaluation when hints or reference answers were used,
-// preventing false mastery (per docs/plans/practice.md §3.2).
+// preventing false mastery.
 func EnforceGradeCap(grade string, hintsUsed int, usedAnswer bool) string {
 	g := NormalizeGrade(grade)
 	if usedAnswer {

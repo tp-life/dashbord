@@ -22,7 +22,7 @@ import (
 )
 
 /*
- * 「为它创建服务」 (plan §4.2): turn an executable on this machine into a service owned by the init
+ * 「为它创建服务」: turn an executable on this machine into a service owned by the init
  * system, then bind it like any other service. The process is never a child of Dashbord.
  *
  *   Linux (non-root): ~/.config/systemd/user/dashbord-connector-<id>.service, environment in the

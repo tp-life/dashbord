@@ -19,7 +19,7 @@ import (
 	"dashbord/internal/syncer"
 )
 
-// Book file storage (docs/plans/books.md):
+// Book file storage:
 //
 // Local: <data>/books/files/<sha[:2]>/<sha>, content-addressed (temp file + rename). Files found in
 // the watched library folder are indexed in place (book_files.local_path) and never copied.

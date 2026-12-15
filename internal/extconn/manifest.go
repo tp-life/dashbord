@@ -1,4 +1,4 @@
-// Package extconn hosts dynamic external connectors (docs/plans/external-connector-ui.md): external
+// Package extconn hosts dynamic external connectors: external
 // programs that run on their own (this machine, the LAN or a remote server), keep their own data,
 // and inject an ESM UI into the panel. Dashbord discovers them by pulling a manifest, proxies their
 // API and UI assets same-origin (credentials injected server-side), checks per-device trust, and
@@ -23,7 +23,7 @@ const DefaultManifestPath = "/.well-known/dashbord-connector.json"
 
 // UI describes how the connector's UI is served by the external program.
 type UI struct {
-	Mode       string `json:"mode,omitempty"` // esm (default) | iframe (plan §3.4)
+	Mode       string `json:"mode,omitempty"` // esm (default) | iframe
 	BasePath   string `json:"base_path,omitempty"`
 	Entry      string `json:"entry,omitempty"`
 	Style      string `json:"style,omitempty"`

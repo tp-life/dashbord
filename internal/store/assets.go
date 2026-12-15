@@ -1,6 +1,6 @@
 package store
 
-// 素材中心 (assets) store layer — docs/plans/assets.md.
+// 素材中心 (assets) store layer.
 //
 // Multi-device sync (AGENTS.md 1.1-2): own sync module "assets" (SyncModAssets).
 // Synced: asset_sources (SecretKey gated by sync_credentials), assets (with tag ID set),

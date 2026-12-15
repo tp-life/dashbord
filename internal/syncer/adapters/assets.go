@@ -10,7 +10,7 @@ import (
 	"dashbord/internal/syncer"
 )
 
-// AssetsAdapter syncs the 素材中心 module (docs/plans/assets.md §9):
+// AssetsAdapter syncs the 素材中心 module:
 //   - source:       OSS bucket config (SecretKey gated by IncludeCredentials) & local volume logical definition
 //   - tag_group:    tag dimension group (deterministic UUIDv5 by normalized name)
 //   - tag:          tag (deterministic UUIDv5 by normalized name)

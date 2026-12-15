@@ -16,7 +16,7 @@ import (
 
 // Speech-to-text through an OpenAI-compatible /audio/transcriptions endpoint (Whisper, Groq,
 // SiliconFlow, a local faster-whisper server, …). Only called when the user asks for a
-// transcript; nothing is transcribed in the background (docs/plans/clipper.md §3.4-4).
+// transcript; nothing is transcribed in the background.
 
 // MaxASRBytes is the upload limit most hosted Whisper endpoints accept.
 const MaxASRBytes = 25 << 20

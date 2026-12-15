@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Daily notes (docs/plans/clipper.md §2.2): the folder page and each day's note have deterministic
+// Daily notes: the folder page and each day's note have deterministic
 // IDs, so two devices appending flash notes offline on the same day write to one note after sync.
 
 // DefaultDailyFolderTitle names the daily notes parent page when the settings leave it empty.

@@ -23,7 +23,7 @@ import (
 
 // 部署 Dashbord 服务器: installs Dashbord itself on a Linux host in the server profile behind Caddy
 // HTTPS, sets its panel password and (optionally) joins it to this device's sync, so phones and
-// other browsers can use it (docs/plans/server-mode.md Phase 2).
+// other browsers can use it.
 //
 // Multi-device sync policy (AGENTS.md 1.1-3 — explicitly excluded): the request is not persisted.
 // The panel password and the sync secrets only travel over SSH (stdin / 0600 temp files) to the new

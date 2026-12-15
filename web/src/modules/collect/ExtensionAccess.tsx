@@ -9,7 +9,7 @@ import { EXTENSION_SCOPES, extensionScopeLabel, tokenApi, type APIToken } from '
 
 /**
  * 设置 › 接入令牌 › 浏览器扩展: download the bundled extension and mint the scoped token it uses.
- * The scopes default to the ones whose modules are enabled (docs/plans/clipper.md §2.5); tokens are
+ * The scopes default to the ones whose modules are enabled; tokens are
  * local to this device and never synced.
  */
 export function ExtensionAccess() {

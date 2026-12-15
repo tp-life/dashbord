@@ -1,4 +1,4 @@
-// Package books implements the 书架 part of 阅读 (docs/plans/books.md): local EPUB / PDF books with
+// Package books implements the 书架 part of 阅读: local EPUB / PDF books with
 // per-device reading progress, multi-color highlights and notes, bookmarks, reading statistics, note
 // export and an encrypted file channel with manual download.
 //

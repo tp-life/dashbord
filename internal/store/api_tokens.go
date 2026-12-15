@@ -69,7 +69,7 @@ const (
 	ScopeBooksWrite = "books:write"
 )
 
-// ExtensionScopes are the scopes the browser extension may hold (docs/plans/clipper.md §2.5).
+// ExtensionScopes are the scopes the browser extension may hold.
 var ExtensionScopes = []string{ScopeCollectWrite, ScopeRSSSubscribe, ScopeAICompanion, ScopeNotesAppend, ScopePracticeWrite, ScopeAssetsWrite, ScopeBooksWrite}
 
 // ValidAPITokenScope reports whether scope is one the server understands.

@@ -455,7 +455,7 @@ export function ItemPreview({ item, onChanged, onReader }: { item: CollectItem; 
   const cover = item.meta?.cover as string | undefined
 
   if (item.kind === 'text') {
-    // A video time point from the extension (§3.4): timestamp link and, when captured, the frame.
+    // A video time point from the extension: timestamp link and, when captured, the frame.
     const vt = item.meta?.video as { timestamp_s?: number; url?: string } | undefined
     return (
       <div className="space-y-2">
@@ -598,7 +598,7 @@ export function ItemPreview({ item, onChanged, onReader }: { item: CollectItem; 
   )
 }
 
-/** Whether a 收藏 item can open in the video workbench (转写学习, docs/plans/clipper.md §3.8). */
+/** Whether a 收藏 item can open in the video workbench (转写学习). */
 function studyable(item: CollectItem): boolean {
   const mime = item.file?.mime || ''
   if (mime.startsWith('audio/') || mime.startsWith('video/')) return true
@@ -1275,7 +1275,7 @@ function highlightOf(it: CollectItem): { color?: string; timestamp_s?: number } 
 }
 
 /** Every highlight / excerpt saved for the same page (url_norm), in reading order, with a button
- * that gathers them into one reading note (docs/plans/clipper.md §3.2-4). */
+ * that gathers them into one reading note. */
 function PageHighlights({ item, notesOn }: { item: CollectItem; notesOn: boolean }) {
   const { notify } = useShell()
   const [marks, setMarks] = useState<CollectItem[] | null>(null)

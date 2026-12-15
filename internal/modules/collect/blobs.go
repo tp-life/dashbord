@@ -23,7 +23,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// File content storage (docs/plans/collect.md §4).
+// File content storage.
 //
 // Local: <data>/collect/blobs/<sha[:2]>/<sha>, content-addressed, written via temp file + rename.
 // Optional sync: sealed with the sync key into the sync bucket at blobs/collect/<sha> (AAD = object

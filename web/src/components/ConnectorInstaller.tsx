@@ -8,7 +8,7 @@ import { refreshConnectors } from '../plugins/store'
 import type { DynamicConnectorInfo } from '../plugins/types'
 
 /*
- * One-click install of an external connector's program (plan §4.3, Phase 4): only the declarative
+ * One-click install of an external connector's program: only the declarative
  * methods of its install hints, only after the exact steps were shown, only on this device.
  * The backend runs it in the background (logs are polled) and binds the result as a service;
  * it never trusts the connector by itself.

@@ -390,7 +390,7 @@ func (m *Module) countDue(now time.Time) (int, int) {
 }
 
 // buildTodayPlan deterministically selects daily problems from date + synced data
-// so two offline devices pick the exact same Today list (docs/plans/practice.md §9).
+// so two offline devices pick the exact same Today list.
 func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 	dateStr := now.Format("2006-01-02")
 	cfg, _ := m.Store.GetPracticeSettings()
@@ -1229,7 +1229,7 @@ Go 代码模板（请严格保持函数/结构体签名一致，不要写 packag
 		return
 	}
 
-	// Auto-verify via local Go runner with 1 retry (docs/plans/practice.md §6).
+	// Auto-verify via local Go runner with 1 retry.
 	verified := false
 	verifyNote := ""
 	meta, metaErr := ParseMetaData(metaStr)
@@ -2134,7 +2134,7 @@ func (m *Module) handleFinishInterview(w http.ResponseWriter, r *http.Request) {
 				}
 				iv.WeakTags = parsed.WeakTags
 				iv.Report = parsed.ReportMD
-				// Save missed points as pending candidate cards (docs/plans/practice.md §12.2)
+				// Save missed points as pending candidate cards
 				for _, c := range parsed.Cards {
 					if sc, err := m.Store.SavePracticeCard(store.PracticeCard{
 						DeckID:     store.DefaultPracticeDeckID,

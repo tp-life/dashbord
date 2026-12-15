@@ -20,7 +20,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// Bilingual subtitles (docs/plans/clipper.md §3.7): the model translates subtitles in batches,
+// Bilingual subtitles: the model translates subtitles in batches,
 // answering one JSON line per segment index, so translations stay aligned with the source cues and
 // timestamps are never touched. Results are cached in cache.db (video_subtitle_translations, not
 // synced); a batch that fails to parse keeps the original text and a later request resumes with

@@ -10,7 +10,7 @@ import (
 )
 
 /*
- * Dynamic external connectors (docs/plans/external-connector-ui.md §5.1).
+ * Dynamic external connectors.
  *
  * dynamic_connectors is the portable registration ("which tools I use and how to reach them"); it
  * takes part in the "connectors" sync module. dynamic_connector_local is this device's state
@@ -333,7 +333,7 @@ func (s *Store) SyncUpsertDynamicConnector(c DynamicConnector, keepLocalSecrets 
 }
 
 // SyncDeleteDynamicConnector removes a registration and its local row without recording a change.
-// It never touches processes or generated service units (plan §7.2).
+// It never touches processes or generated service units.
 func (s *Store) SyncDeleteDynamicConnector(id string) error {
 	if _, err := s.db.Exec(`DELETE FROM dynamic_connectors WHERE id=?`, id); err != nil {
 		return err
@@ -404,7 +404,7 @@ func (s *Store) ListDynamicConnectorLocals() (map[string]DynamicConnectorLocal, 
 }
 
 // SaveDynamicConnectorLocal upserts this device's state. Local state is bound to this machine and
-// never recorded for sync (plan §7.1).
+// never recorded for sync.
 func (s *Store) SaveDynamicConnectorLocal(l DynamicConnectorLocal) error {
 	if l.ConnectorID == "" {
 		return errors.New("连接器 id 不能为空")

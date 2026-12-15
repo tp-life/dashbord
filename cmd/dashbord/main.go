@@ -349,7 +349,7 @@ func main() {
 	pluginsMod.AI = aiSvc
 	pluginsMod.Start()
 
-	// Dynamic external connectors: programs that serve their own ESM UI (docs/plans/external-connector-ui.md).
+	// Dynamic external connectors: programs that serve their own ESM UI.
 	extConns := extconn.New(st, bus)
 	extConns.Host = pluginsMod
 	extConns.PrivateNetAllowed = func() bool { return caps.Available(features.CapPrivateNet) }

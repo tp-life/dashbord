@@ -2,7 +2,7 @@ import { useImperativeHandle, useRef, type Ref } from 'react'
 import { ExternalLink, Globe } from 'lucide-react'
 import type { ArticleDetail } from './api'
 
-// Player for generic-site study entries (platform=web, docs/plans/clipper.md §7.3.1).
+// Player for generic-site study entries (platform=web).
 // Vimeo and TED have stable official embeds; every other site shows the cover and a link to the
 // original page, and transcript timestamps open the page with ?t=.
 

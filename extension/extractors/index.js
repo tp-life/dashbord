@@ -1,4 +1,4 @@
-// Site extractors (docs/plans/clipper.md §3.1): pull a clean body out of the rendered page for sites
+// Site extractors: pull a clean body out of the rendered page for sites
 // where server-side readability fails (X threads, WeChat lazy images, Zhihu, GitHub). Classic
 // script: content scripts cannot be ES modules. Load order: index.js, the site files, content.js.
 ;(() => {

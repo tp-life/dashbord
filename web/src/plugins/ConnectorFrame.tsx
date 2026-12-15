@@ -5,7 +5,7 @@ import { EmptyState } from '../ui/kit'
 import type { DynamicConnectorInfo } from './types'
 
 /*
- * iframe-mode external connectors (plan §3.4): the program's own pages, proxied under
+ * iframe-mode external connectors: the program's own pages, proxied under
  * /connectors-embed/<id>/<token>/ and shown in a sandbox without allow-same-origin, so they can
  * never reach the panel's API, cookies or storage. The token comes from
  * POST /api/connectors/dynamic/<id>/embed and is renewed on every reload.

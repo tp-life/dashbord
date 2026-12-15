@@ -1,6 +1,6 @@
 package store
 
-// 阅读 · 本地书架 (books) store layer — docs/plans/books.md.
+// 阅读 · 本地书架 (books) store layer.
 //
 // Multi-device sync (AGENTS.md 1.1-2): own sync module "books". Synced entity types:
 //   - book:       books row (metadata, small cover, status, tags, rating). ID = UUIDv5(file sha256), so

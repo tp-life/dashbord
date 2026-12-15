@@ -23,7 +23,7 @@ func (s *Store) SaveRSSLocalSettings(cfg RSSLocalSettings) error {
 }
 
 // VideoGUID returns the deterministic GUID for a pasted video so two offline devices pasting
-// the same video converge to a single entry without duplicates (docs/plans/video-notes.md §9).
+// the same video converge to a single entry without duplicates.
 func VideoGUID(platform, videoID string) string {
 	return SyncDeterministicUUID5("video", strings.ToLower(strings.TrimSpace(platform)), strings.TrimSpace(videoID))
 }
@@ -55,7 +55,7 @@ func (s *Store) UpsertPastedVideo(platform, videoID, url, title, author, thumb s
 	return s.UpsertStudyMedia(StudyMedia{Platform: platform, MediaID: videoID, URL: url, Title: title, Author: author, Image: thumb, DurationS: durationS})
 }
 
-// StudyMedia is something to study in the video workbench (docs/plans/clipper.md §3.8): a
+// StudyMedia is something to study in the video workbench: a
 // YouTube / Bilibili video (MediaKind video), a podcast episode or direct audio link
 // (platform audio, MediaKind audio, Audio = its URL) or a 收藏 audio / video file (platform
 // collect, MediaID = the item ID, Audio = /api/collect/blobs/<sha>).

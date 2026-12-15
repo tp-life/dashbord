@@ -1,4 +1,4 @@
-// Package assets implements the 素材中心 module (docs/plans/assets.md):
+// Package assets implements the 素材中心 module:
 // multi-OSS bucket management + optional local media volumes, grouped tags, project collections,
 // video/audio preview pipelines (ffprobe/ffmpeg poster, hover sprite sheet, waveform),
 // S3 multipart uploads, presigned playback, and safe deletion.

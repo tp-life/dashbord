@@ -421,7 +421,7 @@ func (a *PracticeAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 			if err := json.Unmarshal(rec.Payload, &p); err != nil {
 				return syncer.ApplyResult{}, err
 			}
-			// Verified answer strictly beats unverified answer (docs/plans/practice.md §15.5) with conflict audit trail.
+			// Verified answer strictly beats unverified answer with conflict audit trail.
 			if cur, err := a.st.GetPracticeAnswer(rec.EntityID); err == nil && cur != nil {
 				if cur.Verified && !p.Verified {
 					curP := practiceAnswerPayload{

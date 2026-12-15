@@ -25,7 +25,7 @@ type AISettings struct {
 	// HasKey is set in responses instead of the key itself.
 	HasKey bool `json:"has_key"`
 
-	// Optional speech-to-text (docs/plans/clipper.md §3.4-4): an OpenAI-compatible
+	// Optional speech-to-text: an OpenAI-compatible
 	// /audio/transcriptions endpoint (Whisper and alike). Empty ASRBaseURL = not configured;
 	// an empty ASRAPIKey reuses APIKey. Only ever called when the user clicks 转写.
 	ASRBaseURL string `json:"asr_base_url,omitempty"`

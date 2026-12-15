@@ -8,7 +8,7 @@ import (
 )
 
 // Page highlights and video time marks are text excerpts (kind=text) whose meta.highlight holds a
-// portable anchor (docs/plans/clipper.md §2.1). It is synced with the rest of meta; every field is
+// portable anchor. It is synced with the rest of meta; every field is
 // device-independent (no tab IDs, no local paths).
 
 // Highlight anchor limits.

@@ -1,6 +1,6 @@
 package store
 
-// 收藏 (collect) store layer — docs/plans/collect.md.
+// 收藏 (collect) store layer.
 //
 // Multi-device sync (AGENTS.md 1.1-2): own sync module "collect". Synced: items (with their tag ID set,
 // web snapshot, derived note links and file metadata) and tags. NOT synced: file content (separate

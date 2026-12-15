@@ -1,6 +1,6 @@
 import { api } from '../../../api'
 
-// 阅读 · 书架 client (docs/plans/books.md). Server routes: internal/modules/books.
+// 阅读 · 书架 client. Server routes: internal/modules/books.
 
 export type BookFormat = 'epub' | 'pdf'
 export type BookStatus = 'want' | 'reading' | 'finished'

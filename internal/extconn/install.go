@@ -36,7 +36,7 @@ import (
 )
 
 /*
- * One-click install (plan §4.3, Phase 4). Only the declarative methods of the manifest's install
+ * One-click install. Only the declarative methods of the manifest's install
  * hints, only on a click on this device (sync and manifest refresh never install anything), gated
  * by CapLocalInstall, and only after the exact steps were shown:
  *

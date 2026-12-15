@@ -76,7 +76,7 @@ export function VideoReader({
   const [subLang, setSubLang] = useState('')
   const [segments, setSegments] = useState<VideoSubtitleSeg[]>([])
   const [subQuery, setSubQuery] = useState('')
-  // Bilingual subtitles (clipper §3.7): translations by segment index; view and target language are
+  // Bilingual subtitles: translations by segment index; view and target language are
   // 阅读 settings (synced).
   const [rssSettings, setRssSettings] = useState<RSSSettings | null>(null)
   const [trans, setTrans] = useState<Record<number, string>>({})
@@ -222,12 +222,12 @@ export function VideoReader({
   const isCurrent = Boolean(article && videoPlayer.track?.articleId === article.id)
   const isInlineActive = isCurrent && videoPlayer.mode === 'inline'
 
-  // 转写学习 entries without an embeddable platform player (§3.8): audio plays in the global
+  // 转写学习 entries without an embeddable platform player: audio plays in the global
   // audio engine (keeps playing across pages); a 收藏 video file plays in a native <video>.
   const mediaKey = article?.video_id || ''
   const nativeVideo = Boolean(article?.audio && article.media_kind === 'video' && mediaKey.startsWith('collect:'))
   const audioEntry = Boolean(article?.audio && !videoTrack && !nativeVideo)
-  // Generic sites through yt-dlp (§7.3.1): Vimeo / TED embeds, otherwise cover + link.
+  // Generic sites through yt-dlp: Vimeo / TED embeds, otherwise cover + link.
   const webEntry = mediaKey.startsWith('web:')
 
   const seekTo = (sec: number) => {

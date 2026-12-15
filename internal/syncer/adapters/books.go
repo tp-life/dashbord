@@ -9,7 +9,7 @@ import (
 	"dashbord/internal/syncer"
 )
 
-// BooksAdapter syncs the 书架 (local books) module (docs/plans/books.md):
+// BooksAdapter syncs the 书架 (local books) module:
 //   - book:       metadata + small cover + status / tags / rating. ID = UUIDv5(file sha256). Fields merge
 //     independently (per-field HLC like the collect adapter) and tags merge as a set, so editing the
 //     status on one device and the rating on another offline keeps both.

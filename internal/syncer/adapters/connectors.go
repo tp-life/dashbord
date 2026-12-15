@@ -11,8 +11,8 @@ import (
 )
 
 /*
- * ConnectorsAdapter syncs the registration catalog of dynamic external connectors
- * (docs/plans/external-connector-ui.md §7): "which external tools I use and how to reach them".
+ * ConnectorsAdapter syncs the registration catalog of dynamic external connectors:
+ * "which external tools I use and how to reach them".
  *
  *   entity "connector" (ID = UUIDv5("connector", id)) — one dynamic_connectors row, merged per
  *     field group:
@@ -252,7 +252,7 @@ func (a *ConnectorsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeReco
 		return syncer.ApplyResult{Applied: true, NewHash: h, NewHLC: dec.BestHLC}, nil
 	case syncer.DecisionDeleteLocal:
 		if local != nil {
-			// Detach only: never stops the tool or removes a generated service unit (plan §7.2).
+			// Detach only: never stops the tool or removes a generated service unit.
 			if err := a.st.SyncDeleteDynamicConnector(local.ID); err != nil {
 				return syncer.ApplyResult{}, err
 			}
@@ -296,7 +296,7 @@ func (a *ConnectorsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeReco
 // merge folds a remote registration into the local one group by group (base / secrets / grants):
 // a group changed on one side only keeps that side; a group changed on both sides takes the newer
 // group HLC and records a field conflict. Two devices that registered the same ID offline land
-// here too and converge without a duplicate (plan §7.3 item 5).
+// here too and converge without a duplicate.
 func (a *ConnectorsAdapter) merge(rec syncer.ChangeRecord, rem connPayload, local *store.DynamicConnector, localRaw json.RawMessage, base *store.SyncState, dec syncer.Decision, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
 	remHashes := connGroupHashes(rem)
 	newFields := remoteFieldHLCs(rec, remHashes)

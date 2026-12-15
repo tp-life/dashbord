@@ -17,7 +17,7 @@ import (
 type ConnectorHostResolver func(r *http.Request, id string) (*store.Plugin, int, error)
 
 // MountConnectorHost mounts the host API for dynamic external connectors
-// (docs/plans/external-connector-ui.md §5.4, /api/connector-host/v1/{id}/*). It reuses the plugin
+// (/api/connector-host/v1/{id}/*). It reuses the plugin
 // handlers, permission checks included, minus what belongs to installed plugins only: KV storage,
 // declarative settings and projected calendar items (connectors keep their data upstream).
 func (m *Module) MountConnectorHost(r chi.Router, resolve ConnectorHostResolver) {

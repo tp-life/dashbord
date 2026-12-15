@@ -429,7 +429,7 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
   }
   if (conn) {
     // External connectors keep their data and configuration in the external program: no host KV,
-    // no declarative settings, no projected calendar items (plan §6.1). storage is an in-memory
+    // no declarative settings, no projected calendar items. storage is an in-memory
     // stand-in so code shared with a plugin build does not crash; it warns once.
     let warned = false
     const warn = () => {
@@ -459,7 +459,7 @@ function signature(p: PluginInfo): string {
 
 function shouldRun(p: PluginInfo): boolean {
   // A connector's ESM is loaded only when it is enabled and trusted on this device and its program
-  // answers; offline / pending connectors get host-rendered placeholders instead (plan §6.3).
+  // answers; offline / pending connectors get host-rendered placeholders instead.
   if (isConnector(p) && (p.connector?.local_state !== 'enabled' || p.connector?.status.state !== 'ok')) return false
   // iframe-mode connectors show the program's own pages (PluginHost); there is no ESM to load.
   if (isConnector(p) && p.connector?.ui_mode === 'iframe') return false

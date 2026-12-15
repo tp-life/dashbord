@@ -1,4 +1,4 @@
-// Package collect implements the 收藏 module (docs/plans/collect.md): links, text excerpts, videos,
+// Package collect implements the 收藏 module: links, text excerpts, videos,
 // audio and files with tags, short remarks, web snapshots, note bridging and optional encrypted file
 // content sync.
 //
@@ -722,7 +722,7 @@ func (m *Module) handleFetchMeta(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-// handleToNote creates a note from an item (§7.1) and records a derived link.
+// handleToNote creates a note from an item and records a derived link.
 func (m *Module) handleToNote(w http.ResponseWriter, r *http.Request) {
 	if m.Notes == nil {
 		writeErr(w, module.ErrModuleDisabled)
@@ -759,7 +759,7 @@ func (m *Module) handleToNote(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"note": n})
 }
 
-// NoteMarkdown renders the §7.1 note template for an item.
+// NoteMarkdown renders the note template for an item.
 func NoteMarkdown(it *store.CollectItem) string {
 	var b strings.Builder
 	body := strings.TrimSpace(it.Content)

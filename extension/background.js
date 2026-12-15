@@ -1,5 +1,5 @@
 // Service worker: context menus, keyboard commands, the "already collected" badge, the API proxy
-// for content scripts and the registration of resident page scripts (docs/plans/clipper.md §5.4).
+// for content scripts and the registration of resident page scripts.
 import { PAGE_SCRIPTS, api, captureTab, ensureInjected, excerptItem, getConfig, isWebURL, pageItem, saveImageItem } from './lib.js'
 
 const MENU = {

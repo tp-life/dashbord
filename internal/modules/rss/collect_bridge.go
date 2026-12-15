@@ -8,7 +8,7 @@ import (
 )
 
 // ExtractPage downloads pageURL and returns its readable article as sanitized HTML. The 收藏 module
-// reuses it for optional web snapshots (docs/plans/collect.md §3).
+// reuses it for optional web snapshots.
 func (m *Module) ExtractPage(ctx context.Context, pageURL string) (string, error) {
 	return extractArticle(ctx, m, pageURL)
 }

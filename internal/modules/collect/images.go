@@ -1,6 +1,6 @@
 package collect
 
-// Snapshot images (docs/plans/collect.md §5.2): a snapshot keeps the readable article, but its images
+// Snapshot images: a snapshot keeps the readable article, but its images
 // would still point at the original site — they break when the site deletes them or blocks hotlinking
 // (WeChat, Zhihu, CSDN …). After a snapshot is saved, its images are downloaded (with the page as
 // Referer) into the content-addressed file store and the <img> points at /api/collect/blobs/<sha>,

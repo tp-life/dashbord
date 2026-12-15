@@ -13,7 +13,7 @@ import (
 	"dashbord/internal/store"
 )
 
-// Daily notes and flash notes (docs/plans/clipper.md §3.5). The folder page and each day's note
+// Daily notes and flash notes. The folder page and each day's note
 // have deterministic IDs (store.DailyNotesRootID / DailyNoteID), so appends from two offline devices
 // on the same day land in one note after sync. Appending reuses Append (appendMu + revision
 // snapshot "外部追加").

@@ -1,4 +1,4 @@
-// Video on the page (docs/plans/clipper.md §3.4): the side panel's 视频 tab asks for the current
+// Video on the page: the side panel's 视频 tab asks for the current
 // time, a frame of the playing video and the subtitles the page itself can see (B 站 with the
 // user's login, YouTube caption tracks), to record time points and send the video to 视频学习.
 // Classic script, injected with the others; everything is read only when the panel asks.

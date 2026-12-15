@@ -10,7 +10,7 @@ import { InstallConfirm, InstallJobLog, useConnectorInstall } from './ConnectorI
 import type { ConnectorInstallHints, ConnectorInstallMethod, ConnectorServiceRefInfo, ConnectorServiceSpec, DynamicConnectorInfo } from '../plugins/types'
 
 /*
- * 扩展中心 · 外部连接器（动态）— docs/plans/external-connector-ui.md §6.4.
+ * 扩展中心 · 外部连接器（动态）.
  *
  * External programs that serve their own UI: add one by address (probe → preview → how it runs),
  * enable a registration that came from another device on this one (per-device trust), and manage
@@ -481,7 +481,7 @@ function hintedSpec(c: DynamicConnectorInfo): ConnectorServiceSpec {
 }
 
 /**
- * Generates a service for this connector's program on this device and binds it (plan §4.2). The
+ * Generates a service for this connector's program on this device and binds it. The
  * process then belongs to systemd / launchd; Dashbord only starts / stops it on request.
  */
 function ServiceGenPanel({ c, onNotify }: { c: DynamicConnectorInfo; onNotify: (msg: string, isError?: boolean) => void }) {
@@ -831,7 +831,7 @@ interface TrustPreview {
 
 /**
  * Enables a registration on this device, or re-confirms trust after its address or identity
- * changed (plan §5.2): probe this device's address, check the manifest identity, approve new
+ * changed: probe this device's address, check the manifest identity, approve new
  * permissions — nothing loads before the user confirms here.
  */
 function TrustFlow({ c, onDone, onNotify }: { c: DynamicConnectorInfo; onDone: () => void; onNotify: (msg: string, isError?: boolean) => void }) {

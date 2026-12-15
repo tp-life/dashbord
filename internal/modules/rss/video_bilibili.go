@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Bilibili support for the video workbench (docs/plans/clipper.md §3.4-1): BV links, b23.tv short
+// Bilibili support for the video workbench: BV links, b23.tv short
 // links, metadata from the public view API and open CC subtitles from the player API. Subtitles
 // that need a logged-in session (most AI subtitles) come from the browser extension instead
 // (POST /api/rss/articles/{id}/video/subtitles), or from yt-dlp when it is installed.

@@ -7,7 +7,7 @@ function status(msg, ok) {
   $('status').className = ok === undefined ? 'muted' : ok ? 'ok-text' : 'err-text'
 }
 
-/** Lists which features the token allows (docs/plans/clipper.md §2.5-3). */
+/** Lists which features the token allows. */
 function showScopes(me, base) {
   const scopes = me.scopes || []
   const list = $('scopes')

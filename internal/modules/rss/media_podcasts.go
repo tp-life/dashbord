@@ -12,7 +12,7 @@ import (
 	"dashbord/internal/store"
 )
 
-// 转写学习 picker (docs/plans/clipper.md §3.8): recent episodes of subscribed podcasts and of the
+// 转写学习 picker: recent episodes of subscribed podcasts and of the
 // built-in podcast catalogue. Nothing here is stored: a catalogue feed is fetched on demand and
 // only the episode the user picks becomes a study entry (POST /rss/media/study).
 

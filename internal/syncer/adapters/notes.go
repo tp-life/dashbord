@@ -51,7 +51,7 @@ type notesTypographyPayload struct {
 	Theme     string `json:"theme"`
 	CodeTheme string `json:"code_theme"`
 	Width     string `json:"width"`
-	// Daily note folder title and flash-note template (docs/plans/clipper.md §2.2). omitempty keeps
+	// Daily note folder title and flash-note template. omitempty keeps
 	// the hash of untouched settings identical to older versions.
 	DailyFolderTitle string `json:"daily_folder_title,omitempty"`
 	ClipTemplate     string `json:"clip_template,omitempty"`
@@ -543,7 +543,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 
 	// Concurrent modification! Check independent trash-vs-edit merge first:
 	// If one side trashed the note while the other edited its body (and only one side is trashed),
-	// preserve BOTH: the note stays in Trash AND keeps the edited body (docs/plans/notes-history.md §3.4-5).
+	// preserve BOTH: the note stays in Trash AND keeps the edited body.
 	localTrashed := localP.DeletedAt != nil
 	remoteTrashed := remote.DeletedAt != nil
 	if localTrashed != remoteTrashed && bodyDiffers(localP, remote) {

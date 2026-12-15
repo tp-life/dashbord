@@ -563,7 +563,7 @@ func (m *Module) loadOrFetchSubtitles(ctx context.Context, art *store.RSSArticle
 	case "audio", "collect":
 		return nil, "", "none", nil
 	case "web":
-		// Generic sites (§7.3.1): official subtitles through yt-dlp; none → speech-to-text.
+		// Generic sites: official subtitles through yt-dlp; none → speech-to-text.
 		if err = m.checkPublicURL(ctx, art.URL); err == nil {
 			segs, lang, err = m.fetchYtDlpSubtitles(ctx, art.URL)
 		}
@@ -707,7 +707,7 @@ func (m *Module) handleVideoSummary(w http.ResponseWriter, r *http.Request) {
 	if len(chunks) == 1 {
 		transcriptForSummary = formatTranscriptLines(chunks[0])
 	} else {
-		// Hierarchical chunk summarization preserving original timestamps (docs/plans/video-notes.md §6).
+		// Hierarchical chunk summarization preserving original timestamps.
 		var partials []string
 		for idx, ch := range chunks {
 			p := fmt.Sprintf("这是视频「%s」第 %d/%d 段字幕，请提取本段的带时间戳章节要点（严格保留原始 [MM:SS] 时间戳）：\n\n%s",

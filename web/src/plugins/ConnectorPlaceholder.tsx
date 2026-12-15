@@ -10,7 +10,7 @@ const ConnectorServiceControls = lazy(() => import('../components/DynamicConnect
 const InstallHintsPanel = lazy(() => import('../components/DynamicConnectors').then((m) => ({ default: m.InstallHintsPanel })))
 
 /*
- * Host-rendered states of a dynamic external connector (plan §6.3): no external code is loaded
+ * Host-rendered states of a dynamic external connector: no external code is loaded
  * while a connector is pending on this device, waiting for re-confirmation, or offline.
  */
 

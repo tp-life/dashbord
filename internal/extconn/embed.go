@@ -19,7 +19,7 @@ import (
 )
 
 /*
- * iframe mode (plan §3.4). The program's own pages are proxied under
+ * iframe mode. The program's own pages are proxied under
  * /connectors-embed/{id}/{token}/… and shown in a sandboxed iframe without allow-same-origin.
  *
  * Authentication: an opaque-origin document never sends the panel's SameSite=Strict session cookie

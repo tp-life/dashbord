@@ -3,7 +3,7 @@ import { AlertTriangle, ChevronLeft, GraduationCap, Loader2, Mic, Search } from 
 import { EmptyState, Notice } from '../../ui/kit'
 import { videoApi, type PodcastEpisode, type PodcastSource } from './api'
 
-// 转写学习 › 播客单集 (docs/plans/clipper.md §3.8): pick one of the latest episodes of a
+// 转写学习 › 播客单集: pick one of the latest episodes of a
 // subscribed podcast or of the built-in catalogue; only the picked episode becomes a study entry.
 
 function fmtLen(sec?: number) {
