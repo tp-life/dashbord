@@ -21,7 +21,7 @@ import { ViewLaterProvider } from './shell/later'
 import { VideoPlayerProvider } from './shell/video'
 import { ShellContext, useShell, type CommandItem, type CommandSearch, type ModuleId, type ModuleManifest, type NotifyOptions, type PanelSettingsTab, type ShellApi } from './shell/context'
 import { MENU_KEYWORDS } from './shell/menuKeywords'
-import { ALL_BUILTIN_IDS, BUILTIN_BY_ID } from './shell/builtinModules'
+import { ALL_BUILTIN_IDS, BUILTIN_BY_ID, modulePageEnabled } from './shell/builtinModules'
 import { FeaturesProvider, useFeatures } from './shell/features'
 import { canonicalModule, isKnownModule, LOCATION_EVENT, readHash } from './shell/hash'
 import { isMobileHash } from './mobile/route'
@@ -56,7 +56,6 @@ const BUILTIN_PAGES: Partial<Record<ModuleId, React.LazyExoticComponent<ModulePa
   market: lazy(() => import('./modules/market/MarketModule').then((m) => ({ default: m.MarketModule }))),
   hot: lazy(() => import('./modules/hot/HotModule').then((m) => ({ default: m.HotModule }))),
   practice: lazy(() => import('./modules/practice/PracticeModule').then((m) => ({ default: m.PracticeModule }))),
-  codelab: lazy(() => import('./modules/codelab/CodelabModule').then((m) => ({ default: m.CodelabModule }))),
   devtools: lazy(() => import('./modules/devtools/DevtoolsModule').then((m) => ({ default: m.DevtoolsModule }))),
 }
 const BUILTIN_PAGE_ORDER = Object.keys(BUILTIN_PAGES) as ModuleId[]
@@ -184,7 +183,7 @@ function EnabledShellBody({
   const { openConnectors } = useShell()
   const switcherModules = useSwitcherModules()
 
-  const isDisabledBuiltin = Boolean(BUILTIN_BY_ID[module] && !BUILTIN_BY_ID[module].locked && !enabled(module))
+  const isDisabledBuiltin = Boolean(BUILTIN_BY_ID[module] && !BUILTIN_BY_ID[module].locked && !modulePageEnabled(module, enabled))
 
   const moduleLabels = useMemo<Record<string, string>>(() => {
     const map: Record<string, string> = {
@@ -233,7 +232,7 @@ function EnabledShellBody({
     const list: CommandItem[] = [...menuCommands]
     for (const [mid, items] of Object.entries(commandMap)) {
       if (!items) continue
-      if (BUILTIN_BY_ID[mid] && !enabled(mid)) continue
+      if (BUILTIN_BY_ID[mid] && !modulePageEnabled(mid, enabled)) continue
       list.push(...items)
     }
     return [...list, ...themeCommands]
@@ -272,7 +271,7 @@ function EnabledShellBody({
         <HomeModule active={module === 'home'} />
         {isDisabledBuiltin && <ModuleDisabled moduleId={module} />}
         {/* Builtin modules mount on first visit and stay mounted afterwards (useLazyVisitMount). */}
-        {BUILTIN_PAGE_ORDER.filter((id) => enabled(id) && shouldMount(id)).map((id) => {
+        {BUILTIN_PAGE_ORDER.filter((id) => modulePageEnabled(id, enabled) && shouldMount(id)).map((id) => {
           const Page = BUILTIN_PAGES[id]!
           return (
             <Suspense key={id} fallback={module === id ? <ModuleLoading /> : null}>

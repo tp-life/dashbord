@@ -534,7 +534,7 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 	// Remaining slots: pick unattempted problems from weakest tags + interview weak tags + difficulty preference.
 	if len(items) < cfg.DailyCount && len(freePool) > 0 {
 		weakBoost := m.interviewWeakTagSet(dayStart)
-		tagScores := m.computeTagMastery(problems, earlier, dayStart)
+		tagScores := m.computeTagMastery(m.masteryScope(problems, earlier), earlier, dayStart)
 		tagScoreMap := map[string]float64{}
 		for _, ts := range tagScores {
 			tagScoreMap[ts.Tag] = ts.Score
@@ -622,6 +622,26 @@ func (m *Module) recommendPool(problems []store.PracticeProblem) []store.Practic
 	return pool
 }
 
+// masteryScope limits tag coverage to problems worth solving: those on a list plus those already
+// tried. Against the whole catalog every tag would look untouched.
+func (m *Module) masteryScope(problems []store.PracticeProblem, attempts []store.PracticeAttempt) []store.PracticeProblem {
+	scope := m.recommendPool(problems)
+	in := map[string]bool{}
+	for _, p := range scope {
+		in[p.Slug] = true
+	}
+	tried := map[string]bool{}
+	for _, a := range attempts {
+		tried[a.Slug] = true
+	}
+	for _, p := range problems {
+		if tried[p.Slug] && !in[p.Slug] {
+			scope = append(scope, p)
+		}
+	}
+	return scope
+}
+
 func deterministicHash(seed string) uint64 {
 	sum := sha256.Sum256([]byte(seed))
 	return binary.BigEndian.Uint64(sum[:8])
@@ -681,23 +701,35 @@ func problemWeaknessScore(p store.PracticeProblem, tagScores map[string]float64,
 	return minScore
 }
 
-func (m *Module) computeStreak(now time.Time) int {
+// activityByDay counts what was studied per local day: solved problems, reviewed cards and finished
+// 源码 route steps.
+func (m *Module) activityByDay(loc *time.Location) map[string]int {
+	days := map[string]int{}
+	add := func(t time.Time) { days[t.In(loc).Format("2006-01-02")]++ }
 	attempts, _ := m.Store.ListPracticeAttempts("")
-	reviews, _ := m.Store.ListPracticeCardReviews("")
-	activeDays := map[string]bool{}
-	loc := now.Location()
 	for _, a := range attempts {
-		activeDays[a.FinishedAt.In(loc).Format("2006-01-02")] = true
+		add(a.FinishedAt)
 	}
+	reviews, _ := m.Store.ListPracticeCardReviews("")
 	for _, r := range reviews {
-		activeDays[r.ReviewedAt.In(loc).Format("2006-01-02")] = true
+		add(r.ReviewedAt)
 	}
+	steps, _ := m.Store.ListCodelabProgress("")
+	for _, p := range steps {
+		add(time.Unix(p.DoneAt, 0))
+	}
+	return days
+}
+
+func (m *Module) computeStreak(now time.Time) int {
+	loc := now.Location()
+	activeDays := m.activityByDay(loc)
 	cur := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
-	if !activeDays[cur.Format("2006-01-02")] {
+	if activeDays[cur.Format("2006-01-02")] == 0 {
 		cur = cur.AddDate(0, 0, -1)
 	}
 	streak := 0
-	for activeDays[cur.Format("2006-01-02")] {
+	for activeDays[cur.Format("2006-01-02")] > 0 {
 		streak++
 		cur = cur.AddDate(0, 0, -1)
 	}
@@ -1599,23 +1631,15 @@ func (m *Module) handleStats(w http.ResponseWriter, r *http.Request) {
 	decks, _ := m.Store.ListPracticeDecks()
 	cards, _ := m.Store.ListPracticeCards("", "")
 
-	// Heatmap over last 90 days
-	heatmap := map[string]int{}
 	solvedSlugs := map[string]bool{}
 	diffCounts := map[string]int{"Easy": 0, "Medium": 0, "Hard": 0}
 	for _, a := range attempts {
-		day := a.FinishedAt.In(loc).Format("2006-01-02")
-		heatmap[day]++
-		if !solvedSlugs[a.Slug] {
+		if a.Grade != "again" && !solvedSlugs[a.Slug] {
 			solvedSlugs[a.Slug] = true
 			if p, ok := probMap[a.Slug]; ok {
 				diffCounts[p.Difficulty]++
 			}
 		}
-	}
-	for _, rv := range reviews {
-		day := rv.ReviewedAt.In(loc).Format("2006-01-02")
-		heatmap[day]++
 	}
 
 	// Deck lapse rates + top 10 most forgotten cards
@@ -1707,8 +1731,8 @@ func (m *Module) handleStats(w http.ResponseWriter, r *http.Request) {
 		"difficulty":      diffCounts,
 		"due_problems":    dueProbs,
 		"due_cards":       dueCards,
-		"heatmap":         heatmap,
-		"tag_mastery":     m.computeTagMastery(problems, attempts, now),
+		"heatmap":         m.activityByDay(loc),
+		"tag_mastery":     m.computeTagMastery(m.masteryScope(problems, attempts), attempts, now),
 		"deck_stats":      deckStats,
 		"hardest_cards":   hardCards,
 		"total_cards":     len(cards),

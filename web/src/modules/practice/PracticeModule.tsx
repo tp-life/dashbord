@@ -1,216 +1,205 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { BarChart3, BookOpen, Flame, Layers, ListChecks, MessageSquare, RotateCcw, Settings } from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { BarChart3, BookOpen, Flame, FolderGit2, Layers, ListChecks, MessageSquare, Plus, RotateCcw, Settings, Sparkles } from 'lucide-react'
 import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
-import { initialTab, readHash, writeHash } from '../../shell/hash'
+import { readHash, writeHash } from '../../shell/hash'
 import { useRegisterCommands, type CommandItem } from '../../shell/context'
+import { useFeatures } from '../../shell/features'
 import { OPEN_REF_EVENT, useLiveEvent } from '../../shell/live'
-import { Pill, Tag } from '../../ui/kit'
-import { Widget } from '../../workbench/HomeWidgets'
+import { ModuleDisabled } from '../../components/ModuleDisabled'
+import { useModuleSettingsTab } from '../../components/settings/useModuleSettingsTab'
 import { ProblemSolver } from './ProblemSolver'
-import { practiceApi, type TodayPlan } from './api'
-import { DIFF_META } from './shared'
 import { TodayView, ProblemsView, ListsView } from './ProblemsViews'
 import { CardsView, ReviewView } from './CardsViews'
 import { InterviewView } from './InterviewView'
 import { StatsView } from './StatsViews'
-import { useModuleSettingsTab } from '../../components/settings/useModuleSettingsTab'
 
-export type Tab = 'today' | 'problems' | 'lists' | 'cards' | 'review' | 'interview' | 'stats' | 'settings'
-const VALID_TABS: readonly Tab[] = ['today', 'problems', 'lists', 'cards', 'review', 'interview', 'stats', 'settings']
+const ReposOverview = lazy(() => import('../codelab/ReposOverview').then((m) => ({ default: m.ReposOverview })))
+const RecommendedView = lazy(() => import('../codelab/RecommendedView').then((m) => ({ default: m.RecommendedView })))
+const RepoReader = lazy(() => import('../codelab/RepoReader').then((m) => ({ default: m.RepoReader })))
 
-const NAV: NavItem<Tab>[] = [
-  { id: 'today', label: '今日计划', icon: Flame, section: '练习' },
-  { id: 'problems', label: '题库', icon: BookOpen, section: '练习' },
-  { id: 'lists', label: '题单', icon: ListChecks, section: '练习' },
-  { id: 'interview', label: '模拟面试', icon: MessageSquare, section: '练习' },
-  { id: 'cards', label: '知识卡片', icon: Layers, section: '沉淀与复习' },
-  { id: 'review', label: '复习队列', icon: RotateCcw, section: '沉淀与复习' },
-  { id: 'stats', label: '统计', icon: BarChart3, section: '管理' },
+export type Tab =
+  | 'today'
+  | 'review'
+  | 'problems'
+  | 'lists'
+  | 'interview'
+  | 'repos'
+  | 'recommended'
+  | 'cards'
+  | 'stats'
+  | 'settings'
+  | 'codelab-settings'
+
+type SolveMode = 'daily' | 'list' | 'review' | 'free'
+
+/**
+ * 学习 hosts two features with separate switches: practice (刷题与卡片) and codelab (源码阅读). Either one
+ * keeps the module in the sidebar; pages of a disabled feature are left out of the navigation.
+ */
+const NAV: (NavItem<Tab> & { feature?: 'practice' | 'codelab' })[] = [
+  { id: 'today', label: '今日计划', icon: Flame, section: '今日', feature: 'practice' },
+  { id: 'review', label: '复习队列', icon: RotateCcw, section: '今日', feature: 'practice' },
+  { id: 'problems', label: '题库', icon: BookOpen, section: '刷题', feature: 'practice' },
+  { id: 'lists', label: '题单', icon: ListChecks, section: '刷题', feature: 'practice' },
+  { id: 'interview', label: '模拟面试', icon: MessageSquare, section: '刷题', feature: 'practice' },
+  { id: 'repos', label: '我的仓库', icon: FolderGit2, section: '源码', feature: 'codelab' },
+  { id: 'recommended', label: '推荐清单', icon: Sparkles, section: '源码', feature: 'codelab' },
+  { id: 'cards', label: '知识卡片', icon: Layers, section: '沉淀', feature: 'practice' },
+  { id: 'stats', label: '统计', icon: BarChart3, section: '沉淀', feature: 'practice' },
   { id: 'settings', label: '设置', icon: Settings, section: '管理' },
 ]
+const FEATURE_OF = new Map(NAV.map((n) => [n.id, n.feature]))
+
+/** What is on screen: a page, or one problem / repository opened from a page. */
+interface View {
+  tab: Tab
+  problem?: { slug: string; mode: SolveMode }
+  repo?: { id: string; at?: { file: string; line?: number } }
+}
+
+/** "problem:<slug>" and "repo:<id>" address one entry; everything else is a page. */
+function parseView(raw: string): View | null {
+  if (raw.startsWith('problem:') && raw.length > 8) return { tab: 'problems', problem: { slug: raw.slice(8), mode: 'free' } }
+  if (raw.startsWith('repo:') && raw.length > 5) return { tab: 'repos', repo: { id: raw.slice(5) } }
+  if (raw === 'codelab-settings' || FEATURE_OF.has(raw as Tab)) return { tab: raw as Tab }
+  return null
+}
+
+const viewHash = (v: View): string => (v.problem ? `problem:${v.problem.slug}` : v.repo ? `repo:${v.repo.id}` : v.tab)
 
 export function PracticeModule({ active }: { active: boolean }) {
-  const [tab, setTab] = useState<Tab>(() => initialTab('practice', VALID_TABS, 'today'))
-  const [activeSlug, setActiveSlug] = useState<string | null>(null)
-  const [activeMode, setActiveMode] = useState<'daily' | 'list' | 'review' | 'free'>('free')
+  const { enabled } = useFeatures()
+  const practiceOn = enabled('practice')
+  const codelabOn = enabled('codelab')
+  const firstTab: Tab = practiceOn ? 'today' : 'repos'
+  const [view, setView] = useState<View>(() => {
+    const h = readHash()
+    return (h.module === 'practice' && parseView(h.tab)) || { tab: firstTab }
+  })
+  const [addOpen, setAddOpen] = useState(false)
   const [rev, setRev] = useState(0)
 
+  const setTab = useCallback((tab: Tab) => setView({ tab }), [])
   const reload = useCallback(() => setRev((n) => n + 1), [])
-  // 「设置」 opens 设置 › this module in the settings center.
-  useModuleSettingsTab('practice', tab, setTab, 'today', reload)
+  const openProblem = useCallback((slug: string, mode: SolveMode = 'free') => setView((v) => ({ tab: v.tab, problem: { slug, mode } })), [])
+  const openRepo = useCallback((id: string, at?: { file: string; line?: number }) => setView((v) => ({ tab: v.tab, repo: { id, at } })), [])
+  const closeEntry = useCallback(() => setView((v) => ({ tab: v.tab })), [])
+
+  // 「设置」 opens the settings center, at the feature that is switched on.
+  const settingsOf = view.tab === 'codelab-settings' || !practiceOn ? 'codelab' : 'practice'
+  useModuleSettingsTab(settingsOf, view.tab === 'codelab-settings' ? 'settings' : view.tab, setTab, view.tab === 'codelab-settings' ? 'repos' : firstTab, reload)
   useLiveEvent((ev) => {
-    if (ev.type === 'practice.changed' || ev.type === 'reset') reload()
+    if (ev.type === 'practice.changed' || ev.type === 'codelab.changed' || ev.type === 'reset') reload()
   })
 
   useEffect(() => {
     const onHash = () => {
       const h = readHash()
-      if (h.module === 'practice' && VALID_TABS.includes(h.tab as Tab)) {
-        setActiveSlug(null)
-        setTab(h.tab as Tab)
-      }
+      const next = h.module === 'practice' ? parseView(h.tab) : null
+      // The address also changes because of writeHash below: keep the open entry (and its line) then.
+      if (next) setView((cur) => (viewHash(cur) === viewHash(next) ? cur : next))
     }
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
   useEffect(() => {
-    if (active) writeHash('practice', tab)
-  }, [active, tab])
+    if (active) writeHash('practice', viewHash(view))
+  }, [active, view])
 
-  // Links to one problem (e.g. from 今日规划): {module:'practice', ref:'problem:<slug>'}.
+  // Links to one entry (e.g. from 今日规划): {module:'practice', ref:'problem:<slug>'} or {module:'codelab', ref:'repo:<id>'}.
   useEffect(() => {
     const on = (e: Event) => {
       const d = (e as CustomEvent<{ module: string; ref?: string }>).detail
-      if (d?.module !== 'practice' || !d.ref?.startsWith('problem:')) return
-      const slug = d.ref.slice('problem:'.length)
-      if (!slug) return
-      setTab('problems')
-      setActiveMode('free')
-      setActiveSlug(slug)
+      if ((d?.module !== 'practice' && d?.module !== 'codelab') || !d.ref) return
+      const next = parseView(d.ref)
+      if (next?.problem || next?.repo) setView(next)
     }
     window.addEventListener(OPEN_REF_EVENT, on)
     return () => window.removeEventListener(OPEN_REF_EVENT, on)
   }, [])
 
+  const nav = useMemo(() => NAV.filter((n) => !n.feature || (n.feature === 'practice' ? practiceOn : codelabOn)), [practiceOn, codelabOn])
   const commands = useMemo<CommandItem[]>(
     () =>
-      NAV.map((item) => ({
+      nav.map((item) => ({
         id: `practice.page.${item.id}`,
         category: '页面跳转',
-        title: item.id === 'settings' || item.id === 'stats' ? `学习 · ${item.label}` : item.label,
-        sub: `学习 · ${item.label}`,
-        keywords: ['practice', '学习', '刷题', item.id],
+        title: item.id === 'settings' || item.id === 'stats' ? `学习 · ${item.label}` : item.feature === 'codelab' ? `源码 · ${item.label}` : item.label,
+        sub: `学习 · ${item.section} · ${item.label}`,
+        keywords: item.feature === 'codelab' ? ['codelab', '源码', '学习', item.id] : ['practice', '学习', '刷题', item.id],
         icon: item.icon,
         module: 'practice',
-        run: () => {
-          setActiveSlug(null)
-          setTab(item.id)
-        },
+        run: () => setTab(item.id),
       })),
-    [],
+    [nav, setTab],
   )
   useRegisterCommands('practice', commands)
 
   if (!active) return null
 
-  const openProblem = (slug: string, mode: 'daily' | 'list' | 'review' | 'free' = 'free') => {
-    setActiveSlug(slug)
-    setActiveMode(mode)
-  }
+  const sidebar = <SidebarNav items={nav} active={view.tab} onSelect={setTab} />
+  const feature = view.repo ? 'codelab' : view.problem ? 'practice' : FEATURE_OF.get(view.tab)
+  if (feature && !enabled(feature)) return <ModuleDisabled moduleId={feature} nav={sidebar} />
 
   return (
     <ShellLayout
-      bleed={Boolean(activeSlug)}
-      nav={
-        <SidebarNav
-          items={NAV}
-          active={tab}
-          onSelect={(next) => {
-            setActiveSlug(null)
-            setTab(next)
-          }}
-        />
+      bleed={Boolean(view.problem || view.repo)}
+      actions={
+        feature === 'codelab' ? (
+          <button
+            type="button"
+            onClick={() => {
+              setTab('repos')
+              setAddOpen(true)
+            }}
+            className="ui-btn ui-btn-primary w-full"
+          >
+            <Plus className="h-3.5 w-3.5" /> 添加源码仓库
+          </button>
+        ) : undefined
       }
+      nav={sidebar}
     >
-      {activeSlug ? (
-        <ProblemSolver slug={activeSlug} mode={activeMode} onBack={() => setActiveSlug(null)} onSolved={reload} />
+      {view.problem ? (
+        <ProblemSolver slug={view.problem.slug} mode={view.problem.mode} onBack={closeEntry} onSolved={reload} />
       ) : (
-        <>
-          {tab === 'today' && <TodayView rev={rev} onOpen={(s, m) => openProblem(s, m)} onGoTab={setTab} />}
-          {tab === 'problems' && <ProblemsView rev={rev} onOpen={(s) => openProblem(s, 'free')} />}
-          {tab === 'lists' && <ListsView rev={rev} onOpen={(s) => openProblem(s, 'list')} />}
-          {tab === 'cards' && <CardsView rev={rev} onReload={reload} />}
-          {tab === 'review' && <ReviewView rev={rev} onOpenProblem={(s) => openProblem(s, 'review')} onReload={reload} />}
-          {tab === 'interview' && <InterviewView rev={rev} onReload={reload} />}
-          {tab === 'stats' && <StatsView rev={rev} />}
-        </>
+        <Suspense fallback={<div className="ui-skeleton m-6 h-40 rounded-xl" />}>
+          {view.repo ? (
+            <RepoReader key={view.repo.id} repoId={view.repo.id} start={view.repo.at} rev={rev} onBack={closeEntry} onReload={reload} />
+          ) : (
+            <>
+              {view.tab === 'today' && <TodayView rev={rev} onOpen={openProblem} onOpenRepo={openRepo} onGoTab={setTab} />}
+              {view.tab === 'problems' && <ProblemsView rev={rev} onOpen={openProblem} />}
+              {view.tab === 'lists' && <ListsView rev={rev} onOpen={(s) => openProblem(s, 'list')} />}
+              {view.tab === 'cards' && <CardsView rev={rev} onReload={reload} />}
+              {view.tab === 'review' && <ReviewView rev={rev} onOpenProblem={(s) => openProblem(s, 'review')} onReload={reload} />}
+              {view.tab === 'interview' && <InterviewView rev={rev} onReload={reload} />}
+              {view.tab === 'stats' && <StatsView rev={rev} />}
+              {view.tab === 'repos' && (
+                <ReposOverview
+                  rev={rev}
+                  addOpen={addOpen}
+                  onOpenAdd={() => setAddOpen(true)}
+                  onCloseAdd={() => setAddOpen(false)}
+                  onOpen={openRepo}
+                  onOpenSettings={() => setTab('codelab-settings')}
+                  onReload={reload}
+                />
+              )}
+              {view.tab === 'recommended' && (
+                <RecommendedView
+                  onAdded={(repo) => {
+                    reload()
+                    if (repo.cloned) openRepo(repo.id)
+                    else setTab('repos')
+                  }}
+                />
+              )}
+            </>
+          )}
+        </Suspense>
       )}
     </ShellLayout>
-  )
-}
-
-// ---------------------------------------------------------------- Today
-
-export function PracticeTodayWidget({ active = true }: { active?: boolean }) {
-  const [plan, setPlan] = useState<TodayPlan | null>(null)
-  const load = useCallback(() => {
-    if (!active) return
-    practiceApi.today().then(setPlan).catch(() => {})
-  }, [active])
-  useEffect(load, [load])
-  useLiveEvent((ev) => {
-    if (ev.type === 'practice.changed' || ev.type === 'reset') load()
-  })
-
-  return (
-    <Widget
-      title="今日学习"
-      icon={Flame}
-      iconTone="text-primary bg-primary-soft border-primary/20"
-      href="#practice/today"
-      linkLabel="进入学习"
-      meta={
-        plan && (
-          <span className="font-mono text-[11px] font-normal tabular-nums text-muted">
-            {plan.daily_done}/{plan.items.length} · 连续 {plan.streak} 天
-          </span>
-        )
-      }
-    >
-      <div className="flex flex-1 flex-col gap-3 p-4">
-        <div className="grid grid-cols-2 gap-2.5">
-          <a
-            href="#practice/review"
-            className="rounded-lg border border-hairline-soft bg-surface px-3 py-2 transition-colors hover:border-hairline-strong"
-          >
-            <div className="text-[11px] text-muted">待复习题目</div>
-            <div className={`mt-0.5 font-mono text-[16px] font-semibold tabular-nums ${(plan?.due_problems ?? 0) > 0 ? 'text-tone-warn' : 'text-ink'}`}>
-              {plan?.due_problems ?? 0}
-            </div>
-          </a>
-          <a
-            href="#practice/review"
-            className="rounded-lg border border-hairline-soft bg-surface px-3 py-2 transition-colors hover:border-hairline-strong"
-          >
-            <div className="text-[11px] text-muted">待复习卡片</div>
-            <div className={`mt-0.5 font-mono text-[16px] font-semibold tabular-nums ${(plan?.due_cards ?? 0) > 0 ? 'text-primary' : 'text-ink'}`}>
-              {plan?.due_cards ?? 0}
-            </div>
-          </a>
-        </div>
-
-        {!plan ? (
-          <div className="space-y-1.5">
-            <div className="ui-skeleton h-7" />
-            <div className="ui-skeleton h-7" />
-          </div>
-        ) : plan.items.length === 0 ? (
-          <div className="py-4 text-center text-[12px] text-muted">今日暂无推荐题目</div>
-        ) : (
-          <div className="divide-y divide-hairline-soft">
-            {plan.items.map((it) => {
-              const dm = DIFF_META[it.difficulty]
-              return (
-                <a
-                  key={it.slug}
-                  href="#practice/today"
-                  className="ui-row-hover flex items-center justify-between gap-2 rounded-md px-1.5 py-2 text-[13px]"
-                >
-                  <span className="truncate text-ink">{it.title_cn || it.title}</span>
-                  {it.done_today ? (
-                    <Pill tone="ok">已完成</Pill>
-                  ) : dm ? (
-                    <Tag>{dm.label}</Tag>
-                  ) : (
-                    <Tag>{it.difficulty}</Tag>
-                  )}
-                </a>
-              )
-            })}
-          </div>
-        )}
-      </div>
-    </Widget>
   )
 }

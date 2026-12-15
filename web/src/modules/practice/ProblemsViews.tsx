@@ -1,13 +1,26 @@
 import { useCallback, useEffect, useState } from 'react'
 import { BookOpen, CheckCircle2, Flame, Info, Layers, ListChecks, Loader2, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
 import { useShell } from '../../shell/context'
+import { useFeatures } from '../../shell/features'
 import { Dialog, Field } from '../../ui/forms'
 import { Card, EmptyState, MeterBar, Notice, Page, PageHeader, Pill, SearchField, Segmented, StatGrid, StatTile, Tag, Toolbar } from '../../ui/kit'
 import { practiceApi, type CatalogSyncStatus, type PracticeList, type PracticeProblem, type TodayPlan } from './api'
 import { REASON_LABEL, DIFF_META, GRADE_LABEL } from './shared'
 import { type Tab } from './PracticeModule'
+import { ContinueReading } from './ContinueReading'
 
-export function TodayView({ rev, onOpen, onGoTab }: { rev: number; onOpen: (slug: string, mode: 'daily' | 'review') => void; onGoTab: (t: Tab) => void }) {
+export function TodayView({
+  rev,
+  onOpen,
+  onOpenRepo,
+  onGoTab,
+}: {
+  rev: number
+  onOpen: (slug: string, mode: 'daily' | 'review') => void
+  onOpenRepo: (id: string, at?: { file: string; line?: number }) => void
+  onGoTab: (t: Tab) => void
+}) {
+  const { enabled } = useFeatures()
   const [plan, setPlan] = useState<TodayPlan | null>(null)
   useEffect(() => {
     practiceApi.today().then(setPlan).catch(() => {})
@@ -17,7 +30,7 @@ export function TodayView({ rev, onOpen, onGoTab }: { rev: number; onOpen: (slug
     <Page>
       <PageHeader
         title="今日学习"
-        description="每天少量高频算法题与间隔重复复习，确定性挑选确保多端离线一致。"
+        description="今天的算法题、到期复习和正在读的源码，各设备看到的推荐一致。"
         actions={
           <button type="button" onClick={() => onGoTab('review')} className="ui-btn ui-btn-primary">
             <RotateCcw className="h-3.5 w-3.5" /> 进入复习队列
@@ -60,7 +73,7 @@ export function TodayView({ rev, onOpen, onGoTab }: { rev: number; onOpen: (slug
               unit="天"
               tone={plan.streak > 0 ? 'ok' : 'neutral'}
               icon={CheckCircle2}
-              hint="每天至少完成 1 次练习或复习"
+              hint="做题、复习或完成阅读步骤都算"
             />
           </StatGrid>
 
@@ -122,6 +135,8 @@ export function TodayView({ rev, onOpen, onGoTab }: { rev: number; onOpen: (slug
               </div>
             )}
           </Card>
+
+          {enabled('codelab') && <ContinueReading rev={rev} onOpen={onOpenRepo} />}
         </>
       )}
     </Page>

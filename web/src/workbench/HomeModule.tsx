@@ -66,7 +66,7 @@ const NetworkWidget = lazy(() => import('./NetworkWidget').then((m) => ({ defaul
 const AssetsRecentWidget = lazy(() => import('../modules/assets/Widgets').then((m) => ({ default: m.AssetsRecentWidget })))
 const AssetsOverviewWidget = lazy(() => import('../modules/assets/Widgets').then((m) => ({ default: m.AssetsOverviewWidget })))
 const HotRisingWidget = lazy(() => import('../modules/hot/HotModule').then((m) => ({ default: m.HotRisingWidget })))
-const PracticeTodayWidget = lazy(() => import('../modules/practice/PracticeModule').then((m) => ({ default: m.PracticeTodayWidget })))
+const PracticeTodayWidget = lazy(() => import('../modules/practice/PracticeTodayWidget').then((m) => ({ default: m.PracticeTodayWidget })))
 const CodelabReadingWidget = lazy(() => import('../modules/codelab/CodelabReadingWidget').then((m) => ({ default: m.CodelabReadingWidget })))
 const GitHubInboxWidget = lazy(() => import('../modules/devtools/DevtoolsModule').then((m) => ({ default: m.GitHubInboxWidget })))
 

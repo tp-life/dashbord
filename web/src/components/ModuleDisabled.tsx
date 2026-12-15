@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ArrowLeft, Loader2, Power } from 'lucide-react'
 import { ShellLayout } from '../shell/Layout'
 import { BUILTIN_BY_ID } from '../shell/builtinModules'
@@ -7,7 +7,8 @@ import { useShell } from '../shell/context'
 import { useLive } from '../shell/live'
 import { EmptyState } from '../ui/kit'
 
-export function ModuleDisabled({ moduleId }: { moduleId: string }) {
+/** `nav` keeps the sidebar of a module whose other pages still work (merged modules). */
+export function ModuleDisabled({ moduleId, nav }: { moduleId: string; nav?: ReactNode }) {
   const { setModule, notify, refreshModules } = useShell()
   const { setFeature } = useFeatures()
   const { reloadSummary } = useLive()
@@ -30,7 +31,7 @@ export function ModuleDisabled({ moduleId }: { moduleId: string }) {
   }
 
   return (
-    <ShellLayout>
+    <ShellLayout nav={nav}>
       <div className="mx-auto max-w-lg pt-12">
         <EmptyState
           icon={Icon}

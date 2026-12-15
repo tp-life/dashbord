@@ -463,3 +463,27 @@ func TestAskAndQuizSendTheRightCode(t *testing.T) {
 		t.Fatalf("empty answer: want 400, got %d", code)
 	}
 }
+
+func TestRepoListOffersTheNextStep(t *testing.T) {
+	e := newLab(t)
+	rp, _ := e.st.SaveCodelabRepo(store.CodelabRepo{RemoteURL: "local://n"})
+	steps := []store.CodelabRouteStep{{File: "a.go", Question: "a"}, {File: "b.go", Line: 7, Question: "b"}}
+	old, _ := e.st.SaveCodelabRoute(store.CodelabRoute{RepoID: rp.ID, Goal: "old", Steps: steps, CreatedAt: 100})
+	_, _ = e.st.SaveCodelabRoute(store.CodelabRoute{RepoID: rp.ID, Goal: "new", Steps: steps, CreatedAt: 200})
+	_, _ = e.st.SaveCodelabProgress(store.CodelabProgress{RouteID: old.ID, StepIndex: 0, DoneAt: 300})
+	var out struct {
+		Items []struct {
+			LastActiveAt int64 `json:"last_active_at"`
+			NextStep     struct {
+				Goal  string `json:"goal"`
+				Index int    `json:"index"`
+				File  string `json:"file"`
+				Line  int    `json:"line"`
+			} `json:"next_step"`
+		} `json:"items"`
+	}
+	e.call("GET", "/repos", nil, &out)
+	if n := out.Items[0].NextStep; n.Goal != "old" || n.Index != 1 || n.File != "b.go" || n.Line != 7 || out.Items[0].LastActiveAt != 300 {
+		t.Fatalf("%+v", out.Items[0])
+	}
+}

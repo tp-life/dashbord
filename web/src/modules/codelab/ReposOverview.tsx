@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, Code2, Download, FolderGit2, GitBranch, Loader2, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, Code2, Download, FolderGit2, GitBranch, Loader2, Plus, Settings, Trash2 } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { Dialog, Field } from '../../ui/forms'
 import { EmptyState, MeterBar, Notice, Page, PageHeader, Pill, Tag } from '../../ui/kit'
@@ -11,6 +11,7 @@ export function ReposOverview({
   onOpenAdd,
   onCloseAdd,
   onOpen,
+  onOpenSettings,
   onReload,
 }: {
   rev: number
@@ -18,6 +19,7 @@ export function ReposOverview({
   onOpenAdd: () => void
   onCloseAdd: () => void
   onOpen: (id: string) => void
+  onOpenSettings: () => void
   onReload: () => void
 }) {
   const { notify, confirm } = useShell()
@@ -94,9 +96,14 @@ export function ReposOverview({
         title="我的源码仓库"
         description="基于 Go AST 静态分析、调用图与 AI 导读，按目标路线系统拆解开源项目。"
         actions={
-          <button type="button" onClick={onOpenAdd} className="ui-btn ui-btn-primary lg:hidden">
-            <Plus className="h-3.5 w-3.5" /> 添加源码仓库
-          </button>
+          <>
+            <button type="button" onClick={onOpenSettings} className="ui-btn">
+              <Settings className="h-3.5 w-3.5" /> 源码设置
+            </button>
+            <button type="button" onClick={onOpenAdd} className="ui-btn ui-btn-primary lg:hidden">
+              <Plus className="h-3.5 w-3.5" /> 添加源码仓库
+            </button>
+          </>
         }
       />
 

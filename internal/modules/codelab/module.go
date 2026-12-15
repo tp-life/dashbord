@@ -177,9 +177,23 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func (m *Module) handleRecommended(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"items": recommendedRepos()})
+}
+
+func recommendedRepos() []RecommendedRepo {
 	var list []RecommendedRepo
 	_ = json.Unmarshal(recommendedRaw, &list)
-	writeJSON(w, http.StatusOK, map[string]any{"items": list})
+	return list
+}
+
+// startFile is the suggested entry file of a repository on the curated list.
+func startFile(rp *store.CodelabRepo) string {
+	for _, it := range recommendedRepos() {
+		if store.CanonicalRepoRemote(it.RemoteURL) == store.CanonicalRepoRemote(rp.RemoteURL) {
+			return it.StartFile
+		}
+	}
+	return ""
 }
 
 func (m *Module) handleImportableProjects(w http.ResponseWriter, r *http.Request) {
@@ -258,6 +272,43 @@ func (m *Module) handleListRepos(w http.ResponseWriter, r *http.Request) {
 		readCount[version{rd.RepoID, rd.Commit}]++
 	}
 
+	// 继续阅读: the first open step of the route used last, and when the repository was last read.
+	stepDone := map[string]map[int]bool{}
+	routeUsed := map[string]int64{}
+	for _, p := range progs {
+		if stepDone[p.RouteID] == nil {
+			stepDone[p.RouteID] = map[int]bool{}
+		}
+		stepDone[p.RouteID][p.StepIndex] = true
+		routeUsed[p.RouteID] = max(routeUsed[p.RouteID], p.DoneAt)
+	}
+	lastActive := map[string]int64{}
+	for _, rd := range reads {
+		lastActive[rd.RepoID] = max(lastActive[rd.RepoID], rd.ReadAt)
+	}
+	type nextStep struct {
+		store.CodelabRouteStep
+		RouteID string `json:"route_id"`
+		Goal    string `json:"goal"`
+		Index   int    `json:"index"`
+		Total   int    `json:"total"`
+		used    int64
+	}
+	next := map[string]*nextStep{}
+	for _, rt := range routes {
+		used := max(rt.CreatedAt, routeUsed[rt.ID])
+		lastActive[rt.RepoID] = max(lastActive[rt.RepoID], used)
+		if cur := next[rt.RepoID]; cur != nil && cur.used >= used {
+			continue
+		}
+		for i, st := range rt.Steps {
+			if !stepDone[rt.ID][i] {
+				next[rt.RepoID] = &nextStep{CodelabRouteStep: st, RouteID: rt.ID, Goal: rt.Goal, Index: i, Total: len(rt.Steps), used: used}
+				break
+			}
+		}
+	}
+
 	type repoView struct {
 		store.CodelabRepo
 		RoutesCount int `json:"routes_count"`
@@ -265,7 +316,9 @@ func (m *Module) handleListRepos(w http.ResponseWriter, r *http.Request) {
 		StepsDone   int `json:"steps_done"`
 		FilesRead   int `json:"files_read"`
 		// Clone is set while a clone is running or after one failed.
-		Clone *CloneStatus `json:"clone,omitempty"`
+		Clone        *CloneStatus `json:"clone,omitempty"`
+		LastActiveAt int64        `json:"last_active_at,omitempty"`
+		NextStep     *nextStep    `json:"next_step,omitempty"`
 	}
 	out := make([]repoView, 0, len(repos))
 	for _, rp := range repos {
@@ -283,6 +336,9 @@ func (m *Module) handleListRepos(w http.ResponseWriter, r *http.Request) {
 			StepsDone:   done,
 			FilesRead:   readCount[version{rp.ID, rp.Commit}],
 			Clone:       m.cloneStatus(rp.ID),
+
+			LastActiveAt: lastActive[rp.ID],
+			NextStep:     next[rp.ID],
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
@@ -451,6 +507,7 @@ func (m *Module) handleGetRepo(w http.ResponseWriter, r *http.Request) {
 		"qa":         qas,
 		"files_read": reads,
 		"clone":      m.cloneStatus(id),
+		"start_file": startFile(rp),
 		"switchable": rp.Cloned && rp.Source == "clone" && m.ownsDir(rp.LocalDir),
 	})
 }

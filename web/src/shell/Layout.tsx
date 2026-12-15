@@ -41,7 +41,7 @@ import { applyOrder, moveTo, partitionSidebarModules, saveSidebarPrefs, useSideb
 import { RailMorePopover } from './RailMorePopover'
 import { pagePlugins, usePlugins } from '../plugins/store'
 import { pluginIcon } from '../plugins/icons'
-import { BUILTIN_BY_ID, BUILTIN_MODULES, HOME_MODULE_DEF, SIDEBAR_GROUPS, type SidebarGroup } from './builtinModules'
+import { BUILTIN_BY_ID, BUILTIN_MODULES, HOME_MODULE_DEF, modulePageEnabled, SIDEBAR_GROUPS, type SidebarGroup } from './builtinModules'
 import { useFeatures } from './features'
 
 /*
@@ -91,6 +91,7 @@ export const HOME_MODULE: SwitcherMeta = {
 export const MERGED_META: Record<string, SwitcherMeta> = {
   deploy: { id: 'deploy', label: '部署', sub: '部署实例、机器与巡检', icon: Rocket },
   local: { id: 'local', label: '本机服务', sub: '本机服务与进程管理', icon: HardDrive },
+  codelab: { id: 'codelab', label: '源码阅读', sub: '开源项目源码导读', icon: BUILTIN_BY_ID.codelab.icon },
 }
 
 /** Enabled builtin modules, enabled connector modules and plugin pages in flat saved order (default grouped order when unsaved). */
@@ -100,7 +101,7 @@ export function useSwitcherModules(): SwitcherMeta[] {
   const prefs = useSidebarPrefs()
   const plugins = usePlugins()
   return useMemo(() => {
-    const builtins: SwitcherMeta[] = BUILTIN_MODULES.filter((m) => enabled(m.id)).map((m) => ({
+    const builtins: SwitcherMeta[] = BUILTIN_MODULES.filter((m) => !m.mergedInto && modulePageEnabled(m.id, enabled)).map((m) => ({
       id: m.id,
       label: m.label,
       sub: m.sub,
@@ -1099,7 +1100,7 @@ function TopBar({ pageNav, onSelectPage, setTopbarSlot }: { pageNav: PageNav | n
   )
 }
 
-const MOBILE_TAB_PRIORITY: readonly ModuleId[] = ['home', 'schedule', 'notes', 'rss', 'collect', 'market', 'projects', 'hot', 'practice', 'codelab', 'devtools']
+const MOBILE_TAB_PRIORITY: readonly ModuleId[] = ['home', 'schedule', 'notes', 'rss', 'collect', 'market', 'projects', 'hot', 'practice', 'devtools']
 
 /** Bottom tab bar shown on phone viewports (< 768px): 4 quick daily modules + "更多" opening the full drawer. */
 function MobileBottomNav() {

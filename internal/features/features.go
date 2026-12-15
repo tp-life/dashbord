@@ -201,18 +201,19 @@ func DefaultCatalog() []Feature {
 			Affects: []string{
 				"笔记 / 阅读 / 热点 / 视频 / 源码中的「生成卡片」「存为卡片」入口隐藏",
 				"日程中的「今日练习」条目隐藏",
+				"「源码阅读」仍开启时，「学习」入口保留，只显示源码",
 			},
 		},
 		{
 			ID:             "codelab",
-			Title:          "源码",
+			Title:          "源码阅读",
 			Group:          "学习",
-			Desc:           "开源项目源码导读",
+			Desc:           "开源项目源码导读（在「学习」里打开）",
 			DefaultEnabled: false,
 			IsNew:          true,
 			HasWidgets:     true,
 			Affects: []string{
-				"仓库静态分析任务停止",
+				"「学习」里的「源码」分组隐藏",
 				"工作台「正在阅读」组件隐藏",
 			},
 		},

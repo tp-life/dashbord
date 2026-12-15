@@ -102,7 +102,7 @@ const MODULE_META: {
   { key: 'warnings', title: '自我警示', include: '警示内容、级别、场景绑定、再犯与解除记录及反思', exclude: '笔记引用索引（本机自动重建）' },
   { key: 'hot', title: '热点雷达', include: '数据源启用与间隔配置、盯梢词/屏蔽词、热点设置', exclude: '热榜快照、采样时间序列、AI 解读缓存与已读状态' },
   { key: 'practice', title: '学习', include: '做题记录、代码草稿、参考答案、自建题单、模拟面试、知识卡片与复习记录', exclude: '题面缓存、社区题解、本机运行结果与本机 Go 路径' },
-  { key: 'codelab', title: '源码', include: '阅读仓库（远程地址与版本）、架构地图、阅读路线与进度、代码笔记、问答', exclude: '本机路径、克隆的代码与静态分析缓存' },
+  { key: 'codelab', title: '源码阅读', include: '阅读仓库（远程地址与版本）、架构地图、阅读路线与进度、代码笔记、问答', exclude: '本机路径、克隆的代码与静态分析缓存' },
   { key: 'devtools', title: '开发', include: 'HTTP 请求集合、文件夹、请求、环境与变量（敏感值受凭据开关控制）、GitHub 关注设置', exclude: '本机请求历史记录与 GitHub 动态缓存' },
 ]
 

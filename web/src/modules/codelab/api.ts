@@ -44,6 +44,17 @@ export interface CodelabRepo {
   steps_done?: number;
   files_read?: number;
   clone?: CloneStatus;
+  /** Unix seconds of the last read file, finished step or new route. */
+  last_active_at?: number;
+  next_step?: CodelabNextStep;
+}
+
+/** First unfinished step of the most recently used route. */
+export interface CodelabNextStep extends CodelabRouteStep {
+  route_id: string;
+  goal: string;
+  index: number;
+  total: number;
 }
 
 export interface CodelabMap {
@@ -136,7 +147,7 @@ export const codelabApi = {
   addRepo: (body: { remote_url?: string; display_name?: string; ref?: string; subdir?: string; project_id?: string; local_dir?: string; auto_clone?: boolean }) =>
     api.post<{ repo: CodelabRepo; existed?: boolean }>('/codelab/repos', body),
   getRepo: (id: string) =>
-    api.get<{ repo: CodelabRepo; map?: CodelabMap; routes: CodelabRoute[]; marks: CodelabMark[]; qa: CodelabQA[]; files_read: CodelabFileRead[]; clone?: CloneStatus; switchable: boolean }>(
+    api.get<{ repo: CodelabRepo; map?: CodelabMap; routes: CodelabRoute[]; marks: CodelabMark[]; qa: CodelabQA[]; files_read: CodelabFileRead[]; clone?: CloneStatus; switchable: boolean; start_file?: string }>(
       `/codelab/repos/${encodeURIComponent(id)}`,
     ),
   deleteRepo: (id: string) => api.del(`/codelab/repos/${encodeURIComponent(id)}`),

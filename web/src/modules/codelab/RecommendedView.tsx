@@ -4,7 +4,7 @@ import { useShell } from '../../shell/context'
 import { Notice, Page, PageHeader, Tag } from '../../ui/kit'
 import { codelabApi, type CodelabRepo, type RecommendedRepo } from './api'
 
-export function RecommendedView({ onAdded }: { onAdded: (repo: CodelabRepo, startFile: string) => void }) {
+export function RecommendedView({ onAdded }: { onAdded: (repo: CodelabRepo) => void }) {
   const { notify } = useShell()
   const [items, setItems] = useState<RecommendedRepo[] | null>(null)
   const [busy, setBusy] = useState('')
@@ -29,7 +29,7 @@ export function RecommendedView({ onAdded }: { onAdded: (repo: CodelabRepo, star
         auto_clone: true,
       })
       if (!r.repo.cloned) notify(`正在后台克隆「${it.name}」，完成后即可阅读`)
-      onAdded(r.repo, it.start_file)
+      onAdded(r.repo)
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : '操作失败')
     } finally {

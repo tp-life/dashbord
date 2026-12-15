@@ -57,7 +57,7 @@ export const MODULE_SETTINGS: readonly ModuleSettingsDef[] = [
   {
     id: 'codelab',
     description: '调用图默认深度、架构地图提示与本机克隆目录。',
-    syncBadge: { label: '随「源码」同步 · 克隆目录仅本机', tone: 'info' },
+    syncBadge: { label: '随「源码阅读」同步 · 克隆目录仅本机', tone: 'info' },
     Pane: lazy(() => import('../../modules/codelab/SettingsPane').then((m) => ({ default: m.CodelabSettingsPane }))),
   },
   {

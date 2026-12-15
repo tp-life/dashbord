@@ -32,7 +32,38 @@ import {
   type CodelabRoute,
 } from './api'
 
-export function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; rev: number; onBack: () => void; onReload: () => void }) {
+// The last opened file is remembered per device only: it is a view state, not reading progress.
+const LAST_FILE_KEY = 'dashbord:codelab-last-file'
+function lastFiles(): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem(LAST_FILE_KEY) || '{}') || {}
+  } catch {
+    return {}
+  }
+}
+const lastFile = (repoId: string): string => lastFiles()[repoId] || ''
+function saveLastFile(repoId: string, path: string) {
+  try {
+    localStorage.setItem(LAST_FILE_KEY, JSON.stringify({ ...lastFiles(), [repoId]: path }))
+  } catch {
+    // ignore
+  }
+}
+
+export function RepoReader({
+  repoId,
+  start,
+  rev,
+  onBack,
+  onReload,
+}: {
+  repoId: string
+  /** Where to open the code; default: where reading stopped on this device. */
+  start?: { file: string; line?: number }
+  rev: number
+  onBack: () => void
+  onReload: () => void
+}) {
   const { notify, confirm } = useShell()
   const { enabled } = useFeatures()
   const [repo, setRepo] = useState<CodelabRepo | null>(null)
@@ -68,6 +99,7 @@ export function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; 
   const [quizFile, setQuizFile] = useState('')
   const [cardModal, setCardModal] = useState<{ title: string; text: string } | null>(null)
 
+  const startFile = useRef('') // entry file of a recommended repository
   const loadRepo = useCallback(() => {
     codelabApi
       .getRepo(repoId)
@@ -78,6 +110,7 @@ export function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; 
         setMarks(r.marks || [])
         setQas(r.qa || [])
         setFilesRead(r.files_read || [])
+        startFile.current = r.start_file || ''
       })
       .catch(() => {})
   }, [repoId])
@@ -88,6 +121,7 @@ export function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; 
     (path: string, line?: number) => {
       const mine = ++fileSeq.current
       curFileRef.current = path
+      saveLastFile(repoId, path)
       setCurFile(path)
       setRange(line ? { from: line, to: line } : null)
       setSymbolInfo(null)
@@ -121,14 +155,20 @@ export function RepoReader({ repoId, rev, onBack, onReload }: { repoId: string; 
       .then((a) => {
         if (stale || !Array.isArray(a.files)) return
         setAnalysis(a)
-        const cur = curFileRef.current
-        if (cur && a.files.some((f) => f.path === cur)) openFile(cur)
-        else if (a.files.length > 0) openFile(a.files[0].path)
+        const has = (p?: string) => Boolean(p && a.files.some((f) => f.path === p))
+        if (!curFileRef.current && start && has(start.file)) {
+          openFile(start.file, start.line)
+          return
+        }
+        const first = [curFileRef.current, lastFile(repoId), startFile.current].find(has) || a.files[0]?.path
+        if (first) openFile(first)
       })
       .catch(() => {})
     return () => {
       stale = true
     }
+    // `start` only matters for the first load of this reader.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoId, version, openFile])
 
   const readSet = useMemo(() => new Set(filesRead.map((f) => f.path)), [filesRead])

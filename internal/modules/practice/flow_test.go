@@ -386,3 +386,27 @@ func TestPlannerSummaryReportsWhatIsDue(t *testing.T) {
 		t.Fatalf("due problem missing: %+v", s.Problems)
 	}
 }
+
+func TestReadingStepsCountTowardsTheStreak(t *testing.T) {
+	e := newEnv(t, false)
+	e.attemptAt("two-sum", "again", e.now.AddDate(0, 0, -1))
+	rt, err := e.st.SaveCodelabRoute(store.CodelabRoute{RepoID: "r", Goal: "g", Steps: []store.CodelabRouteStep{{File: "a.go"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.SaveCodelabProgress(store.CodelabProgress{RouteID: rt.ID, StepIndex: 0, DoneAt: e.now.Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		Streak  int            `json:"streak"`
+		Solved  int            `json:"solved_problems"`
+		Heatmap map[string]int `json:"heatmap"`
+	}
+	e.call("GET", "/stats", nil, &st)
+	if st.Streak != 2 || st.Heatmap["2026-12-07"] != 1 || st.Heatmap["2026-12-06"] != 1 {
+		t.Fatalf("%+v", st)
+	}
+	if st.Solved != 0 {
+		t.Fatalf("a failed attempt is not a solved problem: %+v", st)
+	}
+}

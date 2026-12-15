@@ -6,7 +6,7 @@ const BUILTIN_MODULES: readonly ModuleId[] = ALL_BUILTIN_IDS
 const LEGACY_DEPLOY_TABS = ['overview', 'hosts', 'projects', 'deployments', 'init', 'cloudflare']
 
 /**
- * 远程部署 and 本机服务 were merged into 项目: its pages are tabs of the projects module. Old links ("#deploy/hosts",
+ * 远程部署 and 本机服务 were merged into 项目, 源码 into 学习: their pages are tabs of that module. Old links ("#deploy/hosts",
  * events with module "deploy", the legacy "#hosts") keep working through this mapping.
  */
 export const MERGED_MODULES: Record<string, ModuleId> = {
@@ -14,6 +14,7 @@ export const MERGED_MODULES: Record<string, ModuleId> = {
   local: 'projects',
   tailscale: 'network',
   frp: 'network',
+  codelab: 'practice',
 }
 
 /** Normalizes a module id that was merged into another one. */
@@ -29,6 +30,11 @@ export function deployTabKey(tab: string): string {
 /** The projects-module tab of a 本机服务 page ("#local/services" → "local-services"). */
 export function localTabKey(tab: string): string {
   return tab === 'services' || tab === 'settings' ? 'local-' + tab : 'local'
+}
+
+/** The practice-module tab of a 源码 page ("#codelab/recommended" → "recommended"). */
+export function codelabTabKey(tab: string): string {
+  return tab === 'settings' ? 'codelab-settings' : tab || 'repos'
 }
 
 /*
@@ -59,6 +65,7 @@ export function readHash(): { module: ModuleId | null; tab: string } {
   const [first, second = ''] = raw.split('/')
   if (first === 'deploy') return { module: 'projects', tab: deployTabKey(second) }
   if (first === 'local') return { module: 'projects', tab: localTabKey(second) }
+  if (first === 'codelab') return { module: 'practice', tab: codelabTabKey(second) }
   if (first === 'tailscale' || first === 'frp') return { module: 'network', tab: second }
   if (BUILTIN_MODULES.includes(first) || CONNECTOR_IDS.includes(first)) return { module: first, tab: second }
   if (LEGACY_DEPLOY_TABS.includes(first)) return { module: 'projects', tab: deployTabKey(first) }

@@ -24,7 +24,7 @@ export function CodelabReadingWidget({ active = true }: { active?: boolean }) {
       title="源码阅读"
       icon={FolderGit2}
       iconTone="text-tone-info bg-tone-info-soft border-tone-info-line"
-      href="#codelab/repos"
+      href="#practice/repos"
       linkLabel="打开源码"
       meta={repos && <span className="font-mono text-[11px] font-normal tabular-nums text-muted">{repos.length} 个仓库</span>}
     >
@@ -43,7 +43,7 @@ export function CodelabReadingWidget({ active = true }: { active?: boolean }) {
               return (
                 <a
                   key={r.id}
-                  href="#codelab/repos"
+                  href={`#practice/repo:${r.id}`}
                   className="block rounded-lg border border-hairline-soft bg-surface px-3 py-2.5 transition-colors hover:border-hairline-strong"
                 >
                   <div className="flex items-center justify-between gap-2 text-[13px]">

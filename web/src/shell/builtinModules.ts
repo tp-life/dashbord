@@ -30,6 +30,8 @@ export interface BuiltinModuleDef {
   defaultEnabled: boolean
   isNew?: boolean
   widgets?: string[]
+  /** Has its own switch, settings and widgets, but its pages live inside this module (no rail entry). */
+  mergedInto?: ModuleId
 }
 
 export const HOME_MODULE_DEF: BuiltinModuleDef = {
@@ -140,7 +142,7 @@ export const BUILTIN_MODULES: readonly BuiltinModuleDef[] = [
   {
     id: 'practice',
     label: '学习',
-    sub: '刷题、知识卡片、复习与模拟面试',
+    sub: '刷题、源码阅读、知识卡片与复习',
     icon: GraduationCap,
     group: '学习',
     defaultEnabled: false,
@@ -149,8 +151,9 @@ export const BUILTIN_MODULES: readonly BuiltinModuleDef[] = [
   },
   {
     id: 'codelab',
-    label: '源码',
+    label: '源码阅读',
     sub: '开源项目源码导读',
+    mergedInto: 'practice',
     icon: Code2,
     group: '学习',
     defaultEnabled: false,
@@ -168,6 +171,11 @@ export const ALL_BUILTIN_IDS: readonly ModuleId[] = [
 export const BUILTIN_BY_ID: Record<string, BuiltinModuleDef> = Object.fromEntries(
   [HOME_MODULE_DEF, ...BUILTIN_MODULES].map((m) => [m.id, m]),
 )
+
+/** Whether a module has pages to show: it is enabled itself, or a module merged into it is. */
+export function modulePageEnabled(id: ModuleId, enabled: (id: string) => boolean): boolean {
+  return enabled(id) || BUILTIN_MODULES.some((m) => m.mergedInto === id && enabled(m.id))
+}
 
 /** Maps any home widget / summary block ID to its owning feature ID. */
 export const WIDGET_FEATURE_MAP: Record<string, string> = (() => {
