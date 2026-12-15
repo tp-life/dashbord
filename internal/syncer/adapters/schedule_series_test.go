@@ -160,3 +160,47 @@ func TestScheduleSettingsSyncAsPreference(t *testing.T) {
 		t.Fatalf("uploaded %d bytes", be.UploadedBytes)
 	}
 }
+
+// Completing a "31st" todo on one device and undoing it on the other, plus a batch edit.
+func TestTodoCyclesSyncAcrossDevices(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Schedule: true}
+	a, b := newTestDevice(t, be, "A", mods), newTestDevice(t, be, "B", mods)
+	now := time.Date(2031, 1, 31, 12, 0, 0, 0, time.UTC)
+	due := time.Date(2031, 1, 31, 0, 0, 0, 0, time.UTC)
+	td, err := a.st.CreateScheduleTodo(store.ScheduleTodo{Title: "月报", DueAt: &due, AllDay: true, Repeat: store.RepeatMonthly, RemindMinutes: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, next, err := a.st.CompleteScheduleTodos([]string{td.ID}, now, time.UTC); err != nil || next != 1 {
+		t.Fatal(err, next)
+	}
+	runSync(t, a, b)
+	next, err := b.st.NextTodoOf(td.ID)
+	if err != nil || next == nil || next.RepeatDay != 31 || next.DueAt.Day() != 28 {
+		t.Fatalf("next cycle on B: %+v %v", next, err)
+	}
+	if _, _, err := b.st.ToggleScheduleTodo(td.ID, false, now, time.UTC); err != nil {
+		t.Fatal(err)
+	}
+	high := 3
+	if n, err := b.st.PatchScheduleTodos([]store.TodoPatch{{ID: td.ID, Priority: &high}}, time.UTC); err != nil || n != 1 {
+		t.Fatal(err, n)
+	}
+	runSync(t, b, a)
+	all, _ := a.st.ListAllScheduleTodos()
+	if len(all) != 1 || all[0].Done || all[0].Repeat != store.RepeatMonthly || all[0].Priority != 3 || !all[0].DueAt.Equal(due) {
+		t.Fatalf("undo on B not applied on A: %+v", all)
+	}
+	for _, d := range []*testDevice{a, b} {
+		rep, err := d.eng.RunSync(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range rep.Modules {
+			if m.Pushed != 0 || m.Pulled != 0 {
+				t.Fatalf("second sync not idle: %+v", m)
+			}
+		}
+	}
+}
