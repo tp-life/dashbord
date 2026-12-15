@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Loader2, Sparkles, Trash2 } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Headphones, Loader2, Sparkles, Square, Trash2 } from 'lucide-react'
 import { Field, Switch } from '../../ui/forms'
 import { emitSettingsChanged, useShell } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
-import { aiApi, MODEL_PRESETS, type AIProvider, type AISettings } from './api'
+import { aiApi, MODEL_PRESETS, TTS_PRESETS, type AIProvider, type AISettings } from './api'
+import { previewVoice } from '../rss/listen/narrator'
 
 /** Shared AI model settings used across reader, notes, market, hot, practice, codelab, devtools, weekly review and plugins. */
 export function AISettingsForm() {
@@ -11,6 +12,8 @@ export function AISettingsForm() {
   const [s, setS] = useState<AISettings | null>(null)
   const [key, setKey] = useState('')
   const [asrKey, setAsrKey] = useState('')
+  const [ttsKey, setTtsKey] = useState('')
+  const [preview, setPreview] = useState<'' | 'busy' | 'playing'>('')
   const [busy, setBusy] = useState<'' | 'save' | 'test' | 'clear'>('')
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
 
@@ -42,16 +45,21 @@ export function AISettingsForm() {
     via_proxy: Boolean(s.via_proxy),
     asr_base_url: s.asr_base_url || '',
     asr_model: s.asr_model || '',
+    tts_base_url: s.tts_base_url || '',
+    tts_model: s.tts_model || '',
+    tts_voice: s.tts_voice || '',
+    tts_instructions: s.tts_instructions || '',
   })
 
   const save = async (andTest: boolean) => {
     setBusy(andTest ? 'test' : 'save')
     setResult(null)
     try {
-      const saved = await aiApi.save({ ...fields(), api_key: key, asr_api_key: asrKey })
+      const saved = await aiApi.save({ ...fields(), api_key: key, asr_api_key: asrKey, tts_api_key: ttsKey })
       setS(saved)
       setKey('')
       setAsrKey('')
+      setTtsKey('')
       emitSettingsChanged('ai')
       if (andTest) {
         const r = await aiApi.test()
@@ -220,6 +228,130 @@ export function AISettingsForm() {
           <p className="text-[12px] leading-relaxed text-muted">
             只在你点「转写」时调用：音频交给上面的接口识别，单个文件最多 25 MB。视频需要本机装好 yt-dlp 才能取音频。
           </p>
+        </div>
+      </details>
+
+      <details className="group rounded-lg border border-hairline-soft bg-canvas px-3.5 py-2.5" open={Boolean(s.tts_base_url)}>
+        <summary className="cursor-pointer list-none text-[13px] font-medium text-ink">
+          朗读声音（听书，可选）
+          <span className="ml-2 text-[12px] font-normal text-muted">
+            {s.tts_base_url ? `已配置 · ${s.tts_model || ''} · ${(s.tts_voice || '').split(':').pop()}` : '文章和书架「听书」用的真人感声音；不配置时使用浏览器自带的声音'}
+          </span>
+        </summary>
+        <div className="mt-3 space-y-3">
+          <div className="flex flex-wrap gap-1.5">
+            {TTS_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                className={`ui-btn ui-btn-sm ${s.tts_base_url === p.base ? 'ui-btn-primary' : ''}`}
+                title={p.note}
+                onClick={() => setS({ ...s, tts_base_url: p.base, tts_model: p.model, tts_voice: p.voices[0].id })}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+          {(() => {
+            const p = TTS_PRESETS.find((x) => x.base === s.tts_base_url)
+            return p ? <p className="text-[12px] leading-relaxed text-muted">{p.note}</p> : null
+          })()}
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Field label="朗读接口地址" hint="OpenAI 兼容的 /audio/speech。">
+              <input className="ui-input font-mono" value={s.tts_base_url || ''} onChange={(e) => set('tts_base_url', e.target.value)} placeholder="留空用浏览器声音" />
+            </Field>
+            <Field label="朗读模型">
+              <input className="ui-input font-mono" value={s.tts_model || ''} onChange={(e) => set('tts_model', e.target.value)} placeholder="gpt-4o-mini-tts" list="tts-models" />
+              <datalist id="tts-models">
+                {TTS_PRESETS.map((p) => (
+                  <option key={p.id} value={p.model} />
+                ))}
+              </datalist>
+            </Field>
+            <Field label="声音">
+              <input className="ui-input font-mono" value={s.tts_voice || ''} onChange={(e) => set('tts_voice', e.target.value)} placeholder="coral" list="tts-voices" />
+              <datalist id="tts-voices">
+                {(TTS_PRESETS.find((x) => x.model === s.tts_model)?.voices || TTS_PRESETS.flatMap((x) => x.voices)).map((v) => (
+                  <option key={v.id} value={v.id} label={v.label} />
+                ))}
+              </datalist>
+            </Field>
+          </div>
+          <Field
+            label="朗读风格"
+            hint="给支持语气指令的模型（如 gpt-4o-mini-tts）的说明，留空用内置的「像真人给朋友读书」风格；其他模型会忽略。"
+          >
+            <textarea
+              className="ui-input min-h-[60px]"
+              rows={2}
+              maxLength={1000}
+              value={s.tts_instructions || ''}
+              onChange={(e) => set('tts_instructions', e.target.value)}
+              placeholder="例如：像深夜电台主播一样，语速稍慢，温柔低沉，句子之间留出呼吸感。"
+            />
+          </Field>
+          <Field label="朗读 API Key" hint={s.has_tts_key ? '已加密保存，留空保持不变。' : '留空则沿用上面的 API Key；本地服务一般不需要。'}>
+            <div className="flex gap-2">
+              <input
+                className="ui-input font-mono"
+                type="password"
+                autoComplete="off"
+                value={ttsKey}
+                onChange={(e) => setTtsKey(e.target.value)}
+                placeholder={s.has_tts_key ? '••••••••（已保存）' : '与模型共用'}
+              />
+              {s.has_tts_key && (
+                <button
+                  type="button"
+                  className="ui-btn ui-btn-ghost shrink-0 text-tone-error"
+                  disabled={!!busy}
+                  onClick={async () => {
+                    try {
+                      setS(await aiApi.save({ ...fields(), clear_tts_key: true }))
+                      notify('已清除朗读 API Key')
+                    } catch (e: any) {
+                      setResult({ ok: false, text: e.message })
+                    }
+                  }}
+                >
+                  清除
+                </button>
+              )}
+            </div>
+          </Field>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="ui-btn"
+              disabled={!!busy || preview === 'busy' || !s.tts_base_url}
+              onClick={async () => {
+                if (preview === 'playing') {
+                  previewVoice.stop()
+                  setPreview('')
+                  return
+                }
+                setPreview('busy')
+                setResult(null)
+                try {
+                  const saved = await aiApi.save({ ...fields(), api_key: key, asr_api_key: asrKey, tts_api_key: ttsKey })
+                  setS(saved)
+                  setKey('')
+                  setAsrKey('')
+                  setTtsKey('')
+                  emitSettingsChanged('ai')
+                  await previewVoice.play('你好呀。今天想听点什么？我们可以慢慢读，读到哪里，就聊到哪里。', () => setPreview('playing'))
+                  setPreview('')
+                } catch (e: any) {
+                  setPreview('')
+                  setResult({ ok: false, text: '试听失败：' + e.message })
+                }
+              }}
+            >
+              {preview === 'busy' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : preview === 'playing' ? <Square className="h-3.5 w-3.5" /> : <Headphones className="h-3.5 w-3.5" />}
+              {preview === 'playing' ? '停止' : '保存并试听'}
+            </button>
+            <span className="text-[12px] text-muted">只在你点「听书」时调用，按句发送正在朗读的文字。</span>
+          </div>
         </div>
       </details>
 

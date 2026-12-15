@@ -1,4 +1,5 @@
 import type { BookAnnotation } from './api'
+import type { SpeechSource } from '../listen/narrator'
 
 // Shared contract between the book reader UI and the two rendering engines (EPUB via foliate-js,
 // PDF via pdfjs-dist). Locators are opaque strings: an EPUB CFI, or JSON {page, y} / {page, rects}
@@ -36,22 +37,91 @@ export interface SearchHit {
   post: string
 }
 
+export type BookFont = 'default' | 'serif' | 'sans'
+
 export interface Typography {
   fontSize: number // percent, 100 = book default
   lineHeight: number
   theme: 'light' | 'sepia' | 'dark'
+  font: BookFont
   flow: 'paginated' | 'scrolled'
-  width: number // max inline size in px
+  width: number // max inline size in px (620 窄 / 760 中 / 1100 双栏)
   /** PDF zoom (1 = fit width). */
   zoom: number
 }
 
-export const DEFAULT_TYPOGRAPHY: Typography = { fontSize: 100, lineHeight: 1.6, theme: 'light', flow: 'paginated', width: 720, zoom: 1 }
+export const DEFAULT_TYPOGRAPHY: Typography = { fontSize: 100, lineHeight: 1.7, theme: 'light', font: 'default', flow: 'paginated', width: 760, zoom: 1 }
 
-export const THEMES: Record<Typography['theme'], { bg: string; fg: string; label: string }> = {
-  light: { bg: '#ffffff', fg: '#1f2328', label: '白' },
-  sepia: { bg: '#f4ecd8', fg: '#5b4636', label: '护眼' },
-  dark: { bg: '#1e1f22', fg: '#d4d4d4', label: '夜间' },
+export interface BookThemeSpec {
+  bg: string
+  stage: string
+  fg: string
+  muted: string
+  border: string
+  chrome: string
+  track: string
+  accent: string
+  pillBg: string
+  link: string
+  quoteBg: string
+  quoteBorder: string
+  selection: string
+  shadow: string
+  label: string
+}
+
+export const THEMES: Record<Typography['theme'], BookThemeSpec> = {
+  light: {
+    bg: '#ffffff',
+    stage: '#f3f5f9',
+    fg: '#1f2532',
+    muted: '#64748b',
+    border: 'rgba(15, 23, 42, 0.08)',
+    chrome: 'rgba(255, 255, 255, 0.90)',
+    track: 'rgba(15, 23, 42, 0.11)',
+    accent: '#3b6cf6',
+    pillBg: 'rgba(15, 23, 42, 0.055)',
+    link: '#2563eb',
+    quoteBg: 'rgba(15, 23, 42, 0.03)',
+    quoteBorder: 'rgba(59, 108, 246, 0.36)',
+    selection: 'rgba(59, 108, 246, 0.24)',
+    shadow: '0 1px 2px rgba(15, 23, 42, 0.04), 0 12px 32px -12px rgba(15, 23, 42, 0.10)',
+    label: '纸白',
+  },
+  sepia: {
+    bg: '#f7f1e3',
+    stage: '#ebe3d0',
+    fg: '#3c3024',
+    muted: '#7a6855',
+    border: 'rgba(92, 69, 44, 0.14)',
+    chrome: 'rgba(247, 241, 227, 0.92)',
+    track: 'rgba(92, 69, 44, 0.15)',
+    accent: '#b46927',
+    pillBg: 'rgba(92, 69, 44, 0.075)',
+    link: '#9a5216',
+    quoteBg: 'rgba(92, 69, 44, 0.045)',
+    quoteBorder: 'rgba(180, 105, 39, 0.42)',
+    selection: 'rgba(180, 105, 39, 0.24)',
+    shadow: '0 1px 2px rgba(60, 48, 36, 0.06), 0 12px 32px -12px rgba(60, 48, 36, 0.12)',
+    label: '护眼',
+  },
+  dark: {
+    bg: '#171a21',
+    stage: '#0f1218',
+    fg: '#d8dee9',
+    muted: '#8491a6',
+    border: 'rgba(255, 255, 255, 0.08)',
+    chrome: 'rgba(23, 26, 33, 0.92)',
+    track: 'rgba(255, 255, 255, 0.13)',
+    accent: '#6b96ff',
+    pillBg: 'rgba(255, 255, 255, 0.07)',
+    link: '#8ab4f8',
+    quoteBg: 'rgba(255, 255, 255, 0.04)',
+    quoteBorder: 'rgba(107, 150, 255, 0.42)',
+    selection: 'rgba(107, 150, 255, 0.28)',
+    shadow: '0 1px 2px rgba(0, 0, 0, 0.35), 0 16px 40px -12px rgba(0, 0, 0, 0.55)',
+    label: '夜间',
+  },
 }
 
 export interface EngineEvents {
@@ -93,6 +163,8 @@ export interface ReaderEngine {
   clearSelection(): void
   /** Locator of the current position (for bookmarks). */
   current(): Loc | null
+  /** 听书: reads the book aloud from the current position (or from a selection), following page by page. */
+  speech(meta: { key: string; title: string }, from?: SelInfo): SpeechSource
 }
 
 /** Shrinks an image blob to a small JPEG data URL (≤ ~48 KB) for the synced cover. */

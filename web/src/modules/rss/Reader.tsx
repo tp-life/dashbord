@@ -10,6 +10,9 @@ import { formatTime } from '../../api'
 import { renderMarkdown } from '../notes/markdown'
 import { streamSSE } from '../ai/api'
 import { articleFragment } from './articleHtml'
+import { articleSource, registerListenFromHere } from './listen/article'
+import { narrator } from './listen/narrator'
+import { ListenBar, ListenButton } from './listen/ListenBar'
 import { articleTitle, rssApi, type ArticleDetail, type ReadingVersion, type RSSSettings, type VersionResult } from './api'
 
 function ArticleBody({ html, onReady }: { html: string; onReady?: (el: HTMLElement) => void }) {
@@ -66,6 +69,12 @@ export function Reader({
   const [gen, setGen] = useState<{ text: string; busy: boolean; error?: string } | null>(null)
   const genAbort = useRef<AbortController | null>(null)
   const scroller = useRef<HTMLDivElement | null>(null)
+  const bodyEl = useRef<HTMLElement | null>(null)
+  const listenFrom = useRef<(r: Range) => boolean>(() => false)
+  useEffect(() => {
+    registerListenFromHere((r) => listenFrom.current(r))
+    return () => registerListenFromHere(null)
+  }, [])
   useEffect(() => () => genAbort.current?.abort(), [])
 
   /** Streams an AI translation of the whole article; the server caches it. */
@@ -218,11 +227,21 @@ export function Reader({
   const offered: ReadingVersion[] = ['original', ...(versions ? versions(a) : a.feed_kind === 'qiaomu' ? (['translation', 'rewrite'] as ReadingVersion[]) : (['translation'] as ReadingVersion[]))]
   const title = ver?.title || (version === 'original' ? a.title : articleTitle(a))
   const body = ver?.body ?? a.body
+  const makeListen = (from?: Range) =>
+    bodyEl.current
+      ? articleSource({ key: `article:${a.id}`, title, byline: [a.feed_title, a.author].filter(Boolean).join('，'), body: bodyEl.current, scroller: scroller.current, from })
+      : null
+  listenFrom.current = (r: Range) => {
+    if (!bodyEl.current?.contains(r.startContainer)) return false
+    const src = makeListen(r)
+    if (src) void narrator.start(src)
+    return !!src
+  }
   const width = settings.width === 'wide' ? 'max-w-[920px]' : 'max-w-[720px]'
 
   return (
     <div className="flex h-full min-w-0">
-      <article className="note-sheet flex h-full min-w-0 flex-1 flex-col" data-theme={settings.theme}>
+      <article className="note-sheet relative flex h-full min-w-0 flex-1 flex-col" data-theme={settings.theme}>
         <div className="no-scrollbar flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b border-[color:var(--np-line)] px-2 sm:px-3">
           <button type="button" className="ui-icon-btn shrink-0 xl:hidden" aria-label="返回列表" onClick={onBack}>
             <ArrowLeft className="h-4 w-4" />
@@ -245,6 +264,7 @@ export function Reader({
           )}
           {verBusy && <Loader2 className="ml-1 h-3.5 w-3.5 shrink-0 animate-spin text-muted" />}
           <div className="ml-auto flex shrink-0 items-center gap-0.5">
+            <ListenButton sourceKey={`article:${a.id}`} className="ui-icon-btn" make={() => makeListen()} />
             {toolbarExtra?.(a, ver)}
             <button
               type="button"
@@ -347,7 +367,13 @@ export function Reader({
                   <div className="ui-skeleton h-4 w-2/3" />
                 </div>
               ) : body ? (
-                <ArticleBody html={body} onReady={(el) => onBodyReady?.(el, a)} />
+                <ArticleBody
+                  html={body}
+                  onReady={(el) => {
+                    bodyEl.current = el
+                    onBodyReady?.(el, a)
+                  }}
+                />
               ) : (
                 <div className="rounded-md border border-dashed border-hairline px-4 py-8 text-center text-[13px] text-muted">
                   订阅源没有提供正文{a.full_error ? `，提取全文也失败了（${a.full_error}）` : ''}。
@@ -366,6 +392,7 @@ export function Reader({
             )}
           </div>
         </div>
+        <ListenBar sourceKey={`article:${a.id}`} />
       </article>
       {aside}
     </div>

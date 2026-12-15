@@ -2,7 +2,9 @@ import './pdf.css'
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist'
 import type { TextItem } from 'pdfjs-dist/types/src/display/api'
 import { annColor, type BookAnnotation } from './api'
-import type { EngineEvents, Loc, OpenedBook, ReaderEngine, SearchHit, TocItem, Typography } from './engine'
+import type { SpeechSource, Utterance } from '../listen/narrator'
+import { CHUNK_PAUSE, chunkSpans, detectLang, fixRadicals, hasWords, sentenceSpans, speakable } from '../listen/text'
+import { THEMES, type EngineEvents, type Loc, type OpenedBook, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
 
 // PDF rendered with pdfjs-dist: a continuous vertical page stack, lazily rendered (canvas + text
 // layer for selection) with our own annotation overlay. Locators are JSON:
@@ -63,6 +65,8 @@ export class PdfEngine implements ReaderEngine {
   private outline: { label: string; page: number; depth: number }[] = []
   private anns: BookAnnotation[] = []
   private searchMarks: { page: number; rect: Rect5 }[] = []
+  /** The sentence 听书 is reading. */
+  private listenMarks: Rect5[] = []
   private io: IntersectionObserver | null = null
   private ro: ResizeObserver | null = null
   private typo: Typography | null = null
@@ -186,8 +190,9 @@ export class PdfEngine implements ReaderEngine {
 
   private fitWidth() {
     const zoom = this.typo?.zoom || 1
-    const avail = Math.max(240, this.host.clientWidth - 32)
-    return Math.round(Math.min(avail, 980) * zoom)
+    const pad = this.host.clientWidth < 640 ? 16 : 40
+    const avail = Math.max(240, this.host.clientWidth - pad)
+    return Math.round(Math.min(avail, 960) * zoom)
   }
 
   private layout() {
@@ -375,6 +380,13 @@ export class PdfEngine implements ReaderEngine {
         nodes.push(d)
       }
     }
+    for (const r of this.listenMarks) {
+      if (r[0] !== slot.n) continue
+      const d = document.createElement('div')
+      d.className = 'bk-listen'
+      Object.assign(d.style, { left: `${r[1] * 100}%`, top: `${r[2] * 100}%`, width: `${r[3] * 100}%`, height: `${r[4] * 100}%` })
+      nodes.push(d)
+    }
     for (const s of this.searchMarks) {
       if (s.page !== slot.n) continue
       const [, x, y, w, h] = s.rect
@@ -384,6 +396,15 @@ export class PdfEngine implements ReaderEngine {
       nodes.push(d)
     }
     layer.replaceChildren(...nodes)
+  }
+
+  private setListenMarks(rects: Rect5[]) {
+    const pages = new Set([...this.listenMarks, ...rects].map((r) => r[0]))
+    this.listenMarks = rects
+    for (const n of pages) {
+      const slot = this.pages[n - 1]
+      if (slot?.rendered) this.drawMarks(slot)
+    }
   }
 
   flash(a: BookAnnotation) {
@@ -545,7 +566,7 @@ export class PdfEngine implements ReaderEngine {
     this.typo = t
     this.host.classList.remove('bk-theme-light', 'bk-theme-sepia', 'bk-theme-dark')
     this.host.classList.add(`bk-theme-${t.theme}`)
-    this.host.style.background = t.theme === 'dark' ? '#16171a' : t.theme === 'sepia' ? '#e9e0cb' : 'var(--color-surface, #f4f4f5)'
+    this.host.style.background = THEMES[t.theme].stage
     if (zoomChanged && this.doc) this.relayout()
   }
 
@@ -570,6 +591,121 @@ export class PdfEngine implements ReaderEngine {
     return this.last
   }
 
+  // ---------------------------------------------------------------- 听书
+
+  /**
+   * Reads page by page from the one in view. A sentence broken by the page end is carried over
+   * so it is read in one breath; running headers / page numbers (lone short lines) are skipped.
+   */
+  speech(meta: { key: string; title: string }, from?: SelInfo): SpeechSource {
+    let page = 0
+    let carry = ''
+    // Characters of the text being read, each tied to where it sits on its page (highlight).
+    let carryChars: PdfChar[] = []
+    const items = new Map<number, PageItem[]>()
+    // Follow the voice, but not while the reader is looking somewhere else.
+    let userScrolledAt = 0
+    let autoScrolledAt = 0
+    const onScroll = () => {
+      if (Date.now() - autoScrolledAt > 400) userScrolledAt = Date.now()
+    }
+    this.scroller.addEventListener('scroll', onScroll, { passive: true })
+    const show = (rects: Rect5[], n: number) => {
+      this.setListenMarks(rects)
+      if (Date.now() - userScrolledAt < 6000) return
+      const first = rects[0]
+      const slot = this.pages[(first ? first[0] : n) - 1]
+      if (!slot) return
+      const top = slot.el.offsetTop + (first ? first[2] : 0) * slot.el.offsetHeight
+      const bottom = top + (first ? first[4] : 0) * slot.el.offsetHeight
+      const v = this.scroller
+      if (top < v.scrollTop + 20 || bottom > v.scrollTop + v.clientHeight - 100) {
+        autoScrolledAt = Date.now()
+        this.scrollToPage(first ? first[0] : n, first ? first[2] : 0)
+      }
+    }
+    // 从这里听: start on the selection's page, at the sentence holding the selected text.
+    let needle = ''
+    if (from) {
+      const l = parsePdfLocator(from.locator)
+      if (l) {
+        page = l.page
+        needle = fixRadicals(from.text).replace(/\s+/g, '').slice(0, 24)
+      }
+    }
+    return {
+      key: meta.key,
+      title: meta.title,
+      next: async () => {
+        const doc = this.doc
+        if (!doc || this.destroyed) return []
+        if (page === 0) page = this.position().page
+        while (page <= doc.numPages) {
+          const n = page++
+          const pt = await this.pageText(n)
+          const text = pt.text
+          items.set(n, pt.items)
+          items.delete(n - 2)
+          const chars = carryChars.concat(pdfChars(text, n))
+          const flat = chars.map((c) => c.c).join('')
+          let cursor = 0
+          let t = carry + joinPdfLines(fixRadicals(text))
+          carry = ''
+          carryChars = []
+          if (needle) {
+            const at = indexIgnoringSpace(t, needle)
+            needle = ''
+            if (at > 0) t = t.slice((sentenceSpans(t).find(([, e]) => e > at) || [0])[0])
+          }
+          if (n < doc.numPages) {
+            const spans = sentenceSpans(t)
+            const last = spans[spans.length - 1]
+            if (last && !/[。！？!?.…；;"”’」』)）]\s*$/.test(t.slice(last[0], last[1])) && last[1] - last[0] < 400) {
+              carry = t.slice(last[0])
+              t = t.slice(0, last[0])
+              const k = flat.lastIndexOf(squash(carry).slice(0, 12))
+              if (k >= 0) carryChars = chars.slice(k)
+            }
+          }
+          const lang = detectLang(t)
+          const where = this.chapterOf(n) || `第 ${this.pageLabel(n)} 页`
+          const out: Utterance[] = []
+          for (const [a, b] of chunkSpans(t, lang)) {
+            const said = speakable(t.slice(a, b))
+            if (!hasWords(said)) continue
+            const span = locate(flat, squash(t.slice(a, b)), cursor)
+            if (span) cursor = span[1]
+            const rects = span ? charRects(chars.slice(span[0], span[1]), items) : []
+            out.push({
+              text: said,
+              lang,
+              pauseAfter: CHUNK_PAUSE + 140,
+              where,
+              enter: () => show(rects, n),
+              leave: () => this.setListenMarks([]),
+            })
+          }
+          if (out.length) return out
+        }
+        if (carry) {
+          const said = speakable(carry)
+          carry = ''
+          if (hasWords(said)) return [{ text: said, pauseAfter: 0 }]
+        }
+        return []
+      },
+      reset: () => {
+        page = 0
+        carry = ''
+        carryChars = []
+        needle = ''
+      },
+      dispose: () => {
+        this.scroller.removeEventListener('scroll', onScroll)
+        this.setListenMarks([])
+      },
+    }
+  }
   destroy() {
     this.destroyed = true
     window.clearTimeout(this.scrollTimer)
@@ -603,5 +739,91 @@ function mergeRects(rects: Rect5[]): Rect5[] {
     }
     out.push(r)
   }
+  return out
+}
+
+/** Joins a PDF page's text lines into prose: no spaces inside Chinese, de-hyphenated English. */
+function joinPdfLines(text: string): string {
+  const lines = text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !/^[-–—\s]*[\divxlcIVXLC]{1,5}[-–—\s]*$/.test(l))
+  let out = ''
+  for (const l of lines) {
+    if (!out) out = l
+    else if (/[A-Za-z]-$/.test(out) && /^[a-z]/.test(l)) out = out.slice(0, -1) + l
+    else if (/[\u3000-\u9fff\uff00-\uffef]$/.test(out) || /^[\u3000-\u9fff\uff00-\uffef]/.test(l)) out += l
+    else out += ' ' + l
+  }
+  return out + ' '
+}
+
+/** Offset in text where needle starts when whitespace is ignored on both sides (-1 if absent). */
+function indexIgnoringSpace(text: string, needle: string): number {
+  const idx: number[] = []
+  let flat = ''
+  for (let i = 0; i < text.length; i++) {
+    if (/\s/.test(text[i])) continue
+    idx.push(i)
+    flat += text[i]
+  }
+  const k = flat.indexOf(needle)
+  return k < 0 ? -1 : idx[k]
+}
+
+// ---------------------------------------------------------------- 听书 highlight helpers
+
+type PageItem = { s: number; e: number; rect: Rect5 }
+/** One visible character of a page's text: normalized as spoken, and where it came from. */
+type PdfChar = { c: string; page: number; i: number }
+
+const squash = (t: string) => fixRadicals(t).replace(/[\s-]+/g, '')
+
+function pdfChars(text: string, page: number): PdfChar[] {
+  const out: PdfChar[] = []
+  for (let i = 0; i < text.length; i++) {
+    const c = fixRadicals(text[i])
+    if (/[\s-]/.test(c)) continue
+    out.push({ c, page, i })
+  }
+  return out
+}
+
+/** [start, end) of chunk inside flat from cursor; falls back to matching its two ends. */
+function locate(flat: string, chunk: string, cursor: number): [number, number] | null {
+  if (!chunk) return null
+  let k = flat.indexOf(chunk, cursor)
+  if (k >= 0) return [k, k + chunk.length]
+  const head = chunk.slice(0, 8)
+  const tail = chunk.slice(-8)
+  k = flat.indexOf(head, cursor)
+  if (k < 0) return null
+  const e = flat.indexOf(tail, k + head.length)
+  return e >= 0 && e - k < chunk.length * 2 ? [k, e + tail.length] : [k, Math.min(flat.length, k + chunk.length)]
+}
+
+/** Rectangles covering chars: one per text run they touch, cut to the covered share of the run. */
+function charRects(chars: PdfChar[], items: Map<number, PageItem[]>): Rect5[] {
+  const out: Rect5[] = []
+  let cur: { item: PageItem; from: number; to: number } | null = null
+  const flush = () => {
+    if (!cur) return
+    const { item, from, to } = cur
+    const [p, x, y, w, h] = item.rect
+    const len = Math.max(1, item.e - item.s)
+    out.push([p, round(x + (w * (from - item.s)) / len), y, round((w * (to - from + 1)) / len), h])
+    cur = null
+  }
+  for (const ch of chars) {
+    const list = items.get(ch.page)
+    const item = list?.find((it) => ch.i >= it.s && ch.i < it.e)
+    if (!item) continue
+    if (cur && cur.item === item) cur.to = ch.i
+    else {
+      flush()
+      cur = { item, from: ch.i, to: ch.i }
+    }
+  }
+  flush()
   return out
 }

@@ -11,33 +11,51 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
-  padding: 16px 0 48px;
+  gap: 22px;
+  padding: 20px 16px 56px;
+}
+@media (max-width: 639.98px) {
+  .bk-pdf-pages {
+    gap: 14px;
+    padding: 12px 8px 40px;
+  }
 }
 .bk-pdf-page {
   position: relative;
   background: #fff;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.12), 0 0 0 1px rgb(0 0 0 / 0.04);
+  border-radius: 4px;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 0.08), 0 10px 28px -10px rgb(15 23 42 / 0.14), 0 0 0 1px rgb(15 23 42 / 0.05);
   flex: none;
+}
+.bk-theme-dark .bk-pdf-page {
+  background: #1b1f27;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.45), 0 14px 32px -10px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.06);
+}
+.bk-theme-sepia .bk-pdf-page {
+  background: #f7f1e3;
+  box-shadow: 0 1px 3px rgb(60 48 36 / 0.09), 0 10px 26px -10px rgb(60 48 36 / 0.15), 0 0 0 1px rgb(92 69 44 / 0.08);
 }
 .bk-pdf-page canvas {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+  border-radius: 4px;
 }
 .bk-theme-dark .bk-pdf-page canvas {
   filter: invert(0.88) hue-rotate(180deg);
 }
 .bk-theme-sepia .bk-pdf-page canvas {
-  filter: sepia(0.25) brightness(0.98);
+  filter: sepia(0.22) brightness(0.985);
 }
 .bk-pdf-page .bk-pdf-label {
   position: absolute;
-  bottom: -14px;
-  right: 0;
-  font-size: 10px;
-  color: var(--color-muted-soft, #999);
+  bottom: -18px;
+  right: 2px;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--bk-muted, var(--color-muted-soft, #999));
+  user-select: none;
 }
 
 .bk-pdf-marks {
@@ -64,6 +82,16 @@
   background-repeat: repeat-x;
   background-position: left bottom;
   background-size: 8px 4px;
+}
+.bk-pdf-marks .bk-listen {
+  background: rgb(250 204 21 / 0.32);
+  border-radius: 2px;
+  mix-blend-mode: multiply;
+  transition: opacity 0.15s ease;
+}
+.bk-theme-dark .bk-pdf-marks .bk-listen {
+  mix-blend-mode: normal;
+  background: rgb(250 204 21 / 0.22);
 }
 .bk-pdf-marks .bk-search {
   outline: 2px solid rgb(234 88 12 / 0.85);

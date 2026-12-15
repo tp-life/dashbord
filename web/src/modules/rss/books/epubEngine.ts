@@ -1,6 +1,8 @@
 import type { BookAnnotation } from './api'
+import { blockAt, blockUtterances, clearListenHighlight, collectBlocks, showListenHighlight, type DomBlock } from '../listen/dom'
+import type { SpeechSource, Utterance } from '../listen/narrator'
 import { annColor } from './api'
-import { rangeContext, sanitizeBookDocument, THEMES, type EngineEvents, type Loc, type OpenedBook, type ReaderEngine, type SearchHit, type TocItem, type Typography } from './engine'
+import { rangeContext, sanitizeBookDocument, THEMES, type EngineEvents, type Loc, type OpenedBook, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
 import type { FoliateBook, FoliateTocItem, View } from '../../../vendor/foliate-js/view.js'
 
 // EPUB (and other reflowable formats foliate-js reads) rendered by <foliate-view>.
@@ -28,21 +30,62 @@ function flattenToc(items: FoliateTocItem[] | undefined, depth = 0, out: TocItem
   return out
 }
 
+const FONT_STACK: Record<Typography['font'], string> = {
+  default: '',
+  serif: '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", Georgia, "Times New Roman", serif',
+  sans: '"Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif',
+}
+
 const bookCSS = (t: Typography) => {
   const th = THEMES[t.theme]
+  const fontRule = FONT_STACK[t.font] ? `font-family: ${FONT_STACK[t.font]} !important;` : ''
   return `
     @namespace epub "http://www.idpf.org/2007/ops";
-    html { color-scheme: ${t.theme === 'dark' ? 'dark' : 'light'}; background: ${th.bg} !important; color: ${th.fg} !important; font-size: ${t.fontSize}% !important; }
-    body { background: transparent !important; color: inherit !important; }
+    html {
+      color-scheme: ${t.theme === 'dark' ? 'dark' : 'light'};
+      background: ${th.bg} !important;
+      color: ${th.fg} !important;
+      font-size: ${t.fontSize}% !important;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
+      ${fontRule}
+    }
+    body { background: transparent !important; color: inherit !important; ${fontRule} }
     p, li, blockquote, dd, div { line-height: ${t.lineHeight} !important; }
-    p, li, blockquote, dd { text-align: justify; hanging-punctuation: allow-end last; widows: 2; }
+    p, li, blockquote, dd { text-align: justify; hanging-punctuation: allow-end last; widows: 2; orphans: 2; }
+    p { margin-top: 0; margin-bottom: 0.72em; }
+    h1, h2, h3, h4, h5, h6 { color: inherit !important; letter-spacing: -0.012em; line-height: 1.35 !important; break-after: avoid; page-break-after: avoid; }
+    blockquote {
+      margin: 1em 0;
+      padding: 0.55em 1em;
+      border-left: 3px solid ${th.quoteBorder};
+      background: ${th.quoteBg};
+      border-radius: 0 6px 6px 0;
+      color: inherit;
+    }
+    hr { border: 0; border-top: 1px solid ${th.border}; margin: 1.5em auto; width: 42%; }
     [align="left"] { text-align: left; } [align="right"] { text-align: right; } [align="center"] { text-align: center; }
-    pre { white-space: pre-wrap !important; }
-    a:link { color: ${t.theme === 'dark' ? '#8ab4f8' : '#2563eb'}; }
-    img, svg { max-width: 100%; height: auto; }
-    ${t.theme === 'dark' ? 'img { filter: brightness(.85); }' : ''}
+    pre {
+      white-space: pre-wrap !important;
+      background: ${th.quoteBg} !important;
+      border: 1px solid ${th.border};
+      border-radius: 8px;
+      padding: 0.75em 1em;
+      font-size: 0.88em;
+      line-height: 1.55 !important;
+    }
+    code {
+      font-family: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+      font-size: 0.88em;
+    }
+    a:link { color: ${th.link}; text-decoration-color: color-mix(in srgb, ${th.link} 40%, transparent); text-underline-offset: 2px; }
+    img, svg { max-width: 100%; height: auto; border-radius: 4px; }
+    ${t.theme === 'dark' ? 'img { filter: brightness(.88) contrast(1.04); }' : ''}
+    table { border-collapse: collapse; max-width: 100%; }
+    th, td { border-color: ${th.border}; }
     aside[epub|type~="footnote"], aside[epub|type~="endnote"], aside[epub|type~="note"], aside[epub|type~="rearnote"] { display: none; }
-    ::selection { background: rgba(37, 99, 235, .28); }
+    ::selection { background: ${th.selection}; }
   `
 }
 
@@ -53,7 +96,11 @@ export class EpubEngine implements ReaderEngine {
   private last: Loc | null = null
   private lastRange: Range | null = null
   private lastIndex = 0
+  /** The last text selection (for 从这里听). */
+  private selRange: Range | null = null
   private typo: Typography | null = null
+  private ro: ResizeObserver | null = null
+  private compact = false
 
   constructor(
     private host: HTMLElement,
@@ -117,6 +164,15 @@ export class EpubEngine implements ReaderEngine {
       if (/^https?:\/\//i.test(href)) window.open(href, '_blank', 'noopener,noreferrer')
     })
     if (this.typo) this.setTypography(this.typo)
+    this.compact = this.host.clientWidth > 0 && this.host.clientWidth < 640
+    this.ro = new ResizeObserver(() => {
+      const next = this.host.clientWidth > 0 && this.host.clientWidth < 640
+      if (next !== this.compact) {
+        this.compact = next
+        if (this.typo) this.applyLayoutAttrs(this.typo)
+      }
+    })
+    this.ro.observe(this.host)
     await view.init({ lastLocation: initial || undefined, showTextStart: !initial })
 
     const md = book.metadata || {}
@@ -150,6 +206,7 @@ export class EpubEngine implements ReaderEngine {
         const text = sel?.toString().trim() || ''
         if (!sel || !text || sel.rangeCount === 0) return this.ev.onSelect(null)
         const range = sel.getRangeAt(0)
+        this.selRange = range.cloneRange()
         const view = this.view
         if (!view) return
         let locator = ''
@@ -190,6 +247,8 @@ export class EpubEngine implements ReaderEngine {
   }
 
   destroy() {
+    this.ro?.disconnect()
+    this.ro = null
     try {
       this.view?.close()
     } catch {
@@ -267,15 +326,24 @@ export class EpubEngine implements ReaderEngine {
     return { chapter, text: text.slice(start, start + 30000) }
   }
 
+  private applyLayoutAttrs(t: Typography) {
+    const r = this.view?.renderer
+    if (!r) return
+    const narrow = this.host.clientWidth > 0 && this.host.clientWidth < 640
+    const dual = t.width >= 900 && t.flow === 'paginated' && !narrow
+    r.setAttribute('flow', t.flow)
+    // In paginated 2-column mode, max-inline-size is the width of ONE column (foliate multiplies by column count).
+    r.setAttribute('max-inline-size', `${dual ? 540 : t.flow === 'scrolled' ? Math.min(t.width, 820) : t.width}px`)
+    r.setAttribute('gap', narrow ? '5%' : dual ? '7%' : '6%')
+    r.setAttribute('margin', narrow ? '18px' : '32px')
+    r.setAttribute('max-column-count', dual ? '2' : '1')
+  }
+
   setTypography(t: Typography) {
     this.typo = t
     const r = this.view?.renderer
     if (!r) return
-    r.setAttribute('flow', t.flow)
-    r.setAttribute('max-inline-size', `${t.width}px`)
-    r.setAttribute('gap', '6%')
-    r.setAttribute('margin', '40px')
-    r.setAttribute('max-column-count', t.width >= 900 ? '2' : '1')
+    this.applyLayoutAttrs(t)
     r.setStyles?.(bookCSS(t))
     this.host.style.background = THEMES[t.theme].bg
   }
@@ -300,6 +368,103 @@ export class EpubEngine implements ReaderEngine {
     // Selecting the range shows where the annotation is after a jump.
     const view = this.view as unknown as { select?: (t: string) => Promise<void> } | null
     if (a.locator.startsWith('epubcfi(')) void view?.select?.(a.locator)
+  }
+  // ---------------------------------------------------------------- 听书
+
+  /** Whether range is on the page(s) currently shown. */
+  private rangeVisible(range: Range) {
+    const r = this.clientRect(range)
+    const h = this.host.getBoundingClientRect()
+    return r.top >= h.top - 2 && r.bottom <= h.bottom + 2 && r.left >= h.left - 2 && r.left + r.width <= h.right + 2
+  }
+
+  speech(meta: { key: string; title: string }, from?: SelInfo): SpeechSource {
+    let startAt: Range | null = from ? this.selRange : null
+    let doc: Document | null = null
+    let blocks: DomBlock[] = []
+    let i = -1
+    let fromStart = false
+    let atEnd = false
+    const renderer = () => this.view?.renderer as unknown as { getContents(): { index: number; doc: Document }[]; nextSection(): Promise<void>; scrollToAnchor?(r: Range): Promise<void> } | undefined
+    const hooks = {
+      enter: (range: Range | null) => {
+        const cur = renderer()?.getContents()[0]
+        if (!cur || cur.doc !== doc) return false
+        showListenHighlight(range)
+        if (range && !this.rangeVisible(range)) void renderer()?.scrollToAnchor?.(range)
+      },
+      leave: () => clearListenHighlight(doc),
+      where: () => this.last?.chapter || '',
+    }
+    return {
+      key: meta.key,
+      title: meta.title,
+      next: async () => {
+        const r = renderer()
+        if (!r || atEnd) return []
+        if (i < 0) {
+          const c = r.getContents()[0]
+          if (!c?.doc?.body) return []
+          doc = c.doc
+          blocks = collectBlocks(c.doc.body)
+          i = 0
+          // 从这里听: the selected sentence; otherwise the paragraph the page begins with.
+          if (startAt && startAt.startContainer.ownerDocument === doc) {
+            const k = blockAt(blocks, startAt)
+            if (k >= 0) {
+              i = k
+              const first = startAt
+              startAt = null
+              fromStart = false
+              const out = blockUtterances(blocks[i++], hooks, undefined, first)
+              while (i < blocks.length && out.length < 6) out.push(...blockUtterances(blocks[i++], hooks))
+              return out
+            }
+          }
+          startAt = null
+          const at = this.lastRange
+          if (!fromStart && at && at.startContainer.ownerDocument === doc) {
+            const k = blocks.findIndex((b) => {
+              try {
+                return at.comparePoint(b.el, b.el.childNodes.length) >= 0
+              } catch {
+                return false
+              }
+            })
+            if (k > 0) i = k
+          }
+          fromStart = false
+        }
+        const out: Utterance[] = []
+        while (i < blocks.length && out.length < 6) out.push(...blockUtterances(blocks[i++], hooks))
+        if (out.length) return out
+        // End of this section: turn to the next one only when the voice gets here.
+        const before = r.getContents()[0]?.index ?? -1
+        return [
+          {
+            text: '',
+            pauseAfter: 0,
+            action: async () => {
+              clearListenHighlight(doc)
+              await r.nextSection()
+              for (let t = 0; t < 40 && (r.getContents()[0]?.index ?? -1) === before; t++) await new Promise((res) => setTimeout(res, 50))
+              if ((r.getContents()[0]?.index ?? -1) === before) {
+                atEnd = true // last section: the book is finished
+                return
+              }
+              i = -1
+              fromStart = true
+            },
+          },
+        ]
+      },
+      reset: () => {
+        i = -1
+        atEnd = false
+        startAt = null
+      },
+      dispose: () => clearListenHighlight(doc),
+    }
   }
 }
 

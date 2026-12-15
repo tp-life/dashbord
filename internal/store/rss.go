@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -126,6 +127,10 @@ type RSSSettings struct {
 	// synced with the rss module (docs/plans/clipper.md §3.7-3).
 	SubtitleView   string `json:"subtitle_view,omitempty"`
 	SubtitleTarget string `json:"subtitle_target,omitempty"`
+	// ListenRate is the 听书 playback speed (0 = 1×). A portable preference synced with rss; the
+	// voice itself lives in the AI settings (preferences) and the browser-voice pick stays per
+	// device (browser voice lists differ between machines).
+	ListenRate float64 `json:"listen_rate,omitempty"`
 }
 
 // RSSLocalSettings holds machine-local paths (explicitly excluded from multi-device sync).
@@ -453,6 +458,13 @@ func (r RSSSettings) normalized() RSSSettings {
 	}
 	if r.SubtitleTarget = strings.TrimSpace(r.SubtitleTarget); r.SubtitleTarget == "zh-CN" || !subtitleLangRe.MatchString(r.SubtitleTarget) {
 		r.SubtitleTarget = ""
+	}
+	if r.ListenRate < 0.5 || r.ListenRate > 3 {
+		r.ListenRate = 0
+	}
+	r.ListenRate = math.Round(r.ListenRate*100) / 100
+	if r.ListenRate == 1 {
+		r.ListenRate = 0
 	}
 	return r
 }
