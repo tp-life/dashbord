@@ -231,12 +231,22 @@ type Commit struct {
 const logFormat = "%H%x00%P%x00%an%x00%ae%x00%at%x00%D%x00%s%x00%b%x1e"
 
 func gitLog(ctx context.Context, dir, ref string, skip, limit int) ([]Commit, error) {
+	return gitLogFiltered(ctx, dir, ref, skip, limit, "", "", "")
+}
+
+func gitLogFiltered(ctx context.Context, dir, ref string, skip, limit int, query, author, pathFilter string) ([]Commit, error) {
 	if limit <= 0 || limit > maxLog {
 		limit = 100
 	}
 	args := []string{"log", "--format=" + logFormat, "--date-order", "-n", strconv.Itoa(limit)}
 	if skip > 0 {
 		args = append(args, "--skip", strconv.Itoa(skip))
+	}
+	if q := strings.TrimSpace(query); q != "" {
+		args = append(args, "--regexp-ignore-case", "--fixed-strings", "--grep="+q)
+	}
+	if a := strings.TrimSpace(author); a != "" {
+		args = append(args, "--regexp-ignore-case", "--author="+a)
 	}
 	switch ref {
 	case "", "HEAD":
@@ -250,6 +260,12 @@ func gitLog(ctx context.Context, dir, ref string, skip, limit int) ([]Commit, er
 		args = append(args, ref)
 	}
 	args = append(args, "--")
+	if pf := strings.TrimSpace(pathFilter); pf != "" {
+		if _, err := repoPath(dir, pf); err != nil {
+			return nil, err
+		}
+		args = append(args, pf)
+	}
 	out, err := runGit(ctx, dir, args...)
 	if err != nil {
 		// An empty repository has no HEAD yet.

@@ -179,21 +179,24 @@ func gitTags(ctx context.Context, dir string, limit int) ([]TagInfo, error) {
 
 // ReleasePlan is what the release dialog shows.
 type ReleasePlan struct {
-	LastTag      string            `json:"last_tag"`
-	Commits      int               `json:"commits"`
-	Groups       []ChangeGroup     `json:"groups"`
-	Level        string            `json:"level"` // major | minor | patch
-	Suggestions  map[string]string `json:"suggestions"`
-	Suggested    string            `json:"suggested"`
-	Changelog    string            `json:"changelog"`
-	Tags         []TagInfo         `json:"tags"`
-	Branch       string            `json:"branch"`
-	Default      string            `json:"default_branch"`
-	Dirty        bool              `json:"dirty"`
-	Unpushed     int               `json:"unpushed"`
-	Remote       string            `json:"remote"`
-	TagWorkflows []string          `json:"tag_workflows"` // local workflows triggered by pushing tags
-	GitHub       bool              `json:"github"`        // a GitHub Release can be created
+	LastTag       string            `json:"last_tag"`
+	Commits       int               `json:"commits"`
+	Groups        []ChangeGroup     `json:"groups"`
+	Level         string            `json:"level"` // major | minor | patch
+	Suggestions   map[string]string `json:"suggestions"`
+	Suggested     string            `json:"suggested"`
+	Changelog     string            `json:"changelog"`
+	Tags          []TagInfo         `json:"tags"`
+	Branch        string            `json:"branch"`
+	Default       string            `json:"default_branch"`
+	Dirty         bool              `json:"dirty"`
+	Unpushed      int               `json:"unpushed"`
+	Remote        string            `json:"remote"`
+	TagWorkflows  []string          `json:"tag_workflows"`  // local workflows triggered by pushing tags
+	GitHub        bool              `json:"github"`         // a GitHub Release can be created (kept for backward compatibility)
+	Provider      string            `json:"provider"`       // github | gitlab | gitea | ""
+	ProviderLabel string            `json:"provider_label"` // GitHub | GitLab | Gitea | ""
+	CanRelease    bool              `json:"can_release"`    // a remote platform Release can be created
 }
 
 func (m *Module) releasePlan(ctx context.Context, dir string, ghRepo, defBranch string) (*ReleasePlan, error) {
@@ -267,6 +270,10 @@ func (m *Module) handleReleasePlan(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	rr := m.resolveProjectRemote(r.Context(), p)
+	plan.Provider = rr.Provider
+	plan.ProviderLabel = providerLabel(rr.Provider)
+	plan.CanRelease = rr.Capabilities().Releases || plan.GitHub
 	writeJSON(w, http.StatusOK, plan)
 }
 
@@ -280,12 +287,14 @@ func (m *Module) handleRelease(w http.ResponseWriter, r *http.Request) {
 		Notes         string `json:"notes"`
 		Push          bool   `json:"push"`
 		GitHubRelease bool   `json:"github_release"`
+		CreateRelease bool   `json:"create_release"`
 		Draft         bool   `json:"draft"`
 		Prerelease    bool   `json:"prerelease"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
+	wantRelease := in.CreateRelease || in.GitHubRelease
 	in.Version = strings.TrimSpace(in.Version)
 	if _, ok := parseSemver(in.Version); !ok {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("版本号格式应为 v1.2.3（可带 -beta.1 之类后缀）：%q", in.Version))
@@ -295,8 +304,8 @@ func (m *Module) handleRelease(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("更新说明过长"))
 		return
 	}
-	if in.GitHubRelease && !in.Push {
-		writeErr(w, http.StatusBadRequest, errors.New("创建 GitHub Release 需要先推送标签"))
+	if wantRelease && !in.Push {
+		writeErr(w, http.StatusBadRequest, errors.New("创建远端 Release 需要先推送标签"))
 		return
 	}
 	if _, err := runGit(r.Context(), dir, "rev-parse", "-q", "--verify", "refs/tags/"+in.Version); err == nil {
@@ -350,13 +359,16 @@ func (m *Module) handleRelease(w http.ResponseWriter, r *http.Request) {
 			return fmt.Errorf("标签已创建，推送失败：%w", err)
 		}
 		steps = append(steps, "已推送到 "+info.RemoteName)
-		if in.GitHubRelease && p.GithubRepo != "" {
-			url, err := m.gh.createRelease(ctx, p.GithubRepo, in.Version, strings.TrimSpace(in.Notes), in.Draft, in.Prerelease)
-			if err != nil {
-				return fmt.Errorf("标签已推送，创建 GitHub Release 失败：%w", err)
+		if wantRelease {
+			rr := m.resolveProjectRemote(ctx, p)
+			if rr.Provider != "" && rr.RepoPath != "" {
+				url, err := m.createPlatformRelease(ctx, rr, in.Version, strings.TrimSpace(in.Notes), in.Draft, in.Prerelease)
+				if err != nil {
+					return fmt.Errorf("标签已推送，创建 %s Release 失败：%w", providerLabel(rr.Provider), err)
+				}
+				res["release_url"] = url
+				steps = append(steps, fmt.Sprintf("已创建 %s Release", providerLabel(rr.Provider)))
 			}
-			res["release_url"] = url
-			steps = append(steps, "已创建 GitHub Release")
 		}
 		return nil
 	}()

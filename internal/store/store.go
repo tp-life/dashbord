@@ -268,6 +268,8 @@ CREATE TABLE IF NOT EXISTS app_settings (
 		{"projects", "archived", "INTEGER NOT NULL DEFAULT 0"},
 		{"projects", "git_cache_json", "TEXT NOT NULL DEFAULT '{}'"},
 		{"projects", "scripts_json", "TEXT NOT NULL DEFAULT '[]'"},
+		{"projects", "pinned", "INTEGER NOT NULL DEFAULT 0"},
+		{"projects", "links_json", "TEXT NOT NULL DEFAULT '[]'"},
 	}
 	for _, a := range alterStmts {
 		if err := s.ensureColumn(a.table, a.column, a.def); err != nil {
@@ -1440,16 +1442,16 @@ func (s *Store) ListProjects() ([]Project, error) {
 const projectCols = `id, name, slug, service_type, description, local_dir, build_command,
 			artifact_mappings_json, ignore_patterns_json, default_remote_dir, default_exec_start,
 			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at, updated_at,
-			kind, repo_remote, github_repo, default_branch, git_account_id, tags_json, note_id, archived, git_cache_json`
+			kind, repo_remote, github_repo, default_branch, git_account_id, tags_json, note_id, archived, pinned, links_json, git_cache_json`
 
 func (s *Store) scanProject(sc scanner) (*Project, error) {
 	var p Project
-	var mappingsJSON, ignoresJSON, envJSON, dockerJSON, tagsJSON, gitJSON string
+	var mappingsJSON, ignoresJSON, envJSON, dockerJSON, tagsJSON, linksJSON, gitJSON string
 	err := sc.Scan(
 		&p.ID, &p.Name, &p.Slug, &p.ServiceType, &p.Description, &p.LocalDir, &p.BuildCommand,
 		&mappingsJSON, &ignoresJSON, &p.DefaultRemoteDir, &p.DefaultExecStart,
 		&p.PostExtractCmd, &p.KeepReleases, &envJSON, &dockerJSON, &p.CreatedAt, &p.UpdatedAt,
-		&p.Kind, &p.RepoRemote, &p.GithubRepo, &p.DefaultBranch, &p.GitAccountID, &tagsJSON, &p.NoteID, &p.Archived, &gitJSON,
+		&p.Kind, &p.RepoRemote, &p.GithubRepo, &p.DefaultBranch, &p.GitAccountID, &tagsJSON, &p.NoteID, &p.Archived, &p.Pinned, &linksJSON, &gitJSON,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1464,6 +1466,10 @@ func (s *Store) scanProject(sc scanner) (*Project, error) {
 	_ = json.Unmarshal([]byte(tagsJSON), &p.Tags)
 	if p.Tags == nil {
 		p.Tags = []string{}
+	}
+	_ = json.Unmarshal([]byte(linksJSON), &p.Links)
+	if p.Links == nil {
+		p.Links = []ProjectLink{}
 	}
 	if gitJSON != "" && gitJSON != "{}" {
 		var g GitSnapshot

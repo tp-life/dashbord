@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUpRight, CalendarDays, CheckCircle2, ChevronDown, ChevronRight, Circle, Flag, FolderUp, GitCommitHorizontal, Plus } from 'lucide-react'
+import { ArrowUpRight, CalendarDays, CheckCircle2, ChevronDown, ChevronRight, Circle, Flag, FolderUp, GitCommitHorizontal, Loader2, Plus, Sparkles } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { openLink, useLiveEvent } from '../../shell/live'
-import { Notice } from '../../ui/kit'
+import { Dialog } from '../../ui/forms'
+import { Notice, SearchField } from '../../ui/kit'
 import { NO_REMINDER, todoApi, type ScheduleTodo, type TodoList } from '../schedule/api'
 import { fmtTime } from '../schedule/dates'
 import { parseQuick } from '../schedule/quickParse'
 import { PromoteTodoDialog, TodoDialog } from '../schedule/TodoDialog'
-import { isOverdue, planApi, PRIORITY_LABEL, STATUS_LABEL, type Milestone, type Task, type TaskInput, type TaskStatus } from './api'
+import { isOverdue, planApi, PRIORITY_LABEL, projectAiApi, STATUS_LABEL, taskInput, type DecomposedTask, type Milestone, type Task, type TaskInput, type TaskStatus } from './api'
+import { useAIReady } from './AIDiagnoseBox'
 import { MilestoneDialog, TaskDialog } from './PlanDialogs'
 import { projectColor } from './visual'
 
@@ -48,6 +50,10 @@ export function PlanTab({
   const [todosOpen, setTodosOpen] = useState(true)
   const [todoDlg, setTodoDlg] = useState<ScheduleTodo | null>(null)
   const [promoteTodo, setPromoteTodo] = useState<ScheduleTodo | null>(null)
+  const [searchQ, setSearchQ] = useState('')
+  const [prioFilter, setPrioFilter] = useState(-1)
+  const [decomposeOpen, setDecomposeOpen] = useState(false)
+  const aiReady = useAIReady()
 
   const load = useCallback(async () => {
     try {
@@ -94,10 +100,15 @@ export function PlanTab({
 
   const tasks = useMemo(() => {
     const all = plan?.tasks || []
-    if (msFilter === ALL) return all
-    if (msFilter === NONE) return all.filter((t) => !t.milestone_id)
-    return all.filter((t) => t.milestone_id === msFilter)
-  }, [plan, msFilter])
+    const kw = searchQ.trim().toLowerCase()
+    return all.filter((t) => {
+      if (msFilter === NONE && t.milestone_id) return false
+      if (msFilter !== ALL && msFilter !== NONE && t.milestone_id !== msFilter) return false
+      if (prioFilter >= 0 && t.priority !== prioFilter) return false
+      if (kw && !t.title.toLowerCase().includes(kw) && !t.description.toLowerCase().includes(kw) && !`#${t.number}`.includes(kw)) return false
+      return true
+    })
+  }, [plan, msFilter, prioFilter, searchQ])
 
   if (error) return <Notice tone="error">{error}</Notice>
   if (!plan) return <div className="text-[13px] text-muted">加载中…</div>
@@ -107,22 +118,58 @@ export function PlanTab({
 
   return (
     <div className="space-y-5">
-      <QuickTask
-        onCreate={async (input) => {
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-[240px] flex-1">
+          <QuickTask
+            onCreate={async (input) => {
+              try {
+                const t = await planApi.createTask(projectId, { ...input, milestone_id: msFilter !== ALL && msFilter !== NONE ? msFilter : '' })
+                notify(`已添加任务 #${t.number}`)
+                load()
+              } catch (e: any) {
+                notify(e.message, true)
+              }
+            }}
+            onDetail={(initial) => setTaskDlg({ initial: { ...initial, milestone_id: msFilter !== ALL && msFilter !== NONE ? msFilter : '' } })}
+          />
+        </div>
+        {aiReady && (
+          <button type="button" className="ui-btn h-9 shrink-0" onClick={() => setDecomposeOpen(true)} title="输入需求描述，用 AI 自动拆解为多个任务卡片">
+            <Sparkles className="h-3.5 w-3.5 text-primary" /> AI 拆解需求
+          </button>
+        )}
+      </div>
+
+      <MilestoneStrip milestones={milestones} tasks={plan.tasks} active={msFilter} onFilter={setMsFilter} onEdit={(m) => setMsDlg({ milestone: m })} onAdd={() => setMsDlg({})} />
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <select className="ui-select h-8 w-auto text-[12px]" value={prioFilter} onChange={(e) => setPrioFilter(Number(e.target.value))}>
+            <option value={-1}>全部优先级</option>
+            <option value={3}>高优先</option>
+            <option value={2}>中优先</option>
+            <option value={1}>低优先</option>
+            <option value={0}>无优先级</option>
+          </select>
+        </div>
+        <SearchField value={searchQ} onChange={setSearchQ} placeholder="搜索看板任务或 #编号" />
+      </div>
+
+      <Board
+        projectId={projectId}
+        tasks={tasks}
+        msName={msName}
+        onOpen={(t) => setTaskDlg({ task: t })}
+        onQuickStatus={async (t, next) => {
           try {
-            const t = await planApi.createTask(projectId, { ...input, milestone_id: msFilter !== ALL && msFilter !== NONE ? msFilter : '' })
-            notify(`已添加任务 #${t.number}`)
+            await planApi.updateTask(t.id, { ...taskInput(t), status: next })
             load()
           } catch (e: any) {
             notify(e.message, true)
           }
         }}
-        onDetail={(initial) => setTaskDlg({ initial: { ...initial, milestone_id: msFilter !== ALL && msFilter !== NONE ? msFilter : '' } })}
+        onMoved={load}
       />
-
-      <MilestoneStrip milestones={milestones} tasks={plan.tasks} active={msFilter} onFilter={setMsFilter} onEdit={(m) => setMsDlg({ milestone: m })} onAdd={() => setMsDlg({})} />
-
-      <Board projectId={projectId} tasks={tasks} msName={msName} onOpen={(t) => setTaskDlg({ task: t })} onMoved={load} />
 
       {linkedTodos.length > 0 && (
         <section className="ui-card overflow-hidden">
@@ -210,6 +257,18 @@ export function PlanTab({
         />
       )}
       {promoteTodo && <PromoteTodoDialog todo={promoteTodo} onClose={() => setPromoteTodo(null)} onPromoted={load} />}
+      {decomposeOpen && (
+        <AIDecomposeDialog
+          projectId={projectId}
+          milestones={milestones}
+          defaultMilestoneId={msFilter !== ALL && msFilter !== NONE ? msFilter : ''}
+          onClose={() => setDecomposeOpen(false)}
+          onCreated={() => {
+            setDecomposeOpen(false)
+            load()
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -373,12 +432,14 @@ function Board({
   tasks,
   msName,
   onOpen,
+  onQuickStatus,
   onMoved,
 }: {
   projectId: string
   tasks: Task[]
   msName: (id: string) => string | undefined
   onOpen: (t: Task) => void
+  onQuickStatus: (t: Task, next: TaskStatus) => void
   onMoved: () => void
 }) {
   const { notify } = useShell()
@@ -463,7 +524,7 @@ function Board({
                 }}
               >
                 {over?.col === col && over.index === i && dragId !== t.id && <DropLine />}
-                <TaskCard t={t} msName={msName} done={col === 'done'} dragging={dragId === t.id} onOpen={() => onOpen(t)} onDragStart={() => setDragId(t.id)} onDragEnd={() => (setDragId(null), setOver(null))} />
+                <TaskCard t={t} msName={msName} done={col === 'done'} dragging={dragId === t.id} onOpen={() => onOpen(t)} onQuickStatus={(next) => onQuickStatus(t, next)} onDragStart={() => setDragId(t.id)} onDragEnd={() => (setDragId(null), setOver(null))} />
               </div>
             ))}
             {over?.col === col && over.index >= columns[col].length && <DropLine />}
@@ -488,6 +549,7 @@ function TaskCard({
   done,
   dragging,
   onOpen,
+  onQuickStatus,
   onDragStart,
   onDragEnd,
 }: {
@@ -496,11 +558,13 @@ function TaskCard({
   done?: boolean
   dragging: boolean
   onOpen: () => void
+  onQuickStatus: (next: TaskStatus) => void
   onDragStart: () => void
   onDragEnd: () => void
 }) {
   const overdue = isOverdue(t)
   const ms = t.milestone_id ? msName(t.milestone_id) : undefined
+  const nextStatus: TaskStatus = t.status === 'todo' ? 'doing' : t.status === 'doing' ? 'done' : 'todo'
   return (
     <div
       role="button"
@@ -514,13 +578,24 @@ function TaskCard({
       onDragEnd={onDragEnd}
       onClick={onOpen}
       onKeyDown={(e) => e.key === 'Enter' && onOpen()}
-      className={`relative cursor-pointer overflow-hidden rounded-md border bg-canvas px-3 py-2 shadow-xs before:absolute before:inset-y-0 before:left-0 before:w-[3px] ${
+      className={`group relative cursor-pointer overflow-hidden rounded-md border bg-canvas px-3 py-2 shadow-xs before:absolute before:inset-y-0 before:left-0 before:w-[3px] ${
         done ? 'border-hairline-soft before:bg-tone-ok-bright' : overdue ? 'border-tone-error-line hover:border-tone-error-bright/60 ' + PRIORITY_STRIPE[t.priority] : 'border-hairline hover:border-hairline-strong ' + PRIORITY_STRIPE[t.priority]
       } ${dragging ? 'opacity-40' : ''}`}
     >
       <div className="flex items-start gap-2">
         <span className="shrink-0 pt-px font-mono text-[11px] text-muted-soft">#{t.number}</span>
         <span className={`min-w-0 flex-1 text-[13px] leading-snug ${t.status === 'done' ? 'text-muted line-through' : 'text-ink'}`}>{t.title}</span>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            onQuickStatus(nextStatus)
+          }}
+          className="shrink-0 rounded px-1 text-[11px] text-muted opacity-100 hover:bg-surface hover:text-primary sm:opacity-0 sm:group-hover:opacity-100"
+          title={`快捷移至「${STATUS_LABEL[nextStatus]}」`}
+        >
+          → {STATUS_LABEL[nextStatus]}
+        </button>
       </div>
       {t.description.trim() && (
         <p className={`mt-1 line-clamp-2 whitespace-pre-line pl-6 text-[12px] leading-relaxed ${t.status === 'done' ? 'text-muted-soft' : 'text-muted'}`}>
@@ -552,5 +627,172 @@ function TaskCard({
         </div>
       )}
     </div>
+  )
+}
+
+function AIDecomposeDialog({
+  projectId,
+  milestones,
+  defaultMilestoneId,
+  onClose,
+  onCreated,
+}: {
+  projectId: string
+  milestones: Milestone[]
+  defaultMilestoneId: string
+  onClose: () => void
+  onCreated: () => void
+}) {
+  const { notify } = useShell()
+  const [prompt, setPrompt] = useState('')
+  const [milestoneId, setMilestoneId] = useState(defaultMilestoneId)
+  const [items, setItems] = useState<(DecomposedTask & { checked: boolean })[]>([])
+  const [loading, setLoading] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState('')
+
+  const generate = async () => {
+    if (!prompt.trim()) return
+    setLoading(true)
+    setErr('')
+    try {
+      const r = await projectAiApi.decomposePlan(projectId, prompt.trim(), milestoneId)
+      setItems((r.tasks || []).map((t) => ({ ...t, checked: true })))
+    } catch (e: any) {
+      setErr(e.message || '拆解失败')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const commit = async () => {
+    const selected = items.filter((x) => x.checked && x.title.trim())
+    if (selected.length === 0) return
+    setSaving(true)
+    try {
+      for (const t of selected) {
+        let dueAt: string | null = null
+        if (t.suggested_due_days && t.suggested_due_days > 0) {
+          const d = new Date()
+          d.setHours(0, 0, 0, 0)
+          d.setDate(d.getDate() + t.suggested_due_days)
+          dueAt = d.toISOString()
+        }
+        await planApi.createTask(projectId, {
+          title: t.title.trim(),
+          description: t.description.trim(),
+          status: 'todo',
+          priority: t.priority,
+          milestone_id: milestoneId,
+          due_at: dueAt,
+          all_day: true,
+          remind_minutes: NO_REMINDER,
+        })
+      }
+      notify(`已批量创建 ${selected.length} 个任务`)
+      onCreated()
+    } catch (e: any) {
+      setErr(e.message || '创建失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog
+      title="AI 拆解需求为看板任务"
+      description="输入一段需求、Feature 或重构目标，AI 将拆解为可执行任务列表供确认后批量创建。"
+      onClose={onClose}
+      wide="xl"
+      footer={
+        <>
+          <button type="button" className="ui-btn" onClick={onClose}>
+            取消
+          </button>
+          {items.length > 0 && (
+            <button
+              type="button"
+              className="ui-btn ui-btn-primary"
+              disabled={saving || items.filter((x) => x.checked).length === 0}
+              onClick={() => void commit()}
+            >
+              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              批量创建 ({items.filter((x) => x.checked).length})
+            </button>
+          )}
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div className="space-y-2">
+          <textarea
+            className="ui-textarea min-h-[96px]"
+            placeholder="例如：为项目补充 OAuth2 登录与角色权限管理，支持 GitHub 和 Google 两种登录方式，并补齐审计日志与集成测试…"
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <select className="ui-select h-8 w-auto text-[12.5px]" value={milestoneId} onChange={(e) => setMilestoneId(e.target.value)}>
+              <option value="">不关联里程碑</option>
+              {milestones.map((m) => (
+                <option key={m.id} value={m.id}>
+                  归属里程碑：{m.title}
+                </option>
+              ))}
+            </select>
+            <button type="button" className="ui-btn ui-btn-primary h-8" disabled={loading || !prompt.trim()} onClick={() => void generate()}>
+              {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+              {items.length > 0 ? '重新拆解' : '开始拆解'}
+            </button>
+          </div>
+        </div>
+
+        {err && <Notice tone="error">{err}</Notice>}
+
+        {items.length > 0 && (
+          <div className="space-y-2">
+            <div className="text-[12px] font-medium text-muted">预览任务（可勾选与微调标题/说明）</div>
+            <div className="max-h-[42vh] space-y-2 overflow-y-auto pr-1">
+              {items.map((it, idx) => (
+                <div key={idx} className="flex items-start gap-2.5 rounded-lg border border-hairline-soft bg-surface/60 p-2.5">
+                  <input
+                    type="checkbox"
+                    className="mt-2"
+                    checked={it.checked}
+                    onChange={(e) => setItems(items.map((x, j) => (j === idx ? { ...x, checked: e.target.checked } : x)))}
+                  />
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        className="ui-input h-8 min-w-[160px] flex-1 text-[13px]"
+                        value={it.title}
+                        onChange={(e) => setItems(items.map((x, j) => (j === idx ? { ...x, title: e.target.value } : x)))}
+                      />
+                      <select
+                        className="ui-select h-8 w-24 text-[12px]"
+                        value={it.priority}
+                        onChange={(e) => setItems(items.map((x, j) => (j === idx ? { ...x, priority: Number(e.target.value) as 0 | 1 | 2 | 3 } : x)))}
+                      >
+                        <option value={0}>无优先</option>
+                        <option value={1}>低优先</option>
+                        <option value={2}>中优先</option>
+                        <option value={3}>高优先</option>
+                      </select>
+                      {it.suggested_due_days ? <span className="text-[11.5px] text-muted">+{it.suggested_due_days}天</span> : null}
+                    </div>
+                    <input
+                      className="ui-input h-7 text-[12px] text-muted"
+                      value={it.description}
+                      placeholder="任务说明（可选）"
+                      onChange={(e) => setItems(items.map((x, j) => (j === idx ? { ...x, description: e.target.value } : x)))}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </Dialog>
   )
 }

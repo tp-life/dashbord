@@ -156,15 +156,23 @@ type Project struct {
 
 	// Project-hub metadata (项目 module). The deploy module's full-replace UpdateProject leaves
 	// these alone; they are written through UpdateProjectMeta / SetProjectGit.
-	Kind          string       `json:"kind"` // deploy | code (code: managed as a repository only, no deploy config yet)
-	RepoRemote    string       `json:"repo_remote"`
-	GithubRepo    string       `json:"github_repo"` // owner/name
-	DefaultBranch string       `json:"default_branch"`
-	GitAccountID  string       `json:"git_account_id"`
-	Tags          []string     `json:"tags"`
-	NoteID        string       `json:"note_id"`
-	Archived      bool         `json:"archived"`
-	Git           *GitSnapshot `json:"git,omitempty"`
+	Kind          string        `json:"kind"` // deploy | code (code: managed as a repository only, no deploy config yet)
+	RepoRemote    string        `json:"repo_remote"`
+	GithubRepo    string        `json:"github_repo"` // owner/name
+	DefaultBranch string        `json:"default_branch"`
+	GitAccountID  string        `json:"git_account_id"`
+	Tags          []string      `json:"tags"`
+	NoteID        string        `json:"note_id"`
+	Archived      bool          `json:"archived"`
+	Pinned        bool          `json:"pinned"`
+	Links         []ProjectLink `json:"links"`
+	Git           *GitSnapshot  `json:"git,omitempty"`
+}
+
+// ProjectLink is a quick-access external link attached to a project (docs, staging, prototype, monitor, etc.).
+type ProjectLink struct {
+	Label string `json:"label"`
+	URL   string `json:"url"`
 }
 
 type Artifact struct {

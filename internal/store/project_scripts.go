@@ -2,16 +2,63 @@ package store
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 )
 
 // ProjectScript is a user-defined command of a code project (run in its directory with sh -c).
 type ProjectScript struct {
-	Name    string `json:"name"`
-	Command string `json:"command"`
+	Name    string   `json:"name"`
+	Command string   `json:"command"`
+	Dir     string   `json:"dir,omitempty"`    // relative subdirectory inside project root
+	Pinned  bool     `json:"pinned,omitempty"` // pinned to project overview for 1-click run
+	Env     []EnvVar `json:"env,omitempty"`    // optional script-level env vars (protected by sync_credentials)
+}
+
+// cleanScriptDir validates and normalizes a repository-relative subdirectory.
+func cleanScriptDir(dir string) (string, error) {
+	d := strings.TrimSpace(strings.ReplaceAll(dir, "\\", "/"))
+	if d == "" || d == "." || d == "./" {
+		return "", nil
+	}
+	if strings.HasPrefix(d, "/") {
+		return "", fmt.Errorf("子目录必须为相对路径：%s", dir)
+	}
+	cleaned := path.Clean(d)
+	if cleaned == "." {
+		return "", nil
+	}
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", fmt.Errorf("子目录不能超出项目根目录：%s", dir)
+	}
+	return cleaned, nil
+}
+
+// normalizeScriptEnv cleans script environment variables and removes empty keys.
+func normalizeScriptEnv(vars []EnvVar) []EnvVar {
+	if len(vars) == 0 {
+		return nil
+	}
+	out := make([]EnvVar, 0, len(vars))
+	seen := map[string]int{}
+	for _, ev := range vars {
+		k := strings.TrimSpace(ev.Key)
+		if k == "" {
+			continue
+		}
+		if idx, ok := seen[k]; ok {
+			out[idx].Value = ev.Value
+			continue
+		}
+		seen[k] = len(out)
+		out = append(out, EnvVar{Key: k, Value: ev.Value})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // GetProjectScripts returns the custom commands of a project.
@@ -25,7 +72,7 @@ func (s *Store) GetProjectScripts(id string) ([]ProjectScript, error) {
 		return nil, err
 	}
 	out := []ProjectScript{}
-	_ = json.Unmarshal([]byte(raw), &out)
+	s.unmarshalProtectedJSON(raw, &out)
 	return out, nil
 }
 
@@ -44,11 +91,20 @@ func (s *Store) SetProjectScripts(id string, list []ProjectScript) ([]ProjectScr
 		if len(sc.Command) > 4000 {
 			return nil, fmt.Errorf("命令过长：%s", sc.Name)
 		}
+		dir, err := cleanScriptDir(sc.Dir)
+		if err != nil {
+			return nil, err
+		}
+		sc.Dir = dir
+		sc.Env = normalizeScriptEnv(sc.Env)
 		seen[sc.Name] = true
 		clean = append(clean, sc)
 	}
-	raw, _ := json.Marshal(clean)
-	res, err := s.db.Exec(`UPDATE projects SET scripts_json=? WHERE id=?`, string(raw), id)
+	stored, err := s.marshalEncryptedJSON(clean)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.db.Exec(`UPDATE projects SET scripts_json=? WHERE id=?`, stored, id)
 	if err != nil {
 		return nil, err
 	}

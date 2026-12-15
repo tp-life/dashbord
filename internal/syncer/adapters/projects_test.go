@@ -556,3 +556,101 @@ func TestProjectsLocalNonGitDeploySyncAndSnapshotRoundTrip(t *testing.T) {
 		t.Fatalf("snapshot restore mismatch on C: err=%v proj=%+v", err, gotBinC)
 	}
 }
+
+func TestProjectsPinnedLinksAndScriptEnvCredentialsSync(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Projects: true}
+	devA := newProjectsTestDevice(t, be, "Mac-A", mods)
+	devB := newProjectsTestDevice(t, be, "Mac-B", mods)
+	ctx := context.Background()
+
+	// Disable credentials sync on both devices initially.
+	for _, d := range []*testDevice{devA, devB} {
+		cfg, _ := d.st.GetSyncSettings()
+		cfg.SyncCredentials = false
+		_, _ = d.st.SaveSyncSettings(cfg)
+	}
+
+	proj, err := devA.st.CreateProject(store.Project{Name: "Alpha", Slug: "alpha", Kind: store.ProjectKindCode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := true
+	links := []store.ProjectLink{
+		{Label: "Staging", URL: "staging.example.com"},
+		{Label: "Docs", URL: "https://docs.example.com"},
+	}
+	if _, err := devA.st.UpdateProjectMeta(proj.ID, store.ProjectMeta{Pinned: &pinned, Links: &links}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devA.st.SetProjectScripts(proj.ID, []store.ProjectScript{
+		{
+			Name:    "dev",
+			Command: "npm run dev",
+			Dir:     "web",
+			Pinned:  true,
+			Env:     []store.EnvVar{{Key: "API_TOKEN", Value: "secret-A"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	gotB, err := devB.st.GetProject(proj.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotB.Pinned || len(gotB.Links) != 2 || gotB.Links[0].URL != "https://staging.example.com" {
+		t.Fatalf("pinned/links failed to sync to B: %+v", gotB)
+	}
+	scriptsB, err := devB.st.GetProjectScripts(proj.ID)
+	if err != nil || len(scriptsB) != 1 || scriptsB[0].Dir != "web" || !scriptsB[0].Pinned || len(scriptsB[0].Env) != 0 {
+		t.Fatalf("expected script synced without secrets on B, got %+v err=%v", scriptsB, err)
+	}
+
+	// B sets its own local script env; A later updates description -> B's local script env must be preserved!
+	if _, err := devB.st.SetProjectScripts(proj.ID, []store.ProjectScript{
+		{Name: "dev", Command: "npm run dev", Dir: "web", Pinned: true, Env: []store.EnvVar{{Key: "API_TOKEN", Value: "secret-B"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = devB.eng.RunSync(ctx, nil)
+	desc := "updated from A"
+	_, _ = devA.st.UpdateProjectMeta(proj.ID, store.ProjectMeta{Description: &desc})
+	_, _ = devA.eng.RunSync(ctx, nil)
+	_, _ = devB.eng.RunSync(ctx, nil)
+	scriptsB, _ = devB.st.GetProjectScripts(proj.ID)
+	if len(scriptsB) != 1 || len(scriptsB[0].Env) != 1 || scriptsB[0].Env[0].Value != "secret-B" {
+		t.Fatalf("expected B local script env preserved when sync_credentials=false, got %+v", scriptsB)
+	}
+
+	// Second sync convergence must upload 0 bytes.
+	be.ResetStats()
+	_, _ = devA.eng.RunSync(ctx, nil)
+	_, _ = devB.eng.RunSync(ctx, nil)
+	if be.UploadedBytes != 0 {
+		t.Fatalf("expected 0 bytes after convergence, got %d", be.UploadedBytes)
+	}
+
+	// Enable credentials sync and verify script env syncs across devices + snapshot round-trip.
+	for _, d := range []*testDevice{devA, devB} {
+		cfg, _ := d.st.GetSyncSettings()
+		cfg.SyncCredentials = true
+		_, _ = d.st.SaveSyncSettings(cfg)
+	}
+	_, _ = devA.st.SetProjectScripts(proj.ID, []store.ProjectScript{
+		{Name: "dev", Command: "npm run dev", Dir: "web", Pinned: true, Env: []store.EnvVar{{Key: "API_TOKEN", Value: "shared-secret"}}},
+	})
+	_, _ = devA.eng.RunSync(ctx, nil)
+	_, _ = devB.eng.RunSync(ctx, nil)
+	scriptsB, _ = devB.st.GetProjectScripts(proj.ID)
+	if len(scriptsB) != 1 || len(scriptsB[0].Env) != 1 || scriptsB[0].Env[0].Value != "shared-secret" {
+		t.Fatalf("expected script env synced when sync_credentials=true, got %+v", scriptsB)
+	}
+}

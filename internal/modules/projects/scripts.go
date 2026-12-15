@@ -31,7 +31,10 @@ type Script struct {
 	Dir     string `json:"dir"`     // repository-relative working directory
 	Command string `json:"command"` // shell command line
 	// Long reports a script that probably keeps running (dev server, watcher) until stopped.
-	Long bool `json:"long"`
+	Long   bool `json:"long"`
+	Pinned bool `json:"pinned,omitempty"`
+	HasEnv bool `json:"has_env,omitempty"`
+	env    []store.EnvVar
 }
 
 const (
@@ -86,7 +89,21 @@ func detectScripts(dir string, custom []store.ProjectScript) []Script {
 		}
 	}
 	for _, c := range custom {
-		out = append(out, Script{ID: "custom:" + c.Name, Source: "custom", Name: c.Name, Dir: ".", Command: c.Command, Long: longScript.MatchString(c.Name)})
+		scDir := c.Dir
+		if scDir == "" {
+			scDir = "."
+		}
+		out = append(out, Script{
+			ID:      "custom:" + c.Name,
+			Source:  "custom",
+			Name:    c.Name,
+			Dir:     scDir,
+			Command: c.Command,
+			Long:    longScript.MatchString(c.Name),
+			Pinned:  c.Pinned,
+			HasEnv:  len(c.Env) > 0,
+			env:     c.Env,
+		})
 	}
 	return out
 }
@@ -266,6 +283,14 @@ func (m *Module) startScript(p *store.Project, dir string, sc Script) (*ScriptRu
 		baseDir = filepath.Dir(dir)
 	}
 	wd := filepath.Join(baseDir, filepath.FromSlash(sc.Dir))
+	if absBase, err := filepath.Abs(baseDir); err == nil {
+		if absWD, err := filepath.Abs(wd); err == nil {
+			rel, rerr := filepath.Rel(absBase, absWD)
+			if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return nil, fmt.Errorf("脚本工作目录越界：%s", sc.Dir)
+			}
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	shell := "bash"
 	args := []string{"-lc", sc.Command}
@@ -274,7 +299,13 @@ func (m *Module) startScript(p *store.Project, dir string, sc Script) (*ScriptRu
 	}
 	cmd := exec.Command(shell, args...)
 	cmd.Dir = wd
-	cmd.Env = append(os.Environ(), "NO_COLOR=1", "TERM=dumb")
+	env := append(os.Environ(), "NO_COLOR=1", "TERM=dumb")
+	for _, ev := range sc.env {
+		if k := strings.TrimSpace(ev.Key); k != "" {
+			env = append(env, k+"="+ev.Value)
+		}
+	}
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	run := &ScriptRun{RunInfo: RunInfo{
 		ID: uuid.NewString(), ProjectID: p.ID, ScriptID: sc.ID, Name: sc.Name, Command: sc.Command, Dir: sc.Dir,
@@ -402,7 +433,21 @@ func (m *Module) scriptsOf(p *store.Project, dir string) ([]Script, []store.Proj
 	if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
 		out := make([]Script, 0, len(custom))
 		for _, c := range custom {
-			out = append(out, Script{ID: "custom:" + c.Name, Source: "custom", Name: c.Name, Dir: ".", Command: c.Command, Long: longScript.MatchString(c.Name)})
+			scDir := c.Dir
+			if scDir == "" {
+				scDir = "."
+			}
+			out = append(out, Script{
+				ID:      "custom:" + c.Name,
+				Source:  "custom",
+				Name:    c.Name,
+				Dir:     scDir,
+				Command: c.Command,
+				Long:    longScript.MatchString(c.Name),
+				Pinned:  c.Pinned,
+				HasEnv:  len(c.Env) > 0,
+				env:     c.Env,
+			})
 		}
 		return out, custom, nil
 	}

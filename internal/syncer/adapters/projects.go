@@ -48,6 +48,8 @@ type projectPayload struct {
 	Tags                []string                `json:"tags"`
 	NoteID              string                  `json:"note_id,omitempty"`
 	Archived            bool                    `json:"archived"`
+	Pinned              bool                    `json:"pinned,omitempty"`
+	Links               []store.ProjectLink     `json:"links,omitempty"`
 	Scripts             []store.ProjectScript   `json:"scripts"`
 	DefaultEnvVars      []store.EnvVar          `json:"default_env_vars,omitempty"`
 	HasSecrets          bool                    `json:"has_secrets,omitempty"`
@@ -95,9 +97,17 @@ func toProjectPayload(r store.ProjectSyncRow, includeCreds bool) projectPayload 
 	if tags == nil {
 		tags = []string{}
 	}
-	scripts := r.Scripts
-	if scripts == nil {
-		scripts = []store.ProjectScript{}
+	scripts := make([]store.ProjectScript, 0, len(r.Scripts))
+	for _, sc := range r.Scripts {
+		cp := sc
+		if !includeCreds {
+			cp.Env = nil
+		}
+		scripts = append(scripts, cp)
+	}
+	links := r.Links
+	if len(links) == 0 {
+		links = nil
 	}
 	p := projectPayload{
 		Name:                r.Name,
@@ -120,6 +130,8 @@ func toProjectPayload(r store.ProjectSyncRow, includeCreds bool) projectPayload 
 		Tags:                tags,
 		NoteID:              r.NoteID,
 		Archived:            r.Archived,
+		Pinned:              r.Pinned,
+		Links:               links,
 		Scripts:             scripts,
 		CreatedAt:           r.CreatedAt.UTC().Truncate(time.Second),
 	}
@@ -154,6 +166,8 @@ func fromProjectPayload(id string, p projectPayload) store.ProjectSyncRow {
 		Tags:                p.Tags,
 		NoteID:              p.NoteID,
 		Archived:            p.Archived,
+		Pinned:              p.Pinned,
+		Links:               p.Links,
 		Scripts:             p.Scripts,
 		CreatedAt:           p.CreatedAt,
 	}

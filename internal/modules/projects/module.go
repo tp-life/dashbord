@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"dashbord/internal/ai"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 	"dashbord/internal/module"
@@ -55,6 +56,7 @@ type PathDetector func(path string) (LocalDetectInfo, error)
 type Module struct {
 	st         *store.Store
 	Events     *events.Bus
+	AI         *ai.Service
 	Detect     Detector
 	DetectPath PathDetector
 	// ProxyResolver returns proxyd's mixed HTTP/SOCKS5 address ("host:port") when enabled.
@@ -115,7 +117,9 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/projects-hub/import", m.handleImport)
 	r.Post("/projects-hub/import-local", m.handleImportLocal)
 	r.Post("/projects-hub/refresh", m.handleRefreshAll)
+	r.Post("/projects-hub/batch", m.handleBatch)
 	r.Put("/projects-hub/{id}/meta", m.handleMeta)
+	r.Get("/projects-hub/{id}/note-tree", m.handleNoteTree)
 	r.Post("/projects-hub/{id}/refresh", m.handleRefresh)
 	r.Get("/projects-hub/{id}/git/status", m.handleStatus)
 	r.Get("/projects-hub/{id}/git/log", m.handleLog)
@@ -123,6 +127,9 @@ func (m *Module) Mount(r chi.Router) {
 	r.Get("/projects-hub/{id}/git/diff", m.handleWorkDiff)
 	r.Get("/projects-hub/{id}/git/refs", m.handleRefs)
 	r.Post("/projects-hub/{id}/git/{op}", m.handleRemoteOp)
+	m.mountGitOps(r)
+	m.mountAI(r)
+	m.mountPlatform(r)
 	m.mountPlan(r)
 	m.mountCI(r)
 	m.mountScripts(r)
@@ -937,7 +944,7 @@ func (m *Module) handleLog(w http.ResponseWriter, r *http.Request) {
 	if q.Get("all") == "1" {
 		ref = "--all"
 	}
-	commits, err := gitLog(r.Context(), dir, ref, skip, limit)
+	commits, err := gitLogFiltered(r.Context(), dir, ref, skip, limit, q.Get("q"), q.Get("author"), q.Get("path"))
 	if err != nil {
 		gitHTTPErr(w, err)
 		return

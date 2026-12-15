@@ -242,10 +242,17 @@ func (m *Module) handleLocalCI(w http.ResponseWriter, r *http.Request) {
 			GithubRepo:    p.GithubRepo,
 			DefaultBranch: p.DefaultBranch,
 		}
+		rr := m.resolveProjectRemote(r.Context(), p)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"repo":      info,
-			"manual":    info.GithubRepo != "" && resolveGitHubRepo(r.Context(), info.Remote) == "",
-			"workflows": []LocalWorkflow{},
+			"repo":           info,
+			"manual":         info.GithubRepo != "" && resolveGitHubRepo(r.Context(), info.Remote) == "",
+			"workflows":      []LocalWorkflow{},
+			"provider":       rr.Provider,
+			"provider_label": providerLabel(rr.Provider),
+			"repo_path":      rr.RepoPath,
+			"web_url":        rr.WebURL,
+			"authed":         rr.Authed,
+			"account_name":   rr.AccountName,
 		})
 		return
 	}
@@ -256,7 +263,22 @@ func (m *Module) handleLocalCI(w http.ResponseWriter, r *http.Request) {
 	if info.GithubRepo == "" {
 		info.GithubRepo = p.GithubRepo // entered by hand
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"repo": info, "manual": info.GithubRepo != "" && resolveGitHubRepo(r.Context(), info.Remote) == "", "workflows": localWorkflows(dir)})
+	rr := m.resolveProjectRemote(r.Context(), p)
+	wfs := localWorkflows(dir)
+	if len(wfs) == 0 && rr.Provider == store.GitProviderGitLab {
+		wfs = localGitLabWorkflow(dir)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"repo":           info,
+		"manual":         info.GithubRepo != "" && resolveGitHubRepo(r.Context(), info.Remote) == "",
+		"workflows":      wfs,
+		"provider":       rr.Provider,
+		"provider_label": providerLabel(rr.Provider),
+		"repo_path":      rr.RepoPath,
+		"web_url":        rr.WebURL,
+		"authed":         rr.Authed,
+		"account_name":   rr.AccountName,
+	})
 }
 
 type githubStatus struct {
@@ -351,12 +373,39 @@ func (m *Module) handleWorkflows(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleRuns(w http.ResponseWriter, r *http.Request) {
-	p, ok := m.githubProject(w, r)
-	if !ok {
+	p, err := m.st.GetProject(chi.URLParam(r, "id"))
+	if err != nil {
+		storeErr(w, err)
 		return
 	}
+	if dir := expandHome(p.LocalDir); dir != "" {
+		m.syncRemote(r.Context(), p, dir)
+	}
+	rr := m.resolveProjectRemote(r.Context(), p)
 	q := r.URL.Query()
 	page, _ := strconv.Atoi(q.Get("page"))
+	if rr.Provider == store.GitProviderGitLab {
+		runs, rerr := m.gitlabRuns(r.Context(), rr, q.Get("branch"), page)
+		if rerr != nil {
+			writeErr(w, http.StatusBadGateway, rerr)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "total": -1, "provider": rr.Provider})
+		return
+	}
+	if rr.Provider == store.GitProviderGitea {
+		runs, unavail, reason, rerr := m.giteaRuns(r.Context(), rr)
+		if rerr != nil {
+			writeErr(w, http.StatusBadGateway, rerr)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "total": len(runs), "provider": rr.Provider, "ci_unavailable": unavail, "ci_reason": reason})
+		return
+	}
+	if p.GithubRepo == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("没有在 git 远端里找到支持的 CI 仓库"))
+		return
+	}
 	f := RunFilter{Branch: q.Get("branch"), Workflow: q.Get("workflow"), Page: page, PerPage: ciCachedRuns}
 	if strings.ContainsAny(f.Workflow, "/\\?#") {
 		writeErr(w, http.StatusBadRequest, errors.New("无效的 workflow"))
@@ -364,7 +413,6 @@ func (m *Module) handleRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	var runs []WorkflowRun
 	var total int
-	var err error
 	if f.Branch == "" && f.Workflow == "" && f.Page <= 1 {
 		runs, err = m.refreshCI(r.Context(), p) // unfiltered first page also refreshes the watcher
 		total = -1
@@ -375,7 +423,7 @@ func (m *Module) handleRuns(w http.ResponseWriter, r *http.Request) {
 		ghHTTPErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "total": total})
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "total": total, "provider": store.GitProviderGitHub})
 }
 
 // CommitCI is the combined state of the runs for one commit.
@@ -446,13 +494,28 @@ func idParam(r *http.Request, name string) (int64, error) {
 }
 
 func (m *Module) handleJobs(w http.ResponseWriter, r *http.Request) {
-	p, ok := m.githubProject(w, r)
-	if !ok {
+	p, err := m.st.GetProject(chi.URLParam(r, "id"))
+	if err != nil {
+		storeErr(w, err)
 		return
 	}
 	rid, err := idParam(r, "rid")
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	rr := m.resolveProjectRemote(r.Context(), p)
+	if rr.Provider == store.GitProviderGitLab {
+		jobs, jerr := m.gitlabJobs(r.Context(), rr, rid)
+		if jerr != nil {
+			writeErr(w, http.StatusBadGateway, jerr)
+			return
+		}
+		writeJSON(w, http.StatusOK, jobs)
+		return
+	}
+	if p.GithubRepo == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("未关联 CI 仓库"))
 		return
 	}
 	jobs, err := m.gh.jobs(r.Context(), p.GithubRepo, rid)
@@ -464,13 +527,28 @@ func (m *Module) handleJobs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleJobLog(w http.ResponseWriter, r *http.Request) {
-	p, ok := m.githubProject(w, r)
-	if !ok {
+	p, err := m.st.GetProject(chi.URLParam(r, "id"))
+	if err != nil {
+		storeErr(w, err)
 		return
 	}
 	jid, err := idParam(r, "jid")
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	rr := m.resolveProjectRemote(r.Context(), p)
+	if rr.Provider == store.GitProviderGitLab {
+		text, truncated, lerr := m.gitlabJobLog(r.Context(), rr, jid)
+		if lerr != nil {
+			writeErr(w, http.StatusBadGateway, lerr)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"log": text, "truncated": truncated})
+		return
+	}
+	if p.GithubRepo == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("未关联 CI 仓库"))
 		return
 	}
 	text, truncated, err := m.gh.jobLog(r.Context(), p.GithubRepo, jid)
@@ -482,8 +560,9 @@ func (m *Module) handleJobLog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleRunAction(w http.ResponseWriter, r *http.Request) {
-	p, ok := m.githubProject(w, r)
-	if !ok {
+	p, err := m.st.GetProject(chi.URLParam(r, "id"))
+	if err != nil {
+		storeErr(w, err)
 		return
 	}
 	rid, err := idParam(r, "rid")
@@ -491,7 +570,25 @@ func (m *Module) handleRunAction(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	switch chi.URLParam(r, "action") {
+	act := chi.URLParam(r, "action")
+	rr := m.resolveProjectRemote(r.Context(), p)
+	if rr.Provider == store.GitProviderGitLab {
+		if act != "rerun" && act != "rerun-failed" && act != "cancel" {
+			writeErr(w, http.StatusNotFound, errors.New("不支持的操作"))
+			return
+		}
+		if aerr := m.gitlabPipelineAction(r.Context(), rr, rid, act); aerr != nil {
+			writeErr(w, http.StatusBadGateway, aerr)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	if p.GithubRepo == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("未关联 CI 仓库"))
+		return
+	}
+	switch act {
 	case "rerun":
 		err = m.gh.rerun(r.Context(), p.GithubRepo, rid, false)
 	case "rerun-failed":
@@ -511,8 +608,9 @@ func (m *Module) handleRunAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleDispatch(w http.ResponseWriter, r *http.Request) {
-	p, ok := m.githubProject(w, r)
-	if !ok {
+	p, err := m.st.GetProject(chi.URLParam(r, "id"))
+	if err != nil {
+		storeErr(w, err)
 		return
 	}
 	var in struct {
@@ -523,15 +621,31 @@ func (m *Module) handleDispatch(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if in.Workflow == "" || strings.ContainsAny(in.Workflow, "/\\?#") {
-		writeErr(w, http.StatusBadRequest, errors.New("请选择 workflow"))
-		return
-	}
 	if in.Ref == "" {
 		in.Ref = p.DefaultBranch
 	}
+	if in.Ref == "" {
+		in.Ref = "main"
+	}
 	if err := validRef(in.Ref); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	rr := m.resolveProjectRemote(r.Context(), p)
+	if rr.Provider == store.GitProviderGitLab {
+		if derr := m.gitlabTriggerPipeline(r.Context(), rr, in.Ref); derr != nil {
+			writeErr(w, http.StatusBadGateway, derr)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	if p.GithubRepo == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("未关联 CI 仓库"))
+		return
+	}
+	if in.Workflow == "" || strings.ContainsAny(in.Workflow, "/\\?#") {
+		writeErr(w, http.StatusBadRequest, errors.New("请选择 workflow"))
 		return
 	}
 	if err := m.gh.dispatch(r.Context(), p.GithubRepo, in.Workflow, in.Ref, in.Inputs); err != nil {

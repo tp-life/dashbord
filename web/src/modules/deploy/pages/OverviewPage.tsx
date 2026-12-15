@@ -4,6 +4,7 @@ import { useShell } from '../../../shell/context'
 import { openDeployHost, useLive } from '../../../shell/live'
 import { AlertsBar } from '../../../workbench/HomeModule'
 import { useModuleLabel } from '../../../workbench/shared'
+import { DevOverviewSection } from '../../projects/DevOverviewSection'
 import {
   Activity,
   AlertTriangle,
@@ -259,6 +260,8 @@ export function OverviewPage({
       </StatGrid>
 
       <AlertsBar summaries={summaries} label={label} />
+
+      <DevOverviewSection onOpenProject={onOpenProject} onOpenProjects={onOpenProjects} />
 
       <h2 className="pt-2 text-[15px] font-semibold text-ink">机器与实例</h2>
 
