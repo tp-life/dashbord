@@ -64,6 +64,23 @@ func (c AISettings) TTSKey() string {
 
 const maxTTSInstructions = 1000
 
+// DefaultGeminiTTSModel is the speech model used when a Gemini endpoint is set without one.
+const DefaultGeminiTTSModel = "gemini-3.8-flash-lite-tts"
+
+// GeminiNativeTTS reports whether a TTS base URL is the Gemini API itself (native
+// models/{model}:generateContent with an AUDIO response) rather than an OpenAI-compatible
+// /audio/speech endpoint: the Google host, or a reverse proxy of it ending in /v1beta or
+// /v1alpha. Gemini's own OpenAI-compatibility path (…/openai) has no speech route, so it is
+// treated as native too.
+func GeminiNativeTTS(base string) bool {
+	b := strings.TrimRight(strings.ToLower(strings.TrimSpace(base)), "/")
+	if b == "" {
+		return false
+	}
+	return strings.Contains(b, "generativelanguage.googleapis.com") ||
+		strings.HasSuffix(b, "/v1beta") || strings.HasSuffix(b, "/v1alpha")
+}
+
 func normalizeTTS(in *AISettings) error {
 	in.TTSBaseURL = strings.TrimRight(strings.TrimSpace(in.TTSBaseURL), "/")
 	in.TTSModel = strings.TrimSpace(in.TTSModel)
@@ -75,11 +92,18 @@ func normalizeTTS(in *AISettings) error {
 	if in.TTSBaseURL != "" && !strings.HasPrefix(in.TTSBaseURL, "https://") && !strings.HasPrefix(in.TTSBaseURL, "http://") {
 		return errors.New("朗读接口地址必须以 http:// 或 https:// 开头")
 	}
+	gemini := GeminiNativeTTS(in.TTSBaseURL)
 	if in.TTSBaseURL != "" && in.TTSModel == "" {
 		in.TTSModel = "gpt-4o-mini-tts"
+		if gemini {
+			in.TTSModel = DefaultGeminiTTSModel
+		}
 	}
 	if in.TTSBaseURL != "" && in.TTSVoice == "" {
 		in.TTSVoice = "coral"
+		if gemini {
+			in.TTSVoice = "Kore"
+		}
 	}
 	in.ClearTTSKey = false
 	in.HasTTSKey = false

@@ -257,7 +257,7 @@ export function AISettingsForm() {
             return p ? <p className="text-[12px] leading-relaxed text-muted">{p.note}</p> : null
           })()}
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="朗读接口地址" hint="OpenAI 兼容的 /audio/speech。">
+            <Field label="朗读接口地址" hint="OpenAI 兼容的 /audio/speech；Gemini 填 …/v1beta。">
               <input className="ui-input font-mono" value={s.tts_base_url || ''} onChange={(e) => set('tts_base_url', e.target.value)} placeholder="留空用浏览器声音" />
             </Field>
             <Field label="朗读模型">
@@ -279,7 +279,7 @@ export function AISettingsForm() {
           </div>
           <Field
             label="朗读风格"
-            hint="给支持语气指令的模型（如 gpt-4o-mini-tts）的说明，留空用内置的「像真人给朋友读书」风格；其他模型会忽略。"
+            hint="给支持语气指令的模型（如 gpt-4o-mini-tts、Gemini TTS）的说明，留空用内置的「像真人给朋友读书」风格；其他模型会忽略。"
           >
             <textarea
               className="ui-input min-h-[60px]"
