@@ -239,7 +239,7 @@ func TestHomeOrderWithWidgetsAndLegacyUpgrade(t *testing.T) {
 	sreq := httptest.NewRequest(http.MethodGet, "/workspace/sidebar", nil)
 	srec := httptest.NewRecorder()
 	r.ServeHTTP(srec, sreq)
-	var sb sidebarOrder
+	var sb sidebarState
 	_ = json.Unmarshal(srec.Body.Bytes(), &sb)
 	if strings.Contains(strings.Join(sb.Order, ","), "github-trending") || strings.Contains(strings.Join(sb.Order, ","), "alerts") {
 		t.Fatalf("sidebar leaked home widgets: %v", sb.Order)

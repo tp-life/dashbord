@@ -291,34 +291,59 @@ func TestLeadBlockPlacement(t *testing.T) {
 func TestSidebarOrderAPI(t *testing.T) {
 	st := openStore(t)
 	w := New(st, nil, &fakeMod{id: "deploy", sum: okSummary("")}, &fakeMod{id: "local", sum: okSummary("")}, &fakeMod{id: "rss", sum: okSummary("")})
+	pluginsVisible := []string{"plugin:alpha"}
+	w.PluginPages = func() []string { return pluginsVisible }
 	r := chi.NewRouter()
 	w.Mount(r)
 
-	do := func(method, body string) (int, string) {
+	type resp struct {
+		Order    []string `json:"order"`
+		Hidden   []string `json:"hidden"`
+		Explicit []string `json:"explicit"`
+	}
+	do := func(method, body string) (int, resp) {
 		req := httptest.NewRequest(method, "/workspace/sidebar", strings.NewReader(body))
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
-		var o struct{ Order []string }
+		var o resp
 		_ = json.Unmarshal(rec.Body.Bytes(), &o)
-		return rec.Code, strings.Join(o.Order, ",")
+		return rec.Code, o
 	}
 
-	if code, o := do(http.MethodGet, ""); code != 200 || o != "deploy,local,rss" {
-		t.Fatalf("initial: %d %s", code, o)
+	// Initial unsaved state: default order, no hidden, no explicit IDs.
+	code, o := do(http.MethodGet, "")
+	if code != 200 || strings.Join(o.Order, ",") != "deploy,local,rss,plugin:alpha" || len(o.Hidden) != 0 || len(o.Explicit) != 0 {
+		t.Fatalf("initial: %d %+v", code, o)
 	}
-	// Partial / unknown IDs: listed ones first, the rest keep default order.
-	if code, o := do(http.MethodPut, `{"order":["rss","nope"]}`); code != 200 || o != "rss,deploy,local" {
-		t.Fatalf("save: %d %s", code, o)
+	// Partial / unknown IDs + hidden: listed ones first, hidden persisted, explicit populated.
+	code, o = do(http.MethodPut, `{"order":["rss","nope"],"hidden":["local","plugin:alpha"]}`)
+	if code != 200 || strings.Join(o.Order, ",") != "rss,deploy,local,plugin:alpha" || strings.Join(o.Hidden, ",") != "local,plugin:alpha" || strings.Join(o.Explicit, ",") != "rss,deploy,local,plugin:alpha" {
+		t.Fatalf("save: %d %+v", code, o)
 	}
-	if code, o := do(http.MethodGet, ""); code != 200 || o != "rss,deploy,local" {
-		t.Fatalf("reload: %d %s", code, o)
+	// Newly installed plugin later appears in Order but NOT in Explicit (so UI can apply auto-overflow rule).
+	pluginsVisible = []string{"plugin:alpha", "plugin:beta"}
+	code, o = do(http.MethodGet, "")
+	if code != 200 || strings.Join(o.Order, ",") != "rss,deploy,local,plugin:alpha,plugin:beta" || strings.Join(o.Hidden, ",") != "local,plugin:alpha" || strings.Join(o.Explicit, ",") != "rss,deploy,local,plugin:alpha" {
+		t.Fatalf("with new plugin: %d %+v", code, o)
+	}
+	// Disabling plugin:alpha temporarily and saving keeps plugin:alpha's hidden status when re-enabled.
+	pluginsVisible = []string{"plugin:beta"}
+	code, o = do(http.MethodPut, `{"order":["rss","deploy","local","plugin:beta"],"hidden":["local"]}`)
+	if code != 200 || strings.Join(o.Hidden, ",") != "local" {
+		t.Fatalf("save while alpha hidden: %d %+v", code, o)
+	}
+	pluginsVisible = []string{"plugin:alpha", "plugin:beta"}
+	code, o = do(http.MethodGet, "")
+	if code != 200 || strings.Join(o.Hidden, ",") != "local,plugin:alpha" {
+		t.Fatalf("alpha restored hidden: %d %+v", code, o)
 	}
 	// Independent of the workbench card layout.
 	if l, _ := st.GetWorkbenchLayout(); len(l.Order) != 0 {
 		t.Fatalf("workbench layout touched: %+v", l)
 	}
-	// An empty order restores the default.
-	if code, o := do(http.MethodPut, `{"order":[]}`); code != 200 || o != "deploy,local,rss" {
-		t.Fatalf("reset: %d %s", code, o)
+	// An empty order + hidden restores the default (clearing explicit too).
+	code, o = do(http.MethodPut, `{"order":[],"hidden":[]}`)
+	if code != 200 || strings.Join(o.Order, ",") != "deploy,local,rss,plugin:alpha,plugin:beta" || len(o.Hidden) != 0 || len(o.Explicit) != 0 {
+		t.Fatalf("reset: %d %+v", code, o)
 	}
 }

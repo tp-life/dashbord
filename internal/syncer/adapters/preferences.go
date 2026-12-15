@@ -17,7 +17,7 @@ import (
 // - github (PreferToken; Token guarded by sync_credentials)
 // - notes_image_store (notes.image_store only; SecretKey guarded by sync_credentials; never touches typography)
 // - workbench_layout (home widget order, visibility, spans, sidebar placement)
-// - sidebar_order (left rail module order)
+// - sidebar_order (left rail module order & overflow hidden set)
 // - weekly_review (auto-gen toggle, schedule time, included modules, parent note ID; excludes weekly_review_local)
 //
 // Machine-local settings (panel password/session secret, local sudo password, sync config/device_id,
@@ -541,7 +541,7 @@ var prefLabels = map[string]string{
 	"github":            "GitHub 访问配置",
 	"notes_image_store": "笔记图床配置",
 	"workbench_layout":  "首页工作台布局",
-	"sidebar_order":     "侧栏顺序",
+	"sidebar_order":     "侧栏固定与排序",
 	"weekly_review":     "每周回顾设置",
 	"planner_settings":  "每日规划设置",
 	"ai_user_profile":   "AI 个人日常画像",

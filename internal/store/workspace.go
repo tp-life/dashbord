@@ -20,7 +20,7 @@ type WorkbenchLayout struct {
 
 const workbenchLayoutKey = "workbench_layout"
 
-// sidebarOrderKey holds the module rail order (same shape; Hidden is unused).
+// sidebarOrderKey holds the module rail order and overflow (Hidden) set.
 const sidebarOrderKey = "sidebar_order"
 
 // GetWorkbenchLayout returns the saved layout (empty when never saved).

@@ -512,9 +512,32 @@ func (w *Module) handleSaveLayout(rw http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(rw, http.StatusOK, Arrange(w.upgradeLegacySaved(merged, visible), visible))
 }
 
-// sidebarOrder is the module rail order (home excluded) of the modules currently shown.
-type sidebarOrder struct {
-	Order []string `json:"order"`
+// sidebarState is the module rail order and overflow (hidden) set (home excluded).
+// Explicit lists visible IDs that were explicitly present in the saved layout so the UI can
+// distinguish newly installed plugins/connectors from ones the user chose to pin on the rail.
+type sidebarState struct {
+	Order    []string `json:"order"`
+	Hidden   []string `json:"hidden"`
+	Explicit []string `json:"explicit,omitempty"`
+}
+
+func buildSidebarState(saved store.WorkbenchLayout, visible []string) sidebarState {
+	arranged := Arrange(saved, visible)
+	savedSet := set(saved.Order)
+	var explicit []string
+	if len(savedSet) > 0 {
+		explicit = make([]string, 0, len(arranged.Order))
+		for _, id := range arranged.Order {
+			if savedSet[id] {
+				explicit = append(explicit, id)
+			}
+		}
+	}
+	return sidebarState{
+		Order:    arranged.Order,
+		Hidden:   arranged.Hidden,
+		Explicit: explicit,
+	}
 }
 
 func (w *Module) handleGetSidebar(rw http.ResponseWriter, r *http.Request) {
@@ -523,12 +546,12 @@ func (w *Module) handleGetSidebar(rw http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(rw, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	httpx.WriteJSON(rw, http.StatusOK, sidebarOrder{Order: Arrange(saved, w.visibleModules()).Order})
+	httpx.WriteJSON(rw, http.StatusOK, buildSidebarState(saved, w.visibleModules()))
 }
 
-// handleSaveSidebar stores a new rail order; an empty order restores the default.
+// handleSaveSidebar stores a new rail order and hidden set; empty order + hidden restores the default.
 func (w *Module) handleSaveSidebar(rw http.ResponseWriter, r *http.Request) {
-	var edit sidebarOrder
+	var edit sidebarState
 	if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 64<<10)).Decode(&edit); err != nil {
 		httpx.WriteJSON(rw, http.StatusBadRequest, map[string]any{"error": "排序格式不正确"})
 		return
@@ -540,14 +563,14 @@ func (w *Module) handleSaveSidebar(rw http.ResponseWriter, r *http.Request) {
 	}
 	visible := w.visibleModules()
 	merged := store.WorkbenchLayout{Order: []string{}, Hidden: []string{}}
-	if len(edit.Order) > 0 {
-		merged = Merge(saved, Layout{Order: edit.Order}, visible, w.knownModules())
+	if len(edit.Order) > 0 || len(edit.Hidden) > 0 {
+		merged = Merge(saved, Layout{Order: edit.Order, Hidden: edit.Hidden}, visible, w.knownModules())
 	}
 	if err := w.st.SaveSidebarOrder(merged); err != nil {
 		httpx.WriteJSON(rw, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	httpx.WriteJSON(rw, http.StatusOK, sidebarOrder{Order: Arrange(merged, visible).Order})
+	httpx.WriteJSON(rw, http.StatusOK, buildSidebarState(merged, visible))
 }
 
 func (w *Module) handleGitHubTrending(rw http.ResponseWriter, r *http.Request) {

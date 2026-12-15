@@ -105,7 +105,8 @@ func TestPreferencesSyncCredentialsBoundaryTypographyIsolationAndBackup(t *testi
 		t.Fatal(err)
 	}
 	if err := devA.st.SaveSidebarOrder(store.WorkbenchLayout{
-		Order: []string{"projects", "schedule", "notes", "rss", "market"},
+		Order:  []string{"projects", "schedule", "notes", "rss", "market", "plugin:demo", "connector:shelf"},
+		Hidden: []string{"market", "plugin:demo"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -142,8 +143,8 @@ func TestPreferencesSyncCredentialsBoundaryTypographyIsolationAndBackup(t *testi
 		t.Fatalf("workbench_layout did not sync: %+v", wlB)
 	}
 	sbB, _ := devB.st.GetSidebarOrder()
-	if len(sbB.Order) != 5 || sbB.Order[0] != "projects" {
-		t.Fatalf("sidebar_order did not sync: %+v", sbB)
+	if len(sbB.Order) != 7 || sbB.Order[0] != "projects" || len(sbB.Hidden) != 2 || sbB.Hidden[0] != "market" || sbB.Hidden[1] != "plugin:demo" {
+		t.Fatalf("sidebar_order (with hidden) did not sync: %+v", sbB)
 	}
 
 	// Zero-ping-pong verification (credentials=false).
@@ -202,7 +203,7 @@ func TestPreferencesSyncCredentialsBoundaryTypographyIsolationAndBackup(t *testi
 	cfC, _ := devC.st.GetCloudflareConfig()
 	aiC, _ := devC.st.GetAISettings()
 	sbC, _ := devC.st.GetSidebarOrder()
-	if cfC.APIToken != "cf_secret_A" || aiC.APIKey != "sk_secret_A" || len(sbC.Order) != 5 {
+	if cfC.APIToken != "cf_secret_A" || aiC.APIKey != "sk_secret_A" || len(sbC.Order) != 7 || len(sbC.Hidden) != 2 || sbC.Hidden[1] != "plugin:demo" {
 		t.Fatalf("backup restore mismatch on C: cf=%+v ai=%+v sb=%+v", cfC, aiC, sbC)
 	}
 }

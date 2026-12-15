@@ -7,13 +7,15 @@ import { modKey } from './platform'
 import {
   Check,
   ChevronDown,
+  Grip,
   HardDrive,
   Loader2,
   Lock,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
-  Plus,
+  Pin,
+  PinOff,
   Rocket,
   Search,
   Settings,
@@ -35,7 +37,8 @@ import { CONNECTOR_MODULES, FALLBACK_CONNECTOR } from '../modules/registry'
 import { NotificationBell, TaskTray } from '../workbench/TaskTray'
 import { AttachRuntimeLabel } from '../components/ConnectorRuntime'
 import { useEscape } from '../hooks/useEscape'
-import { applyOrder, moveTo, saveSidebarOrder, useSidebarOrder } from './sidebarOrder'
+import { applyOrder, moveTo, partitionSidebarModules, saveSidebarPrefs, useSidebarPrefs } from './sidebarOrder'
+import { RailMorePopover } from './RailMorePopover'
 import { pagePlugins, usePlugins } from '../plugins/store'
 import { pluginIcon } from '../plugins/icons'
 import { BUILTIN_BY_ID, BUILTIN_MODULES, HOME_MODULE_DEF, SIDEBAR_GROUPS, type SidebarGroup } from './builtinModules'
@@ -70,6 +73,8 @@ export interface SwitcherMeta {
   group?: SidebarGroup
   /** Connector health (ok | error | unknown). */
   state?: string
+  /** True for installed frontend plugins and dynamic external connectors (subject to auto-overflow). */
+  isExtension?: boolean
 }
 
 export const HOME_MODULE: SwitcherMeta = {
@@ -88,11 +93,11 @@ export const MERGED_META: Record<string, SwitcherMeta> = {
   local: { id: 'local', label: '本机服务', sub: '本机服务与进程管理', icon: HardDrive },
 }
 
-/** Enabled builtin modules, enabled connector modules and plugin pages, grouped by section and ordered by sidebar_order within each group. */
+/** Enabled builtin modules, enabled connector modules and plugin pages in flat saved order (default grouped order when unsaved). */
 export function useSwitcherModules(): SwitcherMeta[] {
   const { connectors } = useShell()
   const { enabled } = useFeatures()
-  const saved = useSidebarOrder()
+  const prefs = useSidebarPrefs()
   const plugins = usePlugins()
   return useMemo(() => {
     const builtins: SwitcherMeta[] = BUILTIN_MODULES.filter((m) => enabled(m.id)).map((m) => ({
@@ -130,18 +135,18 @@ export function useSwitcherModules(): SwitcherMeta[] {
         icon: pluginIcon(p, page.icon),
         group: '扩展' as SidebarGroup,
         state,
+        isExtension: true,
       }
     })
     const combined = [...builtins, ...extra, ...pages]
-    const out: SwitcherMeta[] = []
+    const defaultOrdered: SwitcherMeta[] = []
     for (const g of SIDEBAR_GROUPS) {
-      const inGroup = combined.filter((m) => m.group === g)
-      if (inGroup.length > 0) {
-        out.push(...applyOrder(inGroup, saved))
+      for (const m of combined) {
+        if (m.group === g) defaultOrdered.push(m)
       }
     }
-    return out
-  }, [connectors, enabled, saved, plugins])
+    return prefs.order.length ? applyOrder(defaultOrdered, prefs.order) : defaultOrdered
+  }, [connectors, enabled, prefs.order, plugins])
 }
 
 // ---------------------------------------------------------------- slots
@@ -187,6 +192,8 @@ function RailButton({
   meta,
   active,
   onClick,
+  compact = true,
+  ephemeral = false,
   drop,
   dragging,
   ...rest
@@ -194,6 +201,10 @@ function RailButton({
   meta: SwitcherMeta
   active: boolean
   onClick: () => void
+  /** Compact 36px button on desktop rail; 40px touch target inside mobile drawer. */
+  compact?: boolean
+  /** Temporarily shown on the rail because this overflow module is currently active. */
+  ephemeral?: boolean
   /** Where a dragged module would land relative to this one. */
   drop?: 'before' | 'after' | null
   dragging?: boolean
@@ -203,7 +214,9 @@ function RailButton({
   const alerts = sum?.alerts.length || 0
   const errorish = sum?.state === 'error' || meta.state === 'error'
   const Icon = meta.icon
-  const tip = alerts ? `${meta.label} · ${alerts} 项需要关注` : meta.label
+  const baseTip = alerts ? `${meta.label} · ${alerts} 项需要关注` : meta.label
+  const tip = ephemeral ? `${baseTip} · 未固定（右键可固定）` : baseTip
+  const sizeClass = compact ? 'h-9 w-9' : 'h-10 w-10'
   return (
     <button
       type="button"
@@ -213,9 +226,9 @@ function RailButton({
       aria-label={tip}
       aria-current={active ? 'page' : undefined}
       {...rest}
-      className={`relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-[color,background-color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] active:scale-[0.92] ${
+      className={`relative z-10 flex ${sizeClass} shrink-0 items-center justify-center rounded-lg transition-[color,background-color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] active:scale-[0.92] ${
         active ? 'text-primary' : 'text-muted hover:bg-surface-strong/80 hover:text-ink'
-      } ${dragging ? 'opacity-40' : ''}`}
+      } ${ephemeral ? 'border border-dashed border-primary/45' : ''} ${dragging ? 'opacity-40' : ''}`}
     >
       {drop && <span aria-hidden className={`pointer-events-none absolute inset-x-1 h-0.5 rounded-full bg-primary ${drop === 'before' ? '-top-[3px]' : '-bottom-[3px]'}`} />}
       <Icon className="h-[18px] w-[18px]" strokeWidth={active ? 2.15 : 1.8} />
@@ -228,7 +241,7 @@ function RailButton({
           {alerts > 9 ? '9+' : alerts}
         </span>
       ) : meta.state && meta.state !== 'ok' ? (
-        <span className={`absolute bottom-1.5 right-1.5 h-2 w-2 rounded-full ring-2 ring-surface-sunken ${TONE_DOT[meta.state] || 'bg-tone-muted'}`} />
+        <span className={`absolute bottom-1 right-1 h-2 w-2 rounded-full ring-2 ring-surface-sunken ${TONE_DOT[meta.state] || 'bg-tone-muted'}`} />
       ) : null}
     </button>
   )
@@ -236,28 +249,69 @@ function RailButton({
 
 function Rail({ inDrawer = false, hideSidebar = false }: { inDrawer?: boolean; hideSidebar?: boolean }) {
   const { module, setModule, openConnectors, openPanelSettings, authStatus, refreshAuth, notify, sidebarCollapsed, toggleSidebar, closeSidebar } = useShell()
+  const { summary } = useLive()
   const modules = useSwitcherModules()
-  const ids = modules.map((m) => m.id)
+  const prefs = useSidebarPrefs()
+  const { pinned, overflow, autoOverflowIds, customized } = useMemo(() => partitionSidebarModules(modules, prefs), [modules, prefs])
+  const pinnedIds = useMemo(() => pinned.map((m) => m.id), [pinned])
+  const overflowIds = useMemo(() => overflow.map((m) => m.id), [overflow])
+  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds])
+  const activeOverflowMeta = useMemo(() => (module === 'home' ? null : overflow.find((m) => m.id === module) || null), [module, overflow])
+
   const listRef = useRef<HTMLDivElement | null>(null)
   const indRef = useRef<HTMLDivElement | null>(null)
-  useSlidingIndicator(listRef, indRef, [module, ids.join(',')])
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null)
+  const pinnedKey = pinnedIds.join(',')
+  useSlidingIndicator(listRef, indRef, [module, pinnedKey, activeOverflowMeta?.id || '', inDrawer])
 
-  // Group modules in fixed section order; drag/reorder operates strictly within the same group.
-  const groups = useMemo(() => {
-    const out: { name: SidebarGroup; items: SwitcherMeta[] }[] = []
-    for (const g of SIDEBAR_GROUPS) {
-      const items = modules.filter((m) => m.group === g)
-      if (items.length > 0) out.push({ name: g, items })
+  // Aggregate alerts and health across overflow modules so issues tucked inside "更多" stay visible.
+  const overflowStatus = useMemo(() => {
+    let alerts = 0
+    let error = false
+    let nonOk = false
+    for (const m of overflow) {
+      const sum = summary?.summaries.find((s) => s.module_id === m.id)
+      const count = sum?.alerts.length || 0
+      alerts += count
+      if (sum?.state === 'error' || m.state === 'error') error = true
+      if (m.state && m.state !== 'ok') nonOk = true
     }
-    return out
-  }, [modules])
+    return { alerts, error, nonOk }
+  }, [overflow, summary])
 
-  const groupOf = useCallback((id: string) => modules.find((m) => m.id === id)?.group, [modules])
+  // Soft edge fade when the pinned list overflows vertically.
+  const [scrollFade, setScrollFade] = useState<{ top: boolean; bottom: boolean }>({ top: false, bottom: false })
+  useEffect(() => {
+    const el = listRef.current
+    if (!el) return
+    const update = () => {
+      const top = el.scrollTop > 2
+      const bottom = el.scrollTop + el.clientHeight < el.scrollHeight - 2
+      setScrollFade((cur) => (cur.top === top && cur.bottom === bottom ? cur : { top, bottom }))
+    }
+    update()
+    el.addEventListener('scroll', update, { passive: true })
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => {
+      el.removeEventListener('scroll', update)
+      ro.disconnect()
+    }
+  }, [pinnedKey, activeOverflowMeta?.id, inDrawer])
 
-  // Reordering: drag a module icon within its group, Alt+↑/↓ on a focused one, or its right-click menu.
+  const scrollMask = scrollFade.top && scrollFade.bottom
+    ? 'linear-gradient(to bottom, transparent 0, black 16px, black calc(100% - 16px), transparent 100%)'
+    : scrollFade.top
+      ? 'linear-gradient(to bottom, transparent 0, black 16px, black 100%)'
+      : scrollFade.bottom
+        ? 'linear-gradient(to bottom, black 0, black calc(100% - 16px), transparent 100%)'
+        : undefined
+
+  // Reordering (flat across all pinned modules), context menu, and "更多" popover state.
   const [drag, setDrag] = useState<string | null>(null)
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null)
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number; ephemeral?: boolean } | null>(null)
+  const [moreOpen, setMoreOpen] = useState(false)
 
   // Floating tooltip for scrollable rail icons: rendered in a portal so it neither triggers
   // horizontal overflow nor gets clipped by listRef's vertical scroll container.
@@ -279,7 +333,7 @@ function Rail({ inDrawer = false, hideSidebar = false }: { inDrawer?: boolean; h
   }, [clearRailTipTimer])
   const showRailTip = useCallback(
     (el: HTMLElement | null, immediate: boolean) => {
-      if (!el || window.matchMedia?.('(hover: none)').matches) {
+      if (!el || moreOpen || window.matchMedia?.('(hover: none)').matches) {
         hideRailTip()
         return
       }
@@ -302,31 +356,46 @@ function Rail({ inDrawer = false, hideSidebar = false }: { inDrawer?: boolean; h
         }, 280)
       }
     },
-    [clearRailTipTimer, hideRailTip],
+    [clearRailTipTimer, hideRailTip, moreOpen],
   )
   useEffect(() => clearRailTipTimer, [clearRailTipTimer])
-  const reorder = (next: string[]) => {
-    if (next.join(',') === ids.join(',')) return
-    saveSidebarOrder(next).catch((e) => notify(`保存排序失败：${e.message}`, true))
-  }
-  const moveInGroup = (id: string, targetGroupIdx: number) => {
-    const g = groupOf(id)
-    if (!g) return
-    const next: string[] = []
-    for (const grp of groups) {
-      if (grp.name !== g) {
-        next.push(...grp.items.map((x) => x.id))
+
+  const persistSidebar = useCallback(
+    (nextPinned: string[], nextOverflow: string[]) => {
+      saveSidebarPrefs([...nextPinned, ...nextOverflow], nextOverflow).catch((e) => notify(`保存侧栏配置失败：${e.message}`, true))
+    },
+    [notify],
+  )
+  const movePinned = useCallback(
+    (id: string, targetIdx: number) => {
+      const nextPinned = moveTo(pinnedIds, id, targetIdx)
+      if (nextPinned.join(',') === pinnedIds.join(',')) return
+      persistSidebar(nextPinned, overflowIds)
+    },
+    [overflowIds, persistSidebar, pinnedIds],
+  )
+  const togglePin = useCallback(
+    (id: string) => {
+      if (pinnedSet.has(id)) {
+        const nextPinned = pinnedIds.filter((x) => x !== id)
+        const nextOverflow = [id, ...overflowIds.filter((x) => x !== id)]
+        persistSidebar(nextPinned, nextOverflow)
       } else {
-        const gIds = grp.items.map((x) => x.id)
-        next.push(...moveTo(gIds, id, targetGroupIdx))
+        const nextPinned = [...pinnedIds, id]
+        const nextOverflow = overflowIds.filter((x) => x !== id)
+        persistSidebar(nextPinned, nextOverflow)
       }
-    }
-    reorder(next)
-  }
+    },
+    [overflowIds, persistSidebar, pinnedIds, pinnedSet],
+  )
+  const resetDefault = useCallback(() => {
+    saveSidebarPrefs([], []).catch((e) => notify(`恢复默认失败：${e.message}`, true))
+  }, [notify])
+
   const dragProps = (m: SwitcherMeta) => ({
     draggable: true,
     dragging: drag === m.id,
-    drop: drag && drop?.id === m.id && drag !== m.id && groupOf(drag) === m.group ? (drop.after ? ('after' as const) : ('before' as const)) : null,
+    drop: drag && drop?.id === m.id && drag !== m.id ? (drop.after ? ('after' as const) : ('before' as const)) : null,
     onDragStart: (e: React.DragEvent) => {
       hideRailTip()
       e.dataTransfer.effectAllowed = 'move'
@@ -334,7 +403,7 @@ function Rail({ inDrawer = false, hideSidebar = false }: { inDrawer?: boolean; h
       setDrag(m.id)
     },
     onDragOver: (e: React.DragEvent) => {
-      if (!drag || groupOf(drag) !== m.group) return
+      if (!drag) return
       e.preventDefault()
       const r = e.currentTarget.getBoundingClientRect()
       const after = e.clientY > r.top + r.height / 2
@@ -342,12 +411,10 @@ function Rail({ inDrawer = false, hideSidebar = false }: { inDrawer?: boolean; h
     },
     onDrop: (e: React.DragEvent) => {
       e.preventDefault()
-      if (drag && drop && drag !== drop.id && groupOf(drag) === m.group) {
-        const grp = groups.find((x) => x.name === m.group)
-        if (grp) {
-          const rest = grp.items.map((x) => x.id).filter((x) => x !== drag)
-          moveInGroup(drag, rest.indexOf(drop.id) + (drop.after ? 1 : 0))
-        }
+      if (drag && drop && drag !== drop.id) {
+        const rest = pinnedIds.filter((x) => x !== drag)
+        const idx = rest.indexOf(drop.id)
+        if (idx >= 0) movePinned(drag, idx + (drop.after ? 1 : 0))
       }
       setDrag(null)
       setDrop(null)
@@ -359,11 +426,8 @@ function Rail({ inDrawer = false, hideSidebar = false }: { inDrawer?: boolean; h
     onKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>) => {
       if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
       e.preventDefault()
-      const grp = groups.find((x) => x.name === m.group)
-      if (!grp) return
-      const gIds = grp.items.map((x) => x.id)
       const el = e.currentTarget
-      moveInGroup(m.id, gIds.indexOf(m.id) + (e.key === 'ArrowUp' ? -1 : 1))
+      movePinned(m.id, pinnedIds.indexOf(m.id) + (e.key === 'ArrowUp' ? -1 : 1))
       requestAnimationFrame(() => el.focus())
     },
     onContextMenu: (e: React.MouseEvent) => {
@@ -381,10 +445,45 @@ function Rail({ inDrawer = false, hideSidebar = false }: { inDrawer?: boolean; h
     }
     refreshAuth()
   }
-  const sep = <div className="mx-auto my-1.5 h-px w-6 bg-hairline" />
-  const utility = 'ui-tip ui-icon-btn h-10 w-10'
-  const menuGroup = menu ? groups.find((g) => g.items.some((x) => x.id === menu.id)) : null
-  const menuGroupIds = menuGroup ? menuGroup.items.map((x) => x.id) : []
+
+  const compact = !inDrawer
+  const utility = compact ? 'ui-tip ui-icon-btn h-9 w-9' : 'ui-tip ui-icon-btn h-10 w-10'
+  const moreTip = moreOpen
+    ? undefined
+    : overflowStatus.alerts > 0
+      ? `更多应用（已收起 ${overflow.length} 项）· ${overflowStatus.alerts} 项需要关注`
+      : overflow.length > 0
+        ? `更多应用（已收起 ${overflow.length} 项）· 整理侧栏与扩展`
+        : '更多应用 · 整理侧栏与扩展中心'
+
+  const menuItems = menu
+    ? menu.ephemeral
+      ? [
+          { label: '固定到侧栏', icon: Pin, onClick: () => togglePin(menu.id) },
+          {
+            label: '在「更多」中管理',
+            icon: Grip,
+            separator: true,
+            onClick: () => setMoreOpen(true),
+          },
+        ]
+      : [
+          { label: '移到最前', icon: ArrowUpToLine, disabled: pinnedIds[0] === menu.id, onClick: () => movePinned(menu.id, 0) },
+          { label: '上移', icon: ArrowUp, disabled: pinnedIds[0] === menu.id, onClick: () => movePinned(menu.id, pinnedIds.indexOf(menu.id) - 1) },
+          { label: '下移', icon: ArrowDown, disabled: pinnedIds[pinnedIds.length - 1] === menu.id, onClick: () => movePinned(menu.id, pinnedIds.indexOf(menu.id) + 1) },
+          { label: '收进「更多」', icon: PinOff, separator: true, onClick: () => togglePin(menu.id) },
+          ...(customized
+            ? [
+                {
+                  label: '恢复默认布局',
+                  icon: RotateCcw,
+                  separator: true,
+                  onClick: resetDefault,
+                },
+              ]
+            : []),
+        ]
+    : []
 
   return (
     <nav aria-label="模块" data-tauri-drag-region className="ui-rail flex h-full w-14 shrink-0 flex-col items-center border-r border-hairline py-2.5">
@@ -392,6 +491,7 @@ function Rail({ inDrawer = false, hideSidebar = false }: { inDrawer?: boolean; h
       <div
         ref={listRef}
         data-tauri-drag-region
+        style={scrollMask ? { maskImage: scrollMask, WebkitMaskImage: scrollMask } : undefined}
         onMouseOver={(e) => {
           const el = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-tip]') ?? null
           showRailTip(el && listRef.current?.contains(el) ? el : null, false)
@@ -404,40 +504,73 @@ function Rail({ inDrawer = false, hideSidebar = false }: { inDrawer?: boolean; h
           if (el && listRef.current?.contains(el) && el.matches(':focus-visible')) showRailTip(el, true)
         }}
         onBlur={hideRailTip}
-        className="no-scrollbar relative flex min-h-0 w-full flex-1 flex-col items-center gap-0.5 overflow-x-hidden overflow-y-auto pt-1"
+        className="no-scrollbar relative flex min-h-0 w-full flex-1 flex-col items-center gap-0.5 overflow-x-hidden overflow-y-auto py-1"
       >
         {/* Sliding selection tile behind the active module icon. */}
         <div
           ref={indRef}
           aria-hidden
           style={{ boxShadow: 'var(--shadow-indicator)' }}
-          className="pointer-events-none absolute inset-x-0 top-0 mx-auto w-10 rounded-lg border border-hairline bg-canvas opacity-0 transition-[transform,height,opacity] duration-[var(--duration-slow)] ease-[var(--ease-spring)] before:absolute before:-left-[8px] before:top-1/2 before:h-4 before:w-[3px] before:-translate-y-1/2 before:rounded-r-full before:bg-primary"
+          className={`pointer-events-none absolute inset-x-0 top-0 mx-auto rounded-lg border border-hairline bg-canvas opacity-0 transition-[transform,height,opacity] duration-[var(--duration-slow)] ease-[var(--ease-spring)] before:absolute before:top-1/2 before:h-4 before:w-[3px] before:-translate-y-1/2 before:rounded-r-full before:bg-primary ${
+            compact ? 'w-9 before:-left-[10px]' : 'w-10 before:-left-[8px]'
+          }`}
         />
-        <RailButton meta={HOME_MODULE} active={module === 'home'} onClick={() => setModule('home')} />
-        {groups.map((grp) => (
-          <div key={grp.name} className="flex shrink-0 flex-col items-center gap-0.5">
-            {sep}
-            <span className="select-none pb-0.5 text-[9.5px] font-medium tracking-wider text-muted-soft">{grp.name}</span>
-            {grp.items.map((m) => (
-              <RailButton key={m.id} meta={m} active={module === m.id} onClick={() => setModule(m.id)} {...dragProps(m)} />
-            ))}
-          </div>
+        <RailButton meta={HOME_MODULE} active={module === 'home'} compact={compact} onClick={() => setModule('home')} />
+        {(pinned.length > 0 || activeOverflowMeta) && <div className="mx-auto my-1 h-px w-5 shrink-0 bg-hairline" />}
+        {pinned.map((m) => (
+          <RailButton key={m.id} meta={m} active={module === m.id} compact={compact} onClick={() => setModule(m.id)} {...dragProps(m)} />
         ))}
-        <button
-          type="button"
-          onClick={() => {
-            if (inDrawer) closeSidebar()
-            openConnectors()
-          }}
-          data-tip="扩展中心：外部工具与前端插件"
-          aria-label="扩展中心"
-          className="mt-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-dashed border-hairline-strong text-muted transition-[color,background-color,border-color,transform] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:border-primary/60 hover:bg-canvas hover:text-primary active:scale-[0.92]"
-        >
-          <Plus className="h-4 w-4" />
-        </button>
+        {activeOverflowMeta && (
+          <>
+            {pinned.length > 0 && <div className="mx-auto my-1 h-px w-5 shrink-0 border-t border-dashed border-hairline-strong" />}
+            <RailButton
+              meta={activeOverflowMeta}
+              active
+              compact={compact}
+              ephemeral
+              onClick={() => setModule(activeOverflowMeta.id)}
+              onContextMenu={(e) => {
+                e.preventDefault()
+                hideRailTip()
+                setMenu({ id: activeOverflowMeta.id, x: e.clientX, y: e.clientY, ephemeral: true })
+              }}
+            />
+          </>
+        )}
       </div>
 
-      <div data-tauri-drag-region className="mt-auto flex flex-col items-center gap-1 pt-2">
+      <div data-tauri-drag-region className="mt-auto flex flex-col items-center gap-1 border-t border-hairline-soft pt-2">
+        <button
+          ref={moreBtnRef}
+          type="button"
+          onClick={() => {
+            hideRailTip()
+            setMoreOpen((v) => !v)
+          }}
+          aria-expanded={moreOpen}
+          aria-haspopup="dialog"
+          data-tip={moreTip}
+          aria-label="更多应用与侧栏管理"
+          className={`relative ${utility}`}
+        >
+          <Grip className="h-[18px] w-[18px]" strokeWidth={1.85} />
+          {overflowStatus.alerts > 0 ? (
+            <span
+              className={`ui-badge-pop absolute -right-0.5 -top-0.5 min-w-4 rounded-full px-1 text-center font-mono text-[10px] font-semibold leading-4 text-white ring-2 ring-surface-sunken ${
+                overflowStatus.error ? 'bg-tone-error-bright' : 'bg-tone-warn-bright'
+              }`}
+            >
+              {overflowStatus.alerts > 9 ? '9+' : overflowStatus.alerts}
+            </span>
+          ) : overflowStatus.error ? (
+            <span className="absolute bottom-1 right-1 h-2 w-2 rounded-full bg-tone-error ring-2 ring-surface-sunken" />
+          ) : overflowStatus.nonOk ? (
+            <span className="absolute bottom-1 right-1 h-2 w-2 rounded-full bg-tone-muted ring-2 ring-surface-sunken" />
+          ) : autoOverflowIds.size > 0 ? (
+            <span className="absolute bottom-1 right-1 h-2 w-2 rounded-full bg-primary ring-2 ring-surface-sunken" />
+          ) : null}
+        </button>
+        <div className="mx-auto my-0.5 h-px w-5 bg-hairline" />
         <button
           type="button"
           onClick={() => {
@@ -476,8 +609,34 @@ function Rail({ inDrawer = false, hideSidebar = false }: { inDrawer?: boolean; h
           </button>
         )}
       </div>
+
+      <RailMorePopover
+        open={moreOpen}
+        anchorRef={moreBtnRef}
+        allModules={modules}
+        pinnedIds={pinnedSet}
+        autoOverflowIds={autoOverflowIds}
+        activeModule={module}
+        customized={customized}
+        onClose={() => setMoreOpen(false)}
+        onSelect={(id) => {
+          setModule(id)
+        }}
+        onTogglePin={togglePin}
+        onResetDefault={resetDefault}
+        onOpenConnectors={() => {
+          if (inDrawer) closeSidebar()
+          openConnectors()
+        }}
+        onOpenFeatures={() => {
+          if (inDrawer) closeSidebar()
+          openPanelSettings('features')
+        }}
+      />
+
       {railTip &&
         !menu &&
+        !moreOpen &&
         createPortal(
           <div
             role="tooltip"
@@ -492,33 +651,26 @@ function Rail({ inDrawer = false, hideSidebar = false }: { inDrawer?: boolean; h
         <RailMenu
           x={menu.x}
           y={menu.y}
+          hint={menu.ephemeral ? '临时显示的未固定模块' : '拖动图标也可自由排序'}
           onClose={() => setMenu(null)}
-          items={[
-            { label: '移到组内最前', icon: ArrowUpToLine, disabled: menuGroupIds[0] === menu.id, onClick: () => moveInGroup(menu.id, 0) },
-            { label: '上移', icon: ArrowUp, disabled: menuGroupIds[0] === menu.id, onClick: () => moveInGroup(menu.id, menuGroupIds.indexOf(menu.id) - 1) },
-            { label: '下移', icon: ArrowDown, disabled: menuGroupIds[menuGroupIds.length - 1] === menu.id, onClick: () => moveInGroup(menu.id, menuGroupIds.indexOf(menu.id) + 1) },
-            {
-              label: '恢复默认顺序',
-              icon: RotateCcw,
-              separator: true,
-              onClick: () => saveSidebarOrder([]).catch((e) => notify(`恢复失败：${e.message}`, true)),
-            },
-          ]}
+          items={menuItems}
         />
       )}
     </nav>
   )
 }
 
-/** Right-click menu of a rail module (reordering). */
+/** Right-click menu of a rail module (reordering & pin/unpin). */
 function RailMenu({
   x,
   y,
+  hint,
   items,
   onClose,
 }: {
   x: number
   y: number
+  hint: string
   items: { label: string; icon: any; onClick: () => void; disabled?: boolean; separator?: boolean }[]
   onClose: () => void
 }) {
@@ -539,11 +691,11 @@ function RailMenu({
     <div
       ref={ref}
       role="menu"
-      aria-label="调整侧边栏顺序"
-      style={{ left: x, top: Math.min(y, window.innerHeight - 180) }}
-      className="ui-pop ui-glass-menu fixed z-[70] w-[172px] rounded-xl border p-1.5 shadow-lg"
+      aria-label="调整侧边栏"
+      style={{ left: x, top: Math.min(y, window.innerHeight - 220) }}
+      className="ui-pop ui-glass-menu fixed z-[70] w-[178px] rounded-xl border p-1.5 shadow-lg"
     >
-      <div className="px-2.5 pb-1 pt-1.5 text-[11px] text-muted-soft">拖动图标也可以排序</div>
+      <div className="px-2.5 pb-1 pt-1.5 text-[11px] text-muted-soft">{hint}</div>
       {items.map((it) => (
         <div key={it.label}>
           {it.separator && <div className="my-1 h-px bg-hairline-soft" />}

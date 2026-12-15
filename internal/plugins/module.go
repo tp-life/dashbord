@@ -292,7 +292,8 @@ func (m *Module) VisibleWidgets() []string {
 	return out
 }
 
-// VisiblePages returns rail IDs ("plugin:<id>") of enabled, ready plugins contributing a page.
+// VisiblePages returns rail IDs ("plugin:<id>") of enabled plugins contributing a page
+// (including pending_download ones, matching the frontend rail placeholder pages).
 func (m *Module) VisiblePages() []string {
 	list, err := m.st.ListPlugins()
 	if err != nil {
@@ -300,7 +301,7 @@ func (m *Module) VisiblePages() []string {
 	}
 	var out []string
 	for _, p := range list {
-		if !p.Enabled || m.installState(p) != StateReady {
+		if !p.Enabled {
 			continue
 		}
 		if mf, err := ParseManifest(p.Manifest); err == nil && mf.Contributes.Page != nil {
