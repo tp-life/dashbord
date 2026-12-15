@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowUp, Copy, Loader2, MessageSquareQuote, Sparkles, Square, Trash2, X } from 'lucide-react'
+import { ArrowUp, Copy, Loader2, MessageSquareQuote, NotebookPen, Sparkles, Square, Trash2, X } from 'lucide-react'
+import { api } from '../../api'
 import { useShell } from '../../shell/context'
+import { useFeatures } from '../../shell/features'
 import { renderMarkdown } from '../notes/markdown'
 import { streamSSE, type AIMessage } from '../ai/api'
 import { copyText, COPY_FAILED } from '../../ui/clipboard'
+import { QuoteToNoteDialog } from './NoteTarget'
 
 interface Turn extends AIMessage {
   /** The passage the question was about (shown above the question). */
@@ -26,7 +29,16 @@ const SELECTION_TASKS = {
   explain: '解释选中的这段话：它在说什么、为什么这么说，结合文章上下文。',
 } as const
 
-function Bubble({ t }: { t: Turn }) {
+const quoted = (s: string) => '> ' + s.trim().replace(/\n+/g, '\n> ')
+
+/** A question and its answer (or the whole conversation) as Markdown. */
+const turnsMarkdown = (turns: Turn[]) =>
+  turns
+    .filter((t) => t.content)
+    .map((t) => (t.role === 'user' ? `${t.quote ? quoted(t.quote) + '\n\n' : ''}**问：${t.content.trim()}**` : t.content.trim()))
+    .join('\n\n')
+
+function Bubble({ t, onNote }: { t: Turn; onNote?: () => void }) {
   const { notify } = useShell()
   if (t.role === 'user')
     return (
@@ -54,6 +66,11 @@ function Bubble({ t }: { t: Turn }) {
           <Copy className="h-3 w-3" /> 复制
         </button>
       )}
+      {t.content && !t.pending && onNote && (
+        <button type="button" className="visible inline-flex items-center gap-1 rounded px-1 text-[11px] text-muted-soft hover:text-ink sm:invisible sm:group-hover:visible" onClick={onNote}>
+          <NotebookPen className="h-3 w-3" /> 存为笔记
+        </button>
+      )}
     </div>
   )
 }
@@ -62,6 +79,8 @@ function Bubble({ t }: { t: Turn }) {
 export function CompanionPanel({
   articleId,
   chatURL,
+  logURL = chatURL ? undefined : `/api/rss/articles/${articleId}/chat-log`,
+  subject,
   intro,
   extraBody,
   quick = QUICK,
@@ -73,6 +92,10 @@ export function CompanionPanel({
   articleId: string
   /** Chat endpoint; defaults to the RSS article's. articleId still keys the conversation. */
   chatURL?: string
+  /** Where the conversation is kept (this device's server only); undefined = not kept. */
+  logURL?: string
+  /** Title and source line (Markdown) for conversations saved to a note. */
+  subject?: () => { title: string; source?: string }
   /** Text shown before the first question. */
   intro?: string
   /** Extra request fields resolved per question (e.g. the book text around the reading position). */
@@ -90,7 +113,15 @@ export function CompanionPanel({
   const [quote, setQuote] = useState('')
   const [busy, setBusy] = useState(false)
   const [needsSetup, setNeedsSetup] = useState(false)
+  const { notify, confirm } = useShell()
+  const notesOn = useFeatures().enabled('notes')
+  const [note, setNote] = useState<{ markdown: string; title: string } | null>(null)
   const abort = useRef<AbortController | null>(null)
+  const turnsRef = useRef(turns)
+  turnsRef.current = turns
+  /** The conversation on screen: changes with the article, so a late answer never lands in another one. */
+  const session = useRef({})
+  const ready = useRef<Promise<void>>(Promise.resolve())
   const list = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
 
@@ -100,7 +131,46 @@ export function CompanionPanel({
     setTurns([])
     setQuote('')
     setBusy(false)
+    const mine = (session.current = {})
+    ready.current = logURL
+      ? api<{ turns: Turn[] }>(logURL).then(
+          (r) => {
+            if (session.current !== mine || !r.turns?.length) return
+            turnsRef.current = r.turns
+            setTurns(r.turns)
+          },
+          () => {},
+        )
+      : Promise.resolve()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [articleId])
+
+  const keep = useCallback(
+    (ts: Turn[]) => {
+      if (!logURL) return
+      const turns = ts.filter((t) => t.content && !t.error).map(({ role, content, quote }) => ({ role, content, quote }))
+      api(logURL, { method: 'PUT', body: JSON.stringify({ turns }) }).catch((e) => notify('对话没有保存：' + e.message, true))
+    },
+    [logURL, notify],
+  )
+  const clear = () =>
+    confirm({
+      title: '清空这段对话？',
+      description: '保存的问答会一起删除，无法恢复。需要留下的内容可以先存为笔记。',
+      confirmLabel: '清空',
+      danger: true,
+      onConfirm: () => {
+        abort.current?.abort()
+        session.current = {}
+        setTurns([])
+        setBusy(false)
+        keep([])
+      },
+    })
+  const toNote = (ts: Turn[]) => {
+    const s = subject?.()
+    setNote({ markdown: [turnsMarkdown(ts), s?.source && `—— ${s.source}`].filter(Boolean).join('\n\n'), title: s?.title ? `${s.title} · AI 伴读` : 'AI 伴读' })
+  }
 
   useLayoutEffect(() => {
     list.current?.scrollTo({ top: list.current.scrollHeight })
@@ -110,11 +180,15 @@ export function CompanionPanel({
     async (text: string, q = quote) => {
       text = text.trim()
       if (!text || busy) return
-      const history: Turn[] = [...turns.filter((t) => !t.error), { role: 'user', content: text, quote: q || undefined }]
+      const mine = session.current
+      setBusy(true)
+      await ready.current
+      if (session.current !== mine) return
+      const show = (t: Turn) => session.current === mine && setTurns((ts) => [...ts.slice(0, -1), t])
+      const history: Turn[] = [...turnsRef.current.filter((t) => !t.error), { role: 'user', content: text, quote: q || undefined }]
       setTurns([...history, { role: 'assistant', content: '', pending: true }])
       setInput('')
       setQuote('')
-      setBusy(true)
       const ctl = new AbortController()
       abort.current = ctl
       let acc = ''
@@ -125,23 +199,28 @@ export function CompanionPanel({
           { ...extra, messages: history.map(({ role, content }) => ({ role, content })), selection: q },
           (d) => {
             acc += d
-            setTurns((ts) => [...ts.slice(0, -1), { role: 'assistant', content: acc, pending: true }])
+            show({ role: 'assistant', content: acc, pending: true })
           },
           ctl.signal,
         )
-        setTurns((ts) => [...ts.slice(0, -1), { role: 'assistant', content: acc }])
+        show({ role: 'assistant', content: acc })
+        if (acc) keep([...history, { role: 'assistant', content: acc }])
       } catch (e: any) {
-        if (e.name === 'AbortError') setTurns((ts) => [...ts.slice(0, -1), { role: 'assistant', content: acc || '', error: acc ? undefined : '已停止' }])
-        else {
+        if (e.name === 'AbortError') {
+          show({ role: 'assistant', content: acc || '', error: acc ? undefined : '已停止' })
+          if (acc && session.current === mine) keep([...history, { role: 'assistant', content: acc }])
+        } else {
           if (e.status === 412) setNeedsSetup(true)
-          setTurns((ts) => [...ts.slice(0, -1), { role: 'assistant', content: acc, error: e.message }])
+          show({ role: 'assistant', content: acc, error: e.message })
         }
       } finally {
-        setBusy(false)
-        abort.current = null
+        if (session.current === mine) {
+          setBusy(false)
+          abort.current = null
+        }
       }
     },
-    [articleId, chatURL, extraBody, busy, quote, turns],
+    [articleId, chatURL, extraBody, busy, quote, keep],
   )
 
   // Selection toolbar requests.
@@ -162,8 +241,13 @@ export function CompanionPanel({
         <Sparkles className="h-4 w-4 text-primary" />
         <span className="text-[13px] font-medium text-ink">AI 伴读</span>
         <div className="ml-auto flex items-center">
+          {turns.length > 0 && notesOn && (
+            <button type="button" className="ui-icon-btn" title="整段对话存为笔记" aria-label="整段对话存为笔记" disabled={busy} onClick={() => toNote(turns)}>
+              <NotebookPen className="h-4 w-4" />
+            </button>
+          )}
           {turns.length > 0 && (
-            <button type="button" className="ui-icon-btn" title="清空对话" aria-label="清空对话" onClick={() => (abort.current?.abort(), setTurns([]))}>
+            <button type="button" className="ui-icon-btn" title="清空对话" aria-label="清空对话" onClick={clear}>
               <Trash2 className="h-4 w-4" />
             </button>
           )}
@@ -187,7 +271,7 @@ export function CompanionPanel({
           </div>
         )}
         {turns.map((t, i) => (
-          <Bubble key={i} t={t} />
+          <Bubble key={i} t={t} onNote={notesOn ? () => toNote(turns[i - 1]?.role === 'user' ? [turns[i - 1], t] : [t]) : undefined} />
         ))}
       </div>
       <div className="shrink-0 border-t border-hairline p-3">
@@ -233,6 +317,7 @@ export function CompanionPanel({
           )}
         </div>
       </div>
+      {note && <QuoteToNoteDialog markdown={note.markdown} newTitle={note.title} title="存为笔记" description="问答会加到笔记末尾，并附上出处。" onClose={() => setNote(null)} />}
     </aside>
   )
 }
@@ -245,24 +330,51 @@ export interface SelectionAction {
 }
 
 /** Floating toolbar above a text selection inside an article body. */
-export function useSelectionToolbar(actions: (text: string) => SelectionAction[]) {
+export function useSelectionToolbar(actions: (text: string) => SelectionAction[], lead?: (range: Range, done: () => void) => ReactNode) {
   const [sel, setSel] = useState<{ text: string; x: number; y: number; range: Range } | null>(null)
-  const bound = useRef<HTMLElement | null>(null)
+  const bound = useRef<{ el: HTMLElement; off: () => void } | null>(null)
 
   const attach = useCallback((el: HTMLElement) => {
-    if (bound.current === el) return
-    bound.current = el
-    el.addEventListener('mouseup', () => {
-      setTimeout(() => {
-        const s = window.getSelection()
-        const text = s?.toString().trim() || ''
-        if (!s || !text || s.rangeCount === 0 || !el.contains(s.anchorNode)) return setSel(null)
-        const range = s.getRangeAt(0).cloneRange()
-        const r = range.getBoundingClientRect()
-        setSel({ text: text.slice(0, 8000), x: r.left + r.width / 2, y: r.top, range })
-      }, 0)
-    })
+    if (bound.current?.el === el) return
+    bound.current?.off()
+    let touch = false
+    let timer = 0
+    const show = () => {
+      const s = window.getSelection()
+      const text = s?.toString().trim() || ''
+      if (!s || !text || s.rangeCount === 0 || !el.contains(s.anchorNode)) return setSel(null)
+      const range = s.getRangeAt(0).cloneRange()
+      const r = range.getBoundingClientRect()
+      setSel({ text: text.slice(0, 8000), x: r.left + r.width / 2, y: r.top, range })
+    }
+    const later = (ms: number) => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(show, ms)
+    }
+    const onDown = (e: PointerEvent) => void (touch = e.pointerType !== 'mouse')
+    const onUp = () => later(0)
+    // A long press selects without a pointerup, and dragging the handles only reports the selection.
+    const onSelection = () => touch && el.contains(window.getSelection()?.anchorNode ?? null) && later(300)
+    el.addEventListener('pointerdown', onDown)
+    el.addEventListener('pointerup', onUp)
+    document.addEventListener('selectionchange', onSelection)
+    bound.current = {
+      el,
+      off: () => {
+        window.clearTimeout(timer)
+        el.removeEventListener('pointerdown', onDown)
+        el.removeEventListener('pointerup', onUp)
+        document.removeEventListener('selectionchange', onSelection)
+      },
+    }
   }, [])
+  useEffect(
+    () => () => {
+      bound.current?.off()
+      bound.current = null
+    },
+    [],
+  )
 
   useEffect(() => {
     if (!sel) return
@@ -291,6 +403,10 @@ export function useSelectionToolbar(actions: (text: string) => SelectionAction[]
         className="ui-pop fixed z-50 flex max-w-[calc(100vw-16px)] -translate-x-1/2 -translate-y-full flex-wrap items-center justify-center gap-0.5 rounded-lg border border-hairline bg-canvas p-1 shadow-lg"
         style={{ left: Math.max(pad, Math.min(window.innerWidth - pad, sel.x)), top: Math.max(48, sel.y - 8) }}
       >
+        {lead?.(sel.range, () => {
+          setSel(null)
+          window.getSelection()?.removeAllRanges()
+        })}
         {actions(sel.text).map((a) => (
           <button
             key={a.label}

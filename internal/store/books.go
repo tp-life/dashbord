@@ -703,6 +703,7 @@ func (s *Store) DeleteBook(id string) error {
 			s.RecordSyncChange(SyncModBooks, q.etype, x, true)
 		}
 	}
+	_ = s.DeleteReadingChat(BookChatSubject(id))
 	if _, err := s.db.Exec(`DELETE FROM books WHERE id=?`, id); err != nil {
 		return err
 	}
@@ -1164,6 +1165,7 @@ func (s *Store) SyncUpsertBook(id string, p BookSync) error {
 func (s *Store) SyncDeleteBook(id string) error {
 	_, _ = s.db.Exec(`DELETE FROM book_annotations WHERE book_id=?`, id)
 	_, _ = s.db.Exec(`DELETE FROM book_progress WHERE book_id=?`, id)
+	_ = s.DeleteReadingChat(BookChatSubject(id))
 	_, err := s.db.Exec(`DELETE FROM books WHERE id=?`, id)
 	return err
 }

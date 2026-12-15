@@ -83,6 +83,9 @@ func (m *Module) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(in.Messages) > 60 {
 		in.Messages = in.Messages[len(in.Messages)-60:]
+		for len(in.Messages) > 1 && in.Messages[0].Role != "user" {
+			in.Messages = in.Messages[1:]
+		}
 	}
 	if in.Messages[0].Role != "user" {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("对话必须从用户的问题开始"))

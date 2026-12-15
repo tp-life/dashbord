@@ -398,6 +398,89 @@ const FULL_TEXT_OPTIONS: { value: FullTextMode; label: string; hint: string }[] 
   { value: 'never', label: '不提取', hint: '只显示订阅源提供的内容' },
 ]
 
+/** Subscriptions whose last fetch failed: why, try again, or unsubscribe several at once. */
+export function FailedFeedsDialog({ feeds, onClose, onChanged }: { feeds: Feed[]; onClose: () => void; onChanged: () => void }) {
+  const { notify, confirm } = useShell()
+  const [picked, setPicked] = useState<Set<string>>(new Set())
+  const [busy, setBusy] = useState('')
+  const chosen = feeds.filter((f) => picked.has(f.id))
+  const retry = async (list: Feed[]) => {
+    setBusy(list.length === 1 ? list[0].id : 'all')
+    let ok = 0
+    for (const f of list) await rssApi.refresh(f.id).then((r) => void (r.failed || ok++), () => {})
+    setBusy('')
+    notify(ok === list.length ? '已恢复正常' : `${ok} 个恢复正常，${list.length - ok} 个仍然失败`, ok < list.length)
+    onChanged()
+  }
+  const remove = () =>
+    confirm({
+      title: `取消订阅选中的 ${chosen.length} 个来源？`,
+      description: '它们的文章会一起删除，包括收藏的文章，其他设备也会同步取消订阅。',
+      impactItems: chosen.slice(0, 8).map(feedTitle),
+      confirmLabel: '取消订阅',
+      danger: true,
+      onConfirm: async () => {
+        let failed = 0
+        for (const f of chosen) await rssApi.removeFeed(f.id).catch(() => void failed++)
+        notify(failed ? `${failed} 个取消失败` : '已取消订阅', failed > 0)
+        setPicked(new Set())
+        onChanged()
+      },
+    })
+  return (
+    <Dialog
+      title="抓取失败的订阅"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="ui-btn ui-btn-danger mr-auto" disabled={!chosen.length || !!busy} onClick={remove}>
+            <Trash2 className="h-3.5 w-3.5" /> 取消订阅{chosen.length ? ` (${chosen.length})` : ''}
+          </button>
+          <button type="button" className="ui-btn" onClick={onClose}>
+            关闭
+          </button>
+          <button type="button" className="ui-btn ui-btn-primary" disabled={!feeds.length || !!busy} onClick={() => void retry(chosen.length ? chosen : feeds)}>
+            <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} /> {chosen.length ? '重试选中' : '全部重试'}
+          </button>
+        </>
+      }
+    >
+      {feeds.length === 0 ? (
+        <p className="py-6 text-center text-[13px] text-muted">没有抓取失败的订阅了。</p>
+      ) : (
+        <ul className="divide-y divide-hairline-soft rounded-md border border-hairline">
+          {feeds.map((f) => (
+            <li key={f.id}>
+              <label className="flex cursor-pointer items-start gap-2.5 px-3 py-2.5 hover:bg-surface">
+                <input
+                  type="checkbox"
+                  className="mt-1"
+                  checked={picked.has(f.id)}
+                  onChange={() =>
+                    setPicked((p) => {
+                      const n = new Set(p)
+                      if (!n.delete(f.id)) n.add(f.id)
+                      return n
+                    })
+                  }
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] text-ink">{feedTitle(f)}</span>
+                  <span className="block truncate font-mono text-[11px] text-muted-soft">{f.url}</span>
+                  <span className="mt-0.5 block break-words text-[12px] text-tone-error">
+                    连续失败 {f.error_count} 次：{f.last_error}
+                  </span>
+                </span>
+                {busy === f.id && <Loader2 className="mt-1 h-3.5 w-3.5 animate-spin text-muted" />}
+              </label>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Dialog>
+  )
+}
+
 /** Feed settings: title, folder, full-text strategy; refresh and unsubscribe. */
 export function FeedDialog({ feed, folders, onClose, onChanged, onRemoved }: { feed: Feed; folders: string[]; onClose: () => void; onChanged: () => void; onRemoved: () => void }) {
   const { notify, confirm } = useShell()
@@ -426,6 +509,18 @@ export function FeedDialog({ feed, folders, onClose, onChanged, onRemoved }: { f
       const r = await rssApi.refresh(feed.id)
       notify(r.failed ? '刷新失败，详见错误信息' : `已刷新，新文章 ${r.added} 篇`, r.failed > 0)
       onChanged()
+    } finally {
+      setRefreshing(false)
+    }
+  }
+  const backfill = async () => {
+    setRefreshing(true)
+    try {
+      const r = await rssApi.backfill(feed.id)
+      notify(r.failed ? '补抓失败，详见错误信息' : r.added ? `补抓到 ${r.added} 篇文章` : '没有更多可补抓的文章', r.failed > 0)
+      onChanged()
+    } catch (e: any) {
+      notify('补抓失败：' + e.message, true)
     } finally {
       setRefreshing(false)
     }
@@ -512,6 +607,12 @@ export function FeedDialog({ feed, folders, onClose, onChanged, onRemoved }: { f
           </span>
           <button type="button" className="inline-flex items-center gap-1 text-primary hover:underline" onClick={refresh} disabled={refreshing}>
             <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} /> 立即刷新
+          </button>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span>默认只收录保留天数以内发布的文章。</span>
+          <button type="button" className="shrink-0 text-primary hover:underline disabled:opacity-50" onClick={backfill} disabled={refreshing} title="不受保留天数限制，收录订阅里最新的 20 篇">
+            补抓历史文章
           </button>
         </div>
         {feed.last_error && <div className="text-tone-error">抓取失败（连续 {feed.error_count} 次）：{feed.last_error}</div>}

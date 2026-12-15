@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { BookmarkPlus, GraduationCap, Headphones, Languages, Layers, Lightbulb, Loader2, MessageSquareQuote, NotebookPen, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles, Video } from 'lucide-react'
+import { BookmarkPlus, GraduationCap, Headphones, Highlighter, Languages, Layers, Lightbulb, ListFilter, Loader2, MessageSquareQuote, NotebookPen, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles, StickyNote, Video } from 'lucide-react'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { PasteVideoDialog, VideoReader, type StudyDialogTab } from './VideoReader'
 import { ShellLayout } from '../../shell/Layout'
@@ -16,7 +16,13 @@ import { QuoteToNoteDialog } from './NoteTarget'
 import { BooksView } from './books/Shelf'
 import { canListenFromSelection, listenFromSelection } from './listen/article'
 import { CompanionPanel, SELECTION_PROMPTS, useSelectionToolbar, type SelectionAction } from './Companion'
-import { FeedDialog, FolderDialog, SubscribeDialog } from './dialogs'
+import { FailedFeedsDialog, FeedDialog, FolderDialog, SubscribeDialog } from './dialogs'
+import { searchReading } from './search'
+import { HighlightsView } from './HighlightsView'
+import { RulesDialog } from './RulesDialog'
+import { DigestDialog } from './DigestDialog'
+import { articleMarker } from './useArticleMarks'
+import { loadPen, Swatches } from './annotateUI'
 import { articleTitle, DEFAULT_RSS_SETTINGS, feedTitle, openArticle, parseSelection, quoteMarkdown, rssApi, selectionKey, videoApi, type Article, type ArticleDetail, type Feed, type ReadingVersion, type RSSSettings, type Selection, type VersionResult } from './api'
 
 /** Hooks other features (AI, notes) plug into the reader with. */
@@ -76,7 +82,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   const [refreshing, setRefreshing] = useState(false)
   const [settings, setSettings] = useState<RSSSettings>(DEFAULT_RSS_SETTINGS)
   const [dialog, setDialog] = useState<
-    { kind: 'subscribe' } | { kind: 'feed'; feed: Feed } | { kind: 'folder'; folder: string } | { kind: 'quote'; markdown: string; title: string } | null
+    { kind: 'subscribe' } | { kind: 'failed' } | { kind: 'rules'; feed?: Feed } | { kind: 'digest' } | { kind: 'feed'; feed: Feed } | { kind: 'folder'; folder: string } | { kind: 'quote'; markdown: string; title: string } | null
   >(null)
   const articleRef = useRef<ArticleDetail | null>(null)
   const [savingNote, setSavingNote] = useState(false)
@@ -100,6 +106,12 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   const collectOn = featureEnabled('collect')
   const selectionActions = useCallback(
     (_text: string): SelectionAction[] => [
+      ...(articleMarker()
+        ? [
+            { label: '划线', icon: Highlighter, run: (_t: string, range?: Range) => range && articleMarker()?.mark(range) },
+            { label: '批注', icon: StickyNote, run: (_t: string, range?: Range) => range && articleMarker()?.note(range) },
+          ]
+        : []),
       { label: '翻译', icon: Languages, run: (t) => askAI(t, SELECTION_PROMPTS.translate) },
       { label: '解释', icon: Lightbulb, run: (t) => askAI(t, SELECTION_PROMPTS.explain) },
       { label: '问 AI', icon: MessageSquareQuote, run: (t) => askAI(t) },
@@ -144,8 +156,20 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [askAI, collectOn, notify, plugins],
   )
-  const { attach, toolbar } = useSelectionToolbar(selectionActions)
+  const { attach, toolbar } = useSelectionToolbar(selectionActions, (range, done) =>
+    articleMarker() ? (
+      <div className="flex w-full justify-center py-0.5">
+        <Swatches value={loadPen().color} onPick={(c) => (articleMarker()?.mark(range, c), done())} />
+      </div>
+    ) : null,
+  )
   const activeIdRef = useRef('')
+  const companionSubject = useCallback(() => {
+    const a = articleRef.current
+    if (!a || a.id !== activeIdRef.current) return { title: '' }
+    const title = articleTitle(a)
+    return { title, source: `${a.url ? `[${title.replace(/[[\]]/g, '\\$&')}](${a.url})` : title}${a.feed_title ? ' · ' + a.feed_title : ''}` }
+  }, [])
   const totalRef = useRef(-1)
   const wide = useMediaQuery('(min-width: 1536px)')
   const listSeq = useRef(0)
@@ -167,7 +191,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   const lq = useMemo(() => ({ selection: sel, unreadOnly, q: query }), [sel, unreadOnly, query])
   const loadList = useCallback(async () => {
     const seq = ++listSeq.current
-    if (lq.selection.kind === 'books' || (lq.selection.kind === 'starred' && collectOn)) return
+    if (lq.selection.kind === 'books' || lq.selection.kind === 'highlights' || (lq.selection.kind === 'starred' && collectOn)) return
     setList((l) => ({ ...l, loading: true, error: undefined }))
     try {
       const r = await rssApi.articles(lq)
@@ -376,6 +400,8 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
         return '稍后查看'
       case 'books':
         return '书架'
+      case 'highlights':
+        return '划线'
       case 'folder':
         return sel.folder
       case 'feed': {
@@ -386,16 +412,24 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   }, [sel, feeds])
 
   const markAll = () => {
-    const newest = list.items?.[0]?.sort_at
+    const first = list.items?.[0]
+    // 稍后查看 is ordered by when articles were added, not by when they were published.
+    const newest = sel.kind === 'later' ? first?.later_at || first?.sort_at : first?.sort_at
     confirm({
-      title: `把「${listTitle}」全部标为已读？`,
+      title: query.trim() ? `把「${listTitle}」里搜索「${query.trim()}」的结果全部标为已读？` : `把「${listTitle}」全部标为已读？`,
       description: '只影响当前列表范围内、目前已经抓取到的文章。',
       confirmLabel: '全部标为已读',
       onConfirm: async () => {
         try {
-          const r = await rssApi.markRead(sel, newest)
-          notify(`已将 ${r.marked} 篇标为已读`)
-          setList((l) => ({ ...l, items: l.items?.map((a) => ({ ...a, read: true })) ?? null }))
+          const r = await rssApi.markRead(sel, newest, query)
+          const undo = () =>
+            rssApi.markUnread(r.ids || []).then(
+              () => (notify('已恢复为未读'), loadFeeds(), loadList()),
+              (e) => notify('撤销失败：' + e.message, true),
+            )
+          notify(`已将 ${r.marked} 篇标为已读`, r.ids?.length ? { onClick: () => void undo(), actionLabel: '撤销' } : undefined)
+          const done = r.ids && new Set(r.ids)
+          setList((l) => ({ ...l, items: l.items?.map((a) => (!done || done.has(a.id) ? { ...a, read: true } : a)) ?? null }))
           loadFeeds()
         } catch (e: any) {
           notify('操作失败：' + e.message, true)
@@ -421,7 +455,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
     if (!active) return
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e) || dialog || document.querySelector('[role="dialog"]')) return
-      if (selKindRef.current === 'books') return
+      if (selKindRef.current === 'books' || selKindRef.current === 'highlights') return
       const cur = list.items?.find((a) => a.id === activeId)
       switch (e.key) {
         case 'j':
@@ -484,23 +518,15 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
       { id: 'rss.videoSearch', category: '阅读', title: '搜索 YouTube 视频与频道', icon: Video, module: 'rss', run: () => setPasteVideoOpen('search') },
       { id: 'rss.study', category: '阅读', title: '转写学习：播客单集、音频或视频链接', icon: GraduationCap, module: 'rss', run: () => setPasteVideoOpen('podcast') },
       { id: 'rss.refresh', category: '阅读', title: '刷新所有订阅', icon: RefreshCw, module: 'rss', run: () => void refresh() },
+      { id: 'rss.digest', category: '阅读', title: '未读简报', icon: Newspaper, module: 'rss', run: () => setDialog({ kind: 'digest' }) },
+      { id: 'rss.rules', category: '阅读', title: '订阅规则', icon: ListFilter, module: 'rss', run: () => setDialog({ kind: 'rules' }) },
+      { id: 'rss.highlights', category: '阅读', title: '划线', icon: Highlighter, module: 'rss', run: () => void (window.location.hash = '#rss/highlights') },
       { id: 'rss.settings', category: '阅读', title: '阅读设置', icon: Settings2, module: 'rss', run: () => openPanelSettings(moduleSettingsTab('rss')) },
     ],
     [refresh, openPanelSettings],
   )
   useRegisterCommands('rss', commands)
-  useRegisterSearch('rss', async (query) => {
-    const list = await rssApi.search(query, 8)
-    return list.map((a) => ({
-      id: 'rss.' + a.id,
-      category: '阅读',
-      title: articleTitle(a),
-      sub: a.feed_title,
-      icon: Newspaper,
-      module: 'rss',
-      run: () => openArticle(a.id, 'all'),
-    }))
-  })
+  useRegisterSearch('rss', searchReading)
 
   activeIdRef.current = activeId
   if (!active) return null
@@ -530,6 +556,9 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
             closeSidebar()
           }}
           onEditFeed={(feed) => setDialog({ kind: 'feed', feed })}
+          onRules={() => setDialog({ kind: 'rules' })}
+          onDigest={() => setDialog({ kind: 'digest' })}
+          onShowFailed={() => setDialog({ kind: 'failed' })}
           onEditFolder={(folder) => setDialog({ kind: 'folder', folder })}
         />
       }
@@ -547,6 +576,8 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
     >
       {sel.kind === 'books' ? (
         <BooksView activeId={activeId} onOpen={setActiveId} />
+      ) : sel.kind === 'highlights' ? (
+        <HighlightsView />
       ) : (
       <div className="flex h-full">
         <div className={`h-full w-full shrink-0 xl:block xl:w-[360px] ${activeId ? 'hidden' : 'block'}`}>
@@ -588,7 +619,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
                 aside={
                   companion && wide ? (
                     <div className="h-full">
-                      <CompanionPanel articleId={activeId} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => openPanelSettings('ai')} />
+                      <CompanionPanel articleId={activeId} subject={companionSubject} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => openPanelSettings('ai')} />
                     </div>
                   ) : null
                 }
@@ -673,7 +704,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
                   {plugins?.aside}
                   {companion && wide && (
                     <div className="h-full">
-                      <CompanionPanel articleId={activeId} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => openPanelSettings('ai')} />
+                      <CompanionPanel articleId={activeId} subject={companionSubject} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => openPanelSettings('ai')} />
                     </div>
                   )}
                 </>
@@ -685,6 +716,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
                 plugins?.onBodyReady?.(el, a)
               }}
               onOpenAISettings={() => openPanelSettings('ai')}
+              onAsk={askAI}
               onDeleted={() => {
                 setActiveId('')
                 loadList()
@@ -703,7 +735,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
         <>
           <div aria-hidden className="fixed inset-0 z-30 bg-black/30" onClick={() => setCompanion(false)} />
           <div className="fixed inset-y-0 right-0 z-40 w-full max-w-[380px] shadow-2xl">
-            <CompanionPanel articleId={activeId} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => openPanelSettings('ai')} />
+            <CompanionPanel articleId={activeId} subject={companionSubject} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => openPanelSettings('ai')} />
           </div>
         </>
       )}
@@ -720,6 +752,18 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
             loadFeeds()
             loadList()
             setActiveId(aid)
+          }}
+        />
+      )}
+      {dialog?.kind === 'rules' && <RulesDialog feeds={feeds || []} folders={folders} feed={dialog.feed} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'digest' && <DigestDialog folders={folders} initialFolder={sel.kind === 'folder' ? sel.folder : ''} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'failed' && (
+        <FailedFeedsDialog
+          feeds={(feeds || []).filter((f) => f.last_error)}
+          onClose={() => setDialog(null)}
+          onChanged={() => {
+            loadFeeds()
+            loadList()
           }}
         />
       )}

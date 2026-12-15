@@ -33,6 +33,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/rss/articles/{id}/fulltext", m.handleFullText)
 	r.Get("/rss/articles/{id}/versions/{version}", m.handleVersion)
 	r.Post("/rss/mark-read", m.handleMarkRead)
+	r.Post("/rss/mark-unread", m.handleMarkUnread)
 	r.Get("/rss/discover", m.handleDiscover)
 	r.Get("/rss/qiaomu/sources", m.handleQiaomuSources)
 	r.Get("/rss/opml", m.handleExportOPML)
@@ -42,6 +43,7 @@ func (m *Module) Mount(r chi.Router) {
 	m.mountAI(r)
 	m.mountNotes(r)
 	m.mountVideo(r)
+	m.mountReading(r)
 }
 
 func decode(w http.ResponseWriter, r *http.Request, dest any) error {
@@ -166,7 +168,7 @@ func (m *Module) Subscribe(ctx context.Context, in subscribeReq) (*store.RSSFeed
 	if err != nil {
 		return nil, err
 	}
-	if _, err := m.st.UpsertRSSArticles(feed.ID, articles); err != nil {
+	if _, err := m.storeArticles(feed.ID, articles); err != nil {
 		res.Err = err
 	}
 	res.Next = time.Now().Add(time.Duration(m.settings().RefreshMinutes) * time.Minute)
@@ -248,6 +250,8 @@ func (m *Module) handleRenameFolder(w http.ResponseWriter, r *http.Request) {
 func (m *Module) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		FeedID string `json:"feed_id"`
+		// Backfill also brings in entries older than the retention (one feed only).
+		Backfill bool `json:"backfill"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in)
 	var feeds []store.RSSFeed
@@ -256,6 +260,10 @@ func (m *Module) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeStoreErr(w, err)
 			return
+		}
+		if in.Backfill {
+			// As if never fetched: no conditional request, and the newest entries are kept whatever their age.
+			f.ETag, f.LastModified, f.LastFetchedAt = "", "", nil
 		}
 		feeds = []store.RSSFeed{*f}
 	} else {
@@ -442,13 +450,14 @@ func (m *Module) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 		Folder  *string    `json:"folder"`
 		Starred bool       `json:"starred"`
 		Later   bool       `json:"later"`
+		Query   string     `json:"q"`
 		Before  *time.Time `json:"before"`
 	}
 	if err := decode(w, r, &in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	f := store.RSSFilter{FeedID: in.FeedID, Starred: in.Starred, Later: in.Later}
+	f := store.RSSFilter{FeedID: in.FeedID, Starred: in.Starred, Later: in.Later, Query: in.Query}
 	if in.Folder != nil {
 		f.Folder = *in.Folder
 		if f.Folder == "" {
@@ -458,13 +467,37 @@ func (m *Module) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 	if in.Before != nil {
 		f.BeforeAt = *in.Before
 	}
-	n, err := m.st.MarkRSSRead(f)
+	ids, err := m.st.MarkRSSRead(f)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
-	m.changed(fmt.Sprintf("%d 篇标为已读", n))
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"marked": n})
+	m.changed(fmt.Sprintf("%d 篇标为已读", len(ids)))
+	out := map[string]any{"marked": len(ids)}
+	if len(ids) <= maxUndoRead {
+		out["ids"] = ids
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// maxUndoRead is how many articles one "mark all read" can be undone for.
+const maxUndoRead = 5000
+
+// handleMarkUnread undoes a "mark all read".
+func (m *Module) handleMarkUnread(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		IDs []string `json:"ids"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil || len(in.IDs) > maxUndoRead {
+		httpx.WriteErr(w, http.StatusBadRequest, errors.New("请求格式错误"))
+		return
+	}
+	if err := m.st.SetRSSReadBulk(in.IDs, false); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	m.changed(fmt.Sprintf("%d 篇恢复为未读", len(in.IDs)))
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"restored": len(in.IDs)})
 }
 
 // handleVersion returns a reading version: original, translation or rewrite.

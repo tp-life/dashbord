@@ -277,7 +277,7 @@ func TestFilterByRetentionAndFetchFeedSkipsExpired(t *testing.T) {
 		{GUID: "old", PublishedAt: &old},
 		{GUID: "fresh", PublishedAt: &fresh},
 		{GUID: "nodate"},
-	}, 30*24*time.Hour)
+	}, 30*24*time.Hour, 0)
 	if len(filtered) != 2 || filtered[0].GUID != "fresh" || filtered[1].GUID != "nodate" {
 		t.Fatalf("filterByRetention unexpected result: %+v", filtered)
 	}
@@ -304,11 +304,119 @@ func TestFilterByRetentionAndFetchFeedSkipsExpired(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if added != 1 {
-		t.Fatalf("expected only 1 fresh article added, got %d", added)
+	// The first fetch keeps the latest entries whatever their age, so a quiet blog is not empty.
+	if added != 2 {
+		t.Fatalf("first fetch: expected 2 articles, got %d", added)
+	}
+	if _, err := st.MarkRSSRead(store.RSSFilter{FeedID: feed.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.PruneRSS(30 * 24 * time.Hour); err != nil || n != 1 {
+		t.Fatalf("prune: %v %d", err, n)
+	}
+	// Later fetches must not bring the pruned article back.
+	if feed, err = st.GetRSSFeed(feed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if added, err = m.fetchFeed(context.Background(), feed); err != nil || added != 0 {
+		t.Fatalf("second fetch: %v, %d added", err, added)
 	}
 	list, err := st.ListRSSArticles(store.RSSFilter{FeedID: feed.ID})
 	if err != nil || len(list) != 1 || list[0].GUID != "fresh-1" {
 		t.Fatalf("expected only fresh-1 stored, got err=%v list=%+v", err, list)
 	}
+}
+
+func TestSearchArticleBodies(t *testing.T) {
+	st := openStore(t)
+	f, err := st.CreateRSSFeed(store.RSSFeed{URL: "https://example.com/search.xml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(-time.Hour)
+	added, err := st.UpsertRSSArticles(f.ID, []store.RSSArticle{
+		{GUID: "1", Title: "甲", PublishedAt: &now, Content: `<p>量子<b>计算</b>的新进展 100%_done</p><img alt="x" src="secret.png">`},
+		{GUID: "2", Title: "乙", PublishedAt: &now, Content: "<p>普通内容</p>"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.IndexRSSBodies(10, searchText); err != nil || n != 2 {
+		t.Fatalf("index: %v %d", err, n)
+	}
+	if n, _ := st.IndexRSSBodies(10, searchText); n != 0 {
+		t.Fatalf("unchanged bodies were indexed again: %d", n)
+	}
+	search := func(q string) int {
+		t.Helper()
+		l, err := st.ListRSSArticles(store.RSSFilter{Query: q})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(l)
+	}
+	for q, want := range map[string]int{"新进展": 1, "量子计算": 1, "进展": 1, "内容": 1, "0%_": 1, `"`: 0, "secret": 0, "没有这个": 0} {
+		if got := search(q); got != want {
+			t.Errorf("search %q = %d, want %d", q, got, want)
+		}
+	}
+	// The extracted full text replaces the feed's body in the index.
+	time.Sleep(10 * time.Millisecond)
+	if err := st.SetRSSFullContent(added[1].ID, "<p>提取后的全文：银河系</p>", nil); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.IndexRSSBodies(10, searchText); err != nil || n != 1 {
+		t.Fatalf("reindex: %v %d", err, n)
+	}
+	if search("银河系") != 1 || search("普通内容") != 0 {
+		t.Fatal("index not updated")
+	}
+	// Deleting the feed drops its index rows.
+	if _, err := st.DeleteRSSFeed(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if search("新进展") != 0 {
+		t.Fatal("deleted article still found")
+	}
+}
+
+func TestRulesApplyToNewArticlesOnly(t *testing.T) {
+	st := openStore(t)
+	m := New(st)
+	f, err := st.CreateRSSFeed(store.RSSFeed{URL: "https://example.com/rules.xml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []store.RSSRule{
+		{Enabled: true, Pattern: "推广", Field: "any", Action: store.RuleActionRead},
+		{Enabled: true, Pattern: `^周报\s*\d+`, Match: "regex", Action: store.RuleActionLater},
+		{Enabled: false, Pattern: "普通", Action: store.RuleActionRead},
+	} {
+		if _, err := st.SaveRSSRule(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().Add(-time.Hour)
+	added, err := m.storeArticles(f.ID, []store.RSSArticle{
+		{GUID: "1", Title: "新品", PublishedAt: &now, Content: "<p>本文为<b>推</b>广</p>"},
+		{GUID: "2", Title: "周报 12 推广", PublishedAt: &now},
+		{GUID: "3", Title: "普通文章", PublishedAt: &now},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	for _, a := range added {
+		ids[a.GUID] = a.ID
+	}
+	check := func(guid string, read, later bool) {
+		t.Helper()
+		a, err := st.GetRSSArticle(ids[guid])
+		if err != nil || a.Read != read || a.Later != later {
+			t.Errorf("article %s: read=%v later=%v (%v), want %v %v", guid, a.Read, a.Later, err, read, later)
+		}
+	}
+	check("1", true, false)
+	check("2", false, true) // both match: wanting to read it wins
+	check("3", false, false)
 }

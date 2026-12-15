@@ -51,7 +51,7 @@ func openCacheDB(cachePath string) (*sql.DB, error) {
 		_, _ = db.Exec(`PRAGMA journal_mode = WAL`)
 	}
 
-	schema := `
+	schema := rssFTSSchema + rssDigestSchema + `
 CREATE TABLE IF NOT EXISTS rss_article_bodies (
 	article_id TEXT PRIMARY KEY,
 	content_gz BLOB NOT NULL DEFAULT x'',

@@ -685,6 +685,7 @@ func (s *Store) RenameRSSFolder(from, to string) (int, error) {
 		for _, fk := range affected {
 			s.RecordSyncChange(SyncModRSS, "feed", RSSFeedSyncID(fk.kind, fk.url), false)
 		}
+		s.renameRuleFolder(fromTrim, to)
 	}
 	return int(n), nil
 }
@@ -722,6 +723,9 @@ func (s *Store) DeleteRSSFeed(id string) (int, error) {
 }
 
 func (s *Store) deleteRSSCacheArticles(ids []string) {
+	for _, id := range ids {
+		_ = s.DeleteReadingChat(RSSChatSubject(id))
+	}
 	if s.cacheDB == nil || len(ids) == 0 {
 		return
 	}
@@ -742,6 +746,8 @@ func (s *Store) deleteRSSCacheArticles(ids []string) {
 			args[j] = id
 		}
 		_, _ = tx.Exec(`DELETE FROM rss_article_bodies WHERE article_id IN (`+ph+`)`, args...)
+		_, _ = tx.Exec(`DELETE FROM rss_article_fts WHERE rowid IN (SELECT id FROM rss_article_fts_ids WHERE article_id IN (`+ph+`))`, args...)
+		_, _ = tx.Exec(`DELETE FROM rss_article_fts_ids WHERE article_id IN (`+ph+`)`, args...)
 		_, _ = tx.Exec(`DELETE FROM rss_article_ai WHERE article_id IN (`+ph+`)`, args...)
 	}
 	_ = tx.Commit()
@@ -920,10 +926,9 @@ func nullTime(t *time.Time) any {
 	return *t
 }
 
-// ListRSSArticles returns articles (without content) matching f, newest first.
-func (s *Store) ListRSSArticles(f RSSFilter) ([]RSSArticle, error) {
-	var where []string
-	var args []any
+// rssFilterSQL is the WHERE conditions (over rss_articles a JOIN rss_feeds f) and the order column of
+// f, without its cursor. Listing and "mark all read" share it, so what is marked is what is listed.
+func (s *Store) rssFilterSQL(f RSSFilter) (where []string, args []any, orderCol string) {
 	if f.FeedID != "" {
 		where = append(where, `a.feed_id=?`)
 		args = append(args, f.FeedID)
@@ -944,14 +949,25 @@ func (s *Store) ListRSSArticles(f RSSFilter) ([]RSSArticle, error) {
 		where = append(where, `a.later=1`)
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
-		where = append(where, `(a.title LIKE ? ESCAPE '\' OR a.title_zh LIKE ? ESCAPE '\' OR a.summary LIKE ? ESCAPE '\' OR a.author LIKE ? ESCAPE '\')`)
+		cond := `a.title LIKE ? ESCAPE '\' OR a.title_zh LIKE ? ESCAPE '\' OR a.summary LIKE ? ESCAPE '\' OR a.author LIKE ? ESCAPE '\'`
 		l := likeArg(q)
 		args = append(args, l, l, l, l)
+		if ids := s.searchRSSBodies(q); len(ids) > 0 {
+			cond += ` OR a.id IN (` + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + `)`
+			args = append(args, ids...)
+		}
+		where = append(where, `(`+cond+`)`)
 	}
-	orderCol := `a.sort_at`
+	orderCol = `a.sort_at`
 	if f.Later {
 		orderCol = `COALESCE(a.later_at, a.sort_at)`
 	}
+	return where, args, orderCol
+}
+
+// ListRSSArticles returns articles (without content) matching f, newest first.
+func (s *Store) ListRSSArticles(f RSSFilter) ([]RSSArticle, error) {
+	where, args, orderCol := s.rssFilterSQL(f)
 	if !f.BeforeAt.IsZero() {
 		where = append(where, `(`+orderCol+` < ? OR (`+orderCol+` = ? AND a.id < ?))`)
 		args = append(args, f.BeforeAt.UTC(), f.BeforeAt.UTC(), f.BeforeID)
@@ -1090,52 +1106,67 @@ func (s *Store) syncStarredSnapshotFromCache(id string) {
 	`, id, cGz, fGz, time.Now().UTC())
 }
 
-// MarkRSSRead marks every unread article matching f (feed / folder / starred / before) as read.
-func (s *Store) MarkRSSRead(f RSSFilter) (int, error) {
-	where := []string{`read=0`}
-	var args []any
-	if f.FeedID != "" {
-		where = append(where, `feed_id=?`)
-		args = append(args, f.FeedID)
-	}
-	if f.Folder == FolderNone {
-		where = append(where, `feed_id IN (SELECT id FROM rss_feeds WHERE folder='')`)
-	} else if f.Folder != "" {
-		where = append(where, `feed_id IN (SELECT id FROM rss_feeds WHERE folder=?)`)
-		args = append(args, f.Folder)
-	}
-	if f.Starred {
-		where = append(where, `starred=1`)
-	}
-	if f.Later {
-		where = append(where, `later=1`)
-	}
+// MarkRSSRead marks every unread article matching f as read and returns their IDs (for undo).
+// BeforeAt is inclusive here and compares the view's own order column (later_at for 稍后查看).
+func (s *Store) MarkRSSRead(f RSSFilter) ([]string, error) {
+	where, args, orderCol := s.rssFilterSQL(f)
+	where = append(where, `a.read=0`)
 	if !f.BeforeAt.IsZero() {
-		where = append(where, `sort_at <= ?`)
+		where = append(where, orderCol+` <= ?`)
 		args = append(args, f.BeforeAt.UTC())
 	}
-	type artKey struct{ kind, url, guid string }
-	var affected []artKey
-	if rows, qerr := s.db.Query(`SELECT f.kind, f.url, a.guid FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id WHERE `+strings.Join(where, ` AND `), args...); qerr == nil {
+	rows, err := s.db.Query(`SELECT a.id FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id WHERE `+strings.Join(where, ` AND `), args...)
+	if err != nil {
+		return nil, err
+	}
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ids, s.SetRSSReadBulk(ids, true)
+}
+
+// SetRSSReadBulk sets the read flag of many articles; unknown IDs are ignored.
+func (s *Store) SetRSSReadBulk(ids []string, read bool) error {
+	const chunk = 500
+	for len(ids) > 0 {
+		part := ids[:min(chunk, len(ids))]
+		ids = ids[len(part):]
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")
+		args := make([]any, 0, len(part)+1)
+		args = append(args, read)
+		for _, id := range part {
+			args = append(args, id)
+		}
+		if _, err := s.db.Exec(`UPDATE rss_articles SET read=? WHERE id IN (`+marks+`)`, args...); err != nil {
+			return err
+		}
+		rows, err := s.db.Query(`SELECT f.kind, f.url, a.guid FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id WHERE a.guid<>'' AND a.id IN (`+marks+`)`, args[1:]...)
+		if err != nil {
+			return err
+		}
+		var keys []string
 		for rows.Next() {
-			var ak artKey
-			if rows.Scan(&ak.kind, &ak.url, &ak.guid) == nil && ak.guid != "" {
-				affected = append(affected, ak)
+			var kind, url, guid string
+			if rows.Scan(&kind, &url, &guid) == nil {
+				keys = append(keys, RSSArticleSyncID(kind, url, guid))
 			}
 		}
-		_ = rows.Close()
-	}
-	res, err := s.db.Exec(`UPDATE rss_articles SET read=1 WHERE `+strings.Join(where, ` AND `), args...)
-	if err != nil {
-		return 0, err
-	}
-	n, _ := res.RowsAffected()
-	if n > 0 {
-		for _, ak := range affected {
-			s.RecordSyncChange(SyncModRSS, "article_state", RSSArticleSyncID(ak.kind, ak.url, ak.guid), false)
+		rows.Close()
+		for _, k := range keys {
+			s.RecordSyncChange(SyncModRSS, "article_state", k, false)
 		}
 	}
-	return int(n), nil
+	return nil
 }
 
 // SetRSSFullContent stores the extracted article (or why extraction failed) in cache.db.
@@ -1221,6 +1252,7 @@ func (s *Store) PruneRSS(retention time.Duration) (int, error) {
 
 	// Articles collected into 收藏 (rss:<natural id> sources) are kept like starred ones.
 	keepSQL, keepArgs := s.collectedRSSArticleFilter()
+	keepSQL += rssAnnotatedKeep
 
 	var n1 int64
 	if retention > 0 {
@@ -1265,7 +1297,7 @@ func (s *Store) pruneOrphanedRSSCache() int {
 	if s.cacheDB == nil {
 		return 0
 	}
-	crows, err := s.cacheDB.Query(`SELECT article_id FROM rss_article_bodies UNION SELECT article_id FROM rss_article_ai`)
+	crows, err := s.cacheDB.Query(`SELECT article_id FROM rss_article_bodies UNION SELECT article_id FROM rss_article_ai UNION SELECT article_id FROM rss_article_fts_ids`)
 	if err != nil {
 		return 0
 	}

@@ -65,8 +65,8 @@ func TestRSSFeedsAndArticles(t *testing.T) {
 	if l, _ := st.ListRSSArticles(store.RSSFilter{Folder: "技术", Query: "改"}); len(l) != 1 {
 		t.Fatal("folder + query")
 	}
-	if n, _ := st.MarkRSSRead(store.RSSFilter{FeedID: f.ID}); n != 2 {
-		t.Fatalf("mark read %d", n)
+	if ids, _ := st.MarkRSSRead(store.RSSFilter{FeedID: f.ID}); len(ids) != 2 {
+		t.Fatalf("mark read %v", ids)
 	}
 	// Read + old + unstarred goes; starred stays.
 	if n, err := st.PruneRSS(time.Hour); err != nil || n != 0 {
@@ -388,5 +388,42 @@ func TestRSSPruneFeedCapKeepsUnreadAndPrunesRead(t *testing.T) {
 		if _, err := st.GetRSSArticle(added[i].ID); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("excess read article %d should be pruned, got err=%v", i, err)
 		}
+	}
+}
+
+func TestMarkReadMatchesTheListAndUndo(t *testing.T) {
+	st := openTestStore(t)
+	f, err := st.CreateRSSFeed(store.RSSFeed{URL: "https://example.com/mark.xml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	older, newer := time.Now().Add(-72*time.Hour), time.Now().Add(-time.Hour)
+	added, err := st.UpsertRSSArticles(f.ID, []store.RSSArticle{
+		{GUID: "1", Title: "Go 发布", PublishedAt: &older},
+		{GUID: "2", Title: "Rust 发布", PublishedAt: &newer},
+	})
+	if err != nil || len(added) != 2 {
+		t.Fatalf("upsert: %v %d", err, len(added))
+	}
+	// A search narrows what is marked.
+	ids, err := st.MarkRSSRead(store.RSSFilter{Query: "Go"})
+	if err != nil || len(ids) != 1 || ids[0] != added[0].ID {
+		t.Fatalf("search scope: %v %v", err, ids)
+	}
+	if err := st.SetRSSReadBulk(ids, false); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := st.ListRSSArticles(store.RSSFilter{Unread: true}); len(l) != 2 {
+		t.Fatalf("undo: %d unread", len(l))
+	}
+	// 稍后查看: the first row is the last one added, here the older article; both must be marked.
+	for _, id := range []string{added[1].ID, added[0].ID} {
+		if err := st.SetRSSArticleFlags(id, nil, nil, ptr(true)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l, _ := st.ListRSSArticles(store.RSSFilter{Later: true})
+	if ids, _ := st.MarkRSSRead(store.RSSFilter{Later: true, BeforeAt: *l[0].LaterAt}); len(ids) != 2 {
+		t.Fatalf("later: marked %d", len(ids))
 	}
 }

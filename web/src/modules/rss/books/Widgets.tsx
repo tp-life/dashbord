@@ -70,7 +70,7 @@ export function BooksReadingWidget({ active }: { active: boolean }) {
               <li key={b.id}>
                 <button type="button" onClick={() => openBook(b.id)} className="flex w-full min-w-0 items-center gap-3 px-4 py-2 text-left hover:bg-surface" title="继续阅读">
                   <span className="h-12 w-8 shrink-0 overflow-hidden rounded-sm bg-surface-strong shadow-sm ring-1 ring-black/5">
-                    {b.cover ? <img src={b.cover} alt="" className="h-full w-full object-cover" /> : <BookOpen className="m-2 h-4 w-4 text-muted-soft" />}
+                    {b.cover_url ? <img src={b.cover_url} alt="" className="h-full w-full object-cover" /> : <BookOpen className="m-2 h-4 w-4 text-muted-soft" />}
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] text-ink">{b.title}</span>

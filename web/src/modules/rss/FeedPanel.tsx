@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { AlertCircle, Bookmark, ChevronRight, Inbox, Layers, Library, MoreHorizontal, Sparkles, Star, Video, Webhook } from 'lucide-react'
+import { AlertCircle, Bookmark, ChevronRight, Highlighter, Inbox, Layers, Library, ListFilter, MoreHorizontal, Newspaper, Sparkles, Star, Video, Webhook } from 'lucide-react'
 import { useViewLater } from '../../shell/later'
 import { feedTitle, selectionKey, type Feed, type Selection } from './api'
 
@@ -51,12 +51,18 @@ export function FeedPanel({
   onSelect,
   onEditFeed,
   onEditFolder,
+  onShowFailed,
+  onRules,
+  onDigest,
 }: {
   feeds: Feed[] | null
   selection: Selection
   onSelect: (s: Selection) => void
   onEditFeed: (f: Feed) => void
   onEditFolder: (folder: string) => void
+  onShowFailed: () => void
+  onRules: () => void
+  onDigest: () => void
 }) {
   const [closed, toggle] = useFolderOpen()
   const { count: laterCount } = useViewLater()
@@ -142,6 +148,7 @@ export function FeedPanel({
 
   const folders = [...groups.keys()].filter((k) => k).sort((a, b) => a.localeCompare(b, 'zh'))
   const loose = groups.get('') || []
+  const failed = (feeds || []).filter((f) => f.last_error).length
 
   return (
     <div className="space-y-0.5">
@@ -150,6 +157,13 @@ export function FeedPanel({
       {smart({ kind: 'all' }, '全部文章', Layers)}
       {smart({ kind: 'starred' }, '收藏', Star)}
       {smart({ kind: 'books' }, '书架', Library)}
+      {smart({ kind: 'highlights' }, '划线', Highlighter)}
+      {!!feeds?.length && (
+        <button type="button" onClick={onDigest} className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-body hover:bg-surface-strong/60">
+          <Newspaper className="h-4 w-4 shrink-0 text-muted" strokeWidth={1.8} />
+          未读简报
+        </button>
+      )}
       {feeds === null ? (
         <div className="space-y-2 px-2 pt-4">
           <div className="ui-skeleton h-4 w-3/4" />
@@ -159,7 +173,17 @@ export function FeedPanel({
         <div className="px-2 pt-4 text-[12px] leading-relaxed text-muted-soft">还没有订阅。点上面的「添加订阅」，可以输入地址、从目录里挑，或者导入 OPML。</div>
       ) : (
         <>
-          <div className="ui-eyebrow px-2 pb-1 pt-4">订阅</div>
+          <div className="flex items-center justify-between pb-1 pl-2 pr-1 pt-4">
+            <span className="ui-eyebrow">订阅</span>
+            <button type="button" onClick={onRules} title="订阅规则：自动静音或加入稍后查看" className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11px] text-muted hover:bg-surface-strong hover:text-ink">
+              <ListFilter className="h-3 w-3" /> 规则
+            </button>
+          </div>
+          {failed > 0 && (
+            <button type="button" onClick={onShowFailed} className="mb-1 flex w-full items-center gap-1.5 rounded-md bg-tone-warn-soft px-2 py-1.5 text-left text-[12px] text-tone-warn hover:underline">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" /> {failed} 个订阅抓取失败
+            </button>
+          )}
           {folders.map((k) => folderBlock(k, groups.get(k)!))}
           {loose.map((f) => feedRow(f, false))}
         </>

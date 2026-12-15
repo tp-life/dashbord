@@ -12,6 +12,7 @@ import { useFeatures } from '../../shell/features'
 import { useLiveEvent } from '../../shell/live'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { articleFragment } from '../rss/articleHtml'
+import { locate, selectionAnchor, textIndex, type TextAnchor } from '../rss/textAnchor'
 import { CompanionPanel, SELECTION_PROMPTS, useSelectionToolbar, type SelectionAction } from '../rss/Companion'
 import { rssApi } from '../rss/api'
 import { renderMarkdown } from '../notes/markdown'
@@ -24,40 +25,12 @@ const VERSION_LABEL: Record<Version, string> = { original: '原文', translation
 const SIZES = [15, 17, 19]
 const WIDTHS = { narrow: 'max-w-[600px]', normal: 'max-w-[720px]', wide: 'max-w-[920px]' } as const
 const MARK_BG: Record<string, string> = { yellow: 'rgba(250,204,21,.42)', green: 'rgba(74,222,128,.38)', blue: 'rgba(96,165,250,.38)', purple: 'rgba(192,132,252,.38)' }
-const CONTEXT = 32
 
-interface Anchor {
-  exact: string
-  prefix?: string
-  suffix?: string
-  color?: string
-}
+type Anchor = TextAnchor & { color?: string }
 
-const norm = (s: string) => s.replace(/\s+/g, ' ')
 const anchorOf = (it: CollectItem): Anchor | null => {
   const h = it.meta?.highlight
   return h && typeof h === 'object' && typeof h.exact === 'string' && h.exact ? (h as Anchor) : null
-}
-
-/** Text nodes of root with a whitespace-collapsed index: norm[i] came from nodes[map[i].n] at map[i].o. */
-function textIndex(root: HTMLElement) {
-  const nodes: Text[] = []
-  const map: { n: number; o: number }[] = []
-  let text = ''
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
-  let space = true
-  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-    const v = node.nodeValue || ''
-    const ni = nodes.push(node) - 1
-    for (let o = 0; o < v.length; o++) {
-      const ws = /\s/.test(v[o])
-      if (ws && space) continue
-      text += ws ? ' ' : v[o]
-      map.push({ n: ni, o })
-      space = ws
-    }
-  }
-  return { nodes, map, text }
 }
 
 /** Wraps the [start, end) slice of the index in <mark> elements (one per text node). */
@@ -92,39 +65,9 @@ function applyHighlights(root: HTMLElement, items: CollectItem[]) {
     const h = anchorOf(it)
     if (!h) continue
     const ix = textIndex(root)
-    const exact = norm(h.exact).trim()
-    let best = -1
-    let bestScore = -1
-    for (let i = ix.text.indexOf(exact); i >= 0; i = ix.text.indexOf(exact, i + 1)) {
-      const before = ix.text.slice(Math.max(0, i - CONTEXT * 2), i)
-      const after = ix.text.slice(i + exact.length, i + exact.length + CONTEXT * 2)
-      let score = 0
-      if (h.prefix && before.trimEnd().endsWith(norm(h.prefix).trim().slice(-12))) score += 2
-      if (h.suffix && after.trimStart().startsWith(norm(h.suffix).trim().slice(0, 12))) score += 2
-      if (score > bestScore) {
-        best = i
-        bestScore = score
-      }
-    }
-    if (best >= 0) wrap(ix, best, best + exact.length, it.id, h.color || 'yellow')
+    const at = locate(ix, h)
+    if (at) wrap(ix, at[0], at[1], it.id, h.color || 'yellow')
   }
-}
-
-/** Anchor of the current selection inside root (exact text with normalized prefix / suffix). */
-function selectionAnchor(root: HTMLElement): Anchor | null {
-  const s = window.getSelection()
-  if (!s || !s.rangeCount) return null
-  const range = s.getRangeAt(0)
-  if (!root.contains(range.commonAncestorContainer)) return null
-  const exact = String(range).trim().slice(0, 2000)
-  if (!exact) return null
-  const pre = document.createRange()
-  pre.selectNodeContents(root)
-  pre.setEnd(range.startContainer, range.startOffset)
-  const post = document.createRange()
-  post.selectNodeContents(root)
-  post.setStart(range.endContainer, range.endOffset)
-  return { exact, prefix: norm(String(pre)).slice(-CONTEXT), suffix: norm(String(post)).slice(0, CONTEXT), color: 'yellow' }
 }
 
 export function SnapshotReader({ item, onClose }: { item: CollectItem; onClose: () => void }) {
@@ -239,7 +182,8 @@ export function SnapshotReader({ item, onClose }: { item: CollectItem; onClose: 
 
   const highlight = async () => {
     const el = body.current
-    const a = el && selectionAnchor(el)
+    const at = el && selectionAnchor(el)
+    const a: Anchor | null = at ? { ...at, color: 'yellow' } : null
     if (!a) return
     try {
       await collectApi.create({

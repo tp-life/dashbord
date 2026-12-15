@@ -108,7 +108,7 @@ export const DEFAULT_RSS_SETTINGS: RSSSettings = {
 }
 
 /** What the article list shows: a smart view, a folder or one feed. */
-export type Selection = { kind: 'all' | 'unread' | 'starred' | 'later' | 'books' } | { kind: 'folder'; folder: string } | { kind: 'feed'; id: string }
+export type Selection = { kind: 'all' | 'unread' | 'starred' | 'later' | 'books' | 'highlights' } | { kind: 'folder'; folder: string } | { kind: 'feed'; id: string }
 
 export function selectionKey(s: Selection): string {
   switch (s.kind) {
@@ -124,7 +124,7 @@ export function selectionKey(s: Selection): string {
 export function parseSelection(v: string): Selection {
   if (v.startsWith('feed:')) return { kind: 'feed', id: v.slice(5) }
   if (v.startsWith('folder:')) return { kind: 'folder', folder: decodeURIComponent(v.slice(7)) }
-  if (v === 'all' || v === 'starred' || v === 'later' || v === 'books') return { kind: v }
+  if (v === 'all' || v === 'starred' || v === 'later' || v === 'books' || v === 'highlights') return { kind: v }
   return { kind: 'unread' }
 }
 
@@ -154,6 +154,8 @@ export const rssApi = {
   updateFeed: (id: string, patch: { title?: string; folder?: string; full_text?: FullTextMode }) => api<Feed>(`/api/rss/feeds/${id}`, { method: 'PUT', body: JSON.stringify(patch) }),
   removeFeed: (id: string) => api<{ articles: number }>(`/api/rss/feeds/${id}`, { method: 'DELETE' }),
   renameFolder: (from: string, to: string) => api<{ feeds: number }>('/api/rss/folders', { method: 'PUT', body: JSON.stringify({ from, to }) }),
+  /** Fetch one feed again, keeping its latest entries even when older than the retention. */
+  backfill: (feedId: string) => api<{ added: number; failed: number }>('/api/rss/refresh', { method: 'POST', body: JSON.stringify({ feed_id: feedId, backfill: true }) }),
   refresh: (feedId?: string) => api<{ feeds: number; added: number; failed: number }>('/api/rss/refresh', { method: 'POST', body: JSON.stringify({ feed_id: feedId || '' }) }),
   articles: (lq: ListQuery, before?: string, limit = 50) =>
     api<{ articles: Article[]; next: string }>(`/api/rss/articles?${listParams(lq, before)}&limit=${limit}`),
@@ -169,15 +171,18 @@ export const rssApi = {
   setState: (id: string, s: { read?: boolean; starred?: boolean; later?: boolean }) => api(`/api/rss/articles/${id}`, { method: 'PUT', body: JSON.stringify(s) }),
   fullText: (id: string) => api<{ body: string }>(`/api/rss/articles/${id}/fulltext`, { method: 'POST' }),
   version: (id: string, v: ReadingVersion) => api<VersionResult>(`/api/rss/articles/${id}/versions/${v}`),
-  markRead: (s: Selection, before?: string) => {
+  /** Marks what the list shows (selection + search) up to `before`; ids allow undoing it. */
+  markRead: (s: Selection, before?: string, q = '') => {
     const body: Record<string, unknown> = {}
     if (s.kind === 'feed') body.feed_id = s.id
     if (s.kind === 'folder') body.folder = s.folder
     if (s.kind === 'starred') body.starred = true
     if (s.kind === 'later') body.later = true
+    if (q.trim()) body.q = q.trim()
     if (before) body.before = before
-    return api<{ marked: number }>('/api/rss/mark-read', { method: 'POST', body: JSON.stringify(body) })
+    return api<{ marked: number; ids?: string[] }>('/api/rss/mark-read', { method: 'POST', body: JSON.stringify(body) })
   },
+  markUnread: (ids: string[]) => api<{ restored: number }>('/api/rss/mark-unread', { method: 'POST', body: JSON.stringify({ ids }) }),
   discover: (q: string, tag: string) =>
     api<{ items: CatalogItem[]; total: number; tags: { tag: string; count: number }[] }>(`/api/rss/discover?q=${encodeURIComponent(q)}&tag=${encodeURIComponent(tag)}`),
   qiaomuSources: (force = false) => api<{ sources: QiaomuSource[] }>(`/api/rss/qiaomu/sources${force ? '?force=1' : ''}`).then((r) => r.sources),

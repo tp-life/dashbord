@@ -15,6 +15,7 @@ const rssReadSyncWindow = 30 * 24 * time.Hour
 // RSSAdapter syncs feeds (by natural key), reader settings, starred article snapshots,
 // view-later queue items (articles/podcasts/videos), 30-day read states, and pushed articles
 // ("push_item": metadata + body of push-feed articles, which cannot be re-fetched from a source).
+// Article highlights ("annotation") and subscription rules ("rule") sync by their UUID.
 // API tokens used to push are machine-bound and never synced.
 // Regular unstarred HTML bodies and AI caches are strictly excluded.
 // Read, Starred, and Later flags track independent field HLCs so offline concurrent edits never clobber each other!
@@ -145,6 +146,23 @@ func (a *RSSAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]syncer
 		})
 	}
 
+	anns, err := a.st.ListRSSAnnotationsForSync()
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range anns {
+		raw, h := marshalAndHash(store.RSSAnnotationSyncFrom(x))
+		out = append(out, syncer.ChangeRecord{EntityType: "annotation", EntityID: x.ID, Hash: h, Payload: raw})
+	}
+	rules, err := a.st.ListRSSRules()
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range rules {
+		raw, h := marshalAndHash(store.RSSRuleSyncFrom(x))
+		out = append(out, syncer.ChangeRecord{EntityType: "rule", EntityID: x.ID, Hash: h, Payload: raw})
+	}
+
 	if cfg, err := a.st.GetRSSSettings(); err == nil {
 		raw, _ := json.Marshal(cfg)
 		h, _ := syncer.CanonicalHash(cfg)
@@ -173,6 +191,62 @@ func (a *RSSAdapter) ExportEntity(_ context.Context, entityType, entityID string
 
 func (a *RSSAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
 	switch rec.EntityType {
+	case "annotation":
+		var p store.RSSAnnotationSync
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+		}
+		label := func(exact string) string { return "文章划线「" + shortLabel(exact) + "」" }
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModRSS, EntityType: rec.EntityType, Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetRSSAnnotation(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				raw, h := marshalAndHash(store.RSSAnnotationSyncFrom(*cur))
+				return true, h, raw, label(cur.Exact), nil
+			},
+			RemoteLabel: func() string { return label(p.Exact) },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertRSSAnnotation(rec.EntityID, p)
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteRSSAnnotation(rec.EntityID) },
+		})
+	case "rule":
+		var p store.RSSRuleSync
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+		}
+		label := func(pattern string) string { return "订阅规则「" + shortLabel(pattern) + "」" }
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModRSS, EntityType: rec.EntityType, Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, err := a.st.GetRSSRule(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				raw, h := marshalAndHash(store.RSSRuleSyncFrom(*cur))
+				return true, h, raw, label(cur.Pattern), nil
+			},
+			RemoteLabel: func() string { return label(p.Pattern) },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertRSSRule(rec.EntityID, p)
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteRSSRule(rec.EntityID) },
+		})
 	case "settings":
 		var cfg store.RSSSettings
 		if !rec.Deleted {
@@ -438,8 +512,46 @@ func (a *RSSAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, bas
 	return syncer.ApplyResult{Applied: false}, nil
 }
 
+func shortLabel(s string) string {
+	if r := []rune(s); len(r) > 20 {
+		return string(r[:20]) + "…"
+	}
+	return s
+}
+
+// writeReadingEntity stores an annotation or rule payload without emitting to the outbox.
+func (a *RSSAdapter) writeReadingEntity(entityType, entityID string, payload json.RawMessage) error {
+	if entityType == "rule" {
+		var p store.RSSRuleSync
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		return a.st.SyncUpsertRSSRule(entityID, p)
+	}
+	var p store.RSSAnnotationSync
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return err
+	}
+	return a.st.SyncUpsertRSSAnnotation(entityID, p)
+}
+
 func (a *RSSAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
 	switch entityType {
+	case "annotation", "rule":
+		var err error
+		switch {
+		case !deleted:
+			err = a.writeReadingEntity(entityType, entityID, payload)
+		case entityType == "rule":
+			err = a.st.SyncDeleteRSSRule(entityID)
+		default:
+			err = a.st.SyncDeleteRSSAnnotation(entityID)
+		}
+		if err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModRSS, entityType, entityID, deleted)
+		return nil
 	case "settings":
 		var cfg store.RSSSettings
 		if err := json.Unmarshal(payload, &cfg); err != nil {
@@ -568,6 +680,17 @@ func (a *RSSAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeR
 		} else {
 			res.Skipped++
 		}
+	}
+	for _, rec := range records {
+		if rec.Deleted || (rec.EntityType != "annotation" && rec.EntityType != "rule") {
+			continue
+		}
+		if err := a.writeReadingEntity(rec.EntityType, rec.EntityID, rec.Payload); err != nil {
+			res.Skipped++
+			res.Warnings = append(res.Warnings, rec.EntityType+"/"+rec.EntityID+": "+err.Error())
+			continue
+		}
+		res.Restored++
 	}
 	for _, rec := range records {
 		if rec.Deleted || rec.EntityType != "article_state" {

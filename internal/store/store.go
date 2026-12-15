@@ -315,6 +315,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateRSSPush(); err != nil {
 		return err
 	}
+	if err := s.migrateReading(); err != nil {
+		return err
+	}
 	if err := s.migrateAPITokens(); err != nil {
 		return err
 	}

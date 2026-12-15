@@ -36,6 +36,7 @@ import { useLiveEvent } from '../../../shell/live'
 import { copyText, COPY_FAILED } from '../../../ui/clipboard'
 import { GenerateCardsModal } from '../../../components/GenerateCardsModal'
 import { CompanionPanel, SELECTION_PROMPTS } from '../Companion'
+import { AnnotationEditor, Floating, loadPen, NoteEditor, savePen, StylePicker, Swatches, ToolBtn } from '../annotateUI'
 import { QuoteToNoteDialog } from '../NoteTarget'
 import { collectApi, openCollectItem } from '../../collect/api'
 import { openNote } from '../../notes/api'
@@ -51,14 +52,20 @@ import {
   type Book,
   type BookAnnotation,
   type BookProgress,
+  onBookJump,
+  takeBookJump,
 } from './api'
 import { coverDataURL, DEFAULT_TYPOGRAPHY, THEMES, type BookFont, type Loc, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
+import type { TapSide } from './tap'
 import { RemoteFile } from './remoteFile'
 import { ListenBar, ListenButton } from '../listen/ListenBar'
 import { narrator, takeListenRequest } from '../listen/narrator'
 
+const ON_OFF: ['on' | 'off', string][] = [
+  ['on', '开'],
+  ['off', '关'],
+]
 const TYPO_KEY = 'dashbord_books_typography'
-const STYLE_KEY = 'dashbord_books_style'
 const BOOK_QUICK = [
   { label: '本章要点', prompt: '用几条要点概括当前这一章（这部分内容）。' },
   { label: '核心论证', prompt: '这部分的核心观点和论证思路是什么？' },
@@ -75,124 +82,8 @@ function loadTypography(): Typography {
   }
 }
 
-const loadStyle = (): { color: AnnColor; style: AnnStyle } => {
-  try {
-    return { color: 'yellow', style: 'highlight', ...JSON.parse(localStorage.getItem(STYLE_KEY) || '{}') }
-  } catch {
-    return { color: 'yellow', style: 'highlight' }
-  }
-}
-
 type Panel = 'toc' | 'notes' | 'search' | null
 type NotesFilter = 'all' | 'notes' | 'bookmarks' | AnnColor
-
-function Swatches({ value, onPick }: { value?: string; onPick: (c: AnnColor) => void }) {
-  return (
-    <div className="flex items-center gap-1 px-1">
-      {ANN_COLORS.map((c) => (
-        <button
-          key={c.id}
-          type="button"
-          title={`${c.label}色`}
-          aria-label={`${c.label}色`}
-          onClick={() => onPick(c.id)}
-          className={`h-5 w-5 rounded-full border-2 transition-transform hover:scale-110 ${value === c.id ? 'border-ink' : 'border-transparent'}`}
-          style={{ background: c.solid }}
-        />
-      ))}
-    </div>
-  )
-}
-
-function StylePicker({ value, onPick }: { value: AnnStyle; onPick: (s: AnnStyle) => void }) {
-  return (
-    <div className="flex items-center rounded-md bg-surface p-0.5">
-      {ANN_STYLES.map((s) => (
-        <button
-          key={s.id}
-          type="button"
-          onClick={() => onPick(s.id)}
-          className={`rounded px-1.5 py-0.5 text-[11px] ${value === s.id ? 'bg-canvas text-ink shadow-sm' : 'text-muted hover:text-ink'}`}
-        >
-          {s.label}
-        </button>
-      ))}
-    </div>
-  )
-}
-
-function ToolBtn({ icon: Icon, label, onClick }: { icon: any; label: string; onClick: () => void }) {
-  return (
-    <button type="button" onClick={onClick} className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] text-body hover:bg-surface-strong hover:text-ink">
-      <Icon className="h-3.5 w-3.5" /> {label}
-    </button>
-  )
-}
-
-/**
- * A popup anchored to a viewport rect: above it when it fits, else below, else
- * pinned inside the viewport (scrolling if taller than the window). Placement is
- * measured from the real box so tall editors never run off the top.
- */
-function Floating({ rect, children, onClose, onEscape, width }: { rect: SelInfo['rect']; children: ReactNode; onClose: () => void; onEscape?: () => void; width?: number }) {
-  const ref = useRef<HTMLDivElement | null>(null)
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
-  const closeRef = useRef(onClose)
-  closeRef.current = onClose
-  const escRef = useRef(onEscape ?? onClose)
-  escRef.current = onEscape ?? onClose
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const place = () => {
-      const m = 8
-      const gap = 8
-      const vw = window.innerWidth
-      const vh = window.innerHeight
-      const w = el.offsetWidth
-      const h = el.offsetHeight
-      const left = Math.max(m, Math.min(vw - w - m, rect.left + rect.width / 2 - w / 2))
-      let top: number
-      if (rect.top - gap - h >= m) top = rect.top - gap - h
-      else if (rect.bottom + gap + h <= vh - m) top = rect.bottom + gap
-      else top = Math.max(m, Math.min(vh - h - m, rect.bottom + gap))
-      setPos((p) => (p && p.left === left && p.top === top ? p : { left, top }))
-    }
-    place()
-    const ro = new ResizeObserver(place)
-    ro.observe(el)
-    window.addEventListener('resize', place)
-    return () => {
-      ro.disconnect()
-      window.removeEventListener('resize', place)
-    }
-  }, [rect.left, rect.top, rect.bottom, rect.width])
-  useEffect(() => {
-    const hide = (e: Event) => {
-      if ((e.target as HTMLElement)?.closest?.('[data-book-float]')) return
-      closeRef.current()
-    }
-    // Esc elsewhere is handled by the reader's key handler (which also sees keys from the book frame).
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.target as HTMLElement)?.closest?.('[data-book-float]') && escRef.current()
-    document.addEventListener('mousedown', hide)
-    window.addEventListener('keydown', key)
-    return () => {
-      document.removeEventListener('mousedown', hide)
-      window.removeEventListener('keydown', key)
-    }
-  }, [])
-  return createPortal(
-    <div
-      ref={ref}
-      data-book-float
-      className="ui-pop fixed z-50 max-h-[calc(100vh-16px)] max-w-[calc(100vw-16px)] overflow-y-auto rounded-lg border border-hairline bg-canvas p-1.5 shadow-lg"
-      style={{ left: pos?.left ?? 0, top: pos?.top ?? 0, width, visibility: pos ? undefined : 'hidden' }}
-    >
-      {children}
-    </div>,
-    document.body,
-  )
-}
 
 export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => void }) {
   const { notify, confirm, openPanelSettings } = useShell()
@@ -214,7 +105,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
   const [typoAnchor, setTypoAnchor] = useState<DOMRect | null>(null)
   const [moreAnchor, setMoreAnchor] = useState<DOMRect | null>(null)
   const [returnLoc, setReturnLoc] = useState<{ locator: string; percent: number } | null>(null)
-  const [pen, setPen] = useState(loadStyle)
+  const [pen, setPen] = useState(loadPen)
   const [sel, setSel] = useState<SelInfo | null>(null)
   const [noteDraft, setNoteDraft] = useState<{ sel: SelInfo; text: string } | null>(null)
   const [editing, setEditing] = useState<{ ann: BookAnnotation; rect: SelInfo['rect']; note: string } | null>(null)
@@ -228,6 +119,12 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
   const [searching, setSearching] = useState(false)
   const [exporting, setExporting] = useState(false)
   const hostRef = useRef<HTMLDivElement | null>(null)
+  const busyRef = useRef(false)
+  const edgeRefs = useRef<Record<TapSide, HTMLDivElement | null>>({ left: null, right: null })
+  /** A faint glow on the side that was clicked, so a turn is noticed even between similar pages. */
+  const flashSide = (side: TapSide) => {
+    edgeRefs.current[side]?.animate([{ opacity: 0 }, { opacity: 0.8, offset: 0.25 }, { opacity: 0 }], { duration: 420, easing: 'ease-out' })
+  }
   const engineRef = useRef<ReaderEngine | null>(null)
   const bookRef = useRef<Book | null>(null)
   const searchAbort = useRef<AbortController | null>(null)
@@ -350,6 +247,12 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
           },
           onKey: (e: KeyboardEvent) => onKeyRef.current(e),
           onDismiss: () => dismissRef.current(),
+          isBusy: () => busyRef.current,
+          onTap: (side: TapSide) => {
+            flashSide(side)
+            void (side === 'left' ? engine?.prev() : engine?.next())
+          },
+          onEdge: (edge: 'start' | 'end') => notify(edge === 'start' ? '已经是第一页' : '已经是最后一页'),
           onToc: (t: TocItem[]) => {
             if (cancelled) return
             setToc(t)
@@ -381,7 +284,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
         void loadAnns()
         // Fill what the server could not read (cover, PDF title / pages) once.
         const patch: Parameters<typeof booksApi.update>[1] = {}
-        if (!b.cover) {
+        if (!b.cover_url) {
           const blob = await engine.cover().catch(() => null)
           if (blob) patch.cover = await coverDataURL(blob).catch(() => '')
           if (!patch.cover) delete patch.cover
@@ -424,7 +327,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
   }, [typo])
 
   useEffect(() => {
-    localStorage.setItem(STYLE_KEY, JSON.stringify(pen))
+    savePen(pen)
   }, [pen])
 
   // Search marks only while the search tab is open.
@@ -539,6 +442,17 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
     }
   }
 
+  // Opened at a place (global search, highlight review), now or while already open.
+  useEffect(() => {
+    if (state !== 'ready') return
+    const go = () => {
+      const locator = takeBookJump(bookId)
+      if (locator) void jump(locator)
+    }
+    go()
+    return onBookJump(go)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, bookId])
   const jump = async (locator: string, a?: BookAnnotation) => {
     await engineRef.current?.goTo(locator)
     if (a) engineRef.current?.flash?.(a)
@@ -601,6 +515,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
     if (keep && noteDraft?.text.trim()) void createAnn(noteDraft.sel, { note: noteDraft.text, keepSelection: true })
     setNoteDraft(null)
   }
+  busyRef.current = !!(sel || editing || noteDraft || typoAnchor || moreAnchor)
   const dismissRef = useRef<() => void>(() => {})
   dismissRef.current = () => {
     if (editing) closeEditing()
@@ -728,7 +643,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
       <div className="flex h-full flex-col" style={readerVars}>
         <ReaderTop book={book} onBack={onBack} />
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: 'var(--bk-stage)' }}>
-          {book.cover ? <img src={book.cover} alt="" className="h-44 rounded-lg shadow-md" /> : null}
+          {book.cover_url ? <img src={book.cover_url} alt="" className="h-44 rounded-lg shadow-md" /> : null}
           <div className="text-[15px] font-medium" style={{ color: 'var(--bk-fg)' }}>
             {book.title}
           </div>
@@ -1051,6 +966,15 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
               }
             >
               <div ref={hostRef} className="absolute inset-0" style={{ background: isPdf ? 'var(--bk-stage)' : 'var(--bk-bg)' }} />
+              {(['left', 'right'] as const).map((side) => (
+                <div
+                  key={side}
+                  ref={(el) => void (edgeRefs.current[side] = el)}
+                  aria-hidden
+                  className={`pointer-events-none absolute inset-y-0 z-[2] w-16 opacity-0 ${side === 'left' ? 'left-0' : 'right-0'}`}
+                  style={{ background: `linear-gradient(to ${side}, transparent, var(--bk-track))` }}
+                />
+              ))}
               <ListenBar
                 sourceKey={listenKey}
                 tone="book"
@@ -1150,6 +1074,8 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
           <CompanionPanel
             articleId={bookId}
             chatURL={`/api/books/${bookId}/chat`}
+            logURL={`/api/books/${bookId}/chat-log`}
+            subject={() => ({ title: bookTitle, source: [bookTitle, book?.author, loc?.chapter].filter(Boolean).join(' · ') })}
             intro="问问关于正在读的这部分的任何事（会把阅读位置附近的文字和你在这一章的划线发给 AI）。在书里选中一段，可以只针对那一段翻译、解释或提问。"
             quick={BOOK_QUICK}
             extraBody={extraBody}
@@ -1167,6 +1093,8 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
             <CompanionPanel
               articleId={bookId}
               chatURL={`/api/books/${bookId}/chat`}
+            logURL={`/api/books/${bookId}/chat-log`}
+            subject={() => ({ title: bookTitle, source: [bookTitle, book?.author, loc?.chapter].filter(Boolean).join(' · ') })}
               quick={BOOK_QUICK}
               extraBody={extraBody}
               pending={ask}
@@ -1226,35 +1154,19 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
 
       {editing && (
         <Floating rect={editing.rect} width={380} onClose={closeEditing}>
-          <div className="space-y-2 p-1">
-            <div className="flex items-center gap-2">
-              <Swatches value={editing.ann.color} onPick={(c) => void updateAnn(editing.ann, { color: c })} />
-              <StylePicker value={editing.ann.style} onPick={(s) => void updateAnn(editing.ann, { style: s })} />
-              <button type="button" className="ui-icon-btn ml-auto" title="关闭（Esc）" aria-label="关闭" onClick={closeEditing}>
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="line-clamp-3 border-l-2 pl-2 text-[12px] leading-relaxed text-muted" style={{ borderColor: annColor(editing.ann.color).solid }}>
-              {editing.ann.exact}
-            </div>
-            <textarea
-              value={editing.note}
-              onChange={(e) => setEditing({ ...editing, note: e.target.value })}
-              onBlur={() => editing.note !== editing.ann.note && void updateAnn(editing.ann, { note: editing.note })}
-              placeholder="写下你的想法…"
-              rows={6}
-              className="ui-input min-h-[132px] w-full resize-y text-[13px] leading-relaxed"
-            />
-            <div className="flex flex-wrap items-center gap-0.5">
-              <ToolBtn icon={Copy} label="复制" onClick={() => copyText(editing.ann.exact).then((ok) => notify(ok ? '已复制' : COPY_FAILED, !ok))} />
-              <ToolBtn icon={MessageSquareQuote} label="问 AI" onClick={() => (askAI(editing.ann.exact), setEditing(null))} />
-              {featureOn('notes') && <ToolBtn icon={NotebookPen} label="引用到笔记" onClick={() => (setQuote({ markdown: quoteMd(editing.ann.exact, editing.ann.chapter, editing.note), title: `${bookTitle}读书笔记` }), setEditing(null))} />}
-              {featureOn('collect') && <ToolBtn icon={BookmarkPlus} label="收藏" onClick={() => (toCollect(editing.ann.exact, editing.ann.chapter, editing.note), setEditing(null))} />}
-              <button type="button" onClick={() => void deleteAnn(editing.ann)} className="ml-auto inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-tone-error hover:bg-tone-error-soft">
-                <Trash2 className="h-3.5 w-3.5" /> 删除
-              </button>
-            </div>
-          </div>
+          <AnnotationEditor
+            ann={editing.ann}
+            note={editing.note}
+            onNote={(note) => setEditing({ ...editing, note })}
+            onPatch={(p) => void updateAnn(editing.ann, p)}
+            onDelete={() => void deleteAnn(editing.ann)}
+            onClose={closeEditing}
+          >
+            <ToolBtn icon={Copy} label="复制" onClick={() => copyText(editing.ann.exact).then((ok) => notify(ok ? '已复制' : COPY_FAILED, !ok))} />
+            <ToolBtn icon={MessageSquareQuote} label="问 AI" onClick={() => (askAI(editing.ann.exact), setEditing(null))} />
+            {featureOn('notes') && <ToolBtn icon={NotebookPen} label="引用到笔记" onClick={() => (setQuote({ markdown: quoteMd(editing.ann.exact, editing.ann.chapter, editing.note), title: `${bookTitle}读书笔记` }), setEditing(null))} />}
+            {featureOn('collect') && <ToolBtn icon={BookmarkPlus} label="收藏" onClick={() => (toCollect(editing.ann.exact, editing.ann.chapter, editing.note), setEditing(null))} />}
+          </AnnotationEditor>
         </Floating>
       )}
 
@@ -1577,54 +1489,6 @@ function ProgressBar({
   )
 }
 
-function NoteEditor({ quote, initial, color, onColor, onChange, onSave, onCancel }: { quote: string; initial: string; color: AnnColor; onColor: (c: AnnColor) => void; onChange?: (t: string) => void; onSave: (t: string) => void; onCancel: () => void }) {
-  const [text, setText] = useState(initial)
-  const [busy, setBusy] = useState(false)
-  return (
-    <div className="space-y-2 p-1">
-      <div className="line-clamp-3 border-l-2 pl-2 text-[12px] leading-relaxed text-muted" style={{ borderColor: annColor(color).solid }}>
-        {quote}
-      </div>
-      <textarea
-        autoFocus
-        value={text}
-        onChange={(e) => {
-          setText(e.target.value)
-          onChange?.(e.target.value)
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-            setBusy(true)
-            onSave(text)
-          }
-        }}
-        placeholder="写下你的想法…（Ctrl/⌘ + Enter 保存）"
-        rows={6}
-        className="ui-input min-h-[132px] w-full resize-y text-[13px] leading-relaxed"
-      />
-      <div className="flex items-center gap-2">
-        <Swatches value={color} onPick={onColor} />
-        <div className="ml-auto flex gap-1.5">
-          <button type="button" className="ui-btn" onClick={onCancel}>
-            取消
-          </button>
-          <button
-            type="button"
-            className="ui-btn ui-btn-primary"
-            disabled={busy || !text.trim()}
-            onClick={() => {
-              setBusy(true)
-              onSave(text)
-            }}
-          >
-            保存笔记
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 function ReaderMoreMenu({
   anchor,
   panel,
@@ -1843,6 +1707,12 @@ function TypographyPanel({ anchor, typo, pdf, onChange, onClose }: { anchor: DOM
           </Row>
         </>
       )}
+      <Row label="点击两侧翻页">
+        <Seg<'on' | 'off'> items={ON_OFF} value={typo.tapTurn ? 'on' : 'off'} onPick={(v) => onChange({ tapTurn: v === 'on' })} />
+      </Row>
+      <Row label="翻页动效">
+        <Seg<'on' | 'off'> items={ON_OFF} value={typo.turnMotion ? 'on' : 'off'} onPick={(v) => onChange({ turnMotion: v === 'on' })} />
+      </Row>
     </div>,
     document.body,
   )

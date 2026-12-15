@@ -47,7 +47,8 @@ export interface Book {
   language: string
   publisher: string
   pages: number
-  cover?: string
+  /** Versioned URL of the small cover (absent when there is none). */
+  cover_url?: string
   status: BookStatus
   tags: string[]
   rating: number
@@ -139,7 +140,7 @@ export const booksApi = {
     return api<{ books: Book[]; device_id: string }>('/api/books/?' + p.toString())
   },
   get: (id: string) => api<{ book: Book; device_id: string }>('/api/books/' + id),
-  update: (id: string, patch: Partial<Pick<Book, 'title' | 'author' | 'language' | 'publisher' | 'pages' | 'cover' | 'status' | 'tags' | 'rating'>>) =>
+  update: (id: string, patch: Partial<Pick<Book, 'title' | 'author' | 'language' | 'publisher' | 'pages' | 'status' | 'tags' | 'rating'>> & { cover?: string }) =>
     api<Book>('/api/books/' + id, { method: 'PATCH', body: JSON.stringify(patch) }),
   remove: (id: string) => api('/api/books/' + id, { method: 'DELETE' }),
   importFiles: (files: File[]) => {
@@ -181,6 +182,30 @@ export function otherDeviceAhead(b: Book, deviceId: string): BookProgress | null
   // Only when the other device is newer and somewhere else.
   if (new Date(best.updated_at) <= new Date(mine.updated_at) || Math.abs(best.percent - mine.percent) < 0.005) return null
   return best
+}
+
+// A jump asked for before (or while) the book is open: global search, highlight review.
+const JUMP_EVENT = 'dashbord:book-jump'
+let pendingJump: { bookId: string; locator: string } | null = null
+
+/** Opens a book at a locator. */
+export function openBookAt(bookId: string, locator: string) {
+  pendingJump = { bookId, locator }
+  window.location.hash = `#rss/books/${bookId}`
+  window.dispatchEvent(new Event(JUMP_EVENT))
+}
+
+/** The jump waiting for this book, once. */
+export function takeBookJump(bookId: string): string {
+  if (pendingJump?.bookId !== bookId) return ''
+  const l = pendingJump.locator
+  pendingJump = null
+  return l
+}
+
+export function onBookJump(f: () => void): () => void {
+  window.addEventListener(JUMP_EVENT, f)
+  return () => window.removeEventListener(JUMP_EVENT, f)
 }
 
 export function bookPercent(b: Book, deviceId: string): number {

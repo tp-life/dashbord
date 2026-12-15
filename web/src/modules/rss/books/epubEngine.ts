@@ -2,8 +2,9 @@ import type { BookAnnotation } from './api'
 import { blockAt, blockUtterances, clearListenHighlight, collectBlocks, showListenHighlight, type DomBlock } from '../listen/dom'
 import type { SpeechAnchor, SpeechSource, Utterance } from '../listen/narrator'
 import { annColor } from './api'
-import { rangeContext, sanitizeBookDocument, THEMES, type EngineEvents, type Loc, type OpenedBook, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
+import { prefersReducedMotion, rangeContext, sanitizeBookDocument, THEMES, type EngineEvents, type Loc, type OpenedBook, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
 import type { RemoteFile } from './remoteFile'
+import { TapTurner } from './tap'
 import type { FoliateBook, FoliateTocItem, View } from '../../../vendor/foliate-js/view.js'
 
 // EPUB (and other reflowable formats foliate-js reads) rendered by <foliate-view>.
@@ -102,13 +103,25 @@ export class EpubEngine implements ReaderEngine {
   private typo: Typography | null = null
   private ro: ResizeObserver | null = null
   private compact = false
+  private taps: TapTurner
+  private turning = false
+  /** One page turn asked for while another is running (the paginator drops those itself). */
+  private queued: 'next' | 'prev' | null = null
   /** 听书 sources in use: they go on reading the book's text after the page is closed. */
   private speeches = new Set<SpeechSource>()
 
   constructor(
     private host: HTMLElement,
     private ev: EngineEvents,
-  ) {}
+  ) {
+    this.taps = new TapTurner(host, {
+      enabled: () => this.typo?.tapTurn !== false,
+      busy: () => !!this.ev.isBusy?.(),
+      onTap: (side) => this.view && this.ev.onTap?.(side),
+    })
+    // Page margins lie outside the chapter's iframe, whose own clicks never reach the host.
+    this.taps.attach(host)
+  }
 
   async open(file: RemoteFile, _name: string, initial?: string): Promise<OpenedBook> {
     await import('../../../vendor/foliate-js/view.js')
@@ -158,6 +171,7 @@ export class EpubEngine implements ReaderEngine {
     view.addEventListener('show-annotation', (e: Event) => {
       const { value, range } = (e as CustomEvent).detail
       const a = this.anns.get(value)
+      if (a) this.taps.cancel()
       if (a && range) this.ev.onAnnotationClick(a.id, this.clientRect(range))
     })
     view.addEventListener('external-link', (e: Event) => {
@@ -236,6 +250,7 @@ export class EpubEngine implements ReaderEngine {
         })
       }, 0)
     }
+    this.taps.attach(doc, () => this.frameOffset(doc))
     doc.addEventListener('pointerup', report)
     doc.addEventListener('keyup', (e) => {
       if (e.shiftKey) report()
@@ -247,9 +262,16 @@ export class EpubEngine implements ReaderEngine {
     doc.addEventListener('keydown', (e) => this.ev.onKey(e))
     doc.addEventListener('wheel', () => this.ev.onActivity(false), { passive: true })
     this.lastIndex = index
+    // The paginator slides within a chapter but swaps chapters at once: fade the new one in.
+    if (this.turning && this.animated()) this.view?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: 'ease-out' })
+  }
+
+  private animated() {
+    return this.typo?.turnMotion !== false && !prefersReducedMotion()
   }
 
   destroy() {
+    this.taps.cancel()
     this.ro?.disconnect()
     this.ro = null
     for (const s of this.speeches) s.follow?.(false)
@@ -274,10 +296,32 @@ export class EpubEngine implements ReaderEngine {
     await this.view?.goToFraction(Math.min(1, Math.max(0, f)))
   }
   async next() {
-    await this.view?.goRight()
+    await this.turn('next')
   }
   async prev() {
-    await this.view?.goLeft()
+    await this.turn('prev')
+  }
+
+  private async turn(dir: 'next' | 'prev') {
+    if (this.turning) {
+      this.queued = dir
+      return
+    }
+    const view = this.view
+    if (!view) return
+    const where = () => `${view.renderer.getContents()[0]?.index}:${Math.round((view.renderer as unknown as { start: number }).start)}`
+    this.turning = true
+    try {
+      for (let d: 'next' | 'prev' | null = dir; d && this.view === view; d = this.queued) {
+        this.queued = null
+        const before = where()
+        await (d === 'next' ? view.goRight() : view.goLeft())
+        if (this.view === view && where() === before) this.ev.onEdge?.((d === 'next') === (this.book?.dir !== 'rtl') ? 'end' : 'start')
+      }
+    } finally {
+      this.turning = false
+      this.queued = null
+    }
   }
 
   setAnnotations(list: BookAnnotation[]) {
@@ -338,6 +382,7 @@ export class EpubEngine implements ReaderEngine {
     const narrow = this.host.clientWidth > 0 && this.host.clientWidth < 640
     const dual = t.width >= 900 && t.flow === 'paginated' && !narrow
     r.setAttribute('flow', t.flow)
+    r.toggleAttribute('animated', this.animated())
     // In paginated 2-column mode, max-inline-size is the width of ONE column (foliate multiplies by column count).
     r.setAttribute('max-inline-size', `${dual ? 540 : t.flow === 'scrolled' ? Math.min(t.width, 820) : t.width}px`)
     r.setAttribute('gap', narrow ? '5%' : dual ? '7%' : '6%')

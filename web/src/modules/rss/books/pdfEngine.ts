@@ -3,9 +3,10 @@ import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist'
 import type { TextItem } from 'pdfjs-dist/types/src/display/api'
 import { annColor, type BookAnnotation } from './api'
 import type { RemoteFile } from './remoteFile'
+import { TapTurner } from './tap'
 import type { SpeechAnchor, SpeechSource, Utterance } from '../listen/narrator'
 import { CHUNK_PAUSE, chunkSpans, detectLang, fixRadicals, hasWords, sentenceSpans, speakable } from '../listen/text'
-import { THEMES, type EngineEvents, type Loc, type OpenedBook, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
+import { prefersReducedMotion, THEMES, type EngineEvents, type Loc, type OpenedBook, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
 
 // PDF rendered with pdfjs-dist: a continuous vertical page stack, lazily rendered (canvas + text
 // layer for selection) with our own annotation overlay. Locators are JSON:
@@ -109,6 +110,7 @@ export class PdfEngine implements ReaderEngine {
   private scrollTimer = 0
   private lastPage = 0
   private destroyed = false
+  private taps: TapTurner
   /** 听书 sources in use: they need the document after the page is closed. */
   private speeches = new Set<SpeechSource>()
 
@@ -121,6 +123,12 @@ export class PdfEngine implements ReaderEngine {
     this.stack = document.createElement('div')
     this.stack.className = 'bk-pdf-pages'
     this.scroller.append(this.stack)
+    this.taps = new TapTurner(host, {
+      enabled: () => this.typo?.tapTurn !== false,
+      busy: () => !!this.ev.isBusy?.(),
+      onTap: (side) => !this.destroyed && this.ev.onTap?.(side),
+    })
+    this.taps.attach(this.scroller)
   }
 
   async open(file: RemoteFile, _name: string, initial?: string): Promise<OpenedBook> {
@@ -390,12 +398,29 @@ export class PdfEngine implements ReaderEngine {
   }
 
   async next() {
-    this.scroller.scrollBy({ top: this.scroller.clientHeight * 0.9, behavior: 'smooth' })
+    this.turn(1)
   }
 
   async prev() {
-    this.scroller.scrollBy({ top: -this.scroller.clientHeight * 0.9, behavior: 'smooth' })
+    this.turn(-1)
   }
+
+  /** Where the running smooth scroll is heading, so quick turns add up instead of restarting. */
+  private turnTo: number | null = null
+
+  /** Scrolls almost a screen, keeping a little overlap. */
+  private turn(dir: 1 | -1) {
+    const s = this.scroller
+    const max = Math.max(0, s.scrollHeight - s.clientHeight)
+    const from = this.turnTo ?? s.scrollTop
+    if (dir > 0 ? from >= max - 2 : from <= 2) return this.ev.onEdge?.(dir > 0 ? 'end' : 'start')
+    const to = Math.min(max, Math.max(0, from + dir * s.clientHeight * 0.9))
+    this.turnTo = to
+    window.clearTimeout(this.turnTimer)
+    this.turnTimer = window.setTimeout(() => (this.turnTo = null), 450)
+    s.scrollTo({ top: to, behavior: this.typo?.turnMotion === false || prefersReducedMotion() ? 'auto' : 'smooth' })
+  }
+  private turnTimer = 0
 
   // ------------------------------------------------------------ annotations
 
@@ -531,6 +556,7 @@ export class PdfEngine implements ReaderEngine {
         const l = parsePdfLocator(a.locator)
         const hit = l?.rects.find((r) => r[0] === slot.n && x >= r[1] && x <= r[1] + r[3] && y >= r[2] - 0.004 && y <= r[2] + r[4] + 0.004)
         if (hit) {
+          this.taps.cancel()
           this.ev.onAnnotationClick(a.id, { left: b.left + hit[1] * b.width, top: b.top + hit[2] * b.height, bottom: b.top + (hit[2] + hit[4]) * b.height, width: hit[3] * b.width })
           return
         }

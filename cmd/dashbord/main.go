@@ -71,7 +71,8 @@ var defaultHomeOrder = []string{
 	"notes",
 	"github-trending",
 	"rss",
-	"books-reading", // 在读：依附阅读（rss）功能；书籍数据随 books 同步模块
+	"books-reading",     // 在读：依附阅读（rss）功能；书籍数据随 books 同步模块
+	"highlights-review", // 划线回顾：依附阅读（rss）功能；划线随 rss / books 同步模块
 	"collect",
 	"collect-review",
 	"assets-recent",
@@ -96,22 +97,23 @@ var defaultHomeOrder = []string{
 var defaultHomeSide = []string{"tasks", "activity"}
 
 var defaultBlockFeature = map[string]string{
-	"deploy":          "projects",
-	"local":           "local",
-	"network":         "network",
-	"market-cn":       "market",
-	"market-crypto":   "market",
-	"market-hk":       "market",
-	"market-us":       "market",
-	"hot-rising":      "hot",
-	"practice-today":  "practice",
-	"codelab-reading": "codelab",
-	"github-inbox":    "devtools",
-	"collect-review":  "collect",
-	"today-focus":     "schedule",
-	"assets-recent":   "assets",
-	"assets-overview": "assets",
-	"books-reading":   "rss",
+	"deploy":            "projects",
+	"local":             "local",
+	"network":           "network",
+	"market-cn":         "market",
+	"market-crypto":     "market",
+	"market-hk":         "market",
+	"market-us":         "market",
+	"hot-rising":        "hot",
+	"practice-today":    "practice",
+	"codelab-reading":   "codelab",
+	"github-inbox":      "devtools",
+	"collect-review":    "collect",
+	"today-focus":       "schedule",
+	"assets-recent":     "assets",
+	"assets-overview":   "assets",
+	"books-reading":     "rss",
+	"highlights-review": "rss",
 }
 
 func main() {

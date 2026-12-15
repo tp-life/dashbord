@@ -9,6 +9,9 @@ package books
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -135,6 +138,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Patch("/{id}", m.handleUpdate)
 		r.Delete("/{id}", m.handleDelete)
 		r.Get("/{id}/file", m.handleFile)
+		r.Get("/{id}/cover", m.handleCover)
 		r.Post("/{id}/download", m.handleDownload)
 		r.Put("/{id}/progress", m.handleProgress)
 		r.Post("/{id}/reading", m.handleReading)
@@ -143,6 +147,8 @@ func (m *Module) Mount(r chi.Router) {
 		r.Get("/{id}/export.md", m.handleExportMarkdown)
 		r.Post("/{id}/export-note", m.handleExportNote)
 		r.Post("/{id}/chat", m.handleChat)
+		r.Get("/{id}/chat-log", m.handleGetChat)
+		r.Put("/{id}/chat-log", m.handleSaveChat)
 	})
 }
 
@@ -181,6 +187,8 @@ type bookView struct {
 	store.Book
 	FileState string `json:"file_state"` // local | remote (download available) | missing (only on another device)
 	ReadSecs  int    `json:"read_seconds"`
+	// CoverURL replaces the inline cover, which would make the shelf's JSON megabytes large.
+	CoverURL string `json:"cover_url,omitempty"`
 }
 
 func (m *Module) view(b *store.Book) bookView {
@@ -189,7 +197,13 @@ func (m *Module) view(b *store.Book) bookView {
 		f.LocalPath = "" // never needed by the browser
 		b.File = &f
 	}
-	return bookView{Book: *b, FileState: m.fileState(b), ReadSecs: m.st.BookReadingSeconds(b.ID)}
+	v := bookView{Book: *b, FileState: m.fileState(b), ReadSecs: m.st.BookReadingSeconds(b.ID)}
+	if v.Cover != "" {
+		sum := sha256.Sum256([]byte(v.Cover))
+		v.CoverURL = "/api/books/" + b.ID + "/cover?v=" + hex.EncodeToString(sum[:6])
+		v.Cover = ""
+	}
+	return v
 }
 
 func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
@@ -215,6 +229,32 @@ func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
 	}
 	devID, _ := m.device()
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"book": m.view(b), "device_id": devID})
+}
+
+// handleCover serves the small synced cover (a data URL in the books row). The URL carries a content
+// hash, so the browser may keep it for good.
+func (m *Module) handleCover(w http.ResponseWriter, r *http.Request) {
+	b, err := m.st.GetBook(chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	head, data, ok := strings.Cut(b.Cover, ";base64,")
+	mimeType := strings.TrimPrefix(head, "data:")
+	raw, err := base64.StdEncoding.DecodeString(data)
+	switch mimeType {
+	case "image/jpeg", "image/png", "image/webp", "image/gif":
+	default:
+		ok = false
+	}
+	if !ok || err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	_, _ = w.Write(raw)
 }
 
 func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {

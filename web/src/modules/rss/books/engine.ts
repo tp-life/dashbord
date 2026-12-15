@@ -1,6 +1,7 @@
 import type { BookAnnotation } from './api'
 import type { RemoteFile } from './remoteFile'
 import type { SpeechAnchor, SpeechSource } from '../listen/narrator'
+import type { TapSide } from './tap'
 
 // Shared contract between the book reader UI and the two rendering engines (EPUB via foliate-js,
 // PDF via pdfjs-dist). Locators are opaque strings: an EPUB CFI, or JSON {page, y} / {page, rects}
@@ -49,9 +50,17 @@ export interface Typography {
   width: number // max inline size in px (620 窄 / 760 中 / 1100 双栏)
   /** PDF zoom (1 = fit width). */
   zoom: number
+  // Page-turn habits, kept with the rest of the typography in localStorage: per device and not synced
+  // (a phone and a desktop want different settings).
+  /** Clicking the left / right side of the page turns it. */
+  tapTurn: boolean
+  /** Slide between pages (off as well when the system asks for reduced motion). */
+  turnMotion: boolean
 }
 
-export const DEFAULT_TYPOGRAPHY: Typography = { fontSize: 100, lineHeight: 1.7, theme: 'light', font: 'default', flow: 'paginated', width: 760, zoom: 1 }
+export const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+
+export const DEFAULT_TYPOGRAPHY: Typography = { fontSize: 100, lineHeight: 1.7, theme: 'light', font: 'default', flow: 'paginated', width: 760, zoom: 1, tapTurn: true, turnMotion: true }
 
 export interface BookThemeSpec {
   bg: string
@@ -134,6 +143,12 @@ export interface EngineEvents {
   onKey: (e: KeyboardEvent) => void
   /** A press inside the book frame (EPUB iframe): page-level listeners never see it, so popups close through this. */
   onDismiss?: () => void
+  /** A click on the left / right side of the page that nothing else wanted. */
+  onTap?: (side: TapSide) => void
+  /** A selection, note box or menu is open: the next press only closes it. */
+  isBusy?: () => boolean
+  /** A page turn went nowhere: this is the first / last page. */
+  onEdge?: (edge: 'start' | 'end') => void
   /** The table of contents, when it was not ready on opening (OpenedBook.tocPending). */
   onToc?: (toc: TocItem[]) => void
 }

@@ -1,5 +1,6 @@
-import { Bookmark, FileText, Newspaper } from 'lucide-react'
+import { Bookmark, FileText } from 'lucide-react'
 import { api } from '../api'
+import { searchReading } from '../modules/rss/search'
 import type { CommandSearch, ModuleId } from './context'
 
 /**
@@ -13,12 +14,6 @@ interface NoteHit {
   title?: string
   excerpt?: string
   locked?: boolean
-}
-
-interface RSSHit {
-  id: string
-  title?: string
-  feed_title?: string
 }
 
 interface CollectHit {
@@ -46,20 +41,7 @@ export const FALLBACK_SEARCHES: Partial<Record<ModuleId, CommandSearch>> = {
       },
     }))
   },
-  rss: async (query, signal) => {
-    const r = await api<{ articles: RSSHit[] }>(`/api/rss/articles?q=${encodeURIComponent(query)}&limit=8`, { signal })
-    return (r.articles || []).map((a) => ({
-      id: 'rss.' + a.id,
-      category: '阅读',
-      title: a.title?.trim() || '无标题',
-      sub: a.feed_title,
-      icon: Newspaper,
-      module: 'rss',
-      run: () => {
-        window.location.hash = `#rss/all/${a.id}`
-      },
-    }))
-  },
+  rss: searchReading,
   collect: async (query, signal) => {
     const q = query.trim()
     if (!q) return []

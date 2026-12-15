@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ const (
 	fetchWorkers   = 4
 	maxBackoff     = 6 * time.Hour
 	pruneEvery     = 6 * time.Hour
+	indexBatch     = 50
 	qiaomuPageSize = 40
 )
 
@@ -188,6 +190,7 @@ func (m *Module) Start() {
 		lastPrune := time.Time{}
 		for {
 			m.fetchDue()
+			m.indexBodies(stop)
 			if time.Since(lastPrune) > pruneEvery {
 				m.prune()
 				lastPrune = time.Now()
@@ -247,14 +250,25 @@ func (m *Module) prune() {
 
 // filterByRetention drops feed entries whose publish timestamp is already older than retention,
 // preventing articles deleted by PruneRSS from being re-inserted on subsequent refreshes.
-func filterByRetention(list []store.RSSArticle, retention time.Duration) []store.RSSArticle {
+// The newest `keep` entries stay whatever their age.
+func filterByRetention(list []store.RSSArticle, retention time.Duration, keep int) []store.RSSArticle {
 	if retention <= 0 || len(list) == 0 {
 		return list
 	}
 	cutoff := time.Now().UTC().Add(-retention)
+	if keep > 0 {
+		list = slices.Clone(list)
+		at := func(a store.RSSArticle) time.Time {
+			if a.PublishedAt == nil {
+				return time.Now()
+			}
+			return *a.PublishedAt
+		}
+		slices.SortStableFunc(list, func(a, b store.RSSArticle) int { return at(b).Compare(at(a)) })
+	}
 	out := make([]store.RSSArticle, 0, len(list))
-	for _, a := range list {
-		if a.PublishedAt != nil && a.PublishedAt.UTC().Before(cutoff) {
+	for i, a := range list {
+		if i >= keep && a.PublishedAt != nil && a.PublishedAt.UTC().Before(cutoff) {
 			continue
 		}
 		out = append(out, a)
@@ -316,6 +330,27 @@ func (m *Module) fetchMany(ctx context.Context, feeds []store.RSSFeed) (added in
 func (m *Module) changed(summary string) {
 	if m.Events != nil {
 		m.Events.Publish(events.Event{Type: events.TypeRSSChanged, Source: m.ID(), Summary: summary})
+	}
+}
+
+// firstFetchKeep is how many entries a feed's first fetch keeps regardless of the retention.
+const firstFetchKeep = 20
+
+// indexBodies brings the full-text index up to date, in small batches so the cache stays available.
+func (m *Module) indexBodies(stop <-chan struct{}) {
+	for {
+		n, err := m.st.IndexRSSBodies(indexBatch, searchText)
+		if err != nil {
+			log.Printf("[rss] 更新正文索引失败: %v", err)
+		}
+		if err != nil || n < indexBatch {
+			return
+		}
+		select {
+		case <-stop:
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }
 
@@ -393,8 +428,14 @@ func (m *Module) fetchFeed(ctx context.Context, f *store.RSSFeed) (int, error) {
 	}
 	var added []store.RSSArticle
 	if err == nil && len(list) > 0 {
-		if filtered := filterByRetention(list, retention); len(filtered) > 0 {
-			added, err = m.st.UpsertRSSArticles(f.ID, filtered)
+		// A rarely updated blog may have nothing within the retention: a new subscription still shows
+		// its latest entries. Only on the first fetch, or pruned articles would keep coming back.
+		keep := 0
+		if f.LastFetchedAt == nil {
+			keep = firstFetchKeep
+		}
+		if filtered := filterByRetention(list, retention, keep); len(filtered) > 0 {
+			added, err = m.storeArticles(f.ID, filtered)
 		}
 	}
 	if err != nil {

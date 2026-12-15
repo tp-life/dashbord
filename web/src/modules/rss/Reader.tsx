@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, Bookmark, BookmarkCheck, BookOpen, Circle, CircleDot, ExternalLink, FileDown, Languages, Loader2, RotateCcw, Square, Star, Trash2 } from 'lucide-react'
+import { ArrowLeft, Bookmark, BookmarkCheck, BookOpen, Circle, CircleDot, ExternalLink, FileDown, Highlighter, Languages, Loader2, RotateCcw, Square, Star, Trash2 } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { useFeatures } from '../../shell/features'
 import { CollectButton } from '../collect/Button'
@@ -10,6 +10,8 @@ import { formatTime } from '../../api'
 import { renderMarkdown } from '../notes/markdown'
 import { streamSSE } from '../ai/api'
 import { articleFragment } from './articleHtml'
+import { restorePosition, savePosition } from './position'
+import { useArticleMarks } from './useArticleMarks'
 import { articleSource, registerListenFromHere } from './listen/article'
 import { narrator, type SpeechAnchor } from './listen/narrator'
 import { ListenBar, ListenButton } from './listen/ListenBar'
@@ -40,6 +42,7 @@ export function Reader({
   onBodyReady,
   onOpenAISettings,
   onDeleted,
+  onAsk,
 }: {
   id: string
   settings: RSSSettings
@@ -56,6 +59,8 @@ export function Reader({
   onOpenAISettings?: () => void
   /** A pushed article was deleted here. */
   onDeleted?: (id: string) => void
+  /** Ask the AI companion about a highlight. */
+  onAsk?: (quote: string) => void
 }) {
   const { notify, confirm } = useShell()
   const { isLater, toggleLater } = useViewLater()
@@ -70,6 +75,38 @@ export function Reader({
   const genAbort = useRef<AbortController | null>(null)
   const scroller = useRef<HTMLDivElement | null>(null)
   const bodyEl = useRef<HTMLElement | null>(null)
+  const [bodySeq, setBodySeq] = useState(0)
+  const pickSeq = useRef(0)
+  const [resumed, setResumed] = useState(false)
+  const stopRestore = useRef<(() => void) | null>(null)
+  const saveTimer = useRef(0)
+  const posKey = `${id}:${version}`
+  /** The text came back where it was left; restored once per reading version. */
+  const restoreOnce = (el: HTMLElement) => {
+    stopRestore.current?.()
+    // On the first render the scroller's ref is not attached yet when the body reports ready.
+    const sc = el.closest<HTMLElement>('[data-rss-scroll]')
+    stopRestore.current = sc ? restorePosition(posKey, sc, el) : null
+    setResumed(!!stopRestore.current)
+  }
+  const onScroll = () => {
+    window.clearTimeout(saveTimer.current)
+    saveTimer.current = window.setTimeout(() => {
+      if (scroller.current && bodyEl.current?.isConnected) savePosition(posKey, scroller.current, bodyEl.current)
+    }, 400)
+  }
+  useEffect(() => {
+    if (!resumed) return
+    const t = window.setTimeout(() => setResumed(false), 6000)
+    return () => window.clearTimeout(t)
+  }, [resumed])
+  useEffect(
+    () => () => {
+      window.clearTimeout(saveTimer.current)
+      stopRestore.current?.()
+    },
+    [],
+  )
   const listenFrom = useRef<(r: Range) => boolean>(() => false)
   useEffect(() => {
     registerListenFromHere((r) => listenFrom.current(r))
@@ -112,7 +149,6 @@ export function Reader({
           setVerBusy(true)
         }
         setA(d)
-        scroller.current?.scrollTo({ top: 0 })
         // Opened through a link (home widget, search): count it as read too.
         if (!d.read) {
           setA({ ...d, read: true })
@@ -131,15 +167,19 @@ export function Reader({
 
   const pick = async (d: ArticleDetail, v: ReadingVersion, quiet = false) => {
     genAbort.current?.abort()
+    const seq = ++pickSeq.current
+    window.clearTimeout(saveTimer.current)
     setGen(null)
     setVersion(v)
     if (v === 'original') {
       setVer(null)
+      setVerBusy(false)
       return
     }
     setVerBusy(true)
     try {
       const r = await rssApi.version(d.id, v)
+      if (seq !== pickSeq.current) return
       if (r.missing && v === 'translation' && !quiet) setVer(r)
       else if (r.missing) {
         if (!quiet) notify(`这篇文章还没有${VERSION_LABEL[v]}`, true)
@@ -147,11 +187,12 @@ export function Reader({
         setVer(null)
       } else setVer(r)
     } catch (e: any) {
+      if (seq !== pickSeq.current) return
       if (!quiet) notify(`读取${VERSION_LABEL[v]}失败：` + e.message, true)
       setVersion('original')
       setVer(null)
     } finally {
-      setVerBusy(false)
+      if (seq === pickSeq.current) setVerBusy(false)
     }
   }
 
@@ -212,6 +253,21 @@ export function Reader({
     }
   }
 
+  const marks = useArticleMarks({
+    article: a,
+    version,
+    body: bodyEl,
+    bodySeq,
+    scroller,
+    busy: !a || verBusy || !!gen,
+    onVersion: (v) => a && void pick(a, v),
+    onJump: () => {
+      stopRestore.current?.()
+      setResumed(false)
+    },
+    onAsk,
+  })
+
   if (err) return <div className="flex h-full items-center justify-center p-8 text-[13px] text-tone-error">{err}</div>
   if (!a)
     return (
@@ -244,7 +300,7 @@ export function Reader({
   const width = settings.width === 'wide' ? 'max-w-[920px]' : 'max-w-[720px]'
 
   return (
-    <div className="flex h-full min-w-0">
+    <div className="relative flex h-full min-w-0">
       <article className="note-sheet relative flex h-full min-w-0 flex-1 flex-col" data-theme={settings.theme}>
         <div className="no-scrollbar flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b border-[color:var(--np-line)] px-2 sm:px-3">
           <button type="button" className="ui-icon-btn shrink-0 xl:hidden" aria-label="返回列表" onClick={onBack}>
@@ -269,6 +325,9 @@ export function Reader({
           {verBusy && <Loader2 className="ml-1 h-3.5 w-3.5 shrink-0 animate-spin text-muted" />}
           <div className="ml-auto flex shrink-0 items-center gap-0.5">
             <ListenButton sourceKey={`article:${a.id}`} className="ui-icon-btn" make={() => makeListen()} />
+            <button type="button" className={`ui-icon-btn ${marks.open ? 'text-primary' : ''}`} onClick={marks.toggle} title={marks.count ? `划线（${marks.count}）` : '划线'} aria-label="划线列表" aria-pressed={marks.open}>
+              <Highlighter className={`h-4 w-4 ${marks.count && !marks.open ? 'text-tone-warn' : ''}`} />
+            </button>
             {toolbarExtra?.(a, ver)}
             <button
               type="button"
@@ -307,7 +366,25 @@ export function Reader({
             )}
           </div>
         </div>
-        <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" data-rss-scroll>
+        {resumed && (
+          <div className="pointer-events-none absolute inset-x-0 top-14 z-10 flex justify-center">
+            <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-hairline bg-canvas px-3 py-1 text-[12px] text-muted shadow-md">
+              已回到上次读到的位置
+              <button
+                type="button"
+                className="font-medium text-primary hover:underline"
+                onClick={() => {
+                  stopRestore.current?.()
+                  scroller.current?.scrollTo({ top: 0 })
+                  setResumed(false)
+                }}
+              >
+                回到开头
+              </button>
+            </div>
+          </div>
+        )}
+        <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto" data-rss-scroll>
           <div className={`mx-auto w-full ${width} px-4 pb-20 pt-5 sm:px-8 sm:pb-24 sm:pt-8`} style={{ fontSize: settings.font_size }}>
             <h1 className="text-[1.6em] font-semibold leading-snug" style={{ fontFamily: 'var(--np-font)', color: 'var(--np-fg)' }}>
               {title}
@@ -375,6 +452,8 @@ export function Reader({
                   html={body}
                   onReady={(el) => {
                     bodyEl.current = el
+                    setBodySeq((n) => n + 1)
+                    restoreOnce(el)
                     onBodyReady?.(el, a)
                   }}
                 />
@@ -397,7 +476,9 @@ export function Reader({
           </div>
         </div>
         <ListenBar sourceKey={`article:${a.id}`} attach={attachListen} />
+        {marks.popups}
       </article>
+      {marks.panel}
       {aside}
     </div>
   )

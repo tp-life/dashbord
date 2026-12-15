@@ -139,3 +139,37 @@ func (m *Module) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	sse.Finish(res, err)
 }
+
+// The saved conversation about a book (this device only, see store.SaveReadingChat).
+func (m *Module) handleGetChat(w http.ResponseWriter, r *http.Request) {
+	turns, err := m.st.GetReadingChat(store.BookChatSubject(chi.URLParam(r, "id")))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"turns": turns})
+}
+
+func (m *Module) handleSaveChat(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Turns []store.ReadingChatTurn `json:"turns"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 6<<20)).Decode(&in); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, errors.New("请求格式错误"))
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if _, err := m.st.GetBook(id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := m.st.SaveReadingChat(store.BookChatSubject(id), in.Turns); err != nil {
+		if errors.Is(err, store.ErrRSSInvalid) {
+			httpx.WriteErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

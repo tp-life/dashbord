@@ -152,9 +152,14 @@ func plainText(h string) string {
 	return strings.TrimSpace(spaceRe.ReplaceAllString(html.UnescapeString(stripTags(h)), " "))
 }
 
+var inlineTagRe = regexp.MustCompile(`(?i)</?(?:a|abbr|b|bdi|bdo|big|cite|code|del|dfn|em|font|i|ins|kbd|mark|q|s|samp|small|span|strong|sub|sup|tt|u|var|wbr)(?:\s[^>]*)?/?>`)
+
+// searchText is plainText for matching words: inline markup inside a word does not split it.
+func searchText(h string) string { return plainText(inlineTagRe.ReplaceAllString(h, "")) }
+
 // excerpt returns at most n runes of the visible text.
 func excerpt(h string, n int) string {
-	return clip(plainText(h), n)
+	return clip(searchText(h), n)
 }
 
 func clip(s string, n int) string {

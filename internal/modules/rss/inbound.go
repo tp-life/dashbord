@@ -107,11 +107,14 @@ func (m *Module) handleInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	created := 0
+	var newIDs []string
 	for _, x := range res {
 		if x.Created {
 			created++
+			newIDs = append(newIDs, x.ID)
 		}
 	}
+	m.applyRules(feed.ID, newIDs)
 	title := feed.Title
 	if title == "" {
 		title = slug

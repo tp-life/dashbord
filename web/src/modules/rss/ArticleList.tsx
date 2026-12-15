@@ -87,7 +87,7 @@ export function ArticleList({
         <div className="flex items-center gap-2">
           <label className="relative block min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft" />
-            <input id="rss-search" value={q} onChange={(e) => onQ(e.target.value)} placeholder="搜索标题、摘要、作者  /" className="ui-input ui-input-sm h-8 pl-7 pr-7" aria-label="搜索文章" />
+            <input id="rss-search" value={q} onChange={(e) => onQ(e.target.value)} placeholder="搜索标题、正文、作者  /" className="ui-input ui-input-sm h-8 pl-7 pr-7" aria-label="搜索文章" />
             {q && (
               <button type="button" aria-label="清除搜索" onClick={() => onQ('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-soft hover:text-ink">
                 <X className="h-3.5 w-3.5" />

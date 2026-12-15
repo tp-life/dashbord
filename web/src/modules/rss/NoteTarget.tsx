@@ -10,7 +10,19 @@ const LAST_KEY = 'dashbord_rss_last_note'
  * Chooses the note a quote goes into: a recent note, a search result, or a new note.
  * onDone receives the note the Markdown was appended to.
  */
-export function QuoteToNoteDialog({ markdown, newTitle, onClose }: { markdown: string; newTitle: string; onClose: () => void }) {
+export function QuoteToNoteDialog({
+  markdown,
+  newTitle,
+  title = '引用到笔记',
+  description = '选中的段落会以引用块加到笔记末尾，并附上文章出处。',
+  onClose,
+}: {
+  markdown: string
+  newTitle: string
+  title?: string
+  description?: string
+  onClose: () => void
+}) {
   const { notify } = useShell()
   const [q, setQ] = useState('')
   const [notes, setNotes] = useState<Note[] | null>(null)
@@ -78,7 +90,7 @@ export function QuoteToNoteDialog({ markdown, newTitle, onClose }: { markdown: s
   const sorted = (notes || []).slice().sort((a, b) => (a.id === last ? -1 : b.id === last ? 1 : b.updated_at.localeCompare(a.updated_at))).slice(0, 30)
 
   return (
-    <Dialog title="引用到笔记" description="选中的段落会以引用块加到笔记末尾，并附上文章出处。" onClose={onClose}>
+    <Dialog title={title} description={description} onClose={onClose}>
       <div className="relative mb-2">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft" />
         <input autoFocus className="ui-input pl-8" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索笔记…" />
