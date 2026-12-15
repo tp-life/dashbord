@@ -1,5 +1,5 @@
 import type { BookAnnotation } from './api'
-import type { SpeechSource } from '../listen/narrator'
+import type { SpeechAnchor, SpeechSource } from '../listen/narrator'
 
 // Shared contract between the book reader UI and the two rendering engines (EPUB via foliate-js,
 // PDF via pdfjs-dist). Locators are opaque strings: an EPUB CFI, or JSON {page, y} / {page, rects}
@@ -146,6 +146,7 @@ export interface OpenedBook {
 
 export interface ReaderEngine {
   open(file: Blob, name: string, initial?: string): Promise<OpenedBook>
+  /** Closes the page. A speech source still in use keeps reading the book's text until disposed. */
   destroy(): void
   goTo(locator: string): Promise<void>
   goToFraction(f: number): Promise<void>
@@ -165,6 +166,8 @@ export interface ReaderEngine {
   current(): Loc | null
   /** 听书: reads the book aloud from the current position (or from a selection), following page by page. */
   speech(meta: { key: string; title: string }, from?: SelInfo): SpeechSource
+  /** The same, starting at a sentence read while the book was closed. */
+  resumeSpeech(meta: { key: string; title: string }, at: SpeechAnchor): SpeechSource
 }
 
 /** Shrinks an image blob to a small JPEG data URL (≤ ~48 KB) for the synced cover. */

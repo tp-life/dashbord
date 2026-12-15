@@ -9,6 +9,7 @@ import { useThemeController } from './shell/theme'
 import { api, AUTH_LOST_EVENT } from './api'
 import { COMPACT_QUERY, MOBILE_QUERY, useMediaQuery } from './hooks/useMediaQuery'
 import { AudioFloatingDock } from './components/AudioDock'
+import { ListenDock } from './components/ListenDock'
 import { LaterDrawer } from './components/LaterDrawer'
 import { VideoFloatingDock } from './components/VideoDock'
 import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
@@ -985,6 +986,7 @@ export default function App() {
             </Suspense>
           )}
           <AudioFloatingDock />
+          <ListenDock />
         </CornerDock>
 
         <VideoFloatingDock />

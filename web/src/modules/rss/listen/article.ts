@@ -1,16 +1,19 @@
-import type { SpeechSource, Utterance } from './narrator'
+import type { SpeechAnchor, SpeechSource, Utterance } from './narrator'
 import { blockAt, blockUtterances, clearListenHighlight, collectBlocks, firstVisibleBlock, showListenHighlight, type DomBlock } from './dom'
 import { blockPause, speakable } from './text'
 
 /**
  * Reads an article body: from the paragraph at the top of the view (or the title, when the
  * article has not been scrolled), following along by scrolling gently when the voice moves
- * below the fold — unless the reader has just scrolled somewhere themselves.
+ * below the fold — unless the reader has just scrolled somewhere themselves. The paragraphs are
+ * collected up front, so it can finish the article after the page is gone.
  */
-export function articleSource(opts: { key: string; title: string; byline?: string; body: HTMLElement; scroller: HTMLElement | null; from?: Range }): SpeechSource {
+export function articleSource(opts: { key: string; title: string; byline?: string; body: HTMLElement; scroller: HTMLElement | null; from?: Range; resume?: SpeechAnchor }): SpeechSource {
   const { body, scroller } = opts
   let blocks: DomBlock[] = []
   let i = -1
+  let head: Utterance | null = null
+  let following = true
   let userScrolledAt = 0
   let autoScrolling = 0
   const onScroll = () => {
@@ -20,6 +23,7 @@ export function articleSource(opts: { key: string; title: string; byline?: strin
 
   const hooks = {
     enter: (range: Range | null, block: Element) => {
+      if (!following) return
       if (!block.isConnected) return false
       showListenHighlight(range)
       // Follow the voice, but never fight a reader who is looking elsewhere.
@@ -33,6 +37,7 @@ export function articleSource(opts: { key: string; title: string; byline?: strin
       }
     },
     leave: () => clearListenHighlight(body.ownerDocument),
+    at: (_: Range | null, block: Element, text: string) => ({ locator: String(blocks.findIndex((b) => b.el === block)), text }),
   }
 
   // Several blocks per pull so a run of one-line paragraphs doesn't stall.
@@ -47,35 +52,57 @@ export function articleSource(opts: { key: string; title: string; byline?: strin
     return out
   }
 
+  /** Finds the paragraphs and where to begin among them. */
+  const locate = (resume?: SpeechAnchor) => {
+    blocks = collectBlocks(body)
+    head = null
+    if (resume && Number(resume.locator) >= 0) {
+      i = Number(resume.locator)
+      return
+    }
+    if (from) {
+      const k = blockAt(blocks, from)
+      if (k >= 0) {
+        i = k
+        return
+      }
+      from = undefined
+    }
+    const atTop = !!resume || !scroller || scroller.scrollTop < 40
+    i = atTop ? 0 : firstVisibleBlock(blocks, scroller!.getBoundingClientRect().top)
+    if (atTop) {
+      // Like a person would: the title first, then a breath.
+      const title = [opts.title, opts.byline].filter(Boolean).join('。')
+      const t = speakable(title)
+      if (t)
+        head = {
+          text: t,
+          pauseAfter: blockPause('heading'),
+          where: '标题',
+          enter: () => (!following || body.isConnected ? undefined : false),
+          leave: hooks.leave,
+          at: () => ({ locator: '-1', text: title }),
+        }
+    }
+  }
+  locate(opts.resume)
+
   return {
     key: opts.key,
     title: opts.title,
     async next(): Promise<Utterance[]> {
-      if (i < 0) {
-        blocks = collectBlocks(body)
-        if (from) {
-          const k = blockAt(blocks, from)
-          if (k >= 0) {
-            i = k
-            return nextBlocks()
-          }
-          from = undefined
-        }
-        const top = scroller ? scroller.getBoundingClientRect().top : 0
-        const atTop = !scroller || scroller.scrollTop < 40
-        i = atTop ? 0 : firstVisibleBlock(blocks, top)
-        if (atTop) {
-          // Like a person would: the title first, then a breath.
-          const head = [opts.title, opts.byline].filter(Boolean).join('。')
-          const t = speakable(head)
-          if (t) return [{ text: t, pauseAfter: blockPause('heading'), where: '标题', enter: () => (body.isConnected ? undefined : false), leave: hooks.leave }, ...nextBlocks()]
-        }
-      }
-      return nextBlocks()
+      if (i < 0) locate()
+      const first = head
+      head = null
+      return first ? [first, ...nextBlocks()] : nextBlocks()
     },
     reset() {
       i = -1
       from = undefined
+    },
+    follow(on) {
+      following = on
+      if (!on) clearListenHighlight(body.ownerDocument)
     },
     dispose() {
       scroller?.removeEventListener('scroll', onScroll)

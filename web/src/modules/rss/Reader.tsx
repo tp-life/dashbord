@@ -11,7 +11,7 @@ import { renderMarkdown } from '../notes/markdown'
 import { streamSSE } from '../ai/api'
 import { articleFragment } from './articleHtml'
 import { articleSource, registerListenFromHere } from './listen/article'
-import { narrator } from './listen/narrator'
+import { narrator, type SpeechAnchor } from './listen/narrator'
 import { ListenBar, ListenButton } from './listen/ListenBar'
 import { articleTitle, rssApi, type ArticleDetail, type ReadingVersion, type RSSSettings, type VersionResult } from './api'
 
@@ -231,6 +231,10 @@ export function Reader({
     bodyEl.current
       ? articleSource({ key: `article:${a.id}`, title, byline: [a.feed_title, a.author].filter(Boolean).join('，'), body: bodyEl.current, scroller: scroller.current, from })
       : null
+  const attachListen = (resume: SpeechAnchor) =>
+    bodyEl.current?.isConnected
+      ? articleSource({ key: `article:${a.id}`, title, byline: [a.feed_title, a.author].filter(Boolean).join('，'), body: bodyEl.current, scroller: scroller.current, resume })
+      : null
   listenFrom.current = (r: Range) => {
     if (!bodyEl.current?.contains(r.startContainer)) return false
     const src = makeListen(r)
@@ -392,7 +396,7 @@ export function Reader({
             )}
           </div>
         </div>
-        <ListenBar sourceKey={`article:${a.id}`} />
+        <ListenBar sourceKey={`article:${a.id}`} attach={attachListen} />
       </article>
       {aside}
     </div>
