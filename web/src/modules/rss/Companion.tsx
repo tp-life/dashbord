@@ -240,12 +240,13 @@ export function CompanionPanel({
 export interface SelectionAction {
   label: string
   icon: any
-  run: (text: string) => void
+  /** range: the selection as it was when the toolbar appeared. */
+  run: (text: string, range?: Range) => void
 }
 
 /** Floating toolbar above a text selection inside an article body. */
 export function useSelectionToolbar(actions: (text: string) => SelectionAction[]) {
-  const [sel, setSel] = useState<{ text: string; x: number; y: number } | null>(null)
+  const [sel, setSel] = useState<{ text: string; x: number; y: number; range: Range } | null>(null)
   const bound = useRef<HTMLElement | null>(null)
 
   const attach = useCallback((el: HTMLElement) => {
@@ -256,8 +257,9 @@ export function useSelectionToolbar(actions: (text: string) => SelectionAction[]
         const s = window.getSelection()
         const text = s?.toString().trim() || ''
         if (!s || !text || s.rangeCount === 0 || !el.contains(s.anchorNode)) return setSel(null)
-        const r = s.getRangeAt(0).getBoundingClientRect()
-        setSel({ text: text.slice(0, 8000), x: r.left + r.width / 2, y: r.top })
+        const range = s.getRangeAt(0).cloneRange()
+        const r = range.getBoundingClientRect()
+        setSel({ text: text.slice(0, 8000), x: r.left + r.width / 2, y: r.top, range })
       }, 0)
     })
   }, [])
@@ -294,7 +296,7 @@ export function useSelectionToolbar(actions: (text: string) => SelectionAction[]
             key={a.label}
             type="button"
             onClick={() => {
-              a.run(sel.text)
+              a.run(sel.text, sel.range)
               setSel(null)
               window.getSelection()?.removeAllRanges()
             }}

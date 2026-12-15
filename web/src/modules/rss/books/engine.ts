@@ -1,4 +1,5 @@
 import type { BookAnnotation } from './api'
+import type { SpeechSource } from '../listen/narrator'
 
 // Shared contract between the book reader UI and the two rendering engines (EPUB via foliate-js,
 // PDF via pdfjs-dist). Locators are opaque strings: an EPUB CFI, or JSON {page, y} / {page, rects}
@@ -162,6 +163,8 @@ export interface ReaderEngine {
   clearSelection(): void
   /** Locator of the current position (for bookmarks). */
   current(): Loc | null
+  /** 听书: reads the book aloud from the current position (or from a selection), following page by page. */
+  speech(meta: { key: string; title: string }, from?: SelInfo): SpeechSource
 }
 
 /** Shrinks an image blob to a small JPEG data URL (≤ ~48 KB) for the synced cover. */

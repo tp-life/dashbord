@@ -3,7 +3,7 @@
  * Whenever one starts playing, it claims playback and the other pauses/suspends automatically.
  */
 
-export type MediaOwner = 'audio' | 'video'
+export type MediaOwner = 'audio' | 'video' | 'listen'
 
 const MEDIA_PLAY_EVENT = 'dashbord:media-play'
 

@@ -94,6 +94,8 @@ export interface RSSSettings {
   subtitle_view?: '' | 'translated' | 'bilingual'
   /** Translation language, '' = zh-CN. */
   subtitle_target?: string
+  /** 听书 playback speed (absent = 1×), synced with 阅读. */
+  listen_rate?: number
 }
 
 export const DEFAULT_RSS_SETTINGS: RSSSettings = {

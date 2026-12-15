@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"dashbord/internal/httpx"
@@ -60,6 +61,9 @@ type Service struct {
 	client *http.Client
 	// ProxyResolver returns proxyd's mixed HTTP/SOCKS5 address ("host:port") when enabled.
 	ProxyResolver func(ctx context.Context) (string, error)
+
+	speechOnce sync.Once
+	speech     *lru // synthesized 听书 clips (tts.go)
 }
 
 func (s *Service) httpClientFor(ctx context.Context, viaProxy bool) (*http.Client, error) {
@@ -113,6 +117,7 @@ func (s *Service) Mount(r chi.Router) {
 	r.Get("/ai/settings", s.handleGet)
 	r.Put("/ai/settings", s.handleSave)
 	r.Post("/ai/test", s.handleTest)
+	r.Post("/ai/speech", s.handleSpeech)
 }
 
 // Configured reports whether generation can run.
@@ -432,7 +437,7 @@ func (s *Service) handleGet(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	cfg.APIKey, cfg.ASRAPIKey = "", ""
+	cfg.APIKey, cfg.ASRAPIKey, cfg.TTSAPIKey = "", "", ""
 	httpx.WriteJSON(w, http.StatusOK, cfg)
 }
 
@@ -450,7 +455,7 @@ func (s *Service) handleSave(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	cfg.APIKey, cfg.ASRAPIKey = "", ""
+	cfg.APIKey, cfg.ASRAPIKey, cfg.TTSAPIKey = "", "", ""
 	httpx.WriteJSON(w, http.StatusOK, cfg)
 }
 

@@ -11,6 +11,7 @@ import {
   Copy,
   Download,
   FileDown,
+  Headphones,
   Highlighter,
   Languages,
   Layers,
@@ -52,6 +53,8 @@ import {
   type BookProgress,
 } from './api'
 import { coverDataURL, DEFAULT_TYPOGRAPHY, THEMES, type BookFont, type Loc, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
+import { ListenBar, ListenButton } from '../listen/ListenBar'
+import { narrator } from '../listen/narrator'
 
 const TYPO_KEY = 'dashbord_books_typography'
 const STYLE_KEY = 'dashbord_books_style'
@@ -578,12 +581,37 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
   }
 
   const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {})
+  const listenKey = `book:${bookId}`
+  const makeListen = (from?: SelInfo) => (engineRef.current && state === 'ready' ? engineRef.current.speech({ key: listenKey, title: book?.title || '' }, from) : null)
+  const listenFromHere = (s: SelInfo) => {
+    const src = makeListen(s)
+    setSel(null)
+    engineRef.current?.clearSelection()
+    if (src) void narrator.start(src)
+  }
+
   onKeyRef.current = (e: KeyboardEvent) => {
     const t = e.target as HTMLElement | null
     if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return
     if (e.metaKey || e.ctrlKey || e.altKey) return
     const eng = engineRef.current
     if (!eng) return
+    // 听书: l starts / stops it; while it plays, space pauses instead of turning the page.
+    const listening = narrator.getState().key === listenKey && narrator.getState().status !== 'idle'
+    if (e.key === 'l') {
+      e.preventDefault()
+      if (listening) narrator.stop()
+      else {
+        const src = makeListen()
+        if (src) void narrator.start(src)
+      }
+      return
+    }
+    if (listening && e.key === ' ' && !e.shiftKey) {
+      e.preventDefault()
+      narrator.toggle()
+      return
+    }
     if (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey)) {
       if (book?.format === 'pdf' && e.key === ' ') return
       e.preventDefault()
@@ -758,6 +786,13 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
                 </a>
               </>
             )}
+            <ListenButton
+              sourceKey={listenKey}
+              make={() => makeListen()}
+              disabled={state !== 'ready'}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg transition-[color,background-color,transform] duration-[var(--duration-fast)] hover:bg-[var(--bk-pill-bg)] active:scale-[0.92] disabled:opacity-40"
+              style={{ color: 'var(--bk-muted)' }}
+            />
             <ReaderIconBtn active={companion} title="AI 伴读 (a)" aria-label="AI 伴读" aria-pressed={companion} onClick={() => setCompanion((x) => !x)}>
               <Sparkles className="h-4 w-4" />
             </ReaderIconBtn>
@@ -977,6 +1012,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
               }
             >
               <div ref={hostRef} className="absolute inset-0" style={{ background: isPdf ? 'var(--bk-stage)' : 'var(--bk-bg)' }} />
+              <ListenBar sourceKey={listenKey} tone="book" />
               {/* Whisper-soft book spine crease in desktop 2-column spread mode. */}
               {isDual && state === 'ready' && (
                 <div
@@ -1109,6 +1145,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
             <div className="flex max-w-[460px] flex-wrap items-center gap-0.5">
               <ToolBtn icon={Highlighter} label="划线" onClick={() => void createAnn(sel)} />
               <ToolBtn icon={StickyNote} label="笔记" onClick={() => setNoteDraft({ sel, text: '' })} />
+              <ToolBtn icon={Headphones} label="从这里听" onClick={() => listenFromHere(sel)} />
               <ToolBtn icon={Copy} label="复制" onClick={() => copyText(sel.text).then((ok) => (notify(ok ? '已复制' : COPY_FAILED, !ok), setSel(null)))} />
               <ToolBtn icon={Languages} label="翻译" onClick={() => (askAI(sel.text, SELECTION_PROMPTS.translate), setSel(null))} />
               <ToolBtn icon={Lightbulb} label="解释" onClick={() => (askAI(sel.text, SELECTION_PROMPTS.explain), setSel(null))} />

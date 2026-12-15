@@ -1,6 +1,8 @@
 import type { BookAnnotation } from './api'
+import { blockAt, blockUtterances, clearListenHighlight, collectBlocks, showListenHighlight, type DomBlock } from '../listen/dom'
+import type { SpeechSource, Utterance } from '../listen/narrator'
 import { annColor } from './api'
-import { rangeContext, sanitizeBookDocument, THEMES, type EngineEvents, type Loc, type OpenedBook, type ReaderEngine, type SearchHit, type TocItem, type Typography } from './engine'
+import { rangeContext, sanitizeBookDocument, THEMES, type EngineEvents, type Loc, type OpenedBook, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
 import type { FoliateBook, FoliateTocItem, View } from '../../../vendor/foliate-js/view.js'
 
 // EPUB (and other reflowable formats foliate-js reads) rendered by <foliate-view>.
@@ -94,6 +96,8 @@ export class EpubEngine implements ReaderEngine {
   private last: Loc | null = null
   private lastRange: Range | null = null
   private lastIndex = 0
+  /** The last text selection (for 从这里听). */
+  private selRange: Range | null = null
   private typo: Typography | null = null
   private ro: ResizeObserver | null = null
   private compact = false
@@ -202,6 +206,7 @@ export class EpubEngine implements ReaderEngine {
         const text = sel?.toString().trim() || ''
         if (!sel || !text || sel.rangeCount === 0) return this.ev.onSelect(null)
         const range = sel.getRangeAt(0)
+        this.selRange = range.cloneRange()
         const view = this.view
         if (!view) return
         let locator = ''
@@ -363,6 +368,103 @@ export class EpubEngine implements ReaderEngine {
     // Selecting the range shows where the annotation is after a jump.
     const view = this.view as unknown as { select?: (t: string) => Promise<void> } | null
     if (a.locator.startsWith('epubcfi(')) void view?.select?.(a.locator)
+  }
+  // ---------------------------------------------------------------- 听书
+
+  /** Whether range is on the page(s) currently shown. */
+  private rangeVisible(range: Range) {
+    const r = this.clientRect(range)
+    const h = this.host.getBoundingClientRect()
+    return r.top >= h.top - 2 && r.bottom <= h.bottom + 2 && r.left >= h.left - 2 && r.left + r.width <= h.right + 2
+  }
+
+  speech(meta: { key: string; title: string }, from?: SelInfo): SpeechSource {
+    let startAt: Range | null = from ? this.selRange : null
+    let doc: Document | null = null
+    let blocks: DomBlock[] = []
+    let i = -1
+    let fromStart = false
+    let atEnd = false
+    const renderer = () => this.view?.renderer as unknown as { getContents(): { index: number; doc: Document }[]; nextSection(): Promise<void>; scrollToAnchor?(r: Range): Promise<void> } | undefined
+    const hooks = {
+      enter: (range: Range | null) => {
+        const cur = renderer()?.getContents()[0]
+        if (!cur || cur.doc !== doc) return false
+        showListenHighlight(range)
+        if (range && !this.rangeVisible(range)) void renderer()?.scrollToAnchor?.(range)
+      },
+      leave: () => clearListenHighlight(doc),
+      where: () => this.last?.chapter || '',
+    }
+    return {
+      key: meta.key,
+      title: meta.title,
+      next: async () => {
+        const r = renderer()
+        if (!r || atEnd) return []
+        if (i < 0) {
+          const c = r.getContents()[0]
+          if (!c?.doc?.body) return []
+          doc = c.doc
+          blocks = collectBlocks(c.doc.body)
+          i = 0
+          // 从这里听: the selected sentence; otherwise the paragraph the page begins with.
+          if (startAt && startAt.startContainer.ownerDocument === doc) {
+            const k = blockAt(blocks, startAt)
+            if (k >= 0) {
+              i = k
+              const first = startAt
+              startAt = null
+              fromStart = false
+              const out = blockUtterances(blocks[i++], hooks, undefined, first)
+              while (i < blocks.length && out.length < 6) out.push(...blockUtterances(blocks[i++], hooks))
+              return out
+            }
+          }
+          startAt = null
+          const at = this.lastRange
+          if (!fromStart && at && at.startContainer.ownerDocument === doc) {
+            const k = blocks.findIndex((b) => {
+              try {
+                return at.comparePoint(b.el, b.el.childNodes.length) >= 0
+              } catch {
+                return false
+              }
+            })
+            if (k > 0) i = k
+          }
+          fromStart = false
+        }
+        const out: Utterance[] = []
+        while (i < blocks.length && out.length < 6) out.push(...blockUtterances(blocks[i++], hooks))
+        if (out.length) return out
+        // End of this section: turn to the next one only when the voice gets here.
+        const before = r.getContents()[0]?.index ?? -1
+        return [
+          {
+            text: '',
+            pauseAfter: 0,
+            action: async () => {
+              clearListenHighlight(doc)
+              await r.nextSection()
+              for (let t = 0; t < 40 && (r.getContents()[0]?.index ?? -1) === before; t++) await new Promise((res) => setTimeout(res, 50))
+              if ((r.getContents()[0]?.index ?? -1) === before) {
+                atEnd = true // last section: the book is finished
+                return
+              }
+              i = -1
+              fromStart = true
+            },
+          },
+        ]
+      },
+      reset: () => {
+        i = -1
+        atEnd = false
+        startAt = null
+      },
+      dispose: () => clearListenHighlight(doc),
+    }
   }
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { BookmarkPlus, GraduationCap, Languages, Layers, Lightbulb, Loader2, MessageSquareQuote, NotebookPen, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles, Video } from 'lucide-react'
+import { BookmarkPlus, GraduationCap, Headphones, Languages, Layers, Lightbulb, Loader2, MessageSquareQuote, NotebookPen, Newspaper, Plus, RefreshCw, Rss, Settings2, Sparkles, Video } from 'lucide-react'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { PasteVideoDialog, VideoReader, type StudyDialogTab } from './VideoReader'
 import { ShellLayout } from '../../shell/Layout'
@@ -15,6 +15,7 @@ import { Notice } from '../../ui/kit'
 import { Reader, ReaderEmpty } from './Reader'
 import { QuoteToNoteDialog } from './NoteTarget'
 import { BooksView } from './books/Shelf'
+import { canListenFromSelection, listenFromSelection } from './listen/article'
 import { CompanionPanel, SELECTION_PROMPTS, useSelectionToolbar, type SelectionAction } from './Companion'
 import { FeedDialog, FolderDialog, SubscribeDialog } from './dialogs'
 import { articleTitle, DEFAULT_RSS_SETTINGS, feedTitle, openArticle, parseSelection, quoteMarkdown, rssApi, selectionKey, videoApi, type Article, type ArticleDetail, type Feed, type ReadingVersion, type RSSSettings, type Selection, type VersionResult } from './api'
@@ -124,6 +125,17 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
                   (r) => notify('已添加到收藏', { onClick: () => openCollectItem(r.item.id), actionLabel: '加标签/备注' }),
                   (e) => notify(`收藏失败：${e.message}`, true),
                 )
+              },
+            },
+          ]
+        : []),
+      ...(canListenFromSelection()
+        ? [
+            {
+              label: '从这里听',
+              icon: Headphones,
+              run: (_t: string, range?: Range) => {
+                if (!listenFromSelection(range)) notify('选中的文字不在正文里', true)
               },
             },
           ]

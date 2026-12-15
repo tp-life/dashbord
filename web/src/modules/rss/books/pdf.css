@@ -83,6 +83,16 @@
   background-position: left bottom;
   background-size: 8px 4px;
 }
+.bk-pdf-marks .bk-listen {
+  background: rgb(250 204 21 / 0.32);
+  border-radius: 2px;
+  mix-blend-mode: multiply;
+  transition: opacity 0.15s ease;
+}
+.bk-theme-dark .bk-pdf-marks .bk-listen {
+  mix-blend-mode: normal;
+  background: rgb(250 204 21 / 0.22);
+}
 .bk-pdf-marks .bk-search {
   outline: 2px solid rgb(234 88 12 / 0.85);
   border-radius: 2px;

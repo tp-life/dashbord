@@ -34,6 +34,56 @@ type AISettings struct {
 	HasASRKey  bool   `json:"has_asr_key,omitempty"`
 	// ClearASRKey is a request flag (never stored): drop the saved ASR key.
 	ClearASRKey bool `json:"clear_asr_key,omitempty"`
+
+	// Optional text-to-speech for 听书: an OpenAI-compatible /audio/speech endpoint (OpenAI
+	// gpt-4o-mini-tts, SiliconFlow CosyVoice, a local Kokoro server, …). Empty TTSBaseURL = not
+	// configured (the reader falls back to the browser's voices); an empty TTSAPIKey reuses
+	// APIKey. TTSInstructions is the speaking-style prompt for models that take one.
+	TTSBaseURL      string `json:"tts_base_url,omitempty"`
+	TTSModel        string `json:"tts_model,omitempty"`
+	TTSVoice        string `json:"tts_voice,omitempty"`
+	TTSInstructions string `json:"tts_instructions,omitempty"`
+	TTSAPIKey       string `json:"tts_api_key,omitempty"`
+	HasTTSKey       bool   `json:"has_tts_key,omitempty"`
+	// ClearTTSKey is a request flag (never stored): drop the saved TTS key.
+	ClearTTSKey bool `json:"clear_tts_key,omitempty"`
+}
+
+// TTSConfigured reports whether text-to-speech can be called. Local servers often need no key.
+func (c AISettings) TTSConfigured() bool {
+	return c.TTSBaseURL != "" && c.TTSModel != "" && c.TTSVoice != ""
+}
+
+// TTSKey is the key used for text-to-speech.
+func (c AISettings) TTSKey() string {
+	if c.TTSAPIKey != "" {
+		return c.TTSAPIKey
+	}
+	return c.APIKey
+}
+
+const maxTTSInstructions = 1000
+
+func normalizeTTS(in *AISettings) error {
+	in.TTSBaseURL = strings.TrimRight(strings.TrimSpace(in.TTSBaseURL), "/")
+	in.TTSModel = strings.TrimSpace(in.TTSModel)
+	in.TTSVoice = strings.TrimSpace(in.TTSVoice)
+	in.TTSInstructions = strings.TrimSpace(in.TTSInstructions)
+	if r := []rune(in.TTSInstructions); len(r) > maxTTSInstructions {
+		in.TTSInstructions = string(r[:maxTTSInstructions])
+	}
+	if in.TTSBaseURL != "" && !strings.HasPrefix(in.TTSBaseURL, "https://") && !strings.HasPrefix(in.TTSBaseURL, "http://") {
+		return errors.New("朗读接口地址必须以 http:// 或 https:// 开头")
+	}
+	if in.TTSBaseURL != "" && in.TTSModel == "" {
+		in.TTSModel = "gpt-4o-mini-tts"
+	}
+	if in.TTSBaseURL != "" && in.TTSVoice == "" {
+		in.TTSVoice = "coral"
+	}
+	in.ClearTTSKey = false
+	in.HasTTSKey = false
+	return nil
 }
 
 // ASRConfigured reports whether speech-to-text can be called.
@@ -78,6 +128,7 @@ func (s *Store) GetAISettings() (AISettings, error) {
 	}
 	out.HasKey = out.APIKey != ""
 	out.HasASRKey = out.ASRAPIKey != ""
+	out.HasTTSKey = out.TTSAPIKey != ""
 	return out, nil
 }
 
@@ -118,6 +169,13 @@ func (s *Store) SaveAISettings(in AISettings, clearKey bool) (AISettings, error)
 	if err := normalizeASR(&in); err != nil {
 		return cur, err
 	}
+	in.TTSAPIKey = strings.TrimSpace(in.TTSAPIKey)
+	if in.TTSAPIKey == "" && !in.ClearTTSKey {
+		in.TTSAPIKey = cur.TTSAPIKey
+	}
+	if err := normalizeTTS(&in); err != nil {
+		return cur, err
+	}
 	in.HasKey = false
 	if err := s.saveEncryptedSetting(aiSettingsKey, in); err != nil {
 		return cur, err
@@ -125,6 +183,7 @@ func (s *Store) SaveAISettings(in AISettings, clearKey bool) (AISettings, error)
 	s.RecordSyncChange(SyncModPreferences, "pref", "ai", false)
 	in.HasKey = in.APIKey != ""
 	in.HasASRKey = in.ASRAPIKey != ""
+	in.HasTTSKey = in.TTSAPIKey != ""
 	return in, nil
 }
 
@@ -145,12 +204,17 @@ func (s *Store) SyncSaveAISettings(in AISettings, includeSecrets bool) error {
 	if includeSecrets {
 		in.APIKey = strings.TrimSpace(in.APIKey)
 		in.ASRAPIKey = strings.TrimSpace(in.ASRAPIKey)
+		in.TTSAPIKey = strings.TrimSpace(in.TTSAPIKey)
 	} else {
 		in.APIKey = cur.APIKey
 		in.ASRAPIKey = cur.ASRAPIKey
+		in.TTSAPIKey = cur.TTSAPIKey
 	}
 	if normalizeASR(&in) != nil {
 		in.ASRBaseURL, in.ASRModel = "", ""
+	}
+	if normalizeTTS(&in) != nil {
+		in.TTSBaseURL, in.TTSModel, in.TTSVoice, in.TTSInstructions = "", "", "", ""
 	}
 	in.HasKey = false
 	return s.saveEncryptedSetting(aiSettingsKey, in)

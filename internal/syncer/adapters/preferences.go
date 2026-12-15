@@ -92,6 +92,12 @@ type aiPrefPayload struct {
 	ASRBaseURL string `json:"asr_base_url,omitempty"`
 	ASRModel   string `json:"asr_model,omitempty"`
 	ASRAPIKey  string `json:"asr_api_key,omitempty"`
+	// Text-to-speech endpoint for 听书 (the key only with sync_credentials, like APIKey).
+	TTSBaseURL      string `json:"tts_base_url,omitempty"`
+	TTSModel        string `json:"tts_model,omitempty"`
+	TTSVoice        string `json:"tts_voice,omitempty"`
+	TTSInstructions string `json:"tts_instructions,omitempty"`
+	TTSAPIKey       string `json:"tts_api_key,omitempty"`
 }
 
 type githubPrefPayload struct {
@@ -263,10 +269,16 @@ func (a *PreferencesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts
 				ViaProxy:   aiCfg.ViaProxy,
 				ASRBaseURL: aiCfg.ASRBaseURL,
 				ASRModel:   aiCfg.ASRModel,
+
+				TTSBaseURL:      aiCfg.TTSBaseURL,
+				TTSModel:        aiCfg.TTSModel,
+				TTSVoice:        aiCfg.TTSVoice,
+				TTSInstructions: aiCfg.TTSInstructions,
 			}
 			if opts.IncludeCredentials {
 				p.APIKey = aiCfg.APIKey
 				p.ASRAPIKey = aiCfg.ASRAPIKey
+				p.TTSAPIKey = aiCfg.TTSAPIKey
 				p.HasSecrets = true
 			}
 			add("ai", p)
@@ -412,6 +424,12 @@ func (a *PreferencesAdapter) applyOne(rec syncer.ChangeRecord, opts syncer.Apply
 			ASRBaseURL: p.ASRBaseURL,
 			ASRModel:   p.ASRModel,
 			ASRAPIKey:  p.ASRAPIKey,
+
+			TTSBaseURL:      p.TTSBaseURL,
+			TTSModel:        p.TTSModel,
+			TTSVoice:        p.TTSVoice,
+			TTSInstructions: p.TTSInstructions,
+			TTSAPIKey:       p.TTSAPIKey,
 		}, opts.IncludeCredentials && p.HasSecrets)
 		return err == nil, err
 
