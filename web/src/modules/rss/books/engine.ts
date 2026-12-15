@@ -61,6 +61,8 @@ export interface EngineEvents {
   /** Any page turn / scroll the user made (reading-time heartbeat). */
   onActivity: (pageTurn: boolean) => void
   onKey: (e: KeyboardEvent) => void
+  /** A press inside the book frame (EPUB iframe): page-level listeners never see it, so popups close through this. */
+  onDismiss?: () => void
 }
 
 export interface OpenedBook {

@@ -180,7 +180,10 @@ export class EpubEngine implements ReaderEngine {
     doc.addEventListener('keyup', (e) => {
       if (e.shiftKey) report()
     })
-    doc.addEventListener('pointerdown', () => this.ev.onSelect(null))
+    doc.addEventListener('pointerdown', () => {
+      this.ev.onSelect(null)
+      this.ev.onDismiss?.()
+    })
     doc.addEventListener('keydown', (e) => this.ev.onKey(e))
     doc.addEventListener('wheel', () => this.ev.onActivity(false), { passive: true })
     this.lastIndex = index

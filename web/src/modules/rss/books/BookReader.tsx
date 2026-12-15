@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowLeft,
@@ -78,14 +78,6 @@ const loadStyle = (): { color: AnnColor; style: AnnStyle } => {
 type Panel = 'toc' | 'notes' | 'search' | null
 type NotesFilter = 'all' | 'notes' | 'bookmarks' | AnnColor
 
-/** Places a floating box above (or below) a viewport rect. */
-function floatPos(rect: SelInfo['rect'], h = 44) {
-  const pad = Math.min(220, Math.max(8, window.innerWidth / 2 - 8))
-  const x = Math.max(pad, Math.min(window.innerWidth - pad, rect.left + rect.width / 2))
-  const above = rect.top - h - 10 > 56
-  return { left: x, top: above ? rect.top - 8 : rect.bottom + 8, above }
-}
-
 function Swatches({ value, onPick }: { value?: string; onPick: (c: AnnColor) => void }) {
   return (
     <div className="flex items-center gap-1 px-1">
@@ -129,26 +121,62 @@ function ToolBtn({ icon: Icon, label, onClick }: { icon: any; label: string; onC
   )
 }
 
+/**
+ * A popup anchored to a viewport rect: above it when it fits, else below, else
+ * pinned inside the viewport (scrolling if taller than the window). Placement is
+ * measured from the real box so tall editors never run off the top.
+ */
 function Floating({ rect, children, onClose, width }: { rect: SelInfo['rect']; children: ReactNode; onClose: () => void; width?: number }) {
-  const p = floatPos(rect)
+  const ref = useRef<HTMLDivElement | null>(null)
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const place = () => {
+      const m = 8
+      const gap = 8
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const w = el.offsetWidth
+      const h = el.offsetHeight
+      const left = Math.max(m, Math.min(vw - w - m, rect.left + rect.width / 2 - w / 2))
+      let top: number
+      if (rect.top - gap - h >= m) top = rect.top - gap - h
+      else if (rect.bottom + gap + h <= vh - m) top = rect.bottom + gap
+      else top = Math.max(m, Math.min(vh - h - m, rect.bottom + gap))
+      setPos((p) => (p && p.left === left && p.top === top ? p : { left, top }))
+    }
+    place()
+    const ro = new ResizeObserver(place)
+    ro.observe(el)
+    window.addEventListener('resize', place)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', place)
+    }
+  }, [rect.left, rect.top, rect.bottom, rect.width])
   useEffect(() => {
     const hide = (e: Event) => {
       if ((e.target as HTMLElement)?.closest?.('[data-book-float]')) return
-      onClose()
+      closeRef.current()
     }
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    // Esc elsewhere is handled by the reader's key handler (which also sees keys from the book frame).
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.target as HTMLElement)?.closest?.('[data-book-float]') && closeRef.current()
     document.addEventListener('mousedown', hide)
     window.addEventListener('keydown', key)
     return () => {
       document.removeEventListener('mousedown', hide)
       window.removeEventListener('keydown', key)
     }
-  }, [onClose])
+  }, [])
   return createPortal(
     <div
+      ref={ref}
       data-book-float
-      className={`ui-pop fixed z-50 max-w-[calc(100vw-16px)] -translate-x-1/2 rounded-lg border border-hairline bg-canvas p-1.5 shadow-lg ${p.above ? '-translate-y-full' : ''}`}
-      style={{ left: p.left, top: p.top, width }}
+      className="ui-pop fixed z-50 max-h-[calc(100vh-16px)] max-w-[calc(100vw-16px)] overflow-y-auto rounded-lg border border-hairline bg-canvas p-1.5 shadow-lg"
+      style={{ left: pos?.left ?? 0, top: pos?.top ?? 0, width, visibility: pos ? undefined : 'hidden' }}
     >
       {children}
     </div>,
@@ -291,6 +319,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
             if (turn) activity.current.pages++
           },
           onKey: (e: KeyboardEvent) => onKeyRef.current(e),
+          onDismiss: () => dismissRef.current(),
         }
         if (b.format === 'pdf') {
           const { PdfEngine } = await import('./pdfEngine')
@@ -517,6 +546,16 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
   }
 
   // Keyboard: arrows / PageUp / PageDown / space turn pages (also from inside EPUB iframes).
+  // Closing the highlight editor keeps an unsaved note (the textarea may unmount before its blur fires).
+  const closeEditing = () => {
+    if (editing && editing.note !== editing.ann.note) void updateAnn(editing.ann, { note: editing.note })
+    setEditing(null)
+  }
+  const dismissRef = useRef<() => void>(() => {})
+  dismissRef.current = () => {
+    if (editing) closeEditing()
+  }
+
   const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {})
   onKeyRef.current = (e: KeyboardEvent) => {
     const t = e.target as HTMLElement | null
@@ -533,7 +572,10 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
       e.preventDefault()
       void eng.prev()
     } else if (e.key === 'Escape') {
-      if (panel) setPanel(null)
+      if (editing) closeEditing()
+      else if (noteDraft) setNoteDraft(null)
+      else if (sel) setSel(null)
+      else if (panel) setPanel(null)
     } else if (e.key === 'a') {
       setCompanion((x) => !x)
     }
@@ -886,7 +928,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
       )}
 
       {noteDraft && (
-        <Floating rect={noteDraft.sel.rect} width={340} onClose={() => setNoteDraft(null)}>
+        <Floating rect={noteDraft.sel.rect} width={380} onClose={() => setNoteDraft(null)}>
           <NoteEditor
             quote={noteDraft.sel.text}
             initial=""
@@ -902,11 +944,14 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
       )}
 
       {editing && (
-        <Floating rect={editing.rect} width={340} onClose={() => setEditing(null)}>
+        <Floating rect={editing.rect} width={380} onClose={closeEditing}>
           <div className="space-y-2 p-1">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
               <Swatches value={editing.ann.color} onPick={(c) => void updateAnn(editing.ann, { color: c })} />
               <StylePicker value={editing.ann.style} onPick={(s) => void updateAnn(editing.ann, { style: s })} />
+              <button type="button" className="ui-icon-btn ml-auto" title="关闭（Esc）" aria-label="关闭" onClick={closeEditing}>
+                <X className="h-4 w-4" />
+              </button>
             </div>
             <div className="line-clamp-3 border-l-2 pl-2 text-[12px] leading-relaxed text-muted" style={{ borderColor: annColor(editing.ann.color).solid }}>
               {editing.ann.exact}
@@ -916,8 +961,8 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
               onChange={(e) => setEditing({ ...editing, note: e.target.value })}
               onBlur={() => editing.note !== editing.ann.note && void updateAnn(editing.ann, { note: editing.note })}
               placeholder="写下你的想法…"
-              rows={3}
-              className="ui-input w-full resize-y text-[13px]"
+              rows={6}
+              className="ui-input min-h-[132px] w-full resize-y text-[13px] leading-relaxed"
             />
             <div className="flex flex-wrap items-center gap-0.5">
               <ToolBtn icon={Copy} label="复制" onClick={() => copyText(editing.ann.exact).then((ok) => notify(ok ? '已复制' : COPY_FAILED, !ok))} />
@@ -1008,8 +1053,8 @@ function NoteEditor({ quote, initial, color, onColor, onSave, onCancel }: { quot
           }
         }}
         placeholder="写下你的想法…（Ctrl/⌘ + Enter 保存）"
-        rows={4}
-        className="ui-input w-full resize-y text-[13px]"
+        rows={6}
+        className="ui-input min-h-[132px] w-full resize-y text-[13px] leading-relaxed"
       />
       <div className="flex items-center gap-2">
         <Swatches value={color} onPick={onColor} />
