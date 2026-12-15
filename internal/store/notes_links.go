@@ -65,6 +65,18 @@ func StripNoteLinks(content string) string {
 	return noteLinkRe.ReplaceAllString(content, "$1")
 }
 
+// MapNoteLinks replaces each link to another note with target(id) as its address, or with its text
+// when target returns "".
+func MapNoteLinks(content string, target func(id string) string) string {
+	return noteLinkRe.ReplaceAllStringFunc(content, func(link string) string {
+		m := noteLinkRe.FindStringSubmatch(link)
+		if to := target(m[2]); to != "" {
+			return "[" + m[1] + "](" + to + ")"
+		}
+		return m[1]
+	})
+}
+
 // rebuildNoteLinks refreshes the links going out of one note; content is empty for locked notes.
 func (s *Store) rebuildNoteLinks(id, content string) {
 	_, _ = s.db.Exec(`DELETE FROM note_links WHERE src_id=?`, id)

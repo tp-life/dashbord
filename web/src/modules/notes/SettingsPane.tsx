@@ -6,6 +6,7 @@ import { PaneSaveBar } from '../../components/settings/PaneSaveBar'
 import { useFeatures } from '../../shell/features'
 import { assetsApi, type AssetSource } from '../assets/api'
 import { settingsApi, revisionsApi, type ImageStore, type NotesSettings } from './api'
+import { AssetCleanupBox } from './AssetCleanupBox'
 import { CODE_THEMES, NOTE_THEMES, useCodeTheme } from './theme'
 import { highlightCode } from './highlight'
 import { AIStatusCard } from '../../components/settings/AIStatusCard'
@@ -359,6 +360,7 @@ function NotesSettingsForm({ initial }: { initial: NotesSettings }) {
             </Field>
           </div>
           <RevisionStatsBox />
+          <AssetCleanupBox />
           <AIStatusCard />
         </div>
       ) : (

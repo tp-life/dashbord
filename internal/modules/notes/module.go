@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -98,6 +97,11 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/notes/assets", m.handleUpload)
 	r.Post("/notes/files", m.handleUploadFile)
 	r.Get("/notes/assets/{name}", m.handleAsset)
+	r.Get("/notes/assets-cleanup", m.handleCleanupScan)
+	r.Post("/notes/assets-cleanup", m.handleCleanup)
+	r.Post("/notes/assets-cleanup/restore", m.handleCleanupRestore)
+	r.Get("/notes/export", m.handleExport)
+	r.Post("/notes/import", m.handleImport)
 	r.Get("/notes/daily/status", m.handleDailyStatus)
 	r.Post("/notes/daily/append", m.handleDailyAppend)
 	r.Post("/notes/daily/open", m.handleDailyOpen)
@@ -295,6 +299,7 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			m.unlock.addNote(tok, n.ID, key)
+			m.recordSealedAssets(l.Sealed, plainContent)
 			n.Content, n.Unlocked = plainContent, true
 			m.changed(n.ID)
 			httpx.WriteJSON(w, http.StatusOK, n)
@@ -393,7 +398,9 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		if *p.Content != curPlain {
 			m.snapshotBeforeEdit(cur)
-			if p.Sealed, err = seal(key, []byte(*p.Content), noteAAD(id)); err != nil {
+			p.Sealed, err = seal(key, []byte(*p.Content), noteAAD(id))
+			m.recordSealedAssets(p.Sealed, *p.Content)
+			if err != nil {
 				httpx.WriteErr(w, http.StatusInternalServerError, err)
 				return
 			}
@@ -649,7 +656,7 @@ func (m *Module) publish(ctx context.Context, n *store.Note, key []byte, ids []s
 	content := n.Content
 	assets := map[string][]byte{}
 	for _, name := range localAssets(content) {
-		b, err := os.ReadFile(filepath.Join(m.assetsDir, name))
+		b, err := m.readAsset(name)
 		if err != nil {
 			return nil, fmt.Errorf("笔记引用的附件 %s 不存在", name)
 		}

@@ -56,7 +56,9 @@ func (m *Module) Append(r *http.Request, id, md string) (*store.Note, error) {
 	content += md + "\n"
 	p := store.NotePatch{Content: &content}
 	if cur.Locked {
-		if p.Sealed, err = seal(key, []byte(content), noteAAD(id)); err != nil {
+		p.Sealed, err = seal(key, []byte(content), noteAAD(id))
+		m.recordSealedAssets(p.Sealed, content)
+		if err != nil {
 			return nil, err
 		}
 		p.Content = nil

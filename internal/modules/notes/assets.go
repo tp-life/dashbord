@@ -410,7 +410,7 @@ func (m *Module) storeImage(ctx context.Context, data []byte) (string, error) {
 		return "", err
 	}
 	p := filepath.Join(m.assetsDir, name)
-	if _, err := os.Stat(p); err != nil {
+	if !touchAsset(p) {
 		if err := os.WriteFile(p, data, 0o600); err != nil {
 			return "", err
 		}
@@ -539,7 +539,7 @@ func (m *Module) storeAttachment(ctx context.Context, data []byte, origName, par
 			return UploadedAttachment{}, err
 		}
 		p := filepath.Join(m.assetsDir, storedName)
-		if _, err := os.Stat(p); err != nil {
+		if !touchAsset(p) {
 			tmp, err := os.CreateTemp(m.assetsDir, ".upload-*")
 			if err != nil {
 				return UploadedAttachment{}, err
@@ -620,7 +620,7 @@ func (m *Module) handleAsset(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	f, err := os.Open(filepath.Join(m.assetsDir, name))
+	f, err := m.openAsset(name)
 	if err != nil {
 		http.NotFound(w, r)
 		return

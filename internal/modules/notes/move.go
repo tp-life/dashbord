@@ -84,6 +84,7 @@ func (m *Module) finishMove(ms *moveSeal, n *store.Note) error {
 	}
 	for nid := range locks {
 		m.sealPlainRevisions(nid, ms.key)
+		m.indexSealedNote(nid, ms.key)
 		m.unlock.addNote(ms.token, nid, ms.key)
 	}
 	if _, self := locks[n.ID]; self {

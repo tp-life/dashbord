@@ -12,11 +12,14 @@ import (
 // Multi-device sync (AGENTS.md 1.1-1): both live in the notes row and travel with the existing "notes"
 // module; the adapter merges them separately from the text (syncer/adapters/notes_merge.go).
 
+// NoteSortStep is the distance between neighbouring pages after renumbering.
+const NoteSortStep = 1024
+
 const (
 	maxNoteTags = 20
 	// noteSortStep is the gap left between siblings so a page can be dropped between two others
 	// without renumbering (and re-syncing) all of them.
-	noteSortStep = 1024
+	noteSortStep = NoteSortStep
 )
 
 // NormalizeNoteTags trims, de-duplicates (ignoring case) and sorts tags. Commas and spaces cannot be
@@ -108,12 +111,18 @@ func (s *Store) noteSiblings(parentID string) ([]noteSibling, error) {
 // nextNoteSort is the sort_order that puts a new page after its siblings (0 while nobody reordered
 // them: equal values fall back to creation time).
 func (s *Store) nextNoteSort(parentID string) int {
-	var top int
-	_ = s.db.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM notes WHERE COALESCE(parent_id, '')=?`, parentID).Scan(&top)
+	top := s.LastNoteSort(parentID)
 	if top <= 0 {
 		return 0
 	}
 	return top + noteSortStep
+}
+
+// LastNoteSort is the highest sort_order under parentID.
+func (s *Store) LastNoteSort(parentID string) int {
+	var top int
+	_ = s.db.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM notes WHERE COALESCE(parent_id, '')=?`, parentID).Scan(&top)
+	return top
 }
 
 // MoveNote puts a page under parentID right before the sibling beforeID ("" = last). Reordering does
@@ -198,4 +207,22 @@ func (s *Store) MoveNote(id, parentID, beforeID string) (*Note, error) {
 		s.RecordSyncChange(SyncModNotes, "note", nid, false)
 	}
 	return s.GetNote(id)
+}
+
+// ListNotesForExport returns every active note with its content (empty for locked ones).
+func (s *Store) ListNotesForExport() ([]Note, error) {
+	rows, err := s.db.Query(`SELECT ` + noteCols + ` FROM notes WHERE deleted_at IS NULL ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Note
+	for rows.Next() {
+		n, err := scanNote(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
 }

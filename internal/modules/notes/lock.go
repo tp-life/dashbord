@@ -489,6 +489,7 @@ func (m *Module) handleLock(w http.ResponseWriter, r *http.Request) {
 	}
 	for nid, k := range sessionKeys {
 		m.sealPlainRevisions(nid, k)
+		m.indexSealedNote(nid, k)
 	}
 	n.Locked, n.Unlocked = true, true
 	tok := m.unlock.openMany(sessionKeys, id)
@@ -595,6 +596,9 @@ func (m *Module) handleUnlock(w http.ResponseWriter, r *http.Request) {
 		}
 		m.changed(id)
 	}
+	for nid, k := range sessionKeys {
+		m.indexSealedNote(nid, k)
+	}
 	httpx.WriteJSON(w, http.StatusOK, unlockedNote{Token: m.unlock.openMany(sessionKeys, id), Note: n, NoteIDs: unlockedIDs})
 }
 
@@ -685,6 +689,7 @@ func (m *Module) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	for nid := range locks {
 		m.reencryptRevisions(nid, oldKeys[nid], newKey)
+		m.indexSealedNote(nid, newKey)
 	}
 	m.unlock.dropNotes(dropIDs)
 	m.changed(id)

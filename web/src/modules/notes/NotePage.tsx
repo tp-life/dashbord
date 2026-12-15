@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Bookmark, ChevronRight, Columns2, Copy, Download, Eye, EyeOff, FilePlus2, FileText, FolderInput, History, Info, KeyRound, Layers, Loader2, Lock, LockOpen, Mic, Palette, Paperclip, PenLine, Pin, PinOff, RotateCcw, Send, SmilePlus, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Bookmark, ChevronRight, Columns2, Copy, Download, FileArchive, Eye, EyeOff, FilePlus2, FileText, FolderInput, History, Info, KeyRound, Layers, Loader2, Lock, LockOpen, Mic, Palette, Paperclip, PenLine, Pin, PinOff, RotateCcw, Send, SmilePlus, Trash2, X } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { useFeatures } from '../../shell/features'
 import { useLiveEvent } from '../../shell/live'
@@ -7,7 +7,7 @@ import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { Dialog, Field } from '../../ui/forms'
 import { Notice, RowMenu } from '../../ui/kit'
 import { fmtAgo } from '../../workbench/shared'
-import { formatFullDateTime, formatLocalDateTime, isLockedError, lockApi, notesApi, noteTitle, openNote, revisionsApi, trashApi, unlockHeaders, uploadAttachment, uploadImage, type Note, type NotePatch } from './api'
+import { downloadExport, formatFullDateTime, formatLocalDateTime, isLockedError, lockApi, notesApi, noteTitle, openNote, revisionsApi, trashApi, unlockHeaders, uploadAttachment, uploadImage, type Note, type NotePatch } from './api'
 import { AudioBlockCard, audioBlockMarkdown, FileBlockCard, fileBlockMarkdown, isAudioFile, isImageFile, parseAudioAttrsString, parseFileAttrsString, pickFiles, VoiceRecorderBox, type AudioBlockAttrs, type FileBlockAttrs } from './attachments'
 import { LockDialog, LockScreen, useIdleLock, type LockDialogMode } from './LockViews'
 import { useCodeTheme, useNoteSettings } from './theme'
@@ -781,6 +781,11 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
                 a.click()
                 setTimeout(() => URL.revokeObjectURL(url), 1000)
               },
+            },
+            {
+              label: '导出 zip（含子页面）',
+              icon: FileArchive,
+              onClick: () => void flush().then(() => downloadExport(note.id)).catch((e: any) => notify('导出失败：' + e.message, true)),
             },
             ...(note.locked
               ? [

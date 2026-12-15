@@ -421,6 +421,62 @@ export const revisionsApi = {
   clear: (all = false) => api<{ ok: boolean; deleted: number }>(`/api/notes/revisions${all ? '?all=1' : ''}`, { method: 'DELETE' }),
 }
 
+export interface ImportResult {
+  created: number
+  attachments: number
+  root_ids: string[]
+  skipped: { path: string; reason: string }[]
+  skipped_total: number
+}
+
+export const transferApi = {
+  exportUrl: (root = '') => `/api/notes/export${root ? `?root=${encodeURIComponent(root)}` : ''}`,
+  import: (files: File[], parentId: string) => {
+    const fd = new FormData()
+    fd.append('parent_id', parentId)
+    for (const f of files) {
+      fd.append('files', f, f.name)
+      fd.append('paths', f.webkitRelativePath || f.name)
+    }
+    return api<ImportResult>('/api/notes/import', { method: 'POST', body: fd })
+  },
+}
+
+/** Downloads a zip of all pages, or of one with its sub-pages; problems are reported instead of saved as a file. */
+export async function downloadExport(root = ''): Promise<void> {
+  const res = await fetch(transferApi.exportUrl(root))
+  if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `HTTP ${res.status}`)
+  const name = /filename\*=utf-8''([^;]+)/i.exec(res.headers.get('Content-Disposition') || '')?.[1]
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name ? decodeURIComponent(name) : '笔记.zip'
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 10_000)
+}
+
+export interface AssetFile {
+  name: string
+  size: number
+  mod_time: string
+}
+
+export interface CleanupReport {
+  unused: AssetFile[]
+  unused_bytes: number
+  total: number
+  total_bytes: number
+  quarantined: AssetFile[]
+  blocked: { id: string; title: string; revisions_only: boolean }[]
+  keep_days: number
+}
+
+export const cleanupApi = {
+  scan: () => api<CleanupReport>('/api/notes/assets-cleanup'),
+  clean: () => api<{ moved: number; bytes: number }>('/api/notes/assets-cleanup', { method: 'POST' }),
+  restore: () => api<{ restored: number }>('/api/notes/assets-cleanup/restore', { method: 'POST' }),
+}
+
 export function formatLocalDateTime(iso?: string): string {
   if (!iso) return ''
   const d = new Date(iso)

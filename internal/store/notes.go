@@ -152,6 +152,9 @@ CREATE INDEX IF NOT EXISTS idx_notes_trash_batch ON notes(trash_batch);
 	if err != nil {
 		return err
 	}
+	if err := s.migrateNoteAssets(); err != nil {
+		return err
+	}
 	return s.migrateNoteLinks()
 }
 

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
-import { CalendarDays, ChevronRight, EyeOff, FilePlus2, FileText, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, Trash2, X } from 'lucide-react'
+import { CalendarDays, ChevronRight, Download, Upload, EyeOff, FilePlus2, FileText, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, Trash2, X } from 'lucide-react'
 import { readHash, writeHash } from '../../shell/hash'
 import { ShellLayout } from '../../shell/Layout'
 import { moduleSettingsTab, useRegisterCommands, useRegisterSearch, useSettingsChanged, useShell, type CommandItem } from '../../shell/context'
@@ -7,10 +7,11 @@ import { useLiveEvent } from '../../shell/live'
 import { Dialog, Field } from '../../ui/forms'
 import { EmptyState } from '../../ui/kit'
 import { fmtAgo } from '../../workbench/shared'
-import { DEFAULT_SETTINGS, formatFullDateTime, isLockedError, notesApi, noteTitle, openNote, setUnlockToken, settingsApi, trashApi, unlockToken, type Note, type NotesSettings } from './api'
+import { DEFAULT_SETTINGS, downloadExport, formatFullDateTime, isLockedError, notesApi, noteTitle, openNote, setUnlockToken, settingsApi, trashApi, unlockToken, type Note, type NotesSettings } from './api'
 import { NoteSettingsContext } from './theme'
 import { QuickNote } from './QuickNote'
 import { hasTag, TagFilter, useTagCounts } from './tags'
+import { ImportDialog } from './ImportDialog'
 import { TrashDialog } from './TrashView'
 
 const NotePage = lazy(() => import('./NotePage'))
@@ -393,7 +394,8 @@ function readNoteSort(): NoteSortKey {
   return 'updated_desc'
 }
 
-function Overview({ notes, onCreate, onCreated }: { notes: Note[] | null; onCreate: () => void; onCreated: () => void }) {
+function Overview({ notes, onCreate, onCreated, onImport }: { onImport: () => void; notes: Note[] | null; onCreate: () => void; onCreated: () => void }) {
+  const { notify } = useShell()
   const [sortBy, setSortBy] = useState<NoteSortKey>(readNoteSort)
   const [limit, setLimit] = useState(OVERVIEW_PAGE)
   const tagCounts = useTagCounts(notes)
@@ -424,9 +426,19 @@ function Overview({ notes, onCreate, onCreated }: { notes: Note[] | null; onCrea
           <h1 className="text-2xl">笔记</h1>
           <p className="mt-1 text-[13px] text-muted">支持 Markdown 的块编辑器：输入 / 插入标题、待办、表格、代码块；可一键发布到远程机器。</p>
         </div>
-        <button type="button" className="ui-btn ui-btn-primary shrink-0" onClick={onCreate}>
-          <Plus className="h-3.5 w-3.5" /> 新建页面
-        </button>
+        <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+          <button type="button" className="ui-btn" onClick={onImport} title="从 Markdown 文件、文件夹或 zip 导入">
+            <Upload className="h-3.5 w-3.5" /> 导入
+          </button>
+          {!!notes?.length && (
+            <button type="button" className="ui-btn" onClick={() => void downloadExport().catch((e) => notify('导出失败：' + e.message, true))} title="把所有页面打包为 Markdown zip（加密笔记除外）">
+              <Download className="h-3.5 w-3.5" /> 导出
+            </button>
+          )}
+          <button type="button" className="ui-btn ui-btn-primary" onClick={onCreate}>
+            <Plus className="h-3.5 w-3.5" /> 新建页面
+          </button>
+        </div>
       </div>
       <div className="ui-card p-3 sm:p-4">
         <QuickNote onCreated={onCreated} />
@@ -545,6 +557,7 @@ export function NotesModule({ active }: { active: boolean }) {
   const [moving, setMoving] = useState<Note | null>(null)
   const [settings, setSettings] = useState<NotesSettings>(DEFAULT_SETTINGS)
   const [trashOpen, setTrashOpen] = useState(false)
+  const [importing, setImporting] = useState(false)
   const [trashCount, setTrashCount] = useState(0)
   const loadSettings = useCallback(() => {
     settingsApi.get().then(setSettings, () => {})
@@ -795,8 +808,9 @@ export function NotesModule({ active }: { active: boolean }) {
             <NotePage key={activeId} id={activeId} all={notes || []} onSaved={onSaved} onCreateChild={create} onDelete={remove} onMove={setMoving} />
           </Suspense>
         ) : (
-          <Overview notes={notes} onCreate={() => void create()} onCreated={load} />
+          <Overview notes={notes} onCreate={() => void create()} onCreated={load} onImport={() => setImporting(true)} />
         )}
+        {importing && <ImportDialog notes={notes || []} onClose={() => setImporting(false)} onImported={load} />}
         {moving && notes && <MoveDialog note={moving} notes={notes} onClose={() => setMoving(null)} onMoved={load} />}
         {trashOpen && <TrashDialog onClose={() => setTrashOpen(false)} onChanged={load} />}
       </ShellLayout>

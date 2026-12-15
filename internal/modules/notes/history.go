@@ -75,6 +75,7 @@ func (m *Module) runMaintenance() {
 	if _, err := m.st.PruneNoteRevisions(now); err != nil {
 		log.Printf("[notes] 清理历史版本失败: %v", err)
 	}
+	m.expireQuarantine(now)
 }
 
 func (m *Module) notifyPurged(noteID string) {
@@ -370,6 +371,7 @@ func (m *Module) handleRestoreRevision(w http.ResponseWriter, r *http.Request) {
 	}
 	if cur.Locked {
 		updated.Content, updated.Unlocked = decryptedPlain, true
+		m.recordSealedAssets(p.Sealed, decryptedPlain)
 	}
 	m.changed(id)
 	httpx.WriteJSON(w, http.StatusOK, updated)
