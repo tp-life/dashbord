@@ -208,7 +208,7 @@ func (m *Module) handleCreateDiagram(w http.ResponseWriter, r *http.Request) {
 	cleanSVG := SanitizeSVG(in.PreviewSVG)
 	kind := strings.TrimSpace(in.Kind)
 	if kind == "" {
-		kind = "x6"
+		kind = store.DiagramKindExcalidraw
 	}
 	id := uuid.NewString()
 	d := store.NoteDiagram{

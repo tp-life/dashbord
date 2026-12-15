@@ -3,8 +3,10 @@ package notes
 import (
 	"bytes"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -53,7 +55,33 @@ var (
 	svgAttrSafeURLRe   = regexp.MustCompile(`(?i)url\s*\(\s*['"]?\s*(#[A-Za-z0-9_.:-]+)\s*['"]?\s*\)`)
 )
 
+// svgFontDataRe matches the base64 font subsets Excalidraw embeds in its SVG exports. Fonts cannot run
+// scripts or reach the network, so they are the only data: URLs allowed in CSS.
+var svgFontDataRe = regexp.MustCompile(`url\(\s*['"]?data:font/(?:woff2|woff|ttf|otf);(?:charset=utf-8;)?base64,[A-Za-z0-9+/=]+['"]?\s*\)`)
+
+// sanitizeSVGStyleText drops dangerous declarations, keeping embedded font subsets.
 func sanitizeSVGStyleText(s string) string {
+	var fonts []string
+	masked := svgFontDataRe.ReplaceAllStringFunc(s, func(m string) string {
+		fonts = append(fonts, m)
+		return fmt.Sprintf("\x00%d\x00", len(fonts)-1)
+	})
+	if len(fonts) == 0 {
+		return sanitizeSVGCSS(s)
+	}
+	// XML text cannot contain NUL, so a placeholder is always one of ours.
+	return svgFontMaskRe.ReplaceAllStringFunc(sanitizeSVGCSS(masked), func(m string) string {
+		i, err := strconv.Atoi(strings.Trim(m, "\x00"))
+		if err != nil || i >= len(fonts) {
+			return ""
+		}
+		return fonts[i]
+	})
+}
+
+var svgFontMaskRe = regexp.MustCompile("\x00[0-9]+\x00")
+
+func sanitizeSVGCSS(s string) string {
 	if s == "" || svgCSSDangerRe.MatchString(s) {
 		// Remove dangerous declarations line by line or rule by rule.
 		var kept []string

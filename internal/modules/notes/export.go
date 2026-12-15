@@ -261,22 +261,29 @@ func (m *Module) writeExport(out io.Writer, pages []exportPage, locked []string,
 				if !ok || d.Locked {
 					continue
 				}
-				metaJSON, err := json.Marshal(struct {
-					ID     string `json:"id"`
-					Title  string `json:"title"`
-					Kind   string `json:"kind"`
-					Scene  string `json:"scene"`
-					Width  int    `json:"width"`
-					Height int    `json:"height"`
-				}{ID: d.ID, Title: d.Title, Kind: d.Kind, Scene: d.SceneJSON, Width: d.Width, Height: d.Height})
+				name, body := "diagrams/"+d.ID+".x6.json", []byte(nil)
+				if d.Kind == store.DiagramKindExcalidraw {
+					// A regular .excalidraw file, so it also opens in any other Excalidraw.
+					name = "diagrams/" + d.ID + excalidrawExt
+					body, err = excalidrawFile(d)
+				} else {
+					body, err = json.Marshal(struct {
+						ID     string `json:"id"`
+						Title  string `json:"title"`
+						Kind   string `json:"kind"`
+						Scene  string `json:"scene"`
+						Width  int    `json:"width"`
+						Height int    `json:"height"`
+					}{ID: d.ID, Title: d.Title, Kind: d.Kind, Scene: d.SceneJSON, Width: d.Width, Height: d.Height})
+				}
 				if err != nil {
 					return err
 				}
-				jf, err := zw.CreateHeader(&zip.FileHeader{Name: "diagrams/" + d.ID + ".x6.json", Method: zip.Deflate, Modified: d.UpdatedAt})
+				jf, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate, Modified: d.UpdatedAt})
 				if err != nil {
 					return err
 				}
-				if _, err := jf.Write(metaJSON); err != nil {
+				if _, err := jf.Write(body); err != nil {
 					return err
 				}
 				if svg := SanitizeSVG(d.PreviewSVG); svg != "" {

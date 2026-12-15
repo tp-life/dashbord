@@ -17,7 +17,7 @@ import (
 
 const (
 	maxDiagramTitle      = 200
-	maxDiagramSceneRaw   = 3 << 20 // 3 MiB uncompressed X6 JSON (includes compressed WebP image nodes)
+	maxDiagramSceneRaw   = 3 << 20 // 3 MiB uncompressed scene JSON (includes compressed WebP image nodes)
 	maxDiagramPreviewSVG = 1 << 20 // 1 MiB sanitized vector SVG preview
 )
 
@@ -35,7 +35,7 @@ type NoteDiagram struct {
 	ID         string     `json:"id"`
 	NoteID     string     `json:"note_id"`
 	Title      string     `json:"title"`
-	Kind       string     `json:"kind"` // x6
+	Kind       string     `json:"kind"` // excalidraw | x6 (legacy, converted when next edited)
 	SceneJSON  string     `json:"scene,omitempty"`
 	PreviewSVG string     `json:"preview_svg,omitempty"`
 	Width      int        `json:"width"`
@@ -139,13 +139,20 @@ func gunzipDiagramBytes(gz []byte, maxBytes int64) ([]byte, error) {
 	return out, nil
 }
 
+// Diagram scene formats. Excalidraw is the editor; x6 scenes stay readable (their stored SVG preview
+// keeps rendering) and the frontend converts them the next time they are edited.
+const (
+	DiagramKindExcalidraw = "excalidraw"
+	DiagramKindX6         = "x6"
+)
+
 func sanitizeDiagramMeta(d *NoteDiagram) error {
 	d.Title = truncateRunes(strings.TrimSpace(d.Title), maxDiagramTitle)
 	d.Kind = strings.TrimSpace(d.Kind)
 	if d.Kind == "" {
-		d.Kind = "x6"
+		d.Kind = DiagramKindX6 // rows, sealed blobs and payloads without a kind predate Excalidraw
 	}
-	if d.Kind != "x6" {
+	if d.Kind != DiagramKindExcalidraw && d.Kind != DiagramKindX6 {
 		return fmt.Errorf("不支持的画板类型：%s", d.Kind)
 	}
 	if d.Width < 0 {

@@ -1,0 +1,35 @@
+/* Excalidraw renders its dialogs in a body-level container below the note's full-screen editor. */
+.excalidraw.excalidraw-modal-container { z-index: 1200; }
+
+/* The built-in library panel replaces Excalidraw's own one, whose personal items would not be saved. */
+.dgm-editor .default-sidebar-trigger,
+.dgm-editor [data-testid='addToLibrary'] { display: none; }
+
+.dgm-editor .excalidraw { --ui-font: inherit; }
+
+.dgm-lib { display: flex; flex-direction: column; min-height: 0; flex: 1; color: var(--text-primary-color); font-size: 12px; }
+.dgm-lib button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+.dgm-lib button:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+.dgm-lib-search { display: flex; align-items: center; gap: 6px; margin: 4px 12px 8px; padding: 0 10px; height: 32px; border: 1px solid var(--default-border-color); border-radius: 8px; }
+.dgm-lib-search:focus-within { border-color: var(--color-primary); }
+.dgm-lib-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: inherit; font: inherit; }
+.dgm-lib-search input:focus-visible { outline: 0 !important; box-shadow: none !important; }
+.dgm-lib-tabs { display: flex; gap: 2px; margin: 0 12px 6px; }
+.dgm-lib-tabs button { flex: 1; padding: 5px 0; border-radius: 6px; }
+.dgm-lib-tabs button:hover { background: var(--button-hover-bg); }
+.dgm-lib-tabs button[aria-selected='true'] { background: var(--color-primary-light); color: var(--color-primary-darker); font-weight: 600; }
+.theme--dark .dgm-lib-tabs button[aria-selected='true'] { color: var(--color-primary); }
+.dgm-lib-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 12px 16px; }
+.dgm-lib-head { display: flex; align-items: center; gap: 4px; width: 100%; padding: 8px 0; font-weight: 600 !important; text-align: left; }
+.dgm-lib-author { margin-left: auto; font-weight: 400; font-size: 10px; opacity: 0.55; }
+.dgm-lib-note { display: flex; justify-content: center; padding: 10px; opacity: 0.7; }
+.dgm-lib-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.dgm-lib-item { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; padding: 6px 4px !important; border: 1px solid transparent !important; border-radius: 8px; }
+.dgm-lib-item:hover { border-color: var(--color-primary) !important; }
+.dgm-lib-thumb { display: flex; align-items: center; justify-content: center; width: 100%; height: 56px; pointer-events: none; }
+.dgm-lib-thumb svg { max-width: 100%; max-height: 100%; }
+.theme--dark .dgm-lib-thumb svg { filter: invert(93%) hue-rotate(180deg); }
+.dgm-lib-name { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; font-size: 11px; }
+.dgm-lib-template { display: flex; flex-direction: column; gap: 2px; width: 100%; margin-bottom: 6px; padding: 10px 12px !important; border: 1px solid var(--default-border-color) !important; border-radius: 8px; text-align: left; }
+.dgm-lib-template:hover { border-color: var(--color-primary) !important; }
+.dgm-lib-template span { opacity: 0.65; }

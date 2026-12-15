@@ -542,17 +542,21 @@ func (im *importer) rewriteText(pg *importPage, s string) string {
 }
 
 func isDiagramArchivePath(p string) bool {
-	return strings.HasPrefix(p, "diagrams/") && (strings.HasSuffix(p, ".x6.json") || strings.HasSuffix(p, ".svg"))
+	return strings.HasPrefix(p, "diagrams/") && (strings.HasSuffix(p, ".x6.json") || strings.HasSuffix(p, excalidrawExt) || strings.HasSuffix(p, ".svg"))
 }
 
-// importDiagram restores a diagram exported in diagrams/<oldID>.x6.json (+ optional .svg) under a
+// importDiagram restores a diagram exported in diagrams/<oldID>.excalidraw (or .x6.json for older
+// scenes, + optional .svg) under a
 // fresh UUID so re-importing never overwrites existing diagrams.
 func (im *importer) importDiagram(pg *importPage, oldID string) string {
 	oldID = strings.TrimSpace(oldID)
 	if !diagramIDValRe.MatchString(oldID) {
 		return ""
 	}
-	jsonPath := "diagrams/" + oldID + ".x6.json"
+	jsonPath := "diagrams/" + oldID + excalidrawExt
+	if _, ok := im.files[jsonPath]; !ok {
+		jsonPath = "diagrams/" + oldID + ".x6.json"
+	}
 	if mapped, done := im.urls[jsonPath]; done {
 		return mapped
 	}
@@ -565,14 +569,13 @@ func (im *importer) importDiagram(pg *importPage, oldID string) string {
 		im.res.skip(jsonPath, err.Error())
 		return ""
 	}
-	var payload struct {
-		Title  string `json:"title"`
-		Kind   string `json:"kind"`
-		Scene  string `json:"scene"`
-		Width  int    `json:"width"`
-		Height int    `json:"height"`
+	var payload diagramFileMeta
+	if strings.HasSuffix(jsonPath, excalidrawExt) {
+		payload, err = parseExcalidrawFile(raw)
+	} else {
+		err = json.Unmarshal(raw, &payload)
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	if err != nil {
 		im.res.skip(jsonPath, "画板 JSON 格式无效")
 		return ""
 	}

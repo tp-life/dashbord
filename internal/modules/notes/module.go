@@ -507,7 +507,7 @@ func (m *Module) handleRender(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// The rendered page is shown in a sandboxed iframe; forbid scripts outright.
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src * data:; media-src * data:")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src * data:; media-src * data:")
 	_, _ = w.Write(page)
 }
 

@@ -3,6 +3,7 @@ package adapters_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,8 +80,8 @@ func TestNoteDiagramsBidirectionalSyncAndZeroLoop(t *testing.T) {
 		ID:         d.ID,
 		NoteID:     n.ID,
 		Title:      "订单系统架构图 v2",
-		Kind:       "x6",
-		SceneJSON:  `{"schemaVersion":1,"cells":[{"id":"n1"},{"id":"n2"}]}`,
+		Kind:       store.DiagramKindExcalidraw, // editing a legacy X6 board converts it
+		SceneJSON:  `{"type":"excalidraw","version":2,"elements":[{"id":"n1"},{"id":"n2"}]}`,
 		PreviewSVG: `<svg viewBox="0 0 200 80"><rect width="200" height="80"/></svg>`,
 		Width:      200,
 		Height:     80,
@@ -94,7 +95,7 @@ func TestNoteDiagramsBidirectionalSyncAndZeroLoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotA.Title != "订单系统架构图 v2" || gotA.Width != 200 {
+	if gotA.Title != "订单系统架构图 v2" || gotA.Width != 200 || gotA.Kind != store.DiagramKindExcalidraw || !strings.Contains(gotA.SceneJSON, "elements") {
 		t.Fatalf("devA did not receive B update: %+v", gotA)
 	}
 	assertZeroSecondNotesSync(t, devA, devB)

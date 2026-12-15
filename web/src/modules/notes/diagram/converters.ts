@@ -1,136 +1,222 @@
 import dagre from '@dagrejs/dagre'
-import { defaultNodeSize, defaultPaletteForKind } from './shapes'
-import type { DiagramIR, DiagramIRGroup, DiagramIRNode, DiagramNodeKind, DiagramScene, ErField, PaletteKey } from './types'
+import type { DiagramIR, DiagramIRGroup, DiagramIRNode, DiagramNodeKind, EdgeHead, ErField, LegacyX6Scene, PaletteKey } from './types'
 
-/** Converts a structured DiagramIR (from templates, AI, or Mermaid parser) into a laid-out X6 DiagramScene. */
-export function buildSceneFromIR(ir: DiagramIR): DiagramScene {
-  const direction: 'LR' | 'TB' = ir.direction === 'TB' ? 'TB' : 'LR'
+export interface BoardNode {
+  id: string
+  kind: DiagramNodeKind
+  label: string
+  subtitle?: string
+  palette: PaletteKey
+  /** Text rows under the title of an er-table or uml-class, by compartment. */
+  rows?: string[][]
+  imageUrl?: string
+  dashed?: boolean
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface BoardEdge {
+  source: string
+  target: string
+  label?: string
+  dashed?: boolean
+  heads?: [EdgeHead | null, EdgeHead | null]
+  color?: string
+  /** Route between the two nodes (both ends included); straight when missing. */
+  points?: { x: number; y: number }[]
+}
+
+/** Positioned nodes and edges, independent of any canvas library. */
+export interface Board {
+  nodes: BoardNode[]
+  edges: BoardEdge[]
+}
+
+/** Color of an architecture node by the role the AI (or an older board) gave it. */
+const ROLE_PALETTES: Record<string, PaletteKey> = {
+  gateway: 'purple',
+  lb: 'purple',
+  ai: 'purple',
+  mobile: 'teal',
+  worker: 'teal',
+  cdn: 'teal',
+  db: 'green',
+  monitor: 'green',
+  cache: 'rose',
+  firewall: 'rose',
+  mq: 'amber',
+  oss: 'amber',
+  cloud: 'slate',
+}
+
+function defaultPalette(kind: DiagramNodeKind, icon?: string): PaletteKey {
+  if (kind === 'arch-node') return ROLE_PALETTES[icon || ''] || 'blue'
+  const byKind: Partial<Record<DiagramNodeKind, PaletteKey>> = {
+    'flow-start': 'green',
+    'flow-decision': 'amber',
+    'flow-note': 'amber',
+    'flow-io': 'teal',
+    'flow-doc': 'purple',
+    swimlane: 'slate',
+  }
+  return byKind[kind] || 'blue'
+}
+
+export const BOARD_FONT_SIZE = 18
+export const ER_FONT_SIZE = 16
+const ER_ROW_HEIGHT = ER_FONT_SIZE * 1.25
+const ER_ROW_PADDING = 10
+
+export const tableHeaderHeight = (label: string) => label.split('\n').length * BOARD_FONT_SIZE * 1.25 + 18
+export const compartmentHeight = (rows: string[]) => rows.length * ER_ROW_HEIGHT + ER_ROW_PADDING * 2
+
+/** Rough hand-drawn text width: CJK glyphs are square, the rest a bit over half as wide. */
+function textWidth(text: string, size: number): number {
+  let w = 0
+  for (const ch of text) w += ch.charCodeAt(0) > 0x2e7f ? size : size * 0.6
+  return w
+}
+
+function erFieldText(f: ErField): string {
+  return `${f.pk ? 'PK ' : f.fk ? 'FK ' : ''}${f.name}${f.type ? `: ${f.type}` : ''}`
+}
+
+function nodeRows(kind: DiagramNodeKind, n: { fields?: ErField[]; members?: string[][] }): string[][] | undefined {
+  if (kind === 'er-table') return [(n.fields || []).map(erFieldText)]
+  if (kind === 'uml-class') return n.members || [[], []]
+  return undefined
+}
+
+function nodeSize(kind: DiagramNodeKind, n: DiagramIRNode): { width: number; height: number } {
+  const rows = nodeRows(kind, n)
+  if (rows) {
+    const w = Math.max(...n.label.split('\n').map((l) => textWidth(l, BOARD_FONT_SIZE)), ...rows.flat().map((r) => textWidth(r, ER_FONT_SIZE)))
+    const height = tableHeaderHeight(n.label) + rows.reduce((sum, r) => sum + compartmentHeight(r), 0)
+    return { width: Math.round(Math.max(160, w + 40)), height: Math.round(height) }
+  }
+  const lines = [n.label, n.subtitle || ''].filter(Boolean)
+  const widest = Math.max(...lines.map((l) => textWidth(l, BOARD_FONT_SIZE)), 0)
+  const inner = Math.min(240, Math.max(96, widest))
+  const textRows = lines.reduce((sum, l) => sum + Math.max(1, Math.ceil(textWidth(l, BOARD_FONT_SIZE) / inner)), 0)
+  const textH = textRows * BOARD_FONT_SIZE * 1.25
+  // Text inside a diamond only gets half of its width and height.
+  if (kind === 'flow-decision') return { width: Math.round(inner * 2 + 24), height: Math.round(textH * 2 + 36) }
+  return { width: Math.round(inner + 36), height: Math.round(textH + 30) }
+}
+
+/** Lays out a structured DiagramIR (from templates, AI, or the Mermaid parser). */
+export function layoutIR(ir: DiagramIR): Board {
   const groups = ir.groups || []
-  const nodes = ir.nodes || []
-  const edges = ir.edges || []
-
-  const g = new dagre.graphlib.Graph({ compound: true })
-  g.setGraph({ rankdir: direction, nodesep: 48, ranksep: 72, marginx: 40, marginy: 40 })
+  const groupIds = new Set(groups.map((g) => g.id))
+  const g = new dagre.graphlib.Graph({ compound: true, multigraph: true })
+  g.setGraph({ rankdir: ir.direction === 'TB' ? 'TB' : 'LR', nodesep: 56, ranksep: 96, marginx: 40, marginy: 40 })
   g.setDefaultEdgeLabel(() => ({}))
+  for (const grp of groups) g.setNode(grp.id, { label: grp.label })
 
-  const groupMap = new Map<string, DiagramIRGroup>()
-  for (const grp of groups) {
-    groupMap.set(grp.id, grp)
-    g.setNode(grp.id, { label: grp.label })
-  }
-
-  const nodeSizeMap = new Map<string, { width: number; height: number; kind: DiagramNodeKind }>()
-  for (const n of nodes) {
+  const leaves = new Map<string, BoardNode>()
+  for (const n of ir.nodes || []) {
+    if (groupIds.has(n.id) || leaves.has(n.id)) continue
     const kind: DiagramNodeKind = n.kind || (n.icon ? 'arch-node' : n.fields?.length ? 'er-table' : 'flow-process')
-    const sz = defaultNodeSize(kind, { fields: n.fields })
-    nodeSizeMap.set(n.id, { ...sz, kind })
-    g.setNode(n.id, { width: sz.width, height: sz.height })
-    if (n.groupId && groupMap.has(n.groupId)) {
-      g.setParent(n.id, n.groupId)
-    }
+    const size = nodeSize(kind, n)
+    leaves.set(n.id, {
+      id: n.id,
+      kind,
+      label: n.label,
+      subtitle: n.subtitle,
+      rows: nodeRows(kind, n),
+      palette: n.palette || defaultPalette(kind, n.icon),
+      x: 0,
+      y: 0,
+      ...size,
+    })
+    g.setNode(n.id, { ...size })
+    if (n.groupId && groupIds.has(n.groupId)) g.setParent(n.id, n.groupId)
   }
-
-  for (const e of edges) {
-    if (nodeSizeMap.has(e.source) && nodeSizeMap.has(e.target) && e.source !== e.target) {
-      g.setEdge(e.source, e.target)
-    }
-  }
-
+  const edges = (ir.edges || []).filter((e) => e.source !== e.target && leaves.has(e.source) && leaves.has(e.target))
+  edges.forEach((e, i) =>
+    g.setEdge(e.source, e.target, e.label ? { width: textWidth(e.label, 16) + 12, height: 24, labelpos: 'c' } : {}, `e${i}`),
+  )
   dagre.layout(g)
 
-  const leafCoords = new Map<string, { x: number; y: number; width: number; height: number }>()
-  for (const n of nodes) {
-    const info = nodeSizeMap.get(n.id)!
+  for (const n of leaves.values()) {
     const pos = g.node(n.id)
-    const x = pos ? Math.round(pos.x - info.width / 2) : 60
-    const y = pos ? Math.round(pos.y - info.height / 2) : 60
-    leafCoords.set(n.id, { x, y, width: info.width, height: info.height })
+    n.x = Math.round(pos.x - n.width / 2)
+    n.y = Math.round(pos.y - n.height / 2)
   }
-
-  const cells: Record<string, any>[] = []
-
-  // Group / swimlane containers first (zIndex 0)
+  const containers: BoardNode[] = []
   for (const grp of groups) {
-    const kids = nodes.filter((n) => n.groupId === grp.id)
-    let minX = Infinity
-    let minY = Infinity
-    let maxX = -Infinity
-    let maxY = -Infinity
-    for (const k of kids) {
-      const b = leafCoords.get(k.id)
-      if (!b) continue
-      minX = Math.min(minX, b.x)
-      minY = Math.min(minY, b.y)
-      maxX = Math.max(maxX, b.x + b.width)
-      maxY = Math.max(maxY, b.y + b.height)
-    }
+    const kids = (ir.nodes || []).filter((n) => n.groupId === grp.id).map((n) => leaves.get(n.id)).filter((n): n is BoardNode => !!n)
+    if (!kids.length) continue
     const kind = grp.kind || 'group-box'
-    const padX = 24
-    const topPad = kind === 'swimlane' ? 54 : 46
-    const botPad = 24
-    const x = Number.isFinite(minX) ? Math.round(minX - padX) : 40
-    const y = Number.isFinite(minY) ? Math.round(minY - topPad) : 40
-    const width = Number.isFinite(maxX) ? Math.max(200, Math.round(maxX - minX + padX * 2)) : 280
-    const height = Number.isFinite(maxY) ? Math.max(140, Math.round(maxY - minY + topPad + botPad)) : 200
-    cells.push({
+    const x = Math.min(...kids.map((k) => k.x)) - 24
+    const y = Math.min(...kids.map((k) => k.y)) - 48
+    containers.push({
       id: grp.id,
-      shape: kind,
+      kind,
+      label: grp.label,
+      palette: grp.palette || defaultPalette(kind),
+      dashed: grp.dashed ?? kind === 'group-box',
       x,
       y,
-      width,
-      height,
-      zIndex: 0,
-      data: {
-        kind,
-        label: grp.label,
-        palette: grp.palette || (kind === 'swimlane' ? 'slate' : 'blue'),
-        dashed: grp.dashed ?? kind === 'group-box',
-      },
+      width: Math.max(...kids.map((k) => k.x + k.width)) + 24 - x,
+      height: Math.max(...kids.map((k) => k.y + k.height)) + 24 - y,
     })
   }
+  return {
+    nodes: [...containers, ...leaves.values()],
+    edges: edges.map((e, i) => ({ ...e, points: g.edge(e.source, e.target, `e${i}`)?.points })),
+  }
+}
 
-  // Leaf nodes (zIndex 2)
-  for (const n of nodes) {
-    const info = nodeSizeMap.get(n.id)!
-    const box = leafCoords.get(n.id)!
-    cells.push({
-      id: n.id,
-      shape: info.kind,
-      x: box.x,
-      y: box.y,
-      width: box.width,
-      height: box.height,
-      zIndex: 2,
-      ...(n.groupId && groupMap.has(n.groupId) ? { parent: n.groupId } : {}),
-      data: {
-        kind: info.kind,
-        label: n.label,
-        subtitle: n.subtitle,
-        icon: n.icon,
-        palette: n.palette || defaultPaletteForKind(info.kind, n.icon),
-        fields: n.fields,
-      },
+/** Reads a board saved by the previous X6 editor, keeping positions, colors, images and links. */
+export function boardFromX6(raw: string): Board {
+  const scene = JSON.parse(raw || '{}') as LegacyX6Scene
+  const cells = Array.isArray(scene.cells) ? scene.cells : []
+  const nodes: BoardNode[] = []
+  for (const c of cells) {
+    if (c.shape === 'edge' || !c.id) continue
+    const d = c.data || {}
+    const kind = (d.kind || c.shape) as DiagramNodeKind
+    nodes.push({
+      id: String(c.id),
+      kind,
+      label: String(d.label || ''),
+      subtitle: d.subtitle || undefined,
+      palette: d.palette || defaultPalette(kind, d.icon),
+      rows: nodeRows(kind, d),
+      imageUrl: d.imageUrl,
+      dashed: !!d.dashed,
+      x: Number(c.x) || 0,
+      y: Number(c.y) || 0,
+      width: Math.max(20, Number(c.width) || 150),
+      height: Math.max(20, Number(c.height) || 60),
     })
   }
-
-  // Edges (zIndex 3)
-  edges.forEach((e, idx) => {
-    if (!nodeSizeMap.has(e.source) || !nodeSizeMap.has(e.target)) return
-    cells.push({
-      id: `e_${idx + 1}`,
-      shape: 'edge',
-      source: { cell: e.source },
-      target: { cell: e.target },
-      data: {
-        label: e.label || '',
-        dashed: !!e.dashed,
-        lineType: 'manhattan',
-        arrow: 'end',
-      },
+  const isContainer = (n: BoardNode) => n.kind === 'group-box' || n.kind === 'swimlane'
+  nodes.sort((a, b) => Number(isContainer(b)) - Number(isContainer(a)))
+  const byId = new Map(nodes.map((n) => [n.id, n]))
+  const edges: BoardEdge[] = []
+  for (const c of cells) {
+    if (c.shape !== 'edge') continue
+    const source = byId.get(String(c.source?.cell ?? ''))
+    const target = byId.get(String(c.target?.cell ?? ''))
+    if (!source || !target) continue // a free end has nothing to attach to
+    const d = c.data || {}
+    const center = (n: BoardNode) => ({ x: n.x + n.width / 2, y: n.y + n.height / 2 })
+    const bends = (Array.isArray(c.vertices) ? c.vertices : []).map((v: any) => ({ x: Number(v.x) || 0, y: Number(v.y) || 0 }))
+    edges.push({
+      source: source.id,
+      target: target.id,
+      label: d.label || undefined,
+      dashed: !!d.dashed,
+      heads: d.arrow === 'none' ? [null, null] : d.arrow === 'both' ? ['arrow', 'arrow'] : undefined,
+      color: d.color,
+      points: bends.length ? [center(source), ...bends, center(target)] : undefined,
     })
-  })
-
-  return { schemaVersion: 1, theme: 'feishu', direction, cells }
+  }
+  return { nodes, edges }
 }
 
 function unquote(s: string): string {
@@ -172,9 +258,93 @@ function parseMermaidNodeToken(raw: string): { id: string; label?: string; kind?
   return { id, label: unquote(rest) }
 }
 
+const CLASS_HEADS: Record<string, EdgeHead> = {
+  '<|': 'triangle_outline',
+  '|>': 'triangle_outline',
+  '*': 'diamond',
+  o: 'diamond_outline',
+  '<': 'arrow',
+  '>': 'arrow',
+}
+
+// A "1" <|-- "many" B : label
+const CLASS_RELATION_RE =
+  /^(`[^`]+`|[^\s"<>|*.:`-]+)\s*(?:"([^"]*)")?\s*(<\||<|\*|(?<=[\s"])o)?(--|\.\.)(\|>|>|\*|o(?=[\s"]))?\s*(?:"([^"]*)")?\s*(`[^`]+`|[^\s"<>|*.:`-]+)\s*(?::\s*(.+))?$/
+
+function parseMermaidClasses(lines: string[]): { ok: true; ir: DiagramIR } | { ok: false; reason: string } {
+  const nodes = new Map<string, DiagramIRNode & { members: string[][] }>()
+  const edges: DiagramIR['edges'] = []
+  let direction: 'LR' | 'TB' = 'TB'
+  let open = ''
+
+  const generic = (s: string) => s.replace(/~([^~]+)~/g, '<$1>')
+  const ensure = (raw: string) => {
+    const name = raw.replace(/`/g, '').trim()
+    const id = name.replace(/~.*$/, '')
+    let n = nodes.get(id)
+    if (!n) {
+      n = { id, label: generic(name), kind: 'uml-class', palette: 'blue', members: [[], []] }
+      nodes.set(id, n)
+    }
+    return n
+  }
+  const annotate = (n: DiagramIRNode, text: string) => {
+    n.label = `«${text}»\n${n.label}`
+    n.palette = /interface/i.test(text) ? 'teal' : /enum/i.test(text) ? 'amber' : /abstract/i.test(text) ? 'purple' : n.palette
+  }
+  const addMember = (n: { members: string[][] } & DiagramIRNode, raw: string) => {
+    const text = generic(raw.trim().replace(/[$*]$/, ''))
+    const note = /^<<(.+)>>$/.exec(text)
+    if (note) annotate(n, note[1])
+    else if (text) n.members[text.includes('(') ? 1 : 0].push(text)
+  }
+
+  for (const line of lines.slice(1)) {
+    if (open) {
+      if (line === '}') open = ''
+      else addMember(ensure(open), line)
+      continue
+    }
+    const dir = /^direction\s+(LR|RL|TB|BT|TD)$/i.exec(line)
+    if (dir) {
+      direction = /^[LR]/i.test(dir[1]) ? 'LR' : 'TB'
+      continue
+    }
+    if (/^(note|style|classDef|cssClass|click|link|callback|namespace)\b/i.test(line) || line === '}') continue
+    const note = /^<<(.+)>>\s+(\S+)$/.exec(line)
+    if (note) {
+      annotate(ensure(note[2]), note[1])
+      continue
+    }
+    const decl = /^class\s+(`[^`]+`|[^\s{[:]+)\s*(?:\["([^"]+)"\])?\s*(?::::?\w+)?\s*(\{)?\s*(.*?)\s*(\})?$/.exec(line)
+    if (decl) {
+      const n = ensure(decl[1])
+      if (decl[2]) n.label = decl[2]
+      if (decl[4]) addMember(n, decl[4])
+      if (decl[3] && !decl[5]) open = decl[1]
+      continue
+    }
+    const rel = CLASS_RELATION_RE.exec(line)
+    if (rel) {
+      edges.push({
+        source: ensure(rel[1]).id,
+        target: ensure(rel[7]).id,
+        label: [rel[2], rel[8]?.trim(), rel[6]].filter(Boolean).join('  ') || undefined,
+        dashed: rel[4] === '..',
+        heads: [rel[3] ? CLASS_HEADS[rel[3]] : null, rel[5] ? CLASS_HEADS[rel[5]] : null],
+      })
+      continue
+    }
+    const member = /^(`[^`]+`|[^\s:]+)\s*:\s*(.+)$/.exec(line)
+    if (member) addMember(ensure(member[1]), member[2])
+  }
+  if (!nodes.size) return { ok: false, reason: '未能解析出有效的类' }
+  return { ok: true, ir: { direction, nodes: [...nodes.values()], edges } }
+}
+
 /**
  * Parses common Mermaid flowchart/graph (with subgraphs) and erDiagram blocks into a structured
- * DiagramIR so users can convert Mermaid into an editable X6 diagram with one click.
+ * DiagramIR so users can convert Mermaid into an editable board with one click.
  */
 export function parseMermaidToIR(code: string): { ok: true; ir: DiagramIR } | { ok: false; reason: string } {
   const lines = code
@@ -282,7 +452,10 @@ export function parseMermaidToIR(code: string): { ok: true; ir: DiagramIR } | { 
     }
   }
 
-  // 2. ER Diagram
+  // 2. Class diagram
+  if (/^classDiagram\b/i.test(first)) return parseMermaidClasses(lines)
+
+  // 3. ER Diagram
   if (/^erDiagram\b/i.test(first)) {
     const nodeMap = new Map<string, DiagramIRNode>()
     const edges: DiagramIR['edges'] = []
@@ -340,6 +513,6 @@ export function parseMermaidToIR(code: string): { ok: true; ir: DiagramIR } | { 
 
   return {
     ok: false,
-    reason: '当前支持将 Mermaid 流程图（flowchart/graph）与 ER 关系图（erDiagram）一键转为可编辑 X6 画板；时序图/甘特图建议保留在 Mermaid 中编辑。',
+    reason: '当前支持把 Mermaid 流程图、ER 图、时序图和类图转为画板；其他图表请保留在 Mermaid 中编辑。',
   }
 }

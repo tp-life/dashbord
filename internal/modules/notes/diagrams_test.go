@@ -314,3 +314,62 @@ func TestDiagramsRenderHTMLAndZipRoundTrip(t *testing.T) {
 		t.Fatalf("render endpoint failed: code=%d", w.Code)
 	}
 }
+
+func TestExcalidrawDiagramDefaultKindAndZipRoundTrip(t *testing.T) {
+	m, st, r := newTestNotesRouter(t)
+	b, _ := json.Marshal(map[string]any{
+		"title":       "下单流程",
+		"scene":       map[string]any{"type": "excalidraw", "version": 2, "elements": []any{map[string]any{"id": "start", "type": "rectangle"}}, "files": map[string]any{}},
+		"preview_svg": `<svg viewBox="0 0 90 40"><text>Start</text></svg>`,
+		"width":       90,
+		"height":      40,
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/notes/diagrams", bytes.NewReader(b)))
+	var created diagramResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || w.Code != http.StatusCreated {
+		t.Fatalf("create status=%d err=%v body=%s", w.Code, err, w.Body.String())
+	}
+	if created.Kind != store.DiagramKindExcalidraw {
+		t.Fatalf("new diagrams must default to excalidraw, got %q", created.Kind)
+	}
+	if _, err := st.CreateNoteDiagram(store.NoteDiagram{Kind: "tldraw", SceneJSON: `{}`}); err == nil {
+		t.Fatal("unknown diagram kinds must be rejected")
+	}
+
+	n, err := st.CreateNote(store.Note{Title: "流程", Content: `<div data-diagram="` + created.ID + `" data-title="下单流程"></div>`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	pages, locked := exportPages([]store.Note{*n}, "")
+	if err := m.writeExport(&buf, pages, locked, time.Now()); err != nil {
+		t.Fatalf("writeExport: %v", err)
+	}
+	if !bytes.Contains(buf.Bytes(), []byte("diagrams/"+created.ID+".excalidraw")) {
+		t.Fatal("expected a native .excalidraw file in the archive")
+	}
+	files, err := zipImportFiles(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.importFiles(context.Background(), files, "")
+	if err != nil || len(res.RootIDs) != 1 {
+		t.Fatalf("import: %+v %v", res, err)
+	}
+	imported, err := st.GetNote(res.RootIDs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := extractDiagramIDs(imported.Content)
+	if len(ids) != 1 || ids[0] == created.ID {
+		t.Fatalf("expected a fresh diagram ID, got %v", ids)
+	}
+	got, err := st.GetNoteDiagram(ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Kind != store.DiagramKindExcalidraw || got.Title != "下单流程" || got.Width != 90 || got.SceneJSON != created.Scene {
+		t.Fatalf("round trip mismatch: %+v want scene %s", got, created.Scene)
+	}
+}

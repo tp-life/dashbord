@@ -12,7 +12,7 @@ import { MERMAID_TEMPLATES } from './templates'
 
 type ViewMode = 'preview' | 'split' | 'code'
 
-/** Feishu-themed Mermaid block view with IntersectionObserver lazy rendering, split preview, and X6 conversion. */
+/** Feishu-themed Mermaid block view with IntersectionObserver lazy rendering, split preview, and board conversion. */
 export function MermaidCodeView({ node, editor, getPos }: NodeViewProps) {
   const host = useContext(DiagramHostContext)
   const { notify } = useShell()
@@ -91,10 +91,10 @@ export function MermaidCodeView({ node, editor, getPos }: NodeViewProps) {
       .run()
   }
 
-  const handleConvertToX6 = () => {
-    if (!host.onConvertMermaidToX6) return
+  const handleConvert = () => {
+    if (!host.onConvertMermaid) return
     const pos = typeof getPos === 'function' ? getPos() : undefined
-    host.onConvertMermaidToX6(
+    host.onConvertMermaid(
       code,
       typeof pos === 'number'
         ? () => {
@@ -178,11 +178,11 @@ export function MermaidCodeView({ node, editor, getPos }: NodeViewProps) {
           </div>
 
           <div className="flex items-center gap-1">
-            {editor.isEditable && !isMobile && host.onConvertMermaidToX6 && code.trim() && (
+            {editor.isEditable && !isMobile && host.onConvertMermaid && code.trim() && (
               <button
                 type="button"
-                title="将流程图/ER图转为可拖拽的 X6 自由画板"
-                onClick={handleConvertToX6}
+                title="转为可自由编辑的 Excalidraw 画板（支持流程图、ER 图、时序图、类图）"
+                onClick={handleConvert}
                 className="flex h-6 items-center gap-1 rounded bg-primary-soft px-2 text-[11px] font-medium text-primary-ink hover:bg-primary/15"
               >
                 <ArrowUpRight className="h-3 w-3" />

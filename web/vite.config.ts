@@ -1,4 +1,4 @@
-import { cpSync, createReadStream, existsSync, statSync } from "node:fs";
+import { cpSync, createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { join, normalize, resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
@@ -25,8 +25,32 @@ function pdfjsAssets(): Plugin {
   };
 }
 
+// Excalidraw's fonts (笔记 · 画板, including the Chinese handwriting font) are served by the app itself;
+// without them the library falls back to a public CDN.
+function excalidrawFonts(): Plugin {
+  const root = resolve(__dirname, "node_modules/@excalidraw/excalidraw/dist/prod/fonts");
+  return {
+    name: "dashbord-excalidraw-fonts",
+    configureServer(server) {
+      server.middlewares.use("/excalidraw/fonts", (req, res, next) => {
+        const file = join(root, normalize(decodeURIComponent((req.url || "").split("?")[0])));
+        if (!file.startsWith(root) || !existsSync(file) || !statSync(file).isFile()) return next();
+        createReadStream(file).pipe(res);
+      });
+    },
+    closeBundle() {
+      cpSync(root, resolve(__dirname, "dist/excalidraw/fonts"), { recursive: true });
+    },
+  };
+}
+
+// The files Excalidraw's font-subsetting worker imports (their names carry a hash per release).
+const excalidrawWorkerFiles = [
+  ...readFileSync(resolve(__dirname, "node_modules/@excalidraw/excalidraw/dist/prod/subset-worker.chunk.js"), "utf8").matchAll(/["']\.\/([\w.-]+\.js)["']/g),
+].map((m) => m[1]);
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), pdfjsAssets()],
+  plugins: [react(), tailwindcss(), pdfjsAssets(), excalidrawFonts()],
   server: {
     port: 5173,
     proxy: {
@@ -48,8 +72,8 @@ export default defineConfig({
         manualChunks(id) {
           if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react-vendor";
           if (/node_modules\/lucide-react\//.test(id)) return "icons";
-          if (/node_modules\/(@antv\/x6|@dagrejs\/)/.test(id)) return "diagram-x6-vendor";
-          if (/node_modules\/(mermaid|cytoscape|dagre|elkjs|khroma|stylis)\//.test(id)) return "mermaid-vendor";
+          // Excalidraw subsets fonts in a worker; its code must not share a chunk with the app, which needs a window.
+          if (excalidrawWorkerFiles.some((f) => id.endsWith(`/excalidraw/dist/prod/${f}`))) return "excalidraw-subset";
         },
       },
     },

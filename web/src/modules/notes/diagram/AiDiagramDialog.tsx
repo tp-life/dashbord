@@ -8,11 +8,11 @@ import type { AiDiagramGenerateInput, AiDiagramGenerateResult, DiagramIR } from 
 export interface AiDiagramDialogProps {
   noteId?: string
   initialContext?: string
-  defaultTarget?: 'x6' | 'mermaid'
-  lockTarget?: 'x6' | 'mermaid'
+  defaultTarget?: 'excalidraw' | 'mermaid'
+  lockTarget?: 'excalidraw' | 'mermaid'
   darkMode?: boolean
   onClose: () => void
-  onInsertX6?: (ir: DiagramIR) => void
+  onInsertBoard?: (ir: DiagramIR) => void
   onInsertMermaid?: (code: string, title?: string) => void
 }
 
@@ -28,15 +28,15 @@ const DIAGRAM_TYPES: { id: NonNullable<AiDiagramGenerateInput['diagram_type']>; 
 export function AiDiagramDialog({
   noteId = '',
   initialContext = '',
-  defaultTarget = 'x6',
+  defaultTarget = 'excalidraw',
   lockTarget,
   darkMode = false,
   onClose,
-  onInsertX6,
+  onInsertBoard,
   onInsertMermaid,
 }: AiDiagramDialogProps) {
   const [prompt, setPrompt] = useState(initialContext ? '根据选中的笔记内容梳理成清晰的图表' : '')
-  const [target, setTarget] = useState<'x6' | 'mermaid'>(lockTarget || defaultTarget)
+  const [target, setTarget] = useState<'excalidraw' | 'mermaid'>(lockTarget || defaultTarget)
   const [diagramType, setDiagramType] = useState<NonNullable<AiDiagramGenerateInput['diagram_type']>>('auto')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -125,10 +125,10 @@ export function AiDiagramDialog({
               <div className="flex items-center gap-1 rounded-lg border border-hairline bg-surface p-0.5 text-xs">
                 <button
                   type="button"
-                  onClick={() => setTarget('x6')}
-                  className={`rounded-md px-2.5 py-1 font-medium ${target === 'x6' ? 'bg-primary text-white' : 'text-body hover:text-ink'}`}
+                  onClick={() => setTarget('excalidraw')}
+                  className={`rounded-md px-2.5 py-1 font-medium ${target === 'excalidraw' ? 'bg-primary text-white' : 'text-body hover:text-ink'}`}
                 >
-                  可拖拽画板 (X6)
+                  Excalidraw 画板
                 </button>
                 <button
                   type="button"
@@ -166,14 +166,14 @@ export function AiDiagramDialog({
                 <span className="font-medium text-ink">
                   已生成：{result.title || 'AI 图表'} {result.model ? `· ${result.model}` : ''}
                 </span>
-                {result.target === 'x6' && result.ir && (
+                {result.target === 'excalidraw' && result.ir && (
                   <span className="text-muted">
                     {result.ir.groups?.length || 0} 分组 · {result.ir.nodes?.length || 0} 节点 · {result.ir.edges?.length || 0} 连线
                   </span>
                 )}
               </div>
 
-              {result.target === 'x6' && result.ir && (
+              {result.target === 'excalidraw' && result.ir && (
                 <div className="space-y-1.5 text-xs text-body">
                   <div className="flex flex-wrap gap-1.5">
                     {result.ir.nodes.slice(0, 16).map((n) => (
@@ -228,10 +228,10 @@ export function AiDiagramDialog({
             <button type="button" onClick={onClose} className="h-8 rounded-lg px-3 text-xs text-body hover:bg-surface-strong">
               取消
             </button>
-            {result?.target === 'x6' && result.ir && onInsertX6 && (
+            {result?.target === 'excalidraw' && result.ir && onInsertBoard && (
               <button
                 type="button"
-                onClick={() => onInsertX6(result.ir!)}
+                onClick={() => onInsertBoard(result.ir!)}
                 className="h-8 rounded-lg bg-primary px-3.5 text-xs font-medium text-white hover:opacity-90"
               >
                 导入画板并编辑

@@ -32,4 +32,23 @@ func TestSanitizeSVG(t *testing.T) {
 			t.Fatalf("expected empty output, got %q", got)
 		}
 	})
+
+	t.Run("keeps embedded font subsets but no other data or remote CSS urls", func(t *testing.T) {
+		in := `<svg viewBox="0 0 10 10"><defs><style class="style-fonts">
+@font-face { font-family: Excalifont; src: url(data:font/woff2;base64,d09GMgABAAAAAA+/==); }
+@font-face { font-family: Evil; src: url(https://evil.example/f.woff2); }
+@font-face { font-family: Page; src: url(data:text/html;base64,PHNjcmlwdD4=); }</style></defs><text font-family="Excalifont">图</text></svg>`
+		got := SanitizeSVG(in)
+		if !strings.Contains(got, "url(data:font/woff2;base64,d09GMgABAAAAAA+/==)") {
+			t.Fatalf("expected embedded font to be preserved: %s", got)
+		}
+		for _, bad := range []string{"evil.example", "text/html"} {
+			if strings.Contains(got, bad) {
+				t.Fatalf("expected %q to be stripped: %s", bad, got)
+			}
+		}
+		if again := SanitizeSVG(got); again != got {
+			t.Fatalf("sanitizing must be idempotent:\n%s\n%s", got, again)
+		}
+	})
 }

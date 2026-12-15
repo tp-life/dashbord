@@ -139,11 +139,11 @@ export function slashItems(extra: {
   insertWarning?: (editor: Editor, range: Range) => void
   /** Practice integration: generate candidate knowledge cards from selected/current text. */
   generateCards?: (editor: Editor, range: Range) => void
-  /** Structured AntV X6 whiteboard (flowchart / architecture / swimlane / ER). */
+  /** Excalidraw board (flowchart, architecture, UML, ER). */
   insertDiagram?: (editor: Editor, range: Range) => void
   /** Mermaid fenced code block with live Feishu preview. */
   insertMermaid?: (editor: Editor, range: Range) => void
-  /** AI diagram generator dialog (X6 or Mermaid). */
+  /** AI diagram generator dialog (board or Mermaid). */
   insertAiDiagram?: (editor: Editor, range: Range) => void
 }): SlashItem[] {
   const chain = (e: Editor, r: Range) => e.chain().focus().deleteRange(r)
@@ -254,9 +254,9 @@ export function slashItems(extra: {
     items.push({
       id: 'diagram',
       title: '流程图 / 架构图画板',
-      hint: '飞书风结构化画板（流程图、架构图、泳道、ER 关系图）',
+      hint: 'Excalidraw 画板，内置架构图、UML、流程图图形库',
       icon: Workflow,
-      keywords: 'diagram flowchart architecture er x6 draw board lct jgt gxt hb 画板 绘图 流程图 架构图 关系图 泳道',
+      keywords: 'diagram flowchart architecture er uml excalidraw draw board lct jgt gxt hb 画板 绘图 流程图 架构图 关系图 泳道 类图 时序图 白板',
       group: '绘图与图表',
       run: extra.insertDiagram,
     })

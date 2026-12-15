@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { Suspense, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react'
 import { BubbleMenu } from '@tiptap/react/menus'
 import StarterKit from '@tiptap/starter-kit'
@@ -77,12 +77,11 @@ import { fmtDay, isPastDay, PAST_DAY_MSG } from '../schedule/dates'
 import { parseQuick } from '../schedule/quickParse'
 import { quickToInput, whenLabel } from '../schedule/QuickAdd'
 import { useNoteSettings } from './theme'
-import { DiagramBlock, DiagramHostContext, insertDiagramBlock, primeDiagramPreviewCache } from './diagram/DiagramBlock'
+import { DiagramBlock, DiagramHostContext, ExcalidrawEditorModal, insertDiagramBlock, primeDiagramPreviewCache } from './diagram/DiagramBlock'
 import { AiDiagramDialog } from './diagram/AiDiagramDialog'
 import { isDarkThemeActive } from './diagram/palette'
-import type { DiagramScene, NoteDiagramDTO } from './diagram/types'
+import type { DiagramSeed, NoteDiagramDTO } from './diagram/types'
 
-const X6EditorModal = lazy(() => import('./diagram/X6EditorModal'))
 
 /*
  * Notion-like block editor over Markdown: the note is loaded from and saved as Markdown, so the
@@ -517,7 +516,9 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
   const [picker, setPicker] = useState<Picker | null>(null)
   const [newDiagramModal, setNewDiagramModal] = useState<{
     title?: string
-    scene?: DiagramScene | null
+    seed?: DiagramSeed | null
+    /** Set after the first save: the block is in the note, later saves only update the diagram. */
+    placed?: boolean
     replaceMermaid?: () => void
     insertAfterMermaid?: (dto: NoteDiagramDTO) => void
   } | null>(null)
@@ -798,7 +799,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
                   : undefined,
                 insertDiagram: (e: Editor, r: Range) => {
                   e.chain().focus().deleteRange(r).run()
-                  setNewDiagramModal({ title: '未命名图表', scene: null })
+                  setNewDiagramModal({ title: '未命名图表', seed: null })
                 },
                 insertMermaid: (e: Editor, r: Range) => {
                   e.chain().focus().deleteRange(r).setCodeBlock({ language: 'mermaid' }).run()
@@ -965,17 +966,18 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
     () => ({
       noteId,
       noteTheme: noteSettings.theme,
-      onConvertMermaidToX6: (code: string, replaceNode?: () => void, insertAfter?: (dto: NoteDiagramDTO) => void) => {
-        void import('./diagram/converters').then(({ parseMermaidToIR, buildSceneFromIR }) => {
+      onConvertMermaid: (code: string, replaceNode?: () => void, insertAfter?: (dto: NoteDiagramDTO) => void) => {
+        void import('./diagram/converters').then(({ parseMermaidToIR }) => {
           const parsed = parseMermaidToIR(code)
-          if (!parsed.ok) {
+          // Excalidraw's own converter draws sequence diagrams.
+          const native = /^\s*(?:%%.*\n\s*)*sequenceDiagram\b/.test(code)
+          if (!parsed.ok && !native) {
             notify(parsed.reason, true)
             return
           }
-          const scene = buildSceneFromIR(parsed.ir)
           setNewDiagramModal({
-            title: parsed.ir.title || 'Mermaid 转换画板',
-            scene,
+            title: (parsed.ok && parsed.ir.title) || 'Mermaid 转换画板',
+            seed: parsed.ok ? { ir: parsed.ir } : { mermaid: code },
             replaceMermaid: replaceNode,
             insertAfterMermaid: insertAfter,
           })
@@ -1199,15 +1201,17 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
             </div>
           }
         >
-          <X6EditorModal
+          <ExcalidrawEditorModal
             diagramId={null}
             noteId={noteId}
             initialTitle={newDiagramModal.title}
-            initialScene={newDiagramModal.scene}
+            seed={newDiagramModal.seed}
             darkMode={isDarkThemeActive(noteSettings.theme)}
             notify={notify}
             onSaved={(dto) => {
               primeDiagramPreviewCache(dto)
+              if (newDiagramModal.placed) return
+              setNewDiagramModal((m) => m && { ...m, placed: true })
               const rep = newDiagramModal.replaceMermaid
               const insAfter = newDiagramModal.insertAfterMermaid
               if (insAfter) {
@@ -1229,11 +1233,9 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
           initialContext={aiDiagramModal.contextText}
           darkMode={isDarkThemeActive(noteSettings.theme)}
           onClose={() => setAiDiagramModal(null)}
-          onInsertX6={(ir) => {
+          onInsertBoard={(ir) => {
             setAiDiagramModal(null)
-            void import('./diagram/converters').then(({ buildSceneFromIR }) => {
-              setNewDiagramModal({ title: ir.title || 'AI 生成图表', scene: buildSceneFromIR(ir) })
-            })
+            setNewDiagramModal({ title: ir.title || 'AI 生成图表', seed: { ir } })
           }}
           onInsertMermaid={(code) => {
             setAiDiagramModal(null)

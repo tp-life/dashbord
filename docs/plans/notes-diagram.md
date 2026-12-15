@@ -1,5 +1,12 @@
 # 笔记绘图功能技术落地设计文档（AntV X6 v3 + Mermaid）
 
+> **2026-12-15 更新：画板编辑器已由 AntV X6 换成 Excalidraw 0.18。** 下文关于 X6 编辑器、图元与连接桩的内容仅作历史参考；数据表、加密、同步、发布、Mermaid 部分仍然有效。
+>
+> - **数据**：`note_diagrams.kind` 新增 `excalidraw`（`scene` 为标准 `.excalidraw` JSON）。旧的 `x6` 画板照常显示预览，下次编辑时转换（`converters.ts` 的 `boardFromX6`），保存后才写回。
+> - **同步归属**：沿用 `notes` 模块的 `note_diagram` 实体，载荷结构不变。旧版本应用不认识 `excalidraw` 类型，多端需一起升级。
+> - **内置图形库**：`web/src/modules/notes/diagram/libraries/`。`basics.ts` 为自绘中文图形，`community/` 由 `scripts/build-diagram-libraries.mjs` 从 Excalidraw 官方社区库（MIT）生成。图形库是随程序打包的静态资源，不同步；Excalidraw 自带的「个人素材库」已隐藏，因为它没有接入持久化与同步。
+> - **离线**：字体（含中文手写体，约 13 MB）随程序打包到 `/excalidraw/fonts`，不访问 CDN。
+
 > **目标**：为 Dashbord 笔记模块打造兼具「飞书流程图/架构图级美观与顺手体验」与「极低资源占用、100% 离线自包含」的结构化绘图能力，专精**流程图、系统架构图、泳道图与 ER/关系图**，并与现有 Markdown 持久化、密码加密笔记、多端同步、独立 HTML 发布及移动端无缝打通。
 
 ---

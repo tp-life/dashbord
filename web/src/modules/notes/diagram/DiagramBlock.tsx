@@ -10,14 +10,17 @@ import { isDarkThemeActive } from './palette'
 import { downloadDataUrl, downloadSvgString, svgToPngDataUrl } from './svgExport'
 import type { NoteDiagramDTO } from './types'
 
-// Strictly lazy-loaded: reading notes with diagrams loads ZERO AntV X6 bytes!
-const X6EditorModal = lazy(() => import('./X6EditorModal'))
+// Lazy: reading notes only shows the stored SVG, the editor loads when a board is opened.
+export const ExcalidrawEditorModal = lazy(async () => {
+  await import('./excalidrawAssets')
+  return import('./ExcalidrawEditorModal')
+})
 
 export interface DiagramHostContextValue {
   noteId: string
   noteTheme?: string
   mobile?: boolean
-  onConvertMermaidToX6?: (code: string, replaceNode?: () => void, insertAfter?: (dto: NoteDiagramDTO) => void) => void
+  onConvertMermaid?: (code: string, replaceNode?: () => void, insertAfter?: (dto: NoteDiagramDTO) => void) => void
 }
 
 export const DiagramHostContext = createContext<DiagramHostContextValue>({ noteId: '' })
@@ -213,7 +216,7 @@ function DiagramBlockView({ node, updateAttributes, deleteNode, editor }: NodeVi
           </div>
         </div>
 
-        {/* Pure static SVG preview area (0 X6 JS loaded!) */}
+        {/* Pure static SVG preview area (no editor code loaded) */}
         <div
           onClick={() => {
             if (isMobile && svg) setLightbox(true)
@@ -271,7 +274,7 @@ function DiagramBlockView({ node, updateAttributes, deleteNode, editor }: NodeVi
             </div>
           }
         >
-          <X6EditorModal
+          <ExcalidrawEditorModal
             diagramId={diagramId}
             noteId={host.noteId}
             initialTitle={title}

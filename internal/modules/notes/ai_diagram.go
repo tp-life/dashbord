@@ -17,7 +17,7 @@ import (
 type aiDiagramReq struct {
 	Prompt        string `json:"prompt"`
 	ContextText   string `json:"context_text"`
-	Target        string `json:"target"`       // x6 | mermaid
+	Target        string `json:"target"`       // excalidraw | mermaid
 	DiagramType   string `json:"diagram_type"` // auto | flowchart | architecture | swimlane | er | sequence
 	CurrentSource string `json:"current_source"`
 	NoteID        string `json:"note_id"`
@@ -130,7 +130,7 @@ func (m *Module) handleAIDiagramGenerate(w http.ResponseWriter, r *http.Request)
 
 	target := strings.ToLower(strings.TrimSpace(in.Target))
 	if target != "mermaid" {
-		target = "x6"
+		target = "excalidraw"
 	}
 	dtype := strings.ToLower(strings.TrimSpace(in.DiagramType))
 	if dtype == "" {
@@ -141,7 +141,7 @@ func (m *Module) handleAIDiagramGenerate(w http.ResponseWriter, r *http.Request)
 	}
 
 	var sysPrompt string
-	if target == "x6" {
+	if target == "excalidraw" {
 		sysPrompt = `你是精通系统架构、业务流程图、泳道图与数据库 ER 建模的技术绘图专家。
 请严格仅输出一个合法的 JSON 对象（不要输出任何解释文字），格式如下：
 {
@@ -167,7 +167,7 @@ func (m *Module) handleAIDiagramGenerate(w http.ResponseWriter, r *http.Request)
   ]
 }
 要求：
-1. 节点数量控制在 4~18 个，结构清晰、层次分明、配色协调（飞书风商务配色）；
+1. 节点数量控制在 4~18 个，结构清晰、层次分明、配色协调；
 2. 架构图优先使用 kind="arch-node" + 合适 icon + groups 分层/集群；
 3. ER 关系图使用 kind="er-table" + fields 列出关键字段与 PK/FK；
 4. 所有 edge 的 source 和 target 必须存在于 nodes[].id 中。`
@@ -206,7 +206,7 @@ func (m *Module) handleAIDiagramGenerate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if target == "x6" {
+	if target == "excalidraw" {
 		rawJSON := extractJSONObject(res.Text)
 		var ir aiDiagramIR
 		if err := json.Unmarshal([]byte(rawJSON), &ir); err != nil {
@@ -222,7 +222,7 @@ func (m *Module) handleAIDiagramGenerate(w http.ResponseWriter, r *http.Request)
 		}
 		httpx.WriteJSON(w, http.StatusOK, aiDiagramResp{
 			Title:       ir.Title,
-			Target:      "x6",
+			Target:      "excalidraw",
 			DiagramType: dtype,
 			IR:          &ir,
 			Model:       res.Model,
