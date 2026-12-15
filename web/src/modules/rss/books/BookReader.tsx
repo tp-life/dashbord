@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowLeft,
@@ -7,6 +7,7 @@ import {
   BookmarkPlus,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Copy,
   Download,
   FileDown,
@@ -17,7 +18,9 @@ import {
   List,
   Loader2,
   MessageSquareQuote,
+  MoreHorizontal,
   NotebookPen,
+  RotateCcw,
   Search,
   Sparkles,
   StickyNote,
@@ -25,6 +28,7 @@ import {
   Type,
   X,
 } from 'lucide-react'
+import { useMediaQuery } from '../../../hooks/useMediaQuery'
 import { useShell } from '../../../shell/context'
 import { useFeatures } from '../../../shell/features'
 import { useLiveEvent } from '../../../shell/live'
@@ -47,7 +51,7 @@ import {
   type BookAnnotation,
   type BookProgress,
 } from './api'
-import { coverDataURL, DEFAULT_TYPOGRAPHY, THEMES, type Loc, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
+import { coverDataURL, DEFAULT_TYPOGRAPHY, THEMES, type BookFont, type Loc, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
 
 const TYPO_KEY = 'dashbord_books_typography'
 const STYLE_KEY = 'dashbord_books_style'
@@ -200,7 +204,9 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
   const [panel, setPanel] = useState<Panel>(null)
   const [filter, setFilter] = useState<NotesFilter>('all')
   const [typo, setTypo] = useState<Typography>(loadTypography)
-  const [typoOpen, setTypoOpen] = useState(false)
+  const [typoAnchor, setTypoAnchor] = useState<DOMRect | null>(null)
+  const [moreAnchor, setMoreAnchor] = useState<DOMRect | null>(null)
+  const [returnLoc, setReturnLoc] = useState<{ locator: string; percent: number } | null>(null)
   const [pen, setPen] = useState(loadStyle)
   const [sel, setSel] = useState<SelInfo | null>(null)
   const [noteDraft, setNoteDraft] = useState<{ sel: SelInfo; text: string } | null>(null)
@@ -221,7 +227,8 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
   const progressTimer = useRef(0)
   const pendingProgress = useRef<Loc | null>(null)
   const activity = useRef({ last: 0, pages: 0, seconds: 0 })
-  const wide = typeof window !== 'undefined' && window.matchMedia('(min-width: 1280px)').matches
+  const wide = useMediaQuery('(min-width: 1280px)')
+  const isMobile = useMediaQuery('(max-width: 767.98px)')
 
   bookRef.current = book
 
@@ -566,6 +573,8 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
   dismissRef.current = () => {
     if (editing) closeEditing()
     if (noteDraft) closeNoteDraft(true)
+    setTypoAnchor(null)
+    setMoreAnchor(null)
   }
 
   const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {})
@@ -612,17 +621,55 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
     if (!loc?.chapter) return -1
     return toc.findIndex((t) => t.label === loc.chapter)
   }, [toc, loc?.chapter])
+  const bookmarkPositions = useMemo(() => anns.filter((a) => a.kind === 'bookmark').map((a) => a.pos), [anns])
+  const theme = THEMES[typo.theme]
+  const readerVars = useMemo(
+    () =>
+      ({
+        '--bk-bg': theme.bg,
+        '--bk-stage': theme.stage,
+        '--bk-fg': theme.fg,
+        '--bk-muted': theme.muted,
+        '--bk-border': theme.border,
+        '--bk-chrome': theme.chrome,
+        '--bk-track': theme.track,
+        '--bk-accent': theme.accent,
+        '--bk-pill-bg': theme.pillBg,
+        '--bk-shadow': theme.shadow,
+      }) as CSSProperties,
+    [theme],
+  )
+  const handleSeek = useCallback(
+    (f: number) => {
+      const cur = engineRef.current?.current()
+      if (cur && cur.locator && Math.abs(cur.percent - f) > 0.015) {
+        setReturnLoc({ locator: cur.locator, percent: cur.percent })
+      }
+      void engineRef.current?.goToFraction(f)
+    },
+    [],
+  )
+  const updateTypo = useCallback((patch: Partial<Typography>) => {
+    setTypo((prev) => ({ ...prev, ...patch }))
+  }, [])
+  const isPdf = book?.format === 'pdf'
+  const isDual = !isPdf && typo.width >= 900 && typo.flow === 'paginated'
+  const paperMaxW = isPdf ? undefined : isDual ? 1240 : typo.flow === 'scrolled' ? Math.min(typo.width + 160, 960) : typo.width + 160
 
   if (state === 'nofile' && book) {
     return (
-      <div className="flex h-full flex-col">
+      <div className="flex h-full flex-col" style={readerVars}>
         <ReaderTop book={book} onBack={onBack} />
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
-          {book.cover ? <img src={book.cover} alt="" className="h-40 rounded shadow" /> : null}
-          <div className="text-[15px] font-medium text-ink">{book.title}</div>
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: 'var(--bk-stage)' }}>
+          {book.cover ? <img src={book.cover} alt="" className="h-44 rounded-lg shadow-md" /> : null}
+          <div className="text-[15px] font-medium" style={{ color: 'var(--bk-fg)' }}>
+            {book.title}
+          </div>
           {book.file_state === 'remote' ? (
             <>
-              <p className="max-w-sm text-[13px] text-muted">这本书的文件在同步存储里（来自 {book.origin_device || '其他设备'}），下载到本机后就能阅读，阅读进度和划线已经同步过来了。</p>
+              <p className="max-w-sm text-[13px]" style={{ color: 'var(--bk-muted)' }}>
+                这本书的文件在同步存储里（来自 {book.origin_device || '其他设备'}），下载到本机后就能阅读，阅读进度和划线已经同步过来了。
+              </p>
               <button
                 type="button"
                 className="ui-btn ui-btn-primary"
@@ -644,7 +691,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
               </button>
             </>
           ) : (
-            <p className="max-w-sm text-[13px] text-muted">
+            <p className="max-w-sm text-[13px]" style={{ color: 'var(--bk-muted)' }}>
               这本书的文件只在 {book.origin_device || '其他设备'} 上。在那台设备上开启「书架」同步并上传文件后，这里就可以下载；也可以把同一个文件直接导入本机，会自动接上进度和划线。
             </p>
           )}
@@ -654,48 +701,109 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
   }
 
   return (
-    <div className="flex h-full min-w-0">
-      <div className="flex min-w-0 flex-1 flex-col">
+    <div className="flex h-full min-w-0" style={readerVars}>
+      <div className="flex min-w-0 flex-1 flex-col" style={{ background: 'var(--bk-stage)' }}>
         <ReaderTop book={book} onBack={onBack}>
-          <button type="button" className={`ui-icon-btn ${panel === 'toc' ? 'text-primary' : ''}`} title="目录" aria-label="目录" onClick={() => setPanel((p) => (p === 'toc' ? null : 'toc'))}>
-            <List className="h-4 w-4" />
-          </button>
-          <button type="button" className={`ui-icon-btn ${panel === 'notes' ? 'text-primary' : ''}`} title="划线与笔记" aria-label="划线与笔记" onClick={() => setPanel((p) => (p === 'notes' ? null : 'notes'))}>
-            <Highlighter className="h-4 w-4" />
-          </button>
-          <button type="button" className={`ui-icon-btn ${panel === 'search' ? 'text-primary' : ''}`} title="书内搜索" aria-label="书内搜索" onClick={() => setPanel((p) => (p === 'search' ? null : 'search'))}>
-            <Search className="h-4 w-4" />
-          </button>
-          <button type="button" className={`ui-icon-btn ${bookmarkHere ? 'text-primary' : ''}`} title={bookmarkHere ? '移除书签' : '加书签'} aria-label="书签" onClick={toggleBookmark} disabled={state !== 'ready'}>
-            {bookmarkHere ? <BookmarkCheck className="h-4 w-4" /> : <BookmarkPlus className="h-4 w-4" />}
-          </button>
-          <div className="relative">
-            <button type="button" className={`ui-icon-btn ${typoOpen ? 'text-primary' : ''}`} title="排版与主题" aria-label="排版与主题" onClick={() => setTypoOpen((x) => !x)}>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <ReaderIconBtn active={panel === 'toc'} title="目录" aria-label="目录" onClick={() => setPanel((p) => (p === 'toc' ? null : 'toc'))}>
+              <List className="h-4 w-4" />
+            </ReaderIconBtn>
+            {!isMobile && (
+              <>
+                <ReaderIconBtn active={panel === 'notes'} title="划线与笔记" aria-label="划线与笔记" onClick={() => setPanel((p) => (p === 'notes' ? null : 'notes'))}>
+                  <Highlighter className="h-4 w-4" />
+                </ReaderIconBtn>
+                <ReaderIconBtn active={panel === 'search'} title="书内搜索" aria-label="书内搜索" onClick={() => setPanel((p) => (p === 'search' ? null : 'search'))}>
+                  <Search className="h-4 w-4" />
+                </ReaderIconBtn>
+                <span aria-hidden className="mx-1 h-4 w-px" style={{ background: 'var(--bk-border)' }} />
+                <ReaderIconBtn active={!!bookmarkHere} title={bookmarkHere ? '移除书签' : '加书签'} aria-label="书签" onClick={toggleBookmark} disabled={state !== 'ready'}>
+                  {bookmarkHere ? <BookmarkCheck className="h-4 w-4" /> : <BookmarkPlus className="h-4 w-4" />}
+                </ReaderIconBtn>
+              </>
+            )}
+            <ReaderIconBtn
+              active={!!typoAnchor}
+              title="排版与主题"
+              aria-label="排版与主题"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect()
+                setMoreAnchor(null)
+                setTypoAnchor((cur) => (cur ? null : r))
+              }}
+            >
               <Type className="h-4 w-4" />
-            </button>
-            {typoOpen && <TypographyPanel typo={typo} pdf={book?.format === 'pdf'} onChange={setTypo} onClose={() => setTypoOpen(false)} />}
+            </ReaderIconBtn>
+            {!isMobile && (
+              <>
+                <span aria-hidden className="mx-1 h-4 w-px" style={{ background: 'var(--bk-border)' }} />
+                {featureOn('notes') && (
+                  <ReaderIconBtn
+                    disabled={exporting}
+                    title="把全部划线与笔记导出为一篇笔记（再次导出会更新同一篇）"
+                    aria-label="导出为笔记"
+                    onClick={exportNote}
+                  >
+                    {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <NotebookPen className="h-4 w-4" />}
+                  </ReaderIconBtn>
+                )}
+                <a
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg transition-[color,background-color,transform] duration-[var(--duration-fast)] hover:bg-[var(--bk-pill-bg)] active:scale-[0.92]"
+                  style={{ color: 'var(--bk-muted)' }}
+                  href={booksApi.exportMarkdownURL(bookId)}
+                  title="下载划线与笔记（Markdown）"
+                  aria-label="下载 Markdown"
+                >
+                  <FileDown className="h-4 w-4" />
+                </a>
+              </>
+            )}
+            <ReaderIconBtn active={companion} title="AI 伴读 (a)" aria-label="AI 伴读" aria-pressed={companion} onClick={() => setCompanion((x) => !x)}>
+              <Sparkles className="h-4 w-4" />
+            </ReaderIconBtn>
+            {isMobile && (
+              <ReaderIconBtn
+                active={!!moreAnchor}
+                title="更多操作"
+                aria-label="更多操作"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect()
+                  setTypoAnchor(null)
+                  setMoreAnchor((cur) => (cur ? null : r))
+                }}
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </ReaderIconBtn>
+            )}
           </div>
-          {featureOn('notes') && (
-            <button type="button" className="ui-icon-btn" disabled={exporting} title="把全部划线与笔记导出为一篇笔记（再次导出会更新同一篇）" aria-label="导出为笔记" onClick={exportNote}>
-              {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <NotebookPen className="h-4 w-4" />}
-            </button>
-          )}
-          <a className="ui-icon-btn" href={booksApi.exportMarkdownURL(bookId)} title="下载划线与笔记（Markdown）" aria-label="下载 Markdown">
-            <FileDown className="h-4 w-4" />
-          </a>
-          <button type="button" className={`ui-icon-btn ${companion ? 'text-primary' : ''}`} title="AI 伴读 (a)" aria-label="AI 伴读" aria-pressed={companion} onClick={() => setCompanion((x) => !x)}>
-            <Sparkles className="h-4 w-4" />
-          </button>
         </ReaderTop>
+        {typoAnchor && <TypographyPanel anchor={typoAnchor} typo={typo} pdf={isPdf} onChange={updateTypo} onClose={() => setTypoAnchor(null)} />}
+        {moreAnchor && (
+          <ReaderMoreMenu
+            anchor={moreAnchor}
+            panel={panel}
+            annsCount={anns.length}
+            bookmarkHere={!!bookmarkHere}
+            ready={state === 'ready'}
+            notesEnabled={featureOn('notes')}
+            exporting={exporting}
+            markdownURL={booksApi.exportMarkdownURL(bookId)}
+            onClose={() => setMoreAnchor(null)}
+            onTogglePanel={(p) => setPanel((cur) => (cur === p ? null : p))}
+            onToggleBookmark={() => void toggleBookmark()}
+            onExportNote={() => void exportNote()}
+          />
+        )}
 
         {ahead && (
-          <div className="flex items-center gap-2 border-b border-hairline bg-primary-soft px-4 py-1.5 text-[12px] text-ink">
+          <div className="flex items-center gap-2 border-b px-4 py-1.5 text-[12px]" style={{ background: 'var(--bk-pill-bg)', borderColor: 'var(--bk-border)', color: 'var(--bk-fg)' }}>
             <span className="min-w-0 flex-1 truncate">
               在 {ahead.device_name || '其他设备'} 上读到 {Math.round(ahead.percent * 100)}%{ahead.chapter ? `（${ahead.chapter}）` : ''}
             </span>
             <button
               type="button"
-              className="shrink-0 font-medium text-primary hover:underline"
+              className="shrink-0 font-medium hover:underline"
+              style={{ color: 'var(--bk-accent)' }}
               onClick={() => {
                 void engineRef.current?.goTo(ahead.locator)
                 setAhead(null)
@@ -703,15 +811,17 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
             >
               跳转
             </button>
-            <button type="button" aria-label="忽略" className="shrink-0 text-muted hover:text-ink" onClick={() => setAhead(null)}>
+            <button type="button" aria-label="忽略" className="shrink-0 opacity-70 hover:opacity-100" onClick={() => setAhead(null)}>
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
         )}
 
-        <div className="flex min-h-0 flex-1">
+        <div className="relative flex min-h-0 flex-1">
           {panel && (
-            <aside className="flex w-[300px] max-w-[85vw] shrink-0 flex-col border-r border-hairline bg-canvas max-xl:absolute max-xl:inset-y-0 max-xl:left-0 max-xl:z-30 max-xl:shadow-xl">
+            <>
+              <div aria-hidden className="absolute inset-0 z-20 bg-black/25 backdrop-blur-[1px] xl:hidden" onClick={() => setPanel(null)} />
+              <aside className="flex w-[300px] max-w-[85vw] shrink-0 flex-col border-r border-hairline bg-canvas max-xl:absolute max-xl:inset-y-0 max-xl:left-0 max-xl:z-30 max-xl:shadow-xl">
               <div className="flex h-10 shrink-0 items-center gap-1 border-b border-hairline px-2">
                 {(['toc', 'notes', 'search'] as const).map((p) => (
                   <button key={p} type="button" onClick={() => setPanel(p)} className={`rounded-md px-2 py-1 text-[12px] ${panel === p ? 'bg-surface-strong text-ink' : 'text-muted hover:text-ink'}`}>
@@ -790,7 +900,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
                                 </div>
                               )}
                             </button>
-                            <div className="mt-1 hidden gap-2 text-[11px] text-muted group-hover:flex">
+                            <div className="mt-1.5 flex gap-3 text-[11px] text-muted sm:hidden sm:group-hover:flex">
                               {a.kind !== 'bookmark' && (
                                 <button type="button" className="hover:text-ink" onClick={() => copyText(a.exact).then((ok) => notify(ok ? '已复制' : COPY_FAILED, !ok))}>
                                   复制
@@ -845,37 +955,109 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
                 )}
               </div>
             </aside>
+            </>
           )}
 
-          <div className="relative min-w-0 flex-1">
-            <div ref={hostRef} className="absolute inset-0" style={{ background: THEMES[typo.theme].bg }} />
+          <div
+            className={`relative flex min-w-0 flex-1 items-stretch justify-center overflow-hidden ${!isPdf ? 'md:px-6 md:py-4 lg:px-10 lg:py-5' : ''}`}
+            style={{ background: 'var(--bk-stage)' }}
+          >
+            {/* Elevated book-page surface on desktop for EPUB; full-bleed on phones and PDFs. */}
+            <div
+              className={`relative h-full w-full overflow-hidden ${!isPdf ? 'md:rounded-2xl md:border' : ''}`}
+              style={
+                !isPdf
+                  ? {
+                      maxWidth: isMobile ? undefined : paperMaxW,
+                      background: 'var(--bk-bg)',
+                      borderColor: 'var(--bk-border)',
+                      boxShadow: isMobile ? undefined : 'var(--bk-shadow)',
+                    }
+                  : { background: 'var(--bk-stage)' }
+              }
+            >
+              <div ref={hostRef} className="absolute inset-0" style={{ background: isPdf ? 'var(--bk-stage)' : 'var(--bk-bg)' }} />
+              {/* Whisper-soft book spine crease in desktop 2-column spread mode. */}
+              {isDual && state === 'ready' && (
+                <div
+                  aria-hidden
+                  className="pointer-events-none absolute inset-y-4 left-1/2 z-[1] hidden w-8 -translate-x-1/2 lg:block"
+                  style={{
+                    background:
+                      typo.theme === 'dark'
+                        ? 'linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.22) 50%, transparent 100%)'
+                        : typo.theme === 'sepia'
+                          ? 'linear-gradient(90deg, transparent 0%, rgba(92,69,44,0.065) 50%, transparent 100%)'
+                          : 'linear-gradient(90deg, transparent 0%, rgba(15,23,42,0.045) 50%, transparent 100%)',
+                  }}
+                />
+              )}
+            </div>
+
             {state === 'loading' && (
-              <div className="absolute inset-0 flex items-center justify-center gap-2 text-[13px] text-muted">
-                <Loader2 className="h-4 w-4 animate-spin" /> 正在打开…
+              <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+                <div
+                  className="flex items-center gap-2 rounded-full border px-4 py-2 text-[13px] shadow-sm backdrop-blur-md"
+                  style={{ background: 'var(--bk-chrome)', borderColor: 'var(--bk-border)', color: 'var(--bk-muted)' }}
+                >
+                  <Loader2 className="h-4 w-4 animate-spin" style={{ color: 'var(--bk-accent)' }} /> 正在打开…
+                </div>
               </div>
             )}
             {state === 'error' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center">
+              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 px-6 text-center">
                 <p className="text-[13px] text-tone-error">打开失败：{error}</p>
                 <button type="button" className="ui-btn" onClick={onBack}>
                   返回书架
                 </button>
               </div>
             )}
-            {state === 'ready' && book?.format !== 'pdf' && (
+            {state === 'ready' && !isPdf && typo.flow === 'paginated' && (
               <>
-                <button type="button" aria-label="上一页" onClick={() => engineRef.current?.prev()} className="absolute inset-y-0 left-0 z-10 hidden w-10 items-center justify-center text-muted-soft opacity-0 hover:opacity-100 sm:flex">
-                  <ChevronLeft className="h-6 w-6" />
+                <button
+                  type="button"
+                  aria-label="上一页"
+                  title="上一页（←）"
+                  onClick={() => engineRef.current?.prev()}
+                  className="absolute left-3 top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border opacity-35 shadow-sm backdrop-blur-md transition-[opacity,transform,box-shadow] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:scale-105 hover:opacity-100 hover:shadow-md active:scale-95 md:flex lg:left-4"
+                  style={{ background: 'var(--bk-chrome)', borderColor: 'var(--bk-border)', color: 'var(--bk-fg)' }}
+                >
+                  <ChevronLeft className="h-5 w-5" />
                 </button>
-                <button type="button" aria-label="下一页" onClick={() => engineRef.current?.next()} className="absolute inset-y-0 right-0 z-10 hidden w-10 items-center justify-center text-muted-soft opacity-0 hover:opacity-100 sm:flex">
-                  <ChevronRight className="h-6 w-6" />
+                <button
+                  type="button"
+                  aria-label="下一页"
+                  title="下一页（→）"
+                  onClick={() => engineRef.current?.next()}
+                  className="absolute right-3 top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border opacity-35 shadow-sm backdrop-blur-md transition-[opacity,transform,box-shadow] duration-[var(--duration-base)] ease-[var(--ease-spring-snappy)] hover:scale-105 hover:opacity-100 hover:shadow-md active:scale-95 md:flex lg:right-4"
+                  style={{ background: 'var(--bk-chrome)', borderColor: 'var(--bk-border)', color: 'var(--bk-fg)' }}
+                >
+                  <ChevronRight className="h-5 w-5" />
                 </button>
               </>
             )}
           </div>
         </div>
 
-        <ProgressBar loc={loc} disabled={state !== 'ready'} onSeek={(f) => engineRef.current?.goToFraction(f)} readSeconds={book?.read_seconds || 0} />
+        <ProgressBar
+          loc={loc}
+          disabled={state !== 'ready'}
+          onSeek={handleSeek}
+          onPrev={() => void engineRef.current?.prev()}
+          onNext={() => void engineRef.current?.next()}
+          onOpenToc={() => setPanel((p) => (p === 'toc' ? null : 'toc'))}
+          readSeconds={book?.read_seconds || 0}
+          totalPages={book?.pages || 0}
+          bookmarks={bookmarkPositions}
+          returnLoc={returnLoc}
+          onReturn={() => {
+            if (!returnLoc) return
+            const target = returnLoc.locator
+            setReturnLoc(null)
+            void engineRef.current?.goTo(target)
+          }}
+          onDismissReturn={() => setReturnLoc(null)}
+        />
       </div>
 
       {companion && wide && (
@@ -998,51 +1180,313 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
   )
 }
 
+function ReaderIconBtn({
+  active,
+  className = '',
+  children,
+  ...props
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & { active?: boolean }) {
+  return (
+    <button
+      type="button"
+      {...props}
+      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-[color,background-color,transform] duration-[var(--duration-fast)] hover:bg-[var(--bk-pill-bg)] active:scale-[0.92] disabled:opacity-40 ${className}`}
+      style={{
+        color: active ? 'var(--bk-accent)' : 'var(--bk-muted)',
+        backgroundColor: active ? 'var(--bk-pill-bg)' : undefined,
+      }}
+    >
+      {children}
+    </button>
+  )
+}
+
 function ReaderTop({ book, onBack, children }: { book: Book | null; onBack: () => void; children?: ReactNode }) {
   return (
-    <div className="flex h-11 shrink-0 items-center gap-1 border-b border-hairline bg-canvas px-2">
-      <button type="button" className="ui-icon-btn" title="返回书架" aria-label="返回书架" onClick={onBack}>
+    <div
+      className="flex h-11 shrink-0 items-center gap-1 border-b px-2 backdrop-blur-md sm:px-3"
+      style={{ background: 'var(--bk-chrome)', borderColor: 'var(--bk-border)', color: 'var(--bk-fg)' }}
+    >
+      <ReaderIconBtn title="返回书架" aria-label="返回书架" onClick={onBack}>
         <ArrowLeft className="h-4 w-4" />
-      </button>
+      </ReaderIconBtn>
       <div className="min-w-0 flex-1 px-1">
-        <div className="truncate text-[13px] font-medium text-ink">{book?.title || '…'}</div>
-        {book?.author && <div className="truncate text-[11px] text-muted">{book.author}</div>}
+        <div className="truncate text-[13.5px] font-medium leading-tight" style={{ color: 'var(--bk-fg)' }}>
+          {book?.title || '…'}
+        </div>
+        {book?.author && (
+          <div className="truncate text-[11px] leading-tight" style={{ color: 'var(--bk-muted)' }}>
+            {book.author}
+          </div>
+        )}
       </div>
       {children}
     </div>
   )
 }
 
-function ProgressBar({ loc, disabled, onSeek, readSeconds }: { loc: Loc | null; disabled: boolean; onSeek: (f: number) => void; readSeconds: number }) {
+function ProgressBar({
+  loc,
+  disabled,
+  onSeek,
+  onPrev,
+  onNext,
+  onOpenToc,
+  readSeconds,
+  totalPages,
+  bookmarks,
+  returnLoc,
+  onReturn,
+  onDismissReturn,
+}: {
+  loc: Loc | null
+  disabled: boolean
+  onSeek: (f: number) => void
+  onPrev: () => void
+  onNext: () => void
+  onOpenToc: () => void
+  readSeconds: number
+  totalPages: number
+  bookmarks: number[]
+  returnLoc: { locator: string; percent: number } | null
+  onReturn: () => void
+  onDismissReturn: () => void
+}) {
+  const trackRef = useRef<HTMLDivElement | null>(null)
   const [drag, setDrag] = useState<number | null>(null)
-  const pct = drag ?? loc?.percent ?? 0
+  const [hover, setHover] = useState<number | null>(null)
+  const pct = Math.min(1, Math.max(0, drag ?? loc?.percent ?? 0))
+  const activePreview = drag ?? hover
+
+  const fractionFromX = (clientX: number) => {
+    const el = trackRef.current
+    if (!el) return 0
+    const r = el.getBoundingClientRect()
+    if (r.width <= 0) return 0
+    return Math.min(1, Math.max(0, (clientX - r.left) / r.width))
+  }
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (disabled) return
+    e.currentTarget.setPointerCapture(e.pointerId)
+    const f = fractionFromX(e.clientX)
+    setDrag(f)
+    setHover(f)
+  }
+
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (disabled) return
+    const f = fractionFromX(e.clientX)
+    setHover(f)
+    if (drag !== null) setDrag(f)
+  }
+
+  const commitDrag = () => {
+    if (drag !== null) {
+      const target = drag
+      setDrag(null)
+      onSeek(target)
+    }
+  }
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (disabled) return
+    const step = e.key === 'PageUp' || e.key === 'PageDown' ? 0.05 : 0.01
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'PageUp') {
+      e.preventDefault()
+      onSeek(Math.min(1, pct + step))
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown' || e.key === 'PageDown') {
+      e.preventDefault()
+      onSeek(Math.max(0, pct - step))
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      onSeek(0)
+    } else if (e.key === 'End') {
+      e.preventDefault()
+      onSeek(1)
+    }
+  }
+
+  const pctLabel = `${(pct * 100).toFixed(1)}%`
+  const pageInfo = loc?.pageLabel ? (totalPages > 0 ? `${loc.pageLabel} / ${totalPages} 页` : `第 ${loc.pageLabel} 页`) : ''
+  const previewPct = activePreview !== null ? activePreview : pct
+  const previewClamped = Math.min(94, Math.max(6, previewPct * 100))
+  const previewPage = totalPages > 0 ? Math.min(totalPages, Math.max(1, Math.round(previewPct * totalPages) || 1)) : 0
+
+  const scrubber = (
+    <div
+      ref={trackRef}
+      role="slider"
+      tabIndex={disabled ? -1 : 0}
+      aria-label="阅读进度"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(pct * 1000) / 10}
+      aria-valuetext={`${pctLabel}${pageInfo ? `，${pageInfo}` : ''}`}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={commitDrag}
+      onPointerCancel={() => setDrag(null)}
+      onPointerLeave={() => {
+        if (drag === null) setHover(null)
+      }}
+      onKeyDown={onKeyDown}
+      className={`group/scrub relative flex h-8 min-w-0 flex-1 touch-none select-none items-center ${disabled ? 'pointer-events-none opacity-45' : 'cursor-pointer'}`}
+    >
+      {/* Floating scrub preview bubble */}
+      {activePreview !== null && !disabled && (
+        <div
+          className="pointer-events-none absolute -top-8 z-20 -translate-x-1/2 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-medium tabular-nums shadow-md backdrop-blur-md"
+          style={{
+            left: `${previewClamped}%`,
+            background: 'var(--bk-chrome)',
+            borderColor: 'var(--bk-border)',
+            color: 'var(--bk-fg)',
+          }}
+        >
+          {(previewPct * 100).toFixed(1)}%
+          {previewPage > 0 ? <span style={{ color: 'var(--bk-muted)' }}> · 第 {previewPage} 页</span> : null}
+        </div>
+      )}
+
+      {/* Track rail */}
+      <div
+        className={`relative w-full overflow-visible rounded-full transition-[height] duration-[var(--duration-fast)] ${
+          drag !== null ? 'h-[6px]' : 'h-[4px] group-hover/scrub:h-[6px]'
+        }`}
+        style={{ background: 'var(--bk-track)' }}
+      >
+        {/* Filled progress */}
+        <div
+          className="absolute inset-y-0 left-0 rounded-full"
+          style={{
+            width: `${pct * 100}%`,
+            background: 'var(--bk-accent)',
+          }}
+        />
+        {/* Bookmark tick marks */}
+        {bookmarks.map((pos, i) => (
+          <span
+            key={i}
+            aria-hidden
+            className="pointer-events-none absolute top-1/2 h-2 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full opacity-75"
+            style={{
+              left: `${Math.min(100, Math.max(0, pos * 100))}%`,
+              background: pos <= pct ? 'var(--bk-bg)' : 'var(--bk-accent)',
+            }}
+          />
+        ))}
+        {/* Hover ghost hairline */}
+        {hover !== null && drag === null && !disabled && (
+          <span
+            aria-hidden
+            className="pointer-events-none absolute top-1/2 h-2.5 w-[2px] -translate-x-1/2 -translate-y-1/2 rounded-full opacity-50"
+            style={{ left: `${hover * 100}%`, background: 'var(--bk-fg)' }}
+          />
+        )}
+        {/* Precision thumb */}
+        <span
+          aria-hidden
+          className={`pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 shadow-sm transition-[transform,opacity] duration-[var(--duration-fast)] ${
+            drag !== null ? 'h-3.5 w-3.5 scale-110 opacity-100' : 'h-3 w-3 opacity-85 group-hover/scrub:scale-110 group-hover/scrub:opacity-100'
+          }`}
+          style={{
+            left: `${pct * 100}%`,
+            background: 'var(--bk-accent)',
+            borderColor: 'var(--bk-bg)',
+          }}
+        />
+      </div>
+    </div>
+  )
+
+  const returnPill = returnLoc ? (
+    <span
+      className="inline-flex shrink-0 items-center gap-1 rounded-full border pl-2 pr-1 py-0.5 text-[11px] tabular-nums"
+      style={{ background: 'var(--bk-pill-bg)', borderColor: 'var(--bk-border)', color: 'var(--bk-fg)' }}
+    >
+      <button type="button" onClick={onReturn} className="inline-flex items-center gap-1 font-medium hover:underline" style={{ color: 'var(--bk-accent)' }}>
+        <RotateCcw className="h-3 w-3" /> 回到 {Math.round(returnLoc.percent * 100)}%
+      </button>
+      <button type="button" aria-label="忽略返回" onClick={onDismissReturn} className="rounded-full p-0.5 opacity-60 hover:opacity-100">
+        <X className="h-2.5 w-2.5" />
+      </button>
+    </span>
+  ) : null
+
   return (
-    <div className="flex h-9 shrink-0 items-center gap-3 border-t border-hairline bg-canvas px-4 text-[11px] text-muted">
-      <span className="hidden min-w-0 max-w-[40%] truncate sm:block" title={loc?.chapter}>
-        {loc?.chapter || ' '}
-      </span>
-      <input
-        type="range"
-        min={0}
-        max={1000}
-        disabled={disabled}
-        value={Math.round(pct * 1000)}
-        onChange={(e) => setDrag(Number(e.target.value) / 1000)}
-        onPointerUp={() => {
-          if (drag != null) onSeek(drag)
-          setDrag(null)
-        }}
-        onKeyUp={() => {
-          if (drag != null) onSeek(drag)
-          setDrag(null)
-        }}
-        className="min-w-0 flex-1 accent-[var(--color-primary)]"
-        aria-label="阅读进度"
-      />
-      <span className="shrink-0 tabular-nums">
-        {(pct * 100).toFixed(1)}%{loc?.pageLabel ? ` · 第 ${loc.pageLabel} 页` : ''}
-      </span>
-      {readSeconds > 0 && <span className="hidden shrink-0 md:inline">已读 {formatDuration(readSeconds)}</span>}
+    <div
+      className="shrink-0 border-t backdrop-blur-md"
+      style={{ background: 'var(--bk-chrome)', borderColor: 'var(--bk-border)', color: 'var(--bk-muted)' }}
+    >
+      {/* Desktop single-row footer */}
+      <div className="hidden h-12 items-center gap-3 px-4 text-[12px] sm:flex lg:px-6">
+        <div className="flex min-w-0 max-w-[32%] shrink-0 items-center gap-1">
+          <ReaderIconBtn disabled={disabled} title="上一页" aria-label="上一页" onClick={onPrev} className="!h-7 !w-7">
+            <ChevronLeft className="h-4 w-4" />
+          </ReaderIconBtn>
+          <ReaderIconBtn disabled={disabled} title="下一页" aria-label="下一页" onClick={onNext} className="!h-7 !w-7">
+            <ChevronRight className="h-4 w-4" />
+          </ReaderIconBtn>
+          <button
+            type="button"
+            onClick={onOpenToc}
+            title={loc?.chapter ? `${loc.chapter}（点击打开目录）` : '打开目录'}
+            className="min-w-0 truncate rounded-md px-1.5 py-1 text-left transition-colors hover:bg-[var(--bk-pill-bg)] hover:text-[var(--bk-fg)]"
+            style={{ color: 'var(--bk-muted)' }}
+          >
+            {loc?.chapter || '目录'}
+          </button>
+        </div>
+
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          {scrubber}
+          {returnPill}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2.5 tabular-nums">
+          <span className="font-medium" style={{ color: 'var(--bk-fg)' }}>
+            {pctLabel}
+          </span>
+          {pageInfo && <span>{pageInfo}</span>}
+          {readSeconds > 0 && (
+            <span className="hidden items-center gap-1 md:inline-flex" title="本书累计阅读时长">
+              <Clock className="h-3 w-3 opacity-75" />
+              {formatDuration(readSeconds)}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Mobile compact two-tier footer */}
+      <div className="flex flex-col gap-0.5 px-3 pb-1.5 pt-1.5 text-[11.5px] sm:hidden">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onOpenToc}
+            className="min-w-0 flex-1 truncate text-left font-normal"
+            style={{ color: 'var(--bk-muted)' }}
+          >
+            {loc?.chapter || '点击查看目录'}
+          </button>
+          <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
+            {returnPill}
+            <span className="font-medium" style={{ color: 'var(--bk-fg)' }}>
+              {pctLabel}
+            </span>
+            {pageInfo && <span>· {pageInfo}</span>}
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <ReaderIconBtn disabled={disabled} title="上一页" aria-label="上一页" onClick={onPrev} className="!h-8 !w-8">
+            <ChevronLeft className="h-4 w-4" />
+          </ReaderIconBtn>
+          {scrubber}
+          <ReaderIconBtn disabled={disabled} title="下一页" aria-label="下一页" onClick={onNext} className="!h-8 !w-8">
+            <ChevronRight className="h-4 w-4" />
+          </ReaderIconBtn>
+        </div>
+      </div>
     </div>
   )
 }
@@ -1095,73 +1539,225 @@ function NoteEditor({ quote, initial, color, onColor, onChange, onSave, onCancel
   )
 }
 
-function TypographyPanel({ typo, pdf, onChange, onClose }: { typo: Typography; pdf: boolean; onChange: (t: Typography) => void; onClose: () => void }) {
+function ReaderMoreMenu({
+  anchor,
+  panel,
+  annsCount,
+  bookmarkHere,
+  ready,
+  notesEnabled,
+  exporting,
+  markdownURL,
+  onClose,
+  onTogglePanel,
+  onToggleBookmark,
+  onExportNote,
+}: {
+  anchor: DOMRect
+  panel: Panel
+  annsCount: number
+  bookmarkHere: boolean
+  ready: boolean
+  notesEnabled: boolean
+  exporting: boolean
+  markdownURL: string
+  onClose: () => void
+  onTogglePanel: (p: 'notes' | 'search') => void
+  onToggleBookmark: () => void
+  onExportNote: () => void
+}) {
+  const left = Math.max(8, Math.min(window.innerWidth - 200, anchor.right - 192))
+  const top = Math.min(window.innerHeight - 240, anchor.bottom + 6)
+  return createPortal(
+    <>
+      <div className="fixed inset-0 z-40" onClick={onClose} />
+      <div
+        data-book-float
+        className="ui-pop fixed z-50 w-48 rounded-xl border border-hairline bg-canvas p-1.5 shadow-xl"
+        style={{ left, top }}
+      >
+        <button
+          type="button"
+          className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] ${panel === 'notes' ? 'bg-primary-soft font-medium text-primary' : 'text-body hover:bg-surface'}`}
+          onClick={() => (onTogglePanel('notes'), onClose())}
+        >
+          <Highlighter className="h-4 w-4 shrink-0" /> 划线与笔记{annsCount ? `（${annsCount}）` : ''}
+        </button>
+        <button
+          type="button"
+          className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] ${panel === 'search' ? 'bg-primary-soft font-medium text-primary' : 'text-body hover:bg-surface'}`}
+          onClick={() => (onTogglePanel('search'), onClose())}
+        >
+          <Search className="h-4 w-4 shrink-0" /> 书内搜索
+        </button>
+        <button
+          type="button"
+          disabled={!ready}
+          className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] disabled:opacity-40 ${bookmarkHere ? 'font-medium text-primary' : 'text-body hover:bg-surface'}`}
+          onClick={() => (onToggleBookmark(), onClose())}
+        >
+          {bookmarkHere ? <BookmarkCheck className="h-4 w-4 shrink-0" /> : <BookmarkPlus className="h-4 w-4 shrink-0" />}
+          {bookmarkHere ? '移除当前书签' : '添加书签'}
+        </button>
+        <div className="my-1 border-t border-hairline-soft" />
+        {notesEnabled && (
+          <button
+            type="button"
+            disabled={exporting}
+            className="flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-body hover:bg-surface disabled:opacity-40"
+            onClick={() => (onExportNote(), onClose())}
+          >
+            {exporting ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> : <NotebookPen className="h-4 w-4 shrink-0" />} 导出为笔记
+          </button>
+        )}
+        <a
+          href={markdownURL}
+          className="flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-body hover:bg-surface"
+          onClick={onClose}
+        >
+          <FileDown className="h-4 w-4 shrink-0" /> 下载 Markdown
+        </a>
+      </div>
+    </>,
+    document.body,
+  )
+}
+
+function TypographyPanel({ anchor, typo, pdf, onChange, onClose }: { anchor: DOMRect; typo: Typography; pdf: boolean; onChange: (patch: Partial<Typography>) => void; onClose: () => void }) {
   const ref = useRef<HTMLDivElement | null>(null)
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const place = () => {
+      const m = 8
+      const w = el.offsetWidth
+      const h = el.offsetHeight
+      const left = Math.max(m, Math.min(window.innerWidth - w - m, anchor.right - w))
+      const top = Math.max(m, Math.min(window.innerHeight - h - m, anchor.bottom + 8))
+      setPos({ left, top })
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [anchor])
   useEffect(() => {
     const h = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node) && !(e.target as HTMLElement).closest('[aria-label="排版与主题"]')) onClose()
     }
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     document.addEventListener('mousedown', h)
-    return () => document.removeEventListener('mousedown', h)
+    window.addEventListener('keydown', key)
+    return () => {
+      document.removeEventListener('mousedown', h)
+      window.removeEventListener('keydown', key)
+    }
   }, [onClose])
-  const set = (p: Partial<Typography>) => onChange({ ...typo, ...p })
-  const Row = ({ label, children }: { label: string; children: ReactNode }) => (
+  const Row = ({ label, value, children }: { label: string; value?: string; children: ReactNode }) => (
     <div className="flex items-center justify-between gap-3">
-      <span className="text-[12px] text-muted">{label}</span>
+      <span className="text-[12px] text-muted">
+        {label}
+        {value ? <span className="ml-1.5 font-medium tabular-nums text-ink">{value}</span> : null}
+      </span>
       <div className="flex items-center gap-1">{children}</div>
     </div>
   )
+  const Seg = <T extends string | number>({ items, value, onPick }: { items: [T, string][]; value: T; onPick: (v: T) => void }) => (
+    <div className="inline-flex items-center rounded-lg border border-hairline bg-surface p-0.5">
+      {items.map(([v, label]) => (
+        <button
+          key={String(v)}
+          type="button"
+          onClick={() => onPick(v)}
+          className={`h-6 rounded-md px-2 text-[12px] transition-colors ${value === v ? 'bg-canvas font-medium text-ink shadow-xs' : 'text-muted hover:text-ink'}`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  )
   const Step = ({ onClick, children }: { onClick: () => void; children: ReactNode }) => (
-    <button type="button" onClick={onClick} className="h-7 min-w-7 rounded-md border border-hairline px-2 text-[12px] text-body hover:bg-surface">
+    <button type="button" onClick={onClick} className="h-7 min-w-8 rounded-lg border border-hairline bg-surface/60 px-2 text-[12px] font-medium text-body hover:bg-surface-strong hover:text-ink">
       {children}
     </button>
   )
-  return (
-    <div ref={ref} className="ui-pop absolute right-0 top-9 z-40 w-64 space-y-3 rounded-lg border border-hairline bg-canvas p-3 shadow-lg">
-      <Row label="主题">
-        {(Object.keys(THEMES) as Typography['theme'][]).map((t) => (
-          <button key={t} type="button" onClick={() => set({ theme: t })} className={`h-7 rounded-md border px-2 text-[12px] ${typo.theme === t ? 'border-primary' : 'border-hairline'}`} style={{ background: THEMES[t].bg, color: THEMES[t].fg }}>
-            {THEMES[t].label}
-          </button>
-        ))}
-      </Row>
+  return createPortal(
+    <div
+      ref={ref}
+      data-book-float
+      className="ui-pop fixed z-50 w-[min(288px,calc(100vw-16px))] space-y-3 rounded-xl border border-hairline bg-canvas p-3.5 text-ink shadow-xl"
+      style={{ left: pos?.left ?? 0, top: pos?.top ?? 0, visibility: pos ? undefined : 'hidden' }}
+    >
+      <div className="grid grid-cols-3 gap-1.5">
+        {(Object.keys(THEMES) as Typography['theme'][]).map((t) => {
+          const on = typo.theme === t
+          return (
+            <button
+              key={t}
+              type="button"
+              onClick={() => onChange({ theme: t })}
+              className={`flex h-9 items-center justify-center gap-1.5 rounded-lg border text-[12px] font-medium transition-[border-color,box-shadow] ${
+                on ? 'border-primary ring-2 ring-primary/20' : 'border-hairline hover:border-hairline-strong'
+              }`}
+              style={{ background: THEMES[t].bg, color: THEMES[t].fg }}
+            >
+              <span className="h-2 w-2 rounded-full" style={{ background: THEMES[t].accent }} />
+              {THEMES[t].label}
+            </button>
+          )
+        })}
+      </div>
       {pdf ? (
-        <Row label={`缩放 ${Math.round(typo.zoom * 100)}%`}>
-          <Step onClick={() => set({ zoom: Math.max(0.5, Math.round((typo.zoom - 0.1) * 10) / 10) })}>−</Step>
-          <Step onClick={() => set({ zoom: 1 })}>适宽</Step>
-          <Step onClick={() => set({ zoom: Math.min(3, Math.round((typo.zoom + 0.1) * 10) / 10) })}>+</Step>
+        <Row label="缩放" value={`${Math.round(typo.zoom * 100)}%`}>
+          <Step onClick={() => onChange({ zoom: Math.max(0.5, Math.round((typo.zoom - 0.1) * 10) / 10) })}>−</Step>
+          <Step onClick={() => onChange({ zoom: 1 })}>适宽</Step>
+          <Step onClick={() => onChange({ zoom: Math.min(3, Math.round((typo.zoom + 0.1) * 10) / 10) })}>+</Step>
         </Row>
       ) : (
         <>
-          <Row label={`字号 ${typo.fontSize}%`}>
-            <Step onClick={() => set({ fontSize: Math.max(70, typo.fontSize - 10) })}>A−</Step>
-            <Step onClick={() => set({ fontSize: Math.min(200, typo.fontSize + 10) })}>A+</Step>
+          <Row label="字体">
+            <Seg<BookFont>
+              items={[
+                ['default', '默认'],
+                ['serif', '宋体'],
+                ['sans', '黑体'],
+              ]}
+              value={typo.font || 'default'}
+              onPick={(font) => onChange({ font })}
+            />
           </Row>
-          <Row label={`行距 ${typo.lineHeight.toFixed(1)}`}>
-            <Step onClick={() => set({ lineHeight: Math.max(1.2, Math.round((typo.lineHeight - 0.1) * 10) / 10) })}>−</Step>
-            <Step onClick={() => set({ lineHeight: Math.min(2.4, Math.round((typo.lineHeight + 0.1) * 10) / 10) })}>+</Step>
+          <Row label="字号" value={`${typo.fontSize}%`}>
+            <Step onClick={() => onChange({ fontSize: Math.max(70, typo.fontSize - 10) })}>A−</Step>
+            <Step onClick={() => onChange({ fontSize: Math.min(200, typo.fontSize + 10) })}>A+</Step>
+          </Row>
+          <Row label="行距" value={typo.lineHeight.toFixed(1)}>
+            <Step onClick={() => onChange({ lineHeight: Math.max(1.2, Math.round((typo.lineHeight - 0.1) * 10) / 10) })}>−</Step>
+            <Step onClick={() => onChange({ lineHeight: Math.min(2.4, Math.round((typo.lineHeight + 0.1) * 10) / 10) })}>+</Step>
           </Row>
           <Row label="版心宽度">
-            {[
-              [620, '窄'],
-              [760, '中'],
-              [1100, '双栏'],
-            ].map(([w, l]) => (
-              <Step key={w} onClick={() => set({ width: Number(w) })}>
-                <span className={typo.width === w ? 'text-primary' : ''}>{l}</span>
-              </Step>
-            ))}
+            <Seg<number>
+              items={[
+                [620, '窄'],
+                [760, '中'],
+                [1100, '双栏'],
+              ]}
+              value={typo.width}
+              onPick={(width) => onChange({ width })}
+            />
           </Row>
           <Row label="翻页方式">
-            <Step onClick={() => set({ flow: 'paginated' })}>
-              <span className={typo.flow === 'paginated' ? 'text-primary' : ''}>翻页</span>
-            </Step>
-            <Step onClick={() => set({ flow: 'scrolled' })}>
-              <span className={typo.flow === 'scrolled' ? 'text-primary' : ''}>滚动</span>
-            </Step>
+            <Seg<Typography['flow']>
+              items={[
+                ['paginated', '翻页'],
+                ['scrolled', '滚动'],
+              ]}
+              value={typo.flow}
+              onPick={(flow) => onChange({ flow })}
+            />
           </Row>
         </>
       )}
-    </div>
+    </div>,
+    document.body,
   )
 }

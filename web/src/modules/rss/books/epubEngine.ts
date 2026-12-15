@@ -28,21 +28,62 @@ function flattenToc(items: FoliateTocItem[] | undefined, depth = 0, out: TocItem
   return out
 }
 
+const FONT_STACK: Record<Typography['font'], string> = {
+  default: '',
+  serif: '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", Georgia, "Times New Roman", serif',
+  sans: '"Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif',
+}
+
 const bookCSS = (t: Typography) => {
   const th = THEMES[t.theme]
+  const fontRule = FONT_STACK[t.font] ? `font-family: ${FONT_STACK[t.font]} !important;` : ''
   return `
     @namespace epub "http://www.idpf.org/2007/ops";
-    html { color-scheme: ${t.theme === 'dark' ? 'dark' : 'light'}; background: ${th.bg} !important; color: ${th.fg} !important; font-size: ${t.fontSize}% !important; }
-    body { background: transparent !important; color: inherit !important; }
+    html {
+      color-scheme: ${t.theme === 'dark' ? 'dark' : 'light'};
+      background: ${th.bg} !important;
+      color: ${th.fg} !important;
+      font-size: ${t.fontSize}% !important;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
+      ${fontRule}
+    }
+    body { background: transparent !important; color: inherit !important; ${fontRule} }
     p, li, blockquote, dd, div { line-height: ${t.lineHeight} !important; }
-    p, li, blockquote, dd { text-align: justify; hanging-punctuation: allow-end last; widows: 2; }
+    p, li, blockquote, dd { text-align: justify; hanging-punctuation: allow-end last; widows: 2; orphans: 2; }
+    p { margin-top: 0; margin-bottom: 0.72em; }
+    h1, h2, h3, h4, h5, h6 { color: inherit !important; letter-spacing: -0.012em; line-height: 1.35 !important; break-after: avoid; page-break-after: avoid; }
+    blockquote {
+      margin: 1em 0;
+      padding: 0.55em 1em;
+      border-left: 3px solid ${th.quoteBorder};
+      background: ${th.quoteBg};
+      border-radius: 0 6px 6px 0;
+      color: inherit;
+    }
+    hr { border: 0; border-top: 1px solid ${th.border}; margin: 1.5em auto; width: 42%; }
     [align="left"] { text-align: left; } [align="right"] { text-align: right; } [align="center"] { text-align: center; }
-    pre { white-space: pre-wrap !important; }
-    a:link { color: ${t.theme === 'dark' ? '#8ab4f8' : '#2563eb'}; }
-    img, svg { max-width: 100%; height: auto; }
-    ${t.theme === 'dark' ? 'img { filter: brightness(.85); }' : ''}
+    pre {
+      white-space: pre-wrap !important;
+      background: ${th.quoteBg} !important;
+      border: 1px solid ${th.border};
+      border-radius: 8px;
+      padding: 0.75em 1em;
+      font-size: 0.88em;
+      line-height: 1.55 !important;
+    }
+    code {
+      font-family: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+      font-size: 0.88em;
+    }
+    a:link { color: ${th.link}; text-decoration-color: color-mix(in srgb, ${th.link} 40%, transparent); text-underline-offset: 2px; }
+    img, svg { max-width: 100%; height: auto; border-radius: 4px; }
+    ${t.theme === 'dark' ? 'img { filter: brightness(.88) contrast(1.04); }' : ''}
+    table { border-collapse: collapse; max-width: 100%; }
+    th, td { border-color: ${th.border}; }
     aside[epub|type~="footnote"], aside[epub|type~="endnote"], aside[epub|type~="note"], aside[epub|type~="rearnote"] { display: none; }
-    ::selection { background: rgba(37, 99, 235, .28); }
+    ::selection { background: ${th.selection}; }
   `
 }
 
@@ -54,6 +95,8 @@ export class EpubEngine implements ReaderEngine {
   private lastRange: Range | null = null
   private lastIndex = 0
   private typo: Typography | null = null
+  private ro: ResizeObserver | null = null
+  private compact = false
 
   constructor(
     private host: HTMLElement,
@@ -117,6 +160,15 @@ export class EpubEngine implements ReaderEngine {
       if (/^https?:\/\//i.test(href)) window.open(href, '_blank', 'noopener,noreferrer')
     })
     if (this.typo) this.setTypography(this.typo)
+    this.compact = this.host.clientWidth > 0 && this.host.clientWidth < 640
+    this.ro = new ResizeObserver(() => {
+      const next = this.host.clientWidth > 0 && this.host.clientWidth < 640
+      if (next !== this.compact) {
+        this.compact = next
+        if (this.typo) this.applyLayoutAttrs(this.typo)
+      }
+    })
+    this.ro.observe(this.host)
     await view.init({ lastLocation: initial || undefined, showTextStart: !initial })
 
     const md = book.metadata || {}
@@ -190,6 +242,8 @@ export class EpubEngine implements ReaderEngine {
   }
 
   destroy() {
+    this.ro?.disconnect()
+    this.ro = null
     try {
       this.view?.close()
     } catch {
@@ -267,15 +321,24 @@ export class EpubEngine implements ReaderEngine {
     return { chapter, text: text.slice(start, start + 30000) }
   }
 
+  private applyLayoutAttrs(t: Typography) {
+    const r = this.view?.renderer
+    if (!r) return
+    const narrow = this.host.clientWidth > 0 && this.host.clientWidth < 640
+    const dual = t.width >= 900 && t.flow === 'paginated' && !narrow
+    r.setAttribute('flow', t.flow)
+    // In paginated 2-column mode, max-inline-size is the width of ONE column (foliate multiplies by column count).
+    r.setAttribute('max-inline-size', `${dual ? 540 : t.flow === 'scrolled' ? Math.min(t.width, 820) : t.width}px`)
+    r.setAttribute('gap', narrow ? '5%' : dual ? '7%' : '6%')
+    r.setAttribute('margin', narrow ? '18px' : '32px')
+    r.setAttribute('max-column-count', dual ? '2' : '1')
+  }
+
   setTypography(t: Typography) {
     this.typo = t
     const r = this.view?.renderer
     if (!r) return
-    r.setAttribute('flow', t.flow)
-    r.setAttribute('max-inline-size', `${t.width}px`)
-    r.setAttribute('gap', '6%')
-    r.setAttribute('margin', '40px')
-    r.setAttribute('max-column-count', t.width >= 900 ? '2' : '1')
+    this.applyLayoutAttrs(t)
     r.setStyles?.(bookCSS(t))
     this.host.style.background = THEMES[t.theme].bg
   }

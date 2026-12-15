@@ -2,7 +2,7 @@ import './pdf.css'
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist'
 import type { TextItem } from 'pdfjs-dist/types/src/display/api'
 import { annColor, type BookAnnotation } from './api'
-import type { EngineEvents, Loc, OpenedBook, ReaderEngine, SearchHit, TocItem, Typography } from './engine'
+import { THEMES, type EngineEvents, type Loc, type OpenedBook, type ReaderEngine, type SearchHit, type TocItem, type Typography } from './engine'
 
 // PDF rendered with pdfjs-dist: a continuous vertical page stack, lazily rendered (canvas + text
 // layer for selection) with our own annotation overlay. Locators are JSON:
@@ -186,8 +186,9 @@ export class PdfEngine implements ReaderEngine {
 
   private fitWidth() {
     const zoom = this.typo?.zoom || 1
-    const avail = Math.max(240, this.host.clientWidth - 32)
-    return Math.round(Math.min(avail, 980) * zoom)
+    const pad = this.host.clientWidth < 640 ? 16 : 40
+    const avail = Math.max(240, this.host.clientWidth - pad)
+    return Math.round(Math.min(avail, 960) * zoom)
   }
 
   private layout() {
@@ -545,7 +546,7 @@ export class PdfEngine implements ReaderEngine {
     this.typo = t
     this.host.classList.remove('bk-theme-light', 'bk-theme-sepia', 'bk-theme-dark')
     this.host.classList.add(`bk-theme-${t.theme}`)
-    this.host.style.background = t.theme === 'dark' ? '#16171a' : t.theme === 'sepia' ? '#e9e0cb' : 'var(--color-surface, #f4f4f5)'
+    this.host.style.background = THEMES[t.theme].stage
     if (zoomChanged && this.doc) this.relayout()
   }
 
