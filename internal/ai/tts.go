@@ -39,6 +39,9 @@ var ErrTTSNotConfigured = errors.New("还没有配置朗读声音：在「面板
 const defaultTTSInstructions = "像一位温和、有感染力的真人朗读者，在安静的房间里给朋友读书：语速自然从容，句读处有呼吸般的停顿，" +
 	"根据内容自然起伏，对话部分带一点角色语气，疑问句自然上扬；不要播音腔，不要机械平直，也不要过度表演。"
 
+// defaultGeminiStyle is the same idea for Gemini, whose style field wants a short description.
+const defaultGeminiStyle = "温和自然，像真人在安静的房间里给朋友读书，语速从容，停顿有呼吸感"
+
 // SpeechRequest is one clip to synthesize.
 type SpeechRequest struct {
 	Text string `json:"text"`
@@ -73,8 +76,13 @@ func (s *Service) Speak(ctx context.Context, req SpeechRequest) ([]byte, error) 
 		voice = cfg.TTSVoice
 	}
 	instructions := cfg.TTSInstructions
-	if m := strings.ToLower(cfg.TTSModel); instructions == "" && (strings.Contains(m, "gpt-4o") || strings.Contains(m, "gemini")) {
-		instructions = defaultTTSInstructions
+	if instructions == "" {
+		switch {
+		case store.GeminiNativeTTS(cfg.TTSBaseURL):
+			instructions = defaultGeminiStyle
+		case strings.Contains(strings.ToLower(cfg.TTSModel), "gpt-4o"):
+			instructions = defaultTTSInstructions
+		}
 	}
 	sum := sha256.Sum256([]byte(strings.Join([]string{cfg.TTSBaseURL, cfg.TTSModel, voice, instructions, text}, "\x00")))
 	key := hex.EncodeToString(sum[:16])
@@ -117,17 +125,23 @@ func (s *Service) speakOpenAI(ctx context.Context, cfg store.AISettings, text, v
 }
 
 // speakGemini calls the Gemini API's native speech generation (models/{model}:generateContent
-// with an AUDIO response modality). Gemini TTS is steered by the prompt itself, so the
-// speaking style goes in front of the text; the reply is raw 16-bit PCM, wrapped here as WAV.
+// with an AUDIO response modality). Gemini 3.8+ reads the text part verbatim, so the speaking
+// style must travel in the part's speechMetadata, never in the text; the older preview models
+// have no such field and are steered by the prompt. Replies are WAV (3.8+) or raw 16-bit PCM
+// (older), which is wrapped as WAV here.
 func (s *Service) speakGemini(ctx context.Context, cfg store.AISettings, text, voice, instructions string) ([]byte, error) {
 	base := strings.TrimSuffix(cfg.TTSBaseURL, "/openai")
 	model := strings.TrimPrefix(cfg.TTSModel, "models/")
-	prompt := text
+	part := map[string]any{"text": text}
 	if instructions != "" {
-		prompt = instructions + "\n只朗读下面这段文字，不要读出这段说明：\n" + text
+		if geminiPromptStyled(model) {
+			part["text"] = instructions + "\n只朗读下面这段文字，不要读出这段说明：\n" + text
+		} else {
+			part["speechMetadata"] = map[string]any{"style": instructions}
+		}
 	}
 	body := map[string]any{
-		"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": prompt}}}},
+		"contents": []any{map[string]any{"role": "user", "parts": []any{part}}},
 		"generationConfig": map[string]any{
 			"responseModalities": []string{"AUDIO"},
 			"speechConfig": map[string]any{
@@ -190,10 +204,16 @@ func (s *Service) speakGemini(ctx context.Context, cfg store.AISettings, text, v
 		return nil, errors.New("Gemini 没有返回音频：确认模型是 TTS 模型（如 " + store.DefaultGeminiTTSModel + "）")
 	}
 	lm := strings.ToLower(mime)
-	if strings.Contains(lm, "wav") || strings.Contains(lm, "mpeg") || strings.Contains(lm, "mp3") || strings.Contains(lm, "ogg") {
+	if audioType(pcm) == "audio/wav" || strings.Contains(lm, "wav") || strings.Contains(lm, "mpeg") || strings.Contains(lm, "mp3") || strings.Contains(lm, "ogg") {
 		return pcm, nil // already a container format
 	}
 	return pcmToWAV(pcm, pcmRate(lm), 1), nil
+}
+
+// geminiPromptStyled reports the preview speech models that predate speechMetadata.
+func geminiPromptStyled(model string) bool {
+	m := strings.ToLower(model)
+	return strings.HasPrefix(m, "gemini-2.") || strings.HasPrefix(m, "gemini-3.1-")
 }
 
 // pcmRate reads the sample rate from a mime type like "audio/L16;codec=pcm;rate=24000".
