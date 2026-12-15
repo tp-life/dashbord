@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"strings"
 
 	"dashbord/internal/ai"
@@ -95,9 +96,10 @@ func ParseCardsMarkdown(text string) []ParsedCard {
 func ParseCardsAnkiTSV(text string) []ParsedCard {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	var out []ParsedCard
+	isHTML := strings.Contains(text, "#html:true")
 	for _, line := range strings.Split(text, "\n") {
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") && !strings.Contains(line, "\t") {
+			continue // blank, or an Anki file header such as #separator:tab
 		}
 		parts := strings.Split(line, "\t")
 		if len(parts) < 2 {
@@ -105,6 +107,9 @@ func ParseCardsAnkiTSV(text string) []ParsedCard {
 		}
 		front := strings.TrimSpace(strings.ReplaceAll(parts[0], "<br>", "\n"))
 		back := strings.TrimSpace(strings.ReplaceAll(parts[1], "<br>", "\n"))
+		if isHTML {
+			front, back = html.UnescapeString(front), html.UnescapeString(back)
+		}
 		if front == "" {
 			continue
 		}
@@ -144,17 +149,18 @@ func ExportCardsMarkdown(cards []store.PracticeCard) string {
 // ExportCardsAnkiTSV exports cards to Anki TSV format.
 func ExportCardsAnkiTSV(cards []store.PracticeCard) string {
 	var sb strings.Builder
-	sb.WriteString("#separator:tab\n#html:false\n")
+	// Fields are HTML, or Anki would show the <br> of a line break as text.
+	sb.WriteString("#separator:tab\n#html:true\n#tags column:3\n")
+	field := func(s string) string {
+		s = html.EscapeString(strings.TrimSpace(s))
+		return strings.ReplaceAll(strings.ReplaceAll(s, "\n", "<br>"), "\t", "    ")
+	}
 	for _, c := range cards {
-		f := strings.ReplaceAll(strings.TrimSpace(c.Front), "\n", "<br>")
-		f = strings.ReplaceAll(f, "\t", " ")
-		b := strings.ReplaceAll(strings.TrimSpace(c.Back), "\n", "<br>")
-		b = strings.ReplaceAll(b, "\t", " ")
-		sb.WriteString(f + "\t" + b)
-		if len(c.Tags) > 0 {
-			sb.WriteString("\t" + strings.Join(c.Tags, " "))
+		tags := make([]string, 0, len(c.Tags))
+		for _, t := range c.Tags {
+			tags = append(tags, strings.Join(strings.Fields(t), "_")) // Anki separates tags by spaces
 		}
-		sb.WriteString("\n")
+		sb.WriteString(field(c.Front) + "\t" + field(c.Back) + "\t" + strings.Join(tags, " ") + "\n")
 	}
 	return sb.String()
 }

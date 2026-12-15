@@ -159,7 +159,7 @@ export function ReposOverview({
                       已读 <strong className="font-mono tabular-nums text-ink">{r.files_read || 0}</strong> 文件
                     </span>
                   </div>
-                  {r.steps_total ? <MeterBar value={pct} /> : null}
+                  {r.steps_total ? <MeterBar value={pct} progress /> : null}
                   {!r.cloned && r.clone?.error && <p className="break-words text-[12px] leading-relaxed text-tone-error">{r.clone.error}</p>}
                 </div>
 

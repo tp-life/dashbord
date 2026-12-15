@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,6 +46,8 @@ type Module struct {
 
 	catalogMu sync.Mutex
 	catalog   CatalogSyncStatus
+	dailyMu   sync.Mutex
+	dailyTry  time.Time          // last attempt to fetch the problem of the day
 	stop      context.CancelFunc // ends background work on Close
 	ctx       context.Context
 }
@@ -112,11 +115,17 @@ func (m *Module) seedBuiltins() {
 	for _, s := range seeds {
 		probs = append(probs, s.Problem)
 	}
-	_ = m.Store.UpsertPracticeProblems(probs)
+	_ = m.Store.UpsertPracticeProblems(append(probs, builtinCatalog().Problems...))
 	for _, l := range BuiltinLists() {
-		if _, err := m.Store.GetPracticeList(l.ID); errors.Is(err, store.ErrNotFound) {
-			_ = m.Store.SyncUpsertPracticeList(l)
+		cur, err := m.Store.GetPracticeList(l.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			continue
 		}
+		if err == nil && cur.Name == l.Name && cur.Kind == l.Kind && slices.Equal(cur.Slugs, l.Slugs) {
+			continue
+		}
+		l.UpdatedAt = 1 // keeps the user's own lists first
+		_ = m.Store.SyncUpsertPracticeList(l)
 	}
 }
 
@@ -258,6 +267,8 @@ func (m *Module) Mount(r chi.Router) {
 		r.Put("/cards/{id}", m.handleUpdateCard)
 		r.Delete("/cards/{id}", m.handleDeleteCard)
 		r.Post("/cards/{id}/review", m.handleReviewCard)
+		r.Delete("/card-reviews/{id}", m.handleUndoCardReview)
+		r.Post("/cards/batch", m.handleBatchCards)
 		r.Post("/cards/generate", m.handleGenerateCards)
 		r.Post("/cards/import", m.handleImportCards)
 		r.Get("/cards/export", m.handleExportCards)
@@ -283,7 +294,7 @@ type TodayItem struct {
 	TitleCN     string        `json:"title_cn"`
 	Difficulty  string        `json:"difficulty"`
 	Tags        []string      `json:"tags"`
-	Reason      string        `json:"reason"` // daily | review | weak_tag
+	Reason      string        `json:"reason"` // daily | review | list | weak_tag
 	OverdueDays int           `json:"overdue_days,omitempty"`
 	DoneToday   bool          `json:"done_today"`
 	Schedule    ScheduleState `json:"schedule"`
@@ -499,11 +510,46 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 		})
 	}
 
-	// Slot 1: Deterministic daily problem (using date hash over the recommendation pool).
+	// next is the first problem of a list (in its own order) not tried before today, or "".
+	listSlugs := func(id string) []string {
+		l, err := m.Store.GetPracticeList(id)
+		if err != nil {
+			return nil // deleted, or not synced to this device yet
+		}
+		return l.Slugs
+	}
+	next := func(slugs []string) string {
+		for _, slug := range slugs {
+			if _, attempted := scheds[slug]; !attempted && !picked[slug] && !skip[slug] && !probMap[slug].PaidOnly {
+				return slug
+			}
+		}
+		return ""
+	}
+	sourceSlugs := listSlugs(cfg.RecommendSource)
+
+	// Slot 1: LeetCode's problem of the day, or the next unsolved problem of a list when it is not
+	// available (offline, not fetched yet, members only).
 	freePool := m.recommendPool(problems)
-	if len(freePool) > 0 {
-		idx := deterministicIndex("daily:"+dateStr, len(freePool))
-		addItem(freePool[idx].Slug, "daily", 0)
+	fallback := next(sourceSlugs)
+	if fallback == "" {
+		fallback = next(listSlugs(defaultDailyList))
+	}
+	if fallback == "" && len(freePool) > 0 {
+		fallback = freePool[deterministicIndex("daily:"+dateStr, len(freePool))].Slug
+	}
+	daily := fallback
+	if off, err := m.Store.GetPracticeDailyCache(beijingDate(now)); err == nil && !off.PaidOnly {
+		solvedBefore := false // the fallback was solved before the official problem arrived: keep it
+		for _, a := range attempts {
+			solvedBefore = solvedBefore || (a.Slug == fallback && !a.FinishedAt.Before(dayStart) && a.FinishedAt.Unix() < off.FetchedAt)
+		}
+		if !solvedBefore || doneTodaySet[off.Slug] {
+			daily = off.Slug
+		}
+	}
+	if daily != "" {
+		addItem(daily, "daily", 0)
 	}
 
 	// Slot 2: Most-overdue review problem (if IncludeReview).
@@ -529,6 +575,15 @@ func (m *Module) buildTodayPlan(now time.Time) TodayPlan {
 		if len(dues) > 0 {
 			addItem(dues[0].slug, "review", dues[0].overdue)
 		}
+	}
+
+	// Remaining slots, when a list was chosen as the source: work through it in its own order.
+	for len(items) < cfg.DailyCount {
+		slug := next(sourceSlugs)
+		if slug == "" {
+			break // no list chosen, or finished: fall back to the weakest tags
+		}
+		addItem(slug, "list", 0)
 	}
 
 	// Remaining slots: pick unattempted problems from weakest tags + interview weak tags + difficulty preference.
@@ -815,6 +870,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func (m *Module) handleToday(w http.ResponseWriter, r *http.Request) {
+	m.refreshDaily(m.now())
 	writeJSON(w, http.StatusOK, m.buildTodayPlan(m.now()))
 }
 
@@ -864,6 +920,7 @@ func (m *Module) handleListProblems(w http.ResponseWriter, r *http.Request) {
 	diff := strings.TrimSpace(r.URL.Query().Get("difficulty"))
 	tag := strings.TrimSpace(r.URL.Query().Get("tag"))
 	showPaid := r.URL.Query().Get("show_paid") == "1"
+	status := r.URL.Query().Get("status") // new | wrong | due | mastered
 
 	problems, _ := m.Store.ListPracticeProblems()
 	scheds := m.problemSchedules()
@@ -872,6 +929,32 @@ func (m *Module) handleListProblems(w http.ResponseWriter, r *http.Request) {
 	for _, f := range flagsList {
 		flagsMap[f.Slug] = f
 	}
+
+	failed := map[string]bool{}
+	if status == "wrong" {
+		attempts, _ := m.Store.ListPracticeAttempts("")
+		for _, a := range attempts {
+			if a.Grade == "again" {
+				failed[a.Slug] = true
+			}
+		}
+	}
+	now := m.now()
+	matchesStatus := func(slug string) bool {
+		f, st := flagsMap[slug], scheds[slug]
+		switch status {
+		case "new":
+			return st.TotalCount == 0 && !f.Mastered
+		case "wrong": // failed at least once, until it is marked mastered
+			return failed[slug] && !f.Mastered
+		case "due":
+			return st.IsDue(now) && !f.Mastered && !f.Suspended
+		case "mastered":
+			return f.Mastered
+		}
+		return true
+	}
+	tagCount := map[string]int{}
 
 	type item struct {
 		store.PracticeProblem
@@ -883,7 +966,10 @@ func (m *Module) handleListProblems(w http.ResponseWriter, r *http.Request) {
 		if p.PaidOnly && !showPaid {
 			continue
 		}
-		if diff != "" && !strings.EqualFold(p.Difficulty, diff) {
+		for _, t := range p.Tags {
+			tagCount[t]++
+		}
+		if diff != "" && !strings.EqualFold(p.Difficulty, diff) || !matchesStatus(p.Slug) {
 			continue
 		}
 		if tag != "" {
@@ -912,7 +998,17 @@ func (m *Module) handleListProblems(w http.ResponseWriter, r *http.Request) {
 			Flags:           flagsMap[p.Slug],
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out, "total": len(out)})
+	tags := make([]string, 0, len(tagCount))
+	for t := range tagCount {
+		tags = append(tags, t)
+	}
+	sort.Slice(tags, func(i, j int) bool {
+		if tagCount[tags[i]] != tagCount[tags[j]] {
+			return tagCount[tags[i]] > tagCount[tags[j]]
+		}
+		return tags[i] < tags[j]
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"items": out, "total": len(out), "tags": tags})
 }
 
 // CatalogSyncStatus is the progress of the background catalog download. It only describes this
@@ -1810,6 +1906,10 @@ func (m *Module) handleCreateList(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleUpdateList(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if strings.HasPrefix(id, "lc:") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "内置题单不可修改"})
+		return
+	}
 	var body store.PracticeList
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -2003,6 +2103,79 @@ func (m *Module) handleReviewCard(w http.ResponseWriter, r *http.Request) {
 	}
 	m.emitChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"review": rev, "schedule": ReplaySM2(evs)})
+}
+
+// handleUndoCardReview takes a grade back: the schedule is a replay of the reviews, so removing one
+// puts the card where it was before.
+func (m *Module) handleUndoCardReview(w http.ResponseWriter, r *http.Request) {
+	err := m.Store.DeletePracticeCardReview(chi.URLParam(r, "id"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "这次评分已不存在"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	m.emitChanged()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleBatchCards moves, changes the status of, or deletes several cards.
+func (m *Module) handleBatchCards(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs    []string `json:"ids"`
+		Action string   `json:"action"` // move | status | delete
+		DeckID string   `json:"deck_id"`
+		Status string   `json:"status"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	switch body.Action {
+	case "move":
+		if _, err := m.Store.GetPracticeDeck(body.DeckID); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "卡组不存在"})
+			return
+		}
+	case "status":
+		if !slices.Contains([]string{"pending", "active", "suspended", "mastered"}, body.Status) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效的卡片状态"})
+			return
+		}
+	case "delete":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未知操作"})
+		return
+	}
+	done := 0
+	for _, id := range body.IDs {
+		c, err := m.Store.GetPracticeCard(id)
+		if errors.Is(err, store.ErrNotFound) {
+			continue // deleted meanwhile
+		}
+		if err == nil {
+			switch body.Action {
+			case "move":
+				c.DeckID = body.DeckID
+				_, err = m.Store.SavePracticeCard(*c)
+			case "status":
+				c.Status = body.Status
+				_, err = m.Store.SavePracticeCard(*c)
+			case "delete":
+				err = m.Store.DeletePracticeCard(id)
+			}
+		}
+		if err != nil {
+			m.emitChanged()
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("已处理 %d 张后出错：%v", done, err)})
+			return
+		}
+		done++
+	}
+	m.emitChanged()
+	writeJSON(w, http.StatusOK, map[string]int{"done": done})
 }
 
 func (m *Module) handleGenerateCards(w http.ResponseWriter, r *http.Request) {
@@ -2310,10 +2483,10 @@ func (m *Module) handleFinishInterview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		var parsed struct {
-			Scores   map[string]int `json:"scores"`
-			WeakTags []string       `json:"weak_tags"`
-			ReportMD string         `json:"report_md"`
-			Cards    []ParsedCard   `json:"cards"`
+			Scores   map[string]float64 `json:"scores"` // models do answer 3.5
+			WeakTags []string           `json:"weak_tags"`
+			ReportMD string             `json:"report_md"`
+			Cards    []ParsedCard       `json:"cards"`
 		}
 		if json.Unmarshal([]byte(s), &parsed) == nil {
 			if b, err := json.Marshal(parsed.Scores); err == nil {

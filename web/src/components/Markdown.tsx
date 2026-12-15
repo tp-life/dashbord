@@ -20,7 +20,7 @@ export function Markdown({
   const html = useMemo(() => renderMarkdown(text || ''), [text])
   return (
     <div
-      className={`note-prose min-w-0 ${compact ? 'is-compact' : ''} ${className}`}
+      className={`note-prose ui-code-editor min-w-0 ${compact ? 'is-compact' : ''} ${className}`}
       onClick={(e) => {
         const a = (e.target as HTMLElement).closest('a[href]')
         if (!a) return

@@ -1,10 +1,49 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { BookOpen, Check, CheckCircle2, Download, Layers, Pause, Play, Plus, Trash2, Upload } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { BookOpen, Check, CheckCircle2, Download, ExternalLink, Layers, Pause, Play, Plus, Trash2, Undo2, Upload } from 'lucide-react'
+import { Markdown } from '../../components/Markdown'
 import { useShell } from '../../shell/context'
 import { Dialog, Field } from '../../ui/forms'
-import { Card, EmptyState, Page, PageHeader, Pill, Segmented, Tag, Toolbar, type Tone } from '../../ui/kit'
+import { Card, EmptyState, Page, PageHeader, Pill, RowMenu, SearchField, Segmented, Tag, Toolbar, type Tone } from '../../ui/kit'
 import { practiceApi, type CardUnit, type PracticeCard, type PracticeDeck } from './api'
-import { CARD_KIND_LABEL, CARD_STATUS_META, renderClozeFront } from './shared'
+import { CARD_KIND_LABEL, CARD_SOURCE_LABEL, CARD_STATUS_META, errText, renderClozeFront } from './shared'
+
+const PAGE = 100
+
+/** Address of what a card was made from, or '' when it is not inside the panel. */
+function sourceHash(c: PracticeCard): string {
+  if (c.source_kind === 'interview') return '#practice/interview'
+  if (!c.source_id) return ''
+  const id = encodeURIComponent(c.source_id)
+  if (c.source_kind === 'note') return `#notes/${id}`
+  if (c.source_kind === 'rss' || c.source_kind === 'video') return `#rss/all/${id}`
+  if (c.source_kind === 'collect') return `#collect/item/${id}`
+  if (c.source_kind === 'codelab') return `#practice/repo:${c.source_id}`
+  return ''
+}
+
+function CardSource({ card }: { card: PracticeCard }) {
+  const label = CARD_SOURCE_LABEL[card.source_kind]
+  if (!label) return null
+  const hash = sourceHash(card)
+  const url = /^https?:/i.test(card.source_url || '') ? card.source_url : ''
+  return (
+    <span className="inline-flex items-center gap-1.5 text-[12px] text-muted">
+      来源：
+      {hash ? (
+        <a href={hash} className="text-primary hover:underline">
+          {label}
+        </a>
+      ) : (
+        label
+      )}
+      {url && (
+        <a href={url} target="_blank" rel="noreferrer" aria-label="打开原文" title={url} className="hover:text-ink">
+          <ExternalLink className="h-3 w-3" />
+        </a>
+      )}
+    </span>
+  )
+}
 
 export function CardsView({ rev, onReload }: { rev: number; onReload: () => void }) {
   const { notify, confirm } = useShell()
@@ -17,19 +56,67 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
   const [importOpen, setImportOpen] = useState(false)
   const [importFmt, setImportFmt] = useState<'markdown' | 'tsv'>('markdown')
   const [importText, setImportText] = useState('')
+  const [q, setQ] = useState('')
+  const [shown, setShown] = useState(PAGE)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [busy, setBusy] = useState(false)
+  const seq = useRef(0)
 
   const load = useCallback(() => {
     practiceApi
       .listDecks()
       .then((r) => setDecks(r.items || []))
       .catch(() => {})
+    const mine = ++seq.current
     practiceApi
       .listCards({ deck_id: deckId || undefined, status: status || undefined })
-      .then((r) => setCards(r.items || []))
-      .catch(() => setCards([]))
-  }, [deckId, status])
+      .then((r) => mine === seq.current && setCards(r.items || []))
+      .catch((e: unknown) => {
+        if (mine !== seq.current) return
+        setCards((cur) => cur || [])
+        notify(errText(e, '卡片加载失败'), true)
+      })
+  }, [deckId, status, notify])
 
   useEffect(load, [load, rev])
+  useEffect(() => {
+    setShown(PAGE)
+    setSelected(new Set())
+  }, [deckId, status, q])
+
+  const found = useMemo(() => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean)
+    if (!words.length) return cards || []
+    return (cards || []).filter((c) => {
+      const text = [c.front, c.back, ...(c.tags || [])].join('\n').toLowerCase()
+      return words.every((w) => text.includes(w))
+    })
+  }, [cards, q])
+  // Only what the list still contains: a card may have been removed elsewhere since it was ticked.
+  const picked = found.filter((c) => selected.has(c.id)).map((c) => c.id)
+
+  /** Runs one change, reports the outcome and refreshes. */
+  const act = async (run: () => Promise<unknown>, done: string, failed = '操作失败') => {
+    setBusy(true)
+    try {
+      await run()
+      if (done) notify(done)
+      return true
+    } catch (e: unknown) {
+      notify(errText(e, failed), true)
+      return false
+    } finally {
+      setBusy(false)
+      load()
+      onReload()
+    }
+  }
+  const batch = async (op: Parameters<typeof practiceApi.batchCards>[1], verb: string) => {
+    if (await act(() => practiceApi.batchCards(picked, op), `已${verb} ${picked.length} 张卡片`)) setSelected(new Set())
+  }
+  const exportAs = (format: 'markdown' | 'tsv') => {
+    window.location.href = `/api/practice/cards/export?format=${format}${deckId ? `&deck_id=${encodeURIComponent(deckId)}` : ''}`
+  }
 
   const saveCard = async () => {
     if (!editing?.front?.trim()) return
@@ -59,12 +146,14 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
             <button type="button" onClick={() => setImportOpen(true)} className="ui-btn">
               <Upload className="h-3.5 w-3.5" /> 导入
             </button>
-            <a
-              href={`/api/practice/cards/export?format=markdown${deckId ? `&deck_id=${encodeURIComponent(deckId)}` : ''}`}
-              className="ui-btn"
-            >
-              <Download className="h-3.5 w-3.5" /> 导出 MD
-            </a>
+            <RowMenu
+              label={deckId ? '导出当前牌组' : '导出全部卡片'}
+              icon={Download}
+              items={[
+                { label: '导出 Markdown', onClick: () => exportAs('markdown') },
+                { label: '导出 Anki（TSV）', onClick: () => exportAs('tsv') },
+              ]}
+            />
             <button
               type="button"
               onClick={() => setEditing({ deck_id: deckId || 'default', kind: 'qa', front: '', back: '', tags: [], status: 'active' })}
@@ -106,10 +195,8 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
                         type="button"
                         aria-label={d.suspended ? '恢复牌组' : '暂停牌组'}
                         title={d.suspended ? '恢复牌组' : '暂停牌组'}
-                        onClick={async () => {
-                          await practiceApi.updateDeck(d.id, { ...d, suspended: !d.suspended })
-                          load()
-                        }}
+                        disabled={busy}
+                        onClick={() => void act(() => practiceApi.updateDeck(d.id, { ...d, suspended: !d.suspended }), '')}
                         className="ui-icon-btn h-6 w-6"
                       >
                         {d.suspended ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
@@ -126,10 +213,7 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
                               confirmLabel: '删除牌组',
                               danger: true,
                               onConfirm: async () => {
-                                await practiceApi.deleteDeck(d.id)
-                                if (deckId === d.id) setDeckId('')
-                                notify('已删除牌组')
-                                load()
+                                if ((await act(() => practiceApi.deleteDeck(d.id), '已删除牌组')) && deckId === d.id) setDeckId('')
                               },
                             })
                           }
@@ -146,9 +230,7 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
                 onSubmit={async (e) => {
                   e.preventDefault()
                   if (!newDeckName.trim()) return
-                  await practiceApi.createDeck({ name: newDeckName.trim() })
-                  setNewDeckName('')
-                  load()
+                  if (await act(() => practiceApi.createDeck({ name: newDeckName.trim() }), '')) setNewDeckName('')
                 }}
                 className="flex gap-1.5 pt-3"
               >
@@ -179,7 +261,76 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
                 { value: 'mastered', label: '已掌握' },
               ]}
             />
+            <SearchField value={q} onChange={setQ} placeholder="搜索正面、背面或标签…" className="w-full sm:w-64" />
           </Toolbar>
+
+          {found.length > 0 && (
+            <div className="flex min-h-8 flex-wrap items-center gap-2 text-[13px] text-muted">
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={picked.length === found.length}
+                  ref={(el) => {
+                    if (el) el.indeterminate = picked.length > 0 && picked.length < found.length
+                  }}
+                  onChange={(e) => setSelected(e.target.checked ? new Set(found.map((c) => c.id)) : new Set())}
+                />
+                {picked.length ? `已选 ${picked.length} 张` : `全选（${found.length} 张）`}
+              </label>
+              {picked.length > 0 && (
+                <>
+                  <select
+                    aria-label="移动到牌组"
+                    value=""
+                    disabled={busy}
+                    onChange={(e) => void batch({ action: 'move', deck_id: e.target.value }, '移动')}
+                    className="ui-select h-8 w-auto"
+                  >
+                    <option value="" disabled>
+                      移动到…
+                    </option>
+                    {decks.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="修改状态"
+                    value=""
+                    disabled={busy}
+                    onChange={(e) => void batch({ action: 'status', status: e.target.value as PracticeCard['status'] }, '更新')}
+                    className="ui-select h-8 w-auto"
+                  >
+                    <option value="" disabled>
+                      状态改为…
+                    </option>
+                    {(['active', 'suspended', 'mastered'] as const).map((s) => (
+                      <option key={s} value={s}>
+                        {CARD_STATUS_META[s].label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      confirm({
+                        title: `删除选中的 ${picked.length} 张卡片？`,
+                        description: '卡片和它们的复习记录会一起删除，并同步到其他设备。',
+                        confirmLabel: '删除',
+                        danger: true,
+                        onConfirm: () => batch({ action: 'delete' }, '删除'),
+                      })
+                    }
+                    className="ui-btn ui-btn-sm text-tone-error"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> 删除
+                  </button>
+                </>
+              )}
+            </div>
+          )}
 
           {cards === null ? (
             <div className="space-y-2">
@@ -187,6 +338,8 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
                 <div key={i} className="ui-skeleton h-24 rounded-xl" />
               ))}
             </div>
+          ) : q && found.length === 0 ? (
+            <EmptyState icon={Layers} title="没有匹配的卡片" description="换个关键词，或切换左侧牌组和上方状态。" />
           ) : cards.length === 0 ? (
             <EmptyState
               icon={Layers}
@@ -205,26 +358,39 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
           ) : (
             <Card flush>
               <div className="divide-y divide-hairline-soft">
-                {cards.map((c) => {
+                {found.slice(0, shown).map((c) => {
                   const sm = CARD_STATUS_META[c.status] || { label: c.status, tone: 'neutral' as Tone }
                   return (
                     <div key={c.id} className="space-y-2 px-5 py-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            aria-label="选择卡片"
+                            className="mr-1"
+                            checked={selected.has(c.id)}
+                            onChange={(e) => {
+                              const next = new Set(selected)
+                              if (e.target.checked) next.add(c.id)
+                              else next.delete(c.id)
+                              setSelected(next)
+                            }}
+                          />
                           <Tag>{CARD_KIND_LABEL[c.kind] || c.kind}</Tag>
                           <Pill tone={sm.tone}>{sm.label}</Pill>
-                          {c.source_kind !== 'manual' && <span className="text-[12px] text-muted">来源：{c.source_kind}</span>}
+                          {(c.tags || []).map((t) => (
+                            <span key={t} className="text-[12px] text-muted">
+                              #{t}
+                            </span>
+                          ))}
+                          <CardSource card={c} />
                         </div>
                         <div className="flex items-center gap-1.5">
                           {c.status === 'pending' && (
                             <button
                               type="button"
-                              onClick={async () => {
-                                await practiceApi.updateCard(c.id, { ...c, status: 'active' })
-                                notify('已确认加入复习')
-                                load()
-                                onReload()
-                              }}
+                              disabled={busy}
+                              onClick={() => void act(() => practiceApi.updateCard(c.id, { ...c, status: 'active' }), '已确认加入复习')}
                               className="ui-btn ui-btn-sm text-tone-ok"
                             >
                               <Check className="h-3.5 w-3.5" /> 确认加入复习
@@ -242,10 +408,7 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
                                 confirmLabel: '删除',
                                 danger: true,
                                 onConfirm: async () => {
-                                  await practiceApi.deleteCard(c.id)
-                                  notify('已删除卡片')
-                                  load()
-                                  onReload()
+                                  await act(() => practiceApi.deleteCard(c.id), '已删除卡片', '删除失败')
                                 },
                               })
                             }
@@ -255,14 +418,21 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
                           </button>
                         </div>
                       </div>
-                      <div className="whitespace-pre-wrap text-[13px] font-medium leading-relaxed text-ink">{c.front}</div>
+                      <Markdown text={c.front} className="font-medium" />
                       {c.back && (
-                        <div className="whitespace-pre-wrap border-t border-hairline-soft pt-2 text-[13px] leading-relaxed text-muted">{c.back}</div>
+                        <div className="border-t border-hairline-soft pt-2">
+                          <Markdown text={c.back} />
+                        </div>
                       )}
                     </div>
                   )
                 })}
               </div>
+              {found.length > shown && (
+                <button type="button" onClick={() => setShown((n) => n + PAGE)} className="ui-btn ui-btn-ghost m-3">
+                  继续显示（已显示 {shown} / {found.length}）
+                </button>
+              )}
             </Card>
           )}
         </div>
@@ -326,8 +496,15 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
                 rows={4}
                 value={editing.back || ''}
                 onChange={(e) => setEditing({ ...editing, back: e.target.value })}
-                placeholder="输入参考答案或补充说明…"
+                placeholder="输入参考答案或补充说明，支持 Markdown…"
                 className="ui-textarea"
+              />
+            </Field>
+            <Field label="标签" hint="用逗号分隔">
+              <input
+                defaultValue={(editing.tags || []).join('，')}
+                onChange={(e) => setEditing({ ...editing, tags: e.target.value.split(/[,，]/).map((t) => t.trim()).filter(Boolean) })}
+                className="ui-input"
               />
             </Field>
           </>
@@ -348,14 +525,24 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
             </button>
             <button
               type="button"
-              disabled={!importText.trim()}
+              disabled={busy || !importText.trim()}
               onClick={async () => {
-                await practiceApi.importCards({ format: importFmt, deck_id: deckId || 'default', text: importText })
+                let n = 0
+                const ok = await act(
+                  async () => {
+                    n = (await practiceApi.importCards({ format: importFmt, deck_id: deckId || 'default', text: importText })).imported
+                  },
+                  '',
+                  '导入失败',
+                )
+                if (!ok) return
+                if (!n) {
+                  notify('没有识别出卡片，请检查格式', true)
+                  return
+                }
+                notify(`已导入 ${n} 张卡片`)
                 setImportOpen(false)
                 setImportText('')
-                notify('导入成功')
-                load()
-                onReload()
               }}
               className="ui-btn ui-btn-primary"
             >
@@ -390,12 +577,36 @@ export function CardsView({ rev, onReload }: { rev: number; onReload: () => void
 
 const unitKey = (u: CardUnit) => `${u.card.id}:${u.cloze}`
 
+type Grade = 'again' | 'hard' | 'good' | 'easy'
+
+/** One step back: the review to delete (none for a relearning step) and the relearning list before it. */
+interface Undo {
+  unit: CardUnit
+  reviewId?: string
+  relearn: CardUnit[]
+}
+
+const GRADE_BUTTONS: { g: Grade; key: string; label: string; cls: string }[] = [
+  { g: 'again', key: '1', label: '忘了', cls: 'border-tone-error-line bg-tone-error-soft text-tone-error' },
+  { g: 'hard', key: '2', label: '模糊', cls: 'border-tone-warn-line bg-tone-warn-soft text-tone-warn' },
+  { g: 'good', key: '3', label: '想起', cls: 'border-tone-ok-line bg-tone-ok-soft text-tone-ok' },
+  { g: 'easy', key: '4', label: '秒答', cls: 'border-tone-info-line bg-tone-info-soft text-tone-info' },
+]
+/** A relearning round only repeats the card: the schedule comes from the first answer. */
+const RELEARN_BUTTONS = [
+  { ...GRADE_BUTTONS[0], label: '还没记住' },
+  { ...GRADE_BUTTONS[2], key: '2', label: '记住了' },
+]
+
 export function ReviewView({ rev, onOpenProblem, onReload }: { rev: number; onOpenProblem: (slug: string) => void; onReload: () => void }) {
   const { notify } = useShell()
   const [filter, setFilter] = useState<'all' | 'problems' | 'cards'>('all')
   const [problems, setProblems] = useState<{ slug: string; frontend_id: string; title: string; title_cn: string; difficulty: string; overdue_days: number }[]>([])
   const [cards, setCards] = useState<CardUnit[]>([])
-  const [revealed, setRevealed] = useState(false)
+  const [relearn, setRelearn] = useState<CardUnit[]>([]) // forgotten in this session: shown again at the end
+  const [history, setHistory] = useState<Undo[]>([])
+  const [revealedKey, setRevealedKey] = useState('') // belongs to one card, so another card starts hidden
+  const [loaded, setLoaded] = useState(false)
   const [loadErr, setLoadErr] = useState('')
   const [rating, setRating] = useState(false)
   const ratingRef = useRef(false) // blocks a second key press before the state update lands
@@ -413,60 +624,103 @@ export function ReviewView({ rev, onOpenProblem, onReload }: { rev: number; onOp
         if (at > 0) next.unshift(...next.splice(at, 1))
         setProblems(r.problems || [])
         setCards(next)
+        setLoaded(true)
         setLoadErr('')
-        if (at < 0) setRevealed(false)
       })
       .catch((e: unknown) => {
-        if (mine === seq.current) setLoadErr(e instanceof Error ? e.message : '加载失败')
+        if (mine === seq.current) setLoadErr(errText(e, '加载失败'))
       })
   }, [])
   useEffect(load, [load, rev])
 
-  const activeCard = cards[0]
+  const activeCard = cards[0] || relearn[0]
+  const relearning = !cards.length && Boolean(activeCard)
+  const revealed = Boolean(activeCard) && unitKey(activeCard) === revealedKey
   currentRef.current = activeCard ? unitKey(activeCard) : ''
+  const setRevealed = useCallback((on: boolean) => setRevealedKey(on ? currentRef.current : ''), [])
 
-  const rateCard = useCallback(
-    async (grade: 'again' | 'hard' | 'good' | 'easy') => {
-      if (!activeCard || ratingRef.current) return
+  /** Saves through `run` once at a time; a queue answer from before it is dropped. */
+  const guarded = useCallback(
+    async (run: () => Promise<void>, failed: string) => {
+      if (ratingRef.current) return
       ratingRef.current = true
       setRating(true)
       seq.current++
       try {
-        await practiceApi.reviewCard(activeCard.card.id, activeCard.cloze, grade)
-        const done = unitKey(activeCard)
+        await run()
         seq.current++
         currentRef.current = ''
-        setCards((prev) => prev.filter((u) => unitKey(u) !== done))
-        setRevealed(false)
+        setRevealedKey('')
         onReload()
       } catch (e: unknown) {
-        notify(`评分没有保存，请重试：${e instanceof Error ? e.message : '网络错误'}`, true)
+        notify(`${failed}：${errText(e, '网络错误')}`, true)
       } finally {
         ratingRef.current = false
         setRating(false)
       }
     },
-    [activeCard, onReload, notify],
+    [notify, onReload],
   )
 
+  const rateCard = useCallback(
+    (grade: Grade) => {
+      const unit = activeCard
+      if (!unit || ratingRef.current) return
+      const others = relearn.filter((u) => unitKey(u) !== unitKey(unit))
+      const after = grade === 'again' ? [...others, unit] : others
+      if (relearning) {
+        setHistory((h) => [...h, { unit, relearn }])
+        setRelearn(after)
+        setRevealedKey('')
+        return
+      }
+      void guarded(async () => {
+        const r = await practiceApi.reviewCard(unit.card.id, unit.cloze, grade)
+        setHistory((h) => [...h, { unit, reviewId: r.review.id, relearn }])
+        setCards((prev) => prev.filter((u) => unitKey(u) !== unitKey(unit)))
+        setRelearn(after)
+      }, '评分没有保存，请重试')
+    },
+    [activeCard, relearn, relearning, guarded],
+  )
+
+  const undo = useCallback(() => {
+    const last = history[history.length - 1]
+    if (!last || ratingRef.current) return
+    const back = () => {
+      setHistory((h) => h.slice(0, -1))
+      setRelearn(last.relearn)
+    }
+    if (!last.reviewId) {
+      back()
+      setRevealedKey('')
+      return
+    }
+    void guarded(async () => {
+      await practiceApi.undoCardReview(last.reviewId!)
+      back()
+      setCards((prev) => [last.unit, ...prev.filter((u) => unitKey(u) !== unitKey(last.unit))])
+    }, '撤销失败')
+  }, [history, guarded])
+
   useEffect(() => {
-    if (!activeCard || filter === 'problems') return
+    if (filter === 'problems') return
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
-      if (e.code === 'Space') {
+      if (e.key === 'z' || e.key === 'Z') undo()
+      else if (!activeCard) return
+      else if (e.code === 'Space') {
         e.preventDefault()
-        setRevealed((r) => !r)
+        setRevealed(!revealed)
       } else if (revealed) {
-        if (e.key === '1') void rateCard('again')
-        else if (e.key === '2') void rateCard('hard')
-        else if (e.key === '3') void rateCard('good')
-        else if (e.key === '4') void rateCard('easy')
+        const b = (relearning ? RELEARN_BUTTONS : GRADE_BUTTONS).find((x) => x.key === e.key)
+        if (b) rateCard(b.g)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [activeCard, revealed, filter, rateCard])
+  }, [activeCard, revealed, relearning, filter, rateCard, undo, setRevealed])
 
   return (
     <Page>
@@ -492,27 +746,37 @@ export function ReviewView({ rev, onOpenProblem, onReload }: { rev: number; onOp
           title="知识卡片复习"
           description={
             <span className="inline-flex items-center gap-1.5">
-              按 <kbd className="ui-kbd">Space</kbd> 翻面，按 <kbd className="ui-kbd">1</kbd>–<kbd className="ui-kbd">4</kbd> 评分
+              按 <kbd className="ui-kbd">Space</kbd> 翻面，按 <kbd className="ui-kbd">1</kbd>–<kbd className="ui-kbd">4</kbd> 评分，按 <kbd className="ui-kbd">Z</kbd> 撤销
             </span>
           }
-          actions={<Tag mono>剩余 {cards.length} 张</Tag>}
+          actions={
+            <>
+              {history.length > 0 && (
+                <button type="button" disabled={rating} onClick={undo} title="撤销上一次评分（Z）" className="ui-btn ui-btn-sm">
+                  <Undo2 className="h-3.5 w-3.5" /> 撤销
+                </button>
+              )}
+              <Tag mono>
+                剩余 {cards.length} 张{relearn.length > 0 ? ` · 重学 ${relearn.length}` : ''}
+              </Tag>
+            </>
+          }
         >
           {activeCard ? (
             <div className="mx-auto max-w-2xl space-y-4">
               <div className="flex min-h-[160px] flex-col justify-center rounded-xl border border-hairline-soft bg-surface p-6">
                 <div className="mb-3 flex items-center gap-2 text-[12px] text-muted">
-                  <Pill tone={activeCard.is_new ? 'info' : activeCard.overdue_days > 0 ? 'warn' : 'neutral'}>
-                    {activeCard.is_new ? '新卡' : activeCard.overdue_days > 0 ? `逾期 ${activeCard.overdue_days} 天` : '今日到期'}
+                  <Pill tone={relearning ? 'warn' : activeCard.is_new ? 'info' : activeCard.overdue_days > 0 ? 'warn' : 'neutral'}>
+                    {relearning ? '本次重学，不影响排期' : activeCard.is_new ? '新卡' : activeCard.overdue_days > 0 ? `逾期 ${activeCard.overdue_days} 天` : '今日到期'}
                   </Pill>
                   <Tag>{CARD_KIND_LABEL[activeCard.card.kind] || activeCard.card.kind}</Tag>
                   {activeCard.cloze > 0 && <Tag mono>空 #{activeCard.cloze}</Tag>}
+                  <CardSource card={activeCard.card} />
                 </div>
-                <div className="whitespace-pre-wrap text-[16px] font-medium leading-relaxed text-ink">
-                  {renderClozeFront(activeCard.card.front, activeCard.cloze, revealed)}
-                </div>
+                <Markdown compact={false} className="font-medium" text={renderClozeFront(activeCard.card.front, activeCard.cloze, revealed)} />
                 {revealed && activeCard.card.back && (
-                  <div className="mt-4 whitespace-pre-wrap border-t border-hairline pt-4 text-[14px] leading-relaxed text-body">
-                    {activeCard.card.back}
+                  <div className="mt-4 border-t border-hairline pt-4">
+                    <Markdown compact={false} text={activeCard.card.back} />
                   </div>
                 )}
               </div>
@@ -521,20 +785,13 @@ export function ReviewView({ rev, onOpenProblem, onReload }: { rev: number; onOp
                   显示答案（空格）
                 </button>
               ) : (
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {(
-                    [
-                      { g: 'again', key: '1', label: '忘了', cls: 'border-tone-error-line bg-tone-error-soft text-tone-error' },
-                      { g: 'hard', key: '2', label: '模糊', cls: 'border-tone-warn-line bg-tone-warn-soft text-tone-warn' },
-                      { g: 'good', key: '3', label: '想起', cls: 'border-tone-ok-line bg-tone-ok-soft text-tone-ok' },
-                      { g: 'easy', key: '4', label: '秒答', cls: 'border-tone-info-line bg-tone-info-soft text-tone-info' },
-                    ] as const
-                  ).map((b) => (
+                <div className={`grid grid-cols-2 gap-2 ${relearning ? '' : 'sm:grid-cols-4'}`}>
+                  {(relearning ? RELEARN_BUTTONS : GRADE_BUTTONS).map((b) => (
                     <button
                       key={b.g}
                       type="button"
                       disabled={rating}
-                      onClick={() => void rateCard(b.g)}
+                      onClick={() => rateCard(b.g)}
                       className={`flex h-10 items-center justify-center gap-2 rounded-lg border text-[13px] font-medium active:scale-[0.97] disabled:opacity-60 ${b.cls}`}
                     >
                       <kbd className="ui-kbd">{b.key}</kbd>
@@ -555,6 +812,8 @@ export function ReviewView({ rev, onOpenProblem, onReload }: { rev: number; onOp
                 </button>
               }
             />
+          ) : !loaded ? (
+            <div className="ui-skeleton mx-auto h-40 max-w-2xl rounded-xl" />
           ) : (
             <EmptyState icon={CheckCircle2} title="今日知识卡片已全部复习完成" description="干得漂亮，明天会按记忆曲线继续安排到期卡片。" />
           )}
@@ -592,5 +851,3 @@ export function ReviewView({ rev, onOpenProblem, onReload }: { rev: number; onOp
     </Page>
   )
 }
-
-// ---------------------------------------------------------------- Mock Interviews

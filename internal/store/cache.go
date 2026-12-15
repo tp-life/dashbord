@@ -129,6 +129,12 @@ CREATE TABLE IF NOT EXISTS practice_solutions (
 	items_json TEXT NOT NULL DEFAULT '[]',
 	fetched_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS practice_daily (
+	date       TEXT PRIMARY KEY,
+	slug       TEXT NOT NULL,
+	paid_only  INTEGER NOT NULL DEFAULT 0,
+	fetched_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS practice_runs (
 	slug        TEXT PRIMARY KEY,
 	result_json TEXT NOT NULL DEFAULT '{}',

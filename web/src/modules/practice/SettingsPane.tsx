@@ -4,7 +4,7 @@ import { AIStatusCard } from '../../components/settings/AIStatusCard'
 import { PaneSaveBar } from '../../components/settings/PaneSaveBar'
 import { Field, SettingRow, Switch } from '../../ui/forms'
 import { Card } from '../../ui/kit'
-import { practiceApi, type PracticeSettings } from './api'
+import { practiceApi, type PracticeList, type PracticeSettings } from './api'
 
 /** 设置中心 › 学习. Preferences sync with the 学习 module; the Go path is per device. */
 export function PracticeSettingsPane() {
@@ -14,8 +14,13 @@ export function PracticeSettingsPane() {
   const [resolvedGo, setResolvedGo] = useState('')
   const [goErr, setGoErr] = useState('')
   const [saving, setSaving] = useState(false)
+  const [lists, setLists] = useState<PracticeList[]>([])
 
   useEffect(() => {
+    practiceApi
+      .listLists()
+      .then((r) => setLists(r.items || []))
+      .catch(() => {})
     practiceApi
       .getSettings()
       .then((r) => {
@@ -63,7 +68,18 @@ export function PracticeSettingsPane() {
                   className="ui-input"
                 />
               </Field>
-              <Field label="难度偏好">
+              <Field label="推荐来源" hint="每日一题始终优先用力扣官方题，取不到时用题单里下一道没做过的题。">
+                <select value={cfg.recommend_source || ''} onChange={(e) => setCfg({ ...cfg, recommend_source: e.target.value })} className="ui-select">
+                  <option value="">薄弱题型</option>
+                  {cfg.recommend_source && !lists.some((l) => l.id === cfg.recommend_source) && <option value={cfg.recommend_source}>本机没有的题单（按薄弱题型处理）</option>}
+                  {lists.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      按题单顺序：{l.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="难度偏好" hint={cfg.recommend_source ? '按题单推进时不看难度；题单做完后才生效。' : undefined}>
                 <select value={cfg.difficulty_pref} onChange={(e) => setCfg({ ...cfg, difficulty_pref: e.target.value })} className="ui-select">
                   <option value="balanced">均衡</option>
                   <option value="easy">偏简单</option>

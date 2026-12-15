@@ -141,7 +141,7 @@ func (c *LeetCodeClient) FetchDaily(ctx context.Context) (*store.PracticeProblem
 		FrontendID: rec.Question.FrontendID,
 		Title:      rec.Question.Title,
 		TitleCN:    rec.Question.TranslatedTitle,
-		Difficulty: rec.Question.Difficulty,
+		Difficulty: normalizeDifficulty(rec.Question.Difficulty),
 		Tags:       tags,
 		PaidOnly:   rec.Question.IsPaidOnly,
 	}, rec.Date, nil

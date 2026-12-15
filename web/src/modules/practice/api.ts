@@ -100,7 +100,7 @@ export interface TodayItem {
   title_cn: string;
   difficulty: string;
   tags: string[];
-  reason: 'daily' | 'review' | 'weak_tag';
+  reason: 'daily' | 'review' | 'list' | 'weak_tag';
   overdue_days?: number;
   done_today: boolean;
   schedule: ScheduleState;
@@ -194,6 +194,8 @@ export interface PracticeSettings {
   daily_new_cards: number;
   daily_max_reviews: number;
   run_timeout_sec: number;
+  /** List the daily picks work through; empty: weakest tags. */
+  recommend_source?: string;
 }
 
 export interface PracticeStats {
@@ -211,6 +213,8 @@ export interface PracticeStats {
   total_card_revs: number;
 }
 
+export type ProblemStatus = '' | 'new' | 'wrong' | 'due' | 'mastered';
+
 export interface CatalogSyncStatus {
   running: boolean;
   done: number;
@@ -225,13 +229,14 @@ export const practiceApi = {
   saveSettings: (body: { settings?: PracticeSettings; local?: { go_binary_path: string } }) =>
     api.put('/practice/settings', body),
 
-  listProblems: (params?: { q?: string; difficulty?: string; tag?: string; show_paid?: boolean }) => {
+  listProblems: (params?: { q?: string; difficulty?: string; tag?: string; status?: ProblemStatus; show_paid?: boolean }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
     if (params?.difficulty) qs.set('difficulty', params.difficulty);
     if (params?.tag) qs.set('tag', params.tag);
+    if (params?.status) qs.set('status', params.status);
     if (params?.show_paid) qs.set('show_paid', '1');
-    return api.get<{ items: PracticeProblem[]; total: number }>(`/practice/problems?${qs}`);
+    return api.get<{ items: PracticeProblem[]; total: number; tags: string[] }>(`/practice/problems?${qs}`);
   },
   /** With a query: fetches the matches right away. Without: starts downloading the whole catalog. */
   searchCatalog: (q: string) => api.post<{ synced: number }>(`/practice/problems/sync-catalog?q=${encodeURIComponent(q)}`),
@@ -261,6 +266,7 @@ export const practiceApi = {
   createAttempt: (slug: string, body: Record<string, unknown>) =>
     api.post<PracticeAttempt>(`/practice/problems/${encodeURIComponent(slug)}/attempts`, body),
   reviewAttempt: (id: string) => api.post<PracticeAttempt>(`/practice/attempts/${encodeURIComponent(id)}/review`),
+  deleteAttempt: (id: string) => api.del(`/practice/attempts/${encodeURIComponent(id)}`),
   saveAttemptNote: (id: string) => api.post<{ note_id: string }>(`/practice/attempts/${encodeURIComponent(id)}/save-note`),
   hint: (slug: string, level: number, code: string) =>
     api.post<{ level: number; hint: string }>(`/practice/problems/${encodeURIComponent(slug)}/hint`, { level, code }),
@@ -299,7 +305,10 @@ export const practiceApi = {
   updateCard: (id: string, body: Partial<PracticeCard>) => api.put<PracticeCard>(`/practice/cards/${encodeURIComponent(id)}`, body),
   deleteCard: (id: string) => api.del(`/practice/cards/${encodeURIComponent(id)}`),
   reviewCard: (id: string, cloze: number, grade: 'again' | 'hard' | 'good' | 'easy') =>
-    api.post<{ schedule: ScheduleState }>(`/practice/cards/${encodeURIComponent(id)}/review`, { cloze, grade }),
+    api.post<{ review: { id: string }; schedule: ScheduleState }>(`/practice/cards/${encodeURIComponent(id)}/review`, { cloze, grade }),
+  undoCardReview: (reviewId: string) => api.del(`/practice/card-reviews/${encodeURIComponent(reviewId)}`),
+  batchCards: (ids: string[], op: { action: 'move'; deck_id: string } | { action: 'status'; status: PracticeCard['status'] } | { action: 'delete' }) =>
+    api.post<{ done: number }>('/practice/cards/batch', { ids, ...op }),
   generateCards: (body: { title: string; text: string; deck_id?: string; source_kind?: string; source_id?: string; source_url?: string; max_cards?: number }) =>
     api.post<{ candidates: ParsedCard[] }>('/practice/cards/generate', body),
   importCards: (body: { format: 'markdown' | 'tsv'; deck_id: string; text: string }) =>

@@ -1,10 +1,8 @@
 import { useEffect, useState } from 'react'
-import { BarChart3, BookOpen, Flame, Layers, Loader2 } from 'lucide-react'
-import { useShell } from '../../shell/context'
-import { AIStatusCard } from '../../components/settings/AIStatusCard'
-import { Field, SettingRow, Switch } from '../../ui/forms'
+import { BarChart3, BookOpen, Flame, Layers } from 'lucide-react'
 import { Card, MeterBar, Page, PageHeader, Pill, StatGrid, StatTile } from '../../ui/kit'
-import { practiceApi, type PracticeSettings, type PracticeStats } from './api'
+import { ActivityHeatmap } from './ActivityHeatmap'
+import { practiceApi, type PracticeStats } from './api'
 
 export function StatsView({ rev }: { rev: number }) {
   const [st, setSt] = useState<PracticeStats | null>(null)
@@ -39,6 +37,10 @@ export function StatsView({ rev }: { rev: number }) {
             <StatTile label="连续打卡" value={st.streak} unit="天" tone={st.streak > 0 ? 'ok' : 'neutral'} icon={Flame} />
           </StatGrid>
 
+          <Card title="最近 90 天" description="做题、复习卡片和完成源码阅读步骤都算一次">
+            <ActivityHeatmap data={st.heatmap || {}} />
+          </Card>
+
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <Card title="题型掌握度" description="综合覆盖率与近期独立通过率计算">
               {(st.tag_mastery || []).length === 0 ? (
@@ -55,7 +57,7 @@ export function StatsView({ rev }: { rev: number }) {
                             {tm.solved}/{tm.total} · {pct}%
                           </span>
                         </div>
-                        <MeterBar value={pct} />
+                        <MeterBar value={pct} progress />
                       </div>
                     )
                   })}
@@ -90,7 +92,7 @@ export function StatsView({ rev }: { rev: number }) {
                   <div className="divide-y divide-hairline-soft">
                     {st.hardest_cards.map((hc) => (
                       <div key={hc.card_id} className="flex items-center justify-between gap-3 px-4 py-3 text-[13px] sm:px-5">
-                        <span className="min-w-0 flex-1 truncate text-ink">{hc.front}</span>
+                        <span className="min-w-0 flex-1 truncate text-ink">{hc.front.replace(/[`*#]+/g, '').trim()}</span>
                         <Pill tone="error">
                           忘 {hc.lapses}/{hc.reviews}
                         </Pill>
@@ -106,7 +108,3 @@ export function StatsView({ rev }: { rev: number }) {
     </Page>
   )
 }
-
-// ---------------------------------------------------------------- Settings
-
-// ---------------------------------------------------------------- Workbench Widget

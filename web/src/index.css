@@ -1052,7 +1052,22 @@ html.theme-switching *::after {
     background-color: var(--color-primary);
   }
 
-  /* Scoped syntax colors for CodeEditor (tracks light/dark theme cleanly). */
+  /* One-hue ramp for activity heatmaps: each step is visible on its card background. */
+  .ui-heat {
+    --heat-0: var(--color-surface-strong);
+    --heat-1: #93aefa;
+    --heat-2: #6e90f8;
+    --heat-3: #3b6cf6;
+    --heat-4: #224cc8;
+  }
+  :root[data-theme="dark"] .ui-heat {
+    --heat-1: #374f8c;
+    --heat-2: #4765b5;
+    --heat-3: #5e89ff;
+    --heat-4: #93b4ff;
+  }
+
+  /* Scoped syntax colors for CodeEditor and read-only Markdown (tracks light/dark theme cleanly). */
   .ui-code-editor {
     --ce-kw: #cf222e;
     --ce-fn: #6639ba;

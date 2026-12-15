@@ -49,15 +49,15 @@ func ReplaySM2(events []ReviewEvent) ScheduleState {
 	for _, ev := range sorted {
 		st.TotalCount++
 		grade := NormalizeGrade(ev.Grade)
-		st.LastGrade = grade
 		at := ev.At.UTC()
+		st.LastGrade = grade
 		st.LastAt = &at
 
 		switch grade {
 		case "again":
 			st.Reps = 0
-			st.Lapses++
 			st.Interval = 1
+			st.Lapses++
 			st.Ease = math.Max(1.3, st.Ease-0.2)
 		case "hard":
 			if st.Reps == 0 {

@@ -859,7 +859,7 @@ export function RepoReader({
                 {qas.map((q) => (
                   <div key={q.id} className="ui-card space-y-2 p-3.5">
                     <div className="flex items-start justify-between gap-2">
-                      <span className="font-medium text-primary-ink">{q.question}</span>
+                      <span className="min-w-0 flex-1 font-medium text-primary-ink">{q.question}</span>
                       {enabled('practice') && (
                         <button
                           type="button"

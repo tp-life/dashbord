@@ -122,9 +122,10 @@ export function StatTile({
 }
 
 /** 0–100 usage bar; colour escalates at 70 / 90. */
-export function MeterBar({ value, muted }: { value: number; muted?: boolean }) {
+/** `progress` is for completion, where a full bar is good; without it high values warn (usage). */
+export function MeterBar({ value, muted, progress }: { value: number; muted?: boolean; progress?: boolean }) {
   const p = Math.max(0, Math.min(100, value || 0))
-  const color = muted ? 'bg-hairline-strong' : p >= 90 ? 'bg-tone-error' : p >= 70 ? 'bg-tone-warn' : 'bg-primary'
+  const color = muted ? 'bg-hairline-strong' : progress ? 'bg-primary' : p >= 90 ? 'bg-tone-error' : p >= 70 ? 'bg-tone-warn' : 'bg-primary'
   return (
     <div className="h-1.5 overflow-hidden rounded-full bg-surface-sunken">
       <div className={`h-full rounded-full ${color} transition-[width] duration-[var(--duration-slower)] ease-[var(--ease-out)]`} style={{ width: `${p}%` }} />

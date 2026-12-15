@@ -1,13 +1,25 @@
-import { useCallback, useEffect, useState } from 'react'
-import { FileText, Loader2, MessageSquare, Send } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { FileText, Loader2, MessageSquare, Send, Trash2 } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { useFeatures } from '../../shell/features'
 import { CodeEditor } from '../../components/CodeEditor'
-import { Card, EmptyState, Page, PageHeader, Pill, Segmented } from '../../ui/kit'
+import { Markdown } from '../../components/Markdown'
+import { Card, EmptyState, MeterBar, Page, PageHeader, Pill, Segmented, Tag } from '../../ui/kit'
 import { practiceApi, type PracticeInterview } from './api'
+import { errText } from './shared'
+
+/** Scores (1–5) by dimension, as the model named them. */
+function parseScores(raw: string): [string, number][] {
+  try {
+    const v: unknown = JSON.parse(raw || '{}')
+    return v && typeof v === 'object' ? Object.entries(v).filter((e): e is [string, number] => typeof e[1] === 'number') : []
+  } catch {
+    return []
+  }
+}
 
 export function InterviewView({ rev, onReload }: { rev: number; onReload: () => void }) {
-  const { notify } = useShell()
+  const { notify, confirm } = useShell()
   const { enabled } = useFeatures()
   const [list, setList] = useState<PracticeInterview[]>([])
   const [active, setActive] = useState<PracticeInterview | null>(null)
@@ -18,6 +30,9 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
   const [msgInput, setMsgInput] = useState('')
   const [codeInput, setCodeInput] = useState('')
   const [sending, setSending] = useState(false)
+  const [starting, setStarting] = useState(false)
+  const wanted = useRef('') // the interview last asked for: late answers for another one are dropped
+  const scores = useMemo(() => parseScores(active?.scores_json || ''), [active?.scores_json])
 
   const load = useCallback(() => {
     practiceApi
@@ -34,24 +49,67 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
   }, [])
   useEffect(load, [load, rev])
 
+  const open = async (id: string) => {
+    if (id === active?.id) return
+    wanted.current = id
+    try {
+      const iv = await practiceApi.getInterview(id)
+      if (wanted.current !== id) return
+      setActive(iv)
+      setMsgInput('')
+      setCodeInput('')
+    } catch (e: unknown) {
+      if (wanted.current === id) notify(errText(e, '面试记录加载失败'), true)
+    }
+  }
+
+  const remove = (iv: PracticeInterview) =>
+    confirm({
+      title: `删除「${iv.topic}」的面试记录？`,
+      description: '对话和复盘报告会一起删除，并同步到其他设备；已生成的知识卡片保留。',
+      confirmLabel: '删除',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await practiceApi.deleteInterview(iv.id)
+          if (wanted.current === iv.id) {
+            wanted.current = ''
+            setActive(null)
+          }
+          notify('已删除面试记录')
+          load()
+        } catch (e: unknown) {
+          notify(errText(e, '删除失败'), true)
+        }
+      },
+    })
+
   const start = async () => {
+    setStarting(true)
     try {
       const iv = await practiceApi.startInterview(kind, topicInput.trim() || undefined)
+      wanted.current = iv.id
       setActive(iv)
+      setMsgInput('')
+      setCodeInput('')
       setTopicInput('')
       load()
     } catch (e: unknown) {
-      notify(e instanceof Error ? e.message : '发起失败', true)
+      notify(errText(e, '发起失败'), true)
+    } finally {
+      setStarting(false)
     }
   }
 
   const sendMsg = async (nextStage?: string) => {
     if (!active || !msgInput.trim()) return
+    const id = active.id
     setSending(true)
     try {
-      await practiceApi.sendInterviewMsg(active.id, msgInput.trim(), active.kind === 'algo' ? codeInput : '', nextStage)
+      await practiceApi.sendInterviewMsg(id, msgInput.trim(), active.kind === 'algo' ? codeInput : '', nextStage)
+      const fresh = await practiceApi.getInterview(id)
+      if (wanted.current !== id) return
       setMsgInput('')
-      const fresh = await practiceApi.getInterview(active.id)
       setActive(fresh)
     } catch (e: unknown) {
       notify(e instanceof Error ? e.message : '发送失败', true)
@@ -62,10 +120,11 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
 
   const finish = async () => {
     if (!active) return
+    const id = active.id
     setSending(true)
     try {
-      const r = await practiceApi.finishInterview(active.id)
-      setActive(r.interview)
+      const r = await practiceApi.finishInterview(id)
+      if (wanted.current === id) setActive(r.interview)
       if (r.pending_cards?.length) {
         notify(`已根据面试遗漏点生成 ${r.pending_cards.length} 张待确认知识卡片`)
       } else {
@@ -113,8 +172,9 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
                   className="ui-input"
                 />
               )}
-              <button type="button" onClick={start} className="ui-btn ui-btn-primary w-full">
-                开始模拟面试
+              <button type="button" disabled={starting} onClick={start} className="ui-btn ui-btn-primary w-full">
+                {starting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {starting ? '正在出题…' : '开始模拟面试'}
               </button>
             </div>
           </Card>
@@ -127,18 +187,18 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
                 {list.map((iv) => {
                   const on = active?.id === iv.id
                   return (
-                    <button
-                      key={iv.id}
-                      type="button"
-                      onClick={() => practiceApi.getInterview(iv.id).then(setActive)}
-                      className={`block w-full px-4 py-3 text-left transition-colors ${on ? 'bg-primary-soft/55' : 'hover:bg-surface'}`}
-                    >
-                      <div className={`truncate text-[13px] font-medium ${on ? 'text-primary-ink' : 'text-ink'}`}>{iv.topic}</div>
-                      <div className="mt-1 flex items-center justify-between text-[12px] text-muted">
-                        <span>{iv.kind === 'design' ? '系统设计' : '算法面'}</span>
-                        <Pill tone={iv.status === 'finished' ? 'ok' : 'info'}>{iv.status === 'finished' ? '已复盘' : '进行中'}</Pill>
-                      </div>
-                    </button>
+                    <div key={iv.id} className={`flex items-center gap-1 pr-2 transition-colors ${on ? 'bg-primary-soft/55' : 'hover:bg-surface'}`}>
+                      <button type="button" onClick={() => void open(iv.id)} className="block min-w-0 flex-1 py-3 pl-4 pr-1 text-left">
+                        <div className={`truncate text-[13px] font-medium ${on ? 'text-primary-ink' : 'text-ink'}`}>{iv.topic}</div>
+                        <div className="mt-1 flex items-center justify-between text-[12px] text-muted">
+                          <span>{iv.kind === 'design' ? '系统设计' : '算法面'}</span>
+                          <Pill tone={iv.status === 'finished' ? 'ok' : 'info'}>{iv.status === 'finished' ? '已复盘' : '进行中'}</Pill>
+                        </div>
+                      </button>
+                      <button type="button" aria-label={`删除「${iv.topic}」`} title="删除" onClick={() => remove(iv)} className="ui-icon-btn h-7 w-7 shrink-0 hover:text-tone-error">
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   )
                 })}
               </div>
@@ -157,8 +217,12 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
                     <button
                       type="button"
                       onClick={async () => {
-                        const r = await practiceApi.saveInterviewNote(active.id)
-                        notify('已存为笔记', { link: { module: 'notes', tab: r.note_id }, actionLabel: '打开笔记' })
+                        try {
+                          const r = await practiceApi.saveInterviewNote(active.id)
+                          notify('已存为笔记', { link: { module: 'notes', tab: r.note_id }, actionLabel: '打开笔记' })
+                        } catch (e: unknown) {
+                          notify(errText(e, '存为笔记失败'), true)
+                        }
                       }}
                       className="ui-btn ui-btn-sm"
                     >
@@ -198,14 +262,14 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
                   {(active.messages || []).map((m) => (
                     <div
                       key={m.id}
-                      className={`rounded-xl border p-3.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
+                      className={`rounded-xl border p-3.5 text-[13px] leading-relaxed break-words ${
                         m.role === 'user'
                           ? 'ml-3 border-primary/25 bg-primary-soft/50 text-ink sm:ml-8'
                           : 'mr-3 border-hairline-soft bg-surface text-body sm:mr-8'
                       }`}
                     >
                       <div className="mb-1 text-[11px] font-medium text-muted">{m.role === 'user' ? '我' : 'AI 面试官'}</div>
-                      <div>{m.content}</div>
+                      <Markdown text={m.content} />
                     </div>
                   ))}
                 </div>
@@ -213,7 +277,28 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
                 {active.report && (
                   <div className="space-y-1.5 rounded-xl border border-tone-ok-line bg-tone-ok-soft/40 p-4">
                     <div className="text-[13px] font-semibold text-tone-ok">面试复盘报告</div>
-                    <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-ink">{active.report}</div>
+                    {scores.length > 0 && (
+                      <dl className="grid grid-cols-1 gap-x-6 gap-y-2 py-2 sm:grid-cols-2">
+                        {scores.map(([name, score]) => (
+                          <div key={name} className="text-[12.5px]">
+                            <div className="mb-1 flex items-center justify-between gap-2">
+                              <dt className="text-body">{name}</dt>
+                              <dd className="font-mono tabular-nums text-muted">{score} / 5</dd>
+                            </div>
+                            <MeterBar value={(score / 5) * 100} progress />
+                          </div>
+                        ))}
+                      </dl>
+                    )}
+                    {(active.weak_tags || []).length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pb-1 text-[12px] text-muted">
+                        待加强
+                        {active.weak_tags!.map((t) => (
+                          <Tag key={t}>{t}</Tag>
+                        ))}
+                      </div>
+                    )}
+                    <Markdown text={active.report} />
                   </div>
                 )}
 
@@ -244,5 +329,3 @@ export function InterviewView({ rev, onReload }: { rev: number; onReload: () => 
     </Page>
   )
 }
-
-// ---------------------------------------------------------------- Stats

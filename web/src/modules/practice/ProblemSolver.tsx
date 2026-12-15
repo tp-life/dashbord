@@ -10,6 +10,7 @@ import {
   Loader2,
   Play,
   Plus,
+  RotateCcw,
   Send,
   SlidersHorizontal,
   Sparkles,
@@ -17,12 +18,13 @@ import {
   Wand2,
 } from 'lucide-react'
 import DOMPurify from 'dompurify'
-import { GRADE_LABEL } from './shared'
+import { DIFF_META, GRADE_LABEL, errText, formatDuration } from './shared'
 import { CodeEditor } from '../../components/CodeEditor'
+import { Markdown } from '../../components/Markdown'
 import { useShell } from '../../shell/context'
 import { CAP, useCapability, useFeatures } from '../../shell/features'
 import { Dialog, Field } from '../../ui/forms'
-import { Card, Notice, Pill, RowMenu, Tag, type Tone } from '../../ui/kit'
+import { Card, Notice, Pill, RowMenu, Tag } from '../../ui/kit'
 import {
   practiceApi,
   type PracticeAnswer,
@@ -40,12 +42,6 @@ interface Props {
   onSolved?: () => void
 }
 
-const DIFF_META: Record<string, { label: string; tone: Tone }> = {
-  Easy: { label: '简单', tone: 'ok' },
-  Medium: { label: '中等', tone: 'warn' },
-  Hard: { label: '困难', tone: 'error' },
-}
-
 export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) {
   const { notify, confirm } = useShell()
   const { enabled } = useFeatures()
@@ -54,6 +50,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
   const [problem, setProblem] = useState<PracticeProblem | null>(null)
   const [html, setHtml] = useState('')
   const [code, setCode] = useState('')
+  const [template, setTemplate] = useState('')
   const [samples, setSamples] = useState<TestCase[]>([])
   const [customCases, setCustomCases] = useState<TestCase[]>([])
   const [attempts, setAttempts] = useState<PracticeAttempt[]>([])
@@ -115,6 +112,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
         setProblem(res.problem)
         setHtml(res.html || '')
         setCode(res.draft_code || res.code_template || '')
+        setTemplate(res.code_template || '')
         setSamples(res.samples || [])
         setAttempts(res.attempts || [])
         if (res.flags) setFlags(res.flags)
@@ -134,7 +132,8 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
   }, [slug, notify])
 
   useEffect(() => {
-    const t = window.setInterval(() => setElapsed((s) => s + 1), 1000)
+    // Time spent in another tab or app does not count.
+    const t = window.setInterval(() => document.hidden || setElapsed((s) => s + 1), 1000)
     return () => window.clearInterval(t)
   }, [slug])
 
@@ -145,6 +144,42 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
       practiceApi.saveDraft(slug, next).catch(() => {})
     }, 800)
   }
+
+  const replaceCode = (next: string, title: string) => {
+    if (!code.trim() || code === next || code === template) {
+      handleCodeChange(next)
+      setMobilePane('code')
+      return
+    }
+    confirm({
+      title,
+      description: '编辑器里现在的代码会被替换。',
+      confirmLabel: '替换',
+      danger: true,
+      onConfirm: () => {
+        handleCodeChange(next)
+        setMobilePane('code')
+      },
+    })
+  }
+
+  const deleteAttempt = (a: PracticeAttempt) =>
+    confirm({
+      title: '删除这条做题记录？',
+      description: '复习时间会按剩下的记录重新计算，删除会同步到其他设备。',
+      confirmLabel: '删除',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await practiceApi.deleteAttempt(a.id)
+          setAttempts((prev) => prev.filter((x) => x.id !== a.id))
+          setLastSavedAttempt((cur) => (cur?.id === a.id ? null : cur))
+          notify('已删除做题记录')
+        } catch (e: unknown) {
+          notify(errText(e, '删除失败'), true)
+        }
+      },
+    })
 
   const handleRun = async () => {
     setRunning(true)
@@ -212,7 +247,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
     if (!showAnswer && !alreadySolved) {
       confirm({
         title: '查看参考答案？',
-        description: '未完成本题前查看参考答案，本次自评将自动锁定为「没做出 / 看了答案」。',
+        description: '未完成本题前查看参考答案，本次自评将自动锁定为「没做出，或看了答案」。',
         confirmLabel: '查看答案',
         danger: false,
         onConfirm: () => doRevealAnswer(regenerate, alreadySolved),
@@ -239,9 +274,15 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
   }
 
   const toggleFlag = async (patch: Partial<PracticeProblemFlags>) => {
+    const before = flags
     const next = { ...flags, ...patch, slug }
     setFlags(next)
-    await practiceApi.saveFlags(slug, next).catch(() => {})
+    try {
+      await practiceApi.saveFlags(slug, next)
+    } catch (e: unknown) {
+      setFlags(before)
+      notify(errText(e, '保存失败'), true)
+    }
   }
 
   const openEval = () => {
@@ -380,7 +421,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
       {/* Main Split Pane */}
       <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
         {/* Left: Statement, Samples, Hints, Answer, Q&A */}
-        <div className={`${mobilePane === 'statement' ? 'flex' : 'hidden'} min-h-0 flex-col gap-4 overflow-y-auto bg-canvas p-4 sm:p-5 lg:col-span-5 lg:flex lg:border-r lg:border-hairline`}>
+        <div className={`${mobilePane === 'statement' ? 'flex' : 'hidden'} min-h-0 flex-col gap-4 overflow-y-auto [&>*]:shrink-0 bg-canvas p-4 sm:p-5 lg:col-span-5 lg:flex lg:border-r lg:border-hairline`}>
           <div
             className="note-prose overflow-x-auto text-[13px] leading-relaxed"
             dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html || '<p>暂无缓存题面，请检查网络后重试。</p>') }}
@@ -431,9 +472,9 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
             </div>
             {[1, 2, 3].map((lv) =>
               hints[lv] ? (
-                <div key={lv} className="whitespace-pre-wrap rounded-lg border border-hairline-soft bg-surface p-3 text-[13px] leading-relaxed text-body">
+                <div key={lv} className="rounded-lg border border-hairline-soft bg-surface p-3">
                   <div className="mb-1 text-[12px] font-semibold text-primary-ink">提示 {lv}</div>
-                  {hints[lv]}
+                  <Markdown text={hints[lv]} />
                 </div>
               ) : null,
             )}
@@ -459,8 +500,8 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
                 </div>
               )}
               {answer && (
-                <div className="max-h-72 overflow-y-auto whitespace-pre-wrap rounded-lg bg-surface p-3 text-[13px] leading-relaxed text-body">
-                  {answer.approach_md}
+                <div className="max-h-[28rem] overflow-y-auto rounded-lg bg-surface p-3">
+                  <Markdown text={answer.approach_md} />
                 </div>
               )}
               {community.length > 0 && (
@@ -501,7 +542,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
               }
             >
               {lastSavedAttempt.ai_review ? (
-                <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-body">{lastSavedAttempt.ai_review}</div>
+                <Markdown text={lastSavedAttempt.ai_review} />
               ) : reviewing ? (
                 <div className="flex items-center gap-2 text-[12px] text-muted">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在点评，可以先做别的…
@@ -519,13 +560,51 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
             </Card>
           )}
 
+          {/* Earlier attempts, newest first */}
+          {attempts.length > 0 && (
+            <div className="space-y-2 border-t border-hairline-soft pt-4">
+              <div className="text-[13px] font-semibold text-ink">做题记录（{attempts.length}）</div>
+              {[...attempts]
+                .sort((a, b) => Date.parse(b.finished_at) - Date.parse(a.finished_at))
+                .map((a) => (
+                  <details key={a.id} className="rounded-lg border border-hairline-soft bg-surface px-3 py-2 text-[12.5px]">
+                    <summary className="cursor-pointer text-body">
+                      <span className="ml-1 inline-flex flex-wrap items-center gap-x-2 gap-y-1 align-middle">
+                        <span className="tabular-nums text-ink">{new Date(a.finished_at).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })}</span>
+                        <Tag>{GRADE_LABEL[a.grade] || a.grade}</Tag>
+                        {a.passed && <Pill tone="ok">用例通过</Pill>}
+                        {a.duration_s > 0 && <span className="text-muted">用时 {formatDuration(a.duration_s)}</span>}
+                      </span>
+                    </summary>
+                    <div className="space-y-2.5 pt-2.5">
+                      {a.notes && <div className="whitespace-pre-wrap leading-relaxed text-body">{a.notes}</div>}
+                      {a.code.trim() && <Markdown text={'```go\n' + a.code + '\n```'} />}
+                      {a.ai_review && a.id !== lastSavedAttempt?.id && <Markdown text={a.ai_review} />}
+                      <div className="flex flex-wrap gap-1.5">
+                        {a.code.trim() && (
+                          <button type="button" onClick={() => replaceCode(a.code, '载入这次的代码？')} className="ui-btn ui-btn-sm">
+                            载入这次的代码
+                          </button>
+                        )}
+                        <button type="button" onClick={() => deleteAttempt(a)} className="ui-btn ui-btn-sm ui-btn-ghost text-tone-error">
+                          删除
+                        </button>
+                      </div>
+                    </div>
+                  </details>
+                ))}
+            </div>
+          )}
+
           {/* Free Q&A */}
           <div className="space-y-2.5 border-t border-hairline-soft pt-4">
             <div className="text-[13px] font-semibold text-ink">对本题自由提问</div>
             {askLog.map((item, i) => (
               <div key={i} className="space-y-1.5 text-[13px]">
                 <div className="font-medium text-primary-ink">Q：{item.q}</div>
-                <div className="whitespace-pre-wrap rounded-lg border border-hairline-soft bg-surface p-3 leading-relaxed text-body">{item.a}</div>
+                <div className="rounded-lg border border-hairline-soft bg-surface p-3">
+                  <Markdown text={item.a} />
+                </div>
               </div>
             ))}
             <div className="flex gap-2">
@@ -544,7 +623,7 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
         </div>
 
         {/* Right: Code Editor + Runner Output */}
-        <div className={`${mobilePane === 'code' ? 'flex' : 'hidden'} min-h-0 flex-col gap-3 overflow-y-auto p-3 sm:p-4 lg:col-span-7 lg:flex`}>
+        <div className={`${mobilePane === 'code' ? 'flex' : 'hidden'} min-h-0 flex-col gap-3 overflow-y-auto [&>*]:shrink-0 p-3 sm:p-4 lg:col-span-7 lg:flex`}>
           {!runSupported && (
             <Notice tone="warn" icon={AlertTriangle}>
               {!runnerCap.available
@@ -572,6 +651,11 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
               <button type="button" onClick={handleFormat} className="ui-btn">
                 <Wand2 className="h-3.5 w-3.5" /> 格式化
               </button>
+              {template && (
+                <button type="button" disabled={code === template} onClick={() => replaceCode(template, '恢复初始模板？')} className="ui-btn">
+                  <RotateCcw className="h-3.5 w-3.5" /> 恢复模板
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setCustomCases((prev) => [...prev, { name: `自定义 ${prev.length + 1}`, input: '', expected: '' }])}
@@ -706,16 +790,16 @@ export function ProblemSolver({ slug, mode = 'free', onBack, onSolved }: Props) 
       >
         {(usedAnswer || hintsUsed > 0) && (
           <Notice tone="warn" icon={AlertTriangle}>
-            {usedAnswer ? '本次查看了参考答案，自评已自动锁定为「没做出 / 看了答案」。' : `本次使用了 ${hintsUsed} 级提示，自评上限已锁定为「看了提示」。`}
+            {usedAnswer ? '本次查看了参考答案，自评已自动锁定为「没做出，或看了答案」。' : `本次使用了 ${hintsUsed} 级提示，自评最高为「看了提示才做出」。`}
           </Notice>
         )}
         <div className="grid grid-cols-2 gap-2">
           {(
             [
-              { id: 'easy', label: '秒杀 (Easy)', disabled: usedAnswer || hintsUsed > 0 },
-              { id: 'good', label: '有卡顿 (Good)', disabled: usedAnswer || hintsUsed > 0 },
-              { id: 'hard', label: '看了提示 (Hard)', disabled: usedAnswer },
-              { id: 'again', label: '没做出 / 看答案 (Again)', disabled: false },
+              { id: 'easy', label: '秒杀', disabled: usedAnswer || hintsUsed > 0 },
+              { id: 'good', label: '有卡顿，但独立做出', disabled: usedAnswer || hintsUsed > 0 },
+              { id: 'hard', label: '看了提示才做出', disabled: usedAnswer },
+              { id: 'again', label: '没做出，或看了答案', disabled: false },
             ] as const
           ).map((opt) => (
             <button

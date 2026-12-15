@@ -54,7 +54,7 @@ export function CodelabReadingWidget({ active = true }: { active?: boolean }) {
                   </div>
                   {r.steps_total ? (
                     <div className="mt-2">
-                      <MeterBar value={pct} />
+                      <MeterBar value={pct} progress />
                     </div>
                   ) : null}
                 </a>

@@ -245,3 +245,75 @@ func TestPracticeSync_AttemptReviewWrittenLater(t *testing.T) {
 		t.Fatalf("review missing on B: %q", got)
 	}
 }
+
+// A grade taken back leaves a tombstone, and the chosen source of the daily picks travels with the
+// settings even when the list it names is missing on the other device.
+func TestPracticeSync_UndoReviewAndRecommendSource(t *testing.T) {
+	ctx := context.Background()
+	be := syncer.NewMemoryBackend()
+	a, b := newPracticeDevice(t, "dev-a", be), newPracticeDevice(t, "dev-b", be)
+	run := func(devs ...*testDevice) {
+		t.Helper()
+		for _, d := range devs {
+			if _, err := d.eng.RunSync(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	card, err := a.st.SavePracticeCard(store.PracticeCard{Front: "q", Back: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev, err := a.st.AddPracticeCardReview(store.PracticeCardReview{CardID: card.ID, Grade: "again"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := a.st.GetPracticeSettings()
+	cfg.RecommendSource = "list-unknown-to-b"
+	if err := a.st.SavePracticeSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	run(a, b)
+	if got, _ := b.st.GetPracticeSettings(); got.RecommendSource != cfg.RecommendSource {
+		t.Fatalf("source not synced: %+v", got)
+	}
+
+	// Offline: A takes the grade back while B reviews the card again. Only A's grade goes away.
+	if err := a.st.DeletePracticeCardReview(rev.ID); err != nil {
+		t.Fatal(err)
+	}
+	kept, _ := b.st.AddPracticeCardReview(store.PracticeCardReview{CardID: card.ID, Grade: "good"})
+	run(a, b, a)
+	for _, d := range []*testDevice{a, b} {
+		revs, _ := d.st.ListPracticeCardReviews(card.ID)
+		if len(revs) != 1 || revs[0].ID != kept.ID {
+			t.Fatalf("got %+v", revs)
+		}
+	}
+	for _, d := range []*testDevice{b, a} {
+		rep, err := d.eng.RunSync(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := rep.Modules[store.SyncModPractice]; s.Pushed != 0 || s.Pulled != 0 {
+			t.Fatalf("second sync moved data: %+v", s)
+		}
+	}
+
+	snap, err := adapters.NewPracticeAdapter(a.st).ExportAll(ctx, syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range snap {
+		if r.EntityType == "list" {
+			t.Fatalf("built-in list exported: %+v", r)
+		}
+	}
+	c := newPracticeDevice(t, "dev-c", syncer.NewMemoryBackend())
+	if _, err := adapters.NewPracticeAdapter(c.st).RestoreSnapshot(ctx, snap, syncer.ApplyOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := c.st.GetPracticeSettings(); got.RecommendSource != cfg.RecommendSource {
+		t.Fatalf("source lost in snapshot: %+v", got)
+	}
+}

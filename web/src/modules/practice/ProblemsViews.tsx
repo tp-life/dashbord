@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
-import { BookOpen, CheckCircle2, Flame, Info, Layers, ListChecks, Loader2, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { BookOpen, CheckCircle2, Flame, Info, Layers, ListChecks, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { useFeatures } from '../../shell/features'
 import { Dialog, Field } from '../../ui/forms'
 import { Card, EmptyState, MeterBar, Notice, Page, PageHeader, Pill, SearchField, Segmented, StatGrid, StatTile, Tag, Toolbar } from '../../ui/kit'
-import { practiceApi, type CatalogSyncStatus, type PracticeList, type PracticeProblem, type TodayPlan } from './api'
-import { REASON_LABEL, DIFF_META, GRADE_LABEL } from './shared'
+import { practiceApi, type CatalogSyncStatus, type PracticeList, type PracticeProblem, type ProblemStatus, type TodayPlan } from './api'
+import { REASON_LABEL, DIFF_META, GRADE_LABEL, errText, parseSlugs } from './shared'
 import { type Tab } from './PracticeModule'
 import { ContinueReading } from './ContinueReading'
 
@@ -91,7 +91,7 @@ export function TodayView({
             </Notice>
           )}
 
-          <Card title={`今日推荐（${plan.date}）`} description="优先覆盖到期复习与近期薄弱题型" flush>
+          <Card title={`今日推荐（${plan.date}）`} description="力扣每日一题、到期复习，其余按设置中的推荐来源选取" flush>
             {plan.items.length === 0 ? (
               <div className="p-6">
                 <EmptyState icon={Flame} title="今日暂无推荐题目" description="可前往「题库」同步力扣题库或自选题单开始练习。" />
@@ -147,23 +147,45 @@ export function TodayView({
 
 const PAGE = 200
 
+const STATUS_OPTIONS: { value: ProblemStatus; label: string }[] = [
+  { value: '', label: '全部' },
+  { value: 'new', label: '未做' },
+  { value: 'wrong', label: '错题' },
+  { value: 'due', label: '到期' },
+  { value: 'mastered', label: '已掌握' },
+]
+
 export function ProblemsView({ rev, onOpen }: { rev: number; onOpen: (slug: string) => void }) {
   const { notify } = useShell()
   const [items, setItems] = useState<PracticeProblem[] | null>(null)
   const [q, setQ] = useState('')
   const [diff, setDiff] = useState<'' | 'Easy' | 'Medium' | 'Hard'>('')
+  const [status, setStatus] = useState<ProblemStatus>('')
+  const [tag, setTag] = useState('')
+  const [tags, setTags] = useState<string[]>([])
+  const seq = useRef(0)
   const [searching, setSearching] = useState(false)
   const [sync, setSync] = useState<CatalogSyncStatus | null>(null)
   const [shown, setShown] = useState(PAGE)
   const syncing = searching || Boolean(sync?.running)
 
   const load = useCallback(() => {
+    const mine = ++seq.current // typing sends one request per key: only the newest answer counts
     practiceApi
-      .listProblems({ q, difficulty: diff })
-      .then((r) => setItems(r.items || []))
-      .catch(() => setItems([]))
-  }, [q, diff])
-  useEffect(() => setShown(PAGE), [q, diff])
+      .listProblems({ q, difficulty: diff, status, tag })
+      .then((r) => {
+        if (mine !== seq.current) return
+        setItems(r.items || [])
+        setTags(r.tags || [])
+      })
+      .catch((e: unknown) => {
+        if (mine !== seq.current) return
+        setItems((cur) => cur || [])
+        notify(errText(e, '题库加载失败'), true)
+      })
+  }, [q, diff, status, tag, notify])
+  useEffect(() => setShown(PAGE), [q, diff, status, tag])
+  const filtered = Boolean(q || diff || status || tag)
 
   // The catalog downloads in the background: pick up a running download and follow it.
   useEffect(() => {
@@ -220,16 +242,27 @@ export function ProblemsView({ rev, onOpen }: { rev: number; onOpen: (slug: stri
 
       <Toolbar
         end={
-          <Segmented
-            value={diff}
-            onChange={setDiff}
-            options={[
-              { value: '', label: '全部' },
-              { value: 'Easy', label: '简单' },
-              { value: 'Medium', label: '中等' },
-              { value: 'Hard', label: '困难' },
-            ]}
-          />
+          <>
+            <Segmented value={status} onChange={setStatus} options={STATUS_OPTIONS} />
+            <select aria-label="按标签筛选" value={tag} onChange={(e) => setTag(e.target.value)} className="ui-select h-9 w-auto max-w-[10rem]">
+              <option value="">全部标签</option>
+              {tags.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+            <Segmented
+              value={diff}
+              onChange={setDiff}
+              options={[
+                { value: '', label: '全部' },
+                { value: 'Easy', label: '简单' },
+                { value: 'Medium', label: '中等' },
+                { value: 'Hard', label: '困难' },
+              ]}
+            />
+          </>
         }
       >
         <SearchField value={q} onChange={setQ} placeholder="搜索题号 / 中文名 / slug…" className="w-full sm:w-80" />
@@ -244,15 +277,17 @@ export function ProblemsView({ rev, onOpen }: { rev: number; onOpen: (slug: stri
       ) : items.length === 0 ? (
         <EmptyState
           icon={BookOpen}
-          title={q || diff ? '没有匹配的题目' : '题库是空的'}
-          description={q || diff ? '换个关键词或难度再试。' : '从力扣拉取题目列表，之后可以按难度和题单练习。'}
+          title={filtered ? '没有匹配的题目' : '题库是空的'}
+          description={status === 'wrong' && !q && !diff && !tag ? '自评为「没做出」的题会收在这里，标记为已掌握后移出。' : filtered ? '换个关键词或筛选条件再试。' : '从力扣拉取题目列表，之后可以按难度和题单练习。'}
           action={
-            q || diff ? (
+            filtered ? (
               <button
                 type="button"
                 onClick={() => {
                   setQ('')
                   setDiff('')
+                  setStatus('')
+                  setTag('')
                 }}
                 className="ui-btn"
               >
@@ -321,7 +356,7 @@ export function ListsView({ rev, onOpen }: { rev: number; onOpen: (slug: string)
   const { notify, confirm } = useShell()
   const [lists, setLists] = useState<PracticeList[] | null>(null)
   const [selectedId, setSelectedId] = useState<string>('')
-  const [creating, setCreating] = useState(false)
+  const [editing, setEditing] = useState<{ id?: string } | null>(null) // without an ID: a new list
   const [newName, setNewName] = useState('')
   const [newSlugs, setNewSlugs] = useState('')
   const [saving, setSaving] = useState(false)
@@ -334,29 +369,33 @@ export function ListsView({ rev, onOpen }: { rev: number; onOpen: (slug: string)
         setLists(arr)
         if (!selectedId && arr.length) setSelectedId(arr[0].id)
       })
-      .catch(() => setLists([]))
-  }, [selectedId])
+      .catch((e: unknown) => {
+        setLists((cur) => cur || [])
+        notify(errText(e, '题单加载失败'), true)
+      })
+  }, [selectedId, notify])
   useEffect(load, [load, rev])
 
   const current = (lists || []).find((l) => l.id === selectedId) || (lists || [])[0]
 
-  const createCustom = async () => {
-    if (!newName.trim()) return
+  const openEditor = (l?: PracticeList) => {
+    setNewName(l?.name || '')
+    setNewSlugs((l?.slugs || []).join('\n'))
+    setEditing({ id: l?.id })
+  }
+
+  const saveList = async () => {
+    if (!newName.trim() || !editing) return
     setSaving(true)
     try {
-      const slugs = newSlugs
-        .split(/[\s,]+/)
-        .map((s) => s.trim())
-        .filter(Boolean)
-      const created = await practiceApi.createList({ name: newName.trim(), slugs })
-      setNewName('')
-      setNewSlugs('')
-      setCreating(false)
-      setSelectedId(created.id)
-      notify(`已创建题单「${created.name}」`)
+      const body = { name: newName.trim(), slugs: parseSlugs(newSlugs) }
+      const saved = editing.id ? await practiceApi.updateList(editing.id, body) : await practiceApi.createList(body)
+      setEditing(null)
+      setSelectedId(saved.id)
+      notify(`${editing.id ? '已保存' : '已创建'}题单「${saved.name}」（${body.slugs.length} 题）`)
       load()
     } catch (e: unknown) {
-      notify(e instanceof Error ? e.message : '创建失败', true)
+      notify(errText(e, '保存失败'), true)
     } finally {
       setSaving(false)
     }
@@ -368,7 +407,7 @@ export function ListsView({ rev, onOpen }: { rev: number; onOpen: (slug: string)
         title="题单"
         description="内置高频题单与自建同步题单，按进度逐题推进。"
         actions={
-          <button type="button" onClick={() => setCreating(true)} className="ui-btn ui-btn-primary">
+          <button type="button" onClick={() => openEditor()} className="ui-btn ui-btn-primary">
             <Plus className="h-3.5 w-3.5" /> 新建题单
           </button>
         }
@@ -401,7 +440,7 @@ export function ListsView({ rev, onOpen }: { rev: number; onOpen: (slug: string)
                         </span>
                       </div>
                       <div className="mt-2">
-                        <MeterBar value={pct} />
+                        <MeterBar value={pct} progress />
                       </div>
                     </button>
                   )
@@ -418,26 +457,35 @@ export function ListsView({ rev, onOpen }: { rev: number; onOpen: (slug: string)
                 flush
                 actions={
                   current.kind === 'custom' ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        confirm({
-                          title: `删除题单「${current.name}」？`,
-                          description: '删除题单不会删除题目本身及历史做题记录。',
-                          confirmLabel: '删除题单',
-                          danger: true,
-                          onConfirm: async () => {
-                            await practiceApi.deleteList(current.id)
-                            setSelectedId('')
-                            notify('已删除题单')
-                            load()
-                          },
-                        })
-                      }
-                      className="ui-btn ui-btn-sm text-tone-error"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" /> 删除
-                    </button>
+                    <>
+                      <button type="button" onClick={() => openEditor(current)} className="ui-btn ui-btn-sm">
+                        <Pencil className="h-3.5 w-3.5" /> 编辑
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          confirm({
+                            title: `删除题单「${current.name}」？`,
+                            description: '删除题单不会删除题目本身及历史做题记录。',
+                            confirmLabel: '删除题单',
+                            danger: true,
+                            onConfirm: async () => {
+                              try {
+                                await practiceApi.deleteList(current.id)
+                                setSelectedId('')
+                                notify('已删除题单')
+                                load()
+                              } catch (e: unknown) {
+                                notify(errText(e, '删除失败'), true)
+                              }
+                            },
+                          })
+                        }
+                        className="ui-btn ui-btn-sm text-tone-error"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> 删除
+                      </button>
+                    </>
                   ) : undefined
                 }
               >
@@ -477,18 +525,18 @@ export function ListsView({ rev, onOpen }: { rev: number; onOpen: (slug: string)
       )}
 
       <Dialog
-        open={creating}
-        title="新建自建题单"
+        open={Boolean(editing)}
+        title={editing?.id ? '编辑题单' : '新建自建题单'}
         description="题单配置会随学习模块自动多端同步。"
-        onClose={() => setCreating(false)}
+        onClose={() => setEditing(null)}
         footer={
           <>
-            <button type="button" onClick={() => setCreating(false)} className="ui-btn">
+            <button type="button" onClick={() => setEditing(null)} className="ui-btn">
               取消
             </button>
-            <button type="button" disabled={saving || !newName.trim()} onClick={createCustom} className="ui-btn ui-btn-primary">
+            <button type="button" disabled={saving || !newName.trim()} onClick={saveList} className="ui-btn ui-btn-primary">
               {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              创建题单
+              {editing?.id ? '保存' : '创建题单'}
             </button>
           </>
         }
@@ -496,12 +544,10 @@ export function ListsView({ rev, onOpen }: { rev: number; onOpen: (slug: string)
         <Field label="题单名称">
           <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="例如：面试高频 30 题" className="ui-input" autoFocus />
         </Field>
-        <Field label="题目 slug 列表" hint="用逗号、空格或换行分隔，例如 two-sum, lru-cache">
-          <textarea value={newSlugs} onChange={(e) => setNewSlugs(e.target.value)} rows={4} placeholder="two-sum, lru-cache" className="ui-textarea font-mono text-[13px]" />
+        <Field label={`题目（${parseSlugs(newSlugs).length} 题）`} hint="填题目 slug 或力扣题目链接，用逗号、空格或换行分隔；顺序就是练习顺序。">
+          <textarea value={newSlugs} onChange={(e) => setNewSlugs(e.target.value)} rows={8} placeholder={'two-sum\nhttps://leetcode.cn/problems/lru-cache/'} className="ui-textarea font-mono text-[13px]" />
         </Field>
       </Dialog>
     </Page>
   )
 }
-
-// ---------------------------------------------------------------- Cards & Decks

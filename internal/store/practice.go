@@ -151,6 +151,9 @@ type PracticeSettings struct {
 	DailyNewCards   int    `json:"daily_new_cards"`   // default 10
 	DailyMaxReviews int    `json:"daily_max_reviews"` // default 50
 	RunTimeoutSec   int    `json:"run_timeout_sec"`   // default 2
+	// RecommendSource is the list the daily picks work through; empty picks by weakest tags. It may
+	// name a list this device does not have (yet), which then counts as empty.
+	RecommendSource string `json:"recommend_source,omitempty"`
 }
 
 // PracticeLocalSettings stores machine-local paths (explicitly excluded from sync).
@@ -338,7 +341,7 @@ func (s *Store) UpsertPracticeProblems(list []PracticeProblem) error {
 }
 
 func (s *Store) ListPracticeProblems() ([]PracticeProblem, error) {
-	rows, err := s.db.Query(`SELECT slug, frontend_id, title, title_cn, difficulty, tags, paid_only, meta FROM practice_problems ORDER BY CAST(frontend_id AS INTEGER) ASC, slug ASC`)
+	rows, err := s.db.Query(`SELECT slug, frontend_id, title, title_cn, difficulty, tags, paid_only, meta FROM practice_problems ORDER BY CAST(frontend_id AS INTEGER)=0, CAST(frontend_id AS INTEGER), CAST(REPLACE(frontend_id, 'LCR ', '') AS INTEGER), slug`) // numbered problems first, then LCR ones
 	if err != nil {
 		return nil, err
 	}
@@ -1215,6 +1218,18 @@ func (s *Store) SyncDeletePracticeCardReview(id string) error {
 	return err
 }
 
+// DeletePracticeCardReview takes back one grade.
+func (s *Store) DeletePracticeCardReview(id string) error {
+	if _, err := s.GetPracticeCardReview(id); err != nil {
+		return err
+	}
+	if err := s.SyncDeletePracticeCardReview(id); err != nil {
+		return err
+	}
+	s.RecordSyncChange(SyncModPractice, "card_review", id, true)
+	return nil
+}
+
 func (s *Store) ListPracticeCardReviews(cardID string) ([]PracticeCardReview, error) {
 	q := `SELECT id, card_id, cloze, grade, reviewed_at FROM practice_card_reviews`
 	var args []any
@@ -1336,6 +1351,37 @@ func (s *Store) SavePracticeContentCache(c PracticeContentCache) error {
 		INSERT INTO practice_content (slug, html, samples_json, meta_json, code_template, fetched_at) VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(slug) DO UPDATE SET html=excluded.html, samples_json=excluded.samples_json, meta_json=excluded.meta_json, code_template=excluded.code_template, fetched_at=excluded.fetched_at
 	`, c.Slug, c.HTML, c.SamplesJSON, c.MetaJSON, c.CodeTemplate, c.FetchedAt)
+	return err
+}
+
+// PracticeDailyCache is LeetCode's problem of the day for one (Beijing) date. Regenerable: cache.db.
+type PracticeDailyCache struct {
+	Date      string
+	Slug      string
+	PaidOnly  bool
+	FetchedAt int64
+}
+
+func (s *Store) GetPracticeDailyCache(date string) (*PracticeDailyCache, error) {
+	if s.cacheDB == nil {
+		return nil, ErrNotFound
+	}
+	d := PracticeDailyCache{Date: date}
+	err := s.cacheDB.QueryRow(`SELECT slug, paid_only, fetched_at FROM practice_daily WHERE date=?`, date).Scan(&d.Slug, &d.PaidOnly, &d.FetchedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &d, err
+}
+
+func (s *Store) SavePracticeDailyCache(d PracticeDailyCache) error {
+	if s.cacheDB == nil {
+		return nil
+	}
+	_, err := s.cacheDB.Exec(`
+		INSERT INTO practice_daily (date, slug, paid_only, fetched_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(date) DO UPDATE SET slug=excluded.slug, paid_only=excluded.paid_only, fetched_at=excluded.fetched_at
+	`, d.Date, d.Slug, d.PaidOnly, d.FetchedAt)
 	return err
 }
 

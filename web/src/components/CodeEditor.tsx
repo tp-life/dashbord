@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react'
+import { memo, useMemo, useRef } from 'react'
 import hljs from 'highlight.js/lib/core'
 import goLang from 'highlight.js/lib/languages/go'
 
@@ -32,6 +32,11 @@ export interface CodeEditorProps {
 function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
+
+/** Keeps its DOM while the line is re-rendered: replacing it would drop the reader's text selection. */
+const CodeText = memo(function CodeText({ html }: { html: string }) {
+  return <span dangerouslySetInnerHTML={{ __html: html }} />
+})
 
 export function CodeEditor({
   value,
@@ -141,7 +146,7 @@ export function CodeEditor({
                       }
                     }}
                   >
-                    <span dangerouslySetInnerHTML={{ __html: highlightedLines[idx] || '&nbsp;' }} />
+                    <CodeText html={highlightedLines[idx] || '&nbsp;'} />
                     {marks && marks.length > 0 && (
                       <div className="mb-1 mt-0.5 flex flex-wrap gap-1.5 font-sans text-[11px]">
                         {marks.map((mk, mi) => (

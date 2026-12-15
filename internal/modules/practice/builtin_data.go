@@ -1,6 +1,12 @@
 package practice
 
-import "dashbord/internal/store"
+import (
+	_ "embed"
+	"encoding/json"
+	"sync"
+
+	"dashbord/internal/store"
+)
 
 // BuiltinProblemSeed provides rich fallback metadata, starter template, samples and statement
 // so the module works completely offline or when LeetCode CN rate-limits.
@@ -20,54 +26,22 @@ type BuiltinDesignTopic struct {
 	Hints      []string `json:"hints"`
 }
 
-func BuiltinLists() []store.PracticeList {
-	return []store.PracticeList{
-		{
-			ID:   "lc:hot100",
-			Name: "LeetCode Hot 100",
-			Kind: "builtin",
-			Slugs: []string{
-				"two-sum", "group-anagrams", "longest-consecutive-sequence", "move-zeroes",
-				"container-with-most-water", "3sum", "trapping-rain-water",
-				"longest-substring-without-repeating-characters", "subarray-sum-equals-k",
-				"maximum-subarray", "merge-intervals", "rotate-array", "product-of-array-except-self",
-				"reverse-linked-list", "linked-list-cycle", "merge-two-sorted-lists",
-				"lru-cache", "binary-tree-inorder-traversal", "maximum-depth-of-binary-tree",
-				"invert-binary-tree", "binary-tree-level-order-traversal", "validate-binary-search-tree",
-				"lowest-common-ancestor-of-a-binary-tree", "number-of-islands", "course-schedule",
-				"implement-trie-prefix-tree", "permutations", "subsets", "search-in-rotated-sorted-array",
-				"valid-parentheses", "min-stack", "daily-temperatures", "kth-largest-element-in-an-array",
-				"climbing-stairs", "house-robber", "coin-change", "word-break",
-				"longest-increasing-subsequence", "edit-distance",
-			},
-		},
-		{
-			ID:   "lc:top150",
-			Name: "面试经典 150 题",
-			Kind: "builtin",
-			Slugs: []string{
-				"merge-sorted-array", "remove-element", "majority-element", "best-time-to-buy-and-sell-stock",
-				"jump-game", "two-sum", "valid-parentheses", "merge-two-sorted-lists", "lru-cache",
-				"maximum-depth-of-binary-tree", "invert-binary-tree", "binary-tree-level-order-traversal",
-				"number-of-islands", "course-schedule", "implement-trie-prefix-tree", "search-in-rotated-sorted-array",
-				"kth-largest-element-in-an-array", "climbing-stairs", "house-robber", "coin-change",
-				"word-break", "longest-increasing-subsequence", "edit-distance", "merge-intervals",
-			},
-		},
-		{
-			ID:   "lc:lcr",
-			Name: "剑指 Offer (LCR)",
-			Kind: "builtin",
-			Slugs: []string{
-				"two-sum", "reverse-linked-list", "merge-two-sorted-lists", "min-stack",
-				"maximum-subarray", "climbing-stairs", "binary-tree-level-order-traversal",
-				"invert-binary-tree", "validate-binary-search-tree", "kth-largest-element-in-an-array",
-				"longest-substring-without-repeating-characters", "search-in-rotated-sorted-array",
-				"number-of-islands", "coin-change", "lru-cache",
-			},
-		},
+//go:embed data/builtin_catalog.json
+var builtinCatalogJSON []byte
+
+// builtinCatalog is the built-in lists with the metadata of their problems. It ships with the
+// program (scripts/gen_practice_catalog.py regenerates it), so it is never synced between devices.
+var builtinCatalog = sync.OnceValue(func() (c struct {
+	Lists    []store.PracticeList    `json:"lists"`
+	Problems []store.PracticeProblem `json:"problems"`
+}) {
+	if err := json.Unmarshal(builtinCatalogJSON, &c); err != nil {
+		panic("practice: builtin_catalog.json: " + err.Error())
 	}
-}
+	return c
+})
+
+func BuiltinLists() []store.PracticeList { return builtinCatalog().Lists }
 
 func BuiltinProblems() []BuiltinProblemSeed {
 	return []BuiltinProblemSeed{
