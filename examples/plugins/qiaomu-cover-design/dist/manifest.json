@@ -1,0 +1,74 @@
+{
+  "manifest_version": 1,
+  "id": "qiaomu-cover-design",
+  "name": "乔木封面设计",
+  "version": "0.1.0",
+  "description": "46 套封面模板、12 种平台比例预设、34 套按需中英文字库、Fabric.js 自由画布与 AI 辅助排版/生图（适配自 joeseesun/qiaomu-cover-design-agy）。",
+  "author": "向阳乔木 (Joe) · Dashbord 适配",
+  "homepage": "https://github.com/joeseesun/qiaomu-cover-design-agy",
+  "min_host_version": "0.1.0",
+  "entry": "index.js",
+  "style": "style.css",
+  "icon": "assets/logo.svg",
+  "shadow_dom": false,
+  "permissions": [
+    "storage",
+    "storage:secret",
+    "notify",
+    "notes:read",
+    "notes:write",
+    "ai:invoke"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "settings_schema": [
+    {
+      "key": "auto_download_export",
+      "type": "boolean",
+      "label": "导出封面时自动触发浏览器下载",
+      "description": "关闭后仍可在导出成功通知里手动点击下载或复制到剪贴板。",
+      "default": true
+    },
+    {
+      "key": "use_host_ai",
+      "type": "boolean",
+      "label": "启用 Dashbord 内置 AI 助手",
+      "description": "在封面助手中注册 Dashbord 已配置的文本模型，无需重复填写文本 API Key（需授予 ai:invoke 权限）。",
+      "default": true
+    },
+    {
+      "key": "language",
+      "type": "select",
+      "label": "界面语言",
+      "default": "auto",
+      "options": [
+        {
+          "value": "auto",
+          "label": "跟随浏览器 / 自动"
+        },
+        {
+          "value": "zh",
+          "label": "简体中文"
+        },
+        {
+          "value": "en",
+          "label": "English"
+        }
+      ]
+    }
+  ],
+  "contributes": {
+    "page": {
+      "title": "封面设计",
+      "icon": "image",
+      "sub": "模板 / 自由画布 / AI 封面"
+    },
+    "right_dock": {
+      "title": "封面设计",
+      "icon": "image",
+      "default_width": 460,
+      "persistent": true
+    }
+  }
+}
