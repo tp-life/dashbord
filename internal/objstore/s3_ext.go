@@ -199,6 +199,10 @@ func (c *Client) PutStream(ctx context.Context, key string, body io.ReadSeeker, 
 	if err != nil {
 		return "", err
 	}
+	if ra, ok := body.(io.ReaderAt); ok {
+		// Lets the upload start over on the direct network when the proxy fails.
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(io.NewSectionReader(ra, 0, size)), nil }
+	}
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}

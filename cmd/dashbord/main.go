@@ -48,6 +48,7 @@ import (
 	"dashbord/internal/modules/push"
 	"dashbord/internal/modules/rss"
 	"dashbord/internal/modules/schedule"
+	"dashbord/internal/objstore"
 	"dashbord/internal/plugins"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
@@ -211,6 +212,7 @@ func main() {
 	integSet := integrations.Set{Manager: connectors, Proxyd: proxydInteg, Tailscale: tailscaleInteg}
 	integrations.Link(bus, integSet)
 	sshkit.SetProxyResolver(integSet.ProxyResolver)
+	objstore.SetProxyResolver(integSet.ProxyResolver)
 	connectors.SetRuntimeProbe(integrations.RuntimeProbe(localMod))
 	connectors.SetServiceController(integrations.ServiceController(localMod))
 	connectors.Start()

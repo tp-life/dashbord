@@ -72,7 +72,7 @@ func New(cfg Config) (*Client, error) {
 	if _, err := url.Parse(cfg.Endpoint); err != nil {
 		return nil, fmt.Errorf("Endpoint 无效: %w", err)
 	}
-	return &Client{cfg: cfg, http: &http.Client{Timeout: 60 * time.Second}, now: time.Now}, nil
+	return &Client{cfg: cfg, http: &http.Client{Transport: sharedTransport}, now: time.Now}, nil
 }
 
 // escapeKey URI-encodes every path segment of an object key (S3 canonical form).
