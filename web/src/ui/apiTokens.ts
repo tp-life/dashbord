@@ -25,6 +25,7 @@ export const EXTENSION_SCOPES: { scope: string; label: string; hint: string; fea
   { scope: 'ai:companion', label: 'AI 伴读', hint: '侧边栏针对当前网页提问（使用面板里配置的模型）', feature: 'ai' },
   { scope: 'practice:write', label: '生成学习卡片', hint: '从网页内容生成候选卡片并加入牌组', feature: 'practice' },
   { scope: 'assets:write', label: '转存素材中心', hint: '把收藏的图片转存到素材中心', feature: 'assets' },
+  { scope: 'books:write', label: '发送到书架', hint: '把浏览器里打开的 PDF / EPUB 发送到阅读 · 书架（不能读取书架和标注）', feature: 'rss' },
 ]
 
 export function extensionScopeLabel(scope: string): string | undefined {

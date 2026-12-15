@@ -71,6 +71,7 @@ const (
 	SyncModConnectors  = "connectors"
 	SyncModCollect     = "collect"
 	SyncModAssets      = "assets"
+	SyncModBooks       = "books"
 )
 
 // AllSyncModules lists the selectable sync modules in UI display order.
@@ -93,6 +94,7 @@ var AllSyncModules = []string{
 	SyncModConnectors,
 	SyncModCollect,
 	SyncModAssets,
+	SyncModBooks,
 }
 
 // SyncModules stores per-module manual enable switches.
@@ -115,6 +117,7 @@ type SyncModules struct {
 	Connectors  bool `json:"connectors"`
 	Collect     bool `json:"collect"`
 	Assets      bool `json:"assets"`
+	Books       bool `json:"books"`
 }
 
 // Enabled reports whether module id is selected by the user.
@@ -156,6 +159,8 @@ func (m SyncModules) Enabled(id string) bool {
 		return m.Collect
 	case SyncModAssets:
 		return m.Assets
+	case SyncModBooks:
+		return m.Books
 	default:
 		return false
 	}
@@ -217,7 +222,7 @@ func DefaultSyncSettings() SyncSettings {
 		Prefix:             "dashbord-sync",
 		PathStyle:          true,
 		IntervalMinutes:    5,
-		Modules:            SyncModules{Notes: true, Schedule: true, Projects: true, RSS: true, Market: true, Preferences: true, Plugins: true, Collect: true},
+		Modules:            SyncModules{Notes: true, Schedule: true, Projects: true, RSS: true, Market: true, Preferences: true, Plugins: true, Collect: true, Books: true},
 		SyncCredentials:    false,
 		ProxydApplyMode:    "preview",
 		QuotaMB:            512,

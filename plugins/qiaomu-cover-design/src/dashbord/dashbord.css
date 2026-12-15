@@ -1,0 +1,190 @@
+/* Dashbord host theme bridge & scoped container rules (never touches html/body). */
+
+.qcover-dsh-surface {
+  --text-normal: var(--color-ink, #0f172a);
+  --text-muted: var(--color-muted, #64748b);
+  --text-faint: var(--color-muted-soft, #94a3b8);
+  --text-success: var(--color-tone-ok, #057a55);
+  --text-warning: var(--color-tone-warn, #b45309);
+  --text-error: var(--color-tone-error, #cf1f3d);
+  --background-primary: var(--color-canvas, #ffffff);
+  --background-secondary: var(--color-surface, #f8fafd);
+  --background-modifier-border: var(--color-hairline, #e2e8f2);
+  --background-modifier-hover: var(--color-surface-sunken, #edf1f7);
+  --interactive-accent: var(--color-primary, #3b6cf6);
+  --text-accent: var(--color-primary, #3b6cf6);
+  --text-on-accent: var(--color-on-primary, #ffffff);
+  --font-interface: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  --font-text: var(--font-interface);
+  --font-monospace: var(--font-mono, ui-monospace, monospace);
+  --layer-popover: 1100;
+}
+
+.qcover-dsh-surface.theme-dark,
+[data-theme="dark"] .qcover-dsh-surface {
+  --text-normal: var(--color-ink, #eceef5);
+  --text-muted: var(--color-muted, #94a3b8);
+  --text-faint: var(--color-muted-soft, #64748b);
+  --text-success: var(--color-tone-ok, #34d399);
+  --text-warning: var(--color-tone-warn, #fbbf24);
+  --text-error: var(--color-tone-error, #f87171);
+  --background-primary: var(--color-canvas, #12151e);
+  --background-secondary: var(--color-surface, #171b26);
+  --background-modifier-border: var(--color-hairline, #272d3d);
+  --background-modifier-hover: var(--color-surface-strong, #23293a);
+  --interactive-accent: var(--color-primary, #608cff);
+  --text-accent: var(--color-primary, #608cff);
+  --text-on-accent: var(--color-on-primary, #ffffff);
+}
+
+.qcover-db-slot {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--color-canvas, #ffffff);
+}
+
+.qcover-db-slot .qcover-dsh-host,
+.qcover-db-slot .qcover-dsh-mount,
+.qcover-db-slot .qcover-dsh-workspace {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.qcover-db-dock-card {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  overflow-y: auto;
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+
+.qcover-db-dock-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.qcover-db-dock-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+  color: var(--text-normal);
+}
+
+.qcover-db-dock-sub {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin: 0;
+  line-height: 1.5;
+}
+
+.qcover-db-dock-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qcover-db-dock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 130ms ease, border-color 130ms ease;
+}
+
+.qcover-db-dock-btn:hover {
+  background: var(--background-modifier-hover);
+}
+
+.qcover-db-dock-btn.is-primary {
+  background: var(--interactive-accent);
+  border-color: transparent;
+  color: var(--text-on-accent);
+}
+
+.qcover-db-dock-btn.is-primary:hover {
+  filter: brightness(0.95);
+}
+
+.qcover-db-export-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qcover-db-export-path {
+  font-size: 12px;
+  opacity: 0.85;
+  word-break: break-all;
+}
+
+.qcover-db-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qcover-db-export-btn {
+  padding: 4px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.qcover-db-export-btn:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.qcover-dsh-toast:has(.qcover-db-export-notice) {
+  bottom: 24px;
+  z-index: 1250;
+}
+
+.qcover-db-loading {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.qcover-db-error {
+  margin: 16px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--text-error) 35%, transparent);
+  background: color-mix(in srgb, var(--text-error) 8%, transparent);
+  color: var(--text-error);
+  font-size: 13px;
+  line-height: 1.5;
+}

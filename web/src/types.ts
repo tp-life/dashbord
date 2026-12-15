@@ -224,6 +224,7 @@ export interface SyncModules {
   connectors?: boolean
   collect?: boolean
   assets?: boolean
+  books?: boolean
 }
 
 export interface SyncSettings {

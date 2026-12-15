@@ -62,6 +62,10 @@ var scopedRoutes = []scopedRoute{
 	// 素材中心: import a collected image into the first writable source. Source / tag listings stay
 	// behind the panel session (they carry storage endpoints and access keys).
 	{http.MethodPost, regexp.MustCompile(`^/api/assets/from-collect/[^/]+$`), store.ScopeAssetsWrite},
+
+	// 书架: send a book found in the browser (PDF tab / EPUB link). Shelf listings stay private.
+	{http.MethodPost, regexp.MustCompile(`^/api/books/import-url$`), store.ScopeBooksWrite},
+	{http.MethodPost, regexp.MustCompile(`^/api/books/import$`), store.ScopeBooksWrite},
 }
 
 func scopeForRoute(method, path string) string {

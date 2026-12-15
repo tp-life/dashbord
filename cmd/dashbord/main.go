@@ -33,6 +33,7 @@ import (
 	"dashbord/internal/integrations/proxyd"
 	"dashbord/internal/integrations/tailscale"
 	assetsmod "dashbord/internal/modules/assets"
+	booksmod "dashbord/internal/modules/books"
 	"dashbord/internal/modules/codelab"
 	collectmod "dashbord/internal/modules/collect"
 	"dashbord/internal/modules/deploy"
@@ -270,6 +271,14 @@ func main() {
 		return h
 	}
 	notesMod.Collect = collectMod
+	// 书架 (local books) lives in 阅读: its lifecycle follows the rss feature (bound below).
+	booksMod := booksmod.New(st, cfg.DataDir)
+	booksMod.Events = bus
+	booksMod.Blobs = syncMod
+	booksMod.Notes = notesMod
+	booksMod.Collect = collectMod
+	booksMod.ClientFor = rssMod.ClientFor
+	booksMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 
 	// 素材中心: multi-OSS & local volume creative asset library.
 	assetsMod := assetsmod.New(st, cfg.DataDir)
@@ -361,6 +370,7 @@ func main() {
 	featReg.Bind("schedule", scheduleMod)
 	featReg.Bind("notes", notesMod)
 	featReg.Bind("rss", rssMod)
+	featReg.Bind("rss", booksMod)
 	featReg.Bind("market", marketMod)
 	featReg.Bind("hot", hotMod)
 	featReg.Bind("devtools", devtoolsMod)
@@ -416,6 +426,7 @@ func main() {
 	syncMod.Register(syncadapters.NewConnectorsAdapter(st))
 	syncMod.Register(syncadapters.NewCollectAdapter(st))
 	syncMod.Register(syncadapters.NewAssetsAdapter(st))
+	syncMod.Register(syncadapters.NewBooksAdapter(st))
 	syncMod.Start()
 
 	srv := core.New(st,
@@ -434,6 +445,7 @@ func main() {
 		devtoolsMod,
 		collectMod,
 		assetsMod,
+		booksMod,
 		frpMod,
 		aiSvc,
 		connectors,

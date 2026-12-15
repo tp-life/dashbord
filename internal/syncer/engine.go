@@ -1791,6 +1791,8 @@ func (e *Engine) emitModuleChanged(mod string) {
 		e.Events.Publish(events.Event{Type: events.TypeCollectChanged, Source: e.ID(), Summary: "同步更新收藏"})
 	case store.SyncModAssets:
 		e.Events.Publish(events.Event{Type: events.TypeAssetsChanged, Source: e.ID(), Summary: "同步更新素材中心"})
+	case store.SyncModBooks:
+		e.Events.Publish(events.Event{Type: events.TypeBooksChanged, Source: e.ID(), Summary: "同步更新书架"})
 	case store.SyncModConnectors:
 		// The connector manager reads registrations from the store on every request and health
 		// tick, so only the browser needs telling (extension center, rail, workbench widgets).
@@ -1803,6 +1805,12 @@ func (e *Engine) emitModuleChanged(mod string) {
 // selected; the returned key is the current sync encryption key (callers Seal with the object key as
 // AAD, exactly like log batches).
 func (e *Engine) BlobChannel(ctx context.Context) (Backend, []byte, error) {
+	return e.ModuleBlobChannel(ctx, store.SyncModCollect)
+}
+
+// ModuleBlobChannel is BlobChannel for any module with a file channel (books at blobs/books/<sha256>):
+// it requires the given sync module to be selected.
+func (e *Engine) ModuleBlobChannel(ctx context.Context, module string) (Backend, []byte, error) {
 	cfg, err := e.st.GetSyncSettings()
 	if err != nil {
 		return nil, nil, err
@@ -1813,8 +1821,12 @@ func (e *Engine) BlobChannel(ctx context.Context) (Backend, []byte, error) {
 	if !cfg.Enabled {
 		return nil, nil, errors.New("多端同步未启用")
 	}
-	if !cfg.Modules.Enabled(store.SyncModCollect) {
-		return nil, nil, errors.New("同步设置中未勾选「收藏」")
+	if !cfg.Modules.Enabled(module) {
+		name := map[string]string{store.SyncModCollect: "收藏", store.SyncModBooks: "书架"}[module]
+		if name == "" {
+			name = module
+		}
+		return nil, nil, fmt.Errorf("同步设置中未勾选「%s」", name)
 	}
 	be, err := e.backendFor(cfg)
 	if err != nil {

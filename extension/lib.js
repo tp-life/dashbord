@@ -221,6 +221,7 @@ export const FEATURE_SCOPES = [
   { scope: 'rss:subscribe', label: '订阅网页提供的 RSS、把视频送入视频学习' },
   { scope: 'notes:append', label: '闪记到今日笔记、汇总划线为读书笔记' },
   { scope: 'assets:write', label: '图片转存到素材中心' },
+  { scope: 'books:write', label: '把 PDF / EPUB 发送到阅读 · 书架' },
   { scope: 'ai:companion', label: '侧边栏 AI 伴读（使用面板里配置的模型）' },
   { scope: 'practice:write', label: '从伴读回答生成学习卡片' },
 ]

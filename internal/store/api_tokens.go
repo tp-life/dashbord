@@ -64,15 +64,18 @@ const (
 	ScopePracticeWrite = "practice:write"
 	// ScopeAssetsWrite: list asset sources / tags / collections and import a collected file.
 	ScopeAssetsWrite = "assets:write"
+	// ScopeBooksWrite: send an EPUB / PDF (by URL or upload) to the 书架 in 阅读. It never grants
+	// reading the shelf, annotations or book files.
+	ScopeBooksWrite = "books:write"
 )
 
 // ExtensionScopes are the scopes the browser extension may hold (docs/plans/clipper.md §2.5).
-var ExtensionScopes = []string{ScopeCollectWrite, ScopeRSSSubscribe, ScopeAICompanion, ScopeNotesAppend, ScopePracticeWrite, ScopeAssetsWrite}
+var ExtensionScopes = []string{ScopeCollectWrite, ScopeRSSSubscribe, ScopeAICompanion, ScopeNotesAppend, ScopePracticeWrite, ScopeAssetsWrite, ScopeBooksWrite}
 
 // ValidAPITokenScope reports whether scope is one the server understands.
 func ValidAPITokenScope(scope string) bool {
 	switch scope {
-	case "inbound:*", ScopeCollectWrite, ScopeRSSSubscribe, ScopeAICompanion, ScopeNotesAppend, ScopePracticeWrite, ScopeAssetsWrite:
+	case "inbound:*", ScopeCollectWrite, ScopeRSSSubscribe, ScopeAICompanion, ScopeNotesAppend, ScopePracticeWrite, ScopeAssetsWrite, ScopeBooksWrite:
 		return true
 	}
 	if slug, ok := strings.CutPrefix(scope, "inbound:"); ok {

@@ -364,6 +364,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 	if err := s.migrateDevtools(); err != nil {
 		return err
 	}
+	if err := s.migrateBooks(); err != nil {
+		return err
+	}
 	return nil
 }
 
