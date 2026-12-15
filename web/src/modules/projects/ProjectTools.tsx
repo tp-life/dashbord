@@ -77,7 +77,7 @@ export function ReleaseDialog({ project, onClose, onDone }: { project: HubProjec
         setVersion(p.suggested)
         setNotes(p.changelog)
         // A tag-triggered workflow usually publishes the release itself.
-        setGhRelease(p.github && p.tag_workflows.length === 0)
+        setGhRelease(!!(p.can_release || p.github) && p.tag_workflows.length === 0)
       },
       (e) => setErr(e.message),
     )
@@ -86,11 +86,21 @@ export function ReleaseDialog({ project, onClose, onDone }: { project: HubProjec
   const level = plan && (Object.entries(plan.suggestions).find(([, v]) => v === version)?.[0] as 'patch' | 'minor' | 'major' | undefined)
   const validVersion = /^v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(version)
   const exists = plan?.tags.some((t) => t.name === version)
+  const canRelease = !!(plan?.can_release || plan?.github)
+  const platformName = plan?.provider_label || 'GitHub'
 
   const submit = async () => {
     setBusy(true)
     try {
-      const r = await releaseApi.create(project.id, { version, notes, push, github_release: push && ghRelease, draft, prerelease: version.includes('-') })
+      const r = await releaseApi.create(project.id, {
+        version,
+        notes,
+        push,
+        github_release: push && ghRelease,
+        create_release: push && ghRelease,
+        draft,
+        prerelease: version.includes('-'),
+      })
       setResult({ ok: !!r.ok, steps: r.steps || [], error: r.error, url: r.release_url })
       if (r.ok) {
         notify(`已发布 ${version}`)
@@ -106,7 +116,7 @@ export function ReleaseDialog({ project, onClose, onDone }: { project: HubProjec
   return (
     <Dialog
       title="发布新版本"
-      description="在当前 HEAD 上创建带说明的标签（annotated tag），可选推送到远端并创建 GitHub Release。"
+      description="在当前 HEAD 上创建带说明的标签（annotated tag），可选推送到远端并创建 GitHub / GitLab / Gitea Release。"
       onClose={onClose}
       wide="xl"
       footer={
@@ -137,7 +147,7 @@ export function ReleaseDialog({ project, onClose, onDone }: { project: HubProjec
           {result.error && <div>{result.error}</div>}
           {result.url && (
             <a className="mt-1 inline-flex items-center gap-1 text-tone-info hover:underline" href={result.url} target="_blank" rel="noreferrer">
-              <ExternalLink className="h-3.5 w-3.5" /> 查看 GitHub Release
+              <ExternalLink className="h-3.5 w-3.5" /> 查看 {platformName} Release
             </a>
           )}
         </Notice>
@@ -196,16 +206,16 @@ export function ReleaseDialog({ project, onClose, onDone }: { project: HubProjec
               推送标签到 {plan.remote || '远端'}
               {plan.tag_workflows.length > 0 && <span className="text-[12px] text-muted">（会触发 {plan.tag_workflows.join('、')}）</span>}
             </label>
-            <label className={`flex items-center gap-2 ${!plan.github || !push ? 'opacity-50' : ''}`}>
-              <input type="checkbox" checked={ghRelease && push} disabled={!plan.github || !push} onChange={(e) => setGhRelease(e.target.checked)} />
-              创建 GitHub Release
-              {!plan.github ? (
-                <span className="text-[12px] text-muted">（需要 GitHub 仓库和 gh 登录或 Token）</span>
+            <label className={`flex items-center gap-2 ${!canRelease || !push ? 'opacity-50' : ''}`}>
+              <input type="checkbox" checked={ghRelease && push} disabled={!canRelease || !push} onChange={(e) => setGhRelease(e.target.checked)} />
+              创建 {platformName} Release
+              {!canRelease ? (
+                <span className="text-[12px] text-muted">（需要关联 GitHub / GitLab / Gitea 仓库及账号凭据）</span>
               ) : (
                 plan.tag_workflows.length > 0 && <span className="text-[12px] text-tone-warn">（workflow 可能已经会创建 Release，同时勾选会冲突）</span>
               )}
             </label>
-            {ghRelease && push && plan.github && (
+            {ghRelease && push && canRelease && plan.provider !== 'gitlab' && (
               <label className="ml-6 flex items-center gap-2">
                 <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} /> 存为草稿
               </label>

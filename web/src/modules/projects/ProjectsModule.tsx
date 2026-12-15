@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, Cloud, FolderGit2, FolderOpen, FolderPlus, GitBranch, LayoutList, Loader2, Plus, RefreshCw, Zap } from 'lucide-react'
+import { Archive, ArchiveRestore, ArrowLeft, CheckSquare, Cloud, Download, FolderGit2, FolderOpen, FolderPlus, GitBranch, LayoutList, Loader2, Pin, Plus, RefreshCw, Square, Zap } from 'lucide-react'
 import { deployTabKey, localTabKey, readHash, writeHash } from '../../shell/hash'
 import { ShellLayout, SidebarNav, type NavItem } from '../../shell/Layout'
 import { useRegisterCommands, useShell, type CommandItem } from '../../shell/context'
@@ -16,10 +16,12 @@ import { ProjectDetail, TABS as DETAIL_TABS, type DetailTab } from './ProjectDet
 import { useModuleLabel } from '../../workbench/shared'
 import { ProjectAvatar, projectTone, TONE_STRIPE } from './visual'
 import { ProjectsFooterSettings } from './FooterSettings'
+import { AllTasksPage } from './AllTasksPage'
 
 const ImportDialog = lazy(() => import('./ImportDialog').then((m) => ({ default: m.ImportDialog })))
 
 const ALL = 'all'
+const TASKS = 'tasks'
 
 /** URL tabs of the deploy pages hosted by this module → deploy page ids. */
 const DEPLOY_KEYS: Record<string, DeployTab> = {
@@ -98,7 +100,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
     setFocus(null)
     setSelState(id)
     writeHash('projects', id)
-    if (id !== ALL && id !== 'services' && !DEPLOY_KEYS[id] && !LOCAL_KEYS[id]) {
+    if (id !== ALL && id !== TASKS && id !== 'services' && !DEPLOY_KEYS[id] && !LOCAL_KEYS[id]) {
       setRecent((cur) => {
         const next = [id, ...cur.filter((x) => x !== id)].slice(0, 20)
         try {
@@ -251,35 +253,46 @@ export function ProjectsModule({ active }: { active: boolean }) {
   }, [])
 
   const visible = useMemo(() => (list || []).filter((p) => !p.archived), [list])
+  const allTags = useMemo(() => {
+    const s = new Set<string>()
+    for (const p of list || []) for (const t of p.tags || []) s.add(t)
+    return Array.from(s).sort((a, b) => a.localeCompare(b))
+  }, [list])
   const nav = useMemo<NavItem[]>(() => {
     // 概览 (deploy "overview": alerts of both modules, machines and instances) comes first.
     const items: NavItem[] = deploy.navItems.filter((it) => it.id === 'overview').map((it) => ({ ...it, id: deployTabKey(it.id) }))
     items.push({ id: ALL, label: '全部项目', icon: LayoutList })
-    // Recently opened projects, filled up to RECENT_MAX; the open one is always listed.
-    const byId = new Map(visible.map((p) => [p.id, p]))
+    items.push({ id: TASKS, label: '全部任务', icon: CheckSquare })
+    const toProjectNav = (p: HubProject, section: string): NavItem => {
+      const g = p.git
+      const remoteOnly = isRemoteRef(p)
+      const localPlain = isLocalNonGit(p)
+      const dirty = g ? g.changed + g.untracked + (g.conflicted || 0) : 0
+      return {
+        id: p.id,
+        label: p.name,
+        icon: p.pinned ? Pin : remoteOnly ? Cloud : p.git?.is_repo ? GitBranch : localPlain ? FolderOpen : FolderGit2,
+        section,
+        badge: g?.ahead || undefined,
+        alert: !remoteOnly && !!g?.error,
+        dot: dirty > 0,
+      }
+    }
+    const pinnedList = visible.filter((p) => p.pinned).sort((a, b) => a.name.localeCompare(b.name))
+    const pinnedSet = new Set(pinnedList.map((p) => p.id))
+    for (const p of pinnedList) items.push(toProjectNav(p, '置顶项目'))
+    // Recently opened non-pinned projects, filled up to RECENT_MAX; the open one is always listed.
+    const nonPinned = visible.filter((p) => !pinnedSet.has(p.id))
+    const byId = new Map(nonPinned.map((p) => [p.id, p]))
     const shown: HubProject[] = []
     for (const id of recent) {
       const p = byId.get(id)
       if (p && shown.length < RECENT_MAX) shown.push(p)
     }
-    for (const p of visible) if (shown.length < RECENT_MAX && !shown.includes(p)) shown.push(p)
+    for (const p of nonPinned) if (shown.length < RECENT_MAX && !shown.includes(p)) shown.push(p)
     const cur = byId.get(sel)
     if (cur && !shown.includes(cur)) shown.push(cur)
-    for (const p of shown) {
-      const g = p.git
-      const remoteOnly = isRemoteRef(p)
-      const localPlain = isLocalNonGit(p)
-      const dirty = g ? g.changed + g.untracked + (g.conflicted || 0) : 0
-      items.push({
-        id: p.id,
-        label: p.name,
-        icon: remoteOnly ? Cloud : p.git?.is_repo ? GitBranch : localPlain ? FolderOpen : FolderGit2,
-        section: '最近项目',
-        badge: g?.ahead || undefined,
-        alert: !remoteOnly && !!g?.error,
-        dot: dirty > 0,
-      })
-    }
+    for (const p of shown) items.push(toProjectNav(p, '最近项目'))
     // A selected archived project stays reachable in the nav.
     const archived = (list || []).find((p) => p.id === sel && p.archived)
     if (archived)
@@ -352,7 +365,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
       })()
   const deployTab = DEPLOY_KEYS[sel]
   const localTab = LOCAL_KEYS[sel]
-  const navActive = current || deployTab ? sel : localTab ? 'local' : ALL
+  const navActive = current || deployTab || sel === TASKS ? sel : localTab ? 'local' : ALL
 
   return (
     <>
@@ -384,10 +397,20 @@ export function ProjectsModule({ active }: { active: boolean }) {
           <div className="flex items-center gap-2 text-[13px] text-muted">
             <Loader2 className="h-4 w-4 animate-spin" /> 加载中…
           </div>
+        ) : sel === TASKS ? (
+          <AllTasksPage
+            projects={list}
+            onOpenProject={(pid, ref) => {
+              remember()
+              select(pid)
+              if (ref) setFocus({ projectId: pid, ref, seq: ++focusSeq.current })
+            }}
+          />
         ) : current ? (
           <ProjectDetail
             key={current.id}
             project={current}
+            suggestedTags={allTags}
             focus={focus?.projectId === current.id ? focus : null}
             onConsumeFocus={consumeFocus}
             onTab={onDetailTab}
@@ -429,6 +452,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
             onImport={() => setImporting(true)}
             onCreateService={() => setCreating(true)}
             onRefresh={refreshAll}
+            onReload={load}
             refreshing={refreshing}
           />
         )}
@@ -495,7 +519,8 @@ export function ProjectsModule({ active }: { active: boolean }) {
   )
 }
 
-type Filter = 'all' | 'dirty' | 'ahead' | 'deploy' | 'archived'
+type Filter = 'all' | 'dirty' | 'ahead' | 'behind' | 'error' | 'remote' | 'deploy' | 'archived'
+type SortKey = 'recent' | 'name' | 'dirty'
 
 type InstanceStats = Map<string, { total: number; running: number; bad: number }>
 
@@ -507,6 +532,7 @@ function AllProjects({
   onImport,
   onCreateService,
   onRefresh,
+  onReload,
   refreshing,
 }: {
   list: HubProject[]
@@ -516,22 +542,104 @@ function AllProjects({
   onImport: () => void
   onCreateService: () => void
   onRefresh: () => void
+  onReload: () => Promise<void>
   refreshing: boolean
 }) {
+  const { notify } = useShell()
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState<Filter>(initialFilter)
+  const [tagFilter, setTagFilter] = useState<string>('')
+  const [sortBy, setSortBy] = useState<SortKey>('recent')
+  const [selecting, setSelecting] = useState(false)
+  const [picked, setPicked] = useState<Set<string>>(() => new Set())
+  const [batchBusy, setBatchBusy] = useState(false)
+
   const live = list.filter((p) => !p.archived)
   const count = (f: Filter) => (f === 'archived' ? list.filter((p) => p.archived).length : live.filter((p) => match(p, f)).length)
-  const shown = (filter === 'archived' ? list.filter((p) => p.archived) : live.filter((p) => match(p, filter))).filter((p) => {
+  const tagCounts = useMemo(() => {
+    const m = new Map<string, number>()
+    const pool = filter === 'archived' ? list.filter((p) => p.archived) : live
+    for (const p of pool) {
+      for (const t of p.tags || []) m.set(t, (m.get(t) || 0) + 1)
+    }
+    return Array.from(m.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  }, [list, live, filter])
+
+  const shown = useMemo(() => {
     const s = q.trim().toLowerCase()
-    return (
-      !s ||
-      p.name.toLowerCase().includes(s) ||
-      p.local_dir.toLowerCase().includes(s) ||
-      p.github_repo.toLowerCase().includes(s) ||
-      (p.repo_remote || '').toLowerCase().includes(s)
-    )
-  })
+    const base = (filter === 'archived' ? list.filter((p) => p.archived) : live.filter((p) => match(p, filter))).filter((p) => {
+      if (tagFilter && !(p.tags || []).includes(tagFilter)) return false
+      if (!s) return true
+      return (
+        p.name.toLowerCase().includes(s) ||
+        (p.description || '').toLowerCase().includes(s) ||
+        p.local_dir.toLowerCase().includes(s) ||
+        p.github_repo.toLowerCase().includes(s) ||
+        (p.repo_remote || '').toLowerCase().includes(s) ||
+        (p.tags || []).some((t) => t.toLowerCase().includes(s))
+      )
+    })
+    return base.slice().sort((a, b) => {
+      if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1
+      if (sortBy === 'dirty') {
+        const da = a.git ? a.git.changed + a.git.untracked + (a.git.conflicted || 0) : 0
+        const db = b.git ? b.git.changed + b.git.untracked + (b.git.conflicted || 0) : 0
+        if (da !== db) return db - da
+      } else if (sortBy === 'recent') {
+        const ta = a.git?.head_at ? new Date(a.git.head_at).getTime() : 0
+        const tb = b.git?.head_at ? new Date(b.git.head_at).getTime() : 0
+        if (ta !== tb) return tb - ta
+      }
+      return a.name.localeCompare(b.name)
+    })
+  }, [list, live, filter, tagFilter, q, sortBy])
+
+  const behindCount = count('behind')
+
+  const runBatchPull = async () => {
+    setBatchBusy(true)
+    try {
+      const res = await projectsApi.batch('pull_behind')
+      const ok = res.results.filter((r) => r.ok).length
+      const fail = res.results.length - ok
+      notify(
+        res.results.length === 0
+          ? '没有需要拉取的落后仓库'
+          : `批量拉取完成：成功 ${ok} 个${fail > 0 ? `，失败 ${fail} 个` : ''}`,
+        fail > 0,
+      )
+      await onReload()
+    } catch (e: any) {
+      notify('批量拉取失败：' + e.message, true)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  const runBatchArchive = async (archive: boolean) => {
+    if (picked.size === 0) return
+    setBatchBusy(true)
+    try {
+      const res = await projectsApi.batch(archive ? 'archive' : 'unarchive', Array.from(picked))
+      const ok = res.results.filter((r) => r.ok).length
+      notify(`${archive ? '已归档' : '已取消归档'} ${ok} 个项目`)
+      setPicked(new Set())
+      setSelecting(false)
+      await onReload()
+    } catch (e: any) {
+      notify(e.message, true)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  const togglePick = (id: string) =>
+    setPicked((cur) => {
+      const next = new Set(cur)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
 
   if (list.length === 0)
     return (
@@ -556,9 +664,24 @@ function AllProjects({
     <Page>
       <PageHeader
         title="项目"
-        description="代码仓库与部署服务一览；部署配置、实例与产物在项目详情的「部署」标签里。"
+        description="代码仓库与部署服务一览；支持置顶、标签筛选、多维排序与一键拉取落后仓库。"
         actions={
           <>
+            {behindCount > 0 && (
+              <button type="button" className="ui-btn" onClick={() => void runBatchPull()} disabled={batchBusy} title="对所有落后于远端的仓库执行安全快进 pull --ff-only">
+                {batchBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />} 一键拉取落后 ({behindCount})
+              </button>
+            )}
+            <button
+              type="button"
+              className={`ui-btn ${selecting ? 'border-primary text-primary' : ''}`}
+              onClick={() => {
+                setSelecting((v) => !v)
+                setPicked(new Set())
+              }}
+            >
+              <CheckSquare className="h-3.5 w-3.5" /> {selecting ? '退出多选' : '批量管理'}
+            </button>
             <button type="button" className="ui-btn" onClick={onCreateService} title="没有本地仓库的服务：Docker 镜像、纳管已有服务等">
               <Plus className="h-3.5 w-3.5" /> 新建服务
             </button>
@@ -568,23 +691,97 @@ function AllProjects({
           </>
         }
       />
-      <Toolbar end={<SearchField value={q} onChange={setQ} placeholder="搜索名称、路径或仓库" />}>
+      <Toolbar
+        end={
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              className="ui-select h-8 w-auto text-[12.5px]"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as SortKey)}
+              aria-label="排序方式"
+            >
+              <option value="recent">按最近提交</option>
+              <option value="name">按名称</option>
+              <option value="dirty">按改动数</option>
+            </select>
+            <SearchField value={q} onChange={setQ} placeholder="搜索名称、简介、标签、路径" />
+          </div>
+        }
+      >
         <Segmented
           value={filter}
-          onChange={setFilter}
+          onChange={(f) => {
+            setFilter(f)
+            setPicked(new Set())
+          }}
           options={[
             { value: 'all', label: '全部', count: count('all') },
             { value: 'dirty', label: '未提交', count: count('dirty') },
             { value: 'ahead', label: '待推送', count: count('ahead') },
+            ...(behindCount > 0 || filter === 'behind' ? [{ value: 'behind' as Filter, label: '落后', count: behindCount }] : []),
+            ...(count('error') > 0 || filter === 'error' ? [{ value: 'error' as Filter, label: '异常', count: count('error') }] : []),
+            ...(count('remote') > 0 || filter === 'remote' ? [{ value: 'remote' as Filter, label: '仅远程', count: count('remote') }] : []),
             { value: 'deploy', label: '已配部署', count: count('deploy') },
             { value: 'archived', label: '已归档', count: count('archived') },
           ]}
         />
       </Toolbar>
+      {tagCounts.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setTagFilter('')}
+            className={`rounded-full border px-2.5 py-0.5 text-[12px] ${!tagFilter ? 'border-ink bg-ink text-canvas' : 'border-hairline text-muted hover:text-ink'}`}
+          >
+            全部标签
+          </button>
+          {tagCounts.map(([t, c]) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => setTagFilter(tagFilter === t ? '' : t)}
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] ${tagFilter === t ? 'border-primary bg-primary-soft text-primary font-medium' : 'border-hairline text-muted hover:text-ink'}`}
+            >
+              {t} <span className="font-mono text-[10.5px] opacity-70">{c}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {selecting && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-hairline bg-surface px-3.5 py-2 text-[12.5px]">
+          <span className="text-muted">已选 {picked.size} 个项目</span>
+          <button
+            type="button"
+            className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]"
+            onClick={() => setPicked(picked.size === shown.length ? new Set() : new Set(shown.map((p) => p.id)))}
+          >
+            {picked.size === shown.length ? '取消全选' : '全选当前列表'}
+          </button>
+          <div className="ml-auto flex items-center gap-1.5">
+            {filter === 'archived' ? (
+              <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" disabled={picked.size === 0 || batchBusy} onClick={() => void runBatchArchive(false)}>
+                <ArchiveRestore className="h-3.5 w-3.5" /> 取消归档
+              </button>
+            ) : (
+              <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" disabled={picked.size === 0 || batchBusy} onClick={() => void runBatchArchive(true)}>
+                <Archive className="h-3.5 w-3.5" /> 批量归档
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       <div className="ui-card overflow-hidden">
         {shown.length === 0 && <div className="p-6 text-center text-[13px] text-muted">没有符合条件的项目</div>}
         {shown.map((p) => (
-          <ProjectRow key={p.id} p={p} stats={stats.get(p.id)} onOpen={() => onOpen(p.id)} />
+          <ProjectRow
+            key={p.id}
+            p={p}
+            stats={stats.get(p.id)}
+            selecting={selecting}
+            checked={picked.has(p.id)}
+            onToggle={() => togglePick(p.id)}
+            onOpen={() => onOpen(p.id)}
+          />
         ))}
       </div>
     </Page>
@@ -598,6 +795,12 @@ function match(p: HubProject, f: Filter): boolean {
       return isDirty(g)
     case 'ahead':
       return !!g && g.ahead > 0
+    case 'behind':
+      return !!g && g.behind > 0
+    case 'error':
+      return !isRemoteRef(p) && !!g?.error
+    case 'remote':
+      return isRemoteRef(p)
     case 'deploy':
       return p.kind === 'deploy'
     default:
@@ -605,7 +808,21 @@ function match(p: HubProject, f: Filter): boolean {
   }
 }
 
-function ProjectRow({ p, stats, onOpen }: { p: HubProject; stats?: { total: number; running: number; bad: number }; onOpen: () => void }) {
+function ProjectRow({
+  p,
+  stats,
+  selecting,
+  checked,
+  onToggle,
+  onOpen,
+}: {
+  p: HubProject
+  stats?: { total: number; running: number; bad: number }
+  selecting?: boolean
+  checked?: boolean
+  onToggle?: () => void
+  onOpen: () => void
+}) {
   const g = p.git
   const remoteOnly = isRemoteRef(p)
   const localPlain = isLocalNonGit(p)
@@ -615,12 +832,18 @@ function ProjectRow({ p, stats, onOpen }: { p: HubProject; stats?: { total: numb
   return (
     <button
       type="button"
-      onClick={onOpen}
-      className={`relative flex w-full flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline-soft px-3.5 py-3 text-left last:border-b-0 hover:bg-surface before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-r-full sm:flex-nowrap sm:gap-4 sm:px-5 ${TONE_STRIPE[tone]}`}
+      onClick={selecting ? onToggle : onOpen}
+      className={`relative flex w-full flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline-soft px-3.5 py-3 text-left last:border-b-0 hover:bg-surface before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-r-full sm:flex-nowrap sm:gap-4 sm:px-5 ${TONE_STRIPE[tone]} ${checked ? 'bg-primary-soft/20' : ''}`}
     >
+      {selecting && (
+        <span className="shrink-0 text-primary">
+          {checked ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4 text-muted" />}
+        </span>
+      )}
       <ProjectAvatar project={p} size={34} dim={p.archived} />
       <span className="min-w-0 flex-1 basis-[180px]">
         <span className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          {p.pinned && <Pin className="h-3.5 w-3.5 shrink-0 text-tone-warn" aria-label="已置顶" />}
           <span className="truncate text-[14px] font-medium text-ink">{p.name}</span>
           {p.kind === 'deploy' && (repoless || localPlain ? <ServiceTypeBadge type={p.service_type} /> : <Tag>部署</Tag>)}
           {p.tags.map((t) => (

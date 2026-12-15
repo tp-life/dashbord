@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"dashbord/internal/events"
@@ -23,6 +24,7 @@ import (
 
 func (m *Module) mountPlan(r chi.Router) {
 	r.Get("/projects-hub/tasks", m.handleListAllTasks)
+	r.Get("/projects-hub/milestones", m.handleListAllMilestones)
 	r.Get("/projects-hub/{id}/plan", m.handlePlan)
 	r.Post("/projects-hub/{id}/milestones", m.handleCreateMilestone)
 	r.Put("/projects-hub/milestones/{mid}", m.handleUpdateMilestone)
@@ -93,10 +95,46 @@ func (m *Module) handleListAllTasks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	includeArchived := q.Get("include_archived") == "1" || f.ProjectID != ""
+	priorityFilter := -1
+	if ps := strings.TrimSpace(q.Get("priority")); ps != "" {
+		if pv, perr := strconv.Atoi(ps); perr == nil && pv >= 0 && pv <= 3 {
+			priorityFilter = pv
+		}
+	}
+	overdueOnly := q.Get("overdue") == "1"
+	msFilter := strings.TrimSpace(q.Get("milestone_id"))
+	kw := strings.ToLower(strings.TrimSpace(q.Get("q")))
+	now := time.Now()
+
 	out := make([]AggregatedTask, 0, len(tasks))
 	for _, t := range tasks {
 		if !includeArchived && archived[t.ProjectID] {
 			continue
+		}
+		if priorityFilter >= 0 && t.Priority != priorityFilter {
+			continue
+		}
+		if msFilter != "" && t.MilestoneID != msFilter {
+			continue
+		}
+		if overdueOnly {
+			if t.Status == store.TaskDone || t.DueAt == nil {
+				continue
+			}
+			due := *t.DueAt
+			if t.AllDay {
+				due = due.Add(24 * time.Hour)
+			}
+			if !due.Before(now) {
+				continue
+			}
+		}
+		if kw != "" {
+			if !strings.Contains(strings.ToLower(t.Title), kw) &&
+				!strings.Contains(strings.ToLower(t.Description), kw) &&
+				!strings.Contains(strings.ToLower(pNames[t.ProjectID]), kw) {
+				continue
+			}
 		}
 		out = append(out, AggregatedTask{
 			Task:           t,
@@ -105,6 +143,79 @@ func (m *Module) handleListAllTasks(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": out})
+}
+
+// AggregatedMilestone is a milestone enriched with project name and task completion counts.
+type AggregatedMilestone struct {
+	store.Milestone
+	ProjectName string `json:"project_name"`
+	TotalTasks  int    `json:"total_tasks"`
+	DoneTasks   int    `json:"done_tasks"`
+	Overdue     bool   `json:"overdue"`
+}
+
+func (m *Module) handleListAllMilestones(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	includeDone := q.Get("include_done") == "1"
+	includeArchived := q.Get("include_archived") == "1"
+	projectID := strings.TrimSpace(q.Get("project_id"))
+
+	ms, err := m.st.ListMilestones(projectID)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	pNames := map[string]string{}
+	archived := map[string]bool{}
+	if ps, err := m.st.ListProjects(); err == nil {
+		for _, p := range ps {
+			pNames[p.ID] = p.Name
+			archived[p.ID] = p.Archived
+		}
+	}
+	allTasks, _ := m.st.ListTasks(store.TaskFilter{ProjectID: projectID})
+	totalByMS := map[string]int{}
+	doneByMS := map[string]int{}
+	for _, t := range allTasks {
+		if t.MilestoneID == "" {
+			continue
+		}
+		totalByMS[t.MilestoneID]++
+		if t.Status == store.TaskDone {
+			doneByMS[t.MilestoneID]++
+		}
+	}
+	now := time.Now()
+	out := make([]AggregatedMilestone, 0, len(ms))
+	for _, mi := range ms {
+		if !includeDone && mi.Done {
+			continue
+		}
+		if !includeArchived && projectID == "" && archived[mi.ProjectID] {
+			continue
+		}
+		overdue := !mi.Done && mi.DueAt != nil && mi.DueAt.Add(24*time.Hour).Before(now)
+		out = append(out, AggregatedMilestone{
+			Milestone:   mi,
+			ProjectName: pNames[mi.ProjectID],
+			TotalTasks:  totalByMS[mi.ID],
+			DoneTasks:   doneByMS[mi.ID],
+			Overdue:     overdue,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Overdue != out[j].Overdue {
+			return out[i].Overdue
+		}
+		if out[i].DueAt != nil && out[j].DueAt != nil && !out[i].DueAt.Equal(*out[j].DueAt) {
+			return out[i].DueAt.Before(*out[j].DueAt)
+		}
+		if (out[i].DueAt != nil) != (out[j].DueAt != nil) {
+			return out[i].DueAt != nil
+		}
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"milestones": out})
 }
 
 func (m *Module) handlePlan(w http.ResponseWriter, r *http.Request) {

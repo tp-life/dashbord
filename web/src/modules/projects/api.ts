@@ -20,6 +20,11 @@ export interface GitSnapshot {
   checked_at: string
 }
 
+export interface ProjectLink {
+  label: string
+  url: string
+}
+
 export type HubProject = Project & {
   kind: 'deploy' | 'code'
   repo_remote: string
@@ -29,6 +34,8 @@ export type HubProject = Project & {
   tags: string[]
   note_id: string
   archived: boolean
+  pinned?: boolean
+  links?: ProjectLink[]
   git?: GitSnapshot
 }
 
@@ -108,8 +115,34 @@ export interface ProjectMeta {
   tags?: string[]
   note_id?: string
   archived?: boolean
+  pinned?: boolean
+  links?: ProjectLink[]
   description?: string
   name?: string
+}
+
+export interface ProjectNoteNode {
+  id: string
+  parent_id?: string
+  title: string
+  icon?: string
+  depth: number
+  updated_at: string
+}
+
+export interface ProjectNoteTree {
+  status: 'unlinked' | 'missing' | 'linked'
+  note_id: string
+  root: ProjectNoteNode | null
+  children: ProjectNoteNode[]
+}
+
+export interface BatchItemResult {
+  id: string
+  name: string
+  ok: boolean
+  message?: string
+  error?: string
 }
 
 export interface ProjectReadme {
@@ -158,15 +191,21 @@ export const projectsApi = {
   importLocal: (input: ImportLocalInput) =>
     api<{ project: HubProject; existed?: boolean }>('/api/projects-hub/import-local', { method: 'POST', body: JSON.stringify(input) }),
   meta: (id: string, m: ProjectMeta) => api<HubProject>(`${base(id)}/meta`, { method: 'PUT', body: JSON.stringify(m) }),
+  batch: (action: 'pull_behind' | 'archive' | 'unarchive', ids?: string[]) =>
+    api<{ results: BatchItemResult[] }>('/api/projects-hub/batch', { method: 'POST', body: JSON.stringify({ action, ids }) }),
+  noteTree: (id: string) => api<ProjectNoteTree>(`${base(id)}/note-tree`),
   refresh: (id: string) => api<HubProject>(`${base(id)}/refresh`, { method: 'POST' }),
   remove: (id: string) => api(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   status: (id: string) => api<GitStatus>(`${base(id)}/git/status`),
-  log: (id: string, opts: { skip?: number; limit?: number; all?: boolean; ref?: string } = {}) => {
+  log: (id: string, opts: { skip?: number; limit?: number; all?: boolean; ref?: string; q?: string; author?: string; path?: string } = {}) => {
     const q = new URLSearchParams()
     if (opts.skip) q.set('skip', String(opts.skip))
     if (opts.limit) q.set('limit', String(opts.limit))
     if (opts.all) q.set('all', '1')
     if (opts.ref) q.set('ref', opts.ref)
+    if (opts.q) q.set('q', opts.q)
+    if (opts.author) q.set('author', opts.author)
+    if (opts.path) q.set('path', opts.path)
     return api<Commit[]>(`${base(id)}/git/log?${q}`)
   },
   commit: (id: string, sha: string) => api<CommitDetail>(`${base(id)}/git/commits/${sha}`),
@@ -179,6 +218,56 @@ export const projectsApi = {
     api<ProjectReadme>(`${base(id)}/readme${refresh ? '?refresh=1' : ''}`),
   readmeAssetUrl: (id: string, relPath: string) =>
     `${base(id)}/readme/asset?${new URLSearchParams({ path: relPath })}`,
+}
+
+export interface StashEntry {
+  ref: string
+  message: string
+  at: string
+}
+
+export const gitOpsApi = {
+  stage: (id: string, body: { paths?: string[]; all?: boolean }) =>
+    api<{ status: GitStatus; project: HubProject }>(`${base(id)}/git/stage`, { method: 'POST', body: JSON.stringify(body) }),
+  unstage: (id: string, body: { paths?: string[]; all?: boolean }) =>
+    api<{ status: GitStatus; project: HubProject }>(`${base(id)}/git/unstage`, { method: 'POST', body: JSON.stringify(body) }),
+  discard: (id: string, path: string, untracked = false) =>
+    api<{ status: GitStatus; project: HubProject }>(`${base(id)}/git/discard`, { method: 'POST', body: JSON.stringify({ path, untracked }) }),
+  commit: (id: string, message: string, amend = false) =>
+    api<{ ok: boolean; output: string; status: GitStatus; project: HubProject }>(`${base(id)}/git/commit`, {
+      method: 'POST',
+      body: JSON.stringify({ message, amend }),
+    }),
+  stashes: (id: string) => api<{ stashes: StashEntry[] }>(`${base(id)}/git/stashes`).then((r) => r.stashes),
+  stash: (id: string, body: { action: 'push' | 'pop' | 'apply' | 'drop'; ref?: string; message?: string; include_untracked?: boolean }) =>
+    api<{ ok: boolean; output: string; status?: GitStatus; stashes: StashEntry[]; project: HubProject }>(`${base(id)}/git/stash`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  branch: (id: string, body: { action: 'switch' | 'create' | 'delete'; name: string; base?: string; auto_stash?: boolean }) =>
+    api<{ ok: boolean; output: string; stashed?: boolean; status?: GitStatus; refs: GitRef[]; project: HubProject }>(`${base(id)}/git/branch`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+}
+
+export interface DecomposedTask {
+  title: string
+  description: string
+  priority: 0 | 1 | 2 | 3
+  suggested_due_days?: number
+}
+
+export const projectAiApi = {
+  status: () => api<{ configured: boolean }>('/api/projects-hub/ai/status'),
+  commitMessageUrl: (id: string) => `${base(id)}/ai/commit-message`,
+  diagnoseUrl: (id: string) => `${base(id)}/ai/diagnose`,
+  summaryUrl: (id: string) => `${base(id)}/ai/summary`,
+  decomposePlan: (id: string, prompt: string, milestone_id = '') =>
+    api<{ tasks: DecomposedTask[] }>(`${base(id)}/ai/decompose-plan`, {
+      method: 'POST',
+      body: JSON.stringify({ prompt, milestone_id }),
+    }),
 }
 
 export function isDirty(g?: GitSnapshot): boolean {
@@ -253,8 +342,35 @@ export type MilestoneInput = Pick<Milestone, 'title' | 'description' | 'done' | 
 export const STATUS_LABEL: Record<TaskStatus, string> = { todo: '待办', doing: '进行中', done: '完成' }
 export const PRIORITY_LABEL = ['无', '低', '中', '高']
 
+export interface AggregatedTask extends Task {
+  project_name: string
+  milestone_title?: string
+}
+
+export interface AggregatedMilestone extends Milestone {
+  project_name: string
+  total_tasks: number
+  done_tasks: number
+  overdue: boolean
+}
+
 export const planApi = {
   get: (id: string) => api<{ milestones: Milestone[]; tasks: Task[] }>(`${base(id)}/plan`),
+  allTasks: (opts: { status?: 'open' | 'done' | 'all'; project_id?: string; priority?: number; overdue?: boolean; q?: string } = {}) => {
+    const p = new URLSearchParams()
+    if (opts.status) p.set('status', opts.status)
+    if (opts.project_id) p.set('project_id', opts.project_id)
+    if (opts.priority !== undefined && opts.priority >= 0) p.set('priority', String(opts.priority))
+    if (opts.overdue) p.set('overdue', '1')
+    if (opts.q) p.set('q', opts.q)
+    return api<{ tasks: AggregatedTask[] }>(`/api/projects-hub/tasks?${p}`).then((r) => r.tasks)
+  },
+  allMilestones: (opts: { include_done?: boolean; project_id?: string } = {}) => {
+    const p = new URLSearchParams()
+    if (opts.include_done) p.set('include_done', '1')
+    if (opts.project_id) p.set('project_id', opts.project_id)
+    return api<{ milestones: AggregatedMilestone[] }>(`/api/projects-hub/milestones?${p}`).then((r) => r.milestones)
+  },
   createTask: (id: string, t: TaskInput) => api<Task>(`${base(id)}/tasks`, { method: 'POST', body: JSON.stringify(t) }),
   updateTask: (tid: string, t: TaskInput) => api<Task>(`/api/projects-hub/tasks/${tid}`, { method: 'PUT', body: JSON.stringify(t) }),
   deleteTask: (tid: string) => api(`/api/projects-hub/tasks/${tid}`, { method: 'DELETE' }),
@@ -332,6 +448,12 @@ export interface LocalCI {
   repo: { root: string; remote: string; remote_name: string; github_repo: string; default_branch: string }
   manual: boolean
   workflows: LocalWorkflow[]
+  provider?: string
+  provider_label?: string
+  repo_path?: string
+  web_url?: string
+  authed?: boolean
+  account_name?: string
 }
 
 export interface WorkflowRun {
@@ -403,7 +525,7 @@ export const ciApi = {
     if (opts.branch) q.set('branch', opts.branch)
     if (opts.workflow) q.set('workflow', String(opts.workflow))
     if (opts.page && opts.page > 1) q.set('page', String(opts.page))
-    return api<{ runs: WorkflowRun[]; total: number }>(`${base(id)}/ci/runs?${q}`)
+    return api<{ runs: WorkflowRun[]; total: number; provider?: string; ci_unavailable?: boolean; ci_reason?: string }>(`${base(id)}/ci/runs?${q}`)
   },
   commits: (id: string) => api<Record<string, CommitCI>>(`${base(id)}/ci/commits`),
   jobs: (id: string, runId: number) => api<Job[]>(`${base(id)}/ci/runs/${runId}/jobs`),
@@ -452,6 +574,8 @@ export interface Script {
   dir: string
   command: string
   long: boolean
+  pinned?: boolean
+  has_env?: boolean
 }
 
 /** A way to run the project as a local service: build, then start (项目 › 本机运行). */
@@ -463,9 +587,17 @@ export interface RunTarget {
   note?: string
 }
 
+export interface ScriptEnvVar {
+  key: string
+  value: string
+}
+
 export interface CustomScript {
   name: string
   command: string
+  dir?: string
+  pinned?: boolean
+  env?: ScriptEnvVar[]
 }
 
 export interface ScriptRun {
@@ -517,12 +649,75 @@ export interface ReleasePlan {
   remote: string
   tag_workflows: string[]
   github: boolean
+  provider?: string
+  provider_label?: string
+  can_release?: boolean
 }
 
 export const releaseApi = {
   plan: (id: string) => api<ReleasePlan>(`${base(id)}/release`),
-  create: (id: string, body: { version: string; notes: string; push: boolean; github_release: boolean; draft: boolean; prerelease: boolean }) =>
-    api<{ ok?: boolean; error?: string; steps: string[]; tag: string; release_url?: string }>(`${base(id)}/release`, { method: 'POST', body: JSON.stringify(body) }),
+  create: (
+    id: string,
+    body: { version: string; notes: string; push: boolean; github_release: boolean; create_release?: boolean; draft: boolean; prerelease: boolean },
+  ) => api<{ ok?: boolean; error?: string; steps: string[]; tag: string; release_url?: string }>(`${base(id)}/release`, { method: 'POST', body: JSON.stringify(body) }),
+}
+
+export interface PlatformCapabilities {
+  provider: string
+  provider_label: string
+  repo_path: string
+  web_url: string
+  authed: boolean
+  account_name?: string
+  releases: boolean
+  pull_requests: boolean
+  issues: boolean
+  ci: boolean
+  ci_dispatch: boolean
+  ci_workflow_gen: boolean
+}
+
+export interface RemotePR {
+  number: number
+  title: string
+  state: 'open' | 'closed' | 'merged'
+  draft?: boolean
+  source_branch: string
+  target_branch: string
+  author: string
+  comments: number
+  web_url: string
+  updated_at: string
+}
+
+export interface RemoteIssue {
+  number: number
+  title: string
+  body?: string
+  state: 'open' | 'closed'
+  labels: string[]
+  author: string
+  comments: number
+  web_url: string
+  updated_at: string
+  imported?: boolean
+}
+
+export const collabApi = {
+  capabilities: (id: string) => api<PlatformCapabilities>(`${base(id)}/remote/capabilities`),
+  prs: (id: string, state: 'open' | 'closed' | 'all' = 'open') =>
+    api<{ provider: string; provider_label: string; prs: RemotePR[] }>(`${base(id)}/collab/prs?state=${state}`),
+  checkoutPR: (id: string, num: number, auto_stash = false) =>
+    api<{ ok: boolean; branch: string; stashed?: boolean; status?: GitStatus; project: HubProject }>(`${base(id)}/collab/prs/${num}/checkout`, {
+      method: 'POST',
+      body: JSON.stringify({ auto_stash }),
+    }),
+  closePR: (id: string, num: number) => api<{ ok: boolean }>(`${base(id)}/collab/prs/${num}/close`, { method: 'POST' }),
+  issues: (id: string, state: 'open' | 'closed' | 'all' = 'open') =>
+    api<{ provider: string; provider_label: string; issues: RemoteIssue[] }>(`${base(id)}/collab/issues?state=${state}`),
+  closeIssue: (id: string, num: number) => api<{ ok: boolean }>(`${base(id)}/collab/issues/${num}/close`, { method: 'POST' }),
+  importIssue: (id: string, num: number, body: { title: string; body?: string; web_url: string }) =>
+    api<{ task: Task; existed: boolean }>(`${base(id)}/collab/issues/${num}/import-task`, { method: 'POST', body: JSON.stringify(body) }),
 }
 
 // eslint-disable-next-line no-control-regex

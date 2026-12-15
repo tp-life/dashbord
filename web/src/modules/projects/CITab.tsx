@@ -41,6 +41,7 @@ import {
 } from './api'
 import { startPolling } from '../../hooks/usePolling'
 import { copyText, COPY_FAILED } from '../../ui/clipboard'
+import { AIDiagnosePanel, AIDiagnoseTrigger, useAIDiagnose } from './AIDiagnoseBox'
 
 // ---------------------------------------------------------------- shared bits
 
@@ -117,14 +118,18 @@ export function CITab({ project, focusRun }: { project: HubProject; onChanged: (
   }, [loadLocal, loadStatus])
   useSettingsChanged('git', loadStatus)
   const repo = local?.repo.github_repo || ''
-  const authed = !!status?.source
+  const provider = local?.provider || (repo ? 'github' : '')
+  const providerLabel = local?.provider_label || (provider === 'github' ? 'GitHub' : '')
+  const isGitHub = !provider || provider === 'github'
+  const remoteRepoPath = local?.repo_path || repo
+  const authed = isGitHub ? !!status?.source : !!local?.authed
   useEffect(() => {
-    if (!repo || !authed) return setRemote(null)
+    if (!isGitHub || !repo || !authed) return setRemote(null)
     ciApi.workflows(project.id).then(
       (r) => setRemote(r.workflows),
       () => setRemote(null),
     )
-  }, [project.id, repo, authed, local])
+  }, [project.id, isGitHub, repo, authed, local])
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useLiveEvent((m) => {
     if (m.type !== 'projects.changed') return
@@ -132,8 +137,17 @@ export function CITab({ project, focusRun }: { project: HubProject; onChanged: (
     timer.current = setTimeout(loadLocal, 800) // workflow files may have changed
   })
 
-  const canRun = !!repo && authed
+  const canRun = !!remoteRepoPath && authed
   const remoteByPath = new Map((remote || []).map((w) => [w.path, w]))
+  const triggerGitLab = async () => {
+    try {
+      const ref = project.git?.branch || project.default_branch || 'main'
+      await ciApi.dispatch(project.id, '.gitlab-ci.yml', ref, {})
+      notify(`已触发 GitLab Pipeline（${ref}）`)
+    } catch (e: any) {
+      notify('触发失败：' + e.message, true)
+    }
+  }
 
   return (
     <div className="space-y-5">
@@ -155,30 +169,41 @@ export function CITab({ project, focusRun }: { project: HubProject; onChanged: (
                 <span className="text-muted">没有配置远端</span>
               )}
             </span>
-            <span className="text-muted">GitHub 仓库</span>
+            <span className="text-muted">{providerLabel || 'GitHub'} 仓库</span>
             <span className="flex min-w-0 flex-wrap items-center gap-2">
-              {repo ? (
+              {remoteRepoPath ? (
                 <>
-                  <a className="font-mono text-tone-info hover:underline" href={`https://github.com/${repo}/actions`} target="_blank" rel="noreferrer">
-                    {repo}
+                  <a
+                    className="font-mono text-tone-info hover:underline"
+                    href={local.web_url ? (provider === 'gitlab' ? `${local.web_url}/-/pipelines` : `${local.web_url}/actions`) : `https://github.com/${remoteRepoPath}/actions`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {remoteRepoPath}
                   </a>
-                  <span className="text-[12px] text-muted">{local.manual ? '手动填写' : '从 git 远端识别'}</span>
+                  <span className="text-[12px] text-muted">{isGitHub ? (local.manual ? '手动填写' : '从 git 远端识别') : `${providerLabel} 平台`}</span>
                 </>
               ) : (
                 <ManualRepo projectId={project.id} onSaved={loadLocal} />
               )}
             </span>
-            <span className="text-muted">GitHub 账号</span>
+            <span className="text-muted">{providerLabel || 'GitHub'} 账号</span>
             <span className="flex flex-wrap items-center gap-2">
-              {status === null ? (
-                <span className="text-muted">检查中…</span>
+              {isGitHub ? (
+                status === null ? (
+                  <span className="text-muted">检查中…</span>
+                ) : authed ? (
+                  <span>
+                    {status.user ? `@${status.user}` : '已配置'}
+                    <span className="text-muted">（{status.source === 'gh' ? 'gh CLI' : 'Token'}）</span>
+                  </span>
+                ) : (
+                  <span className="text-tone-warn">未登录（查看运行记录与手动运行需要）</span>
+                )
               ) : authed ? (
-                <span>
-                  {status.user ? `@${status.user}` : '已配置'}
-                  <span className="text-muted">（{status.source === 'gh' ? 'gh CLI' : 'Token'}）</span>
-                </span>
+                <span>{local.account_name || '已配置 Token'}</span>
               ) : (
-                <span className="text-tone-warn">未登录（查看运行记录与手动运行需要）</span>
+                <span className="text-tone-warn">未配置 Token（请在面板设置 › Git 账号配置）</span>
               )}
               <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={() => openPanelSettings('git')}>
                 <KeyRound className="h-3.5 w-3.5" /> 前往面板设置
@@ -188,6 +213,7 @@ export function CITab({ project, focusRun }: { project: HubProject; onChanged: (
         )}
       </Card>
 
+      {isGitHub ? (
       <Card
         flush
         title="Workflows"
@@ -299,14 +325,33 @@ export function CITab({ project, focusRun }: { project: HubProject; onChanged: (
           })
         )}
       </Card>
+      ) : provider === 'gitlab' ? (
+        <Card
+          title="GitLab CI"
+          description="读取本地 .gitlab-ci.yml 并对接 GitLab Pipelines"
+          actions={
+            authed ? (
+              <button type="button" className="ui-btn h-8" onClick={() => void triggerGitLab()}>
+                <Play className="h-3.5 w-3.5" /> 触发 Pipeline
+              </button>
+            ) : undefined
+          }
+        >
+          <div className="text-[13px] text-muted">
+            {local?.workflows.length ? '已检测到本地 .gitlab-ci.yml，下方可直接查看 Pipelines、Jobs、日志与重试/取消。' : '本地目录未检测到 .gitlab-ci.yml（仍可查看远端 Pipelines 运行记录）。'}
+          </div>
+        </Card>
+      ) : null}
 
-      {repo &&
-        (status && !authed ? (
+      {remoteRepoPath &&
+        (!authed ? (
           <Notice tone="warn" action={<button type="button" className="ui-btn h-7 px-2 text-[12px]" onClick={() => openPanelSettings('git')}>前往面板设置 →</button>}>
-            查看运行记录需要 GitHub 凭据：在终端执行 <code className="font-mono">gh auth login</code>（推荐），或在全局「面板设置 → GitHub 与 Git 账号」中填写 Personal Access Token。
+            {isGitHub
+              ? <>查看运行记录需要 GitHub 凭据：在终端执行 <code className="font-mono">gh auth login</code>（推荐），或在全局「面板设置 → GitHub 与 Git 账号」中填写 Personal Access Token。</>
+              : `查看 ${providerLabel} CI 运行记录需要配置对应平台账号的 Access Token。`}
           </Notice>
         ) : (
-          authed && <Runs project={project} focusRun={focusRun} />
+          <Runs project={project} focusRun={focusRun} />
         ))}
 
       {gen && (
@@ -366,6 +411,7 @@ function Runs({ project, focusRun }: { project: HubProject; focusRun?: number | 
   const { notify, confirm } = useShell()
   const [scope, setScope] = useState<'all' | 'branch'>('all')
   const [runs, setRuns] = useState<WorkflowRun[] | null>(null)
+  const [unavailable, setUnavailable] = useState('')
   const [error, setError] = useState('')
   const [open, setOpen] = useState<number | null>(focusRun ?? null)
   const [log, setLog] = useState<Job | null>(null)
@@ -375,6 +421,7 @@ function Runs({ project, focusRun }: { project: HubProject; focusRun?: number | 
     try {
       const res = await ciApi.runs(project.id, scope === 'branch' && branch ? { branch } : {})
       setRuns(res.runs)
+      setUnavailable(res.ci_unavailable ? res.ci_reason || '该平台实例未启用 CI Actions' : '')
       setError('')
     } catch (e: any) {
       setError(e.message)
@@ -435,6 +482,10 @@ function Runs({ project, focusRun }: { project: HubProject; focusRun?: number | 
       {error ? (
         <div className="p-4">
           <Notice tone="error">{error}</Notice>
+        </div>
+      ) : unavailable ? (
+        <div className="p-4">
+          <Notice tone="info">{unavailable}</Notice>
         </div>
       ) : runs === null ? (
         <div className="p-5 text-[13px] text-muted">加载中…</div>
@@ -547,6 +598,7 @@ const TS = /^\d{4}-\d\d-\d\dT[\d:.]+Z /
 
 function LogDialog({ projectId, job, onClose }: { projectId: string; job: Job; onClose: () => void }) {
   const [data, setData] = useState<{ log: string; truncated: boolean } | null>(null)
+  const diag = useAIDiagnose()
   const [error, setError] = useState('')
   const [onlyErrors, setOnlyErrors] = useState(false)
   const end = useRef<HTMLDivElement | null>(null)
@@ -571,12 +623,25 @@ function LogDialog({ projectId, job, onClose }: { projectId: string; job: Job; o
           <label className="mr-auto flex items-center gap-2 text-[12.5px] text-muted">
             <input type="checkbox" checked={onlyErrors} onChange={(e) => setOnlyErrors(e.target.checked)} /> 只看包含 error / fail 的行
           </label>
+          {data && (
+            <AIDiagnoseTrigger
+              projectId={projectId}
+              payload={{ source: 'ci', job_id: job.id, title: job.name, log_tail: data.log }}
+              onStart={(u, b) => void diag.start(u, b)}
+              busy={diag.busy}
+            />
+          )}
           <a className="ui-btn" href={job.html_url} target="_blank" rel="noreferrer">
             <ExternalLink className="h-3.5 w-3.5" /> 在 GitHub 打开
           </a>
         </>
       }
     >
+      {diag.open && (
+        <div className="mb-3">
+          <AIDiagnosePanel open={diag.open} busy={diag.busy} text={diag.text} err={diag.err} onClose={diag.close} />
+        </div>
+      )}
       {error ? (
         <Notice tone="error">{error}</Notice>
       ) : !data ? (

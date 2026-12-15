@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Loader2, MonitorPlay, Pencil, Play, Plus, RefreshCw, Square, Terminal, Trash2 } from 'lucide-react'
+import { Copy, Download, Eye, EyeOff, KeyRound, Loader2, MonitorPlay, Pencil, Pin, Play, Plus, RefreshCw, Square, Terminal, Trash2 } from 'lucide-react'
 import { useShell } from '../../shell/context'
 import { CAP, useCapability } from '../../shell/features'
 import { useLiveEvent } from '../../shell/live'
+import { copyText, COPY_FAILED } from '../../ui/clipboard'
 import { Dialog } from '../../ui/forms'
 import { Card, EmptyState, Notice, Tag } from '../../ui/kit'
 import { StateIcon } from './CITab'
+import { AIDiagnosePanel, AIDiagnoseTrigger, useAIDiagnose } from './AIDiagnoseBox'
 import { fmtDuration, relTime, scriptsApi, stripAnsi, type CustomScript, type HubProject, type Script, type ScriptRun } from './api'
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -146,9 +148,14 @@ export function ScriptsTab({
                       <span className="flex items-center gap-2">
                         {last ? <StateIcon state={runState(last.status)} className="h-3.5 w-3.5" /> : <span className="w-3.5" />}
                         <span className="truncate text-[13px] text-ink">{s.name}</span>
+                        {s.pinned && <Pin className="h-3 w-3 shrink-0 text-tone-warn" aria-label="已置顶到概览" />}
+                        {s.has_env && <Tag title="已配置命令环境变量">ENV</Tag>}
                         {s.long && <Tag title="通常会一直运行，需要手动停止">常驻</Tag>}
                       </span>
-                      <span className="block truncate pl-[22px] font-mono text-[11px] text-muted-soft">{s.command}</span>
+                      <span className="block truncate pl-[22px] font-mono text-[11px] text-muted-soft">
+                        {s.source === 'custom' && s.dir && s.dir !== '.' ? `${s.dir}/ · ` : ''}
+                        {s.command}
+                      </span>
                     </button>
                     {onRunLocal && (
                       <button
@@ -201,7 +208,7 @@ export function ScriptsTab({
           </div>
         )}
         {selected && runs.some((r) => r.id === selected) ? (
-          <RunOutput key={selected} runId={selected} onStop={stop} onFinished={load} />
+          <RunOutput key={selected} projectId={project.id} runId={selected} onStop={stop} onFinished={load} />
         ) : (
           <div className="rounded-md border border-dashed border-hairline p-8 text-center text-[13px] text-muted">
             运行一个命令后在这里查看输出。运行记录只保存在内存里（每个项目最近 10 次），重启 Dashbord 后清空。
@@ -224,7 +231,9 @@ export function ScriptsTab({
   )
 }
 
-function RunOutput({ runId, onStop, onFinished }: { runId: string; onStop: (id: string) => void; onFinished: () => void }) {
+function RunOutput({ projectId, runId, onStop, onFinished }: { projectId: string; runId: string; onStop: (id: string) => void; onFinished: () => void }) {
+  const { notify } = useShell()
+  const diag = useAIDiagnose()
   const [run, setRun] = useState<ScriptRun | null>(null)
   const [text, setText] = useState('')
   const [trunc, setTrunc] = useState(false)
@@ -275,6 +284,40 @@ function RunOutput({ runId, onStop, onFinished }: { runId: string; onStop: (id: 
           {run.command}
         </span>
         <span className="font-mono text-[11.5px] text-muted">{fmtDuration(run.started_at, run.finished_at)}</span>
+        {run.status === 'error' && (
+          <AIDiagnoseTrigger
+            projectId={projectId}
+            payload={{ source: 'script', run_id: run.id, title: run.name, command: run.command, log_tail: text }}
+            onStart={(u, b) => void diag.start(u, b)}
+            busy={diag.busy}
+          />
+        )}
+        <button
+          type="button"
+          className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]"
+          title="复制输出"
+          disabled={!text}
+          onClick={() => void copyText(text).then((ok) => notify(ok ? '已复制输出' : COPY_FAILED, !ok))}
+        >
+          <Copy className="h-3 w-3" />
+        </button>
+        <button
+          type="button"
+          className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]"
+          title="下载日志"
+          disabled={!text}
+          onClick={() => {
+            const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
+            const url = URL.createObjectURL(blob)
+            const a = document.createElement('a')
+            a.href = url
+            a.download = `${run.name.replace(/[^\w.-]+/g, '_')}.log`
+            a.click()
+            URL.revokeObjectURL(url)
+          }}
+        >
+          <Download className="h-3 w-3" />
+        </button>
         {run.status === 'running' && (
           <button type="button" className="ui-btn h-7 px-2 text-[12px]" onClick={() => onStop(run.id)}>
             <Square className="h-3 w-3" /> 停止
@@ -292,12 +335,19 @@ function RunOutput({ runId, onStop, onFinished }: { runId: string; onStop: (id: 
         {trunc && <div className="mb-2 text-[#d29922]">…前面的输出过长，只保留最后 1 MB</div>}
         <pre className="whitespace-pre-wrap break-all">{text}</pre>
       </div>
+      {diag.open && (
+        <div className="border-t border-hairline p-3">
+          <AIDiagnosePanel open={diag.open} busy={diag.busy} text={diag.text} err={diag.err} onClose={diag.close} />
+        </div>
+      )}
     </div>
   )
 }
 
 function CustomDialog({ projectId, initial, onClose, onSaved }: { projectId: string; initial: CustomScript[]; onClose: () => void; onSaved: () => void }) {
-  const [list, setList] = useState<CustomScript[]>(initial.length ? initial : [{ name: '', command: '' }])
+  const [list, setList] = useState<CustomScript[]>(initial.length ? initial.map((s) => ({ ...s, env: s.env ? s.env.map((e) => ({ ...e })) : [] })) : [{ name: '', command: '', dir: '', pinned: false, env: [] }])
+  const [openEnv, setOpenEnv] = useState<Record<number, boolean>>({})
+  const [showVals, setShowVals] = useState<Record<string, boolean>>({})
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const set = (i: number, patch: Partial<CustomScript>) => setList(list.map((s, j) => (j === i ? { ...s, ...patch } : s)))
@@ -307,7 +357,15 @@ function CustomDialog({ projectId, initial, onClose, onSaved }: { projectId: str
     try {
       await scriptsApi.saveCustom(
         projectId,
-        list.filter((s) => s.name.trim() || s.command.trim()),
+        list
+          .filter((s) => s.name.trim() || s.command.trim())
+          .map((s) => ({
+            name: s.name.trim(),
+            command: s.command.trim(),
+            dir: (s.dir || '').trim() || undefined,
+            pinned: !!s.pinned || undefined,
+            env: (s.env || []).filter((e) => e.key.trim()).map((e) => ({ key: e.key.trim(), value: e.value })),
+          })),
       )
       onSaved()
     } catch (e: any) {
@@ -319,13 +377,13 @@ function CustomDialog({ projectId, initial, onClose, onSaved }: { projectId: str
   return (
     <Dialog
       title="自定义命令"
-      description="在项目根目录用 bash -lc 执行（会加载登录 shell 的 PATH）。名称含 dev / serve / watch 的视为常驻命令。"
+      description="在项目目录（或指定子目录）用 bash -lc 执行。命令环境变量加密存储，多端同步受「同步凭据」开关保护。"
       onClose={onClose}
-      wide
+      wide="xl"
       footer={
         <>
-          <button type="button" className="ui-btn mr-auto" onClick={() => setList([...list, { name: '', command: '' }])}>
-            <Plus className="h-3.5 w-3.5" /> 添加一行
+          <button type="button" className="ui-btn mr-auto" onClick={() => setList([...list, { name: '', command: '', dir: '', pinned: false, env: [] }])}>
+            <Plus className="h-3.5 w-3.5" /> 添加命令
           </button>
           <button type="button" className="ui-btn" onClick={onClose}>
             取消
@@ -336,16 +394,93 @@ function CustomDialog({ projectId, initial, onClose, onSaved }: { projectId: str
         </>
       }
     >
-      <div className="space-y-2">
-        {list.map((s, i) => (
-          <div key={i} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
-            <input className="ui-input min-w-[120px] flex-1 sm:w-40 sm:flex-none" placeholder="名称，如 deploy" value={s.name} onChange={(e) => set(i, { name: e.target.value })} />
-            <input className="ui-input min-w-[160px] flex-1 font-mono" placeholder="命令，如 ./scripts/deploy.sh staging" value={s.command} onChange={(e) => set(i, { command: e.target.value })} />
-            <button type="button" className="ui-btn ui-btn-ghost h-8 px-2" onClick={() => setList(list.filter((_, j) => j !== i))} title="删除">
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ))}
+      <div className="space-y-3">
+        {list.map((s, i) => {
+          const envs = s.env || []
+          const envOpen = !!openEnv[i] || envs.length > 0
+          return (
+            <div key={i} className="space-y-2 rounded-lg border border-hairline-soft bg-surface/50 p-3">
+              <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                <input className="ui-input min-w-[120px] flex-1 sm:w-36 sm:flex-none" placeholder="名称，如 deploy" value={s.name} onChange={(e) => set(i, { name: e.target.value })} />
+                <input className="ui-input min-w-[160px] flex-1 font-mono text-[12.5px]" placeholder="命令，如 ./scripts/deploy.sh" value={s.command} onChange={(e) => set(i, { command: e.target.value })} />
+                <input className="ui-input min-w-[90px] sm:w-28 sm:flex-none font-mono text-[12px]" placeholder="子目录（可选）" value={s.dir || ''} onChange={(e) => set(i, { dir: e.target.value })} title="相对项目根目录的子目录，如 web" />
+                <button
+                  type="button"
+                  className={`ui-btn h-8 px-2 text-[12px] ${s.pinned ? 'border-tone-warn-line bg-tone-warn-soft/60 text-tone-warn' : 'ui-btn-ghost'}`}
+                  title="置顶到项目概览页快捷运行"
+                  onClick={() => set(i, { pinned: !s.pinned })}
+                >
+                  <Pin className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  className="ui-btn ui-btn-ghost h-8 px-2 text-[12px]"
+                  title="配置命令环境变量"
+                  onClick={() => {
+                    setOpenEnv((cur) => ({ ...cur, [i]: !cur[i] }))
+                    if (!envOpen && envs.length === 0) set(i, { env: [{ key: '', value: '' }] })
+                  }}
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  {envs.length > 0 && <span className="font-mono text-[11px]">{envs.length}</span>}
+                </button>
+                <button type="button" className="ui-btn ui-btn-ghost h-8 px-2" onClick={() => setList(list.filter((_, j) => j !== i))} title="删除">
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {envOpen && (
+                <div className="space-y-1.5 border-t border-hairline-soft pt-2">
+                  <div className="flex items-center justify-between text-[11.5px] text-muted">
+                    <span>环境变量（同步受「同步凭据」开关控制）</span>
+                    <button
+                      type="button"
+                      className="text-primary hover:underline"
+                      onClick={() => set(i, { env: [...envs, { key: '', value: '' }] })}
+                    >
+                      + 添加变量
+                    </button>
+                  </div>
+                  {envs.map((ev, ei) => {
+                    const k = `${i}:${ei}`
+                    return (
+                      <div key={ei} className="flex items-center gap-2">
+                        <input
+                          className="ui-input h-7 w-40 font-mono text-[12px]"
+                          placeholder="KEY"
+                          value={ev.key}
+                          onChange={(e) => set(i, { env: envs.map((x, j) => (j === ei ? { ...x, key: e.target.value } : x)) })}
+                        />
+                        <input
+                          type={showVals[k] ? 'text' : 'password'}
+                          className="ui-input h-7 flex-1 font-mono text-[12px]"
+                          placeholder="VALUE"
+                          value={ev.value}
+                          onChange={(e) => set(i, { env: envs.map((x, j) => (j === ei ? { ...x, value: e.target.value } : x)) })}
+                        />
+                        <button
+                          type="button"
+                          className="ui-btn ui-btn-ghost h-7 px-1.5"
+                          onClick={() => setShowVals((v) => ({ ...v, [k]: !v[k] }))}
+                          title={showVals[k] ? '隐藏值' : '显示值'}
+                        >
+                          {showVals[k] ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          className="ui-btn ui-btn-ghost h-7 px-1.5"
+                          onClick={() => set(i, { env: envs.filter((_, j) => j !== ei) })}
+                          title="删除变量"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )
+        })}
       </div>
       {err && <div className="text-[12px] text-tone-error">{err}</div>}
     </Dialog>

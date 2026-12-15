@@ -41,17 +41,39 @@ func (g *GitSnapshot) Dirty() bool { return g != nil && (g.Changed+g.Untracked+g
 
 // ProjectMeta is the editable project-hub metadata. Nil fields are left unchanged.
 type ProjectMeta struct {
-	Kind          *string   `json:"kind,omitempty"`
-	LocalDir      *string   `json:"local_dir,omitempty"`
-	RepoRemote    *string   `json:"repo_remote,omitempty"`
-	GithubRepo    *string   `json:"github_repo,omitempty"`
-	DefaultBranch *string   `json:"default_branch,omitempty"`
-	GitAccountID  *string   `json:"git_account_id,omitempty"`
-	Tags          *[]string `json:"tags,omitempty"`
-	NoteID        *string   `json:"note_id,omitempty"`
-	Archived      *bool     `json:"archived,omitempty"`
-	Description   *string   `json:"description,omitempty"`
-	Name          *string   `json:"name,omitempty"`
+	Kind          *string        `json:"kind,omitempty"`
+	LocalDir      *string        `json:"local_dir,omitempty"`
+	RepoRemote    *string        `json:"repo_remote,omitempty"`
+	GithubRepo    *string        `json:"github_repo,omitempty"`
+	DefaultBranch *string        `json:"default_branch,omitempty"`
+	GitAccountID  *string        `json:"git_account_id,omitempty"`
+	Tags          *[]string      `json:"tags,omitempty"`
+	NoteID        *string        `json:"note_id,omitempty"`
+	Archived      *bool          `json:"archived,omitempty"`
+	Pinned        *bool          `json:"pinned,omitempty"`
+	Links         *[]ProjectLink `json:"links,omitempty"`
+	Description   *string        `json:"description,omitempty"`
+	Name          *string        `json:"name,omitempty"`
+}
+
+func normalizeProjectLinks(in []ProjectLink) []ProjectLink {
+	out := make([]ProjectLink, 0, len(in))
+	for _, l := range in {
+		u := strings.TrimSpace(l.URL)
+		if u == "" {
+			continue
+		}
+		lower := strings.ToLower(u)
+		if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+			u = "https://" + u
+		}
+		label := strings.TrimSpace(l.Label)
+		if label == "" {
+			label = u
+		}
+		out = append(out, ProjectLink{Label: label, URL: u})
+	}
+	return out
 }
 
 // UpdateProjectMeta applies the non-nil fields of m.
@@ -106,6 +128,14 @@ func (s *Store) UpdateProjectMeta(id string, m ProjectMeta) (*Project, error) {
 	if m.Archived != nil {
 		add("archived", *m.Archived)
 	}
+	if m.Pinned != nil {
+		add("pinned", boolToInt(*m.Pinned))
+	}
+	if m.Links != nil {
+		links := normalizeProjectLinks(*m.Links)
+		raw, _ := json.Marshal(links)
+		add("links_json", string(raw))
+	}
 	if m.Description != nil {
 		add("description", *m.Description)
 	}
@@ -117,7 +147,7 @@ func (s *Store) UpdateProjectMeta(id string, m ProjectMeta) (*Project, error) {
 	}
 	syncFieldChanged := m.Kind != nil || m.RepoRemote != nil || m.GithubRepo != nil ||
 		m.DefaultBranch != nil || m.GitAccountID != nil || m.Tags != nil ||
-		m.NoteID != nil || m.Archived != nil || m.Description != nil ||
+		m.NoteID != nil || m.Archived != nil || m.Pinned != nil || m.Links != nil || m.Description != nil ||
 		(m.Name != nil && strings.TrimSpace(*m.Name) != "")
 	add("updated_at", time.Now().UTC())
 	args = append(args, id)
@@ -229,6 +259,8 @@ type ProjectSyncRow struct {
 	Tags                []string          `json:"tags"`
 	NoteID              string            `json:"note_id"`
 	Archived            bool              `json:"archived"`
+	Pinned              bool              `json:"pinned"`
+	Links               []ProjectLink     `json:"links"`
 	Scripts             []ProjectScript   `json:"scripts"`
 	CreatedAt           time.Time         `json:"created_at"`
 }
@@ -236,16 +268,16 @@ type ProjectSyncRow struct {
 const projectSyncCols = `id, name, slug, service_type, description, build_command,
 	artifact_mappings_json, ignore_patterns_json, default_remote_dir, default_exec_start,
 	post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at,
-	kind, repo_remote, github_repo, default_branch, git_account_id, tags_json, note_id, archived, scripts_json`
+	kind, repo_remote, github_repo, default_branch, git_account_id, tags_json, note_id, archived, pinned, links_json, scripts_json`
 
 func (s *Store) scanProjectSyncRow(sc scanner) (*ProjectSyncRow, error) {
 	var r ProjectSyncRow
-	var mappingsJSON, ignoresJSON, envJSON, dockerJSON, tagsJSON, scriptsJSON string
+	var mappingsJSON, ignoresJSON, envJSON, dockerJSON, tagsJSON, linksJSON, scriptsJSON string
 	err := sc.Scan(
 		&r.ID, &r.Name, &r.Slug, &r.ServiceType, &r.Description, &r.BuildCommand,
 		&mappingsJSON, &ignoresJSON, &r.DefaultRemoteDir, &r.DefaultExecStart,
 		&r.PostExtractCmd, &r.KeepReleases, &envJSON, &dockerJSON, &r.CreatedAt,
-		&r.Kind, &r.RepoRemote, &r.GithubRepo, &r.DefaultBranch, &r.GitAccountID, &tagsJSON, &r.NoteID, &r.Archived, &scriptsJSON,
+		&r.Kind, &r.RepoRemote, &r.GithubRepo, &r.DefaultBranch, &r.GitAccountID, &tagsJSON, &r.NoteID, &r.Archived, &r.Pinned, &linksJSON, &scriptsJSON,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -258,7 +290,8 @@ func (s *Store) scanProjectSyncRow(sc scanner) (*ProjectSyncRow, error) {
 	s.unmarshalProtectedJSON(envJSON, &r.DefaultEnvVars)
 	_ = json.Unmarshal([]byte(dockerJSON), &r.DefaultDockerConfig)
 	_ = json.Unmarshal([]byte(tagsJSON), &r.Tags)
-	_ = json.Unmarshal([]byte(scriptsJSON), &r.Scripts)
+	_ = json.Unmarshal([]byte(linksJSON), &r.Links)
+	s.unmarshalProtectedJSON(scriptsJSON, &r.Scripts)
 	if r.ArtifactMappings == nil {
 		r.ArtifactMappings = []ArtifactMapping{}
 	}
@@ -270,6 +303,9 @@ func (s *Store) scanProjectSyncRow(sc scanner) (*ProjectSyncRow, error) {
 	}
 	if r.Tags == nil {
 		r.Tags = []string{}
+	}
+	if r.Links == nil {
+		r.Links = []ProjectLink{}
 	}
 	if r.Scripts == nil {
 		r.Scripts = []ProjectScript{}
@@ -344,17 +380,32 @@ func (s *Store) SyncUpsertProject(r ProjectSyncRow, includeSecrets bool) (slugAd
 	if r.Tags == nil {
 		r.Tags = []string{}
 	}
+	r.Links = normalizeProjectLinks(r.Links)
 	if r.Scripts == nil {
 		r.Scripts = []ProjectScript{}
 	}
 	normalizeDockerConfig(&r.DefaultDockerConfig)
 
 	envVars := r.DefaultEnvVars
+	scripts := make([]ProjectScript, len(r.Scripts))
+	copy(scripts, r.Scripts)
 	if !includeSecrets {
 		if existing != nil {
 			envVars = existing.DefaultEnvVars
+			localScriptEnv := map[string][]EnvVar{}
+			for _, es := range existing.Scripts {
+				if len(es.Env) > 0 {
+					localScriptEnv[es.Name] = es.Env
+				}
+			}
+			for i := range scripts {
+				scripts[i].Env = localScriptEnv[scripts[i].Name]
+			}
 		} else {
 			envVars = []EnvVar{}
+			for i := range scripts {
+				scripts[i].Env = nil
+			}
 		}
 	}
 	if envVars == nil {
@@ -369,7 +420,11 @@ func (s *Store) SyncUpsertProject(r ProjectSyncRow, includeSecrets bool) (slugAd
 	}
 	dockerJSON, _ := json.Marshal(r.DefaultDockerConfig)
 	tagsJSON, _ := json.Marshal(r.Tags)
-	scriptsJSON, _ := json.Marshal(r.Scripts)
+	linksJSON, _ := json.Marshal(r.Links)
+	scriptsEnc, err := s.marshalEncryptedJSON(scripts)
+	if err != nil {
+		return false, err
+	}
 
 	now := time.Now().UTC()
 	if r.CreatedAt.IsZero() {
@@ -382,8 +437,8 @@ func (s *Store) SyncUpsertProject(r ProjectSyncRow, includeSecrets bool) (slugAd
 			artifact_mappings_json, ignore_patterns_json, default_remote_dir, default_exec_start,
 			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json,
 			created_at, updated_at, kind, repo_remote, github_repo, default_branch,
-			git_account_id, tags_json, note_id, archived, git_cache_json, scripts_json
-		) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
+			git_account_id, tags_json, note_id, archived, pinned, links_json, git_cache_json, scripts_json
+		) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, slug=excluded.slug, service_type=excluded.service_type,
 			description=excluded.description, build_command=excluded.build_command,
@@ -394,13 +449,14 @@ func (s *Store) SyncUpsertProject(r ProjectSyncRow, includeSecrets bool) (slugAd
 			updated_at=excluded.updated_at, kind=excluded.kind, repo_remote=excluded.repo_remote,
 			github_repo=excluded.github_repo, default_branch=excluded.default_branch,
 			git_account_id=excluded.git_account_id, tags_json=excluded.tags_json,
-			note_id=excluded.note_id, archived=excluded.archived, scripts_json=excluded.scripts_json
+			note_id=excluded.note_id, archived=excluded.archived, pinned=excluded.pinned,
+			links_json=excluded.links_json, scripts_json=excluded.scripts_json
 	`, r.ID, strings.TrimSpace(r.Name), slug, r.ServiceType, r.Description, r.BuildCommand,
 		string(mappingsJSON), string(ignoresJSON), strings.TrimSpace(r.DefaultRemoteDir), r.DefaultExecStart,
 		r.PostExtractCmd, r.KeepReleases, envEnc, string(dockerJSON),
 		r.CreatedAt.UTC(), now, r.Kind, strings.TrimSpace(r.RepoRemote), strings.Trim(strings.TrimSpace(r.GithubRepo), "/"),
 		strings.TrimSpace(r.DefaultBranch), strings.TrimSpace(r.GitAccountID), string(tagsJSON), strings.TrimSpace(r.NoteID),
-		boolToInt(r.Archived), string(scriptsJSON))
+		boolToInt(r.Archived), boolToInt(r.Pinned), string(linksJSON), scriptsEnc)
 	return slugAdjusted, err
 }
 
