@@ -2,7 +2,6 @@
 
 外部连接器是一个**独立运行的程序**，它自己托管数据和配置，并提供一份清单和一套原生 ES 模块界面。Dashbord 在你确认后，把这套界面注入到面板里，作为页面、工作台组件、右侧面板或命令使用。
 
-- 设计方案：`docs/plans/external-connector-ui.md`。
 - 类型声明：`sdk/dashbord-connector-sdk.d.ts`，由 `scripts/gen-plugin-sdk.sh` 生成。
 - 完整示例：`examples/connectors/task-shelf`，一个书签架，只用 Go 标准库，带 Bearer 认证和 SSE 实时刷新。
 - iframe 模式示例：`examples/connectors/live-board`，一个留言板，嵌入它自己的页面，用 WebSocket 实时刷新（§7）。
