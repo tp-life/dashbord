@@ -84,6 +84,8 @@ func renderer(codeTheme string) goldmark.Markdown {
 	return m
 }
 
+var noteAnchorRe = regexp.MustCompile(`(?s)<a href="#notes/[^"]*"[^>]*>(.*?)</a>`)
+
 // RenderBody converts Markdown to an HTML fragment, filling calendar blocks, event chips and
 // market snapshots from opt.
 func RenderBody(content string, opt PageOptions) (string, error) {
@@ -91,7 +93,9 @@ func RenderBody(content string, opt PageOptions) (string, error) {
 	if err := renderer(opt.CodeTheme).Convert([]byte(content), &buf); err != nil {
 		return "", err
 	}
-	out := fillSchedule(buf.String(), opt.Calendar, time.Now())
+	// Links to other notes only work inside the panel: keep their text.
+	out := noteAnchorRe.ReplaceAllString(buf.String(), "$1")
+	out = fillSchedule(out, opt.Calendar, time.Now())
 	out = fillMarket(out, opt.Market)
 	out = fillCollect(out, opt.Collect)
 	return fillWarnings(out, opt.Warnings, opt.HideWarnings), nil

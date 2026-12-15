@@ -13,6 +13,8 @@ import { LockDialog, LockScreen, useIdleLock, type LockDialogMode } from './Lock
 import { useCodeTheme, useNoteSettings } from './theme'
 import { renderMarkdown } from './markdown'
 import { appendTail, saveNote, saveNoteAndLeave, trackWrite, writesSettled, type SaveBase } from './save'
+import { Backlinks } from './noteLink'
+import { Outline } from './Outline'
 import { PublishDialog } from './PublishDialog'
 import { HistoryDrawer } from './HistoryDrawer'
 import { WarningBlockCard } from './warningRef'
@@ -254,6 +256,8 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const [iconOpen, setIconOpen] = useState(false)
   const [lockDialog, setLockDialog] = useState<LockDialogMode | null>(null)
   const [sourceVoiceOpen, setSourceVoiceOpen] = useState(false)
+  const frameRef = useRef<HTMLDivElement | null>(null)
+  const sheetRef = useRef<HTMLDivElement | null>(null)
   const sourceAreaRef = useRef<HTMLTextAreaElement | null>(null)
   const pending = useRef<NotePatch>({})
   /** The page `pending` belongs to (survives switching pages until it is sent). */
@@ -931,7 +935,10 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         </div>
       )}
 
+      <div ref={frameRef} className="relative">
+      {mode !== 'source' && <Outline frame={frameRef} sheet={sheetRef} rev={`${epoch}:${mode}`} />}
       <div
+        ref={sheetRef}
         data-theme={settings.theme}
         className={`note-sheet mx-auto rounded-xl border px-4 py-5 shadow-xs sm:px-12 sm:py-10 ${mode === 'source' ? 'max-w-none' : settings.width === 'wide' ? 'max-w-[1120px]' : 'max-w-[860px]'}`}
       >
@@ -1169,6 +1176,8 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             </div>
           </section>
         )}
+        {!isTrashed && <Backlinks noteId={note.id} />}
+      </div>
       </div>
 
       {lockDialog && (

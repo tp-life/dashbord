@@ -117,6 +117,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Get("/notes/{id}/revisions/{rid}", m.handleGetRevision)
 	r.Post("/notes/{id}/revisions/{rid}/restore", m.handleRestoreRevision)
 	r.Get("/notes/{id}/render", m.handleRender)
+	r.Get("/notes/{id}/backlinks", m.handleBacklinks)
 	r.Get("/notes/{id}/targets", m.handleTargets)
 	r.Post("/notes/{id}/targets", m.handleAddTarget)
 	r.Delete("/notes/{id}/targets/{tid}", m.handleDeleteTarget)
@@ -506,6 +507,16 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleBacklinks lists the notes linking to this one (titles and a line of context).
+func (m *Module) handleBacklinks(w http.ResponseWriter, r *http.Request) {
+	list, err := m.st.ListNoteBacklinks(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"backlinks": list})
+}
+
 func (m *Module) handleRender(w http.ResponseWriter, r *http.Request) {
 	n, err := m.st.GetNote(chi.URLParam(r, "id"))
 	if err != nil {
@@ -746,7 +757,7 @@ func (m *Module) publish(ctx context.Context, n *store.Note, key []byte, ids []s
 				data = html
 			} else {
 				// Plain Markdown: plugin snapshots become a readable summary (no base64 blobs).
-				data = []byte(PluginRefsToMarkdown(content))
+				data = []byte(store.StripNoteLinks(PluginRefsToMarkdown(content)))
 				if !strings.HasSuffix(string(data), "\n") {
 					data = append(data, '\n')
 				}

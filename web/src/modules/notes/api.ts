@@ -80,6 +80,15 @@ export interface GuardedPatch extends NotePatch {
   on_conflict?: 'snapshot'
 }
 
+/** A note linking to another one. */
+export interface NoteBacklink {
+  id: string
+  title: string
+  icon: string
+  context: string
+  updated_at: string
+}
+
 export type PublishFormat = 'md' | 'html'
 
 export interface PublishTarget {
@@ -215,6 +224,7 @@ export const notesApi = {
   remove: (id: string) => api<{ ok: boolean; deleted: number; batch_id: string; published_targets?: number }>(`/api/notes/${id}`, { method: 'DELETE' }),
   /** Adds Markdown to the end of a note (locked notes need this tab's unlock session). */
   append: (id: string, markdown: string) => api<Note>(`/api/notes/${id}/append`, { method: 'POST', headers: unlockHeaders(id), body: JSON.stringify({ markdown }) }),
+  backlinks: (id: string) => api<{ backlinks: NoteBacklink[] }>(`/api/notes/${id}/backlinks`).then((r) => r.backlinks),
   targets: (id: string) => api<{ targets: PublishTarget[] }>(`/api/notes/${id}/targets`).then((r) => r.targets),
   addTarget: (id: string, t: { host_id: string; remote_path: string; format: PublishFormat }) =>
     api<PublishTarget>(`/api/notes/${id}/targets`, {

@@ -117,6 +117,8 @@ function bulletItemNode(label: string, body = '') {
 }
 
 export function slashItems(extra: {
+  /** Opens the "[[" menu to link another note. */
+  linkNote?: (editor: Editor, range: Range) => void
   newSubPage?: (editor: Editor, range: Range) => void
   insertImage?: (editor: Editor, range: Range) => void
   insertImageLink?: (editor: Editor, range: Range) => void
@@ -496,6 +498,16 @@ export function slashItems(extra: {
       keywords: 'collect bookmark favorite sc shoucang 收藏 书签 摘抄 引用',
       group: '媒体与引用',
       run: extra.insertCollect,
+    })
+  if (extra.linkNote)
+    items.push({
+      id: 'notelink',
+      title: '链接到笔记',
+      hint: '搜索并插入其他笔记的链接（也可直接输入 [[ ）',
+      icon: Link2,
+      keywords: 'link note backlink lj sl bj 链接 双链 笔记 引用',
+      group: '媒体与引用',
+      run: extra.linkNote,
     })
   if (extra.newSubPage)
     items.push({

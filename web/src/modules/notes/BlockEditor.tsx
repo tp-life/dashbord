@@ -62,6 +62,7 @@ import { ArticlePickerPanel, type ArticleRefMode } from './articleRef'
 import { MarketBlock, MarketPickerPanel } from './marketRef'
 import { PluginBlock, PluginChip, PluginRefPicker, pluginSlashItems, type PluginRefPick } from './pluginRef'
 import { AssetPickerModal } from '../assets/AssetPickerModal'
+import { findNoteLinkMatch, followNoteLink, loadNoteIndex, noteLinkItems, refreshNoteIndex } from './noteLink'
 import { WarningBlock } from './warningRef'
 import { CollectBlock, CollectPickerPanel } from './collectRef'
 import { collectApi, openCollectItem } from '../collect/api'
@@ -515,6 +516,8 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
   const [shortcutsRect, setShortcutsRect] = useState<DOMRect | null>(null)
   const [linking, setLinking] = useState<string | null>(null)
   const [dateMenu, setDateMenu] = useState<SlashState | null>(null)
+  const [linkMenu, setLinkMenu] = useState<SlashState | null>(null)
+  const linkKeyHandler = useRef<((e: KeyboardEvent) => boolean) | null>(null)
   const dateKeyHandler = useRef<((e: KeyboardEvent) => boolean) | null>(null)
   const noteIdRef = useRef(noteId)
   noteIdRef.current = noteId
@@ -525,12 +528,14 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
   // Warm upcoming events cache so the "@" menu can filter events synchronously.
   useEffect(() => {
     void loadUpcomingEvents()
+    void loadNoteIndex()
   }, [])
   useLiveEvent((m) => {
     if (m.type === 'schedule.changed') {
       invalidateUpcomingEvents()
       void loadUpcomingEvents(true)
     }
+    if (m.type === 'notes.changed') refreshNoteIndex()
   })
 
   /** Uploads dropped/pasted/picked files (images, audio, or general attachments) and inserts them. */
@@ -701,6 +706,17 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
               },
             }),
         }),
+        SlashCommand.extend({ name: 'noteLinkMenu' }).configure({
+          char: '[[',
+          key: 'noteLinkMenu',
+          prefixes: null,
+          allowSpaces: true,
+          trackRecent: false,
+          findMatch: findNoteLinkMatch,
+          onState: setLinkMenu,
+          onKey: (e: KeyboardEvent) => linkKeyHandler.current?.(e) ?? false,
+          items: (q: string) => noteLinkItems(q, { noteId: () => noteIdRef.current, notify: (msg, err) => notifyRef.current(msg, err) }),
+        }),
         SlashCommand.configure({
           char: '/',
           key: 'slashCommand',
@@ -772,6 +788,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
                   e.chain().focus().deleteRange(r).run()
                   pickFiles({ multiple: true }).then((files) => files.length && insertFiles.current(e.view, files))
                 },
+                linkNote: (e: Editor, r: Range) => e.chain().focus().deleteRange(r).insertContent('[[').run(),
                 newSubPage: subPageRef.current
                   ? async (e: Editor, r: Range) => {
                       e.chain().focus().deleteRange(r).run()
@@ -846,8 +863,12 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
         // Ctrl/⌘-click opens links (plain clicks place the caret, as in Notion).
         handleClick: (_view, _pos, event) => {
           const a = (event.target as HTMLElement | null)?.closest?.('a')
-          if (!a || !(event.metaKey || event.ctrlKey)) return false
+          if (!a) return false
           const href = a.getAttribute('href') || ''
+          // Touch screens have no Ctrl/⌘: there a tap on a link to another note opens it.
+          const touch = window.matchMedia('(pointer: coarse)').matches
+          if (!(event.metaKey || event.ctrlKey) && !(touch && href.startsWith('#notes/'))) return false
+          if (followNoteLink(href)) return true
           if (href.startsWith('#')) window.location.hash = href
           else window.open(href, '_blank', 'noopener')
           return true
@@ -897,6 +918,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
     () => () => {
       setSlash(null)
       setDateMenu(null)
+      setLinkMenu(null)
       setPicker(null)
       setShortcutsRect(null)
     },
@@ -977,6 +999,7 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
       />
       {slash && <SlashMenu state={slash} keyHandler={keyHandler} />}
       {dateMenu && <SlashMenu state={dateMenu} keyHandler={dateKeyHandler} heading="日期与日程" width={310} />}
+      {linkMenu && <SlashMenu state={linkMenu} keyHandler={linkKeyHandler} heading="链接到笔记" width={310} />}
       {shortcutsRect && <ShortcutsPanel rect={shortcutsRect} onClose={() => setShortcutsRect(null)} />}
       {picker?.kind === 'date' && (
         <DatePickerPanel

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CalendarDays, ChevronRight, EyeOff, FilePlus2, FileText, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, Trash2, X } from 'lucide-react'
 import { readHash, writeHash } from '../../shell/hash'
 import { ShellLayout } from '../../shell/Layout'
@@ -47,6 +47,26 @@ function NoteIcon({ n, className = '' }: { n: Note; className?: string }) {
   ) : (
     <FileText className={`h-4 w-4 shrink-0 text-muted ${className}`} strokeWidth={1.8} />
   )
+}
+
+/** Marks every occurrence of q in text. */
+function Highlight({ text, q }: { text: string; q: string }) {
+  const parts: ReactNode[] = []
+  const hay = text.toLowerCase()
+  const needle = q.trim().toLowerCase()
+  if (!needle || hay.length !== text.length) return <>{text}</>
+  let at = 0
+  for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, at)) {
+    if (i > at) parts.push(text.slice(at, i))
+    parts.push(
+      <mark key={i} className="rounded-[2px] bg-primary-soft text-primary-ink">
+        {text.slice(i, i + needle.length)}
+      </mark>,
+    )
+    at = i + needle.length
+  }
+  parts.push(text.slice(at))
+  return <>{parts}</>
 }
 
 function TreeRow({
@@ -170,7 +190,26 @@ function NotesPanel({ notes, activeId, onCreate }: { notes: Note[] | null; activ
       {hits ? (
         <>
           <div className="ui-eyebrow px-2 pb-1 pt-2">搜索结果 · {hits.length}</div>
-          {hits.length === 0 ? <div className="px-2 text-[12px] text-muted-soft">没有匹配的笔记</div> : hits.map(row)}
+          {hits.length === 0 ? <div className="px-2 text-[12px] text-muted-soft">没有匹配的笔记</div> : hits.map((n) => (
+            <a
+              key={n.id}
+              href={`#notes/${n.id}`}
+              className={`block rounded-md px-2 py-1.5 text-[13px] ${n.id === activeId ? 'bg-surface-strong text-ink' : 'text-body hover:bg-surface-strong/60'}`}
+            >
+              <span className="flex items-center gap-1.5">
+                <NoteIcon n={n} />
+                <span className="truncate">
+                  <Highlight text={noteTitle(n)} q={q} />
+                </span>
+                {n.locked && <Lock className="h-3 w-3 shrink-0 text-muted-soft" aria-label="已加密" />}
+              </span>
+              {!n.locked && n.excerpt && (
+                <span className="mt-0.5 line-clamp-2 block pl-[22px] text-[11.5px] leading-snug text-muted">
+                  <Highlight text={n.excerpt} q={q} />
+                </span>
+              )}
+            </a>
+          ))}
         </>
       ) : notes === null ? (
         <div className="space-y-2 px-2 pt-2">

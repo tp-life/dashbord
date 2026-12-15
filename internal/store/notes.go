@@ -145,12 +145,16 @@ CREATE INDEX IF NOT EXISTS idx_note_revisions_note ON note_revisions(note_id, cr
 CREATE INDEX IF NOT EXISTS idx_notes_deleted ON notes(deleted_at);
 CREATE INDEX IF NOT EXISTS idx_notes_trash_batch ON notes(trash_batch);
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.migrateNoteLinks()
 }
 
 var (
 	mdNoiseRe  = regexp.MustCompile("(?m)^\\s{0,3}(#{1,6}\\s+|>\\s?|[-*+]\\s+(\\[[ xX]\\]\\s+)?|\\d+[.)]\\s+|```.*$|\\|)")
 	mdInlineRe = regexp.MustCompile("[*_`~]+|!?\\[([^\\]]*)\\]\\([^)]*\\)")
+	mdEscapeRe = regexp.MustCompile(`\\([\[\]()*_#>~|\\-])`)
 	spaceRe    = regexp.MustCompile(`\s+`)
 	htmlTagRe  = regexp.MustCompile(`</?[a-zA-Z][^>]*>`)
 )
@@ -158,9 +162,14 @@ var (
 // NoteExcerpt returns a short plain-text preview of Markdown content.
 func NoteExcerpt(md string) string {
 	if len(md) > 4000 {
-		md = md[:4000]
+		md = strings.ToValidUTF8(md[:4000], "")
 	}
-	t := htmlTagRe.ReplaceAllString(md, "")
+	return truncateRunes(plainMarkdown(md), excerptRunes)
+}
+
+// plainMarkdown strips Markdown and HTML markup and collapses whitespace.
+func plainMarkdown(md string) string {
+	t := htmlTagRe.ReplaceAllString(StripNoteLinks(md), "")
 	t = mdNoiseRe.ReplaceAllString(t, "")
 	t = mdInlineRe.ReplaceAllStringFunc(t, func(m string) string {
 		if sub := mdInlineRe.FindStringSubmatch(m); len(sub) > 1 && sub[1] != "" {
@@ -168,8 +177,7 @@ func NoteExcerpt(md string) string {
 		}
 		return ""
 	})
-	t = strings.TrimSpace(spaceRe.ReplaceAllString(t, " "))
-	return truncateRunes(t, excerptRunes)
+	return strings.TrimSpace(spaceRe.ReplaceAllString(mdEscapeRe.ReplaceAllString(t, "$1"), " "))
 }
 
 const noteCols = `id, COALESCE(parent_id, ''), title, icon, content, pinned, sort_order, ai_exclude, lock_iter > 0, deleted_at, COALESCE(trash_batch, ''), COALESCE(trash_device, ''), created_at, updated_at`
@@ -293,6 +301,7 @@ func (s *Store) SetNoteLocks(locks map[string]NoteLock) error {
 	ids := make([]string, 0, len(locks))
 	for id := range locks {
 		ids = append(ids, id)
+		s.rebuildNoteLinks(id, "")
 		s.RecordSyncChange(SyncModNotes, "note", id, false)
 	}
 	// Purge any pre-lock plaintext AI digests so locked note summaries do not linger in SQLite/sync.
@@ -335,7 +344,8 @@ func (s *Store) ClearNoteLocks(plains map[string]string) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	for id := range plains {
+	for id, content := range plains {
+		s.rebuildNoteLinks(id, content)
 		s.RecordSyncChange(SyncModNotes, "note", id, false)
 	}
 	return nil
@@ -416,7 +426,7 @@ func likeArg(q string) string {
 }
 
 // ListNotes returns every active (non-trashed) note (or those whose title/content contains q)
-// without Content but with an Excerpt, most recently updated first.
+// without Content but with an Excerpt (around the match when searching), most recently updated first.
 func (s *Store) ListNotes(q string) ([]Note, error) {
 	query := `SELECT ` + noteCols + ` FROM notes WHERE deleted_at IS NULL`
 	var args []any
@@ -436,7 +446,7 @@ func (s *Store) ListNotes(q string) ([]Note, error) {
 		if err != nil {
 			return nil, err
 		}
-		n.Excerpt = NoteExcerpt(n.Content)
+		n.Excerpt = NoteSearchSnippet(n.Content, q)
 		n.Content = ""
 		out = append(out, n)
 	}
@@ -524,6 +534,7 @@ func (s *Store) CreateNoteWithID(n Note) (*Note, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.rebuildNoteLinks(n.ID, n.Content)
 	s.RecordSyncChange(SyncModNotes, "note", n.ID, false)
 	return &n, nil
 }
@@ -614,6 +625,9 @@ func (s *Store) UpdateNote(id string, p NotePatch) (*Note, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if p.Content != nil {
+		s.rebuildNoteLinks(id, n.Content)
 	}
 	s.RecordSyncChange(SyncModNotes, "note", id, false)
 	needPurgeDigests := aiExcludeTurnedOn
@@ -860,6 +874,10 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 			deleted_at=excluded.deleted_at, trash_batch=excluded.trash_batch, trash_device=excluded.trash_device,
 			updated_at=excluded.updated_at
 	`, r.ID, nullID(parentID), r.Title, r.Icon, r.Content, r.Pinned, r.SortOrder, r.AIExclude, r.LockIter, saltArg, dataArg, lockAAD, delArg, r.TrashBatch, r.TrashDevice, r.CreatedAt.UTC(), r.UpdatedAt.UTC())
+	if err == nil {
+		// Local-only index; r.Content is empty for locked notes.
+		s.rebuildNoteLinks(r.ID, r.Content)
+	}
 	if err == nil && r.LockIter == 0 {
 		// Local-only regenerable index of data-collect embeds (never synced).
 		s.RebuildCollectNoteEmbeds(r.ID, r.Content)

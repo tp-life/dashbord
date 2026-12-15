@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronLeft, Loader2, Lock } from 'lucide-react'
 import { useShell } from '../shell/context'
 import { notesApi, noteTitle, type Note, type NotePatch } from '../modules/notes/api'
+import { Backlinks } from '../modules/notes/noteLink'
 import { enqueue, flush as flushOutbox, onOutboxResult, pendingNoteEdit, setNoteBase, useOutbox } from './outbox'
 import { goMobile } from './route'
 
@@ -165,6 +166,7 @@ export function NoteEditPage({ id }: { id: string }) {
                 }}
               />
             </Suspense>
+            <Backlinks noteId={note.id} />
           </div>
         </>
       )}
