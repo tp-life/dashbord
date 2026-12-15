@@ -737,8 +737,15 @@ func TestAllExamplePluginsInstall(t *testing.T) {
 			dir := filepath.Join(base, name)
 			files := map[string]string{}
 			if err := filepath.WalkDir(dir, func(p string, d os.DirEntry, werr error) error {
-				if werr != nil || d.IsDir() {
+				if werr != nil {
 					return werr
+				}
+				if d.IsDir() {
+					// Local build leftovers (gitignored), never part of a plugin package.
+					if d.Name() == "node_modules" || d.Name() == "release" {
+						return filepath.SkipDir
+					}
+					return nil
 				}
 				rel, err := filepath.Rel(dir, p)
 				if err != nil {
