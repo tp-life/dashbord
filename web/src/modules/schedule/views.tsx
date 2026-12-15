@@ -7,6 +7,7 @@ import { openNote } from '../notes/api'
 import { repeatText, type Occurrence } from './api'
 import { addDays, addMinutes, fmtDay, fmtTime, sameDay, startOfDay, startOfMonth, startOfWeek, toDateInput, fromInputs, WEEKDAY, isPastDay } from './dates'
 import { useDrag } from './drag'
+import { HolidayBadge, LunarText, useDayInfo } from './holidays'
 
 export interface ViewProps {
   anchor: Date
@@ -231,6 +232,7 @@ function EventChip({
 
 export function MonthView({ anchor, items, onOpen, onCreateAt, onToggleTodo, onMove }: ViewProps) {
   const { drag, begin, ghost } = useDayDrag(onMove)
+  const dayInfo = useDayInfo()
   const first = startOfWeek(startOfMonth(anchor))
   const days = Array.from({ length: 42 }, (_, i) => addDays(first, i))
   const today = new Date()
@@ -250,6 +252,7 @@ export function MonthView({ anchor, items, onOpen, onCreateAt, onToggleTodo, onM
           const list = onDay(items, d)
           const inMonth = d.getMonth() === anchor.getMonth()
           const isToday = sameDay(d, today)
+          const { lunar, holiday } = dayInfo(d)
           return (
             <div
               key={i}
@@ -261,7 +264,7 @@ export function MonthView({ anchor, items, onOpen, onCreateAt, onToggleTodo, onM
                 isToday ? 'bg-primary-soft/60 shadow-[inset_0_2px_0_var(--color-primary)]' : !inMonth ? 'bg-surface/60' : i % 7 >= 5 ? 'bg-[var(--cal-weekend-bg)]' : ''
               } ${drag ? (drag.to === toDateInput(d) ? 'ring-2 ring-inset ring-primary' : '') : 'hover:bg-surface'}`}
             >
-              <div className="mb-0.5 flex items-center justify-between px-1">
+              <div className={`mb-0.5 flex items-center gap-1 px-1 ${inMonth ? '' : 'opacity-60'}`}>
                 <span
                   className={`inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1 font-mono text-[12px] tabular-nums ${
                     isToday ? 'bg-primary font-semibold text-on-primary' : inMonth ? 'text-ink' : 'text-muted-soft'
@@ -269,7 +272,9 @@ export function MonthView({ anchor, items, onOpen, onCreateAt, onToggleTodo, onM
                 >
                   {d.getDate()}
                 </span>
-                {!isPastDay(d) && <span className="text-[11px] text-muted-soft opacity-0 group-hover:opacity-100">＋</span>}
+                <LunarText lunar={lunar} />
+                <HolidayBadge day={holiday} />
+                {!isPastDay(d) && <span className="ml-auto text-[11px] text-muted-soft opacity-0 group-hover:opacity-100">＋</span>}
               </div>
               <div className="space-y-px">
                 {list.slice(0, 3).map((o) => (
@@ -393,6 +398,7 @@ export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo, onMo
   const days = Array.from({ length: 7 }, (_, i) => addDays(first, i))
   const { drag: dayDrag, begin: beginDay, ghost } = useDayDrag(onMove)
   const [drag, startDrag] = useDrag<TimeDrag>()
+  const dayInfo = useDayInfo()
   const grid = useRef<HTMLDivElement | null>(null)
 
   /** Day column and minute of the day under the pointer. */
@@ -482,6 +488,7 @@ export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo, onMo
         <div />
         {days.map((d, i) => {
           const isToday = sameDay(d, now)
+          const { lunar, holiday } = dayInfo(d)
           return (
             <div key={i} className={`border-l border-hairline-soft px-2 py-2 text-center ${isToday ? 'bg-primary-soft/70' : ''}`}>
               <div className={`text-[11px] ${isToday ? 'font-medium text-primary-ink' : d.getDay() % 6 === 0 ? 'text-[var(--cal-weekend-text)]' : 'text-muted'}`}>周{WEEKDAY[d.getDay()]}</div>
@@ -490,6 +497,12 @@ export function WeekView({ anchor, items, onOpen, onCreateAt, onToggleTodo, onMo
               >
                 {d.getDate()}
               </div>
+              {(lunar || holiday) && (
+                <div className="flex items-center justify-center gap-1">
+                  <LunarText lunar={lunar} />
+                  <HolidayBadge day={holiday} />
+                </div>
+              )}
             </div>
           )
         })}
@@ -697,6 +710,7 @@ export function OccurrenceRow({ o, onOpen, onToggleTodo, showDay }: { o: Occurre
 }
 
 export function AgendaView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: ViewProps) {
+  const dayInfo = useDayInfo()
   const groups = useMemo(() => {
     const map = new Map<string, { day: Date; list: Occurrence[] }>()
     const from = startOfDay(anchor)
@@ -729,6 +743,8 @@ export function AgendaView({ anchor, items, onOpen, onCreateAt, onToggleTodo }: 
           <div className={`flex items-baseline gap-2 border-b border-hairline-soft px-4 py-2.5 ${sameDay(g.day, new Date()) ? 'bg-primary-soft/60' : ''}`}>
             <h3 className={`text-[13px] ${sameDay(g.day, new Date()) ? 'text-primary-ink' : ''}`}>{fmtDay(g.day)}</h3>
             {fmtDay(g.day).length <= 2 && <span className="text-[12px] text-muted">{`${g.day.getMonth() + 1}月${g.day.getDate()}日 周${WEEKDAY[g.day.getDay()]}`}</span>}
+            <LunarText lunar={dayInfo(g.day).lunar} />
+            <HolidayBadge day={dayInfo(g.day).holiday} />
             <span className="ml-auto font-mono text-[12px] text-muted-soft">{g.list.length}</span>
           </div>
           <div className="p-1">

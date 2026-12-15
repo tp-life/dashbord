@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	"dashbord/internal/holidays"
 	"dashbord/internal/store"
 )
 
@@ -23,6 +24,9 @@ func nth(r store.RepeatRule, s0 time.Time, n int) (time.Time, bool) {
 	case store.RepeatWeekdays:
 		t := s0.AddDate(0, 0, n)
 		return t, t.Weekday() != time.Saturday && t.Weekday() != time.Sunday
+	case store.RepeatWorkdays:
+		t := s0.AddDate(0, 0, n)
+		return t, holidays.IsWorkday(t)
 	case store.RepeatWeekly:
 		if byWeekday(r) {
 			return r.WeekdayStep(s0, n)
@@ -54,7 +58,7 @@ func firstStep(r store.RepeatRule, s0, from time.Time) int {
 	}
 	every := r.Step()
 	switch r.Repeat {
-	case store.RepeatDaily, store.RepeatWeekdays:
+	case store.RepeatDaily, store.RepeatWeekdays, store.RepeatWorkdays:
 		return max(days/every, 0)
 	case store.RepeatWeekly:
 		return max(days/(7*every), 0)

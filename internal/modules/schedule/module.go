@@ -92,6 +92,8 @@ func (m *Module) Mount(r chi.Router) {
 	r.Delete("/schedule/events/{id}", m.handleDelete)
 	r.Get("/schedule/settings", m.handleGetSettings)
 	r.Put("/schedule/settings", m.handleSaveSettings)
+	r.Get("/schedule/holidays", m.handleHolidays)
+	r.Post("/schedule/holidays/refresh", m.handleRefreshHolidays)
 	r.Post("/schedule/reminders/snooze", m.handleSnooze)
 	m.mountTodos(r)
 	m.mountPlanner(r)
@@ -113,6 +115,12 @@ func (m *Module) Start() {
 	m.mu.Lock()
 	m.lastCheck = m.st.ScheduleLastCheck() // zero on first run
 	m.mu.Unlock()
+	checked := m.loadHolidays()
+	m.plannerWG.Add(1)
+	go func() {
+		defer m.plannerWG.Done()
+		m.holidayLoop(pctx, checked)
+	}()
 	go func() {
 		defer close(done)
 		t := time.NewTicker(tickEvery)

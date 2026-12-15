@@ -111,6 +111,11 @@ CREATE TABLE IF NOT EXISTS hot_seen (
 	item_id TEXT PRIMARY KEY,
 	seen_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS schedule_holidays (
+	year       INTEGER PRIMARY KEY,
+	raw_json   TEXT NOT NULL DEFAULT '',
+	fetched_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS practice_content (
 	slug          TEXT PRIMARY KEY,
 	html          TEXT NOT NULL DEFAULT '',

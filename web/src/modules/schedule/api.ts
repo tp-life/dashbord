@@ -6,12 +6,13 @@ import type { Task } from '../projects/api'
 import { addDays, addMinutes, startOfDay } from './dates'
 import { allDayRemindTime } from './settings'
 
-export type Repeat = 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly'
+export type Repeat = 'none' | 'daily' | 'weekdays' | 'workdays' | 'weekly' | 'monthly' | 'yearly'
 
 export const REPEAT_LABEL: Record<Repeat, string> = {
   none: '不重复',
   daily: '每天',
-  weekdays: '每个工作日',
+  weekdays: '每周一至周五',
+  workdays: '法定工作日（含调休）',
   weekly: '每周',
   monthly: '每月',
   yearly: '每年',

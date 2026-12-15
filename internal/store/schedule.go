@@ -15,12 +15,13 @@ const (
 	RepeatNone     = "none"
 	RepeatDaily    = "daily"
 	RepeatWeekdays = "weekdays" // Monday to Friday
+	RepeatWorkdays = "workdays" // legal workdays of China: holidays off, make-up days on
 	RepeatWeekly   = "weekly"
 	RepeatMonthly  = "monthly"
 	RepeatYearly   = "yearly"
 )
 
-var validRepeat = map[string]bool{RepeatNone: true, RepeatDaily: true, RepeatWeekdays: true, RepeatWeekly: true, RepeatMonthly: true, RepeatYearly: true}
+var validRepeat = map[string]bool{RepeatNone: true, RepeatDaily: true, RepeatWeekdays: true, RepeatWorkdays: true, RepeatWeekly: true, RepeatMonthly: true, RepeatYearly: true}
 
 // NoReminder disables the reminder of an event.
 const NoReminder = -1

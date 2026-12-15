@@ -52,6 +52,8 @@ const (
 	TypeHostsChanged = "hosts.changed"
 	// TypePreferencesChanged is a live-only notice that global preferences or integration configs changed.
 	TypePreferencesChanged = "preferences.changed"
+	// TypeHolidaysChanged is a live-only notice that newer public holiday data was downloaded.
+	TypeHolidaysChanged = "holidays.changed"
 	// TypeFeaturesChanged is a live-only notice that per-device feature switches changed.
 	TypeFeaturesChanged = "features.changed"
 	// TypeWarningsChanged is a live-only notice that self-warnings or warning events changed.

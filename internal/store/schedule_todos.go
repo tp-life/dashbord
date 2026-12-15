@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"dashbord/internal/holidays"
+
 	"github.com/google/uuid"
 )
 
@@ -56,7 +58,7 @@ type ScheduleTodo struct {
 	AllDay        bool       `json:"all_day"`
 	RemindMinutes int        `json:"remind_minutes"`
 	RemindedAt    *time.Time `json:"-"`
-	Repeat        string     `json:"repeat"` // none|daily|weekdays|weekly|monthly|yearly
+	Repeat        string     `json:"repeat"` // none|daily|weekdays|workdays|weekly|monthly|yearly
 	RepeatUntil   *time.Time `json:"repeat_until,omitempty"`
 	// RepeatInterval and RepeatDays work as on ScheduleEvent.
 	RepeatInterval int   `json:"repeat_interval"`
@@ -881,6 +883,9 @@ func NextRepeatDue(base time.Time, allDay bool, rule RepeatRule, now time.Time, 
 				return t, false
 			}
 			return t, true
+		case RepeatWorkdays:
+			t := s0.AddDate(0, 0, n)
+			return t, holidays.IsWorkday(t)
 		case RepeatWeekly:
 			if byDay {
 				return rule.WeekdayStep(s0, n)
@@ -930,7 +935,7 @@ func NextRepeatDue(base time.Time, allDay bool, rule RepeatRule, now time.Time, 
 	for n, steps := n0, 0; steps < 20000; n, steps = n+1, steps+1 {
 		cand, ok := step(n)
 		if !ok {
-			if repeat == RepeatWeekdays || byDay {
+			if repeat == RepeatWeekdays || repeat == RepeatWorkdays || byDay {
 				continue
 			}
 			return time.Time{}, false

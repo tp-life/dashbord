@@ -4,6 +4,8 @@ import { moduleSettingsTab, useShell } from '../../shell/context'
 import { isDesktop } from '../../shell/desktop'
 import { ModuleFooterSettings } from '../../shell/Layout'
 import { useLive } from '../../shell/live'
+import { Switch } from '../../ui/forms'
+import { refreshHolidays, useHolidays } from './holidays'
 import { allDayRemindTime, saveScheduleSettings, useScheduleSettings } from './settings'
 import { disablePush, enablePush, pushStatus, pushSupport, testPush, type PushStatus } from '../../mobile/push'
 
@@ -22,10 +24,23 @@ const PERM_TEXT: Record<NotificationPermission | 'unsupported', string> = {
   unsupported: '当前浏览器不支持',
 }
 
-/** Preferences synced between devices: when all-day items remind. */
+/** Preferences synced between devices: when all-day items remind, and what calendar days show. */
 export function CalendarSettings() {
   const { notify } = useShell()
-  useScheduleSettings()
+  const cfg = useScheduleSettings()
+  const holidays = useHolidays()
+  const [refreshing, setRefreshing] = useState(false)
+  const refresh = async () => {
+    setRefreshing(true)
+    try {
+      await refreshHolidays()
+      notify('节假日安排已是最新')
+    } catch (e: any) {
+      notify('更新节假日安排失败：' + e.message, true)
+    } finally {
+      setRefreshing(false)
+    }
+  }
   const save = async (patch: Parameters<typeof saveScheduleSettings>[0]) => {
     try {
       await saveScheduleSettings(patch)
@@ -48,6 +63,22 @@ export function CalendarSettings() {
           }}
           className="ui-input w-[116px]"
         />
+      </Row>
+      <Row title="显示农历" desc="在日历的日期旁显示农历与传统节日。">
+        <Switch checked={cfg.show_lunar} onChange={(v) => void save({ show_lunar: v })} label="显示农历" />
+      </Row>
+      <Row
+        title="显示节假日与调休"
+        desc={`在日期旁标注「休」「班」，每周自动检查一次放假安排（数据来自公开数据集 holiday-cn，只请求年份文件）。${
+          holidays?.years.length ? `已有 ${holidays.years[0]}–${holidays.years[holidays.years.length - 1]} 年。` : ''
+        }`}
+      >
+        <div className="flex items-center gap-2">
+          <button type="button" className="ui-btn ui-btn-sm" disabled={refreshing} onClick={() => void refresh()}>
+            {refreshing && <Loader2 className="h-3.5 w-3.5 animate-spin" />} 立即更新
+          </button>
+          <Switch checked={cfg.show_holidays} onChange={(v) => void save({ show_holidays: v })} label="显示节假日与调休" />
+        </div>
       </Row>
     </div>
   )

@@ -1,6 +1,7 @@
 import { Field } from '../../ui/forms'
 import { REPEAT_LABEL, type Repeat } from './api'
 import { fromInputs } from './dates'
+import { useHolidays } from './holidays'
 
 /** Repeat part of the event and todo forms. */
 export interface RepeatForm {
@@ -41,6 +42,16 @@ export function RepeatSelect({ value, onChange }: { value: RepeatForm; onChange:
   )
 }
 
+/** Explains the legal-workday rule and names the years it knows. */
+function WorkdaysHint() {
+  const years = useHolidays()?.years
+  return (
+    <p className="text-[12px] leading-relaxed text-muted">
+      法定节假日跳过，调休上班的周末照常。{!!years?.length && `已有 ${years[0]}–${years[years.length - 1]} 年的放假安排，其他年份按周一至周五计算。`}
+    </p>
+  )
+}
+
 /** Interval, weekdays and end date; renders nothing when the item does not repeat. */
 export function RepeatDetails({ value, start, untilHint, onChange }: { value: RepeatForm; start: string; untilHint: string; onChange: (patch: Partial<RepeatForm>) => void }) {
   if (value.repeat === 'none') return null
@@ -54,6 +65,7 @@ export function RepeatDetails({ value, start, untilHint, onChange }: { value: Re
   }
   return (
     <div className="space-y-3">
+      {value.repeat === 'workdays' && <WorkdaysHint />}
       {unit && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5">
           <label className="flex items-center gap-2 text-[13px] text-ink">

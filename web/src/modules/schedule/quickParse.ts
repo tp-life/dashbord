@@ -1,3 +1,4 @@
+import { isWorkday } from './workdays'
 import type { Repeat } from './api'
 
 /*
@@ -140,7 +141,8 @@ export function parseQuick(input: string, now: Date = new Date()): QuickEvent | 
     repeat = UNITS[alternate[1] || alternate[2]]
     repeatInterval = 2
     if (repeat === 'weekly' && alternate[3]) weekdays = weekdaysIn(alternate[3], alternate[4] || '')
-  } else if (take(/每个?工作日|工作日每天/)) repeat = 'weekdays'
+  } else if (take(/每个?法定工作日|法定工作日(每天)?/)) repeat = 'workdays'
+  else if (take(/每个?工作日|工作日每天/)) repeat = 'weekdays'
   else if (take(/每个?周末/)) {
     repeat = 'weekly'
     weekdays = [6, 7]
@@ -342,6 +344,8 @@ export function parseQuickTodo(input: string, lists: { id: string; name: string 
     if (ev.repeat === 'weekdays') {
       if (anchor.getDay() === 6) anchor.setDate(anchor.getDate() + 2)
       else if (anchor.getDay() === 0) anchor.setDate(anchor.getDate() + 1)
+    } else if (ev.repeat === 'workdays') {
+      while (!isWorkday(anchor)) anchor.setDate(anchor.getDate() + 1)
     }
     due = anchor
   }

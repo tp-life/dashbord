@@ -23,7 +23,7 @@ type RepeatRule struct {
 
 // Step is the effective interval.
 func (r RepeatRule) Step() int {
-	if r.Interval < 1 || r.Repeat == RepeatWeekdays {
+	if r.Interval < 1 || r.Repeat == RepeatWeekdays || r.Repeat == RepeatWorkdays {
 		return 1
 	}
 	return r.Interval
@@ -53,7 +53,7 @@ func normalizeRepeat(repeat string, interval *int, days *[]int) error {
 	if *interval < 0 || *interval > MaxRepeatInterval {
 		return errors.New("重复间隔应在 1 到 99 之间")
 	}
-	if *interval == 0 || repeat == RepeatNone || repeat == RepeatWeekdays {
+	if *interval == 0 || repeat == RepeatNone || repeat == RepeatWeekdays || repeat == RepeatWorkdays {
 		*interval = 1
 	}
 	if repeat != RepeatWeekly {
