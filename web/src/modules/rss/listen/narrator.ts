@@ -603,6 +603,21 @@ class Narrator {
 
 export const narrator = new Narrator()
 
+// 听书 from outside a reader (a shelf card): the reader starts reading once it has opened.
+let pendingListen = ''
+
+/** Asks the reader that opens next for key (e.g. book:<id>) to start 听书 right away. */
+export function requestListen(key: string) {
+  pendingListen = key
+}
+
+/** True once for the reader that was asked to start (the request expires otherwise). */
+export function takeListenRequest(key: string): boolean {
+  if (pendingListen !== key) return false
+  pendingListen = ''
+  return true
+}
+
 export function useNarrator(): NarratorState {
   return useSyncExternalStore(narrator.subscribe, narrator.getState)
 }

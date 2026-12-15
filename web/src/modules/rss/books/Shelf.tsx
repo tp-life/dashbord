@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { BookOpen, Cloud, CloudOff, Download, FileUp, Flame, FolderSync, Loader2, MoreHorizontal, Search, Trash2 } from 'lucide-react'
+import { BookOpen, Headphones, Cloud, CloudOff, Download, FileUp, Flame, FolderSync, Loader2, MoreHorizontal, Search, Trash2 } from 'lucide-react'
+import { requestListen } from '../listen/narrator'
 import { moduleSettingsTab, useShell } from '../../../shell/context'
 import { useLiveEvent } from '../../../shell/live'
 import { BookReader } from './BookReader'
@@ -40,12 +41,14 @@ function BookCardMenu({
   book,
   onClose,
   onSetStatus,
+  onListen,
   onRemove,
 }: {
   anchor: DOMRect
   book: Book
   onClose: () => void
   onSetStatus: (s: BookStatus) => void
+  onListen: () => void
   onRemove: () => void
 }) {
   const ref = useRef<HTMLDivElement | null>(null)
@@ -85,6 +88,17 @@ function BookCardMenu({
         className="ui-pop fixed z-50 w-40 rounded-xl border border-hairline bg-canvas p-1.5 shadow-xl"
         style={{ left: pos?.left ?? 0, top: pos?.top ?? 0, visibility: pos ? undefined : 'hidden' }}
       >
+        <button
+          type="button"
+          role="menuitem"
+          disabled={book.file_state !== 'local'}
+          title={book.file_state === 'local' ? '打开并从上次读到的地方开始朗读' : '这本书的文件不在本机，先下载再听'}
+          onClick={onListen}
+          className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-body hover:bg-surface disabled:opacity-40 disabled:hover:bg-transparent sm:py-1.5"
+        >
+          <Headphones className="h-3.5 w-3.5" /> 听书
+        </button>
+        <div className="my-1 border-t border-hairline-soft" />
         {(['want', 'reading', 'finished'] as const).map((s) => (
           <button
             key={s}
@@ -134,6 +148,10 @@ function Cover({ b }: { b: Book }) {
 }
 
 function Shelf({ onOpen }: { onOpen: (id: string) => void }) {
+  const listen = (id: string) => {
+    requestListen(`book:${id}`)
+    onOpen(id)
+  }
   const { notify, confirm, openPanelSettings } = useShell()
   const [books, setBooks] = useState<Book[] | null>(null)
   const [deviceId, setDeviceId] = useState('')
@@ -367,25 +385,38 @@ function Shelf({ onOpen }: { onOpen: (id: string) => void }) {
               const local = b.file_state === 'local'
               return (
                 <div key={b.id} className="group relative min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => onOpen(b.id)}
-                    className="relative block aspect-[2/3] w-full overflow-hidden rounded-lg bg-surface shadow-sm ring-1 ring-hairline transition-[transform,box-shadow] duration-[var(--duration-base)] ease-[var(--ease-spring)] after:pointer-events-none after:absolute after:inset-y-0 after:left-0 after:w-2.5 after:bg-gradient-to-r after:from-black/15 after:to-transparent hover:-translate-y-1 hover:shadow-md active:scale-[0.985]"
-                    title={b.title}
-                  >
-                    <Cover b={b} />
-                    {!local && (
-                      <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-xs" title={b.file_state === 'remote' ? '文件在同步存储里，未下载到本机' : '文件只在其他设备上'}>
-                        {b.file_state === 'remote' ? <Cloud className="h-3 w-3" /> : <CloudOff className="h-3 w-3" />}
-                        {b.file_state === 'remote' ? '云端' : '不在本机'}
-                      </span>
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => onOpen(b.id)}
+                      className="relative block aspect-[2/3] w-full overflow-hidden rounded-lg bg-surface shadow-sm ring-1 ring-hairline transition-[transform,box-shadow] duration-[var(--duration-base)] ease-[var(--ease-spring)] after:pointer-events-none after:absolute after:inset-y-0 after:left-0 after:w-2.5 after:bg-gradient-to-r after:from-black/15 after:to-transparent hover:-translate-y-1 hover:shadow-md active:scale-[0.985]"
+                      title={b.title}
+                    >
+                      <Cover b={b} />
+                      {!local && (
+                        <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-xs" title={b.file_state === 'remote' ? '文件在同步存储里，未下载到本机' : '文件只在其他设备上'}>
+                          {b.file_state === 'remote' ? <Cloud className="h-3 w-3" /> : <CloudOff className="h-3 w-3" />}
+                          {b.file_state === 'remote' ? '云端' : '不在本机'}
+                        </span>
+                      )}
+                      {pct > 0 && (
+                        <span className="absolute inset-x-0 bottom-0 h-1.5 bg-black/25">
+                          <span className="block h-full bg-primary" style={{ width: `${Math.max(3, pct * 100)}%` }} />
+                        </span>
+                      )}
+                    </button>
+                    {local && (
+                      <button
+                        type="button"
+                        onClick={() => listen(b.id)}
+                        title={pct > 0 ? '听书：从上次读到的地方开始朗读' : '听书：从头开始朗读'}
+                        aria-label={`听《${b.title}》`}
+                        className="absolute bottom-3 right-2 inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white shadow-md backdrop-blur-xs transition-[opacity,transform,background-color] duration-[var(--duration-fast)] hover:scale-105 hover:bg-primary focus-visible:opacity-100 active:scale-95 sm:opacity-0 sm:group-hover:opacity-100"
+                      >
+                        <Headphones className="h-4 w-4" />
+                      </button>
                     )}
-                    {pct > 0 && (
-                      <span className="absolute inset-x-0 bottom-0 h-1.5 bg-black/25">
-                        <span className="block h-full bg-primary" style={{ width: `${Math.max(3, pct * 100)}%` }} />
-                      </span>
-                    )}
-                  </button>
+                  </div>
                   <div className="mt-2 flex items-start gap-1">
                     <div className="min-w-0 flex-1">
                       <div className="line-clamp-2 text-[13px] font-medium leading-snug text-ink sm:text-[12.5px]">{b.title}</div>
@@ -430,6 +461,11 @@ function Shelf({ onOpen }: { onOpen: (id: string) => void }) {
           book={menu.book}
           onClose={() => setMenu(null)}
           onSetStatus={(s) => void setStatus(menu.book, s)}
+          onListen={() => {
+            const id = menu.book.id
+            setMenu(null)
+            listen(id)
+          }}
           onRemove={() => remove(menu.book)}
         />
       )}

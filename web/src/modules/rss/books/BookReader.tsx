@@ -54,7 +54,7 @@ import {
 } from './api'
 import { coverDataURL, DEFAULT_TYPOGRAPHY, THEMES, type BookFont, type Loc, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
 import { ListenBar, ListenButton } from '../listen/ListenBar'
-import { narrator } from '../listen/narrator'
+import { narrator, takeListenRequest } from '../listen/narrator'
 
 const TYPO_KEY = 'dashbord_books_typography'
 const STYLE_KEY = 'dashbord_books_style'
@@ -583,6 +583,14 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
   const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {})
   const listenKey = `book:${bookId}`
   const makeListen = (from?: SelInfo) => (engineRef.current && state === 'ready' ? engineRef.current.speech({ key: listenKey, title: book?.title || '' }, from) : null)
+  // Opened from a shelf card's 听书: start reading as soon as the book is ready.
+  useEffect(() => {
+    if (state === 'error' || state === 'nofile') void takeListenRequest(listenKey) // cannot read it: drop the request
+    if (state !== 'ready' || !takeListenRequest(listenKey)) return
+    const src = makeListen()
+    if (src) void narrator.start(src)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, listenKey])
   const listenFromHere = (s: SelInfo) => {
     const src = makeListen(s)
     setSel(null)
