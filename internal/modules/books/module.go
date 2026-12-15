@@ -61,6 +61,9 @@ type Module struct {
 	AI      *ai.Service
 	// PublicOnly reports whether URL imports must refuse private addresses (server mode).
 	PublicOnly func() bool
+	// LocalFS reports whether a watched library folder on this host may be read (the file-browser
+	// capability; off in server mode unless exec is allowed). Nil means allowed.
+	LocalFS func() bool
 	// ClientFor returns the reader's proxy-aware client (optional).
 	ClientFor func(ctx context.Context, rawURL string) *http.Client
 
@@ -535,14 +538,25 @@ func (m *Module) channelHint() string {
 	return ""
 }
 
+func (m *Module) localFSAllowed() bool { return m.LocalFS == nil || m.LocalFS() }
+
+type settingsView struct {
+	store.BooksLocalSettings
+	WatchAllowed bool `json:"watch_allowed"`
+}
+
 func (m *Module) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
-	httpx.WriteJSON(w, http.StatusOK, m.st.GetBooksLocalSettings())
+	httpx.WriteJSON(w, http.StatusOK, settingsView{m.st.GetBooksLocalSettings(), m.localFSAllowed()})
 }
 
 func (m *Module) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var c store.BooksLocalSettings
 	if err := decode(w, r, &c); err != nil {
 		writeErr(w, err)
+		return
+	}
+	if c.WatchDir != "" && !m.localFSAllowed() {
+		httpx.WriteErr(w, http.StatusForbidden, errors.New("服务器模式下不能监听本机书库目录（需要开启本机文件浏览能力）"))
 		return
 	}
 	if c.WatchDir != "" {
@@ -563,7 +577,7 @@ func (m *Module) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.kickWorker()
-	httpx.WriteJSON(w, http.StatusOK, out)
+	httpx.WriteJSON(w, http.StatusOK, settingsView{out, m.localFSAllowed()})
 }
 
 func (m *Module) handleScan(w http.ResponseWriter, r *http.Request) {

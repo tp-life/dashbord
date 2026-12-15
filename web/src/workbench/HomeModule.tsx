@@ -8,6 +8,7 @@ import {
   ArrowUpRight,
   ArrowUpToLine,
   Bell,
+  BookOpen,
   CalendarDays,
   ChevronDown,
   ChevronRight,
@@ -54,6 +55,7 @@ import { PluginWidget } from '../plugins/PluginWidget'
 import { pluginIcon } from '../plugins/icons'
 
 // Widgets of opt-in modules live in those modules' chunks; load them only when the widget is shown.
+const BooksReadingWidget = lazy(() => import('../modules/rss/books/Widgets').then((m) => ({ default: m.BooksReadingWidget })))
 const CollectRecentWidget = lazy(() => import('../modules/collect/Widgets').then((m) => ({ default: m.CollectRecentWidget })))
 const CollectReviewWidget = lazy(() => import('../modules/collect/Widgets').then((m) => ({ default: m.CollectReviewWidget })))
 const AssetsRecentWidget = lazy(() => import('../modules/assets/Widgets').then((m) => ({ default: m.AssetsRecentWidget })))
@@ -470,7 +472,7 @@ function setCompactDragGhost(e: React.DragEvent, title: string) {
 
 function buildDefaultOrder(summaries: ModuleSummary[]): string[] {
   const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id)).map((s) => s.module_id)
-  const out = [GETTING_STARTED_BLOCK, 'alerts', 'warnings', 'today-focus', 'weekly-review', 'schedule', 'notes', 'github-trending', 'rss', 'collect', 'collect-review', 'assets-recent', 'assets-overview', 'hot-rising', 'practice-today', 'codelab-reading', 'github-inbox', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
+  const out = [GETTING_STARTED_BLOCK, 'alerts', 'warnings', 'today-focus', 'weekly-review', 'schedule', 'notes', 'github-trending', 'rss', 'books-reading', 'collect', 'collect-review', 'assets-recent', 'assets-overview', 'hot-rising', 'practice-today', 'codelab-reading', 'github-inbox', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
   return Array.from(new Set(out))
 }
 
@@ -652,6 +654,17 @@ export function HomeModule({ active }: { active: boolean }) {
         icon: Rss,
         defaultSpan: 6,
         render: () => <RSSWidget active={active} />,
+      })
+      map.set('books-reading', {
+        id: 'books-reading',
+        title: '在读',
+        icon: BookOpen,
+        defaultSpan: 4,
+        render: () => (
+          <Suspense fallback={null}>
+            <BooksReadingWidget active={active} />
+          </Suspense>
+        ),
       })
     }
     if (summaries.some((s) => s.module_id === 'collect')) {

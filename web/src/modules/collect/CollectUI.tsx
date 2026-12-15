@@ -638,6 +638,40 @@ function StudyButton({ item }: { item: CollectItem }) {
   )
 }
 
+/** EPUB / PDF files open in 阅读 › 书架 (same file, deduplicated by sha256; annotations live with the book). */
+function BookButton({ item, onOpened }: { item: CollectItem; onOpened?: () => void }) {
+  const { notify } = useShell()
+  const [busy, setBusy] = useState(false)
+  const f = item.file
+  if (item.kind !== 'file' || !f) return null
+  const isBook = f.mime === 'application/pdf' || f.mime === 'application/epub+zip' || /\.(epub|pdf)$/i.test(f.name || '')
+  if (!isBook) return null
+  return (
+    <button
+      type="button"
+      className="ui-btn ui-btn-sm"
+      disabled={busy || !f.local}
+      title={f.local ? '加入书架并打开：支持进度、多色划线、笔记与 AI 伴读' : '先把文件下载到本机'}
+      onClick={async () => {
+        setBusy(true)
+        try {
+          const { booksApi } = await import('../rss/books/api')
+          const r = await booksApi.fromCollect(item.id)
+          onOpened?.()
+          window.location.hash = `#rss/books/${r.book.id}`
+        } catch (e: any) {
+          notify('加入书架失败：' + e.message, true)
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <BookOpen className="h-3.5 w-3.5" />}
+      在书架中阅读
+    </button>
+  )
+}
+
 // ---------------------------------------------------------------- detail drawer
 
 export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void }) {
@@ -782,6 +816,7 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
       <div className="space-y-4">
         <ItemPreview item={item} onChanged={load} onReader={readerId ? openReader : undefined} />
         {enabled('rss') && <StudyButton item={item} />}
+        {enabled('rss') && <BookButton item={item} onOpened={onClose} />}
         {readerId === null && isRSSItem(item) && enabled('rss') && (
           <p className="text-[12px] text-muted">本机阅读里没有这篇文章（未订阅该源或文章已被清理），可以阅读快照或打开原链接。</p>
         )}

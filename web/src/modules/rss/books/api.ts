@@ -112,6 +112,8 @@ export interface BooksLocalSettings {
   upload_files: boolean
   watch_dir: string
   max_upload_mb: number
+  /** False in server mode: a watched folder would read the server's filesystem. */
+  watch_allowed?: boolean
 }
 
 export interface ImportResult {

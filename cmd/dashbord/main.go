@@ -70,6 +70,7 @@ var defaultHomeOrder = []string{
 	"notes",
 	"github-trending",
 	"rss",
+	"books-reading", // 在读：依附阅读（rss）功能；书籍数据随 books 同步模块
 	"collect",
 	"collect-review",
 	"assets-recent",
@@ -107,6 +108,7 @@ var defaultBlockFeature = map[string]string{
 	"today-focus":     "schedule",
 	"assets-recent":   "assets",
 	"assets-overview": "assets",
+	"books-reading":   "rss",
 }
 
 func main() {
@@ -280,6 +282,7 @@ func main() {
 	booksMod.AI = aiSvc
 	booksMod.ClientFor = rssMod.ClientFor
 	booksMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
+	booksMod.LocalFS = func() bool { return caps.Available(features.CapFileBrowser) }
 
 	// 素材中心: multi-OSS & local volume creative asset library.
 	assetsMod := assetsmod.New(st, cfg.DataDir)

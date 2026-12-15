@@ -1,4 +1,4 @@
-import { api, captureTab, ensureInjected, excerptItem, getConfig, isWebURL, localStamp, olderVersion, openPanel, pageItem, setConfig } from './lib.js'
+import { api, ApiError, captureTab, ensureInjected, excerptItem, getConfig, isWebURL, localStamp, olderVersion, openPanel, pageItem, setConfig } from './lib.js'
 
 const $ = (id) => document.getElementById(id)
 const show = (el, on = true) => (el.hidden = !on)
@@ -238,6 +238,60 @@ async function checkToken() {
   }
 }
 
+const BOOK_URL = /\.(pdf|epub)(?:[?#]|$)/i
+
+/** Whether the tab shows a PDF / EPUB (by URL, else by a HEAD request with the popup's activeTab grant). */
+async function looksLikeBook(url) {
+  try {
+    if (BOOK_URL.test(new URL(url).pathname)) return true
+    const r = await fetch(url, { method: 'HEAD', credentials: 'include' })
+    return /application\/(pdf|epub\+zip)/i.test(r.headers.get('content-type') || '')
+  } catch {
+    return false
+  }
+}
+
+/** 发送到书架: fetch the file in the browser (keeps the user's login), upload it; if the browser
+ *  cannot read it, let Dashbord download the link itself. */
+async function sendToBooks() {
+  const btn = $('to-books')
+  btn.disabled = true
+  btn.textContent = '发送中…'
+  setError('')
+  const name = decodeURIComponent(new URL(tab.url).pathname.split('/').pop() || '') || (tab.title || 'book') + '.pdf'
+  try {
+    let book = null
+    try {
+      const res = await fetch(tab.url, { credentials: 'include' })
+      if (!res.ok) throw new Error('HTTP ' + res.status)
+      const blob = await res.blob()
+      const fd = new FormData()
+      fd.append('file', blob, /\.(pdf|epub)$/i.test(name) ? name : name + (blob.type.includes('epub') ? '.epub' : '.pdf'))
+      const up = await fetch(cfg.base + '/api/books/import', { method: 'POST', headers: { Authorization: 'Bearer ' + cfg.token }, body: fd, credentials: 'omit' })
+      const data = await up.json().catch(() => null)
+      if (!up.ok) throw new ApiError((data && data.error) || 'HTTP ' + up.status, up.status, data)
+      const r = data.results && data.results[0]
+      if (!r || r.error || !r.book) throw new ApiError((r && r.error) || '导入失败', 400, data)
+      book = r.book
+    } catch (e) {
+      if (e instanceof ApiError) throw e
+      const r = await api('/api/books/import-url', { method: 'POST', body: { url: tab.url, name }, cfg })
+      book = r.book
+    }
+    btn.textContent = '已加入书架'
+    const a = document.createElement('a')
+    a.className = 'link'
+    a.href = cfg.base + '/#rss/books/' + book.id
+    a.target = '_blank'
+    a.textContent = '打开阅读'
+    btn.after(a)
+  } catch (e) {
+    btn.disabled = false
+    btn.textContent = '发送到书架'
+    setError('发送到书架失败：' + (e.message || e))
+  }
+}
+
 async function main() {
   cfg = await getConfig()
   $('open-options').onclick = () => chrome.runtime.openOptionsPage()
@@ -279,7 +333,11 @@ async function main() {
   }
   $('highlight').onclick = () => pageCommand('dbd:highlight')
   $('restore').onclick = () => pageCommand('dbd:restore')
-  checkToken()
+  $('to-books').onclick = sendToBooks
+  checkToken().then(async () => {
+    if (scopes && !scopes.includes('books:write')) return
+    if (await looksLikeBook(tab.url)) show($('to-books'))
+  })
   $('note').oninput = updateCount
   $('form').onsubmit = (e) => {
     e.preventDefault()

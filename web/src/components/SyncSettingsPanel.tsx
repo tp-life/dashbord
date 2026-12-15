@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Archive,
@@ -29,6 +29,8 @@ import type {
   SyncSnapshotInfo,
   SyncStatus,
 } from '../types'
+
+const BookFilesOverviewPanel = lazy(() => import('../modules/rss/books/Settings').then((m) => ({ default: m.BookFilesOverviewPanel })))
 
 interface Props {
   open: boolean
@@ -891,6 +893,11 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
                           ]}
                         />
                       </div>
+                    )}
+                    {m.key === 'books' && checked && (
+                      <Suspense fallback={null}>
+                        <BookFilesOverviewPanel />
+                      </Suspense>
                     )}
                   </div>
                 }

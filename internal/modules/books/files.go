@@ -299,7 +299,7 @@ func hashFile(p string) (string, int64, error) {
 // when its size or mtime changed since the last scan (cached in memory).
 func (m *Module) scanWatchDir(ctx context.Context) (added int) {
 	dir := m.st.GetBooksLocalSettings().WatchDir
-	if dir == "" {
+	if dir == "" || !m.localFSAllowed() {
 		return 0
 	}
 	if strings.HasPrefix(dir, "~/") {

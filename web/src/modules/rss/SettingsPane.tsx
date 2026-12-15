@@ -7,6 +7,7 @@ import { PaneSaveBar } from '../../components/settings/PaneSaveBar'
 import { NOTE_THEMES } from '../notes/theme'
 import { rssApi, type RSSSettings } from './api'
 import { YtDlpSettingsSection } from './VideoReader'
+import { BooksSettingsCard } from './books/Settings'
 
 /** 设置中心 › 阅读. Reading settings sync with the 阅读 module; the yt-dlp path is per device. */
 export function RSSSettingsPane() {
@@ -90,6 +91,7 @@ export function RSSSettingsPane() {
       </Card>
       <AIStatusCard />
       <YtDlpSettingsSection />
+      <BooksSettingsCard />
       <PaneSaveBar saving={busy} onSave={save} label="保存阅读设置" />
     </div>
   )
