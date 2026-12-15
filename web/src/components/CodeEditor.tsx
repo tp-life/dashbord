@@ -17,6 +17,10 @@ export interface CodeEditorProps {
   language?: string
   errorLines?: number[]
   activeLine?: number | null
+  /** Highlighted line range (read-only view). */
+  activeRange?: { from: number; to: number } | null
+  /** Read-only view: the user selected text spanning these lines. */
+  onSelectLines?: (from: number, to: number) => void
   lineMarks?: CodeLineMark[]
   onLineClick?: (line: number, lineText: string) => void
   onSymbolClick?: (symbol: string, line: number) => void
@@ -36,6 +40,8 @@ export function CodeEditor({
   language = 'go',
   errorLines = [],
   activeLine = null,
+  activeRange = null,
+  onSelectLines,
   lineMarks = [],
   onLineClick,
   onSymbolClick,
@@ -75,13 +81,26 @@ export function CodeEditor({
       <div
         className={`ui-code-editor relative overflow-auto rounded-lg border border-hairline bg-canvas font-mono text-[13px] leading-[1.6] ${className}`}
         style={{ minHeight }}
+        onMouseUp={(e) => {
+          if (!onSelectLines) return
+          const sel = window.getSelection()
+          if (!sel || sel.isCollapsed || sel.rangeCount === 0 || sel.toString().trim() === '') return
+          const lineOf = (n: Node) => {
+            const row = (n instanceof Element ? n : n.parentElement)?.closest('tr[id^="code-line-"]')
+            return row && e.currentTarget.contains(row) ? Number(row.id.slice('code-line-'.length)) : 0
+          }
+          const r = sel.getRangeAt(0)
+          const from = lineOf(r.startContainer)
+          const to = lineOf(r.endContainer)
+          if (from && to) onSelectLines(from, to)
+        }}
       >
         <table className="w-full border-collapse">
           <tbody>
             {lines.map((rawLine, idx) => {
               const ln = idx + 1
               const isErr = errSet.has(ln)
-              const isAct = activeLine === ln
+              const isAct = activeLine === ln || Boolean(activeRange && ln >= activeRange.from && ln <= activeRange.to)
               const marks = markMap.get(ln)
               return (
                 <tr

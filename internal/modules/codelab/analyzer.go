@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -32,6 +34,7 @@ type AnalysisResult struct {
 	CallEdges       []CallEdge      `json:"call_edges"`
 	Symbols         []SymbolDef     `json:"symbols"`
 	Files           []FileNode      `json:"files"`
+	Fingerprint     string          `json:"fingerprint,omitempty"` // of the analyzed files, see sourceFingerprint
 }
 
 type PkgInfo struct {
@@ -134,6 +137,35 @@ func resolveSafeRepoPath(repoRoot, rawRel string) (string, string, error) {
 	return realTarget, cleanRel, nil
 }
 
+func skipDir(name string) bool {
+	return name == "vendor" || name == "node_modules" || name == "testdata" || strings.HasPrefix(name, ".")
+}
+
+// sourceFingerprint changes whenever a Go file below the analyzed directory is added, removed or edited.
+func sourceFingerprint(repoDir, subdir string) string {
+	root := filepath.Join(repoDir, filepath.FromSlash(subdir))
+	h := sha256.New()
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != root && skipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(d.Name(), ".go") {
+			if fi, err := d.Info(); err == nil {
+				rel, _ := filepath.Rel(root, path)
+				fmt.Fprintf(h, "%s|%d|%d\n", rel, fi.Size(), fi.ModTime().UnixNano())
+			}
+		}
+		return nil
+	})
+	return hex.EncodeToString(h.Sum(nil)[:12])
+}
+
 // AnalyzeRepo performs deterministic static analysis of a Go repository (or subdir).
 // Uses go/parser + go/types for full type checking and interface implementation resolution,
 // and gracefully falls back to AST syntax-only mode when third-party deps or cgo are unavailable.
@@ -173,11 +205,8 @@ func AnalyzeRepo(repoDir, subdir string) (*AnalysisResult, error) {
 			return nil
 		}
 		if d.IsDir() {
-			name := d.Name()
-			if name == ".git" || name == "vendor" || name == "node_modules" || name == "testdata" || strings.HasPrefix(name, ".") {
-				if path != scanRoot {
-					return filepath.SkipDir
-				}
+			if path != scanRoot && skipDir(d.Name()) {
+				return filepath.SkipDir
 			}
 			return nil
 		}
@@ -327,7 +356,7 @@ func AnalyzeRepo(repoDir, subdir string) (*AnalysisResult, error) {
 	}
 	if typeErrors > 0 {
 		res.Mode = "syntax_fallback"
-		res.FallbackWarning = fmt.Sprintf("部分包缺少外部依赖（%d 个包类型检查未完全通过），已自动退化为语法+局部类型分析", typeErrors)
+		res.FallbackWarning = fmt.Sprintf("%d 个包引用了没有下载的第三方依赖，涉及这些依赖的接口实现和调用关系可能不完整", typeErrors)
 	}
 
 	// Collect package stats, dependency graph, types, methods, entrypoints, symbols, and call edges.
@@ -623,6 +652,7 @@ func AnalyzeRepo(repoDir, subdir string) (*AnalysisResult, error) {
 }
 
 // ExpandCallGraph traverses callees (direction="down") or callers (direction="up") up to depth hops.
+// Calls through an interface lead to its implementations, and the other way round.
 func ExpandCallGraph(res *AnalysisResult, symbol string, direction string, depth int) []CallEdge {
 	if res == nil || symbol == "" {
 		return nil
@@ -630,28 +660,26 @@ func ExpandCallGraph(res *AnalysisResult, symbol string, direction string, depth
 	if depth < 1 || depth > 6 {
 		depth = 2
 	}
+	via := interfaceLinks(res, direction)
 	frontier := map[string]bool{symbol: true}
-	visited := map[string]bool{symbol: true}
+	for _, s := range via[symbol] {
+		frontier[s] = true
+	}
+	visited := map[string]bool{}
+	for s := range frontier {
+		visited[s] = true
+	}
 	var out []CallEdge
 	edgeSeen := map[string]bool{}
 
 	for d := 0; d < depth && len(frontier) > 0; d++ {
 		next := map[string]bool{}
 		for _, e := range res.CallEdges {
-			match := false
-			target := ""
+			from, target := e.Caller, e.Callee
 			if direction == "up" {
-				if frontier[e.Callee] || matchesShortName(frontier, e.Callee) {
-					match = true
-					target = e.Caller
-				}
-			} else {
-				if frontier[e.Caller] || matchesShortName(frontier, e.Caller) {
-					match = true
-					target = e.Callee
-				}
+				from, target = e.Callee, e.Caller
 			}
-			if !match {
+			if !matchesShortName(frontier, from) {
 				continue
 			}
 			ek := e.Caller + "->" + e.Callee
@@ -659,12 +687,51 @@ func ExpandCallGraph(res *AnalysisResult, symbol string, direction string, depth
 				edgeSeen[ek] = true
 				out = append(out, e)
 			}
-			if target != "" && !visited[target] {
-				visited[target] = true
-				next[target] = true
+			for _, t := range append([]string{target}, via[target]...) {
+				if t != "" && !visited[t] {
+					visited[t] = true
+					next[t] = true
+				}
 			}
 		}
 		frontier = next
+	}
+	return out
+}
+
+// interfaceLinks maps "pkg.Iface.Method" to the implementing methods (down), or each implementing
+// method to the interface methods it may be called through (up).
+func interfaceLinks(res *AnalysisResult, direction string) map[string][]string {
+	names := map[string]string{}
+	for _, p := range res.Packages {
+		names[p.ImportPath] = p.Name
+	}
+	defined := map[string]bool{}
+	for _, s := range res.Symbols {
+		defined[s.Full] = true
+	}
+	ifaceCalls := map[string][]string{} // "pkg.Iface" → methods called on it
+	seen := map[string]bool{}
+	for _, e := range res.CallEdges {
+		if i := strings.LastIndex(e.Callee, "."); e.ViaIface && i > 0 && !seen[e.Callee] {
+			seen[e.Callee] = true
+			ifaceCalls[e.Callee[:i]] = append(ifaceCalls[e.Callee[:i]], e.Callee[i:])
+		}
+	}
+	out := map[string][]string{}
+	for _, im := range res.Impls {
+		iface := names[im.InterfacePkg] + "." + im.InterfaceName
+		for _, method := range ifaceCalls[iface] {
+			concrete := names[im.ConcretePkg] + "." + im.ConcreteName + method
+			if !defined[concrete] {
+				continue
+			}
+			if direction == "up" {
+				out[concrete] = append(out[concrete], iface+method)
+			} else {
+				out[iface+method] = append(out[iface+method], concrete)
+			}
+		}
 	}
 	return out
 }
@@ -697,7 +764,7 @@ func BuildPrunedContext(res *AnalysisResult, repoDir, file string, startLine, en
 			startLine = 1
 		}
 		if endLine < startLine {
-			endLine = startLine + 40
+			endLine = startLine
 		}
 		// Find enclosing symbol if available
 		var enclosing *SymbolDef
@@ -710,13 +777,13 @@ func BuildPrunedContext(res *AnalysisResult, repoDir, file string, startLine, en
 				}
 			}
 		}
-		lo, hi := startLine-5, endLine+5
+		lo, hi := startLine-20, endLine+20
 		if enclosing != nil {
 			lo = enclosing.Line
-			hi = enclosing.End
-			if hi-lo > 120 {
-				lo = startLine - 10
-				hi = endLine + 30
+			hi = max(enclosing.End, endLine)
+			if hi-lo > 200 {
+				lo = max(lo, startLine-30)
+				hi = min(hi, endLine+60)
 			}
 			sb.WriteString(fmt.Sprintf("所在符号：%s (%s:%d-%d)\n", enclosing.Full, enclosing.File, enclosing.Line, enclosing.End))
 		}
@@ -880,31 +947,79 @@ func detectRouteOrGRPC(call *ast.CallExpr, rel string, line int) (Entrypoint, bo
 	return Entrypoint{}, false
 }
 
+// resolveCallee names the called function the way symbols are named: pkg.Func or pkg.Type.Method.
+// Without type information it can only return what the source says (e.g. variable.Method).
 func resolveCallee(call *ast.CallExpr, curPkg string, info *types.Info) (string, bool) {
-	switch fn := call.Fun.(type) {
+	fun := ast.Unparen(call.Fun)
+	switch g := fun.(type) { // generic instantiation: F[int](…)
+	case *ast.IndexExpr:
+		fun = g.X
+	case *ast.IndexListExpr:
+		fun = g.X
+	}
+	switch fn := fun.(type) {
 	case *ast.Ident:
-		// Skip Go builtins
-		switch fn.Name {
-		case "len", "cap", "make", "new", "append", "copy", "delete", "close", "panic", "recover", "min", "max", "clear", "error", "string", "int", "byte":
+		if info != nil {
+			switch obj := info.Uses[fn].(type) {
+			case nil:
+			case *types.Func:
+				return funcFullName(obj), false
+			default:
+				return "", false // builtin, type conversion or a function held in a variable
+			}
+		}
+		if types.Universe.Lookup(fn.Name) != nil {
 			return "", false
 		}
 		return curPkg + "." + fn.Name, false
 	case *ast.SelectorExpr:
-		viaIface := false
 		if info != nil {
-			if sel, ok := info.Selections[fn]; ok && sel != nil {
-				if _, isIface := sel.Recv().Underlying().(*types.Interface); isIface {
-					viaIface = true
+			if sel, ok := info.Selections[fn]; ok {
+				obj, isFunc := sel.Obj().(*types.Func)
+				if !isFunc {
+					return "", false // function stored in a struct field
 				}
-				if obj := sel.Obj(); obj != nil && obj.Pkg() != nil {
-					return obj.Pkg().Name() + "." + obj.Name(), viaIface
+				if types.IsInterface(sel.Recv()) {
+					if named := namedOf(sel.Recv()); named != nil && named.Obj().Pkg() != nil {
+						return named.Obj().Pkg().Name() + "." + named.Obj().Name() + "." + obj.Name(), true
+					}
+					return funcFullName(obj), true
 				}
+				return funcFullName(obj), false
+			}
+			switch obj := info.Uses[fn.Sel].(type) {
+			case nil:
+			case *types.Func:
+				return funcFullName(obj), false
+			default:
+				return "", false
 			}
 		}
 		if xid, ok := fn.X.(*ast.Ident); ok {
-			return xid.Name + "." + fn.Sel.Name, viaIface
+			return xid.Name + "." + fn.Sel.Name, false
 		}
-		return fn.Sel.Name, viaIface
+		return fn.Sel.Name, false
 	}
 	return "", false
+}
+
+func funcFullName(fn *types.Func) string {
+	name := fn.Name()
+	if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
+		if named := namedOf(sig.Recv().Type()); named != nil {
+			name = named.Obj().Name() + "." + name
+		}
+	}
+	if fn.Pkg() == nil {
+		return name
+	}
+	return fn.Pkg().Name() + "." + name
+}
+
+func namedOf(t types.Type) *types.Named {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	named, _ := types.Unalias(t).(*types.Named)
+	return named
 }

@@ -5,7 +5,7 @@
     "name": "etcd-io/raft",
     "focus": "共识算法、状态机设计、WAL 与 Ready 模型",
     "difficulty": 3,
-    "ref": "v3.5.14",
+    "ref": "v3.6.0",
     "subdir": "",
     "start_file": "raft.go",
     "reason": "工业界最经典的 Go Raft 库，把网络/存储 I/O 与纯状态机彻底解耦，代码极其凝练。"

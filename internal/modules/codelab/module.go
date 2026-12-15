@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"dashbord/internal/ai"
@@ -52,6 +53,15 @@ type Module struct {
 	Notes        NoteSink
 	DataDir      string
 	LocalAllowed func() bool // false in server-only deployments where host filesystem access is disabled
+
+	ctx     context.Context // ends background clones on Close
+	stop    context.CancelFunc
+	cloneMu sync.Mutex
+	clones  map[string]*CloneStatus // by repo ID: running, or failed until the next try
+
+	analysisMu   sync.Mutex
+	lastKey      string // most recent analysis, so symbol lookups do not decode it every time
+	lastAnalysis *AnalysisResult
 }
 
 func (m *Module) localAllowed() bool {
@@ -62,17 +72,27 @@ func (m *Module) localAllowed() bool {
 }
 
 func New(st *store.Store, bus *events.Bus, aiSvc *ai.Service, noteSink NoteSink, dataDir string) *Module {
-	return &Module{
+	m := &Module{
 		Store:   st,
 		Events:  bus,
 		AI:      aiSvc,
 		Notes:   noteSink,
 		DataDir: dataDir,
+		clones:  map[string]*CloneStatus{},
 	}
+	m.ctx, m.stop = context.WithCancel(context.Background())
+	return m
 }
 
-func (m *Module) ID() string   { return "codelab" }
-func (m *Module) Close() error { return nil }
+// aiReady reports whether an AI model is configured (the service itself always exists in the app).
+func (m *Module) aiReady() bool { return m.AI != nil && m.AI.Configured() }
+
+func (m *Module) ID() string { return "codelab" }
+
+func (m *Module) Close() error {
+	m.stop()
+	return nil
+}
 
 func (m *Module) emitChanged() {
 	if m.Events != nil {
@@ -232,9 +252,10 @@ func (m *Module) handleListRepos(w http.ResponseWriter, r *http.Request) {
 	for _, p := range progs {
 		progCount[p.RouteID]++
 	}
-	readCount := map[string]int{}
+	type version struct{ repo, commit string }
+	readCount := map[version]int{}
 	for _, rd := range reads {
-		readCount[rd.RepoID]++
+		readCount[version{rd.RepoID, rd.Commit}]++
 	}
 
 	type repoView struct {
@@ -243,15 +264,13 @@ func (m *Module) handleListRepos(w http.ResponseWriter, r *http.Request) {
 		StepsTotal  int `json:"steps_total"`
 		StepsDone   int `json:"steps_done"`
 		FilesRead   int `json:"files_read"`
+		// Clone is set while a clone is running or after one failed.
+		Clone *CloneStatus `json:"clone,omitempty"`
 	}
 	out := make([]repoView, 0, len(repos))
 	for _, rp := range repos {
 		// Verify local directory still exists on disk
-		if rp.LocalDir != "" {
-			if st, err := os.Stat(rp.LocalDir); err != nil || !st.IsDir() {
-				rp.Cloned = false
-			}
-		}
+		rp.Cloned = dirExists(rp.LocalDir)
 		tot, done := 0, 0
 		for _, rid := range repoRoutes[rp.ID] {
 			tot += routeSteps[rid]
@@ -262,7 +281,8 @@ func (m *Module) handleListRepos(w http.ResponseWriter, r *http.Request) {
 			RoutesCount: len(repoRoutes[rp.ID]),
 			StepsTotal:  tot,
 			StepsDone:   done,
-			FilesRead:   readCount[rp.ID],
+			FilesRead:   readCount[version{rp.ID, rp.Commit}],
+			Clone:       m.cloneStatus(rp.ID),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
@@ -328,6 +348,18 @@ func (m *Module) handleAddRepo(w http.ResponseWriter, r *http.Request) {
 	if body.DisplayName == "" {
 		body.DisplayName = inferRepoDisplayName(body.RemoteURL)
 	}
+	// Adding a known repository again opens it: its version, notes and progress stay as they are.
+	if cur, err := m.Store.GetCodelabRepo(store.CodelabRepoID(body.RemoteURL)); err == nil {
+		if body.LocalDir != "" && !dirExists(cur.LocalDir) {
+			_ = m.Store.SaveCodelabRepoLocal(store.CodelabRepoLocal{RepoID: cur.ID, LocalDir: body.LocalDir, Source: "project", ProjectID: body.ProjectID})
+		} else if body.AutoClone && !dirExists(cur.LocalDir) {
+			m.startClone(*cur, false)
+		}
+		full, _ := m.Store.GetCodelabRepo(cur.ID)
+		m.emitChanged()
+		writeJSON(w, http.StatusOK, map[string]any{"repo": full, "existed": true})
+		return
+	}
 	commit := ""
 	if body.LocalDir != "" {
 		commit = gitHeadCommit(body.LocalDir)
@@ -348,131 +380,27 @@ func (m *Module) handleAddRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.LocalDir != "" {
-		src := "clone"
-		if body.ProjectID != "" {
-			src = "project"
-		}
+		// "project": a directory of the user, which is read but never switched to another version.
 		_ = m.Store.SaveCodelabRepoLocal(store.CodelabRepoLocal{
 			RepoID:    saved.ID,
 			LocalDir:  body.LocalDir,
-			Source:    src,
+			Source:    "project",
 			ProjectID: body.ProjectID,
 		})
 	} else if body.AutoClone {
-		if _, cerr := m.cloneRepoSync(r.Context(), saved); cerr != nil {
-			// Return saved repo anyway with clone error hint
-			full, _ := m.Store.GetCodelabRepo(saved.ID)
-			m.emitChanged()
-			writeJSON(w, http.StatusOK, map[string]any{"repo": full, "clone_error": cerr.Error()})
-			return
-		}
+		m.startClone(*saved, false)
 	}
 	full, _ := m.Store.GetCodelabRepo(saved.ID)
 	m.emitChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"repo": full})
 }
 
-func (m *Module) cloneRepoSync(ctx context.Context, rp *store.CodelabRepo) (string, error) {
-	remoteURL := strings.TrimSpace(rp.RemoteURL)
-	if err := validateGitRemoteURL(remoteURL); err != nil {
-		return "", err
+func dirExists(dir string) bool {
+	if dir == "" {
+		return false
 	}
-	if rp.Ref != "" {
-		if err := validateGitRef(rp.Ref); err != nil {
-			return "", err
-		}
-	}
-	if rp.Commit != "" {
-		if err := validateGitRef(rp.Commit); err != nil {
-			return "", err
-		}
-	}
-	dest, err := safeCloneDest(m.cloneRoot(), remoteURL)
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return "", err
-	}
-	if _, err := os.Stat(filepath.Join(dest, ".git")); err != nil {
-		args := []string{"clone", "--depth", "1"}
-		if rp.Ref != "" {
-			args = append(args, "--branch", rp.Ref)
-		}
-		args = append(args, "--", remoteURL, dest)
-		cmd := exec.CommandContext(ctx, "git", args...)
-		out, cerr := cmd.CombinedOutput()
-		if cerr != nil {
-			// Fallback without --branch if ref is a commit SHA
-			cmd2 := exec.CommandContext(ctx, "git", "clone", "--depth", "1", "--", remoteURL, dest)
-			if out2, err2 := cmd2.CombinedOutput(); err2 != nil {
-				return "", fmt.Errorf("git clone 失败: %s %s", strings.TrimSpace(string(out)), strings.TrimSpace(string(out2)))
-			}
-		}
-	}
-	if rp.Commit != "" {
-		_ = exec.CommandContext(ctx, "git", "-C", dest, "fetch", "--depth", "1", "origin", "--", rp.Commit).Run()
-		_ = exec.CommandContext(ctx, "git", "-C", dest, "checkout", rp.Commit, "--").Run()
-	}
-	sha := gitHeadCommit(dest)
-	if sha != "" && sha != rp.Commit {
-		rp.Commit = sha
-		_, _ = m.Store.SaveCodelabRepo(*rp)
-	}
-	_ = m.Store.SaveCodelabRepoLocal(store.CodelabRepoLocal{
-		RepoID:   rp.ID,
-		LocalDir: dest,
-		Source:   "clone",
-	})
-	return dest, nil
-}
-
-func (m *Module) handleCloneRepo(w http.ResponseWriter, r *http.Request) {
-	rp, err := m.Store.GetCodelabRepo(chi.URLParam(r, "id"))
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "仓库不存在"})
-		return
-	}
-	dest, cerr := m.cloneRepoSync(r.Context(), rp)
-	if cerr != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": cerr.Error()})
-		return
-	}
-	full, _ := m.Store.GetCodelabRepo(rp.ID)
-	m.emitChanged()
-	writeJSON(w, http.StatusOK, map[string]any{"repo": full, "local_dir": dest})
-}
-
-func (m *Module) handleCheckoutRepo(w http.ResponseWriter, r *http.Request) {
-	rp, err := m.Store.GetCodelabRepo(chi.URLParam(r, "id"))
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "仓库不存在"})
-		return
-	}
-	var body struct {
-		Ref    string `json:"ref"`
-		Subdir string `json:"subdir"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	if rp.LocalDir != "" && strings.TrimSpace(body.Ref) != "" {
-		ref := strings.TrimSpace(body.Ref)
-		if err := validateGitRef(ref); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		_ = exec.CommandContext(r.Context(), "git", "-C", rp.LocalDir, "fetch", "--depth", "1", "origin", "--", ref).Run()
-		if out, err := exec.CommandContext(r.Context(), "git", "-C", rp.LocalDir, "checkout", ref, "--").CombinedOutput(); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "切换版本失败: " + strings.TrimSpace(string(out))})
-			return
-		}
-		rp.Ref = ref
-		rp.Commit = gitHeadCommit(rp.LocalDir)
-	}
-	rp.Subdir = strings.Trim(strings.TrimSpace(body.Subdir), "/")
-	_, _ = m.Store.SaveCodelabRepo(*rp)
-	full, _ := m.Store.GetCodelabRepo(rp.ID)
-	m.emitChanged()
-	writeJSON(w, http.StatusOK, full)
+	st, err := os.Stat(dir)
+	return err == nil && st.IsDir()
 }
 
 func (m *Module) handleGetRepo(w http.ResponseWriter, r *http.Request) {
@@ -482,16 +410,18 @@ func (m *Module) handleGetRepo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "仓库不存在"})
 		return
 	}
-	if rp.LocalDir != "" {
-		if st, err := os.Stat(rp.LocalDir); err != nil || !st.IsDir() {
-			rp.Cloned = false
-		}
-	}
+	rp.Cloned = dirExists(rp.LocalDir)
 	maps, _ := m.Store.ListCodelabMaps(id)
 	routes, _ := m.Store.ListCodelabRoutes(id)
 	marks, _ := m.Store.ListCodelabMarks(id, "")
 	qas, _ := m.Store.ListCodelabQA(id)
-	reads, _ := m.Store.ListCodelabFilesRead(id, "")
+	allReads, _ := m.Store.ListCodelabFilesRead(id, "")
+	reads := []store.CodelabFileRead{} // of the current version
+	for _, rd := range allReads {
+		if rd.Commit == rp.Commit {
+			reads = append(reads, rd)
+		}
+	}
 
 	type routeWithProg struct {
 		store.CodelabRoute
@@ -506,6 +436,12 @@ func (m *Module) handleGetRepo(w http.ResponseWriter, r *http.Request) {
 	var curMap *store.CodelabMap
 	if len(maps) > 0 {
 		curMap = &maps[0]
+		for i := range maps {
+			if maps[i].Commit == rp.Commit {
+				curMap = &maps[i]
+				break
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"repo":       rp,
@@ -514,6 +450,8 @@ func (m *Module) handleGetRepo(w http.ResponseWriter, r *http.Request) {
 		"marks":      marks,
 		"qa":         qas,
 		"files_read": reads,
+		"clone":      m.cloneStatus(id),
+		"switchable": rp.Cloned && rp.Source == "clone" && m.ownsDir(rp.LocalDir),
 	})
 }
 
@@ -526,29 +464,39 @@ func (m *Module) handleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (m *Module) analysisCacheKey(rp *store.CodelabRepo) string {
-	return rp.ID + "|" + rp.Commit + "|" + rp.Subdir
-}
+// analysisVersion invalidates cached analyses whose format or symbol naming changed.
+const analysisVersion = "v2"
 
+// getOrRunAnalysis returns the analysis of the files as they are on disk now: the cached one is
+// used only while no Go file changed, which matters for the user's own projects.
 func (m *Module) getOrRunAnalysis(rp *store.CodelabRepo, force bool) (*AnalysisResult, error) {
-	key := m.analysisCacheKey(rp)
+	if !dirExists(rp.LocalDir) {
+		return nil, errors.New("仓库尚未克隆到本机")
+	}
+	m.analysisMu.Lock() // concurrent requests for one repository must not analyze it twice
+	defer m.analysisMu.Unlock()
+	key := rp.ID + "|" + analysisVersion + "|" + rp.Commit + "|" + rp.Subdir
+	fp := sourceFingerprint(rp.LocalDir, rp.Subdir)
 	if !force {
+		if m.lastKey == key && m.lastAnalysis.Fingerprint == fp {
+			return m.lastAnalysis, nil
+		}
 		if gz, _, err := m.Store.GetCodelabAnalysisCache(key); err == nil {
-			if res, derr := DecompressAnalysis(gz); derr == nil {
+			if res, derr := DecompressAnalysis(gz); derr == nil && res.Fingerprint == fp {
+				m.lastKey, m.lastAnalysis = key, res
 				return res, nil
 			}
 		}
-	}
-	if rp.LocalDir == "" {
-		return nil, errors.New("仓库尚未克隆到本机")
 	}
 	res, err := AnalyzeRepo(rp.LocalDir, rp.Subdir)
 	if err != nil {
 		return nil, err
 	}
+	res.Fingerprint = fp
 	if gz, cerr := CompressAnalysis(res); cerr == nil {
 		_ = m.Store.SaveCodelabAnalysisCache(key, gz)
 	}
+	m.lastKey, m.lastAnalysis = key, res
 	return res, nil
 }
 
@@ -660,7 +608,7 @@ func (m *Module) handleFindSymbol(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------- AI 导读
 
 func (m *Module) handleGenMap(w http.ResponseWriter, r *http.Request) {
-	if m.AI == nil {
+	if !m.aiReady() {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未配置 AI 服务"})
 		return
 	}
@@ -678,10 +626,7 @@ func (m *Module) handleGenMap(w http.ResponseWriter, r *http.Request) {
 	for _, name := range []string{"README.md", "readme.md"} {
 		if full, _, rErr := resolveSafeRepoPath(rp.LocalDir, name); rErr == nil {
 			if b, e := os.ReadFile(full); e == nil {
-				readme = string(b)
-				if len(readme) > 2500 {
-					readme = readme[:2500]
-				}
+				readme = truncateRunes(string(b), 2500)
 				break
 			}
 		}
@@ -735,7 +680,7 @@ README 摘要：
 }
 
 func (m *Module) handleGenRoute(w http.ResponseWriter, r *http.Request) {
-	if m.AI == nil {
+	if !m.aiReady() {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未配置 AI 服务"})
 		return
 	}
@@ -771,22 +716,10 @@ func (m *Module) handleGenRoute(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
-	var steps []store.CodelabRouteStep
-	s := strings.TrimSpace(res.Text)
-	if i := strings.Index(s, "["); i >= 0 {
-		if j := strings.LastIndex(s, "]"); j > i {
-			s = s[i : j+1]
-		}
-	}
-	_ = json.Unmarshal([]byte(s), &steps)
-	if len(steps) == 0 && len(analysis.Files) > 0 {
-		// Graceful fallback route from top files
-		for i, f := range analysis.Files {
-			if i >= 8 {
-				break
-			}
-			steps = append(steps, store.CodelabRouteStep{File: f.Path, Question: "理解该文件的核心职责与数据结构", EstMin: 10})
-		}
+	steps := validRouteSteps(extractJSONArray[store.CodelabRouteStep](res.Text), analysis)
+	if len(steps) == 0 {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "AI 没有给出可用的路线（步骤为空，或引用的文件不存在），请重试或换个说法"})
+		return
 	}
 	saved, err := m.Store.SaveCodelabRoute(store.CodelabRoute{
 		RepoID: rp.ID,
@@ -818,7 +751,14 @@ func (m *Module) handleToggleProgress(w http.ResponseWriter, r *http.Request) {
 		Done  bool   `json:"done"`
 		Notes string `json:"notes"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if rt, err := m.Store.GetCodelabRoute(routeID); err != nil || idx < 0 || idx >= len(rt.Steps) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "路线或步骤不存在"})
+		return
+	}
 	if body.Done {
 		p, err := m.Store.SaveCodelabProgress(store.CodelabProgress{RouteID: routeID, StepIndex: idx, Notes: body.Notes})
 		if err != nil {
@@ -835,7 +775,7 @@ func (m *Module) handleToggleProgress(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleAsk(w http.ResponseWriter, r *http.Request) {
-	if m.AI == nil {
+	if !m.aiReady() {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未配置 AI 服务"})
 		return
 	}
@@ -855,9 +795,18 @@ func (m *Module) handleAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	analysis, _ := m.getOrRunAnalysis(rp, false)
-	pruned := BuildPrunedContext(analysis, rp.LocalDir, body.File, body.StartLine, body.EndLine)
-	prompt := fmt.Sprintf("仓库：%s\n位置：%s:%d-%d\n\n%s\n\n读者提问：%s\n\n请用中文解释实现原理、设计意图、可能的替代方案及工程取舍，回答中请标注对应行号或符号名。",
-		rp.DisplayName, body.File, body.StartLine, body.EndLine, pruned, body.Question)
+	// Without a line the question is about the whole file.
+	where, pruned := body.File, ""
+	if body.StartLine >= 1 {
+		body.EndLine = max(body.EndLine, body.StartLine)
+		where = fmt.Sprintf("%s:%d-%d", body.File, body.StartLine, body.EndLine)
+		pruned = BuildPrunedContext(analysis, rp.LocalDir, body.File, body.StartLine, body.EndLine)
+	} else {
+		body.StartLine, body.EndLine = 0, 0
+		pruned = BuildFileContext(analysis, rp.LocalDir, body.File, fileContextLimit)
+	}
+	prompt := fmt.Sprintf("仓库：%s\n位置：%s\n\n%s\n\n读者提问：%s\n\n请用中文解释实现原理、设计意图、可能的替代方案及工程取舍，回答中请标注对应行号或符号名。",
+		rp.DisplayName, where, pruned, body.Question)
 	res, err := m.AI.Stream(r.Context(), ai.Request{
 		System:   "你是资深 Go 源码导读专家，回答严谨、聚焦代码事实。",
 		Messages: []ai.Message{{Role: "user", Content: prompt}},
@@ -882,8 +831,11 @@ func (m *Module) handleAsk(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, qa)
 }
 
+// fileContextLimit is how much of one file (in characters) goes into a prompt.
+const fileContextLimit = 12000
+
 func (m *Module) handleQuiz(w http.ResponseWriter, r *http.Request) {
-	if m.AI == nil {
+	if !m.aiReady() {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未配置 AI 服务"})
 		return
 	}
@@ -899,9 +851,17 @@ func (m *Module) handleQuiz(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	analysis, _ := m.getOrRunAnalysis(rp, false)
-	ctxTxt := BuildPrunedContext(analysis, rp.LocalDir, body.File, 1, 80)
+	ctxTxt := BuildFileContext(analysis, rp.LocalDir, body.File, fileContextLimit)
+	if strings.TrimSpace(ctxTxt) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "读不到这个文件的内容"})
+		return
+	}
 
-	if strings.TrimSpace(body.Answer) != "" {
+	if strings.TrimSpace(body.Question) != "" {
+		if strings.TrimSpace(body.Answer) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请先写下你的回答"})
+			return
+		}
 		prompt := fmt.Sprintf("仓库：%s，文件：%s\n检验问题：%s\n读者回答：%s\n\n参考代码上下文：\n%s\n\n请点评回答是否准确、有无遗漏，并给出简明标准答案。",
 			rp.DisplayName, body.File, body.Question, body.Answer, ctxTxt)
 		res, err := m.AI.Stream(r.Context(), ai.Request{
@@ -926,17 +886,15 @@ func (m *Module) handleQuiz(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
-	var qs []struct {
+	type quizQuestion struct {
 		Question  string `json:"question"`
 		KeyPoints string `json:"key_points"`
 	}
-	s := strings.TrimSpace(res.Text)
-	if i := strings.Index(s, "["); i >= 0 {
-		if j := strings.LastIndex(s, "]"); j > i {
-			s = s[i : j+1]
-		}
+	qs := extractJSONArray[quizQuestion](res.Text)
+	if len(qs) == 0 {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "AI 没有按要求出题，请重试"})
+		return
 	}
-	_ = json.Unmarshal([]byte(s), &qs)
 	writeJSON(w, http.StatusOK, map[string]any{"questions": qs})
 }
 

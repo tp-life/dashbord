@@ -21,6 +21,14 @@ export interface RecommendedRepo {
   reason: string;
 }
 
+/** Background clone on this machine: running, or failed until the next try. */
+export interface CloneStatus {
+  running: boolean;
+  error?: string;
+  /** The recorded commit is gone from the remote; the newest version can be used instead. */
+  pinned_missing?: boolean;
+}
+
 export interface CodelabRepo {
   id: string;
   remote_url: string;
@@ -35,6 +43,7 @@ export interface CodelabRepo {
   steps_total?: number;
   steps_done?: number;
   files_read?: number;
+  clone?: CloneStatus;
 }
 
 export interface CodelabMap {
@@ -125,13 +134,14 @@ export const codelabApi = {
 
   listRepos: () => api.get<{ items: CodelabRepo[] }>('/codelab/repos'),
   addRepo: (body: { remote_url?: string; display_name?: string; ref?: string; subdir?: string; project_id?: string; local_dir?: string; auto_clone?: boolean }) =>
-    api.post<{ repo: CodelabRepo; clone_error?: string }>('/codelab/repos', body),
+    api.post<{ repo: CodelabRepo; existed?: boolean }>('/codelab/repos', body),
   getRepo: (id: string) =>
-    api.get<{ repo: CodelabRepo; map?: CodelabMap; routes: CodelabRoute[]; marks: CodelabMark[]; qa: CodelabQA[]; files_read: CodelabFileRead[] }>(
+    api.get<{ repo: CodelabRepo; map?: CodelabMap; routes: CodelabRoute[]; marks: CodelabMark[]; qa: CodelabQA[]; files_read: CodelabFileRead[]; clone?: CloneStatus; switchable: boolean }>(
       `/codelab/repos/${encodeURIComponent(id)}`,
     ),
   deleteRepo: (id: string) => api.del(`/codelab/repos/${encodeURIComponent(id)}`),
-  cloneRepo: (id: string) => api.post<{ repo: CodelabRepo; local_dir: string }>(`/codelab/repos/${encodeURIComponent(id)}/clone`),
+  /** Starts cloning in the background; `latest` gives up the recorded commit. */
+  cloneRepo: (id: string, latest = false) => api.post<{ clone?: CloneStatus }>(`/codelab/repos/${encodeURIComponent(id)}/clone${latest ? '?latest=1' : ''}`),
   checkoutRepo: (id: string, ref: string, subdir: string) =>
     api.post<CodelabRepo>(`/codelab/repos/${encodeURIComponent(id)}/checkout`, { ref, subdir }),
   analyze: (id: string) => api.post<AnalysisResult>(`/codelab/repos/${encodeURIComponent(id)}/analyze`),

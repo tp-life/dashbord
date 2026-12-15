@@ -265,16 +265,20 @@ func (s *Store) DeleteCodelabRepo(id string) error {
 	qas, _ := s.ListCodelabQA(id)
 	reads, _ := s.ListCodelabFilesRead(id, "")
 	maps, _ := s.ListCodelabMaps(id)
+	var progs []CodelabProgress // read before the delete removes them with their routes
+	for _, rt := range routes {
+		ps, _ := s.ListCodelabProgress(rt.ID)
+		progs = append(progs, ps...)
+	}
 
 	if err := s.SyncDeleteCodelabRepo(id); err != nil {
 		return err
 	}
 	s.RecordSyncChange(SyncModCodelab, "repo", id, true)
+	for _, p := range progs {
+		s.RecordSyncChange(SyncModCodelab, "progress", p.ID, true)
+	}
 	for _, rt := range routes {
-		progs, _ := s.ListCodelabProgress(rt.ID)
-		for _, p := range progs {
-			s.RecordSyncChange(SyncModCodelab, "progress", p.ID, true)
-		}
 		s.RecordSyncChange(SyncModCodelab, "route", rt.ID, true)
 	}
 	for _, m := range marks {
@@ -902,10 +906,13 @@ func (s *Store) GetCodelabAnalysisCache(key string) ([]byte, int64, error) {
 	return data, at, err
 }
 
+// SaveCodelabAnalysisCache keeps one analysis per repository: key starts with "<repoID>|".
 func (s *Store) SaveCodelabAnalysisCache(key string, dataGz []byte) error {
 	if s.cacheDB == nil {
 		return nil
 	}
+	repoID, _, _ := strings.Cut(key, "|")
+	_, _ = s.cacheDB.Exec(`DELETE FROM codelab_analysis WHERE cache_key LIKE ? AND cache_key <> ?`, repoID+"|%", key)
 	_, err := s.cacheDB.Exec(`
 		INSERT INTO codelab_analysis (cache_key, data_gz, analyzed_at) VALUES (?, ?, ?)
 		ON CONFLICT(cache_key) DO UPDATE SET data_gz=excluded.data_gz, analyzed_at=excluded.analyzed_at
