@@ -12,6 +12,7 @@ import { AudioBlockCard, audioBlockMarkdown, FileBlockCard, fileBlockMarkdown, i
 import { LockDialog, LockScreen, useIdleLock, type LockDialogMode } from './LockViews'
 import { useCodeTheme, useNoteSettings } from './theme'
 import { renderMarkdown } from './markdown'
+import { appendTail, saveNote, saveNoteAndLeave, trackWrite, writesSettled, type SaveBase } from './save'
 import { PublishDialog } from './PublishDialog'
 import { HistoryDrawer } from './HistoryDrawer'
 import { WarningBlockCard } from './warningRef'
@@ -21,6 +22,8 @@ import { decodeSnapshot, SnapshotCard } from '../../plugins/SnapshotCard'
 import { copyText } from '../../ui/clipboard'
 
 const BlockEditor = lazy(() => import('./BlockEditor'))
+const CalendarCard = lazy(() => import('./rich').then((m) => ({ default: m.CalendarCard })))
+const CollectBlockCard = lazy(() => import('./collectRef').then((m) => ({ default: m.CollectBlockCard })))
 const MarketCard = lazy(() => import('./marketRef').then((m) => ({ default: m.MarketCard })))
 
 type Mode = 'edit' | 'source' | 'preview'
@@ -76,9 +79,9 @@ function readMode(): Mode {
   return 'edit'
 }
 
-const MARKET_DIV_RE = /<div\b([^>]*\bdata-(?:market|plugin-block|warning|audio|file)="[^"]+"[^>]*)>\s*<\/div>/g
+const MARKET_DIV_RE = /<div\b([^>]*\bdata-(?:market|plugin-block|warning|audio|file|collect|calendar)="[^"]+"[^>]*)>\s*<\/div>/g
 
-function Preview({ md }: { md: string }) {
+function Preview({ md, noteId }: { md: string; noteId: string }) {
   const parts = useMemo(() => {
     const html = renderMarkdown(md)
     const out: (
@@ -88,6 +91,8 @@ function Preview({ md }: { md: string }) {
       | { kind: 'warning'; id: string }
       | { kind: 'audio'; attrs: AudioBlockAttrs }
       | { kind: 'file'; attrs: FileBlockAttrs }
+      | { kind: 'collect'; id: string }
+      | { kind: 'calendar'; view: 'week' | 'month' | 'upcoming' }
     )[] = []
     let last = 0
     MARKET_DIV_RE.lastIndex = 0
@@ -104,6 +109,18 @@ function Preview({ md }: { md: string }) {
       const file = parseFileAttrsString(attrs)
       if (file) {
         out.push({ kind: 'file', attrs: file })
+        last = m.index + m[0].length
+        continue
+      }
+      const collect = /\bdata-collect="([A-Za-z0-9_-]{8,64})"/.exec(attrs)
+      if (collect) {
+        out.push({ kind: 'collect', id: collect[1] })
+        last = m.index + m[0].length
+        continue
+      }
+      const cal = /\bdata-calendar="(week|month|upcoming)"/.exec(attrs)
+      if (cal) {
+        out.push({ kind: 'calendar', view: cal[1] as 'week' | 'month' | 'upcoming' })
         last = m.index + m[0].length
         continue
       }
@@ -149,6 +166,16 @@ function Preview({ md }: { md: string }) {
           <AudioBlockCard key={i} {...p.attrs} />
         ) : p.kind === 'file' ? (
           <FileBlockCard key={i} {...p.attrs} />
+        ) : p.kind === 'collect' ? (
+          <Suspense key={i} fallback={<div className="ui-skeleton h-16" />}>
+            <CollectBlockCard collectId={p.id} />
+          </Suspense>
+        ) : p.kind === 'calendar' ? (
+          <div key={i} className="note-cal-block">
+            <Suspense fallback={<div className="ui-skeleton h-20" />}>
+              <CalendarCard view={p.view} noteId={noteId} />
+            </Suspense>
+          </div>
         ) : p.kind === 'warning' ? (
           <WarningBlockCard key={i} warningId={p.id} />
         ) : p.kind === 'plugin' ? (
@@ -165,7 +192,7 @@ function Preview({ md }: { md: string }) {
   )
 }
 
-function AutoTextarea({ value, onChange, className, placeholder, onEnter }: { value: string; onChange: (v: string) => void; className: string; placeholder?: string; onEnter?: () => void }) {
+function AutoTextarea({ value, onChange, className, placeholder, onEnter, readOnly }: { value: string; readOnly?: boolean; onChange: (v: string) => void; className: string; placeholder?: string; onEnter?: () => void }) {
   const ref = useRef<HTMLTextAreaElement | null>(null)
   useEffect(() => {
     const el = ref.current
@@ -178,6 +205,7 @@ function AutoTextarea({ value, onChange, className, placeholder, onEnter }: { va
       ref={ref}
       rows={1}
       value={value}
+      readOnly={readOnly}
       placeholder={placeholder}
       onChange={(e) => onChange(e.target.value.replace(/\n/g, ''))}
       onKeyDown={(e) => {
@@ -232,6 +260,30 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const pendingFor = useRef(id)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const lastSaved = useRef('')
+  /** The server version the edits on screen are based on. */
+  const base = useRef<SaveBase | undefined>(undefined)
+  /** Last text sent to the server, recognised as ours even when the reply got lost. */
+  const lastSent = useRef<string | undefined>(undefined)
+  const alive = useRef(true)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+  const editorAppend = useRef<((md: string) => void) | null>(null)
+  /** Text changed both here and on the server: autosave waits for the user's choice. */
+  const [conflict, setConflictState] = useState<Note | null>(null)
+  const conflictRef = useRef<Note | null>(null)
+  const setConflict = useCallback((n: Note | null) => {
+    conflictRef.current = n
+    setConflictState(n)
+  }, [])
+  const [resolving, setResolving] = useState(false)
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  const contentRef = useRef(content)
+  contentRef.current = content
   const savedFields = useRef<{ id: string; title: string; content: string; icon: string; pinned: boolean }>({
     id: '',
     title: '',
@@ -251,6 +303,8 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
       icon: n.icon,
       pinned: n.pinned,
     }
+    base.current = { updated_at: n.updated_at, content: n.content }
+    lastSaved.current = n.updated_at
   }, [])
 
   const setMode = (m: Mode) => {
@@ -267,14 +321,43 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
     clearTimeout(timer.current)
     if (saving.current) await saving.current
     const patch = pending.current
-    if (!Object.keys(patch).length) return
+    if (!Object.keys(patch).length || conflictRef.current) return
     pending.current = {}
     const noteId = pendingFor.current
     setSave('saving')
     const run = (async () => {
       try {
-        const n = await notesApi.update(noteId, patch)
-        lastSaved.current = n.updated_at
+        const prevSent = lastSent.current
+        if (patch.content !== undefined) lastSent.current = patch.content
+        const r = await trackWrite(noteId, saveNote(noteId, patch, base.current, [prevSent]))
+        if (r.kind !== 'saved') {
+          pending.current = { ...patch, ...pending.current }
+          pendingFor.current = noteId
+          if (!alive.current) {
+            // The page was left while this request was running: nobody to ask any more.
+            const rest = pending.current
+            pending.current = {}
+            onSaved(await trackWrite(noteId, saveNoteAndLeave(noteId, rest, base.current, [prevSent])))
+            return
+          }
+          if (r.kind === 'append') {
+            // Text was added at the end elsewhere: add it here too and save the result on that version.
+            base.current = { updated_at: r.server.updated_at, content: r.server.content }
+            lastSaved.current = r.server.updated_at
+            if (modeRef.current === 'edit' && editorAppend.current) editorAppend.current(r.tail)
+            else {
+              const merged = appendTail(contentRef.current, r.tail)
+              setContent(merged)
+              queueRef.current({ content: merged })
+            }
+            notify('其他地方在这篇笔记末尾追加了内容，已合并进来')
+            return
+          }
+          setConflict(r.server)
+          setSave('error')
+          return
+        }
+        const n = r.note
         if (idRef.current === noteId) {
           rememberSaved(n)
           setNote((cur) => (cur ? { ...cur, ...n } : n))
@@ -300,8 +383,9 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
     saving.current = run
     await run
     saving.current = null
-  }, [notify, onSaved])
+  }, [notify, onSaved, rememberSaved, setConflict])
 
+  const queueRef = useRef<(p: NotePatch, delay?: number) => void>(() => {})
   const queue = useCallback(
     (p: NotePatch, delay = SAVE_DELAY) => {
       if (pendingFor.current !== idRef.current && Object.keys(pending.current).length) {
@@ -311,7 +395,8 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         pending.current = {}
         clearTimeout(timer.current)
         const after = saving.current || Promise.resolve()
-        void after.then(() => notesApi.update(prevId, prevPatch)).then(onSaved, (e) => notify('笔记保存失败：' + e.message, true))
+        const prevBase = base.current
+        void after.then(() => trackWrite(prevId, saveNoteAndLeave(prevId, prevPatch, prevBase, [lastSent.current]))).then(onSaved, (e) => notify('笔记保存失败：' + e.message, true))
       }
       const nextPending: NotePatch = { ...pending.current, ...p }
       // Strip fields that match the last saved server baseline so opening or undoing back
@@ -330,20 +415,61 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         setSave('saved')
         return
       }
+      if (conflictRef.current) return // kept in `pending` until the user picks a version
       setSave('pending')
       clearTimeout(timer.current)
       timer.current = setTimeout(() => void flush(), delay)
     },
     [flush, notify, onSaved],
   )
+  queueRef.current = queue
+
+  /**
+   * Ends a conflict. Either way the page's text is written first (the server keeps the version it
+   * replaces in the history); 采用对方的 then restores that version, leaving ours in the history.
+   */
+  const resolveConflict = useCallback(
+    async (pick: 'mine' | 'theirs') => {
+      const noteId = idRef.current
+      if (!conflictRef.current) return
+      setResolving(true)
+      const patch = pending.current
+      pending.current = {}
+      try {
+        const mine = await notesApi.update(noteId, { ...patch, base_updated_at: base.current?.updated_at, on_conflict: 'snapshot' })
+        const n = pick === 'theirs' && mine.conflict_revision_id ? await revisionsApi.restore(noteId, mine.conflict_revision_id) : mine
+        if (idRef.current !== noteId) return
+        rememberSaved(n)
+        setConflict(null)
+        setNote((cur) => (cur ? { ...cur, ...n } : n))
+        if (pick === 'theirs') {
+          pending.current = {}
+          setTitle(n.title)
+          setContent(n.content)
+          setEpoch((e) => e + 1)
+        }
+        setSave(Object.keys(pending.current).length ? 'pending' : 'saved')
+        onSaved(n)
+        notify(pick === 'mine' ? '已保留你的版本，对方的版本在「历史版本」里' : '已采用对方的版本，你的版本在「历史版本」里')
+        void flush()
+      } catch (e: any) {
+        pending.current = { ...patch, ...pending.current }
+        if (isLockedError(e)) setNote((cur) => (cur ? { ...cur, unlocked: false } : cur))
+        notify('处理冲突失败：' + e.message, true)
+      } finally {
+        setResolving(false)
+      }
+    },
+    [flush, notify, onSaved, rememberSaved, setConflict],
+  )
 
   /** A locked note was unlocked: show it, keeping edits that could not be saved meanwhile. */
   const applyUnlocked = useCallback(
     (n: Note) => {
       const pend = pendingFor.current === n.id ? pending.current : {}
-      rememberSaved(n)
+      // Unsaved edits stay based on the version they were made on, so changes made meanwhile are noticed.
+      if (!Object.keys(pend).length || !base.current) rememberSaved(n)
       setNote({ ...n, unlocked: true })
-      lastSaved.current = n.updated_at
       if (pend.content === undefined) {
         setContent(n.content)
         setEpoch((e) => e + 1)
@@ -357,13 +483,14 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   /** Locks the page now (idle timeout or the lock button): pending edits are saved first. */
   const lockNow = useCallback(async () => {
     const noteId = idRef.current
+    if (conflictRef.current) await resolveConflict('mine')
     await flush()
     await lockApi.relock(noteId).catch(() => {})
     if (idRef.current !== noteId || Object.keys(pending.current).length) return
     setNote((cur) => (cur ? { ...cur, unlocked: false, content: '' } : cur))
     setContent('')
     setEpoch((e) => e + 1)
-  }, [flush])
+  }, [flush, resolveConflict])
   useIdleLock(!!note?.locked && !!note?.unlocked, id, () => void lockNow())
 
   // Load the page; wait for any in-flight save (including quick switch-back to the same note) first.
@@ -371,8 +498,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
     let cancelled = false
     setNote(null)
     setLoadErr('')
-    const waitSave = saving.current ? saving.current.catch(() => {}) : Promise.resolve()
-    void waitSave
+    void writesSettled(id)
       .then(() => {
         if (cancelled) return null
         return notesApi.get(id)
@@ -384,7 +510,6 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           setNote(n)
           setContent(n.content)
           setTitle(n.title)
-          lastSaved.current = n.updated_at
           setSave('saved')
           setEpoch((e) => e + 1)
         },
@@ -400,9 +525,12 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
       pending.current = {}
       if (Object.keys(patch).length) {
         const after = saving.current || Promise.resolve()
-        const run = after
-          .then(() => notesApi.update(forId, patch))
-          .then(onSaved, (e) => notify('笔记保存失败：' + e.message, true))
+        const run = trackWrite(
+          forId,
+          after
+            .then(() => saveNoteAndLeave(forId, patch, base.current, [lastSent.current]))
+            .then(onSaved, (e) => notify('笔记保存失败：' + e.message, true)),
+        )
         saving.current = run
         void run.finally(() => {
           if (saving.current === run) saving.current = null
@@ -417,7 +545,9 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   useEffect(() => {
     const onUnload = (e: BeforeUnloadEvent) => {
       if (!Object.keys(pending.current).length) return
-      const body = JSON.stringify(pending.current)
+      if (pending.current.content !== undefined) lastSent.current = pending.current.content
+      // Nobody can be asked while the page closes: a newer version goes to the history.
+      const body = JSON.stringify({ ...pending.current, base_updated_at: base.current?.updated_at, on_conflict: 'snapshot' })
       const fitsKeepalive = new Blob([body]).size <= 60 * 1024
       void fetch(`/api/notes/${pendingFor.current}`, {
         method: 'PUT',
@@ -434,17 +564,12 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   // Another tab or sync saved this page: reload when nothing is pending here.
   useLiveEvent((m) => {
     if (m.type !== 'notes.changed') return
-    if (Object.keys(pending.current).length || saving.current) {
-      if (m.activity?.module === 'sync') {
-        notify('远端同步已更新此笔记，保存后如产生分叉可在冲突中心或历史版本查看')
-      }
-      return
-    }
+    // With unsaved edits, the next save notices the change and merges or asks.
+    if (Object.keys(pending.current).length || saving.current) return
     const reqId = idRef.current
     notesApi.get(reqId).then(
       (n) => {
         if (reqId !== idRef.current || n.id !== idRef.current || n.updated_at === lastSaved.current || Object.keys(pending.current).length) return
-        lastSaved.current = n.updated_at
         rememberSaved(n)
         setNote(n)
         setContent(n.content)
@@ -529,6 +654,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
       await trashApi.restore(batch)
       notify('已从回收站恢复')
       const fresh = await notesApi.get(note.id)
+      rememberSaved(fresh)
       setNote(fresh)
       onSaved(fresh)
     } catch (e: any) {
@@ -600,7 +726,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             </button>
           ))}
         </div>
-        <button
+        {!isTrashed && <button
           type="button"
           className="ui-icon-btn"
           aria-label={note.pinned ? '取消置顶' : '置顶'}
@@ -611,7 +737,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           }}
         >
           {note.pinned ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />}
-        </button>
+        </button>}
         {note.locked && (
           <button type="button" className="ui-btn" title="已加密 · 立即锁定（空闲 15 分钟也会自动锁定）" onClick={() => void lockNow()}>
             <Lock className="h-3.5 w-3.5 text-primary" /> 锁定
@@ -743,6 +869,27 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         </div>
       )}
 
+      {conflict && (
+        <div className="sticky top-8 z-20 mx-auto mb-4 max-w-[860px]">
+          <Notice
+            tone="warn"
+            icon={AlertTriangle}
+            action={
+              <div className="flex items-center gap-1.5">
+                <button type="button" disabled={resolving} onClick={() => void resolveConflict('theirs')} className="ui-btn ui-btn-sm">
+                  采用对方的
+                </button>
+                <button type="button" disabled={resolving} onClick={() => void resolveConflict('mine')} className="ui-btn ui-btn-primary ui-btn-sm">
+                  保留我的
+                </button>
+              </div>
+            }
+          >
+            这篇笔记在其他地方也被修改了（{formatLocalDateTime(conflict.updated_at)}），自动保存已暂停。没选用的版本会留在「历史版本」里。
+          </Notice>
+        </div>
+      )}
+
       {!isTrashed && note.large_change && dismissedLargeChange !== note.large_change.revision_id && (
         <div className="mx-auto mb-4 max-w-[860px]">
           <Notice
@@ -758,6 +905,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
                   onClick={async () => {
                     try {
                       const updated = await revisionsApi.restore(note.id, note.large_change!.revision_id)
+                      rememberSaved(updated)
                       setNote(updated)
                       setTitle(updated.title)
                       setContent(updated.content)
@@ -790,7 +938,9 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         {/* icon + title */}
         <div className={mode === 'source' ? 'mx-auto max-w-[820px]' : ''}>
           <div className="group relative mb-2">
-            {note.icon ? (
+            {isTrashed ? (
+              note.icon && <span className="p-1 text-[38px] leading-none sm:text-[44px]">{note.icon}</span>
+            ) : note.icon ? (
               <button type="button" className="rounded-md p-1 text-[38px] leading-none hover:bg-[var(--np-soft)] sm:text-[44px]" onClick={() => setIconOpen((v) => !v)} aria-label="更换图标">
                 {note.icon}
               </button>
@@ -822,6 +972,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           </div>
           <AutoTextarea
             value={title}
+            readOnly={isTrashed}
             placeholder="无标题"
             onChange={(v) => {
               setTitle(v)
@@ -833,7 +984,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         </div>
 
         {isTrashed ? (
-          <Preview md={content} />
+          <Preview md={content} noteId={note.id} />
         ) : mode === 'edit' && (
           <Suspense fallback={<div className="ui-skeleton h-32" />}>
             <BlockEditor
@@ -842,6 +993,15 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
               noteId={note.id}
               locked={note.locked}
               noteTitle={title}
+              appendRef={editorAppend}
+              onGenerateCards={
+                featureEnabled('practice')
+                  ? (text) => {
+                      setCardsText(text)
+                      setCardsOpen(true)
+                    }
+                  : undefined
+              }
               markdown={content}
               autoFocus={!content && !!title}
               onChange={(md) => {
@@ -989,11 +1149,11 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             </div>
             <div className="note-preview-card overflow-auto px-6 py-5">
               <div className="mb-3 text-[11px] opacity-50">实时预览</div>
-              <Preview md={content} />
+              <Preview md={content} noteId={note.id} />
             </div>
           </div>
         )}
-        {!isTrashed && mode === 'preview' && <Preview md={content} />}
+        {!isTrashed && mode === 'preview' && <Preview md={content} noteId={note.id} />}
 
         {children.length > 0 && (
           <section className="mt-10 border-t pt-4" style={{ borderColor: 'var(--np-line)' }}>
@@ -1043,6 +1203,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           initialRevId={typeof historyOpen === 'string' ? historyOpen : undefined}
           onClose={() => setHistoryOpen(false)}
           onRestored={(updated) => {
+            rememberSaved(updated)
             setNote(updated)
             setTitle(updated.title)
             setContent(updated.content)

@@ -127,6 +127,37 @@ func (m *Module) snapshotExternal(cur *store.Note, source string) {
 	_, _, _ = m.st.SaveNoteRevision(cur.ID, cur.Title, cur.Icon, cur.Content, nil, "external", source)
 }
 
+// snapshotConflict keeps the version a conflicting save is about to replace and returns its
+// revision ID (an identical latest revision is reused).
+func (m *Module) snapshotConflict(cur *store.Note) (string, error) {
+	content, sealed := cur.Content, []byte(nil)
+	if cur.Locked {
+		l, err := m.st.GetNoteLock(cur.ID)
+		if err != nil {
+			return "", err
+		}
+		if l == nil {
+			return "", errors.New("笔记已不再加密，请刷新")
+		}
+		content, sealed = "", l.Sealed
+	}
+	rev, _, err := m.st.SaveNoteRevision(cur.ID, cur.Title, cur.Icon, content, sealed, "external", "编辑冲突 · 被覆盖的版本")
+	if err != nil {
+		return "", err
+	}
+	if rev != nil {
+		return rev.ID, nil
+	}
+	list, err := m.st.ListNoteRevisions(cur.ID)
+	if err != nil {
+		return "", err
+	}
+	if len(list) == 0 {
+		return "", errors.New("没有找到历史版本")
+	}
+	return list[0].ID, nil
+}
+
 // ---------------------------------------------------------------- Trash HTTP handlers
 
 func (m *Module) handleListTrash(w http.ResponseWriter, _ *http.Request) {

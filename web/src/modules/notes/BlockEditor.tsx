@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react'
 import { BubbleMenu } from '@tiptap/react/menus'
 import StarterKit from '@tiptap/starter-kit'
@@ -117,6 +117,8 @@ export interface BlockEditorProps {
   onGenerateCards?: (selectedText: string) => void
   /** Note title, used as the source label of excerpts saved to 收藏. */
   noteTitle?: string
+  /** Receives a function adding Markdown at the end of the document without moving the caret. */
+  appendRef?: MutableRefObject<((md: string) => void) | null>
 }
 
 function MenuBtn({ on, label, onClick, children }: { on?: boolean; label: string; onClick: () => void; children: React.ReactNode }) {
@@ -491,7 +493,7 @@ function extractWarningIds(ed: Editor): Set<string> {
   return ids
 }
 
-export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, autoFocus, noteId = '', locked = false, onGenerateCards, noteTitle = '' }: BlockEditorProps) {
+export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, autoFocus, noteId = '', locked = false, onGenerateCards, noteTitle = '', appendRef }: BlockEditorProps) {
   const { notify } = useShell()
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [picker, setPicker] = useState<Picker | null>(null)
@@ -880,6 +882,16 @@ export default function BlockEditor({ markdown, docKey, onChange, onNewSubPage, 
     [docKey],
   )
   editorRef.current = editor
+  useEffect(() => {
+    if (!appendRef || !editor) return
+    const add = (md: string) => {
+      editor.chain().setMeta('addToHistory', false).insertContentAt(editor.state.doc.content.size, md, { contentType: 'markdown', updateSelection: false }).run()
+    }
+    appendRef.current = add
+    return () => {
+      if (appendRef.current === add) appendRef.current = null
+    }
+  }, [editor, appendRef])
 
   useEffect(
     () => () => {

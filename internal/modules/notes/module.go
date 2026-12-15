@@ -310,11 +310,16 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 
 // noteUpdate is a patch plus an optional optimistic-concurrency guard: when base_updated_at is
 // set and the note changed since (another device, sync), the update is refused with 409
-// note_conflict so the client can keep its text as a copy instead of overwriting.
+// note_conflict so the client can keep its text as a copy instead of overwriting. With on_conflict
+// "snapshot" the newer version is kept in the revision history and then overwritten: for clients
+// that asked the user, or cannot ask because the page is closing.
 type noteUpdate struct {
 	store.NotePatch
 	BaseUpdatedAt *time.Time `json:"base_updated_at"`
+	OnConflict    string     `json:"on_conflict"`
 }
+
+const onConflictSnapshot = "snapshot"
 
 // sameVersion compares at millisecond precision: clients echo the JSON timestamp they were given,
 // and stores on other devices may keep coarser timestamps.
@@ -330,14 +335,21 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	p := in.NotePatch
 	id := chi.URLParam(r, "id")
+	if p.Content != nil {
+		// Version check, snapshot and write must not interleave with an append (扩展闪记, quotes).
+		appendMu.Lock()
+		defer appendMu.Unlock()
+	}
 	var cur *store.Note
+	conflictRev := ""
 	if in.BaseUpdatedAt != nil {
 		var err error
 		if cur, err = m.st.GetNote(id); err != nil {
 			httpx.WriteErr(w, http.StatusNotFound, err)
 			return
 		}
-		if !sameVersion(cur.UpdatedAt, *in.BaseUpdatedAt) {
+		stale := !sameVersion(cur.UpdatedAt, *in.BaseUpdatedAt)
+		if stale && in.OnConflict != onConflictSnapshot {
 			httpx.WriteJSON(w, http.StatusConflict, map[string]any{
 				"error":      "笔记已在其他地方被修改",
 				"code":       "note_conflict",
@@ -345,8 +357,15 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		if stale && p.Content != nil && cur.DeletedAt == nil {
+			if conflictRev, err = m.snapshotConflict(cur); err != nil {
+				// Without a copy of the newer version, overwriting would lose it for good.
+				httpx.WriteErr(w, http.StatusInternalServerError, fmt.Errorf("保存冲突版本失败，未覆盖: %w", err))
+				return
+			}
+		}
 	}
-	if p.Content != nil || p.ParentID != nil {
+	if p.Title != nil || p.Icon != nil || p.Pinned != nil || p.Content != nil || p.ParentID != nil {
 		if cur == nil {
 			var err error
 			if cur, err = m.st.GetNote(id); err != nil {
@@ -463,7 +482,11 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		m.st.RebuildCollectNoteEmbeds(n.ID, n.Content)
 	}
 	m.changed(n.ID)
-	httpx.WriteJSON(w, http.StatusOK, n)
+	httpx.WriteJSON(w, http.StatusOK, struct {
+		*store.Note
+		// ConflictRevisionID is the history entry holding the version this update replaced.
+		ConflictRevisionID string `json:"conflict_revision_id,omitempty"`
+	}{n, conflictRev})
 }
 
 func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {

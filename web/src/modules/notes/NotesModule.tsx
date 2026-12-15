@@ -219,6 +219,9 @@ export function NoteCard({ n }: { n: Note }) {
   )
 }
 
+/** Cards shown at first, and added by each 显示更多. */
+const OVERVIEW_PAGE = 30
+
 type NoteSortKey = 'updated_desc' | 'created_desc' | 'created_asc'
 
 function readNoteSort(): NoteSortKey {
@@ -233,6 +236,7 @@ function readNoteSort(): NoteSortKey {
 
 function Overview({ notes, onCreate, onCreated }: { notes: Note[] | null; onCreate: () => void; onCreated: () => void }) {
   const [sortBy, setSortBy] = useState<NoteSortKey>(readNoteSort)
+  const [limit, setLimit] = useState(OVERVIEW_PAGE)
   const changeSort = (next: NoteSortKey) => {
     setSortBy(next)
     try {
@@ -297,12 +301,19 @@ function Overview({ notes, onCreate, onCreated }: { notes: Note[] | null; onCrea
             </select>
           </div>
           <div className="ui-stagger grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {sorted.slice(0, 30).map((n, i) => (
+            {sorted.slice(0, limit).map((n, i) => (
               <div key={n.id} style={{ ['--i' as any]: Math.min(i, 8) }}>
                 <NoteCard n={n} />
               </div>
             ))}
           </div>
+          {sorted.length > limit && (
+            <div className="flex justify-center pt-1">
+              <button type="button" className="ui-btn" onClick={() => setLimit((n) => n + OVERVIEW_PAGE)}>
+                显示更多（还有 {sorted.length - limit} 篇）
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

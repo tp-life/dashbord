@@ -834,11 +834,23 @@ function occByDay(items: Occurrence[], from: Date, to: Date): Map<string, Occurr
 }
 
 function CalendarBlockView({ node, updateAttributes, deleteNode, selected, editor, extension }: NodeViewProps) {
-  const view = (node.attrs.view as CalendarView) || 'week'
+  return (
+    <NodeViewWrapper className={`note-cal-block ${selected ? 'is-selected' : ''}`} data-drag-handle="">
+      <CalendarCard
+        view={(node.attrs.view as CalendarView) || 'week'}
+        noteId={(extension.options as { noteId: () => string }).noteId()}
+        onView={editor.isEditable ? (view) => updateAttributes({ view }) : undefined}
+        onDelete={editor.isEditable ? () => deleteNode() : undefined}
+      />
+    </NodeViewWrapper>
+  )
+}
+
+/** Live schedule calendar, shared by the editor block and the preview (which passes no edit handlers). */
+export function CalendarCard({ view, noteId, onView, onDelete }: { view: CalendarView; noteId: string; onView?: (v: CalendarView) => void; onDelete?: () => void }) {
   const [offset, setOffset] = useState(0)
   const [items, setItems] = useState<Occurrence[] | null>(null)
   const [dialog, setDialog] = useState<{ event?: ScheduleEvent; initial?: EventInput } | null>(null)
-  const noteId = (extension.options as { noteId: () => string }).noteId()
   const { from, to, anchor, title } = useMemo(() => viewRange(view, offset), [view, offset])
   const load = useCallback(() => {
     scheduleApi.occurrences(from, to).then(setItems, () => setItems([]))
@@ -957,7 +969,7 @@ function CalendarBlockView({ node, updateAttributes, deleteNode, selected, edito
   }
 
   return (
-    <NodeViewWrapper className={`note-cal-block ${selected ? 'is-selected' : ''}`} data-drag-handle="">
+    <>
       <div contentEditable={false} className="select-none">
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <span className="flex items-center gap-1.5 text-[14px] font-semibold">
@@ -977,7 +989,7 @@ function CalendarBlockView({ node, updateAttributes, deleteNode, selected, edito
             </button>
           </span>
           <span className="ml-auto flex items-center gap-1">
-            {editor.isEditable && (
+            {onView && (
               <span className="flex rounded-md border border-[var(--np-line,var(--color-hairline))] p-0.5">
                 {(Object.keys(VIEW_LABEL) as CalendarView[]).map((v) => (
                   <button
@@ -985,7 +997,7 @@ function CalendarBlockView({ node, updateAttributes, deleteNode, selected, edito
                     type="button"
                     onClick={() => {
                       setOffset(0)
-                      updateAttributes({ view: v })
+                      onView(v)
                     }}
                     className={`rounded px-1.5 py-0.5 text-[12px] ${v === view ? 'bg-[var(--np-soft,var(--color-surface-strong))] font-medium text-[var(--np-fg,var(--color-ink))]' : 'text-[var(--np-muted,var(--color-muted))] hover:text-[var(--np-fg,var(--color-ink))]'}`}
                   >
@@ -1003,8 +1015,8 @@ function CalendarBlockView({ node, updateAttributes, deleteNode, selected, edito
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
-            {editor.isEditable && (
-              <button type="button" aria-label="删除日历块" title="删除日历块" className="ui-icon-btn h-7 w-7" onClick={() => deleteNode()}>
+            {onDelete && (
+              <button type="button" aria-label="删除日历块" title="删除日历块" className="ui-icon-btn h-7 w-7" onClick={onDelete}>
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
             )}
@@ -1023,7 +1035,7 @@ function CalendarBlockView({ node, updateAttributes, deleteNode, selected, edito
           }}
         />
       )}
-    </NodeViewWrapper>
+    </>
   )
 }
 

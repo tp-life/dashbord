@@ -56,3 +56,60 @@ func TestUpdateWithBaseDetectsConflict(t *testing.T) {
 		t.Fatalf("no base = %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestUpdateConflictSnapshotKeepsBothVersions(t *testing.T) {
+	m, st, h := newTestModule(t)
+	c := apiClient{t, h}
+	for _, locked := range []bool{false, true} {
+		n, err := st.CreateNote(store.Note{Title: "标题", Content: "原文\n"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok := ""
+		if locked {
+			code, out := c.do(http.MethodPost, "/api/notes/"+n.ID+"/lock", "", `{"password":"secret-pass"}`)
+			if code != http.StatusOK {
+				t.Fatalf("lock = %d %v", code, out)
+			}
+			tok, _ = out["token"].(string)
+		}
+		cur, _ := st.GetNote(n.ID)
+		base, _ := json.Marshal(cur.UpdatedAt)
+		time.Sleep(3 * time.Millisecond)
+		// An append lands while the desktop still edits the older version.
+		if code, out := c.do(http.MethodPost, "/api/notes/"+n.ID+"/append", tok, `{"markdown":"闪记"}`); code != http.StatusOK {
+			t.Fatalf("append = %d %v", code, out)
+		}
+		body := `{"content":"我的修改\n","base_updated_at":` + string(base) + `,"on_conflict":"snapshot"}`
+		code, out := c.do(http.MethodPut, "/api/notes/"+n.ID, tok, body)
+		rid, _ := out["conflict_revision_id"].(string)
+		if code != http.StatusOK || rid == "" || out["content"] != "我的修改\n" {
+			t.Fatalf("locked=%v update = %d %v", locked, code, out)
+		}
+		// 采用对方的: restoring that revision brings the appended text back, mine stays in history.
+		code, out = c.do(http.MethodPost, "/api/notes/"+n.ID+"/revisions/"+rid+"/restore", tok, "")
+		if s, _ := out["content"].(string); code != http.StatusOK || !strings.Contains(s, "闪记") {
+			t.Fatalf("locked=%v restore = %d %v", locked, code, out)
+		}
+		if st.CountNoteRevisions(n.ID) < 2 {
+			t.Fatalf("locked=%v: my version is missing from history", locked)
+		}
+	}
+	_ = m
+}
+
+func TestTrashedNoteIsReadOnly(t *testing.T) {
+	_, st, h := newTestModule(t)
+	n, _ := st.CreateNote(store.Note{Title: "旧标题", Content: "x"})
+	if _, _, err := st.TrashNote(n.ID, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{`{"title":"新"}`, `{"icon":"📌"}`, `{"pinned":true}`, `{"content":"y"}`} {
+		if rec := putNote(h, n.ID, body); rec.Code != http.StatusConflict {
+			t.Fatalf("%s on a trashed note = %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	if cur, _ := st.GetNote(n.ID); cur.Title != "旧标题" || cur.Pinned {
+		t.Fatalf("trashed note changed: %+v", cur)
+	}
+}

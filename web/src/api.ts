@@ -12,7 +12,7 @@ export interface ApiInit extends RequestInit {
   timeoutMs?: number
 }
 
-export type ApiError = Error & { status?: number; timeout?: boolean }
+export type ApiError = Error & { status?: number; timeout?: boolean; /** Machine-readable reason sent by some endpoints. */ code?: string }
 
 export async function api<T>(path: string, init?: ApiInit): Promise<T> {
   const { timeoutMs: rawTimeout, ...reqInit } = init || {}
@@ -76,6 +76,7 @@ export async function api<T>(path: string, init?: ApiInit): Promise<T> {
     }
     const err = new Error(data?.error || `HTTP ${res.status}`) as ApiError
     err.status = res.status
+    if (typeof data?.code === 'string') err.code = data.code
     throw err
   }
   return data as T

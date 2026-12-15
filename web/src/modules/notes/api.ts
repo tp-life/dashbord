@@ -73,6 +73,13 @@ export interface NotePatch {
   ai_exclude?: boolean
 }
 
+/** A patch naming the version it was made on (see save.ts). */
+export interface GuardedPatch extends NotePatch {
+  base_updated_at?: string
+  /** "snapshot": overwrite a newer version after keeping it in the history. */
+  on_conflict?: 'snapshot'
+}
+
 export type PublishFormat = 'md' | 'html'
 
 export interface PublishTarget {
@@ -196,11 +203,11 @@ export const notesApi = {
       return created
     })
   },
-  update: (id: string, p: NotePatch) => {
+  update: (id: string, p: GuardedPatch) => {
     const headers: Record<string, string> = { ...unlockHeaders(id) }
     const parentTok = p.parent_id ? unlockToken(p.parent_id) : ''
     if (parentTok) headers['X-Note-Parent-Unlock'] = parentTok
-    return api<Note>(`/api/notes/${id}`, { method: 'PUT', headers, body: JSON.stringify(p) }).then((updated) => {
+    return api<Note & { conflict_revision_id?: string }>(`/api/notes/${id}`, { method: 'PUT', headers, body: JSON.stringify(p) }).then((updated) => {
       if (updated.locked && updated.unlocked && parentTok && !unlockToken(id)) setUnlockToken(id, parentTok)
       return updated
     })
