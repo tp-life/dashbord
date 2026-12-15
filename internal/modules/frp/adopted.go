@@ -155,8 +155,10 @@ func (m *Module) checkTunnelsFit(serverID string, o *frpkit.ServerOptions) error
 		}
 		if p.Type == frpkit.TypeHTTP {
 			httpNames = append(httpNames, p.Name)
-		} else if !allow.Allows(p.RemotePort) {
-			outside = append(outside, fmt.Sprintf("%s(%d)", p.Name, p.RemotePort))
+		} else if p.Type == frpkit.TypeTCP || p.Type == frpkit.TypeUDP {
+			if !allow.Allows(p.RemotePort) {
+				outside = append(outside, fmt.Sprintf("%s(%d)", p.Name, p.RemotePort))
+			}
 		}
 		if p.Type == frpkit.TypeTCP && (p.RemotePort == o.BindPort || (o.DashboardPort != 0 && p.RemotePort == o.DashboardPort)) {
 			return fmt.Errorf("端口 %d 已被隧道 %s 占用", p.RemotePort, p.Name)

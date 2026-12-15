@@ -47,6 +47,7 @@ const ConnectorsModal = lazy(() => import('./components/ConnectorsModal').then((
 type ModulePage = React.ComponentType<{ active: boolean }>
 const BUILTIN_PAGES: Partial<Record<ModuleId, React.LazyExoticComponent<ModulePage>>> = {
   projects: lazy(() => import('./modules/projects/ProjectsModule').then((m) => ({ default: m.ProjectsModule }))),
+  network: lazy(() => import('./modules/tailscale/TailscaleModule').then((m) => ({ default: m.TailscaleModule }))),
   schedule: lazy(() => import('./modules/schedule/ScheduleModule').then((m) => ({ default: m.ScheduleModule }))),
   notes: lazy(() => import('./modules/notes/NotesModule').then((m) => ({ default: m.NotesModule }))),
   collect: lazy(() => import('./modules/collect/CollectModule').then((m) => ({ default: m.CollectModule }))),
@@ -280,7 +281,7 @@ function EnabledShellBody({
           )
         })}
         {connectors
-          .filter((c) => c.enabled && visited[c.id] && CONNECTOR_MODULES[c.id])
+          .filter((c) => c.enabled && c.id !== 'tailscale' && visited[c.id] && CONNECTOR_MODULES[c.id])
           .map((c) => {
             const Comp = CONNECTOR_MODULES[c.id].component
             return (

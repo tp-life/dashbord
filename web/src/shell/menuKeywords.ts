@@ -13,5 +13,6 @@ export const MENU_KEYWORDS: Record<string, string[]> = {
   practice: ['practice', 'study', 'xuexi', 'leetcode', 'algo', 'card', 'interview', '刷题', '题库', '题单', '知识卡片', '复习', '面试'],
   codelab: ['codelab', 'code', 'source', 'yuanma', '源码导读', '开源', '代码阅读'],
   proxyd: ['proxyd', 'proxy', 'daili', '代理', '节点', '订阅', '规则', '远程访问', '远程桌面'],
-  tailscale: ['tailscale', 'tailnet', 'frp', 'vpn', 'mesh', 'zuwang', '组网', '内网穿透', '隧道'],
+  network: ['network', 'tailscale', 'headscale', 'tailnet', 'frp', 'vpn', 'mesh', 'zuwang', '组网', '内网穿透', '隧道'],
+  tailscale: ['tailscale', 'headscale', 'tailnet', 'frp', 'vpn', 'mesh', 'zuwang', '组网', '内网穿透', '隧道'],
 }

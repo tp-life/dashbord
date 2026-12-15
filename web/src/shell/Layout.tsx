@@ -108,7 +108,7 @@ export function useSwitcherModules(): SwitcherMeta[] {
       group: m.group,
     }))
     const extra: SwitcherMeta[] = connectors
-      .filter((c) => c.enabled)
+      .filter((c) => c.enabled && c.id !== 'tailscale')
       .map((c) => {
         const def: { sub: string; icon: any; label?: string } = CONNECTOR_MODULES[c.id] || FALLBACK_CONNECTOR
         return { id: c.id, label: def.label || c.title, sub: def.sub, icon: def.icon, group: '工作' as SidebarGroup, state: c.state }

@@ -73,6 +73,18 @@ func DefaultCatalog() []Feature {
 			},
 		},
 		{
+			ID:             "network",
+			Title:          "组网",
+			Group:          "工作",
+			Desc:           "Tailscale、Headscale 控制面与 FRP 内网穿透",
+			DefaultEnabled: true,
+			HasWidgets:     true,
+			Affects: []string{
+				"工作台组网小组件隐藏",
+				"项目与本机服务的「一键暴露端口」入口隐藏",
+			},
+		},
+		{
 			ID:             "devtools",
 			Title:          "开发",
 			Group:          "工作",

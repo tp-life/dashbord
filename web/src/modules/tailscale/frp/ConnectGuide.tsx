@@ -5,13 +5,13 @@ import { Pill } from '../../../ui/kit'
 import type { FrpServer, ServerLive } from './FrpPages'
 import { copyText } from '../../../ui/clipboard'
 
-function CopyText({ text, className }: { text: string; className?: string }) {
+export function CopyText({ text, label, className }: { text: string; label?: string; className?: string }) {
   const [done, setDone] = useState(false)
   return (
     <button
       type="button"
-      title="复制"
-      className={`rounded p-1 text-muted hover:bg-surface-strong hover:text-ink ${className || ''}`}
+      title={label || '复制'}
+      className={`inline-flex items-center gap-1 rounded p-1 text-muted hover:bg-surface-strong hover:text-ink ${className || ''}`}
       onClick={() => {
         void copyText(text).then((ok) => {
           if (!ok) return
@@ -21,6 +21,7 @@ function CopyText({ text, className }: { text: string; className?: string }) {
       }}
     >
       {done ? <Check className="h-3.5 w-3.5 text-tone-ok" /> : <Copy className="h-3.5 w-3.5" />}
+      {label && <span className="text-[11px]">{done ? '已复制' : label}</span>}
     </button>
   )
 }

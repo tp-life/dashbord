@@ -1,14 +1,15 @@
 import { useState } from 'react'
-import { FileCode2, Gauge, Globe, Settings2, ShieldCheck, Loader2, Pencil, Plus, RefreshCw, RotateCw, Server, Trash2 } from 'lucide-react'
+import { ArrowUpCircle, Download, FileCode2, Gauge, Globe, Play, ScrollText, Settings2, ShieldCheck, Square, Loader2, Pencil, Plus, RefreshCw, RotateCw, Server, Trash2 } from 'lucide-react'
 import { api, formatBytes } from '../../../api'
 import { useShell } from '../../../shell/context'
 import { openDeployHost } from '../../../shell/live'
 import { ServerConfigViewer, ServerSettingsModal } from './ServerSettings'
 import { ConnectGuide, ServerProxyList } from './ConnectGuide'
+import { ExternalExportModal, FrpLogsModal } from './FrpOpsModals'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, StatGrid, StatTile, Tag } from '../../../ui/kit'
 import { type FrpServer, serverLabel, ServerName, type FrpData, useLivePolling, Modal, HostPicker, LoadingOrError } from './FrpPages'
 
-const FRP_SERVERS = { module: 'tailscale', tab: 'frp-servers' }
+const FRP_SERVERS = { module: 'network', tab: 'frp-servers' }
 export function FrpServersTab({ data, active }: { data: FrpData; active: boolean }) {
   const { notify, confirm } = useShell()
   const [picker, setPicker] = useState(false)
@@ -16,10 +17,61 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
   const [editAddr, setEditAddr] = useState<FrpServer | null>(null)
   const [settings, setSettings] = useState<FrpServer | null>(null)
   const [viewConfig, setViewConfig] = useState<FrpServer | null>(null)
+  const [logsOf, setLogsOf] = useState<FrpServer | null>(null)
+  const [exportOf, setExportOf] = useState<FrpServer | null>(null)
   const [enabling, setEnabling] = useState('')
+  const [latestVer, setLatestVer] = useState('')
+  const [checkingVer, setCheckingVer] = useState(false)
+  const [upgradingId, setUpgradingId] = useState('')
   useLivePolling(data, active, 'servers')
   const { ov, serverLive } = data
   if (!ov) return <LoadingOrError data={data} />
+
+  const checkUpdates = async () => {
+    setCheckingVer(true)
+    try {
+      const r = await api<{ latest: string }>('/api/frp/releases/check')
+      setLatestVer(r.latest || '')
+      notify(`最新官方 frp 版本：v${r.latest}`)
+    } catch (e: any) {
+      notify(e.message, true)
+    } finally {
+      setCheckingVer(false)
+    }
+  }
+
+  const controlServer = async (s: FrpServer, action: 'start' | 'stop' | 'restart') => {
+    try {
+      await api(`/api/frp/servers/${s.id}/control`, { method: 'POST', body: JSON.stringify({ action }) })
+      notify(`已向 ${serverLabel(s)} 发送 ${action} 指令`)
+      data.refreshLive(ov, 'servers')
+    } catch (e: any) {
+      notify(e.message, true)
+    }
+  }
+
+  const upgradeServer = (s: FrpServer) =>
+    confirm({
+      title: `原地升级 frps · ${serverLabel(s)}`,
+      description: `将下载官方校验版 ${latestVer ? `v${latestVer}` : '最新版'} 替换 /usr/local/bin/frps 并重启服务，保留全部配置与隧道；失败会自动回滚。`,
+      confirmLabel: '开始升级',
+      onConfirm: async () => {
+        setUpgradingId(s.id)
+        try {
+          const r = await api<{ version: string }>(`/api/frp/servers/${s.id}/upgrade`, {
+            method: 'POST',
+            body: JSON.stringify({ version: latestVer || 'latest' }),
+          })
+          notify(`frps 已升级至 v${r.version}`)
+          const next = await data.refresh()
+          data.refreshLive(next || ov, 'servers')
+        } catch (e: any) {
+          notify(e.message, true)
+        } finally {
+          setUpgradingId('')
+        }
+      },
+    })
 
   const enableAPI = async (s: FrpServer) => {
     setEnabling(s.id)
@@ -69,8 +121,12 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
         description="部署在公网机器上的 frps。本机或其他机器上的 frpc 连接它，把内网端口暴露到公网，访问者无需安装任何客户端。"
         actions={
           <>
-            <button className="ui-btn" onClick={() => data.refreshLive(ov, 'servers')}>
-              <RefreshCw className="h-3.5 w-3.5" /> 刷新
+            <button className="ui-btn" disabled={data.refreshing} onClick={() => data.refreshLive(ov, 'servers')}>
+              <RefreshCw className={`h-3.5 w-3.5 ${data.refreshing ? 'animate-spin' : ''}`} /> 刷新
+            </button>
+            <button className="ui-btn" disabled={checkingVer} onClick={checkUpdates}>
+              {checkingVer ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowUpCircle className="h-3.5 w-3.5" />}
+              {latestVer ? `最新 v${latestVer}` : '检查更新'}
             </button>
             <button className="ui-btn" onClick={() => setAddExternal(true)}>
               <Globe className="h-3.5 w-3.5" /> 添加外部服务端
@@ -127,7 +183,12 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
                         </Pill>
                       )
                     )}
-                    {s.version && <Tag mono>v{s.version}</Tag>}
+                    {s.version && (
+                      <Tag mono>
+                        v{s.version}
+                        {latestVer && s.managed && s.version !== latestVer ? ` → v${latestVer}` : ''}
+                      </Tag>
+                    )}
                     {s.secret_unreadable ? (
                       <Pill tone="warn" title="本地 master.key 无法解密该服务端的 Token / 管理密码（例如数据迁移自另一台机器）">
                         密钥无法解密
@@ -145,18 +206,34 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
                     items={
                       s.external
                         ? [
+                            { label: '导出外部设备配置', icon: Download, onClick: () => setExportOf(s) },
                             { label: '修改连接信息', icon: Pencil, onClick: () => setEditAddr(s) },
                             { label: '删除记录', icon: Trash2, danger: true, separator: true, onClick: () => remove(s) },
                           ]
                         : [
-                      { label: '配置', icon: Settings2, onClick: () => setSettings(s) },
-                      { label: '查看配置文件', icon: FileCode2, onClick: () => setViewConfig(s) },
-                      { label: !s.host_name ? '修改连接信息' : '修改客户端连接地址', icon: Pencil, onClick: () => setEditAddr(s) },
-                      ...(!s.managed && !s.dashboard_port ? [{ label: '开启管理 API', icon: Gauge, onClick: () => enableAPI(s) }] : []),
-                      s.managed
-                        ? { label: '重新安装 / 升级', icon: RotateCw, onClick: () => openDeployHost({ kind: 'frp', mode: 'frps', hostId: s.host_id, from: FRP_SERVERS }) }
-                        : { label: '转为 Dashbord 管理', icon: ShieldCheck, onClick: () => openDeployHost({ kind: 'frp', mode: 'frps', hostId: s.host_id, from: FRP_SERVERS }) },
-                      { label: s.managed ? '删除' : '删除记录', icon: Trash2, danger: true, separator: true, onClick: () => remove(s) },
+                            { label: '配置', icon: Settings2, onClick: () => setSettings(s) },
+                            { label: '查看配置文件', icon: FileCode2, onClick: () => setViewConfig(s) },
+                            { label: '查看运行日志', icon: ScrollText, onClick: () => setLogsOf(s) },
+                            { label: '导出外部设备配置', icon: Download, onClick: () => setExportOf(s) },
+                            { label: '启动服务端', icon: Play, separator: true, onClick: () => controlServer(s, 'start') },
+                            { label: '重启服务端', icon: RotateCw, onClick: () => controlServer(s, 'restart') },
+                            { label: '停止服务端', icon: Square, onClick: () => controlServer(s, 'stop') },
+                            ...(s.managed
+                              ? [
+                                  {
+                                    label: upgradingId === s.id ? '升级中…' : `原地升级${latestVer ? ` (v${latestVer})` : ''}`,
+                                    icon: ArrowUpCircle,
+                                    disabled: upgradingId === s.id,
+                                    onClick: () => upgradeServer(s),
+                                  },
+                                ]
+                              : []),
+                            { label: !s.host_name ? '修改连接信息' : '修改客户端连接地址', icon: Pencil, separator: true, onClick: () => setEditAddr(s) },
+                            ...(!s.managed && !s.dashboard_port ? [{ label: '开启管理 API', icon: Gauge, onClick: () => enableAPI(s) }] : []),
+                            s.managed
+                              ? { label: '重新安装', icon: RotateCw, onClick: () => openDeployHost({ kind: 'frp', mode: 'frps', hostId: s.host_id, from: FRP_SERVERS }) }
+                              : { label: '转为 Dashbord 管理', icon: ShieldCheck, onClick: () => openDeployHost({ kind: 'frp', mode: 'frps', hostId: s.host_id, from: FRP_SERVERS }) },
+                            { label: s.managed ? '删除' : '删除记录', icon: Trash2, danger: true, separator: true, onClick: () => remove(s) },
                           ]
                     }
                   />
@@ -228,6 +305,14 @@ export function FrpServersTab({ data, active }: { data: FrpData; active: boolean
       {editAddr && <AddrEditor server={editAddr} onClose={() => setEditAddr(null)} onSaved={data.refresh} />}
       {settings && <ServerSettingsModal server={settings} onClose={() => setSettings(null)} onSaved={data.refresh} />}
       {viewConfig && <ServerConfigViewer server={viewConfig} onClose={() => setViewConfig(null)} />}
+      {logsOf && (
+        <FrpLogsModal
+          title={`frps 运行日志 · ${serverLabel(logsOf)}`}
+          endpoint={`/api/frp/servers/${logsOf.id}/logs`}
+          onClose={() => setLogsOf(null)}
+        />
+      )}
+      {exportOf && <ExternalExportModal server={exportOf} onClose={() => setExportOf(null)} />}
     </Page>
   )
 }

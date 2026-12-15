@@ -87,6 +87,7 @@ var defaultHomeOrder = []string{
 	"projects",
 	"deploy",
 	"local",
+	"network",
 	workspace.ConnectorsSlot,
 	"tasks",
 	"activity",
@@ -97,6 +98,7 @@ var defaultHomeSide = []string{"tasks", "activity"}
 var defaultBlockFeature = map[string]string{
 	"deploy":          "projects",
 	"local":           "local",
+	"network":         "network",
 	"market-cn":       "market",
 	"market-crypto":   "market",
 	"market-hk":       "market",
@@ -208,8 +210,10 @@ func main() {
 	proxydInteg.Local = localRunner
 	proxydInteg.ConsoleAddr = panelConsoleAddr
 	tailscaleInteg := tailscale.New(st, localRunner)
+	tailscaleInteg.Bus = bus
 	connectors := connector.NewManager(st, bus, proxydInteg, tailscaleInteg)
 	integSet := integrations.Set{Manager: connectors, Proxyd: proxydInteg, Tailscale: tailscaleInteg}
+	tailscaleInteg.ProxyResolver = integSet.ProxyResolver
 	integrations.Link(bus, integSet)
 	sshkit.SetProxyResolver(integSet.ProxyResolver)
 	objstore.SetProxyResolver(integSet.ProxyResolver)
@@ -300,6 +304,7 @@ func main() {
 	devtoolsMod.ProxyResolver = integSet.ProxyResolver
 
 	frpMod := frpmod.New(st, localRunner, localMod, cfg.DataDir)
+	frpMod.Bus = bus
 	frpMod.LocalAllowed = func() error { return caps.Check(features.CapLocalFrpc) }
 	frpMod.EnsureCaddy = deployMod.EnsureCaddy
 	frpMod.UpsertWildcardDNS = deployMod.UpsertWildcardDNS
@@ -385,7 +390,7 @@ func main() {
 	featReg.Bind("assets", assetsMod)
 	featReg.StartEnabled()
 
-	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, collectMod, assetsMod)
+	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, frpMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, collectMod, assetsMod)
 	work.ProxyResolver = integSet.ProxyResolver
 	work.FeatureEnabled = func(id string) bool {
 		if id == "local" {
@@ -423,6 +428,8 @@ func main() {
 	syncMod.ProxydApplyFn = proxydSync.ApplyPending
 	syncMod.ProxydDismissFn = proxydSync.DismissPending
 	syncMod.Register(syncadapters.NewTailscaleAdapter(st))
+	syncMod.OnTailscaleSynced = tailscaleInteg.ReloadFromStore
+	syncMod.Register(syncadapters.NewFrpAdapter(st))
 	syncMod.Register(syncadapters.NewPreferencesAdapter(st))
 	syncMod.Register(syncadapters.NewPluginsAdapter(st))
 	syncMod.Register(syncadapters.NewWarningsAdapter(st))
@@ -454,6 +461,7 @@ func main() {
 		assetsMod,
 		booksMod,
 		frpMod,
+		tailscaleInteg.ControlPlaneModule(),
 		aiSvc,
 		connectors,
 		work,

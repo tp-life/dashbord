@@ -164,7 +164,11 @@ func buildComponentControlScript(name, action string, darwin bool) (string, erro
 		if action == "uninstall" {
 			return `set -u
 systemctl disable --now headscale >/dev/null 2>&1 || true
+if command -v apt-get >/dev/null 2>&1 && dpkg -s headscale >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive apt-get remove -y headscale >/dev/null 2>&1 || true
+fi
 rm -f /etc/systemd/system/headscale.service
+rm -rf /etc/systemd/system/headscale.service.d/10-dashbord-bind.conf
 systemctl daemon-reload >/dev/null 2>&1 || true
 if [ -f /etc/caddy/conf.d/headscale.caddy ]; then
   rm -f /etc/caddy/conf.d/headscale.caddy
@@ -174,7 +178,7 @@ fi
 if [ -f /etc/headscale/config.yaml ]; then
   mv -f /etc/headscale/config.yaml /etc/headscale/config.yaml.removed
 fi
-rm -f /usr/local/bin/headscale
+rm -f /usr/local/bin/headscale /usr/bin/headscale
 echo "Headscale 已卸载（原配置已保留为 /etc/headscale/config.yaml.removed）"
 `, nil
 		}

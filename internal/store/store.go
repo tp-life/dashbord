@@ -970,6 +970,7 @@ func (s *Store) DeleteHost(id string) error {
 		return ErrNotFound
 	}
 	_, _ = s.db.Exec(`DELETE FROM host_local_overrides WHERE host_id=?`, id)
+	s.DeleteFrpByHost(id)
 	s.RecordSyncChange(SyncModHosts, "host", id, true)
 	return nil
 }

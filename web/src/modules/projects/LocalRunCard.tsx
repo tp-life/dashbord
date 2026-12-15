@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { Hammer, Loader2, MonitorPlay, Play } from 'lucide-react'
+import { Cable, Hammer, Loader2, MonitorPlay, Play } from 'lucide-react'
 import { formatBytes } from '../../api'
+import { useFeatures } from '../../shell/features'
 import { Switch } from '../../ui/forms'
 import { Card, type Tone } from '../../ui/kit'
 import type { LocalActions } from '../local/LocalModule'
@@ -8,6 +9,7 @@ import type { RunScript } from '../local/components/ProjectRunModal'
 import { ServiceRowActions } from '../local/pages/ServiceRowActions'
 import { formatCPU, formatDuration, StateBadge } from '../local/shared'
 import type { LocalSnapshot } from '../local/types'
+import { QuickExposeModal } from '../tailscale/frp/QuickExposeModal'
 
 /** This project's services in 本机服务 and the way to add one (owned by the local controller). */
 export interface ProjectLocal {
@@ -20,7 +22,9 @@ export interface ProjectLocal {
 /** 项目概览 › 本机运行: the project's commands running as supervised local services. */
 export function LocalRunCard({ local }: { local: ProjectLocal }) {
   const { services, actions } = local
+  const { enabled: featureEnabled } = useFeatures()
   const [toggling, setToggling] = useState('')
+  const [expose, setExpose] = useState<{ name: string; port: number } | null>(null)
   const toggle = async (s: LocalSnapshot) => {
     setToggling(s.id)
     await actions.setAutostart(s, !s.spec.autostart)
@@ -92,11 +96,24 @@ export function LocalRunCard({ local }: { local: ProjectLocal }) {
                       <span className="font-mono">{formatCPU(s.usage.cpu)}</span>
                       <span className="font-mono">{s.usage.rss ? formatBytes(s.usage.rss) : '—'}</span>
                       <span>{formatDuration(s.status.since)}</span>
-                      {s.usage.ports.slice(0, 3).map((p) => (
-                        <span key={p} className="font-mono">
-                          :{p}
-                        </span>
-                      ))}
+                      {s.usage.ports.slice(0, 3).map((p) =>
+                        featureEnabled('network') ? (
+                          <button
+                            key={p}
+                            type="button"
+                            onClick={() => setExpose({ name: s.name, port: p })}
+                            title={`通过 FRP 暴露本地端口 :${p}`}
+                            className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-body hover:bg-surface-strong hover:text-tone-info"
+                          >
+                            :{p}
+                            <Cable className="h-3 w-3 opacity-70" />
+                          </button>
+                        ) : (
+                          <span key={p} className="font-mono">
+                            :{p}
+                          </span>
+                        ),
+                      )}
                     </>
                   )}
                   {!running && s.status.error && <span className="truncate text-tone-error">{s.status.error}</span>}
@@ -109,6 +126,14 @@ export function LocalRunCard({ local }: { local: ProjectLocal }) {
             )
           })}
         </div>
+      )}
+      {expose && (
+        <QuickExposeModal
+          open
+          defaultName={expose.name}
+          localPort={expose.port}
+          onClose={() => setExpose(null)}
+        />
       )}
     </Card>
   )

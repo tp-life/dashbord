@@ -214,6 +214,7 @@ export interface SyncModules {
   hosts: boolean
   proxyd: boolean
   tailscale: boolean
+  frp?: boolean
   plugins: boolean
   preferences: boolean
   warnings?: boolean

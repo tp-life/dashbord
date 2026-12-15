@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -251,16 +252,27 @@ func (t *Integration) installMac(ctx context.Context, haveCLI bool, logf func(st
 		return t.stream(ctx, cmdkit.Cmd{Name: "launchctl", Args: []string{"kickstart", "-k", "system/" + refs[0].Ref}, Sudo: true}, logf)
 	}
 	brew := t.brewPath()
-	if !haveCLI || !t.exists(path.Join(path.Dir(brew), "tailscaled")) {
+	brewTailscaled := "tailscaled"
+	hasBrewTailscaled := false
+	if strings.Contains(brew, "/") {
+		brewTailscaled = path.Join(path.Dir(brew), "tailscaled")
+		hasBrewTailscaled = t.exists(brewTailscaled)
+	} else {
+		_, err := exec.LookPath("tailscaled")
+		hasBrewTailscaled = err == nil
+	}
+	if !haveCLI || !hasBrewTailscaled {
 		logf("[安装] brew install tailscale")
 		if err := t.stream(ctx, cmdkit.Cmd{Name: brew, Args: []string{"install", "tailscale"}}, logf); err != nil {
 			return fmt.Errorf("brew install tailscale 失败：%w", err)
 		}
+		if strings.Contains(brew, "/") {
+			brewTailscaled = path.Join(path.Dir(brew), "tailscaled")
+		} else if p, err := exec.LookPath("tailscaled"); err == nil {
+			brewTailscaled = p
+		}
 	}
-	daemon := "tailscaled"
-	if strings.Contains(brew, "/") {
-		daemon = path.Join(path.Dir(brew), "tailscaled")
-	}
+	daemon := brewTailscaled
 	logf("[服务] %s install-system-daemon", daemon)
 	if err := t.stream(ctx, cmdkit.Cmd{Name: daemon, Args: []string{"install-system-daemon"}, Sudo: true}, logf); err != nil {
 		return fmt.Errorf("注册 tailscaled 系统守护失败：%w", err)
@@ -277,7 +289,7 @@ func (t *Integration) installLinux(ctx context.Context, haveCLI bool, logf func(
 		defer os.RemoveAll(dir)
 		script := filepath.Join(dir, "install.sh")
 		logf("[下载] %s", t.installScriptURL())
-		if err := download(ctx, t.installScriptURL(), script); err != nil {
+		if err := t.download(ctx, t.installScriptURL(), script); err != nil {
 			return fmt.Errorf("下载安装脚本失败：%w", err)
 		}
 		logf("[安装] 运行官方安装脚本（root）…")
@@ -316,13 +328,21 @@ func (t *Integration) installScriptURL() string {
 	return defaultInstallScript
 }
 
-func download(ctx context.Context, url, dest string) error {
+func (t *Integration) download(ctx context.Context, url, dest string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", "dashbord-installer")
-	resp, err := (&http.Client{Timeout: 2 * time.Minute}).Do(req)
+	tr := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	if t.ProxyResolver != nil {
+		if rawProxy, err := t.ProxyResolver(ctx); err == nil && strings.TrimSpace(rawProxy) != "" {
+			if pu, perr := neturl.Parse(strings.TrimSpace(rawProxy)); perr == nil {
+				tr.Proxy = http.ProxyURL(pu)
+			}
+		}
+	}
+	resp, err := (&http.Client{Timeout: 2 * time.Minute, Transport: tr}).Do(req)
 	if err != nil {
 		return err
 	}

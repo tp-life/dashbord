@@ -46,17 +46,57 @@ func (t *Integration) Summary(ctx context.Context) (module.Summary, error) {
 	alerts := []module.Alert{}
 	switch raw.BackendState {
 	case "NeedsLogin":
-		alerts = append(alerts, module.Alert{ID: "tailscale.login", Severity: module.ToneWarn, Title: "Tailscale 需要登录", Link: &module.Link{Module: ID, Tab: "login"}})
+		alerts = append(alerts, module.Alert{ID: "tailscale.login", Severity: module.ToneWarn, Title: "Tailscale 需要登录", Link: &module.Link{Module: "network", Tab: "login"}})
 	case "NeedsMachineAuth":
-		alerts = append(alerts, module.Alert{ID: "tailscale.machine-auth", Severity: module.ToneWarn, Title: "Tailscale 等待管理员批准本机", Link: &module.Link{Module: ID, Tab: "overview"}})
+		alerts = append(alerts, module.Alert{ID: "tailscale.machine-auth", Severity: module.ToneWarn, Title: "Tailscale 等待管理员批准本机", Link: &module.Link{Module: "network", Tab: "overview"}})
 	case "Stopped":
-		alerts = append(alerts, module.Alert{ID: "tailscale.stopped", Severity: module.ToneWarn, Title: "Tailscale 已断开", Link: &module.Link{Module: ID, Tab: "overview"}})
+		alerts = append(alerts, module.Alert{ID: "tailscale.stopped", Severity: module.ToneWarn, Title: "Tailscale 已断开", Link: &module.Link{Module: "network", Tab: "overview"}})
+	}
+	now := time.Now()
+	checkExpiry := func(id, name string, exp *time.Time, expired bool) {
+		if expired || (exp != nil && !exp.IsZero() && exp.Before(now)) {
+			alerts = append(alerts, module.Alert{
+				ID:       "tailscale.key.expired." + id,
+				Severity: module.ToneError,
+				Title:    fmt.Sprintf("Tailscale 节点 %s 密钥已过期", name),
+				Detail:   "请重新登录或禁用密钥过期",
+				Link:     &module.Link{Module: "network", Tab: "peers"},
+			})
+			return
+		}
+		if exp != nil && !exp.IsZero() {
+			rem := exp.Sub(now)
+			if rem > 0 && rem <= 7*24*time.Hour {
+				days := int(rem.Hours()/24) + 1
+				alerts = append(alerts, module.Alert{
+					ID:       "tailscale.key.expiring." + id,
+					Severity: module.ToneWarn,
+					Title:    fmt.Sprintf("Tailscale 节点 %s 密钥将于 %d 天内过期", name, days),
+					Detail:   "过期时间：" + exp.Local().Format("2006-01-02 15:04"),
+					Link:     &module.Link{Module: "network", Tab: "peers"},
+				})
+			}
+		}
+	}
+	if raw.Self != nil {
+		checkExpiry("self", raw.Self.HostName, raw.Self.KeyExpiry, raw.Self.Expired)
+	}
+	expWarnCount := 0
+	for _, p := range raw.Peer {
+		if !p.Online || expWarnCount >= 3 {
+			continue
+		}
+		before := len(alerts)
+		checkExpiry(p.ID, p.HostName, p.KeyExpiry, p.Expired)
+		if len(alerts) > before {
+			expWarnCount++
+		}
 	}
 	for i, h := range raw.Health {
 		if i >= 3 {
 			break
 		}
-		alerts = append(alerts, module.Alert{ID: fmt.Sprintf("tailscale.health.%d", i), Severity: module.ToneWarn, Title: "Tailscale 健康检查", Detail: h, Link: &module.Link{Module: ID, Tab: "overview"}})
+		alerts = append(alerts, module.Alert{ID: fmt.Sprintf("tailscale.health.%d", i), Severity: module.ToneWarn, Title: "Tailscale 健康检查", Detail: h, Link: &module.Link{Module: "network", Tab: "overview"}})
 	}
 
 	parts := []string{state}

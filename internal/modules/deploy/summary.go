@@ -37,6 +37,45 @@ func (s *Server) Summary(ctx context.Context) (module.Summary, error) {
 		switch h.Status {
 		case "online":
 			online++
+			// Check installed networking components (frps / frpc / headscale) on online hosts.
+			for _, item := range []struct {
+				key   string
+				label string
+				tab   string
+				cs    struct {
+					Installed bool
+					Running   bool
+					Summary   string
+				}
+			}{
+				{"frps", "frps 服务端", "frp-servers", struct {
+					Installed bool
+					Running   bool
+					Summary   string
+				}{h.Components.Frps.Installed, h.Components.Frps.Running, h.Components.Frps.Summary}},
+				{"frpc", "frpc 客户端", "frp-clients", struct {
+					Installed bool
+					Running   bool
+					Summary   string
+				}{h.Components.Frpc.Installed, h.Components.Frpc.Running, h.Components.Frpc.Summary}},
+				{"headscale", "Headscale 控制面", "headscale", struct {
+					Installed bool
+					Running   bool
+					Summary   string
+				}{h.Components.Headscale.Installed, h.Components.Headscale.Running, h.Components.Headscale.Summary}},
+			} {
+				if item.cs.Installed && !item.cs.Running {
+					if !add(module.Alert{
+						ID:       "deploy.comp." + h.ID + "." + item.key,
+						Severity: module.ToneWarn,
+						Title:    fmt.Sprintf("%s 上的 %s 未运行", h.Name, item.label),
+						Detail:   item.cs.Summary,
+						Link:     &module.Link{Module: "network", Tab: item.tab},
+					}) {
+						moreHosts++
+					}
+				}
+			}
 		case "offline":
 			offline++
 			if !add(module.Alert{

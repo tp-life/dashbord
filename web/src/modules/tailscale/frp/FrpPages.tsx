@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { ArrowUpRight, Cable, Loader2, RefreshCw, X } from 'lucide-react'
 import { api } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
-import { openDeployHost } from '../../../shell/live'
+import { openDeployHost, useLiveEvent } from '../../../shell/live'
 import type { Host } from '../../../types'
 import { EmptyState, Pill, Tag, type Tone } from '../../../ui/kit'
 import { startPolling } from '../../../hooks/usePolling'
@@ -39,6 +39,7 @@ export interface FrpClient {
   version: string
   bin_path: string
   extra: string
+  instance_key?: string
   local: boolean
   server_name: string
   server_addr: string
@@ -48,18 +49,21 @@ export interface FrpProxy {
   id: string
   client_id: string
   name: string
-  type: 'tcp' | 'udp' | 'http' | 'stcp' | 'xtcp' | 'visitor'
+  type: 'tcp' | 'udp' | 'http' | 'https' | 'tcpmux' | 'stcp' | 'xtcp' | 'sudp' | 'visitor'
   local_ip: string
   local_port: number
   remote_port: number
   subdomain: string
   enabled: boolean
-  /** visitor: the stcp / xtcp tunnel it opens, and the local port it listens on. */
+  options_json?: string
+  fallback_to?: string
+  has_http_pass?: boolean
+  /** visitor: the stcp / xtcp / sudp tunnel it opens, and the local port it listens on. */
   target_id?: string
   bind_port?: number
 }
 
-export const isP2P = (t: string) => t === 'stcp' || t === 'xtcp'
+export const isP2P = (t: string) => t === 'stcp' || t === 'xtcp' || t === 'sudp'
 
 export interface Overview {
   servers: FrpServer[]
@@ -117,7 +121,7 @@ export function HostLink({ hostId, name, className, onNavigate }: { hostId?: str
   return (
     <button
       type="button"
-      title="在 部署 · 机器 中查看"
+      title="在 项目 · 机器 中查看"
       onClick={(e) => {
         e.stopPropagation()
         onNavigate?.()
@@ -146,41 +150,65 @@ export function ServerName({ s, className, onNavigate }: { s: FrpServer; classNa
 export function useFrp(active: boolean) {
   const [ov, setOv] = useState<Overview | null>(null)
   const [err, setErr] = useState('')
+  const [refreshing, setRefreshing] = useState(false)
   const [serverLive, setServerLive] = useState<Record<string, ServerLive>>({})
   const [clientLive, setClientLive] = useState<Record<string, ClientLive>>({})
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<Overview | null> => {
     try {
-      setOv(await api<Overview>('/api/frp/overview'))
+      const next = await api<Overview>('/api/frp/overview')
+      setOv(next)
       setErr('')
+      return next
     } catch (e: any) {
       setErr(e.message)
+      return null
     }
   }, [])
 
   const refreshLive = useCallback(async (o: Overview | null, what: 'servers' | 'clients' | 'all') => {
     if (!o) return
+    setRefreshing(true)
+    const tasks: Promise<unknown>[] = []
     if (what !== 'clients') {
       o.servers.forEach((s) =>
-        api<ServerLive>(`/api/frp/servers/${s.id}/live`)
-          .then((l) => setServerLive((m) => ({ ...m, [s.id]: l })))
-          .catch((e) => setServerLive((m) => ({ ...m, [s.id]: { error: e.message } }))),
+        tasks.push(
+          api<ServerLive>(`/api/frp/servers/${s.id}/live`)
+            .then((l) => setServerLive((m) => ({ ...m, [s.id]: l })))
+            .catch((e) => setServerLive((m) => ({ ...m, [s.id]: { error: e.message } }))),
+        ),
       )
     }
     if (what !== 'servers') {
       o.clients.forEach((c) =>
-        api<ClientLive>(`/api/frp/clients/${c.id}/live`)
-          .then((l) => setClientLive((m) => ({ ...m, [c.id]: l })))
-          .catch((e) => setClientLive((m) => ({ ...m, [c.id]: { state: 'unknown', error: e.message } }))),
+        tasks.push(
+          api<ClientLive>(`/api/frp/clients/${c.id}/live`)
+            .then((l) => setClientLive((m) => ({ ...m, [c.id]: l })))
+            .catch((e) => setClientLive((m) => ({ ...m, [c.id]: { state: 'unknown', error: e.message } }))),
+        ),
       )
     }
+    await Promise.allSettled(tasks)
+    setRefreshing(false)
   }, [])
 
   useEffect(() => {
     if (active) refresh()
   }, [active, refresh])
 
-  return { ov, err, refresh, serverLive, clientLive, refreshLive }
+  useLiveEvent(
+    useCallback(
+      (msg) => {
+        if (!active || msg.type !== 'frp.changed') return
+        refresh().then((next) => {
+          if (next) refreshLive(next, 'all')
+        })
+      },
+      [active, refresh, refreshLive],
+    ),
+  )
+
+  return { ov, err, refreshing, refresh, serverLive, clientLive, refreshLive }
 }
 
 export type FrpData = ReturnType<typeof useFrp>
@@ -201,7 +229,7 @@ export function Modal({ title, onClose, children, wide }: { title: React.ReactNo
   useEscape(true, onClose)
   return (
     <ModalShell>
-      <div className={`flex max-h-[90vh] w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl`}>
+      <div className={`flex max-h-[92dvh] w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} flex-col overflow-hidden rounded-lg border border-hairline bg-canvas shadow-2xl`}>
         <div className="flex items-center justify-between border-b border-hairline-soft px-5 py-3.5">
           <span className="font-semibold text-ink">{title}</span>
           <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
@@ -265,7 +293,7 @@ export function HostPicker({ mode, exclude, onClose }: { mode: 'frps' | 'frpc'; 
             <button
               type="button"
               className="ui-icon-btn shrink-0"
-              title="在 部署 · 机器 中查看"
+              title="在 项目 · 机器 中查看"
               onClick={() => {
                 onClose()
                 openDeployHost({ kind: 'show', query: h.name, hostId: h.id })
@@ -294,7 +322,11 @@ export function LoadingOrError({ data }: { data: FrpData }) {
         }
       />
     )
-  return <Loader2 className="h-5 w-5 animate-spin text-muted" />
+  return (
+    <div className="flex items-center justify-center py-16">
+      <Loader2 className="h-5 w-5 animate-spin text-muted" />
+    </div>
+  )
 }
 
 // ---------- servers ----------

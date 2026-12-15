@@ -1,6 +1,7 @@
 package frp
 
 import (
+	"encoding/json"
 	"sort"
 	"strings"
 
@@ -17,7 +18,7 @@ type TargetLookup func(targetID string) (target *store.FrpProxy, ownerUser strin
 func StoreLookup(st *store.Store) TargetLookup {
 	return func(id string) (*store.FrpProxy, string, bool) {
 		t, err := st.GetFrpProxy(id)
-		if err != nil || !t.Enabled || (t.Type != TypeSTCP && t.Type != TypeXTCP) {
+		if err != nil || !t.Enabled || (t.Type != TypeSTCP && t.Type != TypeXTCP && t.Type != TypeSUDP) {
 			return nil, "", false
 		}
 		c, err := st.GetFrpClient(t.ClientID)
@@ -52,13 +53,27 @@ func ClientFromRecords(srv *store.FrpServer, c *store.FrpClient, proxies []*stor
 			if !ok {
 				continue
 			}
-			o.Visitors = append(o.Visitors, Visitor{Name: p.Name, Type: t.Type, ServerUser: owner, ServerName: t.Name,
-				SecretKey: t.SecretKey, BindAddr: p.LocalIP, BindPort: p.BindPort})
+			o.Visitors = append(o.Visitors, Visitor{
+				Name: p.Name, Type: t.Type, ServerUser: owner, ServerName: t.Name,
+				SecretKey: t.SecretKey, BindAddr: p.LocalIP, BindPort: p.BindPort,
+				FallbackTo: strings.TrimSpace(p.FallbackTo),
+			})
 			continue
+		}
+		var ex ProxyExtraOptions
+		if strings.TrimSpace(p.Options) != "" {
+			_ = json.Unmarshal([]byte(p.Options), &ex)
 		}
 		o.Proxies = append(o.Proxies, Proxy{
 			Name: p.Name, Type: p.Type, LocalIP: p.LocalIP, LocalPort: p.LocalPort,
 			RemotePort: p.RemotePort, Subdomain: p.Subdomain, SecretKey: p.SecretKey,
+			CustomDomains: ex.CustomDomains, Locations: ex.Locations, HTTPUser: ex.HTTPUser,
+			HTTPPass: p.HTTPPass, HostHeaderRewrite: ex.HostHeaderRewrite,
+			UseEncryption: ex.UseEncryption, UseCompression: ex.UseCompression,
+			BandwidthLimit: ex.BandwidthLimit, ProxyProtocolVersion: ex.ProxyProtocolVersion,
+			HealthCheckType: ex.HealthCheckType, HealthCheckURL: ex.HealthCheckURL,
+			HealthCheckTimeout: ex.HealthCheckTimeout, HealthCheckInterval: ex.HealthCheckInterval,
+			HealthCheckMaxFailed: ex.HealthCheckMaxFailed,
 		})
 	}
 	return o

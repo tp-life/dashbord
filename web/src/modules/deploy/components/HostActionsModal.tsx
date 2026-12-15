@@ -81,7 +81,7 @@ export function HostActionsModal({
     if (mode === 'show') return true
     if (mode === 'hide') return false
     const conn = HOST_EXTENSION_MAP[key].connector
-    return Boolean(settings.connector_states?.[conn])
+    return conn ? Boolean(settings.connector_states?.[conn]) : true
   }
 
   const handleSave = async () => {
@@ -155,7 +155,7 @@ export function HostActionsModal({
           {draft.extension_order.map((key, idx) => {
             const meta = HOST_EXTENSION_MAP[key]
             if (!meta) return null
-            const connEnabled = Boolean(settings.connector_states?.[meta.connector])
+            const connEnabled = meta.connector ? Boolean(settings.connector_states?.[meta.connector]) : true
             const effective = effectiveFor(key)
             return (
               <div key={key} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">

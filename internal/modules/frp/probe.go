@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	frpkit "dashbord/internal/frp"
@@ -78,22 +79,31 @@ func (m *Module) probe(ctx context.Context, hostID string, targets []probeTarget
 		return out
 	}
 	if hostID == "" {
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 8)
 		for i, t := range targets {
-			d := net.Dialer{Timeout: probeTimeout}
-			conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(dialAddr(t.IP), strconv.Itoa(t.Port)))
-			if err != nil {
-				msg := "无法连接"
-				if strings.Contains(err.Error(), "refused") {
-					msg = "连接被拒绝，没有程序在监听"
-				} else if strings.Contains(err.Error(), "timeout") {
-					msg = "连接超时"
+			wg.Add(1)
+			go func(idx int, tgt probeTarget) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				d := net.Dialer{Timeout: probeTimeout}
+				conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(dialAddr(tgt.IP), strconv.Itoa(tgt.Port)))
+				if err != nil {
+					msg := "无法连接"
+					if strings.Contains(err.Error(), "refused") {
+						msg = "连接被拒绝，没有程序在监听"
+					} else if strings.Contains(err.Error(), "timeout") {
+						msg = "连接超时"
+					}
+					out[idx] = probeResult{Error: msg, Hint: probeHint(tgt.Port, m.goos == "darwin")}
+					return
 				}
-				out[i] = probeResult{Error: msg, Hint: probeHint(t.Port, m.goos == "darwin")}
-				continue
-			}
-			conn.Close()
-			out[i] = probeResult{OK: true}
+				conn.Close()
+				out[idx] = probeResult{OK: true}
+			}(i, t)
 		}
+		wg.Wait()
 		return out
 	}
 
@@ -109,19 +119,26 @@ func (m *Module) probe(ctx context.Context, hostID string, targets []probeTarget
 	}
 	defer client.Close()
 	var b strings.Builder
-	b.WriteString("command -v bash >/dev/null 2>&1 || { echo NOBASH; exit 0; }\n")
-	// macOS has no GNU timeout: its nc bounds the connect with -G instead.
-	fmt.Fprintf(&b, `chk() { if command -v timeout >/dev/null 2>&1; then timeout %[1]d bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null; elif command -v nc >/dev/null 2>&1; then nc -z -G %[1]d -w %[1]d "$1" "$2" >/dev/null 2>&1; else bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null; fi; }`+"\n",
-		int(probeTimeout/time.Second))
+	// Support Linux (bash/timeout/nc), macOS (nc -G), and minimal Alpine hosts without bash.
+	fmt.Fprintf(&b, `chk() {
+  if command -v bash >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then
+    timeout %[1]d bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null
+  elif command -v nc >/dev/null 2>&1; then
+    if [ "$(uname -s)" = "Darwin" ]; then nc -z -G %[1]d -w %[1]d "$1" "$2" >/dev/null 2>&1
+    else nc -z -w %[1]d "$1" "$2" >/dev/null 2>&1; fi
+  elif command -v bash >/dev/null 2>&1; then
+    bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null
+  else
+    return 2
+  fi
+}
+`, int(probeTimeout/time.Second))
 	for i, t := range targets {
-		fmt.Fprintf(&b, "if chk %s %d; then echo \"P%d OK\"; else echo \"P%d FAIL\"; fi\n", shellQuote(dialAddr(t.IP)), t.Port, i, i)
+		fmt.Fprintf(&b, "chk %s %d; rc=$?; if [ $rc -eq 0 ]; then echo \"P%d OK\"; elif [ $rc -eq 2 ]; then echo \"P%d NOTOOL\"; else echo \"P%d FAIL\"; fi\n", shellQuote(dialAddr(t.IP)), t.Port, i, i, i)
 	}
 	res, err := client.Run(b.String())
 	if err != nil && res == "" {
 		return unknown("检查失败: " + err.Error())
-	}
-	if strings.Contains(res, "NOBASH") {
-		return unknown("目标机器没有 bash，无法检查")
 	}
 	for i := range out {
 		out[i] = probeResult{Unknown: true, Error: "检查无结果"}
@@ -135,9 +152,12 @@ func (m *Module) probe(ctx context.Context, hostID string, targets []probeTarget
 		if err != nil || i < 0 || i >= len(out) {
 			continue
 		}
-		if f[1] == "OK" {
+		switch f[1] {
+		case "OK":
 			out[i] = probeResult{OK: true}
-		} else {
+		case "NOTOOL":
+			out[i] = probeResult{Unknown: true, Error: "目标机器缺少 bash/nc，无法检查"}
+		default:
 			out[i] = probeResult{Error: "无法连接，没有程序在监听", Hint: probeHint(targets[i].Port, client.Host().IsDarwin())}
 		}
 	}

@@ -5,12 +5,56 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"dashbord/internal/cmdkit"
 	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 )
+
+// pooledSSHConn holds a short-lived SSH client per managed host so CLI integrations (e.g.
+// remote Tailscale polling) reuse an existing TCP+SSH session instead of opening a fresh
+// handshake on every single command.
+type pooledSSHConn struct {
+	mu       sync.Mutex
+	client   *sshkit.Client
+	hostKey  string
+	lastUsed time.Time
+}
+
+var (
+	sshPoolMu sync.Mutex
+	sshPool   = map[string]*pooledSSHConn{}
+)
+
+const sshPoolIdleTTL = 45 * time.Second
+
+func getSSHPoolEntry(hostID string) *pooledSSHConn {
+	sshPoolMu.Lock()
+	defer sshPoolMu.Unlock()
+	now := time.Now()
+	// Opportunistically reap stale entries.
+	for k, v := range sshPool {
+		if k != hostID && v.mu.TryLock() {
+			if v.client != nil && now.Sub(v.lastUsed) > sshPoolIdleTTL {
+				_ = v.client.Close()
+				v.client = nil
+			}
+			v.mu.Unlock()
+		}
+	}
+	e, ok := sshPool[hostID]
+	if !ok {
+		e = &pooledSSHConn{}
+		sshPool[hostID] = e
+	}
+	return e
+}
+
+func sshHostFingerprint(h *store.Host) string {
+	return fmt.Sprintf("%s:%d@%s:%s:%s", h.Host, h.Port, h.Username, h.AuthType, h.JumpHostID)
+}
 
 // Executor runs a CLI tool's commands either on this machine or on a managed host over SSH.
 // Commands are always argv arrays: locally they never pass through a shell, and over SSH every
@@ -39,8 +83,8 @@ func (e LocalExecutor) Run(ctx context.Context, c cmdkit.Cmd) ([]byte, error) {
 	return e.Runner.Run(ctx, c)
 }
 
-// SSHExecutor runs commands on a managed host. It dials per call so a broken connection never
-// sticks; CLI integrations issue few, short commands.
+// SSHExecutor runs commands on a managed host, reusing a short-lived pooled SSH connection
+// (idle 45s TTL) with automatic transparent redial on stale/broken transport.
 type SSHExecutor struct {
 	Store  *store.Store
 	HostID string
@@ -64,11 +108,6 @@ func (e SSHExecutor) Run(ctx context.Context, c cmdkit.Cmd) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("未找到目标机器: %w", err)
 	}
-	client, err := sshkit.DialContext(ctx, host, 15*time.Second)
-	if err != nil {
-		return nil, err
-	}
-	defer client.Close()
 
 	parts := make([]string, 0, len(c.Args)+1)
 	parts = append(parts, sshkit.ShellQuote(c.Name))
@@ -82,38 +121,85 @@ func (e SSHExecutor) Run(ctx context.Context, c cmdkit.Cmd) ([]byte, error) {
 		line = `export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:/Applications/Tailscale.app/Contents/MacOS"; ` + line
 	}
 
-	type result struct {
-		out string
-		err error
-	}
-	done := make(chan result, 1)
-	go func() {
-		var out string
-		var err error
-		if c.Sudo {
-			out, err = client.RunSudo(line)
-		} else {
-			out, err = client.Run(line)
+	entry := getSSHPoolEntry(e.HostID)
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+
+	fp := sshHostFingerprint(host)
+	runOnClient := func(client *sshkit.Client) (string, error, bool) {
+		type result struct {
+			out string
+			err error
 		}
-		done <- result{out, err}
-	}()
-	select {
-	case <-ctx.Done():
-		_ = client.Close()
-		return nil, ctx.Err()
-	case r := <-done:
-		if r.err != nil {
-			msg := strings.TrimSpace(r.out)
-			if len(msg) > 2000 {
-				msg = msg[:2000] + "…"
+		done := make(chan result, 1)
+		go func() {
+			var out string
+			var err error
+			if c.Sudo {
+				out, err = client.RunSudo(line)
+			} else {
+				out, err = client.Run(line)
 			}
-			if msg != "" {
-				return []byte(r.out), fmt.Errorf("%s: %w: %s", c.Name, r.err, msg)
-			}
-			return []byte(r.out), fmt.Errorf("%s: %w", c.Name, r.err)
+			done <- result{out, err}
+		}()
+		select {
+		case <-ctx.Done():
+			_ = client.Close()
+			return "", ctx.Err(), true
+		case r := <-done:
+			return r.out, r.err, false
 		}
-		return []byte(r.out), nil
 	}
+
+	// Reuse pooled client when fresh and host parameters are unchanged; redial once if stale.
+	reused := false
+	if entry.client != nil && (entry.hostKey != fp || time.Since(entry.lastUsed) > sshPoolIdleTTL) {
+		_ = entry.client.Close()
+		entry.client = nil
+	}
+	if entry.client == nil {
+		client, derr := sshkit.DialContext(ctx, host, 15*time.Second)
+		if derr != nil {
+			return nil, derr
+		}
+		entry.client = client
+		entry.hostKey = fp
+	} else {
+		reused = true
+	}
+
+	out, rerr, cancelled := runOnClient(entry.client)
+	if cancelled {
+		entry.client = nil
+		return nil, rerr
+	}
+	// If a reused connection died mid-flight (EOF / broken pipe / no command output), redial once.
+	if rerr != nil && reused && strings.TrimSpace(out) == "" {
+		_ = entry.client.Close()
+		entry.client = nil
+		client, derr := sshkit.DialContext(ctx, host, 15*time.Second)
+		if derr == nil {
+			entry.client = client
+			entry.hostKey = fp
+			out, rerr, cancelled = runOnClient(entry.client)
+			if cancelled {
+				entry.client = nil
+				return nil, rerr
+			}
+		}
+	}
+	entry.lastUsed = time.Now()
+	if rerr != nil {
+		msg := strings.TrimSpace(out)
+		if len(msg) > 2000 {
+			msg = msg[:2000] + "…"
+		}
+		if msg != "" {
+			return []byte(out), fmt.Errorf("%s: %w: %s", c.Name, rerr, msg)
+		}
+		return []byte(out), fmt.Errorf("%s: %w", c.Name, rerr)
+	}
+	return []byte(out), nil
 }
 
 // ResolveExecutor returns the executor for target ("local" / "" or "host:<id>").

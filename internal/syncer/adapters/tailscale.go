@@ -3,18 +3,20 @@ package adapters
 import (
 	"context"
 	"encoding/json"
-	"sort"
 	"strings"
 
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 )
 
-// TailscaleAdapter syncs ONLY portable Tailscale connector settings:
-// - login_servers (set-merged, sorted, deduplicated)
-// - headscale_user (HLC LWW)
-// - headscale_host (HLC LWW)
-// Machine-local fields (binary, privilege, target, enabled, daemon login state/keys) are strictly excluded.
+// TailscaleAdapter syncs ONLY portable Tailscale/Headscale control server profiles keyed by
+// normalized server_url (deterministic UUIDv5). Multiple devices can independently add their own
+// control servers without overwriting each other's active local selection.
+//
+// Strictly excluded (machine-local):
+// - connector enabled / binary / privilege / target
+// - headscale_host="local" local override
+// - active daemon login state, node private keys, exit node, advertised routes, hostname
 type TailscaleAdapter struct {
 	st *store.Store
 }
@@ -25,83 +27,151 @@ func NewTailscaleAdapter(st *store.Store) *TailscaleAdapter {
 
 func (a *TailscaleAdapter) Module() string { return store.SyncModTailscale }
 
-type tailscalePayload struct {
+type tailscaleProfilePayload struct {
+	Name            string `json:"name,omitempty"`
+	ServerURL       string `json:"server_url"`
+	HeadscaleHostID string `json:"headscale_host_id,omitempty"`
+	DefaultUser     string `json:"default_user,omitempty"`
+	APIKey          string `json:"api_key,omitempty"`
+}
+
+// legacyTailscalePayload supports importing v1 single-record config/tailscale sync records.
+type legacyTailscalePayload struct {
 	LoginServers  []string `json:"login_servers"`
 	HeadscaleUser string   `json:"headscale_user"`
 	HeadscaleHost string   `json:"headscale_host"`
 }
 
-func parseLoginServers(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return []string{}
+func profileToPayload(p store.TailscaleControlProfile, opts syncer.ExportOpts) tailscaleProfilePayload {
+	pl := tailscaleProfilePayload{
+		Name:            strings.TrimSpace(p.Name),
+		ServerURL:       store.NormalizeTailscaleControlURL(p.ServerURL),
+		HeadscaleHostID: store.SanitizeSyncHeadscaleHost(p.HeadscaleHostID),
+		DefaultUser:     strings.TrimSpace(p.DefaultUser),
 	}
-	seen := map[string]bool{}
-	var out []string
-	for _, p := range strings.Split(raw, ",") {
-		p = strings.TrimRight(strings.TrimSpace(p), "/")
-		if p != "" && !seen[p] {
-			seen[p] = true
-			out = append(out, p)
-		}
+	if opts.IncludeCredentials {
+		pl.APIKey = strings.TrimSpace(p.APIKey)
 	}
-	sort.Strings(out)
-	return out
+	return pl
 }
 
-func (a *TailscaleAdapter) currentPayload() (tailscalePayload, error) {
-	c, err := a.st.GetConnector("tailscale")
-	if err != nil {
-		return tailscalePayload{}, err
-	}
-	return tailscalePayload{
-		LoginServers:  parseLoginServers(c.Settings["login_servers"]),
-		HeadscaleUser: strings.TrimSpace(c.Settings["headscale_user"]),
-		HeadscaleHost: strings.TrimSpace(c.Settings["headscale_host"]),
-	}, nil
-}
-
-func (a *TailscaleAdapter) ExportAll(_ context.Context, _ syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
-	p, err := a.currentPayload()
+func (a *TailscaleAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
+	profiles, err := a.st.ListTailscaleControlProfiles()
 	if err != nil {
 		return nil, err
 	}
-	if len(p.LoginServers) == 0 && p.HeadscaleUser == "" && p.HeadscaleHost == "" {
+	out := make([]syncer.ChangeRecord, 0, len(profiles))
+	for _, p := range profiles {
+		pl := profileToPayload(p, opts)
+		if pl.ServerURL == "" {
+			continue
+		}
+		raw, hash := marshalAndHash(pl)
+		out = append(out, syncer.ChangeRecord{
+			EntityType: "control_profile",
+			EntityID:   p.ID,
+			Hash:       hash,
+			Payload:    raw,
+		})
+	}
+	return out, nil
+}
+
+func (a *TailscaleAdapter) ExportEntity(_ context.Context, entityType, entityID string, opts syncer.ExportOpts) (*syncer.ChangeRecord, error) {
+	if entityType != "control_profile" {
 		return nil, nil
 	}
-	raw, _ := json.Marshal(p)
-	h, _ := syncer.CanonicalHash(p)
-	return []syncer.ChangeRecord{{
-		EntityType: "config",
-		EntityID:   "tailscale",
-		Hash:       h,
-		Payload:    raw,
-	}}, nil
-}
-
-func (a *TailscaleAdapter) ExportEntity(ctx context.Context, _, _ string, opts syncer.ExportOpts) (*syncer.ChangeRecord, error) {
-	all, err := a.ExportAll(ctx, opts)
-	if err != nil || len(all) == 0 {
+	profiles, err := a.st.ListTailscaleControlProfiles()
+	if err != nil {
 		return nil, err
 	}
-	return &all[0], nil
+	for _, p := range profiles {
+		if p.ID == entityID {
+			pl := profileToPayload(p, opts)
+			raw, hash := marshalAndHash(pl)
+			return &syncer.ChangeRecord{
+				EntityType: "control_profile",
+				EntityID:   p.ID,
+				Hash:       hash,
+				Payload:    raw,
+			}, nil
+		}
+	}
+	return nil, nil
 }
 
-func (a *TailscaleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
-	if rec.Deleted {
+func (a *TailscaleAdapter) findProfile(id string) (*store.TailscaleControlProfile, error) {
+	profiles, err := a.st.ListTailscaleControlProfiles()
+	if err != nil {
+		return nil, err
+	}
+	for i := range profiles {
+		if profiles[i].ID == id {
+			p := profiles[i]
+			return &p, nil
+		}
+	}
+	return nil, nil
+}
+
+func (a *TailscaleAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRecord, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
+	// Backward compatibility: import legacy v1 config/tailscale record as URL-keyed profiles.
+	if rec.EntityType == "config" {
+		return a.applyLegacyConfig(rec)
+	}
+	if rec.EntityType != "control_profile" {
 		return syncer.ApplyResult{Applied: false}, nil
 	}
-	var rem tailscalePayload
+
+	loc, err := a.findProfile(rec.EntityID)
+	if err != nil {
+		return syncer.ApplyResult{}, err
+	}
+	localExists := loc != nil
+	var localRaw json.RawMessage
+	var localHash string
+	if localExists {
+		localRaw, localHash = marshalAndHash(profileToPayload(*loc, syncer.ExportOpts{IncludeCredentials: opts.IncludeCredentials}))
+	}
+
+	if rec.Deleted {
+		dec := syncer.DecideEntity(syncer.DecideInput{
+			Rec:           rec,
+			Base:          base,
+			LocalExists:   localExists,
+			LocalHash:     localHash,
+			LocalDeviceID: opts.LocalDeviceID,
+			SupportsMerge: false,
+		})
+		switch dec.Kind {
+		case syncer.DecisionSkip:
+			return syncer.ApplyResult{Applied: false}, nil
+		case syncer.DecisionConverge:
+			return syncer.ApplyResult{Applied: true, NewHash: "", NewHLC: dec.BestHLC}, nil
+		case syncer.DecisionDeleteLocal, syncer.DecisionApplyRemote:
+			removed, err := a.st.SyncDeleteTailscaleControlProfile(rec.EntityID)
+			if err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			return syncer.ApplyResult{Applied: true, NewHash: "", NewHLC: rec.HLC, NotifyChange: removed}, nil
+		case syncer.DecisionKeepLocal:
+			return syncer.ApplyResult{Applied: true, NeedsPush: true, NewHash: "", NewHLC: dec.BestHLC}, nil
+		}
+		return syncer.ApplyResult{Applied: false}, nil
+	}
+
+	var rem tailscaleProfilePayload
 	if err := json.Unmarshal(rec.Payload, &rem); err != nil {
 		return syncer.ApplyResult{}, err
 	}
-	rem.LoginServers = parseLoginServers(strings.Join(rem.LoginServers, ","))
-
-	loc, err := a.currentPayload()
-	if err != nil {
-		return syncer.ApplyResult{}, err
+	rem.ServerURL = store.NormalizeTailscaleControlURL(rem.ServerURL)
+	if rem.ServerURL == "" {
+		return syncer.ApplyResult{Applied: false}, nil
 	}
-	localExists := len(loc.LoginServers) > 0 || loc.HeadscaleUser != "" || loc.HeadscaleHost != ""
-	localRaw, localHash := marshalAndHash(loc)
+	rem.Name = strings.TrimSpace(rem.Name)
+	rem.HeadscaleHostID = store.SanitizeSyncHeadscaleHost(rem.HeadscaleHostID)
+	rem.DefaultUser = strings.TrimSpace(rem.DefaultUser)
+	rem.APIKey = strings.TrimSpace(rem.APIKey)
 
 	dec := syncer.DecideEntity(syncer.DecideInput{
 		Rec:           rec,
@@ -118,64 +188,86 @@ func (a *TailscaleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecor
 	case syncer.DecisionConverge:
 		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: dec.BestHLC}, nil
 	case syncer.DecisionApplyRemote:
-		if err := a.st.SyncSaveTailscalePortableSettings(
-			strings.Join(rem.LoginServers, ", "),
-			rem.HeadscaleUser,
-			rem.HeadscaleHost,
-		); err != nil {
+		p := store.TailscaleControlProfile{
+			ID:              store.TailscaleControlProfileID(rem.ServerURL),
+			Name:            rem.Name,
+			ServerURL:       rem.ServerURL,
+			HeadscaleHostID: rem.HeadscaleHostID,
+			DefaultUser:     rem.DefaultUser,
+		}
+		preserveKey := !opts.IncludeCredentials || rem.APIKey == ""
+		if opts.IncludeCredentials && rem.APIKey != "" {
+			p.APIKey = rem.APIKey
+		}
+		if err := a.st.SyncUpsertTailscaleControlProfile(p, preserveKey); err != nil {
 			return syncer.ApplyResult{}, err
 		}
 		return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: true}, nil
 	case syncer.DecisionMerge:
-		// Concurrent edit (local offline or both-pushed): set-union login_servers, true-HLC LWW for user/host!
-		merged := rem
-		set := map[string]bool{}
-		for _, s := range loc.LoginServers {
-			set[s] = true
-		}
-		for _, s := range rem.LoginServers {
-			set[s] = true
-		}
-		servers := make([]string, 0, len(set))
-		for s := range set {
-			servers = append(servers, s)
-		}
-		sort.Strings(servers)
-		merged.LoginServers = servers
-
 		remoteWins := dec.LocalHLC == "" || syncer.CompareHLC(rec.HLC, dec.LocalHLC) >= 0
-		if !remoteWins {
-			if loc.HeadscaleUser != "" {
-				merged.HeadscaleUser = loc.HeadscaleUser
+		merged := rem
+		if !remoteWins && loc != nil {
+			if loc.Name != "" {
+				merged.Name = loc.Name
 			}
-			if loc.HeadscaleHost != "" {
-				merged.HeadscaleHost = loc.HeadscaleHost
+			if loc.HeadscaleHostID != "" {
+				merged.HeadscaleHostID = loc.HeadscaleHostID
+			}
+			if loc.DefaultUser != "" {
+				merged.DefaultUser = loc.DefaultUser
+			}
+			if opts.IncludeCredentials && loc.APIKey != "" {
+				merged.APIKey = loc.APIKey
+			}
+		} else if loc != nil {
+			// Fill empty remote fields from local so non-overlapping edits combine cleanly.
+			if merged.Name == "" {
+				merged.Name = loc.Name
+			}
+			if merged.HeadscaleHostID == "" {
+				merged.HeadscaleHostID = loc.HeadscaleHostID
+			}
+			if merged.DefaultUser == "" {
+				merged.DefaultUser = loc.DefaultUser
 			}
 		}
 
 		var conf *store.SyncConflict
-		if (loc.HeadscaleUser != rem.HeadscaleUser && loc.HeadscaleUser != "" && rem.HeadscaleUser != "") ||
-			(loc.HeadscaleHost != rem.HeadscaleHost && loc.HeadscaleHost != "" && rem.HeadscaleHost != "") {
+		if loc != nil && ((loc.Name != rem.Name && loc.Name != "" && rem.Name != "") ||
+			(loc.HeadscaleHostID != rem.HeadscaleHostID && loc.HeadscaleHostID != "" && rem.HeadscaleHostID != "") ||
+			(loc.DefaultUser != rem.DefaultUser && loc.DefaultUser != "" && rem.DefaultUser != "")) {
 			winner := "local"
 			if remoteWins {
 				winner = "remote"
 			}
 			conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
-				Module: store.SyncModTailscale, EntityType: "config", EntityID: "tailscale",
-				Kind: "field_conflict", Winner: winner, Label: "Tailscale 控制服务器配置",
+				Module: store.SyncModTailscale, EntityType: "control_profile", EntityID: rec.EntityID,
+				Kind: "field_conflict", Winner: winner, Label: "控制服务器 " + rem.ServerURL,
 				LocalPayload: localRaw, RemotePayload: rec.Payload,
 				LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
 			})
 		}
 
-		if err := a.st.SyncSaveTailscalePortableSettings(
-			strings.Join(merged.LoginServers, ", "),
-			merged.HeadscaleUser,
-			merged.HeadscaleHost,
-		); err != nil {
+		p := store.TailscaleControlProfile{
+			ID:              store.TailscaleControlProfileID(merged.ServerURL),
+			Name:            merged.Name,
+			ServerURL:       merged.ServerURL,
+			HeadscaleHostID: store.SanitizeSyncHeadscaleHost(merged.HeadscaleHostID),
+			DefaultUser:     merged.DefaultUser,
+		}
+		preserveKey := !opts.IncludeCredentials || merged.APIKey == ""
+		if opts.IncludeCredentials && merged.APIKey != "" {
+			p.APIKey = merged.APIKey
+		}
+		if err := a.st.SyncUpsertTailscaleControlProfile(p, preserveKey); err != nil {
 			return syncer.ApplyResult{}, err
 		}
-		mergedHash, _ := syncer.CanonicalHash(merged)
+		// Compute hash consistent with export (without credentials when IncludeCredentials is false).
+		mergedExport := profileToPayload(p, syncer.ExportOpts{IncludeCredentials: opts.IncludeCredentials})
+		if preserveKey && opts.IncludeCredentials && loc != nil && p.APIKey == "" {
+			mergedExport.APIKey = loc.APIKey
+		}
+		_, mergedHash := marshalAndHash(mergedExport)
 		needsPush := mergedHash != rec.Hash
 		newHash := mergedHash
 		if needsPush {
@@ -193,41 +285,91 @@ func (a *TailscaleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecor
 	return syncer.ApplyResult{Applied: false}, nil
 }
 
-func (a *TailscaleAdapter) ApplyConflictPayload(_ context.Context, _, _ string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
-	if deleted {
+func (a *TailscaleAdapter) applyLegacyConfig(rec syncer.ChangeRecord) (syncer.ApplyResult, error) {
+	if rec.Deleted {
+		return syncer.ApplyResult{Applied: false}, nil
+	}
+	var rem legacyTailscalePayload
+	if err := json.Unmarshal(rec.Payload, &rem); err != nil {
+		return syncer.ApplyResult{}, err
+	}
+	servers := store.ParseTailscaleLoginServers(strings.Join(rem.LoginServers, ","))
+	hostID := store.SanitizeSyncHeadscaleHost(rem.HeadscaleHost)
+	user := strings.TrimSpace(rem.HeadscaleUser)
+	changed := false
+	for i, srv := range servers {
+		p := store.TailscaleControlProfile{
+			ServerURL: srv,
+		}
+		if i == 0 {
+			p.HeadscaleHostID = hostID
+			p.DefaultUser = user
+		}
+		if err := a.st.SyncUpsertTailscaleControlProfile(p, true); err == nil {
+			changed = true
+		}
+	}
+	return syncer.ApplyResult{Applied: true, NewHash: rec.Hash, NewHLC: rec.HLC, NotifyChange: changed}, nil
+}
+
+func (a *TailscaleAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, opts syncer.ApplyOpts) error {
+	if entityType != "control_profile" {
 		return nil
 	}
-	var p tailscalePayload
+	if deleted {
+		return a.st.DeleteTailscaleControlProfile(entityID)
+	}
+	var p tailscaleProfilePayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return err
 	}
-	if err := a.st.SyncSaveTailscalePortableSettings(
-		strings.Join(parseLoginServers(strings.Join(p.LoginServers, ",")), ", "),
-		p.HeadscaleUser,
-		p.HeadscaleHost,
-	); err != nil {
-		return err
+	prof := store.TailscaleControlProfile{
+		Name:            p.Name,
+		ServerURL:       p.ServerURL,
+		HeadscaleHostID: store.SanitizeSyncHeadscaleHost(p.HeadscaleHostID),
+		DefaultUser:     p.DefaultUser,
 	}
-	a.st.RecordSyncChange(store.SyncModTailscale, "config", "tailscale", false)
-	return nil
+	preserveKey := !opts.IncludeCredentials || strings.TrimSpace(p.APIKey) == ""
+	if opts.IncludeCredentials && strings.TrimSpace(p.APIKey) != "" {
+		prof.APIKey = strings.TrimSpace(p.APIKey)
+	}
+	_, err := a.st.UpsertTailscaleControlProfile(prof, preserveKey)
+	return err
 }
 
-func (a *TailscaleAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, _ syncer.ApplyOpts) (syncer.RestoreResult, error) {
+func (a *TailscaleAdapter) RestoreSnapshot(_ context.Context, records []syncer.ChangeRecord, opts syncer.ApplyOpts) (syncer.RestoreResult, error) {
 	var res syncer.RestoreResult
 	for _, rec := range records {
-		if rec.Deleted || rec.EntityType != "config" {
+		if rec.Deleted {
 			continue
 		}
-		var p tailscalePayload
-		if json.Unmarshal(rec.Payload, &p) != nil {
+		if rec.EntityType == "config" {
+			if _, err := a.applyLegacyConfig(rec); err == nil {
+				res.Restored++
+			} else {
+				res.Skipped++
+			}
+			continue
+		}
+		if rec.EntityType != "control_profile" {
+			continue
+		}
+		var pl tailscaleProfilePayload
+		if json.Unmarshal(rec.Payload, &pl) != nil || strings.TrimSpace(pl.ServerURL) == "" {
 			res.Skipped++
 			continue
 		}
-		if err := a.st.SyncSaveTailscalePortableSettings(
-			strings.Join(p.LoginServers, ", "),
-			p.HeadscaleUser,
-			p.HeadscaleHost,
-		); err == nil {
+		prof := store.TailscaleControlProfile{
+			Name:            pl.Name,
+			ServerURL:       pl.ServerURL,
+			HeadscaleHostID: store.SanitizeSyncHeadscaleHost(pl.HeadscaleHostID),
+			DefaultUser:     pl.DefaultUser,
+		}
+		preserveKey := !opts.IncludeCredentials || strings.TrimSpace(pl.APIKey) == ""
+		if opts.IncludeCredentials && strings.TrimSpace(pl.APIKey) != "" {
+			prof.APIKey = strings.TrimSpace(pl.APIKey)
+		}
+		if err := a.st.SyncUpsertTailscaleControlProfile(prof, preserveKey); err == nil {
 			res.Restored++
 		} else {
 			res.Skipped++

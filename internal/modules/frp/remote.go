@@ -100,7 +100,8 @@ type ServerProxy struct {
 	Access []string `json:"access,omitempty"`
 }
 
-// serverLive reads an frps's info and proxies through SSH.
+// serverLive reads an frps's info and all proxy types through a single SSH command (instead of 5+
+// sequential SSH round-trips) and caches the result for summaries and cross-machine collision checks.
 func (m *Module) serverLive(ctx context.Context, srv *store.FrpServer) (*ServerInfo, []ServerProxy, error) {
 	if srv.External {
 		return nil, nil, fmt.Errorf("外部服务端：Dashbord 无法登录它所在的机器，不显示在线状态")
@@ -110,29 +111,91 @@ func (m *Module) serverLive(ctx context.Context, srv *store.FrpServer) (*ServerI
 	}
 	client, err := m.dialHost(ctx, srv.HostID)
 	if err != nil {
+		m.recordServerLive(srv.ID, nil, nil, err)
 		return nil, nil, err
 	}
 	defer client.Close()
-	var info ServerInfo
-	if err := remoteAPIAt(client, apiHost(srv.DashboardAddr), srv.DashboardPort, srv.DashboardUser, srv.DashboardPass, "/api/serverinfo", &info); err != nil {
+	info, all, err := m.fetchServerLiveOnce(client, srv)
+	if err != nil {
 		// The config may have been changed outside this Dashbord (by hand, or by Dashbord on
 		// another computer redeploying the same frps): follow the file on the host and retry.
 		if !m.resyncServer(ctx, client, srv) {
+			m.recordServerLive(srv.ID, nil, nil, err)
 			return nil, nil, err
 		}
 		if srv.DashboardPort == 0 {
-			return nil, nil, fmt.Errorf("该服务端的配置中已没有管理 API（webServer），无法读取在线状态")
+			err = fmt.Errorf("该服务端的配置中已没有管理 API（webServer），无法读取在线状态")
+			m.recordServerLive(srv.ID, nil, nil, err)
+			return nil, nil, err
 		}
-		if err := remoteAPIAt(client, apiHost(srv.DashboardAddr), srv.DashboardPort, srv.DashboardUser, srv.DashboardPass, "/api/serverinfo", &info); err != nil {
+		info, all, err = m.fetchServerLiveOnce(client, srv)
+		if err != nil {
+			m.recordServerLive(srv.ID, nil, nil, err)
 			return nil, nil, err
 		}
 	}
+	m.recordServerLive(srv.ID, info, all, nil)
+	return info, all, nil
+}
+
+func (m *Module) fetchServerLiveOnce(client *sshkit.Client, srv *store.FrpServer) (*ServerInfo, []ServerProxy, error) {
+	host := apiHost(srv.DashboardAddr)
+	auth := frpkit.CurlAuth(srv.DashboardUser, srv.DashboardPass)
+	types := []string{frpkit.TypeTCP, frpkit.TypeUDP, frpkit.TypeHTTP, "https", frpkit.TypeSTCP, frpkit.TypeXTCP, "sudp", "tcpmux"}
+
+	var script strings.Builder
+	fmt.Fprintf(&script, "INFO=$(%s --max-time 5 http://%s:%d/api/serverinfo) || exit 1\n", auth, host, srv.DashboardPort)
+	script.WriteString(`printf '__INFO__=%s\n' "$(printf '%s' "$INFO" | base64 | tr -d '\n')"` + "\n")
+	for _, t := range types {
+		fmt.Fprintf(&script, "P=$(%s --max-time 5 http://%s:%d/api/proxy/%s 2>/dev/null || true)\n", auth, host, srv.DashboardPort, t)
+		fmt.Fprintf(&script, `if [ -n "$P" ]; then printf '__PROXY_%s__=%%s\n' "$(printf '%%s' "$P" | base64 | tr -d '\n')"; fi`+"\n", t)
+	}
+
+	raw, err := client.RunPOSIXScript(script.String())
+	if err != nil {
+		msg := firstLine(raw)
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, nil, fmt.Errorf("管理 API 无响应（%s）", msg)
+	}
+
+	var info ServerInfo
+	var infoOK bool
 	var all []ServerProxy
-	for _, t := range []string{frpkit.TypeTCP, frpkit.TypeUDP, frpkit.TypeHTTP, "https"} {
+	rawProxies := map[string][]byte{}
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if b64, ok := strings.CutPrefix(line, "__INFO__="); ok {
+			if data, derr := base64.StdEncoding.DecodeString(b64); derr == nil {
+				if jerr := json.Unmarshal(data, &info); jerr == nil {
+					infoOK = true
+				}
+			}
+			continue
+		}
+		for _, t := range types {
+			prefix := "__PROXY_" + t + "__="
+			if b64, ok := strings.CutPrefix(line, prefix); ok {
+				if data, derr := base64.StdEncoding.DecodeString(b64); derr == nil {
+					rawProxies[t] = data
+				}
+				break
+			}
+		}
+	}
+	if !infoOK {
+		return nil, nil, fmt.Errorf("管理 API 返回格式异常")
+	}
+	for _, t := range types {
+		data, ok := rawProxies[t]
+		if !ok {
+			continue
+		}
 		var res struct {
 			Proxies []ServerProxy `json:"proxies"`
 		}
-		if err := remoteAPIAt(client, apiHost(srv.DashboardAddr), srv.DashboardPort, srv.DashboardUser, srv.DashboardPass, "/api/proxy/"+t, &res); err != nil {
+		if json.Unmarshal(data, &res) != nil {
 			continue
 		}
 		for i := range res.Proxies {
@@ -344,10 +407,13 @@ func (m *Module) resyncServer(ctx context.Context, client *sshkit.Client, srv *s
 			clients, _ := m.st.ListFrpClients()
 			for _, c := range clients {
 				if c.ServerID == serverID {
+					unlock := m.lockKey("client:" + c.ID)
 					_, _ = m.restartClient(ctx, c)
+					unlock()
 				}
 			}
 		}(srv.ID)
 	}
+	m.emitChanged("同步更新 FRP 服务端远端配置")
 	return true
 }

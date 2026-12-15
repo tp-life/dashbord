@@ -27,13 +27,16 @@ const (
 // Proxy types. stcp/xtcp (visitor side needs frpc too) are deliberately not offered: they
 // overlap with Tailscale. HTTPS is served by Caddy in front of the frps vhost HTTP port.
 const (
-	TypeTCP  = "tcp"
-	TypeUDP  = "udp"
-	TypeHTTP = "http"
+	TypeTCP    = "tcp"
+	TypeUDP    = "udp"
+	TypeHTTP   = "http"
+	TypeHTTPS  = "https"  // SNI pass-through (customDomains / subdomain)
+	TypeTCPMux = "tcpmux" // HTTP CONNECT multiplexing (customDomains / subdomain)
 	// P2P: the provider exposes nothing publicly; visitors (another frpc) open it with SecretKey.
 	TypeSTCP = "stcp" // relayed through frps
 	TypeXTCP = "xtcp" // direct (NAT hole punching), may fail behind strict NATs
-	// TypeVisitor is the accessing side of an stcp / xtcp tunnel (rendered as [[visitors]]).
+	TypeSUDP = "sudp" // P2P secure UDP
+	// TypeVisitor is the accessing side of an stcp / xtcp / sudp tunnel (rendered as [[visitors]]).
 	TypeVisitor = "visitor"
 )
 
@@ -398,9 +401,46 @@ type Proxy struct {
 	LocalIP    string `json:"local_ip"`
 	LocalPort  int    `json:"local_port"`
 	RemotePort int    `json:"remote_port,omitempty"` // tcp / udp
-	Subdomain  string `json:"subdomain,omitempty"`   // http
-	SecretKey  string `json:"secret_key,omitempty"`  // stcp / xtcp
+	Subdomain  string `json:"subdomain,omitempty"`   // http / https / tcpmux
+	SecretKey  string `json:"secret_key,omitempty"`  // stcp / xtcp / sudp
+
+	// Advanced HTTP / HTTPS / TCPMux options
+	CustomDomains     []string `json:"custom_domains,omitempty"`
+	Locations         []string `json:"locations,omitempty"`
+	HTTPUser          string   `json:"http_user,omitempty"`
+	HTTPPass          string   `json:"http_pass,omitempty"`
+	HostHeaderRewrite string   `json:"host_header_rewrite,omitempty"`
+
+	// Per-tunnel transport & health check options
+	UseEncryption        bool   `json:"use_encryption,omitempty"`
+	UseCompression       bool   `json:"use_compression,omitempty"`
+	BandwidthLimit       string `json:"bandwidth_limit,omitempty"`        // e.g. "1MB", "500KB"
+	ProxyProtocolVersion string `json:"proxy_protocol_version,omitempty"` // "" | "v1" | "v2"
+	HealthCheckType      string `json:"health_check_type,omitempty"`      // "" | "tcp" | "http"
+	HealthCheckURL       string `json:"health_check_url,omitempty"`
+	HealthCheckTimeout   int    `json:"health_check_timeout,omitempty"`
+	HealthCheckInterval  int    `json:"health_check_interval,omitempty"`
+	HealthCheckMaxFailed int    `json:"health_check_max_failed,omitempty"`
 }
+
+// ProxyExtraOptions is stored as JSON in store.FrpProxy.Options.
+type ProxyExtraOptions struct {
+	CustomDomains        []string `json:"custom_domains,omitempty"`
+	Locations            []string `json:"locations,omitempty"`
+	HTTPUser             string   `json:"http_user,omitempty"`
+	HostHeaderRewrite    string   `json:"host_header_rewrite,omitempty"`
+	UseEncryption        bool     `json:"use_encryption,omitempty"`
+	UseCompression       bool     `json:"use_compression,omitempty"`
+	BandwidthLimit       string   `json:"bandwidth_limit,omitempty"`
+	ProxyProtocolVersion string   `json:"proxy_protocol_version,omitempty"`
+	HealthCheckType      string   `json:"health_check_type,omitempty"`
+	HealthCheckURL       string   `json:"health_check_url,omitempty"`
+	HealthCheckTimeout   int      `json:"health_check_timeout,omitempty"`
+	HealthCheckInterval  int      `json:"health_check_interval,omitempty"`
+	HealthCheckMaxFailed int      `json:"health_check_max_failed,omitempty"`
+}
+
+var bandwidthRe = regexp.MustCompile(`(?i)^\d+(KB|MB)$`)
 
 // Visitor opens another client's stcp / xtcp tunnel on a local port.
 type Visitor struct {
@@ -481,24 +521,53 @@ func (p *Proxy) Normalize(subdomainHost string, allow PortRanges) error {
 		if !allow.Allows(p.RemotePort) {
 			return fmt.Errorf("远程端口 %d 不在服务端允许的范围 %s 内", p.RemotePort, allow)
 		}
-	case TypeSTCP, TypeXTCP:
+	case TypeSTCP, TypeXTCP, TypeSUDP:
 		p.RemotePort, p.Subdomain = 0, ""
 		k, err := NormalizeSecretKey(p.SecretKey)
 		if err != nil {
 			return err
 		}
 		p.SecretKey = k
-	case TypeHTTP:
+	case TypeHTTP, TypeHTTPS, TypeTCPMux:
 		p.RemotePort = 0
-		if subdomainHost == "" {
-			return errors.New("该服务端未配置子域名根域，不能创建 HTTP 隧道；请重新安装 frps 并填写子域名根域")
-		}
 		p.Subdomain = strings.ToLower(strings.TrimSpace(p.Subdomain))
-		if !labelRe.MatchString(p.Subdomain) {
-			return errors.New("子域名只能包含小写字母、数字和 -")
+		cleanDomains := make([]string, 0, len(p.CustomDomains))
+		for _, d := range p.CustomDomains {
+			d = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d), "."))
+			if d == "" {
+				continue
+			}
+			if !hostnameRe.MatchString(d) {
+				return fmt.Errorf("自定义域名格式不正确: %s", d)
+			}
+			cleanDomains = append(cleanDomains, d)
+		}
+		p.CustomDomains = cleanDomains
+		if p.Subdomain == "" && len(p.CustomDomains) == 0 {
+			if subdomainHost == "" {
+				return errors.New("该服务端未配置子域名根域，请填写自定义域名（customDomains）")
+			}
+			return errors.New("请填写子域名或自定义域名")
+		}
+		if p.Subdomain != "" {
+			if subdomainHost == "" {
+				return errors.New("该服务端未配置子域名根域，不能使用子域名；请改填自定义域名或为 frps 配置子域名根域")
+			}
+			if !labelRe.MatchString(p.Subdomain) {
+				return errors.New("子域名只能包含小写字母、数字和 -")
+			}
 		}
 	default:
-		return fmt.Errorf("不支持的隧道类型: %s（可选 tcp / udp / http / stcp / xtcp）", p.Type)
+		return fmt.Errorf("不支持的隧道类型: %s（可选 tcp / udp / http / https / tcpmux / stcp / xtcp / sudp）", p.Type)
+	}
+	if p.BandwidthLimit = strings.TrimSpace(p.BandwidthLimit); p.BandwidthLimit != "" && !bandwidthRe.MatchString(p.BandwidthLimit) {
+		return fmt.Errorf("限速格式不正确（示例：500KB、2MB）: %s", p.BandwidthLimit)
+	}
+	if p.ProxyProtocolVersion = strings.ToLower(strings.TrimSpace(p.ProxyProtocolVersion)); p.ProxyProtocolVersion != "" && p.ProxyProtocolVersion != "v1" && p.ProxyProtocolVersion != "v2" {
+		return errors.New("Proxy Protocol 版本只能是 v1 或 v2")
+	}
+	if p.HealthCheckType = strings.ToLower(strings.TrimSpace(p.HealthCheckType)); p.HealthCheckType != "" && p.HealthCheckType != "tcp" && p.HealthCheckType != "http" {
+		return errors.New("健康检查类型只能是 tcp 或 http")
 	}
 	return nil
 }
@@ -711,11 +780,68 @@ func (o *ClientOptions) RenderConfig() string {
 		switch p.Type {
 		case TypeTCP, TypeUDP:
 			w("remotePort = %d", p.RemotePort)
-		case TypeHTTP:
-			w("subdomain = %s", q(p.Subdomain))
-		case TypeSTCP, TypeXTCP:
+		case TypeHTTP, TypeHTTPS, TypeTCPMux:
+			if p.Type == TypeTCPMux {
+				w("multiplexer = %s", q("httpconnect"))
+			}
+			if p.Subdomain != "" {
+				w("subdomain = %s", q(p.Subdomain))
+			}
+			if len(p.CustomDomains) > 0 {
+				quoted := make([]string, len(p.CustomDomains))
+				for i, d := range p.CustomDomains {
+					quoted[i] = q(d)
+				}
+				w("customDomains = [%s]", strings.Join(quoted, ", "))
+			}
+			if p.Type == TypeHTTP {
+				if len(p.Locations) > 0 {
+					quoted := make([]string, len(p.Locations))
+					for i, l := range p.Locations {
+						quoted[i] = q(l)
+					}
+					w("locations = [%s]", strings.Join(quoted, ", "))
+				}
+				if p.HTTPUser != "" {
+					w("httpUser = %s", q(p.HTTPUser))
+				}
+				if p.HTTPPass != "" {
+					w("httpPassword = %s", q(p.HTTPPass))
+				}
+				if p.HostHeaderRewrite != "" {
+					w("hostHeaderRewrite = %s", q(p.HostHeaderRewrite))
+				}
+			}
+		case TypeSTCP, TypeXTCP, TypeSUDP:
 			w("secretKey = %s", q(p.SecretKey))
 			w(`allowUsers = ["*"]`) // visitors are other clients (other users); the key guards access
+		}
+		if p.UseEncryption {
+			w("transport.useEncryption = true")
+		}
+		if p.UseCompression {
+			w("transport.useCompression = true")
+		}
+		if p.BandwidthLimit != "" {
+			w("transport.bandwidthLimit = %s", q(p.BandwidthLimit))
+		}
+		if p.ProxyProtocolVersion != "" {
+			w("transport.proxyProtocolVersion = %s", q(p.ProxyProtocolVersion))
+		}
+		if p.HealthCheckType != "" {
+			w("healthCheck.type = %s", q(p.HealthCheckType))
+			if p.HealthCheckType == "http" && p.HealthCheckURL != "" {
+				w("healthCheck.path = %s", q(p.HealthCheckURL))
+			}
+			if p.HealthCheckTimeout > 0 {
+				w("healthCheck.timeoutSeconds = %d", p.HealthCheckTimeout)
+			}
+			if p.HealthCheckInterval > 0 {
+				w("healthCheck.intervalSeconds = %d", p.HealthCheckInterval)
+			}
+			if p.HealthCheckMaxFailed > 0 {
+				w("healthCheck.maxFailed = %d", p.HealthCheckMaxFailed)
+			}
 		}
 	}
 	for _, v := range o.Visitors {

@@ -29,6 +29,7 @@ const MODULE_TAG: Record<ModuleId, string> = {
   deploy: '部署',
   local: '本机',
   proxyd: '代理',
+  network: '组网',
   tailscale: '组网',
 }
 

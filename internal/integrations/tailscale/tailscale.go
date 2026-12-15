@@ -23,6 +23,7 @@ import (
 
 	"dashbord/internal/cmdkit"
 	"dashbord/internal/connector"
+	"dashbord/internal/events"
 	"dashbord/internal/store"
 )
 
@@ -44,9 +45,28 @@ type Integration struct {
 	euid     func() int
 	// InstallScript overrides the Linux install script URL (tests).
 	InstallScript string
+	// ProxyResolver returns a proxy URL (e.g. from proxyd) for install downloads.
+	ProxyResolver func(context.Context) (string, error)
+	// Bus publishes live-only tailscale.changed events and persistent tailscale.alert notices.
+	Bus *events.Bus
 
 	mu  sync.RWMutex
 	cfg connector.Config
+
+	// Short-TTL status cache & singleflight dedup to avoid SSH polling storms on remote targets.
+	cacheMu    sync.Mutex
+	cachedSt   *Status
+	cachedAt   time.Time
+	cachedKey  string
+	inflightCh chan struct{}
+	inflightSt *Status
+	inflightEr error
+
+	// Cached DERP map JSON (refreshed every 10 minutes).
+	derpMu     sync.Mutex
+	derpMap    map[int]string
+	derpMapAt  time.Time
+	derpMapKey string
 
 	// OnChange is called when the observed BackendState changes (login, logout, expiry), so the
 	// workbench to-dos follow without a page reload. Set before use.
@@ -61,9 +81,41 @@ func (t *Integration) observe(state string) {
 	prev := t.lastState
 	t.lastState = state
 	t.stateMu.Unlock()
-	if prev != "" && prev != state && t.OnChange != nil {
-		t.OnChange()
+	if prev != "" && prev != state {
+		if t.OnChange != nil {
+			t.OnChange()
+		}
+		if t.Bus != nil && prev == "Running" && (state == "Stopped" || state == "NeedsLogin" || state == "NeedsMachineAuth") {
+			t.Bus.Publish(events.Event{
+				Type:     events.TypeTailscaleAlert,
+				Severity: events.SeverityWarn,
+				Source:   ID,
+				Summary:  fmt.Sprintf("Tailscale 状态由 Running 变为 %s", state),
+				Link:     &events.Link{Module: "network", Tab: "overview"},
+			})
+		}
 	}
+}
+
+// ReloadFromStore refreshes the in-memory connector config from SQLite (e.g. after multi-device
+// sync merges portable control profiles) without disturbing the running tailscaled daemon.
+func (t *Integration) ReloadFromStore() {
+	if t.st == nil {
+		return
+	}
+	c, err := t.st.GetConnector(ID)
+	if err != nil {
+		return
+	}
+	t.Configure(connector.Config{Settings: c.Settings, Secrets: c.Secrets})
+	t.invalidateCache()
+}
+
+func (t *Integration) invalidateCache() {
+	t.cacheMu.Lock()
+	t.cachedSt = nil
+	t.cachedAt = time.Time{}
+	t.cacheMu.Unlock()
 }
 
 // New returns the integration; local runs commands on this machine (with the saved sudo password).
@@ -98,6 +150,7 @@ func (t *Integration) Configure(cfg connector.Config) {
 	t.mu.Lock()
 	t.cfg = cfg
 	t.mu.Unlock()
+	t.invalidateCache()
 }
 
 func (t *Integration) config() connector.Config {
@@ -146,7 +199,10 @@ func (c *cli) read(ctx context.Context, args ...string) ([]byte, error) {
 func (c *cli) write(ctx context.Context, args ...string) ([]byte, error) {
 	out, err := c.exec.Run(ctx, cmdkit.Cmd{Name: c.bin, Args: args, Sudo: c.sudo})
 	if err != nil && isAccessDenied(err.Error()) {
-		return out, errors.New("tailscaled 拒绝了该操作：当前用户不是 operator。请在 Tailscale 页面点击「授权当前用户为 operator」，或在设置中改为通过 sudo 执行")
+		if c.remote {
+			return out, errors.New("远端 tailscaled 拒绝了该操作：请在远端机器执行 sudo tailscale set --operator=<SSH用户>，或在 Tailscale 设置中改为通过 sudo 执行")
+		}
+		return out, errors.New("tailscaled 拒绝了该操作：当前用户不是 operator。请在组网 · Tailscale 页面点击「授权当前用户为 operator」，或在设置中改为通过 sudo 执行")
 	}
 	return out, err
 }
@@ -207,11 +263,14 @@ type rawPeer struct {
 	TailscaleIPs   []string
 	AllowedIPs     []string
 	PrimaryRoutes  []string
+	Tags           []string
 	Relay          string
 	CurAddr        string
 	RxBytes        int64
 	TxBytes        int64
 	LastSeen       time.Time
+	KeyExpiry      *time.Time
+	Expired        bool
 	Online         bool
 	Active         bool
 	ExitNode       bool
@@ -220,21 +279,26 @@ type rawPeer struct {
 
 // Peer is a node as shown in the UI.
 type Peer struct {
-	ID             string    `json:"id"`
-	HostName       string    `json:"host_name"`
-	DNSName        string    `json:"dns_name"`
-	OS             string    `json:"os"`
-	IPs            []string  `json:"ips"`
-	Routes         []string  `json:"routes"`
-	Online         bool      `json:"online"`
-	Active         bool      `json:"active"`
-	Direct         bool      `json:"direct"`
-	Relay          string    `json:"relay,omitempty"`
-	ExitNode       bool      `json:"exit_node"`
-	ExitNodeOption bool      `json:"exit_node_option"`
-	RxBytes        int64     `json:"rx_bytes"`
-	TxBytes        int64     `json:"tx_bytes"`
-	LastSeen       time.Time `json:"last_seen"`
+	ID             string     `json:"id"`
+	HostName       string     `json:"host_name"`
+	DNSName        string     `json:"dns_name"`
+	OS             string     `json:"os"`
+	IPs            []string   `json:"ips"`
+	Routes         []string   `json:"routes"`
+	AllowedIPs     []string   `json:"allowed_ips,omitempty"`
+	Tags           []string   `json:"tags,omitempty"`
+	CurAddr        string     `json:"cur_addr,omitempty"`
+	KeyExpiry      *time.Time `json:"key_expiry,omitempty"`
+	Expired        bool       `json:"expired,omitempty"`
+	Online         bool       `json:"online"`
+	Active         bool       `json:"active"`
+	Direct         bool       `json:"direct"`
+	Relay          string     `json:"relay,omitempty"`
+	ExitNode       bool       `json:"exit_node"`
+	ExitNodeOption bool       `json:"exit_node_option"`
+	RxBytes        int64      `json:"rx_bytes"`
+	TxBytes        int64      `json:"tx_bytes"`
+	LastSeen       time.Time  `json:"last_seen"`
 	// DeployHostID / DeployHostName name the managed host (deploy module) this node is, if any.
 	DeployHostID   string `json:"deploy_host_id,omitempty"`
 	DeployHostName string `json:"deploy_host_name,omitempty"`
@@ -275,9 +339,10 @@ type Status struct {
 	Prefs          *Prefs   `json:"prefs,omitempty"`
 	PrefsError     string   `json:"prefs_error,omitempty"`
 	// IsOperator is true when writes work without sudo for the dashbord user (local only).
-	IsOperator   bool     `json:"is_operator"`
-	CurrentUser  string   `json:"current_user,omitempty"`
-	LoginServers []string `json:"login_servers"`
+	IsOperator      bool                            `json:"is_operator"`
+	CurrentUser     string                          `json:"current_user,omitempty"`
+	LoginServers    []string                        `json:"login_servers"`
+	ControlProfiles []store.TailscaleControlProfile `json:"control_profiles,omitempty"`
 	// HeadscaleUser is the saved Headscale user for node registration; RegisterCommand is the
 	// `headscale nodes register` line for a pending Headscale login (derived from AuthURL).
 	// LoginName is the tailnet account this device is logged in as (the Headscale user name there).
@@ -307,8 +372,28 @@ func (c *cli) status(ctx context.Context) (*rawStatus, error) {
 }
 
 // jsonPart strips log/warning lines that some subcommands print before the JSON document.
+// Unlike naive IndexAny("{["), it skips non-JSON brackets such as "[warn]" in log prefixes.
 func jsonPart(b []byte) []byte {
 	s := string(b)
+	for i := 0; i < len(s); i++ {
+		if s[i] != '{' && s[i] != '[' {
+			continue
+		}
+		if s[i] == '[' {
+			// A JSON array starts with '[', optional whitespace, then '{', '"', '[', ']', digit, '-', 't', 'f', 'n'.
+			rest := strings.TrimSpace(s[i+1:])
+			if rest == "" {
+				continue
+			}
+			ch := rest[0]
+			if ch != '{' && ch != '"' && ch != '[' && ch != ']' && ch != '-' && ch != 't' && ch != 'f' && ch != 'n' && (ch < '0' || ch > '9') {
+				continue
+			}
+		}
+		if json.Valid([]byte(strings.TrimSpace(s[i:]))) {
+			return []byte(strings.TrimSpace(s[i:]))
+		}
+	}
 	if i := strings.IndexAny(s, "{["); i > 0 {
 		return []byte(s[i:])
 	}
@@ -324,9 +409,17 @@ func toPeer(p *rawPeer) Peer {
 	if ips == nil {
 		ips = []string{}
 	}
+	var allowed []string
+	for _, cidr := range p.AllowedIPs {
+		// Exclude host /32 and /128 tailscale IPs from advertised subnet display.
+		if !strings.HasSuffix(cidr, "/32") && !strings.HasSuffix(cidr, "/128") {
+			allowed = append(allowed, cidr)
+		}
+	}
 	return Peer{
 		ID: p.ID, HostName: p.HostName, DNSName: strings.TrimSuffix(p.DNSName, "."), OS: p.OS, IPs: ips,
-		Routes: routes, Online: p.Online, Active: p.Active, Direct: p.CurAddr != "", Relay: p.Relay,
+		Routes: routes, AllowedIPs: allowed, Tags: p.Tags, CurAddr: p.CurAddr, KeyExpiry: p.KeyExpiry, Expired: p.Expired,
+		Online: p.Online, Active: p.Active, Direct: p.CurAddr != "", Relay: p.Relay,
 		ExitNode: p.ExitNode, ExitNodeOption: p.ExitNodeOption, RxBytes: p.RxBytes, TxBytes: p.TxBytes, LastSeen: p.LastSeen,
 	}
 }
@@ -396,9 +489,59 @@ func splitList(s string) []string {
 	return out
 }
 
-// collect builds the full UI status.
+// collect builds the full UI status with a 2.5s singleflight/TTL cache so multi-tab polling
+// and background health checks do not hammer remote SSH targets.
 func (t *Integration) collect(ctx context.Context) (*Status, error) {
 	cfg := t.config()
+	cacheKey := cfg.Settings["target"] + "|" + cfg.Settings["binary"] + "|" + cfg.Settings["privilege"] + "|" + cfg.Settings["control_profiles"] + "|" + cfg.Settings["login_servers"] + "|" + cfg.Settings["headscale_host"] + "|" + cfg.Settings["headscale_user"]
+
+	t.cacheMu.Lock()
+	if t.cachedSt != nil && t.cachedKey == cacheKey && time.Since(t.cachedAt) < 2500*time.Millisecond {
+		cp := *t.cachedSt
+		t.cacheMu.Unlock()
+		return &cp, nil
+	}
+	if ch := t.inflightCh; ch != nil && t.cachedKey == cacheKey {
+		t.cacheMu.Unlock()
+		select {
+		case <-ch:
+			t.cacheMu.Lock()
+			st, err := t.inflightSt, t.inflightEr
+			t.cacheMu.Unlock()
+			if st != nil {
+				cp := *st
+				return &cp, err
+			}
+			return nil, err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	ch := make(chan struct{})
+	t.inflightCh = ch
+	t.cachedKey = cacheKey
+	t.cacheMu.Unlock()
+
+	st, err := t.collectUncached(ctx, cfg)
+
+	t.cacheMu.Lock()
+	t.inflightSt = st
+	t.inflightEr = err
+	if err == nil && st != nil {
+		t.cachedSt = st
+		t.cachedAt = time.Now()
+	}
+	t.inflightCh = nil
+	close(ch)
+	t.cacheMu.Unlock()
+	if st != nil {
+		cp := *st
+		return &cp, err
+	}
+	return nil, err
+}
+
+func (t *Integration) collectUncached(ctx context.Context, cfg connector.Config) (*Status, error) {
 	c, err := t.cliFor(cfg)
 	if err != nil {
 		return nil, err
@@ -411,6 +554,27 @@ func (t *Integration) collect(ctx context.Context) (*Status, error) {
 		Where: c.exec.Where(), Remote: c.remote, Version: raw.Version, BackendState: raw.BackendState,
 		AuthURL: raw.AuthURL, IPs: raw.TailscaleIPs, MagicDNSSuffix: raw.MagicDNSSuffix, Health: raw.Health,
 		Peers: []Peer{}, LoginServers: splitList(cfg.Get(t.Spec(), "login_servers")),
+	}
+	if t.st != nil {
+		if profs, perr := t.st.ListTailscaleControlProfiles(); perr == nil && len(profs) > 0 {
+			out.ControlProfiles = profs
+			seen := map[string]bool{}
+			mergedURLs := make([]string, 0, len(profs)+len(out.LoginServers))
+			for _, p := range profs {
+				if p.ServerURL != "" && !seen[p.ServerURL] {
+					seen[p.ServerURL] = true
+					mergedURLs = append(mergedURLs, p.ServerURL)
+				}
+			}
+			for _, u := range out.LoginServers {
+				nu := store.NormalizeTailscaleControlURL(u)
+				if nu != "" && !seen[nu] {
+					seen[nu] = true
+					mergedURLs = append(mergedURLs, nu)
+				}
+			}
+			out.LoginServers = mergedURLs
+		}
 	}
 	if out.IPs == nil {
 		out.IPs = []string{}
@@ -461,7 +625,7 @@ func (t *Integration) collect(ctx context.Context) (*Status, error) {
 	} else {
 		out.PrefsError = err.Error()
 	}
-	if os.Geteuid() == 0 && !c.remote {
+	if t.geteuid() == 0 && !c.remote {
 		out.IsOperator = true
 	}
 	// The macOS app (App Store / standalone) authorises the logged-in user itself; operator is a

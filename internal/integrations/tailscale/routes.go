@@ -2,15 +2,23 @@ package tailscale
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"dashbord/internal/cmdkit"
+	"dashbord/internal/connector"
+	"dashbord/internal/events"
 	"dashbord/internal/httpx"
+	"dashbord/internal/sshkit"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
@@ -19,7 +27,12 @@ import (
 func (t *Integration) Mount(r chi.Router) {
 	r.Get("/status", t.handleStatus)
 	r.Get("/netcheck", t.handleNetcheck)
+	r.Get("/derp-map", t.handleDerpMap)
 	r.Get("/accounts", t.handleAccounts)
+	r.Get("/profiles", t.handleListProfiles)
+	r.Post("/profiles", t.handleSaveProfile)
+	r.Delete("/profiles/{id}", t.handleDeleteProfile)
+	r.Post("/ping-batch", t.handlePingBatch)
 	r.Get("/join-info", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
@@ -209,6 +222,10 @@ func (t *Integration) action(fn actionFn) http.HandlerFunc {
 			}
 			return
 		}
+		t.invalidateCache()
+		if t.Bus != nil {
+			t.Bus.Publish(events.Event{Type: events.TypeTailscaleChanged, Source: ID, Summary: msg})
+		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
 	}
 }
@@ -253,7 +270,8 @@ func (t *Integration) login(ctx context.Context, c *cli, body json.RawMessage) (
 		args = append(args, "--accept-routes")
 	}
 	if in.AuthKey != "" {
-		// Locally the key goes through a 0600 temp file so it never shows up in the process list.
+		// Pass auth key via a 0600 temp file both locally and remotely so it never appears in
+		// process tables (`ps`), SSH command strings, or sudo audit logs.
 		if !c.remote {
 			f, err := os.CreateTemp("", "dashbord-tskey-*")
 			if err != nil {
@@ -265,12 +283,28 @@ func (t *Integration) login(ctx context.Context, c *cli, body json.RawMessage) (
 			if werr != nil || cerr != nil {
 				return "", errors.New("写入临时密钥文件失败")
 			}
-			args = append(args, "--auth-key=file:"+f.Name())
-		} else {
-			args = append(args, "--auth-key="+in.AuthKey)
+			args = append(args, "--auth-key=file:"+f.Name(), "--timeout=45s")
+			if _, err := c.write(ctx, args...); err != nil {
+				return "", err
+			}
+			return "已使用预授权密钥登录", nil
 		}
+		// Remote target over SSH: create a 0600 temp file with EXIT trap inside sh -c.
 		args = append(args, "--timeout=45s")
-		if _, err := c.write(ctx, args...); err != nil {
+		keyB64 := base64.StdEncoding.EncodeToString([]byte(in.AuthKey))
+		quotedArgs := make([]string, 0, len(args)+1)
+		quotedArgs = append(quotedArgs, sshkit.ShellQuote(c.bin))
+		for _, a := range args {
+			quotedArgs = append(quotedArgs, sshkit.ShellQuote(a))
+		}
+		script := fmt.Sprintf(
+			`KF=$(mktemp); chmod 600 "$KF"; trap 'rm -f "$KF"' EXIT INT TERM; (printf '%%s' %s | base64 -d > "$KF" 2>/dev/null || printf '%%s' %s | base64 -D > "$KF"); %s "--auth-key=file:$KF"`,
+			sshkit.ShellQuote(keyB64), sshkit.ShellQuote(keyB64), strings.Join(quotedArgs, " "),
+		)
+		if _, err := c.exec.Run(ctx, cmdkit.Cmd{Name: "sh", Args: []string{"-c", script}, Sudo: c.sudo}); err != nil {
+			if isAccessDenied(err.Error()) {
+				return "", errors.New("远端 tailscaled 拒绝了该操作：请在远端机器执行 sudo tailscale set --operator=<SSH用户>，或在 Tailscale 设置中改为通过 sudo 执行")
+			}
 			return "", err
 		}
 		return "已使用预授权密钥登录", nil
@@ -420,8 +454,243 @@ func (t *Integration) handleOperator(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadGateway, err)
 		return
 	}
+	t.invalidateCache()
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已将 " + u + " 设为 Tailscale operator，之后的操作无需 sudo"})
 }
+
+// ---------- Control Profiles CRUD (URL-keyed portable directory) ----------
+
+func (t *Integration) handleListProfiles(w http.ResponseWriter, r *http.Request) {
+	if t.st == nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"profiles": []store.TailscaleControlProfile{}})
+		return
+	}
+	list, err := t.st.ListTailscaleControlProfiles()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"profiles": list})
+}
+
+func (t *Integration) handleSaveProfile(w http.ResponseWriter, r *http.Request) {
+	if t.st == nil {
+		fail(w, http.StatusInternalServerError, errors.New("存储不可用"))
+		return
+	}
+	var in struct {
+		Name            string `json:"name"`
+		ServerURL       string `json:"server_url"`
+		HeadscaleHostID string `json:"headscale_host_id"`
+		DefaultUser     string `json:"default_user"`
+		APIKey          string `json:"api_key"`
+		ClearAPIKey     bool   `json:"clear_api_key"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&in); err != nil {
+		fail(w, http.StatusBadRequest, errors.New("请求格式错误"))
+		return
+	}
+	srv, err := validLoginServer(strings.TrimSpace(in.ServerURL))
+	if err != nil || srv == "" {
+		fail(w, http.StatusBadRequest, errors.New("控制服务器地址不正确（需以 http:// 或 https:// 开头）"))
+		return
+	}
+	in.DefaultUser = strings.TrimSpace(in.DefaultUser)
+	if in.DefaultUser != "" && !headscaleUserRe.MatchString(in.DefaultUser) {
+		fail(w, http.StatusBadRequest, errors.New("默认用户名只能包含字母、数字以及 . _ @ + -"))
+		return
+	}
+	prof := store.TailscaleControlProfile{
+		Name:            strings.TrimSpace(in.Name),
+		ServerURL:       srv,
+		HeadscaleHostID: store.SanitizeSyncHeadscaleHost(in.HeadscaleHostID),
+		DefaultUser:     in.DefaultUser,
+		APIKey:          strings.TrimSpace(in.APIKey),
+	}
+	saved, err := t.st.UpsertTailscaleControlProfile(prof, !in.ClearAPIKey)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	t.ReloadFromStore()
+	if t.Bus != nil {
+		t.Bus.Publish(events.Event{Type: events.TypeTailscaleChanged, Source: ID, Summary: "更新控制服务器目录"})
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"profile": saved})
+}
+
+func (t *Integration) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
+	if t.st == nil {
+		fail(w, http.StatusInternalServerError, errors.New("存储不可用"))
+		return
+	}
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	if id == "" {
+		fail(w, http.StatusBadRequest, errors.New("缺少控制面 ID"))
+		return
+	}
+	if err := t.st.DeleteTailscaleControlProfile(id); err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	t.ReloadFromStore()
+	if t.Bus != nil {
+		t.Bus.Publish(events.Event{Type: events.TypeTailscaleChanged, Source: ID, Summary: "删除控制服务器"})
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ---------- DERP region name map & batch ping ----------
+
+func (t *Integration) handleDerpMap(w http.ResponseWriter, r *http.Request) {
+	cfg := t.config()
+	key := cfg.Settings["target"] + "|" + cfg.Settings["binary"]
+	t.derpMu.Lock()
+	if t.derpMap != nil && t.derpMapKey == key && time.Since(t.derpMapAt) < 10*time.Minute {
+		out := t.derpMap
+		t.derpMu.Unlock()
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"regions": out})
+		return
+	}
+	t.derpMu.Unlock()
+
+	c, err := t.cliFor(cfg)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	out, err := c.read(ctx, "debug", "derp-map")
+	if err != nil && len(out) == 0 {
+		fail(w, http.StatusBadGateway, err)
+		return
+	}
+	var raw struct {
+		Regions map[string]struct {
+			RegionID   int    `json:"RegionID"`
+			RegionCode string `json:"RegionCode"`
+			RegionName string `json:"RegionName"`
+		} `json:"Regions"`
+	}
+	if err := json.Unmarshal(jsonPart(out), &raw); err != nil {
+		fail(w, http.StatusBadGateway, errors.New("解析 DERP 地图失败"))
+		return
+	}
+	regions := map[int]string{}
+	for k, rg := range raw.Regions {
+		id := rg.RegionID
+		if id == 0 {
+			id, _ = strconv.Atoi(k)
+		}
+		name := strings.TrimSpace(rg.RegionName)
+		if name == "" {
+			name = strings.TrimSpace(rg.RegionCode)
+		}
+		if id > 0 && name != "" {
+			regions[id] = name
+		}
+	}
+	t.derpMu.Lock()
+	t.derpMap = regions
+	t.derpMapAt = time.Now()
+	t.derpMapKey = key
+	t.derpMu.Unlock()
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"regions": regions})
+}
+
+var pingLineRe = regexp.MustCompile(`in\s+([0-9]+(?:\.[0-9]+)?)\s*(ms|µs|us|s)`)
+
+type batchPingResult struct {
+	Peer   string  `json:"peer"`
+	Via    string  `json:"via,omitempty"` // direct | derp
+	Relay  string  `json:"relay,omitempty"`
+	RTTMs  float64 `json:"rtt_ms,omitempty"`
+	Error  string  `json:"error,omitempty"`
+	Output string  `json:"output,omitempty"`
+}
+
+func (t *Integration) handlePingBatch(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Peers []string `json:"peers"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&in); err != nil {
+		fail(w, http.StatusBadRequest, errors.New("请求格式错误"))
+		return
+	}
+	if len(in.Peers) == 0 {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": map[string]batchPingResult{}})
+		return
+	}
+	if len(in.Peers) > 32 {
+		in.Peers = in.Peers[:32]
+	}
+	c, err := t.cliFor(t.config())
+	if err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+
+	results := map[string]batchPingResult{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 6)
+	for _, rawPeer := range in.Peers {
+		p := strings.TrimSpace(rawPeer)
+		if p == "" || validPeer(p) != nil {
+			continue
+		}
+		wg.Add(1)
+		go func(target string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			out, perr := c.read(ctx, "ping", "--c=1", "--timeout=3s", target)
+			txt := strings.TrimSpace(string(out))
+			res := batchPingResult{Peer: target, Output: txt}
+			if perr != nil && txt == "" {
+				res.Error = perr.Error()
+			} else {
+				lower := strings.ToLower(txt)
+				if strings.Contains(lower, "via derp") {
+					res.Via = "derp"
+					if idx := strings.Index(lower, "via derp("); idx >= 0 {
+						rest := txt[idx+len("via derp("):]
+						if end := strings.IndexByte(rest, ')'); end > 0 {
+							res.Relay = rest[:end]
+						}
+					}
+				} else if strings.Contains(lower, "via ") {
+					res.Via = "direct"
+				}
+				if m := pingLineRe.FindStringSubmatch(txt); m != nil {
+					if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+						switch m[2] {
+						case "s":
+							v *= 1000
+						case "µs", "us":
+							v /= 1000
+						}
+						res.RTTMs = v
+					}
+				}
+				if res.RTTMs == 0 && perr != nil {
+					res.Error = txt
+				}
+			}
+			mu.Lock()
+			results[target] = res
+			mu.Unlock()
+		}(p)
+	}
+	wg.Wait()
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+// unused guard for connector import when needed by future routes
+var _ = connector.TargetLocal
 
 // AddLoginServer remembers a control server (e.g. after a Headscale install) in the saved settings.
 // It returns whether the list changed.
@@ -444,5 +713,27 @@ func (t *Integration) AddLoginServer(server string) (bool, error) {
 	if err := t.saveSetting("login_servers", strings.Join(list, ",")); err != nil {
 		return false, err
 	}
+	return true, nil
+}
+
+// UpsertControlProfile registers or updates a portable control server profile (e.g. after Headscale install).
+func (t *Integration) UpsertControlProfile(name, serverURL, hostID, defaultUser string) (bool, error) {
+	if t.st == nil {
+		return false, nil
+	}
+	n, err := validLoginServer(serverURL)
+	if err != nil || n == "" {
+		return false, errors.New("控制服务器地址不正确")
+	}
+	_, err = t.st.UpsertTailscaleControlProfile(store.TailscaleControlProfile{
+		Name:            strings.TrimSpace(name),
+		ServerURL:       n,
+		HeadscaleHostID: store.SanitizeSyncHeadscaleHost(hostID),
+		DefaultUser:     strings.TrimSpace(defaultUser),
+	}, true)
+	if err != nil {
+		return false, err
+	}
+	t.ReloadFromStore()
 	return true, nil
 }

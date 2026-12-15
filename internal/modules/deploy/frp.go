@@ -133,7 +133,7 @@ func (s *Server) handleInstallFrps(w http.ResponseWriter, r *http.Request) {
 		defer client.Close()
 		detect := func() (string, error) { return detectPublicIP(client) }
 
-		if err := s.handleExistingFrp(client, "frps", body.Replace, emit, func(res *frp.DetectResult) {
+		if err := s.handleExistingFrp(ctx, client, "frps", body.Replace, emit, func(res *frp.DetectResult) {
 			if body.InheritToken && res.Settings != nil && res.Settings.Token != "" {
 				opts.Token = res.Settings.Token
 				emit("[frps] 沿用原服务端的 Token，已连接的客户端无需修改")
@@ -222,16 +222,23 @@ func (s *Server) handleInstallFrps(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, snap)
 }
 
-// handlePreviewFrps returns the rendered frps.toml and install script (token masked when generated).
+// handlePreviewFrps returns the rendered frps.toml and install script with secrets masked.
 func (s *Server) handlePreviewFrps(w http.ResponseWriter, r *http.Request) {
 	body, err := s.decodeFrpsRequest(r, r.URL.Query().Get("host_id"))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	masked := body
+	if masked.Token != "" {
+		masked.Token = "<已隐藏，应用时使用当前 Token>"
+	}
+	if masked.DashboardPass != "" {
+		masked.DashboardPass = "<已隐藏>"
+	}
 	writeJSON(w, http.StatusOK, map[string]string{
-		"config": body.RenderConfig(),
-		"script": body.RenderServerInstallScript(),
+		"config": masked.RenderConfig(),
+		"script": masked.RenderServerInstallScript(),
 	})
 }
 
@@ -334,7 +341,7 @@ func (s *Server) handleInstallFrpc(w http.ResponseWriter, r *http.Request) {
 		if darwin {
 			emit("[frpc] 目标机器是 macOS，将以 LaunchDaemon（" + frp.LaunchdLabel("frpc") + "）运行")
 		}
-		if err := s.handleExistingFrp(client, "frpc", body.Replace, emit, nil); err != nil {
+		if err := s.handleExistingFrp(ctx, client, "frpc", body.Replace, emit, nil); err != nil {
 			return err
 		}
 		emit("========================================")
@@ -375,7 +382,7 @@ func (s *Server) handleInstallFrpc(w http.ResponseWriter, r *http.Request) {
 // handleExistingFrp detects an frps / frpc not installed by Dashbord. Without replace the install
 // stops with a description of it; with replace, onFound runs (e.g. to inherit its token) and
 // the existing instance is stopped (unit files and configs are backed up, containers kept).
-func (s *Server) handleExistingFrp(client *sshkit.Client, bin string, replace bool, emit func(string), onFound func(*frp.DetectResult)) error {
+func (s *Server) handleExistingFrp(ctx context.Context, client *sshkit.Client, bin string, replace bool, emit func(string), onFound func(*frp.DetectResult)) error {
 	emit(fmt.Sprintf("[%s] 检测机器上已有的 %s...", bin, bin))
 	res, err := frp.Detect(client, bin)
 	if err != nil {
@@ -401,7 +408,7 @@ func (s *Server) handleExistingFrp(client *sshkit.Client, bin string, replace bo
 		onFound(res)
 	}
 	emit(fmt.Sprintf("[%s] 停止原有的 %s（服务文件与配置会先备份）...", bin, bin))
-	if _, err := client.RunSudoStream(context.Background(), frp.RenderStopScript(res.Detection), emit); err != nil {
+	if _, err := client.RunSudoStream(ctx, frp.RenderStopScript(res.Detection), emit); err != nil {
 		return fmt.Errorf("停止原有 %s 失败: %w", bin, err)
 	}
 	return nil

@@ -2,7 +2,7 @@
 // through the deploy module's host actions, the local one here), live status read from their
 // loopback admin APIs, and tunnels stored in SQLite and rendered into frpc.toml.
 //
-// The UI lives inside the 组网 (Tailscale) module; this module has routes but no UI of its own.
+// The UI lives inside the 组网 (Network) module; this module has routes and Summary alerts.
 package frp
 
 import (
@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"dashbord/internal/cmdkit"
+	"dashbord/internal/events"
+	frpkit "dashbord/internal/frp"
 	"dashbord/internal/module"
 	"dashbord/internal/modules/localsvc"
 	"dashbord/internal/sshkit"
@@ -26,18 +28,46 @@ type LocalServices interface {
 	ControlRef(ctx context.Context, kind, scope, ref, action string) (localsvc.RefStatus, error)
 }
 
+type cachedServerLive struct {
+	Info      *ServerInfo
+	Proxies   []ServerProxy
+	Err       string
+	UpdatedAt time.Time
+}
+
+type cachedClientLive struct {
+	State     string
+	Proxies   []ClientProxyStatus
+	Err       string
+	UpdatedAt time.Time
+}
+
 // Module is the frp management module.
 type Module struct {
-	st      *store.Store
-	runner  cmdkit.Runner
-	local   LocalServices
-	dataDir string
-	http    *http.Client
-	goos    string
-	goarch  string
+	st        *store.Store
+	runner    cmdkit.Runner
+	local     LocalServices
+	dataDir   string
+	http      *http.Client
+	localHTTP *http.Client
+	releases  *frpkit.ReleaseFetcher
+	goos      string
+	goarch    string
 
-	// mu serialises config changes (tunnel edits render and push whole files).
-	mu sync.Mutex
+	// mu serialises global operations; per-server/per-client operations use lockKey so long
+	// SSH/download operations on one node do not block unrelated nodes.
+	mu      sync.Mutex
+	locksMu sync.Mutex
+	locks   map[string]*sync.Mutex
+
+	// Cached live snapshots updated by handleServerLive / handleClientLive for non-blocking
+	// workbench summaries and cross-machine port/subdomain collision checking.
+	liveCacheMu     sync.RWMutex
+	serverLiveCache map[string]cachedServerLive
+	clientLiveCache map[string]cachedClientLive
+
+	// Bus publishes live-only frp.changed events when servers, clients, or tunnels change.
+	Bus *events.Bus
 
 	// LocalAllowed, when set, must return nil for frpc to run on this machine (host capability
 	// frp.local: on a server-profile panel a local frpc would expose the server, not the desktop).
@@ -51,17 +81,82 @@ type Module struct {
 
 // New creates the module. dataDir holds the local frpc binary and config.
 func New(st *store.Store, runner cmdkit.Runner, local LocalServices, dataDir string) *Module {
+	httpClient := &http.Client{Timeout: 5 * time.Minute, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}}
+	localHTTP := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	return &Module{
 		st: st, runner: runner, local: local, dataDir: dataDir,
-		http: &http.Client{Timeout: 5 * time.Minute, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}},
-		goos: runtime.GOOS, goarch: runtime.GOARCH,
+		http:            httpClient,
+		localHTTP:       localHTTP,
+		releases:        &frpkit.ReleaseFetcher{HTTP: httpClient, CacheDir: filepath.Join(dataDir, "cache", "frp")},
+		goos:            runtime.GOOS,
+		goarch:          runtime.GOARCH,
+		locks:           map[string]*sync.Mutex{},
+		serverLiveCache: map[string]cachedServerLive{},
+		clientLiveCache: map[string]cachedClientLive{},
 	}
+}
+
+func (m *Module) lockKey(key string) func() {
+	m.locksMu.Lock()
+	if m.locks == nil {
+		m.locks = map[string]*sync.Mutex{}
+	}
+	lk, ok := m.locks[key]
+	if !ok {
+		lk = &sync.Mutex{}
+		m.locks[key] = lk
+	}
+	m.locksMu.Unlock()
+	lk.Lock()
+	return lk.Unlock
+}
+
+func (m *Module) emitChanged(summary string) {
+	if m.Bus != nil {
+		m.Bus.Publish(events.Event{Type: events.TypeFrpChanged, Source: m.ID(), Summary: summary})
+	}
+}
+
+func (m *Module) recordServerLive(serverID string, info *ServerInfo, proxies []ServerProxy, err error) {
+	m.liveCacheMu.Lock()
+	defer m.liveCacheMu.Unlock()
+	if m.serverLiveCache == nil {
+		m.serverLiveCache = map[string]cachedServerLive{}
+	}
+	entry := cachedServerLive{Info: info, Proxies: proxies, UpdatedAt: time.Now()}
+	if err != nil {
+		entry.Err = err.Error()
+	}
+	m.serverLiveCache[serverID] = entry
+}
+
+func (m *Module) recordClientLive(clientID, state string, proxies []ClientProxyStatus, err error) {
+	m.liveCacheMu.Lock()
+	defer m.liveCacheMu.Unlock()
+	if m.clientLiveCache == nil {
+		m.clientLiveCache = map[string]cachedClientLive{}
+	}
+	entry := cachedClientLive{State: state, Proxies: proxies, UpdatedAt: time.Now()}
+	if err != nil {
+		entry.Err = err.Error()
+	}
+	m.clientLiveCache[clientID] = entry
+}
+
+func (m *Module) cachedServerProxies(serverID string) []ServerProxy {
+	m.liveCacheMu.RLock()
+	defer m.liveCacheMu.RUnlock()
+	c, ok := m.serverLiveCache[serverID]
+	if !ok || time.Since(c.UpdatedAt) > 10*time.Minute {
+		return nil
+	}
+	return c.Proxies
 }
 
 // ID implements module.Module.
 func (m *Module) ID() string { return "frp" }
 
-// Manifest implements module.Describer: routes only, the UI is part of the 组网 module.
+// Manifest implements module.Describer: routes + summary, UI is part of the 组网 module.
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{ID: m.ID(), Title: "frp 内网穿透", Kind: module.KindSystem, Enabled: true, State: "ok"}
 }

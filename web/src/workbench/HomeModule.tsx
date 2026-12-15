@@ -23,6 +23,7 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  Network,
   NotebookPen,
   PanelLeft,
   PanelRight,
@@ -41,6 +42,7 @@ import { api } from '../api'
 import { HOME_MODULE, MERGED_META, ShellLayout, useSwitcherModules } from '../shell/Layout'
 import { useFlip } from '../shell/motion'
 import { useShell } from '../shell/context'
+import { useFeatures } from '../shell/features'
 import { openLink, openTask, resolveActivityLink, useLive, useLiveEvent, type ActivityItem, type Alert, type ModuleSummary, type Tone } from '../shell/live'
 import { ActivityRow, fmtAgo, TaskRow, useModuleLabel } from './shared'
 import { RUNTIME_LABEL } from '../components/ConnectorRuntime'
@@ -58,6 +60,7 @@ import { pluginIcon } from '../plugins/icons'
 const BooksReadingWidget = lazy(() => import('../modules/rss/books/Widgets').then((m) => ({ default: m.BooksReadingWidget })))
 const CollectRecentWidget = lazy(() => import('../modules/collect/Widgets').then((m) => ({ default: m.CollectRecentWidget })))
 const CollectReviewWidget = lazy(() => import('../modules/collect/Widgets').then((m) => ({ default: m.CollectReviewWidget })))
+const NetworkWidget = lazy(() => import('./NetworkWidget').then((m) => ({ default: m.NetworkWidget })))
 const AssetsRecentWidget = lazy(() => import('../modules/assets/Widgets').then((m) => ({ default: m.AssetsRecentWidget })))
 const AssetsOverviewWidget = lazy(() => import('../modules/assets/Widgets').then((m) => ({ default: m.AssetsOverviewWidget })))
 const HotRisingWidget = lazy(() => import('../modules/hot/HotModule').then((m) => ({ default: m.HotRisingWidget })))
@@ -472,7 +475,7 @@ function setCompactDragGhost(e: React.DragEvent, title: string) {
 
 function buildDefaultOrder(summaries: ModuleSummary[]): string[] {
   const cards = summaries.filter((s) => !WIDGET_MODULES.has(s.module_id)).map((s) => s.module_id)
-  const out = [GETTING_STARTED_BLOCK, 'alerts', 'warnings', 'today-focus', 'weekly-review', 'schedule', 'notes', 'github-trending', 'rss', 'books-reading', 'collect', 'collect-review', 'assets-recent', 'assets-overview', 'hot-rising', 'practice-today', 'codelab-reading', 'github-inbox', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'tasks', 'activity']
+  const out = [GETTING_STARTED_BLOCK, 'alerts', 'warnings', 'today-focus', 'weekly-review', 'schedule', 'notes', 'github-trending', 'rss', 'books-reading', 'collect', 'collect-review', 'assets-recent', 'assets-overview', 'hot-rising', 'practice-today', 'codelab-reading', 'github-inbox', 'market-cn', 'market-crypto', 'market-hk', 'market-us', ...cards, 'network', 'tasks', 'activity']
   return Array.from(new Set(out))
 }
 
@@ -522,6 +525,7 @@ function HomePanel() {
 /** Workbench home page: every widget, alert bar, panel and module card participates in free layout positioning across the 12-col main grid and right 1/4 vertical sidebar. */
 export function HomeModule({ active }: { active: boolean }) {
   const { setModule, notify } = useShell()
+  const { enabled: featureEnabled } = useFeatures()
   const { summary, tasks, reloadSummary } = useLive()
   const metas = useSwitcherModules()
   const label = useModuleLabel()
@@ -816,6 +820,19 @@ export function HomeModule({ active }: { active: boolean }) {
         ),
       })
     }
+    if (featureEnabled('network')) {
+      map.set('network', {
+        id: 'network',
+        title: '组网',
+        icon: Network,
+        defaultSpan: 4,
+        render: () => (
+          <Suspense fallback={null}>
+            <NetworkWidget active={active} />
+          </Suspense>
+        ),
+      })
+    }
     map.set('tasks', {
       id: 'tasks',
       title: '后台任务',
@@ -867,7 +884,7 @@ export function HomeModule({ active }: { active: boolean }) {
       }
     }
     return map
-  }, [summaries, label, active, iconOf, setModule, running, tasks, plugins, showOnboarding, onboarding.steps, dismissOnboarding])
+  }, [summaries, label, active, iconOf, setModule, running, tasks, plugins, showOnboarding, onboarding.steps, dismissOnboarding, featureEnabled])
 
   const defaultOrder = useMemo(() => buildDefaultOrder(summaries), [summaries])
 

@@ -11,7 +11,7 @@ export interface HostExtensionMeta {
   label: string
   shortLabel: string
   description: string
-  connector: 'tailscale' | 'proxyd'
+  connector?: 'tailscale' | 'proxyd'
   connectorLabel: string
   linuxOnly?: boolean
 }
@@ -39,8 +39,7 @@ export const HOST_EXTENSION_LIST: HostExtensionMeta[] = [
     label: 'frps 服务端',
     shortLabel: 'frps',
     description: '内网穿透服务端，接收内网 frpc 隧道与 HTTPS 泛域名转发',
-    connector: 'tailscale',
-    connectorLabel: '组网 (Tailscale)',
+    connectorLabel: '组网 (FRP · 内置)',
     linuxOnly: true,
   },
   {
@@ -48,8 +47,7 @@ export const HOST_EXTENSION_LIST: HostExtensionMeta[] = [
     label: 'frpc 客户端',
     shortLabel: 'frpc',
     description: '内网穿透客户端，将本机端口/服务映射到公网 frps',
-    connector: 'tailscale',
-    connectorLabel: '组网 (Tailscale)',
+    connectorLabel: '组网 (FRP · 内置)',
   },
   {
     key: 'proxynode',

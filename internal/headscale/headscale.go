@@ -63,6 +63,23 @@ var (
 	durationRe = regexp.MustCompile(`^\d+(h|m|s)$`)
 )
 
+func versionAtLeast(ver string, major, minor int) bool {
+	ver = strings.TrimSpace(strings.TrimPrefix(strings.ToLower(ver), "v"))
+	if ver == "" || ver == "latest" {
+		return true
+	}
+	parts := strings.Split(ver, ".")
+	if len(parts) < 2 {
+		return true
+	}
+	maj, err1 := strconv.Atoi(parts[0])
+	min, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil {
+		return true
+	}
+	return maj > major || (maj == major && min >= minor)
+}
+
 // Normalize fills defaults and validates every field; all values that reach the rendered
 // config or shell script are checked against strict patterns here.
 func (o *Options) Normalize() error {
@@ -236,9 +253,11 @@ func (o *Options) RenderConfig() string {
 	w("  update_frequency: 24h")
 	w("")
 	w("disable_check_updates: true")
-	w("node:")
-	w("  ephemeral:")
-	w("    inactivity_timeout: 30m")
+	if versionAtLeast(o.Version, 0, 28) {
+		w("node:")
+		w("  ephemeral:")
+		w("    inactivity_timeout: 30m")
+	}
 	w("")
 	w("database:")
 	w("  type: sqlite")
@@ -411,25 +430,27 @@ func (o *Options) RenderInstallScript() string {
 
 	if o.InitialUser != "" {
 		w(fmt.Sprintf(`HS_USER=%s`, q(o.InitialUser)))
-		w(`if headscale users list 2>/dev/null | grep -qw "$HS_USER"; then log "用户 $HS_USER 已存在"; else headscale users create "$HS_USER" && log "已创建用户 $HS_USER"; fi`)
 		w(`UID_="$(headscale users list -o json 2>/dev/null | python3 -c 'import json,sys
 n=sys.argv[1]
 for u in json.load(sys.stdin) or []:
     if u.get("name")==n: print(u.get("id","")); break' "$HS_USER" 2>/dev/null || true)"`)
+		w(`if [ -n "$UID_" ]; then log "用户 $HS_USER 已存在（ID=$UID_）"; else headscale users create "$HS_USER" && log "已创建用户 $HS_USER"; fi`)
+		w(`if [ -z "$UID_" ]; then UID_="$(headscale users list -o json 2>/dev/null | python3 -c 'import json,sys
+n=sys.argv[1]
+for u in json.load(sys.stdin) or []:
+    if u.get("name")==n: print(u.get("id","")); break' "$HS_USER" 2>/dev/null || true)"; fi`)
 		w(`if [ -z "$UID_" ]; then UID_="$(headscale users list 2>/dev/null | awk -F'|' -v n="$HS_USER" '{id=$1; nm=$2; gsub(/[[:space:]]/,"",id); gsub(/[[:space:]]/,"",nm); if (nm==n && id ~ /^[0-9]+$/) {print id; exit}}' || true)"; fi`)
 		w(fmt.Sprintf(`EXP=%s`, q(o.KeyExpiry)))
 		w(`KEY=""`)
 		w(`if [ -n "$UID_" ]; then KEY="$(headscale preauthkeys create --user "$UID_" --reusable --expiration "$EXP" 2>/dev/null | tail -n1 || true)"; fi`)
 		w(`if [ -z "$KEY" ]; then KEY="$(headscale preauthkeys create --user "$HS_USER" --reusable --expiration "$EXP" 2>/dev/null | tail -n1 || true)"; fi`)
-		w(`if [ -n "$KEY" ]; then log "已为 $HS_USER 生成可复用预授权密钥（有效期 $EXP）: $KEY"; else log "预授权密钥生成失败，可稍后在终端执行: headscale preauthkeys create --user <用户ID> --reusable"; KEY="<预授权密钥>"; fi`)
-	} else {
-		w(`KEY="<预授权密钥>"`)
+		w(`if [ -n "$KEY" ]; then MASKED="****${KEY#${KEY%????}}"; log "已为 $HS_USER 生成可复用预授权密钥（有效期 $EXP，尾号 $MASKED；为避免持久化日志泄露明文，可在「组网 · Headscale 控制面」随时生成新密钥）"; else log "预授权密钥生成失败，可稍后在终端执行: headscale preauthkeys create --user <用户ID> --reusable"; fi`)
 	}
 	w(``)
 	w(`echo "========================================"`)
 	w(`log "安装完成"`)
 	w(`echo "控制服务器地址: ` + o.ServerURL() + `"`)
-	w(`echo "客户端接入:     tailscale up --login-server ` + o.ServerURL() + ` --authkey $KEY"`)
+	w(`echo "客户端接入:     tailscale up --login-server ` + o.ServerURL() + ` --authkey <预授权密钥>"`)
 	w(`echo "常用命令:       headscale users list / headscale nodes list / headscale preauthkeys create --user <ID> --reusable"`)
 	if o.MagicDNS {
 		w(`echo "MagicDNS:       <设备名>.` + o.BaseDomain + `"`)

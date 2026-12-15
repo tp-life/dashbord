@@ -126,11 +126,25 @@ func (s *scriptWriter) unit(name, bin, cfg string) {
 	s.f(`systemctl restart %s`, name)
 }
 
+// ValidateCurlCred checks that user/pass contain no characters that could inject directives
+// into `curl -K -` (quotes, backslashes, CR, LF).
+func ValidateCurlCred(user, pass string) error {
+	if strings.ContainsAny(user+pass, "\"\\\r\n") {
+		return fmt.Errorf("管理 API 用户名或密码不能包含引号、反斜杠或换行符")
+	}
+	return nil
+}
+
 // CurlAuth returns a shell pipeline prefix that hands basic-auth credentials to curl on stdin
-// (printf is a shell builtin), so they never appear in the process list. user and pass must
-// already be validated (no quotes or backslashes).
+// (printf is a shell builtin), so they never appear in the process list.
+// Any quotes/backslashes/newlines are escaped defensively so even adopted configs cannot inject
+// extra curl -K directives.
 func CurlAuth(user, pass string) string {
-	return fmt.Sprintf(`printf 'user = "%%s"\n' %s | curl -K - -fsS`, ShellSingleQuote(user+":"+pass))
+	esc := func(s string) string {
+		s = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\r", "", "\n", "").Replace(s)
+		return s
+	}
+	return fmt.Sprintf(`printf 'user = "%%s"\n' %s | curl -K - -fsS`, ShellSingleQuote(esc(user)+":"+esc(pass)))
 }
 
 // ShellSingleQuote quotes s for POSIX shells.
@@ -244,12 +258,14 @@ func (o *ServerOptions) firewallPorts() []string {
 	if o.QUICBindPort > 0 {
 		fw = append(fw, strconv.Itoa(o.QUICBindPort)+"/udp")
 	}
-	if r, _ := ParsePortRange(o.AllowPorts); r != nil {
-		rng := fmt.Sprintf("%d:%d", r.Start, r.End)
-		if r.Start == r.End {
-			rng = strconv.Itoa(r.Start)
+	if ranges, err := ParsePortRanges(o.AllowPorts); err == nil {
+		for _, r := range ranges {
+			rng := fmt.Sprintf("%d:%d", r.Start, r.End)
+			if r.Start == r.End {
+				rng = strconv.Itoa(r.Start)
+			}
+			fw = append(fw, rng+"/tcp", rng+"/udp")
 		}
-		fw = append(fw, rng+"/tcp", rng+"/udp")
 	}
 	if o.SubdomainHost != "" {
 		fw = append(fw, "80/tcp", "443/tcp")

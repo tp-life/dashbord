@@ -84,7 +84,8 @@ const MODULE_META: {
   { key: 'market', title: '行情', include: '自选股与分组排序、标的笔记关联、价格提醒、行情设置', exclude: '内存实时行情与 K 线缓存' },
   { key: 'hosts', title: '机器与脚本', include: '主机静态配置、分组、跳板机、主机指纹、初始化与快捷脚本（含钉选/执行方式）、机器快捷操作偏好', exclude: 'CPU/内存探活态、已装组件探测、本机 ~/.ssh/ 磁盘私钥（托管 SSH 密钥库已归入全局偏好）' },
   { key: 'proxyd', title: 'proxyd 代理', include: '订阅源、手动节点、策略组、规则、规则集、去广告、兼容域名', exclude: 'api-secret、TUN、端口、远程隧道 keyfile；服务器节点建议不勾选，以免桌面的代理配置写入服务器上的 proxyd' },
-  { key: 'tailscale', title: 'Tailscale 组网', include: '常用控制服务器、Headscale 用户与主机', exclude: '命令路径、sudo 权限、本机节点登录态与私钥' },
+  { key: 'tailscale', title: 'Tailscale / Headscale 控制面', include: '按控制面 URL 合并的共享目录（名称、控制服务器地址、远端 Headscale 主机、默认用户；开凭据含 Headscale API Key）', exclude: '连接器开关、命令路径、sudo 权限、执行位置、本机 headscale_host=local 覆盖、当前激活控制面、节点登录态、出口节点、子网宣告与私钥' },
+  { key: 'frp', title: 'FRP 服务端目录', include: '托管、接管与外部 frps 服务端目录与连接配置（开凭据含 Token、管理 API 密码与自定义扩展配置）', exclude: '本机与远端 frpc 客户端及隧道配置（防多机共享同一 frps 时发生远端端口、子域名与客户端名冲突）' },
   {
     key: 'plugins',
     title: '前端插件',

@@ -61,6 +61,7 @@ const (
 	SyncModHosts       = "hosts"
 	SyncModProxyd      = "proxyd"
 	SyncModTailscale   = "tailscale"
+	SyncModFrp         = "frp"
 	SyncModPreferences = "preferences"
 	SyncModPlugins     = "plugins"
 	SyncModWarnings    = "warnings"
@@ -84,6 +85,7 @@ var AllSyncModules = []string{
 	SyncModHosts,
 	SyncModProxyd,
 	SyncModTailscale,
+	SyncModFrp,
 	SyncModPreferences,
 	SyncModPlugins,
 	SyncModWarnings,
@@ -107,6 +109,7 @@ type SyncModules struct {
 	Hosts       bool `json:"hosts"`
 	Proxyd      bool `json:"proxyd"`
 	Tailscale   bool `json:"tailscale"`
+	Frp         bool `json:"frp"`
 	Preferences bool `json:"preferences"`
 	Plugins     bool `json:"plugins"`
 	Warnings    bool `json:"warnings"`
@@ -139,6 +142,8 @@ func (m SyncModules) Enabled(id string) bool {
 		return m.Proxyd
 	case SyncModTailscale:
 		return m.Tailscale
+	case SyncModFrp:
+		return m.Frp
 	case SyncModPreferences:
 		return m.Preferences
 	case SyncModPlugins:

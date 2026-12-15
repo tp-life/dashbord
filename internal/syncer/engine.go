@@ -72,6 +72,10 @@ type Engine struct {
 	closed        bool
 	stopCh        chan struct{}
 	doneCh        chan struct{}
+
+	// Optional callback invoked when Tailscale portable control profiles are updated by sync
+	// so the in-memory integration reloads its control-server directory without restarting tailscaled.
+	OnTailscaleSynced func()
 }
 
 // New creates a new sync Engine.
@@ -1753,6 +1757,9 @@ func prioritizeSyncModules(mods []string) []string {
 }
 
 func (e *Engine) emitModuleChanged(mod string) {
+	if mod == store.SyncModTailscale && e.OnTailscaleSynced != nil {
+		e.OnTailscaleSynced()
+	}
 	if e.Events == nil {
 		return
 	}
@@ -1793,6 +1800,10 @@ func (e *Engine) emitModuleChanged(mod string) {
 		e.Events.Publish(events.Event{Type: events.TypeAssetsChanged, Source: e.ID(), Summary: "同步更新素材中心"})
 	case store.SyncModBooks:
 		e.Events.Publish(events.Event{Type: events.TypeBooksChanged, Source: e.ID(), Summary: "同步更新书架"})
+	case store.SyncModTailscale:
+		e.Events.Publish(events.Event{Type: events.TypeTailscaleChanged, Source: e.ID(), Summary: "同步更新 Tailscale / Headscale 控制面目录"})
+	case store.SyncModFrp:
+		e.Events.Publish(events.Event{Type: events.TypeFrpChanged, Source: e.ID(), Summary: "同步更新 FRP 服务端目录"})
 	case store.SyncModConnectors:
 		// The connector manager reads registrations from the store on every request and health
 		// tick, so only the browser needs telling (extension center, rail, workbench widgets).

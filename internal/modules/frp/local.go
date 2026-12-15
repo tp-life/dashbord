@@ -30,12 +30,54 @@ const (
 	localLabel = "com.dashbord.frpc"
 )
 
-// localRef is how the local services module addresses the local frpc.
+// localRef is how the local services module addresses the primary local frpc.
 func (m *Module) localRef() (kind, scope, ref string) {
-	if m.goos == "darwin" {
-		return store.LocalKindLaunchd, "user", localLabel
+	return m.localRefOf(nil)
+}
+
+func (m *Module) localUnitOf(c *store.FrpClient) string {
+	if c != nil && strings.TrimSpace(c.InstanceKey) != "" {
+		return "dashbord-frpc-" + c.InstanceKey + ".service"
 	}
-	return store.LocalKindSystemd, "user", localUnit
+	return localUnit
+}
+
+func (m *Module) localLabelOf(c *store.FrpClient) string {
+	if c != nil && strings.TrimSpace(c.InstanceKey) != "" {
+		return localLabel + "." + c.InstanceKey
+	}
+	return localLabel
+}
+
+func (m *Module) localRefOf(c *store.FrpClient) (kind, scope, ref string) {
+	if m.goos == "darwin" {
+		return store.LocalKindLaunchd, "user", m.localLabelOf(c)
+	}
+	return store.LocalKindSystemd, "user", m.localUnitOf(c)
+}
+
+func (m *Module) configPathOf(c *store.FrpClient) string {
+	if c != nil && strings.TrimSpace(c.InstanceKey) != "" {
+		return filepath.Join(m.dataDir, "frp", "frpc-"+c.InstanceKey+".toml")
+	}
+	return m.configPath()
+}
+
+func (m *Module) logPathOf(c *store.FrpClient) string {
+	if c != nil && strings.TrimSpace(c.InstanceKey) != "" {
+		return filepath.Join(m.dataDir, "frp", "frpc-"+c.InstanceKey+".log")
+	}
+	return m.logPath()
+}
+
+func (m *Module) userUnitPathOf(c *store.FrpClient) string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "systemd", "user", m.localUnitOf(c))
+}
+
+func (m *Module) launchAgentPathOf(c *store.FrpClient) string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "Library", "LaunchAgents", m.localLabelOf(c)+".plist")
 }
 
 func (m *Module) localSupported() error {
@@ -83,8 +125,8 @@ func (m *Module) resolveVersion(ctx context.Context, want string, emit func(stri
 	return frpkit.FallbackVersion
 }
 
-// installLocalBinary downloads the release archive and installs frpc into the data dir,
-// unless the same version is already there.
+// installLocalBinary downloads (and SHA-256 verifies via ReleaseFetcher cache) the release archive
+// and installs frpc into the data dir, unless the same version is already there.
 func (m *Module) installLocalBinary(ctx context.Context, version string, emit func(string)) error {
 	bin := m.binPath()
 	if out, err := m.runner.Run(ctx, cmdkit.Cmd{Name: bin, Args: []string{"--version"}}); err == nil && strings.TrimSpace(string(out)) == version {
@@ -92,6 +134,25 @@ func (m *Module) installLocalBinary(ctx context.Context, version string, emit fu
 		return nil
 	}
 	pkg := fmt.Sprintf("frp_%s_%s_%s", version, m.goos, m.goarch)
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		return err
+	}
+	if m.releases != nil {
+		pkgInfo, err := m.releases.Fetch(ctx, version, m.goos, m.goarch, emit)
+		if err != nil {
+			return fmt.Errorf("下载或校验失败: %w", err)
+		}
+		f, err := os.Open(pkgInfo.Path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if err := extractFile(f, path.Join(pkg, "frpc"), bin); err != nil {
+			return err
+		}
+		emit("已安装 frpc " + version + " → " + bin)
+		return nil
+	}
 	url := fmt.Sprintf("https://github.com/fatedier/frp/releases/download/v%s/%s.tar.gz", version, pkg)
 	emit("下载 " + url)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -106,9 +167,6 @@ func (m *Module) installLocalBinary(ctx context.Context, version string, emit fu
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("下载失败: HTTP %d", resp.StatusCode)
 	}
-	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
-		return err
-	}
 	if err := extractFile(resp.Body, path.Join(pkg, "frpc"), bin); err != nil {
 		return err
 	}
@@ -122,6 +180,7 @@ func extractFile(r io.Reader, entry, dst string) error {
 	if err != nil {
 		return fmt.Errorf("解压失败: %w", err)
 	}
+	defer gz.Close()
 	tr := tar.NewReader(gz)
 	for {
 		h, err := tr.Next()
@@ -221,7 +280,11 @@ func (m *Module) localAPI(ctx context.Context, c *store.FrpClient, apiPath strin
 		return err
 	}
 	req.SetBasicAuth(c.AdminUser, c.AdminPass)
-	resp, err := (&http.Client{}).Do(req) // loopback: never through a proxy
+	hc := m.localHTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	}
+	resp, err := hc.Do(req) // loopback: never through a proxy
 	if err != nil {
 		return fmt.Errorf("管理 API 无响应: %w", err)
 	}
@@ -250,7 +313,7 @@ func writeFileAtomic(p string, data []byte, mode os.FileMode) error {
 // applyLocalClient writes the local frpc.toml and hot-reloads it, restoring the previous file
 // when verification or the reload fails. A stopped frpc only gets the file.
 func (m *Module) applyLocalClient(ctx context.Context, c *store.FrpClient, opts *frpkit.ClientOptions) (string, error) {
-	cfg := m.configPath()
+	cfg := m.configPathOf(c)
 	next := cfg + ".new"
 	if err := writeFileAtomic(next, []byte(opts.RenderConfig()), 0o600); err != nil {
 		return "", err
@@ -263,7 +326,7 @@ func (m *Module) applyLocalClient(ctx context.Context, c *store.FrpClient, opts 
 	if err := os.Rename(next, cfg); err != nil {
 		return "", err
 	}
-	kind, scope, ref := m.localRef()
+	kind, scope, ref := m.localRefOf(c)
 	if st := m.local.StatusOfRef(ctx, kind, scope, ref); localState(st.State) != stateRunning {
 		return "frpc 未在运行，配置已保存，启动后生效", nil
 	}
@@ -280,7 +343,7 @@ func (m *Module) applyLocalClient(ctx context.Context, c *store.FrpClient, opts 
 // restartLocalClient writes and verifies frpc.toml, then restarts the local frpc service (when
 // running) and waits for the new admin API, rolling back the previous config on failure.
 func (m *Module) restartLocalClient(ctx context.Context, c *store.FrpClient, opts *frpkit.ClientOptions) (string, error) {
-	cfg := m.configPath()
+	cfg := m.configPathOf(c)
 	next := cfg + ".new"
 	if err := writeFileAtomic(next, []byte(opts.RenderConfig()), 0o600); err != nil {
 		return "", err
@@ -293,7 +356,7 @@ func (m *Module) restartLocalClient(ctx context.Context, c *store.FrpClient, opt
 	if err := os.Rename(next, cfg); err != nil {
 		return "", err
 	}
-	kind, scope, ref := m.localRef()
+	kind, scope, ref := m.localRefOf(c)
 	if st := m.local.StatusOfRef(ctx, kind, scope, ref); localState(st.State) != stateRunning {
 		return "frpc 未在运行，配置已保存，启动后生效", nil
 	}
@@ -326,7 +389,7 @@ func (m *Module) restartLocalClient(ctx context.Context, c *store.FrpClient, opt
 
 // localClientStatus reports the local frpc process state and its proxies.
 func (m *Module) localClientStatus(ctx context.Context, c *store.FrpClient) (string, []ClientProxyStatus, error) {
-	kind, scope, ref := m.localRef()
+	kind, scope, ref := m.localRefOf(c)
 	st := m.local.StatusOfRef(ctx, kind, scope, ref)
 	state := localState(st.State)
 	if state != stateRunning {
@@ -370,6 +433,10 @@ func xmlEscape(s string) string {
 
 // registerLocalService writes the user unit / LaunchAgent and (re)starts it.
 func (m *Module) registerLocalService(ctx context.Context, bin string, emit func(string)) error {
+	return m.registerLocalServiceFor(ctx, nil, bin, emit)
+}
+
+func (m *Module) registerLocalServiceFor(ctx context.Context, c *store.FrpClient, bin string, emit func(string)) error {
 	run := func(name string, args ...string) error {
 		out, err := m.runner.Run(ctx, cmdkit.Cmd{Name: name, Args: args})
 		if err != nil {
@@ -381,7 +448,10 @@ func (m *Module) registerLocalService(ctx context.Context, bin string, emit func
 		}
 		return nil
 	}
+	cfgPath := m.configPathOf(c)
+	logPath := m.logPathOf(c)
 	if m.goos == "darwin" {
+		label := m.localLabelOf(c)
 		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -395,35 +465,45 @@ func (m *Module) registerLocalService(ctx context.Context, bin string, emit func
 	<key>StandardErrorPath</key><string>%s</string>
 </dict>
 </plist>
-`, localLabel, xmlEscape(bin), xmlEscape(m.configPath()), xmlEscape(m.logPath()), xmlEscape(m.logPath()))
-		p := m.launchAgentPath()
+`, label, xmlEscape(bin), xmlEscape(cfgPath), xmlEscape(logPath), xmlEscape(logPath))
+		p := m.launchAgentPathOf(c)
 		if err := writeFileAtomic(p, []byte(plist), 0o644); err != nil {
 			return err
 		}
 		domain := fmt.Sprintf("gui/%d", os.Getuid())
-		_ = run("launchctl", "bootout", domain+"/"+localLabel)
-		if err := run("launchctl", "bootstrap", domain, p); err != nil {
-			return err
+		_ = run("launchctl", "bootout", domain+"/"+label)
+		var berr error
+		for attempt := 0; attempt < 3; attempt++ {
+			if attempt > 0 {
+				time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
+			}
+			if berr = run("launchctl", "bootstrap", domain, p); berr == nil {
+				break
+			}
 		}
-		emit("已注册 LaunchAgent " + localLabel + "（登录后自动启动）")
+		if berr != nil {
+			return berr
+		}
+		emit("已注册 LaunchAgent " + label + "（登录后自动启动）")
 		return nil
 	}
 
+	unitName := m.localUnitOf(c)
 	unit := fmt.Sprintf("[Unit]\nDescription=frpc (managed by Dashbord)\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart=%q -c %q\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n",
-		bin, m.configPath())
-	if err := writeFileAtomic(m.userUnitPath(), []byte(unit), 0o644); err != nil {
+		bin, cfgPath)
+	if err := writeFileAtomic(m.userUnitPathOf(c), []byte(unit), 0o644); err != nil {
 		return err
 	}
 	if err := run("systemctl", "--user", "daemon-reload"); err != nil {
 		return err
 	}
-	if err := run("systemctl", "--user", "enable", localUnit); err != nil {
+	if err := run("systemctl", "--user", "enable", unitName); err != nil {
 		return err
 	}
-	if err := run("systemctl", "--user", "restart", localUnit); err != nil {
+	if err := run("systemctl", "--user", "restart", unitName); err != nil {
 		return err
 	}
-	emit("已注册用户服务 " + localUnit)
+	emit("已注册用户服务 " + unitName)
 	if u, err := user.Current(); err == nil {
 		if run("loginctl", "enable-linger", u.Username) == nil {
 			emit("已开启 linger：开机后无需登录即可自动启动")
@@ -436,7 +516,11 @@ func (m *Module) registerLocalService(ctx context.Context, bin string, emit func
 
 // ensureLocalServiceListed adds the local frpc to the local services list (once).
 func (m *Module) ensureLocalServiceListed() {
-	kind, scope, ref := m.localRef()
+	m.ensureLocalServiceListedFor(nil)
+}
+
+func (m *Module) ensureLocalServiceListedFor(c *store.FrpClient) {
+	kind, scope, ref := m.localRefOf(c)
 	list, err := m.st.ListLocalServices()
 	if err != nil {
 		return
@@ -446,12 +530,16 @@ func (m *Module) ensureLocalServiceListed() {
 			return
 		}
 	}
+	name := "frpc"
+	if c != nil && c.InstanceKey != "" {
+		name = "frpc (" + c.Name + ")"
+	}
 	svc := store.LocalService{
-		Name: "frpc", GroupName: "frp", Kind: kind, Ref: ref, Scope: scope,
-		ConfigPaths: []string{m.configPath()}, Notes: "frp 客户端，由 Dashbord「组网 · frp」管理；隧道请在那里编辑",
+		Name: name, GroupName: "frp", Kind: kind, Ref: ref, Scope: scope,
+		ConfigPaths: []string{m.configPathOf(c)}, Notes: "frp 客户端，由 Dashbord「组网 · FRP」管理；隧道请在那里编辑",
 	}
 	if kind == store.LocalKindLaunchd {
-		svc.Spec.LogPath = m.logPath()
+		svc.Spec.LogPath = m.logPathOf(c)
 	}
 	_, _ = m.st.CreateLocalService(svc)
 }
@@ -462,20 +550,22 @@ func (m *Module) installLocal(ctx context.Context, srv *store.FrpServer, rec *st
 		return err
 	}
 	var proxies []*store.FrpProxy
-	if old, err := m.st.GetFrpClientByHost(""); err == nil {
-		if rec.AdminPass == "" {
-			rec.AdminUser, rec.AdminPass = old.AdminUser, old.AdminPass
-		}
-		if rec.Options == "" {
-			rec.Options = old.Options
-		}
-		if proxies, err = m.st.ListFrpProxies(old.ID); err != nil {
-			return err
-		}
-		if old.ServerID == srv.ID {
-			rec.Extra = old.Extra
-		} else if old.Extra != "" {
-			emit("提示：换了服务端，导入时保留的原有配置不再沿用")
+	if rec.InstanceKey == "" {
+		if old, err := m.st.GetFrpClientByHost(""); err == nil && old.InstanceKey == "" {
+			if rec.AdminPass == "" {
+				rec.AdminUser, rec.AdminPass = old.AdminUser, old.AdminPass
+			}
+			if rec.Options == "" {
+				rec.Options = old.Options
+			}
+			if proxies, err = m.st.ListFrpProxies(old.ID); err != nil {
+				return err
+			}
+			if old.ServerID == srv.ID {
+				rec.Extra = old.Extra
+			} else if old.Extra != "" {
+				emit("提示：换了服务端，导入时保留的原有配置不再沿用")
+			}
 		}
 	}
 	opts := frpkit.ClientFromRecords(srv, rec, proxies, frpkit.StoreLookup(m.st))
@@ -501,7 +591,7 @@ func (m *Module) installLocal(ctx context.Context, srv *store.FrpServer, rec *st
 	if err := m.st.UpsertFrpClient(rec); err != nil {
 		return err
 	}
-	m.ensureLocalServiceListed()
+	m.ensureLocalServiceListedFor(rec)
 	if srv.Token == "" {
 		emit("提示：该服务端记录没有 Token，frpc 将以无 Token 方式连接；若服务端开启了 Token 认证，请在「服务端」页补充 Token 后重新推送配置")
 	}
@@ -516,7 +606,7 @@ func (m *Module) deployLocal(ctx context.Context, rec *store.FrpClient, opts *fr
 		return err
 	}
 	bin := m.clientBin(rec)
-	cfg := m.configPath()
+	cfg := m.configPathOf(rec)
 	next := cfg + ".new"
 	if err := writeFileAtomic(next, []byte(opts.RenderConfig()), 0o600); err != nil {
 		return err
@@ -529,7 +619,7 @@ func (m *Module) deployLocal(ctx context.Context, rec *store.FrpClient, opts *fr
 		return err
 	}
 	emit("配置已写入 " + cfg)
-	if err := m.registerLocalService(ctx, bin, emit); err != nil {
+	if err := m.registerLocalServiceFor(ctx, rec, bin, emit); err != nil {
 		return err
 	}
 	for i := 0; i < 15; i++ {
@@ -542,24 +632,39 @@ func (m *Module) deployLocal(ctx context.Context, rec *store.FrpClient, opts *fr
 		case <-time.After(time.Second):
 		}
 	}
+	// Roll back newly registered service if no prior record exists, preventing ghost frpc processes.
+	if rec.ID == "" {
+		_ = m.uninstallLocalFor(context.Background(), rec)
+	}
 	return errors.New("frpc 已启动但管理 API 15 秒内未就绪，请在「本机服务」中查看 frpc 日志")
 }
 
-// uninstallLocal stops and removes the local frpc service and binary (config kept as .removed).
+// uninstallLocal stops and removes the primary local frpc service and binary (config kept as .removed).
 func (m *Module) uninstallLocal(ctx context.Context) error {
+	return m.uninstallLocalFor(ctx, nil)
+}
+
+func (m *Module) uninstallLocalFor(ctx context.Context, c *store.FrpClient) error {
 	if m.goos == "darwin" {
-		_, _ = m.runner.Run(ctx, cmdkit.Cmd{Name: "launchctl", Args: []string{"bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), localLabel)}})
-		_ = os.Remove(m.launchAgentPath())
+		label := m.localLabelOf(c)
+		_, _ = m.runner.Run(ctx, cmdkit.Cmd{Name: "launchctl", Args: []string{"bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), label)}})
+		_ = os.Remove(m.launchAgentPathOf(c))
 	} else {
-		_, _ = m.runner.Run(ctx, cmdkit.Cmd{Name: "systemctl", Args: []string{"--user", "disable", "--now", localUnit}})
-		_ = os.Remove(m.userUnitPath())
+		unit := m.localUnitOf(c)
+		_, _ = m.runner.Run(ctx, cmdkit.Cmd{Name: "systemctl", Args: []string{"--user", "disable", "--now", unit}})
+		_ = os.Remove(m.userUnitPathOf(c))
 		_, _ = m.runner.Run(ctx, cmdkit.Cmd{Name: "systemctl", Args: []string{"--user", "daemon-reload"}})
 	}
-	if _, err := os.Stat(m.configPath()); err == nil {
-		_ = os.Rename(m.configPath(), m.configPath()+".removed")
+	cfg := m.configPathOf(c)
+	if _, err := os.Stat(cfg); err == nil {
+		_ = os.Rename(cfg, cfg+".removed")
 	}
-	_ = os.Remove(m.binPath())
-	kind, scope, ref := m.localRef()
+	if c == nil || c.InstanceKey == "" {
+		if list, err := m.st.ListFrpClientsByHost(""); err != nil || len(list) <= 1 {
+			_ = os.Remove(m.binPath())
+		}
+	}
+	kind, scope, ref := m.localRefOf(c)
 	if list, err := m.st.ListLocalServices(); err == nil {
 		for _, s := range list {
 			if s.Kind == kind && s.Ref == ref && s.Scope == scope {

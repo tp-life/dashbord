@@ -68,6 +68,12 @@ const (
 	TypeAssetsChanged = "assets.changed"
 	// TypeBooksChanged is a live-only notice that 书架 books, annotations, progress, stats or files changed.
 	TypeBooksChanged = "books.changed"
+	// TypeFrpChanged is a live-only notice that FRP servers, clients, or tunnels changed.
+	TypeFrpChanged = "frp.changed"
+	// TypeTailscaleChanged is a live-only notice that Tailscale/Headscale control profiles or state changed.
+	TypeTailscaleChanged = "tailscale.changed"
+	// TypeTailscaleAlert is a persisted activity notice (e.g. Tailscale dropped from Running).
+	TypeTailscaleAlert = "tailscale.alert"
 
 	// Frontend plugins. *.changed are live-only: the plugin list / a plugin's KV changed (locally,
 	// from another tab or from sync). plugin.notify and plugin.activity go to the activity feed.

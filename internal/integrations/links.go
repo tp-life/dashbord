@@ -47,6 +47,7 @@ func Link(bus *events.Bus, s Set) {
 		if err != nil {
 			return "", err
 		}
+		_, _ = s.Tailscale.UpsertControlProfile(hs.Domain, hs.ServerURL, hs.HostID, hs.User)
 		if !changed {
 			return hs.ServerURL + " 已在列表中", nil
 		}

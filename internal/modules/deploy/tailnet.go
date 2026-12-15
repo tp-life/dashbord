@@ -107,9 +107,10 @@ if [ "$STATE" = Running ]; then
   echo "这台机器已在 tailnet 中，跳过登录（如需换到其他 tailnet，请先在该机器上执行 tailscale logout）"
 else
   KF=$(mktemp); chmod 600 "$KF"
+  trap 'rm -f "$KF"' EXIT INT TERM
   printf '%s' '` + keyB64 + `' | base64 -d > "$KF" 2>/dev/null || printf '%s' '` + keyB64 + `' | base64 -D > "$KF"
   "$TS" ` + strings.Join(args, " ") + `
-  rc=$?; rm -f "$KF"
+  rc=$?; rm -f "$KF"; trap - EXIT INT TERM
   [ $rc -eq 0 ] || { echo "tailscale up 失败（退出码 $rc）" >&2; exit $rc; }
   echo "已加入 tailnet"
 fi

@@ -14,11 +14,12 @@ const hostActionsPrefsKey = "host_actions_prefs"
 var HostExtensionKeys = []string{"tailscale", "headscale", "frps", "frpc", "proxynode"}
 
 // HostExtensionConnectors maps each host extension to the connector ID it follows in "auto" mode.
+// Empty string means the extension belongs to a builtin module (组网 · FRP) and is visible by default.
 var HostExtensionConnectors = map[string]string{
 	"tailscale": "tailscale",
 	"headscale": "tailscale",
-	"frps":      "tailscale",
-	"frpc":      "tailscale",
+	"frps":      "",
+	"frpc":      "",
 	"proxynode": "proxyd",
 }
 
@@ -120,7 +121,11 @@ func ResolveHostExtensionVisibility(prefs HostActionsPrefs, connectorStates map[
 			res[k] = false
 		default: // "auto"
 			connID := HostExtensionConnectors[k]
-			res[k] = connectorStates[connID]
+			if connID == "" {
+				res[k] = true
+			} else {
+				res[k] = connectorStates[connID]
+			}
 		}
 	}
 	return res

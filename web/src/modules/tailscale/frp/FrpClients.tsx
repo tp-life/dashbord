@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { PathPickButton } from '../../../ui/PathPickButton'
-import { FileCode2, FileInput, Settings2, Laptop, Loader2, Play, RefreshCw, RotateCw, Server, Square, SquarePen, Trash2, Upload } from 'lucide-react'
+import { ArrowUpCircle, FileCode2, FileInput, Settings2, Laptop, Loader2, Play, RefreshCw, RotateCw, ScrollText, Search, Server, Square, Trash2, Upload, X } from 'lucide-react'
+import { CopyText } from './ConnectGuide'
+import { FrpLogsModal } from './FrpOpsModals'
 import { api } from '../../../api'
 import { useShell } from '../../../shell/context'
 import { openDeployHost } from '../../../shell/live'
@@ -9,7 +11,7 @@ import { ClientExtraEditor, LocalImportModal, type LocalDetection } from './Loca
 import { EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, Tag } from '../../../ui/kit'
 import { type FrpServer, type FrpClient, CLIENT_STATE, clientLabel, serverLabel, ClientName, ServerName, type FrpData, useLivePolling, Modal, HostPicker, LoadingOrError } from './FrpPages'
 
-const FRP_CLIENTS = { module: 'tailscale', tab: 'frp-clients' }
+const FRP_CLIENTS = { module: 'network', tab: 'frp-clients' }
 
 export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean }) {
   const { notify, confirm } = useShell()
@@ -18,6 +20,8 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
   const [importing, setImporting] = useState(false)
   const [settingsOf, setSettingsOf] = useState<FrpClient | null>(null)
   const [extraOf, setExtraOf] = useState<FrpClient | null>(null)
+  const [logsOf, setLogsOf] = useState<FrpClient | null>(null)
+  const [query, setQuery] = useState('')
   const [config, setConfig] = useState<{ client: FrpClient; path: string; config: string } | null>(null)
   const [busy, setBusy] = useState('')
   useLivePolling(data, active, 'clients')
@@ -74,8 +78,8 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
         description="客户端 = 运行在某台机器上的 frpc 程序，每台机器一个，负责连接服务端；隧道是它上面的一条条端口映射。在「隧道」页新建时选择还没装客户端的机器会自动安装。"
         actions={
           <>
-            <button className="ui-btn" onClick={() => data.refreshLive(ov, 'clients')}>
-              <RefreshCw className="h-3.5 w-3.5" /> 刷新
+            <button className="ui-btn" disabled={data.refreshing} onClick={() => data.refreshLive(ov, 'clients')}>
+              <RefreshCw className={`h-3.5 w-3.5 ${data.refreshing ? 'animate-spin' : ''}`} /> 刷新
             </button>
             <button className="ui-btn" onClick={() => setPicker(true)}>
               <Server className="h-3.5 w-3.5" /> 远程机器安装
@@ -94,7 +98,7 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
               title={ov.local_unsupported || undefined}
               onClick={() => setLocalForm(true)}
             >
-              <Laptop className="h-3.5 w-3.5" /> {hasLocal ? '重装本机 frpc' : '本机安装 frpc'}
+              <Laptop className="h-3.5 w-3.5" /> {hasLocal ? '新增 / 重装本机 frpc' : '本机安装 frpc'}
             </button>
           </>
         }
@@ -128,7 +132,19 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
           }
         />
       ) : (
-        <div className="ui-card overflow-x-auto">
+        <div className="space-y-3">
+          {ov.clients.length > 2 && (
+            <div className="relative max-w-xs">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索客户端、服务端..." className="ui-input-sm pl-8 pr-7" />
+              {query && (
+                <button type="button" onClick={() => setQuery('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-ink" aria-label="清空">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+          <div className="ui-card overflow-x-auto">
           <table className="ui-table min-w-[760px]">
             <thead>
               <tr>
@@ -140,7 +156,13 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
               </tr>
             </thead>
             <tbody>
-              {ov.clients.map((c) => {
+              {ov.clients
+                .filter((c) => {
+                  if (!query.trim()) return true
+                  const q = query.trim().toLowerCase()
+                  return `${c.local ? '本机' : ''} ${c.host_name || ''} ${c.name} ${c.server_addr || ''} ${c.server_name || ''}`.toLowerCase().includes(q)
+                })
+                .map((c) => {
                 const live = clientLive[c.id]
                 const st = CLIENT_STATE[live?.state || 'unknown']
                 const total = ov.proxies.filter((p) => p.client_id === c.id && p.enabled && p.type !== 'visitor').length
@@ -182,11 +204,12 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
                       {!live ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin text-muted" />
                       ) : (
-                        <span title={live.error}>
+                        <div className="space-y-0.5">
                           <Pill tone={live.error && isRunning ? 'warn' : st.tone} dot>
                             {st.label}
                           </Pill>
-                        </span>
+                          {live.error && <div className="max-w-[240px] whitespace-normal text-[11px] leading-snug text-tone-warn">{live.error}</div>}
+                        </div>
                       )}
                     </td>
                     <td className="tabular-nums">
@@ -201,25 +224,46 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
                     <td>
                       <div className="flex items-center justify-end gap-1">
                         {isRunning ? (
-                          <button className="ui-icon-btn" title="停止" disabled={busy !== ''} onClick={() => control(c, 'stop')}>
+                          <button className="ui-icon-btn" title="停止" disabled={busy.startsWith(c.id)} onClick={() => control(c, 'stop')}>
                             {busy === c.id + 'stop' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Square className="h-4 w-4" />}
                           </button>
                         ) : (
-                          <button className="ui-icon-btn" title="启动" disabled={busy !== ''} onClick={() => control(c, 'start')}>
+                          <button className="ui-icon-btn" title="启动" disabled={busy.startsWith(c.id)} onClick={() => control(c, 'start')}>
                             {busy === c.id + 'start' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                           </button>
                         )}
                         <RowMenu
                           items={[
-                            { label: '配置', icon: Settings2, onClick: () => setSettingsOf(c) },
+                            { label: '配置（含附加 TOML）', icon: Settings2, onClick: () => setSettingsOf(c) },
                             { label: '查看 frpc.toml', icon: FileCode2, onClick: () => showConfig(c) },
+                            { label: '查看运行日志', icon: ScrollText, onClick: () => setLogsOf(c) },
                             {
                               label: '重新推送配置',
                               icon: Upload,
                               onClick: () => act(c, 'apply', () => api(`/api/frp/clients/${c.id}/apply`, { method: 'POST' })),
                             },
                             { label: '重启', icon: RotateCw, onClick: () => control(c, 'restart') },
-                            { label: '附加配置（TOML）', icon: SquarePen, onClick: () => setExtraOf(c) },
+                            ...(!c.bin_path
+                              ? [
+                                  {
+                                    label: '原地升级 frpc',
+                                    icon: ArrowUpCircle,
+                                    onClick: () =>
+                                      confirm({
+                                        title: `原地升级 frpc · ${clientLabel(c)}`,
+                                        description: '将下载最新官方校验版 frpc 替换二进制并重启，保留全部隧道配置。',
+                                        confirmLabel: '开始升级',
+                                        onConfirm: () =>
+                                          act(
+                                            c,
+                                            'upgrade',
+                                            () => api(`/api/frp/clients/${c.id}/upgrade`, { method: 'POST', body: JSON.stringify({ version: 'latest' }) }),
+                                            'frpc 已原地升级',
+                                          ),
+                                      }),
+                                  },
+                                ]
+                              : []),
                             ...(c.local
                               ? []
                               : [{ label: '重新安装', icon: RotateCw, onClick: () => openDeployHost({ kind: 'frp', mode: 'frpc', hostId: c.host_id, from: FRP_CLIENTS }) }]),
@@ -233,6 +277,7 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
               })}
             </tbody>
           </table>
+          </div>
         </div>
       )}
       {picker && <HostPicker mode="frpc" exclude={new Set(ov.clients.map((c) => c.host_id))} onClose={() => setPicker(false)} />}
@@ -240,9 +285,19 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
       {importing && <LocalImportModal onClose={() => setImporting(false)} onDone={data.refresh} />}
       {settingsOf && <ClientSettingsModal client={settingsOf} servers={ov.servers} onClose={() => setSettingsOf(null)} onSaved={data.refresh} />}
       {extraOf && <ClientExtraEditor client={extraOf} label={<ClientName c={extraOf} />} onClose={() => setExtraOf(null)} onSaved={data.refresh} />}
+      {logsOf && (
+        <FrpLogsModal
+          title={<>frpc 运行日志 · <ClientName c={logsOf} /></>}
+          endpoint={`/api/frp/clients/${logsOf.id}/logs`}
+          onClose={() => setLogsOf(null)}
+        />
+      )}
       {config && (
         <Modal title={<>frpc 配置 · <ClientName c={config.client} /></>} onClose={() => setConfig(null)} wide>
-          <div className="mb-2 font-mono text-muted">{config.path}</div>
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="font-mono text-muted">{config.path}</span>
+            <CopyText text={config.config} label="复制配置" />
+          </div>
           <pre className="overflow-auto rounded-lg border border-hairline-soft bg-surface p-3 font-mono text-[12px] leading-relaxed text-body">{config.config}</pre>
           <p className="mt-2 text-muted">该文件由 Dashbord 生成，可在客户端菜单「配置」中以表单修改参数，隧道请在「隧道」页修改；Token 与密码已隐藏。</p>
         </Modal>
@@ -259,8 +314,9 @@ function LocalInstall({ servers, current, onClose, onDone }: { servers: FrpServe
   const [extPort, setExtPort] = useState('7000')
   const [extToken, setExtToken] = useState('')
   const [extSub, setExtSub] = useState('')
-  const [name, setName] = useState(current ? current.name : 'local')
-  const [adminPort, setAdminPort] = useState(String(current?.admin_port || 7400))
+  const [createNew, setCreateNew] = useState(Boolean(current))
+  const [name, setName] = useState(current ? '' : '')
+  const [adminPort, setAdminPort] = useState(current ? '' : '7400')
   const [version, setVersion] = useState('latest')
   const [bin, setBin] = useState(current?.bin_path || '')
   const [binaries, setBinaries] = useState<LocalDetection['binaries'] | null>(null)
@@ -282,13 +338,14 @@ function LocalInstall({ servers, current, onClose, onDone }: { servers: FrpServe
     try {
       const payload =
         serverMode === 'existing'
-          ? { server_id: serverId, name, admin_port: Number(adminPort) || 7400, version, bin_path: bin.trim() }
+          ? { server_id: serverId, name, admin_port: Number(adminPort) || 0, version, bin_path: bin.trim(), create_new: createNew }
           : {
               external_server: { addr: extAddr.trim(), bind_port: Number(extPort) || 7000, token: extToken.trim(), subdomain_host: extSub.trim() },
               name,
-              admin_port: Number(adminPort) || 7400,
+              admin_port: Number(adminPort) || 0,
               version,
               bin_path: bin.trim(),
+              create_new: createNew,
             }
       const r = await api<{ log: string[] }>('/api/frp/clients/local', {
         method: 'POST',
@@ -305,11 +362,24 @@ function LocalInstall({ servers, current, onClose, onDone }: { servers: FrpServe
     }
   }
   return (
-    <Modal title={current ? '重装本机 frpc' : '本机安装 frpc'} onClose={busy ? () => {} : onClose}>
+    <Modal title={current ? (createNew ? '新增本机 frpc 实例' : '重装本机主 frpc') : '本机安装 frpc'} onClose={busy ? () => {} : onClose}>
       <fieldset disabled={busy} className="space-y-3">
         <p className="text-muted">
-          以用户服务运行（Linux: systemd --user，macOS: LaunchAgent），不需要 root。{current && '已有隧道会保留。'}
+          以用户服务运行（Linux: systemd --user，macOS: LaunchAgent），不需要 root。{current && !createNew && '已有隧道会保留。'}
         </p>
+        {current && (
+          <div className="flex items-center justify-between rounded-lg border border-hairline-soft bg-surface/50 px-3 py-2">
+            <span className="text-[12px] text-body">本机已有 frpc 实例</span>
+            <Segmented
+              value={createNew ? 'new' : 'reinstall'}
+              onChange={(v) => setCreateNew(v === 'new')}
+              options={[
+                { value: 'new', label: '新增独立实例' },
+                { value: 'reinstall', label: '重装主实例' },
+              ]}
+            />
+          </div>
+        )}
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <label className="ui-label mb-0">连接到服务端</label>

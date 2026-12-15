@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +42,7 @@ func (m *Module) Mount(r chi.Router) {
 	m.mountServers(r)
 	m.mountLocalImport(r)
 	m.mountClientSettings(r)
+	m.mountOps(r)
 }
 
 type serverView struct {
@@ -116,10 +120,16 @@ func (m *Module) handleServerLive(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) clientLive(ctx context.Context, c *store.FrpClient) (string, []ClientProxyStatus, error) {
+	var state string
+	var proxies []ClientProxyStatus
+	var err error
 	if c.IsLocal() {
-		return m.localClientStatus(ctx, c)
+		state, proxies, err = m.localClientStatus(ctx, c)
+	} else {
+		state, proxies, err = m.remoteClientStatus(ctx, c)
 	}
-	return m.remoteClientStatus(ctx, c)
+	m.recordClientLive(c.ID, state, proxies, err)
+	return state, proxies, err
 }
 
 func (m *Module) handleClientLive(w http.ResponseWriter, r *http.Request) {
@@ -189,8 +199,8 @@ func (m *Module) handleClientApply(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("未找到该客户端"))
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	unlock := m.lockKey("client:" + c.ID)
+	defer unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 	note, err := m.applyClient(ctx, c)
@@ -198,6 +208,7 @@ func (m *Module) handleClientApply(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadGateway, err)
 		return
 	}
+	m.emitChanged("推送 FRP 客户端配置")
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"note": note})
 }
 
@@ -220,10 +231,12 @@ func (m *Module) handleClientControl(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, fmt.Errorf("不支持的操作: %s", body.Action))
 		return
 	}
+	unlock := m.lockKey("client:" + c.ID)
+	defer unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 	if c.IsLocal() {
-		kind, scope, ref := m.localRef()
+		kind, scope, ref := m.localRefOf(c)
 		_, err = m.local.ControlRef(ctx, kind, scope, ref, body.Action)
 	} else {
 		err = m.controlRemoteClient(ctx, c, body.Action)
@@ -232,7 +245,24 @@ func (m *Module) handleClientControl(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadGateway, err)
 		return
 	}
-	state, _, _ := m.clientLive(ctx, c)
+	// Give newly started/restarted frpc a brief moment to bind its admin API before querying status.
+	var state string
+	if body.Action == "start" || body.Action == "restart" {
+		for i := 0; i < 4; i++ {
+			st, _, liveErr := m.clientLive(ctx, c)
+			state = st
+			if st == stateRunning && liveErr == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(600 * time.Millisecond):
+			}
+		}
+	} else {
+		state, _, _ = m.clientLive(ctx, c)
+	}
+	m.emitChanged("变更 FRP 客户端运行态")
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"state": state})
 }
 
@@ -246,6 +276,8 @@ type localInstallRequest struct {
 	Version        string                 `json:"version"`
 	// BinPath runs an frpc already installed on this machine instead of downloading one.
 	BinPath string `json:"bin_path"`
+	// CreateNew installs an additional isolated local frpc instance (multi-frpc on the same machine).
+	CreateNew bool `json:"create_new"`
 }
 
 // handleInstallLocal installs the local frpc synchronously and returns the log.
@@ -303,7 +335,35 @@ func (m *Module) handleInstallLocal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rec := &store.FrpClient{ServerID: srv.ID, Name: strings.TrimSpace(body.Name), AdminPort: body.AdminPort, BinPath: strings.TrimSpace(body.BinPath)}
-	if old, err := m.st.GetFrpClientByHost(""); err == nil {
+	existingLocals, _ := m.st.ListFrpClientsByHost("")
+	if body.CreateNew && len(existingLocals) > 0 {
+		// Allocate an isolated instance key & non-colliding loopback admin port (7400, 7401, ...).
+		usedPorts := map[int]bool{}
+		usedNames := map[string]bool{}
+		for _, lc := range existingLocals {
+			usedPorts[lc.AdminPort] = true
+			usedNames[strings.ToLower(lc.Name)] = true
+		}
+		if rec.AdminPort == 0 || usedPorts[rec.AdminPort] {
+			p := 7400
+			for usedPorts[p] {
+				p++
+			}
+			rec.AdminPort = p
+		}
+		if rec.Name == "" {
+			base := defaultLocalClientName()
+			cand := base
+			for i := 2; usedNames[strings.ToLower(cand)]; i++ {
+				cand = fmt.Sprintf("%s-%d", base, i)
+			}
+			rec.Name = cand
+		}
+		rec.InstanceKey = strings.ToLower(nonClientNameRe.ReplaceAllString(rec.Name, "-"))
+		if rec.InstanceKey == "" {
+			rec.InstanceKey = frpkit.RandomSecret(4)
+		}
+	} else if old, err := m.st.GetFrpClientByHost(""); err == nil {
 		// An imported client may have no frp user at all: keep that.
 		if rec.Name == "" {
 			rec.Name = old.Name
@@ -312,11 +372,11 @@ func (m *Module) handleInstallLocal(w http.ResponseWriter, r *http.Request) {
 			rec.AdminPort = old.AdminPort
 		}
 	} else if rec.Name == "" {
-		rec.Name = "local"
+		rec.Name = defaultLocalClientName()
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	unlock := m.lockKey("client:local")
+	defer unlock()
 	var mu sync.Mutex
 	var logs []string
 	emit := func(s string) { mu.Lock(); logs = append(logs, s); mu.Unlock() }
@@ -326,7 +386,28 @@ func (m *Module) handleInstallLocal(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "log": logs})
 		return
 	}
+	m.emitChanged("安装本机 FRP 客户端")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"log": logs, "client": rec})
+}
+
+var nonClientNameRe = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
+
+// defaultLocalClientName derives a device-distinct frpc user prefix from the local hostname so
+// multiple computers sharing one frps (without syncing frpc) do not collide on a generic "local" user.
+func defaultLocalClientName() string {
+	host, _ := os.Hostname()
+	host = strings.TrimSpace(strings.Split(host, ".")[0])
+	host = strings.Trim(nonClientNameRe.ReplaceAllString(strings.ToLower(host), "-"), "-_")
+	if host == "" {
+		return "local"
+	}
+	if len(host) > 24 {
+		host = strings.TrimRight(host[:24], "-_")
+	}
+	if host == "" || frpkit.CheckName(host) != nil {
+		return "local"
+	}
+	return host
 }
 
 func (m *Module) handleDeleteClient(w http.ResponseWriter, r *http.Request) {
@@ -335,13 +416,13 @@ func (m *Module) handleDeleteClient(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("未找到该客户端"))
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	unlock := m.lockKey("client:" + c.ID)
+	defer unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 	if r.URL.Query().Get("uninstall") == "1" {
 		if c.IsLocal() {
-			err = m.uninstallLocal(ctx)
+			err = m.uninstallLocalFor(ctx, c)
 		} else {
 			err = m.uninstallRemote(ctx, c.HostID, "frpc")
 		}
@@ -352,9 +433,13 @@ func (m *Module) handleDeleteClient(w http.ResponseWriter, r *http.Request) {
 	}
 	srv, _ := m.st.GetFrpServer(c.ServerID)
 	hadHTTP := false
+	var p2pIDs []string
 	if ps, err := m.st.ListFrpProxies(c.ID); err == nil {
 		for _, p := range ps {
 			hadHTTP = hadHTTP || p.Type == frpkit.TypeHTTP
+			if isP2P(p.Type) {
+				p2pIDs = append(p2pIDs, p.ID)
+			}
 		}
 	}
 	if err := m.st.DeleteFrpClient(c.ID); err != nil {
@@ -362,11 +447,15 @@ func (m *Module) handleDeleteClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]string{}
+	for _, pid := range p2pIDs {
+		out["warning"] = joinWarn(out["warning"], m.refreshVisitors(ctx, pid, true))
+	}
 	if hadHTTP && srv != nil {
 		if err := m.applyCaddy(ctx, srv); err != nil {
-			out["warning"] = "客户端已删除，但更新服务端 Caddy 失败: " + err.Error()
+			out["warning"] = joinWarn(out["warning"], "客户端已删除，但更新服务端 Caddy 失败: "+err.Error())
 		}
 	}
+	m.emitChanged("删除 FRP 客户端")
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
@@ -508,18 +597,31 @@ type proxyRequest struct {
 	RemotePort int    `json:"remote_port"`
 	Subdomain  string `json:"subdomain"`
 	Enabled    *bool  `json:"enabled"`
-	// stcp / xtcp: empty keeps the current key (or generates one).
+	// stcp / xtcp / sudp: empty keeps the current key (or generates one).
 	SecretKey string `json:"secret_key"`
-	// visitor: the stcp / xtcp tunnel to open and the local port to listen on.
-	TargetID string `json:"target_id"`
-	BindPort int    `json:"bind_port"`
+	// visitor: the stcp / xtcp / sudp tunnel to open, local bind port, and optional xtcp->stcp fallback visitor name.
+	TargetID   string `json:"target_id"`
+	BindPort   int    `json:"bind_port"`
+	FallbackTo string `json:"fallback_to"`
+	// Advanced options (stored as JSON in options_json; HTTPPass stored encrypted in secrets_enc).
+	Options       string `json:"options_json"`
+	HTTPPass      string `json:"http_pass"`
+	ClearHTTPPass bool   `json:"clear_http_pass"`
 }
 
 func (b *proxyRequest) apply(p *store.FrpProxy) {
 	p.Name, p.Type, p.LocalIP, p.LocalPort, p.RemotePort, p.Subdomain = b.Name, b.Type, b.LocalIP, b.LocalPort, b.RemotePort, b.Subdomain
-	p.TargetID, p.BindPort = b.TargetID, b.BindPort
+	p.TargetID, p.BindPort, p.FallbackTo = b.TargetID, b.BindPort, strings.TrimSpace(b.FallbackTo)
 	if strings.TrimSpace(b.SecretKey) != "" {
 		p.SecretKey = b.SecretKey
+	}
+	if b.Options != "" {
+		p.Options = b.Options
+	}
+	if b.ClearHTTPPass {
+		p.HTTPPass = ""
+	} else if b.HTTPPass != "" {
+		p.HTTPPass = b.HTTPPass
 	}
 	if b.Enabled != nil {
 		p.Enabled = *b.Enabled
@@ -533,21 +635,46 @@ func (m *Module) validateProxy(p *store.FrpProxy, srv *store.FrpServer) error {
 	if p.Type == frpkit.TypeVisitor {
 		return m.validateVisitor(p, srv)
 	}
-	p.TargetID, p.BindPort = "", 0
-	if p.Type == frpkit.TypeSTCP || p.Type == frpkit.TypeXTCP {
+	p.TargetID, p.BindPort, p.FallbackTo = "", 0, ""
+	if isP2P(p.Type) {
 		if strings.TrimSpace(p.SecretKey) == "" {
 			p.SecretKey = frpkit.RandomSecret(12)
 		}
 	} else {
 		p.SecretKey = ""
 	}
+	var ex frpkit.ProxyExtraOptions
+	if strings.TrimSpace(p.Options) != "" {
+		if err := json.Unmarshal([]byte(p.Options), &ex); err != nil {
+			return fmt.Errorf("高级选项格式错误: %w", err)
+		}
+	}
 	allow, _ := frpkit.ParsePortRanges(srv.AllowPorts)
-	kp := frpkit.Proxy{Name: p.Name, Type: p.Type, LocalIP: p.LocalIP, LocalPort: p.LocalPort, RemotePort: p.RemotePort, Subdomain: p.Subdomain, SecretKey: p.SecretKey}
+	kp := frpkit.Proxy{
+		Name: p.Name, Type: p.Type, LocalIP: p.LocalIP, LocalPort: p.LocalPort,
+		RemotePort: p.RemotePort, Subdomain: p.Subdomain, SecretKey: p.SecretKey,
+		CustomDomains: ex.CustomDomains, Locations: ex.Locations, HTTPUser: ex.HTTPUser,
+		HTTPPass: p.HTTPPass, HostHeaderRewrite: ex.HostHeaderRewrite,
+		UseEncryption: ex.UseEncryption, UseCompression: ex.UseCompression,
+		BandwidthLimit: ex.BandwidthLimit, ProxyProtocolVersion: ex.ProxyProtocolVersion,
+		HealthCheckType: ex.HealthCheckType, HealthCheckURL: ex.HealthCheckURL,
+		HealthCheckTimeout: ex.HealthCheckTimeout, HealthCheckInterval: ex.HealthCheckInterval,
+		HealthCheckMaxFailed: ex.HealthCheckMaxFailed,
+	}
 	if err := kp.Normalize(srv.SubdomainHost, allow); err != nil {
 		return err
 	}
 	p.Name, p.Type, p.LocalIP, p.LocalPort, p.RemotePort, p.Subdomain, p.SecretKey = kp.Name, kp.Type, kp.LocalIP, kp.LocalPort, kp.RemotePort, kp.Subdomain, kp.SecretKey
-	if p.Type == frpkit.TypeSTCP || p.Type == frpkit.TypeXTCP {
+	ex.CustomDomains = kp.CustomDomains
+	ex.BandwidthLimit = kp.BandwidthLimit
+	ex.ProxyProtocolVersion = kp.ProxyProtocolVersion
+	ex.HealthCheckType = kp.HealthCheckType
+	if rawEx, err := json.Marshal(ex); err == nil && string(rawEx) != "{}" {
+		p.Options = string(rawEx)
+	} else {
+		p.Options = ""
+	}
+	if isP2P(p.Type) {
 		return nil // nothing public to collide with
 	}
 	if p.Type == frpkit.TypeTCP {
@@ -574,6 +701,48 @@ func (m *Module) validateProxy(p *store.FrpProxy, srv *store.FrpServer) error {
 			return fmt.Errorf("子域名 %s 已被隧道 %s 使用", p.Subdomain, o.Name)
 		}
 	}
+	// Cross-machine anti-collision: because frpc/tunnels are intentionally not synced across devices,
+	// also check live online proxies reported by frps so we catch remote ports or subdomains already
+	// claimed by another computer sharing the same frps.
+	if p.Enabled {
+		if err := m.checkLiveServerCollision(p, srv); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *Module) checkLiveServerCollision(p *store.FrpProxy, srv *store.FrpServer) error {
+	live := m.cachedServerProxies(srv.ID)
+	if len(live) == 0 {
+		return nil
+	}
+	ownFullName := p.Name
+	if c, err := m.st.GetFrpClient(p.ClientID); err == nil && c.Name != "" {
+		ownFullName = c.Name + "." + p.Name
+	}
+	wantPortSuffix := ":" + strconv.Itoa(p.RemotePort)
+	wantSubPrefix := strings.ToLower(p.Subdomain) + "."
+	for _, lp := range live {
+		if lp.Status != "online" || lp.Name == ownFullName {
+			continue
+		}
+		if (p.Type == frpkit.TypeTCP || p.Type == frpkit.TypeUDP) && lp.Type == p.Type && p.RemotePort > 0 {
+			for _, acc := range lp.Access {
+				if strings.HasSuffix(acc, wantPortSuffix) {
+					return fmt.Errorf("远程端口 %d/%s 已被其他设备的在线隧道 %s 占用", p.RemotePort, p.Type, lp.Name)
+				}
+			}
+		}
+		if p.Type == frpkit.TypeHTTP && lp.Type == frpkit.TypeHTTP && p.Subdomain != "" {
+			for _, acc := range lp.Access {
+				host := strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(acc), "https://"), "http://")
+				if strings.HasPrefix(host, wantSubPrefix) {
+					return fmt.Errorf("子域名 %s 已被其他设备的在线隧道 %s 占用", p.Subdomain, lp.Name)
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -585,8 +754,8 @@ func (m *Module) validateVisitor(p *store.FrpProxy, srv *store.FrpServer) error 
 		return err
 	}
 	t, err := m.st.GetFrpProxy(p.TargetID)
-	if err != nil || (t.Type != frpkit.TypeSTCP && t.Type != frpkit.TypeXTCP) {
-		return errors.New("请选择一条点对点（stcp / xtcp）隧道作为访问目标")
+	if err != nil || !isP2P(t.Type) {
+		return errors.New("请选择一条点对点（stcp / xtcp / sudp）隧道作为访问目标")
 	}
 	if t.ClientID == p.ClientID {
 		return errors.New("访问端和提供端不能是同一个客户端")
@@ -643,7 +812,7 @@ func (m *Module) refreshVisitors(ctx context.Context, targetID string, deleted b
 	return ""
 }
 
-func isP2P(t string) bool { return t == frpkit.TypeSTCP || t == frpkit.TypeXTCP }
+func isP2P(t string) bool { return t == frpkit.TypeSTCP || t == frpkit.TypeXTCP || t == frpkit.TypeSUDP }
 
 func joinWarn(a, b string) string {
 	if a == "" {
@@ -704,8 +873,8 @@ func (m *Module) handleCreateProxy(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	unlock := m.lockKey("client:" + body.ClientID)
+	defer unlock()
 	c, srv, err := m.loadClientServer(body.ClientID)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
@@ -732,6 +901,7 @@ func (m *Module) handleCreateProxy(w http.ResponseWriter, r *http.Request) {
 	cp := *p
 	cp.SecretKey = ""
 	res.Proxy = &cp
+	m.emitChanged("新增 FRP 隧道")
 	httpx.WriteJSON(w, http.StatusCreated, res)
 }
 
@@ -741,8 +911,6 @@ func (m *Module) handleUpdateProxy(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	old, err := m.st.GetFrpProxy(chi.URLParam(r, "id"))
 	if errors.Is(err, sql.ErrNoRows) {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("未找到该隧道"))
@@ -751,6 +919,8 @@ func (m *Module) handleUpdateProxy(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	unlock := m.lockKey("client:" + old.ClientID)
+	defer unlock()
 	c, srv, err := m.loadClientServer(old.ClientID)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
@@ -780,17 +950,18 @@ func (m *Module) handleUpdateProxy(w http.ResponseWriter, r *http.Request) {
 	res.Warning = joinWarn(res.Warning, m.probeWarning(ctx, c, &p))
 	p.SecretKey = ""
 	res.Proxy = &p
+	m.emitChanged("更新 FRP 隧道")
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
 func (m *Module) handleDeleteProxy(w http.ResponseWriter, r *http.Request) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	old, err := m.st.GetFrpProxy(chi.URLParam(r, "id"))
 	if err != nil {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("未找到该隧道"))
 		return
 	}
+	unlock := m.lockKey("client:" + old.ClientID)
+	defer unlock()
 	c, srv, err := m.loadClientServer(old.ClientID)
 	if err != nil {
 		// Orphaned tunnel: just drop the record.
@@ -812,6 +983,7 @@ func (m *Module) handleDeleteProxy(w http.ResponseWriter, r *http.Request) {
 	if isP2P(old.Type) {
 		res.Warning = joinWarn(res.Warning, m.refreshVisitors(ctx, old.ID, true))
 	}
+	m.emitChanged("删除 FRP 隧道")
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 

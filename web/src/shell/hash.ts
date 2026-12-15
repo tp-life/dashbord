@@ -9,7 +9,12 @@ const LEGACY_DEPLOY_TABS = ['overview', 'hosts', 'projects', 'deployments', 'ini
  * 远程部署 and 本机服务 were merged into 项目: its pages are tabs of the projects module. Old links ("#deploy/hosts",
  * events with module "deploy", the legacy "#hosts") keep working through this mapping.
  */
-export const MERGED_MODULES: Record<string, ModuleId> = { deploy: 'projects', local: 'projects' }
+export const MERGED_MODULES: Record<string, ModuleId> = {
+  deploy: 'projects',
+  local: 'projects',
+  tailscale: 'network',
+  frp: 'network',
+}
 
 /** Normalizes a module id that was merged into another one. */
 export function canonicalModule(id: ModuleId): ModuleId {
@@ -54,6 +59,7 @@ export function readHash(): { module: ModuleId | null; tab: string } {
   const [first, second = ''] = raw.split('/')
   if (first === 'deploy') return { module: 'projects', tab: deployTabKey(second) }
   if (first === 'local') return { module: 'projects', tab: localTabKey(second) }
+  if (first === 'tailscale' || first === 'frp') return { module: 'network', tab: second }
   if (BUILTIN_MODULES.includes(first) || CONNECTOR_IDS.includes(first)) return { module: first, tab: second }
   if (LEGACY_DEPLOY_TABS.includes(first)) return { module: 'projects', tab: deployTabKey(first) }
   if (isPluginModule(first)) return { module: first, tab: safeDecode(second) }

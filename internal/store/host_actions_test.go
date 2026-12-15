@@ -11,11 +11,16 @@ import (
 func TestResolveHostExtensionVisibility(t *testing.T) {
 	prefs := DefaultHostActionsPrefs()
 
-	// Both connectors disabled -> all auto extensions hidden
+	// Both connectors disabled -> connector-gated extensions hidden; builtin FRP extensions stay visible.
 	vis := ResolveHostExtensionVisibility(prefs, map[string]bool{"tailscale": false, "proxyd": false})
-	for _, k := range HostExtensionKeys {
+	for _, k := range []string{"tailscale", "headscale", "proxynode"} {
 		if vis[k] {
 			t.Fatalf("expected %s hidden when connectors disabled, got true", k)
+		}
+	}
+	for _, k := range []string{"frps", "frpc"} {
+		if !vis[k] {
+			t.Fatalf("expected builtin FRP extension %s visible even when tailscale connector is disabled", k)
 		}
 	}
 

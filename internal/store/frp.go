@@ -3,11 +3,25 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+// FrpServerSyncEntityID returns the deterministic sync entity ID for an FrpServer so two devices
+// managing or registering the same frps converge to the same sync entity without duplicate rows.
+// Managed/adopted servers key by host_id; external servers key by normalized addr:bind_port.
+func FrpServerSyncEntityID(v *FrpServer) string {
+	if v == nil {
+		return ""
+	}
+	if !v.External && !strings.HasPrefix(v.HostID, FrpExternalPrefix) && strings.TrimSpace(v.HostID) != "" {
+		return SyncDeterministicUUID5("frp-server-host", strings.TrimSpace(v.HostID))
+	}
+	return SyncDeterministicUUID5("frp-server-ext", strings.ToLower(strings.TrimSpace(v.Addr)), strconv.Itoa(v.BindPort))
+}
 
 // FrpServer is an frps on a managed host: installed by Dashbord (Managed) or an existing one
 // that was adopted (its process and config stay under the user's control).
@@ -45,6 +59,11 @@ const FrpExternalPrefix = "external:"
 func NewExternalFrpHostID() string { return FrpExternalPrefix + uuid.NewString() }
 
 // FrpClient is an frpc managed by Dashbord, on a managed host or (HostID == "") on this machine.
+//
+// Multi-device sync policy (AGENTS.md §1.1-3 — explicitly excluded):
+// frp_clients and frp_proxies are strictly excluded from multi-device sync because syncing client
+// tunnel definitions across devices causes remote port, subdomain, and frpc user-prefix collisions
+// on shared frps servers. Cross-device port/subdomain collision avoidance uses live frps API state.
 type FrpClient struct {
 	ID        string `json:"id"`
 	ServerID  string `json:"server_id"`
@@ -60,15 +79,18 @@ type FrpClient struct {
 	// Extra is TOML kept verbatim from an imported config, appended to the generated frpc.toml.
 	Extra string `json:"extra"`
 	// Options holds the client form settings (JSON: transport, log, loginFailExit).
-	Options   string    `json:"-"`
-	CreatedAt time.Time `json:"created_at"`
-	AdminPass string    `json:"-"`
+	Options          string    `json:"-"`
+	InstanceKey      string    `json:"instance_key,omitempty"` // "" for primary/legacy client; non-empty isolates extra clients on the same machine
+	CreatedAt        time.Time `json:"created_at"`
+	AdminPass        string    `json:"-"`
+	SecretUnreadable bool      `json:"secret_unreadable,omitempty"`
 }
 
 // IsLocal reports whether the client runs on the panel's own machine.
 func (c *FrpClient) IsLocal() bool { return c.HostID == "" }
 
 // FrpProxy is one tunnel of a client.
+// Explicitly excluded from multi-device sync alongside FrpClient (see FrpClient comment).
 type FrpProxy struct {
 	ID         string    `json:"id"`
 	ClientID   string    `json:"client_id"`
@@ -79,18 +101,24 @@ type FrpProxy struct {
 	RemotePort int       `json:"remote_port"`
 	Subdomain  string    `json:"subdomain"`
 	Enabled    bool      `json:"enabled"`
+	Options    string    `json:"options_json,omitempty"` // JSON: custom_domains, locations, http_user, transport encryption/compression/bandwidth, healthCheck
+	FallbackTo string    `json:"fallback_to,omitempty"`  // visitor xtcp -> stcp fallback visitor name
 	CreatedAt  time.Time `json:"created_at"`
 
-	// P2P (stcp / xtcp): the provider side shares SecretKey with its visitors.
-	SecretKey string `json:"secret_key,omitempty"`
-	// Visitor side (Type "visitor"): TargetID is the stcp / xtcp tunnel it opens, BindPort the
+	// P2P (stcp / xtcp / sudp): the provider side shares SecretKey with its visitors.
+	SecretKey        string `json:"secret_key,omitempty"`
+	HTTPPass         string `json:"-"`
+	HasHTTPPass      bool   `json:"has_http_pass,omitempty"`
+	SecretUnreadable bool   `json:"secret_unreadable,omitempty"`
+	// Visitor side (Type "visitor"): TargetID is the stcp / xtcp / sudp tunnel it opens, BindPort the
 	// local port on the visitor's machine (LocalIP is the bind address).
 	TargetID string `json:"target_id,omitempty"`
 	BindPort int    `json:"bind_port,omitempty"`
 }
 
 type frpProxySecrets struct {
-	SecretKey string `json:"secret_key"`
+	SecretKey string `json:"secret_key,omitempty"`
+	HTTPPass  string `json:"http_pass,omitempty"`
 }
 
 type frpServerSecrets struct {
@@ -125,13 +153,14 @@ CREATE TABLE IF NOT EXISTS frp_servers (
 CREATE TABLE IF NOT EXISTS frp_clients (
 	id TEXT PRIMARY KEY,
 	server_id TEXT NOT NULL,
-	host_id TEXT NOT NULL UNIQUE,
+	host_id TEXT NOT NULL,
 	name TEXT NOT NULL,
 	admin_port INTEGER NOT NULL DEFAULT 7400,
 	admin_user TEXT NOT NULL DEFAULT 'admin',
 	version TEXT NOT NULL DEFAULT '',
 	secrets_enc TEXT NOT NULL DEFAULT '',
-	created_at DATETIME NOT NULL
+	created_at DATETIME NOT NULL,
+	UNIQUE(host_id, server_id, name)
 );
 CREATE TABLE IF NOT EXISTS frp_proxies (
 	id TEXT PRIMARY KEY,
@@ -166,21 +195,71 @@ CREATE INDEX IF NOT EXISTS idx_frp_proxies_client ON frp_proxies(client_id);
 		{"bin_path", "TEXT NOT NULL DEFAULT ''"},
 		{"extra_toml", "TEXT NOT NULL DEFAULT ''"},
 		{"options_json", "TEXT NOT NULL DEFAULT ''"},
+		{"instance_key", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := s.ensureColumn("frp_clients", c[0], c[1]); err != nil {
 			return err
 		}
 	}
+	// Migrate legacy single-client-per-host constraint (host_id UNIQUE) to multi-client per host.
+	if err := s.migrateFrpClientsMultiHost(); err != nil {
+		return err
+	}
 	for _, c := range [][2]string{
 		{"secrets_enc", "TEXT NOT NULL DEFAULT ''"},
 		{"target_id", "TEXT NOT NULL DEFAULT ''"},
 		{"bind_port", "INTEGER NOT NULL DEFAULT 0"},
+		{"options_json", "TEXT NOT NULL DEFAULT ''"},
+		{"fallback_to", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := s.ensureColumn("frp_proxies", c[0], c[1]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (s *Store) migrateFrpClientsMultiHost() error {
+	var ddl string
+	if err := s.db.QueryRow(`SELECT COALESCE(sql, '') FROM sqlite_master WHERE type='table' AND name='frp_clients'`).Scan(&ddl); err != nil {
+		return err
+	}
+	if !strings.Contains(ddl, "host_id TEXT NOT NULL UNIQUE") {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`CREATE TABLE frp_clients_new (
+			id TEXT PRIMARY KEY,
+			server_id TEXT NOT NULL,
+			host_id TEXT NOT NULL,
+			name TEXT NOT NULL,
+			admin_port INTEGER NOT NULL DEFAULT 7400,
+			admin_user TEXT NOT NULL DEFAULT 'admin',
+			version TEXT NOT NULL DEFAULT '',
+			secrets_enc TEXT NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL,
+			bin_path TEXT NOT NULL DEFAULT '',
+			extra_toml TEXT NOT NULL DEFAULT '',
+			options_json TEXT NOT NULL DEFAULT '',
+			instance_key TEXT NOT NULL DEFAULT '',
+			UNIQUE(host_id, server_id, name)
+		)`,
+		`INSERT INTO frp_clients_new (id, server_id, host_id, name, admin_port, admin_user, version, secrets_enc, created_at, bin_path, extra_toml, options_json, instance_key)
+		 SELECT id, server_id, host_id, name, admin_port, admin_user, version, secrets_enc, created_at, bin_path, extra_toml, options_json, instance_key FROM frp_clients`,
+		`DROP TABLE frp_clients`,
+		`ALTER TABLE frp_clients_new RENAME TO frp_clients`,
+	}
+	for _, st := range stmts {
+		if _, err := tx.Exec(st); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func isUniqueErr(err error) bool {
@@ -242,6 +321,39 @@ func (s *Store) GetFrpServerByHost(hostID string) (*FrpServer, error) {
 // UpsertFrpServer stores the server of v.HostID, replacing an earlier install on the same host
 // (keeping its id so clients stay attached).
 func (s *Store) UpsertFrpServer(v *FrpServer) error {
+	var prevSyncID string
+	if old, err := s.GetFrpServerByHost(v.HostID); err == nil {
+		prevSyncID = FrpServerSyncEntityID(old)
+	}
+	if err := s.upsertFrpServerRow(v); err != nil {
+		return err
+	}
+	newSyncID := FrpServerSyncEntityID(v)
+	if prevSyncID != "" && prevSyncID != newSyncID {
+		s.RecordSyncChange(SyncModFrp, "frp_server", prevSyncID, true)
+	}
+	if newSyncID != "" {
+		s.RecordSyncChange(SyncModFrp, "frp_server", newSyncID, false)
+	}
+	return nil
+}
+
+// SyncUpsertFrpServer applies a remote frp_server record without emitting to sync_outbox.
+// It matches existing rows by HostID (for managed/adopted) or Addr:BindPort (for external) so
+// existing local frp_clients stay attached to the same local server ID.
+func (s *Store) SyncUpsertFrpServer(v *FrpServer) error {
+	if strings.HasPrefix(v.HostID, FrpExternalPrefix) || v.External {
+		if old, err := s.FindFrpServerByAddr(v.Addr, v.BindPort); err == nil && old.External {
+			v.HostID = old.HostID
+			v.ID, v.CreatedAt = old.ID, old.CreatedAt
+		} else if !strings.HasPrefix(v.HostID, FrpExternalPrefix) {
+			v.HostID = NewExternalFrpHostID()
+		}
+	}
+	return s.upsertFrpServerRow(v)
+}
+
+func (s *Store) upsertFrpServerRow(v *FrpServer) error {
 	enc, err := s.marshalEncryptedJSON(frpServerSecrets{Token: v.Token, DashboardPass: v.DashboardPass})
 	if err != nil {
 		return err
@@ -249,7 +361,12 @@ func (s *Store) UpsertFrpServer(v *FrpServer) error {
 	if old, err := s.GetFrpServerByHost(v.HostID); err == nil {
 		v.ID, v.CreatedAt = old.ID, old.CreatedAt
 	} else if errors.Is(err, sql.ErrNoRows) {
-		v.ID, v.CreatedAt = uuid.NewString(), time.Now()
+		if v.ID == "" {
+			v.ID = uuid.NewString()
+		}
+		if v.CreatedAt.IsZero() {
+			v.CreatedAt = time.Now().UTC()
+		}
 	} else {
 		return err
 	}
@@ -269,7 +386,25 @@ ON CONFLICT(id) DO UPDATE SET addr=excluded.addr, bind_port=excluded.bind_port, 
 	config_path=excluded.config_path, service=excluded.service, options_json=excluded.options_json, secrets_enc=excluded.secrets_enc`,
 		v.ID, v.HostID, v.Addr, v.BindPort, v.SubdomainHost, v.VhostHTTPPort, v.AllowPorts, v.DashboardPort, v.DashboardAddr,
 		v.DashboardUser, v.Version, managed, v.ConfigPath, v.Service, v.Options, enc, v.CreatedAt)
+	if err == nil {
+		v.External = strings.HasPrefix(v.HostID, FrpExternalPrefix)
+		v.HasToken = v.Token != ""
+	}
 	return err
+}
+
+// FindFrpServerBySyncID finds a server matching its deterministic sync entity ID.
+func (s *Store) FindFrpServerBySyncID(syncID string) (*FrpServer, error) {
+	list, err := s.ListFrpServers()
+	if err != nil {
+		return nil, err
+	}
+	for _, srv := range list {
+		if FrpServerSyncEntityID(srv) == syncID {
+			return srv, nil
+		}
+	}
+	return nil, sql.ErrNoRows
 }
 
 // FindFrpServerByAddr returns the server clients reach at addr:port, or sql.ErrNoRows.
@@ -280,28 +415,96 @@ WHERE lower(s.addr) = lower(?) AND s.bind_port = ? ORDER BY s.created_at LIMIT 1
 
 // UpdateFrpServerAddr changes the address clients dial.
 func (s *Store) UpdateFrpServerAddr(id, addr string) error {
-	_, err := s.db.Exec(`UPDATE frp_servers SET addr = ? WHERE id = ?`, addr, id)
-	return err
+	old, err := s.GetFrpServer(id)
+	if err != nil {
+		return err
+	}
+	oldSyncID := FrpServerSyncEntityID(old)
+	if _, err := s.db.Exec(`UPDATE frp_servers SET addr = ? WHERE id = ?`, addr, id); err != nil {
+		return err
+	}
+	old.Addr = addr
+	newSyncID := FrpServerSyncEntityID(old)
+	if oldSyncID != "" && oldSyncID != newSyncID {
+		s.RecordSyncChange(SyncModFrp, "frp_server", oldSyncID, true)
+	}
+	if newSyncID != "" {
+		s.RecordSyncChange(SyncModFrp, "frp_server", newSyncID, false)
+	}
+	return nil
 }
 
 // DeleteFrpServer removes a server record (callers make sure no client uses it).
 func (s *Store) DeleteFrpServer(id string) error {
-	_, err := s.db.Exec(`DELETE FROM frp_servers WHERE id = ?`, id)
-	return err
+	old, _ := s.GetFrpServer(id)
+	if _, err := s.db.Exec(`DELETE FROM frp_servers WHERE id = ?`, id); err != nil {
+		return err
+	}
+	if old != nil {
+		if syncID := FrpServerSyncEntityID(old); syncID != "" {
+			s.RecordSyncChange(SyncModFrp, "frp_server", syncID, true)
+		}
+	}
+	return nil
+}
+
+// SyncDeleteFrpServerBySyncID deletes a server matched by syncID without emitting to sync_outbox.
+// If local clients are still attached, it skips deletion to avoid breaking local tunnels.
+func (s *Store) SyncDeleteFrpServerBySyncID(syncID string) (bool, error) {
+	srv, err := s.FindFrpServerBySyncID(syncID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if n, err := s.CountFrpClients(srv.ID); err == nil && n > 0 {
+		return false, nil
+	}
+	_, err = s.db.Exec(`DELETE FROM frp_servers WHERE id = ?`, srv.ID)
+	return err == nil, err
+}
+
+// DeleteFrpByHost cleans up orphan FRP server/client/proxy records when a managed host is deleted.
+func (s *Store) DeleteFrpByHost(hostID string) {
+	if strings.TrimSpace(hostID) == "" {
+		return
+	}
+	if srv, err := s.GetFrpServerByHost(hostID); err == nil {
+		if n, _ := s.CountFrpClients(srv.ID); n == 0 {
+			_ = s.DeleteFrpServer(srv.ID)
+		}
+	}
+	rows, err := s.db.Query(`SELECT id FROM frp_clients WHERE host_id = ?`, hostID)
+	if err == nil {
+		var ids []string
+		for rows.Next() {
+			var cid string
+			if rows.Scan(&cid) == nil {
+				ids = append(ids, cid)
+			}
+		}
+		_ = rows.Close()
+		for _, cid := range ids {
+			_ = s.DeleteFrpClient(cid)
+		}
+	}
 }
 
 // ---------- clients ----------
 
-const frpClientCols = `c.id, c.server_id, c.host_id, COALESCE(h.name, ''), c.name, c.admin_port, c.admin_user, c.version, c.bin_path, c.extra_toml, c.options_json, c.secrets_enc, c.created_at`
+const frpClientCols = `c.id, c.server_id, c.host_id, COALESCE(h.name, ''), c.name, c.admin_port, c.admin_user, c.version, c.bin_path, c.extra_toml, c.options_json, c.instance_key, c.secrets_enc, c.created_at`
 
 func (s *Store) scanFrpClient(row interface{ Scan(...any) error }) (*FrpClient, error) {
 	var v FrpClient
 	var enc string
-	if err := row.Scan(&v.ID, &v.ServerID, &v.HostID, &v.HostName, &v.Name, &v.AdminPort, &v.AdminUser, &v.Version, &v.BinPath, &v.Extra, &v.Options, &enc, &v.CreatedAt); err != nil {
+	if err := row.Scan(&v.ID, &v.ServerID, &v.HostID, &v.HostName, &v.Name, &v.AdminPort, &v.AdminUser, &v.Version, &v.BinPath, &v.Extra, &v.Options, &v.InstanceKey, &enc, &v.CreatedAt); err != nil {
 		return nil, err
 	}
 	var sec frpClientSecrets
-	s.unmarshalProtectedJSON(enc, &sec)
+	if !s.unmarshalProtectedJSONChecked(enc, &sec) {
+		v.SecretUnreadable = true
+	}
 	v.AdminPass = sec.AdminPass
 	return &v, nil
 }
@@ -329,30 +532,63 @@ func (s *Store) GetFrpClient(id string) (*FrpClient, error) {
 	return s.scanFrpClient(s.db.QueryRow(`SELECT `+frpClientCols+` FROM frp_clients c LEFT JOIN hosts h ON h.id = c.host_id WHERE c.id = ?`, id))
 }
 
-// GetFrpClientByHost returns the client on a host ("" = local), or sql.ErrNoRows.
+// GetFrpClientByHost returns the primary client on a host ("" = local), or sql.ErrNoRows.
 func (s *Store) GetFrpClientByHost(hostID string) (*FrpClient, error) {
-	return s.scanFrpClient(s.db.QueryRow(`SELECT `+frpClientCols+` FROM frp_clients c LEFT JOIN hosts h ON h.id = c.host_id WHERE c.host_id = ?`, hostID))
+	return s.scanFrpClient(s.db.QueryRow(`SELECT `+frpClientCols+` FROM frp_clients c LEFT JOIN hosts h ON h.id = c.host_id WHERE c.host_id = ? ORDER BY c.instance_key <> '', c.created_at LIMIT 1`, hostID))
 }
 
-// UpsertFrpClient stores the client of v.HostID, keeping the id (and tunnels) of an earlier install.
+// ListFrpClientsByHost returns all frpc instances on a host ("" = local).
+func (s *Store) ListFrpClientsByHost(hostID string) ([]*FrpClient, error) {
+	rows, err := s.db.Query(`SELECT `+frpClientCols+` FROM frp_clients c LEFT JOIN hosts h ON h.id = c.host_id WHERE c.host_id = ? ORDER BY c.instance_key <> '', c.created_at`, hostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*FrpClient{}
+	for rows.Next() {
+		v, err := s.scanFrpClient(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// UpsertFrpClient stores a client: when v.ID is set it updates that client; otherwise it updates
+// an existing primary client (instance_key = v.InstanceKey) on v.HostID or creates a new one.
 func (s *Store) UpsertFrpClient(v *FrpClient) error {
 	enc, err := s.marshalEncryptedJSON(frpClientSecrets{AdminPass: v.AdminPass})
 	if err != nil {
 		return err
 	}
-	if old, err := s.GetFrpClientByHost(v.HostID); err == nil {
-		v.ID, v.CreatedAt = old.ID, old.CreatedAt
-	} else if errors.Is(err, sql.ErrNoRows) {
-		v.ID, v.CreatedAt = uuid.NewString(), time.Now()
+	if v.ID != "" {
+		if old, err := s.GetFrpClient(v.ID); err == nil {
+			v.CreatedAt = old.CreatedAt
+		} else if errors.Is(err, sql.ErrNoRows) {
+			v.CreatedAt = time.Now().UTC()
+		} else {
+			return err
+		}
 	} else {
-		return err
+		row := s.db.QueryRow(`SELECT `+frpClientCols+` FROM frp_clients c LEFT JOIN hosts h ON h.id = c.host_id WHERE c.host_id = ? AND c.instance_key = ? LIMIT 1`, v.HostID, v.InstanceKey)
+		if old, err := s.scanFrpClient(row); err == nil {
+			v.ID, v.CreatedAt = old.ID, old.CreatedAt
+		} else if errors.Is(err, sql.ErrNoRows) {
+			v.ID, v.CreatedAt = uuid.NewString(), time.Now().UTC()
+		} else {
+			return err
+		}
 	}
-	_, err = s.db.Exec(`INSERT INTO frp_clients (id, server_id, host_id, name, admin_port, admin_user, version, bin_path, extra_toml, options_json, secrets_enc, created_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err = s.db.Exec(`INSERT INTO frp_clients (id, server_id, host_id, name, admin_port, admin_user, version, bin_path, extra_toml, options_json, instance_key, secrets_enc, created_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET server_id=excluded.server_id, name=excluded.name, admin_port=excluded.admin_port,
 	admin_user=excluded.admin_user, version=excluded.version, bin_path=excluded.bin_path, extra_toml=excluded.extra_toml,
-	options_json=excluded.options_json, secrets_enc=excluded.secrets_enc`,
-		v.ID, v.ServerID, v.HostID, v.Name, v.AdminPort, v.AdminUser, v.Version, v.BinPath, v.Extra, v.Options, enc, v.CreatedAt)
+	options_json=excluded.options_json, instance_key=excluded.instance_key, secrets_enc=excluded.secrets_enc`,
+		v.ID, v.ServerID, v.HostID, v.Name, v.AdminPort, v.AdminUser, v.Version, v.BinPath, v.Extra, v.Options, v.InstanceKey, enc, v.CreatedAt)
+	if isUniqueErr(err) {
+		return ErrFrpConflict
+	}
 	return err
 }
 
@@ -381,19 +617,23 @@ func (s *Store) DeleteFrpClient(id string) error {
 
 // ---------- proxies ----------
 
-const frpProxyCols = `id, client_id, name, type, local_ip, local_port, remote_port, subdomain, enabled, created_at, secrets_enc, target_id, bind_port`
+const frpProxyCols = `id, client_id, name, type, local_ip, local_port, remote_port, subdomain, enabled, created_at, secrets_enc, target_id, bind_port, options_json, fallback_to`
 
 func (s *Store) scanFrpProxy(row interface{ Scan(...any) error }) (*FrpProxy, error) {
 	var p FrpProxy
 	var en int
 	var enc string
-	if err := row.Scan(&p.ID, &p.ClientID, &p.Name, &p.Type, &p.LocalIP, &p.LocalPort, &p.RemotePort, &p.Subdomain, &en, &p.CreatedAt, &enc, &p.TargetID, &p.BindPort); err != nil {
+	if err := row.Scan(&p.ID, &p.ClientID, &p.Name, &p.Type, &p.LocalIP, &p.LocalPort, &p.RemotePort, &p.Subdomain, &en, &p.CreatedAt, &enc, &p.TargetID, &p.BindPort, &p.Options, &p.FallbackTo); err != nil {
 		return nil, err
 	}
 	if enc != "" {
 		var sec frpProxySecrets
-		s.unmarshalProtectedJSON(enc, &sec)
+		if !s.unmarshalProtectedJSONChecked(enc, &sec) {
+			p.SecretUnreadable = true
+		}
 		p.SecretKey = sec.SecretKey
+		p.HTTPPass = sec.HTTPPass
+		p.HasHTTPPass = sec.HTTPPass != ""
 	}
 	p.Enabled = en == 1
 	return &p, nil
@@ -426,7 +666,7 @@ func (s *Store) ListFrpProxies(clientID string) ([]*FrpProxy, error) {
 // ListFrpProxiesOfServer returns the tunnels of every client attached to a server.
 func (s *Store) ListFrpProxiesOfServer(serverID string) ([]*FrpProxy, error) {
 	rows, err := s.db.Query(`SELECT p.id, p.client_id, p.name, p.type, p.local_ip, p.local_port, p.remote_port, p.subdomain, p.enabled, p.created_at,
-	p.secrets_enc, p.target_id, p.bind_port
+	p.secrets_enc, p.target_id, p.bind_port, p.options_json, p.fallback_to
 FROM frp_proxies p JOIN frp_clients c ON c.id = p.client_id WHERE c.server_id = ? ORDER BY p.created_at`, serverID)
 	if err != nil {
 		return nil, err
@@ -463,8 +703,8 @@ func (s *Store) SaveFrpProxy(p *FrpProxy) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`UPDATE frp_proxies SET name=?, type=?, local_ip=?, local_port=?, remote_port=?, subdomain=?, enabled=?, secrets_enc=?, target_id=?, bind_port=? WHERE id=?`,
-		p.Name, p.Type, p.LocalIP, p.LocalPort, p.RemotePort, p.Subdomain, en, enc, p.TargetID, p.BindPort, p.ID)
+	_, err = s.db.Exec(`UPDATE frp_proxies SET name=?, type=?, local_ip=?, local_port=?, remote_port=?, subdomain=?, enabled=?, secrets_enc=?, target_id=?, bind_port=?, options_json=?, fallback_to=? WHERE id=?`,
+		p.Name, p.Type, p.LocalIP, p.LocalPort, p.RemotePort, p.Subdomain, en, enc, p.TargetID, p.BindPort, p.Options, p.FallbackTo, p.ID)
 	if isUniqueErr(err) {
 		return ErrFrpConflict
 	}
@@ -484,8 +724,8 @@ func (s *Store) InsertFrpProxy(p *FrpProxy) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO frp_proxies (`+frpProxyCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		p.ID, p.ClientID, p.Name, p.Type, p.LocalIP, p.LocalPort, p.RemotePort, p.Subdomain, en, p.CreatedAt, enc, p.TargetID, p.BindPort)
+	_, err = s.db.Exec(`INSERT INTO frp_proxies (`+frpProxyCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.ClientID, p.Name, p.Type, p.LocalIP, p.LocalPort, p.RemotePort, p.Subdomain, en, p.CreatedAt, enc, p.TargetID, p.BindPort, p.Options, p.FallbackTo)
 	if isUniqueErr(err) {
 		return ErrFrpConflict
 	}
@@ -493,10 +733,10 @@ func (s *Store) InsertFrpProxy(p *FrpProxy) error {
 }
 
 func (s *Store) proxySecrets(p *FrpProxy) (string, error) {
-	if p.SecretKey == "" {
+	if p.SecretKey == "" && p.HTTPPass == "" {
 		return "", nil
 	}
-	return s.marshalEncryptedJSON(frpProxySecrets{SecretKey: p.SecretKey})
+	return s.marshalEncryptedJSON(frpProxySecrets{SecretKey: p.SecretKey, HTTPPass: p.HTTPPass})
 }
 
 // ListFrpVisitorsOf returns the visitor tunnels that open the P2P tunnel targetID.

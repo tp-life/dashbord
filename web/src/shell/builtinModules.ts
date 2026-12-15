@@ -9,6 +9,7 @@ import {
   GraduationCap,
   Images,
   LayoutGrid,
+  Network,
   NotebookPen,
   Rss,
   Terminal,
@@ -50,6 +51,15 @@ export const BUILTIN_MODULES: readonly BuiltinModuleDef[] = [
     group: '工作',
     defaultEnabled: true,
     widgets: ['projects', 'deploy', 'local'],
+  },
+  {
+    id: 'network',
+    label: '组网',
+    sub: 'Tailscale · Headscale · frp 内网穿透',
+    icon: Network,
+    group: '工作',
+    defaultEnabled: true,
+    widgets: ['network'],
   },
   {
     id: 'devtools',
