@@ -36,6 +36,12 @@ type scheduleEventPayload struct {
 	NoteID        string     `json:"note_id,omitempty"`
 	ProjectID     string     `json:"project_id,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
+	// Added later: omitted at their defaults so unchanged events keep their hash.
+	RepeatInterval int      `json:"repeat_interval,omitempty"`
+	RepeatDays     []int    `json:"repeat_days,omitempty"`
+	ExDates        []string `json:"exdates,omitempty"`
+	SeriesID       string   `json:"series_id,omitempty"`
+	OccurrenceDate string   `json:"occurrence_date,omitempty"`
 }
 
 type todoListPayload struct {
@@ -55,26 +61,28 @@ type todoSubtaskPayload struct {
 }
 
 type scheduleTodoPayload struct {
-	ListID        string               `json:"list_id,omitempty"`
-	Title         string               `json:"title"`
-	Description   string               `json:"description"`
-	Done          bool                 `json:"done"`
-	DoneAt        *time.Time           `json:"done_at,omitempty"`
-	Priority      int                  `json:"priority"`
-	Tags          []string             `json:"tags"`
-	DueAt         *time.Time           `json:"due_at,omitempty"`
-	AllDay        bool                 `json:"all_day"`
-	RemindMinutes int                  `json:"remind_minutes"`
-	Repeat        string               `json:"repeat"`
-	RepeatUntil   *time.Time           `json:"repeat_until,omitempty"`
-	NoteID        string               `json:"note_id,omitempty"`
-	ProjectID     string               `json:"project_id,omitempty"`
-	GoalID        string               `json:"goal_id,omitempty"`
-	SortOrder     int                  `json:"sort_order"`
-	RepeatDay     int                  `json:"repeat_day,omitempty"`
-	RepeatFrom    string               `json:"repeat_from,omitempty"`
-	Subtasks      []todoSubtaskPayload `json:"subtasks"`
-	CreatedAt     time.Time            `json:"created_at"`
+	ListID         string               `json:"list_id,omitempty"`
+	Title          string               `json:"title"`
+	Description    string               `json:"description"`
+	Done           bool                 `json:"done"`
+	DoneAt         *time.Time           `json:"done_at,omitempty"`
+	Priority       int                  `json:"priority"`
+	Tags           []string             `json:"tags"`
+	DueAt          *time.Time           `json:"due_at,omitempty"`
+	AllDay         bool                 `json:"all_day"`
+	RemindMinutes  int                  `json:"remind_minutes"`
+	Repeat         string               `json:"repeat"`
+	RepeatUntil    *time.Time           `json:"repeat_until,omitempty"`
+	NoteID         string               `json:"note_id,omitempty"`
+	ProjectID      string               `json:"project_id,omitempty"`
+	GoalID         string               `json:"goal_id,omitempty"`
+	SortOrder      int                  `json:"sort_order"`
+	RepeatDay      int                  `json:"repeat_day,omitempty"`
+	RepeatFrom     string               `json:"repeat_from,omitempty"`
+	RepeatInterval int                  `json:"repeat_interval,omitempty"`
+	RepeatDays     []int                `json:"repeat_days,omitempty"`
+	Subtasks       []todoSubtaskPayload `json:"subtasks"`
+	CreatedAt      time.Time            `json:"created_at"`
 }
 
 func truncTimePtr(t *time.Time) *time.Time {
@@ -83,6 +91,25 @@ func truncTimePtr(t *time.Time) *time.Time {
 	}
 	u := t.UTC().Truncate(time.Second)
 	return &u
+}
+
+// payloadInterval omits the default interval.
+func payloadInterval(n int) int {
+	if n <= 1 {
+		return 0
+	}
+	return n
+}
+
+func fromSchedulePayload(id string, p scheduleEventPayload, updatedAt time.Time) store.ScheduleEvent {
+	return store.ScheduleEvent{
+		ID: id, Title: p.Title, Description: p.Description,
+		StartAt: p.StartAt, EndAt: p.EndAt, AllDay: p.AllDay, Location: p.Location,
+		RemindMinutes: p.RemindMinutes, Repeat: p.Repeat, RepeatUntil: p.RepeatUntil,
+		RepeatInterval: p.RepeatInterval, RepeatDays: p.RepeatDays, ExDates: p.ExDates,
+		SeriesID: p.SeriesID, OccurrenceDate: p.OccurrenceDate,
+		NoteID: p.NoteID, ProjectID: p.ProjectID, CreatedAt: p.CreatedAt, UpdatedAt: updatedAt,
+	}
 }
 
 func toSchedulePayload(e store.ScheduleEvent) scheduleEventPayload {
@@ -99,6 +126,12 @@ func toSchedulePayload(e store.ScheduleEvent) scheduleEventPayload {
 		NoteID:        e.NoteID,
 		ProjectID:     e.ProjectID,
 		CreatedAt:     e.CreatedAt.UTC().Truncate(time.Second),
+
+		RepeatInterval: payloadInterval(e.RepeatInterval),
+		RepeatDays:     e.RepeatDays,
+		ExDates:        e.ExDates,
+		SeriesID:       e.SeriesID,
+		OccurrenceDate: e.OccurrenceDate,
 	}
 }
 
@@ -128,26 +161,28 @@ func toScheduleTodoPayload(t store.ScheduleTodo) scheduleTodoPayload {
 		})
 	}
 	return scheduleTodoPayload{
-		ListID:        t.ListID,
-		Title:         t.Title,
-		Description:   t.Description,
-		Done:          t.Done,
-		DoneAt:        truncTimePtr(t.DoneAt),
-		Priority:      t.Priority,
-		Tags:          tags,
-		DueAt:         truncTimePtr(t.DueAt),
-		AllDay:        t.AllDay,
-		RemindMinutes: t.RemindMinutes,
-		Repeat:        t.Repeat,
-		RepeatUntil:   truncTimePtr(t.RepeatUntil),
-		NoteID:        t.NoteID,
-		ProjectID:     t.ProjectID,
-		GoalID:        t.GoalID,
-		SortOrder:     t.SortOrder,
-		RepeatDay:     t.RepeatDay,
-		RepeatFrom:    t.RepeatFrom,
-		Subtasks:      subs,
-		CreatedAt:     t.CreatedAt.UTC().Truncate(time.Second),
+		ListID:         t.ListID,
+		Title:          t.Title,
+		Description:    t.Description,
+		Done:           t.Done,
+		DoneAt:         truncTimePtr(t.DoneAt),
+		Priority:       t.Priority,
+		Tags:           tags,
+		DueAt:          truncTimePtr(t.DueAt),
+		AllDay:         t.AllDay,
+		RemindMinutes:  t.RemindMinutes,
+		Repeat:         t.Repeat,
+		RepeatUntil:    truncTimePtr(t.RepeatUntil),
+		NoteID:         t.NoteID,
+		ProjectID:      t.ProjectID,
+		GoalID:         t.GoalID,
+		SortOrder:      t.SortOrder,
+		RepeatDay:      t.RepeatDay,
+		RepeatFrom:     t.RepeatFrom,
+		RepeatInterval: payloadInterval(t.RepeatInterval),
+		RepeatDays:     t.RepeatDays,
+		Subtasks:       subs,
+		CreatedAt:      t.CreatedAt.UTC().Truncate(time.Second),
 	}
 }
 
@@ -164,28 +199,30 @@ func fromScheduleTodoPayload(id string, p scheduleTodoPayload) store.ScheduleTod
 		})
 	}
 	return store.ScheduleTodo{
-		ID:            id,
-		ListID:        p.ListID,
-		Title:         p.Title,
-		Description:   p.Description,
-		Done:          p.Done,
-		DoneAt:        p.DoneAt,
-		Priority:      p.Priority,
-		Tags:          p.Tags,
-		DueAt:         p.DueAt,
-		AllDay:        p.AllDay,
-		RemindMinutes: p.RemindMinutes,
-		Repeat:        p.Repeat,
-		RepeatUntil:   p.RepeatUntil,
-		NoteID:        p.NoteID,
-		ProjectID:     p.ProjectID,
-		GoalID:        p.GoalID,
-		SortOrder:     p.SortOrder,
-		RepeatDay:     p.RepeatDay,
-		RepeatFrom:    p.RepeatFrom,
-		Subtasks:      subs,
-		CreatedAt:     p.CreatedAt,
-		UpdatedAt:     time.Now().UTC(),
+		ID:             id,
+		ListID:         p.ListID,
+		Title:          p.Title,
+		Description:    p.Description,
+		Done:           p.Done,
+		DoneAt:         p.DoneAt,
+		Priority:       p.Priority,
+		Tags:           p.Tags,
+		DueAt:          p.DueAt,
+		AllDay:         p.AllDay,
+		RemindMinutes:  p.RemindMinutes,
+		Repeat:         p.Repeat,
+		RepeatUntil:    p.RepeatUntil,
+		NoteID:         p.NoteID,
+		ProjectID:      p.ProjectID,
+		GoalID:         p.GoalID,
+		SortOrder:      p.SortOrder,
+		RepeatDay:      p.RepeatDay,
+		RepeatFrom:     p.RepeatFrom,
+		RepeatInterval: p.RepeatInterval,
+		RepeatDays:     p.RepeatDays,
+		Subtasks:       subs,
+		CreatedAt:      p.CreatedAt,
+		UpdatedAt:      time.Now().UTC(),
 	}
 }
 
@@ -556,6 +593,9 @@ func (a *ScheduleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 				return syncer.ApplyResult{}, err
 			}
 		}
+		if res, ok, err := a.mergeEvent(rec, p, base, opts); ok || err != nil {
+			return res, err
+		}
 		return applyStandardLWW(lwwEntitySpec{
 			Module:     store.SyncModSchedule,
 			EntityType: "event",
@@ -576,22 +616,7 @@ func (a *ScheduleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 			},
 			RemoteLabel: func() string { return p.Title },
 			ApplyRemote: func() (bool, error) {
-				err := a.st.SyncUpsertScheduleEvent(store.ScheduleEvent{
-					ID:            rec.EntityID,
-					Title:         p.Title,
-					Description:   p.Description,
-					StartAt:       p.StartAt,
-					EndAt:         p.EndAt,
-					AllDay:        p.AllDay,
-					Location:      p.Location,
-					RemindMinutes: p.RemindMinutes,
-					Repeat:        p.Repeat,
-					RepeatUntil:   p.RepeatUntil,
-					NoteID:        p.NoteID,
-					ProjectID:     p.ProjectID,
-					CreatedAt:     p.CreatedAt,
-					UpdatedAt:     syncer.RecordTime(rec),
-				})
+				err := a.st.SyncUpsertScheduleEvent(fromSchedulePayload(rec.EntityID, p, syncer.RecordTime(rec)))
 				return err == nil, err
 			},
 			DeleteLocal: func() error { return a.st.SyncDeleteScheduleEvent(rec.EntityID) },
@@ -896,6 +921,62 @@ func (a *ScheduleAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 	}
 }
 
+// mergeEvent handles concurrent edits of an event that exists on both sides: the newer edit wins,
+// but occurrences skipped on either device stay skipped. ok is false when there is nothing to merge.
+func (a *ScheduleAdapter) mergeEvent(rec syncer.ChangeRecord, p scheduleEventPayload, base *store.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, bool, error) {
+	if rec.Deleted {
+		return syncer.ApplyResult{}, false, nil
+	}
+	cur, err := a.st.GetScheduleEvent(rec.EntityID)
+	if errors.Is(err, store.ErrNotFound) {
+		return syncer.ApplyResult{}, false, nil
+	}
+	if err != nil {
+		return syncer.ApplyResult{}, false, err
+	}
+	localP := toSchedulePayload(*cur)
+	localRaw, localHash := marshalAndHash(localP)
+	dec := syncer.DecideEntity(syncer.DecideInput{
+		Rec: rec, Base: base, LocalExists: true, LocalHash: localHash,
+		LocalDeviceID: opts.LocalDeviceID, SupportsMerge: true,
+	})
+	if dec.Kind != syncer.DecisionMerge {
+		return syncer.ApplyResult{}, false, nil
+	}
+	remoteWins := dec.LocalHLC == "" || syncer.CompareHLC(rec.HLC, dec.LocalHLC) >= 0
+	merged, winner := localP, "local"
+	if remoteWins {
+		merged, winner = p, "remote"
+	}
+	if merged.Repeat != store.RepeatNone {
+		merged.ExDates = store.SortedUniqueStrings(append(append([]string{}, localP.ExDates...), p.ExDates...))
+	}
+	mergedHash, err := syncer.CanonicalHash(merged)
+	if err != nil {
+		return syncer.ApplyResult{}, false, err
+	}
+	lp, rp := localP, p
+	lp.ExDates, rp.ExDates = nil, nil
+	lh, _ := syncer.CanonicalHash(lp)
+	rh, _ := syncer.CanonicalHash(rp)
+	var conf *store.SyncConflict
+	if lh != rh {
+		conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+			Module: store.SyncModSchedule, EntityType: "event", EntityID: rec.EntityID,
+			Kind: "field_conflict", Winner: winner, Label: localP.Title,
+			LocalPayload: localRaw, RemotePayload: rec.Payload,
+			LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+		})
+	}
+	if err := a.st.SyncUpsertScheduleEvent(fromSchedulePayload(rec.EntityID, merged, syncer.RecordTime(rec))); err != nil {
+		return syncer.ApplyResult{}, false, err
+	}
+	return syncer.ApplyResult{
+		Applied: true, NeedsPush: mergedHash != rec.Hash, NewHash: rec.Hash, NewHLC: dec.BestHLC,
+		Conflict: conf, NotifyChange: true,
+	}, true, nil
+}
+
 // ApplyConflictPayload applies a chosen snapshot from the Conflict Center and emits sync change.
 func (a *ScheduleAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
 	switch entityType {
@@ -911,12 +992,7 @@ func (a *ScheduleAdapter) ApplyConflictPayload(_ context.Context, entityType, en
 		if err := json.Unmarshal(payload, &p); err != nil {
 			return err
 		}
-		if err := a.st.SyncUpsertScheduleEvent(store.ScheduleEvent{
-			ID: entityID, Title: p.Title, Description: p.Description,
-			StartAt: p.StartAt, EndAt: p.EndAt, AllDay: p.AllDay, Location: p.Location,
-			RemindMinutes: p.RemindMinutes, Repeat: p.Repeat, RepeatUntil: p.RepeatUntil,
-			NoteID: p.NoteID, ProjectID: p.ProjectID, CreatedAt: p.CreatedAt, UpdatedAt: time.Now().UTC(),
-		}); err != nil {
+		if err := a.st.SyncUpsertScheduleEvent(fromSchedulePayload(entityID, p, time.Now().UTC())); err != nil {
 			return err
 		}
 		a.st.RecordSyncChange(store.SyncModSchedule, "event", entityID, false)
@@ -1069,12 +1145,7 @@ func (a *ScheduleAdapter) RestoreSnapshot(_ context.Context, records []syncer.Ch
 				res.Skipped++
 				continue
 			}
-			if err := a.st.SyncUpsertScheduleEvent(store.ScheduleEvent{
-				ID: rec.EntityID, Title: p.Title, Description: p.Description,
-				StartAt: p.StartAt, EndAt: p.EndAt, AllDay: p.AllDay, Location: p.Location,
-				RemindMinutes: p.RemindMinutes, Repeat: p.Repeat, RepeatUntil: p.RepeatUntil,
-				NoteID: p.NoteID, ProjectID: p.ProjectID, CreatedAt: p.CreatedAt, UpdatedAt: time.Now().UTC(),
-			}); err != nil {
+			if err := a.st.SyncUpsertScheduleEvent(fromSchedulePayload(rec.EntityID, p, time.Now().UTC())); err != nil {
 				res.Skipped++
 				continue
 			}

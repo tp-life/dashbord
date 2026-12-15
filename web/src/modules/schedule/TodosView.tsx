@@ -29,7 +29,7 @@ import { openNote } from '../notes/api'
 import { isOverdue as isTaskOverdue, planApi, STATUS_LABEL, taskInput } from '../projects/api'
 import {
   NEXT_KEPT_MSG,
-  REPEAT_LABEL,
+  repeatText,
   TODO_PRIORITY_LABEL,
   todoApi,
   type AggregatedProjectTask,
@@ -359,7 +359,7 @@ export function TodosView({
               {t.repeat !== 'none' && (
                 <span className="inline-flex items-center gap-1">
                   <Repeat2 className="h-3 w-3" />
-                  {REPEAT_LABEL[t.repeat]}
+                  {repeatText(t)}
                 </span>
               )}
               {t.due_at && t.remind_minutes >= 0 && (

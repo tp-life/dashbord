@@ -4,7 +4,7 @@ import { Mark, Node, type Editor } from '@tiptap/core'
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react'
 import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, ExternalLink, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useLiveEvent } from '../../shell/live'
-import { openOccurrence, REPEAT_LABEL, scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from '../schedule/api'
+import { openOccurrence, repeatText, scheduleApi, type EventInput, type Occurrence, type ScheduleEvent } from '../schedule/api'
 import { addDays, fmtDay, fmtTime, sameDay, startOfDay, startOfMonth, startOfWeek, toDateInput, WEEKDAY, isPastDay, PAST_DAY_MSG } from '../schedule/dates'
 import { EventDialog } from '../schedule/EventDialog'
 import { parseQuick } from '../schedule/quickParse'
@@ -541,6 +541,12 @@ export function invalidateUpcomingEvents() {
   upcomingCache = null
 }
 
+/** Current or next occurrence when loaded from the server, the stored time for one just created. */
+function eventTimes(e: ScheduleEvent): [Date, Date] {
+  const o = e as Occurrence
+  return [new Date(o.start || e.start_at), new Date(o.end || e.end_at)]
+}
+
 function loadEvent(id: string): Promise<ScheduleEvent | null> {
   let p = eventCache.get(id)
   if (!p) {
@@ -575,7 +581,7 @@ function EventChipView({ node, deleteNode, selected, editor }: NodeViewProps) {
     ev === undefined
       ? (node.attrs.label as string).replace(/^📅\s*/, '')
       : ev
-        ? `${ev.title} · ${whenLabel(new Date(ev.start_at), new Date(ev.end_at), ev.all_day)}${ev.repeat !== 'none' ? '（' + REPEAT_LABEL[ev.repeat] + '）' : ''}`
+        ? `${ev.title} · ${whenLabel(...eventTimes(ev), ev.all_day)}${ev.repeat !== 'none' ? '（' + repeatText(ev) + '）' : ''}`
         : '日程已删除'
   return (
     <NodeViewWrapper as="span" className="note-date-wrap">
@@ -595,8 +601,8 @@ function EventChipView({ node, deleteNode, selected, editor }: NodeViewProps) {
             <div className="px-1 pb-1">
               <div className="text-[14px] font-medium text-ink">{ev.title}</div>
               <div className="mt-0.5 text-[12px] text-muted">
-                {whenLabel(new Date(ev.start_at), new Date(ev.end_at), ev.all_day)}
-                {ev.repeat !== 'none' && ` · ${REPEAT_LABEL[ev.repeat]}`}
+                {whenLabel(...eventTimes(ev), ev.all_day)}
+                {ev.repeat !== 'none' && ` · ${repeatText(ev)}`}
               </div>
               {ev.location && <div className="mt-0.5 text-[12px] text-muted">📍 {ev.location}</div>}
               {ev.description && <div className="mt-1.5 line-clamp-3 whitespace-pre-wrap text-[12px] text-body">{ev.description}</div>}
@@ -769,7 +775,7 @@ export function EventPickerPanel({
           <CalendarPlus className="h-3.5 w-3.5 shrink-0 text-primary" />
           <span className="min-w-0 flex-1 truncate">
             <b className="font-medium text-ink">{parsed.title || '（无标题）'}</b> · {whenLabel(parsed.start, parsed.end, parsed.allDay)}
-            {parsed.repeat !== 'none' && ` · ${REPEAT_LABEL[parsed.repeat]}`}
+            {parsed.repeat !== 'none' && ` · ${repeatText({ repeat: parsed.repeat, repeat_interval: parsed.repeatInterval, repeat_days: parsed.repeatDays })}`}
             {isPastDay(parsed.start) && <span className="text-tone-error"> · 不能添加过去的日期</span>}
           </span>
           <button type="button" className="ui-btn ui-btn-primary h-6 px-2 text-[12px]" disabled={busy || !parsed.title || isPastDay(parsed.start)} onClick={() => void create()}>

@@ -180,14 +180,14 @@ func TestRepeatingTodoToggleAndSubtaskReset(t *testing.T) {
 
 	// 3. Weekdays skips Saturday and Sunday.
 	fri := time.Date(2030, 5, 17, 0, 0, 0, 0, loc) // Friday
-	gotMon, ok := NextRepeatDue(fri, true, RepeatWeekdays, 0, fri, loc)
+	gotMon, ok := NextRepeatDue(fri, true, RepeatRule{Repeat: RepeatWeekdays}, fri, loc)
 	if !ok || gotMon.Weekday() != time.Monday || gotMon.Day() != 20 {
 		t.Fatalf("weekdays from Fri = %v (%v), want Mon May 20", gotMon, ok)
 	}
 
 	// 4. Monthly 31st clamps to Feb 28 in non-leap year.
 	jan31 := time.Date(2030, 1, 31, 0, 0, 0, 0, loc)
-	gotFeb, ok := NextRepeatDue(jan31, true, RepeatMonthly, 0, jan31, loc)
+	gotFeb, ok := NextRepeatDue(jan31, true, RepeatRule{Repeat: RepeatMonthly}, jan31, loc)
 	if !ok || gotFeb.Month() != time.February || gotFeb.Day() != 28 {
 		t.Fatalf("monthly from Jan 31 = %v (%v), want Feb 28", gotFeb, ok)
 	}
@@ -195,7 +195,7 @@ func TestRepeatingTodoToggleAndSubtaskReset(t *testing.T) {
 	// 5. Overdue timed daily todo (09:00) completed at 14:00 must advance to tomorrow 09:00, not today 09:00.
 	oldMorning := time.Date(2030, 5, 1, 9, 0, 0, 0, loc)
 	afternoon := time.Date(2030, 5, 10, 14, 0, 0, 0, loc)
-	gotTimed, ok := NextRepeatDue(oldMorning, false, RepeatDaily, 0, afternoon, loc)
+	gotTimed, ok := NextRepeatDue(oldMorning, false, RepeatRule{Repeat: RepeatDaily}, afternoon, loc)
 	wantTimed := time.Date(2030, 5, 11, 9, 0, 0, 0, loc)
 	if !ok || !gotTimed.Equal(wantTimed) {
 		t.Fatalf("timed overdue catch-up = %v (%v), want %v", gotTimed, ok, wantTimed)
@@ -351,5 +351,31 @@ func TestSyncedEventMovedEarlierRemindsAgain(t *testing.T) {
 	}
 	if got, _ := st.GetScheduleEvent(e.ID); got.RemindedAt != nil {
 		t.Fatal("moving the event must re-arm the reminder")
+	}
+}
+
+func TestNextRepeatDueIntervalAndDays(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	d := func(m time.Month, day int) time.Time { return time.Date(2030, m, day, 0, 0, 0, 0, loc) }
+	// 2030-06-03 is a Monday.
+	cases := []struct {
+		name      string
+		base, now time.Time
+		rule      RepeatRule
+		want      time.Time
+	}{
+		{"every 3 days", d(6, 3), d(6, 3), RepeatRule{Repeat: RepeatDaily, Interval: 3}, d(6, 6)},
+		{"every 3 days, long overdue keeps phase", d(6, 3), d(6, 30), RepeatRule{Repeat: RepeatDaily, Interval: 3}, d(6, 30)},
+		{"mon wed fri", d(6, 3), d(6, 3), RepeatRule{Repeat: RepeatWeekly, Days: []int{1, 3, 5}}, d(6, 5)},
+		{"mon wed, 2 weeks", d(6, 5), d(6, 5), RepeatRule{Repeat: RepeatWeekly, Interval: 2, Days: []int{1, 3}}, d(6, 17)},
+		{"2 weeks, long overdue", d(6, 3), d(8, 1), RepeatRule{Repeat: RepeatWeekly, Interval: 2}, d(8, 12)},
+		{"every 2 months on the 31st", d(6, 30), d(6, 30), RepeatRule{Repeat: RepeatMonthly, Interval: 2, AnchorDay: 31}, d(8, 31)},
+		{"3 months, long overdue", d(1, 15), d(12, 1), RepeatRule{Repeat: RepeatMonthly, Interval: 3}, time.Date(2031, 1, 15, 0, 0, 0, 0, loc)},
+	}
+	for _, c := range cases {
+		got, ok := NextRepeatDue(c.base, true, c.rule, c.now, loc)
+		if !ok || !got.Equal(c.want) {
+			t.Errorf("%s: got %v (%v), want %v", c.name, got, ok, c.want)
+		}
 	}
 }

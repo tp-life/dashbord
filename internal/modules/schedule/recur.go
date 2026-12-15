@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"slices"
 	"time"
 
 	"dashbord/internal/store"
@@ -9,24 +10,30 @@ import (
 // maxSteps bounds the expansion of one event so a bad rule can never spin.
 const maxSteps = 20000
 
+// byWeekday reports whether a weekly rule selects its own weekdays and so steps day by day.
+func byWeekday(r store.RepeatRule) bool { return r.Repeat == store.RepeatWeekly && len(r.Days) > 0 }
+
 // nth returns the start of the n-th candidate occurrence (wall clock preserved across DST) and
 // whether it exists: monthly/yearly rules skip months without that day (e.g. the 31st, Feb 29).
-func nth(e *store.ScheduleEvent, s0 time.Time, n int) (time.Time, bool) {
-	switch e.Repeat {
-	case store.RepeatDaily, store.RepeatWeekdays:
+func nth(r store.RepeatRule, s0 time.Time, n int) (time.Time, bool) {
+	every := r.Step()
+	switch r.Repeat {
+	case store.RepeatDaily:
+		return s0.AddDate(0, 0, n*every), true
+	case store.RepeatWeekdays:
 		t := s0.AddDate(0, 0, n)
-		if e.Repeat == store.RepeatWeekdays && (t.Weekday() == time.Saturday || t.Weekday() == time.Sunday) {
-			return t, false
-		}
-		return t, true
+		return t, t.Weekday() != time.Saturday && t.Weekday() != time.Sunday
 	case store.RepeatWeekly:
-		return s0.AddDate(0, 0, 7*n), true
+		if byWeekday(r) {
+			return r.WeekdayStep(s0, n)
+		}
+		return s0.AddDate(0, 0, 7*n*every), true
 	case store.RepeatMonthly, store.RepeatYearly:
 		y, m := s0.Year(), int(s0.Month())
-		if e.Repeat == store.RepeatMonthly {
-			m += n
+		if r.Repeat == store.RepeatMonthly {
+			m += n * every
 		} else {
-			y += n
+			y += n * every
 		}
 		t := time.Date(y, time.Month(m), s0.Day(), s0.Hour(), s0.Minute(), s0.Second(), 0, s0.Location())
 		return t, t.Day() == s0.Day()
@@ -37,34 +44,42 @@ func nth(e *store.ScheduleEvent, s0 time.Time, n int) (time.Time, bool) {
 
 // firstStep is a step index at or before the first occurrence that can start at or after from,
 // so daily/weekly rules do not walk years of history.
-func firstStep(e *store.ScheduleEvent, s0, from time.Time) int {
+func firstStep(r store.RepeatRule, s0, from time.Time) int {
 	if !from.After(s0) {
 		return 0
 	}
 	days := int(from.Sub(s0).Hours()/24) - 2 // DST slack
-	switch e.Repeat {
-	case store.RepeatDaily, store.RepeatWeekdays:
+	if byWeekday(r) {
 		return max(days, 0)
+	}
+	every := r.Step()
+	switch r.Repeat {
+	case store.RepeatDaily, store.RepeatWeekdays:
+		return max(days/every, 0)
 	case store.RepeatWeekly:
-		return max(days/7, 0)
+		return max(days/(7*every), 0)
 	case store.RepeatMonthly:
-		return max(days/31-1, 0)
+		return max((days/31-1)/every, 0)
 	case store.RepeatYearly:
-		return max(days/366-1, 0)
+		return max((days/366-1)/every, 0)
 	}
 	return 0
 }
 
+// DateKey is the local date an occurrence is identified by when it is skipped or replaced.
+func DateKey(t time.Time, loc *time.Location) string { return t.In(loc).Format(time.DateOnly) }
+
 // Starts returns the starts of e's occurrences with from <= start < to, in loc.
 func Starts(e *store.ScheduleEvent, from, to time.Time, loc *time.Location) []time.Time {
 	s0 := e.StartAt.In(loc)
+	r := e.Rule()
 	var out []time.Time
-	for n, steps := firstStep(e, s0, from), 0; steps < maxSteps; n, steps = n+1, steps+1 {
-		t, ok := nth(e, s0, n)
+	for n, steps := firstStep(r, s0, from), 0; steps < maxSteps; n, steps = n+1, steps+1 {
+		t, ok := nth(r, s0, n)
 		if !t.Before(to) || (e.RepeatUntil != nil && t.After(*e.RepeatUntil)) {
 			break
 		}
-		if ok && !t.Before(from) {
+		if ok && !t.Before(from) && !slices.Contains(e.ExDates, DateKey(t, loc)) {
 			out = append(out, t)
 		}
 		if e.Repeat == store.RepeatNone || e.Repeat == "" {

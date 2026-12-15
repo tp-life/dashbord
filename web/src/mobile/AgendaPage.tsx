@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Bell, BellOff, Check, ChevronDown, Clock, Compass, Loader2, MapPin, Plus, Repeat as RepeatIcon, Sparkles, Zap } from 'lucide-react'
 import { useShell } from '../shell/context'
 import { useLiveEvent } from '../shell/live'
-import { REPEAT_LABEL, localDateKey, plannerApi, scheduleApi, todoApi, type DailyPlan, type DailyPlanItem, type Occurrence, type ScheduleTodo } from '../modules/schedule/api'
+import { localDateKey, plannerApi, repeatText, scheduleApi, todoApi, type DailyPlan, type DailyPlanItem, type Occurrence, type ScheduleTodo } from '../modules/schedule/api'
 import { WhatNowModal } from '../modules/schedule/WhatNowModal'
 import { addDays, fmtDay, fmtTime, sameDay, startOfDay } from '../modules/schedule/dates'
 import { startCapture } from './CapturePage'
@@ -393,7 +393,7 @@ export function AgendaPage() {
                               {o.repeat && o.repeat !== 'none' && (
                                 <div className="flex items-center gap-1.5">
                                   <RepeatIcon className="h-3.5 w-3.5 text-muted" />
-                                  {REPEAT_LABEL[o.repeat]}
+                                  {repeatText(o)}
                                 </div>
                               )}
                               {o.description && <div className="whitespace-pre-wrap break-words">{o.description}</div>}

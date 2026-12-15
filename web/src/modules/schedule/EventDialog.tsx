@@ -4,8 +4,10 @@ import { ExternalLink, FilePlus2, Loader2, Trash2 } from 'lucide-react'
 import { Dialog, Field, Switch } from '../../ui/forms'
 import { useShell } from '../../shell/context'
 import { notesApi, noteTitle, openNote, type Note } from '../notes/api'
-import { askNotificationPermission, NO_REMINDER, REPEAT_LABEL, scheduleApi, type EventInput, type Repeat, type ScheduleEvent } from './api'
+import { askNotificationPermission, NO_REMINDER, repeatText, scheduleApi, type EventInput, type Occurrence, type RepeatScope, type ScheduleEvent } from './api'
 import { addDays, fromInputs, toDateInput, toTimeInput, isPastDay, PAST_DAY_MSG, sameDay } from './dates'
+import { RepeatDetails, RepeatSelect, shiftDays, type RepeatForm } from './RepeatField'
+import { RepeatScopeDialog } from './RepeatScopeDialog'
 
 export const REMIND_TIMED = [NO_REMINDER, 0, 5, 10, 15, 30, 60, 120, 1440]
 export const REMIND_ALLDAY = [NO_REMINDER, 0, 1440, 2880, 10080]
@@ -18,15 +20,13 @@ export function remindOption(min: number, allDay: boolean): string {
   return `提前 ${min} 分钟`
 }
 
-interface Form {
+interface Form extends RepeatForm {
   title: string
   allDay: boolean
   startDate: string
   startTime: string
   endDate: string
   endTime: string
-  repeat: Repeat
-  until: string
   remind: number
   location: string
   description: string
@@ -46,6 +46,8 @@ function toForm(e: EventInput): Form {
     endDate: toDateInput(en < s ? s : en),
     endTime: toTimeInput(e.all_day ? s : en),
     repeat: e.repeat,
+    interval: e.repeat_interval || 1,
+    days: e.repeat_days || [],
     until: e.repeat_until ? toDateInput(new Date(e.repeat_until)) : '',
     remind: e.remind_minutes,
     location: e.location,
@@ -57,7 +59,7 @@ function toForm(e: EventInput): Form {
 
 /** Moves the start and keeps the duration by shifting the end along. */
 function withStart(f: Form, date: string, time: string): Form {
-  const next = { ...f, startDate: date, startTime: time }
+  const next = { ...f, startDate: date, startTime: time, days: shiftDays(f.days, fromInputs(f.startDate), fromInputs(date)) }
   const t = (v: string) => (f.allDay ? undefined : v)
   const oldStart = fromInputs(f.startDate, t(f.startTime))
   const oldEnd = fromInputs(f.endDate, t(f.endTime))
@@ -94,15 +96,24 @@ function fromForm(f: Form, orig?: Date): EventInput | string {
     location: f.location.trim(),
     remind_minutes: f.remind,
     repeat: f.repeat,
+    repeat_interval: f.interval || 1,
+    repeat_days: f.days,
     repeat_until: until ? until.toISOString() : null,
     note_id: f.noteId,
     project_id: f.projectId,
   }
 }
 
-/** Create / edit an event. `event` set = edit (changes apply to every occurrence). */
-export function EventDialog({ event, initial, onClose, onSaved }: { event?: ScheduleEvent | null; initial?: EventInput; onClose: () => void; onSaved: () => void }) {
+/** An event as shown by the form: an occurrence of a repeating event is edited at its own time. */
+function atOccurrence(e: ScheduleEvent): ScheduleEvent {
+  const o = e as Occurrence
+  return o.start && o.end ? { ...e, start_at: o.start, end_at: o.end } : e
+}
+
+/** Create / edit an event. `event` set = edit; pass an Occurrence to edit just one repeat of it. */
+export function EventDialog({ event: stored, initial, onClose, onSaved }: { event?: ScheduleEvent | null; initial?: EventInput; onClose: () => void; onSaved: () => void }) {
   const { notify, confirm } = useShell()
+  const event = stored ? atOccurrence(stored) : null
   const [form, setForm] = useState<Form>(() => toForm(event || initial!))
   const [notes, setNotes] = useState<Note[] | null>(null)
   const [busy, setBusy] = useState(false)
@@ -115,17 +126,31 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
     api<{ id: string; name: string; archived: boolean }[]>('/api/projects-hub').then(setProjects, () => setProjects([]))
   }, [])
 
+  // Repeating: the occurrence being edited, and the pending question which ones to change.
+  const date = event && event.repeat !== 'none' ? (event as Occurrence).date : undefined
+  const [asking, setAsking] = useState<{ action: 'edit'; input: EventInput } | { action: 'delete' } | null>(null)
+  const [orig] = useState(form)
+  const ruleChanged = form.repeat !== orig.repeat || form.interval !== orig.interval || form.until !== orig.until || form.days.join() !== orig.days.join()
+  // Moving the start moves its weekday along; that alone still makes sense for a single occurrence.
+  const daysMoved = form.days.join() === shiftDays(orig.days, fromInputs(orig.startDate), fromInputs(form.startDate)).join()
+  const singleOk = !ruleChanged || (daysMoved && form.repeat === orig.repeat && form.interval === orig.interval && form.until === orig.until)
+
   const save = async () => {
     const input = fromForm(form, event ? new Date(event.start_at) : undefined)
     if (typeof input === 'string') {
       setErr(input)
       return
     }
+    if (date) setAsking({ action: 'edit', input })
+    else await submit(input)
+  }
+
+  const submit = async (input: EventInput, scope: RepeatScope = 'all') => {
     setBusy(true)
     setErr('')
     try {
       if (input.remind_minutes >= 0) askNotificationPermission()
-      if (event) await scheduleApi.update(event.id, input)
+      if (event) await scheduleApi.update(event.id, input, { scope, date })
       else await scheduleApi.create(input)
       notify(event ? '日程已保存' : `已添加日程：${input.title}`)
       onSaved()
@@ -139,22 +164,26 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
 
   const remove = () => {
     if (!event) return
+    if (date) return setAsking({ action: 'delete' })
     confirm({
       title: `删除日程「${event.title}」？`,
-      description: event.repeat !== 'none' ? `这是一个${REPEAT_LABEL[event.repeat]}重复的日程，所有重复都会一起删除。` : '删除后无法恢复。',
+      description: event.repeat !== 'none' ? `这是一个重复日程（${repeatText(event)}），所有重复都会一起删除。` : '删除后无法恢复。',
       confirmLabel: '删除',
       danger: true,
-      onConfirm: async () => {
-        try {
-          await scheduleApi.remove(event.id)
-          notify('日程已删除')
-          onSaved()
-          onClose()
-        } catch (e: any) {
-          notify('删除失败：' + e.message, true)
-        }
-      },
+      onConfirm: () => doRemove('all'),
     })
+  }
+
+  const doRemove = async (scope: RepeatScope) => {
+    if (!event) return
+    try {
+      await scheduleApi.remove(event.id, { scope, date })
+      notify('日程已删除')
+      onSaved()
+      onClose()
+    } catch (e: any) {
+      notify('删除失败：' + e.message, true)
+    }
   }
 
   const createNote = async () => {
@@ -175,7 +204,7 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
   return (
     <Dialog
       title={event ? '编辑日程' : '新建日程'}
-      description={event && event.repeat !== 'none' ? `${REPEAT_LABEL[event.repeat]}重复 · 修改会应用到所有重复` : undefined}
+      description={event && event.repeat !== 'none' ? date ? `重复日程 · ${repeatText(event)}` : `重复日程 · ${repeatText(event)} · 修改会应用到所有重复` : undefined}
       onClose={onClose}
       wide
       mobileFullscreen
@@ -253,15 +282,7 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
           </Field>
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Field label="重复">
-            <select value={form.repeat} onChange={(e) => set('repeat', e.target.value as Repeat)} className="ui-select">
-              {(Object.keys(REPEAT_LABEL) as Repeat[]).map((r) => (
-                <option key={r} value={r}>
-                  {REPEAT_LABEL[r]}
-                </option>
-              ))}
-            </select>
-          </Field>
+          <RepeatSelect value={form} onChange={(p) => setForm((f) => ({ ...f, ...p }))} />
           <Field label="提醒" hint={form.remind >= 0 ? '到点在通知中心提醒，并发送浏览器通知' : undefined}>
             <select value={form.remind} onChange={(e) => set('remind', +e.target.value)} className="ui-select">
               {(remindOptions.includes(form.remind) ? remindOptions : [...remindOptions, form.remind].sort((a, b) => a - b)).map((m) => (
@@ -272,11 +293,7 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
             </select>
           </Field>
         </div>
-        {form.repeat !== 'none' && (
-          <Field label="重复截止（可选）" hint="留空表示一直重复">
-            <input type="date" value={form.until} min={form.startDate} onChange={(e) => set('until', e.target.value)} className="ui-input w-full sm:w-48" />
-          </Field>
-        )}
+        <RepeatDetails value={form} start={form.startDate} untilHint="留空表示一直重复" onChange={(p) => setForm((f) => ({ ...f, ...p }))} />
         <Field label="地点（可选）">
           <input value={form.location} onChange={(e) => set('location', e.target.value)} className="ui-input" placeholder="会议室、链接…" />
         </Field>
@@ -333,6 +350,17 @@ export function EventDialog({ event, initial, onClose, onSaved }: { event?: Sche
         )}
         <button type="submit" hidden />
       </form>
+      {asking && (
+        <RepeatScopeDialog
+          action={asking.action}
+          scopes={asking.action === 'edit' && !singleOk ? ['following', 'all'] : undefined}
+          onClose={() => setAsking(null)}
+          onPick={(scope) => {
+            setAsking(null)
+            void (asking.action === 'edit' ? submit(asking.input, scope) : doRemove(scope))
+          }}
+        />
+      )}
     </Dialog>
   )
 }

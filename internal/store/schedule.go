@@ -39,12 +39,25 @@ type ScheduleEvent struct {
 	RemindMinutes int        `json:"remind_minutes"`
 	Repeat        string     `json:"repeat"`
 	RepeatUntil   *time.Time `json:"repeat_until,omitempty"`
-	NoteID        string     `json:"note_id"`
-	ProjectID     string     `json:"project_id"`
+	// RepeatInterval repeats every N units; RepeatDays (weekly) are ISO weekdays, empty = the start's.
+	RepeatInterval int   `json:"repeat_interval"`
+	RepeatDays     []int `json:"repeat_days"`
+	// ExDates are the local dates ("2006-01-02") whose occurrence is skipped.
+	ExDates []string `json:"exdates"`
+	// SeriesID and OccurrenceDate are set on an event that replaces one occurrence of a series.
+	SeriesID       string `json:"series_id,omitempty"`
+	OccurrenceDate string `json:"occurrence_date,omitempty"`
+	NoteID         string `json:"note_id"`
+	ProjectID      string `json:"project_id"`
 	// RemindedAt is the start of the latest occurrence a reminder was sent for.
 	RemindedAt *time.Time `json:"-"`
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
+// Rule returns the event's repeat rule.
+func (e *ScheduleEvent) Rule() RepeatRule {
+	return RepeatRule{Repeat: e.Repeat, Interval: e.RepeatInterval, Days: e.RepeatDays}
 }
 
 func (s *Store) migrateSchedule() error {
@@ -75,6 +88,20 @@ CREATE INDEX IF NOT EXISTS idx_schedule_start ON schedule_events(start_at);
 		return err
 	}
 	if err := s.migrateWeakenScheduleFKs(); err != nil {
+		return err
+	}
+	for _, c := range [][2]string{
+		{"repeat_interval", "INTEGER NOT NULL DEFAULT 1"},
+		{"repeat_days", "TEXT NOT NULL DEFAULT ''"},
+		{"exdates_json", "TEXT NOT NULL DEFAULT '[]'"},
+		{"series_id", "TEXT NOT NULL DEFAULT ''"},
+		{"occurrence_date", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := s.ensureColumn("schedule_events", c[0], c[1]); err != nil {
+			return err
+		}
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_schedule_series ON schedule_events(series_id)`); err != nil {
 		return err
 	}
 	return s.migrateScheduleTodos()
@@ -128,14 +155,16 @@ CREATE INDEX IF NOT EXISTS idx_schedule_start ON schedule_events(start_at);
 	return tx.Commit()
 }
 
-const eventCols = `id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, COALESCE(note_id, ''), reminded_at, created_at, updated_at, COALESCE(project_id, '')`
+const eventCols = `id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, COALESCE(note_id, ''), reminded_at, created_at, updated_at, COALESCE(project_id, ''), repeat_interval, repeat_days, exdates_json, series_id, occurrence_date`
 
 func scanEvent(r rowScanner) (ScheduleEvent, error) {
 	var e ScheduleEvent
 	var until, reminded sql.NullTime
-	if err := r.Scan(&e.ID, &e.Title, &e.Description, &e.StartAt, &e.EndAt, &e.AllDay, &e.Location, &e.RemindMinutes, &e.Repeat, &until, &e.NoteID, &reminded, &e.CreatedAt, &e.UpdatedAt, &e.ProjectID); err != nil {
+	var days, exdates string
+	if err := r.Scan(&e.ID, &e.Title, &e.Description, &e.StartAt, &e.EndAt, &e.AllDay, &e.Location, &e.RemindMinutes, &e.Repeat, &until, &e.NoteID, &reminded, &e.CreatedAt, &e.UpdatedAt, &e.ProjectID, &e.RepeatInterval, &days, &exdates, &e.SeriesID, &e.OccurrenceDate); err != nil {
 		return e, err
 	}
+	e.RepeatDays, e.ExDates = parseRepeatDays(days), parseExDates(exdates)
 	if until.Valid {
 		v := until.Time
 		e.RepeatUntil = &v
@@ -201,8 +230,12 @@ func (s *Store) validateEvent(e *ScheduleEvent, old *ScheduleEvent) error {
 		return fmt.Errorf("不支持的重复规则: %s", e.Repeat)
 	}
 	if e.Repeat == RepeatNone {
-		e.RepeatUntil = nil
+		e.RepeatUntil, e.ExDates = nil, nil
 	}
+	if err := normalizeRepeat(e.Repeat, &e.RepeatInterval, &e.RepeatDays); err != nil {
+		return err
+	}
+	e.ExDates = normalizeExDates(e.ExDates)
 	if e.RemindMinutes < NoReminder || e.RemindMinutes > 60*24*30 {
 		return errors.New("提醒时间应在开始前 30 天以内")
 	}
@@ -242,10 +275,8 @@ func (s *Store) CreateScheduleEvent(e ScheduleEvent) (*ScheduleEvent, error) {
 	now := time.Now().UTC()
 	e.CreatedAt, e.UpdatedAt = now, now
 	e.RemindedAt = nil
-	_, err := s.db.Exec(`INSERT INTO schedule_events (id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, note_id, project_id, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.ID, e.Title, e.Description, e.StartAt, e.EndAt, e.AllDay, e.Location, e.RemindMinutes, e.Repeat, timeArg(e.RepeatUntil), nullID(e.NoteID), nullID(e.ProjectID), e.CreatedAt, e.UpdatedAt)
-	if err != nil {
+	e.SeriesID, e.OccurrenceDate = "", ""
+	if _, err := s.db.Exec(upsertEventSQL, upsertEventArgs(e)...); err != nil {
 		return nil, err
 	}
 	s.RecordSyncChange(SyncModSchedule, "event", e.ID, false)
@@ -264,11 +295,12 @@ func (s *Store) UpdateScheduleEvent(id string, e ScheduleEvent) (*ScheduleEvent,
 	}
 	e.ID, e.CreatedAt, e.UpdatedAt = id, old.CreatedAt, time.Now().UTC()
 	e.RemindedAt = old.RemindedAt
+	e.SeriesID, e.OccurrenceDate = old.SeriesID, old.OccurrenceDate
 	if !e.StartAt.Equal(old.StartAt) || e.RemindMinutes != old.RemindMinutes || e.Repeat != old.Repeat {
 		e.RemindedAt = nil
 	}
-	_, err = s.db.Exec(`UPDATE schedule_events SET title=?, description=?, start_at=?, end_at=?, all_day=?, location=?, remind_minutes=?, repeat=?, repeat_until=?, note_id=?, project_id=?, reminded_at=?, updated_at=? WHERE id=?`,
-		e.Title, e.Description, e.StartAt, e.EndAt, e.AllDay, e.Location, e.RemindMinutes, e.Repeat, timeArg(e.RepeatUntil), nullID(e.NoteID), nullID(e.ProjectID), timeArg(e.RemindedAt), e.UpdatedAt, id)
+	_, err = s.db.Exec(`UPDATE schedule_events SET title=?, description=?, start_at=?, end_at=?, all_day=?, location=?, remind_minutes=?, repeat=?, repeat_until=?, note_id=?, project_id=?, reminded_at=?, updated_at=?, repeat_interval=?, repeat_days=?, exdates_json=? WHERE id=?`,
+		e.Title, e.Description, e.StartAt, e.EndAt, e.AllDay, e.Location, e.RemindMinutes, e.Repeat, timeArg(e.RepeatUntil), nullID(e.NoteID), nullID(e.ProjectID), timeArg(e.RemindedAt), e.UpdatedAt, e.RepeatInterval, formatRepeatDays(e.RepeatDays), marshalExDates(e.ExDates), id)
 	if err != nil {
 		return nil, err
 	}
@@ -276,9 +308,13 @@ func (s *Store) UpdateScheduleEvent(id string, e ScheduleEvent) (*ScheduleEvent,
 	return &e, nil
 }
 
-// DeleteScheduleEvent removes an event (all occurrences).
+// DeleteScheduleEvent removes an event with all its occurrences, including the replaced ones.
 func (s *Store) DeleteScheduleEvent(id string) error {
-	res, err := s.db.Exec(`DELETE FROM schedule_events WHERE id=?`, id)
+	replaced, err := s.ListSeriesEvents(id)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.Exec(`DELETE FROM schedule_events WHERE id=? OR series_id=?`, id, id)
 	if err != nil {
 		return err
 	}
@@ -286,6 +322,9 @@ func (s *Store) DeleteScheduleEvent(id string) error {
 		return ErrNotFound
 	}
 	s.RecordSyncChange(SyncModSchedule, "event", id, true)
+	for _, r := range replaced {
+		s.RecordSyncChange(SyncModSchedule, "event", r.ID, true)
+	}
 	return nil
 }
 
@@ -302,17 +341,32 @@ func (s *Store) SyncUpsertScheduleEvent(e ScheduleEvent) error {
 	if e.UpdatedAt.IsZero() {
 		e.UpdatedAt = now
 	}
-	_, err := s.db.Exec(`
-		INSERT INTO schedule_events (id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, note_id, project_id, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET
-			title=excluded.title, description=excluded.description, start_at=excluded.start_at, end_at=excluded.end_at,
-			all_day=excluded.all_day, location=excluded.location, remind_minutes=excluded.remind_minutes,
-			repeat=excluded.repeat, repeat_until=excluded.repeat_until, note_id=excluded.note_id,
-			project_id=excluded.project_id, updated_at=excluded.updated_at,
-			reminded_at=CASE WHEN start_at IS NOT excluded.start_at OR remind_minutes != excluded.remind_minutes OR repeat != excluded.repeat THEN NULL ELSE reminded_at END
-	`, e.ID, e.Title, e.Description, e.StartAt.UTC(), e.EndAt.UTC(), e.AllDay, e.Location, e.RemindMinutes, e.Repeat, timeArg(e.RepeatUntil), nullID(e.NoteID), nullID(e.ProjectID), e.CreatedAt.UTC(), e.UpdatedAt.UTC())
+	if e.RepeatInterval < 1 {
+		e.RepeatInterval = 1
+	}
+	_, err := s.db.Exec(upsertEventSQL, upsertEventArgs(e)...)
 	return err
+}
+
+// upsertEventSQL re-arms the reminder when the time, lead or rule changed.
+const upsertEventSQL = `
+INSERT INTO schedule_events (id, title, description, start_at, end_at, all_day, location, remind_minutes, repeat, repeat_until, note_id, project_id, created_at, updated_at, repeat_interval, repeat_days, exdates_json, series_id, occurrence_date)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	title=excluded.title, description=excluded.description, start_at=excluded.start_at, end_at=excluded.end_at,
+	all_day=excluded.all_day, location=excluded.location, remind_minutes=excluded.remind_minutes,
+	repeat=excluded.repeat, repeat_until=excluded.repeat_until, note_id=excluded.note_id,
+	project_id=excluded.project_id, updated_at=excluded.updated_at, repeat_interval=excluded.repeat_interval,
+	repeat_days=excluded.repeat_days, exdates_json=excluded.exdates_json, series_id=excluded.series_id,
+	occurrence_date=excluded.occurrence_date,
+	reminded_at=CASE WHEN start_at IS NOT excluded.start_at OR remind_minutes != excluded.remind_minutes OR repeat != excluded.repeat THEN NULL ELSE reminded_at END`
+
+func upsertEventArgs(e ScheduleEvent) []any {
+	return []any{
+		e.ID, e.Title, e.Description, e.StartAt.UTC(), e.EndAt.UTC(), e.AllDay, e.Location, e.RemindMinutes, e.Repeat,
+		timeArg(e.RepeatUntil), nullID(e.NoteID), nullID(e.ProjectID), e.CreatedAt.UTC(), e.UpdatedAt.UTC(),
+		e.RepeatInterval, formatRepeatDays(e.RepeatDays), marshalExDates(e.ExDates), e.SeriesID, e.OccurrenceDate,
+	}
 }
 
 // SyncDeleteScheduleEvent deletes an event from sync without emitting to outbox.

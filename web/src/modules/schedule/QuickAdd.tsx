@@ -7,7 +7,7 @@ import { planApi } from '../projects/api'
 import {
   askNotificationPermission,
   NO_REMINDER,
-  REPEAT_LABEL,
+  repeatText,
   reminderLabel,
   scheduleApi,
   TODO_PRIORITY_LABEL,
@@ -48,6 +48,8 @@ export function quickToInput(q: QuickEvent, description = ''): EventInput {
     location: '',
     remind_minutes: q.remind,
     repeat: q.repeat,
+    repeat_interval: q.repeatInterval,
+    repeat_days: q.repeatDays,
     repeat_until: null,
     note_id: '',
     project_id: '',
@@ -65,6 +67,8 @@ export function quickToTodoInput(q: QuickTodo, defaults?: { listId?: string; pro
     all_day: q.allDay,
     remind_minutes: q.due ? q.remind : NO_REMINDER,
     repeat: q.repeat,
+    repeat_interval: q.repeatInterval,
+    repeat_days: q.repeatDays,
     repeat_until: null,
     note_id: '',
     project_id: defaults?.projectId || '',
@@ -319,7 +323,7 @@ export function QuickAdd({
           {parsedEvent.repeat !== 'none' && (
             <span className="inline-flex items-center gap-1">
               <Repeat2 className="h-3 w-3" />
-              {REPEAT_LABEL[parsedEvent.repeat]}
+              {repeatText({ repeat: parsedEvent.repeat, repeat_interval: parsedEvent.repeatInterval, repeat_days: parsedEvent.repeatDays })}
             </span>
           )}
           <span className="text-muted-soft">{reminderLabel(parsedEvent.remind, parsedEvent.allDay)}</span>
@@ -357,7 +361,7 @@ export function QuickAdd({
         {parsedTodo.repeat !== 'none' && (
           <span className="inline-flex items-center gap-1">
             <Repeat2 className="h-3 w-3" />
-            {REPEAT_LABEL[parsedTodo.repeat]}
+            {repeatText({ repeat: parsedTodo.repeat, repeat_interval: parsedTodo.repeatInterval, repeat_days: parsedTodo.repeatDays })}
           </span>
         )}
         {parsedTodo.due && <span className="text-muted-soft">{reminderLabel(parsedTodo.remind, parsedTodo.allDay)}</span>}

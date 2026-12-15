@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -327,6 +329,8 @@ type Occurrence struct {
 	store.ScheduleEvent
 	Start time.Time `json:"start"`
 	End   time.Time `json:"end"`
+	// Date identifies one occurrence of a repeating event (server-local date), for editing just it.
+	Date string `json:"date,omitempty"`
 	// Source is set for items of other modules (task | milestone | market) or personal todos (todo).
 	Source      string `json:"source,omitempty"`
 	Ref         string `json:"ref,omitempty"`
@@ -346,13 +350,14 @@ func (m *Module) Occurrences(from, to time.Time) ([]Occurrence, error) {
 	out := []Occurrence{}
 	for i := range list {
 		e := list[i]
-		dur := e.EndAt.Sub(e.StartAt)
 		pname := ""
 		if e.ProjectID != "" && m.External != nil {
 			pname = m.External.ProjectName(e.ProjectID)
 		}
 		for _, s := range Overlapping(&e, from, to, m.Loc) {
-			out = append(out, Occurrence{ScheduleEvent: e, Start: s, End: s.Add(dur), ProjectName: pname})
+			o := m.occurrence(&e, s)
+			o.ProjectName = pname
+			out = append(out, o)
 		}
 	}
 	out = append(out, m.todoOccurrences(from, to)...)
@@ -366,6 +371,15 @@ func (m *Module) Occurrences(from, to time.Time) ([]Occurrence, error) {
 	return out, nil
 }
 
+// occurrence is the instance of e starting at s.
+func (m *Module) occurrence(e *store.ScheduleEvent, s time.Time) Occurrence {
+	o := Occurrence{ScheduleEvent: *e, Start: s, End: s.Add(e.EndAt.Sub(e.StartAt))}
+	if e.Repeat != store.RepeatNone {
+		o.Date = DateKey(s, m.Loc)
+	}
+	return o
+}
+
 // NextOccurrence returns the current or next occurrence of an event (within two years),
 // or its first one when it is entirely in the past.
 func (m *Module) NextOccurrence(id string) (Occurrence, bool) {
@@ -373,12 +387,11 @@ func (m *Module) NextOccurrence(id string) (Occurrence, bool) {
 	if err != nil {
 		return Occurrence{}, false
 	}
-	dur := e.EndAt.Sub(e.StartAt)
 	from := m.startOfDay(m.now())
 	if s := Overlapping(e, from, from.AddDate(2, 0, 0), m.Loc); len(s) > 0 {
-		return Occurrence{ScheduleEvent: *e, Start: s[0], End: s[0].Add(dur)}, true
+		return m.occurrence(e, s[0]), true
 	}
-	return Occurrence{ScheduleEvent: *e, Start: e.StartAt, End: e.EndAt}, true
+	return m.occurrence(e, e.StartAt), true
 }
 
 func (m *Module) startOfDay(t time.Time) time.Time {
@@ -519,7 +532,14 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"events": list})
 }
 
+// handleGet returns an event; with ?occurrence=next, its current or next occurrence.
 func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("occurrence") == "next" {
+		if o, ok := m.NextOccurrence(chi.URLParam(r, "id")); ok {
+			httpx.WriteJSON(w, http.StatusOK, o)
+			return
+		}
+	}
 	e, err := m.st.GetScheduleEvent(chi.URLParam(r, "id"))
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
@@ -528,12 +548,11 @@ func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, e)
 }
 
-func decodeEvent(w http.ResponseWriter, r *http.Request) (store.ScheduleEvent, error) {
-	var e store.ScheduleEvent
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&e); err != nil {
-		return e, fmt.Errorf("请求格式错误: %w", err)
+func decodeEvent(w http.ResponseWriter, r *http.Request, e *store.ScheduleEvent) error {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(e); err != nil {
+		return fmt.Errorf("请求格式错误: %w", err)
 	}
-	return e, nil
+	return nil
 }
 
 // errPastDay rejects events that start on a day before today (day precision: earlier today is fine).
@@ -555,8 +574,8 @@ func (m *Module) todosChanged(summary string) {
 }
 
 func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
-	in, err := decodeEvent(w, r)
-	if err != nil {
+	var in store.ScheduleEvent
+	if err := decodeEvent(w, r, &in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -573,25 +592,128 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, e)
 }
 
+// Scopes of an edit to a repeating event.
+const (
+	scopeAll       = "all"
+	scopeOne       = "one"       // only the occurrence on ?date=
+	scopeFollowing = "following" // that occurrence and every later one
+)
+
+// editTarget reads ?scope= and ?date=. occ is the occurrence being edited; it is zero for events
+// that do not repeat and for clients that edit the series itself.
+func (m *Module) editTarget(r *http.Request) (e *store.ScheduleEvent, scope, date string, occ time.Time, err error) {
+	if e, err = m.st.GetScheduleEvent(chi.URLParam(r, "id")); err != nil {
+		return
+	}
+	q := r.URL.Query()
+	scope, date = q.Get("scope"), q.Get("date")
+	if scope == "" {
+		scope = scopeAll
+	}
+	if scope != scopeAll && scope != scopeOne && scope != scopeFollowing {
+		err = errors.New("不支持的修改范围")
+		return
+	}
+	if e.Repeat == store.RepeatNone || (date == "" && scope == scopeAll) {
+		scope = scopeAll
+		return
+	}
+	day, perr := time.ParseInLocation(time.DateOnly, date, m.Loc)
+	if perr != nil {
+		err = errors.New("日期无效")
+		return
+	}
+	starts := Starts(e, day, day.AddDate(0, 0, 1), m.Loc)
+	if len(starts) == 0 {
+		err = errors.New("这一天没有该日程，可能已被修改，请刷新后重试")
+		return
+	}
+	occ = starts[0]
+	if scope == scopeFollowing && len(Starts(e, e.StartAt, occ, m.Loc)) == 0 {
+		// Nothing comes before it: the edit is for the whole series, unless earlier occurrences
+		// live on as separate events.
+		replaced, lerr := m.st.ListSeriesEvents(e.ID)
+		if lerr != nil {
+			err = lerr
+			return
+		}
+		if !slices.ContainsFunc(replaced, func(r store.ScheduleEvent) bool { return r.OccurrenceDate < date }) {
+			scope = scopeAll
+		}
+	}
+	return
+}
+
+func eventErrStatus(err error) int {
+	if errors.Is(err, store.ErrNotFound) {
+		return http.StatusNotFound
+	}
+	return http.StatusBadRequest
+}
+
+// rebase turns an edit made on the occurrence at occ into an edit of the series that starts at
+// old.StartAt: the series moves by as many days as the occurrence did.
+func (m *Module) rebase(in, old *store.ScheduleEvent, occ time.Time) {
+	if occ.IsZero() || in.StartAt.IsZero() || in.Repeat == store.RepeatNone || in.Repeat == "" {
+		return
+	}
+	dur := in.EndAt.Sub(in.StartAt)
+	from, to := m.startOfDay(occ), m.startOfDay(in.StartAt)
+	days := int(math.Round(to.Sub(from).Hours() / 24))
+	base := m.startOfDay(old.StartAt)
+	if in.Repeat == store.RepeatWeekly && len(in.RepeatDays) > 0 {
+		// The selected weekdays carry the move; start on the first of them.
+		days = 0
+		for i := 0; i < 7 && !slices.Contains(in.RepeatDays, store.ISOWeekday(base.AddDate(0, 0, i))); i++ {
+			days = i + 1
+		}
+	} else if days != 0 {
+		moved := make([]string, 0, len(in.ExDates))
+		for _, d := range in.ExDates {
+			if t, err := time.Parse(time.DateOnly, d); err == nil {
+				moved = append(moved, t.AddDate(0, 0, days).Format(time.DateOnly))
+			}
+		}
+		in.ExDates = moved
+	}
+	clock := in.StartAt.In(m.Loc)
+	y, mo, d := base.AddDate(0, 0, days).Date()
+	in.StartAt = time.Date(y, mo, d, clock.Hour(), clock.Minute(), clock.Second(), 0, m.Loc)
+	in.EndAt = in.StartAt.Add(dur)
+}
+
 func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
-	in, err := decodeEvent(w, r)
+	old, scope, date, occ, err := m.editTarget(r)
 	if err != nil {
+		httpx.WriteErr(w, eventErrStatus(err), err)
+		return
+	}
+	// Fields the client does not send keep their value.
+	in := *old
+	if err := decodeEvent(w, r, &in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
+	in.ExDates = old.ExDates
 	// Past events stay editable, but cannot be moved to (another) past day.
-	if !in.StartAt.IsZero() && m.pastDay(in.StartAt) {
-		old, err := m.st.GetScheduleEvent(chi.URLParam(r, "id"))
-		if err != nil {
-			httpx.WriteErr(w, http.StatusNotFound, err)
-			return
-		}
-		if !m.startOfDay(old.StartAt).Equal(m.startOfDay(in.StartAt)) {
-			httpx.WriteErr(w, http.StatusBadRequest, errPastDay)
-			return
-		}
+	was := old.StartAt
+	if !occ.IsZero() {
+		was = occ
 	}
-	e, err := m.st.UpdateScheduleEvent(chi.URLParam(r, "id"), in)
+	if !in.StartAt.IsZero() && m.pastDay(in.StartAt) && !m.startOfDay(was).Equal(m.startOfDay(in.StartAt)) {
+		httpx.WriteErr(w, http.StatusBadRequest, errPastDay)
+		return
+	}
+	var e *store.ScheduleEvent
+	switch scope {
+	case scopeOne:
+		e, err = m.st.SkipOccurrence(old.ID, date, &in)
+	case scopeFollowing:
+		e, err = m.st.SplitSeries(old.ID, date, m.startOfDay(occ), &in)
+	default:
+		m.rebase(&in, old, occ)
+		e, err = m.st.UpdateScheduleEvent(old.ID, in)
+	}
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
@@ -601,8 +723,19 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
-	if err := m.st.DeleteScheduleEvent(chi.URLParam(r, "id")); err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, err)
+	old, scope, date, occ, err := m.editTarget(r)
+	if err == nil {
+		switch scope {
+		case scopeOne:
+			_, err = m.st.SkipOccurrence(old.ID, date, nil)
+		case scopeFollowing:
+			_, err = m.st.SplitSeries(old.ID, date, m.startOfDay(occ), nil)
+		default:
+			err = m.st.DeleteScheduleEvent(old.ID)
+		}
+	}
+	if err != nil {
+		httpx.WriteErr(w, eventErrStatus(err), err)
 		return
 	}
 	m.changed("删除日程")

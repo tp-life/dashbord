@@ -15,6 +15,21 @@ export const REPEAT_LABEL: Record<Repeat, string> = {
   yearly: '每年',
 }
 
+const WEEKDAY_NAMES = ['一', '二', '三', '四', '五', '六', '日']
+
+/** "每 2 周的周一、三" — the rule of a repeating event or todo in words. */
+export function repeatText(r: { repeat: Repeat; repeat_interval?: number; repeat_days?: number[] }): string {
+  const n = r.repeat_interval || 1
+  const days = r.repeat === 'weekly' ? (r.repeat_days || []).map((d) => WEEKDAY_NAMES[d - 1]).join('、') : ''
+  const unit = { daily: '天', weekly: '周', monthly: '个月', yearly: '年' }[r.repeat as string]
+  const base = n > 1 && unit ? `每 ${n} ${unit}` : REPEAT_LABEL[r.repeat]
+  if (!days) return base
+  return n > 1 ? `${base}的周${days}` : `每周${days}`
+}
+
+/** Which occurrences of a repeating event a change applies to. */
+export type RepeatScope = 'one' | 'following' | 'all'
+
 export const NO_REMINDER = -1
 
 export const TODO_PRIORITY_LABEL = ['无', '低', '中', '高'] as const
@@ -31,6 +46,11 @@ export interface ScheduleEvent {
   remind_minutes: number
   repeat: Repeat
   repeat_until?: string | null
+  repeat_interval?: number
+  /** Weekly rules: ISO weekdays (1 = Monday); empty = the start's. */
+  repeat_days?: number[]
+  /** Set on an event that replaces one occurrence of a series. */
+  series_id?: string
   note_id: string
   /** Project the event belongs to ('' = none). */
   project_id: string
@@ -38,12 +58,14 @@ export interface ScheduleEvent {
   updated_at: string
 }
 
-export type EventInput = Omit<ScheduleEvent, 'id' | 'created_at' | 'updated_at'>
+export type EventInput = Omit<ScheduleEvent, 'id' | 'created_at' | 'updated_at' | 'series_id'>
 
 /** One expanded occurrence of an event (repeating events have many). */
 export interface Occurrence extends ScheduleEvent {
   start: string
   end: string
+  /** Repeating events: identifies this occurrence when editing just it. */
+  date?: string
   /** Set for personal todos, project tasks / milestones (edited in 项目), and 行情 dates. */
   source?: 'todo' | 'task' | 'milestone' | 'market' | 'plugin'
   ref?: string
@@ -94,6 +116,8 @@ export interface ScheduleTodo {
   remind_minutes: number
   repeat: Repeat
   repeat_until?: string | null
+  repeat_interval?: number
+  repeat_days?: number[]
   note_id: string
   project_id: string
   goal_id?: string
@@ -117,6 +141,8 @@ export interface TodoInput {
   remind_minutes: number
   repeat: Repeat
   repeat_until?: string | null
+  repeat_interval?: number
+  repeat_days?: number[]
   note_id: string
   project_id: string
   goal_id?: string
@@ -169,14 +195,20 @@ export function openOccurrence(o: Occurrence, openEvent: (o: Occurrence) => void
   else openEvent(o)
 }
 
+function scopeQuery(at?: { scope: RepeatScope; date?: string }): string {
+  return at?.date ? `?scope=${at.scope}&date=${at.date}` : ''
+}
+
 export const scheduleApi = {
   occurrences: (from: Date, to: Date) =>
     api<{ occurrences: Occurrence[] }>(`/api/schedule/occurrences?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`).then((r) => r.occurrences),
   upcoming: (days = 7) => api<{ occurrences: Occurrence[] }>(`/api/schedule/upcoming?days=${days}`).then((r) => r.occurrences),
-  get: (id: string) => api<ScheduleEvent>(`/api/schedule/events/${id}`),
+  /** The event at its current or next occurrence (the last known time when it is over). */
+  get: (id: string) => api<Occurrence>(`/api/schedule/events/${id}?occurrence=next`),
   create: (e: EventInput) => api<ScheduleEvent>('/api/schedule/events', { method: 'POST', body: JSON.stringify(e) }),
-  update: (id: string, e: EventInput) => api<ScheduleEvent>(`/api/schedule/events/${id}`, { method: 'PUT', body: JSON.stringify(e) }),
-  remove: (id: string) => api(`/api/schedule/events/${id}`, { method: 'DELETE' }),
+  /** For repeating events, `at` names the edited occurrence; e carries that occurrence's new time. */
+  update: (id: string, e: EventInput, at?: { scope: RepeatScope; date?: string }) => api<ScheduleEvent>(`/api/schedule/events/${id}${scopeQuery(at)}`, { method: 'PUT', body: JSON.stringify(e) }),
+  remove: (id: string, at?: { scope: RepeatScope; date?: string }) => api(`/api/schedule/events/${id}${scopeQuery(at)}`, { method: 'DELETE' }),
 }
 
 export const todoApi = {

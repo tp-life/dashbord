@@ -58,6 +58,9 @@ type ScheduleTodo struct {
 	RemindedAt    *time.Time `json:"-"`
 	Repeat        string     `json:"repeat"` // none|daily|weekdays|weekly|monthly|yearly
 	RepeatUntil   *time.Time `json:"repeat_until,omitempty"`
+	// RepeatInterval and RepeatDays work as on ScheduleEvent.
+	RepeatInterval int   `json:"repeat_interval"`
+	RepeatDays     []int `json:"repeat_days"`
 	// RepeatDay is the original day of month of a monthly/yearly rule when DueAt was clamped to a
 	// shorter month (due 02-28 of a "31st" rule); 0 = DueAt's own day.
 	RepeatDay int `json:"-"`
@@ -150,6 +153,12 @@ CREATE INDEX IF NOT EXISTS idx_todo_subtasks_todo ON schedule_todo_subtasks(todo
 		return err
 	}
 	if err := s.ensureColumn("schedule_todos", "repeat_day", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("schedule_todos", "repeat_interval", "INTEGER NOT NULL DEFAULT 1"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("schedule_todos", "repeat_days", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	if err := s.ensureColumn("schedule_todos", "repeat_from", "TEXT NOT NULL DEFAULT ''"); err != nil {
@@ -336,16 +345,17 @@ func (s *Store) SyncDeleteTodoList(id string) error {
 
 // ---------------------------------------------------------------- todos
 
-const todoCols = `id, COALESCE(list_id, ''), title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, reminded_at, repeat, repeat_until, COALESCE(note_id, ''), COALESCE(project_id, ''), COALESCE(goal_id, ''), sort_order, created_at, updated_at, repeat_day, repeat_from`
+const todoCols = `id, COALESCE(list_id, ''), title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, reminded_at, repeat, repeat_until, COALESCE(note_id, ''), COALESCE(project_id, ''), COALESCE(goal_id, ''), sort_order, created_at, updated_at, repeat_day, repeat_from, repeat_interval, repeat_days`
 
 func scanTodo(r rowScanner) (ScheduleTodo, error) {
 	var t ScheduleTodo
 	var doneAt, dueAt, remindedAt, repeatUntil sql.NullTime
-	var tagsJSON string
+	var tagsJSON, days string
 	err := r.Scan(
 		&t.ID, &t.ListID, &t.Title, &t.Description, &t.Done, &doneAt, &t.Priority,
 		&tagsJSON, &dueAt, &t.AllDay, &t.RemindMinutes, &remindedAt, &t.Repeat, &repeatUntil,
 		&t.NoteID, &t.ProjectID, &t.GoalID, &t.SortOrder, &t.CreatedAt, &t.UpdatedAt, &t.RepeatDay, &t.RepeatFrom,
+		&t.RepeatInterval, &days,
 	)
 	if err != nil {
 		return t, err
@@ -355,6 +365,7 @@ func scanTodo(r rowScanner) (ScheduleTodo, error) {
 	t.RemindedAt = sqlNullTime(remindedAt)
 	t.RepeatUntil = sqlNullTime(repeatUntil)
 	t.Tags = parseTagsJSON(tagsJSON)
+	t.RepeatDays = parseRepeatDays(days)
 	t.Subtasks = []TodoSubtask{}
 	return t, nil
 }
@@ -698,6 +709,9 @@ func (s *Store) validateTodo(t *ScheduleTodo, old *ScheduleTodo) error {
 	if t.Repeat == RepeatNone {
 		t.RepeatUntil = nil
 	}
+	if err := normalizeRepeat(t.Repeat, &t.RepeatInterval, &t.RepeatDays); err != nil {
+		return err
+	}
 	if t.DueAt == nil {
 		t.RemindMinutes = NoReminder
 		t.AllDay = true
@@ -762,11 +776,11 @@ func (s *Store) CreateScheduleTodo(t ScheduleTodo) (*ScheduleTodo, error) {
 	if t.Done {
 		doneAt = &now
 	}
-	_, err = tx.Exec(`INSERT INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err = tx.Exec(`INSERT INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at, repeat_interval, repeat_days)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, nullID(t.ListID), t.Title, t.Description, t.Done, timeArg(doneAt), t.Priority,
 		marshalTags(t.Tags), timeArg(t.DueAt), t.AllDay, t.RemindMinutes, t.Repeat, timeArg(t.RepeatUntil),
-		nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, t.SortOrder, now, now)
+		nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, t.SortOrder, now, now, t.RepeatInterval, formatRepeatDays(t.RepeatDays))
 	if err != nil {
 		return nil, err
 	}
@@ -820,10 +834,10 @@ func (s *Store) UpdateScheduleTodo(id string, t ScheduleTodo) (*ScheduleTodo, er
 	if t.SortOrder != 0 {
 		sortOrder = t.SortOrder
 	}
-	_, err = s.db.Exec(`UPDATE schedule_todos SET list_id=?, title=?, description=?, done=?, done_at=?, priority=?, tags_json=?, due_at=?, all_day=?, remind_minutes=?, reminded_at=?, repeat=?, repeat_until=?, note_id=?, project_id=?, goal_id=?, sort_order=?, repeat_day=?, updated_at=? WHERE id=?`,
+	_, err = s.db.Exec(`UPDATE schedule_todos SET list_id=?, title=?, description=?, done=?, done_at=?, priority=?, tags_json=?, due_at=?, all_day=?, remind_minutes=?, reminded_at=?, repeat=?, repeat_until=?, note_id=?, project_id=?, goal_id=?, sort_order=?, repeat_day=?, repeat_interval=?, repeat_days=?, updated_at=? WHERE id=?`,
 		nullID(t.ListID), t.Title, t.Description, t.Done, timeArg(doneAt), t.Priority,
 		marshalTags(t.Tags), timeArg(t.DueAt), t.AllDay, t.RemindMinutes, timeArg(reminded),
-		t.Repeat, timeArg(t.RepeatUntil), nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, sortOrder, repeatDay, now, id)
+		t.Repeat, timeArg(t.RepeatUntil), nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, sortOrder, repeatDay, t.RepeatInterval, formatRepeatDays(t.RepeatDays), now, id)
 	if err != nil {
 		return nil, err
 	}
@@ -835,9 +849,8 @@ func (s *Store) UpdateScheduleTodo(id string, t ScheduleTodo) (*ScheduleTodo, er
 // time and anchoring on base's weekday/day-of-month. If base is in the past, it advances until the
 // candidate is not earlier than today (for all-day todos) or strictly after now (for timed todos),
 // preventing overdue history buildup or spawning an already-overdue instance.
-// anchorDay is the rule's original day of month (0 = base's day), so a "31st" rule returns to the
-// 31st after a short month.
-func NextRepeatDue(base time.Time, allDay bool, repeat string, anchorDay int, now time.Time, loc *time.Location) (time.Time, bool) {
+// rule.AnchorDay makes a "31st" rule return to the 31st after a short month.
+func NextRepeatDue(base time.Time, allDay bool, rule RepeatRule, now time.Time, loc *time.Location) (time.Time, bool) {
 	if loc == nil {
 		loc = time.Local
 	}
@@ -845,6 +858,8 @@ func NextRepeatDue(base time.Time, allDay bool, repeat string, anchorDay int, no
 	nowLoc := now.In(loc)
 	today := todoStartOfDay(nowLoc, loc)
 
+	repeat, every, anchorDay := rule.Repeat, rule.Step(), rule.AnchorDay
+	byDay := repeat == RepeatWeekly && len(rule.Days) > 0
 	if anchorDay <= 0 || anchorDay > 31 {
 		anchorDay = s0.Day()
 	}
@@ -855,7 +870,7 @@ func NextRepeatDue(base time.Time, allDay bool, repeat string, anchorDay int, no
 	step := func(n int) (time.Time, bool) {
 		switch repeat {
 		case RepeatDaily:
-			return s0.AddDate(0, 0, n), true
+			return s0.AddDate(0, 0, n*every), true
 		case RepeatWeekdays:
 			t := s0.AddDate(0, 0, n)
 			if t.Weekday() == time.Saturday || t.Weekday() == time.Sunday {
@@ -863,9 +878,12 @@ func NextRepeatDue(base time.Time, allDay bool, repeat string, anchorDay int, no
 			}
 			return t, true
 		case RepeatWeekly:
-			return s0.AddDate(0, 0, 7*n), true
+			if byDay {
+				return rule.WeekdayStep(s0, n)
+			}
+			return s0.AddDate(0, 0, 7*n*every), true
 		case RepeatMonthly:
-			totalMonths := (s0.Year()*12 + int(s0.Month()) - 1) + n
+			totalMonths := (s0.Year()*12 + int(s0.Month()) - 1) + n*every
 			y := totalMonths / 12
 			m := time.Month(totalMonths%12 + 1)
 			day := anchorDay
@@ -874,7 +892,7 @@ func NextRepeatDue(base time.Time, allDay bool, repeat string, anchorDay int, no
 			}
 			return time.Date(y, m, day, s0.Hour(), s0.Minute(), s0.Second(), 0, loc), true
 		case RepeatYearly:
-			y := s0.Year() + n
+			y := s0.Year() + n*every
 			m := s0.Month()
 			day := anchorDay
 			if maxD := daysInMonth(y, m); day > maxD {
@@ -890,30 +908,25 @@ func NextRepeatDue(base time.Time, allDay bool, repeat string, anchorDay int, no
 	n0 := 1
 	if s0.Before(today) {
 		days := int(today.Sub(s0).Hours() / 24)
-		switch repeat {
-		case RepeatDaily, RepeatWeekdays:
-			if days > 2 {
-				n0 = days - 1
-			}
-		case RepeatWeekly:
-			if days/7 > 1 {
-				n0 = days / 7
-			}
-		case RepeatMonthly:
-			if days/31 > 1 {
-				n0 = days/31 - 1
-			}
-		case RepeatYearly:
-			if days/366 > 1 {
-				n0 = days/366 - 1
-			}
+		unit := 1 // days per step, rounded up
+		switch {
+		case repeat == RepeatWeekly && !byDay:
+			unit = 7
+		case repeat == RepeatMonthly:
+			unit = 31
+		case repeat == RepeatYearly:
+			unit = 366
 		}
+		if !byDay {
+			unit *= every
+		}
+		n0 = max(days/unit-1, 1)
 	}
 
 	for n, steps := n0, 0; steps < 20000; n, steps = n+1, steps+1 {
 		cand, ok := step(n)
 		if !ok {
-			if repeat == RepeatWeekdays {
+			if repeat == RepeatWeekdays || byDay {
 				continue
 			}
 			return time.Time{}, false
@@ -980,7 +993,7 @@ func (s *Store) ToggleScheduleTodo(id string, done bool, now time.Time, loc *tim
 		base = now.In(loc)
 	}
 
-	nextDue, hasNext := NextRepeatDue(base, old.AllDay, old.Repeat, old.RepeatDay, now, loc)
+	nextDue, hasNext := NextRepeatDue(base, old.AllDay, RepeatRule{Repeat: old.Repeat, Interval: old.RepeatInterval, Days: old.RepeatDays, AnchorDay: old.RepeatDay}, now, loc)
 	if hasNext && old.RepeatUntil != nil && nextDue.After(*old.RepeatUntil) {
 		hasNext = false
 	}
@@ -992,7 +1005,7 @@ func (s *Store) ToggleScheduleTodo(id string, done bool, now time.Time, loc *tim
 	defer func() { _ = tx.Rollback() }()
 
 	// 1. Atomically lock the original row as completed history (only if still open).
-	res, err := tx.Exec(`UPDATE schedule_todos SET done=1, done_at=?, repeat='none', repeat_until=NULL, updated_at=? WHERE id=? AND done=0`,
+	res, err := tx.Exec(`UPDATE schedule_todos SET done=1, done_at=?, repeat='none', repeat_until=NULL, repeat_interval=1, repeat_days='', updated_at=? WHERE id=? AND done=0`,
 		nowUTC, nowUTC, id)
 	if err != nil {
 		return nil, nil, err
@@ -1011,12 +1024,12 @@ func (s *Store) ToggleScheduleTodo(id string, done bool, now time.Time, loc *tim
 	if hasNext {
 		nextDueUTC := nextDue.UTC().Truncate(time.Second)
 		nextID = TodoRepeatNextID(id, nextDueUTC.Unix())
-		resNext, err := tx.Exec(`INSERT OR IGNORE INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, reminded_at, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at, repeat_day, repeat_from)
-VALUES (?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		resNext, err := tx.Exec(`INSERT OR IGNORE INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, reminded_at, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at, repeat_day, repeat_from, repeat_interval, repeat_days)
+VALUES (?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			nextID, nullID(old.ListID), old.Title, old.Description, old.Priority,
 			marshalTags(old.Tags), nextDueUTC, old.AllDay, old.RemindMinutes,
 			old.Repeat, timeArg(old.RepeatUntil), nullID(old.NoteID), nullID(old.ProjectID), old.GoalID,
-			old.SortOrder, old.CreatedAt.UTC(), nowUTC, clampedRepeatDay(old.Repeat, repeatAnchorDay(old.RepeatDay, base), nextDue), id)
+			old.SortOrder, old.CreatedAt.UTC(), nowUTC, clampedRepeatDay(old.Repeat, repeatAnchorDay(old.RepeatDay, base), nextDue), id, old.RepeatInterval, formatRepeatDays(old.RepeatDays))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1119,8 +1132,8 @@ func (s *Store) undoRepeatCompletion(cur *ScheduleTodo, nowUTC time.Time, loc *t
 	if _, err := tx.Exec(`DELETE FROM schedule_todos WHERE id=?`, next.ID); err != nil {
 		return nil, false, err
 	}
-	if _, err := tx.Exec(`UPDATE schedule_todos SET done=0, done_at=NULL, repeat=?, repeat_until=?, repeat_day=?, updated_at=? WHERE id=?`,
-		next.Repeat, timeArg(next.RepeatUntil), repeatDay, nowUTC, cur.ID); err != nil {
+	if _, err := tx.Exec(`UPDATE schedule_todos SET done=0, done_at=NULL, repeat=?, repeat_until=?, repeat_day=?, repeat_interval=?, repeat_days=?, updated_at=? WHERE id=?`,
+		next.Repeat, timeArg(next.RepeatUntil), repeatDay, next.RepeatInterval, formatRepeatDays(next.RepeatDays), nowUTC, cur.ID); err != nil {
 		return nil, false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1285,8 +1298,8 @@ func (s *Store) SyncUpsertScheduleTodo(t ScheduleTodo) error {
 	defer func() { _ = tx.Rollback() }()
 
 	_, err = tx.Exec(`
-		INSERT INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at, repeat_day, repeat_from)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO schedule_todos (id, list_id, title, description, done, done_at, priority, tags_json, due_at, all_day, remind_minutes, repeat, repeat_until, note_id, project_id, goal_id, sort_order, created_at, updated_at, repeat_day, repeat_from, repeat_interval, repeat_days)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			list_id=excluded.list_id, title=excluded.title, description=excluded.description,
 			done=excluded.done, done_at=excluded.done_at, priority=excluded.priority,
@@ -1295,10 +1308,11 @@ func (s *Store) SyncUpsertScheduleTodo(t ScheduleTodo) error {
 			reminded_at=CASE WHEN due_at IS NOT excluded.due_at OR remind_minutes != excluded.remind_minutes THEN NULL ELSE reminded_at END,
 			repeat=excluded.repeat, repeat_until=excluded.repeat_until,
 			note_id=excluded.note_id, project_id=excluded.project_id, goal_id=excluded.goal_id, sort_order=excluded.sort_order,
-			updated_at=excluded.updated_at, repeat_day=excluded.repeat_day, repeat_from=excluded.repeat_from
+			updated_at=excluded.updated_at, repeat_day=excluded.repeat_day, repeat_from=excluded.repeat_from,
+			repeat_interval=excluded.repeat_interval, repeat_days=excluded.repeat_days
 	`, t.ID, nullID(t.ListID), t.Title, t.Description, t.Done, timeArg(t.DoneAt), t.Priority,
 		marshalTags(t.Tags), timeArg(t.DueAt), t.AllDay, t.RemindMinutes, t.Repeat, timeArg(t.RepeatUntil),
-		nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, t.SortOrder, t.CreatedAt.UTC(), t.UpdatedAt.UTC(), t.RepeatDay, t.RepeatFrom)
+		nullID(t.NoteID), nullID(t.ProjectID), t.GoalID, t.SortOrder, t.CreatedAt.UTC(), t.UpdatedAt.UTC(), t.RepeatDay, t.RepeatFrom, max(t.RepeatInterval, 1), formatRepeatDays(t.RepeatDays))
 	if err != nil {
 		return err
 	}

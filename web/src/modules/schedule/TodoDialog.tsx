@@ -9,10 +9,8 @@ import { planApi, type Milestone } from '../projects/api'
 import {
   askNotificationPermission,
   NO_REMINDER,
-  REPEAT_LABEL,
   TODO_PRIORITY_LABEL,
   todoApi,
-  type Repeat,
   type ScheduleTodo,
   type TodoInput,
   type TodoList,
@@ -22,6 +20,7 @@ import {
 } from './api'
 import { addDays, fromInputs, toDateInput, toTimeInput } from './dates'
 import { REMIND_ALLDAY, REMIND_TIMED, remindOption } from './EventDialog'
+import { RepeatDetails, RepeatSelect, shiftDays, type RepeatForm } from './RepeatField'
 
 const PRIO_BTN: Record<number, string> = {
   0: 'border-hairline text-muted hover:text-ink',
@@ -32,7 +31,7 @@ const PRIO_BTN: Record<number, string> = {
 
 export const LIST_COLORS = ['#3b6cf6', '#10b981', '#8b5cf6', '#f59e0b', '#ef4444', '#ec4899', '#14b8a6', '#64748b']
 
-interface Form {
+interface Form extends RepeatForm {
   title: string
   description: string
   listId: string
@@ -42,8 +41,6 @@ interface Form {
   dueTime: string
   allDay: boolean
   remind: number
-  repeat: Repeat
-  until: string
   noteId: string
   projectId: string
   milestoneId: string
@@ -64,6 +61,8 @@ function toForm(t: Partial<ScheduleTodo | TodoInput>): Form {
     allDay,
     remind: t.remind_minutes ?? NO_REMINDER,
     repeat: t.repeat || 'none',
+    interval: t.repeat_interval || 1,
+    days: t.repeat_days || [],
     until: t.repeat_until ? toDateInput(new Date(t.repeat_until)) : '',
     noteId: t.note_id || '',
     projectId: t.project_id || '',
@@ -111,6 +110,7 @@ export function TodoDialog({
   const [err, setErr] = useState('')
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }))
+  const setDue = (v: string) => setForm((f) => ({ ...f, dueDate: v, days: shiftDays(f.days, fromInputs(f.dueDate), fromInputs(v)) }))
 
   useEffect(() => {
     notesApi.list().then(setNotes, () => setNotes([]))
@@ -244,6 +244,8 @@ export function TodoDialog({
         all_day: due ? form.allDay : true,
         remind_minutes: remind,
         repeat: form.repeat,
+        repeat_interval: form.interval || 1,
+        repeat_days: form.days,
         repeat_until: until ? until.toISOString() : null,
         note_id: form.noteId,
         project_id: form.projectId,
@@ -475,20 +477,20 @@ export function TodoDialog({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[12.5px] font-medium text-ink">截止日期（可选，留空为无日期）</span>
             <div className="flex items-center gap-1 text-[11.5px]">
-              <button type="button" className="ui-btn h-6 px-2 text-[11.5px]" onClick={() => set('dueDate', toDateInput(new Date()))}>
+              <button type="button" className="ui-btn h-6 px-2 text-[11.5px]" onClick={() => setDue(toDateInput(new Date()))}>
                 今天
               </button>
-              <button type="button" className="ui-btn h-6 px-2 text-[11.5px]" onClick={() => set('dueDate', toDateInput(addDays(new Date(), 1)))}>
+              <button type="button" className="ui-btn h-6 px-2 text-[11.5px]" onClick={() => setDue(toDateInput(addDays(new Date(), 1)))}>
                 明天
               </button>
-              <button type="button" className="ui-btn h-6 px-2 text-[11.5px]" onClick={() => set('dueDate', nextMondayDate())}>
+              <button type="button" className="ui-btn h-6 px-2 text-[11.5px]" onClick={() => setDue(nextMondayDate())}>
                 下周一
               </button>
               {form.dueDate && (
                 <button
                   type="button"
                   className="ui-btn h-6 px-2 text-[11.5px] text-muted"
-                  onClick={() => setForm((f) => ({ ...f, dueDate: '', remind: NO_REMINDER, repeat: 'none', until: '' }))}
+                  onClick={() => setForm((f) => ({ ...f, dueDate: '', remind: NO_REMINDER, repeat: 'none', interval: 1, days: [], until: '' }))}
                 >
                   清除
                 </button>
@@ -496,7 +498,7 @@ export function TodoDialog({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <input type="date" value={form.dueDate} onChange={(e) => set('dueDate', e.target.value)} className="ui-input w-full sm:w-44" />
+            <input type="date" value={form.dueDate} onChange={(e) => setDue(e.target.value)} className="ui-input w-full sm:w-44" />
             {form.dueDate && (
               <>
                 <div className="flex items-center gap-2">
@@ -523,22 +525,17 @@ export function TodoDialog({
                 </select>
               </Field>
               {!asProjectTask && (
-                <Field label="重复">
-                  <select value={form.repeat} onChange={(e) => set('repeat', e.target.value as Repeat)} className="ui-select">
-                    {(Object.keys(REPEAT_LABEL) as Repeat[]).map((r) => (
-                      <option key={r} value={r}>
-                        {REPEAT_LABEL[r]}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
+                <RepeatSelect value={form} onChange={(p) => setForm((f) => ({ ...f, ...p }))} />
               )}
             </div>
           )}
-          {!asProjectTask && form.dueDate && form.repeat !== 'none' && (
-            <Field label="重复截止（可选）" hint="勾选完成时自动生成下一周期待办，直到此日期为止">
-              <input type="date" value={form.until} min={form.dueDate} onChange={(e) => set('until', e.target.value)} className="ui-input w-full sm:w-44" />
-            </Field>
+          {!asProjectTask && form.dueDate && (
+            <RepeatDetails
+              value={form}
+              start={form.dueDate}
+              untilHint="勾选完成时自动生成下一周期待办，直到此日期为止"
+              onChange={(p) => setForm((f) => ({ ...f, ...p }))}
+            />
           )}
         </div>
 

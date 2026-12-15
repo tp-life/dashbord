@@ -71,7 +71,7 @@ import { WarningEditorModal } from '../warnings/WarningsUI'
 import { warningsApi } from '../warnings/api'
 import { BlockHandle } from './BlockHandle'
 import { isSingleUrl, MOD_LABEL, NoteShortcuts } from './shortcuts'
-import { REPEAT_LABEL, scheduleApi } from '../schedule/api'
+import { repeatText, scheduleApi } from '../schedule/api'
 import { fmtDay, isPastDay, PAST_DAY_MSG } from '../schedule/dates'
 import { parseQuick } from '../schedule/quickParse'
 import { quickToInput, whenLabel } from '../schedule/QuickAdd'
@@ -380,7 +380,7 @@ function atMenuItems(
         title: `创建日程：${parsed.title}`,
         hint: past
           ? PAST_DAY_MSG
-          : `${whenLabel(parsed.start, parsed.end, parsed.allDay)}${parsed.repeat !== 'none' ? ' · ' + REPEAT_LABEL[parsed.repeat] : ''}`,
+          : `${whenLabel(parsed.start, parsed.end, parsed.allDay)}${parsed.repeat !== 'none' ? ' · ' + repeatText({ repeat: parsed.repeat, repeat_interval: parsed.repeatInterval, repeat_days: parsed.repeatDays }) : ''}`,
         badge: past ? undefined : '回车创建',
         icon: CalendarPlus,
         keywords: '',

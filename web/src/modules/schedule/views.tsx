@@ -4,7 +4,7 @@ import { Dialog } from '../../ui/forms'
 import { EmptyState } from '../../ui/kit'
 import { projectColor } from '../projects/visual'
 import { openNote } from '../notes/api'
-import { REPEAT_LABEL, type Occurrence } from './api'
+import { repeatText, type Occurrence } from './api'
 import { addDays, fmtDay, fmtTime, sameDay, startOfDay, startOfMonth, startOfWeek, WEEKDAY, isPastDay } from './dates'
 
 export interface ViewProps {
@@ -472,7 +472,7 @@ export function OccurrenceRow({ o, onOpen, onToggleTodo, showDay }: { o: Occurre
           {o.repeat !== 'none' && (
             <span className="inline-flex items-center gap-1">
               <Repeat2 className="h-3 w-3" />
-              {REPEAT_LABEL[o.repeat]}
+              {repeatText(o)}
             </span>
           )}
           {o.remind_minutes >= 0 && (

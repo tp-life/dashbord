@@ -1,0 +1,133 @@
+package adapters_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"dashbord/internal/store"
+	"dashbord/internal/syncer"
+	"dashbord/internal/syncer/adapters"
+)
+
+func runSync(t *testing.T, devs ...*testDevice) {
+	t.Helper()
+	for _, d := range devs {
+		if _, err := d.eng.RunSync(context.Background(), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// New recurrence fields must not change the payload (and hash) of events and todos not using them,
+// or every device would re-upload everything after the upgrade.
+func TestScheduleDefaultsKeepOldPayload(t *testing.T) {
+	dev := newTestDevice(t, syncer.NewMemoryBackend(), "A", store.SyncModules{Schedule: true})
+	at := time.Date(2030, 6, 3, 9, 0, 0, 0, time.UTC)
+	if _, err := dev.st.CreateScheduleEvent(store.ScheduleEvent{Title: "e", StartAt: at, EndAt: at, Repeat: store.RepeatWeekly}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dev.st.CreateScheduleTodo(store.ScheduleTodo{Title: "t", DueAt: &at, Repeat: store.RepeatMonthly}); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := adapters.NewScheduleAdapter(dev.st).ExportAll(context.Background(), syncer.ExportOpts{})
+	if err != nil || len(recs) != 2 {
+		t.Fatal(err, len(recs))
+	}
+	for _, r := range recs {
+		for _, k := range []string{"repeat_interval", "repeat_days", "repeat_day\"", "repeat_from", "exdates", "series_id", "occurrence_date"} {
+			if strings.Contains(string(r.Payload), k) {
+				t.Errorf("%s payload contains %s: %s", r.EntityType, k, r.Payload)
+			}
+		}
+	}
+}
+
+func TestSeriesEditsSyncAndMerge(t *testing.T) {
+	ctx := context.Background()
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Schedule: true}
+	a, b := newTestDevice(t, be, "A", mods), newTestDevice(t, be, "B", mods)
+	at := time.Date(2030, 6, 3, 9, 0, 0, 0, time.UTC)
+	e, err := a.st.CreateScheduleEvent(store.ScheduleEvent{Title: "站会", StartAt: at, EndAt: at.Add(time.Hour), Repeat: store.RepeatWeekly, RepeatInterval: 2, RepeatDays: []int{1, 3}, RemindMinutes: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSync(t, a, b)
+	if got, _ := b.st.GetScheduleEvent(e.ID); got == nil || got.RepeatInterval != 2 || len(got.RepeatDays) != 2 {
+		t.Fatalf("rule not synced: %+v", got)
+	}
+
+	// Offline: A skips one date and renames nothing; B skips another and both replace the same third.
+	if _, err := a.st.SkipOccurrence(e.ID, "2030-06-05", nil); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(15 * time.Millisecond)
+	if _, err := b.st.SkipOccurrence(e.ID, "2030-06-17", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []*testDevice{a, b} {
+		r := *e
+		r.Title, r.StartAt, r.EndAt = "改期", at.AddDate(0, 0, 17), at.AddDate(0, 0, 17)
+		if _, err := d.st.SkipOccurrence(e.ID, "2030-06-19", &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runSync(t, a, b, a, b)
+	for _, d := range []*testDevice{a, b} {
+		got, err := d.st.GetScheduleEvent(e.ID)
+		if err != nil || strings.Join(got.ExDates, " ") != "2030-06-05 2030-06-17 2030-06-19" {
+			t.Fatalf("skipped dates not merged: %v %+v", err, got)
+		}
+		if l, _ := d.st.ListScheduleEvents(); len(l) != 2 {
+			t.Fatalf("want series + one replacement, got %d", len(l))
+		}
+		if c, _ := d.st.ListSyncConflicts(true); len(c) != 0 {
+			t.Fatalf("unexpected conflicts: %+v", c)
+		}
+	}
+	be.ResetStats()
+	runSync(t, a, b)
+	if be.UploadedBytes != 0 {
+		t.Fatalf("ping-pong: %d bytes", be.UploadedBytes)
+	}
+
+	// Splitting moves the replacement to the new series, on both devices.
+	next := *e
+	next.Title, next.StartAt, next.EndAt = "新站会", at.AddDate(0, 0, 14), at.AddDate(0, 0, 14)
+	ns, err := a.st.SplitSeries(e.ID, "2030-06-17", time.Date(2030, 6, 17, 0, 0, 0, 0, time.UTC), &next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSync(t, a, b)
+	if l, _ := b.st.ListSeriesEvents(ns.ID); len(l) != 1 || l[0].OccurrenceDate != "2030-06-19" {
+		t.Fatalf("replacement not moved: %+v", l)
+	}
+	if got, _ := b.st.GetScheduleEvent(e.ID); got.RepeatUntil == nil || len(got.ExDates) != 1 {
+		t.Fatalf("old series not ended: %+v", got)
+	}
+
+	// Snapshot round trip restores rule, skips and links.
+	ad := adapters.NewScheduleAdapter(a.st)
+	recs, _ := ad.ExportAll(ctx, syncer.ExportOpts{})
+	if err := a.st.DeleteScheduleEvent(ns.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ad.RestoreSnapshot(ctx, recs, syncer.ApplyOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := ad.ExportAll(ctx, syncer.ExportOpts{})
+	if len(again) != len(recs) {
+		t.Fatalf("restored %d of %d", len(again), len(recs))
+	}
+	want := map[string]string{}
+	for _, r := range recs {
+		want[r.EntityID] = r.Hash
+	}
+	for _, r := range again {
+		if want[r.EntityID] != r.Hash {
+			t.Fatalf("%s differs after restore: %s", r.EntityID, r.Payload)
+		}
+	}
+}

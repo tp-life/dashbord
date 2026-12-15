@@ -12,6 +12,10 @@ export interface QuickEvent {
   end: Date
   allDay: boolean
   repeat: Repeat
+  repeatInterval?: number
+  repeatDays?: number[]
+  /** The repeat phrase names its own day (每周一, 每月 5 号). */
+  anchored?: boolean
   remind: number
   /** Phrases that were recognised (for the preview). */
   matched: string[]
@@ -35,6 +39,30 @@ const NUM = '(\\d{1,2}|[一二两三四五六七八九十]{1,3})'
 const PERIOD = '(凌晨|早上|早晨|清晨|上午|中午|午后|下午|傍晚|晚上|夜里|夜间|今晚|明早|明晚)'
 const WD = '([一二三四五六日天1-7])'
 const WD_INDEX: Record<string, number> = { 日: 0, 天: 0, '7': 0, 一: 1, '1': 1, 二: 2, '2': 2, 三: 3, '3': 3, 四: 4, '4': 4, 五: 5, '5': 5, 六: 6, '6': 6 }
+// Weekday lists: 每周一三五 / 每周一、三 / 每周一到周五. A run of weekdays without separators only counts
+// when nothing else can start there, so 每周一三方会议 and 每周五日报 keep their titles.
+const WDC = '[一二三四五六日天]'
+const NOT_TIME = '(?!次|\\s*(?:十[一二三四五六七八九]?)?\\s*[点时个月号:：])'
+const RUN_END = `(?=\\s|\\d|的|$|${PERIOD}|[一二两三四五六七八九十]{1,3}\\s*[点时])`
+const WD_TAIL = `(?:\\s*(?:到|至|-|~|～)\\s*(?:周|星期|礼拜)?${WDC}${NOT_TIME}|(?:\\s*(?:[、和及/]|[,，]\\s*(?:周|星期|礼拜))\\s*(?:周|星期|礼拜)?${WDC}${NOT_TIME})+|(?:${WDC}${NOT_TIME}){2,6}(?![报程常志记])|${WDC}${NOT_TIME}${RUN_END})?`
+const UNITS: Record<string, Repeat> = { 天: 'daily', 日: 'daily', 周: 'weekly', 星期: 'weekly', 礼拜: 'weekly', 月: 'monthly', 年: 'yearly' }
+
+/** ISO weekdays (1 = Monday … 7) named by a phrase matched with WD_TAIL. */
+function weekdaysIn(first: string, tail: string): number[] {
+  const iso = (c: string) => WD_INDEX[c] || 7
+  const rest = [...tail].filter((c) => WDC.includes(c) && c !== '[' && c !== ']').map(iso)
+  const a = iso(first)
+  if (/到|至|-|~|～/.test(tail) && rest.length === 1) {
+    const out: number[] = []
+    for (let d = a; ; d = (d % 7) + 1) {
+      out.push(d)
+      if (d === rest[0]) break
+    }
+    return out.sort((x, y) => x - y)
+  }
+  return [...new Set([a, ...rest])].sort((x, y) => x - y)
+}
+
 const PERIOD_DEFAULT_HOUR: Record<string, number> = { 凌晨: 5, 早上: 8, 早晨: 8, 清晨: 7, 明早: 8, 上午: 9, 中午: 12, 午后: 14, 下午: 15, 傍晚: 18, 晚上: 20, 今晚: 20, 明晚: 20, 夜里: 22, 夜间: 22 }
 
 function applyPeriod(h: number, period: string | undefined): number {
@@ -97,12 +125,29 @@ export function parseQuick(input: string, now: Date = new Date()): QuickEvent | 
 
   // ---- repeat
   let repeat: Repeat = 'none'
-  let repeatWeekday: number | null = null
+  let repeatInterval = 1
+  let weekdays: number[] = []
   let repeatMonthDay: number | null = null
-  if (take(/每个?工作日|工作日每天/)) repeat = 'weekdays'
-  else if ((m = take(new RegExp(`每个?(?:周|星期|礼拜)${WD}?`)))) {
+  const everyN = take(
+    new RegExp(`每(隔)?\\s*(\\d{1,2}|[一二两三四五六七八九十]{1,3})(?:\\s*(天|日|周|星期|礼拜|年)|\\s*个\\s*(星期|礼拜|月))(?:一次)?(?:\\s*的?\\s*(?:周|星期|礼拜)(${WDC})${NOT_TIME}(${WD_TAIL}))?`),
+  )
+  const alternate = !everyN && take(new RegExp(`(?:每[双隔](周|天|月)(?!后|末)|(?<=\\s)[双隔](周|天|月)(?=\\s|的|周|星期|礼拜))(?:一次)?(?:\\s*的?\\s*(?:周|星期|礼拜)(${WDC})${NOT_TIME}(${WD_TAIL}))?`))
+  if (everyN) {
+    repeat = UNITS[everyN[3] || everyN[4]]
+    repeatInterval = Math.min(99, Math.max(1, cnNum(everyN[2]) + (everyN[1] ? 1 : 0)))
+    if (repeat === 'weekly' && everyN[5]) weekdays = weekdaysIn(everyN[5], everyN[6] || '')
+  } else if (alternate) {
+    repeat = UNITS[alternate[1] || alternate[2]]
+    repeatInterval = 2
+    if (repeat === 'weekly' && alternate[3]) weekdays = weekdaysIn(alternate[3], alternate[4] || '')
+  } else if (take(/每个?工作日|工作日每天/)) repeat = 'weekdays'
+  else if (take(/每个?周末/)) {
     repeat = 'weekly'
-    if (m[1]) repeatWeekday = WD_INDEX[m[1]]
+    weekdays = [6, 7]
+  }
+  else if ((m = take(new RegExp(`每个?(?:周|星期|礼拜)(?:一次|(${WDC})(?!次)(${WD_TAIL})|([1-7])(?![\\d:：点]))?`)))) {
+    repeat = 'weekly'
+    if (m[1] || m[4]) weekdays = weekdaysIn(m[1] || m[4], m[2] || '')
   } else if (take(/每(天|日|晚|早)/)) repeat = 'daily'
   else if ((m = take(/每个?月\s*(\d{1,2}|[一二三四五六七八九十]{1,3})?\s*[号日]?/))) {
     repeat = 'monthly'
@@ -167,7 +212,9 @@ export function parseQuick(input: string, now: Date = new Date()): QuickEvent | 
   if (!startT && period) startT = { h: PERIOD_DEFAULT_HOUR[period] ?? 9, m: 0, period }
 
   // ---- repeat anchors
-  if (!date && repeatWeekday !== null) date = nextWeekday(today, repeatWeekday)
+  const nextOf = (from: Date) => new Date(Math.min(...weekdays.map((d) => nextWeekday(from, d % 7).getTime())))
+  const anchored = weekdays.length > 0 || repeatMonthDay !== null
+  if (!date && weekdays.length) date = nextOf(today)
   if (!date && repeatMonthDay !== null) {
     date = new Date(now.getFullYear(), now.getMonth(), repeatMonthDay)
     if (date < today) date.setMonth(date.getMonth() + 1)
@@ -183,7 +230,10 @@ export function parseQuick(input: string, now: Date = new Date()): QuickEvent | 
     start.setHours(startT.h, startT.m, 0, 0)
     // A bare time that has already passed today means tomorrow (for weekly anchors, next week).
     if (!explicitDate && start <= now) start.setDate(start.getDate() + 1)
-    else if (explicitDate && repeatWeekday !== null && start <= now) start.setDate(start.getDate() + 7)
+    else if (explicitDate && weekdays.length && start <= now) {
+      const d = nextOf(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1))
+      start.setFullYear(d.getFullYear(), d.getMonth(), d.getDate())
+    }
   }
   let end: Date
   if (allDay) {
@@ -198,7 +248,7 @@ export function parseQuick(input: string, now: Date = new Date()): QuickEvent | 
     end = new Date(start.getTime() + (duration ?? 60) * 60000)
   }
   if (remind === null) remind = allDay ? -1 : 10
-  return { title, start, end, allDay, repeat, remind, matched }
+  return { title, start, end, allDay, repeat, repeatInterval, repeatDays: weekdays.length > 1 ? weekdays : [], anchored, remind, matched }
 }
 
 // ---------------------------------------------------------------- quick todo parser
@@ -208,6 +258,8 @@ export interface QuickTodo {
   due: Date | null
   allDay: boolean
   repeat: Repeat
+  repeatInterval?: number
+  repeatDays?: number[]
   remind: number
   priority: number // 0..3
   listId: string
@@ -278,11 +330,8 @@ export function parseQuickTodo(input: string, lists: { id: string; name: string 
   const ev = parseQuick(remaining, now)
   if (!ev) return null
 
-  const hasTimeOrDatePhrase = ev.matched.some((ph) => !/^(提前|不|到点|准时|按时|每)/.test(ph) && !DURATION_PHRASE_RE.test(ph))
-  const hasRepeatAnchor =
-    ev.repeat !== 'none' &&
-    ev.matched.some((ph) => /每个?(?:周|星期|礼拜)[一二三四五六日天1-7]|每个?月\s*(\d{1,2}|[一二三四五六七八九十]{1,3})/.test(ph))
-  const hasDate = hasTimeOrDatePhrase || hasRepeatAnchor
+  const hasTimeOrDatePhrase = ev.matched.some((ph) => !/^(提前|不|到点|准时|按时|每|隔|双)/.test(ph) && !DURATION_PHRASE_RE.test(ph))
+  const hasDate = hasTimeOrDatePhrase || !!ev.anchored
 
   let due: Date | null = hasDate ? ev.start : null
   const allDay = hasDate ? ev.allDay : true
@@ -310,6 +359,8 @@ export function parseQuickTodo(input: string, lists: { id: string; name: string 
     due,
     allDay,
     repeat: ev.repeat,
+    repeatInterval: ev.repeatInterval,
+    repeatDays: ev.repeatDays,
     remind,
     priority,
     listId,
