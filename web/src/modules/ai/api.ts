@@ -13,7 +13,7 @@ export interface AISettings {
   asr_base_url?: string
   asr_model?: string
   has_asr_key?: boolean
-  /** Optional text-to-speech for 听书 (OpenAI-compatible /audio/speech); '' = browser voices. */
+  /** Optional text-to-speech for 听书 (OpenAI-compatible /audio/speech, or the Gemini API); '' = browser voices. */
   tts_base_url?: string
   tts_model?: string
   tts_voice?: string
@@ -39,6 +39,25 @@ export const TTS_PRESETS: { id: string; label: string; base: string; model: stri
       { id: 'shimmer', label: 'shimmer · 轻柔' },
     ],
     note: 'gpt-4o-mini-tts 会按下面的「朗读风格」调整语气，最像真人；中英文都能读。',
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini',
+    base: 'https://generativelanguage.googleapis.com/v1beta',
+    model: 'gemini-3.8-flash-lite-tts',
+    voices: [
+      { id: 'Kore', label: 'Kore · 坚定清晰' },
+      { id: 'Aoede', label: 'Aoede · 轻快自然' },
+      { id: 'Leda', label: 'Leda · 年轻柔和' },
+      { id: 'Callirrhoe', label: 'Callirrhoe · 从容' },
+      { id: 'Sulafat', label: 'Sulafat · 温暖' },
+      { id: 'Achernar', label: 'Achernar · 轻柔' },
+      { id: 'Charon', label: 'Charon · 知性男声' },
+      { id: 'Puck', label: 'Puck · 活泼男声' },
+      { id: 'Orus', label: 'Orus · 沉稳男声' },
+      { id: 'Iapetus', label: 'Iapetus · 清晰男声' },
+    ],
+    note: 'Gemini 原生语音模型（gemini-3.8-flash-lite-tts），按下面的「朗读风格」调整语气；需要 Google AI Studio 的 API Key，国内网络可开启代理。',
   },
   {
     id: 'siliconflow',
