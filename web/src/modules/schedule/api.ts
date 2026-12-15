@@ -3,6 +3,7 @@ import { pageNotificationsEnabled } from '../../shell/desktop'
 import { openLink } from '../../shell/live'
 import { openMarketDetail } from '../market/api'
 import type { Task } from '../projects/api'
+import { allDayRemindTime } from './settings'
 
 export type Repeat = 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly'
 
@@ -267,7 +268,8 @@ export const todoApi = {
 
 export function reminderLabel(min: number, allDay = false): string {
   if (min < 0) return '不提醒'
-  if (min === 0) return allDay ? '当天 0 点提醒' : '开始时提醒'
+  if (allDay && min % 1440 === 0) return `${min ? `提前 ${min / 1440} 天` : '当天'} ${allDayRemindTime()} 提醒`
+  if (min === 0) return '开始时提醒'
   if (min % 1440 === 0) return `提前 ${min / 1440} 天提醒`
   if (min % 60 === 0) return `提前 ${min / 60} 小时提醒`
   return `提前 ${min} 分钟提醒`

@@ -104,6 +104,9 @@ CREATE INDEX IF NOT EXISTS idx_schedule_start ON schedule_events(start_at);
 	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_schedule_series ON schedule_events(series_id)`); err != nil {
 		return err
 	}
+	if err := s.migrateScheduleSnoozes(); err != nil {
+		return err
+	}
 	return s.migrateScheduleTodos()
 }
 

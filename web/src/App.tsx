@@ -107,6 +107,7 @@ interface ToastItem {
   link?: UiLink
   actionLabel?: string
   onClick?: () => void
+  buttons?: NotifyOptions['buttons']
 }
 
 const TOAST_MS = 4500
@@ -548,10 +549,10 @@ export default function App() {
       const o: NotifyOptions = typeof opts === 'boolean' ? { isError: opts } : opts || {}
       const isError = Boolean(o.isError)
       const id = toastSeqRef.current++
-      const duration = toastDuration(msg, isError)
+      const duration = o.duration ?? toastDuration(msg, isError)
       setToasts((prev) => [
         ...prev.filter((t) => !t.leaving).slice(-3),
-        { id, msg, isError, duration, link: o.link, actionLabel: o.actionLabel, onClick: o.onClick },
+        { id, msg, isError, duration, link: o.link, actionLabel: o.actionLabel, onClick: o.onClick, buttons: o.buttons },
       ])
       armToast(id, duration)
     },
@@ -903,6 +904,25 @@ export default function App() {
                         {t.actionLabel || '前往查看'}
                         <ArrowUpRight className="h-3 w-3" />
                       </span>
+                    )}
+                    {t.buttons && (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {t.buttons.map((b) => (
+                          <button
+                            key={b.label}
+                            type="button"
+                            className="ui-btn ui-btn-sm"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              dismissToast(t.id)
+                              b.onClick()
+                            }}
+                            onKeyDown={(e) => e.stopPropagation()}
+                          >
+                            {b.label}
+                          </button>
+                        ))}
+                      </div>
                     )}
                   </div>
                   <button

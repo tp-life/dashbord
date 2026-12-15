@@ -67,23 +67,23 @@ func TestDueReminder(t *testing.T) {
 	e := ev(store.RepeatDaily, day(2026, 12, 1, 10, 0), time.Hour)
 	e.RemindMinutes = 10
 	// reminder time 09:50; checking (09:49, 09:50] fires
-	occ, ok := DueReminder(e, day(2026, 12, 2, 9, 49), day(2026, 12, 2, 9, 50), shanghai)
+	occ, ok := DueReminder(e, day(2026, 12, 2, 9, 49), day(2026, 12, 2, 9, 50), shanghai, 0)
 	if !ok || !occ.Equal(day(2026, 12, 2, 10, 0)) {
 		t.Fatalf("expected reminder for 12-02 10:00, got %v %v", occ, ok)
 	}
 	// already reminded
 	e.RemindedAt = &occ
-	if _, ok := DueReminder(e, day(2026, 12, 2, 9, 49), day(2026, 12, 2, 9, 50), shanghai); ok {
+	if _, ok := DueReminder(e, day(2026, 12, 2, 9, 49), day(2026, 12, 2, 9, 50), shanghai, 0); ok {
 		t.Fatal("reminder must not fire twice")
 	}
 	// not yet due
 	e.RemindedAt = nil
-	if _, ok := DueReminder(e, day(2026, 12, 2, 9, 40), day(2026, 12, 2, 9, 49), shanghai); ok {
+	if _, ok := DueReminder(e, day(2026, 12, 2, 9, 40), day(2026, 12, 2, 9, 49), shanghai, 0); ok {
 		t.Fatal("reminder fired early")
 	}
 	// disabled
 	e.RemindMinutes = store.NoReminder
-	if _, ok := DueReminder(e, day(2026, 12, 2, 9, 49), day(2026, 12, 2, 9, 50), shanghai); ok {
+	if _, ok := DueReminder(e, day(2026, 12, 2, 9, 49), day(2026, 12, 2, 9, 50), shanghai, 0); ok {
 		t.Fatal("disabled reminder fired")
 	}
 }

@@ -20,6 +20,7 @@ import {
 } from './api'
 import { addDays, fromInputs, toDateInput, toTimeInput } from './dates'
 import { REMIND_ALLDAY, REMIND_TIMED, remindOption } from './EventDialog'
+import { useScheduleSettings } from './settings'
 import { RepeatDetails, RepeatSelect, shiftDays, type RepeatForm } from './RepeatField'
 
 const PRIO_BTN: Record<number, string> = {
@@ -108,6 +109,7 @@ export function TodoDialog({
   const [goals, setGoals] = useState<Goal[]>([])
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  useScheduleSettings() // the reminder labels show its time
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }))
   const setDue = (v: string) => setForm((f) => ({ ...f, dueDate: v, days: shiftDays(f.days, fromInputs(f.dueDate), fromInputs(v)) }))

@@ -127,7 +127,7 @@ func (m *Module) todoOccurrences(from, to time.Time) []Occurrence {
 	return out
 }
 
-func (m *Module) checkTodoReminders(since, now time.Time) []dueReminder {
+func (m *Module) checkTodoReminders(since, now time.Time, allDayAt time.Duration) []dueReminder {
 	var out []dueReminder
 	todos, err := m.st.ListDatedScheduleTodos()
 	if err != nil {
@@ -150,15 +150,15 @@ func (m *Module) checkTodoReminders(since, now time.Time) []dueReminder {
 			RemindedAt:    t.RemindedAt,
 			CreatedAt:     t.CreatedAt,
 		}
-		occ, ok := DueReminder(&ev, since, now, m.Loc)
-		if !ok || createdAfterReminder(&ev, occ, now) {
+		occ, ok := DueReminder(&ev, since, now, m.Loc, allDayAt)
+		if !ok || createdAfterReminder(&ev, occ, now, allDayAt) {
 			continue
 		}
 		if err := m.st.SetTodoReminded(t.ID, occ); err != nil {
 			log.Printf("[schedule] 记录待办提醒失败: %v", err)
 			continue
 		}
-		out = append(out, dueReminder{at: reminderTime(&ev, occ), ev: events.Event{
+		out = append(out, dueReminder{at: reminderTime(&ev, occ, allDayAt), ev: events.Event{
 			Type:     events.TypeScheduleReminder,
 			Source:   m.ID(),
 			Severity: events.SeverityInfo,

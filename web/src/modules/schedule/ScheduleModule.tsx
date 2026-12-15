@@ -54,6 +54,7 @@ import { GoalsView } from './GoalsView'
 import { TodayPlanView } from './TodayPlanView'
 import { TodosView, type TodoScope } from './TodosView'
 import { useDayChange, useToday } from './useToday'
+import { canSnooze, SNOOZE_CHOICES, snoozeReminder } from './snooze'
 import { AgendaView, KIND_COLOR, KIND_LABEL, kindOf, MonthView, WeekView, type ViewProps } from './views'
 
 export type ScheduleTab = 'today' | 'goals' | 'todos' | 'agenda' | 'week' | 'month'
@@ -817,7 +818,12 @@ export function ScheduleReminders() {
     if (m.type !== 'schedule.reminder' || !m.activity) return
     const a = m.activity
     const link = a.link || { module: 'schedule', tab: 'agenda' }
-    notify(`${a.title}${a.detail ? ' · ' + a.detail : ''}`, { link, actionLabel: link.tab === 'todos' ? '查看待办' : '查看日程' })
+    notify(`${a.title}${a.detail ? ' · ' + a.detail : ''}`, {
+      link,
+      actionLabel: link.tab === 'todos' ? '查看待办' : '查看日程',
+      duration: 20000,
+      buttons: canSnooze(a) ? SNOOZE_CHOICES.map((c) => ({ label: c.label, onClick: () => void snoozeReminder(a, c.id, notify) })) : undefined,
+    })
     try {
       // In the desktop app the shell raises the system notification (also while the window is hidden).
       if (pageNotificationsEnabled() && 'Notification' in window && Notification.permission === 'granted') {

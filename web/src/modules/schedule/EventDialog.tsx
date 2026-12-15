@@ -8,13 +8,16 @@ import { askNotificationPermission, NO_REMINDER, repeatText, scheduleApi, type E
 import { addDays, fromInputs, toDateInput, toTimeInput, isPastDay, PAST_DAY_MSG, sameDay } from './dates'
 import { RepeatDetails, RepeatSelect, shiftDays, type RepeatForm } from './RepeatField'
 import { RepeatScopeDialog } from './RepeatScopeDialog'
+import { allDayRemindTime, useScheduleSettings } from './settings'
 
 export const REMIND_TIMED = [NO_REMINDER, 0, 5, 10, 15, 30, 60, 120, 1440]
 export const REMIND_ALLDAY = [NO_REMINDER, 0, 1440, 2880, 10080]
 
+/** For all-day items the label contains the time from 设置 › 日程 (see allDayRemindTime). */
 export function remindOption(min: number, allDay: boolean): string {
   if (min < 0) return '不提醒'
-  if (min === 0) return allDay ? '当天 0 点' : '开始时'
+  if (allDay && min % 1440 === 0) return `${min ? `提前 ${min / 1440} 天` : '当天'} · ${allDayRemindTime()}`
+  if (min === 0) return '开始时'
   if (min % 1440 === 0) return `提前 ${min / 1440} 天`
   if (min % 60 === 0) return `提前 ${min / 60} 小时`
   return `提前 ${min} 分钟`
@@ -198,6 +201,7 @@ export function EventDialog({ event: stored, initial, onClose, onSaved }: { even
     }
   }
 
+  useScheduleSettings() // the option labels show its time
   const remindOptions = form.allDay ? REMIND_ALLDAY : REMIND_TIMED
   const linked = notes?.find((n) => n.id === form.noteId)
 

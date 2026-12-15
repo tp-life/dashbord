@@ -5,6 +5,7 @@ import { Dialog, Field } from '../../ui/forms'
 import { fromInputs, toDateInput, toTimeInput } from '../schedule/dates'
 import { NO_REMINDER } from '../schedule/api'
 import { REMIND_ALLDAY, REMIND_TIMED, remindOption } from '../schedule/EventDialog'
+import { useScheduleSettings } from '../schedule/settings'
 import {
   planApi,
   PRIORITY_LABEL,
@@ -39,6 +40,7 @@ function dueToIso(f: DueForm): [string | null, boolean] | string {
 }
 
 function DueFields({ value, onChange }: { value: DueForm; onChange: (v: DueForm) => void }) {
+  useScheduleSettings() // the reminder labels show its time
   const allDay = !value.time
   const opts = allDay ? REMIND_ALLDAY : REMIND_TIMED
   return (
@@ -243,6 +245,7 @@ export function TaskDialog({
 }
 
 export function MilestoneDialog({ projectId, milestone, onClose, onSaved }: { projectId: string; milestone?: Milestone; onClose: () => void; onSaved: () => void }) {
+  useScheduleSettings() // the reminder labels show its time
   const { confirm } = useShell()
   const [title, setTitle] = useState(milestone?.title || '')
   const [description, setDescription] = useState(milestone?.description || '')

@@ -342,6 +342,12 @@ func (a *PreferencesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts
 		}
 	}
 
+	if a.st.HasAppSetting("schedule_settings") {
+		if cfg, err := a.st.GetScheduleSettings(); err == nil {
+			add("schedule_settings", cfg)
+		}
+	}
+
 	if a.st.HasAppSetting("planner_settings") {
 		if ps, err := a.st.GetPlannerSettings(); err == nil {
 			p := plannerSettingsPrefPayload{
@@ -499,6 +505,14 @@ func (a *PreferencesAdapter) applyOne(rec syncer.ChangeRecord, opts syncer.Apply
 		err := a.st.SyncSaveWeeklyReviewSettings(wr)
 		return err == nil, err
 
+	case "schedule_settings":
+		cfg := store.DefaultScheduleSettings()
+		if err := json.Unmarshal(rec.Payload, &cfg); err != nil {
+			return false, err
+		}
+		err := a.st.SyncSaveScheduleSettings(cfg)
+		return err == nil, err
+
 	case "planner_settings":
 		var p plannerSettingsPrefPayload
 		if err := json.Unmarshal(rec.Payload, &p); err != nil {
@@ -544,6 +558,7 @@ var prefLabels = map[string]string{
 	"sidebar_order":     "侧栏固定与排序",
 	"weekly_review":     "每周回顾设置",
 	"planner_settings":  "每日规划设置",
+	"schedule_settings": "日程设置",
 	"ai_user_profile":   "AI 个人日常画像",
 }
 

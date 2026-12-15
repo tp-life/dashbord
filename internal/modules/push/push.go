@@ -255,13 +255,14 @@ func (m *Module) onReminder(ctx context.Context, ev events.Event) (string, error
 	if err != nil || len(subs) == 0 {
 		return "", err
 	}
-	tag := "schedule"
+	msg := webpush.Message{Title: ev.Summary, Body: ev.Detail, URL: "/#schedule", Tag: "schedule"}
 	if ev.Link != nil && ev.Link.Ref != "" {
-		tag = "schedule:" + ev.Link.Ref
+		msg.Tag = "schedule:" + ev.Link.Ref
+		msg.Snooze = &webpush.SnoozeRef{Link: ev.Link, Title: ev.Summary}
 	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	sent, errs := m.deliver(cctx, webpush.Message{Title: ev.Summary, Body: ev.Detail, URL: "/#schedule", Tag: tag}, "", ReminderTTL)
+	sent, errs := m.deliver(cctx, msg, "", ReminderTTL)
 	if len(errs) > 0 {
 		log.Printf("[push] 部分推送失败: %v", errs[0])
 		if sent == 0 {

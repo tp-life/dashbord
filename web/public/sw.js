@@ -127,6 +127,29 @@ self.addEventListener('fetch', (event) => {
 
 // ---------------------------------------------------------------- Web Push (schedule reminders)
 
+const SNOOZE_ACTIONS = [
+  { action: '10m', title: '10 分钟后提醒' },
+  { action: '1h', title: '1 小时后提醒' },
+]
+
+/** Puts a reminder off from its notification; the session cookie authenticates the request. */
+async function snooze(ref, choice) {
+  let error = '网络不可用'
+  try {
+    const res = await fetch('/api/schedule/reminders/snooze', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...ref, for: choice }),
+    })
+    if (res.ok) return
+    error = (await res.json().catch(() => null))?.error || `HTTP ${res.status}`
+  } catch {
+    // offline
+  }
+  await self.registration.showNotification('稍后提醒未生效', { body: `${ref.title} · ${error}`, icon: '/icon-192.png', badge: '/icon-192.png', data: { url: '/#schedule' } })
+}
+
 self.addEventListener('push', (event) => {
   let msg = {}
   try {
@@ -142,13 +165,19 @@ self.addEventListener('push', (event) => {
       renotify: Boolean(msg.tag),
       icon: '/icon-192.png',
       badge: '/icon-192.png',
-      data: { url: typeof msg.url === 'string' && msg.url.startsWith('/') ? msg.url : '/#schedule' },
+      // Ignored where notification buttons are unsupported (iOS): the notification center has them too.
+      actions: msg.snooze ? SNOOZE_ACTIONS : [],
+      data: { snooze: msg.snooze, url: typeof msg.url === 'string' && msg.url.startsWith('/') ? msg.url : '/#schedule' },
     }),
   )
 })
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
+  if (event.action && event.notification.data?.snooze) {
+    event.waitUntil(snooze(event.notification.data.snooze, event.action))
+    return
+  }
   const target = new URL(event.notification.data?.url || '/#schedule', self.location.origin)
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((wins) => {

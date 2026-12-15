@@ -4,6 +4,7 @@ import { moduleSettingsTab, useShell } from '../../shell/context'
 import { isDesktop } from '../../shell/desktop'
 import { ModuleFooterSettings } from '../../shell/Layout'
 import { useLive } from '../../shell/live'
+import { allDayRemindTime, saveScheduleSettings, useScheduleSettings } from './settings'
 import { disablePush, enablePush, pushStatus, pushSupport, testPush, type PushStatus } from '../../mobile/push'
 
 function permissionNow(): NotificationPermission | 'unsupported' {
@@ -19,6 +20,37 @@ const PERM_TEXT: Record<NotificationPermission | 'unsupported', string> = {
   default: '未授权',
   denied: '已被拒绝（请在浏览器网站设置中允许）',
   unsupported: '当前浏览器不支持',
+}
+
+/** Preferences synced between devices: when all-day items remind. */
+export function CalendarSettings() {
+  const { notify } = useShell()
+  useScheduleSettings()
+  const save = async (patch: Parameters<typeof saveScheduleSettings>[0]) => {
+    try {
+      await saveScheduleSettings(patch)
+    } catch (e: any) {
+      notify('保存失败：' + e.message, true)
+    }
+  }
+  const at = allDayRemindTime()
+  return (
+    <div className="space-y-3">
+      <Row title="全天事项的提醒时刻" desc="全天日程、待办、项目任务与里程碑在当天（或提前 N 天）的这个时刻提醒。">
+        <input
+          key={at}
+          type="time"
+          defaultValue={at}
+          aria-label="全天事项的提醒时刻"
+          onBlur={(e) => {
+            const [h, m] = e.target.value.split(':').map(Number)
+            if (e.target.value && e.target.value !== at) void save({ all_day_remind_minute: h * 60 + m })
+          }}
+          className="ui-input w-[116px]"
+        />
+      </Row>
+    </div>
+  )
 }
 
 /**

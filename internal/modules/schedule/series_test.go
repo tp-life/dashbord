@@ -51,7 +51,7 @@ func TestStartsIntervalDaysAndSkips(t *testing.T) {
 func TestNoReminderForSkippedOccurrence(t *testing.T) {
 	e := ev(store.RepeatDaily, day(2026, 12, 1, 10, 0), time.Hour)
 	e.RemindMinutes, e.ExDates = 10, []string{"2026-12-02"}
-	if _, ok := DueReminder(e, day(2026, 12, 2, 9, 49), day(2026, 12, 2, 9, 50), shanghai); ok {
+	if _, ok := DueReminder(e, day(2026, 12, 2, 9, 49), day(2026, 12, 2, 9, 50), shanghai, 0); ok {
 		t.Fatal("skipped occurrence must not remind")
 	}
 }

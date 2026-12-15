@@ -12,6 +12,10 @@ export interface NotifyOptions {
   actionLabel?: string
   /** Custom click handler (takes precedence over `link` if provided). */
   onClick?: () => void
+  /** Extra buttons below the message; using one closes the toast. */
+  buttons?: { label: string; onClick: () => void }[]
+  /** How long the toast stays, in ms (default: by text length). */
+  duration?: number
 }
 
 /** Tabs inside the global PanelSettingsModal. */

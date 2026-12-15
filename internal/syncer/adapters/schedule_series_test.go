@@ -131,3 +131,32 @@ func TestSeriesEditsSyncAndMerge(t *testing.T) {
 		}
 	}
 }
+
+func TestScheduleSettingsSyncAsPreference(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Schedule: true, Preferences: true}
+	a, b := newTestDevice(t, be, "A", mods), newTestDevice(t, be, "B", mods)
+	a.eng.Register(adapters.NewPreferencesAdapter(a.st))
+	b.eng.Register(adapters.NewPreferencesAdapter(b.st))
+	cfg := store.ScheduleSettings{AllDayRemindMinute: 600, ShowLunar: false, ShowHolidays: true}
+	if err := a.st.SaveScheduleSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	runSync(t, a, b)
+	if got, _ := b.st.GetScheduleSettings(); got != cfg {
+		t.Fatalf("not synced: %+v", got)
+	}
+	// Snoozes and the last reminder check stay on the device.
+	now := time.Now()
+	if err := a.st.SaveSnooze(store.Snooze{Module: "schedule", Ref: "x", Title: "t", OccAt: now, FireAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.st.SaveScheduleLastCheck(now); err != nil {
+		t.Fatal(err)
+	}
+	be.ResetStats()
+	runSync(t, b, a)
+	if be.UploadedBytes != 0 {
+		t.Fatalf("uploaded %d bytes", be.UploadedBytes)
+	}
+}

@@ -58,12 +58,12 @@ func (m *Module) externalOccurrences(from, to time.Time) []Occurrence {
 }
 
 // checkExternalReminders delivers due reminders of external items (not done ones).
-func (m *Module) checkExternalReminders(since, now time.Time) []dueReminder {
+func (m *Module) checkExternalReminders(since, now time.Time, allDayAt time.Duration) []dueReminder {
 	if m.External == nil {
 		return nil
 	}
 	var out []dueReminder
-	items, err := m.External.CalendarItems(since, now.Add(maxLead))
+	items, err := m.External.CalendarItems(since.Add(-24*time.Hour), now.Add(maxLead))
 	if err != nil {
 		return nil
 	}
@@ -72,8 +72,8 @@ func (m *Module) checkExternalReminders(since, now time.Time) []dueReminder {
 		if it.Done {
 			continue
 		}
-		occ, ok := DueReminder(&it.ScheduleEvent, since, now, m.Loc)
-		if !ok || createdAfterReminder(&it.ScheduleEvent, occ, now) {
+		occ, ok := DueReminder(&it.ScheduleEvent, since, now, m.Loc, allDayAt)
+		if !ok || createdAfterReminder(&it.ScheduleEvent, occ, now, allDayAt) {
 			continue
 		}
 		if err := m.External.SetItemReminded(*it, occ); err != nil {
@@ -83,7 +83,7 @@ func (m *Module) checkExternalReminders(since, now time.Time) []dueReminder {
 		if it.ProjectName != "" {
 			summary = it.ProjectName + " · " + it.Title
 		}
-		out = append(out, dueReminder{at: reminderTime(&it.ScheduleEvent, occ), ev: events.Event{
+		out = append(out, dueReminder{at: reminderTime(&it.ScheduleEvent, occ, allDayAt), ev: events.Event{
 			Type:     events.TypeScheduleReminder,
 			Source:   m.ID(),
 			Severity: events.SeverityInfo,

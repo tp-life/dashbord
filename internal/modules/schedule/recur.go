@@ -103,13 +103,22 @@ func Overlapping(e *store.ScheduleEvent, from, to time.Time, loc *time.Location)
 	return out
 }
 
+// reminderLead is how long before an occurrence its reminder is due (negative: after its start).
+func reminderLead(e *store.ScheduleEvent, allDayAt time.Duration) time.Duration {
+	lead := time.Duration(e.RemindMinutes) * time.Minute
+	if e.AllDay {
+		lead -= allDayAt
+	}
+	return lead
+}
+
 // DueReminder returns the latest occurrence whose reminder time falls in (since, now] and that
-// has not been reminded yet.
-func DueReminder(e *store.ScheduleEvent, since, now time.Time, loc *time.Location) (time.Time, bool) {
+// has not been reminded yet. All-day items remind at allDayAt on their day (or that many days before).
+func DueReminder(e *store.ScheduleEvent, since, now time.Time, loc *time.Location, allDayAt time.Duration) (time.Time, bool) {
 	if e.RemindMinutes < 0 {
 		return time.Time{}, false
 	}
-	lead := time.Duration(e.RemindMinutes) * time.Minute
+	lead := reminderLead(e, allDayAt)
 	starts := Starts(e, since.Add(lead).Add(time.Nanosecond), now.Add(lead).Add(time.Nanosecond), loc)
 	for i := len(starts) - 1; i >= 0; i-- {
 		s := starts[i]

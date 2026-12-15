@@ -90,6 +90,9 @@ func (m *Module) Mount(r chi.Router) {
 	r.Get("/schedule/events/{id}", m.handleGet)
 	r.Put("/schedule/events/{id}", m.handleUpdate)
 	r.Delete("/schedule/events/{id}", m.handleDelete)
+	r.Get("/schedule/settings", m.handleGetSettings)
+	r.Put("/schedule/settings", m.handleSaveSettings)
+	r.Post("/schedule/reminders/snooze", m.handleSnooze)
 	m.mountTodos(r)
 	m.mountPlanner(r)
 }
@@ -178,7 +181,8 @@ func (m *Module) CheckReminders() {
 	} else if now.Sub(since) > maxCatchUp {
 		since = now.Add(-maxCatchUp)
 	}
-	var due []dueReminder
+	allDayAt := m.allDayAt()
+	due := m.checkSnoozes(now)
 	list, err := m.st.ListScheduleEvents()
 	if err != nil {
 		log.Printf("[schedule] 读取日程失败: %v", err)
@@ -186,15 +190,15 @@ func (m *Module) CheckReminders() {
 	}
 	for i := range list {
 		e := &list[i]
-		occ, ok := DueReminder(e, since, now, m.Loc)
-		if !ok || createdAfterReminder(e, occ, now) {
+		occ, ok := DueReminder(e, since, now, m.Loc, allDayAt)
+		if !ok || createdAfterReminder(e, occ, now, allDayAt) {
 			continue
 		}
 		if err := m.st.SetEventReminded(e.ID, occ); err != nil {
 			log.Printf("[schedule] 记录提醒失败: %v", err)
 			continue
 		}
-		due = append(due, dueReminder{at: reminderTime(e, occ), ev: events.Event{
+		due = append(due, dueReminder{at: reminderTime(e, occ, allDayAt), ev: events.Event{
 			Type:     events.TypeScheduleReminder,
 			Source:   m.ID(),
 			Severity: events.SeverityInfo,
@@ -203,8 +207,8 @@ func (m *Module) CheckReminders() {
 			Link:     &events.Link{Module: m.ID(), Tab: "agenda", Ref: e.ID},
 		}})
 	}
-	due = append(due, m.checkExternalReminders(since, now)...)
-	due = append(due, m.checkTodoReminders(since, now)...)
+	due = append(due, m.checkExternalReminders(since, now, allDayAt)...)
+	due = append(due, m.checkTodoReminders(since, now, allDayAt)...)
 	m.publishReminders(due, now)
 	m.lastCheck = now
 	if now.Sub(m.savedCheck) >= saveCheckEvery || m.savedCheck.After(now) {
@@ -218,13 +222,13 @@ type dueReminder struct {
 	ev events.Event
 }
 
-func reminderTime(e *store.ScheduleEvent, occ time.Time) time.Time {
-	return occ.Add(-time.Duration(e.RemindMinutes) * time.Minute)
+func reminderTime(e *store.ScheduleEvent, occ time.Time, allDayAt time.Duration) time.Time {
+	return occ.Add(-reminderLead(e, allDayAt))
 }
 
 // createdAfterReminder skips catch-up reminders of items that did not exist yet when they were due.
-func createdAfterReminder(e *store.ScheduleEvent, occ, now time.Time) bool {
-	at := reminderTime(e, occ)
+func createdAfterReminder(e *store.ScheduleEvent, occ, now time.Time, allDayAt time.Duration) bool {
+	at := reminderTime(e, occ, allDayAt)
 	return now.Sub(at) > grace && e.CreatedAt.After(at)
 }
 
@@ -548,8 +552,8 @@ func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, e)
 }
 
-func decodeEvent(w http.ResponseWriter, r *http.Request, e *store.ScheduleEvent) error {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(e); err != nil {
+func decodeBody(w http.ResponseWriter, r *http.Request, v any) error {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(v); err != nil {
 		return fmt.Errorf("请求格式错误: %w", err)
 	}
 	return nil
@@ -575,7 +579,7 @@ func (m *Module) todosChanged(summary string) {
 
 func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 	var in store.ScheduleEvent
-	if err := decodeEvent(w, r, &in); err != nil {
+	if err := decodeBody(w, r, &in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -690,7 +694,7 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	// Fields the client does not send keep their value.
 	in := *old
-	if err := decodeEvent(w, r, &in); err != nil {
+	if err := decodeBody(w, r, &in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}

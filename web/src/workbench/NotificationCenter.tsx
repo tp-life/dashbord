@@ -9,8 +9,10 @@ import { ActivityRow, useModuleLabel } from './shared'
 import { usePresence } from '../shell/motion'
 import { Segmented } from '../ui/kit'
 import { useFocusTrap } from '../ui/modal'
+import { canSnooze, SnoozeButtons } from '../modules/schedule/snooze'
 
 const PAGE = 30
+const SNOOZE_WINDOW = 24 * 3600_000
 const ALL_READ = Number.MAX_SAFE_INTEGER
 
 type SeverityFilter = '' | 'error' | 'warn'
@@ -146,8 +148,8 @@ export function NotificationCenter() {
           {items.map((a) => {
             const target = resolveActivityLink(a)
             return (
+              <div key={a.seq}>
               <ActivityRow
-                key={a.seq}
                 a={a}
                 label={label}
                 clickable={Boolean(target)}
@@ -159,6 +161,9 @@ export function NotificationCenter() {
                   }
                 }}
               />
+              {/* Older reminders are history; their items have usually passed. */}
+              {canSnooze(a) && Date.now() - new Date(a.at).getTime() < SNOOZE_WINDOW && <SnoozeButtons a={a} onDone={() => !a.read && void markRead({ ids: [a.seq] })} />}
+              </div>
             )
           })}
           {loading && (

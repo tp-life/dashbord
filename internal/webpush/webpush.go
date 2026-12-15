@@ -201,6 +201,14 @@ type Message struct {
 	URL string `json:"url,omitempty"`
 	// Tag replaces an earlier notification with the same tag instead of stacking.
 	Tag string `json:"tag,omitempty"`
+	// Snooze is sent back to /api/schedule/reminders/snooze by the notification's buttons.
+	Snooze *SnoozeRef `json:"snooze,omitempty"`
+}
+
+// SnoozeRef identifies the reminder a notification shows.
+type SnoozeRef struct {
+	Link  any    `json:"link"`
+	Title string `json:"title"`
 }
 
 // Sender posts encrypted messages to push services.
