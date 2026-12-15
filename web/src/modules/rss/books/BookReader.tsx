@@ -53,6 +53,7 @@ import {
   type BookProgress,
 } from './api'
 import { coverDataURL, DEFAULT_TYPOGRAPHY, THEMES, type BookFont, type Loc, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
+import { RemoteFile } from './remoteFile'
 import { ListenBar, ListenButton } from '../listen/ListenBar'
 import { narrator, takeListenRequest } from '../listen/narrator'
 
@@ -203,6 +204,9 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
   const [reloadKey, setReloadKey] = useState(0)
   const [anns, setAnns] = useState<BookAnnotation[]>([])
   const [toc, setToc] = useState<TocItem[]>([])
+  const [tocPending, setTocPending] = useState(false)
+  /** MB received while opening; only shown once it is more than a moment's wait. */
+  const [receivedMB, setReceivedMB] = useState(0)
   const [loc, setLoc] = useState<Loc | null>(null)
   const [panel, setPanel] = useState<Panel>(null)
   const [filter, setFilter] = useState<NotesFilter>('all')
@@ -295,7 +299,12 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
   useEffect(() => {
     let cancelled = false
     let engine: ReaderEngine | null = null
+    let file: RemoteFile | null = null
+    let isOpen = false
     setState('loading')
+    setReceivedMB(0)
+    setToc([])
+    setTocPending(true)
     ;(async () => {
       try {
         const { book: b, device_id: deviceId } = await booksApi.get(bookId)
@@ -305,9 +314,17 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
           setState('nofile')
           return
         }
-        const res = await fetch(booksApi.fileURL(bookId))
-        if (!res.ok) throw new Error(res.status === 404 ? '这本书的文件不在本机' : `HTTP ${res.status}`)
-        const blob = await res.blob()
+        file = new RemoteFile({
+          url: booksApi.fileURL(bookId),
+          size: b.size,
+          name: b.file_name || `${b.title}.${b.format}`,
+          type: b.format === 'pdf' ? 'application/pdf' : 'application/epub+zip',
+          format: b.format,
+          onProgress: (n) => {
+            if (!isOpen && !cancelled) setReceivedMB(Math.floor(n / 104857.6) / 10)
+          },
+        })
+        await file.open()
         if (cancelled || !hostRef.current) return
         const events = {
           onRelocate: (l: Loc) => {
@@ -333,6 +350,11 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
           },
           onKey: (e: KeyboardEvent) => onKeyRef.current(e),
           onDismiss: () => dismissRef.current(),
+          onToc: (t: TocItem[]) => {
+            if (cancelled) return
+            setToc(t)
+            setTocPending(false)
+          },
         }
         if (b.format === 'pdf') {
           const { PdfEngine } = await import('./pdfEngine')
@@ -346,10 +368,14 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
         const mine = b.progress?.find((p) => p.device_id === deviceId)
         const other = otherDeviceAhead(b, deviceId)
         const start = mine?.locator || other?.locator || ''
-        const opened = await engine.open(blob, b.file_name || `${b.title}.${b.format}`, start)
+        const opened = await engine.open(file, file.name, start)
+        isOpen = true
         if (cancelled) return
         if (mine && other) setAhead(other)
-        setToc(opened.toc)
+        if (!opened.tocPending) {
+          setToc(opened.toc)
+          setTocPending(false)
+        }
         setState('ready')
         activity.current.last = Date.now()
         void loadAnns()
@@ -379,6 +405,8 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
     })()
     return () => {
       cancelled = true
+      // Once open, 听书 may go on reading the file after this page is closed.
+      if (!isOpen) file?.abort()
       flushProgress()
       engine?.destroy()
       engineRef.current = null
@@ -897,7 +925,7 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
                       ))}
                     </ul>
                   ) : (
-                    <p className="p-4 text-[12px] text-muted">这本书没有目录。</p>
+                    <p className="p-4 text-[12px] text-muted">{tocPending ? '正在读取目录…' : '这本书没有目录。'}</p>
                   ))}
                 {panel === 'notes' && (
                   <div>
@@ -1053,6 +1081,11 @@ export function BookReader({ bookId, onBack }: { bookId: string; onBack: () => v
                   style={{ background: 'var(--bk-chrome)', borderColor: 'var(--bk-border)', color: 'var(--bk-muted)' }}
                 >
                   <Loader2 className="h-4 w-4 animate-spin" style={{ color: 'var(--bk-accent)' }} /> 正在打开…
+                  {receivedMB >= 1 && book && (
+                    <span className="tabular-nums">
+                      {receivedMB.toFixed(1)} / {(book.size / 1048576).toFixed(1)} MB
+                    </span>
+                  )}
                 </div>
               </div>
             )}

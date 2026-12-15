@@ -2,6 +2,7 @@ import './pdf.css'
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist'
 import type { TextItem } from 'pdfjs-dist/types/src/display/api'
 import { annColor, type BookAnnotation } from './api'
+import type { RemoteFile } from './remoteFile'
 import type { SpeechAnchor, SpeechSource, Utterance } from '../listen/narrator'
 import { CHUNK_PAUSE, chunkSpans, detectLang, fixRadicals, hasWords, sentenceSpans, speakable } from '../listen/text'
 import { THEMES, type EngineEvents, type Loc, type OpenedBook, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
@@ -54,6 +55,39 @@ export function parsePdfLocator(s: string): { page: number; y: number; rects: Re
 
 const round = (v: number) => Math.round(v * 10000) / 10000
 
+/** Feeds pdf.js from a RemoteFile. failed rejects when a read fails before the document is open. */
+function rangeTransport(pdfjs: typeof import('pdfjs-dist'), file: RemoteFile) {
+  let closed = false
+  let opened = false
+  let fail: (e: unknown) => void = () => {}
+  const failed = new Promise<never>((_, rej) => (fail = rej))
+  failed.catch(() => {})
+  class Transport extends pdfjs.PDFDataRangeTransport {
+    requestDataRange(begin: number, end: number) {
+      void (async () => {
+        for (let wait = 2000; !closed; wait = Math.min(30_000, wait * 2)) {
+          let buf: ArrayBuffer
+          try {
+            buf = await file.read(begin, end)
+          } catch (e) {
+            if (!opened) return fail(e)
+            // pdf.js has no way to be told of a failed range: keep trying, the page fills in once back online.
+            await new Promise((res) => setTimeout(res, wait))
+            continue
+          }
+          if (!closed) this.onDataRange(begin, new Uint8Array(buf))
+          return
+        }
+      })()
+    }
+    abort() {
+      closed = true
+      file.abort()
+    }
+  }
+  return { range: new Transport(file.size, null), failed, opened: () => (opened = true) }
+}
+
 export class PdfEngine implements ReaderEngine {
   private doc: PDFDocumentProxy | null = null
   private loading: { destroy: () => Promise<void> } | null = null
@@ -89,12 +123,16 @@ export class PdfEngine implements ReaderEngine {
     this.scroller.append(this.stack)
   }
 
-  async open(file: Blob, _name: string, initial?: string): Promise<OpenedBook> {
+  async open(file: RemoteFile, _name: string, initial?: string): Promise<OpenedBook> {
     const pdfjs = await loadPdfjs()
     this.pdfjs = pdfjs
-    const data = new Uint8Array(await file.arrayBuffer())
+    const data = file.whole ? new Uint8Array(await file.whole.arrayBuffer()) : null
+    if (this.destroyed) throw new Error('closed') // nothing would free a document opened now
+    const remote = data ? null : rangeTransport(pdfjs, file)
     const task = pdfjs.getDocument({
-      data,
+      ...(remote
+        ? { range: remote.range, rangeChunkSize: file.chunkSize, disableAutoFetch: true, disableStream: true }
+        : { data: data! }),
       cMapUrl: '/pdfjs/cmaps/',
       cMapPacked: true,
       standardFontDataUrl: '/pdfjs/standard_fonts/',
@@ -103,9 +141,15 @@ export class PdfEngine implements ReaderEngine {
       enableXfa: false,
     })
     this.loading = task
-    const doc = await task.promise
+    const ready = this.show(task.promise, initial)
+    const opened = await (remote ? Promise.race([ready, remote.failed]) : ready)
+    remote?.opened()
+    return opened
+  }
+
+  private async show(loaded: Promise<PDFDocumentProxy>, initial?: string): Promise<OpenedBook> {
+    const doc = await loaded
     if (this.destroyed) {
-      void task.destroy()
       throw new Error('closed')
     }
     this.doc = doc
@@ -122,7 +166,6 @@ export class PdfEngine implements ReaderEngine {
       this.pages.push({ n, el, w: v1.width, h: v1.height, rendered: false, rendering: null, task: null })
     }
     this.labels = await doc.getPageLabels().catch(() => null)
-    this.outline = await this.readOutline()
     this.layout()
 
     this.io = new IntersectionObserver(
@@ -157,19 +200,27 @@ export class PdfEngine implements ReaderEngine {
 
     const meta = await doc.getMetadata().catch(() => null)
     const info = (meta?.info || {}) as Record<string, unknown>
-    const toc: TocItem[] = this.outline.map((o) => ({ label: o.label, target: JSON.stringify({ page: o.page, y: 0 }), depth: o.depth }))
+    void this.loadOutline(doc)
     return {
       title: String(info.Title || '').trim(),
       author: String(info.Author || '').trim(),
       language: String(info.Language || ''),
       publisher: '',
       pages: doc.numPages,
-      toc,
+      toc: [],
+      tocPending: true,
     }
   }
 
-  private async readOutline() {
-    const doc = this.doc!
+  /** In the background: finding the page of each entry can read page objects all over the file. */
+  private async loadOutline(doc: PDFDocumentProxy) {
+    this.outline = await this.readOutline(doc)
+    if (this.destroyed) return
+    this.ev.onToc?.(this.outline.map((o) => ({ label: o.label, target: JSON.stringify({ page: o.page, y: 0 }), depth: o.depth })))
+    this.report() // the chapter is known now
+  }
+
+  private async readOutline(doc: PDFDocumentProxy) {
     const out: { label: string; page: number; depth: number }[] = []
     const items = await doc.getOutline().catch(() => null)
     const walk = async (list: any[] | null, depth: number) => {

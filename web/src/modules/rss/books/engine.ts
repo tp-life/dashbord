@@ -1,4 +1,5 @@
 import type { BookAnnotation } from './api'
+import type { RemoteFile } from './remoteFile'
 import type { SpeechAnchor, SpeechSource } from '../listen/narrator'
 
 // Shared contract between the book reader UI and the two rendering engines (EPUB via foliate-js,
@@ -133,6 +134,8 @@ export interface EngineEvents {
   onKey: (e: KeyboardEvent) => void
   /** A press inside the book frame (EPUB iframe): page-level listeners never see it, so popups close through this. */
   onDismiss?: () => void
+  /** The table of contents, when it was not ready on opening (OpenedBook.tocPending). */
+  onToc?: (toc: TocItem[]) => void
 }
 
 export interface OpenedBook {
@@ -142,10 +145,12 @@ export interface OpenedBook {
   publisher: string
   pages: number
   toc: TocItem[]
+  /** toc is still being read; it arrives through EngineEvents.onToc. */
+  tocPending?: boolean
 }
 
 export interface ReaderEngine {
-  open(file: Blob, name: string, initial?: string): Promise<OpenedBook>
+  open(file: RemoteFile, name: string, initial?: string): Promise<OpenedBook>
   /** Closes the page. A speech source still in use keeps reading the book's text until disposed. */
   destroy(): void
   goTo(locator: string): Promise<void>

@@ -3,6 +3,7 @@ import { blockAt, blockUtterances, clearListenHighlight, collectBlocks, showList
 import type { SpeechAnchor, SpeechSource, Utterance } from '../listen/narrator'
 import { annColor } from './api'
 import { rangeContext, sanitizeBookDocument, THEMES, type EngineEvents, type Loc, type OpenedBook, type ReaderEngine, type SearchHit, type SelInfo, type TocItem, type Typography } from './engine'
+import type { RemoteFile } from './remoteFile'
 import type { FoliateBook, FoliateTocItem, View } from '../../../vendor/foliate-js/view.js'
 
 // EPUB (and other reflowable formats foliate-js reads) rendered by <foliate-view>.
@@ -109,11 +110,11 @@ export class EpubEngine implements ReaderEngine {
     private ev: EngineEvents,
   ) {}
 
-  async open(file: Blob, name: string, initial?: string): Promise<OpenedBook> {
+  async open(file: RemoteFile, _name: string, initial?: string): Promise<OpenedBook> {
     await import('../../../vendor/foliate-js/view.js')
     const { makeBook } = await import('../../../vendor/foliate-js/view.js')
     const { Overlayer } = await import('../../../vendor/foliate-js/overlayer.js')
-    const book = await makeBook(new File([file], name || 'book.epub', { type: file.type }))
+    const book = await makeBook(file as unknown as File) // reads only size / name / type / slice().arrayBuffer()
     // Untrusted content: sanitize every document before foliate turns it into a blob: URL.
     book.transformTarget?.addEventListener('data', (e: Event) => {
       const d = (e as CustomEvent).detail as { data: unknown; type: string; name: string }
