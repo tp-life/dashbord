@@ -1,0 +1,31 @@
+{
+  "name": "dashbord-plugin-qiaomu-cover-design",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "乔木封面设计 Dashbord 前端插件（46 套封面模板、12 种平台比例、34 套按需字库、Fabric.js 自由画布与 AI 辅助排版/生图）",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "pack": "node scripts/build.mjs --pack",
+    "test": "node --import tsx --test test/*.test.mjs",
+    "check": "npm run pack && npm test"
+  },
+  "devDependencies": {
+    "dompurify": "3.4.17",
+    "esbuild": "0.28.1",
+    "fabric": "7.4.0",
+    "lucide": "^1.47.0",
+    "lucide-react": "1.47.0",
+    "perfect-freehand": "1.2.3",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "tsx": "4.20.6",
+    "turndown": "7.2.2",
+    "turndown-plugin-gfm": "1.0.2",
+    "yaml": "2.9.1"
+  }
+}

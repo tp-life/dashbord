@@ -106,7 +106,7 @@ export const DEFAULT_RSS_SETTINGS: RSSSettings = {
 }
 
 /** What the article list shows: a smart view, a folder or one feed. */
-export type Selection = { kind: 'all' | 'unread' | 'starred' | 'later' } | { kind: 'folder'; folder: string } | { kind: 'feed'; id: string }
+export type Selection = { kind: 'all' | 'unread' | 'starred' | 'later' | 'books' } | { kind: 'folder'; folder: string } | { kind: 'feed'; id: string }
 
 export function selectionKey(s: Selection): string {
   switch (s.kind) {
@@ -122,7 +122,7 @@ export function selectionKey(s: Selection): string {
 export function parseSelection(v: string): Selection {
   if (v.startsWith('feed:')) return { kind: 'feed', id: v.slice(5) }
   if (v.startsWith('folder:')) return { kind: 'folder', folder: decodeURIComponent(v.slice(7)) }
-  if (v === 'all' || v === 'starred' || v === 'later') return { kind: v }
+  if (v === 'all' || v === 'starred' || v === 'later' || v === 'books') return { kind: v }
   return { kind: 'unread' }
 }
 

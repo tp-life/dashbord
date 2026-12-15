@@ -1,0 +1,135 @@
+/* PDF reader (阅读 · 书架): page stack, pdf.js text layer (subset of pdfjs-dist/web/pdf_viewer.css)
+   and our annotation overlay. Only loaded with the PDF engine. */
+
+.bk-pdf-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.bk-pdf-pages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 0 48px;
+}
+.bk-pdf-page {
+  position: relative;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.12), 0 0 0 1px rgb(0 0 0 / 0.04);
+  flex: none;
+}
+.bk-pdf-page canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.bk-theme-dark .bk-pdf-page canvas {
+  filter: invert(0.88) hue-rotate(180deg);
+}
+.bk-theme-sepia .bk-pdf-page canvas {
+  filter: sepia(0.25) brightness(0.98);
+}
+.bk-pdf-page .bk-pdf-label {
+  position: absolute;
+  bottom: -14px;
+  right: 0;
+  font-size: 10px;
+  color: var(--color-muted-soft, #999);
+}
+
+.bk-pdf-marks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+.bk-pdf-marks > div {
+  position: absolute;
+}
+.bk-pdf-marks .bk-hl {
+  mix-blend-mode: multiply;
+  border-radius: 2px;
+}
+.bk-theme-dark .bk-pdf-marks .bk-hl {
+  mix-blend-mode: screen;
+  opacity: 0.55;
+}
+.bk-pdf-marks .bk-ul {
+  border-bottom: 2px solid currentColor;
+}
+.bk-pdf-marks .bk-sq {
+  background-repeat: repeat-x;
+  background-position: left bottom;
+  background-size: 8px 4px;
+}
+.bk-pdf-marks .bk-search {
+  outline: 2px solid rgb(234 88 12 / 0.85);
+  border-radius: 2px;
+}
+.bk-pdf-marks .bk-flash {
+  animation: bk-flash 1.2s ease-out 2;
+}
+@keyframes bk-flash {
+  0% { box-shadow: 0 0 0 0 rgb(37 99 235 / 0.6); }
+  100% { box-shadow: 0 0 0 10px rgb(37 99 235 / 0); }
+}
+
+.bk-pdf-page .textLayer {
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 1;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.bk-pdf-page .textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  user-select: text;
+}
+.bk-pdf-page .textLayer > :not(.markedContent),
+.bk-pdf-page .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.bk-pdf-page .textLayer .markedContent {
+  display: contents;
+}
+.bk-pdf-page .textLayer ::selection {
+  background: rgb(37 99 235 / 0.28);
+  color: transparent;
+}
+.bk-pdf-page .textLayer br::selection {
+  background: transparent;
+}
+.bk-pdf-page .textLayer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+}
+.bk-pdf-page .textLayer.selecting .endOfContent {
+  top: 0;
+}

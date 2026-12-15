@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { AlertCircle, Bookmark, ChevronRight, Inbox, Layers, MoreHorizontal, Sparkles, Star, Video, Webhook } from 'lucide-react'
+import { AlertCircle, Bookmark, ChevronRight, Inbox, Layers, Library, MoreHorizontal, Sparkles, Star, Video, Webhook } from 'lucide-react'
 import { useViewLater } from '../../shell/later'
 import { feedTitle, selectionKey, type Feed, type Selection } from './api'
 
@@ -149,6 +149,7 @@ export function FeedPanel({
       {smart({ kind: 'later' }, '稍后查看', Bookmark, laterCount)}
       {smart({ kind: 'all' }, '全部文章', Layers)}
       {smart({ kind: 'starred' }, '收藏', Star)}
+      {smart({ kind: 'books' }, '书架', Library)}
       {feeds === null ? (
         <div className="space-y-2 px-2 pt-4">
           <div className="ui-skeleton h-4 w-3/4" />

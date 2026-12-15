@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { FilePlus2, FileText, Loader2, Lock, Search } from 'lucide-react'
+import { CalendarDays, FilePlus2, FileText, Loader2, Lock, Search } from 'lucide-react'
 import { Dialog } from '../../ui/forms'
 import { useShell } from '../../shell/context'
 import { isLockedError, notesApi, unlockToken, type Note } from '../notes/api'
@@ -62,6 +62,19 @@ export function QuoteToNoteDialog({ markdown, newTitle, onClose }: { markdown: s
     }
   }
 
+  const daily = async () => {
+    setBusy('daily')
+    try {
+      const d = new Date()
+      const p = (n: number) => String(n).padStart(2, '0')
+      const r = await notesApi.openDaily(`${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`)
+      done(await notesApi.append(r.note_id, markdown))
+    } catch (e) {
+      notify(isLockedError(e) ? '今日笔记已加密：请先在笔记里解锁后再引用' : (e as Error).message, true)
+      setBusy('')
+    }
+  }
+
   const sorted = (notes || []).slice().sort((a, b) => (a.id === last ? -1 : b.id === last ? 1 : b.updated_at.localeCompare(a.updated_at))).slice(0, 30)
 
   return (
@@ -73,6 +86,9 @@ export function QuoteToNoteDialog({ markdown, newTitle, onClose }: { markdown: s
       <div className="max-h-[320px] space-y-0.5 overflow-y-auto">
         <button type="button" disabled={!!busy} onClick={create} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[13px] text-primary hover:bg-surface-strong">
           {busy === 'new' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FilePlus2 className="h-4 w-4" />} 新建笔记「{newTitle}」
+        </button>
+        <button type="button" disabled={!!busy} onClick={daily} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[13px] text-primary hover:bg-surface-strong">
+          {busy === 'daily' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CalendarDays className="h-4 w-4" />} 追加到今日笔记
         </button>
         {notes === null ? (
           <div className="ui-skeleton mx-2 h-8 rounded" />

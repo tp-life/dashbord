@@ -1,0 +1,187 @@
+import type { BookAnnotation } from './api'
+
+// Shared contract between the book reader UI and the two rendering engines (EPUB via foliate-js,
+// PDF via pdfjs-dist). Locators are opaque strings: an EPUB CFI, or JSON {page, y} / {page, rects}
+// for PDFs. Every coordinate handed to the UI is in viewport (client) pixels.
+
+export interface Loc {
+  locator: string
+  percent: number
+  chapter: string
+  pageLabel: string
+}
+
+export interface SelInfo {
+  text: string
+  locator: string
+  pos: number
+  chapter: string
+  pageLabel: string
+  prefix: string
+  suffix: string
+  rect: { left: number; top: number; bottom: number; width: number }
+}
+
+export interface TocItem {
+  label: string
+  target: string
+  depth: number
+}
+
+export interface SearchHit {
+  locator: string
+  chapter: string
+  pre: string
+  match: string
+  post: string
+}
+
+export interface Typography {
+  fontSize: number // percent, 100 = book default
+  lineHeight: number
+  theme: 'light' | 'sepia' | 'dark'
+  flow: 'paginated' | 'scrolled'
+  width: number // max inline size in px
+  /** PDF zoom (1 = fit width). */
+  zoom: number
+}
+
+export const DEFAULT_TYPOGRAPHY: Typography = { fontSize: 100, lineHeight: 1.6, theme: 'light', flow: 'paginated', width: 720, zoom: 1 }
+
+export const THEMES: Record<Typography['theme'], { bg: string; fg: string; label: string }> = {
+  light: { bg: '#ffffff', fg: '#1f2328', label: '白' },
+  sepia: { bg: '#f4ecd8', fg: '#5b4636', label: '护眼' },
+  dark: { bg: '#1e1f22', fg: '#d4d4d4', label: '夜间' },
+}
+
+export interface EngineEvents {
+  onRelocate: (l: Loc) => void
+  onSelect: (s: SelInfo | null) => void
+  onAnnotationClick: (id: string, rect: SelInfo['rect']) => void
+  /** Any page turn / scroll the user made (reading-time heartbeat). */
+  onActivity: (pageTurn: boolean) => void
+  onKey: (e: KeyboardEvent) => void
+}
+
+export interface OpenedBook {
+  title: string
+  author: string
+  language: string
+  publisher: string
+  pages: number
+  toc: TocItem[]
+}
+
+export interface ReaderEngine {
+  open(file: Blob, name: string, initial?: string): Promise<OpenedBook>
+  destroy(): void
+  goTo(locator: string): Promise<void>
+  goToFraction(f: number): Promise<void>
+  next(): Promise<void>
+  prev(): Promise<void>
+  setAnnotations(list: BookAnnotation[]): void
+  /** Briefly emphasise an annotation after jumping to it. */
+  flash?(a: BookAnnotation): void
+  search(q: string, onHit: (h: SearchHit) => void, signal: AbortSignal): Promise<void>
+  clearSearch(): void
+  /** Text near the reading position, for AI 伴读. */
+  contextText(): Promise<{ chapter: string; text: string }>
+  setTypography(t: Typography): void
+  cover(): Promise<Blob | null>
+  clearSelection(): void
+  /** Locator of the current position (for bookmarks). */
+  current(): Loc | null
+}
+
+/** Shrinks an image blob to a small JPEG data URL (≤ ~48 KB) for the synced cover. */
+export async function coverDataURL(blob: Blob, maxW = 240): Promise<string> {
+  const bmp = await createImageBitmap(blob)
+  const scale = Math.min(1, maxW / bmp.width)
+  const c = document.createElement('canvas')
+  c.width = Math.max(1, Math.round(bmp.width * scale))
+  c.height = Math.max(1, Math.round(bmp.height * scale))
+  c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height)
+  bmp.close()
+  for (const q of [0.78, 0.6, 0.45, 0.3]) {
+    const url = c.toDataURL('image/jpeg', q)
+    if (url.length <= 60_000) return url
+  }
+  return ''
+}
+
+// ---------------------------------------------------------------- EPUB content sanitizer
+
+const CSP = "script-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'"
+const DROP = 'script,iframe,frame,frameset,object,embed,applet,base,noscript,portal'
+const XHTML_NS = 'http://www.w3.org/1999/xhtml'
+
+/**
+ * Book sections are rendered in same-origin iframes (foliate-js needs allow-same-origin and
+ * allow-scripts for events), so untrusted EPUB content must never run script: drop script-capable
+ * elements, event handlers, javascript: / data:text URLs and meta refresh, and add a CSP meta tag
+ * as a second line of defence.
+ */
+export function sanitizeBookDocument(data: string, type: string): string {
+  const isHTML = type === 'text/html'
+  const isXML = type === 'application/xhtml+xml' || type === 'image/svg+xml' || type.endsWith('+xml')
+  if (!isHTML && !isXML) return data
+  let doc = new DOMParser().parseFromString(data, (isHTML ? 'text/html' : type) as DOMParserSupportedType)
+  let html = isHTML
+  if (doc.querySelector('parsererror')) {
+    doc = new DOMParser().parseFromString(data, 'text/html')
+    html = true
+  }
+  for (const el of Array.from(doc.querySelectorAll(DROP))) el.remove()
+  for (const el of Array.from(doc.getElementsByTagName('*'))) {
+    const name = el.localName.toLowerCase()
+    if (name === 'meta' && (el.getAttribute('http-equiv') || '').toLowerCase() === 'refresh') {
+      el.remove()
+      continue
+    }
+    if ((name === 'animate' || name === 'set' || name === 'animatetransform') && /href/i.test(el.getAttribute('attributeName') || '')) {
+      el.remove()
+      continue
+    }
+    for (const attr of Array.from(el.attributes)) {
+      const n = attr.name.toLowerCase()
+      const v = attr.value.replace(/[\s\u0000-\u001f]+/g, '').toLowerCase()
+      if (n.startsWith('on') || n === 'formaction' || n === 'srcdoc') el.removeAttribute(attr.name)
+      else if (/(^|:)(href|src|action|data|poster|background)$/.test(n) && (v.startsWith('javascript:') || v.startsWith('vbscript:') || v.startsWith('data:text/html') || v.startsWith('data:application/xhtml'))) {
+        el.removeAttribute(attr.name)
+      } else if (/(^|:)href$/.test(n) && name === 'a' && v.startsWith('data:')) {
+        // A data: document opened from a link would run in a fresh context; images keep data: SVG.
+        el.removeAttribute(attr.name)
+      }
+    }
+  }
+  const root = doc.documentElement
+  if (root && root.localName.toLowerCase() === 'html') {
+    let head = doc.querySelector('head')
+    if (!head) {
+      head = html ? doc.createElement('head') : doc.createElementNS(XHTML_NS, 'head')
+      root.insertBefore(head, root.firstChild)
+    }
+    const meta = html ? doc.createElement('meta') : doc.createElementNS(XHTML_NS, 'meta')
+    meta.setAttribute('http-equiv', 'Content-Security-Policy')
+    meta.setAttribute('content', CSP)
+    head.insertBefore(meta, head.firstChild)
+  }
+  if (html) return '<!DOCTYPE html>\n' + doc.documentElement.outerHTML
+  return new XMLSerializer().serializeToString(doc)
+}
+
+/** Text context around a range inside its document (for the portable text-quote anchor). */
+export function rangeContext(range: Range, n = 40): { prefix: string; suffix: string; offset: number; total: number } {
+  const doc = range.startContainer.ownerDocument
+  const body = doc?.body || doc?.documentElement
+  if (!doc || !body) return { prefix: '', suffix: '', offset: 0, total: 1 }
+  const before = doc.createRange()
+  before.setStart(body, 0)
+  before.setEnd(range.startContainer, range.startOffset)
+  const after = doc.createRange()
+  after.setStart(range.endContainer, range.endOffset)
+  after.setEnd(body, body.childNodes.length)
+  const pre = before.toString().replace(/\s+/g, ' ')
+  const post = after.toString().replace(/\s+/g, ' ')
+  return { prefix: pre.slice(-n), suffix: post.slice(0, n), offset: pre.length, total: Math.max(1, pre.length + range.toString().length + post.length) }
+}

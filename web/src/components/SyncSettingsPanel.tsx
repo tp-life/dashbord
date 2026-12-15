@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Archive,
@@ -29,6 +29,8 @@ import type {
   SyncSnapshotInfo,
   SyncStatus,
 } from '../types'
+
+const BookFilesOverviewPanel = lazy(() => import('../modules/rss/books/Settings').then((m) => ({ default: m.BookFilesOverviewPanel })))
 
 interface Props {
   open: boolean
@@ -77,6 +79,7 @@ const MODULE_META: {
   { key: 'projects', title: '项目与计划', include: '项目元信息、构建/部署模板、自定义脚本、里程碑、项目任务看板（开凭据含默认环境变量）', exclude: '本机路径 local_dir（目录或单文件）、Git 状态缓存、本地构建产物、提交关联缓存（Git 平台账号已归入全局偏好）' },
   { key: 'collect', title: '收藏', include: '收藏条目（链接/文字/视频/音频/文件元数据）、页内划线锚点与批注、视频时间点、标签、网页快照、收藏转笔记与划线汇总笔记的关联', exclude: '文件内容与视频截帧图片（在收藏设置中单独开启，加密上传）、全文索引、本机文件下载状态、视图偏好与快捷键、快照的 AI 摘要与译文缓存（可重新生成）、浏览器扩展的本机设置与接入令牌' },
   { key: 'assets', title: '素材中心', include: 'OSS 存储源配置（开凭据含 SecretKey）、本地逻辑卷定义、素材元数据、分组标签、素材集/项目包、版权信息、时间码打点与智能筛选视图', exclude: '图片/音视频原始文件（保留在各自 OSS 桶或本机目录）、本机目录路径绑定、缩略图/雪碧图/音频波形缓存、全文索引与界面偏好' },
+  { key: 'books', title: '书架', include: '阅读 · 书架的书籍信息（标题、作者、小封面、状态、标签、评分）、各设备分别记录的阅读进度、划线 / 高亮 / 划词笔记与书签、每日阅读时长；书籍原文件加密上传到同步存储的独立目录（blobs/books），其他设备在下方「书籍文件」中手动下载', exclude: '本机书库目录路径与本机文件下载状态、书内搜索与目录缓存（可重新生成）、阅读器排版偏好；不会自动下载任何书籍文件' },
   { key: 'rss', title: '阅读', include: '订阅源（含 YouTube 视频订阅、粘贴的单条视频（YouTube / B 站）、转写学习条目（音频链接、播客单集、收藏音视频文件、经 yt-dlp 识别的其他站点视频）与推送源）、推送源文章（含正文）、收藏文章（已迁移到收藏模块，旧字段兼容同步）、稍后查看队列（文章/播客/视频）、近 30 天已读状态、阅读设置（含字幕显示方式与翻译目标语言）', exclude: '普通文章 HTML 正文、AI 翻译缓存、视频字幕 / 语音转写文字稿、字幕译文与视频摘要缓存（可重新生成）、本机 yt-dlp 路径、推送接入令牌（每台设备单独生成）' },
   { key: 'market', title: '行情', include: '自选股与分组排序、标的笔记关联、价格提醒、行情设置', exclude: '内存实时行情与 K 线缓存' },
   { key: 'hosts', title: '机器与脚本', include: '主机静态配置、分组、跳板机、主机指纹、初始化与快捷脚本（含钉选/执行方式）、机器快捷操作偏好', exclude: 'CPU/内存探活态、已装组件探测、本机 ~/.ssh/ 磁盘私钥（托管 SSH 密钥库已归入全局偏好）' },
@@ -890,6 +893,11 @@ export function SyncSettingsPanel({ open, focusAction, onFocusHandled, onNotify,
                           ]}
                         />
                       </div>
+                    )}
+                    {m.key === 'books' && checked && (
+                      <Suspense fallback={null}>
+                        <BookFilesOverviewPanel />
+                      </Suspense>
                     )}
                   </div>
                 }
