@@ -913,3 +913,14 @@ func (s *Store) GetSyncConflict(id string) (*SyncConflict, error) {
 	c.RemotePayload = s.openConflictPayload(remEnc)
 	return &c, nil
 }
+
+// BackfillSyncFieldHLCs stores field baselines for an entity that has none yet. It writes nothing when
+// the entity changed in the meantime, so a pending local edit is never marked clean.
+func (s *Store) BackfillSyncFieldHLCs(st SyncState) {
+	raw, err := json.Marshal(st.FieldHLCs)
+	if err != nil {
+		return
+	}
+	_, _ = s.db.Exec(`UPDATE sync_state SET field_hlcs=? WHERE module=? AND entity_type=? AND entity_id=? AND base_hash=? AND base_hlc=? AND local_dirty=0`,
+		string(raw), st.Module, st.EntityType, st.EntityID, st.BaseHash, st.BaseHLC)
+}

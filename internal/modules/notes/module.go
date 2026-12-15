@@ -112,6 +112,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Get("/notes/{id}", m.handleGet)
 	r.Put("/notes/{id}", m.handleUpdate)
 	r.Delete("/notes/{id}", m.handleDelete)
+	r.Post("/notes/{id}/move", m.handleMove)
 	r.Get("/notes/{id}/revisions", m.handleListRevisions)
 	r.Post("/notes/{id}/revisions", m.handleCreateRevision)
 	r.Get("/notes/{id}/revisions/{rid}", m.handleGetRevision)
@@ -366,7 +367,7 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if p.Title != nil || p.Icon != nil || p.Pinned != nil || p.Content != nil || p.ParentID != nil {
+	if p.Title != nil || p.Icon != nil || p.Pinned != nil || p.Tags != nil || p.Content != nil || p.ParentID != nil {
 		if cur == nil {
 			var err error
 			if cur, err = m.st.GetNote(id); err != nil {
@@ -400,47 +401,11 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		plain, p.Content = p.Content, nil
 	}
 
-	// Moving an unlocked note (or a subtree containing unlocked descendants) under a locked
-	// ancestor requires unlocking that ancestor so the moved unlocked pages can be sealed too.
-	var (
-		moveKey    []byte
-		moveLock   *store.NoteLock
-		moveTok    string
-		moveToSeal []*store.Note
-	)
-	if p.ParentID != nil && *p.ParentID != cur.ParentID && *p.ParentID != "" {
-		anc, err := m.st.FindLockedAncestor(*p.ParentID)
-		if err != nil {
-			httpx.WriteErr(w, http.StatusInternalServerError, err)
+	var toSeal *moveSeal
+	if p.ParentID != nil && *p.ParentID != cur.ParentID {
+		var ok bool
+		if toSeal, ok = m.prepareMove(w, r, id, *p.ParentID); !ok {
 			return
-		}
-		if anc != nil {
-			subtreeIDs, err := m.st.NoteSubtreeIDs(id)
-			if err != nil {
-				httpx.WriteErr(w, http.StatusInternalServerError, err)
-				return
-			}
-			for _, nid := range subtreeIDs {
-				sub, err := m.st.GetNote(nid)
-				if err == nil && !sub.Locked {
-					moveToSeal = append(moveToSeal, sub)
-				}
-			}
-			if len(moveToSeal) > 0 {
-				moveTok = r.Header.Get(parentUnlockHeader)
-				if moveTok == "" {
-					moveTok = r.Header.Get(unlockHeader)
-				}
-				moveKey, moveLock, err = m.ancestorUnlockKey(moveTok, anc.ID)
-				if err != nil {
-					if errors.Is(err, errLocked) {
-						httpx.WriteErr(w, http.StatusLocked, errors.New("目标上级笔记已加密，请先解锁目标笔记后再移动"))
-						return
-					}
-					writeLockErr(w, err)
-					return
-				}
-			}
 		}
 	}
 
@@ -449,31 +414,9 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if len(moveToSeal) > 0 {
-		locks := make(map[string]store.NoteLock, len(moveToSeal))
-		for _, sub := range moveToSeal {
-			body := sub.Content
-			if sub.ID == id {
-				body = n.Content
-			}
-			l, err := sealWithKey(sub.ID, moveKey, moveLock.Salt, moveLock.Iter, body)
-			if err != nil {
-				httpx.WriteErr(w, http.StatusInternalServerError, err)
-				return
-			}
-			locks[sub.ID] = l
-		}
-		if err := m.st.SetNoteLocks(locks); err != nil {
-			httpx.WriteErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		for nid := range locks {
-			m.sealPlainRevisions(nid, moveKey)
-			m.unlock.addNote(moveTok, nid, moveKey)
-		}
-		if _, sealedSelf := locks[id]; sealedSelf {
-			n.Locked, n.Unlocked = true, true
-		}
+	if err := m.finishMove(toSeal, n); err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
 	}
 	if plain != nil {
 		n.Content, n.Unlocked = *plain, true

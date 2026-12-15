@@ -10,6 +10,8 @@ export interface Note {
   pinned: boolean
   sort_order: number
   ai_exclude?: boolean
+  /** Plain text even when the note is locked. */
+  tags?: string[]
   /** Password-protected: content is sealed and only returned after unlocking. */
   locked: boolean
   /** The content in this response was decrypted for this tab's unlock session. */
@@ -71,6 +73,7 @@ export interface NotePatch {
   pinned?: boolean
   parent_id?: string
   ai_exclude?: boolean
+  tags?: string[]
 }
 
 /** A patch naming the version it was made on (see save.ts). */
@@ -219,6 +222,17 @@ export const notesApi = {
     return api<Note & { conflict_revision_id?: string }>(`/api/notes/${id}`, { method: 'PUT', headers, body: JSON.stringify(p) }).then((updated) => {
       if (updated.locked && updated.unlocked && parentTok && !unlockToken(id)) setUnlockToken(id, parentTok)
       return updated
+    })
+  },
+  /** Puts a page under parentId, right before the sibling beforeId ('' = last). `subtree` lists the page and its descendants. */
+  move: (id: string, parentId: string, beforeId: string, subtree: string[]) => {
+    const headers: Record<string, string> = { ...unlockHeaders(id) }
+    const parentTok = parentId ? unlockToken(parentId) : ''
+    if (parentTok) headers['X-Note-Parent-Unlock'] = parentTok
+    return api<Note>(`/api/notes/${id}/move`, { method: 'POST', headers, body: JSON.stringify({ parent_id: parentId, before_id: beforeId }) }).then((n) => {
+      // Pages moved under a locked page were sealed with its password: this tab can keep reading them.
+      if (parentTok) for (const nid of subtree) if (!unlockToken(nid)) setUnlockToken(nid, parentTok)
+      return n
     })
   },
   remove: (id: string) => api<{ ok: boolean; deleted: number; batch_id: string; published_targets?: number }>(`/api/notes/${id}`, { method: 'DELETE' }),

@@ -30,13 +30,15 @@ func NewNotesAdapter(st *store.Store) *NotesAdapter {
 func (a *NotesAdapter) Module() string { return store.SyncModNotes }
 
 type notePayload struct {
-	ParentID    string     `json:"parent_id"`
-	Title       string     `json:"title"`
-	Icon        string     `json:"icon"`
-	Content     string     `json:"content"`
-	Pinned      bool       `json:"pinned"`
-	SortOrder   int        `json:"sort_order"`
-	AIExclude   bool       `json:"ai_exclude,omitempty"`
+	ParentID  string `json:"parent_id"`
+	Title     string `json:"title"`
+	Icon      string `json:"icon"`
+	Content   string `json:"content"`
+	Pinned    bool   `json:"pinned"`
+	SortOrder int    `json:"sort_order"`
+	AIExclude bool   `json:"ai_exclude,omitempty"`
+	// omitempty keeps the hash of untagged notes identical to older versions.
+	Tags        []string   `json:"tags,omitempty"`
 	LockIter    int        `json:"lock_iter,omitempty"`
 	LockSalt    []byte     `json:"lock_salt,omitempty"`
 	LockData    []byte     `json:"lock_data,omitempty"`
@@ -137,6 +139,7 @@ func toNotePayload(r store.NoteSyncRow) notePayload {
 		Pinned:      r.Pinned,
 		SortOrder:   r.SortOrder,
 		AIExclude:   r.AIExclude,
+		Tags:        store.NormalizeNoteTags(r.Tags),
 		LockIter:    r.LockIter,
 		LockSalt:    r.LockSalt,
 		LockData:    r.LockData,
@@ -151,7 +154,7 @@ func toNotePayload(r store.NoteSyncRow) notePayload {
 func rowFromPayload(id string, p notePayload, updatedAt time.Time) store.NoteSyncRow {
 	return store.NoteSyncRow{
 		ID: id, ParentID: p.ParentID, Title: p.Title, Icon: p.Icon,
-		Content: p.Content, Pinned: p.Pinned, SortOrder: p.SortOrder, AIExclude: p.AIExclude,
+		Content: p.Content, Pinned: p.Pinned, SortOrder: p.SortOrder, AIExclude: p.AIExclude, Tags: p.Tags,
 		LockIter: p.LockIter, LockSalt: p.LockSalt, LockData: p.LockData, LockAAD: p.LockAAD,
 		DeletedAt: p.DeletedAt, TrashBatch: p.TrashBatch, TrashDevice: p.TrashDevice,
 		CreatedAt: p.CreatedAt, UpdatedAt: updatedAt,
@@ -180,6 +183,14 @@ func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 	if err != nil {
 		return nil, err
 	}
+	states := map[string]store.SyncState{}
+	if list, err := a.st.ListSyncStates(store.SyncModNotes); err == nil {
+		for _, st := range list {
+			if st.EntityType == "note" {
+				states[st.EntityID] = st
+			}
+		}
+	}
 	out := make([]syncer.ChangeRecord, 0, len(rows)+1)
 	for _, r := range rows {
 		p := toNotePayload(r)
@@ -191,10 +202,19 @@ func (a *NotesAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]s
 		if err != nil {
 			return nil, err
 		}
+		var prev *store.SyncState
+		if st, ok := states[r.ID]; ok {
+			prev = &st
+			// Baselines written before field merging existed: fill them in while the note is unchanged.
+			if st.BaseHash == h && !st.LocalDirty && !st.Deleted && !hasNoteFieldBase(prev) {
+				st.FieldHLCs = noteFieldBase(p, func(string, string) string { return st.BaseHLC })
+				a.st.BackfillSyncFieldHLCs(st)
+			}
+		}
 		out = append(out, syncer.ChangeRecord{
 			EntityType: "note",
 			EntityID:   r.ID,
-			FieldHLCs:  map[string]string{"body_hash": noteBodyHash(p)},
+			FieldHLCs:  exportNoteFields(p, prev),
 			Hash:       h,
 			Payload:    raw,
 		})
@@ -269,10 +289,11 @@ func (a *NotesAdapter) ExportEntity(_ context.Context, entityType, entityID stri
 	p := toNotePayload(*r)
 	raw, _ := json.Marshal(p)
 	h, _ := syncer.CanonicalHash(p)
+	prev, _ := a.st.GetSyncState(store.SyncModNotes, "note", r.ID)
 	return &syncer.ChangeRecord{
 		EntityType: "note",
 		EntityID:   r.ID,
-		FieldHLCs:  map[string]string{"body_hash": noteBodyHash(p)},
+		FieldHLCs:  exportNoteFields(p, prev),
 		Hash:       h,
 		Payload:    raw,
 	}, nil
@@ -475,7 +496,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			Applied:      true,
 			NewHash:      rec.Hash,
 			NewHLC:       rec.HLC,
-			NewFieldHLCs: map[string]string{"body_hash": noteBodyHash(remote)},
+			NewFieldHLCs: remoteNoteFields(rec, remote),
 			NotifyChange: true,
 		}, nil
 	}
@@ -494,7 +515,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			Applied:      true,
 			NewHash:      rec.Hash,
 			NewHLC:       bestHLC,
-			NewFieldHLCs: map[string]string{"body_hash": noteBodyHash(localP)},
+			NewFieldHLCs: remoteNoteFields(rec, localP),
 		}, nil
 	}
 
@@ -536,17 +557,63 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			Applied:      true,
 			NewHash:      rec.Hash,
 			NewHLC:       rec.HLC,
-			NewFieldHLCs: map[string]string{"body_hash": noteBodyHash(remote)},
+			NewFieldHLCs: remoteNoteFields(rec, remote),
 			NotifyChange: true,
 		}, nil
 	}
 
-	// Concurrent modification! Check independent trash-vs-edit merge first:
+	// True local edit HLC (never synthesized via Clock.Next() after Observe!).
+	if localHLC == "" && opts.Clock != nil {
+		// Cold-start local note with no prior sync_state: derive deterministic HLC from its real UpdatedAt.
+		t := localRow.UpdatedAt.UTC()
+		if t.IsZero() {
+			t = time.Now().UTC()
+		}
+		localHLC = syncer.HLC{WallMS: t.UnixMilli(), Counter: 0, DeviceID: opts.LocalDeviceID}.String()
+	}
+
+	// Concurrent modification: merge field by field (notes_merge.go) when the baseline allows it.
+	// Baselines from older versions fall through to the whole-record rules below.
+	var fm *noteMerge
+	localFields := exportNoteFields(localP, base)
+	if hasNoteFieldBase(base) {
+		m := mergeNoteFields(rec, base, localP, remote, localHLC)
+		fm = &m
+	}
+	if fm != nil && !fm.bodyClash {
+		merged := fm.merged
+		mergedHash, _ := syncer.CanonicalHash(merged)
+		if mergedHash != localHash {
+			if bodyDiffers(localP, merged) {
+				savePreSyncRev()
+			}
+			at := mergedNoteTime(merged, bodyDiffers(localP, remote), localRow.UpdatedAt, recTime)
+			if err := a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, merged, at)); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+		}
+		res := mergedNoteResult(rec, base, remote, mergedHash, localHash, localUnpushed, localFields)
+		if fm.clash {
+			side := "remote"
+			if fm.keptLocal {
+				side = "local"
+			}
+			res.Conflict = syncer.NewConflictRecord(syncer.ConflictBuildParams{
+				Module: store.SyncModNotes, EntityType: "note", EntityID: rec.EntityID,
+				Kind: "field_conflict", Winner: side, Label: noteLabel(localP.Title, remote.Title),
+				LocalPayload: localRaw, RemotePayload: rec.Payload,
+				LocalHLC: localHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
+			})
+		}
+		return res, nil
+	}
+
+	// Check independent trash-vs-edit merge first:
 	// If one side trashed the note while the other edited its body (and only one side is trashed),
 	// preserve BOTH: the note stays in Trash AND keeps the edited body.
 	localTrashed := localP.DeletedAt != nil
 	remoteTrashed := remote.DeletedAt != nil
-	if localTrashed != remoteTrashed && bodyDiffers(localP, remote) {
+	if fm == nil && localTrashed != remoteTrashed && bodyDiffers(localP, remote) {
 		var merged notePayload
 		if localTrashed {
 			// Local trashed, remote edited body: keep remote's body + local's trash metadata.
@@ -579,16 +646,6 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			NewHLC:       rec.HLC,
 			NotifyChange: true,
 		}, nil
-	}
-
-	// True local edit HLC (never synthesized via Clock.Next() after Observe!).
-	if localHLC == "" && opts.Clock != nil {
-		// Cold-start local note with no prior sync_state: derive deterministic HLC from its real UpdatedAt.
-		t := localRow.UpdatedAt.UTC()
-		if t.IsZero() {
-			t = time.Now().UTC()
-		}
-		localHLC = syncer.HLC{WallMS: t.UnixMilli(), Counter: 0, DeviceID: opts.LocalDeviceID}.String()
 	}
 
 	if !bodyDiffers(localP, remote) {
@@ -642,13 +699,21 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 		loserAt = recTime
 	}
 
-	// 1. Write winner to main note_id (if remote won; if local won, local DB already holds winner).
-	if winnerSide == "remote" {
+	// The winner decides the text; with a field baseline everything else merges on its own.
+	if fm != nil {
+		main := fm.merged
+		copyNoteField(&main, winner, "body")
+		winner = main
+		winnerTime = mergedNoteTime(main, true, winnerTime, winnerTime)
+	}
+	winnerHash, _ := syncer.CanonicalHash(winner)
+
+	// 1. Write winner to main note_id (if local won, local DB may already hold it).
+	if winnerHash != localHash {
 		if err := a.st.SyncUpsertNote(rowFromPayload(rec.EntityID, winner, winnerTime)); err != nil {
 			return syncer.ApplyResult{}, err
 		}
 	}
-	winnerHash, _ := syncer.CanonicalHash(winner)
 
 	// 2. Materialize loser at deterministic UUIDv5("note-conflict", note_id, loser_hlc) so copies never multiply!
 	copyID := syncer.DeterministicUUID5("note-conflict", rec.EntityID, loserHLC)
@@ -668,7 +733,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 	}
 	copyRow := store.NoteSyncRow{
 		ID: copyID, ParentID: winner.ParentID, Title: copyTitle, Icon: loser.Icon,
-		Content: loser.Content, Pinned: false, SortOrder: loser.SortOrder,
+		Content: loser.Content, Pinned: false, SortOrder: loser.SortOrder, Tags: loser.Tags,
 		LockIter: loser.LockIter, LockSalt: loser.LockSalt, LockData: loser.LockData, LockAAD: copyLockAAD,
 		CreatedAt: loserAt.UTC().Truncate(time.Second), UpdatedAt: loserAt.UTC().Truncate(time.Second),
 	}
@@ -719,6 +784,12 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 		RemoteDeviceName: rec.DeviceName,
 	})
 
+	if fm != nil {
+		res := mergedNoteResult(rec, base, remote, winnerHash, localHash, localUnpushed, localFields)
+		res.Conflict, res.ExtraPush = conflict, extra
+		return res, nil
+	}
+
 	if winnerSide == "local" && localUnpushed {
 		// Local won main note while unpushed: keep NeedsPush=true with rec.Hash as baseline so
 		// Step 2 pushes our winning main note to overwrite peer's older main note cleanly!
@@ -727,7 +798,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 			NeedsPush:    true,
 			NewHash:      rec.Hash,
 			NewHLC:       rec.HLC,
-			NewFieldHLCs: map[string]string{"body_hash": noteBodyHash(winner)},
+			NewFieldHLCs: remoteNoteFields(rec, remote),
 			Conflict:     conflict,
 			ExtraPush:    extra,
 			NotifyChange: true,
@@ -738,7 +809,7 @@ func (a *NotesAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, b
 		Applied:      true,
 		NewHash:      winnerHash,
 		NewHLC:       winnerHLC,
-		NewFieldHLCs: map[string]string{"body_hash": noteBodyHash(winner)},
+		NewFieldHLCs: noteFieldBase(winner, func(string, string) string { return winnerHLC }),
 		Conflict:     conflict,
 		ExtraPush:    extra,
 		NotifyChange: true,

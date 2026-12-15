@@ -13,6 +13,7 @@ import { LockDialog, LockScreen, useIdleLock, type LockDialogMode } from './Lock
 import { useCodeTheme, useNoteSettings } from './theme'
 import { renderMarkdown } from './markdown'
 import { appendTail, saveNote, saveNoteAndLeave, trackWrite, writesSettled, type SaveBase } from './save'
+import { TagEditor, useTagCounts } from './tags'
 import { Backlinks } from './noteLink'
 import { Outline } from './Outline'
 import { PublishDialog } from './PublishDialog'
@@ -239,6 +240,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
   const [cardsOpen, setCardsOpen] = useState(false)
   const [cardsText, setCardsText] = useState('')
   useCodeTheme(settings.code_theme)
+  const tagCounts = useTagCounts(all)
   const [note, setNote] = useState<Note | null>(null)
   const [loadErr, setLoadErr] = useState('')
   const [content, setContent] = useState('')
@@ -594,7 +596,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
     }
     return out
   }, [all, note?.parent_id])
-  const children = useMemo(() => all.filter((n) => n.parent_id === id).sort((a, b) => a.created_at.localeCompare(b.created_at)), [all, id])
+  const children = useMemo(() => all.filter((n) => n.parent_id === id).sort((a, b) => a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at)), [all, id])
   const descendantCount = useMemo(() => {
     const seen = new Set([id])
     let grew = true
@@ -986,7 +988,17 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
               queue({ title: v })
             }}
             onEnter={() => (document.querySelector('.note-editor .ProseMirror') as HTMLElement | null)?.focus()}
-            className="note-title mb-4 text-[24px] font-bold leading-tight tracking-[-0.015em] sm:mb-5 sm:text-[32px]"
+            className="note-title mb-2 text-[24px] font-bold leading-tight tracking-[-0.015em] sm:text-[32px]"
+          />
+          <TagEditor
+            tags={note.tags || []}
+            known={tagCounts}
+            locked={note.locked}
+            readOnly={isTrashed}
+            onChange={(tags) => {
+              setNote({ ...note, tags })
+              queue({ tags }, 0)
+            }}
           />
         </div>
 

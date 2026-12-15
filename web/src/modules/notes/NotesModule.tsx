@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { CalendarDays, ChevronRight, EyeOff, FilePlus2, FileText, Loader2, Lock, NotebookPen, Palette, Pin, Plus, Search, Trash2, X } from 'lucide-react'
 import { readHash, writeHash } from '../../shell/hash'
 import { ShellLayout } from '../../shell/Layout'
@@ -10,6 +10,7 @@ import { fmtAgo } from '../../workbench/shared'
 import { DEFAULT_SETTINGS, formatFullDateTime, isLockedError, notesApi, noteTitle, openNote, setUnlockToken, settingsApi, trashApi, unlockToken, type Note, type NotesSettings } from './api'
 import { NoteSettingsContext } from './theme'
 import { QuickNote } from './QuickNote'
+import { hasTag, TagFilter, useTagCounts } from './tags'
 import { TrashDialog } from './TrashView'
 
 const NotePage = lazy(() => import('./NotePage'))
@@ -69,6 +70,29 @@ function Highlight({ text, q }: { text: string; q: string }) {
   return <>{parts}</>
 }
 
+/** Where a dragged page lands relative to the row under the pointer. */
+type DropZone = 'before' | 'after' | 'inside'
+
+interface TreeDnd {
+  dragging: string
+  target: { id: string; zone: DropZone } | null
+  start: (e: DragEvent, n: Note) => void
+  over: (e: DragEvent, n: Note) => void
+  drop: (e: DragEvent, n: Note) => void
+  end: () => void
+}
+
+/** A page and everything below it. */
+function subtreeIds(id: string, notes: Note[]): Set<string> {
+  const out = new Set([id])
+  let grew = true
+  while (grew) {
+    grew = false
+    for (const n of notes) if (!out.has(n.id) && out.has(n.parent_id)) (out.add(n.id), (grew = true))
+  }
+  return out
+}
+
 function TreeRow({
   n,
   depth,
@@ -77,6 +101,7 @@ function TreeRow({
   open,
   toggle,
   onAddChild,
+  dnd,
 }: {
   n: Note
   depth: number
@@ -85,16 +110,27 @@ function TreeRow({
   open: Record<string, boolean>
   toggle: (id: string, v?: boolean) => void
   onAddChild: (id: string) => void
+  dnd: TreeDnd
 }) {
   const children = kids.get(n.id) || []
   const isOpen = !!open[n.id]
   const active = n.id === activeId
+  const zone = dnd.target?.id === n.id ? dnd.target.zone : ''
   return (
     <>
       <div
-        className={`group flex min-h-8 items-center gap-1 rounded-md py-0.5 pr-1 text-[13px] sm:h-7 sm:min-h-0 sm:py-0 ${active ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'}`}
+        draggable
+        onDragStart={(e) => dnd.start(e, n)}
+        onDragOver={(e) => dnd.over(e, n)}
+        onDrop={(e) => dnd.drop(e, n)}
+        onDragEnd={dnd.end}
+        data-drop={zone || undefined}
+        className={`group relative flex min-h-8 items-center gap-1 rounded-md py-0.5 pr-1 text-[13px] sm:h-7 sm:min-h-0 sm:py-0 ${active ? 'bg-surface-strong font-medium text-ink' : 'text-body hover:bg-surface-strong/60'} ${zone === 'inside' ? 'ring-2 ring-inset ring-primary' : ''} ${dnd.dragging === n.id ? 'opacity-50' : ''}`}
         style={{ paddingLeft: 4 + depth * 14 }}
       >
+        {(zone === 'before' || zone === 'after') && (
+          <span aria-hidden className={`pointer-events-none absolute right-0 h-0.5 rounded bg-primary ${zone === 'before' ? '-top-px' : '-bottom-px'}`} style={{ left: 8 + (zone === 'after' && isOpen && children.length ? depth + 1 : depth) * 14 }} />
+        )}
         <button
           type="button"
           aria-label={isOpen ? '收起' : '展开'}
@@ -103,7 +139,7 @@ function TreeRow({
         >
           <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-[var(--duration-fast)] ${isOpen ? 'rotate-90' : ''}`} />
         </button>
-        <a href={`#notes/${n.id}`} className="flex min-w-0 flex-1 items-center gap-1.5" aria-current={active ? 'page' : undefined}>
+        <a href={`#notes/${n.id}`} draggable={false} className="flex min-w-0 flex-1 items-center gap-1.5" aria-current={active ? 'page' : undefined}>
           <NoteIcon n={n} />
           <span className="truncate">{noteTitle(n)}</span>
           {n.locked && <Lock className="h-3 w-3 shrink-0 text-muted-soft" aria-label="已加密" />}
@@ -119,12 +155,14 @@ function TreeRow({
           <Plus className="h-3.5 w-3.5" />
         </button>
       </div>
-      {isOpen && children.map((c) => <TreeRow key={c.id} n={c} depth={depth + 1} kids={kids} activeId={activeId} open={open} toggle={toggle} onAddChild={onAddChild} />)}
+      {isOpen && children.map((c) => <TreeRow key={c.id} n={c} depth={depth + 1} kids={kids} activeId={activeId} open={open} toggle={toggle} onAddChild={onAddChild} dnd={dnd} />)}
     </>
   )
 }
 
-function NotesPanel({ notes, activeId, onCreate }: { notes: Note[] | null; activeId: string; onCreate: (parentId?: string) => void }) {
+function NotesPanel({ notes, activeId, onCreate, onMoved }: { notes: Note[] | null; activeId: string; onCreate: (parentId?: string) => void; onMoved: () => Promise<void> }) {
+  const { notify } = useShell()
+  const tagCounts = useTagCounts(notes)
   const [open, toggle] = useExpanded()
   const [q, setQ] = useState('')
   const [hits, setHits] = useState<Note[] | null>(null)
@@ -149,6 +187,21 @@ function NotesPanel({ notes, activeId, onCreate }: { notes: Note[] | null; activ
         kids.get(n.parent_id)!.push(n)
       } else roots.push(n)
     }
+    // Two devices can each move a page under the other: show such a ring at the top level, where it
+    // can be dragged apart, instead of losing it.
+    const seen = new Set<string>()
+    const walk = (n: Note) => {
+      if (seen.has(n.id)) return
+      seen.add(n.id)
+      kids.get(n.id)?.forEach(walk)
+    }
+    roots.forEach(walk)
+    for (const n of sorted) {
+      if (seen.has(n.id)) continue
+      kids.set(n.parent_id, (kids.get(n.parent_id) || []).filter((c) => c !== n))
+      roots.push(n)
+      walk(n)
+    }
     return { roots, kids, byId }
   }, [notes])
 
@@ -162,7 +215,65 @@ function NotesPanel({ notes, activeId, onCreate }: { notes: Note[] | null; activ
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, byId])
 
+  const [dragging, setDragging] = useState('')
+  const [target, setTarget] = useState<TreeDnd['target']>(null)
+  const blocked = useRef<Set<string>>(new Set())
+  const zoneAt = (e: DragEvent): DropZone => {
+    const r = e.currentTarget.getBoundingClientRect()
+    const y = (e.clientY - r.top) / r.height
+    return y < 0.28 ? 'before' : y > 0.72 ? 'after' : 'inside'
+  }
+  const dnd: TreeDnd = {
+    dragging,
+    target,
+    start: (e, n) => {
+      blocked.current = subtreeIds(n.id, notes || [])
+      e.dataTransfer.effectAllowed = 'move'
+      e.dataTransfer.setData('text/plain', noteTitle(n))
+      setDragging(n.id)
+    },
+    over: (e, n) => {
+      if (!dragging || blocked.current.has(n.id)) return setTarget(null)
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'move'
+      const zone = zoneAt(e)
+      if (target?.id !== n.id || target.zone !== zone) setTarget({ id: n.id, zone })
+    },
+    drop: (e, n) => {
+      if (!dragging || blocked.current.has(n.id)) return
+      e.preventDefault()
+      const zone = zoneAt(e)
+      const below = (kids.get(n.id) || []).filter((c) => c.id !== dragging)
+      let parent = n.parent_id && byId.has(n.parent_id) ? n.parent_id : ''
+      let before = n.id
+      if (zone === 'inside') [parent, before] = [n.id, '']
+      else if (zone === 'after' && open[n.id] && below.length) [parent, before] = [n.id, below[0].id]
+      else if (zone === 'after') {
+        const same = (parent ? kids.get(parent) || [] : roots).filter((c) => c.id !== dragging)
+        before = same[same.findIndex((c) => c.id === n.id) + 1]?.id || ''
+      }
+      const id = dragging
+      setDragging('')
+      setTarget(null)
+      notesApi.move(id, parent, before, [...blocked.current]).then(
+        async () => {
+          if (zone === 'inside') toggle(n.id, true)
+          await onMoved()
+        },
+        (err) => {
+          notify('移动失败：' + err.message, true)
+          void onMoved()
+        },
+      )
+    },
+    end: () => {
+      setDragging('')
+      setTarget(null)
+    },
+  }
+
   const pinned = (notes || []).filter((n) => n.pinned)
+  const words = q.split(/\s+/).filter((w) => !/^tag:./i.test(w)).join(' ')
   const row = (n: Note) => (
     <a
       key={n.id}
@@ -180,7 +291,7 @@ function NotesPanel({ notes, activeId, onCreate }: { notes: Note[] | null; activ
     <div>
       <label className="relative mb-2 block px-0.5">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-soft" />
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索标题和内容" className="ui-input ui-input-sm h-8 pl-7 pr-7" aria-label="搜索笔记" />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索，tag:标签" className="ui-input ui-input-sm h-8 pl-7 pr-7" aria-label="搜索笔记" />
         {q && (
           <button type="button" aria-label="清除搜索" onClick={() => setQ('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-soft hover:text-ink">
             <X className="h-3.5 w-3.5" />
@@ -199,13 +310,13 @@ function NotesPanel({ notes, activeId, onCreate }: { notes: Note[] | null; activ
               <span className="flex items-center gap-1.5">
                 <NoteIcon n={n} />
                 <span className="truncate">
-                  <Highlight text={noteTitle(n)} q={q} />
+                  <Highlight text={noteTitle(n)} q={words} />
                 </span>
                 {n.locked && <Lock className="h-3 w-3 shrink-0 text-muted-soft" aria-label="已加密" />}
               </span>
               {!n.locked && n.excerpt && (
                 <span className="mt-0.5 line-clamp-2 block pl-[22px] text-[11.5px] leading-snug text-muted">
-                  <Highlight text={n.excerpt} q={q} />
+                  <Highlight text={n.excerpt} q={words} />
                 </span>
               )}
             </a>
@@ -233,7 +344,15 @@ function NotesPanel({ notes, activeId, onCreate }: { notes: Note[] | null; activ
           {roots.length === 0 ? (
             <div className="px-2 text-[12px] text-muted-soft">还没有页面</div>
           ) : (
-            roots.map((n) => <TreeRow key={n.id} n={n} depth={0} kids={kids} activeId={activeId} open={open} toggle={toggle} onAddChild={(id) => onCreate(id)} />)
+            roots.map((n) => <TreeRow key={n.id} n={n} depth={0} kids={kids} activeId={activeId} open={open} toggle={toggle} onAddChild={(id) => onCreate(id)} dnd={dnd} />)
+          )}
+          {tagCounts.length > 0 && (
+            <>
+              <div className="ui-eyebrow px-2 pb-1.5 pt-4">标签</div>
+              <div className="px-2">
+                <TagFilter counts={tagCounts} value="" onChange={(t) => setQ(`tag:${t}`)} />
+              </div>
+            </>
           )}
         </>
       )}
@@ -253,6 +372,7 @@ export function NoteCard({ n }: { n: Note }) {
         {n.pinned && <Pin className="ml-auto h-3.5 w-3.5 shrink-0 text-muted-soft" />}
       </div>
       <p className="mt-1.5 line-clamp-2 flex-1 text-[12px] leading-relaxed text-muted">{n.locked ? '🔒 已加密' : n.excerpt || '（空白页面）'}</p>
+      {!!n.tags?.length && <div className="mt-1.5 truncate text-[11px] text-muted">{n.tags.map((t) => '#' + t).join(' ')}</div>}
       <div className="mt-2 text-[11px] text-muted-soft">{fmtAgo(n.updated_at)}编辑</div>
     </a>
   )
@@ -276,6 +396,10 @@ function readNoteSort(): NoteSortKey {
 function Overview({ notes, onCreate, onCreated }: { notes: Note[] | null; onCreate: () => void; onCreated: () => void }) {
   const [sortBy, setSortBy] = useState<NoteSortKey>(readNoteSort)
   const [limit, setLimit] = useState(OVERVIEW_PAGE)
+  const tagCounts = useTagCounts(notes)
+  const [picked, setPicked] = useState('')
+  // The last note with the tag may have lost it meanwhile.
+  const tag = tagCounts.some((c) => c.tag.toLowerCase() === picked.toLowerCase()) ? picked : ''
   const changeSort = (next: NoteSortKey) => {
     setSortBy(next)
     try {
@@ -285,14 +409,14 @@ function Overview({ notes, onCreate, onCreated }: { notes: Note[] | null; onCrea
     }
   }
   const sorted = useMemo(() => {
-    return [...(notes || [])].sort((a, b) => {
+    return (notes || []).filter((n) => !tag || hasTag(n, tag)).sort((a, b) => {
       const pin = Number(b.pinned) - Number(a.pinned)
       if (pin !== 0) return pin
       if (sortBy === 'created_desc') return b.created_at.localeCompare(a.created_at)
       if (sortBy === 'created_asc') return a.created_at.localeCompare(b.created_at)
       return b.updated_at.localeCompare(a.updated_at)
     })
-  }, [notes, sortBy])
+  }, [notes, sortBy, tag])
   return (
     <div className="space-y-5 sm:space-y-6">
       <div className="flex items-start justify-between gap-3 sm:items-end sm:gap-4">
@@ -327,7 +451,7 @@ function Overview({ notes, onCreate, onCreated }: { notes: Note[] | null; onCrea
       ) : (
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-3">
-            <span className="text-[13px] font-medium text-muted">全部笔记 · {sorted.length}</span>
+            <span className="text-[13px] font-medium text-muted">{tag ? `#${tag}` : '全部笔记'} · {sorted.length}</span>
             <select
               aria-label="排序方式"
               value={sortBy}
@@ -339,6 +463,7 @@ function Overview({ notes, onCreate, onCreated }: { notes: Note[] | null; onCrea
               <option value="created_asc">创建时间（旧→新）</option>
             </select>
           </div>
+          <TagFilter counts={tagCounts} value={tag} onChange={setPicked} />
           <div className="ui-stagger grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {sorted.slice(0, limit).map((n, i) => (
               <div key={n.id} style={{ ['--i' as any]: Math.min(i, 8) }}>
@@ -364,25 +489,11 @@ function MoveDialog({ note, notes, onClose, onMoved }: { note: Note; notes: Note
   const [parent, setParent] = useState(note.parent_id)
   const [busy, setBusy] = useState(false)
   // A page cannot move under itself or its descendants.
-  const blocked = useMemo(() => {
-    const out = new Set([note.id])
-    let grew = true
-    while (grew) {
-      grew = false
-      for (const n of notes) if (!out.has(n.id) && out.has(n.parent_id)) (out.add(n.id), (grew = true))
-    }
-    return out
-  }, [note.id, notes])
+  const blocked = useMemo(() => subtreeIds(note.id, notes), [note.id, notes])
   const save = async () => {
     setBusy(true)
     try {
-      await notesApi.update(note.id, { parent_id: parent })
-      const parentTok = parent ? unlockToken(parent) : ''
-      if (parentTok) {
-        for (const nid of blocked) {
-          if (!unlockToken(nid)) setUnlockToken(nid, parentTok)
-        }
-      }
+      await notesApi.move(note.id, parent, '', [...blocked])
       notify('已移动')
       onMoved()
       onClose()
@@ -594,6 +705,7 @@ export function NotesModule({ active }: { active: boolean }) {
                   title: n.title,
                   icon: n.icon,
                   pinned: n.pinned,
+                  tags: n.tags,
                   locked: n.locked,
                   parent_id: n.parent_id,
                   updated_at: n.updated_at,
@@ -661,7 +773,7 @@ export function NotesModule({ active }: { active: boolean }) {
             </button>
           </div>
         }
-        nav={<NotesPanel notes={notes} activeId={activeId} onCreate={(p) => void create(p)} />}
+        nav={<NotesPanel notes={notes} activeId={activeId} onCreate={(p) => void create(p)} onMoved={load} />}
         footer={
           <div className="flex items-center justify-between gap-2">
             <button
