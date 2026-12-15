@@ -14,6 +14,7 @@ import { collectApi, collectLookup, openCollectItem, resolveRSSArticle, type Col
 import { Notice } from '../../ui/kit'
 import { Reader, ReaderEmpty } from './Reader'
 import { QuoteToNoteDialog } from './NoteTarget'
+import { BooksView } from './books/Shelf'
 import { CompanionPanel, SELECTION_PROMPTS, useSelectionToolbar, type SelectionAction } from './Companion'
 import { FeedDialog, FolderDialog, SubscribeDialog } from './dialogs'
 import { articleTitle, DEFAULT_RSS_SETTINGS, feedTitle, openArticle, parseSelection, quoteMarkdown, rssApi, selectionKey, videoApi, type Article, type ArticleDetail, type Feed, type ReadingVersion, type RSSSettings, type Selection, type VersionResult } from './api'
@@ -155,6 +156,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   const lq = useMemo(() => ({ selection: sel, unreadOnly, q: query }), [sel, unreadOnly, query])
   const loadList = useCallback(async () => {
     const seq = ++listSeq.current
+    if (lq.selection.kind === 'books') return
     setList((l) => ({ ...l, loading: true, error: undefined }))
     try {
       const r = await rssApi.articles(lq)
@@ -225,7 +227,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
   // Articles opened by link (#rss/…/<id>, e.g. 收藏 → 进入学习) may not be in the loaded list: ask
   // the server whether it is a video / audio study entry so it opens in the video workbench.
   useEffect(() => {
-    if (!activeId || knownVideoIds[activeId] !== undefined) return
+    if (!activeId || sel.kind === 'books' || knownVideoIds[activeId] !== undefined) return
     if ((list.items || []).some((x) => x.id === activeId)) return
     let live = true
     rssApi.article(activeId).then(
@@ -344,6 +346,8 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
         return '收藏'
       case 'later':
         return '稍后查看'
+      case 'books':
+        return '书架'
       case 'folder':
         return sel.folder
       case 'feed': {
@@ -389,6 +393,7 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
     if (!active) return
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e) || dialog || document.querySelector('[role="dialog"]')) return
+      if (selKindRef.current === 'books') return
       const cur = list.items?.find((a) => a.id === activeId)
       switch (e.key) {
         case 'j':
@@ -512,6 +517,9 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
         </div>
       }
     >
+      {sel.kind === 'books' ? (
+        <BooksView activeId={activeId} onOpen={setActiveId} />
+      ) : (
       <div className="flex h-full">
         <div className={`h-full w-full shrink-0 xl:block xl:w-[360px] ${activeId ? 'hidden' : 'block'}`}>
           {collectView ? (
@@ -666,8 +674,9 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
           )}
         </div>
       </div>
+      )}
       {toolbar}
-      {companion && activeId && !wide && (
+      {companion && activeId && !wide && sel.kind !== 'books' && (
         <>
           <div aria-hidden className="fixed inset-0 z-30 bg-black/30" onClick={() => setCompanion(false)} />
           <div className="fixed inset-y-0 right-0 z-40 w-full max-w-[380px] shadow-2xl">

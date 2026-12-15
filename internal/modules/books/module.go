@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"dashbord/internal/ai"
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 	"dashbord/internal/module"
@@ -57,6 +58,7 @@ type Module struct {
 	Blobs   BlobChannel
 	Notes   NoteSink
 	Collect CollectFiles
+	AI      *ai.Service
 	// PublicOnly reports whether URL imports must refuse private addresses (server mode).
 	PublicOnly func() bool
 	// ClientFor returns the reader's proxy-aware client (optional).
@@ -137,6 +139,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/{id}/annotations", m.handleCreateAnnotation)
 		r.Get("/{id}/export.md", m.handleExportMarkdown)
 		r.Post("/{id}/export-note", m.handleExportNote)
+		r.Post("/{id}/chat", m.handleChat)
 	})
 }
 

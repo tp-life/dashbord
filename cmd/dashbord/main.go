@@ -277,6 +277,7 @@ func main() {
 	booksMod.Blobs = syncMod
 	booksMod.Notes = notesMod
 	booksMod.Collect = collectMod
+	booksMod.AI = aiSvc
 	booksMod.ClientFor = rssMod.ClientFor
 	booksMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 

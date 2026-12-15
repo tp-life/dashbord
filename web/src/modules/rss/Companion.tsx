@@ -63,6 +63,8 @@ export function CompanionPanel({
   articleId,
   chatURL,
   intro,
+  extraBody,
+  quick = QUICK,
   pending,
   onConsumed,
   onClose,
@@ -73,6 +75,10 @@ export function CompanionPanel({
   chatURL?: string
   /** Text shown before the first question. */
   intro?: string
+  /** Extra request fields resolved per question (e.g. the book text around the reading position). */
+  extraBody?: () => Promise<Record<string, unknown>> | Record<string, unknown>
+  /** Quick prompts (defaults to article ones). */
+  quick?: { label: string; prompt: string }[]
   /** A request from the selection toolbar: ask about a passage. */
   pending: { quote: string; prompt?: string; seq: number } | null
   onConsumed: () => void
@@ -113,9 +119,10 @@ export function CompanionPanel({
       abort.current = ctl
       let acc = ''
       try {
+        const extra = extraBody ? await extraBody() : {}
         await streamSSE(
           chatURL || `/api/rss/articles/${articleId}/chat`,
-          { messages: history.map(({ role, content }) => ({ role, content })), selection: q },
+          { ...extra, messages: history.map(({ role, content }) => ({ role, content })), selection: q },
           (d) => {
             acc += d
             setTurns((ts) => [...ts.slice(0, -1), { role: 'assistant', content: acc, pending: true }])
@@ -134,7 +141,7 @@ export function CompanionPanel({
         abort.current = null
       }
     },
-    [articleId, chatURL, busy, quote, turns],
+    [articleId, chatURL, extraBody, busy, quote, turns],
   )
 
   // Selection toolbar requests.
@@ -185,7 +192,7 @@ export function CompanionPanel({
       </div>
       <div className="shrink-0 border-t border-hairline p-3">
         <div className="mb-2 flex flex-wrap gap-1.5">
-          {QUICK.map((q) => (
+          {quick.map((q) => (
             <button key={q.label} type="button" disabled={busy} onClick={() => send(q.prompt)} className="shrink-0 rounded-full border border-hairline px-2.5 py-0.5 text-[12px] text-muted hover:border-hairline-strong hover:text-ink disabled:opacity-50">
               {q.label}
             </button>
