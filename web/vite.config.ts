@@ -7,6 +7,9 @@ import tailwindcss from "@tailwindcss/vite";
 // pdf.js needs its CMaps (CJK text), standard fonts, image-decoder wasm and ICC profiles at runtime:
 // serve them from node_modules in dev and copy them to dist/pdfjs/ on build (阅读 · 书架 PDF reader).
 const PDFJS_DIRS = ["cmaps", "standard_fonts", "wasm", "iccs"];
+// Not shipped: the sandbox for scripts in PDF forms (the reader never enables it) and the decoders for
+// browsers without WebAssembly.
+const PDFJS_SKIP = /quickjs-eval\.|_nowasm_fallback\.js$/;
 function pdfjsAssets(): Plugin {
   const root = resolve(__dirname, "node_modules/pdfjs-dist");
   return {
@@ -20,7 +23,7 @@ function pdfjsAssets(): Plugin {
       });
     },
     closeBundle() {
-      for (const d of PDFJS_DIRS) cpSync(join(root, d), resolve(__dirname, "dist/pdfjs", d), { recursive: true });
+      for (const d of PDFJS_DIRS) cpSync(join(root, d), resolve(__dirname, "dist/pdfjs", d), { recursive: true, filter: (src) => !PDFJS_SKIP.test(src) });
     },
   };
 }

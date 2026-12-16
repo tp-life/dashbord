@@ -44,11 +44,13 @@ test-desktop:
 dev-web:
 	cd web && pnpm dev
 
-# Build the frontend and copy it where the Go binary embeds it.
+# Build the frontend and copy it where the Go binary embeds it. Scripts, styles and pdf.js data are embedded
+# gzipped only (internal/webui serves them as they are); fonts and images are already compressed.
 web:
 	cd web && pnpm install --frozen-lockfile && pnpm build
 	rm -rf internal/webui/dist
 	cp -R web/dist internal/webui/dist
+	find internal/webui/dist/assets internal/webui/dist/pdfjs -type f ! -name '*.woff2' ! -name '*.png' -exec gzip -9nf {} +
 	touch internal/webui/dist/.gitkeep
 
 # Local binary for this machine.
