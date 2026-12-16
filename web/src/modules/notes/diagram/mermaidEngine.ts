@@ -109,6 +109,12 @@ function enqueue<T>(fn: () => Promise<T>): Promise<T> {
   return next
 }
 
+/** The diagram if it was drawn before, for a first paint without a flash. */
+export function cachedMermaidSvg(code: string, darkMode: boolean): { svg: string } | null {
+  const svg = cacheGet(`${darkMode ? 'd' : 'l'}:${code.trim()}`)
+  return svg ? { svg } : null
+}
+
 /** Lazily renders a Mermaid diagram into a pure, XSS-sanitized SVG string with LRU caching. */
 export async function renderMermaidSvg(code: string, darkMode: boolean): Promise<{ svg: string } | { error: string }> {
   const trimmed = code.trim()

@@ -1,8 +1,5 @@
 import { memo, useMemo, useRef } from 'react'
-import hljs from 'highlight.js/lib/core'
-import goLang from 'highlight.js/lib/languages/go'
-
-hljs.registerLanguage('go', goLang)
+import { highlightLines, type TokenKinds } from './highlightLines'
 
 export interface CodeLineMark {
   line: number
@@ -14,7 +11,10 @@ export interface CodeEditorProps {
   value: string
   onChange?: (val: string) => void
   readOnly?: boolean
+  /** highlight.js language; '' is plain text. */
   language?: string
+  /** Identifier kinds from the code analysis, for exact colours. */
+  tokenKinds?: TokenKinds | null
   errorLines?: number[]
   activeLine?: number | null
   /** Highlighted line range (read-only view). */
@@ -29,10 +29,6 @@ export interface CodeEditorProps {
   className?: string
 }
 
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-
 /** Keeps its DOM while the line is re-rendered: replacing it would drop the reader's text selection. */
 const CodeText = memo(function CodeText({ html }: { html: string }) {
   return <span dangerouslySetInnerHTML={{ __html: html }} />
@@ -43,6 +39,7 @@ export function CodeEditor({
   onChange,
   readOnly = false,
   language = 'go',
+  tokenKinds = null,
   errorLines = [],
   activeLine = null,
   activeRange = null,
@@ -69,17 +66,7 @@ export function CodeEditor({
     return m
   }, [lineMarks])
 
-  const highlightedLines = useMemo(() => {
-    try {
-      const html =
-        language === 'go'
-          ? hljs.highlight(value || '', { language: 'go', ignoreIllegals: true }).value
-          : escapeHtml(value || '')
-      return html.split('\n')
-    } catch {
-      return lines.map(escapeHtml)
-    }
-  }, [value, language, lines])
+  const highlightedLines = useMemo(() => highlightLines(value || '', language, tokenKinds), [value, language, tokenKinds])
 
   if (readOnly) {
     return (

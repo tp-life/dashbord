@@ -29,6 +29,9 @@ var textExts = map[string]bool{
 	".go": true, ".md": true, ".txt": true, ".proto": true, ".yaml": true, ".yml": true, ".toml": true,
 	".json": true, ".sql": true, ".sh": true, ".s": true, ".c": true, ".h": true, ".js": true, ".ts": true,
 	".html": true, ".css": true, ".tmpl": true, ".rst": true,
+	".tsx": true, ".jsx": true, ".mts": true, ".cts": true, ".mjs": true, ".cjs": true, ".vue": true, ".svelte": true,
+	".scss": true, ".less": true, ".py": true, ".rs": true, ".java": true, ".kt": true, ".cc": true, ".cpp": true,
+	".hpp": true, ".rb": true, ".php": true, ".lua": true, ".swift": true, ".cs": true, ".xml": true,
 }
 
 type treeFile struct {

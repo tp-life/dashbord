@@ -1075,6 +1075,7 @@ html.theme-switching *::after {
     --ce-num: #0550ae;
     --ce-type: #953800;
     --ce-cmt: #6e7781;
+    --ce-prop: #116329;
   }
   :root[data-theme="dark"] .ui-code-editor {
     --ce-kw: #ff7b72;
@@ -1083,12 +1084,13 @@ html.theme-switching *::after {
     --ce-num: #79c0ff;
     --ce-type: #ffa657;
     --ce-cmt: #8b949e;
+    --ce-prop: #7ee787;
   }
   .ui-code-editor .hljs-keyword,
   .ui-code-editor .hljs-selector-tag,
   .ui-code-editor .hljs-built_in { color: var(--ce-kw); }
   .ui-code-editor .hljs-title,
-  .ui-code-editor .hljs-title\.function_ { color: var(--ce-fn); }
+  .ui-code-editor .hljs-title.function_ { color: var(--ce-fn); }
   .ui-code-editor .hljs-string,
   .ui-code-editor .hljs-regexp { color: var(--ce-str); }
   .ui-code-editor .hljs-number,
@@ -1096,7 +1098,11 @@ html.theme-switching *::after {
   .ui-code-editor .hljs-attr { color: var(--ce-num); }
   .ui-code-editor .hljs-type,
   .ui-code-editor .hljs-class,
-  .ui-code-editor .hljs-title\.class_ { color: var(--ce-type); }
+  .ui-code-editor .hljs-name,
+  .ui-code-editor .hljs-title.class_ { color: var(--ce-type); }
+  .ui-code-editor .hljs-property,
+  .ui-code-editor .hljs-attribute { color: var(--ce-prop); }
+  .ui-code-editor .hljs-variable.constant_ { color: var(--ce-num); }
   .ui-code-editor .hljs-comment,
   .ui-code-editor .hljs-meta { color: var(--ce-cmt); font-style: italic; }
 

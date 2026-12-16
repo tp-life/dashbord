@@ -12,6 +12,9 @@ import { AudioBlockCard, audioBlockMarkdown, FileBlockCard, fileBlockMarkdown, i
 import { LockDialog, LockScreen, useIdleLock, type LockDialogMode } from './LockViews'
 import { useCodeTheme, useNoteSettings } from './theme'
 import { renderMarkdown } from './markdown'
+import { ProseHtml } from './ProseHtml'
+import { parseDiagramAttrs } from './diagram/DiagramBlock'
+import { DiagramFigure } from './diagram/DiagramFigure'
 import { appendTail, saveNote, saveNoteAndLeave, trackWrite, writesSettled, type SaveBase } from './save'
 import { TagEditor, useTagCounts } from './tags'
 import { Backlinks } from './noteLink'
@@ -83,9 +86,9 @@ function readMode(): Mode {
   return 'edit'
 }
 
-const MARKET_DIV_RE = /<div\b([^>]*\bdata-(?:market|plugin-block|warning|audio|file|collect|calendar)="[^"]+"[^>]*)>\s*<\/div>/g
+const MARKET_DIV_RE = /<div\b([^>]*\bdata-(?:market|plugin-block|warning|audio|file|collect|calendar|diagram)="[^"]+"[^>]*)>\s*<\/div>/g
 
-function Preview({ md, noteId }: { md: string; noteId: string }) {
+function Preview({ md, noteId, noteTheme }: { md: string; noteId: string; noteTheme?: string }) {
   const parts = useMemo(() => {
     const html = renderMarkdown(md)
     const out: (
@@ -97,6 +100,7 @@ function Preview({ md, noteId }: { md: string; noteId: string }) {
       | { kind: 'file'; attrs: FileBlockAttrs }
       | { kind: 'collect'; id: string }
       | { kind: 'calendar'; view: 'week' | 'month' | 'upcoming' }
+      | { kind: 'diagram'; attrs: { diagramId: string; title: string; height: number } }
     )[] = []
     let last = 0
     MARKET_DIV_RE.lastIndex = 0
@@ -104,6 +108,12 @@ function Preview({ md, noteId }: { md: string; noteId: string }) {
     while ((m = MARKET_DIV_RE.exec(html))) {
       if (m.index > last) out.push({ kind: 'html', html: html.slice(last, m.index) })
       const attrs = m[1]
+      const diagram = /\bdata-diagram=/.test(attrs) ? parseDiagramAttrs(attrs) : null
+      if (diagram) {
+        out.push({ kind: 'diagram', attrs: diagram })
+        last = m.index + m[0].length
+        continue
+      }
       const audio = parseAudioAttrsString(attrs)
       if (audio) {
         out.push({ kind: 'audio', attrs: audio })
@@ -159,13 +169,15 @@ function Preview({ md, noteId }: { md: string; noteId: string }) {
     }
   }
   if (parts.length === 1 && parts[0].kind === 'html') {
-    return <div className="note-prose" dangerouslySetInnerHTML={{ __html: parts[0].html }} onClick={onLinkClick} />
+    return <ProseHtml html={parts[0].html} noteTheme={noteTheme} onClick={onLinkClick} />
   }
   return (
     <div className="space-y-3" onClick={onLinkClick}>
       {parts.map((p, i) =>
         p.kind === 'html' ? (
-          <div key={i} className="note-prose" dangerouslySetInnerHTML={{ __html: p.html }} />
+          <ProseHtml key={i} html={p.html} noteTheme={noteTheme} />
+        ) : p.kind === 'diagram' ? (
+          <DiagramFigure key={i} {...p.attrs} noteId={noteId} noteTheme={noteTheme} />
         ) : p.kind === 'audio' ? (
           <AudioBlockCard key={i} {...p.attrs} />
         ) : p.kind === 'file' ? (
@@ -1015,7 +1027,7 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
         </div>
 
         {isTrashed ? (
-          <Preview md={content} noteId={note.id} />
+          <Preview md={content} noteId={note.id} noteTheme={settings.theme} />
         ) : mode === 'edit' && (
           <Suspense fallback={<div className="ui-skeleton h-32" />}>
             <BlockEditor
@@ -1180,11 +1192,11 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
             </div>
             <div className="note-preview-card overflow-auto px-6 py-5">
               <div className="mb-3 text-[11px] opacity-50">实时预览</div>
-              <Preview md={content} noteId={note.id} />
+              <Preview md={content} noteId={note.id} noteTheme={settings.theme} />
             </div>
           </div>
         )}
-        {!isTrashed && mode === 'preview' && <Preview md={content} noteId={note.id} />}
+        {!isTrashed && mode === 'preview' && <Preview md={content} noteId={note.id} noteTheme={settings.theme} />}
 
         {children.length > 0 && (
           <section className="mt-10 border-t pt-4" style={{ borderColor: 'var(--np-line)' }}>

@@ -25,10 +25,11 @@ export interface DiagramHostContextValue {
 
 export const DiagramHostContext = createContext<DiagramHostContextValue>({ noteId: '' })
 
-const PREVIEW_CACHE = new Map<string, NoteDiagramDTO>()
+/** Stored pictures by board, shared with the read-only preview. */
+export const DIAGRAM_PREVIEW_CACHE = new Map<string, NoteDiagramDTO>()
 
 export function primeDiagramPreviewCache(dto: NoteDiagramDTO) {
-  PREVIEW_CACHE.set(dto.id, dto)
+  DIAGRAM_PREVIEW_CACHE.set(dto.id, dto)
 }
 
 function escapeAttr(v: string): string {
@@ -50,7 +51,7 @@ const DIAGRAM_ID_RE = /^[A-Za-z0-9_-]{8,64}$/
 const DIAGRAM_BLOCK_RE = /^ {0,3}<div((?:\s+data-(?:diagram|title|height)="[^"<>]*")+)\s*><\/div>[ \t]*(?:\n+|$)/
 const DIAGRAM_ATTR_RE = /\s+data-(diagram|title|height)="([^"<>]*)"/g
 
-function parseDiagramAttrs(raw: string): { diagramId: string; title: string; height: number } | null {
+export function parseDiagramAttrs(raw: string): { diagramId: string; title: string; height: number } | null {
   let diagramId = ''
   let title = ''
   let height = 0
@@ -84,8 +85,8 @@ function DiagramBlockView({ node, updateAttributes, deleteNode, editor }: NodeVi
   const fallbackTitle = String(node.attrs.title || '流程图 / 架构图')
   const customHeight = Number(node.attrs.height) || 0
 
-  const [dto, setDto] = useState<NoteDiagramDTO | null>(() => PREVIEW_CACHE.get(diagramId) || null)
-  const [loading, setLoading] = useState(() => !PREVIEW_CACHE.has(diagramId))
+  const [dto, setDto] = useState<NoteDiagramDTO | null>(() => DIAGRAM_PREVIEW_CACHE.get(diagramId) || null)
+  const [loading, setLoading] = useState(() => !DIAGRAM_PREVIEW_CACHE.has(diagramId))
   const [err, setErr] = useState('')
   const [lockedErr, setLockedErr] = useState(false)
   const [editing, setEditing] = useState(false)
@@ -105,7 +106,7 @@ function DiagramBlockView({ node, updateAttributes, deleteNode, editor }: NodeVi
       diagramApi
         .preview(diagramId, host.noteId)
         .then((res) => {
-          PREVIEW_CACHE.set(diagramId, res)
+          DIAGRAM_PREVIEW_CACHE.set(diagramId, res)
           setDto(res)
           setLoading(false)
           if (res.title && res.title !== fallbackTitle && editor.isEditable) {
@@ -123,7 +124,7 @@ function DiagramBlockView({ node, updateAttributes, deleteNode, editor }: NodeVi
   )
 
   useEffect(() => {
-    fetchPreview(PREVIEW_CACHE.has(diagramId))
+    fetchPreview(DIAGRAM_PREVIEW_CACHE.has(diagramId))
   }, [diagramId, fetchPreview])
 
   // Auto-refresh preview when another device syncs updates (unless actively editing).
@@ -281,7 +282,7 @@ function DiagramBlockView({ node, updateAttributes, deleteNode, editor }: NodeVi
             darkMode={darkMode}
             notify={notify}
             onSaved={(saved) => {
-              PREVIEW_CACHE.set(saved.id, saved)
+              DIAGRAM_PREVIEW_CACHE.set(saved.id, saved)
               setDto(saved)
               if (editor.isEditable && saved.title) {
                 updateAttributes({ title: saved.title })

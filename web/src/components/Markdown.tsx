@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { renderMarkdown } from '../modules/notes/markdown'
+import { ProseHtml } from '../modules/notes/ProseHtml'
 
 /**
  * Read-only Markdown (AI answers, cards, READMEs) in the same look as note previews. Links open in
@@ -19,7 +20,8 @@ export function Markdown({
 }) {
   const html = useMemo(() => renderMarkdown(text || ''), [text])
   return (
-    <div
+    <ProseHtml
+      html={html}
       className={`note-prose ui-code-editor min-w-0 ${compact ? 'is-compact' : ''} ${className}`}
       onClick={(e) => {
         const a = (e.target as HTMLElement).closest('a[href]')
@@ -29,7 +31,6 @@ export function Markdown({
         if (/^(https?:|mailto:)/i.test(href)) window.open(href, '_blank', 'noopener,noreferrer')
         else if (href && !href.startsWith('#')) onRelativeLink?.(href)
       }}
-      dangerouslySetInnerHTML={{ __html: html }}
     />
   )
 }

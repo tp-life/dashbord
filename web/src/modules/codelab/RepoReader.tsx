@@ -23,6 +23,8 @@ import { useFeatures } from '../../shell/features'
 import { CodeEditor } from '../../components/CodeEditor'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { Markdown } from '../../components/Markdown'
+import { languageOfPath } from '../../components/highlightLines'
+import { MermaidFigure } from '../notes/diagram/MermaidFigure'
 import { Notice, Pill, Tag } from '../../ui/kit'
 import { FileTree } from './FileTree'
 import { QuizPanel } from './QuizPanel'
@@ -549,7 +551,7 @@ export function RepoReader({
             ) : (
             <CodeEditor
               readOnly
-              language={curFile.endsWith('.go') || !curFile ? 'go' : 'text'}
+              language={languageOfPath(curFile)}
               value={fileContent}
               activeRange={range}
               onSelectLines={(from, to) => setRange({ from, to })}
@@ -751,9 +753,7 @@ export function RepoReader({
                       <span className="font-medium text-ink">{archMap.one_liner}</span>
                     </Notice>
                     {archMap.mermaid && (
-                      <pre className="overflow-x-auto rounded-lg border border-hairline bg-canvas p-3 font-mono text-[12px] text-body">
-                        {archMap.mermaid}
-                      </pre>
+                      <MermaidFigure code={archMap.mermaid} title="架构地图" />
                     )}
                     <div className="ui-card p-4">
                       <Markdown text={archMap.summary_md} />
