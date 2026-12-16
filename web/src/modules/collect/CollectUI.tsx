@@ -729,7 +729,6 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
   const [item, setItem] = useState<CollectItem | null | 'missing'>(null)
   const [edit, setEdit] = useState<{ form: ItemForm; base: ItemForm }>({ form: EMPTY_FORM, base: EMPTY_FORM })
   const [busy, setBusy] = useState('')
-  const [confirmDelete, setConfirmDelete] = useState(false)
   const [saveAssetOpen, setSaveAssetOpen] = useState(false)
   const readerId = useRSSArticle(item && item !== 'missing' ? item : null)
 
@@ -817,6 +816,21 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
       setBusy('')
     }
   }
+  const remove = async () => {
+    setBusy('delete')
+    try {
+      await collectApi.remove(item.id)
+      collectLookup.invalidate()
+      notify('已移入回收站', {
+        actionLabel: '撤销',
+        onClick: () => collectApi.restore(item.id).then(() => (collectLookup.invalidate(), notify('已恢复收藏')), (e: any) => notify(e.message, true)),
+      })
+      onClose()
+    } catch (e: any) {
+      notify(e.message, true)
+      setBusy('')
+    }
+  }
   const openReader = async () => {
     if (!readerId) return
     if (dirty && !(await save())) return
@@ -841,7 +855,7 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
       width="lg"
       footer={
         <>
-          <button type="button" className="ui-btn ui-btn-danger mr-auto" onClick={() => setConfirmDelete(true)}>
+          <button type="button" className="ui-btn ui-btn-danger mr-auto" disabled={!!busy} onClick={remove}>
             <Trash2 className="h-3.5 w-3.5" /> 删除
           </button>
           {dirty && (
@@ -984,38 +998,6 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
           }}
           onNotify={notify}
         />
-      )}
-      {confirmDelete && (
-        <Dialog
-          title="删除这条收藏？"
-          description="标签、备注和网页快照会一起删除；关联的笔记保留。"
-          onClose={() => setConfirmDelete(false)}
-          footer={
-            <>
-              <button type="button" className="ui-btn" onClick={() => setConfirmDelete(false)}>
-                取消
-              </button>
-              <button
-                type="button"
-                className="ui-btn ui-btn-danger"
-                onClick={async () => {
-                  try {
-                    await collectApi.remove(item.id)
-                    collectLookup.invalidate()
-                    notify('已删除收藏')
-                    onClose()
-                  } catch (e: any) {
-                    notify(e.message, true)
-                  }
-                }}
-              >
-                删除
-              </button>
-            </>
-          }
-        >
-          <div className="text-[13px] text-body">{itemTitle(item)}</div>
-        </Dialog>
       )}
     </Drawer>
   )

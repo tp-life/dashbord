@@ -13,6 +13,7 @@ import {
   Pencil,
   Pin,
   Plus,
+  RotateCcw,
   Rss,
   Settings,
   Tag as TagIcon,
@@ -59,6 +60,7 @@ function viewFilter(v: View): CollectFilter {
 function viewTitle(v: View, tags: Map<string, CollectTag>): string {
   if (v === 'pinned') return '置顶'
   if (v === 'archived') return '已归档'
+  if (v === 'trash') return '回收站'
   if (v === 'settings') return '标签管理'
   if (v.startsWith('kind:')) return KIND_META[v.slice(5) as keyof typeof KIND_META]?.label || '收藏'
   if (v.startsWith('tag:')) return '#' + (tags.get(v.slice(4))?.name || '标签')
@@ -159,8 +161,14 @@ export function CollectList({
     })
   const batch = async (op: string, extra: { tags?: string[] } = {}) => {
     try {
-      const r = await collectApi.batch({ ids: Array.from(sel), op, ...extra })
-      notify(`已处理 ${r.changed} 条收藏`)
+      const ids = Array.from(sel)
+      const r = await collectApi.batch({ ids, op, ...extra })
+      if (op === 'delete')
+        notify(`已将 ${r.changed} 条收藏移入回收站`, {
+          actionLabel: '撤销',
+          onClick: () => collectApi.batch({ ids, op: 'restore' }).then((x) => notify(`已恢复 ${x.changed} 条收藏`), (e: any) => notify(e.message, true)),
+        })
+      else notify(`已处理 ${r.changed} 条收藏`)
       setSel(new Set())
       reloadTags()
       load(true)
@@ -204,7 +212,7 @@ export function CollectList({
           <button type="button" className="ui-btn ui-btn-sm" onClick={() => batch('pin')}>
             <Pin className="h-3 w-3" /> 置顶
           </button>
-          <button type="button" className="ui-btn ui-btn-sm ui-btn-danger" onClick={() => window.confirm(`删除 ${sel.size} 条收藏？`) && batch('delete')}>
+          <button type="button" className="ui-btn ui-btn-sm ui-btn-danger" onClick={() => batch('delete')}>
             <Trash2 className="h-3 w-3" /> 删除
           </button>
           <button type="button" className="ui-icon-btn ml-auto h-7 w-7" aria-label="取消选择" onClick={() => setSel(new Set())}>
@@ -466,6 +474,126 @@ function TagsView() {
   )
 }
 
+/** 回收站: restore or permanently delete; items leave by themselves after the retention period. */
+function TrashView() {
+  const { notify, confirm } = useShell()
+  const [items, setItems] = useState<CollectItem[] | null>(null)
+  const [next, setNext] = useState('')
+  const [days, setDays] = useState(30)
+  const [error, setError] = useState('')
+  const seq = useRef(0)
+  const load = useCallback((cursor = '') => {
+    const n = ++seq.current
+    collectApi.trash({ cursor }).then(
+      (r) => {
+        if (n !== seq.current) return
+        setItems((p) => (cursor ? [...(p || []), ...r.items] : r.items))
+        setNext(r.next)
+        setDays(r.retention_days)
+        setError('')
+      },
+      (e: any) => n === seq.current && setError(e.message || '加载失败'),
+    )
+  }, [])
+  useEffect(() => load(), [load])
+  useLiveEvent((m) => {
+    if (m.type === 'collect.changed' || m.type === 'reset') load()
+  })
+  const act = (p: Promise<unknown>, ok: string) =>
+    p.then(
+      () => (notify(ok), reloadTags(), load()),
+      (e: any) => notify(e.message, true),
+    )
+  const daysLeft = (it: CollectItem) => Math.max(0, Math.ceil((new Date(it.deleted_at!).getTime() + days * 86_400_000 - Date.now()) / 86_400_000))
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title="回收站"
+        description={`删除的收藏保留 ${days} 天，之后自动彻底删除。标签、快照和文件在此期间都保留。`}
+        actions={
+          items?.length ? (
+            <button
+              type="button"
+              className="ui-btn ui-btn-danger"
+              onClick={() =>
+                confirm({
+                  title: '清空回收站？',
+                  description: '里面的收藏会在所有同步设备上彻底删除，无法恢复。',
+                  confirmLabel: '清空',
+                  danger: true,
+                  onConfirm: () => act(collectApi.emptyTrash(), '已清空回收站'),
+                })
+              }
+            >
+              <Trash2 className="h-3.5 w-3.5" /> 清空
+            </button>
+          ) : undefined
+        }
+      />
+      {error && (
+        <Notice
+          action={
+            <button type="button" className="ui-btn ui-btn-sm" onClick={() => load()}>
+              重试
+            </button>
+          }
+        >
+          回收站加载失败：{error}
+        </Notice>
+      )}
+      {!items ? (
+        !error && <div className="ui-skeleton h-48 rounded-xl" />
+      ) : !items.length ? (
+        !error && <EmptyState icon={Trash2} title="回收站是空的" />
+      ) : (
+        <div className="ui-card overflow-hidden">
+          {items.map((it) => {
+            const M = KIND_META[it.kind]
+            return (
+              <div key={it.id} className="flex min-w-0 items-center gap-2.5 border-b border-hairline-soft px-3 py-2 last:border-b-0">
+                <M.icon className="h-4 w-4 shrink-0 text-muted-soft" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13px] text-ink">{itemTitle(it)}</div>
+                  <div className="truncate text-[12px] text-muted">
+                    {[it.source_label || hostOf(it.url), `${daysLeft(it)} 天后彻底删除`].filter(Boolean).join(' · ')}
+                  </div>
+                </div>
+                <button type="button" className="ui-btn ui-btn-sm" onClick={() => act(collectApi.restore(it.id), '已恢复收藏')}>
+                  <RotateCcw className="h-3 w-3" /> 恢复
+                </button>
+                <button
+                  type="button"
+                  className="ui-icon-btn h-7 w-7"
+                  aria-label="彻底删除"
+                  title="彻底删除"
+                  onClick={() =>
+                    confirm({
+                      title: '彻底删除这条收藏？',
+                      description: `「${itemTitle(it)}」会在所有同步设备上删除，无法恢复。`,
+                      confirmLabel: '彻底删除',
+                      danger: true,
+                      onConfirm: () => act(collectApi.purge(it.id), '已彻底删除'),
+                    })
+                  }
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
+      {next && (
+        <div className="flex justify-center">
+          <button type="button" className="ui-btn" onClick={() => load(next)}>
+            加载更多
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function CollectModule({ active }: { active: boolean }) {
   const { notify, openPanelSettings } = useShell()
   const tags = useCollectTags()
@@ -533,6 +661,7 @@ export function CollectModule({ active }: { active: boolean }) {
       out.push({ id: 'source:' + s, label: SOURCE_LABEL[s] || s, icon: s === 'rss' ? Rss : Bookmark, badge: n, section: '来源' })
     }
     out.push({ id: 'archived', label: '已归档', icon: Archive, badge: counts?.archived || undefined, section: '其他' })
+    out.push({ id: 'trash', label: '回收站', icon: Trash2, badge: counts?.trash || undefined, section: '其他' })
     out.push({ id: 'settings', label: '标签管理', icon: TagIcon, section: '其他' })
     return out
   }, [counts, tags])
@@ -600,6 +729,8 @@ export function CollectModule({ active }: { active: boolean }) {
             />
             <TagsView />
           </>
+        ) : view === 'trash' ? (
+          <TrashView />
         ) : (
           <div
             onDragOver={(e) => {

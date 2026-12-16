@@ -151,6 +151,10 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/items/{id}/to-note", m.handleToNote)
 		r.Post("/synthesize-note", m.handleSynthesizeNote)
 		r.Post("/items/{id}/merge", m.handleMergeInto)
+		r.Post("/items/{id}/restore", m.handleRestore)
+		r.Get("/trash", m.handleTrash)
+		r.Delete("/trash", m.handleEmptyTrash)
+		r.Delete("/trash/{id}", m.handlePurge)
 		r.Get("/items/{id}/rss-article", m.handleItemRSSArticle)
 		r.Get("/counts", m.handleCounts)
 		r.Get("/review", m.handleReview)
@@ -360,7 +364,7 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	m.changed("删除收藏")
+	m.changed("收藏移入回收站")
 	w.WriteHeader(http.StatusNoContent)
 }
 

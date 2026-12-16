@@ -394,6 +394,7 @@ func (m *Module) maintain(stop <-chan struct{}) {
 		case <-ctx.Done():
 		}
 	}()
+	m.purgeExpired(time.Now())
 	blobs, err := m.st.ListCollectBlobs()
 	if err != nil {
 		return

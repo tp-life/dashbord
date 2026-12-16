@@ -249,6 +249,9 @@ func TestCollectDeleteVsEditKeepsEditWithConflict(t *testing.T) {
 	if err := devA.st.DeleteCollectItem(it.ID); err != nil {
 		t.Fatal(err)
 	}
+	if err := devA.st.PurgeCollectItem(it.ID); err != nil {
+		t.Fatal(err)
+	}
 	note := "B 离线修改"
 	if _, err := devB.st.UpdateCollectItem(it.ID, store.CollectItemPatch{Note: &note}); err != nil {
 		t.Fatal(err)
@@ -463,4 +466,92 @@ func TestCollectRSSExcerptSyncAndCoexistence(t *testing.T) {
 	if got, err := devA.st.GetCollectItem(ex2.ID); err != nil || got.Content != "第二段划词摘抄" {
 		t.Fatalf("restored excerpt: %+v err=%v", got, err)
 	}
+}
+
+func TestCollectTrashSync(t *testing.T) {
+	devA, devB, be := newCollectPair(t)
+	ctx := context.Background()
+	mk := func(u string) string {
+		it, _, err := devA.st.CreateCollectItem(store.CollectItemInput{Kind: "link", URL: u, Title: u, Tags: []string{"t"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return it.ID
+	}
+	moved, edited := mk("https://a.example/1"), mk("https://a.example/2")
+	_ = devA.st.SaveCollectSnapshot(moved, "<p>正文</p>")
+	runSyncs(t, devA, devB)
+	trashed := func(d *testDevice) map[string]store.CollectItem {
+		t.Helper()
+		res, _, err := d.st.ListCollectTrash("", "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]store.CollectItem{}
+		for _, it := range res {
+			out[it.ID] = it
+		}
+		return out
+	}
+
+	// Trash on A reaches B; an offline edit on B is kept inside the bin.
+	_ = devA.st.DeleteCollectItem(moved)
+	_ = devA.st.DeleteCollectItem(edited)
+	note := "B 离线修改"
+	if _, err := devB.st.UpdateCollectItem(edited, store.CollectItemPatch{Note: &note}); err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devA, devB, devA)
+	for _, d := range []*testDevice{devA, devB} {
+		got := trashed(d)
+		if len(got) != 2 || got[edited].Note != note || !got[moved].HasSnapshot {
+			t.Fatalf("trash: %+v", got)
+		}
+	}
+	assertZeroSecondSync(t, devA, devB)
+
+	// The bin survives a module rollback (export → change → restore) and a device backup.
+	ad := adapters.NewCollectAdapter(devA.st)
+	records, err := ad.ExportAll(ctx, syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = devA.st.RestoreCollectItem(moved)
+	if _, err := ad.RestoreSnapshot(ctx, records, syncer.ApplyOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(trashed(devA)) != 2 {
+		t.Fatal("rollback lost the recycle bin state")
+	}
+	bk, err := devA.eng.CreateDeviceBackup(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devC := newTestDevice(t, be, "Fresh-C", store.SyncModules{Collect: true})
+	devC.eng.Register(adapters.NewCollectAdapter(devC.st))
+	if _, err := devC.eng.RestoreDeviceBackup(ctx, bk["key"].(string), []string{store.SyncModCollect}); err != nil {
+		t.Fatal(err)
+	}
+	if len(trashed(devC)) != 2 {
+		t.Fatal("device backup lost the recycle bin state")
+	}
+	runSyncs(t, devA, devB, devA)
+
+	// Restore on B and purge on A propagate.
+	if err := devB.st.RestoreCollectItem(moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := devA.st.PurgeCollectItem(edited); err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devA, devB, devA)
+	for _, d := range []*testDevice{devA, devB} {
+		if it, err := d.st.GetCollectItem(moved); err != nil || !it.HasSnapshot || len(it.TagIDs) != 1 {
+			t.Fatalf("restored item: %+v %v", it, err)
+		}
+		if n := len(trashed(d)); n != 0 {
+			t.Fatalf("purged item left: %d", n)
+		}
+	}
+	assertZeroSecondSync(t, devA, devB)
 }

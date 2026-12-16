@@ -85,6 +85,8 @@ type CollectItem struct {
 	NoteLinks   []CollectNoteLink `json:"note_links,omitempty"`
 	CreatedAt   time.Time         `json:"created_at"`
 	UpdatedAt   time.Time         `json:"updated_at"`
+	// DeletedAt is set while the item is in the recycle bin (synced with the item).
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 }
 
 // CollectTag is a collect-only tag; ID = UUIDv5(normalized name).
@@ -248,6 +250,13 @@ CREATE VIRTUAL TABLE IF NOT EXISTS collect_fts USING fts5(
 	tokenize='trigram'
 );
 `)
+	if err != nil {
+		return err
+	}
+	if err := s.ensureColumn("collect_items", "deleted_at", "DATETIME"); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_collect_items_deleted ON collect_items(deleted_at)`)
 	return err
 }
 
@@ -488,14 +497,19 @@ func validateCollect(it *CollectItem) error {
 
 // ---------------------------------------------------------------- read
 
-const collectItemCols = `id, kind, title, url, url_norm, content, note, source, source_label, meta, file_sha256, pinned, archived, created_at, updated_at`
+const collectItemCols = `id, kind, title, url, url_norm, content, note, source, source_label, meta, file_sha256, pinned, archived, created_at, updated_at, deleted_at`
 
 func scanCollectItem(r rowScanner) (CollectItem, error) {
 	var it CollectItem
 	var meta string
-	err := r.Scan(&it.ID, &it.Kind, &it.Title, &it.URL, &it.URLNorm, &it.Content, &it.Note, &it.Source, &it.SourceLabel, &meta, &it.FileSHA256, &it.Pinned, &it.Archived, &it.CreatedAt, &it.UpdatedAt)
+	var deleted sql.NullTime
+	err := r.Scan(&it.ID, &it.Kind, &it.Title, &it.URL, &it.URLNorm, &it.Content, &it.Note, &it.Source, &it.SourceLabel, &meta, &it.FileSHA256, &it.Pinned, &it.Archived, &it.CreatedAt, &it.UpdatedAt, &deleted)
 	if err != nil {
 		return it, err
+	}
+	if deleted.Valid {
+		t := deleted.Time.UTC()
+		it.DeletedAt = &t
 	}
 	it.Meta = decodeMeta(meta)
 	it.TagIDs = []string{}
@@ -545,8 +559,19 @@ func (s *Store) fillCollectRelations(items []CollectItem) {
 	}
 }
 
-// GetCollectItem returns one item with tags, snapshot flag, blob metadata and note links.
+// GetCollectItem returns one item with tags, snapshot flag, blob metadata and note links. Items in the
+// recycle bin are ErrNotFound: every module goes through here, so trashed items are neither shown,
+// referenced nor edited anywhere but in the bin itself.
 func (s *Store) GetCollectItem(id string) (*CollectItem, error) {
+	it, err := s.getCollectItemAny(id)
+	if err == nil && it.DeletedAt != nil {
+		return nil, ErrNotFound
+	}
+	return it, err
+}
+
+// getCollectItemAny also returns items in the recycle bin.
+func (s *Store) getCollectItemAny(id string) (*CollectItem, error) {
 	it, err := scanCollectItem(s.db.QueryRow(`SELECT `+collectItemCols+` FROM collect_items WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -574,6 +599,7 @@ type CollectFilter struct {
 	Sort     string // created | updated | title
 	Cursor   string // offset
 	Limit    int
+	Trash    bool // recycle bin instead of the active items (archived or not)
 }
 
 // splitCollectQuery splits q on whitespace; a double quote opening a token (or following a prefix such
@@ -682,6 +708,12 @@ func ParseCollectQuery(q string, f *CollectFilter) {
 func (s *Store) ListCollectItems(f CollectFilter) ([]CollectItem, string, error) {
 	var where []string
 	var args []any
+	if f.Trash {
+		where = append(where, `deleted_at IS NOT NULL`)
+		f.Archived = "all"
+	} else {
+		where = append(where, `deleted_at IS NULL`)
+	}
 	switch f.Archived {
 	case "only":
 		where = append(where, `archived=1`)
@@ -730,6 +762,9 @@ func (s *Store) ListCollectItems(f CollectFilter) ([]CollectItem, string, error)
 	case "created_plain":
 		order = `created_at DESC, id DESC`
 	}
+	if f.Trash {
+		order = `deleted_at DESC, id DESC`
+	}
 	limit := f.Limit
 	if limit <= 0 || limit > 500 {
 		limit = 60
@@ -770,7 +805,7 @@ func (s *Store) ListCollectItems(f CollectFilter) ([]CollectItem, string, error)
 // CollectReviewIDs returns the candidates of 随机回顾: active items created before cutoff, or every
 // active item when none is that old. The order is stable so one seed always picks the same item.
 func (s *Store) CollectReviewIDs(cutoff time.Time) ([]string, error) {
-	rows, err := s.db.Query(`SELECT id, created_at FROM collect_items WHERE archived=0 ORDER BY id`)
+	rows, err := s.db.Query(`SELECT id, created_at FROM collect_items WHERE archived=0 AND deleted_at IS NULL ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -798,6 +833,7 @@ type CollectCounts struct {
 	All      int            `json:"all"`
 	Pinned   int            `json:"pinned"`
 	Archived int            `json:"archived"`
+	Trash    int            `json:"trash"`
 	Kinds    map[string]int `json:"kinds"`
 	Sources  map[string]int `json:"sources"`
 }
@@ -805,15 +841,19 @@ type CollectCounts struct {
 // CountCollect returns sidebar counters (archived items excluded from kind/source counts).
 func (s *Store) CountCollect() (CollectCounts, error) {
 	c := CollectCounts{Kinds: map[string]int{}, Sources: map[string]int{}}
-	rows, err := s.db.Query(`SELECT kind, source, pinned, archived FROM collect_items`)
+	rows, err := s.db.Query(`SELECT kind, source, pinned, archived, deleted_at IS NOT NULL FROM collect_items`)
 	if err != nil {
 		return c, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var kind, src string
-		var pinned, archived bool
-		if rows.Scan(&kind, &src, &pinned, &archived) != nil {
+		var pinned, archived, trashed bool
+		if rows.Scan(&kind, &src, &pinned, &archived, &trashed) != nil {
+			continue
+		}
+		if trashed {
+			c.Trash++
 			continue
 		}
 		if archived {
@@ -843,7 +883,7 @@ func (s *Store) FindCollectByURL(raw string) ([]CollectItem, error) {
 	if n == "" {
 		return []CollectItem{}, nil
 	}
-	rows, err := s.db.Query(`SELECT `+collectItemCols+` FROM collect_items WHERE url_norm=? ORDER BY created_at ASC`, n)
+	rows, err := s.db.Query(`SELECT `+collectItemCols+` FROM collect_items WHERE url_norm=? AND deleted_at IS NULL ORDER BY created_at ASC`, n)
 	if err != nil {
 		return nil, err
 	}
@@ -874,9 +914,9 @@ func (s *Store) LookupCollectSources(sources []string) (map[string]string, error
 		var id string
 		var err error
 		if sourceIsDeterministic(src) {
-			err = s.db.QueryRow(`SELECT id FROM collect_items WHERE id=? LIMIT 1`, CollectSourceItemID(src)).Scan(&id)
+			err = s.db.QueryRow(`SELECT id FROM collect_items WHERE id=? AND deleted_at IS NULL LIMIT 1`, CollectSourceItemID(src)).Scan(&id)
 		} else {
-			err = s.db.QueryRow(`SELECT id FROM collect_items WHERE id=? OR source=? ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1`, CollectSourceItemID(src), src, CollectSourceItemID(src)).Scan(&id)
+			err = s.db.QueryRow(`SELECT id FROM collect_items WHERE (id=? OR source=?) AND deleted_at IS NULL ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1`, CollectSourceItemID(src), src, CollectSourceItemID(src)).Scan(&id)
 		}
 		if err == nil {
 			out[src] = id
@@ -949,6 +989,11 @@ func (s *Store) CreateCollectItem(in CollectItemInput) (*CollectItem, bool, erro
 		if existing, err := s.GetCollectItem(it.ID); err == nil {
 			return existing, true, nil
 		}
+		// Collecting something again that sits in the recycle bin brings it back.
+		if trashed, err := s.getCollectItemAny(it.ID); err == nil {
+			out, err := s.recollect(trashed, in)
+			return out, false, err
+		}
 	} else {
 		it.ID = uuid.NewString()
 	}
@@ -962,7 +1007,7 @@ func (s *Store) CreateCollectItem(in CollectItemInput) (*CollectItem, bool, erro
 		return nil, false, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO collect_items (`+collectItemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	if _, err := tx.Exec(`INSERT INTO collect_items (`+collectItemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)`,
 		it.ID, it.Kind, it.Title, it.URL, it.URLNorm, it.Content, it.Note, it.Source, it.SourceLabel, encodeMeta(it.Meta), it.FileSHA256,
 		boolToInt(it.Pinned), 0, it.CreatedAt, it.UpdatedAt); err != nil {
 		return nil, false, err
@@ -1149,8 +1194,102 @@ func (s *Store) UpdateCollectItem(id string, p CollectItemPatch) (*CollectItem, 
 	return s.GetCollectItem(id)
 }
 
-// DeleteCollectItem removes an item with its tag links, snapshot and note links (one transaction).
+// DeleteCollectItem moves an item to the recycle bin; tags, snapshot, note links and file stay until
+// it is purged (by hand or after TrashRetentionDays).
 func (s *Store) DeleteCollectItem(id string) error {
+	// Second precision: the value is synced and must read back identical on every device.
+	return s.setCollectDeleted(id, `deleted_at IS NULL`, time.Now().UTC().Truncate(time.Second))
+}
+
+// RestoreCollectItem takes an item out of the recycle bin.
+func (s *Store) RestoreCollectItem(id string) error {
+	return s.setCollectDeleted(id, `deleted_at IS NOT NULL`, nil)
+}
+
+func (s *Store) setCollectDeleted(id, cond string, v any) error {
+	res, err := s.db.Exec(`UPDATE collect_items SET deleted_at=? WHERE id=? AND `+cond, v, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	s.RecordSyncChange(SyncModCollect, "item", id, false)
+	return nil
+}
+
+// recollect restores a trashed item that is being collected again and adds the new note and tags.
+func (s *Store) recollect(old *CollectItem, in CollectItemInput) (*CollectItem, error) {
+	if err := s.RestoreCollectItem(old.ID); err != nil {
+		return nil, err
+	}
+	no := false
+	p := CollectItemPatch{Archived: &no, AddTags: append([]string{}, in.Tags...)}
+	for _, tid := range in.TagIDs {
+		if t, err := s.getCollectTag(tid); err == nil {
+			p.AddTags = append(p.AddTags, t.Name)
+		}
+	}
+	if note := strings.TrimSpace(in.Note); note != "" {
+		p.Note = &note
+	}
+	return s.UpdateCollectItem(old.ID, p)
+}
+
+// ListCollectTrash returns a page of the recycle bin, newest deletion first.
+func (s *Store) ListCollectTrash(q, cursor string, limit int) ([]CollectItem, string, error) {
+	f := CollectFilter{Cursor: cursor, Limit: limit}
+	ParseCollectQuery(q, &f)
+	f.Trash = true
+	return s.ListCollectItems(f)
+}
+
+// PurgeCollectTrash permanently deletes the trashed items whose deletion is older than before (zero =
+// the whole bin) and returns how many went.
+func (s *Store) PurgeCollectTrash(before time.Time) (int, error) {
+	rows, err := s.db.Query(`SELECT id, deleted_at FROM collect_items WHERE deleted_at IS NOT NULL`)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		var at time.Time
+		if err := rows.Scan(&id, &at); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if before.IsZero() || at.Before(before) {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, id := range ids {
+		if err := s.PurgeCollectItem(id); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// PurgeCollectItem permanently deletes an item of the recycle bin with its tag links, snapshot and note
+// links. Active items are refused (ErrNotFound): they go through the bin first.
+func (s *Store) PurgeCollectItem(id string) error {
+	it, err := s.getCollectItemAny(id)
+	if err != nil {
+		return err
+	}
+	if it.DeletedAt == nil {
+		return ErrNotFound
+	}
 	if err := s.deleteCollectItem(id); err != nil {
 		return err
 	}
@@ -1188,7 +1327,7 @@ func (s *Store) deleteCollectItem(id string) error {
 // CollectBatch is a bulk operation over several items.
 type CollectBatch struct {
 	IDs    []string `json:"ids"`
-	Op     string   `json:"op"` // tag | untag | archive | unarchive | pin | unpin | delete
+	Op     string   `json:"op"` // tag | untag | archive | unarchive | pin | unpin | delete (to the bin) | restore | purge
 	Tags   []string `json:"tags"`
 	TagIDs []string `json:"tag_ids"`
 }
@@ -1201,6 +1340,10 @@ func (s *Store) BatchCollect(b CollectBatch) (int, error) {
 		switch b.Op {
 		case "delete":
 			err = s.DeleteCollectItem(id)
+		case "restore":
+			err = s.RestoreCollectItem(id)
+		case "purge":
+			err = s.PurgeCollectItem(id)
 		case "archive", "unarchive":
 			v := b.Op == "archive"
 			_, err = s.UpdateCollectItem(id, CollectItemPatch{Archived: &v})
@@ -1253,7 +1396,7 @@ func (s *Store) GetCollectTag(id string) (*CollectTag, error) { return s.getColl
 // ListCollectTags returns all tags with item counts (archived items excluded).
 func (s *Store) ListCollectTags() ([]CollectTag, error) {
 	rows, err := s.db.Query(`SELECT t.id, t.name, t.color, t.sort_order, t.created_at, t.updated_at,
-		(SELECT COUNT(*) FROM collect_item_tags it JOIN collect_items i ON i.id=it.item_id WHERE it.tag_id=t.id AND i.archived=0)
+		(SELECT COUNT(*) FROM collect_item_tags it JOIN collect_items i ON i.id=it.item_id WHERE it.tag_id=t.id AND i.archived=0 AND i.deleted_at IS NULL)
 		FROM collect_tags t ORDER BY t.sort_order ASC, t.name COLLATE NOCASE ASC`)
 	if err != nil {
 		return nil, err
@@ -1613,7 +1756,8 @@ func (s *Store) CollectBlobReferenced(sha string) bool {
 	return s.ReferencedCollectBlobs()[sha]
 }
 
-// ReferencedCollectBlobs returns the set of sha256 referenced locally: item files, images inside web
+// ReferencedCollectBlobs returns the set of sha256 referenced locally (items in the recycle bin count,
+// so restoring one never loses its file): item files, images inside web
 // snapshots (/api/collect/blobs/<sha>) and the same image URLs in notes (收藏转笔记 keeps them).
 func (s *Store) ReferencedCollectBlobs() map[string]bool {
 	out := map[string]bool{}
@@ -1856,6 +2000,7 @@ type CollectItemSync struct {
 	SnapshotLen  int              `json:"snapshot_len,omitempty"`
 	DerivedNotes []string         `json:"derived_notes,omitempty"`
 	CreatedAt    time.Time        `json:"created_at"`
+	DeletedAt    *time.Time       `json:"deleted_at,omitempty"` // in the recycle bin since
 }
 
 // CollectTagSync is the portable tag payload.
@@ -1870,6 +2015,10 @@ func (s *Store) collectItemSyncFrom(it CollectItem) CollectItemSync {
 		Kind: it.Kind, Title: it.Title, URL: it.URL, Content: it.Content, Note: it.Note, Source: it.Source,
 		SourceLabel: it.SourceLabel, Meta: it.Meta, Pinned: it.Pinned, Archived: it.Archived,
 		TagIDs: sortedUnique(it.TagIDs), CreatedAt: it.CreatedAt.UTC().Truncate(time.Second),
+	}
+	if it.DeletedAt != nil {
+		t := it.DeletedAt.UTC().Truncate(time.Second)
+		p.DeletedAt = &t
 	}
 	if p.Meta == nil {
 		p.Meta = map[string]any{}
@@ -1980,19 +2129,23 @@ func (s *Store) SyncUpsertCollectItem(id string, p CollectItemSync) error {
 	if created.IsZero() {
 		created = time.Now().UTC()
 	}
+	var deleted any
+	if p.DeletedAt != nil {
+		deleted = p.DeletedAt.UTC()
+	}
 	now := time.Now().UTC()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO collect_items (`+collectItemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	if _, err := tx.Exec(`INSERT INTO collect_items (`+collectItemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, title=excluded.title, url=excluded.url, url_norm=excluded.url_norm,
 			content=excluded.content, note=excluded.note, source=excluded.source, source_label=excluded.source_label,
 			meta=excluded.meta, file_sha256=excluded.file_sha256, pinned=excluded.pinned, archived=excluded.archived,
-			created_at=excluded.created_at, updated_at=excluded.updated_at`,
+			created_at=excluded.created_at, updated_at=excluded.updated_at, deleted_at=excluded.deleted_at`,
 		id, p.Kind, p.Title, p.URL, NormalizeCollectURL(p.URL), p.Content, p.Note, p.Source, p.SourceLabel, encodeMeta(p.Meta), sha,
-		boolToInt(p.Pinned), boolToInt(p.Archived), created, now); err != nil {
+		boolToInt(p.Pinned), boolToInt(p.Archived), created, now, deleted); err != nil {
 		return err
 	}
 	if err := s.setItemTagsTx(tx, id, p.TagIDs); err != nil {
@@ -2024,6 +2177,7 @@ func (s *Store) SyncUpsertCollectItem(id string, p CollectItemSync) error {
 
 // SyncDeleteCollectItem removes an item without emitting to the outbox.
 func (s *Store) SyncDeleteCollectItem(id string) error {
+	s.deleteCollectAI(id)
 	err := s.deleteCollectItem(id)
 	if errors.Is(err, ErrNotFound) {
 		return nil
@@ -2143,8 +2297,8 @@ func (s *Store) migrateRSSStarred() (int, error) {
 	n := 0
 	for _, r := range list {
 		src := CollectRSSSource(r.feedKind, r.feedURL, r.guid)
-		if _, err := s.GetCollectItem(CollectSourceItemID(src)); err == nil {
-			continue
+		if _, err := s.getCollectItemAny(CollectSourceItemID(src)); err == nil {
+			continue // also when it was deleted into the bin
 		}
 		in := RSSArticleCollectInput(RSSArticle{
 			ID: r.id, URL: r.url, Title: r.title, Author: r.author, Image: r.image, Audio: r.audio, MediaKind: r.mediaKind,
@@ -2243,7 +2397,7 @@ func (s *Store) ClearCollectBlobOrphan(sha string) {
 
 // ListCollectItemsByBlob returns the items pointing at sha.
 func (s *Store) ListCollectItemsByBlob(sha string) ([]CollectItem, error) {
-	rows, err := s.db.Query(`SELECT `+collectItemCols+` FROM collect_items WHERE file_sha256=? ORDER BY created_at ASC`, sha)
+	rows, err := s.db.Query(`SELECT `+collectItemCols+` FROM collect_items WHERE file_sha256=? AND deleted_at IS NULL ORDER BY created_at ASC`, sha)
 	if err != nil {
 		return nil, err
 	}
@@ -2393,7 +2547,7 @@ func (s *Store) RSSArticleExcerptCollect(articleID, content string) (CollectItem
 // CollectedRSSSources returns the set of rss:* sources that have a collect item (prune protection).
 func (s *Store) CollectedRSSSources() map[string]bool {
 	out := map[string]bool{}
-	rows, err := s.db.Query(`SELECT source FROM collect_items WHERE source LIKE 'rss:%'`)
+	rows, err := s.db.Query(`SELECT source FROM collect_items WHERE source LIKE 'rss:%' AND deleted_at IS NULL`)
 	if err != nil {
 		return out
 	}

@@ -41,6 +41,8 @@ export interface CollectItem {
   note_links?: CollectNoteLink[]
   created_at: string
   updated_at: string
+  /** Set while the item is in the recycle bin. */
+  deleted_at?: string
 }
 
 export interface CollectTag {
@@ -55,6 +57,7 @@ export interface CollectCounts {
   all: number
   pinned: number
   archived: number
+  trash: number
   kinds: Record<string, number>
   sources: Record<string, number>
 }
@@ -245,7 +248,12 @@ export const collectApi = {
     /** snapshot_error: the item was saved but its page body was not. */
     api<{ item: CollectItem; existed: boolean; snapshot_error?: string }>('/api/collect/items', { method: 'POST', timeoutMs: 45_000, ...J(input) }),
   update: (id: string, p: CollectPatch) => api<CollectItem>(`/api/collect/items/${encodeURIComponent(id)}`, { method: 'PATCH', ...J(p) }),
+  /** Moves the item to the recycle bin. */
   remove: (id: string) => api(`/api/collect/items/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  restore: (id: string) => api<CollectItem>(`/api/collect/items/${encodeURIComponent(id)}/restore`, { method: 'POST' }),
+  trash: (f: { q?: string; cursor?: string }) => api<{ items: CollectItem[]; next: string; retention_days: number }>(`/api/collect/trash${qs(f)}`),
+  purge: (id: string) => api(`/api/collect/trash/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  emptyTrash: () => api<{ purged: number }>('/api/collect/trash', { method: 'DELETE' }),
   batch: (b: { ids: string[]; op: string; tags?: string[]; tag_ids?: string[] }) => api<{ changed: number }>('/api/collect/items/batch', { method: 'POST', ...J(b) }),
   /** Local RSS article an rss:* item was collected from (404 when this device does not have it). */
   rssArticle: (id: string) => api<{ article_id: string }>(`/api/collect/items/${encodeURIComponent(id)}/rss-article`),

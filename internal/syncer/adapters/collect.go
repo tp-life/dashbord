@@ -13,6 +13,7 @@ import (
 
 // CollectAdapter syncs the 收藏 module:
 //   - item: collect_items row + tag ID set + web snapshot (gzip) + derived note links + file metadata
+//   - recycle bin state (deleted_at; purging sends the tombstone)
 //   - tag:  collect_tags row (ID = UUIDv5(normalized name), so offline same-name tags converge)
 //
 // Excluded: file content (optional blob channel, internal/modules/collect), collect_blobs.local/remote,
@@ -29,7 +30,7 @@ func NewCollectAdapter(st *store.Store) *CollectAdapter { return &CollectAdapter
 
 func (a *CollectAdapter) Module() string { return store.SyncModCollect }
 
-var collectItemFields = []string{"kind", "title", "url", "content", "note", "source", "source_label", "meta", "file", "pinned", "archived", "snapshot", "created_at"}
+var collectItemFields = []string{"kind", "title", "url", "content", "note", "source", "source_label", "meta", "file", "pinned", "archived", "snapshot", "created_at", "deleted_at"}
 
 func collectFieldHashes(p store.CollectItemSync) map[string]string {
 	h := func(v any) string { s, _ := syncer.CanonicalHash(v); return s }
@@ -37,7 +38,7 @@ func collectFieldHashes(p store.CollectItemSync) map[string]string {
 		"kind": h(p.Kind), "title": h(p.Title), "url": h(p.URL), "content": h(p.Content), "note": h(p.Note),
 		"source": h(p.Source), "source_label": h(p.SourceLabel), "meta": h(p.Meta), "file": h(p.File),
 		"pinned": h(p.Pinned), "archived": h(p.Archived), "snapshot": h([]any{p.SnapshotGz, p.SnapshotLen}),
-		"created_at": h(p.CreatedAt),
+		"created_at": h(p.CreatedAt), "deleted_at": h(p.DeletedAt),
 	}
 }
 
@@ -69,6 +70,8 @@ func copyCollectField(dst *store.CollectItemSync, src store.CollectItemSync, f s
 		dst.SnapshotGz, dst.SnapshotLen = src.SnapshotGz, src.SnapshotLen
 	case "created_at":
 		dst.CreatedAt = src.CreatedAt
+	case "deleted_at":
+		dst.DeletedAt = src.DeletedAt
 	}
 }
 

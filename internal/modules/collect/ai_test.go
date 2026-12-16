@@ -81,8 +81,10 @@ func TestItemAICache(t *testing.T) {
 	}
 	call(t, h, http.MethodGet, "/collect/items/"+id+"/ai/summary", "", 404)
 
-	// Deleting the item drops its cache.
+	// Purging the item drops its cache.
+	call(t, h, http.MethodDelete, "/collect/trash/"+id, "", 404)
 	call(t, h, http.MethodDelete, "/collect/items/"+id, "", 204)
+	call(t, h, http.MethodDelete, "/collect/trash/"+id, "", 204)
 	if _, err := m.st.GetCollectAI(id, "summary", hash); err == nil {
 		t.Fatal("cache kept after delete")
 	}

@@ -3,6 +3,7 @@ package store_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"dashbord/internal/store"
 )
@@ -60,7 +61,13 @@ func TestCollectStoreLifecycle(t *testing.T) {
 	}
 	_ = st.SaveCollectSnapshot(it.ID, "<p>body</p>")
 	_ = st.AddCollectDerivedNote(it.ID, "n1")
+	if err := st.PurgeCollectItem(it.ID); err != store.ErrNotFound {
+		t.Fatalf("active items must go through the bin first: %v", err)
+	}
 	if err := st.DeleteCollectItem(it.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PurgeCollectItem(it.ID); err != nil {
 		t.Fatal(err)
 	}
 	if html, _ := st.GetCollectSnapshot(it.ID); html != "" {
@@ -92,6 +99,10 @@ func TestCollectStoreLifecycle(t *testing.T) {
 		t.Fatal("blob should be referenced")
 	}
 	_ = st.DeleteCollectItem(f2.ID)
+	if !st.CollectBlobReferenced(sha) {
+		t.Fatal("a trashed item must keep its file")
+	}
+	_ = st.PurgeCollectItem(f2.ID)
 	if st.CollectBlobReferenced(sha) {
 		t.Fatal("blob should be unreferenced")
 	}
@@ -251,5 +262,71 @@ func TestCollectSearchQueries(t *testing.T) {
 		if err != nil || len(res) != want {
 			t.Errorf("%s: got %d want %d (%v)", q, len(res), want, err)
 		}
+	}
+}
+
+func TestCollectTrash(t *testing.T) {
+	st := openTestStore(t)
+	in := store.CollectItemInput{Kind: "link", URL: "https://t.dev/a", Title: "回收站条目", Source: "hot:1", Tags: []string{"x"}}
+	it, _, err := st.CreateCollectItem(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.SaveCollectSnapshot(it.ID, "<p>body</p>")
+	if err := st.DeleteCollectItem(it.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Hidden from every ordinary read, and read-only.
+	if _, err := st.GetCollectItem(it.ID); err != store.ErrNotFound {
+		t.Fatalf("get: %v", err)
+	}
+	for _, f := range []store.CollectFilter{{}, {Archived: "all"}, {Q: "回收站"}, {TagName: "x"}} {
+		if res, _, _ := st.ListCollectItems(f); len(res) != 0 {
+			t.Fatalf("listed with %+v", f)
+		}
+	}
+	title := "y"
+	if _, err := st.UpdateCollectItem(it.ID, store.CollectItemPatch{Title: &title}); err != store.ErrNotFound {
+		t.Fatalf("update: %v", err)
+	}
+	if d, _ := st.FindCollectByURL(in.URL); len(d) != 0 {
+		t.Fatal("duplicate lookup sees the bin")
+	}
+	if l, _ := st.LookupCollectSources([]string{"hot:1"}); len(l) != 0 {
+		t.Fatal("source lookup sees the bin")
+	}
+	if ids, _ := st.CollectReviewIDs(time.Now()); len(ids) != 0 {
+		t.Fatal("review sees the bin")
+	}
+	if tags, _ := st.ListCollectTags(); len(tags) != 1 || tags[0].Count != 0 {
+		t.Fatalf("tag count: %+v", tags)
+	}
+	if c, _ := st.CountCollect(); c.All != 0 || c.Trash != 1 {
+		t.Fatalf("counts: %+v", c)
+	}
+	if res, _, _ := st.ListCollectTrash("回收站", "", 0); len(res) != 1 || res[0].DeletedAt == nil || !res[0].HasSnapshot {
+		t.Fatalf("trash: %+v", res)
+	}
+	// Restore brings everything back.
+	if err := st.RestoreCollectItem(it.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.GetCollectItem(it.ID); err != nil || !got.HasSnapshot || len(got.TagIDs) != 1 {
+		t.Fatalf("restored: %+v %v", got, err)
+	}
+	// Collecting the same source again restores it and adds the new tags.
+	_ = st.DeleteCollectItem(it.ID)
+	in.Tags, in.Note = []string{"z"}, "再次收藏"
+	got, existed, err := st.CreateCollectItem(in)
+	if err != nil || existed || got.ID != it.ID || len(got.TagIDs) != 2 || got.Note != "再次收藏" {
+		t.Fatalf("recollect: %+v %v %v", got, existed, err)
+	}
+	// Only expired items are purged automatically.
+	_ = st.DeleteCollectItem(it.ID)
+	if n, _ := st.PurgeCollectTrash(time.Now().AddDate(0, 0, -30)); n != 0 {
+		t.Fatal("purged too early")
+	}
+	if n, _ := st.PurgeCollectTrash(time.Now().Add(time.Minute)); n != 1 {
+		t.Fatal("expired item kept")
 	}
 }
