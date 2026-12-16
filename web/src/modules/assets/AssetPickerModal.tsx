@@ -3,7 +3,7 @@ import { Film, File as FileIcon, Image as ImageIcon, Loader2, Music, Search } fr
 import { formatBytes } from '../../api'
 import { useLiveEvent } from '../../shell/live'
 import { Dialog } from '../../ui/forms'
-import { assetsApi, formatDuration, KIND_LABEL, type AssetKind, type AssetTag, type AssetView } from './api'
+import { assetEmbedURL, assetsApi, formatDuration, isPrivateAssetURL, KIND_LABEL, type AssetKind, type AssetTag, type AssetView } from './api'
 
 export interface PickedAsset {
   item: AssetView
@@ -62,20 +62,10 @@ export function AssetPickerModal({ open, onClose, onPick, defaultKind = '' }: Pr
     if (open && ev.type === 'assets.changed') void load()
   })
 
-  const resolveURL = async (it: AssetView, preset?: string): Promise<string> => {
-    if (preset && it.preset_urls?.[preset]) return it.preset_urls[preset]
-    if (it.public_url) return it.public_url
-    try {
-      const p = await assetsApi.playURL(it.id, { expires_seconds: 86400 })
-      return p.url
-    } catch {
-      return `/api/assets/items/${encodeURIComponent(it.id)}/stream`
-    }
-  }
+  const resolveURL = (it: AssetView, preset?: string) => (preset && it.preset_urls?.[preset]) || assetEmbedURL(it)
 
-  const handleConfirm = async (it: AssetView, chosenPreset?: string) => {
-    const url = await resolveURL(it, chosenPreset)
-    onPick({ item: it, url, presetName: chosenPreset || undefined })
+  const handleConfirm = (it: AssetView, chosenPreset?: string) => {
+    onPick({ item: it, url: resolveURL(it, chosenPreset), presetName: chosenPreset || undefined })
   }
 
   const presets = selected?.preset_urls ? Object.keys(selected.preset_urls) : []
@@ -105,7 +95,14 @@ export function AssetPickerModal({ open, onClose, onPick, defaultKind = '' }: Pr
                 ))}
               </select>
             )}
-            {selected && <span className="truncate">{selected.title}</span>}
+            {selected && (
+              <span className="min-w-0">
+                <span className="block truncate">{selected.title}</span>
+                {isPrivateAssetURL(resolveURL(selected, presetKey)) && (
+                  <span className="block text-[11px] text-amber-600">插入后只有能访问本 Dashbord 的人能看到，发布到外部不会显示</span>
+                )}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <button type="button" className="ui-btn" onClick={onClose}>
@@ -115,7 +112,7 @@ export function AssetPickerModal({ open, onClose, onPick, defaultKind = '' }: Pr
               type="button"
               className="ui-btn ui-btn-primary"
               disabled={!selected}
-              onClick={() => selected && void handleConfirm(selected, presetKey)}
+              onClick={() => selected && handleConfirm(selected, presetKey)}
             >
               插入到笔记
             </button>
@@ -204,7 +201,7 @@ export function AssetPickerModal({ open, onClose, onPick, defaultKind = '' }: Pr
                       setSelected(it)
                       setPresetKey('')
                     }}
-                    onDoubleClick={() => void handleConfirm(it)}
+                    onDoubleClick={() => handleConfirm(it)}
                     className={`group flex flex-col overflow-hidden rounded-lg border text-left transition ${
                       isSel ? 'border-primary ring-2 ring-primary/25 bg-primary-soft/20' : 'border-hairline-soft bg-page hover:border-hairline-strong'
                     }`}

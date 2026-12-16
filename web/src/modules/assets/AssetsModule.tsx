@@ -47,7 +47,10 @@ import { Dialog, Field } from '../../ui/forms'
 import { EmptyState, Notice, Segmented } from '../../ui/kit'
 import {
   ASPECT_OPTIONS,
+  assetEmbedURL,
+  assetLink,
   assetsApi,
+  copiedLabel,
   COLOR_SWATCHES,
   formatDuration,
   KIND_LABEL,
@@ -235,7 +238,7 @@ function AssetGridCard({
               <ZoomIn className="h-3 w-3" /> 放大
             </button>
           )}
-          {item.kind === 'image' && item.public_url && (
+          {item.kind === 'image' && (
             <>
               <button
                 type="button"
@@ -1387,14 +1390,12 @@ export function AssetsModule({ active }: { active: boolean }) {
                           })
                         }
                         onCopyUrl={async () => {
-                          if (!it.public_url) return
-                          const ok = await copyText(it.public_url)
-                          notify(ok ? '已复制图片链接' : COPY_FAILED, !ok)
+                          const ok = await copyText(assetLink(it))
+                          notify(ok ? copiedLabel('已复制图片链接', assetLink(it)) : COPY_FAILED, !ok)
                         }}
                         onCopyMd={async () => {
-                          if (!it.public_url) return
-                          const ok = await copyText(`![${it.title}](${it.public_url})`)
-                          notify(ok ? '已复制 Markdown' : COPY_FAILED, !ok)
+                          const ok = await copyText(`![${it.title}](${assetEmbedURL(it)})`)
+                          notify(ok ? copiedLabel('已复制 Markdown', assetEmbedURL(it)) : COPY_FAILED, !ok)
                         }}
                         onPlayAudio={() => void handlePlayAudioCard(it)}
                       />

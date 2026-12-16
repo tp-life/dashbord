@@ -356,6 +356,35 @@ function buildQuery(params: AssetFilterParams): string {
 
 const SINGLE_UPLOAD_MAX = 64 * 1024 * 1024
 
+/** One asset a batch operation could not handle. */
+export interface AssetItemFailure {
+  id: string
+  title: string
+  error: string
+}
+
+/**
+ * Address for embedding an asset in a note. Only public buckets have a lasting address of their own;
+ * everything else goes through Dashbord, which never expires but needs access to it. Formats browsers
+ * cannot show (TIFF, HEIC) use the converted preview.
+ */
+export function assetEmbedURL(it: AssetView): string {
+  if (it.kind === 'image' && it.preview_url) return it.preview_url
+  return it.public_url || `/api/assets/items/${encodeURIComponent(it.id)}/stream`
+}
+
+/** Full address for the clipboard. */
+export function assetLink(it: AssetView): string {
+  return it.public_url || new URL(`/api/assets/items/${encodeURIComponent(it.id)}/stream`, window.location.origin).href
+}
+
+/** True if an address only opens for people who can open this Dashbord. */
+export const isPrivateAssetURL = (url: string) => url.startsWith('/') || url.startsWith(`${window.location.origin}/`)
+
+/** Clipboard message that says when the copied address is not public. */
+export const copiedLabel = (label: string, url: string) =>
+  isPrivateAssetURL(url) ? `${label}（仅能访问本 Dashbord 的人可见）` : label
+
 export const assetsApi = {
   capabilities: () => api<AssetCapabilities>('/api/assets/capabilities'),
   counts: () => api<AssetCounts>('/api/assets/counts'),
@@ -408,7 +437,7 @@ export const assetsApi = {
     license_type?: string
     target_source_id?: string
     target_prefix?: string
-  }) => api<{ affected: number }>('/api/assets/items/batch', { method: 'POST', body: JSON.stringify(body) }),
+  }) => api<{ affected: number; failed?: AssetItemFailure[] }>('/api/assets/items/batch', { method: 'POST', body: JSON.stringify(body) }),
   playURL: (id: string, opts?: { expires_seconds?: number; download?: boolean }) =>
     api<{ url: string; public_url?: string; expires_in?: number; kind: string }>(`/api/assets/items/${encodeURIComponent(id)}/play-url`, {
       method: 'POST',
@@ -593,7 +622,7 @@ export const assetsApi = {
   storageAnalytics: () => api<AssetStorageAnalytics>('/api/assets/analytics/storage'),
   duplicateGroups: () => api<{ groups: AssetDuplicateGroup[]; total_groups: number; reclaimable_bytes: number }>('/api/assets/analytics/duplicates'),
   mergeDuplicates: (body: { keep_id: string; remove_ids: string[]; delete_remote?: boolean }) =>
-    api<{ item: AssetView; merged: number; remote_deleted: number }>('/api/assets/analytics/duplicates/merge', {
+    api<{ item: AssetView; merged: number; remote_deleted: number; failed: AssetItemFailure[] }>('/api/assets/analytics/duplicates/merge', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

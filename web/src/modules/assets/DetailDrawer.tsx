@@ -26,7 +26,10 @@ import { useAudioPlayer } from '../../shell/audio'
 import { copyText, COPY_FAILED } from '../../ui/clipboard'
 import { ConfirmModal, type ConfirmState } from '../../components/ConfirmModal'
 import {
+  assetEmbedURL,
+  assetLink,
   assetsApi,
+  copiedLabel,
   formatDuration,
   formatTimecode,
   KIND_LABEL,
@@ -510,7 +513,7 @@ export function DetailDrawer({
   if (!assetId) return null
 
   const canDeleteRemote = source?.kind === 's3' && !source.read_only
-  const baseLink = item?.public_url || playUrl
+  const embedLink = item ? assetEmbedURL(item) : ''
   const imagePreviewUrl = item?.preview_url || playUrl || item?.thumb_url || ''
 
   return (
@@ -673,29 +676,25 @@ export function DetailDrawer({
 
             {/* Quick action bar */}
             <div className="flex flex-wrap items-center gap-1.5 border-t border-hairline-soft bg-canvas px-2.5 py-2">
-              {baseLink && (
+              <button type="button" className="ui-btn text-xs" onClick={() => void handleCopy(assetLink(item), copiedLabel('URL', assetLink(item)))}>
+                <Copy className="h-3 w-3" /> URL
+              </button>
+              {item.kind === 'image' && (
                 <>
-                  <button type="button" className="ui-btn text-xs" onClick={() => void handleCopy(baseLink, 'URL')}>
-                    <Copy className="h-3 w-3" /> URL
+                  <button
+                    type="button"
+                    className="ui-btn text-xs"
+                    onClick={() => void handleCopy(`![${item.title}](${embedLink})`, copiedLabel('Markdown', embedLink))}
+                  >
+                    MD
                   </button>
-                  {item.kind === 'image' && (
-                    <>
-                      <button
-                        type="button"
-                        className="ui-btn text-xs"
-                        onClick={() => void handleCopy(`![${item.title}](${baseLink})`, 'Markdown')}
-                      >
-                        MD
-                      </button>
-                      <button
-                        type="button"
-                        className="ui-btn text-xs"
-                        onClick={() => void handleCopy(`<img src="${baseLink}" alt="${item.title}" />`, 'HTML')}
-                      >
-                        HTML
-                      </button>
-                    </>
-                  )}
+                  <button
+                    type="button"
+                    className="ui-btn text-xs"
+                    onClick={() => void handleCopy(`<img src="${embedLink}" alt="${item.title}" />`, copiedLabel('HTML', embedLink))}
+                  >
+                    HTML
+                  </button>
                 </>
               )}
               {source?.kind === 's3' && (

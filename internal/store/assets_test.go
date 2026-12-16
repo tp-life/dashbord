@@ -199,3 +199,104 @@ func TestAssetsStoreCRUDAndFilters(t *testing.T) {
 		t.Fatalf("min_rating=3 failed: total=%d len=%d err=%v", totMin3, len(atLeast3), err)
 	}
 }
+
+func TestAssetTagRenameMovesIdentity(t *testing.T) {
+	st := openTestStore(t)
+	src, err := st.CreateAssetSource(store.AssetSource{Name: "盘", Kind: store.AssetSourceLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, _ := st.CreateAssetTagGroup("情绪", "#111111", 3)
+	old, _ := st.CreateAssetTag("燃", g.ID, "#ef4444", 0)
+	calm, _ := st.CreateAssetTag("平静", "", "#00ff00", 0)
+	a, _, _ := st.UpsertAsset(store.Asset{SourceID: src.ID, ObjectKey: "a.mp4"}, []string{old.ID})
+	both, _, _ := st.UpsertAsset(store.Asset{SourceID: src.ID, ObjectKey: "b.mp4"}, []string{old.ID, calm.ID})
+	f, _ := st.CreateAssetSavedFilter(store.AssetSavedFilter{Name: "燃的", Query: map[string]any{"q": "x", "tag_ids": []string{old.ID, calm.ID}}})
+
+	hot, err := st.UpdateAssetTag(old.ID, "热血", g.ID, "#ef4444", 2)
+	if err != nil || hot.ID != store.AssetTagID("热血") || hot.Color != "#ef4444" || hot.GroupID != g.ID {
+		t.Fatalf("rename: %+v %v", hot, err)
+	}
+	// Creating the old name again must not rename the tag back.
+	again, _ := st.CreateAssetTag("燃", "", "", 0)
+	if again.ID == hot.ID {
+		t.Fatal("old name must be a new tag")
+	}
+	got, _ := st.GetAsset(a.ID)
+	if len(got.TagIDs) != 1 || got.TagIDs[0] != hot.ID {
+		t.Fatalf("asset tags: %v", got.TagIDs)
+	}
+	filterTags := func() []any {
+		list, _ := st.ListAssetSavedFilters()
+		if len(list) != 1 || list[0].ID != f.ID || list[0].Query["q"] != "x" {
+			t.Fatalf("filters: %+v", list)
+		}
+		return list[0].Query["tag_ids"].([]any)
+	}
+	if ids := filterTags(); len(ids) != 2 || ids[0] != hot.ID {
+		t.Fatalf("saved filter: %v", ids)
+	}
+
+	// Renaming to a name that exists merges; the existing tag keeps its look.
+	merged, err := st.UpdateAssetTag(hot.ID, "平静", g.ID, "#ef4444", 0)
+	if err != nil || merged.ID != calm.ID || merged.Color != "#00ff00" {
+		t.Fatalf("merge: %+v %v", merged, err)
+	}
+	if got, _ = st.GetAsset(both.ID); len(got.TagIDs) != 1 || got.TagIDs[0] != calm.ID {
+		t.Fatalf("merged tags: %v", got.TagIDs)
+	}
+	if ids := filterTags(); len(ids) != 1 || ids[0] != calm.ID {
+		t.Fatalf("saved filter after merge: %v", ids)
+	}
+
+	// Case changes keep the tag; groups work the same way.
+	mood, err := st.UpdateAssetTagGroup(g.ID, "氛围", "#222222", 1)
+	if err != nil || mood.ID != store.AssetTagGroupID("氛围") {
+		t.Fatalf("group rename: %+v %v", mood, err)
+	}
+	tags, _ := st.ListAssetTags()
+	for _, tg := range tags {
+		if tg.ID == calm.ID && tg.GroupID != mood.ID {
+			t.Fatalf("tag left in the old group: %+v", tg)
+		}
+	}
+	if _, err := st.UpdateAssetTag("missing", "x", "", "", 0); err == nil {
+		t.Fatal("unknown tag must fail")
+	}
+}
+
+func TestBatchUpdateAssetsCountsRealChanges(t *testing.T) {
+	st := openTestStore(t)
+	src, _ := st.CreateAssetSource(store.AssetSource{Name: "盘", Kind: store.AssetSourceLocal})
+	tag, _ := st.CreateAssetTag("a", "", "", 0)
+	coll, _ := st.CreateAssetCollection(store.AssetCollection{Name: "集"})
+	var ids []string
+	for _, k := range []string{"1", "2"} {
+		a, _, _ := st.UpsertAsset(store.Asset{SourceID: src.ID, ObjectKey: k}, nil)
+		ids = append(ids, a.ID)
+	}
+	if _, err := st.BatchUpdateAssets(ids[:1], "favorite", nil, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	ids = append(ids, "missing")
+	for _, tc := range []struct {
+		action string
+		want   int
+	}{
+		{"favorite", 1}, {"favorite", 0}, {"unfavorite", 2},
+		{"add_tags", 2}, {"add_tags", 0}, {"remove_tags", 2},
+		{"add_collection", 2}, {"add_collection", 0}, {"remove_collection", 2},
+		{"set_license", 2}, {"trash", 2}, {"trash", 0}, {"restore", 2},
+	} {
+		n, err := st.BatchUpdateAssets(ids, tc.action, []string{tag.ID}, coll.ID, store.AssetLicenseCC0)
+		if err != nil || n != tc.want {
+			t.Errorf("%s: affected %d, want %d (%v)", tc.action, n, tc.want, err)
+		}
+	}
+	if _, err := st.BatchUpdateAssets(ids, "add_tags", []string{"nope"}, "", ""); err == nil {
+		t.Error("unknown tag must fail")
+	}
+	if _, err := st.BatchUpdateAssets(ids, "add_collection", nil, "nope", ""); err == nil {
+		t.Error("unknown collection must fail")
+	}
+}

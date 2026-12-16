@@ -272,7 +272,7 @@ export function SourceModal({ open, initial, localAllowed, onClose, onSaved, onN
               </Field>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <Field label="自定义访问域名 / CDN（可选）" hint="留空时默认使用对象存储原始 URL；私有桶播放走预签名链">
+              <Field label="自定义访问域名 / CDN（可选）" hint="公开读的桶请填访问域名，也可以填桶的默认域名。留空且未开启 public-read 时按私有桶处理，复制和插入笔记的链接只在 Dashbord 内有效">
                 <input className="ui-input" value={publicBase} onChange={(e) => setPublicBase(e.target.value)} placeholder="https://cdn.example.com" />
               </Field>
               <Field label="上传路径前缀" hint="支持 {yyyy} {mm} {dd} 占位符">

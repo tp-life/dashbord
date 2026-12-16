@@ -302,7 +302,7 @@ func TestAssetsDuplicateMergeSyncsCleanlyWithZeroByteResync(t *testing.T) {
 	}
 
 	// Device A merges a2 into a1 (soft-trash)
-	if _, _, err := devA.st.MergeDuplicateAssets(a1.ID, []string{a2.ID}, false); err != nil {
+	if _, _, err := devA.st.MergeDuplicateAssets(a1.ID, []string{a2.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := devA.eng.RunSync(ctx, nil); err != nil {
@@ -468,6 +468,64 @@ func TestAssetsIgnoreListSync(t *testing.T) {
 	runSyncs(t, devA, devB)
 	if got := ignored(devB); len(got) != 0 {
 		t.Fatalf("ignore list must go with its source: %v", got)
+	}
+	assertZeroAssetsResync(t, devA, devB)
+}
+
+func TestAssetsTagRenameAndSourcePurgeSync(t *testing.T) {
+	devA, devB, _ := newAssetsPair(t, false)
+	src, err := devA.st.CreateAssetSource(store.AssetSource{Name: "剪辑盘", Kind: store.AssetSourceLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := devA.st.CreateAssetSource(store.AssetSource{Name: "别的盘", Kind: store.AssetSourceLocal})
+	grp, _ := devA.st.CreateAssetTagGroup("情绪", "#111111", 0)
+	tag, _ := devA.st.CreateAssetTag("燃", grp.ID, "#ef4444", 0)
+	a, _, _ := devA.st.UpsertAsset(store.Asset{SourceID: src.ID, ObjectKey: "a.mp4", SizeBytes: 1}, []string{tag.ID})
+	keep, _, _ := devA.st.UpsertAsset(store.Asset{SourceID: other.ID, ObjectKey: "k.mp4", SizeBytes: 1}, nil)
+	coll, _ := devA.st.CreateAssetCollection(store.AssetCollection{Name: "集"})
+	_ = devA.st.AddAssetsToCollection(coll.ID, []string{a.ID, keep.ID})
+	mk, _ := devA.st.CreateAssetMarker(store.AssetMarker{AssetID: a.ID, StartMs: 1, Label: "点"})
+	runSyncs(t, devA, devB)
+
+	// A renames the tag and its group while B, offline, edits the same asset.
+	if _, err := devA.st.UpdateAssetTagGroup(grp.ID, "氛围", "#111111", 0); err != nil {
+		t.Fatal(err)
+	}
+	hot, err := devA.st.UpdateAssetTag(tag.ID, "热血", store.AssetTagGroupID("氛围"), "#ef4444", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := "B 的备注"
+	if _, err := devB.st.UpdateAsset(a.ID, store.AssetPatch{Note: &note}); err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devA, devB, devA, devB)
+	for name, d := range map[string]*testDevice{"A": devA, "B": devB} {
+		got, err := d.st.GetAsset(a.ID)
+		if err != nil || got.Note != note || len(got.TagIDs) != 1 || got.TagIDs[0] != hot.ID {
+			t.Fatalf("asset on %s: %+v %v", name, got, err)
+		}
+		tags, _ := d.st.ListAssetTags()
+		if len(tags) != 1 || tags[0].Name != "热血" || tags[0].GroupID != store.AssetTagGroupID("氛围") {
+			t.Fatalf("tags on %s: %+v", name, tags)
+		}
+	}
+	assertZeroAssetsResync(t, devA, devB)
+
+	// Deleting a source with its index also removes its markers and collection entries on B.
+	if err := devA.st.DeleteAssetSource(src.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devA, devB)
+	if _, err := devB.st.GetAsset(a.ID); err == nil {
+		t.Fatal("asset must be gone on B")
+	}
+	if list, _ := devB.st.ListAssetMarkers(a.ID); len(list) != 0 {
+		t.Fatalf("marker %s left on B: %+v", mk.ID, list)
+	}
+	if items, _ := devB.st.ListAssetCollectionItems(coll.ID); len(items) != 1 || items[0].AssetID != keep.ID {
+		t.Fatalf("collection on B: %+v", items)
 	}
 	assertZeroAssetsResync(t, devA, devB)
 }

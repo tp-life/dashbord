@@ -941,19 +941,6 @@ func (s *Store) UpdateAssetSource(id string, in AssetSource) (AssetSource, error
 
 // DeleteAssetSource removes a storage source config (and optionally removes its indexed assets from DB, never touching remote files).
 func (s *Store) DeleteAssetSource(id string, purgeIndex bool) error {
-	var assetIDs []string
-	if purgeIndex {
-		rows, _ := s.db.Query(`SELECT id FROM assets WHERE source_id=?`, id)
-		if rows != nil {
-			for rows.Next() {
-				var aid string
-				if rows.Scan(&aid) == nil {
-					assetIDs = append(assetIDs, aid)
-				}
-			}
-			rows.Close()
-		}
-	}
 	ignored, err := s.ListAssetIgnoredKeys(id)
 	if err != nil {
 		return err
@@ -964,17 +951,21 @@ func (s *Store) DeleteAssetSource(id string, purgeIndex bool) error {
 	}
 	defer tx.Rollback()
 
-	if purgeIndex && len(assetIDs) > 0 {
+	del := newAssetDeletion()
+	if purgeIndex {
+		assetIDs, err := queryStringsTx(tx, `SELECT id FROM assets WHERE source_id=?`, id)
+		if err != nil {
+			return err
+		}
 		for _, aid := range assetIDs {
-			_, _ = tx.Exec(`DELETE FROM asset_item_tags WHERE asset_id=?`, aid)
-			_, _ = tx.Exec(`DELETE FROM asset_collection_items WHERE asset_id=?`, aid)
-			_, _ = tx.Exec(`DELETE FROM asset_markers WHERE asset_id=?`, aid)
-			_, _ = tx.Exec(`DELETE FROM asset_local_status WHERE asset_id=?`, aid)
-			_, _ = tx.Exec(`DELETE FROM assets_fts WHERE asset_id=?`, aid)
-			_, _ = tx.Exec(`DELETE FROM assets WHERE id=?`, aid)
+			if err := del.deleteTx(tx, aid); err != nil {
+				return err
+			}
 		}
 	}
-	_, _ = tx.Exec(`DELETE FROM asset_local_bindings WHERE source_id=?`, id)
+	if _, err := tx.Exec(`DELETE FROM asset_local_bindings WHERE source_id=?`, id); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM asset_ignored_keys WHERE source_id=?`, id); err != nil {
 		return err
 	}
@@ -988,9 +979,7 @@ func (s *Store) DeleteAssetSource(id string, purgeIndex bool) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	for _, aid := range assetIDs {
-		s.RecordSyncChange(SyncModAssets, "asset", aid, true)
-	}
+	s.recordAssetDeletion(del)
 	for _, k := range ignored {
 		s.RecordSyncChange(SyncModAssets, "ignored_key", k.ID, true)
 	}
@@ -1630,43 +1619,54 @@ func (s *Store) RestoreAsset(id string) error {
 // ignoreKey puts its path on the ignore list: use it when the file stays in storage, or the next scan
 // would bring the asset back.
 func (s *Store) HardDeleteAsset(id string, ignoreKey bool) error {
-	var markerIDs []string
-	if rows, err := s.db.Query(`SELECT id FROM asset_markers WHERE asset_id=?`, id); err == nil {
-		for rows.Next() {
-			var mid string
-			if rows.Scan(&mid) == nil {
-				markerIDs = append(markerIDs, mid)
-			}
-		}
-		rows.Close()
-	}
-	var affectedColls []string
-	if rows, err := s.db.Query(`SELECT collection_id FROM asset_collection_items WHERE asset_id=?`, id); err == nil {
-		for rows.Next() {
-			var cid string
-			if rows.Scan(&cid) == nil {
-				affectedColls = append(affectedColls, cid)
-			}
-		}
-		rows.Close()
-	}
-
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	_, _ = tx.Exec(`DELETE FROM asset_item_tags WHERE asset_id=?`, id)
-	_, _ = tx.Exec(`DELETE FROM asset_collection_items WHERE asset_id=?`, id)
-	_, _ = tx.Exec(`DELETE FROM asset_markers WHERE asset_id=?`, id)
-	_, _ = tx.Exec(`DELETE FROM asset_local_status WHERE asset_id=?`, id)
-	_, _ = tx.Exec(`DELETE FROM assets_fts WHERE asset_id=?`, id)
 	if ignoreKey {
 		if _, err := tx.Exec(`
 			INSERT OR IGNORE INTO asset_ignored_keys (id, source_id, object_key, created_at)
 			SELECT id, source_id, object_key, ? FROM assets WHERE id=?
 		`, time.Now().UTC().Truncate(time.Second), id); err != nil {
+			return err
+		}
+	}
+	del := newAssetDeletion()
+	if err := del.deleteTx(tx, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.recordAssetDeletion(del)
+	if ignoreKey {
+		s.RecordSyncChange(SyncModAssets, "ignored_key", id, false)
+	}
+	return nil
+}
+
+// assetDeletion collects what index deletions touched, so that all of it reaches the outbox after commit.
+type assetDeletion struct {
+	assets, markers []string
+	collections     map[string]bool
+}
+
+func newAssetDeletion() *assetDeletion { return &assetDeletion{collections: map[string]bool{}} }
+
+// deleteTx removes one asset with everything that belongs to it; sql.ErrNoRows if it does not exist.
+func (d *assetDeletion) deleteTx(tx *sql.Tx, id string) error {
+	markers, err := queryStringsTx(tx, `SELECT id FROM asset_markers WHERE asset_id=?`, id)
+	if err != nil {
+		return err
+	}
+	colls, err := queryStringsTx(tx, `SELECT collection_id FROM asset_collection_items WHERE asset_id=?`, id)
+	if err != nil {
+		return err
+	}
+	for _, table := range []string{"asset_item_tags", "asset_collection_items", "asset_markers", "asset_local_status", "assets_fts"} {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE asset_id=?`, id); err != nil {
 			return err
 		}
 	}
@@ -1677,21 +1677,42 @@ func (s *Store) HardDeleteAsset(id string, ignoreKey bool) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return sql.ErrNoRows
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	_ = s.DeleteAssetMediaCache(id)
-	for _, mid := range markerIDs {
-		s.RecordSyncChange(SyncModAssets, "marker", mid, true)
-	}
-	for _, cid := range affectedColls {
-		s.RecordSyncChange(SyncModAssets, "collection", cid, false)
-	}
-	s.RecordSyncChange(SyncModAssets, "asset", id, true)
-	if ignoreKey {
-		s.RecordSyncChange(SyncModAssets, "ignored_key", id, false)
+	d.assets = append(d.assets, id)
+	d.markers = append(d.markers, markers...)
+	for _, c := range colls {
+		d.collections[c] = true
 	}
 	return nil
+}
+
+func (s *Store) recordAssetDeletion(d *assetDeletion) {
+	for _, id := range d.markers {
+		s.RecordSyncChange(SyncModAssets, "marker", id, true)
+	}
+	for id := range d.collections {
+		s.RecordSyncChange(SyncModAssets, "collection", id, false)
+	}
+	for _, id := range d.assets {
+		_ = s.DeleteAssetMediaCache(id)
+		s.RecordSyncChange(SyncModAssets, "asset", id, true)
+	}
+}
+
+func queryStringsTx(tx *sql.Tx, query string, args ...any) ([]string, error) {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }
 
 // ---------- Ignored keys (removed from the index, file kept in storage) ----------
@@ -1742,76 +1763,109 @@ func (s *Store) UnignoreAssetKeys(sourceID string, ids []string) (int, error) {
 	return removed, nil
 }
 
-// BatchUpdateAssets applies batch tag add/remove, license, favorite, trash, or restore.
+// BatchUpdateAssets applies one action to many assets in a single transaction and returns how many of
+// them really changed.
 func (s *Store) BatchUpdateAssets(ids []string, action string, tagIDs []string, collectionID, licenseType string) (int, error) {
-	ids = dedupStrings(ids)
+	ids, tagIDs = dedupStrings(ids), dedupStrings(tagIDs)
 	if len(ids) == 0 {
 		return 0, nil
 	}
+	if action == "add_collection" || action == "remove_collection" {
+		if collectionID == "" {
+			return 0, errors.New("缺少素材集 ID")
+		}
+		return s.changeCollectionItems(collectionID, ids, action == "add_collection")
+	}
+
 	now := time.Now().UTC().Truncate(time.Second)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	exec := func(query string, args ...any) (int64, error) {
+		res, err := tx.Exec(query, args...)
+		if err != nil {
+			return 0, err
+		}
+		return res.RowsAffected()
+	}
+
+	var apply func(id string) (int64, error)
 	switch action {
-	case "add_tags":
-		for _, id := range ids {
-			for _, tid := range dedupStrings(tagIDs) {
-				_, _ = s.db.Exec(`INSERT OR IGNORE INTO asset_item_tags (asset_id, tag_id) VALUES (?, ?)`, id, tid)
+	case "add_tags", "remove_tags":
+		query := `DELETE FROM asset_item_tags WHERE asset_id=? AND tag_id=?`
+		if action == "add_tags" {
+			query = `INSERT OR IGNORE INTO asset_item_tags (asset_id, tag_id) SELECT a.id, t.id FROM assets a, asset_tags t WHERE a.id=? AND t.id=?`
+			for _, tid := range tagIDs {
+				var n int
+				if err := tx.QueryRow(`SELECT COUNT(*) FROM asset_tags WHERE id=?`, tid).Scan(&n); err != nil {
+					return 0, err
+				}
+				if n == 0 {
+					return 0, errors.New("标签不存在，可能已被删除或改名，请刷新后重试")
+				}
 			}
-			_, _ = s.db.Exec(`UPDATE assets SET updated_at=? WHERE id=?`, now, id)
-			s.RecordSyncChange(SyncModAssets, "asset", id, false)
 		}
-		return len(ids), nil
-	case "remove_tags":
-		for _, id := range ids {
-			for _, tid := range dedupStrings(tagIDs) {
-				_, _ = s.db.Exec(`DELETE FROM asset_item_tags WHERE asset_id=? AND tag_id=?`, id, tid)
+		apply = func(id string) (int64, error) {
+			var total int64
+			for _, tid := range tagIDs {
+				n, err := exec(query, id, tid)
+				if err != nil {
+					return 0, err
+				}
+				total += n
 			}
-			_, _ = s.db.Exec(`UPDATE assets SET updated_at=? WHERE id=?`, now, id)
-			s.RecordSyncChange(SyncModAssets, "asset", id, false)
+			if total > 0 {
+				_, err := exec(`UPDATE assets SET updated_at=? WHERE id=?`, now, id)
+				return total, err
+			}
+			return 0, nil
 		}
-		return len(ids), nil
-	case "add_collection":
-		if collectionID == "" {
-			return 0, errors.New("缺少素材集 ID")
-		}
-		return len(ids), s.AddAssetsToCollection(collectionID, ids)
-	case "remove_collection":
-		if collectionID == "" {
-			return 0, errors.New("缺少素材集 ID")
-		}
-		return len(ids), s.RemoveAssetsFromCollection(collectionID, ids)
 	case "set_license":
 		if !validAssetLicense(licenseType) {
 			return 0, fmt.Errorf("无效授权类型: %s", licenseType)
 		}
-		for _, id := range ids {
-			_, _ = s.db.Exec(`UPDATE assets SET license_type=?, updated_at=? WHERE id=?`, licenseType, now, id)
-			s.RecordSyncChange(SyncModAssets, "asset", id, false)
+		apply = func(id string) (int64, error) {
+			return exec(`UPDATE assets SET license_type=?, updated_at=? WHERE id=? AND license_type<>?`, licenseType, now, id, licenseType)
 		}
-		return len(ids), nil
 	case "favorite":
-		for _, id := range ids {
-			_, _ = s.db.Exec(`UPDATE assets SET favorite=1, updated_at=? WHERE id=?`, now, id)
-			s.RecordSyncChange(SyncModAssets, "asset", id, false)
+		apply = func(id string) (int64, error) {
+			return exec(`UPDATE assets SET favorite=1, updated_at=? WHERE id=? AND favorite=0`, now, id)
 		}
-		return len(ids), nil
 	case "unfavorite":
-		for _, id := range ids {
-			_, _ = s.db.Exec(`UPDATE assets SET favorite=0, updated_at=? WHERE id=?`, now, id)
-			s.RecordSyncChange(SyncModAssets, "asset", id, false)
+		apply = func(id string) (int64, error) {
+			return exec(`UPDATE assets SET favorite=0, updated_at=? WHERE id=? AND favorite<>0`, now, id)
 		}
-		return len(ids), nil
 	case "trash":
-		for _, id := range ids {
-			_ = s.TrashAsset(id)
+		apply = func(id string) (int64, error) {
+			return exec(`UPDATE assets SET trashed_at=?, updated_at=? WHERE id=? AND trashed_at IS NULL`, now, now, id)
 		}
-		return len(ids), nil
 	case "restore":
-		for _, id := range ids {
-			_ = s.RestoreAsset(id)
+		apply = func(id string) (int64, error) {
+			return exec(`UPDATE assets SET trashed_at=NULL, updated_at=? WHERE id=? AND trashed_at IS NOT NULL`, now, id)
 		}
-		return len(ids), nil
 	default:
 		return 0, fmt.Errorf("不支持的批量操作: %s", action)
 	}
+
+	var changed []string
+	for _, id := range ids {
+		n, err := apply(id)
+		if err != nil {
+			return 0, err
+		}
+		if n > 0 {
+			changed = append(changed, id)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	for _, id := range changed {
+		s.RecordSyncChange(SyncModAssets, "asset", id, false)
+	}
+	return len(changed), nil
 }
 
 // ListAssets queries assets with multi-dimensional filters, FTS5 search, and pagination.
@@ -2070,10 +2124,20 @@ func (s *Store) CreateAssetTagGroup(name, color string, sortOrder int) (AssetTag
 	return AssetTagGroup{ID: id, Name: name, Color: strings.TrimSpace(color), SortOrder: sortOrder, CreatedAt: now, UpdatedAt: now}, nil
 }
 
+// UpdateAssetTagGroup edits a group. A new name gives it a new ID, see renameAssetTag.
 func (s *Store) UpdateAssetTagGroup(id, name, color string, sortOrder int) (AssetTagGroup, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return AssetTagGroup{}, errors.New("分组名称不能为空")
+	}
+	if newID := AssetTagGroupID(name); newID != id {
+		if err := s.renameAssetTagGroup(id, newID, name, strings.TrimSpace(color), sortOrder); err != nil {
+			return AssetTagGroup{}, err
+		}
+		var g AssetTagGroup
+		err := s.db.QueryRow(`SELECT id, name, color, sort_order, created_at, updated_at FROM asset_tag_groups WHERE id=?`, newID).
+			Scan(&g.ID, &g.Name, &g.Color, &g.SortOrder, &g.CreatedAt, &g.UpdatedAt)
+		return g, err
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	res, err := s.db.Exec(`UPDATE asset_tag_groups SET name=?, color=?, sort_order=?, updated_at=? WHERE id=?`,
@@ -2089,6 +2153,45 @@ func (s *Store) UpdateAssetTagGroup(id, name, color string, sortOrder int) (Asse
 	_ = s.db.QueryRow(`SELECT id, name, color, sort_order, created_at, updated_at FROM asset_tag_groups WHERE id=?`, id).
 		Scan(&g.ID, &g.Name, &g.Color, &g.SortOrder, &g.CreatedAt, &g.UpdatedAt)
 	return g, nil
+}
+
+// renameAssetTagGroup is renameAssetTag for groups: its tags move to the group of the new name.
+func (s *Store) renameAssetTagGroup(oldID, newID, name, color string, sortOrder int) error {
+	now := time.Now().UTC().Truncate(time.Second)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var created time.Time
+	if err := tx.QueryRow(`SELECT created_at FROM asset_tag_groups WHERE id=?`, oldID).Scan(&created); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO asset_tag_groups (id, name, color, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET color=CASE WHEN asset_tag_groups.color='' THEN excluded.color ELSE asset_tag_groups.color END, updated_at=excluded.updated_at
+	`, newID, name, color, sortOrder, created, now); err != nil {
+		return err
+	}
+	tagIDs, err := queryStringsTx(tx, `SELECT id FROM asset_tags WHERE group_id=?`, oldID)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE asset_tags SET group_id=?, updated_at=? WHERE group_id=?`, newID, now, oldID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM asset_tag_groups WHERE id=?`, oldID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.RecordSyncChange(SyncModAssets, "tag_group", newID, false)
+	for _, id := range tagIDs {
+		s.RecordSyncChange(SyncModAssets, "tag", id, false)
+	}
+	s.RecordSyncChange(SyncModAssets, "tag_group", oldID, true)
+	return nil
 }
 
 func (s *Store) DeleteAssetTagGroup(id string) error {
@@ -2174,10 +2277,20 @@ func (s *Store) CreateAssetTag(name, groupID, color string, sortOrder int) (Asse
 	return out, nil
 }
 
+// UpdateAssetTag edits a tag. A new name gives it a new ID, see renameAssetTag.
 func (s *Store) UpdateAssetTag(id, name, groupID, color string, sortOrder int) (AssetTag, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return AssetTag{}, errors.New("标签名不能为空")
+	}
+	if newID := AssetTagID(name); newID != id {
+		if err := s.renameAssetTag(id, newID, name, strings.TrimSpace(groupID), strings.TrimSpace(color), sortOrder); err != nil {
+			return AssetTag{}, err
+		}
+		var out AssetTag
+		err := s.db.QueryRow(`SELECT id, group_id, name, color, sort_order, created_at, updated_at FROM asset_tags WHERE id=?`, newID).
+			Scan(&out.ID, &out.GroupID, &out.Name, &out.Color, &out.SortOrder, &out.CreatedAt, &out.UpdatedAt)
+		return out, err
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	res, err := s.db.Exec(`UPDATE asset_tags SET name=?, group_id=?, color=?, sort_order=?, updated_at=? WHERE id=?`,
@@ -2193,6 +2306,105 @@ func (s *Store) UpdateAssetTag(id, name, groupID, color string, sortOrder int) (
 	_ = s.db.QueryRow(`SELECT id, group_id, name, color, sort_order, created_at, updated_at FROM asset_tags WHERE id=?`, id).
 		Scan(&out.ID, &out.GroupID, &out.Name, &out.Color, &out.SortOrder, &out.CreatedAt, &out.UpdatedAt)
 	return out, nil
+}
+
+// renameAssetTag moves a tag to the ID of its new name. Tag IDs derive from names so that devices agree
+// offline; keeping the old ID would let the next tag created under the old name rename this one back.
+// If the new name already exists the two are merged and the existing tag keeps its group and colour.
+func (s *Store) renameAssetTag(oldID, newID, name, groupID, color string, sortOrder int) error {
+	now := time.Now().UTC().Truncate(time.Second)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var created time.Time
+	if err := tx.QueryRow(`SELECT created_at FROM asset_tags WHERE id=?`, oldID).Scan(&created); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO asset_tags (id, group_id, name, color, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			group_id=CASE WHEN asset_tags.group_id='' THEN excluded.group_id ELSE asset_tags.group_id END,
+			color=CASE WHEN asset_tags.color='' THEN excluded.color ELSE asset_tags.color END,
+			updated_at=excluded.updated_at
+	`, newID, groupID, name, color, sortOrder, created, now); err != nil {
+		return err
+	}
+	assetIDs, err := queryStringsTx(tx, `SELECT asset_id FROM asset_item_tags WHERE tag_id=?`, oldID)
+	if err != nil {
+		return err
+	}
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT OR IGNORE INTO asset_item_tags (asset_id, tag_id) SELECT asset_id, ? FROM asset_item_tags WHERE tag_id=?`, []any{newID, oldID}},
+		{`DELETE FROM asset_item_tags WHERE tag_id=?`, []any{oldID}},
+		{`UPDATE assets SET updated_at=? WHERE id IN (SELECT asset_id FROM asset_item_tags WHERE tag_id=?)`, []any{now, newID}},
+		{`DELETE FROM asset_tags WHERE id=?`, []any{oldID}},
+	} {
+		if _, err := tx.Exec(q.sql, q.args...); err != nil {
+			return err
+		}
+	}
+	filterIDs, err := replaceTagInSavedFiltersTx(tx, oldID, newID, now)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.RecordSyncChange(SyncModAssets, "tag", newID, false)
+	for _, id := range assetIDs {
+		s.RecordSyncChange(SyncModAssets, "asset", id, false)
+	}
+	for _, id := range filterIDs {
+		s.RecordSyncChange(SyncModAssets, "saved_filter", id, false)
+	}
+	s.RecordSyncChange(SyncModAssets, "tag", oldID, true)
+	return nil
+}
+
+// replaceTagInSavedFiltersTx points saved filters at the new tag ID and returns the ones it changed.
+func replaceTagInSavedFiltersTx(tx *sql.Tx, oldID, newID string, now time.Time) ([]string, error) {
+	ids, err := queryStringsTx(tx, `SELECT id FROM asset_saved_filters WHERE instr(query_json, ?) > 0`, oldID)
+	if err != nil {
+		return nil, err
+	}
+	var changed []string
+	for _, id := range ids {
+		var raw string
+		if err := tx.QueryRow(`SELECT query_json FROM asset_saved_filters WHERE id=?`, id).Scan(&raw); err != nil {
+			return nil, err
+		}
+		query := map[string]any{}
+		if json.Unmarshal([]byte(raw), &query) != nil {
+			continue
+		}
+		list, _ := query["tag_ids"].([]any)
+		tagIDs := make([]string, 0, len(list))
+		for _, v := range list {
+			tid, _ := v.(string)
+			if tid == oldID {
+				tid = newID
+			}
+			tagIDs = append(tagIDs, tid)
+		}
+		if len(tagIDs) == 0 {
+			continue
+		}
+		query["tag_ids"] = dedupStrings(tagIDs)
+		out, err := json.Marshal(query)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`UPDATE asset_saved_filters SET query_json=?, updated_at=? WHERE id=?`, string(out), now, id); err != nil {
+			return nil, err
+		}
+		changed = append(changed, id)
+	}
+	return changed, nil
 }
 
 func (s *Store) DeleteAssetTag(id string) error {
@@ -2414,43 +2626,63 @@ func (s *Store) DeleteAssetCollection(id string) error {
 }
 
 func (s *Store) AddAssetsToCollection(collectionID string, assetIDs []string) error {
-	now := time.Now().UTC().Truncate(time.Second)
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var maxOrd int
-	_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM asset_collection_items WHERE collection_id=?`, collectionID).Scan(&maxOrd)
-	for _, aid := range dedupStrings(assetIDs) {
-		maxOrd++
-		_, _ = tx.Exec(`INSERT OR IGNORE INTO asset_collection_items (collection_id, asset_id, sort_order, note, added_at) VALUES (?, ?, ?, '', ?)`,
-			collectionID, aid, maxOrd, now)
-	}
-	_, _ = tx.Exec(`UPDATE asset_collections SET updated_at=? WHERE id=?`, now, collectionID)
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.RecordSyncChange(SyncModAssets, "collection", collectionID, false)
-	return nil
+	_, err := s.changeCollectionItems(collectionID, assetIDs, true)
+	return err
 }
 
 func (s *Store) RemoveAssetsFromCollection(collectionID string, assetIDs []string) error {
+	_, err := s.changeCollectionItems(collectionID, assetIDs, false)
+	return err
+}
+
+// changeCollectionItems adds or removes members and returns how many memberships changed.
+func (s *Store) changeCollectionItems(collectionID string, assetIDs []string, add bool) (int, error) {
 	now := time.Now().UTC().Truncate(time.Second)
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
-	for _, aid := range dedupStrings(assetIDs) {
-		_, _ = tx.Exec(`DELETE FROM asset_collection_items WHERE collection_id=? AND asset_id=?`, collectionID, aid)
+	var exists, maxOrd int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM asset_collections WHERE id=?`, collectionID).Scan(&exists); err != nil {
+		return 0, err
 	}
-	_, _ = tx.Exec(`UPDATE asset_collections SET updated_at=? WHERE id=?`, now, collectionID)
+	if exists == 0 {
+		return 0, errors.New("素材集不存在")
+	}
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM asset_collection_items WHERE collection_id=?`, collectionID).Scan(&maxOrd); err != nil {
+		return 0, err
+	}
+	changed := 0
+	for _, aid := range dedupStrings(assetIDs) {
+		var res sql.Result
+		if add {
+			maxOrd++
+			res, err = tx.Exec(`
+				INSERT OR IGNORE INTO asset_collection_items (collection_id, asset_id, sort_order, note, added_at)
+				SELECT ?, id, ?, '', ? FROM assets WHERE id=?
+			`, collectionID, maxOrd, now, aid)
+		} else {
+			res, err = tx.Exec(`DELETE FROM asset_collection_items WHERE collection_id=? AND asset_id=?`, collectionID, aid)
+		}
+		if err != nil {
+			return 0, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			changed++
+		}
+	}
+	if changed == 0 {
+		return 0, nil
+	}
+	if _, err := tx.Exec(`UPDATE asset_collections SET updated_at=? WHERE id=?`, now, collectionID); err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return 0, err
 	}
 	s.RecordSyncChange(SyncModAssets, "collection", collectionID, false)
-	return nil
+	return changed, nil
 }
 
 // ---------- Timecode Markers ----------

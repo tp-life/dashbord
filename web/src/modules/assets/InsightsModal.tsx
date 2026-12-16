@@ -112,6 +112,10 @@ export function InsightsModal({ open, onClose, onChanged, onNotify, onSelectAsse
       onNotify(
         `已归并 ${res.merged} 个重复条目（标签、素材集与打点已合并保留${res.remote_deleted ? `，并删除 ${res.remote_deleted} 个远端冗余对象` : ''}）`,
       )
+      if (res.failed.length > 0) {
+        const first = res.failed[0]
+        onNotify(`${res.failed.length} 项没有删除远端文件。「${first.title}」：${first.error}`, true)
+      }
       onChanged()
       void load()
     } catch (e) {

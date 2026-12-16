@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"dashbord/internal/httpx"
 	"dashbord/internal/objstore"
@@ -76,12 +77,24 @@ func sanitizeUploadFilename(name string) string {
 	if stem == "" {
 		stem = "asset"
 	}
-	if len(stem) > 80 {
-		stem = stem[:80]
-	}
-	return stem + ext
+	return truncateStem(stem) + ext
 }
 
+// truncateStem limits a name to 80 characters and 200 bytes (file systems allow 255 including the hash
+// and extension) without cutting a character in half.
+func truncateStem(stem string) string {
+	n := 0
+	for i, r := range stem {
+		if n == 80 || i+utf8.RuneLen(r) > 200 {
+			return strings.TrimSpace(stem[:i])
+		}
+		n++
+	}
+	return stem
+}
+
+// buildTargetObjectKey places a file under the upload prefix of a source. The start of hash goes into
+// the name, unless the name already ends with it.
 func buildTargetObjectKey(src store.AssetSource, prefixOverride, filename string, shaPrefix string) string {
 	p := strings.TrimSpace(prefixOverride)
 	if p == "" {
@@ -92,6 +105,7 @@ func buildTargetObjectKey(src store.AssetSource, prefixOverride, filename string
 	if shaPrefix != "" {
 		ext := path.Ext(safe)
 		stem := strings.TrimSuffix(safe, ext)
+		stem = strings.TrimSuffix(stem, "-"+shaPrefix[:8])
 		return store.NormalizeAssetObjectKey(dir + stem + "-" + shaPrefix[:8] + ext)
 	}
 	return store.NormalizeAssetObjectKey(dir + safe)

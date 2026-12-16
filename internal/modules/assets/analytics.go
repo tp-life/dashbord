@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"dashbord/internal/httpx"
+	"dashbord/internal/objstore"
 	"dashbord/internal/store"
 )
 
@@ -86,57 +87,49 @@ func (m *Module) handleMergeDuplicates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Safety: if delete_remote is requested, validate every target before mutating DB;
-	// local volume files can NEVER be deleted from disk via web UI.
-	var remoteTargets []struct {
-		src store.AssetSource
-		key string
+	keepAsset, err := m.st.GetAsset(req.KeepID)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, errors.New("保留的主素材不存在"))
+		return
 	}
+	failed := []itemFailure{}
+	removeIDs := req.RemoveIDs
+	var targets []remoteDuplicate
 	if req.DeleteRemote {
-		for _, rid := range req.RemoveIDs {
-			if rid == req.KeepID {
-				continue
-			}
-			a, err := m.st.GetAsset(rid)
-			if err != nil {
-				continue
-			}
-			src, err := m.st.GetAssetSource(a.SourceID, true)
-			if err != nil {
-				continue
-			}
-			if src.Kind == store.AssetSourceLocal {
-				httpx.WriteErr(w, http.StatusForbidden, errors.New("安全限制：本机素材卷文件不允许通过界面直接删除磁盘原文件（请取消勾选删除远端文件）"))
-				return
-			}
-			if src.ReadOnly {
-				httpx.WriteErr(w, http.StatusForbidden, fmt.Errorf("存储源「%s」为只读模式，不能删除远端文件", src.Name))
-				return
-			}
-			if !src.AllowsKey(a.ObjectKey) {
-				httpx.WriteErr(w, http.StatusForbidden, fmt.Errorf("对象 %q 不在存储源前缀白名单内", a.ObjectKey))
-				return
-			}
-			remoteTargets = append(remoteTargets, struct {
-				src store.AssetSource
-				key string
-			}{src: src, key: a.ObjectKey})
+		var fErr *scanError
+		targets, failed, err = m.verifyRemoteDuplicates(r.Context(), keepAsset, req.RemoveIDs)
+		if errors.As(err, &fErr) {
+			httpx.WriteErr(w, fErr.code, fErr)
+			return
+		}
+		if err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		removeIDs = removeIDs[:0:0]
+		for _, t := range targets {
+			removeIDs = append(removeIDs, t.asset.ID)
 		}
 	}
 
-	keep, removed, err := m.st.MergeDuplicateAssets(req.KeepID, req.RemoveIDs, req.DeleteRemote)
+	// Everything goes to the trash first. An entry is only dropped for good once its file is gone.
+	keep, removed, err := m.st.MergeDuplicateAssets(req.KeepID, removeIDs)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-
 	remoteDeleted := 0
-	for _, rt := range remoteTargets {
-		if cli, cErr := s3ClientFromSource(rt.src); cErr == nil {
-			if dErr := cli.Delete(r.Context(), rt.key); dErr == nil {
-				remoteDeleted++
-			}
+	for _, t := range targets {
+		if err := t.cli.Delete(r.Context(), t.asset.ObjectKey); err != nil {
+			failed = append(failed, itemFailure{ID: t.asset.ID, Title: t.asset.Title, Error: "远端文件删除失败，已移入回收站: " + err.Error()})
+			continue
 		}
+		remoteDeleted++
+		if err := m.st.HardDeleteAsset(t.asset.ID, false); err != nil {
+			failed = append(failed, itemFailure{ID: t.asset.ID, Title: t.asset.Title, Error: "远端文件已删除，但索引清理失败: " + err.Error()})
+			continue
+		}
+		m.dropMediaCacheFiles(t.asset.ID)
 	}
 
 	src, _ := m.st.GetAssetSource(keep.SourceID, false)
@@ -145,7 +138,99 @@ func (m *Module) handleMergeDuplicates(w http.ResponseWriter, r *http.Request) {
 		"item":           m.decorateAsset(keep, src),
 		"merged":         len(removed),
 		"remote_deleted": remoteDeleted,
+		"failed":         failed,
 	})
+}
+
+// remoteDuplicate is an object that was verified to be a spare copy of the kept asset.
+type remoteDuplicate struct {
+	asset store.Asset
+	cli   *objstore.Client
+}
+
+// verifyRemoteDuplicates decides which objects may be deleted. The kept file must exist and match its
+// index entry, and so must each copy: hashes in the index describe the file as it was last read.
+// Copies that fail this are returned as failures and stay untouched.
+func (m *Module) verifyRemoteDuplicates(ctx context.Context, keep store.Asset, ids []string) ([]remoteDuplicate, []itemFailure, error) {
+	keepSrc, err := m.st.GetAssetSource(keep.SourceID, true)
+	if err != nil {
+		return nil, nil, scanFail(http.StatusConflict, "保留项所属的存储源不存在，没有删除任何文件")
+	}
+	type candidate struct {
+		asset store.Asset
+		src   store.AssetSource
+	}
+	var candidates []candidate
+	seen := map[string]bool{keep.ID: true}
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		a, err := m.st.GetAsset(id)
+		if err != nil {
+			continue
+		}
+		src, err := m.st.GetAssetSource(a.SourceID, true)
+		if err != nil {
+			return nil, nil, scanFail(http.StatusBadRequest, "无法加载「%s」所属的存储源", a.Title)
+		}
+		// Files on a local volume can never be deleted from disk through the web UI.
+		if src.Kind != store.AssetSourceS3 {
+			return nil, nil, scanFail(http.StatusForbidden, "安全限制：本机素材卷文件不允许通过界面直接删除磁盘原文件（请取消勾选删除远端文件）")
+		}
+		if src.ReadOnly {
+			return nil, nil, scanFail(http.StatusForbidden, "存储源「%s」为只读模式，不能删除远端文件", src.Name)
+		}
+		if !src.AllowsKey(a.ObjectKey) {
+			return nil, nil, scanFail(http.StatusForbidden, "对象 %q 不在存储源前缀白名单内", a.ObjectKey)
+		}
+		candidates = append(candidates, candidate{a, src})
+	}
+
+	if keep.SHA256 == "" || keep.TrashedAt != nil {
+		return nil, nil, scanFail(http.StatusConflict, "保留项没有 SHA-256 指纹或已在回收站，没有删除任何文件")
+	}
+	if _, certain, err := m.checkStored(ctx, keep, keepSrc); err != nil || !certain {
+		if err == nil {
+			err = errors.New("索引里没有可核对的指纹，请先重新扫描该存储源")
+		}
+		return nil, nil, scanFail(http.StatusConflict, "无法确认保留项「%s」的文件完好，没有删除任何文件: %v", keep.Title, err)
+	}
+
+	var ok []remoteDuplicate
+	failed := []itemFailure{}
+	for _, c := range candidates {
+		err := func() error {
+			if c.asset.SHA256 != keep.SHA256 {
+				return errors.New("内容指纹与保留项不同，不是重复文件")
+			}
+			if sameObject(keepSrc, keep.ObjectKey, c.src, c.asset.ObjectKey) {
+				return errors.New("与保留项是同一个桶里的同一个文件，删除会丢失原文件")
+			}
+			_, certain, err := m.checkStored(ctx, c.asset, c.src)
+			if err == nil && !certain {
+				err = errors.New("索引里没有可核对的指纹，请先重新扫描该存储源")
+			}
+			return err
+		}()
+		var cli *objstore.Client
+		if err == nil {
+			cli, err = s3ClientFromSource(c.src)
+		}
+		if err != nil {
+			failed = append(failed, itemFailure{ID: c.asset.ID, Title: c.asset.Title, Error: err.Error()})
+			continue
+		}
+		ok = append(ok, remoteDuplicate{c.asset, cli})
+	}
+	if len(ok) == 0 {
+		if len(failed) > 0 {
+			return nil, nil, scanFail(http.StatusConflict, "没有删除任何文件。「%s」: %s", failed[0].Title, failed[0].Error)
+		}
+		return nil, nil, scanFail(http.StatusBadRequest, "待合并的重复素材不存在")
+	}
+	return ok, failed, nil
 }
 
 const maxRemoteSHA256Bytes = 32 << 20 // cap per-object S3 backfill to 32 MB to protect user egress

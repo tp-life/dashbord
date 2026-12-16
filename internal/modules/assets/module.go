@@ -7,6 +7,7 @@
 package assets
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -337,6 +338,12 @@ func applyCDNPreset(baseURL, objectKey string, p store.AssetCDNPreset) string {
 	return baseURL + "?" + suf
 }
 
+// publiclyReadable reports whether object URLs of a source open without a signature, as far as its settings
+// tell. Other addresses would only work for the owner, so none are handed out.
+func publiclyReadable(src store.AssetSource) bool {
+	return src.PublicACL || strings.TrimSpace(src.PublicBase) != ""
+}
+
 func (m *Module) decorateAsset(a store.Asset, src store.AssetSource) AssetView {
 	v := AssetView{
 		Asset:      a,
@@ -351,14 +358,21 @@ func (m *Module) decorateAsset(a store.Asset, src store.AssetSource) AssetView {
 			Endpoint: src.Endpoint, Region: src.Region, Bucket: src.Bucket,
 			AccessKey: "x", SecretKey: "x", PathStyle: src.PathStyle, PublicBase: src.PublicBase,
 		}); err == nil {
-			v.PublicURL = cli.PublicURL(a.ObjectKey)
+			public := publiclyReadable(src)
+			objectURL := cli.PublicURL(a.ObjectKey)
+			if public {
+				v.PublicURL = objectURL
+			}
 			for _, p := range src.CDNPresets {
 				if p.KindFilter != "" && p.KindFilter != a.Kind {
 					continue
 				}
-				u := applyCDNPreset(v.PublicURL, a.ObjectKey, p)
+				if !public && !strings.Contains(p.Suffix, "{key}") { // a {key} template has an address of its own
+					continue
+				}
+				u := applyCDNPreset(objectURL, a.ObjectKey, p)
 				v.PresetURLs[p.ID] = u
-				if p.IsThumb && a.Kind == store.AssetKindImage && !transcodePreview && v.ThumbURL == "" && (src.PublicACL || src.PublicBase != "") {
+				if p.IsThumb && a.Kind == store.AssetKindImage && !transcodePreview && v.ThumbURL == "" && public {
 					v.ThumbURL = u
 				}
 			}
@@ -449,6 +463,22 @@ func (m *Module) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
+	// The path and export folder live in a machine-local row. Empty values mean "not sent", not "clear".
+	binding, err := m.st.GetAssetLocalBinding(id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	next := store.AssetLocalBinding{
+		SourceID:         id,
+		LocalRootPath:    cmp.Or(strings.TrimSpace(in.LocalRootPath), binding.LocalRootPath),
+		DefaultExportDir: cmp.Or(strings.TrimSpace(in.DefaultExportDir), binding.DefaultExportDir),
+	}
+	rebind := next.LocalRootPath != binding.LocalRootPath || next.DefaultExportDir != binding.DefaultExportDir
+	if rebind && !m.localAllowed() {
+		httpx.WriteErr(w, http.StatusForbidden, errors.New("当前服务端运行模式不支持本机目录绑定"))
+		return
+	}
 	out, err := m.st.UpdateAssetSource(id, in)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -458,13 +488,15 @@ func (m *Module) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if in.LocalRootPath != "" || in.DefaultExportDir != "" {
-		_ = m.st.SaveAssetLocalBinding(store.AssetLocalBinding{
-			SourceID:         id,
-			LocalRootPath:    in.LocalRootPath,
-			DefaultExportDir: in.DefaultExportDir,
-		})
-		out, _ = m.st.GetAssetSource(id, false)
+	if rebind {
+		if err := m.st.SaveAssetLocalBinding(next); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		if out, err = m.st.GetAssetSource(id, false); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	m.changed("更新存储源「" + out.Name + "」")
 	httpx.WriteJSON(w, http.StatusOK, out)
@@ -473,6 +505,10 @@ func (m *Module) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
 func (m *Module) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	purge := r.URL.Query().Get("purge_index") == "true" || r.URL.Query().Get("purge_index") == "1"
+	var purged map[string]store.AssetScanEntry
+	if purge {
+		purged, _ = m.st.ListAssetScanIndex(id) // only to clean up cached previews afterwards
+	}
 	if err := m.st.DeleteAssetSource(id, purge); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			httpx.WriteErr(w, http.StatusNotFound, errors.New("存储源不存在"))
@@ -480,6 +516,9 @@ func (m *Module) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
+	}
+	for _, e := range purged {
+		m.dropMediaCacheFiles(e.ID)
 	}
 	m.changed("删除存储源")
 	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -787,7 +826,7 @@ func (m *Module) handleDeleteItem(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	m.removePreviewCacheFiles(id)
+	m.dropMediaCacheFiles(id)
 	m.changed("彻底删除素材")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted_remote": deleteRemote})
 }
@@ -836,15 +875,15 @@ func (m *Module) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Action == "copy_to_source" {
-		affected, err := m.batchCopyToSource(r.Context(), req.IDs, req.TargetSourceID, req.TargetPrefix)
+		affected, failed, err := m.batchCopyToSource(r.Context(), req.IDs, req.TargetSourceID, req.TargetPrefix)
+		if affected > 0 {
+			m.changed(fmt.Sprintf("跨源复制 %d 项素材", affected))
+		}
 		if err != nil {
 			httpx.WriteErr(w, http.StatusBadRequest, err)
 			return
 		}
-		if affected > 0 {
-			m.changed(fmt.Sprintf("跨源复制 %d 项素材", affected))
-		}
-		httpx.WriteJSON(w, http.StatusOK, map[string]int{"affected": affected})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"affected": affected, "failed": failed})
 		return
 	}
 
@@ -853,85 +892,10 @@ func (m *Module) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	m.changed("批量操作素材")
+	if n > 0 {
+		m.changed("批量操作素材")
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]int{"affected": n})
-}
-
-func (m *Module) batchCopyToSource(ctx context.Context, ids []string, dstSourceID, dstPrefix string) (int, error) {
-	dstSrc, err := m.st.GetAssetSource(dstSourceID, true)
-	if err != nil {
-		return 0, errors.New("目标存储源不存在")
-	}
-	if dstSrc.ReadOnly {
-		return 0, errors.New("目标存储源已设为只读")
-	}
-	if dstSrc.Kind != store.AssetSourceS3 {
-		return 0, errors.New("目标存储源仅支持 S3/OSS 桶")
-	}
-	dstCli, err := s3ClientFromSource(dstSrc)
-	if err != nil {
-		return 0, err
-	}
-	copied := 0
-	for _, id := range ids {
-		a, err := m.st.GetAsset(id)
-		if err != nil {
-			continue
-		}
-		src, err := m.st.GetAssetSource(a.SourceID, true)
-		if err != nil {
-			continue
-		}
-		dstKey := buildTargetObjectKey(dstSrc, dstPrefix, a.Filename, "")
-		if !dstSrc.AllowsKey(dstKey) {
-			continue
-		}
-		if src.Kind == store.AssetSourceS3 && src.Endpoint == dstSrc.Endpoint && src.AccessKey == dstSrc.AccessKey {
-			if err := dstCli.CopyObject(ctx, src.Bucket, a.ObjectKey, dstKey, dstSrc.PublicACL); err != nil {
-				return copied, err
-			}
-		} else if src.Kind == store.AssetSourceS3 {
-			srcCli, err := s3ClientFromSource(src)
-			if err != nil {
-				return copied, err
-			}
-			data, err := srcCli.Get(ctx, a.ObjectKey)
-			if err != nil {
-				return copied, err
-			}
-			if dstSrc.PublicACL {
-				if err := dstCli.Put(ctx, dstKey, data, a.MimeType); err != nil {
-					return copied, err
-				}
-			} else {
-				if err := dstCli.PutPrivate(ctx, dstKey, data, a.MimeType); err != nil {
-					return copied, err
-				}
-			}
-		} else if src.Kind == store.AssetSourceLocal {
-			abs, err := m.resolveLocalAssetPath(src, a.ObjectKey)
-			if err != nil {
-				return copied, err
-			}
-			f, err := os.Open(abs)
-			if err != nil {
-				return copied, err
-			}
-			_, err = dstCli.PutStream(ctx, dstKey, f, a.SizeBytes, a.MimeType, dstSrc.PublicACL)
-			_ = f.Close()
-			if err != nil {
-				return copied, err
-			}
-		}
-		clone := a
-		clone.SourceID = dstSrc.ID
-		clone.ObjectKey = dstKey
-		clone.Origin = "copy"
-		if _, _, err := m.st.UpsertAsset(clone, a.TagIDs); err == nil {
-			copied++
-		}
-	}
-	return copied, nil
 }
 
 // handlePlayURL returns a playback or temporary share URL (presigned for S3, or local /stream for local volume).
@@ -981,12 +945,24 @@ func (m *Module) handlePlayURL(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"url":        u,
-		"public_url": cli.PublicURL(a.ObjectKey),
-		"expires_in": req.ExpiresSeconds,
-		"kind":       "presigned",
-	})
+	out := map[string]any{"url": u, "expires_in": req.ExpiresSeconds, "kind": "presigned"}
+	if publiclyReadable(src) {
+		out["public_url"] = cli.PublicURL(a.ObjectKey)
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// setStreamHeaders keeps stored files from scripting this origin: everything a browser could run
+// (SVG, HTML, ...) opens in a sandbox. <img>, <video> and <audio> are not affected by it.
+func setStreamHeaders(h http.Header, contentType string) {
+	h.Set("X-Content-Type-Options", "nosniff")
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	switch {
+	case strings.HasPrefix(ct, "image/") && !strings.Contains(ct, "svg"),
+		strings.HasPrefix(ct, "video/"), strings.HasPrefix(ct, "audio/"), ct == "application/pdf":
+	default:
+		h.Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'")
+	}
 }
 
 // handleStreamItem streams a local-volume file (with HTTP Range support) or proxies an S3 object.
@@ -1023,13 +999,15 @@ func (m *Module) handleStreamItem(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		if a.MimeType != "" {
-			w.Header().Set("Content-Type", a.MimeType)
+		ct := a.MimeType
+		if ct == "" {
+			ct = detectMime(a.Filename, nil)
 		}
+		w.Header().Set("Content-Type", ct)
+		setStreamHeaders(w.Header(), ct)
 		if r.URL.Query().Get("download") == "1" {
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(a.Filename, `"`, "")))
 		}
-		w.Header().Set("X-Content-Type-Options", "nosniff")
 		http.ServeContent(w, r, a.Filename, st.ModTime(), f)
 		return
 	}
@@ -1049,7 +1027,7 @@ func (m *Module) handleStreamItem(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set(h, v)
 		}
 	}
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	setStreamHeaders(w.Header(), resp.Header.Get("Content-Type"))
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
 }

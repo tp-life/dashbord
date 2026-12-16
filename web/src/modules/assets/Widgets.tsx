@@ -5,7 +5,7 @@ import { useShell } from '../../shell/context'
 import { openLink, useLiveEvent } from '../../shell/live'
 import { copyText, COPY_FAILED } from '../../ui/clipboard'
 import { Widget } from '../../workbench/HomeWidgets'
-import { assetsApi, formatDuration, type AssetStorageAnalytics, type AssetView } from './api'
+import { assetLink, assetsApi, copiedLabel, formatDuration, type AssetStorageAnalytics, type AssetView } from './api'
 
 /** 最近素材：展示最近上传/纳管的 8 个素材缩略图与快捷复制入口 */
 export function AssetsRecentWidget({ active }: { active: boolean }) {
@@ -74,20 +74,18 @@ export function AssetsRecentWidget({ active }: { active: boolean }) {
                     {formatDuration(it.duration_ms)}
                   </span>
                 )}
-                {it.public_url && (
-                  <button
-                    type="button"
-                    title="复制链接"
-                    onClick={async (e) => {
-                      e.stopPropagation()
-                      const ok = await copyText(it.public_url!)
-                      notify(ok ? '已复制链接' : COPY_FAILED, !ok)
-                    }}
-                    className="absolute right-1 top-1 rounded bg-black/65 p-1 text-white opacity-0 transition hover:bg-primary group-hover:opacity-100"
-                  >
-                    <Copy className="h-3 w-3" />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  title="复制链接"
+                  onClick={async (e) => {
+                    e.stopPropagation()
+                    const ok = await copyText(assetLink(it))
+                    notify(ok ? copiedLabel('已复制链接', assetLink(it)) : COPY_FAILED, !ok)
+                  }}
+                  className="absolute right-1 top-1 rounded bg-black/65 p-1 text-white opacity-0 transition hover:bg-primary group-hover:opacity-100"
+                >
+                  <Copy className="h-3 w-3" />
+                </button>
               </div>
               <div className="truncate px-1.5 py-1 text-[11px] text-ink" title={it.title}>
                 {it.title}

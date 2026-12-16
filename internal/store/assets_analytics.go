@@ -299,9 +299,9 @@ func (s *Store) ListAssetsMissingSHA256(sourceID string, limit int) ([]Asset, er
 }
 
 // MergeDuplicateAssets merges tags, collection memberships, timecode markers, and non-empty metadata
-// from removeIDs into keepID, then soft-trashes (or permanently deletes if permanent=true) removeIDs.
+// from removeIDs into keepID, then moves removeIDs to the trash. Deleting them for good is up to the caller.
 // Emits exact sync outbox changes for keepID, moved markers, touched collections, and removed assets.
-func (s *Store) MergeDuplicateAssets(keepID string, removeIDs []string, permanent bool) (Asset, []Asset, error) {
+func (s *Store) MergeDuplicateAssets(keepID string, removeIDs []string) (Asset, []Asset, error) {
 	keep, err := s.GetAsset(keepID)
 	if err != nil {
 		return Asset{}, nil, errors.New("保留的主素材不存在")
@@ -393,64 +393,46 @@ func (s *Store) MergeDuplicateAssets(keepID string, removeIDs []string, permanen
 		return Asset{}, nil, err
 	}
 	for tid := range tagSet {
-		_, _ = tx.Exec(`INSERT OR IGNORE INTO asset_item_tags (asset_id, tag_id) VALUES (?, ?)`, keepID, tid)
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO asset_item_tags (asset_id, tag_id) VALUES (?, ?)`, keepID, tid); err != nil {
+			return Asset{}, nil, err
+		}
 	}
 
 	// 2. Migrate collection memberships & markers from removed assets to keepID
 	touchedCollections := map[string]bool{}
 	movedMarkers := []string{}
 	for _, dup := range removedAssets {
-		// Query collections containing dup (read all before mutating!)
-		cRows, cErr := tx.Query(`SELECT collection_id, sort_order, note, added_at FROM asset_collection_items WHERE asset_id = ?`, dup.ID)
-		type collRef struct {
-			cid   string
-			order int
-			note  string
-			added time.Time
+		colls, err := queryStringsTx(tx, `SELECT collection_id FROM asset_collection_items WHERE asset_id = ?`, dup.ID)
+		if err != nil {
+			return Asset{}, nil, err
 		}
-		var refs []collRef
-		if cErr == nil {
-			for cRows.Next() {
-				var r collRef
-				if cRows.Scan(&r.cid, &r.order, &r.note, &r.added) == nil {
-					refs = append(refs, r)
-				}
+		for _, cid := range colls {
+			touchedCollections[cid] = true
+			if _, err := tx.Exec(`UPDATE asset_collections SET updated_at = ? WHERE id = ?`, now, cid); err != nil {
+				return Asset{}, nil, err
 			}
-			_ = cRows.Close()
 		}
-		for _, r := range refs {
-			touchedCollections[r.cid] = true
-			_, _ = tx.Exec(`INSERT OR IGNORE INTO asset_collection_items (collection_id, asset_id, sort_order, note, added_at) VALUES (?, ?, ?, ?, ?)`,
-				r.cid, keepID, r.order, r.note, r.added)
-			_, _ = tx.Exec(`DELETE FROM asset_collection_items WHERE collection_id = ? AND asset_id = ?`, r.cid, dup.ID)
-			_, _ = tx.Exec(`UPDATE asset_collections SET updated_at = ? WHERE id = ?`, now, r.cid)
+		markers, err := queryStringsTx(tx, `SELECT id FROM asset_markers WHERE asset_id = ?`, dup.ID)
+		if err != nil {
+			return Asset{}, nil, err
+		}
+		movedMarkers = append(movedMarkers, markers...)
+		for _, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{`INSERT OR IGNORE INTO asset_collection_items (collection_id, asset_id, sort_order, note, added_at)
+				SELECT collection_id, ?, sort_order, note, added_at FROM asset_collection_items WHERE asset_id = ?`, []any{keepID, dup.ID}},
+			{`DELETE FROM asset_collection_items WHERE asset_id = ?`, []any{dup.ID}},
+			{`UPDATE asset_markers SET asset_id = ?, updated_at = ? WHERE asset_id = ?`, []any{keepID, now, dup.ID}},
+		} {
+			if _, err := tx.Exec(q.sql, q.args...); err != nil {
+				return Asset{}, nil, err
+			}
 		}
 
-		// Query markers belonging to dup
-		mRows, mErr := tx.Query(`SELECT id FROM asset_markers WHERE asset_id = ?`, dup.ID)
-		var mIDs []string
-		if mErr == nil {
-			for mRows.Next() {
-				var mid string
-				if mRows.Scan(&mid) == nil {
-					mIDs = append(mIDs, mid)
-				}
-			}
-			_ = mRows.Close()
-		}
-		for _, mid := range mIDs {
-			_, _ = tx.Exec(`UPDATE asset_markers SET asset_id = ?, updated_at = ? WHERE id = ?`, keepID, now, mid)
-			movedMarkers = append(movedMarkers, mid)
-		}
-
-		// Soft-trash or permanently remove duplicate from index
-		if permanent {
-			_, _ = tx.Exec(`DELETE FROM asset_item_tags WHERE asset_id = ?`, dup.ID)
-			_, _ = tx.Exec(`DELETE FROM asset_local_status WHERE asset_id = ?`, dup.ID)
-			_, _ = tx.Exec(`DELETE FROM assets_fts WHERE asset_id = ?`, dup.ID)
-			_, _ = tx.Exec(`DELETE FROM assets WHERE id = ?`, dup.ID)
-		} else {
-			_, _ = tx.Exec(`UPDATE assets SET trashed_at = ?, updated_at = ? WHERE id = ?`, now, now, dup.ID)
+		if _, err := tx.Exec(`UPDATE assets SET trashed_at = ?, updated_at = ? WHERE id = ?`, now, now, dup.ID); err != nil {
+			return Asset{}, nil, err
 		}
 	}
 
@@ -470,7 +452,7 @@ func (s *Store) MergeDuplicateAssets(keepID string, removeIDs []string, permanen
 		s.RecordSyncChange(SyncModAssets, "marker", mid, false)
 	}
 	for _, dup := range removedAssets {
-		s.RecordSyncChange(SyncModAssets, "asset", dup.ID, permanent)
+		s.RecordSyncChange(SyncModAssets, "asset", dup.ID, false)
 	}
 
 	updatedKeep, err := s.GetAsset(keepID)

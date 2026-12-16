@@ -343,7 +343,7 @@ func (run *scanRun) scanLocal(ctx context.Context) error {
 // localFile compares one file. Its mtime differs between machines holding the same volume, so it only
 // goes into the machine-local fingerprint, never into the synced etag / remote_modified_at.
 func (run *scanRun) localFile(ctx context.Context, p, key string, info fs.FileInfo) {
-	fp := fmt.Sprintf("%s%d:%d", legacyLocalETagPrefix, info.Size(), info.ModTime().Unix())
+	fp := localFingerprint(info)
 	st := run.m.st
 	e, known := run.index[key]
 

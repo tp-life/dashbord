@@ -30,6 +30,12 @@ import (
 
 func newTestRouter(t *testing.T) (*chi.Mux, *store.Store, string) {
 	t.Helper()
+	_, r, st, dir := newTestModule(t)
+	return r, st, dir
+}
+
+func newTestModule(t *testing.T) (*assets.Module, *chi.Mux, *store.Store, string) {
+	t.Helper()
 	dir := t.TempDir()
 	c, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
 	if err != nil {
@@ -45,7 +51,7 @@ func newTestRouter(t *testing.T) (*chi.Mux, *store.Store, string) {
 	mod.Start()
 	r := chi.NewRouter()
 	r.Route("/api", func(r chi.Router) { mod.Mount(r) })
-	return r, st, dir
+	return mod, r, st, dir
 }
 
 func makeSamplePNG(t *testing.T, w, h int) []byte {
