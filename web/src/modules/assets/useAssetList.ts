@@ -32,6 +32,8 @@ export interface AssetList {
   /** Reloads what is already loaded without a spinner, keeping the scroll position. */
   refresh: () => void
   patchItem: (id: string, patch: Partial<AssetView>) => void
+  /** Shows a new order at once; the next refresh confirms it. */
+  reorder: (items: AssetView[]) => void
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -163,6 +165,7 @@ export function useAssetList(query: AssetListQuery | null): AssetList {
     loadMore: useCallback(() => void loadMore(), [loadMore]),
     refresh,
     patchItem,
+    reorder: useCallback((items) => commit({ ...loaded.current, items }), [commit]),
   }
 }
 

@@ -963,7 +963,7 @@ export function DetailDrawer({
                 <FolderPlus className="h-3.5 w-3.5 text-primary" /> 所属素材集 / 项目包
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {collections.map((c) => {
+                {collections.filter((c) => !c.archived || item.collection_ids?.includes(c.id)).map((c) => {
                   const active = (item.collection_ids || []).includes(c.id)
                   return (
                     <button

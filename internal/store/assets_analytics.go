@@ -402,6 +402,16 @@ func (s *Store) MergeDuplicateAssets(keepID string, removeIDs []string) (Asset, 
 	touchedCollections := map[string]bool{}
 	movedMarkers := []string{}
 	for _, dup := range removedAssets {
+		covers, err := queryStringsTx(tx, `SELECT id FROM asset_collections WHERE cover_asset_id = ?`, dup.ID)
+		if err != nil {
+			return Asset{}, nil, err
+		}
+		for _, cid := range covers {
+			touchedCollections[cid] = true
+			if _, err := tx.Exec(`UPDATE asset_collections SET cover_asset_id = ?, updated_at = ? WHERE id = ?`, keepID, now, cid); err != nil {
+				return Asset{}, nil, err
+			}
+		}
 		colls, err := queryStringsTx(tx, `SELECT collection_id FROM asset_collection_items WHERE asset_id = ?`, dup.ID)
 		if err != nil {
 			return Asset{}, nil, err

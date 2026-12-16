@@ -15,6 +15,7 @@ import {
   RefreshCw,
 } from 'lucide-react'
 import { formatBytes } from '../../api'
+import type { ConfirmState } from '../../components/ConfirmModal'
 import { Dialog } from '../../ui/forms'
 import { Notice, Segmented } from '../../ui/kit'
 import {
@@ -31,6 +32,7 @@ interface Props {
   onChanged: () => void
   onNotify: (msg: string, isError?: boolean) => void
   onSelectAsset?: (id: string) => void
+  onConfirm: (state: ConfirmState) => void
 }
 
 const KIND_BAR_COLOR: Record<AssetKind, string> = {
@@ -40,7 +42,7 @@ const KIND_BAR_COLOR: Record<AssetKind, string> = {
   file: 'bg-amber-500',
 }
 
-export function InsightsModal({ open, onClose, onChanged, onNotify, onSelectAsset }: Props) {
+export function InsightsModal({ open, onClose, onChanged, onNotify, onSelectAsset, onConfirm }: Props) {
   const [tab, setTab] = useState<'storage' | 'duplicates'>('storage')
   const [loading, setLoading] = useState(false)
   const [stats, setStats] = useState<AssetStorageAnalytics | null>(null)
@@ -93,15 +95,29 @@ export function InsightsModal({ open, onClose, onChanged, onNotify, onSelectAsse
     }
   }
 
-  const handleMerge = async (g: AssetDuplicateGroup) => {
-    const keepId = keepByHash[g.sha256] || g.items[0]?.id
-    if (!keepId) return
-    const removeIds = g.items.filter((x) => x.id !== keepId).map((x) => x.id)
-    if (removeIds.length === 0) return
-    const deleteRemote = Boolean(delRemoteByHash[g.sha256])
-    if (deleteRemote && !window.confirm(`确定合并并永久删除 ${removeIds.length} 个重复项的 OSS 远端原文件吗？此操作不可撤销。`)) {
+  const handleMerge = (g: AssetDuplicateGroup) => {
+    const keep = g.items.find((x) => x.id === keepByHash[g.sha256]) || g.items[0]
+    if (!keep) return
+    const remove = g.items.filter((x) => x.id !== keep.id)
+    if (remove.length === 0) return
+    const ids = remove.map((x) => x.id)
+    if (!delRemoteByHash[g.sha256]) {
+      void merge(g, keep.id, ids, false)
       return
     }
+    onConfirm({
+      title: `合并并删除 ${remove.length} 个重复文件`,
+      description: `保留「${keep.title}」，其余 ${remove.length} 项的标签、素材集和打点合并过去，OSS 里的原文件永久删除，不可恢复。删除前会先核对保留的文件完好。`,
+      impactTitle: '将删除的文件',
+      impactItems: remove.map((x) => `${x.source_name || ''} ${x.object_key}`.trim()),
+      confirmLabel: '合并并删除',
+      danger: true,
+      scene: 'assets_delete_remote',
+      onConfirm: () => void merge(g, keep.id, ids, true),
+    })
+  }
+
+  const merge = async (g: AssetDuplicateGroup, keepId: string, removeIds: string[], deleteRemote: boolean) => {
     setMergingHash(g.sha256)
     try {
       const res = await assetsApi.mergeDuplicates({
@@ -343,7 +359,7 @@ export function InsightsModal({ open, onClose, onChanged, onNotify, onSelectAsse
                               type="button"
                               className="ui-btn ui-btn-primary text-xs"
                               disabled={busy}
-                              onClick={() => void handleMerge(g)}
+                              onClick={() => handleMerge(g)}
                             >
                               {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Merge className="h-3.5 w-3.5" />}
                               保留选中项并合并

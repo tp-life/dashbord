@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { CheckSquare, Copy, FolderPlus, Loader2, RefreshCw, RotateCcw, Scale, Sparkles, Star, Tag as TagIcon, Trash2 } from 'lucide-react'
+import { ArrowDownToLine, ArrowUpToLine, CheckSquare, Copy, FolderPlus, Image as ImageIcon, Loader2, RefreshCw, RotateCcw, Scale, Sparkles, Star, Tag as TagIcon, Trash2 } from 'lucide-react'
 import { Dialog, Field } from '../../ui/forms'
 import { Notice, Segmented } from '../../ui/kit'
 import {
@@ -23,6 +23,8 @@ type Panel = 'tags' | 'collection' | 'license' | 'copy'
 export function BatchBar({
   view,
   collectionId,
+  onMove,
+  onSetCover,
   items,
   selection,
   tags,
@@ -36,6 +38,9 @@ export function BatchBar({
   view: 'normal' | 'trashed' | 'missing'
   /** The collection on screen, if any. */
   collectionId: string
+  /** Set while the collection shows its own order: moves the selection to either end. */
+  onMove?: (to: 'first' | 'last') => void
+  onSetCover?: (item: AssetView) => void
   items: AssetView[]
   selection: AssetSelection
   tags: AssetTag[]
@@ -146,6 +151,9 @@ export function BatchBar({
           <>
             {button('tags', <TagIcon className="h-3.5 w-3.5" />, '标签', () => setPanel('tags'))}
             {button('collection', <FolderPlus className="h-3.5 w-3.5" />, '素材集', () => setPanel('collection'))}
+            {onMove && button('first', <ArrowUpToLine className="h-3.5 w-3.5" />, '移到最前', () => onMove('first'))}
+            {onMove && button('last', <ArrowDownToLine className="h-3.5 w-3.5" />, '移到最后', () => onMove('last'))}
+            {onSetCover && picked.length === 1 && (picked[0].kind === 'image' || picked[0].kind === 'video') && button('cover', <ImageIcon className="h-3.5 w-3.5" />, '设为封面', () => onSetCover(picked[0]))}
             {button('license', <Scale className="h-3.5 w-3.5" />, '授权', () => setPanel('license'))}
             {allStarred
               ? button('unfavorite', <Star className="h-3.5 w-3.5" fill="currentColor" />, '取消星标', () => void apply('unfavorite', (n) => `已取消 ${n} 项星标`))
@@ -318,7 +326,7 @@ function CollectionPanel({
   const [chosen, setChosen] = useState(current)
   const [name, setName] = useState('')
   const [creating, setCreating] = useState(false)
-  const shown = mode === 'add' ? collections : collections.filter((c) => inside.has(c.id))
+  const shown = mode === 'add' ? collections.filter((c) => !c.archived) : collections.filter((c) => inside.has(c.id))
   const target = shown.find((c) => c.id === chosen)
 
   const submit = async () => {

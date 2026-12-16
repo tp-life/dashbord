@@ -5,6 +5,7 @@ import { useFeatures } from '../../shell/features'
 import { openLink, useLiveEvent } from '../../shell/live'
 import { Card } from '../../ui/kit'
 import { assetsApi, type AssetCollection } from './api'
+import { NameDialog } from './NameDialog'
 
 /**
  * Displays asset collections (项目素材包) weakly linked to this project via `project_id`.
@@ -16,6 +17,7 @@ export function ProjectAssetsCard({ projectId, projectName }: { projectId: strin
   const [linked, setLinked] = useState<AssetCollection[]>([])
   const [allColls, setAllColls] = useState<AssetCollection[]>([])
   const [linking, setLinking] = useState(false)
+  const [naming, setNaming] = useState(false)
 
   const load = useCallback(async () => {
     if (!assetsEnabled || !projectId) return
@@ -41,24 +43,15 @@ export function ProjectAssetsCard({ projectId, projectName }: { projectId: strin
 
   if (!assetsEnabled) return null
 
-  const createPack = async () => {
-    const name = window.prompt('新建关联项目素材包，请输入名称：', `${projectName} 素材包`)
-    if (!name?.trim()) return
-    try {
-      const created = await assetsApi.createCollection({
-        name: name.trim(),
-        project_id: projectId,
-      })
-      notify(`已创建并关联素材包「${created.name}」`)
-      void load()
-    } catch (e) {
-      notify(e instanceof Error ? e.message : String(e), true)
-    }
+  const createPack = async (name: string) => {
+    const created = await assetsApi.createCollection({ name, project_id: projectId })
+    notify(`已创建并关联素材包「${created.name}」`)
+    void load()
   }
 
   const linkExisting = async (coll: AssetCollection) => {
     try {
-      await assetsApi.updateCollection(coll.id, { ...coll, project_id: projectId })
+      await assetsApi.updateCollection(coll.id, { project_id: projectId })
       notify(`已关联素材集「${coll.name}」`)
       setLinking(false)
       void load()
@@ -69,7 +62,7 @@ export function ProjectAssetsCard({ projectId, projectName }: { projectId: strin
 
   const unlinkPack = async (coll: AssetCollection) => {
     try {
-      await assetsApi.updateCollection(coll.id, { ...coll, project_id: '' })
+      await assetsApi.updateCollection(coll.id, { project_id: '' })
       notify(`已取消关联「${coll.name}」`)
       void load()
     } catch (e) {
@@ -87,12 +80,22 @@ export function ProjectAssetsCard({ projectId, projectName }: { projectId: strin
               <Link2 className="h-3 w-3" /> 关联已有
             </button>
           )}
-          <button type="button" className="ui-btn ui-btn-sm text-xs" onClick={() => void createPack()}>
+          <button type="button" className="ui-btn ui-btn-sm text-xs" onClick={() => setNaming(true)}>
             <Plus className="h-3 w-3" /> 新建素材包
           </button>
         </div>
       }
     >
+      {naming && (
+        <NameDialog
+          title="新建素材包"
+          label="素材包名称"
+          initial={`${projectName} 素材包`}
+          confirmLabel="新建并关联"
+          onSubmit={createPack}
+          onClose={() => setNaming(false)}
+        />
+      )}
       {linking && allColls.length > 0 && (
         <div className="mb-3 flex flex-wrap items-center gap-1.5 rounded-lg border border-hairline-soft bg-surface p-2 text-xs">
           <span className="text-muted">选择要关联的素材集：</span>

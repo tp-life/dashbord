@@ -127,7 +127,7 @@ export function SaveFromCollectModal({ collectItemId, title, onClose, onSaved, o
             <Field label="同时加入素材集（可选）">
               <select className="ui-input text-xs" value={collectionId} onChange={(e) => setCollectionId(e.target.value)}>
                 <option value="">不加入</option>
-                {collections.map((c) => (
+                {collections.filter((c) => !c.archived).map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
                   </option>

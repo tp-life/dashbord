@@ -218,7 +218,9 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/collections", m.handleCreateCollection)
 		r.Patch("/collections/{id}", m.handleUpdateCollection)
 		r.Delete("/collections/{id}", m.handleDeleteCollection)
+		r.Post("/collections/{id}/move", m.handleMoveCollection)
 		r.Post("/collections/{id}/items", m.handleCollectionAddItems)
+		r.Post("/collections/{id}/items/move", m.handleMoveCollectionItems)
 		r.Delete("/collections/{id}/items", m.handleCollectionRemoveItems)
 		r.Get("/collections/{id}/credits", m.handleCollectionCredits)
 		r.Get("/collections/{id}/manifest", m.handleCollectionManifest)
@@ -233,6 +235,7 @@ func (m *Module) Mount(r chi.Router) {
 		// Saved filters
 		r.Get("/saved-filters", m.handleListSavedFilters)
 		r.Post("/saved-filters", m.handleCreateSavedFilter)
+		r.Patch("/saved-filters/{id}", m.handleUpdateSavedFilter)
 		r.Delete("/saved-filters/{id}", m.handleDeleteSavedFilter)
 
 		// Cross-module integrations
@@ -1193,17 +1196,18 @@ func (m *Module) handleCreateTagGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleUpdateTagGroup(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	var req struct {
-		Name      string `json:"name"`
-		Color     string `json:"color"`
-		SortOrder int    `json:"sort_order"`
+	cur, err := m.st.GetAssetTagGroup(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusNotFound, errors.New("标签分组不存在，可能已被删除或改名"))
+		return
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	// PATCH: fields missing from the body keep their value.
+	in := cur
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	out, err := m.st.UpdateAssetTagGroup(id, req.Name, req.Color, req.SortOrder)
+	out, err := m.st.UpdateAssetTagGroup(cur.ID, in.Name, in.Color, in.SortOrder)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
@@ -1251,18 +1255,18 @@ func (m *Module) handleCreateTag(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleUpdateTag(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	var req struct {
-		Name      string `json:"name"`
-		GroupID   string `json:"group_id"`
-		Color     string `json:"color"`
-		SortOrder int    `json:"sort_order"`
+	cur, err := m.st.GetAssetTag(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusNotFound, errors.New("标签不存在，可能已被删除或改名"))
+		return
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	// PATCH: fields missing from the body keep their value.
+	in := cur
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	out, err := m.st.UpdateAssetTag(id, req.Name, req.GroupID, req.Color, req.SortOrder)
+	out, err := m.st.UpdateAssetTag(cur.ID, in.Name, in.GroupID, in.Color, in.SortOrder)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
@@ -1315,13 +1319,22 @@ func (m *Module) handleCreateCollection(w http.ResponseWriter, r *http.Request) 
 }
 
 func (m *Module) handleUpdateCollection(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	var in store.AssetCollection
+	cur, err := m.st.GetAssetCollection(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusNotFound, errors.New("素材集不存在，可能已被删除或改名"))
+		return
+	}
+	// PATCH: fields missing from the body keep their value.
+	in := cur
+	in.ExportProfile = nil // the decoder would merge into the existing map
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	out, err := m.st.UpdateAssetCollection(id, in)
+	if in.ExportProfile == nil {
+		in.ExportProfile = cur.ExportProfile
+	}
+	out, err := m.st.UpdateAssetCollection(cur.ID, in)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
@@ -1336,6 +1349,41 @@ func (m *Module) handleDeleteCollection(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	m.changed("删除素材集")
+	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleMoveCollection changes the sidebar order: {"before": "<collection id>"}, empty for the end.
+func (m *Module) handleMoveCollection(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Before string `json:"before"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := m.st.MoveAssetCollection(chi.URLParam(r, "id"), req.Before); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	m.changed("调整素材集顺序")
+	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleMoveCollectionItems reorders members: before is an asset ID, "first", or empty for the end.
+func (m *Module) handleMoveCollectionItems(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AssetIDs []string `json:"asset_ids"`
+		Before   string   `json:"before"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := m.st.MoveCollectionItems(chi.URLParam(r, "id"), req.AssetIDs, req.Before); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	m.changed("调整素材集内顺序")
 	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -1481,6 +1529,25 @@ func (m *Module) handleCreateSavedFilter(w http.ResponseWriter, r *http.Request)
 	}
 	m.changed("保存智能筛选「" + out.Name + "」")
 	httpx.WriteJSON(w, http.StatusCreated, out)
+}
+
+func (m *Module) handleUpdateSavedFilter(w http.ResponseWriter, r *http.Request) {
+	var patch store.AssetSavedFilterPatch
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	out, err := m.st.UpdateAssetSavedFilter(chi.URLParam(r, "id"), patch)
+	if errors.Is(err, sql.ErrNoRows) {
+		httpx.WriteErr(w, http.StatusNotFound, errors.New("智能筛选不存在，可能已被删除"))
+		return
+	}
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	m.changed("更新智能筛选「" + out.Name + "」")
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 func (m *Module) handleDeleteSavedFilter(w http.ResponseWriter, r *http.Request) {

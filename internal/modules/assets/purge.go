@@ -105,8 +105,12 @@ func (m *Module) purgeSource(cache map[string]store.AssetSource, id string) (sto
 		return src, nil
 	}
 	src, err := m.st.GetAssetSource(id, true)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The source was removed and its index kept: only the index entry is left to delete.
+		src, err = store.AssetSource{}, nil
+	}
 	if err != nil {
-		return src, errors.New("无法加载所属存储源")
+		return src, fmt.Errorf("无法加载所属存储源: %w", err)
 	}
 	cache[id] = src
 	return src, nil
@@ -149,6 +153,9 @@ func (m *Module) purgeOne(ctx context.Context, a store.Asset, src store.AssetSou
 func (m *Module) confirmMissing(ctx context.Context, a store.Asset, src store.AssetSource) error {
 	if !a.RemoteMissing || a.TrashedAt != nil {
 		return errors.New("已不在缺失列表，没有移除")
+	}
+	if src.ID == "" {
+		return nil // its source is gone, there is nowhere to look
 	}
 	found := true
 	if src.Kind == store.AssetSourceS3 {

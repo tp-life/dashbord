@@ -529,3 +529,87 @@ func TestAssetsTagRenameAndSourcePurgeSync(t *testing.T) {
 	}
 	assertZeroAssetsResync(t, devA, devB)
 }
+
+func TestAssetsCollectionOrderAndSavedFilterEditSync(t *testing.T) {
+	devA, devB, _ := newAssetsPair(t, false)
+	src, _ := devA.st.CreateAssetSource(store.AssetSource{Name: "盘", Kind: store.AssetSourceLocal})
+	var ids []string
+	for _, k := range []string{"0.mp4", "1.mp4", "2.mp4", "3.mp4"} {
+		a, _, err := devA.st.UpsertAsset(store.Asset{SourceID: src.ID, ObjectKey: k, SizeBytes: 1}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, a.ID)
+	}
+	coll, _ := devA.st.CreateAssetCollection(store.AssetCollection{Name: "集"})
+	other, _ := devA.st.CreateAssetCollection(store.AssetCollection{Name: "另一个"})
+	_ = devA.st.AddAssetsToCollection(coll.ID, ids[:3])
+	filter, _ := devA.st.CreateAssetSavedFilter(store.AssetSavedFilter{Name: "旧名", Query: map[string]any{"q": "海"}})
+	runSyncs(t, devA, devB)
+
+	// Offline: A reorders, B adds a member and archives nothing else; both edits survive.
+	if err := devA.st.MoveCollectionItems(coll.ID, []string{ids[2]}, store.OrderFirst); err != nil {
+		t.Fatal(err)
+	}
+	if err := devA.st.MoveAssetCollection(other.ID, coll.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := devB.st.AddAssetsToCollection(coll.ID, ids[3:]); err != nil {
+		t.Fatal(err)
+	}
+	name := "新名"
+	if _, err := devB.st.UpdateAssetSavedFilter(filter.ID, store.AssetSavedFilterPatch{Name: &name, Query: map[string]any{"q": "海边"}}); err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devA, devB, devA, devB)
+
+	orders := map[string]string{}
+	for dev, d := range map[string]*testDevice{"A": devA, "B": devB} {
+		items, _ := d.st.ListAssetCollectionItems(coll.ID)
+		for _, it := range items {
+			orders[dev] += it.AssetID + " "
+		}
+		if len(items) != 4 {
+			t.Fatalf("members on %s: %+v", dev, items)
+		}
+		filters, _ := d.st.ListAssetSavedFilters()
+		if len(filters) != 1 || filters[0].Name != "新名" || filters[0].Query["q"] != "海边" {
+			t.Fatalf("filters on %s: %+v", dev, filters)
+		}
+	}
+	if orders["A"] != orders["B"] {
+		t.Fatalf("orders differ:\nA %s\nB %s", orders["A"], orders["B"])
+	}
+
+	// With nothing concurrent the exact order and flags arrive.
+	if err := devB.st.MoveCollectionItems(coll.ID, []string{ids[3], ids[0]}, store.OrderFirst); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := devB.st.GetAssetCollection(coll.ID)
+	c.CoverAssetID, c.Pinned, c.Archived = ids[0], true, true
+	if _, err := devB.st.UpdateAssetCollection(coll.ID, c); err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devB, devA)
+	items, _ := devA.st.ListAssetCollectionItems(coll.ID)
+	if items[0].AssetID != ids[3] || items[1].AssetID != ids[0] {
+		t.Fatalf("order on A: %+v", items)
+	}
+	if got, _ := devA.st.GetAssetCollection(coll.ID); got.CoverAssetID != ids[0] || !got.Pinned || !got.Archived {
+		t.Fatalf("collection on A: %+v", got)
+	}
+	assertZeroAssetsResync(t, devA, devB)
+
+	ad := adapters.NewAssetsAdapter(devA.st)
+	recs, err := ad.ExportAll(context.Background(), syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ad.RestoreSnapshot(context.Background(), recs, syncer.ApplyOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := devA.st.ListAssetCollectionItems(coll.ID); len(after) != 4 || after[0].AssetID != ids[3] || after[1].AssetID != ids[0] {
+		t.Fatalf("order after restore: %+v", after)
+	}
+	assertZeroAssetsResync(t, devA, devB)
+}

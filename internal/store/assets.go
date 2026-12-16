@@ -229,6 +229,12 @@ type AssetSavedFilter struct {
 	UpdatedAt time.Time      `json:"updated_at"`
 }
 
+// AssetSavedFilterPatch is a partial update; nil fields stay as they are.
+type AssetSavedFilterPatch struct {
+	Name  *string        `json:"name"`
+	Query map[string]any `json:"query"`
+}
+
 // AssetMediaCache describes locally cached regenerable preview artifacts (in cache.db).
 type AssetMediaCache struct {
 	AssetID        string `json:"asset_id"`
@@ -261,7 +267,7 @@ type AssetQuery struct {
 	Favorite     bool
 	Trashed      bool
 	Missing      bool   // the last scan on this device did not find the file
-	Sort         string // created_desc | updated_desc | size_desc | duration_desc | rating_desc | title_asc
+	Sort         string // created_desc | updated_desc | size_desc | duration_desc | rating_desc | title_asc | collection (its own order, needs CollectionID)
 	Limit        int    // 0 = 60 per page, capped at AssetPageMax; AllAssets = no limit
 	Offset       int
 }
@@ -1979,6 +1985,7 @@ func (s *Store) ListAssets(q AssetQuery) ([]Asset, int, error) {
 		whereSQL = " WHERE " + strings.Join(where, " AND ")
 	}
 
+	fromSQL := ` FROM assets a`
 	// Every order ends in the unique ID, so paging never repeats or skips an item.
 	orderBy := `a.created_at DESC, a.id ASC`
 	switch q.Sort {
@@ -1992,9 +1999,15 @@ func (s *Store) ListAssets(q AssetQuery) ([]Asset, int, error) {
 		orderBy = `a.rating DESC, a.created_at DESC, a.id ASC`
 	case "title_asc":
 		orderBy = `a.title COLLATE NOCASE ASC, a.id ASC`
+	case "collection":
+		if q.CollectionID != "" { // same order as ListAssetCollectionItems, which exports follow
+			fromSQL += ` JOIN asset_collection_items ord ON ord.asset_id = a.id AND ord.collection_id = ?`
+			args = append([]any{q.CollectionID}, args...)
+			orderBy = `ord.sort_order ASC, ord.added_at ASC, a.id ASC`
+		}
 	}
 
-	fromSQL := ` FROM assets a` + whereSQL
+	fromSQL += whereSQL
 	orderSQL := ` ORDER BY ` + orderBy
 	if color := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(q.Color)), "#"); len(color) == 6 {
 		return s.listAssetsNearColor(q, "#"+color, fromSQL+orderSQL, args)
@@ -2174,6 +2187,14 @@ func (s *Store) ListAssetTagGroups() ([]AssetTagGroup, error) {
 	return out, rows.Err()
 }
 
+// GetAssetTagGroup returns one tag group; sql.ErrNoRows if it does not exist.
+func (s *Store) GetAssetTagGroup(id string) (AssetTagGroup, error) {
+	var g AssetTagGroup
+	err := s.db.QueryRow(`SELECT id, name, color, sort_order, created_at, updated_at FROM asset_tag_groups WHERE id=?`, id).
+		Scan(&g.ID, &g.Name, &g.Color, &g.SortOrder, &g.CreatedAt, &g.UpdatedAt)
+	return g, err
+}
+
 func (s *Store) CreateAssetTagGroup(name, color string, sortOrder int) (AssetTagGroup, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -2318,6 +2339,14 @@ func (s *Store) ListAssetTags() ([]AssetTag, error) {
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// GetAssetTag returns one tag without its count; sql.ErrNoRows if it does not exist.
+func (s *Store) GetAssetTag(id string) (AssetTag, error) {
+	var t AssetTag
+	err := s.db.QueryRow(`SELECT id, group_id, name, color, sort_order, created_at, updated_at FROM asset_tags WHERE id=?`, id).
+		Scan(&t.ID, &t.GroupID, &t.Name, &t.Color, &t.SortOrder, &t.CreatedAt, &t.UpdatedAt)
+	return t, err
 }
 
 func (s *Store) CreateAssetTag(name, groupID, color string, sortOrder int) (AssetTag, error) {
@@ -2518,7 +2547,7 @@ func (s *Store) ListAssetCollections() ([]AssetCollection, error) {
 		       c.pinned, c.archived, c.sort_order, c.created_at, c.updated_at,
 		       (SELECT COUNT(*) FROM asset_collection_items ci JOIN assets a ON a.id = ci.asset_id WHERE ci.collection_id = c.id AND a.trashed_at IS NULL)
 		FROM asset_collections c
-		ORDER BY c.pinned DESC, c.sort_order ASC, c.updated_at DESC
+		ORDER BY c.pinned DESC, c.sort_order ASC, c.updated_at DESC, c.id ASC
 	`)
 	if err != nil {
 		return nil, err
@@ -2573,7 +2602,7 @@ func (s *Store) ListAssetCollectionsByProject(projectID string) ([]AssetCollecti
 		       (SELECT COUNT(*) FROM asset_collection_items ci JOIN assets a ON a.id = ci.asset_id WHERE ci.collection_id = c.id AND a.trashed_at IS NULL)
 		FROM asset_collections c
 		WHERE c.project_id = ? AND c.archived = 0
-		ORDER BY c.pinned DESC, c.sort_order ASC, c.updated_at DESC
+		ORDER BY c.pinned DESC, c.sort_order ASC, c.updated_at DESC, c.id ASC
 	`, strings.TrimSpace(projectID))
 	if err != nil {
 		return nil, err
@@ -2603,7 +2632,7 @@ func (s *Store) ListAssetCollectionItems(collectionID string) ([]AssetCollection
 		SELECT collection_id, asset_id, sort_order, note, added_at
 		FROM asset_collection_items
 		WHERE collection_id = ?
-		ORDER BY sort_order ASC, added_at ASC
+		ORDER BY sort_order ASC, added_at ASC, asset_id ASC
 	`, collectionID)
 	if err != nil {
 		return nil, err
@@ -2754,6 +2783,146 @@ func (s *Store) changeCollectionItems(collectionID string, assetIDs []string, ad
 	return changed, nil
 }
 
+// OrderFirst as a move target puts the moved entries at the front; "" puts them at the end.
+const OrderFirst = "first"
+
+// moveBefore takes the moved IDs out of order and puts them, in the given sequence, before the entry target.
+func moveBefore(order, moved []string, target string) ([]string, error) {
+	present := make(map[string]bool, len(order))
+	for _, id := range order {
+		present[id] = true
+	}
+	moving := map[string]bool{}
+	var block []string
+	for _, id := range dedupStrings(moved) {
+		if present[id] {
+			moving[id] = true
+			block = append(block, id)
+		}
+	}
+	rest := make([]string, 0, len(order))
+	at := -1
+	for _, id := range order {
+		if !moving[id] {
+			if id == target {
+				at = len(rest)
+			}
+			rest = append(rest, id)
+		}
+	}
+	switch {
+	case len(block) == 0:
+		return order, nil
+	case target == OrderFirst:
+		at = 0
+	case target == "":
+		at = len(rest)
+	case moving[target]:
+		return order, nil // dropped onto itself
+	case at < 0:
+		return nil, errors.New("目标位置已不存在，请刷新后重试")
+	}
+	out := append(make([]string, 0, len(order)), rest[:at]...)
+	out = append(out, block...)
+	return append(out, rest[at:]...), nil
+}
+
+// MoveCollectionItems moves assets inside a collection before another member (OrderFirst or "" for the
+// ends). Moving relative to a neighbour also works for a client that has loaded only part of the list.
+func (s *Store) MoveCollectionItems(collectionID string, assetIDs []string, before string) error {
+	items, err := s.ListAssetCollectionItems(collectionID)
+	if err != nil {
+		return err
+	}
+	order := make([]string, len(items))
+	current := make(map[string]int, len(items))
+	for i, it := range items {
+		order[i], current[it.AssetID] = it.AssetID, it.SortOrder
+	}
+	next, err := moveBefore(order, assetIDs, before)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	changed := false
+	for i, id := range next {
+		if current[id] == i+1 {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE asset_collection_items SET sort_order=? WHERE collection_id=? AND asset_id=?`, i+1, collectionID, id); err != nil {
+			return err
+		}
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	if _, err := tx.Exec(`UPDATE asset_collections SET updated_at=? WHERE id=?`, time.Now().UTC().Truncate(time.Second), collectionID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.RecordSyncChange(SyncModAssets, "collection", collectionID, false)
+	return nil
+}
+
+// MoveAssetCollection moves a collection before another one in the sidebar ("" = end). Pinned and other
+// collections are ordered separately.
+func (s *Store) MoveAssetCollection(id, before string) error {
+	list, err := s.ListAssetCollections()
+	if err != nil {
+		return err
+	}
+	var self *AssetCollection
+	for i := range list {
+		if list[i].ID == id {
+			self = &list[i]
+		}
+	}
+	if self == nil {
+		return sql.ErrNoRows
+	}
+	var order []string
+	current := map[string]int{}
+	for _, c := range list {
+		if c.Pinned == self.Pinned && c.Archived == self.Archived {
+			order = append(order, c.ID)
+			current[c.ID] = c.SortOrder
+		}
+	}
+	next, err := moveBefore(order, []string{id}, before)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var changed []string
+	for i, cid := range next {
+		if current[cid] == i+1 {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE asset_collections SET sort_order=? WHERE id=?`, i+1, cid); err != nil {
+			return err
+		}
+		changed = append(changed, cid)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, cid := range changed {
+		s.RecordSyncChange(SyncModAssets, "collection", cid, false)
+	}
+	return nil
+}
+
 // ---------- Timecode Markers ----------
 
 func (s *Store) ListAssetMarkers(assetID string) ([]AssetMarker, error) {
@@ -2902,6 +3071,36 @@ func (s *Store) CreateAssetSavedFilter(in AssetSavedFilter) (AssetSavedFilter, e
 	s.RecordSyncChange(SyncModAssets, "saved_filter", in.ID, false)
 	in.CreatedAt, in.UpdatedAt = now, now
 	return in, nil
+}
+
+// UpdateAssetSavedFilter changes the fields given in the patch.
+func (s *Store) UpdateAssetSavedFilter(id string, patch AssetSavedFilterPatch) (AssetSavedFilter, error) {
+	var f AssetSavedFilter
+	var qRaw string
+	if err := s.db.QueryRow(`SELECT id, name, icon, query_json, sort_order, created_at FROM asset_saved_filters WHERE id=?`, id).
+		Scan(&f.ID, &f.Name, &f.Icon, &qRaw, &f.SortOrder, &f.CreatedAt); err != nil {
+		return AssetSavedFilter{}, err
+	}
+	f.Query = map[string]any{}
+	_ = json.Unmarshal([]byte(qRaw), &f.Query)
+	if patch.Name != nil {
+		if f.Name = strings.TrimSpace(*patch.Name); f.Name == "" {
+			return AssetSavedFilter{}, errors.New("筛选视图名称不能为空")
+		}
+	}
+	if patch.Query != nil {
+		f.Query = patch.Query
+	}
+	raw, err := json.Marshal(f.Query)
+	if err != nil {
+		return AssetSavedFilter{}, err
+	}
+	f.UpdatedAt = time.Now().UTC().Truncate(time.Second)
+	if _, err := s.db.Exec(`UPDATE asset_saved_filters SET name=?, query_json=?, updated_at=? WHERE id=?`, f.Name, string(raw), f.UpdatedAt, id); err != nil {
+		return AssetSavedFilter{}, err
+	}
+	s.RecordSyncChange(SyncModAssets, "saved_filter", id, false)
+	return f, nil
 }
 
 func (s *Store) DeleteAssetSavedFilter(id string) error {

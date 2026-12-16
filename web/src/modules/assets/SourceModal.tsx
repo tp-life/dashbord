@@ -11,6 +11,7 @@ interface Props {
   localAllowed: boolean
   onClose: () => void
   onSaved: (src: AssetSource) => void
+  onDelete: (src: AssetSource) => void
   onNotify: (msg: string, isError?: boolean) => void
 }
 
@@ -25,7 +26,7 @@ const QUICK_CDN_PRESETS: Record<string, AssetCDNPreset[]> = {
   ],
 }
 
-export function SourceModal({ open, initial, localAllowed, onClose, onSaved, onNotify }: Props) {
+export function SourceModal({ open, initial, localAllowed, onClose, onSaved, onDelete, onNotify }: Props) {
   const isEdit = Boolean(initial?.id)
   const [kind, setKind] = useState<'s3' | 'local'>('s3')
   const [name, setName] = useState('')
@@ -162,12 +163,17 @@ export function SourceModal({ open, initial, localAllowed, onClose, onSaved, onN
       wide
       footer={
         <div className="flex w-full items-center justify-between gap-2">
-          <div>
-            {isEdit && (
-              <button type="button" className="ui-btn" disabled={testing} onClick={() => void handleTest()}>
-                {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                测试连通性
-              </button>
+          <div className="flex items-center gap-2">
+            {isEdit && initial && (
+              <>
+                <button type="button" className="ui-btn" disabled={testing} onClick={() => void handleTest()}>
+                  {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                  测试连通性
+                </button>
+                <button type="button" className="ui-btn text-rose-500" onClick={() => onDelete(initial)}>
+                  <Trash2 className="h-3.5 w-3.5" /> 删除
+                </button>
+              </>
             )}
           </div>
           <div className="flex items-center gap-2">

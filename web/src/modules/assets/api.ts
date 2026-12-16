@@ -537,13 +537,16 @@ export const assetsApi = {
   listTagGroups: () => api<AssetTagGroup[]>('/api/assets/tag-groups'),
   createTagGroup: (body: { name: string; color?: string; sort_order?: number }) =>
     api<AssetTagGroup>('/api/assets/tag-groups', { method: 'POST', body: JSON.stringify(body) }),
+  updateTagGroup: (id: string, body: { name?: string; color?: string; sort_order?: number }) =>
+    api<AssetTagGroup>(`/api/assets/tag-groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteTagGroup: (id: string) =>
     api<{ ok: boolean }>(`/api/assets/tag-groups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   listTags: () => api<AssetTag[]>('/api/assets/tags'),
   createTag: (body: { name: string; group_id?: string; color?: string }) =>
     api<AssetTag>('/api/assets/tags', { method: 'POST', body: JSON.stringify(body) }),
-  updateTag: (id: string, body: { name: string; group_id?: string; color?: string; sort_order?: number }) =>
+  /** A new name gives the tag a new id; an existing name merges the two. */
+  updateTag: (id: string, body: { name?: string; group_id?: string; color?: string; sort_order?: number }) =>
     api<AssetTag>(`/api/assets/tags/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteTag: (id: string) =>
     api<{ ok: boolean }>(`/api/assets/tags/${encodeURIComponent(id)}`, { method: 'DELETE' }),
@@ -556,6 +559,15 @@ export const assetsApi = {
     api<AssetCollection>(`/api/assets/collections/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteCollection: (id: string) =>
     api<{ ok: boolean }>(`/api/assets/collections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /** before: the collection to put it in front of; empty for the end. */
+  moveCollection: (id: string, before: string) =>
+    api<{ ok: boolean }>(`/api/assets/collections/${encodeURIComponent(id)}/move`, { method: 'POST', body: JSON.stringify({ before }) }),
+  /** before: an asset id, 'first', or empty for the end. */
+  moveCollectionItems: (id: string, assetIds: string[], before: string) =>
+    api<{ ok: boolean }>(`/api/assets/collections/${encodeURIComponent(id)}/items/move`, {
+      method: 'POST',
+      body: JSON.stringify({ asset_ids: assetIds, before }),
+    }),
   addCollectionItems: (id: string, assetIds: string[]) =>
     api<{ ok: boolean }>(`/api/assets/collections/${encodeURIComponent(id)}/items`, {
       method: 'POST',
@@ -606,6 +618,8 @@ export const assetsApi = {
   listSavedFilters: () => api<AssetSavedFilter[]>('/api/assets/saved-filters'),
   createSavedFilter: (body: { name: string; query: Record<string, unknown> }) =>
     api<AssetSavedFilter>('/api/assets/saved-filters', { method: 'POST', body: JSON.stringify(body) }),
+  updateSavedFilter: (id: string, body: { name?: string; query?: Record<string, unknown> }) =>
+    api<AssetSavedFilter>(`/api/assets/saved-filters/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteSavedFilter: (id: string) =>
     api<{ ok: boolean }>(`/api/assets/saved-filters/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
