@@ -186,7 +186,7 @@ async function submit(allowDup = false) {
     }
     if (allowDup) body.allow_dup = true
     const r = await api('/api/collect/items', { method: 'POST', body, cfg })
-    done(r.existed ? '已在收藏中 ✓' : '已收藏 ✓')
+    done(r.existed ? '已在收藏中 ✓' : r.snapshot_error ? '已收藏，但正文保存失败' : '已收藏 ✓')
   } catch (e) {
     btn.disabled = false
     if (e.status === 409) {

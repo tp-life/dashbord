@@ -18,10 +18,12 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -574,20 +576,101 @@ type CollectFilter struct {
 	Limit    int
 }
 
-// ParseCollectQuery splits "tag:x kind:video site:github.com words" into filter fields.
+// splitCollectQuery splits q on whitespace; a double quote opening a token (or following a prefix such
+// as tag:) keeps everything up to the closing quote together. Quotes stay in the token; an unclosed
+// quote is an ordinary character.
+func splitCollectQuery(q string) []string {
+	var out []string
+	rs := []rune(q)
+	for i := 0; i < len(rs); {
+		if unicode.IsSpace(rs[i]) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(rs) && !unicode.IsSpace(rs[i]) {
+			if rs[i] == '"' && (i == start || rs[i-1] == ':') {
+				if n := slices.Index(rs[i+1:], '"'); n >= 0 {
+					i += n + 1
+				}
+			}
+			i++
+		}
+		out = append(out, string(rs[start:i]))
+	}
+	return out
+}
+
+func unquoteCollectTerm(t string) string {
+	if len(t) >= 2 && strings.HasPrefix(t, `"`) && strings.HasSuffix(t, `"`) {
+		t = t[1 : len(t)-1]
+	}
+	return strings.TrimSpace(t)
+}
+
+var collectLikeEscaper = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
+
+// collectSearchWhere builds the condition for free text: every word must match (in any column); a
+// quoted part is one phrase. Words under 3 characters cannot use the trigram index and fall back to LIKE.
+func collectSearchWhere(q string) (where []string, args []any) {
+	var match []string
+	for _, tok := range splitCollectQuery(q) {
+		t := unquoteCollectTerm(tok)
+		if t == "" {
+			continue
+		}
+		if utf8.RuneCountInString(t) >= 3 {
+			match = append(match, `"`+strings.ReplaceAll(t, `"`, `""`)+`"`)
+			continue
+		}
+		like := "%" + collectLikeEscaper.Replace(t) + "%"
+		where = append(where, `(title LIKE ? ESCAPE '\' OR content LIKE ? ESCAPE '\' OR note LIKE ? ESCAPE '\' OR url LIKE ? ESCAPE '\' OR source_label LIKE ? ESCAPE '\' OR id IN (SELECT it.item_id FROM collect_item_tags it JOIN collect_tags t ON t.id=it.tag_id WHERE t.name LIKE ? ESCAPE '\'))`)
+		args = append(args, like, like, like, like, like, like)
+	}
+	if len(match) > 0 {
+		where = append(where, `id IN (SELECT item_id FROM collect_fts WHERE collect_fts MATCH ?)`)
+		args = append(args, strings.Join(match, " AND "))
+	}
+	return where, args
+}
+
+// collectSiteWhere matches a host and its subdomains ("github.com" matches gist.github.com but not
+// github.com.cn); with a path ("github.com/foo") it is a URL prefix.
+func collectSiteWhere(site string) (string, []any) {
+	site = strings.ToLower(strings.TrimSpace(site))
+	site = strings.TrimPrefix(strings.TrimPrefix(site, "https://"), "http://")
+	site = strings.TrimPrefix(strings.TrimPrefix(site, "www."), "m.")
+	site = strings.TrimSuffix(site, "/")
+	if strings.Contains(site, "/") {
+		return `url_norm LIKE ? ESCAPE '\'`, []any{"https://" + collectLikeEscaper.Replace(site) + "%"}
+	}
+	// url_norm always starts with "https://"; cut the rest at the first "/", "?" (and port).
+	host := `substr(url_norm, 9)`
+	seps := []string{"/", "?"}
+	if !strings.Contains(site, ":") {
+		seps = append(seps, ":")
+	}
+	for _, sep := range seps {
+		host = `substr(` + host + `, 1, instr(` + host + ` || '` + sep + `', '` + sep + `') - 1)`
+	}
+	return `(` + host + ` = ? OR ` + host + ` LIKE ? ESCAPE '\')`, []any{site, "%." + collectLikeEscaper.Replace(site)}
+}
+
+// ParseCollectQuery splits "tag:x kind:video site:github.com words" into filter fields. Values with
+// spaces are quoted: tag:"machine learning".
 func ParseCollectQuery(q string, f *CollectFilter) {
 	var rest []string
-	for _, tok := range strings.Fields(q) {
+	for _, tok := range splitCollectQuery(q) {
 		lt := strings.ToLower(tok)
 		switch {
 		case strings.HasPrefix(lt, "tag:") && len(tok) > 4:
-			f.TagName = tok[4:]
+			f.TagName = unquoteCollectTerm(tok[4:])
 		case strings.HasPrefix(lt, "kind:") && len(tok) > 5:
 			f.Kind = lt[5:]
 		case strings.HasPrefix(lt, "site:") && len(tok) > 5:
 			f.Site = lt[5:]
 		case strings.HasPrefix(lt, "source:") && len(tok) > 7:
-			f.Source = tok[7:]
+			f.Source = unquoteCollectTerm(tok[7:])
 		default:
 			rest = append(rest, tok)
 		}
@@ -630,19 +713,13 @@ func (s *Store) ListCollectItems(f CollectFilter) ([]CollectItem, string, error)
 		}
 	}
 	if f.Site != "" {
-		site := strings.TrimPrefix(strings.ToLower(f.Site), "www.")
-		where = append(where, `(url_norm LIKE ? OR url_norm LIKE ?)`)
-		args = append(args, "https://"+site+"%", "https://%."+site+"%")
+		w, a := collectSiteWhere(f.Site)
+		where = append(where, w)
+		args = append(args, a...)
 	}
-	if q := strings.TrimSpace(f.Q); q != "" {
-		if utf8.RuneCountInString(q) >= 3 {
-			where = append(where, `id IN (SELECT item_id FROM collect_fts WHERE collect_fts MATCH ?)`)
-			args = append(args, `"`+strings.ReplaceAll(q, `"`, `""`)+`"`)
-		} else {
-			like := "%" + strings.NewReplacer("%", `\%`, "_", `\_`).Replace(q) + "%"
-			where = append(where, `(title LIKE ? ESCAPE '\' OR content LIKE ? ESCAPE '\' OR note LIKE ? ESCAPE '\' OR url LIKE ? ESCAPE '\' OR source_label LIKE ? ESCAPE '\' OR id IN (SELECT it.item_id FROM collect_item_tags it JOIN collect_tags t ON t.id=it.tag_id WHERE t.name LIKE ? ESCAPE '\'))`)
-			args = append(args, like, like, like, like, like, like)
-		}
+	if w, a := collectSearchWhere(f.Q); len(w) > 0 {
+		where = append(where, w...)
+		args = append(args, a...)
 	}
 	order := `pinned DESC, created_at DESC, id DESC`
 	switch f.Sort {
@@ -688,6 +765,32 @@ func (s *Store) ListCollectItems(f CollectFilter) ([]CollectItem, string, error)
 	}
 	s.fillCollectRelations(out)
 	return out, next, nil
+}
+
+// CollectReviewIDs returns the candidates of 随机回顾: active items created before cutoff, or every
+// active item when none is that old. The order is stable so one seed always picks the same item.
+func (s *Store) CollectReviewIDs(cutoff time.Time) ([]string, error) {
+	rows, err := s.db.Query(`SELECT id, created_at FROM collect_items WHERE archived=0 ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all, old []string
+	for rows.Next() {
+		var id string
+		var created time.Time
+		if err := rows.Scan(&id, &created); err != nil {
+			return nil, err
+		}
+		all = append(all, id)
+		if created.Before(cutoff) {
+			old = append(old, id)
+		}
+	}
+	if len(old) > 0 {
+		return old, rows.Err()
+	}
+	return all, rows.Err()
 }
 
 // CollectCounts summarizes the sidebar.

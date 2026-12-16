@@ -56,7 +56,7 @@ async function notify(tabId, ok, text) {
 async function save(tabId, body) {
   try {
     const r = await api('/api/collect/items', { method: 'POST', body })
-    flash(tabId, true, r.existed ? '已在收藏中' : '已收藏：' + (r.item.title || ''))
+    flash(tabId, true, r.existed ? '已在收藏中' : r.snapshot_error ? '已收藏，但正文保存失败' : '已收藏：' + (r.item.title || ''))
     lookupCache.clear()
     return r.item
   } catch (e) {

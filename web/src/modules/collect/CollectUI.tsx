@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Archive,
   ArchiveRestore,
@@ -57,6 +57,7 @@ import {
   videoRef,
   type CollectItem,
   type CollectKind,
+  type CollectPatch,
   type CollectTag,
   type QuickCollectRequest,
 } from './api'
@@ -259,6 +260,20 @@ function Favicon({ item }: { item: CollectItem }) {
   return <img src={src} alt="" className="h-3.5 w-3.5 shrink-0 rounded-sm" referrerPolicy="no-referrer" onError={() => setBad(true)} loading="lazy" />
 }
 
+/** Keyboard access for a clickable card / row (its own checkbox and tag buttons keep their keys). */
+function openableProps(label: string, open: () => void) {
+  return {
+    role: 'button',
+    tabIndex: 0,
+    'aria-label': label,
+    onKeyDown: (e: KeyboardEvent<HTMLElement>) => {
+      if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
+      e.preventDefault()
+      open()
+    },
+  }
+}
+
 export function ItemCard({
   item,
   tags,
@@ -280,6 +295,7 @@ export function ItemCard({
   const [badCover, setBadCover] = useState(false)
   return (
     <div
+      {...openableProps(itemTitle(item), selecting && onToggle ? onToggle : onOpen)}
       className={`group relative flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border bg-canvas shadow-xs transition-colors ${selected ? 'border-primary ring-1 ring-primary' : 'border-hairline hover:border-hairline-strong'}`}
       onClick={() => (selecting ? onToggle?.() : onOpen())}
     >
@@ -290,7 +306,7 @@ export function ItemCard({
           checked={!!selected}
           onClick={(e) => e.stopPropagation()}
           onChange={onToggle}
-          className={`absolute left-2 top-2 z-10 h-4 w-4 ${selecting || selected ? '' : 'opacity-0 group-hover:opacity-100'}`}
+          className={`absolute left-2 top-2 z-10 h-4 w-4 ${selecting || selected ? '' : 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100'}`}
         />
       )}
       {item.pinned && <Pin className="absolute right-2 top-2 z-10 h-3.5 w-3.5 fill-current text-tone-warn" />}
@@ -360,6 +376,7 @@ export function ItemRow({
   return (
     <div
       onClick={() => (selecting ? onToggle?.() : onOpen())}
+      {...openableProps(itemTitle(item), selecting && onToggle ? onToggle : onOpen)}
       className={`group flex min-w-0 cursor-pointer items-center gap-2.5 border-b border-hairline-soft px-3 py-2 last:border-b-0 ${selected ? 'bg-primary-soft' : 'hover:bg-surface'}`}
     >
       {onToggle && (
@@ -674,38 +691,55 @@ function BookButton({ item, onOpened }: { item: CollectItem; onOpened?: () => vo
 
 // ---------------------------------------------------------------- detail drawer
 
+interface ItemForm {
+  title: string
+  note: string
+  content: string
+  source_label: string
+  tags: string[]
+}
+const TEXT_FIELDS = ['title', 'note', 'content', 'source_label'] as const
+const EMPTY_FORM: ItemForm = { title: '', note: '', content: '', source_label: '', tags: [] }
+
+function formOf(it: CollectItem, tags: Map<string, CollectTag>): ItemForm {
+  return { title: it.title, note: it.note, content: it.content, source_label: it.source_label, tags: it.tag_ids.map((t) => tags.get(t)?.name).filter(Boolean) as string[] }
+}
+
+/** Takes over a newer stored version: untouched fields follow it, edited ones (and tag edits) stay. */
+function rebaseForm({ form, base }: { form: ItemForm; base: ItemForm }, next: ItemForm): { form: ItemForm; base: ItemForm } {
+  const out: ItemForm = { ...next, tags: [...next.tags.filter((t) => !base.tags.includes(t) || form.tags.includes(t)), ...form.tags.filter((t) => !base.tags.includes(t) && !next.tags.includes(t))] }
+  for (const k of TEXT_FIELDS) if (form[k] !== base[k]) out[k] = form[k]
+  return { form: out, base: next }
+}
+
+function formPatch(form: ItemForm, base: ItemForm): CollectPatch {
+  const p: CollectPatch = {}
+  for (const k of TEXT_FIELDS) if (form[k] !== base[k]) p[k] = form[k]
+  const add = form.tags.filter((t) => !base.tags.includes(t))
+  const remove = base.tags.filter((t) => !form.tags.includes(t))
+  if (add.length) p.add_tags = add
+  if (remove.length) p.remove_tags = remove
+  return p
+}
+
 export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const { notify } = useShell()
   const { enabled } = useFeatures()
   const tags = useCollectTags()
   const [item, setItem] = useState<CollectItem | null | 'missing'>(null)
-  const [title, setTitle] = useState('')
-  const [note, setNote] = useState('')
-  const [content, setContent] = useState('')
-  const [sourceLabel, setSourceLabel] = useState('')
-  const [tagNames, setTagNames] = useState<string[]>([])
+  const [edit, setEdit] = useState<{ form: ItemForm; base: ItemForm }>({ form: EMPTY_FORM, base: EMPTY_FORM })
   const [busy, setBusy] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [saveAssetOpen, setSaveAssetOpen] = useState(false)
-  const dirtyRef = useRef(false)
   const readerId = useRSSArticle(item && item !== 'missing' ? item : null)
 
   const load = useCallback(() => {
     collectApi.get(id).then(
-      (it) => {
-        setItem(it)
-        if (!dirtyRef.current) {
-          setTitle(it.title)
-          setNote(it.note)
-          setContent(it.content)
-          setSourceLabel(it.source_label)
-        }
-      },
+      (it) => setItem(it),
       () => setItem('missing'),
     )
   }, [id])
   useEffect(() => {
-    dirtyRef.current = false
     load()
   }, [load])
   useLiveEvent((m) => {
@@ -713,7 +747,7 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
   })
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
   useEffect(() => {
-    if (item && item !== 'missing' && !dirtyRef.current) setTagNames(item.tag_ids.map((t) => tagMap.get(t)?.name).filter(Boolean) as string[])
+    if (item && item !== 'missing') setEdit((p) => rebaseForm(p, formOf(item, tagMap)))
   }, [item, tagMap])
 
   if (item === 'missing') {
@@ -731,22 +765,27 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
     )
   }
 
-  const markDirty = () => (dirtyRef.current = true)
-  const dirty =
-    title !== item.title ||
-    note !== item.note ||
-    content !== item.content ||
-    sourceLabel !== item.source_label ||
-    tagNames.join('\n') !== item.tag_ids.map((t) => tagMap.get(t)?.name).filter(Boolean).join('\n')
+  const { form, base } = edit
+  const { note, tags: tagNames } = form
+  const set = (p: Partial<ItemForm>) => setEdit((x) => ({ ...x, form: { ...x.form, ...p } }))
+  const patch = formPatch(form, base)
+  const dirty = Object.keys(patch).length > 0
 
   const save = async () => {
     setBusy('save')
     try {
-      const it = await collectApi.update(item.id, { title, note, content, source_label: sourceLabel, tags: tagNames })
-      dirtyRef.current = false
+      // Only edited fields are sent: the others may have changed in another window or device.
+      const it = await collectApi.update(item.id, patch)
+      setEdit((p) => {
+        const next = { ...p.form }
+        // Show what the server stored (trimmed, default title) unless typed on meanwhile.
+        for (const k of TEXT_FIELDS) if (p.form[k] === form[k]) next[k] = it[k]
+        return { form: next, base: { ...p.base, ...Object.fromEntries(TEXT_FIELDS.map((k) => [k, it[k]])) } }
+      })
       setItem(it)
       reloadTags()
       notify('已保存')
+      return true
     } catch (e: any) {
       notify(e.message, true)
     } finally {
@@ -766,7 +805,7 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
     }
   }
   const toNote = async () => {
-    if (dirty) await save()
+    if (dirty && !(await save())) return
     setBusy('note')
     try {
       const r = await collectApi.toNote(item.id)
@@ -780,7 +819,7 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
   }
   const openReader = async () => {
     if (!readerId) return
-    if (dirty) await save()
+    if (dirty && !(await save())) return
     onClose()
     openRSSArticle(readerId)
   }
@@ -886,8 +925,8 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
 
         <Field label="标题">
           <input
-            value={title}
-            onChange={(e) => (markDirty(), setTitle(e.target.value))}
+            value={form.title}
+            onChange={(e) => set({ title: e.target.value })}
             className="ui-input"
             placeholder={item.url || '标题'}
           />
@@ -895,18 +934,18 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
         {item.kind === 'text' && (
           <>
             <Field label="摘抄原文">
-              <textarea value={content} onChange={(e) => (markDirty(), setContent(e.target.value))} rows={4} className="ui-input resize-y py-2" />
+              <textarea value={form.content} onChange={(e) => set({ content: e.target.value })} rows={4} className="ui-input resize-y py-2" />
             </Field>
             <Field label="出处说明" hint="书名、作者或文章名；有链接时可以留空">
-              <input value={sourceLabel} onChange={(e) => (markDirty(), setSourceLabel(e.target.value))} className="ui-input" />
+              <input value={form.source_label} onChange={(e) => set({ source_label: e.target.value })} className="ui-input" />
             </Field>
           </>
         )}
         <Field label="标签">
-          <TagInput value={tagNames} onChange={(v) => (markDirty(), setTagNames(v))} />
+          <TagInput value={tagNames} onChange={(tags) => set({ tags })} />
         </Field>
         <Field label="备注">
-          <NoteField value={note} onChange={(v) => (markDirty(), setNote(v))} onToNote={enabled('notes') ? toNote : undefined} />
+          <NoteField value={note} onChange={(note) => set({ note })} onToNote={enabled('notes') ? toNote : undefined} />
         </Field>
 
         {item.url && <PageHighlights item={item} notesOn={enabled('notes')} />}
@@ -1110,7 +1149,8 @@ export function QuickCollectDialog({ req, onClose }: { req: QuickCollectRequest;
       })
       reloadTags()
       collectLookup.invalidate()
-      notify(r.existed ? '已在收藏中' : '已收藏', { onClick: () => openCollectEdit(r.item.id), actionLabel: '编辑' })
+      if (r.snapshot_error) notify(`已收藏，但正文保存失败：${r.snapshot_error}`, true)
+      else notify(r.existed ? '已在收藏中' : '已收藏', { onClick: () => openCollectEdit(r.item.id), actionLabel: '编辑' })
       onClose(r.item)
     } catch (e: any) {
       if (e.status === 409) {
@@ -1126,12 +1166,20 @@ export function QuickCollectDialog({ req, onClose }: { req: QuickCollectRequest;
     }
   }
   const mergeDup = async (target: CollectItem) => {
+    const extra = d.note.trim()
+    const merged = extra && !target.note.includes(extra) ? [target.note, extra].filter(Boolean).join('\n') : target.note
+    if ([...merged].length > NOTE_MAX) {
+      notify(`合并后的备注超过 ${NOTE_MAX} 字，请先缩短备注，或打开已有收藏转为笔记`, true)
+      return
+    }
     setBusy('save')
     try {
-      const names = d.tags
-      const merged = [target.note, d.note].filter((s) => s.trim()).join('\n')
-      await collectApi.update(target.id, { add_tags: names, note: merged.slice(0, NOTE_MAX) })
-      notify('已合并到已有收藏')
+      await collectApi.update(target.id, { add_tags: d.tags, ...(merged !== target.note ? { note: merged } : {}) })
+      reloadTags()
+      let snapErr = ''
+      if (d.snapshot && d.kind === 'link' && !target.has_snapshot) await collectApi.saveSnapshot(target.id).catch((e: any) => (snapErr = e.message || '未知错误'))
+      if (snapErr) notify(`已合并，但正文保存失败：${snapErr}`, true)
+      else notify('已合并到已有收藏')
       onClose(target)
     } catch (e: any) {
       notify(e.message, true)

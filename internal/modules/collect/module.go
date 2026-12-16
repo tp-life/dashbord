@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -309,15 +310,23 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	resp := map[string]any{"existed": existed}
 	if !existed && b.Snapshot && it.URL != "" && m.Pages != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-		if body, err := m.snapshotBody(ctx, it.URL, b.PageHTML, b.ExtractedHTML); err == nil {
-			if m.st.SaveCollectSnapshot(it.ID, body) == nil {
-				m.localizeSnapshotAsync(it.ID, it.URL)
-			}
-		}
+		body, err := m.snapshotBody(ctx, it.URL, b.PageHTML, b.ExtractedHTML)
 		cancel()
-		it, _ = m.st.GetCollectItem(it.ID)
+		if err == nil {
+			err = m.st.SaveCollectSnapshot(it.ID, body)
+		}
+		if err == nil {
+			m.localizeSnapshotAsync(it.ID, it.URL)
+		} else {
+			// The item itself is saved; tell the user the page body is not.
+			resp["snapshot_error"] = err.Error()
+		}
+		if fresh, err := m.st.GetCollectItem(it.ID); err == nil {
+			it = fresh
+		}
 	}
 	if b.RemoveLater && laterArticle != "" {
 		no := false
@@ -327,7 +336,8 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 		m.changed("收藏: " + it.Title)
 		m.kickWorker()
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"item": it, "existed": existed})
+	resp["item"] = it
+	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
 func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
@@ -361,11 +371,14 @@ func (m *Module) handleBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, err := m.st.BatchCollect(b)
+	if n > 0 || err == nil {
+		// Items changed before a failure are saved: open pages must refresh either way.
+		m.changed(fmt.Sprintf("批量操作 %d 条收藏", n))
+	}
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	m.changed(fmt.Sprintf("批量操作 %d 条收藏", n))
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"changed": n})
 }
 
@@ -376,6 +389,10 @@ func (m *Module) handleMergeInto(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decode(w, r, &b); err != nil || b.Target == "" {
 		writeErr(w, fmt.Errorf("%w: 需要目标收藏", errBadRequest))
+		return
+	}
+	if b.Target == chi.URLParam(r, "id") {
+		writeErr(w, fmt.Errorf("%w: 不能合并到自身", errBadRequest))
 		return
 	}
 	src, err := m.st.GetCollectItem(chi.URLParam(r, "id"))
@@ -393,9 +410,42 @@ func (m *Module) handleMergeInto(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	_ = m.st.DeleteCollectItem(src.ID)
+	if err := m.moveAttachments(src, dst); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := m.st.DeleteCollectItem(src.ID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if fresh, err := m.st.GetCollectItem(dst.ID); err == nil {
+		it = fresh
+	}
 	m.changed("合并收藏: " + it.Title)
 	httpx.WriteJSON(w, http.StatusOK, it)
+}
+
+// moveAttachments carries what mergeInto does not: the web snapshot (when dst has none) and the links
+// to notes made from src.
+func (m *Module) moveAttachments(src, dst *store.CollectItem) error {
+	if src.HasSnapshot && !dst.HasSnapshot {
+		body, err := m.st.GetCollectSnapshot(src.ID)
+		if err != nil {
+			return err
+		}
+		if err := m.st.SaveCollectSnapshot(dst.ID, body); err != nil {
+			return err
+		}
+	}
+	for _, l := range src.NoteLinks {
+		if l.Kind != store.CollectLinkDerived {
+			continue
+		}
+		if err := m.st.AddCollectDerivedNote(dst.ID, l.NoteID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func mergeInto(st *store.Store, dst *store.CollectItem, note string, tagIDs []string) (*store.CollectItem, error) {
@@ -419,34 +469,35 @@ func (m *Module) handleCounts(w http.ResponseWriter, _ *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, c)
 }
 
-// handleReview returns one older item chosen deterministically per day ("随机回顾").
+// handleReview returns one older item chosen deterministically per day ("随机回顾"). shuffle=1 picks
+// another one at random, never the item named by exclude (unless it is the only candidate).
 func (m *Module) handleReview(w http.ResponseWriter, r *http.Request) {
-	items, _, err := m.st.ListCollectItems(store.CollectFilter{Sort: "created_plain", Limit: 500})
+	now := time.Now()
+	// The cutoff moves once a day so the daily pick does not change while the day goes on.
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	ids, err := m.st.CollectReviewIDs(today.AddDate(0, 0, -14))
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	cutoff := time.Now().AddDate(0, 0, -14)
-	var old []store.CollectItem
-	for _, it := range items {
-		if it.CreatedAt.Before(cutoff) {
-			old = append(old, it)
+	seed, _ := strconv.ParseUint(now.Format("20060102"), 10, 64)
+	if r.URL.Query().Get("shuffle") == "1" {
+		seed = uint64(now.UnixNano())
+		if exclude := r.URL.Query().Get("exclude"); len(ids) > 1 {
+			ids = slices.DeleteFunc(ids, func(id string) bool { return id == exclude })
 		}
 	}
-	if len(old) == 0 {
-		old = items
-	}
-	if len(old) == 0 {
+	if len(ids) == 0 {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"item": nil})
 		return
 	}
-	day := time.Now().Format("20060102")
-	if r.URL.Query().Get("shuffle") == "1" {
-		day += strconv.FormatInt(time.Now().UnixNano(), 10)
-	}
-	seed, _ := strconv.ParseUint(strings.TrimLeft(day, "0"), 10, 64)
 	rng := rand.New(rand.NewPCG(seed, 0x9e3779b97f4a7c15))
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"item": old[rng.IntN(len(old))]})
+	it, err := m.st.GetCollectItem(ids[rng.IntN(len(ids))])
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"item": it})
 }
 
 func (m *Module) handleLookup(w http.ResponseWriter, r *http.Request) {

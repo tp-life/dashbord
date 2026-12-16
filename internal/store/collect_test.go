@@ -214,3 +214,42 @@ func TestRSSArticleExcerptCollect(t *testing.T) {
 		t.Fatalf("rss collect items: len=%d err=%v", len(items), err)
 	}
 }
+
+func TestCollectSearchQueries(t *testing.T) {
+	st := openTestStore(t)
+	add := func(url, title string, tags ...string) {
+		t.Helper()
+		if _, _, err := st.CreateCollectItem(store.CollectItemInput{Kind: "link", URL: url, Title: title, Tags: tags}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("https://react.dev/hooks", "React state and Hooks")
+	add("https://github.com/facebook/react", "React hooks source", "Machine Learning")
+	add("https://gist.github.com/x", "Gist Go 教程", "ML")
+	add("https://github.com.cn/x", `C:\temp 100%`)
+	add("https://other.dev/go?u=a.github.com", "Other")
+	for q, want := range map[string]int{
+		"react hooks":              2, // words need not be adjacent
+		`"react hooks"`:            1, // a quoted phrase does
+		"hooks react source":       1,
+		"gist go":                  1, // long + short word
+		"go 教程":                    1,
+		"0%":                       1,
+		`:\`:                       1,
+		`"unclosed`:                0,
+		"site:github.com":          2, // not github.com.cn, not a query string
+		"site:www.github.com":      2,
+		"site:github.com/face":     1,
+		"site:github.com react":    1,
+		`tag:"machine learning"`:   1,
+		`tag:ml`:                   1,
+		`tag:"machine learning" x`: 0,
+	} {
+		var f store.CollectFilter
+		store.ParseCollectQuery(q, &f)
+		res, _, err := st.ListCollectItems(f)
+		if err != nil || len(res) != want {
+			t.Errorf("%s: got %d want %d (%v)", q, len(res), want, err)
+		}
+	}
+}

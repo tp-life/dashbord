@@ -242,7 +242,8 @@ export const collectApi = {
   list: (f: CollectFilter) => api<{ items: CollectItem[]; next: string }>(`/api/collect/items${qs(f)}`),
   get: (id: string) => api<CollectItem>(`/api/collect/items/${encodeURIComponent(id)}`),
   create: (input: CollectInput & { snapshot?: boolean; fetch_meta?: boolean; allow_dup?: boolean; remove_later?: boolean }) =>
-    api<{ item: CollectItem; existed: boolean }>('/api/collect/items', { method: 'POST', ...J(input) }),
+    /** snapshot_error: the item was saved but its page body was not. */
+    api<{ item: CollectItem; existed: boolean; snapshot_error?: string }>('/api/collect/items', { method: 'POST', timeoutMs: 45_000, ...J(input) }),
   update: (id: string, p: CollectPatch) => api<CollectItem>(`/api/collect/items/${encodeURIComponent(id)}`, { method: 'PATCH', ...J(p) }),
   remove: (id: string) => api(`/api/collect/items/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   batch: (b: { ids: string[]; op: string; tags?: string[]; tag_ids?: string[] }) => api<{ changed: number }>('/api/collect/items/batch', { method: 'POST', ...J(b) }),
@@ -259,7 +260,7 @@ export const collectApi = {
   synthesizeNote: (url: string, parentId = '') =>
     api<{ note: { id: string; title: string }; count: number }>('/api/collect/synthesize-note', { method: 'POST', ...J({ url, parent_id: parentId }) }),
   counts: () => api<CollectCounts>('/api/collect/counts'),
-  review: (shuffle = false) => api<{ item: CollectItem | null }>(`/api/collect/review${shuffle ? '?shuffle=1' : ''}`),
+  review: (shuffle = false, exclude = '') => api<{ item: CollectItem | null }>(`/api/collect/review${shuffle ? `?shuffle=1&exclude=${encodeURIComponent(exclude)}` : ''}`),
   lookupURL: (url: string) => api<{ items: CollectItem[] }>(`/api/collect/lookup?url=${encodeURIComponent(url)}`),
   lookupSources: (sources: string[]) => api<{ found: Record<string, string> }>('/api/collect/lookup', { method: 'POST', ...J({ sources }) }),
   lookupRSS: (ids: string[]) => api<{ found: Record<string, string> }>('/api/collect/lookup/rss', { method: 'POST', ...J({ article_ids: ids }) }),

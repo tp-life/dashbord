@@ -25,7 +25,7 @@ import { LOCATION_EVENT, writeHash } from '../../shell/hash'
 import { moduleSettingsTab, useRegisterCommands, useRegisterSearch, useShell, type CommandItem } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { Dialog, Field } from '../../ui/forms'
-import { Card, EmptyState, Page, PageHeader, RowMenu, SearchField, Segmented, Toolbar } from '../../ui/kit'
+import { Card, EmptyState, Notice, Page, PageHeader, RowMenu, SearchField, Segmented, Toolbar } from '../../ui/kit'
 import {
   collectApi,
   hostOf,
@@ -41,6 +41,9 @@ import {
   type CollectTag,
 } from './api'
 import { ItemCard, ItemRow, reloadTags, TagChip, useCollectTags } from './CollectUI'
+
+/** Items per page of the list. */
+const PAGE_SIZE = 60
 
 type View = string // all | pinned | kind:<k> | tag:<id> | source:<s> | archived | settings (tag management; id kept for old links)
 
@@ -101,17 +104,23 @@ export function CollectList({
   const [sel, setSel] = useState<Set<string>>(new Set())
   const [batchTag, setBatchTag] = useState(false)
   const key = JSON.stringify(filter)
+  const [error, setError] = useState('')
   const seq = useRef(0)
+  const loaded = useRef(0)
+  loaded.current = items?.length || 0
 
-  const load = useCallback(() => {
+  // keep: refresh in place, re-reading as many items as are on screen (the server caps a page at 500).
+  const load = useCallback((keep = false) => {
     const n = ++seq.current
-    collectApi.list({ ...filter, limit: 60 }).then(
+    const limit = keep ? Math.min(500, Math.max(PAGE_SIZE, loaded.current)) : PAGE_SIZE
+    collectApi.list({ ...filter, limit }).then(
       (r) => {
         if (n !== seq.current) return
         setItems(r.items)
         setNext(r.next)
+        setError('')
       },
-      () => n === seq.current && setItems((p) => p ?? []),
+      (e: any) => n === seq.current && setError(e.message || '加载失败'),
     )
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
@@ -120,15 +129,23 @@ export function CollectList({
     load()
   }, [load])
   useLiveEvent((m) => {
-    if (m.type === 'collect.changed' || m.type === 'reset') load()
+    if (m.type === 'collect.changed' || m.type === 'reset') load(true)
   })
 
   const more = async () => {
+    const n = seq.current
     setLoadingMore(true)
     try {
-      const r = await collectApi.list({ ...filter, limit: 60, cursor: next })
-      setItems((p) => [...(p || []), ...r.items])
+      const r = await collectApi.list({ ...filter, limit: PAGE_SIZE, cursor: next })
+      // The filter changed or the list was refreshed meanwhile: this page no longer fits.
+      if (n !== seq.current) return
+      setItems((p) => {
+        const have = new Set((p || []).map((i) => i.id))
+        return [...(p || []), ...r.items.filter((i) => !have.has(i.id))]
+      })
       setNext(r.next)
+    } catch (e: any) {
+      notify(`加载更多失败：${e.message}`, true)
     } finally {
       setLoadingMore(false)
     }
@@ -146,18 +163,31 @@ export function CollectList({
       notify(`已处理 ${r.changed} 条收藏`)
       setSel(new Set())
       reloadTags()
-      load()
+      load(true)
     } catch (e: any) {
       notify(e.message, true)
     }
   }
 
-  if (!items) return <div className="ui-skeleton h-48 rounded-xl" />
+  const failed = error && (
+    <Notice
+      action={
+        <button type="button" className="ui-btn ui-btn-sm" onClick={() => load(true)}>
+          重试
+        </button>
+      }
+    >
+      收藏加载失败：{error}
+    </Notice>
+  )
+  if (!items) return failed || <div className="ui-skeleton h-48 rounded-xl" />
+  if (failed && !items.length) return failed
   if (!items.length) return <EmptyState icon={Bookmark} title={emptyText} description="用右上角的「收藏」、快捷键或其他模块里的收藏按钮添加。" />
 
   const selecting = sel.size > 0
   return (
     <div className="space-y-3">
+      {failed}
       {selectable && selecting && (
         <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-xl border border-hairline bg-canvas/95 px-3 py-2 shadow-sm backdrop-blur">
           <span className="text-[13px] text-body">已选 {sel.size} 条</span>
@@ -639,7 +669,7 @@ export function CollectModule({ active }: { active: boolean }) {
                 </div>
               }
             >
-              <SearchField value={q} onChange={setQ} placeholder="搜索，支持 tag: kind: site: 前缀" className="w-full sm:w-80" />
+              <SearchField value={q} onChange={setQ} placeholder='搜索，支持 tag: kind: site: 前缀和 "短语"' className="w-full sm:w-80" />
             </Toolbar>
             {view.startsWith('tag:') && (
               <div className="flex items-center gap-2 text-[12.5px] text-muted">

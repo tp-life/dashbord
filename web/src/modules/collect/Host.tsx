@@ -107,7 +107,7 @@ export function CollectHost() {
           }}
         />
       )}
-      {editing && <ItemDrawer id={editing} onClose={() => setEditing(null)} />}
+      {editing && <ItemDrawer key={editing} id={editing} onClose={() => setEditing(null)} />}
     </>
   )
 }

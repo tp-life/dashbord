@@ -63,7 +63,7 @@ export function CollectReviewWidget({ active }: { active: boolean }) {
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
   const [item, setItem] = useState<CollectItem | null | undefined>(undefined)
   const [off, setOff] = useState(false)
-  const load = useCallback((shuffle = false) => collectApi.review(shuffle).then((r) => setItem(r.item), () => setItem(null)), [])
+  const load = useCallback((shuffle = false, exclude = '') => collectApi.review(shuffle, exclude).then((r) => setItem(r.item), () => setItem(null)), [])
   useEffect(() => {
     if (!active) return
     collectApi.settings().then((r) => setOff(!r.settings.daily_review), () => {})
@@ -77,7 +77,7 @@ export function CollectReviewWidget({ active }: { active: boolean }) {
       href="#collect"
       linkLabel="收藏"
       actions={
-        <button type="button" className="ui-icon-btn h-6 w-6" aria-label="换一条" title="换一条" onClick={() => load(true)}>
+        <button type="button" className="ui-icon-btn h-6 w-6" aria-label="换一条" title="换一条" onClick={() => load(true, item?.id)}>
           <Shuffle className="h-3.5 w-3.5" />
         </button>
       }
