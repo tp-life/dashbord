@@ -146,6 +146,38 @@ export interface SymbolLookup {
   callees: CallEdge[];
 }
 
+/** A place in the repository: line from 1, UTF-16 columns from 0. */
+export interface NavLoc {
+  file: string;
+  line: number;
+  col: number;
+  end: number;
+  text?: string;
+  kind?: 'def' | 'call' | 'ref';
+  /** Function around it. */
+  in?: string;
+}
+
+export interface NavInfo {
+  found: boolean;
+  name?: string;
+  kind?: string;
+  signature?: string;
+  doc?: string;
+  defs: NavLoc[];
+  at_def: boolean;
+  external?: boolean;
+  url?: string;
+}
+
+export interface NavRefs {
+  refs: NavLoc[];
+  impls: NavLoc[];
+  truncated: boolean;
+}
+
+const navQuery = (p: { file: string; line: number; col: number }) => `path=${encodeURIComponent(p.file)}&line=${p.line}&col=${p.col}`;
+
 export interface CodelabQA {
   id: string;
   repo_id: string;
@@ -209,6 +241,12 @@ export const codelabApi = {
   tree: (id: string) => api.get<{ files: { path: string; size: number }[]; truncated: boolean }>(`/codelab/repos/${encodeURIComponent(id)}/tree`),
   search: (id: string, q: string) =>
     api.get<{ items: CodeSearchHit[]; truncated: boolean }>(`/codelab/repos/${encodeURIComponent(id)}/search?q=${encodeURIComponent(q)}`),
+
+  navInfo: (id: string, p: { file: string; line: number; col: number }) => api.get<NavInfo>(`/codelab/repos/${encodeURIComponent(id)}/nav/info?${navQuery(p)}`),
+  navReferences: (id: string, p: { file: string; line: number; col: number }) =>
+    api.get<NavRefs>(`/codelab/repos/${encodeURIComponent(id)}/nav/references?${navQuery(p)}`),
+  navTokens: (id: string, path: string) =>
+    api.get<{ tokens: { l: number; c: number; k: string }[] }>(`/codelab/repos/${encodeURIComponent(id)}/nav/tokens?path=${encodeURIComponent(path)}`),
 
   genMap: (id: string) => api.post<CodelabMap>(`/codelab/repos/${encodeURIComponent(id)}/map`),
   genRoute: (id: string, goal: string) => api.post<CodelabRoute>(`/codelab/repos/${encodeURIComponent(id)}/routes`, { goal }),

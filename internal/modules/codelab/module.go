@@ -64,6 +64,10 @@ type Module struct {
 	analysisMu   sync.Mutex
 	lastKey      string // most recent analysis, so symbol lookups do not decode it every time
 	lastAnalysis *AnalysisResult
+
+	navMu    sync.Mutex
+	goNav    *goIndex // navigation index of the Go repository read last
+	goNavKey string
 }
 
 func (m *Module) localAllowed() bool {
@@ -157,6 +161,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Get("/repos/{id}/search", m.handleSearch)
 		r.Get("/repos/{id}/callgraph", m.handleCallGraph)
 		r.Get("/repos/{id}/symbol", m.handleFindSymbol)
+		m.mountNav(r)
 
 		// AI 导读
 		r.Post("/repos/{id}/map", m.handleGenMap)

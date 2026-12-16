@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   BookOpen,
   Check,
   GitBranch,
@@ -23,10 +25,13 @@ import { useFeatures } from '../../shell/features'
 import { CodeEditor } from '../../components/CodeEditor'
 import { GenerateCardsModal } from '../../components/GenerateCardsModal'
 import { Markdown } from '../../components/Markdown'
-import { languageOfPath } from '../../components/highlightLines'
+import { languageOfPath, type TokenKind, type TokenKinds } from '../../components/highlightLines'
 import { MermaidFigure } from '../notes/diagram/MermaidFigure'
+import { MOD_LABEL } from '../../ui/platform'
 import { Notice, Pill, Tag } from '../../ui/kit'
+import { CodeNav, type CodePos } from './CodeNav'
 import { FileTree } from './FileTree'
+import { PeekPanel } from './PeekPanel'
 import { QuizPanel } from './QuizPanel'
 import { SearchPanel } from './SearchPanel'
 import { SymbolPanel } from './SymbolPanel'
@@ -43,6 +48,9 @@ import {
   type CodelabRoute,
   type SymbolLookup,
 } from './api'
+
+/** Files whose identifiers can be followed. */
+const navigable = (path: string) => /\.go$/i.test(path)
 
 // The last opened file is remembered per device only: it is a view state, not reading progress.
 const LAST_FILE_KEY = 'dashbord:codelab-last-file'
@@ -108,6 +116,11 @@ export function RepoReader({
   const [mobilePane, setMobilePane] = useState<'files' | 'code' | 'ai'>('code')
   const [symbolInfo, setSymbolInfo] = useState<SymbolLookup | null>(null)
   const [tree, setTree] = useState<string[]>([])
+  const [tokens, setTokens] = useState<TokenKinds | null>(null)
+  const [peek, setPeek] = useState<CodePos | null>(null)
+  // Places visited, for going back after following a definition.
+  const trail = useRef<{ at: number; items: { path: string; line?: number }[] }>({ at: -1, items: [] })
+  const [canGo, setCanGo] = useState({ back: false, forward: false })
   const [quizzes, setQuizzes] = useState<CodelabQuiz[]>([])
   const [switchable, setSwitchable] = useState(false)
   const [versionOpen, setVersionOpen] = useState(false)
@@ -149,8 +162,18 @@ export function RepoReader({
 
   const fileSeq = useRef(0) // a slow response must not replace a file opened later
   const openFile = useCallback(
-    (path: string, line?: number) => {
+    (path: string, line?: number, opts?: { replay?: boolean }) => {
       const mine = ++fileSeq.current
+      const tr = trail.current
+      if (!opts?.replay) {
+        const now = tr.items[tr.at]
+        if (now?.path !== path || (line && now.line !== line)) {
+          tr.items = [...tr.items.slice(0, tr.at + 1), { path, line }].slice(-100)
+          tr.at = tr.items.length - 1
+        }
+      }
+      setCanGo({ back: tr.at > 0, forward: tr.at < tr.items.length - 1 })
+      setTokens(null)
       curFileRef.current = path
       saveLastFile(repoId, path)
       setCurFile(path)
@@ -164,6 +187,14 @@ export function RepoReader({
         .then((r) => {
           if (mine !== fileSeq.current) return
           setFileContent(r.content)
+          if (navigable(path)) {
+            codelabApi
+              .navTokens(repoId, path)
+              .then((t) => {
+                if (mine === fileSeq.current) setTokens(new Map(t.tokens.map((x) => [`${x.l}:${x.c}`, x.k as TokenKind])))
+              })
+              .catch(() => {}) // the colours stay approximate
+          }
           if (line) {
             window.setTimeout(() => {
               document.getElementById(`code-line-${line}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -270,6 +301,35 @@ export function RepoReader({
       setAiBusy('')
     }
   }
+  /** Follows a definition or use; going back returns to the line it was followed from. */
+  const jump = useCallback(
+    (from: CodePos | null, path: string, line: number) => {
+      const here = trail.current.items[trail.current.at]
+      if (from && here?.path === from.file) here.line = from.line
+      openFile(path, line)
+    },
+    [openFile],
+  )
+  const go = useCallback(
+    (step: number) => {
+      const tr = trail.current
+      const to = tr.items[tr.at + step]
+      if (!to) return
+      tr.at += step
+      openFile(to.path, to.line, { replay: true })
+    },
+    [openFile],
+  )
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return
+      if ((e.target as HTMLElement).closest?.('input, textarea, select, [contenteditable="true"]')) return
+      e.preventDefault()
+      go(e.key === 'ArrowLeft' ? -1 : 1)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [go])
   /** Links in a README are relative to its directory. */
   const openRelative = (href: string) => {
     const parts = curFile.split('/').slice(0, -1)
@@ -485,9 +545,19 @@ export function RepoReader({
         </div>
 
         {/* Center: Read-Only Code Viewer */}
-        <div className={`${mobilePane === 'code' ? 'flex' : 'hidden'} min-h-0 flex-col bg-canvas lg:col-span-5 lg:flex lg:border-r lg:border-hairline`}>
+        <div className={`${mobilePane === 'code' ? 'flex' : 'hidden'} min-h-0 flex-col bg-canvas ${peek ? 'lg:col-span-9' : 'lg:col-span-5 lg:border-r lg:border-hairline'} lg:flex`}>
           <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline-soft bg-surface/60 px-3">
-            <span className="truncate font-mono text-[12px] text-ink">{curFile || '请选择左侧文件'}</span>
+            <div className="flex shrink-0 items-center">
+              <button type="button" disabled={!canGo.back} onClick={() => go(-1)} aria-label="后退" title="后退（Alt+←）" className="ui-icon-btn h-6 w-6 disabled:opacity-35">
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <button type="button" disabled={!canGo.forward} onClick={() => go(1)} aria-label="前进" title="前进（Alt+→）" className="ui-icon-btn h-6 w-6 disabled:opacity-35">
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <span className="mr-auto truncate font-mono text-[12px] text-ink" title={curFile}>
+              {curFile || '请选择左侧文件'}
+            </span>
             {isMarkdown && (
               <button type="button" onClick={() => setRendered((v) => !v)} className="ui-btn ui-btn-sm ml-auto h-6 px-2 text-[11px]">
                 {showRendered ? '看源文' : '看排版'}
@@ -549,9 +619,11 @@ export function RepoReader({
                 <Markdown text={fileContent} compact={false} onRelativeLink={openRelative} />
               </div>
             ) : (
+            <CodeNav repoId={repoId} file={curFile} enabled={navigable(curFile)} onJump={jump} onReferences={setPeek} notify={notify}>
             <CodeEditor
               readOnly
               language={languageOfPath(curFile)}
+              tokenKinds={tokens}
               value={fileContent}
               activeRange={range}
               onSelectLines={(from, to) => setRange({ from, to })}
@@ -562,17 +634,26 @@ export function RepoReader({
               }}
               onSymbolClick={lookup}
               className="h-full rounded-none border-0"
-              minHeight={360}
+              minHeight={0}
             />
+            </CodeNav>
             )}
           </div>
+          {peek && (
+            <PeekPanel
+              repoId={repoId}
+              pos={peek}
+              onOpen={(l) => jump(peek, l.file, l.line)}
+              onClose={() => setPeek(null)}
+            />
+          )}
           <div className="shrink-0 border-t border-hairline-soft bg-surface/60 px-3 py-1.5 text-[11px] text-muted">
-            点击行号写笔记，双击标识符看定义与调用链；选中代码后提问，只针对选中的部分。
+            {navigable(curFile) ? `${MOD_LABEL}+点击跳到定义，在定义处点击列出引用；双击看调用链。` : ''}点击行号写笔记；选中代码后提问，只针对选中的部分。
           </div>
         </div>
 
-        {/* Right: AI Guided Reading */}
-        <div className={`${mobilePane === 'ai' ? 'flex' : 'hidden'} min-h-0 flex-col bg-surface lg:col-span-4 lg:flex`}>
+        {/* Right: AI Guided Reading; the references panel borrows its space while it is open. */}
+        <div className={`${mobilePane === 'ai' ? 'flex' : 'hidden'} min-h-0 flex-col bg-surface lg:col-span-4 ${peek ? 'lg:hidden' : 'lg:flex'}`}>
           <div className="ui-tab-bar shrink-0">
             {(
               [

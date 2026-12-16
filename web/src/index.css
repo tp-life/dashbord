@@ -1106,6 +1106,9 @@ html.theme-switching *::after {
   .ui-code-editor .hljs-comment,
   .ui-code-editor .hljs-meta { color: var(--ce-cmt); font-style: italic; }
 
+  /* Source reader: identifiers become links while ⌘/Ctrl is held. */
+  .code-nav[data-linking] [data-c]:hover { color: var(--color-primary); text-decoration: underline; cursor: pointer; }
+
   /* Interactive list rows with subtle slide & tint feedback */
   .ui-row-hover {
     transition: background-color var(--duration-fast) var(--ease-standard), transform var(--duration-base) var(--ease-spring-snappy);

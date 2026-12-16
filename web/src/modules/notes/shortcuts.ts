@@ -1,3 +1,4 @@
+import { IS_MAC, MOD_LABEL } from '../../ui/platform'
 import { Extension, InputRule, type Editor } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
 
@@ -6,8 +7,7 @@ import { TextSelection } from '@tiptap/pm/state'
  * rules, Markdown source-mode helpers, and the shortcut cheatsheet catalogue.
  */
 
-export const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
-export const MOD_LABEL = IS_MAC ? '⌘' : 'Ctrl'
+export { MOD_LABEL }
 export const ALT_LABEL = IS_MAC ? '⌥' : 'Alt'
 
 const URL_RE = /^https?:\/\/[^\s<>"']+$/i
