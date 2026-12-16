@@ -954,6 +954,10 @@ func (s *Store) DeleteAssetSource(id string, purgeIndex bool) error {
 			rows.Close()
 		}
 	}
+	ignored, err := s.ListAssetIgnoredKeys(id)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -971,6 +975,9 @@ func (s *Store) DeleteAssetSource(id string, purgeIndex bool) error {
 		}
 	}
 	_, _ = tx.Exec(`DELETE FROM asset_local_bindings WHERE source_id=?`, id)
+	if _, err := tx.Exec(`DELETE FROM asset_ignored_keys WHERE source_id=?`, id); err != nil {
+		return err
+	}
 	res, err := tx.Exec(`DELETE FROM asset_sources WHERE id=?`, id)
 	if err != nil {
 		return err
@@ -983,6 +990,9 @@ func (s *Store) DeleteAssetSource(id string, purgeIndex bool) error {
 	}
 	for _, aid := range assetIDs {
 		s.RecordSyncChange(SyncModAssets, "asset", aid, true)
+	}
+	for _, k := range ignored {
+		s.RecordSyncChange(SyncModAssets, "ignored_key", k.ID, true)
 	}
 	s.RecordSyncChange(SyncModAssets, "source", id, true)
 	return nil
@@ -1322,8 +1332,20 @@ func (s *Store) UpsertAsset(in Asset, tagIDs []string) (Asset, bool, error) {
 	if err := upsertAssetFTSTx(tx, id); err != nil {
 		return Asset{}, false, err
 	}
+	unignored := false
+	if in.Origin != "scan" { // a deliberate upload to an ignored path takes it back into the index
+		res, err := tx.Exec(`DELETE FROM asset_ignored_keys WHERE id=?`, id)
+		if err != nil {
+			return Asset{}, false, err
+		}
+		n, _ := res.RowsAffected()
+		unignored = n > 0
+	}
 	if err := tx.Commit(); err != nil {
 		return Asset{}, false, err
+	}
+	if unignored {
+		s.RecordSyncChange(SyncModAssets, "ignored_key", id, true)
 	}
 	_ = s.SetAssetRemoteMissing(id, false)
 	s.RecordSyncChange(SyncModAssets, "asset", id, false)
@@ -1605,7 +1627,9 @@ func (s *Store) RestoreAsset(id string) error {
 }
 
 // HardDeleteAsset permanently removes an asset from the index and records tombstones for it & its markers.
-func (s *Store) HardDeleteAsset(id string) error {
+// ignoreKey puts its path on the ignore list: use it when the file stays in storage, or the next scan
+// would bring the asset back.
+func (s *Store) HardDeleteAsset(id string, ignoreKey bool) error {
 	var markerIDs []string
 	if rows, err := s.db.Query(`SELECT id FROM asset_markers WHERE asset_id=?`, id); err == nil {
 		for rows.Next() {
@@ -1638,6 +1662,14 @@ func (s *Store) HardDeleteAsset(id string) error {
 	_, _ = tx.Exec(`DELETE FROM asset_markers WHERE asset_id=?`, id)
 	_, _ = tx.Exec(`DELETE FROM asset_local_status WHERE asset_id=?`, id)
 	_, _ = tx.Exec(`DELETE FROM assets_fts WHERE asset_id=?`, id)
+	if ignoreKey {
+		if _, err := tx.Exec(`
+			INSERT OR IGNORE INTO asset_ignored_keys (id, source_id, object_key, created_at)
+			SELECT id, source_id, object_key, ? FROM assets WHERE id=?
+		`, time.Now().UTC().Truncate(time.Second), id); err != nil {
+			return err
+		}
+	}
 	res, err := tx.Exec(`DELETE FROM assets WHERE id=?`, id)
 	if err != nil {
 		return err
@@ -1656,7 +1688,58 @@ func (s *Store) HardDeleteAsset(id string) error {
 		s.RecordSyncChange(SyncModAssets, "collection", cid, false)
 	}
 	s.RecordSyncChange(SyncModAssets, "asset", id, true)
+	if ignoreKey {
+		s.RecordSyncChange(SyncModAssets, "ignored_key", id, false)
+	}
 	return nil
+}
+
+// ---------- Ignored keys (removed from the index, file kept in storage) ----------
+
+// AssetIgnoredKey is an object that scans skip. Its ID is AssetSyncID(source_id, object_key), the ID the
+// asset had.
+type AssetIgnoredKey struct {
+	ID        string    `json:"id"`
+	SourceID  string    `json:"source_id"`
+	ObjectKey string    `json:"object_key"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// ListAssetIgnoredKeys returns the ignore list of a source, newest first.
+func (s *Store) ListAssetIgnoredKeys(sourceID string) ([]AssetIgnoredKey, error) {
+	rows, err := s.db.Query(`
+		SELECT id, source_id, object_key, created_at FROM asset_ignored_keys
+		WHERE source_id=? ORDER BY created_at DESC, object_key ASC
+	`, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AssetIgnoredKey{}
+	for rows.Next() {
+		var k AssetIgnoredKey
+		if err := rows.Scan(&k.ID, &k.SourceID, &k.ObjectKey, &k.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// UnignoreAssetKeys takes objects of a source off the ignore list; the next scan indexes them again.
+func (s *Store) UnignoreAssetKeys(sourceID string, ids []string) (int, error) {
+	removed := 0
+	for _, id := range dedupStrings(ids) {
+		res, err := s.db.Exec(`DELETE FROM asset_ignored_keys WHERE id=? AND source_id=?`, id, sourceID)
+		if err != nil {
+			return removed, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			removed++
+			s.RecordSyncChange(SyncModAssets, "ignored_key", id, true)
+		}
+	}
+	return removed, nil
 }
 
 // BatchUpdateAssets applies batch tag add/remove, license, favorite, trash, or restore.

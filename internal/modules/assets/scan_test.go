@@ -251,3 +251,56 @@ func TestScanUnavailableRootDoesNotMarkMissing(t *testing.T) {
 		t.Fatalf("deleted file must be reported missing: %+v", sum)
 	}
 }
+
+func TestRemovedAssetsStayIgnoredUntilRestored(t *testing.T) {
+	router, st, dir := newTestRouter(t)
+	root := filepath.Join(dir, "vol")
+	writeFile(t, filepath.Join(root, "a.txt"), "one")
+	writeFile(t, filepath.Join(root, "b.txt"), "two")
+	src := newLocalSource(t, st, root)
+	mustScan(t, router, src.ID)
+	idA, idB := store.AssetSyncID(src.ID, "a.txt"), store.AssetSyncID(src.ID, "b.txt")
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body.String())
+		}
+		return rec
+	}
+
+	do(http.MethodDelete, "/api/assets/items/"+idA+"?permanent=1", "")
+	// b vanished from disk before it was removed: a new file at that path is welcome.
+	_ = os.Remove(filepath.Join(root, "b.txt"))
+	mustScan(t, router, src.ID)
+	do(http.MethodDelete, "/api/assets/items/"+idB+"?permanent=1", "")
+	writeFile(t, filepath.Join(root, "b.txt"), "new b")
+
+	sum := mustScan(t, router, src.ID)
+	if sum["added"] != 1 || sum["ignored"] != 1 {
+		t.Fatalf("only b may come back: %+v", sum)
+	}
+	if _, err := st.GetAsset(idA); err == nil {
+		t.Fatal("ignored asset was indexed again")
+	}
+	var list []store.AssetIgnoredKey
+	_ = json.Unmarshal(do(http.MethodGet, "/api/assets/sources/"+src.ID+"/ignored", "").Body.Bytes(), &list)
+	if len(list) != 1 || list[0].ID != idA || list[0].ObjectKey != "a.txt" {
+		t.Fatalf("ignore list: %+v", list)
+	}
+
+	do(http.MethodPost, "/api/assets/sources/"+src.ID+"/ignored/restore", `{"ids":["`+idA+`"]}`)
+	if sum = mustScan(t, router, src.ID); sum["added"] != 1 || sum["ignored"] != 0 {
+		t.Fatalf("a restored path must be indexed again: %+v", sum)
+	}
+
+	// Uploading to an ignored path also takes it back.
+	do(http.MethodDelete, "/api/assets/items/"+idA+"?permanent=1", "")
+	if _, _, err := st.UpsertAsset(store.Asset{SourceID: src.ID, ObjectKey: "a.txt", Origin: "upload"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := st.ListAssetIgnoredKeys(src.ID); len(list) != 0 {
+		t.Fatalf("upload must clear the ignore entry: %+v", list)
+	}
+}

@@ -452,7 +452,11 @@ export function DetailDrawer({
     if (!item) return
     setConfirmState({
       title: '彻底删除素材',
-      description: `确定要从素材中心索引中永久移除「${item.title}」吗？默认仅移出索引，不会影响存储源中的原文件。`,
+      description: `确定要从素材中心索引中永久移除「${item.title}」吗？${
+        item.remote_missing
+          ? '上次扫描没有找到它的原文件；如果该路径以后又出现文件，会作为新素材入库。'
+          : '默认保留存储源中的原文件，并记入忽略名单，以后扫描会跳过它；可在存储源设置里恢复。'
+      }`,
       impactTitle: '对象信息',
       impactItems: [`存储源：${source?.name || item.source_id}`, `路径：${item.object_key}`],
       options: canDeleteRemote
@@ -473,7 +477,7 @@ export function DetailDrawer({
         const delRemote = Boolean(checked.delete_remote) && canDeleteRemote
         try {
           await assetsApi.deleteItem(item.id, { permanent: true, deleteRemote: delRemote })
-          onNotify(delRemote ? '已从索引及远端 OSS 彻底删除' : '已移出素材库索引（保留原文件）')
+          onNotify(delRemote ? '已从索引及远端 OSS 彻底删除' : item.remote_missing ? '已移出素材库' : '已移出素材库（保留原文件，以后扫描会跳过）')
           setConfirmState(null)
           onChanged()
           onClose()

@@ -173,6 +173,8 @@ func (m *Module) Mount(r chi.Router) {
 		r.Put("/sources/{id}/local-binding", m.handleLocalBinding)
 		r.Post("/sources/{id}/scan", m.handleScanSource)
 		r.Get("/sources/{id}/browse", m.handleBrowseSource)
+		r.Get("/sources/{id}/ignored", m.handleListIgnored)
+		r.Post("/sources/{id}/ignored/restore", m.handleRestoreIgnored)
 
 		// Items
 		r.Get("/items", m.handleListItems)
@@ -779,7 +781,9 @@ func (m *Module) handleDeleteItem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := m.st.HardDeleteAsset(id); err != nil {
+	// A file that stays in storage goes on the ignore list. One that a scan already missed does not: if
+	// that path shows up again it is a new file.
+	if err := m.st.HardDeleteAsset(id, !deleteRemote && !a.RemoteMissing); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}

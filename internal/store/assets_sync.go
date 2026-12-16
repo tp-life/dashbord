@@ -132,6 +132,13 @@ type AssetSavedFilterSync struct {
 	CreatedAt time.Time      `json:"created_at"`
 }
 
+// AssetIgnoredKeySync is the canonical sync payload for entityType="ignored_key". It has no timestamp, so
+// that two devices ignoring the same file offline converge without a conflict.
+type AssetIgnoredKeySync struct {
+	SourceID  string `json:"source_id"`
+	ObjectKey string `json:"object_key"`
+}
+
 // ---------- Sources ----------
 
 func (s *Store) toAssetSourceSync(src AssetSource, includeSecrets bool) AssetSourceSync {
@@ -842,6 +849,50 @@ func (s *Store) SyncDeleteAssetSavedFilter(id string) error {
 	return err
 }
 
+// ---------- Ignored Keys ----------
+
+func (s *Store) ListAssetIgnoredKeysForSync() (map[string]AssetIgnoredKeySync, []string, error) {
+	rows, err := s.db.Query(`SELECT id, source_id, object_key FROM asset_ignored_keys ORDER BY id ASC`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	m := map[string]AssetIgnoredKeySync{}
+	var order []string
+	for rows.Next() {
+		var id string
+		var k AssetIgnoredKeySync
+		if err := rows.Scan(&id, &k.SourceID, &k.ObjectKey); err != nil {
+			return nil, nil, err
+		}
+		m[id] = k
+		order = append(order, id)
+	}
+	return m, order, rows.Err()
+}
+
+func (s *Store) GetAssetIgnoredKeyForSync(id string) (AssetIgnoredKeySync, bool, error) {
+	var k AssetIgnoredKeySync
+	err := s.db.QueryRow(`SELECT source_id, object_key FROM asset_ignored_keys WHERE id=?`, id).Scan(&k.SourceID, &k.ObjectKey)
+	if err == sql.ErrNoRows {
+		return k, false, nil
+	}
+	return k, err == nil, err
+}
+
+func (s *Store) SyncUpsertAssetIgnoredKey(id string, k AssetIgnoredKeySync) error {
+	_, err := s.db.Exec(`
+		INSERT INTO asset_ignored_keys (id, source_id, object_key, created_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET source_id=excluded.source_id, object_key=excluded.object_key
+	`, id, k.SourceID, NormalizeAssetObjectKey(k.ObjectKey), time.Now().UTC().Truncate(time.Second))
+	return err
+}
+
+func (s *Store) SyncDeleteAssetIgnoredKey(id string) error {
+	_, err := s.db.Exec(`DELETE FROM asset_ignored_keys WHERE id=?`, id)
+	return err
+}
+
 // ---------- Snapshot Restore ----------
 
 // SyncClearAssetsForRestore clears synced asset tables prior to snapshot replay while preserving
@@ -867,6 +918,7 @@ func (s *Store) SyncClearAssetsForRestore() (map[string]string, error) {
 		"asset_collection_items",
 		"asset_markers",
 		"asset_saved_filters",
+		"asset_ignored_keys",
 		"asset_collections",
 		"assets",
 		"asset_tags",

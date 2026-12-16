@@ -36,8 +36,17 @@ export interface AssetSource {
   local_root_path?: string
   default_export_dir?: string
   last_scan_at?: string
+  last_scan_error?: string
   asset_count?: number
   total_bytes?: number
+}
+
+/** An object scans skip: removed from the index while its file stays in storage. */
+export interface AssetIgnoredKey {
+  id: string
+  source_id: string
+  object_key: string
+  created_at: string
 }
 
 export interface AssetView {
@@ -363,9 +372,15 @@ export const assetsApi = {
   setLocalBinding: (id: string, body: { local_root_path: string; default_export_dir?: string }) =>
     api<AssetSource>(`/api/assets/sources/${encodeURIComponent(id)}/local-binding`, { method: 'PUT', body: JSON.stringify(body) }),
   scanSource: (id: string, prefix = '') =>
-    api<{ added: number; updated: number; skipped: number; missing: number }>(`/api/assets/sources/${encodeURIComponent(id)}/scan`, {
+    api<{ added: number; updated: number; skipped: number; missing: number; ignored: number }>(`/api/assets/sources/${encodeURIComponent(id)}/scan`, {
       method: 'POST',
       body: JSON.stringify({ prefix }),
+    }),
+  listIgnored: (id: string) => api<AssetIgnoredKey[]>(`/api/assets/sources/${encodeURIComponent(id)}/ignored`),
+  restoreIgnored: (id: string, ids: string[]) =>
+    api<{ restored: number }>(`/api/assets/sources/${encodeURIComponent(id)}/ignored/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
     }),
   browseSource: (id: string, prefix = '', recursive = false) =>
     api<BrowseResult>(`/api/assets/sources/${encodeURIComponent(id)}/browse?prefix=${encodeURIComponent(prefix)}&recursive=${recursive ? '1' : '0'}`),

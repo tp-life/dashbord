@@ -389,3 +389,85 @@ func TestAssetsLocalVolumeScansDoNotPingPong(t *testing.T) {
 		assertZeroAssetsResync(t, devA, devB, devA)
 	}
 }
+
+func TestAssetsIgnoreListSync(t *testing.T) {
+	devA, devB, _ := newAssetsPair(t, false)
+	src, err := devA.st.CreateAssetSource(store.AssetSource{Name: "剪辑盘", Kind: store.AssetSourceLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	for _, key := range []string{"both.bin", "a.bin", "gone.bin"} {
+		a, _, err := devA.st.UpsertAsset(store.Asset{SourceID: src.ID, ObjectKey: key, SizeBytes: 1}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[key] = a.ID
+	}
+	runSyncs(t, devA, devB)
+	ignored := func(d *testDevice) map[string]bool {
+		t.Helper()
+		list, err := d.st.ListAssetIgnoredKeys(src.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]bool{}
+		for _, k := range list {
+			m[k.ObjectKey] = true
+		}
+		return m
+	}
+
+	// Offline on both: the same file, plus one only on A.
+	for d, keys := range map[*testDevice][]string{devA: {"both.bin", "a.bin"}, devB: {"both.bin"}} {
+		for _, key := range keys {
+			if err := d.st.HardDeleteAsset(ids[key], true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	runSyncs(t, devA, devB, devA)
+	for name, d := range map[string]*testDevice{"A": devA, "B": devB} {
+		if got := ignored(d); len(got) != 2 || !got["both.bin"] || !got["a.bin"] {
+			t.Fatalf("ignore list on %s: %v", name, got)
+		}
+		if _, total, _ := d.st.ListAssets(store.AssetQuery{}); total != 1 {
+			t.Fatalf("assets on %s: %d", name, total)
+		}
+	}
+	if cs, err := devA.st.ListSyncConflicts(false); err != nil || len(cs) != 0 {
+		t.Fatalf("same decision on both devices must not conflict: %+v err=%v", cs, err)
+	}
+	assertZeroAssetsResync(t, devA, devB)
+
+	// Snapshot round trip keeps the list.
+	ad := adapters.NewAssetsAdapter(devB.st)
+	recs, err := ad.ExportAll(context.Background(), syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := ad.RestoreSnapshot(context.Background(), recs, syncer.ApplyOpts{}); err != nil || res.Restored != len(recs) {
+		t.Fatalf("restore: %+v err=%v", res, err)
+	}
+	if got := ignored(devB); len(got) != 2 {
+		t.Fatalf("ignore list after restore: %v", got)
+	}
+	assertZeroAssetsResync(t, devA, devB)
+
+	// Restoring on B reaches A; deleting the source clears the rest everywhere.
+	if n, err := devB.st.UnignoreAssetKeys(src.ID, []string{ids["a.bin"]}); err != nil || n != 1 {
+		t.Fatalf("unignore: %d %v", n, err)
+	}
+	runSyncs(t, devB, devA)
+	if got := ignored(devA); len(got) != 1 || !got["both.bin"] {
+		t.Fatalf("ignore list on A after restore on B: %v", got)
+	}
+	if err := devA.st.DeleteAssetSource(src.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devA, devB)
+	if got := ignored(devB); len(got) != 0 {
+		t.Fatalf("ignore list must go with its source: %v", got)
+	}
+	assertZeroAssetsResync(t, devA, devB)
+}

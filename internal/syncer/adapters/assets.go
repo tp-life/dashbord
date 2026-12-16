@@ -270,6 +270,15 @@ func (a *AssetsAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]
 		out = append(out, syncer.ChangeRecord{EntityType: "saved_filter", EntityID: id, Hash: h, Payload: raw})
 	}
 
+	ignored, iOrder, err := a.st.ListAssetIgnoredKeysForSync()
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range iOrder {
+		raw, h := marshalAndHash(ignored[id])
+		out = append(out, syncer.ChangeRecord{EntityType: "ignored_key", EntityID: id, Hash: h, Payload: raw})
+	}
+
 	return out, nil
 }
 
@@ -330,6 +339,14 @@ func (a *AssetsAdapter) ExportEntity(_ context.Context, entityType, entityID str
 		normalizeAssetSavedFilterPayload(&p)
 		raw, h := marshalAndHash(p)
 		rec := syncer.ChangeRecord{EntityType: "saved_filter", EntityID: entityID, Hash: h, Payload: raw}
+		return &rec, nil
+	case "ignored_key":
+		p, ok, err := a.st.GetAssetIgnoredKeyForSync(entityID)
+		if err != nil || !ok {
+			return nil, err
+		}
+		raw, h := marshalAndHash(p)
+		rec := syncer.ChangeRecord{EntityType: "ignored_key", EntityID: entityID, Hash: h, Payload: raw}
 		return &rec, nil
 	}
 	return nil, nil
@@ -470,6 +487,31 @@ func (a *AssetsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, 
 				return err == nil, err
 			},
 			DeleteLocal: func() error { return a.st.SyncDeleteAssetSavedFilter(rec.EntityID) },
+		})
+
+	case "ignored_key":
+		var k store.AssetIgnoredKeySync
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &k); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+		}
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModAssets, EntityType: "ignored_key", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				cur, ok, err := a.st.GetAssetIgnoredKeyForSync(rec.EntityID)
+				if err != nil || !ok {
+					return false, "", nil, "", err
+				}
+				raw, h := marshalAndHash(cur)
+				return true, h, raw, "忽略的素材「" + cur.ObjectKey + "」", nil
+			},
+			RemoteLabel: func() string { return "忽略的素材「" + k.ObjectKey + "」" },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertAssetIgnoredKey(rec.EntityID, k)
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteAssetIgnoredKey(rec.EntityID) },
 		})
 	}
 	return syncer.ApplyResult{Applied: false}, nil
@@ -841,6 +883,20 @@ func (a *AssetsAdapter) ApplyConflictPayload(_ context.Context, entityType, enti
 			return err
 		}
 		a.st.RecordSyncChange(store.SyncModAssets, "saved_filter", entityID, false)
+	case "ignored_key":
+		if deleted {
+			_ = a.st.SyncDeleteAssetIgnoredKey(entityID)
+			a.st.RecordSyncChange(store.SyncModAssets, "ignored_key", entityID, true)
+			return nil
+		}
+		var p store.AssetIgnoredKeySync
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if err := a.st.SyncUpsertAssetIgnoredKey(entityID, p); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModAssets, "ignored_key", entityID, false)
 	}
 	return nil
 }
@@ -851,7 +907,7 @@ func (a *AssetsAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chan
 	if err != nil {
 		return res, err
 	}
-	passes := []string{"source", "tag_group", "tag", "asset", "collection", "marker", "saved_filter"}
+	passes := []string{"source", "tag_group", "tag", "asset", "collection", "marker", "saved_filter", "ignored_key"}
 	for _, pass := range passes {
 		for _, rec := range records {
 			if rec.Deleted || rec.EntityType != pass {
@@ -896,6 +952,11 @@ func (a *AssetsAdapter) RestoreSnapshot(_ context.Context, records []syncer.Chan
 				var p store.AssetSavedFilterSync
 				if rErr = json.Unmarshal(rec.Payload, &p); rErr == nil {
 					rErr = a.st.SyncUpsertAssetSavedFilter(rec.EntityID, p)
+				}
+			case "ignored_key":
+				var p store.AssetIgnoredKeySync
+				if rErr = json.Unmarshal(rec.Payload, &p); rErr == nil {
+					rErr = a.st.SyncUpsertAssetIgnoredKey(rec.EntityID, p)
 				}
 			}
 			if rErr != nil {

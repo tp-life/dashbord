@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { CheckCircle2, Cloud, HardDrive, Loader2, Plus, Trash2 } from 'lucide-react'
 import { Dialog, Field, SettingRow, Switch } from '../../ui/forms'
 import { PathPickButton } from '../../ui/PathPickButton'
+import { IgnoredKeysBox } from './IgnoredKeysBox'
 import { assetsApi, S3_PROVIDERS, type AssetCDNPreset, type AssetSource } from './api'
 
 interface Props {
@@ -373,6 +374,8 @@ export function SourceModal({ open, initial, localAllowed, onClose, onSaved, onN
             ))}
           </div>
         )}
+
+        {open && initial?.id && <IgnoredKeysBox sourceId={initial.id} onNotify={onNotify} />}
       </div>
     </Dialog>
   )

@@ -25,6 +25,7 @@ type scanSummary struct {
 	Updated int `json:"updated"`
 	Skipped int `json:"skipped"`
 	Missing int `json:"missing"`
+	Ignored int `json:"ignored"`
 }
 
 // scanError is a scan failure with the HTTP status it maps to.
@@ -76,7 +77,9 @@ type scanRun struct {
 	m     *Module
 	src   store.AssetSource
 	index map[string]store.AssetScanEntry
-	seen  map[string]bool
+	// ignored are paths the user removed from the index while keeping the file.
+	ignored map[string]bool
+	seen    map[string]bool
 	// unreadable lists folders (with a trailing slash) and files that could not be read: nothing can be
 	// said about what is inside, so it is never reported missing.
 	unreadable []string
@@ -91,7 +94,14 @@ func (m *Module) scanSource(ctx context.Context, src store.AssetSource, prefix s
 	if err != nil {
 		return scanSummary{}, err
 	}
-	run := &scanRun{m: m, src: src, index: index, seen: map[string]bool{}}
+	ignored, err := m.st.ListAssetIgnoredKeys(src.ID)
+	if err != nil {
+		return scanSummary{}, err
+	}
+	run := &scanRun{m: m, src: src, index: index, ignored: map[string]bool{}, seen: map[string]bool{}}
+	for _, k := range ignored {
+		run.ignored[k.ObjectKey] = true
+	}
 	switch src.Kind {
 	case store.AssetSourceS3:
 		err = run.scanS3(ctx, prefix)
@@ -224,6 +234,8 @@ func (run *scanRun) scanS3(ctx context.Context, prefix string) error {
 			switch {
 			case known && e.Trashed, o.Size == 0:
 				// The trash keeps what the user deleted; empty objects are placeholders.
+			case !known && run.ignored[key]:
+				run.sum.Ignored++
 			case !known:
 				run.add(key, o.Size, o.ETag, &modified)
 			case e.ETag == o.ETag && e.Size == o.Size:
@@ -340,6 +352,9 @@ func (run *scanRun) localFile(ctx context.Context, p, key string, info fs.FileIn
 	switch {
 	case known && e.Trashed:
 		return
+	case !known && run.ignored[key]:
+		run.sum.Ignored++
+		return
 	case !known:
 		a, ok = run.add(key, info.Size(), "", nil)
 	case e.LocalFP == fp:
@@ -383,4 +398,34 @@ func (m *Module) dropMediaCacheFiles(assetID string) {
 	for _, dir := range []string{"thumbs", "sprites"} {
 		_ = os.Remove(filepath.Join(m.cacheRoot(), dir, assetID+".jpg"))
 	}
+}
+
+// handleListIgnored lists what scans of a source skip.
+func (m *Module) handleListIgnored(w http.ResponseWriter, r *http.Request) {
+	list, err := m.st.ListAssetIgnoredKeys(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, list)
+}
+
+// handleRestoreIgnored takes paths off the ignore list; the next scan indexes them again.
+func (m *Module) handleRestoreIgnored(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	n, err := m.st.UnignoreAssetKeys(chi.URLParam(r, "id"), req.IDs)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if n > 0 {
+		m.changed(fmt.Sprintf("恢复 %d 项已忽略的素材", n))
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]int{"restored": n})
 }

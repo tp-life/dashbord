@@ -6,7 +6,7 @@
 
 - [x] 0 建分支、写入计划与清单
 - [x] 1A 扫描安全（schema 22）
-- [ ] 1B 忽略名单
+- [x] 1B 忽略名单
 - [ ] 1C 去重、复制、私有链接、删源同步、标签改名、小问题
 - [ ] 2A 列表：分页、防抖、筛选、选择
 - [ ] 2B 批量操作、清空回收站、缺失文件
@@ -33,6 +33,18 @@
   先设 `TMPDIR` 和 `GOTMPDIR` 到 `/home` 下的目录；这时 `localsvc` 的 `TestConfigSniffingFromRunningProcess` 失败过一次，默认目录下单独跑通过。
 - 下一步：1B 忽略名单。在 `HardDeleteAsset`（保留原文件时）写入，`UpsertAsset` 非扫描来源时移除，`scan.go` 跳过；新同步实体 `ignored_key`，
   要改 `ExportAll/ExportEntity/ApplyRemote/ApplyConflictPayload/RestoreSnapshot` 和 `SyncClearAssetsForRestore`；存储源设置里提供查看和恢复。
+
+**1B（2026-12-16）**
+
+- 已完成：`HardDeleteAsset(id, ignoreKey)` 在保留原文件时写入 `asset_ignored_keys`；扫描跳过并在结果里计入 `ignored`；上传同路径或在存储源设置里「恢复」时移除；
+  删除存储源时一并清除。同步实体 `ignored_key` 已接入导出、合入、冲突处理和快照恢复，内容不含时间，两端同时忽略同一文件不会冲突。
+  界面：`IgnoredKeysBox.tsx`（存储源设置里）、删除确认文案、扫描提示、存储源卡片显示 `last_scan_error`。
+- 规则：上次扫描已标缺失的素材被删除时不进名单，同路径以后出现的文件按新素材入库。
+- 实际操作检查方法：`npm run build` 后把 `web/dist` 按 Makefile 的 `web` 目标复制并压缩到 `internal/webui/dist`，编译后用
+  `HOME`、`DASHBORD_DATA_DIR`、`DASHBORD_ADDR` 指向临时目录和空闲端口启动；新数据目录里素材模块默认关闭，先 `PUT /api/features/assets {"enabled":true}`；
+  浏览器用无头 Chrome 加 CDP（Node 自带 WebSocket）。
+- 下一步：1C。去重删远端（`analytics.go` 的 `handleMergeDuplicates`，注意 `permanent` 合并目前直接删索引、不经过 `HardDeleteAsset`）、跨源复制、
+  私有桶链接、删源时打点和素材集的同步、标签改名，以及计划里列的几个小问题。
 
 ## Context
 

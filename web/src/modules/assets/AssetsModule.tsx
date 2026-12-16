@@ -623,13 +623,13 @@ export function AssetsModule({ active }: { active: boolean }) {
     setScanningId(src.id)
     try {
       const res = await assetsApi.scanSource(src.id)
-      notify(`扫描「${src.name}」完成：新增 ${res.added} · 更新 ${res.updated} · 跳过 ${res.skipped}${res.missing ? ` · 缺失 ${res.missing}` : ''}`)
-      void loadMeta()
+      notify(`扫描「${src.name}」完成：新增 ${res.added} · 更新 ${res.updated} · 跳过 ${res.skipped}${res.missing ? ` · 缺失 ${res.missing}` : ''}${res.ignored ? ` · 已忽略 ${res.ignored}` : ''}`)
       void loadItems()
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), true)
     } finally {
       setScanningId(null)
+      void loadMeta() // last_scan_error on the source card
     }
   }
 
@@ -1035,6 +1035,11 @@ export function AssetsModule({ active }: { active: boolean }) {
                   </div>
                   {src.kind === 'local' && !src.local_root_path && (
                     <div className="mt-1 text-[10px] text-amber-600">未绑定本机路径，点击编辑绑定</div>
+                  )}
+                  {src.last_scan_error && (
+                    <div className="mt-1 line-clamp-2 text-[10px] text-rose-500" title={src.last_scan_error}>
+                      上次扫描失败：{src.last_scan_error}
+                    </div>
                   )}
                 </div>
               )
