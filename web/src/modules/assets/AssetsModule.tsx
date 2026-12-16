@@ -42,6 +42,8 @@ import { useShell } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { LOCATION_EVENT } from '../../shell/hash'
 import { useAudioPlayer } from '../../shell/audio'
+import { useDebounced } from '../../hooks/useDebounced'
+import { useEscape } from '../../hooks/useEscape'
 import { copyText, COPY_FAILED } from '../../ui/clipboard'
 import { Dialog, Field } from '../../ui/forms'
 import { EmptyState, Notice, Segmented } from '../../ui/kit'
@@ -66,14 +68,15 @@ import {
   type AssetTag,
   type AssetTagGroup,
   type AssetView,
-  type BrowseResult,
 } from './api'
 import { DetailDrawer } from './DetailDrawer'
 import { ExportCollectionModal } from './ExportCollectionModal'
-import { ImageLightbox } from './ImageLightbox'
+import { ImageLightbox, isTypingTarget } from './ImageLightbox'
 import { ImageStudioModal, loadStudioEnabled, saveStudioEnabled } from './ImageStudioModal'
 import { InsightsModal } from './InsightsModal'
 import { SourceModal } from './SourceModal'
+import { LoadMore } from './LoadMore'
+import { useAssetFolders, useAssetList, useAssetSelection, type AssetListQuery } from './useAssetList'
 
 type NavMode = 'logic' | 'storage'
 type LogicView =
@@ -85,14 +88,24 @@ type LogicView =
   | `collection:${string}`
   | `filter:${string}`
 
+/** Shift- or Ctrl/Cmd-click selects instead of opening. */
+const isSelectClick = (e: React.MouseEvent) => e.shiftKey || e.ctrlKey || e.metaKey
+
+/** Shift-click would otherwise also select the text between the two clicks. */
+const keepTextUnselected = (e: React.MouseEvent) => {
+  if (e.shiftKey) e.preventDefault()
+}
+
 interface AssetCardProps {
   item: AssetView
   selected: boolean
+  /** Something is selected: keep every checkbox visible. */
+  selecting: boolean
   active: boolean
   tagsById: Map<string, AssetTag>
-  onSelect: () => void
+  onSelect: (e: React.MouseEvent) => void
   onZoomImage?: () => void
-  onToggleCheck: () => void
+  onToggleCheck: (range: boolean) => void
   onCopyUrl: () => void
   onCopyMd: () => void
   onPlayAudio: () => void
@@ -101,6 +114,7 @@ interface AssetCardProps {
 function AssetGridCard({
   item,
   selected,
+  selecting,
   active,
   tagsById,
   onSelect,
@@ -137,8 +151,9 @@ function AssetGridCard({
   return (
     <div
       onClick={onSelect}
-      onDoubleClick={() => {
-        if (item.kind === 'image') onZoomImage?.()
+      onMouseDown={keepTextUnselected}
+      onDoubleClick={(e) => {
+        if (item.kind === 'image' && !isSelectClick(e)) onZoomImage?.()
       }}
       className={`group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border transition ${
         active
@@ -185,14 +200,16 @@ function AssetGridCard({
             type="button"
             onClick={(e) => {
               e.stopPropagation()
-              onToggleCheck()
+              onToggleCheck(e.shiftKey)
             }}
             className={`flex h-5 w-5 items-center justify-center rounded border backdrop-blur-sm transition ${
               selected
                 ? 'border-primary bg-primary text-white opacity-100'
-                : 'border-white/60 bg-black/35 text-white opacity-0 group-hover:opacity-100'
+                : `border-white/60 bg-black/35 text-white ${selecting ? '' : 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100'}`
             }`}
-            title="选择"
+            title="选择（按住 Shift 连选）"
+            aria-label={`选择 ${item.title}`}
+            aria-pressed={selected}
           >
             {selected && <Check className="h-3.5 w-3.5" />}
           </button>
@@ -352,7 +369,6 @@ export function AssetsModule({ active }: { active: boolean }) {
   const [logicView, setLogicView] = useState<LogicView>('all')
   const [activeSourceId, setActiveSourceId] = useState<string>('')
   const [browsePrefix, setBrowsePrefix] = useState<string>('')
-  const [browseData, setBrowseData] = useState<BrowseResult | null>(null)
 
   const [searchQ, setSearchQ] = useState('')
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([])
@@ -364,16 +380,11 @@ export function AssetsModule({ active }: { active: boolean }) {
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid')
   const [showFilters, setShowFilters] = useState(false)
 
-  // Data
-  const [items, setItems] = useState<AssetView[]>([])
-  const [total, setTotal] = useState(0)
-  const [loading, setLoading] = useState(false)
   const [activeAssetId, setActiveAssetId] = useState<string | null>(null)
   const [lightboxAssetId, setLightboxAssetId] = useState<string | null>(null)
   const [lightboxSeed, setLightboxSeed] = useState<{ item?: AssetView; playUrl?: string }>({})
   const [syncedRating, setSyncedRating] = useState<{ id: string; rating: number } | null>(null)
   const lightboxDirtyRef = useRef(false)
-  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set())
 
   // Modals & uploads
   const [sourceModalOpen, setSourceModalOpen] = useState(false)
@@ -426,76 +437,97 @@ export function AssetsModule({ active }: { active: boolean }) {
     }
   }, [notify])
 
-  const loadItems = useCallback(async () => {
-    setLoading(true)
-    try {
-      if (navMode === 'storage' && activeSourceId) {
-        const res = await assetsApi.browseSource(activeSourceId, browsePrefix, false)
-        setBrowseData(res)
-        let list = res.items
-        if (ratingFilter.startsWith('eq:')) {
-          const target = Number(ratingFilter.slice(3))
-          list = list.filter((it) => (it.rating || 0) === target)
-        } else if (ratingFilter.startsWith('min:')) {
-          const min = Number(ratingFilter.slice(4))
-          list = list.filter((it) => (it.rating || 0) >= min)
-        }
-        setItems(list)
-        setTotal(list.length)
-        return
-      }
-      setBrowseData(null)
-      const params: Record<string, unknown> = {
-        q: searchQ.trim() || undefined,
-        tag_ids: selectedTagIds.length ? selectedTagIds : undefined,
-        aspect: aspectFilter || undefined,
-        color: colorFilter || undefined,
-        license: licenseFilter || undefined,
-        sort: sortBy,
-        limit: 120,
-      }
-      if (ratingFilter.startsWith('eq:')) {
-        params.rating = Number(ratingFilter.slice(3))
-      } else if (ratingFilter.startsWith('min:')) {
-        params.min_rating = Number(ratingFilter.slice(4))
-      }
-      if (logicView === 'favorite') params.favorite = true
-      else if (logicView === 'untagged') params.untagged = true
-      else if (logicView === 'trashed') params.trashed = true
-      else if (logicView.startsWith('kind:')) params.kind = logicView.slice(5)
-      else if (logicView.startsWith('collection:')) params.collection_id = logicView.slice(11)
-      else if (logicView.startsWith('filter:')) {
-        const sf = savedFilters.find((f) => f.id === logicView.slice(7))
-        if (sf?.query) Object.assign(params, sf.query)
-      }
-      const res = await assetsApi.listItems(params)
-      setItems(res.items)
-      setTotal(res.total)
-    } catch (e) {
-      notify(e instanceof Error ? e.message : String(e), true)
-    } finally {
-      setLoading(false)
+  const settledQ = useDebounced(searchQ.trim())
+  const filtersOn = Boolean(aspectFilter || ratingFilter || colorFilter || licenseFilter || selectedTagIds.length)
+  const narrowed = filtersOn || settledQ !== ''
+
+  const query = useMemo(() => {
+    const params: AssetListQuery = {
+      q: settledQ || undefined,
+      tag_ids: selectedTagIds.length ? selectedTagIds : undefined,
+      aspect: aspectFilter || undefined,
+      color: colorFilter || undefined,
+      license: licenseFilter || undefined,
+      sort: sortBy,
     }
-  }, [navMode, activeSourceId, browsePrefix, searchQ, selectedTagIds, aspectFilter, ratingFilter, colorFilter, licenseFilter, sortBy, logicView, savedFilters, notify])
+    if (ratingFilter.startsWith('eq:')) params.rating = Number(ratingFilter.slice(3))
+    else if (ratingFilter.startsWith('min:')) params.min_rating = Number(ratingFilter.slice(4))
+
+    if (navMode === 'storage') {
+      if (!activeSourceId) return null
+      // A plain folder shows its own files; searching or filtering also looks into its subfolders.
+      return { ...params, source_id: activeSourceId, prefix: browsePrefix || undefined, direct: !narrowed }
+    }
+    if (logicView === 'favorite') params.favorite = true
+    else if (logicView === 'untagged') params.untagged = true
+    else if (logicView === 'trashed') params.trashed = true
+    else if (logicView.startsWith('kind:')) params.kind = logicView.slice(5)
+    else if (logicView.startsWith('collection:')) params.collection_id = logicView.slice(11)
+    else if (logicView.startsWith('filter:')) {
+      const saved = (savedFilters.find((f) => f.id === logicView.slice(7))?.query ?? {}) as AssetListQuery
+      return { ...params, ...saved, tag_ids: [...new Set([...selectedTagIds, ...(saved.tag_ids ?? [])])] }
+    }
+    return params
+  }, [navMode, activeSourceId, browsePrefix, settledQ, narrowed, selectedTagIds, aspectFilter, ratingFilter, colorFilter, licenseFilter, sortBy, logicView, savedFilters])
+
+  const list = useAssetList(active ? query : null)
+  const { items, total, loading, hasMore, loadMore, refresh: loadItems, patchItem } = list
+  const inFolder = navMode === 'storage' && !narrowed
+  const folders = useAssetFolders(active && inFolder ? activeSourceId : '', browsePrefix, list.revision)
+  const selection = useAssetSelection(items, list.key)
+
+  const scroller = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!loading) scroller.current?.scrollTo(0, 0)
+  }, [list.key, loading])
+
+  const resetFilters = () => {
+    setAspectFilter('')
+    setRatingFilter('')
+    setColorFilter('')
+    setLicenseFilter('')
+    setSelectedTagIds([])
+  }
 
   useEffect(() => {
     if (!active) return
     void loadMeta()
   }, [active, loadMeta])
 
-  useEffect(() => {
-    if (!active) return
-    void loadItems()
-  }, [active, loadItems])
-
   // Live refresh on multi-tab or multi-device sync events
   useLiveEvent((ev) => {
     if (!active) return
     if (ev.type === 'assets.changed') {
       void loadMeta()
-      void loadItems()
+      // Rating in the lightbox must not reshuffle the images it steps through.
+      if (lightboxAssetId) lightboxDirtyRef.current = true
+      else loadItems()
     }
   })
+
+  // The lightbox steps through loaded images: fetch more before it runs out.
+  useEffect(() => {
+    if (!lightboxAssetId || !hasMore || list.loadingMore || list.moreError) return
+    const at = items.findIndex((it) => it.id === lightboxAssetId)
+    if (at >= 0 && items.slice(at + 1).filter((it) => it.kind === 'image').length < 3) loadMore()
+  }, [lightboxAssetId, hasMore, list.loadingMore, list.moreError, items, loadMore])
+
+  useEscape(active && selection.ids.length > 0 && !lightboxAssetId, selection.clear)
+
+  // Ctrl/Cmd+A selects everything loaded instead of the page text.
+  const selectAllRef = useRef(selection.selectAll)
+  selectAllRef.current = selection.selectAll
+  useEffect(() => {
+    if (!active || lightboxAssetId) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'a' || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return
+      if (e.defaultPrevented || isTypingTarget(e.target) || document.querySelector('[aria-modal="true"]')) return
+      e.preventDefault()
+      selectAllRef.current()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [active, lightboxAssetId])
 
   // Deep-link hash routing: #assets/collection/<id>, #assets/source/<id>, #assets/item/<id>
   useEffect(() => {
@@ -559,7 +591,7 @@ export function AssetsModule({ active }: { active: boolean }) {
       if (okCount > 0) {
         notify(`已成功上传 ${okCount} 个素材到「${targetSrc.name}」`)
         void loadMeta()
-        void loadItems()
+        loadItems()
       }
     },
     [navMode, sources, activeSourceId, defaultUploadSource, logicView, browsePrefix, selectedTagIds, notify, loadMeta, loadItems],
@@ -586,7 +618,7 @@ export function AssetsModule({ active }: { active: boolean }) {
   )
 
   const handleBatchAITag = async () => {
-    const ids = Array.from(checkedIds)
+    const ids = selection.ids
     if (ids.length === 0) return
     if (ids.length > 20) {
       notify('单次批量 AI 识别最多支持 20 项，请缩小勾选范围', true)
@@ -596,9 +628,9 @@ export function AssetsModule({ active }: { active: boolean }) {
     try {
       const res = await assetsApi.batchAITag(ids, true)
       notify(`AI 批量打标完成：成功 ${res.succeeded}/${res.total} 项`)
-      setCheckedIds(new Set())
+      selection.clear()
       void loadMeta()
-      void loadItems()
+      loadItems()
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), true)
     } finally {
@@ -627,7 +659,7 @@ export function AssetsModule({ active }: { active: boolean }) {
     try {
       const res = await assetsApi.scanSource(src.id)
       notify(`扫描「${src.name}」完成：新增 ${res.added} · 更新 ${res.updated} · 跳过 ${res.skipped}${res.missing ? ` · 缺失 ${res.missing}` : ''}${res.ignored ? ` · 已忽略 ${res.ignored}` : ''}`)
-      void loadItems()
+      loadItems()
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), true)
     } finally {
@@ -660,7 +692,7 @@ export function AssetsModule({ active }: { active: boolean }) {
     async (id: string, rating: number) => {
       try {
         const updated = await assetsApi.updateItem(id, { rating })
-        setItems((prev) => prev.map((it) => (it.id === id ? { ...it, rating: updated.rating } : it)))
+        patchItem(id, { rating: updated.rating })
         setLightboxSeed((prev) =>
           prev.item?.id === id ? { ...prev, item: { ...prev.item, rating: updated.rating } } : prev,
         )
@@ -671,7 +703,7 @@ export function AssetsModule({ active }: { active: boolean }) {
         throw e
       }
     },
-    [notify],
+    [notify, patchItem],
   )
 
   const handleCloseLightbox = useCallback(() => {
@@ -679,21 +711,21 @@ export function AssetsModule({ active }: { active: boolean }) {
     setLightboxSeed({})
     if (lightboxDirtyRef.current) {
       lightboxDirtyRef.current = false
-      void loadItems()
+      loadItems()
       void loadMeta()
     }
   }, [loadItems, loadMeta])
 
   const handleBatch = async (action: string, extra?: { tag_ids?: string[]; collection_id?: string; license_type?: string }) => {
-    const ids = Array.from(checkedIds)
+    const ids = selection.ids
     if (ids.length === 0) return
     try {
       const res = await assetsApi.batchItems({ ids, action, ...extra })
       notify(`批量操作已完成（影响 ${res.affected} 项）`)
-      setCheckedIds(new Set())
+      selection.clear()
       setBatchTagOpen(false)
       void loadMeta()
-      void loadItems()
+      loadItems()
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), true)
     }
@@ -720,6 +752,11 @@ export function AssetsModule({ active }: { active: boolean }) {
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), true)
     }
+  }
+
+  const openOrSelect = (e: React.MouseEvent, id: string) => {
+    if (isSelectClick(e)) selection.toggle(id, e.shiftKey)
+    else setActiveAssetId(id)
   }
 
   const toggleTagFilter = (tagId: string) => {
@@ -1230,7 +1267,7 @@ export function AssetsModule({ active }: { active: boolean }) {
                     </option>
                   ))}
                 </select>
-                {(aspectFilter || ratingFilter || colorFilter || licenseFilter || selectedTagIds.length > 0) && (
+                {filtersOn && (
                   <>
                     <button type="button" className="ui-btn text-xs" onClick={() => void handleSaveCurrentFilter()}>
                       保存为智能筛选
@@ -1238,13 +1275,7 @@ export function AssetsModule({ active }: { active: boolean }) {
                     <button
                       type="button"
                       className="text-xs text-muted hover:text-ink"
-                      onClick={() => {
-                        setAspectFilter('')
-                        setRatingFilter('')
-                        setColorFilter('')
-                        setLicenseFilter('')
-                        setSelectedTagIds([])
-                      }}
+                      onClick={resetFilters}
                     >
                       重置筛选
                     </button>
@@ -1271,6 +1302,23 @@ export function AssetsModule({ active }: { active: boolean }) {
               </div>
             )}
 
+            {navMode === 'storage' && selectedTagIds.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-muted">标签筛选：</span>
+                {selectedTagIds.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className="flex items-center gap-1 rounded-full border border-primary bg-primary-soft px-2 py-0.5 text-[11px] text-primary"
+                    title="移除这个标签条件"
+                    onClick={() => setSelectedTagIds((prev) => prev.filter((x) => x !== id))}
+                  >
+                    {tagsById.get(id)?.name ?? '已删除的标签'} <X className="h-3 w-3" />
+                  </button>
+                ))}
+              </div>
+            )}
+
             {navMode === 'storage' && activeSource && (
               <div className="flex items-center justify-between gap-2 text-xs">
                 <div className="flex flex-wrap items-center gap-1 text-muted">
@@ -1291,6 +1339,7 @@ export function AssetsModule({ active }: { active: boolean }) {
                         </span>
                       )
                     })}
+                  {narrowed && <span className="ml-1 text-[11px]">（含子目录）</span>}
                 </div>
                 <button
                   type="button"
@@ -1317,7 +1366,7 @@ export function AssetsModule({ active }: { active: boolean }) {
           )}
 
           {/* Content Scroll Area */}
-          <div className="flex-1 overflow-y-auto p-4">
+          <div ref={scroller} className="flex-1 overflow-y-auto p-4">
             {sources.length === 0 ? (
               <EmptyState
                 icon={Images}
@@ -1336,16 +1385,27 @@ export function AssetsModule({ active }: { active: boolean }) {
                   </button>
                 }
               />
-            ) : loading ? (
+            ) : list.error ? (
+              <EmptyState
+                icon={Images}
+                title="素材列表加载失败"
+                description={list.error}
+                action={
+                  <button type="button" className="ui-btn" onClick={loadItems}>
+                    <RefreshCw className="h-4 w-4" /> 重试
+                  </button>
+                }
+              />
+            ) : loading && items.length === 0 ? (
               <div className="flex h-48 items-center justify-center text-muted">
                 <Loader2 className="h-6 w-6 animate-spin" />
               </div>
             ) : (
-              <div className="space-y-4">
+              <div className={`space-y-4 ${loading ? 'pointer-events-none opacity-60' : ''}`}>
                 {/* Subfolders in storage browse view */}
-                {navMode === 'storage' && browseData && browseData.folders.length > 0 && (
+                {folders.length > 0 && (
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
-                    {browseData.folders.map((f) => (
+                    {folders.map((f) => (
                       <button
                         key={f.prefix}
                         type="button"
@@ -1360,7 +1420,41 @@ export function AssetsModule({ active }: { active: boolean }) {
                   </div>
                 )}
 
-                {items.length === 0 ? (
+                {items.length > 0 && (
+                  <div className="flex items-center justify-between gap-2 text-xs text-muted">
+                    <span>共 {total} 项</span>
+                    <button
+                      type="button"
+                      className="hover:text-primary"
+                      title="Ctrl+A 全选，Shift 点击连选，Esc 取消"
+                      onClick={selection.ids.length === items.length ? selection.clear : selection.selectAll}
+                    >
+                      {selection.ids.length === items.length ? '取消全选' : hasMore ? `全选已加载的 ${items.length} 项` : '全选'}
+                    </button>
+                  </div>
+                )}
+
+                {items.length === 0 && narrowed ? (
+                  <EmptyState
+                    icon={Images}
+                    title="没有符合条件的素材"
+                    description="换个关键词，或清除筛选条件再试。"
+                    action={
+                      <button
+                        type="button"
+                        className="ui-btn"
+                        onClick={() => {
+                          setSearchQ('')
+                          resetFilters()
+                        }}
+                      >
+                        清除搜索和筛选
+                      </button>
+                    }
+                  />
+                ) : items.length === 0 && folders.length > 0 ? (
+                  <div className="py-6 text-center text-xs text-muted">这一层没有直接存放的文件，请进入子目录查看</div>
+                ) : items.length === 0 ? (
                   <EmptyState
                     icon={Images}
                     title="当前视图没有素材"
@@ -1373,22 +1467,16 @@ export function AssetsModule({ active }: { active: boolean }) {
                         key={it.id}
                         item={it}
                         active={activeAssetId === it.id}
-                        selected={checkedIds.has(it.id)}
+                        selected={selection.has(it.id)}
+                        selecting={selection.ids.length > 0}
                         tagsById={tagsById}
-                        onSelect={() => setActiveAssetId(it.id)}
+                        onSelect={(e) => openOrSelect(e, it.id)}
                         onZoomImage={() => {
                           setActiveAssetId(it.id)
                           setLightboxSeed({ item: it })
                           setLightboxAssetId(it.id)
                         }}
-                        onToggleCheck={() =>
-                          setCheckedIds((prev) => {
-                            const next = new Set(prev)
-                            if (next.has(it.id)) next.delete(it.id)
-                            else next.add(it.id)
-                            return next
-                          })
-                        }
+                        onToggleCheck={(range) => selection.toggle(it.id, range)}
                         onCopyUrl={async () => {
                           const ok = await copyText(assetLink(it))
                           notify(ok ? copiedLabel('已复制图片链接', assetLink(it)) : COPY_FAILED, !ok)
@@ -1406,9 +1494,10 @@ export function AssetsModule({ active }: { active: boolean }) {
                     {items.map((it) => (
                       <div
                         key={it.id}
-                        onClick={() => setActiveAssetId(it.id)}
-                        onDoubleClick={() => {
-                          if (it.kind === 'image') {
+                        onClick={(e) => openOrSelect(e, it.id)}
+                        onMouseDown={keepTextUnselected}
+                        onDoubleClick={(e) => {
+                          if (it.kind === 'image' && !isSelectClick(e)) {
                             setActiveAssetId(it.id)
                             setLightboxSeed({ item: it })
                             setLightboxAssetId(it.id)
@@ -1420,21 +1509,15 @@ export function AssetsModule({ active }: { active: boolean }) {
                       >
                         <input
                           type="checkbox"
-                          checked={checkedIds.has(it.id)}
+                          checked={selection.has(it.id)}
+                          aria-label={`选择 ${it.title}`}
                           onClick={(e) => e.stopPropagation()}
-                          onChange={() =>
-                            setCheckedIds((prev) => {
-                              const next = new Set(prev)
-                              if (next.has(it.id)) next.delete(it.id)
-                              else next.add(it.id)
-                              return next
-                            })
-                          }
+                          onChange={(e) => selection.toggle(it.id, (e.nativeEvent as MouseEvent).shiftKey)}
                         />
                         <div
                           className={`h-9 w-12 shrink-0 overflow-hidden rounded bg-surface-strong ${it.kind === 'image' ? 'cursor-zoom-in' : ''}`}
                           onClick={(e) => {
-                            if (it.kind === 'image') {
+                            if (it.kind === 'image' && !isSelectClick(e)) {
                               e.stopPropagation()
                               setActiveAssetId(it.id)
                               setLightboxSeed({ item: it })
@@ -1444,7 +1527,7 @@ export function AssetsModule({ active }: { active: boolean }) {
                           title={it.kind === 'image' ? '点击放大预览' : undefined}
                         >
                           {it.thumb_url ? (
-                            <img src={it.thumb_url} alt="" className="h-full w-full object-cover" />
+                            <img src={it.thumb_url} alt="" loading="lazy" className="h-full w-full object-cover" />
                           ) : (
                             <div className="flex h-full w-full items-center justify-center text-muted">
                               {it.kind === 'video' ? <Film className="h-4 w-4" /> : it.kind === 'audio' ? <Music className="h-4 w-4" /> : <FileIcon className="h-4 w-4" />}
@@ -1469,22 +1552,18 @@ export function AssetsModule({ active }: { active: boolean }) {
                   </div>
                 )}
 
-                {total > items.length && (
-                  <div className="pt-2 text-center text-xs text-muted">
-                    显示前 {items.length} 项，共 {total} 项匹配结果
-                  </div>
-                )}
+                <LoadMore list={list} root={scroller} />
               </div>
             )}
           </div>
 
           {/* Multi-select batch action bar */}
-          {checkedIds.size > 0 && (
+          {selection.ids.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft bg-surface px-4 py-2 text-xs shadow-lg">
               <div className="flex items-center gap-2">
                 <CheckSquare className="h-4 w-4 text-primary" />
-                <span className="font-medium text-ink">已选 {checkedIds.size} 项</span>
-                <button type="button" className="text-muted hover:text-ink" onClick={() => setCheckedIds(new Set())}>
+                <span className="font-medium text-ink">已选 {selection.ids.length} 项</span>
+                <button type="button" className="text-muted hover:text-ink" onClick={() => selection.clear()}>
                   取消选择
                 </button>
               </div>
@@ -1542,7 +1621,7 @@ export function AssetsModule({ active }: { active: boolean }) {
           onClose={() => setActiveAssetId(null)}
           onChanged={() => {
             void loadMeta()
-            void loadItems()
+            loadItems()
           }}
           onOpenLightbox={(item, playUrl) => {
             setLightboxSeed({ item, playUrl })
@@ -1628,7 +1707,7 @@ export function AssetsModule({ active }: { active: boolean }) {
       <Dialog
         open={batchTagOpen}
         onClose={() => setBatchTagOpen(false)}
-        title={`批量打标签（${checkedIds.size} 项）`}
+        title={`批量打标签（${selection.ids.length} 项）`}
         footer={
           <div className="flex justify-end gap-2">
             <button type="button" className="ui-btn" onClick={() => setBatchTagOpen(false)}>
@@ -1677,7 +1756,7 @@ export function AssetsModule({ active }: { active: boolean }) {
         onClose={() => setInsightsOpen(false)}
         onChanged={() => {
           void loadMeta()
-          void loadItems()
+          loadItems()
         }}
         onNotify={notify}
         onSelectAsset={(id) => setActiveAssetId(id)}

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -192,7 +193,7 @@ func (m *Module) planCollectionExport(collID, layout string) (store.AssetCollect
 		noteByAsset[ref.AssetID] = ref.Note
 		orderByAsset[ref.AssetID] = idx
 	}
-	items, _, err := m.st.ListAssets(store.AssetQuery{CollectionID: collID, Limit: 500})
+	items, _, err := m.st.ListAssets(store.AssetQuery{CollectionID: collID, Limit: store.AllAssets})
 	if err != nil {
 		return store.AssetCollection{}, nil, err
 	}
@@ -209,16 +210,7 @@ func (m *Module) planCollectionExport(collID, layout string) (store.AssetCollect
 		}
 		ordered = append(ordered, orderedAsset{order: ord, asset: a})
 	}
-	// Simple stable insertion sort (small slices, avoids extra imports)
-	for i := 1; i < len(ordered); i++ {
-		cur := ordered[i]
-		j := i - 1
-		for j >= 0 && ordered[j].order > cur.order {
-			ordered[j+1] = ordered[j]
-			j--
-		}
-		ordered[j+1] = cur
-	}
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].order < ordered[j].order })
 
 	usedPaths := map[string]int{}
 	planned := make([]plannedExportItem, 0, len(ordered))

@@ -225,7 +225,6 @@ export interface AssetDuplicateGroup {
 export interface BrowseResult {
   prefix: string
   folders: { prefix: string; name: string; count: number }[]
-  items: AssetView[]
 }
 
 export interface AssetFilterParams {
@@ -233,6 +232,8 @@ export interface AssetFilterParams {
   kind?: string
   source_id?: string
   prefix?: string
+  /** Only files directly in prefix, not in its subfolders. */
+  direct?: boolean
   tag_ids?: string[]
   collection_id?: string
   aspect?: string
@@ -335,6 +336,7 @@ function buildQuery(params: AssetFilterParams): string {
   if (params.kind) q.set('kind', params.kind)
   if (params.source_id) q.set('source_id', params.source_id)
   if (params.prefix) q.set('prefix', params.prefix)
+  if (params.direct) q.set('direct', '1')
   if (params.tag_ids?.length) q.set('tag_ids', params.tag_ids.join(','))
   if (params.collection_id) q.set('collection_id', params.collection_id)
   if (params.aspect) q.set('aspect', params.aspect)
@@ -411,8 +413,8 @@ export const assetsApi = {
       method: 'POST',
       body: JSON.stringify({ ids }),
     }),
-  browseSource: (id: string, prefix = '', recursive = false) =>
-    api<BrowseResult>(`/api/assets/sources/${encodeURIComponent(id)}/browse?prefix=${encodeURIComponent(prefix)}&recursive=${recursive ? '1' : '0'}`),
+  browseSource: (id: string, prefix = '') =>
+    api<BrowseResult>(`/api/assets/sources/${encodeURIComponent(id)}/browse?prefix=${encodeURIComponent(prefix)}`),
 
   listItems: (params: AssetFilterParams) =>
     api<{ items: AssetView[]; total: number }>(`/api/assets/items${buildQuery(params)}`),

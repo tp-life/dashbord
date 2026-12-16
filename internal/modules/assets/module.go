@@ -603,7 +603,8 @@ func (m *Module) handleLocalBinding(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, src)
 }
 
-// handleBrowseSource lists virtual folders (prefixes) and direct files under a prefix for OSS bucket view.
+// handleBrowseSource lists the virtual folders under a prefix. Their files come from the items list
+// (source_id + prefix + direct=1), so search, filters, sorting and paging work the same everywhere.
 func (m *Module) handleBrowseSource(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	src, err := m.st.GetAssetSource(id, true)
@@ -611,7 +612,7 @@ func (m *Module) handleBrowseSource(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, errors.New("存储源不存在"))
 		return
 	}
-	prefix := strings.TrimLeft(strings.TrimSpace(r.URL.Query().Get("prefix")), "/")
+	prefix := strings.TrimLeft(r.URL.Query().Get("prefix"), "/")
 	if prefix != "" && !strings.HasSuffix(prefix, "/") {
 		prefix += "/"
 	}
@@ -645,31 +646,9 @@ func (m *Module) handleBrowseSource(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(folders, func(i, j int) bool { return folders[i].Name < folders[j].Name })
 
-	// Also fetch direct items at this prefix level (or all under prefix if recursive=1).
-	recursive := r.URL.Query().Get("recursive") == "1"
-	items, _, err := m.st.ListAssets(store.AssetQuery{
-		SourceID: src.ID,
-		Prefix:   prefix,
-		Limit:    200,
-	})
-	if err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	filtered := items
-	if !recursive {
-		filtered = make([]store.Asset, 0, len(items))
-		for _, it := range items {
-			rest := strings.TrimPrefix(it.ObjectKey, prefix)
-			if !strings.Contains(rest, "/") {
-				filtered = append(filtered, it)
-			}
-		}
-	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"prefix":  prefix,
 		"folders": folders,
-		"items":   m.decorateAssets(filtered),
 	})
 }
 
@@ -700,6 +679,7 @@ func (m *Module) handleListItems(w http.ResponseWriter, r *http.Request) {
 		Kind:         q.Get("kind"),
 		SourceID:     q.Get("source_id"),
 		Prefix:       q.Get("prefix"),
+		DirectOnly:   q.Get("direct") == "1",
 		TagIDs:       tagIDs,
 		CollectionID: q.Get("collection_id"),
 		AspectRatio:  q.Get("aspect"),
@@ -713,7 +693,7 @@ func (m *Module) handleListItems(w http.ResponseWriter, r *http.Request) {
 		Favorite:     q.Get("favorite") == "1" || q.Get("favorite") == "true",
 		Trashed:      q.Get("trashed") == "1" || q.Get("trashed") == "true",
 		Sort:         q.Get("sort"),
-		Limit:        limit,
+		Limit:        max(limit, 0), // only internal callers may ask for everything
 		Offset:       offset,
 	})
 	if err != nil {
@@ -1389,7 +1369,7 @@ func (m *Module) handleCollectionRemoveItems(w http.ResponseWriter, r *http.Requ
 
 func (m *Module) handleCollectionCredits(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	items, _, err := m.st.ListAssets(store.AssetQuery{CollectionID: id, Limit: 200})
+	items, _, err := m.st.ListAssets(store.AssetQuery{CollectionID: id, Limit: store.AllAssets})
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return

@@ -246,7 +246,8 @@ type AssetQuery struct {
 	Q            string
 	Kind         string
 	SourceID     string
-	Prefix       string
+	Prefix       string // literal, case-sensitive start of the object key
+	DirectOnly   bool   // only files directly under Prefix, not in its subfolders
 	TagIDs       []string
 	CollectionID string
 	AspectRatio  string
@@ -260,9 +261,16 @@ type AssetQuery struct {
 	Favorite     bool
 	Trashed      bool
 	Sort         string // created_desc | updated_desc | size_desc | duration_desc | rating_desc | title_asc
-	Limit        int
+	Limit        int    // 0 = 60 per page, capped at AssetPageMax; AllAssets = no limit
 	Offset       int
 }
+
+const (
+	// AllAssets as AssetQuery.Limit returns every match, for exports and other whole-set work.
+	AllAssets = -1
+	// AssetPageMax is the largest page one query returns.
+	AssetPageMax = 500
+)
 
 // AssetCounts summarizes sidebar counts.
 type AssetCounts struct {
@@ -1870,8 +1878,12 @@ func (s *Store) BatchUpdateAssets(ids []string, action string, tagIDs []string, 
 
 // ListAssets queries assets with multi-dimensional filters, FTS5 search, and pagination.
 func (s *Store) ListAssets(q AssetQuery) ([]Asset, int, error) {
-	if q.Limit <= 0 || q.Limit > 200 {
+	switch {
+	case q.Limit < 0: // AllAssets; SQLite also reads a negative LIMIT as "no limit"
+	case q.Limit == 0:
 		q.Limit = 60
+	case q.Limit > AssetPageMax:
+		q.Limit = AssetPageMax
 	}
 	if q.Offset < 0 {
 		q.Offset = 0
@@ -1892,9 +1904,15 @@ func (s *Store) ListAssets(q AssetQuery) ([]Asset, int, error) {
 		where = append(where, `a.source_id = ?`)
 		args = append(args, q.SourceID)
 	}
-	if p := strings.TrimLeft(strings.TrimSpace(strings.ReplaceAll(q.Prefix, "\\", "/")), "/"); p != "" {
-		where = append(where, `a.object_key LIKE ?`)
-		args = append(args, p+"%")
+	prefix := strings.TrimLeft(strings.ReplaceAll(q.Prefix, "\\", "/"), "/")
+	if prefix != "" {
+		// Compared literally: LIKE would treat "_" and "%" in folder names as wildcards and ignore case.
+		where = append(where, `substr(a.object_key, 1, length(?)) = ?`)
+		args = append(args, prefix, prefix)
+	}
+	if q.DirectOnly {
+		where = append(where, `instr(substr(a.object_key, length(?) + 1), '/') = 0`)
+		args = append(args, prefix)
 	}
 	if q.AspectRatio != "" {
 		where = append(where, `a.aspect_ratio = ?`)
@@ -1936,15 +1954,19 @@ func (s *Store) ListAssets(q AssetQuery) ([]Asset, int, error) {
 	}
 	if needle := strings.TrimSpace(q.Q); needle != "" {
 		// Combine FTS5 match + LIKE fallback for CJK substrings (unicode61 tokenizes words, not arbitrary substrings).
-		like := "%" + needle + "%"
-		ftsExpr := buildFTSQuery(needle)
-		if ftsExpr != "" {
-			where = append(where, `(a.id IN (SELECT asset_id FROM assets_fts WHERE assets_fts MATCH ?) OR a.title LIKE ? OR a.filename LIKE ? OR a.note LIKE ? OR a.object_key LIKE ? OR EXISTS (SELECT 1 FROM asset_markers m WHERE m.asset_id = a.id AND (m.label LIKE ? OR m.note LIKE ?)))`)
-			args = append(args, ftsExpr, like, like, like, like, like, like)
-		} else {
-			where = append(where, `(a.title LIKE ? OR a.filename LIKE ? OR a.note LIKE ? OR a.object_key LIKE ?)`)
-			args = append(args, like, like, like, like)
+		like := likeArg(needle)
+		conds := []string{}
+		if ftsExpr := buildFTSQuery(needle); ftsExpr != "" {
+			conds = append(conds, `a.id IN (SELECT asset_id FROM assets_fts WHERE assets_fts MATCH ?)`)
+			args = append(args, ftsExpr)
 		}
+		for _, col := range []string{"title", "filename", "note", "object_key"} {
+			conds = append(conds, `a.`+col+` LIKE ? ESCAPE '\'`)
+			args = append(args, like)
+		}
+		conds = append(conds, `EXISTS (SELECT 1 FROM asset_markers m WHERE m.asset_id = a.id AND (m.label LIKE ? ESCAPE '\' OR m.note LIKE ? ESCAPE '\'))`)
+		args = append(args, like, like)
+		where = append(where, `(`+strings.Join(conds, " OR ")+`)`)
 	}
 
 	whereSQL := ""
@@ -1952,69 +1974,105 @@ func (s *Store) ListAssets(q AssetQuery) ([]Asset, int, error) {
 		whereSQL = " WHERE " + strings.Join(where, " AND ")
 	}
 
-	var total int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM assets a`+whereSQL, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-
+	// Every order ends in the unique ID, so paging never repeats or skips an item.
 	orderBy := `a.created_at DESC, a.id ASC`
 	switch q.Sort {
 	case "updated_desc":
 		orderBy = `a.updated_at DESC, a.id ASC`
 	case "size_desc":
-		orderBy = `a.size_bytes DESC, a.created_at DESC`
+		orderBy = `a.size_bytes DESC, a.created_at DESC, a.id ASC`
 	case "duration_desc":
-		orderBy = `a.duration_ms DESC, a.created_at DESC`
+		orderBy = `a.duration_ms DESC, a.created_at DESC, a.id ASC`
 	case "rating_desc":
-		orderBy = `a.rating DESC, a.created_at DESC`
+		orderBy = `a.rating DESC, a.created_at DESC, a.id ASC`
 	case "title_asc":
 		orderBy = `a.title COLLATE NOCASE ASC, a.id ASC`
 	}
 
-	// Color filter (approximate RGB distance in Go when specified, since hex color matching isn't exact).
-	fetchLimit := q.Limit
-	fetchOffset := q.Offset
-	colorFilter := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(q.Color)), "#")
-	if len(colorFilter) == 6 {
-		fetchLimit = 500
-		fetchOffset = 0
+	fromSQL := ` FROM assets a` + whereSQL
+	orderSQL := ` ORDER BY ` + orderBy
+	if color := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(q.Color)), "#"); len(color) == 6 {
+		return s.listAssetsNearColor(q, "#"+color, fromSQL+orderSQL, args)
 	}
 
-	querySQL := `SELECT ` + prefixedCols("a", assetSelectCols) + ` FROM assets a` + whereSQL + ` ORDER BY ` + orderBy + ` LIMIT ? OFFSET ?`
-	qArgs := append(append([]any{}, args...), fetchLimit, fetchOffset)
-	rows, err := s.db.Query(querySQL, qArgs...)
-	if err != nil {
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*)`+fromSQL, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	out, err := s.queryAssets(fromSQL+orderSQL+` LIMIT ? OFFSET ?`, append(append([]any{}, args...), q.Limit, q.Offset))
+	return out, total, err
+}
 
+// queryAssets loads full assets, with tags and other relations, for a "FROM assets a ..." clause.
+func (s *Store) queryAssets(fromSQL string, args []any) ([]Asset, error) {
+	rows, err := s.db.Query(`SELECT `+prefixedCols("a", assetSelectCols)+fromSQL, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	out := []Asset{}
 	for rows.Next() {
 		a, err := s.scanAssetRow(rows)
 		if err != nil {
-			return nil, 0, err
-		}
-		if len(colorFilter) == 6 && !hexColorNear(a.DominantColor, "#"+colorFilter, 72) {
-			continue
+			return nil, err
 		}
 		out = append(out, a)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for i := 0; i < len(out); i += AssetPageMax {
+		s.hydrateAssets(out[i:min(i+AssetPageMax, len(out))])
+	}
+	return out, nil
+}
+
+// listAssetsNearColor pages through the assets whose dominant colour is close to color. Distance is
+// computed here rather than in SQL, so it first reads only ID and colour of every candidate and then
+// loads the requested page.
+func (s *Store) listAssetsNearColor(q AssetQuery, color, orderedFrom string, args []any) ([]Asset, int, error) {
+	rows, err := s.db.Query(`SELECT a.id, a.dominant_color`+orderedFrom, args...)
+	if err != nil {
 		return nil, 0, err
 	}
-	if len(colorFilter) == 6 {
-		total = len(out)
-		if q.Offset >= len(out) {
-			out = []Asset{}
-		} else {
-			end := q.Offset + q.Limit
-			if end > len(out) {
-				end = len(out)
-			}
-			out = out[q.Offset:end]
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id, c string
+		if err := rows.Scan(&id, &c); err != nil {
+			return nil, 0, err
+		}
+		if hexColorNear(c, color, 72) {
+			ids = append(ids, id)
 		}
 	}
-	s.hydrateAssets(out)
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	rows.Close()
+
+	total := len(ids)
+	ids = ids[min(q.Offset, total):]
+	if q.Limit >= 0 {
+		ids = ids[:min(q.Limit, len(ids))]
+	}
+	out := make([]Asset, 0, len(ids))
+	for len(ids) > 0 {
+		chunk := ids[:min(AssetPageMax, len(ids))]
+		ids = ids[len(chunk):]
+		pos := make(map[string]int, len(chunk))
+		idArgs := make([]any, len(chunk))
+		for i, id := range chunk {
+			pos[id], idArgs[i] = i, id
+		}
+		page, err := s.queryAssets(` FROM assets a WHERE a.id IN (`+placeholders(len(chunk))+`)`, idArgs)
+		if err != nil {
+			return nil, 0, err
+		}
+		sort.Slice(page, func(i, j int) bool { return pos[page[i].ID] < pos[page[j].ID] })
+		out = append(out, page...)
+	}
 	return out, total, nil
 }
 
