@@ -260,6 +260,7 @@ type AssetQuery struct {
 	Untagged     bool
 	Favorite     bool
 	Trashed      bool
+	Missing      bool   // the last scan on this device did not find the file
 	Sort         string // created_desc | updated_desc | size_desc | duration_desc | rating_desc | title_asc
 	Limit        int    // 0 = 60 per page, capped at AssetPageMax; AllAssets = no limit
 	Offset       int
@@ -278,6 +279,7 @@ type AssetCounts struct {
 	Favorite int            `json:"favorite"`
 	Untagged int            `json:"untagged"`
 	Trashed  int            `json:"trashed"`
+	Missing  int            `json:"missing"` // as seen by this device, never synced
 	ByKind   map[string]int `json:"by_kind"`
 }
 
@@ -1941,6 +1943,9 @@ func (s *Store) ListAssets(q AssetQuery) ([]Asset, int, error) {
 	if q.Favorite {
 		where = append(where, `a.favorite = 1`)
 	}
+	if q.Missing {
+		where = append(where, `EXISTS (SELECT 1 FROM asset_local_status ls WHERE ls.asset_id = a.id AND ls.remote_missing = 1)`)
+	}
 	if q.Untagged {
 		where = append(where, `NOT EXISTS (SELECT 1 FROM asset_item_tags t WHERE t.asset_id = a.id)`)
 	}
@@ -2028,6 +2033,11 @@ func (s *Store) queryAssets(fromSQL string, args []any) ([]Asset, error) {
 	return out, nil
 }
 
+// ListAssetsByObjectKey returns the assets of every source stored under one path, trash included.
+func (s *Store) ListAssetsByObjectKey(key string) ([]Asset, error) {
+	return s.queryAssets(` FROM assets a WHERE a.object_key = ? ORDER BY a.id ASC`, []any{key})
+}
+
 // listAssetsNearColor pages through the assets whose dominant colour is close to color. Distance is
 // computed here rather than in SQL, so it first reads only ID and colour of every candidate and then
 // loads the requested page.
@@ -2085,6 +2095,7 @@ func (s *Store) GetAssetCounts() (AssetCounts, error) {
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM assets WHERE trashed_at IS NULL AND favorite = 1`).Scan(&c.Favorite)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM assets a WHERE a.trashed_at IS NULL AND NOT EXISTS (SELECT 1 FROM asset_item_tags t WHERE t.asset_id = a.id)`).Scan(&c.Untagged)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM assets WHERE trashed_at IS NOT NULL`).Scan(&c.Trashed)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM assets a JOIN asset_local_status ls ON ls.asset_id = a.id WHERE a.trashed_at IS NULL AND ls.remote_missing = 1`).Scan(&c.Missing)
 	if rows, err := s.db.Query(`SELECT kind, COUNT(*) FROM assets WHERE trashed_at IS NULL GROUP BY kind`); err == nil {
 		for rows.Next() {
 			var k string

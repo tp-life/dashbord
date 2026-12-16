@@ -157,6 +157,8 @@ export interface AssetCounts {
   favorite: number
   untagged: number
   trashed: number
+  /** Files the last scan on this device did not find. */
+  missing: number
   by_kind: Record<AssetKind, number>
 }
 
@@ -246,6 +248,7 @@ export interface AssetFilterParams {
   untagged?: boolean
   favorite?: boolean
   trashed?: boolean
+  missing?: boolean
   sort?: string
   limit?: number
   offset?: number
@@ -349,6 +352,7 @@ function buildQuery(params: AssetFilterParams): string {
   if (params.untagged) q.set('untagged', '1')
   if (params.favorite) q.set('favorite', '1')
   if (params.trashed) q.set('trashed', '1')
+  if (params.missing) q.set('missing', '1')
   if (params.sort) q.set('sort', params.sort)
   if (params.limit) q.set('limit', String(params.limit))
   if (params.offset) q.set('offset', String(params.offset))
@@ -439,7 +443,10 @@ export const assetsApi = {
     license_type?: string
     target_source_id?: string
     target_prefix?: string
-  }) => api<{ affected: number; failed?: AssetItemFailure[] }>('/api/assets/items/batch', { method: 'POST', body: JSON.stringify(body) }),
+    delete_remote?: boolean
+    /** delete: skip anything that is not (or no longer) in the trash / missing. */
+    only?: 'trashed' | 'missing'
+  }) => api<{ affected: number; failed?: AssetItemFailure[]; remote_deleted?: number; kept_files?: number }>('/api/assets/items/batch', { method: 'POST', body: JSON.stringify(body) }),
   playURL: (id: string, opts?: { expires_seconds?: number; download?: boolean }) =>
     api<{ url: string; public_url?: string; expires_in?: number; kind: string }>(`/api/assets/items/${encodeURIComponent(id)}/play-url`, {
       method: 'POST',

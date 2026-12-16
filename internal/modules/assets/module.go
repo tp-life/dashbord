@@ -692,6 +692,7 @@ func (m *Module) handleListItems(w http.ResponseWriter, r *http.Request) {
 		Untagged:     q.Get("untagged") == "1" || q.Get("untagged") == "true",
 		Favorite:     q.Get("favorite") == "1" || q.Get("favorite") == "true",
 		Trashed:      q.Get("trashed") == "1" || q.Get("trashed") == "true",
+		Missing:      q.Get("missing") == "1",
 		Sort:         q.Get("sort"),
 		Limit:        max(limit, 0), // only internal callers may ask for everything
 		Offset:       offset,
@@ -777,25 +778,16 @@ func (m *Module) handleDeleteItem(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusBadRequest, errors.New("无法加载所属存储源，取消远端删除"))
 			return
 		}
-		if src.Kind != store.AssetSourceS3 {
-			httpx.WriteErr(w, http.StatusForbidden, errors.New("为防止误删原片，本机目录素材不支持从界面删除磁盘原文件（仅支持移出索引）"))
+		if err := remoteDeleteBlocked(src, a.ObjectKey); err != nil {
+			httpx.WriteErr(w, http.StatusForbidden, err)
 			return
 		}
-		if src.ReadOnly {
-			httpx.WriteErr(w, http.StatusForbidden, errors.New("该存储源已设为只读，禁止删除远端 OSS 原文件"))
-			return
-		}
-		if !src.AllowsKey(a.ObjectKey) {
-			httpx.WriteErr(w, http.StatusForbidden, errors.New("对象路径不在白名单内，拒绝删除远端文件"))
-			return
-		}
-		cli, err := s3ClientFromSource(src)
-		if err != nil {
-			httpx.WriteErr(w, http.StatusBadRequest, err)
-			return
-		}
-		if err := cli.Delete(r.Context(), a.ObjectKey); err != nil {
-			httpx.WriteErr(w, http.StatusBadGateway, err)
+		if err := m.deleteStoredObject(r.Context(), a, src); err != nil {
+			code := http.StatusBadGateway
+			if errors.Is(err, errSharedObject) {
+				code = http.StatusConflict
+			}
+			httpx.WriteErr(w, code, err)
 			return
 		}
 	}
@@ -828,15 +820,29 @@ func (m *Module) handleRestoreItem(w http.ResponseWriter, r *http.Request) {
 func (m *Module) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		IDs            []string `json:"ids"`
-		Action         string   `json:"action"` // add_tags | remove_tags | add_collection | remove_collection | set_license | favorite | unfavorite | trash | restore | probe | copy_to_source
+		Action         string   `json:"action"` // add_tags | remove_tags | add_collection | remove_collection | set_license | favorite | unfavorite | trash | restore | delete | probe | copy_to_source
 		TagIDs         []string `json:"tag_ids"`
 		CollectionID   string   `json:"collection_id"`
 		LicenseType    string   `json:"license_type"`
 		TargetSourceID string   `json:"target_source_id"`
 		TargetPrefix   string   `json:"target_prefix"`
+		DeleteRemote   bool     `json:"delete_remote"` // delete: also delete the stored files
+		Only           string   `json:"only"`          // delete: "trashed" or "missing" skips anything else
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Action == "delete" {
+		res, err := m.purgeAssets(r.Context(), req.IDs, req.DeleteRemote, req.Only)
+		if res.Affected > 0 || len(res.Failed) > 0 { // a failure can have cleared a missing flag
+			m.changed(fmt.Sprintf("彻底删除 %d 项素材", res.Affected))
+		}
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, res)
 		return
 	}
 	if req.Action == "probe" {

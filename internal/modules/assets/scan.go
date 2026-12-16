@@ -84,6 +84,8 @@ type scanRun struct {
 	// said about what is inside, so it is never reported missing.
 	unreadable []string
 	sum        scanSummary
+	// flagged: a file went missing or came back, which the missing-files view shows.
+	flagged bool
 }
 
 // scanSource compares a source with the index. prefix limits an S3 scan to one folder; only full scans
@@ -125,7 +127,7 @@ func (m *Module) scanSource(ctx context.Context, src store.AssetSource, prefix s
 	}
 	raw, _ := json.Marshal(run.sum)
 	_ = m.st.RecordAssetScanTime(src.ID, string(raw))
-	if run.sum.Added > 0 || run.sum.Updated > 0 {
+	if run.sum.Added > 0 || run.sum.Updated > 0 || run.flagged {
 		m.changed(fmt.Sprintf("扫描「%s」新增 %d 更新 %d", src.Name, run.sum.Added, run.sum.Updated))
 	}
 	return run.sum, nil
@@ -140,6 +142,7 @@ func (run *scanRun) markMissing() {
 		run.sum.Missing++
 		if !e.Missing {
 			_ = run.m.st.SetAssetRemoteMissing(e.ID, true)
+			run.flagged = true
 		}
 	}
 }
@@ -158,6 +161,7 @@ func (run *scanRun) unchanged(e store.AssetScanEntry) {
 	run.sum.Skipped++
 	if e.Missing {
 		_ = run.m.st.SetAssetRemoteMissing(e.ID, false)
+		run.flagged = true
 	}
 }
 

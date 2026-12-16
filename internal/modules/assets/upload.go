@@ -33,7 +33,7 @@ const (
 )
 
 var (
-	prefixSanitizeRe = regexp.MustCompile(`[^A-Za-z0-9/_.\-{}]+`)
+	prefixSanitizeRe = regexp.MustCompile(`[\x00-\x1f\x7f]+`)
 	fileSafeRe       = regexp.MustCompile(`[^\p{L}\p{N}._\- ]+`)
 )
 
@@ -53,7 +53,7 @@ type multipartSession struct {
 }
 
 func expandUploadPrefix(tpl string, now time.Time) string {
-	p := prefixSanitizeRe.ReplaceAllString(strings.TrimSpace(tpl), "")
+	p := prefixSanitizeRe.ReplaceAllString(strings.ReplaceAll(strings.TrimSpace(tpl), "\\", "/"), "")
 	p = strings.NewReplacer(
 		"{yyyy}", now.Format("2006"),
 		"{mm}", now.Format("01"),

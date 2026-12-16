@@ -3,11 +3,11 @@ import {
   BarChart3,
   BookmarkCheck,
   Check,
-  CheckSquare,
   ChevronRight,
   Cloud,
   Copy,
   File as FileIcon,
+  FileWarning,
   Film,
   Folder,
   FolderOpen,
@@ -27,9 +27,7 @@ import {
   Search,
   Settings,
   SlidersHorizontal,
-  Sparkles,
   Star,
-  Tag as TagIcon,
   Trash2,
   Upload,
   Wand2,
@@ -42,6 +40,7 @@ import { useShell } from '../../shell/context'
 import { useLiveEvent } from '../../shell/live'
 import { LOCATION_EVENT } from '../../shell/hash'
 import { useAudioPlayer } from '../../shell/audio'
+import { ConfirmModal, type ConfirmState } from '../../components/ConfirmModal'
 import { useDebounced } from '../../hooks/useDebounced'
 import { useEscape } from '../../hooks/useEscape'
 import { copyText, COPY_FAILED } from '../../ui/clipboard'
@@ -69,6 +68,7 @@ import {
   type AssetTagGroup,
   type AssetView,
 } from './api'
+import { BatchBar } from './BatchBar'
 import { DetailDrawer } from './DetailDrawer'
 import { ExportCollectionModal } from './ExportCollectionModal'
 import { ImageLightbox, isTypingTarget } from './ImageLightbox'
@@ -76,6 +76,7 @@ import { ImageStudioModal, loadStudioEnabled, saveStudioEnabled } from './ImageS
 import { InsightsModal } from './InsightsModal'
 import { SourceModal } from './SourceModal'
 import { LoadMore } from './LoadMore'
+import { batchProblems, useBatchRunner } from './useBatchRunner'
 import { useAssetFolders, useAssetList, useAssetSelection, type AssetListQuery } from './useAssetList'
 
 type NavMode = 'logic' | 'storage'
@@ -84,9 +85,13 @@ type LogicView =
   | 'favorite'
   | 'untagged'
   | 'trashed'
+  | 'missing'
   | `kind:${AssetKind}`
   | `collection:${string}`
   | `filter:${string}`
+
+const sampleTitles = (titles: string[], total: number) =>
+  total > 5 ? [...titles.slice(0, 5), `…等共 ${total} 项`] : titles
 
 /** Shift- or Ctrl/Cmd-click selects instead of opening. */
 const isSelectClick = (e: React.MouseEvent) => e.shiftKey || e.ctrlKey || e.metaKey
@@ -403,9 +408,8 @@ export function AssetsModule({ active }: { active: boolean }) {
   const [insightsOpen, setInsightsOpen] = useState(false)
   const [studioEnabled, setStudioEnabled] = useState<boolean>(() => loadStudioEnabled())
   const [studioFiles, setStudioFiles] = useState<File[] | null>(null)
-  const [batchAiBusy, setBatchAiBusy] = useState(false)
-  const [batchTagOpen, setBatchTagOpen] = useState(false)
-  const [batchTagPick, setBatchTagPick] = useState<string[]>([])
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
+  const runner = useBatchRunner()
 
   const tagsById = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
   const writableSources = useMemo(() => sources.filter((s) => !s.read_only), [sources])
@@ -461,6 +465,7 @@ export function AssetsModule({ active }: { active: boolean }) {
     if (logicView === 'favorite') params.favorite = true
     else if (logicView === 'untagged') params.untagged = true
     else if (logicView === 'trashed') params.trashed = true
+    else if (logicView === 'missing') params.missing = true
     else if (logicView.startsWith('kind:')) params.kind = logicView.slice(5)
     else if (logicView.startsWith('collection:')) params.collection_id = logicView.slice(11)
     else if (logicView.startsWith('filter:')) {
@@ -617,27 +622,6 @@ export function AssetsModule({ active }: { active: boolean }) {
     [studioEnabled, handleUploadFiles],
   )
 
-  const handleBatchAITag = async () => {
-    const ids = selection.ids
-    if (ids.length === 0) return
-    if (ids.length > 20) {
-      notify('单次批量 AI 识别最多支持 20 项，请缩小勾选范围', true)
-      return
-    }
-    setBatchAiBusy(true)
-    try {
-      const res = await assetsApi.batchAITag(ids, true)
-      notify(`AI 批量打标完成：成功 ${res.succeeded}/${res.total} 项`)
-      selection.clear()
-      void loadMeta()
-      loadItems()
-    } catch (e) {
-      notify(e instanceof Error ? e.message : String(e), true)
-    } finally {
-      setBatchAiBusy(false)
-    }
-  }
-
   // Global paste image upload when module is active
   useEffect(() => {
     if (!active) return
@@ -716,16 +700,73 @@ export function AssetsModule({ active }: { active: boolean }) {
     }
   }, [loadItems, loadMeta])
 
-  const handleBatch = async (action: string, extra?: { tag_ids?: string[]; collection_id?: string; license_type?: string }) => {
-    const ids = selection.ids
-    if (ids.length === 0) return
+  /** Deletes for good what the trash or the missing-files view shows; anything that left it meanwhile stays. */
+  const purge = async (only: 'trashed' | 'missing', ids: string[], deleteRemote: boolean) => {
+    const r = await runner.run(only === 'trashed' ? '彻底删除' : '移出缺失素材', ids, 20, (chunk) =>
+      assetsApi.batchItems({ ids: chunk, action: 'delete', only, delete_remote: deleteRemote }),
+    )
+    if (!r) return
+    const files = deleteRemote ? `（删除 OSS 原文件 ${r.remoteDeleted} 个${r.keptFiles ? `，保留 ${r.keptFiles} 个` : ''}）` : ''
+    notify(`已移出素材库 ${r.affected} 项${files}${batchProblems(r)}`, r.failed.length > 0 || r.error !== '')
+    selection.clear()
+    void loadMeta()
+    loadItems()
+  }
+
+  const confirmPurge = (only: 'trashed' | 'missing', ids: string[], opts: { title: string; samples?: string[]; sourceIds: string[] }) => {
+    const withRemote = only === 'trashed' && sources.some((s) => opts.sourceIds.includes(s.id) && s.kind === 's3' && !s.read_only)
+    setConfirmState({
+      title: opts.title,
+      description:
+        only === 'trashed'
+          ? `${ids.length} 项素材会永久移出素材库，标签、备注、打点和素材集关系一并删除，并同步到其他设备。存储源里的原文件默认保留，以后扫描会跳过。`
+          : `${ids.length} 项素材会永久移出素材库，标签、备注和打点一并删除，并同步到其他设备。「缺失」只代表本机上次扫描的结果；执行前会再核对一次，文件还在或存储源不可访问的会跳过。`,
+      impactTitle: '包括',
+      impactItems: opts.samples,
+      options: withRemote
+        ? [
+            {
+              id: 'remote',
+              label: '同时删除 OSS 里的原文件（不可恢复）',
+              hint: '本机目录和只读存储源的原文件不会删除；文件仍被其他素材使用的，会留在回收站并列出原因。',
+              danger: true,
+            },
+          ]
+        : undefined,
+      confirmLabel: only === 'trashed' ? '彻底删除' : '移出素材库',
+      danger: true,
+      scene: withRemote ? 'assets_delete_remote' : undefined,
+      // Progress shows above the list, so the dialog does not wait for it.
+      onConfirm: (checked) => void purge(only, ids, withRemote && Boolean(checked.remote)),
+    })
+  }
+
+  const purgePicked = (picked: AssetView[]) =>
+    confirmPurge(
+      logicView === 'trashed' ? 'trashed' : 'missing',
+      picked.map((it) => it.id),
+      {
+        title: logicView === 'trashed' ? `彻底删除 ${picked.length} 项素材` : `移出 ${picked.length} 项缺失素材`,
+        samples: sampleTitles(picked.map((it) => it.title), picked.length),
+        sourceIds: picked.map((it) => it.source_id),
+      },
+    )
+
+  const emptyTrash = async () => {
     try {
-      const res = await assetsApi.batchItems({ ids, action, ...extra })
-      notify(`批量操作已完成（影响 ${res.affected} 项）`)
-      selection.clear()
-      setBatchTagOpen(false)
-      void loadMeta()
-      loadItems()
+      // The whole trash, whatever the search box and filters currently show.
+      const all: AssetView[] = []
+      for (;;) {
+        const res = await assetsApi.listItems({ trashed: true, limit: 500, offset: all.length })
+        all.push(...res.items)
+        if (res.items.length === 0 || all.length >= res.total) break
+      }
+      if (all.length === 0) return
+      confirmPurge(
+        'trashed',
+        all.map((it) => it.id),
+        { title: '清空素材回收站', samples: sampleTitles(all.map((it) => it.title), all.length), sourceIds: all.map((it) => it.source_id) },
+      )
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), true)
     }
@@ -983,7 +1024,22 @@ export function AssetsModule({ active }: { active: boolean }) {
             ))}
           </div>
 
-          <div className="mt-auto border-t border-hairline-soft pt-2">
+          <div className="mt-auto space-y-0.5 border-t border-hairline-soft pt-2">
+            {((counts?.missing ?? 0) > 0 || logicView === 'missing') && (
+              <button
+                type="button"
+                onClick={() => setLogicView('missing')}
+                title="上次扫描没有在存储源里找到原文件的素材"
+                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 transition ${
+                  logicView === 'missing' ? 'bg-amber-500/10 font-medium text-amber-600' : 'text-muted hover:bg-surface-strong hover:text-ink'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <FileWarning className="h-3.5 w-3.5" /> 缺失文件
+                </span>
+                <span className="text-[11px]">{counts?.missing ?? 0}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setLogicView('trashed')}
@@ -1302,6 +1358,21 @@ export function AssetsModule({ active }: { active: boolean }) {
               </div>
             )}
 
+            {navMode === 'logic' && logicView === 'trashed' && (counts?.trashed ?? 0) > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-1.5 text-xs text-muted">
+                <span>回收站里的素材可以随时还原，重新扫描也不会把它们带回素材库。</span>
+                <button type="button" className="ui-btn text-xs text-rose-500" disabled={runner.progress !== null} onClick={() => void emptyTrash()}>
+                  <Trash2 className="h-3.5 w-3.5" /> 清空回收站
+                </button>
+              </div>
+            )}
+
+            {navMode === 'logic' && logicView === 'missing' && (
+              <div className="rounded-lg bg-surface px-3 py-1.5 text-xs text-muted">
+                本机上次扫描没有找到这些文件。把文件放回原位后重新扫描，标记会自动消失，标签和备注都还在；确定不要了再移出素材库。
+              </div>
+            )}
+
             {navMode === 'storage' && selectedTagIds.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <span className="text-muted">标签筛选：</span>
@@ -1362,6 +1433,22 @@ export function AssetsModule({ active }: { active: boolean }) {
                 <div className="h-full bg-primary transition-all" style={{ width: `${uploading.pct}%` }} />
               </div>
               <span className="font-mono text-primary">{uploading.pct}%</span>
+            </div>
+          )}
+
+          {runner.progress && (
+            <div className="flex items-center gap-3 border-b border-hairline-soft bg-primary-soft/50 px-4 py-2 text-xs">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+              <span className="truncate font-medium text-ink">{runner.progress.label}</span>
+              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-strong">
+                <div className="h-full bg-primary transition-all" style={{ width: `${(runner.progress.done / runner.progress.total) * 100}%` }} />
+              </div>
+              <span className="font-mono text-primary">
+                {runner.progress.done}/{runner.progress.total}
+              </span>
+              <button type="button" className="ui-btn text-xs" disabled={runner.progress.stopping} onClick={runner.stop}>
+                {runner.progress.stopping ? '正在停止…' : '停止'}
+              </button>
             </div>
           )}
 
@@ -1557,46 +1644,22 @@ export function AssetsModule({ active }: { active: boolean }) {
             )}
           </div>
 
-          {/* Multi-select batch action bar */}
-          {selection.ids.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft bg-surface px-4 py-2 text-xs shadow-lg">
-              <div className="flex items-center gap-2">
-                <CheckSquare className="h-4 w-4 text-primary" />
-                <span className="font-medium text-ink">已选 {selection.ids.length} 项</span>
-                <button type="button" className="text-muted hover:text-ink" onClick={() => selection.clear()}>
-                  取消选择
-                </button>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button type="button" className="ui-btn text-xs" onClick={() => setBatchTagOpen(true)}>
-                  <TagIcon className="h-3.5 w-3.5" /> 批量打标
-                </button>
-                <button
-                  type="button"
-                  className="ui-btn text-xs"
-                  disabled={batchAiBusy}
-                  title="调用已配置的 AI 模型批量识别标签与画面摘要（每次最多 20 项）"
-                  onClick={() => void handleBatchAITag()}
-                >
-                  {batchAiBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-primary" />}
-                  AI 批量打标
-                </button>
-                <button type="button" className="ui-btn text-xs" onClick={() => void handleBatch('probe')}>
-                  <RefreshCw className="h-3.5 w-3.5" /> 补全元信息
-                </button>
-                <button type="button" className="ui-btn text-xs" onClick={() => void handleBatch('favorite')}>
-                  <Star className="h-3.5 w-3.5" /> 星标
-                </button>
-                <button
-                  type="button"
-                  className="ui-btn text-xs text-rose-500"
-                  onClick={() => void handleBatch(logicView === 'trashed' ? 'restore' : 'trash')}
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> {logicView === 'trashed' ? '批量还原' : '移入回收站'}
-                </button>
-              </div>
-            </div>
-          )}
+          <BatchBar
+            view={navMode === 'logic' && (logicView === 'trashed' || logicView === 'missing') ? logicView : 'normal'}
+            collectionId={navMode === 'logic' && activeCollection ? activeCollection.id : ''}
+            items={items}
+            selection={selection}
+            tags={tags}
+            collections={collections}
+            sources={sources}
+            runner={runner}
+            onPurge={purgePicked}
+            onDone={() => {
+              void loadMeta()
+              loadItems()
+            }}
+            onNotify={notify}
+          />
         </div>
 
         {/* Right Inspector Drawer */}
@@ -1611,7 +1674,6 @@ export function AssetsModule({ active }: { active: boolean }) {
             lightboxAssetId ||
               sourceModalOpen ||
               collModalOpen ||
-              batchTagOpen ||
               insightsOpen ||
               exportColl ||
               studioFiles ||
@@ -1703,44 +1765,28 @@ export function AssetsModule({ active }: { active: boolean }) {
         </div>
       </Dialog>
 
-      {/* Batch Tag Modal */}
+      <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
+
+      {/* What a batch could not handle */}
       <Dialog
-        open={batchTagOpen}
-        onClose={() => setBatchTagOpen(false)}
-        title={`批量打标签（${selection.ids.length} 项）`}
+        open={runner.failures !== null}
+        onClose={runner.dismissFailures}
+        title={`${runner.failures?.title ?? ''}：${runner.failures?.items.length ?? 0} 项没有完成`}
+        description="其余素材已处理，这些保持原样。"
         footer={
-          <div className="flex justify-end gap-2">
-            <button type="button" className="ui-btn" onClick={() => setBatchTagOpen(false)}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="ui-btn ui-btn-primary"
-              disabled={batchTagPick.length === 0}
-              onClick={() => void handleBatch('add_tags', { tag_ids: batchTagPick })}
-            >
-              应用所选标签
-            </button>
-          </div>
+          <button type="button" className="ui-btn" onClick={runner.dismissFailures}>
+            知道了
+          </button>
         }
       >
-        <div className="flex flex-wrap gap-1.5">
-          {tags.map((t) => {
-            const on = batchTagPick.includes(t.id)
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setBatchTagPick((prev) => (on ? prev.filter((x) => x !== t.id) : [...prev, t.id]))}
-                className={`rounded-full border px-2.5 py-1 text-xs ${
-                  on ? 'border-primary bg-primary text-white' : 'border-hairline-soft bg-surface text-ink'
-                }`}
-              >
-                {t.name}
-              </button>
-            )
-          })}
-        </div>
+        <ul className="divide-y divide-hairline-soft text-xs">
+          {runner.failures?.items.map((f) => (
+            <li key={f.id} className="py-2">
+              <div className="font-medium text-ink">{f.title || f.id}</div>
+              <div className="mt-0.5 break-words text-rose-500">{f.error}</div>
+            </li>
+          ))}
+        </ul>
       </Dialog>
 
       {/* Pre-Upload Image Studio Modal */}

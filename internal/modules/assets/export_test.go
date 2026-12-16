@@ -8,3 +8,5 @@ func SetCopyPartSize(n int64) func() {
 }
 
 var SanitizeUploadFilename = sanitizeUploadFilename
+
+var ExpandUploadPrefix = expandUploadPrefix
