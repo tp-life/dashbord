@@ -68,6 +68,16 @@ type Module struct {
 	navMu    sync.Mutex
 	goNav    *goIndex // navigation index of the Go repository read last
 	goNavKey string
+
+	tsMu      sync.Mutex
+	tsNav     *tsNavigator // running language server
+	tsPrint   string       // files it was started with
+	tsChecked time.Time
+	tsTimer   *time.Timer
+
+	tsInstallMu  sync.Mutex
+	tsInstalling bool
+	tsInstallErr string
 }
 
 func (m *Module) localAllowed() bool {
@@ -97,6 +107,7 @@ func (m *Module) ID() string { return "codelab" }
 
 func (m *Module) Close() error {
 	m.stop()
+	m.stopTS()
 	return nil
 }
 
@@ -534,7 +545,7 @@ func (m *Module) handleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 }
 
 // analysisVersion invalidates cached analyses whose format or symbol naming changed.
-const analysisVersion = "v2"
+const analysisVersion = "v3"
 
 // getOrRunAnalysis returns the analysis of the files as they are on disk now: the cached one is
 // used only while no Go file changed, which matters for the user's own projects.

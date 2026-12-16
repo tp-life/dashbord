@@ -93,8 +93,10 @@ export function CodeNav({
       codelabApi
         .navInfo(repoId, hit.pos)
         .then((info) => {
-          if (mine !== seq.current || !hit.el.isConnected) return
-          setCard(info.found ? { pos: hit.pos, info, rect: hit.el.getBoundingClientRect() } : null)
+          if (mine !== seq.current) return
+          // The line may have been redrawn meanwhile, when its exact colours arrived.
+          const el = hit.el.isConnected ? hit.el : rootRef.current?.querySelector(`#code-line-${hit.pos.line} [data-c="${hit.pos.col}"]`)
+          setCard(info.found && el ? { pos: hit.pos, info, rect: el.getBoundingClientRect() } : null)
         })
         .catch(() => {})
     }, delay)

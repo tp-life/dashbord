@@ -35,6 +35,7 @@ import { PeekPanel } from './PeekPanel'
 import { QuizPanel } from './QuizPanel'
 import { SearchPanel } from './SearchPanel'
 import { SymbolPanel } from './SymbolPanel'
+import { TSToolsBar, useTSTools } from './TSToolsBar'
 import { VersionDialog } from './VersionDialog'
 import {
   codelabApi,
@@ -49,8 +50,9 @@ import {
   type SymbolLookup,
 } from './api'
 
-/** Files whose identifiers can be followed. */
-const navigable = (path: string) => /\.go$/i.test(path)
+const isGo = (path: string) => /\.go$/i.test(path)
+/** Answered by the TypeScript component, once it is installed. */
+const isTS = (path: string) => /\.([mc]?[jt]s|[jt]sx)$/i.test(path)
 
 // The last opened file is remembered per device only: it is a view state, not reading progress.
 const LAST_FILE_KEY = 'dashbord:codelab-last-file'
@@ -173,7 +175,7 @@ export function RepoReader({
         }
       }
       setCanGo({ back: tr.at > 0, forward: tr.at < tr.items.length - 1 })
-      setTokens(null)
+      if (path !== curFileRef.current) setTokens(null)
       curFileRef.current = path
       saveLastFile(repoId, path)
       setCurFile(path)
@@ -187,14 +189,6 @@ export function RepoReader({
         .then((r) => {
           if (mine !== fileSeq.current) return
           setFileContent(r.content)
-          if (navigable(path)) {
-            codelabApi
-              .navTokens(repoId, path)
-              .then((t) => {
-                if (mine === fileSeq.current) setTokens(new Map(t.tokens.map((x) => [`${x.l}:${x.c}`, x.k as TokenKind])))
-              })
-              .catch(() => {}) // the colours stay approximate
-          }
           if (line) {
             window.setTimeout(() => {
               document.getElementById(`code-line-${line}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -213,12 +207,14 @@ export function RepoReader({
   useEffect(() => {
     if (!version) return
     let stale = false
-    codelabApi
+    const listed = codelabApi
       .tree(repoId)
       .then((t) => {
-        if (!stale) setTree(t.files.map((f) => f.path))
+        const paths = t.files.map((f) => f.path)
+        if (!stale) setTree(paths)
+        return paths
       })
-      .catch(() => {})
+      .catch((): string[] => [])
     codelabApi
       .getAnalysis(repoId)
       .then((a) => {
@@ -231,7 +227,15 @@ export function RepoReader({
         }
         // The open or remembered file may be outside the analysis (README, tests): reading it still works.
         const first = curFileRef.current || lastFile(repoId) || [startFile.current].find(has) || a.files[0]?.path
-        if (first) openFile(first)
+        if (first) {
+          openFile(first)
+          return
+        }
+        // Not a Go repository: start with the README.
+        void listed.then((paths) => {
+          const p = paths.find((x) => /^readme(\.\w+)?$/i.test(x)) || paths.find(isTS) || paths[0]
+          if (p && !stale && !curFileRef.current) openFile(p)
+        })
       })
       .catch(() => {})
     return () => {
@@ -240,6 +244,22 @@ export function RepoReader({
     // `start` only matters for the first load of this reader.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoId, version, openFile])
+
+  const { tools: tsTools, install: installTS } = useTSTools(isTS(curFile))
+  const navigable = isGo(curFile) || (isTS(curFile) && Boolean(tsTools?.installed))
+  useEffect(() => {
+    if (!navigable || !fileContent) return
+    let stale = false
+    codelabApi
+      .navTokens(repoId, curFile)
+      .then((t) => {
+        if (!stale) setTokens(new Map(t.tokens.map((x) => [`${x.l}:${x.c}`, x.k as TokenKind])))
+      })
+      .catch(() => {}) // the colours stay approximate
+    return () => {
+      stale = true
+    }
+  }, [repoId, curFile, fileContent, navigable])
 
   const commit = repo?.commit || ''
   const markedFiles = useMemo(() => new Set(marks.map((m) => m.file)), [marks])
@@ -376,7 +396,7 @@ export function RepoReader({
           </button>
           {analysis && (
             <span className="hidden text-[12px] text-muted md:inline">
-              {analysis.packages.length} 包 · {analysis.files.length} 文件
+              {analysis.packages.length > 0 ? `${analysis.packages.length} 包 · ${analysis.files.length} 文件` : `${tree.length} 文件`}
             </span>
           )}
         </div>
@@ -476,6 +496,8 @@ export function RepoReader({
               <SearchPanel repoId={repoId} onOpen={openFile} />
             ) : !analysis || leftTab === 'files' ? (
               <div className="px-3 py-10 text-center text-[12px] text-muted">点击右上角「重新静态分析」解析仓库结构</div>
+            ) : analysis.packages.length === 0 ? (
+              <div className="px-3 py-10 text-center text-[12px] text-muted">包图、类型和入口目前只支持 Go 仓库</div>
             ) : leftTab === 'pkgs' ? (
               analysis.packages.map((p) => (
                 <div key={p.import_path} className="space-y-1 rounded-lg border border-hairline-soft bg-canvas p-2.5">
@@ -574,6 +596,8 @@ export function RepoReader({
             )}
           </div>
 
+          {isTS(curFile) && <TSToolsBar tools={tsTools} onInstall={installTS} />}
+
           {symbolInfo && (
             <SymbolPanel repoId={repoId} info={symbolInfo} analysis={analysis} onOpen={openFile} onLookup={lookup} onClose={() => setSymbolInfo(null)} />
           )}
@@ -619,7 +643,7 @@ export function RepoReader({
                 <Markdown text={fileContent} compact={false} onRelativeLink={openRelative} />
               </div>
             ) : (
-            <CodeNav repoId={repoId} file={curFile} enabled={navigable(curFile)} onJump={jump} onReferences={setPeek} notify={notify}>
+            <CodeNav repoId={repoId} file={curFile} enabled={navigable} onJump={jump} onReferences={setPeek} notify={notify}>
             <CodeEditor
               readOnly
               language={languageOfPath(curFile)}
@@ -632,7 +656,7 @@ export function RepoReader({
                 setRange({ from: ln, to: ln })
                 setMarkDraft({ line: ln, kind: 'note', text: '' })
               }}
-              onSymbolClick={lookup}
+              onSymbolClick={isGo(curFile) ? lookup : undefined}
               className="h-full rounded-none border-0"
               minHeight={0}
             />
@@ -648,7 +672,8 @@ export function RepoReader({
             />
           )}
           <div className="shrink-0 border-t border-hairline-soft bg-surface/60 px-3 py-1.5 text-[11px] text-muted">
-            {navigable(curFile) ? `${MOD_LABEL}+点击跳到定义，在定义处点击列出引用；双击看调用链。` : ''}点击行号写笔记；选中代码后提问，只针对选中的部分。
+            {navigable ? `${MOD_LABEL}+点击跳到定义，在定义处点击列出引用。` : ''}
+            {isGo(curFile) ? '双击看调用链。' : ''}点击行号写笔记；选中代码后提问，只针对选中的部分。
           </div>
         </div>
 

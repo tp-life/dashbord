@@ -88,6 +88,8 @@ func (m *Module) navigator(ctx context.Context, rp *store.CodelabRepo, lang stri
 	switch lang {
 	case "go":
 		return m.goNavigator(rp)
+	case "typescript":
+		return m.tsNavigator(ctx, rp)
 	}
 	return nil, errors.New("这种文件不支持跳转")
 }
@@ -256,6 +258,8 @@ func utf16Col(line string, byteCol int) int {
 }
 
 func (m *Module) mountNav(r chi.Router) {
+	r.Get("/ts-tools", m.handleTSStatus)
+	r.Post("/ts-tools/install", m.handleTSInstall)
 	r.Get("/repos/{id}/nav/info", m.handleNavInfo)
 	r.Get("/repos/{id}/nav/references", m.handleNavReferences)
 	r.Get("/repos/{id}/nav/tokens", m.handleNavTokens)

@@ -176,6 +176,16 @@ export interface NavRefs {
   truncated: boolean;
 }
 
+/** The TypeScript compiler behind navigation in TypeScript, downloaded on request. */
+export interface TSTools {
+  supported: boolean;
+  reason?: string;
+  installed: boolean;
+  installing: boolean;
+  error?: string;
+  version: string;
+}
+
 const navQuery = (p: { file: string; line: number; col: number }) => `path=${encodeURIComponent(p.file)}&line=${p.line}&col=${p.col}`;
 
 export interface CodelabQA {
@@ -242,6 +252,8 @@ export const codelabApi = {
   search: (id: string, q: string) =>
     api.get<{ items: CodeSearchHit[]; truncated: boolean }>(`/codelab/repos/${encodeURIComponent(id)}/search?q=${encodeURIComponent(q)}`),
 
+  tsTools: () => api.get<TSTools>('/codelab/ts-tools'),
+  installTSTools: () => api.post<TSTools>('/codelab/ts-tools/install'),
   navInfo: (id: string, p: { file: string; line: number; col: number }) => api.get<NavInfo>(`/codelab/repos/${encodeURIComponent(id)}/nav/info?${navQuery(p)}`),
   navReferences: (id: string, p: { file: string; line: number; col: number }) =>
     api.get<NavRefs>(`/codelab/repos/${encodeURIComponent(id)}/nav/references?${navQuery(p)}`),

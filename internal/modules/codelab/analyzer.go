@@ -196,7 +196,7 @@ func AnalyzeRepo(repoDir, subdir string) (*AnalysisResult, error) {
 	// Group .go files by directory
 	dirFiles := map[string][]string{}
 	dirHasTests := map[string]bool{}
-	var allRelFiles []FileNode
+	allRelFiles := []FileNode{} // never null: the reader also opens repositories without Go
 
 	err = filepath.WalkDir(scanRoot, func(path string, d os.DirEntry, werr error) error {
 		if werr != nil {
