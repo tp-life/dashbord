@@ -37,6 +37,8 @@ export interface CollectItem {
   archived: boolean
   tag_ids: string[]
   has_snapshot: boolean
+  /** Result of this device's last link check; absent when reachable or never checked. */
+  link_status?: 'dead' | 'unknown'
   file?: CollectBlob
   note_links?: CollectNoteLink[]
   created_at: string
@@ -60,6 +62,11 @@ export interface CollectCounts {
   trash: number
   kinds: Record<string, number>
   sources: Record<string, number>
+}
+
+export interface CollectLinkCheck {
+  state: { running: boolean; total: number; done: number; cancelled: boolean }
+  summary: { dead: number; unknown: number; ok: number; checked_at?: string }
 }
 
 export interface CollectImportResult {
@@ -119,6 +126,8 @@ export interface CollectFilter {
   source?: string
   q?: string
   archived?: '' | 'only' | 'all'
+  link?: 'dead' | 'unknown'
+  no_snapshot?: boolean
   pinned?: boolean
   sort?: 'created' | 'updated' | 'title'
   cursor?: string
@@ -240,6 +249,8 @@ function qs(f: CollectFilter): string {
   if (f.q) p.set('q', f.q)
   if (f.archived) p.set('archived', f.archived)
   if (f.pinned) p.set('pinned', '1')
+  if (f.link) p.set('link', f.link)
+  if (f.no_snapshot) p.set('no_snapshot', '1')
   if (f.sort) p.set('sort', f.sort)
   if (f.cursor) p.set('cursor', f.cursor)
   if (f.limit) p.set('limit', String(f.limit))
@@ -261,6 +272,9 @@ export const collectApi = {
   restore: (id: string) => api<CollectItem>(`/api/collect/items/${encodeURIComponent(id)}/restore`, { method: 'POST' }),
   trash: (f: { q?: string; cursor?: string }) => api<{ items: CollectItem[]; next: string; retention_days: number }>(`/api/collect/trash${qs(f)}`),
   purge: (id: string) => api(`/api/collect/trash/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  linkCheck: () => api<CollectLinkCheck>('/api/collect/link-check'),
+  startLinkCheck: () => api<CollectLinkCheck>('/api/collect/link-check', { method: 'POST' }),
+  cancelLinkCheck: () => api<CollectLinkCheck>('/api/collect/link-check', { method: 'DELETE' }),
   /** Reads a browser bookmark file; preview only counts. */
   importBookmarks: (file: File, o: { preview?: boolean; folders?: boolean }) =>
     api<{ result: CollectImportResult; folders: { name: string; count: number }[] }>(`/api/collect/import?preview=${o.preview ? 1 : 0}&folders=${o.folders ? 1 : 0}`, {

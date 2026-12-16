@@ -330,3 +330,64 @@ func TestCollectTrash(t *testing.T) {
 		t.Fatal("expired item kept")
 	}
 }
+
+func TestCollectSnapshotSearchAndFilters(t *testing.T) {
+	st := openTestStore(t)
+	mk := func(u, title string) string {
+		it, _, err := st.CreateCollectItem(store.CollectItemInput{Kind: "link", URL: u, Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return it.ID
+	}
+	a, b := mk("https://s.dev/a", "第一篇"), mk("https://s.dev/b", "第二篇")
+	count := func(f store.CollectFilter) int {
+		t.Helper()
+		res, _, err := st.ListCollectItems(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(res)
+	}
+	if err := st.SaveCollectSnapshot(a, "<h1>分布式</h1><p>Con<b>sensus</b> 与共识算法</p><script>secretword</script>"); err != nil {
+		t.Fatal(err)
+	}
+	for q, want := range map[string]int{
+		"consensus": 1, "共识": 1, "共识算法": 1, "第一篇 consensus": 1, "第二篇 consensus": 0, "secretword": 0, "分布式Con": 0,
+	} {
+		if n := count(store.CollectFilter{Q: q}); n != want {
+			t.Errorf("%s: %d want %d", q, n, want)
+		}
+	}
+	// Re-saving replaces the old text; removing the snapshot removes it.
+	_ = st.SaveCollectSnapshot(a, "<p>paxos</p>")
+	if count(store.CollectFilter{Q: "consensus"}) != 0 || count(store.CollectFilter{Q: "paxos"}) != 1 {
+		t.Fatal("index not updated")
+	}
+	if count(store.CollectFilter{NoSnap: true}) != 1 {
+		t.Fatal("no-snapshot filter")
+	}
+	_ = st.SaveCollectSnapshot(a, "")
+	if count(store.CollectFilter{Q: "paxos"}) != 0 || count(store.CollectFilter{Q: "ax"}) != 0 {
+		t.Fatal("text kept after removing the snapshot")
+	}
+
+	// Link results follow the link they were made for.
+	targets, err := st.CollectLinkTargets()
+	if err != nil || len(targets) != 2 {
+		t.Fatalf("targets: %+v %v", targets, err)
+	}
+	for _, x := range targets {
+		_ = st.SaveCollectLinkCheck(x, store.CollectLinkDead, 404)
+	}
+	if count(store.CollectFilter{Link: "dead"}) != 2 {
+		t.Fatal("dead filter")
+	}
+	u := "https://s.dev/moved"
+	if it, err := st.UpdateCollectItem(b, store.CollectItemPatch{URL: &u}); err != nil || it.LinkStatus != "" {
+		t.Fatalf("stale result kept: %+v %v", it, err)
+	}
+	if sum, _ := st.CollectLinkSummary(); sum.Dead != 1 || count(store.CollectFilter{Link: "dead"}) != 1 {
+		t.Fatalf("summary: %+v", sum)
+	}
+}

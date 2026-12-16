@@ -80,6 +80,7 @@ type Module struct {
 	imageSem chan struct{}
 	kick     chan struct{}
 	lastGC   time.Time
+	links    linkChecker
 }
 
 // New creates the module; dataDir is the panel data directory (blobs live under collect/blobs).
@@ -94,6 +95,7 @@ func (m *Module) Manifest() module.Manifest {
 }
 
 func (m *Module) Close() error {
+	m.stopLinkCheck()
 	m.Stop()
 	return nil
 }
@@ -154,6 +156,9 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/items/{id}/restore", m.handleRestore)
 		r.Post("/import", m.handleImport)
 		r.Get("/export", m.handleExport)
+		r.Get("/link-check", m.handleLinkCheck)
+		r.Post("/link-check", m.handleStartLinkCheck)
+		r.Delete("/link-check", m.handleCancelLinkCheck)
 		r.Get("/trash", m.handleTrash)
 		r.Delete("/trash", m.handleEmptyTrash)
 		r.Delete("/trash/{id}", m.handlePurge)
@@ -214,6 +219,7 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 	f := store.CollectFilter{
 		Kind: q.Get("kind"), TagID: q.Get("tag"), Source: q.Get("source"), Archived: q.Get("archived"),
 		Pinned: q.Get("pinned") == "1", Sort: q.Get("sort"), Cursor: q.Get("cursor"),
+		Link: q.Get("link"), NoSnap: q.Get("no_snapshot") == "1",
 	}
 	f.Limit, _ = strconv.Atoi(q.Get("limit"))
 	store.ParseCollectQuery(q.Get("q"), &f)

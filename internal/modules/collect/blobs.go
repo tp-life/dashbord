@@ -366,6 +366,7 @@ func (m *Module) Start() {
 
 // Stop halts the maintenance loop; Start may be called again.
 func (m *Module) Stop() {
+	m.stopLinkCheck()
 	m.stopMu.Lock()
 	stop, done := m.stop, m.done
 	m.stop, m.done = nil, nil

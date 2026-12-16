@@ -81,6 +81,7 @@ type CollectItem struct {
 	Archived    bool              `json:"archived"`
 	TagIDs      []string          `json:"tag_ids"`
 	HasSnapshot bool              `json:"has_snapshot"`
+	LinkStatus  string            `json:"link_status,omitempty"` // dead | unknown, seen by this device
 	File        *CollectBlob      `json:"file,omitempty"`
 	NoteLinks   []CollectNoteLink `json:"note_links,omitempty"`
 	CreatedAt   time.Time         `json:"created_at"`
@@ -256,8 +257,10 @@ CREATE VIRTUAL TABLE IF NOT EXISTS collect_fts USING fts5(
 	if err := s.ensureColumn("collect_items", "deleted_at", "DATETIME"); err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_collect_items_deleted ON collect_items(deleted_at)`)
-	return err
+	if _, err = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_collect_items_deleted ON collect_items(deleted_at)`); err != nil {
+		return err
+	}
+	return s.migrateCollectIndexes()
 }
 
 // ---------------------------------------------------------------- normalization
@@ -550,6 +553,18 @@ func (s *Store) fillCollectRelations(items []CollectItem) {
 		}
 		rows.Close()
 	}
+	if rows, err := s.db.Query(`SELECT c.item_id, c.status FROM collect_link_checks c JOIN collect_items i ON i.id=c.item_id AND i.url_norm=c.url_norm
+		WHERE c.status<>'ok' AND c.item_id IN (`+ph+`)`, ids...); err == nil {
+		for rows.Next() {
+			var iid, status string
+			if rows.Scan(&iid, &status) == nil {
+				if i, ok := idx[iid]; ok {
+					items[i].LinkStatus = status
+				}
+			}
+		}
+		rows.Close()
+	}
 	for i := range items {
 		if items[i].FileSHA256 != "" {
 			if b, err := s.GetCollectBlob(items[i].FileSHA256); err == nil {
@@ -599,7 +614,9 @@ type CollectFilter struct {
 	Sort     string // created | updated | title
 	Cursor   string // offset
 	Limit    int
-	Trash    bool // recycle bin instead of the active items (archived or not)
+	Link     string // dead | unknown: result of this device's last link check
+	NoSnap   bool   // links without a saved page body
+	Trash    bool   // recycle bin instead of the active items (archived or not)
 }
 
 // splitCollectQuery splits q on whitespace; a double quote opening a token (or following a prefix such
@@ -635,30 +652,6 @@ func unquoteCollectTerm(t string) string {
 }
 
 var collectLikeEscaper = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
-
-// collectSearchWhere builds the condition for free text: every word must match (in any column); a
-// quoted part is one phrase. Words under 3 characters cannot use the trigram index and fall back to LIKE.
-func collectSearchWhere(q string) (where []string, args []any) {
-	var match []string
-	for _, tok := range splitCollectQuery(q) {
-		t := unquoteCollectTerm(tok)
-		if t == "" {
-			continue
-		}
-		if utf8.RuneCountInString(t) >= 3 {
-			match = append(match, `"`+strings.ReplaceAll(t, `"`, `""`)+`"`)
-			continue
-		}
-		like := "%" + collectLikeEscaper.Replace(t) + "%"
-		where = append(where, `(title LIKE ? ESCAPE '\' OR content LIKE ? ESCAPE '\' OR note LIKE ? ESCAPE '\' OR url LIKE ? ESCAPE '\' OR source_label LIKE ? ESCAPE '\' OR id IN (SELECT it.item_id FROM collect_item_tags it JOIN collect_tags t ON t.id=it.tag_id WHERE t.name LIKE ? ESCAPE '\'))`)
-		args = append(args, like, like, like, like, like, like)
-	}
-	if len(match) > 0 {
-		where = append(where, `id IN (SELECT item_id FROM collect_fts WHERE collect_fts MATCH ?)`)
-		args = append(args, strings.Join(match, " AND "))
-	}
-	return where, args
-}
 
 // collectSiteWhere matches a host and its subdomains ("github.com" matches gist.github.com but not
 // github.com.cn); with a path ("github.com/foo") it is a URL prefix.
@@ -727,6 +720,13 @@ func (s *Store) ListCollectItems(f CollectFilter) ([]CollectItem, string, error)
 	}
 	if f.Pinned {
 		where = append(where, `pinned=1`)
+	}
+	if f.Link != "" {
+		where = append(where, collectLinkCond)
+		args = append(args, f.Link)
+	}
+	if f.NoSnap {
+		where = append(where, `kind='link' AND id NOT IN (SELECT item_id FROM collect_snapshots WHERE size > 0)`)
 	}
 	if f.TagName != "" && f.TagID == "" {
 		f.TagID = CollectTagID(f.TagName)
@@ -1316,6 +1316,8 @@ func (s *Store) deleteCollectItem(id string) error {
 		`DELETE FROM collect_snapshots WHERE item_id=?`,
 		`DELETE FROM collect_note_links WHERE item_id=?`,
 		`DELETE FROM collect_fts WHERE item_id=?`,
+		`DELETE FROM collect_snapshot_text WHERE item_id=?`,
+		`DELETE FROM collect_link_checks WHERE item_id=?`,
 	} {
 		if _, err := tx.Exec(q, id); err != nil {
 			return err
@@ -1639,8 +1641,10 @@ func (s *Store) SaveCollectSnapshot(itemID, html string) error {
 
 func (s *Store) saveCollectSnapshot(itemID, html string) error {
 	if html == "" {
-		_, err := s.db.Exec(`DELETE FROM collect_snapshots WHERE item_id=?`, itemID)
-		return err
+		if _, err := s.db.Exec(`DELETE FROM collect_snapshots WHERE item_id=?`, itemID); err != nil {
+			return err
+		}
+		return s.indexCollectSnapshot(itemID)
 	}
 	gz, err := gzipCompress(html)
 	if err != nil {
@@ -1651,13 +1655,17 @@ func (s *Store) saveCollectSnapshot(itemID, html string) error {
 
 func (s *Store) saveCollectSnapshotGz(itemID string, gz []byte, size int) error {
 	if len(gz) == 0 {
-		_, err := s.db.Exec(`DELETE FROM collect_snapshots WHERE item_id=?`, itemID)
+		if _, err := s.db.Exec(`DELETE FROM collect_snapshots WHERE item_id=?`, itemID); err != nil {
+			return err
+		}
+		return s.indexCollectSnapshot(itemID)
+	}
+	if _, err := s.db.Exec(`INSERT INTO collect_snapshots (item_id, content_gz, size, updated_at) VALUES (?,?,?,?)
+		ON CONFLICT(item_id) DO UPDATE SET content_gz=excluded.content_gz, size=excluded.size, updated_at=excluded.updated_at`,
+		itemID, gz, size, time.Now().UTC()); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`INSERT INTO collect_snapshots (item_id, content_gz, size, updated_at) VALUES (?,?,?,?)
-		ON CONFLICT(item_id) DO UPDATE SET content_gz=excluded.content_gz, size=excluded.size, updated_at=excluded.updated_at`,
-		itemID, gz, size, time.Now().UTC())
-	return err
+	return s.indexCollectSnapshot(itemID)
 }
 
 // GetCollectSnapshot returns the stored snapshot HTML ("" when absent).
@@ -2172,6 +2180,8 @@ func (s *Store) SyncUpsertCollectItem(id string, p CollectItemSync) error {
 		return err
 	}
 	s.reindexCollectItem(id)
+	// The item is stored; a snapshot that cannot be indexed only stays out of search.
+	_ = s.indexCollectSnapshot(id)
 	return nil
 }
 
@@ -2247,6 +2257,7 @@ func (s *Store) SyncDeleteCollectTag(id string) error {
 // RebuildCollectIndexes regenerates FTS and the embed index (after a snapshot restore).
 func (s *Store) RebuildCollectIndexes() {
 	_ = s.RebuildCollectFTS()
+	_ = s.IndexCollectSnapshots()
 	s.RebuildAllCollectNoteEmbeds()
 }
 

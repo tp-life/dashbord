@@ -260,6 +260,15 @@ function Favicon({ item }: { item: CollectItem }) {
   return <img src={src} alt="" className="h-3.5 w-3.5 shrink-0 rounded-sm" referrerPolicy="no-referrer" onError={() => setBad(true)} loading="lazy" />
 }
 
+function LinkStatusMark({ item }: { item: CollectItem }) {
+  if (item.link_status !== 'dead') return null
+  return (
+    <span className="shrink-0 rounded bg-tone-warn-soft px-1 text-[11px] text-tone-warn" title="上次检查时链接已失效（404、410 或域名不存在）">
+      失效
+    </span>
+  )
+}
+
 /** Keyboard access for a clickable card / row (its own checkbox and tag buttons keep their keys). */
 function openableProps(label: string, open: () => void) {
   return {
@@ -293,6 +302,10 @@ export function ItemCard({
 }) {
   const cover = item.meta?.cover as string | undefined
   const [badCover, setBadCover] = useState(false)
+  const showCover = !!cover && !badCover && (item.kind === 'link' || item.kind === 'video' || item.kind === 'audio')
+  const showImage = !showCover && item.kind === 'file' && !!item.file?.mime?.startsWith('image/') && item.file.local
+  // Without a picture the checkbox sits on the text: make room while it is visible.
+  const pad = !onToggle || showCover || showImage ? '' : selecting ? 'pl-8' : '[@media(hover:none)]:pl-8'
   return (
     <div
       {...openableProps(itemTitle(item), selecting && onToggle ? onToggle : onOpen)}
@@ -310,7 +323,7 @@ export function ItemCard({
         />
       )}
       {item.pinned && <Pin className="absolute right-2 top-2 z-10 h-3.5 w-3.5 fill-current text-tone-warn" />}
-      {cover && !badCover && (item.kind === 'link' || item.kind === 'video' || item.kind === 'audio') ? (
+      {showCover ? (
         <div className="relative aspect-[16/9] overflow-hidden bg-surface">
           <img src={cover} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setBadCover(true)} className="h-full w-full object-cover" />
           {(item.kind === 'video' || item.kind === 'audio') && (
@@ -319,12 +332,12 @@ export function ItemCard({
             </span>
           )}
         </div>
-      ) : item.kind === 'file' && item.file?.mime?.startsWith('image/') && item.file.local ? (
+      ) : showImage && item.file ? (
         <div className="aspect-[16/9] overflow-hidden bg-surface">
           <img src={blobURL(item.file.sha256)} alt="" loading="lazy" className="h-full w-full object-cover" />
         </div>
       ) : null}
-      <div className="flex min-w-0 flex-1 flex-col gap-1.5 p-3">
+      <div className={`flex min-w-0 flex-1 flex-col gap-1.5 p-3 ${pad}`}>
         {item.kind === 'text' ? (
           <ExcerptBody item={item} className="line-clamp-5 border-l-2 border-hairline-strong pl-2.5 text-[13px] leading-relaxed text-body" />
         ) : (
@@ -344,6 +357,7 @@ export function ItemCard({
             <SourceText item={item} link={false} />
           </span>
           <span>· {fmtDate(item.created_at)}</span>
+          <LinkStatusMark item={item} />
           {item.tag_ids.slice(0, 3).map((t) =>
             tags.get(t) ? (
               <span key={t} onClick={(e) => e.stopPropagation()}>
@@ -385,6 +399,7 @@ export function ItemRow({
       <M.icon className="h-4 w-4 shrink-0 text-muted-soft" />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">
+          <LinkStatusMark item={item} />
           {item.pinned && <Pin className="h-3 w-3 shrink-0 fill-current text-tone-warn" />}
           <span className="truncate text-[13px] text-ink">{item.kind === 'text' ? excerptPlain(item) : itemTitle(item)}</span>
         </div>
@@ -822,8 +837,8 @@ export function ItemDrawer({ id, onClose }: { id: string; onClose: () => void })
       await collectApi.remove(item.id)
       collectLookup.invalidate()
       notify('已移入回收站', {
-        actionLabel: '撤销',
-        onClick: () => collectApi.restore(item.id).then(() => (collectLookup.invalidate(), notify('已恢复收藏')), (e: any) => notify(e.message, true)),
+        duration: 8000,
+        buttons: [{ label: '撤销', onClick: () => collectApi.restore(item.id).then(() => (collectLookup.invalidate(), notify('已恢复收藏')), (e: any) => notify(e.message, true)) }],
       })
       onClose()
     } catch (e: any) {

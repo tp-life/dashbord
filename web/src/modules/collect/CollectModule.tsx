@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Archive,
   Bookmark,
+  BookOpen,
   CheckSquare,
+  FileX2,
   GripVertical,
   Hash,
   Inbox,
@@ -18,6 +20,7 @@ import {
   Settings,
   Tag as TagIcon,
   Trash2,
+  Unlink,
   Upload,
   X,
 } from 'lucide-react'
@@ -39,6 +42,7 @@ import {
   type CollectCounts,
   type CollectFilter,
   type CollectItem,
+  type CollectLinkCheck,
   type CollectTag,
 } from './api'
 import { ItemCard, ItemRow, reloadTags, TagChip, useCollectTags } from './CollectUI'
@@ -51,6 +55,8 @@ type View = string // all | pinned | kind:<k> | tag:<id> | source:<s> | archived
 function viewFilter(v: View): CollectFilter {
   if (v === 'pinned') return { pinned: true }
   if (v === 'archived') return { archived: 'only' }
+  if (v === 'links') return { link: 'dead' }
+  if (v === 'nosnap') return { no_snapshot: true }
   if (v.startsWith('kind:')) return { kind: v.slice(5) }
   if (v.startsWith('tag:')) return { tag: v.slice(4) }
   if (v.startsWith('source:')) return { source: v.slice(7) }
@@ -61,6 +67,8 @@ function viewTitle(v: View, tags: Map<string, CollectTag>): string {
   if (v === 'pinned') return '置顶'
   if (v === 'archived') return '已归档'
   if (v === 'trash') return '回收站'
+  if (v === 'links') return '失效链接'
+  if (v === 'nosnap') return '没有正文的链接'
   if (v === 'settings') return '标签管理'
   if (v.startsWith('kind:')) return KIND_META[v.slice(5) as keyof typeof KIND_META]?.label || '收藏'
   if (v.startsWith('tag:')) return '#' + (tags.get(v.slice(4))?.name || '标签')
@@ -159,14 +167,34 @@ export function CollectList({
       else n.add(id)
       return n
     })
+  // Saving page bodies is slow (one download each): done from here two at a time, with progress.
+  const [snap, setSnap] = useState<{ done: number; total: number } | null>(null)
+  const saveBodies = async () => {
+    const list = (items || []).filter((i) => sel.has(i.id) && i.kind === 'link' && i.url)
+    if (!list.length) return notify('选中的收藏里没有网页链接', true)
+    const queue = [...list]
+    let failed = 0
+    let done = 0
+    setSnap({ done, total: list.length })
+    const worker = async () => {
+      for (let it = queue.shift(); it; it = queue.shift()) {
+        await collectApi.saveSnapshot(it.id).catch(() => failed++)
+        setSnap({ done: ++done, total: list.length })
+      }
+    }
+    await Promise.all([worker(), worker()])
+    setSnap(null)
+    setSel(new Set())
+    notify(failed ? `已保存 ${list.length - failed} 篇正文，${failed} 篇失败` : `已保存 ${list.length} 篇正文`, failed === list.length)
+  }
   const batch = async (op: string, extra: { tags?: string[] } = {}) => {
     try {
       const ids = Array.from(sel)
       const r = await collectApi.batch({ ids, op, ...extra })
       if (op === 'delete')
         notify(`已将 ${r.changed} 条收藏移入回收站`, {
-          actionLabel: '撤销',
-          onClick: () => collectApi.batch({ ids, op: 'restore' }).then((x) => notify(`已恢复 ${x.changed} 条收藏`), (e: any) => notify(e.message, true)),
+          duration: 8000,
+          buttons: [{ label: '撤销', onClick: () => collectApi.batch({ ids, op: 'restore' }).then((x) => notify(`已恢复 ${x.changed} 条收藏`), (e: any) => notify(e.message, true)) }],
         })
       else notify(`已处理 ${r.changed} 条收藏`)
       setSel(new Set())
@@ -208,6 +236,9 @@ export function CollectList({
           </button>
           <button type="button" className="ui-btn ui-btn-sm" onClick={() => batch(filter.archived === 'only' ? 'unarchive' : 'archive')}>
             <Archive className="h-3 w-3" /> {filter.archived === 'only' ? '取消归档' : '归档'}
+          </button>
+          <button type="button" className="ui-btn ui-btn-sm" disabled={!!snap} onClick={saveBodies}>
+            {snap ? <Loader2 className="h-3 w-3 animate-spin" /> : <BookOpen className="h-3 w-3" />} {snap ? `${snap.done}/${snap.total}` : '保存正文'}
           </button>
           <button type="button" className="ui-btn ui-btn-sm" onClick={() => batch('pin')}>
             <Pin className="h-3 w-3" /> 置顶
@@ -474,6 +505,58 @@ function TagsView() {
   )
 }
 
+/** Starts / cancels a link check and switches between its two kinds of findings. */
+function LinkCheckBar({ show, onShow }: { show: 'dead' | 'unknown'; onShow: (v: 'dead' | 'unknown') => void }) {
+  const { notify } = useShell()
+  const [check, setCheck] = useState<CollectLinkCheck | null>(null)
+  const run = (p: Promise<CollectLinkCheck>) => p.then(setCheck, (e: any) => notify(e.message, true))
+  useEffect(() => {
+    run(collectApi.linkCheck())
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const running = !!check?.state.running
+  useEffect(() => {
+    if (!running) return
+    const t = setInterval(() => collectApi.linkCheck().then(setCheck, () => {}), 1000)
+    return () => clearInterval(t)
+  }, [running])
+  useLiveEvent((m) => {
+    if (m.type === 'collect.changed' || m.type === 'reset') collectApi.linkCheck().then(setCheck, () => {})
+  })
+  if (!check) return null
+  const { state, summary } = check
+  return (
+    <div className="flex flex-wrap items-center gap-3 text-[12.5px] text-muted">
+      {running ? (
+        <>
+          <span className="inline-flex items-center gap-1.5">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在检查 {state.done}/{state.total}
+          </span>
+          <button type="button" className="ui-btn ui-btn-sm" onClick={() => run(collectApi.cancelLinkCheck())}>
+            停止
+          </button>
+        </>
+      ) : (
+        <>
+          <button type="button" className="ui-btn ui-btn-sm" onClick={() => run(collectApi.startLinkCheck())}>
+            检查全部链接
+          </button>
+          <span>{summary.checked_at ? `上次检查：${new Date(summary.checked_at).toLocaleString('zh-CN', { hour12: false })}${state.cancelled ? '（中途停止）' : ''}` : '还没有检查过'}</span>
+        </>
+      )}
+      <Segmented
+        value={show}
+        onChange={onShow}
+        options={[
+          { value: 'dead', label: `失效 ${summary.dead}` },
+          { value: 'unknown', label: `无法确认 ${summary.unknown}` },
+        ]}
+      />
+      {show === 'unknown' && <span className="w-full">这些网站拒绝访问、限流、出错或超时，链接不一定失效，请自行打开确认。</span>}
+    </div>
+  )
+}
+
 /** 回收站: restore or permanently delete; items leave by themselves after the retention period. */
 function TrashView() {
   const { notify, confirm } = useShell()
@@ -605,6 +688,7 @@ export function CollectModule({ active }: { active: boolean }) {
   const [counts, setCounts] = useState<CollectCounts | null>(null)
   const [layout, setLayout] = useState<'cards' | 'compact'>('cards')
   const [dragging, setDragging] = useState(false)
+  const [linkShow, setLinkShow] = useState<'dead' | 'unknown'>('dead')
   const fileRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
@@ -661,6 +745,8 @@ export function CollectModule({ active }: { active: boolean }) {
       out.push({ id: 'source:' + s, label: SOURCE_LABEL[s] || s, icon: s === 'rss' ? Rss : Bookmark, badge: n, section: '来源' })
     }
     out.push({ id: 'archived', label: '已归档', icon: Archive, badge: counts?.archived || undefined, section: '其他' })
+    out.push({ id: 'links', label: '失效链接', icon: Unlink, section: '其他' })
+    out.push({ id: 'nosnap', label: '没有正文', icon: FileX2, section: '其他' })
     out.push({ id: 'trash', label: '回收站', icon: Trash2, badge: counts?.trash || undefined, section: '其他' })
     out.push({ id: 'settings', label: '标签管理', icon: TagIcon, section: '其他' })
     return out
@@ -711,7 +797,7 @@ export function CollectModule({ active }: { active: boolean }) {
   }
 
   if (!active) return null
-  const filter: CollectFilter = { ...viewFilter(view), q: dq, sort }
+  const filter: CollectFilter = { ...viewFilter(view), ...(view === 'links' ? { link: linkShow } : {}), q: dq, sort }
 
   return (
     <ShellLayout nav={<SidebarNav items={nav} active={view} onSelect={setView} />}>
@@ -802,6 +888,7 @@ export function CollectModule({ active }: { active: boolean }) {
             >
               <SearchField value={q} onChange={setQ} placeholder='搜索，支持 tag: kind: site: 前缀和 "短语"' className="w-full sm:w-80" />
             </Toolbar>
+            {view === 'links' && <LinkCheckBar show={linkShow} onShow={setLinkShow} />}
             {view.startsWith('tag:') && (
               <div className="flex items-center gap-2 text-[12.5px] text-muted">
                 <TagChip tag={tagMap.get(view.slice(4)) || { name: '…' }} />
@@ -810,10 +897,10 @@ export function CollectModule({ active }: { active: boolean }) {
                 </button>
               </div>
             )}
-            <CollectList filter={filter} view={layout} selectable emptyText={dq ? '没有匹配的收藏' : '这里还没有收藏'} />
+            <CollectList filter={filter} view={layout} selectable emptyText={dq ? '没有匹配的收藏' : view === 'links' ? '没有这类链接' : view === 'nosnap' ? '所有链接都已保存正文' : '这里还没有收藏'} />
             <div className="flex items-center justify-center gap-4 pt-2 text-[11.5px] text-muted-soft">
               <span className="inline-flex items-center gap-1">
-                <CheckSquare className="h-3 w-3" /> 勾选卡片可批量打标签、归档或删除
+                <CheckSquare className="h-3 w-3" /> 勾选卡片可批量打标签、保存正文、归档或删除
               </span>
               <span className="inline-flex items-center gap-1">
                 {layout === 'cards' ? <LayoutGrid className="h-3 w-3" /> : <List className="h-3 w-3" />} 视图选择仅保存在本机

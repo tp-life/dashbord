@@ -21,7 +21,8 @@ import (
 // The version lives in the SQLite file header, not in app_settings: it describes this file's
 // migration state, so it is never synced (AGENTS.md §1.1, option 3).
 // 19: collect_items.deleted_at (收藏回收站).
-const SchemaVersion = 19
+// 20: collect_snapshot_text (+ FTS) and collect_link_checks.
+const SchemaVersion = 20
 
 // ErrSchemaTooNew is returned by Open when the database was migrated by a newer Dashbord.
 var ErrSchemaTooNew = errors.New("数据库由更新版本的 Dashbord 迁移过")
