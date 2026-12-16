@@ -34,7 +34,7 @@ const TodoDialog = lazy(() => import('../modules/schedule/TodoDialog').then((m) 
 const PromoteTodoDialog = lazy(() => import('../modules/schedule/TodoDialog').then((m) => ({ default: m.PromoteTodoDialog })))
 
 /** Modules rendered as rich interactive widgets on the home page rather than summary metric cards. */
-export const WIDGET_MODULES = new Set(['schedule', 'notes', 'rss', 'collect', 'assets', 'market', 'hot', 'practice', 'codelab', 'devtools', 'network', 'tailscale', 'frp'])
+export const WIDGET_MODULES = new Set(['schedule', 'notes', 'rss', 'collect', 'assets', 'market', 'hot', 'practice', 'codelab', 'devtools', 'github', 'network', 'tailscale', 'frp'])
 
 export function Widget({
   title,

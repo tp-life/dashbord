@@ -204,3 +204,32 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, body any, head
 	}
 	return meta, nil
 }
+
+// GraphQL runs a GitHub GraphQL query and decodes "data" into out. GitHub can answer with data and
+// errors at once (e.g. one organization requires SSO): then out is filled and partial carries the
+// message, while err is reserved for answers without data.
+func (c *Client) GraphQL(ctx context.Context, query string, vars map[string]any, out any) (partial string, err error) {
+	var doc struct {
+		Data   json.RawMessage `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	body := map[string]any{"query": query}
+	if len(vars) > 0 {
+		body["variables"] = vars
+	}
+	if _, err := c.DoJSON(ctx, http.MethodPost, "/graphql", body, nil, &doc); err != nil {
+		return "", err
+	}
+	if len(doc.Errors) > 0 {
+		partial = doc.Errors[0].Message
+	}
+	if len(doc.Data) == 0 || string(doc.Data) == "null" {
+		if partial == "" {
+			partial = "空响应"
+		}
+		return "", fmt.Errorf("GitHub GraphQL：%s", partial)
+	}
+	return partial, json.Unmarshal(doc.Data, out)
+}

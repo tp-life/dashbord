@@ -222,6 +222,7 @@ export interface SyncModules {
   practice?: boolean
   codelab?: boolean
   devtools?: boolean
+  github?: boolean
   connectors?: boolean
   collect?: boolean
   assets?: boolean

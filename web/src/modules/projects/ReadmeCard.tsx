@@ -51,7 +51,7 @@ function rewriteAssetSrc(src: string, projectId: string, readme: ProjectReadme):
   return null
 }
 
-function buildReadmeHtml(
+export function buildReadmeHtml(
   project: Pick<HubProject, 'id' | 'github_repo' | 'repo_remote' | 'default_branch'>,
   readme: ProjectReadme,
 ): string {

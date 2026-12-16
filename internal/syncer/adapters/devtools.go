@@ -10,12 +10,12 @@ import (
 )
 
 // DevtoolsAdapter syncs HTTP collections, folders, requests (with field-group merge),
-// environments, variables, and GitHub inbox watch settings.
+// environments and variables. GitHub settings belong to GitHubAdapter.
 //
 // Sensitive secrets (auth tokens/passwords and secret variables) are strictly gated by
 // opts.IncludeCredentials: when OFF, exports redact secret values with has_secret=true and
 // ApplyRemote preserves existing local secret values.
-// Request history (devtools_http_history) and GitHub cache (cache.db) are strictly excluded.
+// Request history (devtools_http_history) is strictly excluded.
 type DevtoolsAdapter struct {
 	st *store.Store
 }
@@ -52,6 +52,7 @@ type dtRequestPayload struct {
 	Body         store.DevtoolsRequestBody    `json:"body"`
 	Auth         store.DevtoolsAuth           `json:"auth"`
 	Options      store.DevtoolsRequestOptions `json:"options"`
+	WS           *store.DevtoolsWS            `json:"ws,omitempty"`
 	Sort         int                          `json:"sort"`
 	FieldTS      map[string]int64             `json:"field_ts,omitempty"`
 	CreatedAt    int64                        `json:"created_at"`
@@ -71,6 +72,13 @@ type dtVarPayload struct {
 	Secret    bool   `json:"secret"`
 	HasSecret bool   `json:"has_secret,omitempty"`
 	Enabled   bool   `json:"enabled"`
+}
+
+func dtRequestKind(entityType string) string {
+	if entityType == "ws_request" {
+		return store.DevtoolsKindWS
+	}
+	return ""
 }
 
 func redactAuth(a store.DevtoolsAuth, includeCreds bool) store.DevtoolsAuth {
@@ -107,7 +115,7 @@ func toDTRequestPayload(r store.DevtoolsRequest, includeCreds bool) dtRequestPay
 	return dtRequestPayload{
 		CollectionID: r.CollectionID, FolderID: r.FolderID, Name: r.Name, Method: r.Method, URL: r.URL,
 		Params: p, Headers: h, Body: r.Body, Auth: redactAuth(r.Auth, includeCreds),
-		Options: r.Options, Sort: r.Sort, FieldTS: r.FieldTS, CreatedAt: r.CreatedAt,
+		Options: r.Options, WS: r.WS, Sort: r.Sort, FieldTS: r.FieldTS, CreatedAt: r.CreatedAt,
 	}
 }
 
@@ -147,7 +155,7 @@ func (a *DevtoolsAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) (
 					r = *full
 				}
 			}
-			out = append(out, makeRec("request", r.ID, toDTRequestPayload(r, opts.IncludeCredentials)))
+			out = append(out, makeRec(r.SyncEntity(), r.ID, toDTRequestPayload(r, opts.IncludeCredentials)))
 		}
 	}
 	if envs, err := a.st.ListDevtoolsEnvs(); err == nil {
@@ -159,9 +167,6 @@ func (a *DevtoolsAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) (
 		for _, v := range vars {
 			out = append(out, makeRec("var", v.ID, toDTVarPayload(v, opts.IncludeCredentials)))
 		}
-	}
-	if gh, err := a.st.GetDevtoolsGitHubSettings(); err == nil {
-		out = append(out, makeRec("github_settings", "devtools_github", gh))
 	}
 	return out, nil
 }
@@ -188,7 +193,7 @@ func (a *DevtoolsAdapter) ExportEntity(_ context.Context, entityType, entityID s
 		}
 		r := makeRec("folder", f.ID, dtFolderPayload{CollectionID: f.CollectionID, ParentID: f.ParentID, Name: f.Name, Sort: f.Sort})
 		return &r, nil
-	case "request":
+	case "request", "ws_request":
 		req, err := a.st.GetDevtoolsRequest(entityID, opts.IncludeCredentials)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, nil
@@ -196,7 +201,7 @@ func (a *DevtoolsAdapter) ExportEntity(_ context.Context, entityType, entityID s
 		if err != nil {
 			return nil, err
 		}
-		r := makeRec("request", req.ID, toDTRequestPayload(*req, opts.IncludeCredentials))
+		r := makeRec(req.SyncEntity(), req.ID, toDTRequestPayload(*req, opts.IncludeCredentials))
 		return &r, nil
 	case "env":
 		e, err := a.st.GetDevtoolsEnv(entityID)
@@ -217,13 +222,6 @@ func (a *DevtoolsAdapter) ExportEntity(_ context.Context, entityType, entityID s
 			return nil, err
 		}
 		r := makeRec("var", v.ID, toDTVarPayload(*v, opts.IncludeCredentials))
-		return &r, nil
-	case "github_settings":
-		gh, err := a.st.GetDevtoolsGitHubSettings()
-		if err != nil {
-			return nil, err
-		}
-		r := makeRec("github_settings", "devtools_github", gh)
 		return &r, nil
 	}
 	return nil, nil
@@ -294,7 +292,7 @@ func (a *DevtoolsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 			DeleteLocal: func() error { return a.st.SyncDeleteDevtoolsFolder(rec.EntityID) },
 		})
 
-	case "request":
+	case "request", "ws_request":
 		var remote dtRequestPayload
 		if !rec.Deleted {
 			if err := json.Unmarshal(rec.Payload, &remote); err != nil {
@@ -348,7 +346,7 @@ func (a *DevtoolsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 			var conf *store.SyncConflict
 			if dec.Conflict {
 				conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
-					Module: store.SyncModDevtools, EntityType: "request", EntityID: rec.EntityID,
+					Module: store.SyncModDevtools, EntityType: rec.EntityType, EntityID: rec.EntityID,
 					Kind: dec.ConflictKind, Winner: "local", Label: label,
 					LocalPayload: localRaw, RemotePayload: nil,
 					LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
@@ -362,7 +360,7 @@ func (a *DevtoolsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 		case syncer.DecisionApplyRemote:
 			updateSecret := opts.IncludeCredentials && remote.Auth.Secret != ""
 			err = a.st.SyncUpsertDevtoolsRequest(store.DevtoolsRequest{
-				ID: rec.EntityID, CollectionID: remote.CollectionID, FolderID: remote.FolderID,
+				ID: rec.EntityID, Kind: dtRequestKind(rec.EntityType), WS: remote.WS, CollectionID: remote.CollectionID, FolderID: remote.FolderID,
 				Name: remote.Name, Method: remote.Method, URL: remote.URL,
 				Params: remote.Params, Headers: remote.Headers, Body: remote.Body,
 				Auth: remote.Auth, Options: remote.Options, Sort: remote.Sort,
@@ -374,7 +372,7 @@ func (a *DevtoolsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 			var conf *store.SyncConflict
 			if dec.Conflict {
 				conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
-					Module: store.SyncModDevtools, EntityType: "request", EntityID: rec.EntityID,
+					Module: store.SyncModDevtools, EntityType: rec.EntityType, EntityID: rec.EntityID,
 					Kind: dec.ConflictKind, Winner: "remote", Label: label,
 					LocalPayload: localRaw, RemotePayload: rec.Payload,
 					LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
@@ -394,7 +392,7 @@ func (a *DevtoolsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 					winner = "remote"
 				}
 				conf = syncer.NewConflictRecord(syncer.ConflictBuildParams{
-					Module: store.SyncModDevtools, EntityType: "request", EntityID: rec.EntityID,
+					Module: store.SyncModDevtools, EntityType: rec.EntityType, EntityID: rec.EntityID,
 					Kind: "field_conflict", Winner: winner, Label: label,
 					LocalPayload: localRaw, RemotePayload: rec.Payload,
 					LocalHLC: dec.LocalHLC, RemoteHLC: rec.HLC, RemoteDeviceName: rec.DeviceName,
@@ -480,28 +478,9 @@ func (a *DevtoolsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 		})
 
 	case "github_settings":
-		var cfg store.DevtoolsGitHubSettings
-		if !rec.Deleted {
-			if err := json.Unmarshal(rec.Payload, &cfg); err != nil {
-				return syncer.ApplyResult{}, err
-			}
-		}
-		return applyStandardLWW(lwwEntitySpec{
-			Module: store.SyncModDevtools, EntityType: "github_settings", Rec: rec, Base: base, Opts: opts,
-			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
-				cur, err := a.st.GetDevtoolsGitHubSettings()
-				if err != nil {
-					return false, "", nil, "GitHub 关注设置", nil
-				}
-				raw, h := marshalAndHash(cur)
-				return true, h, raw, "GitHub 关注设置", nil
-			},
-			RemoteLabel: func() string { return "GitHub 关注设置" },
-			ApplyRemote: func() (bool, error) {
-				err := a.st.SyncSaveDevtoolsGitHubSettings(cfg)
-				return err == nil, err
-			},
-		})
+		// Moved to the github module. Records of devices that still run an older version are ignored
+		// (not applied, no sync_state row), so they neither overwrite settings nor become tombstones.
+		return syncer.ApplyResult{}, nil
 	}
 	return syncer.ApplyResult{}, nil
 }
@@ -527,9 +506,9 @@ func mergeDevtoolsRequest(local store.DevtoolsRequest, remote dtRequestPayload, 
 		}
 		return false
 	}
-	metaDiff := local.Name != remote.Name || local.Method != remote.Method || local.URL != remote.URL || local.FolderID != remote.FolderID
+	metaDiff := local.Name != remote.Name || local.Method != remote.Method || local.URL != remote.URL || local.FolderID != remote.FolderID || local.CollectionID != remote.CollectionID
 	if pick("meta", metaDiff) {
-		out.Name, out.Method, out.URL, out.FolderID = remote.Name, remote.Method, remote.URL, remote.FolderID
+		out.Name, out.Method, out.URL, out.FolderID, out.CollectionID = remote.Name, remote.Method, remote.URL, remote.FolderID, remote.CollectionID
 	}
 	lpH, _ := syncer.CanonicalHash(local.Params)
 	rpH, _ := syncer.CanonicalHash(remote.Params)
@@ -557,6 +536,13 @@ func mergeDevtoolsRequest(local store.DevtoolsRequest, remote dtRequestPayload, 
 	roH, _ := syncer.CanonicalHash(remote.Options)
 	if pick("options", loH != roH) {
 		out.Options = remote.Options
+	}
+	if local.Kind == store.DevtoolsKindWS {
+		lwH, _ := syncer.CanonicalHash(local.WS)
+		rwH, _ := syncer.CanonicalHash(remote.WS)
+		if pick("ws", lwH != rwH) {
+			out.WS = remote.WS
+		}
 	}
 	out.FieldTS = mergedTS
 	return out, updateSec, collided
@@ -598,10 +584,10 @@ func (a *DevtoolsAdapter) ApplyConflictPayload(_ context.Context, entityType, en
 		}
 		a.st.RecordSyncChange(store.SyncModDevtools, "folder", entityID, false)
 		return nil
-	case "request":
+	case "request", "ws_request":
 		if deleted {
 			_ = a.st.SyncDeleteDevtoolsRequest(entityID)
-			a.st.RecordSyncChange(store.SyncModDevtools, "request", entityID, true)
+			a.st.RecordSyncChange(store.SyncModDevtools, entityType, entityID, true)
 			return nil
 		}
 		var p dtRequestPayload
@@ -609,7 +595,7 @@ func (a *DevtoolsAdapter) ApplyConflictPayload(_ context.Context, entityType, en
 			return err
 		}
 		if err := a.st.SyncUpsertDevtoolsRequest(store.DevtoolsRequest{
-			ID: entityID, CollectionID: p.CollectionID, FolderID: p.FolderID,
+			ID: entityID, Kind: dtRequestKind(entityType), WS: p.WS, CollectionID: p.CollectionID, FolderID: p.FolderID,
 			Name: p.Name, Method: p.Method, URL: p.URL,
 			Params: p.Params, Headers: p.Headers, Body: p.Body,
 			Auth: p.Auth, Options: p.Options, Sort: p.Sort,
@@ -617,7 +603,7 @@ func (a *DevtoolsAdapter) ApplyConflictPayload(_ context.Context, entityType, en
 		}, opts.IncludeCredentials && p.Auth.Secret != ""); err != nil {
 			return err
 		}
-		a.st.RecordSyncChange(store.SyncModDevtools, "request", entityID, false)
+		a.st.RecordSyncChange(store.SyncModDevtools, entityType, entityID, false)
 		return nil
 	case "env":
 		if deleted {
@@ -653,16 +639,6 @@ func (a *DevtoolsAdapter) ApplyConflictPayload(_ context.Context, entityType, en
 		}
 		a.st.RecordSyncChange(store.SyncModDevtools, "var", entityID, false)
 		return nil
-	case "github_settings":
-		var cfg store.DevtoolsGitHubSettings
-		if err := json.Unmarshal(payload, &cfg); err != nil {
-			return err
-		}
-		if err := a.st.SyncSaveDevtoolsGitHubSettings(cfg); err != nil {
-			return err
-		}
-		a.st.RecordSyncChange(store.SyncModDevtools, "github_settings", "devtools_github", false)
-		return nil
 	}
 	return nil
 }
@@ -686,6 +662,16 @@ func (a *DevtoolsAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 	}
 	for _, rec := range records {
 		if rec.Deleted {
+			continue
+		}
+		if rec.EntityType == "github_settings" {
+			// Backup made before GitHub became its own module: restore the settings it contains.
+			var cfg store.GitHubWatchSettings
+			if json.Unmarshal(rec.Payload, &cfg) != nil || a.st.SyncSaveGitHubWatchSettings(cfg) != nil {
+				res.Skipped++
+			} else {
+				res.Restored++
+			}
 			continue
 		}
 		if _, err := a.ApplyRemote(ctx, rec, nil, opts); err != nil {

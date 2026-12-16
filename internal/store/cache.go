@@ -181,6 +181,12 @@ CREATE TABLE IF NOT EXISTS devtools_github_cache (
 	poll_interval INTEGER NOT NULL DEFAULT 600,
 	fetched_at    INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS github_stars (
+	repo_id    INTEGER PRIMARY KEY,
+	full_name  TEXT NOT NULL,
+	starred_at INTEGER NOT NULL DEFAULT 0,
+	data_json  TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS asset_media_cache (
 	asset_id         TEXT PRIMARY KEY,
 	fingerprint      TEXT NOT NULL DEFAULT '',

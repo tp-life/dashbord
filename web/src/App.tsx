@@ -56,6 +56,7 @@ const BUILTIN_PAGES: Partial<Record<ModuleId, React.LazyExoticComponent<ModulePa
   market: lazy(() => import('./modules/market/MarketModule').then((m) => ({ default: m.MarketModule }))),
   hot: lazy(() => import('./modules/hot/HotModule').then((m) => ({ default: m.HotModule }))),
   practice: lazy(() => import('./modules/practice/PracticeModule').then((m) => ({ default: m.PracticeModule }))),
+  github: lazy(() => import('./modules/github/GitHubModule').then((m) => ({ default: m.GitHubModule }))),
   devtools: lazy(() => import('./modules/devtools/DevtoolsModule').then((m) => ({ default: m.DevtoolsModule }))),
 }
 const BUILTIN_PAGE_ORDER = Object.keys(BUILTIN_PAGES) as ModuleId[]

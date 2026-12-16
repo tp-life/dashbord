@@ -39,6 +39,7 @@ import (
 	"dashbord/internal/modules/deploy"
 	"dashbord/internal/modules/devtools"
 	frpmod "dashbord/internal/modules/frp"
+	githubmod "dashbord/internal/modules/github"
 	"dashbord/internal/modules/hot"
 	"dashbord/internal/modules/localsvc"
 	"dashbord/internal/modules/market"
@@ -107,7 +108,7 @@ var defaultBlockFeature = map[string]string{
 	"hot-rising":        "hot",
 	"practice-today":    "practice",
 	"codelab-reading":   "codelab",
-	"github-inbox":      "devtools",
+	"github-inbox":      "github",
 	"collect-review":    "collect",
 	"today-focus":       "schedule",
 	"assets-recent":     "assets",
@@ -307,6 +308,7 @@ func main() {
 	devtoolsMod := devtools.New(st, bus, aiSvc)
 	devtoolsMod.PublicOnly = func() bool { return !caps.Available(features.CapPrivateNet) }
 	devtoolsMod.ProxyResolver = integSet.ProxyResolver
+	githubMod := githubmod.New(st, bus, aiSvc)
 
 	frpMod := frpmod.New(st, localRunner, localMod, cfg.DataDir)
 	frpMod.Bus = bus
@@ -390,12 +392,12 @@ func main() {
 	featReg.Bind("rss", booksMod)
 	featReg.Bind("market", marketMod)
 	featReg.Bind("hot", hotMod)
-	featReg.Bind("devtools", devtoolsMod)
+	featReg.Bind("github", githubMod)
 	featReg.Bind("collect", collectMod)
 	featReg.Bind("assets", assetsMod)
 	featReg.StartEnabled()
 
-	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, frpMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, collectMod, assetsMod)
+	work := workspace.New(st, connectors, projectsMod, deployMod, localMod, frpMod, scheduleMod, notesMod, rssMod, marketMod, hotMod, practiceMod, codelabMod, devtoolsMod, githubMod, collectMod, assetsMod)
 	work.ProxyResolver = integSet.ProxyResolver
 	work.FeatureEnabled = func(id string) bool {
 		if id == "local" {
@@ -446,6 +448,7 @@ func main() {
 	syncMod.Register(syncadapters.NewCollectAdapter(st))
 	syncMod.Register(syncadapters.NewAssetsAdapter(st))
 	syncMod.Register(syncadapters.NewBooksAdapter(st))
+	syncMod.Register(syncadapters.NewGitHubAdapter(st))
 	syncMod.Start()
 
 	srv := core.New(st,
@@ -462,6 +465,7 @@ func main() {
 		practiceMod,
 		codelabMod,
 		devtoolsMod,
+		githubMod,
 		collectMod,
 		assetsMod,
 		booksMod,

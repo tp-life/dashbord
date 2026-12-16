@@ -6,33 +6,26 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
-	"sync"
 	"time"
 
 	"dashbord/internal/ai"
 	"dashbord/internal/events"
-	"dashbord/internal/ghkit"
+	"dashbord/internal/httpx"
 	"dashbord/internal/module"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
 )
 
-// Module implements the Devtools built-in module ("开发": HTTP Debugger + GitHub Inbox).
+// Module implements the Devtools built-in module ("开发": API debugging).
 type Module struct {
 	Store         *store.Store
 	Events        *events.Bus
 	AI            *ai.Service
 	ProxyResolver func(ctx context.Context) (string, error)
-	GH            *ghkit.Client
 	// PublicOnly, when it returns true, restricts the HTTP debugger to public addresses (server
 	// profile without the net.private capability).
 	PublicOnly func() bool
-
-	stopMu sync.Mutex
-	stop   chan struct{}
-	done   chan struct{}
 }
 
 func New(st *store.Store, bus *events.Bus, aiSvc *ai.Service) *Module {
@@ -40,7 +33,6 @@ func New(st *store.Store, bus *events.Bus, aiSvc *ai.Service) *Module {
 		Store:  st,
 		Events: bus,
 		AI:     aiSvc,
-		GH:     ghkit.NewClient(ghkit.NewAuth(st)),
 	}
 }
 
@@ -57,89 +49,27 @@ func (m *Module) emitChanged() {
 	}
 }
 
-// Start runs the GitHub Inbox background poller (10-minute default interval, idempotent).
-func (m *Module) Start() {
-	m.stopMu.Lock()
-	if m.stop != nil {
-		m.stopMu.Unlock()
-		return
-	}
-	stop, done := make(chan struct{}), make(chan struct{})
-	m.stop, m.done = stop, done
-	m.stopMu.Unlock()
-
-	go func() {
-		defer close(done)
-		first := time.NewTimer(25 * time.Second)
-		defer first.Stop()
-		select {
-		case <-stop:
-			return
-		case <-first.C:
-		}
-		interval := 10 * time.Minute
-		for {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			snap, _ := FetchGitHubInbox(ctx, m.Store, m.GH)
-			cancel()
-			if snap != nil && snap.PollInterval >= 60 {
-				d := time.Duration(snap.PollInterval) * time.Second
-				if d > interval {
-					interval = d
-				}
-			}
-			m.emitChanged()
-			t := time.NewTimer(interval)
-			select {
-			case <-stop:
-				t.Stop()
-				return
-			case <-t.C:
-			}
-		}
-	}()
-}
-
-func (m *Module) Stop() {
-	m.stopMu.Lock()
-	stop, done := m.stop, m.done
-	m.stop, m.done = nil, nil
-	m.stopMu.Unlock()
-	if stop != nil {
-		close(stop)
-		<-done
-	}
-}
-
-func (m *Module) Close() error {
-	m.Stop()
-	return nil
-}
-
-func (m *Module) cachedInbox() *InboxSnapshot {
-	if c, err := m.Store.GetDevtoolsGitHubCache(ghCacheInboxKey); err == nil && c != nil {
-		var snap InboxSnapshot
-		if json.Unmarshal([]byte(c.PayloadJSON), &snap) == nil {
-			return &snap
-		}
-	}
-	return &InboxSnapshot{Items: []InboxItem{}}
-}
+func (m *Module) Close() error { return nil }
 
 func (m *Module) Summary(_ context.Context) (module.Summary, error) {
-	snap := m.cachedInbox()
-	headline := fmt.Sprintf("%d 条未读 · %d 个待 review", snap.UnreadNotifs, snap.ReviewCount)
+	cols, err := m.Store.ListDevtoolsCollections(false)
+	if err != nil {
+		return module.Summary{}, err
+	}
+	reqs, err := m.Store.ListDevtoolsRequests("")
+	if err != nil {
+		return module.Summary{}, err
+	}
 	return module.Summary{
 		ModuleID:  m.ID(),
 		Title:     "开发",
 		Kind:      module.KindBuiltin,
 		State:     module.ToneOK,
-		Headline:  headline,
+		Headline:  fmt.Sprintf("%d 个集合 · %d 个请求", len(cols), len(reqs)),
 		UpdatedAt: time.Now().UTC(),
 		Metrics: []module.Metric{
-			{Key: "unread", Label: "未读通知", Value: strconv.Itoa(snap.UnreadNotifs)},
-			{Key: "review", Label: "待 Review", Value: strconv.Itoa(snap.ReviewCount)},
-			{Key: "my_pr", Label: "我的 PR", Value: strconv.Itoa(snap.MyPRCount)},
+			{Key: "collections", Label: "集合", Value: strconv.Itoa(len(cols))},
+			{Key: "requests", Label: "请求", Value: strconv.Itoa(len(reqs))},
 		},
 	}, nil
 }
@@ -162,19 +92,14 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/http/vars", m.handleSaveVar)
 		r.Put("/http/vars/{id}", m.handleSaveVar)
 		r.Delete("/http/vars/{id}", m.handleDeleteVar)
-		r.Post("/http/send", m.handleSend)
+		r.Post("/http/stream", m.handleStream)
+		r.Post("/http/requests/{id}/duplicate", m.handleDuplicateRequest)
+		r.Get("/ws/session", m.handleWSSession)
+		r.Post("/import", m.handleImport)
 		r.Post("/http/import-curl", m.handleImportCurl)
 		r.Post("/http/export-code", m.handleExportCode)
 		r.Get("/http/history", m.handleListHistory)
 		r.Delete("/http/history", m.handleClearHistory)
-
-		// GitHub Inbox
-		r.Get("/github/inbox", m.handleGitHubInbox)
-		r.Post("/github/refresh", m.handleGitHubRefresh)
-		r.Post("/github/notifications/{id}/read", m.handleMarkNotifRead)
-		r.Post("/github/release-summary", m.handleReleaseSummary)
-		r.Get("/github/settings", m.handleGetGHSettings)
-		r.Put("/github/settings", m.handlePutGHSettings)
 	})
 }
 
@@ -190,7 +115,7 @@ func (m *Module) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	reqs, _ := m.Store.ListDevtoolsRequests("")
 	envs, _ := m.Store.ListDevtoolsEnvs()
 	vars, _ := m.Store.ListDevtoolsVars("", "", false)
-	hist, _ := m.Store.ListDevtoolsHistory(50)
+	hist, _ := m.Store.ListDevtoolsHistory(200)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"collections": cols,
 		"folders":     folders,
@@ -209,12 +134,17 @@ func (m *Module) handleSaveCollection(w http.ResponseWriter, r *http.Request) {
 	}
 	if id := chi.URLParam(r, "id"); id != "" {
 		body.ID = id
+		// A blank secret with has_secret set means "unchanged".
+		if body.Auth.Secret == "" && body.Auth.HasSecret {
+			body.Auth.Secret = m.Store.GetDevtoolsSecret(id, "auth_secret")
+		}
 	}
 	saved, err := m.Store.SaveDevtoolsCollection(body)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	saved.Auth.Secret = ""
 	m.emitChanged()
 	writeJSON(w, http.StatusOK, saved)
 }
@@ -344,69 +274,101 @@ func (m *Module) handleDeleteVar(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (m *Module) handleSend(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Request store.DevtoolsRequest `json:"request"`
-		EnvID   string                `json:"env_id"`
+// sendContext is everything besides the request itself that takes part in sending it.
+type sendContext struct {
+	ctx        context.Context
+	req        store.DevtoolsRequest
+	colAuth    *store.DevtoolsAuth
+	colHeaders []store.DevtoolsKV
+	vars       map[string]string
+	proxyURL   string
+}
+
+// prepare loads the stored secret, collection defaults, variables and the proxy for req.
+func (m *Module) prepare(ctx context.Context, req store.DevtoolsRequest, envID string) (sendContext, error) {
+	sc := sendContext{ctx: ctx, req: req}
+	if req.ID != "" && req.Auth.Secret == "" && req.Auth.HasSecret {
+		sc.req.Auth.Secret = m.Store.GetDevtoolsSecret(req.ID, "auth_secret")
 	}
+	var eVars, cVars []store.DevtoolsVar
+	gVars, err := m.Store.ListDevtoolsVars("global", "", true)
+	if err != nil {
+		return sc, err
+	}
+	if envID != "" {
+		if eVars, err = m.Store.ListDevtoolsVars("env", envID, true); err != nil {
+			return sc, err
+		}
+	}
+	if req.CollectionID != "" {
+		if col, err := m.Store.GetDevtoolsCollection(req.CollectionID, true); err == nil {
+			sc.colAuth, sc.colHeaders = &col.Auth, col.DefaultHeaders
+		}
+		if cVars, err = m.Store.ListDevtoolsVars("collection", req.CollectionID, true); err != nil {
+			return sc, err
+		}
+	}
+	sc.vars = ResolveVars(gVars, eVars, cVars, nil)
+	if req.Options.UseProxy && m.ProxyResolver != nil {
+		if pu, err := m.ProxyResolver(ctx); err == nil {
+			sc.proxyURL = pu
+		}
+	}
+	if m.PublicOnly != nil && m.PublicOnly() {
+		sc.ctx = WithPublicOnly(ctx)
+	}
+	return sc, nil
+}
+
+type sendBody struct {
+	Request store.DevtoolsRequest `json:"request"`
+	EnvID   string                `json:"env_id"`
+}
+
+// addHistory records a request in the local-only history, without its secret.
+func (m *Module) addHistory(req store.DevtoolsRequest, status, size int, ms int64, errMsg string) {
+	req.Auth.Secret = ""
+	raw, _ := json.Marshal(req)
+	_ = m.Store.AddDevtoolsHistory(store.DevtoolsHistoryEntry{
+		Kind: req.Kind, Method: req.Method, URL: req.URL, RequestJSON: string(raw),
+		StatusCode: status, DurationMs: ms, SizeBytes: size, Error: errMsg,
+	})
+}
+
+// handleStream sends a request and answers with NDJSON lines: for a text/event-stream response
+// {"type":"head"}, one {"type":"event"} per event and {"type":"done"}; otherwise only "done".
+func (m *Module) handleStream(w http.ResponseWriter, r *http.Request) {
+	var body sendBody
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	req := body.Request
-	if req.ID != "" && req.Auth.Secret == "" && req.Auth.HasSecret {
-		req.Auth.Secret = m.Store.GetDevtoolsSecret(req.ID, "auth_secret")
+	sc, err := m.prepare(r.Context(), body.Request, body.EnvID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
 	}
-
-	var colAuth *store.DevtoolsAuth
-	var colHeaders []store.DevtoolsKV
-	if req.CollectionID != "" {
-		if col, err := m.Store.GetDevtoolsCollection(req.CollectionID, true); err == nil {
-			colAuth = &col.Auth
-			colHeaders = col.DefaultHeaders
+	rc := http.NewResponseController(w)
+	enc := json.NewEncoder(w)
+	line := func(v map[string]any) error {
+		w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Accel-Buffering", "no")
+		if err := enc.Encode(v); err != nil {
+			return err
 		}
+		return rc.Flush()
 	}
-
-	gVars, _ := m.Store.ListDevtoolsVars("global", "", true)
-	var eVars, cVars []store.DevtoolsVar
-	if body.EnvID != "" {
-		eVars, _ = m.Store.ListDevtoolsVars("env", body.EnvID, true)
-	}
-	if req.CollectionID != "" {
-		cVars, _ = m.Store.ListDevtoolsVars("collection", req.CollectionID, true)
-	}
-	vars := ResolveVars(gVars, eVars, cVars, nil)
-
-	proxyURL := ""
-	if m.ProxyResolver != nil {
-		if pu, err := m.ProxyResolver(r.Context()); err == nil {
-			proxyURL = pu
-		}
-	}
-	ctx := r.Context()
-	if m.PublicOnly != nil && m.PublicOnly() {
-		ctx = WithPublicOnly(ctx)
-	}
-	resp, err := SendHTTPRequest(ctx, req, colAuth, colHeaders, vars, proxyURL)
+	resp, err := sendHTTP(sc.ctx, sc.req, sc.colAuth, sc.colHeaders, sc.vars, sc.proxyURL, &StreamSink{
+		Head:  func(head *SendResponse) error { return line(map[string]any{"type": "head", "response": head}) },
+		Event: func(ev SSEEvent) error { return line(map[string]any{"type": "event", "event": ev}) },
+	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-
-	// Record local-only history (redact auth secret!)
-	safeReq := req
-	safeReq.Auth.Secret = ""
-	rawReq, _ := json.Marshal(safeReq)
-	_ = m.Store.AddDevtoolsHistory(store.DevtoolsHistoryEntry{
-		Method:      req.Method,
-		URL:         req.URL,
-		RequestJSON: string(rawReq),
-		StatusCode:  resp.StatusCode,
-		DurationMs:  resp.Timing.TotalMs,
-		SizeBytes:   resp.SizeBytes,
-		Error:       resp.Error,
-	})
-	writeJSON(w, http.StatusOK, resp)
+	m.addHistory(sc.req, resp.StatusCode, resp.SizeBytes, resp.Timing.TotalMs, resp.Error)
+	_ = line(map[string]any{"type": "done", "response": resp})
 }
 
 func (m *Module) handleImportCurl(w http.ResponseWriter, r *http.Request) {
@@ -428,112 +390,52 @@ func (m *Module) handleImportCurl(w http.ResponseWriter, r *http.Request) {
 func (m *Module) handleExportCode(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Request store.DevtoolsRequest `json:"request"`
+		EnvID   string                `json:"env_id"`
 		Format  string                `json:"format"` // curl | go
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	sc, err := m.prepare(r.Context(), body.Request, body.EnvID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	res, err := resolveRequest(sc.req, sc.colAuth, sc.colHeaders, sc.vars)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	code := ""
 	if body.Format == "go" {
-		code, err := ExportGoNetHTTP(body.Request)
-		if err != nil {
+		if code, err = ExportGoNetHTTP(res, sc.req.Options); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"code": code})
+	} else {
+		code = ExportCurl(res, sc.req.Options)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"code": code, "missing_vars": res.Missing})
+}
+
+func (m *Module) handleDuplicateRequest(w http.ResponseWriter, r *http.Request) {
+	dup, err := m.Store.DuplicateDevtoolsRequest(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"code": ExportCurl(body.Request)})
+	dup.Auth.Secret = ""
+	m.emitChanged()
+	writeJSON(w, http.StatusOK, dup)
 }
 
 func (m *Module) handleListHistory(w http.ResponseWriter, r *http.Request) {
-	items, _ := m.Store.ListDevtoolsHistory(100)
+	items, _ := m.Store.ListDevtoolsHistory(200)
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func (m *Module) handleClearHistory(w http.ResponseWriter, r *http.Request) {
 	_ = m.Store.ClearDevtoolsHistory()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
-
-// ---------------------------------------------------------------- GitHub Inbox Handlers
-
-func (m *Module) handleGitHubInbox(w http.ResponseWriter, r *http.Request) {
-	snap := m.cachedInbox()
-	if snap.FetchedAt == 0 {
-		if fresh, err := FetchGitHubInbox(r.Context(), m.Store, m.GH); err == nil {
-			snap = fresh
-		}
-	}
-	writeJSON(w, http.StatusOK, snap)
-}
-
-func (m *Module) handleGitHubRefresh(w http.ResponseWriter, r *http.Request) {
-	snap, err := FetchGitHubInbox(r.Context(), m.Store, m.GH)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-		return
-	}
-	m.emitChanged()
-	writeJSON(w, http.StatusOK, snap)
-}
-
-func (m *Module) handleMarkNotifRead(w http.ResponseWriter, r *http.Request) {
-	threadID := chi.URLParam(r, "id")
-	if _, err := m.GH.DoJSON(r.Context(), http.MethodPatch, "/notifications/threads/"+threadID, nil, nil, nil); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-		return
-	}
-	// Refresh cached snapshot unread state locally
-	snap := m.cachedInbox()
-	for i := range snap.Items {
-		if snap.Items[i].ID == threadID && snap.Items[i].Unread {
-			snap.Items[i].Unread = false
-			if snap.UnreadNotifs > 0 {
-				snap.UnreadNotifs--
-			}
-		}
-	}
-	if raw, err := json.Marshal(snap); err == nil {
-		_ = m.Store.SaveDevtoolsGitHubCache(store.DevtoolsGitHubCache{Key: ghCacheInboxKey, PayloadJSON: string(raw), PollInterval: snap.PollInterval})
-	}
-	m.emitChanged()
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
-
-func (m *Module) handleReleaseSummary(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Repo string `json:"repo"`
-		Tag  string `json:"tag"`
-		Body string `json:"body"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Body) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少 Release Notes 内容"})
-		return
-	}
-	txt, err := SummarizeReleaseNotes(r.Context(), m.AI, body.Repo, body.Tag, body.Body)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"summary": txt})
-}
-
-func (m *Module) handleGetGHSettings(w http.ResponseWriter, r *http.Request) {
-	cfg, _ := m.Store.GetDevtoolsGitHubSettings()
-	writeJSON(w, http.StatusOK, cfg)
-}
-
-func (m *Module) handlePutGHSettings(w http.ResponseWriter, r *http.Request) {
-	var cfg store.DevtoolsGitHubSettings
-	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	if err := m.Store.SaveDevtoolsGitHubSettings(cfg); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	m.emitChanged()
-	writeJSON(w, http.StatusOK, cfg)
 }

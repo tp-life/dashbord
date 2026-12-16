@@ -22,7 +22,8 @@ import (
 // migration state, so it is never synced (AGENTS.md §1.1, option 3).
 // 19: collect_items.deleted_at (收藏回收站).
 // 20: collect_snapshot_text (+ FTS) and collect_link_checks.
-const SchemaVersion = 20
+// 21: github_star_meta, devtools_http_requests.kind/ws_json and devtools_http_history.kind.
+const SchemaVersion = 21
 
 // ErrSchemaTooNew is returned by Open when the database was migrated by a newer Dashbord.
 var ErrSchemaTooNew = errors.New("数据库由更新版本的 Dashbord 迁移过")

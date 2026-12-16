@@ -64,6 +64,8 @@ const (
 	TypePracticeChanged = "practice.changed"
 	TypeCodelabChanged  = "codelab.changed"
 	TypeDevtoolsChanged = "devtools.changed"
+	// TypeGitHubChanged is a live-only notice that stars, their tags or the GitHub inbox changed.
+	TypeGitHubChanged = "github.changed"
 	// TypeCollectChanged is a live-only notice that 收藏 items, tags or files changed.
 	TypeCollectChanged = "collect.changed"
 	// TypeAssetsChanged is a live-only notice that 素材中心 sources, items, tags, collections or markers changed.

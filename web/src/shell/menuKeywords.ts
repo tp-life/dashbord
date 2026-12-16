@@ -2,7 +2,8 @@
 export const MENU_KEYWORDS: Record<string, string[]> = {
   home: ['home', 'workbench', 'gongzuotai', '首页', '主页', '概览', '总览', '仪表盘'],
   projects: ['projects', 'project', 'xiangmu', 'git', 'repo', 'deploy', 'local', '仓库', '部署', '机器', '本机服务'],
-  devtools: ['devtools', 'dev', 'kaifa', 'http', 'api', 'github', '调试', '接口', '开发工具'],
+  devtools: ['devtools', 'dev', 'kaifa', 'http', 'api', 'websocket', 'ws', 'sse', 'postman', 'openapi', '调试', '接口', '开发工具'],
+  github: ['github', 'star', 'stars', 'release', 'pr', 'issue', '星标', '仓库收藏', '通知', '新版本'],
   schedule: ['schedule', 'calendar', 'richeng', 'todo', 'gtd', '日历', '待办', '提醒'],
   notes: ['notes', 'note', 'biji', 'markdown', 'md', '文档', '笔记本'],
   collect: ['collect', 'bookmark', 'favorite', 'shoucang', 'clip', '收藏', '书签', '摘抄', '稍后'],

@@ -19,6 +19,7 @@ const MODULE_TAG: Record<ModuleId, string> = {
   home: '工作台',
   projects: '项目',
   devtools: '开发',
+  github: 'GitHub',
   schedule: '日程',
   notes: '笔记',
   rss: '阅读',

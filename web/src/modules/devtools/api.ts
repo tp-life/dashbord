@@ -24,8 +24,25 @@ export interface DevtoolsAuth {
   secret?: string;
 }
 
+export interface DevtoolsWSMessage {
+  id: string;
+  name: string;
+  format: WSFormat;
+  data: string;
+}
+
+export type WSFormat = 'text' | 'json' | 'hex' | 'base64';
+
+export interface DevtoolsWS {
+  subprotocols: string[];
+  ping_sec: number;
+  messages: DevtoolsWSMessage[];
+}
+
 export interface DevtoolsRequest {
   id: string;
+  /** 'ws' = WebSocket, otherwise HTTP. */
+  kind?: 'ws' | '';
   collection_id: string;
   folder_id: string;
   name: string;
@@ -36,6 +53,7 @@ export interface DevtoolsRequest {
   body: { mode: 'none' | 'json' | 'raw' | 'urlencoded' | 'multipart'; raw?: string; form?: DevtoolsKV[] };
   auth: DevtoolsAuth;
   options: { timeout_sec: number; follow_redirects: boolean; insecure_tls: boolean; use_proxy: boolean };
+  ws?: DevtoolsWS;
   sort: number;
 }
 
@@ -74,6 +92,7 @@ export interface DevtoolsVar {
 
 export interface DevtoolsHistoryEntry {
   id: string;
+  kind?: 'ws' | '';
   method: string;
   url: string;
   request_json: string;
@@ -93,45 +112,67 @@ export interface SendResponse {
   is_base64?: boolean;
   truncated?: boolean;
   size_bytes: number;
+  /** A text/event-stream response: its content arrives as events, body stays empty. */
+  stream?: boolean;
   timing: { dns_ms: number; connect_ms: number; tls_ms: number; ttfb_ms: number; total_ms: number };
   missing_vars?: string[];
   error?: string;
 }
 
-export interface InboxItem {
-  id: string;
-  group: 'notification' | 'review' | 'my_pr' | 'issue' | 'release';
-  repo: string;
-  title: string;
-  subtitle?: string;
-  url: string;
-  unread: boolean;
-  ci_state?: string;
-  tag_name?: string;
-  body?: string;
-  updated_at: string;
+export interface SSEEvent {
+  id?: string;
+  event?: string;
+  data: string;
+  /** Milliseconds since the request was sent. */
+  at_ms: number;
 }
 
-export interface InboxSnapshot {
-  items: InboxItem[];
-  unread_notifs: number;
-  review_count: number;
-  my_pr_count: number;
-  fetched_at: number;
-  poll_interval: number;
+/** One line of the NDJSON answer of /http/stream. */
+export type StreamLine =
+  | { type: 'head' | 'done'; response: SendResponse }
+  | { type: 'event'; event: SSEEvent };
+
+/** What the panel reports about a WebSocket session (see ws_debug.go). */
+export interface WSEvent {
+  type: 'open' | 'message' | 'ping' | 'pong' | 'closed' | 'error';
+  at: number;
+  dir?: 'in' | 'out';
+  binary?: boolean;
+  /** Base64 when binary. */
+  data?: string;
+  size?: number;
+  status?: string;
+  headers?: Record<string, string[]>;
+  subprotocol?: string;
+  duration_ms?: number;
+  code?: number;
+  reason?: string;
   error?: string;
+  missing_vars?: string[];
+}
+
+export interface ImportSummary {
+  format: string;
+  name: string;
+  folders: number;
+  requests: number;
+  vars: number;
+  sample: string[];
+  warnings: string[] | null;
+  collection_id?: string;
+}
+
+export interface Workspace {
+  collections: DevtoolsCollection[];
+  folders: DevtoolsFolder[];
+  requests: DevtoolsRequest[];
+  envs: DevtoolsEnv[];
+  vars: DevtoolsVar[];
+  history: DevtoolsHistoryEntry[];
 }
 
 export const devtoolsApi = {
-  workspace: () =>
-    api.get<{
-      collections: DevtoolsCollection[];
-      folders: DevtoolsFolder[];
-      requests: DevtoolsRequest[];
-      envs: DevtoolsEnv[];
-      vars: DevtoolsVar[];
-      history: DevtoolsHistoryEntry[];
-    }>('/devtools/http/workspace'),
+  workspace: () => api.get<Workspace>('/devtools/http/workspace'),
   saveCollection: (c: Partial<DevtoolsCollection>) =>
     c.id ? api.put<DevtoolsCollection>(`/devtools/http/collections/${c.id}`, c) : api.post<DevtoolsCollection>('/devtools/http/collections', c),
   deleteCollection: (id: string) => api.del(`/devtools/http/collections/${id}`),
@@ -146,17 +187,12 @@ export const devtoolsApi = {
   saveVar: (v: Partial<DevtoolsVar>) =>
     v.id ? api.put<DevtoolsVar>(`/devtools/http/vars/${v.id}`, v) : api.post<DevtoolsVar>('/devtools/http/vars', v),
   deleteVar: (id: string) => api.del(`/devtools/http/vars/${id}`),
-  send: (request: DevtoolsRequest, env_id: string) => api.post<SendResponse>('/devtools/http/send', { request, env_id }),
+  duplicateRequest: (id: string) => api.post<DevtoolsRequest>(`/devtools/http/requests/${id}/duplicate`),
+  importFile: (content: string, save: boolean) => api.post<ImportSummary>('/devtools/import', { content, save }),
   importCurl: (command: string) => api.post<DevtoolsRequest>('/devtools/http/import-curl', { command }),
-  exportCode: (request: DevtoolsRequest, format: 'curl' | 'go') => api.post<{ code: string }>('/devtools/http/export-code', { request, format }),
+  exportCode: (request: DevtoolsRequest, env_id: string, format: 'curl' | 'go') =>
+    api.post<{ code: string; missing_vars?: string[] }>('/devtools/http/export-code', { request, env_id, format }),
   clearHistory: () => api.del('/devtools/http/history'),
-
-  inbox: () => api.get<InboxSnapshot>('/devtools/github/inbox'),
-  refreshInbox: () => api.post<InboxSnapshot>('/devtools/github/refresh'),
-  markNotifRead: (id: string) => api.post(`/devtools/github/notifications/${encodeURIComponent(id)}/read`),
-  releaseSummary: (repo: string, tag: string, body: string) =>
-    api.post<{ summary: string }>('/devtools/github/release-summary', { repo, tag, body }),
-  getGHSettings: () => api.get<{ watched_repos: string[]; watch_star_releases: boolean; release_repos: string[]; star_release_limit: number }>('/devtools/github/settings'),
-  saveGHSettings: (cfg: { watched_repos: string[]; watch_star_releases: boolean; release_repos: string[]; star_release_limit: number }) =>
-    api.put('/devtools/github/settings', cfg),
 };
+
+export const errText = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);

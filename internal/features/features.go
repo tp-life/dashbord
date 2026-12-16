@@ -88,14 +88,11 @@ func DefaultCatalog() []Feature {
 			ID:             "devtools",
 			Title:          "开发",
 			Group:          "工作",
-			Desc:           "HTTP 调试与 GitHub 动态",
+			Desc:           "HTTP、WebSocket 与流式接口调试",
 			DefaultEnabled: false,
 			IsNew:          true,
-			HasWidgets:     true,
-			Affects: []string{
-				"GitHub 动态轮询停止",
-				"工作台 GitHub 收件箱组件隐藏",
-			},
+			HasWidgets:     false,
+			Affects:        []string{"已保存的请求、环境与变量保留，重新开启后可继续使用"},
 		},
 		{
 			ID:             "schedule",
@@ -188,6 +185,19 @@ func DefaultCatalog() []Feature {
 			Affects: []string{
 				"热榜采样循环停止",
 				"工作台「正在上升」组件隐藏",
+			},
+		},
+		{
+			ID:             "github",
+			Title:          "GitHub",
+			Group:          "信息",
+			Desc:           "Star 管理、通知、PR 与新版本动态",
+			DefaultEnabled: false,
+			IsNew:          true,
+			HasWidgets:     true,
+			Affects: []string{
+				"GitHub 动态与 Star 列表轮询停止",
+				"工作台「GitHub 动态」组件隐藏",
 			},
 		},
 		{

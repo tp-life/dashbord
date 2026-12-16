@@ -10,8 +10,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const devtoolsGitHubSettingsKey = "devtools_github"
-
 type DevtoolsKV struct {
 	Key     string `json:"key"`
 	Value   string `json:"value"`
@@ -59,8 +57,27 @@ type DevtoolsFolder struct {
 	Sort         int    `json:"sort"`
 }
 
+// DevtoolsWS holds what a WebSocket request has beyond URL, params, headers, auth and options.
+type DevtoolsWS struct {
+	Subprotocols []string            `json:"subprotocols"`
+	PingSec      int                 `json:"ping_sec"` // 0 = no automatic ping
+	Messages     []DevtoolsWSMessage `json:"messages"` // saved message templates
+}
+
+type DevtoolsWSMessage struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Format string `json:"format"` // text | json | hex | base64
+	Data   string `json:"data"`
+}
+
+// DevtoolsKindWS marks a WebSocket request; HTTP requests have an empty kind.
+const DevtoolsKindWS = "ws"
+
+// DevtoolsRequest is a saved HTTP or WebSocket request. The kind never changes after creation.
 type DevtoolsRequest struct {
 	ID           string                 `json:"id"`
+	Kind         string                 `json:"kind,omitempty"`
 	CollectionID string                 `json:"collection_id"`
 	FolderID     string                 `json:"folder_id"`
 	Name         string                 `json:"name"`
@@ -71,10 +88,20 @@ type DevtoolsRequest struct {
 	Body         DevtoolsRequestBody    `json:"body"`
 	Auth         DevtoolsAuth           `json:"auth"`
 	Options      DevtoolsRequestOptions `json:"options"`
+	WS           *DevtoolsWS            `json:"ws,omitempty"`
 	Sort         int                    `json:"sort"`
 	FieldTS      map[string]int64       `json:"field_ts,omitempty"`
 	CreatedAt    int64                  `json:"created_at"`
 	UpdatedAt    int64                  `json:"updated_at"`
+}
+
+// SyncEntity is the sync entity type of the request. WebSocket requests have their own type: older
+// versions ignore it, whereas an unknown field inside "request" would be dropped and pushed back.
+func (r DevtoolsRequest) SyncEntity() string {
+	if r.Kind == DevtoolsKindWS {
+		return "ws_request"
+	}
+	return "request"
 }
 
 type DevtoolsEnv struct {
@@ -99,6 +126,7 @@ type DevtoolsVar struct {
 // DevtoolsHistoryEntry is machine-local only (NEVER synced, capped at 200 rows).
 type DevtoolsHistoryEntry struct {
 	ID          string `json:"id"`
+	Kind        string `json:"kind,omitempty"`
 	Method      string `json:"method"`
 	URL         string `json:"url"`
 	RequestJSON string `json:"request_json"`
@@ -107,22 +135,6 @@ type DevtoolsHistoryEntry struct {
 	SizeBytes   int    `json:"size_bytes"`
 	Error       string `json:"error,omitempty"`
 	CreatedAt   int64  `json:"created_at"`
-}
-
-type DevtoolsGitHubSettings struct {
-	WatchedRepos      []string `json:"watched_repos"`       // "owner/repo" for issue tracking
-	WatchStarReleases bool     `json:"watch_star_releases"` // check starred repos latest releases
-	ReleaseRepos      []string `json:"release_repos"`       // explicit repos for release tracking
-	StarReleaseLimit  int      `json:"star_release_limit"`  // default 15
-}
-
-func DefaultDevtoolsGitHubSettings() DevtoolsGitHubSettings {
-	return DevtoolsGitHubSettings{
-		WatchedRepos:      []string{},
-		WatchStarReleases: true,
-		ReleaseRepos:      []string{},
-		StarReleaseLimit:  15,
-	}
 }
 
 func (s *Store) migrateDevtools() error {
@@ -195,7 +207,15 @@ CREATE TABLE IF NOT EXISTS devtools_http_history (
 	created_at   INTEGER NOT NULL
 );
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	for _, c := range [][2]string{{"devtools_http_requests", "kind"}, {"devtools_http_requests", "ws_json"}, {"devtools_http_history", "kind"}} {
+		if err := s.ensureColumn(c[0], c[1], "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------- Encrypted Secrets Helper
@@ -271,7 +291,7 @@ func (s *Store) DeleteDevtoolsCollection(id string) error {
 		s.RecordSyncChange(SyncModDevtools, "folder", f.ID, true)
 	}
 	for _, r := range reqs {
-		s.RecordSyncChange(SyncModDevtools, "request", r.ID, true)
+		s.RecordSyncChange(SyncModDevtools, r.SyncEntity(), r.ID, true)
 	}
 	for _, v := range vars {
 		s.RecordSyncChange(SyncModDevtools, "var", v.ID, true)
@@ -410,10 +430,32 @@ func (s *Store) SaveDevtoolsFolder(f DevtoolsFolder) (*DevtoolsFolder, error) {
 }
 
 func (s *Store) DeleteDevtoolsFolder(id string) error {
+	reqs, err := s.ListDevtoolsRequests("")
+	if err != nil {
+		return err
+	}
 	if err := s.SyncDeleteDevtoolsFolder(id); err != nil {
 		return err
 	}
 	s.RecordSyncChange(SyncModDevtools, "folder", id, true)
+	// The requests moved to the collection root; save them as user edits so the move is merged.
+	for _, r := range reqs {
+		if r.FolderID != id {
+			continue
+		}
+		full, err := s.GetDevtoolsRequest(r.ID, true)
+		if err != nil {
+			return err
+		}
+		if full.FieldTS == nil {
+			full.FieldTS = map[string]int64{}
+		}
+		full.FieldTS["meta"] = maxInt64(full.FieldTS["meta"]+1, time.Now().UTC().UnixMicro())
+		if err := s.SyncUpsertDevtoolsRequest(*full, true); err != nil {
+			return err
+		}
+		s.RecordSyncChange(SyncModDevtools, r.SyncEntity(), r.ID, false)
+	}
 	return nil
 }
 
@@ -490,10 +532,11 @@ func (s *Store) SaveDevtoolsRequest(r DevtoolsRequest) (*DevtoolsRequest, error)
 
 	fts := map[string]int64{}
 	if prev, err := s.GetDevtoolsRequest(r.ID, true); err == nil && prev != nil {
+		r.Kind = prev.Kind
 		for k, v := range prev.FieldTS {
 			fts[k] = v
 		}
-		if prev.Name != r.Name || prev.Method != r.Method || prev.URL != r.URL || prev.FolderID != r.FolderID {
+		if prev.Name != r.Name || prev.Method != r.Method || prev.URL != r.URL || prev.FolderID != r.FolderID || prev.CollectionID != r.CollectionID {
 			fts["meta"] = maxInt64(fts["meta"]+1, nowMicro)
 		}
 		if jsonEq(prev.Params, r.Params) == false {
@@ -511,17 +554,44 @@ func (s *Store) SaveDevtoolsRequest(r DevtoolsRequest) (*DevtoolsRequest, error)
 		if jsonEq(prev.Options, r.Options) == false {
 			fts["options"] = maxInt64(fts["options"]+1, nowMicro)
 		}
+		if r.Kind == DevtoolsKindWS && !jsonEq(prev.WS, r.WS) {
+			fts["ws"] = maxInt64(fts["ws"]+1, nowMicro)
+		}
 	} else {
 		for _, k := range []string{"meta", "params", "headers", "body", "auth", "options"} {
 			fts[k] = nowMicro
+		}
+		if r.Kind == DevtoolsKindWS {
+			fts["ws"] = nowMicro
 		}
 	}
 	r.FieldTS = fts
 	if err := s.SyncUpsertDevtoolsRequest(r, true); err != nil {
 		return nil, err
 	}
-	s.RecordSyncChange(SyncModDevtools, "request", r.ID, false)
+	s.RecordSyncChange(SyncModDevtools, r.SyncEntity(), r.ID, false)
 	return &r, nil
+}
+
+func (w *DevtoolsWS) normalized() *DevtoolsWS {
+	out := DevtoolsWS{Subprotocols: []string{}, Messages: []DevtoolsWSMessage{}}
+	if w != nil {
+		out.Subprotocols = append(out.Subprotocols, w.Subprotocols...)
+		out.Messages = append(out.Messages, w.Messages...)
+		out.PingSec = min(max(w.PingSec, 0), 3600)
+	}
+	return &out
+}
+
+// DuplicateDevtoolsRequest copies a saved request, including its stored secret, next to the original.
+func (s *Store) DuplicateDevtoolsRequest(id string) (*DevtoolsRequest, error) {
+	r, err := s.GetDevtoolsRequest(id, true)
+	if err != nil {
+		return nil, err
+	}
+	r.ID, r.CreatedAt, r.FieldTS = "", 0, nil
+	r.Name += " 副本"
+	return s.SaveDevtoolsRequest(*r)
 }
 
 func jsonEq(a, b any) bool {
@@ -531,10 +601,17 @@ func jsonEq(a, b any) bool {
 }
 
 func (s *Store) DeleteDevtoolsRequest(id string) error {
+	prev, err := s.GetDevtoolsRequest(id, false)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	if err := s.SyncDeleteDevtoolsRequest(id); err != nil {
 		return err
 	}
-	s.RecordSyncChange(SyncModDevtools, "request", id, true)
+	s.RecordSyncChange(SyncModDevtools, prev.SyncEntity(), id, true)
 	return nil
 }
 
@@ -547,6 +624,13 @@ func (s *Store) SyncUpsertDevtoolsRequest(r DevtoolsRequest, updateSecret bool) 
 	}
 	if r.FieldTS == nil {
 		r.FieldTS = map[string]int64{}
+	}
+	wsRaw := ""
+	if r.Kind == DevtoolsKindWS {
+		raw, _ := json.Marshal(r.WS.normalized())
+		wsRaw = string(raw)
+	} else {
+		r.Kind = ""
 	}
 	authSafe := r.Auth
 	secretPlain := authSafe.Secret
@@ -569,14 +653,15 @@ func (s *Store) SyncUpsertDevtoolsRequest(r DevtoolsRequest, updateSecret bool) 
 		r.UpdatedAt = now
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO devtools_http_requests (id, collection_id, folder_id, name, method, url, params_json, headers_json, body_json, auth_json, options_json, sort, field_ts, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO devtools_http_requests (id, collection_id, folder_id, name, method, url, params_json, headers_json, body_json, auth_json, options_json, sort, field_ts, created_at, updated_at, kind, ws_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			collection_id=excluded.collection_id, folder_id=excluded.folder_id, name=excluded.name,
 			method=excluded.method, url=excluded.url, params_json=excluded.params_json, headers_json=excluded.headers_json,
 			body_json=excluded.body_json, auth_json=excluded.auth_json, options_json=excluded.options_json,
-			sort=excluded.sort, field_ts=excluded.field_ts, updated_at=excluded.updated_at
-	`, r.ID, r.CollectionID, r.FolderID, r.Name, r.Method, r.URL, string(pRaw), string(hRaw), string(bRaw), string(aRaw), string(oRaw), r.Sort, string(fRaw), r.CreatedAt, r.UpdatedAt)
+			sort=excluded.sort, field_ts=excluded.field_ts, updated_at=excluded.updated_at,
+			kind=excluded.kind, ws_json=excluded.ws_json
+	`, r.ID, r.CollectionID, r.FolderID, r.Name, r.Method, r.URL, string(pRaw), string(hRaw), string(bRaw), string(aRaw), string(oRaw), r.Sort, string(fRaw), r.CreatedAt, r.UpdatedAt, r.Kind, wsRaw)
 	if err != nil {
 		return err
 	}
@@ -593,7 +678,7 @@ func (s *Store) SyncDeleteDevtoolsRequest(id string) error {
 }
 
 func (s *Store) ListDevtoolsRequests(collectionID string) ([]DevtoolsRequest, error) {
-	q := `SELECT id, collection_id, folder_id, name, method, url, params_json, headers_json, body_json, auth_json, options_json, sort, field_ts, created_at, updated_at FROM devtools_http_requests`
+	q := `SELECT id, collection_id, folder_id, name, method, url, params_json, headers_json, body_json, auth_json, options_json, sort, field_ts, created_at, updated_at, kind, ws_json FROM devtools_http_requests`
 	var args []any
 	if collectionID != "" {
 		q += ` WHERE collection_id=?`
@@ -624,7 +709,7 @@ func (s *Store) ListDevtoolsRequests(collectionID string) ([]DevtoolsRequest, er
 }
 
 func (s *Store) GetDevtoolsRequest(id string, includeSecrets bool) (*DevtoolsRequest, error) {
-	row := s.db.QueryRow(`SELECT id, collection_id, folder_id, name, method, url, params_json, headers_json, body_json, auth_json, options_json, sort, field_ts, created_at, updated_at FROM devtools_http_requests WHERE id=?`, id)
+	row := s.db.QueryRow(`SELECT id, collection_id, folder_id, name, method, url, params_json, headers_json, body_json, auth_json, options_json, sort, field_ts, created_at, updated_at, kind, ws_json FROM devtools_http_requests WHERE id=?`, id)
 	req, err := s.scanDevtoolsRequestRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -643,8 +728,8 @@ func (s *Store) GetDevtoolsRequest(id string, includeSecrets bool) (*DevtoolsReq
 
 func (s *Store) scanDevtoolsRequestRow(r rowScanner) (DevtoolsRequest, error) {
 	var req DevtoolsRequest
-	var pStr, hStr, bStr, aStr, oStr, fStr string
-	if err := r.Scan(&req.ID, &req.CollectionID, &req.FolderID, &req.Name, &req.Method, &req.URL, &pStr, &hStr, &bStr, &aStr, &oStr, &req.Sort, &fStr, &req.CreatedAt, &req.UpdatedAt); err != nil {
+	var pStr, hStr, bStr, aStr, oStr, fStr, wsStr string
+	if err := r.Scan(&req.ID, &req.CollectionID, &req.FolderID, &req.Name, &req.Method, &req.URL, &pStr, &hStr, &bStr, &aStr, &oStr, &req.Sort, &fStr, &req.CreatedAt, &req.UpdatedAt, &req.Kind, &wsStr); err != nil {
 		return req, err
 	}
 	_ = json.Unmarshal([]byte(pStr), &req.Params)
@@ -653,6 +738,11 @@ func (s *Store) scanDevtoolsRequestRow(r rowScanner) (DevtoolsRequest, error) {
 	_ = json.Unmarshal([]byte(aStr), &req.Auth)
 	_ = json.Unmarshal([]byte(oStr), &req.Options)
 	_ = json.Unmarshal([]byte(fStr), &req.FieldTS)
+	if req.Kind == DevtoolsKindWS {
+		req.WS = &DevtoolsWS{}
+		_ = json.Unmarshal([]byte(wsStr), req.WS)
+		req.WS = req.WS.normalized()
+	}
 	if req.Params == nil {
 		req.Params = []DevtoolsKV{}
 	}
@@ -898,9 +988,9 @@ func (s *Store) AddDevtoolsHistory(e DevtoolsHistoryEntry) error {
 		e.CreatedAt = time.Now().UTC().Unix()
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO devtools_http_history (id, method, url, request_json, status_code, duration_ms, size_bytes, error_msg, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, e.ID, e.Method, e.URL, e.RequestJSON, e.StatusCode, e.DurationMs, e.SizeBytes, e.Error, e.CreatedAt)
+		INSERT INTO devtools_http_history (id, method, url, request_json, status_code, duration_ms, size_bytes, error_msg, created_at, kind)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, e.ID, e.Method, e.URL, e.RequestJSON, e.StatusCode, e.DurationMs, e.SizeBytes, e.Error, e.CreatedAt, e.Kind)
 	if err != nil {
 		return err
 	}
@@ -912,7 +1002,7 @@ func (s *Store) ListDevtoolsHistory(limit int) ([]DevtoolsHistoryEntry, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.db.Query(`SELECT id, method, url, request_json, status_code, duration_ms, size_bytes, error_msg, created_at FROM devtools_http_history ORDER BY created_at DESC LIMIT ?`, limit)
+	rows, err := s.db.Query(`SELECT id, method, url, request_json, status_code, duration_ms, size_bytes, error_msg, created_at, kind FROM devtools_http_history ORDER BY created_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -920,7 +1010,7 @@ func (s *Store) ListDevtoolsHistory(limit int) ([]DevtoolsHistoryEntry, error) {
 	out := []DevtoolsHistoryEntry{}
 	for rows.Next() {
 		var e DevtoolsHistoryEntry
-		if rows.Scan(&e.ID, &e.Method, &e.URL, &e.RequestJSON, &e.StatusCode, &e.DurationMs, &e.SizeBytes, &e.Error, &e.CreatedAt) == nil {
+		if rows.Scan(&e.ID, &e.Method, &e.URL, &e.RequestJSON, &e.StatusCode, &e.DurationMs, &e.SizeBytes, &e.Error, &e.CreatedAt, &e.Kind) == nil {
 			out = append(out, e)
 		}
 	}
@@ -929,87 +1019,5 @@ func (s *Store) ListDevtoolsHistory(limit int) ([]DevtoolsHistoryEntry, error) {
 
 func (s *Store) ClearDevtoolsHistory() error {
 	_, err := s.db.Exec(`DELETE FROM devtools_http_history`)
-	return err
-}
-
-// ---------------------------------------------------------------- GitHub Inbox Settings (synced) & Cache (cache.db)
-
-func (s *Store) GetDevtoolsGitHubSettings() (DevtoolsGitHubSettings, error) {
-	cfg := DefaultDevtoolsGitHubSettings()
-	ok, err := s.GetAppSettingJSON(devtoolsGitHubSettingsKey, &cfg)
-	if err != nil || !ok {
-		return DefaultDevtoolsGitHubSettings(), err
-	}
-	if cfg.WatchedRepos == nil {
-		cfg.WatchedRepos = []string{}
-	}
-	if cfg.ReleaseRepos == nil {
-		cfg.ReleaseRepos = []string{}
-	}
-	if cfg.StarReleaseLimit <= 0 || cfg.StarReleaseLimit > 50 {
-		cfg.StarReleaseLimit = 15
-	}
-	return cfg, nil
-}
-
-func (s *Store) SaveDevtoolsGitHubSettings(cfg DevtoolsGitHubSettings) error {
-	if err := s.SyncSaveDevtoolsGitHubSettings(cfg); err != nil {
-		return err
-	}
-	s.RecordSyncChange(SyncModDevtools, "github_settings", devtoolsGitHubSettingsKey, false)
-	return nil
-}
-
-func (s *Store) SyncSaveDevtoolsGitHubSettings(cfg DevtoolsGitHubSettings) error {
-	if cfg.WatchedRepos == nil {
-		cfg.WatchedRepos = []string{}
-	}
-	if cfg.ReleaseRepos == nil {
-		cfg.ReleaseRepos = []string{}
-	}
-	if cfg.StarReleaseLimit <= 0 || cfg.StarReleaseLimit > 50 {
-		cfg.StarReleaseLimit = 15
-	}
-	return s.SaveAppSettingJSON(devtoolsGitHubSettingsKey, cfg)
-}
-
-type DevtoolsGitHubCache struct {
-	Key          string
-	PayloadJSON  string
-	LastModified string
-	ETag         string
-	PollInterval int
-	FetchedAt    int64
-}
-
-func (s *Store) GetDevtoolsGitHubCache(key string) (*DevtoolsGitHubCache, error) {
-	if s.cacheDB == nil {
-		return nil, ErrNotFound
-	}
-	var c DevtoolsGitHubCache
-	err := s.cacheDB.QueryRow(`SELECT cache_key, payload_json, last_modified, etag, poll_interval, fetched_at FROM devtools_github_cache WHERE cache_key=?`, key).
-		Scan(&c.Key, &c.PayloadJSON, &c.LastModified, &c.ETag, &c.PollInterval, &c.FetchedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	return &c, err
-}
-
-func (s *Store) SaveDevtoolsGitHubCache(c DevtoolsGitHubCache) error {
-	if s.cacheDB == nil {
-		return nil
-	}
-	if c.FetchedAt == 0 {
-		c.FetchedAt = time.Now().UTC().Unix()
-	}
-	if c.PollInterval <= 0 {
-		c.PollInterval = 600
-	}
-	_, err := s.cacheDB.Exec(`
-		INSERT INTO devtools_github_cache (cache_key, payload_json, last_modified, etag, poll_interval, fetched_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT(cache_key) DO UPDATE SET payload_json=excluded.payload_json, last_modified=excluded.last_modified,
-			etag=excluded.etag, poll_interval=excluded.poll_interval, fetched_at=excluded.fetched_at
-	`, c.Key, c.PayloadJSON, c.LastModified, c.ETag, c.PollInterval, c.FetchedAt)
 	return err
 }

@@ -68,7 +68,7 @@ const AssetsOverviewWidget = lazy(() => import('../modules/assets/Widgets').then
 const HotRisingWidget = lazy(() => import('../modules/hot/HotModule').then((m) => ({ default: m.HotRisingWidget })))
 const PracticeTodayWidget = lazy(() => import('../modules/practice/PracticeTodayWidget').then((m) => ({ default: m.PracticeTodayWidget })))
 const CodelabReadingWidget = lazy(() => import('../modules/codelab/CodelabReadingWidget').then((m) => ({ default: m.CodelabReadingWidget })))
-const GitHubInboxWidget = lazy(() => import('../modules/devtools/DevtoolsModule').then((m) => ({ default: m.GitHubInboxWidget })))
+const GitHubInboxWidget = lazy(() => import('../modules/github/InboxWidget').then((m) => ({ default: m.GitHubInboxWidget })))
 
 export const TONE_DOT: Record<Tone, string> = {
   ok: 'bg-tone-ok',
@@ -771,7 +771,7 @@ export function HomeModule({ active }: { active: boolean }) {
         ),
       })
     }
-    if (summaries.some((s) => s.module_id === 'devtools')) {
+    if (summaries.some((s) => s.module_id === 'github')) {
       map.set('github-inbox', {
         id: 'github-inbox',
         title: 'GitHub 动态',

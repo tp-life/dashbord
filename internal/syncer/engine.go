@@ -1794,6 +1794,8 @@ func (e *Engine) emitModuleChanged(mod string) {
 		e.Events.Publish(events.Event{Type: events.TypeCodelabChanged, Source: e.ID(), Summary: "同步更新源码阅读记录"})
 	case store.SyncModDevtools:
 		e.Events.Publish(events.Event{Type: events.TypeDevtoolsChanged, Source: e.ID(), Summary: "同步更新开发工具配置"})
+	case store.SyncModGitHub:
+		e.Events.Publish(events.Event{Type: events.TypeGitHubChanged, Source: e.ID(), Summary: "同步更新 GitHub 标签与设置"})
 	case store.SyncModCollect:
 		e.Events.Publish(events.Event{Type: events.TypeCollectChanged, Source: e.ID(), Summary: "同步更新收藏"})
 	case store.SyncModAssets:

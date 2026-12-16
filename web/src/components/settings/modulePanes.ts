@@ -25,10 +25,10 @@ export const MODULE_SETTINGS: readonly ModuleSettingsDef[] = [
     Pane: lazy(() => import('../../modules/projects/SettingsPane').then((m) => ({ default: m.ProjectsSettingsPane }))),
   },
   {
-    id: 'devtools',
-    description: 'GitHub 动态关注的仓库范围与 Star 仓库新版本追踪。',
-    syncBadge: { label: '随「开发」同步', tone: 'info' },
-    Pane: lazy(() => import('../../modules/devtools/SettingsPane').then((m) => ({ default: m.DevtoolsSettingsPane }))),
+    id: 'github',
+    description: '跟踪哪些仓库的新版本与 Issue。',
+    syncBadge: { label: '随「GitHub」同步', tone: 'info' },
+    Pane: lazy(() => import('../../modules/github/SettingsPane').then((m) => ({ default: m.GitHubSettingsPane }))),
   },
   {
     id: 'collect',

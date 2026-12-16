@@ -65,6 +65,8 @@ export function readHash(): { module: ModuleId | null; tab: string } {
   const [first, second = ''] = raw.split('/')
   if (first === 'deploy') return { module: 'projects', tab: deployTabKey(second) }
   if (first === 'local') return { module: 'projects', tab: localTabKey(second) }
+  // GitHub 动态 was a page of 开发 before it became its own module.
+  if (first === 'devtools' && second === 'github') return { module: 'github', tab: 'inbox' }
   if (first === 'codelab') return { module: 'practice', tab: codelabTabKey(second) }
   if (first === 'tailscale' || first === 'frp') return { module: 'network', tab: second }
   if (BUILTIN_MODULES.includes(first) || CONNECTOR_IDS.includes(first)) return { module: first, tab: second }
