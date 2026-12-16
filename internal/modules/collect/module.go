@@ -152,6 +152,8 @@ func (m *Module) Mount(r chi.Router) {
 		r.Post("/synthesize-note", m.handleSynthesizeNote)
 		r.Post("/items/{id}/merge", m.handleMergeInto)
 		r.Post("/items/{id}/restore", m.handleRestore)
+		r.Post("/import", m.handleImport)
+		r.Get("/export", m.handleExport)
 		r.Get("/trash", m.handleTrash)
 		r.Delete("/trash", m.handleEmptyTrash)
 		r.Delete("/trash/{id}", m.handlePurge)

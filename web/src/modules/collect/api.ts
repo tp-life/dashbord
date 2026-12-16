@@ -62,6 +62,14 @@ export interface CollectCounts {
   sources: Record<string, number>
 }
 
+export interface CollectImportResult {
+  total: number
+  imported: number
+  duplicates: number
+  trashed: number
+  invalid: number
+}
+
 export interface CollectInput {
   kind: CollectKind
   title?: string
@@ -253,6 +261,13 @@ export const collectApi = {
   restore: (id: string) => api<CollectItem>(`/api/collect/items/${encodeURIComponent(id)}/restore`, { method: 'POST' }),
   trash: (f: { q?: string; cursor?: string }) => api<{ items: CollectItem[]; next: string; retention_days: number }>(`/api/collect/trash${qs(f)}`),
   purge: (id: string) => api(`/api/collect/trash/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /** Reads a browser bookmark file; preview only counts. */
+  importBookmarks: (file: File, o: { preview?: boolean; folders?: boolean }) =>
+    api<{ result: CollectImportResult; folders: { name: string; count: number }[] }>(`/api/collect/import?preview=${o.preview ? 1 : 0}&folders=${o.folders ? 1 : 0}`, {
+      method: 'POST',
+      body: file,
+      headers: { 'Content-Type': 'text/html' },
+    }),
   emptyTrash: () => api<{ purged: number }>('/api/collect/trash', { method: 'DELETE' }),
   batch: (b: { ids: string[]; op: string; tags?: string[]; tag_ids?: string[] }) => api<{ changed: number }>('/api/collect/items/batch', { method: 'POST', ...J(b) }),
   /** Local RSS article an rss:* item was collected from (404 when this device does not have it). */

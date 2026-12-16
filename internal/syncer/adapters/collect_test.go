@@ -555,3 +555,24 @@ func TestCollectTrashSync(t *testing.T) {
 	}
 	assertZeroSecondSync(t, devA, devB)
 }
+
+func TestCollectImportConvergesOffline(t *testing.T) {
+	devA, devB, _ := newCollectPair(t)
+	in := []store.CollectImportItem{
+		{URL: "https://a.example/1", Title: "一", Tags: []string{"开发"}, CreatedAt: time.Unix(1600000000, 0)},
+		{URL: "https://a.example/2", Title: "二"}, // no date: each device falls back to its own clock
+	}
+	for _, d := range []*testDevice{devA, devB} {
+		if res, err := d.st.ImportCollectItems(in, false); err != nil || res.Imported != 2 {
+			t.Fatalf("import: %+v %v", res, err)
+		}
+	}
+	runSyncs(t, devA, devB, devA, devB)
+	for _, d := range []*testDevice{devA, devB} {
+		res, _, _ := d.st.ListCollectItems(store.CollectFilter{})
+		if len(res) != 2 {
+			t.Fatalf("items after sync: %d", len(res))
+		}
+	}
+	assertZeroSecondSync(t, devA, devB)
+}

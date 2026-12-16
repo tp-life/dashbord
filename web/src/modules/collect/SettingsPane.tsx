@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Bookmark, Puzzle } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Bookmark, Download, Loader2, Puzzle, Upload } from 'lucide-react'
 import { formatBytes } from '../../api'
 import { emitSettingsChanged, moduleSettingsTab, useShell } from '../../shell/context'
-import { SettingRow, Switch } from '../../ui/forms'
+import { Dialog, SettingRow, Switch } from '../../ui/forms'
 import { Card, Notice } from '../../ui/kit'
 import { copyText, COPY_FAILED } from '../../ui/clipboard'
-import { bookmarkletCode, collectApi, hotkeyLabel, type CollectLocalSettings } from './api'
+import { bookmarkletCode, collectApi, hotkeyLabel, type CollectImportResult, type CollectLocalSettings } from './api'
+import { reloadTags } from './CollectUI'
 
 /** 设置中心 › 收藏: this device's collect settings (none of them sync). Tags stay in the module. */
 export function CollectSettingsPane() {
@@ -123,7 +124,103 @@ export function CollectSettingsPane() {
           <span className="text-[12px] text-muted">MB</span>
         </SettingRow>
       </Card>
-
+      <TransferCard />
     </div>
+  )
+}
+
+/** Bookmark import (with a preview) and export. */
+function TransferCard() {
+  const { notify } = useShell()
+  const inputRef = useRef<HTMLInputElement | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [plan, setPlan] = useState<{ file: File; result: CollectImportResult; folders: { name: string; count: number }[] } | null>(null)
+  const [useFolders, setUseFolders] = useState(true)
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true)
+    try {
+      await fn()
+    } catch (e: any) {
+      notify(`导入失败：${e.message}`, true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const preview = (file: File) => run(async () => setPlan({ file, ...(await collectApi.importBookmarks(file, { preview: true })) }))
+  const commit = () =>
+    plan &&
+    run(async () => {
+      const r = await collectApi.importBookmarks(plan.file, { folders: useFolders })
+      setPlan(null)
+      reloadTags()
+      notify(`已导入 ${r.result.imported} 条书签`)
+    })
+  const skipped = plan
+    ? ([
+        ['已收藏或文件内重复', plan.result.duplicates],
+        ['在回收站中', plan.result.trashed],
+        ['不是网页链接', plan.result.invalid],
+      ] as const).filter(([, n]) => n > 0)
+    : []
+  return (
+    <Card title="导入与导出" description="与浏览器或其他书签工具互相搬运收藏。">
+      <SettingRow title="导入书签" description="选择浏览器导出的书签 HTML 文件。已收藏的链接会跳过，不会被覆盖；标题以文件为准，不联网获取。">
+        <button type="button" className="ui-btn" disabled={busy} onClick={() => inputRef.current?.click()}>
+          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />} 选择文件
+        </button>
+        <input
+          ref={inputRef}
+          type="file"
+          accept=".html,.htm,text/html"
+          hidden
+          onChange={(e) => {
+            const f = e.target.files?.[0]
+            e.target.value = ''
+            if (f) preview(f)
+          }}
+        />
+      </SettingRow>
+      <SettingRow title="导出" description="书签 HTML 只含带链接的收藏；JSON 含全部字段。两者都不含回收站、网页快照和文件内容，完整恢复请用多端同步里的整机备份。">
+        <a className="ui-btn" href="/api/collect/export?format=html">
+          <Download className="h-3.5 w-3.5" /> 书签 HTML
+        </a>
+        <a className="ui-btn" href="/api/collect/export?format=json">
+          <Download className="h-3.5 w-3.5" /> JSON
+        </a>
+      </SettingRow>
+      {plan && (
+        <Dialog
+          title="导入书签"
+          description={plan.file.name}
+          onClose={() => setPlan(null)}
+          footer={
+            <>
+              <button type="button" className="ui-btn" onClick={() => setPlan(null)}>
+                取消
+              </button>
+              <button type="button" className="ui-btn ui-btn-primary" disabled={busy || !plan.result.imported} onClick={commit}>
+                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} 导入 {plan.result.imported} 条
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-3 text-[13px] text-body">
+            <div>
+              共 {plan.result.total} 条书签，将新增 {plan.result.imported} 条。
+              {skipped.length > 0 && <div className="mt-1 text-muted">跳过：{skipped.map(([label, n]) => `${label} ${n} 条`).join('，')}。</div>}
+            </div>
+            {plan.folders.length > 0 && (
+              <>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={useFolders} onChange={(e) => setUseFolders(e.target.checked)} />
+                  把 {plan.folders.length} 个文件夹名转为标签
+                </label>
+                <div className="max-h-40 overflow-y-auto text-[12.5px] text-muted">{plan.folders.map((f) => `${f.name}（${f.count}）`).join('、')}</div>
+              </>
+            )}
+          </div>
+        </Dialog>
+      )}
+    </Card>
   )
 }
