@@ -709,7 +709,7 @@ function ListsDialog({ onClose, onDone }: { onClose: () => void; onDone: () => v
     githubApi.lists().then(
       (r) => {
         setLists(r.items)
-        setPicked(new Set(r.items.filter((l) => l.repos.length).map((l) => l.id)))
+        setPicked(new Set(r.items.filter((l) => l.count).map((l) => l.id)))
       },
       (e) => setError(errText(e, '读取 Lists 失败')),
     )
@@ -759,7 +759,7 @@ function ListsDialog({ onClose, onDone }: { onClose: () => void; onDone: () => v
               <input
                 type="checkbox"
                 className="mt-1"
-                disabled={!l.repos.length}
+                disabled={!l.count}
                 checked={picked.has(l.id)}
                 onChange={() => {
                   const next = new Set(picked)
@@ -769,9 +769,9 @@ function ListsDialog({ onClose, onDone }: { onClose: () => void; onDone: () => v
               />
               <span className="min-w-0">
                 <span className="block text-[13px] font-medium text-ink">
-                  {l.name}（{l.repos.length}）
+                  {l.name}（{l.count}）
                 </span>
-                <span className="line-clamp-2 break-all text-[12px] text-muted">{l.repos.slice(0, 6).map((r) => r.full_name).join('、') || '空列表'}</span>
+                <span className="line-clamp-2 break-all text-[12px] text-muted">{l.count ? l.repos.map((r) => r.full_name).join('、') + (l.count > l.repos.length ? ' 等' : '') : '空列表'}</span>
               </span>
             </label>
           ))}

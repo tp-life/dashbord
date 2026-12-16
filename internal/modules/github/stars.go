@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	"dashbord/internal/ghkit"
 	"dashbord/internal/store"
@@ -241,10 +244,12 @@ func (m *Module) Unstar(ctx context.Context, s store.GitHubStar) error {
 
 // ---------------------------------------------------------------- GitHub Lists (one-way import)
 
-// StarList is one of the user's GitHub star lists.
+// StarList is one of the user's GitHub star lists. Repos holds only the first few repositories
+// when it comes from FetchLists.
 type StarList struct {
 	ID    string     `json:"id"`
 	Name  string     `json:"name"`
+	Count int        `json:"count"`
 	Repos []ListRepo `json:"repos"`
 }
 
@@ -254,7 +259,8 @@ type ListRepo struct {
 }
 
 type gqlListItems struct {
-	Nodes []*struct {
+	TotalCount int `json:"totalCount"`
+	Nodes      []*struct {
 		DatabaseID    int64  `json:"databaseId"`
 		NameWithOwner string `json:"nameWithOwner"`
 	} `json:"nodes"`
@@ -264,17 +270,44 @@ type gqlListItems struct {
 	} `json:"pageInfo"`
 }
 
-func (l *StarList) add(it gqlListItems) {
+func (it gqlListItems) repos() []ListRepo {
+	out := []ListRepo{}
 	for _, n := range it.Nodes {
 		if n != nil && n.DatabaseID != 0 {
-			l.Repos = append(l.Repos, ListRepo{RepoID: n.DatabaseID, FullName: n.NameWithOwner})
+			out = append(out, ListRepo{RepoID: n.DatabaseID, FullName: n.NameWithOwner})
+		}
+	}
+	return out
+}
+
+// listFetches bounds how many lists are read from GitHub at once.
+const listFetches = 4
+
+// GitHub gives up on a GraphQL query after about 10 seconds and answers 502, and resolving list
+// items is slow. So the repositories of all lists are never asked for in one query: the overview
+// takes a few per list, and the import reads each chosen list on its own.
+const (
+	listsQuery     = `query { viewer { lists(first: 100) { nodes { id name items(first: 6) { totalCount nodes { ... on Repository { databaseId nameWithOwner } } } } } } }`
+	listItemsQuery = `query($id: ID!, $after: String) { node(id: $id) { ... on UserList { items(first: 100, after: $after) { nodes { ... on Repository { databaseId nameWithOwner } } pageInfo { hasNextPage endCursor } } } } }`
+)
+
+// listsGraphQL runs a read-only query, trying again when GitHub timed out.
+func (m *Module) listsGraphQL(ctx context.Context, query string, vars map[string]any, out any) (string, error) {
+	for try := 1; ; try++ {
+		partial, err := m.GH.GraphQL(ctx, query, vars, out)
+		var ae *ghkit.APIError
+		if err == nil || try == 3 || !errors.As(err, &ae) || ae.Status < 502 || ae.Status > 504 {
+			return partial, err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(time.Duration(try) * 300 * time.Millisecond):
 		}
 	}
 }
 
-const listItemFields = `nodes { ... on Repository { databaseId nameWithOwner } } pageInfo { hasNextPage endCursor }`
-
-// FetchLists reads every star list with its repositories.
+// FetchLists reads every star list with its size and first few repositories.
 func (m *Module) FetchLists(ctx context.Context) ([]StarList, error) {
 	var data struct {
 		Viewer *struct {
@@ -287,7 +320,7 @@ func (m *Module) FetchLists(ctx context.Context) ([]StarList, error) {
 			} `json:"lists"`
 		} `json:"viewer"`
 	}
-	partial, err := m.GH.GraphQL(ctx, `query { viewer { lists(first: 100) { nodes { id name items(first: 100) { `+listItemFields+` } } } } }`, nil, &data)
+	partial, err := m.listsGraphQL(ctx, listsQuery, nil, &data)
 	if err != nil {
 		return nil, err
 	}
@@ -296,27 +329,62 @@ func (m *Module) FetchLists(ctx context.Context) ([]StarList, error) {
 	}
 	out := []StarList{}
 	for _, n := range data.Viewer.Lists.Nodes {
-		l := StarList{ID: n.ID, Name: n.Name, Repos: []ListRepo{}}
-		l.add(n.Items)
-		for page := n.Items.PageInfo; page.HasNextPage; {
-			var more struct {
-				Node *struct {
-					Items gqlListItems `json:"items"`
-				} `json:"node"`
-			}
-			if _, err := m.GH.GraphQL(ctx, `query($id: ID!, $after: String) { node(id: $id) { ... on UserList { items(first: 100, after: $after) { `+listItemFields+` } } } }`,
-				map[string]any{"id": n.ID, "after": page.EndCursor}, &more); err != nil {
-				return nil, err
-			}
-			if more.Node == nil {
-				break
-			}
-			l.add(more.Node.Items)
-			page = more.Node.Items.PageInfo
-		}
-		out = append(out, l)
+		out = append(out, StarList{ID: n.ID, Name: n.Name, Count: n.Items.TotalCount, Repos: n.Items.repos()})
 	}
 	return out, nil
+}
+
+// fetchListRepos reads every repository of one star list.
+func (m *Module) fetchListRepos(ctx context.Context, id string) ([]ListRepo, error) {
+	var out []ListRepo
+	vars := map[string]any{"id": id}
+	for {
+		var data struct {
+			Node *struct {
+				Items gqlListItems `json:"items"`
+			} `json:"node"`
+		}
+		partial, err := m.listsGraphQL(ctx, listItemsQuery, vars, &data)
+		if err != nil {
+			return nil, err
+		}
+		if data.Node == nil {
+			return nil, fmt.Errorf("GitHub GraphQL：%s", partial)
+		}
+		out = append(out, data.Node.Items.repos()...)
+		page := data.Node.Items.PageInfo
+		if !page.HasNextPage {
+			return out, nil
+		}
+		vars["after"] = page.EndCursor
+	}
+}
+
+// fetchChosenLists reads the lists with the given IDs completely.
+func (m *Module) fetchChosenLists(ctx context.Context, ids []string) ([]StarList, error) {
+	all, err := m.FetchLists(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []StarList
+	for _, l := range all {
+		if slices.Contains(ids, l.ID) {
+			out = append(out, l)
+		}
+	}
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(listFetches)
+	for i := range out {
+		g.Go(func() error {
+			repos, err := m.fetchListRepos(gctx, out[i].ID)
+			if err != nil {
+				return fmt.Errorf("读取列表「%s」失败：%w", out[i].Name, err)
+			}
+			out[i].Repos = repos
+			return nil
+		})
+	}
+	return out, g.Wait()
 }
 
 // editTags applies one tag change to many repositories and returns how many changed.

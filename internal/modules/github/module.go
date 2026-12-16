@@ -458,20 +458,13 @@ func (m *Module) handleImportLists(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	lists, err := m.FetchLists(r.Context())
+	lists, err := m.fetchChosenLists(r.Context(), body.IDs)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadGateway, err)
 		return
 	}
-	want := map[string]bool{}
-	for _, id := range body.IDs {
-		want[id] = true
-	}
 	total := 0
 	for _, l := range lists {
-		if !want[l.ID] {
-			continue
-		}
 		n, err := m.editTags(l.Repos, []string{l.Name}, nil)
 		total += n
 		if err != nil {

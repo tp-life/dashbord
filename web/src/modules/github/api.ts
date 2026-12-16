@@ -77,6 +77,8 @@ export interface StarsResult {
 export interface StarList {
   id: string
   name: string
+  count: number
+  /** Only the first few repositories. */
   repos: { repo_id: number; full_name: string }[]
 }
 

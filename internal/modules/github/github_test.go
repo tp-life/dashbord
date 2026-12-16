@@ -20,6 +20,7 @@ import (
 
 // fakeGitHub is a minimal GitHub API: a star list, one notification and canned GraphQL answers.
 type fakeGitHub struct {
+	slowLists  int // how many list reads fail with 502 first
 	login      string
 	stars      int // repositories 1..stars are starred, the highest ID is the newest star
 	failPage   int
@@ -101,9 +102,21 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case strings.Contains(q, "nodes(ids"):
 			fmt.Fprintf(w, `{"data":{"nodes":[{"nameWithOwner":"org/repo1","latestRelease":{"id":"L1","tagName":"v1","name":"","url":"u","description":"notes","publishedAt":%q}},{"nameWithOwner":"org/repo2","latestRelease":{"id":"L2","tagName":"v0","publishedAt":"2020-01-01T00:00:00Z"}},null]}}`, pub)
 		case strings.Contains(q, "viewer"):
-			_, _ = w.Write([]byte(`{"data":{"viewer":{"lists":{"nodes":[{"id":"UL1","name":"Go, tools","items":{"nodes":[{"databaseId":1,"nameWithOwner":"org/repo1"}],"pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}]}}}}`))
+			_, _ = w.Write([]byte(`{"data":{"viewer":{"lists":{"nodes":[{"id":"UL1","name":"Go, tools","items":{"totalCount":2,"nodes":[{"databaseId":1,"nameWithOwner":"org/repo1"}]}},{"id":"UL2","name":"Other","items":{"totalCount":1,"nodes":[{"databaseId":3,"nameWithOwner":"org/repo3"}]}}]}}}}`))
 		case strings.Contains(q, "UserList"):
-			_, _ = w.Write([]byte(`{"data":{"node":{"items":{"nodes":[{"databaseId":2,"nameWithOwner":"org/repo2"}],"pageInfo":{"hasNextPage":false}}}}}`))
+			if f.slowLists > 0 { // GitHub answers 502 when a query takes too long
+				f.slowLists--
+				fail(502, "")
+				return
+			}
+			switch {
+			case strings.Contains(q, `"UL2"`):
+				fail(500, "a list that was not chosen must not be read")
+			case strings.Contains(q, `"after":"c1"`):
+				_, _ = w.Write([]byte(`{"data":{"node":{"items":{"nodes":[{"databaseId":2,"nameWithOwner":"org/repo2"}],"pageInfo":{"hasNextPage":false}}}}}`))
+			default:
+				_, _ = w.Write([]byte(`{"data":{"node":{"items":{"nodes":[{"databaseId":1,"nameWithOwner":"org/repo1"}],"pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}}}`))
+			}
 		}
 	default:
 		fail(404, "Not Found")
@@ -260,6 +273,12 @@ func TestStarEditing(t *testing.T) {
 		t.Fatalf("tags changed %d", res.Changed)
 	}
 	call(t, h, "PUT", "/github/stars/1/meta", `{"tags":["Go"],"note":" hi ","watch":true}`, nil)
+	var lists struct{ Items []StarList }
+	call(t, h, "GET", "/github/lists", "", &lists)
+	if len(lists.Items) != 2 || lists.Items[0].Count != 2 || len(lists.Items[0].Repos) != 1 {
+		t.Fatalf("lists: %+v", lists)
+	}
+	f.slowLists = 1
 	call(t, h, "POST", "/github/lists/import", `{"ids":["UL1"]}`, &res)
 	if res.Changed != 2 {
 		t.Fatalf("list import changed %d", res.Changed)
