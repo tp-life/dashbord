@@ -36,9 +36,6 @@ type ImportedClient struct {
 	isINI bool
 }
 
-// managedProxyKeys are the only keys a proxy may have to be managed by Dashbord.
-var managedProxyKeys = map[string]bool{"name": true, "type": true, "localIP": true, "localPort": true, "remotePort": true, "subdomain": true}
-
 // clientOwnKeys are written by Dashbord itself and dropped from an import.
 var clientOwnKeys = []string{"serverAddr", "serverPort", "user", "webServer", "log", "loginFailExit"}
 
@@ -109,10 +106,8 @@ func ParseClientConfig(format, content, baseDir string) (*ImportedClient, error)
 		}
 		names[name] = true
 		ic.raw[name] = t
-		ic.Proxies = append(ic.Proxies, Proxy{
-			Name: name, Type: strings.ToLower(toStr(t["type"])), LocalIP: toStr(t["localIP"]), LocalPort: toInt(t["localPort"]),
-			RemotePort: toInt(t["remotePort"]), Subdomain: toStr(t["subdomain"]),
-		})
+		p, _ := proxyFromTable(t)
+		ic.Proxies = append(ic.Proxies, p)
 	}
 	delete(m, "proxies")
 	for _, t := range tableList(m["visitors"]) {
@@ -141,14 +136,8 @@ func toStr(v any) string {
 
 // manageable reports why a proxy table must be kept verbatim ("" = Dashbord can manage it).
 func (ic *ImportedClient) manageable(t map[string]any, names map[string]bool) string {
-	var extra []string
-	for k := range t {
-		if !managedProxyKeys[k] {
-			extra = append(extra, k)
-		}
-	}
+	p, extra := proxyFromTable(t)
 	if len(extra) > 0 {
-		sort.Strings(extra)
 		return "含有 " + strings.Join(extra, ", ")
 	}
 	name, _ := t["name"].(string)
@@ -158,8 +147,6 @@ func (ic *ImportedClient) manageable(t map[string]any, names map[string]bool) st
 	if names[name] {
 		return "名称重复"
 	}
-	p := Proxy{Name: name, Type: toStr(t["type"]), LocalIP: toStr(t["localIP"]), LocalPort: toInt(t["localPort"]),
-		RemotePort: toInt(t["remotePort"]), Subdomain: toStr(t["subdomain"])}
 	if p.Type == "" {
 		p.Type = TypeTCP
 		t["type"] = TypeTCP
@@ -267,15 +254,16 @@ func ValidateClientExtraForOptions(extra string, o *ClientOptions) error {
 	if extra == "" {
 		return nil
 	}
-	hasFormTransport := o.Protocol != "" || o.TLSEnable != nil || o.TCPMux != nil || o.PoolCount > 0 || o.HeartbeatInterval > 0 || o.HeartbeatTimeout > 0
-	if !hasFormTransport {
-		return nil
-	}
 	m := map[string]any{}
 	if _, err := toml.Decode(extra, &m); err != nil {
 		return fmt.Errorf("保留配置不是有效的 TOML: %w", err)
 	}
-	if _, ok := m["transport"]; ok {
+	for key, set := range map[string]bool{"dnsServer": o.DNSServer != "", "natHoleStunServer": o.StunServer != ""} {
+		if _, ok := m[key]; ok && set {
+			return fmt.Errorf("附加配置中已包含 %s；请只在表单或附加配置中设置一处，避免 TOML 重复定义", key)
+		}
+	}
+	if _, ok := m["transport"]; ok && o.hasFormTransport() {
 		return errors.New("附加配置中已包含 transport 设置；请在表单中修改传输参数并移除附加配置里的 transport，避免 TOML 重复定义")
 	}
 	return nil

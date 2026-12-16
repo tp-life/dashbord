@@ -558,6 +558,9 @@ func (m *Module) installLocal(ctx context.Context, srv *store.FrpServer, rec *st
 			if rec.Options == "" {
 				rec.Options = old.Options
 			}
+			if rec.ProxyURL == "" {
+				rec.ProxyURL = old.ProxyURL
+			}
 			if proxies, err = m.st.ListFrpProxies(old.ID); err != nil {
 				return err
 			}

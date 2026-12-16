@@ -38,6 +38,7 @@ func ClientFromRecords(srv *store.FrpServer, c *store.FrpClient, proxies []*stor
 		AdminPort:  c.AdminPort,
 		AdminUser:  c.AdminUser,
 		AdminPass:  c.AdminPass,
+		ProxyURL:   c.ProxyURL,
 		Extra:      c.Extra,
 	}
 	o.ApplySettings(ParseClientSavedSettings(c.Options))
@@ -60,23 +61,51 @@ func ClientFromRecords(srv *store.FrpServer, c *store.FrpClient, proxies []*stor
 			})
 			continue
 		}
-		var ex ProxyExtraOptions
-		if strings.TrimSpace(p.Options) != "" {
-			_ = json.Unmarshal([]byte(p.Options), &ex)
-		}
-		o.Proxies = append(o.Proxies, Proxy{
-			Name: p.Name, Type: p.Type, LocalIP: p.LocalIP, LocalPort: p.LocalPort,
-			RemotePort: p.RemotePort, Subdomain: p.Subdomain, SecretKey: p.SecretKey,
-			CustomDomains: ex.CustomDomains, Locations: ex.Locations, HTTPUser: ex.HTTPUser,
-			HTTPPass: p.HTTPPass, HostHeaderRewrite: ex.HostHeaderRewrite,
-			UseEncryption: ex.UseEncryption, UseCompression: ex.UseCompression,
-			BandwidthLimit: ex.BandwidthLimit, ProxyProtocolVersion: ex.ProxyProtocolVersion,
-			HealthCheckType: ex.HealthCheckType, HealthCheckURL: ex.HealthCheckURL,
-			HealthCheckTimeout: ex.HealthCheckTimeout, HealthCheckInterval: ex.HealthCheckInterval,
-			HealthCheckMaxFailed: ex.HealthCheckMaxFailed,
-		})
+		kp, _ := ProxyFromRecord(p)
+		o.Proxies = append(o.Proxies, kp)
 	}
 	return o
+}
+
+// ProxyFromRecord converts a stored tunnel (not a visitor) into its frpc form.
+func ProxyFromRecord(p *store.FrpProxy) (Proxy, error) {
+	var ex ProxyExtraOptions
+	var err error
+	if strings.TrimSpace(p.Options) != "" {
+		err = json.Unmarshal([]byte(p.Options), &ex)
+	}
+	return Proxy{
+		Name: p.Name, Type: p.Type, LocalIP: p.LocalIP, LocalPort: p.LocalPort,
+		RemotePort: p.RemotePort, Subdomain: p.Subdomain, SecretKey: p.SecretKey,
+		CustomDomains: ex.CustomDomains, Locations: ex.Locations, HTTPUser: ex.HTTPUser,
+		HTTPPass: p.HTTPPass, HostHeaderRewrite: ex.HostHeaderRewrite, RequestHeaders: ex.RequestHeaders,
+		Plugin: ex.Plugin, PluginPath: ex.PluginPath, PluginStripPrefix: ex.PluginStripPrefix,
+		UseEncryption: ex.UseEncryption, UseCompression: ex.UseCompression,
+		BandwidthLimit: ex.BandwidthLimit, ProxyProtocolVersion: ex.ProxyProtocolVersion,
+		HealthCheckType: ex.HealthCheckType, HealthCheckURL: ex.HealthCheckURL,
+		HealthCheckTimeout: ex.HealthCheckTimeout, HealthCheckInterval: ex.HealthCheckInterval,
+		HealthCheckMaxFailed: ex.HealthCheckMaxFailed,
+	}, err
+}
+
+// WriteRecord copies p into a stored tunnel; the password goes to its encrypted field.
+func (p *Proxy) WriteRecord(r *store.FrpProxy) {
+	r.Name, r.Type, r.LocalIP, r.LocalPort = p.Name, p.Type, p.LocalIP, p.LocalPort
+	r.RemotePort, r.Subdomain, r.SecretKey, r.HTTPPass = p.RemotePort, p.Subdomain, p.SecretKey, p.HTTPPass
+	r.Options = ""
+	b, err := json.Marshal(ProxyExtraOptions{
+		CustomDomains: p.CustomDomains, Locations: p.Locations, HTTPUser: p.HTTPUser,
+		HostHeaderRewrite: p.HostHeaderRewrite, RequestHeaders: p.RequestHeaders,
+		Plugin: p.Plugin, PluginPath: p.PluginPath, PluginStripPrefix: p.PluginStripPrefix,
+		UseEncryption: p.UseEncryption, UseCompression: p.UseCompression,
+		BandwidthLimit: p.BandwidthLimit, ProxyProtocolVersion: p.ProxyProtocolVersion,
+		HealthCheckType: p.HealthCheckType, HealthCheckURL: p.HealthCheckURL,
+		HealthCheckTimeout: p.HealthCheckTimeout, HealthCheckInterval: p.HealthCheckInterval,
+		HealthCheckMaxFailed: p.HealthCheckMaxFailed,
+	})
+	if err == nil && string(b) != "{}" {
+		r.Options = string(b)
+	}
 }
 
 // ServerSubdomains lists the distinct, sorted subdomains of the enabled HTTP tunnels of a server.

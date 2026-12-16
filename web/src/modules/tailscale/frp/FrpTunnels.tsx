@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Cable, ExternalLink, Loader2, Pencil, Play, Plus, RefreshCw, Search, Server, Square, Trash2, X } from 'lucide-react'
+import { Cable, Copy, ExternalLink, Globe, Loader2, Pencil, Play, Plus, RefreshCw, Search, Server, Square, Trash2, X } from 'lucide-react'
 import { CopyText } from './ConnectGuide'
+import { QuickExposeModal } from './QuickExposeModal'
+import { localTarget, opensInBrowser, publicAddr, randomPassword, servesItself, suggestPort, tunnelOptions, uniqueName, type FrpPlugin, type TunnelOptions } from './tunnelUtil'
+import { PathPickButton } from '../../../ui/PathPickButton'
 import { api } from '../../../api'
 import { useShell } from '../../../shell/context'
 import { openDeployHost } from '../../../shell/live'
@@ -20,31 +23,16 @@ const TYPE_LABEL: Record<FrpProxy['type'], string> = {
   visitor: 'P2P 访问端',
 }
 
-/** The address visitors use for a tunnel. */
-export function publicAddr(p: FrpProxy, srv?: FrpServer): string {
-  if (!srv || isP2P(p.type) || p.type === 'visitor') return ''
-  if (p.type === 'http' || p.type === 'https' || p.type === 'tcpmux') {
-    if (p.options_json) {
-      try {
-        const opts = JSON.parse(p.options_json)
-        if (Array.isArray(opts.custom_domains) && opts.custom_domains.length > 0) {
-          const scheme = p.type === 'tcpmux' ? '' : 'https://'
-          return `${scheme}${opts.custom_domains[0]}`
-        }
-      } catch {
-        /* ignore */
-      }
-    }
-    return srv.subdomain_host && p.subdomain ? `https://${p.subdomain}.${srv.subdomain_host}` : ''
-  }
-  return `${srv.addr}:${p.remote_port}`
-}
+export { publicAddr }
+
+type TunnelDraft = Partial<FrpProxy> & { copy_from?: string }
 
 // ---------- data hook ----------
 
 export function FrpTunnelsTab({ data, active }: { data: FrpData; active: boolean }) {
   const { notify, confirm } = useShell()
-  const [editing, setEditing] = useState<Partial<FrpProxy> | null>(null)
+  const [editing, setEditing] = useState<TunnelDraft | null>(null)
+  const [exposing, setExposing] = useState(false)
   const [busy, setBusy] = useState('')
   const [query, setQuery] = useState('')
   const [typeFilter, setTypeFilter] = useState<'all' | 'tcp' | 'udp' | 'http' | 'p2p' | 'visitor'>('all')
@@ -131,8 +119,16 @@ export function FrpTunnelsTab({ data, active }: { data: FrpData; active: boolean
             >
               <RefreshCw className={`h-3.5 w-3.5 ${data.refreshing ? 'animate-spin' : ''}`} /> 刷新
             </button>
-            <button className="ui-btn ui-btn-primary" disabled={ov.servers.length === 0} onClick={() => setEditing({ client_id: ov.clients[0]?.id, type: 'tcp', enabled: true })}>
+            <button className="ui-btn" disabled={ov.servers.length === 0} onClick={() => setEditing({ client_id: ov.clients[0]?.id, type: 'tcp', enabled: true })}>
               <Plus className="h-3.5 w-3.5" /> 新建隧道
+            </button>
+            <button
+              className="ui-btn ui-btn-primary"
+              disabled={ov.servers.length === 0 || Boolean(ov.local_unsupported)}
+              title={ov.local_unsupported || '从本机正在运行的 Web 服务中选一个，生成公网地址'}
+              onClick={() => setExposing(true)}
+            >
+              <Globe className="h-3.5 w-3.5" /> 暴露本地 Web
             </button>
           </>
         }
@@ -154,9 +150,16 @@ export function FrpTunnelsTab({ data, active }: { data: FrpData; active: boolean
           title="还没有隧道"
           description="例如：TCP 隧道把本机 22 端口映射为 服务端:6022；HTTP 隧道把本机 3000 端口发布为 https://demo.你的域名。选择的机器还没装客户端（frpc）时会自动安装。"
           action={
-            <button className="ui-btn ui-btn-primary" onClick={() => setEditing({ client_id: ov.clients[0]?.id, type: 'tcp', enabled: true })}>
-              <Plus className="h-3.5 w-3.5" /> 新建隧道
-            </button>
+            <div className="flex flex-wrap justify-center gap-2">
+              {!ov.local_unsupported && (
+                <button className="ui-btn ui-btn-primary" onClick={() => setExposing(true)}>
+                  <Globe className="h-3.5 w-3.5" /> 暴露本地 Web
+                </button>
+              )}
+              <button className="ui-btn" onClick={() => setEditing({ client_id: ov.clients[0]?.id, type: 'tcp', enabled: true })}>
+                <Plus className="h-3.5 w-3.5" /> 新建隧道
+              </button>
+            </div>
           }
         />
       ) : (
@@ -231,7 +234,7 @@ export function FrpTunnelsTab({ data, active }: { data: FrpData; active: boolean
                   if (query.trim()) {
                     const q = query.trim().toLowerCase()
                     const addr = publicAddr(p, serverOf[p.client_id]).toLowerCase()
-                    const hay = `${p.name} ${p.type} ${p.local_ip}:${p.local_port} ${p.remote_port} ${p.subdomain} ${addr}`.toLowerCase()
+                    const hay = `${p.name} ${p.type} ${localTarget(p)} ${p.remote_port} ${p.subdomain} ${addr}`.toLowerCase()
                     if (!hay.includes(q)) return false
                   }
                   return true
@@ -250,7 +253,9 @@ export function FrpTunnelsTab({ data, active }: { data: FrpData; active: boolean
                     </td>
                     <td className="text-muted">{c ? <ClientName c={c} /> : '—'}</td>
                     <td className="font-mono text-[12px]">
-                      {p.type === 'visitor' ? `监听 ${p.local_ip}:${p.bind_port}` : `${p.local_ip}:${p.local_port}`}
+                      <span className="block max-w-[260px] truncate" title={localTarget(p)}>
+                        {localTarget(p)}
+                      </span>
                       {p.enabled && clientLive[p.client_id]?.probes?.[p.id]?.ok === false && !clientLive[p.client_id]?.probes?.[p.id]?.unknown && (
                         <div className="max-w-[260px] whitespace-normal font-sans text-[11px] leading-snug text-tone-warn">
                           {clientLive[p.client_id]?.probes?.[p.id]?.hint}
@@ -264,7 +269,7 @@ export function FrpTunnelsTab({ data, active }: { data: FrpData; active: boolean
                         <span className="font-sans text-muted">
                           不开放公网端口，{ov.proxies.filter((v) => v.target_id === p.id).length} 个访问端
                         </span>
-                      ) : p.type === 'http' && addr ? (
+                      ) : addr && opensInBrowser(p) ? (
                         <div className="flex items-center gap-1.5">
                           <a href={addr} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-tone-info hover:underline">
                             {addr.replace('https://', '')} <ExternalLink className="h-3 w-3" />
@@ -304,6 +309,7 @@ export function FrpTunnelsTab({ data, active }: { data: FrpData; active: boolean
                             ...(isP2P(p.type)
                               ? [{ label: '添加访问端', icon: Plus, onClick: () => setEditing({ type: 'visitor', target_id: p.id, enabled: true }) }]
                               : []),
+                            ...(p.type !== 'visitor' ? [{ label: '复制隧道', icon: Copy, onClick: () => setEditing(copyOf(p, ov)) }] : []),
                             { label: p.enabled ? '停用' : '启用', icon: p.enabled ? Square : Play, disabled: busy === p.id, onClick: () => toggle(p) },
                             { label: '删除', icon: Trash2, danger: true, separator: true, onClick: () => remove(p) },
                           ]}
@@ -317,6 +323,16 @@ export function FrpTunnelsTab({ data, active }: { data: FrpData; active: boolean
           </table>
           </div>
         </div>
+      )}
+      {exposing && (
+        <QuickExposeModal
+          open
+          onClose={() => setExposing(false)}
+          onExposed={async () => {
+            const next = await data.refresh()
+            data.refreshLive(next || ov, 'clients')
+          }}
+        />
       )}
       {editing && (
         <TunnelEditor
@@ -334,46 +350,6 @@ export function FrpTunnelsTab({ data, active }: { data: FrpData; active: boolean
   )
 }
 
-/** Suggests the first free remote port of a server for a protocol (supports comma-separated multi-ranges & avoids live remote ports). */
-function suggestPort(
-  ov: Overview,
-  srv: FrpServer | undefined,
-  type: string,
-  selfId?: string,
-  serverLive?: Record<string, { proxies?: { type: string; status: string; access?: string[] }[] }>,
-): number {
-  if (!srv) return 6000
-  const ranges: [number, number][] = []
-  if (srv.allow_ports) {
-    for (const seg of srv.allow_ports.split(',')) {
-      const part = seg.trim()
-      if (!part) continue
-      const [a, b] = part.split('-').map((x) => Number(x.trim()))
-      if (Number.isFinite(a) && a > 0) {
-        ranges.push([a, Number.isFinite(b) && b >= a ? b : a])
-      }
-    }
-  }
-  if (ranges.length === 0) ranges.push([6000, 65535])
-  const clientIds = new Set(ov.clients.filter((c) => c.server_id === srv.id).map((c) => c.id))
-  const used = new Set(ov.proxies.filter((p) => clientIds.has(p.client_id) && p.type === type && p.id !== selfId).map((p) => p.remote_port))
-  // Also avoid remote ports currently occupied by other un-synced devices connected to this frps.
-  const liveProxies = serverLive?.[srv.id]?.proxies || []
-  for (const lp of liveProxies) {
-    if (lp.status !== 'online' || lp.type !== type) continue
-    for (const acc of lp.access || []) {
-      const m = acc.match(/:(\d+)$/)
-      if (m) used.add(Number(m[1]))
-    }
-  }
-  for (const [lo, hi] of ranges) {
-    for (let port = lo; port <= hi; port++) {
-      if (!used.has(port) && port !== srv.bind_port && port !== srv.dashboard_port) return port
-    }
-  }
-  return ranges[0][0]
-}
-
 /** Where a visitor points: the provider client and its P2P tunnel. */
 function VisitorTarget({ p, ov }: { p: FrpProxy; ov: Overview }) {
   const t = ov.proxies.find((x) => x.id === p.target_id)
@@ -386,6 +362,44 @@ function VisitorTarget({ p, ov }: { p: FrpProxy; ov: Overview }) {
   )
 }
 
+/** A new-tunnel draft with the settings of p, minus what must be unique on the server. */
+function copyOf(p: FrpProxy, ov: Overview): TunnelDraft {
+  const { custom_domains: _, ...opts } = tunnelOptions(p)
+  return {
+    client_id: p.client_id,
+    type: p.type,
+    local_ip: p.local_ip,
+    local_port: p.local_port,
+    enabled: true,
+    has_http_pass: p.has_http_pass,
+    options_json: Object.keys(opts).length > 0 ? JSON.stringify(opts) : '',
+    name: uniqueName(`${p.name}-copy`, ov.proxies.filter((x) => x.client_id === p.client_id).map((x) => x.name)),
+    copy_from: p.id,
+  }
+}
+
+const PLUGIN_LABEL: Record<FrpPlugin, string> = {
+  '': '本地端口',
+  http2https: '本地 HTTPS 服务',
+  static_file: '共享文件夹',
+  socks5: 'SOCKS5 代理',
+  http_proxy: 'HTTP 代理',
+}
+
+/** What a tunnel of this kind can forward to. */
+function pluginsFor(mode: EditorMode, webType: string, p2p: string): FrpPlugin[] {
+  if (mode === 'http' && webType === 'http') return ['', 'http2https', 'static_file']
+  if (mode === 'tcp') return ['', 'static_file', 'socks5', 'http_proxy']
+  if (mode === 'p2p' && p2p !== 'sudp') return ['', 'socks5', 'http_proxy']
+  return ['']
+}
+
+const splitList = (s: string) =>
+  s
+    .split(/[,，\s]+/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+
 interface Preset {
   key: string
   label: string
@@ -394,11 +408,15 @@ interface Preset {
   name: string
   port: number
   p2p?: 'xtcp' | 'stcp'
+  plugin?: FrpPlugin
 }
 
 const PRESETS: Preset[] = [
   { key: 'ssh', label: 'SSH', hint: 'TCP · 本地 22，公网端口登录', mode: 'tcp', name: 'ssh', port: 22 },
   { key: 'web', label: '网站 Web', hint: 'HTTPS 子域名 · 本地 3000', mode: 'http', name: 'web', port: 3000 },
+  { key: 'https', label: '本地 HTTPS 服务', hint: 'NAS、路由器等自带证书的后台', mode: 'http', name: 'nas', port: 443, plugin: 'http2https' },
+  { key: 'files', label: '共享文件夹', hint: '在浏览器里下载，带密码', mode: 'tcp', name: 'files', port: 0, plugin: 'static_file' },
+  { key: 'socks', label: '代理进内网', hint: 'SOCKS5 · 访问这台机器所在的局域网', mode: 'tcp', name: 'socks', port: 0, plugin: 'socks5' },
   { key: 'rdp', label: '远程桌面', hint: 'TCP · Windows RDP 3389', mode: 'tcp', name: 'rdp', port: 3389 },
   { key: 'vnc', label: 'VNC / 屏幕共享', hint: 'TCP · 5900', mode: 'tcp', name: 'vnc', port: 5900 },
   { key: 'p2p-ssh', label: '点对点 SSH', hint: '不开放公网端口，只有访问端能连', mode: 'p2p', name: 'ssh-p2p', port: 22, p2p: 'xtcp' },
@@ -434,7 +452,7 @@ function TunnelEditor({
   onClose,
   onSaved,
 }: {
-  initial: Partial<FrpProxy>
+  initial: TunnelDraft
   ov: Overview
   serverLive?: Record<string, { proxies?: { type: string; status: string; access?: string[] }[] }>
   onClose: () => void
@@ -459,18 +477,12 @@ function TunnelEditor({
   const [installedClient, setInstalledClient] = useState('')
   const [installFailedHost, setInstallFailedHost] = useState('')
   const [probe, setProbe] = useState<(ProbeResult & { key: string }) | null>(null)
-  const parsedOpts = useMemo(() => {
-    try {
-      return initial.options_json ? JSON.parse(initial.options_json) : {}
-    } catch {
-      return {}
-    }
-  }, [initial.options_json])
+  const parsedOpts = useMemo(() => tunnelOptions(initial), [initial])
   const [showAdvanced, setShowAdvanced] = useState(
     Boolean(
-      initial.options_json ||
+      Object.keys(parsedOpts).some((k) => !k.startsWith('plugin') && k !== 'custom_domains' && !(k === 'http_user' && servesItself(parsedOpts.plugin))) ||
         initial.fallback_to ||
-        initial.has_http_pass ||
+        (initial.has_http_pass && !servesItself(parsedOpts.plugin)) ||
         initial.type === 'https' ||
         initial.type === 'tcpmux' ||
         initial.type === 'sudp',
@@ -493,7 +505,12 @@ function TunnelEditor({
     locations: Array.isArray(parsedOpts.locations) ? parsedOpts.locations.join(', ') : '',
     http_user: parsedOpts.http_user || '',
     http_pass: '',
-    clear_http_pass: false,
+    plugin: (parsedOpts.plugin || '') as FrpPlugin,
+    plugin_path: parsedOpts.plugin_path || '',
+    plugin_strip_prefix: parsedOpts.plugin_strip_prefix || '',
+    request_headers: Object.entries(parsedOpts.request_headers || {})
+      .map(([k, v]) => `${k}: ${v}`)
+      .join('\n'),
     host_header_rewrite: parsedOpts.host_header_rewrite || '',
     use_encryption: Boolean(parsedOpts.use_encryption),
     use_compression: Boolean(parsedOpts.use_compression),
@@ -501,6 +518,9 @@ function TunnelEditor({
     proxy_protocol_version: parsedOpts.proxy_protocol_version || '',
     health_check_type: parsedOpts.health_check_type || '',
     health_check_url: parsedOpts.health_check_url || '',
+    health_check_interval: parsedOpts.health_check_interval ? String(parsedOpts.health_check_interval) : '',
+    health_check_timeout: parsedOpts.health_check_timeout ? String(parsedOpts.health_check_timeout) : '',
+    health_check_max_failed: parsedOpts.health_check_max_failed ? String(parsedOpts.health_check_max_failed) : '',
     enabled: initial.enabled ?? true,
   })
   const [preset, setPreset] = useState('')
@@ -518,10 +538,13 @@ function TunnelEditor({
       .then(setHosts)
       .catch(() => setHosts([]))
   }, [isNew])
+  const plugins = pluginsFor(mode, f.webType, f.p2p)
+  const plugin: FrpPlugin = plugins.includes(f.plugin) ? f.plugin : ''
+  const selfServed = servesItself(plugin)
   const probeKey = `${machine}|${f.local_ip}|${f.local_port}`
   useEffect(() => {
     const port = Number(f.local_port)
-    if (!machine || mode === 'visitor' || mode === 'udp' || !Number.isInteger(port) || port <= 0 || port > 65535) {
+    if (!machine || selfServed || mode === 'visitor' || mode === 'udp' || !Number.isInteger(port) || port <= 0 || port > 65535) {
       setProbe(null)
       return
     }
@@ -534,7 +557,7 @@ function TunnelEditor({
     }, 600)
     return () => window.clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [probeKey, mode])
+  }, [probeKey, mode, selfServed])
   const pickMachine = (v: string) => {
     setMachine(v)
     setInstallFailedHost('')
@@ -556,12 +579,23 @@ function TunnelEditor({
   const target = ov.proxies.find((p) => p.id === f.target_id)
   const targetClient = target && ov.clients.find((c) => c.id === target.client_id)
 
+  const autoName = selfServed ? { static_file: 'files', socks5: 'socks', http_proxy: 'proxy' }[plugin as 'socks5'] : defaultTunnelName(mode, type, f.local_port, target?.name)
+
+  /** Shared folders and proxies start with a login: they must not be open by accident. */
+  const loginFor = (v: FrpPlugin | undefined, x: typeof f) =>
+    servesItself(v) && !x.http_pass && !initial.has_http_pass ? { http_user: x.http_user || 'admin', http_pass: randomPassword() } : {}
+  const pickPlugin = (v: FrpPlugin) => {
+    setErr('')
+    setF((x) => ({ ...x, plugin: v, ...loginFor(v, x) }))
+  }
+
   const applyPreset = (p: Preset) => {
     setPreset(p.key)
     setErr('')
     if (p.mode === 'http' && !srv?.subdomain_host) {
+      // Without a subdomain root a plain TCP port works for both: it passes HTTPS through as is.
       setMode('tcp')
-      setF((x) => ({ ...x, name: x.name || p.name, local_port: String(p.port) }))
+      setF((x) => ({ ...x, name: x.name || p.name, local_port: String(p.port), plugin: '' }))
       return
     }
     setMode(p.mode)
@@ -570,6 +604,9 @@ function TunnelEditor({
       name: p.name || x.name,
       local_port: p.port ? String(p.port) : x.local_port,
       p2p: p.p2p || x.p2p,
+      webType: 'http',
+      plugin: p.plugin || '',
+      ...loginFor(p.plugin, x),
       subdomain: p.mode === 'http' && !x.subdomain ? p.name : x.subdomain,
     }))
   }
@@ -619,12 +656,22 @@ function TunnelEditor({
     // Checked before anything is installed: a bad name must not leave a half-done setup behind.
     let name = f.name.trim()
     if (!name) {
-      name = defaultTunnelName(mode, type, f.local_port, target?.name)
+      name = autoName
       setF((x) => ({ ...x, name }))
     }
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/.test(name)) {
       setErr(`隧道名称「${name}」只能用英文字母、数字、_ 和 -，且以字母或数字开头（不能有中文、空格或点）`)
       return
+    }
+    const headers: [string, string][] = []
+    for (const line of f.request_headers.split('\n')) {
+      if (!line.trim()) continue
+      const i = line.indexOf(':')
+      if (i <= 0) {
+        setErr(`请求头「${line.trim()}」格式不正确，应为 名称: 值`)
+        return
+      }
+      headers.push([line.slice(0, i).trim(), line.slice(i + 1).trim()])
     }
     setBusy(true)
     let clientId = ''
@@ -638,29 +685,35 @@ function TunnelEditor({
     }
     setStep('')
     const actualType = mode === 'p2p' ? f.p2p : mode === 'http' ? f.webType : mode
-    const extraOpts: Record<string, any> = {}
+    const extraOpts: TunnelOptions = {}
     if (mode === 'http') {
-      const cds = String(f.custom_domains)
-        .split(/[,，\s]+/)
-        .map((x: string) => x.trim())
-        .filter(Boolean)
+      const cds = splitList(f.custom_domains)
       if (cds.length > 0) extraOpts.custom_domains = cds
-      const locs = String(f.locations)
-        .split(/[,，\s]+/)
-        .map((x: string) => x.trim())
-        .filter(Boolean)
+      const locs = splitList(f.locations)
       if (locs.length > 0) extraOpts.locations = locs
-      if (f.http_user.trim()) extraOpts.http_user = f.http_user.trim()
       if (f.host_header_rewrite.trim()) extraOpts.host_header_rewrite = f.host_header_rewrite.trim()
+      if (f.webType === 'http' && headers.length > 0) extraOpts.request_headers = Object.fromEntries(headers)
+    }
+    if ((mode === 'http' || selfServed) && f.http_user.trim()) extraOpts.http_user = f.http_user.trim()
+    if (plugin) extraOpts.plugin = plugin
+    if (plugin === 'static_file') {
+      extraOpts.plugin_path = f.plugin_path.trim()
+      if (f.plugin_strip_prefix.trim()) extraOpts.plugin_strip_prefix = f.plugin_strip_prefix.trim()
     }
     if (f.use_encryption) extraOpts.use_encryption = true
     if (f.use_compression) extraOpts.use_compression = true
     if (f.bandwidth_limit.trim()) extraOpts.bandwidth_limit = f.bandwidth_limit.trim()
     if (f.proxy_protocol_version) extraOpts.proxy_protocol_version = f.proxy_protocol_version
-    if (f.health_check_type) {
+    if (f.health_check_type && !selfServed) {
       extraOpts.health_check_type = f.health_check_type
       if (f.health_check_type === 'http' && f.health_check_url.trim()) extraOpts.health_check_url = f.health_check_url.trim()
+      if (Number(f.health_check_interval)) extraOpts.health_check_interval = Number(f.health_check_interval)
+      if (Number(f.health_check_timeout)) extraOpts.health_check_timeout = Number(f.health_check_timeout)
+      if (Number(f.health_check_max_failed)) extraOpts.health_check_max_failed = Number(f.health_check_max_failed)
     }
+    const withLogin = mode === 'http' || selfServed
+    // Removing the user name removes the login; a tunnel that only ever had a password keeps it.
+    const dropLogin = withLogin && !f.http_user.trim() && !f.http_pass && Boolean(parsedOpts.http_user)
 
     const body = {
       client_id: clientId,
@@ -668,16 +721,17 @@ function TunnelEditor({
       type: actualType,
       enabled: f.enabled,
       local_ip: f.local_ip,
-      local_port: mode === 'visitor' ? 0 : Number(f.local_port) || 0,
+      local_port: mode === 'visitor' || selfServed ? 0 : Number(f.local_port) || 0,
       remote_port: mode === 'tcp' || mode === 'udp' ? Number(f.remote_port || remotePlaceholder) || 0 : 0,
       subdomain: mode === 'http' ? f.subdomain : '',
       secret_key: mode === 'p2p' ? f.secret_key : '',
       target_id: mode === 'visitor' ? f.target_id : '',
       bind_port: mode === 'visitor' ? Number(f.bind_port || bindPlaceholder) || 0 : 0,
       fallback_to: mode === 'visitor' ? f.fallback_to.trim() : '',
-      options_json: Object.keys(extraOpts).length > 0 ? JSON.stringify(extraOpts) : '',
-      http_pass: mode === 'http' ? f.http_pass : '',
-      clear_http_pass: mode === 'http' ? f.clear_http_pass : false,
+      options_json: JSON.stringify(extraOpts), // "{}" clears them; an empty string would keep the old ones
+      http_pass: withLogin ? f.http_pass : '',
+      clear_http_pass: dropLogin,
+      copy_from: initial.copy_from || '',
     }
     try {
       const r = await api<{ note?: string; warning?: string }>(isNew ? '/api/frp/proxies' : `/api/frp/proxies/${initial.id}`, {
@@ -694,7 +748,61 @@ function TunnelEditor({
     }
   }
 
-  const localFields = (
+  const localFields = selfServed ? (
+    <div className="space-y-3">
+      {plugin === 'static_file' && (
+        <div className="grid grid-cols-3 gap-3">
+          <div className="col-span-2">
+            <label className="ui-label">要共享的文件夹</label>
+            <div className="flex items-center gap-1.5">
+              <input
+                className="ui-input font-mono"
+                value={f.plugin_path}
+                onChange={(e) => set('plugin_path', e.target.value)}
+                placeholder={client?.local || machine === 'local' ? '~/Downloads/share' : '/srv/share'}
+              />
+              {(client?.local || machine === 'local') && <PathPickButton directory current={f.plugin_path} onPick={(v) => set('plugin_path', v)} />}
+            </div>
+            <div className="mt-1 text-[12px] text-muted">{whereLabel}上的绝对路径；里面的所有文件和子目录都能被下载</div>
+          </div>
+          <div>
+            <label className="ui-label">URL 前缀（可选）</label>
+            <input className="ui-input font-mono" value={f.plugin_strip_prefix} onChange={(e) => set('plugin_strip_prefix', e.target.value)} placeholder="static" />
+          </div>
+        </div>
+      )}
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label className="ui-label">访问用户名</label>
+          <input className="ui-input font-mono" value={f.http_user} onChange={(e) => set('http_user', e.target.value)} placeholder="admin" autoComplete="off" />
+        </div>
+        <div>
+          <label className="ui-label">访问密码{initial.has_http_pass ? '（已设置）' : ''}</label>
+          <div className="flex items-center gap-1.5">
+            <input
+              className="ui-input font-mono"
+              value={f.http_pass}
+              onChange={(e) => set('http_pass', e.target.value)}
+              placeholder={initial.has_http_pass ? '留空保持不变' : '至少 8 位'}
+              autoComplete="off"
+            />
+            <button type="button" className="ui-btn shrink-0" onClick={() => set('http_pass', randomPassword())}>
+              生成
+            </button>
+            {f.http_pass && <CopyText text={f.http_pass} />}
+          </div>
+        </div>
+      </div>
+      {plugin === 'static_file' ? (
+        !f.http_user.trim() && !f.http_pass && <Notice tone="warn">没有设置密码：知道地址的人都能下载这个文件夹里的内容。</Notice>
+      ) : (
+        <Notice tone={mode === 'tcp' ? 'warn' : 'info'}>
+          使用者能通过{whereLabel}访问它所在网络里的设备。
+          {mode === 'tcp' ? '端口在公网上，必须设置密码；密码会明文传输，只给自己用时更推荐「点对点 P2P」。' : '只有持有访问密钥的访问端能连接。'}
+        </Notice>
+      )}
+    </div>
+  ) : (
     <div className="grid grid-cols-3 gap-3">
       <div className="col-span-2">
         <label className="ui-label">本地地址</label>
@@ -772,7 +880,7 @@ function TunnelEditor({
           </div>
           <div>
             <label className="ui-label">名称</label>
-            <input className="ui-input font-mono" value={f.name} onChange={(e) => set('name', e.target.value)} placeholder={`留空自动命名：${defaultTunnelName(mode, type, f.local_port, target?.name)}`} />
+            <input className="ui-input font-mono" value={f.name} onChange={(e) => set('name', e.target.value)} placeholder={`留空自动命名：${autoName}`} />
             <div className="mt-1 text-[12px] text-muted">英文字母、数字、_ 和 -，同一客户端内不能重复</div>
           </div>
         </div>
@@ -874,7 +982,16 @@ function TunnelEditor({
             )}
           </>
         ) : (
-          localFields
+          <>
+            {plugins.length > 1 && (
+              <div>
+                <label className="ui-label">转发到</label>
+                <Segmented value={plugin} onChange={pickPlugin} options={plugins.map((v) => ({ value: v, label: PLUGIN_LABEL[v] }))} />
+                {plugin === 'http2https' && <div className="mt-1 text-[12px] text-muted">用于只提供 HTTPS 的服务；不校验它的证书，自签名证书也可以。</div>}
+              </div>
+            )}
+            {localFields}
+          </>
         )}
 
         {mode === 'http' && (
@@ -923,7 +1040,7 @@ function TunnelEditor({
             <label className="ui-label">远程端口</label>
             <input className="ui-input font-mono" value={f.remote_port} onChange={(e) => set('remote_port', e.target.value)} placeholder={remotePlaceholder} />
             <div className="mt-1 text-[12px] text-muted">
-              访问地址：{srv?.addr || '服务端'}:{f.remote_port || remotePlaceholder}
+              访问地址：{plugin === 'socks5' ? 'socks5://' : selfServed ? 'http://' : ''}{srv?.addr || '服务端'}:{f.remote_port || remotePlaceholder}
               {srv?.allow_ports && `（服务端允许 ${srv.allow_ports}）`}
             </div>
           </div>
@@ -978,7 +1095,7 @@ function TunnelEditor({
             onClick={() => setShowAdvanced((v) => !v)}
             className="flex w-full items-center justify-between text-left text-[12px] font-medium text-ink"
           >
-            <span>高级选项（加密 / 压缩 / 限速 / Basic Auth / 健康检查 / xtcp 回退）</span>
+            <span>高级选项（加密 / 压缩 / 限速 / Basic Auth / 请求头 / 健康检查 / xtcp 回退）</span>
             <span className="text-[11px] text-muted">{showAdvanced ? '收起' : '展开'}</span>
           </button>
           {showAdvanced && (
@@ -1017,13 +1134,13 @@ function TunnelEditor({
                       </select>
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-2.5">
+                  {!selfServed && <div className="grid grid-cols-2 gap-2.5">
                     <div>
                       <label className="ui-label">健康检查</label>
                       <select className="ui-select-sm" value={f.health_check_type} onChange={(e) => set('health_check_type', e.target.value)}>
                         <option value="">不启用</option>
                         <option value="tcp">TCP</option>
-                        <option value="http">HTTP</option>
+                        {plugin !== 'http2https' && <option value="http">HTTP</option>}
                       </select>
                     </div>
                     {f.health_check_type === 'http' && (
@@ -1032,7 +1149,23 @@ function TunnelEditor({
                         <input className="ui-input-sm font-mono" value={f.health_check_url} onChange={(e) => set('health_check_url', e.target.value)} placeholder="/healthz" />
                       </div>
                     )}
-                  </div>
+                  </div>}
+                  {!selfServed && f.health_check_type && (
+                    <div className="grid grid-cols-3 gap-2.5">
+                      {(
+                        [
+                          ['health_check_interval', '间隔（秒）', '默认 10'],
+                          ['health_check_timeout', '超时（秒）', '默认 3'],
+                          ['health_check_max_failed', '失败几次后下线', '默认 1'],
+                        ] as const
+                      ).map(([k, label, ph]) => (
+                        <div key={k}>
+                          <label className="ui-label">{label}</label>
+                          <input className="ui-input-sm font-mono" inputMode="numeric" value={f[k]} onChange={(e) => set(k, e.target.value)} placeholder={ph} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {mode === 'http' && f.webType === 'http' && (
                     <>
                       <div className="grid grid-cols-2 gap-2.5">
@@ -1042,10 +1175,20 @@ function TunnelEditor({
                         </div>
                         <div>
                           <label className="ui-label">Host 头重写</label>
-                          <input className="ui-input-sm font-mono" value={f.host_header_rewrite} onChange={(e) => set('host_header_rewrite', e.target.value)} placeholder="127.0.0.1" />
+                          <input className="ui-input-sm font-mono" value={f.host_header_rewrite} onChange={(e) => set('host_header_rewrite', e.target.value)} placeholder="localhost（开发服务器拒绝公网域名时填）" />
                         </div>
                       </div>
-                      <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="ui-label">附加请求头（每行一个）</label>
+                        <textarea
+                          className="ui-input h-16 font-mono text-[12px]"
+                          value={f.request_headers}
+                          onChange={(e) => set('request_headers', e.target.value)}
+                          spellCheck={false}
+                          placeholder="X-From-Where: frp"
+                        />
+                      </div>
+                      {!selfServed && <div className="grid grid-cols-2 gap-2.5">
                         <div>
                           <label className="ui-label">Basic Auth 用户名</label>
                           <input className="ui-input-sm font-mono" value={f.http_user} onChange={(e) => set('http_user', e.target.value)} placeholder="可选" />
@@ -1060,7 +1203,7 @@ function TunnelEditor({
                             placeholder={initial.has_http_pass ? '留空保持不变' : '可选'}
                           />
                         </div>
-                      </div>
+                      </div>}
                     </>
                   )}
                 </>
@@ -1072,7 +1215,7 @@ function TunnelEditor({
         <label className="flex items-center gap-2 text-body">
           <input type="checkbox" checked={f.enabled} onChange={(e) => set('enabled', e.target.checked)} /> 启用
         </label>
-        {(mode === 'tcp' || mode === 'udp') && (f.local_port === '22' || f.local_port === '3389' || f.local_port === '5900') && (
+        {!selfServed && (mode === 'tcp' || mode === 'udp') && (f.local_port === '22' || f.local_port === '3389' || f.local_port === '5900') && (
           <Notice tone="warn">该端口会直接暴露在公网上，请确认已关闭密码登录或使用强密码；只给自己的设备用时，更推荐「点对点 P2P」或 Tailscale。</Notice>
         )}
         {err && (

@@ -38,6 +38,13 @@ remotePort = 6432
 transport.useEncryption = true
 
 [[proxies]]
+name = "grouped"
+type = "tcp"
+localPort = 5433
+remotePort = 6433
+loadBalancer.group = "db"
+
+[[proxies]]
 name = "files"
 type = "tcp"
 remotePort = 6100
@@ -61,10 +68,10 @@ func TestParseClientConfigSplitsManagedAndKept(t *testing.T) {
 	if ic.ServerAddr != "frp.example.com" || ic.ServerPort != 7001 || ic.Token != "secret-token" || ic.User != "" {
 		t.Fatalf("connection: %+v", ic)
 	}
-	if len(ic.Proxies) != 2 || ic.Proxies[0].Name != "ssh" || ic.Proxies[1].Subdomain != "blog" {
+	if len(ic.Proxies) != 4 || ic.Proxies[0].Name != "ssh" || ic.Proxies[1].Subdomain != "blog" {
 		t.Fatalf("managed: %+v", ic.Proxies)
 	}
-	if len(ic.Kept) != 3 { // secure, files, visitor
+	if len(ic.Kept) != 2 { // grouped, visitor
 		t.Fatalf("kept: %v", ic.Kept)
 	}
 	ic.Demote("web", "服务端未登记子域名根域")
@@ -72,7 +79,7 @@ func TestParseClientConfigSplitsManagedAndKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"/opt/homebrew/etc/frp/confd/*.toml", "useEncryption = true", "static_file", "[[visitors]]", `protocol = "kcp"`, `subdomain = "blog"`} {
+	for _, want := range []string{"/opt/homebrew/etc/frp/confd/*.toml", "[proxies.loadBalancer]", "[[visitors]]", `protocol = "kcp"`, `subdomain = "blog"`} {
 		if !strings.Contains(extra, want) {
 			t.Errorf("extra lacks %q:\n%s", want, extra)
 		}
@@ -99,7 +106,7 @@ func TestParseClientConfigSplitsManagedAndKept(t *testing.T) {
 	for _, p := range tableList(m["proxies"]) {
 		names[toStr(p["name"])] = true
 	}
-	if len(names) != 4 || !names["ssh"] || !names["web"] || !names["secure"] || !names["files"] || len(tableList(m["visitors"])) != 1 {
+	if len(names) != 5 || !names["grouped"] || !names["ssh"] || !names["web"] || !names["secure"] || !names["files"] || len(tableList(m["visitors"])) != 1 {
 		t.Fatalf("proxies: %v\n%s", names, o.RenderConfig())
 	}
 	if strAt(m, "transport", "protocol") != "kcp" || strAt(m, "auth", "token") != "secret-token" {

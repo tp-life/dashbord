@@ -34,11 +34,15 @@ func renderMaskedClientConfig(opts *frpkit.ClientOptions) string {
 	if masked.AdminPass != "" {
 		masked.AdminPass = "********"
 	}
+	masked.ProxyURL = frpkit.MaskProxyURL(opts.ProxyURL)
 	if len(opts.Proxies) > 0 {
 		masked.Proxies = append([]frpkit.Proxy(nil), opts.Proxies...)
 		for i := range masked.Proxies {
 			if masked.Proxies[i].SecretKey != "" {
 				masked.Proxies[i].SecretKey = "********"
+			}
+			if masked.Proxies[i].HTTPPass != "" {
+				masked.Proxies[i].HTTPPass = "********"
 			}
 		}
 	}
@@ -135,7 +139,9 @@ type clientSettingsRequest struct {
 	AdminUser string `json:"admin_user"`
 	AdminPass string `json:"admin_pass"` // blank = keep current
 	frpkit.ClientSettings
-	Extra string `json:"extra"`
+	// ProxyURL: nil, or the masked address as shown by the form, keeps the stored one.
+	ProxyURL *string `json:"proxy_url"`
+	Extra    string  `json:"extra"`
 }
 
 func (m *Module) clientConfigPath(c *store.FrpClient) string {
@@ -162,6 +168,7 @@ func (m *Module) handleGetClientSettings(w http.ResponseWriter, r *http.Request)
 		"admin_user":     c.AdminUser,
 		"has_admin_pass": c.AdminPass != "",
 		"options":        opts,
+		"proxy_url":      frpkit.MaskProxyURL(c.ProxyURL),
 		"extra":          c.Extra,
 		"path":           m.clientConfigPath(c),
 	})
@@ -196,6 +203,14 @@ func (m *Module) buildClientSettings(c *store.FrpClient, body *clientSettingsReq
 	if strings.TrimSpace(body.AdminPass) != "" {
 		next.AdminPass = strings.TrimSpace(body.AdminPass)
 	}
+	if body.ProxyURL != nil {
+		if v := strings.TrimSpace(*body.ProxyURL); v != frpkit.MaskProxyURL(c.ProxyURL) {
+			if strings.Contains(v, ":"+frpkit.MaskedURLPassword+"@") {
+				return nil, nil, nil, errors.New("修改代理地址时请重新填写密码")
+			}
+			next.ProxyURL = v
+		}
+	}
 	next.Extra = strings.TrimSpace(strings.ReplaceAll(body.Extra, "\r\n", "\n"))
 
 	opts := frpkit.ClientFromRecords(srv, &next, proxies, frpkit.StoreLookup(m.st))
@@ -206,6 +221,7 @@ func (m *Module) buildClientSettings(c *store.FrpClient, body *clientSettingsReq
 	if err := frpkit.ValidateClientExtraForOptions(next.Extra, &opts); err != nil {
 		return nil, nil, nil, err
 	}
+	next.ProxyURL = opts.ProxyURL
 	next.Name, next.AdminPort, next.AdminUser, next.AdminPass = opts.User, opts.AdminPort, opts.AdminUser, opts.AdminPass
 	next.Options = opts.SavedJSON()
 	return &next, srv, &opts, nil
@@ -230,7 +246,7 @@ func (m *Module) checkClientServerSwitch(c *store.FrpClient, srv *store.FrpServe
 		if !p.Enabled || isP2P(p.Type) || p.Type == frpkit.TypeVisitor {
 			continue
 		}
-		kp := frpkit.Proxy{Name: p.Name, Type: p.Type, LocalIP: p.LocalIP, LocalPort: p.LocalPort, RemotePort: p.RemotePort, Subdomain: p.Subdomain}
+		kp, _ := frpkit.ProxyFromRecord(p)
 		if err := kp.Normalize(srv.SubdomainHost, allow); err != nil {
 			return fmt.Errorf("现有隧道「%s」不适用于新服务端: %w", p.Name, err)
 		}
@@ -241,7 +257,7 @@ func (m *Module) checkClientServerSwitch(c *store.FrpClient, srv *store.FrpServe
 			if (p.Type == frpkit.TypeTCP || p.Type == frpkit.TypeUDP) && o.Type == p.Type && o.RemotePort == p.RemotePort {
 				return fmt.Errorf("现有隧道「%s」的远程端口 %d/%s 与新服务端上的隧道「%s」冲突", p.Name, p.RemotePort, p.Type, o.Name)
 			}
-			if p.Type == frpkit.TypeHTTP && o.Type == frpkit.TypeHTTP && o.Subdomain == p.Subdomain {
+			if p.Type == frpkit.TypeHTTP && o.Type == frpkit.TypeHTTP && p.Subdomain != "" && o.Subdomain == p.Subdomain {
 				return fmt.Errorf("现有隧道「%s」的子域名 %s 与新服务端上的隧道「%s」冲突", p.Name, p.Subdomain, o.Name)
 			}
 		}
@@ -341,7 +357,7 @@ func (m *Module) handleSaveClientSettings(w http.ResponseWriter, r *http.Request
 	if !srv.HasToken {
 		warnings = append(warnings, "所选服务端当前未记录 Token；若服务端开启了 Token 认证，请在「服务端」页补充 Token")
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"note": note, "warnings": warnings, "client": next})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"note": note, "warnings": warnings, "client": next, "proxy_url": frpkit.MaskProxyURL(next.ProxyURL)})
 }
 
 // restartClient pushes c's current config and restarts frpc (when running), used after server

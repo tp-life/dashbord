@@ -408,8 +408,15 @@ type Proxy struct {
 	CustomDomains     []string `json:"custom_domains,omitempty"`
 	Locations         []string `json:"locations,omitempty"`
 	HTTPUser          string   `json:"http_user,omitempty"`
-	HTTPPass          string   `json:"http_pass,omitempty"`
+	HTTPPass          string   `json:"-"` // never sent to the browser
 	HostHeaderRewrite string   `json:"host_header_rewrite,omitempty"`
+	// RequestHeaders are set on every request before it reaches the local service (http only).
+	RequestHeaders map[string]string `json:"request_headers,omitempty"`
+
+	// Plugin makes frpc itself serve the tunnel (see plugin.go); HTTPUser / HTTPPass are its login.
+	Plugin            string `json:"plugin,omitempty"`
+	PluginPath        string `json:"plugin_path,omitempty"`         // static_file: the shared folder
+	PluginStripPrefix string `json:"plugin_strip_prefix,omitempty"` // static_file: URL prefix to drop
 
 	// Per-tunnel transport & health check options
 	UseEncryption        bool   `json:"use_encryption,omitempty"`
@@ -425,19 +432,23 @@ type Proxy struct {
 
 // ProxyExtraOptions is stored as JSON in store.FrpProxy.Options.
 type ProxyExtraOptions struct {
-	CustomDomains        []string `json:"custom_domains,omitempty"`
-	Locations            []string `json:"locations,omitempty"`
-	HTTPUser             string   `json:"http_user,omitempty"`
-	HostHeaderRewrite    string   `json:"host_header_rewrite,omitempty"`
-	UseEncryption        bool     `json:"use_encryption,omitempty"`
-	UseCompression       bool     `json:"use_compression,omitempty"`
-	BandwidthLimit       string   `json:"bandwidth_limit,omitempty"`
-	ProxyProtocolVersion string   `json:"proxy_protocol_version,omitempty"`
-	HealthCheckType      string   `json:"health_check_type,omitempty"`
-	HealthCheckURL       string   `json:"health_check_url,omitempty"`
-	HealthCheckTimeout   int      `json:"health_check_timeout,omitempty"`
-	HealthCheckInterval  int      `json:"health_check_interval,omitempty"`
-	HealthCheckMaxFailed int      `json:"health_check_max_failed,omitempty"`
+	CustomDomains        []string          `json:"custom_domains,omitempty"`
+	Locations            []string          `json:"locations,omitempty"`
+	HTTPUser             string            `json:"http_user,omitempty"`
+	HostHeaderRewrite    string            `json:"host_header_rewrite,omitempty"`
+	RequestHeaders       map[string]string `json:"request_headers,omitempty"`
+	Plugin               string            `json:"plugin,omitempty"`
+	PluginPath           string            `json:"plugin_path,omitempty"`
+	PluginStripPrefix    string            `json:"plugin_strip_prefix,omitempty"`
+	UseEncryption        bool              `json:"use_encryption,omitempty"`
+	UseCompression       bool              `json:"use_compression,omitempty"`
+	BandwidthLimit       string            `json:"bandwidth_limit,omitempty"`
+	ProxyProtocolVersion string            `json:"proxy_protocol_version,omitempty"`
+	HealthCheckType      string            `json:"health_check_type,omitempty"`
+	HealthCheckURL       string            `json:"health_check_url,omitempty"`
+	HealthCheckTimeout   int               `json:"health_check_timeout,omitempty"`
+	HealthCheckInterval  int               `json:"health_check_interval,omitempty"`
+	HealthCheckMaxFailed int               `json:"health_check_max_failed,omitempty"`
 }
 
 var bandwidthRe = regexp.MustCompile(`(?i)^\d+(KB|MB)$`)
@@ -509,7 +520,15 @@ func (p *Proxy) Normalize(subdomainHost string, allow PortRanges) error {
 	if _, err := NormalizeHost(p.LocalIP); err != nil {
 		return fmt.Errorf("本地地址需为 IP 或域名: %s", p.LocalIP)
 	}
-	if err := validPort(p.LocalPort, "本地端口"); err != nil {
+	if p.ServesItself() {
+		p.LocalPort = 0
+	} else if err := validPort(p.LocalPort, "本地端口"); err != nil {
+		return err
+	}
+	if err := p.normalizePlugin(); err != nil {
+		return err
+	}
+	if err := p.normalizeHeaders(); err != nil {
 		return err
 	}
 	switch p.Type {
@@ -569,6 +588,17 @@ func (p *Proxy) Normalize(subdomainHost string, allow PortRanges) error {
 	if p.HealthCheckType = strings.ToLower(strings.TrimSpace(p.HealthCheckType)); p.HealthCheckType != "" && p.HealthCheckType != "tcp" && p.HealthCheckType != "http" {
 		return errors.New("健康检查类型只能是 tcp 或 http")
 	}
+	if p.HealthCheckType != "" && p.ServesItself() {
+		return errors.New("该用途没有本地端口，不能设置健康检查")
+	}
+	if p.HealthCheckType == "http" && p.Plugin == PluginHTTP2HTTPS {
+		return errors.New("本地 HTTPS 服务只支持 TCP 健康检查")
+	}
+	for _, v := range []int{p.HealthCheckTimeout, p.HealthCheckInterval, p.HealthCheckMaxFailed} {
+		if v < 0 || v > 3600 {
+			return errors.New("健康检查的间隔、超时和失败次数需在 0-3600 之间")
+		}
+	}
 	return nil
 }
 
@@ -596,6 +626,12 @@ type ClientOptions struct {
 	LogLevel          string `json:"log_level,omitempty"`          // trace | debug | info | warn | error
 	LogMaxDays        int    `json:"log_max_days,omitempty"`       // 0 = frp default
 	LoginFailExit     *bool  `json:"login_fail_exit,omitempty"`    // nil = false
+	DNSServer         string `json:"dns_server,omitempty"`         // "" = system resolver
+	StunServer        string `json:"stun_server,omitempty"`        // xtcp hole punching, "" = frp default
+
+	// ProxyURL is the proxy frpc dials the server through. It may hold a password, so it is
+	// stored encrypted and is not part of ClientSettings.
+	ProxyURL string `json:"-"`
 }
 
 // ClientSettings is the subset of ClientOptions persisted in frp_clients.options_json.
@@ -609,6 +645,8 @@ type ClientSettings struct {
 	LogLevel          string `json:"log_level,omitempty"`
 	LogMaxDays        int    `json:"log_max_days,omitempty"`
 	LoginFailExit     *bool  `json:"login_fail_exit,omitempty"`
+	DNSServer         string `json:"dns_server,omitempty"`
+	StunServer        string `json:"stun_server,omitempty"`
 }
 
 var clientProtocols = map[string]bool{"": true, "tcp": true, "kcp": true, "quic": true, "websocket": true, "wss": true}
@@ -619,6 +657,7 @@ func (o ClientOptions) Settings() ClientSettings {
 		Protocol: o.Protocol, TLSEnable: o.TLSEnable, TCPMux: o.TCPMux, PoolCount: o.PoolCount,
 		HeartbeatInterval: o.HeartbeatInterval, HeartbeatTimeout: o.HeartbeatTimeout,
 		LogLevel: o.LogLevel, LogMaxDays: o.LogMaxDays, LoginFailExit: o.LoginFailExit,
+		DNSServer: o.DNSServer, StunServer: o.StunServer,
 	}
 }
 
@@ -627,6 +666,7 @@ func (o *ClientOptions) ApplySettings(s ClientSettings) {
 	o.Protocol, o.TLSEnable, o.TCPMux, o.PoolCount = s.Protocol, s.TLSEnable, s.TCPMux, s.PoolCount
 	o.HeartbeatInterval, o.HeartbeatTimeout = s.HeartbeatInterval, s.HeartbeatTimeout
 	o.LogLevel, o.LogMaxDays, o.LoginFailExit = s.LogLevel, s.LogMaxDays, s.LoginFailExit
+	o.DNSServer, o.StunServer = s.DNSServer, s.StunServer
 }
 
 // SavedJSON serialises the client form settings for storage in frp_clients.options_json.
@@ -685,6 +725,9 @@ func (o *ClientOptions) Normalize() error {
 	if !clientProtocols[o.Protocol] {
 		return errors.New("传输协议只能是 tcp / kcp / quic / websocket / wss")
 	}
+	if err := o.normalizeNetwork(); err != nil {
+		return err
+	}
 	if o.PoolCount < 0 || o.PoolCount > 100 {
 		return errors.New("连接池大小需在 0-100 之间")
 	}
@@ -728,6 +771,12 @@ func (o *ClientOptions) RenderConfig() string {
 		loginFailExit = *o.LoginFailExit
 	}
 	w("loginFailExit = %t", loginFailExit)
+	if o.DNSServer != "" {
+		w("dnsServer = %s", q(o.DNSServer))
+	}
+	if o.StunServer != "" {
+		w("natHoleStunServer = %s", q(o.StunServer))
+	}
 	w("")
 	w("webServer.addr = %s", q("127.0.0.1"))
 	w("webServer.port = %d", o.AdminPort)
@@ -743,8 +792,11 @@ func (o *ClientOptions) RenderConfig() string {
 	if o.LogMaxDays > 0 {
 		w("log.maxDays = %d", o.LogMaxDays)
 	}
-	if o.Protocol != "" || o.TLSEnable != nil || o.TCPMux != nil || o.PoolCount > 0 || o.HeartbeatInterval > 0 || o.HeartbeatTimeout > 0 {
+	if o.hasFormTransport() {
 		w("")
+		if o.ProxyURL != "" {
+			w("transport.proxyURL = %s", q(o.ProxyURL))
+		}
 		if o.Protocol != "" {
 			w("transport.protocol = %s", q(o.Protocol))
 		}
@@ -775,8 +827,11 @@ func (o *ClientOptions) RenderConfig() string {
 		w("[[proxies]]")
 		w("name = %s", q(p.Name))
 		w("type = %s", q(p.Type))
-		w("localIP = %s", q(p.LocalIP))
-		w("localPort = %d", p.LocalPort)
+		if !p.ServesItself() {
+			w("localIP = %s", q(p.LocalIP))
+			w("localPort = %d", p.LocalPort)
+		}
+		p.renderPlugin(w)
 		switch p.Type {
 		case TypeTCP, TypeUDP:
 			w("remotePort = %d", p.RemotePort)
@@ -802,14 +857,17 @@ func (o *ClientOptions) RenderConfig() string {
 					}
 					w("locations = [%s]", strings.Join(quoted, ", "))
 				}
-				if p.HTTPUser != "" {
+				if p.HTTPUser != "" && !p.ServesItself() {
 					w("httpUser = %s", q(p.HTTPUser))
 				}
-				if p.HTTPPass != "" {
+				if p.HTTPPass != "" && !p.ServesItself() {
 					w("httpPassword = %s", q(p.HTTPPass))
 				}
 				if p.HostHeaderRewrite != "" {
 					w("hostHeaderRewrite = %s", q(p.HostHeaderRewrite))
+				}
+				for _, k := range sortedKeys(p.RequestHeaders) {
+					w("requestHeaders.set.%s = %s", q(k), q(p.RequestHeaders[k]))
 				}
 			}
 		case TypeSTCP, TypeXTCP, TypeSUDP:

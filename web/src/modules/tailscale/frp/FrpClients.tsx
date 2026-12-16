@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { PathPickButton } from '../../../ui/PathPickButton'
-import { ArrowUpCircle, FileCode2, FileInput, Settings2, Laptop, Loader2, Play, RefreshCw, RotateCw, ScrollText, Search, Server, Square, Trash2, Upload, X } from 'lucide-react'
+import { ArrowUpCircle, FileCode2, FileInput, Globe, Settings2, Laptop, Loader2, Play, RefreshCw, RotateCw, ScrollText, Search, Server, Square, Trash2, Upload, X } from 'lucide-react'
 import { CopyText } from './ConnectGuide'
 import { FrpLogsModal } from './FrpOpsModals'
+import { QuickExposeModal } from './QuickExposeModal'
 import { api } from '../../../api'
 import { useShell } from '../../../shell/context'
 import { openDeployHost } from '../../../shell/live'
@@ -18,6 +19,7 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
   const [picker, setPicker] = useState(false)
   const [localForm, setLocalForm] = useState(false)
   const [importing, setImporting] = useState(false)
+  const [exposing, setExposing] = useState(false)
   const [settingsOf, setSettingsOf] = useState<FrpClient | null>(null)
   const [extraOf, setExtraOf] = useState<FrpClient | null>(null)
   const [logsOf, setLogsOf] = useState<FrpClient | null>(null)
@@ -234,6 +236,7 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
                         )}
                         <RowMenu
                           items={[
+                            ...(c.local && !ov.local_unsupported ? [{ label: '暴露本地 Web', icon: Globe, onClick: () => setExposing(true) }] : []),
                             { label: '配置（含附加 TOML）', icon: Settings2, onClick: () => setSettingsOf(c) },
                             { label: '查看 frpc.toml', icon: FileCode2, onClick: () => showConfig(c) },
                             { label: '查看运行日志', icon: ScrollText, onClick: () => setLogsOf(c) },
@@ -282,6 +285,7 @@ export function FrpClientsTab({ data, active }: { data: FrpData; active: boolean
       )}
       {picker && <HostPicker mode="frpc" exclude={new Set(ov.clients.map((c) => c.host_id))} onClose={() => setPicker(false)} />}
       {localForm && <LocalInstall servers={ov.servers} current={ov.clients.find((c) => c.local)} onClose={() => setLocalForm(false)} onDone={data.refresh} />}
+      {exposing && <QuickExposeModal open onClose={() => setExposing(false)} onExposed={() => void data.refresh()} />}
       {importing && <LocalImportModal onClose={() => setImporting(false)} onDone={data.refresh} />}
       {settingsOf && <ClientSettingsModal client={settingsOf} servers={ov.servers} onClose={() => setSettingsOf(null)} onSaved={data.refresh} />}
       {extraOf && <ClientExtraEditor client={extraOf} label={<ClientName c={extraOf} />} onClose={() => setExtraOf(null)} onSaved={data.refresh} />}

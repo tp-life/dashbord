@@ -83,6 +83,7 @@ type FrpClient struct {
 	InstanceKey      string    `json:"instance_key,omitempty"` // "" for primary/legacy client; non-empty isolates extra clients on the same machine
 	CreatedAt        time.Time `json:"created_at"`
 	AdminPass        string    `json:"-"`
+	ProxyURL         string    `json:"-"` // proxy frpc dials the server through (may hold a password)
 	SecretUnreadable bool      `json:"secret_unreadable,omitempty"`
 }
 
@@ -128,6 +129,7 @@ type frpServerSecrets struct {
 
 type frpClientSecrets struct {
 	AdminPass string `json:"admin_pass"`
+	ProxyURL  string `json:"proxy_url,omitempty"`
 }
 
 // ErrFrpConflict is returned when a unique constraint (one server/client per host, proxy name,
@@ -505,7 +507,7 @@ func (s *Store) scanFrpClient(row interface{ Scan(...any) error }) (*FrpClient, 
 	if !s.unmarshalProtectedJSONChecked(enc, &sec) {
 		v.SecretUnreadable = true
 	}
-	v.AdminPass = sec.AdminPass
+	v.AdminPass, v.ProxyURL = sec.AdminPass, sec.ProxyURL
 	return &v, nil
 }
 
@@ -558,7 +560,7 @@ func (s *Store) ListFrpClientsByHost(hostID string) ([]*FrpClient, error) {
 // UpsertFrpClient stores a client: when v.ID is set it updates that client; otherwise it updates
 // an existing primary client (instance_key = v.InstanceKey) on v.HostID or creates a new one.
 func (s *Store) UpsertFrpClient(v *FrpClient) error {
-	enc, err := s.marshalEncryptedJSON(frpClientSecrets{AdminPass: v.AdminPass})
+	enc, err := s.marshalEncryptedJSON(frpClientSecrets{AdminPass: v.AdminPass, ProxyURL: v.ProxyURL})
 	if err != nil {
 		return err
 	}

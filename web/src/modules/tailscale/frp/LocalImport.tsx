@@ -22,7 +22,7 @@ interface ImportPlan {
     auth_method: string
     has_token: boolean
     user: string
-    proxies: { name: string; type: string; local_ip: string; local_port: number; remote_port?: number; subdomain?: string }[]
+    proxies: { name: string; type: string; local_ip: string; local_port: number; remote_port?: number; subdomain?: string; custom_domains?: string[]; plugin?: string; plugin_path?: string }[]
     kept: string[]
     warnings: string[]
   }
@@ -383,7 +383,7 @@ function PlanView({ plan, onNavigate }: { plan: ImportPlan; onNavigate: () => vo
           <div className="flex flex-wrap gap-1.5">
             {c.proxies.map((p) => (
               <Tag key={p.name} mono>
-                {p.name} · {p.type} {p.local_ip}:{p.local_port} → {p.type === 'http' ? `${p.subdomain}.*` : `:${p.remote_port}`}
+                {p.name} · {p.type} {p.plugin && p.plugin !== 'http2https' ? p.plugin_path || p.plugin : `${p.local_ip}:${p.local_port}`} → {p.remote_port ? `:${p.remote_port}` : p.subdomain ? `${p.subdomain}.*` : p.custom_domains?.[0]}
               </Tag>
             ))}
           </div>

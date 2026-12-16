@@ -17,6 +17,8 @@ interface ClientSavedOptions {
   log_level?: string
   log_max_days?: number
   login_fail_exit?: boolean | null
+  dns_server?: string
+  stun_server?: string
 }
 
 interface SettingsResponse {
@@ -26,6 +28,8 @@ interface SettingsResponse {
   admin_user: string
   has_admin_pass: boolean
   options: ClientSavedOptions
+  /** The password is masked; sending it back unchanged keeps the stored address. */
+  proxy_url: string
   extra: string
   path: string
 }
@@ -47,6 +51,9 @@ interface Form {
   log_level: string
   log_max_days: string
   login_fail_exit: boolean
+  proxy_url: string
+  dns_server: string
+  stun_server: string
   extra: string
 }
 
@@ -71,6 +78,9 @@ const toForm = (r: SettingsResponse): Form => {
     log_level: o.log_level || 'info',
     log_max_days: o.log_max_days ? String(o.log_max_days) : '',
     login_fail_exit: Boolean(o.login_fail_exit),
+    proxy_url: r.proxy_url || '',
+    dns_server: o.dns_server || '',
+    stun_server: o.stun_server || '',
     extra: r.extra || '',
   }
 }
@@ -90,6 +100,9 @@ const toPayload = (f: Form) => ({
   log_level: f.log_level,
   log_max_days: num(f.log_max_days),
   login_fail_exit: f.login_fail_exit,
+  proxy_url: f.proxy_url.trim(),
+  dns_server: f.dns_server.trim(),
+  stun_server: f.stun_server.trim(),
   extra: f.extra,
 })
 
@@ -183,14 +196,14 @@ export function ClientSettingsModal({
     setWarnings([])
     setNote('')
     try {
-      const r = await api<{ note?: string; warnings?: string[] }>(`/api/frp/clients/${client.id}/settings`, {
+      const r = await api<{ note?: string; warnings?: string[]; proxy_url?: string }>(`/api/frp/clients/${client.id}/settings`, {
         method: 'PUT',
         body: JSON.stringify(toPayload(form)),
       })
       const ws = r.warnings || []
       setWarnings(ws)
       setNote(r.note || 'frpc 配置已应用')
-      setForm((f) => (f ? { ...f, admin_pass: '' } : f))
+      setForm((f) => (f ? { ...f, admin_pass: '', proxy_url: r.proxy_url ?? f.proxy_url } : f))
       notify(ws.length ? '配置已应用，但有注意事项' : r.note || 'frpc 配置已应用', ws.length > 0)
       onSaved()
     } catch (e: any) {
@@ -293,6 +306,27 @@ export function ClientSettingsModal({
                       首次登录失败时直接退出进程（默认关闭，会持续自动重连）
                     </label>
                   </div>
+                </div>
+              </Section>
+
+              <Section title="网络环境（可选）" hint="这台机器连不上服务端，或点对点直连失败时再填。">
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="经代理连接服务端（proxyURL）" span hint="公司网络等无法直连时使用，支持 http:// 与 socks5://；kcp / quic 协议不能走代理。密码加密保存。">
+                    <input
+                      className="ui-input font-mono"
+                      value={form.proxy_url}
+                      onChange={(e) => set('proxy_url', e.target.value)}
+                      placeholder="http://用户名:密码@127.0.0.1:7890"
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </Field>
+                  <Field label="DNS 服务器" hint="系统 DNS 解析不了服务端域名时填">
+                    <input className="ui-input font-mono" value={form.dns_server} onChange={(e) => set('dns_server', e.target.value)} placeholder="默认（系统）" />
+                  </Field>
+                  <Field label="STUN 服务器" hint="点对点直连（xtcp）打洞用">
+                    <input className="ui-input font-mono" value={form.stun_server} onChange={(e) => set('stun_server', e.target.value)} placeholder="默认，如 stun.example.com:3478" />
+                  </Field>
                 </div>
               </Section>
 

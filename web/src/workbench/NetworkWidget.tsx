@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ArrowUpRight, Cable, ExternalLink, Loader2, Network, Play, Shield, Square } from 'lucide-react'
+import { ArrowUpRight, Cable, ExternalLink, Loader2, Network, Play, Plus, Shield, Square } from 'lucide-react'
 import { api } from '../api'
 import { useShell } from '../shell/context'
 import { openLink, useLive, useLiveEvent } from '../shell/live'
 import { Pill, StatusDot, Tag } from '../ui/kit'
 import { CopyText } from '../modules/tailscale/frp/ConnectGuide'
 import { type FrpProxy, type Overview, isP2P } from '../modules/tailscale/frp/FrpPages'
-import { publicAddr } from '../modules/tailscale/frp/FrpTunnels'
+import { QuickExposeModal } from '../modules/tailscale/frp/QuickExposeModal'
+import { localTarget, opensInBrowser, publicAddr } from '../modules/tailscale/frp/tunnelUtil'
 
 interface TSStatusBrief {
   backend_state: string
@@ -21,6 +22,7 @@ export function NetworkWidget({ active }: { active: boolean }) {
   const [ts, setTs] = useState<TSStatusBrief | null>(null)
   const [frp, setFrp] = useState<Overview | null>(null)
   const [busyId, setBusyId] = useState('')
+  const [exposing, setExposing] = useState(false)
 
   const load = useCallback(async () => {
     api<Overview>('/api/frp/overview')
@@ -88,6 +90,17 @@ export function NetworkWidget({ active }: { active: boolean }) {
           )}
         </div>
         <div className="flex items-center gap-1">
+          {frp && frp.servers.length > 0 && !frp.local_unsupported && (
+            <button
+              type="button"
+              onClick={() => setExposing(true)}
+              className="rounded p-1 text-muted hover:bg-surface-strong hover:text-ink"
+              title="暴露本地 Web"
+              aria-label="暴露本地 Web"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => openLink({ module: 'network', tab: 'headscale' })}
@@ -160,14 +173,14 @@ export function NetworkWidget({ active }: { active: boolean }) {
                     <Tag mono>{p.type.toUpperCase()}</Tag>
                   </div>
                   <div className="truncate font-mono text-[11px] text-muted">
-                    {isP2P(p.type) || p.type === 'visitor' ? `${p.local_ip}:${p.local_port || p.bind_port}` : addr || `${p.local_ip}:${p.local_port}`}
+                    {isP2P(p.type) || p.type === 'visitor' ? localTarget(p) : addr || localTarget(p)}
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-0.5">
                   {addr && (
                     <>
                       <CopyText text={addr} />
-                      {p.type === 'http' && (
+                      {opensInBrowser(p) && (
                         <a href={addr} target="_blank" rel="noreferrer" className="rounded p-1 text-muted hover:bg-surface-strong hover:text-ink" title="浏览器打开">
                           <ExternalLink className="h-3.5 w-3.5" />
                         </a>
@@ -189,6 +202,7 @@ export function NetworkWidget({ active }: { active: boolean }) {
           })
         )}
       </div>
+      {exposing && <QuickExposeModal open onClose={() => setExposing(false)} onExposed={() => void load()} />}
     </div>
   )
 }

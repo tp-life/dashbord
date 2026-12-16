@@ -39,6 +39,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Delete("/frp/proxies/{id}", m.handleDeleteProxy)
 	r.Get("/frp/proxies/{id}/secret", m.handleProxySecret)
 	r.Post("/frp/probe", m.handleProbe)
+	r.Get("/frp/local/web", m.handleLocalWeb)
 	m.mountServers(r)
 	m.mountLocalImport(r)
 	m.mountClientSettings(r)
@@ -607,6 +608,9 @@ type proxyRequest struct {
 	Options       string `json:"options_json"`
 	HTTPPass      string `json:"http_pass"`
 	ClearHTTPPass bool   `json:"clear_http_pass"`
+	// CopyFrom is the tunnel a new one was duplicated from: its password is taken over unless
+	// another one is given (the browser never sees it).
+	CopyFrom string `json:"copy_from"`
 }
 
 func (b *proxyRequest) apply(p *store.FrpProxy) {
@@ -643,37 +647,18 @@ func (m *Module) validateProxy(p *store.FrpProxy, srv *store.FrpServer) error {
 	} else {
 		p.SecretKey = ""
 	}
-	var ex frpkit.ProxyExtraOptions
-	if strings.TrimSpace(p.Options) != "" {
-		if err := json.Unmarshal([]byte(p.Options), &ex); err != nil {
-			return fmt.Errorf("高级选项格式错误: %w", err)
-		}
+	kp, err := frpkit.ProxyFromRecord(p)
+	if err != nil {
+		return fmt.Errorf("高级选项格式错误: %w", err)
+	}
+	if err := m.resolveSharedFolder(p.ClientID, &kp, p.Enabled); err != nil {
+		return err
 	}
 	allow, _ := frpkit.ParsePortRanges(srv.AllowPorts)
-	kp := frpkit.Proxy{
-		Name: p.Name, Type: p.Type, LocalIP: p.LocalIP, LocalPort: p.LocalPort,
-		RemotePort: p.RemotePort, Subdomain: p.Subdomain, SecretKey: p.SecretKey,
-		CustomDomains: ex.CustomDomains, Locations: ex.Locations, HTTPUser: ex.HTTPUser,
-		HTTPPass: p.HTTPPass, HostHeaderRewrite: ex.HostHeaderRewrite,
-		UseEncryption: ex.UseEncryption, UseCompression: ex.UseCompression,
-		BandwidthLimit: ex.BandwidthLimit, ProxyProtocolVersion: ex.ProxyProtocolVersion,
-		HealthCheckType: ex.HealthCheckType, HealthCheckURL: ex.HealthCheckURL,
-		HealthCheckTimeout: ex.HealthCheckTimeout, HealthCheckInterval: ex.HealthCheckInterval,
-		HealthCheckMaxFailed: ex.HealthCheckMaxFailed,
-	}
 	if err := kp.Normalize(srv.SubdomainHost, allow); err != nil {
 		return err
 	}
-	p.Name, p.Type, p.LocalIP, p.LocalPort, p.RemotePort, p.Subdomain, p.SecretKey = kp.Name, kp.Type, kp.LocalIP, kp.LocalPort, kp.RemotePort, kp.Subdomain, kp.SecretKey
-	ex.CustomDomains = kp.CustomDomains
-	ex.BandwidthLimit = kp.BandwidthLimit
-	ex.ProxyProtocolVersion = kp.ProxyProtocolVersion
-	ex.HealthCheckType = kp.HealthCheckType
-	if rawEx, err := json.Marshal(ex); err == nil && string(rawEx) != "{}" {
-		p.Options = string(rawEx)
-	} else {
-		p.Options = ""
-	}
+	kp.WriteRecord(p)
 	if isP2P(p.Type) {
 		return nil // nothing public to collide with
 	}
@@ -697,7 +682,7 @@ func (m *Module) validateProxy(p *store.FrpProxy, srv *store.FrpServer) error {
 		if (p.Type == frpkit.TypeTCP || p.Type == frpkit.TypeUDP) && o.Type == p.Type && o.RemotePort == p.RemotePort {
 			return fmt.Errorf("远程端口 %d/%s 已被隧道 %s 使用", p.RemotePort, p.Type, o.Name)
 		}
-		if p.Type == frpkit.TypeHTTP && o.Type == frpkit.TypeHTTP && o.Subdomain == p.Subdomain {
+		if p.Type == frpkit.TypeHTTP && o.Type == frpkit.TypeHTTP && p.Subdomain != "" && o.Subdomain == p.Subdomain {
 			return fmt.Errorf("子域名 %s 已被隧道 %s 使用", p.Subdomain, o.Name)
 		}
 	}
@@ -812,7 +797,9 @@ func (m *Module) refreshVisitors(ctx context.Context, targetID string, deleted b
 	return ""
 }
 
-func isP2P(t string) bool { return t == frpkit.TypeSTCP || t == frpkit.TypeXTCP || t == frpkit.TypeSUDP }
+func isP2P(t string) bool {
+	return t == frpkit.TypeSTCP || t == frpkit.TypeXTCP || t == frpkit.TypeSUDP
+}
 
 func joinWarn(a, b string) string {
 	if a == "" {
@@ -882,6 +869,11 @@ func (m *Module) handleCreateProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	p := &store.FrpProxy{ClientID: c.ID, Enabled: true}
 	body.apply(p)
+	if body.CopyFrom != "" && p.HTTPPass == "" && !body.ClearHTTPPass {
+		if src, err := m.st.GetFrpProxy(body.CopyFrom); err == nil {
+			p.HTTPPass = src.HTTPPass
+		}
+	}
 	if err := m.validateProxy(p, srv); err != nil {
 		writeProxyErr(w, err)
 		return

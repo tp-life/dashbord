@@ -382,12 +382,12 @@ func (m *Module) planImport(src importSource) (*importPlan, error) {
 		reason := ""
 		if err := kp.Normalize(plan.srv.SubdomainHost, allow); err != nil {
 			reason = err.Error()
-			if p.Type == frpkit.TypeHTTP && plan.srv.SubdomainHost == "" {
+			if p.Type == frpkit.TypeHTTP && p.Subdomain != "" && plan.srv.SubdomainHost == "" {
 				reason = "服务端未登记子域名根域"
 			}
 		}
 		for _, o := range others {
-			if reason == "" && o.Enabled && o.Type == p.Type && ((p.Type != frpkit.TypeHTTP && o.RemotePort == p.RemotePort) || (p.Type == frpkit.TypeHTTP && o.Subdomain == p.Subdomain)) {
+			if reason == "" && o.Enabled && o.Type == p.Type && ((p.RemotePort > 0 && o.RemotePort == p.RemotePort) || (p.Subdomain != "" && o.Subdomain == p.Subdomain)) {
 				reason = "与 Dashbord 中已有的隧道 " + o.Name + " 冲突"
 			}
 		}
@@ -658,7 +658,8 @@ func (m *Module) handleImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, p := range ic.Proxies {
-		sp := &store.FrpProxy{ClientID: rec.ID, Name: p.Name, Type: p.Type, LocalIP: p.LocalIP, LocalPort: p.LocalPort, RemotePort: p.RemotePort, Subdomain: p.Subdomain, Enabled: true}
+		sp := &store.FrpProxy{ClientID: rec.ID, Enabled: true}
+		p.WriteRecord(sp)
 		if err := m.st.SaveFrpProxy(sp); err != nil {
 			emit("保存隧道 " + p.Name + " 失败: " + err.Error())
 		}
