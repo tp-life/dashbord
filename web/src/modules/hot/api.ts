@@ -1,4 +1,5 @@
 import { api } from '../../api'
+import { streamSSE } from '../ai/api'
 
 export interface HotItem {
   id: string
@@ -12,6 +13,13 @@ export interface HotItem {
   last_seen: number
   last_rank: number
   last_heat: number
+  cluster_id: string
+}
+
+/** An entry of one source's list. */
+export interface HotListItem extends HotItem {
+  matched_keywords?: string[]
+  seen?: boolean
 }
 
 export interface SparkPoint {
@@ -40,6 +48,35 @@ export interface HotCluster {
   sparkline?: SparkPoint[]
   seen?: boolean
   hn_item_id?: string
+  /** No longer on any list (opened from search or history). */
+  off_list?: boolean
+}
+
+/** One topic of a past day, or one search hit. */
+export interface HotHistoryEntry {
+  id: string
+  title: string
+  url: string
+  category: 'tech' | 'general'
+  platforms: string[]
+  best_rank?: number
+  first_ts: number
+  last_ts: number
+  matched_keywords?: string[]
+  seen?: boolean
+}
+
+export interface HotAggregate {
+  clusters: HotCluster[]
+  /** Topics matching the filters; `clusters` holds at most 120 of them. */
+  total: number
+  /** Topics without any filter: 0 means there is no data at all. */
+  unfiltered: number
+  /** Unix seconds of the newest sample, 0 before the first one. */
+  updated_at: number
+  failing: string[] | null
+  /** AI merges are in effect. */
+  merged: boolean
 }
 
 export interface HotSourceMeta {
@@ -50,6 +87,9 @@ export interface HotSourceMeta {
   intl: boolean
   default_interval_s: number
   default_enabled: boolean
+  /** Can be turned off but not deleted. */
+  builtin: boolean
+  chronological: boolean
 }
 
 export interface HotSourceConfig {
@@ -73,6 +113,7 @@ export interface HotSourceView {
   meta: HotSourceMeta
   config: HotSourceConfig
   health: BreakerStatus
+  state: { last_attempt_at: number; last_ok_at: number; last_error?: string; item_count: number }
 }
 
 export interface HotKeyword {
@@ -118,30 +159,68 @@ export function sourceLabel(id: string): string {
   return id
 }
 
+/** "3 分钟前" for a Unix time in seconds. */
+export function agoUnix(ts: number): string {
+  const s = Math.max(0, Date.now() / 1000 - ts)
+  if (s < 60) return '刚刚'
+  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`
+  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`
+  return `${Math.floor(s / 86400)} 天前`
+}
+
+/** Heat or play count in 万 / 亿. */
+export function fmtHeat(n: number): string {
+  if (n >= 1e8) return `${(n / 1e8).toFixed(1)} 亿`
+  if (n >= 1e4) return `${(n / 1e4).toFixed(n >= 1e6 ? 0 : 1)} 万`
+  return String(Math.round(n))
+}
+
+/** The discussion page of an item, when it is not the item's own link. */
+export function discussionOf(it: HotItem): { url: string; comments?: number } | null {
+  const url = it.extra?.hn_url || it.extra?.comments_url || it.extra?.permalink
+  if (typeof url !== 'string' || !/^https?:/.test(url)) return null
+  const n = it.extra?.comments
+  return { url, comments: typeof n === 'number' ? n : undefined }
+}
+
+/** Only web links may be opened: the addresses come from other sites. */
+export function webUrl(url?: string): string | undefined {
+  return url && /^https?:\/\//i.test(url) ? url : undefined
+}
+
 export const hotApi = {
-  aggregate: (params?: { category?: string; rising?: boolean; matched?: boolean }) => {
+  aggregate: (params?: { category?: string; rising?: boolean; matched?: boolean; unseen?: boolean }) => {
     const q = new URLSearchParams()
     if (params?.category && params.category !== 'all') q.set('category', params.category)
     if (params?.rising) q.set('rising', '1')
     if (params?.matched) q.set('matched', '1')
+    if (params?.unseen) q.set('unseen', '1')
     const qs = q.toString()
-    return api<{ clusters: HotCluster[]; updated_at: string }>(`/api/hot/aggregate${qs ? '?' + qs : ''}`)
+    return api<HotAggregate>(`/api/hot/aggregate${qs ? '?' + qs : ''}`)
   },
-  bySource: () => api<{ cards: { source: HotSourceView; items: HotItem[] }[] }>('/api/hot/by-source'),
+  bySource: () => api<{ cards: { source: HotSourceView; items: HotListItem[] }[] }>('/api/hot/by-source'),
   cluster: (id: string) => api<{ cluster: HotCluster; why?: HotAIEntry; comments?: HotAIEntry }>(`/api/hot/cluster/${encodeURIComponent(id)}`),
+  search: (q: string) => api<{ entries: HotHistoryEntry[]; more: boolean }>(`/api/hot/search?q=${encodeURIComponent(q)}`),
+  history: (date: string, category: string) =>
+    api<{ entries: HotHistoryEntry[]; total: number; oldest: string }>(`/api/hot/history?date=${date}&category=${category}`),
   refresh: (source?: string) =>
     api<{ ok: boolean; refreshed: number; total: number }>(`/api/hot/refresh${source ? '?source=' + encodeURIComponent(source) : ''}`, { method: 'POST' }),
-  markSeen: (id: string) => api(`/api/hot/seen/${encodeURIComponent(id)}`, { method: 'POST' }),
-  aiWhy: (body: { cluster_id: string; title: string; desc?: string; url?: string; platforms: string[]; force?: boolean }) =>
-    api<HotAIEntry>('/api/hot/ai/why', { method: 'POST', body: JSON.stringify(body) }),
-  aiComments: (body: { hn_item_id: string; title: string; force?: boolean }) =>
-    api<HotAIEntry>('/api/hot/ai/comments', { method: 'POST', body: JSON.stringify(body) }),
+  markSeen: (ids: string[]) => api('/api/hot/seen', { method: 'POST', body: JSON.stringify({ ids }) }),
+  streamWhy: (cluster_id: string, force: boolean, onDelta: (t: string) => void, signal: AbortSignal) =>
+    streamSSE('/api/hot/ai/why', { cluster_id, force }, onDelta, signal),
+  streamComments: (hn_item_id: string, title: string, force: boolean, onDelta: (t: string) => void, signal: AbortSignal) =>
+    streamSSE('/api/hot/ai/comments', { hn_item_id, title, force }, onDelta, signal),
+  briefing: (category: string) => api<{ briefing: HotAIEntry | null }>(`/api/hot/ai/briefing?category=${category}`).then((r) => r.briefing),
+  streamBriefing: (category: string, onDelta: (t: string) => void, signal: AbortSignal) => streamSSE('/api/hot/ai/briefing', { category }, onDelta, signal),
+  merge: () => api<{ groups: number }>('/api/hot/ai/merge', { method: 'POST' }),
+  clearMerge: () => api('/api/hot/ai/merge', { method: 'DELETE' }),
   toNote: (body: { title: string; url?: string; desc?: string; why?: string; comments?: string; platforms: string[] }) =>
     api<{ id: string; title: string }>('/api/hot/to-note', { method: 'POST', body: JSON.stringify(body) }),
   toTodo: (body: { title: string; url?: string }) => api('/api/hot/to-todo', { method: 'POST', body: JSON.stringify(body) }),
   sources: () => api<{ sources: HotSourceView[] }>('/api/hot/sources').then((r) => r.sources || []),
   saveSource: (id: string, cfg: HotSourceConfig) =>
     api<HotSourceConfig>(`/api/hot/sources/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(cfg) }),
+  reorderSources: (ids: string[]) => api('/api/hot/sources/reorder', { method: 'PUT', body: JSON.stringify({ ids }) }),
   deleteSource: (id: string) => api(`/api/hot/sources/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   keywords: () => api<{ keywords: HotKeyword[] }>('/api/hot/keywords').then((r) => r.keywords || []),
   addKeyword: (word: string, kind: 'watch' | 'block') =>

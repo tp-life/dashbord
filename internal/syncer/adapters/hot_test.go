@@ -87,3 +87,59 @@ func TestHotRadarMultiDeviceSync(t *testing.T) {
 		t.Fatalf("expected 2 keywords after snapshot restore, got %d", len(kwsC))
 	}
 }
+
+// Offline edits of different fields of one source must both survive, and settle without traffic.
+func TestHotSourceConcurrentFields(t *testing.T) {
+	ctx := context.Background()
+	be := syncer.NewMemoryBackend()
+	mods := store.SyncModules{Hot: true}
+	devA := newTestDevice(t, be, "Mac-A", mods)
+	devB := newTestDevice(t, be, "Linux-B", mods)
+	devA.eng.Register(adapters.NewHotAdapter(devA.st))
+	devB.eng.Register(adapters.NewHotAdapter(devB.st))
+
+	base := store.HotSourceConfig{ID: "zhihu", Enabled: true, Sort: 1, IntervalS: 600}
+	if _, err := devA.st.UpsertHotSource(base); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = devA.eng.RunSync(ctx, nil)
+	_, _ = devB.eng.RunSync(ctx, nil)
+
+	a, b := base, base
+	a.IntervalS = 1800
+	b.Sort = 7
+	if _, err := devA.st.UpsertHotSource(a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devB.st.UpsertHotSource(b); err != nil {
+		t.Fatal(err)
+	}
+	// Device state in cache.db stays on the device.
+	_ = devA.st.RecordHotFetchError("zhihu", 1700000000, "HTTP 401")
+	_ = devA.st.SaveHotMerges(map[string]string{"i1": "g"})
+	for range 2 {
+		_, _ = devA.eng.RunSync(ctx, nil)
+		_, _ = devB.eng.RunSync(ctx, nil)
+	}
+	for name, st := range map[string]*store.Store{"A": devA.st, "B": devB.st} {
+		got, err := st.GetHotSource("zhihu")
+		if err != nil || got.IntervalS != 1800 || got.Sort != 7 {
+			t.Fatalf("%s lost an offline edit: %+v %v", name, got, err)
+		}
+	}
+	if states, _ := devB.st.ListHotSourceStates(); len(states) != 0 {
+		t.Fatalf("source state synced: %v", states)
+	}
+	if merges, _ := devB.st.ListHotMerges(); len(merges) != 0 {
+		t.Fatalf("AI merges synced: %v", merges)
+	}
+	for name, e := range map[string]*syncer.Engine{"A": devA.eng, "B": devB.eng} {
+		rep, err := e.RunSync(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := rep.Modules[store.SyncModHot]; m.Pushed != 0 || m.Pulled != 0 {
+			t.Fatalf("%s still has traffic: %+v", name, m)
+		}
+	}
+}

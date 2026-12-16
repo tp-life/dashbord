@@ -44,7 +44,7 @@ export const MODULE_SETTINGS: readonly ModuleSettingsDef[] = [
   },
   {
     id: 'hot',
-    description: 'DailyHotApi 地址、缓存天数、盯梢词与屏蔽词、数据源开关。',
+    description: '默认视图、历史保留天数、盯梢词与屏蔽词、数据源的开关与抓取间隔。',
     syncBadge: { label: '随「热点雷达」同步', tone: 'info' },
     Pane: lazy(() => import('../../modules/hot/SettingsPane').then((m) => ({ default: m.HotSettingsPane }))),
   },

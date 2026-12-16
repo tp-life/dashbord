@@ -259,6 +259,7 @@ func main() {
 	hotMod.Events = bus
 	hotMod.AI = aiSvc
 	hotMod.Notes = notesMod
+	hotMod.Pages = rssMod
 	hotMod.ProxyResolver = integSet.ProxyResolver
 
 	// Multi-device sync engine; constructed early so modules (收藏 file content) can reach its bucket.

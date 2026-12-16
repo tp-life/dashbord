@@ -111,6 +111,21 @@ CREATE TABLE IF NOT EXISTS hot_seen (
 	item_id TEXT PRIMARY KEY,
 	seen_at INTEGER NOT NULL
 );
+-- Sampling state and AI merges belong to this device's cached rankings: not synced.
+CREATE TABLE IF NOT EXISTS hot_source_state (
+	source          TEXT PRIMARY KEY,
+	baseline_at     INTEGER NOT NULL DEFAULT 0,
+	last_attempt_at INTEGER NOT NULL DEFAULT 0,
+	last_ok_at      INTEGER NOT NULL DEFAULT 0,
+	last_error      TEXT NOT NULL DEFAULT '',
+	item_count      INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS hot_merges (
+	item_id    TEXT PRIMARY KEY,
+	group_id   TEXT NOT NULL,
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hot_items_cluster ON hot_items(cluster_id);
 CREATE TABLE IF NOT EXISTS schedule_holidays (
 	year       INTEGER PRIMARY KEY,
 	raw_json   TEXT NOT NULL DEFAULT '',

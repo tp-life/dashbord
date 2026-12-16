@@ -285,35 +285,45 @@ func (w *Module) weeklyRSSStats(from, to, pFrom, pTo time.Time) (module.WeeklySe
 	return sec, nil
 }
 
-func (w *Module) weeklyHotStats(from, to, _, _ time.Time) (module.WeeklySection, error) {
+func (w *Module) weeklyHotStats(from, to, pFrom, pTo time.Time) (module.WeeklySection, error) {
 	sec := module.WeeklySection{Module: "hot", Title: "热点雷达", Lists: map[string][]module.WeeklyListItem{}}
-	items, err := w.st.ListRecentHotItems(from.UTC().Unix())
+	kws, err := w.st.ListHotKeywords()
 	if err != nil {
 		return sec, err
 	}
-	kws, _ := w.st.ListHotKeywords()
-	var watchWords []string
-	for _, k := range kws {
-		if k.Kind == "watch" {
-			watchWords = append(watchWords, strings.ToLower(k.Word))
+	watch, block := store.HotWords(kws)
+	hits := func(from, to time.Time) ([]store.HotItem, error) {
+		if len(watch) == 0 {
+			return nil, nil
 		}
-	}
-	hits := 0
-	for _, it := range items {
-		lt := strings.ToLower(it.Title)
-		for _, kw := range watchWords {
-			if strings.Contains(lt, kw) {
-				hits++
-				if len(sec.Lists["盯梢词命中"]) < 5 {
-					sec.Lists["盯梢词命中"] = append(sec.Lists["盯梢词命中"], module.WeeklyListItem{Title: it.Title, Detail: it.Source})
-				}
-				break
+		items, _, err := w.st.ListHotItemsBetween(from.Unix(), to.Unix())
+		out := items[:0]
+		for _, it := range items {
+			if len(store.HotMatches(it.Title, watch)) > 0 && len(store.HotMatches(it.Title, block)) == 0 {
+				out = append(out, it)
 			}
 		}
+		return out, err
 	}
-	sec.Metrics = []module.WeeklyMetric{
-		{Label: "盯梢词命中", Current: hits, Previous: 0, Unit: "条"},
+	cur, err := hits(from, to)
+	if err != nil {
+		return sec, err
 	}
+	for _, it := range cur[:min(len(cur), 5)] {
+		sec.Lists["盯梢词命中"] = append(sec.Lists["盯梢词命中"], module.WeeklyListItem{Title: it.Title, Detail: it.Source})
+	}
+	metric := module.WeeklyMetric{Label: "盯梢词命中", Current: len(cur), Unit: "条"}
+	// Samples are kept for a limited time (7 days by default), often too short for a comparison.
+	if oldest := w.st.OldestHotSample(); oldest > 0 && oldest <= pFrom.Unix()+24*3600 {
+		prev, err := hits(pFrom, pTo)
+		if err != nil {
+			return sec, err
+		}
+		metric.Previous = len(prev)
+	} else {
+		metric.NoPrevious = true
+	}
+	sec.Metrics = []module.WeeklyMetric{metric}
 	return sec, nil
 }
 
@@ -464,7 +474,11 @@ func RenderMetricsTable(sections []module.WeeklySection) string {
 			} else if diff < 0 {
 				delta = fmt.Sprintf("↓ %d", diff)
 			}
-			sb.WriteString(fmt.Sprintf("| %s | %s | %d %s | %d %s | %s |\n", title, m.Label, m.Current, m.Unit, m.Previous, m.Unit, delta))
+			prev := fmt.Sprintf("%d %s", m.Previous, m.Unit)
+			if m.NoPrevious {
+				prev, delta = "—", "—"
+			}
+			sb.WriteString(fmt.Sprintf("| %s | %s | %d %s | %s | %s |\n", title, m.Label, m.Current, m.Unit, prev, delta))
 			rows++
 		}
 	}

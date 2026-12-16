@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"dashbord/internal/workspace"
 
@@ -25,12 +28,7 @@ type RawItem struct {
 	Desc  string
 	Heat  float64
 	Extra map[string]any
-}
-
-// Source fetches the latest ranked list for one platform.
-type Source interface {
-	ID() string
-	Fetch(ctx context.Context) ([]RawItem, error)
+	Rank  int // position on the list; 0 = position in the returned slice
 }
 
 // SourceMeta describes a built-in or dynamic hot radar source.
@@ -42,27 +40,35 @@ type SourceMeta struct {
 	Intl            bool   `json:"intl"`     // use proxyd when available
 	DefaultInterval int    `json:"default_interval_s"`
 	DefaultEnabled  bool   `json:"default_enabled"`
+	Builtin         bool   `json:"builtin"`       // can be turned off but not deleted
+	Chronological   bool   `json:"chronological"` // newest first rather than ranked, so positions show no trend
 }
 
 // BuiltinSources lists the default hot radar source catalog in display order.
-func BuiltinSources() []SourceMeta {
-	return []SourceMeta{
+func BuiltinSources() []SourceMeta { return builtinSources }
+
+var builtinSources = func() []SourceMeta {
+	list := []SourceMeta{
 		{ID: "hackernews", Name: "Hacker News", Group: "tech_intl", Category: "tech", Intl: true, DefaultInterval: 600, DefaultEnabled: true},
 		{ID: "lobsters", Name: "Lobsters", Group: "tech_intl", Category: "tech", Intl: true, DefaultInterval: 900, DefaultEnabled: true},
 		{ID: "github", Name: "GitHub Trending", Group: "tech_intl", Category: "tech", Intl: true, DefaultInterval: 3600, DefaultEnabled: true},
-		{ID: "reddit:programming", Name: "Reddit r/programming", Group: "tech_intl", Category: "tech", Intl: true, DefaultInterval: 900, DefaultEnabled: true},
-		{ID: "reddit:ExperiencedDevs", Name: "Reddit r/ExperiencedDevs", Group: "tech_intl", Category: "tech", Intl: true, DefaultInterval: 900, DefaultEnabled: true},
-		{ID: "reddit:systemdesign", Name: "Reddit r/systemdesign", Group: "tech_intl", Category: "tech", Intl: true, DefaultInterval: 900, DefaultEnabled: true},
+		{ID: "reddit:programming", Name: "Reddit r/programming", Group: "tech_intl", Category: "tech", Intl: true, DefaultInterval: 3600, DefaultEnabled: true},
+		{ID: "reddit:ExperiencedDevs", Name: "Reddit r/ExperiencedDevs", Group: "tech_intl", Category: "tech", Intl: true, DefaultInterval: 3600, DefaultEnabled: true},
+		{ID: "reddit:systemdesign", Name: "Reddit r/systemdesign", Group: "tech_intl", Category: "tech", Intl: true, DefaultInterval: 3600, DefaultEnabled: true},
 		{ID: "v2ex", Name: "V2EX 热门", Group: "tech_cn", Category: "tech", Intl: false, DefaultInterval: 900, DefaultEnabled: true},
 		{ID: "juejin", Name: "掘金热榜", Group: "tech_cn", Category: "tech", Intl: false, DefaultInterval: 900, DefaultEnabled: true},
-		{ID: "sspai", Name: "少数派", Group: "tech_cn", Category: "tech", Intl: false, DefaultInterval: 1800, DefaultEnabled: true},
+		{ID: "sspai", Name: "少数派", Group: "tech_cn", Category: "tech", Intl: false, DefaultInterval: 1800, DefaultEnabled: true, Chronological: true},
 		{ID: "zhihu", Name: "知乎热榜", Group: "general", Category: "general", Intl: false, DefaultInterval: 600, DefaultEnabled: true},
 		{ID: "weibo", Name: "微博热搜", Group: "general", Category: "general", Intl: false, DefaultInterval: 600, DefaultEnabled: true},
 		{ID: "bilibili", Name: "B站热门", Group: "general", Category: "general", Intl: false, DefaultInterval: 900, DefaultEnabled: true},
 		{ID: "36kr", Name: "36氪", Group: "general", Category: "general", Intl: false, DefaultInterval: 900, DefaultEnabled: true},
 		{ID: "douyin", Name: "抖音热点", Group: "general", Category: "general", Intl: false, DefaultInterval: 900, DefaultEnabled: false},
 	}
-}
+	for i := range list {
+		list[i].Builtin = true
+	}
+	return list
+}()
 
 // MetaFor returns SourceMeta for built-in, reddit:<sub>, or dailyhot:<route> sources.
 func MetaFor(id string) SourceMeta {
@@ -73,7 +79,7 @@ func MetaFor(id string) SourceMeta {
 	}
 	if strings.HasPrefix(id, "reddit:") {
 		sub := strings.TrimPrefix(id, "reddit:")
-		return SourceMeta{ID: id, Name: "Reddit r/" + sub, Group: "tech_intl", Category: "tech", Intl: true, DefaultInterval: 900, DefaultEnabled: true}
+		return SourceMeta{ID: id, Name: "Reddit r/" + sub, Group: "tech_intl", Category: "tech", Intl: true, DefaultInterval: 3600, DefaultEnabled: true}
 	}
 	if strings.HasPrefix(id, "dailyhot:") {
 		route := strings.TrimPrefix(id, "dailyhot:")
@@ -84,8 +90,46 @@ func MetaFor(id string) SourceMeta {
 
 const hotUA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Dashbord/1.0"
 
+// redditUA identifies the program, as Reddit asks of automated clients.
+const redditUA = "linux:dashbord:v1.0 (personal feed reader)"
+
+// statusError is a non-2xx answer. RetryAfter is set when the site says how long to wait.
+type statusError struct {
+	Code       int
+	RetryAfter time.Duration
+}
+
+func (e *statusError) Error() string {
+	switch e.Code {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return fmt.Sprintf("平台拒绝访问（HTTP %d）", e.Code)
+	case http.StatusNotFound:
+		return "接口不存在或已关闭（HTTP 404）"
+	case http.StatusTooManyRequests:
+		return "请求过于频繁，被平台限流（HTTP 429）"
+	}
+	return fmt.Sprintf("HTTP %d", e.Code)
+}
+
+func retryAfter(h http.Header) time.Duration {
+	for _, k := range []string{"Retry-After", "X-Ratelimit-Reset"} {
+		if v, err := strconv.ParseFloat(h.Get(k), 64); err == nil && v > 0 {
+			return min(time.Duration(v*float64(time.Second)), 6*time.Hour)
+		}
+	}
+	return 0
+}
+
 func httpGetBytes(ctx context.Context, client *http.Client, target string, headers map[string]string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	return httpDo(ctx, client, http.MethodGet, target, nil, headers)
+}
+
+func httpPostJSON(ctx context.Context, client *http.Client, target string, body []byte) ([]byte, error) {
+	return httpDo(ctx, client, http.MethodPost, target, bytes.NewReader(body), map[string]string{"Content-Type": "application/json"})
+}
+
+func httpDo(ctx context.Context, client *http.Client, method, target string, body io.Reader, headers map[string]string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
 		return nil, err
 	}
@@ -100,25 +144,7 @@ func httpGetBytes(ctx context.Context, client *http.Client, target string, heade
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-}
-
-func httpPostJSON(ctx context.Context, client *http.Client, target string, body []byte) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", hotUA)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, &statusError{Code: resp.StatusCode, RetryAfter: retryAfter(resp.Header)}
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 }
@@ -174,6 +200,7 @@ func fetchHackerNews(ctx context.Context, c *http.Client) ([]RawItem, error) {
 				idx: i,
 				ok:  true,
 				item: RawItem{
+					Rank:  i + 1,
 					Title: it.Title,
 					URL:   link,
 					Heat:  float64(it.Score),
@@ -364,45 +391,26 @@ func parseV2EXJSON(data []byte) ([]RawItem, error) {
 	return out, nil
 }
 
-func parseRedditJSON(data []byte) ([]RawItem, error) {
-	var root struct {
-		Data struct {
-			Children []struct {
-				Data struct {
-					Title       string `json:"title"`
-					URL         string `json:"url"`
-					Permalink   string `json:"permalink"`
-					Score       int    `json:"score"`
-					NumComments int    `json:"num_comments"`
-					Selftext    string `json:"selftext"`
-				} `json:"data"`
-			} `json:"children"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(data, &root); err != nil {
+var redditLinkRe = regexp.MustCompile(`<a href="([^"]+)">\[link\]</a>`)
+
+// parseRedditRSS reads a subreddit feed. Entries link to the discussion; the submitted link is inside
+// the entry body and lets the topic merge with the same page on other platforms.
+func parseRedditRSS(data []byte) ([]RawItem, error) {
+	feed, err := gofeed.NewParser().Parse(bytes.NewReader(data))
+	if err != nil {
 		return nil, err
 	}
-	out := make([]RawItem, 0, len(root.Data.Children))
-	for _, c := range root.Data.Children {
-		d := c.Data
-		if d.Title == "" {
+	out := make([]RawItem, 0, len(feed.Items))
+	for _, it := range feed.Items {
+		title := strings.TrimSpace(it.Title)
+		if title == "" {
 			continue
 		}
-		link := d.URL
-		if link == "" && d.Permalink != "" {
-			link = "https://www.reddit.com" + d.Permalink
+		link := it.Link
+		if m := redditLinkRe.FindStringSubmatch(it.Content); m != nil {
+			link = html.UnescapeString(m[1])
 		}
-		desc := strings.TrimSpace(d.Selftext)
-		if len([]rune(desc)) > 160 {
-			desc = string([]rune(desc)[:160]) + "…"
-		}
-		out = append(out, RawItem{
-			Title: d.Title,
-			URL:   link,
-			Desc:  desc,
-			Heat:  float64(d.Score),
-			Extra: map[string]any{"comments": d.NumComments, "permalink": "https://www.reddit.com" + d.Permalink},
-		})
+		out = append(out, RawItem{Title: title, URL: link, Extra: map[string]any{"permalink": it.Link}})
 	}
 	return out, nil
 }
@@ -709,18 +717,12 @@ func (m *Module) fetchSource(ctx context.Context, id string, dailyHotBase string
 		return out, nil
 	case strings.HasPrefix(id, "reddit:"):
 		sub := strings.TrimPrefix(id, "reddit:")
-		b, err := httpGetBytes(ctx, c, fmt.Sprintf("https://www.reddit.com/r/%s/hot.json?limit=25", url.PathEscape(sub)), nil)
-		if err == nil {
-			if items, perr := parseRedditJSON(b); perr == nil && len(items) > 0 {
-				return items, nil
-			}
-		}
-		// Fallback to .rss when JSON is rate-limited.
-		rb, err := httpGetBytes(ctx, c, fmt.Sprintf("https://www.reddit.com/r/%s/hot/.rss", url.PathEscape(sub)), nil)
+		// The JSON API needs a login, the public feed does not.
+		b, err := httpGetBytes(ctx, c, fmt.Sprintf("https://www.reddit.com/r/%s/.rss", url.PathEscape(sub)), map[string]string{"User-Agent": redditUA})
 		if err != nil {
 			return nil, err
 		}
-		return parseRSSItems(rb)
+		return parseRedditRSS(b)
 	case id == "v2ex":
 		b, err := httpGetBytes(ctx, c, "https://www.v2ex.com/api/topics/hot.json", nil)
 		if err != nil {
@@ -740,7 +742,7 @@ func (m *Module) fetchSource(ctx context.Context, id string, dailyHotBase string
 		}
 		return parseRSSItems(b)
 	case id == "zhihu":
-		b, err := httpGetBytes(ctx, c, "https://www.zhihu.com/api/v3/feed/topstory/hot-lists/total?limit=30", nil)
+		b, err := httpGetBytes(ctx, c, "https://api.zhihu.com/topstory/hot-lists/total?limit=30", nil)
 		if err != nil {
 			return nil, err
 		}

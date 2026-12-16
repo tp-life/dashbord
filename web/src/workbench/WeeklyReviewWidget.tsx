@@ -24,6 +24,7 @@ interface WeeklyMetric {
   label: string
   current: number
   previous: number
+  no_previous?: boolean
   unit?: string
 }
 
@@ -203,7 +204,7 @@ export function WeeklyReviewWidget({ active }: { active: boolean }) {
   }
 
   // Flatten top metrics (prefer non-zero or first 6 metrics across sections).
-  const allMetrics: { mod: string; label: string; current: number; previous: number; unit: string; localOnly?: boolean }[] = []
+  const allMetrics: { mod: string; label: string; current: number; previous: number; noPrevious?: boolean; unit: string; localOnly?: boolean }[] = []
   for (const sec of data?.sections || []) {
     for (const m of sec.metrics || []) {
       allMetrics.push({
@@ -211,6 +212,7 @@ export function WeeklyReviewWidget({ active }: { active: boolean }) {
         label: m.label,
         current: m.current,
         previous: m.previous,
+        noPrevious: m.no_previous,
         unit: m.unit || '',
         localOnly: sec.local_only,
       })
@@ -268,7 +270,7 @@ export function WeeklyReviewWidget({ active }: { active: boolean }) {
               {/* Live metrics grid */}
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                 {displayMetrics.map((m, idx) => {
-                  const diff = m.current - m.previous
+                  const diff = m.noPrevious ? 0 : m.current - m.previous
                   return (
                     <div key={`${m.mod}-${m.label}-${idx}`} className="rounded-lg border border-hairline-soft bg-surface px-3 py-2">
                       <div className="flex items-center justify-between gap-1 text-[11px] text-muted">

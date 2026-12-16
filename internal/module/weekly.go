@@ -11,6 +11,8 @@ type WeeklyMetric struct {
 	Current  int    `json:"current"`
 	Previous int    `json:"previous"`
 	Unit     string `json:"unit,omitempty"`
+	// NoPrevious marks metrics without data for the previous week, so no comparison is shown.
+	NoPrevious bool `json:"no_previous,omitempty"`
 }
 
 // WeeklyListItem is one highlight row (e.g. hardest flashcard, top hot topic, longest warning streak).

@@ -353,30 +353,7 @@ func (s *Store) UpsertHotItemsAndSamples(items []HotItem, ts int64) error {
 }
 
 func (s *Store) ListRecentHotItems(sinceUnix int64) ([]HotItem, error) {
-	if s.cacheDB == nil {
-		return nil, nil
-	}
-	rows, err := s.cacheDB.Query(
-		`SELECT id, source, title, url, canonical_url, desc, extra, first_seen, last_seen, last_rank, last_heat, cluster_id FROM hot_items WHERE last_seen >= ? ORDER BY last_seen DESC, last_rank ASC`,
-		sinceUnix,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []HotItem{}
-	for rows.Next() {
-		var it HotItem
-		var extraStr string
-		if err := rows.Scan(&it.ID, &it.Source, &it.Title, &it.URL, &it.CanonicalURL, &it.Desc, &extraStr, &it.FirstSeen, &it.LastSeen, &it.LastRank, &it.LastHeat, &it.ClusterID); err != nil {
-			return nil, err
-		}
-		if extraStr != "" && extraStr != "{}" {
-			_ = json.Unmarshal([]byte(extraStr), &it.Extra)
-		}
-		out = append(out, it)
-	}
-	return out, rows.Err()
+	return s.queryHotItems(`WHERE last_seen >= ? ORDER BY last_seen DESC, last_rank ASC`, sinceUnix)
 }
 
 func (s *Store) ListHotSamplesSince(sinceUnix int64) (map[string][]HotSample, error) {
@@ -432,14 +409,6 @@ func (s *Store) SaveHotAI(e HotAIEntry) error {
 	return err
 }
 
-func (s *Store) MarkHotSeen(itemID string) error {
-	if s.cacheDB == nil {
-		return nil
-	}
-	_, err := s.cacheDB.Exec(`INSERT OR REPLACE INTO hot_seen (item_id, seen_at) VALUES (?, ?)`, itemID, time.Now().UTC().Unix())
-	return err
-}
-
 func (s *Store) ListHotSeen() (map[string]bool, error) {
 	out := map[string]bool{}
 	if s.cacheDB == nil {
@@ -457,19 +426,4 @@ func (s *Store) ListHotSeen() (map[string]bool, error) {
 		}
 	}
 	return out, rows.Err()
-}
-
-func (s *Store) PruneHotCache(retentionDays int) error {
-	if s.cacheDB == nil {
-		return nil
-	}
-	if retentionDays <= 0 {
-		retentionDays = 7
-	}
-	cut := time.Now().UTC().AddDate(0, 0, -retentionDays).Unix()
-	_, _ = s.cacheDB.Exec(`DELETE FROM hot_samples WHERE ts < ?`, cut)
-	_, _ = s.cacheDB.Exec(`DELETE FROM hot_items WHERE last_seen < ?`, cut)
-	_, _ = s.cacheDB.Exec(`DELETE FROM hot_ai WHERE created_at < ?`, cut)
-	_, _ = s.cacheDB.Exec(`DELETE FROM hot_seen WHERE seen_at < ?`, cut)
-	return nil
 }

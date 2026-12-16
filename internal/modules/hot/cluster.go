@@ -131,7 +131,10 @@ func isStopWord(w string) bool {
 
 // TitleSimilarity computes Jaccard similarity between two titles using CJK bigrams and ASCII words.
 func TitleSimilarity(a, b string) float64 {
-	ta, tb := titleTokens(a), titleTokens(b)
+	return tokenSimilarity(titleTokens(a), titleTokens(b))
+}
+
+func tokenSimilarity(ta, tb map[string]struct{}) float64 {
 	if len(ta) == 0 || len(tb) == 0 {
 		return 0
 	}
@@ -141,11 +144,7 @@ func TitleSimilarity(a, b string) float64 {
 			inter++
 		}
 	}
-	union := len(ta) + len(tb) - inter
-	if union == 0 {
-		return 0
-	}
-	return float64(inter) / float64(union)
+	return float64(inter) / float64(len(ta)+len(tb)-inter)
 }
 
 // ItemID returns sha1(source | canonical_url) or sha1(source | normalized_title) when URL is empty.
@@ -186,264 +185,291 @@ type ClusterView struct {
 	Sparkline       []SparkPoint    `json:"sparkline,omitempty"`
 	Seen            bool            `json:"seen,omitempty"`
 	HNItemID        string          `json:"hn_item_id,omitempty"`
+	OffList         bool            `json:"off_list,omitempty"` // no longer on any list (search / history)
 }
 
 const (
-	clusterTimeWindowSec = 48 * 3600
-	titleMergeThreshold  = 0.60
+	titleMergeThreshold = 0.60
+
+	risingRankDelta = 5         // ranks gained within about an hour
+	risingHeatDelta = 2         // ranks gained by an item whose heat grows fastest
+	risingMinRef    = 30 * 60   // a reference sample is at least this old
+	risingMaxRef    = 6 * 3600  // and at most this old
+	risingHeatShare = 0.1       // fastest growing share of a source
+	newWindow       = 30 * 60   // seconds an item counts as new
+	persistentAfter = 24 * 3600 // seconds on the list
+	persistentShare = 0.9       // of the source's samples in the last day
 )
 
-// ClusterAndScore clusters recent items across platforms, computes trend badges & scores,
-// applies watch/block keywords, and sorts descending by aggregate score.
-func ClusterAndScore(
-	items []store.HotItem,
-	samples map[string][]store.HotSample,
-	keywords []store.HotKeyword,
-	seen map[string]bool,
-	sourceCategory func(sourceID string) string,
-	now time.Time,
-) []ClusterView {
-	if len(items) == 0 {
-		return []ClusterView{}
-	}
-	nowUnix := now.UTC().Unix()
-	oneHourAgo := nowUnix - 3600
+// clusterInput is everything the pure ranking needs.
+type clusterInput struct {
+	Items    []store.HotItem // on the lists right now
+	Samples  map[string][]store.HotSample
+	Keywords []store.HotKeyword
+	Seen     map[string]bool   // item IDs
+	Merges   map[string]string // item ID → AI merge group
+	Baseline map[string]int64  // source → time of its first sample; those items are not new
+	Now      time.Time
+}
 
-	var watchWords, blockWords []string
-	for _, kw := range keywords {
-		w := strings.TrimSpace(kw.Word)
-		if w == "" {
-			continue
+// groupItems joins items about the same topic: same canonical URL, similar title, or the same AI merge
+// group. Groups and their items come in order of first appearance.
+func groupItems(items []store.HotItem, merges map[string]string) [][]store.HotItem {
+	items = append([]store.HotItem(nil), items...)
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].FirstSeen != items[j].FirstSeen {
+			return items[i].FirstSeen < items[j].FirstSeen
 		}
-		if kw.Kind == "block" {
-			blockWords = append(blockWords, strings.ToLower(w))
-		} else {
-			watchWords = append(watchWords, w)
-		}
+		return items[i].ID < items[j].ID
+	})
+	parent := make([]int, len(items))
+	for i := range parent {
+		parent[i] = i
 	}
-
-	// Count list size N per source for normalized rank score s = 1 - (rank-1)/N.
-	sourceN := map[string]int{}
-	for _, it := range items {
-		if it.LastRank > sourceN[it.Source] {
-			sourceN[it.Source] = it.LastRank
+	find := func(i int) int {
+		for parent[i] != i {
+			i = parent[i]
 		}
+		return i
 	}
-
-	// Compute heat growth threshold (top 20% per source) for rising detection.
-	heatRates := map[string][]float64{}
-	itemHeatRate := map[string]float64{}
-	itemRankDelta := map[string]int{}
-	for _, it := range items {
-		sps := samples[it.ID]
-		if len(sps) < 2 {
-			continue
+	// The earliest item stays the root.
+	union := func(i, j int) {
+		i, j = find(i), find(j)
+		if i > j {
+			i, j = j, i
 		}
-		// Find sample closest to 1 hour ago (or earliest sample if < 1h old).
-		ref := sps[0]
-		for _, sp := range sps {
-			if sp.TS <= oneHourAgo {
-				ref = sp
-			} else {
-				break
-			}
-		}
-		if ref.Rank > 0 && it.LastRank > 0 {
-			itemRankDelta[it.ID] = ref.Rank - it.LastRank
-		}
-		dt := float64(it.LastSeen - ref.TS)
-		if dt >= 300 && it.LastHeat > ref.Heat {
-			rate := (it.LastHeat - ref.Heat) / (dt / 3600.0)
-			itemHeatRate[it.ID] = rate
-			heatRates[it.Source] = append(heatRates[it.Source], rate)
-		}
+		parent[j] = i
 	}
-	heatTop20 := map[string]float64{}
-	for src, rates := range heatRates {
-		if len(rates) < 3 {
-			continue
-		}
-		sort.Float64s(rates)
-		idx := int(math.Floor(float64(len(rates)) * 0.8))
-		if idx >= len(rates) {
-			idx = len(rates) - 1
-		}
-		heatTop20[src] = rates[idx]
-	}
-
-	// Cluster items by canonical URL first, then by title similarity >= 0.6 within 48h.
-	type group struct {
-		items []store.HotItem
-	}
-	var groups []*group
-	byURL := map[string]*group{}
-
-	for _, it := range items {
-		// Filter out blocked items early.
-		tl := strings.ToLower(it.Title)
-		blocked := false
-		for _, bw := range blockWords {
-			if strings.Contains(tl, bw) {
-				blocked = true
-				break
-			}
-		}
-		if blocked {
-			continue
-		}
+	tokens := make([]map[string]struct{}, len(items))
+	byURL, byMerge := map[string]int{}, map[string]int{}
+	for i, it := range items {
+		tokens[i] = titleTokens(it.Title)
 		if it.CanonicalURL != "" {
-			if g, ok := byURL[it.CanonicalURL]; ok {
-				g.items = append(g.items, it)
-				continue
+			if j, ok := byURL[it.CanonicalURL]; ok {
+				union(i, j)
+			} else {
+				byURL[it.CanonicalURL] = i
 			}
 		}
-		var matched *group
-		for _, g := range groups {
-			rep := g.items[0]
-			dt := it.LastSeen - rep.LastSeen
-			if dt < 0 {
-				dt = -dt
-			}
-			if dt > clusterTimeWindowSec {
-				continue
-			}
-			if TitleSimilarity(it.Title, rep.Title) >= titleMergeThreshold {
-				matched = g
-				break
+		if g := merges[it.ID]; g != "" {
+			if j, ok := byMerge[g]; ok {
+				union(i, j)
+			} else {
+				byMerge[g] = i
 			}
 		}
-		if matched != nil {
-			matched.items = append(matched.items, it)
-		} else {
-			g := &group{items: []store.HotItem{it}}
-			groups = append(groups, g)
-			if it.CanonicalURL != "" {
-				byURL[it.CanonicalURL] = g
+		// Titles are compared with the first item of each topic only, so chains cannot drift.
+		for j := 0; j < i && parent[i] == i; j++ {
+			if parent[j] == j && tokenSimilarity(tokens[i], tokens[j]) >= titleMergeThreshold {
+				union(i, j)
 			}
 		}
 	}
+	var out [][]store.HotItem
+	at := map[int]int{}
+	for i, it := range items {
+		r := find(i)
+		k, ok := at[r]
+		if !ok {
+			k = len(out)
+			at[r] = k
+			out = append(out, nil)
+		}
+		out[k] = append(out[k], it)
+	}
+	return out
+}
+
+func newClusterID(itemID string) string {
+	sum := sha1.Sum([]byte(itemID))
+	return hex.EncodeToString(sum[:8])
+}
+
+// assignClusterIDs gives every group a stable ID: the one its earliest member already has, else one
+// derived from that member. It sets ClusterID on the items and returns the changed ones.
+func assignClusterIDs(groups [][]store.HotItem) map[string]string {
+	changed := map[string]string{}
+	used := map[string]bool{}
+	for _, g := range groups {
+		id := ""
+		for _, it := range g {
+			if it.ClusterID != "" && !used[it.ClusterID] {
+				id = it.ClusterID
+				break
+			}
+		}
+		// A topic that split off needs an ID of its own.
+		for i := 0; id == "" && i < len(g); i++ {
+			if c := newClusterID(g[i].ID); !used[c] {
+				id = c
+			}
+		}
+		if id == "" {
+			id = newClusterID(g[0].ID + "|split")
+		}
+		used[id] = true
+		for i := range g {
+			if g[i].ClusterID != id {
+				g[i].ClusterID = id
+				changed[g[i].ID] = id
+			}
+		}
+	}
+	return changed
+}
+
+// trend is the movement of one item against about an hour earlier.
+type trend struct {
+	delta  int
+	rising bool
+}
+
+func computeTrends(items []store.HotItem, samples map[string][]store.HotSample) map[string]trend {
+	out := map[string]trend{}
+	rates := map[string]float64{}
+	bySource := map[string][]float64{}
+	for _, it := range items {
+		if MetaFor(it.Source).Chronological {
+			continue
+		}
+		// The newest sample at least ~1 hour old; early on, the oldest one that is old enough.
+		var ref *store.HotSample
+		sps := samples[it.ID]
+		for i := range sps {
+			age := it.LastSeen - sps[i].TS
+			if age > risingMaxRef || age < risingMinRef {
+				continue
+			}
+			if ref == nil || age >= 55*60 {
+				ref = &sps[i]
+			}
+		}
+		if ref == nil || ref.Rank <= 0 || it.LastRank <= 0 {
+			continue
+		}
+		t := trend{delta: ref.Rank - it.LastRank}
+		t.rising = t.delta >= risingRankDelta
+		out[it.ID] = t
+		if it.LastHeat > ref.Heat {
+			r := (it.LastHeat - ref.Heat) / float64(it.LastSeen-ref.TS)
+			rates[it.ID] = r
+			bySource[it.Source] = append(bySource[it.Source], r)
+		}
+	}
+	for _, it := range items {
+		list := bySource[it.Source]
+		t, r := out[it.ID], rates[it.ID]
+		// Heat alone says little (votes only go up), so the item must be climbing as well.
+		if t.rising || t.delta < risingHeatDelta || r <= 0 || len(list) < 5 {
+			continue
+		}
+		faster := 0
+		for _, v := range list {
+			if v > r {
+				faster++
+			}
+		}
+		if float64(faster) < float64(len(list))*risingHeatShare {
+			t.rising = true
+			out[it.ID] = t
+		}
+	}
+	return out
+}
+
+// rankClusters scores groups, applies watch / block words and sorts by score.
+func rankClusters(groups [][]store.HotItem, in clusterInput) []ClusterView {
+	nowUnix := in.Now.UTC().Unix()
+	watch, block := store.HotWords(in.Keywords)
+
+	sourceN := map[string]int{}
+	sampledAt := map[string]map[int64]bool{}
+	var all []store.HotItem
+	for _, g := range groups {
+		for _, it := range g {
+			all = append(all, it)
+			sourceN[it.Source] = max(sourceN[it.Source], it.LastRank)
+			if sampledAt[it.Source] == nil {
+				sampledAt[it.Source] = map[int64]bool{}
+			}
+			for _, sp := range in.Samples[it.ID] {
+				sampledAt[it.Source][sp.TS] = true
+			}
+		}
+	}
+	trends := computeTrends(all, in.Samples)
 
 	out := make([]ClusterView, 0, len(groups))
 	for _, g := range groups {
-		// Deduplicate per source (keep best rank) and pick representative item (highest normalized s).
-		platSet := map[string]bool{}
-		var platforms []string
+		c := ClusterView{ID: g[0].ClusterID, Category: "general"}
 		bestS := -1.0
-		rep := g.items[0]
-		firstSeen := g.items[0].FirstSeen
-		lastSeen := g.items[0].LastSeen
-		bestDelta := 0
-		rising := false
-		isTech := false
-		hnID := ""
-
-		for _, it := range g.items {
-			if !platSet[it.Source] {
-				platSet[it.Source] = true
-				platforms = append(platforms, it.Source)
+		platforms := map[string]bool{}
+		matched := map[string]bool{}
+		fresh := true
+		for _, it := range g {
+			if len(store.HotMatches(it.Title, block)) > 0 {
+				continue
 			}
-			if sourceCategory(it.Source) == "tech" {
-				isTech = true
+			c.Items = append(c.Items, it)
+			if !platforms[it.Source] {
+				platforms[it.Source] = true
+				c.Platforms = append(c.Platforms, it.Source)
 			}
-			n := sourceN[it.Source]
-			if n < 1 {
-				n = 20
+			if MetaFor(it.Source).Category == "tech" {
+				c.Category = "tech"
 			}
-			s := 1.0 - float64(it.LastRank-1)/float64(n)
-			if s < 0.05 {
-				s = 0.05
-			}
+			// Heat is not comparable between platforms, positions are.
+			s := max(0.05, 1-float64(it.LastRank-1)/float64(max(1, sourceN[it.Source])))
 			if s > bestS {
 				bestS = s
-				rep = it
+				c.Title, c.URL, c.Desc = it.Title, it.URL, it.Desc
+				c.Sparkline = nil
+				for _, sp := range in.Samples[it.ID] {
+					if sp.TS >= nowUnix-24*3600 {
+						c.Sparkline = append(c.Sparkline, SparkPoint{TS: sp.TS, Rank: sp.Rank, Heat: sp.Heat})
+					}
+				}
 			}
-			if it.FirstSeen > 0 && (firstSeen == 0 || it.FirstSeen < firstSeen) {
-				firstSeen = it.FirstSeen
+			if c.FirstSeen == 0 || it.FirstSeen < c.FirstSeen {
+				c.FirstSeen = it.FirstSeen
 			}
-			if it.LastSeen > lastSeen {
-				lastSeen = it.LastSeen
+			c.LastSeen = max(c.LastSeen, it.LastSeen)
+			t := trends[it.ID]
+			c.RankDelta = max(c.RankDelta, t.delta)
+			c.Rising = c.Rising || t.rising
+			if nowUnix-it.FirstSeen > newWindow || it.FirstSeen <= in.Baseline[it.Source] {
+				fresh = false
 			}
-			d := itemRankDelta[it.ID]
-			if d > bestDelta {
-				bestDelta = d
+			if n := len(sampledAt[it.Source]); n > 0 && nowUnix-it.FirstSeen >= persistentAfter &&
+				float64(len(in.Samples[it.ID])) >= persistentShare*float64(n) {
+				c.Persistent = true
 			}
-			if d >= 5 {
-				rising = true
+			c.Seen = c.Seen || in.Seen[it.ID]
+			if it.Source == "hackernews" && c.HNItemID == "" && it.Extra["hn_id"] != nil {
+				c.HNItemID = toString(it.Extra["hn_id"])
 			}
-			if thr, ok := heatTop20[it.Source]; ok && thr > 0 && itemHeatRate[it.ID] >= thr {
-				rising = true
-			}
-			if it.Source == "hackernews" && it.Extra != nil {
-				if rawID, ok := it.Extra["hn_id"]; ok && hnID == "" {
-					hnID = toString(rawID)
+			for _, w := range store.HotMatches(it.Title, watch) {
+				if !matched[w] {
+					matched[w] = true
+					c.MatchedKeywords = append(c.MatchedKeywords, w)
 				}
 			}
 		}
-
-		isNew := firstSeen > 0 && (nowUnix-firstSeen) <= 30*60
-		persistent := firstSeen > 0 && (nowUnix-firstSeen) >= 24*3600
-		cross := len(platforms) >= 2
-
-		score := bestS * (1.0 + 0.5*float64(len(platforms)-1))
-		if rising {
+		if len(c.Items) == 0 {
+			continue
+		}
+		c.IsNew = fresh
+		c.CrossPlatform = len(c.Platforms) >= 2
+		score := bestS * (1 + 0.5*float64(len(c.Platforms)-1))
+		if c.Rising {
 			score += 0.25
 		}
-		if isNew {
+		if c.IsNew {
 			score += 0.15
 		}
-
-		// Watch keyword matches (case-insensitive substring).
-		var matchedKW []string
-		kwSeen := map[string]bool{}
-		for _, it := range g.items {
-			tl := strings.ToLower(it.Title)
-			for _, w := range watchWords {
-				wl := strings.ToLower(w)
-				if !kwSeen[wl] && strings.Contains(tl, wl) {
-					kwSeen[wl] = true
-					matchedKW = append(matchedKW, w)
-				}
-			}
-		}
-
-		// Build 24h sparkline from representative item samples.
-		cut24h := nowUnix - 24*3600
-		var spark []SparkPoint
-		for _, sp := range samples[rep.ID] {
-			if sp.TS >= cut24h {
-				spark = append(spark, SparkPoint{TS: sp.TS, Rank: sp.Rank, Heat: sp.Heat})
-			}
-		}
-
-		cat := "general"
-		if isTech {
-			cat = "tech"
-		}
-		sum := sha1.Sum([]byte(rep.ID))
-		cid := hex.EncodeToString(sum[:8])
-		out = append(out, ClusterView{
-			ID:              cid,
-			Title:           rep.Title,
-			URL:             rep.URL,
-			Desc:            rep.Desc,
-			Category:        cat,
-			Platforms:       platforms,
-			Items:           g.items,
-			Score:           math.Round(score*1000) / 1000,
-			RankDelta:       bestDelta,
-			Rising:          rising,
-			IsNew:           isNew,
-			Persistent:      persistent,
-			CrossPlatform:   cross,
-			MatchedKeywords: matchedKW,
-			FirstSeen:       firstSeen,
-			LastSeen:        lastSeen,
-			Sparkline:       spark,
-			Seen:            seen[rep.ID] || seen[cid],
-			HNItemID:        hnID,
-		})
+		c.Score = math.Round(score*1000) / 1000
+		out = append(out, c)
 	}
-
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Score != out[j].Score {
 			return out[i].Score > out[j].Score
