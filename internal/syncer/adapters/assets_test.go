@@ -2,11 +2,20 @@ package adapters_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"dashbord/internal/modules/assets"
 	"dashbord/internal/store"
 	"dashbord/internal/syncer"
 	"dashbord/internal/syncer/adapters"
+
+	"github.com/go-chi/chi/v5"
 )
 
 func newAssetsPair(t *testing.T, syncCreds bool) (*testDevice, *testDevice, *syncer.MemoryBackend) {
@@ -331,5 +340,52 @@ func TestAssetsDuplicateMergeSyncsCleanlyWithZeroByteResync(t *testing.T) {
 	}
 	if be.UploadedBytes != 0 {
 		t.Fatalf("expected 0 bytes on second sync after duplicate merge, got %d", be.UploadedBytes)
+	}
+}
+
+// scanAssetsOn scans a source through the module of one device.
+func scanAssetsOn(t *testing.T, d *testDevice, sourceID string) {
+	t.Helper()
+	r := chi.NewRouter()
+	assets.New(d.st, t.TempDir()).Mount(r)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/assets/sources/"+sourceID+"/scan", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("scan: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// Two machines hold the same local volume with different mtimes: scanning on either must not touch the
+// synced rows of the other.
+func TestAssetsLocalVolumeScansDoNotPingPong(t *testing.T) {
+	devA, devB, _ := newAssetsPair(t, false)
+	src, err := devA.st.CreateAssetSource(store.AssetSource{Name: "剪辑盘", Kind: store.AssetSourceLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSyncs(t, devA, devB)
+	for i, d := range []*testDevice{devA, devB} {
+		root := t.TempDir()
+		p := filepath.Join(root, "clip.bin")
+		if err := os.WriteFile(p, []byte("same bytes"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mtime := time.Date(2026, 1, 1+i, 0, 0, 0, 0, time.UTC)
+		if err := os.Chtimes(p, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.st.SaveAssetLocalBinding(store.AssetLocalBinding{SourceID: src.ID, LocalRootPath: root}); err != nil {
+			t.Fatal(err)
+		}
+		scanAssetsOn(t, d, src.ID) // both offline
+	}
+	runSyncs(t, devA, devB, devA)
+	if cs, err := devA.st.ListSyncConflicts(false); err != nil || len(cs) != 0 {
+		t.Fatalf("identical files must not conflict: %+v err=%v", cs, err)
+	}
+	for range 2 {
+		scanAssetsOn(t, devA, src.ID)
+		scanAssetsOn(t, devB, src.ID)
+		assertZeroAssetsResync(t, devA, devB, devA)
 	}
 }

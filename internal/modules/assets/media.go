@@ -638,6 +638,9 @@ func (m *Module) previewCachePath(a store.Asset) string {
 		fp = a.ETag
 	}
 	if fp == "" {
+		fp = a.LocalFP
+	}
+	if fp == "" {
 		fp = fmt.Sprintf("%d-%d", a.SizeBytes, a.UpdatedAt.Unix())
 	}
 	sum := sha256.Sum256([]byte(fp))

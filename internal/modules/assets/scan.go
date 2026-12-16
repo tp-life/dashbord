@@ -1,0 +1,386 @@
+package assets
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"dashbord/internal/httpx"
+	"dashbord/internal/store"
+
+	"github.com/go-chi/chi/v5"
+)
+
+// scanSummary counts what a scan did.
+type scanSummary struct {
+	Added   int `json:"added"`
+	Updated int `json:"updated"`
+	Skipped int `json:"skipped"`
+	Missing int `json:"missing"`
+}
+
+// scanError is a scan failure with the HTTP status it maps to.
+type scanError struct {
+	code int
+	err  error
+}
+
+func (e *scanError) Error() string { return e.err.Error() }
+func (e *scanError) Unwrap() error { return e.err }
+
+func scanFail(code int, format string, args ...any) error {
+	return &scanError{code: code, err: fmt.Errorf(format, args...)}
+}
+
+// legacyLocalETagPrefix marks size:mtime fingerprints that older versions stored in the synced etag.
+const legacyLocalETagPrefix = "local:"
+
+// skippedScanDirs are caches and trash folders of editing software, NAS systems and developers.
+var skippedScanDirs = map[string]bool{".git": true, "node_modules": true, "CacheClip": true, "Render Files": true, ".Trash": true, "@eaDir": true}
+
+// handleScanSource performs an incremental scan of an OSS bucket (respecting allowed_prefixes) or a bound local directory.
+func (m *Module) handleScanSource(w http.ResponseWriter, r *http.Request) {
+	src, err := m.st.GetAssetSource(chi.URLParam(r, "id"), true)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusNotFound, errors.New("存储源不存在"))
+		return
+	}
+	var req struct {
+		Prefix string `json:"prefix"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	sum, err := m.scanSource(r.Context(), src, req.Prefix)
+	if err != nil {
+		code := http.StatusInternalServerError
+		var se *scanError
+		if errors.As(err, &se) {
+			code = se.code
+		}
+		httpx.WriteErr(w, code, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, sum)
+}
+
+// scanRun is the state of one scan.
+type scanRun struct {
+	m     *Module
+	src   store.AssetSource
+	index map[string]store.AssetScanEntry
+	seen  map[string]bool
+	// unreadable lists folders (with a trailing slash) and files that could not be read: nothing can be
+	// said about what is inside, so it is never reported missing.
+	unreadable []string
+	sum        scanSummary
+}
+
+// scanSource compares a source with the index. prefix limits an S3 scan to one folder; only full scans
+// report missing files. A scan that fails leaves the missing flags untouched.
+func (m *Module) scanSource(ctx context.Context, src store.AssetSource, prefix string) (scanSummary, error) {
+	prefix = strings.TrimLeft(strings.TrimSpace(prefix), "/")
+	index, err := m.st.ListAssetScanIndex(src.ID)
+	if err != nil {
+		return scanSummary{}, err
+	}
+	run := &scanRun{m: m, src: src, index: index, seen: map[string]bool{}}
+	switch src.Kind {
+	case store.AssetSourceS3:
+		err = run.scanS3(ctx, prefix)
+	case store.AssetSourceLocal:
+		err = run.scanLocal(ctx)
+		prefix = "" // local scans always cover the whole volume
+	default:
+		err = scanFail(http.StatusBadRequest, "不支持的存储源类型")
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			_ = m.st.RecordAssetScanError(src.ID, err.Error())
+		}
+		return run.sum, err
+	}
+	if prefix == "" {
+		run.markMissing()
+	}
+	raw, _ := json.Marshal(run.sum)
+	_ = m.st.RecordAssetScanTime(src.ID, string(raw))
+	if run.sum.Added > 0 || run.sum.Updated > 0 {
+		m.changed(fmt.Sprintf("扫描「%s」新增 %d 更新 %d", src.Name, run.sum.Added, run.sum.Updated))
+	}
+	return run.sum, nil
+}
+
+func (run *scanRun) markMissing() {
+	for key, e := range run.index {
+		// Keys outside the whitelist are not looked at, so they are not missing either.
+		if e.Trashed || run.seen[key] || !run.src.AllowsKey(key) || run.isUnreadable(key) {
+			continue
+		}
+		run.sum.Missing++
+		if !e.Missing {
+			_ = run.m.st.SetAssetRemoteMissing(e.ID, true)
+		}
+	}
+}
+
+func (run *scanRun) isUnreadable(key string) bool {
+	for _, p := range run.unreadable {
+		if key == p || strings.HasSuffix(p, "/") && strings.HasPrefix(key, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// unchanged counts an asset whose file is still there and the same.
+func (run *scanRun) unchanged(e store.AssetScanEntry) {
+	run.sum.Skipped++
+	if e.Missing {
+		_ = run.m.st.SetAssetRemoteMissing(e.ID, false)
+	}
+}
+
+func (run *scanRun) add(key string, size int64, etag string, modified *time.Time) (store.Asset, bool) {
+	a, created, err := run.m.st.UpsertAsset(store.Asset{
+		SourceID:         run.src.ID,
+		ObjectKey:        key,
+		Kind:             store.InferAssetKind(key, ""),
+		Filename:         path.Base(key),
+		MimeType:         detectMime(key, nil),
+		SizeBytes:        size,
+		ETag:             etag,
+		RemoteModifiedAt: modified,
+		MetaStatus:       store.AssetMetaPending,
+		Origin:           "scan",
+	}, nil)
+	if err != nil {
+		return a, false
+	}
+	if created {
+		run.sum.Added++
+	} else {
+		run.sum.Updated++
+	}
+	return a, true
+}
+
+// replace records new content for an indexed asset.
+func (run *scanRun) replace(e store.AssetScanEntry, key string, size int64, etag string, modified *time.Time) (store.Asset, bool) {
+	a, err := run.m.st.ReplaceAssetContent(e.ID, size, etag, detectMime(key, nil), modified)
+	if err != nil {
+		return a, false
+	}
+	run.m.dropMediaCacheFiles(e.ID)
+	if e.Missing {
+		_ = run.m.st.SetAssetRemoteMissing(e.ID, false)
+	}
+	run.sum.Updated++
+	return a, true
+}
+
+func (run *scanRun) scanS3(ctx context.Context, prefix string) error {
+	src := run.src
+	cli, err := s3ClientFromSource(src)
+	if err != nil {
+		return &scanError{http.StatusBadRequest, err}
+	}
+	prefixes := src.AllowedPrefixes
+	if prefix != "" {
+		if !src.AllowsKey(prefix) {
+			return scanFail(http.StatusForbidden, "扫描前缀不在该存储源的白名单内")
+		}
+		prefixes = []string{prefix}
+	}
+	if len(prefixes) == 0 {
+		prefixes = []string{""}
+	}
+	for _, pref := range prefixes {
+		objs, err := cli.List(ctx, pref, "")
+		if err != nil {
+			return &scanError{http.StatusBadGateway, err}
+		}
+		for _, o := range objs {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			key := store.NormalizeAssetObjectKey(o.Key)
+			if strings.HasSuffix(o.Key, "/") || key == "" || run.seen[key] || !src.AllowsKey(key) || strings.HasPrefix(path.Base(key), ".") {
+				continue
+			}
+			run.seen[key] = true
+			e, known := run.index[key]
+			modified := o.LastModified.UTC()
+			switch {
+			case known && e.Trashed, o.Size == 0:
+				// The trash keeps what the user deleted; empty objects are placeholders.
+			case !known:
+				run.add(key, o.Size, o.ETag, &modified)
+			case e.ETag == o.ETag && e.Size == o.Size:
+				run.unchanged(e)
+			case e.Size == o.Size && (e.ETag == "" || strings.HasPrefix(e.ETag, legacyLocalETagPrefix)):
+				// Uploaded by another path (notes, cross-source copy) that did not know the ETag.
+				_ = run.m.st.SetAssetETag(e.ID, o.ETag)
+				run.unchanged(e)
+			default:
+				run.replace(e, key, o.Size, o.ETag, &modified)
+			}
+		}
+	}
+	return nil
+}
+
+// resolveScanRoot returns the real path of a bound directory. WalkDir does not follow a symlinked root.
+func (run *scanRun) resolveScanRoot() (string, error) {
+	if !run.m.localAllowed() {
+		return "", scanFail(http.StatusForbidden, "当前服务端运行模式不支持扫描本机目录")
+	}
+	root := expandHome(run.src.LocalRootPath)
+	if root == "" {
+		return "", scanFail(http.StatusBadRequest, "请先绑定本机目录路径")
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return "", &scanError{http.StatusBadRequest, err}
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", scanFail(http.StatusBadRequest, "目录不存在或不可访问（磁盘可能没有挂载）: %s", root)
+	}
+	if _, err := os.ReadDir(real); err != nil {
+		return "", scanFail(http.StatusBadRequest, "目录不可读取: %s", root)
+	}
+	return real, nil
+}
+
+func (run *scanRun) scanLocal(ctx context.Context) error {
+	root, err := run.resolveScanRoot()
+	if err != nil {
+		return err
+	}
+	relKey := func(p string) string {
+		rel, err := filepath.Rel(root, p)
+		if err != nil || rel == "." {
+			return ""
+		}
+		return store.NormalizeAssetObjectKey(filepath.ToSlash(rel))
+	}
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		key := relKey(p)
+		if walkErr != nil {
+			if key == "" {
+				return walkErr
+			}
+			run.unreadable = append(run.unreadable, key, key+"/")
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if key != "" && (strings.HasPrefix(name, ".") || skippedScanDirs[name]) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if key == "" || strings.HasPrefix(name, ".") || !run.src.AllowsKey(key) {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				run.unreadable = append(run.unreadable, key)
+			}
+			return nil
+		}
+		run.seen[key] = true
+		if info.Size() > 0 {
+			run.localFile(ctx, p, key, info)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(run.seen) == 0 && len(run.unreadable) == 0 {
+		// An unmounted disk leaves an empty mount point behind.
+		n := 0
+		for _, e := range run.index {
+			if !e.Trashed {
+				n++
+			}
+		}
+		if n > 0 {
+			return scanFail(http.StatusConflict, "目录里没有任何文件，但索引中有 %d 份素材。磁盘可能没有挂载，本次没有改动索引: %s", n, run.src.LocalRootPath)
+		}
+	}
+	return nil
+}
+
+// localFile compares one file. Its mtime differs between machines holding the same volume, so it only
+// goes into the machine-local fingerprint, never into the synced etag / remote_modified_at.
+func (run *scanRun) localFile(ctx context.Context, p, key string, info fs.FileInfo) {
+	fp := fmt.Sprintf("%s%d:%d", legacyLocalETagPrefix, info.Size(), info.ModTime().Unix())
+	st := run.m.st
+	e, known := run.index[key]
+
+	var a store.Asset
+	ok := false
+	switch {
+	case known && e.Trashed:
+		return
+	case !known:
+		a, ok = run.add(key, info.Size(), "", nil)
+	case e.LocalFP == fp:
+		run.unchanged(e)
+		return
+	case e.Size != info.Size():
+		a, ok = run.replace(e, key, info.Size(), "", nil)
+	case e.LocalFP != "" && !run.sameContent(e, p):
+		a, ok = run.replace(e, key, info.Size(), "", nil)
+	default:
+		// First look at this copy, or only the mtime moved.
+		_ = st.SetAssetLocalFingerprint(e.ID, fp)
+		run.unchanged(e)
+		return
+	}
+	if !ok {
+		return
+	}
+	_ = st.SetAssetLocalFingerprint(a.ID, fp)
+	// Extract header dimensions of images right away if they are small enough.
+	if a.Kind == store.AssetKindImage && info.Size() <= 20<<20 {
+		_, _ = run.m.probeAndCacheAsset(ctx, a, p)
+	}
+}
+
+// sameContent reports whether a file whose mtime moved (same size) still has the indexed bytes. Without
+// a known hash that cannot be told: the asset keeps its data, only its previews are rebuilt.
+func (run *scanRun) sameContent(e store.AssetScanEntry, p string) bool {
+	if e.SHA256 == "" {
+		_ = run.m.st.DeleteAssetMediaCache(e.ID)
+		run.m.dropMediaCacheFiles(e.ID)
+		return true
+	}
+	sum, err := computeFileSHA256(p)
+	return err != nil || sum == e.SHA256
+}
+
+// dropMediaCacheFiles deletes the preview files of an asset; its cache row is removed by the store.
+func (m *Module) dropMediaCacheFiles(assetID string) {
+	m.removePreviewCacheFiles(assetID)
+	for _, dir := range []string{"thumbs", "sprites"} {
+		_ = os.Remove(filepath.Join(m.cacheRoot(), dir, assetID+".jpg"))
+	}
+}

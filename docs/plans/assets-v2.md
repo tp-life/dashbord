@@ -5,7 +5,7 @@
 恢复方法：读本文件、`git log --oneline main..` 和 `git status`，从第一个未勾选的阶段继续。每段结束更新这里并本地提交；不推送、不合并。
 
 - [x] 0 建分支、写入计划与清单
-- [ ] 1A 扫描安全（schema 22）
+- [x] 1A 扫描安全（schema 22）
 - [ ] 1B 忽略名单
 - [ ] 1C 去重、复制、私有链接、删源同步、标签改名、小问题
 - [ ] 2A 列表：分页、防抖、筛选、选择
@@ -21,7 +21,18 @@
 
 ### 阶段记录
 
-（每段写：已完成、遗留问题、下一步）
+**1A（2026-12-16）**
+
+- 已完成：扫描逻辑移到 `internal/modules/assets/scan.go`（`scanSource(ctx, src, prefix)`，3B 改后台任务时直接复用）。
+  回收站素材重扫不再还原；内容变化走 `store.ReplaceAssetContent` 清空旧 SHA/尺寸/预览；目录不存在、为空、不可读时报错且不改缺失状态；
+  软链接根目录可扫描；本机指纹存 `asset_local_status.local_fp`，不再写入同步的 etag。测试在 `scan_test.go` 和 `adapters/assets_test.go`。
+- schema 22 已建好 `asset_ignored_keys` 表（1B 使用）、`auto_scan_minutes` 和 `last_scan_error` 列（4C 使用；`last_scan_error` 已在写入，界面尚未显示）。
+- 已知限制：本机文件大小不变、mtime 变了且没有 SHA-256 时，无法判断内容是否真变，只重建预览，不清元信息。
+  本机目录被合法清空时也会报错，不会标缺失。
+- 测试提示：`/tmp` 空间小，跑全量 `go test ./...` 会写满并报 `disk I/O error (778)`。
+  先设 `TMPDIR` 和 `GOTMPDIR` 到 `/home` 下的目录；这时 `localsvc` 的 `TestConfigSniffingFromRunningProcess` 失败过一次，默认目录下单独跑通过。
+- 下一步：1B 忽略名单。在 `HardDeleteAsset`（保留原文件时）写入，`UpsertAsset` 非扫描来源时移除，`scan.go` 跳过；新同步实体 `ignored_key`，
+  要改 `ExportAll/ExportEntity/ApplyRemote/ApplyConflictPayload/RestoreSnapshot` 和 `SyncClearAssetsForRestore`；存储源设置里提供查看和恢复。
 
 ## Context
 

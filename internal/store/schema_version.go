@@ -23,7 +23,8 @@ import (
 // 19: collect_items.deleted_at (收藏回收站).
 // 20: collect_snapshot_text (+ FTS) and collect_link_checks.
 // 21: github_star_meta, devtools_http_requests.kind/ws_json and devtools_http_history.kind.
-const SchemaVersion = 21
+// 22: asset_ignored_keys, asset_local_status.local_fp, asset_local_bindings.auto_scan_minutes/last_scan_error.
+const SchemaVersion = 22
 
 // ErrSchemaTooNew is returned by Open when the database was migrated by a newer Dashbord.
 var ErrSchemaTooNew = errors.New("数据库由更新版本的 Dashbord 迁移过")

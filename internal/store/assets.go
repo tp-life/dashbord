@@ -91,6 +91,8 @@ type AssetSource struct {
 	LocalRootPath    string     `json:"local_root_path,omitempty"`
 	DefaultExportDir string     `json:"default_export_dir,omitempty"`
 	LastScanAt       *time.Time `json:"last_scan_at,omitempty"`
+	LastScanError    string     `json:"last_scan_error,omitempty"`
+	AutoScanMinutes  int        `json:"auto_scan_minutes,omitempty"`
 	AssetCount       int        `json:"asset_count,omitempty"`
 	TotalBytes       int64      `json:"total_bytes,omitempty"`
 }
@@ -102,6 +104,8 @@ type AssetLocalBinding struct {
 	DefaultExportDir string     `json:"default_export_dir"`
 	LastScanAt       *time.Time `json:"last_scan_at,omitempty"`
 	LastScanSummary  string     `json:"last_scan_summary,omitempty"`
+	LastScanError    string     `json:"last_scan_error,omitempty"`
+	AutoScanMinutes  int        `json:"auto_scan_minutes,omitempty"`
 	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
@@ -148,6 +152,7 @@ type Asset struct {
 	CollectionIDs []string `json:"collection_ids,omitempty"`
 	MarkerCount   int      `json:"marker_count,omitempty"`
 	RemoteMissing bool     `json:"remote_missing,omitempty"`
+	LocalFP       string   `json:"-"` // machine-local size:mtime fingerprint, NEVER synced
 	HasThumb      bool     `json:"has_thumb,omitempty"`
 	HasSprite     bool     `json:"has_sprite,omitempty"`
 	HasWaveform   bool     `json:"has_waveform,omitempty"`
@@ -557,6 +562,16 @@ CREATE TABLE IF NOT EXISTS asset_saved_filters (
 	updated_at  DATETIME NOT NULL
 );
 
+-- Objects removed from the index whose file stays in storage: scans skip them (synced).
+-- id = AssetSyncID(source_id, object_key).
+CREATE TABLE IF NOT EXISTS asset_ignored_keys (
+	id         TEXT PRIMARY KEY,
+	source_id  TEXT NOT NULL,
+	object_key TEXT NOT NULL,
+	created_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_asset_ignored_keys_source ON asset_ignored_keys(source_id);
+
 -- Machine-local tables (explicitly excluded from multi-device sync).
 CREATE TABLE IF NOT EXISTS asset_local_bindings (
 	source_id           TEXT PRIMARY KEY,
@@ -588,6 +603,17 @@ CREATE VIRTUAL TABLE IF NOT EXISTS assets_fts USING fts5(
 `
 	if _, err := s.db.Exec(ddl); err != nil {
 		return fmt.Errorf("migrate assets: %w", err)
+	}
+	// Machine-local columns (schema 22), excluded from sync like their tables: local_fp describes the
+	// copy of the file on this disk, auto_scan_minutes / last_scan_error the scans of this device.
+	for _, c := range [][3]string{
+		{"asset_local_status", "local_fp", "TEXT NOT NULL DEFAULT ''"},
+		{"asset_local_bindings", "auto_scan_minutes", "INTEGER NOT NULL DEFAULT 0"},
+		{"asset_local_bindings", "last_scan_error", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := s.ensureColumn(c[0], c[1], c[2]); err != nil {
+			return fmt.Errorf("migrate assets: %w", err)
+		}
 	}
 	return nil
 }
@@ -702,6 +728,8 @@ func (s *Store) ListAssetSources() ([]AssetSource, error) {
 			out[i].LocalRootPath = b.LocalRootPath
 			out[i].DefaultExportDir = b.DefaultExportDir
 			out[i].LastScanAt = b.LastScanAt
+			out[i].LastScanError = b.LastScanError
+			out[i].AutoScanMinutes = b.AutoScanMinutes
 		}
 		out[i].AssetCount = counts[out[i].ID]
 		out[i].TotalBytes = sizes[out[i].ID]
@@ -745,6 +773,8 @@ func (s *Store) GetAssetSource(id string, decryptSecret bool) (AssetSource, erro
 		src.LocalRootPath = b.LocalRootPath
 		src.DefaultExportDir = b.DefaultExportDir
 		src.LastScanAt = b.LastScanAt
+		src.LastScanError = b.LastScanError
+		src.AutoScanMinutes = b.AutoScanMinutes
 	}
 	return src, nil
 }
@@ -964,9 +994,9 @@ func (s *Store) GetAssetLocalBinding(sourceID string) (AssetLocalBinding, error)
 	var b AssetLocalBinding
 	var lastScan sql.NullTime
 	err := s.db.QueryRow(`
-		SELECT source_id, local_root_path, default_export_dir, last_scan_at, last_scan_summary, updated_at
+		SELECT source_id, local_root_path, default_export_dir, last_scan_at, last_scan_summary, last_scan_error, auto_scan_minutes, updated_at
 		FROM asset_local_bindings WHERE source_id=?
-	`, sourceID).Scan(&b.SourceID, &b.LocalRootPath, &b.DefaultExportDir, &lastScan, &b.LastScanSummary, &b.UpdatedAt)
+	`, sourceID).Scan(&b.SourceID, &b.LocalRootPath, &b.DefaultExportDir, &lastScan, &b.LastScanSummary, &b.LastScanError, &b.AutoScanMinutes, &b.UpdatedAt)
 	if err != nil {
 		return b, err
 	}
@@ -978,7 +1008,7 @@ func (s *Store) GetAssetLocalBinding(sourceID string) (AssetLocalBinding, error)
 }
 
 func (s *Store) ListAssetLocalBindings() (map[string]AssetLocalBinding, error) {
-	rows, err := s.db.Query(`SELECT source_id, local_root_path, default_export_dir, last_scan_at, last_scan_summary, updated_at FROM asset_local_bindings`)
+	rows, err := s.db.Query(`SELECT source_id, local_root_path, default_export_dir, last_scan_at, last_scan_summary, last_scan_error, auto_scan_minutes, updated_at FROM asset_local_bindings`)
 	if err != nil {
 		return nil, err
 	}
@@ -987,7 +1017,7 @@ func (s *Store) ListAssetLocalBindings() (map[string]AssetLocalBinding, error) {
 	for rows.Next() {
 		var b AssetLocalBinding
 		var lastScan sql.NullTime
-		if err := rows.Scan(&b.SourceID, &b.LocalRootPath, &b.DefaultExportDir, &lastScan, &b.LastScanSummary, &b.UpdatedAt); err != nil {
+		if err := rows.Scan(&b.SourceID, &b.LocalRootPath, &b.DefaultExportDir, &lastScan, &b.LastScanSummary, &b.LastScanError, &b.AutoScanMinutes, &b.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if lastScan.Valid {
@@ -1032,8 +1062,19 @@ func (s *Store) RecordAssetScanTime(sourceID, summaryJSON string) error {
 	_, err := s.db.Exec(`
 		INSERT INTO asset_local_bindings (source_id, local_root_path, default_export_dir, last_scan_at, last_scan_summary, updated_at)
 		VALUES (?, '', '', ?, ?, ?)
-		ON CONFLICT(source_id) DO UPDATE SET last_scan_at=excluded.last_scan_at, last_scan_summary=excluded.last_scan_summary, updated_at=excluded.updated_at
+		ON CONFLICT(source_id) DO UPDATE SET last_scan_at=excluded.last_scan_at, last_scan_summary=excluded.last_scan_summary, last_scan_error='', updated_at=excluded.updated_at
 	`, sourceID, now, summaryJSON, now)
+	return err
+}
+
+// RecordAssetScanError remembers why the last scan on this device failed (NOT synced).
+// last_scan_at keeps the time of the last successful scan.
+func (s *Store) RecordAssetScanError(sourceID, msg string) error {
+	now := time.Now().UTC().Truncate(time.Second)
+	_, err := s.db.Exec(`
+		INSERT INTO asset_local_bindings (source_id, last_scan_error, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(source_id) DO UPDATE SET last_scan_error=excluded.last_scan_error, updated_at=excluded.updated_at
+	`, sourceID, msg, now)
 	return err
 }
 
@@ -1045,6 +1086,84 @@ func (s *Store) SetAssetRemoteMissing(assetID string, missing bool) error {
 		ON CONFLICT(asset_id) DO UPDATE SET remote_missing=excluded.remote_missing, checked_at=excluded.checked_at
 	`, assetID, boolToInt(missing), now)
 	return err
+}
+
+// SetAssetLocalFingerprint records the size:mtime of this machine's copy of a file (NOT synced: two
+// machines holding the same volume have different mtimes and would overwrite each other forever).
+func (s *Store) SetAssetLocalFingerprint(assetID, fp string) error {
+	now := time.Now().UTC().Truncate(time.Second)
+	_, err := s.db.Exec(`
+		INSERT INTO asset_local_status (asset_id, remote_missing, local_fp, checked_at) VALUES (?, 0, ?, ?)
+		ON CONFLICT(asset_id) DO UPDATE SET remote_missing=0, local_fp=excluded.local_fp, checked_at=excluded.checked_at
+	`, assetID, fp, now)
+	return err
+}
+
+// AssetScanEntry is what a scan compares a listed object with.
+type AssetScanEntry struct {
+	ID, ETag, SHA256, LocalFP string
+	Size                      int64
+	Trashed, Missing          bool
+}
+
+// ListAssetScanIndex returns every indexed object of a source by key. Trashed assets are included, so
+// that scans can tell "in the trash" from "never seen".
+func (s *Store) ListAssetScanIndex(sourceID string) (map[string]AssetScanEntry, error) {
+	rows, err := s.db.Query(`
+		SELECT a.id, a.object_key, a.etag, a.sha256, a.size_bytes, a.trashed_at IS NOT NULL,
+		       COALESCE(ls.remote_missing, 0), COALESCE(ls.local_fp, '')
+		FROM assets a LEFT JOIN asset_local_status ls ON ls.asset_id = a.id
+		WHERE a.source_id = ?
+	`, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]AssetScanEntry{}
+	for rows.Next() {
+		var key string
+		var e AssetScanEntry
+		if err := rows.Scan(&e.ID, &key, &e.ETag, &e.SHA256, &e.Size, &e.Trashed, &e.Missing, &e.LocalFP); err != nil {
+			return nil, err
+		}
+		out[key] = e
+	}
+	return out, rows.Err()
+}
+
+// ReplaceAssetContent records that the file behind an asset now has other content. Everything derived
+// from the old bytes is dropped (a stale sha256 would make deduplication delete a file that is not a
+// duplicate); what the user entered stays.
+func (s *Store) ReplaceAssetContent(id string, size int64, etag, mimeType string, modified *time.Time) (Asset, error) {
+	var remMod any
+	if modified != nil {
+		remMod = modified.UTC()
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	res, err := s.db.Exec(`
+		UPDATE assets SET
+			size_bytes=?, etag=?, mime_type=?, remote_modified_at=?, sha256='', width=0, height=0, aspect_ratio='',
+			duration_ms=0, fps=0, video_codec='', audio_codec='', bitrate=0, dominant_color='', meta_status=?, updated_at=?
+		WHERE id=?
+	`, size, etag, mimeType, remMod, AssetMetaPending, now, id)
+	if err != nil {
+		return Asset{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Asset{}, sql.ErrNoRows
+	}
+	_ = s.DeleteAssetMediaCache(id)
+	s.RecordSyncChange(SyncModAssets, "asset", id, false)
+	return s.GetAsset(id)
+}
+
+// SetAssetETag fills in the ETag of an object whose content is known to be unchanged.
+func (s *Store) SetAssetETag(id, etag string) error {
+	if _, err := s.db.Exec(`UPDATE assets SET etag=?, updated_at=? WHERE id=?`, etag, time.Now().UTC().Truncate(time.Second), id); err != nil {
+		return err
+	}
+	s.RecordSyncChange(SyncModAssets, "asset", id, false)
+	return nil
 }
 
 // ---------- Assets CRUD ----------
@@ -1184,7 +1303,7 @@ func (s *Store) UpsertAsset(in Asset, tagIDs []string) (Asset, bool, error) {
 				bitrate=CASE WHEN ? > 0 THEN ? ELSE bitrate END,
 				dominant_color=CASE WHEN ? != '' THEN ? ELSE dominant_color END,
 				meta_status=CASE WHEN ? != 'pending' THEN ? ELSE meta_status END,
-				trashed_at=NULL,
+				trashed_at=CASE WHEN ? = 'scan' THEN trashed_at ELSE NULL END, -- only a deliberate upload restores
 				updated_at=?
 			WHERE id=?
 		`, in.Kind, in.Kind, in.MimeType, in.MimeType, in.SizeBytes,
@@ -1192,7 +1311,7 @@ func (s *Store) UpsertAsset(in Asset, tagIDs []string) (Asset, bool, error) {
 			in.Width, in.Width, in.Height, in.Height, in.AspectRatio, in.AspectRatio,
 			in.DurationMs, in.DurationMs, in.FPS, in.FPS, in.VideoCodec, in.VideoCodec,
 			in.AudioCodec, in.AudioCodec, in.Bitrate, in.Bitrate, in.DominantColor, in.DominantColor,
-			in.MetaStatus, in.MetaStatus, now, id)
+			in.MetaStatus, in.MetaStatus, in.Origin, now, id)
 		if err != nil {
 			return Asset{}, false, err
 		}
@@ -1278,13 +1397,14 @@ func (s *Store) hydrateAssets(items []Asset) {
 		rows.Close()
 	}
 	// Local missing status
-	if rows, err := s.db.Query(`SELECT asset_id, remote_missing FROM asset_local_status WHERE asset_id IN (`+inClause+`)`, args...); err == nil {
+	if rows, err := s.db.Query(`SELECT asset_id, remote_missing, local_fp FROM asset_local_status WHERE asset_id IN (`+inClause+`)`, args...); err == nil {
 		for rows.Next() {
-			var aid string
+			var aid, fp string
 			var m int
-			if rows.Scan(&aid, &m) == nil {
+			if rows.Scan(&aid, &m, &fp) == nil {
 				if p, ok := idx[aid]; ok {
 					items[p].RemoteMissing = m != 0
+					items[p].LocalFP = fp
 				}
 			}
 		}
