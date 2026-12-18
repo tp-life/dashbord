@@ -205,3 +205,44 @@ func TestDefaultHomeOrderPersistsAssetsWidgets(t *testing.T) {
 		t.Fatalf("re-enabled side = %q, want %q", got, "assets-recent,tasks,activity")
 	}
 }
+
+func TestDeclarativeCatalogMatchesCanonicalDashbordOrder(t *testing.T) {
+	want := []string{
+		"getting-started",
+		"alerts",
+		"warnings",
+		"today-focus",
+		"weekly-review",
+		"schedule",
+		"notes",
+		"github-trending",
+		"rss",
+		"books-reading",
+		"highlights-review",
+		"collect",
+		"collect-review",
+		"assets-recent",
+		"assets-overview",
+		"hot-rising",
+		"practice-today",
+		"codelab-reading",
+		"github-inbox",
+		"market-cn",
+		"market-crypto",
+		"market-hk",
+		"market-us",
+		"projects",
+		"deploy",
+		"local",
+		"network",
+		workspace.ConnectorsSlot,
+		"tasks",
+		"activity",
+	}
+	if strings.Join(defaultHomeOrder, ",") != strings.Join(want, ",") {
+		t.Fatalf("declarative defaultHomeOrder = %v, want %v", defaultHomeOrder, want)
+	}
+	if defaultBlockFeature["deploy"] != "projects" || defaultBlockFeature["books-reading"] != "rss" || defaultBlockFeature["market-hk"] != "market" {
+		t.Fatalf("unexpected declarative defaultBlockFeature: %+v", defaultBlockFeature)
+	}
+}

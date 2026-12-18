@@ -101,6 +101,110 @@ export interface StorageChange {
   source: 'local' | 'sync'
 }
 
+// ---------------- Top-level Host UI Delegation (ctx.ui) ----------------
+
+export interface PluginConfirmOptions {
+  title: string
+  description: string
+  impacts?: string[]
+  impactTitle?: string
+  extraCheck?: {
+    label: string
+    hint?: string
+    riskHint?: string
+    defaultChecked?: boolean
+    danger?: boolean
+  }
+  confirmLabel?: string
+  tone?: 'primary' | 'danger'
+}
+
+export interface PluginConfirmResult {
+  confirmed: boolean
+  extraChecked: boolean
+}
+
+export interface PluginToastOptions {
+  message: string
+  tone?: 'ok' | 'info' | 'warn' | 'error'
+  tab?: string
+  ref?: string
+  actionLabel?: string
+  duration?: number
+}
+
+export interface PluginDrawerOptions {
+  title: string
+  subtitle?: string
+  /** Drawer width in px (clamped between 320 and 720; defaults to 440). */
+  width?: number
+  onClose?: () => void
+  /** Mounted in a top-level host drawer (with open ShadowRoot isolation when manifest.shadow_dom !== false). */
+  mount: (props: MountProps<{ close: () => void }>) => CleanupFn | void
+}
+
+export interface PluginHostUIApi {
+  /** Opens a top-level host confirmation dialog and resolves whether the user confirmed. */
+  confirm(opts: PluginConfirmOptions): Promise<PluginConfirmResult>
+  /** Opens a root-level right slide-over drawer escaping widget/page overflow clipping; returns a close function. */
+  openDrawer(opts: PluginDrawerOptions): CleanupFn
+  /** Pushes an ephemeral corner toast into the host's unified toast stack. */
+  toast(opts: string | PluginToastOptions): void
+}
+
+// ---------------- Global 3-Track Media Service (ctx.media) ----------------
+
+export type PluginSynthPreset = 'rain' | 'brown' | 'white' | 'waves' | 'focus-tone'
+export type PluginSfxPreset = 'chime' | 'done'
+
+export interface PluginMediaTrack {
+  id: string
+  /** Audio stream URL (e.g. ctx.asset('assets/rain.mp3') or remote podcast URL). */
+  src?: string
+  /** Built-in zero-asset WebAudio procedural soundscape ("rain" | "brown" | "white" | "waves" | "focus-tone"). */
+  synthPreset?: PluginSynthPreset
+  title: string
+  subtitle?: string
+  author?: string
+  image?: string
+  articleUrl?: string
+  /** Optional target view inside this plugin opened when the user clicks the floating player title. */
+  tab?: string
+  ref?: string
+  rememberPosition?: boolean
+}
+
+export interface PluginMediaState {
+  mainTrack: PluginMediaTrack | null
+  mainStatus: 'idle' | 'loading' | 'playing' | 'paused' | 'error'
+  ambientTrack: PluginMediaTrack | null
+  ambientPlaying: boolean
+  ambientVolume: number
+  autoDuck: boolean
+  /** True while ambient soundscape is smoothly ducked to 28% gain due to active foreground voice/podcast playback. */
+  ducked: boolean
+  volume: number
+  muted: boolean
+}
+
+export interface PluginMediaApi {
+  /** Plays a foreground stream on Channel 1 (`main`), pausing competing foreground streams across tabs. */
+  playMain(track: PluginMediaTrack, opts?: { fromStart?: boolean; startAt?: number }): void
+  toggleMain(): void
+  pauseMain(): void
+  closeMain(): void
+  /** Plays a looping white-noise / soundscape on Channel 2 (`ambient`), auto-ducking to 28% when main/narrator speaks. */
+  playAmbient(track: PluginMediaTrack): void
+  toggleAmbient(): void
+  stopAmbient(): void
+  setAmbientVolume(volume: number): void
+  setAutoDuck(enabled: boolean): void
+  /** Plays a transient cue on Channel 3 (`sfx`) without interrupting `main` or `ambient`. */
+  playSfx(input?: PluginSfxPreset | { src?: string; preset?: PluginSfxPreset }): void
+  getState(): PluginMediaState
+  onChange(cb: (state: PluginMediaState) => void): CleanupFn
+}
+
 /** Health of a dynamic external connector's upstream program. */
 export interface ConnectorStatusInfo {
   state: 'ok' | 'error' | 'unknown' | 'disabled'
@@ -163,6 +267,10 @@ export interface DashbordPluginContext {
   registerNoteReference(kind: string, handler: NoteRefHandler): void
   registerCommands(items: PluginCommand[]): void
   setRightDockBadge(badge: DockBadge | null): void
+
+  // Top-level host UI delegation & global 3-track media bus
+  ui: PluginHostUIApi
+  media: PluginMediaApi
 
   // Theme, routing and multi-tab cooperation
   getTheme(): 'light' | 'dark'

@@ -33,6 +33,24 @@ type Module interface {
 	Close() error
 }
 
+// HomeBlockSpec declaratively registers a workbench home block owned by a module, eliminating
+// dual-end manual block/feature lists in cmd/dashbord/main.go and HomeModule.tsx.
+type HomeBlockSpec struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	FeatureID   string `json:"feature_id,omitempty"`
+	Priority    int    `json:"priority"`     // lower appears earlier on default home grid
+	DefaultSpan int    `json:"default_span"` // 3 | 4 | 6 | 8 | 12 (defaults to 6)
+	DefaultSide bool   `json:"default_side,omitempty"`
+	Lead        bool   `json:"lead,omitempty"`
+}
+
+// HomeContributor is optionally implemented by modules that place summary or custom widgets on Home.
+type HomeContributor interface {
+	HomeBlocks() []HomeBlockSpec
+}
+
 // PanelSettingsListener is optionally implemented by modules that react to panel settings changes.
 type PanelSettingsListener interface {
 	OnPanelSettings(ps *store.PanelSettings)
@@ -47,15 +65,16 @@ const (
 
 // Manifest describes a module to the web shell so it can register modules dynamically.
 type Manifest struct {
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	Description string `json:"description,omitempty"`
-	Kind        string `json:"kind"`
+	ID          string          `json:"id"`
+	Title       string          `json:"title"`
+	Description string          `json:"description,omitempty"`
+	Kind        string          `json:"kind"`
 	// Enabled is false for connectors the user has not turned on; the shell hides them.
 	Enabled bool `json:"enabled"`
 	// State is the connector health: ok | error | unknown | disabled (builtin modules: ok).
-	State   string `json:"state,omitempty"`
-	Message string `json:"message,omitempty"`
+	State      string          `json:"state,omitempty"`
+	Message    string          `json:"message,omitempty"`
+	HomeBlocks []HomeBlockSpec `json:"home_blocks,omitempty"`
 }
 
 // Describer is optionally implemented by modules to provide a richer manifest.
@@ -64,16 +83,20 @@ type Describer interface {
 	Manifest() Manifest
 }
 
-// Describe returns m's manifest, falling back to a builtin default.
+// Describe returns m's manifest, falling back to a builtin default and populating HomeBlocks
+// automatically when m implements HomeContributor.
 func Describe(m Module) Manifest {
+	man := Manifest{ID: m.ID(), Title: m.ID(), Kind: KindBuiltin, Enabled: true, State: "ok"}
 	if d, ok := m.(Describer); ok {
-		man := d.Manifest()
+		man = d.Manifest()
 		if man.ID == "" {
 			man.ID = m.ID()
 		}
-		return man
 	}
-	return Manifest{ID: m.ID(), Title: m.ID(), Kind: KindBuiltin, Enabled: true, State: "ok"}
+	if hc, ok := m.(HomeContributor); ok && len(man.HomeBlocks) == 0 {
+		man.HomeBlocks = hc.HomeBlocks()
+	}
+	return man
 }
 
 // ManifestProvider is implemented by modules that host several UI modules (the connector manager

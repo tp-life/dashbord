@@ -11,7 +11,7 @@ import {
 } from 'react'
 import { Maximize2, Minimize2, PictureInPicture2, Video, X } from 'lucide-react'
 import { useRegisterCommands, type CommandItem } from './context'
-import { claimMediaPlayback, onOtherMediaPlay } from './mediaBus'
+import { claimMediaPlayback, onOtherMediaPlay, reportVoiceActive } from './mediaBus'
 
 export type VideoPlatform = 'youtube' | 'bilibili'
 export type VideoDisplayMode = 'inline' | 'mini' | 'expanded' | 'collapsed'
@@ -119,6 +119,11 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
   userPinnedMiniRef.current = userPinnedMini
   const isPlayingRef = useRef(isPlaying)
   isPlayingRef.current = isPlaying
+
+  useEffect(() => {
+    reportVoiceActive('video', isPlaying)
+    return () => reportVoiceActive('video', false)
+  }, [isPlaying])
   const slotRef = useRef<VideoSlotRegistration | null>(slot)
   slotRef.current = slot
 

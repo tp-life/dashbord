@@ -13,6 +13,8 @@ import { ListenDock } from './components/ListenDock'
 import { LaterDrawer } from './components/LaterDrawer'
 import { VideoFloatingDock } from './components/VideoDock'
 import { ConfirmModal, type ConfirmState } from './components/ConfirmModal'
+import { HostDrawer } from './components/HostDrawer'
+import { hostConfirm, hostOpenReactDrawer, hostToast, registerShellUIDelegate, type HostDrawerState, type HostUIApi } from './shell/hostUI'
 import { ModuleDisabled } from './components/ModuleDisabled'
 import { PanelOpenWarningsModal } from './modules/warnings/WarningsUI'
 import { CONNECTOR_MODULES } from './modules/registry'
@@ -559,6 +561,19 @@ export default function App() {
     [armToast],
   )
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
+  const [drawerState, setDrawerState] = useState<HostDrawerState | null>(null)
+  useEffect(() => {
+    registerShellUIDelegate({ setConfirm: setConfirmState, setDrawer: setDrawerState, notify })
+    return () => registerShellUIDelegate(null)
+  }, [notify])
+  const hostUI = useMemo<HostUIApi>(
+    () => ({
+      confirm: hostConfirm,
+      openDrawer: hostOpenReactDrawer,
+      toast: hostToast,
+    }),
+    [],
+  )
 
   // ⌘K palette registry
   const [cmdOpen, setCmdOpen] = useState(false)
@@ -725,6 +740,7 @@ export default function App() {
       setModule,
       notify,
       confirm: setConfirmState,
+      ui: hostUI,
       openPalette: () => setCmdOpen(true),
       openPanelSettings,
       authStatus,
@@ -749,7 +765,7 @@ export default function App() {
       openConnectors: (id?: string) => setConnectorsOpen({ focus: id }),
       openTerminal,
     }),
-    [module, setModule, notify, authStatus, refreshAuth, effectiveCollapsed, toggleSidebar, closeSidebar, compactLayout, mobileLayout, theme, resolvedTheme, setTheme, cycleTheme, registerCommands, registerSearch, connectors, refreshModules, openTerminal, openPanelSettings],
+    [module, setModule, notify, hostUI, authStatus, refreshAuth, effectiveCollapsed, toggleSidebar, closeSidebar, compactLayout, mobileLayout, theme, resolvedTheme, setTheme, cycleTheme, registerCommands, registerSearch, connectors, refreshModules, openTerminal, openPanelSettings],
   )
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -996,6 +1012,7 @@ export default function App() {
 
         <VideoFloatingDock />
 
+        <HostDrawer state={drawerState} onClose={() => setDrawerState(null)} />
         <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
       </ViewLaterProvider>
       </FeaturesProvider>

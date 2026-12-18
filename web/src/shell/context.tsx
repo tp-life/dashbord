@@ -1,8 +1,11 @@
 import { createContext, useContext, useEffect, useRef } from 'react'
 import type { ConfirmState } from '../components/ConfirmModal'
 import type { AuthStatus, Host } from '../types'
+import type { HostConfirmOptions, HostConfirmResult, HostToastOptions, HostUIApi } from './hostUI'
 import type { UiLink } from './live'
 import type { ResolvedTheme, ThemePreference } from './theme'
+
+export type { HostConfirmOptions, HostConfirmResult, HostToastOptions, HostUIApi }
 
 export interface NotifyOptions {
   isError?: boolean
@@ -88,6 +91,8 @@ export interface ShellApi {
   setModule: (m: ModuleId) => void
   notify: (msg: string, opts?: boolean | NotifyOptions) => void
   confirm: (state: ConfirmState) => void
+  /** Unified top-level UI delegation (`confirm`, `openDrawer`, `toast`). */
+  ui: HostUIApi
   openPalette: () => void
   openPanelSettings: (tab?: PanelSettingsTab) => void
   authStatus: AuthStatus | null

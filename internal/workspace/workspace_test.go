@@ -347,3 +347,66 @@ func TestSidebarOrderAPI(t *testing.T) {
 		t.Fatalf("reset: %d %+v", code, o)
 	}
 }
+
+type contributorMod struct {
+	id     string
+	blocks []module.HomeBlockSpec
+}
+
+func (c contributorMod) ID() string                        { return c.id }
+func (c contributorMod) Mount(chi.Router)                  {}
+func (c contributorMod) Close() error                      { return nil }
+func (c contributorMod) HomeBlocks() []module.HomeBlockSpec { return c.blocks }
+
+func TestDeclarativeHomeContributorsAutoDiscovery(t *testing.T) {
+	st := openStore(t)
+	mktEnabled := true
+	mkt := contributorMod{
+		id: "market",
+		blocks: []module.HomeBlockSpec{
+			{ID: "market-cn", Title: "A 股", FeatureID: "market", Priority: 170, DefaultSpan: 6},
+			{ID: "market-us", Title: "美股", FeatureID: "market", Priority: 176, DefaultSpan: 6},
+		},
+	}
+	sch := contributorMod{
+		id: "schedule",
+		blocks: []module.HomeBlockSpec{
+			{ID: "today-focus", Title: "今日专注", FeatureID: "schedule", Priority: 40, DefaultSpan: 6},
+			{ID: "schedule", Title: "日程", FeatureID: "schedule", Priority: 60, DefaultSpan: 6},
+		},
+	}
+	w := New(st, nil, mkt, sch)
+	w.AssembleHome(DefaultSystemBlocks())
+	w.FeatureEnabled = func(id string) bool {
+		if id == "market" {
+			return mktEnabled
+		}
+		return true
+	}
+
+	resp, err := w.Summary(context.Background(), true)
+	if err != nil {
+		t.Fatalf("Summary: %v", err)
+	}
+	wantOrder := "getting-started,alerts,today-focus,weekly-review,schedule,github-trending,market-cn,market-us,tasks,activity"
+	if got := strings.Join(resp.Layout.Order, ","); got != wantOrder {
+		t.Fatalf("declarative order = %q, want %q", got, wantOrder)
+	}
+	if got := strings.Join(resp.Layout.Side, ","); got != "tasks,activity" {
+		t.Fatalf("declarative default side = %q, want tasks,activity", got)
+	}
+	if len(resp.Blocks) == 0 {
+		t.Fatalf("expected Response.Blocks metadata populated")
+	}
+
+	mktEnabled = false
+	respDisabled, err := w.Summary(context.Background(), true)
+	if err != nil {
+		t.Fatalf("Summary (disabled): %v", err)
+	}
+	for _, id := range respDisabled.Layout.Order {
+		if id == "market-cn" || id == "market-us" {
+			t.Fatalf("disabled feature block %q remained visible", id)
+		}
+	}
+}

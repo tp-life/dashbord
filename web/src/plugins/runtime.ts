@@ -1,7 +1,9 @@
 import { api, wsUrl } from '../api'
+import { getShellMediaApi, getShellMediaSnapshot, subscribeShellMedia, type MediaTrack } from '../shell/audio'
+import { hostConfirm, hostOpenPluginDrawer, hostToast } from '../shell/hostUI'
 import { openLink } from '../shell/live'
 import { clearRuntime, getPluginsState, isConnector, pluginsSettled, SAFE_MODE, setPluginContext, subscribePlugins, updateRuntime, type MountFn } from './store'
-import type { CleanupFn, ConnectorChannel, ConnectorRuntimeInfo, ConnectorStatusInfo, DashbordPluginContext, DashbordPluginModule, FetchInit, FetchResult, NetFetchInit, PluginInfo, StorageChange } from './types'
+import type { CleanupFn, ConnectorChannel, ConnectorRuntimeInfo, ConnectorStatusInfo, DashbordPluginContext, DashbordPluginModule, FetchInit, FetchResult, NetFetchInit, PluginInfo, PluginMediaTrack, StorageChange } from './types'
 
 /*
  * Plugin runtime (docs/plans/Dashbord 插件系统架构设计方案.md §6.1–6.4).
@@ -336,6 +338,72 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
     },
     registerCommands: (items) => updateRuntime(pid, (r) => ({ ...r, commands: items.slice(0, 50) })),
     setRightDockBadge: (badge) => updateRuntime(pid, (r) => ({ ...r, dockBadge: badge })),
+
+    ui: {
+      confirm: (opts) => hostConfirm(opts),
+      openDrawer: (opts) =>
+        track(
+          hostOpenPluginDrawer(p, {
+            title: opts.title,
+            subtitle: opts.subtitle,
+            width: opts.width,
+            onClose: opts.onClose,
+            mount: opts.mount as MountFn<{ close: () => void }>,
+          }),
+        ),
+      toast: (opts) => {
+        if (typeof opts === 'string') {
+          hostToast(opts)
+          return
+        }
+        hostToast({
+          message: opts.message,
+          tone: opts.tone,
+          link: opts.tab || opts.ref ? { module: pid, tab: opts.tab, ref: opts.ref } : undefined,
+          actionLabel: opts.actionLabel,
+          duration: opts.duration,
+        })
+      },
+    },
+
+    media: (() => {
+      const toMediaTrack = (item: PluginMediaTrack): MediaTrack => ({
+        id: `${pid}:${item.id}`,
+        src: item.src,
+        synthPreset: item.synthPreset,
+        title: item.title,
+        subtitle: item.subtitle || p.name,
+        author: item.author || p.author,
+        image: item.image,
+        articleUrl: item.articleUrl,
+        sourceLink: item.tab || item.ref ? { module: pid, tab: item.tab, ref: item.ref } : p.manifest.contributes?.page ? { module: pid } : undefined,
+        rememberPosition: item.rememberPosition,
+      })
+      let cleanPluginAmbient: CleanupFn | null = null
+      return {
+        playMain: (item, opts) => getShellMediaApi()?.playMain(toMediaTrack(item), opts),
+        toggleMain: () => getShellMediaApi()?.toggle(),
+        pauseMain: () => getShellMediaApi()?.pause(),
+        closeMain: () => getShellMediaApi()?.close(),
+        playAmbient: (item) => {
+          const adapted = toMediaTrack(item)
+          getShellMediaApi()?.playAmbient(adapted)
+          cleanPluginAmbient?.()
+          cleanPluginAmbient = track(() => {
+            if (getShellMediaSnapshot().ambientTrack?.id === adapted.id) {
+              getShellMediaApi()?.stopAmbient()
+            }
+          })
+        },
+        toggleAmbient: () => getShellMediaApi()?.toggleAmbient(),
+        stopAmbient: () => getShellMediaApi()?.stopAmbient(),
+        setAmbientVolume: (v) => getShellMediaApi()?.setAmbientVolume(v),
+        setAutoDuck: (enabled) => getShellMediaApi()?.setAutoDuck(enabled),
+        playSfx: (input) => getShellMediaApi()?.playSfx(input),
+        getState: () => getShellMediaSnapshot(),
+        onChange: (cb) => track(subscribeShellMedia(() => cb(getShellMediaSnapshot()))),
+      }
+    })(),
 
     getTheme: currentTheme,
     onThemeChange: (cb) => {

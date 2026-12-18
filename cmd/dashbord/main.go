@@ -62,60 +62,33 @@ import (
 // version is stamped at build time: -ldflags "-X main.version=v1.2.3".
 var version = "dev"
 
-var defaultHomeOrder = []string{
-	"getting-started", // 开始使用清单：全部完成后前端不再渲染；隐藏状态随工作台布局（preferences）同步
-	"alerts",
-	"warnings",
-	"today-focus", // 今日专注：依附 schedule 模块，前端仅在 schedule 启用时渲染
-	"weekly-review",
-	"schedule",
-	"notes",
-	"github-trending",
-	"rss",
-	"books-reading",     // 在读：依附阅读（rss）功能；书籍数据随 books 同步模块
-	"highlights-review", // 划线回顾：依附阅读（rss）功能；划线随 rss / books 同步模块
-	"collect",
-	"collect-review",
-	"assets-recent",
-	"assets-overview",
-	"hot-rising",
-	"practice-today",
-	"codelab-reading",
-	"github-inbox",
-	"market-cn",
-	"market-crypto",
-	"market-hk",
-	"market-us",
-	"projects",
-	"deploy",
-	"local",
-	"network",
-	workspace.ConnectorsSlot,
-	"tasks",
-	"activity",
-}
-
-var defaultHomeSide = []string{"tasks", "activity"}
-
-var defaultBlockFeature = map[string]string{
-	"deploy":            "projects",
-	"local":             "local",
-	"network":           "network",
-	"market-cn":         "market",
-	"market-crypto":     "market",
-	"market-hk":         "market",
-	"market-us":         "market",
-	"hot-rising":        "hot",
-	"practice-today":    "practice",
-	"codelab-reading":   "codelab",
-	"github-inbox":      "github",
-	"collect-review":    "collect",
-	"today-focus":       "schedule",
-	"assets-recent":     "assets",
-	"assets-overview":   "assets",
-	"books-reading":     "rss",
-	"highlights-review": "rss",
-}
+// defaultHomeCatalog aggregates DefaultSystemBlocks() and every builtin module's declarative
+// HomeBlocks() so neither main.go nor HomeModule.tsx needs a duplicated manual list.
+var (
+	defaultHomeCatalog = workspace.CollectHomeCatalog(
+		workspace.DefaultSystemBlocks(),
+		(*warnings.Module)(nil),
+		(*projects.Module)(nil),
+		(*deploy.Server)(nil),
+		(*localsvc.Module)(nil),
+		(*frpmod.Module)(nil),
+		(*schedule.Module)(nil),
+		(*notes.Module)(nil),
+		(*rss.Module)(nil),
+		(*booksmod.Module)(nil),
+		(*market.Module)(nil),
+		(*hot.Module)(nil),
+		(*practice.Module)(nil),
+		(*codelab.Module)(nil),
+		(*devtools.Module)(nil),
+		(*githubmod.Module)(nil),
+		(*collectmod.Module)(nil),
+		(*assetsmod.Module)(nil),
+	)
+	defaultHomeOrder    = defaultHomeCatalog.Order
+	defaultHomeSide     = defaultHomeCatalog.DefaultSide
+	defaultBlockFeature = defaultHomeCatalog.BlockFeature
+)
 
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-v" || os.Args[1] == "version") {
@@ -408,11 +381,8 @@ func main() {
 	}
 	work.AI = aiSvc
 	work.WeeklyNotes = notesMod
-	work.BlockFeature = defaultBlockFeature
+	work.AssembleHome(workspace.DefaultSystemBlocks(), warningsMod, booksMod)
 	featReg.OnChange = func(_ string, _ bool) { work.Invalidate() }
-	work.SetHomeOrder(defaultHomeOrder...)
-	work.SetDefaultSide(defaultHomeSide...)
-	work.SetLeadBlocks("getting-started")
 	work.PluginWidgets = func() []string { return append(pluginsMod.VisibleWidgets(), extConns.VisibleWidgets()...) }
 	work.PluginPages = func() []string { return append(pluginsMod.VisiblePages(), extConns.VisiblePages()...) }
 	work.StartWeeklyScheduler()
