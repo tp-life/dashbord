@@ -67,6 +67,8 @@ type Manifest struct {
 	MinHostVersion  string                 `json:"min_host_version,omitempty"`
 	HealthPath      string                 `json:"health_path,omitempty"`
 	APIPrefix       string                 `json:"api_prefix,omitempty"`
+	SettingsPath    string                 `json:"settings_path,omitempty"`
+	SettingsSchema  []plugins.SettingField `json:"settings_schema,omitempty"`
 	UI              UI                     `json:"ui"`
 	Contributes     plugins.Contributes    `json:"contributes"`
 	Permissions     []string               `json:"permissions"`
@@ -149,12 +151,13 @@ func (m *Manifest) Validate() error {
 		m.UI.BasePath = "/"
 	}
 	m.APIPrefix = strings.TrimRight(m.APIPrefix, "/")
-	for _, p := range []struct{ name, v string }{{"health_path", m.HealthPath}, {"api_prefix", m.APIPrefix}, {"ui.base_path", m.UI.BasePath}, {"ui.iframe_path", iframePathCheck(m.UI.IframePath)}} {
+	m.SettingsPath = strings.TrimSpace(m.SettingsPath)
+	for _, p := range []struct{ name, v string }{{"health_path", m.HealthPath}, {"api_prefix", m.APIPrefix}, {"settings_path", m.SettingsPath}, {"ui.base_path", m.UI.BasePath}, {"ui.iframe_path", iframePathCheck(m.UI.IframePath)}} {
 		if err := checkPath(p.name, p.v); err != nil {
 			return err
 		}
 	}
-	// Connectors keep their data upstream: the plugin KV permissions do not apply.
+	// Connectors keep their KV upstream; Tier 2 structured collections (`collections`) remain optional.
 	perms := []string{}
 	for _, p := range m.Permissions {
 		if p != plugins.PermStorage && p != plugins.PermStorageSecret {
@@ -165,13 +168,13 @@ func (m *Manifest) Validate() error {
 		ManifestVersion: m.ManifestVersion, ID: m.ID, Name: m.Name, Version: m.Version, Description: m.Description,
 		Author: m.Author, Homepage: m.Homepage, MinHostVersion: m.MinHostVersion,
 		Entry: m.UI.Entry, Style: m.UI.Style, Icon: m.UI.Icon, ShadowDOM: m.UI.ShadowDOM,
-		Permissions: perms, HostPermissions: m.HostPermissions, Contributes: m.Contributes,
+		Permissions: perms, HostPermissions: m.HostPermissions, SettingsSchema: m.SettingsSchema, Contributes: m.Contributes,
 	}
 	if err := pm.Validate(); err != nil {
 		return errors.New(strings.ReplaceAll(err.Error(), "插件", "连接器"))
 	}
 	m.ManifestVersion, m.ID, m.Name = pm.ManifestVersion, pm.ID, pm.Name
-	m.UI.Entry, m.Permissions, m.HostPermissions, m.Contributes = pm.Entry, pm.Permissions, pm.HostPermissions, pm.Contributes
+	m.UI.Entry, m.Permissions, m.HostPermissions, m.SettingsSchema, m.Contributes = pm.Entry, pm.Permissions, pm.HostPermissions, pm.SettingsSchema, pm.Contributes
 	if m.UI.Mode == "iframe" {
 		m.UI.Entry, m.UI.Style = "", ""
 	}
@@ -256,7 +259,7 @@ func (m *Manifest) PluginManifest() plugins.Manifest {
 		ManifestVersion: m.ManifestVersion, ID: m.ID, Name: m.Name, Version: m.Version, Description: m.Description,
 		Author: m.Author, Homepage: m.Homepage, MinHostVersion: m.MinHostVersion,
 		Entry: m.UI.Entry, Style: m.UI.Style, Icon: m.UI.Icon, ShadowDOM: m.UI.ShadowDOM,
-		Permissions: m.Permissions, HostPermissions: m.HostPermissions, Contributes: m.Contributes,
+		Permissions: m.Permissions, HostPermissions: m.HostPermissions, SettingsSchema: m.SettingsSchema, Contributes: m.Contributes,
 	}
 }
 

@@ -22,15 +22,32 @@ export interface NotifyOptions {
 }
 
 /** Tabs inside the global PanelSettingsModal. */
-export type PanelSettingsTab = 'general' | 'features' | 'sync' | 'desktop' | 'ai' | 'git' | 'ssh-keys' | 'cloudflare' | 'tokens' | ModuleSettingsTab
+export type PanelSettingsTab =
+  | 'general'
+  | 'features'
+  | 'sync'
+  | 'desktop'
+  | 'ai'
+  | 'git'
+  | 'ssh-keys'
+  | 'cloudflare'
+  | 'tokens'
+  | 'data-collections'
+  | ModuleSettingsTab
+  | ExtensionSettingsTab
 
 /** A module's own settings pane inside the settings center (see settings/modulePanes.tsx). */
 export type ModuleSettingsTab = `module:${string}`
 
 export const moduleSettingsTab = (id: string): ModuleSettingsTab => `module:${id}`
 
+/** An enabled plugin or dynamic external connector's converged settings pane inside Settings Center. */
+export type ExtensionSettingsTab = `ext:${string}`
+
+export const extensionSettingsTab = (id: string): ExtensionSettingsTab => `ext:${id}`
+
 /** Settings domains that broadcast in-window updates when saved inside PanelSettingsModal. */
-export type GlobalSettingsDomain = 'ai' | 'git' | 'ssh-keys' | 'cloudflare' | 'sudo' | 'panel' | 'tokens' | ModuleSettingsTab
+export type GlobalSettingsDomain = 'ai' | 'git' | 'ssh-keys' | 'cloudflare' | 'sudo' | 'panel' | 'tokens' | 'data-collections' | ModuleSettingsTab | ExtensionSettingsTab
 
 const SETTINGS_CHANGED_EVENT = 'dashbord:settings-changed'
 

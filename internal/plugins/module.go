@@ -21,6 +21,7 @@ import (
 	"dashbord/internal/events"
 	"dashbord/internal/httpx"
 	"dashbord/internal/module"
+	"dashbord/internal/moduledata"
 	"dashbord/internal/store"
 
 	"github.com/go-chi/chi/v5"
@@ -64,6 +65,7 @@ type Module struct {
 	Notes         NotesAPI
 	AI            AIService
 	Broker        *broker.Broker
+	Blobs         *moduledata.Module
 
 	// GitHubBase / GitHubTransport / FetchTransport are overridden by tests.
 	GitHubBase      string
@@ -883,6 +885,9 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	purge := r.URL.Query().Get("purge_data") == "true" || r.URL.Query().Get("purge_data") == "1"
 	m.cancelTasks(p.ID, "插件已卸载")
+	if purge {
+		_ = m.st.PurgeModuleRecords(p.ID)
+	}
 	if err := m.st.DeletePlugin(p.ID, purge); err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
@@ -964,7 +969,7 @@ func (m *Module) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		if !present || v == nil { // null leaves the saved value (e.g. an emptied number field)
 			continue
 		}
-		nv, err := coerceSetting(f, v)
+		nv, err := CoerceSetting(f, v)
 		if err != nil {
 			httpx.WriteErr(w, http.StatusBadRequest, err)
 			return
@@ -988,7 +993,8 @@ func (m *Module) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"schema": mf.SettingsSchema, "values": vals, "secrets_set": set})
 }
 
-func coerceSetting(f SettingField, v any) (any, error) {
+// CoerceSetting validates and normalizes one declarative setting value against its SettingField schema.
+func CoerceSetting(f SettingField, v any) (any, error) {
 	switch f.Type {
 	case "number":
 		n, ok := v.(float64)

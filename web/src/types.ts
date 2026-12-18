@@ -216,6 +216,7 @@ export interface SyncModules {
   tailscale: boolean
   frp?: boolean
   plugins: boolean
+  module_data?: boolean
   preferences: boolean
   warnings?: boolean
   hot?: boolean

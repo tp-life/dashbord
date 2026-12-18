@@ -726,6 +726,8 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/connectors/dynamic/{id}/trust", m.handleTrust)
 	r.Post("/connectors/dynamic/{id}/refresh", m.handleRefresh)
 	r.Put("/connectors/dynamic/{id}/permissions", m.handlePermissions)
+	r.Get("/connectors/dynamic/{id}/settings", m.handleGetSettings)
+	r.Put("/connectors/dynamic/{id}/settings", m.handleSaveSettings)
 	r.Post("/connectors/dynamic/{id}/service", m.handleService)
 	r.Get("/connectors/dynamic/{id}/runtime", m.handleRuntime)
 	r.Get("/connectors/dynamic/service-unit", m.handleServiceGenInfo)

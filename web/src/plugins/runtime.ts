@@ -4,7 +4,30 @@ import { hostConfirm, hostOpenPluginDrawer, hostToast } from '../shell/hostUI'
 import { shellBroker } from '../shell/broker'
 import { openLink } from '../shell/live'
 import { clearRuntime, getPluginsState, isConnector, pluginsSettled, SAFE_MODE, setPluginContext, subscribePlugins, updateRuntime, type MountFn } from './store'
-import type { CleanupFn, ConnectorChannel, ConnectorRuntimeInfo, ConnectorStatusInfo, DashbordPluginContext, DashbordPluginModule, FetchInit, FetchResult, NetFetchInit, PluginActionSlotContribution, PluginCapabilityCallOptions, PluginCardSlotContribution, PluginInfo, PluginMediaTrack, StorageChange } from './types'
+import type {
+  CleanupFn,
+  ConnectorChannel,
+  ConnectorRuntimeInfo,
+  ConnectorStatusInfo,
+  DashbordPluginContext,
+  DashbordPluginModule,
+  FetchInit,
+  FetchResult,
+  NetFetchInit,
+  PluginActionSlotContribution,
+  PluginBlobMeta,
+  PluginCapabilityCallOptions,
+  PluginCardSlotContribution,
+  PluginCollection,
+  PluginInfo,
+  PluginMediaTrack,
+  PluginRecord,
+  PluginRecordChangeEvent,
+  PluginRecordPatchOptions,
+  PluginRecordPutOptions,
+  PluginRecordQuery,
+  StorageChange,
+} from './types'
 
 /*
  * Plugin runtime (docs/plans/Dashbord 插件系统架构设计方案.md §6.1–6.4).
@@ -29,6 +52,7 @@ interface Active {
 
 const active = new Map<string, Active>()
 const storageListeners = new Map<string, Set<(ev: StorageChange) => void>>()
+const collectionListeners = new Map<string, Set<{ collection: string; cb: (ev: PluginRecordChangeEvent) => void }>>()
 const hostListeners = new Map<string, Set<{ type: string; cb: (p: unknown) => void }>>()
 const themeListeners = new Set<(t: 'light' | 'dark') => void>()
 
@@ -123,9 +147,6 @@ export function dispatchLive(m: PluginLiveMessage) {
     const pc = m.plugin || {}
     if (pc.origin && pc.origin === TAB_ID) return
     const ev: StorageChange = { keys: pc.keys || [], source: pc.source === 'sync' ? 'sync' : 'local' }
-    // A sync pull can disable or revoke storage for a plugin in the same batch that changed its
-    // data: wait for the refreshed plugin list (and the reconcile it triggers), then only notify
-    // plugins that are still enabled, active and allowed to read storage.
     void pluginsSettled().then(() => {
       const { plugins, runtime } = getPluginsState()
       const targets = pc.id ? [pc.id] : [...storageListeners.keys()]
@@ -137,6 +158,29 @@ export function dispatchLive(m: PluginLiveMessage) {
             cb(ev)
           } catch (e) {
             console.error(`[plugin ${id}] storage.onChange`, e)
+          }
+        })
+      }
+    })
+    return
+  }
+  if (m.type === 'module_data.changed') {
+    const pc = m.plugin || {}
+    if (pc.origin && pc.origin === TAB_ID) return
+    const keys = pc.keys || []
+    const src: 'local' | 'sync' = pc.source === 'sync' ? 'sync' : 'local'
+    void pluginsSettled().then(() => {
+      const { plugins, runtime } = getPluginsState()
+      const targets = pc.id ? [pc.id] : [...collectionListeners.keys()]
+      for (const id of targets) {
+        const p = plugins.find((x) => x.id === id)
+        if (!p?.enabled || runtime[id]?.status !== 'active' || !p.granted_perms.includes('collections')) continue
+        collectionListeners.get(id)?.forEach((sub) => {
+          if (keys.length > 0 && !keys.some((k) => k === sub.collection || k.startsWith(`${sub.collection}/`))) return
+          try {
+            sub.cb({ collection: sub.collection, keys, source: src })
+          } catch (e) {
+            console.error(`[plugin ${id}] db.collection(${sub.collection}).onChange`, e)
           }
         })
       }
@@ -500,6 +544,104 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
       onChange: (cb) => track(addTo(storageListeners, pid, cb)),
     },
 
+    db: {
+      collection: <T = Record<string, unknown>>(name: string): PluginCollection<T> => {
+        const col = encodeURIComponent(name)
+        return {
+          get: async (id: string) => {
+            const r = await host<{ exists: boolean; record: PluginRecord<T> | null }>(base, `/db/${col}/${encodeURIComponent(id)}`)
+            return r.exists ? r.record : null
+          },
+          put: async (id: string, data: T, opts?: PluginRecordPutOptions) =>
+            (
+              await host<{ record: PluginRecord<T> }>(
+                base,
+                `/db/${col}/${encodeURIComponent(id)}`,
+                json('PUT', {
+                  data,
+                  secrets: opts?.secrets,
+                  idx_str_1: opts?.idxStr1,
+                  idx_str_2: opts?.idxStr2,
+                  idx_num_1: opts?.idxNum1,
+                  search_text: opts?.searchText,
+                  local_only: !!opts?.localOnly,
+                }),
+              )
+            ).record,
+          patch: async (id: string, partial: Partial<T>, opts?: PluginRecordPatchOptions) =>
+            (
+              await host<{ record: PluginRecord<T> }>(
+                base,
+                `/db/${col}/${encodeURIComponent(id)}`,
+                json('PATCH', {
+                  patch: partial,
+                  secrets: opts?.secrets,
+                  clear_secrets: opts?.clearSecrets,
+                  idx_str_1: opts?.idxStr1,
+                  idx_str_2: opts?.idxStr2,
+                  idx_num_1: opts?.idxNum1,
+                  search_text: opts?.searchText,
+                }),
+              )
+            ).record,
+          delete: async (id: string) =>
+            (await host<{ deleted: boolean }>(base, `/db/${col}/${encodeURIComponent(id)}`, json('DELETE'))).deleted,
+          query: async (filter?: PluginRecordQuery) => {
+            const qs = new URLSearchParams()
+            if (filter?.idxStr1) qs.set('idx_str_1', filter.idxStr1)
+            if (filter?.idxStr2) qs.set('idx_str_2', filter.idxStr2)
+            if (filter?.num1Min !== undefined) qs.set('num_1_min', String(filter.num1Min))
+            if (filter?.num1Max !== undefined) qs.set('num_1_max', String(filter.num1Max))
+            if (filter?.q) qs.set('q', filter.q)
+            if (filter?.orderBy) qs.set('order_by', filter.orderBy)
+            if (filter?.limit !== undefined) qs.set('limit', String(filter.limit))
+            if (filter?.offset !== undefined) qs.set('offset', String(filter.offset))
+            const qStr = qs.toString()
+            return host<{ items: PluginRecord<T>[]; total: number }>(base, `/db/${col}${qStr ? `?${qStr}` : ''}`)
+          },
+          onChange: (cb: (ev: PluginRecordChangeEvent) => void) =>
+            track(addTo(collectionListeners, pid, { collection: name, cb })),
+        }
+      },
+    },
+
+    blobs: {
+      put: async (data: Blob | ArrayBuffer | Uint8Array | string, opts?: { mime?: string; sync?: boolean }): Promise<PluginBlobMeta> => {
+        const mime = opts?.mime || (data instanceof Blob && data.type ? data.type : 'application/octet-stream')
+        const syncParam = opts?.sync === false ? '0' : '1'
+        const body: BodyInit = typeof data === 'string' || data instanceof Blob ? data : (data as unknown as BodyInit)
+        const res = await fetch(`${base}/blobs?sync=${syncParam}`, {
+          method: 'POST',
+          headers: { 'X-Dashbord-Tab': TAB_ID, 'Content-Type': mime },
+          body,
+          credentials: 'same-origin',
+        })
+        const parsed = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(parsed?.error || `HTTP ${res.status}`)
+        return parsed.blob as PluginBlobMeta
+      },
+      get: async (sha256: string): Promise<Response> => {
+        const res = await fetch(`${base}/blobs/${encodeURIComponent(sha256)}`, {
+          headers: { 'X-Dashbord-Tab': TAB_ID },
+          credentials: 'same-origin',
+        })
+        if (!res.ok) throw new Error(`Blob HTTP ${res.status}`)
+        return res
+      },
+      url: (sha256: string): string => `${base}/blobs/${encodeURIComponent(sha256)}`,
+      has: async (sha256: string, opts?: { checkRemote?: boolean }): Promise<boolean> => {
+        const res = await fetch(`${base}/blobs/${encodeURIComponent(sha256)}${opts?.checkRemote ? '?remote=1' : ''}`, {
+          method: 'HEAD',
+          headers: { 'X-Dashbord-Tab': TAB_ID },
+          credentials: 'same-origin',
+        })
+        return res.ok
+      },
+      delete: async (sha256: string): Promise<void> => {
+        await host(base, `/blobs/${encodeURIComponent(sha256)}`, json('DELETE'))
+      },
+    },
+
     net: {
       fetch: (input, init) => netFetch(base, input, init),
     },
@@ -563,9 +705,8 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
     }
   }
   if (conn) {
-    // External connectors keep their data and configuration in the external program: no host KV,
-    // no declarative settings, no projected calendar items. storage is an in-memory
-    // stand-in so code shared with a plugin build does not crash; it warns once.
+    // External connectors keep their KV in the external program: storage is an in-memory stand-in
+    // so code shared with a plugin build does not crash; declarative settings proxy via settings_path.
     let warned = false
     const warn = () => {
       if (!warned) console.warn(`[connector ${pid}] ctx.storage 仅在内存中保存（外部连接器的数据应保存在外部程序里）`)
@@ -578,7 +719,12 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
       keys: async () => [...memStore.keys()],
       onChange: () => () => {},
     }
-    ctx.getSettings = async <T,>() => ({}) as T
+    ctx.getSettings = async <T,>() => {
+      if (p.connector?.settings_path && (p.manifest?.settings_schema?.length || 0) > 0) {
+        return (await api<{ values: T }>(`/api/connectors/dynamic/${encodeURIComponent(pid)}/settings`)).values
+      }
+      return ({}) as T
+    }
     ctx.schedule = { ...ctx.schedule, upsertExternalItem: unsupported('日程外部项'), deleteExternalItem: unsupported('日程外部项') }
     ctx.connector = makeConnectorChannel(pid, track)
   }
@@ -614,6 +760,7 @@ async function deactivate(id: string) {
   })
   a.disposers.clear()
   storageListeners.delete(id)
+  collectionListeners.delete(id)
   hostListeners.delete(id)
   setPluginContext(id, null)
   document.head.querySelectorAll<HTMLLinkElement>('link[data-plugin-id]').forEach((l) => l.dataset.pluginId === id && l.remove())

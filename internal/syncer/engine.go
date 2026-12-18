@@ -1784,6 +1784,8 @@ func (e *Engine) emitModuleChanged(mod string) {
 		// fires ctx.storage.onChange({source: 'sync'}) for every running plugin.
 		e.Events.Publish(events.Event{Type: events.TypePluginsChanged, Source: e.ID(), Summary: "同步更新前端插件", Data: events.PluginChange{Source: "sync"}})
 		e.Events.Publish(events.Event{Type: events.TypePluginsKVChanged, Source: e.ID(), Summary: "同步更新插件数据", Data: events.PluginChange{Source: "sync"}})
+	case store.SyncModModuleData:
+		e.Events.Publish(events.Event{Type: events.TypeModuleDataChanged, Source: e.ID(), Summary: "同步更新结构化模块数据底座", Data: events.PluginChange{Source: "sync"}})
 	case store.SyncModWarnings:
 		e.Events.Publish(events.Event{Type: events.TypeWarningsChanged, Source: e.ID(), Summary: "同步更新自我警示"})
 	case store.SyncModHot:
@@ -1835,7 +1837,7 @@ func (e *Engine) ModuleBlobChannel(ctx context.Context, module string) (Backend,
 		return nil, nil, errors.New("多端同步未启用")
 	}
 	if !cfg.Modules.Enabled(module) {
-		name := map[string]string{store.SyncModCollect: "收藏", store.SyncModBooks: "书架"}[module]
+		name := map[string]string{store.SyncModCollect: "收藏", store.SyncModBooks: "书架", store.SyncModModuleData: "结构化模块数据底座"}[module]
 		if name == "" {
 			name = module
 		}

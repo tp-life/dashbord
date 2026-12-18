@@ -23,7 +23,7 @@ import type { DynamicConnectorInfo, PluginInfo } from './types'
  * registers plugin ⌘K commands and keeps the hash parser in step with the known plugin pages.
  */
 export function PluginRuntimeBridge() {
-  const { notify, module, openConnectors } = useShell()
+  const { notify, module, openConnectors, openPanelSettings } = useShell()
   const state = usePlugins()
   useEffect(() => {
     void Promise.all([refreshPlugins(), refreshConnectors()]).then(startPluginRuntime)
@@ -65,6 +65,7 @@ export function PluginRuntimeBridge() {
       { id: 'plugins:manage', category: '插件', title: '管理前端插件（扩展中心）', sub: '安装、启用、权限与设置', icon: Puzzle, module, run: () => openConnectors('plugins') },
       { id: 'connectors:add', category: '扩展', title: '添加外部连接器', sub: '接入自带界面的外部程序', icon: Plug, module, run: () => openConnectors('connector:new') },
       { id: 'plugins:bus', category: '扩展', title: '模块能力与插槽总线拓扑', sub: '查看跨模块开放能力、插槽注入与 Manifest v2 懒激活状态', icon: Puzzle, module, run: () => openConnectors('bus') },
+      { id: 'settings:module-data', category: '设置', title: '结构化模块数据底座（Tier 2）', sub: '查看字段级 HLC 多端同步集合配额与记录浏览器', icon: Puzzle, module, run: () => openPanelSettings('data-collections') },
     ]
     if (state.plugins.some((p) => p.enabled && p.manifest.contributes?.right_dock)) {
       out.push(

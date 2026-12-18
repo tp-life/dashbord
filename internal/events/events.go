@@ -83,8 +83,12 @@ const (
 	// from another tab or from sync). plugin.notify and plugin.activity go to the activity feed.
 	TypePluginsChanged   = "plugins.changed"
 	TypePluginsKVChanged = "plugins.kv_changed"
-	TypePluginNotify     = "plugin.notify"
-	TypePluginActivity   = "plugin.activity"
+	// TypeModuleDataChanged is live-only: Tier 2 structured collections (`module_records`) changed
+	// locally or from sync. Data is a PluginChange whose ID is the owning module/plugin ID ("" = all)
+	// and Keys lists "<collection>" or "<collection>/<recordId>".
+	TypeModuleDataChanged = "module_data.changed"
+	TypePluginNotify      = "plugin.notify"
+	TypePluginActivity    = "plugin.activity"
 
 	// TypeConnectorsChanged is live-only: the dynamic external connector list, a connector's local
 	// state or its cached manifest changed (locally or from sync). Data is a PluginChange whose ID is

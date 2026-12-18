@@ -62,7 +62,7 @@ var reservedIDs = map[string]bool{
 	"rss": true, "market": true, "proxyd": true, "tailscale": true, "plugins": true, "extensions": true,
 	"settings": true, "connectors": true, "preview": true, "install": true, "dev": true, "api": true,
 	"plugin-host": true, "sync": true, "workspace": true, "ai": true, "activity": true, "frp": true,
-	"broker": true,
+	"broker": true, "module-data": true,
 }
 
 var (

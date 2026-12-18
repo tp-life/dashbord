@@ -63,6 +63,17 @@ func (m *Module) MountConnectorHost(r chi.Router, resolve ConnectorHostResolver)
 
 	r.Post("/ai/complete", need(m.hostAI, PermAIInvoke))
 
+	r.Get("/db/{collection}", need(m.hostDBQuery, PermCollections))
+	r.Get("/db/{collection}/{recordId}", need(m.hostDBGet, PermCollections))
+	r.Put("/db/{collection}/{recordId}", need(m.hostDBPut, PermCollections))
+	r.Patch("/db/{collection}/{recordId}", need(m.hostDBPatch, PermCollections))
+	r.Delete("/db/{collection}/{recordId}", need(m.hostDBDelete, PermCollections))
+
+	r.Post("/blobs", need(m.hostBlobPut, PermCollections))
+	r.Get("/blobs/{sha}", need(m.hostBlobGet, PermCollections))
+	r.Head("/blobs/{sha}", need(m.hostBlobHead, PermCollections))
+	r.Delete("/blobs/{sha}", need(m.hostBlobDelete, PermCollections))
+
 	r.Get("/capabilities", m.hostCapabilitiesList)
 	r.Post("/capabilities/call", m.hostConnectorCapabilityCall)
 }

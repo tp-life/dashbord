@@ -257,6 +257,96 @@ export interface PluginSlotsApi {
   contributeCard<TPayload = Record<string, unknown>>(item: PluginCardSlotContribution<TPayload>): CleanupFn
 }
 
+// ---------------- Tier 2 Structured Synced Collections & Blobs (ctx.db & ctx.blobs) ----------------
+
+export interface PluginRecord<T = Record<string, unknown>> {
+  id: string
+  module_id: string
+  collection: string
+  data: T
+  secrets?: Record<string, string>
+  secrets_set?: string[]
+  idx_str_1?: string
+  idx_str_2?: string
+  idx_num_1?: number
+  search_text?: string
+  local_only?: boolean
+  field_hlcs?: Record<string, string>
+  created_at: string
+  updated_at: string
+}
+
+export interface PluginRecordPutOptions {
+  secrets?: Record<string, string>
+  idxStr1?: string
+  idxStr2?: string
+  idxNum1?: number
+  searchText?: string
+  localOnly?: boolean
+}
+
+export interface PluginRecordPatchOptions {
+  secrets?: Record<string, string>
+  clearSecrets?: string[]
+  idxStr1?: string
+  idxStr2?: string
+  idxNum1?: number
+  searchText?: string
+}
+
+export interface PluginRecordQuery {
+  idxStr1?: string
+  idxStr2?: string
+  num1Min?: number
+  num1Max?: number
+  q?: string
+  orderBy?: 'updated_desc' | 'updated_asc' | 'created_desc' | 'num1_desc' | 'num1_asc' | 'id_asc'
+  limit?: number
+  offset?: number
+}
+
+export interface PluginRecordChangeEvent {
+  collection: string
+  keys: string[]
+  source: 'local' | 'sync'
+}
+
+export interface PluginCollection<T = Record<string, unknown>> {
+  get(id: string): Promise<PluginRecord<T> | null>
+  put(id: string, data: T, opts?: PluginRecordPutOptions): Promise<PluginRecord<T>>
+  patch(id: string, partial: Partial<T>, opts?: PluginRecordPatchOptions): Promise<PluginRecord<T>>
+  delete(id: string): Promise<boolean>
+  query(filter?: PluginRecordQuery): Promise<{ items: PluginRecord<T>[]; total: number }>
+  onChange(cb: (ev: PluginRecordChangeEvent) => void): CleanupFn
+}
+
+export interface PluginDBApi {
+  /** Opens a Tier 2 multi-device field-level HLC synced collection (requires `"collections"` permission). */
+  collection<T = Record<string, unknown>>(name: string): PluginCollection<T>
+}
+
+export interface PluginBlobMeta {
+  sha256: string
+  module_id: string
+  size: number
+  mime: string
+  synced: boolean
+  created_at: string
+}
+
+export interface PluginBlobsApi {
+  /** Stores a content-addressed blob locally (and encrypted to R2 when sync is active), returning its SHA-256 metadata. */
+  put(data: Blob | ArrayBuffer | Uint8Array | string, opts?: { mime?: string; sync?: boolean }): Promise<PluginBlobMeta>
+  /** Fetches a content-addressed blob (auto-pulling from encrypted R2 on cache miss). */
+  get(sha256: string): Promise<Response>
+  /** Returns a same-origin URL for `<img src>` / `<audio src>` inside the panel. */
+  url(sha256: string): string
+  /** Checks whether `sha256` exists locally (or on remote sync bucket when `checkRemote` is true). */
+  has(sha256: string, opts?: { checkRemote?: boolean }): Promise<boolean>
+  /** Deletes the local cached copy of `sha256`. */
+  delete(sha256: string): Promise<void>
+}
+
 /** Health of a dynamic external connector's upstream program. */
 export interface ConnectorStatusInfo {
   state: 'ok' | 'error' | 'unknown' | 'disabled'
@@ -341,7 +431,7 @@ export interface DashbordPluginContext {
   // Declarative settings (manifest settings_schema), secrets included
   getSettings<T = Record<string, unknown>>(): Promise<T>
 
-  // Isolated KV storage
+  // Isolated KV storage (Tier 1)
   storage: {
     get<T = unknown>(key: string): Promise<T | null>
     set(key: string, value: unknown, opts?: { secret?: boolean; localOnly?: boolean }): Promise<void>
@@ -350,6 +440,10 @@ export interface DashbordPluginContext {
     /** Changes from other tabs of this browser or pulled by multi-device sync. */
     onChange(cb: (ev: StorageChange) => void): CleanupFn
   }
+
+  // Tier 2 structured multi-device field-level HLC collections & content-addressed encrypted blobs
+  db: PluginDBApi
+  blobs: PluginBlobsApi
 
   // Host infrastructure
   /** Buffered cross-origin request through the host (JSON-wrapped result; response ≤ 10 MB). Prefer `net.fetch`. */

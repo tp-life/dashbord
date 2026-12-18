@@ -33,6 +33,7 @@ import (
 	"dashbord/internal/integrations"
 	"dashbord/internal/integrations/proxyd"
 	"dashbord/internal/integrations/tailscale"
+	"dashbord/internal/moduledata"
 	assetsmod "dashbord/internal/modules/assets"
 	booksmod "dashbord/internal/modules/books"
 	"dashbord/internal/modules/codelab"
@@ -341,6 +342,7 @@ func main() {
 		}, nil
 	}
 	// Frontend JS plugins: package hosting, permissions and the plugin host API.
+	modData := moduledata.New(st, cfg.DataDir, syncMod, bus)
 	pluginsMod := plugins.New(st, filepath.Join(cfg.DataDir, "plugins"))
 	pluginsMod.HostVersion = version
 	pluginsMod.Events = bus
@@ -348,6 +350,7 @@ func main() {
 	pluginsMod.Notes = notesMod
 	pluginsMod.AI = aiSvc
 	pluginsMod.Broker = capBroker
+	pluginsMod.Blobs = modData
 	pluginsMod.Start()
 
 	// Dynamic external connectors: programs that serve their own ESM UI.
@@ -424,6 +427,7 @@ func main() {
 	syncMod.Register(syncadapters.NewFrpAdapter(st))
 	syncMod.Register(syncadapters.NewPreferencesAdapter(st))
 	syncMod.Register(syncadapters.NewPluginsAdapter(st))
+	syncMod.Register(syncadapters.NewModuleDataAdapter(st))
 	syncMod.Register(syncadapters.NewWarningsAdapter(st))
 	syncMod.Register(syncadapters.NewHotAdapter(st))
 	syncMod.Register(syncadapters.NewPracticeAdapter(st))
@@ -439,6 +443,7 @@ func main() {
 	srv := core.New(st,
 		featReg,
 		capBroker,
+		modData,
 		warningsMod,
 		projectsMod,
 		deployMod,

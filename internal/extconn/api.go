@@ -1,10 +1,12 @@
 package extconn
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -45,11 +47,12 @@ type View struct {
 
 	// Manifest is the cached manifest in plugin shape (for the shared UI runtime); nil until it
 	// was fetched on this device.
-	Manifest  *plugins.Manifest      `json:"manifest"`
-	Version   string                 `json:"version,omitempty"`
-	Services  []connector.ServiceRef `json:"services,omitempty"`
-	UINonce   int64                  `json:"ui_nonce"`
-	AssetBase string                 `json:"asset_base"`
+	Manifest     *plugins.Manifest      `json:"manifest"`
+	Version      string                 `json:"version,omitempty"`
+	SettingsPath string                 `json:"settings_path,omitempty"`
+	Services     []connector.ServiceRef `json:"services,omitempty"`
+	UINonce      int64                  `json:"ui_nonce"`
+	AssetBase    string                 `json:"asset_base"`
 	// UIMode is esm or iframe (from the manifest); an iframe page is opened through
 	// POST /connectors/dynamic/{id}/embed. IframeEmbeddable is false when the program did not
 	// declare iframe_base_path_aware: it can then only be opened directly at its own address.
@@ -123,6 +126,7 @@ func (m *Module) view(e entry) View {
 		pm := e.mf.PluginManifest()
 		v.Manifest = &pm
 		v.Version = e.mf.Version
+		v.SettingsPath = e.mf.SettingsPath
 		v.Services = e.mf.Services
 		v.UIMode, v.IframePath = e.mf.UI.Mode, e.mf.UI.IframePath
 		v.IframeEmbeddable = e.mf.UI.Mode == "iframe" && e.mf.UI.IframeBasePathAware
@@ -896,4 +900,169 @@ func (m *Module) handleService(w http.ResponseWriter, r *http.Request) {
 		}(e.c.ID)
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runtime": m.runtimeOf(r.Context(), *e)})
+}
+
+// ---------------------------------------------------------------- declarative upstream settings (Plan §6.4)
+
+func maskConnectorSettings(schema []plugins.SettingField, raw map[string]any) (map[string]any, []string) {
+	vals := map[string]any{}
+	secretsSet := []string{}
+	for _, f := range schema {
+		vals[f.Key] = f.Default
+		v, ok := raw[f.Key]
+		if !ok || v == nil {
+			if f.Type == "secret" {
+				vals[f.Key] = ""
+			}
+			continue
+		}
+		if f.Type == "secret" {
+			switch sv := v.(type) {
+			case string:
+				if sv != "" {
+					secretsSet = append(secretsSet, f.Key)
+				}
+			case bool:
+				if sv {
+					secretsSet = append(secretsSet, f.Key)
+				}
+			}
+			vals[f.Key] = ""
+			continue
+		}
+		vals[f.Key] = v
+	}
+	return vals, secretsSet
+}
+
+func unwrapUpstreamValues(body []byte) (map[string]any, error) {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return map[string]any{}, nil
+	}
+	var top map[string]any
+	if err := json.Unmarshal(body, &top); err != nil {
+		return nil, fmt.Errorf("上游设置接口返回的不是合法 JSON：%w", err)
+	}
+	if nested, ok := top["values"].(map[string]any); ok {
+		return nested, nil
+	}
+	return top, nil
+}
+
+func (m *Module) fetchUpstreamSettings(ctx context.Context, e entry) (map[string]any, error) {
+	target := strings.TrimRight(e.effectiveURL(), "/") + e.mf.SettingsPath
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	authorize(req, e.c)
+	resp, err := m.client(15 * time.Second).Do(req)
+	if err != nil {
+		return nil, translateErr(e.effectiveURL(), err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, translateErr(e.effectiveURL(), err)
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("读取上游设置失败（HTTP %d）", resp.StatusCode)
+	}
+	return unwrapUpstreamValues(raw)
+}
+
+func (m *Module) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	e := m.activeEntry(w, chi.URLParam(r, "id"))
+	if e == nil {
+		return
+	}
+	if e.mf == nil || len(e.mf.SettingsSchema) == 0 {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"schema": []plugins.SettingField{}, "values": map[string]any{}, "secrets_set": []string{}})
+		return
+	}
+	if e.mf.SettingsPath == "" {
+		vals, set := maskConnectorSettings(e.mf.SettingsSchema, map[string]any{})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"schema": e.mf.SettingsSchema, "values": vals, "secrets_set": set, "readonly": true})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	upstreamVals, err := m.fetchUpstreamSettings(ctx, *e)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	vals, set := maskConnectorSettings(e.mf.SettingsSchema, upstreamVals)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"schema": e.mf.SettingsSchema, "values": vals, "secrets_set": set})
+}
+
+func (m *Module) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
+	e := m.activeEntry(w, chi.URLParam(r, "id"))
+	if e == nil {
+		return
+	}
+	if e.mf == nil || len(e.mf.SettingsSchema) == 0 || e.mf.SettingsPath == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("该外部连接器未声明可写入的 settings_path / settings_schema"))
+		return
+	}
+	var in struct {
+		Values map[string]any `json:"values"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	payload := map[string]any{}
+	for _, f := range e.mf.SettingsSchema {
+		v, present := in.Values[f.Key]
+		if !present || v == nil {
+			continue
+		}
+		nv, err := plugins.CoerceSetting(f, v)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if f.Type == "secret" {
+			if s, _ := nv.(string); s == "" {
+				continue // empty secret keeps upstream saved credential
+			}
+		}
+		payload[f.Key] = nv
+	}
+
+	bodyBytes, _ := json.Marshal(payload)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	target := strings.TrimRight(e.effectiveURL(), "/") + e.mf.SettingsPath
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, bytes.NewReader(bodyBytes))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	authorize(req, e.c)
+	resp, err := m.client(15 * time.Second).Do(req)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, translateErr(e.effectiveURL(), err))
+		return
+	}
+	rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("保存上游设置失败（HTTP %d）", resp.StatusCode))
+		return
+	}
+
+	upstreamVals, err := unwrapUpstreamValues(rawResp)
+	if err != nil || len(upstreamVals) == 0 {
+		if fetched, ferr := m.fetchUpstreamSettings(ctx, *e); ferr == nil {
+			upstreamVals = fetched
+		} else {
+			upstreamVals = payload
+		}
+	}
+	vals, set := maskConnectorSettings(e.mf.SettingsSchema, upstreamVals)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"schema": e.mf.SettingsSchema, "values": vals, "secrets_set": set})
 }
