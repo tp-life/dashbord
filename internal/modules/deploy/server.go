@@ -42,6 +42,27 @@ type Server struct {
 	inspectMu      sync.Mutex
 	inspectEnabled bool
 	inspectCancel  context.CancelFunc
+
+	sftpPoolMu sync.Mutex
+	sftpPool   *sshkit.SFTPPool
+}
+
+func (s *Server) ensureSFTPPool() *sshkit.SFTPPool {
+	s.sftpPoolMu.Lock()
+	defer s.sftpPoolMu.Unlock()
+	if s.sftpPool == nil {
+		s.sftpPool = sshkit.NewSFTPPool(0)
+	}
+	return s.sftpPool
+}
+
+func (s *Server) invalidateHostSFTP(hostID string) {
+	s.sftpPoolMu.Lock()
+	pool := s.sftpPool
+	s.sftpPoolMu.Unlock()
+	if pool != nil {
+		pool.Invalidate(hostID)
+	}
 }
 
 func (s *Server) effectiveLocalGuard() func() error {
@@ -115,9 +136,15 @@ func (s *Server) Stop() {
 	s.inspectMu.Unlock()
 }
 
-// Close implements module.Module: stops the periodic auto-inspection loop.
+// Close implements module.Module: stops the periodic auto-inspection loop and drains pooled SFTP sessions.
 func (s *Server) Close() error {
 	s.Stop()
+	s.sftpPoolMu.Lock()
+	pool := s.sftpPool
+	s.sftpPoolMu.Unlock()
+	if pool != nil {
+		pool.CloseAll()
+	}
 	return nil
 }
 
@@ -133,6 +160,7 @@ func NewServer(st *store.Store, dep *deployer.Engine) *Server {
 		InitTasks:      tasks.NewInitManager(st),
 		DeployTasks:    tasks.NewDeployManager(st, dep),
 		inspectEnabled: true,
+		sftpPool:       sshkit.NewSFTPPool(0),
 	}
 }
 
@@ -242,6 +270,10 @@ func (s *Server) Mount(r chi.Router) {
 		r.Post("/deployments/{id}/control", s.handleControlDeployment)
 		r.Get("/deployments/{id}/releases", s.handleListReleases)
 		r.Get("/deployments/{id}/remote-releases", s.handleListRemoteReleases)
+		r.Get("/deployments/{id}/shared-status", s.handleDeploymentSharedStatus)
+		r.Get("/deployments/{id}/shared-diff", s.handleDeploymentSharedDiff)
+		r.Put("/deployments/{id}/shared-file", s.handleWriteDeploymentSharedFile)
+		r.Post("/deployments/{id}/shared-action", s.handleDeploymentSharedAction)
 		r.Post("/deployments/{id}/caddy/preview", s.handleCaddyPreview)
 		r.Post("/deployments/{id}/caddy/apply", s.handleCaddyApply)
 		r.Get("/deployments/{id}/ws/deploy", s.handleWSDeploy)
@@ -408,6 +440,7 @@ func (s *Server) handleUpdateHost(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	s.invalidateHostSFTP(id)
 	writeJSON(w, http.StatusOK, h)
 }
 
@@ -417,6 +450,7 @@ func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	s.invalidateHostSFTP(id)
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
@@ -989,14 +1023,17 @@ func (s *Server) handleCaddyApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		CaddyEnabled bool              `json:"caddy_enabled"`
+		CaddyEnabled *bool             `json:"caddy_enabled"`
 		CaddyConfig  store.CaddyConfig `json:"caddy_config"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	dep.CaddyEnabled = body.CaddyEnabled
+	dep.CaddyEnabled = true
+	if body.CaddyEnabled != nil {
+		dep.CaddyEnabled = *body.CaddyEnabled
+	}
 	dep.CaddyConfig = body.CaddyConfig
 	// Hash once up front so the snippet applied on target is byte-identical to what gets saved.
 	if err := store.HashBasicAuthPass(&dep.CaddyConfig); err != nil {

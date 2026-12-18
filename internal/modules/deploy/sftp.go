@@ -23,8 +23,12 @@ import (
 
 const (
 	sftpMaxReadBytes   = 2 * 1024 * 1024 // 2 MB text editor limit
-	sftpMaxUploadBytes = 128 << 20       // 128 MB upload cap
+	sftpMaxUploadBytes = 512 << 20       // 512 MB streaming upload cap
 )
+
+type sftpOnlyReader struct {
+	io.Reader
+}
 
 // SFTPEntry describes one directory item returned by /sftp/list.
 type SFTPEntry struct {
@@ -126,7 +130,6 @@ func IsLikelyBinary(data []byte) bool {
 		sample = sample[:8192]
 		truncated = true
 	}
-	// If we sliced mid-UTF-8 rune at the 8 KiB boundary, trim up to 3 trailing continuation bytes.
 	if truncated {
 		for i := 0; i < 3 && len(sample) > 0 && !utf8.Valid(sample); i++ {
 			sample = sample[:len(sample)-1]
@@ -147,37 +150,23 @@ func IsLikelyBinary(data []byte) bool {
 	return float64(controlCount)/float64(len(sample)) > 0.10
 }
 
-func (s *Server) dialSFTP(ctx context.Context, hostID string) (*sshkit.Client, *sftp.Client, string, error) {
+func (s *Server) dialSFTP(ctx context.Context, hostID string) (*sshkit.Client, *sftp.Client, string, func(), error) {
 	host, err := s.Store.GetHost(hostID)
 	if err != nil {
-		return nil, nil, "", errors.New("未找到目标机器")
+		return nil, nil, "", nil, errors.New("未找到目标机器")
 	}
-	client, err := sshkit.DialContext(ctx, host, 15*time.Second)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	sc, err := client.NewSFTPClient()
-	if err != nil {
-		_ = client.Close()
-		return nil, nil, "", err
-	}
-	home, err := sc.Getwd()
-	if err != nil || strings.TrimSpace(home) == "" {
-		home = "/"
-	}
-	return client, sc, path.Clean(home), nil
+	return s.ensureSFTPPool().Acquire(ctx, host)
 }
 
 // GET /api/hosts/{id}/sftp/list?path=
 func (s *Server) handleSFTPList(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "id")
-	client, sc, home, err := s.dialSFTP(r.Context(), hostID)
+	_, sc, home, release, err := s.dialSFTP(r.Context(), hostID)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	defer client.Close()
-	defer sc.Close()
+	defer release()
 
 	dir, err := ResolveSFTPPath(r.URL.Query().Get("path"), home)
 	if err != nil {
@@ -246,13 +235,12 @@ func (s *Server) handleSFTPDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("缺少文件路径"))
 		return
 	}
-	client, sc, home, err := s.dialSFTP(r.Context(), hostID)
+	_, sc, home, release, err := s.dialSFTP(r.Context(), hostID)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	defer client.Close()
-	defer sc.Close()
+	defer release()
 
 	target, err := ResolveSFTPPath(rawPath, home)
 	if err != nil {
@@ -282,7 +270,8 @@ func (s *Server) handleSFTPDownload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", fmt.Sprintf("%d", st.Size()))
 	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, f)
+	// f.WriteTo leverages pkg/sftp's concurrent read workers when UseConcurrentReads(true) is enabled.
+	_, _ = io.CopyBuffer(w, f, make([]byte, 256*1024))
 }
 
 // GET /api/hosts/{id}/sftp/read?path=
@@ -293,13 +282,12 @@ func (s *Server) handleSFTPRead(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("缺少文件路径"))
 		return
 	}
-	client, sc, home, err := s.dialSFTP(r.Context(), hostID)
+	_, sc, home, release, err := s.dialSFTP(r.Context(), hostID)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	defer client.Close()
-	defer sc.Close()
+	defer release()
 
 	target, err := ResolveSFTPPath(rawPath, home)
 	if err != nil {
@@ -313,7 +301,6 @@ func (s *Server) handleSFTPRead(w http.ResponseWriter, r *http.Request) {
 	}
 	if st.IsDir() {
 		writeErr(w, http.StatusBadRequest, errors.New("不能以文本方式打开目录"))
-		return
 	}
 	if st.Size() > sftpMaxReadBytes {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("文件过大（%.2f MB），在线文本查看/编辑上限为 2 MB，请使用下载", float64(st.Size())/(1024*1024)))
@@ -372,13 +359,12 @@ func (s *Server) handleSFTPWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client, sc, home, err := s.dialSFTP(r.Context(), hostID)
+	_, sc, home, release, err := s.dialSFTP(r.Context(), hostID)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	defer client.Close()
-	defer sc.Close()
+	defer release()
 
 	target, err := ResolveSFTPPath(body.Path, home)
 	if err != nil {
@@ -417,7 +403,6 @@ func (s *Server) handleSFTPWrite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := []byte(body.Content)
-	// Write via temp file in the same directory so readers never see partial writes, setting origMode before writing bytes.
 	tmp := target + fmt.Sprintf(".dashbord-tmp-%d", time.Now().UnixNano())
 	if f, err := sc.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC); err == nil {
 		_ = sc.Chmod(tmp, origMode)
@@ -434,14 +419,12 @@ func (s *Server) handleSFTPWrite(w http.ResponseWriter, r *http.Request) {
 		}
 		if rErr := sc.PosixRename(tmp, target); rErr != nil {
 			_ = sc.Remove(tmp)
-			// Fallback to direct truncate write (e.g. directory has no write permission, only file is writable).
 			if err := writeDirectSFTP(sc, target, data, origMode, existed); err != nil {
 				writeErr(w, http.StatusBadRequest, fmt.Errorf("保存文件失败: %w", err))
 				return
 			}
 		}
 	} else {
-		// Directory might not be writable even if file is writable; try direct write.
 		if err := writeDirectSFTP(sc, target, data, origMode, existed); err != nil {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("保存文件失败: %w", err))
 			return
@@ -476,88 +459,130 @@ func writeDirectSFTP(sc *sftp.Client, target string, data []byte, mode os.FileMo
 }
 
 // POST /api/hosts/{id}/sftp/upload
+// Streams multipart parts end-to-end without buffering the whole payload onto local disk first,
+// using SSH stdin streaming (with automatic fallback to 64-way concurrent pipelined SFTP).
 func (s *Server) handleSFTPUpload(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "id")
 	r.Body = http.MaxBytesReader(w, r.Body, sftpMaxUploadBytes)
-	if err := r.ParseMultipartForm(16 << 20); err != nil {
+
+	mr, err := r.MultipartReader()
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("解析上传表单失败: %w", err))
 		return
 	}
-	defer func() {
-		if r.MultipartForm != nil {
-			_ = r.MultipartForm.RemoveAll()
-		}
-	}()
 
-	rawDir := strings.TrimSpace(r.FormValue("path"))
-	if rawDir == "" {
-		rawDir = strings.TrimSpace(r.URL.Query().Get("path"))
-	}
-
-	files := r.MultipartForm.File["file"]
-	if len(files) == 0 {
-		writeErr(w, http.StatusBadRequest, errors.New("未选择上传文件"))
-		return
-	}
-
-	client, sc, home, err := s.dialSFTP(r.Context(), hostID)
+	client, sc, home, release, err := s.dialSFTP(r.Context(), hostID)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	defer client.Close()
-	defer sc.Close()
+	defer release()
 
-	dir, err := ResolveSFTPPath(rawDir, home)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
+	rawDir := strings.TrimSpace(r.URL.Query().Get("path"))
 
 	type uploadedItem struct {
 		Name string `json:"name"`
 		Path string `json:"path"`
 		Size int64  `json:"size"`
 	}
-	uploaded := make([]uploadedItem, 0, len(files))
+	uploaded := make([]uploadedItem, 0, 4)
 
-	for _, fh := range files {
-		base := path.Base(strings.ReplaceAll(fh.Filename, "\\", "/"))
-		if base == "" || base == "." || base == ".." || base == "/" {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("非法文件名: %s", fh.Filename))
+	for {
+		part, pErr := mr.NextPart()
+		if pErr == io.EOF {
+			break
+		}
+		if pErr != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("读取上传数据流失败: %w", pErr))
 			return
 		}
-		src, err := fh.Open()
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("读取上传文件 %s 失败: %w", base, err))
+
+		formName := part.FormName()
+		fileName := part.FileName()
+		if fileName == "" {
+			if formName == "path" {
+				valBytes, _ := io.ReadAll(io.LimitReader(part, 4096))
+				if v := strings.TrimSpace(string(valBytes)); v != "" {
+					rawDir = v
+				}
+			}
+			_ = part.Close()
+			continue
+		}
+
+		dir, dErr := ResolveSFTPPath(rawDir, home)
+		if dErr != nil {
+			_ = part.Close()
+			writeErr(w, http.StatusBadRequest, dErr)
+			return
+		}
+
+		base := path.Base(strings.ReplaceAll(fileName, "\\", "/"))
+		if base == "" || base == "." || base == ".." || base == "/" {
+			_ = part.Close()
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("非法文件名: %s", fileName))
 			return
 		}
 		dest := path.Join(dir, base)
-		dst, err := sc.Create(dest)
-		if err != nil {
-			_ = src.Close()
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("创建远端文件 %s 失败: %w", dest, err))
+
+		// Count bytes streamed from HTTP request body
+		var written int64
+		counting := &countingReader{r: part, n: &written}
+
+		// Try raw SSH streaming first (maximum throughput over high-RTT / jump-host links); if it fails
+		// before reading (e.g. restricted shell or permission issue), or if bytes were not consumed, fall back to pipelined SFTP.
+		dst, createErr := sc.Create(dest)
+		if createErr == nil {
+			// Force pkg/sftp's 64-worker concurrent pipelined ReadFrom path (bypassing WriterTo)
+			n, copyErr := dst.ReadFrom(sftpOnlyReader{Reader: counting})
+			_ = part.Close()
+			closeErr := dst.Close()
+			if copyErr != nil {
+				writeErr(w, http.StatusBadRequest, fmt.Errorf("上传 %s 失败: %w", base, copyErr))
+				return
+			}
+			if closeErr != nil {
+				writeErr(w, http.StatusBadRequest, fmt.Errorf("保存 %s 失败: %w", base, closeErr))
+				return
+			}
+			uploaded = append(uploaded, uploadedItem{Name: base, Path: dest, Size: n})
+			continue
+		}
+
+		// Fallback if SFTP Create failed (e.g. parent dir missing): try SSH stream which runs mkdir -p
+		if streamErr := client.StreamReaderToRemoteFile(r.Context(), counting, 0, dest, "0644", nil); streamErr != nil {
+			_ = part.Close()
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("创建远端文件 %s 失败: %w", dest, createErr))
 			return
 		}
-		n, copyErr := io.Copy(dst, src)
-		_ = src.Close()
-		closeErr := dst.Close()
-		if copyErr != nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("上传 %s 失败: %w", base, copyErr))
-			return
-		}
-		if closeErr != nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("保存 %s 失败: %w", base, closeErr))
-			return
-		}
-		uploaded = append(uploaded, uploadedItem{Name: base, Path: dest, Size: n})
+		_ = part.Close()
+		uploaded = append(uploaded, uploadedItem{Name: base, Path: dest, Size: written})
 	}
 
+	if len(uploaded) == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("未选择上传文件"))
+		return
+	}
+
+	dir, _ := ResolveSFTPPath(rawDir, home)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"dir":      dir,
 		"uploaded": uploaded,
 	})
+}
+
+type countingReader struct {
+	r io.Reader
+	n *int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 && c.n != nil {
+		*c.n += int64(n)
+	}
+	return n, err
 }
 
 // POST /api/hosts/{id}/sftp/mkdir
@@ -572,13 +597,12 @@ func (s *Server) handleSFTPMkdir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("请求格式错误"))
 		return
 	}
-	client, sc, home, err := s.dialSFTP(r.Context(), hostID)
+	_, sc, home, release, err := s.dialSFTP(r.Context(), hostID)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	defer client.Close()
-	defer sc.Close()
+	defer release()
 
 	rawTarget := strings.TrimSpace(body.Path)
 	if rawTarget == "" {
@@ -621,13 +645,12 @@ func (s *Server) handleSFTPRename(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("源路径和目标路径不能为空"))
 		return
 	}
-	client, sc, home, err := s.dialSFTP(r.Context(), hostID)
+	_, sc, home, release, err := s.dialSFTP(r.Context(), hostID)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	defer client.Close()
-	defer sc.Close()
+	defer release()
 
 	from, err := ResolveSFTPPath(body.From, home)
 	if err != nil {
@@ -667,13 +690,12 @@ func (s *Server) handleSFTPDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("删除路径不能为空"))
 		return
 	}
-	client, sc, home, err := s.dialSFTP(r.Context(), hostID)
+	_, sc, home, release, err := s.dialSFTP(r.Context(), hostID)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	defer client.Close()
-	defer sc.Close()
+	defer release()
 
 	target, err := ResolveSFTPPath(body.Path, home)
 	if err != nil {

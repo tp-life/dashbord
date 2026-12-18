@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Download, Edit2, KeyRound, Rocket } from 'lucide-react'
 import type { ConfirmState } from '../../../components/ConfirmModal'
-import type { Deployment, Host, Project } from '../../../types'
+import type { CloudflareConfig, Deployment, Host, Project } from '../../../types'
 import { Card, Notice, Tag } from '../../../ui/kit'
 import { DeploymentsPage } from '../pages/DeploymentsPage'
 import { ArtifactLibrary } from './ArtifactLibrary'
@@ -30,6 +30,7 @@ export interface ProjectDeployPanelProps extends ProjectDeployPanelExtras {
   projects: Project[]
   deployments: Deployment[]
   hosts: Host[]
+  cfConfig?: CloudflareConfig | null
   /** Deploy data changed (configuration saved). */
   onRefresh: () => void
   /** The project itself changed (kind became deploy). */
@@ -225,6 +226,7 @@ export function ProjectDeployPanel(props: ProjectDeployPanelProps) {
         deployments={props.deployments}
         projects={props.projects}
         hosts={props.hosts}
+        cfConfig={props.cfConfig}
         onRefresh={props.onRefresh}
         onOpenDeploy={props.onOpenDeploy}
         onOpenBatchDeploy={props.onOpenBatchDeploy}

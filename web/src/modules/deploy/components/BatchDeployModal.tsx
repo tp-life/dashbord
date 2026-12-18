@@ -27,7 +27,7 @@ export function BatchDeployModal({
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [strategy, setStrategy] = useState<'rolling' | 'parallel'>('rolling')
   const [stopOnError, setStopOnError] = useState(true)
-  const [incremental, setIncremental] = useState(false)
+  const [incremental, setIncremental] = useState(true)
   const [mode, setMode] = useState<'build' | 'skip_build' | 'artifact' | 'config_sync'>('build')
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
   const [artifactId, setArtifactId] = useState('')
@@ -49,7 +49,7 @@ export function BatchDeployModal({
     const ids = instances.map((d) => d.id)
     setSelectedIds(ids)
     setFilterDepId('all')
-    setIncremental(false)
+    setIncremental(true)
     setMode(project.service_type === 'legacy' ? 'config_sync' : project.build_command?.trim() ? 'build' : 'skip_build')
     api<Artifact[]>(`/api/projects/${project.id}/artifacts`)
       .then((list) => {

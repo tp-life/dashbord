@@ -35,6 +35,7 @@ type projectPayload struct {
 	BuildCommand        string                  `json:"build_command"`
 	ArtifactMappings    []store.ArtifactMapping `json:"artifact_mappings"`
 	IgnorePatterns      []string                `json:"ignore_patterns"`
+	SharedPaths         []store.SharedPathRule  `json:"shared_paths,omitempty"`
 	DefaultRemoteDir    string                  `json:"default_remote_dir"`
 	DefaultExecStart    string                  `json:"default_exec_start"`
 	PostExtractCmd      string                  `json:"post_extract_cmd"`
@@ -93,6 +94,10 @@ func toProjectPayload(r store.ProjectSyncRow, includeCreds bool) projectPayload 
 	if ignores == nil {
 		ignores = []string{}
 	}
+	sharedPaths := store.NormalizeSharedPaths(r.SharedPaths)
+	if len(sharedPaths) == 0 {
+		sharedPaths = nil
+	}
 	tags := r.Tags
 	if tags == nil {
 		tags = []string{}
@@ -117,6 +122,7 @@ func toProjectPayload(r store.ProjectSyncRow, includeCreds bool) projectPayload 
 		BuildCommand:        r.BuildCommand,
 		ArtifactMappings:    mappings,
 		IgnorePatterns:      ignores,
+		SharedPaths:         sharedPaths,
 		DefaultRemoteDir:    r.DefaultRemoteDir,
 		DefaultExecStart:    r.DefaultExecStart,
 		PostExtractCmd:      r.PostExtractCmd,
@@ -152,6 +158,7 @@ func fromProjectPayload(id string, p projectPayload) store.ProjectSyncRow {
 		BuildCommand:        p.BuildCommand,
 		ArtifactMappings:    p.ArtifactMappings,
 		IgnorePatterns:      p.IgnorePatterns,
+		SharedPaths:         p.SharedPaths,
 		DefaultRemoteDir:    p.DefaultRemoteDir,
 		DefaultExecStart:    p.DefaultExecStart,
 		PostExtractCmd:      p.PostExtractCmd,
