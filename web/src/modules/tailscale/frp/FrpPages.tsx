@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { ArrowUpRight, Cable, Loader2, RefreshCw, X } from 'lucide-react'
 import { api } from '../../../api'
 import { useEscape } from '../../../hooks/useEscape'
-import { openDeployHost, useLiveEvent } from '../../../shell/live'
-import type { Host } from '../../../types'
+import { openDeployHost, openLink, useLiveEvent } from '../../../shell/live'
+import { isLocalHost, type Host } from '../../../types'
 import { EmptyState, Pill, Tag, type Tone } from '../../../ui/kit'
 import { startPolling } from '../../../hooks/usePolling'
 import { ModalShell } from '../../../ui/modal'
@@ -115,9 +115,25 @@ export const clientLabel = (c: FrpClient) => (c.local ? '本机' : c.host_name |
 /** How a server is shown: the host it runs on, or its address for an external one. */
 export const serverLabel = (s: FrpServer) => (s.external ? `外部 ${s.addr}` : s.host_name || '（机器已删除）')
 
-/** A managed machine's name that jumps to it in 部署 · 机器 (plain text when the host is gone). */
+/** A managed machine's name that jumps to it in 部署 · 机器 (or 项目 · 本机 for __local__). */
 export function HostLink({ hostId, name, className, onNavigate }: { hostId?: string; name?: string; className?: string; onNavigate?: () => void }) {
   if (!hostId || !name) return <span className={className}>{name || '（机器已删除）'}</span>
+  if (isLocalHost(hostId)) {
+    return (
+      <button
+        type="button"
+        title="在 项目 · 本机 中查看"
+        onClick={(e) => {
+          e.stopPropagation()
+          onNavigate?.()
+          openLink({ module: 'local' })
+        }}
+        className={`text-left hover:text-tone-info hover:underline ${className || ''}`}
+      >
+        {name}
+      </button>
+    )
+  }
   return (
     <button
       type="button"

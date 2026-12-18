@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -33,6 +34,11 @@ var splitIncompleteUTF8 = httpx.SplitIncompleteUTF8
 // handleWSDeploy streams live build / incremental transfer / systemd / Caddy / rollback progress.
 func (s *Server) handleWSDeploy(w http.ResponseWriter, r *http.Request) {
 	depID := chi.URLParam(r, "id")
+	if dep, err := s.Store.GetDeployment(depID); err == nil {
+		if !s.checkLocalHostAllowed(w, dep.HostID) {
+			return
+		}
+	}
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -406,12 +412,15 @@ func (s *Server) handleWSBuildArtifact(w http.ResponseWriter, r *http.Request) {
 	_ = out.SendJSON(map[string]any{"type": "done", "artifact": art})
 }
 
-// handleWSLogs streams journalctl or custom log file output in real time.
+// handleWSLogs streams process, docker, journalctl, or custom log file output in real time.
 func (s *Server) handleWSLogs(w http.ResponseWriter, r *http.Request) {
 	depID := chi.URLParam(r, "id")
 	dep, err := s.Store.GetDeployment(depID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if !s.checkLocalHostAllowed(w, dep.HostID) {
 		return
 	}
 	host, err := s.Store.GetHost(dep.HostID)
@@ -426,13 +435,6 @@ func (s *Server) handleWSLogs(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close()
 	out := &wsWriter{Conn: conn}
 
-	client, err := sshkit.Dial(host)
-	if err != nil {
-		_ = out.SendJSON(map[string]any{"type": "error", "message": err.Error()})
-		return
-	}
-	defer client.Close()
-
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	go func() {
@@ -444,12 +446,59 @@ func (s *Server) handleWSLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	// Supervised local process mode streams directly from localsvc's rotated log file without SSH or sudo.
+	if dep.ProcessMode == "process" && strings.TrimSpace(dep.LegacyLogPath) == "" {
+		ctrl := s.processCtrl()
+		if ctrl == nil {
+			_ = out.SendJSON(map[string]any{"type": "error", "message": "本机服务管理组件未启用"})
+			return
+		}
+		rc, err := ctrl.ProcessLogs(ctx, dep, true, 200)
+		if err != nil {
+			_ = out.SendJSON(map[string]any{"type": "error", "message": err.Error()})
+			return
+		}
+		defer rc.Close()
+		_ = out.SendJSON(map[string]any{"type": "info", "message": "正在实时追踪本机托管进程日志: " + dep.ProjectName})
+		go func() {
+			<-ctx.Done()
+			_ = rc.Close()
+		}()
+		sc := bufio.NewScanner(rc)
+		sc.Buffer(make([]byte, 64*1024), 1024*1024)
+		for sc.Scan() {
+			if err := out.SendJSON(map[string]any{"type": "line", "message": sc.Text()}); err != nil {
+				return
+			}
+		}
+		if err := sc.Err(); err != nil && ctx.Err() == nil {
+			_ = out.SendJSON(map[string]any{"type": "error", "message": err.Error()})
+		}
+		return
+	}
+
+	client, err := sshkit.ConnectTarget(ctx, host, 12*time.Second)
+	if err != nil {
+		_ = out.SendJSON(map[string]any{"type": "error", "message": err.Error()})
+		return
+	}
+	defer client.Close()
+
 	var cmd string
+	userMode := false
 	if strings.TrimSpace(dep.LegacyLogPath) != "" {
-		cmd = fmt.Sprintf("tail -n 200 -F %s", sshkit.ShellQuote(dep.LegacyLogPath))
+		logPath := dep.LegacyLogPath
+		if client.IsLocal() {
+			logPath = store.ExpandLocalPath(logPath)
+			userMode = sshkit.IsLocalPathUserWritable(logPath)
+		}
+		cmd = fmt.Sprintf("tail -n 200 -F %s", sshkit.ShellQuote(logPath))
 		_ = out.SendJSON(map[string]any{"type": "info", "message": "正在实时追踪日志: " + dep.LegacyLogPath})
 	} else if dep.ProcessMode == "docker" {
 		cname := dep.EffectiveContainerName()
+		if client.IsLocal() && !sshkit.LocalDockerNeedsSudo(client) {
+			userMode = true
+		}
 		if dep.DockerConfig.DeployMode == "compose" {
 			cmd = fmt.Sprintf("docker compose -p %s logs -f --tail 200", sshkit.ShellQuote(cname))
 			_ = out.SendJSON(map[string]any{"type": "info", "message": "正在实时追踪 Docker Compose 日志: " + cname})
@@ -466,9 +515,14 @@ func (s *Server) handleWSLogs(w http.ResponseWriter, r *http.Request) {
 		_ = out.SendJSON(map[string]any{"type": "info", "message": "正在实时追踪 " + svcmgr.Kind(host) + " 日志: " + dep.ServiceName})
 	}
 
-	_, err = client.RunSudoStream(ctx, cmd, func(line string) {
+	emitLine := func(line string) {
 		_ = out.SendJSON(map[string]any{"type": "line", "message": line})
-	})
+	}
+	if userMode {
+		err = client.RunStream(ctx, cmd, emitLine)
+	} else {
+		_, err = client.RunSudoStream(ctx, cmd, emitLine)
+	}
 	if err != nil && ctx.Err() == nil {
 		_ = out.SendJSON(map[string]any{"type": "error", "message": err.Error()})
 	}
@@ -478,6 +532,10 @@ func (s *Server) handleWSLogs(w http.ResponseWriter, r *http.Request) {
 // another OS family (e.g. apt scripts on a Mac) are refused before anything runs.
 func (s *Server) handleWSInitHost(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "id")
+	if store.IsLocalHostID(hostID) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("本机无需通过远端 SSH 执行新机初始化脚本"))
+		return
+	}
 	host, err := s.Store.GetHost(hostID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err)
@@ -574,6 +632,10 @@ func hostOSLabel(h *store.Host) string {
 
 func (s *Server) handleWebSSH(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "id")
+	if store.IsLocalHostID(hostID) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("本机无需通过 SSH 连接，请使用本机终端或本机服务管理"))
+		return
+	}
 	host, err := s.Store.GetHost(hostID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err)

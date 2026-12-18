@@ -1,6 +1,46 @@
 package store
 
-import "time"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// LocalHostID is the reserved virtual host identifier representing the machine running this Dashbord
+// instance. It is synthesized in memory and never stored in the synced `hosts` table (AGENTS.md §1).
+const LocalHostID = "__local__"
+
+// IsLocalHostID reports whether id refers to the built-in local deployment target.
+func IsLocalHostID(id string) bool {
+	return trimSpace(id) == LocalHostID
+}
+
+// ExpandLocalPath expands a leading "~" or "~/" against the current user's home directory.
+func ExpandLocalPath(p string) string {
+	p = trimSpace(p)
+	if p == "~" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return home
+		}
+		return p
+	}
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}
+
+// DefaultLocalAppDir returns the default rootless directory (~/.dashbord/apps/<slug>) for local deployments.
+func DefaultLocalAppDir(slug, instSlug string) string {
+	base := "~/.dashbord/apps/" + slug
+	if instSlug != "" {
+		base += "-" + instSlug
+	}
+	return base
+}
 
 type InstalledTools struct {
 	Caddy  bool `json:"caddy"`
@@ -246,7 +286,7 @@ type Deployment struct {
 	HostStatus         string       `json:"host_status,omitempty"`
 	HostRebooted       bool         `json:"host_rebooted,omitempty"`
 	RemoteDir          string       `json:"remote_dir"`
-	ProcessMode        string       `json:"process_mode"` // systemd | static | docker | legacy
+	ProcessMode        string       `json:"process_mode"` // process | systemd | static | docker | legacy
 	ServiceName        string       `json:"service_name"`
 	ExecStart          string       `json:"exec_start"`
 	RunUser            string       `json:"run_user"`
@@ -263,12 +303,25 @@ type Deployment struct {
 	HealthCheckTimeout int          `json:"health_check_timeout"`
 	CaddyEnabled       bool         `json:"caddy_enabled"`
 	CaddyConfig        CaddyConfig  `json:"caddy_config"`
+	LocalServiceID     string       `json:"local_service_id,omitempty"`
 	CurrentRelease     string       `json:"current_release"`
 	RuntimeStatus      string       `json:"runtime_status"` // running | stopped | failed | unknown
 	LastStatusMsg      string       `json:"last_status_msg"`
 	LastDeployedAt     *time.Time   `json:"last_deployed_at"`
 	CreatedAt          time.Time    `json:"created_at"`
 	UpdatedAt          time.Time    `json:"updated_at"`
+}
+
+// EffectiveRemoteDir returns the concrete deployment root path, expanding "~/" for local deployments
+// while leaving remote host paths untouched.
+func (d *Deployment) EffectiveRemoteDir() string {
+	if d == nil {
+		return ""
+	}
+	if IsLocalHostID(d.HostID) {
+		return ExpandLocalPath(d.RemoteDir)
+	}
+	return d.RemoteDir
 }
 
 // CaddyKey returns the unique filename slug for /etc/caddy/conf.d/<key>.caddy.

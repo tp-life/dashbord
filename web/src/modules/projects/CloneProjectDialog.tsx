@@ -25,13 +25,18 @@ function defaultCloneRoot(): string {
 /** One-click clone dialog for remote-reference projects or projects whose local folder is missing. */
 export function CloneProjectDialog({
   project,
+  intent = 'clone',
   onClose,
   onCloned,
+  onDeployAfterClone,
 }: {
   project: HubProject
+  intent?: 'clone' | 'deploy'
   onClose: () => void
   onCloned: (p: HubProject) => void
+  onDeployAfterClone?: (p: HubProject) => void
 }) {
+  const isDeployIntent = intent === 'deploy'
   const initialUrl = project.repo_remote || (project.github_repo ? `https://github.com/${project.github_repo}.git` : '')
   const [repoUrl, setRepoUrl] = useState(initialUrl)
   const [targetRoot, setTargetRoot] = useState(defaultCloneRoot)
@@ -93,13 +98,19 @@ export function CloneProjectDialog({
   const handleTaskDone = async (t: CloneTask) => {
     setTask(t)
     if (t.status === 'success') {
+      let resolved: HubProject | undefined
       try {
-        const fresh = await projectsApi.refresh(project.id)
-        onCloned(fresh)
+        resolved = await projectsApi.refresh(project.id)
       } catch {
         const list = await projectsApi.list().catch(() => [])
-        const found = list.find((x) => x.id === project.id)
-        if (found) onCloned(found)
+        resolved = list.find((x) => x.id === project.id)
+      }
+      if (resolved) {
+        onCloned(resolved)
+        if (isDeployIntent) {
+          onDeployAfterClone?.(resolved)
+          onClose()
+        }
       }
     }
   }
@@ -109,8 +120,12 @@ export function CloneProjectDialog({
   return (
     <>
       <Dialog
-        title={`克隆到本地 · ${project.name}`}
-        description="执行后台 git clone，完成后自动关联本地目录并启用 Git 状态、提交历史、脚本与部署能力。"
+        title={isDeployIntent ? `选择本地目录克隆并部署 · ${project.name}` : `克隆到本地 · ${project.name}`}
+        description={
+          isDeployIntent
+            ? '该项目尚未克隆到本机。请先选择或确认本地克隆目录，完成 git clone 后将自动识别项目结构并进入本地部署配置。'
+            : '执行后台 git clone，完成后自动关联本地目录并启用 Git 状态、提交历史、脚本与部署能力。'
+        }
         onClose={onClose}
         wide
         footer={
@@ -130,7 +145,7 @@ export function CloneProjectDialog({
                 onClick={startClone}
               >
                 {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                开始克隆
+                {isDeployIntent ? '克隆到所选目录并继续部署' : '开始克隆'}
               </button>
             </>
           )
@@ -146,6 +161,11 @@ export function CloneProjectDialog({
           />
         ) : (
           <div className="space-y-4">
+            {isDeployIntent && (
+              <Notice tone="info">
+                请确认下方「目标父目录」与「目录名称」（点击右侧文件夹按钮可浏览选择本机目录），克隆完成后将自动跳转至部署向导。
+              </Notice>
+            )}
             <Field label="远端仓库地址">
               <input
                 className="ui-input font-mono"

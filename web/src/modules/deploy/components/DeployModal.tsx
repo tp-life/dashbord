@@ -478,7 +478,7 @@ export function DeployModal({
           {tab === 'config' && (
             <div className="flex items-center justify-between gap-4">
               <p className="text-xs text-muted">
-                不重新构建也不重新上传代码，仅将本实例的环境变量（<code className="text-body">shared/.env</code>）、单机配置文件、systemd / Docker 及 Caddy 配置同步生效并重启服务。
+                不重新构建也不重新上传代码，仅将本实例的环境变量（<code className="text-body">shared/.env</code>）、独立配置文件、托管进程 / systemd / Docker 及 Caddy 配置同步生效并重启服务。
               </p>
               <button
                 disabled={running}
@@ -494,9 +494,9 @@ export function DeployModal({
           {tab === 'rollback' && (
             <div className="space-y-2">
               {loadingRemote ? (
-                <div className="py-4 text-center text-xs text-muted">正在读取远端 releases 历史版本...</div>
+                <div className="py-4 text-center text-xs text-muted">正在读取目标目录 releases 历史版本...</div>
               ) : remoteVersions.length === 0 ? (
-                <div className="py-4 text-center text-xs text-muted">远端暂无可回滚的历史版本目录</div>
+                <div className="py-4 text-center text-xs text-muted">目标部署目录暂无可回滚的历史版本</div>
               ) : (
                 <div className="max-h-36 space-y-1.5 overflow-y-auto">
                   {remoteVersions.map((ver) => {

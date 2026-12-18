@@ -20,6 +20,17 @@ func (s *Server) handleStartDeployTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	checkIDs := append([]string(nil), req.DeploymentIDs...)
+	if req.DeploymentID != "" {
+		checkIDs = append(checkIDs, req.DeploymentID)
+	}
+	for _, did := range checkIDs {
+		if dep, err := s.Store.GetDeployment(did); err == nil {
+			if !s.checkLocalHostAllowed(w, dep.HostID) {
+				return
+			}
+		}
+	}
 	snap, err := s.DeployTasks.Start(req)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)

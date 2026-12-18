@@ -174,7 +174,7 @@ CREATE TABLE IF NOT EXISTS artifacts (
 CREATE TABLE IF NOT EXISTS deployments (
 	id TEXT PRIMARY KEY,
 	project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-	host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	host_id TEXT NOT NULL,
 	instance_name TEXT NOT NULL DEFAULT '',
 	remote_dir TEXT NOT NULL,
 	process_mode TEXT NOT NULL DEFAULT 'systemd',
@@ -194,6 +194,7 @@ CREATE TABLE IF NOT EXISTS deployments (
 	health_check_timeout INTEGER NOT NULL DEFAULT 15,
 	caddy_enabled INTEGER NOT NULL DEFAULT 0,
 	caddy_config_json TEXT NOT NULL DEFAULT '{}',
+	local_service_id TEXT NOT NULL DEFAULT '',
 	current_release TEXT NOT NULL DEFAULT '',
 	runtime_status TEXT NOT NULL DEFAULT 'unknown',
 	last_status_msg TEXT NOT NULL DEFAULT '',
@@ -259,6 +260,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 		{"projects", "default_docker_config_json", "TEXT NOT NULL DEFAULT '{}'"},
 		{"deployments", "instance_name", "TEXT NOT NULL DEFAULT ''"},
 		{"deployments", "docker_config_json", "TEXT NOT NULL DEFAULT '{}'"},
+		{"deployments", "local_service_id", "TEXT NOT NULL DEFAULT ''"},
 		{"projects", "kind", "TEXT NOT NULL DEFAULT 'deploy'"},
 		{"projects", "repo_remote", "TEXT NOT NULL DEFAULT ''"},
 		{"projects", "github_repo", "TEXT NOT NULL DEFAULT ''"},
@@ -277,7 +279,8 @@ CREATE TABLE IF NOT EXISTS app_settings (
 		}
 	}
 
-	// Migrate legacy UNIQUE(project_id, host_id) off deployments so one service can run multiple instances on the same host
+	// Migrate legacy UNIQUE(project_id, host_id) and hard hosts(id) FK off deployments so one service
+	// can run multiple instances on the same host and deploy directly to __local__ without a hosts row.
 	if err := s.migrateDropDeploymentUnique(); err != nil {
 		return err
 	}
@@ -502,7 +505,7 @@ func (s *Store) ensureColumn(table, column, def string) error {
 func (s *Store) migrateDropDeploymentUnique() error {
 	var tableSQL string
 	err := s.db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='deployments'`).Scan(&tableSQL)
-	if err != nil || !strings.Contains(tableSQL, "UNIQUE(project_id, host_id)") {
+	if err != nil || (!strings.Contains(tableSQL, "UNIQUE(project_id, host_id)") && !strings.Contains(tableSQL, "REFERENCES hosts(id)")) {
 		return nil
 	}
 
@@ -521,7 +524,7 @@ func (s *Store) migrateDropDeploymentUnique() error {
 CREATE TABLE deployments_new (
 	id TEXT PRIMARY KEY,
 	project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-	host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+	host_id TEXT NOT NULL,
 	instance_name TEXT NOT NULL DEFAULT '',
 	remote_dir TEXT NOT NULL,
 	process_mode TEXT NOT NULL DEFAULT 'systemd',
@@ -541,6 +544,7 @@ CREATE TABLE deployments_new (
 	health_check_timeout INTEGER NOT NULL DEFAULT 15,
 	caddy_enabled INTEGER NOT NULL DEFAULT 0,
 	caddy_config_json TEXT NOT NULL DEFAULT '{}',
+	local_service_id TEXT NOT NULL DEFAULT '',
 	current_release TEXT NOT NULL DEFAULT '',
 	runtime_status TEXT NOT NULL DEFAULT 'unknown',
 	last_status_msg TEXT NOT NULL DEFAULT '',
@@ -553,7 +557,7 @@ INSERT INTO deployments_new (
 	run_user, auto_start, env_vars_json, config_files_json, docker_config_json,
 	legacy_check_cmd, legacy_start_cmd, legacy_stop_cmd, legacy_log_path,
 	health_check_type, health_check_target, health_check_timeout,
-	caddy_enabled, caddy_config_json, current_release, runtime_status, last_status_msg,
+	caddy_enabled, caddy_config_json, local_service_id, current_release, runtime_status, last_status_msg,
 	last_deployed_at, created_at, updated_at
 )
 SELECT
@@ -561,7 +565,7 @@ SELECT
 	run_user, auto_start, env_vars_json, config_files_json, docker_config_json,
 	legacy_check_cmd, legacy_start_cmd, legacy_stop_cmd, legacy_log_path,
 	health_check_type, health_check_target, health_check_timeout,
-	caddy_enabled, caddy_config_json, current_release, runtime_status, last_status_msg,
+	caddy_enabled, caddy_config_json, local_service_id, current_release, runtime_status, last_status_msg,
 	last_deployed_at, created_at, updated_at
 FROM deployments;
 DROP TABLE deployments;
@@ -792,6 +796,9 @@ func (s *Store) CreateHost(in HostInput) (*Host, error) {
 }
 
 func (s *Store) UpdateHost(id string, in HostInput) (*Host, error) {
+	if IsLocalHostID(id) {
+		return nil, errors.New("本机为内置部署目标，不可修改")
+	}
 	existing, err := s.GetHost(id)
 	if err != nil {
 		return nil, err
@@ -920,6 +927,9 @@ func (s *Store) SetHostComponents(id string, c HostComponents) error {
 
 // SetHostAddress changes only the SSH address of a host (e.g. switching it to its Tailscale IP).
 func (s *Store) SetHostAddress(id, addr string) error {
+	if IsLocalHostID(id) {
+		return errors.New("本机为内置部署目标，不可修改")
+	}
 	_, err := s.db.Exec(`UPDATE hosts SET host=?, updated_at=? WHERE id=?`, strings.TrimSpace(addr), time.Now().UTC(), id)
 	if err == nil {
 		s.RecordSyncChange(SyncModHosts, "host", id, false)
@@ -928,11 +938,17 @@ func (s *Store) SetHostAddress(id, addr string) error {
 }
 
 func (s *Store) AckHostReboot(id string) error {
+	if IsLocalHostID(id) {
+		return nil
+	}
 	_, err := s.db.Exec(`UPDATE hosts SET rebooted_recently=0, previous_boot_time=last_boot_time, updated_at=? WHERE id=?`, time.Now().UTC(), id)
 	return err
 }
 
 func (s *Store) SetHostKeyFP(id, fp string) error {
+	if IsLocalHostID(id) {
+		return nil
+	}
 	_, err := s.db.Exec(`UPDATE hosts SET host_key_fp=?, updated_at=? WHERE id=?`, strings.TrimSpace(fp), time.Now().UTC(), id)
 	if err == nil {
 		s.RecordSyncChange(SyncModHosts, "host", id, false)
@@ -951,6 +967,9 @@ func (s *Store) ResetHostKeyFP(id string) (*Host, error) {
 }
 
 func (s *Store) DeleteHost(id string) error {
+	if IsLocalHostID(id) {
+		return errors.New("本机为内置部署目标，不可删除")
+	}
 	// Prevent silently breaking hosts that use this host as a jump bastion
 	rows, err := s.db.Query(`SELECT name FROM hosts WHERE jump_host_id=?`, id)
 	if err == nil {
@@ -975,6 +994,7 @@ func (s *Store) DeleteHost(id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	_, _ = s.db.Exec(`DELETE FROM deployments WHERE host_id=?`, id)
 	_, _ = s.db.Exec(`DELETE FROM host_local_overrides WHERE host_id=?`, id)
 	s.DeleteFrpByHost(id)
 	s.RecordSyncChange(SyncModHosts, "host", id, true)
@@ -1061,6 +1081,7 @@ func (s *Store) SyncUpsertHost(r HostSyncRow, includeSecrets bool) error {
 // SyncDeleteHost deletes a host from sync without emitting to outbox.
 func (s *Store) SyncDeleteHost(id string) error {
 	_, _ = s.db.Exec(`UPDATE hosts SET jump_host_id='' WHERE jump_host_id=?`, id)
+	_, _ = s.db.Exec(`DELETE FROM deployments WHERE host_id=?`, id)
 	_, _ = s.db.Exec(`DELETE FROM host_local_overrides WHERE host_id=?`, id)
 	_, err := s.db.Exec(`DELETE FROM hosts WHERE id=?`, id)
 	return err
@@ -1086,6 +1107,9 @@ func (s *Store) getHostShallow(id string) (*Host, error) {
 }
 
 func (s *Store) GetHost(id string) (*Host, error) {
+	if IsLocalHostID(id) {
+		return s.LocalHost(), nil
+	}
 	h, err := s.getHostShallow(id)
 	if err != nil {
 		return nil, err
@@ -1610,13 +1634,25 @@ func (s *Store) CreateDeployment(d Deployment) (*Deployment, error) {
 	d.ID = uuid.NewString()
 	d.InstanceName = strings.TrimSpace(d.InstanceName)
 	instSlug := sanitizeIdentifier(d.InstanceName)
+	isLocal := IsLocalHostID(d.HostID)
 
-	if strings.TrimSpace(d.RemoteDir) == "" {
-		if instSlug != "" {
+	remoteDefault := "/opt/dashbord/apps/" + proj.Slug
+	remoteDefaultInst := remoteDefault
+	if instSlug != "" {
+		remoteDefaultInst = remoteDefault + "-" + instSlug
+	}
+	trimmedDir := strings.TrimSpace(d.RemoteDir)
+	if trimmedDir == "" {
+		if isLocal && (strings.TrimSpace(proj.DefaultRemoteDir) == "" || strings.TrimSpace(proj.DefaultRemoteDir) == remoteDefault) {
+			d.RemoteDir = DefaultLocalAppDir(proj.Slug, instSlug)
+		} else if instSlug != "" {
 			d.RemoteDir = strings.TrimRight(proj.DefaultRemoteDir, "/") + "-" + instSlug
 		} else {
 			d.RemoteDir = proj.DefaultRemoteDir
 		}
+	} else if isLocal && proj.DefaultRemoteDir == remoteDefault && (trimmedDir == remoteDefault || trimmedDir == remoteDefaultInst) {
+		// Automatically map untouched remote-server default (/opt/dashbord/apps/<slug>) to rootless ~/.dashbord/apps/<slug> on local target.
+		d.RemoteDir = DefaultLocalAppDir(proj.Slug, instSlug)
 	}
 	if d.ProcessMode == "" {
 		switch proj.ServiceType {
@@ -1627,7 +1663,11 @@ func (s *Store) CreateDeployment(d Deployment) (*Deployment, error) {
 		case "legacy":
 			d.ProcessMode = "legacy"
 		default:
-			d.ProcessMode = "systemd"
+			if isLocal {
+				d.ProcessMode = "process"
+			} else {
+				d.ProcessMode = "systemd"
+			}
 		}
 	}
 	if d.ServiceName == "" {
@@ -1686,14 +1726,14 @@ func (s *Store) CreateDeployment(d Deployment) (*Deployment, error) {
 			run_user, auto_start, env_vars_json, config_files_json, docker_config_json,
 			legacy_check_cmd, legacy_start_cmd, legacy_stop_cmd, legacy_log_path,
 			health_check_type, health_check_target, health_check_timeout,
-			caddy_enabled, caddy_config_json, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			caddy_enabled, caddy_config_json, local_service_id, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, d.ID, d.ProjectID, d.HostID, d.InstanceName, strings.TrimSpace(d.RemoteDir), d.ProcessMode,
 		strings.TrimSpace(d.ServiceName), d.ExecStart, strings.TrimSpace(d.RunUser), boolToInt(d.AutoStart),
 		envEnc, cfgEnc, string(dockerJSON),
 		d.LegacyCheckCmd, d.LegacyStartCmd, d.LegacyStopCmd, d.LegacyLogPath,
 		d.HealthCheckType, d.HealthCheckTarget, d.HealthCheckTimeout,
-		boolToInt(d.CaddyEnabled), caddyEnc, now, now)
+		boolToInt(d.CaddyEnabled), caddyEnc, strings.TrimSpace(d.LocalServiceID), now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -1752,6 +1792,20 @@ func (s *Store) UpdateDeployment(id string, d Deployment) (*Deployment, error) {
 	return s.GetDeployment(id)
 }
 
+// SetDeploymentLocalServiceID links a local process-mode deployment with its supervised LocalService row.
+func (s *Store) SetDeploymentLocalServiceID(id, localServiceID string) error {
+	_, err := s.db.Exec(`UPDATE deployments SET local_service_id=?, updated_at=? WHERE id=?`,
+		strings.TrimSpace(localServiceID), time.Now().UTC(), id)
+	return err
+}
+
+// SetDeploymentAutoStart updates the auto_start flag on a deployment record.
+func (s *Store) SetDeploymentAutoStart(id string, autoStart bool) error {
+	_, err := s.db.Exec(`UPDATE deployments SET auto_start=?, updated_at=? WHERE id=?`,
+		boolToInt(autoStart), time.Now().UTC(), id)
+	return err
+}
+
 func (s *Store) UpdateDeploymentRuntime(id, currentRelease, status, statusMsg string, deployedNow bool) error {
 	now := time.Now().UTC()
 	if deployedNow {
@@ -1790,17 +1844,17 @@ func (s *Store) DeleteDeployment(id string) error {
 const deploymentSelectSQL = `
 	SELECT d.id, d.project_id, d.host_id, d.instance_name,
 		p.name, p.slug, p.service_type,
-		h.name, h.host, h.status, h.rebooted_recently,
+		COALESCE(h.name, ''), COALESCE(h.host, ''), COALESCE(h.status, ''), COALESCE(h.rebooted_recently, 0),
 		d.remote_dir, d.process_mode, d.service_name, d.exec_start, d.run_user, d.auto_start,
 		d.env_vars_json, d.config_files_json, d.docker_config_json,
 		d.legacy_check_cmd, d.legacy_start_cmd, d.legacy_stop_cmd, d.legacy_log_path,
 		d.health_check_type, d.health_check_target, d.health_check_timeout,
-		d.caddy_enabled, d.caddy_config_json,
+		d.caddy_enabled, d.caddy_config_json, d.local_service_id,
 		d.current_release, d.runtime_status, d.last_status_msg, d.last_deployed_at,
 		d.created_at, d.updated_at
 	FROM deployments d
 	JOIN projects p ON p.id = d.project_id
-	JOIN hosts h ON h.id = d.host_id
+	LEFT JOIN hosts h ON h.id = d.host_id
 `
 
 func (s *Store) GetDeployment(id string) (*Deployment, error) {
@@ -1823,7 +1877,7 @@ func (s *Store) ListDeployments(projectID, hostID string) ([]Deployment, error) 
 	if len(conds) > 0 {
 		query += " WHERE " + strings.Join(conds, " AND ")
 	}
-	query += " ORDER BY p.name ASC, h.name ASC, d.instance_name ASC, d.created_at ASC"
+	query += " ORDER BY p.name ASC, CASE WHEN d.host_id = '__local__' THEN 0 ELSE 1 END ASC, COALESCE(h.name, '') ASC, d.instance_name ASC, d.created_at ASC"
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -1856,7 +1910,7 @@ func (s *Store) scanDeployment(sc scanner) (*Deployment, error) {
 		&envJSON, &cfgJSON, &dockerJSON,
 		&d.LegacyCheckCmd, &d.LegacyStartCmd, &d.LegacyStopCmd, &d.LegacyLogPath,
 		&d.HealthCheckType, &d.HealthCheckTarget, &d.HealthCheckTimeout,
-		&caddyEnabled, &caddyJSON,
+		&caddyEnabled, &caddyJSON, &d.LocalServiceID,
 		&d.CurrentRelease, &d.RuntimeStatus, &d.LastStatusMsg, &lastDeployed,
 		&d.CreatedAt, &d.UpdatedAt,
 	)
@@ -1869,6 +1923,12 @@ func (s *Store) scanDeployment(sc scanner) (*Deployment, error) {
 	d.AutoStart = autoStart == 1
 	d.CaddyEnabled = caddyEnabled == 1
 	d.HostRebooted = hostRebooted == 1
+	if IsLocalHostID(d.HostID) {
+		d.HostName = "本机"
+		d.HostAddress = "127.0.0.1"
+		d.HostStatus = "online"
+		d.HostRebooted = false
+	}
 	if lastDeployed.Valid {
 		t := lastDeployed.Time
 		d.LastDeployedAt = &t

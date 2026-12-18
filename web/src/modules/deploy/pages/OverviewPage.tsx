@@ -265,17 +265,112 @@ export function OverviewPage({
 
       <h2 className="pt-2 text-[15px] font-semibold text-ink">机器与实例</h2>
 
+      {(depsByHost.get('__local__')?.length || 0) > 0 && (() => {
+        const localDeps = depsByHost.get('__local__') || []
+        const stoppedOnLocal = localDeps.filter((d) => d.runtime_status === 'stopped' || d.runtime_status === 'failed').length
+        return (
+          <section className="ui-card flex flex-col overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusDot tone="ok" live />
+                <button
+                  type="button"
+                  className="text-[15px] font-semibold text-ink hover:text-primary hover:underline"
+                  onClick={() => onOpenHost('__local__')}
+                  title="在「项目 · 本机」中查看"
+                >
+                  {localDeps[0]?.host_name || '本机'}
+                </button>
+                <Tag>本机直连 · 免 SSH</Tag>
+                <span className="font-mono text-[12px] text-muted">127.0.0.1</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {stoppedOnLocal > 0 && (
+                  <button onClick={() => recoverAll('__local__')} className="ui-btn h-7 px-2.5 text-[12px]">
+                    <Play className="h-3 w-3" /> 拉起 {stoppedOnLocal}
+                  </button>
+                )}
+                <button type="button" onClick={() => onOpenHost('__local__')} className="ui-btn h-7 px-2.5 text-[12px]">
+                  前往本机服务
+                </button>
+              </div>
+            </div>
+            <div className="border-t border-hairline-soft">
+              <ul className="divide-y divide-hairline-soft">
+                {localDeps.map((d) => {
+                  const liveUrl = getCaddyLiveUrl(d)
+                  return (
+                    <li key={d.id} className="group flex items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-surface/70">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <StatusBadge status={d.runtime_status} />
+                          <button
+                            type="button"
+                            className="truncate text-[13px] font-medium text-ink hover:text-primary hover:underline"
+                            onClick={() => onOpenProject(d.project_id)}
+                            title="打开项目的部署页"
+                          >
+                            {d.project_name}
+                          </button>
+                          {d.instance_name && <Tag mono>{d.instance_name}</Tag>}
+                          <Tag mono={d.process_mode !== 'process'}>{d.process_mode === 'process' ? '本机进程' : d.process_mode}</Tag>
+                          {d.current_release && <span className="font-mono text-[11px] text-muted-soft">{d.current_release}</span>}
+                          {liveUrl && (
+                            <a
+                              href={liveUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-0.5 font-mono text-[11px] text-primary hover:underline"
+                              title={`新标签页打开 ${liveUrl}`}
+                            >
+                              {d.caddy_config?.listen_addr}
+                              <ExternalLink className="h-2.5 w-2.5" />
+                            </a>
+                          )}
+                        </div>
+                        {d.last_status_msg && (
+                          <div className="mt-1 truncate text-[12px] text-muted" title={d.last_status_msg}>
+                            {d.last_status_msg}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {d.runtime_status !== 'running' && d.process_mode !== 'static' && (
+                          <button disabled={busyDepId === d.id} onClick={() => controlDep(d, 'start')} className="ui-btn h-7 px-2.5 text-[12px]">
+                            <Play className="h-3 w-3" /> 拉起
+                          </button>
+                        )}
+                        {d.process_mode !== 'legacy' && (
+                          <button onClick={() => onOpenDeploy(d, true)} className="ui-btn h-7 px-2.5 text-[12px]">
+                            <Zap className="h-3 w-3" /> 发版
+                          </button>
+                        )}
+                        <button onClick={() => onOpenLogs(d)} className="ui-icon-btn h-7 w-7" title="实时日志" aria-label="实时日志">
+                          <ScrollText className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+          </section>
+        )
+      })()}
+
       {hosts.length === 0 ? (
-        <EmptyState
-          icon={Server}
-          title="还没有添加目标机器"
-          description="添加一台 Linux 服务器或 Mac，并测试 SSH 与 sudo 连接。"
-          action={
-            <button type="button" onClick={() => openDeployHost({ kind: 'create', input: {} })} className="ui-btn ui-btn-primary">
-              <Plus className="h-4 w-4" /> 添加机器
-            </button>
-          }
-        />
+        (depsByHost.get('__local__')?.length || 0) === 0 && (
+          <EmptyState
+            icon={Server}
+            title="还没有添加远程机器"
+            description="支持在项目的「部署」或「快速部署」中免 SSH 直接部署到本机；若需部署到远程 Linux 服务器或 Mac，可在此添加机器。"
+            action={
+              <button type="button" onClick={() => openDeployHost({ kind: 'create', input: {} })} className="ui-btn ui-btn-primary">
+                <Plus className="h-4 w-4" /> 添加远程机器
+              </button>
+            }
+          />
+        )
       ) : (
         <>
           <Toolbar

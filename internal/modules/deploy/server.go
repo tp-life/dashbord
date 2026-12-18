@@ -14,6 +14,7 @@ import (
 	"dashbord/internal/caddy"
 	"dashbord/internal/deployer"
 	"dashbord/internal/events"
+	"dashbord/internal/features"
 	"dashbord/internal/httpx"
 	"dashbord/internal/monitor"
 	"dashbord/internal/sshkit"
@@ -29,6 +30,8 @@ type Server struct {
 	InitTasks   *tasks.InitManager
 	DeployTasks *tasks.DeployManager
 	CFBaseURL   string // optional override for tests
+	// LocalGuard gates __local__ deployment operations in server profile when exec is restricted.
+	LocalGuard func() error
 
 	// Events links this module to integrations (e.g. Headscale installed → proxyd); nil disables it.
 	Events *events.Bus
@@ -39,6 +42,45 @@ type Server struct {
 	inspectMu      sync.Mutex
 	inspectEnabled bool
 	inspectCancel  context.CancelFunc
+}
+
+func (s *Server) effectiveLocalGuard() func() error {
+	if s.LocalGuard != nil {
+		return s.LocalGuard
+	}
+	if s.Deployer != nil {
+		return s.Deployer.LocalGuard
+	}
+	return nil
+}
+
+func (s *Server) processCtrl() monitor.LocalProcessController {
+	if s.Deployer != nil && s.Deployer.ProcessCtrl != nil {
+		return s.Deployer.ProcessCtrl
+	}
+	return monitor.GetLocalProcessController()
+}
+
+func writeGuardErr(w http.ResponseWriter, err error) {
+	var capErr *features.CapabilityError
+	if errors.As(err, &capErr) {
+		features.WriteUnavailable(w, capErr.Cap)
+		return
+	}
+	writeErr(w, http.StatusForbidden, err)
+}
+
+func (s *Server) checkLocalHostAllowed(w http.ResponseWriter, hostID string) bool {
+	if !store.IsLocalHostID(hostID) {
+		return true
+	}
+	if guard := s.effectiveLocalGuard(); guard != nil {
+		if err := guard(); err != nil {
+			writeGuardErr(w, err)
+			return false
+		}
+	}
+	return true
 }
 
 // ID implements module.Module.
@@ -314,6 +356,9 @@ func (s *Server) handleRecoverStopped(w http.ResponseWriter, r *http.Request) {
 		HostID string `json:"host_id"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
+	if !s.checkLocalHostAllowed(w, body.HostID) {
+		return
+	}
 	items, err := monitor.RecoverStoppedServices(r.Context(), s.Store, body.HostID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -640,6 +685,9 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, errors.New("必须选择服务与目标机器"))
 		return
 	}
+	if !s.checkLocalHostAllowed(w, in.HostID) {
+		return
+	}
 	d, err := s.Store.CreateDeployment(in)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -660,6 +708,17 @@ func (s *Server) handleCreateDeploymentsBatch(w http.ResponseWriter, r *http.Req
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
+	}
+
+	for _, item := range req.Instances {
+		if !s.checkLocalHostAllowed(w, item.HostID) {
+			return
+		}
+	}
+	for _, hostID := range req.HostIDs {
+		if !s.checkLocalHostAllowed(w, hostID) {
+			return
+		}
 	}
 
 	created := make([]store.Deployment, 0)
@@ -762,6 +821,14 @@ func (s *Server) handleGetDeployment(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateDeployment(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	existing, err := s.Store.GetDeployment(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if !s.checkLocalHostAllowed(w, existing.HostID) {
+		return
+	}
 	var in store.Deployment
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -794,6 +861,9 @@ func (s *Server) handleDeleteDeployment(w http.ResponseWriter, r *http.Request) 
 	var logs []string
 	var cleanupWarn string
 	if opts.CleanupService || opts.CleanupCaddy || opts.CleanupFiles {
+		if !s.checkLocalHostAllowed(w, dep.HostID) {
+			return
+		}
 		cLogs, cErr := s.Deployer.CleanupRemoteResources(r.Context(), dep, opts)
 		logs = cLogs
 		if cErr != nil {
@@ -818,7 +888,15 @@ func (s *Server) handleDeleteDeployment(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleCheckDeployment(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	d, err := monitor.CheckDeploymentStatus(r.Context(), s.Store, id)
+	dep, err := s.Store.GetDeployment(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if !s.checkLocalHostAllowed(w, dep.HostID) {
+		return
+	}
+	d, err := monitor.CheckDeploymentStatusWithController(r.Context(), s.Store, s.processCtrl(), id)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -828,6 +906,14 @@ func (s *Server) handleCheckDeployment(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleControlDeployment(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	existing, err := s.Store.GetDeployment(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if !s.checkLocalHostAllowed(w, existing.HostID) {
+		return
+	}
 	var body struct {
 		Action string `json:"action"`
 	}
@@ -835,7 +921,7 @@ func (s *Server) handleControlDeployment(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	dep, out, err := monitor.ControlDeployment(r.Context(), s.Store, id, body.Action)
+	dep, out, err := monitor.ControlDeploymentWithController(r.Context(), s.Store, s.processCtrl(), id, body.Action)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -858,6 +944,14 @@ func (s *Server) handleListReleases(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListRemoteReleases(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	dep, err := s.Store.GetDeployment(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if !s.checkLocalHostAllowed(w, dep.HostID) {
+		return
+	}
 	versions, err := s.Deployer.ListRemoteReleases(r.Context(), id)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -891,6 +985,9 @@ func (s *Server) handleCaddyApply(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
+	if !s.checkLocalHostAllowed(w, dep.HostID) {
+		return
+	}
 	var body struct {
 		CaddyEnabled bool              `json:"caddy_enabled"`
 		CaddyConfig  store.CaddyConfig `json:"caddy_config"`
@@ -901,7 +998,7 @@ func (s *Server) handleCaddyApply(w http.ResponseWriter, r *http.Request) {
 	}
 	dep.CaddyEnabled = body.CaddyEnabled
 	dep.CaddyConfig = body.CaddyConfig
-	// Hash once up front so the snippet applied remotely is byte-identical to what gets saved.
+	// Hash once up front so the snippet applied on target is byte-identical to what gets saved.
 	if err := store.HashBasicAuthPass(&dep.CaddyConfig); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -912,14 +1009,14 @@ func (s *Server) handleCaddyApply(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	client, err := sshkit.Dial(host)
+	client, err := sshkit.ConnectTarget(r.Context(), host, 12*time.Second)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	defer client.Close()
 
-	// Change the remote host first and persist only on success, so the stored config never claims
+	// Change the target host first and persist only on success, so the stored config never claims
 	// a Caddy state that was not actually applied.
 	var logs []string
 	if !dep.CaddyEnabled {
@@ -936,7 +1033,7 @@ func (s *Server) handleCaddyApply(w http.ResponseWriter, r *http.Request) {
 	}
 	dep, err = s.Store.UpdateDeployment(id, *dep)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, fmt.Errorf("Caddy 已在远端生效，但保存配置失败: %w", err))
+		writeErr(w, http.StatusInternalServerError, fmt.Errorf("Caddy 已生效，但保存配置失败: %w", err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

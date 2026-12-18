@@ -437,6 +437,12 @@ export interface CaddyConfig {
   raw_snippet: string
 }
 
+export const LOCAL_HOST_ID = '__local__'
+
+export function isLocalHost(hostId?: string | null): boolean {
+  return hostId === LOCAL_HOST_ID
+}
+
 export interface Deployment {
   id: string
   project_id: string
@@ -450,7 +456,8 @@ export interface Deployment {
   host_status?: string
   host_rebooted?: boolean
   remote_dir: string
-  process_mode: 'systemd' | 'static' | 'docker' | 'legacy'
+  process_mode: 'process' | 'systemd' | 'static' | 'docker' | 'legacy'
+  local_service_id?: string
   service_name: string
   exec_start: string
   run_user: string

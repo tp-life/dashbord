@@ -95,7 +95,7 @@ func RenderSnippet(d *store.Deployment) string {
 	}
 
 	if cfg.ServeStatic {
-		rootDir := path.Join(d.RemoteDir, "current")
+		rootDir := path.Join(d.EffectiveRemoteDir(), "current")
 		if sub := strings.Trim(strings.TrimSpace(cfg.StaticSub), "/"); sub != "" {
 			rootDir = path.Join(rootDir, sub)
 		}
@@ -171,7 +171,7 @@ func renderReverseProxy(target string, ws bool, indent string) string {
 
 // Apply writes /etc/caddy/conf.d/<slug>.caddy, validates via `caddy validate`, and reloads Caddy.
 // If validation OR reload fails, it automatically restores the previous snippet and returns detailed diagnostics.
-func Apply(client *sshkit.Client, d *store.Deployment, onLog func(string)) error {
+func Apply(client sshkit.Target, d *store.Deployment, onLog func(string)) error {
 	return ApplySite(client, d.CaddyKey(), RenderSnippet(d), onLog)
 }
 
@@ -179,7 +179,7 @@ func Apply(client *sshkit.Client, d *store.Deployment, onLog func(string)) error
 // (reusing non-standard paths such as /etc/Caddyfile and non-systemd Caddy processes),
 // validates the whole Caddyfile and reloads Caddy, restoring both the site snippet and
 // any main Caddyfile edit when validation or the reload fails.
-func ApplySite(client *sshkit.Client, slug, snippet string, onLog func(string)) error {
+func ApplySite(client sshkit.Target, slug, snippet string, onLog func(string)) error {
 	logf := func(format string, args ...any) {
 		if onLog != nil {
 			onLog(fmt.Sprintf(format, args...))
@@ -338,13 +338,13 @@ func DiagnoseReloadError(reloadOut, diagOut string) string {
 }
 
 // ReadCurrent fetches the live /etc/caddy/conf.d/<slug>.caddy from the remote host.
-func ReadCurrent(client *sshkit.Client, slug string) (string, error) {
+func ReadCurrent(client sshkit.Target, slug string) (string, error) {
 	confPath := fmt.Sprintf("/etc/caddy/conf.d/%s.caddy", slug)
 	return client.ReadRemoteFile(confPath)
 }
 
 // Remove deletes the site snippet and reloads Caddy.
-func Remove(client *sshkit.Client, slug string) error {
+func Remove(client sshkit.Target, slug string) error {
 	confPath := fmt.Sprintf("/etc/caddy/conf.d/%s.caddy", slug)
 	script := fmt.Sprintf("set -e\nrm -f %s\n", sshkit.ShellQuote(confPath)) + svcmgr.CaddyReloadIfRunningScript(client.Host())
 	out, err := client.RunSudo(script)

@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
-import { Cloud, Container, FolderOpen, Globe, Loader2, Plus, Rocket, Server, Sparkles, Trash2, X, Zap } from 'lucide-react'
+import { Cloud, Container, FolderOpen, Globe, HardDrive, Loader2, Plus, Rocket, Server, Sparkles, Trash2, X, Zap } from 'lucide-react'
 import { api } from '../../../api'
 import { useFormGuard } from '../../../hooks/useFormGuard'
+import { CAP, useCapability, useHostLabel } from '../../../shell/features'
 import { defaultDockerConfig, DockerConfigFields } from './DockerConfigFields'
 import { EnvVarsEditor } from '../../../components/EnvVarsEditor'
 import { FolderPickerModal } from './FolderPickerModal'
 import { IgnorePatternsEditor } from './IgnorePatternsEditor'
-import type { ArtifactMapping, CloudflareConfig, CloudflareUpsertResult, Deployment, DockerConfig, EnvVar, Host, Project } from '../../../types'
+import { isLocalHost, LOCAL_HOST_ID, type ArtifactMapping, type CloudflareConfig, type CloudflareUpsertResult, type Deployment, type DockerConfig, type EnvVar, type Host, type Project } from '../../../types'
 import { ModalShell } from '../../../ui/modal'
 
 interface DetectedProject {
@@ -38,6 +39,10 @@ interface Props {
 }
 
 export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, onBatchDeployed, onNotify }: Props) {
+  const localCap = useCapability(CAP.localServices)
+  const { label: localHostLabel } = useHostLabel()
+  const canDeployLocal = localCap.available
+
   const [localDir, setLocalDir] = useState('')
   const [pickerOpen, setPickerOpen] = useState(false)
   const [mappingPickerIdx, setMappingPickerIdx] = useState<number | null>(null)
@@ -49,6 +54,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
 
   const [name, setName] = useState('')
   const [serviceType, setServiceType] = useState<'binary' | 'frontend' | 'script' | 'docker'>('binary')
+  const [localProcessMode, setLocalProcessMode] = useState<'process' | 'systemd'>('process')
   const [buildCommand, setBuildCommand] = useState('')
   const [skipBuild, setSkipBuild] = useState(false)
   const [mappings, setMappings] = useState<ArtifactMapping[]>([])
@@ -82,6 +88,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
     setMappingPickerIdx(null)
     setName('')
     setServiceType('binary')
+    setLocalProcessMode('process')
     setBuildCommand('')
     setSkipBuild(false)
     setMappings([])
@@ -97,8 +104,10 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
     setBackendPort('8080')
     setEnvVars([])
     setReplicasPerHost(1)
-    setSelectedHostIds(hosts.length > 0 ? [hosts[0].id] : [])
-  }, [open, hosts, cfConfig?.configured, cfConfig?.default_proxied])
+    setSelectedHostIds(hosts.length > 0 ? [hosts[0].id] : canDeployLocal ? [LOCAL_HOST_ID] : [])
+  }, [open, hosts, canDeployLocal, cfConfig?.configured, cfConfig?.default_proxied])
+
+  const onlyLocalSelected = selectedHostIds.length > 0 && selectedHostIds.every(isLocalHost)
 
   const detectFolder = async (dirPath: string) => {
     const trimmed = dirPath.trim()
@@ -119,7 +128,8 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
       setMappings(res.artifact_mappings || [{ source: '.', target: '.', executable: false }])
       setExecStart(res.default_exec_start || '')
       setPostExtractCmd(res.post_extract_cmd || '')
-      setRemoteDir(res.default_remote_dir || `/opt/dashbord/apps/${res.slug}`)
+      const defaultOptDir = res.default_remote_dir || `/opt/dashbord/apps/${res.slug}`
+      setRemoteDir(onlyLocalSelected && defaultOptDir === `/opt/dashbord/apps/${res.slug}` ? `~/.dashbord/apps/${res.slug}` : defaultOptDir)
       setDockerConfig({ ...defaultDockerConfig(), ...(res.default_docker_config || {}) })
       setBackendPort(res.suggest_port || '8080')
       setEnableCaddy(res.service_type === 'frontend')
@@ -146,7 +156,24 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
   }
 
   const toggleHost = (id: string) => {
-    setSelectedHostIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+    setSelectedHostIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+      const nextOnlyLocal = next.length > 0 && next.every(isLocalHost)
+      const slug =
+        detected?.slug ||
+        name
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '') ||
+        'app'
+      setRemoteDir((cur) => {
+        if (nextOnlyLocal && (!cur || cur === `/opt/dashbord/apps/${slug}`)) return `~/.dashbord/apps/${slug}`
+        if (!nextOnlyLocal && cur === `~/.dashbord/apps/${slug}`) return `/opt/dashbord/apps/${slug}`
+        return cur
+      })
+      return next
+    })
   }
 
   const isDockerImageMode = serviceType === 'docker' && dockerConfig.deploy_mode === 'image'
@@ -163,7 +190,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
       return
     }
     if (selectedHostIds.length === 0) {
-      onNotify('请至少选择一台目标机器', true)
+      onNotify('请至少选择一个部署目标（本机或远程服务器）', true)
       return
     }
     setSubmitting(true)
@@ -175,6 +202,8 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-|-$/g, '') || 'app'
+
+      const fallbackDir = onlyLocalSelected ? `~/.dashbord/apps/${slugBase}` : `/opt/dashbord/apps/${slugBase}`
 
       // 1. Create Project Template (including service-level DefaultEnvVars & DefaultDockerConfig)
       const proj = await api<Project>('/api/projects', {
@@ -189,10 +218,10 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
           artifact_mappings: isDockerImageMode
             ? []
             : mappings.length > 0
-            ? mappings
-            : [{ source: '.', target: '.', executable: false }],
+              ? mappings
+              : [{ source: '.', target: '.', executable: false }],
           ignore_patterns: ignorePatterns.map((s) => s.trim()).filter(Boolean),
-          default_remote_dir: remoteDir.trim() || `/opt/dashbord/apps/${slugBase}`,
+          default_remote_dir: remoteDir.trim() || fallbackDir,
           default_exec_start: serviceType === 'docker' ? '' : execStart.trim(),
           post_extract_cmd: postExtractCmd.trim(),
           keep_releases: 5,
@@ -201,19 +230,20 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
         }),
       })
 
-      // 1.5 Optional Cloudflare DNS auto-upsert BEFORE deploying Caddy
+      // 1.5 Optional Cloudflare DNS auto-upsert BEFORE deploying Caddy (only when a remote host with public IP is selected)
       const isDomainCaddy = caddyMode === 'domain' || caddyMode === 'domain_http' || caddyMode === 'domain_custom_https'
       const cleanDomain = caddyAddr
         .trim()
         .replace(/^https?:\/\//, '')
         .replace(/\/.*$/, '')
         .replace(/:\d+$/, '')
-      if (enableCaddy && isDomainCaddy && syncCFDNS && cfConfig?.configured && cleanDomain && selectedHostIds.length > 0) {
+      const cfTargetHostId = selectedHostIds.find((id) => !isLocalHost(id))
+      if (enableCaddy && isDomainCaddy && syncCFDNS && cfConfig?.configured && cleanDomain && cfTargetHostId) {
         const dnsRes = await api<CloudflareUpsertResult>('/api/cloudflare/records/upsert', {
           method: 'POST',
           body: JSON.stringify({
             domain: cleanDomain,
-            host_id: selectedHostIds[0],
+            host_id: cfTargetHostId,
             use_jump_ip: true,
             proxied: cfProxied,
             comment: `Dashbord QuickDeploy (${proj.name})`,
@@ -227,7 +257,13 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
       // 2. Bind Deployment(s) for each selected host (and replicasPerHost)
       const isFrontend = serviceType === 'frontend'
       const isDocker = serviceType === 'docker'
-      const processMode: Deployment['process_mode'] = isFrontend ? 'static' : isDocker ? 'docker' : 'systemd'
+      const processMode: Deployment['process_mode'] = isFrontend
+        ? 'static'
+        : isDocker
+          ? 'docker'
+          : onlyLocalSelected
+            ? localProcessMode
+            : 'systemd'
 
       const templateDep: Partial<Deployment> = {
         remote_dir: remoteDir.trim() || proj.default_remote_dir,
@@ -267,14 +303,15 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
           }),
         })
       } else {
-        const h = hosts.find((x) => x.id === selectedHostIds[0])
+        const targetId = selectedHostIds[0]
+        const h = hosts.find((x) => x.id === targetId)
         const dep = await api<Deployment>('/api/deployments', {
           method: 'POST',
           body: JSON.stringify({
             ...templateDep,
             project_id: proj.id,
-            host_id: selectedHostIds[0],
-            run_user: h?.username || 'ubuntu',
+            host_id: targetId,
+            run_user: isLocalHost(targetId) ? '' : h?.username || 'ubuntu',
           }),
         })
         createdDeps = [dep]
@@ -310,7 +347,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
             <div>
               <div className="font-semibold text-ink">一键快速部署新服务</div>
               <div className="text-[12px] text-muted">
-                支持单文件二进制、编译后的 dist 目录（无需 Git）、源码构建与 Docker 多机批量部署
+                支持单文件二进制、dist 静态目录、源码构建与 Docker，一键部署到<strong>本机</strong>（免 SSH）或多台远程服务器
               </div>
             </div>
           </div>
@@ -398,10 +435,10 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-semibold text-ink">
                 <Server className="h-3.5 w-3.5 text-tone-info" />
-                <span>② 选择部署目标机器（可多选，支持多实例）</span>
+                <span>② 选择部署目标（支持本机免 SSH 直连，或勾选多台服务器）</span>
               </div>
               <div className="flex items-center gap-2 text-[12px] text-body">
-                <span>每台机器实例数:</span>
+                <span>每个目标实例数:</span>
                 <input
                   type="number"
                   min={1}
@@ -412,15 +449,33 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                 />
                 {totalInstances > 1 && (
                   <span className="rounded-full bg-tone-info-soft px-2 py-0.5 font-medium text-tone-info">
-                    共部署 {totalInstances} 台实例
+                    共部署 {totalInstances} 个实例
                   </span>
                 )}
               </div>
             </div>
-            {hosts.length === 0 ? (
-              <div className="text-tone-error">尚未添加任何机器，请先在「项目 · 机器」中添加目标服务器</div>
+            {hosts.length === 0 && !canDeployLocal ? (
+              <div className="text-tone-error">
+                尚未添加任何机器{localCap.reason ? `（且本机执行已限制：${localCap.reason}）` : ''}，请先在「项目 · 机器」中添加目标服务器
+              </div>
             ) : (
               <div className="flex flex-wrap gap-2">
+                {canDeployLocal && (
+                  <button
+                    type="button"
+                    onClick={() => toggleHost(LOCAL_HOST_ID)}
+                    className={`flex items-center gap-2 rounded-lg border px-3 py-2 transition ${
+                      selectedHostIds.includes(LOCAL_HOST_ID)
+                        ? 'border-hairline-strong bg-tone-info-soft text-tone-info'
+                        : 'border-hairline bg-canvas text-muted hover:text-ink'
+                    }`}
+                  >
+                    <span className="h-2 w-2 rounded-full bg-tone-ok" />
+                    <HardDrive className="h-3.5 w-3.5" />
+                    <span className="font-medium">{localHostLabel}</span>
+                    <span className="font-mono text-[12px] opacity-70">127.0.0.1 · 免 SSH</span>
+                  </button>
+                )}
                 {hosts.map((h) => {
                   const active = selectedHostIds.includes(h.id)
                   return (
@@ -484,15 +539,41 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                 </select>
               </div>
               <div>
-                <label className="ui-label">远端安装目录</label>
+                <label className="ui-label">{onlyLocalSelected ? '本地部署目录（支持 ~/）' : '目标安装目录'}</label>
                 <input
                   value={remoteDir}
                   onChange={(e) => setRemoteDir(e.target.value)}
-                  placeholder="/opt/dashbord/apps/..."
+                  placeholder={onlyLocalSelected ? '~/.dashbord/apps/...' : '/opt/dashbord/apps/...'}
                   className="ui-input font-mono"
                 />
               </div>
             </div>
+
+            {onlyLocalSelected && serviceType !== 'frontend' && serviceType !== 'docker' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-canvas px-3 py-2 text-[12px]">
+                <span className="font-medium text-ink">本机进程托管方式</span>
+                <div className="inline-flex rounded-lg border border-hairline bg-surface p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setLocalProcessMode('process')}
+                    className={`rounded-md px-2.5 py-1 font-medium ${
+                      localProcessMode === 'process' ? 'bg-primary text-white' : 'text-muted hover:text-ink'
+                    }`}
+                  >
+                    面板托管进程（免 sudo · 加入本机服务）
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLocalProcessMode('systemd')}
+                    className={`rounded-md px-2.5 py-1 font-medium ${
+                      localProcessMode === 'systemd' ? 'bg-primary text-white' : 'text-muted hover:text-ink'
+                    }`}
+                  >
+                    系统级服务（systemd / launchd）
+                  </button>
+                </div>
+              </div>
+            )}
 
             {serviceType === 'docker' ? (
               <DockerConfigFields value={dockerConfig} onChange={setDockerConfig} compact />
@@ -524,7 +605,11 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                 {serviceType !== 'frontend' && (
                   <div className="grid grid-cols-12 items-end gap-3">
                     <div className="col-span-8">
-                      <label className="ui-label">远端启动命令（自动注册 systemd / launchd 开机自启）</label>
+                      <label className="ui-label">
+                        {onlyLocalSelected && localProcessMode === 'process'
+                          ? '本机启动命令（随面板自动守护 & 异常自愈）'
+                          : '启动命令（自动注册 systemd / launchd 开机自启）'}
+                      </label>
                       <input
                         required
                         value={execStart}
@@ -558,7 +643,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
 
                 {serviceType === 'script' && (
                   <div>
-                    <label className="ui-label">远端解压后钩子命令（可选，编译好的 dist 若无需装依赖请留空）</label>
+                    <label className="ui-label">解压后钩子命令（可选，编译好的 dist 若无需装依赖请留空）</label>
                     <input
                       value={postExtractCmd}
                       onChange={(e) => setPostExtractCmd(e.target.value)}
