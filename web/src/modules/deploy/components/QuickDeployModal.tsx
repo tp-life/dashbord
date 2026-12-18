@@ -99,13 +99,13 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
     setDockerConfig(defaultDockerConfig())
     setEnableCaddy(false)
     setCaddyAddr('')
-    setSyncCFDNS(Boolean(cfConfig?.configured))
+    setSyncCFDNS(false)
     setCFProxied(Boolean(cfConfig?.default_proxied))
     setBackendPort('8080')
     setEnvVars([])
     setReplicasPerHost(1)
     setSelectedHostIds(hosts.length > 0 ? [hosts[0].id] : canDeployLocal ? [LOCAL_HOST_ID] : [])
-  }, [open, hosts, canDeployLocal, cfConfig?.configured, cfConfig?.default_proxied])
+  }, [open, hosts, canDeployLocal, cfConfig?.default_proxied])
 
   const onlyLocalSelected = selectedHostIds.length > 0 && selectedHostIds.every(isLocalHost)
 
@@ -203,6 +203,30 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-|-$/g, '') || 'app'
 
+      // 0. Optional Cloudflare DNS auto-upsert BEFORE creating project/deployment (only when explicitly enabled by user)
+      const isDomainCaddy = caddyMode === 'domain' || caddyMode === 'domain_http' || caddyMode === 'domain_custom_https'
+      const cleanDomain = caddyAddr
+        .trim()
+        .replace(/^https?:\/\//, '')
+        .replace(/\/.*$/, '')
+        .replace(/:\d+$/, '')
+      const cfTargetHostId = selectedHostIds.find((id) => !isLocalHost(id))
+      if (enableCaddy && isDomainCaddy && syncCFDNS && cfConfig?.configured && cleanDomain && cfTargetHostId) {
+        const dnsRes = await api<CloudflareUpsertResult>('/api/cloudflare/records/upsert', {
+          method: 'POST',
+          body: JSON.stringify({
+            domain: cleanDomain,
+            host_id: cfTargetHostId,
+            use_jump_ip: true,
+            proxied: cfProxied,
+            comment: `Dashbord QuickDeploy (${name.trim() || slugBase})`,
+          }),
+        })
+        onNotify(
+          `Cloudflare DNS ${dnsRes.action === 'created' ? '已新建' : '已更新'}: ${dnsRes.record.name} → ${dnsRes.record.content}`,
+        )
+      }
+
       const fallbackDir = onlyLocalSelected ? `~/.dashbord/apps/${slugBase}` : `/opt/dashbord/apps/${slugBase}`
 
       // 1. Create Project Template (including service-level DefaultEnvVars & DefaultDockerConfig)
@@ -229,30 +253,6 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
           default_docker_config: serviceType === 'docker' ? dockerConfig : defaultDockerConfig(),
         }),
       })
-
-      // 1.5 Optional Cloudflare DNS auto-upsert BEFORE deploying Caddy (only when a remote host with public IP is selected)
-      const isDomainCaddy = caddyMode === 'domain' || caddyMode === 'domain_http' || caddyMode === 'domain_custom_https'
-      const cleanDomain = caddyAddr
-        .trim()
-        .replace(/^https?:\/\//, '')
-        .replace(/\/.*$/, '')
-        .replace(/:\d+$/, '')
-      const cfTargetHostId = selectedHostIds.find((id) => !isLocalHost(id))
-      if (enableCaddy && isDomainCaddy && syncCFDNS && cfConfig?.configured && cleanDomain && cfTargetHostId) {
-        const dnsRes = await api<CloudflareUpsertResult>('/api/cloudflare/records/upsert', {
-          method: 'POST',
-          body: JSON.stringify({
-            domain: cleanDomain,
-            host_id: cfTargetHostId,
-            use_jump_ip: true,
-            proxied: cfProxied,
-            comment: `Dashbord QuickDeploy (${proj.name})`,
-          }),
-        })
-        onNotify(
-          `Cloudflare DNS ${dnsRes.action === 'created' ? '已新建' : '已更新'}: ${dnsRes.record.name} → ${dnsRes.record.content}`,
-        )
-      }
 
       // 2. Bind Deployment(s) for each selected host (and replicasPerHost)
       const isFrontend = serviceType === 'frontend'
@@ -529,7 +529,11 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                 <label className="ui-label">部署类型</label>
                 <select
                   value={serviceType}
-                  onChange={(e) => setServiceType(e.target.value as any)}
+                  onChange={(e) => {
+                    const nextType = e.target.value as 'binary' | 'frontend' | 'script' | 'docker'
+                    setServiceType(nextType)
+                    if (nextType === 'frontend') setEnableCaddy(true)
+                  }}
                   className="ui-select"
                 >
                   <option value="binary">预编译 / Go / Rust 二进制</option>
@@ -804,6 +808,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                     />
                   </div>
                   {(caddyMode === 'domain' || caddyMode === 'domain_http' || caddyMode === 'domain_custom_https') &&
+                    !onlyLocalSelected &&
                     cfConfig?.configured && (
                       <div className="flex flex-wrap items-center gap-4 rounded-lg border border-hairline bg-tone-warn-soft px-3 py-2 text-[12px] text-tone-warn">
                         <label className="flex cursor-pointer items-center gap-1.5 font-medium">
@@ -814,7 +819,7 @@ export function QuickDeployModal({ open, hosts, cfConfig, onClose, onDeployed, o
                             className=""
                           />
                           <Cloud className="h-3.5 w-3.5 text-tone-warn" />
-                          自动在 Cloudflare 创建/更新此域名 DNS A 记录
+                          使用当前托管的 Cloudflare DNS 解析此域名（其他平台管理域名请勿勾选）
                         </label>
                         {syncCFDNS && (
                           <label className="flex cursor-pointer items-center gap-1.5 text-tone-warn">

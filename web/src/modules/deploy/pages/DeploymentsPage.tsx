@@ -626,7 +626,7 @@ export function DeploymentsPage({
                   onClick: () => openLink({ module: 'local', tab: 'services', ref: d.local_service_id }),
                 },
                 { label: `环境变量${defaultEnvCount + instanceEnvCount ? `（${defaultEnvCount + instanceEnvCount}）` : ''}`, icon: KeyRound, onClick: () => onOpenEnv(d, proj) },
-                { label: 'Caddy 反代', icon: Globe, onClick: () => onOpenCaddy(d) },
+                { label: d.caddy_enabled ? 'Caddy 反代（已启用）' : 'Caddy 反代', icon: Globe, onClick: () => onOpenCaddy(d) },
                 { label: '启动', icon: Play, hidden: d.process_mode === 'static', disabled: busy, separator: true, onClick: () => control(d, 'start') },
                 { label: '重启', icon: RotateCw, hidden: d.process_mode === 'static', disabled: busy, onClick: () => control(d, 'restart') },
                 { label: '停止', icon: Square, hidden: d.process_mode === 'static', disabled: busy, onClick: () => control(d, 'stop') },
@@ -1116,7 +1116,14 @@ export function DeploymentsPage({
                   <label className="ui-label">进程托管模式</label>
                   <select
                     value={form.process_mode || (formTargetIsLocalOnly ? 'process' : 'systemd')}
-                    onChange={(e) => setForm({ ...form, process_mode: e.target.value as any })}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as Deployment['process_mode']
+                      setForm({
+                        ...form,
+                        process_mode: nextMode,
+                        caddy_enabled: nextMode === 'static' ? true : form.caddy_enabled,
+                      })
+                    }}
                     className="ui-select"
                   >
                     {formTargetIsLocalOnly && (

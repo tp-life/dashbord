@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { CheckCircle2, Cloud, Code2, Globe, Loader2, Lock, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import { api, getCaddyFileKey, isPrivateIP } from '../../../api'
 import { useFormGuard } from '../../../hooks/useFormGuard'
-import type { CaddyConfig, CloudflareConfig, CloudflareUpsertResult, Deployment } from '../../../types'
+import { isLocalHost, type CaddyConfig, type CloudflareConfig, type CloudflareUpsertResult, type Deployment } from '../../../types'
 import { ModalShell } from '../../../ui/modal'
 
 interface Props {
@@ -11,6 +11,33 @@ interface Props {
   onClose: () => void
   onSaved: () => void
   onOpenCloudflare?: () => void
+}
+
+const cleanAddrToDomain = (raw: string): string => {
+  const host = (raw || '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '')
+    .trim()
+  if (!host || host.startsWith(':') || /^\d+\.\d+\.\d+\.\d+$/.test(host) || host === 'localhost' || host.includes(' ')) {
+    return ''
+  }
+  return host.includes('.') ? host : ''
+}
+
+const extractRawDomain = (snippet: string): string => {
+  for (const rawLine of (snippet || '').split('\n')) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#')) continue
+    const braceIdx = line.indexOf('{')
+    if (braceIdx <= 0) continue
+    const firstAddr = line.slice(0, braceIdx).split(',')[0] || ''
+    const parsed = cleanAddrToDomain(firstAddr)
+    if (parsed) return parsed
+    break
+  }
+  return ''
 }
 
 const defaultCaddy = (dep: Deployment): CaddyConfig => ({
@@ -34,27 +61,30 @@ const defaultCaddy = (dep: Deployment): CaddyConfig => ({
 })
 
 export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloudflare }: Props) {
-  const [enabled, setEnabled] = useState(true)
+  const [caddyActive, setCaddyActive] = useState(false)
   const [cfg, setCfg] = useState<CaddyConfig | null>(null)
   const [preview, setPreview] = useState('')
   const [applying, setApplying] = useState(false)
+  const [disabling, setDisabling] = useState(false)
   const [resultMsg, setResultMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [syncCF, setSyncCF] = useState(false)
   const [cfProxied, setCFProxied] = useState(false)
   const [useJumpIP, setUseJumpIP] = useState(true)
   const [syncingDNSOnly, setSyncingDNSOnly] = useState(false)
 
-  const form = useFormGuard(Boolean(deployment), onClose, Boolean(deployment) && !applying)
+  const busy = applying || disabling
+  const form = useFormGuard(Boolean(deployment), onClose, Boolean(deployment) && !busy)
 
   useEffect(() => {
     if (!deployment) return
-    setEnabled(Boolean(deployment.caddy_enabled))
+    setCaddyActive(Boolean(deployment.caddy_enabled))
     setCfg(defaultCaddy(deployment))
     setResultMsg(null)
-    setSyncCF(Boolean(cfConfig?.configured) && !isPrivateIP(deployment.host_address))
+    // Strictly opt-in: never force Cloudflare DNS when domains may be managed elsewhere.
+    setSyncCF(false)
     setCFProxied(Boolean(cfConfig?.default_proxied))
     setUseJumpIP(true)
-  }, [deployment, cfConfig?.configured, cfConfig?.default_proxied])
+  }, [deployment, cfConfig?.default_proxied])
 
   useEffect(() => {
     if (!deployment || !cfg) return
@@ -72,7 +102,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
   if (!deployment || !cfg) return null
 
   const applyPreset = (kind: 'backend' | 'spa' | 'bypass443_https' | 'bypass443_http') => {
-    const cleanDomain = (cfg.listen_addr || 'app.example.com')
+    const cleanHost = (cfg.listen_addr || 'app.example.com')
       .replace(/^https?:\/\//, '')
       .replace(/:\d+$/, '')
     if (kind === 'backend') {
@@ -95,24 +125,22 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
         ...cfg,
         use_raw: false,
         mode: 'domain_custom_https',
-        listen_addr: `${cleanDomain || 'app.example.com'}:8443`,
+        listen_addr: `${cleanHost || 'app.example.com'}:8443`,
       })
     } else if (kind === 'bypass443_http') {
       setCfg({
         ...cfg,
         use_raw: false,
         mode: 'domain_http',
-        listen_addr: cleanDomain || 'app.example.com',
+        listen_addr: cleanHost || 'app.example.com',
       })
     }
   }
 
+  const isLocalTarget = isLocalHost(deployment.host_id)
   const isDomainMode = cfg.mode === 'domain' || cfg.mode === 'domain_http' || cfg.mode === 'domain_custom_https'
-  const cleanDomain = (cfg.listen_addr || '')
-    .trim()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '')
-    .replace(/:\d+$/, '')
+  const cleanDomain = cfg.use_raw ? extractRawDomain(cfg.raw_snippet || '') : isDomainMode ? cleanAddrToDomain(cfg.listen_addr) : ''
+  const isDomainCapable = cfg.use_raw ? Boolean(cleanDomain) : isDomainMode
 
   const upsertDNSNow = async (): Promise<string> => {
     const res = await api<CloudflareUpsertResult>('/api/cloudflare/records/upsert', {
@@ -130,7 +158,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
 
   const handleSyncDNSOnly = async () => {
     if (!cleanDomain) {
-      setResultMsg({ ok: false, text: '请先填写监听域名' })
+      setResultMsg({ ok: false, text: '请先填写有效的监听域名' })
       return
     }
     setSyncingDNSOnly(true)
@@ -146,25 +174,48 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
   }
 
   const applyCaddy = async () => {
+    if (!isLocalTarget && isDomainCapable && syncCF && cfConfig?.configured && !cleanDomain) {
+      setResultMsg({ ok: false, text: '已开启 Cloudflare DNS 解析，请先填写有效的监听域名（或关闭 Cloudflare DNS 开关）' })
+      return
+    }
     setApplying(true)
     setResultMsg(null)
     try {
       const steps: string[] = []
-      if (enabled && syncCF && cfConfig?.configured && isDomainMode && cleanDomain) {
+      if (!isLocalTarget && isDomainCapable && syncCF && cfConfig?.configured && cleanDomain) {
         const dnsMsg = await upsertDNSNow()
         steps.push(dnsMsg)
       }
       const res = await api<{ logs: string[] }>(`/api/deployments/${deployment.id}/caddy/apply`, {
         method: 'POST',
-        body: JSON.stringify({ caddy_enabled: enabled, caddy_config: cfg }),
+        body: JSON.stringify({ caddy_enabled: true, caddy_config: cfg }),
       })
       steps.push(...res.logs)
+      setCaddyActive(true)
       setResultMsg({ ok: true, text: steps.join(' -> ') })
       onSaved()
     } catch (e: any) {
       setResultMsg({ ok: false, text: e.message })
     } finally {
       setApplying(false)
+    }
+  }
+
+  const disableCaddy = async () => {
+    setDisabling(true)
+    setResultMsg(null)
+    try {
+      const res = await api<{ logs: string[] }>(`/api/deployments/${deployment.id}/caddy/apply`, {
+        method: 'POST',
+        body: JSON.stringify({ caddy_enabled: false, caddy_config: cfg }),
+      })
+      setCaddyActive(false)
+      setResultMsg({ ok: true, text: res.logs.join(' -> ') || '已停用并移除 Caddy 站点配置' })
+      onSaved()
+    } catch (e: any) {
+      setResultMsg({ ok: false, text: e.message })
+    } finally {
+      setDisabling(false)
     }
   }
 
@@ -183,6 +234,13 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
             <span className="hidden shrink-0 rounded bg-surface-strong px-2 py-0.5 font-mono text-[12px] text-muted sm:inline-block">
               /etc/caddy/conf.d/{getCaddyFileKey(deployment)}.caddy
             </span>
+            <span
+              className={`hidden shrink-0 rounded px-2 py-0.5 text-[11px] font-medium sm:inline-block ${
+                caddyActive ? 'bg-tone-ok-soft text-tone-ok' : 'bg-surface-strong text-muted'
+              }`}
+            >
+              {caddyActive ? '已生效' : '待生效'}
+            </span>
           </div>
           <button onClick={onClose} className="shrink-0 rounded-lg p-1 text-muted hover:bg-surface-strong hover:text-ink" aria-label="关闭">
             <X className="h-4 w-4" />
@@ -192,18 +250,92 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-4 sm:p-5 lg:grid-cols-12 lg:overflow-hidden">
           {/* Left: Rich Visual Form */}
           <div className="min-h-0 space-y-4 pr-1 lg:col-span-7 lg:overflow-y-auto">
-            <div className="flex items-center justify-between rounded-lg border border-hairline-soft bg-surface px-3.5 py-2.5">
-              <div>
-                <div className="text-sm font-medium text-ink">启用 Caddy 托管该站点</div>
-                <div className="text-[12px] text-muted">校验或重载失败时均自动回滚旧配置并回显详细原因</div>
+            {!isLocalTarget && (
+              <div
+                className={`rounded-lg border p-3 space-y-2.5 text-xs ${
+                  isDomainCapable && syncCF && cfConfig?.configured
+                    ? 'border-hairline bg-tone-warn-soft'
+                    : 'border-hairline-soft bg-surface'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5 font-medium text-ink">
+                      <Cloud className="h-3.5 w-3.5 shrink-0 text-tone-warn" />
+                      <span>使用 Cloudflare DNS 解析该域名</span>
+                      {deployment.host_address && isDomainCapable && (
+                        <span className="font-mono text-[12px] text-muted">
+                          → {deployment.host_address}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[12px] text-muted">
+                      {!isDomainCapable
+                        ? '当前为纯端口 / 内网模式无需域名解析；下方保存将直接配置并生效 Caddy（切换到域名模式后可按需开启 CF 解析）'
+                        : cfConfig?.configured
+                        ? '仅控制是否使用当前托管的 Cloudflare DNS 解析该域名；域名在其他平台管理时请保持关闭，Caddy 将直接配置生效'
+                        : '未配置 Cloudflare Token；域名已在其他平台管理解析时无需开启，下方保存将直接配置生效 Caddy'}
+                    </div>
+                  </div>
+                  {cfConfig?.configured ? (
+                    <input
+                      type="checkbox"
+                      checked={isDomainCapable && syncCF}
+                      disabled={!isDomainCapable}
+                      onChange={(e) => setSyncCF(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                      aria-label="使用 Cloudflare DNS 解析该域名"
+                    />
+                  ) : (
+                    onOpenCloudflare && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose()
+                          onOpenCloudflare()
+                        }}
+                        className="shrink-0 text-[12px] font-medium text-tone-warn underline hover:opacity-90"
+                      >
+                        去配置 Cloudflare →
+                      </button>
+                    )
+                  )}
+                </div>
+                {cfConfig?.configured && isDomainCapable && syncCF && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-2 text-[12px] text-body">
+                    <div className="flex flex-wrap items-center gap-4">
+                      <label className="flex cursor-pointer items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={cfProxied}
+                          onChange={(e) => setCFProxied(e.target.checked)}
+                        />
+                        开启小黄云代理 (Proxied)
+                      </label>
+                      {isPrivateIP(deployment.host_address) && (
+                        <label className="flex cursor-pointer items-center gap-1.5 text-tone-warn">
+                          <input
+                            type="checkbox"
+                            checked={useJumpIP}
+                            onChange={(e) => setUseJumpIP(e.target.checked)}
+                          />
+                          目标机为内网 IP，改用跳板机公网 IP 解析
+                        </label>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={syncingDNSOnly || !cleanDomain}
+                      onClick={handleSyncDNSOnly}
+                      className="flex items-center gap-1 rounded border border-hairline bg-canvas px-2.5 py-1 text-[12px] font-medium text-tone-warn hover:bg-surface disabled:opacity-40"
+                    >
+                      {syncingDNSOnly ? <Loader2 className="h-3 w-3 animate-spin" /> : <Cloud className="h-3 w-3" />}
+                      仅立即同步 DNS
+                    </button>
+                  </div>
+                )}
               </div>
-              <input
-                type="checkbox"
-                checked={enabled}
-                onChange={(e) => setEnabled(e.target.checked)}
-                className="h-4 w-4"
-              />
-            </div>
+            )}
 
             {/* Quick presets + Raw toggle */}
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -294,84 +426,6 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
                     />
                   </div>
                 </div>
-
-                {/* Cloudflare DNS Integration Strip */}
-                {isDomainMode && (
-                  <div className="rounded-lg border border-hairline bg-tone-warn-soft p-3 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 font-medium text-tone-warn">
-                        <Cloud className="h-3.5 w-3.5 text-tone-warn" />
-                        <span>Cloudflare DNS 自动解析</span>
-                        {deployment.host_address && (
-                          <span className="font-mono text-[12px] text-tone-warn">
-                            → 目标机 {deployment.host_address}
-                          </span>
-                        )}
-                      </div>
-                      {cfConfig?.configured ? (
-                        <button
-                          type="button"
-                          disabled={syncingDNSOnly || !cleanDomain}
-                          onClick={handleSyncDNSOnly}
-                          className="flex items-center gap-1 rounded border border-hairline bg-tone-warn-soft px-2.5 py-1 text-[12px] font-medium text-tone-warn hover:opacity-90/25 disabled:opacity-40"
-                        >
-                          {syncingDNSOnly ? <Loader2 className="h-3 w-3 animate-spin" /> : <Cloud className="h-3 w-3" />}
-                          立即同步 DNS
-                        </button>
-                      ) : (
-                        onOpenCloudflare && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onClose()
-                              onOpenCloudflare()
-                            }}
-                            className="text-[12px] text-tone-warn underline hover:text-tone-warn"
-                          >
-                            去配置 Cloudflare Token →
-                          </button>
-                        )
-                      )}
-                    </div>
-                    {cfConfig?.configured ? (
-                      <div className="flex flex-wrap items-center gap-4 text-[12px] text-body">
-                        <label className="flex cursor-pointer items-center gap-1.5">
-                          <input
-                            type="checkbox"
-                            checked={syncCF}
-                            onChange={(e) => setSyncCF(e.target.checked)}
-                            className=""
-                          />
-                          生效 Caddy 前自动创建/更新此域名 A 记录
-                        </label>
-                         <label className="flex cursor-pointer items-center gap-1.5">
-                           <input
-                             type="checkbox"
-                             checked={cfProxied}
-                             onChange={(e) => setCFProxied(e.target.checked)}
-                             className=""
-                           />
-                           开启小黄云代理 (Proxied)
-                         </label>
-                         {isPrivateIP(deployment.host_address) && (
-                           <label className="flex cursor-pointer items-center gap-1.5 text-tone-warn">
-                             <input
-                               type="checkbox"
-                               checked={useJumpIP}
-                               onChange={(e) => setUseJumpIP(e.target.checked)}
-                               className=""
-                             />
-                             目标机为内网 IP，改用跳板机公网 IP 解析
-                           </label>
-                         )}
-                       </div>
-                    ) : (
-                      <div className="text-[12px] text-muted">
-                        配置 Cloudflare API Token 后，可在这里一键自动把域名解析到目标机器 IP，无需切去 Cloudflare 后台手动建记录。
-                      </div>
-                    )}
-                  </div>
-                )}
 
                 {/* Reverse Proxy Upstreams */}
                 <div className="space-y-2 rounded-lg border border-hairline-soft bg-surface p-3">
@@ -659,18 +713,43 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
           </div>
         )}
 
-        <div className="flex items-center justify-end gap-2.5 border-t border-hairline-soft bg-surface px-5 py-3">
-          <button onClick={onClose} className="rounded-lg px-3.5 py-2 text-xs text-muted hover:bg-surface-strong">
-            关闭
-          </button>
-          <button
-            disabled={applying}
-            onClick={applyCaddy}
-            className="ui-btn ui-btn-primary"
-          >
-            {applying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-            校验并安全生效 (caddy validate &amp; reload)
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-hairline-soft bg-surface px-5 py-3">
+          <div>
+            {caddyActive ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={disableCaddy}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-hairline px-3 py-2 text-xs text-tone-error hover:bg-tone-error-soft disabled:opacity-40"
+              >
+                {disabling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                停用并移除 Caddy 站点
+              </button>
+            ) : (
+              <span className="text-[12px] text-muted">
+                点击右侧生效将直接配置并热重载 Caddy（校验或重载失败自动回滚）
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onClose}
+              className="rounded-lg px-3.5 py-2 text-xs text-muted hover:bg-surface-strong disabled:opacity-40"
+            >
+              关闭
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={applyCaddy}
+              className="ui-btn ui-btn-primary"
+            >
+              {applying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+              校验并安全生效 (caddy validate &amp; reload)
+            </button>
+          </div>
         </div>
       </div>
     </ModalShell>

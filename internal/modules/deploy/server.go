@@ -989,14 +989,17 @@ func (s *Server) handleCaddyApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		CaddyEnabled bool              `json:"caddy_enabled"`
+		CaddyEnabled *bool             `json:"caddy_enabled"`
 		CaddyConfig  store.CaddyConfig `json:"caddy_config"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	dep.CaddyEnabled = body.CaddyEnabled
+	dep.CaddyEnabled = true
+	if body.CaddyEnabled != nil {
+		dep.CaddyEnabled = *body.CaddyEnabled
+	}
 	dep.CaddyConfig = body.CaddyConfig
 	// Hash once up front so the snippet applied on target is byte-identical to what gets saved.
 	if err := store.HashBasicAuthPass(&dep.CaddyConfig); err != nil {
