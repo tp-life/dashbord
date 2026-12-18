@@ -220,7 +220,7 @@ class ShellBroker {
     })
   }
 
-  async call<Req = unknown, Res = any>(
+  async call<Res = any, Req = unknown>(
     capabilityId: string,
     input?: Req,
     opts?: {

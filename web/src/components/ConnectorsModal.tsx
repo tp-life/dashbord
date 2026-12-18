@@ -113,7 +113,7 @@ export function ConnectorsModal({ focus, onClose, onChanged, onNotify }: Props) 
   const [list, setList] = useState<ConnectorView[] | null>(null)
   // Selection: a builtin integration ID, "dyn:<id>" for a dynamic connector, or "add".
   const [selected, setSelected] = useState<string>(
-    pluginFocus ? '' : focus === 'connector:new' ? 'add' : focus?.startsWith('connector:') ? 'dyn:' + focus.slice(10) : focus || '',
+    pluginFocus || busFocus ? '' : focus === 'connector:new' ? 'add' : focus?.startsWith('connector:') ? 'dyn:' + focus.slice(10) : focus || '',
   )
   const { connectors: dynamic, connectorsLoaded } = usePlugins()
   useEffect(() => {

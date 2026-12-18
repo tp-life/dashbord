@@ -4,7 +4,7 @@ import { hostConfirm, hostOpenPluginDrawer, hostToast } from '../shell/hostUI'
 import { shellBroker } from '../shell/broker'
 import { openLink } from '../shell/live'
 import { clearRuntime, getPluginsState, isConnector, pluginsSettled, SAFE_MODE, setPluginContext, subscribePlugins, updateRuntime, type MountFn } from './store'
-import type { CleanupFn, ConnectorChannel, ConnectorRuntimeInfo, ConnectorStatusInfo, DashbordPluginContext, DashbordPluginModule, FetchInit, FetchResult, NetFetchInit, PluginInfo, PluginMediaTrack, StorageChange } from './types'
+import type { CleanupFn, ConnectorChannel, ConnectorRuntimeInfo, ConnectorStatusInfo, DashbordPluginContext, DashbordPluginModule, FetchInit, FetchResult, NetFetchInit, PluginActionSlotContribution, PluginCapabilityCallOptions, PluginCardSlotContribution, PluginInfo, PluginMediaTrack, StorageChange } from './types'
 
 /*
  * Plugin runtime (docs/plans/Dashbord 插件系统架构设计方案.md §6.1–6.4).
@@ -407,7 +407,10 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
     })(),
 
     capabilities: {
-      provide: (capabilityId, handler) => {
+      provide: <Req = unknown, Res = unknown>(
+        capabilityId: string,
+        handler: (input: Req, meta: { callerId: string; signal: AbortSignal }) => Promise<Res> | Res,
+      ): CleanupFn => {
         const declared = (p.manifest.provides?.capabilities || []).find((c) => c.id === capabilityId)
         if (!capabilityId.startsWith(`${pid}.`)) {
           console.warn(`[plugin ${pid}] capabilities.provide: 能力 ID ${capabilityId} 必须以 ${pid}. 开头`)
@@ -421,14 +424,19 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
               description: declared?.description,
               effect: declared?.effect === 'write' ? 'write' : 'read',
             },
-            (input, meta) => handler(input, meta),
+            (input, meta) => handler(input as Req, meta),
           ),
         )
       },
-      isAvailable: (capabilityId) => shellBroker.isAvailable(capabilityId),
-      onAvailabilityChange: (capabilityId, cb) => track(shellBroker.onAvailabilityChange(capabilityId, cb)),
-      call: (capabilityId, input, opts) =>
-        shellBroker.call(capabilityId, input, {
+      isAvailable: (capabilityId: string) => shellBroker.isAvailable(capabilityId),
+      onAvailabilityChange: (capabilityId: string, cb: (available: boolean) => void) =>
+        track(shellBroker.onAvailabilityChange(capabilityId, cb)),
+      call: <Res = unknown, Req = unknown>(
+        capabilityId: string,
+        input?: Req,
+        opts?: PluginCapabilityCallOptions,
+      ): Promise<Res> =>
+        shellBroker.call<Res, Req>(capabilityId, input, {
           callerId: pid,
           pluginEndpointBase: base,
           timeoutMs: opts?.timeoutMs,
@@ -437,9 +445,9 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
     },
 
     slots: {
-      contributeAction: (item) =>
+      contributeAction: <TPayload = Record<string, unknown>>(item: PluginActionSlotContribution<TPayload>): CleanupFn =>
         track(
-          shellBroker.contributeAction({
+          shellBroker.contributeAction<TPayload>({
             id: item.id,
             contributorId: pid,
             target: item.target,
@@ -450,16 +458,16 @@ function makeContext(p: PluginInfo, a: Active): DashbordPluginContext {
             run: item.run,
           }),
         ),
-      contributeCard: (item) =>
+      contributeCard: <TPayload = Record<string, unknown>>(item: PluginCardSlotContribution<TPayload>): CleanupFn =>
         track(
-          shellBroker.contributeCard({
+          shellBroker.contributeCard<TPayload>({
             id: item.id,
             contributorId: pid,
             target: item.target,
             title: item.title,
             pluginId: pid,
             when: item.when,
-            mount: item.mount as MountFn,
+            mount: item.mount as unknown as MountFn,
           }),
         ),
     },

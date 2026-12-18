@@ -217,7 +217,7 @@ export interface PluginCapabilitiesApi {
   /** Subscribes to availability changes of `capabilityId` (e.g. when a user toggles a feature module). */
   onAvailabilityChange(capabilityId: string, cb: (available: boolean) => void): CleanupFn
   /** Invokes a cross-module capability (requires `"cap:<capabilityId>"` in manifest permissions for backend capabilities). */
-  call<Req = unknown, Res = unknown>(
+  call<Res = unknown, Req = unknown>(
     capabilityId: string,
     input?: Req,
     opts?: PluginCapabilityCallOptions,

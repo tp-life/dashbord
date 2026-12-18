@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Loader2, NotebookPen } from 'lucide-react'
 import { shellBroker } from './broker'
 import { useShell } from './context'
@@ -23,7 +23,7 @@ function QuickNoteDrawerForm({
   const [body, setBody] = useState(defaultBody)
   const [saving, setSaving] = useState(false)
 
-  const submit = async (e: React.FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (!title.trim() || !body.trim()) return
     setSaving(true)
