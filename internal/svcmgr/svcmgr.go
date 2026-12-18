@@ -34,7 +34,7 @@ func launchdPlistPath(serviceName string) string {
 func LaunchdLogPath(serviceName string) string { return "/var/log/dashbord/" + serviceName + ".log" }
 
 func launchdWrapperPath(dep *store.Deployment) string {
-	return path.Join(dep.RemoteDir, "shared", ".dashbord-launchd.sh")
+	return path.Join(dep.EffectiveRemoteDir(), "shared", ".dashbord-launchd.sh")
 }
 
 // envFileLoader defines a bash (3.2+, as shipped with macOS) function that exports KEY=VALUE lines
@@ -63,7 +63,7 @@ const envFileLoader = `__dashbord_load_env() {
 }
 `
 
-func runUserOf(client *sshkit.Client, dep *store.Deployment) string {
+func runUserOf(client sshkit.Target, dep *store.Deployment) string {
 	if u := strings.TrimSpace(dep.RunUser); u != "" {
 		return u
 	}
@@ -71,7 +71,7 @@ func runUserOf(client *sshkit.Client, dep *store.Deployment) string {
 }
 
 // Install writes the unit / LaunchDaemon for dep, applies its auto-start setting and (re)starts it.
-func Install(client *sshkit.Client, dep *store.Deployment, emit func(format string, args ...any)) error {
+func Install(client sshkit.Target, dep *store.Deployment, emit func(format string, args ...any)) error {
 	execStart := strings.TrimSpace(dep.ExecStart)
 	if execStart == "" {
 		return fmt.Errorf("系统服务模式必须填写启动命令 (exec_start)")
@@ -82,8 +82,9 @@ func Install(client *sshkit.Client, dep *store.Deployment, emit func(format stri
 	return installSystemd(client, dep, execStart, emit)
 }
 
-func installSystemd(client *sshkit.Client, dep *store.Deployment, execStart string, emit func(format string, args ...any)) error {
-	workDir := path.Join(dep.RemoteDir, "current")
+func installSystemd(client sshkit.Target, dep *store.Deployment, execStart string, emit func(format string, args ...any)) error {
+	depDir := dep.EffectiveRemoteDir()
+	workDir := path.Join(depDir, "current")
 	// systemd requires an absolute path for ExecStart; wrap relative commands cleanly via /bin/bash -lc
 	if !strings.HasPrefix(execStart, "/") {
 		execStart = fmt.Sprintf("/bin/bash -lc %s", quoteForSystemd(execStart))
@@ -105,7 +106,7 @@ LimitNOFILE=65535
 
 [Install]
 WantedBy=multi-user.target
-`, dep.ProjectName, runUserOf(client, dep), workDir, dep.RemoteDir, execStart)
+`, dep.ProjectName, runUserOf(client, dep), workDir, depDir, execStart)
 
 	unitPath := fmt.Sprintf("/etc/systemd/system/%s.service", dep.ServiceName)
 	emit("生成并更新 systemd 服务单元 %s (开机自启=%v)...", unitPath, dep.AutoStart)
@@ -134,10 +135,11 @@ func launchdKeepAlive(autoStart bool) string {
 	return "<key>RunAtLoad</key><false/>\n  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>"
 }
 
-func installLaunchd(client *sshkit.Client, dep *store.Deployment, execStart string, emit func(format string, args ...any)) error {
+func installLaunchd(client sshkit.Target, dep *store.Deployment, execStart string, emit func(format string, args ...any)) error {
 	runUser := runUserOf(client, dep)
-	workDir := path.Join(dep.RemoteDir, "current")
-	envPath := path.Join(dep.RemoteDir, "shared", ".env")
+	depDir := dep.EffectiveRemoteDir()
+	workDir := path.Join(depDir, "current")
+	envPath := path.Join(depDir, "shared", ".env")
 	wrapper := launchdWrapperPath(dep)
 	logPath := LaunchdLogPath(dep.ServiceName)
 	label := LaunchdLabel(dep.ServiceName)
@@ -194,7 +196,7 @@ launchctl enable %s
 launchctl bootstrap system %s
 launchctl kickstart -k %s
 `, sshkit.ShellQuote(plistPath), qLog,
-		qUser, qLog, sshkit.ShellQuote(wrapper), sshkit.ShellQuote(path.Join(dep.RemoteDir, "shared", ".env")),
+		qUser, qLog, sshkit.ShellQuote(wrapper), sshkit.ShellQuote(envPath),
 		qLabel, qLabel, sshkit.ShellQuote(plistPath), qLabel)
 	if out, err := client.RunSudo(script); err != nil {
 		return fmt.Errorf("启动 launchd 服务失败: %w (%s)", err, strings.TrimSpace(out))
@@ -204,7 +206,7 @@ launchctl kickstart -k %s
 }
 
 // Status reports runtime status ("running" | "stopped" | "failed") and a human message.
-func Status(client *sshkit.Client, dep *store.Deployment) (string, string) {
+func Status(client sshkit.Target, dep *store.Deployment) (string, string) {
 	if client.Host().IsDarwin() {
 		return statusLaunchd(client, dep)
 	}
@@ -235,7 +237,7 @@ var (
 	reLaunchdExit  = regexp.MustCompile(`(?m)^\s*last exit code = (-?\d+)`)
 )
 
-func statusLaunchd(client *sshkit.Client, dep *store.Deployment) (string, string) {
+func statusLaunchd(client sshkit.Target, dep *store.Deployment) (string, string) {
 	label := LaunchdLabel(dep.ServiceName)
 	plistPath := launchdPlistPath(dep.ServiceName)
 	out, _ := client.Run(fmt.Sprintf(
@@ -282,7 +284,7 @@ func orDefault(s, d string) string {
 }
 
 // Control runs start | stop | restart | enable | disable.
-func Control(client *sshkit.Client, dep *store.Deployment, action string) (string, error) {
+func Control(client sshkit.Target, dep *store.Deployment, action string) (string, error) {
 	switch action {
 	case "start", "stop", "restart", "enable", "disable":
 	default:
@@ -339,7 +341,7 @@ func launchdControlScript(serviceName, action string) string {
 }
 
 // Remove stops the service and deletes its unit / LaunchDaemon.
-func Remove(client *sshkit.Client, dep *store.Deployment) error {
+func Remove(client sshkit.Target, dep *store.Deployment) error {
 	var script string
 	if client.Host().IsDarwin() {
 		script = fmt.Sprintf("launchctl bootout %s 2>/dev/null || true\nrm -f %s %s\n",

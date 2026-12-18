@@ -29,9 +29,11 @@ import {
 import { api } from '../../api'
 import type { Deployment } from '../../types'
 import { useShell } from '../../shell/context'
+import { CAP, useCapability } from '../../shell/features'
 import { openLink, useLiveEvent } from '../../shell/live'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, Tag, type Tone } from '../../ui/kit'
 import { HostLink } from '../tailscale/frp/FrpPages'
+import type { ProjectDeployPanelExtras } from '../deploy/components/ProjectDeployPanel'
 import { DiffList } from './DiffView'
 import { ChangesTab } from './ChangesTab'
 import { BranchesTab } from './BranchesTab'
@@ -114,13 +116,14 @@ export function ProjectDetail({
   onChanged: (p: HubProject) => void
   onRemoved: (id: string) => void
   /** The 部署 tab (rendered by the deploy controller, which owns its dialogs). */
-  renderDeploy: (focus?: PlanFocus | null) => ReactNode
+  renderDeploy: (focus?: PlanFocus | null, extras?: ProjectDeployPanelExtras) => ReactNode
   /** Reports the open tab (so "back" can return to it). */
   onTab?: (t: DetailTab) => void
   /** 本机运行 (projects with a local directory). */
   local?: ProjectLocal
 }) {
   const { notify, confirm } = useShell()
+  const localCap = useCapability(CAP.localServices)
   const remoteRef = isRemoteRef(project)
   const repoless = !project.local_dir && !remoteRef
   const hasLocal = !!project.local_dir
@@ -132,7 +135,8 @@ export function ProjectDetail({
   const [running, setRunning] = useState<RemoteOp | null>(null)
   const [opOutput, setOpOutput] = useState<{ op: RemoteOp; ok: boolean; text: string } | null>(null)
   const [seq, setSeq] = useState(0) // bumps after remote ops so tabs reload
-  const [cloning, setCloning] = useState(false)
+  const [cloneIntent, setCloneIntent] = useState<'clone' | 'deploy' | null>(null)
+  const [autoDeploySetupSeq, setAutoDeploySetupSeq] = useState(0)
   const [bindingLocal, setBindingLocal] = useState(false)
   const [bindingBusy, setBindingBusy] = useState(false)
   const [editingMeta, setEditingMeta] = useState(false)
@@ -353,7 +357,21 @@ export function ProjectDetail({
             )}
             {remoteRef && (
               <>
-                <button type="button" className="ui-btn ui-btn-primary" onClick={() => setCloning(true)}>
+                {localCap.available && (
+                  <button
+                    type="button"
+                    className="ui-btn ui-btn-primary"
+                    onClick={() => setCloneIntent('deploy')}
+                    title="选择本机目录自动克隆，完成后直接进入本地部署配置"
+                  >
+                    <Rocket className="h-3.5 w-3.5" /> 克隆并本地部署
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={localCap.available ? 'ui-btn' : 'ui-btn ui-btn-primary'}
+                  onClick={() => setCloneIntent('clone')}
+                >
                   <Download className="h-3.5 w-3.5" /> 一键克隆到本地
                 </button>
                 <button type="button" className="ui-btn" disabled={bindingBusy} onClick={() => setBindingLocal(true)}>
@@ -458,7 +476,7 @@ export function ProjectDetail({
           action={
             localMissing ? (
               <div className="flex items-center gap-1.5">
-                <button type="button" className="ui-btn ui-btn-primary h-7 px-2.5 text-[12px]" onClick={() => setCloning(true)}>
+                <button type="button" className="ui-btn ui-btn-primary h-7 px-2.5 text-[12px]" onClick={() => setCloneIntent('clone')}>
                   <Download className="h-3 w-3" /> 一键克隆到本地
                 </button>
                 <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" onClick={() => setBindingLocal(true)}>
@@ -502,7 +520,8 @@ export function ProjectDetail({
           }}
           local={local}
           seq={seq}
-          onClone={() => setCloning(true)}
+          onClone={() => setCloneIntent('clone')}
+          onCloneForDeploy={localCap.available ? () => setCloneIntent('deploy') : undefined}
           onBindLocal={() => setBindingLocal(true)}
           bindingBusy={bindingBusy}
         />
@@ -557,7 +576,13 @@ export function ProjectDetail({
           onBumped={() => setSeq((n) => n + 1)}
         />
       )}
-      {tab === 'deploy' && renderDeploy(focus && focus.ref.startsWith('deploy') ? focus : null)}
+      {tab === 'deploy' &&
+        renderDeploy(focus && focus.ref.startsWith('deploy') ? focus : null, {
+          isRemoteRef: remoteRef,
+          canCloneRemote,
+          onCloneForDeploy: () => setCloneIntent('deploy'),
+          autoSetupSeq: autoDeploySetupSeq,
+        })}
       {editingMeta && (
         <ProjectMetaDialog
           project={project}
@@ -570,13 +595,18 @@ export function ProjectDetail({
         />
       )}
       {summaryOpen && <ProjectSummaryDialog project={project} onClose={() => setSummaryOpen(false)} />}
-      {cloning && (
+      {cloneIntent && (
         <CloneProjectDialog
           project={project}
-          onClose={() => setCloning(false)}
+          intent={cloneIntent}
+          onClose={() => setCloneIntent(null)}
           onCloned={(p) => {
             onChanged(p)
             notify(`已克隆到本地：${p.local_dir}`)
+          }}
+          onDeployAfterClone={() => {
+            setTab('deploy')
+            setAutoDeploySetupSeq((n) => n + 1)
           }}
         />
       )}
@@ -609,6 +639,7 @@ function Overview({
   local,
   seq,
   onClone,
+  onCloneForDeploy,
   onBindLocal,
   bindingBusy,
 }: {
@@ -620,6 +651,7 @@ function Overview({
   local?: ProjectLocal
   seq?: number
   onClone: () => void
+  onCloneForDeploy?: () => void
   onBindLocal: () => void
   bindingBusy?: boolean
 }) {
@@ -676,9 +708,9 @@ function Overview({
           <StatusBlock
             tone={deployTone}
             icon={Rocket}
-            label="远程部署"
+            label="部署"
             value={project.kind !== 'deploy' ? '未配置' : deps === null ? '…' : deps.length === 0 ? '没有实例' : depBad > 0 ? `${depBad} 个实例异常` : `${depRunning}/${deps.length} 运行中`}
-            hint={project.kind === 'deploy' && deps?.length ? `${new Set(deps.map((d) => d.host_name)).size} 台机器` : '直接上传文件或目录到目标服务器运行'}
+            hint={project.kind === 'deploy' && deps?.length ? `${new Set(deps.map((d) => d.host_name)).size} 个部署目标` : '部署到本机或远程服务器运行'}
             onClick={() => onOpen('deploy')}
           />
         </div>
@@ -704,10 +736,10 @@ function Overview({
                 {project.local_dir}
               </dd>
               <dt className="text-muted">模式</dt>
-              <dd>{project.build_command ? '本地构建后上传' : '免构建直接上传（无需 Git）'}</dd>
+              <dd>{project.build_command ? '本地构建后发布' : '免构建直接同步（无需 Git）'}</dd>
               <dt className="text-muted">启动命令</dt>
               <dd className="truncate font-mono text-[12px]">{project.default_exec_start || '—'}</dd>
-              <dt className="text-muted">远端目录</dt>
+              <dt className="text-muted">默认目录</dt>
               <dd className="truncate font-mono text-[12px]">{project.default_remote_dir || '—'}</dd>
             </dl>
           </Card>
@@ -729,7 +761,7 @@ function Overview({
             >
               {project.kind !== 'deploy' ? (
                 <div className="space-y-3 text-[13px] text-muted">
-                  <p>尚未启用部署配置，点击配置后可直接上传到服务器运行。</p>
+                  <p>尚未启用部署配置，点击配置后可直接部署到本机或远程服务器运行。</p>
                   <button type="button" className="ui-btn" onClick={() => onOpen('deploy')}>
                     <Rocket className="h-3.5 w-3.5" /> 配置部署
                   </button>
@@ -737,7 +769,7 @@ function Overview({
               ) : deps === null ? (
                 <div className="text-[13px] text-muted">加载中…</div>
               ) : deps.length === 0 ? (
-                <div className="text-[13px] text-muted">还没有部署实例，点击「管理部署」绑定目标服务器</div>
+                <div className="text-[13px] text-muted">还没有部署实例，点击「管理部署」部署到本机或目标机器</div>
               ) : (
                 <div className="space-y-2">
                   {deps.map((d) => (
@@ -781,12 +813,17 @@ function Overview({
                 )}
               </div>
               <div className="mt-1 text-[12px] text-muted">
-                当前可正常使用项目计划、任务与 GitHub CI；克隆到本地或绑定已有目录后，即可解锁 Git 状态、提交历史、Diff、脚本与本地运行。
+                当前可正常使用项目计划、任务与 GitHub CI；选择目录克隆到本地后，即可直接进行<strong>本地部署</strong>、Git 状态管理、提交历史、脚本与本机运行。
               </div>
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <button type="button" className="ui-btn ui-btn-primary" onClick={onClone}>
+            {onCloneForDeploy && (
+              <button type="button" className="ui-btn ui-btn-primary" onClick={onCloneForDeploy}>
+                <Rocket className="h-3.5 w-3.5" /> 选择目录克隆并本地部署
+              </button>
+            )}
+            <button type="button" className={onCloneForDeploy ? 'ui-btn' : 'ui-btn ui-btn-primary'} onClick={onClone}>
               <Download className="h-3.5 w-3.5" /> 一键克隆到本地
             </button>
             <button type="button" className="ui-btn" disabled={bindingBusy} onClick={onBindLocal}>
@@ -834,10 +871,17 @@ function Overview({
             >
               {project.kind !== 'deploy' ? (
                 <div className="space-y-3 text-[13px] text-muted">
-                  <p>克隆代码到本地后，可配置构建产物并发布到一台或多台远程机器。</p>
-                  <button type="button" className="ui-btn" onClick={() => onOpen('deploy')}>
-                    <Rocket className="h-3.5 w-3.5" /> 配置部署
-                  </button>
+                  <p>选择本机目录克隆代码后，即可自动识别项目结构并部署到本机或远程服务器。</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onCloneForDeploy && (
+                      <button type="button" className="ui-btn ui-btn-primary" onClick={onCloneForDeploy}>
+                        <Download className="h-3.5 w-3.5" /> 克隆并本地部署
+                      </button>
+                    )}
+                    <button type="button" className="ui-btn" onClick={() => onOpen('deploy')}>
+                      <Rocket className="h-3.5 w-3.5" /> 前往部署页
+                    </button>
+                  </div>
                 </div>
               ) : deps === null ? (
                 <div className="text-[13px] text-muted">加载中…</div>

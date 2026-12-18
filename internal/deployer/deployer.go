@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path"
@@ -38,9 +40,72 @@ type Engine struct {
 	// BuildGuard, when set, must return nil before a local build runs (server profile: local builds
 	// execute commands on the server and need the deploy.build capability).
 	BuildGuard func() error
+	// LocalGuard, when set, must return nil before any __local__ deployment runs (server profile:
+	// local deployments execute commands/processes on the server and need the local.services capability).
+	LocalGuard func() error
+	// ProcessCtrl manages process_mode="process" instances on __local__ via localsvc; falls back to
+	// monitor.GetLocalProcessController() when nil.
+	ProcessCtrl monitor.LocalProcessController
 
 	busyMu sync.Mutex
 	busy   map[string]bool // deployment IDs with a deploy/rollback in progress
+}
+
+func (e *Engine) processCtrl() monitor.LocalProcessController {
+	if e.ProcessCtrl != nil {
+		return e.ProcessCtrl
+	}
+	return monitor.GetLocalProcessController()
+}
+
+func runDirScript(client sshkit.Target, depDir, script string) (string, error) {
+	if client.IsLocal() && sshkit.IsLocalPathUserWritable(depDir) {
+		return client.Run(script)
+	}
+	return client.RunSudo(script)
+}
+
+func runDirStream(ctx context.Context, client sshkit.Target, depDir, script string, onLine func(string)) (string, error) {
+	if client.IsLocal() && sshkit.IsLocalPathUserWritable(depDir) {
+		var combined strings.Builder
+		var mu sync.Mutex
+		err := client.RunStream(ctx, script, func(line string) {
+			mu.Lock()
+			combined.WriteString(line)
+			combined.WriteByte('\n')
+			mu.Unlock()
+			if onLine != nil {
+				onLine(line)
+			}
+		})
+		return combined.String(), err
+	}
+	return client.RunSudoStream(ctx, script, onLine)
+}
+
+func runDockerScript(client sshkit.Target, script string) (string, error) {
+	if client.IsLocal() && !sshkit.LocalDockerNeedsSudo(client) {
+		return client.Run(script)
+	}
+	return client.RunSudo(script)
+}
+
+func runDockerStream(ctx context.Context, client sshkit.Target, script string, onLine func(string)) (string, error) {
+	if client.IsLocal() && !sshkit.LocalDockerNeedsSudo(client) {
+		var combined strings.Builder
+		var mu sync.Mutex
+		err := client.RunStream(ctx, script, func(line string) {
+			mu.Lock()
+			combined.WriteString(line)
+			combined.WriteByte('\n')
+			mu.Unlock()
+			if onLine != nil {
+				onLine(line)
+			}
+		})
+		return combined.String(), err
+	}
+	return client.RunSudoStream(ctx, script, onLine)
 }
 
 // ErrDeploymentBusy is returned when another deploy or rollback is already running for the same instance.
@@ -438,7 +503,7 @@ func (e *Engine) SaveUploadedArtifact(project *store.Project, filename string, r
 }
 
 // Deploy executes the full atomic deployment pipeline (build or select artifact -> incremental delta transfer ->
-// sudo release activation -> config isolation -> systemd/legacy/Caddy -> health check -> prune old releases).
+// release activation -> config isolation -> process/systemd/docker/legacy/Caddy -> health check -> prune old releases).
 func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOptions, onLog func(stage, msg string)) (*store.Release, error) {
 	unlock, err := e.lockDeployment(deploymentID)
 	if err != nil {
@@ -449,6 +514,11 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	if err != nil {
 		return nil, err
 	}
+	if store.IsLocalHostID(dep.HostID) && e.LocalGuard != nil {
+		if err := e.LocalGuard(); err != nil {
+			return nil, err
+		}
+	}
 	proj, err := e.Store.GetProject(dep.ProjectID)
 	if err != nil {
 		return nil, err
@@ -457,6 +527,7 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	if err != nil {
 		return nil, err
 	}
+	depDir := dep.EffectiveRemoteDir()
 
 	action := opts.Action
 	if action == "" {
@@ -529,8 +600,10 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		relVersion = dep.CurrentRelease
 	}
 
-	// Step 2: Connect SSH
-	if len(host.JumpChain) > 0 {
+	// Step 2: Connect target (local direct execution or remote SSH)
+	if store.IsLocalHostID(dep.HostID) {
+		emit("local", "准备部署到本机目标 (%s -> %s, 托管模式: %s)...", host.OSInfo, depDir, dep.ProcessMode)
+	} else if len(host.JumpChain) > 0 {
 		hops := make([]string, 0, len(host.JumpChain))
 		for _, j := range host.JumpChain {
 			hops = append(hops, j.Name)
@@ -539,7 +612,7 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	} else {
 		emit("ssh", "正在连接目标机器 %s (%s@%s:%d)...", host.Name, host.Username, host.Host, host.Port)
 	}
-	client, err := sshkit.DialContext(ctx, host, 15*time.Second)
+	client, err := sshkit.ConnectTarget(ctx, host, 15*time.Second)
 	if err != nil {
 		return finishFail(err)
 	}
@@ -552,7 +625,7 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		}
 	} else {
 		// Ensure shared dir exists for config sync / docker image mode
-		_, err := client.RunSudo(fmt.Sprintf("mkdir -p %s/shared %s/releases", sshkit.ShellQuote(dep.RemoteDir), sshkit.ShellQuote(dep.RemoteDir)))
+		_, err := runDirScript(client, depDir, fmt.Sprintf("mkdir -p %s/shared %s/releases", sshkit.ShellQuote(depDir), sshkit.ShellQuote(depDir)))
 		if err != nil {
 			return finishFail(err)
 		}
@@ -563,44 +636,56 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		return finishFail(err)
 	}
 
-	// Step 5: Optional post-extract remote hook (e.g. uv sync / npm ci)
+	// Step 5: Optional post-extract hook (e.g. uv sync / npm ci)
 	if artifact != nil && strings.TrimSpace(proj.PostExtractCmd) != "" {
-		releaseDir := path.Join(dep.RemoteDir, "releases", relVersion)
-		emit("hook", "执行远端部署后钩子命令...")
+		releaseDir := path.Join(depDir, "releases", relVersion)
+		emit("hook", "执行部署后钩子命令...")
 		hookScript := fmt.Sprintf("set -e\ncd %s\n%s\n", sshkit.ShellQuote(releaseDir), proj.PostExtractCmd)
-		if _, err := client.RunSudoStream(ctx, hookScript, func(line string) { emit("hook", "%s", line) }); err != nil {
-			return finishFail(fmt.Errorf("远端钩子执行失败: %w", err))
+		if _, err := runDirStream(ctx, client, depDir, hookScript, func(line string) { emit("hook", "%s", line) }); err != nil {
+			return finishFail(fmt.Errorf("部署后钩子执行失败: %w", err))
 		}
 	}
 
 	// Step 6: Atomic current symlink switch + ownership
 	prevRelease := "" // release `current` pointed to before this deploy (target for auto-rollback)
 	if artifact != nil {
-		releaseDir := path.Join(dep.RemoteDir, "releases", relVersion)
-		currentLink := path.Join(dep.RemoteDir, "current")
+		releaseDir := path.Join(depDir, "releases", relVersion)
+		currentLink := path.Join(depDir, "current")
 		runUser := dep.RunUser
 		if runUser == "" {
 			runUser = host.Username
 		}
 		emit("switch", "原子切换版本软链 current -> releases/%s...", relVersion)
 		backupCurrent := currentLink + ".bak-" + relVersion
-		switchScript := fmt.Sprintf("set -e\nprev=$(readlink %s 2>/dev/null || true)\nchown -R %s:%s %s 2>/dev/null || chown -R %s %s\nif [ -e %s ] && [ ! -L %s ]; then\n  mv %s %s\nfi\nln -sfn %s %s\necho \"__DASHBORD_PREV__=$prev\"\n",
-			sshkit.ShellQuote(currentLink),
-			sshkit.ShellQuote(runUser), sshkit.ShellQuote(runUser), sshkit.ShellQuote(dep.RemoteDir),
-			sshkit.ShellQuote(runUser), sshkit.ShellQuote(dep.RemoteDir),
-			sshkit.ShellQuote(currentLink), sshkit.ShellQuote(currentLink),
-			sshkit.ShellQuote(currentLink), sshkit.ShellQuote(backupCurrent),
-			sshkit.ShellQuote(releaseDir), sshkit.ShellQuote(currentLink),
-		)
-		out, err := client.RunSudo(switchScript)
+
+		var out string
+		if client.IsLocal() && sshkit.IsLocalPathUserWritable(depDir) && (os.Geteuid() != 0 && (runUser == "" || runUser == host.Username)) {
+			switchScript := fmt.Sprintf("set -e\nprev=$(readlink %s 2>/dev/null || true)\nif [ -e %s ] && [ ! -L %s ]; then\n  mv %s %s\nfi\nln -sfn %s %s\necho \"__DASHBORD_PREV__=$prev\"\n",
+				sshkit.ShellQuote(currentLink),
+				sshkit.ShellQuote(currentLink), sshkit.ShellQuote(currentLink),
+				sshkit.ShellQuote(currentLink), sshkit.ShellQuote(backupCurrent),
+				sshkit.ShellQuote(releaseDir), sshkit.ShellQuote(currentLink),
+			)
+			out, err = client.Run(switchScript)
+		} else {
+			switchScript := fmt.Sprintf("set -e\nprev=$(readlink %s 2>/dev/null || true)\nchown -R %s:%s %s 2>/dev/null || chown -R %s %s\nif [ -e %s ] && [ ! -L %s ]; then\n  mv %s %s\nfi\nln -sfn %s %s\necho \"__DASHBORD_PREV__=$prev\"\n",
+				sshkit.ShellQuote(currentLink),
+				sshkit.ShellQuote(runUser), sshkit.ShellQuote(runUser), sshkit.ShellQuote(depDir),
+				sshkit.ShellQuote(runUser), sshkit.ShellQuote(depDir),
+				sshkit.ShellQuote(currentLink), sshkit.ShellQuote(currentLink),
+				sshkit.ShellQuote(currentLink), sshkit.ShellQuote(backupCurrent),
+				sshkit.ShellQuote(releaseDir), sshkit.ShellQuote(currentLink),
+			)
+			out, err = client.RunSudo(switchScript)
+		}
 		if err != nil {
 			return finishFail(fmt.Errorf("切换版本软链失败: %w (%s)", err, strings.TrimSpace(out)))
 		}
-		prevRelease = parsePrevRelease(out, path.Join(dep.RemoteDir, "releases"), relVersion)
+		prevRelease = parsePrevRelease(out, path.Join(depDir, "releases"), relVersion)
 	}
 
-	// Step 7: Process activation (systemd / docker / legacy / static)
-	if err := e.activateProcess(ctx, client, dep, relVersion, action == "config_sync", emit); err != nil {
+	// Step 7: Process activation (process / systemd / docker / legacy / static)
+	if err := e.activateProcess(ctx, client, proj, dep, relVersion, action == "config_sync", emit); err != nil {
 		return finishFail(err)
 	}
 
@@ -612,9 +697,19 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	}
 
 	// Step 9: Post-deploy Health Check
-	if err := e.runHealthCheck(client, dep, emit); err != nil {
+	if err := e.runHealthCheck(ctx, client, dep, emit); err != nil {
 		// Fetch tail of logs to help diagnose startup crash immediately
-		if dep.ProcessMode == "systemd" {
+		if dep.ProcessMode == "process" {
+			if ctrl := e.processCtrl(); ctrl != nil {
+				if rc, lErr := ctrl.ProcessLogs(ctx, dep, false, 25); lErr == nil && rc != nil {
+					raw, _ := io.ReadAll(io.LimitReader(rc, 16*1024))
+					_ = rc.Close()
+					if strings.TrimSpace(string(raw)) != "" {
+						emit("health", "--- 最近本机进程启动日志 ---\n%s", strings.TrimSpace(string(raw)))
+					}
+				}
+			}
+		} else if dep.ProcessMode == "systemd" {
 			if jOut, _ := client.RunSudo(svcmgr.LogsCmd(host, dep.ServiceName, 25, false)); strings.TrimSpace(jOut) != "" {
 				emit("health", "--- 最近服务启动日志 ---\n%s", strings.TrimSpace(jOut))
 			}
@@ -626,12 +721,12 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 			} else {
 				dLogCmd = fmt.Sprintf("docker logs --tail 25 %s 2>&1 || true", sshkit.ShellQuote(cname))
 			}
-			if dOut, _ := client.RunSudo(dLogCmd); strings.TrimSpace(dOut) != "" {
+			if dOut, _ := runDockerScript(client, dLogCmd); strings.TrimSpace(dOut) != "" {
 				emit("health", "--- 最近容器启动日志 ---\n%s", strings.TrimSpace(dOut))
 			}
 		}
 		if prevRelease != "" {
-			if rbErr := e.autoRollback(ctx, client, dep, prevRelease, emit); rbErr != nil {
+			if rbErr := e.autoRollback(ctx, client, proj, dep, prevRelease, emit); rbErr != nil {
 				emit("rollback", "自动回滚到 %s 失败: %v", prevRelease, rbErr)
 			} else {
 				_ = e.Store.UpdateDeploymentRuntime(dep.ID, prevRelease, "running", fmt.Sprintf("新版本 %s 健康检查未通过，已自动回滚至 %s", relVersion, prevRelease), false)
@@ -645,12 +740,12 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	// Step 10: Prune old releases beyond KeepReleases
 	if artifact != nil && proj.KeepReleases > 0 {
 		pruneScript := fmt.Sprintf("cd %s/releases 2>/dev/null && ls -1dt */ 2>/dev/null | tail -n +%d | xargs -r rm -rf",
-			sshkit.ShellQuote(dep.RemoteDir), proj.KeepReleases+1)
-		_, _ = client.RunSudo(pruneScript)
+			sshkit.ShellQuote(depDir), proj.KeepReleases+1)
+		_, _ = runDirScript(client, depDir, pruneScript)
 	}
 
 	// Refresh status
-	_, _ = monitor.CheckDeploymentWithClient(e.Store, client, dep)
+	_, _ = monitor.CheckDeploymentWithController(ctx, e.Store, client, e.processCtrl(), dep)
 	_ = e.Store.UpdateDeploymentRuntime(dep.ID, relVersion, "running", "部署成功 ("+relVersion+")", true)
 	emit("done", "部署完成！当前生效版本：%s", relVersion)
 	_ = e.Store.FinishRelease(rel.ID, "success", logBuf.String())
@@ -682,15 +777,16 @@ func parsePrevRelease(out, releasesDir, newRelease string) string {
 }
 
 // autoRollback points `current` back at prevRelease and restarts the process after a failed health check.
-func (e *Engine) autoRollback(ctx context.Context, client *sshkit.Client, dep *store.Deployment, prevRelease string, emit func(stage, format string, args ...any)) error {
+func (e *Engine) autoRollback(ctx context.Context, client sshkit.Target, proj *store.Project, dep *store.Deployment, prevRelease string, emit func(stage, format string, args ...any)) error {
 	emit("rollback", "新版本健康检查未通过，正在自动回滚到上一个版本 %s...", prevRelease)
-	targetDir := path.Join(dep.RemoteDir, "releases", prevRelease)
-	currentLink := path.Join(dep.RemoteDir, "current")
+	depDir := dep.EffectiveRemoteDir()
+	targetDir := path.Join(depDir, "releases", prevRelease)
+	currentLink := path.Join(depDir, "current")
 	script := fmt.Sprintf("set -e\n[ -d %s ]\nln -sfn %s %s\n", sshkit.ShellQuote(targetDir), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink))
-	if out, err := client.RunSudo(script); err != nil {
+	if out, err := runDirScript(client, depDir, script); err != nil {
 		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(out))
 	}
-	if err := e.activateProcess(ctx, client, dep, prevRelease, false, emit); err != nil {
+	if err := e.activateProcess(ctx, client, proj, dep, prevRelease, false, emit); err != nil {
 		return err
 	}
 	if dep.CaddyEnabled {
@@ -698,14 +794,14 @@ func (e *Engine) autoRollback(ctx context.Context, client *sshkit.Client, dep *s
 			return err
 		}
 	}
-	if err := e.runHealthCheck(client, dep, emit); err != nil {
+	if err := e.runHealthCheck(ctx, client, dep, emit); err != nil {
 		return fmt.Errorf("回滚后的版本健康检查也未通过: %w", err)
 	}
 	emit("rollback", "已自动回滚到 %s，服务恢复运行", prevRelease)
 	return nil
 }
 
-// Rollback switches current symlink to a previous release directory on the remote host in ~1 second.
+// Rollback switches current symlink to a previous release directory on the target host in ~1 second.
 func (e *Engine) Rollback(ctx context.Context, deploymentID, targetVersion string, onLog func(stage, msg string)) (*store.Release, error) {
 	targetVersion = strings.TrimSpace(targetVersion)
 	if targetVersion == "" || targetVersion == "." || targetVersion == ".." || strings.ContainsAny(targetVersion, "/\\") {
@@ -720,10 +816,17 @@ func (e *Engine) Rollback(ctx context.Context, deploymentID, targetVersion strin
 	if err != nil {
 		return nil, err
 	}
+	if store.IsLocalHostID(dep.HostID) && e.LocalGuard != nil {
+		if err := e.LocalGuard(); err != nil {
+			return nil, err
+		}
+	}
+	proj, _ := e.Store.GetProject(dep.ProjectID)
 	host, err := e.Store.GetHost(dep.HostID)
 	if err != nil {
 		return nil, err
 	}
+	depDir := dep.EffectiveRemoteDir()
 
 	var logBuf strings.Builder
 	emit := func(stage, format string, args ...any) {
@@ -749,30 +852,34 @@ func (e *Engine) Rollback(ctx context.Context, deploymentID, targetVersion strin
 		return rel, err
 	}
 
-	emit("ssh", "连接目标机 %s 执行版本回滚 -> %s...", host.Name, targetVersion)
-	client, err := sshkit.DialContext(ctx, host, 12*time.Second)
+	if store.IsLocalHostID(dep.HostID) {
+		emit("local", "在本机目录 %s 执行版本回滚 -> %s...", depDir, targetVersion)
+	} else {
+		emit("ssh", "连接目标机 %s 执行版本回滚 -> %s...", host.Name, targetVersion)
+	}
+	client, err := sshkit.ConnectTarget(ctx, host, 12*time.Second)
 	if err != nil {
 		return fail(err)
 	}
 	defer client.Close()
 
-	targetDir := path.Join(dep.RemoteDir, "releases", targetVersion)
-	currentLink := path.Join(dep.RemoteDir, "current")
+	targetDir := path.Join(depDir, "releases", targetVersion)
+	currentLink := path.Join(depDir, "current")
 	script := fmt.Sprintf(`set -e
 if [ ! -d %s ]; then
-  echo "远端历史版本目录不存在: %s" >&2
+  echo "历史版本目录不存在: %s" >&2
   exit 1
 fi
 ln -sfn %s %s
 `, sshkit.ShellQuote(targetDir), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink))
-	if out, err := client.RunSudo(script); err != nil {
+	if out, err := runDirScript(client, depDir, script); err != nil {
 		return fail(fmt.Errorf("%w (%s)", err, strings.TrimSpace(out)))
 	}
 
-	if err := e.activateProcess(ctx, client, dep, targetVersion, false, emit); err != nil {
+	if err := e.activateProcess(ctx, client, proj, dep, targetVersion, false, emit); err != nil {
 		return fail(err)
 	}
-	if err := e.runHealthCheck(client, dep, emit); err != nil {
+	if err := e.runHealthCheck(ctx, client, dep, emit); err != nil {
 		return fail(err)
 	}
 
@@ -784,23 +891,29 @@ ln -sfn %s %s
 	return rel, nil
 }
 
-// ListRemoteReleases returns the versions still present in remote <remote_dir>/releases/.
+// ListRemoteReleases returns the versions still present in target <remote_dir>/releases/.
 func (e *Engine) ListRemoteReleases(ctx context.Context, deploymentID string) ([]string, error) {
 	dep, err := e.Store.GetDeployment(deploymentID)
 	if err != nil {
 		return nil, err
 	}
+	if store.IsLocalHostID(dep.HostID) && e.LocalGuard != nil {
+		if err := e.LocalGuard(); err != nil {
+			return nil, err
+		}
+	}
 	host, err := e.Store.GetHost(dep.HostID)
 	if err != nil {
 		return nil, err
 	}
-	client, err := sshkit.DialContext(ctx, host, 10*time.Second)
+	client, err := sshkit.ConnectTarget(ctx, host, 10*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	defer client.Close()
 
-	out, err := client.RunSudo(fmt.Sprintf("ls -1t %s/releases 2>/dev/null || true", sshkit.ShellQuote(dep.RemoteDir)))
+	depDir := dep.EffectiveRemoteDir()
+	out, err := runDirScript(client, depDir, fmt.Sprintf("ls -1t %s/releases 2>/dev/null || true", sshkit.ShellQuote(depDir)))
 	if err != nil {
 		return nil, err
 	}
@@ -815,7 +928,7 @@ func (e *Engine) ListRemoteReleases(ctx context.Context, deploymentID string) ([
 
 func (e *Engine) transferAndExtract(
 	ctx context.Context,
-	client *sshkit.Client,
+	client sshkit.Target,
 	dep *store.Deployment,
 	proj *store.Project,
 	artifact *store.Artifact,
@@ -823,15 +936,16 @@ func (e *Engine) transferAndExtract(
 	incremental bool,
 	emit func(stage, format string, args ...any),
 ) error {
+	depDir := dep.EffectiveRemoteDir()
 	reused := make([]string, 0)
 	changed := make(map[string]bool)
 	uploadLocalPath := artifact.FilePath
 
 	if incremental {
-		// Read remote current/.manifest.json for incremental transfer optimization.
+		// Read target current/.manifest.json for incremental transfer optimization.
 		// Manifest values encode "<sha256>:<unix_mtime>:<octal_mode>", so content, mtime, or permission changes trigger re-upload.
 		remoteManifest := map[string]string{}
-		manifestPath := path.Join(dep.RemoteDir, "current", ".manifest.json")
+		manifestPath := path.Join(depDir, "current", ".manifest.json")
 		if raw, err := client.ReadRemoteFile(manifestPath); err == nil && strings.TrimSpace(raw) != "" {
 			_ = json.Unmarshal([]byte(raw), &remoteManifest)
 		}
@@ -856,24 +970,57 @@ func (e *Engine) transferAndExtract(
 				uploadLocalPath = tmpDeltaPath
 				sample := formatFileSample(changedNames, 8)
 				if sample != "" {
-					emit("transfer", "增量传输命中：复用 %d 个未变更文件，上传 %d 个变更文件（%s / 原包 %s）：%s",
+					emit("transfer", "增量传输命中：复用 %d 个未变更文件，同步 %d 个变更文件（%s / 原包 %s）：%s",
 						len(reused), len(changed), formatBytes(deltaStat.Size()), formatBytes(artifact.SizeBytes), sample)
 				} else {
-					emit("transfer", "增量传输命中：复用 %d 个未变更文件，上传 %d 个变更文件（%s / 原包 %s）",
+					emit("transfer", "增量传输命中：复用 %d 个未变更文件，同步 %d 个变更文件（%s / 原包 %s）",
 						len(reused), len(changed), formatBytes(deltaStat.Size()), formatBytes(artifact.SizeBytes))
 				}
 			} else {
 				// Delta packaging failed; clear reused so we extract the full archive cleanly.
 				reused = nil
-				emit("transfer", "增量打包回退为全量重新上传：%d 个文件（%s）", len(artifact.Manifest), formatBytes(artifact.SizeBytes))
+				emit("transfer", "增量打包回退为全量同步：%d 个文件（%s）", len(artifact.Manifest), formatBytes(artifact.SizeBytes))
 			}
 		} else {
-			emit("transfer", "全量重新上传：%d 个文件（%s）%s",
+			emit("transfer", "全量同步产物：%d 个文件（%s）%s",
 				len(artifact.Manifest), formatBytes(artifact.SizeBytes), formatManifestSampleSuffix(artifact.Manifest, 8))
 		}
 	} else {
-		emit("transfer", "全量重新上传：%d 个文件（%s）%s",
+		emit("transfer", "全量同步产物：%d 个文件（%s）%s",
 			len(artifact.Manifest), formatBytes(artifact.SizeBytes), formatManifestSampleSuffix(artifact.Manifest, 8))
+	}
+
+	releaseDir := path.Join(depDir, "releases", version)
+	currentDir := path.Join(depDir, "current")
+
+	// Fast, zero-SSH, zero-sudo local extraction when deploying to a user-writable local directory.
+	if client.IsLocal() && sshkit.IsLocalPathUserWritable(depDir) {
+		emit("extract", "直接解压到本地版本目录 %s（免 SFTP / 免 sudo）...", releaseDir)
+		for _, d := range []string{filepath.Join(depDir, "shared"), filepath.Join(depDir, "releases"), filepath.FromSlash(releaseDir)} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				return fmt.Errorf("创建本地部署目录失败: %w", err)
+			}
+		}
+		for _, relPath := range reused {
+			clean := filepath.Clean(filepath.FromSlash(relPath))
+			if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+				continue
+			}
+			srcFile := filepath.Join(filepath.FromSlash(currentDir), clean)
+			dstFile := filepath.Join(filepath.FromSlash(releaseDir), clean)
+			if err := os.MkdirAll(filepath.Dir(dstFile), 0o755); err != nil {
+				return err
+			}
+			if err := os.Link(srcFile, dstFile); err != nil {
+				if copyErr := copyFileLocal(srcFile, dstFile); copyErr != nil {
+					return fmt.Errorf("复用历史版本文件 %s 失败: %w", relPath, copyErr)
+				}
+			}
+		}
+		if err := extractTarGzLocal(uploadLocalPath, filepath.FromSlash(releaseDir)); err != nil {
+			return fmt.Errorf("本地解压产物失败: %w", err)
+		}
+		return nil
 	}
 
 	stageDir := fmt.Sprintf("/tmp/dashbord-stage-%s", uuid.NewString()[:8])
@@ -890,15 +1037,14 @@ func (e *Engine) transferAndExtract(
 		pct := int((sent * 100) / total)
 		if pct >= lastPct+20 || pct == 100 {
 			lastPct = pct
-			emit("transfer", "SFTP 上传中: %d%% (%s / %s)", pct, formatBytes(sent), formatBytes(total))
+			if !client.IsLocal() {
+				emit("transfer", "SFTP 上传中: %d%% (%s / %s)", pct, formatBytes(sent), formatBytes(total))
+			}
 		}
 	})
 	if err != nil {
 		return err
 	}
-
-	releaseDir := path.Join(dep.RemoteDir, "releases", version)
-	currentDir := path.Join(dep.RemoteDir, "current")
 
 	// Reused (unchanged) files are hard-linked from the current release in one bulk `cp -al`, driven by a
 	// NUL-separated list file. Emitting one shell line per file made the script grow with the project size.
@@ -937,16 +1083,39 @@ mkdir -p %s/shared %s/releases %s
 %s
 tar -xzf %s -C %s
 rm -rf %s
-`, sshkit.ShellQuote(dep.RemoteDir), sshkit.ShellQuote(dep.RemoteDir), sshkit.ShellQuote(releaseDir),
+`, sshkit.ShellQuote(depDir), sshkit.ShellQuote(depDir), sshkit.ShellQuote(releaseDir),
 		reuseScript, sshkit.ShellQuote(remotePkg), sshkit.ShellQuote(releaseDir), sshkit.ShellQuote(stageDir))
 
 	if out, err := client.RunSudo(extractScript); err != nil {
-		return fmt.Errorf("远端解压失败: %w (%s)", err, strings.TrimSpace(out))
+		return fmt.Errorf("解压部署包失败: %w (%s)", err, strings.TrimSpace(out))
 	}
 	return nil
 }
 
-func (e *Engine) syncSharedConfigs(client *sshkit.Client, proj *store.Project, dep *store.Deployment, relVersion string, hasReleaseDir bool, emit func(stage, format string, args ...any)) error {
+func copyFileLocal(src, dst string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	_, cpErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if cpErr != nil {
+		return cpErr
+	}
+	return closeErr
+}
+
+func (e *Engine) syncSharedConfigs(client sshkit.Target, proj *store.Project, dep *store.Deployment, relVersion string, hasReleaseDir bool, emit func(stage, format string, args ...any)) error {
+	depDir := dep.EffectiveRemoteDir()
 	// Merge service-level default env vars with per-instance overrides
 	mergedEnv := store.MergeEnvVars(proj.DefaultEnvVars, dep.EnvVars)
 	var envBuf strings.Builder
@@ -960,7 +1129,7 @@ func (e *Engine) syncSharedConfigs(client *sshkit.Client, proj *store.Project, d
 		val = strings.ReplaceAll(val, "\n", `\n`)
 		envBuf.WriteString(fmt.Sprintf("%s=%s\n", k, val))
 	}
-	envPath := path.Join(dep.RemoteDir, "shared", ".env")
+	envPath := path.Join(depDir, "shared", ".env")
 	if len(mergedEnv) > 0 {
 		emit("config", "同步环境变量到 shared/.env（共 %d 项，其中服务默认 %d 项 / 实例覆盖 %d 项）",
 			len(mergedEnv), len(proj.DefaultEnvVars), len(dep.EnvVars))
@@ -971,8 +1140,8 @@ func (e *Engine) syncSharedConfigs(client *sshkit.Client, proj *store.Project, d
 
 	// For Docker compose mode, symlink shared/.env as .env inside the release dir so compose picks it up automatically
 	if dep.ProcessMode == "docker" && dep.DockerConfig.DeployMode == "compose" && hasReleaseDir && relVersion != "" {
-		envLink := path.Join(dep.RemoteDir, "releases", relVersion, ".env")
-		_, _ = client.RunSudo(fmt.Sprintf("ln -sfn %s %s", sshkit.ShellQuote(envPath), sshkit.ShellQuote(envLink)))
+		envLink := path.Join(depDir, "releases", relVersion, ".env")
+		_, _ = runDirScript(client, depDir, fmt.Sprintf("ln -sfn %s %s", sshkit.ShellQuote(envPath), sshkit.ShellQuote(envLink)))
 	}
 
 	// Write shared config files and symlink them into the release dir so updates never overwrite machine configs
@@ -981,16 +1150,16 @@ func (e *Engine) syncSharedConfigs(client *sshkit.Client, proj *store.Project, d
 		if relPath == "" || relPath == "." {
 			continue
 		}
-		sharedFile := path.Join(dep.RemoteDir, "shared", relPath)
+		sharedFile := path.Join(depDir, "shared", relPath)
 		emit("config", "同步单机独立配置文件: shared/%s", relPath)
 		if err := client.WriteRemoteFileSudo(sharedFile, cf.Content, "0644"); err != nil {
 			return err
 		}
 		if hasReleaseDir && relVersion != "" && dep.ProcessMode != "legacy" {
-			targetLink := path.Join(dep.RemoteDir, "releases", relVersion, relPath)
+			targetLink := path.Join(depDir, "releases", relVersion, relPath)
 			linkScript := fmt.Sprintf("set -e\nmkdir -p %s\nln -sfn %s %s\n",
 				sshkit.ShellQuote(path.Dir(targetLink)), sshkit.ShellQuote(sharedFile), sshkit.ShellQuote(targetLink))
-			if out, err := client.RunSudo(linkScript); err != nil {
+			if out, err := runDirScript(client, depDir, linkScript); err != nil {
 				return fmt.Errorf("软链配置文件失败: %w (%s)", err, strings.TrimSpace(out))
 			}
 		}
@@ -1006,7 +1175,8 @@ func BuildDockerRunCmd(dep *store.Deployment, imageRef string) string {
 	if restart == "" {
 		restart = "unless-stopped"
 	}
-	envPath := path.Join(dep.RemoteDir, "shared", ".env")
+	depDir := dep.EffectiveRemoteDir()
+	envPath := path.Join(depDir, "shared", ".env")
 
 	parts := []string{
 		"docker", "run", "-d",
@@ -1028,7 +1198,7 @@ func BuildDockerRunCmd(dep *store.Deployment, imageRef string) string {
 			if strings.HasPrefix(v, "./") {
 				colonIdx := strings.IndexByte(v, ':')
 				if colonIdx > 0 {
-					hostPart := path.Join(dep.RemoteDir, "shared", strings.TrimPrefix(v[:colonIdx], "./"))
+					hostPart := path.Join(depDir, "shared", strings.TrimPrefix(v[:colonIdx], "./"))
 					v = hostPart + v[colonIdx:]
 				}
 			}
@@ -1045,8 +1215,20 @@ func BuildDockerRunCmd(dep *store.Deployment, imageRef string) string {
 	return strings.Join(parts, " ")
 }
 
-func (e *Engine) activateProcess(ctx context.Context, client *sshkit.Client, dep *store.Deployment, relVersion string, configSyncOnly bool, emit func(stage, format string, args ...any)) error {
+func (e *Engine) activateProcess(ctx context.Context, client sshkit.Target, proj *store.Project, dep *store.Deployment, relVersion string, configSyncOnly bool, emit func(stage, format string, args ...any)) error {
 	switch dep.ProcessMode {
+	case "process":
+		ctrl := e.processCtrl()
+		if ctrl == nil {
+			return errors.New("本机服务管理组件未启用，无法启动本机托管进程")
+		}
+		emit("process", "正在通过本机服务托管启动进程: %s...", strings.TrimSpace(dep.ExecStart))
+		svcID, err := ctrl.DeployProcess(ctx, proj, dep)
+		if err != nil {
+			return err
+		}
+		emit("process", "本机托管进程已启动并联动「本机服务」(ID: %s)", svcID)
+		return nil
 	case "systemd":
 		return svcmgr.Install(client, dep, func(format string, args ...any) {
 			emit(svcmgr.Kind(client.Host()), format, args...)
@@ -1060,8 +1242,9 @@ func (e *Engine) activateProcess(ctx context.Context, client *sshkit.Client, dep
 			if strings.TrimSpace(dep.LegacyStopCmd) != "" {
 				cmd = dep.LegacyStopCmd + "\nsleep 1\n" + dep.LegacyStartCmd
 			}
-			full := fmt.Sprintf("cd %s 2>/dev/null || true\n%s", sshkit.ShellQuote(dep.RemoteDir), cmd)
-			if out, err := client.RunSudo(full); err != nil {
+			depDir := dep.EffectiveRemoteDir()
+			full := fmt.Sprintf("cd %s 2>/dev/null || true\n%s", sshkit.ShellQuote(depDir), cmd)
+			if out, err := runDirScript(client, depDir, full); err != nil {
 				return fmt.Errorf("存量重启失败: %w (%s)", err, strings.TrimSpace(out))
 			}
 		}
@@ -1071,7 +1254,7 @@ func (e *Engine) activateProcess(ctx context.Context, client *sshkit.Client, dep
 	return nil
 }
 
-func (e *Engine) activateDocker(ctx context.Context, client *sshkit.Client, dep *store.Deployment, relVersion string, configSyncOnly bool, emit func(stage, format string, args ...any)) error {
+func (e *Engine) activateDocker(ctx context.Context, client sshkit.Target, dep *store.Deployment, relVersion string, configSyncOnly bool, emit func(stage, format string, args ...any)) error {
 	dc := dep.DockerConfig
 	cname := dep.EffectiveContainerName()
 	deployMode := strings.TrimSpace(dc.DeployMode)
@@ -1086,24 +1269,28 @@ func (e *Engine) activateDocker(ctx context.Context, client *sshkit.Client, dep 
 	}
 
 	// Ensure docker is available on target host
-	checkOut, checkErr := client.RunSudo("command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1")
+	checkOut, checkErr := runDockerScript(client, "command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1")
 	if checkErr != nil {
+		if client.IsLocal() {
+			return fmt.Errorf("本机未安装或未启动 Docker（请确认 Docker Desktop / OrbStack / dockerd 正在运行）: %s", strings.TrimSpace(checkOut))
+		}
 		return fmt.Errorf("目标机器未安装或未启动 Docker（请先在「新机初始化脚本」中一键安装 Docker）: %s", strings.TrimSpace(checkOut))
 	}
 
+	depDir := dep.EffectiveRemoteDir()
 	// Pre-create relative shared volume dirs so bind mounts work cleanly
 	var mkdirVols strings.Builder
 	for _, v := range dc.Volumes {
 		v = strings.TrimSpace(v)
 		if strings.HasPrefix(v, "./") {
 			if idx := strings.IndexByte(v, ':'); idx > 0 {
-				hostPart := path.Join(dep.RemoteDir, "shared", strings.TrimPrefix(v[:idx], "./"))
+				hostPart := path.Join(depDir, "shared", strings.TrimPrefix(v[:idx], "./"))
 				mkdirVols.WriteString(fmt.Sprintf("mkdir -p %s\n", sshkit.ShellQuote(hostPart)))
 			}
 		}
 	}
 	if mkdirVols.Len() > 0 {
-		_, _ = client.RunSudo(mkdirVols.String())
+		_, _ = runDirScript(client, depDir, mkdirVols.String())
 	}
 
 	switch deployMode {
@@ -1112,8 +1299,8 @@ func (e *Engine) activateDocker(ctx context.Context, client *sshkit.Client, dep 
 		if composeFile == "" {
 			composeFile = "docker-compose.yml"
 		}
-		workDir := path.Join(dep.RemoteDir, "current")
-		envPath := path.Join(dep.RemoteDir, "shared", ".env")
+		workDir := path.Join(depDir, "current")
+		envPath := path.Join(depDir, "shared", ".env")
 		buildFlag := "--build --force-recreate"
 		if configSyncOnly {
 			buildFlag = "--force-recreate"
@@ -1131,7 +1318,7 @@ docker compose -p %s -f %s ps
 `, sshkit.ShellQuote(workDir), sshkit.ShellQuote(envPath),
 			sshkit.ShellQuote(cname), sshkit.ShellQuote(composeFile), buildFlag, pullFlag,
 			sshkit.ShellQuote(cname), sshkit.ShellQuote(composeFile))
-		if _, err := client.RunSudoStream(ctx, script, func(line string) { emit("docker", "%s", line) }); err != nil {
+		if _, err := runDockerStream(ctx, client, script, func(line string) { emit("docker", "%s", line) }); err != nil {
 			return fmt.Errorf("Docker Compose 启动失败: %w", err)
 		}
 		emit("docker", "Docker Compose 项目 %s 已启动", cname)
@@ -1144,14 +1331,14 @@ docker compose -p %s -f %s ps
 		}
 		if dc.PullAlways {
 			emit("docker", "拉取最新镜像 %s...", img)
-			if _, err := client.RunSudoStream(ctx, "docker pull "+sshkit.ShellQuote(img), func(line string) { emit("docker", "%s", line) }); err != nil {
+			if _, err := runDockerStream(ctx, client, "docker pull "+sshkit.ShellQuote(img), func(line string) { emit("docker", "%s", line) }); err != nil {
 				return fmt.Errorf("拉取 Docker 镜像失败: %w", err)
 			}
 		}
 		runCmd := BuildDockerRunCmd(dep, img)
 		emit("docker", "重建并启动容器 %s (镜像: %s)...", cname, img)
 		script := fmt.Sprintf("set -e\ndocker rm -f %s >/dev/null 2>&1 || true\n%s\n", sshkit.ShellQuote(cname), runCmd)
-		if _, err := client.RunSudoStream(ctx, script, func(line string) { emit("docker", "%s", line) }); err != nil {
+		if _, err := runDockerStream(ctx, client, script, func(line string) { emit("docker", "%s", line) }); err != nil {
 			return fmt.Errorf("启动 Docker 容器失败: %w", err)
 		}
 		emit("docker", "Docker 容器 %s 已运行", cname)
@@ -1176,11 +1363,11 @@ docker compose -p %s -f %s ps
 		}
 		imageTag := fmt.Sprintf("%s:%s", baseRepo, tagVer)
 		latestTag := fmt.Sprintf("%s:latest", baseRepo)
-		workDir := path.Join(dep.RemoteDir, "current")
+		workDir := path.Join(depDir, "current")
 
 		if !configSyncOnly {
 			// Check if image for this version already exists (e.g. fast rollback!)
-			_, imgExists := client.RunSudo("docker image inspect " + sshkit.ShellQuote(imageTag) + " >/dev/null 2>&1")
+			_, imgExists := runDockerScript(client, "docker image inspect "+sshkit.ShellQuote(imageTag)+" >/dev/null 2>&1")
 			if imgExists != nil {
 				var buildArgFlags strings.Builder
 				for _, ba := range dc.BuildArgs {
@@ -1192,11 +1379,11 @@ docker compose -p %s -f %s ps
 				if dc.PullAlways {
 					pullOpt = " --pull"
 				}
-				emit("docker", "正在远端构建 Docker 镜像 %s (Dockerfile: %s)...", imageTag, dockerfile)
+				emit("docker", "正在构建 Docker 镜像 %s (Dockerfile: %s)...", imageTag, dockerfile)
 				buildScript := fmt.Sprintf("set -e\ncd %s\ndocker build%s%s -f %s -t %s -t %s .\n",
 					sshkit.ShellQuote(workDir), pullOpt, buildArgFlags.String(),
 					sshkit.ShellQuote(dockerfile), sshkit.ShellQuote(imageTag), sshkit.ShellQuote(latestTag))
-				if _, err := client.RunSudoStream(ctx, buildScript, func(line string) { emit("docker", "%s", line) }); err != nil {
+				if _, err := runDockerStream(ctx, client, buildScript, func(line string) { emit("docker", "%s", line) }); err != nil {
 					return fmt.Errorf("Docker 镜像构建失败: %w", err)
 				}
 			} else {
@@ -1204,7 +1391,7 @@ docker compose -p %s -f %s ps
 			}
 		} else {
 			// config_sync: reuse current version tag or latest
-			if _, err := client.RunSudo("docker image inspect " + sshkit.ShellQuote(imageTag) + " >/dev/null 2>&1"); err != nil {
+			if _, err := runDockerScript(client, "docker image inspect "+sshkit.ShellQuote(imageTag)+" >/dev/null 2>&1"); err != nil {
 				imageTag = latestTag
 			}
 		}
@@ -1212,7 +1399,7 @@ docker compose -p %s -f %s ps
 		runCmd := BuildDockerRunCmd(dep, imageTag)
 		emit("docker", "重建并启动容器 %s (镜像: %s)...", cname, imageTag)
 		script := fmt.Sprintf("set -e\ndocker rm -f %s >/dev/null 2>&1 || true\n%s\n", sshkit.ShellQuote(cname), runCmd)
-		if _, err := client.RunSudoStream(ctx, script, func(line string) { emit("docker", "%s", line) }); err != nil {
+		if _, err := runDockerStream(ctx, client, script, func(line string) { emit("docker", "%s", line) }); err != nil {
 			return fmt.Errorf("启动 Docker 容器失败: %w", err)
 		}
 		emit("docker", "Docker 容器 %s 已启动", cname)
@@ -1220,7 +1407,25 @@ docker compose -p %s -f %s ps
 	}
 }
 
-func (e *Engine) runHealthCheck(client *sshkit.Client, dep *store.Deployment, emit func(stage, format string, args ...any)) error {
+func parseTCPTarget(raw string) (host string, port int, err error) {
+	hostPort := strings.TrimSpace(raw)
+	h := "127.0.0.1"
+	p := hostPort
+	if idx := strings.LastIndex(hostPort, ":"); idx >= 0 {
+		if idx > 0 {
+			h = hostPort[:idx]
+		}
+		p = hostPort[idx+1:]
+	}
+	h = strings.Trim(h, "[]")
+	portNum, convErr := strconv.Atoi(strings.TrimSpace(p))
+	if convErr != nil || portNum < 1 || portNum > 65535 || !isSafeHostToken(h) {
+		return "", 0, fmt.Errorf("无效的 TCP 健康检查目标 %q（示例：127.0.0.1:8080）", raw)
+	}
+	return h, portNum, nil
+}
+
+func (e *Engine) runHealthCheck(ctx context.Context, client sshkit.Target, dep *store.Deployment, emit func(stage, format string, args ...any)) error {
 	if dep.HealthCheckType == "" || dep.HealthCheckType == "none" || strings.TrimSpace(dep.HealthCheckTarget) == "" {
 		return nil
 	}
@@ -1230,43 +1435,77 @@ func (e *Engine) runHealthCheck(client *sshkit.Client, dep *store.Deployment, em
 	}
 	emit("health", "执行部署后健康检查 (%s -> %s，超时 %ds)...", dep.HealthCheckType, dep.HealthCheckTarget, timeout)
 
+	var tcpHost string
+	var tcpPort int
+	if dep.HealthCheckType == "tcp" {
+		var err error
+		tcpHost, tcpPort, err = parseTCPTarget(dep.HealthCheckTarget)
+		if err != nil {
+			return err
+		}
+	}
+
 	deadline := time.Now().Add(time.Duration(timeout) * time.Second)
 	var lastErr string
 	for time.Now().Before(deadline) {
-		var checkCmd string
-		switch dep.HealthCheckType {
-		case "http":
-			checkCmd = fmt.Sprintf("curl -fsS --max-time 3 %s >/dev/null", sshkit.ShellQuote(dep.HealthCheckTarget))
-		case "tcp":
-			hostPort := strings.TrimSpace(dep.HealthCheckTarget)
-			h := "127.0.0.1"
-			p := hostPort
-			if idx := strings.LastIndex(hostPort, ":"); idx >= 0 {
-				if idx > 0 {
-					h = hostPort[:idx]
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if client.IsLocal() {
+			switch dep.HealthCheckType {
+			case "http":
+				targetURL := strings.TrimSpace(dep.HealthCheckTarget)
+				hc := &http.Client{Timeout: 3 * time.Second}
+				req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+				if reqErr != nil {
+					return fmt.Errorf("无效的 HTTP 健康检查地址 %q: %w", targetURL, reqErr)
 				}
-				p = hostPort[idx+1:]
+				resp, doErr := hc.Do(req)
+				if doErr == nil {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+					_ = resp.Body.Close()
+					if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+						emit("health", "健康检查通过！(HTTP %d)", resp.StatusCode)
+						return nil
+					}
+					lastErr = fmt.Sprintf("HTTP %d", resp.StatusCode)
+				} else {
+					lastErr = doErr.Error()
+				}
+			case "tcp":
+				addr := net.JoinHostPort(tcpHost, strconv.Itoa(tcpPort))
+				conn, dialErr := net.DialTimeout("tcp", addr, 2*time.Second)
+				if dialErr == nil {
+					_ = conn.Close()
+					emit("health", "健康检查通过！")
+					return nil
+				}
+				lastErr = dialErr.Error()
+			default:
+				return nil
 			}
-			h = strings.Trim(h, "[]")
-			portNum, convErr := strconv.Atoi(strings.TrimSpace(p))
-			if convErr != nil || portNum < 1 || portNum > 65535 || !isSafeHostToken(h) {
-				return fmt.Errorf("无效的 TCP 健康检查目标 %q（示例：127.0.0.1:8080）", dep.HealthCheckTarget)
+		} else {
+			var checkCmd string
+			switch dep.HealthCheckType {
+			case "http":
+				checkCmd = fmt.Sprintf("curl -fsS --max-time 3 %s >/dev/null", sshkit.ShellQuote(dep.HealthCheckTarget))
+			case "tcp":
+				devTCP := fmt.Sprintf("/dev/tcp/%s/%d", tcpHost, tcpPort)
+				checkCmd = fmt.Sprintf("bash -c %s 2>/dev/null", sshkit.ShellQuote("exec 3<>"+devTCP))
+			default:
+				return nil
 			}
-			devTCP := fmt.Sprintf("/dev/tcp/%s/%d", h, portNum)
-			checkCmd = fmt.Sprintf("bash -c %s 2>/dev/null", sshkit.ShellQuote("exec 3<>"+devTCP))
-		default:
-			return nil
+			out, err := client.Run(checkCmd)
+			if err == nil {
+				emit("health", "健康检查通过！")
+				return nil
+			}
+			lastErr = strings.TrimSpace(out)
+			if lastErr == "" {
+				lastErr = err.Error()
+			}
 		}
-		out, err := client.Run(checkCmd)
-		if err == nil {
-			emit("health", "健康检查通过！")
-			return nil
-		}
-		lastErr = strings.TrimSpace(out)
-		if lastErr == "" {
-			lastErr = err.Error()
-		}
-		time.Sleep(1500 * time.Millisecond)
+		time.Sleep(800 * time.Millisecond)
 	}
 	return fmt.Errorf("健康检查在 %ds 内未通过 (%s): %s", timeout, dep.HealthCheckTarget, lastErr)
 }
@@ -1291,25 +1530,38 @@ type CleanupOptions struct {
 	CleanupFiles   bool `json:"cleanup_files"`
 }
 
-// CleanupRemoteResources stops/removes systemd units, Docker containers/compose stacks, Caddy snippets,
-// and optionally the remote app directory when unbinding a deployment.
+// CleanupRemoteResources stops/removes supervised processes, systemd units, Docker containers/compose stacks,
+// Caddy snippets, and optionally the target app directory when unbinding a deployment.
 func (e *Engine) CleanupRemoteResources(ctx context.Context, dep *store.Deployment, opts CleanupOptions) ([]string, error) {
 	if !opts.CleanupService && !opts.CleanupCaddy && !opts.CleanupFiles {
 		return nil, nil
+	}
+	if store.IsLocalHostID(dep.HostID) && e.LocalGuard != nil {
+		if err := e.LocalGuard(); err != nil {
+			return nil, err
+		}
 	}
 	host, err := e.Store.GetHost(dep.HostID)
 	if err != nil {
 		return nil, err
 	}
-	client, err := sshkit.DialContext(ctx, host, 12*time.Second)
+	client, err := sshkit.ConnectTarget(ctx, host, 12*time.Second)
 	if err != nil {
-		return nil, fmt.Errorf("连接机器 %s 清理远端资源失败: %w", host.Name, err)
+		return nil, fmt.Errorf("连接机器 %s 清理资源失败: %w", host.Name, err)
 	}
 	defer client.Close()
 
+	depDir := dep.EffectiveRemoteDir()
 	var logs []string
 	if opts.CleanupService {
 		switch dep.ProcessMode {
+		case "process":
+			if ctrl := e.processCtrl(); ctrl != nil {
+				if err := ctrl.RemoveProcess(ctx, dep); err != nil {
+					return logs, err
+				}
+				logs = append(logs, "已停止并移除本机托管服务")
+			}
 		case "systemd":
 			if dep.ServiceName != "" {
 				if err := svcmgr.Remove(client, dep); err != nil {
@@ -1324,19 +1576,19 @@ func (e *Engine) CleanupRemoteResources(ctx context.Context, dep *store.Deployme
 				if composeFile == "" {
 					composeFile = "docker-compose.yml"
 				}
-				workDir := path.Join(dep.RemoteDir, "current")
+				workDir := path.Join(depDir, "current")
 				script := fmt.Sprintf("cd %s 2>/dev/null && docker compose -p %s -f %s down --remove-orphans || docker compose -p %s down --remove-orphans 2>/dev/null || true",
 					sshkit.ShellQuote(workDir), sshkit.ShellQuote(cname), sshkit.ShellQuote(composeFile), sshkit.ShellQuote(cname))
-				_, _ = client.RunSudo(script)
+				_, _ = runDockerScript(client, script)
 				logs = append(logs, "已停止并清理 Docker Compose 项目: "+cname)
 			} else {
-				_, _ = client.RunSudo("docker rm -f " + sshkit.ShellQuote(cname) + " >/dev/null 2>&1 || true")
+				_, _ = runDockerScript(client, "docker rm -f "+sshkit.ShellQuote(cname)+" >/dev/null 2>&1 || true")
 				logs = append(logs, "已停止并移除 Docker 容器: "+cname)
 			}
 		case "legacy":
 			if strings.TrimSpace(dep.LegacyStopCmd) != "" {
-				full := fmt.Sprintf("cd %s 2>/dev/null || true\n%s || true", sshkit.ShellQuote(dep.RemoteDir), dep.LegacyStopCmd)
-				_, _ = client.RunSudo(full)
+				full := fmt.Sprintf("cd %s 2>/dev/null || true\n%s || true", sshkit.ShellQuote(depDir), dep.LegacyStopCmd)
+				_, _ = runDirScript(client, depDir, full)
 				logs = append(logs, "已执行存量服务停止命令")
 			}
 		}
@@ -1350,16 +1602,16 @@ func (e *Engine) CleanupRemoteResources(ctx context.Context, dep *store.Deployme
 	}
 
 	if opts.CleanupFiles {
-		cleanDir := path.Clean(strings.TrimSpace(dep.RemoteDir))
-		// Strict safety guard: only allow deleting paths at least 3 segments deep (e.g. /opt/dashbord/apps/foo)
+		cleanDir := path.Clean(strings.TrimSpace(depDir))
+		// Strict safety guard: only allow deleting paths at least 3 segments deep (e.g. /opt/dashbord/apps/foo or /Users/alice/.dashbord/apps/foo)
 		segs := strings.Split(strings.Trim(cleanDir, "/"), "/")
 		if !strings.HasPrefix(cleanDir, "/") || len(segs) < 3 {
 			return logs, fmt.Errorf("出于安全保护，拒绝自动删除浅层目录 %q", cleanDir)
 		}
-		if out, err := client.RunSudo("rm -rf " + sshkit.ShellQuote(cleanDir)); err != nil {
-			return logs, fmt.Errorf("清理远端目录失败: %w (%s)", err, strings.TrimSpace(out))
+		if out, err := runDirScript(client, cleanDir, "rm -rf "+sshkit.ShellQuote(cleanDir)); err != nil {
+			return logs, fmt.Errorf("清理部署目录失败: %w (%s)", err, strings.TrimSpace(out))
 		}
-		logs = append(logs, "已清理远端部署目录: "+cleanDir)
+		logs = append(logs, "已清理部署目录: "+cleanDir)
 	}
 
 	return logs, nil

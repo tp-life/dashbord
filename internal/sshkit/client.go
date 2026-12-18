@@ -284,6 +284,10 @@ func (c *Client) Host() *store.Host {
 	return c.host
 }
 
+func (c *Client) IsLocal() bool {
+	return false
+}
+
 // NewSFTPClient opens an SFTP subsystem channel over the existing SSH (or jump-host) connection.
 func (c *Client) NewSFTPClient() (*sftp.Client, error) {
 	sc, err := sftp.NewClient(c.client)
