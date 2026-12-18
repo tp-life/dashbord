@@ -994,6 +994,17 @@ func (s *Store) DeleteHost(id string) error {
 		}
 	}
 
+	var depIDs []string
+	if dRows, dErr := s.db.Query(`SELECT id FROM deployments WHERE host_id=?`, id); dErr == nil {
+		for dRows.Next() {
+			var did string
+			if dRows.Scan(&did) == nil {
+				depIDs = append(depIDs, did)
+			}
+		}
+		_ = dRows.Close()
+	}
+
 	res, err := s.db.Exec(`DELETE FROM hosts WHERE id=?`, id)
 	if err != nil {
 		return err
@@ -1006,6 +1017,9 @@ func (s *Store) DeleteHost(id string) error {
 	_, _ = s.db.Exec(`DELETE FROM host_local_overrides WHERE host_id=?`, id)
 	s.DeleteFrpByHost(id)
 	s.RecordSyncChange(SyncModHosts, "host", id, true)
+	for _, did := range depIDs {
+		s.RecordSyncChange(SyncModProjects, "deployment", did, true)
+	}
 	return nil
 }
 
@@ -1386,7 +1400,16 @@ func (s *Store) UpdateProject(id string, p Project) (*Project, error) {
 }
 
 func (s *Store) DeleteProject(id string) error {
-	var milestoneIDs, taskIDs, eventIDs, todoIDs []string
+	var milestoneIDs, taskIDs, depIDs, eventIDs, todoIDs []string
+	if rows, err := s.db.Query(`SELECT id FROM deployments WHERE project_id=? AND host_id<>'__local__'`, id); err == nil {
+		for rows.Next() {
+			var did string
+			if rows.Scan(&did) == nil {
+				depIDs = append(depIDs, did)
+			}
+		}
+		_ = rows.Close()
+	}
 	if rows, err := s.db.Query(`SELECT id FROM project_milestones WHERE project_id=?`, id); err == nil {
 		for rows.Next() {
 			var mid string
@@ -1438,6 +1461,9 @@ func (s *Store) DeleteProject(id string) error {
 	_, _ = s.db.Exec(`UPDATE schedule_todos SET project_id=NULL WHERE project_id=?`, id)
 
 	s.RecordSyncChange(SyncModProjects, "project", id, true)
+	for _, did := range depIDs {
+		s.RecordSyncChange(SyncModProjects, "deployment", did, true)
+	}
 	for _, mid := range milestoneIDs {
 		s.RecordSyncChange(SyncModProjects, "milestone", mid, true)
 	}
@@ -1756,6 +1782,9 @@ func (s *Store) CreateDeployment(d Deployment) (*Deployment, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !IsLocalHostID(d.HostID) {
+		s.RecordSyncChange(SyncModProjects, "deployment", d.ID, false)
+	}
 	return s.GetDeployment(d.ID)
 }
 
@@ -1781,7 +1810,8 @@ func normalizeCaddyConfig(processMode string, caddyEnabled bool, cfg *CaddyConfi
 }
 
 func (s *Store) UpdateDeployment(id string, d Deployment) (*Deployment, error) {
-	if _, err := s.GetDeployment(id); err != nil {
+	existing, err := s.GetDeployment(id)
+	if err != nil {
 		return nil, err
 	}
 	if d.HealthCheckTimeout <= 0 {
@@ -1834,6 +1864,9 @@ func (s *Store) UpdateDeployment(id string, d Deployment) (*Deployment, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !IsLocalHostID(existing.HostID) {
+		s.RecordSyncChange(SyncModProjects, "deployment", id, false)
+	}
 	return s.GetDeployment(id)
 }
 
@@ -1846,18 +1879,28 @@ func (s *Store) SetDeploymentLocalServiceID(id, localServiceID string) error {
 
 // SetDeploymentAutoStart updates the auto_start flag on a deployment record.
 func (s *Store) SetDeploymentAutoStart(id string, autoStart bool) error {
+	var hostID string
+	_ = s.db.QueryRow(`SELECT host_id FROM deployments WHERE id=?`, id).Scan(&hostID)
 	_, err := s.db.Exec(`UPDATE deployments SET auto_start=?, updated_at=? WHERE id=?`,
 		boolToInt(autoStart), time.Now().UTC(), id)
+	if err == nil && hostID != "" && !IsLocalHostID(hostID) {
+		s.RecordSyncChange(SyncModProjects, "deployment", id, false)
+	}
 	return err
 }
 
 func (s *Store) UpdateDeploymentRuntime(id, currentRelease, status, statusMsg string, deployedNow bool) error {
 	now := time.Now().UTC()
 	if deployedNow {
+		var hostID string
+		_ = s.db.QueryRow(`SELECT host_id FROM deployments WHERE id=?`, id).Scan(&hostID)
 		_, err := s.db.Exec(`
 			UPDATE deployments SET current_release=?, runtime_status=?, last_status_msg=?, last_deployed_at=?, updated_at=?
 			WHERE id=?
 		`, currentRelease, status, statusMsg, now, now, id)
+		if err == nil && hostID != "" && !IsLocalHostID(hostID) {
+			s.RecordSyncChange(SyncModProjects, "deployment", id, false)
+		}
 		return err
 	}
 	if currentRelease != "" {
@@ -1875,6 +1918,8 @@ func (s *Store) UpdateDeploymentRuntime(id, currentRelease, status, statusMsg st
 }
 
 func (s *Store) DeleteDeployment(id string) error {
+	var hostID string
+	_ = s.db.QueryRow(`SELECT host_id FROM deployments WHERE id=?`, id).Scan(&hostID)
 	res, err := s.db.Exec(`DELETE FROM deployments WHERE id=?`, id)
 	if err != nil {
 		return err
@@ -1882,6 +1927,9 @@ func (s *Store) DeleteDeployment(id string) error {
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		return ErrNotFound
+	}
+	if hostID != "" && !IsLocalHostID(hostID) {
+		s.RecordSyncChange(SyncModProjects, "deployment", id, true)
 	}
 	return nil
 }

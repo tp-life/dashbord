@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -721,6 +722,47 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) 
 	}
 	if !s.checkLocalHostAllowed(w, in.HostID) {
 		return
+	}
+	if !store.IsLocalHostID(in.HostID) {
+		proj, pErr := s.Store.GetProject(in.ProjectID)
+		if pErr != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("project lookup: %w", pErr))
+			return
+		}
+		if existingList, lErr := s.Store.ListDeployments(in.ProjectID, in.HostID); lErr == nil && len(existingList) > 0 {
+			instName := strings.TrimSpace(in.InstanceName)
+			instSlug := store.SanitizeIdentifier(instName)
+			effDir := strings.TrimSpace(in.RemoteDir)
+			if effDir == "" {
+				if instSlug != "" {
+					effDir = strings.TrimRight(proj.DefaultRemoteDir, "/") + "-" + instSlug
+				} else {
+					effDir = proj.DefaultRemoteDir
+				}
+			}
+			effSvc := strings.TrimSpace(in.ServiceName)
+			if effSvc == "" {
+				if instSlug != "" {
+					effSvc = "dashbord-" + proj.Slug + "-" + instSlug
+				} else {
+					effSvc = "dashbord-" + proj.Slug
+				}
+			}
+			for _, ex := range existingList {
+				label := strings.TrimSpace(ex.InstanceName)
+				if label == "" {
+					label = ex.ServiceName
+				}
+				if effDir != "" && strings.TrimSpace(ex.RemoteDir) == effDir {
+					writeErr(w, http.StatusConflict, fmt.Errorf("该机器上已存在同目录的部署实例「%s」(%s)，请直接使用现有实例或更换目录/实例名", label, ex.RemoteDir))
+					return
+				}
+				if effSvc != "" && strings.TrimSpace(ex.ServiceName) == effSvc {
+					writeErr(w, http.StatusConflict, fmt.Errorf("该机器上已存在同服务名的部署实例「%s」(%s)，请直接使用现有实例或指定不同的实例名", label, ex.ServiceName))
+					return
+				}
+			}
+		}
 	}
 	d, err := s.Store.CreateDeployment(in)
 	if err != nil {

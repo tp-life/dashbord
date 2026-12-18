@@ -525,6 +525,9 @@ func trimSpace(s string) string {
 	return s[start:end]
 }
 
+// SanitizeIdentifier normalizes an instance name or label into a lowercase slug identifier.
+func SanitizeIdentifier(s string) string { return sanitizeIdentifier(s) }
+
 func sanitizeIdentifier(s string) string {
 	s = trimSpace(s)
 	if s == "" {

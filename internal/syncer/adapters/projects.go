@@ -57,6 +57,36 @@ type projectPayload struct {
 	CreatedAt           time.Time               `json:"created_at"`
 }
 
+type deploymentPayload struct {
+	ProjectID          string                 `json:"project_id"`
+	HostID             string                 `json:"host_id"`
+	InstanceName       string                 `json:"instance_name"`
+	RemoteDir          string                 `json:"remote_dir"`
+	ProcessMode        string                 `json:"process_mode"`
+	ServiceName        string                 `json:"service_name"`
+	ExecStart          string                 `json:"exec_start"`
+	RunUser            string                 `json:"run_user"`
+	AutoStart          bool                   `json:"auto_start"`
+	SharedDirs         []string               `json:"shared_dirs"`
+	SharedPaths        []store.SharedPathRule `json:"shared_paths,omitempty"`
+	DockerConfig       store.DockerConfig     `json:"docker_config"`
+	LegacyCheckCmd     string                 `json:"legacy_check_cmd"`
+	LegacyStartCmd     string                 `json:"legacy_start_cmd"`
+	LegacyStopCmd      string                 `json:"legacy_stop_cmd"`
+	LegacyLogPath      string                 `json:"legacy_log_path"`
+	HealthCheckType    string                 `json:"health_check_type"`
+	HealthCheckTarget  string                 `json:"health_check_target"`
+	HealthCheckTimeout int                    `json:"health_check_timeout"`
+	CaddyEnabled       bool                   `json:"caddy_enabled"`
+	CaddyConfig        store.CaddyConfig      `json:"caddy_config"`
+	CurrentRelease     string                 `json:"current_release"`
+	LastDeployedAt     *time.Time             `json:"last_deployed_at,omitempty"`
+	EnvVars            []store.EnvVar         `json:"env_vars,omitempty"`
+	ConfigFiles        []store.ConfigFile     `json:"config_files,omitempty"`
+	HasSecrets         bool                   `json:"has_secrets,omitempty"`
+	CreatedAt          time.Time              `json:"created_at"`
+}
+
 type projectMilestonePayload struct {
 	ProjectID     string     `json:"project_id"`
 	Title         string     `json:"title"`
@@ -180,6 +210,118 @@ func fromProjectPayload(id string, p projectPayload) store.ProjectSyncRow {
 	}
 }
 
+func toDeploymentPayload(r store.DeploymentSyncRow, includeCreds bool) deploymentPayload {
+	sharedDirs := store.NormalizeSharedDirs(r.SharedDirs)
+	if sharedDirs == nil {
+		sharedDirs = []string{}
+	}
+	sharedPaths := store.NormalizeSharedPaths(r.SharedPaths)
+	if len(sharedPaths) == 0 {
+		sharedPaths = nil
+	}
+	dockerCfg := r.DockerConfig
+	if dockerCfg.Ports == nil {
+		dockerCfg.Ports = []string{}
+	}
+	if dockerCfg.Volumes == nil {
+		dockerCfg.Volumes = []string{}
+	}
+	if dockerCfg.BuildArgs == nil {
+		dockerCfg.BuildArgs = []store.EnvVar{}
+	}
+	if dockerCfg.RestartPolicy == "" {
+		dockerCfg.RestartPolicy = "unless-stopped"
+	}
+	caddyCfg := r.CaddyConfig
+	if caddyCfg.Upstreams == nil {
+		caddyCfg.Upstreams = []store.CaddyUpstream{}
+	}
+	if caddyCfg.CustomHeaders == nil {
+		caddyCfg.CustomHeaders = []store.CaddyHeader{}
+	}
+	if !includeCreds {
+		caddyCfg.BasicAuthPass = ""
+	}
+	p := deploymentPayload{
+		ProjectID:          r.ProjectID,
+		HostID:             r.HostID,
+		InstanceName:       r.InstanceName,
+		RemoteDir:          r.RemoteDir,
+		ProcessMode:        r.ProcessMode,
+		ServiceName:        r.ServiceName,
+		ExecStart:          r.ExecStart,
+		RunUser:            r.RunUser,
+		AutoStart:          r.AutoStart,
+		SharedDirs:         sharedDirs,
+		SharedPaths:        sharedPaths,
+		DockerConfig:       dockerCfg,
+		LegacyCheckCmd:     r.LegacyCheckCmd,
+		LegacyStartCmd:     r.LegacyStartCmd,
+		LegacyStopCmd:      r.LegacyStopCmd,
+		LegacyLogPath:      r.LegacyLogPath,
+		HealthCheckType:    r.HealthCheckType,
+		HealthCheckTarget:  r.HealthCheckTarget,
+		HealthCheckTimeout: r.HealthCheckTimeout,
+		CaddyEnabled:       r.CaddyEnabled,
+		CaddyConfig:        caddyCfg,
+		CurrentRelease:     r.CurrentRelease,
+		LastDeployedAt:     truncTimePtr(r.LastDeployedAt),
+		CreatedAt:          r.CreatedAt.UTC().Truncate(time.Second),
+	}
+	if includeCreds {
+		if len(r.EnvVars) > 0 {
+			p.EnvVars = r.EnvVars
+		}
+		if len(r.ConfigFiles) > 0 {
+			p.ConfigFiles = r.ConfigFiles
+		}
+		p.HasSecrets = true
+	}
+	return p
+}
+
+func fromDeploymentPayload(id string, p deploymentPayload) store.DeploymentSyncRow {
+	return store.DeploymentSyncRow{
+		ID:                 id,
+		ProjectID:          p.ProjectID,
+		HostID:             p.HostID,
+		InstanceName:       p.InstanceName,
+		RemoteDir:          p.RemoteDir,
+		ProcessMode:        p.ProcessMode,
+		ServiceName:        p.ServiceName,
+		ExecStart:          p.ExecStart,
+		RunUser:            p.RunUser,
+		AutoStart:          p.AutoStart,
+		EnvVars:            p.EnvVars,
+		ConfigFiles:        p.ConfigFiles,
+		SharedDirs:         p.SharedDirs,
+		SharedPaths:        p.SharedPaths,
+		DockerConfig:       p.DockerConfig,
+		LegacyCheckCmd:     p.LegacyCheckCmd,
+		LegacyStartCmd:     p.LegacyStartCmd,
+		LegacyStopCmd:      p.LegacyStopCmd,
+		LegacyLogPath:      p.LegacyLogPath,
+		HealthCheckType:    p.HealthCheckType,
+		HealthCheckTarget:  p.HealthCheckTarget,
+		HealthCheckTimeout: p.HealthCheckTimeout,
+		CaddyEnabled:       p.CaddyEnabled,
+		CaddyConfig:        p.CaddyConfig,
+		CurrentRelease:     p.CurrentRelease,
+		LastDeployedAt:     p.LastDeployedAt,
+		CreatedAt:          p.CreatedAt,
+	}
+}
+
+func deploymentLabel(p deploymentPayload) string {
+	if p.InstanceName != "" {
+		return p.InstanceName
+	}
+	if p.ServiceName != "" {
+		return p.ServiceName
+	}
+	return p.RemoteDir
+}
+
 func toMilestonePayload(m store.Milestone) projectMilestonePayload {
 	return projectMilestonePayload{
 		ProjectID:     m.ProjectID,
@@ -215,7 +357,7 @@ func toTaskPayload(t store.Task) projectTaskPayload {
 func (a *ProjectsAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
 	var out []syncer.ChangeRecord
 
-	// 1. Projects (referenced by milestones & tasks).
+	// 1. Projects (referenced by deployments, milestones & tasks).
 	projects, err := a.st.ListProjectsForSync()
 	if err != nil {
 		return nil, err
@@ -227,6 +369,23 @@ func (a *ProjectsAdapter) ExportAll(_ context.Context, opts syncer.ExportOpts) (
 		out = append(out, syncer.ChangeRecord{
 			EntityType: "project",
 			EntityID:   proj.ID,
+			Hash:       h,
+			Payload:    raw,
+		})
+	}
+
+	// 2. Remote deployment instances (__local__ excluded in store query).
+	deployments, err := a.st.ListDeploymentsForSync()
+	if err != nil {
+		return nil, err
+	}
+	for _, dep := range deployments {
+		p := toDeploymentPayload(dep, opts.IncludeCredentials)
+		raw, _ := json.Marshal(p)
+		h, _ := syncer.CanonicalHash(p)
+		out = append(out, syncer.ChangeRecord{
+			EntityType: "deployment",
+			EntityID:   dep.ID,
 			Hash:       h,
 			Payload:    raw,
 		})
@@ -313,6 +472,41 @@ func (a *ProjectsAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord
 				return err == nil, err
 			},
 			DeleteLocal: func() error { return a.st.SyncDeleteProject(rec.EntityID) },
+		})
+
+	case "deployment":
+		var p deploymentPayload
+		if !rec.Deleted {
+			if err := json.Unmarshal(rec.Payload, &p); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			if store.IsLocalHostID(p.HostID) {
+				return syncer.ApplyResult{Applied: false}, nil
+			}
+		}
+		return applyStandardLWW(lwwEntitySpec{
+			Module: store.SyncModProjects, EntityType: "deployment", Rec: rec, Base: base, Opts: opts,
+			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
+				dep, err := a.st.GetDeploymentForSync(rec.EntityID)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, "", nil, "", nil
+				}
+				if err != nil {
+					return false, "", nil, "", err
+				}
+				lp := toDeploymentPayload(*dep, opts.IncludeCredentials)
+				raw, h := marshalAndHash(lp)
+				return true, h, raw, deploymentLabel(lp), nil
+			},
+			RemoteLabel: func() string { return deploymentLabel(p) },
+			ApplyRemote: func() (bool, error) {
+				err := a.st.SyncUpsertDeployment(fromDeploymentPayload(rec.EntityID, p), opts.IncludeCredentials && p.HasSecrets)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, nil
+				}
+				return err == nil, err
+			},
+			DeleteLocal: func() error { return a.st.SyncDeleteDeployment(rec.EntityID) },
 		})
 
 	case "milestone":
@@ -416,6 +610,27 @@ func (a *ProjectsAdapter) ApplyConflictPayload(_ context.Context, entityType, en
 		a.st.RecordSyncChange(store.SyncModProjects, "project", entityID, false)
 		return nil
 
+	case "deployment":
+		if deleted {
+			if err := a.st.SyncDeleteDeployment(entityID); err != nil {
+				return err
+			}
+			a.st.RecordSyncChange(store.SyncModProjects, "deployment", entityID, true)
+			return nil
+		}
+		var p deploymentPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		if store.IsLocalHostID(p.HostID) {
+			return nil
+		}
+		if err := a.st.SyncUpsertDeployment(fromDeploymentPayload(entityID, p), opts.IncludeCredentials && p.HasSecrets); err != nil {
+			return err
+		}
+		a.st.RecordSyncChange(store.SyncModProjects, "deployment", entityID, false)
+		return nil
+
 	case "milestone":
 		if deleted {
 			if err := a.st.SyncDeleteMilestone(entityID); err != nil {
@@ -478,6 +693,23 @@ func (a *ProjectsAdapter) RestoreSnapshot(_ context.Context, records []syncer.Ch
 			continue
 		}
 		if _, err := a.st.SyncUpsertProject(fromProjectPayload(rec.EntityID, p), opts.IncludeCredentials && p.HasSecrets); err == nil {
+			res.Restored++
+		} else {
+			res.Skipped++
+		}
+	}
+
+	// Pass 2: remote deployments
+	for _, rec := range records {
+		if rec.Deleted || rec.EntityType != "deployment" {
+			continue
+		}
+		var p deploymentPayload
+		if json.Unmarshal(rec.Payload, &p) != nil || store.IsLocalHostID(p.HostID) {
+			res.Skipped++
+			continue
+		}
+		if err := a.st.SyncUpsertDeployment(fromDeploymentPayload(rec.EntityID, p), opts.IncludeCredentials && p.HasSecrets); err == nil {
 			res.Restored++
 		} else {
 			res.Skipped++

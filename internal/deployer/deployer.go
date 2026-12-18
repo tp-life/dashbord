@@ -951,7 +951,7 @@ fi
 		return fail(err)
 	}
 
-	_ = e.Store.UpdateDeploymentRuntime(dep.ID, targetVersion, "running", "已回滚至 "+targetVersion, false)
+	_ = e.Store.UpdateDeploymentRuntime(dep.ID, targetVersion, "running", "已回滚至 "+targetVersion, true)
 	emit("done", "回滚成功！当前版本：%s", targetVersion)
 	_ = e.Store.FinishRelease(rel.ID, "success", logBuf.String())
 	rel.Status = "success"
