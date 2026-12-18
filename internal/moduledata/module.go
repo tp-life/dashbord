@@ -71,7 +71,14 @@ func New(st *store.Store, dataDir string, blobs BlobChannelProvider, bus *events
 	}
 }
 
+var (
+	_ module.Module    = (*Module)(nil)
+	_ module.Describer = (*Module)(nil)
+)
+
 func (m *Module) ID() string { return "module-data" }
+
+func (m *Module) Close() error { return nil }
 
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
