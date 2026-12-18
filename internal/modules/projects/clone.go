@@ -1360,10 +1360,9 @@ func (m *Module) handleBindLocal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		info, gerr := gitRepoInfo(r.Context(), dir)
-		if gerr == nil {
-			dir = info.Root
-		} else if requireGit {
+		// Preserve the exact directory chosen by the user so multiple deploy/monorepo
+		// projects under the same Git repository can each bind to their own subdirectory.
+		if _, gerr := gitRepoInfo(r.Context(), dir); gerr != nil && requireGit {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("所选目录不是有效的 Git 仓库：%w", gerr))
 			return
 		}
