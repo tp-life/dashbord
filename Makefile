@@ -136,3 +136,25 @@ plan-check:
 
 plan-check-e2e: build plugin-example
 	node scripts/plan-check.mjs --e2e
+# ---------------------------------------------------------------------------
+# Workbench Host Kernel & Standalone Starter App (Phase 0 White-Label Kernel)
+# ---------------------------------------------------------------------------
+.PHONY: build-workbench-web build-host build-starter test-kernel check-kernel-boundary
+
+build-workbench-web:
+	node scripts/build-workbench-web.mjs
+
+build-host:
+	@mkdir -p bin
+	cd pkg/workbench && CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o ../../bin/workbench-host ./cmd/workbench-host
+
+build-starter:
+	@mkdir -p bin
+	cd examples/starter-app && CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o ../../bin/starter-app .
+
+test-kernel:
+	cd pkg/workbench && go test ./...
+	cd examples/starter-app && go test ./...
+
+check-kernel-boundary:
+	node scripts/check-kernel-boundary.mjs
