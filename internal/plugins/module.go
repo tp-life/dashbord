@@ -255,7 +255,7 @@ type permView struct {
 	Label string `json:"label"`
 }
 
-func permViews(perms []string) []permView {
+func (m *Module) permViews(perms []string) []permView {
 	out := make([]permView, 0, len(perms))
 	for _, p := range perms {
 		out = append(out, permView{ID: p, Label: m.permLabel(p)})
@@ -362,6 +362,9 @@ func (m *Module) stage(data []byte, source, repo, ref, tag string) (*stagedInsta
 	if err := m.hostTooOld(mf); err != nil {
 		return fail(err)
 	}
+	if err := m.checkCompiledOnlyPerms(mf); err != nil {
+		return fail(err)
+	}
 	if cur, err := m.st.GetPlugin(mf.ID); err == nil && cur.Source == store.PluginSourceDev {
 		return fail(fmt.Errorf("插件 %s 已以本地开发模式链接，请先卸载开发链接再安装", mf.ID))
 	}
@@ -418,7 +421,7 @@ type Preview struct {
 
 func (m *Module) preview(s *stagedInstall) Preview {
 	p := Preview{
-		InstallToken: s.token, Manifest: s.manifest, Permissions: permViews(s.manifest.Permissions), Hosts: s.manifest.HostPermissions,
+		InstallToken: s.token, Manifest: s.manifest, Permissions: m.permViews(s.manifest.Permissions), Hosts: s.manifest.HostPermissions,
 		Source: s.source, Repo: s.repo, Ref: s.ref, ReleaseTag: s.releaseTag,
 	}
 	if w := m.hostVersionWarning(s.manifest); w != "" {

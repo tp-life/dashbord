@@ -714,7 +714,11 @@ export function RSSModule({ active, plugins }: { active: boolean; plugins?: Read
               aside={
                 <>
                   {plugins?.aside}
-                  <SlotCardHost slot="rss.article.inspector" payload={{ articleId: a.id, title: articleTitle(a), url: a.url || '' }} />
+                  <SlotCardHost
+                    slot="rss.article.inspector"
+                    payload={{ articleId: activeId }}
+                    className="w-72 shrink-0 overflow-y-auto border-l border-hairline bg-surface/40 p-3 max-xl:hidden"
+                  />
                   {companion && wide && (
                     <div className="h-full">
                       <CompanionPanel articleId={activeId} subject={companionSubject} pending={ask} onConsumed={() => setAsk(null)} onClose={() => setCompanion(false)} onOpenSettings={() => openPanelSettings('ai')} />
